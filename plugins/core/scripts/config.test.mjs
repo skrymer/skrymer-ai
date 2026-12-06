@@ -927,7 +927,7 @@ test('a react root on npm runs the pack’s commands through npm, and a stack’
   const react = (list) => list.find(({ pack }) => pack === 'react')
   assert.deepEqual(react(config.check).run, [['npm', 'run', 'lint'], ['npm', 'run', 'build'], ['npm', 'run', 'test']])
   assert.deepEqual(react(config.lint).run, [['npm', 'exec', '--no', '--', 'eslint', '--no-warn-ignored', '{staged}']])
-  assert.deepEqual(react(config.test).run, ['npm', 'exec', '--no', '--', 'vitest', 'run', '-t', '{testPattern}'])
+  assert.deepEqual(react(config.test).run, ['npm', 'exec', '--no', '--', 'vitest', 'run', '-t', '{testPattern}', '--reporter=default', '--reporter=junit', '--outputFile.junit={report}'])
   assert.deepEqual(config.format.find(({ root }) => root === 'acme-web').groups[0].run[0], ['npm', 'exec', '--no', '--', 'prettier', '--write', '--log-level', 'warn'])
   assert.deepEqual(react(config.mutation).run.slice(0, 6), ['npm', 'exec', '--no', '--', 'stryker', 'run'])
   assert.deepEqual(ownConfig.check, [{ pack: 'react', root: 'globex-web', run: [['pnpm', 'run', 'ci:globex']] }])
@@ -996,7 +996,7 @@ test('each stack root gets its pack’s command for one named test, unless the s
 
   // Then each root carries the command the red-proof recorder runs one test with
   assert.deepEqual(config.test, [
-    { pack: 'kotlin-spring', root: 'acme-api', run: ['./gradlew', 'test', '--tests', '{test}'] },
+    { pack: 'kotlin-spring', root: 'acme-api', run: ['./gradlew', 'test', '--tests', '{test}'], reports: 'build/test-results/test' },
     { pack: 'react', root: 'acme-web', run: ['npm', 'test', '--', '-t', '{test}'] },
   ])
 })

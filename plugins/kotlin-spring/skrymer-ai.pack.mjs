@@ -20,6 +20,8 @@ export default {
     { uses: 'gradle/actions/setup-gradle@v4' },
   ],
   test: ['./gradlew', 'test', '--tests', '{test}'],
+  // Where Gradle writes the JUnit reports the sign-off's red-proof reads.
+  testReports: 'build/test-results/test',
   tdd: {
     files: ['src/**/*.kt'],
     testCommands: [/\bgradlew\b[^;&|]*\b(?:test|check|build)\b/],

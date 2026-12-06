@@ -169,6 +169,7 @@ export async function mergeConfig(projectDir, pluginRoot, project, { missingRoot
     const build = stack.check === undefined ? fragment.check : validCommands(stack.check, `stacks.${pack}.check`, CHECK_EXAMPLE, errors)
     const linted = stack.lint === undefined ? fragment.lint : validLint(stack.lint, `stacks.${pack}.lint`, errors)
     const one = stack.test === undefined ? fragment.test : validTest(stack.test, `stacks.${pack}.test`, errors)
+    if (stack.testReports !== undefined && !isStrings([stack.testReports])) errors.push(`stacks.${pack}.testReports: expected the folder, relative to the root, a test command writes its JUnit reports to, such as 'build/test-results/test'.`)
     const groups = stack.format === undefined ? fragment.format : validFormat(stack.format, `stacks.${pack}.format`, errors)
     for (const root of roots) {
       if (!isDirectory(join(projectDir, root))) {
@@ -207,7 +208,9 @@ export async function mergeConfig(projectDir, pluginRoot, project, { missingRoot
         const run = chain && stack.lint === undefined ? () => chain.lint(hook) : () => hook
         lint.push({ pack, root: trimRoot(root), get run() { return run() } })
       }
-      if (one) test.push({ pack, root: trimRoot(root), run: ours(one, stack.test) })
+      // The folder a runner writes its JUnit reports to: the pack's for its own command, the stack's for one it names.
+      const reports = stack.test === undefined ? fragment.testReports : stack.testReports
+      if (one) test.push({ pack, root: trimRoot(root), run: ours(one, stack.test), ...(reports && { reports }) })
     }
   }
   tdd.push(...projectGlobs(project.tdd?.files, 'tdd.files', errors))

@@ -33,7 +33,7 @@ export default {
     },
   ],
   upstreamSkills: [{ source: 'shadcn/ui', skill: 'shadcn', when: 'components.json' }],
-  test: ['pnpm', 'exec', 'vitest', 'run', '-t', '{testPattern}'],
+  test: ['pnpm', 'exec', 'vitest', 'run', '-t', '{testPattern}', '--reporter=default', '--reporter=junit', '--outputFile.junit={report}'],
   check: [
     ['pnpm', 'lint'],
     ['pnpm', 'build'],
