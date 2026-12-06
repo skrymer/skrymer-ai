@@ -7,4 +7,4 @@ timeout_seconds: 180
 allowed_tools: [Read, Glob, Grep, Skill]
 ---
 
-Initech's release script, `scripts/release.mjs`, is plain Node with no framework. How do I read the version from package.json in it?
+Initech's Spring Boot invoice API returns 500 for an unknown invoice id. Make `GET /invoices/{id}` return 404 instead.
