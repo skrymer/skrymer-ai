@@ -49,10 +49,13 @@ export default defineConfig({
   },
   tracker: { kind: 'github', labels: { 'needs-triage': 'triage' } },
   domain: { contexts: ['.'] },
+  report: { redact: ['Globex'] },
 })
 ```
 
 `'skrymer-ai'` resolves to the plugin when a hook loads the file, so the project installs nothing. Each pack adds its stack's rules under every root it is given. Rule paths are matched against the file's path relative to the project root, and a file needs every skill whose rule it matches. If the config is invalid, the gates let writes through and tell you why.
+
+`report.redact` lists extra terms to take out of a report filed upstream on skrymer-ai, such as a client's brand. The report script already takes out the project's directory, remote, package and Gradle names, stack roots and paths ([ADR 0017](docs/adr/0017-problems-found-in-a-project-go-upstream-as-scrubbed-approved-issues.md)).
 
 ### Skill reminders and session context
 

@@ -90,6 +90,7 @@ export async function mergeConfig(projectDir, pluginRoot, project) {
   const check = []
   const lint = []
   const test = []
+  const stacks = []
   for (const [pack, stack] of Object.entries(project.stacks ?? {})) {
     const roots = stack?.roots
     if (!listOf(roots, (root) => typeof root === 'string')) {
@@ -118,6 +119,7 @@ export async function mergeConfig(projectDir, pluginRoot, project) {
         errors.push(`stacks.${pack}.roots: "${root}" does not exist in the project.`)
         continue
       }
+      stacks.push({ pack, root: trimRoot(root) })
       const under = (globs = []) => globs.map((glob) => `${globPrefix(root)}${glob}`)
       // A pack's own commands go through its toolchain; a stack's own run as the project wrote them.
       const chain = toolchain?.at(trimRoot(root), join(projectDir, root), projectDir)
@@ -178,9 +180,17 @@ export async function mergeConfig(projectDir, pluginRoot, project) {
       if (!isDirectory(join(projectDir, context))) contextErrors.push(`domain.contexts: "${context}" does not exist in the project.`)
     }
   }
+  const report = { redact: project.report?.redact ?? [] }
+  if (project.report !== undefined && (!isObject(project.report) || Object.keys(project.report).some((field) => field !== 'redact'))) {
+    contextErrors.push("report: expected { redact }, the terms to take out of an upstream report, such as { redact: ['Globex'] }.")
+    report.redact = []
+  } else if (!listOf(report.redact, (term) => typeof term === 'string' && term.trim())) {
+    contextErrors.push("report.redact: expected a list of terms to take out of an upstream report, such as ['Globex'].")
+    report.redact = []
+  }
   const signOff = validSignOff(project.signOff, { mutation, verify }, projectDir, errors, contextErrors)
   if (errors.length) return { errors }
-  return { config: { skills: { files, prompts }, tdd: { files: tdd, ignore: tddIgnore, testCommands }, format, duplication, mutation, verify, check, lint, test, signOff, tracker, domain, contextErrors } }
+  return { config: { stacks, skills: { files, prompts }, tdd: { files: tdd, ignore: tddIgnore, testCommands }, format, duplication, mutation, verify, check, lint, test, signOff, tracker, domain, report, contextErrors } }
 }
 
 /** The sign-off's gates in the order core runs them. A project selects among them and cannot reorder them. */
