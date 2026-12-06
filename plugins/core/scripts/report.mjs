@@ -11,7 +11,7 @@
  * The scrub takes out what identifies the project: its directory's name, its git remote's owner
  * and repo, the package and Gradle project names in its root and stack roots, the stack roots'
  * names, and the config's `report.redact` terms, case-insensitively. Paths go first: the
- * project's own becomes relative, any home directory `~`, and a stack root the name of its pack,
+ * project's own becomes relative, any person's home directory `~`, and a stack root the name of its pack,
  * so a path keeps its folders and file kind. skrymer-ai's own plugin, skill, agent and script
  * names are never taken out, even where a term is part of one.
  *
@@ -32,6 +32,16 @@ const PLUGIN_ROOT = resolve(dirname(SCRIPT), '..')
 const REDACTED = '<redacted>'
 const REPO = 'skrymer/skrymer-ai'
 const LABEL = 'needs-triage'
+/** A character a user name in a path can't hold: a separator, a space, a quote or punctuation that follows it. */
+const NOT_NAME = "[^/\\\\\\s'\"`():,;]"
+/** A user name in a path: up to two words, the second only when a folder follows. */
+const USER = `(?:${NOT_NAME}+ ${NOT_NAME}+(?=/)|${NOT_NAME}+)`
+/** The homes no person owns: GitHub's runner, and the shared folders of macOS and Windows. */
+const SHARED = `(?:runner|Shared|Public)(?!${NOT_NAME})`
+/** Any user's home on Linux or macOS, under WSL's drive mounts, Silverblue's /var/home or Solaris's /export/home. */
+const HOME_PATH = new RegExp(`(?<![\\w.-])(?:/mnt/[a-z])?(?:/var|/export)?/(?:home|Users)/(?!${SHARED})${USER}`, 'g')
+/** Any user's home on Windows. */
+const WINDOWS_HOME = new RegExp(`(?<![\\w.-])[A-Za-z]:\\\\Users\\\\(?!${SHARED})${USER}`, 'g')
 /** The first private-use code point, where held names start. */
 const HELD = 0xe000
 
@@ -97,8 +107,9 @@ async function scrubberFor(projectDir) {
   const paths = [
     { label: "the project's own path", pattern: new RegExp(`${escapeRegex(projectDir)}/`, 'g'), to: '' },
     { label: "the project's own path", pattern: new RegExp(`${escapeRegex(projectDir)}(?![\\w.-])`, 'g'), to: '.' },
-    { label: 'the home directory', pattern: new RegExp(`${escapeRegex(homedir())}(?![\\w.-])`, 'g'), to: '~' },
-    { label: 'a home directory', pattern: /(?<![\w.-])\/(?:home|Users)\/[^/\s'"`]+/g, to: '~' },
+    { label: 'a home directory', pattern: new RegExp(`${escapeRegex(homedir())}(?![\\w.-])`, 'g'), to: '~' },
+    { label: 'a home directory', pattern: HOME_PATH, to: '~' },
+    { label: 'a home directory', pattern: WINDOWS_HOME, to: '~' },
     ...(config?.stacks ?? [])
       .filter((stack) => stack.root)
       .sort((a, b) => b.root.length - a.root.length)

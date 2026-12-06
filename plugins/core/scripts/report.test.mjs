@@ -303,3 +303,32 @@ test('a home directory other than the current user’s is taken out too, on Linu
   // Then each home becomes ~ and no user name is left
   assert.match(body, /^Seen in ~\/notes\/a\.md and ~\/dev\/b\.ts\.$/m)
 })
+
+test('a home path is taken out whatever surrounds it, and a shared or CI home is left alone', () => {
+  // Given homes in parentheses and a PATH, under WSL, /var/home and Windows, with a space in the name, and two homes no person owns
+  const draft = {
+    ...STAMP_DRAFT,
+    body: 'See (/home/peter) and PATH=/home/peter:/usr/bin. Also /mnt/c/Users/peter/a.ts, /var/home/peter/b.ts, C:\\Users\\peter\\c.ts and /Users/John Smith/dev/d.ts. CI: /home/runner/work/x and /Users/Shared/y.',
+  }
+
+  // When it is scrubbed
+  const { body } = drafted(project(), draft)
+
+  // Then every personal home is ~, the punctuation stays, and the shared homes are whole
+  assert.match(body, /^See \(~\) and PATH=~:\/usr\/bin\. Also ~\/a\.ts, ~\/b\.ts, ~\\c\.ts and ~\/dev\/d\.ts\. CI: \/home\/runner\/work\/x and \/Users\/Shared\/y\.$/m)
+  assert.ok(!/peter|John|Smith/.test(body), body)
+})
+
+test('an approved text still holding another user’s home is not filed, and names it once', () => {
+  // Given an approved text whose edit brought back a home path
+  const gh = fakeGh()
+  const approved = { title: 'A refusal', body: 'Seen in /home/peter/notes.md.' }
+
+  // When it is filed
+  const { status, out } = runScript(SCRIPT, project(), ['file', jsonFile(approved)], gh.env)
+
+  // Then nothing is filed and the home is named once
+  assert.equal(status, 1, out)
+  assert.equal(gh.calls(), null)
+  assert.match(out, /still holds "a home directory"\. /)
+})

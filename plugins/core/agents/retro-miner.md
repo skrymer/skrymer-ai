@@ -38,13 +38,14 @@ whole.
    user's preference or correction goes to memory, as a feedback entry. A rule broken more than
    once goes to a guard test or hook, since prose did not hold it. A domain or design ruling goes
    to the ADR or `CONTEXT.md`. Name the file and the section.
-   A home inside an installed skrymer-ai plugin, a copy in Claude Code's plugin cache
-   (`~/.claude/plugins/cache/`) rather than a file in a working tree, is **upstream**: an edit there
-   is lost on the next update, so the lesson goes to skrymer-ai as an issue. Mark it upstream, name
+   A home inside an installed skrymer-ai plugin, a copy Claude Code manages under its plugins
+   directory (`~/.claude/plugins/`, or `$CLAUDE_CONFIG_DIR/plugins/`: the cache or the marketplace
+   clone), is **upstream**: an edit there is lost on the next update, so the lesson goes to
+   skrymer-ai as an issue. Mark it upstream, name
    the plugin and the file's path inside it, and give the issue's draft: a title, a body, its kind
    (hook, skill or agent), a minimal repro (the command, file path, config or prompt that shows
-   it) and the local workaround, or "None". In a working tree of skrymer-ai itself, its plugin
-   files are local homes like any other. A lesson about the project's own CLAUDE.md, config,
+   it) and the local workaround, or "None". In a clone of skrymer-ai that is being developed,
+   the repo this sign-off runs in, its plugin files are local homes like any other. A lesson about the project's own CLAUDE.md, config,
    skills or memory is never upstream.
 4. Whether it is already there: quote the existing text if so, and say whether the lesson sharpens
    it (replace), duplicates it (drop), or is new (add).
