@@ -23,10 +23,6 @@ const ALLOWED_GAPS = [
   'core/write-a-skill trigger',
   'kotlin-spring/backend-dev behaviour',
   'kotlin-spring/backend-dev trigger',
-  'react/component-testing behaviour',
-  'react/component-testing trigger',
-  'react/frontend-dev behaviour',
-  'react/frontend-dev trigger',
   'web-e2e/playwright-best-practices behaviour',
   'web-e2e/playwright-best-practices trigger',
 ]
