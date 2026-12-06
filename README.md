@@ -1,6 +1,18 @@
 # skrymer-ai
 
-A Claude Code plugin marketplace holding one AI-assisted development workflow, shared by every project that adopts it: test-first with an enforced TDD gate, decisions recorded as ADRs and a domain glossary, work planned as epics and vertical-slice issues, and a sign-off gate before anything is pushed.
+skrymer's own AI-assisted development workflow, as a Claude Code plugin marketplace. It encodes one developer's way of building software: test-first with an enforced TDD gate, decisions recorded as ADRs and a domain glossary, work planned as epics and vertical-slice issues, and a sign-off gate before anything is pushed. Every project that adopts it shares it.
+
+It is opinionated on purpose. Where a practice is one of the principles below, the workflow enforces it rather than offering it as an option. A project configures where things live and which extra checks it wants, never whether a principle applies.
+
+## Principles
+
+- **Test-first, always.** No production code lands without a failing test that drove it. The TDD gate judges every write to a gated file, and a shell write can't go around it.
+- **A test run's output is evidence.** It is read whole, never filtered, so a failing assertion is never mistaken for a compile error.
+- **Decisions and language are written down.** A decision goes in an ADR and a term in the domain glossary, and the code uses the glossary's words.
+- **Plans are talked through, then sliced.** A plan is settled in conversation, written as an epic, and split into thin vertical slices that each work end to end.
+- **Nothing is pushed unsigned.** Every change passes the sign-off. Its judges are fresh read-only agents, and the parts that keep it honest (the adversary, the acceptance ledger, the resolutions pass and the retro) can't be turned off.
+- **A web app has end-to-end tests.** E2e testing is part of every web app, not an option, and an acceptance criterion is done only once it has been walked in a browser. [#113](https://github.com/skrymer/skrymer-ai/issues/113) makes the react pack enforce it.
+- **The workflow holds itself to the same bar.** Its hooks are tested at the process boundary, and every skill has evals ([#105](https://github.com/skrymer/skrymer-ai/issues/105) enforces it).
 
 ## Plugins
 

@@ -3,7 +3,7 @@
   "owner": {
     "name": "skrymer"
   },
-  "description": "skrymer's Claude Code workflow: test-first with an enforced TDD gate, ADRs and a domain glossary, epic-to-issues planning, and a sign-off gate.",
+  "description": "skrymer's own opinionated Claude Code workflow: test-first with an enforced TDD gate, ADRs and a domain glossary, epic-to-issues planning, and a sign-off gate.",
   "plugins": [
     {
       "name": "core",
