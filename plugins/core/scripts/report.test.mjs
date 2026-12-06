@@ -311,8 +311,8 @@ test('a home path is taken out whatever surrounds it, and a shared or CI home is
     body: 'See (/home/peter) and PATH=/home/peter:/usr/bin. Also /mnt/c/Users/peter/a.ts, /var/home/peter/b.ts, C:\\Users\\peter\\c.ts and /Users/John Smith/dev/d.ts. CI: /home/runner/work/x and /Users/Shared/y.',
   }
 
-  // When it is scrubbed
-  const { body } = drafted(project(), draft)
+  // When it is scrubbed by a user whose own home is none of these, as CI's /home/runner would be
+  const { body } = drafted(project(), draft, { HOME: tempDir('home-') })
 
   // Then every personal home is ~, the punctuation stays, and the shared homes are whole
   assert.match(body, /^See \(~\) and PATH=~:\/usr\/bin\. Also ~\/a\.ts, ~\/b\.ts, ~\\c\.ts and ~\/dev\/d\.ts\. CI: \/home\/runner\/work\/x and \/Users\/Shared\/y\.$/m)
