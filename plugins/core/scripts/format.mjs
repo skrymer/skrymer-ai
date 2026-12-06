@@ -20,7 +20,7 @@ import { dirname, isAbsolute, join, matchesGlob, relative } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { spawnSync } from 'node:child_process'
 import { recordWrite } from './bash-write-check.mjs'
-import { loadConfig } from './config.mjs'
+import { loadConfigFor } from './config.mjs'
 
 const PLUGIN_ROOT = join(dirname(fileURLToPath(import.meta.url)), '..')
 const COMMAND_TIMEOUT_MS = 25_000
@@ -41,8 +41,7 @@ async function main() {
   const payload = JSON.parse(readFileSync(0, 'utf8'))
   const filePath = payload?.tool_input?.file_path
   if (typeof filePath !== 'string' || !existsSync(filePath)) return
-  const projectDir = process.env.CLAUDE_PROJECT_DIR
-  const { config } = await loadConfig(projectDir, PLUGIN_ROOT)
+  const { dir: projectDir, config } = await loadConfigFor(process.env.CLAUDE_PROJECT_DIR, filePath, PLUGIN_ROOT)
   if (!config) return
   // Before and after formatting, so a Bash call that overlaps either keeps the approved bytes.
   recordWrite(projectDir, filePath)

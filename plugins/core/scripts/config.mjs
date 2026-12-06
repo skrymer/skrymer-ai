@@ -3,9 +3,10 @@
  * fragments of the packs it enables. Every hook engine reads only the merged view.
  */
 
-import { existsSync, readdirSync, readFileSync, statSync } from 'node:fs'
+import { spawnSync } from 'node:child_process'
+import { existsSync, readdirSync, readFileSync, realpathSync, statSync } from 'node:fs'
 import { registerHooks } from 'node:module'
-import { basename, isAbsolute, join, matchesGlob, relative } from 'node:path'
+import { basename, dirname, isAbsolute, join, matchesGlob, relative, resolve } from 'node:path'
 import { pathToFileURL } from 'node:url'
 import { ENGINES } from './engines.mjs'
 import { TOOLCHAINS } from './toolchains.mjs'
@@ -42,6 +43,59 @@ export function ignores(file, ignore) {
   return ignore.some((glob) => glob === file || matchesGlob(file, glob))
 }
 
+/** The output of git with [args] in [dir], trimmed, or null when it fails. */
+function gitIn(dir, args) {
+  const run = spawnSync('git', ['-C', dir, ...args], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] })
+  return run.status === 0 ? run.stdout.trim() : null
+}
+
+/** [fn] remembering its answer for each argument, since a hook asks git about the same directories again. */
+const remembered = (fn) => {
+  const answers = new Map()
+  return (arg) => {
+    if (!answers.has(arg)) answers.set(arg, fn(arg))
+    return answers.get(arg)
+  }
+}
+
+/** `{ top, common }` for the repo holding [dir], both resolved: its work tree's top and its git common dir. Null outside a repo. */
+const repoOf = remembered((dir) => {
+  const [top, common] = gitIn(dir, ['rev-parse', '--show-toplevel', '--path-format=absolute', '--git-common-dir'])?.split('\n') ?? []
+  return top && common ? { top: realpathSync(top), common: realpathSync(common) } : null
+})
+
+/**
+ * The checkout of [projectDir]'s repo that holds [file]: the project itself, or the same folder in
+ * a worktree of it (one under `.claude/worktrees/` or anywhere else), found from the nearest
+ * directory of [file] that exists and spelled as [file] spells it. A file in a repo of its own,
+ * a submodule or a nested repo, or outside any repo, belongs to [projectDir], as it always has.
+ */
+export function projectFor(projectDir, file) {
+  let dir = dirname(resolve(projectDir, file))
+  while (!existsSync(dir) && dirname(dir) !== dir) dir = dirname(dir)
+  const project = existsSync(projectDir) ? repoOf(projectDir) : null
+  const holder = repoOf(dir)
+  if (!project || !holder || holder.top === project.top || holder.common !== project.common) return projectDir
+  // The worktree's top as [file] spells it, then the project's own folder within it.
+  let top = dir
+  while (realpathSync(top) !== holder.top && dirname(top) !== top) top = dirname(top)
+  const checkout = join(top, relative(project.top, realpathSync(projectDir)))
+  return existsSync(checkout) ? checkout : projectDir
+}
+
+/**
+ * `{ dir, config }` or `{ dir, errors }` for a hook acting on [file]: [dir] is the checkout that
+ * holds it ([projectFor]), and the config is its own, or [projectDir]'s when the checkout has
+ * none, with every root and path taken relative to the checkout. A root of the project's config
+ * that the checkout lacks, such as one an older branch doesn't have yet, is left out there rather
+ * than turning the gates off.
+ */
+export async function loadConfigFor(projectDir, file, pluginRoot) {
+  const dir = projectFor(projectDir, file)
+  const own = dir === projectDir || existsSync(join(dir, CONFIG_PATH))
+  return { dir, ...(await loadConfig(dir, pluginRoot, own ? dir : projectDir)) }
+}
+
 /**
  * `{ config }` with the merged view, `{ config: null }` when the project has no config, or
  * `{ errors }` naming each problem in words a person can act on. A bad `tracker` or `domain`
@@ -49,8 +103,9 @@ export function ignores(file, ignore) {
  * exist matters only to the sign-off, so each lands in `config.contextErrors` instead and leaves
  * every gate and rule in force.
  */
-export async function loadConfig(projectDir, pluginRoot) {
-  const file = join(projectDir, CONFIG_PATH)
+export async function loadConfig(projectDir, pluginRoot, configDir = projectDir) {
+  const borrowed = configDir !== projectDir
+  const file = join(configDir, CONFIG_PATH)
   if (!existsSync(file)) return { config: null }
   let project
   try {
@@ -62,7 +117,7 @@ export async function loadConfig(projectDir, pluginRoot) {
     return { errors: [`${CONFIG_PATH}: expected \`export default defineConfig({ … })\`.`] }
   }
   try {
-    return await mergeConfig(projectDir, pluginRoot, project)
+    return await mergeConfig(projectDir, pluginRoot, project, { missingRoots: borrowed })
   } catch (error) {
     // A shape no check catches must still come back as an error, so no hook goes silently off.
     return { errors: [`${CONFIG_PATH} does not load: ${reason(error)}`] }
@@ -74,9 +129,10 @@ const reason = (error) => String(error?.message ?? error)
 
 /**
  * [project], a config as its module exports it, merged over the packs it enables: `{ config }`
- * or `{ errors }`, as `loadConfig` gives them. Setup merges the config it is about to write.
+ * or `{ errors }`, as `loadConfig` gives them. With [missingRoots], a root that doesn't exist is
+ * left out rather than an error, for a checkout using another's config. Setup merges the config it is about to write.
  */
-export async function mergeConfig(projectDir, pluginRoot, project) {
+export async function mergeConfig(projectDir, pluginRoot, project, { missingRoots = false } = {}) {
   const errors = []
   const files = []
   const prompts = []
@@ -116,6 +172,7 @@ export async function mergeConfig(projectDir, pluginRoot, project) {
     const groups = stack.format === undefined ? fragment.format : validFormat(stack.format, `stacks.${pack}.format`, errors)
     for (const root of roots) {
       if (!isDirectory(join(projectDir, root))) {
+        if (missingRoots) continue
         errors.push(`stacks.${pack}.roots: "${root}" does not exist in the project.`)
         continue
       }

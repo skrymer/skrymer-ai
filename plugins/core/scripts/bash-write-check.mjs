@@ -29,7 +29,7 @@ import { spawnSync } from 'node:child_process'
 import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs'
 import { dirname, join, matchesGlob, relative } from 'node:path'
 import { fileURLToPath } from 'node:url'
-import { isTddGated, loadConfig } from './config.mjs'
+import { isTddGated, loadConfigFor } from './config.mjs'
 import { commandsOf } from './shell.mjs'
 
 const SCRIPT = fileURLToPath(import.meta.url)
@@ -167,15 +167,15 @@ function restore(top, path, before) {
   }
 }
 
-function snapshot(top, gated, id) {
-  const dir = join(stateDir(top), 'snapshots')
-  mkdirSync(dir, { recursive: true })
-  prune(dir)
+/** Writes to [file] the snapshot of the gated files in [top], the checkout of [checkout]. */
+function snapshot(top, gated, file, checkout) {
+  mkdirSync(dirname(file), { recursive: true })
+  prune(dirname(file))
   const paths = dirtyPaths(top).filter(gated)
   const unmerged = unmergedPaths(top)
   writeFileSync(
-    join(dir, `${id}.json`),
-    JSON.stringify({ head: headOf(top), bytes: hashes(top, paths, true), clean: hashes(top, paths, false), index: indexEntries(top, paths), unmerged: paths.filter((path) => unmerged.has(path)) })
+    file,
+    JSON.stringify({ dir: checkout, head: headOf(top), bytes: hashes(top, paths, true), clean: hashes(top, paths, false), index: indexEntries(top, paths), unmerged: paths.filter((path) => unmerged.has(path)) })
   )
 }
 
@@ -222,17 +222,21 @@ async function main() {
   const id = payload?.tool_use_id?.replace(/[^\w-]/g, '_')
   const projectDir = process.env.CLAUDE_PROJECT_DIR
   if (!id || !projectDir) return
-  const { config } = await loadConfig(projectDir, PLUGIN_ROOT)
+  // Snapshots live in the project's own git dir, so the check finds one whatever directory the command left the shell in.
+  const snapshots = join(stateDir(git(projectDir, ['rev-parse', '--show-toplevel']).trim()), 'snapshots')
+  const file = join(snapshots, `${id}.json`)
+  const pre = payload.hook_event_name === 'PreToolUse'
+  if (!pre && !existsSync(file)) return
+  const before = pre ? null : JSON.parse(readFileSync(file, 'utf8'))
+  if (!pre) rmSync(file)
+  // The checkout the command runs in: the project, or a worktree of it.
+  const { dir, config } = await loadConfigFor(projectDir, join(pre ? (payload.cwd ?? projectDir) : before.dir, '_'), PLUGIN_ROOT)
   if (!config) return
-  const top = git(projectDir, ['rev-parse', '--show-toplevel']).trim()
-  const gated = (path) => isTddGated(projectDir, join(top, path), config.tdd.files, config.tdd.ignore)
-  if (payload.hook_event_name === 'PreToolUse') return snapshot(top, gated, id)
-  const file = join(stateDir(top), 'snapshots', `${id}.json`)
-  if (!existsSync(file)) return
-  const before = JSON.parse(readFileSync(file, 'utf8'))
-  rmSync(file)
+  const top = git(dir, ['rev-parse', '--show-toplevel']).trim()
+  const gated = (path) => isTddGated(dir, join(top, path), config.tdd.files, config.tdd.ignore)
+  if (pre) return snapshot(top, gated, file, dir)
   try {
-    const { changed, committed, now, after } = check(top, projectDir, config, gated, before, payload.tool_input?.command ?? '')
+    const { changed, committed, now, after } = check(top, dir, config, gated, before, payload.tool_input?.command ?? '')
     if (!changed.length) return
     const restored = changed.filter((path) => !committed.includes(path))
     for (const path of restored) restore(top, path, before)

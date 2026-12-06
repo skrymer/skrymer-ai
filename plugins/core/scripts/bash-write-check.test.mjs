@@ -311,3 +311,26 @@ test('while a merge is stopped, a gated file it did not leave unmerged is still 
   assert.match(JSON.parse(stdout).reason, /web\/src\/cart\.ts/)
   assert.equal(read(dir, 'web/src/cart.ts'), 'export const total = 0\n')
 })
+
+test('a command run in a worktree of the project has its gated writes put back there', () => {
+  // Given a worktree of the project, where Bash runs
+  const dir = project()
+  const worktree = join(tempDir('bash-write-check-sibling-'), 'w1')
+  git(dir, 'worktree', 'add', '-q', '-b', 'w1', worktree)
+  const id = 'toolu_worktree'
+  const run = (event) =>
+    spawnSync('node', [HOOK], {
+      input: JSON.stringify({ hook_event_name: event, session_id: 'session-1', tool_use_id: id, tool_name: 'Bash', tool_input: { command: 'dd' }, cwd: worktree }),
+      encoding: 'utf8',
+      env: { ...process.env, ...GIT_ENV, CLAUDE_PROJECT_DIR: dir },
+    }).stdout
+
+  // When a command there overwrites a gated file
+  run('PreToolUse')
+  writeFileSync(join(worktree, 'web/src/cart.ts'), 'x\n')
+  const stdout = run('PostToolUse')
+
+  // Then the worktree's file is put back and named
+  assert.equal(read(worktree, 'web/src/cart.ts'), 'export const total = 0\n')
+  assert.match(JSON.parse(stdout).reason, /web\/src\/cart\.ts/)
+})

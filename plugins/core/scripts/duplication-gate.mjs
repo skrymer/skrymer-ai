@@ -27,7 +27,7 @@ import { tmpdir } from 'node:os'
 import { dirname, isAbsolute, join, matchesGlob, relative } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { branchOf } from './branch.mjs'
-import { availablePacks, ignores, loadConfig, loadPack, packDir } from './config.mjs'
+import { availablePacks, ignores, loadConfigFor, loadPack, packDir } from './config.mjs'
 
 const PLUGIN_ROOT = join(dirname(fileURLToPath(import.meta.url)), '..')
 const JSCPD = 'jscpd@5.4.0'
@@ -38,8 +38,7 @@ const TIMEOUT_MS = Number(process.env.SKRYMER_AI_DUPLICATION_GATE_TIMEOUT_MS) ||
 async function main() {
   const input = JSON.parse(readFileSync(0, 'utf8'))?.tool_input ?? {}
   if (typeof input.file_path !== 'string') return
-  const projectDir = process.env.CLAUDE_PROJECT_DIR
-  const { config, errors } = await loadConfig(projectDir, PLUGIN_ROOT)
+  const { dir: projectDir, config, errors } = await loadConfigFor(process.env.CLAUDE_PROJECT_DIR, input.file_path, PLUGIN_ROOT)
   if (!config && !errors) return
   const file = inside(projectDir, input.file_path)
   if (file === null) return

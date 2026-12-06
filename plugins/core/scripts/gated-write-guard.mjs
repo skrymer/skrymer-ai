@@ -11,7 +11,7 @@
 import { readFileSync } from 'node:fs'
 import { basename, dirname, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
-import { escapeRegex, isTddGated, loadConfig } from './config.mjs'
+import { escapeRegex, isTddGated, loadConfigFor, projectFor } from './config.mjs'
 import { commandsOf } from './shell.mjs'
 
 const PLUGIN_ROOT = join(dirname(fileURLToPath(import.meta.url)), '..')
@@ -27,13 +27,15 @@ const pathsIn = (text) => [...new Set([...(text.match(PATH_TOKEN) ?? []), ...[..
 
 const CD = /\bcd\s+(['"]?)([^\s;&|'"]+)\1/g
 
+/** The shell's directory and each directory [command] changes into. */
+const dirsOf = (command, cwd) => [cwd, ...[...command.matchAll(CD)].map(([, , dir]) => resolve(cwd, dir))]
+
 /**
- * Whether [token], a path as the command names it, is a gated file of the project, read
- * from the shell's directory or from any directory the command changes into.
+ * Whether [token], a path as the command names it, is a gated file of the checkout holding it,
+ * read from the shell's directory or from any directory the command changes into.
  */
-function isGated(token, command, { projectDir, cwd, globs, ignore }) {
-  const dirs = [cwd, ...[...command.matchAll(CD)].map(([, , dir]) => resolve(cwd, dir))]
-  return dirs.some((dir) => isTddGated(projectDir, resolve(dir, token), globs, ignore))
+function isGated(token, command, { cwd, gated }) {
+  return dirsOf(command, cwd).some((dir) => gated(resolve(dir, token)))
 }
 
 /** A `sed` or `perl` in-place edit, its flag spelled `-i`, `-Ei`, `-i.bak`, `-pi` or `--in-place`. */
@@ -118,14 +120,29 @@ async function main() {
   const command = payload?.tool_input?.command
   if (typeof command !== 'string') return
   const projectDir = process.env.CLAUDE_PROJECT_DIR
-  const { config, errors } = await loadConfig(projectDir, PLUGIN_ROOT)
+  const cwd = payload.cwd ?? projectDir
+  const { dir: home, config, errors } = await loadConfigFor(projectDir, join(cwd, '_'), PLUGIN_ROOT)
   if (errors) {
     const message = `skrymer-ai: the gated-write guard is off until the project config is fixed:\n${errors.join('\n')}`
     process.stdout.write(JSON.stringify({ systemMessage: message }))
     return
   }
   if (!config) return
-  const offending = offendingPaths(command, { projectDir, cwd: payload.cwd ?? projectDir, globs: config.tdd.files, ignore: config.tdd.ignore })
+  // Any path the command names may sit in a worktree of the project, with the roots taken there.
+  const checkouts = new Map([[home, config.tdd]])
+  const named = dirsOf(command, cwd).flatMap((dir) => [join(dir, '_'), ...command.split(/[\s'"=<>|;&()]+/).filter((word) => word.includes('/')).map((word) => resolve(dir, word))])
+  for (const file of named) {
+    const checkout = projectFor(projectDir, file)
+    if (checkouts.has(checkout)) continue
+    const { config: own } = await loadConfigFor(projectDir, file, PLUGIN_ROOT)
+    checkouts.set(checkout, own?.tdd ?? null)
+  }
+  const gated = (file) => {
+    const checkout = projectFor(projectDir, file)
+    const tdd = checkouts.get(checkout)
+    return tdd ? isTddGated(checkout, file, tdd.files, tdd.ignore) : isTddGated(home, file, config.tdd.files, config.tdd.ignore)
+  }
+  const offending = offendingPaths(command, { cwd, gated })
   if (offending.length === 0) return
   process.stdout.write(
     JSON.stringify({

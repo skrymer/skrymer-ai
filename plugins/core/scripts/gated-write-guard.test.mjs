@@ -5,6 +5,7 @@ import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { spawnSync } from 'node:child_process'
 import { tempDir } from './temp-dir.mjs'
+import { git } from './git-fixture.mjs'
 
 const HOOK = join(dirname(fileURLToPath(import.meta.url)), 'gated-write-guard.mjs')
 
@@ -414,3 +415,23 @@ for (const command of [
     assert.equal(result, true)
   })
 }
+
+test('a shell write to a gated file inside a worktree of the project is denied', () => {
+  // Given a project in git with a worktree that doesn't hold the untracked config
+  const project = acmeProject()
+  writeFileSync(join(project, '.gitignore'), '.claude/\n')
+  mkdirSync(join(project, 'acme-api', 'src'), { recursive: true })
+  writeFileSync(join(project, 'acme-api', 'build.gradle.kts'), '')
+  git(project, 'init', '-q', '-b', 'main')
+  git(project, 'add', '-A')
+  git(project, 'commit', '-qm', 'base')
+  git(project, 'worktree', 'add', '-q', '-b', 'w1', join(project, '.claude', 'worktrees', 'w1'))
+
+  // When commands write a gated file in it: run from the worktree, through a cd, and by its path from the project
+  const fromWorktree = denied(project, 'echo x > acme-api/src/main/kotlin/Invoice.kt', '.claude/worktrees/w1')
+  const throughCd = denied(project, 'cd .claude/worktrees/w1/acme-api && echo x > src/main/kotlin/Invoice.kt')
+  const byPath = denied(project, 'echo x > .claude/worktrees/w1/acme-api/src/main/kotlin/Invoice.kt')
+
+  // Then each is denied
+  assert.deepEqual([fromWorktree, throughCd, byPath], [true, true, true])
+})

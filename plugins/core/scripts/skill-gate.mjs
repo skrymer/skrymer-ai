@@ -11,7 +11,7 @@
 import { readFileSync } from 'node:fs'
 import { basename, dirname, isAbsolute, join, relative } from 'node:path'
 import { fileURLToPath } from 'node:url'
-import { loadConfig } from './config.mjs'
+import { loadConfigFor } from './config.mjs'
 
 const PLUGIN_ROOT = join(dirname(fileURLToPath(import.meta.url)), '..')
 
@@ -74,14 +74,14 @@ async function main() {
   const payload = JSON.parse(readFileSync(0, 'utf8'))
   const filePath = payload?.tool_input?.file_path
   if (typeof filePath !== 'string') return
-  const { config, errors } = await loadConfig(process.env.CLAUDE_PROJECT_DIR, PLUGIN_ROOT)
+  const { dir, config, errors } = await loadConfigFor(process.env.CLAUDE_PROJECT_DIR, filePath, PLUGIN_ROOT)
   if (errors) {
     const message = `skrymer-ai: the skill gate is off until the project config is fixed:\n${errors.join('\n')}`
     process.stdout.write(JSON.stringify({ systemMessage: message }))
     return
   }
   if (!config) return
-  const inProject = relative(process.env.CLAUDE_PROJECT_DIR, filePath)
+  const inProject = relative(dir, filePath)
   if (inProject.startsWith('..') || isAbsolute(inProject)) return
   const required = requiredSkills(config.skills.files, inProject)
   if (required.length === 0) return

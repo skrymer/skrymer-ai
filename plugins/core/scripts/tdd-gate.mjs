@@ -17,7 +17,7 @@ import { spawnSync } from 'node:child_process'
 import { readFileSync } from 'node:fs'
 import { basename, dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
-import { isTddGated, loadConfig } from './config.mjs'
+import { isTddGated, loadConfigFor } from './config.mjs'
 
 const PLUGIN_ROOT = join(dirname(fileURLToPath(import.meta.url)), '..')
 const PROBITY_CONFIG = join(PLUGIN_ROOT, 'scripts', 'probity.config.mjs')
@@ -29,14 +29,14 @@ async function main() {
   const input = readFileSync(0, 'utf8')
   const filePath = JSON.parse(input)?.tool_input?.file_path
   if (typeof filePath !== 'string') return
-  const { config, errors } = await loadConfig(process.env.CLAUDE_PROJECT_DIR, PLUGIN_ROOT)
+  const { dir, config, errors } = await loadConfigFor(process.env.CLAUDE_PROJECT_DIR, filePath, PLUGIN_ROOT)
   if (errors) {
     const message = `skrymer-ai: the TDD gate is off until the project config is fixed:\n${errors.join('\n')}`
     process.stdout.write(JSON.stringify({ systemMessage: message }))
     return
   }
   if (!config) return
-  if (!isTddGated(process.env.CLAUDE_PROJECT_DIR, filePath, config.tdd.files, config.tdd.ignore)) return
+  if (!isTddGated(dir, filePath, config.tdd.files, config.tdd.ignore)) return
   const [command, ...args] = (process.env.SKRYMER_AI_PROBITY?.trim() || PROBITY).split(/\s+/)
   const probity = spawnSync(command, [...args, '--agent', 'claude-code', '--config', PROBITY_CONFIG], {
     input,
