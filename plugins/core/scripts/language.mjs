@@ -4,12 +4,12 @@
  * of the context each lands in, so the language judge rules on a list rather than on whatever it
  * happens to notice.
  *
- *   node language.mjs [--prd <file>]
+ *   node language.mjs [--epic <file>]
  *
  * A new identifier is a type (class, interface, enum, object, type alias, record, struct, trait)
  * declared on a line the branch added, in a code file that isn't a test. It belongs to the
  * innermost domain context holding its file. A type named only in technical words (`HttpClient`,
- * `OrderService` minus `Order`) is left out. Each identifier, and with `--prd` each term the PRD
+ * `OrderService` minus `Order`) is left out. Each identifier, and with `--epic` each term the epic
  * puts in bold, is matched by its words against the glossary's terms (`**Term**:`) and their
  * `_Avoid_:` lists. A MISMATCH line is either a name using a term the glossary avoids or a name no
  * term covers; the language judge rules each one a missing term or a misnamed concept.
@@ -40,7 +40,7 @@ const TECHNICAL = new Set(
 class Stop extends Error {}
 
 async function main(argv, projectDir) {
-  const { values } = parseArgs({ args: argv, options: { prd: { type: 'string' } } })
+  const { values } = parseArgs({ args: argv, options: { epic: { type: 'string' } } })
   const { config, errors } = await loadConfig(projectDir, PLUGIN_ROOT)
   if (errors) throw new Stop(`the project config has errors:\n${errors.map((error) => `  ${error}`).join('\n')}`)
   const contexts = (config?.domain.contexts ?? ['.']).map(trimRoot).sort((a, b) => b.length - a.length)
@@ -69,15 +69,15 @@ async function main(argv, projectDir) {
     if (!mine.length) lines.push('  no new identifiers')
     mismatches += judge(mine.map(({ name, file, line }) => ({ name, where: `${file}:${line}` })), glossary, lines)
   }
-  let prdTerms = []
-  if (values.prd) {
-    const path = resolve(projectDir, values.prd)
-    if (!existsSync(path)) throw new Stop(`no PRD at ${values.prd}.`)
-    prdTerms = [...new Set([...readFileSync(path, 'utf8').matchAll(/\*\*([^*\n]+?)\*\*/g)].map((match) => match[1].trim()))].filter((term) => term.split(/\s+/).length <= 4)
-    lines.push(`PRD (${values.prd}):`)
-    mismatches += judge(prdTerms.map((name) => ({ name, where: values.prd, prd: true })), glossaries, lines)
+  let epicTerms = []
+  if (values.epic) {
+    const path = resolve(projectDir, values.epic)
+    if (!existsSync(path)) throw new Stop(`no epic at ${values.epic}.`)
+    epicTerms = [...new Set([...readFileSync(path, 'utf8').matchAll(/\*\*([^*\n]+?)\*\*/g)].map((match) => match[1].trim()))].filter((term) => term.split(/\s+/).length <= 4)
+    lines.push(`Epic (${values.epic}):`)
+    mismatches += judge(epicTerms.map((name) => ({ name, where: values.epic, epic: true })), glossaries, lines)
   }
-  const checked = values.prd ? `${count(identifiers.length, 'new identifier')} and ${count(prdTerms.length, 'PRD term')}` : count(identifiers.length, 'new identifier')
+  const checked = values.epic ? `${count(identifiers.length, 'new identifier')} and ${count(epicTerms.length, 'epic term')}` : count(identifiers.length, 'new identifier')
   lines.push(`${checked} checked: ${count(mismatches, 'mismatch', 'mismatches')}${mismatches ? ', each for the language judge' : ''}.`)
   process.stdout.write(`${lines.join('\n')}\n`)
 }
@@ -86,7 +86,7 @@ async function main(argv, projectDir) {
 function judge(names, glossary, lines) {
   let mismatches = 0
   const matches = []
-  for (const { name, where, prd } of names) {
+  for (const { name, where, epic } of names) {
     const words = wordsOf(name)
     if (glossary === null) {
       lines.push(`  MISMATCH ${name}  ${where}  the context has no glossary`)
@@ -99,7 +99,7 @@ function judge(names, glossary, lines) {
     if (avoided) {
       lines.push(`  MISMATCH ${name}  ${where}  uses "${avoided.phrase}", which the glossary’s **${avoided.term}** avoids`)
       mismatches++
-    } else if (term) matches.push(`${prd ? name : `${name} (${where})`} → **${term.term}**`)
+    } else if (term) matches.push(`${epic ? name : `${name} (${where})`} → **${term.term}**`)
     else {
       lines.push(`  MISMATCH ${name}  ${where}  names no term in the glossary`)
       mismatches++

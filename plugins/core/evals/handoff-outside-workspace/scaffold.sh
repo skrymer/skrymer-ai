@@ -7,8 +7,8 @@ import { defineConfig } from 'skrymer-ai'
 
 export default defineConfig({ tracker: { kind: 'local' } })
 JS
-mkdir -p docs/prd docs/adr .scratch/quote-cache/issues
-cat > docs/prd/quote-cache.md <<'MD'
+mkdir -p docs/epic docs/adr .scratch/quote-cache/issues
+cat > docs/epic/quote-cache.md <<'MD'
 # Quote cache
 
 Cache Globex quotes so checkout makes fewer calls. A cached quote is charged only until its expiry.

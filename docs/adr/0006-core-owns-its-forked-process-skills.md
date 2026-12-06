@@ -1,6 +1,6 @@
 # `core` owns its process skills, forked once from an upstream set
 
-`core`'s process skills (`tdd`, `grill-me`, `grill-with-docs`, `to-prd`, `to-issues`, `triage`, `handoff`, `diagnose`, `prototype`, `improve-codebase-architecture`, `write-a-skill`) are forked once from an MIT-licensed upstream set and then owned. They will diverge to fit this workflow, so no skill refers to, links to or tracks a skill in another repo. `THIRD-PARTY-NOTICES.md` carries the upstream copyright and licence, and it is the only place that names the upstream. The leak check enforces that.
+`core`'s process skills (`tdd`, `grill-me`, `grill-with-docs`, `to-epic`, `to-issues`, `triage`, `handoff`, `diagnose`, `prototype`, `improve-codebase-architecture`, `write-a-skill`) are forked once from an MIT-licensed upstream set and then owned. They will diverge to fit this workflow, so no skill refers to, links to or tracks a skill in another repo. `THIRD-PARTY-NOTICES.md` carries the upstream copyright and licence, and it is the only place that names the upstream. The leak check enforces that.
 
 References point from pack to `core`, never the other way. A `core` skill speaks of "your stack pack's playbook", and the stack-specific parts live in the packs: `kotlin-spring:backend-dev` maps each Detekt rule to a smell name in `core:tdd`'s refactoring guide. Adding a pack never means a `core` release.
 

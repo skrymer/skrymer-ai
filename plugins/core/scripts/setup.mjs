@@ -38,7 +38,7 @@ This project follows the skrymer-ai workflow. Its specifics (stack roots, TDD-ga
 
 - Build test-first, one red-green cycle at a time (\`/core:tdd\`). The TDD gate judges every write to a gated file.
 - Settle a plan by talking it through (\`/core:grill-with-docs\`), not with plan mode. Terms go in \`CONTEXT.md\`, decisions in \`docs/adr/\`.
-- Turn a settled plan into a PRD (\`/core:to-prd\`) and vertical-slice issues (\`/core:to-issues\`).
+- Turn a settled plan into an epic (\`/core:to-epic\`) and vertical-slice issues (\`/core:to-issues\`).
 - Fix a bug by reproducing it first (\`/core:diagnose\`), and hand work over with \`/core:handoff\`.
 ${SECTION_END}
 `

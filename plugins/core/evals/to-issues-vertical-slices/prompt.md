@@ -6,4 +6,4 @@ timeout_seconds: 400
 allowed_tools: [Read, Glob, Grep, Skill, Write, Edit]
 ---
 
-/core:to-issues Break docs/prd/quote-cache.md into issues.
+/core:to-issues Break docs/epic/quote-cache.md into issues.

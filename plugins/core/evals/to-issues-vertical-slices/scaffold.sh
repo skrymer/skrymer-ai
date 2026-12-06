@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# A PRD for Acme's quote cache, with a web UI, an API and a database behind it.
+# An epic for Acme's quote cache, with a web UI, an API and a database behind it.
 set -euo pipefail
 mkdir -p .claude
 cat > .claude/skrymer-ai.config.mjs <<'JS'
@@ -7,8 +7,8 @@ import { defineConfig } from 'skrymer-ai'
 
 export default defineConfig({ tracker: { kind: 'local' } })
 JS
-mkdir -p docs/prd src/api src/db src/web
-cat > docs/prd/quote-cache.md <<'MD'
+mkdir -p docs/epic src/api src/db src/web
+cat > docs/epic/quote-cache.md <<'MD'
 # Quote cache
 
 Acme's checkout calls Globex for a quote on every line, and Globex rate-limits us at peak.

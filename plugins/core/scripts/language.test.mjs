@@ -43,23 +43,23 @@ test('each new type the branch declares is matched against the glossary, and a m
   ])
 })
 
-test('the PRD’s terms are checked against the glossaries of the contexts the branch touches', () => {
-  // Given a branch with no new type, and a PRD naming a glossary term, an avoided term and a new one
+test('the epic’s terms are checked against the glossaries of the contexts the branch touches', () => {
+  // Given a branch with no new type, and an epic naming a glossary term, an avoided term and a new one
   const dir = project({ 'web/app/invoice.ts': 'export class Invoice {}\n// totals\n' })
-  writeFileSync(join(dir, 'prd.md'), '# Billing\n\nEach **Invoice** lists its **Rows**, and a **Tax Band** sets the rate.\n')
+  writeFileSync(join(dir, 'epic.md'), '# Billing\n\nEach **Invoice** lists its **Rows**, and a **Tax Band** sets the rate.\n')
 
-  // When the language is extracted with the PRD
-  const { out } = runScript(SCRIPT, dir, ['--prd', 'prd.md'])
+  // When the language is extracted with the epic
+  const { out } = runScript(SCRIPT, dir, ['--epic', 'epic.md'])
 
   // Then the avoided and the new terms are mismatches, and the known term isn't
   assert.deepEqual(out.trimEnd().split('\n').slice(1), [
     'context . (CONTEXT.md):',
     '  no new identifiers',
-    'PRD (prd.md):',
-    '  MISMATCH Rows  prd.md  uses "row", which the glossary’s **Line Item** avoids',
-    '  MISMATCH Tax Band  prd.md  names no term in the glossary',
+    'Epic (epic.md):',
+    '  MISMATCH Rows  epic.md  uses "row", which the glossary’s **Line Item** avoids',
+    '  MISMATCH Tax Band  epic.md  names no term in the glossary',
     '  matches: Invoice → **Invoice**',
-    '0 new identifiers and 3 PRD terms checked: 2 mismatches, each for the language judge.',
+    '0 new identifiers and 3 epic terms checked: 2 mismatches, each for the language judge.',
   ])
 })
 

@@ -20,6 +20,10 @@ Project-specific content (a project's name, domain, paths or rationale) inside s
 The ordered pass a functionally complete change goes through before it is committed and pushed. Core fixes the order of the gates. A project selects which **gates** run but cannot reorder them, and cannot turn off the parts that keep a run honest: the adversary, the acceptance ledger, the resolutions pass and the retro.
 _Avoid_: calling a single gate "the sign-off"; a project config that orders the gates.
 
+**Epic**:
+The document a settled plan becomes before it is split into vertical-slice issues: problem, solution, user stories, implementation and testing decisions, and what is out of scope. `/core:to-epic` writes it to the issue tracker, and `/core:to-issues` splits it. The language gate checks the terms it puts in bold.
+_Avoid_: PRD.
+
 **Gate**:
 One selectable check in the sign-off (verify, simplify, mutation, code-review, check-adrs, security, language). An engine gate (mutation, verify) runs once per stack root whose pack provides that engine. Selecting it with no such pack is a config error.
 

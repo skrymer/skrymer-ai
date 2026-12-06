@@ -1,23 +1,23 @@
 ---
-name: to-prd
-description: Turn the current conversation context into a PRD and publish it to the project issue tracker. Use when user wants to create a PRD from the current context.
+name: to-epic
+description: Turn the current conversation context into an epic and publish it to the project issue tracker. Use when user wants to create an epic from the current context.
 ---
 
-This skill takes the current conversation context and codebase understanding and produces a PRD. Do NOT interview the user — just synthesize what you already know.
+This skill takes the current conversation context and codebase understanding and produces an epic. Do NOT interview the user — just synthesize what you already know.
 
 The session's skrymer-ai context names the issue tracker, links how to use it, and maps the triage roles to this project's labels. If it is missing, tell the user to run `/core:setup`.
 
 ## Process
 
-1. Explore the repo to understand the current state of the codebase, if you haven't already. Use the vocabulary of the project's domain glossaries (`CONTEXT.md` in each domain context the session's skrymer-ai context lists) throughout the PRD, and respect any ADRs in the area you're touching.
+1. Explore the repo to understand the current state of the codebase, if you haven't already. Use the vocabulary of the project's domain glossaries (`CONTEXT.md` in each domain context the session's skrymer-ai context lists) throughout the epic, and respect any ADRs in the area you're touching.
 
 2. Sketch out the seams at which you're going to test the feature. Existing seams should be preferred to new ones. Use the highest seam possible. If new seams are needed, propose them at the highest point you can.
 
 Check with the user that these seams match their expectations.
 
-3. Write the PRD using the template below, then publish it to the project issue tracker. Apply the label mapped to the `ready-for-agent` role - no need for additional triage.
+3. Write the epic using the template below, then publish it to the project issue tracker. Apply the label mapped to the `ready-for-agent` role - no need for additional triage.
 
-<prd-template>
+<epic-template>
 
 ## Problem Statement
 
@@ -65,10 +65,10 @@ A list of testing decisions that were made. Include:
 
 ## Out of Scope
 
-A description of the things that are out of scope for this PRD.
+A description of the things that are out of scope for this epic.
 
 ## Further Notes
 
 Any further notes about the feature.
 
-</prd-template>
+</epic-template>

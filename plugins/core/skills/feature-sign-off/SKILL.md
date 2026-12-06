@@ -70,7 +70,7 @@ Run only the selected ones, in this order. Act on what each surfaces before star
    `sign-off.mjs check` passes.
 
 3. **code-review, security, check-adrs and language, in the judging message.** When language
-   is selected, first run `node <scripts>/language.mjs [--prd <file>]` and keep its output whole.
+   is selected, first run `node <scripts>/language.mjs [--epic <file>]` and keep its output whole.
    Commit, then launch in **one
    message**, all in the background, every brief pointing at that commit (`git diff <base> <commit>`, `git show <commit>:<path>`), never at
    the working tree:

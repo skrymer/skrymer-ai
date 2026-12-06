@@ -1,6 +1,6 @@
 # Third-party notices
 
-The process skills in `skills/` (`tdd`, `grill-me`, `grill-with-docs`, `to-prd`, `to-issues`, `triage`, `handoff`, `diagnose`, `prototype`, `improve-codebase-architecture` and `write-a-skill`) and the reference files in `reference/` were forked from [mattpocock/skills](https://github.com/mattpocock/skills) and have since been changed. They are used under the MIT License below.
+The process skills in `skills/` (`tdd`, `grill-me`, `grill-with-docs`, `to-epic` (forked as `to-prd`), `to-issues`, `triage`, `handoff`, `diagnose`, `prototype`, `improve-codebase-architecture` and `write-a-skill`) and the reference files in `reference/` were forked from [mattpocock/skills](https://github.com/mattpocock/skills) and have since been changed. They are used under the MIT License below.
 
 ```
 MIT License

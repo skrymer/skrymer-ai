@@ -10,8 +10,8 @@ move any file, in the repo or outside it. Run read-only shell commands only, apa
 `git fetch`, which touches nothing but remote refs.
 
 Your brief gives you the repo, the commit to judge and the one command that shows the change, the
-language script's output, and how to read the PRD, if there is one. The script lists every
-MISMATCH: a new type or PRD term set against the glossary (`CONTEXT.md`) of the context it lands
+language script's output, and how to read the epic, if there is one. The script lists every
+MISMATCH: a new type or epic term set against the glossary (`CONTEXT.md`) of the context it lands
 in, using a term the glossary avoids or naming no term at all. Read each glossary in full, the
 code each identifier names, and anything else you want.
 
@@ -33,5 +33,5 @@ word, and say plainly when neither ruling fits.
 ## Report
 
 One row per MISMATCH line, in the script's order: `| name | where | MISSING TERM or MISNAMED |
-evidence: the glossary line, the code line, the PRD line |`. Then the count of each ruling against
+evidence: the glossary line, the code line, the epic line |`. Then the count of each ruling against
 the script's mismatch count, which must be equal.

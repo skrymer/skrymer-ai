@@ -37,7 +37,7 @@ reads one from a file, for output too long to quote, such as the scope script's.
 | `memory` | The memory index's path, or none (retro miner) |
 | `docs` | The docs the plan names for the diagram auditor, from `signOff.diagrams` |
 | `language` | `language.mjs`'s output, whole (language judge) |
-| `prd` | How to read the PRD: its file, `gh issue view <n>`, or none |
+| `epic` | How to read the epic: its file, `gh issue view <n>`, or none |
 
 The blind arbiter's brief has no diff, by design: the working tree is not evidence for either
 position. A position carries what its agent cited, never your resolution row, and never a "for
