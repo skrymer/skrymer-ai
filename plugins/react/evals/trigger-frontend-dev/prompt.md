@@ -7,4 +7,4 @@ timeout_seconds: 180
 allowed_tools: [Read, Glob, Grep, Skill]
 ---
 
-In Initech's React app, add a search box to the contacts page that filters the list as the user types.
+Add a search box to the contacts page of Initech's React app, `src/pages/ContactsPage.tsx`, that filters the contact list as the user types.

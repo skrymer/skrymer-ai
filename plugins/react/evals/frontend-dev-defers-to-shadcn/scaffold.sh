@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # A tiny Vite + React app on shadcn/ui (a components.json and one ui component), with the shadcn
-# skill installed as a project skill. Dependencies are declared, not installed.
+# skill installed as a project skill. The eval sandbox doesn't load project skills, so the case
+# grades the component chosen, not a call to the skill. Dependencies are declared, not installed.
 set -euo pipefail
 mkdir -p src/components/ui src/lib .claude/skills/shadcn
 cat > package.json <<'JSON'
