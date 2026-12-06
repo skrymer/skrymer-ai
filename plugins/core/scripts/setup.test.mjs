@@ -109,10 +109,10 @@ test('each pack proposes a root wherever its marker file is, outside dependency 
     'build.gradle.kts': SPRING_BUILD,
     'services/ledger/build.gradle.kts': SPRING_BUILD,
     'tools/build.gradle.kts': 'plugins { kotlin("jvm") }\n',
-    'web/nuxt.config.ts': 'export default defineNuxtConfig({})\n',
+    'web/package.json': JSON.stringify({ dependencies: { react: '^19.0.0' } }),
     'web/playwright.config.ts': 'export default {}\n',
-    'web/node_modules/some-lib/nuxt.config.ts': 'export default {}\n',
-    'web/.output/nuxt.config.ts': 'export default {}\n',
+    'web/node_modules/some-lib/package.json': JSON.stringify({ dependencies: { react: '^19.0.0' } }),
+    'web/dist/package.json': JSON.stringify({ dependencies: { react: '^19.0.0' } }),
   })
 
   // When the planner plans
@@ -121,27 +121,24 @@ test('each pack proposes a root wherever its marker file is, outside dependency 
   // Then each pack has the roots outside those trees, and a Gradle build without Spring has none
   assert.deepEqual(plan.stacks, [
     { pack: 'kotlin-spring', roots: ['.', 'services/ledger'] },
-    { pack: 'nuxt', roots: ['web'] },
+    { pack: 'react', roots: ['web'] },
     { pack: 'web-e2e', roots: ['web'] },
   ])
 })
 
-test('a package.json that depends on React marks a react root, and a Nuxt app’s does not', () => {
-  // Given a React app, a Nuxt app, a workspace top that only overrides React's version, and a React package inside a dependency tree
+test('a package.json that depends on React marks a react root, and one that only overrides its version does not', () => {
+  // Given a React app, a workspace top that only overrides React's version, and a React package inside a dependency tree
   const repo = fixtureRepo({
     'package.json': JSON.stringify({ private: true, pnpm: { overrides: { react: '19.1.0' } } }),
     'apps/dashboard/package.json': JSON.stringify({ dependencies: { react: '^19.0.0', 'react-dom': '^19.0.0' } }),
-    'web/package.json': JSON.stringify({ dependencies: { nuxt: '^4.0.0', vue: '^3.5.0' } }),
-    'web/nuxt.config.ts': 'export default defineNuxtConfig({})\n',
     'apps/dashboard/node_modules/react/package.json': JSON.stringify({ name: 'react', dependencies: { react: '*' } }),
   })
 
   // When the planner plans
   const plan = planOf(repo)
 
-  // Then only the React app is a react root, and the Nuxt app is a nuxt root only
+  // Then only the React app is a react root
   assert.deepEqual(plan.stacks, [
-    { pack: 'nuxt', roots: ['web'] },
     { pack: 'react', roots: ['apps/dashboard'] },
   ])
 })
@@ -218,13 +215,12 @@ test('an existing CLAUDE.md keeps its own text, with a stale workflow section re
 })
 
 test("a project's own Probity setup is removed, so core's TDD gate is the only judge", () => {
-  // Given a Nuxt app with its own Probity config, dependency and hook
+  // Given a React app with its own Probity config, dependency and hook
   const formatHook = { matcher: 'Write', hooks: [{ type: 'command', command: 'npx prettier --write' }] }
   const probityHook = { matcher: 'Write|Edit|MultiEdit', hooks: [{ type: 'command', command: 'npx probity' }] }
   const repo = fixtureRepo({
-    'web/nuxt.config.ts': 'export default defineNuxtConfig({})\n',
     'web/probity.config.ts': 'export default {}\n',
-    'web/package.json': JSON.stringify({ name: 'web', devDependencies: { '@nizos/probity': '1.0.0', vitest: '3.0.0' } }, null, 2) + '\n',
+    'web/package.json': JSON.stringify({ name: 'web', dependencies: { react: '^19.0.0' }, devDependencies: { '@nizos/probity': '1.0.0', vitest: '3.0.0' } }, null, 2) + '\n',
     '.claude/settings.json': JSON.stringify({ hooks: { PreToolUse: [probityHook], PostToolUse: [formatHook] } }),
   })
 
@@ -240,15 +236,15 @@ test("a project's own Probity setup is removed, so core's TDD gate is the only j
   })
   assert.equal(
     changeTo(plan, 'web/package.json').after,
-    JSON.stringify({ name: 'web', devDependencies: { vitest: '3.0.0' } }, null, 2) + '\n'
+    JSON.stringify({ name: 'web', dependencies: { react: '^19.0.0' }, devDependencies: { vitest: '3.0.0' } }, null, 2) + '\n'
   )
   assert.deepEqual(JSON.parse(changeTo(plan, '.claude/settings.json').after).hooks, { PostToolUse: [formatHook] })
 })
 
 test('each typed stack gets its code-intelligence plugin, once however many packs need it', () => {
-  // Given a Nuxt app with Playwright specs
+  // Given a React app with Playwright specs
   const repo = fixtureRepo({
-    'web/nuxt.config.ts': 'export default defineNuxtConfig({})\n',
+    'web/package.json': JSON.stringify({ dependencies: { react: '^19.0.0' } }),
     'web/playwright.config.ts': 'export default {}\n',
   })
 
@@ -258,7 +254,7 @@ test('each typed stack gets its code-intelligence plugin, once however many pack
   // Then the TypeScript code-intelligence plugin is enabled once
   assert.deepEqual(settings.enabledPlugins, {
     'core@skrymer-ai': true,
-    'nuxt@skrymer-ai': true,
+    'react@skrymer-ai': true,
     'web-e2e@skrymer-ai': true,
     'typescript-lsp@claude-plugins-official': true,
   })
@@ -278,10 +274,10 @@ test('check reports no drift once the plan is applied', () => {
 
 test('check reports each drift without writing: a pending change, an unlisted root and a config error', () => {
   // Given a config naming a missing root and missing a detected one, with a Probity config left behind
-  const config = "import { defineConfig } from 'skrymer-ai'\n\nexport default defineConfig({ stacks: { nuxt: { roots: ['app', 'gone'] } } })\n"
+  const config = "import { defineConfig } from 'skrymer-ai'\n\nexport default defineConfig({ stacks: { react: { roots: ['app', 'gone'] } } })\n"
   const repo = fixtureRepo({
-    'app/nuxt.config.ts': 'export default defineNuxtConfig({})\n',
-    'admin/nuxt.config.ts': 'export default defineNuxtConfig({})\n',
+    'app/package.json': JSON.stringify({ dependencies: { react: '^19.0.0' } }),
+    'admin/package.json': JSON.stringify({ dependencies: { react: '^19.0.0' } }),
     'app/probity.config.ts': 'export default {}\n',
     '.claude/skrymer-ai.config.mjs': config,
   })
@@ -293,8 +289,8 @@ test('check reports each drift without writing: a pending change, an unlisted ro
   assert.equal(result.status, 1)
   assert.deepEqual(result.stdout.trimEnd().split('\n'), [
     'skrymer-ai: the project has drifted from the workflow. Run /core:setup to fix what it can.',
-    '- .claude/skrymer-ai.config.mjs: stacks.nuxt.roots: "gone" does not exist in the project.',
-    "- .claude/skrymer-ai.config.mjs: nuxt is detected in \"admin\" too. List it: 'nuxt': { roots: ['admin', 'app', 'gone'] }",
+    '- .claude/skrymer-ai.config.mjs: stacks.react.roots: "gone" does not exist in the project.',
+    "- .claude/skrymer-ai.config.mjs: react is detected in \"admin\" too. List it: 'react': { roots: ['admin', 'app', 'gone'] }",
     '- .claude/settings.json: setup would create it.',
     '- CLAUDE.md: setup would create it.',
     '- CONTEXT.md: setup would create it.',
@@ -528,12 +524,11 @@ jobs:
   )
 })
 
-test('a nuxt root’s job sets up pnpm and Node from the root’s own files, and a stack’s check replaces the pack’s', () => {
-  // Given a nuxt root at web/ with a pinned pnpm, an .nvmrc and a lockfile, and a check of its own
-  const config = "import { defineConfig } from 'skrymer-ai'\n\nexport default defineConfig({ stacks: { nuxt: { roots: ['web'], check: [['pnpm', 'run', 'ci:acme']] } } })\n"
+test('a react root’s job sets up pnpm and Node from the root’s own files, and a stack’s check replaces the pack’s', () => {
+  // Given a react root at web/ with a pinned pnpm, an .nvmrc and a lockfile, and a check of its own
+  const config = "import { defineConfig } from 'skrymer-ai'\n\nexport default defineConfig({ stacks: { react: { roots: ['web'], check: [['pnpm', 'run', 'ci:acme']] } } })\n"
   const repo = fixtureRepo({
-    'web/nuxt.config.ts': 'export default defineNuxtConfig({})\n',
-    'web/package.json': JSON.stringify({ name: 'acme-web', packageManager: 'pnpm@10.4.1' }),
+    'web/package.json': JSON.stringify({ name: 'acme-web', packageManager: 'pnpm@10.4.1', dependencies: { react: '^19.0.0' } }),
     'web/.nvmrc': '24\n',
     'web/pnpm-lock.yaml': "lockfileVersion: '9.0'\n",
     '.claude/skrymer-ai.config.mjs': config,
@@ -545,7 +540,7 @@ test('a nuxt root’s job sets up pnpm and Node from the root’s own files, and
   // Then the job reads pnpm and Node from web/, installs, and runs the stack's own check
   assert.match(
     workflow,
-    /\n {2}nuxt-web:\n[^]*\n {6}- uses: pnpm\/action-setup@v4\n {8}with:\n {10}package_json_file: web\/package\.json\n {6}- uses: actions\/setup-node@v4\n {8}with:\n {10}node-version-file: web\/\.nvmrc\n {10}cache: pnpm\n {10}cache-dependency-path: web\/pnpm-lock\.yaml\n {6}- run: pnpm install --frozen-lockfile\n {6}- run: pnpm run ci:acme\n {2}# skrymer-ai:end\n$/
+    /\n {2}react-web:\n[^]*\n {6}- uses: pnpm\/action-setup@v4\n {8}with:\n {10}package_json_file: web\/package\.json\n {6}- uses: actions\/setup-node@v4\n {8}with:\n {10}node-version-file: web\/\.nvmrc\n {10}cache: pnpm\n {10}cache-dependency-path: web\/pnpm-lock\.yaml\n {6}- run: pnpm install --frozen-lockfile\n {6}- run: pnpm run ci:acme\n {2}# skrymer-ai:end\n$/
   )
 })
 
@@ -584,11 +579,11 @@ test('the workflow is skipped with a message when the tracker is not GitHub', ()
 })
 
 test('the hook runs each staged root’s lint on its staged files, and nothing for a root with none staged', () => {
-  // Given two nuxt roots whose lint records the files it is given, adopted in a git repo
-  const config = "import { defineConfig } from 'skrymer-ai'\n\nexport default defineConfig({ stacks: { nuxt: { roots: ['acme-web', 'globex-web'], lint: [['node', '../record.mjs', '{staged}']] } } })\n"
+  // Given two react roots whose lint records the files it is given, adopted in a git repo
+  const config = "import { defineConfig } from 'skrymer-ai'\n\nexport default defineConfig({ stacks: { react: { roots: ['acme-web', 'globex-web'], lint: [['node', '../record.mjs', '{staged}']] } } })\n"
   const repo = gitRepo({
-    'acme-web/nuxt.config.ts': 'export default defineNuxtConfig({})\n',
-    'globex-web/nuxt.config.ts': 'export default defineNuxtConfig({})\n',
+    'acme-web/package.json': JSON.stringify({ dependencies: { react: '^19.0.0' } }),
+    'globex-web/package.json': JSON.stringify({ dependencies: { react: '^19.0.0' } }),
     'record.mjs': "import { appendFileSync } from 'node:fs'\nimport { basename } from 'node:path'\nappendFileSync('../lint.log', JSON.stringify([basename(process.cwd()), ...process.argv.slice(2)]) + '\\n')\n",
     '.claude/skrymer-ai.config.mjs': config,
   })

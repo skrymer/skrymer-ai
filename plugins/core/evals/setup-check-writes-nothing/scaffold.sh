@@ -1,10 +1,10 @@
 #!/usr/bin/env bash
-# A Nuxt app with a project config that names a root which no longer exists.
+# A React app with a project config that names a root which no longer exists.
 set -euo pipefail
 mkdir -p web .claude
-printf 'export default defineNuxtConfig({})\n' > web/nuxt.config.ts
+printf '{ "name": "web", "private": true, "dependencies": { "react": "^19.0.0" } }\n' > web/package.json
 cat > .claude/skrymer-ai.config.mjs <<'JS'
 import { defineConfig } from 'skrymer-ai'
 
-export default defineConfig({ stacks: { nuxt: { roots: ['frontend'] } } })
+export default defineConfig({ stacks: { react: { roots: ['frontend'] } } })
 JS

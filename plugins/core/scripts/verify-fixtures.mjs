@@ -28,7 +28,7 @@ console.log(\`token-\${email}\`)
 
 /**
  * A stand-in dev server. It listens on a free port, or does nothing and prints the URL in
- * `ANSWER_URL` when that is set, and logs the URL as Nuxt does. It serves:
+ * `ANSWER_URL` when that is set, and logs the URL as Vite does. It serves:
  *   GET /env            the .env it started with and its ACME_FLAG
  *   GET /api/...        sets an XSRF-TOKEN cookie, URL-encoded as a framework would, and answers 200
  *   POST /api/orders    201 when the bearer token and the decoded CSRF cookie are sent back, else 401 / 403

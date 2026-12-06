@@ -7,9 +7,9 @@ select says so. Figures are the saved output's own counts.
 ```
 ## Feature sign-off: <change or issue>
 
-check          ✅ kotlin-spring (api), nuxt (web) built and tested before any agent
+check          ✅ kotlin-spring (api), react (web) built and tested before any agent
 simplify       ✅ 1 cleanup applied (one formatter for both totals)
-mutation       ⚠️ nuxt (web): 29 mutants, 27 detected → 1 real gap (test added), 1 equivalent
+mutation       ⚠️ react (web): 29 mutants, 27 detected → 1 real gap (test added), 1 equivalent
 code-review    ⚠️ 2 findings → both fixed; 1 dismissed (ADR 0004, quoted in the pack)
   adversary    ✅ SHOULD MERGE; closest attack: "unreachable from the UI" (the cart posts it)
   acceptance   ⚠️ 6 criteria: 4 MET (AC-3 by probe → verify) · 1 PARTIAL → fixed · 1 MISSING → test added
@@ -24,7 +24,7 @@ verify         ✅ desktop + phone: qty 0 ✅ · qty 999 ✅ · AC-3 probe "Ün�
 resolutions′   not re-run (verify changed no code)
 
 check green again. Committed and pushed to <branch>.
-retro          2 lessons → nuxt engine notes (Stryker skips templates), 1 memory entry
+retro          2 lessons → react engine notes (Stryker skips type-only files), 1 memory entry
 ```
 
 A gate not selected reads `<gate>  not selected`. A SKIPPED ledger reads

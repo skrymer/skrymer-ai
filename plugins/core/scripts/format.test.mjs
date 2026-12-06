@@ -28,7 +28,7 @@ import { defineConfig } from 'skrymer-ai'
 export default defineConfig(${body})
 `
 
-const nuxtConfig = configOf(`{ stacks: { nuxt: { roots: ['acme-web'] } } }`)
+const reactConfig = configOf(`{ stacks: { react: { roots: ['acme-web'] } } }`)
 
 /**
  * A directory of stand-in commands, one per name in [commands], each appending its working
@@ -75,27 +75,9 @@ function runHook(project, file, bin, tool = 'Write') {
 
 const prettier = ['pnpm', 'exec', 'prettier', '--write', '--log-level', 'warn']
 
-test('writing a .vue file under a nuxt root runs prettier then eslint on it, in the root', () => {
+test('editing a JSON file under a react root runs prettier alone', () => {
   // Given
-  const project = fixtureProject(nuxtConfig, ['acme-web/app/components/InvoiceList.vue'])
-  const { bin, runs } = fakeCommands(['pnpm'])
-
-  // When
-  const { status, stdout } = runHook(project, 'acme-web/app/components/InvoiceList.vue', bin)
-
-  // Then
-  assert.equal(status, 0)
-  assert.equal(stdout, '')
-  const file = join(project, 'acme-web/app/components/InvoiceList.vue')
-  assert.deepEqual(runs(), [
-    { cwd: join(project, 'acme-web'), args: [...prettier, file] },
-    { cwd: join(project, 'acme-web'), args: ['pnpm', 'exec', 'eslint', '--fix', file] },
-  ])
-})
-
-test('editing a JSON file under a nuxt root runs prettier alone', () => {
-  // Given
-  const project = fixtureProject(nuxtConfig, ['acme-web/i18n/en.json'])
+  const project = fixtureProject(reactConfig, ['acme-web/i18n/en.json'])
   const { bin, runs } = fakeCommands(['pnpm'])
 
   // When
@@ -124,11 +106,11 @@ test('writing a .tsx file under a react root runs prettier then eslint on it, in
 
 test('a file outside every root is untouched', () => {
   // Given
-  const project = fixtureProject(nuxtConfig, ['acme-web/app/app.vue', 'acme-docs/Overview.vue'])
+  const project = fixtureProject(reactConfig, ['acme-web/src/App.tsx', 'acme-docs/Overview.tsx'])
   const { bin, runs } = fakeCommands(['pnpm'])
 
   // When
-  const { status } = runHook(project, 'acme-docs/Overview.vue', bin)
+  const { status } = runHook(project, 'acme-docs/Overview.tsx', bin)
 
   // Then
   assert.equal(status, 0)
@@ -137,7 +119,7 @@ test('a file outside every root is untouched', () => {
 
 test('a file under a root that no format group covers is untouched', () => {
   // Given
-  const project = fixtureProject(nuxtConfig, ['acme-web/public/logo.svg'])
+  const project = fixtureProject(reactConfig, ['acme-web/public/logo.svg'])
   const { bin, runs } = fakeCommands(['pnpm'])
 
   // When
@@ -150,27 +132,27 @@ test('a file under a root that no format group covers is untouched', () => {
 test('a stack’s own format runs in place of its pack’s', () => {
   // Given
   const project = fixtureProject(
-    configOf(`{ stacks: { nuxt: { roots: ['acme-web'], format: [{ files: ['**/*.vue'], run: [['biome', 'format', '--write']] }] } } }`),
-    ['acme-web/app/app.vue']
+    configOf(`{ stacks: { react: { roots: ['acme-web'], format: [{ files: ['**/*.tsx'], run: [['biome', 'format', '--write']] }] } } }`),
+    ['acme-web/src/App.tsx']
   )
   const { bin, runs } = fakeCommands(['pnpm', 'biome'])
 
   // When
-  runHook(project, 'acme-web/app/app.vue', bin)
+  runHook(project, 'acme-web/src/App.tsx', bin)
 
   // Then
   assert.deepEqual(runs(), [
-    { cwd: join(project, 'acme-web'), args: ['biome', 'format', '--write', join(project, 'acme-web/app/app.vue')] },
+    { cwd: join(project, 'acme-web'), args: ['biome', 'format', '--write', join(project, 'acme-web/src/App.tsx')] },
   ])
 })
 
 test('a formatter that fails still lets the next one run, and the hook stays quiet', () => {
   // Given
-  const project = fixtureProject(nuxtConfig, ['acme-web/app/app.vue'])
+  const project = fixtureProject(reactConfig, ['acme-web/src/App.tsx'])
   const { bin, runs } = fakeCommands(['pnpm'], 2)
 
   // When
-  const { status, stdout } = runHook(project, 'acme-web/app/app.vue', bin)
+  const { status, stdout } = runHook(project, 'acme-web/src/App.tsx', bin)
 
   // Then
   assert.equal(status, 0)
@@ -181,13 +163,13 @@ test('a formatter that fails still lets the next one run, and the hook stays qui
 test('a formatter that is not installed is skipped without an error', () => {
   // Given
   const project = fixtureProject(
-    configOf(`{ stacks: { nuxt: { roots: ['acme-web'], format: [{ files: ['**/*.vue'], run: [['acme-no-such-formatter']] }] } } }`),
-    ['acme-web/app/app.vue']
+    configOf(`{ stacks: { react: { roots: ['acme-web'], format: [{ files: ['**/*.tsx'], run: [['acme-no-such-formatter']] }] } } }`),
+    ['acme-web/src/App.tsx']
   )
   const { bin } = fakeCommands([])
 
   // When
-  const { status, stdout } = runHook(project, 'acme-web/app/app.vue', bin)
+  const { status, stdout } = runHook(project, 'acme-web/src/App.tsx', bin)
 
   // Then
   assert.equal(status, 0)
@@ -196,14 +178,14 @@ test('a formatter that is not installed is skipped without an error', () => {
 
 test('a project without a config, or with one that does not validate, formats nothing', () => {
   // Given
-  const bare = fixtureProject(undefined, ['acme-web/app/app.vue'])
-  const broken = fixtureProject(configOf(`{ stacks: { nuxt: { roots: ['acme-web'], format: 'prettier' } } }`), [
-    'acme-web/app/app.vue',
+  const bare = fixtureProject(undefined, ['acme-web/src/App.tsx'])
+  const broken = fixtureProject(configOf(`{ stacks: { react: { roots: ['acme-web'], format: 'prettier' } } }`), [
+    'acme-web/src/App.tsx',
   ])
   const { bin, runs } = fakeCommands(['pnpm'])
 
   // When
-  const results = [runHook(bare, 'acme-web/app/app.vue', bin), runHook(broken, 'acme-web/app/app.vue', bin)]
+  const results = [runHook(bare, 'acme-web/src/App.tsx', bin), runHook(broken, 'acme-web/src/App.tsx', bin)]
 
   // Then
   assert.deepEqual(
@@ -215,11 +197,11 @@ test('a project without a config, or with one that does not validate, formats no
 
 test('a file that is gone by the time the hook runs is not formatted', () => {
   // Given
-  const project = fixtureProject(nuxtConfig, ['acme-web/app/app.vue'])
+  const project = fixtureProject(reactConfig, ['acme-web/src/App.tsx'])
   const { bin, runs } = fakeCommands(['pnpm'])
 
   // When
-  runHook(project, 'acme-web/app/Gone.vue', bin)
+  runHook(project, 'acme-web/src/Gone.tsx', bin)
 
   // Then
   assert.deepEqual(runs(), [])

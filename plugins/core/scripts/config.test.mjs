@@ -43,13 +43,13 @@ test('a stack named when no packs are installed beside core says there are none'
   const lonelyCore = join(tempDir('config-plugins-'), 'core')
   mkdirSync(lonelyCore)
   writeFileSync(join(lonelyCore, 'skrymer-ai.pack.mjs'), 'export default {}\n')
-  const project = fixtureProject(configOf(`{ stacks: { nuxt: { roots: ['acme-web'] } } }`), ['acme-web'])
+  const project = fixtureProject(configOf(`{ stacks: { react: { roots: ['acme-web'] } } }`), ['acme-web'])
 
   // When the config is loaded
   const result = await loadConfig(project, lonelyCore)
 
   // Then the error says no packs are installed beside core
-  assert.deepEqual(result, { errors: ['stacks: there is no pack "nuxt". No packs are installed beside core.'] })
+  assert.deepEqual(result, { errors: ['stacks: there is no pack "react". No packs are installed beside core.'] })
 })
 
 test('a root that does not exist is an error naming the root and its stack', async () => {
@@ -497,9 +497,9 @@ test('a format that is not a list of groups is an error, not a formatter that ne
   })
 })
 
-test('a nuxt stack formats script and Vue files with prettier then eslint, and other text with prettier alone', async () => {
+test('a react stack formats script and JSX files with prettier then eslint, and other text with prettier alone', async () => {
   // Given
-  const project = fixtureProject(configOf(`{ stacks: { nuxt: { roots: ['acme-web'] } } }`), ['acme-web'])
+  const project = fixtureProject(configOf(`{ stacks: { react: { roots: ['acme-web'] } } }`), ['acme-web'])
 
   // When
   const { config } = await loadConfig(project, PLUGIN_ROOT)
@@ -510,7 +510,7 @@ test('a nuxt stack formats script and Vue files with prettier then eslint, and o
     {
       root: 'acme-web',
       groups: [
-        { files: ['**/*.{js,mjs,cjs,ts,mts,cts,vue}'], run: [prettier, ['pnpm', 'exec', 'eslint', '--fix']] },
+        { files: ['**/*.{js,mjs,cjs,jsx,ts,mts,cts,tsx}'], run: [prettier, ['pnpm', 'exec', 'eslint', '--fix']] },
         { files: ['**/*.{json,css,md,yml,yaml}'], run: [prettier] },
       ],
     },
@@ -557,8 +557,8 @@ test('a pack’s mutation engine lands under every one of its roots, with a stac
 })
 
 test('a pack naming the stryker engine gets core’s Stryker parsing', async () => {
-  // Given a config enabling nuxt and react, whose fragments name stryker and carry no parser
-  const project = fixtureProject(configOf(`{ stacks: { nuxt: { roots: ['acme-web'] }, react: { roots: ['globex-web'] } } }`), ['acme-web', 'globex-web'])
+  // Given a config enabling react at two roots, whose fragment names stryker and carries no parser
+  const project = fixtureProject(configOf(`{ stacks: { react: { roots: ['acme-web', 'globex-web'] } } }`), ['acme-web', 'globex-web'])
 
   // When the config is loaded
   const { config } = await loadConfig(project, PLUGIN_ROOT)
@@ -626,9 +626,9 @@ test('a project tdd.ignore that is not a list of globs is an error', async () =>
 })
 
 test('a mutation override with a run that never names the targets, a bad report or a bad memory cap is an error per field', async () => {
-  // Given a nuxt stack whose override would sweep the whole surface, names no report path and caps memory in words
+  // Given a react stack whose override would sweep the whole surface, names no report path and caps memory in words
   const project = fixtureProject(
-    configOf(`{ stacks: { nuxt: { roots: ['acme-web'], mutation: { run: ['pnpm', 'test:mutation'], report: 42, memory: 'lots' } } } }`),
+    configOf(`{ stacks: { react: { roots: ['acme-web'], mutation: { run: ['pnpm', 'test:mutation'], report: 42, memory: 'lots' } } } }`),
     ['acme-web']
   )
 
@@ -638,9 +638,9 @@ test('a mutation override with a run that never names the targets, a bad report 
   // Then each bad field is named under the stack
   assert.deepEqual(result, {
     errors: [
-      "stacks.nuxt.mutation.run: expected a command as a list of words, one holding {targets}, such as ['./gradlew', 'mutationTest', '-Ptargets={targets}'].",
-      'stacks.nuxt.mutation.report: expected a path relative to the root.',
-      "stacks.nuxt.mutation.memory: expected a size such as '8G'.",
+      "stacks.react.mutation.run: expected a command as a list of words, one holding {targets}, such as ['./gradlew', 'mutationTest', '-Ptargets={targets}'].",
+      'stacks.react.mutation.report: expected a path relative to the root.',
+      "stacks.react.mutation.memory: expected a size such as '8G'.",
     ],
   })
 })
@@ -748,8 +748,8 @@ test('the sign-off runs the gates a config selects in core’s order, whatever o
 })
 
 test('with no signOff, every gate whose engine an enabled pack provides is selected', async () => {
-  // Given a config enabling nuxt, which brings a mutation engine and no verify engine, and no signOff
-  const project = fixtureProject(configOf(`{ stacks: { nuxt: { roots: ['acme-web'] } } }`), ['acme-web'])
+  // Given a config enabling react, which brings a mutation engine and no verify engine, and no signOff
+  const project = fixtureProject(configOf(`{ stacks: { react: { roots: ['acme-web'] } } }`), ['acme-web'])
 
   // When the config is loaded
   const { config } = await loadConfig(project, PLUGIN_ROOT)
@@ -825,9 +825,9 @@ test('the sign-off docs a config lists are kept for the doc-drift greps, and def
 })
 
 test('each stack root gets its pack’s check commands, unless the stack names its own', async () => {
-  // Given kotlin-spring at two roots with the pack's check, and nuxt with a check of its own
+  // Given kotlin-spring at two roots with the pack's check, and react with a check of its own
   const project = fixtureProject(
-    configOf(`{ stacks: { 'kotlin-spring': { roots: ['acme-api', './globex-api/'] }, nuxt: { roots: ['acme-web'], check: [['npm', 'run', 'verify']] } } }`),
+    configOf(`{ stacks: { 'kotlin-spring': { roots: ['acme-api', './globex-api/'] }, react: { roots: ['acme-web'], check: [['npm', 'run', 'verify']] } } }`),
     ['acme-api', 'globex-api', 'acme-web']
   )
 
@@ -838,27 +838,27 @@ test('each stack root gets its pack’s check commands, unless the stack names i
   assert.deepEqual(config.check, [
     { pack: 'kotlin-spring', root: 'acme-api', run: [['./gradlew', 'build']] },
     { pack: 'kotlin-spring', root: 'globex-api', run: [['./gradlew', 'build']] },
-    { pack: 'nuxt', root: 'acme-web', run: [['npm', 'run', 'verify']] },
+    { pack: 'react', root: 'acme-web', run: [['npm', 'run', 'verify']] },
   ])
 })
 
 test('a stack check that is not a list of commands is an error showing the shape', async () => {
-  // Given a nuxt stack whose check is one command rather than a list of them
-  const project = fixtureProject(configOf(`{ stacks: { nuxt: { roots: ['acme-web'], check: ['pnpm', 'test'] } } }`), ['acme-web'])
+  // Given a react stack whose check is one command rather than a list of them
+  const project = fixtureProject(configOf(`{ stacks: { react: { roots: ['acme-web'], check: ['pnpm', 'test'] } } }`), ['acme-web'])
 
   // When the config is loaded
   const result = await loadConfig(project, PLUGIN_ROOT)
 
   // Then the error shows a list of commands, each a list of words
   assert.deepEqual(result, {
-    errors: ["stacks.nuxt.check: expected a list of commands, each a list of words, such as [['pnpm', 'lint'], ['pnpm', 'test']]."],
+    errors: ["stacks.react.check: expected a list of commands, each a list of words, such as [['pnpm', 'lint'], ['pnpm', 'test']]."],
   })
 })
 
 test('each stack root gets its pack’s lint commands, unless the stack names its own', async () => {
-  // Given kotlin-spring at a root with the pack's lint, and nuxt with a lint of its own
+  // Given kotlin-spring at a root with the pack's lint, and react with a lint of its own
   const project = fixtureProject(
-    configOf(`{ stacks: { 'kotlin-spring': { roots: ['acme-api'] }, nuxt: { roots: ['acme-web'], lint: [['npx', 'biome', 'check', '{staged}']] } } }`),
+    configOf(`{ stacks: { 'kotlin-spring': { roots: ['acme-api'] }, react: { roots: ['acme-web'], lint: [['npx', 'biome', 'check', '{staged}']] } } }`),
     ['acme-api', 'acme-web']
   )
 
@@ -868,50 +868,50 @@ test('each stack root gets its pack’s lint commands, unless the stack names it
   // Then each root carries the commands its pre-commit hook runs
   assert.deepEqual(config.lint, [
     { pack: 'kotlin-spring', root: 'acme-api', run: [['./gradlew', 'detekt']] },
-    { pack: 'nuxt', root: 'acme-web', run: [['npx', 'biome', 'check', '{staged}']] },
+    { pack: 'react', root: 'acme-web', run: [['npx', 'biome', 'check', '{staged}']] },
   ])
 })
 
-test('a nuxt root lints its staged files with ESLint and typechecks, unless it has lint-staged', async () => {
-  // Given one nuxt root without lint-staged and one whose package.json configures it
-  const project = fixtureProject(configOf(`{ stacks: { nuxt: { roots: ['acme-web', 'globex-web'] } } }`), ['acme-web', 'globex-web'])
+test('a react root on ESLint flat config lints its staged files with ESLint, unless it has lint-staged', async () => {
+  // Given one react root on flat config without lint-staged and one whose package.json configures it
+  const project = fixtureProject(configOf(`{ stacks: { react: { roots: ['acme-web', 'globex-web'] } } }`), ['acme-web', 'globex-web'])
+  writeFileSync(join(project, 'acme-web', 'eslint.config.js'), 'export default []')
   writeFileSync(join(project, 'globex-web', 'package.json'), JSON.stringify({ 'lint-staged': { '*.ts': 'eslint --fix' } }))
 
   // When the config is loaded
   const { config } = await loadConfig(project, PLUGIN_ROOT)
 
-  // Then the first runs ESLint on its staged files and the typecheck, and the second runs its lint-staged
+  // Then the first runs ESLint on its staged files, and the second runs its lint-staged
   assert.deepEqual(config.lint, [
-    { pack: 'nuxt', root: 'acme-web', run: [['pnpm', 'exec', 'eslint', '--no-warn-ignored', '{staged}'], ['pnpm', 'typecheck']] },
-    { pack: 'nuxt', root: 'globex-web', run: [['pnpm', 'exec', 'lint-staged']] },
+    { pack: 'react', root: 'acme-web', run: [['pnpm', 'exec', 'eslint', '--no-warn-ignored', '{staged}']] },
+    { pack: 'react', root: 'globex-web', run: [['pnpm', 'exec', 'lint-staged']] },
   ])
 })
 
 test('a react root on npm runs the pack’s commands through npm, and a stack’s own commands as written', async () => {
-  // Given a react root holding a package-lock.json and an ESLint flat config, and a nuxt root on npm with a check of its own
-  const project = fixtureProject(
-    configOf(`{ stacks: { react: { roots: ['acme-web'] }, nuxt: { roots: ['globex-web'], check: [['pnpm', 'run', 'ci:globex']] } } }`),
-    ['acme-web', 'globex-web']
-  )
-  for (const root of ['acme-web', 'globex-web']) writeFileSync(join(project, root, 'package-lock.json'), '{}')
+  // Given a react root holding a package-lock.json and an ESLint flat config, and another project's react root on npm with a check of its own
+  const project = fixtureProject(configOf(`{ stacks: { react: { roots: ['acme-web'] } } }`), ['acme-web'])
+  const own = fixtureProject(configOf(`{ stacks: { react: { roots: ['globex-web'], check: [['pnpm', 'run', 'ci:globex']] } } }`), ['globex-web'])
+  writeFileSync(join(project, 'acme-web', 'package-lock.json'), '{}')
+  writeFileSync(join(own, 'globex-web', 'package-lock.json'), '{}')
   writeFileSync(join(project, 'acme-web', 'eslint.config.js'), 'export default []')
 
-  // When the config is loaded
-  const { config } = await loadConfig(project, PLUGIN_ROOT)
+  // When both configs are loaded
+  const [{ config }, { config: ownConfig }] = await Promise.all([loadConfig(project, PLUGIN_ROOT), loadConfig(own, PLUGIN_ROOT)])
 
-  // Then react's check, lint, one-test command, formatter and mutation run go through npm, and nuxt's own check is left alone
+  // Then react's check, lint, one-test command, formatter and mutation run go through npm, and the stack's own check is left alone
   const react = (list) => list.find(({ pack }) => pack === 'react')
   assert.deepEqual(react(config.check).run, [['npm', 'run', 'lint'], ['npm', 'run', 'build'], ['npm', 'run', 'test']])
   assert.deepEqual(react(config.lint).run, [['npm', 'exec', '--no', '--', 'eslint', '--no-warn-ignored', '{staged}']])
   assert.deepEqual(react(config.test).run, ['npm', 'exec', '--no', '--', 'vitest', 'run', '-t', '{testPattern}'])
   assert.deepEqual(config.format.find(({ root }) => root === 'acme-web').groups[0].run[0], ['npm', 'exec', '--no', '--', 'prettier', '--write', '--log-level', 'warn'])
   assert.deepEqual(react(config.mutation).run.slice(0, 6), ['npm', 'exec', '--no', '--', 'stryker', 'run'])
-  assert.deepEqual(config.check.find(({ pack }) => pack === 'nuxt').run, [['pnpm', 'run', 'ci:globex']])
+  assert.deepEqual(ownConfig.check, [{ pack: 'react', root: 'globex-web', run: [['pnpm', 'run', 'ci:globex']] }])
 })
 
 test('a stack lint with {staged} anywhere but its last word is an error showing the shape', async () => {
-  // Given a nuxt stack whose lint puts the staged files before a flag
-  const project = fixtureProject(configOf(`{ stacks: { nuxt: { roots: ['acme-web'], lint: [['eslint', '{staged}', '--fix']] } } }`), ['acme-web'])
+  // Given a react stack whose lint puts the staged files before a flag
+  const project = fixtureProject(configOf(`{ stacks: { react: { roots: ['acme-web'], lint: [['eslint', '{staged}', '--fix']] } } }`), ['acme-web'])
 
   // When the config is loaded
   const result = await loadConfig(project, PLUGIN_ROOT)
@@ -919,7 +919,7 @@ test('a stack lint with {staged} anywhere but its last word is an error showing 
   // Then the error says where {staged} goes
   assert.deepEqual(result, {
     errors: [
-      "stacks.nuxt.lint: expected a list of commands, each a list of words, with {staged} only as a command's last word, such as [['pnpm', 'exec', 'eslint', '{staged}']].",
+      "stacks.react.lint: expected a list of commands, each a list of words, with {staged} only as a command's last word, such as [['pnpm', 'exec', 'eslint', '{staged}']].",
     ],
   })
 })
@@ -961,9 +961,9 @@ test('a diagrams doc that does not exist leaves every gate in force and lands in
 })
 
 test('each stack root gets its pack’s command for one named test, unless the stack names its own', async () => {
-  // Given kotlin-spring with the pack's command and nuxt with a command of its own
+  // Given kotlin-spring with the pack's command and react with a command of its own
   const project = fixtureProject(
-    configOf(`{ stacks: { 'kotlin-spring': { roots: ['acme-api'] }, nuxt: { roots: ['acme-web'], test: ['npm', 'test', '--', '-t', '{test}'] } } }`),
+    configOf(`{ stacks: { 'kotlin-spring': { roots: ['acme-api'] }, react: { roots: ['acme-web'], test: ['npm', 'test', '--', '-t', '{test}'] } } }`),
     ['acme-api', 'acme-web']
   )
 
@@ -973,19 +973,19 @@ test('each stack root gets its pack’s command for one named test, unless the s
   // Then each root carries the command the red-proof recorder runs one test with
   assert.deepEqual(config.test, [
     { pack: 'kotlin-spring', root: 'acme-api', run: ['./gradlew', 'test', '--tests', '{test}'] },
-    { pack: 'nuxt', root: 'acme-web', run: ['npm', 'test', '--', '-t', '{test}'] },
+    { pack: 'react', root: 'acme-web', run: ['npm', 'test', '--', '-t', '{test}'] },
   ])
 })
 
 test('a stack test command without {test} is an error showing the shape', async () => {
-  // Given a nuxt stack whose test command can't name a test
-  const project = fixtureProject(configOf(`{ stacks: { nuxt: { roots: ['acme-web'], test: ['pnpm', 'test'] } } }`), ['acme-web'])
+  // Given a react stack whose test command can't name a test
+  const project = fixtureProject(configOf(`{ stacks: { react: { roots: ['acme-web'], test: ['pnpm', 'test'] } } }`), ['acme-web'])
 
   // When the config is loaded
   const result = await loadConfig(project, PLUGIN_ROOT)
 
   // Then the error says the command needs {test}
   assert.deepEqual(result, {
-    errors: ["stacks.nuxt.test: expected a command as a list of words, one holding {test} (the name) or {testPattern} (a regex matching it alone), such as ['pnpm', 'exec', 'vitest', 'run', '-t', '{testPattern}']."],
+    errors: ["stacks.react.test: expected a command as a list of words, one holding {test} (the name) or {testPattern} (a regex matching it alone), such as ['pnpm', 'exec', 'vitest', 'run', '-t', '{testPattern}']."],
   })
 })

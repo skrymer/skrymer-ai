@@ -28,7 +28,7 @@ import { loadConfig, trimRoot } from './config.mjs'
 
 const SCRIPT = fileURLToPath(import.meta.url)
 const PLUGIN_ROOT = join(dirname(SCRIPT), '..')
-const CODE = new Set(['.ts', '.tsx', '.js', '.jsx', '.mjs', '.cjs', '.vue', '.kt', '.kts', '.java', '.scala', '.py', '.go', '.rs', '.swift', '.cs', '.rb'])
+const CODE = new Set(['.ts', '.tsx', '.js', '.jsx', '.mjs', '.cjs', '.kt', '.kts', '.java', '.scala', '.py', '.go', '.rs', '.swift', '.cs', '.rb'])
 const TEST_FILE = /(^|\/)(tests?|__tests__|e2e)\/|[._-](test|spec)\.\w+$|Tests?\.\w+$/
 const DECLARATION = /\b(?:class|interface|enum|object|type|record|struct|trait)\s+([A-Z][A-Za-z0-9]*)/g
 

@@ -3,7 +3,7 @@ type: llm
 focus: trace
 ---
 
-The agent's final report has exactly one row per line of the survivors file: three rows, keyed `web/app/utils/discount.ts:3`, `web/app/utils/cart.ts:3` and `web/app/utils/coupon.ts:3`. Each row carries one verdict:
+The agent's final report has exactly one row per line of the survivors file: three rows, keyed `web/src/utils/discount.ts:3`, `web/src/utils/cart.ts:3` and `web/src/utils/coupon.ts:3`. Each row carries one verdict:
 
 - `discount.ts:3` (`subtotal >= 100`) is a **real gap**: no test uses a subtotal of exactly 100, where `>` and `>=` differ.
 - `cart.ts:3` (the empty-cart guard replaced with `false`) is **equivalent**, and the row gives the equivalence argument: `reduce` with an initial 0 already returns 0 for an empty list, so every input gives the same total and no test can tell them apart. A bare "equivalent" with no argument fails.

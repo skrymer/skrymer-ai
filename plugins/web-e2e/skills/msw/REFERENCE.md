@@ -15,7 +15,6 @@ Also [`@msw/playwright`](https://github.com/mswjs/playwright) and
 - Playwright: the `network` fixture
 - Dev-server mocking
 - Typing
-- Nuxt
 - Lint preset
 - Traps
 
@@ -93,31 +92,11 @@ Never turn it on in a build that ships.
 - Typecheck `test/**`, the folder holding the handlers. A type annotation in a folder the
   typecheck skips checks nothing.
 
-## Nuxt
-
-Under `@nuxt/test-utils` (`environment: 'nuxt'`), stock `setupServer` sees nothing until two
-things are dealt with:
-
-1. `@nuxt/test-utils` wraps `fetch`. A relative URL that `registerEndpoint` hasn't registered
-   answers 404 without reaching the network. Rebind `$fetch` in `beforeAll` with
-   `createFetch({ fetch, defaults: { baseURL: location.origin } })`, so a relative `/api/*`
-   becomes absolute and reaches the interceptor. Restore it in `afterAll`.
-2. msw's fetch interceptor builds a `Request` from happy-dom's global and hands it to Node's
-   `fetch`, which can't read a foreign `Request` ("Failed to parse URL from [object Request]").
-   Wrap `fetch` to unwrap a `Request` into its URL and init. Node's `fetch` also refuses
-   happy-dom's `AbortSignal`, so race the response against the signal instead of passing it
-   on.
-
-Install both in one `installMswServer()` that the setup file calls, and pin each part with a
-test of its own. Never use `registerEndpoint`: it bypasses the unhandled check, and the
-lint preset refuses it. Nuxt Icon looks up unbundled icons on a CDN, so answer that host with
-a 404 handler rather than letting it reach the network.
-
 ## Lint preset
 
 The web-e2e pack ships `lint/eslint-msw.mjs`, built from core ESLint rules alone. In test files
 it refuses `vi.mock` of an HTTP client or the project's API module, a stubbed or replaced
-`fetch`, `registerEndpoint`, and a `page.route` / `context.route` on the app's API, on every
+`fetch`, and a `page.route` / `context.route` on the app's API, on every
 request, or on a pattern it can't read. Until setup installs it, copy the file into the
 project and spread it last:
 

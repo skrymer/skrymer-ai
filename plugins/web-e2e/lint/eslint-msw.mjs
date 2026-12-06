@@ -48,10 +48,6 @@ export function mswRestrictedSyntax({ clients = [], apiModules = [] } = {}) {
       message: `Don't replace fetch. ${HANDLERS}`,
     },
     {
-      selector: "CallExpression[callee.name='registerEndpoint']",
-      message: `registerEndpoint bypasses the unhandled-request check. ${HANDLERS}`,
-    },
-    {
       selector: `${route}:matches([arguments.0.value=/(?:^|[^a-zA-Z])api(?:[^a-zA-Z]|$)/], [arguments.0.regex.pattern=/api/], [arguments.0.value=/^\\*\\*.?\\*?$/])`,
       message: `Don't route the app's API or every request in a spec; page.route is for third-party hosts. ${HANDLERS}`,
     },

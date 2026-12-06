@@ -97,18 +97,18 @@ test('third-party routes, non-HTTP mocks and MSW overrides stay legal', () => {
   assert.deepEqual(problems, { 'e2e/scanner.spec.js': [], 'src/reminder.test.js': [], 'src/fetcher.js': [] })
 })
 
-test("the project's own API module and its extra clients are refused too, and registerEndpoint always", () => {
-  // Given options naming the project's API module and a client of its own, and a Nuxt test using registerEndpoint
+test("the project's own API module and its extra clients are refused too", () => {
+  // Given options naming the project's API module and a client of its own, and a test mocking both
   const dir = fixture(
     {
-      'app/invoices.test.js': ["vi.mock('~/api/client')", "vi.mock('@acme/http')", "registerEndpoint('/api/invoices', () => [])", ''].join('\n'),
+      'src/invoices.test.js': ["vi.mock('~/api/client')", "vi.mock('@acme/http')", ''].join('\n'),
     },
     "{ clients: ['@acme/http'], apiModules: ['~/api/client'] }",
   )
 
   // When it is linted
-  const problems = lint(dir)['app/invoices.test.js']
+  const problems = lint(dir)['src/invoices.test.js']
 
-  // Then all three are refused
-  assert.deepEqual(linesOf(problems), [1, 2, 3])
+  // Then both are refused
+  assert.deepEqual(linesOf(problems), [1, 2])
 })

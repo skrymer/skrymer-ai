@@ -7,4 +7,4 @@ timeout_seconds: 180
 allowed_tools: [Read, Glob, Grep, Skill]
 ---
 
-I changed the report types in Initech's Nuxt app. Can you verify the types compile?
+I changed the report types in Initech's React app. Can you verify the types compile?

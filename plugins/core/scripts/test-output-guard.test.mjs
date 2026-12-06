@@ -123,43 +123,41 @@ function webProject(pack) {
   return dir
 }
 
-for (const pack of ['react', 'nuxt']) {
-  for (const command of [
-    'pnpm --filter acme-web test | tail -30',
-    'pnpm -C acme-web test 2>&1 | tail -30',
-    'npm t | tail',
-    'yarn workspace acme-web test | head',
-    'npm run test -- --run | grep FAIL',
-    'pnpm test:unit | tail -30',
-    'npm run test:ci 2>&1 | grep FAIL',
-    'npm run test-ci | tail',
-    '(cd acme-web && pnpm test) | tail',
-    "sh -c 'npm test' | tail",
-  ]) {
-    test(`\`${command}\` is denied under a ${pack} root`, () => {
-      // Given a project with a ${pack} root
-      const project = webProject(pack)
+for (const command of [
+  'pnpm --filter acme-web test | tail -30',
+  'pnpm -C acme-web test 2>&1 | tail -30',
+  'npm t | tail',
+  'yarn workspace acme-web test | head',
+  'npm run test -- --run | grep FAIL',
+  'pnpm test:unit | tail -30',
+  'npm run test:ci 2>&1 | grep FAIL',
+  'npm run test-ci | tail',
+  '(cd acme-web && pnpm test) | tail',
+  "sh -c 'npm test' | tail",
+]) {
+  test(`\`${command}\` is denied under a react root`, () => {
+    // Given a project with a react root
+    const project = webProject('react')
 
-      // When a filtered, aliased or argument-carrying test run is piped through a truncating command
-      const { stdout } = runHook(project, command)
+    // When a filtered, aliased or argument-carrying test run is piped through a truncating command
+    const { stdout } = runHook(project, command)
 
-      // Then it is denied
-      assert.equal(JSON.parse(stdout).hookSpecificOutput.permissionDecision, 'deny')
-    })
-  }
+    // Then it is denied
+    assert.equal(JSON.parse(stdout).hookSpecificOutput.permissionDecision, 'deny')
+  })
+}
 
-  for (const command of ['pnpm add -D @testing-library/react | tail', 'npm install test-utils | tail', 'pnpm typecheck | tail', 'pnpm build --mode test | tail']) {
-    test(`\`${command}\` is allowed under a ${pack} root`, () => {
-      // Given a project with a ${pack} root
-      const project = webProject(pack)
+for (const command of ['pnpm add -D @testing-library/react | tail', 'npm install test-utils | tail', 'pnpm typecheck | tail', 'pnpm build --mode test | tail']) {
+  test(`\`${command}\` is allowed under a react root`, () => {
+    // Given a project with a react root
+    const project = webProject('react')
 
-      // When a package-manager command that runs no tests is piped through tail
-      const { stdout } = runHook(project, command)
+    // When a package-manager command that runs no tests is piped through tail
+    const { stdout } = runHook(project, command)
 
-      // Then it passes
-      assert.equal(stdout, '')
-    })
-  }
+    // Then it passes
+    assert.equal(stdout, '')
+  })
 }
 
 for (const command of [

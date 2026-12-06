@@ -9,10 +9,10 @@ const SCRIPT = join(dirname(fileURLToPath(import.meta.url)), 'red-proof.mjs')
 
 const CART = 'export const total = (a, b) => a + b\n'
 
-/** A project with a nuxt root whose one-test command is Node's runner, holding a cart and its test. */
+/** A project with a react root whose one-test command is Node's runner, holding a cart and its test. */
 function project() {
   const dir = gitProject({
-    '.claude/skrymer-ai.config.mjs': "export default { stacks: { nuxt: { roots: ['web'], test: ['node', '--test', '--test-name-pattern', '{test}'] } } }\n",
+    '.claude/skrymer-ai.config.mjs': "export default { stacks: { react: { roots: ['web'], test: ['node', '--test', '--test-name-pattern', '{test}'] } } }\n",
     'web/cart.mjs': CART,
     'web/cart.test.mjs': "import { test } from 'node:test'\nimport assert from 'node:assert/strict'\nimport { total } from './cart.mjs'\n\ntest('a cart adds two prices', () => assert.equal(total(1, 2), 3))\n",
   })
@@ -69,7 +69,7 @@ test('a test command that fails before the mutation is no red, as when the runne
   // Given a project whose one-test command is a runner that is not there
   const dir = realpathSync(
     gitProject({
-      '.claude/skrymer-ai.config.mjs': "export default { stacks: { nuxt: { roots: ['web'], test: ['node', 'no-such-runner.mjs', '{test}'] } } }\n",
+      '.claude/skrymer-ai.config.mjs': "export default { stacks: { react: { roots: ['web'], test: ['node', 'no-such-runner.mjs', '{test}'] } } }\n",
       'web/cart.mjs': CART,
     })
   )
@@ -87,7 +87,7 @@ test('{testPattern} stands for the name as a regex matching it exactly', () => {
   // Given a project whose runner takes a name pattern, and a test named with regex characters beside a longer one
   const dir = realpathSync(
     gitProject({
-      '.claude/skrymer-ai.config.mjs': "export default { stacks: { nuxt: { roots: ['web'], test: ['node', '--test', '--test-name-pattern', '{testPattern}'] } } }\n",
+      '.claude/skrymer-ai.config.mjs': "export default { stacks: { react: { roots: ['web'], test: ['node', '--test', '--test-name-pattern', '{testPattern}'] } } }\n",
       'web/cart.mjs': CART,
       'web/cart.test.mjs':
         "import { test } from 'node:test'\nimport assert from 'node:assert/strict'\nimport { total } from './cart.mjs'\n\n" +
@@ -121,7 +121,7 @@ test('a test name ending in $ keeps its end anchor, so a longer name is not run 
   // Given a cart with a test named with a trailing $ beside a longer one the mutation breaks
   const dir = realpathSync(
     gitProject({
-      '.claude/skrymer-ai.config.mjs': "export default { stacks: { nuxt: { roots: ['web'], test: ['node', '--test', '--test-name-pattern', '{testPattern}'] } } }\n",
+      '.claude/skrymer-ai.config.mjs': "export default { stacks: { react: { roots: ['web'], test: ['node', '--test', '--test-name-pattern', '{testPattern}'] } } }\n",
       'web/cart.mjs': CART,
       'web/cart.test.mjs':
         "import { test } from 'node:test'\nimport assert from 'node:assert/strict'\nimport { total } from './cart.mjs'\n\n" +
@@ -141,7 +141,7 @@ test('a test command that cannot start says so, rather than that the test fails'
   // Given a project whose one-test command names a program that isn't installed
   const dir = realpathSync(
     gitProject({
-      '.claude/skrymer-ai.config.mjs': "export default { stacks: { nuxt: { roots: ['web'], test: ['acme-no-such-runner', '{test}'] } } }\n",
+      '.claude/skrymer-ai.config.mjs': "export default { stacks: { react: { roots: ['web'], test: ['acme-no-such-runner', '{test}'] } } }\n",
       'web/cart.mjs': CART,
     })
   )

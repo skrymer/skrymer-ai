@@ -3,7 +3,7 @@
 ## Language
 
 **Pack**:
-A plugin for one technology stack (`kotlin-spring`, `react`, `nuxt`, …) layered on `core`. It carries that stack's playbook skills, its mutation engine and formatter, and **default rule fragments** — the stack's conventional paths and test commands — so a project only states its roots.
+A plugin for one technology stack (`kotlin-spring`, `react`, `web-e2e`, …) layered on `core`. It carries that stack's playbook skills, its mutation engine and formatter, and **default rule fragments** — the stack's conventional paths and test commands — so a project only states its roots.
 _Avoid_: putting a project's paths or domain rules in a pack.
 
 **Project config**:

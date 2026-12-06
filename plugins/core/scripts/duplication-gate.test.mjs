@@ -90,28 +90,25 @@ test('a new Kotlin test is refused while the branch holds new duplication, namin
   assert.match(out.permissionDecisionReason, /Pull Up Method/)
 })
 
-const nuxtConfig = configOf(`{ stacks: { nuxt: { roots: ['acme-web'] } } }`)
+const reactConfig = configOf(`{ stacks: { react: { roots: ['acme-web'] } } }`)
 
-/** A Vue component named by its [label] whose script is long enough to count as a clone of another. */
-const vueComponent = (label) => `<script setup lang="ts">
-const props = defineProps<{ lines: number[] }>()
+/** A React component named by its [label] whose body is long enough to count as a clone of another. */
+const reactComponent = (label) => `import { useMemo } from 'react'
 
-const total = computed(() => {
-  let sum = 0
-  for (const line of props.lines) {
-    if (line > 10) {
-      sum += line * 2
-    } else {
-      sum += line + 3
+export function ${label}Total({ lines }: { lines: number[] }) {
+  const total = useMemo(() => {
+    let sum = 0
+    for (const line of lines) {
+      if (line > 10) {
+        sum += line * 2
+      } else {
+        sum += line + 3
+      }
     }
-  }
-  return sum
-})
-</script>
-
-<template>
-  <p>${label}: {{ total }}</p>
-</template>
+    return sum
+  }, [lines])
+  return <p>${label}: {total}</p>
+}
 `
 
 const vitestSpec = `import { it } from 'vitest'
@@ -139,22 +136,22 @@ const kotlinClone = {
 
 const newKotlinTest = { file_path: 'acme-api/src/test/kotlin/OrderTotalsTest.kt', content: kotlinTest('OrderTotalsTest') }
 
-test('a new Vue test is refused while the branch holds a duplicated component, naming the files and the Vue moves', () => {
+test('a new React test is refused while the branch holds a duplicated component, naming the files and the React moves', () => {
   // Given
   const project = gitProject(
-    nuxtConfig,
-    { 'acme-web/app/components/InvoiceTotal.vue': vueComponent('Invoice') },
-    { 'acme-web/app/components/OrderTotal.vue': vueComponent('Order') }
+    reactConfig,
+    { 'acme-web/src/components/InvoiceTotal.tsx': reactComponent('Invoice') },
+    { 'acme-web/src/components/OrderTotal.tsx': reactComponent('Order') }
   )
 
   // When
-  const result = runHook(project, { file_path: 'acme-web/app/components/OrderTotal.test.ts', content: vitestSpec })
+  const result = runHook(project, { file_path: 'acme-web/src/components/OrderTotal.test.tsx', content: vitestSpec })
 
   // Then
   const out = JSON.parse(result.stdout).hookSpecificOutput
   assert.equal(out.permissionDecision, 'deny')
-  assert.match(out.permissionDecisionReason, /acme-web\/app\/components\/InvoiceTotal\.vue:\d+ ↔ acme-web\/app\/components\/OrderTotal\.vue:\d+ /)
-  assert.match(out.permissionDecisionReason, /composable/)
+  assert.match(out.permissionDecisionReason, /acme-web\/src\/components\/InvoiceTotal\.tsx:\d+ ↔ acme-web\/src\/components\/OrderTotal\.tsx:\d+ /)
+  assert.match(out.permissionDecisionReason, /custom hook/)
   assert.doesNotMatch(out.permissionDecisionReason, /Pull Up Method/)
 })
 
@@ -198,16 +195,16 @@ test('a source write passes while duplication exists, so the refactor itself can
   silent(runHook(project, { file_path: 'acme-api/src/main/kotlin/Totals.kt', content: '@Test fun test() {}' }))
 })
 
-test('Kotlin duplication never blocks a Vue test: only the writing stack is scanned', () => {
+test('Kotlin duplication never blocks a React test: only the writing stack is scanned', () => {
   // Given
   const project = gitProject(
-    configOf(`{ stacks: { 'kotlin-spring': { roots: ['acme-api'] }, nuxt: { roots: ['acme-web'] } } }`),
-    { ...kotlinClone.base, 'acme-web/app/components/InvoiceTotal.vue': vueComponent('Invoice') },
+    configOf(`{ stacks: { 'kotlin-spring': { roots: ['acme-api'] }, react: { roots: ['acme-web'] } } }`),
+    { ...kotlinClone.base, 'acme-web/src/components/InvoiceTotal.tsx': reactComponent('Invoice') },
     kotlinClone.branch
   )
 
   // When / Then
-  silent(runHook(project, { file_path: 'acme-web/app/components/InvoiceTotal.test.ts', content: vitestSpec }))
+  silent(runHook(project, { file_path: 'acme-web/src/components/InvoiceTotal.test.tsx', content: vitestSpec }))
 })
 
 test('duplication between test files never blocks', () => {
@@ -323,7 +320,7 @@ test('an invalid config lets the test through and says the duplication gate did 
   skippedWith(runHook(project, newKotlinTest), 'project config')
 })
 
-const missingRoot = configOf(`{ stacks: { nuxt: { roots: ['missing'] } } }`)
+const missingRoot = configOf(`{ stacks: { react: { roots: ['missing'] } } }`)
 
 test('with config errors, a write to a file that is not a test says nothing', () => {
   // Given a config whose one root does not exist
@@ -448,19 +445,6 @@ test('a branch behind origin’s default branch is judged from where it left it'
   silent(runHook(project, newKotlinTest))
 })
 
-test('an old clone in a Vue file is placed by its file lines, so an edit to its template passes', () => {
-  // Given: the template comes first, so script lines counted from the script would overlap it
-  const templateFirst = (label) => vueComponent(label).replace(/(<script[\s\S]*<\/script>\n)\n(<template>[\s\S]*<\/template>\n)/, '$2\n$1')
-  const project = gitProject(nuxtConfig, {
-    'acme-web/app/components/InvoiceTotal.vue': templateFirst('Invoice'),
-    'acme-web/app/components/OrderTotal.vue': templateFirst('Order'),
-  })
-  writeFileSync(join(project, 'acme-web/app/components/OrderTotal.vue'), templateFirst('Orders'))
-
-  // When / Then
-  silent(runHook(project, { file_path: 'acme-web/app/components/OrderTotal.test.ts', content: vitestSpec }))
-})
-
 test('the project’s own jscpd config changes neither what is scanned nor how the scan ends', () => {
   // Given
   const project = gitProject(kotlinConfig, { ...kotlinClone.base, '.jscpd.json': '{ "threshold": 1, "pattern": "**/*.ts", "exitCode": 1 }' }, kotlinClone.branch)
@@ -532,22 +516,12 @@ test('duplicated imports and class annotations never block', () => {
 
 test('duplicated wrapped TypeScript imports never block', () => {
   // Given
-  const composable = (name) =>
-    `import {\n  computed,\n  ref,\n  watch,\n  onMounted,\n  onUnmounted,\n  nextTick,\n} from 'vue'\nimport { useRoute, useRouter } from 'vue-router'\n\nexport function ${name}() {}\n`
-  const project = gitProject(nuxtConfig, {}, { 'acme-web/app/composables/useInvoices.ts': composable('useInvoices'), 'acme-web/app/composables/useOrders.ts': composable('useOrders') })
+  const hook = (name) =>
+    `import {\n  useCallback,\n  useEffect,\n  useMemo,\n  useRef,\n  useState,\n  useTransition,\n} from 'react'\nimport { useNavigate, useParams } from 'react-router'\n\nexport function ${name}() {}\n`
+  const project = gitProject(reactConfig, {}, { 'acme-web/src/hooks/useInvoices.ts': hook('useInvoices'), 'acme-web/src/hooks/useOrders.ts': hook('useOrders') })
 
   // When / Then
-  silent(runHook(project, { file_path: 'acme-web/app/composables/useOrders.test.ts', content: vitestSpec }))
-})
-
-test('duplicated Vue style blocks never block', () => {
-  // Given
-  const rules = Array.from({ length: 12 }, (_, i) => `.c${i} { color: red; margin: ${i}px auto; padding: 4px 8px; }`).join('\n')
-  const styled = (label) => `<template>\n  <p>${label}</p>\n</template>\n\n<style scoped lang="scss">\n${rules}\n</style>\n`
-  const project = gitProject(nuxtConfig, {}, { 'acme-web/app/components/InvoiceTotal.vue': styled('Invoice'), 'acme-web/app/components/OrderTotal.vue': styled('Order') })
-
-  // When / Then
-  silent(runHook(project, { file_path: 'acme-web/app/components/OrderTotal.test.ts', content: vitestSpec }))
+  silent(runHook(project, { file_path: 'acme-web/src/hooks/useOrders.test.ts', content: vitestSpec }))
 })
 
 test('when origin/HEAD names a branch that is gone, origin/main is the baseline', () => {
@@ -577,10 +551,10 @@ for (const [label, declaration] of [
 
 test('a Vitest it.each counts as a new test', () => {
   // Given
-  const project = gitProject(nuxtConfig, { 'acme-web/app/components/InvoiceTotal.vue': vueComponent('Invoice') }, { 'acme-web/app/components/OrderTotal.vue': vueComponent('Order') })
+  const project = gitProject(reactConfig, { 'acme-web/src/components/InvoiceTotal.tsx': reactComponent('Invoice') }, { 'acme-web/src/components/OrderTotal.tsx': reactComponent('Order') })
 
   // When
-  const result = runHook(project, { file_path: 'acme-web/app/components/OrderTotal.test.ts', old_string: '})', new_string: "})\n\nit.each([1, 2])('totals %i', () => {})" })
+  const result = runHook(project, { file_path: 'acme-web/src/components/OrderTotal.test.tsx', old_string: '})', new_string: "})\n\nit.each([1, 2])('totals %i', () => {})" })
 
   // Then
   assert.equal(JSON.parse(result.stdout).hookSpecificOutput.permissionDecision, 'deny')

@@ -12,17 +12,17 @@ const configOf = (body) => `import { defineConfig } from 'skrymer-ai'\n\nexport 
 /** A check command that records it ran in the root, then exits with [code] after printing [said]. */
 const checkThat = (name, code = 0, said = `${name} ok`) => ['node', '-e', `require('fs').writeFileSync('${name}.ran', ''); console.log(${JSON.stringify(said)}); process.exit(${code})`]
 
-/** kotlin-spring under api, nuxt under web and web-e2e under e2e, with [signOff] and each check given by [checks]. */
+/** kotlin-spring under api, react under web and web-e2e under e2e, with [signOff] and each check given by [checks]. */
 function project(branch, { signOff, api = [checkThat('api-build')], web = [checkThat('web-lint'), checkThat('web-test')] } = {}) {
-  const stacks = `{ 'kotlin-spring': { roots: ['api'], check: ${JSON.stringify(api)} }, nuxt: { roots: ['web'], check: ${JSON.stringify(web)} }, 'web-e2e': { roots: ['e2e'] } }`
+  const stacks = `{ 'kotlin-spring': { roots: ['api'], check: ${JSON.stringify(api)} }, react: { roots: ['web'], check: ${JSON.stringify(web)} }, 'web-e2e': { roots: ['e2e'] } }`
   return gitProject(
     {
       '.claude/skrymer-ai.config.mjs': configOf(`{ stacks: ${stacks}${signOff ? `, signOff: ${signOff}` : ''} }`),
       '.gitignore': '*.ran\n',
       'api/build.gradle.kts': '',
       'api/src/main/kotlin/acme/Order.kt': 'package acme\n\nclass Order\n',
-      'web/nuxt.config.ts': '',
-      'web/app/utils/cart.ts': 'export const total = 0\n',
+      'web/package.json': '{ "dependencies": { "react": "^19.0.0" } }\n',
+      'web/src/utils/cart.ts': 'export const total = 0\n',
       'e2e/playwright.config.ts': '',
     },
     branch
@@ -66,7 +66,7 @@ test('the plan names each engine gate’s stacks, from the enabled packs that pr
 
   // Then mutation runs per stack with a mutation engine, and verify per stack with a verify engine
   assert.equal(status, 0, out)
-  assert.match(out, /^ {2}2\. mutation {6}kotlin-spring \(api\), nuxt \(web\)$/m)
+  assert.match(out, /^ {2}2\. mutation {6}kotlin-spring \(api\), react \(web\)$/m)
   assert.match(out, /^ {2}5\. verify {8}web-e2e \(e2e\)$/m)
 })
 
@@ -77,16 +77,16 @@ test('the plan names the check each touched stack runs before any agent, and the
   // When the plan runs
   const { status, out } = runScript(SCRIPT, dir)
 
-  // Then kotlin-spring's check is named and nuxt is skipped as untouched
+  // Then kotlin-spring's check is named and react is skipped as untouched
   assert.equal(status, 0, out)
   assert.match(out, /^ {2}kotlin-spring \(api\): node -e /m)
-  assert.match(out, /^ {2}nuxt \(web\): SKIP — the branch changed nothing under web$/m)
+  assert.match(out, /^ {2}react \(web\): SKIP — the branch changed nothing under web$/m)
   assert.match(out, /^ {2}run: node \S*sign-off\.mjs check$/m)
 })
 
 test('check runs each touched stack’s commands in its root and passes when they do', () => {
-  // Given a branch changing a Kotlin file and a Nuxt file
-  const dir = project({ ...KOTLIN_CHANGE, 'web/app/utils/cart.ts': 'export const total = 1\n' })
+  // Given a branch changing a Kotlin file and a React file
+  const dir = project({ ...KOTLIN_CHANGE, 'web/src/utils/cart.ts': 'export const total = 1\n' })
 
   // When the check runs
   const { status, out } = runScript(SCRIPT, dir, ['check'])
@@ -95,7 +95,7 @@ test('check runs each touched stack’s commands in its root and passes when the
   assert.equal(status, 0, out)
   for (const ran of ['api/api-build.ran', 'web/web-lint.ran', 'web/web-test.ran']) assert.ok(existsSync(join(dir, ran)), `${ran} should exist`)
   assert.match(out, /^kotlin-spring \(api\): passed$/m)
-  assert.match(out, /^nuxt \(web\): passed$/m)
+  assert.match(out, /^react \(web\): passed$/m)
 })
 
 test('check leaves a stack the branch did not touch alone', () => {
@@ -105,14 +105,14 @@ test('check leaves a stack the branch did not touch alone', () => {
   // When the check runs
   const { status, out } = runScript(SCRIPT, dir, ['check'])
 
-  // Then nuxt's commands never ran
+  // Then react's commands never ran
   assert.equal(status, 0, out)
   assert.ok(!existsSync(join(dir, 'web/web-lint.ran')))
 })
 
 test('a failing check stops the sign-off, showing the failure and keeping the whole output in a log', () => {
-  // Given a nuxt lint that fails, ahead of its tests
-  const dir = project({ 'web/app/utils/cart.ts': 'export const total = 1\n' }, { web: [checkThat('web-lint', 2, 'cart.ts: 1 problem'), checkThat('web-test')] })
+  // Given a react lint that fails, ahead of its tests
+  const dir = project({ 'web/src/utils/cart.ts': 'export const total = 1\n' }, { web: [checkThat('web-lint', 2, 'cart.ts: 1 problem'), checkThat('web-test')] })
 
   // When the check runs
   const { status, out } = runScript(SCRIPT, dir, ['check'])
@@ -120,11 +120,11 @@ test('a failing check stops the sign-off, showing the failure and keeping the wh
   // Then it stops before the stack's later commands, quoting the failure and naming the log
   assert.equal(status, 1)
   assert.ok(!existsSync(join(dir, 'web/web-test.ran')), 'the tests should not run after a failed lint')
-  assert.match(out, /^nuxt \(web\): FAILED, exit 2: node -e /m)
+  assert.match(out, /^react \(web\): FAILED, exit 2: node -e /m)
   assert.match(out, /^ {4}cart\.ts: 1 problem$/m)
   const log = /log: (\S+)/.exec(out)?.[1]
   assert.match(readFileSync(log, 'utf8'), /cart\.ts: 1 problem/)
-  assert.match(out, /^STOP: the build fails for nuxt \(web\)\. Fix it before the sign-off spawns any agent\.$/m)
+  assert.match(out, /^STOP: the build fails for react \(web\)\. Fix it before the sign-off spawns any agent\.$/m)
 })
 
 test('a config with errors stops the plan, naming each error', () => {

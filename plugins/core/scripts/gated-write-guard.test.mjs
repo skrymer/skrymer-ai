@@ -8,7 +8,7 @@ import { tempDir } from './temp-dir.mjs'
 
 const HOOK = join(dirname(fileURLToPath(import.meta.url)), 'gated-write-guard.mjs')
 
-/** A temp project gating `acme-api/src/**\/*.kt` through kotlin-spring and `acme-web/app/**\/*.vue` itself. */
+/** A temp project gating `acme-api/src/**\/*.kt` through kotlin-spring and `acme-web/src/**\/*.tsx` itself. */
 function acmeProject() {
   const dir = tempDir('gated-write-guard-project-')
   mkdirSync(join(dir, 'acme-api'))
@@ -18,7 +18,7 @@ function acmeProject() {
     `import { defineConfig } from 'skrymer-ai'
 export default defineConfig({
   stacks: { 'kotlin-spring': { roots: ['acme-api'] } },
-  tdd: { files: ['acme-web/app/**/*.vue'] },
+  tdd: { files: ['acme-web/src/**/*.tsx'] },
 })
 `
   )
@@ -74,7 +74,7 @@ test('a gated path is recognised relative to the shell’s directory and to a cd
 for (const command of [
   'cat > acme-api/src/main/kotlin/Invoice.kt <<EOF\nclass Invoice\nEOF',
   'echo y >> acme-api/src/main/kotlin/Invoice.kt',
-  'printf x | tee acme-web/app/components/InvoiceRow.vue',
+  'printf x | tee acme-web/src/components/InvoiceRow.tsx',
   'echo y >| acme-api/src/main/kotlin/Invoice.kt',
   'printf x | tee --append acme-api/src/main/kotlin/Invoice.kt',
 ]) {
@@ -92,7 +92,7 @@ for (const command of [
 
 for (const command of [
   'sed -n 1,40p acme-api/src/main/kotlin/Invoice.kt',
-  'grep -n total acme-web/app/components/InvoiceRow.vue | head',
+  'grep -n total acme-web/src/components/InvoiceRow.tsx | head',
   'cat acme-api/src/main/kotlin/Invoice.kt > /tmp/Invoice.kt',
   "cat acme-api/src/main/kotlin/Invoice.kt && sed -i 's/a/b/' docs/acme-notes.md",
   "python3 -c \"print(open('acme-api/src/main/kotlin/Invoice.kt').read())\"",
@@ -114,7 +114,7 @@ test('a sed -i whose quoted script holds several ;-separated expressions is deni
   const project = acmeProject()
 
   // When
-  const single = denied(project, "sed -i 's/a/b/g; s/c/d/' acme-web/app/components/InvoiceRow.vue")
+  const single = denied(project, "sed -i 's/a/b/g; s/c/d/' acme-web/src/components/InvoiceRow.tsx")
   const double = denied(project, 'sed -i "s/a/b/; s/c/d/" acme-api/src/main/kotlin/Invoice.kt')
 
   // Then
@@ -127,9 +127,9 @@ test('cp or mv onto a gated file is denied, and off one is allowed', () => {
   const project = acmeProject()
 
   // When
-  const onto = denied(project, 'cp /tmp/InvoiceRow.vue acme-web/app/components/InvoiceRow.vue')
+  const onto = denied(project, 'cp /tmp/InvoiceRow.tsx acme-web/src/components/InvoiceRow.tsx')
   const moved = denied(project, 'mv /tmp/Invoice.kt acme-api/src/main/kotlin/Invoice.kt')
-  const off = denied(project, 'cp acme-web/app/components/InvoiceRow.vue /tmp/acme/InvoiceRow.vue')
+  const off = denied(project, 'cp acme-web/src/components/InvoiceRow.tsx /tmp/acme/InvoiceRow.tsx')
 
   // Then
   assert.equal(onto, true)
@@ -138,7 +138,7 @@ test('cp or mv onto a gated file is denied, and off one is allowed', () => {
 })
 
 for (const command of [
-  "python3 - <<'PY'\np='acme-web/app/components/InvoiceRow.vue'\nopen(p,'w').write(s)\nPY",
+  "python3 - <<'PY'\np='acme-web/src/components/InvoiceRow.tsx'\nopen(p,'w').write(s)\nPY",
   "node -e \"require('fs').writeFileSync('acme-api/src/main/kotlin/Invoice.kt', s)\"",
   "python3 - <<'PY'\np='acme-api/src/main/kotlin/Invoice.kt'\nopen(root + '/tmp/Invoice.kt','w').write(s)\nPY",
 ]) {
@@ -171,7 +171,7 @@ test('an inline script that reads a gated file and writes a literal ungated copy
 for (const command of [
   'echo x > acme-api/build/generated/InvoiceRecord.kt',
   "sed -i 's/a/b/' docs/acme-notes.md",
-  "sed -i 's/a/b/' acme-web/.stryker-tmp/sandbox-1/app/components/InvoiceRow.vue",
+  "sed -i 's/a/b/' acme-web/.stryker-tmp/sandbox-1/src/components/InvoiceRow.tsx",
   'git checkout -- acme-api/src/main/kotlin/Invoice.kt',
 ]) {
   test(`a write outside the gated trees is allowed: \`${command}\``, () => {

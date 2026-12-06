@@ -34,8 +34,6 @@ const JSCPD = 'jscpd@5.4.0'
 const MIN_TOKENS = 30
 /** Inside the hook's 10-second timeout, so a slow scan ends in a skip that says so. */
 const TIMEOUT_MS = Number(process.env.SKRYMER_AI_DUPLICATION_GATE_TIMEOUT_MS) || 8000
-/** The style blocks of a Vue file, which no extraction in a pack's remedy applies to. */
-const STYLE_FORMATS = new Set(['css', 'scss', 'sass', 'less', 'stylus'])
 
 async function main() {
   const input = JSON.parse(readFileSync(0, 'utf8'))?.tool_input ?? {}
@@ -151,7 +149,7 @@ function branchChanges(projectDir) {
  * each group of [cross] (jscpd's `--cross-formats` groups, such as its `js-ts` preset), each a
  * pair of project-relative `{ file, start, end }`. It runs with a config of core's own, so a
  * project's jscpd config can't change what is scanned or how jscpd exits. A clone of nothing
- * but preamble, or between style blocks, is left out.
+ * but preamble is left out.
  */
 async function findClones(projectDir, dirs, ignore, formats, cross) {
   const out = mkdtempSync(join(tmpdir(), 'duplication-gate-'))
@@ -161,10 +159,9 @@ async function findClones(projectDir, dirs, ignore, formats, cross) {
     writeFileSync(config, JSON.stringify({ ignore }))
     await runJscpd(projectDir, ['-c', config, '-f', formats.join(','), ...(cross.length ? ['--cross-formats', cross.join(';')] : []), '-k', String(MIN_TOKENS), '-a', '-s', '-r', 'json', '-o', out, ...dirs.map((dir) => join(projectDir, dir))])
     const report = JSON.parse(readFileSync(join(out, 'jscpd-report.json'), 'utf8'))
-    // A Vue file's halves are named `File.vue:html` and `File.vue:typescript`.
-    const side = ({ name, start, end }) => ({ file: relative(projectDir, name.replace(/:\w+$/, '')), start, end })
+    const side = ({ name, start, end }) => ({ file: relative(projectDir, name), start, end })
     return report.duplicates
-      .filter((clone) => !STYLE_FORMATS.has(clone.format) && !isPreamble(matched(clone)))
+      .filter((clone) => !isPreamble(matched(clone)))
       .map((clone) => [side(clone.firstFile), side(clone.secondFile)])
   } finally {
     rmSync(out, { recursive: true, force: true })

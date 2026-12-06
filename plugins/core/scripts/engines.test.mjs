@@ -26,12 +26,12 @@ const mutant = ({ id = '1', mutatorName = 'EqualityOperator', replacement = 'a <
 test('Stryker survivors are the mutants no test detected', () => {
   // Given a report with a survivor, an uncovered mutant, and mutants that were killed, timed out or never compiled
   const json = report({
-    'app/utils/cart.ts': [
+    'src/utils/cart.ts': [
       mutant({ id: '1', line: 14 }),
       mutant({ id: '2', status: 'Killed', line: 15 }),
       mutant({ id: '3', status: 'Timeout', line: 16 }),
     ],
-    'app/components/CartLine.vue': [
+    'src/components/CartLine.tsx': [
       mutant({ id: '4', mutatorName: 'ObjectLiteral', replacement: '{}', status: 'NoCoverage', line: 39 }),
       mutant({ id: '5', status: 'CompileError', line: 40 }),
     ],
@@ -42,15 +42,15 @@ test('Stryker survivors are the mutants no test detected', () => {
 
   // Then only the two undetected mutants come back, keyed to their file and starting line
   assert.deepEqual(found, [
-    { file: 'app/utils/cart.ts', line: 14, mutator: 'EqualityOperator', replacement: 'a <= b', status: 'Survived' },
-    { file: 'app/components/CartLine.vue', line: 39, mutator: 'ObjectLiteral', replacement: '{}', status: 'NoCoverage' },
+    { file: 'src/utils/cart.ts', line: 14, mutator: 'EqualityOperator', replacement: 'a <= b', status: 'Survived' },
+    { file: 'src/components/CartLine.tsx', line: 39, mutator: 'ObjectLiteral', replacement: '{}', status: 'NoCoverage' },
   ])
 })
 
 test('a multi-line replacement is folded onto one line and capped', () => {
   // Given a survivor whose replacement is a block spanning lines, tabs and all
   const body = `{\n\tconst total = lines.reduce((sum, line) => sum + line.price * line.quantity, 0)\n\treturn total\n}`
-  const json = report({ 'app/utils/cart.ts': [mutant({ mutatorName: 'BlockStatement', replacement: body })] })
+  const json = report({ 'src/utils/cart.ts': [mutant({ mutatorName: 'BlockStatement', replacement: body })] })
 
   // When the survivors are parsed
   const [found] = survivors(json)
@@ -64,7 +64,7 @@ test('a multi-line replacement is folded onto one line and capped', () => {
 
 test('Stryker targets are the scoped files themselves', () => {
   // Given two scoped files
-  const files = ['app/utils/cart.ts', 'app/components/CartLine.vue']
+  const files = ['src/utils/cart.ts', 'src/components/CartLine.tsx']
 
   // When the targets are computed
   const found = targets(files)
@@ -75,20 +75,20 @@ test('Stryker targets are the scoped files themselves', () => {
 
 test('a route file named with brackets has them escaped, so Stryker does not read them as a glob class', () => {
   // Given a dynamic route and a catch-all route
-  const files = ['src/app/blog/[slug]/page.tsx', 'app/pages/[...path].vue']
+  const files = ['src/app/blog/[slug]/page.tsx', 'src/app/docs/[...path]/page.tsx']
 
   // When the targets are computed
   const found = targets(files)
 
   // Then each opening bracket matches itself
-  assert.deepEqual(found, ['src/app/blog/[[]slug]/page.tsx', 'app/pages/[[]...path].vue'])
+  assert.deepEqual(found, ['src/app/blog/[[]slug]/page.tsx', 'src/app/docs/[[]...path]/page.tsx'])
 })
 
 test('the Stryker mutant count is every mutant that ran against the tests, detected or not', () => {
   // Given a report with mutants that survived, were killed or timed out, and ones that never ran
   const json = report({
-    'app/utils/cart.ts': [mutant({}), mutant({ status: 'Killed' }), mutant({ status: 'Timeout' })],
-    'app/pages/index.vue': [mutant({ status: 'CompileError' }), mutant({ status: 'RuntimeError' }), mutant({ status: 'Ignored' })],
+    'src/utils/cart.ts': [mutant({}), mutant({ status: 'Killed' }), mutant({ status: 'Timeout' })],
+    'src/pages/Home.tsx': [mutant({ status: 'CompileError' }), mutant({ status: 'RuntimeError' }), mutant({ status: 'Ignored' })],
   })
 
   // When the mutants are counted
