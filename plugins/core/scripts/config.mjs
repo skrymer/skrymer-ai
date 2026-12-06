@@ -192,6 +192,9 @@ const OPT_IN = ['security', 'language']
 /** The gates that need an engine from an enabled pack, and run once per stack root that has one. */
 const ENGINE_GATES = ['mutation', 'verify']
 
+/** The engine gates that run in every sign-off once an enabled pack provides their engine: a web app's ACs are walked in a browser (ADR 0016). */
+export const FIXED_WITH_ENGINE = ['verify']
+
 const SIGN_OFF_FIELDS = ['gates', 'docs', 'diagrams']
 
 /**
@@ -199,7 +202,8 @@ const SIGN_OFF_FIELDS = ['gates', 'docs', 'diagrams']
  * globs of the project's other living docs, which check-adrs greps for drift, and the docs whose
  * diagrams the diagram auditor checks still draw the code. With no `gates`, every gate whose
  * engine an enabled pack provides is selected, apart from the opt-in security and language gates;
- * [engines] holds the merged mutation and verify stacks. An unknown gate, or an engine gate no
+ * [engines] holds the merged mutation and verify stacks. Verify is selected whenever its engine
+ * is there, whatever `gates` lists. An unknown gate, or an engine gate no
  * enabled pack provides, is an error. A diagrams doc that doesn't exist goes to [contextErrors]:
  * only the sign-off reads it, so a renamed doc must not switch the hooks off.
  */
@@ -231,7 +235,8 @@ function validSignOff(block = {}, engines, projectDir, errors, contextErrors) {
   } else {
     for (const doc of diagrams) if (!existsSync(join(projectDir, doc))) contextErrors.push(`signOff.diagrams: "${doc}" does not exist in the project.`)
   }
-  return { gates: GATES.filter((gate) => Array.isArray(gates) && gates.includes(gate)), docs, diagrams }
+  const fixed = (gate) => FIXED_WITH_ENGINE.includes(gate) && available(gate)
+  return { gates: GATES.filter((gate) => fixed(gate) || (Array.isArray(gates) && gates.includes(gate))), docs, diagrams }
 }
 
 /** [command] if it is a list of words with one holding `{test}`, the test to run, else null with an error under [label]. */

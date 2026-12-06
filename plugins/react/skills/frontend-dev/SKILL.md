@@ -75,8 +75,11 @@ the colour roles above.
 | --------------------------- | -------------------------------------------------- | ----------------------- | ------------------------- |
 | Pure presentation helpers   | Vitest · plain                                     | `src/utils/*.test.ts`   | `core:tdd`                |
 | Components, hooks and pages | Vitest · jsdom + Testing Library                   | co-located `*.test.tsx` | `react:component-testing` |
-| Rendered behaviour (mocked) | Playwright · desktop and mobile, the API mocked    | `e2e/*.spec.ts`         | the project's e2e skill   |
-| Real-stack behaviour        | Playwright smokes against the real backend         | `e2e/smoke/`            | the project's e2e skill   |
+| Rendered behaviour (mocked) | Playwright · desktop and mobile, the API mocked    | `e2e/*.spec.ts`         | `web-e2e:playwright-best-practices` |
+| Real-stack behaviour        | Playwright smokes against the real backend         | `e2e/smoke/`            | `web-e2e:playwright-best-practices` |
+
+Every layer is part of every web app. The e2e layers are not optional (ADR 0016): an acceptance
+criterion is done once a spec drives it and the sign-off's verify has walked it in a browser.
 
 - **Mock the API once.** The mocked layers share one typed handler set (MSW or similar): a
   baseline, overridden per test, with no assertions on the requests themselves. Assert what

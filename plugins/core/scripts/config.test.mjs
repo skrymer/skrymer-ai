@@ -747,6 +747,18 @@ test('the sign-off runs the gates a config selects in core’s order, whatever o
   assert.deepEqual(config.signOff.gates, ['simplify', 'code-review', 'check-adrs'])
 })
 
+test('with a web-e2e root, verify is in every sign-off, whatever signOff.gates lists', async () => {
+  // Given a react root and a web-e2e root, with gates that leave verify out
+  const project = fixtureProject(configOf(`{ stacks: { react: { roots: ['acme-web'] }, 'web-e2e': { roots: ['acme-web'] } }, signOff: { gates: ['simplify', 'code-review'] } }`), ['acme-web'])
+
+  // When the config is loaded
+  const { config, errors } = await loadConfig(project, PLUGIN_ROOT)
+
+  // Then verify is selected anyway, in core's order
+  assert.equal(errors, undefined)
+  assert.deepEqual(config.signOff.gates, ['simplify', 'code-review', 'verify'])
+})
+
 test('with no signOff, every gate whose engine an enabled pack provides is selected', async () => {
   // Given a config enabling react, which brings a mutation engine and no verify engine, and no signOff
   const project = fixtureProject(configOf(`{ stacks: { react: { roots: ['acme-web'] } } }`), ['acme-web'])

@@ -24,6 +24,14 @@ export default {
   detect: { files: ['package.json'], contains: /"(?:dependencies|devDependencies)"\s*:\s*\{[^}]*"react"\s*:/ },
   lsp: ['typescript-lsp@claude-plugins-official'],
   toolchain: 'node',
+  // A web app has end-to-end tests (ADR 0016): web-e2e is enabled beside react, and a project with no Playwright config is drift.
+  requires: [
+    {
+      pack: 'web-e2e',
+      marker: 'playwright.config.ts',
+      todo: 'add Playwright and its config: a web app has end-to-end tests (ADR 0016), so web-e2e runs beside react. The config may sit in an e2e package beside the root instead.',
+    },
+  ],
   upstreamSkills: [{ source: 'shadcn/ui', skill: 'shadcn', when: 'components.json' }],
   test: ['pnpm', 'exec', 'vitest', 'run', '-t', '{testPattern}'],
   check: [

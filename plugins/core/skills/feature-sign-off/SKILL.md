@@ -14,8 +14,10 @@ It is the exit gate, not a substitute for red-green TDD while building. Run `/co
 first, so a long run can resume in a fresh session.
 
 **Core owns the order, the project owns the selection.** The project config's `signOff.gates`
-picks which gates run. Without it, every gate whose engine an enabled pack provides runs. The
-**fixed core** runs in every sign-off whatever is selected: the adversary, the acceptance ledger,
+picks which gates run. Without it, every gate whose engine an enabled pack provides runs.
+**Verify is the exception**: with a web stack, it runs in every sign-off whether it is listed or
+not, since a web app's acceptance criteria are walked in a browser (ADR 0016). The plan marks
+it fixed. The **fixed core** runs in every sign-off whatever is selected: the adversary, the acceptance ledger,
 the resolutions pass and the retro. A gate not selected is reported as not selected, never as
 passed.
 

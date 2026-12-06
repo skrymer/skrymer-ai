@@ -45,6 +45,19 @@ test('the plan lists the gates a config selects in core’s order, whatever orde
   assert.match(out, /^ {2}not selected: mutation, code-review, security, language$/m)
 })
 
+test('the plan runs verify over each web-e2e stack even when the gates leave it out, and says it is fixed', () => {
+  // Given a config with a web-e2e root whose gates leave verify out
+  const dir = project(KOTLIN_CHANGE, { signOff: `{ gates: ['simplify'] }` })
+
+  // When the plan runs
+  const { status, out } = runScript(SCRIPT, dir)
+
+  // Then verify is numbered after simplify, marked fixed for a web app, and not among the unselected
+  assert.equal(status, 0, out)
+  assert.match(out, /^ {2}2\. verify {8}web-e2e \(e2e\) — fixed: a web app's acceptance criteria are walked in a browser$/m)
+  assert.doesNotMatch(out, /not selected:.*verify/)
+})
+
 test('the plan names the fixed core, which runs whatever gates are selected', () => {
   // Given a config selecting a single gate
   const dir = project(KOTLIN_CHANGE, { signOff: `{ gates: ['simplify'] }` })
@@ -67,7 +80,7 @@ test('the plan names each engine gate’s stacks, from the enabled packs that pr
   // Then mutation runs per stack with a mutation engine, and verify per stack with a verify engine
   assert.equal(status, 0, out)
   assert.match(out, /^ {2}2\. mutation {6}kotlin-spring \(api\), react \(web\)$/m)
-  assert.match(out, /^ {2}5\. verify {8}web-e2e \(e2e\)$/m)
+  assert.match(out, /^ {2}5\. verify {8}web-e2e \(e2e\) — fixed/m)
 })
 
 test('the plan names the check each touched stack runs before any agent, and the untouched ones it skips', () => {

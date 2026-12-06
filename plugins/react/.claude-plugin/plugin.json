@@ -4,5 +4,5 @@
   "author": {
     "name": "skrymer"
   },
-  "dependencies": ["core"]
+  "dependencies": ["core", "web-e2e"]
 }

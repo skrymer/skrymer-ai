@@ -137,7 +137,7 @@ function detectStacks(projectDir, files, packs) {
       .filter((file) => !detect.contains || detect.contains.test(readFileSync(join(projectDir, file), 'utf8')))
       .map((file) => dirname(file))
       .sort()
-    if (roots.length) stacks.push({ pack: name, roots, lsp: fragment.lsp ?? [] })
+    if (roots.length) stacks.push({ pack: name, roots, lsp: fragment.lsp ?? [], requires: fragment.requires ?? [] })
   }
   return stacks
 }
@@ -153,7 +153,8 @@ function projectConfig(stacks) {
  */
 function settings(stacks, before) {
   const current = before === null ? {} : JSON.parse(before)
-  const plugins = ['core', ...stacks.map(({ pack }) => pack)].map((plugin) => `${plugin}@${MARKETPLACE}`)
+  const packs = new Set(stacks.flatMap(({ pack, requires }) => [pack, ...requires.map((required) => required.pack)]))
+  const plugins = ['core', ...packs].map((plugin) => `${plugin}@${MARKETPLACE}`)
   plugins.push(...new Set(stacks.flatMap(({ lsp }) => lsp)))
   const merged = {
     ...current,
@@ -243,6 +244,18 @@ async function upstreamInstalls(projectDir, packs, stacks) {
     }
   }
   return [...installs.values()]
+}
+
+/**
+ * For each stack whose pack requires another the project has no root for, the step by hand that
+ * adds it, at the required pack's marker file in each of the stack's roots, worded by the pack.
+ */
+function missingRequired(stacks) {
+  return stacks.flatMap(({ roots, requires }) =>
+    requires
+      .filter((required) => !stacks.some((stack) => stack.pack === required.pack))
+      .flatMap(({ marker, todo }) => roots.map((root) => ({ path: join(root, marker), todo })))
+  )
 }
 
 /** [before], CLAUDE.md or null, with the workflow section in place of any older copy, or appended. */
@@ -402,6 +415,7 @@ async function plan(projectDir) {
   const github = config?.tracker.kind === 'github'
   const skipped = jobs.length && config && !github ? [`${WORKFLOW_PATH}: the workflow is GitHub Actions only, and tracker.kind is "${config.tracker.kind}".`] : []
   const { git, hand } = lint.length ? activation(projectDir) : { git: [], hand: [] }
+  hand.push(...missingRequired(stacks))
   const targets = {
     // An existing config is the project's own code; `check` reports what it lacks instead.
     [CONFIG_PATH]: (before) => before ?? projectConfig(stacks),

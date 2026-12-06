@@ -9,6 +9,9 @@ import { tempDir } from './temp-dir.mjs'
 
 const SETUP = join(dirname(fileURLToPath(import.meta.url)), 'setup.mjs')
 
+/** The step by hand setup names for a react root in a project with no Playwright config. */
+const PLAYWRIGHT_TODO = 'add Playwright and its config: a web app has end-to-end tests (ADR 0016), so web-e2e runs beside react. The config may sit in an e2e package beside the root instead.'
+
 const SPRING_BUILD = `plugins {
     kotlin("jvm") version "2.2.0"
     id("org.springframework.boot") version "4.0.0"
@@ -296,6 +299,8 @@ test('check reports each drift without writing: a pending change, an unlisted ro
     '- CONTEXT.md: setup would create it.',
     '- docs/adr/.gitkeep: setup would create it.',
     '- app/probity.config.ts: setup would delete it.',
+    `- admin/playwright.config.ts: ${PLAYWRIGHT_TODO}`,
+    `- app/playwright.config.ts: ${PLAYWRIGHT_TODO}`,
   ])
   assert.equal(planOf(repo).changes.length, 5)
 })
@@ -859,4 +864,32 @@ test('the plan reads the pending install, and check counts it as drift', () => {
   assert.match(stdout, /\nSkills to install:\n- shadcn from shadcn\/ui: npx -y skills@1\.10\.1 add shadcn\/ui --skill shadcn -a claude-code -y\n/)
   assert.equal(checked.status, 1)
   assert.match(checked.stdout, /^- \.claude\/skills\/shadcn: setup would install the shadcn skill from shadcn\/ui\.$/m)
+})
+
+test('a react root brings web-e2e: its settings enable the pack, and a web app without Playwright is a step by hand and drift', () => {
+  // Given a React app with no Playwright config anywhere
+  const repo = fixtureRepo({ 'web/package.json': REACT_APP })
+
+  // When it is planned and checked
+  const plan = planOf(repo)
+  const checked = runSetup(repo, 'check')
+
+  // Then web-e2e is enabled beside react, and the missing Playwright config is named by hand and as drift
+  assert.equal(JSON.parse(changeTo(plan, '.claude/settings.json').after).enabledPlugins['web-e2e@skrymer-ai'], true)
+  assert.deepEqual(plan.hand, [{ path: 'web/playwright.config.ts', todo: PLAYWRIGHT_TODO }])
+  assert.equal(checked.status, 1)
+  assert.ok(checked.stdout.split('\n').includes(`- web/playwright.config.ts: ${PLAYWRIGHT_TODO}`), checked.stdout)
+})
+
+test('a react app with Playwright, in its root or in an e2e package beside it, needs nothing by hand', () => {
+  // Given a React app with its own Playwright config, and one whose e2e specs live in a package beside it
+  const own = fixtureRepo({ 'web/package.json': REACT_APP, 'web/playwright.config.ts': 'export default {}\n' })
+  const beside = fixtureRepo({ 'web/package.json': REACT_APP, 'e2e/playwright.config.ts': 'export default {}\n' })
+
+  // When each is planned
+  const plans = [planOf(own), planOf(beside)]
+
+  // Then web-e2e has a root in each, and neither has a step by hand for Playwright
+  assert.deepEqual(plans.map((plan) => plan.stacks.find(({ pack }) => pack === 'web-e2e')?.roots), [['web'], ['e2e']])
+  assert.deepEqual(plans.map((plan) => plan.hand.filter(({ path }) => path.endsWith('playwright.config.ts'))), [[], []])
 })

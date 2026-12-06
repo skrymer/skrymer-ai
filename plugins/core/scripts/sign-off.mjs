@@ -23,7 +23,7 @@ import { closeSync, mkdirSync, openSync, readFileSync, writeSync } from 'node:fs
 import { dirname, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { changedOnBranch } from './branch.mjs'
-import { GATES, loadConfig } from './config.mjs'
+import { FIXED_WITH_ENGINE, GATES, loadConfig } from './config.mjs'
 
 const SCRIPT = fileURLToPath(import.meta.url)
 const PLUGIN_ROOT = join(dirname(SCRIPT), '..')
@@ -63,7 +63,8 @@ function plan({ signOff, mutation, verify, check: stacks }, { base, changed, tou
   const lines = [`base ${base.slice(0, 7)}: ${changed.length} file${changed.length === 1 ? '' : 's'} changed on the branch`, "gates, in core's order:"]
   signOff.gates.forEach((gate, i) => {
     const over = engines[gate]?.map(label).join(', ')
-    lines.push(`  ${i + 1}. ${over ? `${gate.padEnd(14)}${over}` : gate}`)
+    const fixed = FIXED_WITH_ENGINE.includes(gate) ? " — fixed: a web app's acceptance criteria are walked in a browser" : ''
+    lines.push(`  ${i + 1}. ${over ? `${gate.padEnd(14)}${over}` : gate}${fixed}`)
   })
   const unselected = GATES.filter((gate) => !signOff.gates.includes(gate))
   if (unselected.length) lines.push(`  not selected: ${unselected.join(', ')}`)
