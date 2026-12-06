@@ -12,7 +12,7 @@ It is opinionated on purpose. Where a practice is one of the principles below, t
 - **Plans are talked through, then sliced.** A plan is settled in conversation, written as an epic, and split into thin vertical slices that each work end to end.
 - **Nothing is pushed unsigned.** Every change passes the sign-off. Its judges are fresh read-only agents, and the parts that keep it honest (the adversary, the acceptance ledger, the resolutions pass and the retro) can't be turned off.
 - **A web app has end-to-end tests.** E2e testing is part of every web app, not an option, and an acceptance criterion is done only once it has been walked in a browser. The react pack brings `web-e2e`, setup counts a web app without Playwright as drift, and the sign-off always runs verify ([ADR 0016](docs/adr/0016-a-web-app-has-end-to-end-tests-so-react-brings-web-e2e-and-verify-is-fixed.md)).
-- **The workflow holds itself to the same bar.** Its hooks are tested at the process boundary, and every skill has evals ([#105](https://github.com/skrymer/skrymer-ai/issues/105) enforces it).
+- **The workflow holds itself to the same bar.** Its hooks are tested at the process boundary, and every skill has evals, which `npm test` enforces.
 
 ## Plugins
 
@@ -162,5 +162,7 @@ flowchart TD
 ```sh
 sudo apparmor_parser -r scripts/evals/apparmor-profile
 ```
+
+`npm test` checks that every skill has its cases: one tagged `[behaviour, <skill>]` in its plugin's `evals/`, and one tagged `[trigger, <skill>]` when the model can invoke it. The few skills still without them are listed in `scripts/eval-coverage.test.mjs`, and that list can only shrink.
 
 A diagram is checked by rendering it, not by GitHub parsing it. `npm run check` renders every Mermaid block in this README through `plugins/core/scripts/mermaid-check.mjs`, which runs mermaid-cli at a pinned version through `npx`, and so needs a Chromium for Puppeteer. If Puppeteer can't start its own, set `SKRYMER_AI_PUPPETEER_CONFIG` to a Puppeteer config file that points at a local one, such as `{"executablePath": "<path to chrome>"}`. CI writes one that turns Chromium's sandbox off, since Ubuntu's runners restrict the user namespaces it needs.
