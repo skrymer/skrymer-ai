@@ -69,7 +69,7 @@ test('an invalid tracker or domain block starts the session with the config erro
   assert.equal(status, 0)
   assert.deepEqual(JSON.parse(stdout), {
     systemMessage: [
-      'skrymer-ai: the project config has errors, so skills get no tracker or domain context until it is fixed:',
+      'skrymer-ai: the project config has errors, so skills get no tracker context and no domain context until it is fixed:',
       'tracker.labels: there is no role "needs-review". Roles: bug, enhancement, needs-triage, needs-info, ready-for-agent, ready-for-human, wontfix.',
       'domain.contexts: "globex-web" does not exist in the project.',
     ].join('\n'),
@@ -99,4 +99,35 @@ test('unreadable input starts the session silently', () => {
 
   // Then the session starts silently
   assert.deepEqual(result, { status: 0, stdout: '' })
+})
+
+test('a missing diagrams doc is named, and the tracker and domain context are still given', () => {
+  // Given a config whose sign-off names a diagrams doc that doesn't exist
+  const project = fixtureProject(configOf(`{ signOff: { diagrams: ['docs/ARCHITECTURE.md'] } }`))
+
+  // When the session starts
+  const output = JSON.parse(runHook(project).stdout)
+
+  // Then the context block is whole, and the error is named without claiming any part is withheld
+  assert.match(output.hookSpecificOutput.additionalContext, /^- Issue tracker: GitHub Issues/m)
+  assert.match(output.hookSpecificOutput.additionalContext, /^- Domain contexts: `\.`/m)
+  assert.equal(output.systemMessage, 'skrymer-ai: the project config has errors:\nsignOff.diagrams: "docs/ARCHITECTURE.md" does not exist in the project.')
+})
+
+test('a bad tracker block withholds the tracker context only, and a bad domain block the domain context only', () => {
+  // Given one config with an unknown role, and one with a missing domain context
+  const badTracker = fixtureProject(configOf(`{ tracker: { labels: { 'needs-review': 'review' } } }`))
+  const badDomain = fixtureProject(configOf(`{ domain: { contexts: ['globex-web'] } }`))
+
+  // When each session starts
+  const [tracker, domain] = [badTracker, badDomain].map((project) => JSON.parse(runHook(project).stdout))
+
+  // Then each keeps the part its error isn't about, and says which part it withheld
+  assert.match(tracker.hookSpecificOutput.additionalContext, /^- Issue tracker and triage labels: withheld until the project config's tracker block is fixed\.$/m)
+  assert.doesNotMatch(tracker.hookSpecificOutput.additionalContext, /GitHub Issues|→/)
+  assert.match(tracker.hookSpecificOutput.additionalContext, /^- Domain contexts: `\.`/m)
+  assert.match(tracker.systemMessage, /no tracker context until/)
+  assert.match(domain.hookSpecificOutput.additionalContext, /^- Issue tracker:/m)
+  assert.match(domain.hookSpecificOutput.additionalContext, /^- Domain contexts: withheld until the project config's domain block is fixed\.$/m)
+  assert.match(domain.systemMessage, /no domain context until/)
 })

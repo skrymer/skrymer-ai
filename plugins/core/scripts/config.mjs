@@ -43,6 +43,12 @@ export function ignores(file, ignore) {
   return ignore.some((glob) => glob === file || matchesGlob(file, glob))
 }
 
+/**
+ * The block of the project config a context error is about: `tracker` or `domain`, which only
+ * describe the project to the session, else null. Errors name their field first, `tracker.kind:`.
+ */
+export const contextPartOf = (error) => ['tracker', 'domain'].find((part) => error.startsWith(`${part}.`)) ?? null
+
 /** The output of git with [args] in [dir], trimmed, or null when it fails. */
 function gitIn(dir, args) {
   const run = spawnSync('git', ['-C', dir, ...args], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] })

@@ -20,7 +20,7 @@ import { existsSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { changedOnBranch } from './branch.mjs'
-import { loadConfig, trimRoot } from './config.mjs'
+import { contextPartOf, loadConfig, trimRoot } from './config.mjs'
 
 const SCRIPT = fileURLToPath(import.meta.url)
 const PLUGIN_ROOT = join(dirname(SCRIPT), '..')
@@ -65,7 +65,7 @@ async function scopeConfig(projectDir) {
   const { config, errors } = await loadConfig(projectDir, PLUGIN_ROOT)
   if (errors) throw new Stop(`the project config has errors:\n${errors.map((error) => `  ${error}`).join('\n')}`)
   if (!config) return { contexts: [''], docs: [] }
-  const domainErrors = config.contextErrors.filter((error) => error.startsWith('domain.'))
+  const domainErrors = config.contextErrors.filter((error) => contextPartOf(error) === 'domain')
   if (domainErrors.length) throw new Stop(`the project config's domain has errors:\n${domainErrors.map((error) => `  ${error}`).join('\n')}`)
   return { contexts: config.domain.contexts.map(trimRoot), docs: config.signOff.docs }
 }
