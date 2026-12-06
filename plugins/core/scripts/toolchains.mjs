@@ -89,6 +89,8 @@ export function nodeToolchain(root, rootDir, topDir) {
     command,
     /** The pre-commit lint: lint-staged when the root configures it, else [lint] as the root runs it. */
     lint: (lint) => (usesLintStaged(rootDir) ? [command(['pnpm', 'exec', 'lint-staged'])] : lint.map(command)),
+    /** Whether the pre-commit lint is lint-staged, which sets unstaged work aside itself. */
+    lintsStaged: () => usesLintStaged(rootDir),
     /** The GitHub Actions steps that install the package manager, Node and the dependencies. */
     ci: () => {
       const { manager, major, pinFile, lockfile, nvmrc } = facts()

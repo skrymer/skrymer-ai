@@ -107,7 +107,7 @@ Every judgement in the run (the mutant triager's verdict on each survivor, the c
 
 The committed hook and workflow can't call into the plugin, since its path differs on every machine and CI doesn't have it, so `/core:setup` bakes each stack root's commands into them. Each pack has two commands, and a stack can replace either with its own `lint` or `check`:
 
-- **`lint`** is fast and runs in `.githooks/pre-commit`, only for roots with staged files (`kotlin-spring`: `./gradlew detekt`; `react`: `pnpm exec eslint` on the root's staged files, or `pnpm exec lint-staged` when the root configures lint-staged, and its own `pnpm lint` on a legacy `.eslintrc`). A command whose last word is `{staged}` gets the root's staged files, relative to the root:
+- **`lint`** is fast and runs in `.githooks/pre-commit` on what is staged: before a root's lint, the hook saves the unstaged changes to tracked files as a patch in the git dir and checks those files out as staged, then applies the patch back however the hook ends, leaving the index, untracked and intent-to-add files and a stopped merge alone (a lint-staged root does this itself). If the lint staged a change to a file with unstaged edits, the patch can't go back: the commit stops and names it. It runs only for roots with staged files (`kotlin-spring`: `./gradlew detekt`; `react`: `pnpm exec eslint` on the root's staged files, or `pnpm exec lint-staged` when the root configures lint-staged, and its own `pnpm lint` on a legacy `.eslintrc`). A command whose last word is `{staged}` gets the root's staged files, relative to the root:
 
   ```js
   stacks: { react: { roots: ['web'], lint: [['npx', 'biome', 'check', '{staged}']] } }

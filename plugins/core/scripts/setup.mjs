@@ -82,7 +82,7 @@ function placement(projectDir) {
 const fromTop = (offset, root) => [offset, root].filter(Boolean).join('/')
 
 const HOOK_HEADER = `#!/bin/sh
-# The skrymer-ai pre-commit hook: each stack root with staged files runs its lint.
+# The skrymer-ai pre-commit hook: each stack root with staged files runs its lint on what is staged.
 # /core:setup rewrites the lines between the skrymer-ai markers; edits outside them are kept.
 `
 
@@ -311,10 +311,47 @@ async function mergedConfig(projectDir, stacks) {
   return (await mergeConfig(projectDir, PLUGIN_ROOT, project)).config ?? null
 }
 
+/**
+ * The hook's first lines: a linter reads the work tree, not what is staged, so before a root's
+ * lint runs, the unstaged changes to tracked files are saved as a patch in the git dir and those
+ * files checked out to their staged content, as the pre-commit framework does. The patch comes
+ * from plumbing, so textconv and the user's diff settings can't change it, and leaves out new and
+ * intent-to-add files. The index, untracked files and a stopped merge are left alone. The patch
+ * goes back at the end of the block, or however the hook ends before it. When the lint's own
+ * unstaged changes clash with it, they are dropped; when the lint staged changes to a file with
+ * unstaged edits, the patch can't go back, and the commit stops naming it.
+ */
+const SET_ASIDE = [
+  'skrymer_aside() {',
+  '  [ -n "$skrymer_patch" ] && return 0',
+  '  skrymer_patch="$(git rev-parse --git-path skrymer-ai)/unstaged-$$.patch"',
+  '  mkdir -p "$(dirname "$skrymer_patch")" || exit 1',
+  '  git diff-files -p --binary --no-color --diff-filter=MDT --ignore-submodules > "$skrymer_patch" || exit 1',
+  '  if [ ! -s "$skrymer_patch" ]; then rm -f "$skrymer_patch"; return 0; fi',
+  "  trap 'skrymer_status=$?; skrymer_putback || skrymer_status=1; exit $skrymer_status' EXIT",
+  "  trap 'exit 1' HUP INT TERM",
+  '  git diff-files --name-only -z --diff-filter=MDT --ignore-submodules | xargs -0 git checkout -q -- || exit 1',
+  '}',
+  'skrymer_putback() {',
+  '  [ -n "$skrymer_patch" ] && [ -s "$skrymer_patch" ] || return 0',
+  '  trap - EXIT HUP INT TERM',
+  '  if ! git apply --whitespace=nowarn "$skrymer_patch" 2>/dev/null; then',
+  '    git diff-files --name-only -z --diff-filter=MDT --ignore-submodules | xargs -0 -r git checkout -q --',
+  '    if ! git apply --whitespace=nowarn "$skrymer_patch" 2>/dev/null; then',
+  `      echo "skrymer-ai: the lint staged changes to files you have unstaged edits in, so your edits could not be put back. They are in $skrymer_patch: run git apply --3way \\"$skrymer_patch\\", then commit again." >&2`,
+  '      return 1',
+  '    fi',
+  `    echo 'skrymer-ai: the lint changed files you have unstaged edits in; its unstaged changes were dropped, what it staged is kept.' >&2`,
+  '  fi',
+  '  rm -f "$skrymer_patch"',
+  '  skrymer_patch=',
+  '}',
+]
+
 /** [before], the pre-commit hook or null, with a generated block running each root's [lint] when it has staged files. */
 function hook(before, lint, { start, end }) {
   if (!lint.length) return before
-  const block = [start, ...lint.flatMap(lintLines), end, ''].join('\n')
+  const block = [start, ...SET_ASIDE, ...lint.flatMap(lintLines), 'skrymer_putback || exit 1', end, ''].join('\n')
   if (before === null) return `${HOOK_HEADER}${block}`
   return replaceSection(before, block, start, end) ?? `${before.trimEnd()}\n${block}`
 }
@@ -324,16 +361,19 @@ function hook(before, lint, { start, end }) {
  * the root, each stopping the commit when it fails. A command ending in `{staged}` gets the
  * root's staged files, relative to the root.
  */
-function lintLines({ pack, root, run }) {
+function lintLines({ pack, root, run, isolates }) {
   const inRoot = (command) => (root ? `(cd ${sh(root)} && ${command})` : command)
   const commands = run.map((command) => {
     if (command.at(-1) !== STAGED) return `  ${inRoot(words(command))} || exit 1`
     const staged = `git diff --cached --name-only --diff-filter=ACMR -z${root ? ` --relative=${sh(root)}` : ''}`
     return `  ${staged} | ${inRoot(`xargs -0 -r ${words(command.slice(0, -1))}`)} || exit 1`
   })
+  // lint-staged sets unstaged work aside itself, and re-stages its fixes.
+  const own = isolates === true
   return [
     `if ! git diff --cached --quiet --diff-filter=ACMR -- ${sh(root || '.')}; then`,
     `  echo ${sh(`skrymer-ai: ${pack} lint in ${root || 'the project root'}`)}`,
+    ...(own ? [] : ['  skrymer_aside']),
     ...commands,
     'fi',
   ]

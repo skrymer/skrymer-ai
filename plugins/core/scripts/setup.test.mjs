@@ -471,20 +471,20 @@ test('a Spring Boot repo gets a pre-commit hook that runs the root’s lint only
   // When the planner plans
   const hook = changeTo(planOf(repo), HOOK)
 
-  // Then it creates the hook, whose generated block runs detekt in api when api has staged files
+  // Then it creates the hook, whose generated block sets unstaged work aside and runs detekt in api when api has staged files
   assert.equal(hook.action, 'create')
-  assert.equal(
-    hook.after,
-    `#!/bin/sh
-# The skrymer-ai pre-commit hook: each stack root with staged files runs its lint.
-# /core:setup rewrites the lines between the skrymer-ai markers; edits outside them are kept.
-# skrymer-ai:start
-if ! git diff --cached --quiet --diff-filter=ACMR -- api; then
+  assert.ok(hook.after.startsWith('#!/bin/sh\n# The skrymer-ai pre-commit hook: each stack root with staged files runs its lint on what is staged.\n'), hook.after)
+  assert.match(hook.after, /^# skrymer-ai:start\nskrymer_aside\(\) \{$/m)
+  assert.ok(
+    hook.after.endsWith(`if ! git diff --cached --quiet --diff-filter=ACMR -- api; then
   echo 'skrymer-ai: kotlin-spring lint in api'
+  skrymer_aside
   (cd api && ./gradlew detekt) || exit 1
 fi
+skrymer_putback || exit 1
 # skrymer-ai:end
-`
+`),
+    hook.after
   )
 })
 
@@ -998,4 +998,149 @@ test('a web-e2e root on npm runs Playwright through npm, and one with no package
   assert.match(npmJob, /^ {6}- run: npm exec --no -- playwright install --with-deps$/m)
   assert.match(npmJob, /^ {6}- run: npm exec --no -- playwright test$/m)
   assert.match(workspaceJob, /^ {6}- run: pnpm install --frozen-lockfile\n {8}working-directory: "\."$/m)
+})
+
+/** A react root in a git repo whose lint fails on any file it's given that says BAD, adopted with setup. */
+function lintedRepo() {
+  const config = "import { defineConfig } from 'skrymer-ai'\n\nexport default defineConfig({ stacks: { react: { roots: ['web'], lint: [['node', '../lint.mjs', '{staged}']] } } })\n"
+  const repo = gitRepo({
+    'web/package.json': JSON.stringify({ dependencies: { react: '^19.0.0' } }),
+    'web/cart.ts': 'export const cart = []\n',
+    'lint.mjs': "import { readFileSync } from 'node:fs'\nfor (const file of process.argv.slice(2)) if (readFileSync(file, 'utf8').includes('BAD')) { console.error(`lint: ${file}`); process.exit(1) }\n",
+    '.claude/skrymer-ai.config.mjs': config,
+  })
+  adoptInGit(repo)
+  git(repo, 'add', '-A')
+  git(repo, 'commit', '-qm', 'adopt', '--no-verify')
+  return repo
+}
+
+const commitIn = (repo) => spawnSync('git', ['-c', 'user.email=dev@acme.test', '-c', 'user.name=dev', 'commit', '-qm', 'cart'], { cwd: repo, encoding: 'utf8', env: { ...process.env, ...GIT_ENV } })
+
+test('the hook lints what is staged: a staged error the work tree has fixed blocks the commit, and the work is left as it was', () => {
+  // Given a staged change that says BAD, fixed in the work tree but not staged, beside an untracked file
+  const repo = lintedRepo()
+  writeFileSync(join(repo, 'web', 'cart.ts'), 'export const cart = [] // BAD\n')
+  git(repo, 'add', 'web/cart.ts')
+  writeFileSync(join(repo, 'web', 'cart.ts'), 'export const cart = [] // fixed\n')
+  writeFileSync(join(repo, 'web', 'notes.ts'), 'export const notes = 1\n')
+
+  // When it is committed
+  const commit = commitIn(repo)
+
+  // Then the commit is refused, and the staged, unstaged and untracked work are all as they were
+  assert.notEqual(commit.status, 0, commit.stdout)
+  assert.equal(git(repo, 'show', ':web/cart.ts'), 'export const cart = [] // BAD')
+  assert.equal(readFileSync(join(repo, 'web', 'cart.ts'), 'utf8'), 'export const cart = [] // fixed\n')
+  assert.equal(readFileSync(join(repo, 'web', 'notes.ts'), 'utf8'), 'export const notes = 1\n')
+})
+
+test('an unstaged error in a file whose staged content is clean does not block the commit, and stays unstaged', () => {
+  // Given a clean staged change and a BAD edit on top of it, not staged
+  const repo = lintedRepo()
+  writeFileSync(join(repo, 'web', 'cart.ts'), 'export const cart = [1]\n')
+  git(repo, 'add', 'web/cart.ts')
+  writeFileSync(join(repo, 'web', 'cart.ts'), 'export const cart = [1] // BAD\n')
+
+  // When it is committed
+  const commit = commitIn(repo)
+
+  // Then the clean content is committed and the BAD edit is still in the work tree, unstaged
+  assert.equal(commit.status, 0, commit.stderr)
+  assert.equal(git(repo, 'show', 'HEAD:web/cart.ts'), 'export const cart = [1]')
+  assert.equal(readFileSync(join(repo, 'web', 'cart.ts'), 'utf8'), 'export const cart = [1] // BAD\n')
+  assert.equal(git(repo, 'status', '--porcelain'), 'M web/cart.ts')
+})
+
+test('a merge committed beside an untracked file stays a merge, and the hook leaves no stash behind', () => {
+  // Given a merge stopped before its commit, with unstaged work and an untracked file
+  const repo = lintedRepo()
+  git(repo, 'switch', '-qc', 'feature')
+  writeFileSync(join(repo, 'web', 'cart.ts'), 'export const cart = [2]\n')
+  git(repo, 'commit', '-qam', 'feature', '--no-verify')
+  git(repo, 'switch', '-q', 'main')
+  writeFileSync(join(repo, 'web', 'other.ts'), 'export const other = 1\n')
+  git(repo, 'add', '-A')
+  git(repo, 'commit', '-qm', 'other', '--no-verify')
+  git(repo, 'merge', '-q', '--no-commit', 'feature')
+  writeFileSync(join(repo, 'web', 'other.ts'), 'export const other = 2\n')
+  writeFileSync(join(repo, 'notes.txt'), 'todo\n')
+
+  // When the merge is committed
+  const commit = commitIn(repo)
+
+  // Then it is a merge commit, the work is as it was, and no stash is left
+  assert.equal(commit.status, 0, commit.stderr)
+  assert.equal(git(repo, 'rev-list', '--parents', '-n1', 'HEAD').split(' ').length, 3)
+  assert.equal(readFileSync(join(repo, 'web', 'other.ts'), 'utf8'), 'export const other = 2\n')
+  assert.equal(readFileSync(join(repo, 'notes.txt'), 'utf8'), 'todo\n')
+  assert.equal(git(repo, 'stash', 'list'), '')
+})
+
+test('a lint that fixes and re-stages a file keeps its fix in the commit', () => {
+  // Given a root whose lint rewrites "BAD" to "ok" and stages it, with unrelated unstaged work
+  const config = "import { defineConfig } from 'skrymer-ai'\n\nexport default defineConfig({ stacks: { react: { roots: ['web'], lint: [['node', '../fix.mjs', '{staged}']] } } })\n"
+  const repo = gitRepo({
+    'web/package.json': JSON.stringify({ dependencies: { react: '^19.0.0' } }),
+    'web/cart.ts': 'export const cart = []\n',
+    'web/other.ts': 'export const other = 1\n',
+    'fix.mjs': "import { readFileSync, writeFileSync } from 'node:fs'\nimport { execFileSync } from 'node:child_process'\nfor (const file of process.argv.slice(2)) { writeFileSync(file, readFileSync(file, 'utf8').replace('BAD', 'ok')); execFileSync('git', ['add', file]) }\n",
+    '.claude/skrymer-ai.config.mjs': config,
+  })
+  adoptInGit(repo)
+  git(repo, 'add', '-A')
+  git(repo, 'commit', '-qm', 'adopt', '--no-verify')
+  writeFileSync(join(repo, 'web', 'cart.ts'), 'export const cart = [] // BAD\n')
+  git(repo, 'add', 'web/cart.ts')
+  writeFileSync(join(repo, 'web', 'other.ts'), 'export const other = 2\n')
+
+  // When it is committed
+  const commit = commitIn(repo)
+
+  // Then the fixed content is committed, and the unrelated work is still unstaged
+  assert.equal(commit.status, 0, commit.stderr)
+  assert.equal(git(repo, 'show', 'HEAD:web/cart.ts'), 'export const cart = [] // ok')
+  assert.equal(readFileSync(join(repo, 'web', 'other.ts'), 'utf8'), 'export const other = 2\n')
+})
+
+test('an intent-to-add file keeps its content, and a lint that stages a fix to a file with unstaged edits stops the commit, keeping them', () => {
+  // Given a lint that rewrites BAD to ok and stages it, a file added with intent to add, and an unstaged edit to the staged file
+  const config = "import { defineConfig } from 'skrymer-ai'\n\nexport default defineConfig({ stacks: { react: { roots: ['web'], lint: [['node', '../fix.mjs', '{staged}']] } } })\n"
+  const repo = gitRepo({
+    'web/package.json': JSON.stringify({ dependencies: { react: '^19.0.0' } }),
+    'web/cart.ts': 'export const cart = []\n',
+    'fix.mjs': "import { readFileSync, writeFileSync } from 'node:fs'\nimport { execFileSync } from 'node:child_process'\nfor (const file of process.argv.slice(2)) { writeFileSync(file, readFileSync(file, 'utf8').replace('BAD', 'ok')); execFileSync('git', ['add', file]) }\n",
+    '.claude/skrymer-ai.config.mjs': config,
+  })
+  adoptInGit(repo)
+  git(repo, 'add', '-A')
+  git(repo, 'commit', '-qm', 'adopt', '--no-verify')
+  writeFileSync(join(repo, 'web', 'notes.ts'), 'export const notes = 1\n')
+  git(repo, 'add', '-N', 'web/notes.ts')
+  writeFileSync(join(repo, 'web', 'cart.ts'), 'export const cart = [] // BAD\n')
+  git(repo, 'add', 'web/cart.ts')
+  writeFileSync(join(repo, 'web', 'cart.ts'), 'export const cart = [1] // BAD\n')
+
+  // When it is committed
+  const commit = commitIn(repo)
+
+  // Then the commit stops, naming a patch in the git dir that holds the unstaged edit, and the new file is whole
+  assert.notEqual(commit.status, 0)
+  const patch = commit.stderr.match(/They are in (\S+\.patch):/)?.[1]
+  assert.ok(patch && patch.includes('skrymer-ai/unstaged-'), commit.stderr)
+  assert.match(readFileSync(join(repo, patch), 'utf8'), /^\+export const cart = \[1\] \/\/ BAD$/m)
+  assert.equal(readFileSync(join(repo, 'web', 'notes.ts'), 'utf8'), 'export const notes = 1\n')
+})
+
+test('a root on lint-staged runs it without setting work aside first', () => {
+  // Given a React root that configures lint-staged
+  const repo = gitRepo({ 'web/package.json': JSON.stringify({ dependencies: { react: '^19.0.0' }, 'lint-staged': { '*.ts': 'eslint' } }) })
+
+  // When setup plans
+  const hook = changeTo(JSON.parse(runInGit(repo, 'plan', '--json').stdout), HOOK).after
+
+  // Then the root's block runs lint-staged with no aside
+  const block = hook.slice(hook.indexOf('if ! git diff --cached'))
+  assert.match(block, /lint-staged/)
+  assert.doesNotMatch(block, /^ {2}skrymer_aside$/m)
 })

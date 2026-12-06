@@ -206,7 +206,8 @@ export async function mergeConfig(projectDir, pluginRoot, project, { missingRoot
       if (hook?.length) {
         // Only the pre-commit hook reads a root's lint, so whether it runs lint-staged is looked up then.
         const run = chain && stack.lint === undefined ? () => chain.lint(hook) : () => hook
-        lint.push({ pack, root: trimRoot(root), get run() { return run() } })
+        const isolates = () => Boolean(chain && stack.lint === undefined && chain.lintsStaged())
+        lint.push({ pack, root: trimRoot(root), get run() { return run() }, get isolates() { return isolates() } })
       }
       // The folder a runner writes its JUnit reports to: the pack's for its own command, the stack's for one it names.
       const reports = stack.test === undefined ? fragment.testReports : stack.testReports

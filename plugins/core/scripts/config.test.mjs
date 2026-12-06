@@ -891,8 +891,8 @@ test('each stack root gets its pack’s lint commands, unless the stack names it
 
   // Then each root carries the commands its pre-commit hook runs
   assert.deepEqual(config.lint, [
-    { pack: 'kotlin-spring', root: 'acme-api', run: [['./gradlew', 'detekt']] },
-    { pack: 'react', root: 'acme-web', run: [['npx', 'biome', 'check', '{staged}']] },
+    { pack: 'kotlin-spring', root: 'acme-api', run: [['./gradlew', 'detekt']], isolates: false },
+    { pack: 'react', root: 'acme-web', run: [['npx', 'biome', 'check', '{staged}']], isolates: false },
   ])
 })
 
@@ -905,10 +905,10 @@ test('a react root on ESLint flat config lints its staged files with ESLint, unl
   // When the config is loaded
   const { config } = await loadConfig(project, PLUGIN_ROOT)
 
-  // Then the first runs ESLint on its staged files, and the second runs its lint-staged
+  // Then the first runs ESLint on its staged files, and the second runs its lint-staged, which sets unstaged work aside itself
   assert.deepEqual(config.lint, [
-    { pack: 'react', root: 'acme-web', run: [['pnpm', 'exec', 'eslint', '--no-warn-ignored', '{staged}']] },
-    { pack: 'react', root: 'globex-web', run: [['pnpm', 'exec', 'lint-staged']] },
+    { pack: 'react', root: 'acme-web', run: [['pnpm', 'exec', 'eslint', '--no-warn-ignored', '{staged}']], isolates: false },
+    { pack: 'react', root: 'globex-web', run: [['pnpm', 'exec', 'lint-staged']], isolates: true },
   ])
 })
 
