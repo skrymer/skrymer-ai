@@ -11,7 +11,8 @@
  * runs them through the root's own package manager, gives a CI job its setup steps, and runs
  * lint-staged at pre-commit when the root configures it. A stack's own `format`, `check`,
  * `lint` or `test` replaces the pack's and runs as written. A root on shadcn/ui (a `components.json`)
- * gets shadcn's own skill, installed from upstream at its latest (ADR 0015).
+ * gets shadcn's own skill, installed from upstream at its latest (ADR 0015), and the TDD gate leaves
+ * the components shadcn copies in alone.
  */
 const prettier = ['pnpm', 'exec', 'prettier', '--write', '--log-level', 'warn']
 
@@ -33,7 +34,7 @@ export default {
   lint: (read) => (usesFlatConfig(read) ? [['pnpm', 'exec', 'eslint', '--no-warn-ignored', '{staged}']] : [['pnpm', 'lint']]),
   tdd: {
     files: SOURCE,
-    ignore: [
+    ignore: (read) => [
       '**/*.stories.{ts,tsx,js,jsx}',
       '**/*.{gen,generated}.{ts,tsx,js}',
       '**/*.d.ts',
@@ -41,6 +42,7 @@ export default {
       '**/test-utils.{ts,tsx,js,jsx}',
       '**/test/{setup,utils}.{ts,tsx,js,jsx}',
       '**/__mocks__/**',
+      ...shadcnUi(read),
     ],
     testCommands: [/\bvitest\b/],
   },
@@ -106,4 +108,20 @@ const FLAT_CONFIGS = ['eslint.config.js', 'eslint.config.mjs', 'eslint.config.cj
  */
 function usesFlatConfig(read) {
   return FLAT_CONFIGS.some((file) => read(file) !== null)
+}
+
+/**
+ * The folder shadcn/ui copies its components into, for a root on it (one with a `components.json`):
+ * its `aliases.ui` without the alias prefix, `components/ui` by default. That code is the
+ * upstream's, restyled in place, so no test drives it.
+ */
+function shadcnUi(read) {
+  const json = read('components.json')
+  if (json === null) return []
+  let ui
+  try {
+    ui = JSON.parse(json).aliases?.ui
+  } catch {}
+  const dir = typeof ui === 'string' ? ui.replace(/^[@~][^/]*\//, '') : 'components/ui'
+  return [`**/${dir}/**`]
 }

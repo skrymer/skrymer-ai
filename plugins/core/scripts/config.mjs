@@ -126,7 +126,8 @@ export async function mergeConfig(projectDir, pluginRoot, project) {
         files.push({ ...rule, path: new RegExp(`^${rootPrefix(root)}(?:${rule.path.source})`) })
       }
       tdd.push(...under(fragment.tdd?.files))
-      tddIgnore.push(...under(fragment.tdd?.ignore))
+      const ignore = fragment.tdd?.ignore
+      tddIgnore.push(...under(typeof ignore === 'function' ? ignore(readIn(join(projectDir, root))) : ignore))
       if (groups?.length) format.push({ root: trimRoot(root), groups: groups.map((group) => ({ ...group, run: group.run.map((command) => ours(command, stack.format)) })) })
       if (Array.isArray(fragment.duplication?.tests)) {
         const { tests, ...rest } = fragment.duplication

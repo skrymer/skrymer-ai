@@ -3,7 +3,7 @@ import assert from 'node:assert/strict'
 import { mkdirSync, writeFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
-import { loadConfig } from './config.mjs'
+import { isTddGated, loadConfig } from './config.mjs'
 import { ENGINES } from './engines.mjs'
 import { MARKETPLACE_PACKS } from './marketplace-packs.mjs'
 import { tempDir } from './temp-dir.mjs'
@@ -583,6 +583,23 @@ test('the TDD gate ignores each pack’s ignore globs under its roots, and the p
   // Then the ignore list holds react's stories glob under the root, and the project's path
   assert.ok(config.tdd.ignore.includes('acme-web/**/*.stories.{ts,tsx,js,jsx}'), config.tdd.ignore.join(', '))
   assert.ok(config.tdd.ignore.includes('acme-web/src/api/schema.ts'))
+})
+
+test('a react root on shadcn leaves the components shadcn copies in ungated, and a root without components.json gates them', async () => {
+  // Given a root on shadcn with the default ui alias, one with a custom alias, and one without components.json
+  const project = fixtureProject(configOf(`{ stacks: { react: { roots: ['acme-web', 'globex-web', 'initech-web'] } } }`), ['acme-web', 'globex-web', 'initech-web'])
+  writeFileSync(join(project, 'acme-web', 'components.json'), JSON.stringify({ aliases: { components: '@/components', ui: '@/components/ui' } }))
+  writeFileSync(join(project, 'globex-web', 'components.json'), JSON.stringify({ aliases: { ui: '~/shared/ui' } }))
+
+  // When the config is loaded and each file is judged
+  const { config } = await loadConfig(project, PLUGIN_ROOT)
+  const gated = (file) => isTddGated(project, join(project, file), config.tdd.files, config.tdd.ignore)
+
+  // Then each shadcn root's ui folder is ungated, its own components stay gated, and the root without shadcn gates components/ui
+  assert.deepEqual(
+    ['acme-web/src/components/ui/button.tsx', 'acme-web/src/components/Header.tsx', 'globex-web/src/shared/ui/card.tsx', 'globex-web/src/components/ui/Mine.tsx', 'initech-web/src/components/ui/button.tsx'].map(gated),
+    [false, true, false, true, true]
+  )
 })
 
 test('a project tdd list given as null is no globs, not an error', async () => {
