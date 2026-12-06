@@ -11,7 +11,7 @@
 import { readFileSync } from 'node:fs'
 import { basename, dirname, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
-import { escapeRegex, isTddGated, loadConfigFor, projectFor } from './config.mjs'
+import { denyAs, escapeRegex, isTddGated, loadConfigFor, projectFor } from './config.mjs'
 import { commandsOf } from './shell.mjs'
 
 const PLUGIN_ROOT = join(dirname(fileURLToPath(import.meta.url)), '..')
@@ -145,17 +145,15 @@ async function main() {
   const offending = offendingPaths(command, { cwd, gated })
   if (offending.length === 0) return
   process.stdout.write(
-    JSON.stringify({
-      hookSpecificOutput: {
-        hookEventName: 'PreToolUse',
-        permissionDecision: 'deny',
-        permissionDecisionReason:
-          `Project convention: ${offending.join(', ')} is TDD-gated, and Probity judges only Write ` +
+    JSON.stringify(
+      denyAs(
+        'gated-write-guard',
+        `Project convention: ${offending.join(', ')} is TDD-gated, and Probity judges only Write ` +
           'and Edit, so write it with Edit/Write, not a shell command. To change a copy, write it ' +
           'outside the gated trees, such as an absolute /tmp/ path named as a literal. An inline ' +
-          'script that only reads the file can run from a script file instead.',
-      },
-    })
+          'script that only reads the file can run from a script file instead.'
+      )
+    )
   )
 }
 

@@ -44,6 +44,7 @@ test('a Gradle test run piped through tail is denied', () => {
   const out = JSON.parse(stdout).hookSpecificOutput
   assert.equal(out.permissionDecision, 'deny')
   assert.match(out.permissionDecisionReason, /full output/)
+  assert.match(out.permissionDecisionReason, /\n\nIf this refusal from core's test-output-guard is wrong, the user can run \/core:report to send it to skrymer-ai as an issue\.$/)
 })
 
 for (const command of [

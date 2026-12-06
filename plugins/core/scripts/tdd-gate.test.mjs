@@ -64,7 +64,7 @@ test('a write to a gated file is judged by Probity with core’s config, and its
   const out = JSON.parse(stdout).hookSpecificOutput
   assert.equal(out.permissionDecision, 'deny')
   assert.match(out.permissionDecisionReason, /--agent claude-code --config \S+\/core\/scripts\/probity\.config\.mjs/)
-  assert.match(out.permissionDecisionReason, /acme-api\/src\/main\/kotlin\/Invoice\.kt$/)
+  assert.match(out.permissionDecisionReason, /acme-api\/src\/main\/kotlin\/Invoice\.kt\n\nIf this refusal from core's tdd-gate is wrong, the user can run \/core:report to send it to skrymer-ai as an issue\.$/)
 })
 
 test('when Probity cannot run, the gated write is denied with the reason', () => {
@@ -294,6 +294,19 @@ test('a JSON answer that holds no decision denies, and a real verdict stands wha
 
   // Then the empty object is denied, the verdict passes through, and the crash names its stderr
   assert.match(empty.permissionDecisionReason, /Probity's answer was not a hook decision/)
-  assert.equal(denied.permissionDecisionReason, 'Probity: no failing test')
+  assert.equal(denied.permissionDecisionReason, "Probity: no failing test\n\nIf this refusal from core's tdd-gate is wrong, the user can run /core:report to send it to skrymer-ai as an issue.")
   assert.match(crashed.permissionDecisionReason, /exit 1: Error: Cannot find module rules/)
+})
+
+test('a Probity block answer gets the /core:report line, and a Probity that cannot start names none', () => {
+  // Given a Probity that blocks with a top-level decision, and one that isn't installed
+  const project = acmeProject()
+
+  // When a gated file is written under each
+  const blocked = JSON.parse(runHook(project, 'acme-api/src/main/kotlin/Invoice.kt', probityPrinting(JSON.stringify({ decision: 'block', reason: 'no failing test' }), 0)).stdout)
+  const missing = JSON.parse(runHook(project, 'acme-api/src/main/kotlin/Invoice.kt', 'initech-no-such-probity').stdout).hookSpecificOutput
+
+  // Then the block names /core:report, and the machine's own failure doesn't
+  assert.match(blocked.reason, /^no failing test\n\nIf this refusal from core's tdd-gate is wrong, the user can run \/core:report/)
+  assert.doesNotMatch(missing.permissionDecisionReason, /core:report/)
 })

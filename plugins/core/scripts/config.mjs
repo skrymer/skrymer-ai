@@ -44,6 +44,19 @@ export function ignores(file, ignore) {
 }
 
 /**
+ * [reason], a refusal from core's [hook], with a paragraph after it naming the hook and
+ * `/core:report`, so a refusal the user believes is wrong is reported rather than worked around.
+ * The skill is the user's to run, so the line is for Claude to pass on.
+ */
+export const withReportHint = (reason, hook) =>
+  `${reason.trimEnd()}\n\nIf this refusal from core's ${hook} is wrong, the user can run /core:report to send it to skrymer-ai as an issue.`
+
+/** A PreToolUse deny from core's [hook] for [reason], ending with the /core:report line. Every gate refuses through it. */
+export const denyAs = (hook, reason) => ({
+  hookSpecificOutput: { hookEventName: 'PreToolUse', permissionDecision: 'deny', permissionDecisionReason: withReportHint(reason, hook) },
+})
+
+/**
  * The block of the project config a context error is about: `tracker` or `domain`, which only
  * describe the project to the session, else null. Errors name their field first, `tracker.kind:`.
  */

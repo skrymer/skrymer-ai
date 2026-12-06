@@ -11,7 +11,7 @@
 import { readFileSync } from 'node:fs'
 import { basename, dirname, isAbsolute, join, relative } from 'node:path'
 import { fileURLToPath } from 'node:url'
-import { loadConfigFor } from './config.mjs'
+import { denyAs, loadConfigFor } from './config.mjs'
 
 const PLUGIN_ROOT = join(dirname(fileURLToPath(import.meta.url)), '..')
 
@@ -88,17 +88,8 @@ async function main() {
   const loaded = loadedSkills(readFileSync(transcriptOf(payload), 'utf8'))
   const missing = required.filter((skill) => !isLoaded(skill, loaded))
   if (missing.length === 0) return
-  process.stdout.write(
-    JSON.stringify({
-      hookSpecificOutput: {
-        hookEventName: 'PreToolUse',
-        permissionDecision: 'deny',
-        permissionDecisionReason:
-          `Project convention: load ${missing.map((s) => `/${s}`).join(' and ')} ` +
-          `with the Skill tool before writing ${basename(filePath)}, then retry the edit.`,
-      },
-    })
-  )
+  const skills = missing.map((skill) => `/${skill}`).join(' and ')
+  process.stdout.write(JSON.stringify(denyAs('skill-gate', `Project convention: load ${skills} with the Skill tool before writing ${basename(filePath)}, then retry the edit.`)))
 }
 
 try {

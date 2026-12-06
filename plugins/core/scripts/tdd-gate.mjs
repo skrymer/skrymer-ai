@@ -10,15 +10,15 @@
  * A gated write that Probity can't judge, because it fails to start, crashes or runs past the
  * hook's timeout, or answers with something that isn't a hook decision, is denied, so TDD is never
  * silently off. A project config that doesn't load lets the write through and says the gate is
- * off. Input the gate can't read is let through silently. Probity's own verdicts pass through
- * unchanged.
+ * off. Input the gate can't read is let through silently. Probity's own verdicts pass through,
+ * a refusal with a paragraph naming /core:report after its reason.
  */
 
 import { spawnSync } from 'node:child_process'
 import { readFileSync } from 'node:fs'
 import { basename, dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
-import { isTddGated, loadConfigFor } from './config.mjs'
+import { denyAs, isTddGated, loadConfigFor, withReportHint } from './config.mjs'
 
 const PLUGIN_ROOT = join(dirname(fileURLToPath(import.meta.url)), '..')
 const PROBITY_CONFIG = join(PLUGIN_ROOT, 'scripts', 'probity.config.mjs')
@@ -46,7 +46,7 @@ async function main() {
   })
   // A verdict stands whatever Probity exits with; silence allows only from a clean exit.
   if (!probity.error && (isDecision(probity.stdout) || (probity.status === 0 && !probity.stdout.trim()))) {
-    process.stdout.write(probity.stdout)
+    process.stdout.write(hinted(probity.stdout))
     return
   }
   if (probity.error?.code === 'ENOENT') {
@@ -79,7 +79,20 @@ function isDecision(stdout) {
   }
 }
 
-/** Answers with a deny for [reason]. */
+/** Probity's answer [stdout], a refusal's reason ending with the line naming /core:report; any other answer as it is. */
+function hinted(stdout) {
+  if (!isDecision(stdout)) return stdout
+  const answer = JSON.parse(stdout)
+  const out = answer.hookSpecificOutput
+  if (out?.permissionDecision === 'deny') return JSON.stringify(denyAs('tdd-gate', String(out.permissionDecisionReason ?? 'Probity refused the write.')))
+  if (answer.decision === 'block') return JSON.stringify({ ...answer, reason: withReportHint(String(answer.reason ?? 'Probity refused the write.'), 'tdd-gate') })
+  return stdout
+}
+
+/**
+ * Answers with a deny for [reason]: Probity didn't run or didn't answer, a fault of this machine
+ * or of Probity rather than a judgement, so it names no /core:report.
+ */
 function deny(reason) {
   process.stdout.write(JSON.stringify({ hookSpecificOutput: { hookEventName: 'PreToolUse', permissionDecision: 'deny', permissionDecisionReason: reason } }))
 }

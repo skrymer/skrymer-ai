@@ -69,6 +69,7 @@ test('a command that writes a gated file by an idiom the guard misses is undone,
   assert.equal(output.decision, 'block')
   assert.match(output.reason, /web\/src\/cart\.ts/)
   assert.match(output.reason, /TDD-gated/)
+  assert.match(output.reason, /\n\nIf this refusal from core's bash-write-check is wrong, the user can run \/core:report to send it to skrymer-ai as an issue\.$/)
   assert.match(output.reason, /Edit\/Write/)
 })
 

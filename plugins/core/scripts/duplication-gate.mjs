@@ -27,7 +27,7 @@ import { tmpdir } from 'node:os'
 import { dirname, isAbsolute, join, matchesGlob, relative } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { branchOf } from './branch.mjs'
-import { availablePacks, ignores, loadConfigFor, loadPack, packDir } from './config.mjs'
+import { availablePacks, denyAs, ignores, loadConfigFor, loadPack, packDir } from './config.mjs'
 
 const PLUGIN_ROOT = join(dirname(fileURLToPath(import.meta.url)), '..')
 const JSCPD = 'jscpd@5.4.0'
@@ -241,18 +241,14 @@ const isPreamble = (fragment) => !PREAMBLE.reduce((text, pattern) => text.replac
 function refusal(clones, stacks) {
   const pairs = clones.map((pair) => pair.map(({ file, start }) => `${file}:${start}`).join(' ↔ '))
   const remedies = [...new Set(stacks.map((stack) => stack.remedy))]
-  return {
-    hookSpecificOutput: {
-      hookEventName: 'PreToolUse',
-      permissionDecision: 'deny',
-      permissionDecisionReason:
-        `Refactor before the next test: ${pairs.join(', ')} duplicate each other. Remove the ` +
-        'duplication with a refactoring from https://refactoring.com/catalog/, under the green tests ' +
-        'that already cover both copies; the extracted code gets its own test once the duplication is gone. ' +
-        `${remedies.join(' ')} If the duplication is meant, wrap the side you keep in ` +
-        'jscpd:ignore-start / jscpd:ignore-end with a one-line reason.',
-    },
-  }
+  return denyAs(
+    'duplication-gate',
+    `Refactor before the next test: ${pairs.join(', ')} duplicate each other. Remove the ` +
+      'duplication with a refactoring from https://refactoring.com/catalog/, under the green tests ' +
+      'that already cover both copies; the extracted code gets its own test once the duplication is gone. ' +
+      `${remedies.join(' ')} If the duplication is meant, wrap the side you keep in ` +
+      'jscpd:ignore-start / jscpd:ignore-end with a one-line reason.'
+  )
 }
 
 /**

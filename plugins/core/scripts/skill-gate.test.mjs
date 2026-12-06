@@ -67,6 +67,7 @@ test('a Kotlin test under a kotlin-spring root is denied until kotlin-spring:bac
   assert.equal(out.permissionDecision, 'deny')
   assert.match(out.permissionDecisionReason, /\/kotlin-spring:backend-dev/)
   assert.match(out.permissionDecisionReason, /InvoiceTest\.kt/)
+  assert.match(out.permissionDecisionReason, /\n\nIf this refusal from core's skill-gate is wrong, the user can run \/core:report to send it to skrymer-ai as an issue\.$/)
 })
 
 test('a project rule adds its skills on top of the pack defaults', () => {

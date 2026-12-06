@@ -12,7 +12,7 @@
 import { readFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
-import { loadConfig } from './config.mjs'
+import { denyAs, loadConfig } from './config.mjs'
 import { commandsOf } from './shell.mjs'
 
 const PLUGIN_ROOT = join(dirname(fileURLToPath(import.meta.url)), '..')
@@ -46,16 +46,14 @@ async function main() {
   if (!config) return
   if (!commandsOf(command, { pipes: false }).some(({ code }) => filtersARun(code, config.tdd.testCommands))) return
   process.stdout.write(
-    JSON.stringify({
-      hookSpecificOutput: {
-        hookEventName: 'PreToolUse',
-        permissionDecision: 'deny',
-        permissionDecisionReason:
-          'Project convention: never pipe a test run through grep, head, tail or another filter. ' +
+    JSON.stringify(
+      denyAs(
+        'test-output-guard',
+        'Project convention: never pipe a test run through grep, head, tail or another filter. ' +
           'Probity reads the full output to tell a failing assertion from a compile error. Run it ' +
-          'unfiltered, `| tee` it, or redirect it to a file and Read that, then retry.',
-      },
-    })
+          'unfiltered, `| tee` it, or redirect it to a file and Read that, then retry.'
+      )
+    )
   )
 }
 

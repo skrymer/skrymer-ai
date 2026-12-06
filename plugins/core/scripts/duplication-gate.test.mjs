@@ -88,6 +88,7 @@ test('a new Kotlin test is refused while the branch holds new duplication, namin
   assert.match(out.permissionDecisionReason, /acme-api\/src\/main\/kotlin\/InvoiceTotals\.kt:\d+ ↔ acme-api\/src\/main\/kotlin\/OrderTotals\.kt:\d+/)
   assert.match(out.permissionDecisionReason, /refactoring\.com\/catalog/)
   assert.match(out.permissionDecisionReason, /Pull Up Method/)
+  assert.match(out.permissionDecisionReason, /\n\nIf this refusal from core's duplication-gate is wrong, the user can run \/core:report to send it to skrymer-ai as an issue\.$/)
 })
 
 const reactConfig = configOf(`{ stacks: { react: { roots: ['acme-web'] } } }`)

@@ -29,7 +29,7 @@ import { spawnSync } from 'node:child_process'
 import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs'
 import { dirname, join, matchesGlob, relative } from 'node:path'
 import { fileURLToPath } from 'node:url'
-import { isTddGated, loadConfigFor } from './config.mjs'
+import { isTddGated, loadConfigFor, withReportHint } from './config.mjs'
 import { commandsOf } from './shell.mjs'
 
 const SCRIPT = fileURLToPath(import.meta.url)
@@ -245,7 +245,7 @@ async function main() {
     if (restored.length) reasons.push(`${restored.join(', ')} ${restored.length === 1 ? 'is' : 'are'} put back as before the command.`)
     if (committed.length) reasons.push(`It committed ${committed.join(', ')} in ${now.slice(0, 12)}: undo that with \`git reset --soft ${before.head.slice(0, 12)}\`, then put the files back.`)
     reasons.push(`Redo the change with Edit/Write. Kept: ${kept.join('; ')}.`)
-    process.stdout.write(JSON.stringify({ decision: 'block', reason: reasons.join(' ') }))
+    process.stdout.write(JSON.stringify({ decision: 'block', reason: withReportHint(reasons.join(' '), 'bash-write-check') }))
   } catch (error) {
     const why = String(error?.message ?? error).split('\n')[0]
     process.stdout.write(JSON.stringify({ systemMessage: `skrymer-ai: the check for TDD-gated files the command changed did not finish (${why}). Some files may be partly put back; check \`git status\`.` }))

@@ -207,14 +207,10 @@ isn't done.
    the local ones: a skill or hook edit goes on its own branch and PR, never onto the feature
    branch, and a memory entry is written directly. "Nothing worth recording" is a result.
    An **upstream** lesson, whose home is a skrymer-ai plugin's cached copy, is never edited there.
-   It goes to skrymer-ai as an issue, one at a time (skrymer-ai ADR 0017):
-   1. Write the miner's draft as JSON (`title`, `body`, `kind`, `plugin`, `repro`, `workaround`)
-      to a file in the session's scratch space, and run `report.mjs draft <file>`.
-   2. Show the user the scrubbed draft exactly as printed, and ask whether to file it, edit it
-      or drop it. Nothing is filed without their yes; a dropped draft is not filed.
-   3. On a yes, write the approved `{ title, body }`, with the user's edits, to a file and run
-      `report.mjs file <file>`. Relay its output: the issue's link, the term it found left in an
-      edited text (take it out and ask again), or the text to file by hand when `gh` failed.
+   It goes to skrymer-ai as an issue, one at a time (skrymer-ai ADR 0017), the miner's draft
+   filed by the steps in [/core:report's "File it"](../report/SKILL.md#file-it): scrubbed through
+   `report.mjs draft`, shown to the user exactly as printed, and filed with `report.mjs file` only
+   on their yes. A dropped draft is not filed.
 
 ## Report
 

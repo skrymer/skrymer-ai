@@ -57,6 +57,7 @@ test('sed -i on a gated file is denied with a reason naming the file and Edit/Wr
   assert.equal(out.permissionDecision, 'deny')
   assert.match(out.permissionDecisionReason, /acme-api\/src\/main\/kotlin\/Invoice\.kt/)
   assert.match(out.permissionDecisionReason, /Edit\/Write/)
+  assert.match(out.permissionDecisionReason, /\n\nIf this refusal from core's gated-write-guard is wrong, the user can run \/core:report to send it to skrymer-ai as an issue\.$/)
 })
 
 test('a gated path is recognised relative to the shell’s directory and to a cd within the command', () => {
