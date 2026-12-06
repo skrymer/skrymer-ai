@@ -380,3 +380,37 @@ test('a write to a story, a generated file or a test helper under a react root i
   // Then none is denied
   assert.deepEqual(found, [false, false, false, false, false, false])
 })
+
+for (const command of [
+  'git commit -F - <<EOF\nGate shell writes\n\nA command like echo x > acme-api/src/main/kotlin/Invoice.kt now goes past Probity.\nEOF',
+  'git commit -m "refuse echo x > acme-api/src/main/kotlin/Invoice.kt and cp a.kt acme-api/src/main/kotlin/Invoice.kt"',
+]) {
+  test(`a write named in a commit message is allowed: \`${command.split('\n')[0]}\``, () => {
+    // Given
+    const project = acmeProject()
+
+    // When the write is only text in a heredoc body or a quoted message
+    const result = denied(project, command)
+
+    // Then it passes
+    assert.equal(result, false)
+  })
+}
+
+for (const command of [
+  'git commit -m "it\'s" && echo x > acme-api/src/main/kotlin/Invoice.kt && git commit -m "won\'t"',
+  'bash <<EOF\necho x > acme-api/src/main/kotlin/Invoice.kt\nEOF',
+  'echo x > "acme-api/src/main/kotlin/Invoice.kt"',
+  "sh -c 'echo x > acme-api/src/main/kotlin/Invoice.kt'",
+]) {
+  test(`a write outside quoted text is still denied: \`${command.replaceAll('\n', '\\n')}\``, () => {
+    // Given
+    const project = acmeProject()
+
+    // When a gated file is written between quoted messages, in a heredoc or string a shell runs, or at a quoted path
+    const result = denied(project, command)
+
+    // Then it is denied
+    assert.equal(result, true)
+  })
+}

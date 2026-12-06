@@ -13,14 +13,22 @@ import { readFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { loadConfig } from './config.mjs'
+import { commandsOf } from './shell.mjs'
 
 const PLUGIN_ROOT = join(dirname(fileURLToPath(import.meta.url)), '..')
 
 /** A pipe into anything but `tee` or `cat`, which pass the whole output on. */
 const FILTER = /\|&?\s*(?!(?:tee|cat)\b)\S/
 
-/** Whether one command list (no `;`, `&&`, `||` or newline) pipes a test run into a filter. */
+/** A command whose first word is git, which runs no tests, though it may name them (`git log --grep vitest`). */
+const GIT = /^\s*(?:\w+=\S*\s+)*git\b/
+
+/**
+ * Whether one command list (no `;`, `&&`, `||` or newline), read with its quoted text blanked,
+ * pipes a test run into a filter.
+ */
 function filtersARun(segment, testCommands) {
+  if (GIT.test(segment)) return false
   const filter = segment.search(FILTER)
   return filter >= 0 && testCommands.some((run) => run.test(segment.slice(0, filter)))
 }
@@ -36,7 +44,7 @@ async function main() {
     return
   }
   if (!config) return
-  if (!command.split(/;|&&|\|\||\n/).some((segment) => filtersARun(segment, config.tdd.testCommands))) return
+  if (!commandsOf(command, { pipes: false }).some(({ code }) => filtersARun(code, config.tdd.testCommands))) return
   process.stdout.write(
     JSON.stringify({
       hookSpecificOutput: {

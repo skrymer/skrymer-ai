@@ -161,3 +161,42 @@ for (const pack of ['react', 'nuxt']) {
     })
   }
 }
+
+for (const command of [
+  'git commit -m "never vitest | tail"',
+  "git commit -m 'run vitest | grep x'",
+  'git commit -F - <<EOF\nKeep the output whole\n\nvitest | tail hides the reason a test failed.\nEOF',
+  'git log --grep vitest | head',
+]) {
+  test(`a test run named in quoted text, a heredoc body or a git argument is allowed: \`${command.split('\n')[0]}\``, () => {
+    // Given a project with a react root
+    const project = webProject('react')
+
+    // When the filtered test run is only text another command reads
+    const { stdout } = runHook(project, command)
+
+    // Then it passes
+    assert.equal(stdout, '')
+  })
+}
+
+for (const command of [
+  'npx vitest run | tail',
+  'npx vitest run 2>&1 | tail',
+  'npx vitest run |& tail',
+  'git commit -m "don\'t" && npx vitest run | tail && git commit -m "won\'t"',
+  "sh -c 'npx vitest run | tail'",
+  'bash <<EOF\nnpx vitest run | tail\nEOF',
+  'echo "unclosed\nnpx vitest run | tail',
+]) {
+  test(`a filtered test run outside quoted text is still denied: \`${command.replaceAll('\n', '\\n')}\``, () => {
+    // Given a project with a react root
+    const project = webProject('react')
+
+    // When a test run is piped into a filter, around quotes, through a shell, or after an unclosed quote
+    const { stdout } = runHook(project, command)
+
+    // Then it is denied
+    assert.equal(JSON.parse(stdout).hookSpecificOutput.permissionDecision, 'deny')
+  })
+}

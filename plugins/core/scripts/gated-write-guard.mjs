@@ -12,6 +12,7 @@ import { readFileSync } from 'node:fs'
 import { basename, dirname, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { escapeRegex, isTddGated, loadConfig } from './config.mjs'
+import { commandsOf } from './shell.mjs'
 
 const PLUGIN_ROOT = join(dirname(fileURLToPath(import.meta.url)), '..')
 
@@ -38,10 +39,11 @@ function isGated(token, command, { projectDir, cwd, globs, ignore }) {
 /** A `sed` or `perl` in-place edit, its flag spelled `-i`, `-Ei`, `-i.bak`, `-pi` or `--in-place`. */
 const IN_PLACE = /\b(?:sed|perl)\b[^|]*\s(?:-[a-zA-Z]*i|--in-place)/
 
-/** A redirect, `tee`, or an in-place edit aimed at [path]. */
-const writesWithShell = (segment, path) =>
-  new RegExp(`(?:>>|>\\|?|\\btee\\b(?:\\s+(?:-a|--append))?)\\s*['"]?${escapeRegex(path)}(?![\\w./-])`).test(segment) ||
-  (IN_PLACE.test(segment) && segment.includes(path))
+/** A redirect, `tee`, or an in-place edit aimed at [path], its operator outside quotes. */
+function writesWithShell({ text, code }, path) {
+  const write = new RegExp(`(?:>>|>\\|?|\\btee\\b(?:\\s+(?:-a|--append))?)\\s*['"]?${escapeRegex(path)}(?![\\w./-])`, 'g')
+  return [...text.matchAll(write)].some(({ index }) => code[index] === text[index]) || (IN_PLACE.test(code) && text.includes(path))
+}
 
 const COPY = /\b(?:cp|mv|install)\s+(.*)$/
 
@@ -53,9 +55,10 @@ const REDIRECT = /^(?:\d*|&)>>?/
  * it when the destination is a directory (`-t dir`, a trailing `/`, or a name without an
  * extension).
  */
-function copyTargets(segment) {
-  const args = segment.match(COPY)?.[1].trim().split(/\s+/).map((arg) => arg.replace(/['"]/g, ''))
-  if (!args) return []
+function copyTargets({ text, code }) {
+  const copy = code.match(COPY)
+  if (!copy) return []
+  const args = text.slice(copy.index + copy[0].length - copy[1].length).trim().split(/\s+/).map((arg) => arg.replace(/['"]/g, ''))
   const operands = []
   let directory = null
   for (let i = 0; i < args.length; i++) {
@@ -94,29 +97,10 @@ function scriptWrites(command, path, scope) {
   })
 }
 
-/** Quoted strings, or the operators that separate commands outside them. */
-const SEPARATOR_OR_QUOTED = /'[^']*'|"(?:[^"\\]|\\.)*"|;|&&|\|\||(?<!>)\|/g
-
-/**
- * The commands a line holds. A `;` inside a quoted `sed` script is not a separator; every
- * line still is, so a stray quote cannot run past it.
- */
-const segmentsOf = (command) =>
-  command.split('\n').flatMap((line) => {
-    const segments = []
-    let start = 0
-    for (const match of line.matchAll(SEPARATOR_OR_QUOTED)) {
-      if (/^['"]/.test(match[0])) continue
-      segments.push(line.slice(start, match.index))
-      start = match.index + match[0].length
-    }
-    return [...segments, line.slice(start)]
-  })
-
 function offendingPaths(command, scope) {
   const offending = new Set()
-  for (const segment of segmentsOf(command)) {
-    for (const path of pathsIn(segment)) {
+  for (const segment of commandsOf(command)) {
+    for (const path of pathsIn(segment.text)) {
       if (writesWithShell(segment, path) && isGated(path, command, scope)) offending.add(path)
     }
     for (const target of copyTargets(segment)) {
