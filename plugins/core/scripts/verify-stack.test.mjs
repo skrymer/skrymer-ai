@@ -197,3 +197,49 @@ test('a bad --env stops up before starting anything', () => {
   assert.equal(status, 1)
   assert.match(out, /--env "ACME_FLAG": expected NAME=value/)
 })
+
+test('a stack up that fails partway is still undone, and the failure is reported', () => {
+  // Given a stack whose up starts something, records it, then fails
+  const partial = "['node', '-e', \"require('fs').appendFileSync('calls.log', 'stack-up-partial -\\\\n'); process.exit(1)\"]"
+  const dir = stackProject({
+    config: `{ stack: { up: ${partial}, down: ['node', 'record.mjs', 'stack-down'] }, dev: { run: ['node', 'dev-server.mjs'], ready: /Local:\\s+(http\\S+)/ } }`,
+  })
+
+  // When it comes up
+  const up = stack(dir, 'up')
+
+  // Then up stops naming the failure and the down it ran, leaves no state behind, and the down ran
+  assert.equal(up.status, 1, up.out)
+  assert.match(up.out, /^STOP: `node -e .*` failed \(exit 1\)\.\nup undid what it had done:\n {2}ran node record\.mjs stack-down/m)
+  assert.equal(calls(dir), 'stack-up-partial -\nstack-down -\n')
+  assert.equal(existsSync(join(dir, '.git', 'skrymer-ai', 'verify', 'stack.json')), false)
+})
+
+test('a disposable database that fails to come up is undone, then the stack, newest first', () => {
+  // Given a stack that comes up and a database whose up fails partway
+  const dir = stackProject({
+    config: withVerify('').replace("disposableDb: { up: ['node', 'record.mjs', 'db-up']", "disposableDb: { up: ['node', '-e', \"require('fs').appendFileSync('calls.log', 'db-up-partial -\\\\n'); process.exit(1)\"]"),
+  })
+
+  // When it comes up with the database
+  const up = stack(dir, 'up', '--disposable-db')
+
+  // Then the database's down ran before the stack's
+  assert.equal(up.status, 1, up.out)
+  assert.equal(calls(dir), 'stack-up -\ndb-up-partial -\ndb-down -\nstack-down -\n')
+})
+
+test('a stack up whose command never starts is not undone', () => {
+  // Given a stack whose up names a program that isn't installed
+  const dir = stackProject({
+    config: "{ stack: { up: ['acme-no-such-compose', 'up'], down: ['node', 'record.mjs', 'stack-down'] }, dev: { run: ['node', 'dev-server.mjs'], ready: /Local:\\s+(http\\S+)/ } }",
+  })
+
+  // When it comes up
+  const up = stack(dir, 'up')
+
+  // Then up stops saying so, and the down never ran
+  assert.equal(up.status, 1, up.out)
+  assert.match(up.out, /ENOENT/)
+  assert.equal(existsSync(join(dir, 'calls.log')), false)
+})

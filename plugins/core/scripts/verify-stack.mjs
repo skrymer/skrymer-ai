@@ -14,7 +14,10 @@
  * port when its own is taken. `up` then checks that the listener on that port is a process it
  * started, and fails closed when it isn't: the answer would come from another worktree's
  * server, running other code. A `dev.port` that is already held stops `up` before it starts
- * anything. When any step fails, `up` undoes the ones before it.
+ * anything. When any step fails, `up` undoes it and the ones before it: the failing stack or
+ * database step's `down` runs too, since it may have started part of what it starts, so a `down`
+ * must touch only what its `up` creates and be safe to run when that is partly there. A step
+ * whose command never spawned is not undone.
  *
  * Every process it starts (with its start time, so a reused PID is never mistaken for it),
  * every command to undo and every file it changed (with what was there before) is recorded in
@@ -77,10 +80,18 @@ async function up(projectDir, options) {
   const save = () => writeFileSync(statePath, `${JSON.stringify(state, null, 2)}\n`)
   save()
   try {
+    // The undo is recorded before the step runs, so a step that fails partway, having started some of what it starts, is undone
+    // too. A step whose command never spawned started nothing, so its undo is taken back off.
     const run = (command, cwd, undo) => {
-      exec(command, cwd, env, log)
       if (undo) state.undo.push({ command: undo, cwd })
       save()
+      try {
+        exec(command, cwd, env, log)
+      } catch (error) {
+        if (undo && error.spawned === false) state.undo.pop()
+        save()
+        throw error
+      }
     }
     if (stack.stack) run(stack.stack.up, projectDir, stack.stack.down)
     if (options['disposable-db']) run(stack.stack.disposableDb.up, projectDir, stack.stack.disposableDb.down)
@@ -135,7 +146,12 @@ function exec(command, cwd, env, log) {
   const out = openSync(log, 'a')
   const run = spawnSync(command[0], command.slice(1), { cwd, env: { ...process.env, ...env }, stdio: ['ignore', out, out] })
   closeSync(out)
-  if (run.error || run.status !== 0) throw new Stop(`\`${command.join(' ')}\` failed (${run.error?.message ?? `exit ${run.status ?? run.signal}`}).`)
+  if (run.error || run.status !== 0) {
+    const failure = new Stop(`\`${command.join(' ')}\` failed (${run.error?.message ?? `exit ${run.status ?? run.signal}`}).`)
+    // Whether the command started at all: a spawn error means it never ran.
+    failure.spawned = !(run.error && !run.pid)
+    throw failure
+  }
 }
 
 /**
