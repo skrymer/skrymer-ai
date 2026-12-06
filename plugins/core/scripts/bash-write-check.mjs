@@ -1,0 +1,257 @@
+#!/usr/bin/env node
+/**
+ * Bash hook pair that catches a shell command that changed a TDD-gated file by any means. The
+ * gated-write guard refuses the common write idioms before they run; this catches the rest
+ * (`dd of=`, `git apply`, `patch`, a script file) after.
+ *
+ * PreToolUse records HEAD and the gated files that differ from it or are untracked: each one's
+ * bytes as a blob, the blob git would store for them, its index entry, and whether a stopped merge
+ * left it unmerged, under the tool call's id. A file left out matched HEAD in the index and the
+ * work tree. PostToolUse, or PostToolUseFailure when the command exited non-zero, compares the
+ * gated files again and puts back each one the command changed, in the work tree and the index,
+ * keeping the command's version as a blob it names. A change the command committed on top of HEAD
+ * can't be put back without rewriting history, so it is named with the reset that undoes it.
+ * Claude is told to redo the change with Edit/Write, which Probity judges.
+ *
+ * What a command may change: a file to its bytes at a HEAD it checked out (a switch, a reset, a
+ * checkout), a file a stopped merge, rebase or cherry-pick left unmerged, a gated source file it
+ * removes, and the index and commits, with the bytes the work tree already held. Removing a gated
+ * test is put back, since a red test removed is a gate skipped. A file whose bytes an approved
+ * Edit or Write left stands too, so an Edit that lands while the command runs isn't rolled back:
+ * the formatter hook records them in a ledger before and after it formats. So does a file a pack's
+ * formatter covers, when every command run is that formatter.
+ *
+ * Writes by a command left running in the background land after the check and aren't seen. Fails
+ * open on any error, with a system message once the check has started.
+ */
+
+import { spawnSync } from 'node:child_process'
+import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs'
+import { dirname, join, matchesGlob, relative } from 'node:path'
+import { fileURLToPath } from 'node:url'
+import { isTddGated, loadConfig } from './config.mjs'
+import { commandsOf } from './shell.mjs'
+
+const SCRIPT = fileURLToPath(import.meta.url)
+const PLUGIN_ROOT = join(dirname(SCRIPT), '..')
+/** How long a snapshot or a ledger entry is kept: a snapshot whose call never ended, a write long done. */
+const STALE_MS = 24 * 60 * 60 * 1000
+/** The words that run a tool rather than name it: `pnpm exec`, `npm exec --no --`, `npx -y`. */
+const RUNNERS = new Set(['pnpm', 'npm', 'npx', 'yarn', 'bun', 'bunx', 'exec', 'run', 'dlx', '--'])
+const STOPPED = ['MERGE_HEAD', 'REBASE_HEAD', 'CHERRY_PICK_HEAD', 'REVERT_HEAD']
+
+/** Runs git in [dir], returning its stdout, or throwing with its stderr. */
+function git(dir, args, input) {
+  const run = spawnSync('git', ['--no-optional-locks', ...args], { cwd: dir, encoding: 'utf8', input, maxBuffer: 64 * 1024 * 1024 })
+  if (run.status !== 0) throw new Error(`git ${args.join(' ')}: ${(run.stderr || run.error?.message || '').trim()}`)
+  return run.stdout
+}
+
+/** Whether git with [args] succeeds in [dir]. */
+const succeeds = (dir, args) => spawnSync('git', ['--no-optional-locks', ...args], { cwd: dir, stdio: 'ignore' }).status === 0
+
+/** The paths, relative to [top], that differ from HEAD in the index or the work tree, or are untracked. */
+function dirtyPaths(top) {
+  const entries = git(top, ['status', '--porcelain=v1', '-z', '--untracked-files=all']).split('\0')
+  const paths = []
+  for (let i = 0; i < entries.length; i++) {
+    if (!entries[i]) continue
+    paths.push(entries[i].slice(3))
+    // A rename or copy is followed by its source path.
+    if (/^[RC]/.test(entries[i])) paths.push(entries[++i])
+  }
+  return paths
+}
+
+/**
+ * Each of [paths] hashed, or null for a file that is gone: with [raw], the blob of its bytes,
+ * written to the object store; else the blob git would store for it, its clean filters applied.
+ */
+function hashes(top, paths, raw) {
+  const present = paths.filter((path) => existsSync(join(top, path)))
+  const args = raw ? ['hash-object', '-w', '--no-filters', '--stdin-paths'] : ['hash-object', '--stdin-paths']
+  const out = present.length ? git(top, args, `${present.join('\n')}\n`).trim().split('\n') : []
+  const byPath = new Map(present.map((path, i) => [path, out[i]]))
+  return Object.fromEntries(paths.map((path) => [path, byPath.get(path) ?? null]))
+}
+
+/** Each of [paths]' index entries as `<mode> <blob> <stage>` lines, or null for one not in the index. */
+function indexEntries(top, paths) {
+  const entries = Object.fromEntries(paths.map((path) => [path, null]))
+  if (!paths.length) return entries
+  for (const line of git(top, ['ls-files', '-s', '-z', '--', ...paths]).split('\0').filter(Boolean)) {
+    const [info, path] = line.split('\t')
+    if (path in entries) entries[path] = entries[path] ? `${entries[path]}\n${info}` : info
+  }
+  return entries
+}
+
+/** The blobs an index entry holds. */
+const blobsOf = (entry) => (entry ?? '').split('\n').filter(Boolean).map((line) => line.split(' ')[1])
+
+/** The paths a stopped merge, rebase or cherry-pick left unmerged. */
+const unmergedPaths = (top) => new Set(git(top, ['diff', '--name-only', '-z', '--diff-filter=U']).split('\0').filter(Boolean))
+
+const headOf = (top) => (succeeds(top, ['rev-parse', '-q', '--verify', 'HEAD']) ? git(top, ['rev-parse', 'HEAD']).trim() : null)
+
+/** The blob at [path] in [commit], or null. */
+const blobAt = (top, commit, path) => (commit && succeeds(top, ['cat-file', '-e', `${commit}:${path}`]) ? git(top, ['rev-parse', `${commit}:${path}`]).trim() : null)
+
+/** Removes the files in [dir] older than STALE_MS. */
+function prune(dir) {
+  if (!existsSync(dir)) return
+  for (const name of readdirSync(dir)) {
+    const file = join(dir, name)
+    if (Date.now() - statSync(file).mtimeMs > STALE_MS) rmSync(file, { recursive: true, force: true })
+  }
+}
+
+/** This check's own directory in [top]'s git dir. */
+const stateDir = (top) => join(top, git(top, ['rev-parse', '--git-path', 'skrymer-ai/bash-write-check']).trim())
+
+/**
+ * Records the bytes an approved Edit or Write left in [filePath], so a Bash call under way at the
+ * time doesn't take them for its own. Each version is a file of its own, named by its blob, so two
+ * writes at once can't lose one another. Best-effort: outside a git repo, or on any error, it
+ * records nothing.
+ */
+export function recordWrite(projectDir, filePath) {
+  try {
+    const top = git(projectDir, ['rev-parse', '--show-toplevel']).trim()
+    const path = relative(top, filePath)
+    if (path.startsWith('..') || !existsSync(filePath)) return
+    const ledger = join(stateDir(top), 'written')
+    mkdirSync(ledger, { recursive: true })
+    prune(ledger)
+    writeFileSync(join(ledger, hashes(top, [path], true)[path]), '')
+  } catch {
+    // Best-effort: a write the ledger misses is only put back if a Bash call overlaps it.
+  }
+}
+
+/** The tool a command's [words] run: the first that isn't a runner, a flag or a variable, `prettier` in `pnpm exec prettier --write`. */
+const toolOf = (words) => words.find((word) => word && !RUNNERS.has(word) && !word.startsWith('-') && !/^\w+=/.test(word))
+
+/** The format groups, each `{ root, files }`, of a Bash [command] whose every command is a pack's formatter. */
+function formatsRun(config, command) {
+  const tools = commandsOf(command).map(({ code }) => toolOf(code.trim().split(/\s+/)))
+  const groups = config.format.flatMap(({ root, groups }) => groups.map(({ files, run }) => ({ root, files, tools: run.map(toolOf) })))
+  if (!tools.length || !tools.every((tool) => groups.some((group) => group.tools.includes(tool)))) return []
+  return groups.filter((group) => group.tools.some((tool) => tools.includes(tool)))
+}
+
+/**
+ * Puts [path] back in the work tree and the index as [before] recorded it, or as it was at the
+ * recorded HEAD when [before] left it out.
+ */
+function restore(top, path, before) {
+  if (!(path in before.bytes)) {
+    if (blobAt(top, before.head, path)) git(top, ['checkout', before.head, '--', path])
+    else {
+      rmSync(join(top, path), { force: true })
+      git(top, ['update-index', '--force-remove', '--', path])
+    }
+    return
+  }
+  const file = join(top, path)
+  if (before.bytes[path] === null) rmSync(file, { force: true })
+  else {
+    mkdirSync(dirname(file), { recursive: true })
+    writeFileSync(file, spawnSync('git', ['cat-file', 'blob', before.bytes[path]], { cwd: top, maxBuffer: 64 * 1024 * 1024 }).stdout)
+  }
+  if (indexEntries(top, [path])[path] === before.index[path]) return
+  git(top, ['update-index', '--force-remove', '--', path])
+  for (const line of before.index[path]?.split('\n') ?? []) {
+    const [mode, blob, stage] = line.split(' ')
+    git(top, ['update-index', '--index-info'], `${mode} ${blob} ${stage}\t${path}\n`)
+  }
+}
+
+function snapshot(top, gated, id) {
+  const dir = join(stateDir(top), 'snapshots')
+  mkdirSync(dir, { recursive: true })
+  prune(dir)
+  const paths = dirtyPaths(top).filter(gated)
+  const unmerged = unmergedPaths(top)
+  writeFileSync(
+    join(dir, `${id}.json`),
+    JSON.stringify({ head: headOf(top), bytes: hashes(top, paths, true), clean: hashes(top, paths, false), index: indexEntries(top, paths), unmerged: paths.filter((path) => unmerged.has(path)) })
+  )
+}
+
+/**
+ * The gated files the command changed that it may not have, as `{ changed, committed, now, after }`:
+ * `committed` are those it committed on top of the recorded HEAD.
+ */
+function check(top, projectDir, config, gated, before, command) {
+  const now = headOf(top)
+  const parents = now && now !== before.head ? git(top, ['rev-list', '--parents', '-n1', now]).trim().split(' ').slice(1) : []
+  // A commit the command made, not one it checked out: HEAD's reflog says so.
+  const onTop = before.head !== null && parents.length === 1 && parents[0] === before.head && git(top, ['reflog', '-n1', '--format=%gs', 'HEAD']).startsWith('commit')
+  const madeHere = onTop ? git(top, ['diff', '--name-only', '-z', before.head, now]).split('\0').filter((path) => path && gated(path)) : []
+  const candidates = [...new Set([...Object.keys(before.bytes), ...dirtyPaths(top).filter(gated), ...madeHere])]
+  const after = hashes(top, candidates, true)
+  const index = indexEntries(top, candidates)
+  // What the work tree held before, as git stores it: HEAD's blob for a file the snapshot left out.
+  const held = (path) => (path in before.bytes ? before.clean[path] : blobAt(top, before.head, path))
+  const committed = madeHere.filter((path) => blobAt(top, now, path) !== held(path))
+  const changed = candidates.filter((path) => {
+    if (committed.includes(path)) return true
+    if (path in before.bytes ? before.bytes[path] !== after[path] : !madeHere.includes(path)) return true
+    // Staged bytes the work tree never held.
+    return blobsOf(index[path]).some((blob) => !blobsOf(before.index[path]).includes(blob) && blob !== held(path))
+  })
+  if (!changed.length) return { changed }
+  const ledger = join(stateDir(top), 'written')
+  const formats = formatsRun(config, command)
+  const tests = config.duplication.flatMap((stack) => stack.tests)
+  const unmerged = STOPPED.some((ref) => succeeds(top, ['rev-parse', '-q', '--verify', ref])) ? unmergedPaths(top) : new Set()
+  const allowed = (path) => {
+    if (committed.includes(path)) return false
+    if (after[path] === null) return !tests.some((glob) => matchesGlob(relative(projectDir, join(top, path)), glob))
+    if (existsSync(join(ledger, after[path]))) return true
+    if (formats.some(({ root, files }) => files.some((glob) => matchesGlob(relative(join(projectDir, root), join(top, path)), glob)))) return true
+    if (unmerged.has(path) || before.unmerged.includes(path)) return true
+    return blobAt(top, now, path) !== null && succeeds(top, ['diff', '--quiet', 'HEAD', '--', path])
+  }
+  return { changed: changed.filter((path) => !allowed(path)), committed, now, after }
+}
+
+async function main() {
+  const payload = JSON.parse(readFileSync(0, 'utf8'))
+  const id = payload?.tool_use_id?.replace(/[^\w-]/g, '_')
+  const projectDir = process.env.CLAUDE_PROJECT_DIR
+  if (!id || !projectDir) return
+  const { config } = await loadConfig(projectDir, PLUGIN_ROOT)
+  if (!config) return
+  const top = git(projectDir, ['rev-parse', '--show-toplevel']).trim()
+  const gated = (path) => isTddGated(projectDir, join(top, path), config.tdd.files, config.tdd.ignore)
+  if (payload.hook_event_name === 'PreToolUse') return snapshot(top, gated, id)
+  const file = join(stateDir(top), 'snapshots', `${id}.json`)
+  if (!existsSync(file)) return
+  const before = JSON.parse(readFileSync(file, 'utf8'))
+  rmSync(file)
+  try {
+    const { changed, committed, now, after } = check(top, projectDir, config, gated, before, payload.tool_input?.command ?? '')
+    if (!changed.length) return
+    const restored = changed.filter((path) => !committed.includes(path))
+    for (const path of restored) restore(top, path, before)
+    const kept = changed.map((path) => `${path} (the command's version: ${after[path] ? `git cat-file -p ${after[path]}` : 'deleted'})`)
+    const reasons = [`skrymer-ai: the command changed ${changed.join(', ')}, which is TDD-gated, and Probity judges only Edit and Write.`]
+    if (restored.length) reasons.push(`${restored.join(', ')} ${restored.length === 1 ? 'is' : 'are'} put back as before the command.`)
+    if (committed.length) reasons.push(`It committed ${committed.join(', ')} in ${now.slice(0, 12)}: undo that with \`git reset --soft ${before.head.slice(0, 12)}\`, then put the files back.`)
+    reasons.push(`Redo the change with Edit/Write. Kept: ${kept.join('; ')}.`)
+    process.stdout.write(JSON.stringify({ decision: 'block', reason: reasons.join(' ') }))
+  } catch (error) {
+    const why = String(error?.message ?? error).split('\n')[0]
+    process.stdout.write(JSON.stringify({ systemMessage: `skrymer-ai: the check for TDD-gated files the command changed did not finish (${why}). Some files may be partly put back; check \`git status\`.` }))
+  }
+}
+
+if (process.argv[1] === SCRIPT) {
+  try {
+    await main()
+  } catch {
+    // Fail open: a check that cannot read its input or the repo must not block.
+  }
+}

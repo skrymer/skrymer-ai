@@ -62,6 +62,12 @@
             "command": "node \"${CLAUDE_PLUGIN_ROOT}/scripts/gated-write-guard.mjs\"",
             "timeout": 5,
             "statusMessage": "Checking the command writes no TDD-gated file"
+          },
+          {
+            "type": "command",
+            "command": "node \"${CLAUDE_PLUGIN_ROOT}/scripts/bash-write-check.mjs\"",
+            "timeout": 10,
+            "statusMessage": "Recording the TDD-gated files before the command"
           }
         ]
       }
@@ -75,6 +81,30 @@
             "command": "node \"${CLAUDE_PLUGIN_ROOT}/scripts/format.mjs\"",
             "timeout": 60,
             "statusMessage": "Formatting the file with its stack’s formatter"
+          }
+        ]
+      },
+      {
+        "matcher": "^Bash$",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "node \"${CLAUDE_PLUGIN_ROOT}/scripts/bash-write-check.mjs\"",
+            "timeout": 10,
+            "statusMessage": "Checking the command changed no TDD-gated file"
+          }
+        ]
+      }
+    ],
+    "PostToolUseFailure": [
+      {
+        "matcher": "^Bash$",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "node \"${CLAUDE_PLUGIN_ROOT}/scripts/bash-write-check.mjs\"",
+            "timeout": 10,
+            "statusMessage": "Checking the command changed no TDD-gated file"
           }
         ]
       }

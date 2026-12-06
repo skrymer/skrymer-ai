@@ -1,0 +1,313 @@
+import { test } from 'node:test'
+import assert from 'node:assert/strict'
+import { execSync, spawnSync } from 'node:child_process'
+import { existsSync, readFileSync, writeFileSync } from 'node:fs'
+import { dirname, join } from 'node:path'
+import { fileURLToPath } from 'node:url'
+import { GIT_ENV, git, writeFiles } from './git-fixture.mjs'
+import { tempDir } from './temp-dir.mjs'
+
+const SCRIPTS = dirname(fileURLToPath(import.meta.url))
+const HOOK = join(SCRIPTS, 'bash-write-check.mjs')
+
+const CONFIG = `import { defineConfig } from 'skrymer-ai'\n\nexport default defineConfig({ stacks: { react: { roots: ['web'] } } })\n`
+
+/** A committed project with a react root at web/, holding [files] on top of a gated source file and its test. */
+function project(files = {}) {
+  const dir = tempDir('bash-write-check-')
+  writeFiles(dir, {
+    '.claude/skrymer-ai.config.mjs': CONFIG,
+    'web/package.json': '{ "dependencies": { "react": "^19.0.0" } }\n',
+    'web/src/cart.ts': 'export const total = 0\n',
+    'web/src/cart.test.ts': "import { total } from './cart'\n",
+    'web/README.md': 'Cart\n',
+    ...files,
+  })
+  git(dir, 'init', '-q', '-b', 'main')
+  git(dir, 'add', '-A')
+  git(dir, 'commit', '-qm', 'base')
+  return dir
+}
+
+let calls = 0
+
+/** Runs the hook for [event] of a Bash call of [command] in [dir], as tool call [id]. */
+function hook(dir, event, command, id, env = {}) {
+  const result = spawnSync('node', [HOOK], {
+    input: JSON.stringify({ hook_event_name: event, session_id: 'session-1', tool_use_id: id, tool_name: 'Bash', tool_input: { command }, cwd: dir }),
+    encoding: 'utf8',
+    env: { ...process.env, ...GIT_ENV, CLAUDE_PROJECT_DIR: dir, ...env },
+  })
+  return { status: result.status, stdout: result.stdout, out: result.stdout + result.stderr }
+}
+
+/**
+ * A Bash call of [command] in [dir] as Claude Code would run it: the Pre hook, the command, then
+ * the Post hook, or the failure hook when the command exits non-zero. Returns the Post hook's run.
+ */
+function bash(dir, command) {
+  const id = `toolu_${++calls}`
+  const pre = hook(dir, 'PreToolUse', command, id)
+  assert.equal(pre.status, 0, pre.out)
+  const run = spawnSync('sh', ['-c', command], { cwd: dir, encoding: 'utf8', env: { ...process.env, ...GIT_ENV } })
+  return hook(dir, run.status === 0 ? 'PostToolUse' : 'PostToolUseFailure', command, id)
+}
+
+const read = (dir, file) => readFileSync(join(dir, file), 'utf8')
+
+test('a command that writes a gated file by an idiom the guard misses is undone, and the file is named', () => {
+  // Given a committed gated source file
+  const dir = project()
+
+  // When dd overwrites it
+  const { status, stdout } = bash(dir, 'printf "export const total = 1\\n" | dd of=web/src/cart.ts status=none')
+
+  // Then the file is back as it was, and Claude is told which file and why
+  assert.equal(status, 0)
+  assert.equal(read(dir, 'web/src/cart.ts'), 'export const total = 0\n')
+  const output = JSON.parse(stdout)
+  assert.equal(output.decision, 'block')
+  assert.match(output.reason, /web\/src\/cart\.ts/)
+  assert.match(output.reason, /TDD-gated/)
+  assert.match(output.reason, /Edit\/Write/)
+})
+
+test('a gated file already changed before the command is put back to its changed bytes, even when the command fails', () => {
+  // Given a gated file with uncommitted work, and a patch to it
+  const dir = project()
+  writeFileSync(join(dir, 'web/src/cart.ts'), 'export const total = 2\n')
+  writeFileSync(join(dir, 'fix.patch'), '--- a/web/src/cart.ts\n+++ b/web/src/cart.ts\n@@ -1 +1 @@\n-export const total = 2\n+export const total = 3\n')
+
+  // When the patch is applied by a command that then exits non-zero
+  const { stdout } = bash(dir, 'patch -p1 -s < fix.patch; false')
+
+  // Then the uncommitted work is back and the file is named
+  assert.equal(read(dir, 'web/src/cart.ts'), 'export const total = 2\n')
+  assert.match(JSON.parse(stdout).reason, /web\/src\/cart\.ts/)
+})
+
+test('a command that changes no gated file, or nothing, is silent', () => {
+  // Given a project
+  const dir = project()
+
+  // When one command writes an ungated file and another only reads
+  const results = [bash(dir, 'echo more >> web/README.md'), bash(dir, 'cat web/src/cart.ts')]
+
+  // Then neither says anything, and the ungated change stands
+  assert.deepEqual(results.map(({ stdout }) => stdout), ['', ''])
+  assert.equal(read(dir, 'web/README.md'), 'Cart\nmore\n')
+})
+
+test('a new gated file a command creates is removed', () => {
+  // Given a project
+  const dir = project()
+
+  // When a script file writes a new gated source file
+  writeFileSync(join(dir, 'gen.mjs'), "require('node:fs').writeFileSync('web/src/tax.ts', 'export const rate = 0\\n')".replace('require', 'process.getBuiltinModule'))
+  const { stdout } = bash(dir, 'node gen.mjs')
+
+  // Then the file is gone and named, with the command's version kept
+  assert.equal(existsSync(join(dir, 'web/src/tax.ts')), false)
+  assert.match(JSON.parse(stdout).reason, /web\/src\/tax\.ts \(the command's version: git cat-file -p [0-9a-f]{40}\)/)
+})
+
+test('a git command that only puts files back as HEAD has them stands', () => {
+  // Given uncommitted work on a gated file, and a branch whose gated file differs
+  const dir = project()
+  git(dir, 'switch', '-qc', 'other')
+  writeFileSync(join(dir, 'web/src/cart.ts'), 'export const total = 5\n')
+  git(dir, 'commit', '-qam', 'other total')
+  git(dir, 'switch', '-q', 'main')
+  writeFileSync(join(dir, 'web/src/cart.ts'), 'export const total = 2\n')
+
+  // When the work is thrown away, and then the other branch is checked out
+  const results = [bash(dir, 'git checkout -- web/src/cart.ts'), bash(dir, 'git switch -q other')]
+
+  // Then both stand, silently
+  assert.deepEqual(results.map(({ stdout }) => stdout), ['', ''])
+  assert.equal(read(dir, 'web/src/cart.ts'), 'export const total = 5\n')
+})
+
+test('removing a gated test is undone, and removing gated source alone stands', () => {
+  // Given a gated source file and its test
+  const dir = project()
+
+  // When each is removed, the test both from the work tree and through git
+  const test = bash(dir, 'rm web/src/cart.test.ts')
+  const gitRm = bash(dir, 'git rm -q web/src/cart.test.ts')
+  const source = bash(dir, 'git rm -q web/src/cart.ts')
+
+  // Then the test is back and named, and the source stays gone without a word
+  assert.equal(read(dir, 'web/src/cart.test.ts'), "import { total } from './cart'\n")
+  for (const { stdout } of [test, gitRm]) assert.match(JSON.parse(stdout).reason, /web\/src\/cart\.test\.ts \(the command's version: deleted\)/)
+  assert.equal(git(dir, 'status', '--porcelain', '--', 'web/src/cart.test.ts'), '')
+  assert.equal(source.stdout, '')
+  assert.equal(existsSync(join(dir, 'web/src/cart.ts')), false)
+})
+
+test('a merge that stops on a conflict in a gated file stands', () => {
+  // Given two branches that change the gated file differently
+  const dir = project()
+  git(dir, 'switch', '-qc', 'other')
+  writeFileSync(join(dir, 'web/src/cart.ts'), 'export const total = 5\n')
+  git(dir, 'commit', '-qam', 'five')
+  git(dir, 'switch', '-q', 'main')
+  writeFileSync(join(dir, 'web/src/cart.ts'), 'export const total = 6\n')
+  git(dir, 'commit', '-qam', 'six')
+
+  // When the other branch is merged and stops on the conflict
+  const { stdout } = bash(dir, 'git -c user.email=dev@acme.test -c user.name=dev merge -q other')
+
+  // Then the conflicted file is left for the merge to resolve
+  assert.equal(stdout, '')
+  assert.match(read(dir, 'web/src/cart.ts'), /^<<<<<<< /m)
+})
+
+/** Runs the formatter hook after an Edit of [file] in [dir], as Claude Code does once Probity allowed it. */
+function edited(dir, file) {
+  const run = spawnSync('node', [join(SCRIPTS, 'format.mjs')], {
+    input: JSON.stringify({ hook_event_name: 'PostToolUse', tool_name: 'Edit', tool_input: { file_path: join(dir, file) } }),
+    encoding: 'utf8',
+    env: { ...process.env, ...GIT_ENV, CLAUDE_PROJECT_DIR: dir, PATH: `${dirname(process.execPath)}:${dirname(execSync('command -v git', { encoding: 'utf8' }).trim())}` },
+  })
+  assert.equal(run.status, 0, run.stderr)
+}
+
+test('an Edit that lands while a command runs is not rolled back', () => {
+  // Given a Bash call under way
+  const dir = project()
+  const id = 'toolu_overlap'
+  hook(dir, 'PreToolUse', 'sleep 1', id)
+
+  // When an approved Edit changes a gated file before the Bash call ends
+  writeFileSync(join(dir, 'web/src/cart.ts'), 'export const total = 7\n')
+  edited(dir, 'web/src/cart.ts')
+  const { stdout } = hook(dir, 'PostToolUse', 'sleep 1', id)
+
+  // Then the Edit stands
+  assert.equal(stdout, '')
+  assert.equal(read(dir, 'web/src/cart.ts'), 'export const total = 7\n')
+})
+
+test('a command that runs a pack’s formatter may rewrite the files it formats', () => {
+  // Given a gated file
+  const dir = project()
+  const id = 'toolu_prettier'
+  hook(dir, 'PreToolUse', 'pnpm exec prettier --write web/src/cart.ts', id)
+
+  // When the pack's formatter rewrites it
+  writeFileSync(join(dir, 'web/src/cart.ts'), 'export const total = 0;\n')
+  const { stdout } = hook(dir, 'PostToolUse', 'pnpm exec prettier --write web/src/cart.ts', id)
+
+  // Then the rewrite stands
+  assert.equal(stdout, '')
+  assert.equal(read(dir, 'web/src/cart.ts'), 'export const total = 0;\n')
+})
+
+test('a file is put back byte for byte with core.autocrlf on', () => {
+  // Given CRLF work in progress on a gated file, in a repo that converts line endings
+  const dir = project()
+  git(dir, 'config', 'core.autocrlf', 'true')
+  writeFileSync(join(dir, 'web/src/cart.ts'), 'export const total = 2\r\nexport const tax = 0\r\n')
+
+  // When a command overwrites it
+  bash(dir, 'printf "x\\n" | dd of=web/src/cart.ts status=none')
+
+  // Then its CRLF bytes are back exactly
+  assert.equal(read(dir, 'web/src/cart.ts'), 'export const total = 2\r\nexport const tax = 0\r\n')
+})
+
+test('the snapshot and the check take under a second together on about 5,000 gated files', () => {
+  // Given a project of 5,000 committed gated files, a few with work in progress
+  const files = Object.fromEntries(Array.from({ length: 5000 }, (_, i) => [`web/src/module${Math.floor(i / 100)}/file${i}.ts`, `export const value${i} = ${i}\n`]))
+  const dir = project(files)
+  for (let i = 0; i < 20; i++) writeFileSync(join(dir, `web/src/module0/file${i}.ts`), `export const value${i} = -1\n`)
+
+  // When a command that writes nothing runs between the two hooks
+  const start = performance.now()
+  hook(dir, 'PreToolUse', 'true', 'toolu_big')
+  const { stdout } = hook(dir, 'PostToolUse', 'true', 'toolu_big')
+  const elapsed = performance.now() - start
+
+  // Then nothing is reported, inside the budget
+  assert.equal(stdout, '')
+  assert.ok(elapsed < 1000, `took ${Math.round(elapsed)} ms`)
+})
+
+const COMMIT = 'git -c user.email=dev@acme.test -c user.name=dev commit -qam x'
+
+test('a write the command commits is named with the reset that undoes it, and committing approved work stands', () => {
+  // Given a gated file, and another with approved work not yet committed
+  const dir = project({ 'web/src/tax.ts': 'export const rate = 0\n' })
+  writeFileSync(join(dir, 'web/src/tax.ts'), 'export const rate = 1\n')
+  edited(dir, 'web/src/tax.ts')
+  const base = git(dir, 'rev-parse', 'HEAD')
+
+  // When one command commits the approved work alone, and another writes the first file and commits it
+  const work = bash(dir, COMMIT)
+  const committed = bash(dir, `printf "export const total = 9\\n" | dd of=web/src/cart.ts status=none && ${COMMIT}`)
+
+  // Then the approved commit stands, and the written one is named with its reset
+  assert.equal(work.stdout, '')
+  const { reason } = JSON.parse(committed.stdout)
+  assert.match(reason, /It committed web\/src\/cart\.ts in [0-9a-f]{12}/)
+  assert.match(reason, new RegExp(`git reset --soft ${git(dir, 'rev-parse', 'HEAD~1').slice(0, 12)}`))
+  assert.notEqual(base, git(dir, 'rev-parse', 'HEAD~1'))
+})
+
+test('bytes a command writes and stages are taken out of the index too', () => {
+  // Given uncommitted work on a gated file
+  const dir = project()
+  writeFileSync(join(dir, 'web/src/cart.ts'), 'export const total = 2\n')
+
+  // When a command overwrites it and stages the result
+  bash(dir, 'printf "export const total = 9\\n" | dd of=web/src/cart.ts status=none && git add web/src/cart.ts')
+
+  // Then neither the work tree nor the index holds the command's bytes
+  assert.equal(read(dir, 'web/src/cart.ts'), 'export const total = 2\n')
+  assert.equal(git(dir, 'show', ':web/src/cart.ts'), 'export const total = 0')
+})
+
+test('a formatter named beside another command does not let that command write', () => {
+  // Given a gated file
+  const dir = project()
+
+  // When a command echoes the formatter's name and writes the file
+  const { stdout } = bash(dir, 'echo prettier; printf "x\\n" | dd of=web/src/cart.ts status=none')
+
+  // Then the write is undone
+  assert.match(JSON.parse(stdout).reason, /web\/src\/cart\.ts/)
+  assert.equal(read(dir, 'web/src/cart.ts'), 'export const total = 0\n')
+})
+
+test('a new red test a command deletes is put back', () => {
+  // Given a new, uncommitted test
+  const dir = project()
+  writeFileSync(join(dir, 'web/src/tax.test.ts'), "import { rate } from './tax'\n")
+
+  // When git clean removes it
+  const { stdout } = bash(dir, 'git clean -fq web/src')
+
+  // Then it is back
+  assert.equal(read(dir, 'web/src/tax.test.ts'), "import { rate } from './tax'\n")
+  assert.match(JSON.parse(stdout).reason, /web\/src\/tax\.test\.ts/)
+})
+
+test('while a merge is stopped, a gated file it did not leave unmerged is still checked', () => {
+  // Given a merge stopped on a conflict in the test, and a gated source file it didn't touch
+  const dir = project()
+  git(dir, 'switch', '-qc', 'other')
+  writeFileSync(join(dir, 'web/src/cart.test.ts'), '// other\n')
+  git(dir, 'commit', '-qam', 'other')
+  git(dir, 'switch', '-q', 'main')
+  writeFileSync(join(dir, 'web/src/cart.test.ts'), '// main\n')
+  git(dir, 'commit', '-qam', 'main')
+  spawnSync('git', ['-c', 'user.email=dev@acme.test', '-c', 'user.name=dev', 'merge', '-q', 'other'], { cwd: dir, env: { ...process.env, ...GIT_ENV } })
+
+  // When a command rewrites the source file and stages it
+  const { stdout } = bash(dir, 'printf "x\\n" | dd of=web/src/cart.ts status=none && git add web/src/cart.ts')
+
+  // Then the rewrite is undone
+  assert.match(JSON.parse(stdout).reason, /web\/src\/cart\.ts/)
+  assert.equal(read(dir, 'web/src/cart.ts'), 'export const total = 0\n')
+})
