@@ -55,7 +55,12 @@ export default {
     testCommands: [/\bvitest\b/],
   },
   format: [
-    { files: ['**/*.{js,mjs,cjs,jsx,ts,mts,cts,tsx}'], run: [prettier, ['pnpm', 'exec', 'eslint', '--fix']] },
+    {
+      files: ['**/*.{js,mjs,cjs,jsx,ts,mts,cts,tsx}'],
+      run: [prettier, ['pnpm', 'exec', 'eslint', '--fix']],
+      report: true,
+      unresolved: /\b(?:import\/no-unresolved|n\/no-missing-import|import-x\/no-unresolved)\b/,
+    },
     { files: ['**/*.{json,css,md,yml,yaml}'], run: [prettier] },
   ],
   mutation: {

@@ -130,7 +130,10 @@ export async function mergeConfig(projectDir, pluginRoot, project) {
       tdd.push(...under(fragment.tdd?.files))
       const ignore = fragment.tdd?.ignore
       tddIgnore.push(...under(typeof ignore === 'function' ? ignore(readIn(join(projectDir, root))) : ignore))
-      if (groups?.length) format.push({ root: trimRoot(root), groups: groups.map((group) => ({ ...group, run: group.run.map((command) => ours(command, stack.format)) })) })
+      if (groups?.length) {
+        const run = (group) => ({ ...group, run: group.run.map((command) => ours(command, stack.format)) })
+        format.push({ root: trimRoot(root), tests: fragment.duplication?.tests ?? [], groups: groups.map(run) })
+      }
       if (Array.isArray(fragment.duplication?.tests)) {
         const { tests, ...rest } = fragment.duplication
         duplication.push({ ...rest, pack, root: trimRoot(root), tests: under(tests) })
@@ -297,7 +300,11 @@ export function readIn(dir) {
   }
 }
 
-/** [groups] if each is `{ files: [globs], run: [[words]] }`, else null with an error under [label] per bad group. */
+/**
+ * [groups] if each is `{ files: [globs], run: [[words]], report?: true, unresolved?: RegExp }`, else
+ * null with an error under [label] per bad group. With `report`, the last command's output is the
+ * lint errors it couldn't fix, and `unresolved` matches its report of an import that doesn't resolve.
+ */
 function validFormat(groups, label, errors) {
   if (!Array.isArray(groups)) {
     errors.push(`${label}: expected a list of groups, each { files: [globs], run: [commands] }.`)
@@ -309,6 +316,8 @@ function validFormat(groups, label, errors) {
     if (!group?.run?.length || !listOf(group.run, isStrings)) {
       errors.push(`${label}[${i}].run: expected a list of commands, each a list of words, such as [['prettier', '--write']].`)
     }
+    if (group?.report !== undefined && typeof group.report !== 'boolean') errors.push(`${label}[${i}].report: expected true when the last command reports the lint errors it couldn't fix.`)
+    if (group?.unresolved !== undefined && !(group.unresolved instanceof RegExp)) errors.push(`${label}[${i}].unresolved: expected a regex matching the lint's report of an import that doesn't resolve.`)
   })
   return errors.length === before ? groups : null
 }

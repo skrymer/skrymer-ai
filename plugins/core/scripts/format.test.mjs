@@ -146,7 +146,7 @@ test('a stack’s own format runs in place of its pack’s', () => {
   ])
 })
 
-test('a formatter that fails still lets the next one run, and the hook stays quiet', () => {
+test('a formatter that fails still lets the next one run, and the hook never blocks', () => {
   // Given
   const project = fixtureProject(reactConfig, ['acme-web/src/App.tsx'])
   const { bin, runs } = fakeCommands(['pnpm'], 2)
@@ -156,7 +156,7 @@ test('a formatter that fails still lets the next one run, and the hook stays qui
 
   // Then
   assert.equal(status, 0)
-  assert.equal(stdout, '')
+  assert.equal(JSON.parse(stdout).decision, undefined)
   assert.equal(runs().length, 2)
 })
 
@@ -205,4 +205,115 @@ test('a file that is gone by the time the hook runs is not formatted', () => {
 
   // Then
   assert.deepEqual(runs(), [])
+})
+
+/**
+ * A stand-in pnpm whose `eslint --fix` prints [report] and exits with [exit], as ESLint does when
+ * errors it can't fix are left; every other command it runs succeeds silently.
+ */
+function fakePnpm(report = '', exit = report ? 1 : 0) {
+  const bin = tempDir('format-bin-')
+  writeFileSync(
+    join(bin, 'pnpm'),
+    `#!/usr/bin/env node
+const args = process.argv.slice(2)
+if (args[1] === 'eslint') { process.stdout.write(${JSON.stringify(report)}); process.exit(${exit}) }
+`
+  )
+  chmodSync(join(bin, 'pnpm'), 0o755)
+  return bin
+}
+
+const contextOf = (stdout) => JSON.parse(stdout).hookSpecificOutput.additionalContext
+
+const UNUSED = `
+/acme-web/src/utils/total.ts
+  3:24  error  'items' is defined but never used  @typescript-eslint/no-unused-vars
+
+✖ 1 problem (1 error, 0 warnings)
+`
+
+test('lint errors left after the fix reach Claude as context naming the rule and line, without blocking a stub', () => {
+  // Given a red step's stub whose unused parameter ESLint can't fix
+  const project = fixtureProject(reactConfig, ['acme-web/src/utils/total.ts'])
+
+  // When the stub is written
+  const { status, stdout } = runHook(project, 'acme-web/src/utils/total.ts', fakePnpm(UNUSED))
+
+  // Then the hook exits 0 without a block and hands the error on as context
+  assert.equal(status, 0)
+  const output = JSON.parse(stdout)
+  assert.equal(output.decision, undefined)
+  assert.equal(output.hookSpecificOutput.hookEventName, 'PostToolUse')
+  assert.match(contextOf(stdout), /lint errors are left in src\/utils\/total\.ts/)
+  assert.match(contextOf(stdout), /3:24 {2}error {2}'items' is defined but never used {2}@typescript-eslint\/no-unused-vars/)
+})
+
+test('a clean lint adds nothing', () => {
+  // Given a file ESLint passes
+  const project = fixtureProject(reactConfig, ['acme-web/src/App.tsx'])
+
+  // When it is written
+  const { status, stdout } = runHook(project, 'acme-web/src/App.tsx', fakePnpm())
+
+  // Then the hook says nothing
+  assert.equal(status, 0)
+  assert.equal(stdout, '')
+})
+
+const UNRESOLVED = `
+/acme-web/src/utils/total.test.ts
+  1:23  error  Unable to resolve path to module './total'  import/no-unresolved
+
+✖ 1 problem (1 error, 0 warnings)
+`
+
+test('a test importing a module that does not exist yet gets the hint to write its stub first', () => {
+  // Given a test whose import doesn't resolve, and a source file with the same error
+  const project = fixtureProject(reactConfig, ['acme-web/src/utils/total.test.ts', 'acme-web/src/utils/other.ts'])
+
+  // When each is written
+  const test = runHook(project, 'acme-web/src/utils/total.test.ts', fakePnpm(UNRESOLVED))
+  const source = runHook(project, 'acme-web/src/utils/other.ts', fakePnpm(UNRESOLVED))
+
+  // Then only the test gets the stub-first hint
+  assert.match(contextOf(test.stdout), /write the stub it imports first/)
+  assert.doesNotMatch(contextOf(source.stdout), /write the stub it imports first/)
+})
+
+test('a linter that is not installed gives a system message and no block, run bare or through a package manager', () => {
+  // Given roots whose linter is missing: a bare command, and eslint behind pnpm and behind npm
+  const bare = fixtureProject(
+    configOf(`{ stacks: { react: { roots: ['acme-web'], format: [{ files: ['**/*.tsx'], run: [['acme-no-such-linter']], report: true }] } } }`),
+    ['acme-web/src/App.tsx']
+  )
+  const managed = fixtureProject(reactConfig, ['acme-web/src/App.tsx'])
+  const pnpm = fakePnpm(' ERR_PNPM_RECURSIVE_EXEC_FIRST_FAIL  Command "eslint" not found\n', 254)
+  const npm = fakePnpm('npm error npx canceled due to missing packages and no YES option: ["eslint"]\n', 1)
+
+  // When a file is written in each
+  const results = [runHook(bare, 'acme-web/src/App.tsx', fakePnpm()), runHook(managed, 'acme-web/src/App.tsx', pnpm), runHook(managed, 'acme-web/src/App.tsx', npm)]
+
+  // Then each exits 0, names the missing linter and hands Claude no lint report
+  for (const { status, stdout } of results) {
+    assert.equal(status, 0)
+    const output = JSON.parse(stdout)
+    assert.equal(output.decision, undefined)
+    assert.match(output.systemMessage, /^skrymer-ai: (acme-no-such-linter|eslint) is not installed in acme-web/)
+    assert.equal(output.hookSpecificOutput, undefined)
+  }
+})
+
+test('a lint that cannot run, such as a broken ESLint config, gets a system message naming why', () => {
+  // Given an ESLint that exits 2 on a config error
+  const project = fixtureProject(reactConfig, ['acme-web/src/App.tsx'])
+
+  // When a file is written
+  const { status, stdout } = runHook(project, 'acme-web/src/App.tsx', fakePnpm('Oops! Something went wrong! :(\nESLint couldn\'t find the config "acme" to extend from.\n', 2))
+
+  // Then the user is told the lint couldn't run, and Claude gets no report
+  assert.equal(status, 0)
+  const output = JSON.parse(stdout)
+  assert.match(output.systemMessage, /^skrymer-ai: pnpm exec eslint --fix could not lint in acme-web \(exit 2\): Oops! Something went wrong! :\(\.$/)
+  assert.equal(output.hookSpecificOutput, undefined)
 })

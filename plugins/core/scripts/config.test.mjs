@@ -433,10 +433,13 @@ test('a stack’s own format replaces its pack’s, under each of its roots', as
 
   // Then
   const groups = [{ files: ['**/*.kt'], run: [['ktlint', '--format']] }]
-  assert.deepEqual(config.format, [
-    { root: 'acme-api', groups },
-    { root: '', groups },
-  ])
+  assert.deepEqual(
+    config.format.map(({ root, groups }) => ({ root, groups })),
+    [
+      { root: 'acme-api', groups },
+      { root: '', groups },
+    ]
+  )
 })
 
 test('a stack whose pack has no formatter and that names none formats nothing', async () => {
@@ -450,7 +453,7 @@ test('a stack whose pack has no formatter and that names none formats nothing', 
   assert.deepEqual(config.format, [])
 })
 
-test('a format group without file globs or without a list of commands is an error naming the stack and group', async () => {
+test('a format group without file globs or a list of commands, or with a bad report or unresolved, is an error naming the stack and group', async () => {
   // Given
   const project = fixtureProject(
     configOf(`{
@@ -461,6 +464,7 @@ test('a format group without file globs or without a list of commands is an erro
             { files: '**/*.kt', run: [['ktlint', '--format']] },
             { files: ['**/*.kts'], run: ['ktlint --format'] },
             { files: ['**/*.md'], run: [[]] },
+            { files: ['**/*.kt'], run: [['ktlint', '--format']], report: 'yes', unresolved: 'Unresolved' },
           ],
         },
       },
@@ -477,6 +481,8 @@ test('a format group without file globs or without a list of commands is an erro
       'stacks.kotlin-spring.format[0].files: expected a list of globs.',
       "stacks.kotlin-spring.format[1].run: expected a list of commands, each a list of words, such as [['prettier', '--write']].",
       "stacks.kotlin-spring.format[2].run: expected a list of commands, each a list of words, such as [['prettier', '--write']].",
+      "stacks.kotlin-spring.format[3].report: expected true when the last command reports the lint errors it couldn't fix.",
+      "stacks.kotlin-spring.format[3].unresolved: expected a regex matching the lint's report of an import that doesn't resolve.",
     ],
   })
 })
@@ -497,7 +503,7 @@ test('a format that is not a list of groups is an error, not a formatter that ne
   })
 })
 
-test('a react stack formats script and JSX files with prettier then eslint, and other text with prettier alone', async () => {
+test('a react stack formats script and JSX files with prettier then eslint, reporting what eslint could not fix, and other text with prettier alone', async () => {
   // Given
   const project = fixtureProject(configOf(`{ stacks: { react: { roots: ['acme-web'] } } }`), ['acme-web'])
 
@@ -509,8 +515,14 @@ test('a react stack formats script and JSX files with prettier then eslint, and 
   assert.deepEqual(config.format, [
     {
       root: 'acme-web',
+      tests: ['**/*.{test,spec}.{js,mjs,cjs,jsx,ts,mts,cts,tsx}'],
       groups: [
-        { files: ['**/*.{js,mjs,cjs,jsx,ts,mts,cts,tsx}'], run: [prettier, ['pnpm', 'exec', 'eslint', '--fix']] },
+        {
+          files: ['**/*.{js,mjs,cjs,jsx,ts,mts,cts,tsx}'],
+          run: [prettier, ['pnpm', 'exec', 'eslint', '--fix']],
+          report: true,
+          unresolved: /\b(?:import\/no-unresolved|n\/no-missing-import|import-x\/no-unresolved)\b/,
+        },
         { files: ['**/*.{json,css,md,yml,yaml}'], run: [prettier] },
       ],
     },
