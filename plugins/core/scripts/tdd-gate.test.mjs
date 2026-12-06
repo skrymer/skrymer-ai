@@ -245,3 +245,55 @@ test('a worktree reached through a symlink is judged, and one missing a root sti
   assert.equal(judged(write), true)
   assert.equal(judged(runHookOn(project, join(inside, 'acme-api/src/main/kotlin/Invoice.kt'))), true)
 })
+
+/** A stand-in for Probity that prints [out] and exits with [code]. */
+function probityPrinting(out, code) {
+  const script = join(tempDir('tdd-gate-probity-'), 'probity.mjs')
+  writeFileSync(script, `process.stdout.write(${JSON.stringify(out)}); process.exit(${code})`)
+  return `node ${script}`
+}
+
+test('a Probity answer that is not a hook decision denies the write, whatever its exit', () => {
+  // Given a Probity that logs a line and crashes, and one that prints a log line and exits 0
+  const project = acmeProject()
+  const answers = [probityPrinting('loading rules…\n', 1), probityPrinting('judged ok\n', 0)]
+
+  // When a gated file is written under each
+  const outputs = answers.map((probity) => runHook(project, 'acme-api/src/main/kotlin/Invoice.kt', probity))
+
+  // Then each write is denied, saying Probity's answer couldn't be read
+  for (const { status, stdout } of outputs) {
+    assert.equal(status, 0)
+    const out = JSON.parse(stdout).hookSpecificOutput
+    assert.equal(out.permissionDecision, 'deny')
+    assert.match(out.permissionDecisionReason, /Probity's answer was not a hook decision/)
+  }
+})
+
+test('Probity saying nothing, with exit 0, lets the write through', () => {
+  // Given a Probity that allows by printing nothing
+  const project = acmeProject()
+
+  // When a gated file is written
+  const { status, stdout } = runHook(project, 'acme-api/src/main/kotlin/Invoice.kt', probityPrinting('', 0))
+
+  // Then the hook says nothing
+  assert.equal(status, 0)
+  assert.equal(stdout, '')
+})
+
+test('a JSON answer that holds no decision denies, and a real verdict stands whatever Probity exits with', () => {
+  // Given a Probity printing an empty object, one denying then exiting 1, and one crashing with only a newline and a stderr reason
+  const project = acmeProject()
+  const verdict = JSON.stringify({ hookSpecificOutput: { hookEventName: 'PreToolUse', permissionDecision: 'deny', permissionDecisionReason: 'Probity: no failing test' } })
+  const crash = join(tempDir('tdd-gate-probity-'), 'probity.mjs')
+  writeFileSync(crash, "process.stdout.write('\\n'); process.stderr.write('Error: Cannot find module rules\\n'); process.exit(1)")
+
+  // When a gated file is written under each
+  const [empty, denied, crashed] = [probityPrinting('{}', 0), probityPrinting(verdict, 1), `node ${crash}`].map((probity) => JSON.parse(runHook(project, 'acme-api/src/main/kotlin/Invoice.kt', probity).stdout).hookSpecificOutput)
+
+  // Then the empty object is denied, the verdict passes through, and the crash names its stderr
+  assert.match(empty.permissionDecisionReason, /Probity's answer was not a hook decision/)
+  assert.equal(denied.permissionDecisionReason, 'Probity: no failing test')
+  assert.match(crashed.permissionDecisionReason, /exit 1: Error: Cannot find module rules/)
+})

@@ -8,9 +8,10 @@
  * `SKRYMER_AI_PROBITY` names another command to run Probity with, such as a local install.
  *
  * A gated write that Probity can't judge, because it fails to start, crashes or runs past the
- * hook's timeout, is denied, so TDD is never silently off. A project config that doesn't
- * load lets the write through and says the gate is off. Input the gate can't read is let
- * through silently. Probity's own verdicts pass through unchanged.
+ * hook's timeout, or answers with something that isn't a hook decision, is denied, so TDD is never
+ * silently off. A project config that doesn't load lets the write through and says the gate is
+ * off. Input the gate can't read is let through silently. Probity's own verdicts pass through
+ * unchanged.
  */
 
 import { spawnSync } from 'node:child_process'
@@ -43,23 +44,44 @@ async function main() {
     encoding: 'utf8',
     timeout: PROBITY_TIMEOUT_MS,
   })
-  if (probity.error || (probity.status !== 0 && !probity.stdout)) {
-    const why = probity.error?.message ?? probity.stderr.trim().split('\n').at(-1)
-    process.stdout.write(
-      JSON.stringify({
-        hookSpecificOutput: {
-          hookEventName: 'PreToolUse',
-          permissionDecision: 'deny',
-          permissionDecisionReason:
-            `skrymer-ai: ${basename(filePath)} is TDD-gated, but Probity did not run (${why}), so the ` +
-            `write can't be judged. Probity runs as \`${PROBITY}\` unless SKRYMER_AI_PROBITY names ` +
-            'another command. Once it runs, retry the Edit/Write.',
-        },
-      })
+  // A verdict stands whatever Probity exits with; silence allows only from a clean exit.
+  if (!probity.error && (isDecision(probity.stdout) || (probity.status === 0 && !probity.stdout.trim()))) {
+    process.stdout.write(probity.stdout)
+    return
+  }
+  if (probity.error?.code === 'ENOENT') {
+    deny(
+      `skrymer-ai: ${basename(filePath)} is TDD-gated, but Probity did not run (${probity.error.message}), so the ` +
+        `write can't be judged. Probity runs as \`${PROBITY}\` unless SKRYMER_AI_PROBITY names ` +
+        'another command. Once it runs, retry the Edit/Write.'
     )
     return
   }
-  process.stdout.write(probity.stdout)
+  const how = probity.error ? probity.error.message : probity.signal ? `killed by ${probity.signal}` : `exit ${probity.status}`
+  const said = lastLine(probity.stderr) || lastLine(probity.stdout)
+  deny(
+    `skrymer-ai: ${basename(filePath)} is TDD-gated, but Probity's answer was not a hook decision ` +
+      `(${how}${said ? `: ${said}` : ''}), so the write can't be judged. Retry the Edit/Write; if it ` +
+      'keeps happening, run Probity by hand to see why.'
+  )
+}
+
+/** The last line of [text] with anything in it, cut to a length a reason can hold. */
+const lastLine = (text = '') => text.trim().split('\n').at(-1).slice(0, 200)
+
+/** Whether [stdout] is a hook decision: a JSON object holding a permission decision or a decision. */
+function isDecision(stdout) {
+  try {
+    const answer = JSON.parse(stdout)
+    return typeof answer?.hookSpecificOutput?.permissionDecision === 'string' || typeof answer?.decision === 'string'
+  } catch {
+    return false
+  }
+}
+
+/** Answers with a deny for [reason]. */
+function deny(reason) {
+  process.stdout.write(JSON.stringify({ hookSpecificOutput: { hookEventName: 'PreToolUse', permissionDecision: 'deny', permissionDecisionReason: reason } }))
 }
 
 try {
