@@ -3,15 +3,16 @@
  * The planner `/core:setup` drives. It detects the project's stacks from each available
  * pack's `detect` data and computes the files adopting the workflow would create or change.
  *
- *   setup.mjs plan [--json]   prints the stacks found and the change to each file
- *   setup.mjs apply           writes those changes, except to the protected settings
+ *   setup.mjs plan [--json]   prints the stacks found, the change to each file and the skills to install
+ *   setup.mjs apply           writes those changes, except to the protected settings, and installs those skills
  *   setup.mjs check           reports drift without writing, and exits 1 when there is any
  *
  * It runs in the project's root, the directory the session works in.
  */
 
 import { spawnSync } from 'node:child_process'
-import { chmodSync, existsSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { chmodSync, closeSync, existsSync, mkdirSync, mkdtempSync, openSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
 import { basename, dirname, join, relative } from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 import { TOOLCHAINS } from './toolchains.mjs'
@@ -70,6 +71,22 @@ on:
 
 jobs:
 `
+
+/**
+ * A skill a pack takes from its upstream at the latest, installed by the skills CLI, at an exact
+ * version, into the project's `.claude/skills/` (ADR 0015). A skill `skills-lock.json` already
+ * lists is restored from the lock, so a clone gets the commit the project committed.
+ * `SKRYMER_AI_SKILLS_CLI` names another command to run the CLI with, and
+ * `SKRYMER_AI_SKILLS_TIMEOUT_MS` how long an install may take.
+ */
+const SKILLS_CLI = ['npx', '-y', 'skills@1.10.1']
+const SKILLS_LOCK = 'skills-lock.json'
+const installedSkill = (skill) => join('.claude', 'skills', skill)
+function skillsCli() {
+  const override = (process.env.SKRYMER_AI_SKILLS_CLI ?? '').split(/\s+/).filter(Boolean)
+  return override.length ? override : SKILLS_CLI
+}
+const installTimeout = () => Number(process.env.SKRYMER_AI_SKILLS_TIMEOUT_MS) || 120_000
 
 /** A project's own Probity setup, which would judge each write a second time (ADR 0005). */
 const PROBITY_PACKAGE = '@nizos/probity'
@@ -169,14 +186,17 @@ function packageJson(before) {
   return JSON.stringify(pkg) === JSON.stringify(JSON.parse(before)) ? before : after
 }
 
-/** The project config's own `stacks`, or {} when it does not load. */
-async function listedStacks(projectDir) {
+/** The project config as written, or {} when it does not load. */
+async function ownConfig(projectDir) {
   try {
-    return (await import(pathToFileURL(join(projectDir, CONFIG_PATH)).href)).default?.stacks ?? {}
+    return (await import(pathToFileURL(join(projectDir, CONFIG_PATH)).href)).default ?? {}
   } catch {
     return {}
   }
 }
+
+/** The project config's own `stacks`, or {} when it does not load. */
+const listedStacks = async (projectDir) => (await ownConfig(projectDir)).stacks ?? {}
 
 /** For each detected root an existing config does not list, the stacks entry that would list it. */
 async function unlistedRoots(projectDir, stacks) {
@@ -190,6 +210,39 @@ async function unlistedRoots(projectDir, stacks) {
     const where = missing.map((root) => `"${root}"`).join(', ')
     return [`${pack} is detected in ${where}${current.length ? ' too' : ''}. List it: '${pack}': { roots: [${all.map((root) => `'${root}'`).join(', ')}] }`]
   })
+}
+
+/**
+ * Each upstream skill a stack takes that the project lacks: one whose `when` file is in one of the
+ * stack's roots, whose SKILL.md is not in the project's `.claude/skills/`, and which the config
+ * does not turn off with `upstreamSkills: { <skill>: false }`. The roots are the config's once it
+ * exists, else the detected [stacks]'. Each carries the command `apply` runs: a restore from the
+ * lock when the lock lists the skill, else an add.
+ */
+async function upstreamInstalls(projectDir, packs, stacks) {
+  const configured = existsSync(join(projectDir, CONFIG_PATH))
+  const own = configured ? await ownConfig(projectDir) : {}
+  const rootsOf = (pack) => {
+    if (!configured) return stacks.find((stack) => stack.pack === pack)?.roots ?? []
+    const roots = own.stacks?.[pack]?.roots
+    return Array.isArray(roots) ? roots : []
+  }
+  let locked = {}
+  try {
+    locked = JSON.parse(readFileSync(join(projectDir, SKILLS_LOCK), 'utf8')).skills ?? {}
+  } catch {}
+  const installs = new Map()
+  for (const { name, fragment } of packs) {
+    const roots = rootsOf(name)
+    for (const { source, skill, when } of fragment.upstreamSkills ?? []) {
+      if (own.upstreamSkills?.[skill] === false) continue
+      if (!roots.some((root) => existsSync(join(projectDir, root, when)))) continue
+      if (existsSync(join(projectDir, installedSkill(skill), 'SKILL.md'))) continue
+      const args = locked[skill] ? ['install', '-a', 'claude-code'] : ['add', source, '--skill', skill, '-a', 'claude-code', '-y']
+      installs.set(skill, { source, skill, command: [...skillsCli(), ...args] })
+    }
+  }
+  return [...installs.values()]
 }
 
 /** [before], CLAUDE.md or null, with the workflow section in place of any older copy, or appended. */
@@ -385,26 +438,28 @@ async function plan(projectDir) {
     .filter(({ before, after }) => before !== after)
     .map(({ path, before, after }) => ({ path, action: before === null ? 'create' : after === null ? 'delete' : 'update', before, after }))
   const notes = await unlistedRoots(projectDir, stacks)
-  return { stacks: stacks.map(({ pack, roots }) => ({ pack, roots })), notes, unreadable, changes, git, hand, skipped }
+  const installs = await upstreamInstalls(projectDir, packs, stacks)
+  return { stacks: stacks.map(({ pack, roots }) => ({ pack, roots })), notes, unreadable, changes, git, installs, hand, skipped }
 }
 
 /** [change] as a unified diff. */
 const diff = ({ path, before, after }) => unifiedDiff({ from: `a/${path}`, before, to: `b/${path}`, after })
 
 /** The plan as a person reads it: the stacks found, what to add to the config, and a diff of each change. */
-function render({ stacks, notes, unreadable, changes, git, hand, skipped }) {
+function render({ stacks, notes, unreadable, changes, git, installs, hand, skipped }) {
   const lines = ['Stacks found:', ...(stacks.length ? stacks.map(({ pack, roots }) => `- ${pack}: ${roots.join(', ')}`) : ['- none']), '']
   if (notes.length) lines.push(`Add to ${CONFIG_PATH} by hand:`, ...notes.map((note) => `- ${note}`), '')
   if (hand.length) lines.push('By hand:', ...hand.map(({ path, todo }) => `- ${path}: ${todo}`), '')
   if (unreadable.length) lines.push('Cannot read, so not planned:', ...unreadable.map(({ path, code }) => `- ${path} (${code})`), '')
   if (skipped.length) lines.push('Skipped:', ...skipped.map((skip) => `- ${skip}`), '')
   if (git.length) lines.push('Git config:', ...git.map(({ key, before, after }) => `- ${key}: ${before ?? 'unset'} → ${after}`), '')
+  if (installs.length) lines.push('Skills to install:', ...installs.map(({ source, skill, command }) => `- ${skill} from ${source}: ${words(command)}`), '')
   const head = `${lines.join('\n')}\n`
   if (changes.length) return `${head}${changes.map(diff).join('\n')}`
-  return git.length ? head : `${head}Nothing to change: the project is set up.\n`
+  return git.length || installs.length ? head : `${head}Nothing to change: the project is set up.\n`
 }
 
-function apply(projectDir, { changes, git }) {
+function apply(projectDir, { changes, git, installs }) {
   const written = changes.filter(({ path }) => !PROTECTED.has(path))
   for (const { path, after } of written) {
     if (after === null) {
@@ -425,7 +480,32 @@ function apply(projectDir, { changes, git }) {
     if (set.status === 0) lines.push(`Set ${key} to ${after}.`)
     else lines.push(`Could not set ${key} (${set.stderr.trim().split('\n').at(-1)}): run \`git config --local ${key} ${after}\`.`)
   }
+  for (const { source, skill, command } of installs) {
+    const why = install(projectDir, command)
+    if (why === null) lines.push(`Installed the ${skill} skill from ${source}.`)
+    else lines.push(`Could not install the ${skill} skill from ${source} (${why}). Give the user this line to run: ! ${words(command)}`)
+  }
   if (lines.length) process.stdout.write(`${lines.join('\n')}\n`)
+}
+
+/**
+ * Runs the skills CLI [command] in [projectDir], stopped at its timeout: null when it installs,
+ * else why not. Its stderr goes to a file, not a pipe, so a process it leaves behind holding the
+ * pipe open can't keep `apply` waiting past the timeout.
+ */
+function install(projectDir, [command, ...args]) {
+  const dir = mkdtempSync(join(tmpdir(), 'skrymer-ai-skills-'))
+  try {
+    const fd = openSync(join(dir, 'stderr.log'), 'w')
+    const timeout = installTimeout()
+    const run = spawnSync(command, args, { cwd: projectDir, stdio: ['ignore', 'ignore', fd], timeout, killSignal: 'SIGKILL' })
+    closeSync(fd)
+    if (run.status === 0) return null
+    if (run.error?.code === 'ETIMEDOUT') return `timed out after ${timeout} ms`
+    return readFileSync(join(dir, 'stderr.log'), 'utf8').trim().split('\n').at(-1) || run.error?.message || `exit ${run.status ?? run.signal}`
+  } finally {
+    rmSync(dir, { recursive: true, force: true })
+  }
 }
 
 /** The version a [range] such as `^3`, `~0.8.0` or `>=3` names first, as [major, minor], or null. */
@@ -475,15 +555,16 @@ async function staleVersions(projectDir) {
   return stale
 }
 
-/** Each way [projectDir] has drifted from the workflow: config errors, unlisted roots, pending changes and stale packs. */
+/** Each way [projectDir] has drifted from the workflow: config errors, unlisted roots, pending changes and installs, and stale packs. */
 async function drift(projectDir) {
-  const { notes, unreadable, changes, git, hand } = await plan(projectDir)
+  const { notes, unreadable, changes, git, installs, hand } = await plan(projectDir)
   const { errors = [] } = await loadConfig(projectDir, PLUGIN_ROOT)
   return [
     ...[...errors, ...notes].map((problem) => `${CONFIG_PATH}: ${problem}`),
     ...unreadable.map(({ path, code }) => `${path}: setup cannot read it (${code}).`),
     ...changes.map(({ path, action }) => `${path}: setup would ${action} it.`),
     ...git.map(({ key, before, after }) => `${key}: setup would set it to ${after}; it is ${before === null ? 'unset' : `"${before}"`}.`),
+    ...installs.map(({ source, skill }) => `${installedSkill(skill)}: setup would install the ${skill} skill from ${source}.`),
     ...hand.map(({ path, todo }) => `${path}: ${todo}`),
     ...(await staleVersions(projectDir)),
   ]

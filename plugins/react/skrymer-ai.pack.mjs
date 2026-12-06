@@ -10,7 +10,8 @@
  * named test, for the sign-off's red-proof recorder), are written for pnpm: the `node` toolchain
  * runs them through the root's own package manager, gives a CI job its setup steps, and runs
  * lint-staged at pre-commit when the root configures it. A stack's own `format`, `check`,
- * `lint` or `test` replaces the pack's and runs as written.
+ * `lint` or `test` replaces the pack's and runs as written. A root on shadcn/ui (a `components.json`)
+ * gets shadcn's own skill, installed from upstream at its latest (ADR 0015).
  */
 const prettier = ['pnpm', 'exec', 'prettier', '--write', '--log-level', 'warn']
 
@@ -22,6 +23,7 @@ export default {
   detect: { files: ['package.json'], contains: /"(?:dependencies|devDependencies)"\s*:\s*\{[^}]*"react"\s*:/ },
   lsp: ['typescript-lsp@claude-plugins-official'],
   toolchain: 'node',
+  upstreamSkills: [{ source: 'shadcn/ui', skill: 'shadcn', when: 'components.json' }],
   test: ['pnpm', 'exec', 'vitest', 'run', '-t', '{testPattern}'],
   check: [
     ['pnpm', 'lint'],

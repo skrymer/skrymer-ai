@@ -65,6 +65,10 @@ there and in the stylesheet only. This skill names the rule and never copies the
 Where the project has guard tests for its tokens, a red guard means the change broke the
 rule. Go back to the token; don't loosen the guard.
 
+On shadcn/ui (a `components.json` in the root), the `shadcn` skill owns component choice,
+composition and the CLI. `/core:setup` installs it from upstream. Its semantic colours are
+the colour roles above.
+
 ## Test strategy: layers, test-first
 
 | Layer                       | Tool · env                                         | Where                   | Skill                     |

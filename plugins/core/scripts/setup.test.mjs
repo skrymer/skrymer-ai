@@ -713,3 +713,155 @@ test('a workflow of the project’s own at the same path, without markers, is le
     },
   ])
 })
+
+const REACT_APP = JSON.stringify({ dependencies: { react: '^19.0.0', 'react-dom': '^19.0.0' } })
+const SKILLS = ['npx', '-y', 'skills@1.10.1']
+const SHADCN_INSTALL = { source: 'shadcn/ui', skill: 'shadcn', command: [...SKILLS, 'add', 'shadcn/ui', '--skill', 'shadcn', '-a', 'claude-code', '-y'] }
+const SHADCN_RESTORE = { source: 'shadcn/ui', skill: 'shadcn', command: [...SKILLS, 'install', '-a', 'claude-code'] }
+const SHADCN_APP = { 'web/package.json': REACT_APP, 'web/components.json': '{}\n' }
+const SHADCN_LOCK = `${JSON.stringify({ version: 2, skills: { shadcn: { source: 'shadcn/ui', sourceType: 'github' } } })}\n`
+
+/**
+ * A stand-in for the skills CLI: it logs its arguments to [log] and installs under
+ * `.claude/skills/` the `--skill` that `add` names, or each skill the lock lists on `install`.
+ * It fails without installing when [fail] is set, and never returns when [hang] is.
+ */
+function fakeSkillsCli(log, { fail = false, hang = false } = {}) {
+  const cli = join(tempDir('skills-cli-'), 'skills.mjs')
+  writeFileSync(
+    cli,
+    `import { appendFileSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
+const args = process.argv.slice(2)
+appendFileSync(${JSON.stringify(log)}, args.join(' ') + '\\n')
+if (${hang}) setInterval(() => {}, 1000)
+else if (${fail}) { process.stderr.write('network down\\n'); process.exit(1) }
+else {
+  const skills = args[0] === 'add' ? [args[args.indexOf('--skill') + 1]] : Object.keys(JSON.parse(readFileSync('skills-lock.json', 'utf8')).skills)
+  for (const skill of skills) {
+    mkdirSync('.claude/skills/' + skill, { recursive: true })
+    writeFileSync('.claude/skills/' + skill + '/SKILL.md', '# ' + skill + '\\n')
+  }
+}
+`
+  )
+  return `node ${cli}`
+}
+
+/** Runs the planner in [repo] with [args] and the extra environment [env]. */
+function runSetupWith(repo, env, ...args) {
+  const result = spawnSync('node', [SETUP, ...args], { cwd: repo, encoding: 'utf8', env: { ...process.env, ...env } })
+  return { status: result.status, stdout: result.stdout, stderr: result.stderr }
+}
+
+/** A project config listing the react [roots], with [extra] config text after the stacks. */
+const reactConfig = (roots, extra = '') =>
+  `import { defineConfig } from 'skrymer-ai'\n\nexport default defineConfig({ stacks: { react: { roots: ${JSON.stringify(roots)} } }${extra} })\n`
+
+test('a react root on shadcn plans the install of shadcn’s skill from upstream, and one without components.json does not', () => {
+  // Given a React app with a components.json, and another without one
+  const shadcn = fixtureRepo(SHADCN_APP)
+  const plain = fixtureRepo({ 'web/package.json': REACT_APP })
+
+  // When the planner plans each
+  const plans = [planOf(shadcn), planOf(plain)]
+
+  // Then only the shadcn app plans the skill's install, through the skills CLI at its pinned version
+  assert.deepEqual(plans.map((plan) => plan.installs), [[SHADCN_INSTALL], []])
+})
+
+test('applying the plan installs the upstream skill in the project root, and a second plan has none', () => {
+  // Given a React app on shadcn, and a skills CLI that logs what it is asked
+  const repo = fixtureRepo(SHADCN_APP)
+  const log = join(tempDir('skills-log-'), 'calls.log')
+
+  // When the plan is applied
+  const applied = runSetupWith(repo, { SKRYMER_AI_SKILLS_CLI: fakeSkillsCli(log) }, 'apply')
+
+  // Then the CLI is asked once for shadcn's skill, apply says so, and nothing is left to install
+  assert.equal(applied.status, 0, applied.stderr)
+  assert.equal(readFileSync(log, 'utf8'), 'add shadcn/ui --skill shadcn -a claude-code -y\n')
+  assert.match(applied.stdout, /^Installed the shadcn skill from shadcn\/ui\.$/m)
+  assert.deepEqual(planOf(repo).installs, [])
+})
+
+test('a skill the lock already lists is restored from the lock, not added again at the latest', () => {
+  // Given a fresh clone of a shadcn app whose skills-lock.json lists the skill but whose skill folder is absent
+  const repo = fixtureRepo({ ...SHADCN_APP, 'skills-lock.json': SHADCN_LOCK })
+  const log = join(tempDir('skills-log-'), 'calls.log')
+
+  // When the planner plans, and the plan is applied
+  const planned = planOf(repo).installs
+  runSetupWith(repo, { SKRYMER_AI_SKILLS_CLI: fakeSkillsCli(log) }, 'apply')
+
+  // Then the plan and apply restore from the lock, leaving it as committed
+  assert.deepEqual(planned, [SHADCN_RESTORE])
+  assert.equal(readFileSync(log, 'utf8'), 'install -a claude-code\n')
+  assert.equal(readFileSync(join(repo, 'skills-lock.json'), 'utf8'), SHADCN_LOCK)
+})
+
+test('an install that fails is handed to the user as a line to run with the ! prefix', () => {
+  // Given a React app on shadcn, and a skills CLI that cannot reach the network
+  const repo = fixtureRepo(SHADCN_APP)
+  const log = join(tempDir('skills-log-'), 'calls.log')
+
+  // When the plan is applied
+  const cli = fakeSkillsCli(log, { fail: true })
+  const applied = runSetupWith(repo, { SKRYMER_AI_SKILLS_CLI: cli }, 'apply')
+
+  // Then apply names the failure and the line it ran, for the user, and the install is still planned
+  assert.ok(applied.stdout.split('\n').includes(`Could not install the shadcn skill from shadcn/ui (network down). Give the user this line to run: ! ${cli} add shadcn/ui --skill shadcn -a claude-code -y`), applied.stdout)
+  assert.deepEqual(planOf(repo).installs, [SHADCN_INSTALL])
+})
+
+test('an install that hangs is stopped at its timeout and reported', () => {
+  // Given a React app on shadcn, and a skills CLI that never returns
+  const repo = fixtureRepo(SHADCN_APP)
+  const log = join(tempDir('skills-log-'), 'calls.log')
+
+  // When the plan is applied with a short install timeout
+  const applied = runSetupWith(repo, { SKRYMER_AI_SKILLS_CLI: fakeSkillsCli(log, { hang: true }), SKRYMER_AI_SKILLS_TIMEOUT_MS: '300' }, 'apply')
+
+  // Then apply returns and says the install timed out
+  assert.equal(applied.status, 0, applied.stderr)
+  assert.match(applied.stdout, /^Could not install the shadcn skill from shadcn\/ui \(timed out after 300 ms\)\./m)
+})
+
+test('the plan shows the command apply runs: the override when one is set, and the default for a blank one', () => {
+  // Given a React app on shadcn
+  const repo = fixtureRepo(SHADCN_APP)
+
+  // When it is planned with a skills CLI override, and with a blank one
+  const [overridden, blank] = ['node /opt/skills.mjs', '  '].map((cli) => JSON.parse(runSetupWith(repo, { SKRYMER_AI_SKILLS_CLI: cli }, 'plan', '--json').stdout).installs)
+
+  // Then the override's command is shown, and a blank override falls back to the pinned default
+  assert.deepEqual(overridden, [{ ...SHADCN_INSTALL, command: ['node', '/opt/skills.mjs', ...SHADCN_INSTALL.command.slice(3)] }])
+  assert.deepEqual(blank, [SHADCN_INSTALL])
+})
+
+test('installs follow the roots the project config lists, and a config can opt out of a skill', () => {
+  // Given a shadcn app the config leaves out of its react roots, and one whose config opts out of the shadcn skill
+  const unlisted = fixtureRepo({ ...SHADCN_APP, 'app/package.json': REACT_APP, '.claude/skrymer-ai.config.mjs': reactConfig(['app']) })
+  const optedOut = fixtureRepo({ ...SHADCN_APP, '.claude/skrymer-ai.config.mjs': reactConfig(['web'], ', upstreamSkills: { shadcn: false }') })
+
+  // When the planner plans each, and the opted-out one is checked
+  const plans = [planOf(unlisted), planOf(optedOut)]
+  const checked = runSetup(optedOut, 'check')
+
+  // Then neither plans the install, and the opt-out is no drift
+  assert.deepEqual(plans.map((plan) => plan.installs), [[], []])
+  assert.doesNotMatch(checked.stdout, /\.claude\/skills\/shadcn/)
+})
+
+test('the plan reads the pending install, and check counts it as drift', () => {
+  // Given a React app on shadcn without the skill
+  const repo = fixtureRepo(SHADCN_APP)
+
+  // When the plan is printed for a person, and the project is checked
+  const { stdout } = runSetup(repo, 'plan')
+  const checked = runSetup(repo, 'check')
+
+  // Then the plan names the install and its command, and check reports it as drift
+  assert.match(stdout, /\nSkills to install:\n- shadcn from shadcn\/ui: npx -y skills@1\.10\.1 add shadcn\/ui --skill shadcn -a claude-code -y\n/)
+  assert.equal(checked.status, 1)
+  assert.match(checked.stdout, /^- \.claude\/skills\/shadcn: setup would install the shadcn skill from shadcn\/ui\.$/m)
+})
