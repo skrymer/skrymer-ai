@@ -332,3 +332,46 @@ test('an approved text still holding another user’s home is not filed, and nam
   assert.equal(gh.calls(), null)
   assert.match(out, /still holds "a home directory"\. /)
 })
+
+test('a self-hosted remote’s host is taken out, and a public provider’s name is kept', () => {
+  // Given a project on a company's own GitLab, and one on github.com
+  const hosted = project({ remote: 'git@gitlab.globex-corp.com:payments/checkout.git' })
+  const github = project({ remote: 'https://github.com/initech/tps-reports.git' })
+  const draft = { ...STAMP_DRAFT, body: 'Cloned from https://gitlab.globex-corp.com/payments/checkout, a globex-corp repo, mirrored on GitHub.' }
+
+  // When the draft is scrubbed in each, and the self-hosted one's text is filed unscrubbed
+  const scrubbed = drafted(hosted, draft).body
+  const onGithub = drafted(github, draft).body
+  const filing = runScript(SCRIPT, hosted, ['file', jsonFile({ title: 'A refusal', body: draft.body })], fakeGh().env)
+
+  // Then the host and its company label are gone, "GitHub" stays, and the unscrubbed text isn't filed
+  assert.ok(!/globex-corp/i.test(scrubbed), scrubbed)
+  assert.match(scrubbed, /mirrored on GitHub\./)
+  assert.match(onGithub, /mirrored on GitHub\./)
+  assert.equal(filing.status, 1, filing.out)
+  assert.match(filing.out, /globex-corp/)
+})
+
+test('remote names are read from every URL form, a credential in one is taken out, and no common word is', () => {
+  // Given remotes over ssh with a port, https with a token, an IPv6 host, an IP host, a country domain, GitHub's ssh host and Azure DevOps
+  const cases = {
+    'ssh://git@git.globex-corp.com:2222/payments/checkout.git': ['globex-corp', 'payments', 'checkout'],
+    'https://oauth2:glpat-abc123@gitlab.globex-corp.com/payments/checkout.git': ['glpat-abc123', 'globex-corp', 'payments'],
+    'https://milton@git.globex-corp.co.uk/payments/checkout.git': ['milton', 'globex-corp'],
+    'ssh://git@[2001:db8::1]:22/payments/checkout.git': ['payments', 'checkout'],
+    'git@10.0.0.5:payments/checkout.git': ['payments', 'checkout'],
+    'git@gitlab.acme.it:payments/checkout.git': ['acme', 'payments'],
+    'ssh://git@ssh.github.com:443/payments/checkout.git': ['payments', 'checkout'],
+    'git@ssh.dev.azure.com:v3/globex/payments/checkout': ['globex', 'payments'],
+  }
+  const text = (names) => `${names.join(' ')}. It runs src on line 10 of v3 for Node 20 at github.com, in git stash.`
+
+  for (const [remote, names] of Object.entries(cases)) {
+    // When a draft naming the remote's names is scrubbed in a project on that remote
+    const { body } = drafted(project({ remote }), { ...STAMP_DRAFT, body: text(names) })
+
+    // Then each name is gone and the ordinary words stay
+    for (const name of names) assert.ok(!body.includes(name), `${remote}: "${name}" left in ${body}`)
+    assert.ok(body.includes('. It runs src on line 10 of v3 for Node 20 at github.com, in git stash.'), `${remote}: ${body}`)
+  }
+})

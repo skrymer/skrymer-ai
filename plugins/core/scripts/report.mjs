@@ -8,10 +8,11 @@
  *   node report.mjs file <approved.json>  the approved `{ title, body }`, filed on skrymer-ai with
  *                                        the needs-triage label, exactly as it is
  *
- * The scrub takes out what identifies the project: its directory's name, its git remote's owner
- * and repo, the package and Gradle project names in its root and stack roots, the stack roots'
- * names, and the config's `report.redact` terms, case-insensitively. Paths go first: the
- * project's own becomes relative, any person's home directory `~`, and a stack root the name of its pack,
+ * The scrub takes out what identifies the project: its directory's name; its git remote's groups
+ * and repo, a person's user name or a token in it, and a self-hosted host and its company label;
+ * the package and Gradle project names in its root and stack roots; the stack roots' names; and
+ * the config's `report.redact` terms, case-insensitively. Paths go first: the project's own
+ * becomes relative, any person's home directory `~`, and a stack root the name of its pack,
  * so a path keeps its folders and file kind. skrymer-ai's own plugin, skill, agent and script
  * names are never taken out, even where a term is part of one.
  *
@@ -172,11 +173,56 @@ function projectTerms(projectDir, config) {
   return [...new Set(terms.map((term) => term.trim()).filter((term) => term.length > 1))].sort((a, b) => b.length - a.length)
 }
 
-/** Each group and the repo of the project's `origin` remote, if it has one: `acme/platform/billing` from a GitLab subgroup. */
+/** The domains anyone can host code on, whose names say nothing about the project. */
+const PUBLIC_DOMAINS = new Set(['github.com', 'gitlab.com', 'bitbucket.org', 'azure.com', 'visualstudio.com', 'codeberg.org'])
+
+/** The user names a remote URL carries for a service rather than a person. */
+const SERVICE_USERS = new Set(['git', 'oauth2', 'x-access-token', 'x-token-auth', 'gitlab-ci-token'])
+
+/** Path segments that are part of a host's URL scheme, not names: Azure DevOps's. */
+const SCHEME_SEGMENTS = new Set(['_git', 'v3'])
+
+/**
+ * The registrable domain of [host] (`globex-corp.com` from `gitlab.globex-corp.com`, `acme.co.uk` from
+ * `git.acme.co.uk`), as `{ domain, label }`, or null for an IP literal.
+ */
+function registrable(host) {
+  if (/^[\d.]+$/.test(host) || host.includes(':')) return null
+  const labels = host.toLowerCase().split('.')
+  // A two-part public suffix such as co.uk or com.au: a short label before a country code.
+  const suffix = labels.length > 2 && labels.at(-1).length === 2 && labels.at(-2).length <= 3 ? 2 : 1
+  const label = labels.at(-suffix - 1)
+  return label ? { domain: labels.slice(-suffix - 1).join('.'), label } : null
+}
+
+/**
+ * The names in the project's `origin` remote: each group and the repo of its path (`acme/platform/billing`
+ * from a GitLab subgroup), a person's user name or a token it carries, and for a host of the project's
+ * own, the host and its registrable label (`globex-corp` in `gitlab.globex-corp.com`).
+ */
 function remoteNames(projectDir) {
   const url = spawnSync('git', ['-C', projectDir, 'remote', 'get-url', 'origin'], { encoding: 'utf8' }).stdout?.trim() ?? ''
-  const path = url.replace(/\.git$/, '').match(/^(?:[a-z+]+:\/\/[^/]+\/|[^@/]+@[^:]+:)(.+)$/)?.[1] ?? ''
-  return path.split('/').filter((segment) => segment && segment !== '_git')
+  let user = ''
+  let secret = ''
+  let host = ''
+  let path = ''
+  if (/^[a-z+]+:\/\//i.test(url)) {
+    try {
+      const parsed = new URL(url)
+      ;[user, secret, host, path] = [decodeURIComponent(parsed.username), decodeURIComponent(parsed.password), parsed.hostname.replace(/^\[|\]$/g, ''), parsed.pathname]
+    } catch {
+      return []
+    }
+  } else {
+    // scp-like: [user@]host:path
+    ;[, user = '', host = '', path = ''] = url.match(/^(?:([^@/]+)@)?([^:/]+):(.+)$/) ?? []
+  }
+  const names = path.replace(/\.git$/, '').split('/').filter((segment) => segment && !SCHEME_SEGMENTS.has(segment))
+  if (user && !SERVICE_USERS.has(user.toLowerCase())) names.push(user)
+  if (secret) names.push(secret)
+  const own = registrable(host)
+  if (own && !PUBLIC_DOMAINS.has(own.domain)) names.push(host, own.label)
+  return names
 }
 
 /** The `package.json` name in [dir], with its scope and its bare name apart. */
