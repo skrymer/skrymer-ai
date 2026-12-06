@@ -11,7 +11,7 @@
  * The scrub takes out what identifies the project: its directory's name, its git remote's owner
  * and repo, the package and Gradle project names in its root and stack roots, the stack roots'
  * names, and the config's `report.redact` terms, case-insensitively. Paths go first: the
- * project's own becomes relative, the home directory `~`, and a stack root the name of its pack,
+ * project's own becomes relative, any home directory `~`, and a stack root the name of its pack,
  * so a path keeps its folders and file kind. skrymer-ai's own plugin, skill, agent and script
  * names are never taken out, even where a term is part of one.
  *
@@ -98,6 +98,7 @@ async function scrubberFor(projectDir) {
     { label: "the project's own path", pattern: new RegExp(`${escapeRegex(projectDir)}/`, 'g'), to: '' },
     { label: "the project's own path", pattern: new RegExp(`${escapeRegex(projectDir)}(?![\\w.-])`, 'g'), to: '.' },
     { label: 'the home directory', pattern: new RegExp(`${escapeRegex(homedir())}(?![\\w.-])`, 'g'), to: '~' },
+    { label: 'a home directory', pattern: /(?<![\w.-])\/(?:home|Users)\/[^/\s'"`]+/g, to: '~' },
     ...(config?.stacks ?? [])
       .filter((stack) => stack.root)
       .sort((a, b) => b.root.length - a.root.length)

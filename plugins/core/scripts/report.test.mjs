@@ -292,3 +292,14 @@ test('a cached copy inside another git repo is stamped with its directory’s na
   assert.equal(status, 0, out)
   assert.match(JSON.parse(stdout).body, /Version: 0a1b2c3d4e5f$/m)
 })
+
+test('a home directory other than the current user’s is taken out too, on Linux and macOS', () => {
+  // Given a draft naming files under another user's home, as a lesson copied from elsewhere would
+  const draft = { ...STAMP_DRAFT, body: 'Seen in /home/peter/notes/a.md and /Users/samir/dev/b.ts.' }
+
+  // When it is scrubbed
+  const { body } = drafted(project(), draft)
+
+  // Then each home becomes ~ and no user name is left
+  assert.match(body, /^Seen in ~\/notes\/a\.md and ~\/dev\/b\.ts\.$/m)
+})
