@@ -23,8 +23,8 @@ test('a root pinning pnpm sets it up from its own package.json, with Node from i
 
   // Then pnpm comes from web/package.json, and Node and the cache from web/
   assert.deepEqual(steps, [
-    { uses: 'pnpm/action-setup@v4', with: { package_json_file: 'web/package.json' } },
-    { uses: 'actions/setup-node@v4', with: { 'node-version-file': 'web/.nvmrc', cache: 'pnpm', 'cache-dependency-path': 'web/pnpm-lock.yaml' } },
+    { uses: 'pnpm/action-setup', with: { package_json_file: 'web/package.json' } },
+    { uses: 'actions/setup-node', with: { 'node-version-file': 'web/.nvmrc', cache: 'pnpm', 'cache-dependency-path': 'web/pnpm-lock.yaml' } },
     { run: 'pnpm install --frozen-lockfile' },
   ])
 })
@@ -38,8 +38,8 @@ test('a package inside a pnpm workspace takes the workspace’s pin, lockfile an
 
   // Then pnpm/action-setup gets no version of its own to clash with the pin, and the rest comes from the top
   assert.deepEqual(steps, [
-    { uses: 'pnpm/action-setup@v4' },
-    { uses: 'actions/setup-node@v4', with: { 'node-version-file': '.nvmrc', cache: 'pnpm', 'cache-dependency-path': 'pnpm-lock.yaml' } },
+    { uses: 'pnpm/action-setup' },
+    { uses: 'actions/setup-node', with: { 'node-version-file': '.nvmrc', cache: 'pnpm', 'cache-dependency-path': 'pnpm-lock.yaml' } },
     { run: 'pnpm install --frozen-lockfile' },
   ])
 })
@@ -53,8 +53,8 @@ test('a root with no pin and no lockfile anywhere gets pnpm 10 and the current N
 
   // Then pnpm is set up at 10 and Node at lts/*, uncached with no lockfile to key it
   assert.deepEqual(steps, [
-    { uses: 'pnpm/action-setup@v4', with: { version: 10 } },
-    { uses: 'actions/setup-node@v4', with: { 'node-version': 'lts/*' } },
+    { uses: 'pnpm/action-setup', with: { version: 10 } },
+    { uses: 'actions/setup-node', with: { 'node-version': 'lts/*' } },
     { run: 'pnpm install --frozen-lockfile' },
   ])
 })
@@ -68,7 +68,7 @@ test('an npm root installs with npm ci and runs the pack’s commands through np
   const commands = [['pnpm', 'lint'], ['pnpm', 'exec', 'vitest', 'run', '-t', '{test}'], ['./gradlew', 'build']].map(toolchain.command)
 
   // Then npm sets up and installs, a script runs through npm run, a binary through npm exec, and a non-pnpm command is left alone
-  assert.deepEqual(steps, [{ uses: 'actions/setup-node@v4', with: { 'node-version': 'lts/*', cache: 'npm', 'cache-dependency-path': 'package-lock.json' } }, { run: 'npm ci' }])
+  assert.deepEqual(steps, [{ uses: 'actions/setup-node', with: { 'node-version': 'lts/*', cache: 'npm', 'cache-dependency-path': 'package-lock.json' } }, { run: 'npm ci' }])
   assert.deepEqual(commands, [['npm', 'run', 'lint'], ['npm', 'exec', '--no', '--', 'vitest', 'run', '-t', '{test}'], ['./gradlew', 'build']])
 })
 
@@ -84,7 +84,7 @@ test('a yarn root enables corepack before Node caches it, and installs as its ya
   assert.deepEqual(found, [
     [
       { run: 'corepack enable' },
-      { uses: 'actions/setup-node@v4', with: { 'node-version': 'lts/*', cache: 'yarn', 'cache-dependency-path': 'web/yarn.lock' } },
+      { uses: 'actions/setup-node', with: { 'node-version': 'lts/*', cache: 'yarn', 'cache-dependency-path': 'web/yarn.lock' } },
       { run: 'yarn install --immutable' },
     ],
     { run: 'yarn install --frozen-lockfile' },
@@ -101,7 +101,7 @@ test('a bun root sets up bun and Node, and runs a binary only if it is installed
 
   // Then bun and Node are set up and bun installs, a binary runs through npm exec --no, which never fetches one, and a script through bun run
   assert.deepEqual(found, [
-    [{ uses: 'oven-sh/setup-bun@v2' }, { uses: 'actions/setup-node@v4', with: { 'node-version': 'lts/*' } }, { run: 'bun install --frozen-lockfile' }],
+    [{ uses: 'oven-sh/setup-bun' }, { uses: 'actions/setup-node', with: { 'node-version': 'lts/*' } }, { run: 'bun install --frozen-lockfile' }],
     ['npm', 'exec', '--no', '--', 'prettier', '--write'],
     ['bun', 'run', 'test'],
   ])
@@ -164,7 +164,7 @@ test('an npm root without a lockfile gets no Node cache, since setup-node refuse
   const steps = toolchain.ci()
 
   // Then Node is set up without a cache and npm installs
-  assert.deepEqual(steps, [{ uses: 'actions/setup-node@v4', with: { 'node-version': 'lts/*' } }, { run: 'npm install' }])
+  assert.deepEqual(steps, [{ uses: 'actions/setup-node', with: { 'node-version': 'lts/*' } }, { run: 'npm install' }])
 })
 
 test('a bun root pinning bun sets bun up from its own package.json, with Node from its .nvmrc', () => {
@@ -176,8 +176,8 @@ test('a bun root pinning bun sets bun up from its own package.json, with Node fr
 
   // Then setup-bun reads the pin from web/package.json and setup-node the version from web/.nvmrc
   assert.deepEqual(steps, [
-    { uses: 'oven-sh/setup-bun@v2', with: { 'bun-version-file': 'web/package.json' } },
-    { uses: 'actions/setup-node@v4', with: { 'node-version-file': 'web/.nvmrc' } },
+    { uses: 'oven-sh/setup-bun', with: { 'bun-version-file': 'web/package.json' } },
+    { uses: 'actions/setup-node', with: { 'node-version-file': 'web/.nvmrc' } },
     { run: 'bun install --frozen-lockfile' },
   ])
 })
@@ -198,6 +198,26 @@ test('a root inside a workspace below the project top takes that workspace’s m
   // Then it is npm, cached against web/package-lock.json with Node from web/.nvmrc
   assert.deepEqual(found, [
     'npm',
-    [{ uses: 'actions/setup-node@v4', with: { 'node-version-file': 'web/.nvmrc', cache: 'npm', 'cache-dependency-path': 'web/package-lock.json' } }, { run: 'npm ci' }],
+    [{ uses: 'actions/setup-node', with: { 'node-version-file': 'web/.nvmrc', cache: 'npm', 'cache-dependency-path': 'web/package-lock.json' } }, { run: 'npm ci' }],
   ])
+})
+
+test('Node comes from a version file before a volta pin, at any level, and never from an engines range', () => {
+  // Given roots pinning Node each way, and one whose workspace top holds an .nvmrc beside its own volta pin
+  const roots = [
+    nodeToolchain('web', dirOf({ 'package.json': '{}', '.node-version': '22\n' }), dirOf()),
+    nodeToolchain('web', dirOf({ 'package.json': '{}', '.tool-versions': 'node 22.11.0\npython 3.12\n' }), dirOf()),
+    nodeToolchain('web', dirOf({ 'package.json': JSON.stringify({ volta: { node: '22.11.0' } }) }), dirOf()),
+    nodeToolchain('web', dirOf({ 'package.json': JSON.stringify({ volta: { node: '22.11.0' } }) }), dirOf({ '.nvmrc': '24\n' })),
+    nodeToolchain('web', dirOf({ 'package.json': JSON.stringify({ engines: { node: '>=18' } }) }), dirOf()),
+  ]
+
+  // When each plans its CI setup
+  const setups = roots.map((toolchain) => toolchain.ci().find(({ uses }) => uses === 'actions/setup-node').with)
+
+  // Then each takes the file that pins it exactly, and an engines range floats on the newest LTS
+  assert.deepEqual(
+    setups.map((setup) => setup['node-version-file'] ?? setup['node-version']),
+    ['web/.node-version', 'web/.tool-versions', 'web/package.json', '.nvmrc', 'lts/*']
+  )
 })

@@ -17,13 +17,13 @@ export default {
   check: [['pnpm', 'exec', 'playwright', 'test']],
   ci: () => [
     // Browsers downloaded once per lockfile; the install then only adds the system packages.
-    { uses: 'actions/cache@v4', with: { path: '~/.cache/ms-playwright', key: "playwright-${{ runner.os }}-${{ hashFiles('**/pnpm-lock.yaml', '**/package-lock.json', '**/yarn.lock', '**/bun.lock*') }}" } },
+    { uses: 'actions/cache', with: { path: '~/.cache/ms-playwright', key: "playwright-${{ runner.os }}-${{ hashFiles('**/pnpm-lock.yaml', '**/package-lock.json', '**/yarn.lock', '**/bun.lock*') }}" } },
     { run: ['pnpm', 'exec', 'playwright', 'install', '--with-deps'] },
   ],
   // Steps after the check: a failed run's HTML report and its traces in test-results/.
   ciAfter: (root) => [
     {
-      uses: 'actions/upload-artifact@v4',
+      uses: 'actions/upload-artifact',
       if: 'failure()',
       with: { name: 'playwright-report-${{ github.job }}', path: ['playwright-report', 'test-results'].map((dir) => [root, dir].filter(Boolean).join('/')).join('\n') },
     },

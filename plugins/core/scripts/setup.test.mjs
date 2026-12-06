@@ -444,6 +444,9 @@ test('dependencies inside the ranges a pack targets are no drift', () => {
 })
 
 const HOOK = '.githooks/pre-commit'
+
+/** [workflow] with each pinned action's commit and version replaced by `<pin>`, so a Dependabot bump of the pins changes no test. */
+const unpinned = (workflow) => workflow.replace(/@[0-9a-f]{40} # v[\d.]+/g, '@<pin>')
 const WORKFLOW = '.github/workflows/skrymer-ai.yml'
 
 /** A temp repo holding [files] in a fresh git repo, with git kept off the developer's own config. */
@@ -498,7 +501,7 @@ test('a Spring Boot repo gets a CI workflow with a job that sets up the JDK and 
   // Then it creates the workflow, with one job in api running the pack's setup steps and its check
   assert.equal(workflow.action, 'create')
   assert.equal(
-    workflow.after,
+    unpinned(workflow.after),
     `# The skrymer-ai checks: one job per stack root, running its check.
 # /core:setup rewrites the jobs between the skrymer-ai markers; edits outside them are kept.
 name: skrymer-ai
@@ -508,21 +511,32 @@ on:
     branches: [main]
   pull_request:
 
+# The token reads only; a superseded pull request run is cancelled, and every push to the branch runs.
+permissions:
+  contents: read
+
+concurrency:
+  group: "\${{ github.workflow_ref }}-\${{ github.event_name == 'pull_request' && github.ref || github.sha }}"
+  cancel-in-progress: true
+
 jobs:
   # skrymer-ai:start
   kotlin-spring-api:
     name: kotlin-spring check in api
     runs-on: ubuntu-latest
+    timeout-minutes: 30
     defaults:
       run:
         working-directory: api
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-java@v4
+      - uses: actions/checkout@<pin>
+        with:
+          persist-credentials: false
+      - uses: actions/setup-java@<pin>
         with:
           distribution: temurin
           java-version: "17"
-      - uses: gradle/actions/setup-gradle@v4
+      - uses: gradle/actions/setup-gradle@<pin>
       - run: ./gradlew build
   # skrymer-ai:end
 `
@@ -545,7 +559,7 @@ test('a react root’s job sets up pnpm and Node from the root’s own files, an
   // Then the job reads pnpm and Node from web/, installs, and runs the stack's own check
   assert.match(
     workflow,
-    /\n {2}react-web:\n[^]*\n {6}- uses: pnpm\/action-setup@v4\n {8}with:\n {10}package_json_file: web\/package\.json\n {6}- uses: actions\/setup-node@v4\n {8}with:\n {10}node-version-file: web\/\.nvmrc\n {10}cache: pnpm\n {10}cache-dependency-path: web\/pnpm-lock\.yaml\n {6}- run: pnpm install --frozen-lockfile\n {6}- run: pnpm run ci:acme\n {2}# skrymer-ai:end\n$/
+    /\n {2}react-web:\n[^]*\n {6}- uses: pnpm\/action-setup@[0-9a-f]{40} # v[\d.]+\n {8}with:\n {10}package_json_file: web\/package\.json\n {6}- uses: actions\/setup-node@[0-9a-f]{40} # v[\d.]+\n {8}with:\n {10}node-version-file: web\/\.nvmrc\n {10}cache: pnpm\n {10}cache-dependency-path: web\/pnpm-lock\.yaml\n {6}- run: pnpm install --frozen-lockfile\n {6}- run: pnpm run ci:acme\n {2}# skrymer-ai:end\n$/
   )
 })
 
@@ -563,7 +577,7 @@ test('a react package inside a pnpm workspace sets pnpm up from the workspace’
   // Then pnpm/action-setup reads the pin itself, and Node caches against the workspace's lockfile
   assert.match(
     workflow,
-    /\n {6}- uses: pnpm\/action-setup@v4\n {6}- uses: actions\/setup-node@v4\n {8}with:\n {10}node-version: "lts\/\*"\n {10}cache: pnpm\n {10}cache-dependency-path: pnpm-lock\.yaml\n {6}- run: pnpm install --frozen-lockfile\n {6}- run: pnpm lint\n/
+    /\n {6}- uses: pnpm\/action-setup@[0-9a-f]{40} # v[\d.]+\n {6}- uses: actions\/setup-node@[0-9a-f]{40} # v[\d.]+\n {8}with:\n {10}node-version: "lts\/\*"\n {10}cache: pnpm\n {10}cache-dependency-path: pnpm-lock\.yaml\n {6}- run: pnpm install --frozen-lockfile\n {6}- run: pnpm lint\n/
   )
 })
 
@@ -970,8 +984,8 @@ test('a web-e2e root gets a CI job that installs the browsers, runs the Playwrig
   const job = workflow.slice(workflow.indexOf('  web-e2e-web:'))
   assert.match(job, /^ {6}- run: pnpm exec playwright install --with-deps$/m)
   assert.match(job, /^ {6}- run: pnpm exec playwright test$/m)
-  assert.match(job, /^ {6}- uses: actions\/upload-artifact@v4\n {8}if: failure\(\)\n {8}with:\n {10}name: "playwright-report-\$\{\{ github\.job \}\}"\n {10}path: "web\/playwright-report\\nweb\/test-results"$/m)
-  assert.match(job, /^ {6}- uses: actions\/cache@v4\n {8}with:\n {10}path: "~\/\.cache\/ms-playwright"$/m)
+  assert.match(job, /^ {6}- uses: actions\/upload-artifact@[0-9a-f]{40} # v[\d.]+\n {8}if: failure\(\)\n {8}with:\n {10}name: "playwright-report-\$\{\{ github\.job \}\}"\n {10}path: "web\/playwright-report\\nweb\/test-results"$/m)
+  assert.match(job, /^ {6}- uses: actions\/cache@[0-9a-f]{40} # v[\d.]+\n {8}with:\n {10}path: "~\/\.cache\/ms-playwright"$/m)
   assert.ok(job.indexOf('playwright install') < job.indexOf('playwright test') && job.indexOf('playwright test') < job.indexOf('upload-artifact'), job)
 })
 
@@ -1143,4 +1157,40 @@ test('a root on lint-staged runs it without setting work aside first', () => {
   const block = hook.slice(hook.indexOf('if ! git diff --cached'))
   assert.match(block, /lint-staged/)
   assert.doesNotMatch(block, /^ {2}skrymer_aside$/m)
+})
+
+test('the generated workflow reads only, keeps no credentials, times out, cancels superseded runs and pins every action to a commit', () => {
+  // Given a repo with a Spring Boot root and a React app with Playwright
+  const repo = gitRepo({
+    'api/build.gradle.kts': SPRING_BUILD,
+    'web/package.json': JSON.stringify({ dependencies: { react: '^19.0.0' } }),
+    'web/pnpm-lock.yaml': "lockfileVersion: '9.0'\n",
+    'web/playwright.config.ts': 'export default {}\n',
+  })
+
+  // When setup plans
+  const workflow = changeTo(JSON.parse(runInGit(repo, 'plan', '--json').stdout), WORKFLOW).after
+
+  // Then the token reads only, runs time out and cancel when superseded, checkout keeps no credentials, and every action is pinned
+  assert.match(workflow, /^permissions:\n {2}contents: read$/m)
+  assert.match(workflow, /^concurrency:\n {2}group: "\$\{\{ github\.workflow_ref \}\}-\$\{\{ github\.event_name == 'pull_request' && github\.ref \|\| github\.sha \}\}"\n {2}cancel-in-progress: true$/m)
+  const jobs = workflow.slice(workflow.indexOf('jobs:')).match(/^ {2}[\w-]+:$/gm)
+  assert.equal(workflow.match(/^ {4}timeout-minutes: 30$/gm)?.length, jobs.length)
+  assert.equal(workflow.match(/^ {6}- uses: actions\/checkout@[0-9a-f]{40} # v\d+\.\d+\.\d+\n {8}with:\n {10}persist-credentials: false$/gm)?.length, jobs.length)
+  for (const [, uses] of workflow.matchAll(/^ {6}- uses: (.+)$/gm)) assert.match(uses, /^[\w.-]+\/[\w./-]+@[0-9a-f]{40} # v\d+\.\d+\.\d+$/, uses)
+})
+
+test('an older skrymer-ai workflow without the token and concurrency blocks is reported', () => {
+  // Given an adopted Spring Boot repo whose workflow predates the top-level blocks
+  const repo = gitRepo({ 'api/build.gradle.kts': SPRING_BUILD })
+  adoptInGit(repo)
+  const path = join(repo, WORKFLOW)
+  writeFileSync(path, readFileSync(path, 'utf8').replace(/\n# The token reads only[^]*?\n(?=jobs:)/, '\n'))
+
+  // When setup checks it
+  const check = runInGit(repo, 'check')
+
+  // Then it names the blocks to add
+  assert.notEqual(check.status, 0)
+  assert.match(check.out, /add the top-level permissions \(contents: read\) and concurrency blocks/)
 })

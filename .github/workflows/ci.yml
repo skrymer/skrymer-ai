@@ -5,17 +5,28 @@ on:
     branches: [main]
   pull_request:
 
+# The token reads only; a superseded pull request run is cancelled, and every push to main runs.
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow_ref }}-${{ github.event_name == 'pull_request' && github.ref || github.sha }}
+  cancel-in-progress: true
+
 jobs:
   check:
     name: Leak check, hook tests and plugin validation
     runs-on: ubuntu-latest
+    timeout-minutes: 30
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: 24
       - name: Keep mermaid-cli and its Chromium between runs
-        uses: actions/cache@v4
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: |
             ~/.npm/_npx
@@ -24,5 +35,26 @@ jobs:
       - name: Let Puppeteer's Chromium run without its sandbox, which Ubuntu's runners restrict
         run: echo '{"args":["--no-sandbox"]}' > "$RUNNER_TEMP/puppeteer.json" && echo "SKRYMER_AI_PUPPETEER_CONFIG=$RUNNER_TEMP/puppeteer.json" >> "$GITHUB_ENV"
       - run: npm run check
-      - run: npm install -g @anthropic-ai/claude-code@2.1.280
+      - run: npm install -g @anthropic-ai/claude-code@2.1.280 # zizmor: ignore[adhoc-packages] the CLI is pinned and not a project dependency
       - run: claude plugin validate .
+
+  workflows:
+    name: Lint this repo's workflow and the one setup generates
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 24
+      - run: node scripts/render-workflow.mjs "$RUNNER_TEMP/rendered"
+      - name: actionlint
+        run: |
+          docker run --rm -v "$PWD:/repo" -w /repo rhysd/actionlint@sha256:b1934ee5f1c509618f2508e6eb47ee0d3520686341fec936f3b79331f9315667 -color
+          docker run --rm -v "$RUNNER_TEMP/rendered:/repo" -w /repo rhysd/actionlint@sha256:b1934ee5f1c509618f2508e6eb47ee0d3520686341fec936f3b79331f9315667 -color .github/workflows/skrymer-ai.yml
+      - name: zizmor
+        run: |
+          docker run --rm -v "$PWD:/repo" -w /repo ghcr.io/zizmorcore/zizmor@sha256:ecd3ffe6158de1322e05a044ed43749bee12b1dccb7e1a7859bc6ac4b2a1c516 --offline .github plugins/core/actions
+          docker run --rm -v "$RUNNER_TEMP/rendered:/repo" -w /repo ghcr.io/zizmorcore/zizmor@sha256:ecd3ffe6158de1322e05a044ed43749bee12b1dccb7e1a7859bc6ac4b2a1c516 --offline .github

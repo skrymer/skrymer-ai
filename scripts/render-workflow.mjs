@@ -1,0 +1,46 @@
+#!/usr/bin/env node
+/**
+ * Renders the workflow `/core:setup` generates for a fixture project with every pack's stack (a
+ * Spring Boot root, and a React app with Playwright on pnpm), into
+ * `<out>/.github/workflows/skrymer-ai.yml`, so CI can lint what adopting projects get with
+ * actionlint and zizmor.
+ *
+ *   node scripts/render-workflow.mjs <out>
+ */
+
+import { execFileSync } from 'node:child_process'
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { dirname, join } from 'node:path'
+import { fileURLToPath } from 'node:url'
+
+const SETUP = join(dirname(fileURLToPath(import.meta.url)), '..', 'plugins', 'core', 'scripts', 'setup.mjs')
+const FIXTURE = {
+  'api/build.gradle.kts': 'plugins {\n  id("org.springframework.boot") version "4.0.0"\n}\n',
+  'web/package.json': JSON.stringify({ packageManager: 'pnpm@10.4.1', dependencies: { react: '^19.0.0' }, devDependencies: { '@playwright/test': '^1.50.0' } }),
+  'web/pnpm-lock.yaml': "lockfileVersion: '9.0'\n",
+  'web/.nvmrc': '24\n',
+  'web/playwright.config.ts': 'export default {}\n',
+}
+
+const [out] = process.argv.slice(2)
+if (!out) {
+  process.stderr.write('usage: node scripts/render-workflow.mjs <out>\n')
+  process.exit(1)
+}
+const project = mkdtempSync(join(tmpdir(), 'render-workflow-'))
+try {
+  for (const [path, content] of Object.entries(FIXTURE)) {
+    mkdirSync(dirname(join(project, path)), { recursive: true })
+    writeFileSync(join(project, path), content)
+  }
+  execFileSync('git', ['init', '-q', '-b', 'main'], { cwd: project })
+  const plan = JSON.parse(execFileSync('node', [SETUP, 'plan', '--json'], { cwd: project, encoding: 'utf8' }))
+  const workflow = plan.changes.find(({ path }) => path === join('.github', 'workflows', 'skrymer-ai.yml'))
+  if (!workflow) throw new Error('setup planned no workflow for the fixture')
+  mkdirSync(join(out, '.github', 'workflows'), { recursive: true })
+  writeFileSync(join(out, '.github', 'workflows', 'skrymer-ai.yml'), workflow.after)
+  process.stdout.write(`${join(out, '.github', 'workflows', 'skrymer-ai.yml')}\n`)
+} finally {
+  rmSync(project, { recursive: true, force: true })
+}

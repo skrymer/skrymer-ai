@@ -40,6 +40,18 @@ export const TOOLCHAINS = {
 }
 
 /**
+ * The files that pin Node exactly, in the order they win, each with whether it does in a folder
+ * whose package.json is [pkg]: a version file, or a package.json's volta pin. An `engines` range
+ * isn't a pin: setup-node would take its newest match, not an LTS.
+ */
+const NODE_VERSION_FILES = [
+  ['.nvmrc', (dir, file) => existsSync(join(dir, file))],
+  ['.node-version', (dir, file) => existsSync(join(dir, file))],
+  ['.tool-versions', (dir, file) => existsSync(join(dir, file)) && /^node(?:js)?\s/m.test(readFileSync(join(dir, file), 'utf8'))],
+  ['package.json', (dir, file, pkg) => Boolean(pkg?.volta?.node)],
+]
+
+/**
  * The Node toolchain of the root at [rootDir], [root] its path from the project top at [topDir]
  * ('' for the top itself).
  */
@@ -58,24 +70,27 @@ export function nodeToolchain(root, rootDir, topDir) {
       .concat('')
       .map((path, i) => {
         const dir = i === 0 ? rootDir : join(topDir, path)
+        const pkg = packageJson(dir)
         return {
           dir,
+          pkg,
           path: (file) => (path ? `${path}/${file}` : file),
-          pin: PIN.exec(packageJson(dir)?.packageManager ?? ''),
+          pin: PIN.exec(pkg?.packageManager ?? ''),
           lock: LOCKFILES.find(([file]) => existsSync(join(dir, file))),
         }
       })
     const manager = levels.map(({ pin, lock }) => pin?.[1] ?? lock?.[1]).find(Boolean) ?? 'pnpm'
     const pinned = levels.find(({ pin }) => pin?.[1] === manager)
     const locked = levels.find(({ lock }) => lock?.[1] === manager)
-    const nvmrc = levels.find(({ dir }) => existsSync(join(dir, '.nvmrc')))
+    // Where the root pins Node, by kind of file first and then nearest first: an .nvmrc anywhere beats a volta pin.
+    const nodeFile = NODE_VERSION_FILES.flatMap(([file, pins]) => levels.filter(({ dir, pkg }) => pins(dir, file, pkg)).map(({ path }) => path(file)))[0]
     found = {
       manager,
       major: Number(pinned?.pin[2] ?? 0),
       // pnpm/action-setup and setup-bun read a pin from the package.json they're given, or the repo top's when given none.
       pinFile: pinned && (pinned === levels.at(-1) ? null : pinned.path('package.json')),
       lockfile: locked && locked.path(locked.lock[0]),
-      nvmrc: nvmrc && nvmrc.path('.nvmrc'),
+      nodeFile,
     }
     return found
   }
@@ -93,17 +108,17 @@ export function nodeToolchain(root, rootDir, topDir) {
     lintsStaged: () => usesLintStaged(rootDir),
     /** The GitHub Actions steps that install the package manager, Node and the dependencies. */
     ci: () => {
-      const { manager, major, pinFile, lockfile, nvmrc } = facts()
-      const node = nvmrc ? { 'node-version-file': nvmrc } : { 'node-version': 'lts/*' }
+      const { manager, major, pinFile, lockfile, nodeFile } = facts()
+      const node = nodeFile ? { 'node-version-file': nodeFile } : { 'node-version': 'lts/*' }
       // setup-node refuses to cache without the lockfile, so a root without one gets no cache.
-      const setupNode = (cache) => ({ uses: 'actions/setup-node@v4', with: { ...node, ...(lockfile ? { cache, 'cache-dependency-path': lockfile } : {}) } })
+      const setupNode = (cache) => ({ uses: 'actions/setup-node', with: { ...node, ...(lockfile ? { cache, 'cache-dependency-path': lockfile } : {}) } })
       const pin = (key) => (pinFile ? { with: { [key]: pinFile } } : {})
       if (manager === 'npm') return [setupNode('npm'), { run: lockfile ? 'npm ci' : 'npm install' }]
       if (manager === 'yarn') return [{ run: 'corepack enable' }, setupNode('yarn'), { run: major >= 2 ? 'yarn install --immutable' : 'yarn install --frozen-lockfile' }]
-      if (manager === 'bun') return [{ uses: 'oven-sh/setup-bun@v2', ...pin('bun-version-file') }, { uses: 'actions/setup-node@v4', with: node }, { run: 'bun install --frozen-lockfile' }]
+      if (manager === 'bun') return [{ uses: 'oven-sh/setup-bun', ...pin('bun-version-file') }, { uses: 'actions/setup-node', with: node }, { run: 'bun install --frozen-lockfile' }]
       // pnpm/action-setup refuses a version beside a pin, so a pin wins.
       const setup = pinFile !== undefined ? pin('package_json_file') : { with: { version: 10 } }
-      return [{ uses: 'pnpm/action-setup@v4', ...setup }, setupNode('pnpm'), { run: 'pnpm install --frozen-lockfile' }]
+      return [{ uses: 'pnpm/action-setup', ...setup }, setupNode('pnpm'), { run: 'pnpm install --frozen-lockfile' }]
     },
   }
 }

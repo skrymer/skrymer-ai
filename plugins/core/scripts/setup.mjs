@@ -96,6 +96,14 @@ on:
     branches: [${branch}]${paths ? `\n    paths: [${paths.map(scalar).join(', ')}]` : ''}
   pull_request:${paths ? `\n    paths: [${paths.map(scalar).join(', ')}]` : ''}
 
+# The token reads only; a superseded pull request run is cancelled, and every push to the branch runs.
+permissions:
+  contents: read
+
+concurrency:
+  group: ${scalar("${{ github.workflow_ref }}-${{ github.event_name == 'pull_request' && github.ref || github.sha }}")}
+  cancel-in-progress: true
+
 jobs:
 `
 
@@ -385,6 +393,9 @@ function workflow(before, jobs, branch, hand, { offset, workflow: path }) {
   const block = [`  ${BLOCK_START}`, ...jobs.flatMap(jobLines), `  ${BLOCK_END}`, ''].join('\n')
   if (before === null) return `${workflowHeader(branch, offset ? [`${offset}/**`, path.replace(/^(?:\.\.\/)+/, '')] : null)}${block}`
   const after = replaceSection(before, block, BLOCK_START, BLOCK_END)
+  if (after !== null && (!/^permissions:/m.test(before) || !/^concurrency:/m.test(before))) {
+    hand.push({ path, todo: 'add the top-level permissions (contents: read) and concurrency blocks a new skrymer-ai workflow has; setup writes them only when it creates the file.' })
+  }
   if (after === null) hand.push({ path, todo: `put the skrymer-ai jobs between "${BLOCK_START}" and "${BLOCK_END}" lines under jobs:, or delete the file, then run setup again.` })
   return after ?? before
 }
@@ -397,6 +408,21 @@ function nearestManifest(dir, top) {
   }
 }
 
+/** The pinned actions, by name (`actions/checkout`), each `{ sha, version }`, from core's pins file, which Dependabot bumps. */
+const PINS = new Map(
+  [...readFileSync(join(PLUGIN_ROOT, 'actions', 'pins', 'action.yml'), 'utf8').matchAll(/uses:\s*([\w.-]+\/[\w./-]+)@([0-9a-f]{40})\s*#\s*(\S+)/g)].map(([, name, sha, version]) => [name, { sha, version }])
+)
+
+/** [name], an action as a pack names it (`actions/setup-java`), at its pinned commit with its version. An action with no pin is an error, never rendered unpinned. */
+function pinned(name) {
+  const pin = PINS.get(name)
+  if (!pin) throw new SetupError(`the workflow uses ${name}, which plugins/core/actions/pins/action.yml doesn't pin. Pin it there.`)
+  return { ref: `${name}@${pin.sha}`, version: pin.version }
+}
+
+/** A job's minutes before GitHub stops it, so a hung build doesn't run for the default six hours. */
+const JOB_TIMEOUT_MINUTES = 30
+
 /** A root's CI job: checkout, its pack's setup steps, its check, each command a step run in the root, then its pack's steps after the check. */
 function jobLines({ pack, root, run, steps, after = [] }) {
   const id = root ? `${pack}-${root.replace(/[^A-Za-z0-9_-]/g, '-')}` : pack
@@ -404,16 +430,23 @@ function jobLines({ pack, root, run, steps, after = [] }) {
     `  ${id}:`,
     `    name: ${scalar(`${pack} check${root ? ` in ${root}` : ''}`)}`,
     '    runs-on: ubuntu-latest',
+    `    timeout-minutes: ${JOB_TIMEOUT_MINUTES}`,
     ...(root ? ['    defaults:', '      run:', `        working-directory: ${scalar(root)}`] : []),
     '    steps:',
-    ...[{ uses: 'actions/checkout@v4' }, ...steps, ...run.map((command) => ({ run: words(command) })), ...after].flatMap(stepLines),
+    // The checkout keeps no token in .git/config, where an install script could read it.
+    ...[{ uses: 'actions/checkout', with: { 'persist-credentials': false } }, ...steps, ...run.map((command) => ({ run: words(command) })), ...after].flatMap(stepLines),
   ]
 }
 
-/** A workflow step, `{ uses?, with?, run? }`, as YAML lines in a job's steps. */
+/** A workflow step, `{ uses?, with?, run? }`, as YAML lines in a job's steps, its action at its pinned commit. */
 function stepLines(step) {
+  const line = ([key, value]) => {
+    if (key !== 'uses') return [`${key}: ${scalar(value)}`]
+    const { ref, version } = pinned(value)
+    return [`uses: ${scalar(ref)}${version ? ` # ${version}` : ''}`]
+  }
   const [first, ...rest] = Object.entries(step).flatMap(([key, value]) =>
-    typeof value === 'object' ? [`${key}:`, ...Object.entries(value).map(([field, v]) => `  ${field}: ${scalar(v)}`)] : [`${key}: ${scalar(value)}`]
+    typeof value === 'object' ? [`${key}:`, ...Object.entries(value).map(([field, v]) => `  ${field}: ${scalar(v)}`)] : line([key, value])
   )
   return [`      - ${first}`, ...rest.map((line) => `        ${line}`)]
 }

@@ -16,8 +16,8 @@ export default {
   check: [['./gradlew', 'build']],
   lint: [['./gradlew', 'detekt']],
   ci: (root, read) => [
-    { uses: 'actions/setup-java@v4', with: { distribution: 'temurin', 'java-version': javaVersion(read) } },
-    { uses: 'gradle/actions/setup-gradle@v4' },
+    { uses: 'actions/setup-java', with: { distribution: 'temurin', 'java-version': javaVersion(read) } },
+    { uses: 'gradle/actions/setup-gradle' },
   ],
   test: ['./gradlew', 'test', '--tests', '{test}'],
   // Where Gradle writes the JUnit reports the sign-off's red-proof reads.

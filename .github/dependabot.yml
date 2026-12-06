@@ -1,0 +1,16 @@
+# Bumps the pinned actions: this repo's own workflow, and the pins core's setup renders into
+# every adopting project's workflow (plugins/core/actions/pins/action.yml).
+version: 2
+updates:
+  - package-ecosystem: github-actions
+    directories:
+      - /
+      - /plugins/core/actions/pins
+    schedule:
+      interval: weekly
+    # A release waits a week before it is proposed, so a compromised one is likely pulled first.
+    cooldown:
+      default-days: 7
+    groups:
+      actions:
+        patterns: ['*']
