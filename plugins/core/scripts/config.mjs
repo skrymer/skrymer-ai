@@ -253,7 +253,9 @@ export async function mergeConfig(projectDir, pluginRoot, project, { missingRoot
   }
   const signOff = validSignOff(project.signOff, { mutation, verify }, projectDir, errors, contextErrors)
   if (errors.length) return { errors }
-  return { config: { stacks, skills: { files, prompts }, tdd: { files: tdd, ignore: tddIgnore, testCommands }, format, duplication, mutation, verify, check, lint, test, signOff, tracker, domain, report, contextErrors } }
+  // Two packs on one toolchain bring the same pattern; one copy of each is enough.
+  const uniqueCommands = testCommands.filter((pattern, i) => testCommands.findIndex((other) => String(other) === String(pattern)) === i)
+  return { config: { stacks, skills: { files, prompts }, tdd: { files: tdd, ignore: tddIgnore, testCommands: uniqueCommands }, format, duplication, mutation, verify, check, lint, test, signOff, tracker, domain, report, contextErrors } }
 }
 
 /** The sign-off's gates in the order core runs them. A project selects among them and cannot reorder them. */

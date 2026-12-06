@@ -255,3 +255,31 @@ test('in a project in a folder of its repo, a change to a build file at the repo
   assert.equal(status, 0, out)
   assert.match(out, /^ {2}kotlin-spring \(api\): node /m)
 })
+
+test('a touched web-e2e root runs the Playwright suite in the check', () => {
+  // Given a branch that changes an e2e spec under the web-e2e root
+  const dir = project({ 'e2e/cart.spec.ts': "test('cart', () => {})\n" })
+
+  // When the plan runs
+  const { status, out } = runScript(SCRIPT, dir)
+
+  // Then web-e2e's check is the Playwright suite
+  assert.equal(status, 0, out)
+  assert.match(out, /^ {2}web-e2e \(e2e\): .*\bexec\b.* playwright test$/m)
+})
+
+test('the check runs with Playwright told not to serve its report, so a failed suite ends', () => {
+  // Given a web-e2e root whose check records what Playwright would read
+  const record = ['node', '-e', "require('fs').writeFileSync('open.ran', String(process.env.PLAYWRIGHT_HTML_OPEN))"]
+  const dir = gitProject(
+    { '.claude/skrymer-ai.config.mjs': configOf(`{ stacks: { 'web-e2e': { roots: ['e2e'], check: [${JSON.stringify(record)}] } } }`), '.gitignore': '*.ran\n', 'e2e/playwright.config.ts': '' },
+    { 'e2e/cart.spec.ts': "test('cart', () => {})\n" }
+  )
+
+  // When the check runs
+  const { status, out } = runScript(SCRIPT, dir, ['check'])
+
+  // Then Playwright was told never to open its report
+  assert.equal(status, 0, out)
+  assert.equal(readFileSync(join(dir, 'e2e', 'open.ran'), 'utf8'), 'never')
+})

@@ -112,7 +112,8 @@ function build(stack, out, git, projectDir) {
   for (const words of stack.run) {
     writeSync(log, `$ ${words.join(' ')}\n`)
     const start = readFileSync(logPath).length
-    const run = spawnSync(words[0], words.slice(1), { cwd: join(projectDir, stack.root), stdio: ['ignore', log, log] })
+    // Playwright's HTML reporter otherwise serves a failed run's report and waits for Ctrl+C.
+    const run = spawnSync(words[0], words.slice(1), { cwd: join(projectDir, stack.root), env: { ...process.env, PLAYWRIGHT_HTML_OPEN: 'never' }, stdio: ['ignore', log, log] })
     const exit = run.error?.message ?? run.status ?? run.signal
     writeSync(log, `exit: ${exit}\n\n`)
     if (run.status !== 0) {

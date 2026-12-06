@@ -349,8 +349,16 @@ function workflow(before, jobs, branch, hand, { offset, workflow: path }) {
   return after ?? before
 }
 
-/** A root's CI job: checkout, its pack's setup steps, then its check, each command a step run in the root. */
-function jobLines({ pack, root, run, steps }) {
+/** The folder, from [top], of the nearest package.json at or above [dir], or undefined when there is none. */
+function nearestManifest(dir, top) {
+  for (let at = dir; ; at = dirname(at)) {
+    if (existsSync(join(at, 'package.json'))) return relative(top, at).split(sep).join('/')
+    if (at === top || dirname(at) === at) return undefined
+  }
+}
+
+/** A root's CI job: checkout, its pack's setup steps, its check, each command a step run in the root, then its pack's steps after the check. */
+function jobLines({ pack, root, run, steps, after = [] }) {
   const id = root ? `${pack}-${root.replace(/[^A-Za-z0-9_-]/g, '-')}` : pack
   return [
     `  ${id}:`,
@@ -358,7 +366,7 @@ function jobLines({ pack, root, run, steps }) {
     '    runs-on: ubuntu-latest',
     ...(root ? ['    defaults:', '      run:', `        working-directory: ${scalar(root)}`] : []),
     '    steps:',
-    ...[{ uses: 'actions/checkout@v4' }, ...steps, ...run.map((command) => ({ run: words(command) }))].flatMap(stepLines),
+    ...[{ uses: 'actions/checkout@v4' }, ...steps, ...run.map((command) => ({ run: words(command) })), ...after].flatMap(stepLines),
   ]
 }
 
@@ -373,7 +381,7 @@ function stepLines(step) {
 /** [value] as a YAML scalar: plain when YAML reads it back as the same string, else double-quoted. */
 function scalar(value) {
   if (typeof value === 'number') return String(value)
-  const plain = /^[\w./@-][^'"{}[\],&*!|>%`#]*$/.test(value) && !/: |:$|\s$/.test(value)
+  const plain = /^[\w./@-][^'"{}[\],&*!|>%`#\n]*$/.test(value) && !/: |:$|\s$/.test(value)
   const other = /^(?:true|false|yes|no|on|off|null|~|[-+]?[\d.]+)$/i.test(value)
   return plain && !other ? value : JSON.stringify(value)
 }
@@ -452,8 +460,14 @@ async function plan(projectDir) {
     const fragment = packs.find(({ name }) => name === stack.pack)?.fragment
     const toolchain = TOOLCHAINS[fragment?.toolchain]
     const root = fromTop(place.offset, stack.root)
-    if (toolchain) return { ...stack, root, steps: toolchain.at(root, join(projectDir, stack.root), place.top).ci() }
-    return { ...stack, root, steps: fragment?.ci ? fragment.ci(root, readIn(join(projectDir, stack.root))) : [] }
+    const read = readIn(join(projectDir, stack.root))
+    const chain = toolchain?.at(root, join(projectDir, stack.root), place.top)
+    // A pack's own steps come after its toolchain's; a step's command written for pnpm runs through the root's package manager.
+    const own = (steps = []) => steps.map((step) => (Array.isArray(step.run) ? { ...step, run: words(chain ? chain.command(step.run) : step.run) } : step))
+    // A root with no package.json of its own, such as an e2e folder holding only a Playwright config, installs where one is.
+    const manifest = chain && !existsSync(join(projectDir, stack.root, 'package.json')) && nearestManifest(join(projectDir, stack.root), place.top)
+    const install = (steps) => (manifest === undefined || manifest === false ? steps : steps.map((step) => (step.run ? { ...step, 'working-directory': manifest || '.' } : step)))
+    return { ...stack, root, steps: [...install(chain?.ci() ?? []), ...own(fragment?.ci?.(root, read))], after: own(fragment?.ciAfter?.(root, read)) }
   })
   const github = config?.tracker.kind === 'github'
   const skipped = jobs.length && config && !github ? [`${place.workflow}: the workflow is GitHub Actions only, and tracker.kind is "${config.tracker.kind}".`] : []

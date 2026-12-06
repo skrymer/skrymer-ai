@@ -954,3 +954,48 @@ test('in a project in a folder of its repo, the CI job finds the Node version an
   assert.match(workflow, /cache-dependency-path: pnpm-lock\.yaml/)
   assert.match(workflow, /working-directory: apps\/shop\/web/)
 })
+
+test('a web-e2e root gets a CI job that installs the browsers, runs the Playwright suite and keeps the report when it fails', () => {
+  // Given a React app whose Playwright config sits in its root
+  const repo = gitRepo({
+    'web/package.json': JSON.stringify({ dependencies: { react: '^19.0.0' }, devDependencies: { '@playwright/test': '^1.50.0' } }),
+    'web/pnpm-lock.yaml': "lockfileVersion: '9.0'\n",
+    'web/playwright.config.ts': 'export default {}\n',
+  })
+
+  // When setup plans
+  const workflow = changeTo(JSON.parse(runInGit(repo, 'plan', '--json').stdout), WORKFLOW).after
+
+  // Then the web-e2e job installs the browsers, runs the suite, and uploads the report on failure
+  const job = workflow.slice(workflow.indexOf('  web-e2e-web:'))
+  assert.match(job, /^ {6}- run: pnpm exec playwright install --with-deps$/m)
+  assert.match(job, /^ {6}- run: pnpm exec playwright test$/m)
+  assert.match(job, /^ {6}- uses: actions\/upload-artifact@v4\n {8}if: failure\(\)\n {8}with:\n {10}name: "playwright-report-\$\{\{ github\.job \}\}"\n {10}path: "web\/playwright-report\\nweb\/test-results"$/m)
+  assert.match(job, /^ {6}- uses: actions\/cache@v4\n {8}with:\n {10}path: "~\/\.cache\/ms-playwright"$/m)
+  assert.ok(job.indexOf('playwright install') < job.indexOf('playwright test') && job.indexOf('playwright test') < job.indexOf('upload-artifact'), job)
+})
+
+test('a web-e2e root on npm runs Playwright through npm, and one with no package.json installs where one is', () => {
+  // Given an npm React app with its Playwright config in its root, and a pnpm workspace whose e2e folder holds only a config
+  const npmRepo = gitRepo({
+    'web/package.json': JSON.stringify({ dependencies: { react: '^19.0.0' } }),
+    'web/package-lock.json': '{}\n',
+    'web/playwright.config.ts': 'export default {}\n',
+  })
+  const workspace = gitRepo({
+    'package.json': JSON.stringify({ devDependencies: { '@playwright/test': '^1.50.0' } }),
+    'pnpm-lock.yaml': "lockfileVersion: '9.0'\n",
+    'e2e/playwright.config.ts': 'export default {}\n',
+  })
+
+  // When setup plans each
+  const [npmJob, workspaceJob] = [npmRepo, workspace].map((repo) => {
+    const workflow = changeTo(JSON.parse(runInGit(repo, 'plan', '--json').stdout), WORKFLOW).after
+    return workflow.slice(workflow.indexOf('  web-e2e-'))
+  })
+
+  // Then npm runs Playwright with exec --no, and the workspace installs at its top
+  assert.match(npmJob, /^ {6}- run: npm exec --no -- playwright install --with-deps$/m)
+  assert.match(npmJob, /^ {6}- run: npm exec --no -- playwright test$/m)
+  assert.match(workspaceJob, /^ {6}- run: pnpm install --frozen-lockfile\n {8}working-directory: "\."$/m)
+})

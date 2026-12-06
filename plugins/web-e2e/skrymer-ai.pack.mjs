@@ -6,9 +6,28 @@
  * whatever the roots. `versions` are the caret ranges this pack's skills are written for;
  * `/core:setup --check` reports a root whose package.json has moved outside one. `verify.targets`
  * are the viewports a walk-through runs at, unless the project's verify block names its own.
+ * `check` runs the whole Playwright suite, in the sign-off and in CI, so a change that breaks an
+ * existing flow outside the issue's criteria is caught (ADR 0016); CI installs the browsers
+ * first and keeps the HTML report of a failed run. Its commands are written for pnpm, and the
+ * `node` toolchain runs them through the root's own package manager.
  */
 export default {
   detect: { files: ['playwright.config.ts', 'playwright.config.js', 'playwright.config.mjs'] },
+  toolchain: 'node',
+  check: [['pnpm', 'exec', 'playwright', 'test']],
+  ci: () => [
+    // Browsers downloaded once per lockfile; the install then only adds the system packages.
+    { uses: 'actions/cache@v4', with: { path: '~/.cache/ms-playwright', key: "playwright-${{ runner.os }}-${{ hashFiles('**/pnpm-lock.yaml', '**/package-lock.json', '**/yarn.lock', '**/bun.lock*') }}" } },
+    { run: ['pnpm', 'exec', 'playwright', 'install', '--with-deps'] },
+  ],
+  // Steps after the check: a failed run's HTML report and its traces in test-results/.
+  ciAfter: (root) => [
+    {
+      uses: 'actions/upload-artifact@v4',
+      if: 'failure()',
+      with: { name: 'playwright-report-${{ github.job }}', path: ['playwright-report', 'test-results'].map((dir) => [root, dir].filter(Boolean).join('/')).join('\n') },
+    },
+  ],
   lsp: ['typescript-lsp@claude-plugins-official'],
   versions: { msw: '^3', '@msw/playwright': '^0.7', '@playwright/test': '^1' },
   verify: { targets: { desktop: [1440, 900], phone: [390, 844] } },
