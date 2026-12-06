@@ -11,9 +11,9 @@
  */
 
 import { spawnSync } from 'node:child_process'
-import { chmodSync, closeSync, existsSync, mkdirSync, mkdtempSync, openSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { chmodSync, closeSync, existsSync, mkdirSync, mkdtempSync, openSync, readdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
-import { basename, dirname, join, relative } from 'node:path'
+import { basename, dirname, isAbsolute, join, relative, sep } from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 import { TOOLCHAINS } from './toolchains.mjs'
 import { unifiedDiff } from './unified-diff.mjs'
@@ -55,19 +55,46 @@ const HOOK_PATH = join(HOOKS_DIR, 'pre-commit')
 const HOOK_LINE = `sh ${HOOK_PATH}`
 const WORKFLOW_PATH = join('.github', 'workflows', 'skrymer-ai.yml')
 
+/**
+ * Where the hook and workflow of the project in [projectDir] go. Git runs hooks from the top of the
+ * repo and GitHub reads workflows only there, so a project in a folder of its repo puts them at the
+ * top: one hook, holding a block per project marked with the project's folder, and a workflow of
+ * its own. Each path is relative to [projectDir]; `offset` is the project's folder from the top.
+ */
+function placement(projectDir) {
+  const top = gitIn(projectDir, 'rev-parse', '--show-toplevel')
+  // A folder as git and the shell read it, with forward slashes on Windows too.
+  const offset = top ? relative(realpathSync(top), realpathSync(projectDir)).split(sep).join('/') : ''
+  if (!offset) return { offset, top: projectDir, hook: HOOK_PATH, workflow: WORKFLOW_PATH, start: BLOCK_START, end: BLOCK_END }
+  // A name only this folder maps to: `/` becomes `__`, any other unsafe character `_` and its code.
+  const slug = offset.replace(/[^A-Za-z0-9/-]/g, (char) => `_${char.charCodeAt(0).toString(16)}`).replaceAll('/', '__')
+  return {
+    offset,
+    top,
+    hook: relative(projectDir, join(top, HOOK_PATH)),
+    workflow: relative(projectDir, join(top, '.github', 'workflows', `skrymer-ai-${slug}.yml`)),
+    start: `${BLOCK_START} ${offset}`,
+    end: `${BLOCK_END} ${offset}`,
+  }
+}
+
+/** [root], a stack root of the project, as the repo's top sees it. */
+const fromTop = (offset, root) => [offset, root].filter(Boolean).join('/')
+
 const HOOK_HEADER = `#!/bin/sh
 # The skrymer-ai pre-commit hook: each stack root with staged files runs its lint.
 # /core:setup rewrites the lines between the skrymer-ai markers; edits outside them are kept.
 `
 
-const workflowHeader = (branch) => `# The skrymer-ai checks: one job per stack root, running its check.
+/** The workflow's header, running on pushes to [branch] and pull requests, only for changes under [paths] when given. */
+const workflowHeader = (branch, paths) => `# The skrymer-ai checks: one job per stack root, running its check.
 # /core:setup rewrites the jobs between the skrymer-ai markers; edits outside them are kept.
 name: skrymer-ai
 
 on:
   push:
-    branches: [${branch}]
-  pull_request:
+    branches: [${branch}]${paths ? `\n    paths: [${paths.map(scalar).join(', ')}]` : ''}
+  pull_request:${paths ? `\n    paths: [${paths.map(scalar).join(', ')}]` : ''}
 
 jobs:
 `
@@ -285,11 +312,11 @@ async function mergedConfig(projectDir, stacks) {
 }
 
 /** [before], the pre-commit hook or null, with a generated block running each root's [lint] when it has staged files. */
-function hook(before, lint) {
+function hook(before, lint, { start, end }) {
   if (!lint.length) return before
-  const block = [BLOCK_START, ...lint.flatMap(lintLines), BLOCK_END, ''].join('\n')
+  const block = [start, ...lint.flatMap(lintLines), end, ''].join('\n')
   if (before === null) return `${HOOK_HEADER}${block}`
-  return replaceSection(before, block, BLOCK_START, BLOCK_END) ?? `${before.trimEnd()}\n${block}`
+  return replaceSection(before, block, start, end) ?? `${before.trimEnd()}\n${block}`
 }
 
 /**
@@ -313,12 +340,12 @@ function lintLines({ pack, root, run }) {
 }
 
 /** [before], the CI workflow or null, with a generated job per root of [jobs]; one without markers is left, and [hand] says why. */
-function workflow(before, jobs, branch, hand) {
+function workflow(before, jobs, branch, hand, { offset, workflow: path }) {
   if (!jobs.length) return before
   const block = [`  ${BLOCK_START}`, ...jobs.flatMap(jobLines), `  ${BLOCK_END}`, ''].join('\n')
-  if (before === null) return `${workflowHeader(branch)}${block}`
+  if (before === null) return `${workflowHeader(branch, offset ? [`${offset}/**`, path.replace(/^(?:\.\.\/)+/, '')] : null)}${block}`
   const after = replaceSection(before, block, BLOCK_START, BLOCK_END)
-  if (after === null) hand.push({ path: WORKFLOW_PATH, todo: `put the skrymer-ai jobs between "${BLOCK_START}" and "${BLOCK_END}" lines under jobs:, or delete the file, then run setup again.` })
+  if (after === null) hand.push({ path, todo: `put the skrymer-ai jobs between "${BLOCK_START}" and "${BLOCK_END}" lines under jobs:, or delete the file, then run setup again.` })
   return after ?? before
 }
 
@@ -369,19 +396,32 @@ const defaultBranch = (projectDir) => gitIn(projectDir, 'symbolic-ref', '--short
  * project on husky or a hooks path of its own, which setup leaves alone, the line to add to
  * that hook. Nothing outside a git repo.
  */
-function activation(projectDir) {
+function activation(projectDir, top) {
   if (gitIn(projectDir, 'rev-parse', '--is-inside-work-tree') !== 'true') return { git: [], hand: [] }
   const current = gitIn(projectDir, 'config', '--local', '--get', 'core.hooksPath')
-  const husky = existsSync(join(projectDir, '.husky'))
+  const husky = existsSync(join(top, '.husky'))
   if (!husky && (current === null || current.replace(/\/+$/, '') === HOOKS_DIR)) {
     return { git: current === null ? [{ key: 'core.hooksPath', before: null, after: HOOKS_DIR }] : [], hand: [] }
   }
   const theirs = join(husky ? '.husky' : current, 'pre-commit')
   let runsOurs
   try {
-    runsOurs = read(projectDir, theirs)?.includes(HOOK_PATH)
+    runsOurs = (isAbsolute(theirs) ? read('/', theirs) : read(top, theirs))?.includes(HOOK_PATH)
   } catch {}
-  return { git: [], hand: runsOurs ? [] : [{ path: theirs, todo: `add the line that runs the skrymer-ai hook: ${HOOK_LINE}` }] }
+  const where = isAbsolute(theirs) ? theirs : relative(projectDir, join(top, theirs))
+  return { git: [], hand: runsOurs ? [] : [{ path: where, todo: `add the line that runs the skrymer-ai hook: ${HOOK_LINE}` }] }
+}
+
+/** A hook or workflow an older setup left in the folder of a project in a folder of its repo, where neither runs. */
+function misplaced(projectDir) {
+  const left = []
+  if (read(projectDir, HOOK_PATH)?.includes(BLOCK_START)) {
+    left.push({ path: HOOK_PATH, todo: 'git never runs a hook here, in a folder of the repo: setup now writes it at the top. Delete this one.' })
+  }
+  if (existsSync(join(projectDir, WORKFLOW_PATH))) {
+    left.push({ path: WORKFLOW_PATH, todo: 'GitHub never runs a workflow here, in a folder of the repo: setup now writes it at the top. Delete this one.' })
+  }
+  return left
 }
 
 /** [path]'s content in [projectDir], or null when it does not exist. */
@@ -405,16 +445,20 @@ async function plan(projectDir) {
   const packs = await loadPacks()
   const stacks = detectStacks(projectDir, files, packs)
   const config = await mergedConfig(projectDir, stacks)
-  const lint = config?.lint ?? []
+  // The hook and workflow run from the repo's top, so each root is named from there.
+  const place = placement(projectDir)
+  const lint = (config?.lint ?? []).map((stack) => ({ ...stack, root: fromTop(place.offset, stack.root) }))
   const jobs = (config?.check ?? []).map((stack) => {
     const fragment = packs.find(({ name }) => name === stack.pack)?.fragment
     const toolchain = TOOLCHAINS[fragment?.toolchain]
-    if (toolchain) return { ...stack, steps: toolchain.at(stack.root, join(projectDir, stack.root), projectDir).ci() }
-    return { ...stack, steps: fragment?.ci ? fragment.ci(stack.root, readIn(join(projectDir, stack.root))) : [] }
+    const root = fromTop(place.offset, stack.root)
+    if (toolchain) return { ...stack, root, steps: toolchain.at(root, join(projectDir, stack.root), place.top).ci() }
+    return { ...stack, root, steps: fragment?.ci ? fragment.ci(root, readIn(join(projectDir, stack.root))) : [] }
   })
   const github = config?.tracker.kind === 'github'
-  const skipped = jobs.length && config && !github ? [`${WORKFLOW_PATH}: the workflow is GitHub Actions only, and tracker.kind is "${config.tracker.kind}".`] : []
-  const { git, hand } = lint.length ? activation(projectDir) : { git: [], hand: [] }
+  const skipped = jobs.length && config && !github ? [`${place.workflow}: the workflow is GitHub Actions only, and tracker.kind is "${config.tracker.kind}".`] : []
+  const { git, hand } = lint.length ? activation(projectDir, place.top) : { git: [], hand: [] }
+  if (place.offset) hand.push(...misplaced(projectDir))
   hand.push(...missingRequired(stacks))
   const targets = {
     // An existing config is the project's own code; `check` reports what it lacks instead.
@@ -424,8 +468,8 @@ async function plan(projectDir) {
     'CONTEXT.md': (before) => before ?? `# ${basename(projectDir)}\n\n## Language\n`,
     // Keeps an empty ADR directory in git; one that already holds decisions needs none.
     [join('docs', 'adr', '.gitkeep')]: (before) => before ?? (existsSync(join(projectDir, 'docs', 'adr')) ? null : ''),
-    [HOOK_PATH]: (before) => hook(before, lint),
-    [WORKFLOW_PATH]: (before) => (github ? workflow(before, jobs, defaultBranch(projectDir), hand) : before),
+    [place.hook]: (before) => hook(before, lint, place),
+    [place.workflow]: (before) => (github ? workflow(before, jobs, defaultBranch(projectDir), hand, place) : before),
   }
   for (const file of files) {
     if (PROBITY_CONFIG.test(basename(file))) targets[file] = () => null
@@ -482,7 +526,7 @@ function apply(projectDir, { changes, git, installs }) {
     }
     mkdirSync(dirname(join(projectDir, path)), { recursive: true })
     writeFileSync(join(projectDir, path), after)
-    if (path === HOOK_PATH) chmodSync(join(projectDir, path), 0o755)
+    if (basename(path) === 'pre-commit') chmodSync(join(projectDir, path), 0o755)
   }
   const left = changes.filter(({ path }) => PROTECTED.has(path))
   const lines = written.length ? [`Wrote ${written.map(({ path }) => path).join(', ')}.`] : []

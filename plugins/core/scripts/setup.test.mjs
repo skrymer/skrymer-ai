@@ -893,3 +893,64 @@ test('a react app with Playwright, in its root or in an e2e package beside it, n
   assert.deepEqual(plans.map((plan) => plan.stacks.find(({ pack }) => pack === 'web-e2e')?.roots), [['web'], ['e2e']])
   assert.deepEqual(plans.map((plan) => plan.hand.filter(({ path }) => path.endsWith('playwright.config.ts'))), [[], []])
 })
+
+test('a project in a folder of its repo gets its hook and workflow where git and GitHub read them, and the hook runs', () => {
+  // Given a repo whose project sits in apps/billing, with a Spring Boot root whose lint fails
+  const config = "import { defineConfig } from 'skrymer-ai'\n\nexport default defineConfig({ stacks: { 'kotlin-spring': { roots: ['api'], lint: [['node', '-e', 'process.exit(3)']] } } })\n"
+  const repo = gitRepo({ 'apps/billing/api/build.gradle.kts': SPRING_BUILD, 'apps/billing/.claude/skrymer-ai.config.mjs': config, 'README.md': 'Mono\n' })
+  const project = join(repo, 'apps', 'billing')
+
+  // When setup plans and applies in the project, and a commit stages a file in its root
+  const plan = JSON.parse(runInGit(project, 'plan', '--json').stdout)
+  adoptInGit(project)
+  git(repo, 'add', '-A')
+  const commit = spawnSync('git', ['-c', 'user.email=dev@acme.test', '-c', 'user.name=dev', 'commit', '-qm', 'api'], { cwd: repo, encoding: 'utf8', env: { ...process.env, ...GIT_ENV } })
+
+  // Then the hook and workflow sit at the repo's top, name the root from there, and the hook stops the commit
+  assert.deepEqual(plan.changes.map(({ path }) => path).filter((path) => path.startsWith('../')), ['../../.githooks/pre-commit', '../../.github/workflows/skrymer-ai-apps__billing.yml'])
+  const hook = readFileSync(join(repo, '.githooks/pre-commit'), 'utf8')
+  assert.match(hook, /^# skrymer-ai:start apps\/billing$/m)
+  assert.match(hook, /^if ! git diff --cached --quiet --diff-filter=ACMR -- apps\/billing\/api; then$/m)
+  assert.match(hook, /^ {2}\(cd apps\/billing\/api && node -e 'process\.exit\(3\)'\) \|\| exit 1$/m)
+  const workflow = readFileSync(join(repo, '.github/workflows/skrymer-ai-apps__billing.yml'), 'utf8')
+  assert.match(workflow, /^ {8}working-directory: apps\/billing\/api$/m)
+  assert.match(workflow, /^ {2}pull_request:\n {4}paths: \["apps\/billing\/\*\*", \.github\/workflows\/skrymer-ai-apps__billing\.yml\]$/m)
+  assert.equal(git(repo, 'config', '--local', 'core.hooksPath'), '.githooks')
+  assert.notEqual(commit.status, 0, commit.stderr)
+})
+
+test('in a project in a folder of its repo, a hook or workflow left in that folder is reported', () => {
+  // Given a project in apps/billing that an older setup gave a hook and workflow inside its folder
+  const repo = gitRepo({
+    'apps/billing/api/build.gradle.kts': SPRING_BUILD,
+    'apps/billing/.githooks/pre-commit': '#!/bin/sh\n# skrymer-ai:start\n# skrymer-ai:end\n',
+    'apps/billing/.github/workflows/skrymer-ai.yml': 'name: skrymer-ai\n',
+  })
+
+  // When setup plans in the project
+  const plan = JSON.parse(runInGit(join(repo, 'apps', 'billing'), 'plan', '--json').stdout)
+
+  // Then both are named as never run, to delete
+  const hand = plan.hand.map(({ path, todo }) => `${path}: ${todo}`)
+  assert.ok(hand.some((line) => /^\.githooks\/pre-commit: git never runs a hook here/.test(line)), hand.join('\n'))
+  assert.ok(hand.some((line) => /^\.github\/workflows\/skrymer-ai\.yml: GitHub never runs a workflow here/.test(line)), hand.join('\n'))
+})
+
+test('in a project in a folder of its repo, the CI job finds the Node version and lockfile at the repo’s top', () => {
+  // Given a pnpm workspace whose lockfile, pin and .nvmrc sit at the repo's top, with a react project in apps/shop
+  const repo = gitRepo({
+    'package.json': JSON.stringify({ packageManager: 'pnpm@10.0.0' }),
+    'pnpm-lock.yaml': "lockfileVersion: '9.0'\n",
+    '.nvmrc': '22\n',
+    'apps/shop/web/package.json': JSON.stringify({ dependencies: { react: '^19.0.0' } }),
+  })
+
+  // When setup plans in the project
+  const plan = JSON.parse(runInGit(join(repo, 'apps', 'shop'), 'plan', '--json').stdout)
+
+  // Then the job's setup steps name those files from the repo's top
+  const workflow = plan.changes.find(({ path }) => path.endsWith('skrymer-ai-apps__shop.yml')).after
+  assert.match(workflow, /node-version-file: \.nvmrc/)
+  assert.match(workflow, /cache-dependency-path: pnpm-lock\.yaml/)
+  assert.match(workflow, /working-directory: apps\/shop\/web/)
+})

@@ -375,3 +375,37 @@ test('remote names are read from every URL form, a credential in one is taken ou
     assert.ok(body.includes('. It runs src on line 10 of v3 for Node 20 at github.com, in git stash.'), `${remote}: ${body}`)
   }
 })
+
+test('in a project in a folder of its repo, the scrub uses that project’s config, run from anywhere in it', () => {
+  // Given a repo whose project sits in apps/billing with its own config and extra terms
+  const repo = tempDir('report-monorepo-')
+  writeFiles(repo, {
+    'apps/billing/.claude/skrymer-ai.config.mjs': configOf("{ stacks: { 'web-e2e': { roots: ['swingline-web'] } }, report: { redact: ['Bolton'] } }"),
+    'apps/billing/swingline-web/package.json': '{ "name": "@chotchkies/flair" }\n',
+  })
+  git(repo, 'init', '-q')
+  const draft = { ...STAMP_DRAFT, body: `Bolton saw @chotchkies/flair fail in ${repo.split('/').at(-1)}.` }
+
+  // When the draft is scrubbed from the project's folder and from its web root
+  const bodies = [join(repo, 'apps/billing'), join(repo, 'apps/billing/swingline-web')].map((dir) => {
+    const { status, stdout, out } = runScript(SCRIPT, dir, ['draft', jsonFile(draft)])
+    assert.equal(status, 0, out)
+    return JSON.parse(stdout).body
+  })
+
+  // Then each takes out the config's terms and the package's name
+  for (const body of bodies) assert.match(body, /^<redacted> saw <redacted> fail in <redacted>\.$/m)
+})
+
+test('run where no project config can be found, the draft stops rather than scrubbing with nothing', () => {
+  // Given a repo holding no project config
+  const repo = tempDir('report-bare-')
+  git(repo, 'init', '-q')
+
+  // When a draft is scrubbed there
+  const { status, out } = runScript(SCRIPT, repo, ['draft', jsonFile(STAMP_DRAFT)])
+
+  // Then it stops, saying where it looked
+  assert.equal(status, 1, out)
+  assert.match(out, /^STOP: no \.claude\/skrymer-ai\.config\.mjs found/m)
+})

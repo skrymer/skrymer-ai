@@ -208,3 +208,50 @@ test('the plan turns the diagram auditor on for the docs signOff.diagrams names,
   assert.match(a, /^diagram auditor, in the judging message: docs\/ARCHITECTURE\.md$/m)
   assert.match(b, /^diagram auditor: off \(signOff\.diagrams names no doc\)$/m)
 })
+
+test('a branch that changes only files outside every root checks every stack, since they may all depend on them', () => {
+  // Given a branch that changes only the root lockfile and a shared package beside the roots
+  const dir = project({ 'pnpm-lock.yaml': 'lockfileVersion: 9\n', 'packages/shared/money.ts': 'export const cents = 100\n' })
+
+  // When the plan runs
+  const { status, out } = runScript(SCRIPT, dir)
+
+  // Then no stack is skipped, and the check is offered
+  assert.equal(status, 0, out)
+  assert.doesNotMatch(out, /SKIP/)
+  assert.match(out, /^ {2}kotlin-spring \(api\): node /m)
+  assert.match(out, /^ {2}run: node \S+sign-off\.mjs check$/m)
+})
+
+test('docs outside every root, such as an ADR or the glossary, touch no stack', () => {
+  // Given a branch that changes a web file, an ADR and CONTEXT.md
+  const dir = project({ 'web/src/utils/cart.ts': 'export const total = 1\n', 'docs/adr/0002-carts.md': '# Carts\n', 'CONTEXT.md': '# Shop\n' })
+
+  // When the plan runs
+  const { status, out } = runScript(SCRIPT, dir)
+
+  // Then only web is checked
+  assert.equal(status, 0, out)
+  assert.match(out, /^ {2}kotlin-spring \(api\): SKIP — the branch changed nothing under api$/m)
+  assert.doesNotMatch(out, /react \(web\): SKIP/)
+})
+
+test('in a project in a folder of its repo, a change to a build file at the repo’s top checks every stack', () => {
+  // Given a repo whose project sits in apps/shop, on a branch that changes only the repo's lockfile
+  const repo = gitProject(
+    {
+      'apps/shop/.claude/skrymer-ai.config.mjs': configOf(`{ stacks: { 'kotlin-spring': { roots: ['api'], check: ${JSON.stringify([checkThat('api-build')])} } } }`),
+      'apps/shop/api/build.gradle.kts': '',
+      'apps/shop/api/src/main/kotlin/acme/Order.kt': 'package acme\n',
+      'pnpm-lock.yaml': "lockfileVersion: '9.0'\n",
+    },
+    { 'pnpm-lock.yaml': "lockfileVersion: '9.0'\nimporters: {}\n" }
+  )
+
+  // When the plan runs in the project
+  const { status, out } = runScript(SCRIPT, join(repo, 'apps', 'shop'))
+
+  // Then the stack is checked
+  assert.equal(status, 0, out)
+  assert.match(out, /^ {2}kotlin-spring \(api\): node /m)
+})

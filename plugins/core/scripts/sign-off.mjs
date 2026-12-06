@@ -10,7 +10,8 @@
  * Core fixes the order of the gates; the project config's `signOff.gates` selects among them
  * and cannot reorder them. The fixed core runs whatever is selected. An engine gate runs once
  * per stack root whose pack provides the engine. A stack is touched when the branch changed a
- * file under its root since its merge base with origin's default branch, committed or not.
+ * file under its root, or any file outside every root, since its merge base with origin's default
+ * branch, committed or not.
  *
  * The check runs before any agent is spawned, so a branch that doesn't build stops before it
  * costs anything. Each stack's commands run in turn and stop at the first that fails; every
@@ -20,7 +21,7 @@
 
 import { spawnSync } from 'node:child_process'
 import { closeSync, mkdirSync, openSync, readFileSync, writeSync } from 'node:fs'
-import { dirname, join, resolve } from 'node:path'
+import { dirname, join, relative, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { changedOnBranch } from './branch.mjs'
 import { FIXED_WITH_ENGINE, GATES, loadConfig } from './config.mjs'
@@ -38,24 +39,35 @@ async function main([command], projectDir) {
   if (!config) throw new Stop('the project has no skrymer-ai config. /core:setup writes one.')
   const missingDoc = config.contextErrors.find((error) => error.startsWith('signOff.diagrams:'))
   if (missingDoc) throw new Stop(`${missingDoc} Fix the path or drop it from the config.`)
-  const branch = measure(projectDir)
+  const branch = measure(projectDir, config.stacks)
   if (command === undefined) return plan(config, branch)
   if (command === 'check') return check(config.check, branch, projectDir)
   throw new Stop(`unknown command "${command}". Usage: sign-off.mjs [check]`)
 }
 
-/** The branch as `changedOnBranch` measures it, plus whether it touched a stack root. */
-function measure(projectDir) {
+/** A file that is read, not built: Markdown, the docs folder, and the workflow's own `.claude/`. */
+const DOC = /(?:^|\/)(?:docs|\.claude)\/|\.md$/
+
+/**
+ * The branch as `changedOnBranch` measures it, plus whether it touched a stack root. A file
+ * outside every root of [stacks] that isn't a doc, such as the lockfile or a shared package,
+ * touches them all, since any of them may build on it. So does such a file at the top of the
+ * repo, for a project in a folder of it: a monorepo's lockfile or workspace config.
+ */
+function measure(projectDir, stacks) {
   let branch
   try {
     branch = changedOnBranch(projectDir, (warning) => process.stdout.write(`warning: ${warning}\n`))
   } catch (error) {
     throw new Stop(`the base is unresolved: ${error.message}`)
   }
-  const { base, changed } = branch
-  if (!changed.length) throw new Stop(`the branch holds no change since ${base.slice(0, 7)}, so there is nothing to sign off.`)
-  const touches = ({ root }) => changed.some((file) => !root || file.startsWith(`${root}/`))
-  return { ...branch, touches }
+  const { base, changed, top, git, untracked } = branch
+  const atTop = relative(top, projectDir) ? [...git('-c', 'core.quotePath=false', 'diff', '--name-only', base).split('\n'), ...untracked()].filter((file) => file && !file.includes('/') && !DOC.test(file)) : []
+  if (!changed.length && !atTop.length) throw new Stop(`the branch holds no change since ${base.slice(0, 7)}, so there is nothing to sign off.`)
+  const under = (file, root) => !root || file.startsWith(`${root}/`)
+  const shared = atTop.length > 0 || changed.some((file) => !DOC.test(file) && !stacks.some(({ root }) => under(file, root)))
+  const touches = ({ root }) => shared || changed.some((file) => under(file, root))
+  return { ...branch, changed: [...changed, ...atTop.map((file) => relative(projectDir, join(top, file)))], touches }
 }
 
 function plan({ signOff, mutation, verify, check: stacks }, { base, changed, touches }) {

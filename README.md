@@ -95,7 +95,7 @@ signOff: { gates: ['simplify', 'code-review', 'check-adrs'], docs: ['handbook/**
 
 `signOff.diagrams` names the docs whose Mermaid diagrams should still draw the code. Each must exist. When it names any, the **diagram auditor** joins the judging message and returns one row per diagram, CURRENT or STALE, and a MISSING tail for what the change added that no diagram draws. STALE and MISSING rows go through fix-or-justify, and a fixed diagram must pass the render check (`mermaid-check.mjs`), which renders each block through mermaid-cli and names any that doesn't render by its heading.
 
-Before any agent is spawned, each stack the branch touched runs its pack's `check` commands in its root: the full build and tests (`kotlin-spring`: `./gradlew build`; `react`: `pnpm lint`, `pnpm build`, `pnpm test`). A failure stops the sign-off. A stack replaces its pack's commands with its own:
+Before any agent is spawned, each stack the branch touched runs its pack's `check` commands in its root (a change outside every root, such as the lockfile or a shared package, touches them all, and so does one to a build file at the repo's top for a project in a folder of it; docs and `.claude/` touch none): the full build and tests (`kotlin-spring`: `./gradlew build`; `react`: `pnpm lint`, `pnpm build`, `pnpm test`). A failure stops the sign-off. A stack replaces its pack's commands with its own:
 
 ```js
 stacks: { react: { roots: ['web'], check: [['npm', 'run', 'lint'], ['npm', 'test']] } }
@@ -115,7 +115,7 @@ The committed hook and workflow can't call into the plugin, since its path diffe
 
 - **`check`** is the full build and test. It runs in the sign-off and in `.github/workflows/skrymer-ai.yml`, which has one job per stack root: the pack's setup steps (`kotlin-spring`: the JDK the Gradle toolchain names, else 21, and Gradle with its cache; `react`: the root's package manager as its own or its workspace's `package.json` pins it or its lockfile names it, Node from `.nvmrc`, and the install), then `check`. The workflow is GitHub Actions only, so setup skips it when `tracker.kind` isn't `github`.
 
-Each file holds a generated block between `# skrymer-ai:start` and `# skrymer-ai:end`. Setup rewrites the block, keeps your edits outside it, and `--check` reports a block that has drifted from the config or a pack. Setup sets `core.hooksPath` to `.githooks` in the clone's local git config, and `--check` reports it when it isn't set. A project on husky or a hooks path of its own keeps it, and setup prints the line to add to that pre-commit hook: `sh .githooks/pre-commit`.
+A project in a folder of its repo gets them at the repo's top, where git and GitHub read them: a block of its own in the one `.githooks/pre-commit`, marked with the project's folder, and its own `.github/workflows/skrymer-ai-<folder>.yml`, each naming the roots from the top. Each file holds a generated block between `# skrymer-ai:start` and `# skrymer-ai:end`. Setup rewrites the block, keeps your edits outside it, and `--check` reports a block that has drifted from the config or a pack. Setup sets `core.hooksPath` to `.githooks` in the clone's local git config, and `--check` reports it when it isn't set. A project on husky or a hooks path of its own keeps it, and setup prints the line to add to that pre-commit hook: `sh .githooks/pre-commit`.
 
 ## How the workflow runs
 

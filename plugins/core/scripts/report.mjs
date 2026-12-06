@@ -8,7 +8,7 @@
  *   node report.mjs file <approved.json>  the approved `{ title, body }`, filed on skrymer-ai with
  *                                        the needs-triage label, exactly as it is
  *
- * The scrub takes out what identifies the project: its directory's name; its git remote's groups
+ * The scrub takes out what identifies the project: its directory's name and its repo's; its git remote's groups
  * and repo, a person's user name or a token in it, and a self-hosted host and its company label;
  * the package and Gradle project names in its root and stack roots; the stack roots' names; and
  * the config's `report.redact` terms, case-insensitively. Paths go first: the project's own
@@ -26,7 +26,7 @@ import { existsSync, readdirSync, readFileSync } from 'node:fs'
 import { homedir } from 'node:os'
 import { basename, dirname, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
-import { escapeRegex, loadConfig } from './config.mjs'
+import { CONFIG_PATH, escapeRegex, loadConfig } from './config.mjs'
 
 const SCRIPT = fileURLToPath(import.meta.url)
 const PLUGIN_ROOT = resolve(dirname(SCRIPT), '..')
@@ -56,7 +56,8 @@ async function main([command, path], cwd) {
   const input = JSON.parse(readFileSync(path, 'utf8'))
   const missing = (command === 'draft' ? DRAFT_FIELDS : APPROVED_FIELDS).filter((field) => typeof input?.[field] !== 'string')
   if (missing.length) throw new Stop(`the ${command === 'draft' ? 'draft' : 'approved text'} needs ${missing.join(', ')} as text.`)
-  const { scrub, leaks } = await scrubberFor(projectRoot(cwd))
+  const { dir, top } = projectRoot(cwd)
+  const { scrub, leaks } = await scrubberFor(dir, top)
   if (command === 'draft') {
     process.stdout.write(`${JSON.stringify({ title: scrub(input.title), body: scrub(compose(input)) }, null, 2)}\n`)
     return
@@ -74,10 +75,18 @@ async function main([command, path], cwd) {
   process.exitCode = 2
 }
 
-/** The project [cwd] is in: the top of its git repo, so a run from a folder inside still sees the whole project. */
+/**
+ * The project [cwd] is in: the nearest folder at or above it holding a project config, up to the
+ * top of its git repo, so a run from a folder inside a project, or from a project in a folder of
+ * its repo, sees that project. Without one there are no terms to scrub with, so it stops.
+ */
 function projectRoot(cwd) {
-  const top = spawnSync('git', ['-C', cwd, 'rev-parse', '--show-toplevel'], { encoding: 'utf8' })
-  return top.status === 0 ? top.stdout.trim() : cwd
+  const top = spawnSync('git', ['-C', cwd, 'rev-parse', '--show-toplevel'], { encoding: 'utf8' }).stdout?.trim() || cwd
+  for (let dir = resolve(cwd); ; dir = dirname(dir)) {
+    if (existsSync(join(dir, CONFIG_PATH))) return { dir, top }
+    if (dir === top || dirname(dir) === dir) break
+  }
+  throw new Stop(`no ${CONFIG_PATH} found from ${cwd} up to ${top}, so the scrub can't know the project's terms. Run it in the project, or run /core:setup there first.`)
 }
 
 /** The issue body: the draft's own text, then its repro, its workaround and what it was seen on. */
@@ -100,7 +109,7 @@ function version() {
  * `{ scrub, leaks }` for [projectDir]: `scrub` takes the project's paths and terms out of a text,
  * and `leaks` names those a text still holds.
  */
-async function scrubberFor(projectDir) {
+async function scrubberFor(projectDir, top) {
   const { config, errors } = await loadConfig(projectDir, PLUGIN_ROOT)
   if (errors) throw new Stop(`the project config doesn't load, so the scrub can't know its terms:\n${errors.join('\n')}`)
   const redact = config?.contextErrors.filter((error) => /^report[.:]/.test(error)) ?? []
@@ -116,7 +125,7 @@ async function scrubberFor(projectDir) {
       .sort((a, b) => b.root.length - a.root.length)
       .map((stack) => ({ label: stack.root, pattern: new RegExp(`(?<![\\w./-])${escapeRegex(stack.root)}(?=/)`, 'g'), to: stack.pack })),
   ]
-  const terms = projectTerms(projectDir, config).map((term) => new RegExp(`(?<![A-Za-z0-9])${escapeRegex(term)}(?![A-Za-z0-9])`, 'gi'))
+  const terms = projectTerms(projectDir, top, config).map((term) => new RegExp(`(?<![A-Za-z0-9])${escapeRegex(term)}(?![A-Za-z0-9])`, 'gi'))
   const kept = ownNames().map((name) => new RegExp(`(?<![\\w-])${escapeRegex(name)}(?![\\w-])`, 'g'))
   // skrymer-ai's own names are held out of the text while the terms are taken out, then put back.
   // Each is held as one private-use character, which no term can match.
@@ -163,9 +172,10 @@ const entries = (dir) => {
 }
 
 /** The terms that identify the project, longest first so a name is taken out before a part of it. */
-function projectTerms(projectDir, config) {
+function projectTerms(projectDir, top, config) {
   const roots = (config?.stacks ?? []).map((stack) => stack.root).filter(Boolean)
-  const terms = [basename(projectDir), ...remoteNames(projectDir), ...(config?.report.redact ?? [])]
+  // The repo's own folder too, which names a monorepo holding the project.
+  const terms = [basename(projectDir), basename(top), ...remoteNames(projectDir), ...(config?.report.redact ?? [])]
   for (const root of ['', ...roots]) {
     if (root) terms.push(basename(root))
     terms.push(...packageNames(join(projectDir, root)), ...gradleNames(join(projectDir, root)))
