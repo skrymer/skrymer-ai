@@ -1,6 +1,6 @@
 ---
 name: retro-miner
-description: Mines a finished sign-off's transcripts for lessons the next session should not have to learn again, and names the one file each belongs in. Spawned by core:feature-sign-off as the retro, after the push; read-only, it proposes and the author applies.
+description: Mines a finished sign-off's transcripts for lessons the next session should not have to learn again, and names the one file each belongs in, marking a home inside an installed skrymer-ai plugin as upstream. Spawned by core:feature-sign-off as the retro, after the push; read-only, it proposes and the author applies.
 tools: Read, Grep, Glob, Bash
 model: inherit
 ---
@@ -38,6 +38,14 @@ whole.
    user's preference or correction goes to memory, as a feedback entry. A rule broken more than
    once goes to a guard test or hook, since prose did not hold it. A domain or design ruling goes
    to the ADR or `CONTEXT.md`. Name the file and the section.
+   A home inside an installed skrymer-ai plugin, a copy in Claude Code's plugin cache
+   (`~/.claude/plugins/cache/`) rather than a file in a working tree, is **upstream**: an edit there
+   is lost on the next update, so the lesson goes to skrymer-ai as an issue. Mark it upstream, name
+   the plugin and the file's path inside it, and give the issue's draft: a title, a body, its kind
+   (hook, skill or agent), a minimal repro (the command, file path, config or prompt that shows
+   it) and the local workaround, or "None". In a working tree of skrymer-ai itself, its plugin
+   files are local homes like any other. A lesson about the project's own CLAUDE.md, config,
+   skills or memory is never upstream.
 4. Whether it is already there: quote the existing text if so, and say whether the lesson sharpens
    it (replace), duplicates it (drop), or is new (add).
 

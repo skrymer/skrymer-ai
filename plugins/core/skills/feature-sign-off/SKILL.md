@@ -31,7 +31,8 @@ and send its output exactly as printed, never retyped or added to
 Scripts do the bookkeeping, from the project root, where `<scripts>` is `<base>/../../scripts`
 and `<base>` is this skill's base directory: `sign-off.mjs` (the plan and the check),
 `brief.mjs` (each brief), `transcript.mjs` (what each agent was sent and returned),
-`red-proof.mjs` (the red that pins a fix) and `pack-lint.mjs` (the pack's bookkeeping). Never
+`red-proof.mjs` (the red that pins a fix), `pack-lint.mjs` (the pack's bookkeeping) and
+`report.mjs` (a lesson filed upstream). Never
 retype their steps as shell: scripts do the sign-off's bookkeeping, and agents and the user do
 its judging.
 
@@ -203,8 +204,17 @@ isn't done.
    one, noting the gates that ran.
 3. **Retro.** Spawn the **retro miner** (`core:retro-miner`) with every transcript report, the pack
    and the base. It proposes lessons, each with evidence and the one file it belongs in. You apply
-   them: a skill or hook edit goes on its own branch and PR, never onto the feature branch, and a
-   memory entry is written directly. "Nothing worth recording" is a result.
+   the local ones: a skill or hook edit goes on its own branch and PR, never onto the feature
+   branch, and a memory entry is written directly. "Nothing worth recording" is a result.
+   An **upstream** lesson, whose home is a skrymer-ai plugin's cached copy, is never edited there.
+   It goes to skrymer-ai as an issue, one at a time (skrymer-ai ADR 0017):
+   1. Write the miner's draft as JSON (`title`, `body`, `kind`, `plugin`, `repro`, `workaround`)
+      to a file in the session's scratch space, and run `report.mjs draft <file>`.
+   2. Show the user the scrubbed draft exactly as printed, and ask whether to file it, edit it
+      or drop it. Nothing is filed without their yes; a dropped draft is not filed.
+   3. On a yes, write the approved `{ title, body }`, with the user's edits, to a file and run
+      `report.mjs file <file>`. Relay its output: the issue's link, the term it found left in an
+      edited text (take it out and ask again), or the text to file by hand when `gh` failed.
 
 ## Report
 
