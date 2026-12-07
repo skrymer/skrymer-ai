@@ -192,6 +192,7 @@ test('a repo without them gets a workflow section in CLAUDE.md, an empty glossar
   // Then it creates the workflow section, an empty glossary named after the repo, and a kept ADR directory
   const section = changeTo(plan, 'CLAUDE.md').after
   assert.match(section, /^<!-- skrymer-ai:start -->\n## Workflow\n[^]+\n<!-- skrymer-ai:end -->\n$/)
+  assert.match(section, /^- Before committing, sign the change off with `\/core:feature-sign-off`\. Nothing is pushed unsigned\.$/m)
   assert.equal(changeTo(plan, 'CONTEXT.md').after, `# ${basename(repo)}\n\n## Language\n`)
   assert.equal(changeTo(plan, 'docs/adr/.gitkeep').after, '')
 })
@@ -320,7 +321,7 @@ test('the plan reads as the stacks found, then a diff of each change', () => {
   assert.equal(status, 0)
   assert.match(stdout, /^Stacks found:\n- kotlin-spring: api\n\n/)
   assert.match(stdout, /\n--- \/dev\/null\n\+\+\+ b\/\.claude\/skrymer-ai\.config\.mjs\n@@ -0,0 \+1,7 @@\n\+import \{ defineConfig \} from 'skrymer-ai'\n/)
-  assert.match(stdout, /\n--- a\/CLAUDE\.md\n\+\+\+ b\/CLAUDE\.md\n@@ -1 \+1,12 @@\n # Acme\n\+\n\+<!-- skrymer-ai:start -->\n/)
+  assert.match(stdout, /\n--- a\/CLAUDE\.md\n\+\+\+ b\/CLAUDE\.md\n@@ -1 \+1,13 @@\n # Acme\n\+\n\+<!-- skrymer-ai:start -->\n/)
   assert.match(stdout, /\n--- a\/api\/probity\.config\.ts\n\+\+\+ \/dev\/null\n@@ -1 \+0,0 @@\n-export default \{\}\n/)
 })
 
