@@ -40,6 +40,7 @@ This project follows the skrymer-ai workflow. Its specifics (stack roots, TDD-ga
 - Settle a plan by talking it through (\`/core:grill-with-docs\`), not with plan mode. Terms go in \`CONTEXT.md\`, decisions in \`docs/adr/\`.
 - Turn a settled plan into an epic (\`/core:to-epic\`) and vertical-slice issues (\`/core:to-issues\`).
 - Fix a bug by reproducing it first (\`/core:diagnose\`), and hand work over with \`/core:handoff\`.
+- Before committing, sign the change off with \`/core:feature-sign-off\`. Nothing is pushed unsigned.
 ${SECTION_END}
 `
 
