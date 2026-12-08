@@ -17,20 +17,25 @@ export const ARCHITECTURE = /^(?:the[-\s]+)?architecture\b/i
 export const RECORDED = ['App profile', 'Quality attributes']
 export const NOT_RECORDED = 'Not recorded.'
 
+/** Reads a project's files from its working tree: `list` names a directory's entries, none when it doesn't exist. */
+export const fromDisk = (projectDir) => ({
+  list: (dir) => (existsSync(join(projectDir, dir)) ? readdirSync(join(projectDir, dir)) : []),
+  read: (path) => readFileSync(join(projectDir, path), 'utf8'),
+})
+
 /**
  * The project's architecture ADR, `{ path, text }`: the newest ADR whose slug or title starts with
- * "architecture", whatever it says. `{ unreadable }` when the ADR directory or that ADR can't be
- * read, and null when there is none.
+ * "architecture", whatever it says, read through [files] (the working tree by default). `{
+ * unreadable }` when the ADR directory or that ADR can't be read, and null when there is none.
  */
-export function existingArchitectureAdr(projectDir) {
-  const dir = join(projectDir, ADR_DIR)
+export function existingArchitectureAdr(projectDir, files = fromDisk(projectDir)) {
   let path = ADR_DIR
   try {
-    const adrs = existsSync(dir) ? readdirSync(dir).filter((file) => ADR_FILE.test(file)) : []
+    const adrs = files.list(ADR_DIR).filter((file) => ADR_FILE.test(file))
     const numbered = adrs.sort((a, b) => Number(ADR_FILE.exec(a)[1]) - Number(ADR_FILE.exec(b)[1]))
     for (const file of numbered.reverse()) {
       path = join(ADR_DIR, file)
-      const text = readFileSync(join(projectDir, path), 'utf8')
+      const text = files.read(path)
       if (isArchitecture(file, text)) return { path, text }
     }
     return null
@@ -45,7 +50,8 @@ export function unrecorded(text) {
   const sections = adrSections(text)
   return RECORDED.filter((heading) => {
     const content = sections.get(heading.toLowerCase())
-    return !content || content.startsWith(NOT_RECORDED)
+    // Not recorded in any emphasis or case, with or without its full stop.
+    return !content || /^[\s*_]*not recorded\b/i.test(content)
   })
 }
 
@@ -71,21 +77,11 @@ export function chosenVariants(text) {
   return Object.fromEntries([...section.matchAll(line)].map(([, pack, variant]) => [pack.toLowerCase(), variant.toLowerCase()]))
 }
 
-/**
- * The step by hand for the architecture ADR at [path] holding [text] when it doesn't record what the
- * architecture is chosen from: a section among RECORDED that is missing, empty or marked not recorded.
- * Null when both are recorded. Headings match in any case, and fenced blocks are skipped.
- */
-
 /** Where a new architecture ADR goes, after the ADR directory's numbered [adrs]. */
 export const nextArchitectureAdr = (adrs) => join(ADR_DIR, `${String(Math.max(0, ...adrs.map((file) => Number(ADR_FILE.exec(file)[1]))) + 1).padStart(4, '0')}-architecture.md`)
 
-/** [roots] as the ADR and the grill name them. */
-
-/** The architecture variants [pack] declares among [packs], and its directory. */
-
 /** The numbered ADR files in the project's ADR directory, none when it doesn't exist. */
-export const adrFiles = (projectDir) => (existsSync(join(projectDir, ADR_DIR)) ? readdirSync(join(projectDir, ADR_DIR)).filter((file) => ADR_FILE.test(file)) : [])
+export const adrFiles = (projectDir) => fromDisk(projectDir).list(ADR_DIR).filter((file) => ADR_FILE.test(file))
 
 /** Whether the ADR [file] holding [text] is the architecture ADR, by its slug or by its title less any number. */
 export function isArchitecture(file, text) {

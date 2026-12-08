@@ -17,7 +17,7 @@ import { basename, dirname, isAbsolute, join, relative, sep } from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 import { TOOLCHAINS } from './toolchains.mjs'
 import { unifiedDiff } from './unified-diff.mjs'
-import { ADR_DIR, ADR_FILE, NOT_RECORDED, RECORDED, adrFiles, chosenVariants, existingArchitectureAdr, nextArchitectureAdr, unrecorded } from './architecture-adr.mjs'
+import { ADR_DIR, NOT_RECORDED, RECORDED, adrFiles, chosenVariants, existingArchitectureAdr, nextArchitectureAdr, unrecorded } from './architecture-adr.mjs'
 import { CONFIG_PATH, STAGED, availablePacks, loadConfig, loadPack, mergeConfig, packDir, readIn } from './config.mjs'
 
 const PLUGIN_ROOT = join(dirname(fileURLToPath(import.meta.url)), '..')
@@ -154,6 +154,11 @@ async function loadPacks() {
   return packs
 }
 
+/**
+ * The step by hand for the architecture ADR at [path] holding [text] when it doesn't record what the
+ * architecture is chosen from: a section among RECORDED that is missing, empty or marked not recorded.
+ * Null when both are recorded. Headings match in any case, and fenced blocks are skipped.
+ */
 function unchosen(path, text) {
   const missing = unrecorded(text)
   if (!missing.length) return null
@@ -161,8 +166,10 @@ function unchosen(path, text) {
   return { path, todo: `the ${what} ${missing.length > 1 || missing[0] === 'Quality attributes' ? 'are' : 'is'} not recorded, so the architecture was not chosen for this app. Run /core:architecture to choose it; it amends this ADR.` }
 }
 
+/** [roots] as the ADR and the grill name them. */
 const namedRoots = (roots) => roots.map((root) => (root ? `\`${root}\`` : 'the project root')).join(', ')
 
+/** The architecture variants [pack] declares among [packs], and its directory. */
 function variantsOf(packs, pack) {
   const { dir, fragment } = packs.find(({ name }) => name === pack) ?? {}
   return { home: dir, variants: fragment?.architectures ?? [] }

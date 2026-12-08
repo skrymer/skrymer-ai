@@ -75,7 +75,7 @@ async function main(argv, projectDir) {
   }
   if (wanted.includes('principles')) filled.principles = PRINCIPLES
   if (wanted.includes('playbooks')) filled.playbooks = await playbooks(projectDir, branch, commit)
-  if (wanted.includes('qualities')) filled.qualities = qualities(projectDir)
+  if (wanted.includes('qualities')) filled.qualities = qualities(projectDir, branch, commit)
   if (wanted.includes('findings')) filled.findings = existsSync(join(branch.top, LOGS)) ? join(branch.top, LOGS) : 'none'
   mkdirSync(join(out, 'briefs'), { recursive: true })
   if (wanted.includes('diff')) {
@@ -100,14 +100,30 @@ async function playbooks(projectDir, { top, base, git }, commit) {
 }
 
 /**
- * Where the quality attributes the design reviewer judges against are recorded: the architecture
- * ADR's Quality attributes section, or "none recorded" when there is no ADR or it records no
- * targets, so the reviewer has none to invent.
+ * Where the quality attributes the design reviewer judges against are recorded, as [commit] has
+ * them: the architecture ADR's Quality attributes section, by absolute path, or "none recorded"
+ * when no folder from [projectDir] up to the repo's top holds an architecture ADR or it records
+ * no targets, so the reviewer has none to invent. An ADR that can't be read is named as such.
  */
-function qualities(projectDir) {
-  const adr = existingArchitectureAdr(projectDir)
-  if (!adr?.text || unrecorded(adr.text).includes('Quality attributes')) return 'none recorded, so judge against no NFR target'
-  return `${adr.path}, under Quality attributes`
+function qualities(projectDir, { top, git }, commit) {
+  for (let dir = relative(top, projectDir); ; dir = dirname(dir)) {
+    const at = (path) => join(dir === '.' ? '' : dir, path)
+    let adr
+    try {
+      adr = existingArchitectureAdr(dir, {
+        list: (path) => git('ls-tree', '--name-only', `${commit}:${at(path)}`).split('\n').filter(Boolean),
+        read: (path) => git('show', `${commit}:${at(path)}`),
+      })
+    } catch {
+      adr = null
+    }
+    if (adr?.text) {
+      if (unrecorded(adr.text).includes('Quality attributes')) break
+      return `${join(top, at(adr.path))}, under Quality attributes`
+    }
+    if (dir === '.' || dir === '') break
+  }
+  return 'none recorded, so judge against no NFR target'
 }
 
 /** [agent]'s template with the shared opening in place of `{opening}`, or a Stop naming the templates there are. */
