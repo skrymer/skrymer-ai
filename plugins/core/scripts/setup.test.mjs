@@ -218,25 +218,90 @@ test('a project with no architecture ADR gets one built from each detected stack
   assert.match(adr.after, /^# Architecture\n/)
   for (const pack of ['kotlin-spring', 'react']) {
     const { title, doc } = await packArchitecture(pack)
+    const [, heading] = doc.match(/^# (.+)$/m)
+    const [firstRule] = doc.match(/^- \*\*.+$/m)
     assert.ok(adr.after.includes(`## ${title}`), `${pack} heading`)
-    assert.ok(adr.after.includes(doc.replace(/^# .*\n+/, '').trim()), `${pack} rules`)
+    assert.ok(adr.after.includes(firstRule), `${pack} rules`)
+    assert.ok(!adr.after.includes(`# ${heading}`), `${pack} doc's own heading is left out`)
   }
   assert.match(adr.after, /^Roots: `api`\.$/m)
   assert.match(adr.after, /^Roots: `web`\.$/m)
   assert.equal(changeTo(plan, 'docs/adr/.gitkeep'), undefined)
 })
 
-test('the architecture ADR takes the next free number, and an ADR already about architecture is left alone, edited or not', () => {
-  // Given one repo with two unrelated ADRs, and one whose ADR on its architecture says something of its own
+test('the architecture ADR takes the next free number, counting ADRs numbered with any width', () => {
+  // Given one repo with ADRs up to 0004, one numbered with three digits, and one started by adr-tools
   const numbered = fixtureRepo({ 'build.gradle.kts': SPRING_BUILD, 'docs/adr/0001-use-kotlin.md': '# Use Kotlin\n', 'docs/adr/0004-money.md': '# Money\n' })
-  const decided = fixtureRepo({ 'build.gradle.kts': SPRING_BUILD, 'docs/adr/0003-our-architecture-is-layered.md': '# Layers\n\nOur own words.\n' })
+  const narrow = fixtureRepo({ 'build.gradle.kts': SPRING_BUILD, 'docs/adr/001-use-kotlin.md': '# Use Kotlin\n' })
+  const adrTools = fixtureRepo({ 'build.gradle.kts': SPRING_BUILD, 'docs/adr/0001-record-architecture-decisions.md': '# 1. Record architecture decisions\n' })
 
   // When each plans
-  const [a, b] = [numbered, decided].map(planOf)
+  const [a, b, c] = [numbered, narrow, adrTools].map(planOf)
 
-  // Then the first gets ADR 0005, and the second gets none
+  // Then each gets the architecture ADR at the next number: adr-tools' first ADR records how decisions are kept, not the architecture
   assert.equal(changeTo(a, 'docs/adr/0005-architecture.md')?.action, 'create')
-  assert.deepEqual(b.changes.map((change) => change.path).filter((path) => path.startsWith('docs/')), [])
+  assert.equal(changeTo(b, 'docs/adr/0002-architecture.md')?.action, 'create')
+  assert.equal(changeTo(c, 'docs/adr/0002-architecture.md')?.action, 'create')
+})
+
+test('an ADR whose name or title starts with "architecture" is the architecture ADR, and is left alone, edited or not', () => {
+  // Given one repo whose architecture ADR was renamed and rewritten, and one whose ADR is titled for it under another name
+  const renamed = fixtureRepo({ 'build.gradle.kts': SPRING_BUILD, 'docs/adr/0003-architecture-is-layered.md': '# Layers\n\nOur own words.\n' })
+  const titled = fixtureRepo({ 'build.gradle.kts': SPRING_BUILD, 'docs/adr/0007-modular-monolith.md': '# 7. Architecture: a modular monolith\n' })
+
+  // When each plans
+  const plans = [renamed, titled].map(planOf)
+
+  // Then neither gets another
+  for (const plan of plans) assert.deepEqual(plan.changes.map((change) => change.path).filter((path) => path.startsWith('docs/')), [])
+})
+
+test('the architecture ADR covers each stack the project config lists, detected or not, and names a root at the top as the project root', () => {
+  // Given a config listing a Spring Boot root at the top and a react root whose package.json detection doesn't recognise
+  const repo = fixtureRepo({
+    'build.gradle.kts': SPRING_BUILD,
+    'web/package.json': '{ "name": "web" }\n',
+    'web/playwright.config.ts': '',
+    '.claude/skrymer-ai.config.mjs': "import { defineConfig } from 'skrymer-ai'\n\nexport default defineConfig({ stacks: { 'kotlin-spring': { roots: ['.'] }, react: { roots: ['web'] } } })\n",
+  })
+
+  // When the planner plans
+  const adr = changeTo(planOf(repo), 'docs/adr/0001-architecture.md')
+
+  // Then both stacks have a section, the top-level one named as the project root
+  assert.match(adr?.after ?? '', /^Roots: the project root\.$/m)
+  assert.match(adr.after, /^Roots: `web`\.$/m)
+})
+
+test('an ADR directory setup cannot read is reported, and no architecture ADR is planned over it', () => {
+  // Given a Spring Boot repo whose ADR directory no one may read
+  const repo = fixtureRepo({ 'build.gradle.kts': SPRING_BUILD, 'docs/adr/0001-use-kotlin.md': '# Use Kotlin\n' })
+  chmodSync(join(repo, 'docs', 'adr'), 0o000)
+
+  // When the planner plans
+  let plan
+  try {
+    plan = planOf(repo)
+  } finally {
+    chmodSync(join(repo, 'docs', 'adr'), 0o755)
+  }
+
+  // Then the directory is named as unreadable, and nothing is planned in it
+  assert.deepEqual(plan.unreadable, [{ path: 'docs/adr', code: 'EACCES' }])
+  assert.deepEqual(plan.changes.map((change) => change.path).filter((path) => path.startsWith('docs/')), [])
+})
+
+test('each stack pack declares a default architecture, whose doc opens with its heading and states its rules', async () => {
+  // Given the stack packs
+  for (const pack of ['kotlin-spring', 'react']) {
+    // When each one's declared architecture is read
+    const { title, doc } = await packArchitecture(pack)
+
+    // Then it has a title, and a doc with one heading and a list of rules for setup to put in the project's ADR
+    assert.ok(title.trim(), pack)
+    assert.match(doc, /^# .+\n\n/, pack)
+    assert.match(doc, /^- \*\*.+\*\*/m, pack)
+  }
 })
 
 test('a project whose stacks declare no architecture gets no architecture ADR', () => {

@@ -6,7 +6,8 @@ compose features; shared code sits below them all.
 
 ```
 src/
-  pages/           one per route: composes features, holds no domain logic
+  pages/           one per route: composes features, holds no domain logic (in a framework
+                   with file routing, its route files instead: Next.js app/, Remix routes/)
   features/
     <feature>/
       index.ts     the feature's public interface: what other code may import
