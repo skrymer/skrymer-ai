@@ -96,8 +96,9 @@ Run only the selected ones, in this order. Act on what each surfaces before star
      Writing criteria yourself never is.
 
    They are all read-and-report, so they run side by side. **Edit nothing until every one has
-   returned**, so each judged the code it was pointed at. Then copy every finding into the pack,
-   a nit included, split into one row per remedy before any resolution is written.
+   returned**, so each judged the code it was pointed at. Then, before any fix, write every
+   finding into the pack file, a nit included, one row per remedy with its resolution cell
+   empty. Nothing that runs later holds the rows back.
 
    **Acting on what the judging message returned:**
 
