@@ -18,6 +18,11 @@ project config's `tdd.ignore`.
 
 ## Architecture rules
 
+The default layout and its dependency rules are in
+[references/architecture.md](references/architecture.md). Setup records them in the project's
+architecture ADR, which is the project's to change and wins where the two differ. The rules
+below hold within that layout.
+
 - **Present, don't compute.** Every derived number and domain verdict comes from the
   backend API. Never re-derive a domain rule in a component. Pure presentation helpers live in
   `src/utils/`, and components render the values the API sends.

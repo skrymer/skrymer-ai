@@ -13,6 +13,11 @@ this one.
 
 ## Architecture rules
 
+The default layout and its dependency rules are in
+[references/architecture.md](references/architecture.md). Setup records them in the project's
+architecture ADR, which is the project's to change and wins where the two differ. The rules
+below hold within that layout.
+
 - **Rich domain model.** Invariants live in the domain type, in an `init` block or a
   factory, and behaviour lives with the data it acts on. Services orchestrate across
   aggregates and are never the home of a rule. The domain layer stays free of persistence

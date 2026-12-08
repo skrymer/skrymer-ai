@@ -9,8 +9,11 @@
  * `lint` or `test` replaces the pack's. `ci` gives the GitHub Actions steps a CI job takes in
  * the root before its `check`: the JDK the build's toolchain names, else 21, and Gradle with its
  * cache.
+ * `architecture` names the stack's default architecture and the doc stating its rules, which
+ * `/core:setup` writes into a project's architecture ADR when it has none.
  */
 export default {
+  architecture: { title: 'Kotlin / Spring backend: domain modules, each with a pure core', doc: 'skills/backend-dev/references/architecture.md' },
   detect: { files: ['build.gradle.kts', 'build.gradle'], contains: /org\.springframework\.boot/ },
   lsp: ['kotlin-lsp@claude-plugins-official'],
   check: [['./gradlew', 'build']],

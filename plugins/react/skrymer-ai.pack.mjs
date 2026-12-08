@@ -13,6 +13,8 @@
  * `lint` or `test` replaces the pack's and runs as written. A root on shadcn/ui (a `components.json`)
  * gets shadcn's own skill, installed from upstream at its latest (ADR 0015), and the TDD gate leaves
  * the components shadcn copies in alone.
+ * `architecture` names the stack's default architecture and the doc stating its rules, which
+ * `/core:setup` writes into a project's architecture ADR when it has none.
  */
 const prettier = ['pnpm', 'exec', 'prettier', '--write', '--log-level', 'warn']
 
@@ -21,6 +23,7 @@ const DIRS = ['src', 'app', 'pages', 'components', 'hooks', 'lib', 'utils']
 const SOURCE = DIRS.map((dir) => `${dir}/**/*.{ts,tsx,js,jsx}`)
 
 export default {
+  architecture: { title: 'React frontend: feature folders, each behind a public index', doc: 'skills/frontend-dev/references/architecture.md' },
   detect: { files: ['package.json'], contains: /"(?:dependencies|devDependencies)"\s*:\s*\{[^}]*"react"\s*:/ },
   lsp: ['typescript-lsp@claude-plugins-official'],
   toolchain: 'node',

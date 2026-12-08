@@ -43,6 +43,14 @@ function planOf(repo) {
 
 const changeTo = (plan, path) => plan.changes.find((change) => change.path === path)
 
+const PLUGINS = join(dirname(fileURLToPath(import.meta.url)), '..', '..')
+
+/** [pack]'s declared default architecture: its title, and the text of its doc. */
+async function packArchitecture(pack) {
+  const { title, doc } = (await import(join(PLUGINS, pack, 'skrymer-ai.pack.mjs'))).default.architecture
+  return { title, doc: readFileSync(join(PLUGINS, pack, doc), 'utf8') }
+}
+
 /** Adopts the plan in [repo] as the skill does: `apply`, then the settings the user approves writing. */
 function adopt(repo) {
   const settings = changeTo(planOf(repo), '.claude/settings.json')
@@ -89,7 +97,7 @@ test('applying the plan writes all but the settings, which Claude Code protects,
   assert.equal(applied.status, 0, applied.stderr)
   assert.equal(
     applied.stdout,
-    'Wrote .claude/skrymer-ai.config.mjs, CLAUDE.md, CONTEXT.md, docs/adr/.gitkeep, .githooks/pre-commit, .github/workflows/skrymer-ai.yml.\n' +
+    'Wrote .claude/skrymer-ai.config.mjs, CLAUDE.md, CONTEXT.md, docs/adr/0001-architecture.md, .githooks/pre-commit, .github/workflows/skrymer-ai.yml.\n' +
       'Left .claude/settings.json: Claude Code protects it, so write it with the Write tool and the content `plan --json` gives.\n'
   )
   assert.deepEqual(planOf(repo).changes.map((change) => change.path), ['.claude/settings.json'])
@@ -182,19 +190,129 @@ test('an existing project config is left as written', () => {
   assert.equal(changeTo(plan, '.claude/skrymer-ai.config.mjs'), undefined)
 })
 
-test('a repo without them gets a workflow section in CLAUDE.md, an empty glossary and an ADR directory', () => {
+test('a repo without them gets a workflow section in CLAUDE.md, an empty glossary and its first ADR', () => {
   // Given a repo with no CLAUDE.md, glossary or ADR directory
   const repo = fixtureRepo({ 'build.gradle.kts': SPRING_BUILD })
 
   // When the planner plans
   const plan = planOf(repo)
 
-  // Then it creates the workflow section, an empty glossary named after the repo, and a kept ADR directory
+  // Then it creates the workflow section, an empty glossary named after the repo, and the architecture ADR
   const section = changeTo(plan, 'CLAUDE.md').after
   assert.match(section, /^<!-- skrymer-ai:start -->\n## Workflow\n[^]+\n<!-- skrymer-ai:end -->\n$/)
   assert.match(section, /^- Before committing, sign the change off with `\/core:feature-sign-off`\. Nothing is pushed unsigned\.$/m)
   assert.equal(changeTo(plan, 'CONTEXT.md').after, `# ${basename(repo)}\n\n## Language\n`)
-  assert.equal(changeTo(plan, 'docs/adr/.gitkeep').after, '')
+  assert.equal(changeTo(plan, 'docs/adr/0001-architecture.md').action, 'create')
+})
+
+test('a project with no architecture ADR gets one built from each detected stack’s default architecture', async () => {
+  // Given a Spring Boot root at api/ and a React root at web/, and no ADR directory
+  const repo = fixtureRepo({ 'api/build.gradle.kts': SPRING_BUILD, 'web/package.json': '{ "dependencies": { "react": "^19.0.0" } }\n', 'web/playwright.config.ts': '' })
+
+  // When the planner plans
+  const plan = planOf(repo)
+
+  // Then it creates the first ADR, holding each stack's default under a heading naming its roots, and no .gitkeep
+  const adr = changeTo(plan, 'docs/adr/0001-architecture.md')
+  assert.equal(adr?.action, 'create')
+  assert.match(adr.after, /^# Architecture\n/)
+  for (const pack of ['kotlin-spring', 'react']) {
+    const { title, doc } = await packArchitecture(pack)
+    const [, heading] = doc.match(/^# (.+)$/m)
+    const [firstRule] = doc.match(/^- \*\*.+$/m)
+    assert.ok(adr.after.includes(`## ${title}`), `${pack} heading`)
+    assert.ok(adr.after.includes(firstRule), `${pack} rules`)
+    assert.ok(!adr.after.includes(`# ${heading}`), `${pack} doc's own heading is left out`)
+  }
+  assert.match(adr.after, /^Roots: `api`\.$/m)
+  assert.match(adr.after, /^Roots: `web`\.$/m)
+  assert.equal(changeTo(plan, 'docs/adr/.gitkeep'), undefined)
+})
+
+test('the architecture ADR takes the next free number, counting ADRs numbered with any width', () => {
+  // Given one repo with ADRs up to 0004, one numbered with three digits, and one started by adr-tools
+  const numbered = fixtureRepo({ 'build.gradle.kts': SPRING_BUILD, 'docs/adr/0001-use-kotlin.md': '# Use Kotlin\n', 'docs/adr/0004-money.md': '# Money\n' })
+  const narrow = fixtureRepo({ 'build.gradle.kts': SPRING_BUILD, 'docs/adr/001-use-kotlin.md': '# Use Kotlin\n' })
+  const adrTools = fixtureRepo({ 'build.gradle.kts': SPRING_BUILD, 'docs/adr/0001-record-architecture-decisions.md': '# 1. Record architecture decisions\n' })
+
+  // When each plans
+  const [a, b, c] = [numbered, narrow, adrTools].map(planOf)
+
+  // Then each gets the architecture ADR at the next number: adr-tools' first ADR records how decisions are kept, not the architecture
+  assert.equal(changeTo(a, 'docs/adr/0005-architecture.md')?.action, 'create')
+  assert.equal(changeTo(b, 'docs/adr/0002-architecture.md')?.action, 'create')
+  assert.equal(changeTo(c, 'docs/adr/0002-architecture.md')?.action, 'create')
+})
+
+test('an ADR whose name or title starts with "architecture" is the architecture ADR, and is left alone, edited or not', () => {
+  // Given one repo whose architecture ADR was renamed and rewritten, and one whose ADR is titled for it under another name
+  const renamed = fixtureRepo({ 'build.gradle.kts': SPRING_BUILD, 'docs/adr/0003-architecture-is-layered.md': '# Layers\n\nOur own words.\n' })
+  const titled = fixtureRepo({ 'build.gradle.kts': SPRING_BUILD, 'docs/adr/0007-modular-monolith.md': '# 7. Architecture: a modular monolith\n' })
+
+  // When each plans
+  const plans = [renamed, titled].map(planOf)
+
+  // Then neither gets another
+  for (const plan of plans) assert.deepEqual(plan.changes.map((change) => change.path).filter((path) => path.startsWith('docs/')), [])
+})
+
+test('the architecture ADR covers each stack the project config lists, detected or not, and names a root at the top as the project root', () => {
+  // Given a config listing a Spring Boot root at the top and a react root whose package.json detection doesn't recognise
+  const repo = fixtureRepo({
+    'build.gradle.kts': SPRING_BUILD,
+    'web/package.json': '{ "name": "web" }\n',
+    'web/playwright.config.ts': '',
+    '.claude/skrymer-ai.config.mjs': "import { defineConfig } from 'skrymer-ai'\n\nexport default defineConfig({ stacks: { 'kotlin-spring': { roots: ['.'] }, react: { roots: ['web'] } } })\n",
+  })
+
+  // When the planner plans
+  const adr = changeTo(planOf(repo), 'docs/adr/0001-architecture.md')
+
+  // Then both stacks have a section, the top-level one named as the project root
+  assert.match(adr?.after ?? '', /^Roots: the project root\.$/m)
+  assert.match(adr.after, /^Roots: `web`\.$/m)
+})
+
+test('an ADR directory setup cannot read is reported, and no architecture ADR is planned over it', () => {
+  // Given a Spring Boot repo whose ADR directory no one may read
+  const repo = fixtureRepo({ 'build.gradle.kts': SPRING_BUILD, 'docs/adr/0001-use-kotlin.md': '# Use Kotlin\n' })
+  chmodSync(join(repo, 'docs', 'adr'), 0o000)
+
+  // When the planner plans
+  let plan
+  try {
+    plan = planOf(repo)
+  } finally {
+    chmodSync(join(repo, 'docs', 'adr'), 0o755)
+  }
+
+  // Then the directory is named as unreadable, and nothing is planned in it
+  assert.deepEqual(plan.unreadable, [{ path: 'docs/adr', code: 'EACCES' }])
+  assert.deepEqual(plan.changes.map((change) => change.path).filter((path) => path.startsWith('docs/')), [])
+})
+
+test('each stack pack declares a default architecture, whose doc opens with its heading and states its rules', async () => {
+  // Given the stack packs
+  for (const pack of ['kotlin-spring', 'react']) {
+    // When each one's declared architecture is read
+    const { title, doc } = await packArchitecture(pack)
+
+    // Then it has a title, and a doc with one heading and a list of rules for setup to put in the project's ADR
+    assert.ok(title.trim(), pack)
+    assert.match(doc, /^# .+\n\n/, pack)
+    assert.match(doc, /^- \*\*.+\*\*/m, pack)
+  }
+})
+
+test('a project whose stacks declare no architecture gets no architecture ADR', () => {
+  // Given a repo holding only a Playwright config
+  const repo = fixtureRepo({ 'playwright.config.ts': '' })
+
+  // When the planner plans
+  const plan = planOf(repo)
+
+  // Then it plans no ADR, only the kept ADR directory
+  assert.deepEqual(plan.changes.map((change) => change.path).filter((path) => path.startsWith('docs/')), ['docs/adr/.gitkeep'])
 })
 
 test('an existing CLAUDE.md keeps its own text, with a stale workflow section replaced where it stands', () => {
@@ -210,11 +328,11 @@ test('an existing CLAUDE.md keeps its own text, with a stale workflow section re
   // When the planner plans
   const plan = planOf(repo)
 
-  // Then only the section is replaced, and the glossary and ADRs are left alone
+  // Then only the section is replaced, and the glossary and ADRs are left alone beside the new architecture ADR
   assert.equal(changeTo(plan, 'CLAUDE.md').after, `# Acme\n\nIntro.\n\n${fresh}\n## Our rules\n`)
   assert.deepEqual(
     plan.changes.map((change) => change.path).filter((path) => path === 'CONTEXT.md' || path.startsWith('docs/')),
-    []
+    ['docs/adr/0002-architecture.md']
   )
 })
 
@@ -298,7 +416,7 @@ test('check reports each drift without writing: a pending change, an unlisted ro
     '- .claude/settings.json: setup would create it.',
     '- CLAUDE.md: setup would create it.',
     '- CONTEXT.md: setup would create it.',
-    '- docs/adr/.gitkeep: setup would create it.',
+    '- docs/adr/0001-architecture.md: setup would create it.',
     '- app/probity.config.ts: setup would delete it.',
     `- admin/playwright.config.ts: ${PLAYWRIGHT_TODO}`,
     `- app/playwright.config.ts: ${PLAYWRIGHT_TODO}`,
@@ -363,7 +481,7 @@ test('a file setup cannot read, such as settings a sandbox hides, is reported wh
   assert.deepEqual(plan.unreadable, [{ path: '.claude/settings.json', code: 'EACCES' }])
   assert.deepEqual(
     plan.changes.map((change) => change.path),
-    ['.claude/skrymer-ai.config.mjs', 'CLAUDE.md', 'CONTEXT.md', 'docs/adr/.gitkeep', '.githooks/pre-commit', '.github/workflows/skrymer-ai.yml']
+    ['.claude/skrymer-ai.config.mjs', 'CLAUDE.md', 'CONTEXT.md', 'docs/adr/0001-architecture.md', '.githooks/pre-commit', '.github/workflows/skrymer-ai.yml']
   )
 })
 

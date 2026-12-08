@@ -143,19 +143,83 @@ class Unreadable extends Error {
 /** Directories no stack root sits inside. */
 const SKIPPED = new Set(['node_modules', 'build', 'dist', 'target', 'out'])
 
-/** Each available pack's name and default rule fragment. */
+/** Each available pack's name, directory and default rule fragment. */
 async function loadPacks() {
   const packs = []
   for (const name of availablePacks(PLUGIN_ROOT)) {
-    const fragment = await loadPack(packDir(PLUGIN_ROOT, name))
-    packs.push({ name, fragment })
+    const dir = packDir(PLUGIN_ROOT, name)
+    packs.push({ name, dir, fragment: await loadPack(dir) })
   }
   return packs
 }
 
-/** Every file under [dir], as project-relative paths, outside hidden and build directories. */
+const ADR_DIR = join('docs', 'adr')
+const ADR_FILE = /^(\d+)-(.*)\.md$/
+/** An ADR's slug or title that starts with this is the architecture ADR. adr-tools' "record architecture decisions" is not. */
+const ARCHITECTURE = /^(?:the[-\s]+)?architecture\b/i
+
+/**
+ * The architecture ADR to create, `{ path, content }`, built from the default architecture of
+ * each stack the project has (`stacks`, each `{ pack, roots }`), or null. None when an ADR whose
+ * slug or title starts with "architecture" already exists, whatever it says, or no stack's pack
+ * declares one. It takes the next free number. An ADR directory it cannot read goes to
+ * [unreadable], and nothing is planned in it.
+ */
+function architectureAdr(projectDir, stacks, packs, unreadable) {
+  const dir = join(projectDir, ADR_DIR)
+  let adrs = []
+  try {
+    adrs = existsSync(dir) ? readdirSync(dir).filter((file) => ADR_FILE.test(file)) : []
+    if (adrs.some((file) => isArchitecture(join(dir, file)))) return null
+  } catch (error) {
+    if (!['EACCES', 'EPERM'].includes(error.code)) throw error
+    unreadable.push({ path: ADR_DIR, code: error.code })
+    return null
+  }
+  const sections = stacks.flatMap(({ pack, roots }) => {
+    const { dir: home, fragment } = packs.find(({ name }) => name === pack) ?? {}
+    if (!fragment?.architecture) return []
+    const { title, doc } = fragment.architecture
+    const rules = readFileSync(join(home, doc), 'utf8').replaceAll('\r\n', '\n').replace(/^# .*\n+/, '').trim()
+    const named = roots.map((root) => (root ? `\`${root}\`` : 'the project root')).join(', ')
+    return [`## ${title}\n\nRoots: ${named}.\n\n${rules}\n`]
+  })
+  if (!sections.length) return null
+  const next = Math.max(0, ...adrs.map((file) => Number(ADR_FILE.exec(file)[1]))) + 1
+  const content = `# Architecture
+
+The structure the code keeps and the direction its dependencies point, one section per stack.
+Setup wrote it from the stack packs' defaults, and it is the project's to change: edit it here,
+and setup never rewrites it. Agents build to it, the sign-off judges a change against it, and
+architecture tests, where the project runs them, enforce what they can express.
+
+${sections.join('\n')}
+## Considered options
+
+- **Leaving the architecture to be inferred from the code.** An agent copies whatever patterns are
+  already there, uneven ones included, and a reviewer has no rule to cite.
+`
+  return { path: join(ADR_DIR, `${String(next).padStart(4, '0')}-architecture.md`), content }
+}
+
+/** Whether the ADR at [path] is the architecture ADR, by its slug or by its title less any number. */
+function isArchitecture(path) {
+  const [, , slug] = ADR_FILE.exec(basename(path))
+  if (ARCHITECTURE.test(slug)) return true
+  const title = /^#\s+(?:\d+\.\s*)?(.*)$/m.exec(readFileSync(path, 'utf8'))?.[1] ?? ''
+  return ARCHITECTURE.test(title)
+}
+
+/** Every file under [dir], as project-relative paths, outside hidden and build directories and those it cannot read. */
 function projectFiles(projectDir, dir = projectDir) {
-  return readdirSync(dir, { withFileTypes: true }).flatMap((entry) => {
+  let entries
+  try {
+    entries = readdirSync(dir, { withFileTypes: true })
+  } catch (error) {
+    if (dir !== projectDir && ['EACCES', 'EPERM'].includes(error.code)) return []
+    throw error
+  }
+  return entries.flatMap((entry) => {
     const path = join(dir, entry.name)
     if (entry.isDirectory()) return entry.name.startsWith('.') || SKIPPED.has(entry.name) ? [] : projectFiles(projectDir, path)
     return entry.isFile() ? [relative(projectDir, path)] : []
@@ -548,14 +612,19 @@ async function plan(projectDir) {
   const { git, hand } = lint.length ? activation(projectDir, place.top) : { git: [], hand: [] }
   if (place.offset) hand.push(...misplaced(projectDir))
   hand.push(...missingRequired(stacks))
+  const unreadable = []
+  // The stacks the config lists, which a detection miss can't drop, else the ones detected.
+  const listed = config ? Object.values(Object.groupBy(config.stacks, ({ pack }) => pack)).map((group) => ({ pack: group[0].pack, roots: group.map(({ root }) => root) })) : stacks
+  const adr = architectureAdr(projectDir, listed, packs, unreadable)
   const targets = {
     // An existing config is the project's own code; `check` reports what it lacks instead.
     [CONFIG_PATH]: (before) => before ?? projectConfig(stacks),
     [SETTINGS_PATH]: (before) => settings(stacks, before),
     'CLAUDE.md': claudeMd,
     'CONTEXT.md': (before) => before ?? `# ${basename(projectDir)}\n\n## Language\n`,
-    // Keeps an empty ADR directory in git; one that already holds decisions needs none.
-    [join('docs', 'adr', '.gitkeep')]: (before) => before ?? (existsSync(join(projectDir, 'docs', 'adr')) ? null : ''),
+    // Keeps an empty ADR directory in git; one that already holds decisions, or gets the architecture ADR, needs none.
+    [join(ADR_DIR, '.gitkeep')]: (before) => before ?? (existsSync(join(projectDir, ADR_DIR)) || adr ? null : ''),
+    ...(adr && { [adr.path]: (before) => before ?? adr.content }),
     [place.hook]: (before) => hook(before, lint, place),
     [place.workflow]: (before) => (github ? workflow(before, jobs, defaultBranch(projectDir), hand, place) : before),
   }
@@ -563,7 +632,6 @@ async function plan(projectDir) {
     if (PROBITY_CONFIG.test(basename(file))) targets[file] = () => null
     else if (basename(file) === 'package.json') targets[file] = (before) => (before.includes(PROBITY_PACKAGE) ? packageJson(before) : before)
   }
-  const unreadable = []
   const changes = Object.entries(targets)
     .flatMap(([path, target]) => {
       let before
