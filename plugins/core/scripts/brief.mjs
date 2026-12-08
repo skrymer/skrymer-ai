@@ -10,7 +10,8 @@
  * shares. The script fills what the branch says (`repo`, `checkout`, `base`, `commit`, and
  * `diff`, the gate's diff saved without lockfiles, which no judge reads as the change), and for
  * the design reviewer `principles`, core's design principles doc, and `playbooks`, the skills the
- * project's file rules require for the files the commit changed, less core's process skills. It takes
+ * project's file rules require for the files the commit changed, less core's process skills; and
+ * for the retro miner `findings`, the directory of every branch's design findings log, or "none". It takes
  * every other slot from `--slot`, taken literally, or `--slot-file`, read from a file. A slot left
  * unfilled stops the render: "none" is a value, an absent slot is not.
  *
@@ -20,19 +21,20 @@
  */
 
 import { spawnSync } from 'node:child_process'
-import { mkdirSync, readdirSync, readFileSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { dirname, join, relative, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { parseArgs } from 'node:util'
 import { branchOf } from './branch.mjs'
 import { loadConfig, requiredSkills } from './config.mjs'
+import { LOGS } from './design-findings.mjs'
 
 const SCRIPT = fileURLToPath(import.meta.url)
 const PLUGIN_ROOT = join(dirname(SCRIPT), '..')
 const TEMPLATES = join(PLUGIN_ROOT, 'skills', 'feature-sign-off', 'briefs')
 const PRINCIPLES = join(PLUGIN_ROOT, 'reference', 'design-principles.md')
 const OPENING = '_opening'
-const FROM_BRANCH = ['repo', 'checkout', 'base', 'commit', 'diff', 'principles', 'playbooks']
+const FROM_BRANCH = ['repo', 'checkout', 'base', 'commit', 'diff', 'principles', 'playbooks', 'findings']
 const LABELLED = ['blind-arbiter']
 
 /** The lockfiles a gate's diff leaves out: they change with every dependency and judge nothing. */
@@ -71,6 +73,7 @@ async function main(argv, projectDir) {
   }
   if (wanted.includes('principles')) filled.principles = PRINCIPLES
   if (wanted.includes('playbooks')) filled.playbooks = await playbooks(projectDir, branch, commit)
+  if (wanted.includes('findings')) filled.findings = existsSync(join(branch.top, LOGS)) ? join(branch.top, LOGS) : 'none'
   mkdirSync(join(out, 'briefs'), { recursive: true })
   if (wanted.includes('diff')) {
     filled.diff = join(out, `diff-${name}.patch`)

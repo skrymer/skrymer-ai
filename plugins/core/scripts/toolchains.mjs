@@ -126,13 +126,18 @@ export function nodeToolchain(root, rootDir, topDir) {
 /**
  * A pnpm command for the root's [manager]. `pnpm exec x` runs a local binary and fails when there
  * is none, so it becomes `npm exec --no` (Yarn 2+'s `yarn exec`), which never fetches one; `pnpm
- * dlx x` fetches one; and `pnpm [run] x` runs a script.
+ * dlx x` fetches one, through npx where the manager can't: Yarn 1 has no dlx, and bun's documents
+ * one `--package` only; and `pnpm [run] x` runs a script.
  */
 function translate([program, ...args], { manager, major }) {
   if (program !== 'pnpm' || manager === 'pnpm') return [program, ...args]
   const [verb, ...rest] = args
   if (verb === 'exec') return manager === 'yarn' && major >= 2 ? ['yarn', 'exec', ...rest] : ['npm', 'exec', '--no', '--', ...rest]
-  if (verb === 'dlx') return { npm: ['npx', '--yes', ...rest], yarn: ['yarn', 'dlx', ...rest], bun: ['bun', 'x', ...rest] }[manager]
+  if (verb === 'dlx') {
+    if (manager === 'yarn' && major >= 2) return ['yarn', 'dlx', ...rest]
+    if (manager === 'bun' && rest.filter((arg) => arg === '--package').length < 2) return ['bun', 'x', ...rest]
+    return ['npx', '--yes', ...rest]
+  }
   const script = verb === 'run' ? rest : args
   return { npm: ['npm', 'run', ...script], yarn: ['yarn', 'run', ...script], bun: ['bun', 'run', ...script] }[manager]
 }

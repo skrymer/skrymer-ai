@@ -205,10 +205,11 @@ ${sections.join('\n')}
 /**
  * For each root of the listed [stacks] whose pack declares an architecture test, the starter test
  * to create, `{ path, content }`, unless a file anywhere under the root already holds one. A root
- * holding another root of its stack gets none, since each test scans its whole build. The test
- * waits until one of the project's [files] names its dependency: until then the root gets the step
- * by hand that adds it, since a test that can't compile breaks every other. A file it cannot read
- * goes to [unreadable], and whatever it would decide is left unplanned.
+ * holding another root of its stack gets none, since each test scans its whole build. A test with
+ * a dependency waits until one of the project's [files] names it: until then the root gets the step
+ * by hand that adds it, since a test that can't compile breaks every other. A `present` with no
+ * `contains` counts any file it names, whatever it holds. A file it cannot read goes to
+ * [unreadable], and whatever it would decide is left unplanned.
  */
 function architectureTests(projectDir, files, stacks, packs, unreadable) {
   const tests = []
@@ -236,10 +237,12 @@ function architectureTests(projectDir, files, stacks, packs, unreadable) {
       return rel.startsWith('..') ? [] : [rel]
     })
     const outer = (root) => roots.some((other) => other !== root && !relative(join(projectDir, root), join(projectDir, other)).startsWith('..'))
-    const named = anyContains(files.filter((file) => dependency.files.test(file)), dependency.contains)
+    // A pack whose test needs nothing installed, such as a config a pinned tool reads, has no dependency to wait for.
+    const named = dependency ? anyContains(files.filter((file) => dependency.files.test(file)), dependency.contains) : true
     for (const root of roots.filter((root) => !outer(root))) {
       const inRoot = under(root)
-      const has = anyContains(inRoot.filter((file) => present.files.test(file)).map((file) => join(root, file)), present.contains)
+      const candidates = inRoot.filter((file) => present.files.test(file))
+      const has = present.contains ? anyContains(candidates.map((file) => join(root, file)), present.contains) : candidates.length > 0
       if (has !== false || named === null) continue
       if (named) tests.push({ path: join(root, path), content: readFileSync(join(home, template), 'utf8') })
       else hand.push({ path: join(root, dependency.build.find((file) => inRoot.includes(file)) ?? dependency.build[0]), todo: dependency.todo })
