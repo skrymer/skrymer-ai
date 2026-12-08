@@ -202,6 +202,52 @@ ${sections.join('\n')}
   return { path: join(ADR_DIR, `${String(next).padStart(4, '0')}-architecture.md`), content }
 }
 
+/**
+ * For each root of the listed [stacks] whose pack declares an architecture test, the starter test
+ * to create, `{ path, content }`, unless a file anywhere under the root already holds one. A root
+ * holding another root of its stack gets none, since each test scans its whole build. The test
+ * waits until one of the project's [files] names its dependency: until then the root gets the step
+ * by hand that adds it, since a test that can't compile breaks every other. A file it cannot read
+ * goes to [unreadable], and whatever it would decide is left unplanned.
+ */
+function architectureTests(projectDir, files, stacks, packs, unreadable) {
+  const tests = []
+  const hand = []
+  // Whether one of [paths] matches [pattern]: true, false, or null when none does but one can't be read.
+  const anyContains = (paths, pattern) => {
+    let blind = false
+    for (const path of paths) {
+      try {
+        if (pattern.test(read(projectDir, path) ?? '')) return true
+      } catch (error) {
+        if (!(error instanceof Unreadable)) throw error
+        unreadable.push({ path, code: error.code })
+        blind = true
+      }
+    }
+    return blind ? null : false
+  }
+  for (const { pack, roots } of stacks) {
+    const { dir: home, fragment } = packs.find(({ name }) => name === pack) ?? {}
+    if (!fragment?.architectureTest) continue
+    const { path, template, present, dependency } = fragment.architectureTest
+    const under = (root) => files.flatMap((file) => {
+      const rel = relative(join(projectDir, root), join(projectDir, file))
+      return rel.startsWith('..') ? [] : [rel]
+    })
+    const outer = (root) => roots.some((other) => other !== root && !relative(join(projectDir, root), join(projectDir, other)).startsWith('..'))
+    const named = anyContains(files.filter((file) => dependency.files.test(file)), dependency.contains)
+    for (const root of roots.filter((root) => !outer(root))) {
+      const inRoot = under(root)
+      const has = anyContains(inRoot.filter((file) => present.files.test(file)).map((file) => join(root, file)), present.contains)
+      if (has !== false || named === null) continue
+      if (named) tests.push({ path: join(root, path), content: readFileSync(join(home, template), 'utf8') })
+      else hand.push({ path: join(root, dependency.build.find((file) => inRoot.includes(file)) ?? dependency.build[0]), todo: dependency.todo })
+    }
+  }
+  return { tests, hand }
+}
+
 /** Whether the ADR at [path] is the architecture ADR, by its slug or by its title less any number. */
 function isArchitecture(path) {
   const [, , slug] = ADR_FILE.exec(basename(path))
@@ -616,6 +662,8 @@ async function plan(projectDir) {
   // The stacks the config lists, which a detection miss can't drop, else the ones detected.
   const listed = config ? Object.values(Object.groupBy(config.stacks, ({ pack }) => pack)).map((group) => ({ pack: group[0].pack, roots: group.map(({ root }) => root) })) : stacks
   const adr = architectureAdr(projectDir, listed, packs, unreadable)
+  const archTests = architectureTests(projectDir, files, listed, packs, unreadable)
+  hand.push(...archTests.hand)
   const targets = {
     // An existing config is the project's own code; `check` reports what it lacks instead.
     [CONFIG_PATH]: (before) => before ?? projectConfig(stacks),
@@ -625,6 +673,7 @@ async function plan(projectDir) {
     // Keeps an empty ADR directory in git; one that already holds decisions, or gets the architecture ADR, needs none.
     [join(ADR_DIR, '.gitkeep')]: (before) => before ?? (existsSync(join(projectDir, ADR_DIR)) || adr ? null : ''),
     ...(adr && { [adr.path]: (before) => before ?? adr.content }),
+    ...Object.fromEntries(archTests.tests.map(({ path, content }) => [path, (before) => before ?? content])),
     [place.hook]: (before) => hook(before, lint, place),
     [place.workflow]: (before) => (github ? workflow(before, jobs, defaultBranch(projectDir), hand, place) : before),
   }

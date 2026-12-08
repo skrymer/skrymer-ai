@@ -1,5 +1,8 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
+import { readFileSync } from 'node:fs'
+import { dirname, join } from 'node:path'
+import { fileURLToPath } from 'node:url'
 import pack from './skrymer-ai.pack.mjs'
 
 const { targets, survivors } = pack.mutation
@@ -93,4 +96,19 @@ test('the pitest mutant count is every mutant in the report, detected or not', (
 
   // Then all three count, and the enclosing <mutations> element doesn't
   assert.equal(found, 3)
+})
+
+test('each rule of the starter architecture test fails with a message naming its remedy', () => {
+  // Given the starter Konsist test the pack ships
+  const text = readFileSync(join(dirname(fileURLToPath(import.meta.url)), pack.architectureTest.template), 'utf8')
+
+  // When its rules and their messages are counted
+  const rules = text.match(/@Test\b/g) ?? []
+  const messages = [...text.matchAll(/\.assertFalse\(additionalMessage = ([A-Z_]+)\)/g)].map(([, name]) => name)
+  const definition = (name) => text.split(/\n\s*(?:const )?val /).find((part) => part.startsWith(`${name} =`)) ?? ''
+
+  // Then there are rules, each asserts with its own message, and each message says what to do instead
+  assert.ok(rules.length > 0)
+  assert.equal(new Set(messages).size, rules.length)
+  for (const name of messages) assert.match(definition(name), /\b(?:Move|Take|Call|Map)\b/, name)
 })

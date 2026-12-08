@@ -1,0 +1,123 @@
+import com.lemonappdev.konsist.api.Konsist
+import com.lemonappdev.konsist.api.declaration.KoFileDeclaration
+import com.lemonappdev.konsist.api.verify.assertFalse
+import org.junit.jupiter.api.Test
+
+/**
+ * The project's recorded architecture, as tests: domain modules, each with a pure core (see the
+ * architecture ADR). Each domain is a package holding `domain`, `service`, `api` and
+ * `persistence`, and `shared` holds what every domain uses. A failure is fixed in the code, or by
+ * amending the architecture ADR and this test with it; never by weakening a rule to pass.
+ */
+class ArchitectureTest {
+    @Test
+    fun `the domain imports no framework type`() {
+        files(DOMAIN).assertFalse(additionalMessage = FRAMEWORK_IN_DOMAIN) { file ->
+            file.imports.any { import -> FRAMEWORKS.any { import.name.startsWith(it) } }
+        }
+    }
+
+    @Test
+    fun `the domain depends on no other layer`() {
+        files(DOMAIN).assertFalse(additionalMessage = LAYER_IN_DOMAIN) { file ->
+            file.internalImports().any { it.layer != DOMAIN }
+        }
+    }
+
+    @Test
+    fun `a service depends on neither api nor persistence`() {
+        files(SERVICE).assertFalse(additionalMessage = EDGE_IN_SERVICE) { file ->
+            file.internalImports().any { it.layer == API || it.layer == PERSISTENCE }
+        }
+    }
+
+    @Test
+    fun `api depends on no persistence`() {
+        files(API).assertFalse(additionalMessage = PERSISTENCE_IN_API) { file ->
+            file.internalImports().any { it.layer == PERSISTENCE }
+        }
+    }
+
+    @Test
+    fun `persistence depends on no api`() {
+        files(PERSISTENCE).assertFalse(additionalMessage = API_IN_PERSISTENCE) { file ->
+            file.internalImports().any { it.layer == API }
+        }
+    }
+
+    @Test
+    fun `a domain reaches another only through its service and domain types`() {
+        files().assertFalse(additionalMessage = ACROSS_DOMAINS) { file ->
+            val own = place(file.packagee?.name.orEmpty())?.domain
+            own != null && file.internalImports().any { it.domain != own && it.layer in setOf(API, PERSISTENCE) }
+        }
+    }
+
+    @Test
+    fun `shared depends on no domain`() {
+        files().filter { it.packagee?.name.orEmpty().split('.').contains(SHARED) }
+            .assertFalse(additionalMessage = DOMAIN_IN_SHARED) { file -> file.internalImports().isNotEmpty() }
+    }
+
+    /**
+     * Where a package sits: the domain it belongs to and its layer, or null outside every domain's
+     * layers, as in `shared` whatever its subpackages. The last layer segment counts, so a base
+     * package such as `com.acme.api` is not taken for a layer.
+     */
+    private data class Place(val domain: String, val layer: String)
+
+    private fun place(pkg: String): Place? {
+        val segments = pkg.split('.')
+        if (SHARED in segments) return null
+        val at = segments.indexOfLast { it in LAYERS }
+        return if (at < 1) null else Place(segments.subList(0, at).joinToString("."), segments[at])
+    }
+
+    /** The production files, or those in [layer]. */
+    private fun files(layer: String? = null) =
+        scope.files.filter { layer == null || place(it.packagee?.name.orEmpty())?.layer == layer }
+
+    /** Where each of the file's imports of another project package sits, for imports inside a domain's layers. */
+    private fun KoFileDeclaration.internalImports(): List<Place> =
+        imports.mapNotNull { import ->
+            packages.filter { import.name.startsWith("$it.") }.maxByOrNull { it.length }?.let(::place)
+        }
+
+    private companion object {
+        val scope = Konsist.scopeFromProduction()
+        val packages = scope.files.mapNotNull { it.packagee?.name }.toSet()
+
+        const val DOMAIN = "domain"
+        const val SERVICE = "service"
+        const val API = "api"
+        const val PERSISTENCE = "persistence"
+        const val SHARED = "shared"
+        val LAYERS = setOf(DOMAIN, SERVICE, API, PERSISTENCE)
+
+        val FRAMEWORKS = listOf(
+            "org.springframework.", "jakarta.persistence.", "javax.persistence.", "org.hibernate.",
+            "org.jooq.", "com.fasterxml.jackson.", "jakarta.servlet.", "javax.servlet.",
+        )
+
+        const val FRAMEWORK_IN_DOMAIN =
+            "The domain is plain Kotlin and imports no Spring, persistence, Jackson or servlet type. " +
+                "Move the framework code to service, api or persistence, and map to domain types at that boundary."
+        const val LAYER_IN_DOMAIN =
+            "The domain depends on no service, api or persistence code. Move the rule that needs it into the " +
+                "service that calls the domain, or the type it needs into the domain."
+        const val EDGE_IN_SERVICE =
+            "A service depends on neither api nor persistence. Take HTTP types in api and pass domain types in; " +
+                "call persistence through a repository interface declared in service or domain " +
+                "and implemented in persistence."
+        const val PERSISTENCE_IN_API =
+            "api depends on no persistence. Call the service, which reaches persistence through its repository."
+        const val API_IN_PERSISTENCE =
+            "Persistence depends on no api. Map rows to domain types, and leave DTOs to api."
+        const val ACROSS_DOMAINS =
+            "A domain reaches another only through its service or its published domain types, never its api or " +
+                "persistence. Call the other domain's service instead."
+        const val DOMAIN_IN_SHARED =
+            "shared depends on no domain. Move the type that needs a domain into that domain, " +
+                "or what it needs into shared."
+    }
+}
