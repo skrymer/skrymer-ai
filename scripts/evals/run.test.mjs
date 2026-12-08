@@ -1,16 +1,16 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { spawnSync } from 'node:child_process'
-import { chmodSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs'
-import { tmpdir } from 'node:os'
+import { chmodSync, readFileSync, writeFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
+import { tempDir } from '../../plugins/core/scripts/temp-dir.mjs'
 
 const SCRIPT = join(dirname(fileURLToPath(import.meta.url)), 'run.sh')
 
 /** Runs run.sh with [args] against stub `claude` and `docker`, and returns the `claude plugin eval` arguments the container got. */
 function evalArgs(args) {
-  const dir = mkdtempSync(join(tmpdir(), 'evals-run-'))
+  const dir = tempDir('evals-run-')
   writeFileSync(join(dir, '.credentials.json'), '{}')
   writeFileSync(join(dir, 'claude'), '#!/usr/bin/env bash\necho "2.1.280 (Claude Code)"\n')
   writeFileSync(join(dir, 'docker'), `#!/usr/bin/env bash\n[[ $1 == run ]] && printf '%s\\n' "$@" > ${join(dir, 'run.args')}\nexit 0\n`)
