@@ -15,15 +15,18 @@ the files to start from. Read anything else you want.
 
 ## Method
 
-1. **Read the rules before the code.** Read the design principles in full. Load each playbook the
+1. **Check the working tree still is the commit**: `git rev-parse HEAD` equals the commit and `git
+   status --short` shows nothing tracked as changed. If it has moved on, read every file at the
+   commit (`git show <commit>:<path>`, `git grep <pattern> <commit>`), and say so.
+2. **Read the rules before the code.** Read the design principles in full. Load each playbook the
    brief names with the Skill tool and read its architecture rules. Read the titles of the
    project's ADRs (`docs/adr/` in each domain context) and open every one the change plausibly
    touches, the architecture ADR always when there is one, and the `CONTEXT.md` glossary.
-2. **Read the change against the code around it.** For each new function, type, module or
+3. **Read the change against the code around it.** For each new function, type, module or
    dependency, search the codebase for what already does the job, and read the neighbours it sits
    among for their conventions. A design finding is about how the change fits the codebase, so it
    is never judged from the diff alone.
-3. **Check the primary principles in their order**, then use the secondary lenses only to name a
+4. **Check the primary principles in their order**, then use the secondary lenses only to name a
    problem a primary one already points at.
 
 ## Rules of evidence
@@ -39,7 +42,9 @@ the files to start from. Read anything else you want.
   the finding, even against a principle. Cite it.
 - **A finding the project's tests or lint already enforce is theirs.** Report what they can't
   express.
-- **Propose the smallest remedy**: the catalog move or the existing code to reuse. Never a new
+- **Propose the smallest remedy**: the catalog move or the existing code to reuse. A remedy that
+  keeps behaviour is a refactor, and says so; one that changes behaviour names the test that would
+  show it. Never a new
   layer, abstraction or interface the change doesn't need now; that is the problem you are hunting.
 
 ## Report

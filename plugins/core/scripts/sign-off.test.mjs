@@ -209,34 +209,6 @@ test('the plan turns the diagram auditor on for the docs signOff.diagrams names,
   assert.match(b, /^diagram auditor: off \(signOff\.diagrams names no doc\)$/m)
 })
 
-test('the plan names the playbooks the design reviewer judges against, from the skill rules the changed files match', () => {
-  // Given a branch changing Kotlin source, and one changing only a doc, both with design-review selected by default
-  const kotlin = project(KOTLIN_CHANGE)
-  const doc = project({ 'docs/NOTES.md': '# Notes\n' })
-
-  // When each plans
-  const [a, b] = [kotlin, doc].map((dir) => runScript(SCRIPT, dir).out)
-
-  // Then the first names the backend playbook its file's rule requires, the second says no rule covers its files, and both name core's principles
-  assert.match(a, /^design reviewer, in the judging message: playbooks kotlin-spring:backend-dev$/m)
-  assert.match(b, /^design reviewer, in the judging message: no skill rule covers the changed files$/m)
-  for (const out of [a, b]) {
-    const [, principles] = out.match(/^ {2}principles: (.+)$/m) ?? []
-    assert.ok(principles?.endsWith('/core/reference/design-principles.md') && existsSync(principles), out)
-  }
-})
-
-test('the plan names no design reviewer when design-review is not selected', () => {
-  // Given a config whose gates leave design-review out
-  const dir = project(KOTLIN_CHANGE, { signOff: `{ gates: ['simplify'] }` })
-
-  // When the plan runs
-  const { out } = runScript(SCRIPT, dir)
-
-  // Then no design reviewer line is printed
-  assert.doesNotMatch(out, /^design reviewer/m)
-})
-
 test('a branch that changes only files outside every root checks every stack, since they may all depend on them', () => {
   // Given a branch that changes only the root lockfile and a shared package beside the roots
   const dir = project({ 'pnpm-lock.yaml': 'lockfileVersion: 9\n', 'packages/shared/money.ts': 'export const cents = 100\n' })

@@ -8,7 +8,9 @@
  * A template, `skills/feature-sign-off/briefs/<agent>.txt`, is only its slots: the agent's
  * contract lives in its definition. `{opening}` stands for the opening every diff-reading brief
  * shares. The script fills what the branch says (`repo`, `checkout`, `base`, `commit`, and
- * `diff`, the gate's diff saved without lockfiles, which no judge reads as the change) and takes
+ * `diff`, the gate's diff saved without lockfiles, which no judge reads as the change), and for
+ * the design reviewer `principles`, core's design principles doc, and `playbooks`, the skills the
+ * project's file rules require for the files the commit changed, less core's process skills. It takes
  * every other slot from `--slot`, taken literally, or `--slot-file`, read from a file. A slot left
  * unfilled stops the render: "none" is a value, an absent slot is not.
  *
@@ -19,15 +21,18 @@
 
 import { spawnSync } from 'node:child_process'
 import { mkdirSync, readdirSync, readFileSync, writeFileSync } from 'node:fs'
-import { dirname, join, resolve } from 'node:path'
+import { dirname, join, relative, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { parseArgs } from 'node:util'
 import { branchOf } from './branch.mjs'
+import { loadConfig, requiredSkills } from './config.mjs'
 
 const SCRIPT = fileURLToPath(import.meta.url)
-const TEMPLATES = join(dirname(SCRIPT), '..', 'skills', 'feature-sign-off', 'briefs')
+const PLUGIN_ROOT = join(dirname(SCRIPT), '..')
+const TEMPLATES = join(PLUGIN_ROOT, 'skills', 'feature-sign-off', 'briefs')
+const PRINCIPLES = join(PLUGIN_ROOT, 'reference', 'design-principles.md')
 const OPENING = '_opening'
-const FROM_BRANCH = ['repo', 'checkout', 'base', 'commit', 'diff']
+const FROM_BRANCH = ['repo', 'checkout', 'base', 'commit', 'diff', 'principles', 'playbooks']
 const LABELLED = ['blind-arbiter']
 
 /** The lockfiles a gate's diff leaves out: they change with every dependency and judge nothing. */
@@ -35,7 +40,7 @@ const LOCKFILES = ['package-lock.json', 'pnpm-lock.yaml', 'yarn.lock', 'bun.lock
 
 class Stop extends Error {}
 
-function main(argv, projectDir) {
+async function main(argv, projectDir) {
   const { positionals, values } = parseArgs({
     args: argv,
     allowPositionals: true,
@@ -64,6 +69,8 @@ function main(argv, projectDir) {
     base: branch.base,
     commit,
   }
+  if (wanted.includes('principles')) filled.principles = PRINCIPLES
+  if (wanted.includes('playbooks')) filled.playbooks = await playbooks(projectDir, branch, commit)
   mkdirSync(join(out, 'briefs'), { recursive: true })
   if (wanted.includes('diff')) {
     filled.diff = join(out, `diff-${name}.patch`)
@@ -75,6 +82,15 @@ function main(argv, projectDir) {
   writeFileSync(saved, brief)
   process.stdout.write(brief)
   process.stderr.write(`saved: ${saved}\n`)
+}
+
+/** The playbooks the files [commit] changed follow, from the project's file rules, or "none". Core's skills are process, not playbooks. */
+async function playbooks(projectDir, { top, base, git }, commit) {
+  const { config } = await loadConfig(projectDir, PLUGIN_ROOT)
+  const changed = git('-c', 'core.quotePath=false', 'diff', '--name-only', '--diff-filter=d', base, commit).split('\n').filter(Boolean)
+  const files = changed.map((file) => relative(projectDir, join(top, file)))
+  const skills = requiredSkills(config?.skills.files ?? [], files).filter((skill) => !skill.startsWith('core:'))
+  return skills.join(', ') || 'none'
 }
 
 /** [agent]'s template with the shared opening in place of `{opening}`, or a Stop naming the templates there are. */
@@ -118,10 +134,8 @@ function rawDiff(top, base, commit, excluded) {
 }
 
 if (process.argv[1] === SCRIPT) {
-  try {
-    main(process.argv.slice(2), process.cwd())
-  } catch (error) {
+  main(process.argv.slice(2), process.cwd()).catch((error) => {
     process.stdout.write(error instanceof Stop ? `STOP: ${error.message}\n` : `brief failed: ${error.stack}\n`)
     process.exitCode = 1
-  }
+  })
 }

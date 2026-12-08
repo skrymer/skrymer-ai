@@ -33,7 +33,9 @@ check is what the per-run slots say: that is yours.
 ## The questions
 
 1. **Does each fix address the finding it cites, without introducing something new?** A plausible
-   but wrong fix is the failure mode here.
+   but wrong fix is the failure mode here. A REFACTORED row also claims it kept behaviour: check that its commit
+   does the remedy and nothing else, that it changes no test's assertion, and that the check it
+   cites ran on that commit and passed.
 2. **Does each dismissal hold?** "By design per ADR n", "pre-existing", "out of scope" are
    checkable: read the source it cites as it stands now. "Pre-existing" and "no worse than the
    default branch" hold only with a saved run of the same user steps on the default branch, never

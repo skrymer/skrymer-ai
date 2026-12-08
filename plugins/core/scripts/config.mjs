@@ -278,6 +278,11 @@ export async function mergeConfig(projectDir, pluginRoot, project, { missingRoot
   return { config: { stacks, skills: { files, prompts }, tdd: { files: tdd, ignore: tddIgnore, testCommands: uniqueCommands }, format, duplication, mutation, verify, check, lint, test, signOff, tracker, domain, report, contextErrors } }
 }
 
+/** The skills the file [rules] require before writing any of [files], each named once. */
+export function requiredSkills(rules, files) {
+  return [...new Set(rules.filter((rule) => files.some((file) => rule.path.test(file))).flatMap((rule) => rule.skills))]
+}
+
 /** The sign-off's gates in the order core runs them. A project selects among them and cannot reorder them. */
 export const GATES = ['simplify', 'mutation', 'code-review', 'design-review', 'security', 'check-adrs', 'language', 'verify']
 

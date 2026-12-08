@@ -71,3 +71,28 @@ test('the lint fails on a missing finding row, a miscount against the survivors 
     '- GH-1: the FIXED cell cites red/GH-1.log, which does not exist.',
   ])
 })
+
+test('a design finding fixed by a refactor cites its commit and the passing check, and only a design finding may', () => {
+  // Given a design reviewer's refactor in form, one out of form, one citing no log, and a code reviewer's finding marked refactored
+  const dir = run(
+    [['design-reviewer', 'reviewer.jsonl', '3'], ['code-reviewer', 'triager.jsonl', '1']],
+    [
+      ['DR-1', 'design-reviewer', 'invoiceSummary formats cents by hand', 'call formatCents', 'REFACTORED: 1a2b3c4 — check red/CR-1.log'],
+      ['DR-2', 'design-reviewer', 'a wrapper only forwards', 'inline it', 'REFACTORED in the last commit'],
+      ['DR-3', 'design-reviewer', 'an option nothing sets', 'remove it', 'REFACTORED: 1a2b3c4 — check gone.log'],
+      ['CR-1', 'code-reviewer', 'the total rounds half down', 'round half up', 'REFACTORED: 1a2b3c4 — check red/CR-1.log'],
+    ]
+  )
+
+  // When it is linted
+  const { status, stdout } = runScript(SCRIPT, dir, ['pack.md'])
+
+  // Then the first passes, and each other is named
+  assert.equal(status, 1)
+  assert.deepEqual(stdout.trimEnd().split('\n'), [
+    'pack lint: 3 problems. Fix the pack before the resolutions pass reads it.',
+    '- DR-2: a REFACTORED cell reads "REFACTORED: <commit> — check <log path>", not "REFACTORED in the last commit".',
+    '- DR-3: the REFACTORED cell cites gone.log, which does not exist.',
+    '- CR-1: only a design finding is fixed by a refactor; a code-reviewer finding is FIXED with a recorded red.',
+  ])
+})

@@ -11,7 +11,7 @@
 import { readFileSync } from 'node:fs'
 import { basename, dirname, isAbsolute, join, relative } from 'node:path'
 import { fileURLToPath } from 'node:url'
-import { denyAs, loadConfigFor } from './config.mjs'
+import { denyAs, loadConfigFor, requiredSkills } from './config.mjs'
 
 const PLUGIN_ROOT = join(dirname(fileURLToPath(import.meta.url)), '..')
 
@@ -55,9 +55,6 @@ function isLoaded(skill, loaded) {
   return [...loaded].some((name) => name === skill || (name.endsWith(`:${skill}`) && name.includes('/')))
 }
 
-function requiredSkills(rules, filePath) {
-  return [...new Set(rules.filter((rule) => rule.path.test(filePath)).flatMap((rule) => rule.skills))]
-}
 
 /**
  * The transcript of whoever is writing. A subagent's hook is handed its parent's
@@ -83,7 +80,7 @@ async function main() {
   if (!config) return
   const inProject = relative(dir, filePath)
   if (inProject.startsWith('..') || isAbsolute(inProject)) return
-  const required = requiredSkills(config.skills.files, inProject)
+  const required = requiredSkills(config.skills.files, [inProject])
   if (required.length === 0) return
   const loaded = loadedSkills(readFileSync(transcriptOf(payload), 'utf8'))
   const missing = required.filter((skill) => !isLoaded(skill, loaded))

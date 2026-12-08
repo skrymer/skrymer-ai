@@ -29,9 +29,9 @@ Each principle names the smell it shows up as. The refactoring catalog
    Class.
 5. **Dependencies point one way.** The domain depends on nothing outside it, and the edges (web,
    persistence, framework, UI) depend on the domain, never the reverse. A module depends on
-   another's public interface, never its internals. The project's architecture ADR names its
-   layers or modules and the direction between them, and its architecture tests enforce what they
-   can express.
+   another's public interface, never its internals. Where the project records its architecture in
+   an ADR, that ADR names the layers or modules and the direction between them, and any
+   architecture tests the project runs enforce what they can express.
 6. **Types carry the meaning.** Parse, don't validate: turn raw input into a type that can only
    hold valid values, once, at the edge, and pass that type inward. Make illegal states
    unrepresentable. No sentinel values (an empty string for "none", `-1` for "missing"): absence

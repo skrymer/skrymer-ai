@@ -14,7 +14,10 @@
  * It fails when a transcript is missing, an agent's finding count or a survivors file's line
  * count doesn't match its rows, a row cites an agent no source lists, a row names two remedies, a
  * row has no resolution, or a FIXED cell doesn't read `FIXED: <test> — red <log path>` with a log
- * that exists, as the red-proof recorder prints it. Paths are relative to where it runs.
+ * that exists, as the red-proof recorder prints it. A design reviewer's finding may instead be
+ * fixed by a refactor, which keeps behaviour and so has no red: `REFACTORED: <commit> — check <log
+ * path>`, the commit holding it and the saved run of the touched tests passing after it. Any other
+ * agent's REFACTORED cell fails. Paths are relative to where it runs.
  */
 
 import { existsSync, readFileSync } from 'node:fs'
@@ -23,6 +26,8 @@ import { fileURLToPath } from 'node:url'
 
 const SCRIPT = fileURLToPath(import.meta.url)
 const FIXED = /^FIXED: (.+?) — red (\S+)$/
+const REFACTORED = /^REFACTORED: ([0-9a-f]{7,40}) — check (\S+)$/
+const DESIGN = 'design-reviewer'
 /** A remedy cell that names a second remedy: a semicolon, a plus, or "and" or "or" before a second verb. */
 const TWO_REMEDIES = /;|\s\+\s|\b(?:and|or)\s+(?:also\s+)?(?:add|fix|rename|remove|write|extract|change|move|delete|update|test|split|drop|call)\b/i
 
@@ -64,6 +69,11 @@ function main([path], projectDir) {
       const fixed = FIXED.exec(resolution)
       if (!fixed) problems.push(`${id}: a FIXED cell reads "FIXED: <test> — red <log path>", not "${resolution}".`)
       else if (!exists(fixed[2])) problems.push(`${id}: the FIXED cell cites ${fixed[2]}, which does not exist.`)
+    } else if (/^REFACTORED\b/.test(resolution)) {
+      const refactored = REFACTORED.exec(resolution)
+      if (!agent.startsWith(DESIGN)) problems.push(`${id}: only a design finding is fixed by a refactor; a ${agent} finding is FIXED with a recorded red.`)
+      else if (!refactored) problems.push(`${id}: a REFACTORED cell reads "REFACTORED: <commit> — check <log path>", not "${resolution}".`)
+      else if (!exists(refactored[2])) problems.push(`${id}: the REFACTORED cell cites ${refactored[2]}, which does not exist.`)
     }
   }
   if (!problems.length) {
