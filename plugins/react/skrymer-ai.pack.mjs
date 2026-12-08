@@ -14,7 +14,10 @@
  * gets shadcn's own skill, installed from upstream at its latest (ADR 0015), and the TDD gate leaves
  * the components shadcn copies in alone.
  * `architecture` names the stack's default architecture and the doc stating its rules, which
- * `/core:setup` writes into a project's architecture ADR when it has none.
+ * `/core:setup` writes into a project's architecture ADR when it has none. `architectureTest` is
+ * the starter dependency-cruiser config encoding those rules, which setup writes at `path` in a
+ * root holding no config the tool discovers. `check` runs it through a pinned dlx (ADR 0008's
+ * precedent), so the project installs nothing.
  */
 const prettier = ['pnpm', 'exec', 'prettier', '--write', '--log-level', 'warn']
 
@@ -22,8 +25,21 @@ const prettier = ['pnpm', 'exec', 'prettier', '--write', '--log-level', 'warn']
 const DIRS = ['src', 'app', 'pages', 'components', 'hooks', 'lib', 'utils']
 const SOURCE = DIRS.map((dir) => `${dir}/**/*.{ts,tsx,js,jsx}`)
 
+/**
+ * The architecture check, pinned like the duplication gate's jscpd. TypeScript is pinned beside it
+ * because a dlx package can't import the project's own, and without it dependency-cruiser skips
+ * every .ts file. `err-long` prints each rule's comment, its remedy, with the failure.
+ */
+const DEPENDENCY_CRUISER = ['pnpm', 'dlx', '--package', 'dependency-cruiser@18.9.0', '--package', 'typescript@6.0.3', 'depcruise', '--output-type', 'err-long', '.']
+
 export default {
   architecture: { title: 'React frontend: feature folders, each behind a public index', doc: 'skills/frontend-dev/references/architecture.md' },
+  architectureTest: {
+    path: '.dependency-cruiser.mjs',
+    template: 'skills/frontend-dev/references/dependency-cruiser.mjs',
+    // Any config dependency-cruiser discovers in the root, edited or not.
+    present: { files: /^\.dependency-cruiser\.(?:json|[cm]?[jt]s)$/ },
+  },
   detect: { files: ['package.json'], contains: /"(?:dependencies|devDependencies)"\s*:\s*\{[^}]*"react"\s*:/ },
   lsp: ['typescript-lsp@claude-plugins-official'],
   toolchain: 'node',
@@ -41,6 +57,7 @@ export default {
     ['pnpm', 'lint'],
     ['pnpm', 'build'],
     ['pnpm', 'test'],
+    DEPENDENCY_CRUISER,
   ],
   lint: (read) => (usesFlatConfig(read) ? [['pnpm', 'exec', 'eslint', '--no-warn-ignored', '{staged}']] : [['pnpm', 'lint']]),
   tdd: {

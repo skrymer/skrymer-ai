@@ -44,5 +44,5 @@ Core's ordered list of what a well-designed change does, in `plugins/core/refere
 _Avoid_: a finding that rests on a secondary lens alone; restating the principles in a playbook.
 
 **Architecture test**:
-A test in a project's own suite that fails the build when code breaks the recorded architecture. Setup writes a pack's starter one into each root (`kotlin-spring`: a Konsist test). The stack's `check` runs it, so the sign-off's build step and CI catch a violation before any agent judges the change. Each rule's failure names the remedy. A failure is fixed in the code, or the architecture ADR and the test are amended together. The design reviewer judges only what such a test can't express.
+A test in a project's own suite that fails the build when code breaks the recorded architecture. Setup writes a pack's starter one into each root (`kotlin-spring`: a Konsist test; `react`: a dependency-cruiser config, run through a pinned dlx). The stack's `check` runs it, so the sign-off's build step and CI catch a violation before any agent judges the change. Each rule's failure names the remedy. A failure is fixed in the code, or the architecture ADR and the test or config are amended together. The design reviewer judges only what such a test can't express.
 _Avoid_: weakening or deleting a rule to make a change pass; a rule with no remedy in its message.

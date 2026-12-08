@@ -435,6 +435,48 @@ test('check reports a kotlin-spring root missing its Konsist dependency, and the
   assert.ok(b.stdout.includes('- api/src/test/kotlin/ArchitectureTest.kt: setup would create it.\n'), b.stdout)
 })
 
+test('a react root with no dependency-cruiser config gets the starter config, with no dependency to wait for', async () => {
+  // Given a React root at web/ with a Playwright config and no dependency-cruiser config
+  const repo = fixtureRepo({ 'web/package.json': REACT_APP, 'web/playwright.config.ts': '' })
+
+  // When the planner plans
+  const plan = planOf(repo)
+
+  // Then it creates the pack's starter config in the root, and names no step by hand
+  const { path, template } = await packArchitectureTest('react')
+  assert.equal(path, '.dependency-cruiser.mjs')
+  const created = changeTo(plan, `web/${path}`)
+  assert.equal(created?.action, 'create')
+  assert.equal(created.after, template)
+  assert.deepEqual(plan.hand, [])
+})
+
+test('a react root that already has a dependency-cruiser config, under any name the tool discovers, edited or not, gets none', () => {
+  // Given React roots holding a config of each name dependency-cruiser discovers, one of them empty
+  const names = ['json', 'js', 'cjs', 'mjs', 'ts', 'cts', 'mts'].map((ext) => `.dependency-cruiser.${ext}`)
+  const repos = names.map((name) => fixtureRepo({ 'package.json': REACT_APP, 'playwright.config.ts': '', [name]: name.endsWith('.ts') ? '' : 'module.exports = {}\n' }))
+
+  // When each plans
+  const plans = repos.map(planOf)
+
+  // Then none gets a config planned
+  for (const plan of plans) assert.deepEqual(plan.changes.map((change) => change.path).filter((path) => path.startsWith('.dependency-cruiser')), [])
+})
+
+test('check reports a react root missing its dependency-cruiser config', () => {
+  // Given an adopted React repo whose config is then deleted
+  const repo = fixtureRepo({ 'web/package.json': REACT_APP, 'web/playwright.config.ts': '' })
+  adopt(repo)
+  rmSync(join(repo, 'web/.dependency-cruiser.mjs'))
+
+  // When it is checked
+  const result = runSetup(repo, 'check')
+
+  // Then it names the config setup would write
+  assert.equal(result.status, 1)
+  assert.ok(result.stdout.includes('- web/.dependency-cruiser.mjs: setup would create it.\n'), result.stdout)
+})
+
 test('a project whose stacks declare no architecture gets no architecture ADR', () => {
   // Given a repo holding only a Playwright config
   const repo = fixtureRepo({ 'playwright.config.ts': '' })
@@ -548,11 +590,13 @@ test('check reports each drift without writing: a pending change, an unlisted ro
     '- CLAUDE.md: setup would create it.',
     '- CONTEXT.md: setup would create it.',
     '- docs/adr/0001-architecture.md: setup would create it.',
+    '- admin/.dependency-cruiser.mjs: setup would create it.',
+    '- app/.dependency-cruiser.mjs: setup would create it.',
     '- app/probity.config.ts: setup would delete it.',
     `- admin/playwright.config.ts: ${PLAYWRIGHT_TODO}`,
     `- app/playwright.config.ts: ${PLAYWRIGHT_TODO}`,
   ])
-  assert.equal(planOf(repo).changes.length, 5)
+  assert.equal(planOf(repo).changes.length, 7)
 })
 
 test('the plan reads as the stacks found, then a diff of each change', () => {

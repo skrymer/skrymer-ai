@@ -925,7 +925,12 @@ test('a react root on npm runs the pack’s commands through npm, and a stack’
 
   // Then react's check, lint, one-test command, formatter and mutation run go through npm, and the stack's own check is left alone
   const react = (list) => list.find(({ pack }) => pack === 'react')
-  assert.deepEqual(react(config.check).run, [['npm', 'run', 'lint'], ['npm', 'run', 'build'], ['npm', 'run', 'test']])
+  assert.deepEqual(react(config.check).run, [
+    ['npm', 'run', 'lint'],
+    ['npm', 'run', 'build'],
+    ['npm', 'run', 'test'],
+    ['npx', '--yes', '--package', 'dependency-cruiser@18.9.0', '--package', 'typescript@6.0.3', 'depcruise', '--output-type', 'err-long', '.'],
+  ])
   assert.deepEqual(react(config.lint).run, [['npm', 'exec', '--no', '--', 'eslint', '--no-warn-ignored', '{staged}']])
   assert.deepEqual(react(config.test).run, ['npm', 'exec', '--no', '--', 'vitest', 'run', '-t', '{testPattern}', '--reporter=default', '--reporter=junit', '--outputFile.junit={report}'])
   assert.deepEqual(config.format.find(({ root }) => root === 'acme-web').groups[0].run[0], ['npm', 'exec', '--no', '--', 'prettier', '--write', '--log-level', 'warn'])

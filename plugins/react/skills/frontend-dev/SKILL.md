@@ -23,6 +23,14 @@ The default layout and its dependency rules are in
 architecture ADR, which is the project's to change and wins where the two differ. The rules
 below hold within that layout.
 
+- **The architecture check enforces the layout.** Setup writes a starter dependency-cruiser
+  config, [references/dependency-cruiser.mjs](references/dependency-cruiser.mjs), into the root
+  as `.dependency-cruiser.mjs`, and `check` runs it. Each failure says what is forbidden and
+  what to do instead. Fix it in the code, or amend the architecture ADR and the config
+  together. Never weaken a rule, narrow its scope or delete it to make a change pass. `fetch`
+  is a global, not an import, so the check can't see a component calling it: the design
+  reviewer judges that one.
+
 - **Present, don't compute.** Every derived number and domain verdict comes from the
   backend API. Never re-derive a domain rule in a component. Pure presentation helpers live in
   `src/utils/`, and components render the values the API sends.

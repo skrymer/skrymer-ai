@@ -133,15 +133,38 @@ test('the pre-commit lint is lint-staged when the root configures it, else the p
 })
 
 test('a script named through pnpm run, and a binary fetched through pnpm dlx, translate to each manager’s own', () => {
-  // Given an npm root and a yarn root
+  // Given an npm root, a Yarn 4 root and a bun root
   const npm = nodeToolchain('web', dirOf({ 'package.json': '{}', 'package-lock.json': '{}' }), dirOf())
-  const yarn = nodeToolchain('web', dirOf({ 'package.json': '{}', 'yarn.lock': '' }), dirOf())
+  const yarn = nodeToolchain('web', dirOf({ 'package.json': pin('yarn@4.5.0'), 'yarn.lock': '' }), dirOf())
+  const bun = nodeToolchain('web', dirOf({ 'package.json': '{}', 'bun.lock': '' }), dirOf())
 
   // When pnpm run and pnpm dlx commands are translated
-  const found = [npm.command(['pnpm', 'run', 'build']), npm.command(['pnpm', 'dlx', 'jscpd']), yarn.command(['pnpm', 'run', 'build']), yarn.command(['pnpm', 'dlx', 'jscpd'])]
+  const found = [npm, yarn, bun].flatMap((root) => [root.command(['pnpm', 'run', 'build']), root.command(['pnpm', 'dlx', 'jscpd'])])
 
-  // Then the script runs once, not as `run run`, and the fetched binary runs through npx or yarn dlx
-  assert.deepEqual(found, [['npm', 'run', 'build'], ['npx', '--yes', 'jscpd'], ['yarn', 'run', 'build'], ['yarn', 'dlx', 'jscpd']])
+  // Then the script runs once, not as `run run`, and the fetched binary runs through npx, yarn dlx or bun x
+  assert.deepEqual(found, [
+    ['npm', 'run', 'build'],
+    ['npx', '--yes', 'jscpd'],
+    ['yarn', 'run', 'build'],
+    ['yarn', 'dlx', 'jscpd'],
+    ['bun', 'run', 'build'],
+    ['bun', 'x', 'jscpd'],
+  ])
+})
+
+test('a dlx a manager can’t run falls back to npx: on Yarn 1, which has no dlx, and on bun given more than one package', () => {
+  // Given a Yarn 1 root, unpinned as Yarn classic is, and a bun root
+  const yarn = nodeToolchain('web', dirOf({ 'package.json': '{}', 'yarn.lock': '' }), dirOf())
+  const bun = nodeToolchain('web', dirOf({ 'package.json': '{}', 'bun.lock': '' }), dirOf())
+
+  // When a dlx is translated for Yarn 1, and one fetching two packages for bun
+  const found = [yarn.command(['pnpm', 'dlx', 'jscpd']), bun.command(['pnpm', 'dlx', '--package', 'a@1', '--package', 'b@2', 'a'])]
+
+  // Then both run through npx, which fetches every package named
+  assert.deepEqual(found, [
+    ['npx', '--yes', 'jscpd'],
+    ['npx', '--yes', '--package', 'a@1', '--package', 'b@2', 'a'],
+  ])
 })
 
 test('a pin to a package manager the toolchain does not know is passed over for the lockfile', () => {
