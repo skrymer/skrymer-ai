@@ -119,6 +119,31 @@ A project in a folder of its repo gets them at the repo's top, where git and Git
 
 ## How the workflow runs
 
+### Across the development lifecycle
+
+Where each skill, hook and gate sits in the lifecycle, from adopting the workflow to maintaining what it built. Each phase hands its output to the next. Retro lessons and upstream reports feed back into the plugins and the project's docs. Dashed phases are outside the workflow: it stops at a pushed, signed-off change with green CI, and leaves releases, deployment and operations to the project.
+
+```mermaid
+---
+config:
+  flowchart:
+    wrappingWidth: 520
+---
+flowchart TB
+  adopt["<b>Adopt</b><br/>/core:setup: project config, CLAUDE.md, settings, hook, CI<br/>/core:setup --check: drift report"]
+  plan["<b>Plan</b><br/>/core:grill-me, /core:grill-with-docs: talk the plan through<br/>/core:to-epic → /core:to-issues: the epic, then vertical slices<br/>/core:triage: incoming reports"]
+  design["<b>Design</b><br/>CONTEXT.md and docs/adr/: language and decisions<br/>/core:prototype: throwaway spikes<br/>/core:improve-codebase-architecture: deepening opportunities<br/>design principles: core's reference"]
+  build["<b>Build</b><br/>/core:tdd, enforced by the TDD gate on every write<br/>skill reminders and skill gate: the stack playbooks<br/>duplication gate, formatter, test-output guard"]
+  test["<b>Test</b><br/>unit, component and API tests, per the playbooks<br/>Playwright e2e with MSW: web-e2e<br/>/core:mutation-test: do the tests catch bugs?"]
+  review["<b>Review</b>: /core:feature-sign-off<br/>simplify, mutation, code-review, design-review, security, check-adrs, language<br/>adversary, acceptance ledger, resolutions pass<br/>/web-e2e:verify: ACs walked in a browser, then the break-it tester"]
+  integrate["<b>Integrate</b><br/>pre-commit hook: each root's lint<br/>CI workflow: each root's check<br/>commit, push, PR"]
+  ship["<b>Release, deploy, run</b><br/>the project's own"]:::gap
+  maintain["<b>Maintain</b><br/>/core:diagnose: bug hunts<br/>sign-off retro: lessons into skills and memory<br/>/core:report: problems upstream to skrymer-ai<br/>/core:handoff: resume in a fresh session"]
+  adopt --> plan --> design --> build --> test --> review --> integrate --> ship --> maintain
+  maintain -. "new issues" .-> plan
+  classDef gap stroke-dasharray: 5 5
+```
+
 ### The sign-off
 
 The selected gates (dashed) in core's order, the fixed core (bold) that every sign-off runs, the agent that judges each step, and the loops back: a fix after the resolutions pass re-runs it, and a fix on lines the mutation gate swept re-runs the sweep. `signOff.gates` and each pack's engines and `check` drive it.
