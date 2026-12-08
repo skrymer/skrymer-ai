@@ -13,22 +13,31 @@ this one.
 
 ## Architecture rules
 
-The default layout and its dependency rules are in
-[references/architectures/domain-modules.md](references/architectures/domain-modules.md); the pack's other
-variants are [layered](references/architectures/layered.md) and [event-driven](references/architectures/event-driven.md). The project's architecture ADR names the variant chosen, is the project's
-to change, and wins where the two differ. The rules
-below hold within that layout.
+The project's architecture ADR names the variant it chose for this stack under *Chosen variants*.
+Read it first, then build to that variant's rules: each one's layout and dependency rules are in
+its doc, and setup writes its starter test.
 
-- **The architecture test enforces the layout.** Setup writes a starter Konsist test,
-  [references/ArchitectureTest.kt](references/ArchitectureTest.kt), into the test tree, and
-  `./gradlew build` runs it. Each failure says what is forbidden and what to do instead. Fix
-  it in the code, or amend the architecture ADR and the test together. Never weaken a rule,
-  narrow its scope or delete it to make a change pass.
+| Variant | Rules | Starter test |
+| --- | --- | --- |
+| `layered` | [layered.md](references/architectures/layered.md) | [layered.ArchitectureTest.kt](references/architectures/layered.ArchitectureTest.kt) |
+| `domain-modules` (the default) | [domain-modules.md](references/architectures/domain-modules.md) | [domain-modules.ArchitectureTest.kt](references/architectures/domain-modules.ArchitectureTest.kt) |
+| `event-driven` | [event-driven.md](references/architectures/event-driven.md) | [event-driven.ArchitectureTest.kt](references/architectures/event-driven.ArchitectureTest.kt) |
 
-- **Rich domain model.** Invariants live in the domain type, in an `init` block or a
-  factory, and behaviour lives with the data it acts on. Services orchestrate across
-  aggregates and are never the home of a rule. The domain layer stays free of persistence
-  and Spring types; repositories map records to domain objects at the boundary.
+The ADR is the project's to change, and it wins where it and the variant's doc differ. With no
+ADR, or one naming no variant, the default holds. The rules below hold within any variant.
+
+- **The architecture test enforces the layout.** Setup writes the chosen variant's starter
+  Konsist test into the test tree as `src/test/kotlin/ArchitectureTest.kt`, and `./gradlew build`
+  runs it. Each failure says what is forbidden and what to do instead. Fix it in the code, or
+  amend the architecture ADR and the test together. Never weaken a rule, narrow its scope or
+  delete it to make a change pass.
+
+- **Rules live where the variant puts them.** In `domain-modules` and `event-driven`, the domain
+  model is rich: invariants live in the domain type, in an `init` block or a factory, behaviour
+  lives with the data it acts on, services and command handlers orchestrate and are never the
+  home of a rule, and the domain stays free of persistence and Spring types. In `layered`, the
+  entities are the persistence model and the rules live in the service, never in a controller or
+  a repository.
 - **Every derived value is computed in the backend.** Domain verdicts and derived state
   ship as plain API fields. A client presents them and re-derives nothing, so a new rule is
   a backend change first.

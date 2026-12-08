@@ -18,14 +18,15 @@ project config's `tdd.ignore`.
 
 ## Architecture rules
 
-The layout and its dependency rules are in
-[references/architectures/feature-folders.md](references/architectures/feature-folders.md). Setup records them
-in the project's architecture ADR, which is the project's to change and wins where the two differ. The rules
-below hold within that layout.
+The project's architecture ADR names the variant it chose for this stack under *Chosen variants*.
+The react pack declares one, `feature-folders`, whose layout and dependency rules are in
+[references/architectures/feature-folders.md](references/architectures/feature-folders.md). The ADR
+is the project's to change, and wins where the two differ. The rules below hold within that layout.
 
-- **The architecture check enforces the layout.** Setup writes a starter dependency-cruiser
-  config, [references/dependency-cruiser.mjs](references/dependency-cruiser.mjs), into the root
-  as `.dependency-cruiser.mjs`, and `check` runs it. Each failure says what is forbidden and
+- **The architecture check enforces the layout.** Setup writes the variant's starter
+  dependency-cruiser config,
+  [feature-folders.dependency-cruiser.mjs](references/architectures/feature-folders.dependency-cruiser.mjs),
+  into the root as `.dependency-cruiser.mjs`, and `check` runs it. Each failure says what is forbidden and
   what to do instead. Fix it in the code, or amend the architecture ADR and the config
   together. Never weaken a rule, narrow its scope or delete it to make a change pass. `fetch`
   is a global, not an import, so the check can't see a component calling it: the design

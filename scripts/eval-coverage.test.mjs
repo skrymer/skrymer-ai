@@ -21,8 +21,6 @@ const ALLOWED_GAPS = [
   'core/triage trigger',
   'core/write-a-skill behaviour',
   'core/write-a-skill trigger',
-  'kotlin-spring/backend-dev behaviour',
-  'kotlin-spring/backend-dev trigger',
   'web-e2e/playwright-best-practices behaviour',
   'web-e2e/playwright-best-practices trigger',
 ]

@@ -67,9 +67,10 @@ async function packArchitecture(pack) {
   return { name, title, doc: readFileSync(join(PLUGINS, pack, doc), 'utf8') }
 }
 
-/** [pack]'s declared starter architecture test: where setup writes it in a root, and the text of its template. */
-async function packArchitectureTest(pack) {
-  const { path, template } = (await import(join(PLUGINS, pack, 'skrymer-ai.pack.mjs'))).default.architectureTest
+/** [pack]'s declared starter architecture test: where setup writes it in a root, and the text of [variant]'s template, the default's when unnamed. */
+async function packArchitectureTest(pack, variant) {
+  const { path } = (await import(join(PLUGINS, pack, 'skrymer-ai.pack.mjs'))).default.architectureTest
+  const { template } = (await packVariants(pack)).find((each) => (variant ? each.name === variant : each.default))
   return { path, template: readFileSync(join(PLUGINS, pack, template), 'utf8') }
 }
 
@@ -405,7 +406,7 @@ test('each stack pack declares named architecture variants, one the default, eac
     // Then exactly one is the default, and names are unique
     assert.equal(variants.filter((variant) => variant.default).length, 1, pack)
     assert.equal(new Set(variants.map(({ name }) => name)).size, variants.length, pack)
-    for (const { name, title, doc, tested, fits, doesNotFit } of variants) {
+    for (const { name, title, doc, template, tested, fits, doesNotFit } of variants) {
       // And each has a title, a doc with one heading and a list of rules, the rules its test enforces among them, and what it fits and doesn't
       const text = readFileSync(join(PLUGINS, pack, doc), 'utf8')
       assert.match(name, /^[a-z]+(?:-[a-z]+)*$/, `${pack} ${name}`)
@@ -415,7 +416,10 @@ test('each stack pack declares named architecture variants, one the default, eac
       assert.ok(tested.length > 0, `${pack} ${name}`)
       for (const rule of tested) assert.ok(text.includes(`- **${rule}**`), `${pack} ${name}: ${rule}`)
       assert.ok(fits.trim() && doesNotFit.trim(), `${pack} ${name}`)
+      // And each has a starter architecture test of its own
+      assert.ok(readFileSync(join(PLUGINS, pack, template), 'utf8').trim(), `${pack} ${name} template`)
     }
+    assert.equal(new Set(variants.map(({ template }) => template)).size, variants.length, `${pack} templates`)
   }
 })
 
@@ -483,6 +487,39 @@ test('Konsist named anywhere in the project’s Gradle files counts, such as in 
   assert.equal(changeTo(a, 'src/test/kotlin/ArchitectureTest.kt')?.action, 'create')
   assert.equal(changeTo(b, 'api/src/test/kotlin/ArchitectureTest.kt')?.action, 'create')
   for (const plan of [a, b]) assert.deepEqual(plan.hand.filter(({ todo }) => /konsist/i.test(todo)), [])
+})
+
+test('a kotlin-spring root gets the starter test of the variant the architecture ADR chooses, and the default’s when it names none', async () => {
+  // Given a repo whose architecture ADR chooses layered for kotlin-spring, one whose ADR names no variant, and one with no ADR
+  const chosen = `# Architecture\n\n## App profile\n\nCRUD.\n\n## Quality attributes\n\n- Latency: p95 under 300 ms.\n\n## Chosen variants\n\n- kotlin-spring: \`layered\`, forced by the CRUD workload.\n`
+  const layered = fixtureRepo({ 'api/build.gradle.kts': SPRING_BUILD, 'docs/adr/0001-architecture.md': chosen })
+  const unnamed = fixtureRepo({ 'api/build.gradle.kts': SPRING_BUILD, 'docs/adr/0001-architecture.md': CHOSEN_ADR })
+  const none = fixtureRepo({ 'api/build.gradle.kts': SPRING_BUILD })
+
+  // When each plans
+  const [a, b, c] = [layered, unnamed, none].map(planOf)
+
+  // Then the first gets the layered test, and the others the default's
+  const test = (plan) => changeTo(plan, 'api/src/test/kotlin/ArchitectureTest.kt')?.after
+  assert.equal(test(a), (await packArchitectureTest('kotlin-spring', 'layered')).template)
+  assert.equal(test(b), (await packArchitectureTest('kotlin-spring')).template)
+  assert.equal(test(c), (await packArchitectureTest('kotlin-spring')).template)
+  assert.notEqual(test(a), test(b))
+})
+
+test('an architecture ADR choosing a variant its pack does not declare is named by hand, and no test is planned for that stack', () => {
+  // Given a repo whose ADR chooses a kotlin-spring variant the pack doesn't declare
+  const adr = `${CHOSEN_ADR}\n## Chosen variants\n\n- kotlin-spring: \`hexagonal\`, forced by the integrations.\n`
+  const repo = fixtureRepo({ 'api/build.gradle.kts': SPRING_BUILD, 'docs/adr/0001-architecture.md': adr })
+
+  // When it plans
+  const plan = planOf(repo)
+
+  // Then the ADR is named with the variants the pack declares, and no starter test is planned
+  assert.deepEqual(plan.hand.filter(({ path }) => path.startsWith('docs/')), [
+    { path: 'docs/adr/0001-architecture.md', todo: 'chooses `hexagonal` for kotlin-spring, which the pack doesn\u2019t declare (it declares `layered`, `domain-modules`, `event-driven`). Name one of them, or run /core:architecture again.' },
+  ])
+  assert.equal(changeTo(plan, 'api/src/test/kotlin/ArchitectureTest.kt'), undefined)
 })
 
 test('a root that already has an architecture test, moved to another source set or module, or replaced, gets no starter test', () => {

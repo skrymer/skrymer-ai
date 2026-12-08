@@ -17,8 +17,8 @@
  * writes the default into a project's architecture ADR when it has none. React has one: a
  * form-and-table admin app is feature folders with a feature per resource, under the same import
  * rules, so a variant of its own would add no rule a test could tell apart (ADR 0019).
- * `architectureTest` is the starter dependency-cruiser config encoding the default's rules, which setup writes at `path` in a
- * root holding no config the tool discovers. `check` runs it through a pinned dlx (ADR 0008's
+ * Each variant's `template` is its starter dependency-cruiser config. `architectureTest` says where
+ * setup writes the chosen variant's: at `path` in a root holding no config the tool discovers. `check` runs it through a pinned dlx (ADR 0008's
  * precedent), so the project installs nothing.
  */
 const prettier = ['pnpm', 'exec', 'prettier', '--write', '--log-level', 'warn']
@@ -41,6 +41,7 @@ export default {
       default: true,
       title: 'React frontend: feature folders, each behind a public index',
       doc: 'skills/frontend-dev/references/architectures/feature-folders.md',
+      template: 'skills/frontend-dev/references/architectures/feature-folders.dependency-cruiser.mjs',
       tested: ["A feature's internals are its own.", "Features don't import each other's internals, and rarely each other.", 'Dependencies point down.'],
       fits: 'A web client of any profile on one backend: a form-and-table admin app (a feature per resource), a rich interactive client, a dashboard.',
       doesNotFit: 'Several independently deployed frontends (micro-frontends), which are out of scope.',
@@ -48,7 +49,6 @@ export default {
   ],
   architectureTest: {
     path: '.dependency-cruiser.mjs',
-    template: 'skills/frontend-dev/references/dependency-cruiser.mjs',
     // Any config dependency-cruiser discovers in the root, edited or not.
     present: { files: /^\.dependency-cruiser\.(?:json|[cm]?[jt]s)$/ },
   },
