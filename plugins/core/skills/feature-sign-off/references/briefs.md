@@ -36,6 +36,7 @@ reads one from a file, for output too long to quote, such as the scope script's.
 | `probes` | Each `MET (probe: …)` row the acceptance ledger returned, quoted, or none |
 | `memory` | The memory index's path, or none (retro miner) |
 | `docs` | The docs the plan names for the diagram auditor, from `signOff.diagrams` |
+| `principles`, `playbooks` | The plan's design-reviewer lines: the principles doc's path, and the playbooks the changed files follow (design reviewer) |
 | `language` | `language.mjs`'s output, whole (language judge) |
 | `epic` | How to read the epic: its file, `gh issue view <n>`, or none |
 

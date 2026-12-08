@@ -279,7 +279,7 @@ export async function mergeConfig(projectDir, pluginRoot, project, { missingRoot
 }
 
 /** The sign-off's gates in the order core runs them. A project selects among them and cannot reorder them. */
-export const GATES = ['simplify', 'mutation', 'code-review', 'security', 'check-adrs', 'language', 'verify']
+export const GATES = ['simplify', 'mutation', 'code-review', 'design-review', 'security', 'check-adrs', 'language', 'verify']
 
 /** The gates that run only when `signOff.gates` names them, never by default. */
 const OPT_IN = ['security', 'language']

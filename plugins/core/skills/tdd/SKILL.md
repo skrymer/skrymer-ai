@@ -94,7 +94,7 @@ After all tests pass, look for [refactor candidates](refactoring.md). Each smell
 
 - [ ] Extract duplication
 - [ ] Deepen modules (move complexity behind simple interfaces)
-- [ ] Apply SOLID principles where natural
+- [ ] Hold the change to core's [design principles](../../reference/design-principles.md): reuse what exists, no speculative generality, types that carry the meaning
 - [ ] Consider what new code reveals about existing code
 - [ ] Run tests after each refactor step
 

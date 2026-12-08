@@ -11,6 +11,7 @@ check          ✅ kotlin-spring (api), react (web) built and tested before any 
 simplify       ✅ 1 cleanup applied (one formatter for both totals)
 mutation       ⚠️ react (web): 29 mutants, 27 detected → 1 real gap (test added), 1 equivalent
 code-review    ⚠️ 2 findings → both fixed; 1 dismissed (ADR 0004, quoted in the pack)
+design-review  ⚠️ 2 findings → 1 fixed (reused the existing formatter, principle 1); 1 dismissed (ADR 0006 permits the adapter)
   adversary    ✅ SHOULD MERGE; closest attack: "unreachable from the UI" (the cart posts it)
   acceptance   ⚠️ 6 criteria: 4 MET (AC-3 by probe → verify) · 1 PARTIAL → fixed · 1 MISSING → test added
   arbiter      not spawned (no split)

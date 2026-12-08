@@ -1,0 +1,5 @@
+{opening}
+Base: {base}. Commit: {commit}.
+The design principles: {principles}
+The playbooks the changed files follow: {playbooks}
+Start with: {files}. Read anything else you want.

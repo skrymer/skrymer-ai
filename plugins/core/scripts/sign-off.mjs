@@ -3,8 +3,9 @@
  * The sign-off's bookkeeping, scripted so the conductor reads its plan rather than working it out.
  *
  *   node sign-off.mjs          the plan: the selected gates in core's order, the stacks each
- *                              engine gate runs over, the docs the diagram auditor checks, and
- *                              the check each touched stack runs
+ *                              engine gate runs over, the docs the diagram auditor checks, the
+ *                              playbooks the design reviewer judges against, and the check each
+ *                              touched stack runs
  *   node sign-off.mjs check    each touched stack's check commands, run in its root
  *
  * Core fixes the order of the gates; the project config's `signOff.gates` selects among them
@@ -28,6 +29,7 @@ import { FIXED_WITH_ENGINE, GATES, loadConfig } from './config.mjs'
 
 const SCRIPT = fileURLToPath(import.meta.url)
 const PLUGIN_ROOT = join(dirname(SCRIPT), '..')
+const PRINCIPLES = join(PLUGIN_ROOT, 'reference', 'design-principles.md')
 const FIXED_CORE = ['adversary', 'acceptance ledger', 'resolutions pass', 'retro']
 const TAIL_LINES = 20
 
@@ -70,7 +72,7 @@ function measure(projectDir, stacks) {
   return { ...branch, changed: [...changed, ...atTop.map((file) => relative(projectDir, join(top, file)))], touches }
 }
 
-function plan({ signOff, mutation, verify, check: stacks }, { base, changed, touches }) {
+function plan({ signOff, mutation, verify, check: stacks, skills }, { base, changed, touches }) {
   const engines = { mutation, verify }
   const lines = [`base ${base.slice(0, 7)}: ${changed.length} file${changed.length === 1 ? '' : 's'} changed on the branch`, "gates, in core's order:"]
   signOff.gates.forEach((gate, i) => {
@@ -82,6 +84,9 @@ function plan({ signOff, mutation, verify, check: stacks }, { base, changed, tou
   if (unselected.length) lines.push(`  not selected: ${unselected.join(', ')}`)
   lines.push(`fixed core, in every sign-off: ${FIXED_CORE.join(', ')}`)
   lines.push(signOff.diagrams.length ? `diagram auditor, in the judging message: ${signOff.diagrams.join(', ')}` : 'diagram auditor: off (signOff.diagrams names no doc)')
+  if (signOff.gates.includes('design-review')) {
+    lines.push(`design reviewer, in the judging message: ${playbooks(skills.files, changed)}`, `  principles: ${PRINCIPLES}`)
+  }
   lines.push('check, before any agent:')
   if (!stacks.length) lines.push('  no enabled stack has a check command')
   for (const stack of stacks) {
@@ -89,6 +94,12 @@ function plan({ signOff, mutation, verify, check: stacks }, { base, changed, tou
   }
   if (stacks.some(touches)) lines.push(`  run: node ${SCRIPT} check`)
   process.stdout.write(`${lines.join('\n')}\n`)
+}
+
+/** The skills the file rules require for [changed]: the stack playbooks and project rules the design reviewer cites. */
+function playbooks(rules, changed) {
+  const required = [...new Set(rules.filter((rule) => changed.some((file) => rule.path.test(file))).flatMap((rule) => rule.skills))]
+  return required.length ? `playbooks ${required.join(', ')}` : 'no skill rule covers the changed files'
 }
 
 function check(stacks, { top, git, touches }, projectDir) {

@@ -42,7 +42,7 @@ test('the plan lists the gates a config selects in core’s order, whatever orde
   assert.equal(status, 0, out)
   const gates = [...out.matchAll(/^ {2}\d\. (\S+)/gm)].map((match) => match[1])
   assert.deepEqual(gates, ['simplify', 'check-adrs', 'verify'])
-  assert.match(out, /^ {2}not selected: mutation, code-review, security, language$/m)
+  assert.match(out, /^ {2}not selected: mutation, code-review, design-review, security, language$/m)
 })
 
 test('the plan runs verify over each web-e2e stack even when the gates leave it out, and says it is fixed', () => {
@@ -80,7 +80,7 @@ test('the plan names each engine gate’s stacks, from the enabled packs that pr
   // Then mutation runs per stack with a mutation engine, and verify per stack with a verify engine
   assert.equal(status, 0, out)
   assert.match(out, /^ {2}2\. mutation {6}kotlin-spring \(api\), react \(web\)$/m)
-  assert.match(out, /^ {2}5\. verify {8}web-e2e \(e2e\) — fixed/m)
+  assert.match(out, /^ {2}6\. verify {8}web-e2e \(e2e\) — fixed/m)
 })
 
 test('the plan names the check each touched stack runs before any agent, and the untouched ones it skips', () => {
@@ -149,7 +149,7 @@ test('a config with errors stops the plan, naming each error', () => {
 
   // Then it stops with the config's error naming the valid gates
   assert.equal(status, 1)
-  assert.match(out, /^ {2}signOff\.gates: there is no gate "lint"\. Gates: simplify, mutation, code-review, security, check-adrs, language, verify\.$/m)
+  assert.match(out, /^ {2}signOff\.gates: there is no gate "lint"\. Gates: simplify, mutation, code-review, design-review, security, check-adrs, language, verify\.$/m)
 })
 
 test('an engine gate no enabled pack provides stops the plan, naming the fix', () => {
@@ -207,6 +207,34 @@ test('the plan turns the diagram auditor on for the docs signOff.diagrams names,
   // Then the first names the auditor and its doc, and the second says it is off
   assert.match(a, /^diagram auditor, in the judging message: docs\/ARCHITECTURE\.md$/m)
   assert.match(b, /^diagram auditor: off \(signOff\.diagrams names no doc\)$/m)
+})
+
+test('the plan names the playbooks the design reviewer judges against, from the skill rules the changed files match', () => {
+  // Given a branch changing Kotlin source, and one changing only a doc, both with design-review selected by default
+  const kotlin = project(KOTLIN_CHANGE)
+  const doc = project({ 'docs/NOTES.md': '# Notes\n' })
+
+  // When each plans
+  const [a, b] = [kotlin, doc].map((dir) => runScript(SCRIPT, dir).out)
+
+  // Then the first names the backend playbook its file's rule requires, the second says no rule covers its files, and both name core's principles
+  assert.match(a, /^design reviewer, in the judging message: playbooks kotlin-spring:backend-dev$/m)
+  assert.match(b, /^design reviewer, in the judging message: no skill rule covers the changed files$/m)
+  for (const out of [a, b]) {
+    const [, principles] = out.match(/^ {2}principles: (.+)$/m) ?? []
+    assert.ok(principles?.endsWith('/core/reference/design-principles.md') && existsSync(principles), out)
+  }
+})
+
+test('the plan names no design reviewer when design-review is not selected', () => {
+  // Given a config whose gates leave design-review out
+  const dir = project(KOTLIN_CHANGE, { signOff: `{ gates: ['simplify'] }` })
+
+  // When the plan runs
+  const { out } = runScript(SCRIPT, dir)
+
+  // Then no design reviewer line is printed
+  assert.doesNotMatch(out, /^design reviewer/m)
 })
 
 test('a branch that changes only files outside every root checks every stack, since they may all depend on them', () => {
