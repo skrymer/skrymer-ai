@@ -20,6 +20,7 @@ Grill in the conversation, never in plan mode: the session ends by writing the A
    ADR to amend in place, or the path to write one at. It says which of the app profile and
    quality attributes the ADR already records, and lists each stack's variants: each one's rules
    doc, and what it fits and doesn't. A stack it doesn't list has no variants, so leave it out.
+   When it says no stack declares variants, there is nothing to choose: say so, and stop.
    Read each variant's rules doc, the existing ADR if there is one, `CONTEXT.md` and the other
    ADRs.
 2. **Read the code before asking.** On an existing codebase, explore it first. Open with a short
@@ -46,8 +47,9 @@ Grill in the conversation, never in plan mode: the session ends by writing the A
      target.
    - Skip a question an earlier answer already settles, and say which answer settled it.
 4. **Research before you recommend.** Before you recommend a variant, a technology or an NFR's
-   usual target, search the web for current guidance with WebSearch and WebFetch: official
-   documentation and the project's upstream vendors first, then recent practitioner sources. The
+   usual target, search the web for current guidance: start with WebSearch, then WebFetch the
+   pages worth reading, official documentation and the project's upstream vendors first, then
+   recent practitioner sources. The
    pack's statement is where you start, and current guidance can sharpen or contradict it. Cite
    what each recommendation rests on, with links, inside the recommendation: the research never
    adds a second question. Without web tools, don't look for another way in (no `curl`): say once
@@ -65,8 +67,9 @@ Grill in the conversation, never in plan mode: the session ends by writing the A
    - `## Chosen variants`: one line per stack, `- <pack>: \`<variant>\`, forced by <the input>.`,
      ending in `(unchecked: no web access)` when you couldn't research it.
    - one section per stack headed with the chosen variant's title, then `Roots: <roots>.`, then
-     the rules from its doc without the doc's own heading. Keep the project's own edits to an
-     existing section when the variant is unchanged.
+     the rules from its doc without the doc's own heading. When a stack's variant is unchanged,
+     keep its section and the project's edits to it. When it changed, replace the old variant's
+     section with the new one, so the ADR states one set of rules per stack.
    - `## Rejected variants`: one line per variant passed over,
      `- <pack>: \`<variant>\`: <the reason>, with its citations` (or `(unchecked: no web access)`).
    - `## Considered options`: keep the existing one, and add any alternative the developer

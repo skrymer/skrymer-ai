@@ -353,9 +353,27 @@ test('architecture prints the ADR to write, what it records, and each stack’s 
   }
 
   // And the second names the ADR to amend in place, both recorded, and the chosen variant
+  assert.equal(b.status, 0, b.stderr)
   assert.match(b.stdout, /^Architecture ADR: docs\/adr\/0003-architecture\.md\. Amend it in place\.$/m)
   assert.match(b.stdout, /^Recorded: the app profile and the quality attributes\.$/m)
   assert.match(b.stdout, /^Stack kotlin-spring, roots: `api`\. Chosen: `layered`\.$/m)
+})
+
+test('architecture names a chosen variant its pack doesn’t declare, a half-recorded ADR, and a project with no variants to choose', () => {
+  // Given an ADR recording only the profile and choosing an undeclared variant, and a repo whose stacks declare no variants
+  const odd = fixtureRepo({ 'api/build.gradle.kts': SPRING_BUILD, 'docs/adr/0001-architecture.md': '# Architecture\n\n## App profile\n\nCRUD.\n\n## Chosen variants\n\n- kotlin-spring: `hexagonal`\n' })
+  const none = fixtureRepo({ 'playwright.config.ts': '' })
+
+  // When architecture runs in each
+  const [a, b] = [odd, none].map((repo) => runSetup(repo, 'architecture'))
+
+  // Then the first says what is recorded and that the pack doesn't declare the choice
+  assert.match(a.stdout, /^Recorded: the app profile only\.$/m)
+  assert.match(a.stdout, /^Stack kotlin-spring, roots: `api`\. Chosen: `hexagonal`, which the pack doesn’t declare\.$/m)
+
+  // And the second says there is nothing to choose, naming no ADR to write
+  assert.equal(b.status, 0, b.stderr)
+  assert.equal(b.stdout, 'No stack here declares architecture variants, so there is no architecture to choose.\n')
 })
 
 test('the architecture ADR takes the next free number, counting ADRs numbered with any width', () => {
