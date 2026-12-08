@@ -143,14 +143,51 @@ class Unreadable extends Error {
 /** Directories no stack root sits inside. */
 const SKIPPED = new Set(['node_modules', 'build', 'dist', 'target', 'out'])
 
-/** Each available pack's name and default rule fragment. */
+/** Each available pack's name, directory and default rule fragment. */
 async function loadPacks() {
   const packs = []
   for (const name of availablePacks(PLUGIN_ROOT)) {
-    const fragment = await loadPack(packDir(PLUGIN_ROOT, name))
-    packs.push({ name, fragment })
+    const dir = packDir(PLUGIN_ROOT, name)
+    packs.push({ name, dir, fragment: await loadPack(dir) })
   }
   return packs
+}
+
+const ADR_DIR = join('docs', 'adr')
+const ADR_FILE = /^(\d{4})-.*\.md$/
+
+/**
+ * The architecture ADR to create, `{ path, content }`, built from each detected stack's default
+ * architecture, or null. None when an ADR on the architecture already exists, whatever it says,
+ * or no detected stack's pack declares one. It takes the next free number.
+ */
+function architectureAdr(projectDir, stacks, packs) {
+  const dir = join(projectDir, ADR_DIR)
+  const adrs = existsSync(dir) ? readdirSync(dir).filter((file) => ADR_FILE.test(file)) : []
+  if (adrs.some((file) => /architecture/i.test(file))) return null
+  const sections = stacks.flatMap(({ pack, roots }) => {
+    const { dir: home, fragment } = packs.find(({ name }) => name === pack)
+    if (!fragment.architecture) return []
+    const { title, doc } = fragment.architecture
+    const rules = readFileSync(join(home, doc), 'utf8').replace(/^# .*\n+/, '').trim()
+    return [`## ${title}\n\nRoots: ${roots.map((root) => `\`${root}\``).join(', ')}.\n\n${rules}\n`]
+  })
+  if (!sections.length) return null
+  const next = Math.max(0, ...adrs.map((file) => Number(ADR_FILE.exec(file)[1]))) + 1
+  const content = `# Architecture
+
+The structure the code keeps and the direction its dependencies point, one section per stack.
+Setup wrote it from the stack packs' defaults, and it is the project's to change: edit it here,
+and setup never rewrites it. Agents build to it, the design reviewer judges a change against it,
+and architecture tests, where the project runs them, enforce what they can express.
+
+${sections.join('\n')}
+## Considered options
+
+- **Leaving the architecture to be inferred from the code.** An agent copies whatever patterns are
+  already there, uneven ones included, and a reviewer has no rule to cite.
+`
+  return { path: join(ADR_DIR, `${String(next).padStart(4, '0')}-architecture.md`), content }
 }
 
 /** Every file under [dir], as project-relative paths, outside hidden and build directories. */
@@ -548,14 +585,16 @@ async function plan(projectDir) {
   const { git, hand } = lint.length ? activation(projectDir, place.top) : { git: [], hand: [] }
   if (place.offset) hand.push(...misplaced(projectDir))
   hand.push(...missingRequired(stacks))
+  const adr = architectureAdr(projectDir, stacks, packs)
   const targets = {
     // An existing config is the project's own code; `check` reports what it lacks instead.
     [CONFIG_PATH]: (before) => before ?? projectConfig(stacks),
     [SETTINGS_PATH]: (before) => settings(stacks, before),
     'CLAUDE.md': claudeMd,
     'CONTEXT.md': (before) => before ?? `# ${basename(projectDir)}\n\n## Language\n`,
-    // Keeps an empty ADR directory in git; one that already holds decisions needs none.
-    [join('docs', 'adr', '.gitkeep')]: (before) => before ?? (existsSync(join(projectDir, 'docs', 'adr')) ? null : ''),
+    // Keeps an empty ADR directory in git; one that already holds decisions, or gets the architecture ADR, needs none.
+    [join(ADR_DIR, '.gitkeep')]: (before) => before ?? (existsSync(join(projectDir, ADR_DIR)) || adr ? null : ''),
+    ...(adr && { [adr.path]: (before) => before ?? adr.content }),
     [place.hook]: (before) => hook(before, lint, place),
     [place.workflow]: (before) => (github ? workflow(before, jobs, defaultBranch(projectDir), hand, place) : before),
   }
