@@ -1,0 +1,4 @@
+schema_version: "1.1"
+name: setup-offers-the-architecture-grill
+context:
+  scaffold_script: scaffold.sh
