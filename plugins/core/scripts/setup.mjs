@@ -185,6 +185,15 @@ function existingArchitectureAdr(projectDir) {
   }
 }
 
+/** The headings among RECORDED that the architecture ADR [text] lacks, leaves empty or marks not recorded. */
+function unrecorded(text) {
+  const sections = adrSections(text)
+  return RECORDED.filter((heading) => {
+    const content = sections.get(heading.toLowerCase())
+    return !content || content.startsWith(NOT_RECORDED)
+  })
+}
+
 /** The ADR [text]'s sections, by heading in lower case, with fenced blocks skipped. */
 function adrSections(text) {
   const prose = text.replaceAll('\r\n', '\n').replace(/^(```|~~~)[^]*?^\1[ \t]*$/gm, '')
@@ -213,14 +222,22 @@ function chosenVariants(text) {
  * Null when both are recorded. Headings match in any case, and fenced blocks are skipped.
  */
 function unchosen(path, text) {
-  const sections = adrSections(text)
-  const missing = RECORDED.filter((heading) => {
-    const content = sections.get(heading.toLowerCase())
-    return !content || content.startsWith(NOT_RECORDED)
-  })
+  const missing = unrecorded(text)
   if (!missing.length) return null
   const what = missing.map((heading) => heading.toLowerCase()).join(' and ')
   return { path, todo: `the ${what} ${missing.length > 1 || missing[0] === 'Quality attributes' ? 'are' : 'is'} not recorded, so the architecture was not chosen for this app. Run /core:architecture to choose it; it amends this ADR.` }
+}
+
+/** Where a new architecture ADR goes, after the ADR directory's numbered [adrs]. */
+const nextArchitectureAdr = (adrs) => join(ADR_DIR, `${String(Math.max(0, ...adrs.map((file) => Number(ADR_FILE.exec(file)[1]))) + 1).padStart(4, '0')}-architecture.md`)
+
+/** [roots] as the ADR and the grill name them. */
+const namedRoots = (roots) => roots.map((root) => (root ? `\`${root}\`` : 'the project root')).join(', ')
+
+/** The architecture variants [pack] declares among [packs], and its directory. */
+function variantsOf(packs, pack) {
+  const { dir, fragment } = packs.find(({ name }) => name === pack) ?? {}
+  return { home: dir, variants: fragment?.architectures ?? [] }
 }
 
 /** The numbered ADR files in the project's ADR directory, none when it doesn't exist. */
@@ -234,20 +251,17 @@ const adrFiles = (projectDir) => (existsSync(join(projectDir, ADR_DIR)) ? readdi
  */
 function architectureAdr(adrs, stacks, packs) {
   const declared = stacks.flatMap(({ pack, roots }) => {
-    const { dir: home, fragment } = packs.find(({ name }) => name === pack) ?? {}
-    const variants = fragment?.architectures ?? []
+    const { home, variants } = variantsOf(packs, pack)
     const chosen = variants.find((variant) => variant.default)
     return chosen ? [{ pack, roots, home, chosen, rejected: variants.filter((variant) => variant !== chosen) }] : []
   })
   if (!declared.length) return null
   const sections = declared.map(({ roots, home, chosen: { title, doc } }) => {
     const rules = readFileSync(join(home, doc), 'utf8').replaceAll('\r\n', '\n').replace(/^# .*\n+/, '').trim()
-    const named = roots.map((root) => (root ? `\`${root}\`` : 'the project root')).join(', ')
-    return `## ${title}\n\nRoots: ${named}.\n\n${rules}\n`
+    return `## ${title}\n\nRoots: ${namedRoots(roots)}.\n\n${rules}\n`
   })
   const chosen = declared.map(({ pack, chosen: { name } }) => `- ${pack}: \`${name}\`, the pack's default, not chosen from a profile.`)
   const rejected = declared.flatMap(({ pack, rejected }) => rejected.map(({ name }) => `- ${pack}: \`${name}\`: not weighed.`))
-  const next = Math.max(0, ...adrs.map((file) => Number(ADR_FILE.exec(file)[1]))) + 1
   const content = `# Architecture
 
 The structure the code keeps and the direction its dependencies point, one section per stack.
@@ -280,7 +294,7 @@ ${rejected.length ? rejected.join('\n') : '- None: each stack pack declares one 
 - **Leaving the architecture to be inferred from the code.** An agent copies whatever patterns are
   already there, uneven ones included, and a reviewer has no rule to cite.
 `
-  return { path: join(ADR_DIR, `${String(next).padStart(4, '0')}-architecture.md`), content }
+  return { path: nextArchitectureAdr(adrs), content }
 }
 
 /**
@@ -765,8 +779,7 @@ async function plan(projectDir) {
   if (place.offset) hand.push(...misplaced(projectDir))
   hand.push(...missingRequired(stacks))
   const unreadable = []
-  // The stacks the config lists, which a detection miss can't drop, else the ones detected.
-  const listed = config ? Object.values(Object.groupBy(config.stacks, ({ pack }) => pack)).map((group) => ({ pack: group[0].pack, roots: group.map(({ root }) => root) })) : stacks
+  const listed = listedStacksOf(config, stacks)
   // An ADR is planned, or an existing one judged, only for stacks whose packs declare variants.
   const variants = listed.some(({ pack }) => packs.find(({ name }) => name === pack)?.fragment.architectures?.length)
   const existing = variants ? existingArchitectureAdr(projectDir) : null
@@ -816,6 +829,48 @@ async function plan(projectDir) {
   const notes = await unlistedRoots(projectDir, stacks)
   const installs = await upstreamInstalls(projectDir, packs, stacks)
   return { stacks: stacks.map(({ pack, roots }) => ({ pack, roots })), notes, unreadable, changes, git, installs, hand, skipped }
+}
+
+/** The stacks the [config] lists, which a detection miss can't drop, else the [detected] ones. */
+function listedStacksOf(config, detected) {
+  if (!config) return detected
+  return Object.values(Object.groupBy(config.stacks, ({ pack }) => pack)).map((group) => ({ pack: group[0].pack, roots: group.map(({ root }) => root) }))
+}
+
+/**
+ * What `/core:architecture` grills from, as a person reads it: the architecture ADR to amend in
+ * place or the path to write one at, which of the app profile and quality attributes it records,
+ * and for each listed stack whose pack declares variants, its roots, the variant the ADR chooses,
+ * and every variant with its rules doc and the profiles and quality attributes it fits and doesn't.
+ */
+async function architecture(projectDir) {
+  const files = projectFiles(projectDir)
+  const packs = await loadPacks()
+  const stacks = detectStacks(projectDir, files, packs)
+  const listed = listedStacksOf(await mergedConfig(projectDir, stacks), stacks)
+  const stacksWithVariants = listed.filter(({ pack }) => variantsOf(packs, pack).variants.length)
+  if (!stacksWithVariants.length) {
+    process.stdout.write('No stack here declares architecture variants, so there is no architecture to choose.\n')
+    return
+  }
+  const existing = existingArchitectureAdr(projectDir)
+  if (existing?.unreadable) throw new SetupError(`${existing.unreadable.path} cannot be read (${existing.unreadable.code}).`)
+  const lines = [existing ? `Architecture ADR: ${existing.path}. Amend it in place.` : `Architecture ADR: none yet. Write ${nextArchitectureAdr(adrFiles(projectDir))}.`]
+  const missing = existing ? unrecorded(existing.text) : RECORDED
+  const recorded = RECORDED.filter((heading) => !missing.includes(heading)).map((heading) => `the ${heading.toLowerCase()}`)
+  lines.push(`Recorded: ${recorded.length === RECORDED.length ? recorded.join(' and ') : recorded.length ? `${recorded[0]} only` : 'neither the app profile nor the quality attributes'}.`)
+  const chosen = existing ? chosenVariants(existing.text) : {}
+  for (const { pack, roots } of stacksWithVariants) {
+    const { home, variants } = variantsOf(packs, pack)
+    const fallback = variants.find((variant) => variant.default)
+    const declared = variants.some(({ name }) => name === chosen[pack])
+    const choice = chosen[pack] ? `\`${chosen[pack]}\`${declared ? '' : ', which the pack doesn\u2019t declare'}` : `none (the default is \`${fallback?.name}\`)`
+    lines.push('', `Stack ${pack}, roots: ${namedRoots(roots)}. Chosen: ${choice}.`)
+    for (const { name, title, doc, fits, doesNotFit, default: isDefault } of variants) {
+      lines.push(`- \`${name}\`${isDefault ? ' (default)' : ''}: ${title}.`, `  Rules: ${join(home, doc)}`, `  Fits: ${fits}`, `  Doesn't fit: ${doesNotFit}`)
+    }
+  }
+  process.stdout.write(`${lines.join('\n')}\n`)
 }
 
 /** [change] as a unified diff. */
@@ -963,7 +1018,8 @@ async function main(command, projectDir) {
     process.stdout.write(process.argv.includes('--json') ? JSON.stringify(result, null, 2) : render(result))
   } else if (command === 'apply') apply(projectDir, await plan(projectDir))
   else if (command === 'check') await check(projectDir)
-  else throw new SetupError('usage: setup.mjs plan [--json] | apply | check')
+  else if (command === 'architecture') await architecture(projectDir)
+  else throw new SetupError('usage: setup.mjs plan [--json] | apply | check | architecture')
 }
 
 try {
