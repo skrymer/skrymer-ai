@@ -1,0 +1,97 @@
+import com.lemonappdev.konsist.api.Konsist
+import com.lemonappdev.konsist.api.declaration.KoFileDeclaration
+import com.lemonappdev.konsist.api.verify.assertFalse
+import org.junit.jupiter.api.Test
+
+/**
+ * The project's recorded architecture, as tests: layered per domain (see the architecture ADR).
+ * Each domain is a package holding `web`, `service` and `persistence`, and `shared` holds what
+ * every domain uses. A failure is fixed in the code, or by amending the architecture ADR and this
+ * test with it; never by weakening a rule to pass.
+ */
+class ArchitectureTest {
+    @Test
+    fun `persistence depends on neither service nor web`() {
+        files(PERSISTENCE).assertFalse(additionalMessage = UP_FROM_PERSISTENCE) { file ->
+            file.internalImports().any { it.layer == SERVICE || it.layer == WEB }
+        }
+    }
+
+    @Test
+    fun `a service depends on no web`() {
+        files(SERVICE).assertFalse(additionalMessage = WEB_IN_SERVICE) { file ->
+            file.internalImports().any { it.layer == WEB }
+        }
+    }
+
+    @Test
+    fun `web never reaches persistence`() {
+        files(WEB).assertFalse(additionalMessage = PERSISTENCE_IN_WEB) { file ->
+            file.internalImports().any { it.layer == PERSISTENCE }
+        }
+    }
+
+    @Test
+    fun `a domain reaches another only through its service`() {
+        files().assertFalse(additionalMessage = ACROSS_DOMAINS) { file ->
+            val own = place(file.packagee?.name.orEmpty())?.domain
+            own != null && file.internalImports().any { it.domain != own && it.layer != SERVICE }
+        }
+    }
+
+    @Test
+    fun `shared depends on no domain`() {
+        files().filter { it.packagee?.name.orEmpty().split('.').contains(SHARED) }
+            .assertFalse(additionalMessage = DOMAIN_IN_SHARED) { file -> file.internalImports().isNotEmpty() }
+    }
+
+    /**
+     * Where a package sits: the domain it belongs to and its layer, or null outside every domain's
+     * layers, as in `shared` whatever its subpackages. The last layer segment counts, so a base
+     * package such as `com.acme.web` is not taken for a layer.
+     */
+    private data class Place(val domain: String, val layer: String)
+
+    private fun place(pkg: String): Place? {
+        val segments = pkg.split('.')
+        if (SHARED in segments) return null
+        val at = segments.indexOfLast { it in LAYERS }
+        return if (at < 1) null else Place(segments.subList(0, at).joinToString("."), segments[at])
+    }
+
+    /** The production files, or those in [layer]. */
+    private fun files(layer: String? = null) =
+        scope.files.filter { layer == null || place(it.packagee?.name.orEmpty())?.layer == layer }
+
+    /** Where each of the file's imports of another project package sits, for imports inside a domain's layers. */
+    private fun KoFileDeclaration.internalImports(): List<Place> =
+        imports.mapNotNull { import ->
+            packages.filter { import.name.startsWith("$it.") }.maxByOrNull { it.length }?.let(::place)
+        }
+
+    private companion object {
+        val scope = Konsist.scopeFromProduction()
+        val packages = scope.files.mapNotNull { it.packagee?.name }.toSet()
+
+        const val WEB = "web"
+        const val SERVICE = "service"
+        const val PERSISTENCE = "persistence"
+        const val SHARED = "shared"
+        val LAYERS = setOf(WEB, SERVICE, PERSISTENCE)
+
+        const val UP_FROM_PERSISTENCE =
+            "Persistence depends on neither service nor web: dependencies point down. Move the logic that needs " +
+                "them into the service, which calls the repository."
+        const val WEB_IN_SERVICE =
+            "A service depends on no web code. Take HTTP types and DTOs in web, and pass the service plain values " +
+                "or entities."
+        const val PERSISTENCE_IN_WEB =
+            "web never reaches persistence. Call the service, and map what it returns to a DTO, never an entity."
+        const val ACROSS_DOMAINS =
+            "A domain reaches another only through its service, never its web or persistence. Call the other " +
+                "domain's service instead."
+        const val DOMAIN_IN_SHARED =
+            "shared depends on no domain. Move the type that needs a domain into that domain, " +
+                "or what it needs into shared."
+    }
+}

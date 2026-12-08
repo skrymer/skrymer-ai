@@ -1,7 +1,7 @@
 /**
- * The architecture check: dependency-cruiser rules encoding the default layout in
- * architectures/feature-folders.md, feature folders each behind a public index. The react pack's
- * `check` runs it over the whole root. Each rule's comment is what a failure prints: what is forbidden and what to
+ * The architecture check: dependency-cruiser rules encoding the feature-folders variant,
+ * feature-folders.md, feature folders each behind a public index. The react pack's `check` runs it
+ * over the whole root. Each rule's comment is what a failure prints: what is forbidden and what to
  * do instead. A failure is fixed in the code, or the architecture ADR and these rules are amended
  * together. Never weaken a rule, narrow its scope or delete it to make a change pass.
  *

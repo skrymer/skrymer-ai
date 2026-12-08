@@ -41,7 +41,8 @@ test('check runs the architecture check through a pinned dlx, over the whole roo
 
 test('each rule of the starter dependency-cruiser config fails with a comment naming its remedy', async () => {
   // Given the starter config the pack ships
-  const { forbidden } = (await import(join(dirname(fileURLToPath(import.meta.url)), pack.architectureTest.template))).default
+  const { template } = pack.architectures.find((variant) => variant.default)
+  const { forbidden } = (await import(join(dirname(fileURLToPath(import.meta.url)), template))).default
 
   // When its rules are read
 

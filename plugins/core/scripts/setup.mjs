@@ -185,17 +185,37 @@ function existingArchitectureAdr(projectDir) {
   }
 }
 
+/** The ADR [text]'s sections, by heading in lower case, with fenced blocks skipped. */
+function adrSections(text) {
+  const prose = text.replaceAll('\r\n', '\n').replace(/^(```|~~~)[^]*?^\1[ \t]*$/gm, '')
+  return new Map(
+    prose
+      .split(/^##[ \t]+/m)
+      .slice(1)
+      .map((part) => {
+        const [heading, ...body] = part.split('\n')
+        return [heading.trim().toLowerCase(), body.join('\n').trim()]
+      })
+  )
+}
+
+/** The variant the architecture ADR [text] chooses per pack, from its Chosen variants lines such as `- <pack>: \`<variant>\``. */
+function chosenVariants(text) {
+  const section = adrSections(text).get('chosen variants') ?? ''
+  // A list item, bulleted or numbered, naming the pack (bold or not), a colon or dash, then the variant (in backticks or not).
+  const line = /^(?:[-*+]|\d+[.)])[ \t]+\**([\w-]+)\**[ \t]*(?::|—|–|-)[ \t]*`?([\w-]+)`?/gm
+  return Object.fromEntries([...section.matchAll(line)].map(([, pack, variant]) => [pack.toLowerCase(), variant.toLowerCase()]))
+}
+
 /**
  * The step by hand for the architecture ADR at [path] holding [text] when it doesn't record what the
  * architecture is chosen from: a section among RECORDED that is missing, empty or marked not recorded.
  * Null when both are recorded. Headings match in any case, and fenced blocks are skipped.
  */
 function unchosen(path, text) {
-  const prose = text.replaceAll('\r\n', '\n').replace(/^(```|~~~)[^]*?^\1[ \t]*$/gm, '')
-  const sections = prose.split(/^##[ \t]+/m).slice(1)
+  const sections = adrSections(text)
   const missing = RECORDED.filter((heading) => {
-    const section = sections.find((part) => part.split('\n')[0].trim().toLowerCase() === heading.toLowerCase())
-    const content = section?.split('\n').slice(1).join('\n').trim()
+    const content = sections.get(heading.toLowerCase())
     return !content || content.startsWith(NOT_RECORDED)
   })
   if (!missing.length) return null
@@ -265,16 +285,19 @@ ${rejected.length ? rejected.join('\n') : '- None: each stack pack declares one 
 
 /**
  * For each root of the listed [stacks] whose pack declares an architecture test, the starter test
- * to create, `{ path, content }`, unless a file anywhere under the root already holds one. A root
+ * of the variant the architecture [adr] (`{ path, text }`, or null) chooses for its pack, else the
+ * pack's default, to create as `{ path, content }`, unless a file anywhere under the root already
+ * holds one. A chosen variant the pack doesn't declare is named by hand, and its stack gets none. A root
  * holding another root of its stack gets none, since each test scans its whole build. A test with
  * a dependency waits until one of the project's [files] names it: until then the root gets the step
  * by hand that adds it, since a test that can't compile breaks every other. A `present` with no
  * `contains` counts any file it names, whatever it holds. A file it cannot read goes to
  * [unreadable], and whatever it would decide is left unplanned.
  */
-function architectureTests(projectDir, files, stacks, packs, unreadable) {
+function architectureTests(projectDir, files, stacks, packs, adr, unreadable) {
   const tests = []
   const hand = []
+  const chosen = adr ? chosenVariants(adr.text) : {}
   // Whether one of [paths] matches [pattern]: true, false, or null when none does but one can't be read.
   const anyContains = (paths, pattern) => {
     let blind = false
@@ -292,7 +315,10 @@ function architectureTests(projectDir, files, stacks, packs, unreadable) {
   for (const { pack, roots } of stacks) {
     const { dir: home, fragment } = packs.find(({ name }) => name === pack) ?? {}
     if (!fragment?.architectureTest) continue
-    const { path, template, present, dependency } = fragment.architectureTest
+    const variants = fragment.architectures ?? []
+    const variant = chosen[pack] ? variants.find(({ name }) => name === chosen[pack]) : variants.find((each) => each.default)
+    if (!variant && !chosen[pack]) continue
+    const { path, present, dependency } = fragment.architectureTest
     const under = (root) => files.flatMap((file) => {
       const rel = relative(join(projectDir, root), join(projectDir, file))
       return rel.startsWith('..') ? [] : [rel]
@@ -304,8 +330,24 @@ function architectureTests(projectDir, files, stacks, packs, unreadable) {
       const inRoot = under(root)
       const candidates = inRoot.filter((file) => present.files.test(file))
       const has = present.contains ? anyContains(candidates.map((file) => join(root, file)), present.contains) : candidates.length > 0
+      if (has) {
+        // An unedited starter of another variant than the ADR chooses was written before the choice.
+        let written = null
+        try {
+          written = read(projectDir, join(root, path))
+        } catch (error) {
+          if (!(error instanceof Unreadable)) throw error
+        }
+        const stale = variant && variants.find((other) => other !== variant && readFileSync(join(home, other.template), 'utf8') === written)
+        if (stale) hand.push({ path: join(root, path), todo: `is the \`${stale.name}\` starter test, but the architecture ADR chooses \`${variant.name}\`. Delete it and run /core:setup again to write the \`${variant.name}\` one.` })
+      }
       if (has !== false || named === null) continue
-      if (named) tests.push({ path: join(root, path), content: readFileSync(join(home, template), 'utf8') })
+      if (!variant) {
+        const declared = variants.map(({ name }) => `\`${name}\``).join(', ')
+        hand.push({ path: adr.path, todo: `chooses \`${chosen[pack]}\` for ${pack}, which the pack doesn\u2019t declare (it declares ${declared}). Name one of them, or run /core:architecture again.` })
+        break
+      }
+      if (named) tests.push({ path: join(root, path), content: readFileSync(join(home, variant.template), 'utf8') })
       else hand.push({ path: join(root, dependency.build.find((file) => inRoot.includes(file)) ?? dependency.build[0]), todo: dependency.todo })
     }
   }
@@ -732,7 +774,8 @@ async function plan(projectDir) {
   if (existing?.unreadable) unreadable.push(existing.unreadable)
   if (notChosen) hand.push(notChosen)
   const adr = variants && !existing ? architectureAdr(adrFiles(projectDir), listed, packs) : null
-  const archTests = architectureTests(projectDir, files, listed, packs, unreadable)
+  // An ADR setup can't read may choose any variant, so no starter test is planned until it can.
+  const archTests = existing?.unreadable ? { tests: [], hand: [] } : architectureTests(projectDir, files, listed, packs, existing, unreadable)
   hand.push(...archTests.hand)
   const targets = {
     // An existing config is the project's own code; `check` reports what it lacks instead.
