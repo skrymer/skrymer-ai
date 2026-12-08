@@ -26,6 +26,9 @@ dependencies {
 }
 `
 
+/** An architecture ADR that records the app profile and quality attributes, as `/core:architecture` leaves one. */
+const CHOSEN_ADR = '# Architecture\n\n## App profile\n\nCRUD over forms and tables.\n\n## Quality attributes\n\n- Latency: p95 under 300 ms.\n'
+
 /** A temp repo holding each of [files], a map of repo-relative path to content. */
 function fixtureRepo(files) {
   const dir = tempDir('setup-repo-')
@@ -53,10 +56,15 @@ const changeTo = (plan, path) => plan.changes.find((change) => change.path === p
 
 const PLUGINS = join(dirname(fileURLToPath(import.meta.url)), '..', '..')
 
-/** [pack]'s declared default architecture: its title, and the text of its doc. */
+/** [pack]'s declared architecture variants. */
+async function packVariants(pack) {
+  return (await import(join(PLUGINS, pack, 'skrymer-ai.pack.mjs'))).default.architectures
+}
+
+/** [pack]'s default architecture variant: its name, its title, and the text of its doc. */
 async function packArchitecture(pack) {
-  const { title, doc } = (await import(join(PLUGINS, pack, 'skrymer-ai.pack.mjs'))).default.architecture
-  return { title, doc: readFileSync(join(PLUGINS, pack, doc), 'utf8') }
+  const { name, title, doc } = (await packVariants(pack)).find((variant) => variant.default)
+  return { name, title, doc: readFileSync(join(PLUGINS, pack, doc), 'utf8') }
 }
 
 /** [pack]'s declared starter architecture test: where setup writes it in a root, and the text of its template. */
@@ -249,6 +257,83 @@ test('a project with no architecture ADR gets one built from each detected stack
   assert.equal(changeTo(plan, 'docs/adr/.gitkeep'), undefined)
 })
 
+test('the default architecture ADR says the app profile and quality attributes were not recorded, and names the variants chosen and passed over', async () => {
+  // Given a Spring Boot root at api/ and no ADR directory
+  const repo = fixtureRepo({ 'api/build.gradle.kts': SPRING_BUILD })
+
+  // When the planner plans
+  const adr = changeTo(planOf(repo), 'docs/adr/0001-architecture.md').after
+
+  // Then the profile and quality attributes are marked not recorded, pointing at the grill
+  const section = (heading) => adr.split(/^## /m).find((part) => part.startsWith(`${heading}\n`)) ?? ''
+  assert.match(section('App profile'), /^Not recorded\..*\/core:architecture/ms)
+  assert.match(section('Quality attributes'), /^Not recorded\..*\/core:architecture/ms)
+
+  // And the chosen section names the default variant, and the rejected section every other variant of the pack, none weighed
+  const { name } = await packArchitecture('kotlin-spring')
+  assert.match(section('Chosen variants'), new RegExp(`^- kotlin-spring: \`${name}\`, the pack's default`, 'm'))
+  const others = (await packVariants('kotlin-spring')).filter((variant) => !variant.default)
+  assert.ok(others.length > 0)
+  for (const { name: other } of others) assert.match(section('Rejected variants'), new RegExp(`^- kotlin-spring: \`${other}\`: not weighed`, 'm'))
+})
+
+test('check reports an architecture ADR with no recorded app profile or quality attributes, and nothing for one that records them', () => {
+  // Given an adopted repo whose architecture ADR is the unrecorded default, and one whose ADR records both
+  const unrecorded = fixtureRepo({ 'api/build.gradle.kts': SPRING_BUILD })
+  adopt(unrecorded)
+  const recorded = fixtureRepo({ 'api/build.gradle.kts': SPRING_BUILD })
+  adopt(recorded)
+  writeFileSync(join(recorded, 'docs/adr/0001-architecture.md'), CHOSEN_ADR)
+  const bare = fixtureRepo({ 'api/build.gradle.kts': SPRING_BUILD, 'docs/adr/0001-architecture.md': '# Architecture\n\nOur own words.\n' })
+  adopt(bare)
+
+  // When each is checked
+  const [a, b, c] = [unrecorded, recorded, bare].map((repo) => runSetup(repo, 'check'))
+
+  // Then the unrecorded and the bare ADR are reported with the grill to run, and the recorded one is not
+  const todo = 'the app profile and quality attributes are not recorded, so the architecture was not chosen for this app. Run /core:architecture to choose it; it amends this ADR.'
+  assert.equal(a.status, 1)
+  assert.ok(a.stdout.includes(`- docs/adr/0001-architecture.md: ${todo}\n`), a.stdout)
+  assert.equal(c.status, 1)
+  assert.ok(c.stdout.includes(`- docs/adr/0001-architecture.md: ${todo}\n`), c.stdout)
+  assert.equal(b.stdout, 'skrymer-ai: no drift.\n')
+})
+
+test('check judges the newest architecture ADR, by headings in any case, names what is missing, and counts an empty section as not recorded', () => {
+  // Given an adopted repo with a superseded unrecorded architecture ADR and a newer one recording both under loosely cased headings
+  const newest = fixtureRepo({
+    'api/build.gradle.kts': SPRING_BUILD,
+    'docs/adr/0001-architecture.md': '# Architecture\n\n## App profile\n\nNot recorded.\n',
+    'docs/adr/0004-architecture-v2.md': '# Architecture v2\n\n## App Profile \n\nCRUD.\n\n## quality attributes\n\n- Latency: p95 under 300 ms.\n',
+  })
+  adopt(newest)
+  // And one whose profile is recorded but whose quality attributes section is empty, with a fenced example heading
+  const empty = fixtureRepo({
+    'api/build.gradle.kts': SPRING_BUILD,
+    'docs/adr/0001-architecture.md': '# Architecture\n\n## App profile\n\nCRUD.\n\n```\n## Quality attributes\n\n- Latency: p95 under 1 s.\n```\n\n## Quality attributes\n\n',
+  })
+  adopt(empty)
+
+  // When each is checked
+  const [a, b] = [newest, empty].map((repo) => runSetup(repo, 'check'))
+
+  // Then the newest ADR decides, and the empty section is reported alone, the fenced copy ignored
+  assert.equal(a.stdout, 'skrymer-ai: no drift.\n')
+  assert.equal(b.status, 1)
+  assert.ok(b.stdout.includes('- docs/adr/0001-architecture.md: the quality attributes are not recorded, so the architecture was not chosen for this app.'), b.stdout)
+})
+
+test('an architecture ADR in a project whose stacks declare no variants is not reported', () => {
+  // Given a repo holding only a Playwright config and its own architecture ADR
+  const repo = fixtureRepo({ 'playwright.config.ts': '', 'docs/adr/0002-architecture.md': '# Architecture\n\nOur own words.\n' })
+
+  // When the planner plans
+  const plan = planOf(repo)
+
+  // Then nothing by hand names the ADR
+  assert.deepEqual(plan.hand.filter(({ path }) => path.startsWith('docs/')), [])
+})
+
 test('the architecture ADR takes the next free number, counting ADRs numbered with any width', () => {
   // Given one repo with ADRs up to 0004, one numbered with three digits, and one started by adr-tools
   const numbered = fixtureRepo({ 'build.gradle.kts': SPRING_BUILD, 'docs/adr/0001-use-kotlin.md': '# Use Kotlin\n', 'docs/adr/0004-money.md': '# Money\n' })
@@ -311,17 +396,45 @@ test('an ADR directory setup cannot read is reported, and no architecture ADR is
   assert.deepEqual(plan.changes.map((change) => change.path).filter((path) => path.startsWith('docs/')), [])
 })
 
-test('each stack pack declares a default architecture, whose doc opens with its heading and states its rules', async () => {
+test('each stack pack declares named architecture variants, one the default, each with its rules, its tested rules and what it fits', async () => {
   // Given the stack packs
   for (const pack of ['kotlin-spring', 'react']) {
-    // When each one's declared architecture is read
-    const { title, doc } = await packArchitecture(pack)
+    // When each one's variants are read
+    const variants = await packVariants(pack)
 
-    // Then it has a title, and a doc with one heading and a list of rules for setup to put in the project's ADR
-    assert.ok(title.trim(), pack)
-    assert.match(doc, /^# .+\n\n/, pack)
-    assert.match(doc, /^- \*\*.+\*\*/m, pack)
+    // Then exactly one is the default, and names are unique
+    assert.equal(variants.filter((variant) => variant.default).length, 1, pack)
+    assert.equal(new Set(variants.map(({ name }) => name)).size, variants.length, pack)
+    for (const { name, title, doc, tested, fits, doesNotFit } of variants) {
+      // And each has a title, a doc with one heading and a list of rules, the rules its test enforces among them, and what it fits and doesn't
+      const text = readFileSync(join(PLUGINS, pack, doc), 'utf8')
+      assert.match(name, /^[a-z]+(?:-[a-z]+)*$/, `${pack} ${name}`)
+      assert.ok(title.trim(), `${pack} ${name}`)
+      assert.match(text, /^# .+\n\n/, `${pack} ${name}`)
+      assert.match(text, /^- \*\*.+\*\*/m, `${pack} ${name}`)
+      assert.ok(tested.length > 0, `${pack} ${name}`)
+      for (const rule of tested) assert.ok(text.includes(`- **${rule}**`), `${pack} ${name}: ${rule}`)
+      assert.ok(fits.trim() && doesNotFit.trim(), `${pack} ${name}`)
+    }
   }
+})
+
+test('kotlin-spring declares layered, domain-modules and event-driven variants, each with its own doc, domain modules the default', async () => {
+  // Given the kotlin-spring pack's variants
+  const variants = await packVariants('kotlin-spring')
+
+  // Then they are the three, domain modules the default, and no two share a doc
+  assert.deepEqual(variants.map(({ name }) => name), ['layered', 'domain-modules', 'event-driven'])
+  assert.equal(variants.find((variant) => variant.default).name, 'domain-modules')
+  assert.equal(new Set(variants.map(({ doc }) => doc)).size, 3)
+})
+
+test('react declares feature folders as its default and only variant', async () => {
+  // Given the react pack's variants
+  const variants = await packVariants('react')
+
+  // Then feature folders is the one, and the default
+  assert.deepEqual(variants.map(({ name, default: isDefault }) => [name, isDefault]), [['feature-folders', true]])
 })
 
 test('a kotlin-spring root whose build names Konsist, and that has no architecture test, gets the starter test', async () => {
@@ -555,9 +668,9 @@ test('each typed stack gets its code-intelligence plugin, once however many pack
   })
 })
 
-test('check reports no drift once the plan is applied', () => {
-  // Given an adopted repo
-  const repo = fixtureRepo({ 'api/build.gradle.kts': SPRING_BUILD })
+test('check reports no drift once the plan is applied and the architecture chosen', () => {
+  // Given an adopted repo whose architecture ADR records the profile and quality attributes
+  const repo = fixtureRepo({ 'api/build.gradle.kts': SPRING_BUILD, 'docs/adr/0001-architecture.md': CHOSEN_ADR })
   adopt(repo)
 
   // When it is checked
@@ -619,8 +732,8 @@ test('the plan reads as the stacks found, then a diff of each change', () => {
 })
 
 test('a repo already set up plans nothing, in words', () => {
-  // Given an adopted repo
-  const repo = fixtureRepo({ 'api/build.gradle.kts': SPRING_BUILD })
+  // Given an adopted repo whose architecture was chosen
+  const repo = fixtureRepo({ 'api/build.gradle.kts': SPRING_BUILD, 'docs/adr/0001-architecture.md': CHOSEN_ADR })
   adopt(repo)
 
   // When the plan is printed for a person
@@ -661,8 +774,8 @@ test('a file setup cannot read, such as settings a sandbox hides, is reported wh
 })
 
 test('check counts a file it cannot read as drift', () => {
-  // Given an adopted repo whose settings then become unreadable
-  const repo = fixtureRepo({ 'api/build.gradle.kts': SPRING_BUILD })
+  // Given an adopted repo, its architecture chosen, whose settings then become unreadable
+  const repo = fixtureRepo({ 'api/build.gradle.kts': SPRING_BUILD, 'docs/adr/0001-architecture.md': CHOSEN_ADR })
   adopt(repo)
   chmodSync(join(repo, '.claude', 'settings.json'), 0o000)
 
@@ -948,8 +1061,8 @@ test('setup plans core.hooksPath and apply sets it, so the hook runs in this clo
 })
 
 test('check reports a drifted generated block and an unset hooks path, and a re-run keeps edits outside the markers', () => {
-  // Given an adopted repo whose hook gained a line of its own, lost a generated line, and whose hooks path was unset
-  const repo = gitRepo({ 'api/build.gradle.kts': SPRING_BUILD })
+  // Given an adopted repo, its architecture chosen, whose hook gained a line of its own, lost a generated line, and whose hooks path was unset
+  const repo = gitRepo({ 'api/build.gradle.kts': SPRING_BUILD, 'docs/adr/0001-architecture.md': CHOSEN_ADR })
   adoptInGit(repo)
   const generated = readFileSync(join(repo, HOOK), 'utf8')
   writeFileSync(join(repo, HOOK), `${generated.replace(/^ {2}echo .*\n/m, '')}npm run acme-secrets-scan\n`)
@@ -971,8 +1084,8 @@ test('check reports a drifted generated block and an unset hooks path, and a re-
 })
 
 test('a repo on husky keeps its hooks path, and setup prints the line to add to its pre-commit hook', () => {
-  // Given a Spring Boot repo whose husky pre-commit runs lint-staged, with husky's hooks path set
-  const repo = gitRepo({ 'api/build.gradle.kts': SPRING_BUILD, '.husky/pre-commit': 'npx lint-staged\n' })
+  // Given a Spring Boot repo, its architecture chosen, whose husky pre-commit runs lint-staged, with husky's hooks path set
+  const repo = gitRepo({ 'api/build.gradle.kts': SPRING_BUILD, 'docs/adr/0001-architecture.md': CHOSEN_ADR, '.husky/pre-commit': 'npx lint-staged\n' })
   git(repo, 'config', '--local', 'core.hooksPath', '.husky/_')
 
   // When it is planned, adopted and checked, then checked again once the line is added

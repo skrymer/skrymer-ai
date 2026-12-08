@@ -44,8 +44,20 @@ Core's ordered list of what a well-designed change does, in `plugins/core/refere
 _Avoid_: a finding that rests on a secondary lens alone; restating the principles in a playbook.
 
 **Architecture test**:
-A test in a project's own suite that fails the build when code breaks the recorded architecture. Setup writes a pack's starter one into each root (`kotlin-spring`: a Konsist test; `react`: a dependency-cruiser config, run through a pinned dlx). The stack's `check` runs it, so the sign-off's build step and CI catch a violation before any agent judges the change. Each rule's failure names the remedy. A failure is fixed in the code, or the architecture ADR and the test or config are amended together. The design reviewer judges only what such a test can't express.
+A test in a project's own suite that fails the build when code breaks the recorded architecture. Setup writes a pack's starter one, for its default **architecture variant**, into each root (`kotlin-spring`: a Konsist test; `react`: a dependency-cruiser config, run through a pinned dlx). The stack's `check` runs it, so the sign-off's build step and CI catch a violation before any agent judges the change. Each rule's failure names the remedy. A failure is fixed in the code, or the architecture ADR and the test or config are amended together. The design reviewer judges only what such a test can't express.
 _Avoid_: weakening or deleting a rule to make a change pass; a rule with no remedy in its message.
+
+**App profile**:
+What the app does, as the architecture is chosen from it: its main workload (CRUD over forms and tables, heavy business rules and workflows, data pipelines and reporting, or real-time and event streams), how complex its domain is, its integrations, and its read/write ratio and data volume. Recorded in the architecture ADR's App profile section.
+_Avoid_: a stack or framework name standing in for a profile.
+
+**Quality attributes**:
+The app's non-functional requirements, each with a concrete target or marked as not a concern: security and compliance, latency (p95, p99), throughput and growth, availability, consistency, observability, cost and team size. Recorded in the architecture ADR's Quality attributes section, where the design reviewer judges a change against them.
+_Avoid_: NFRs as wishes ("fast", "secure") with no target.
+
+**Architecture variant**:
+One named architecture a pack declares for its stack (`kotlin-spring`: `layered`, `domain-modules`, `event-driven`; `react`: `feature-folders`). Each has a rules doc, the rules its architecture test enforces, and a statement of the app profiles and quality attributes it fits and doesn't. Exactly one is the pack's default. The architecture ADR names the variant chosen per stack and the ones rejected. While its App profile and Quality attributes say *Not recorded*, the default was written without a choice.
+_Avoid_: calling the default "the" architecture; a variant whose rules no test could tell from another's.
 
 **Design findings log**:
 A branch's committed record of every finding its sign-offs' design reviewer returned, `docs/design-findings/<branch>.md`, one row each with its date, finding, remedy and resolution, fixed or justified. One file per branch, so two branches never conflict over it. The sign-off adds the pack's design findings through `design-findings.mjs` before its commit. The retro miner reads every branch's log: a finding another branch's log already records has recurred, and the miner proposes it as a lint or architecture-test rule. A finding seen once stays a row.

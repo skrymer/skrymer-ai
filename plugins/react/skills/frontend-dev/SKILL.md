@@ -18,9 +18,9 @@ project config's `tdd.ignore`.
 
 ## Architecture rules
 
-The default layout and its dependency rules are in
-[references/architecture.md](references/architecture.md). Setup records them in the project's
-architecture ADR, which is the project's to change and wins where the two differ. The rules
+The layout and its dependency rules are in
+[references/architectures/feature-folders.md](references/architectures/feature-folders.md). Setup records them
+in the project's architecture ADR, which is the project's to change and wins where the two differ. The rules
 below hold within that layout.
 
 - **The architecture check enforces the layout.** Setup writes a starter dependency-cruiser
