@@ -17,6 +17,7 @@ import { basename, dirname, isAbsolute, join, relative, sep } from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 import { TOOLCHAINS } from './toolchains.mjs'
 import { unifiedDiff } from './unified-diff.mjs'
+import { ADR_DIR, ADR_FILE, NOT_RECORDED, RECORDED, adrFiles, chosenVariants, existingArchitectureAdr, nextArchitectureAdr, unrecorded } from './architecture-adr.mjs'
 import { CONFIG_PATH, STAGED, availablePacks, loadConfig, loadPack, mergeConfig, packDir, readIn } from './config.mjs'
 
 const PLUGIN_ROOT = join(dirname(fileURLToPath(import.meta.url)), '..')
@@ -153,74 +154,6 @@ async function loadPacks() {
   return packs
 }
 
-const ADR_DIR = join('docs', 'adr')
-const ADR_FILE = /^(\d+)-(.*)\.md$/
-/** An ADR's slug or title that starts with this is the architecture ADR. adr-tools' "record architecture decisions" is not. */
-const ARCHITECTURE = /^(?:the[-\s]+)?architecture\b/i
-
-/** Where the grill writes what the architecture is chosen from; the default ADR marks each not recorded. */
-const RECORDED = ['App profile', 'Quality attributes']
-const NOT_RECORDED = 'Not recorded.'
-
-/**
- * The project's architecture ADR, `{ path, text }`: the newest ADR whose slug or title starts with
- * "architecture", whatever it says. `{ unreadable }` when the ADR directory or that ADR can't be
- * read, and null when there is none.
- */
-function existingArchitectureAdr(projectDir) {
-  const dir = join(projectDir, ADR_DIR)
-  let path = ADR_DIR
-  try {
-    const adrs = existsSync(dir) ? readdirSync(dir).filter((file) => ADR_FILE.test(file)) : []
-    const numbered = adrs.sort((a, b) => Number(ADR_FILE.exec(a)[1]) - Number(ADR_FILE.exec(b)[1]))
-    for (const file of numbered.reverse()) {
-      path = join(ADR_DIR, file)
-      const text = readFileSync(join(projectDir, path), 'utf8')
-      if (isArchitecture(file, text)) return { path, text }
-    }
-    return null
-  } catch (error) {
-    if (!['EACCES', 'EPERM'].includes(error.code)) throw error
-    return { unreadable: { path, code: error.code } }
-  }
-}
-
-/** The headings among RECORDED that the architecture ADR [text] lacks, leaves empty or marks not recorded. */
-function unrecorded(text) {
-  const sections = adrSections(text)
-  return RECORDED.filter((heading) => {
-    const content = sections.get(heading.toLowerCase())
-    return !content || content.startsWith(NOT_RECORDED)
-  })
-}
-
-/** The ADR [text]'s sections, by heading in lower case, with fenced blocks skipped. */
-function adrSections(text) {
-  const prose = text.replaceAll('\r\n', '\n').replace(/^(```|~~~)[^]*?^\1[ \t]*$/gm, '')
-  return new Map(
-    prose
-      .split(/^##[ \t]+/m)
-      .slice(1)
-      .map((part) => {
-        const [heading, ...body] = part.split('\n')
-        return [heading.trim().toLowerCase(), body.join('\n').trim()]
-      })
-  )
-}
-
-/** The variant the architecture ADR [text] chooses per pack, from its Chosen variants lines such as `- <pack>: \`<variant>\``. */
-function chosenVariants(text) {
-  const section = adrSections(text).get('chosen variants') ?? ''
-  // A list item, bulleted or numbered, naming the pack (bold or not), a colon or dash, then the variant (in backticks or not).
-  const line = /^(?:[-*+]|\d+[.)])[ \t]+\**([\w-]+)\**[ \t]*(?::|—|–|-)[ \t]*`?([\w-]+)`?/gm
-  return Object.fromEntries([...section.matchAll(line)].map(([, pack, variant]) => [pack.toLowerCase(), variant.toLowerCase()]))
-}
-
-/**
- * The step by hand for the architecture ADR at [path] holding [text] when it doesn't record what the
- * architecture is chosen from: a section among RECORDED that is missing, empty or marked not recorded.
- * Null when both are recorded. Headings match in any case, and fenced blocks are skipped.
- */
 function unchosen(path, text) {
   const missing = unrecorded(text)
   if (!missing.length) return null
@@ -228,20 +161,12 @@ function unchosen(path, text) {
   return { path, todo: `the ${what} ${missing.length > 1 || missing[0] === 'Quality attributes' ? 'are' : 'is'} not recorded, so the architecture was not chosen for this app. Run /core:architecture to choose it; it amends this ADR.` }
 }
 
-/** Where a new architecture ADR goes, after the ADR directory's numbered [adrs]. */
-const nextArchitectureAdr = (adrs) => join(ADR_DIR, `${String(Math.max(0, ...adrs.map((file) => Number(ADR_FILE.exec(file)[1]))) + 1).padStart(4, '0')}-architecture.md`)
-
-/** [roots] as the ADR and the grill name them. */
 const namedRoots = (roots) => roots.map((root) => (root ? `\`${root}\`` : 'the project root')).join(', ')
 
-/** The architecture variants [pack] declares among [packs], and its directory. */
 function variantsOf(packs, pack) {
   const { dir, fragment } = packs.find(({ name }) => name === pack) ?? {}
   return { home: dir, variants: fragment?.architectures ?? [] }
 }
-
-/** The numbered ADR files in the project's ADR directory, none when it doesn't exist. */
-const adrFiles = (projectDir) => (existsSync(join(projectDir, ADR_DIR)) ? readdirSync(join(projectDir, ADR_DIR)).filter((file) => ADR_FILE.test(file)) : [])
 
 /**
  * The architecture ADR to create, `{ path, content }`, built from the default variant of each stack
@@ -366,14 +291,6 @@ function architectureTests(projectDir, files, stacks, packs, adr, unreadable) {
     }
   }
   return { tests, hand }
-}
-
-/** Whether the ADR [file] holding [text] is the architecture ADR, by its slug or by its title less any number. */
-function isArchitecture(file, text) {
-  const [, , slug] = ADR_FILE.exec(file)
-  if (ARCHITECTURE.test(slug)) return true
-  const title = /^#\s+(?:\d+\.\s*)?(.*)$/m.exec(text)?.[1] ?? ''
-  return ARCHITECTURE.test(title)
 }
 
 /** Every file under [dir], as project-relative paths, outside hidden and build directories and those it cannot read. */

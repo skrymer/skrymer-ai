@@ -160,6 +160,28 @@ test('the design reviewer’s brief says none when no skill rule covers the comm
   assert.match(stdout, /^The playbooks the changed files follow: none$/m)
 })
 
+test('the design reviewer’s brief names the quality attributes the architecture ADR records, or none when it records no targets', () => {
+  // Given a change whose architecture ADR records quality attributes, one whose ADR marks them not recorded, and one with no ADR
+  const recorded = project()
+  mkdirSync(join(recorded, 'docs', 'adr'), { recursive: true })
+  writeFileSync(join(recorded, 'docs', 'adr', '0002-architecture.md'), '# Architecture\n\n## App profile\n\nCRUD.\n\n## Quality attributes\n\n- Latency: p95 under 300 ms.\n')
+  const unrecorded = project()
+  mkdirSync(join(unrecorded, 'docs', 'adr'), { recursive: true })
+  writeFileSync(join(unrecorded, 'docs', 'adr', '0001-architecture.md'), '# Architecture\n\n## App profile\n\nNot recorded. Run it.\n\n## Quality attributes\n\nNot recorded. No targets.\n')
+  const none = project()
+  const slots = ['--slot', 'what=The cart total starts at 1.', '--slot', 'files=web/app/cart.ts']
+
+  // When the design reviewer's brief is rendered in each
+  const [a, b, c] = [recorded, unrecorded, none].map((dir) => runScript(SCRIPT, dir, ['design-reviewer', ...slots]))
+
+  // Then the first names the ADR's Quality attributes as a lens, and the others say there are no targets to judge against
+  assert.equal(a.status, 0, a.stderr)
+  assert.match(a.stdout, /^The quality attributes \(NFRs\) to judge against: docs\/adr\/0002-architecture\.md, under Quality attributes$/m)
+  const noTargets = /^The quality attributes \(NFRs\) to judge against: none recorded, so judge against no NFR target$/m
+  assert.match(b.stdout, noTargets)
+  assert.match(c.stdout, noTargets)
+})
+
 test('the retro miner’s brief names the design findings logs, or none when the project has none yet', () => {
   // Given a branch with no design findings log
   const dir = project()

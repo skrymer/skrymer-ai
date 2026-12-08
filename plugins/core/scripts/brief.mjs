@@ -9,8 +9,9 @@
  * contract lives in its definition. `{opening}` stands for the opening every diff-reading brief
  * shares. The script fills what the branch says (`repo`, `checkout`, `base`, `commit`, and
  * `diff`, the gate's diff saved without lockfiles, which no judge reads as the change), and for
- * the design reviewer `principles`, core's design principles doc, and `playbooks`, the skills the
- * project's file rules require for the files the commit changed, less core's process skills; and
+ * the design reviewer `principles`, core's design principles doc, `playbooks`, the skills the
+ * project's file rules require for the files the commit changed, less core's process skills, and
+ * `qualities`, where the architecture ADR records the quality attributes, or "none recorded"; and
  * for the retro miner `findings`, the directory of every branch's design findings log, or "none". It takes
  * every other slot from `--slot`, taken literally, or `--slot-file`, read from a file. A slot left
  * unfilled stops the render: "none" is a value, an absent slot is not.
@@ -28,13 +29,14 @@ import { parseArgs } from 'node:util'
 import { branchOf } from './branch.mjs'
 import { loadConfig, requiredSkills } from './config.mjs'
 import { LOGS } from './design-findings.mjs'
+import { existingArchitectureAdr, unrecorded } from './architecture-adr.mjs'
 
 const SCRIPT = fileURLToPath(import.meta.url)
 const PLUGIN_ROOT = join(dirname(SCRIPT), '..')
 const TEMPLATES = join(PLUGIN_ROOT, 'skills', 'feature-sign-off', 'briefs')
 const PRINCIPLES = join(PLUGIN_ROOT, 'reference', 'design-principles.md')
 const OPENING = '_opening'
-const FROM_BRANCH = ['repo', 'checkout', 'base', 'commit', 'diff', 'principles', 'playbooks', 'findings']
+const FROM_BRANCH = ['repo', 'checkout', 'base', 'commit', 'diff', 'principles', 'playbooks', 'qualities', 'findings']
 const LABELLED = ['blind-arbiter']
 
 /** The lockfiles a gate's diff leaves out: they change with every dependency and judge nothing. */
@@ -73,6 +75,7 @@ async function main(argv, projectDir) {
   }
   if (wanted.includes('principles')) filled.principles = PRINCIPLES
   if (wanted.includes('playbooks')) filled.playbooks = await playbooks(projectDir, branch, commit)
+  if (wanted.includes('qualities')) filled.qualities = qualities(projectDir)
   if (wanted.includes('findings')) filled.findings = existsSync(join(branch.top, LOGS)) ? join(branch.top, LOGS) : 'none'
   mkdirSync(join(out, 'briefs'), { recursive: true })
   if (wanted.includes('diff')) {
@@ -94,6 +97,17 @@ async function playbooks(projectDir, { top, base, git }, commit) {
   const files = changed.map((file) => relative(projectDir, join(top, file)))
   const skills = requiredSkills(config?.skills.files ?? [], files).filter((skill) => !skill.startsWith('core:'))
   return skills.join(', ') || 'none'
+}
+
+/**
+ * Where the quality attributes the design reviewer judges against are recorded: the architecture
+ * ADR's Quality attributes section, or "none recorded" when there is no ADR or it records no
+ * targets, so the reviewer has none to invent.
+ */
+function qualities(projectDir) {
+  const adr = existingArchitectureAdr(projectDir)
+  if (!adr?.text || unrecorded(adr.text).includes('Quality attributes')) return 'none recorded, so judge against no NFR target'
+  return `${adr.path}, under Quality attributes`
 }
 
 /** [agent]'s template with the shared opening in place of `{opening}`, or a Stop naming the templates there are. */
