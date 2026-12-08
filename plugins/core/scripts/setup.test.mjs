@@ -335,6 +335,29 @@ test('an architecture ADR in a project whose stacks declare no variants is not r
   assert.deepEqual(plan.hand.filter(({ path }) => path.startsWith('docs/')), [])
 })
 
+test('architecture prints the ADR to write, what it records, and each stack’s variants with what they fit, for the grill', async () => {
+  // Given a repo with a Spring Boot root at api/ and no ADR, and one whose ADR chose layered and records both
+  const fresh = fixtureRepo({ 'api/build.gradle.kts': SPRING_BUILD, 'docs/adr/0001-use-kotlin.md': '# Use Kotlin\n' })
+  const chosen = fixtureRepo({ 'api/build.gradle.kts': SPRING_BUILD, 'docs/adr/0003-architecture.md': `${CHOSEN_ADR}\n## Chosen variants\n\n- kotlin-spring: \`layered\`\n` })
+
+  // When architecture runs in each
+  const [a, b] = [fresh, chosen].map((repo) => runSetup(repo, 'architecture'))
+
+  // Then the first names the ADR to create, nothing recorded, and every variant of the stack with its doc and statements
+  assert.equal(a.status, 0, a.stderr)
+  assert.match(a.stdout, /^Architecture ADR: none yet\. Write docs\/adr\/0002-architecture\.md\.$/m)
+  assert.match(a.stdout, /^Recorded: neither the app profile nor the quality attributes\.$/m)
+  assert.match(a.stdout, /^Stack kotlin-spring, roots: `api`\. Chosen: none \(the default is `domain-modules`\)\.$/m)
+  for (const { name, title, doc, fits, doesNotFit, default: isDefault } of await packVariants('kotlin-spring')) {
+    assert.ok(a.stdout.includes(`- \`${name}\`${isDefault ? ' (default)' : ''}: ${title}.\n  Rules: ${join(PLUGINS, 'kotlin-spring', doc)}\n  Fits: ${fits}\n  Doesn't fit: ${doesNotFit}\n`), name)
+  }
+
+  // And the second names the ADR to amend in place, both recorded, and the chosen variant
+  assert.match(b.stdout, /^Architecture ADR: docs\/adr\/0003-architecture\.md\. Amend it in place\.$/m)
+  assert.match(b.stdout, /^Recorded: the app profile and the quality attributes\.$/m)
+  assert.match(b.stdout, /^Stack kotlin-spring, roots: `api`\. Chosen: `layered`\.$/m)
+})
+
 test('the architecture ADR takes the next free number, counting ADRs numbered with any width', () => {
   // Given one repo with ADRs up to 0004, one numbered with three digits, and one started by adr-tools
   const numbered = fixtureRepo({ 'build.gradle.kts': SPRING_BUILD, 'docs/adr/0001-use-kotlin.md': '# Use Kotlin\n', 'docs/adr/0004-money.md': '# Money\n' })

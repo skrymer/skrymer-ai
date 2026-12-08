@@ -185,6 +185,15 @@ function existingArchitectureAdr(projectDir) {
   }
 }
 
+/** The headings among RECORDED that the architecture ADR [text] lacks, leaves empty or marks not recorded. */
+function unrecorded(text) {
+  const sections = adrSections(text)
+  return RECORDED.filter((heading) => {
+    const content = sections.get(heading.toLowerCase())
+    return !content || content.startsWith(NOT_RECORDED)
+  })
+}
+
 /** The ADR [text]'s sections, by heading in lower case, with fenced blocks skipped. */
 function adrSections(text) {
   const prose = text.replaceAll('\r\n', '\n').replace(/^(```|~~~)[^]*?^\1[ \t]*$/gm, '')
@@ -213,11 +222,7 @@ function chosenVariants(text) {
  * Null when both are recorded. Headings match in any case, and fenced blocks are skipped.
  */
 function unchosen(path, text) {
-  const sections = adrSections(text)
-  const missing = RECORDED.filter((heading) => {
-    const content = sections.get(heading.toLowerCase())
-    return !content || content.startsWith(NOT_RECORDED)
-  })
+  const missing = unrecorded(text)
   if (!missing.length) return null
   const what = missing.map((heading) => heading.toLowerCase()).join(' and ')
   return { path, todo: `the ${what} ${missing.length > 1 || missing[0] === 'Quality attributes' ? 'are' : 'is'} not recorded, so the architecture was not chosen for this app. Run /core:architecture to choose it; it amends this ADR.` }
@@ -765,8 +770,7 @@ async function plan(projectDir) {
   if (place.offset) hand.push(...misplaced(projectDir))
   hand.push(...missingRequired(stacks))
   const unreadable = []
-  // The stacks the config lists, which a detection miss can't drop, else the ones detected.
-  const listed = config ? Object.values(Object.groupBy(config.stacks, ({ pack }) => pack)).map((group) => ({ pack: group[0].pack, roots: group.map(({ root }) => root) })) : stacks
+  const listed = listedStacksOf(config, stacks)
   // An ADR is planned, or an existing one judged, only for stacks whose packs declare variants.
   const variants = listed.some(({ pack }) => packs.find(({ name }) => name === pack)?.fragment.architectures?.length)
   const existing = variants ? existingArchitectureAdr(projectDir) : null
@@ -816,6 +820,49 @@ async function plan(projectDir) {
   const notes = await unlistedRoots(projectDir, stacks)
   const installs = await upstreamInstalls(projectDir, packs, stacks)
   return { stacks: stacks.map(({ pack, roots }) => ({ pack, roots })), notes, unreadable, changes, git, installs, hand, skipped }
+}
+
+/** The stacks the [config] lists, which a detection miss can't drop, else the [detected] ones. */
+function listedStacksOf(config, detected) {
+  if (!config) return detected
+  return Object.values(Object.groupBy(config.stacks, ({ pack }) => pack)).map((group) => ({ pack: group[0].pack, roots: group.map(({ root }) => root) }))
+}
+
+/**
+ * What `/core:architecture` grills from, as a person reads it: the architecture ADR to amend in
+ * place or the path to write one at, which of the app profile and quality attributes it records,
+ * and for each listed stack whose pack declares variants, its roots, the variant the ADR chooses,
+ * and every variant with its rules doc and the profiles and quality attributes it fits and doesn't.
+ */
+async function architecture(projectDir) {
+  const files = projectFiles(projectDir)
+  const packs = await loadPacks()
+  const stacks = detectStacks(projectDir, files, packs)
+  const listed = listedStacksOf(await mergedConfig(projectDir, stacks), stacks)
+  const existing = existingArchitectureAdr(projectDir)
+  if (existing?.unreadable) throw new SetupError(`${existing.unreadable.path} cannot be read (${existing.unreadable.code}).`)
+  const lines = []
+  if (existing) lines.push(`Architecture ADR: ${existing.path}. Amend it in place.`)
+  else {
+    const next = Math.max(0, ...adrFiles(projectDir).map((file) => Number(ADR_FILE.exec(file)[1]))) + 1
+    lines.push(`Architecture ADR: none yet. Write ${join(ADR_DIR, `${String(next).padStart(4, '0')}-architecture.md`)}.`)
+  }
+  const missing = existing ? unrecorded(existing.text) : RECORDED
+  const recorded = RECORDED.filter((heading) => !missing.includes(heading)).map((heading) => `the ${heading.toLowerCase()}`)
+  lines.push(`Recorded: ${recorded.length === RECORDED.length ? recorded.join(' and ') : recorded.length ? `${recorded[0]} only` : 'neither the app profile nor the quality attributes'}.`)
+  const chosen = existing ? chosenVariants(existing.text) : {}
+  for (const { pack, roots } of listed) {
+    const { dir: home, fragment } = packs.find(({ name }) => name === pack) ?? {}
+    const variants = fragment?.architectures ?? []
+    if (!variants.length) continue
+    const named = roots.map((root) => (root ? `\`${root}\`` : 'the project root')).join(', ')
+    const fallback = variants.find((variant) => variant.default)
+    lines.push('', `Stack ${pack}, roots: ${named}. Chosen: ${chosen[pack] ? `\`${chosen[pack]}\`` : `none (the default is \`${fallback?.name}\`)`}.`)
+    for (const { name, title, doc, fits, doesNotFit, default: isDefault } of variants) {
+      lines.push(`- \`${name}\`${isDefault ? ' (default)' : ''}: ${title}.`, `  Rules: ${join(home, doc)}`, `  Fits: ${fits}`, `  Doesn't fit: ${doesNotFit}`)
+    }
+  }
+  process.stdout.write(`${lines.join('\n')}\n`)
 }
 
 /** [change] as a unified diff. */
@@ -963,7 +1010,8 @@ async function main(command, projectDir) {
     process.stdout.write(process.argv.includes('--json') ? JSON.stringify(result, null, 2) : render(result))
   } else if (command === 'apply') apply(projectDir, await plan(projectDir))
   else if (command === 'check') await check(projectDir)
-  else throw new SetupError('usage: setup.mjs plan [--json] | apply | check')
+  else if (command === 'architecture') await architecture(projectDir)
+  else throw new SetupError('usage: setup.mjs plan [--json] | apply | check | architecture')
 }
 
 try {

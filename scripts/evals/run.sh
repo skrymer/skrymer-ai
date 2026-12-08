@@ -5,7 +5,8 @@
 # load only plugins under the directory the eval targets, so a pack's evals target the repo and
 # each case lists both: `plugins: ["../../../core", "../.."]`. Up to three runs go at once, from
 # any case, sharing one rate limit; the cost ceiling is checked before each launch, so runs in
-# flight can pass it. A `--concurrency` given here overrides it. Needs the container's AppArmor profile loaded once
+# flight can pass it. A `--concurrency` given here overrides it. A case that searches the web needs
+# `--allow-tools Write Edit Bash WebSearch WebFetch`, which reaches every case in that run. Needs the container's AppArmor profile loaded once
 # per boot: sudo apparmor_parser -r scripts/evals/apparmor-profile
 set -euo pipefail
 

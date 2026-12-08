@@ -1,0 +1,78 @@
+---
+name: architecture
+description: Grills the developer to choose the project's architecture from what the app does (its app profile) and the quality attributes it must meet (NFRs with targets), one question at a time with a recommended answer, then picks an architecture variant per stack from the packs' variants and records the choice in the architecture ADR, amending it in place. Use when the user wants to choose, revisit or record the architecture, says the app's workload or non-functional requirements changed, asks which architecture variant fits, or setup reports the architecture ADR as not chosen.
+---
+
+# Choose the architecture
+
+The architecture is chosen from the app's **app profile** and its **quality attributes**, never
+handed out. Each stack pack declares a few **architecture variants**, each stating the profiles
+and quality attributes it fits and the ones it doesn't. This session asks what the app is and
+what it must meet, picks a variant per stack, and records the choice and its reasons in the
+architecture ADR. The decision stays the developer's. You recommend, and they decide.
+
+Grill in the conversation, never in plan mode: the session ends by writing the ADR.
+
+## Workflow
+
+1. **Read what there is.** Run `node <base>/../../scripts/setup.mjs architecture` from the project
+   root (`<base>` is this skill's base directory) and keep its output. It names the architecture
+   ADR to amend in place, or the path to write one at. It says which of the app profile and
+   quality attributes the ADR already records, and lists each stack's variants: each one's rules
+   doc, and what it fits and doesn't. A stack it doesn't list has no variants, so leave it out.
+   Read each variant's rules doc, the existing ADR if there is one, `CONTEXT.md` and the other
+   ADRs.
+2. **Read the code before asking.** On an existing codebase, explore it first. Open with a short
+   description of the shape the code already has: its packages or folders, the direction its
+   imports point, and which variant it is closest to. Never ask what the code already shows. Ask
+   to confirm it instead, as a recommended answer.
+3. **Grill the app profile, then the quality attributes.** Ask **one question at a time**, each
+   with your **recommended answer** and why, and wait for the answer before the next. Each reply
+   ends with exactly one question and holds no other: no follow-up, no "or" joining two
+   questions, no request for docs. Finish the profile before the first quality attribute.
+   - **App profile:** the main workload (CRUD over forms and tables, heavy business rules and
+     workflows, data pipelines and reporting, or real-time and event streams); how complex the
+     domain is (bounded contexts, invariants spanning entities, how often the rules change); the
+     integrations (external systems, async messaging, batch jobs); the read/write ratio and the
+     data volume.
+   - **Quality attributes:** security and compliance (data classification, auth model,
+     regulations); latency (p95 and p99); throughput and growth; availability; consistency;
+     observability; cost; team size. Each one ends with a **concrete target** ("p95 under 300 ms
+     at 50 requests a second") or is marked **not a concern**, never "fast" or "secure". A target
+     names its measure, so the design reviewer can judge a change against it. This is a quality
+     attribute scenario's response measure
+     ([SEI, Bass et al.](https://people.ece.ubc.ca/matei/EECE417/BASS/ch04lev1sec4.html)).
+     When the developer has no number, recommend one from the profile and say it is a starting
+     target.
+   - Skip a question an earlier answer already settles, and say which answer settled it.
+4. **Research before you recommend.** Before you recommend a variant, a technology or an NFR's
+   usual target, search the web for current guidance with WebSearch and WebFetch: official
+   documentation and the project's upstream vendors first, then recent practitioner sources. The
+   pack's statement is where you start, and current guidance can sharpen or contradict it. Cite
+   what each recommendation rests on, with links, inside the recommendation: the research never
+   adds a second question. Without web tools, don't look for another way in (no `curl`): say once
+   that the web was out of reach, and mark each recommendation **(unchecked: no web access)**,
+   in the conversation and on each line of the ADR's Chosen and Rejected variants.
+5. **Recommend a variant per stack.** Pick the variant whose fits statement the answers match,
+   and **name the input that forced it** ("the CRUD workload with rules that rarely change").
+   For each variant you pass over, give **the reason it doesn't fit**, citing the answer and your
+   sources. Then ask the developer to confirm or overrule. Their choice is final, even against
+   your recommendation; record what they chose and that they overruled it.
+6. **Write the ADR.** Amend the architecture ADR in place, or write it at the path the script
+   named. Never add a second architecture ADR. It holds these sections, in this order:
+   - `## App profile`: the answers, one bullet each.
+   - `## Quality attributes`: one bullet per attribute, its target or "not a concern".
+   - `## Chosen variants`: one line per stack, `- <pack>: \`<variant>\`, forced by <the input>.`,
+     ending in `(unchecked: no web access)` when you couldn't research it.
+   - one section per stack headed with the chosen variant's title, then `Roots: <roots>.`, then
+     the rules from its doc without the doc's own heading. Keep the project's own edits to an
+     existing section when the variant is unchanged.
+   - `## Rejected variants`: one line per variant passed over,
+     `- <pack>: \`<variant>\`: <the reason>, with its citations` (or `(unchecked: no web access)`).
+   - `## Considered options`: keep the existing one, and add any alternative the developer
+     raised.
+   Keep the ADR's opening paragraph, and say there that the variants were chosen from the app
+   profile and quality attributes on today's date.
+7. **Hand back.** Say which variant each stack got and why, in one line each. If a stack's
+   variant changed, tell the developer to run `/core:setup`: it writes the chosen variant's
+   starter architecture test, and names an old starter test to replace.
