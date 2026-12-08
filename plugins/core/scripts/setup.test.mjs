@@ -490,21 +490,69 @@ test('Konsist named anywhere in the project’s Gradle files counts, such as in 
 })
 
 test('a kotlin-spring root gets the starter test of the variant the architecture ADR chooses, and the default’s when it names none', async () => {
-  // Given a repo whose architecture ADR chooses layered for kotlin-spring, one whose ADR names no variant, and one with no ADR
-  const chosen = `# Architecture\n\n## App profile\n\nCRUD.\n\n## Quality attributes\n\n- Latency: p95 under 300 ms.\n\n## Chosen variants\n\n- kotlin-spring: \`layered\`, forced by the CRUD workload.\n`
-  const layered = fixtureRepo({ 'api/build.gradle.kts': SPRING_BUILD, 'docs/adr/0001-architecture.md': chosen })
+  // Given a repo whose architecture ADR chooses each kotlin-spring variant, one whose ADR names no variant, and one with no ADR
+  const choosing = (line) => `${CHOSEN_ADR}\n## Chosen variants\n\n${line}\n`
+  const variants = (await packVariants('kotlin-spring')).map(({ name }) => name)
+  const each = variants.map((name) => fixtureRepo({ 'api/build.gradle.kts': SPRING_BUILD, 'docs/adr/0001-architecture.md': choosing(`- kotlin-spring: \`${name}\`, forced by the workload.`) }))
   const unnamed = fixtureRepo({ 'api/build.gradle.kts': SPRING_BUILD, 'docs/adr/0001-architecture.md': CHOSEN_ADR })
   const none = fixtureRepo({ 'api/build.gradle.kts': SPRING_BUILD })
 
   // When each plans
-  const [a, b, c] = [layered, unnamed, none].map(planOf)
+  const test = (repo) => changeTo(planOf(repo), 'api/src/test/kotlin/ArchitectureTest.kt')?.after
 
-  // Then the first gets the layered test, and the others the default's
-  const test = (plan) => changeTo(plan, 'api/src/test/kotlin/ArchitectureTest.kt')?.after
-  assert.equal(test(a), (await packArchitectureTest('kotlin-spring', 'layered')).template)
-  assert.equal(test(b), (await packArchitectureTest('kotlin-spring')).template)
-  assert.equal(test(c), (await packArchitectureTest('kotlin-spring')).template)
-  assert.notEqual(test(a), test(b))
+  // Then each chosen variant's test is planned, and the default's for the others
+  for (const [i, name] of variants.entries()) assert.equal(test(each[i]), (await packArchitectureTest('kotlin-spring', name)).template, name)
+  assert.equal(test(unnamed), (await packArchitectureTest('kotlin-spring')).template)
+  assert.equal(test(none), (await packArchitectureTest('kotlin-spring')).template)
+})
+
+test('the chosen variant is read however its line is written: bold, plain, numbered, dashed or in any case', async () => {
+  // Given ADRs choosing layered in five ways of writing the line
+  const lines = ['- **kotlin-spring**: `layered`', '- kotlin-spring: layered per domain', '1. kotlin-spring: `layered`', '- kotlin-spring — `layered`', '- Kotlin-Spring: `layered`']
+  const layered = (await packArchitectureTest('kotlin-spring', 'layered')).template
+
+  // When each plans
+  for (const line of lines) {
+    const repo = fixtureRepo({ 'api/build.gradle.kts': SPRING_BUILD, 'docs/adr/0001-architecture.md': `${CHOSEN_ADR}\n## Chosen variants\n\n${line}\n` })
+
+    // Then each gets the layered test
+    assert.equal(changeTo(planOf(repo), 'api/src/test/kotlin/ArchitectureTest.kt')?.after, layered, line)
+  }
+})
+
+test('an unedited starter test of another variant than the ADR chooses is named by hand, and an edited one is left alone', async () => {
+  // Given a repo holding the domain-modules starter test whose ADR now chooses layered, and one whose test was edited
+  const adr = `${CHOSEN_ADR}\n## Chosen variants\n\n- kotlin-spring: \`layered\`\n`
+  const starter = (await packArchitectureTest('kotlin-spring', 'domain-modules')).template
+  const stale = fixtureRepo({ 'api/build.gradle.kts': SPRING_BUILD, 'docs/adr/0001-architecture.md': adr, 'api/src/test/kotlin/ArchitectureTest.kt': starter })
+  const edited = fixtureRepo({ 'api/build.gradle.kts': SPRING_BUILD, 'docs/adr/0001-architecture.md': adr, 'api/src/test/kotlin/ArchitectureTest.kt': `${starter}\n// Ours.\n` })
+
+  // When each plans
+  const [a, b] = [stale, edited].map(planOf)
+
+  // Then the stale starter is named with the variant to replace it with, and the edited one is not
+  assert.deepEqual(a.hand.filter(({ path }) => path.endsWith('.kt')), [
+    { path: 'api/src/test/kotlin/ArchitectureTest.kt', todo: 'is the `domain-modules` starter test, but the architecture ADR chooses `layered`. Delete it and run /core:setup again to write the `layered` one.' },
+  ])
+  assert.deepEqual(b.hand.filter(({ path }) => path.endsWith('.kt')), [])
+})
+
+test('an architecture ADR setup cannot read leaves the architecture test unplanned', () => {
+  // Given a Spring Boot repo whose architecture ADR no one may read
+  const repo = fixtureRepo({ 'api/build.gradle.kts': SPRING_BUILD, 'docs/adr/0001-architecture.md': CHOSEN_ADR })
+  chmodSync(join(repo, 'docs/adr/0001-architecture.md'), 0o000)
+
+  // When the planner plans
+  let plan
+  try {
+    plan = planOf(repo)
+  } finally {
+    chmodSync(join(repo, 'docs/adr/0001-architecture.md'), 0o644)
+  }
+
+  // Then the ADR is named unreadable, and no test is planned
+  assert.deepEqual(plan.unreadable, [{ path: 'docs/adr/0001-architecture.md', code: 'EACCES' }])
+  assert.equal(changeTo(plan, 'api/src/test/kotlin/ArchitectureTest.kt'), undefined)
 })
 
 test('an architecture ADR choosing a variant its pack does not declare is named by hand, and no test is planned for that stack', () => {
@@ -520,6 +568,18 @@ test('an architecture ADR choosing a variant its pack does not declare is named 
     { path: 'docs/adr/0001-architecture.md', todo: 'chooses `hexagonal` for kotlin-spring, which the pack doesn\u2019t declare (it declares `layered`, `domain-modules`, `event-driven`). Name one of them, or run /core:architecture again.' },
   ])
   assert.equal(changeTo(plan, 'api/src/test/kotlin/ArchitectureTest.kt'), undefined)
+})
+
+test('a variant its pack does not declare is not reported for a root that has its own architecture test', () => {
+  // Given a repo whose ADR chooses its own variant, with its own Konsist test
+  const adr = `${CHOSEN_ADR}\n## Chosen variants\n\n- kotlin-spring: \`hexagonal\`\n`
+  const repo = fixtureRepo({ 'api/build.gradle.kts': SPRING_BUILD, 'docs/adr/0001-architecture.md': adr, 'api/src/test/kotlin/Arch.kt': 'import com.lemonappdev.konsist.api.Konsist\n' })
+
+  // When it plans
+  const plan = planOf(repo)
+
+  // Then nothing by hand names the ADR
+  assert.deepEqual(plan.hand.filter(({ path }) => path.startsWith('docs/')), [])
 })
 
 test('a root that already has an architecture test, moved to another source set or module, or replaced, gets no starter test', () => {

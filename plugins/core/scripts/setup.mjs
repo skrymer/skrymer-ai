@@ -199,10 +199,12 @@ function adrSections(text) {
   )
 }
 
-/** The variant the architecture ADR [text] chooses per pack, from its Chosen variants lines: `- <pack>: \`<variant>\``. */
+/** The variant the architecture ADR [text] chooses per pack, from its Chosen variants lines such as `- <pack>: \`<variant>\``. */
 function chosenVariants(text) {
   const section = adrSections(text).get('chosen variants') ?? ''
-  return Object.fromEntries([...section.matchAll(/^[-*][ \t]+([\w-]+):[ \t]+`([\w-]+)`/gm)].map(([, pack, variant]) => [pack, variant]))
+  // A list item, bulleted or numbered, naming the pack (bold or not), a colon or dash, then the variant (in backticks or not).
+  const line = /^(?:[-*+]|\d+[.)])[ \t]+\**([\w-]+)\**[ \t]*(?::|—|–|-)[ \t]*`?([\w-]+)`?/gm
+  return Object.fromEntries([...section.matchAll(line)].map(([, pack, variant]) => [pack.toLowerCase(), variant.toLowerCase()]))
 }
 
 /**
@@ -315,12 +317,7 @@ function architectureTests(projectDir, files, stacks, packs, adr, unreadable) {
     if (!fragment?.architectureTest) continue
     const variants = fragment.architectures ?? []
     const variant = chosen[pack] ? variants.find(({ name }) => name === chosen[pack]) : variants.find((each) => each.default)
-    if (!variant) {
-      const declared = variants.map(({ name }) => `\`${name}\``).join(', ')
-      hand.push({ path: adr.path, todo: `chooses \`${chosen[pack]}\` for ${pack}, which the pack doesn\u2019t declare (it declares ${declared}). Name one of them, or run /core:architecture again.` })
-      continue
-    }
-    const { template } = variant
+    if (!variant && !chosen[pack]) continue
     const { path, present, dependency } = fragment.architectureTest
     const under = (root) => files.flatMap((file) => {
       const rel = relative(join(projectDir, root), join(projectDir, file))
@@ -333,8 +330,24 @@ function architectureTests(projectDir, files, stacks, packs, adr, unreadable) {
       const inRoot = under(root)
       const candidates = inRoot.filter((file) => present.files.test(file))
       const has = present.contains ? anyContains(candidates.map((file) => join(root, file)), present.contains) : candidates.length > 0
+      if (has) {
+        // An unedited starter of another variant than the ADR chooses was written before the choice.
+        let written = null
+        try {
+          written = read(projectDir, join(root, path))
+        } catch (error) {
+          if (!(error instanceof Unreadable)) throw error
+        }
+        const stale = variant && variants.find((other) => other !== variant && readFileSync(join(home, other.template), 'utf8') === written)
+        if (stale) hand.push({ path: join(root, path), todo: `is the \`${stale.name}\` starter test, but the architecture ADR chooses \`${variant.name}\`. Delete it and run /core:setup again to write the \`${variant.name}\` one.` })
+      }
       if (has !== false || named === null) continue
-      if (named) tests.push({ path: join(root, path), content: readFileSync(join(home, template), 'utf8') })
+      if (!variant) {
+        const declared = variants.map(({ name }) => `\`${name}\``).join(', ')
+        hand.push({ path: adr.path, todo: `chooses \`${chosen[pack]}\` for ${pack}, which the pack doesn\u2019t declare (it declares ${declared}). Name one of them, or run /core:architecture again.` })
+        break
+      }
+      if (named) tests.push({ path: join(root, path), content: readFileSync(join(home, variant.template), 'utf8') })
       else hand.push({ path: join(root, dependency.build.find((file) => inRoot.includes(file)) ?? dependency.build[0]), todo: dependency.todo })
     }
   }
@@ -761,7 +774,8 @@ async function plan(projectDir) {
   if (existing?.unreadable) unreadable.push(existing.unreadable)
   if (notChosen) hand.push(notChosen)
   const adr = variants && !existing ? architectureAdr(adrFiles(projectDir), listed, packs) : null
-  const archTests = architectureTests(projectDir, files, listed, packs, existing?.text ? existing : null, unreadable)
+  // An ADR setup can't read may choose any variant, so no starter test is planned until it can.
+  const archTests = existing?.unreadable ? { tests: [], hand: [] } : architectureTests(projectDir, files, listed, packs, existing, unreadable)
   hand.push(...archTests.hand)
   const targets = {
     // An existing config is the project's own code; `check` reports what it lacks instead.

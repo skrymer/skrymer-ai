@@ -48,8 +48,9 @@ class ArchitectureTest {
     }
 
     @Test
-    fun `only messaging imports a broker client`() {
-        files().filter { place(it.packagee?.name.orEmpty())?.layer != MESSAGING }
+    fun `within a domain, only messaging imports a broker client`() {
+        // App-wide broker configuration, outside every domain's layers, is the edge too.
+        files().filter { place(it.packagee?.name.orEmpty()).let { place -> place != null && place.layer != MESSAGING } }
             .assertFalse(additionalMessage = BROKER_OUTSIDE_MESSAGING) { file ->
                 file.imports.any { import -> BROKERS.any { import.name.startsWith(it) } }
             }
@@ -109,7 +110,9 @@ class ArchitectureTest {
 
         const val FRAMEWORK_IN_DOMAIN =
             "The domain is plain Kotlin and imports no Spring, persistence, Jackson, servlet or broker type. " +
-                "Move the framework code to command, query, persistence or messaging, and map to domain types there."
+                "Move the framework code to command, query, persistence or messaging, and map to domain types there. " +
+                "Mark an event for externalization with jMolecules' @Externalized, or route it from an " +
+                "EventExternalizationConfiguration bean in messaging, not Spring Modulith's annotation."
         const val LAYER_IN_DOMAIN =
             "The domain depends on no other layer. Move the rule that needs it into the command handler that " +
                 "calls the domain, or the type it needs into the domain."
@@ -124,7 +127,7 @@ class ArchitectureTest {
                 "api, persistence or messaging. Listen for the other domain's event with an " +
                 "@ApplicationModuleListener instead."
         const val BROKER_OUTSIDE_MESSAGING =
-            "Only messaging imports a broker client: the broker stays at the edge. Publish a domain event in the " +
+            "Within a domain, only messaging imports a broker client: the broker stays at the edge. Publish a domain event in the " +
                 "command's transaction, and move the sending to messaging, which externalizes it from the registry."
         const val DOMAIN_IN_SHARED =
             "shared depends on no domain. Move the type that needs a domain into that domain, " +

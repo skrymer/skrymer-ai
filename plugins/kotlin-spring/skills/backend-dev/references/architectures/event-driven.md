@@ -34,7 +34,11 @@ CQRS adds real complexity, so this variant is for the load or the events that ne
   query may read another domain's published read model.
 - **Listeners are idempotent.** An event is delivered at least once, so a listener or projection
   that sees it twice leaves the same state.
-- **The broker stays at the edge.** Only `messaging` imports a broker client; an event leaves the
-  application through externalization from the registry, never from a handler.
+- **The broker stays at the edge.** Within a domain, only `messaging` imports a broker client, and
+  app-wide broker configuration sits outside every domain. An event leaves the application through
+  externalization from the registry, never from a handler. The domain marks an event for it with
+  jMolecules' `@Externalized`, which is plain Kotlin, or `messaging` routes it from an
+  `EventExternalizationConfiguration` bean
+  ([Spring Modulith, externalizing events](https://docs.spring.io/spring-modulith/reference/events.html#externalization)).
 - **`shared` stays small.** A type moves there only when a second domain needs it, and it holds no
   rule that belongs to one domain.
