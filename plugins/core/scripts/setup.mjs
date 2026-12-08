@@ -162,32 +162,57 @@ const ARCHITECTURE = /^(?:the[-\s]+)?architecture\b/i
 const RECORDED = ['App profile', 'Quality attributes']
 const NOT_RECORDED = 'Not recorded.'
 
-/** The step by hand for an architecture ADR whose app profile or quality attributes are not recorded. */
-const UNCHOSEN =
-  'the app profile and quality attributes are not recorded, so the architecture was not chosen for this app. ' +
-  'Run /core:architecture to choose it; it amends this ADR.'
-
 /**
- * The architecture ADR, `{ path, content }` when it is to be created, or `{ path, unchosen }`
- * when it exists, `unchosen` saying whether it lacks a recorded app profile or quality attributes;
- * or null. It exists when an ADR's slug or title starts with "architecture", whatever it says.
- * Otherwise it is built from the default variant of each stack the project has (`stacks`, each
- * `{ pack, roots }`), with the profile and quality attributes marked not recorded, and takes the
- * next free number; none when no stack's pack declares a variant. An ADR directory or ADR it
- * cannot read goes to [unreadable], and nothing is planned in it.
+ * The project's architecture ADR, `{ path, text }`: the newest ADR whose slug or title starts with
+ * "architecture", whatever it says. `{ unreadable }` when the ADR directory or that ADR can't be
+ * read, and null when there is none.
  */
-function architectureAdr(projectDir, stacks, packs, unreadable) {
+function existingArchitectureAdr(projectDir) {
   const dir = join(projectDir, ADR_DIR)
-  let adrs = []
+  let path = ADR_DIR
   try {
-    adrs = existsSync(dir) ? readdirSync(dir).filter((file) => ADR_FILE.test(file)) : []
-    const existing = adrs.find((file) => isArchitecture(join(dir, file)))
-    if (existing) return { path: join(ADR_DIR, existing), unchosen: unchosen(readFileSync(join(dir, existing), 'utf8')) }
+    const adrs = existsSync(dir) ? readdirSync(dir).filter((file) => ADR_FILE.test(file)) : []
+    const numbered = adrs.sort((a, b) => Number(ADR_FILE.exec(a)[1]) - Number(ADR_FILE.exec(b)[1]))
+    for (const file of numbered.reverse()) {
+      path = join(ADR_DIR, file)
+      const text = readFileSync(join(projectDir, path), 'utf8')
+      if (isArchitecture(file, text)) return { path, text }
+    }
+    return null
   } catch (error) {
     if (!['EACCES', 'EPERM'].includes(error.code)) throw error
-    unreadable.push({ path: ADR_DIR, code: error.code })
-    return null
+    return { unreadable: { path, code: error.code } }
   }
+}
+
+/**
+ * The step by hand for the architecture ADR at [path] holding [text] when it doesn't record what the
+ * architecture is chosen from: a section among RECORDED that is missing, empty or marked not recorded.
+ * Null when both are recorded. Headings match in any case, and fenced blocks are skipped.
+ */
+function unchosen(path, text) {
+  const prose = text.replaceAll('\r\n', '\n').replace(/^(```|~~~)[^]*?^\1[ \t]*$/gm, '')
+  const sections = prose.split(/^##[ \t]+/m).slice(1)
+  const missing = RECORDED.filter((heading) => {
+    const section = sections.find((part) => part.split('\n')[0].trim().toLowerCase() === heading.toLowerCase())
+    const content = section?.split('\n').slice(1).join('\n').trim()
+    return !content || content.startsWith(NOT_RECORDED)
+  })
+  if (!missing.length) return null
+  const what = missing.map((heading) => heading.toLowerCase()).join(' and ')
+  return { path, todo: `the ${what} ${missing.length > 1 || missing[0] === 'Quality attributes' ? 'are' : 'is'} not recorded, so the architecture was not chosen for this app. Run /core:architecture to choose it; it amends this ADR.` }
+}
+
+/** The numbered ADR files in the project's ADR directory, none when it doesn't exist. */
+const adrFiles = (projectDir) => (existsSync(join(projectDir, ADR_DIR)) ? readdirSync(join(projectDir, ADR_DIR)).filter((file) => ADR_FILE.test(file)) : [])
+
+/**
+ * The architecture ADR to create, `{ path, content }`, built from the default variant of each stack
+ * the project has (`stacks`, each `{ pack, roots }`) with the profile and quality attributes marked
+ * not recorded, or null when no stack's pack declares a variant. It takes the next free number in
+ * the ADR directory, whose [adrs] are listed.
+ */
+function architectureAdr(adrs, stacks, packs) {
   const declared = stacks.flatMap(({ pack, roots }) => {
     const { dir: home, fragment } = packs.find(({ name }) => name === pack) ?? {}
     const variants = fragment?.architectures ?? []
@@ -236,15 +261,6 @@ ${rejected.length ? rejected.join('\n') : '- None: each stack pack declares one 
   already there, uneven ones included, and a reviewer has no rule to cite.
 `
   return { path: join(ADR_DIR, `${String(next).padStart(4, '0')}-architecture.md`), content }
-}
-
-/** Whether the architecture ADR [text] lacks an app profile or quality attributes section, or marks either not recorded. */
-function unchosen(text) {
-  const sections = text.replaceAll('\r\n', '\n').split(/^## +/m)
-  return RECORDED.some((heading) => {
-    const section = sections.find((part) => part.startsWith(`${heading}\n`))
-    return section === undefined || section.slice(heading.length).trim().startsWith(NOT_RECORDED)
-  })
 }
 
 /**
@@ -296,11 +312,11 @@ function architectureTests(projectDir, files, stacks, packs, unreadable) {
   return { tests, hand }
 }
 
-/** Whether the ADR at [path] is the architecture ADR, by its slug or by its title less any number. */
-function isArchitecture(path) {
-  const [, , slug] = ADR_FILE.exec(basename(path))
+/** Whether the ADR [file] holding [text] is the architecture ADR, by its slug or by its title less any number. */
+function isArchitecture(file, text) {
+  const [, , slug] = ADR_FILE.exec(file)
   if (ARCHITECTURE.test(slug)) return true
-  const title = /^#\s+(?:\d+\.\s*)?(.*)$/m.exec(readFileSync(path, 'utf8'))?.[1] ?? ''
+  const title = /^#\s+(?:\d+\.\s*)?(.*)$/m.exec(text)?.[1] ?? ''
   return ARCHITECTURE.test(title)
 }
 
@@ -709,9 +725,13 @@ async function plan(projectDir) {
   const unreadable = []
   // The stacks the config lists, which a detection miss can't drop, else the ones detected.
   const listed = config ? Object.values(Object.groupBy(config.stacks, ({ pack }) => pack)).map((group) => ({ pack: group[0].pack, roots: group.map(({ root }) => root) })) : stacks
-  const architecture = architectureAdr(projectDir, listed, packs, unreadable)
-  const adr = architecture?.content ? architecture : null
-  if (architecture?.unchosen) hand.push({ path: architecture.path, todo: UNCHOSEN })
+  // An ADR is planned, or an existing one judged, only for stacks whose packs declare variants.
+  const variants = listed.some(({ pack }) => packs.find(({ name }) => name === pack)?.fragment.architectures?.length)
+  const existing = variants ? existingArchitectureAdr(projectDir) : null
+  const notChosen = existing?.text && unchosen(existing.path, existing.text)
+  if (existing?.unreadable) unreadable.push(existing.unreadable)
+  if (notChosen) hand.push(notChosen)
+  const adr = variants && !existing ? architectureAdr(adrFiles(projectDir), listed, packs) : null
   const archTests = architectureTests(projectDir, files, listed, packs, unreadable)
   hand.push(...archTests.hand)
   const targets = {

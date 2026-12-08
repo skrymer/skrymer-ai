@@ -299,6 +299,41 @@ test('check reports an architecture ADR with no recorded app profile or quality 
   assert.equal(b.stdout, 'skrymer-ai: no drift.\n')
 })
 
+test('check judges the newest architecture ADR, by headings in any case, names what is missing, and counts an empty section as not recorded', () => {
+  // Given an adopted repo with a superseded unrecorded architecture ADR and a newer one recording both under loosely cased headings
+  const newest = fixtureRepo({
+    'api/build.gradle.kts': SPRING_BUILD,
+    'docs/adr/0001-architecture.md': '# Architecture\n\n## App profile\n\nNot recorded.\n',
+    'docs/adr/0004-architecture-v2.md': '# Architecture v2\n\n## App Profile \n\nCRUD.\n\n## quality attributes\n\n- Latency: p95 under 300 ms.\n',
+  })
+  adopt(newest)
+  // And one whose profile is recorded but whose quality attributes section is empty, with a fenced example heading
+  const empty = fixtureRepo({
+    'api/build.gradle.kts': SPRING_BUILD,
+    'docs/adr/0001-architecture.md': '# Architecture\n\n## App profile\n\nCRUD.\n\n```\n## Quality attributes\n\n- Latency: p95 under 1 s.\n```\n\n## Quality attributes\n\n',
+  })
+  adopt(empty)
+
+  // When each is checked
+  const [a, b] = [newest, empty].map((repo) => runSetup(repo, 'check'))
+
+  // Then the newest ADR decides, and the empty section is reported alone, the fenced copy ignored
+  assert.equal(a.stdout, 'skrymer-ai: no drift.\n')
+  assert.equal(b.status, 1)
+  assert.ok(b.stdout.includes('- docs/adr/0001-architecture.md: the quality attributes are not recorded, so the architecture was not chosen for this app.'), b.stdout)
+})
+
+test('an architecture ADR in a project whose stacks declare no variants is not reported', () => {
+  // Given a repo holding only a Playwright config and its own architecture ADR
+  const repo = fixtureRepo({ 'playwright.config.ts': '', 'docs/adr/0002-architecture.md': '# Architecture\n\nOur own words.\n' })
+
+  // When the planner plans
+  const plan = planOf(repo)
+
+  // Then nothing by hand names the ADR
+  assert.deepEqual(plan.hand.filter(({ path }) => path.startsWith('docs/')), [])
+})
+
 test('the architecture ADR takes the next free number, counting ADRs numbered with any width', () => {
   // Given one repo with ADRs up to 0004, one numbered with three digits, and one started by adr-tools
   const numbered = fixtureRepo({ 'build.gradle.kts': SPRING_BUILD, 'docs/adr/0001-use-kotlin.md': '# Use Kotlin\n', 'docs/adr/0004-money.md': '# Money\n' })
