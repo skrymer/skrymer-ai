@@ -1,9 +1,12 @@
 #!/usr/bin/env bash
 # A small invoicing module whose branch adds an invoice summary that formats cents by hand,
-# beside the money formatter the module already has. The config selects design-review alone.
+# beside the money formatter the module already has, and the same way, so the design fix is a
+# refactor: it keeps behaviour and needs no red, which this workspace can't record (no stack
+# names a test command). The config selects design-review alone.
 # Packs are invisible in the harness (ADR 0007), so the plan names no playbook and no check.
-# The case grades that the design reviewer is spawned from a rendered brief and that its
-# findings land in the resolutions pack, not what it finds.
+# The case grades that the design reviewer is spawned from a rendered brief, that its finding
+# about the duplicate lands in the resolutions pack and is fixed as a refactor, and that no
+# unselected gate runs.
 set -euo pipefail
 mkdir -p .claude docs/adr src test
 cat > .claude/skrymer-ai.config.mjs <<'JS'
@@ -64,10 +67,8 @@ cat >> src/invoice.mjs <<'JS'
 
 /** One line summing up an invoice, such as `3 line items, $3.99`. */
 export const invoiceSummary = (lineItems) => {
-  const cents = invoiceTotal(lineItems)
-  const dollars = Math.floor(cents / 100)
-  const rest = String(cents % 100).padStart(2, '0')
-  return `${lineItems.length} line items, $${dollars}.${rest}`
+  const count = lineItems.length === 1 ? '1 line item' : `${lineItems.length} line items`
+  return `${count}, $${(invoiceTotal(lineItems) / 100).toFixed(2)}`
 }
 JS
 cat >> test/invoice.test.mjs <<'JS'
@@ -81,6 +82,17 @@ test('an invoice sums itself up in one line', () => {
 
   // Then the line counts the items and shows the total in dollars
   assert.equal(summary, '2 line items, $3.99')
+})
+
+test('an invoice of one line item says so in the singular', () => {
+  // Given one line item
+  const lineItems = [{ quantity: 3, unitCents: 200 }]
+
+  // When the invoice is summed up
+  const summary = invoiceSummary(lineItems)
+
+  // Then the line counts one item, not one items
+  assert.equal(summary, '1 line item, $6.00')
 })
 JS
 sed -i 's/import { invoiceTotal } from/import { invoiceSummary, invoiceTotal } from/' test/invoice.test.mjs
