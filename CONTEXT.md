@@ -46,3 +46,7 @@ _Avoid_: a finding that rests on a secondary lens alone; restating the principle
 **Architecture test**:
 A test in a project's own suite that fails the build when code breaks the recorded architecture. Setup writes a pack's starter one into each root (`kotlin-spring`: a Konsist test; `react`: a dependency-cruiser config, run through a pinned dlx). The stack's `check` runs it, so the sign-off's build step and CI catch a violation before any agent judges the change. Each rule's failure names the remedy. A failure is fixed in the code, or the architecture ADR and the test or config are amended together. The design reviewer judges only what such a test can't express.
 _Avoid_: weakening or deleting a rule to make a change pass; a rule with no remedy in its message.
+
+**Design findings log**:
+A branch's committed record of every finding its sign-offs' design reviewer returned, `docs/design-findings/<branch>.md`, one row each with its date, finding, remedy and resolution, fixed or justified. One file per branch, so two branches never conflict over it. The sign-off adds the pack's design findings through `design-findings.mjs` before its commit. The retro miner reads every branch's log: a finding another branch's log already records has recurred, and the miner proposes it as a lint or architecture-test rule. A finding seen once stays a row.
+_Avoid_: editing rows by hand; proposing a rule from a single occurrence, or from the written rule a finding cites.

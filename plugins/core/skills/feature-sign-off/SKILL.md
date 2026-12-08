@@ -31,8 +31,8 @@ and send its output exactly as printed, never retyped or added to
 Scripts do the bookkeeping, from the project root, where `<scripts>` is `<base>/../../scripts`
 and `<base>` is this skill's base directory: `sign-off.mjs` (the plan and the check),
 `brief.mjs` (each brief), `transcript.mjs` (what each agent was sent and returned),
-`red-proof.mjs` (the red that pins a fix), `pack-lint.mjs` (the pack's bookkeeping) and
-`report.mjs` (a lesson filed upstream). Never
+`red-proof.mjs` (the red that pins a fix), `pack-lint.mjs` (the pack's bookkeeping),
+`design-findings.mjs` (the design findings logs) and `report.mjs` (a lesson filed upstream). Never
 retype their steps as shell: scripts do the sign-off's bookkeeping, and agents and the user do
 its judging.
 
@@ -209,12 +209,18 @@ isn't done.
 ## After the gates
 
 1. If any gate changed code, run `sign-off.mjs check` once more. It must pass before the commit.
-2. **Commit and push** on the feature branch, grouped by concern. Open the PR if the user wants
+2. **Log the design findings**, whether or not any gate changed code:
+   `node <scripts>/design-findings.mjs <pack>` adds the pack's design findings, fixed or
+   justified, to the branch's log under `docs/design-findings/`. The log goes in the commit, so a
+   later sign-off's retro can see a finding recur.
+3. **Commit and push** on the feature branch, grouped by concern. Open the PR if the user wants
    one, noting the gates that ran.
-3. **Retro.** Spawn the **retro miner** (`core:retro-miner`) with every transcript report, the pack
-   and the base. It proposes lessons, each with evidence and the one file it belongs in. You apply
-   the local ones: a skill or hook edit goes on its own branch and PR, never onto the feature
-   branch, and a memory entry is written directly. "Nothing worth recording" is a result.
+4. **Retro.** Spawn the **retro miner** (`core:retro-miner`) with every transcript report, the pack,
+   the base and the design findings logs, which its brief names. It proposes lessons, each with
+   evidence and the one file it belongs in, and a design finding that recurs as a lint or
+   architecture-test rule. You apply the local ones: a skill, hook, lint or architecture-test edit
+   goes on its own branch and PR, never onto the feature branch, and a memory entry is written
+   directly. "Nothing worth recording" is a result.
    An **upstream** lesson, whose home is a skrymer-ai plugin's cached copy, is never edited there.
    It goes to skrymer-ai as an issue, one at a time (skrymer-ai ADR 0017), the miner's draft
    filed by the steps in [/core:report's "File it"](../report/SKILL.md#file-it): scrubbed through
