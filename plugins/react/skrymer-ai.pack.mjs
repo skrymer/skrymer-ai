@@ -13,9 +13,11 @@
  * `lint` or `test` replaces the pack's and runs as written. A root on shadcn/ui (a `components.json`)
  * gets shadcn's own skill, installed from upstream at its latest (ADR 0015), and the TDD gate leaves
  * the components shadcn copies in alone.
- * `architecture` names the stack's default architecture and the doc stating its rules, which
- * `/core:setup` writes into a project's architecture ADR when it has none. `architectureTest` is
- * the starter dependency-cruiser config encoding those rules, which setup writes at `path` in a
+ * `architectures` are the stack's architecture variants, as in the kotlin-spring pack; `/core:setup`
+ * writes the default into a project's architecture ADR when it has none. React has one: a
+ * form-and-table admin app is feature folders with a feature per resource, under the same import
+ * rules, so a variant of its own would add no rule a test could tell apart (ADR 0019).
+ * `architectureTest` is the starter dependency-cruiser config encoding the default's rules, which setup writes at `path` in a
  * root holding no config the tool discovers. `check` runs it through a pinned dlx (ADR 0008's
  * precedent), so the project installs nothing.
  */
@@ -33,7 +35,17 @@ const SOURCE = DIRS.map((dir) => `${dir}/**/*.{ts,tsx,js,jsx}`)
 const DEPENDENCY_CRUISER = ['pnpm', 'dlx', '--package', 'dependency-cruiser@18.9.0', '--package', 'typescript@6.0.3', 'depcruise', '--output-type', 'err-long', '.']
 
 export default {
-  architecture: { title: 'React frontend: feature folders, each behind a public index', doc: 'skills/frontend-dev/references/architecture.md' },
+  architectures: [
+    {
+      name: 'feature-folders',
+      default: true,
+      title: 'React frontend: feature folders, each behind a public index',
+      doc: 'skills/frontend-dev/references/architectures/feature-folders.md',
+      tested: ["A feature's internals are its own.", "Features don't import each other's internals, and rarely each other.", 'Dependencies point down.'],
+      fits: 'A web client of any profile on one backend: a form-and-table admin app (a feature per resource), a rich interactive client, a dashboard.',
+      doesNotFit: 'Several independently deployed frontends (micro-frontends), which are out of scope.',
+    },
+  ],
   architectureTest: {
     path: '.dependency-cruiser.mjs',
     template: 'skills/frontend-dev/references/dependency-cruiser.mjs',

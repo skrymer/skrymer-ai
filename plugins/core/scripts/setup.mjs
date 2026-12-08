@@ -158,48 +158,93 @@ const ADR_FILE = /^(\d+)-(.*)\.md$/
 /** An ADR's slug or title that starts with this is the architecture ADR. adr-tools' "record architecture decisions" is not. */
 const ARCHITECTURE = /^(?:the[-\s]+)?architecture\b/i
 
+/** Where the grill writes what the architecture is chosen from; the default ADR marks each not recorded. */
+const RECORDED = ['App profile', 'Quality attributes']
+const NOT_RECORDED = 'Not recorded.'
+
+/** The step by hand for an architecture ADR whose app profile or quality attributes are not recorded. */
+const UNCHOSEN =
+  'the app profile and quality attributes are not recorded, so the architecture was not chosen for this app. ' +
+  'Run /core:architecture to choose it; it amends this ADR.'
+
 /**
- * The architecture ADR to create, `{ path, content }`, built from the default architecture of
- * each stack the project has (`stacks`, each `{ pack, roots }`), or null. None when an ADR whose
- * slug or title starts with "architecture" already exists, whatever it says, or no stack's pack
- * declares one. It takes the next free number. An ADR directory it cannot read goes to
- * [unreadable], and nothing is planned in it.
+ * The architecture ADR, `{ path, content }` when it is to be created, or `{ path, unchosen }`
+ * when it exists, `unchosen` saying whether it lacks a recorded app profile or quality attributes;
+ * or null. It exists when an ADR's slug or title starts with "architecture", whatever it says.
+ * Otherwise it is built from the default variant of each stack the project has (`stacks`, each
+ * `{ pack, roots }`), with the profile and quality attributes marked not recorded, and takes the
+ * next free number; none when no stack's pack declares a variant. An ADR directory or ADR it
+ * cannot read goes to [unreadable], and nothing is planned in it.
  */
 function architectureAdr(projectDir, stacks, packs, unreadable) {
   const dir = join(projectDir, ADR_DIR)
   let adrs = []
   try {
     adrs = existsSync(dir) ? readdirSync(dir).filter((file) => ADR_FILE.test(file)) : []
-    if (adrs.some((file) => isArchitecture(join(dir, file)))) return null
+    const existing = adrs.find((file) => isArchitecture(join(dir, file)))
+    if (existing) return { path: join(ADR_DIR, existing), unchosen: unchosen(readFileSync(join(dir, existing), 'utf8')) }
   } catch (error) {
     if (!['EACCES', 'EPERM'].includes(error.code)) throw error
     unreadable.push({ path: ADR_DIR, code: error.code })
     return null
   }
-  const sections = stacks.flatMap(({ pack, roots }) => {
+  const declared = stacks.flatMap(({ pack, roots }) => {
     const { dir: home, fragment } = packs.find(({ name }) => name === pack) ?? {}
-    if (!fragment?.architecture) return []
-    const { title, doc } = fragment.architecture
+    const variants = fragment?.architectures ?? []
+    const chosen = variants.find((variant) => variant.default)
+    return chosen ? [{ pack, roots, home, chosen, rejected: variants.filter((variant) => variant !== chosen) }] : []
+  })
+  if (!declared.length) return null
+  const sections = declared.map(({ roots, home, chosen: { title, doc } }) => {
     const rules = readFileSync(join(home, doc), 'utf8').replaceAll('\r\n', '\n').replace(/^# .*\n+/, '').trim()
     const named = roots.map((root) => (root ? `\`${root}\`` : 'the project root')).join(', ')
-    return [`## ${title}\n\nRoots: ${named}.\n\n${rules}\n`]
+    return `## ${title}\n\nRoots: ${named}.\n\n${rules}\n`
   })
-  if (!sections.length) return null
+  const chosen = declared.map(({ pack, chosen: { name } }) => `- ${pack}: \`${name}\`, the pack's default, not chosen from a profile.`)
+  const rejected = declared.flatMap(({ pack, rejected }) => rejected.map(({ name }) => `- ${pack}: \`${name}\`: not weighed.`))
   const next = Math.max(0, ...adrs.map((file) => Number(ADR_FILE.exec(file)[1]))) + 1
   const content = `# Architecture
 
 The structure the code keeps and the direction its dependencies point, one section per stack.
-Setup wrote it from the stack packs' defaults, and it is the project's to change: edit it here,
-and setup never rewrites it. Agents build to it, the sign-off judges a change against it, and
-architecture tests, where the project runs them, enforce what they can express.
+It is the project's to change: edit it here, and setup never rewrites it. Agents build to it, the
+sign-off judges a change against it, and architecture tests, where the project runs them,
+enforce what they can express.
+
+## App profile
+
+${NOT_RECORDED} Setup wrote each stack pack's default variant without asking what the app does.
+Run \`/core:architecture\` to choose the architecture from the app's profile and its quality
+attributes; it amends this ADR.
+
+## Quality attributes
+
+${NOT_RECORDED} No non-functional requirement has a target, so the sign-off has none to judge a
+change against. \`/core:architecture\` records each with a target, or as not a concern.
+
+## Chosen variants
+
+${chosen.join('\n')}
 
 ${sections.join('\n')}
+## Rejected variants
+
+${rejected.length ? rejected.join('\n') : '- None: each stack pack declares one variant.'}
+
 ## Considered options
 
 - **Leaving the architecture to be inferred from the code.** An agent copies whatever patterns are
   already there, uneven ones included, and a reviewer has no rule to cite.
 `
   return { path: join(ADR_DIR, `${String(next).padStart(4, '0')}-architecture.md`), content }
+}
+
+/** Whether the architecture ADR [text] lacks an app profile or quality attributes section, or marks either not recorded. */
+function unchosen(text) {
+  const sections = text.replaceAll('\r\n', '\n').split(/^## +/m)
+  return RECORDED.some((heading) => {
+    const section = sections.find((part) => part.startsWith(`${heading}\n`))
+    return section === undefined || section.slice(heading.length).trim().startsWith(NOT_RECORDED)
+  })
 }
 
 /**
@@ -664,7 +709,9 @@ async function plan(projectDir) {
   const unreadable = []
   // The stacks the config lists, which a detection miss can't drop, else the ones detected.
   const listed = config ? Object.values(Object.groupBy(config.stacks, ({ pack }) => pack)).map((group) => ({ pack: group[0].pack, roots: group.map(({ root }) => root) })) : stacks
-  const adr = architectureAdr(projectDir, listed, packs, unreadable)
+  const architecture = architectureAdr(projectDir, listed, packs, unreadable)
+  const adr = architecture?.content ? architecture : null
+  if (architecture?.unchosen) hand.push({ path: architecture.path, todo: UNCHOSEN })
   const archTests = architectureTests(projectDir, files, listed, packs, unreadable)
   hand.push(...archTests.hand)
   const targets = {

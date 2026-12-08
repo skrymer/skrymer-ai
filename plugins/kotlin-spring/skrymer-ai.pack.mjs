@@ -9,15 +9,43 @@
  * `lint` or `test` replaces the pack's. `ci` gives the GitHub Actions steps a CI job takes in
  * the root before its `check`: the JDK the build's toolchain names, else 21, and Gradle with its
  * cache.
- * `architecture` names the stack's default architecture and the doc stating its rules, which
- * `/core:setup` writes into a project's architecture ADR when it has none. `architectureTest` is
- * the starter Konsist test encoding those rules, which setup writes at `path` in a root none of
+ * `architectures` are the stack's architecture variants: each one's name, title and the doc stating
+ * its rules, the rules (by their bold lead-in) its architecture test enforces, and the app profiles
+ * and quality attributes it fits and doesn't, which `/core:architecture` weighs to choose one.
+ * `/core:setup` writes the default into a project's architecture ADR when it has none.
+ * `architectureTest` is the starter Konsist test encoding the default's rules, which setup writes at `path` in a root none of
  * whose `present` files has one, once one of the project's `dependency` files names Konsist.
  * Until then, setup names the step by hand in the root's `build` file, since it never edits a
  * build file and a test it can't compile would break every other.
  */
 export default {
-  architecture: { title: 'Kotlin / Spring backend: domain modules, each with a pure core', doc: 'skills/backend-dev/references/architecture.md' },
+  architectures: [
+    {
+      name: 'layered',
+      title: 'Kotlin / Spring backend: layered per domain',
+      doc: 'skills/backend-dev/references/architectures/layered.md',
+      tested: ['Dependencies point down.', '`web` never reaches `persistence`.', 'Domains talk through their services.'],
+      fits: 'CRUD over forms and tables with simple rules: validation and a few checks per use case, invariants within one entity, rules that rarely change. A small team, modest load.',
+      doesNotFit: 'Rules that span entities or change often, which end up spread across services; high write volume or many async integrations, which need events.',
+    },
+    {
+      name: 'domain-modules',
+      default: true,
+      title: 'Kotlin / Spring backend: domain modules, each with a pure core',
+      doc: 'skills/backend-dev/references/architectures/domain-modules.md',
+      tested: ['The domain is pure.', 'Dependencies point inward.', 'Domains talk through their services.', '`shared` stays small.'],
+      fits: 'Heavy business rules and workflows: invariants spanning entities, rules that change often, several bounded contexts. Synchronous request/response at moderate load.',
+      doesNotFit: 'Plain CRUD, where the pure domain only mirrors the tables; high-volume or event-driven workloads, where reads and writes need separate paths and integrations need an outbox.',
+    },
+    {
+      name: 'event-driven',
+      title: 'Kotlin / Spring backend: event-driven, with separate read and write models',
+      doc: 'skills/backend-dev/references/architectures/event-driven.md',
+      tested: ['The domain is pure.', 'Writes and reads take separate paths.', 'Domains talk through events.', 'The broker stays at the edge.'],
+      fits: 'Real-time and event streams, high write or read volume that must scale apart, reads far outnumbering writes over different shapes, many async integrations, eventual consistency between domains accepted.',
+      doesNotFit: 'Strong consistency across domains on every read, simple CRUD, or a small team without the operational budget for an outbox, projections and a broker.',
+    },
+  ],
   architectureTest: {
     path: 'src/test/kotlin/ArchitectureTest.kt',
     template: 'skills/backend-dev/references/ArchitectureTest.kt',

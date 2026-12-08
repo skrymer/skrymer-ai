@@ -1,0 +1,28 @@
+# Layered per domain
+
+The backend is a modular monolith whose domains are thin. Each domain is one top-level package,
+layered as presentation, service and data access, with dependencies pointing down
+([Fowler, PresentationDomainDataLayering](https://martinfowler.com/bliki/PresentationDomainDataLayering.html):
+split the top level by domain, and layer inside each). The entities are the persistence model,
+since the rules are too few to earn a separate domain model.
+
+```
+<base package>/
+  <domain>/
+    web/           controllers and DTOs: HTTP in, service calls, HTTP out
+    service/       one use case each: validation, the domain's few rules, transactions
+    persistence/   entities and repositories
+  shared/          the few types every domain uses (money, ids, the current-owner bean)
+```
+
+- **Dependencies point down.** `web` depends on `service`; `service` depends on `persistence`;
+  `persistence` depends on neither, and nothing depends on `web`.
+- **`web` never reaches `persistence`.** A controller calls a service, and returns DTOs, never an
+  entity, so the table's shape isn't the API's.
+- **Domains talk through their services.** One domain calls another's `service`, never its `web`
+  or `persistence`, and never writes another domain's tables.
+- **The rules live in the service.** A controller translates HTTP and a repository queries; a
+  rule found in either moves into the service. When a domain's rules grow past a handful of
+  checks, it outgrows this variant: amend the architecture ADR to domain modules.
+- **`shared` stays small.** A type moves there only when a second domain needs it, and it holds no
+  rule that belongs to one domain.

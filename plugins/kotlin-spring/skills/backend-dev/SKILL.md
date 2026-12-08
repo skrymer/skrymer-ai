@@ -14,8 +14,9 @@ this one.
 ## Architecture rules
 
 The default layout and its dependency rules are in
-[references/architecture.md](references/architecture.md). Setup records them in the project's
-architecture ADR, which is the project's to change and wins where the two differ. The rules
+[references/architectures/domain-modules.md](references/architectures/domain-modules.md); the pack's other
+variants are [layered](references/architectures/layered.md) and [event-driven](references/architectures/event-driven.md). The project's architecture ADR names the variant chosen, is the project's
+to change, and wins where the two differ. The rules
 below hold within that layout.
 
 - **The architecture test enforces the layout.** Setup writes a starter Konsist test,
