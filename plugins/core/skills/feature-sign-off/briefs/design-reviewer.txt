@@ -2,4 +2,5 @@
 Base: {base}. Commit: {commit}.
 The design principles: {principles}
 The playbooks the changed files follow: {playbooks}
+The quality attributes (NFRs) to judge against: {qualities}
 Start with: {files}. Read anything else you want.

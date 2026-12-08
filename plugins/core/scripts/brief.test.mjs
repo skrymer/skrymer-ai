@@ -160,6 +160,64 @@ test('the design reviewer’s brief says none when no skill rule covers the comm
   assert.match(stdout, /^The playbooks the changed files follow: none$/m)
 })
 
+test('the design reviewer’s brief names the quality attributes the architecture ADR records, or none when it records no targets', () => {
+  // Given a change whose committed architecture ADR records quality attributes, one whose ADR marks them not recorded, and one with no ADR
+  const recorded = project()
+  mkdirSync(join(recorded, 'docs', 'adr'), { recursive: true })
+  writeFileSync(join(recorded, 'docs', 'adr', '0002-architecture.md'), '# Architecture\n\n## App profile\n\nCRUD.\n\n## Quality attributes\n\n- Latency: p95 under 300 ms.\n')
+  const unrecorded = project()
+  mkdirSync(join(unrecorded, 'docs', 'adr'), { recursive: true })
+  writeFileSync(join(unrecorded, 'docs', 'adr', '0001-architecture.md'), '# Architecture\n\n## App profile\n\nNot recorded. Run it.\n\n## Quality attributes\n\nNot recorded. No targets.\n')
+  for (const dir of [recorded, unrecorded]) {
+    git(dir, 'add', '-A')
+    git(dir, 'commit', '-qm', 'Record the architecture')
+  }
+  const none = project()
+  const slots = ['--slot', 'what=The cart total starts at 1.', '--slot', 'files=web/app/cart.ts']
+
+  // When the design reviewer's brief is rendered in each
+  const [a, b, c] = [recorded, unrecorded, none].map((dir) => runScript(SCRIPT, dir, ['design-reviewer', ...slots]))
+
+  // Then the first names the ADR's Quality attributes, by absolute path, as a lens, and the others say there are no targets to judge against
+  assert.equal(a.status, 0, a.stderr)
+  assert.match(a.stdout, new RegExp(`^The quality attributes \\(NFRs\\) to judge against: ${join(recorded, 'docs/adr/0002-architecture.md')}, under Quality attributes$`, 'm'))
+  const noTargets = /^The quality attributes \(NFRs\) to judge against: none recorded, so judge against no NFR target$/m
+  assert.match(b.stdout, noTargets)
+  assert.match(c.stdout, noTargets)
+})
+
+test('the design reviewer’s brief reads the quality attributes the judged commit records, from any folder of the repo', () => {
+  // Given a committed architecture ADR recording a target, edited in the working tree to say not recorded, rendered from a subfolder
+  const dir = project()
+  mkdirSync(join(dir, 'docs', 'adr'), { recursive: true })
+  writeFileSync(join(dir, 'docs', 'adr', '0001-architecture.md'), '# Architecture\n\n## Quality attributes\n\n- Latency: p95 under 300 ms.\n')
+  git(dir, 'add', '-A')
+  git(dir, 'commit', '-qm', 'Record the architecture')
+  writeFileSync(join(dir, 'docs', 'adr', '0001-architecture.md'), '# Architecture\n\n## Quality attributes\n\n*Not recorded.*\n')
+
+  // When the design reviewer's brief is rendered from web/
+  const { status, stdout, stderr } = runScript(SCRIPT, join(dir, 'web'), ['design-reviewer', '--slot', 'what=The cart total starts at 1.', '--slot', 'files=web/app/cart.ts'])
+
+  // Then it names the committed ADR's Quality attributes
+  assert.equal(status, 0, stderr)
+  assert.match(stdout, /^The quality attributes \(NFRs\) to judge against: .*docs\/adr\/0001-architecture\.md, under Quality attributes$/m)
+})
+
+test('the design reviewer’s brief takes a quality attributes section marked not recorded in any emphasis or case as no targets', () => {
+  // Given a committed architecture ADR whose quality attributes read "*not recorded*"
+  const dir = project()
+  mkdirSync(join(dir, 'docs', 'adr'), { recursive: true })
+  writeFileSync(join(dir, 'docs', 'adr', '0001-architecture.md'), '# Architecture\n\n## Quality attributes\n\n*not recorded*: no targets yet.\n')
+  git(dir, 'add', '-A')
+  git(dir, 'commit', '-qm', 'Record the architecture')
+
+  // When the design reviewer's brief is rendered
+  const { stdout } = runScript(SCRIPT, dir, ['design-reviewer', '--slot', 'what=The cart total starts at 1.', '--slot', 'files=web/app/cart.ts'])
+
+  // Then there are no targets to judge against
+  assert.match(stdout, /^The quality attributes \(NFRs\) to judge against: none recorded, so judge against no NFR target$/m)
+})
+
 test('the retro miner’s brief names the design findings logs, or none when the project has none yet', () => {
   // Given a branch with no design findings log
   const dir = project()

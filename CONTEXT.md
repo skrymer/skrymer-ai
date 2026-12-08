@@ -52,7 +52,7 @@ What the app does, as the architecture is chosen from it: its main workload (CRU
 _Avoid_: a stack or framework name standing in for a profile.
 
 **Quality attributes**:
-The app's non-functional requirements, each with a concrete target or marked as not a concern: security and compliance, latency (p95, p99), throughput and growth, availability, consistency, observability, cost and team size. Recorded in the architecture ADR's Quality attributes section, where the design reviewer judges a change against them.
+The app's non-functional requirements, each with a concrete target or marked as not a concern: security and compliance, latency (p95, p99), throughput and growth, availability, consistency, observability, cost and team size. Recorded in the architecture ADR's Quality attributes section, where the design reviewer judges a change against them: a finding against one quotes it and its target. While the section says *Not recorded*, there is no target to judge against, and the reviewer infers none.
 _Avoid_: NFRs as wishes ("fast", "secure") with no target.
 
 **Architecture variant**:
