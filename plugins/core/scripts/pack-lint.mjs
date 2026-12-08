@@ -27,18 +27,19 @@ import { fileURLToPath } from 'node:url'
 const SCRIPT = fileURLToPath(import.meta.url)
 const FIXED = /^FIXED: (.+?) — red (\S+)$/
 const REFACTORED = /^REFACTORED: ([0-9a-f]{7,40}) — check (\S+)$/
-const DESIGN = 'design-reviewer'
+export const DESIGN = 'design-reviewer'
+export const RESOLUTIONS = ['id', 'agent', 'finding', 'remedy', 'resolution']
 /** A remedy cell that names a second remedy: a semicolon, a plus, or "and" or "or" before a second verb. */
 const TWO_REMEDIES = /;|\s\+\s|\b(?:and|or)\s+(?:also\s+)?(?:add|fix|rename|remove|write|extract|change|move|delete|update|test|split|drop|call)\b/i
 
-class Stop extends Error {}
+export class Stop extends Error {}
 
 function main([path], projectDir) {
   if (!path) throw new Stop('usage: pack-lint.mjs <pack.md>')
   if (!existsSync(resolve(projectDir, path))) throw new Stop(`no pack at ${path}.`)
   const markdown = readFileSync(resolve(projectDir, path), 'utf8')
   const sources = tableUnder(markdown, 'Sources', ['agent', 'transcript', 'findings'])
-  const rows = tableUnder(markdown, 'Resolutions', ['id', 'agent', 'finding', 'remedy', 'resolution'])
+  const rows = tableUnder(markdown, 'Resolutions', RESOLUTIONS)
   const exists = (file) => existsSync(resolve(projectDir, file))
   const problems = []
 
@@ -85,7 +86,7 @@ function main([path], projectDir) {
 }
 
 /** The rows of the first table under the [heading], as objects keyed by [columns], or a Stop when it isn't there. */
-function tableUnder(markdown, heading, columns) {
+export function tableUnder(markdown, heading, columns) {
   const lines = markdown.split('\n')
   const start = lines.findIndex((line) => new RegExp(`^#{1,6}\\s+${heading}\\s*$`, 'i').test(line))
   if (start === -1) throw new Stop(`the pack has no "${heading}" section with its table: | ${columns.join(' | ')} |.`)
@@ -94,12 +95,14 @@ function tableUnder(markdown, heading, columns) {
     if (/^#{1,6}\s/.test(line)) break
     if (line.trim().startsWith('|')) table.push(line)
   }
-  const cells = (line) => line.trim().replace(/^\||\|$/g, '').split('|').map((cell) => cell.trim())
   if (table.length < 2 || cells(table[0]).join('|').toLowerCase() !== columns.join('|')) {
     throw new Stop(`the pack's "${heading}" table has the columns | ${columns.join(' | ')} |.`)
   }
   return table.slice(2).map((line) => Object.fromEntries(columns.map((column, i) => [column, cells(line)[i] ?? ''])))
 }
+
+/** The cells of the Markdown table row [line], trimmed, split at every pipe not escaped as `\|`. */
+export const cells = (line) => line.trim().replace(/^\||\|$/g, '').split(/(?<!\\)\|/).map((cell) => cell.trim())
 
 const count = (n, noun) => `${n} ${noun}${n === 1 ? '' : 's'}`
 

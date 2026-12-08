@@ -1,6 +1,6 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { existsSync, readFileSync, realpathSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, readFileSync, realpathSync, writeFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { git, gitProject, runScript } from './git-fixture.mjs'
@@ -158,4 +158,22 @@ test('the design reviewer’s brief says none when no skill rule covers the comm
   // Then the playbooks read none
   assert.equal(status, 0, stderr)
   assert.match(stdout, /^The playbooks the changed files follow: none$/m)
+})
+
+test('the retro miner’s brief names the design findings logs, or none when the project has none yet', () => {
+  // Given a branch with no design findings log
+  const dir = project()
+  const slots = ['--slot', 'transcripts=report-adversary.txt', '--slot', 'pack=pack.md', '--slot', 'memory=none']
+
+  // When the retro miner's brief is rendered, before and after a branch's log is written
+  const before = runScript(SCRIPT, dir, ['retro-miner', ...slots])
+  mkdirSync(join(dir, 'docs', 'design-findings'), { recursive: true })
+  writeFileSync(join(dir, 'docs', 'design-findings', 'order-table.md'), '# Design findings on order-table\n')
+  const after = runScript(SCRIPT, dir, ['retro-miner', ...slots])
+
+  // Then the first reads none and the second the logs' directory at the repo's top
+  assert.equal(before.status, 0, before.stderr)
+  assert.equal(after.status, 0, after.stderr)
+  assert.equal(before.stdout.match(/^The design findings logs: (.+)$/m)?.[1], 'none')
+  assert.equal(after.stdout.match(/^The design findings logs: (.+)$/m)?.[1], join(dir, 'docs', 'design-findings'))
 })

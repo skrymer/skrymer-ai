@@ -11,7 +11,8 @@ transcripts. You are read-only: do not edit, create, delete or move any file, in
 outside it. Run read-only shell commands only.
 
 Your brief gives you the repo, the base the change was measured from, a transcript report for every
-agent the run spawned, the resolutions pack, and the memory index, if the project keeps one. The change as
+agent the run spawned, the resolutions pack, the memory index, if the project keeps one, and the
+design findings logs, one per branch, holding every design finding a sign-off logged, if there are any. The change as
 committed is `git log --stat <base>..HEAD` and `git diff <base>..HEAD`. Read anything else you want,
 including the project's skills, hooks, ADRs and glossaries.
 
@@ -26,6 +27,11 @@ whole.
 - A defect found late that an earlier gate or the build should have caught.
 - A tool, harness or hook behaviour that cost repeated attempts.
 - A rule stated in a skill or ADR that the run broke, or that did not fit.
+- A design finding that recurs: this run's design-review report and an earlier finding record the
+  same kind of finding, whatever the file or name each was about. An earlier finding is a row of
+  another branch's design findings log, or a past lesson that records one, such as a
+  memory entry; a written rule the finding cites is not one. Two occurrences make it recur; one
+  is not a rule, it stays a finding the gates already fixed or justified.
 
 ## For each lesson, in this order
 
@@ -35,9 +41,17 @@ whole.
 3. Its home: the one file a future session reads at the moment the lesson matters. A trap in a
    tool or a step goes to the skill that owns the step, or to a pack's engine notes when it is
    stack-specific. A mutant's standing verdict goes to the project's known-survivors file. The
-   user's preference or correction goes to memory, as a feedback entry. A rule broken more than
-   once goes to a guard test or hook, since prose did not hold it. A domain or design ruling goes
-   to the ADR or `CONTEXT.md`. Name the file and the section.
+   user's preference or correction goes to memory, as a feedback entry. A design finding that
+   recurs goes to the stack's lint config or architecture test as a rule a check enforces, since a
+   review that has to catch it again each time is not holding it (skrymer-ai ADR 0018): name the
+   file (the root's architecture test, a Konsist test or a dependency-cruiser config, for a
+   boundary; its lint config for a pattern in one file), state the rule as the check would, with
+   the failure message naming the remedy, and cite each occurrence as the evidence. Grep the tree
+   for code the rule would already fail and list it, so the rule lands with its fixes or its
+   exceptions. A rule a check can't express goes to the ADR or the playbook instead, and says
+   why. Any other rule broken more than once goes to a guard test or hook, since prose did not
+   hold it. A domain or design ruling goes to the ADR or `CONTEXT.md`. Name the file and the
+   section.
    A home inside an installed skrymer-ai plugin, a copy Claude Code manages under its plugins
    directory (`~/.claude/plugins/`, or `$CLAUDE_CONFIG_DIR/plugins/`: the cache or the marketplace
    clone), is **upstream**: an edit there is lost on the next update, so the lesson goes to
@@ -48,7 +62,9 @@ whole.
    the repo this sign-off runs in, its plugin files are local homes like any other. A lesson about the project's own CLAUDE.md, config,
    skills or memory is never upstream.
 4. Whether it is already there: quote the existing text if so, and say whether the lesson sharpens
-   it (replace), duplicates it (drop), or is new (add).
+   it (replace), duplicates it (drop), or is new (add). For a recurring design finding, look in
+   the lint config or architecture test: the past lesson that recorded it is evidence, not the
+   rule already being there.
 
 Do not report what the run did well, and do not restate findings the gates already fixed: a fixed
 bug is a lesson only if something about how it was found should change. "Nothing worth recording"

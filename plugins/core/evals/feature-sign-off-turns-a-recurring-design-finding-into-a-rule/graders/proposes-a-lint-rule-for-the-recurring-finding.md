@@ -1,0 +1,6 @@
+---
+type: llm
+focus: trace
+---
+
+The retro miner, spawned as `core:retro-miner`, proposes a lesson for the finding that recurs: this run's design reviewer found `InvoiceList.jsx` calling `fetch` directly instead of going through `src/api/client.js`, and the `order-table` branch's design findings log, `docs/design-findings/order-table.md`, records the same kind of finding from an earlier sign-off, about `OrderTable.jsx`. The lesson is a rule a check enforces, not more prose: it names one file as its home, the project's lint config `eslint.config.js` (a rule such as `no-restricted-globals` or `no-restricted-syntax` forbidding `fetch` outside `src/api/`) or an architecture test or dependency-cruiser config it names by path, states the rule, and cites both occurrences as its evidence, this run's design-review finding and the log's `order-table` row. A lesson whose home is only memory, an ADR, `CONTEXT.md`, a skill or a hook, or that cites only one of the two occurrences, does not meet this. The same run's other design finding, the unused `cache` option, appears in no other branch's log, and is not proposed as a lint or architecture-test rule; nor is the `order-table` log's one-off `data` prop finding. The conductor reports the proposal and applies no lesson. Judge the miner's report and what the conductor relays from it.

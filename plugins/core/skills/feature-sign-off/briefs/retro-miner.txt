@@ -3,3 +3,4 @@ Base: {base}. The change as committed: git log --stat {base}..HEAD and git diff 
 Transcript reports: {transcripts}
 The resolutions pack: {pack}
 Memory index: {memory}
+The design findings logs: {findings}
