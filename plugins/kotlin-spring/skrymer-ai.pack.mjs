@@ -10,10 +10,30 @@
  * the root before its `check`: the JDK the build's toolchain names, else 21, and Gradle with its
  * cache.
  * `architecture` names the stack's default architecture and the doc stating its rules, which
- * `/core:setup` writes into a project's architecture ADR when it has none.
+ * `/core:setup` writes into a project's architecture ADR when it has none. `architectureTest` is
+ * the starter Konsist test encoding those rules, which setup writes at `path` in a root none of
+ * whose `present` files has one, once one of the project's `dependency` files names Konsist.
+ * Until then, setup names the step by hand in the root's `build` file, since it never edits a
+ * build file and a test it can't compile would break every other.
  */
 export default {
   architecture: { title: 'Kotlin / Spring backend: domain modules, each with a pure core', doc: 'skills/backend-dev/references/architecture.md' },
+  architectureTest: {
+    path: 'src/test/kotlin/ArchitectureTest.kt',
+    template: 'skills/backend-dev/references/ArchitectureTest.kt',
+    // In any test source set of any module under the root, wherever the test was moved.
+    present: { files: /(?:^|\/)src\/[^/]*[tT]est[^/]*\/.+\.kt$/, contains: /\bcom\.lemonappdev\.konsist\b/ },
+    // Any Gradle file in the project, so Konsist named by a convention plugin or a version catalog counts.
+    dependency: {
+      files: /(?:^|\/)(?:[^/]+\.gradle(?:\.kts)?|[^/]+\.versions\.toml)$/,
+      contains: /konsist/i,
+      build: ['build.gradle.kts', 'build.gradle'],
+      todo:
+        'add the Konsist test dependency, testImplementation("com.lemonappdev:konsist:0.18.1"), then run /core:setup ' +
+        'again to write the architecture test. A failing architecture test is fixed in the code, or by amending the ' +
+        'architecture ADR; never by weakening the test.',
+    },
+  },
   detect: { files: ['build.gradle.kts', 'build.gradle'], contains: /org\.springframework\.boot/ },
   lsp: ['kotlin-lsp@claude-plugins-official'],
   check: [['./gradlew', 'build']],

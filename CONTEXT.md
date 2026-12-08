@@ -42,3 +42,7 @@ _Avoid_: a charter that restates an AC; a result that names no driven value.
 **Design principles**:
 Core's ordered list of what a well-designed change does, in `plugins/core/reference/design-principles.md`: primary principles first, in the order AI-written code most often breaks them, then secondary lenses (SOLID, the Law of Demeter, command-query separation) that only name a problem a primary one points at. The TDD refactor step builds to them and the design-review gate judges against them. A project's ADRs and playbooks rank above them.
 _Avoid_: a finding that rests on a secondary lens alone; restating the principles in a playbook.
+
+**Architecture test**:
+A test in a project's own suite that fails the build when code breaks the recorded architecture. Setup writes a pack's starter one into each root (`kotlin-spring`: a Konsist test). The stack's `check` runs it, so the sign-off's build step and CI catch a violation before any agent judges the change. Each rule's failure names the remedy. A failure is fixed in the code, or the architecture ADR and the test are amended together. The design reviewer judges only what such a test can't express.
+_Avoid_: weakening or deleting a rule to make a change pass; a rule with no remedy in its message.

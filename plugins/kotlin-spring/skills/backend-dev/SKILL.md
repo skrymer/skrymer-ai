@@ -18,6 +18,12 @@ The default layout and its dependency rules are in
 architecture ADR, which is the project's to change and wins where the two differ. The rules
 below hold within that layout.
 
+- **The architecture test enforces the layout.** Setup writes a starter Konsist test,
+  [references/ArchitectureTest.kt](references/ArchitectureTest.kt), into the test tree, and
+  `./gradlew build` runs it. Each failure says what is forbidden and what to do instead. Fix
+  it in the code, or amend the architecture ADR and the test together. Never weaken a rule,
+  narrow its scope or delete it to make a change pass.
+
 - **Rich domain model.** Invariants live in the domain type, in an `init` block or a
   factory, and behaviour lives with the data it acts on. Services orchestrate across
   aggregates and are never the home of a rule. The domain layer stays free of persistence

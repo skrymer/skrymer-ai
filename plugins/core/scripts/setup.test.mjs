@@ -1,6 +1,6 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { chmodSync, mkdirSync, readFileSync, statSync, writeFileSync } from 'node:fs'
+import { chmodSync, mkdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs'
 import { basename, dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { spawnSync } from 'node:child_process'
@@ -12,9 +12,17 @@ const SETUP = join(dirname(fileURLToPath(import.meta.url)), 'setup.mjs')
 /** The step by hand setup names for a react root in a project with no Playwright config. */
 const PLAYWRIGHT_TODO = 'add Playwright and its config: a web app has end-to-end tests (ADR 0016), so web-e2e runs beside react. The config may sit in an e2e package beside the root instead.'
 
-const SPRING_BUILD = `plugins {
+/** A Spring Boot build that doesn't name Konsist, as one is before adoption. */
+const BARE_SPRING_BUILD = `plugins {
     kotlin("jvm") version "2.2.0"
     id("org.springframework.boot") version "4.0.0"
+}
+`
+
+/** A Spring Boot build naming Konsist, as an adopted one does, so setup names no step by hand for it. */
+const SPRING_BUILD = `${BARE_SPRING_BUILD}
+dependencies {
+    testImplementation("com.lemonappdev:konsist:0.18.1")
 }
 `
 
@@ -50,6 +58,18 @@ async function packArchitecture(pack) {
   const { title, doc } = (await import(join(PLUGINS, pack, 'skrymer-ai.pack.mjs'))).default.architecture
   return { title, doc: readFileSync(join(PLUGINS, pack, doc), 'utf8') }
 }
+
+/** [pack]'s declared starter architecture test: where setup writes it in a root, and the text of its template. */
+async function packArchitectureTest(pack) {
+  const { path, template } = (await import(join(PLUGINS, pack, 'skrymer-ai.pack.mjs'))).default.architectureTest
+  return { path, template: readFileSync(join(PLUGINS, pack, template), 'utf8') }
+}
+
+/** The step by hand setup names for a kotlin-spring root in a project that doesn't name Konsist. */
+const KONSIST_TODO =
+  'add the Konsist test dependency, testImplementation("com.lemonappdev:konsist:0.18.1"), then run /core:setup ' +
+  'again to write the architecture test. A failing architecture test is fixed in the code, or by amending the ' +
+  'architecture ADR; never by weakening the test.'
 
 /** Adopts the plan in [repo] as the skill does: `apply`, then the settings the user approves writing. */
 function adopt(repo) {
@@ -97,7 +117,7 @@ test('applying the plan writes all but the settings, which Claude Code protects,
   assert.equal(applied.status, 0, applied.stderr)
   assert.equal(
     applied.stdout,
-    'Wrote .claude/skrymer-ai.config.mjs, CLAUDE.md, CONTEXT.md, docs/adr/0001-architecture.md, .githooks/pre-commit, .github/workflows/skrymer-ai.yml.\n' +
+    'Wrote .claude/skrymer-ai.config.mjs, CLAUDE.md, CONTEXT.md, docs/adr/0001-architecture.md, api/src/test/kotlin/ArchitectureTest.kt, .githooks/pre-commit, .github/workflows/skrymer-ai.yml.\n' +
       'Left .claude/settings.json: Claude Code protects it, so write it with the Write tool and the content `plan --json` gives.\n'
   )
   assert.deepEqual(planOf(repo).changes.map((change) => change.path), ['.claude/settings.json'])
@@ -304,6 +324,117 @@ test('each stack pack declares a default architecture, whose doc opens with its 
   }
 })
 
+test('a kotlin-spring root whose build names Konsist, and that has no architecture test, gets the starter test', async () => {
+  // Given a Spring Boot root at api/ whose build names Konsist
+  const repo = fixtureRepo({ 'api/build.gradle.kts': SPRING_BUILD })
+
+  // When the planner plans
+  const plan = planOf(repo)
+
+  // Then it creates the pack's starter test in the root's test tree, and names no Konsist step by hand
+  const { path, template } = await packArchitectureTest('kotlin-spring')
+  assert.equal(path, 'src/test/kotlin/ArchitectureTest.kt')
+  const created = changeTo(plan, `api/${path}`)
+  assert.equal(created?.action, 'create')
+  assert.equal(created.after, template)
+  assert.deepEqual(plan.hand.filter(({ todo }) => /konsist/i.test(todo)), [])
+})
+
+test('a kotlin-spring project that doesn’t name Konsist gets the step by hand that adds it, and no test that couldn’t compile', () => {
+  // Given a Spring Boot root at api/ whose build doesn't name Konsist
+  const repo = fixtureRepo({ 'api/build.gradle.kts': BARE_SPRING_BUILD })
+
+  // When the planner plans
+  const plan = planOf(repo)
+
+  // Then it names the dependency to add in the root's build, and plans no test there
+  assert.deepEqual(plan.hand.filter(({ todo }) => /konsist/i.test(todo)), [{ path: 'api/build.gradle.kts', todo: KONSIST_TODO }])
+  assert.equal(changeTo(plan, 'api/src/test/kotlin/ArchitectureTest.kt'), undefined)
+})
+
+test('Konsist named anywhere in the project’s Gradle files counts, such as in a version catalog or a convention plugin', () => {
+  // Given one root whose build takes a bundle the catalog fills with Konsist, and one whose convention plugin adds it
+  const catalog = fixtureRepo({
+    'build.gradle': "plugins { id 'org.springframework.boot' version '4.0.0' }\ndependencies { testImplementation libs.bundles.testing }\n",
+    'gradle/libs.versions.toml': '[libraries]\nkonsist = "com.lemonappdev:konsist:0.18.1"\n',
+  })
+  const convention = fixtureRepo({
+    'api/build.gradle.kts': `${BARE_SPRING_BUILD}plugins { id("acme.kotlin-conventions") }\n`,
+    'build-logic/src/main/kotlin/acme.kotlin-conventions.gradle.kts': 'dependencies { "testImplementation"("com.lemonappdev:konsist:0.18.1") }\n',
+  })
+
+  // When each plans
+  const [a, b] = [catalog, convention].map(planOf)
+
+  // Then each gets the starter test and no Konsist step by hand
+  assert.equal(changeTo(a, 'src/test/kotlin/ArchitectureTest.kt')?.action, 'create')
+  assert.equal(changeTo(b, 'api/src/test/kotlin/ArchitectureTest.kt')?.action, 'create')
+  for (const plan of [a, b]) assert.deepEqual(plan.hand.filter(({ todo }) => /konsist/i.test(todo)), [])
+})
+
+test('a root that already has an architecture test, moved to another source set or module, or replaced, gets no starter test', () => {
+  // Given roots whose Konsist test sits in another source set or module, and one whose file at the starter's path is its own
+  const sourceSet = fixtureRepo({ 'build.gradle.kts': SPRING_BUILD, 'src/integrationTest/kotlin/acme/LayersTest.kt': 'import com.lemonappdev.konsist.api.Konsist\n' })
+  const module = fixtureRepo({ 'build.gradle.kts': SPRING_BUILD, 'architecture/src/test/kotlin/LayersTest.kt': 'import com.lemonappdev.konsist.api.Konsist\n' })
+  const replaced = fixtureRepo({ 'build.gradle.kts': SPRING_BUILD, 'src/test/kotlin/ArchitectureTest.kt': 'class ArchitectureTest\n' })
+
+  // When each plans
+  const plans = [sourceSet, module, replaced].map(planOf)
+
+  // Then none gets a test planned
+  for (const plan of plans) assert.deepEqual(plan.changes.map((change) => change.path).filter((path) => path.endsWith('.kt')), [])
+})
+
+test('a kotlin-spring root holding another gets no starter test of its own, since each test scans the whole build', () => {
+  // Given a top-level build declaring Spring Boot without applying it, around an app module that applies it
+  const repo = fixtureRepo({
+    'build.gradle.kts': 'plugins { id("org.springframework.boot") version "4.0.0" apply false }\n',
+    'app/build.gradle.kts': SPRING_BUILD,
+  })
+
+  // When the planner plans
+  const plan = planOf(repo)
+
+  // Then only the inner root gets the test
+  assert.deepEqual(plan.changes.map((change) => change.path).filter((path) => path.endsWith('.kt')), ['app/src/test/kotlin/ArchitectureTest.kt'])
+})
+
+test('a test file setup cannot read is reported, and no starter test is planned over it', () => {
+  // Given a Spring Boot root whose one test file no one may read
+  const repo = fixtureRepo({ 'build.gradle.kts': SPRING_BUILD, 'src/test/kotlin/LayersTest.kt': 'import com.lemonappdev.konsist.api.Konsist\n' })
+  chmodSync(join(repo, 'src/test/kotlin/LayersTest.kt'), 0o000)
+
+  // When the planner plans
+  let plan
+  try {
+    plan = planOf(repo)
+  } finally {
+    chmodSync(join(repo, 'src/test/kotlin/LayersTest.kt'), 0o644)
+  }
+
+  // Then the file is named as unreadable, and no test is planned beside it
+  assert.deepEqual(plan.unreadable, [{ path: 'src/test/kotlin/LayersTest.kt', code: 'EACCES' }])
+  assert.equal(changeTo(plan, 'src/test/kotlin/ArchitectureTest.kt'), undefined)
+})
+
+test('check reports a kotlin-spring root missing its Konsist dependency, and then its architecture test', () => {
+  // Given an adopted repo whose build doesn't name Konsist, and an adopted one whose architecture test is then deleted
+  const bare = fixtureRepo({ 'api/build.gradle.kts': BARE_SPRING_BUILD })
+  adopt(bare)
+  const deleted = fixtureRepo({ 'api/build.gradle.kts': SPRING_BUILD })
+  adopt(deleted)
+  rmSync(join(deleted, 'api/src/test/kotlin/ArchitectureTest.kt'))
+
+  // When each is checked
+  const [a, b] = [bare, deleted].map((repo) => runSetup(repo, 'check'))
+
+  // Then the first names the dependency to add, and the second the test setup would write
+  assert.equal(a.status, 1)
+  assert.ok(a.stdout.includes(`- api/build.gradle.kts: ${KONSIST_TODO}\n`), a.stdout)
+  assert.equal(b.status, 1)
+  assert.ok(b.stdout.includes('- api/src/test/kotlin/ArchitectureTest.kt: setup would create it.\n'), b.stdout)
+})
+
 test('a project whose stacks declare no architecture gets no architecture ADR', () => {
   // Given a repo holding only a Playwright config
   const repo = fixtureRepo({ 'playwright.config.ts': '' })
@@ -481,7 +612,7 @@ test('a file setup cannot read, such as settings a sandbox hides, is reported wh
   assert.deepEqual(plan.unreadable, [{ path: '.claude/settings.json', code: 'EACCES' }])
   assert.deepEqual(
     plan.changes.map((change) => change.path),
-    ['.claude/skrymer-ai.config.mjs', 'CLAUDE.md', 'CONTEXT.md', 'docs/adr/0001-architecture.md', '.githooks/pre-commit', '.github/workflows/skrymer-ai.yml']
+    ['.claude/skrymer-ai.config.mjs', 'CLAUDE.md', 'CONTEXT.md', 'docs/adr/0001-architecture.md', 'src/test/kotlin/ArchitectureTest.kt', '.githooks/pre-commit', '.github/workflows/skrymer-ai.yml']
   )
 })
 
