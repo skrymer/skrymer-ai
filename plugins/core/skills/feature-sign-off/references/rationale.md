@@ -10,9 +10,9 @@ core looks arbitrary and you are tempted to change it.
 - **Simplify before mutation.** Mutate the shipping code, not a draft.
 - **Mutation before review.** The tests it adds are part of what the review reads. A review that
   ran alongside it would miss a vacuous assertion the sweep just wrote.
-- **Review and check-adrs side by side.** Both edit nothing, so running them back to back spends
-  the shorter one's wall-clock for nothing. The cost is that both judge pre-fix code, which the
-  re-check on the fixed files pays for.
+- **Review, design review and check-adrs side by side.** None edits anything, so running them back
+  to back spends the shorter ones' wall-clock for nothing. The cost is that all judge pre-fix
+  code, which the re-check on the fixed files pays for.
 - **Resolutions after every fix, verify last.** The walk-through runs once, on the code that ships,
   and nothing changes under it. When it does change code, the resolutions pass runs again on that
   change, or the walk-through's fixes would be the one part of the diff nobody but their author
@@ -24,7 +24,8 @@ before it.
 ## The fixed core
 
 Each selectable gate presumes the change is wanted: simplify cleans it, code review hunts bugs
-within it, check-adrs holds it to the recorded decisions. The fixed core asks the questions none of
+within it, design review holds its structure to the principles and the recorded architecture,
+check-adrs holds it to the recorded decisions. The fixed core asks the questions none of
 them does, which is why a project can't turn it off.
 
 - **The adversary** asks whether the change should exist at all. Scoped to the premise and the

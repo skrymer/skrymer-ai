@@ -1,6 +1,6 @@
 ---
 name: feature-sign-off
-description: The sign-off a functionally complete change passes before it is committed and pushed. Runs the gates the project config selects (simplify, mutation, code-review, security, check-adrs, language, verify, with a break-it tester after the walk-through) in core's fixed order, with an adversary, an acceptance ledger, a resolutions pass and a retro in every run, each judgement in a fresh read-only agent. Fixes or justifies everything they find, then commits, pushes and routes the lessons. Use when a change is done and the user says "sign off", "ready to commit", "ready to push", "wrap up this feature", "run the gates", or before opening a PR.
+description: The sign-off a functionally complete change passes before it is committed and pushed. Runs the gates the project config selects (simplify, mutation, code-review, design-review, security, check-adrs, language, verify, with a break-it tester after the walk-through) in core's fixed order, with an adversary, an acceptance ledger, a resolutions pass and a retro in every run, each judgement in a fresh read-only agent. Fixes or justifies everything they find, then commits, pushes and routes the lessons. Use when a change is done and the user says "sign off", "ready to commit", "ready to push", "wrap up this feature", "run the gates", or before opening a PR.
 ---
 
 # Feature sign-off
@@ -72,12 +72,15 @@ Run only the selected ones, in this order. Act on what each surfaces before star
    after simplify, and because the tests it adds are reviewed next. Commit the new tests after
    `sign-off.mjs check` passes.
 
-3. **code-review, security, check-adrs and language, in the judging message.** When language
+3. **code-review, design-review, security, check-adrs and language, in the judging message.** When language
    is selected, first run `node <scripts>/language.mjs [--epic <file>]` and keep its output whole.
    Commit, then launch in **one
    message**, all in the background, every brief pointing at that commit (`git diff <base> <commit>`, `git show <commit>:<path>`), never at
    the working tree:
    - the **code-reviewer** (`core:code-reviewer`), when code-review is selected;
+   - the **design reviewer** (`core:design-reviewer`), when design-review is selected. The
+     renderer fills in core's design principles and the playbooks the changed files follow. Each
+     finding quotes the principle, playbook rule or ADR it rests on;
    - the **security reviewer** (`core:security-reviewer`), when security is selected. Its
      findings are advisory and go through fix-or-justify like any other;
    - the **check-adrs** agent (`core:check-adrs`), when check-adrs is selected, briefed from
@@ -119,8 +122,9 @@ Run only the selected ones, in this order. Act on what each surfaces before star
    `sign-off.mjs check`, then **lint the pack** before anything reads it:
    `node <scripts>/pack-lint.mjs <pack>`. It fails on an agent's finding with no row, a mutant
    triager's rows that don't match its survivors file's line count, a missing transcript, a row
-   with two remedies or none, and a FIXED cell that doesn't cite a recorded red. Fix the pack and
-   lint it again; a failing pack starts no judging. Then **check every judging agent's transcript**:
+   with two remedies or none, a FIXED cell that doesn't cite a recorded red, and a REFACTORED cell
+   on a finding that isn't a design reviewer's. Fix the pack and lint it again; a failing pack
+   starts no judging. Then **check every judging agent's transcript**:
    `transcript.mjs check <transcript> <agent> [--label <name>]`. It rejects a missing
    transcript, a fork, an agent not launched as its core definition, one that never handed back,
    and a brief that differs from the one rendered for it, showing the diff. Re-run each rejected
@@ -190,6 +194,11 @@ isn't done.
   and prints the row's resolution, `FIXED: <test> — red <log path>`. A FIXED cell in any other
   form fails the pack lint. A fix of several parts is ablated part by part, one recorded red each,
   and a part whose removal changes nothing is deleted. A test named for a combination first shows its fixture meets each condition.
+- **A design finding is fixed by a refactor, which keeps behaviour, so it has no red.** Commit the
+  refactor on its own, run the touched tests, save their output, and write
+  `REFACTORED: <commit> — check <log path>`. It edits no test's assertion: a refactor that needs
+  one changed behaviour, and is fixed red-first like any other finding. Only a design reviewer's
+  row may read REFACTORED; the pack lint fails any other.
 - **The pack copies, it does not recount.** A figure is the saved output's own summary line, whole.
   A row says withdrawn or superseded only once that edit is made.
 - **Save every other red as it fails**, with `git rev-parse HEAD` and `git status --short` beside

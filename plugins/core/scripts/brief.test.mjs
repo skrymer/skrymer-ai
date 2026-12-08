@@ -83,7 +83,7 @@ test('a slot left unfilled, a slot the template lacks, and an agent with no temp
   assert.deepEqual([missing.status, missing.stdout], [1, 'STOP: the adversary brief needs every slot filled ("none" when it has nothing): issue, parent, files.\n'])
   assert.deepEqual([extra.status, extra.stdout], [1, 'STOP: the blind-arbiter brief has no slot "what". Its slots: question, position1, position2.\n'])
   assert.equal(unknown.status, 1)
-  assert.match(unknown.stdout, /^STOP: there is no brief template for "devils-advocate"\. Templates: acceptance-ledger, adversary, blind-arbiter, check-adrs, code-reviewer, diagram-auditor, language-judge, resolutions, retro-miner, security-reviewer, verdict-auditor\.\n$/)
+  assert.match(unknown.stdout, /^STOP: there is no brief template for "devils-advocate"\. Templates: acceptance-ledger, adversary, blind-arbiter, check-adrs, code-reviewer, design-reviewer, diagram-auditor, language-judge, resolutions, retro-miner, security-reviewer, verdict-auditor\.\n$/)
   assert.equal(existsSync(signOffDir(dir, 'briefs')), false)
 })
 
@@ -125,4 +125,37 @@ test('a blind arbiter’s brief needs a label, so one split’s brief never over
 
   // Then it stops, asking for the split's label
   assert.deepEqual([status, stdout], [1, 'STOP: each blind arbiter settles one split, so its brief takes a --label naming it (the pack row id).\n'])
+})
+
+test('the design reviewer’s brief carries core’s principles and the playbooks the committed change’s files follow', () => {
+  // Given a kotlin-spring root whose committed change edits Kotlin source, with a scratch Kotlin file left uncommitted
+  const configOf = `import { defineConfig } from 'skrymer-ai'\n\nexport default defineConfig({ stacks: { 'kotlin-spring': { roots: ['api'] } } })\n`
+  const dir = gitProject(
+    { '.claude/skrymer-ai.config.mjs': configOf, 'api/build.gradle.kts': '', 'api/src/main/kotlin/acme/Order.kt': 'class Order\n', 'docs/NOTES.md': '# Notes\n' },
+    { 'api/src/main/kotlin/acme/Order.kt': 'class Order(val id: Int)\n' }
+  )
+  git(dir, 'commit', '-qam', 'Give an order its id')
+  writeFileSync(join(dir, 'api', 'src', 'main', 'kotlin', 'acme', 'Scratch.kt'), 'class Scratch\n')
+  const slots = ['--slot', 'what=An order has an id.', '--slot', 'files=api/src/main/kotlin/acme/Order.kt']
+
+  // When the design reviewer's brief is rendered
+  const { status, stdout, stderr } = runScript(SCRIPT, dir, ['design-reviewer', ...slots])
+
+  // Then it names the principles doc, which exists, and the backend playbook alone, never a core process skill
+  assert.equal(status, 0, stderr)
+  const [, principles] = stdout.match(/^The design principles: (.+)$/m) ?? []
+  assert.ok(principles?.endsWith('/core/reference/design-principles.md') && existsSync(principles), stdout)
+  assert.match(stdout, /^The playbooks the changed files follow: kotlin-spring:backend-dev$/m)
+})
+
+test('the design reviewer’s brief says none when no skill rule covers the committed change', () => {
+  // Given a committed change to a file no skill rule matches
+  const dir = project()
+
+  // When the design reviewer's brief is rendered
+  const { status, stdout, stderr } = runScript(SCRIPT, dir, ['design-reviewer', '--slot', 'what=The cart total starts at 1.', '--slot', 'files=web/app/cart.ts'])
+
+  // Then the playbooks read none
+  assert.equal(status, 0, stderr)
+  assert.match(stdout, /^The playbooks the changed files follow: none$/m)
 })

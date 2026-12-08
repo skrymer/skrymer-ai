@@ -16,7 +16,8 @@ arbiter takes one always, its pack row id, since each settles its own split. `--
 defaults to HEAD, which is the commit the judging message points at once you've committed.
 
 The renderer fills from the branch: the repo, whether it is a worktree, the base, the commit, and
-the gate's diff, saved without lockfiles. Fill every other slot. A slot with nothing to say takes
+the gate's diff, saved without lockfiles. For the design reviewer it also fills the principles
+doc's path and the playbooks the commit's changed files follow, from the project's skill rules. Fill every other slot. A slot with nothing to say takes
 "none", and one left out stops the render. `--slot` takes its value literally; `--slot-file`
 reads one from a file, for output too long to quote, such as the scope script's.
 

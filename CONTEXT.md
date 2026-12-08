@@ -25,7 +25,7 @@ The document a settled plan becomes before it is split into vertical-slice issue
 _Avoid_: PRD.
 
 **Gate**:
-One selectable check in the sign-off (verify, simplify, mutation, code-review, check-adrs, security, language). An engine gate (mutation, verify) runs once per stack root whose pack provides that engine. Selecting it with no such pack is a config error.
+One selectable check in the sign-off (verify, simplify, mutation, code-review, design-review, check-adrs, security, language). An engine gate (mutation, verify) runs once per stack root whose pack provides that engine. Selecting it with no such pack is a config error.
 
 **Survivors file**:
 What a mutation sweep leaves for triage: one line per mutant no test detected, `file:line<TAB>mutator → replacement<TAB>status`, with no header, so its line count is the survivor count. One per stack, in the repo's git dir under `skrymer-ai/mutation/`, beside the sweep's log. The sign-off's pack lint counts verdict rows against it.
@@ -38,3 +38,7 @@ _Avoid_: a prose verdict as the record; an AC with no row.
 **Charter**:
 One exploratory session's mission for the break-it tester, in the form *explore <area> with <attack> to discover <risk>*, derived from the diff rather than the acceptance criteria. Registered through the verify results script, and recorded as an `EX-` row whose note names the values driven.
 _Avoid_: a charter that restates an AC; a result that names no driven value.
+
+**Design principles**:
+Core's ordered list of what a well-designed change does, in `plugins/core/reference/design-principles.md`: primary principles first, in the order AI-written code most often breaks them, then secondary lenses (SOLID, the Law of Demeter, command-query separation) that only name a problem a primary one points at. The TDD refactor step builds to them and the design-review gate judges against them. A project's ADRs and playbooks rank above them.
+_Avoid_: a finding that rests on a secondary lens alone; restating the principles in a playbook.
