@@ -68,7 +68,10 @@ export function readAnswers(text, file, creators) {
     if (!values.includes(answers[key])) throw new NewError(`${file}: "${key}" must be one of ${values.join(', ')}.`)
     asked[key] = answers[key]
   }
-  return { name, stacks, ...asked }
+  // Optional in a file: a run without it stays local.
+  const github = answers.github ?? 'no'
+  if (!GITHUB.options.some(({ value }) => value === github)) throw new NewError(`${file}: "github" must be one of ${GITHUB.options.map(({ value }) => value).join(', ')}.`)
+  return { name, stacks, ...asked, github }
 }
 
 /** The user cancelled a question or declined the plan; nothing was written. */
@@ -117,14 +120,43 @@ export function askAnswers(projectDir, creators, ask = gum) {
     asked[key] = choose(ask, header, options)
     if (asked[key] === null) throw new Cancelled()
   }
-  return { name, stacks: [stack], ...asked }
+  const github = choose(ask, GITHUB.header, GITHUB.options)
+  if (github === null) throw new Cancelled()
+  return { name, stacks: [stack], ...asked, github }
 }
 
 /** What every run needs, whatever the stack. */
 const CORE_NEEDS = [
   { command: 'git', install: 'install git from your package manager' },
   { command: 'gum', install: 'brew install gum, or see https://github.com/charmbracelet/gum#installation', asking: true },
+  // It installs the plugins the settings enable, and the hand-off opens it.
+  { command: 'claude', install: 'curl -fsSL https://claude.ai/install.sh | bash (https://code.claude.com/docs/en/setup)' },
 ]
+
+/** What creating the GitHub repository needs: gh, signed in. */
+const GITHUB_NEEDS = [{ command: 'gh', install: 'install the GitHub CLI (https://cli.github.com)', ready: { args: ['auth', 'status', '--hostname', 'github.com'], todo: 'sign in with gh auth login' } }]
+
+/** Whether [answers] ask for a GitHub repository; a file may leave the answer out. */
+const wantsRepo = (answers) => (answers.github ?? 'no') !== 'no'
+
+/**
+ * Throws when [answers] ask for a GitHub repository whose name the signed-in account already uses,
+ * before any step: `gh repo create` comes last, and a rerun would fail on the same name.
+ */
+export function requireFreeRepo(answers, exists = (name) => spawnSync('gh', ['repo', 'view', name], { stdio: 'ignore' }).status === 0) {
+  if (wantsRepo(answers) && exists(answers.name)) throw new NewError(`a GitHub repository named ${answers.name} exists already; rename the app, or pick no repository.`)
+}
+
+/** The core question every stack gets, after its own: whether to create a GitHub repository. */
+const GITHUB = {
+  key: 'github',
+  header: 'Create a GitHub repository?',
+  options: [
+    { label: 'Private', value: 'private', why: 'CI runs on the first push, and the code is yours to share' },
+    { label: 'Public', value: 'public' },
+    { label: 'No', value: 'no', why: 'keep it local for now' },
+  ],
+}
 
 /** The email git would commit with: from its config, or from the environment, as git itself reads it. */
 export const identity = (env = process.env) =>
@@ -149,13 +181,17 @@ const versionOf = (command, args) => {
 const onPath = (command) => spawnSync('sh', ['-c', `command -v ${command}`], { stdio: 'ignore' }).status === 0
 
 /**
- * What the machine lacks for [needs] (`{ command, install, asking?, version? }`, a `version` being the
+ * What the machine lacks for [needs] (`{ command, install, asking?, version?, ready? }`, a `ready` being the `args`
+ * that succeed once it is set up and the `todo` until then, and a `version` being the
  * `args` that print it, the `pattern` whose first group is its major and the `minimum`), each with how to install it,
  * skipping gum when nothing is [asking]. Git with no identity can't make the first commit, so that
  * counts too.
  */
-export function lacking(needs, { asking = true, has = onPath, gitEmail = identity, gumVersion = () => spawnSync('gum', ['--version'], { encoding: 'utf8' }).stdout ?? '', readVersion = versionOf } = {}) {
+export function lacking(needs, { asking = true, has = onPath, gitEmail = identity, gumVersion = () => spawnSync('gum', ['--version'], { encoding: 'utf8' }).stdout ?? '', readVersion = versionOf, isReady = (command, args) => spawnSync(command, args, { stdio: 'ignore' }).status === 0 } = {}) {
   const missing = needs.filter((need) => (asking || !need.asking) && !has(need.command)).map(({ command, install }) => `${command}: ${install}`)
+  for (const { command, ready } of needs) {
+    if (ready && has(command) && !isReady(command, ready.args)) missing.push(`${command}: ${ready.todo}`)
+  }
   for (const { command, install, version } of needs) {
     if (!version || !has(command)) continue
     const found = Number(version.pattern.exec(readVersion(command, version.args))?.[1])
@@ -197,18 +233,63 @@ export function plan(projectDir, answers, creators, file = '') {
     // Setup reports what it couldn't do (a skill install, the hooks path) and still succeeds, so its output stays in view.
     { name: 'Set up the workflow', run: ['node', SETUP, 'apply'], shown: true },
     { name: 'Write .claude/settings.json', settings: true },
+    // Before the commit, since installing at project scope rewrites the settings file.
+    {
+      name: 'Install the plugins the settings enable',
+      plugins: true,
+      // Its commands come from the settings written the step before, so the plan names their shape.
+      shows: 'claude plugin marketplace add <each marketplace they need that claude lacks>; claude plugin install <each plugin they enable> --scope project',
+    },
     { name: 'Record the answers', write: '.claude/skrymer-ai.answers.json', content: () => `${JSON.stringify(answers, null, 2)}\n` },
     // The answers file, when it sits in the folder, is the wizard's input, not the app's.
     { name: 'Stage the project', run: ['git', 'add', '--all', '--', '.', ...(inside ? [`:!${resolve(file).slice(resolve(projectDir).length + 1)}`] : [])] },
     { name: 'Commit', run: ['git', 'commit', '--quiet', '--message', `Start ${answers.name} on the skrymer-ai workflow`] },
+    // Setup's CI runs on pushes to main and the migration test reads origin/main, whatever git's init.defaultBranch named it.
+    { name: 'Name the branch main', run: ['git', 'branch', '--move', '--force', 'main'] },
+    ...(wantsRepo(answers) ? [repoStep(answers)] : []),
   ]
+}
+
+/** The step that creates the GitHub repository [answers] ask for and pushes to it, last, so a failure leaves a finished project. */
+function repoStep(answers) {
+  const run = ['gh', 'repo', 'create', answers.name, `--${answers.github}`, '--source', '.', '--push']
+  return { name: `Create the ${answers.github} GitHub repository and push`, run, hint: `the project is built and committed; once the cause is fixed, run ${run.join(' ')} in it` }
+}
+
+/** Anthropic's marketplace, which Claude Code adds itself only on the first interactive session. */
+const OFFICIAL = { name: 'claude-plugins-official', source: 'anthropics/claude-plugins-official' }
+
+/** What `claude plugin marketplace add` takes for a settings marketplace [source], pinned to its `ref` when it has one. */
+function marketplaceSource(name, source) {
+  const at = source.source === 'github' ? source.repo : ['git', 'url'].includes(source.source) ? source.url : source.source === 'directory' ? source.path : undefined
+  if (!at) throw new NewError(`.claude/settings.json: marketplace ${name} has a ${source.source} source, which the wizard cannot add.`)
+  return source.ref && source.source !== 'directory' ? `${at}#${source.ref}` : at
+}
+
+/**
+ * The commands that install what [settings] enable: each marketplace they need that isn't among
+ * the [known] marketplace names (one the user already has, such as a local checkout, is left as it
+ * is), then each enabled plugin at project scope. A declared marketplace is declared in the project,
+ * where the settings already declare it; Anthropic's, which the settings don't declare, is added for
+ * the user, as Claude Code adds it on a first session.
+ */
+export function pluginInstalls(settings, known) {
+  const declared = settings.extraKnownMarketplaces ?? {}
+  const enabled = Object.entries(settings.enabledPlugins ?? {}).filter(([, on]) => on).map(([id]) => id)
+  const needed = new Set(enabled.map((id) => id.slice(id.indexOf('@') + 1)))
+  const marketplaces = [...needed].filter((name) => !known.includes(name)).map((name) => {
+    if (declared[name]) return ['claude', 'plugin', 'marketplace', 'add', marketplaceSource(name, declared[name].source), '--scope', 'project']
+    if (name === OFFICIAL.name) return ['claude', 'plugin', 'marketplace', 'add', OFFICIAL.source]
+    throw new NewError(`.claude/settings.json enables a plugin from ${name}, which it doesn't declare and claude doesn't know.`)
+  })
+  return [...marketplaces, ...enabled.map((id) => ['claude', 'plugin', 'install', id, '--scope', 'project'])]
 }
 
 /** The command a `run` [step] runs, in one line. */
 const describe = (step) => step.run.map((arg) => (arg === SETUP ? 'setup.mjs' : /\s/.test(arg) ? JSON.stringify(arg) : arg)).join(' ')
 
 /** The plan, one numbered line per step: its name, and the command a `run` step runs. */
-const render = (steps) => `${steps.map((step, i) => `${i + 1}. ${step.name}${step.run ? `: ${describe(step)}` : ''}`).join('\n')}\n`
+const render = (steps) => `${steps.map((step, i) => `${i + 1}. ${step.name}${step.run ? `: ${describe(step)}` : step.shows ? `: ${step.shows}` : ''}`).join('\n')}\n`
 
 /**
  * [steps] as the confirmation shows them: one name a line, a run of starter files written one
@@ -245,7 +326,7 @@ export function apply(projectDir, steps, { spin = false, resume = () => 'empty t
     try {
       take(projectDir, step, spin)
     } catch (error) {
-      throw new NewError(`step ${index + 1}, ${step.name}, failed (${error.message}). The project is left as it stood; ${resume()}.`)
+      throw new NewError(`step ${index + 1}, ${step.name}, failed (${error.message}). The project is left as it stood; ${step.hint ?? resume()}.`)
     }
     if (spin) process.stdout.write(`✓ ${step.name}\n`)
   })
@@ -254,14 +335,31 @@ export function apply(projectDir, steps, { spin = false, resume = () => 'empty t
 /** The command [step] runs: its own, or under a gum spinner titled with its name when [spin], unless its output is to be `shown`. */
 export const command = (step, spin) => (spin && !step.shown ? ['gum', 'spin', '--show-error', '--title', `${step.name}…`, '--', ...step.run] : step.run)
 
+/** Runs [commandLine] in [projectDir], its output shown; throws when it fails. */
+function runIn(projectDir, [bin, ...args]) {
+  const result = spawnSync(bin, args, { cwd: projectDir, stdio: 'inherit' })
+  if (result.error) throw result.error
+  if (result.status !== 0) throw new Error(`exit ${result.status}`)
+}
+
+/** Installs what the settings setup wrote in [projectDir] enable, each command under the [step]'s spinner. */
+function installPlugins(projectDir, step, spin) {
+  const settings = JSON.parse(readFileSync(join(projectDir, '.claude/settings.json'), 'utf8'))
+  const listed = spawnSync('claude', ['plugin', 'marketplace', 'list', '--json'], { encoding: 'utf8' })
+  if (listed.status !== 0) throw new Error('claude could not list the marketplaces')
+  const known = JSON.parse(listed.stdout).map(({ name }) => name)
+  for (const each of pluginInstalls(settings, known)) {
+    // The plugin's id, or the marketplace's source, titles the spinner.
+    const what = each[2] === 'install' ? each[3] : `the marketplace ${each[4]}`
+    runIn(projectDir, command({ name: `Install ${what}`, run: each }, spin))
+  }
+}
+
 /** Takes one [step] in [projectDir]; throws when it fails. */
 function take(projectDir, step, spin) {
-  if (step.run) {
-    const [bin, ...args] = command(step, spin)
-    const result = spawnSync(bin, args, { cwd: projectDir, stdio: 'inherit' })
-    if (result.error) throw result.error
-    if (result.status !== 0) throw new Error(`exit ${result.status}`)
-  } else if (step.write) {
+  if (step.run) runIn(projectDir, command(step, spin))
+  else if (step.plugins) installPlugins(projectDir, step, spin)
+  else if (step.write) {
     mkdirSync(dirname(join(projectDir, step.write)), { recursive: true })
     writeFileSync(join(projectDir, step.write), step.content())
   } else if (step.edit) writeFileSync(join(projectDir, step.edit), step.change(readFileSync(join(projectDir, step.edit), 'utf8')))
@@ -315,6 +413,12 @@ function resumeHint(projectDir, file, answers) {
   return `empty the folder, then run the wizard again with --answers ${saved}`
 }
 
+/** Throws when the machine lacks what the stack in [answers] needs, or what their GitHub repository needs. */
+function requireMachine(packs, answers, asking) {
+  requireAll([...(packs[answers.stacks[0]].needs ?? []), ...(wantsRepo(answers) ? GITHUB_NEEDS : [])], { asking })
+  requireFreeRepo(answers)
+}
+
 /** Shows what the wizard will build and its steps, for the confirmation. */
 function showSummary(steps, answers, packs, projectDir) {
   const heading = `${answers.name}: ${packs[answers.stacks[0]].title}, in ${projectDir}`
@@ -336,7 +440,7 @@ async function wizard(projectDir, file, yes) {
   const packs = await creators()
   if (!file) requireEmpty(projectDir, '')
   const answers = file ? answersIn(file, packs) : askAnswers(projectDir, packs)
-  requireAll(packs[answers.stacks[0]].needs ?? [], { asking })
+  requireMachine(packs, answers, asking)
   const steps = plan(projectDir, answers, packs, file ?? '')
   if (!yes) {
     showSummary(steps, answers, packs, projectDir)
@@ -344,6 +448,24 @@ async function wizard(projectDir, file, yes) {
   } else process.stdout.write(render(steps))
   apply(projectDir, steps, { spin: asking, resume: () => resumeHint(projectDir, file, answers) })
   process.stdout.write(`\n${answers.name} is ready, on the skrymer-ai workflow.\n`)
+  // A run that asks nothing ends naming the command; one in a terminal offers to run it.
+  const left = asking ? handOff(projectDir) : handOff(projectDir, { ask: () => null })
+  if (left) process.stdout.write(`${left}\n`)
+}
+
+/** The command that chooses the architecture, which the wizard hands off to. */
+const ARCHITECTURE = ['claude', '/core:architecture']
+
+/**
+ * Offers, with [ask], to open Claude Code in [projectDir] on `/core:architecture`, and does with
+ * [open] on a yes. Returns what is left to say: nothing once Claude Code ran, else the command left to run.
+ */
+export function handOff(projectDir, { ask = gum, open = (dir) => spawnSync(ARCHITECTURE[0], ARCHITECTURE.slice(1), { cwd: dir, stdio: 'inherit' }) } = {}) {
+  const left = `Left to do: in ${projectDir}, run ${ARCHITECTURE[0]} "${ARCHITECTURE[1]}" to choose the architecture from the app's profile and quality attributes.`
+  if (ask(['confirm', 'Open Claude Code on /core:architecture now, to choose the architecture?']) === null) return left
+  // Claude Code that fails to start leaves the architecture to choose, so the command is still named.
+  const opened = open(projectDir)
+  return opened.error || opened.status !== 0 ? left : ''
 }
 
 /** Throws on any of [args] that isn't among [flags] or an answers file after `--answers`. */
@@ -360,9 +482,12 @@ async function main([command, ...args], projectDir) {
   if (command === 'new') return wizard(projectDir, file, args.includes('--yes'))
   if (!['plan', 'apply'].includes(command) || !file) throw new NewError('usage: new.mjs new [--answers <file>] [--yes] | plan|apply --answers <file> [--json]')
   const packs = await creators()
-  const steps = plan(projectDir, answersIn(file, packs), packs, file)
-  if (command === 'plan') process.stdout.write(args.includes('--json') ? `${JSON.stringify(toJson(steps), null, 2)}\n` : render(steps))
-  else apply(projectDir, steps)
+  const answers = answersIn(file, packs)
+  const steps = plan(projectDir, answers, packs, file)
+  if (command === 'plan') return process.stdout.write(args.includes('--json') ? `${JSON.stringify(toJson(steps), null, 2)}\n` : render(steps))
+  requireAll(CORE_NEEDS, { asking: false })
+  requireMachine(packs, answers, false)
+  apply(projectDir, steps)
 }
 
 if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {

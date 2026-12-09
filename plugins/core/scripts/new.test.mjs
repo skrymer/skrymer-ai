@@ -5,7 +5,7 @@ import { join } from 'node:path'
 import { tempDir } from './temp-dir.mjs'
 import { spawnSync } from 'node:child_process'
 import { fileURLToPath } from 'node:url'
-import { Cancelled, NewError, apply, askAnswers, command, creators, gumIsNew, identity, lacking, plan, readAnswers, summary } from './new.mjs'
+import { Cancelled, NewError, apply, askAnswers, command, creators, gumIsNew, handOff, identity, lacking, plan, pluginInstalls, readAnswers, requireFreeRepo, summary } from './new.mjs'
 
 const emptyDir = () => tempDir('skrymer-new-')
 /** A stand-in pack that builds the stack `web` from two steps. */
@@ -40,11 +40,12 @@ test('an answers file naming React plans its scaffold, then setup, the settings 
   // When the wizard plans
   const steps = plan(dir, answers, await creators())
 
-  // Then shadcn scaffolds first, and the workflow is set up, its settings written, the answers recorded and the result committed last
+  // Then shadcn scaffolds first, and the workflow is set up, its settings written, its plugins installed, the answers recorded and the result committed last
   assert.ok(steps[0].run.some((arg) => arg.startsWith('shadcn@')))
-  assert.deepEqual(steps.slice(-6).map(({ name }) => name), ['Make the git repository', 'Set up the workflow', 'Write .claude/settings.json', 'Record the answers', 'Stage the project', 'Commit'])
-  assert.deepEqual(JSON.parse(steps.at(-3).content()), { name: 'shop', stacks: ['react'] })
-  assert.match(steps.at(-1).run.join(' '), /Start shop on the skrymer-ai workflow/)
+  assert.deepEqual(steps.slice(-8).map(({ name }) => name), ['Make the git repository', 'Set up the workflow', 'Write .claude/settings.json', 'Install the plugins the settings enable', 'Record the answers', 'Stage the project', 'Commit', 'Name the branch main'])
+  assert.deepEqual(JSON.parse(steps.at(-4).content()), { name: 'shop', stacks: ['react'], github: 'no' })
+  assert.match(steps.at(-2).run.join(' '), /Start shop on the skrymer-ai workflow/)
+  assert.deepEqual(steps.at(-1).run, ['git', 'branch', '--move', '--force', 'main'])
 })
 
 test('a folder that is not empty is refused, naming what is in it', () => {
@@ -158,7 +159,7 @@ test('an answers file in the folder is left out of the first commit', () => {
 
 test('the questions offer each stack with its reason, then the name, guessed from the folder', () => {
   // Given a folder called shop and a user who picks the API and accepts the name
-  const ask = scripted('api', 'shop', 'mysql')
+  const ask = scripted('api', 'shop', 'mysql', 'private')
 
   // When the wizard asks
   const answers = askAnswers('/work/shop', { ...fake, ...asking }, ask)
@@ -167,19 +168,20 @@ test('the questions offer each stack with its reason, then the name, guessed fro
   assert.deepEqual(ask.calls[0].slice(-2), ['API — a backend\tapi', 'Web\tweb'])
   assert.deepEqual(ask.calls[1].slice(-2), ['--value', 'shop'])
   assert.deepEqual(ask.calls[2].slice(-2), ['PostgreSQL — the default\tpostgres', 'MySQL\tmysql'])
-  assert.deepEqual(answers, { name: 'shop', stacks: ['api'], database: 'mysql' })
+  assert.deepEqual(ask.calls[3].slice(2, 3), ['Create a GitHub repository?'])
+  assert.deepEqual(answers, { name: 'shop', stacks: ['api'], database: 'mysql', github: 'private' })
 })
 
 test('a name that will not do is asked again, and a folder name that will not do is not guessed', () => {
   // Given a folder called My App and a user who types a bad name, then a good one
-  const ask = scripted('web', 'My App', 'my-app')
+  const ask = scripted('web', 'My App', 'my-app', 'no')
 
   // When the wizard asks
   const answers = askAnswers('/work/My App', fake, ask)
 
   // Then the name starts blank, is asked twice, and the good one is kept
   assert.deepEqual(ask.calls[1].slice(-2), ['--value', ''])
-  assert.equal(ask.calls.length, 3)
+  assert.equal(ask.calls.filter(([kind]) => kind === 'input').length, 2)
   assert.equal(answers.name, 'my-app')
 })
 
@@ -319,4 +321,137 @@ test('a command older than a stack needs is named, with the version found', () =
   // Then only the old one is named
   assert.deepEqual(old, ['java 25 or newer (found 21): install a JDK 25'])
   assert.deepEqual(current, [])
+})
+
+/** The settings setup writes for a React root and for a Spring root. */
+const SETTINGS = {
+  react: { extraKnownMarketplaces: { 'skrymer-ai': { source: { source: 'github', repo: 'skrymer/skrymer-ai' } } }, enabledPlugins: { 'core@skrymer-ai': true, 'react@skrymer-ai': true, 'web-e2e@skrymer-ai': true, 'typescript-lsp@claude-plugins-official': true } },
+  spring: { extraKnownMarketplaces: { 'skrymer-ai': { source: { source: 'github', repo: 'skrymer/skrymer-ai' } } }, enabledPlugins: { 'core@skrymer-ai': true, 'kotlin-spring@skrymer-ai': true, 'kotlin-lsp@claude-plugins-official': true } },
+}
+
+for (const [stack, settings] of Object.entries(SETTINGS)) {
+  test(`the plugins a ${stack} root's settings enable are installed at project scope, after their marketplace`, () => {
+    // Given the settings setup wrote, on a machine that knows only the official marketplace
+    const known = ['claude-plugins-official']
+
+    // When the installs are planned
+    const commands = pluginInstalls(settings, known)
+
+    // Then skrymer-ai's marketplace is declared in the project first, then each enabled plugin installed into the project
+    assert.deepEqual(commands[0], ['claude', 'plugin', 'marketplace', 'add', 'skrymer/skrymer-ai', '--scope', 'project'])
+    assert.deepEqual(commands.slice(1), Object.keys(settings.enabledPlugins).map((id) => ['claude', 'plugin', 'install', id, '--scope', 'project']))
+  })
+}
+
+test('a marketplace the user already has, such as a local checkout, is left as it is', () => {
+  // Given a machine whose skrymer-ai marketplace is a local directory
+  const known = ['claude-plugins-official', 'skrymer-ai']
+
+  // When the installs are planned
+  const commands = pluginInstalls(SETTINGS.spring, known)
+
+  // Then no marketplace is added, so the checkout isn't replaced
+  assert.ok(commands.every((each) => each[2] === 'install'))
+})
+
+test('picking a GitHub repository plans it after the commit; picking no plans none', () => {
+  // Given answers with a private repository, and with none
+  const planned = (github) => plan(emptyDir(), { name: 'shop', stacks: ['web'], github }, fake).at(-1)
+
+  // When each is planned
+  const [privately, none] = [planned('private'), planned('no')]
+
+  // Then gh creates and pushes the private one, and without one naming the branch ends the plan
+  assert.deepEqual(privately.run, ['gh', 'repo', 'create', 'shop', '--private', '--source', '.', '--push'])
+  assert.equal(none.name, 'Name the branch main')
+})
+
+test('gh is needed signed in, and named with how to sign in when it is not', () => {
+  // Given gh on the PATH but signed out
+  const needs = [{ command: 'gh', install: 'install gh', ready: { args: ['auth', 'status'], todo: 'sign in with gh auth login' } }]
+
+  // When the machine is checked
+  const missing = lacking(needs, { has: () => true, gitEmail: () => 'a@x', isReady: () => false })
+
+  // Then the sign-in is named
+  assert.deepEqual(missing, ['gh: sign in with gh auth login'])
+})
+
+test('an answers file may leave out github, staying local, but not give a bad one', () => {
+  // Given answers without github, then with a bad one
+  const read = (extra) => () => readAnswers(JSON.stringify({ name: 'shop', stacks: ['web'], ...extra }), 'a.json', fake)
+
+  // When each is read
+  const local = read({})()
+
+  // Then the first stays local and the second is refused
+  assert.equal(local.github, 'no')
+  assert.throws(read({ github: 'yes' }), /"github" must be one of private, public, no/)
+})
+
+test('the hand-off opens Claude Code on the architecture grill when the user says yes, else names the command', () => {
+  // Given a finished project, a user who says yes, then one who says no
+  const opened = []
+  const open = (dir) => (opened.push(dir), { status: 0 })
+
+  // When the wizard hands off each time
+  const yes = handOff('/work/shop', { ask: () => '', open })
+  const no = handOff('/work/shop', { ask: () => null, open })
+
+  // Then the yes opens it there, and the no ends naming the command left
+  assert.deepEqual(opened, ['/work/shop'])
+  assert.equal(yes, '')
+  assert.match(no, /Left to do: in \/work\/shop, run claude "\/core:architecture"/)
+})
+
+test('on a machine where Claude Code never ran, Anthropic\'s marketplace is added before its plugins install', () => {
+  // Given a machine that knows no marketplace
+  const known = []
+
+  // When the installs are planned
+  const commands = pluginInstalls(SETTINGS.react, known)
+
+  // Then both marketplaces come before any install, Anthropic's added for the user as Claude Code would
+  assert.deepEqual(commands.slice(0, 2), [
+    ['claude', 'plugin', 'marketplace', 'add', 'skrymer/skrymer-ai', '--scope', 'project'],
+    ['claude', 'plugin', 'marketplace', 'add', 'anthropics/claude-plugins-official'],
+  ])
+})
+
+test('a marketplace pinned to a ref is added at that ref, and one the wizard cannot add is named', () => {
+  // Given settings pinning skrymer-ai to a tag, then ones declaring an npm marketplace
+  const pinned = { extraKnownMarketplaces: { 'skrymer-ai': { source: { source: 'github', repo: 'skrymer/skrymer-ai', ref: 'v1.2.0' } } }, enabledPlugins: { 'core@skrymer-ai': true } }
+  const npm = { extraKnownMarketplaces: { odd: { source: { source: 'npm', package: 'odd' } } }, enabledPlugins: { 'x@odd': true } }
+
+  // When the installs are planned
+  const commands = pluginInstalls(pinned, [])
+
+  // Then the tag is kept, and the npm one is refused by name
+  assert.equal(commands[0][4], 'skrymer/skrymer-ai#v1.2.0')
+  assert.throws(() => pluginInstalls(npm, []), /marketplace odd has a npm source/)
+})
+
+test('a GitHub repository name already taken is refused before any step, and the repository step\'s failure says how to finish', () => {
+  // Given answers asking for a repository whose name is taken
+  const answers = { name: 'shop', stacks: ['web'], github: 'private' }
+
+  // When the name is checked, and the plan's last step looked at
+  const taken = () => requireFreeRepo(answers, () => true)
+  const last = plan(emptyDir(), answers, fake).at(-1)
+
+  // Then the run is refused, and a failed create says to run gh by hand rather than start over
+  assert.throws(taken, /a GitHub repository named shop exists already/)
+  assert.doesNotThrow(() => requireFreeRepo({ ...answers, github: 'no' }, () => true))
+  assert.match(last.hint, /built and committed; .*gh repo create shop --private --source \. --push/)
+})
+
+test('Claude Code that fails to start leaves the command named', () => {
+  // Given a user who says yes, and claude exiting non-zero
+  const open = () => ({ status: 1 })
+
+  // When the wizard hands off
+  const left = handOff('/work/shop', { ask: () => '', open })
+
+  // Then the command is still named
+  assert.match(left, /Left to do/)
 })
