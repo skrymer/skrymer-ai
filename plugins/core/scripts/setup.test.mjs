@@ -8,6 +8,9 @@ import { GIT_ENV, git, runScript } from './git-fixture.mjs'
 import { tempDir } from './temp-dir.mjs'
 
 const SETUP = join(dirname(fileURLToPath(import.meta.url)), 'setup.mjs')
+// The release this core ships in, which setup pins a project's marketplace to.
+const RELEASE = `v${JSON.parse(readFileSync(join(dirname(SETUP), '..', '.claude-plugin', 'plugin.json'), 'utf8')).version}`
+const MARKETPLACE_ENTRY = { source: { source: 'github', repo: 'skrymer/skrymer-ai', ref: RELEASE } }
 
 /** The step by hand setup names for a react root in a project with no Playwright config. */
 const PLAYWRIGHT_TODO = 'add Playwright and its config: a web app has end-to-end tests (ADR 0016), so web-e2e runs beside react. The config may sit in an e2e package beside the root instead.'
@@ -116,9 +119,47 @@ export default defineConfig({
 `,
   })
   assert.deepEqual(JSON.parse(changeTo(plan, '.claude/settings.json').after), {
-    extraKnownMarketplaces: { 'skrymer-ai': { source: { source: 'github', repo: 'skrymer/skrymer-ai' } } },
+    extraKnownMarketplaces: { 'skrymer-ai': MARKETPLACE_ENTRY },
     enabledPlugins: { 'core@skrymer-ai': true, 'kotlin-spring@skrymer-ai': true, 'kotlin-lsp@claude-plugins-official': true },
   })
+})
+
+test('the marketplace is pinned to the release setup ships in, and check reports a project on another release', () => {
+  // Given a set-up project whose settings pin the marketplace to an older release
+  const repo = fixtureRepo({ 'build.gradle.kts': SPRING_BUILD })
+  const settings = JSON.parse(changeTo(planOf(repo), '.claude/settings.json').after)
+  settings.extraKnownMarketplaces['skrymer-ai'].source.ref = 'v0.0.1'
+  mkdirSync(join(repo, '.claude'), { recursive: true })
+  writeFileSync(join(repo, '.claude', 'settings.json'), JSON.stringify(settings, null, 2))
+
+  // When it is planned and checked
+  const change = changeTo(planOf(repo), '.claude/settings.json')
+  const checked = runSetup(repo, 'check')
+
+  // Then the plan moves the pin to this release's tag, and check reports the settings as drift
+  assert.match(RELEASE, /^v\d+\.\d+\.\d+$/)
+  assert.deepEqual(JSON.parse(change.after).extraKnownMarketplaces['skrymer-ai'], MARKETPLACE_ENTRY)
+  assert.equal(checked.status, 1)
+  assert.match(checked.stdout, /^- \.claude\/settings\.json: /m)
+})
+
+test('a project pinned to a newer release keeps its pin, and one with the pin\'s keys in another order is not drift', () => {
+  // Given a project moved to a release after this one, and one with this release's source keys reordered
+  const settingsWith = (source) => {
+    const repo = fixtureRepo({ 'build.gradle.kts': SPRING_BUILD })
+    const settings = JSON.parse(changeTo(planOf(repo), '.claude/settings.json').after)
+    settings.extraKnownMarketplaces['skrymer-ai'].source = source
+    mkdirSync(join(repo, '.claude'), { recursive: true })
+    writeFileSync(join(repo, '.claude', 'settings.json'), JSON.stringify(settings, null, 2))
+    return repo
+  }
+  const newer = settingsWith({ ...MARKETPLACE_ENTRY.source, ref: 'v999.0.0' })
+  const reordered = settingsWith({ ref: RELEASE, repo: 'skrymer/skrymer-ai', source: 'github' })
+
+  // When each is planned
+  // Then neither plan touches the settings
+  assert.equal(planOf(newer).changes.find((change) => change.path === '.claude/settings.json'), undefined)
+  assert.equal(planOf(reordered).changes.find((change) => change.path === '.claude/settings.json'), undefined)
 })
 
 test('applying the plan writes all but the settings, which Claude Code protects, and names what it left', () => {
@@ -208,7 +249,7 @@ test('an existing settings file keeps its own keys and plugins, with the packs m
     enabledPlugins: { 'acme-tools@acme': true, 'core@skrymer-ai': true, 'kotlin-spring@skrymer-ai': true, 'kotlin-lsp@claude-plugins-official': true },
     extraKnownMarketplaces: {
       acme: { source: { source: 'github', repo: 'acme/plugins' } },
-      'skrymer-ai': { source: { source: 'github', repo: 'skrymer/skrymer-ai' } },
+      'skrymer-ai': MARKETPLACE_ENTRY,
     },
   })
 })

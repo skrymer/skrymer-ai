@@ -22,7 +22,9 @@ import { CONFIG_PATH, STAGED, availablePacks, loadConfig, loadPack, mergeConfig,
 
 const PLUGIN_ROOT = join(dirname(fileURLToPath(import.meta.url)), '..')
 const MARKETPLACE = 'skrymer-ai'
-const MARKETPLACE_SOURCE = { source: 'github', repo: 'skrymer/skrymer-ai' }
+// The marketplace at the release this core ships in, so every refresh stays on what was released (#218).
+const RELEASE = `v${JSON.parse(readFileSync(join(PLUGIN_ROOT, '.claude-plugin', 'plugin.json'), 'utf8')).version}`
+const MARKETPLACE_SOURCE = { source: 'github', repo: 'skrymer/skrymer-ai', ref: RELEASE }
 const SETTINGS_PATH = join('.claude', 'settings.json')
 
 /** Files Claude Code lets no script write; the session writes them with a tool the user approves (ADR 0009). */
@@ -743,10 +745,27 @@ function settings(stacks, before) {
   const merged = {
     ...current,
     hooks: withoutProbity(current.hooks),
-    extraKnownMarketplaces: { ...current.extraKnownMarketplaces, [MARKETPLACE]: { source: MARKETPLACE_SOURCE } },
+    extraKnownMarketplaces: { ...current.extraKnownMarketplaces, [MARKETPLACE]: marketplace(current.extraKnownMarketplaces?.[MARKETPLACE]) },
     enabledPlugins: { ...current.enabledPlugins, ...Object.fromEntries(plugins.map((plugin) => [plugin, true])) },
   }
   return JSON.stringify(merged) === JSON.stringify(current) ? before : `${JSON.stringify(merged, null, 2)}\n`
+}
+
+/** The three numbers of release tag [ref], or null when it is no release tag. */
+const releaseNumbers = (ref) => /^v(\d+)\.(\d+)\.(\d+)$/.exec(ref ?? '')?.slice(1).map(Number) ?? null
+
+/**
+ * The marketplace entry for the project's [entry]: pinned to this core's release, unless the
+ * project is already on a newer one, which an older cached core must not move it back from. An
+ * entry with the same source in another key order is kept as written.
+ */
+function marketplace(entry) {
+  const [ours, theirs] = [RELEASE, entry?.source?.ref].map(releaseNumbers)
+  const at = theirs ? theirs.findIndex((part, i) => part !== ours[i]) : -1
+  const ahead = at >= 0 && theirs[at] > ours[at]
+  const source = ahead ? { ...MARKETPLACE_SOURCE, ref: entry.source.ref } : MARKETPLACE_SOURCE
+  const same = entry?.source && Object.keys(entry.source).length === Object.keys(source).length && Object.entries(source).every(([key, value]) => entry.source[key] === value)
+  return same ? entry : { source }
 }
 
 /** Settings [hooks] without the groups that run Probity, or undefined when none are left. */

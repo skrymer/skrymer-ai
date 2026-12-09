@@ -1,5 +1,6 @@
 {
   "name": "skrymer-ai",
+  "version": "0.1.0",
   "private": true,
   "type": "module",
   "description": "Plugin marketplace for skrymer's Claude Code workflow. No runtime dependencies: hooks are plain Node.",

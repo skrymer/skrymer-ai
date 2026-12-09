@@ -63,3 +63,36 @@ jobs:
         run: |
           docker compose config --quiet
           docker compose --env-file prod.env -f compose.yaml -f compose.prod.yaml config --quiet
+
+  # A change that moves the release version (scripts/release.mjs <version>) is released once it is on
+  # main and every check above passed: the commit gets the tag v<version> and a GitHub release with
+  # generated notes. Setup pins every project's marketplace to that tag, so it must exist as soon as
+  # main ships the version that names it. A pushed release tag is never moved.
+  release:
+    name: Tag and release the version main ships
+    needs: [check, workflows]
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 24
+      - name: Release the version unless its tag exists
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          version="$(node scripts/release.mjs --verify)"
+          # --exit-code exits 2 when no ref matches; any other failure stops the release.
+          found=0
+          git ls-remote --exit-code --tags origin "refs/tags/v$version" > /dev/null || found=$?
+          case "$found" in
+            0) echo "v$version is already released."; exit 0 ;;
+            2) gh release create "v$version" --target "$GITHUB_SHA" --title "v$version" --generate-notes ;;
+            *) echo "::error::could not look up the tag v$version"; exit "$found" ;;
+          esac
