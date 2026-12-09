@@ -24,6 +24,10 @@
  * the root's package manager and serves from unprivileged nginx, its `.dockerignore`, the nginx
  * config `files` gives (falling back to the index for client-side routes, and proxying `/api/` to
  * the first service that `provides` the API), and the app `service`, which waits for that one.
+ * `create` is how the new-project wizard scaffolds a React SPA in an empty root: shadcn's Vite
+ * template, then the test tooling the pack's commands run, each pinned, and the starter files under
+ * `create/`. Its steps run in order in the root: a command, a file written, a file edited, or a
+ * folder whose contents move up into the root (shadcn scaffolds into a folder of its own).
  */
 import { readFileSync } from 'node:fs'
 
@@ -41,6 +45,10 @@ const SOURCE = DIRS.map((dir) => `${dir}/**/*.{ts,tsx,js,jsx}`)
 const DEPENDENCY_CRUISER = ['pnpm', 'dlx', '--package', 'dependency-cruiser@18.9.0', '--package', 'typescript@6.0.3', 'depcruise', '--output-type', 'err-long', '.']
 
 export default {
+  create: {
+    title: 'React SPA',
+    steps: ({ name }) => createSteps(name),
+  },
   container: {
     dockerfile: (read, needs, toolchain = {}) => renderDockerfile(read, toolchain),
     declines: declineRoot,
@@ -291,4 +299,85 @@ function declineRoot(read, { root, lockfile }) {
         ? `is a package in a workspace whose lockfile is ${lockfile}, outside the root an image builds from, so setup wrote no Dockerfile. Write one by hand that builds from the workspace's top.`
         : null
   return why && { path: 'package.json', todo: why }
+}
+
+/** The shadcn CLI the wizard scaffolds with. */
+const SHADCN_VERSION = '4.24.1'
+
+/** The test tooling the wizard installs as devDependencies, at the versions the walk-through last passed with. */
+const CREATE_VERSIONS = {
+  vitest: '5.1.2',
+  jsdom: '31.0.1',
+  '@testing-library/react': '16.3.3',
+  '@testing-library/jest-dom': '8.0.0',
+  '@testing-library/user-event': '14.6.14',
+  msw: '3.0.10',
+  '@msw/playwright': '0.7.0',
+  '@playwright/test': '1.65.2',
+  '@stryker-mutator/core': '10.1.1',
+  '@stryker-mutator/vitest-runner': '10.1.1',
+}
+
+/** The starter files under `create/`, written as they are. */
+const CREATE_FILES = [
+  'vite.config.ts',
+  'tsconfig.test.json',
+  'src/App.test.tsx',
+  'test/setup.ts',
+  'test/mocks/node.ts',
+  'test/mocks/handlers/index.ts',
+  'playwright.config.ts',
+  'e2e/support/network.ts',
+  'e2e/home.spec.ts',
+  'stryker.config.json',
+]
+
+/** The starter file at [path] under `create/`. */
+const starter = (path) => readFileSync(new URL(`create/${path}`, import.meta.url), 'utf8')
+
+const pinned = (...names) => names.map((name) => `${name}@${CREATE_VERSIONS[name]}`)
+
+/** The steps that scaffold the React SPA [name] in an empty root. */
+function createSteps(name) {
+  return [
+    {
+      name: 'Scaffold the app with shadcn',
+      run: ['pnpm', 'dlx', `shadcn@${SHADCN_VERSION}`, 'init', '--template', 'vite', '--name', name, '--base', 'radix', '--preset', 'nova', '--no-monorepo', '--no-rtl', '--yes'],
+    },
+    // shadcn installed into its own folder; pnpm records that path, so the install below redoes node_modules.
+    { name: 'Move the app into the root', hoist: name, drop: ['node_modules'] },
+    {
+      name: 'Install the test tooling',
+      run: ['pnpm', 'add', '--save-dev', '--save-exact', ...pinned(...Object.keys(CREATE_VERSIONS))],
+    },
+    { name: 'Install Playwright’s browser', run: ['pnpm', 'exec', 'playwright', 'install', 'chromium'] },
+    ...CREATE_FILES.map((path) => ({ name: `Write ${path}`, write: path, content: () => starter(path) })),
+    { name: 'Give the app’s tests their types', edit: 'tsconfig.app.json', change: withTestTypes },
+    { name: 'Typecheck the tests in the build', edit: 'tsconfig.json', change: withTestProject },
+    { name: 'Add the test scripts', edit: 'package.json', change: withTestScripts },
+    { name: 'Ignore the test reports', edit: '.gitignore', change: (text) => `${text.trimEnd()}\n${CREATE_IGNORED.join('\n')}\n` },
+  ]
+}
+
+const CREATE_IGNORED = ['test-results/', 'playwright-report/', 'reports/', '.stryker-tmp/']
+
+/** [text], shadcn's tsconfig.app.json, with Vitest's globals and jest-dom's matchers among its types. */
+export function withTestTypes(text) {
+  const types = /"types":\s*\["vite\/client"\]/
+  if (!types.test(text)) throw new Error('tsconfig.app.json has no "types": ["vite/client"] to add the test types to')
+  return text.replace(types, '"types": ["vite/client", "vitest/globals", "@testing-library/jest-dom/vitest"]')
+}
+
+/** [text], the root tsconfig.json, referencing tsconfig.test.json. */
+export function withTestProject(text) {
+  const config = JSON.parse(text)
+  config.references = [...(config.references ?? []), { path: './tsconfig.test.json' }]
+  return `${JSON.stringify(config, null, 2)}\n`
+}
+
+/** [text], package.json, with the `test` script the pack's check runs and `test:e2e`. */
+export function withTestScripts(text) {
+  const pkg = JSON.parse(text)
+  pkg.scripts = { ...pkg.scripts, test: 'vitest run', 'test:e2e': 'playwright test' }
+  return `${JSON.stringify(pkg, null, 2)}\n`
 }

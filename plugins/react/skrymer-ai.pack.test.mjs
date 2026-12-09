@@ -2,7 +2,7 @@ import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
-import pack from './skrymer-ai.pack.mjs'
+import pack, { withTestProject, withTestScripts, withTestTypes } from './skrymer-ai.pack.mjs'
 
 /** A `read` over a root holding [files], a map of root-relative path to content. */
 const rootOf = (files) => (file) => files[file] ?? null
@@ -72,4 +72,83 @@ test('the pack declares its Dockerfile template, its .dockerignore, its nginx co
   assert.equal(conf.path, 'nginx.conf')
   assert.match(conf.content, /set \$api http:\/\/backend:8080;/)
   assert.deepEqual([service.name, service.port, service.healthcheck.test[0]], ['frontend', 8080, 'CMD-SHELL'])
+})
+
+test('the wizard scaffolds with a pinned shadcn into a folder of the app’s name, then moves it into the root', () => {
+  // Given the wizard's steps for an app named shop
+  const steps = pack.create.steps({ name: 'shop' })
+
+  // When the first two are read
+  const [scaffold, hoist] = steps
+
+  // Then shadcn's Vite template runs at an exact version, unprompted, and its folder moves up
+  assert.deepEqual(scaffold.run.slice(0, 7), ['pnpm', 'dlx', 'shadcn@4.24.1', 'init', '--template', 'vite', '--name'])
+  assert.ok(scaffold.run.includes('shop') && scaffold.run.includes('--yes'))
+  assert.equal(hoist.hoist, 'shop')
+})
+
+test('the wizard installs every test tool the pack’s commands run, each at an exact version', () => {
+  // Given the wizard's install step
+  const install = pack.create.steps({ name: 'shop' }).find((step) => step.run?.includes('add'))
+
+  // When its packages are read
+  const packages = install.run.filter((arg) => arg.includes('@', 1))
+
+  // Then Vitest, Testing Library, MSW, Playwright and Stryker are pinned
+  for (const tool of ['vitest', '@testing-library/react', '@testing-library/jest-dom', 'msw', '@msw/playwright', '@playwright/test', '@stryker-mutator/core', '@stryker-mutator/vitest-runner']) {
+    assert.ok(packages.some((pkg) => pkg.startsWith(`${tool}@`) && /@\d+\.\d+\.\d+$/.test(pkg)), tool)
+  }
+  assert.ok(install.run.includes('--save-exact'))
+})
+
+test('every starter file the wizard writes exists, and the test setup registers jest-dom and fails an unhandled request', () => {
+  // Given the wizard's write steps
+  const writes = pack.create.steps({ name: 'shop' }).filter((step) => step.write)
+
+  // When each one's content is read
+  const content = Object.fromEntries(writes.map((step) => [step.write, step.content()]))
+
+  // Then the Vitest setup, the shared handlers, Playwright's fixture and Stryker's config are among them
+  assert.match(content['test/setup.ts'], /import "@testing-library\/jest-dom\/vitest"/)
+  assert.match(content['test/setup.ts'], /onUnhandledFrame: "error"/)
+  assert.match(content['e2e/support/network.ts'], /from "\.\.\/\.\.\/test\/mocks\/handlers"/)
+  assert.deepEqual(JSON.parse(content['stryker.config.json']).plugins, ['@stryker-mutator/vitest-runner'])
+  assert.match(content['playwright.config.ts'], /baseURL/)
+})
+
+test('the app’s tsconfig gains Vitest’s globals and jest-dom’s matchers, comments and all', () => {
+  // Given shadcn's tsconfig.app.json, which holds comments
+  const text = '{\n  "compilerOptions": {\n    "types": ["vite/client"],\n    /* Linting */\n    "strict": true\n  }\n}\n'
+
+  // When the test types are added
+  const changed = withTestTypes(text)
+
+  // Then the types list grows and the comment stays
+  assert.match(changed, /"types": \["vite\/client", "vitest\/globals", "@testing-library\/jest-dom\/vitest"\]/)
+  assert.match(changed, /\/\* Linting \*\//)
+})
+
+test('a tsconfig without the template’s types line stops the wizard rather than leaving the tests untyped', () => {
+  // Given a tsconfig.app.json whose types shadcn changed
+  const text = '{ "compilerOptions": { "types": ["node"] } }'
+
+  // When the test types are added
+  const adding = () => withTestTypes(text)
+
+  // Then it fails, naming the file
+  assert.throws(adding, /tsconfig\.app\.json/)
+})
+
+test('the root tsconfig references the test project, and package.json gains the test scripts', () => {
+  // Given shadcn's root tsconfig.json and package.json
+  const tsconfig = '{ "files": [], "references": [{ "path": "./tsconfig.app.json" }] }'
+  const pkg = '{ "name": "shop", "scripts": { "build": "tsc -b && vite build" } }'
+
+  // When each is changed
+  const references = JSON.parse(withTestProject(tsconfig)).references
+  const scripts = JSON.parse(withTestScripts(pkg)).scripts
+
+  // Then the test project is built by tsc -b, and the pack's check finds its test script
+  assert.deepEqual(references, [{ path: './tsconfig.app.json' }, { path: './tsconfig.test.json' }])
+  assert.deepEqual(scripts, { build: 'tsc -b && vite build', test: 'vitest run', 'test:e2e': 'playwright test' })
 })
