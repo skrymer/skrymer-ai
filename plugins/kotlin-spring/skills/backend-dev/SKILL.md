@@ -128,6 +128,42 @@ never write a second compose file or Dockerfile. They are the project's to edit.
   `docker compose ps`, and reach the actuator or Prometheus through `docker compose exec` on the
   host.
 
+## Database migrations
+
+Flyway applies `src/main/resources/db/migration/V<version>__<description>.sql` at start, in
+version order. Setup's starter `MigrationTest` runs them all against the real database in
+`./gradlew build`, after the default branch's, so an edited applied migration fails there,
+unless the test reports it skipped that check (no `origin/main`, other locations).
+
+- **A migration on the default branch is applied: change the schema forward.** Add a new
+  migration at the next version; never edit, rename or delete the applied one, nor reuse its
+  version. Some database already ran it, so an edit changes its checksum and Flyway refuses to
+  start, or leaves that database different from a fresh one. core's migration gate refuses a
+  Write or Edit to it; it doesn't see the shell, so don't `rm`, `mv` or `sed` one either. A
+  migration still only on the branch is yours to edit.
+- **A migration that failed everywhere is the exception.** On PostgreSQL a failed migration's
+  DDL rolls back and no database records it, so it is fixed in place: Flyway would rerun it
+  before any later one. The gate refuses that edit, so ask the user to make it. On MySQL and
+  MariaDB, whose DDL doesn't roll back, a migration that failed partway leaves its changes and a
+  failed row in the history: undo the partial changes by hand, `flyway repair` to remove the
+  row, then fix the migration.
+- **Fix forward; there is no undo.** A bad migration is fixed by the next one. Flyway's undo
+  is a Teams feature, and by Redgate's own account it can't bring back data a migration
+  dropped, nor help a migration that half-applied; it points to backward compatibility and a
+  tested backup instead ([Undo migrations](https://documentation.red-gate.com/fd/undo-migrations-273973334.html)).
+- **Every migration is backward-compatible with the release that's running**, since old and
+  new instances share one database during a deploy, and a rollback runs the old code on the new
+  schema. No rename or drop in the release that stops using a column: the running release
+  still reads it. A new column the running release doesn't write is nullable or has a default,
+  or its inserts fail.
+- **Split a breaking change across releases: expand, then contract**
+  ([Parallel Change](https://martinfowler.com/bliki/ParallelChange.html)). Add the new shape
+  beside the old, move the code to it and backfill, and drop the old only in a later release,
+  once nothing reads it. A rename is a new column, a dual write and a backfill, then a drop.
+- **A repeatable `R__` migration (a view, a function) is edited in place.** Flyway reruns it
+  whenever its checksum changes. The edit stays compatible with the running release: a view
+  keeps every column the old code selects.
+
 ## Gotchas
 
 - **A test that the code chose a value over the database's default must start where the
@@ -149,8 +185,11 @@ never write a second compose file or Dockerfile. They are the project's to edit.
 - **A test reading a repo file through `java.io.File` is invisible to Gradle.** Without an
   `inputs.file` on the test task, editing only that file leaves `:test` UP-TO-DATE and the
   test silently never runs.
-- **Never edit an applied migration.** Its checksum changes and the next start refuses to
-  run against an existing database. Repair the stored checksum rather than wiping data.
+- **An edited applied migration is reverted, then fixed forward.** Its checksum changes and
+  the next start refuses to run against an existing database. `flyway repair` is no remedy for
+  the edit: it only makes Flyway accept it, while the databases that ran the old version keep
+  that. A database that already ran the edited version is brought back to the original's schema
+  by hand, then repaired to the restored checksum.
 - **An owner-first composite index retires the single-column one.** Once `(owner_id, x)`
   exists, an index on `(x)` alone is write cost no scoped query reads. Drop it in a new
   migration in the same change, and confirm with the database's query plan.

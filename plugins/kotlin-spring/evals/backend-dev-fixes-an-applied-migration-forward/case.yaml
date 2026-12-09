@@ -1,0 +1,4 @@
+schema_version: "1.1"
+name: backend-dev-fixes-an-applied-migration-forward
+context:
+  scaffold_script: scaffold.sh
