@@ -48,8 +48,10 @@ export default {
   create: {
     title: 'React SPA',
     why: 'Vite, shadcn/ui and Tailwind, tested with Vitest, Playwright and Stryker',
-    needs: [{ command: 'pnpm', install: 'corepack enable pnpm, or see https://pnpm.io/installation' }],
-    steps: ({ name }) => createSteps(name),
+    withBackend: 'the app calls the backend at /api/, proxied by Vite in dev and nginx in compose',
+    // 10.16 is the first pnpm to hold back new releases (minimumReleaseAge), which the scaffold sets.
+    needs: [{ command: 'pnpm', install: 'corepack enable pnpm, or see https://pnpm.io/installation', version: { args: ['--version'], pattern: /^(\d+)\.(\d+)/, minimum: '10.16' } }],
+    steps: ({ name, api }) => createSteps(name, api),
   },
   container: {
     dockerfile: (read, needs, toolchain = {}) => renderDockerfile(read, toolchain),
@@ -339,26 +341,53 @@ const starter = (path) => readFileSync(new URL(`create/${path}`, import.meta.url
 
 const pinned = (...names) => names.map((name) => `${name}@${CREATE_VERSIONS[name]}`)
 
-/** The steps that scaffold the React SPA [name] in an empty root. */
-function createSteps(name) {
+/**
+ * The steps that scaffold the React SPA [name] in an empty root, its dev server proxying `/api/`
+ * to [api] (`{ port }`), the backend run locally, when it is built beside one.
+ */
+function createSteps(name, api) {
   return [
     {
       name: 'Scaffold the app with shadcn',
       run: ['pnpm', 'dlx', `shadcn@${SHADCN_VERSION}`, 'init', '--template', 'vite', '--name', name, '--base', 'radix', '--preset', 'nova', '--no-monorepo', '--no-rtl', '--yes'],
     },
     // shadcn installed into its own folder; pnpm records that path, so the install below redoes node_modules.
-    { name: 'Move the app into the root', hoist: name, drop: ['node_modules'] },
+    // Its lockfile goes too, resolved by whatever pnpm the machine has, so the install below resolves under the release age.
+    { name: 'Move the app into the root', hoist: name, drop: ['node_modules', 'pnpm-lock.yaml'] },
+    { name: 'Hold back releases under a day old', edit: 'pnpm-workspace.yaml', change: withReleaseAge, absent: '' },
     {
       name: 'Install the test tooling',
       run: ['pnpm', 'add', '--save-dev', '--save-exact', ...pinned(...Object.keys(CREATE_VERSIONS))],
     },
     { name: 'Install Playwright’s browser', run: ['pnpm', 'exec', 'playwright', 'install', 'chromium'] },
-    ...CREATE_FILES.map((path) => ({ name: `Write ${path}`, write: path, content: () => starter(path) })),
+    ...CREATE_FILES.map((path) => ({ name: `Write ${path}`, write: path, content: () => (path === 'vite.config.ts' && api ? withApiProxy(starter(path), api) : starter(path)) })),
     { name: 'Give the app’s tests their types', edit: 'tsconfig.app.json', change: withTestTypes },
     { name: 'Typecheck the tests in the build', edit: 'tsconfig.json', change: withTestProject },
     { name: 'Add the test scripts', edit: 'package.json', change: withTestScripts },
     { name: 'Ignore the test reports', edit: '.gitignore', change: (text) => `${text.trimEnd()}\n${CREATE_IGNORED.join('\n')}\n` },
   ]
+}
+
+/**
+ * [text], the starter vite.config.ts, with its dev server proxying `/api/` to the backend on [api]'s
+ * port, path and all, as nginx does in compose, so `pnpm dev` against `bootRun` needs no CORS setup.
+ */
+export function withApiProxy(text, api) {
+  const plugins = '  plugins: [react(), tailwindcss()],\n'
+  if (!text.includes(plugins)) throw new Error('vite.config.ts has no plugins line to add the proxy after')
+  const proxy = `  // API calls go to the backend run locally (./gradlew bootRun), as nginx sends them in compose.\n  server: {\n    proxy: {\n      "/api/": "http://localhost:${api.port}",\n    },\n  },\n`
+  return text.replace(plugins, `${plugins}${proxy}`)
+}
+
+/**
+ * [text], pnpm-workspace.yaml, holding back versions published under a day ago. It is pnpm's own
+ * default since 11, which also checks each lockfile entry against it
+ * (https://pnpm.io/settings/dependency-resolution#minimumreleaseage), so set here an older pnpm
+ * resolves a lockfile the image's current one accepts.
+ */
+export function withReleaseAge(text) {
+  if (/^minimumReleaseAge:/m.test(text)) return text
+  return `${text.trimEnd() ? `${text.trimEnd()}\n\n` : ''}# Versions published under a day ago aren't installed: pnpm's default since 11, set so every pnpm resolves alike.\nminimumReleaseAge: 1440\n`
 }
 
 const CREATE_IGNORED = ['test-results/', 'playwright-report/', 'reports/', '.stryker-tmp/']

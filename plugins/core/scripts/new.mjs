@@ -7,13 +7,16 @@
  * and `--json` gives the plan to tools: `new.mjs new [--answers <file>] [--yes]`,
  * `new.mjs plan|apply --answers <file> [--json]`.
  *
- * The answers name the app, the stack to build and any answer that stack's pack asks for:
- * `{ "name": "shop", "stacks": ["react"] }`. Core knows no stack: each pack that can start one
- * declares `create: { title, why?, needs?, questions?, steps(answers) }`: the commands it needs on
+ * The answers name the app, the stacks to build (one, or a frontend with the backend it calls) and
+ * any answer their packs ask for: `{ "name": "shop", "stacks": ["react"] }`. A pair is built in two
+ * folders named for the packs' compose services, setup then wiring them together. Core knows no stack: each pack that can start one
+ * declares `create: { title, why?, withBackend?, needs?, questions?, steps(answers) }` (`withBackend`
+ * the reason shown for a frontend built with a backend): the commands it needs on
  * the machine (with how to install each), the questions it adds (each option a `{ label, value, why? }`,
  * the recommended one first), and its steps,
  * and its steps run in order in the root. A step runs a command (`run`), writes a file (`write`,
- * with `content()`), changes one (`edit`, with `change(text)`), or moves a folder's contents up into
+ * with `content()`), changes one (`edit`, with `change(text)`, and `absent`, the text to start from
+ * when the file isn't there), or moves a folder's contents up into
  * the root (`hoist`, leaving out the entries `drop` names, such as a node_modules whose recorded paths
  * the move would break). After the stacks' steps, the planner makes the git repository if no step did,
  * runs setup's own planner, writes the settings file setup leaves (ADR 0009 keeps Claude from
@@ -38,11 +41,41 @@ const NAME = /^[a-z0-9][a-z0-9-]{0,63}$/
 
 export class NewError extends Error {}
 
-/** The packs that can start a stack, by name: `{ react: { title, steps } }`. */
+/**
+ * The packs that can start a stack, by name: `{ react: { title, steps, service } }`, each with its
+ * compose `service` (`{ name, port, upstream?, provides? }`), which pairs a frontend with a backend
+ * and names the folder each is built in when they are built together.
+ */
 export async function creators(pluginRoot = PLUGIN_ROOT) {
-  const packs = await Promise.all(availablePacks(pluginRoot).map(async (name) => [name, (await loadPack(packDir(pluginRoot, name))).create]))
+  const packs = await Promise.all(
+    availablePacks(pluginRoot).map(async (name) => {
+      const pack = await loadPack(packDir(pluginRoot, name))
+      return [name, pack.create && { ...pack.create, service: pack.container?.service ?? {} }]
+    }),
+  )
   return Object.fromEntries(packs.filter(([, create]) => create))
 }
+
+/**
+ * The stacks the wizard builds from [creators]: each alone, and each pair of one whose service
+ * calls an upstream (a frontend) with one that provides it (a backend), the frontend first.
+ */
+export function buildable(creators) {
+  const pairs = Object.entries(creators).flatMap(([front, { service }]) =>
+    service?.upstream ? Object.entries(creators).filter(([back, other]) => back !== front && other.service?.provides === service.upstream).map(([back]) => [front, back]) : [],
+  )
+  return [...Object.keys(creators).map((stack) => [stack]), ...pairs]
+}
+
+/** The questions [stacks] ask among [creators], in the order the stacks name them; a key two ask is asked once, as the first asks it. */
+function questionsOf(stacks, creators) {
+  const questions = new Map()
+  for (const question of stacks.flatMap((stack) => creators[stack].questions ?? [])) if (!questions.has(question.key)) questions.set(question.key, question)
+  return [...questions.values()]
+}
+
+/** The title of [stacks] among [creators]: one stack's, or each joined with a +. */
+const titleOf = (stacks, creators) => stacks.map((stack) => creators[stack].title).join(' + ')
 
 /**
  * The answers in [text], read from [file], checked: an app name and one known stack among
@@ -61,9 +94,11 @@ export function readAnswers(text, file, creators) {
   if (!Array.isArray(stacks) || stacks.length === 0) throw new NewError(`${file}: "stacks" must name what to build, one of: ${known.join(', ')}.`)
   const unknown = stacks.filter((stack) => !known.includes(stack))
   if (unknown.length) throw new NewError(`${file}: no pack builds ${unknown.join(', ')}; the stacks are ${known.join(', ')}.`)
-  if (stacks.length > 1) throw new NewError(`${file}: the wizard builds one stack for now; name one of ${stacks.join(', ')}.`)
+  const combos = buildable(creators)
+  const built = combos.find((each) => each.length === stacks.length && each.every((stack) => stacks.includes(stack)))
+  if (!built) throw new NewError(`${file}: the wizard doesn't build ${stacks.join(' with ')}; it builds ${combos.map((each) => each.join(' with ')).join(', ')}.`)
   const asked = {}
-  for (const { key, options } of creators[stacks[0]].questions ?? []) {
+  for (const { key, options } of questionsOf(built, creators)) {
     const values = options.map(({ value }) => value)
     if (!values.includes(answers[key])) throw new NewError(`${file}: "${key}" must be one of ${values.join(', ')}.`)
     asked[key] = answers[key]
@@ -71,7 +106,7 @@ export function readAnswers(text, file, creators) {
   // Optional in a file: a run without it stays local.
   const github = answers.github ?? 'no'
   if (!GITHUB.options.some(({ value }) => value === github)) throw new NewError(`${file}: "github" must be one of ${GITHUB.options.map(({ value }) => value).join(', ')}.`)
-  return { name, stacks, ...asked, github }
+  return { name, stacks: built, ...asked, github }
 }
 
 /** The user cancelled a question or declined the plan; nothing was written. */
@@ -98,16 +133,19 @@ const choose = (ask, header, options) =>
   ask(['choose', '--header', header, '--label-delimiter', '\t', ...options.map(({ label, value, why }) => `${label}${why ? ` — ${why}` : ''}\t${value}`)])
 
 /**
- * The answers, asked with [ask] (gum, or a stand-in): the stack among [creators], listed by title, the app's name,
- * guessed from [projectDir]'s name when that is a valid one, and the stack's own questions.
+ * The answers, asked with [ask] (gum, or a stand-in): the stacks among [creators] (one, or a frontend
+ * with a backend), listed by title, the app's name,
+ * guessed from [projectDir]'s name when that is a valid one, and the stacks' own questions.
  * Throws Cancelled when the user backs out.
  */
 export function askAnswers(projectDir, creators, ask = gum) {
-  const options = Object.entries(creators)
-    .map(([value, { title, why }]) => ({ label: title, value, why }))
+  // A pair's reason is the frontend pack's, how it reaches a backend; alone, a stack gives its own.
+  const options = buildable(creators)
+    .map((stacks) => ({ label: titleOf(stacks, creators), value: stacks.join('+'), why: stacks.length > 1 ? creators[stacks[0]].withBackend : creators[stacks[0]].why }))
     .sort((a, b) => a.label.localeCompare(b.label))
-  const stack = choose(ask, 'What are you building?', options)
-  if (stack === null) throw new Cancelled()
+  const chosen = choose(ask, 'What are you building?', options)
+  if (chosen === null) throw new Cancelled()
+  const stacks = chosen.split('+')
   const guess = NAME.test(basename(projectDir)) ? basename(projectDir) : ''
   let name = null
   while (name === null || !NAME.test(name)) {
@@ -116,13 +154,13 @@ export function askAnswers(projectDir, creators, ask = gum) {
     if (name === null) throw new Cancelled()
   }
   const asked = {}
-  for (const { key, header, options } of creators[stack].questions ?? []) {
+  for (const { key, header, options } of questionsOf(stacks, creators)) {
     asked[key] = choose(ask, header, options)
     if (asked[key] === null) throw new Cancelled()
   }
   const github = choose(ask, GITHUB.header, GITHUB.options)
   if (github === null) throw new Cancelled()
-  return { name, stacks: [stack], ...asked, github }
+  return { name, stacks, ...asked, github }
 }
 
 /** What every run needs, whatever the stack. */
@@ -194,8 +232,9 @@ export function lacking(needs, { asking = true, has = onPath, gitEmail = identit
   }
   for (const { command, install, version } of needs) {
     if (!version || !has(command)) continue
-    const found = Number(version.pattern.exec(readVersion(command, version.args))?.[1])
-    if (!(found >= version.minimum)) missing.push(`${command} ${version.minimum} or newer (found ${found || 'an unknown version'}): ${install}`)
+    // The pattern captures the major, and the minor where the minimum names one, such as '10.16'.
+    const found = version.pattern.exec(readVersion(command, version.args))?.slice(1).filter(Boolean).map(Number) ?? []
+    if (!atLeast(found, String(version.minimum).split('.').map(Number))) missing.push(`${command} ${version.minimum} or newer (found ${found.join('.') || 'an unknown version'}): ${install}`)
   }
   if (needs.some(({ command, asking: forAsking }) => command === 'gum' && forAsking) && asking && has('gum') && !gumIsNew(gumVersion()))
     missing.push(`gum ${GUM_VERSION.join('.')} or newer: upgrade it (brew upgrade gum, or your package manager)`)
@@ -203,9 +242,20 @@ export function lacking(needs, { asking = true, has = onPath, gitEmail = identit
   return missing
 }
 
+/** Whether the version parts [found] are at least [minimum], part by part; none found is not. */
+function atLeast(found, minimum) {
+  if (!found.length) return false
+  for (const [index, least] of minimum.entries()) {
+    const part = found[index] ?? 0
+    if (part !== least) return part > least
+  }
+  return true
+}
+
 /** Throws naming each thing the machine lacks for [needs]. */
 function requireAll(needs, options) {
-  const missing = lacking(needs, options)
+  // Two packs may need one command, each with its own check; each check is kept, each line said once.
+  const missing = [...new Set(lacking(needs, options))]
   if (missing.length) throw new NewError(`this machine lacks what the wizard needs:\n${missing.map((line) => `  - ${line}`).join('\n')}`)
 }
 
@@ -223,12 +273,32 @@ function requireEmpty(projectDir, file) {
 /** Whether the answers [file] sits in [projectDir]. */
 const insideOf = (projectDir, file) => Boolean(file) && resolve(dirname(file)) === resolve(projectDir)
 
+/**
+ * The steps that build each stack in [answers]: in the root for one stack; for a frontend with a
+ * backend, each in a folder named for its compose service, the frontend's given the backend's
+ * local port as `api`, for its dev server's proxy, and any repository a scaffolder made in a folder removed.
+ */
+function stackSteps(answers, creators) {
+  const { stacks } = answers
+  if (stacks.length === 1) return creators[stacks[0]].steps(answers)
+  // buildable() puts the frontend first and the backend it calls second.
+  const { port } = creators[stacks[1]].service
+  if (!Number.isInteger(port)) throw new NewError(`${stacks[1]}'s service names no port for ${stacks[0]} to reach it on.`)
+  return stacks.flatMap((stack, index) => {
+    const { service, steps } = creators[stack]
+    const own = index === 0 ? steps({ ...answers, api: { port } }) : steps(answers)
+    const rooted = own.map((step) => ({ ...step, root: service.name, name: `${service.name}: ${step.name}` }))
+    // A scaffolder that makes its own repository (shadcn does) would leave the folder a nested one, staged as a gitlink.
+    return [...rooted, { name: `${service.name}: Leave version control to the project's repository`, root: service.name, run: ['rm', '-rf', '.git'] }]
+  })
+}
+
 /** Every step that builds [answers] in the empty [projectDir], each with its `name`. */
 export function plan(projectDir, answers, creators, file = '') {
   requireEmpty(projectDir, file)
   const inside = insideOf(projectDir, file)
   return [
-    ...answers.stacks.flatMap((stack) => creators[stack].steps(answers)),
+    ...stackSteps(answers, creators),
     { name: 'Make the git repository', run: ['git', 'init', '--quiet'], unless: '.git' },
     // Setup reports what it couldn't do (a skill install, the hooks path) and still succeeds, so its output stays in view.
     { name: 'Set up the workflow', run: ['node', SETUP, 'apply'], shown: true },
@@ -299,9 +369,10 @@ export function summary(steps) {
   const lines = []
   for (let i = 0; i < steps.length; ) {
     let end = i
-    while (end < steps.length && steps[end].write && steps[end].name === `Write ${steps[end].write}`) end++
+    const starterIn = (step) => step.write && step.name === `${step.root ? `${step.root}: ` : ''}Write ${step.write}` && step.root === steps[i].root
+    while (end < steps.length && starterIn(steps[end])) end++
     if (end - i > 1) {
-      lines.push(`Write ${end - i} starter files`)
+      lines.push(`${steps[i].root ? `${steps[i].root}: ` : ''}Write ${end - i} starter files`)
       i = end
     } else lines.push(steps[i++].name)
   }
@@ -318,7 +389,7 @@ const toJson = (steps) => steps.map(({ content, change, ...step }) => step)
  */
 export function apply(projectDir, steps, { spin = false, resume = () => 'empty the folder and run the wizard again once the cause is fixed' } = {}) {
   steps.forEach((step, index) => {
-    if (step.unless && existsSync(join(projectDir, step.unless))) {
+    if (step.unless && existsSync(join(projectDir, step.root ?? '', step.unless))) {
       process.stdout.write(`- ${step.name}: skipped, ${step.unless} is already there\n`)
       return
     }
@@ -355,14 +426,23 @@ function installPlugins(projectDir, step, spin) {
   }
 }
 
-/** Takes one [step] in [projectDir]; throws when it fails. */
+/** Takes one [step] in [projectDir], or in its `root` folder there; throws when it fails. */
 function take(projectDir, step, spin) {
+  if (step.root) {
+    mkdirSync(join(projectDir, step.root), { recursive: true })
+    return take(join(projectDir, step.root), { ...step, root: undefined }, spin)
+  }
   if (step.run) runIn(projectDir, command(step, spin))
   else if (step.plugins) installPlugins(projectDir, step, spin)
   else if (step.write) {
     mkdirSync(dirname(join(projectDir, step.write)), { recursive: true })
     writeFileSync(join(projectDir, step.write), step.content())
-  } else if (step.edit) writeFileSync(join(projectDir, step.edit), step.change(readFileSync(join(projectDir, step.edit), 'utf8')))
+  } else if (step.edit) {
+    // A step may edit a file a scaffolder only sometimes writes, starting from `absent` when it didn't.
+    const path = join(projectDir, step.edit)
+    const before = step.absent !== undefined && !existsSync(path) ? step.absent : readFileSync(path, 'utf8')
+    writeFileSync(path, step.change(before))
+  }
   else if (step.hoist) hoist(projectDir, step.hoist, step.drop ?? [])
   else if (step.settings) writeSettings(projectDir)
 }
@@ -415,13 +495,14 @@ function resumeHint(projectDir, file, answers) {
 
 /** Throws when the machine lacks what the stack in [answers] needs, or what their GitHub repository needs. */
 function requireMachine(packs, answers, asking) {
-  requireAll([...(packs[answers.stacks[0]].needs ?? []), ...(wantsRepo(answers) ? GITHUB_NEEDS : [])], { asking })
+  const needs = answers.stacks.flatMap((stack) => packs[stack].needs ?? [])
+  requireAll([...needs, ...(wantsRepo(answers) ? GITHUB_NEEDS : [])], { asking })
   requireFreeRepo(answers)
 }
 
 /** Shows what the wizard will build and its steps, for the confirmation. */
 function showSummary(steps, answers, packs, projectDir) {
-  const heading = `${answers.name}: ${packs[answers.stacks[0]].title}, in ${projectDir}`
+  const heading = `${answers.name}: ${titleOf(answers.stacks, packs)}, in ${projectDir}`
   process.stdout.write(`\n${gum(['style', '--bold', heading]) ?? heading}\n${summary(steps)}\n\n`)
 }
 
