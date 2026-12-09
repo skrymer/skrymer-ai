@@ -26,7 +26,12 @@ COPY --from=extract /extract/extracted/dependencies/ ./
 COPY --from=extract /extract/extracted/spring-boot-loader/ ./
 COPY --from=extract /extract/extracted/snapshot-dependencies/ ./
 COPY --from=extract /extract/extracted/application/ ./
-{{train}}# A compromised app gets no root (https://docs.docker.com/build/building/best-practices/#user).
+{{train}}# The commit the image was built from, which the info endpoint shows at git.commit.id, Spring Boot's
+# own path for it. Whoever builds the image passes it (--build-arg GIT_COMMIT=$(git rev-parse HEAD));
+# it comes after the training run, so a new commit reuses the cached layers above.
+ARG GIT_COMMIT=unknown
+ENV INFO_GIT_COMMIT_ID=${GIT_COMMIT}
+# A compromised app gets no root (https://docs.docker.com/build/building/best-practices/#user).
 USER app
 # The heap is 75% of the container's memory limit, leaving the rest for metaspace, threads and buffers
 # (https://learn.microsoft.com/en-us/azure/developer/java/containers/overview).

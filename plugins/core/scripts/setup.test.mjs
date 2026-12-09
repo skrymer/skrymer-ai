@@ -766,7 +766,7 @@ const composeBase = (...services) =>
   '# /core:setup writes this file when it is absent, and never rewrites it.\n' +
   'services:\n' +
   services
-    .map(([name, context]) => `  ${name}:\n    build:\n      context: ${context}\n${APP_ENVIRONMENT}${APP_HEALTHCHECK}    stop_grace_period: 30s\n`)
+    .map(([name, context]) => `  ${name}:\n    build:\n      context: ${context}\n      args:\n        GIT_COMMIT: "\${GIT_COMMIT:-unknown}"\n${APP_ENVIRONMENT}${APP_HEALTHCHECK}    stop_grace_period: 30s\n`)
     .join('') +
   MONITORING_BASE
 
@@ -859,6 +859,22 @@ test('a kotlin-spring root gets a Dockerfile and .dockerignore, and the repo top
   assert.equal(changeTo(plan, 'compose.override.yaml')?.after, composeOverride(['api', 8080, 8080]))
 })
 
+test('the backend image carries the commit it was built from, which the info endpoint shows, without rebuilding the AOT cache for each commit', () => {
+  // Given a Spring Boot root on Java 25
+  const repo = fixtureRepo({ 'build.gradle.kts': `${SPRING_BUILD}kotlin { jvmToolchain(25) }\n` })
+
+  // When the planner plans
+  const lines = changeTo(planOf(repo), 'Dockerfile').after.split('\n')
+
+  // Then the runtime stage takes the commit as a build argument, defaulting to unknown, and sets it where the info endpoint shows it at git.commit.id
+  const arg = lines.indexOf('ARG GIT_COMMIT=unknown')
+  const env = lines.indexOf('ENV INFO_GIT_COMMIT_ID=${GIT_COMMIT}')
+  assert.ok(arg > -1 && env === arg + 1, lines.join('\n'))
+  // And after the training run, so a new commit reuses the cached cache layer, and before the image drops to its user
+  assert.ok(lines.findIndex((line) => line.includes('AOTCacheOutput')) < arg)
+  assert.ok(env < lines.indexOf('USER app'))
+})
+
 test('the runtime image’s JRE follows the build’s toolchain, and only a JRE of 25 or later trains and uses an AOT cache', () => {
   // Given Spring Boot roots whose builds name toolchains 17, 21, 24 and 25
   const toolchains = [['jvmToolchain(17)', '17'], ['jvmToolchain(21)', '21'], ['java { toolchain { languageVersion = JavaLanguageVersion.of(24) } }', '24'], ['jvmToolchain(25)', '25']]
@@ -941,10 +957,12 @@ test('check reports a missing Dockerfile, .dockerignore or compose file, and not
   // When each is checked
   const [a, b] = [deleted, edited].map((repo) => runSetup(repo, 'check'))
 
-  // Then the first names each file setup would create, and the second has no drift
+  // Then the first names each file setup would create, and the second none of its edited files
   assert.equal(a.status, 1)
-  for (const path of ['api/Dockerfile', 'api/.dockerignore', 'compose.yaml', 'compose.override.yaml']) assert.ok(a.stdout.includes(`- ${path}: setup would create it.\n`), a.stdout)
-  assert.deepEqual(b, { status: 0, stdout: 'skrymer-ai: no drift.\n', stderr: '' })
+  for (const path of ['api/Dockerfile', 'api/.dockerignore', 'compose.yaml', 'compose.override.yaml']) {
+    assert.ok(a.stdout.includes(`- ${path}: setup would create it.\n`), a.stdout)
+    assert.ok(!b.stdout.includes(`- ${path}:`), b.stdout)
+  }
 })
 
 /** A Spring Boot build naming each of [dependencies], lines as a Gradle build writes them. */
@@ -1106,6 +1124,7 @@ test('a kotlin-spring root gets the monitoring defaults file, with each setting,
     'management.metrics.distribution.percentiles-histogram.http.server.requests=true',
     'server.shutdown=graceful',
     'management.info.git.mode=full',
+    'management.info.env.enabled=true',
   ]) assert.ok(text.split('\n').includes(line), line)
   assert.equal(changeTo(b, `api/${DEFAULTS}`), undefined)
 })
@@ -1880,10 +1899,22 @@ jobs:
       - uses: gradle/actions/setup-gradle@<pin>
       - run: ./gradlew build
       - name: Build the image
-        run: docker build --file Dockerfile .
+        run: "docker build --build-arg GIT_COMMIT=\\"$GITHUB_SHA\\" --file Dockerfile ."
   # skrymer-ai:end
 `
   )
+})
+
+test('a Dockerfile of the project’s own that takes no commit argument gets none passed, in CI or compose', () => {
+  // Given a Spring Boot root with its own Dockerfile declaring no GIT_COMMIT
+  const repo = fixtureRepo({ 'api/build.gradle.kts': SPRING_BUILD, 'api/Dockerfile': 'FROM eclipse-temurin:25-jre\nCOPY build/libs/app.jar .\n' })
+
+  // When the planner plans
+  const plan = planOf(repo)
+
+  // Then neither the CI step nor compose passes it a commit it would ignore
+  assert.match(changeTo(plan, WORKFLOW).after, /run: docker build --file Dockerfile \.\n/)
+  assert.doesNotMatch(serviceIn(changeTo(plan, 'compose.yaml').after, 'api'), /GIT_COMMIT/)
 })
 
 test('each kotlin-spring and react root’s CI job builds its image after the check, pushing none, and a root with no image builds none', () => {
@@ -1901,7 +1932,7 @@ test('each kotlin-spring and react root’s CI job builds its image after the ch
   const job = (id) => workflow.replace(/\n {2}# skrymer-ai:end\n$/, '\n').split(/\n(?=  [\w-]+:\n)/).find((part) => part.startsWith(`  ${id}:`)) ?? ''
 
   // Then each containerised root's job ends with its image build, from its own Dockerfile, and none pushes
-  assert.match(job('kotlin-spring'), /- run: \.\/gradlew build\n      - name: Build the image\n        run: docker build --file Dockerfile \.\n?$/)
+  assert.match(job('kotlin-spring'), /- run: \.\/gradlew build\n      - name: Build the image\n        run: "docker build --build-arg GIT_COMMIT=\\"\$GITHUB_SHA\\" --file Dockerfile \."\n?$/)
   assert.match(job('react'), /- name: Build the image\n        run: docker build --file Dockerfile\.frontend \.\n?$/)
   assert.match(job('react-web'), /- name: Build the image\n        run: docker build --file Dockerfile \.\n?$/)
   assert.doesNotMatch(job('web-e2e-e2e'), /docker build/)
