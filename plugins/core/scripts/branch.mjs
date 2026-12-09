@@ -2,7 +2,7 @@
  * The branch a change lives on, measured from where it left origin's default branch. The
  * duplication gate, the mutation sweep, the check-adrs scope and the sign-off all scope to it,
  * so a change is judged on what it added, committed or not, and never on what it merely sits
- * beside.
+ * beside. The migration gate reads the default branch itself.
  */
 
 import { spawnSync } from 'node:child_process'
@@ -17,7 +17,7 @@ const FETCH_TIMEOUT_MS = 60_000
  */
 export function branchOf(dir, { timeout } = {}) {
   const top = git(dir, timeout, 'rev-parse', '--show-toplevel')
-  const base = git(top, timeout, 'merge-base', 'HEAD', baseline(top))
+  const base = git(top, timeout, 'merge-base', 'HEAD', defaultBranch(top, { timeout }))
   return {
     top,
     base,
@@ -46,14 +46,27 @@ export function changedOnBranch(projectDir, warn) {
   return { ...branch, changed }
 }
 
-/** origin's default branch, as `origin/HEAD` names it, else `origin/main`, whichever exists. */
-function baseline(top) {
-  const head = spawnSync('git', ['symbolic-ref', '--short', 'refs/remotes/origin/HEAD'], { cwd: top, encoding: 'utf8' }).stdout?.trim()
-  const ref = [head, 'origin/main'].find(
-    (candidate) => candidate && spawnSync('git', ['rev-parse', '--verify', '--quiet', `${candidate}^{commit}`], { cwd: top }).status === 0
-  )
+/**
+ * origin's default branch in the repo [dir] is in, as `origin/HEAD` names it, else `origin/main`,
+ * whichever exists. Each git call fails after [timeout] ms; a [dir] outside any repo throws
+ * "not a git repository".
+ */
+export function defaultBranch(dir, { timeout } = {}) {
+  const run = (...args) => {
+    const result = spawnSync('git', args, { cwd: dir, encoding: 'utf8', timeout })
+    if (result.error) throw result.error
+    return result
+  }
+  if (run('rev-parse', '--git-dir').status !== 0) throw new Error(`${dir} is not a git repository`)
+  const head = run('symbolic-ref', '--short', 'refs/remotes/origin/HEAD').stdout?.trim()
+  const ref = [head, 'origin/main'].find((candidate) => candidate && run('rev-parse', '--verify', '--quiet', `${candidate}^{commit}`).status === 0)
   if (ref) return ref
   throw new Error('no baseline to compare with: neither origin/HEAD nor origin/main exists. `git remote set-head origin -a` sets origin/HEAD.')
+}
+
+/** The files on [rev] under [path], both relative to [dir], whatever path [dir] was reached by. */
+export function filesOn(dir, rev, path, { timeout } = {}) {
+  return git(dir, timeout, '-c', 'core.quotePath=false', 'ls-tree', '-r', '--name-only', rev, '--', path || '.').split('\n').filter(Boolean)
 }
 
 /** The output of `git [args]` run in [cwd], or an error carrying git's own last word. */

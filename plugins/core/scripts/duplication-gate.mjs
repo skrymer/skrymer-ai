@@ -24,10 +24,10 @@
 import { spawn } from 'node:child_process'
 import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
-import { dirname, isAbsolute, join, matchesGlob, relative } from 'node:path'
+import { dirname, join, matchesGlob, relative } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { branchOf } from './branch.mjs'
-import { availablePacks, denyAs, ignores, loadConfigFor, loadPack, packDir } from './config.mjs'
+import { denyAs, fromEveryPack, ignores, inside, loadConfigFor, tails } from './config.mjs'
 
 const PLUGIN_ROOT = join(dirname(fileURLToPath(import.meta.url)), '..')
 const JSCPD = 'jscpd@5.4.0'
@@ -60,12 +60,6 @@ async function main() {
   if (clones.length) process.stdout.write(JSON.stringify(refusal(clones, writing)))
 }
 
-/** [file] relative to [dir], or null when it lies outside it. */
-function inside(dir, file) {
-  const path = relative(dir, file)
-  return path.startsWith('..') || isAbsolute(path) ? null : path
-}
-
 /** The [stacks] whose tests [file] is, when the pending Write or Edit [input] adds a test there; else none. */
 function testsAdded(input, file, stacks) {
   const writing = stacks.filter(({ tests, anyDepth }) => tests.some((glob) => (anyDepth ? tails(file) : [file]).some((path) => matchesGlob(path, glob))))
@@ -73,23 +67,11 @@ function testsAdded(input, file, stacks) {
 }
 
 /**
- * Every installed pack's tests, to be matched at any depth, for a config with errors: its roots
- * can't be known, and a project can't change a pack's test globs, so these cover every test it
- * could scan. A pack that doesn't import is left out; its own error is what the session start names.
+ * Every installed pack's tests, to be matched at any depth, for a config with errors: a project
+ * can't change a pack's test globs, so these cover every test it could scan.
  */
-async function anyPackTests() {
-  const packs = await Promise.allSettled(availablePacks(PLUGIN_ROOT).map((pack) => loadPack(packDir(PLUGIN_ROOT, pack))))
-  return packs
-    .map((pack) => pack.value?.duplication)
-    .filter((duplication) => Array.isArray(duplication?.tests))
-    .map(({ tests, declaration }) => ({ declaration, tests, anyDepth: true }))
-}
-
-/**
- * [path] and each path it ends in (`a/b/c.kt`, `b/c.kt`, `c.kt`): a root-relative glob matched
- * at any depth, where `**\/glob` would skip a root inside a dot-directory.
- */
-const tails = (path) => path.split('/').map((_, i, parts) => parts.slice(i).join('/'))
+const anyPackTests = () =>
+  fromEveryPack(PLUGIN_ROOT, ({ duplication }) => Array.isArray(duplication?.tests) && { declaration: duplication.declaration, tests: duplication.tests, anyDepth: true })
 
 /**
  * Whether a pending Write or Edit leaves more test declarations, as [stacks] declare them,

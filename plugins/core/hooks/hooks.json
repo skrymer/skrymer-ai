@@ -45,6 +45,12 @@
             "command": "node \"${CLAUDE_PLUGIN_ROOT}/scripts/duplication-gate.mjs\"",
             "timeout": 10,
             "statusMessage": "Checking the branch for new duplication"
+          },
+          {
+            "type": "command",
+            "command": "node \"${CLAUDE_PLUGIN_ROOT}/scripts/migration-gate.mjs\"",
+            "timeout": 10,
+            "statusMessage": "Checking the file is no applied migration"
           }
         ]
       },
