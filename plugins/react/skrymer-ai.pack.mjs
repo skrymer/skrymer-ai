@@ -103,6 +103,12 @@ export default {
       todo: 'add Playwright and its config: a web app has end-to-end tests (ADR 0016), so web-e2e runs beside react. The config may sit in an e2e package beside the root instead.',
     },
   ],
+  // What setup can't add but the project's check and mutation sweep need, named by hand until the
+  // root has it, and only while they run the command that needs it.
+  hand: ({ read, files, check, mutation }) => [
+    ...(check.some(runsTestScript) ? testScriptSteps(read) : []),
+    ...(mutation?.engine === 'stryker' && !namesStrykerConfig(mutation.run) ? strykerSteps(read, files) : []),
+  ],
   upstreamSkills: [{ source: 'shadcn/ui', skill: 'shadcn', when: 'components.json' }],
   test: ['pnpm', 'exec', 'vitest', 'run', '-t', '{testPattern}', '--reporter=default', '--reporter=junit', '--outputFile.junit={report}'],
   check: [
@@ -237,12 +243,7 @@ const OUTPUT = [
  * writes it. A package.json that doesn't parse is a SyntaxError naming it.
  */
 function renderDockerfile(read, { manager = 'pnpm', major = 0, node, files = [] }) {
-  let pkg
-  try {
-    pkg = JSON.parse(read('package.json') ?? '{}')
-  } catch (error) {
-    throw new SyntaxError(`package.json is not valid JSON (${error.message}).`)
-  }
+  const pkg = packageJson(read) ?? {}
   const deps = { ...pkg.dependencies, ...pkg.devDependencies }
   const lock = [LOCKFILES[manager], ...(manager === 'bun' ? ['bun.lockb'] : [])].find((file) => read(file) !== null)
   const berry = (major || Number(/^yarn@(\d+)/.exec(pkg.packageManager ?? '')?.[1] ?? 1)) >= 2
@@ -339,6 +340,49 @@ const CREATE_FILES = [
   'e2e/home.spec.ts',
   'stryker.config.json',
 ]
+
+/** The names Stryker reads its config from in the folder it runs in (https://stryker-mutator.io/docs/stryker-js/config-file/). */
+const STRYKER_CONFIG = /^\.?stryker\.conf(?:ig)?\.(?:json|js|mjs|cjs)$/
+/** A config that runs Stryker's Vitest runner, in JSON or JavaScript. */
+const VITEST_RUNNER = /["']?testRunner["']?\s*:\s*["']vitest["']/
+const TEST_SCRIPT_TODO = 'add a "test" script that runs the unit tests once, such as "vitest run": the react pack\'s check runs it, so without one CI fails.'
+const STRYKER_TODO = 'add Stryker\'s config with its Vitest runner (testRunner "vitest"): without one, Stryker runs the whole suite per mutant in one process per core, and the mutation sweep can run out of memory. See the frontend-dev skill\'s Stryker reference.'
+
+/** Whether [command] runs the root's `test` script, through any package manager the toolchain may run the check with. */
+const runsTestScript = ([manager, ...rest]) => ['pnpm', 'npm', 'yarn', 'bun'].includes(manager) && ['test', 'run test'].includes(rest.join(' '))
+
+/** Whether the Stryker command [run] names its config file, the positional argument of `stryker run`, so the root's own needn't exist. */
+function namesStrykerConfig(run) {
+  const at = run.indexOf('stryker')
+  const next = at >= 0 && run[at + 1] === 'run' ? run[at + 2] : undefined
+  return next !== undefined && !next.startsWith('-')
+}
+
+/** The root's package.json, read by [read], or null when it has none; one that doesn't parse is a SyntaxError naming it. */
+function packageJson(read) {
+  const text = read('package.json')
+  if (text === null) return null
+  try {
+    return JSON.parse(text)
+  } catch (error) {
+    throw new SyntaxError(`package.json is not valid JSON (${error.message}).`)
+  }
+}
+
+/** The step by hand for the root's package.json, read by [read], when its `test` script is missing or npm's failing placeholder. */
+function testScriptSteps(read) {
+  const pkg = packageJson(read)
+  if (pkg === null) return []
+  const script = pkg.scripts?.test
+  return !script || /no test specified/.test(script) ? [{ path: 'package.json', todo: TEST_SCRIPT_TODO }] : []
+}
+
+/** The step by hand for the root's Stryker config, among its [files], read by [read], when it is missing or doesn't run the Vitest runner. */
+function strykerSteps(read, files) {
+  const config = files.find((file) => STRYKER_CONFIG.test(file))
+  if (!config) return [{ path: 'stryker.config.json', todo: STRYKER_TODO }]
+  return VITEST_RUNNER.test(read(config) ?? '') ? [] : [{ path: config, todo: `doesn't set testRunner "vitest", so Stryker runs the whole suite per mutant in one process per core, and the mutation sweep can run out of memory. Set it, with the @stryker-mutator/vitest-runner plugin; see the frontend-dev skill's Stryker reference.` }]
+}
 
 /** The starter file at [path] under `create/`. */
 const starter = (path) => readFileSync(new URL(`create/${path}`, import.meta.url), 'utf8')

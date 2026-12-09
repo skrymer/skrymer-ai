@@ -11,6 +11,8 @@ const SETUP = join(dirname(fileURLToPath(import.meta.url)), 'setup.mjs')
 
 /** The step by hand setup names for a react root in a project with no Playwright config. */
 const PLAYWRIGHT_TODO = 'add Playwright and its config: a web app has end-to-end tests (ADR 0016), so web-e2e runs beside react. The config may sit in an e2e package beside the root instead.'
+const TEST_SCRIPT_TODO = 'add a "test" script that runs the unit tests once, such as "vitest run": the react pack\'s check runs it, so without one CI fails.'
+const STRYKER_TODO = 'add Stryker\'s config with its Vitest runner (testRunner "vitest"): without one, Stryker runs the whole suite per mutant in one process per core, and the mutation sweep can run out of memory. See the frontend-dev skill\'s Stryker reference.'
 
 /** A Spring Boot build that doesn't name Konsist, as one is before adoption. */
 const BARE_SPRING_BUILD = `plugins {
@@ -713,8 +715,8 @@ test('check reports a kotlin-spring root missing its Konsist dependency, and the
 })
 
 test('a react root with no dependency-cruiser config gets the starter config, with no dependency to wait for', async () => {
-  // Given a React root at web/ with a Playwright config and no dependency-cruiser config
-  const repo = fixtureRepo({ 'web/package.json': REACT_APP, 'web/playwright.config.ts': '' })
+  // Given a React root at web/ with a Playwright config, a test script and Stryker's config, and no dependency-cruiser config
+  const repo = fixtureRepo({ 'web/package.json': READY_APP, 'web/playwright.config.ts': '', 'web/stryker.config.json': STRYKER_VITEST })
 
   // When the planner plans
   const plan = planOf(repo)
@@ -2265,6 +2267,8 @@ test('a workflow of the project’s own at the same path, without markers, is le
 })
 
 const REACT_APP = JSON.stringify({ dependencies: { react: '^19.0.0', 'react-dom': '^19.0.0' } })
+const STRYKER_VITEST = `${JSON.stringify({ testRunner: 'vitest', plugins: ['@stryker-mutator/vitest-runner'] })}\n`
+const READY_APP = JSON.stringify({ scripts: { build: 'vite build', test: 'vitest run' }, dependencies: { react: '^19.0.0' } })
 const SKILLS = ['npx', '-y', 'skills@1.10.1']
 const SHADCN_INSTALL = { source: 'shadcn/ui', skill: 'shadcn', command: [...SKILLS, 'add', 'shadcn/ui', '--skill', 'shadcn', '-a', 'claude-code', '-y'] }
 const SHADCN_RESTORE = { source: 'shadcn/ui', skill: 'shadcn', command: [...SKILLS, 'install', '-a', 'claude-code'] }
@@ -2417,8 +2421,8 @@ test('the plan reads the pending install, and check counts it as drift', () => {
 })
 
 test('a react root brings web-e2e: its settings enable the pack, and a web app without Playwright is a step by hand and drift', () => {
-  // Given a React app with no Playwright config anywhere
-  const repo = fixtureRepo({ 'web/package.json': REACT_APP })
+  // Given a React app with a test script and Stryker's config, and no Playwright config anywhere
+  const repo = fixtureRepo({ 'web/package.json': READY_APP, 'web/stryker.config.json': STRYKER_VITEST })
 
   // When it is planned and checked
   const plan = planOf(repo)
@@ -2431,17 +2435,98 @@ test('a react root brings web-e2e: its settings enable the pack, and a web app w
   assert.ok(checked.stdout.split('\n').includes(`- web/playwright.config.ts: ${PLAYWRIGHT_TODO}`), checked.stdout)
 })
 
+test('a react root with no test script or no Stryker config is a step by hand and drift, and one with both is neither', () => {
+  // Given a React app with neither, and one with a test script and Stryker's config, each with Playwright
+  const repo = fixtureRepo({
+    'bare/package.json': REACT_APP,
+    'bare/playwright.config.ts': 'export default {}\n',
+    'ready/package.json': READY_APP,
+    'ready/stryker.config.json': STRYKER_VITEST,
+    'ready/playwright.config.ts': 'export default {}\n',
+  })
+
+  // When it is planned and checked
+  const plan = planOf(repo)
+  const checked = runSetup(repo, 'check')
+
+  // Then only the bare app's test script and Stryker config are named, by hand and as drift
+  assert.deepEqual(plan.hand, [
+    { path: 'bare/package.json', todo: TEST_SCRIPT_TODO },
+    { path: 'bare/stryker.config.json', todo: STRYKER_TODO },
+  ])
+  assert.equal(checked.status, 1)
+  for (const line of [`- bare/package.json: ${TEST_SCRIPT_TODO}`, `- bare/stryker.config.json: ${STRYKER_TODO}`]) assert.ok(checked.stdout.split('\n').includes(line), checked.stdout)
+})
+
+test('any config file name Stryker looks for counts as the root\'s Stryker config', () => {
+  // Given React apps with Stryker's config under each name it reads, and one under a name it doesn't
+  const names = ['stryker.conf.json', '.stryker.conf.mjs', 'stryker.config.cjs', '.stryker.config.js']
+  const repo = fixtureRepo({
+    ...Object.fromEntries(names.flatMap((name, i) => [[`app${i}/package.json`, READY_APP], [`app${i}/${name}`, name.endsWith('json') ? STRYKER_VITEST : "export default { testRunner: 'vitest' }\n"], [`app${i}/playwright.config.ts`, '']])),
+    'other/package.json': READY_APP,
+    'other/stryker.yaml': '',
+    'other/playwright.config.ts': '',
+  })
+
+  // When it is planned
+  const { hand } = planOf(repo)
+
+  // Then only the app with an unread name is missing one
+  assert.deepEqual(hand, [{ path: 'other/stryker.config.json', todo: STRYKER_TODO }])
+})
+
+test('a test script that is npm\'s failing placeholder and a Stryker config without the Vitest runner are each named, and a package.json that doesn\'t parse stops the run', () => {
+  // Given a root on npm init's test script and one whose Stryker config runs the command runner, then a root whose package.json doesn't parse
+  const placeholder = JSON.stringify({ scripts: { build: 'vite build', test: 'echo "Error: no test specified" && exit 1' }, dependencies: { react: '^19.0.0' } })
+  const repo = fixtureRepo({
+    'npm/package.json': placeholder,
+    'npm/stryker.config.json': STRYKER_VITEST,
+    'command/package.json': READY_APP,
+    'command/.stryker.conf.mjs': "export default { testRunner: 'command' }\n",
+    ...Object.fromEntries(['npm', 'command'].map((root) => [`${root}/playwright.config.ts`, ''])),
+  })
+  const broken = fixtureRepo({ 'web/package.json': '{ "dependencies": { "react": "^19.0.0" }, }', 'web/playwright.config.ts': '' })
+
+  // When each is planned
+  const { hand } = planOf(repo)
+  const stopped = runSetup(broken, 'plan', '--json')
+
+  // Then each is a step by hand at the file to fix, and the unparseable package.json stops the run, named
+  const at = (path) => hand.filter((step) => step.path === path).map(({ todo }) => todo)
+  assert.deepEqual(at('npm/package.json'), [TEST_SCRIPT_TODO])
+  assert.match(at('command/.stryker.conf.mjs')[0], /^doesn't set testRunner "vitest"/)
+  assert.equal(stopped.status, 1)
+  assert.match(stopped.stderr, /web\/package\.json is not valid JSON/)
+})
+
+test('a project whose own check runs no test script, or whose sign-off runs no mutation gate, or whose Stryker command names its config, is asked for neither', () => {
+  // Given React roots with neither a test script nor a Stryker config, each with Playwright, under configs that make each step moot
+  const bare = { 'web/package.json': REACT_APP, 'web/playwright.config.ts': '' }
+  const configs = {
+    ownCheck: "{ stacks: { react: { roots: ['web'], check: [['pnpm', 'exec', 'vitest', 'run']] } }, signOff: { gates: ['simplify'] } }",
+    ownStryker: "{ stacks: { react: { roots: ['web'], check: [['pnpm', 'build']], mutation: { run: ['pnpm', 'exec', 'stryker', 'run', 'config/stryker.json', '--mutate', '{targets}'] } } } }",
+  }
+  const repos = Object.values(configs).map((config) => fixtureRepo({ ...bare, '.claude/skrymer-ai.config.mjs': `import { defineConfig } from 'skrymer-ai'\n\nexport default defineConfig(${config})\n` }))
+
+  // When each is planned
+  const hands = repos.map((repo) => planOf(repo).hand.filter(({ path }) => /package\.json|stryker/.test(path)))
+
+  // Then neither step is asked for
+  assert.deepEqual(hands, [[], []])
+})
+
 test('a react app with Playwright, in its root or in an e2e package beside it, needs nothing by hand', () => {
   // Given a React app with its own Playwright config, and one whose e2e specs live in a package beside it
-  const own = fixtureRepo({ 'web/package.json': REACT_APP, 'web/playwright.config.ts': 'export default {}\n' })
-  const beside = fixtureRepo({ 'web/package.json': REACT_APP, 'e2e/playwright.config.ts': 'export default {}\n' })
+  const ready = { 'web/package.json': READY_APP, 'web/stryker.config.json': STRYKER_VITEST }
+  const own = fixtureRepo({ ...ready, 'web/playwright.config.ts': 'export default {}\n' })
+  const beside = fixtureRepo({ ...ready, 'e2e/playwright.config.ts': 'export default {}\n' })
 
   // When each is planned
   const plans = [planOf(own), planOf(beside)]
 
-  // Then web-e2e has a root in each, and neither has a step by hand for Playwright
+  // Then web-e2e has a root in each, and neither has a step by hand
   assert.deepEqual(plans.map((plan) => plan.stacks.find(({ pack }) => pack === 'web-e2e')?.roots), [['web'], ['e2e']])
-  assert.deepEqual(plans.map((plan) => plan.hand.filter(({ path }) => path.endsWith('playwright.config.ts'))), [[], []])
+  assert.deepEqual(plans.map((plan) => plan.hand), [[], []])
 })
 
 test('a project in a folder of its repo gets its hook and workflow where git and GitHub read them, and the hook runs', () => {

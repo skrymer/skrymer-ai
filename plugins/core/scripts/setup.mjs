@@ -243,10 +243,40 @@ function migrationScaffolds(projectDir, files, stacks, packs, hand) {
     for (const root of roots) {
       const done = scaffold({ read: readIn(join(projectDir, root)), files: projectFiles(join(projectDir, root)), project })
       for (const [path, content] of Object.entries(done.files ?? {})) planned[join(root, path)] = content
-      hand.push(...(done.hand ?? []).map(({ path, todo }) => ({ path: join(root, path), todo })))
+      hand.push(...rooted(root, done.hand))
     }
   }
   return planned
+}
+
+/** [steps], each `{ path, todo }` with its path from [root], with their paths from the project. */
+const rooted = (root, steps = []) => steps.map(({ path, todo }) => ({ path: join(root, path), todo }))
+
+/**
+ * For each root of the listed [stacks], the steps by hand its pack's `hand` names, pushed to
+ * [hand]. It reads the root (`read`, and `files`, the names directly in it, from the project's
+ * [files]) and gets what the merged [config] runs there: `check`, its check commands, and
+ * `mutation`, its mutation engine, or null when the sign-off runs no mutation gate. So a step a
+ * project's own commands make moot isn't asked for. A file the pack can't parse stops the run, named.
+ */
+function packHand(projectDir, files, stacks, packs, config, hand) {
+  const mutates = config?.signOff.gates.includes('mutation')
+  for (const { pack, roots } of stacks) {
+    const steps = packs.find(({ name }) => name === pack)?.fragment.hand
+    if (!steps) continue
+    for (const root of roots) {
+      const at = (entries) => entries?.find((entry) => entry.pack === pack && entry.root === root)
+      const names = files.filter((file) => dirname(file) === (root || '.')).map((file) => basename(file))
+      const check = at(config?.check)?.run ?? []
+      const mutation = (mutates && at(config?.mutation)) || null
+      try {
+        hand.push(...rooted(root, steps({ read: readIn(join(projectDir, root)), files: names, check, mutation })))
+      } catch (error) {
+        if (error instanceof SyntaxError) throw new SetupError(`${join(root, error.message)} Fix it, then run setup again.`)
+        throw error
+      }
+    }
+  }
 }
 
 /**
@@ -445,7 +475,7 @@ function containers(projectDir, stacks, packs, place, hand) {
       else if (present && !present.test(before)) hand.push({ path: join(root, path), todo })
     }
     if (!projectBuild.has(container)) projectBuild.set(container, projectFiles(projectDir).filter((file) => container.build?.test(file)).map((file) => readIn(projectDir)(file) ?? '').join('\n'))
-    hand.push(...(container.hand?.({ project: projectBuild.get(container), files: inRoot, read, needs }) ?? []).map(({ path, todo }) => ({ path: join(root, path), todo })))
+    hand.push(...rooted(root, container.hand?.({ project: projectBuild.get(container), files: inRoot, read, needs })))
   }
   const at = (name) => relative(projectDir, join(place.top, name))
   const observed = apps.filter(({ service }) => service.metrics)
@@ -1079,6 +1109,7 @@ async function plan(projectDir) {
   const archTests = existing?.unreadable ? { tests: [], hand: [] } : architectureTests(projectDir, files, listed, packs, existing, unreadable)
   hand.push(...archTests.hand)
   const migrationFiles = migrationScaffolds(projectDir, files, listed, packs, hand)
+  packHand(projectDir, files, listed, packs, config, hand)
   // Each containerised root's CI job builds its image after its check, so a broken Dockerfile fails
   // the build before a deploy finds it; it pushes none. BuildKit, which the Dockerfiles' cache mounts
   // need, is Docker Engine's default builder (https://docs.docker.com/build/buildkit/).
