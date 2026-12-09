@@ -35,7 +35,7 @@ Done when: the report is in front of the user.
 4. **Write the settings.** If `apply` left `.claude/settings.json`, run `node <planner> plan --json` and write that file with the Write tool, using the `after` of its entry in `changes`, exactly as given.
    Done when: the write is made, or the user has declined it.
 
-5. **Hand over the install.** Installing plugins writes Claude Code's own config, so the user runs it. Give them one line per plugin the settings enable, to run with the `!` prefix: `! claude plugin install <plugin> --scope project`. Put `! claude plugin marketplace add skrymer/skrymer-ai` first, for a machine that lacks the marketplace.
+5. **Hand over the install.** Installing plugins writes Claude Code's own config, so the user runs it. Give them one line per plugin the settings enable, to run with the `!` prefix: `! claude plugin install <plugin> --scope project`. Put `! claude plugin marketplace add skrymer/skrymer-ai#<ref> --scope project` first, for a machine that lacks the marketplace, with `<ref>` the `ref` of the `skrymer-ai` source in the settings, so the plugins install from the release the project is pinned to.
    Done when: the user has every command.
 
 6. **Finish by hand.** Tell the user, for each that applies:

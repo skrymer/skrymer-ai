@@ -96,8 +96,8 @@ function compose({ body, repro, workaround, plugin, kind }) {
 
 /**
  * The version of skrymer-ai the problem was seen on: the commit of the marketplace checkout
- * holding core in place, else its directory's name in the plugin cache, which is the commit it
- * was installed at. A cached copy never asks git, since the cache may sit in a repo of its own.
+ * holding core in place, else its directory's name in the plugin cache, which is the release
+ * version in its plugin.json. A cached copy never asks git, since the cache may sit in a repo of its own.
  */
 function version() {
   if (basename(PLUGIN_ROOT) !== 'core') return basename(PLUGIN_ROOT)
