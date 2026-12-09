@@ -4,7 +4,8 @@
  * every pack's stack (a Spring Boot root, and a React app with Playwright on pnpm) into `<out>`:
  * `.github/workflows/skrymer-ai.yml`, so CI can lint it with actionlint and zizmor, and each
  * Dockerfile, `.dockerignore` and compose file, so CI can check the compose files with
- * `docker compose config`.
+ * `docker compose config`, with `prod.env` giving each variable the production overlay requires a
+ * placeholder.
  *
  *   node scripts/render-workflow.mjs <out>
  */
@@ -17,12 +18,15 @@ import { fileURLToPath } from 'node:url'
 
 const SETUP = join(dirname(fileURLToPath(import.meta.url)), '..', 'plugins', 'core', 'scripts', 'setup.mjs')
 const FIXTURE = {
-  // It names each dependency service setup can add, so CI checks them in the compose files; of the
-  // three databases, the first named, Postgres, is the one a root gets.
+  // Its backends name every dependency service setup can add, one relational database each, so CI
+  // checks them all in the compose files.
   'api/build.gradle.kts':
-    'plugins {\n  id("org.springframework.boot") version "4.0.0"\n}\ndependencies {\n  runtimeOnly("org.postgresql:postgresql")\n  runtimeOnly("com.mysql:mysql-connector-j")\n' +
-    '  runtimeOnly("org.mariadb.jdbc:mariadb-java-client")\n  implementation("org.springframework.boot:spring-boot-starter-data-mongodb")\n' +
+    'plugins {\n  id("org.springframework.boot") version "4.0.0"\n}\ndependencies {\n  runtimeOnly("org.postgresql:postgresql")\n' +
+    '  implementation("org.springframework.boot:spring-boot-starter-data-mongodb")\n' +
     '  implementation("org.springframework.kafka:spring-kafka")\n  implementation("org.springframework.boot:spring-boot-starter-data-redis")\n}\n',
+  // Two drivers, of which the first, MySQL, is the one database it gets.
+  'billing/build.gradle.kts': 'plugins {\n  id("org.springframework.boot") version "4.0.0"\n}\ndependencies {\n  runtimeOnly("com.mysql:mysql-connector-j")\n  runtimeOnly("org.mariadb.jdbc:mariadb-java-client")\n}\n',
+  'ledger/build.gradle.kts': 'plugins {\n  id("org.springframework.boot") version "4.0.0"\n}\ndependencies {\n  runtimeOnly("org.mariadb.jdbc:mariadb-java-client")\n}\n',
   'web/package.json': JSON.stringify({ packageManager: 'pnpm@10.4.1', dependencies: { react: '^19.0.0' }, devDependencies: { '@playwright/test': '^1.50.0' } }),
   'web/pnpm-lock.yaml': "lockfileVersion: '9.0'\n",
   'web/.nvmrc': '24\n',
@@ -46,7 +50,11 @@ try {
   if (!workflow) throw new Error('setup planned no workflow for the fixture')
   const containers = plan.changes.filter(({ path }) => /(?:^|\/)(?:Dockerfile|\.dockerignore|compose[^/]*\.yaml)$/.test(path))
   if (!containers.some(({ path }) => path === 'compose.yaml')) throw new Error('setup planned no compose file for the fixture')
-  for (const { path, after } of [workflow, ...containers]) {
+  const prod = containers.find(({ path }) => path === 'compose.prod.yaml')
+  if (!prod) throw new Error('setup planned no production overlay for the fixture')
+  const required = [...new Set([...prod.after.matchAll(/\$\{(\w+):\?/g)].map(([, name]) => name))]
+  const env = { path: 'prod.env', after: required.map((name) => `${name}=placeholder`).join('\n') + '\n' }
+  for (const { path, after } of [workflow, ...containers, env]) {
     mkdirSync(dirname(join(out, path)), { recursive: true })
     writeFileSync(join(out, path), after)
     process.stdout.write(`${join(out, path)}\n`)

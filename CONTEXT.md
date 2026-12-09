@@ -63,6 +63,10 @@ _Avoid_: calling the default "the" architecture; a variant whose rules no test c
 A service the app needs at run time, such as a database, Kafka or a cache, that compose runs beside it. A pack selects one from a marker in a root's build (the PostgreSQL driver selects Postgres, Spring Kafka selects Kafka), with a pinned image, a health check, a named volume where it keeps data, and the settings that connect the app to it. The base `compose.yaml` holds it, and the app waits until it is healthy.
 _Avoid_: a dependency service the build doesn't name; calling the app's own service one.
 
+**Production overlay**:
+`compose.prod.yaml`, the compose file that runs the app on a single host when applied with `-f` over the base `compose.yaml`, without the local override. Each app runs the image CI built, named by its `<NAME>_IMAGE` variable. Every service restarts unless stopped and has resource limits. Every secret (database passwords, Grafana's admin password) comes from the environment or an env file, and compose stops while one is unset. Only the app's port is published: the frontend's, else each backend's. Setup writes it beside the compose files it writes, only when absent.
+_Avoid_: a committed secret; publishing a dependency service, the management port or the monitoring stack in production.
+
 **Design findings log**:
 A branch's committed record of every finding its sign-offs' design reviewer returned, `docs/design-findings/<branch>.md`, one row each with its date, finding, remedy and resolution, fixed or justified. One file per branch, so two branches never conflict over it. The sign-off adds the pack's design findings through `design-findings.mjs` before its commit. The retro miner reads every branch's log: a finding another branch's log already records has recurred, and the miner proposes it as a lint or architecture-test rule. A finding seen once stays a row.
 _Avoid_: editing rows by hand; proposing a rule from a single occurrence, or from the written rule a finding cites.

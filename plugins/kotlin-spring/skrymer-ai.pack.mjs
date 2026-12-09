@@ -52,7 +52,8 @@ const READINESS = {
  * compose file of the project's own, and only the first `relational` one, with its pinned `image`,
  * `healthcheck`, the `volume` path its data lives at, its own `environment` and the app's
  * `connection` settings in the base compose file, and in the local override its published `port`
- * and the dev credentials (`local`). The app `service` has a `healthcheck` on its readiness probe,
+ * and the dev credentials (`local`), and for the production overlay its `limits` and the `secret`
+ * variable every dev credential is read from instead. The app `service` has a `healthcheck` on its readiness probe,
  * and `metrics`: the port and path Prometheus scrapes, and the Grafana dashboards for them.
  * `files` are the root's other files, given the dependency services it `needs` and the `compose`
  * files from the root (the project's `own`, or setup's): the monitoring defaults, and with
@@ -77,6 +78,8 @@ export default {
       healthcheck: READINESS,
       // Longer than the graceful shutdown phase the defaults set (20s), past compose's 10s default.
       stopGracePeriod: '30s',
+      // The production overlay's ceiling; the heap takes 75% of the memory.
+      limits: { cpus: '1.0', memory: '1g' },
       // Where Prometheus scrapes the app, and the Grafana dashboards written for what it emits.
       metrics: {
         port: MANAGEMENT_PORT,
@@ -305,6 +308,9 @@ const healthcheck = (command, startPeriod = '10s') => ({ test: ['CMD-SHELL', com
 const DEPENDENCIES = [
   {
     name: 'postgres',
+    limits: { cpus: '1.0', memory: '1g' },
+    // The production overlay reads it, for the service and the app alike, from the environment.
+    secret: 'POSTGRES_PASSWORD',
     // The JDBC driver only: R2DBC's reads other settings.
     marker: /\borg\.postgresql:postgresql\b/,
     aliases: /postgres|postgis|pgvector|timescale/,
@@ -320,6 +326,9 @@ const DEPENDENCIES = [
   },
   {
     name: 'mysql',
+    limits: { cpus: '1.0', memory: '1g' },
+    // The production overlay reads it, for the service and the app alike, from the environment.
+    secret: 'MYSQL_PASSWORD',
     marker: /\bcom\.mysql:mysql-connector-j\b|\bmysql:mysql-connector-java\b/,
     aliases: /mysql|percona/,
     relational: true,
@@ -333,6 +342,9 @@ const DEPENDENCIES = [
   },
   {
     name: 'mariadb',
+    limits: { cpus: '1.0', memory: '1g' },
+    // The production overlay reads it, for the service and the app alike, from the environment.
+    secret: 'MARIADB_PASSWORD',
     marker: /\borg\.mariadb\.jdbc\b/,
     aliases: /mariadb/,
     relational: true,
@@ -346,6 +358,9 @@ const DEPENDENCIES = [
   },
   {
     name: 'mongodb',
+    limits: { cpus: '1.0', memory: '1g' },
+    // The production overlay reads it, for the service and the app alike, from the environment.
+    secret: 'MONGO_INITDB_ROOT_PASSWORD',
     marker: /\bspring-boot-starter-data-mongodb\b|\bspring-data-mongodb\b/,
     aliases: /mongo/,
     image: 'mongo:8.0',
@@ -359,6 +374,7 @@ const DEPENDENCIES = [
   },
   {
     name: 'kafka',
+    limits: { cpus: '1.0', memory: '1g' },
     marker: /\borg\.springframework\.kafka\b|\bspring-boot-starter-kafka\b/,
     aliases: /kafka|redpanda/,
     image: 'apache/kafka:4.4.0',
@@ -382,6 +398,8 @@ const DEPENDENCIES = [
       KAFKA_TRANSACTION_STATE_LOG_REPLICATION_FACTOR: '1',
       KAFKA_TRANSACTION_STATE_LOG_MIN_ISR: '1',
       KAFKA_GROUP_INITIAL_REBALANCE_DELAY_MS: '0',
+      // The broker's heap, which defaults to 1g, left room inside the production overlay's 1g limit.
+      KAFKA_HEAP_OPTS: '-Xmx512m -Xms512m',
     },
     connection: { SPRING_KAFKA_BOOTSTRAP_SERVERS: 'kafka:19092' },
     local: { port: 9092, environment: {}, connection: {} },
@@ -390,6 +408,9 @@ const DEPENDENCIES = [
   },
   {
     name: 'redis',
+    limits: { cpus: '0.5', memory: '256m' },
+    // In production it evicts the least recently used keys below its limit, rather than being killed at it.
+    prod: { command: ['redis-server', '--maxmemory', '200mb', '--maxmemory-policy', 'allkeys-lru'] },
     marker: /\bspring-boot-starter-data-redis\b|\bspring-data-redis\b/,
     aliases: /redis|valkey|dragonfly|keydb/,
     image: 'redis:8.10',

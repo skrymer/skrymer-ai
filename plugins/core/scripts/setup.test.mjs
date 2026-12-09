@@ -130,7 +130,7 @@ test('applying the plan writes all but the settings, which Claude Code protects,
   assert.equal(applied.status, 0, applied.stderr)
   assert.equal(
     applied.stdout,
-    'Wrote .claude/skrymer-ai.config.mjs, CLAUDE.md, CONTEXT.md, docs/adr/0001-architecture.md, api/src/test/kotlin/ArchitectureTest.kt, api/Dockerfile, api/.dockerignore, api/src/main/resources/skrymer-ai-defaults.properties, monitoring/prometheus.yml, monitoring/grafana/provisioning/datasources/prometheus.yaml, monitoring/grafana/provisioning/dashboards/dashboards.yaml, monitoring/grafana/dashboards/jvm-http.json, compose.yaml, compose.override.yaml, .githooks/pre-commit, .github/workflows/skrymer-ai.yml.\n' +
+    'Wrote .claude/skrymer-ai.config.mjs, CLAUDE.md, CONTEXT.md, docs/adr/0001-architecture.md, api/src/test/kotlin/ArchitectureTest.kt, api/Dockerfile, api/.dockerignore, api/src/main/resources/skrymer-ai-defaults.properties, monitoring/prometheus.yml, monitoring/grafana/provisioning/datasources/prometheus.yaml, monitoring/grafana/provisioning/dashboards/dashboards.yaml, monitoring/grafana/dashboards/jvm-http.json, compose.yaml, compose.override.yaml, compose.prod.yaml, .githooks/pre-commit, .github/workflows/skrymer-ai.yml.\n' +
       'Left .claude/settings.json: Claude Code protects it, so write it with the Write tool and the content `plan --json` gives.\n'
   )
   assert.deepEqual(planOf(repo).changes.map((change) => change.path), ['.claude/settings.json'])
@@ -1404,6 +1404,102 @@ test('check reports a monitoring file missing beside a compose file that mounts 
   for (const path of ['monitoring/prometheus.yml', 'monitoring/grafana/dashboards/jvm-http.json']) assert.ok(result.stdout.includes(`- ${path}: setup would create it.\n`), result.stdout)
 })
 
+/** The services in compose [text], each with its YAML block. */
+const servicesIn = (text) => [...text.matchAll(/^ {2}([\w.-]+):$/gm)].map(([, name]) => name).filter((name) => serviceIn(text, name)?.split('\n').length > 1)
+
+test('a project gets a production overlay: images from the environment, a restart policy and limits on every service, and secrets from the environment', () => {
+  // Given a backend on Postgres, Mongo, Kafka and Redis beside a React frontend
+  const repo = fixtureRepo({ 'api/build.gradle.kts': springBuildWith(MARKERS.postgres, MARKERS.mongodb, MARKERS.kafka, MARKERS.redis), ...under('web', VITE_APP) })
+
+  // When the planner plans
+  const plan = planOf(repo)
+
+  // Then the overlay sits at the repo's top beside the base file
+  const prod = changeTo(plan, 'compose.prod.yaml')?.after ?? ''
+  assert.equal(changeTo(plan, 'compose.prod.yaml')?.action, 'create')
+  // And each app runs the image tag the environment names, with no build
+  assert.match(serviceIn(prod, 'api'), /^    image: "\$\{API_IMAGE:\?[^}]*\}"$/m)
+  assert.match(serviceIn(prod, 'web'), /^    image: "\$\{WEB_IMAGE:\?[^}]*\}"$/m)
+  for (const app of ['api', 'web']) assert.match(serviceIn(prod, app), /^    build: !reset null$/m, app)
+  // And every service of the base file restarts and is limited
+  const base = changeTo(plan, 'compose.yaml').after
+  assert.deepEqual(servicesIn(prod).sort(), servicesIn(base).sort())
+  for (const name of servicesIn(prod)) {
+    assert.match(serviceIn(prod, name), /^    restart: unless-stopped$/m, name)
+    assert.match(serviceIn(prod, name), /^    deploy:\n      resources:\n        limits:\n          cpus: "[\d.]+"\n          memory: \d+[mg]$/m, name)
+  }
+  // And each secret comes from the environment, the app and its database reading the same variable, with no dev password left
+  assert.match(serviceIn(prod, 'postgres'), /^      POSTGRES_PASSWORD: "\$\{POSTGRES_PASSWORD:\?[^}]*\}"$/m)
+  assert.match(serviceIn(prod, 'api'), /^      SPRING_DATASOURCE_PASSWORD: "\$\{POSTGRES_PASSWORD:\?[^}]*\}"$/m)
+  assert.match(serviceIn(prod, 'mongodb'), /^      MONGO_INITDB_ROOT_PASSWORD: "\$\{MONGO_INITDB_ROOT_PASSWORD:\?[^}]*\}"$/m)
+  assert.match(serviceIn(prod, 'api'), /^      SPRING_MONGODB_PASSWORD: "\$\{MONGO_INITDB_ROOT_PASSWORD:\?[^}]*\}"$/m)
+  assert.match(serviceIn(prod, 'grafana'), /^      GF_SECURITY_ADMIN_PASSWORD: "\$\{GF_SECURITY_ADMIN_PASSWORD:\?[^}]*\}"$/m)
+  assert.doesNotMatch(prod, /PASSWORD: (?:app|admin)$/m)
+})
+
+test('the production overlay publishes only the app’s port: the frontend’s, else each backend’s', () => {
+  // Given a backend beside a frontend, and a backend alone
+  const both = fixtureRepo({ 'api/build.gradle.kts': springBuildWith(MARKERS.postgres), ...under('web', VITE_APP) })
+  const alone = fixtureRepo({ 'api/build.gradle.kts': springBuildWith(MARKERS.postgres) })
+
+  // When each plans
+  const [a, b] = [both, alone].map((repo) => changeTo(planOf(repo), 'compose.prod.yaml').after)
+
+  // Then only the entry service has ports, on every interface, at a host port the environment can change
+  const published = (text) => servicesIn(text).filter((name) => /^    ports:$/m.test(serviceIn(text, name)))
+  assert.deepEqual(published(a), ['web'])
+  assert.ok(serviceIn(a, 'web').includes('      - "${WEB_PORT:-8080}:8080"'))
+  assert.deepEqual(published(b), ['api'])
+  assert.ok(serviceIn(b, 'api').includes('      - "${API_PORT:-8080}:8080"'))
+})
+
+test('the production overlay publishes the backends no frontend proxies to, each at its own host port, and names no variable with a leading digit', () => {
+  // Given a frontend beside three backends, and two backends alone, one in a folder starting with a digit
+  const many = fixtureRepo({ 'api/build.gradle.kts': SPRING_BUILD, 'billing/build.gradle.kts': SPRING_BUILD, ...under('web', VITE_APP) })
+  const two = fixtureRepo({ 'api/build.gradle.kts': SPRING_BUILD, '3d/build.gradle.kts': SPRING_BUILD })
+
+  // When each plans
+  const [a, b] = [many, two].map((repo) => changeTo(planOf(repo), 'compose.prod.yaml').after)
+
+  // Then the frontend and the backend it doesn't proxy to are published, and two backends get two host ports
+  const published = (text) => servicesIn(text).filter((name) => /^    ports:$/m.test(serviceIn(text, name)))
+  assert.deepEqual(published(a).sort(), ['billing', 'web'])
+  assert.ok(serviceIn(b, '3d').includes('      - "${APP_3D_PORT:-8080}:8080"'))
+  assert.ok(serviceIn(b, 'api').includes('      - "${API_PORT:-8081}:8080"'))
+})
+
+test('over a base setup wrote before, the production overlay holds only the services that base defines', () => {
+  // Given an adopted backend whose build then names Kafka, and whose overlay is deleted
+  const repo = fixtureRepo({ 'api/build.gradle.kts': SPRING_BUILD, 'docs/adr/0001-architecture.md': CHOSEN_ADR })
+  adopt(repo)
+  writeFileSync(join(repo, 'api/build.gradle.kts'), springBuildWith(MARKERS.kafka))
+  rmSync(join(repo, 'compose.prod.yaml'))
+
+  // When it plans
+  const prod = changeTo(planOf(repo), 'compose.prod.yaml').after
+
+  // Then Kafka, which the base doesn't run, is left out of the overlay
+  assert.equal(serviceIn(prod, 'kafka'), null)
+  assert.ok(serviceIn(prod, 'api'))
+})
+
+test('a production overlay the project has is left alone, and check reports one missing beside setup’s compose files', () => {
+  // Given a backend with its own edited overlay, and an adopted backend whose overlay is then deleted
+  const edited = fixtureRepo({ 'api/build.gradle.kts': SPRING_BUILD, 'compose.prod.yaml': 'services: {}\n' })
+  const deleted = fixtureRepo({ 'api/build.gradle.kts': SPRING_BUILD, 'docs/adr/0001-architecture.md': CHOSEN_ADR })
+  adopt(deleted)
+  rmSync(join(deleted, 'compose.prod.yaml'))
+
+  // When the first plans and the second is checked
+  const plan = planOf(edited)
+  const result = runSetup(deleted, 'check')
+
+  // Then the edited one is kept, and the missing one is named
+  assert.equal(changeTo(plan, 'compose.prod.yaml'), undefined)
+  assert.equal(result.status, 1)
+  assert.ok(result.stdout.includes('- compose.prod.yaml: setup would create it.\n'), result.stdout)
+})
+
 test('a project whose stacks declare no architecture gets no architecture ADR', () => {
   // Given a repo holding only a Playwright config
   const repo = fixtureRepo({ 'playwright.config.ts': '' })
@@ -1522,11 +1618,12 @@ test('check reports each drift without writing: a pending change, an unlisted ro
     ...['admin', 'app'].flatMap((root) => ['Dockerfile', '.dockerignore', 'nginx.conf'].map((file) => `- ${root}/${file}: setup would create it.`)),
     '- compose.yaml: setup would create it.',
     '- compose.override.yaml: setup would create it.',
+    '- compose.prod.yaml: setup would create it.',
     '- app/probity.config.ts: setup would delete it.',
     `- admin/playwright.config.ts: ${PLAYWRIGHT_TODO}`,
     `- app/playwright.config.ts: ${PLAYWRIGHT_TODO}`,
   ])
-  assert.equal(planOf(repo).changes.length, 15)
+  assert.equal(planOf(repo).changes.length, 16)
 })
 
 test('the plan reads as the stacks found, then a diff of each change', () => {
@@ -1586,7 +1683,7 @@ test('a file setup cannot read, such as settings a sandbox hides, is reported wh
   assert.deepEqual(plan.unreadable, [{ path: '.claude/settings.json', code: 'EACCES' }])
   assert.deepEqual(
     plan.changes.map((change) => change.path),
-    ['.claude/skrymer-ai.config.mjs', 'CLAUDE.md', 'CONTEXT.md', 'docs/adr/0001-architecture.md', 'src/test/kotlin/ArchitectureTest.kt', 'Dockerfile', '.dockerignore', 'src/main/resources/skrymer-ai-defaults.properties', 'monitoring/prometheus.yml', 'monitoring/grafana/provisioning/datasources/prometheus.yaml', 'monitoring/grafana/provisioning/dashboards/dashboards.yaml', 'monitoring/grafana/dashboards/jvm-http.json', 'compose.yaml', 'compose.override.yaml', '.githooks/pre-commit', '.github/workflows/skrymer-ai.yml']
+    ['.claude/skrymer-ai.config.mjs', 'CLAUDE.md', 'CONTEXT.md', 'docs/adr/0001-architecture.md', 'src/test/kotlin/ArchitectureTest.kt', 'Dockerfile', '.dockerignore', 'src/main/resources/skrymer-ai-defaults.properties', 'monitoring/prometheus.yml', 'monitoring/grafana/provisioning/datasources/prometheus.yaml', 'monitoring/grafana/provisioning/dashboards/dashboards.yaml', 'monitoring/grafana/dashboards/jvm-http.json', 'compose.yaml', 'compose.override.yaml', 'compose.prod.yaml', '.githooks/pre-commit', '.github/workflows/skrymer-ai.yml']
   )
 })
 

@@ -58,6 +58,8 @@ jobs:
         run: |
           docker run --rm -v "$PWD:/repo" -w /repo ghcr.io/zizmorcore/zizmor@sha256:ecd3ffe6158de1322e05a044ed43749bee12b1dccb7e1a7859bc6ac4b2a1c516 --offline .github plugins/core/actions
           docker run --rm -v "$RUNNER_TEMP/rendered:/repo" -w /repo ghcr.io/zizmorcore/zizmor@sha256:ecd3ffe6158de1322e05a044ed43749bee12b1dccb7e1a7859bc6ac4b2a1c516 --offline .github
-      - name: compose config
+      - name: compose config, local and production
         working-directory: ${{ runner.temp }}/rendered
-        run: docker compose config --quiet
+        run: |
+          docker compose config --quiet
+          docker compose --env-file prod.env -f compose.yaml -f compose.prod.yaml config --quiet

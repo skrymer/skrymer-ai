@@ -52,6 +52,8 @@ export default {
       name: 'frontend',
       port: 8080,
       upstream: 'api',
+      // The production overlay's ceiling: nginx serving static files needs little.
+      limits: { cpus: '0.5', memory: '128m' },
       healthcheck: { test: ['CMD-SHELL', 'wget -q --spider http://127.0.0.1:8080/ || exit 1'], interval: '10s', timeout: '5s', retries: 6, start_period: '5s' },
     },
     build: /(?:^|\/)package\.json$/,
