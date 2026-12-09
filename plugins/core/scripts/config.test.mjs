@@ -547,6 +547,24 @@ test('a pack’s duplication-gate test globs land under every one of its roots, 
   assert.match(config.duplication[0].remedy, /Pull Up Method/)
 })
 
+test('a pack’s migration globs land under every one of its roots, with its remedy', async () => {
+  // Given kotlin-spring under a nested root and the top
+  const project = fixtureProject(configOf(`{ stacks: { 'kotlin-spring': { roots: ['acme-api', './'] } } }`), ['acme-api'])
+
+  // When the config loads
+  const { config } = await loadConfig(project, PLUGIN_ROOT)
+
+  // Then each root has the versioned-migration glob under it and the pack's remedy
+  assert.deepEqual(
+    config.migrations.map(({ pack, root, files }) => ({ pack, root, files })),
+    [
+      { pack: 'kotlin-spring', root: 'acme-api', files: ['acme-api/src/main/resources/db/migration/**/V*'] },
+      { pack: 'kotlin-spring', root: '', files: ['src/main/resources/db/migration/**/V*'] },
+    ]
+  )
+  assert.match(config.migrations[0].remedy, /new migration with the next version/)
+})
+
 test('a pack’s mutation engine lands under every one of its roots, with a stack’s override in place of its defaults', async () => {
   // Given kotlin-spring under two roots, one stack overriding the run command and memory cap
   const project = fixtureProject(

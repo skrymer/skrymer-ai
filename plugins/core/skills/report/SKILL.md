@@ -22,7 +22,7 @@ The user may give only a sentence. Find the rest in this session, and ask only f
 there:
 
 - **What misfired**, by its plugin name: a gate (`core`'s `tdd-gate`, `skill-gate`,
-  `duplication-gate`, `gated-write-guard`, `test-output-guard`, `bash-write-check`), another hook
+  `duplication-gate`, `migration-gate`, `gated-write-guard`, `test-output-guard`, `bash-write-check`), another hook
   (`format`), a skill (`core:tdd`, `react:frontend-dev`) or an agent (`core:adversary`). A gate's
   refusal ends "If this refusal from core's <gate> is wrong, the user can run /core:report …",
   which names the gate.

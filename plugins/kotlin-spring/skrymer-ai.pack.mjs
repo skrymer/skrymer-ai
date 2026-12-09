@@ -178,6 +178,17 @@ export default {
       'Use Extract Function, Slide Statements first when the copies are interleaved with other code, ' +
       'or Pull Up Method when they sit in sibling classes.',
   },
+  // Versioned migrations only: Flyway reruns a repeatable `R__` one whenever its checksum changes,
+  // so editing it is how it is used, while an applied `V` one stops the next start (validateOnMigrate).
+  // https://documentation.red-gate.com/fd/migrations-271585107.html
+  migrations: {
+    files: ['src/main/resources/db/migration/**/V*'],
+    // Flyway reads `V1_1` as `V1.1` and compares each part as a number, so `V01` is `V1`.
+    version: (name) => /^V(\d+(?:[._]\d+)*)__/.exec(name)?.[1].split(/[._]/).map(BigInt).join('.'),
+    remedy:
+      'Add a new migration with the next version that changes the schema forward, such as ' +
+      '`V<next>__<what changes>.sql`; never reuse a version. `flyway repair` is no remedy for an edited migration.',
+  },
   mutation: {
     engine: 'pitest',
     source: ['src/main/kotlin/**/*.kt'],

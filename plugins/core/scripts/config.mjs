@@ -33,9 +33,31 @@ export function defineConfig(config) {
 
 /** Whether [file], an absolute path, is inside [projectDir], matches one of the TDD [globs] and none of the [ignore] globs. */
 export function isTddGated(projectDir, file, globs, ignore = []) {
-  const inProject = relative(projectDir, file)
-  if (inProject.startsWith('..') || isAbsolute(inProject)) return false
+  const inProject = inside(projectDir, file)
+  if (inProject === null) return false
   return globs.some((glob) => matchesGlob(inProject, glob)) && !ignores(inProject, ignore)
+}
+
+/** [file] relative to [dir], or null when it lies outside it. */
+export function inside(dir, file) {
+  const path = relative(dir, file)
+  return path.startsWith('..') || isAbsolute(path) ? null : path
+}
+
+/**
+ * [path] and each path it ends in (`a/b/c.kt`, `b/c.kt`, `c.kt`): a root-relative glob matched
+ * at any depth, where `**\/glob` would skip a root inside a dot-directory.
+ */
+export const tails = (path) => path.split('/').map((_, i, parts) => parts.slice(i).join('/'))
+
+/**
+ * What [pick] takes from each installed pack's fragment, for a gate whose project config has
+ * errors: its roots can't be known, so a gate matches these at any depth. A pack that doesn't
+ * import, or gives nothing, is left out; its own error is what the session start names.
+ */
+export async function fromEveryPack(pluginRoot, pick) {
+  const packs = await Promise.allSettled(availablePacks(pluginRoot).map((pack) => loadPack(packDir(pluginRoot, pack))))
+  return packs.flatMap((pack) => (pack.value ? [pick(pack.value)] : [])).filter(Boolean)
 }
 
 /** Whether [file], project-relative, is one the TDD [ignore] list names: by a glob, or by its exact path, brackets and all. */
@@ -160,6 +182,7 @@ export async function mergeConfig(projectDir, pluginRoot, project, { missingRoot
   const testCommands = []
   const format = []
   const duplication = []
+  const migrations = []
   const mutation = []
   const verify = []
   const check = []
@@ -214,6 +237,10 @@ export async function mergeConfig(projectDir, pluginRoot, project, { missingRoot
       if (Array.isArray(fragment.duplication?.tests)) {
         const { tests, ...rest } = fragment.duplication
         duplication.push({ ...rest, pack, root: trimRoot(root), tests: under(tests) })
+      }
+      if (Array.isArray(fragment.migrations?.files)) {
+        const { files: globs, ...rest } = fragment.migrations
+        migrations.push({ ...rest, pack, root: trimRoot(root), files: under(globs) })
       }
       if (engine) {
         const notes = engine.notes && join(dir, engine.notes)
@@ -275,7 +302,7 @@ export async function mergeConfig(projectDir, pluginRoot, project, { missingRoot
   if (errors.length) return { errors }
   // Two packs on one toolchain bring the same pattern; one copy of each is enough.
   const uniqueCommands = testCommands.filter((pattern, i) => testCommands.findIndex((other) => String(other) === String(pattern)) === i)
-  return { config: { stacks, skills: { files, prompts }, tdd: { files: tdd, ignore: tddIgnore, testCommands: uniqueCommands }, format, duplication, mutation, verify, check, lint, test, signOff, tracker, domain, report, contextErrors } }
+  return { config: { stacks, skills: { files, prompts }, tdd: { files: tdd, ignore: tddIgnore, testCommands: uniqueCommands }, format, duplication, migrations, mutation, verify, check, lint, test, signOff, tracker, domain, report, contextErrors } }
 }
 
 /** The skills the file [rules] require before writing any of [files], each named once. */
