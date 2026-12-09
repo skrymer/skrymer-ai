@@ -152,3 +152,14 @@ test('the root tsconfig references the test project, and package.json gains the 
   assert.deepEqual(references, [{ path: './tsconfig.app.json' }, { path: './tsconfig.test.json' }])
   assert.deepEqual(scripts, { build: 'tsc -b && vite build', test: 'vitest run', 'test:e2e': 'playwright test' })
 })
+
+test('the wizard offers the React SPA with its reason, and needs pnpm to build it', () => {
+  // Given the react pack
+
+  // When the wizard reads what it needs
+  const { why, needs } = pack.create
+
+  // Then pnpm is named with how to get it, and the list gives a reason to pick it
+  assert.match(why, /shadcn/)
+  assert.deepEqual(needs.map(({ command }) => command), ['pnpm'])
+})

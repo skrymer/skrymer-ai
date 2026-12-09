@@ -3,11 +3,24 @@ import assert from 'node:assert/strict'
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { tempDir } from './temp-dir.mjs'
-import { NewError, apply, creators, plan, readAnswers } from './new.mjs'
+import { spawnSync } from 'node:child_process'
+import { fileURLToPath } from 'node:url'
+import { Cancelled, NewError, apply, askAnswers, command, creators, gumIsNew, identity, lacking, plan, readAnswers, summary } from './new.mjs'
 
 const emptyDir = () => tempDir('skrymer-new-')
 /** A stand-in pack that builds the stack `web` from two steps. */
 const fake = { web: { title: 'Web', steps: ({ name }) => [{ name: 'Scaffold', run: ['true', name] }] } }
+/** A stand-in pack that asks which database, as Spring will. */
+const asking = { api: { title: 'API', why: 'a backend', questions: [{ key: 'database', header: 'Which database?', options: [{ label: 'PostgreSQL', value: 'postgres', why: 'the default' }, { label: 'MySQL', value: 'mysql' }] }], steps: () => [] } }
+/** A gum stand-in that answers from [replies] in turn, recording each call. */
+const scripted = (...replies) => {
+  const calls = []
+  const ask = (args) => {
+    calls.push(args)
+    return replies.shift()
+  }
+  return Object.assign(ask, { calls })
+}
 
 test('the installed packs offer React as a stack to build', async () => {
   // Given the plugins beside core
@@ -27,9 +40,10 @@ test('an answers file naming React plans its scaffold, then setup, the settings 
   // When the wizard plans
   const steps = plan(dir, answers, await creators())
 
-  // Then shadcn scaffolds first, and the workflow is set up, its settings written and the result committed last
+  // Then shadcn scaffolds first, and the workflow is set up, its settings written, the answers recorded and the result committed last
   assert.ok(steps[0].run.some((arg) => arg.startsWith('shadcn@')))
-  assert.deepEqual(steps.slice(-5).map(({ name }) => name), ['Make the git repository', 'Set up the workflow', 'Write .claude/settings.json', 'Stage the project', 'Commit'])
+  assert.deepEqual(steps.slice(-6).map(({ name }) => name), ['Make the git repository', 'Set up the workflow', 'Write .claude/settings.json', 'Record the answers', 'Stage the project', 'Commit'])
+  assert.deepEqual(JSON.parse(steps.at(-3).content()), { name: 'shop', stacks: ['react'] })
   assert.match(steps.at(-1).run.join(' '), /Start shop on the skrymer-ai workflow/)
 })
 
@@ -140,4 +154,156 @@ test('an answers file in the folder is left out of the first commit', () => {
 
   // Then staging excludes it by pathspec
   assert.deepEqual(stage.run, ['git', 'add', '--all', '--', '.', ':!app.json'])
+})
+
+test('the questions offer each stack with its reason, then the name, guessed from the folder', () => {
+  // Given a folder called shop and a user who picks the API and accepts the name
+  const ask = scripted('api', 'shop', 'mysql')
+
+  // When the wizard asks
+  const answers = askAnswers('/work/shop', { ...fake, ...asking }, ask)
+
+  // Then the stack list shows each title and reason against its value, the name starts as the folder's, and the pack's own question follows
+  assert.deepEqual(ask.calls[0].slice(-2), ['Web\tweb', 'API — a backend\tapi'])
+  assert.deepEqual(ask.calls[1].slice(-2), ['--value', 'shop'])
+  assert.deepEqual(ask.calls[2].slice(-2), ['PostgreSQL — the default\tpostgres', 'MySQL\tmysql'])
+  assert.deepEqual(answers, { name: 'shop', stacks: ['api'], database: 'mysql' })
+})
+
+test('a name that will not do is asked again, and a folder name that will not do is not guessed', () => {
+  // Given a folder called My App and a user who types a bad name, then a good one
+  const ask = scripted('web', 'My App', 'my-app')
+
+  // When the wizard asks
+  const answers = askAnswers('/work/My App', fake, ask)
+
+  // Then the name starts blank, is asked twice, and the good one is kept
+  assert.deepEqual(ask.calls[1].slice(-2), ['--value', ''])
+  assert.equal(ask.calls.length, 3)
+  assert.equal(answers.name, 'my-app')
+})
+
+test('backing out of a question cancels the wizard', () => {
+  // Given a user who presses Esc at the name
+  const ask = scripted('web', null)
+
+  // When the wizard asks
+  const asking = () => askAnswers('/work/shop', fake, ask)
+
+  // Then it is cancelled, before anything is planned
+  assert.throws(asking, Cancelled)
+})
+
+test('an answers file must answer the stack’s own questions', () => {
+  // Given answers for the API with no database
+  const text = '{ "name": "svc", "stacks": ["api"] }'
+
+  // When they are read
+  const reading = () => readAnswers(text, 'svc.json', asking)
+
+  // Then they are refused, naming the choices
+  assert.throws(reading, (error) => error instanceof NewError && /"database" must be one of postgres, mysql/.test(error.message))
+})
+
+test('what the machine lacks is named with how to install it, gum only when asking', () => {
+  // Given a machine with git but no gum, and no git identity
+  const options = { has: (command) => command === 'git', gitEmail: () => '' }
+  const needs = [{ command: 'git', install: 'apt install git' }, { command: 'gum', install: 'brew install gum', asking: true }, { command: 'pnpm', install: 'corepack enable pnpm' }]
+
+  // When it is checked, asking and then not
+  const asked = lacking(needs, options)
+  const answered = lacking(needs, { ...options, asking: false })
+
+  // Then gum is named only when the wizard would ask, pnpm and the missing identity always
+  assert.deepEqual(asked, ['gum: brew install gum', 'pnpm: corepack enable pnpm', 'git has no user.email to commit with: git config --global user.email you@example.com'])
+  assert.deepEqual(answered, ['pnpm: corepack enable pnpm', 'git has no user.email to commit with: git config --global user.email you@example.com'])
+})
+
+test('with a spinner a command runs under gum, titled with its step, its output shown only on failure', () => {
+  // Given a step that installs
+  const step = { name: 'Install the test tools', run: ['pnpm', 'add', 'vitest'] }
+
+  // When its command is built with and without a spinner
+  const spun = command(step, true)
+  const plain = command(step, false)
+
+  // Then the spinner wraps it, and without one it runs as is
+  assert.deepEqual(spun, ['gum', 'spin', '--show-error', '--title', 'Install the test tools…', '--', 'pnpm', 'add', 'vitest'])
+  assert.deepEqual(plain, step.run)
+})
+
+test('setup runs in view, not under the spinner, so what it could not do is seen', async () => {
+  // Given the planned setup step
+  const setup = plan(emptyDir(), { name: 'shop', stacks: ['web'] }, fake).find(({ name }) => name === 'Set up the workflow')
+
+  // When its command is built with a spinner
+  const built = command(setup, true)
+
+  // Then it runs as is
+  assert.equal(built, setup.run)
+})
+
+test('git can commit with an identity from the environment, as git reads it', () => {
+  // Given the author and committer emails in the environment, and then only EMAIL
+  const both = { GIT_AUTHOR_EMAIL: 'a@x', GIT_COMMITTER_EMAIL: 'a@x' }
+
+  // When the identity is read
+  const found = [identity(both), identity({ EMAIL: 'e@x' })]
+
+  // Then each counts
+  assert.deepEqual(found, ['a@x', 'e@x'])
+})
+
+test('a gum older than the one the wizard was walked with is named, to upgrade', () => {
+  // Given gum on the PATH at an old version, then at the walked one
+  const options = { has: () => true, gitEmail: () => 'a@x' }
+  const needs = [{ command: 'gum', install: 'brew install gum', asking: true }]
+
+  // When the machine is checked
+  const old = lacking(needs, { ...options, gumVersion: () => 'gum version v0.14.5' })
+  const current = lacking(needs, { ...options, gumVersion: () => 'gum version v2.0.2 (879f048)' })
+
+  // Then only the old one is named
+  assert.deepEqual(old, ['gum 2.0 or newer: upgrade it (brew upgrade gum, or your package manager)'])
+  assert.deepEqual(current, [])
+  assert.ok(gumIsNew('v3.1.0') && !gumIsNew('v1.9.0'))
+})
+
+test('a mistyped flag is refused, not dropped', () => {
+  // Given the wizard run with --answer for --answers
+  const planner = fileURLToPath(new URL('./new.mjs', import.meta.url))
+
+  // When it starts
+  const result = spawnSync('node', [planner, 'new', '--answer', 'app.json', '--yes'], { cwd: emptyDir(), encoding: 'utf8' })
+
+  // Then it names the flag and does nothing
+  assert.equal(result.status, 1)
+  assert.match(result.stderr, /unknown --answer app\.json/)
+})
+
+test('the bin offers only new, not the planner\'s apply that asks nothing', () => {
+  // Given the bin
+  const bin = fileURLToPath(new URL('../../../bin/skrymer-ai', import.meta.url))
+
+  // When it is asked to apply
+  const result = spawnSync(bin, ['apply', '--answers', 'app.json'], { cwd: emptyDir(), encoding: 'utf8' })
+
+  // Then it prints the usage and stops
+  assert.equal(result.status, 2)
+  assert.match(result.stderr, /usage: skrymer-ai new/)
+})
+
+test('the confirmation lists the steps by name, starter files folded into one line, no commands', () => {
+  // Given a scaffold, three starter files, and a file written under another name
+  const steps = [
+    { name: 'Scaffold', run: ['pnpm', 'dlx', 'shadcn@4.24.1', 'init'] },
+    ...['a.ts', 'b.ts', 'c.ts'].map((path) => ({ name: `Write ${path}`, write: path, content: () => '' })),
+    { name: 'Record the answers', write: 'answers.json', content: () => '' },
+  ]
+
+  // When they are summarised
+  const shown = summary(steps)
+
+  // Then each line is short enough for any terminal
+  assert.equal(shown, '  • Scaffold\n  • Write 3 starter files\n  • Record the answers')
 })

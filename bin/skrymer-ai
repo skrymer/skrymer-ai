@@ -1,32 +1,9 @@
 #!/usr/bin/env bash
-# The new-project wizard: `skrymer-ai new --answers <file> [--yes]` builds the app the answers name
-# in the empty folder it runs in, on the skrymer-ai workflow. It prints the plan and asks before
-# taking it; --yes takes it without asking, as a run with no terminal to ask in must.
+# The new-project wizard: `skrymer-ai new [--answers <file>] [--yes]` builds an app on the
+# skrymer-ai workflow in the empty folder it runs in. It asks its questions in the terminal with
+# gum, or reads them from the answers file, shows the plan and asks before taking it.
 set -euo pipefail
 here="$(cd "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")" && pwd)"
-planner="$here/../plugins/core/scripts/new.mjs"
-
-usage() { echo "usage: skrymer-ai new --answers <file> [--yes]" >&2; exit 2; }
-
-[[ "${1:-}" == new ]] || usage
-shift
-answers="" yes=""
-while (($#)); do
-  case "$1" in
-    --answers) [[ -n "${2:-}" ]] || usage; answers="$2"; shift 2 ;;
-    --yes) yes=1; shift ;;
-    *) usage ;;
-  esac
-done
-[[ -n "$answers" ]] || usage
-
-node "$planner" plan --answers "$answers"
-if [[ -z "$yes" ]]; then
-  if [[ ! -t 0 ]]; then
-    echo "skrymer-ai: no terminal to ask in; pass --yes to take the plan above." >&2
-    exit 1
-  fi
-  read -r -p "Take these steps? [y/N] " reply
-  [[ "$reply" =~ ^[Yy] ]] || { echo "Nothing was done."; exit 0; }
-fi
-node "$planner" apply --answers "$answers"
+# Only `new`: the planner's plan and apply are its own, and apply asks nothing.
+[[ "${1:-}" == new ]] || { echo "usage: skrymer-ai new [--answers <file>] [--yes]" >&2; exit 2; }
+exec node "$here/../plugins/core/scripts/new.mjs" "$@"

@@ -47,6 +47,8 @@ const DEPENDENCY_CRUISER = ['pnpm', 'dlx', '--package', 'dependency-cruiser@18.9
 export default {
   create: {
     title: 'React SPA',
+    why: 'Vite, shadcn/ui and Tailwind, tested with Vitest, Playwright and Stryker',
+    needs: [{ command: 'pnpm', install: 'corepack enable pnpm, or see https://pnpm.io/installation' }],
     steps: ({ name }) => createSteps(name),
   },
   container: {
