@@ -71,8 +71,16 @@ ADR, or one naming no variant, the default holds. The rules below hold within an
 | Domain services          | JUnit 5, real collaborators                | `service/`       |
 | Persistence + migrations | `@SpringBootTest` + the real database      | `persistence/`   |
 | API, security, wiring    | `@SpringBootTest` + MockMvc                | `api/`, `security/` |
-| The deployable artifact  | Testcontainers against the built image     | `e2e/`           |
+| The deployable artifact  | Testcontainers against the root's image    | `e2e/`           |
 
+- **The e2e layer runs the image the root's `Dockerfile` builds**, never the jar on the test
+  JVM. `docker build --tag <app>:e2e .` builds it in the root, as CI does, in a Gradle task the
+  e2e task depends on. Testcontainers' `ImageFromDockerfile` can't build it: the Dockerfile's
+  cache mounts need BuildKit, which Testcontainers' builds don't use
+  ([testcontainers-java#2857](https://github.com/testcontainers/testcontainers-java/issues/2857)).
+  The test runs that tag in a `GenericContainer`, beside its dependency services from
+  Testcontainers' modules. A broken image, a missing setting or wiring that only fails in the
+  container shows up there, before a deploy.
 - One test at a time, RED first (`core:tdd`). A **deep module**, meaning an interface
   worth specifying, gets its own test. **Thin glue is covered by the integrated test**: a
   delegating controller or scheduler wiring gets no standalone test, and mocking internal
@@ -88,6 +96,35 @@ ADR, or one naming no variant, the default holds. The rules below hold within an
   snapshots its OpenAPI spec, the snapshot test names the regeneration commands.
 - Gradle commands, run in the stack root: `./gradlew build` (compile, Detekt and the fast
   suite), `detekt`, and the project's e2e, OpenAPI and mutation tasks.
+
+## Running it and reading its health
+
+Setup wrote the root's `Dockerfile` and the repo's compose files, `compose.yaml`,
+`compose.override.yaml` and `compose.prod.yaml`, and the monitoring files under `monitoring/`. Run the app with them;
+never write a second compose file or Dockerfile. They are the project's to edit.
+
+- **Locally**, `docker compose up --build` at the repo's top runs the app and every dependency
+  service its build names, merging the local override (ports on `127.0.0.1`, dev credentials).
+  For a fast loop, `./gradlew bootRun` or the IDE run: Spring Boot's Docker Compose support,
+  pointed at those files by `src/main/resources/config/application.properties`, starts just the
+  dependency services and connects the app to them (all the services of a compose file of the
+  project's own, unless `spring.docker.compose.start.arguments` names them). A new dependency
+  goes in the build first;
+  `/core:setup --check` then names the service compose lacks.
+- **In production**, `docker compose -f compose.yaml -f compose.prod.yaml up -d` on the host,
+  with each `<NAME>_IMAGE` and secret in the environment or an `--env-file`. Compose stops
+  while one is unset. Only the app's port is published: beside a frontend, the backend answers
+  only through the frontend's `/api/` proxy.
+- **When it is unhealthy**, `docker compose ps` shows each service's health, and
+  `docker compose logs <service>` why. The app's health check reads its readiness probe,
+  `/actuator/health/readiness`: on the management port, 8081, in compose, and on the app's own
+  port under `bootRun`. Prometheus answers on `127.0.0.1:9090` locally, where *Status → Target
+  health* (`/targets`) says whether it reaches the app. Grafana answers on `127.0.0.1:3000`, and its *JVM and HTTP*
+  dashboard shows each app's request rate, server errors, p95 and p99 latency, heap, GC, threads
+  and CPU. Judge latency against the targets the architecture ADR's *Quality attributes* record.
+  In production nothing but the app's port is published: read health with
+  `docker compose ps`, and reach the actuator or Prometheus through `docker compose exec` on the
+  host.
 
 ## Gotchas
 
