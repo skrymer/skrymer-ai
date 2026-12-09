@@ -317,7 +317,8 @@ const COMPOSE_PROD = 'compose.prod.yaml'
 
 const COMPOSE_PROD_HEADER = `# Production on a single host, applied over compose.yaml with -f and without the local override:
 #   docker compose -f compose.yaml -f compose.prod.yaml up -d
-# Each app runs the image CI built, named by its *_IMAGE variable, and is never built on the host. Every secret comes from the
+# Each app runs the image its *_IMAGE variable names, which the project's pipeline builds and pushes
+# (the skrymer-ai workflow only builds it, to catch a broken Dockerfile); none is built on the host. Every secret comes from the
 # environment or an env file (--env-file), never committed, and compose stops when one is unset.
 # Only the app's port is published.
 # /core:setup writes this file when it is absent, and never rewrites it.
@@ -342,10 +343,13 @@ services:
  * taken; it gets each dependency's connection settings and waits until it is healthy. Roots
  * selecting one dependency share its service, and each port gets the next free host port. Each file
  * is written only when absent, and the compose files only while the project has no compose file;
- * for one it has, a dependency it doesn't run goes to [hand].
+ * for one it has, a dependency it doesn't run goes to [hand]. A root whose pack `declines` it, as
+ * one the image can't run, gets the pack's step by hand instead. Returns the `files`, and each
+ * app's image, `{ pack, root, dockerfile }` with its root from the repo's top, for its CI job to build.
  */
 function containers(projectDir, stacks, packs, place, hand) {
   const files = {}
+  const images = []
   const apps = []
   const dependencies = new Map()
   const taken = {}
@@ -369,13 +373,18 @@ function containers(projectDir, stacks, packs, place, hand) {
       let unique = wanted
       for (let n = 2; apps.some((app) => app.name === unique); n++) unique = `${wanted}-${n}`
       const chain = TOOLCHAINS[fragment.toolchain]?.at(fromTop(place.offset, root), join(projectDir, root), place.top)
+      const declined = container.declines?.(read, { root: fromTop(place.offset, root), lockfile: chain?.lockfile })
+      if (declined) {
+        hand.push({ path: join(root, declined.path), todo: declined.todo })
+        continue
+      }
       const toolchain = chain && { manager: chain.manager, major: chain.major, node: nodeMajor(place.top, chain.nodeFile) }
       // A second stack in the same root gets a Dockerfile of its own, which Docker pairs with its own .dockerignore.
       const dockerfile = apps.some((app) => app.root === root) ? `Dockerfile.${unique}` : 'Dockerfile'
-      apps.push({ name: unique, root, context: fromTop(place.offset, root) || '.', port, host: hostPort(port), needs, service: container.service, container, read, inRoot, toolchain, dockerfile })
+      apps.push({ pack, name: unique, root, context: fromTop(place.offset, root) || '.', port, host: hostPort(port), needs, service: container.service, container, read, inRoot, toolchain, dockerfile })
     }
   }
-  if (!apps.length) return files
+  if (!apps.length) return { files, images }
   // An app takes the next number when a dependency or monitoring service has its name.
   const reserved = (name) => dependencies.has(name) || MONITORING_SERVICES.includes(name)
   for (const app of apps.filter(({ name }) => reserved(name))) {
@@ -388,7 +397,8 @@ function containers(projectDir, stacks, packs, place, hand) {
   // Each pack's build files across the project, read once per pack.
   const projectBuild = new Map()
   for (const app of apps) {
-    const { root, container, read, inRoot, needs, toolchain, dockerfile } = app
+    const { pack, root, container, read, inRoot, needs, toolchain, dockerfile } = app
+    images.push({ pack, root: fromTop(place.offset, root), dockerfile })
     try {
       files[join(root, dockerfile)] = container.dockerfile(read, needs, { ...toolchain, files: inRoot })
     } catch (error) {
@@ -420,7 +430,7 @@ function containers(projectDir, stacks, packs, place, hand) {
   if (own) {
     if (overlay) files[at(COMPOSE_PROD)] = overlay
     hand.push(...unrun(own, relative(projectDir, own), apps))
-    return files
+    return { files, images }
   }
   const some = (entries) => Object.fromEntries(entries.filter(([, value]) => Object.keys(value).length))
   const services = {}
@@ -457,7 +467,7 @@ function containers(projectDir, stacks, packs, place, hand) {
   files[at(COMPOSE_BASES[0])] = COMPOSE_BASE_HEADER + yaml({ services, ...some([['volumes', volumes]]) }).slice(1).join('\n') + '\n'
   files[at(COMPOSE_OVERRIDES[0])] = COMPOSE_OVERRIDE_HEADER + yaml({ services: local }).slice(1).join('\n') + '\n'
   files[at(COMPOSE_PROD)] = overlay
-  return files
+  return { files, images }
 }
 
 /** [name] as an environment variable's name: upper case, with anything but letters and digits as `_`, and never a leading digit, which compose's interpolation refuses. */
@@ -1033,6 +1043,14 @@ async function plan(projectDir) {
   // An ADR setup can't read may choose any variant, so no starter test is planned until it can.
   const archTests = existing?.unreadable ? { tests: [], hand: [] } : architectureTests(projectDir, files, listed, packs, existing, unreadable)
   hand.push(...archTests.hand)
+  // Each containerised root's CI job builds its image after its check, so a broken Dockerfile fails
+  // the build before a deploy finds it; it pushes none. BuildKit, which the Dockerfiles' cache mounts
+  // need, is Docker Engine's default builder (https://docs.docker.com/build/buildkit/).
+  const { files: containerFiles, images } = containers(projectDir, listed, packs, place, hand)
+  const withImage = (job) => {
+    const image = images.find(({ pack, root }) => pack === job.pack && root === job.root)
+    return image ? { ...job, after: [...job.after, { name: 'Build the image', run: `docker build --file ${image.dockerfile} .` }] } : job
+  }
   const targets = {
     // An existing config is the project's own code; `check` reports what it lacks instead.
     [CONFIG_PATH]: (before) => before ?? projectConfig(stacks),
@@ -1043,9 +1061,9 @@ async function plan(projectDir) {
     [join(ADR_DIR, '.gitkeep')]: (before) => before ?? (existsSync(join(projectDir, ADR_DIR)) || adr ? null : ''),
     ...(adr && { [adr.path]: (before) => before ?? adr.content }),
     ...Object.fromEntries(archTests.tests.map(({ path, content }) => [path, (before) => before ?? content])),
-    ...Object.fromEntries(Object.entries(containers(projectDir, listed, packs, place, hand)).map(([path, content]) => [path, (before) => before ?? content])),
+    ...Object.fromEntries(Object.entries(containerFiles).map(([path, content]) => [path, (before) => before ?? content])),
     [place.hook]: (before) => hook(before, lint, place),
-    [place.workflow]: (before) => (github ? workflow(before, jobs, defaultBranch(projectDir), hand, place) : before),
+    [place.workflow]: (before) => (github ? workflow(before, jobs.map(withImage), defaultBranch(projectDir), hand, place) : before),
   }
   for (const file of files) {
     if (PROBITY_CONFIG.test(basename(file))) targets[file] = () => null

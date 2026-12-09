@@ -44,7 +44,7 @@ const READINESS = {
  * whose `present` files has one, once one of the project's `dependency` files names Konsist.
  * Until then, setup names the step by hand in the root's `build` file, since it never edits a
  * build file and a test it can't compile would break every other.
- * `container` is what the stack runs in: the root's `dockerfile`, rendered from the build it reads,
+ * `container` is what the stack runs in (unless it `declines` the root, naming why): the root's `dockerfile`, rendered from the build it reads,
  * its `.dockerignore`, and the app `service` core puts in the compose files, named for its root's
  * folder, or `name` for a root at the top, publishing `port` locally. `dependencies` are the
  * dependency services a `marker` in one of the root's `build` files selects (its Gradle files and
@@ -64,6 +64,12 @@ const READINESS = {
 export default {
   container: {
     dockerfile: (read, dependencies) => renderDockerfile(javaVersion(read), dependencies),
+    // A root naming Spring Boot without applying its plugin, such as a library on its BOM, has no boot jar to run.
+    declines: (read) => {
+      const file = BUILD_FILES.find((each) => read(each) !== null) ?? BUILD_FILES[0]
+      if (/\bid\s*\(?\s*["']org\.springframework\.boot["']|alias\s*\(\s*libs\.plugins\.spring[.-]?boot|apply\s+plugin:\s*["']org\.springframework\.boot["']/.test(read(file) ?? '')) return null
+      return { path: file, todo: 'applies no Spring Boot plugin here, so it has no boot jar for an image, and setup wrote no Dockerfile. If a convention plugin applies it, or the root runs as an app another way, write its Dockerfile by hand.' }
+    },
     // Read when setup asks, so loading the pack for its rules never needs the template.
     get dockerignore() {
       return readFileSync(new URL('container/dockerignore', import.meta.url), 'utf8')

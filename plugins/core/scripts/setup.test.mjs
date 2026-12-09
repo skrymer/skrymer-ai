@@ -1318,6 +1318,26 @@ test('a malformed package.json in a react root stops setup with the file named, 
   assert.match(result.stderr, /^skrymer-ai: web\/package\.json is not valid JSON/m)
 })
 
+test('a root whose app the image can’t run gets the step by hand instead of a Dockerfile, so CI builds no image for it', () => {
+  // Given a Gradle build that only imports Spring Boot's BOM, a Next.js server app, a React app with scripts but no build, and a workspace package
+  const bom = fixtureRepo({ 'lib/build.gradle.kts': 'dependencies {\n    implementation(platform("org.springframework.boot:spring-boot-dependencies:4.0.0"))\n}\n' })
+  const next = fixtureRepo(under('web', { ...VITE_APP, 'package.json': JSON.stringify({ scripts: { build: 'next build' }, dependencies: { react: '^19.0.0', next: '^16.0.0' } }) }))
+  const nobuild = fixtureRepo(under('web', { ...VITE_APP, 'package.json': JSON.stringify({ scripts: { dev: 'vite' }, dependencies: { react: '^19.0.0' } }) }))
+  const workspace = fixtureRepo({ 'package.json': JSON.stringify({ packageManager: 'pnpm@10.4.1' }), 'pnpm-lock.yaml': '', 'pnpm-workspace.yaml': 'packages: [apps/*]\n', ...under('apps/web', { 'package.json': VITE_APP['package.json'], 'playwright.config.ts': '' }) })
+
+  // When each plans
+  const plans = [bom, next, nobuild, workspace].map(planOf)
+  const roots = ['lib', 'web', 'web', 'apps/web']
+
+  // Then each names why, and none gets a Dockerfile or an image build
+  const why = [/applies no Spring Boot plugin/, /Next\.js/, /no build script/, /workspace/]
+  for (const [i, plan] of plans.entries()) {
+    assert.equal(changeTo(plan, `${roots[i]}/Dockerfile`), undefined, roots[i])
+    assert.ok(plan.hand.some(({ path, todo }) => path.startsWith(roots[i]) && why[i].test(todo)), `${roots[i]}: ${JSON.stringify(plan.hand)}`)
+    assert.doesNotMatch(changeTo(plan, WORKFLOW)?.after ?? '', /docker build/, roots[i])
+  }
+})
+
 test('a react root’s own Dockerfile, .dockerignore or nginx config is left alone', () => {
   // Given a React root with each of its own
   const repo = fixtureRepo(under('web', { ...VITE_APP, Dockerfile: 'FROM scratch\n', '.dockerignore': '', 'nginx.conf': 'server {}\n' }))
@@ -1859,9 +1879,33 @@ jobs:
           java-version: "17"
       - uses: gradle/actions/setup-gradle@<pin>
       - run: ./gradlew build
+      - name: Build the image
+        run: docker build --file Dockerfile .
   # skrymer-ai:end
 `
   )
+})
+
+test('each kotlin-spring and react root’s CI job builds its image after the check, pushing none, and a root with no image builds none', () => {
+  // Given a Spring Boot root and a React root sharing the top, a React root at web/ with its own Dockerfile, and a web-e2e root
+  const repo = fixtureRepo({
+    'build.gradle.kts': SPRING_BUILD,
+    ...VITE_APP,
+    ...under('web', { ...VITE_APP, Dockerfile: 'FROM scratch\n' }),
+    'e2e/package.json': JSON.stringify({ devDependencies: { '@playwright/test': '^1.50.0' } }),
+    'e2e/playwright.config.ts': '',
+  })
+
+  // When the planner plans
+  const workflow = changeTo(planOf(repo), WORKFLOW).after
+  const job = (id) => workflow.replace(/\n {2}# skrymer-ai:end\n$/, '\n').split(/\n(?=  [\w-]+:\n)/).find((part) => part.startsWith(`  ${id}:`)) ?? ''
+
+  // Then each containerised root's job ends with its image build, from its own Dockerfile, and none pushes
+  assert.match(job('kotlin-spring'), /- run: \.\/gradlew build\n      - name: Build the image\n        run: docker build --file Dockerfile \.\n?$/)
+  assert.match(job('react'), /- name: Build the image\n        run: docker build --file Dockerfile\.frontend \.\n?$/)
+  assert.match(job('react-web'), /- name: Build the image\n        run: docker build --file Dockerfile \.\n?$/)
+  assert.doesNotMatch(job('web-e2e-e2e'), /docker build/)
+  assert.doesNotMatch(workflow, /--push|docker push/)
 })
 
 test('a react root’s job sets up pnpm and Node from the root’s own files, and a stack’s check replaces the pack’s', () => {
@@ -1877,10 +1921,10 @@ test('a react root’s job sets up pnpm and Node from the root’s own files, an
   // When the planner plans
   const workflow = changeTo(planOf(repo), WORKFLOW).after
 
-  // Then the job reads pnpm and Node from web/, installs, and runs the stack's own check
+  // Then the job reads pnpm and Node from web/, installs, runs the stack's own check, and builds the image
   assert.match(
     workflow,
-    /\n {2}react-web:\n[^]*\n {6}- uses: pnpm\/action-setup@[0-9a-f]{40} # v[\d.]+\n {8}with:\n {10}package_json_file: web\/package\.json\n {6}- uses: actions\/setup-node@[0-9a-f]{40} # v[\d.]+\n {8}with:\n {10}node-version-file: web\/\.nvmrc\n {10}cache: pnpm\n {10}cache-dependency-path: web\/pnpm-lock\.yaml\n {6}- run: pnpm install --frozen-lockfile\n {6}- run: pnpm run ci:acme\n {2}# skrymer-ai:end\n$/
+    /\n {2}react-web:\n[^]*\n {6}- uses: pnpm\/action-setup@[0-9a-f]{40} # v[\d.]+\n {8}with:\n {10}package_json_file: web\/package\.json\n {6}- uses: actions\/setup-node@[0-9a-f]{40} # v[\d.]+\n {8}with:\n {10}node-version-file: web\/\.nvmrc\n {10}cache: pnpm\n {10}cache-dependency-path: web\/pnpm-lock\.yaml\n {6}- run: pnpm install --frozen-lockfile\n {6}- run: pnpm run ci:acme\n {6}- name: Build the image\n {8}run: docker build --file Dockerfile \.\n {2}# skrymer-ai:end\n$/
   )
 })
 
