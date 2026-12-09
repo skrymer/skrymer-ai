@@ -121,11 +121,30 @@ test('the pack declares its Dockerfile template, its .dockerignore and its app s
   const build = { 'build.gradle.kts': 'kotlin { jvmToolchain(25) }\n' }
 
   // When the Dockerfile is rendered for that build and for one naming no toolchain
-  const [on25, bare] = [(file) => build[file], () => null].map((read) => dockerfile(read))
+  const [on25, bare] = [(file) => build[file], () => null].map((read) => dockerfile(read, []))
 
   // Then each runs on its build's JRE, the default 21, and the app service is the backend on Spring Boot's port
   assert.match(on25, /^FROM eclipse-temurin:25-jre$/m)
   assert.match(bare, /^FROM eclipse-temurin:21-jre$/m)
   assert.ok(dockerignore.split('\n').includes('**/build/'))
   assert.deepEqual(service, { name: 'backend', port: 8080 })
+})
+
+test('each dependency service declares its marker, pinned image, health check, volume and connection settings', () => {
+  // Given the pack's dependency services
+  const { dependencies } = pack.container
+
+  // When each is read
+  const names = dependencies.map(({ name }) => name)
+
+  // Then the six services are there, each complete, its image pinned to a version and its data in a volume
+  assert.deepEqual(names, ['postgres', 'mysql', 'mariadb', 'mongodb', 'kafka', 'redis'])
+  for (const { name, marker, image, healthcheck, volume, connection, local } of dependencies) {
+    assert.ok(marker instanceof RegExp, name)
+    assert.match(image, /^[\w./-]+:\d+(?:\.\d+)*$/, name)
+    assert.equal(healthcheck.test[0], 'CMD-SHELL', name)
+    assert.match(volume, /^\//, name)
+    assert.ok(Object.keys(connection).length > 0, name)
+    assert.ok(Number.isInteger(local.port), name)
+  }
 })

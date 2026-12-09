@@ -17,7 +17,12 @@ import { fileURLToPath } from 'node:url'
 
 const SETUP = join(dirname(fileURLToPath(import.meta.url)), '..', 'plugins', 'core', 'scripts', 'setup.mjs')
 const FIXTURE = {
-  'api/build.gradle.kts': 'plugins {\n  id("org.springframework.boot") version "4.0.0"\n}\n',
+  // It names each dependency service setup can add, so CI checks them in the compose files; of the
+  // three databases, the first named, Postgres, is the one a root gets.
+  'api/build.gradle.kts':
+    'plugins {\n  id("org.springframework.boot") version "4.0.0"\n}\ndependencies {\n  runtimeOnly("org.postgresql:postgresql")\n  runtimeOnly("com.mysql:mysql-connector-j")\n' +
+    '  runtimeOnly("org.mariadb.jdbc:mariadb-java-client")\n  implementation("org.springframework.boot:spring-boot-starter-data-mongodb")\n' +
+    '  implementation("org.springframework.kafka:spring-kafka")\n  implementation("org.springframework.boot:spring-boot-starter-data-redis")\n}\n',
   'web/package.json': JSON.stringify({ packageManager: 'pnpm@10.4.1', dependencies: { react: '^19.0.0' }, devDependencies: { '@playwright/test': '^1.50.0' } }),
   'web/pnpm-lock.yaml': "lockfileVersion: '9.0'\n",
   'web/.nvmrc': '24\n',

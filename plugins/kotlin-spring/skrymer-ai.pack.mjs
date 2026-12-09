@@ -22,17 +22,27 @@ import { readFileSync } from 'node:fs'
  * build file and a test it can't compile would break every other.
  * `container` is what the stack runs in: the root's `dockerfile`, rendered from the build it reads,
  * its `.dockerignore`, and the app `service` core puts in the compose files, named for its root's
- * folder, or `name` for a root at the top, publishing `port` locally. Setup writes each file only
- * when the project lacks it.
+ * folder, or `name` for a root at the top, publishing `port` locally. `dependencies` are the
+ * dependency services a `marker` in one of the root's `build` files selects (its Gradle files and
+ * version catalogs, submodules' too), each with the `aliases` its service or image goes by in a
+ * compose file of the project's own, and only the first `relational` one, with its pinned `image`,
+ * `healthcheck`, the `volume` path its data lives at, its own `environment` and the app's
+ * `connection` settings in the base compose file, and in the local override its published `port`
+ * and the dev credentials (`local`). Setup writes each file only when the project lacks it.
  */
 export default {
   container: {
-    dockerfile: (read) => renderDockerfile(javaVersion(read)),
+    dockerfile: (read, dependencies) => renderDockerfile(javaVersion(read), dependencies),
     // Read when setup asks, so loading the pack for its rules never needs the template.
     get dockerignore() {
       return readFileSync(new URL('container/dockerignore', import.meta.url), 'utf8')
     },
     service: { name: 'backend', port: 8080 },
+    build: /(?:^|\/)(?:[^/]+\.gradle(?:\.kts)?|[^/]+\.versions\.toml)$/,
+    // Declared below the fragment, so read when asked.
+    get dependencies() {
+      return DEPENDENCIES
+    },
   },
   architectures: [
     {
@@ -140,21 +150,148 @@ export default {
 }
 
 /**
- * The pack's Dockerfile for a JRE of [java]. From 25 on, a training run at build time writes the AOT
+ * The pack's Dockerfile for a JRE of [java], whose training run keeps off [dependencies], the
+ * dependency services setup selected for the root. From 25 on, a training run at build time writes the AOT
  * cache (JEP 483, and 514's one-step training) and the entrypoint starts with it, as Spring Boot's
  * Dockerfile reference does; an older JRE starts without one.
  */
-function renderDockerfile(java) {
+function renderDockerfile(java, dependencies) {
   const aot = Number(java) >= 25
+  const offline = [...new Set(dependencies.flatMap(({ training }) => training))].map((flag) => ` -D${flag}`).join('')
   const train = aot
     ? "# Train Java's AOT cache at build time: the app starts to its refreshed context and exits, and the cache makes later starts faster.\n" +
-      'RUN java -XX:MaxRAMPercentage=75.0 -XX:AOTCacheOutput=app.aot -Dspring.context.exit=onRefresh -jar application.jar\n'
+      (offline ? '# No dependency service runs at build time, so the training run keeps off them (https://github.com/spring-projects/spring-lifecycle-smoke-tests#training-run-configuration).\n' : '') +
+      `RUN java -XX:MaxRAMPercentage=75.0 -XX:AOTCacheOutput=app.aot${offline} -Dspring.context.exit=onRefresh -jar application.jar\n`
     : ''
   return readFileSync(new URL('container/Dockerfile', import.meta.url), 'utf8')
     .replaceAll('{{java}}', java)
     .replace('{{train}}', train)
     .replace('{{aot}}', aot ? '"-XX:AOTCache=app.aot", ' : '')
 }
+
+/**
+ * What keeps a training run off a relational database at [url]: no migration or schema init, and
+ * Hibernate told its [dialect] rather than asking the database (Spring's lifecycle smoke tests, JPA
+ * and Flyway). The URL only lets the pool be built: it connects on first use, which never comes.
+ */
+const relational = (url, dialect, jdbc) => [
+  `spring.datasource.url=${url}`,
+  'spring.flyway.enabled=false',
+  'spring.liquibase.enabled=false',
+  'spring.sql.init.mode=never',
+  'spring.jpa.hibernate.ddl-auto=none',
+  'spring.jpa.properties.hibernate.boot.allow_jdbc_metadata_access=false',
+  `spring.jpa.database-platform=org.hibernate.dialect.${dialect}`,
+  `spring.data.jdbc.dialect=${jdbc}`,
+]
+
+/** A health check compose runs in the service's container, through its shell. */
+const healthcheck = (command, startPeriod = '10s') => ({ test: ['CMD-SHELL', command], interval: '5s', timeout: '5s', retries: 10, start_period: startPeriod })
+
+/**
+ * The dependency services. Images are pinned to a release line that takes only patches. A database
+ * reports healthy over TCP, so not while its image's init runs a socket-only server. No password
+ * is in the base file: the local override holds the dev ones, and production reads its own from the
+ * environment. Property names are Spring Boot 4's (`spring.mongodb.*`).
+ */
+const DEPENDENCIES = [
+  {
+    name: 'postgres',
+    // The JDBC driver only: R2DBC's reads other settings.
+    marker: /\borg\.postgresql:postgresql\b/,
+    aliases: /postgres|postgis|pgvector|timescale/,
+    relational: true,
+    image: 'postgres:18',
+    healthcheck: healthcheck('pg_isready -h 127.0.0.1 -U app -d app'),
+    // From 18 on, the image keeps its data under a versioned folder of this path (docker-library/postgres#1259).
+    volume: '/var/lib/postgresql',
+    environment: { POSTGRES_DB: 'app', POSTGRES_USER: 'app' },
+    connection: { SPRING_DATASOURCE_URL: 'jdbc:postgresql://postgres:5432/app', SPRING_DATASOURCE_USERNAME: 'app' },
+    local: { port: 5432, environment: { POSTGRES_PASSWORD: 'app' }, connection: { SPRING_DATASOURCE_PASSWORD: 'app' } },
+    training: relational('jdbc:postgresql://postgres:5432/app', 'PostgreSQLDialect', 'postgresql'),
+  },
+  {
+    name: 'mysql',
+    marker: /\bcom\.mysql:mysql-connector-j\b|\bmysql:mysql-connector-java\b/,
+    aliases: /mysql|percona/,
+    relational: true,
+    image: 'mysql:8.4',
+    healthcheck: healthcheck('mysqladmin ping -h 127.0.0.1 --silent', '30s'),
+    volume: '/var/lib/mysql',
+    environment: { MYSQL_DATABASE: 'app', MYSQL_USER: 'app', MYSQL_RANDOM_ROOT_PASSWORD: 'yes' },
+    connection: { SPRING_DATASOURCE_URL: 'jdbc:mysql://mysql:3306/app', SPRING_DATASOURCE_USERNAME: 'app' },
+    local: { port: 3306, environment: { MYSQL_PASSWORD: 'app' }, connection: { SPRING_DATASOURCE_PASSWORD: 'app' } },
+    training: relational('jdbc:mysql://mysql:3306/app', 'MySQLDialect', 'mysql'),
+  },
+  {
+    name: 'mariadb',
+    marker: /\borg\.mariadb\.jdbc\b/,
+    aliases: /mariadb/,
+    relational: true,
+    image: 'mariadb:11.8',
+    healthcheck: healthcheck('healthcheck.sh --connect --innodb_initialized', '30s'),
+    volume: '/var/lib/mysql',
+    environment: { MARIADB_DATABASE: 'app', MARIADB_USER: 'app', MARIADB_RANDOM_ROOT_PASSWORD: 'yes' },
+    connection: { SPRING_DATASOURCE_URL: 'jdbc:mariadb://mariadb:3306/app', SPRING_DATASOURCE_USERNAME: 'app' },
+    local: { port: 3306, environment: { MARIADB_PASSWORD: 'app' }, connection: { SPRING_DATASOURCE_PASSWORD: 'app' } },
+    training: relational('jdbc:mariadb://mariadb:3306/app', 'MariaDBDialect', 'mariadb'),
+  },
+  {
+    name: 'mongodb',
+    marker: /\bspring-boot-starter-data-mongodb\b|\bspring-data-mongodb\b/,
+    aliases: /mongo/,
+    image: 'mongo:8.0',
+    // Through the service's own name, since the image's init server listens on the loopback only.
+    healthcheck: healthcheck("mongosh --host mongodb --quiet --eval 'db.adminCommand({ ping: 1 }).ok'"),
+    volume: '/data/db',
+    environment: { MONGO_INITDB_ROOT_USERNAME: 'app' },
+    connection: { SPRING_MONGODB_HOST: 'mongodb', SPRING_MONGODB_PORT: '27017', SPRING_MONGODB_DATABASE: 'app', SPRING_MONGODB_USERNAME: 'app', SPRING_MONGODB_AUTHENTICATION_DATABASE: 'admin' },
+    local: { port: 27017, environment: { MONGO_INITDB_ROOT_PASSWORD: 'app' }, connection: { SPRING_MONGODB_PASSWORD: 'app' } },
+    training: ['spring.data.mongodb.auto-index-creation=false'],
+  },
+  {
+    name: 'kafka',
+    marker: /\borg\.springframework\.kafka\b|\bspring-boot-starter-kafka\b/,
+    aliases: /kafka|redpanda/,
+    image: 'apache/kafka:4.4.0',
+    healthcheck: healthcheck('/opt/kafka/bin/kafka-broker-api-versions.sh --bootstrap-server localhost:9092 > /dev/null 2>&1', '30s'),
+    volume: '/var/lib/kafka/data',
+    // One KRaft node as broker and controller, with no ZooKeeper. Containers reach it at kafka:9092,
+    // and the host at localhost:29092, which only the local override publishes.
+    environment: {
+      CLUSTER_ID: 'skrymer-ai-local-kraft',
+      KAFKA_NODE_ID: '1',
+      KAFKA_PROCESS_ROLES: 'broker,controller',
+      KAFKA_LISTENERS: 'PLAINTEXT://:9092,CONTROLLER://:9093,HOST://:29092',
+      KAFKA_ADVERTISED_LISTENERS: 'PLAINTEXT://kafka:9092,HOST://localhost:29092',
+      KAFKA_LISTENER_SECURITY_PROTOCOL_MAP: 'PLAINTEXT:PLAINTEXT,CONTROLLER:PLAINTEXT,HOST:PLAINTEXT',
+      KAFKA_CONTROLLER_LISTENER_NAMES: 'CONTROLLER',
+      KAFKA_INTER_BROKER_LISTENER_NAME: 'PLAINTEXT',
+      KAFKA_CONTROLLER_QUORUM_VOTERS: '1@localhost:9093',
+      KAFKA_LOG_DIRS: '/var/lib/kafka/data',
+      KAFKA_OFFSETS_TOPIC_REPLICATION_FACTOR: '1',
+      KAFKA_TRANSACTION_STATE_LOG_REPLICATION_FACTOR: '1',
+      KAFKA_TRANSACTION_STATE_LOG_MIN_ISR: '1',
+      KAFKA_GROUP_INITIAL_REBALANCE_DELAY_MS: '0',
+    },
+    connection: { SPRING_KAFKA_BOOTSTRAP_SERVERS: 'kafka:9092' },
+    local: { port: 29092, environment: {}, connection: {} },
+    // KafkaAdmin creates declared topics before the context exits, and would wait on a broker that isn't there.
+    training: ['spring.kafka.admin.auto-create=false'],
+  },
+  {
+    name: 'redis',
+    marker: /\bspring-boot-starter-data-redis\b|\bspring-data-redis\b/,
+    aliases: /redis|valkey|dragonfly|keydb/,
+    image: 'redis:8.10',
+    healthcheck: healthcheck('redis-cli ping | grep -q PONG'),
+    volume: '/data',
+    environment: {},
+    connection: { SPRING_DATA_REDIS_HOST: 'redis', SPRING_DATA_REDIS_PORT: '6379' },
+    local: { port: 6379, environment: {}, connection: {} },
+    training: ['spring.data.redis.lettuce.pool.enabled=false', 'spring.data.redis.jedis.pool.enabled=false'],
+  },
+]
 
 /** The Java version a root's Gradle build gives its toolchain, as text, else '21'. */
 function javaVersion(read) {
