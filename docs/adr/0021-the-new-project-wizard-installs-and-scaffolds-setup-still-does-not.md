@@ -1,6 +1,6 @@
 # The new-project wizard installs and scaffolds; setup still does not
 
-Setup wires up the tools a project already has, but installs none and never edits a build file, because it runs on projects that belong to someone. Starting a new project on the workflow therefore took a page of manual steps in a fixed order: scaffold with shadcn, add Vitest, Testing Library, MSW, Playwright and Stryker with the right config and tsconfig types, commit, then run setup (the README's *Starting a new React SPA*). Each step skipped or misordered surfaced later, as a failing build, a missing skill or silent drift.
+Setup wires up the tools a project already has, but installs none and never edits a build file, because it runs on projects that belong to someone. Starting a new project on the workflow therefore took a page of manual steps in a fixed order: scaffold with shadcn, add Vitest, Testing Library, MSW, Playwright and Stryker with the right config and tsconfig types, commit, then run setup (the README's *Starting a new project*). Each step skipped or misordered surfaced later, as a failing build, a missing skill or silent drift.
 
 So a wizard, `skrymer-ai new`, builds the project, and it may do what setup may not: run the scaffolders, install pinned packages, and write and edit any file. The line holds because of where the wizard acts:
 

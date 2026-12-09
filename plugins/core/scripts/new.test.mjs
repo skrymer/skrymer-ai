@@ -163,8 +163,8 @@ test('the questions offer each stack with its reason, then the name, guessed fro
   // When the wizard asks
   const answers = askAnswers('/work/shop', { ...fake, ...asking }, ask)
 
-  // Then the stack list shows each title and reason against its value, the name starts as the folder's, and the pack's own question follows
-  assert.deepEqual(ask.calls[0].slice(-2), ['Web\tweb', 'API — a backend\tapi'])
+  // Then the stack list shows each title and reason against its value, by title, the name starts as the folder's, and the pack's own question follows
+  assert.deepEqual(ask.calls[0].slice(-2), ['API — a backend\tapi', 'Web\tweb'])
   assert.deepEqual(ask.calls[1].slice(-2), ['--value', 'shop'])
   assert.deepEqual(ask.calls[2].slice(-2), ['PostgreSQL — the default\tpostgres', 'MySQL\tmysql'])
   assert.deepEqual(answers, { name: 'shop', stacks: ['api'], database: 'mysql' })
@@ -306,4 +306,17 @@ test('the confirmation lists the steps by name, starter files folded into one li
 
   // Then each line is short enough for any terminal
   assert.equal(shown, '  • Scaffold\n  • Write 3 starter files\n  • Record the answers')
+})
+
+test('a command older than a stack needs is named, with the version found', () => {
+  // Given a machine whose java is 21, then 25
+  const needs = [{ command: 'java', install: 'install a JDK 25', version: { args: ['-version'], pattern: /version "(\d+)/, minimum: 25 } }]
+  const at = (major) => lacking(needs, { has: () => true, gitEmail: () => 'a@x', readVersion: () => `openjdk version "${major}.0.1" 2025-10-21` })
+
+  // When the machine is checked
+  const [old, current] = [at(21), at(25)]
+
+  // Then only the old one is named
+  assert.deepEqual(old, ['java 25 or newer (found 21): install a JDK 25'])
+  assert.deepEqual(current, [])
 })

@@ -95,12 +95,14 @@ const choose = (ask, header, options) =>
   ask(['choose', '--header', header, '--label-delimiter', '\t', ...options.map(({ label, value, why }) => `${label}${why ? ` — ${why}` : ''}\t${value}`)])
 
 /**
- * The answers, asked with [ask] (gum, or a stand-in): the stack among [creators], the app's name,
+ * The answers, asked with [ask] (gum, or a stand-in): the stack among [creators], listed by title, the app's name,
  * guessed from [projectDir]'s name when that is a valid one, and the stack's own questions.
  * Throws Cancelled when the user backs out.
  */
 export function askAnswers(projectDir, creators, ask = gum) {
-  const options = Object.entries(creators).map(([value, { title, why }]) => ({ label: title, value, why }))
+  const options = Object.entries(creators)
+    .map(([value, { title, why }]) => ({ label: title, value, why }))
+    .sort((a, b) => a.label.localeCompare(b.label))
   const stack = choose(ask, 'What are you building?', options)
   if (stack === null) throw new Cancelled()
   const guess = NAME.test(basename(projectDir)) ? basename(projectDir) : ''
@@ -137,16 +139,28 @@ export const gumIsNew = (output) => {
   return major > GUM_VERSION[0] || (major === GUM_VERSION[0] && minor >= GUM_VERSION[1])
 }
 
+/** What [command] prints for its version with [args], on either stream (`java -version` uses stderr). */
+const versionOf = (command, args) => {
+  const { stdout = '', stderr = '' } = spawnSync(command, args, { encoding: 'utf8' })
+  return `${stdout}${stderr}`
+}
+
 /** Whether [command] is on the PATH. */
 const onPath = (command) => spawnSync('sh', ['-c', `command -v ${command}`], { stdio: 'ignore' }).status === 0
 
 /**
- * What the machine lacks for [needs] (`{ command, install, asking? }`), each with how to install it,
+ * What the machine lacks for [needs] (`{ command, install, asking?, version? }`, a `version` being the
+ * `args` that print it, the `pattern` whose first group is its major and the `minimum`), each with how to install it,
  * skipping gum when nothing is [asking]. Git with no identity can't make the first commit, so that
  * counts too.
  */
-export function lacking(needs, { asking = true, has = onPath, gitEmail = identity, gumVersion = () => spawnSync('gum', ['--version'], { encoding: 'utf8' }).stdout ?? '' } = {}) {
+export function lacking(needs, { asking = true, has = onPath, gitEmail = identity, gumVersion = () => spawnSync('gum', ['--version'], { encoding: 'utf8' }).stdout ?? '', readVersion = versionOf } = {}) {
   const missing = needs.filter((need) => (asking || !need.asking) && !has(need.command)).map(({ command, install }) => `${command}: ${install}`)
+  for (const { command, install, version } of needs) {
+    if (!version || !has(command)) continue
+    const found = Number(version.pattern.exec(readVersion(command, version.args))?.[1])
+    if (!(found >= version.minimum)) missing.push(`${command} ${version.minimum} or newer (found ${found || 'an unknown version'}): ${install}`)
+  }
   if (needs.some(({ command, asking: forAsking }) => command === 'gum' && forAsking) && asking && has('gum') && !gumIsNew(gumVersion()))
     missing.push(`gum ${GUM_VERSION.join('.')} or newer: upgrade it (brew upgrade gum, or your package manager)`)
   if (needs.some(({ command }) => command === 'git') && has('git') && !gitEmail()) missing.push('git has no user.email to commit with: git config --global user.email you@example.com')
