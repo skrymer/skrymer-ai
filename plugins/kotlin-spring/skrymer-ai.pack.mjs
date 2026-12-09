@@ -1,5 +1,23 @@
 import { readFileSync } from 'node:fs'
 
+/** A root's build file, in the order a step by hand names one. */
+const BUILD_FILES = ['build.gradle.kts', 'build.gradle']
+
+/** The monitoring defaults, under a kotlin-spring root. */
+const DEFAULTS = 'src/main/resources/skrymer-ai-defaults.properties'
+
+/**
+ * The app's health check: its readiness probe on the management port the defaults set. The JRE
+ * image has no curl or wget, so bash's /dev/tcp asks it over plain HTTP.
+ */
+const READINESS = {
+  test: ['CMD-SHELL', `bash -c 'exec 3<>/dev/tcp/127.0.0.1/8081 && printf "GET /actuator/health/readiness HTTP/1.0\\r\\n\\r\\n" >&3 && grep -q "\\"status\\":\\"UP\\"" <&3'`],
+  interval: '10s',
+  timeout: '5s',
+  retries: 12,
+  start_period: '30s',
+}
+
 /**
  * The kotlin-spring pack's default rule fragment. Each `path` and TDD glob is relative to a
  * stack root the project config names, so a project states only its roots. `/core:setup`
@@ -28,7 +46,12 @@ import { readFileSync } from 'node:fs'
  * compose file of the project's own, and only the first `relational` one, with its pinned `image`,
  * `healthcheck`, the `volume` path its data lives at, its own `environment` and the app's
  * `connection` settings in the base compose file, and in the local override its published `port`
- * and the dev credentials (`local`). Setup writes each file only when the project lacks it.
+ * and the dev credentials (`local`). The app `service` has a `healthcheck` on its readiness probe.
+ * `files` are the root's other files, given the dependency services it `needs` and the `compose`
+ * files from the root (the project's `own`, or setup's): the monitoring defaults, and with
+ * dependencies the dev config that starts them from the IDE; one the project has without its
+ * `present` lines gets the `todo` instead. `hand` gives the steps by hand for the root, from the
+ * text of every Gradle file in the project (`project`), the root's `files` and `read`. Setup writes each file only when the project lacks it.
  */
 export default {
   container: {
@@ -37,7 +60,20 @@ export default {
     get dockerignore() {
       return readFileSync(new URL('container/dockerignore', import.meta.url), 'utf8')
     },
-    service: { name: 'backend', port: 8080 },
+    service: {
+      name: 'backend',
+      port: 8080,
+      // Set by compose beside the health check that reads them, so tests and the IDE run keep one port.
+      environment: { MANAGEMENT_SERVER_PORT: '8081', MANAGEMENT_ENDPOINT_HEALTH_PROBES_ENABLED: 'true' },
+      healthcheck: READINESS,
+      // Longer than the graceful shutdown phase the defaults set (20s), past compose's 10s default.
+      stopGracePeriod: '30s',
+    },
+    files: ({ needs, compose, own }) => [
+      { path: DEFAULTS, content: readFileSync(new URL('container/skrymer-ai-defaults.properties', import.meta.url), 'utf8') },
+      ...(needs.length && compose.length ? [devConfig(compose, own ? [] : needs)] : []),
+    ],
+    hand: ({ project, files, read, needs }) => [...buildSteps(project, files, needs), ...loadSteps(files, read)],
     build: /(?:^|\/)(?:[^/]+\.gradle(?:\.kts)?|[^/]+\.versions\.toml)$/,
     // Declared below the fragment, so read when asked.
     get dependencies() {
@@ -82,7 +118,7 @@ export default {
     dependency: {
       files: /(?:^|\/)(?:[^/]+\.gradle(?:\.kts)?|[^/]+\.versions\.toml)$/,
       contains: /konsist/i,
-      build: ['build.gradle.kts', 'build.gradle'],
+      build: BUILD_FILES,
       todo:
         'add the Konsist test dependency, testImplementation("com.lemonappdev:konsist:0.18.1"), then run /core:setup ' +
         'again to write the architecture test. A failing architecture test is fixed in the code, or by amending the ' +
@@ -167,6 +203,59 @@ function renderDockerfile(java, dependencies) {
     .replaceAll('{{java}}', java)
     .replace('{{train}}', train)
     .replace('{{aot}}', aot ? '"-XX:AOTCache=app.aot", ' : '')
+}
+
+/**
+ * The dev config at classpath:/config/application.properties, which Spring Boot loads before the app
+ * runs (https://docs.spring.io/spring-boot/reference/features/external-config.html), so its Docker
+ * Compose support, which reads its settings that early, starts only the [needs] from the [compose]
+ * files when the app runs from the IDE or bootRun (all of a compose file of the project's own, whose
+ * services may go by other names, when [needs] is empty)
+ * (https://docs.spring.io/spring-boot/reference/features/dev-services.html). The module is
+ * development only, so the image ignores these keys.
+ */
+function devConfig(compose, needs) {
+  const lines = [`spring.docker.compose.file=${compose.join(',')}`, ...(needs.length ? [`spring.docker.compose.start.arguments=${needs.map(({ name }) => name).join(',')}`] : [])]
+  const content =
+    '# Development only: Spring Boot\'s Docker Compose support starts just the dependency services from the\n' +
+    "# repo's compose files when the app runs from the IDE or bootRun, and connects the app to them.\n" +
+    '# /core:setup writes this file when it is absent, and never rewrites it.\n' +
+    `${lines.join('\n')}\n`
+  return { path: 'src/main/resources/config/application.properties', content, present: /^spring\.docker\.compose\.file\s*=/m, todo: `add the lines that start the dependency services when the app runs from the IDE or bootRun: ${lines.join(' ')}` }
+}
+
+/** The build's file to name in a step by hand, among a root's [files]. */
+const buildFile = (files) => BUILD_FILES.find((file) => files.includes(file)) ?? BUILD_FILES[0]
+
+/**
+ * The step by hand naming what the monitoring defaults and the IDE run need that no Gradle file in
+ * the project ([build], so a catalog or a convention plugin counts) names: the actuator and the Prometheus registry, build info for the info endpoint, and,
+ * with dependency services to start, Docker Compose support. Setup never edits a build.
+ */
+function buildSteps(build, files, needs) {
+  const wanted = [
+    [/spring-boot-starter-actuator/, 'implementation("org.springframework.boot:spring-boot-starter-actuator")'],
+    [/micrometer-registry-prometheus/, 'runtimeOnly("io.micrometer:micrometer-registry-prometheus")'],
+    ...(needs.length ? [[/spring-boot-docker-compose/, 'developmentOnly("org.springframework.boot:spring-boot-docker-compose")']] : []),
+    [/\bbuildInfo\s*\(/, 'springBoot { buildInfo() }'],
+  ]
+  const missing = wanted.filter(([marker]) => !marker.test(build)).map(([, line]) => line)
+  return missing.length ? [{ path: buildFile(files), todo: `add what the monitoring defaults and the IDE run need: ${missing.join(', ')}.` }] : []
+}
+
+/**
+ * The step by hand that loads the defaults, on the root's application class, while no main source
+ * among [files] names them. A root with no application class yet has nothing to annotate.
+ */
+function loadSteps(files, read) {
+  let app
+  for (const file of files.filter((each) => /^src\/main\/.+\.(?:kt|java)$/.test(each))) {
+    const text = read(file) ?? ''
+    if (text.includes('skrymer-ai-defaults.properties')) return []
+    if (!app && /@SpringBootApplication\b/.test(text)) app = file
+  }
+  if (!app) return []
+  return [{ path: app, todo: 'annotate the application class with @PropertySource("classpath:skrymer-ai-defaults.properties") (org.springframework.context.annotation.PropertySource), so the monitoring defaults load below your own config, which overrides any of them.' }]
 }
 
 /**
@@ -256,14 +345,15 @@ const DEPENDENCIES = [
     image: 'apache/kafka:4.4.0',
     healthcheck: healthcheck('/opt/kafka/bin/kafka-broker-api-versions.sh --bootstrap-server localhost:9092 > /dev/null 2>&1', '30s'),
     volume: '/var/lib/kafka/data',
-    // One KRaft node as broker and controller, with no ZooKeeper. Containers reach it at kafka:9092,
-    // and the host at localhost:29092, which only the local override publishes.
+    // One KRaft node as broker and controller, with no ZooKeeper. Containers reach it at kafka:19092,
+    // and the host at localhost:9092, the client default, which only the local override publishes:
+    // Spring Boot's Docker Compose support has no Kafka connection, so the IDE run needs no setting.
     environment: {
       CLUSTER_ID: 'skrymer-ai-local-kraft',
       KAFKA_NODE_ID: '1',
       KAFKA_PROCESS_ROLES: 'broker,controller',
-      KAFKA_LISTENERS: 'PLAINTEXT://:9092,CONTROLLER://:9093,HOST://:29092',
-      KAFKA_ADVERTISED_LISTENERS: 'PLAINTEXT://kafka:9092,HOST://localhost:29092',
+      KAFKA_LISTENERS: 'PLAINTEXT://:19092,CONTROLLER://:9093,HOST://:9092',
+      KAFKA_ADVERTISED_LISTENERS: 'PLAINTEXT://kafka:19092,HOST://localhost:9092',
       KAFKA_LISTENER_SECURITY_PROTOCOL_MAP: 'PLAINTEXT:PLAINTEXT,CONTROLLER:PLAINTEXT,HOST:PLAINTEXT',
       KAFKA_CONTROLLER_LISTENER_NAMES: 'CONTROLLER',
       KAFKA_INTER_BROKER_LISTENER_NAME: 'PLAINTEXT',
@@ -274,8 +364,8 @@ const DEPENDENCIES = [
       KAFKA_TRANSACTION_STATE_LOG_MIN_ISR: '1',
       KAFKA_GROUP_INITIAL_REBALANCE_DELAY_MS: '0',
     },
-    connection: { SPRING_KAFKA_BOOTSTRAP_SERVERS: 'kafka:9092' },
-    local: { port: 29092, environment: {}, connection: {} },
+    connection: { SPRING_KAFKA_BOOTSTRAP_SERVERS: 'kafka:19092' },
+    local: { port: 9092, environment: {}, connection: {} },
     // KafkaAdmin creates declared topics before the context exits, and would wait on a broker that isn't there.
     training: ['spring.kafka.admin.auto-create=false'],
   },

@@ -127,7 +127,7 @@ test('the pack declares its Dockerfile template, its .dockerignore and its app s
   assert.match(on25, /^FROM eclipse-temurin:25-jre$/m)
   assert.match(bare, /^FROM eclipse-temurin:21-jre$/m)
   assert.ok(dockerignore.split('\n').includes('**/build/'))
-  assert.deepEqual(service, { name: 'backend', port: 8080 })
+  assert.deepEqual([service.name, service.port, service.healthcheck.test[0]], ['backend', 8080, 'CMD-SHELL'])
 })
 
 test('each dependency service declares its marker, pinned image, health check, volume and connection settings', () => {
