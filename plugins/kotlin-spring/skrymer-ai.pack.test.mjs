@@ -148,3 +148,30 @@ test('each dependency service declares its marker, pinned image, health check, v
     assert.ok(Number.isInteger(local.port), name)
   }
 })
+
+test('each dashboard query asks for a metric Micrometer emits, and the dashboard covers heap, GC, threads, rate, errors and latency', () => {
+  // Given the pack's dashboard and the metric families a Spring Boot app emitted at /actuator/prometheus
+  const here = dirname(fileURLToPath(import.meta.url))
+  const [dashboard] = pack.container.service.metrics.dashboards
+  const families = readFileSync(join(here, 'container/grafana/micrometer-families.txt'), 'utf8')
+    .split('\n')
+    .flatMap((line) => {
+      const [, name, type] = /^# TYPE (\S+) (\S+)$/.exec(line) ?? []
+      if (!name) return []
+      const series = { histogram: ['_bucket', '_count', '_sum'], summary: ['_count', '_sum'] }[type] ?? ['']
+      return series.map((suffix) => `${name}${suffix}`)
+    })
+
+  // When each panel's queries are read for the metric names they select
+  const panels = JSON.parse(dashboard.content).panels
+  const queries = panels.flatMap(({ targets }) => targets.map(({ expr }) => expr))
+  const names = queries.flatMap((expr) => [...expr.matchAll(/\b([a-z_][a-z0-9_]*)\{/g)].map(([, name]) => name))
+
+  // Then every query selects at least one metric, each one emitted, and the panels cover what the epic names
+  assert.equal(dashboard.name, 'jvm-http.json')
+  for (const expr of queries) assert.match(expr, /\b[a-z_][a-z0-9_]*\{/, expr)
+  for (const name of names) assert.ok(families.includes(name), name)
+  for (const metric of ['jvm_memory_used_bytes', 'jvm_gc_pause_seconds_sum', 'jvm_threads_live_threads', 'http_server_requests_seconds_count', 'http_server_requests_seconds_bucket']) assert.ok(names.includes(metric), metric)
+  assert.ok(queries.some((expr) => expr.includes('histogram_quantile(0.95')) && queries.some((expr) => expr.includes('histogram_quantile(0.99')))
+  assert.ok(queries.some((expr) => expr.includes('outcome="SERVER_ERROR"')))
+})

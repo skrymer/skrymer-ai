@@ -3,6 +3,12 @@ import { readFileSync } from 'node:fs'
 /** A root's build file, in the order a step by hand names one. */
 const BUILD_FILES = ['build.gradle.kts', 'build.gradle']
 
+/** The actuator's port in compose, which its environment sets, its health check reads and Prometheus scrapes. */
+const MANAGEMENT_PORT = 8081
+
+/** The pack's Grafana dashboards, once read. */
+let dashboards
+
 /** The monitoring defaults, under a kotlin-spring root. */
 const DEFAULTS = 'src/main/resources/skrymer-ai-defaults.properties'
 
@@ -11,7 +17,7 @@ const DEFAULTS = 'src/main/resources/skrymer-ai-defaults.properties'
  * image has no curl or wget, so bash's /dev/tcp asks it over plain HTTP.
  */
 const READINESS = {
-  test: ['CMD-SHELL', `bash -c 'exec 3<>/dev/tcp/127.0.0.1/8081 && printf "GET /actuator/health/readiness HTTP/1.0\\r\\n\\r\\n" >&3 && grep -q "\\"status\\":\\"UP\\"" <&3'`],
+  test: ['CMD-SHELL', `bash -c 'exec 3<>/dev/tcp/127.0.0.1/${MANAGEMENT_PORT} && printf "GET /actuator/health/readiness HTTP/1.0\\r\\n\\r\\n" >&3 && grep -q "\\"status\\":\\"UP\\"" <&3'`],
   interval: '10s',
   timeout: '5s',
   retries: 12,
@@ -46,7 +52,8 @@ const READINESS = {
  * compose file of the project's own, and only the first `relational` one, with its pinned `image`,
  * `healthcheck`, the `volume` path its data lives at, its own `environment` and the app's
  * `connection` settings in the base compose file, and in the local override its published `port`
- * and the dev credentials (`local`). The app `service` has a `healthcheck` on its readiness probe.
+ * and the dev credentials (`local`). The app `service` has a `healthcheck` on its readiness probe,
+ * and `metrics`: the port and path Prometheus scrapes, and the Grafana dashboards for them.
  * `files` are the root's other files, given the dependency services it `needs` and the `compose`
  * files from the root (the project's `own`, or setup's): the monitoring defaults, and with
  * dependencies the dev config that starts them from the IDE; one the project has without its
@@ -66,10 +73,20 @@ export default {
       // The API a frontend's server proxies to.
       provides: 'api',
       // Set by compose beside the health check that reads them, so tests and the IDE run keep one port.
-      environment: { MANAGEMENT_SERVER_PORT: '8081', MANAGEMENT_ENDPOINT_HEALTH_PROBES_ENABLED: 'true' },
+      environment: { MANAGEMENT_SERVER_PORT: String(MANAGEMENT_PORT), MANAGEMENT_ENDPOINT_HEALTH_PROBES_ENABLED: 'true' },
       healthcheck: READINESS,
       // Longer than the graceful shutdown phase the defaults set (20s), past compose's 10s default.
       stopGracePeriod: '30s',
+      // Where Prometheus scrapes the app, and the Grafana dashboards written for what it emits.
+      metrics: {
+        port: MANAGEMENT_PORT,
+        path: '/actuator/prometheus',
+        // Read once, when setup first asks, so loading the pack for its rules never needs the file.
+        get dashboards() {
+          dashboards ??= [{ name: 'jvm-http.json', content: readFileSync(new URL('container/grafana/jvm-http.json', import.meta.url), 'utf8') }]
+          return dashboards
+        },
+      },
     },
     files: ({ needs, compose, own }) => [
       { path: DEFAULTS, content: readFileSync(new URL('container/skrymer-ai-defaults.properties', import.meta.url), 'utf8') },
