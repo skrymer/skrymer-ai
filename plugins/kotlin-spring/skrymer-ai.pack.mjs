@@ -1,5 +1,8 @@
 import { readFileSync } from 'node:fs'
 
+/** The Konsist the architecture tests are written against. */
+const KONSIST_VERSION = '0.18.1'
+
 /** A root's build file, in the order a step by hand names one. */
 const BUILD_FILES = ['build.gradle.kts', 'build.gradle']
 
@@ -74,8 +77,37 @@ const READINESS = {
  * dependencies the dev config that starts them from the IDE; one the project has without its
  * `present` lines gets the `todo` instead. `hand` gives the steps by hand for the root, from the
  * text of every Gradle file in the project (`project`), the root's `files` and `read`. Setup writes each file only when the project lacks it.
+ *
+ * `create` is how the new-project wizard starts a Spring Boot backend in an empty root, on the
+ * database the user picks: Spring Initializr generates it (Kotlin, Gradle's Kotlin DSL, the current
+ * Boot, Java 25), with the database's driver and Flyway and Testcontainers modules among its
+ * dependencies, and the wizard then makes the edits setup would list by hand: detekt and Konsist in
+ * the build, build info, and the application class loading the monitoring defaults. Initializr's
+ * compose file goes, so setup writes the whole stack's.
  */
 export default {
+  create: {
+    title: 'Spring Boot backend',
+    why: 'Kotlin on Spring Boot, Flyway migrations on the database you pick, monitored from the first run',
+    needs: [
+      { command: 'curl', install: 'install curl from your package manager' },
+      // Initializr pins Gradle's toolchain to 25 and adds no resolver to download one, so the hook's first build needs it installed.
+      { command: 'java', install: 'install a JDK 25, such as with sdk install java 25-tem (https://sdkman.io)', version: { args: ['-version'], pattern: /version "(\d+)/, minimum: 25 } },
+      { command: 'docker', install: 'install Docker, which the tests run their database in (https://docs.docker.com/engine/install/)' },
+    ],
+    questions: [
+      {
+        key: 'database',
+        header: 'Which database?',
+        options: [
+          { label: 'PostgreSQL', value: 'postgres', why: 'the default: the widest SQL and the richest types' },
+          { label: 'MySQL', value: 'mysql' },
+          { label: 'MariaDB', value: 'mariadb' },
+        ],
+      },
+    ],
+    steps: createSteps,
+  },
   container: {
     dockerfile: (read, dependencies) => renderDockerfile(javaVersion(read), dependencies),
     // A root naming Spring Boot without applying its plugin, such as a library on its BOM, has no boot jar to run.
@@ -164,7 +196,7 @@ export default {
       contains: /konsist/i,
       build: BUILD_FILES,
       todo:
-        'add the Konsist test dependency, testImplementation("com.lemonappdev:konsist:0.18.1"), then run /core:setup ' +
+        `add the Konsist test dependency, testImplementation("com.lemonappdev:konsist:${KONSIST_VERSION}"), then run /core:setup ` +
         'again to write the architecture test. A failing architecture test is fixed in the code, or by amending the ' +
         'architecture ADR; never by weakening the test.',
     },
@@ -296,7 +328,8 @@ function buildSteps(build, files, needs) {
     [/spring-boot-starter-actuator/, 'implementation("org.springframework.boot:spring-boot-starter-actuator")'],
     [/micrometer-registry-prometheus/, 'runtimeOnly("io.micrometer:micrometer-registry-prometheus")'],
     ...(needs.length ? [[/spring-boot-docker-compose/, 'developmentOnly("org.springframework.boot:spring-boot-docker-compose")']] : []),
-    [/\bbuildInfo\s*\(/, 'springBoot { buildInfo() }'],
+    // `buildInfo()` or `buildInfo { … }`, such as with the time excluded.
+    [/\bbuildInfo\s*[({]/, 'springBoot { buildInfo() }'],
   ]
   const missing = wanted.filter(([marker]) => !marker.test(build)).map(([, line]) => line)
   return missing.length ? [{ path: buildFile(files), todo: `add what the monitoring defaults and the IDE run need: ${missing.join(', ')}.` }] : []
@@ -596,3 +629,123 @@ const packageOf = (text) => /^package\s+([\w.]+)/m.exec(text)?.[1] ?? ''
 const qualify = (pkg, name) => (pkg ? `${pkg}.${name}` : name)
 const ENTITIES = { lt: '<', gt: '>', amp: '&', quot: '"', apos: "'" }
 const decode = (text) => text.replace(/&(lt|gt|amp|quot|apos);/g, (_, name) => ENTITIES[name])
+
+/** The detekt the wizard adds, and the Kotlin it was compiled with, which its own classpath must keep. */
+const DETEKT = { version: '2.0.0-alpha.7', kotlin: '2.4.10' }
+
+/** The Initializr dependency of each database the wizard offers. */
+const INITIALIZR_DATABASES = { postgres: 'postgresql', mysql: 'mysql', mariadb: 'mariadb' }
+
+/** The Initializr dependencies every backend gets, besides its database's. */
+export const INITIALIZR_DEPENDENCIES = ['web', 'actuator', 'prometheus', 'docker-compose', 'flyway', 'testcontainers']
+
+/** Where the download sits while it is unpacked. */
+const DOWNLOAD = '.skrymer-initializr.tgz'
+
+/** The package of the app [name]: its letters and digits, after a letter. */
+export const appPackage = (name) => `com.example.${name.replaceAll('-', '').replace(/^(\d)/, 'app$1')}`
+
+/** The Initializr request for the app [name] on [database]. */
+export function initializrUrl(name, database) {
+  const query = new URLSearchParams({
+    type: 'gradle-project-kotlin',
+    language: 'kotlin',
+    javaVersion: '25',
+    groupId: 'com.example',
+    artifactId: name,
+    name,
+    packageName: appPackage(name),
+    // A fixed class name, so the edits below know its file.
+    applicationName: 'Application',
+    dependencies: [...INITIALIZR_DEPENDENCIES, INITIALIZR_DATABASES[database]].join(','),
+  })
+  return `https://start.spring.io/starter.tgz?${query}`
+}
+
+/** The steps that build the backend [name] on [database] in an empty root. */
+function createSteps({ name, database }) {
+  const source = (dir, file) => `src/${dir}/kotlin/${appPackage(name).replaceAll('.', '/')}/${file}`
+  return [
+    { name: 'Generate the app with Spring Initializr', run: ['curl', '--fail', '--silent', '--show-error', '--location', '--output', DOWNLOAD, initializrUrl(name, database)] },
+    // GNU tar warns of each libarchive header keyword it skips; the warnings show only when the unpacking fails.
+    { name: 'Unpack it', run: ['sh', '-c', 'tar -xzf "$0" 2>/dev/null || tar -xzf "$0"', DOWNLOAD] },
+    // Setup writes the compose files for the whole stack, which it does only while the project has none of its own.
+    { name: 'Remove the download, and Initializr’s compose file for setup’s', run: ['rm', '-f', DOWNLOAD, 'compose.yaml', 'HELP.md'] },
+    { name: 'Add detekt, Konsist and build info to the build', edit: 'build.gradle.kts', change: withWorkflowBuild },
+    { name: 'Load the monitoring defaults, and pass main’s arguments on', edit: source('main', 'Application.kt'), change: withDefaults },
+    { name: 'Say what the context test checks', edit: source('test', 'ApplicationTests.kt'), change: withContextComment },
+    { name: 'Pin the test database’s image to compose’s', edit: source('test', 'TestcontainersConfiguration.kt'), change: (text) => withPinnedImage(text, database) },
+    // The first Gradle run downloads Gradle and the build's plugins; here it is a step of its own, not hidden in the commit's hook.
+    { name: 'Download Gradle and run detekt once', run: ['./gradlew', '--quiet', 'detekt'] },
+  ]
+}
+
+/** Throws naming [file] when [pattern] isn't in [text], since Initializr's template changed. */
+function expect(text, pattern, file) {
+  if (!pattern.test(text)) throw new Error(`${file} has no ${pattern}; Initializr's template changed`)
+}
+
+/**
+ * [text], Initializr's build.gradle.kts, with detekt's plugin, Konsist for the architecture test,
+ * build info for the info endpoint (without the build time, which would rerun every test task), and detekt kept on the Kotlin it was compiled with: Spring's
+ * dependency management aligns every Kotlin artifact to the build's, and detekt then refuses to run
+ * (https://detekt.dev/docs/gettingstarted/gradle#dependencies).
+ */
+export function withWorkflowBuild(text) {
+  const plugin = /^(\s*)id\("io\.spring\.dependency-management"\).*$/m
+  const tests = /^(\s*)testImplementation\("org\.springframework\.boot:spring-boot-testcontainers"\)$/m
+  expect(text, plugin, 'build.gradle.kts')
+  expect(text, tests, 'build.gradle.kts')
+  return `${text
+    .replace(plugin, (line, indent) => `${line}\n${indent}id("dev.detekt") version "${DETEKT.version}"`)
+    .replace(tests, (line, indent) => `${line}\n${indent}testImplementation("com.lemonappdev:konsist:${KONSIST_VERSION}")`)
+    .trimEnd()}
+
+// Without the time, build-info.properties changes only with the version, so an unchanged build stays up to date.
+springBoot {
+\tbuildInfo {
+\t\texcludes.set(setOf("time"))
+\t}
+}
+
+// Spring's dependency management aligns every Kotlin artifact to the build's; detekt runs only on the one it was compiled with.
+configurations.matching { it.name == "detekt" }.all {
+\tresolutionStrategy.eachDependency {
+\t\tif (requested.group == "org.jetbrains.kotlin") useVersion("${DETEKT.kotlin}")
+\t}
+}
+`
+}
+
+/**
+ * [text], the application class, loading the monitoring defaults below the app's own config, and
+ * its `main` taking its arguments as a vararg, which it passes on without the copy detekt's
+ * SpreadOperator reports for an array.
+ */
+export function withDefaults(text) {
+  const app = /^@SpringBootApplication$/m
+  const main = /^fun main\(args: Array<String>\)/m
+  const imports = /^(import org\.springframework\.boot\.runApplication)$/m
+  for (const pattern of [app, main, imports]) expect(text, pattern, 'the application class')
+  return text
+    .replace(imports, '$1\nimport org.springframework.context.annotation.PropertySource')
+    .replace(app, '@SpringBootApplication\n@PropertySource("classpath:skrymer-ai-defaults.properties")')
+    .replace(main, 'fun main(vararg args: String)')
+}
+
+/**
+ * [text], Initializr's Testcontainers configuration, starting [database]'s image at the release
+ * compose and the migration test run, not `latest`, which moves to a new major on its own.
+ */
+export function withPinnedImage(text, database) {
+  const latest = new RegExp(`"${database}:latest"`)
+  expect(text, latest, 'the Testcontainers configuration')
+  return text.replace(latest, `"${DEPENDENCIES.find(({ name }) => name === database).image}"`)
+}
+
+/** [text], Initializr's context test, its empty body saying what it checks, which detekt asks of an empty block. */
+export function withContextComment(text) {
+  const empty = /fun contextLoads\(\) \{\s*\}/
+  expect(text, empty, 'the context test')
+  return text.replace(empty, 'fun contextLoads() {\n\t\t// Starting the context, on the test database, is the check.\n\t}')
+}

@@ -127,8 +127,9 @@ class ArchitectureTest {
                 "api, persistence or messaging. Listen for the other domain's event with an " +
                 "@ApplicationModuleListener instead."
         const val BROKER_OUTSIDE_MESSAGING =
-            "Within a domain, only messaging imports a broker client: the broker stays at the edge. Publish a domain event in the " +
-                "command's transaction, and move the sending to messaging, which externalizes it from the registry."
+            "Within a domain, only messaging imports a broker client: the broker stays at the edge. " +
+                "Publish a domain event in the command's transaction, and move the sending to messaging, " +
+                "which externalizes it from the registry."
         const val DOMAIN_IN_SHARED =
             "shared depends on no domain. Move the type that needs a domain into that domain, " +
                 "or what it needs into shared."

@@ -3,7 +3,7 @@ import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
-import pack from './skrymer-ai.pack.mjs'
+import pack, { INITIALIZR_DEPENDENCIES, appPackage, initializrUrl, withContextComment, withDefaults, withPinnedImage, withWorkflowBuild } from './skrymer-ai.pack.mjs'
 
 const { targets, survivors } = pack.mutation
 
@@ -174,4 +174,156 @@ test('each dashboard query asks for a metric Micrometer emits, and the dashboard
   for (const metric of ['jvm_memory_used_bytes', 'jvm_gc_pause_seconds_sum', 'jvm_threads_live_threads', 'http_server_requests_seconds_count', 'http_server_requests_seconds_bucket']) assert.ok(names.includes(metric), metric)
   assert.ok(queries.some((expr) => expr.includes('histogram_quantile(0.95')) && queries.some((expr) => expr.includes('histogram_quantile(0.99')))
   assert.ok(queries.some((expr) => expr.includes('outcome="SERVER_ERROR"')))
+})
+
+/** The parts of Initializr's build.gradle.kts the wizard edits, as Initializr writes them. */
+const INITIALIZR_BUILD = `plugins {
+\tkotlin("jvm") version "2.4.21"
+\tid("org.springframework.boot") version "4.2.0"
+\tid("io.spring.dependency-management") version "1.1.7"
+}
+
+dependencies {
+\ttestImplementation("org.springframework.boot:spring-boot-testcontainers")
+}
+`
+
+test('the wizard asks which database, PostgreSQL first, and needs a JDK, Docker and curl', () => {
+  // Given the kotlin-spring pack's create hook
+  const { questions, needs } = pack.create
+
+  // When the wizard reads its question and needs
+  const [database] = questions
+
+  // Then it offers the three relational databases, recommending PostgreSQL, and names what the build runs on
+  assert.deepEqual(database.options.map(({ value }) => value), ['postgres', 'mysql', 'mariadb'])
+  assert.match(database.options[0].why, /default/)
+  assert.deepEqual(needs.map(({ command }) => command), ['curl', 'java', 'docker'])
+})
+
+for (const [database, driver] of [['postgres', 'postgresql'], ['mysql', 'mysql'], ['mariadb', 'mariadb']]) {
+  test(`a backend on ${database} is generated with its driver, Flyway and Testcontainers, then edited in place`, () => {
+    // Given answers for a backend called my-shop on the database
+    const answers = { name: 'my-shop', stacks: ['kotlin-spring'], database }
+
+    // When the wizard plans it
+    const steps = pack.create.steps(answers)
+    const query = new URL(steps[0].run.at(-1)).searchParams
+
+    // Then Initializr generates a Kotlin Gradle project on Java 25 with the database's driver, and the edits name its files
+    assert.equal(query.get('type'), 'gradle-project-kotlin')
+    assert.equal(query.get('javaVersion'), '25')
+    assert.deepEqual(query.get('dependencies').split(','), [...INITIALIZR_DEPENDENCIES, driver])
+    assert.deepEqual(steps.filter((step) => step.edit).map((step) => step.edit), [
+      'build.gradle.kts',
+      'src/main/kotlin/com/example/myshop/Application.kt',
+      'src/test/kotlin/com/example/myshop/ApplicationTests.kt',
+      'src/test/kotlin/com/example/myshop/TestcontainersConfiguration.kt',
+    ])
+    assert.deepEqual(steps.at(-1).run, ['./gradlew', '--quiet', 'detekt'])
+    assert.ok(steps.some((step) => step.run?.includes('compose.yaml')), "Initializr's compose file is removed for setup's")
+  })
+}
+
+test('an app name starting with a digit still makes a package', () => {
+  // Given a name Kotlin can't start a package with
+  const name = '2shop'
+
+  // When its package is made
+  const made = appPackage(name)
+
+  // Then it starts with a letter
+  assert.equal(made, 'com.example.app2shop')
+})
+
+test('the build gains detekt, Konsist and build info, with detekt kept on its own Kotlin', () => {
+  // Given Initializr's build
+
+  // When the wizard edits it
+  const edited = withWorkflowBuild(INITIALIZR_BUILD)
+
+  // Then each line is added in its block, and detekt's configuration pins its Kotlin
+  assert.match(edited, /id\("io\.spring\.dependency-management"\) version "1\.1\.7"\n\tid\("dev\.detekt"\) version "/)
+  assert.match(edited, /spring-boot-testcontainers"\)\n\ttestImplementation\("com\.lemonappdev:konsist:/)
+  assert.match(edited, /springBoot \{\n\tbuildInfo \{\n\t\texcludes\.set\(setOf\("time"\)\)/)
+  assert.match(edited, /it\.name == "detekt"[\s\S]*useVersion\("2\.4\.10"\)/)
+})
+
+test('a changed Initializr template stops the edit, naming the file', () => {
+  // Given a build without the dependency-management plugin
+  const changed = INITIALIZR_BUILD.replace(/\tid\("io\.spring\.dependency-management"\).*\n/, '')
+
+  // When the wizard edits it
+  const editing = () => withWorkflowBuild(changed)
+
+  // Then it fails, naming the build file
+  assert.throws(editing, /build\.gradle\.kts has no .*Initializr's template changed/)
+})
+
+test('the application class loads the defaults and passes main its arguments as a vararg', () => {
+  // Given Initializr's application class
+  const app = 'package com.example.shop\n\nimport org.springframework.boot.autoconfigure.SpringBootApplication\nimport org.springframework.boot.runApplication\n\n@SpringBootApplication\nclass Application\n\nfun main(args: Array<String>) {\n\trunApplication<Application>(*args)\n}\n'
+
+  // When the wizard edits it
+  const edited = withDefaults(app)
+
+  // Then the import follows runApplication's, the annotation the class's, and main takes a vararg
+  assert.match(edited, /import org\.springframework\.boot\.runApplication\nimport org\.springframework\.context\.annotation\.PropertySource\n/)
+  assert.match(edited, /@SpringBootApplication\n@PropertySource\("classpath:skrymer-ai-defaults\.properties"\)\nclass Application/)
+  assert.match(edited, /fun main\(vararg args: String\)/)
+})
+
+test('the empty context test says what it checks', () => {
+  // Given Initializr's context test
+  const tests = '\t@Test\n\tfun contextLoads() {\n\t}\n'
+
+  // When the wizard edits it
+  const edited = withContextComment(tests)
+
+  // Then its body holds a comment, which detekt takes for an intended empty block
+  assert.match(edited, /fun contextLoads\(\) \{\n\t\t\/\/ .+\n\t\}/)
+})
+
+test('every dependency the wizard asks Initializr for is in its metadata', async (t) => {
+  // Given Initializr's current metadata, when it can be reached
+  let metadata
+  try {
+    const response = await fetch('https://start.spring.io', { headers: { Accept: 'application/vnd.initializr.v2.2+json' }, signal: AbortSignal.timeout(10000) })
+    if (!response.ok) throw new Error(`HTTP ${response.status}`)
+    metadata = await response.json()
+  } catch (error) {
+    t.skip(`start.spring.io unavailable (${error.message})`)
+    return
+  }
+
+  // When the wizard's requests are read for each database
+  const listed = new Set(metadata.dependencies.values.flatMap((group) => group.values.map(({ id }) => id)))
+  const asked = pack.create.questions[0].options.flatMap(({ value }) => new URL(initializrUrl('shop', value)).searchParams.get('dependencies').split(','))
+
+  // Then Initializr lists each one, and the project type and Java version
+  assert.deepEqual([...new Set(asked)].filter((id) => !listed.has(id)), [])
+  assert.ok(metadata.type.values.some(({ id }) => id === 'gradle-project-kotlin'))
+  assert.ok(metadata.javaVersion.values.some(({ id }) => id === '25'))
+})
+
+test('the test database runs the image compose pins, not latest', () => {
+  // Given Initializr's Testcontainers configuration for MySQL
+  const config = '\t\treturn MySQLContainer(DockerImageName.parse("mysql:latest"))\n'
+
+  // When the wizard pins it
+  const pinned = withPinnedImage(config, 'mysql')
+
+  // Then it runs the release line compose runs
+  assert.match(pinned, /parse\("mysql:8\.4"\)/)
+})
+
+test('the build info setup asks for counts with the time excluded', () => {
+  // Given a build whose buildInfo takes a block
+  const project = 'springBoot { buildInfo { excludes.set(setOf("time")) } }\nspring-boot-starter-actuator micrometer-registry-prometheus'
+
+  // When setup asks what is left by hand
+  const hand = pack.container.hand({ project, files: ['build.gradle.kts'], read: () => project, needs: [] })
+
+  // Then nothing about build info is
+  assert.ok(!hand.some(({ todo }) => /buildInfo/.test(todo)))
 })
