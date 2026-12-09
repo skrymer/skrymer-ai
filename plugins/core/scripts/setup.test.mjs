@@ -130,7 +130,7 @@ test('applying the plan writes all but the settings, which Claude Code protects,
   assert.equal(applied.status, 0, applied.stderr)
   assert.equal(
     applied.stdout,
-    'Wrote .claude/skrymer-ai.config.mjs, CLAUDE.md, CONTEXT.md, docs/adr/0001-architecture.md, api/src/test/kotlin/ArchitectureTest.kt, api/Dockerfile, api/.dockerignore, api/src/main/resources/skrymer-ai-defaults.properties, compose.yaml, compose.override.yaml, .githooks/pre-commit, .github/workflows/skrymer-ai.yml.\n' +
+    'Wrote .claude/skrymer-ai.config.mjs, CLAUDE.md, CONTEXT.md, docs/adr/0001-architecture.md, api/src/test/kotlin/ArchitectureTest.kt, api/Dockerfile, api/.dockerignore, api/src/main/resources/skrymer-ai-defaults.properties, monitoring/prometheus.yml, monitoring/grafana/provisioning/datasources/prometheus.yaml, monitoring/grafana/provisioning/dashboards/dashboards.yaml, monitoring/grafana/dashboards/jvm-http.json, compose.yaml, compose.override.yaml, .githooks/pre-commit, .github/workflows/skrymer-ai.yml.\n' +
       'Left .claude/settings.json: Claude Code protects it, so write it with the Write tool and the content `plan --json` gives.\n'
   )
   assert.deepEqual(planOf(repo).changes.map((change) => change.path), ['.claude/settings.json'])
@@ -767,7 +767,57 @@ const composeBase = (...services) =>
   'services:\n' +
   services
     .map(([name, context]) => `  ${name}:\n    build:\n      context: ${context}\n${APP_ENVIRONMENT}${APP_HEALTHCHECK}    stop_grace_period: 30s\n`)
-    .join('')
+    .join('') +
+  MONITORING_BASE
+
+/** The Prometheus and Grafana services and volumes the base compose file ends with once a backend exposes metrics. */
+const MONITORING_BASE = `  prometheus:
+    image: prom/prometheus:v3.16.0
+    volumes:
+      - "./monitoring/prometheus.yml:/etc/prometheus/prometheus.yml:ro"
+      - "prometheus-data:/prometheus"
+    healthcheck:
+      test:
+        - "CMD-SHELL"
+        - "wget -q --spider http://127.0.0.1:9090/-/ready || exit 1"
+      interval: 10s
+      timeout: 5s
+      retries: 6
+      start_period: 10s
+  grafana:
+    image: grafana/grafana:13.3.2
+    volumes:
+      - "./monitoring/grafana/provisioning:/etc/grafana/provisioning:ro"
+      - "./monitoring/grafana/dashboards:/var/lib/grafana/dashboards:ro"
+      - "grafana-data:/var/lib/grafana"
+    depends_on:
+      prometheus:
+        condition: service_healthy
+    healthcheck:
+      test:
+        - "CMD-SHELL"
+        - "wget -q --spider http://127.0.0.1:3000/api/health || exit 1"
+      interval: 10s
+      timeout: 5s
+      retries: 6
+      start_period: 20s
+volumes:
+  prometheus-data: {}
+  grafana-data: {}
+`
+
+/** The local override's Prometheus and Grafana entries: their ports on the loopback, and Grafana's dev login. */
+const MONITORING_OVERRIDE = `  prometheus:
+    ports:
+      - "127.0.0.1:9090:9090"
+  grafana:
+    ports:
+      - "127.0.0.1:3000:3000"
+    environment:
+      GF_SECURITY_ADMIN_PASSWORD: admin
+      GF_AUTH_ANONYMOUS_ENABLED: "true"
+      GF_AUTH_ANONYMOUS_ORG_ROLE: Viewer
+`
 
 /** The environment the kotlin-spring pack gives its app service: the management port and probes its health check reads. */
 const APP_ENVIRONMENT = '    environment:\n      MANAGEMENT_SERVER_PORT: "8081"\n      MANAGEMENT_ENDPOINT_HEALTH_PROBES_ENABLED: "true"\n'
@@ -777,7 +827,8 @@ const composeOverride = (...services) =>
   '# Local runs only: docker compose up merges this file over compose.yaml by default.\n' +
   '# /core:setup writes this file when it is absent, and never rewrites it.\n' +
   'services:\n' +
-  services.map(([name, host, port]) => `  ${name}:\n    ports:\n      - "127.0.0.1:${host}:${port}"\n`).join('')
+  services.map(([name, host, port]) => `  ${name}:\n    ports:\n      - "127.0.0.1:${host}:${port}"\n`).join('') +
+  MONITORING_OVERRIDE
 
 test('a kotlin-spring root gets a Dockerfile and .dockerignore, and the repo top a base compose file and local override running it', () => {
   // Given a Spring Boot root at api/ whose build names no toolchain
@@ -1278,6 +1329,81 @@ test('a react root’s own Dockerfile, .dockerignore or nginx config is left alo
   for (const file of ['Dockerfile', '.dockerignore', 'nginx.conf']) assert.equal(changeTo(plan, `web/${file}`), undefined, file)
 })
 
+test('a project with a backend gets Prometheus scraping each backend’s management port and Grafana provisioned with it and the dashboard', async () => {
+  // Given two Spring Boot roots
+  const repo = fixtureRepo({ 'api/build.gradle.kts': SPRING_BUILD, 'worker/build.gradle.kts': SPRING_BUILD })
+
+  // When the planner plans
+  const plan = planOf(repo)
+
+  // Then the scrape config has a job per backend on its management port and the actuator's path
+  const scrape = changeTo(plan, 'monitoring/prometheus.yml')?.after ?? ''
+  for (const app of ['api', 'worker']) {
+    assert.match(scrape, new RegExp(`- job_name: ${app}\\n    metrics_path: /actuator/prometheus\\n    static_configs:\\n      - targets:\\n          - "${app}:8081"`), app)
+  }
+  // And Grafana gets Prometheus as its default data source and a provider for the pack's dashboard, which is written beside it
+  assert.match(changeTo(plan, 'monitoring/grafana/provisioning/datasources/prometheus.yaml')?.after ?? '', /type: prometheus\n\s+uid: prometheus\n\s+url: "http:\/\/prometheus:9090"\n\s+isDefault: true/)
+  assert.match(changeTo(plan, 'monitoring/grafana/provisioning/dashboards/dashboards.yaml')?.after ?? '', /path: \/var\/lib\/grafana\/dashboards/)
+  const [dashboard] = (await import(join(PLUGINS, 'kotlin-spring', 'skrymer-ai.pack.mjs'))).default.container.service.metrics.dashboards
+  assert.equal(changeTo(plan, 'monitoring/grafana/dashboards/jvm-http.json')?.after, dashboard.content)
+  // And the base compose file runs both from pinned images, with health checks and volumes, Grafana after Prometheus is healthy
+  const base = changeTo(plan, 'compose.yaml').after
+  assert.match(serviceIn(base, 'prometheus'), /^    image: prom\/prometheus:v3\.16\.0$/m)
+  assert.ok(serviceIn(base, 'prometheus').includes('      - "./monitoring/prometheus.yml:/etc/prometheus/prometheus.yml:ro"'))
+  assert.match(serviceIn(base, 'grafana'), /^    image: grafana\/grafana:13\.3\.2$/m)
+  assert.match(serviceIn(base, 'grafana'), /^    depends_on:\n      prometheus:\n        condition: service_healthy$/m)
+  for (const service of ['prometheus', 'grafana']) assert.match(serviceIn(base, service), /^    healthcheck:$/m, service)
+  // And only the local override publishes their ports, on the loopback, with Grafana's dev login there too
+  for (const service of ['prometheus', 'grafana']) assert.doesNotMatch(serviceIn(base, service), /ports:/, service)
+  const override = changeTo(plan, 'compose.override.yaml').after
+  assert.ok(serviceIn(override, 'prometheus').includes('      - "127.0.0.1:9090:9090"'))
+  assert.ok(serviceIn(override, 'grafana').includes('      - "127.0.0.1:3000:3000"'))
+  assert.match(serviceIn(override, 'grafana'), /^      GF_SECURITY_ADMIN_PASSWORD: admin$/m)
+  assert.doesNotMatch(base, /GF_SECURITY_ADMIN_PASSWORD/)
+})
+
+test('a project with no backend gets no monitoring stack, and monitoring files the project has are left alone', () => {
+  // Given a React app alone, and a backend whose scrape config was edited
+  const front = fixtureRepo(under('web', VITE_APP))
+  const edited = fixtureRepo({ 'api/build.gradle.kts': SPRING_BUILD, 'monitoring/prometheus.yml': 'scrape_configs: []\n' })
+
+  // When each plans
+  const [a, b] = [front, edited].map(planOf)
+
+  // Then the first plans no monitoring file or service, and the second keeps its scrape config
+  assert.deepEqual(a.changes.map(({ path }) => path).filter((path) => path.startsWith('monitoring/')), [])
+  assert.equal(serviceIn(changeTo(a, 'compose.yaml').after, 'prometheus'), null)
+  assert.equal(changeTo(b, 'monitoring/prometheus.yml'), undefined)
+})
+
+test('an app named like a monitoring service is renumbered, and a compose file of the project’s own gets no monitoring files', () => {
+  // Given a Spring Boot root in a folder named grafana, and a backend with a compose file of the project's own that mounts ./monitoring/
+  const named = fixtureRepo({ 'grafana/build.gradle.kts': SPRING_BUILD })
+  const own = fixtureRepo({ 'api/build.gradle.kts': SPRING_BUILD, 'compose.yaml': 'services:\n  alerts:\n    image: prom/alertmanager\n    volumes:\n      - ./monitoring/alertmanager.yml:/etc/alertmanager/alertmanager.yml\n' })
+
+  // When each plans
+  const [a, b] = [named, own].map(planOf)
+
+  // Then the app keeps its own service beside Grafana, and the project's own compose file gets nothing it doesn't mount
+  assert.match(serviceIn(changeTo(a, 'compose.yaml').after, 'grafana-2'), /^      context: grafana$/m)
+  assert.match(serviceIn(changeTo(a, 'compose.yaml').after, 'grafana'), /^    image: grafana\/grafana:/m)
+  assert.deepEqual(b.changes.map(({ path }) => path).filter((path) => path.startsWith('monitoring/')), [])
+})
+
+test('check reports a monitoring file missing beside a compose file that mounts it', () => {
+  // Given an adopted backend whose scrape config and dashboard are then deleted
+  const repo = fixtureRepo({ 'api/build.gradle.kts': SPRING_BUILD, 'docs/adr/0001-architecture.md': CHOSEN_ADR })
+  adopt(repo)
+  for (const path of ['monitoring/prometheus.yml', 'monitoring/grafana/dashboards/jvm-http.json']) rmSync(join(repo, path))
+
+  // When it is checked
+  const result = runSetup(repo, 'check')
+
+  // Then each is named for setup to create
+  assert.equal(result.status, 1)
+  for (const path of ['monitoring/prometheus.yml', 'monitoring/grafana/dashboards/jvm-http.json']) assert.ok(result.stdout.includes(`- ${path}: setup would create it.\n`), result.stdout)
+})
+
 test('a project whose stacks declare no architecture gets no architecture ADR', () => {
   // Given a repo holding only a Playwright config
   const repo = fixtureRepo({ 'playwright.config.ts': '' })
@@ -1460,7 +1586,7 @@ test('a file setup cannot read, such as settings a sandbox hides, is reported wh
   assert.deepEqual(plan.unreadable, [{ path: '.claude/settings.json', code: 'EACCES' }])
   assert.deepEqual(
     plan.changes.map((change) => change.path),
-    ['.claude/skrymer-ai.config.mjs', 'CLAUDE.md', 'CONTEXT.md', 'docs/adr/0001-architecture.md', 'src/test/kotlin/ArchitectureTest.kt', 'Dockerfile', '.dockerignore', 'src/main/resources/skrymer-ai-defaults.properties', 'compose.yaml', 'compose.override.yaml', '.githooks/pre-commit', '.github/workflows/skrymer-ai.yml']
+    ['.claude/skrymer-ai.config.mjs', 'CLAUDE.md', 'CONTEXT.md', 'docs/adr/0001-architecture.md', 'src/test/kotlin/ArchitectureTest.kt', 'Dockerfile', '.dockerignore', 'src/main/resources/skrymer-ai-defaults.properties', 'monitoring/prometheus.yml', 'monitoring/grafana/provisioning/datasources/prometheus.yaml', 'monitoring/grafana/provisioning/dashboards/dashboards.yaml', 'monitoring/grafana/dashboards/jvm-http.json', 'compose.yaml', 'compose.override.yaml', '.githooks/pre-commit', '.github/workflows/skrymer-ai.yml']
   )
 })
 

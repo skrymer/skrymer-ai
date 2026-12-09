@@ -309,6 +309,9 @@ function architectureTests(projectDir, files, stacks, packs, adr, unreadable) {
 const COMPOSE_BASES = ['compose.yaml', 'compose.yml', 'docker-compose.yaml', 'docker-compose.yml']
 const COMPOSE_OVERRIDES = ['compose.override.yaml', 'compose.override.yml', 'docker-compose.override.yaml', 'docker-compose.override.yml']
 
+/** What every compose file setup writes says, so a later run knows it as setup's. */
+const COMPOSE_OWNED = '/core:setup writes this file when it is absent'
+
 const COMPOSE_BASE_HEADER = `# The app and the services it needs. compose.override.yaml adds what only local runs need;
 # /core:setup writes this file when it is absent, and never rewrites it.
 services:
@@ -361,10 +364,11 @@ function containers(projectDir, stacks, packs, place, hand) {
     }
   }
   if (!apps.length) return files
-  // An app takes the next number when a dependency service has its name.
-  for (const app of apps.filter(({ name }) => dependencies.has(name))) {
+  // An app takes the next number when a dependency or monitoring service has its name.
+  const reserved = (name) => dependencies.has(name) || MONITORING_SERVICES.includes(name)
+  for (const app of apps.filter(({ name }) => reserved(name))) {
     let n = 2
-    while (dependencies.has(`${app.name}-${n}`) || apps.some(({ name }) => name === `${app.name}-${n}`)) n++
+    while (reserved(`${app.name}-${n}`) || apps.some(({ name }) => name === `${app.name}-${n}`)) n++
     app.name = `${app.name}-${n}`
   }
   // The apps an app's service waits for and reaches: those that provide what it is the upstream of, such as a frontend's API.
@@ -390,11 +394,15 @@ function containers(projectDir, stacks, packs, place, hand) {
     if (!projectBuild.has(container)) projectBuild.set(container, projectFiles(projectDir).filter((file) => container.build?.test(file)).map((file) => readIn(projectDir)(file) ?? '').join('\n'))
     hand.push(...(container.hand?.({ project: projectBuild.get(container), files: inRoot, read, needs }) ?? []).map(({ path, todo }) => ({ path: join(root, path), todo })))
   }
+  const at = (name) => relative(projectDir, join(place.top, name))
+  const observed = apps.filter(({ service }) => service.metrics)
+  // The monitoring files go with compose files setup writes now, or wrote before (its header says so).
+  const setups = own && dirname(own) === place.top && readIn(place.top)(basename(own))?.includes(COMPOSE_OWNED)
+  if (observed.length && (!own || setups)) for (const [path, content] of Object.entries(monitoringFiles(observed))) files[at(path)] = content
   if (own) {
     hand.push(...unrun(own, relative(projectDir, own), apps))
     return files
   }
-  const at = (name) => relative(projectDir, join(place.top, name))
   const some = (entries) => Object.fromEntries(entries.filter(([, value]) => Object.keys(value).length))
   const services = {}
   const local = {}
@@ -419,6 +427,14 @@ function containers(projectDir, stacks, packs, place, hand) {
     volumes[`${name}-data`] = {}
     local[name] = { ports: [`127.0.0.1:${hostPort(dev.port)}:${dev.port}`], ...some([['environment', dev.environment]]) }
   }
+  if (observed.length) {
+    services.prometheus = PROMETHEUS
+    services.grafana = GRAFANA
+    volumes['prometheus-data'] = {}
+    volumes['grafana-data'] = {}
+    local.prometheus = { ports: [`127.0.0.1:${hostPort(9090)}:9090`] }
+    local.grafana = { ports: [`127.0.0.1:${hostPort(3000)}:3000`], environment: GRAFANA_LOCAL }
+  }
   files[at(COMPOSE_BASES[0])] = COMPOSE_BASE_HEADER + yaml({ services, ...some([['volumes', volumes]]) }).slice(1).join('\n') + '\n'
   files[at(COMPOSE_OVERRIDES[0])] = COMPOSE_OVERRIDE_HEADER + yaml({ services: local }).slice(1).join('\n') + '\n'
   return files
@@ -440,6 +456,50 @@ function nodeMajor(top, file) {
   } else if (basename(file) === '.tool-versions') text = /^node(?:js)?\s+(\S+)/m.exec(text)?.[1] ?? ''
   return /^\s*v?(\d+)/.exec(text)?.[1]
 }
+
+/**
+ * The monitoring stack compose runs once an app exposes metrics: Prometheus scraping each such app,
+ * and Grafana provisioned with Prometheus and the packs' dashboards
+ * (https://grafana.com/docs/grafana/latest/administration/provisioning/). Its files live under
+ * `monitoring/` at the repo's top, which the compose files mount. Both images ship wget, which
+ * their health checks use.
+ */
+const MONITORING = 'monitoring'
+const MONITORING_SERVICES = ['prometheus', 'grafana']
+const PROMETHEUS = {
+  image: 'prom/prometheus:v3.16.0',
+  volumes: [`./${MONITORING}/prometheus.yml:/etc/prometheus/prometheus.yml:ro`, 'prometheus-data:/prometheus'],
+  healthcheck: { test: ['CMD-SHELL', 'wget -q --spider http://127.0.0.1:9090/-/ready || exit 1'], interval: '10s', timeout: '5s', retries: 6, start_period: '10s' },
+}
+const GRAFANA = {
+  image: 'grafana/grafana:13.3.2',
+  volumes: [`./${MONITORING}/grafana/provisioning:/etc/grafana/provisioning:ro`, `./${MONITORING}/grafana/dashboards:/var/lib/grafana/dashboards:ro`, 'grafana-data:/var/lib/grafana'],
+  depends_on: { prometheus: { condition: 'service_healthy' } },
+  healthcheck: { test: ['CMD-SHELL', 'wget -q --spider http://127.0.0.1:3000/api/health || exit 1'], interval: '10s', timeout: '5s', retries: 6, start_period: '20s' },
+}
+/** Local runs only: a dev login, and anonymous viewers so the dashboard opens without one. The production overlay requires its own password from the environment. */
+const GRAFANA_LOCAL = { GF_SECURITY_ADMIN_PASSWORD: 'admin', GF_AUTH_ANONYMOUS_ENABLED: 'true', GF_AUTH_ANONYMOUS_ORG_ROLE: 'Viewer' }
+
+const MONITORING_HEADER = '# /core:setup writes this file when it is absent, and never rewrites it.\n'
+
+/** The monitoring files for the [apps] that expose metrics, as path from the repo's top to content. */
+function monitoringFiles(apps) {
+  const jobs = apps.map(({ name, service: { metrics } }) => ({ job_name: name, metrics_path: metrics.path, static_configs: [{ targets: [`${name}:${metrics.port}`] }] }))
+  const scrape = `# Prometheus scrapes each app's management port, which compose never publishes.\n${MONITORING_HEADER}${yaml({ global: { scrape_interval: '15s' } }).join('\n')}\nscrape_configs:\n${jobs.map(jobLinesYaml).join('')}`
+  const datasource = `${MONITORING_HEADER}apiVersion: 1\ndatasources:\n  - name: Prometheus\n    type: prometheus\n    uid: prometheus\n    url: "http://prometheus:9090"\n    isDefault: true\n    access: proxy\n`
+  const provider = `${MONITORING_HEADER}apiVersion: 1\nproviders:\n  - name: skrymer-ai\n    type: file\n    options:\n      path: /var/lib/grafana/dashboards\n`
+  const dashboards = new Map(apps.flatMap(({ service: { metrics } }) => metrics.dashboards ?? []).map(({ name, content }) => [name, content]))
+  return {
+    [`${MONITORING}/prometheus.yml`]: scrape,
+    [`${MONITORING}/grafana/provisioning/datasources/prometheus.yaml`]: datasource,
+    [`${MONITORING}/grafana/provisioning/dashboards/dashboards.yaml`]: provider,
+    ...Object.fromEntries([...dashboards].map(([name, content]) => [`${MONITORING}/grafana/dashboards/${name}`, content])),
+  }
+}
+
+/** A scrape job as list-item YAML under `scrape_configs`. */
+const jobLinesYaml = ({ job_name, metrics_path, static_configs: [{ targets }] }) =>
+  `  - job_name: ${scalar(job_name)}\n    metrics_path: ${metrics_path}\n    static_configs:\n      - targets:\n${targets.map((target) => `          - ${JSON.stringify(target)}\n`).join('')}`
 
 /** The project's own compose file, at the repo's top or in its folder, or undefined. */
 const ownCompose = (projectDir, place) => [place.top, projectDir].flatMap((dir) => [...COMPOSE_BASES, ...COMPOSE_OVERRIDES].map((name) => join(dir, name))).find((file) => existsSync(file))
