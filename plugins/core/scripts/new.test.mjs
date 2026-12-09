@@ -5,7 +5,7 @@ import { join } from 'node:path'
 import { tempDir } from './temp-dir.mjs'
 import { spawnSync } from 'node:child_process'
 import { fileURLToPath } from 'node:url'
-import { Cancelled, NewError, apply, askAnswers, command, creators, gumIsNew, identity, lacking, plan, readAnswers } from './new.mjs'
+import { Cancelled, NewError, apply, askAnswers, command, creators, gumIsNew, identity, lacking, plan, readAnswers, summary } from './new.mjs'
 
 const emptyDir = () => tempDir('skrymer-new-')
 /** A stand-in pack that builds the stack `web` from two steps. */
@@ -291,4 +291,19 @@ test('the bin offers only new, not the planner\'s apply that asks nothing', () =
   // Then it prints the usage and stops
   assert.equal(result.status, 2)
   assert.match(result.stderr, /usage: skrymer-ai new/)
+})
+
+test('the confirmation lists the steps by name, starter files folded into one line, no commands', () => {
+  // Given a scaffold, three starter files, and a file written under another name
+  const steps = [
+    { name: 'Scaffold', run: ['pnpm', 'dlx', 'shadcn@4.24.1', 'init'] },
+    ...['a.ts', 'b.ts', 'c.ts'].map((path) => ({ name: `Write ${path}`, write: path, content: () => '' })),
+    { name: 'Record the answers', write: 'answers.json', content: () => '' },
+  ]
+
+  // When they are summarised
+  const shown = summary(steps)
+
+  // Then each line is short enough for any terminal
+  assert.equal(shown, '  • Scaffold\n  • Write 3 starter files\n  • Record the answers')
 })

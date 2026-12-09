@@ -196,6 +196,23 @@ const describe = (step) => step.run.map((arg) => (arg === SETUP ? 'setup.mjs' : 
 /** The plan, one numbered line per step: its name, and the command a `run` step runs. */
 const render = (steps) => `${steps.map((step, i) => `${i + 1}. ${step.name}${step.run ? `: ${describe(step)}` : ''}`).join('\n')}\n`
 
+/**
+ * [steps] as the confirmation shows them: one name a line, a run of starter files written one
+ * after another folded into a single line, and no commands (`plan` prints those).
+ */
+export function summary(steps) {
+  const lines = []
+  for (let i = 0; i < steps.length; ) {
+    let end = i
+    while (end < steps.length && steps[end].write && steps[end].name === `Write ${steps[end].write}`) end++
+    if (end - i > 1) {
+      lines.push(`Write ${end - i} starter files`)
+      i = end
+    } else lines.push(steps[i++].name)
+  }
+  return lines.map((line) => `  • ${line}`).join('\n')
+}
+
 /** [steps] without their functions, for `--json`. */
 const toJson = (steps) => steps.map(({ content, change, ...step }) => step)
 
@@ -284,10 +301,10 @@ function resumeHint(projectDir, file, answers) {
   return `empty the folder, then run the wizard again with --answers ${saved}`
 }
 
-/** Shows the plan in a rounded box, for the confirmation. */
-function showBoxed(steps) {
-  const box = gum(['style', '--border', 'rounded', '--padding', '0 1', '--margin', '1 0', render(steps).trimEnd()])
-  process.stdout.write(`${box ?? render(steps)}\n`)
+/** Shows what the wizard will build and its steps, for the confirmation. */
+function showSummary(steps, answers, packs, projectDir) {
+  const heading = `${answers.name}: ${packs[answers.stacks[0]].title}, in ${projectDir}`
+  process.stdout.write(`\n${gum(['style', '--bold', heading]) ?? heading}\n${summary(steps)}\n\n`)
 }
 
 /**
@@ -308,7 +325,7 @@ async function wizard(projectDir, file, yes) {
   requireAll(packs[answers.stacks[0]].needs ?? [], { asking })
   const steps = plan(projectDir, answers, packs, file ?? '')
   if (!yes) {
-    showBoxed(steps)
+    showSummary(steps, answers, packs, projectDir)
     if (gum(['confirm', 'Take these steps?']) === null) throw new Cancelled(true)
   } else process.stdout.write(render(steps))
   apply(projectDir, steps, { spin: asking, resume: () => resumeHint(projectDir, file, answers) })
