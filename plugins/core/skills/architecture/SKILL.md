@@ -78,4 +78,5 @@ Grill in the conversation, never in plan mode: the session ends by writing the A
    profile and quality attributes on today's date.
 7. **Hand back.** Say which variant each stack got and why, in one line each. If a stack's
    variant changed, tell the developer to run `/core:setup`: it writes the chosen variant's
-   starter architecture test, and names an old starter test to replace.
+   starter architecture test, and names an old starter test to replace. When setup invoked you,
+   leave that out: setup goes on to apply.
