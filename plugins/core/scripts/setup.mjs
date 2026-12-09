@@ -942,8 +942,8 @@ function pinned(name) {
 /** A job's minutes before GitHub stops it, so a hung build doesn't run for the default six hours. */
 const JOB_TIMEOUT_MINUTES = 30
 
-/** A root's CI job: checkout, its pack's setup steps, its check, each command a step run in the root, then its pack's steps after the check. */
-function jobLines({ pack, root, run, steps, after = [] }) {
+/** A root's CI job: checkout (with what its pack adds to it), its pack's setup steps, its check, each command a step run in the root, then its pack's steps after the check. */
+function jobLines({ pack, root, run, steps, after = [], checkout = {} }) {
   const id = root ? `${pack}-${root.replace(/[^A-Za-z0-9_-]/g, '-')}` : pack
   return [
     `  ${id}:`,
@@ -953,7 +953,7 @@ function jobLines({ pack, root, run, steps, after = [] }) {
     ...(root ? ['    defaults:', '      run:', `        working-directory: ${scalar(root)}`] : []),
     '    steps:',
     // The checkout keeps no token in .git/config, where an install script could read it.
-    ...[{ uses: 'actions/checkout', with: { 'persist-credentials': false } }, ...steps, ...run.map((command) => ({ run: words(command) })), ...after].flatMap(stepLines),
+    ...[{ uses: 'actions/checkout', with: { 'persist-credentials': false, ...checkout } }, ...steps, ...run.map((command) => ({ run: words(command) })), ...after].flatMap(stepLines),
   ]
 }
 
@@ -1059,7 +1059,7 @@ async function plan(projectDir) {
     // A root with no package.json of its own, such as an e2e folder holding only a Playwright config, installs where one is.
     const manifest = chain && !existsSync(join(projectDir, stack.root, 'package.json')) && nearestManifest(join(projectDir, stack.root), place.top)
     const install = (steps) => (manifest === undefined || manifest === false ? steps : steps.map((step) => (step.run ? { ...step, 'working-directory': manifest || '.' } : step)))
-    return { ...stack, root, steps: [...install(chain?.ci() ?? []), ...own(fragment?.ci?.(root, read))], after: own(fragment?.ciAfter?.(root, read)) }
+    return { ...stack, root, steps: [...install(chain?.ci() ?? []), ...own(fragment?.ci?.(root, read))], after: own(fragment?.ciAfter?.(root, read)), checkout: fragment?.ciCheckout?.(read) ?? {} }
   })
   const github = config?.tracker.kind === 'github'
   const skipped = jobs.length && config && !github ? [`${place.workflow}: the workflow is GitHub Actions only, and tracker.kind is "${config.tracker.kind}".`] : []

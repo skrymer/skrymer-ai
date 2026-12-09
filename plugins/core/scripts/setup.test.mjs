@@ -1230,8 +1230,65 @@ test('a root on Liquibase gets no migration directory or Flyway step, and Bootâ€
   for (const plan of [a, b]) assert.deepEqual(plan.hand.filter(({ todo }) => todo.includes('database migrations')), [])
 })
 
-test('the migration step by hand names only what is missing, counting a version catalog and the Testcontainers 1 module name', () => {
-  // Given a root on PostgreSQL whose catalog names the starter and the old Testcontainers module
+const MIGRATION_TEST = 'api/src/test/kotlin/MigrationTest.kt'
+
+/** The step by hand [plan] names for [path], or ''. */
+const todoOf = (path, plan) => plan.hand.find((step) => step.path === path)?.todo ?? ''
+
+test('a root on a relational database with Flyway and its test dependencies gets the starter migration test for its database, and check reports it missing', () => {
+  // Given roots on PostgreSQL and MySQL whose builds name everything the test needs
+  const postgres = fixtureRepo({ 'api/build.gradle.kts': springBuildWith(MARKERS.postgres, ...FLYWAY_POSTGRES), 'docs/adr/0001-architecture.md': CHOSEN_ADR })
+  const mysqlLines = FLYWAY_POSTGRES.map((line) => line.replace('flyway-database-postgresql', 'flyway-mysql').replace('testcontainers-postgresql', 'testcontainers-mysql'))
+  const mysql = fixtureRepo({ 'api/build.gradle.kts': springBuildWith(MARKERS.mysql, ...mysqlLines) })
+
+  // When each plans, and the PostgreSQL one is adopted, its test deleted, and checked
+  const [a, b] = [postgres, mysql].map(planOf)
+  adopt(postgres)
+  rmSync(join(postgres, MIGRATION_TEST))
+  const checked = runSetup(postgres, 'check')
+
+  // Then each gets the test, wired by @ServiceConnection to the database the build names, asserting Flyway's guards, and check reports it
+  const pg = changeTo(a, MIGRATION_TEST).after
+  assert.match(pg, /import org\.testcontainers\.postgresql\.PostgreSQLContainer/)
+  assert.match(pg, /PostgreSQLContainer\("postgres:18"\)/)
+  assert.match(pg, /@ServiceConnection/)
+  assert.match(pg, /isValidateOnMigrate\)\.isTrue\(\)/)
+  assert.match(pg, /isOutOfOrder\)\.isFalse\(\)/)
+  const my = changeTo(b, MIGRATION_TEST).after
+  assert.match(my, /import org\.testcontainers\.mysql\.MySQLContainer/)
+  assert.match(my, /MySQLContainer\("mysql:8\.4"\)/)
+  assert.equal(checked.status, 1)
+  assert.ok(checked.stdout.includes(`- ${MIGRATION_TEST}: setup would create it.\n`), checked.stdout)
+})
+
+test('a root whose test dependencies only another root names gets no starter test, but the step to name them in its own build', () => {
+  // Given api naming everything, and worker on PostgreSQL naming only the driver and Flyway
+  const repo = fixtureRepo({
+    'api/build.gradle.kts': springBuildWith(MARKERS.postgres, ...FLYWAY_POSTGRES),
+    'worker/build.gradle.kts': springBuildWith(MARKERS.postgres, ...FLYWAY_POSTGRES.slice(0, 2)),
+  })
+
+  // When it plans
+  const plan = planOf(repo)
+
+  // Then api gets the test and worker the step instead
+  assert.ok(plan.changes.some(({ path }) => path === MIGRATION_TEST))
+  assert.ok(!plan.changes.some(({ path }) => path === 'worker/src/test/kotlin/MigrationTest.kt'))
+  assert.match(todoOf('worker/build.gradle.kts', plan), /^add the migration test's dependencies to this root's own build/)
+})
+
+test('no starter migration test while the build lacks what it runs on, nor for a root that has a migration test, edited or moved', () => {
+  // Given a root lacking the Testcontainers module, and one whose own migration test lives elsewhere
+  const lacking = fixtureRepo({ 'api/build.gradle.kts': springBuildWith(MARKERS.postgres, ...FLYWAY_POSTGRES.slice(0, -1)) })
+  const own = fixtureRepo({ 'api/build.gradle.kts': springBuildWith(MARKERS.postgres, ...FLYWAY_POSTGRES), 'api/src/integrationTest/kotlin/acme/SchemaTest.kt': 'import org.flywaydb.core.Flyway\n\nclass SchemaTest\n' })
+  const moved = fixtureRepo({ 'api/build.gradle.kts': springBuildWith(MARKERS.postgres, ...FLYWAY_POSTGRES), 'api/app/src/test/kotlin/MigrationTest.kt': 'import org.flywaydb.core.Flyway\n\nclass MigrationTest\n' })
+
+  // When each plans / Then none gets the starter
+  for (const plan of [lacking, own, moved].map(planOf)) assert.ok(!plan.changes.some(({ path }) => path === MIGRATION_TEST))
+})
+
+test('the migration step by hand names only what is missing, counting a version catalog but not the Testcontainers 1 module the starter test canâ€™t compile against', () => {
+  // Given a root on PostgreSQL whose catalog names the starter and the Testcontainers 1 module
   const repo = fixtureRepo({
     'api/build.gradle.kts': springBuildWith(MARKERS.postgres, 'implementation(libs.flyway)'),
     'gradle/libs.versions.toml': '[libraries]\nflyway = { module = "org.springframework.boot:spring-boot-starter-flyway" }\npg-tc = { module = "org.testcontainers:postgresql" }\n',
@@ -1240,10 +1297,10 @@ test('the migration step by hand names only what is missing, counting a version 
   // When it plans
   const plan = planOf(repo)
 
-  // Then the step names the database module and the two test starters only
+  // Then the step names the database module, the two test starters and Testcontainers 2's module
   assert.deepEqual(
     plan.hand.filter(({ todo }) => todo.includes('database migrations')).map(({ todo }) => todo),
-    ['add what the database migrations and their test need: implementation("org.flywaydb:flyway-database-postgresql"), testImplementation("org.springframework.boot:spring-boot-starter-flyway-test"), testImplementation("org.springframework.boot:spring-boot-testcontainers").']
+    ['add what the database migrations and their test need: implementation("org.flywaydb:flyway-database-postgresql"), testImplementation("org.springframework.boot:spring-boot-starter-flyway-test"), testImplementation("org.springframework.boot:spring-boot-testcontainers"), testImplementation("org.testcontainers:testcontainers-postgresql").']
   )
 })
 
@@ -2657,6 +2714,19 @@ test('the generated workflow reads only, keeps no credentials, times out, cancel
   assert.equal(workflow.match(/^ {4}timeout-minutes: 30$/gm)?.length, jobs.length)
   assert.equal(workflow.match(/^ {6}- uses: actions\/checkout@[0-9a-f]{40} # v\d+\.\d+\.\d+\n {8}with:\n {10}persist-credentials: false$/gm)?.length, jobs.length)
   for (const [, uses] of workflow.matchAll(/^ {6}- uses: (.+)$/gm)) assert.match(uses, /^[\w.-]+\/[\w./-]+@[0-9a-f]{40} # v\d+\.\d+\.\d+$/, uses)
+})
+
+test('a root on a relational database checks out with the default branch, so its migration test can apply the applied migrations first', () => {
+  // Given a root on PostgreSQL and one on MongoDB
+  const repo = gitRepo({ 'api/build.gradle.kts': springBuildWith(MARKERS.postgres, ...FLYWAY_POSTGRES), 'docs-api/build.gradle.kts': springBuildWith(MARKERS.mongodb) })
+
+  // When setup plans
+  const workflow = changeTo(JSON.parse(runInGit(repo, 'plan', '--json').stdout), WORKFLOW).after
+
+  // Then only the first job's checkout fetches every branch, still keeping no credentials
+  const job = (id) => workflow.slice(workflow.indexOf(`  ${id}:`)).split(/\n {2}(?=[\w-]+:\n)/)[0]
+  assert.match(job('kotlin-spring-api'), /- uses: actions\/checkout@[0-9a-f]{40} # v[\d.]+\n {8}with:\n {10}persist-credentials: false\n {10}fetch-depth: 0\n/)
+  assert.doesNotMatch(job('kotlin-spring-docs-api'), /fetch-depth/)
 })
 
 test('an older skrymer-ai workflow without the token and concurrency blocks is reported', () => {
