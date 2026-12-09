@@ -10,7 +10,8 @@
  * a migration's version, when another migration there under the same root holds that version, so
  * renaming an applied migration or reusing its version is refused too.
  *
- * Core knows no migration tool. Each pack declares `migrations: { files, version?, remedy }`: globs
+ * Core knows no migration tool. Each pack declares `migrations: { files, version?, remedy }` (and a
+ * `scaffold` setup reads, which this gate doesn't see): globs
  * relative to its roots, the version a file name gives, and the way forward to print, so the deny
  * words it in that pack's terms. The default branch is read as this clone last fetched it, so a
  * migration merged since then counts as the branch's.

@@ -239,7 +239,8 @@ export async function mergeConfig(projectDir, pluginRoot, project, { missingRoot
         duplication.push({ ...rest, pack, root: trimRoot(root), tests: under(tests) })
       }
       if (Array.isArray(fragment.migrations?.files)) {
-        const { files: globs, ...rest } = fragment.migrations
+        // The scaffold is setup's, so the gate's config leaves it out.
+        const { files: globs, scaffold, ...rest } = fragment.migrations
         migrations.push({ ...rest, pack, root: trimRoot(root), files: under(globs) })
       }
       if (engine) {
