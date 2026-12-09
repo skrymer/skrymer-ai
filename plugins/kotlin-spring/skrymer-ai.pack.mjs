@@ -1,3 +1,5 @@
+import { readFileSync } from 'node:fs'
+
 /**
  * The kotlin-spring pack's default rule fragment. Each `path` and TDD glob is relative to a
  * stack root the project config names, so a project states only its roots. `/core:setup`
@@ -18,8 +20,20 @@
  * whose `present` files has one, once one of the project's `dependency` files names Konsist.
  * Until then, setup names the step by hand in the root's `build` file, since it never edits a
  * build file and a test it can't compile would break every other.
+ * `container` is what the stack runs in: the root's `dockerfile`, rendered from the build it reads,
+ * its `.dockerignore`, and the app `service` core puts in the compose files, named for its root's
+ * folder, or `name` for a root at the top, publishing `port` locally. Setup writes each file only
+ * when the project lacks it.
  */
 export default {
+  container: {
+    dockerfile: (read) => renderDockerfile(javaVersion(read)),
+    // Read when setup asks, so loading the pack for its rules never needs the template.
+    get dockerignore() {
+      return readFileSync(new URL('container/dockerignore', import.meta.url), 'utf8')
+    },
+    service: { name: 'backend', port: 8080 },
+  },
   architectures: [
     {
       name: 'layered',
@@ -123,6 +137,23 @@ export default {
       },
     ],
   },
+}
+
+/**
+ * The pack's Dockerfile for a JRE of [java]. From 25 on, a training run at build time writes the AOT
+ * cache (JEP 483, and 514's one-step training) and the entrypoint starts with it, as Spring Boot's
+ * Dockerfile reference does; an older JRE starts without one.
+ */
+function renderDockerfile(java) {
+  const aot = Number(java) >= 25
+  const train = aot
+    ? "# Train Java's AOT cache at build time: the app starts to its refreshed context and exits, and the cache makes later starts faster.\n" +
+      'RUN java -XX:MaxRAMPercentage=75.0 -XX:AOTCacheOutput=app.aot -Dspring.context.exit=onRefresh -jar application.jar\n'
+    : ''
+  return readFileSync(new URL('container/Dockerfile', import.meta.url), 'utf8')
+    .replaceAll('{{java}}', java)
+    .replace('{{train}}', train)
+    .replace('{{aot}}', aot ? '"-XX:AOTCache=app.aot", ' : '')
 }
 
 /** The Java version a root's Gradle build gives its toolchain, as text, else '21'. */

@@ -300,6 +300,59 @@ function architectureTests(projectDir, files, stacks, packs, adr, unreadable) {
   return { tests, hand }
 }
 
+/**
+ * The names compose reads a base file and its local override under, preferred first
+ * (https://docs.docker.com/compose/intro/compose-application-model/#the-compose-file). Setup writes
+ * the first of each, and neither once the project has either, at the repo's top or in its own folder:
+ * a base and an override that name different services break `docker compose up`.
+ */
+const COMPOSE_BASES = ['compose.yaml', 'compose.yml', 'docker-compose.yaml', 'docker-compose.yml']
+const COMPOSE_OVERRIDES = ['compose.override.yaml', 'compose.override.yml', 'docker-compose.override.yaml', 'docker-compose.override.yml']
+
+const COMPOSE_BASE_HEADER = `# The app and the services it needs. compose.override.yaml adds what only local runs need;
+# /core:setup writes this file when it is absent, and never rewrites it.
+services:
+`
+const COMPOSE_OVERRIDE_HEADER = `# Local runs only: docker compose up merges this file over compose.yaml by default.
+# /core:setup writes this file when it is absent, and never rewrites it.
+services:
+`
+
+/**
+ * The container files for each root of the listed [stacks] whose pack declares a `container`, as
+ * path to content: its Dockerfile and .dockerignore in the root, and at the repo's top (from
+ * [place]) the base compose file building each root's image and the local override publishing its
+ * port. Each root is a service named for its folder, or the pack's service name at the top, numbered
+ * when the name is taken, and gets the next free host port for its container port. Each file is
+ * written only when absent, and the compose files only while the project has no compose file.
+ */
+function containers(projectDir, stacks, packs, place) {
+  const files = {}
+  const services = []
+  const taken = {}
+  for (const { pack, roots } of stacks) {
+    const container = packs.find(({ name }) => name === pack)?.fragment.container
+    if (!container) continue
+    for (const root of roots) {
+      files[join(root, 'Dockerfile')] = container.dockerfile(readIn(join(projectDir, root)))
+      files[join(root, '.dockerignore')] = container.dockerignore
+      const { name, port } = container.service
+      const host = (taken[port] = (taken[port] ?? port - 1) + 1)
+      const wanted = root ? root.toLowerCase().replace(/[^a-z0-9_-]+/g, '-') : name
+      let unique = wanted
+      for (let n = 2; services.some((service) => service.name === unique); n++) unique = `${wanted}-${n}`
+      services.push({ name: unique, context: fromTop(place.offset, root) || '.', port, host })
+    }
+  }
+  const at = (name) => relative(projectDir, join(place.top, name))
+  const own = [...COMPOSE_BASES, ...COMPOSE_OVERRIDES].some((name) => existsSync(join(place.top, name)) || existsSync(join(projectDir, name)))
+  if (!services.length || own) return files
+  files[at(COMPOSE_BASES[0])] = COMPOSE_BASE_HEADER + services.map(({ name, context }) => `  ${scalar(name)}:\n    build:\n      context: ${scalar(context)}\n`).join('')
+  // Published on the loopback only: a port Docker publishes on every interface skips the host's firewall (https://docs.docker.com/engine/network/port-publishing/).
+  files[at(COMPOSE_OVERRIDES[0])] = COMPOSE_OVERRIDE_HEADER + services.map(({ name, port, host }) => `  ${scalar(name)}:\n    ports:\n      - "127.0.0.1:${host}:${port}"\n`).join('')
+  return files
+}
+
 /** Every file under [dir], as project-relative paths, outside hidden and build directories and those it cannot read. */
 function projectFiles(projectDir, dir = projectDir) {
   let entries
@@ -724,6 +777,7 @@ async function plan(projectDir) {
     [join(ADR_DIR, '.gitkeep')]: (before) => before ?? (existsSync(join(projectDir, ADR_DIR)) || adr ? null : ''),
     ...(adr && { [adr.path]: (before) => before ?? adr.content }),
     ...Object.fromEntries(archTests.tests.map(({ path, content }) => [path, (before) => before ?? content])),
+    ...Object.fromEntries(Object.entries(containers(projectDir, listed, packs, place)).map(([path, content]) => [path, (before) => before ?? content])),
     [place.hook]: (before) => hook(before, lint, place),
     [place.workflow]: (before) => (github ? workflow(before, jobs, defaultBranch(projectDir), hand, place) : before),
   }
