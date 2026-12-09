@@ -230,6 +230,26 @@ ${rejected.length ? rejected.join('\n') : '- None: each stack pack declares one 
 }
 
 /**
+ * For each root of the listed [stacks] whose pack's `migrations` has a `scaffold`, the files it
+ * plans for the root, project-relative, to create when absent, and its steps by hand, pushed to
+ * [hand]. The scaffold reads the root (`read`, `files`) and the whole project (`project`).
+ */
+function migrationScaffolds(projectDir, files, stacks, packs, hand) {
+  const planned = {}
+  const project = { files, read: readIn(projectDir) }
+  for (const { pack, roots } of stacks) {
+    const scaffold = packs.find(({ name }) => name === pack)?.fragment.migrations?.scaffold
+    if (!scaffold) continue
+    for (const root of roots) {
+      const done = scaffold({ read: readIn(join(projectDir, root)), files: projectFiles(join(projectDir, root)), project })
+      for (const [path, content] of Object.entries(done.files ?? {})) planned[join(root, path)] = content
+      hand.push(...(done.hand ?? []).map(({ path, todo }) => ({ path: join(root, path), todo })))
+    }
+  }
+  return planned
+}
+
+/**
  * For each root of the listed [stacks] whose pack declares an architecture test, the starter test
  * of the variant the architecture [adr] (`{ path, text }`, or null) chooses for its pack, else the
  * pack's default, to create as `{ path, content }`, unless a file anywhere under the root already
@@ -1058,6 +1078,7 @@ async function plan(projectDir) {
   // An ADR setup can't read may choose any variant, so no starter test is planned until it can.
   const archTests = existing?.unreadable ? { tests: [], hand: [] } : architectureTests(projectDir, files, listed, packs, existing, unreadable)
   hand.push(...archTests.hand)
+  const migrationFiles = migrationScaffolds(projectDir, files, listed, packs, hand)
   // Each containerised root's CI job builds its image after its check, so a broken Dockerfile fails
   // the build before a deploy finds it; it pushes none. BuildKit, which the Dockerfiles' cache mounts
   // need, is Docker Engine's default builder (https://docs.docker.com/build/buildkit/).
@@ -1077,6 +1098,7 @@ async function plan(projectDir) {
     [join(ADR_DIR, '.gitkeep')]: (before) => before ?? (existsSync(join(projectDir, ADR_DIR)) || adr ? null : ''),
     ...(adr && { [adr.path]: (before) => before ?? adr.content }),
     ...Object.fromEntries(archTests.tests.map(({ path, content }) => [path, (before) => before ?? content])),
+    ...Object.fromEntries(Object.entries(migrationFiles).map(([path, content]) => [path, (before) => before ?? content])),
     ...Object.fromEntries(Object.entries(containerFiles).map(([path, content]) => [path, (before) => before ?? content])),
     [place.hook]: (before) => hook(before, lint, place),
     [place.workflow]: (before) => (github ? workflow(before, jobs.map(withImage), defaultBranch(projectDir), hand, place) : before),

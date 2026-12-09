@@ -978,6 +978,15 @@ const MARKERS = {
   redis: 'implementation("org.springframework.boot:spring-boot-starter-data-redis")',
 }
 
+/** The build lines a root on PostgreSQL needs for its migrations and their test, as an adopted one has them. */
+const FLYWAY_POSTGRES = [
+  'implementation("org.springframework.boot:spring-boot-starter-flyway")',
+  'implementation("org.flywaydb:flyway-database-postgresql")',
+  'testImplementation("org.springframework.boot:spring-boot-starter-flyway-test")',
+  'testImplementation("org.springframework.boot:spring-boot-testcontainers")',
+  'testImplementation("org.testcontainers:testcontainers-postgresql")',
+]
+
 /** The lines of the service [name] in compose [text], from its key to the next service at the same depth. */
 const serviceIn = (text, name) => {
   const lines = text.split('\n')
@@ -1092,7 +1101,7 @@ test('check reports a dependency the build selects that the base compose file do
   const added = fixtureRepo({ 'api/build.gradle.kts': SPRING_BUILD, 'docs/adr/0001-architecture.md': CHOSEN_ADR })
   adopt(added)
   writeFileSync(join(added, 'api/build.gradle.kts'), springBuildWith(MARKERS.redis))
-  const own = fixtureRepo({ 'api/build.gradle.kts': springBuildWith(MARKERS.redis, MARKERS.postgres), 'docs/adr/0001-architecture.md': CHOSEN_ADR, 'docker-compose.yml': 'services:\n  cache:\n    image: valkey/valkey@sha256:abc\n  db:\n    image: postgis/postgis:17-3.5\n' })
+  const own = fixtureRepo({ 'api/build.gradle.kts': springBuildWith(MARKERS.redis, MARKERS.postgres, ...FLYWAY_POSTGRES), 'docs/adr/0001-architecture.md': CHOSEN_ADR, 'docker-compose.yml': 'services:\n  cache:\n    image: valkey/valkey@sha256:abc\n  db:\n    image: postgis/postgis:17-3.5\n' })
   adopt(own)
 
   // When each is checked
@@ -1145,7 +1154,7 @@ test('an application class that doesn’t load the defaults gets the step by han
 
 test('a build lacking the actuator, the Prometheus registry, Docker Compose support or build info gets one step by hand naming each, and check reports it', () => {
   // Given a root whose build names a dependency service but none of them, and one naming no dependency service
-  const bare = fixtureRepo({ 'api/build.gradle.kts': `${BARE_SPRING_BUILD}dependencies {\n    testImplementation("com.lemonappdev:konsist:0.18.1")\n    runtimeOnly("org.postgresql:postgresql")\n}\n`, 'docs/adr/0001-architecture.md': CHOSEN_ADR })
+  const bare = fixtureRepo({ 'api/build.gradle.kts': `${BARE_SPRING_BUILD}dependencies {\n    testImplementation("com.lemonappdev:konsist:0.18.1")\n    runtimeOnly("org.postgresql:postgresql")\n${FLYWAY_POSTGRES.map((line) => `    ${line}\n`).join('')}}\n`, 'docs/adr/0001-architecture.md': CHOSEN_ADR })
   const alone = fixtureRepo({ 'api/build.gradle.kts': `${BARE_SPRING_BUILD}dependencies {\n    testImplementation("com.lemonappdev:konsist:0.18.1")\n}\n` })
 
   // When each plans, and the first is adopted and checked
@@ -1162,6 +1171,80 @@ test('a build lacking the actuator, the Prometheus registry, Docker Compose supp
   assert.deepEqual(b.hand.map(({ todo }) => todo.includes('docker-compose')), [false])
   assert.equal(checked.status, 1)
   assert.ok(checked.stdout.includes(`- api/build.gradle.kts: ${todo}\n`), checked.stdout)
+})
+
+const MIGRATION_NOTE = 'api/src/main/resources/db/migration/README.md'
+
+test('a root whose build names a relational driver gets the migration directory with its naming note, and one already holding migrations gets none', () => {
+  // Given a root on PostgreSQL with no migrations, one with a migration, and one on MongoDB
+  const fresh = fixtureRepo({ 'api/build.gradle.kts': springBuildWith(MARKERS.postgres, ...FLYWAY_POSTGRES) })
+  const migrated = fixtureRepo({ 'api/build.gradle.kts': springBuildWith(MARKERS.postgres, ...FLYWAY_POSTGRES), 'api/src/main/resources/db/migration/V1__init.sql': 'select 1;\n' })
+  const document = fixtureRepo({ 'api/build.gradle.kts': springBuildWith(MARKERS.mongodb) })
+
+  // When each plans
+  const [a, b, c] = [fresh, migrated, document].map(planOf)
+
+  // Then only the first gets the note, which states the naming convention and that a version is never reused
+  const note = changeTo(a, MIGRATION_NOTE)
+  assert.equal(note.action, 'create')
+  assert.match(note.after, /V<version>__<description>\.sql/)
+  assert.match(note.after, /never reused/)
+  assert.match(note.after, /R__/)
+  for (const plan of [b, c]) assert.ok(!plan.changes.some(({ path }) => path === MIGRATION_NOTE))
+})
+
+test('a build lacking Flyway, its database module or the migration test’s dependencies gets one step by hand naming each, for the driver it names, and check reports it', () => {
+  // Given roots on PostgreSQL, MySQL and MariaDB naming none of them, and one on PostgreSQL naming them all
+  const [postgres, mysql, mariadb] = ['postgres', 'mysql', 'mariadb'].map((db) => fixtureRepo({ 'api/build.gradle.kts': springBuildWith(MARKERS[db]) }))
+  const adopted = fixtureRepo({ 'api/build.gradle.kts': springBuildWith(MARKERS.postgres, ...FLYWAY_POSTGRES) })
+
+  // When each plans, and the PostgreSQL one is adopted and checked
+  const [a, b, c, d] = [postgres, mysql, mariadb, adopted].map(planOf)
+  adopt(postgres)
+  const checked = runSetup(postgres, 'check')
+
+  // Then each names the starter, the Flyway module and Testcontainers module for its database, and the test starters; the adopted one gets none
+  const todo = (module, container) =>
+    'add what the database migrations and their test need: implementation("org.springframework.boot:spring-boot-starter-flyway"), ' +
+    `implementation("org.flywaydb:${module}"), testImplementation("org.springframework.boot:spring-boot-starter-flyway-test"), ` +
+    `testImplementation("org.springframework.boot:spring-boot-testcontainers"), testImplementation("org.testcontainers:${container}").`
+  const migrationSteps = (plan) => plan.hand.filter(({ todo }) => todo.includes('database migrations'))
+  assert.deepEqual(migrationSteps(a), [{ path: 'api/build.gradle.kts', todo: todo('flyway-database-postgresql', 'testcontainers-postgresql') }])
+  assert.deepEqual(migrationSteps(b), [{ path: 'api/build.gradle.kts', todo: todo('flyway-mysql', 'testcontainers-mysql') }])
+  assert.deepEqual(migrationSteps(c), [{ path: 'api/build.gradle.kts', todo: todo('flyway-mysql', 'testcontainers-mariadb') }])
+  assert.deepEqual(migrationSteps(d), [])
+  assert.equal(checked.status, 1)
+  assert.ok(checked.stdout.includes(`- api/build.gradle.kts: ${todo('flyway-database-postgresql', 'testcontainers-postgresql')}\n`), checked.stdout)
+})
+
+test('a root on Liquibase gets no migration directory or Flyway step, and Boot’s Flyway module counts as the starter', () => {
+  // Given a root on PostgreSQL migrating with Liquibase, and one naming Boot's Flyway module in place of the starter
+  const liquibase = fixtureRepo({ 'api/build.gradle.kts': springBuildWith(MARKERS.postgres, 'implementation("org.springframework.boot:spring-boot-starter-liquibase")') })
+  const module = fixtureRepo({ 'api/build.gradle.kts': springBuildWith(MARKERS.postgres, 'implementation("org.springframework.boot:spring-boot-flyway")', ...FLYWAY_POSTGRES.slice(1)) })
+
+  // When each plans
+  const [a, b] = [liquibase, module].map(planOf)
+
+  // Then the first gets neither, and the second no step
+  assert.ok(!a.changes.some(({ path }) => path === MIGRATION_NOTE))
+  for (const plan of [a, b]) assert.deepEqual(plan.hand.filter(({ todo }) => todo.includes('database migrations')), [])
+})
+
+test('the migration step by hand names only what is missing, counting a version catalog and the Testcontainers 1 module name', () => {
+  // Given a root on PostgreSQL whose catalog names the starter and the old Testcontainers module
+  const repo = fixtureRepo({
+    'api/build.gradle.kts': springBuildWith(MARKERS.postgres, 'implementation(libs.flyway)'),
+    'gradle/libs.versions.toml': '[libraries]\nflyway = { module = "org.springframework.boot:spring-boot-starter-flyway" }\npg-tc = { module = "org.testcontainers:postgresql" }\n',
+  })
+
+  // When it plans
+  const plan = planOf(repo)
+
+  // Then the step names the database module and the two test starters only
+  assert.deepEqual(
+    plan.hand.filter(({ todo }) => todo.includes('database migrations')).map(({ todo }) => todo),
+    ['add what the database migrations and their test need: implementation("org.flywaydb:flyway-database-postgresql"), testImplementation("org.springframework.boot:spring-boot-starter-flyway-test"), testImplementation("org.springframework.boot:spring-boot-testcontainers").']
+  )
 })
 
 test('in compose the app’s management port and probes are set beside the health check that reads them, the port is unpublished, and a stop waits out the graceful shutdown', () => {
@@ -1184,7 +1267,7 @@ test('in compose the app’s management port and probes are set beside the healt
 test('a root naming dependency services gets the dev config that starts only them from the repo’s compose files when run from the IDE', () => {
   // Given a root naming Postgres and Kafka, one naming none, one whose own config/application.properties lacks the settings,
   // one with a compose file of its own, and one with only an override file
-  const deps = springBuildWith(MARKERS.postgres, MARKERS.kafka)
+  const deps = springBuildWith(MARKERS.postgres, MARKERS.kafka, ...FLYWAY_POSTGRES)
   const named = fixtureRepo({ 'api/build.gradle.kts': deps })
   const none = fixtureRepo({ 'api/build.gradle.kts': SPRING_BUILD })
   const own = fixtureRepo({ 'api/build.gradle.kts': deps, 'api/src/main/resources/config/application.properties': 'server.port=8080\n' })

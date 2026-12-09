@@ -3,6 +3,12 @@ import { readFileSync } from 'node:fs'
 /** A root's build file, in the order a step by hand names one. */
 const BUILD_FILES = ['build.gradle.kts', 'build.gradle']
 
+/** Every Gradle file and version catalog, where a dependency can be named. */
+const GRADLE_FILES = /(?:^|\/)(?:[^/]+\.gradle(?:\.kts)?|[^/]+\.versions\.toml)$/
+
+/** Where Flyway reads a Spring Boot app's migrations from, under the root (`classpath:db/migration`). */
+const MIGRATION_DIR = 'src/main/resources/db/migration'
+
 /** The actuator's port in compose, which its environment sets, its health check reads and Prometheus scrapes. */
 const MANAGEMENT_PORT = 8081
 
@@ -44,6 +50,10 @@ const READINESS = {
  * whose `present` files has one, once one of the project's `dependency` files names Konsist.
  * Until then, setup names the step by hand in the root's `build` file, since it never edits a
  * build file and a test it can't compile would break every other.
+ * `migrations` are the root's database migrations: the `files` core's migration gate guards once
+ * they are on the default branch, the `version` a file name gives, the `remedy` its refusal prints,
+ * and the `scaffold` setup plans for a root on a relational database (see `migrationScaffold`).
+ * A relational dependency's `flyway` names Flyway's module and the Testcontainers module for it.
  * `container` is what the stack runs in (unless it `declines` the root, naming why): the root's `dockerfile`, rendered from the build it reads,
  * its `.dockerignore`, and the app `service` core puts in the compose files, named for its root's
  * folder, or `name` for a root at the top, publishing `port` locally. `dependencies` are the
@@ -104,7 +114,7 @@ export default {
       ...(needs.length && compose.length ? [devConfig(compose, own ? [] : needs)] : []),
     ],
     hand: ({ project, files, read, needs }) => [...buildSteps(project, files, needs), ...loadSteps(files, read)],
-    build: /(?:^|\/)(?:[^/]+\.gradle(?:\.kts)?|[^/]+\.versions\.toml)$/,
+    build: GRADLE_FILES,
     // Declared below the fragment, so read when asked.
     get dependencies() {
       return DEPENDENCIES
@@ -146,7 +156,7 @@ export default {
     present: { files: /(?:^|\/)src\/[^/]*[tT]est[^/]*\/.+\.kt$/, contains: /\bcom\.lemonappdev\.konsist\b/ },
     // Any Gradle file in the project, so Konsist named by a convention plugin or a version catalog counts.
     dependency: {
-      files: /(?:^|\/)(?:[^/]+\.gradle(?:\.kts)?|[^/]+\.versions\.toml)$/,
+      files: GRADLE_FILES,
       contains: /konsist/i,
       build: BUILD_FILES,
       todo:
@@ -182,7 +192,8 @@ export default {
   // so editing it is how it is used, while an applied `V` one stops the next start (validateOnMigrate).
   // https://documentation.red-gate.com/fd/migrations-271585107.html
   migrations: {
-    files: ['src/main/resources/db/migration/**/V*'],
+    files: [`${MIGRATION_DIR}/**/V*`],
+    scaffold: migrationScaffold,
     // Flyway reads `V1_1` as `V1.1` and compares each part as a number, so `V01` is `V1`.
     version: (name) => /^V(\d+(?:[._]\d+)*)__/.exec(name)?.[1].split(/[._]/).map(BigInt).join('.'),
     remedy:
@@ -299,6 +310,54 @@ function loadSteps(files, read) {
   return [{ path: app, todo: 'annotate the application class with @PropertySource("classpath:skrymer-ai-defaults.properties") (org.springframework.context.annotation.PropertySource), so the monitoring defaults load below your own config, which overrides any of them.' }]
 }
 
+/** The note setup leaves in a fresh migration directory. */
+const MIGRATION_NOTE = `# Database migrations
+
+Flyway applies the migrations in this directory when the app starts, in version order
+(https://docs.spring.io/spring-boot/how-to/data-initialization.html).
+
+- A versioned migration is \`V<version>__<description>.sql\`, such as \`V1__create_invoice.sql\` or
+  \`V2_1__add_invoice_total.sql\`. A version is never reused.
+- Once a migration is on the default branch, some database may have applied it. Never edit,
+  rename or delete it: change the schema forward with a new migration at the next version.
+  core's migration gate refuses the edit.
+- A repeatable migration, \`R__<description>.sql\` (a view, a function), reruns whenever it
+  changes, so it is edited in place.
+
+/core:setup writes this note when the directory is absent, and never rewrites it.
+`
+
+/**
+ * What a root whose build names a relational driver, and not Liquibase, needs for its migrations:
+ * the migration directory with its naming note while the directory is absent, and while no Gradle file in the
+ * project names them, one step by hand naming the Flyway starter, Flyway's module for the
+ * driver's database (Spring Boot needs one beyond in-memory and file databases) and what the
+ * migration test runs on: Flyway's test starter, Spring Boot's Testcontainers support and the
+ * database's Testcontainers module, which a Testcontainers 1 name counts for. Versions come from
+ * Spring Boot's dependency management. Setup never edits a build.
+ */
+function migrationScaffold({ read, files, project }) {
+  const build = files.filter((file) => GRADLE_FILES.test(file)).map((file) => read(file) ?? '').join('\n')
+  const database = DEPENDENCIES.find((need) => need.flyway && need.marker.test(build))
+  // A root on Liquibase has its migrations already; Flyway beside it would run a second set.
+  if (!database || /\bliquibase\b/i.test(build)) return {}
+  const { module, testcontainers } = database.flyway
+  const named = project.files.filter((file) => GRADLE_FILES.test(file)).map((file) => project.read(file) ?? '').join('\n')
+  const wanted = [
+    // Boot 4's Flyway module counts as well as its starter.
+    [/\bspring-boot-(?:starter-)?flyway\b(?!-)/, 'implementation("org.springframework.boot:spring-boot-starter-flyway")'],
+    [new RegExp(`\\b${module}\\b`), `implementation("org.flywaydb:${module}")`],
+    [/\bspring-boot-starter-flyway-test\b/, 'testImplementation("org.springframework.boot:spring-boot-starter-flyway-test")'],
+    [/\bspring-boot-testcontainers\b/, 'testImplementation("org.springframework.boot:spring-boot-testcontainers")'],
+    [new RegExp(`\\btestcontainers[-:]${testcontainers}\\b`), `testImplementation("org.testcontainers:testcontainers-${testcontainers}")`],
+  ]
+  const missing = wanted.filter(([marker]) => !marker.test(named)).map(([, line]) => line)
+  return {
+    files: files.some((file) => file.startsWith(`${MIGRATION_DIR}/`)) ? {} : { [`${MIGRATION_DIR}/README.md`]: MIGRATION_NOTE },
+    hand: missing.length ? [{ path: buildFile(files), todo: `add what the database migrations and their test need: ${missing.join(', ')}.` }] : [],
+  }
+}
+
 /**
  * What keeps a training run off a relational database at [url]: no migration or schema init, and
  * Hibernate told its [dialect] rather than asking the database (Spring's lifecycle smoke tests, JPA
@@ -332,6 +391,7 @@ const DEPENDENCIES = [
     secret: 'POSTGRES_PASSWORD',
     // The JDBC driver only: R2DBC's reads other settings.
     marker: /\borg\.postgresql:postgresql\b/,
+    flyway: { module: 'flyway-database-postgresql', testcontainers: 'postgresql' },
     aliases: /postgres|postgis|pgvector|timescale/,
     relational: true,
     image: 'postgres:18',
@@ -349,6 +409,7 @@ const DEPENDENCIES = [
     // The production overlay reads it, for the service and the app alike, from the environment.
     secret: 'MYSQL_PASSWORD',
     marker: /\bcom\.mysql:mysql-connector-j\b|\bmysql:mysql-connector-java\b/,
+    flyway: { module: 'flyway-mysql', testcontainers: 'mysql' },
     aliases: /mysql|percona/,
     relational: true,
     image: 'mysql:8.4',
@@ -365,6 +426,8 @@ const DEPENDENCIES = [
     // The production overlay reads it, for the service and the app alike, from the environment.
     secret: 'MARIADB_PASSWORD',
     marker: /\borg\.mariadb\.jdbc\b/,
+    // Flyway's MariaDB support is in its MySQL module (https://documentation.red-gate.com/fd/mariadb-277579320.html).
+    flyway: { module: 'flyway-mysql', testcontainers: 'mariadb' },
     aliases: /mariadb/,
     relational: true,
     image: 'mariadb:11.8',
