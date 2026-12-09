@@ -54,3 +54,22 @@ test('each rule of the starter dependency-cruiser config fails with a comment na
     assert.match(comment, /\b(?:Import|Move|Call|Export)\b/, name)
   }
 })
+
+test('the pack declares its Dockerfile template, its .dockerignore, its nginx config and its app service', () => {
+  // Given the pack's container declaration and a Vite app on pnpm
+  const { dockerfile, dockerignore, files, service } = pack.container
+  const root = { 'package.json': JSON.stringify({ devDependencies: { vite: '^7.0.0' } }), 'pnpm-lock.yaml': '' }
+  const read = (file) => root[file] ?? null
+
+  // When its Dockerfile and nginx config are rendered with a backend to proxy to
+  const text = dockerfile(read, [], { manager: 'pnpm', files: Object.keys(root) })
+  const [conf] = files({ read, apis: [{ name: 'backend', port: 8080 }] })
+
+  // Then the image builds with pnpm and serves from unprivileged nginx, the config proxies /api/, and the app service is the frontend
+  assert.match(text, /^FROM nginxinc\/nginx-unprivileged:1\.30-alpine$/m)
+  assert.match(text, /pnpm install --frozen-lockfile/)
+  assert.ok(dockerignore.split('\n').includes('**/node_modules/'))
+  assert.equal(conf.path, 'nginx.conf')
+  assert.match(conf.content, /set \$api http:\/\/backend:8080;/)
+  assert.deepEqual([service.name, service.port, service.healthcheck.test[0]], ['frontend', 8080, 'CMD-SHELL'])
+})

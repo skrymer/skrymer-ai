@@ -63,6 +63,8 @@ export default {
     service: {
       name: 'backend',
       port: 8080,
+      // The API a frontend's server proxies to.
+      provides: 'api',
       // Set by compose beside the health check that reads them, so tests and the IDE run keep one port.
       environment: { MANAGEMENT_SERVER_PORT: '8081', MANAGEMENT_ENDPOINT_HEALTH_PROBES_ENABLED: 'true' },
       healthcheck: READINESS,

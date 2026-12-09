@@ -20,7 +20,13 @@
  * Each variant's `template` is its starter dependency-cruiser config. `architectureTest` says where
  * setup writes the chosen variant's: at `path` in a root holding no config the tool discovers. `check` runs it through a pinned dlx (ADR 0008's
  * precedent), so the project installs nothing.
+ * `container` is what the root runs in, as in the kotlin-spring pack: a Dockerfile that builds with
+ * the root's package manager and serves from unprivileged nginx, its `.dockerignore`, the nginx
+ * config `files` gives (falling back to the index for client-side routes, and proxying `/api/` to
+ * the first service that `provides` the API), and the app `service`, which waits for that one.
  */
+import { readFileSync } from 'node:fs'
+
 const prettier = ['pnpm', 'exec', 'prettier', '--write', '--log-level', 'warn']
 
 /** Where React code lives: `src/` in a Vite app, or the top-level folders of a Next.js, Remix or Expo one. */
@@ -35,6 +41,21 @@ const SOURCE = DIRS.map((dir) => `${dir}/**/*.{ts,tsx,js,jsx}`)
 const DEPENDENCY_CRUISER = ['pnpm', 'dlx', '--package', 'dependency-cruiser@18.9.0', '--package', 'typescript@6.0.3', 'depcruise', '--output-type', 'err-long', '.']
 
 export default {
+  container: {
+    dockerfile: (read, needs, toolchain = {}) => renderDockerfile(read, toolchain),
+    // Read when setup asks, so loading the pack for its rules never needs the template.
+    get dockerignore() {
+      return template('dockerignore')
+    },
+    files: ({ apis = [] }) => [{ path: 'nginx.conf', content: renderNginx(apis[0]) }],
+    service: {
+      name: 'frontend',
+      port: 8080,
+      upstream: 'api',
+      healthcheck: { test: ['CMD-SHELL', 'wget -q --spider http://127.0.0.1:8080/ || exit 1'], interval: '10s', timeout: '5s', retries: 6, start_period: '5s' },
+    },
+    build: /(?:^|\/)package\.json$/,
+  },
   architectures: [
     {
       name: 'feature-folders',
@@ -169,4 +190,81 @@ function shadcnUi(read) {
   } catch {}
   const dir = typeof ui === 'string' ? ui.replace(/^[@~][^/]*\//, '') : 'components/ui'
   return [`**/${dir}/**`]
+}
+
+/** The pack's container template [name]. */
+const template = (name) => readFileSync(new URL(`container/${name}`, import.meta.url), 'utf8')
+
+/** The lockfile each package manager reads. */
+const LOCKFILES = { pnpm: 'pnpm-lock.yaml', npm: 'package-lock.json', yarn: 'yarn.lock', bun: 'bun.lock' }
+
+/** Corepack runs pnpm and Yarn at the root's pinned version; Node 25 on no longer bundles it (https://github.com/nodejs/corepack). */
+const COREPACK = 'RUN npm install -g corepack@0.37.0 && corepack enable\n'
+
+/** The files each package manager reads at install, copied in with the manifest when the root has them. */
+const INSTALL_CONFIG = { pnpm: ['pnpm-workspace.yaml', '.npmrc'], npm: ['.npmrc'], yarn: ['.yarnrc.yml', '.yarnrc', '.npmrc'], bun: ['bunfig.toml', '.npmrc'] }
+
+/** Where each framework's static build lands, the first whose dependency the root names; else Vite's `dist`. */
+const OUTPUT = [
+  ['@react-router/dev', 'build/client'],
+  ['@remix-run/dev', 'build/client'],
+  // A static export (`output: 'export'`); a Next.js server needs a Node image of its own.
+  ['next', 'out'],
+  ['react-scripts', 'build'],
+]
+
+/**
+ * The root's Dockerfile, read with [read], for its [manager]: Node of the [node] major the root
+ * pins, else the current LTS, 26; the manifest, lockfile and install config ([files] names them)
+ * copied before an install frozen to the lockfile; and the build output where its framework
+ * writes it. A package.json that doesn't parse is a SyntaxError naming it.
+ */
+function renderDockerfile(read, { manager = 'pnpm', major = 0, node, files = [] }) {
+  let pkg
+  try {
+    pkg = JSON.parse(read('package.json') ?? '{}')
+  } catch (error) {
+    throw new SyntaxError(`package.json is not valid JSON (${error.message}).`)
+  }
+  const deps = { ...pkg.dependencies, ...pkg.devDependencies }
+  const lock = [LOCKFILES[manager], ...(manager === 'bun' ? ['bun.lockb'] : [])].find((file) => read(file) !== null)
+  const berry = (major || Number(/^yarn@(\d+)/.exec(pkg.packageManager ?? '')?.[1] ?? 1)) >= 2
+  const install = {
+    pnpm: `--mount=type=cache,id=pnpm,target=/root/.local/share/pnpm/store pnpm install${lock ? ' --frozen-lockfile' : ''}`,
+    npm: `--mount=type=cache,target=/root/.npm ${lock ? 'npm ci' : 'npm install'}`,
+    yarn: berry
+      ? `--mount=type=cache,target=/root/.yarn/berry/cache yarn install${lock ? ' --immutable' : ''}`
+      : `--mount=type=cache,target=/usr/local/share/.cache/yarn yarn install${lock ? ' --frozen-lockfile' : ''}`,
+    bun: `--mount=type=cache,target=/root/.bun/install/cache bun install${lock ? ' --frozen-lockfile' : ''}`,
+  }[manager]
+  const config = INSTALL_CONFIG[manager].filter((file) => read(file) !== null)
+  // Folders an install reads: pnpm's patches, and the Yarn release a .yarnrc.yml points at.
+  const yarnPath = /^yarnPath:\s*["']?([^"'\s]+)/m.exec(read('.yarnrc.yml') ?? '')?.[1]
+  const folders = [...(files.some((file) => file.startsWith('patches/')) ? ['patches'] : []), ...(yarnPath ? [yarnPath] : [])]
+  return template('Dockerfile')
+    .replace('{{base}}', manager === 'bun' ? 'oven/bun:1-alpine' : `node:${node ?? '26'}-alpine`)
+    .replace('{{setup}}', manager === 'pnpm' || manager === 'yarn' ? COREPACK : '')
+    .replace('{{manifests}}', [['package.json', lock, ...config].filter(Boolean).join(' ') + ' ./', ...folders.map((folder) => `${folder} ./${folder}`)].join('\nCOPY '))
+    .replace('{{install}}', install)
+    .replace('{{build}}', `${manager} run build`)
+    .replace('{{out}}', OUTPUT.find(([dep]) => deps[dep])?.[1] ?? 'dist')
+}
+
+/** The nginx config, proxying `/api/` to [api] (`{ name, port }`) when there is one. */
+function renderNginx(api) {
+  const proxy = api
+    ? `
+    # API calls go to the backend service, so the browser talks to one origin and needs no CORS setup.
+    # The name resolves through compose's DNS at request time, so nginx starts while the backend is
+    # down and follows it to a new address (https://nginx.org/en/docs/http/ngx_http_core_module.html#resolver).
+    location /api/ {
+        set $api http://${api.name}:${api.port};
+        proxy_pass $api;
+        proxy_set_header Host $host;
+        proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+        proxy_set_header X-Forwarded-Proto $scheme;
+    }
+`
+    : ''
+  return template('nginx.conf').replace('{{api}}', proxy)
 }

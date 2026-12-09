@@ -1151,6 +1151,133 @@ test('the monitoring dependencies named anywhere in the project’s Gradle files
   assert.deepEqual(plan.hand.filter(({ todo }) => todo.includes('monitoring')), [])
 })
 
+/** A React app built with Vite on pnpm, with its lockfile and a Playwright config, as setup detects one. */
+const VITE_APP = {
+  'package.json': JSON.stringify({ packageManager: 'pnpm@10.4.1', scripts: { build: 'vite build' }, dependencies: { react: '^19.0.0' }, devDependencies: { vite: '^7.0.0' } }),
+  'pnpm-lock.yaml': "lockfileVersion: '9.0'\n",
+  'playwright.config.ts': '',
+}
+const under = (dir, files) => Object.fromEntries(Object.entries(files).map(([path, content]) => [`${dir}/${path}`, content]))
+
+test('a react root gets a Dockerfile building with its package manager and serving from unprivileged nginx, and a .dockerignore', () => {
+  // Given a Vite app on pnpm at web/, and one on npm built with react-scripts and pinning Node 24
+  const pnpm = fixtureRepo(under('web', VITE_APP))
+  const npm = fixtureRepo(under('web', { 'package.json': JSON.stringify({ scripts: { build: 'react-scripts build' }, dependencies: { react: '^19.0.0', 'react-scripts': '^5.0.0' } }), 'package-lock.json': '{}', '.nvmrc': 'v24.11.0\n', 'playwright.config.ts': '' }))
+
+  // When each plans
+  const [a, b] = [pnpm, npm].map((repo) => changeTo(planOf(repo), 'web/Dockerfile')?.after ?? '')
+
+  // Then each builds on Node with its own package manager from its lockfile, and serves the build output from nginx as a non-root user
+  assert.match(a, /^FROM node:26-alpine AS build$/m)
+  assert.match(a, /^RUN npm install -g corepack@[\d.]+ && corepack enable$/m)
+  assert.match(a, /^COPY package\.json pnpm-lock\.yaml \.\/$/m)
+  assert.match(a, /--mount=type=cache,[^\n]*pnpm install --frozen-lockfile/)
+  assert.doesNotMatch(a, /\.npmrc|pnpm-workspace/)
+  assert.match(a, /^RUN pnpm run build$/m)
+  assert.match(a, /^FROM nginxinc\/nginx-unprivileged:1\.30-alpine$/m)
+  assert.match(a, /^COPY nginx\.conf \/etc\/nginx\/conf\.d\/default\.conf$/m)
+  assert.match(a, /^COPY --from=build \/app\/dist \/usr\/share\/nginx\/html$/m)
+  assert.match(a, /^USER nginx$/m)
+  assert.match(b, /^FROM node:24-alpine AS build$/m)
+  assert.match(b, /^COPY package\.json package-lock\.json \.\/$/m)
+  assert.match(b, /npm ci$/m)
+  assert.doesNotMatch(b, /corepack/)
+  assert.match(b, /^COPY --from=build \/app\/build \/usr\/share\/nginx\/html$/m)
+  const ignore = changeTo(planOf(pnpm), 'web/.dockerignore')?.after.split('\n') ?? []
+  for (const entry of ['**/node_modules/', 'dist/', '.git/', '**/.env.local']) assert.ok(ignore.includes(entry), entry)
+})
+
+test('the react root’s nginx config falls back to the index for client-side routes and proxies the API path to the backend service', () => {
+  // Given a Spring Boot root at api/ beside a React root at web/, and a React root alone
+  const both = fixtureRepo({ 'api/build.gradle.kts': SPRING_BUILD, ...under('web', VITE_APP) })
+  const alone = fixtureRepo(under('web', VITE_APP))
+
+  // When each plans
+  const [a, b] = [both, alone].map((repo) => changeTo(planOf(repo), 'web/nginx.conf')?.after ?? '')
+
+  // Then both fall back to the index, and only the first proxies /api/ to the backend service, which compose names api
+  for (const conf of [a, b]) {
+    assert.match(conf, /^\s*listen 8080;$/m)
+    assert.match(conf, /location \/ \{\s*try_files \$uri \$uri\/ \/index\.html;\s*\}/)
+  }
+  // through compose's DNS at request time, so nginx starts while the backend is down and follows it to a new address
+  assert.match(a, /resolver 127\.0\.0\.11 valid=10s;/)
+  assert.match(a, /location \/api\/ \{\s*set \$api http:\/\/api:8080;\s*proxy_pass \$api;/)
+  assert.doesNotMatch(b, /proxy_pass/)
+})
+
+test('compose runs the frontend beside the backend, after the backend is healthy, and publishes it locally', () => {
+  // Given a Spring Boot root at api/ beside a React root at web/
+  const repo = fixtureRepo({ 'api/build.gradle.kts': SPRING_BUILD, ...under('web', VITE_APP) })
+
+  // When the planner plans
+  const plan = planOf(repo)
+
+  // Then the frontend is built from its root, checks its own health, waits for the backend, and gets the next local port
+  const web = serviceIn(changeTo(plan, 'compose.yaml').after, 'web')
+  assert.match(web, /^      context: web$/m)
+  assert.match(web, /^    depends_on:\n      api:\n        condition: service_healthy$/m)
+  assert.match(web, /^    healthcheck:\n      test:\n        - "CMD-SHELL"\n        - "wget -q --spider http:\/\/127\.0\.0\.1:8080\/ \|\| exit 1"$/m)
+  assert.ok(serviceIn(changeTo(plan, 'compose.override.yaml').after, 'web').includes('      - "127.0.0.1:8081:8080"'))
+})
+
+test('a react root copies its package manager’s config before installing, builds where its framework writes, and keeps its non-secret .env files', () => {
+  // Given a pnpm root with a workspace file and an .npmrc, a React Router app, and a Yarn Berry root pinned through volta to Node 22
+  const pnpm = fixtureRepo(under('web', { ...VITE_APP, 'pnpm-workspace.yaml': 'onlyBuiltDependencies: [esbuild]\n', '.npmrc': 'registry=https://registry.npmjs.org/\n' }))
+  const router = fixtureRepo(under('web', { ...VITE_APP, 'package.json': JSON.stringify({ dependencies: { react: '^19.0.0' }, devDependencies: { '@react-router/dev': '^7.0.0' } }) }))
+  const yarn = fixtureRepo(under('web', { 'package.json': JSON.stringify({ packageManager: 'yarn@4.5.0', volta: { node: '22.11.0' }, dependencies: { react: '^19.0.0' } }), 'yarn.lock': '', '.yarnrc.yml': 'nodeLinker: node-modules\n', 'playwright.config.ts': '' }))
+
+  // When each plans
+  const [a, b, c] = [pnpm, router, yarn].map((repo) => changeTo(planOf(repo), 'web/Dockerfile')?.after ?? '')
+
+  // Then the config goes in with the manifests, the output folder is the framework's, and Node and Yarn follow the root's pins
+  assert.match(a, /^COPY package\.json pnpm-lock\.yaml pnpm-workspace\.yaml \.npmrc \.\/$/m)
+  assert.match(b, /^COPY --from=build \/app\/build\/client \/usr\/share\/nginx\/html$/m)
+  assert.match(c, /^FROM node:22-alpine AS build$/m)
+  assert.match(c, /^COPY package\.json yarn\.lock \.yarnrc\.yml \.\/$/m)
+  assert.match(c, /target=\/root\/\.yarn\/berry\/cache yarn install --immutable$/m)
+  const ignore = changeTo(planOf(pnpm), 'web/.dockerignore').after.split('\n')
+  assert.ok(ignore.includes('**/.env.local') && ignore.includes('**/*.local'))
+  assert.ok(!ignore.includes('**/.env'))
+})
+
+test('a Spring Boot and a React stack in one root each get their own Dockerfile, named in compose', () => {
+  // Given a repo whose top is both a Spring Boot build and a React app
+  const repo = fixtureRepo({ 'build.gradle.kts': SPRING_BUILD, ...VITE_APP })
+
+  // When the planner plans
+  const plan = planOf(repo)
+
+  // Then the backend keeps the Dockerfile, the frontend gets its own with a .dockerignore of its own, and compose builds each from its file
+  assert.match(changeTo(plan, 'Dockerfile').after, /eclipse-temurin/)
+  assert.match(changeTo(plan, 'Dockerfile.frontend').after, /nginx-unprivileged/)
+  assert.equal(changeTo(plan, 'Dockerfile.frontend.dockerignore')?.action, 'create')
+  assert.match(serviceIn(changeTo(plan, 'compose.yaml').after, 'frontend'), /^      context: "\."\n      dockerfile: Dockerfile\.frontend$/m)
+})
+
+test('a malformed package.json in a react root stops setup with the file named, not a stack trace', () => {
+  // Given a React root whose package.json has a trailing comma
+  const repo = fixtureRepo({ 'web/package.json': '{ "dependencies": { "react": "^19.0.0", } }', 'web/playwright.config.ts': '' })
+
+  // When the planner plans
+  const result = runSetup(repo, 'plan')
+
+  // Then it stops naming the file
+  assert.equal(result.status, 1)
+  assert.match(result.stderr, /^skrymer-ai: web\/package\.json is not valid JSON/m)
+})
+
+test('a react root’s own Dockerfile, .dockerignore or nginx config is left alone', () => {
+  // Given a React root with each of its own
+  const repo = fixtureRepo(under('web', { ...VITE_APP, Dockerfile: 'FROM scratch\n', '.dockerignore': '', 'nginx.conf': 'server {}\n' }))
+
+  // When the planner plans
+  const plan = planOf(repo)
+
+  // Then none is touched
+  for (const file of ['Dockerfile', '.dockerignore', 'nginx.conf']) assert.equal(changeTo(plan, `web/${file}`), undefined, file)
+})
+
 test('a project whose stacks declare no architecture gets no architecture ADR', () => {
   // Given a repo holding only a Playwright config
   const repo = fixtureRepo({ 'playwright.config.ts': '' })
@@ -1266,11 +1393,14 @@ test('check reports each drift without writing: a pending change, an unlisted ro
     '- docs/adr/0001-architecture.md: setup would create it.',
     '- admin/.dependency-cruiser.mjs: setup would create it.',
     '- app/.dependency-cruiser.mjs: setup would create it.',
+    ...['admin', 'app'].flatMap((root) => ['Dockerfile', '.dockerignore', 'nginx.conf'].map((file) => `- ${root}/${file}: setup would create it.`)),
+    '- compose.yaml: setup would create it.',
+    '- compose.override.yaml: setup would create it.',
     '- app/probity.config.ts: setup would delete it.',
     `- admin/playwright.config.ts: ${PLAYWRIGHT_TODO}`,
     `- app/playwright.config.ts: ${PLAYWRIGHT_TODO}`,
   ])
-  assert.equal(planOf(repo).changes.length, 7)
+  assert.equal(planOf(repo).changes.length, 15)
 })
 
 test('the plan reads as the stacks found, then a diff of each change', () => {
