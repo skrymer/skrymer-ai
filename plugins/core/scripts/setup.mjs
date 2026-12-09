@@ -337,9 +337,9 @@ function containers(projectDir, stacks, packs, place, hand) {
   const hostPort = (port) => (taken[port] = (taken[port] ?? port - 1) + 1)
   const own = ownCompose(projectDir, place)
   const compose = composeFiles(own, place)
-  let project
   for (const { pack, roots } of stacks) {
-    const container = packs.find(({ name }) => name === pack)?.fragment.container
+    const { fragment } = packs.find(({ name }) => name === pack) ?? {}
+    const container = fragment?.container
     if (!container) continue
     for (const root of roots) {
       const read = readIn(join(projectDir, root))
@@ -348,22 +348,16 @@ function containers(projectDir, stacks, packs, place, hand) {
       const named = (container.dependencies ?? []).filter(({ marker }) => marker.test(build))
       // One relational database per app: the first driver named.
       const needs = named.filter((need) => !need.relational || need === named.find((each) => each.relational))
-      files[join(root, 'Dockerfile')] = container.dockerfile(read, needs)
-      files[join(root, '.dockerignore')] = container.dockerignore
-      const fromRoot = compose.map((file) => relative(join(projectDir, root), file).split(sep).join('/'))
-      for (const { path, content, present, todo } of container.files?.({ needs, compose: fromRoot, own: Boolean(own) }) ?? []) {
-        const before = read(path)
-        if (before === null) files[join(root, path)] = content
-        else if (present && !present.test(before)) hand.push({ path: join(root, path), todo })
-      }
-      project ??= projectFiles(projectDir).filter((file) => container.build?.test(file)).map((file) => readIn(projectDir)(file) ?? '').join('\n')
-      hand.push(...(container.hand?.({ project, files: inRoot, read, needs }) ?? []).map(({ path, todo }) => ({ path: join(root, path), todo })))
       for (const need of needs) if (!dependencies.has(need.name)) dependencies.set(need.name, need)
       const { name, port } = container.service
       const wanted = root ? root.toLowerCase().replace(/[^a-z0-9_-]+/g, '-') : name
       let unique = wanted
       for (let n = 2; apps.some((app) => app.name === unique); n++) unique = `${wanted}-${n}`
-      apps.push({ name: unique, root, context: fromTop(place.offset, root) || '.', port, host: hostPort(port), needs, service: container.service })
+      const chain = TOOLCHAINS[fragment.toolchain]?.at(fromTop(place.offset, root), join(projectDir, root), place.top)
+      const toolchain = chain && { manager: chain.manager, major: chain.major, node: nodeMajor(place.top, chain.nodeFile) }
+      // A second stack in the same root gets a Dockerfile of its own, which Docker pairs with its own .dockerignore.
+      const dockerfile = apps.some((app) => app.root === root) ? `Dockerfile.${unique}` : 'Dockerfile'
+      apps.push({ name: unique, root, context: fromTop(place.offset, root) || '.', port, host: hostPort(port), needs, service: container.service, container, read, inRoot, toolchain, dockerfile })
     }
   }
   if (!apps.length) return files
@@ -372,6 +366,29 @@ function containers(projectDir, stacks, packs, place, hand) {
     let n = 2
     while (dependencies.has(`${app.name}-${n}`) || apps.some(({ name }) => name === `${app.name}-${n}`)) n++
     app.name = `${app.name}-${n}`
+  }
+  // The apps an app's service waits for and reaches: those that provide what it is the upstream of, such as a frontend's API.
+  const upstreams = ({ service }) => apps.filter((other) => service.upstream && other.service.provides === service.upstream)
+  // Each pack's build files across the project, read once per pack.
+  const projectBuild = new Map()
+  for (const app of apps) {
+    const { root, container, read, inRoot, needs, toolchain, dockerfile } = app
+    try {
+      files[join(root, dockerfile)] = container.dockerfile(read, needs, { ...toolchain, files: inRoot })
+    } catch (error) {
+      if (error instanceof SyntaxError) throw new SetupError(`${join(root, error.message)} Fix it, then run setup again.`)
+      throw error
+    }
+    files[join(root, dockerfile === 'Dockerfile' ? '.dockerignore' : `${dockerfile}.dockerignore`)] = container.dockerignore
+    const fromRoot = compose.map((file) => relative(join(projectDir, root), file).split(sep).join('/'))
+    const apis = upstreams(app).map(({ name, port }) => ({ name, port }))
+    for (const { path, content, present, todo } of container.files?.({ needs, compose: fromRoot, own: Boolean(own), read, apis }) ?? []) {
+      const before = read(path)
+      if (before === null) files[join(root, path)] = content
+      else if (present && !present.test(before)) hand.push({ path: join(root, path), todo })
+    }
+    if (!projectBuild.has(container)) projectBuild.set(container, projectFiles(projectDir).filter((file) => container.build?.test(file)).map((file) => readIn(projectDir)(file) ?? '').join('\n'))
+    hand.push(...(container.hand?.({ project: projectBuild.get(container), files: inRoot, read, needs }) ?? []).map(({ path, todo }) => ({ path: join(root, path), todo })))
   }
   if (own) {
     hand.push(...unrun(own, relative(projectDir, own), apps))
@@ -382,11 +399,15 @@ function containers(projectDir, stacks, packs, place, hand) {
   const services = {}
   const local = {}
   const volumes = {}
-  for (const { name, context, port, host, needs, service } of apps) {
+  for (const app of apps) {
+    const { name, context, port, host, needs, service, dockerfile } = app
     const environment = Object.assign({}, service.environment, ...needs.map((need) => need.connection))
-    const healthy = Object.fromEntries(needs.map((need) => [need.name, { condition: 'service_healthy' }]))
+    const healthy = Object.fromEntries([
+      ...needs.map((need) => [need.name, { condition: 'service_healthy' }]),
+      ...upstreams(app).map((other) => [other.name, { condition: other.service.healthcheck ? 'service_healthy' : 'service_started' }]),
+    ])
     services[name] = {
-      build: { context },
+      build: { context, ...(dockerfile !== 'Dockerfile' && { dockerfile }) },
       ...some([['environment', environment], ['depends_on', healthy], ['healthcheck', service.healthcheck ?? {}]]),
       ...(service.stopGracePeriod && { stop_grace_period: service.stopGracePeriod }),
     }
@@ -401,6 +422,23 @@ function containers(projectDir, stacks, packs, place, hand) {
   files[at(COMPOSE_BASES[0])] = COMPOSE_BASE_HEADER + yaml({ services, ...some([['volumes', volumes]]) }).slice(1).join('\n') + '\n'
   files[at(COMPOSE_OVERRIDES[0])] = COMPOSE_OVERRIDE_HEADER + yaml({ services: local }).slice(1).join('\n') + '\n'
   return files
+}
+
+/**
+ * The Node major the toolchain's [file] (from the repo's [top]) pins: a version file's first number,
+ * or a package.json's volta pin; undefined when there is none, or it names no number (`lts/*`).
+ */
+function nodeMajor(top, file) {
+  if (!file) return undefined
+  let text = readIn(top)(file) ?? ''
+  if (basename(file) === 'package.json') {
+    try {
+      text = JSON.parse(text).volta?.node ?? ''
+    } catch {
+      return undefined
+    }
+  } else if (basename(file) === '.tool-versions') text = /^node(?:js)?\s+(\S+)/m.exec(text)?.[1] ?? ''
+  return /^\s*v?(\d+)/.exec(text)?.[1]
 }
 
 /** The project's own compose file, at the repo's top or in its folder, or undefined. */

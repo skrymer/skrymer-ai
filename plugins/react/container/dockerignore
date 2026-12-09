@@ -1,0 +1,17 @@
+# Kept out of the image's build context: dependencies, build output, test reports, local state and
+# secrets. A bundler reads .env and .env.production at build time, so those go in; the *.local files
+# hold the secrets (https://vite.dev/guide/env-and-mode).
+# /core:setup writes this file when it is absent, and never rewrites it.
+**/node_modules/
+dist/
+build/
+coverage/
+playwright-report/
+test-results/
+.git/
+**/.env.local
+**/.env.*.local
+**/*.local
+**/*.log
+Dockerfile
+.dockerignore

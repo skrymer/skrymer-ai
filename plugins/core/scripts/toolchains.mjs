@@ -100,6 +100,14 @@ export function nodeToolchain(root, rootDir, topDir) {
     get manager() {
       return facts().manager
     },
+    /** The major version the root's packageManager pins, or 0. */
+    get major() {
+      return facts().major
+    },
+    /** The file that pins the root's Node, from the project top, or undefined. */
+    get nodeFile() {
+      return facts().nodeFile
+    },
     /** [pnpm], a command written for pnpm, as the root's package manager runs it. */
     command,
     /** The pre-commit lint: lint-staged when the root configures it, else [lint] as the root runs it. */
