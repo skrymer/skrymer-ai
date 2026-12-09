@@ -335,23 +335,35 @@ function containers(projectDir, stacks, packs, place, hand) {
   const dependencies = new Map()
   const taken = {}
   const hostPort = (port) => (taken[port] = (taken[port] ?? port - 1) + 1)
+  const own = ownCompose(projectDir, place)
+  const compose = composeFiles(own, place)
+  let project
   for (const { pack, roots } of stacks) {
     const container = packs.find(({ name }) => name === pack)?.fragment.container
     if (!container) continue
     for (const root of roots) {
       const read = readIn(join(projectDir, root))
-      const build = projectFiles(join(projectDir, root)).filter((file) => container.build?.test(file)).map((file) => read(file) ?? '').join('\n')
+      const inRoot = projectFiles(join(projectDir, root))
+      const build = inRoot.filter((file) => container.build?.test(file)).map((file) => read(file) ?? '').join('\n')
       const named = (container.dependencies ?? []).filter(({ marker }) => marker.test(build))
       // One relational database per app: the first driver named.
       const needs = named.filter((need) => !need.relational || need === named.find((each) => each.relational))
       files[join(root, 'Dockerfile')] = container.dockerfile(read, needs)
       files[join(root, '.dockerignore')] = container.dockerignore
+      const fromRoot = compose.map((file) => relative(join(projectDir, root), file).split(sep).join('/'))
+      for (const { path, content, present, todo } of container.files?.({ needs, compose: fromRoot, own: Boolean(own) }) ?? []) {
+        const before = read(path)
+        if (before === null) files[join(root, path)] = content
+        else if (present && !present.test(before)) hand.push({ path: join(root, path), todo })
+      }
+      project ??= projectFiles(projectDir).filter((file) => container.build?.test(file)).map((file) => readIn(projectDir)(file) ?? '').join('\n')
+      hand.push(...(container.hand?.({ project, files: inRoot, read, needs }) ?? []).map(({ path, todo }) => ({ path: join(root, path), todo })))
       for (const need of needs) if (!dependencies.has(need.name)) dependencies.set(need.name, need)
       const { name, port } = container.service
       const wanted = root ? root.toLowerCase().replace(/[^a-z0-9_-]+/g, '-') : name
       let unique = wanted
       for (let n = 2; apps.some((app) => app.name === unique); n++) unique = `${wanted}-${n}`
-      apps.push({ name: unique, root, context: fromTop(place.offset, root) || '.', port, host: hostPort(port), needs })
+      apps.push({ name: unique, root, context: fromTop(place.offset, root) || '.', port, host: hostPort(port), needs, service: container.service })
     }
   }
   if (!apps.length) return files
@@ -361,7 +373,6 @@ function containers(projectDir, stacks, packs, place, hand) {
     while (dependencies.has(`${app.name}-${n}`) || apps.some(({ name }) => name === `${app.name}-${n}`)) n++
     app.name = `${app.name}-${n}`
   }
-  const own = [place.top, projectDir].flatMap((dir) => [...COMPOSE_BASES, ...COMPOSE_OVERRIDES].map((name) => join(dir, name))).find((file) => existsSync(file))
   if (own) {
     hand.push(...unrun(own, relative(projectDir, own), apps))
     return files
@@ -371,10 +382,14 @@ function containers(projectDir, stacks, packs, place, hand) {
   const services = {}
   const local = {}
   const volumes = {}
-  for (const { name, context, port, host, needs } of apps) {
-    const connection = Object.assign({}, ...needs.map((need) => need.connection))
+  for (const { name, context, port, host, needs, service } of apps) {
+    const environment = Object.assign({}, service.environment, ...needs.map((need) => need.connection))
     const healthy = Object.fromEntries(needs.map((need) => [need.name, { condition: 'service_healthy' }]))
-    services[name] = { build: { context }, ...some([['environment', connection], ['depends_on', healthy]]) }
+    services[name] = {
+      build: { context },
+      ...some([['environment', environment], ['depends_on', healthy], ['healthcheck', service.healthcheck ?? {}]]),
+      ...(service.stopGracePeriod && { stop_grace_period: service.stopGracePeriod }),
+    }
     // Published on the loopback only: a port Docker publishes on every interface skips the host's firewall (https://docs.docker.com/engine/network/port-publishing/).
     local[name] = { ports: [`127.0.0.1:${host}:${port}`], ...some([['environment', Object.assign({}, ...needs.map((need) => need.local.connection))]]) }
   }
@@ -386,6 +401,20 @@ function containers(projectDir, stacks, packs, place, hand) {
   files[at(COMPOSE_BASES[0])] = COMPOSE_BASE_HEADER + yaml({ services, ...some([['volumes', volumes]]) }).slice(1).join('\n') + '\n'
   files[at(COMPOSE_OVERRIDES[0])] = COMPOSE_OVERRIDE_HEADER + yaml({ services: local }).slice(1).join('\n') + '\n'
   return files
+}
+
+/** The project's own compose file, at the repo's top or in its folder, or undefined. */
+const ownCompose = (projectDir, place) => [place.top, projectDir].flatMap((dir) => [...COMPOSE_BASES, ...COMPOSE_OVERRIDES].map((name) => join(dir, name))).find((file) => existsSync(file))
+
+/**
+ * The compose files `docker compose up` reads, as absolute paths: beside the project's [own] compose
+ * file, its base file and any override, or none when it has only an override; else the two setup
+ * writes at the repo's top.
+ */
+function composeFiles(own, place) {
+  if (!own) return [join(place.top, COMPOSE_BASES[0]), join(place.top, COMPOSE_OVERRIDES[0])]
+  const [base, override] = [COMPOSE_BASES, COMPOSE_OVERRIDES].map((names) => names.map((name) => join(dirname(own), name)).find((file) => existsSync(file)))
+  return base ? [base, override].filter(Boolean) : []
 }
 
 /**

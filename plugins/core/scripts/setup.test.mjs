@@ -19,11 +19,15 @@ const BARE_SPRING_BUILD = `plugins {
 }
 `
 
-/** A Spring Boot build naming Konsist, as an adopted one does, so setup names no step by hand for it. */
+/** A Spring Boot build naming Konsist and the monitoring dependencies, as an adopted one does, so setup names no step by hand for it. */
 const SPRING_BUILD = `${BARE_SPRING_BUILD}
 dependencies {
+    implementation("org.springframework.boot:spring-boot-starter-actuator")
+    runtimeOnly("io.micrometer:micrometer-registry-prometheus")
+    developmentOnly("org.springframework.boot:spring-boot-docker-compose")
     testImplementation("com.lemonappdev:konsist:0.18.1")
 }
+springBoot { buildInfo() }
 `
 
 /** An architecture ADR that records the app profile and quality attributes, as `/core:architecture` leaves one. */
@@ -126,7 +130,7 @@ test('applying the plan writes all but the settings, which Claude Code protects,
   assert.equal(applied.status, 0, applied.stderr)
   assert.equal(
     applied.stdout,
-    'Wrote .claude/skrymer-ai.config.mjs, CLAUDE.md, CONTEXT.md, docs/adr/0001-architecture.md, api/src/test/kotlin/ArchitectureTest.kt, api/Dockerfile, api/.dockerignore, compose.yaml, compose.override.yaml, .githooks/pre-commit, .github/workflows/skrymer-ai.yml.\n' +
+    'Wrote .claude/skrymer-ai.config.mjs, CLAUDE.md, CONTEXT.md, docs/adr/0001-architecture.md, api/src/test/kotlin/ArchitectureTest.kt, api/Dockerfile, api/.dockerignore, api/src/main/resources/skrymer-ai-defaults.properties, compose.yaml, compose.override.yaml, .githooks/pre-commit, .github/workflows/skrymer-ai.yml.\n' +
       'Left .claude/settings.json: Claude Code protects it, so write it with the Write tool and the content `plan --json` gives.\n'
   )
   assert.deepEqual(planOf(repo).changes.map((change) => change.path), ['.claude/settings.json'])
@@ -750,12 +754,23 @@ test('check reports a react root missing its dependency-cruiser config', () => {
   assert.ok(result.stdout.includes('- web/.dependency-cruiser.mjs: setup would create it.\n'), result.stdout)
 })
 
-/** The base compose file setup writes for [services], each `[name, context]`, the app services it builds. */
+/** The health check the kotlin-spring pack gives its app service, as the base compose file writes it. */
+const APP_HEALTHCHECK = (({ test: [kind, command], interval, timeout, retries, start_period }) =>
+  `    healthcheck:\n      test:\n        - ${JSON.stringify(kind)}\n        - ${JSON.stringify(command)}\n      interval: ${interval}\n      timeout: ${timeout}\n      retries: ${retries}\n      start_period: ${start_period}\n`)(
+  (await import(join(PLUGINS, 'kotlin-spring', 'skrymer-ai.pack.mjs'))).default.container.service.healthcheck
+)
+
+/** The base compose file setup writes for [services], each `[name, context]`, the kotlin-spring app services it builds. */
 const composeBase = (...services) =>
   '# The app and the services it needs. compose.override.yaml adds what only local runs need;\n' +
   '# /core:setup writes this file when it is absent, and never rewrites it.\n' +
   'services:\n' +
-  services.map(([name, context]) => `  ${name}:\n    build:\n      context: ${context}\n`).join('')
+  services
+    .map(([name, context]) => `  ${name}:\n    build:\n      context: ${context}\n${APP_ENVIRONMENT}${APP_HEALTHCHECK}    stop_grace_period: 30s\n`)
+    .join('')
+
+/** The environment the kotlin-spring pack gives its app service: the management port and probes its health check reads. */
+const APP_ENVIRONMENT = '    environment:\n      MANAGEMENT_SERVER_PORT: "8081"\n      MANAGEMENT_ENDPOINT_HEALTH_PROBES_ENABLED: "true"\n'
 
 /** The local override setup writes, publishing each of [services], `[name, host port, container port]`. */
 const composeOverride = (...services) =>
@@ -923,7 +938,7 @@ test('a build naming Postgres and Kafka gets both in the base compose file, the 
   // And the app gets the settings that connect it, and starts once each is healthy
   const app = serviceIn(base, 'api')
   assert.match(app, /^      SPRING_DATASOURCE_URL: jdbc:postgresql:\/\/postgres:5432\/app$/m)
-  assert.match(app, /^      SPRING_KAFKA_BOOTSTRAP_SERVERS: kafka:9092$/m)
+  assert.match(app, /^      SPRING_KAFKA_BOOTSTRAP_SERVERS: kafka:19092$/m)
   assert.match(app, /^    depends_on:\n      postgres:\n        condition: service_healthy\n      kafka:\n        condition: service_healthy$/m)
   // And no password is in the base file: the local override holds the dev credentials, and publishes each port on the loopback
   assert.doesNotMatch(base, /PASSWORD/)
@@ -931,7 +946,8 @@ test('a build naming Postgres and Kafka gets both in the base compose file, the 
   assert.match(serviceIn(override, 'api'), /^      SPRING_DATASOURCE_PASSWORD: app$/m)
   assert.match(serviceIn(override, 'postgres'), /^      POSTGRES_PASSWORD: app$/m)
   assert.ok(serviceIn(override, 'postgres').includes('      - "127.0.0.1:5432:5432"'))
-  assert.ok(serviceIn(override, 'kafka').includes('      - "127.0.0.1:29092:29092"'))
+  // Kafka's host listener is the client default, localhost:9092, so the app run from the IDE reaches it with no setting
+  assert.ok(serviceIn(override, 'kafka').includes('      - "127.0.0.1:9092:9092"'))
 })
 
 test('each dependency marker selects its service, a build naming none gets none, and roots sharing one share its service', () => {
@@ -1017,6 +1033,122 @@ test('check reports a dependency the build selects that the base compose file do
   assert.equal(a.status, 1)
   assert.match(a.stdout, /^- compose\.yaml: api's build names redis, which this file doesn't run\. Add a redis service \(image redis:8\.10\), with a health check and a named volume, and the settings that connect api to it\.$/m)
   assert.deepEqual(b, { status: 0, stdout: 'skrymer-ai: no drift.\n', stderr: '' })
+})
+
+/** The monitoring defaults setup writes in a kotlin-spring root, under the root. */
+const DEFAULTS = 'src/main/resources/skrymer-ai-defaults.properties'
+
+test('a kotlin-spring root gets the monitoring defaults file, with each setting, and one it has is left alone', () => {
+  // Given a Spring Boot root, and one whose defaults file was edited
+  const fresh = fixtureRepo({ 'api/build.gradle.kts': SPRING_BUILD })
+  const edited = fixtureRepo({ 'api/build.gradle.kts': SPRING_BUILD, [`api/${DEFAULTS}`]: 'management.server.port=9999\n' })
+
+  // When each plans
+  const [a, b] = [fresh, edited].map(planOf)
+
+  // Then the first gets the file with each default, and the second keeps its own
+  const text = changeTo(a, `api/${DEFAULTS}`)?.after ?? ''
+  for (const line of [
+    'management.endpoints.web.exposure.include=health,info,prometheus',
+    'management.endpoint.health.probes.enabled=true',
+    'management.metrics.tags.application=${spring.application.name:app}',
+    'management.metrics.distribution.percentiles-histogram.http.server.requests=true',
+    'server.shutdown=graceful',
+    'management.info.git.mode=full',
+  ]) assert.ok(text.split('\n').includes(line), line)
+  assert.equal(changeTo(b, `api/${DEFAULTS}`), undefined)
+})
+
+test('an application class that doesn’t load the defaults gets the step by hand that loads them below the app’s own config', () => {
+  // Given a root whose application class doesn't load the defaults, and one whose class does
+  const app = (annotations) => `package acme\n\n${annotations}@SpringBootApplication\nclass Api\n`
+  const missing = fixtureRepo({ 'api/build.gradle.kts': SPRING_BUILD, 'api/src/main/kotlin/acme/Api.kt': app('') })
+  const loaded = fixtureRepo({ 'api/build.gradle.kts': SPRING_BUILD, 'api/src/main/kotlin/acme/Api.kt': app('@PropertySource("classpath:skrymer-ai-defaults.properties")\n') })
+
+  // When each plans
+  const [a, b] = [missing, loaded].map(planOf)
+
+  // Then the first names the annotation to add on its application class, and the second nothing
+  assert.deepEqual(a.hand, [{ path: 'api/src/main/kotlin/acme/Api.kt', todo: 'annotate the application class with @PropertySource("classpath:skrymer-ai-defaults.properties") (org.springframework.context.annotation.PropertySource), so the monitoring defaults load below your own config, which overrides any of them.' }])
+  assert.deepEqual(b.hand, [])
+})
+
+test('a build lacking the actuator, the Prometheus registry, Docker Compose support or build info gets one step by hand naming each, and check reports it', () => {
+  // Given a root whose build names a dependency service but none of them, and one naming no dependency service
+  const bare = fixtureRepo({ 'api/build.gradle.kts': `${BARE_SPRING_BUILD}dependencies {\n    testImplementation("com.lemonappdev:konsist:0.18.1")\n    runtimeOnly("org.postgresql:postgresql")\n}\n`, 'docs/adr/0001-architecture.md': CHOSEN_ADR })
+  const alone = fixtureRepo({ 'api/build.gradle.kts': `${BARE_SPRING_BUILD}dependencies {\n    testImplementation("com.lemonappdev:konsist:0.18.1")\n}\n` })
+
+  // When each plans, and the first is adopted and checked
+  const [a, b] = [bare, alone].map(planOf)
+  adopt(bare)
+  const checked = runSetup(bare, 'check')
+
+  // Then the first gets one step naming all four, the second all but Docker Compose support, which only starts dependencies, and check reports the step
+  const todo =
+    'add what the monitoring defaults and the IDE run need: implementation("org.springframework.boot:spring-boot-starter-actuator"), ' +
+    'runtimeOnly("io.micrometer:micrometer-registry-prometheus"), developmentOnly("org.springframework.boot:spring-boot-docker-compose"), ' +
+    'springBoot { buildInfo() }.'
+  assert.deepEqual(a.hand, [{ path: 'api/build.gradle.kts', todo }])
+  assert.deepEqual(b.hand.map(({ todo }) => todo.includes('docker-compose')), [false])
+  assert.equal(checked.status, 1)
+  assert.ok(checked.stdout.includes(`- api/build.gradle.kts: ${todo}\n`), checked.stdout)
+})
+
+test('in compose the app’s management port and probes are set beside the health check that reads them, the port is unpublished, and a stop waits out the graceful shutdown', () => {
+  // Given a Spring Boot root
+  const repo = fixtureRepo({ 'api/build.gradle.kts': SPRING_BUILD })
+
+  // When the planner plans
+  const plan = planOf(repo)
+
+  // Then compose gives the app the management port and probes, so tests and the IDE run keep one port
+  const app = serviceIn(changeTo(plan, 'compose.yaml').after, 'api')
+  assert.match(app, /^      MANAGEMENT_SERVER_PORT: "8081"$/m)
+  assert.match(app, /^      MANAGEMENT_ENDPOINT_HEALTH_PROBES_ENABLED: "true"$/m)
+  assert.match(app, /^    stop_grace_period: 30s$/m)
+  // And the health check reads the readiness probe on 8081 with the JRE image's own shell, and neither file publishes 8081
+  assert.match(app, /^    healthcheck:\n      test:\n        - "CMD-SHELL"\n        - ".*\/dev\/tcp\/127\.0\.0\.1\/8081.*GET \/actuator\/health\/readiness .*"$/m)
+  for (const file of ['compose.yaml', 'compose.override.yaml']) assert.doesNotMatch(changeTo(plan, file).after, /^ +- "[\d.:]*:8081"$/m)
+})
+
+test('a root naming dependency services gets the dev config that starts only them from the repo’s compose files when run from the IDE', () => {
+  // Given a root naming Postgres and Kafka, one naming none, one whose own config/application.properties lacks the settings,
+  // one with a compose file of its own, and one with only an override file
+  const deps = springBuildWith(MARKERS.postgres, MARKERS.kafka)
+  const named = fixtureRepo({ 'api/build.gradle.kts': deps })
+  const none = fixtureRepo({ 'api/build.gradle.kts': SPRING_BUILD })
+  const own = fixtureRepo({ 'api/build.gradle.kts': deps, 'api/src/main/resources/config/application.properties': 'server.port=8080\n' })
+  const composed = fixtureRepo({ 'api/build.gradle.kts': deps, 'docker-compose.yml': 'services:\n  db:\n    image: postgres:17\n  broker:\n    image: apache/kafka:4.4.0\n' })
+  const overrideOnly = fixtureRepo({ 'api/build.gradle.kts': deps, 'compose.override.yaml': 'services: {}\n' })
+
+  // When each plans
+  const [a, b, c, d, e] = [named, none, own, composed, overrideOnly].map(planOf)
+
+  // Then the first gets the file naming both compose files and the services to start, the second none, and the third the lines to add
+  const dev = 'api/src/main/resources/config/application.properties'
+  const lines = ['spring.docker.compose.file=../compose.yaml,../compose.override.yaml', 'spring.docker.compose.start.arguments=postgres,kafka']
+  for (const line of lines) assert.ok(changeTo(a, dev)?.after.split('\n').includes(line), line)
+  assert.equal(changeTo(b, dev), undefined)
+  assert.equal(changeTo(c, dev), undefined)
+  assert.deepEqual(c.hand, [{ path: dev, todo: `add the lines that start the dependency services when the app runs from the IDE or bootRun: ${lines.join(' ')}` }])
+  // And a compose file of the project's own is named without service names it may not use, and an override alone gets no dev config
+  assert.equal(changeTo(d, dev)?.after.split('\n').filter((line) => line.startsWith('spring.')).join('\n'), 'spring.docker.compose.file=../docker-compose.yml')
+  assert.equal(changeTo(e, dev), undefined)
+})
+
+test('the monitoring dependencies named anywhere in the project’s Gradle files count, such as a catalog at the repo’s top', () => {
+  // Given a root at api/ whose build takes the actuator, the registry and Compose support through a catalog at the top
+  const repo = fixtureRepo({
+    'settings.gradle.kts': 'include("api")\n',
+    'gradle/libs.versions.toml': '[libraries]\nactuator = { module = "org.springframework.boot:spring-boot-starter-actuator" }\nprometheus = { module = "io.micrometer:micrometer-registry-prometheus" }\ncompose = { module = "org.springframework.boot:spring-boot-docker-compose" }\n',
+    'api/build.gradle.kts': `${BARE_SPRING_BUILD}dependencies {\n    testImplementation("com.lemonappdev:konsist:0.18.1")\n}\nspringBoot { buildInfo() }\n`,
+  })
+
+  // When the planner plans
+  const plan = planOf(repo)
+
+  // Then no step names them
+  assert.deepEqual(plan.hand.filter(({ todo }) => todo.includes('monitoring')), [])
 })
 
 test('a project whose stacks declare no architecture gets no architecture ADR', () => {
@@ -1198,7 +1330,7 @@ test('a file setup cannot read, such as settings a sandbox hides, is reported wh
   assert.deepEqual(plan.unreadable, [{ path: '.claude/settings.json', code: 'EACCES' }])
   assert.deepEqual(
     plan.changes.map((change) => change.path),
-    ['.claude/skrymer-ai.config.mjs', 'CLAUDE.md', 'CONTEXT.md', 'docs/adr/0001-architecture.md', 'src/test/kotlin/ArchitectureTest.kt', 'Dockerfile', '.dockerignore', 'compose.yaml', 'compose.override.yaml', '.githooks/pre-commit', '.github/workflows/skrymer-ai.yml']
+    ['.claude/skrymer-ai.config.mjs', 'CLAUDE.md', 'CONTEXT.md', 'docs/adr/0001-architecture.md', 'src/test/kotlin/ArchitectureTest.kt', 'Dockerfile', '.dockerignore', 'src/main/resources/skrymer-ai-defaults.properties', 'compose.yaml', 'compose.override.yaml', '.githooks/pre-commit', '.github/workflows/skrymer-ai.yml']
   )
 })
 
