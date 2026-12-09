@@ -52,6 +52,10 @@ export default {
     // 10.16 is the first pnpm to hold back new releases (minimumReleaseAge), which the scaffold sets.
     needs: [{ command: 'pnpm', install: 'corepack enable pnpm, or see https://pnpm.io/installation', version: { args: ['--version'], pattern: /^(\d+)\.(\d+)/, minimum: '10.16' } }],
     steps: ({ name, api }) => createSteps(name, api),
+    // Every exact version the scaffold installs, by registry, for the weekly check for new majors (#46).
+    get pins() {
+      return { npm: { shadcn: SHADCN_VERSION, ...CREATE_VERSIONS } }
+    },
   },
   container: {
     dockerfile: (read, needs, toolchain = {}) => renderDockerfile(read, toolchain),

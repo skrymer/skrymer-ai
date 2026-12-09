@@ -1,0 +1,145 @@
+#!/usr/bin/env node
+/**
+ * Scaffolds a project with the new-project wizard and checks the result, as CI does for each stack:
+ * `node scripts/check-scaffold.mjs <scaffold.json> <empty-dir>`. The scaffold file holds the wizard's
+ * `answers` and the packs whose `checks` must run: `{ "answers": { "name": "shop", "stacks":
+ * ["react"] }, "checks": ["react", "web-e2e"] }`. It runs `skrymer-ai new --answers <file> --yes` in
+ * the folder, then each root's checks as the project's own config resolves them (the packs' `check`
+ * commands: builds, unit tests, Playwright), and last `setup.mjs check`, which must report nothing
+ * but the architecture the wizard leaves to `/core:architecture`.
+ *
+ * Under CI (`CI` set), each pack's own CI `run` steps go first in its root, through the root's
+ * toolchain as setup's workflow runs them, such as Playwright's browser install with its system
+ * packages. Each command's output streams as it runs. A failure is a GitHub annotation naming the
+ * stacks and the step, the wizard's own or the check's, so the job's summary says what broke.
+ */
+
+import { spawn } from 'node:child_process'
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { dirname, join, resolve } from 'node:path'
+import { fileURLToPath } from 'node:url'
+import { RECORDED } from '../plugins/core/scripts/architecture-adr.mjs'
+import { loadConfig, loadPack, packDir, readIn } from '../plugins/core/scripts/config.mjs'
+import { TOOLCHAINS } from '../plugins/core/scripts/toolchains.mjs'
+
+const REPO = join(dirname(fileURLToPath(import.meta.url)), '..')
+const PLUGIN_ROOT = join(REPO, 'plugins/core')
+const WIZARD = process.env.SKRYMER_AI_WIZARD ?? join(REPO, 'bin/skrymer-ai')
+/** How much of a command's output is kept to name a failure: its tail, where the error is. */
+const TAIL = 64 * 1024
+
+/** A GitHub annotation for a failure of [stacks] at [step], saying [message] (https://docs.github.com/en/actions/reference/workflows-and-actions/workflow-commands#setting-an-error-message). */
+export const annotation = (stacks, step, message) => `::error title=${stacks.join(' + ')}: ${step}::${message.replace(/%/g, '%25').replace(/\r?\n/g, '%0A')}`
+
+/**
+ * Whether [line], a finding of setup's check, is the one a fresh project has: the architecture ADR
+ * not recording what the architecture is chosen from, which `/core:architecture` fills in.
+ */
+const isArchitecture = (line) => /^- docs\/adr\/\d+-[^:]*architecture[^:]*\.md: /.test(line) && RECORDED.some((heading) => line.toLowerCase().includes(heading.toLowerCase()))
+
+/**
+ * What is wrong with setup's check, from its exit [status] and [output]: nothing when it passed or
+ * reported only the architecture, else each other finding, or its output when it failed without one.
+ */
+export function setupProblems(status, output) {
+  const findings = output.split('\n').filter((line) => line.startsWith('- '))
+  if (status === 0) return []
+  if (status !== 1 || !findings.length) return [`exit ${status}: ${output.trim().split('\n').slice(-5).join('\n')}`]
+  return findings.filter((line) => !isArchitecture(line)).map((line) => line.slice(2))
+}
+
+/**
+ * The failure the wizard named on [stderr]: its failed step (`step 3, Scaffold the app with
+ * shadcn`), else its last refusal with the lines listed under it, else null.
+ */
+export function failedStep(stderr) {
+  const steps = [...stderr.matchAll(/skrymer-ai: (step \d+, .+?), failed/g)]
+  if (steps.length) return steps.at(-1)[1]
+  const lines = stderr.split('\n')
+  const at = lines.findLastIndex((line) => line.startsWith('skrymer-ai: '))
+  if (at < 0) return null
+  const listed = lines.slice(at + 1).filter((line) => /^\s+- /.test(line)).map((line) => line.trim().slice(2))
+  return [lines[at].slice('skrymer-ai: '.length), ...listed].join(' ')
+}
+
+/** Runs [command] in [cwd], its output streamed; resolves to its status and the tail of its stderr. */
+function run([bin, ...args], cwd) {
+  return new Promise((done) => {
+    const child = spawn(bin, args, { cwd, stdio: ['ignore', 'inherit', 'pipe'] })
+    let stderr = ''
+    child.stderr.on('data', (chunk) => {
+      process.stderr.write(chunk)
+      stderr = (stderr + chunk).slice(-TAIL)
+    })
+    child.on('error', (error) => done({ status: 127, stderr: error.message }))
+    child.on('close', (status) => done({ status: status ?? 1, stderr }))
+  })
+}
+
+/** Runs [command] in [cwd], capturing its stdout too; for setup's check, whose findings are on stdout. */
+function capture([bin, ...args], cwd) {
+  return new Promise((done) => {
+    const child = spawn(bin, args, { cwd, stdio: ['ignore', 'pipe', 'pipe'] })
+    let output = ''
+    const keep = (stream) => (chunk) => {
+      stream.write(chunk)
+      output += chunk
+    }
+    child.stdout.on('data', keep(process.stdout))
+    child.stderr.on('data', keep(process.stderr))
+    child.on('error', (error) => done({ status: 127, output: error.message }))
+    child.on('close', (status) => done({ status: status ?? 1, output }))
+  })
+}
+
+/** The commands to run before [pack]'s checks in [root] of [projectDir]: under CI, its own CI `run` steps, as its toolchain runs them. */
+async function prepFor(pack, root, projectDir) {
+  if (!process.env.CI) return []
+  const fragment = await loadPack(packDir(PLUGIN_ROOT, pack))
+  const chain = TOOLCHAINS[fragment.toolchain]?.at(root, join(projectDir, root), projectDir)
+  return (fragment.ci?.(root, readIn(join(projectDir, root))) ?? []).filter((step) => Array.isArray(step.run)).map((step) => (chain ? chain.command(step.run) : step.run))
+}
+
+/** Scaffolds what [scaffoldFile] describes in [projectDir] and checks it; returns the annotations of what failed, empty when all passed. */
+export async function checkScaffold(scaffoldFile, projectDir) {
+  const { answers, checks = [] } = JSON.parse(readFileSync(scaffoldFile, 'utf8'))
+  const { stacks } = answers
+  const scratch = mkdtempSync(join(tmpdir(), 'skrymer-ai-scaffold-'))
+  const answersFile = join(scratch, 'answers.json')
+  writeFileSync(answersFile, JSON.stringify(answers))
+  let wizard
+  try {
+    wizard = await run([WIZARD, 'new', '--answers', answersFile, '--yes'], projectDir)
+  } finally {
+    rmSync(scratch, { recursive: true, force: true })
+  }
+  if (wizard.status !== 0) return [annotation(stacks, 'the wizard', failedStep(wizard.stderr) ?? `exit ${wizard.status}`)]
+  const { config, errors } = await loadConfig(projectDir, PLUGIN_ROOT)
+  if (errors) return [annotation(stacks, 'the config', errors.join('; '))]
+  if (!config) return [annotation(stacks, 'the config', 'the wizard wrote no .claude/skrymer-ai.config.mjs')]
+  // A pack whose checks didn't run, such as web-e2e not detected, would pass without testing anything.
+  const ran = new Set(config.check.map(({ pack }) => pack))
+  const missing = checks.filter((pack) => !ran.has(pack))
+  if (missing.length) return [annotation(stacks, 'the config', `no check runs for ${missing.join(', ')}`)]
+  for (const { pack, root, run: commands } of config.check) {
+    const where = `${pack} in ${root || '.'}`
+    for (const command of [...(await prepFor(pack, root, projectDir)), ...commands]) {
+      process.stdout.write(`\n▶ ${where}: ${command.join(' ')}\n`)
+      if ((await run(command, join(projectDir, root))).status !== 0) return [annotation(stacks, where, `${command.join(' ')} failed`)]
+    }
+  }
+  const check = await capture(['node', join(PLUGIN_ROOT, 'scripts/setup.mjs'), 'check'], projectDir)
+  return setupProblems(check.status, check.output).map((problem) => annotation(stacks, 'setup check', problem))
+}
+
+if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
+  const [scaffoldFile, projectDir] = process.argv.slice(2)
+  if (!scaffoldFile || !projectDir) {
+    process.stderr.write('usage: check-scaffold.mjs <scaffold.json> <empty-dir>\n')
+    process.exit(2)
+  }
+  const failures = await checkScaffold(scaffoldFile, projectDir)
+  for (const failure of failures) process.stdout.write(`${failure}\n`)
+  process.exitCode = failures.length ? 1 : 0
+}

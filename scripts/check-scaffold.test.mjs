@@ -1,0 +1,112 @@
+import { test } from 'node:test'
+import assert from 'node:assert/strict'
+import { spawnSync } from 'node:child_process'
+import { chmodSync, writeFileSync } from 'node:fs'
+import { join } from 'node:path'
+import { fileURLToPath } from 'node:url'
+import { tempDir } from '../plugins/core/scripts/temp-dir.mjs'
+import { annotation, failedStep, setupProblems } from './check-scaffold.mjs'
+
+const SCRIPT = fileURLToPath(new URL('./check-scaffold.mjs', import.meta.url))
+
+/** Runs the script on answers naming [stacks], expecting [checks], with [wizard], a shell script standing in for skrymer-ai. */
+function checkWith(stacks, wizard, checks = []) {
+  const dir = tempDir('check-scaffold-')
+  const fake = join(dir, 'wizard')
+  writeFileSync(fake, `#!/bin/sh\n${wizard}\n`)
+  chmodSync(fake, 0o755)
+  writeFileSync(join(dir, 'a.json'), JSON.stringify({ answers: { name: 'shop', stacks }, checks }))
+  const project = join(dir, 'project')
+  spawnSync('mkdir', [project])
+  const env = { ...process.env, SKRYMER_AI_WIZARD: fake }
+  delete env.CI
+  return spawnSync('node', [SCRIPT, join(dir, 'a.json'), project], { encoding: 'utf8', env })
+}
+
+test('a scaffold step that fails fails the job, the annotation naming the stacks and the wizard\'s step', () => {
+  // Given a wizard that fails at its third step
+  const wizard = `echo 'skrymer-ai: step 3, Scaffold the app with shadcn, failed (exit 1). The project is left as it stood.' >&2; exit 1`
+
+  // When React with Spring is checked
+  const result = checkWith(['react', 'kotlin-spring'], wizard)
+
+  // Then the job fails, naming both stacks and the step
+  assert.equal(result.status, 1)
+  assert.match(result.stdout, /^::error title=react \+ kotlin-spring: the wizard::step 3, Scaffold the app with shadcn$/m)
+})
+
+test('a root\'s check that fails fails the job, the annotation naming the pack, the root and the command', () => {
+  // Given a wizard that leaves a project whose own config gives React a failing check
+  const config = `export default { stacks: { react: { roots: ['web'], check: [['sh', '-c', 'exit 3']] } } }`
+  const wizard = `mkdir -p .claude web && echo '{"name":"shop"}' > web/package.json && echo "${config}" > .claude/skrymer-ai.config.mjs`
+
+  // When React is checked
+  const result = checkWith(['react'], wizard)
+
+  // Then the job fails at that check
+  assert.equal(result.status, 1)
+  assert.match(result.stdout, /^::error title=react: react in web::sh -c exit 3 failed$/m)
+})
+
+test('only the architecture left to choose is expected from setup\'s check, and a check that crashed is not a pass', () => {
+  // Given setup's check reporting the architecture and a missing file, then crashing with no finding
+  const drift = [
+    'skrymer-ai: the project has drifted from the workflow. Run /core:setup to fix what it can.',
+    '- docs/adr/0001-architecture.md: the app profile and quality attributes are not recorded, so the architecture was not chosen.',
+    '- CLAUDE.md is missing.',
+  ].join('\n')
+
+  // When each is judged
+  const problems = setupProblems(1, drift)
+  const crashed = setupProblems(1, 'TypeError: x is undefined\n    at plan (setup.mjs:10:3)')
+
+  // Then only the missing file is a problem, the crash is one, and a clean or architecture-only check is none
+  assert.deepEqual(problems, ['CLAUDE.md is missing.'])
+  assert.match(crashed[0], /^exit 1: TypeError/)
+  assert.deepEqual(setupProblems(0, 'skrymer-ai: no drift.'), [])
+  assert.deepEqual(setupProblems(1, drift.split('\n').slice(0, 2).join('\n')), [])
+})
+
+test('the wizard\'s failing step is read from its message, or its last refusal with what it lists', () => {
+  // Given a failed step after setup's own line, then a refusal listing what is missing
+  const step = 'skrymer-ai: kotlin-spring lint in backend\nskrymer-ai: step 12, Commit, failed (exit 1). The project is left as it stood.'
+  const refusal = 'skrymer-ai: this machine lacks what the wizard needs:\n  - pnpm: corepack enable pnpm\n  - java 25 or newer (found 21): get a JDK'
+
+  // When each is read
+  // Then the step is named, and else the refusal with each thing it lists
+  assert.equal(failedStep(step), 'step 12, Commit')
+  assert.equal(failedStep(refusal), 'this machine lacks what the wizard needs: pnpm: corepack enable pnpm java 25 or newer (found 21): get a JDK')
+  assert.equal(failedStep('Error: boom'), null)
+})
+
+test('an annotation keeps a multi-line message on one line, as GitHub reads it', () => {
+  // Given a message over two lines with a percent sign
+  // When it is annotated
+  const line = annotation(['react'], 'setup check', 'first\n100% second')
+
+  // Then the newline and the percent are escaped
+  assert.equal(line, '::error title=react: setup check::first%0A100%25 second')
+})
+
+test('a pack whose checks the project doesn\'t run fails the job, so Playwright can\'t silently drop out', () => {
+  // Given a wizard leaving a project that runs React's checks but not web-e2e's
+  const config = `export default { stacks: { react: { roots: ['web'], check: [['true']] } } }`
+  const wizard = `mkdir -p .claude web && echo '{"name":"shop"}' > web/package.json && echo "${config}" > .claude/skrymer-ai.config.mjs`
+
+  // When React is checked expecting both
+  const result = checkWith(['react'], wizard, ['react', 'web-e2e'])
+
+  // Then the job fails naming the missing pack
+  assert.equal(result.status, 1)
+  assert.match(result.stdout, /^::error title=react: the config::no check runs for web-e2e$/m)
+})
+
+test('a wizard that leaves no config fails the job with an annotation, not a stack trace', () => {
+  // Given a wizard that exits 0 having written nothing
+  // When React is checked
+  const result = checkWith(['react'], 'true')
+
+  // Then the job fails naming the missing config
+  assert.equal(result.status, 1)
+  assert.match(result.stdout, /^::error title=react: the config::the wizard wrote no \.claude\/skrymer-ai\.config\.mjs$/m)
+})

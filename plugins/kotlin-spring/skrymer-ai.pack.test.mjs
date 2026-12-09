@@ -3,6 +3,7 @@ import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
+import { escapeRegex } from '../core/scripts/config.mjs'
 import pack, { INITIALIZR_DEPENDENCIES, appPackage, initializrUrl, withContextComment, withDefaults, withPinnedImage, withWorkflowBuild } from './skrymer-ai.pack.mjs'
 
 const { targets, survivors } = pack.mutation
@@ -326,4 +327,20 @@ test('the build info setup asks for counts with the time excluded', () => {
 
   // Then nothing about build info is
   assert.ok(!hand.some(({ todo }) => /buildInfo/.test(todo)))
+})
+
+test('every version the scaffold adds to the build is listed in its pins, for the weekly check for new majors', () => {
+  // Given the build the scaffold edits Initializr's into
+  const edit = pack.create.steps({ name: 'shop', database: 'postgres' }).find((step) => step.edit === 'build.gradle.kts')
+  const build = edit.change(INITIALIZR_BUILD)
+  const added = build.split('\n').filter((line) => !INITIALIZR_BUILD.includes(line))
+
+  // When the pins are read
+  const pinned = Object.values(pack.create.pins.maven)
+
+  // Then each exact version the scaffold adds is a pin, but detekt's Kotlin, which follows detekt
+  const versions = added.flatMap((line) => [...line.matchAll(/(?:version\s+|:|useVersion\()"?(\d+\.\d+[\w.-]*)"?/g)].map((match) => ({ line, version: match[1] })))
+  const unpinned = versions.filter(({ line, version }) => !pinned.includes(version) && !line.includes('useVersion('))
+  assert.deepEqual(unpinned, [])
+  for (const version of pinned) assert.match(build, new RegExp(escapeRegex(version)))
 })

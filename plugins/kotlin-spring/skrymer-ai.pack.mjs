@@ -107,6 +107,11 @@ export default {
       },
     ],
     steps: createSteps,
+    // Every exact version the scaffold adds to the build, by registry, for the weekly check for new majors (#46).
+    // detekt's Kotlin follows detekt, so it isn't a pin of its own.
+    get pins() {
+      return { maven: { 'com.lemonappdev:konsist': KONSIST_VERSION, 'dev.detekt:detekt-gradle-plugin': DETEKT.version } }
+    },
   },
   container: {
     dockerfile: (read, dependencies) => renderDockerfile(javaVersion(read), dependencies),

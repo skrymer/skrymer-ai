@@ -1,0 +1,1 @@
+{ "answers": { "name": "shop", "stacks": ["kotlin-spring"], "database": "postgres" }, "checks": ["kotlin-spring"] }
