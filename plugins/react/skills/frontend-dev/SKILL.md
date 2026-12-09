@@ -111,6 +111,28 @@ criterion is done once a spec drives it and the sign-off's verify has walked it 
   bundle), `pnpm lint`, and the e2e and smoke scripts, or the project's equivalents in
   `package.json`.
 
+## Running it and reading its health
+
+Setup wrote the root's `Dockerfile` and `nginx.conf`, and the repo's compose files,
+`compose.yaml`, `compose.override.yaml` and `compose.prod.yaml`. Run the app with them; never
+write a second compose file, Dockerfile or server config. They are the project's to edit.
+
+- **Locally**, `docker compose up --build` at the repo's top builds the app and serves it from
+  nginx on its published `127.0.0.1` port, beside the backend and the services it needs. nginx
+  answers a client-side route with `index.html`, and, when the repo has a backend, proxies
+  `/api/` to it, so the browser talks to one origin. With the backend elsewhere, `/api/` falls
+  back to `index.html` too: add its proxy to `nginx.conf`. For a fast loop, run the dev server (`pnpm dev`, or the root's
+  package manager's) against the backend that compose or `bootRun` runs; it reaches `/api/`
+  through a proxy in its own config (Vite's `server.proxy`), never through CORS.
+- **In production**, `docker compose -f compose.yaml -f compose.prod.yaml up -d` on the host,
+  with each `<NAME>_IMAGE` and secret in the environment or an `--env-file`. The frontend's port
+  is published, and the backend it proxies to isn't.
+- **When it is unhealthy**, `docker compose ps` shows each service's health (the frontend's
+  check fetches `/`), and `docker compose logs <service>` why. A `502` on `/api/` means nginx
+  reached no backend: check the backend's health next. A blank page on a deep link usually means
+  relative asset URLs (Vite's `base: './'`) resolving under the route: keep `base` at `/`. The backend's metrics are on Grafana's *JVM and HTTP*
+  dashboard at `127.0.0.1:3000` locally.
+
 ## Gotchas
 
 - **The formatter rewrites between Edits.** `core` runs this pack's Prettier and
