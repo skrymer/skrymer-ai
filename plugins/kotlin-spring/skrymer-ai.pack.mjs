@@ -86,6 +86,8 @@ export default {
       stopGracePeriod: '30s',
       // The production overlay's ceiling; the heap takes 75% of the memory.
       limits: { cpus: '1.0', memory: '1g' },
+      // The build arguments its image takes, by what each carries: the commit it is built from.
+      buildArgs: { GIT_COMMIT: 'commit' },
       // Where Prometheus scrapes the app, and the Grafana dashboards written for what it emits.
       metrics: {
         port: MANAGEMENT_PORT,

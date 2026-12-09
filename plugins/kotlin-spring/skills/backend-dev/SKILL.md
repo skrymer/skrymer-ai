@@ -112,8 +112,10 @@ never write a second compose file or Dockerfile. They are the project's to edit.
   goes in the build first;
   `/core:setup --check` then names the service compose lacks.
 - **In production**, `docker compose -f compose.yaml -f compose.prod.yaml up -d` on the host,
-  with each `<NAME>_IMAGE` and secret in the environment or an `--env-file`. Compose stops
-  while one is unset. Only the app's port is published: beside a frontend, the backend answers
+  with each `<NAME>_IMAGE` and secret in the environment or an `--env-file`. The pipeline that
+  builds that image passes `--build-arg GIT_COMMIT=$(git rev-parse HEAD)`, so `/actuator/info`
+  shows the running commit at `git.commit.id` (`unknown` otherwise). Compose stops while a
+  secret is unset. Only the app's port is published: beside a frontend, the backend answers
   only through the frontend's `/api/` proxy.
 - **When it is unhealthy**, `docker compose ps` shows each service's health, and
   `docker compose logs <service>` why. The app's health check reads its readiness probe,

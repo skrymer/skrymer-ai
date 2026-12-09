@@ -309,6 +309,13 @@ function architectureTests(projectDir, files, stacks, packs, adr, unreadable) {
 const COMPOSE_BASES = ['compose.yaml', 'compose.yml', 'docker-compose.yaml', 'docker-compose.yml']
 const COMPOSE_OVERRIDES = ['compose.override.yaml', 'compose.override.yml', 'docker-compose.override.yaml', 'docker-compose.override.yml']
 
+/**
+ * The values a build argument a pack declares can carry, by kind, as compose and the generated CI
+ * step pass them: the commit is the environment's GIT_COMMIT in compose, else unknown, and the
+ * commit a CI run checked out.
+ */
+const BUILD_ARGS = { commit: { compose: (name) => `\${${name}:-unknown}`, ci: '$GITHUB_SHA' } }
+
 /** What every compose file setup writes says, so a later run knows it as setup's. */
 const COMPOSE_OWNED = '/core:setup writes this file when it is absent'
 
@@ -317,8 +324,9 @@ const COMPOSE_PROD = 'compose.prod.yaml'
 
 const COMPOSE_PROD_HEADER = `# Production on a single host, applied over compose.yaml with -f and without the local override:
 #   docker compose -f compose.yaml -f compose.prod.yaml up -d
-# Each app runs the image its *_IMAGE variable names, which the project's pipeline builds and pushes
-# (the skrymer-ai workflow only builds it, to catch a broken Dockerfile); none is built on the host. Every secret comes from the
+# Each app runs the image its *_IMAGE variable names, which the project's pipeline builds, passing
+# --build-arg GIT_COMMIT so the image reports its commit, and pushes (the skrymer-ai workflow only
+# builds it, to catch a broken Dockerfile); none is built on the host. Every secret comes from the
 # environment or an env file (--env-file), never committed, and compose stops when one is unset.
 # Only the app's port is published.
 # /core:setup writes this file when it is absent, and never rewrites it.
@@ -398,7 +406,6 @@ function containers(projectDir, stacks, packs, place, hand) {
   const projectBuild = new Map()
   for (const app of apps) {
     const { pack, root, container, read, inRoot, needs, toolchain, dockerfile } = app
-    images.push({ pack, root: fromTop(place.offset, root), dockerfile })
     try {
       files[join(root, dockerfile)] = container.dockerfile(read, needs, { ...toolchain, files: inRoot })
     } catch (error) {
@@ -406,6 +413,10 @@ function containers(projectDir, stacks, packs, place, hand) {
       throw error
     }
     files[join(root, dockerfile === 'Dockerfile' ? '.dockerignore' : `${dockerfile}.dockerignore`)] = container.dockerignore
+    // A build argument goes only to a Dockerfile that takes it: setup's, or the project's own with its ARG.
+    const text = read(dockerfile) ?? files[join(root, dockerfile)]
+    app.buildArgs = Object.entries(app.service.buildArgs ?? {}).filter(([name]) => new RegExp(`^ARG\\s+${name}\\b`, 'm').test(text))
+    images.push({ pack, root: fromTop(place.offset, root), dockerfile, buildArgs: app.buildArgs })
     const fromRoot = compose.map((file) => relative(join(projectDir, root), file).split(sep).join('/'))
     const apis = upstreams(app).map(({ name, port }) => ({ name, port }))
     for (const { path, content, present, todo } of container.files?.({ needs, compose: fromRoot, own: Boolean(own), read, apis }) ?? []) {
@@ -437,14 +448,18 @@ function containers(projectDir, stacks, packs, place, hand) {
   const local = {}
   const volumes = {}
   for (const app of apps) {
-    const { name, context, port, host, needs, service, dockerfile } = app
+    const { name, context, port, host, needs, service, dockerfile, buildArgs } = app
     const environment = Object.assign({}, service.environment, ...needs.map((need) => need.connection))
     const healthy = Object.fromEntries([
       ...needs.map((need) => [need.name, { condition: 'service_healthy' }]),
       ...upstreams(app).map((other) => [other.name, { condition: other.service.healthcheck ? 'service_healthy' : 'service_started' }]),
     ])
     services[name] = {
-      build: { context, ...(dockerfile !== 'Dockerfile' && { dockerfile }) },
+      build: {
+        context,
+        ...(dockerfile !== 'Dockerfile' && { dockerfile }),
+        ...(buildArgs.length && { args: Object.fromEntries(buildArgs.map(([name, kind]) => [name, BUILD_ARGS[kind].compose(name)])) }),
+      },
       ...some([['environment', environment], ['depends_on', healthy], ['healthcheck', service.healthcheck ?? {}]]),
       ...(service.stopGracePeriod && { stop_grace_period: service.stopGracePeriod }),
     }
@@ -1049,7 +1064,8 @@ async function plan(projectDir) {
   const { files: containerFiles, images } = containers(projectDir, listed, packs, place, hand)
   const withImage = (job) => {
     const image = images.find(({ pack, root }) => pack === job.pack && root === job.root)
-    return image ? { ...job, after: [...job.after, { name: 'Build the image', run: `docker build --file ${image.dockerfile} .` }] } : job
+    const args = (image?.buildArgs ?? []).map(([name, kind]) => `--build-arg ${name}="${BUILD_ARGS[kind].ci}" `).join('')
+    return image ? { ...job, after: [...job.after, { name: 'Build the image', run: `docker build ${args}--file ${image.dockerfile} .` }] } : job
   }
   const targets = {
     // An existing config is the project's own code; `check` reports what it lacks instead.
