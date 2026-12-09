@@ -104,6 +104,10 @@ export function nodeToolchain(root, rootDir, topDir) {
     get major() {
       return facts().major
     },
+    /** The lockfile of the root's package manager, from the project top, or undefined. */
+    get lockfile() {
+      return facts().lockfile
+    },
     /** The file that pins the root's Node, from the project top, or undefined. */
     get nodeFile() {
       return facts().nodeFile

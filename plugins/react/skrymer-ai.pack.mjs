@@ -43,6 +43,7 @@ const DEPENDENCY_CRUISER = ['pnpm', 'dlx', '--package', 'dependency-cruiser@18.9
 export default {
   container: {
     dockerfile: (read, needs, toolchain = {}) => renderDockerfile(read, toolchain),
+    declines: declineRoot,
     // Read when setup asks, so loading the pack for its rules never needs the template.
     get dockerignore() {
       return template('dockerignore')
@@ -210,8 +211,6 @@ const INSTALL_CONFIG = { pnpm: ['pnpm-workspace.yaml', '.npmrc'], npm: ['.npmrc'
 const OUTPUT = [
   ['@react-router/dev', 'build/client'],
   ['@remix-run/dev', 'build/client'],
-  // A static export (`output: 'export'`); a Next.js server needs a Node image of its own.
-  ['next', 'out'],
   ['react-scripts', 'build'],
 ]
 
@@ -269,4 +268,27 @@ function renderNginx(api) {
 `
     : ''
   return template('nginx.conf').replace('{{api}}', proxy)
+}
+
+/**
+ * Why the image can't serve the root at [root] (from the repo's top), read with [read], or null:
+ * a Next.js app serves itself from Node; a package naming scripts but no build has nothing to serve;
+ * and a workspace package's [lockfile] and siblings lie outside the root, its build context.
+ */
+function declineRoot(read, { root, lockfile }) {
+  let pkg = {}
+  try {
+    pkg = JSON.parse(read('package.json') ?? '{}')
+  } catch {
+    return null
+  }
+  const deps = { ...pkg.dependencies, ...pkg.devDependencies }
+  const why = deps.next
+    ? 'is a Next.js app, which serves itself from Node, not from the static nginx image setup writes, so setup wrote no Dockerfile. Write its Dockerfile by hand, from Next.js\'s own deployment guide.'
+    : pkg.scripts && !pkg.scripts.build
+      ? 'has no build script, so there is no build output for nginx to serve, and setup wrote no Dockerfile. Add a build script, then run /core:setup again.'
+      : lockfile && !(root ? lockfile.startsWith(`${root}/`) : !lockfile.includes('/'))
+        ? `is a package in a workspace whose lockfile is ${lockfile}, outside the root an image builds from, so setup wrote no Dockerfile. Write one by hand that builds from the workspace's top.`
+        : null
+  return why && { path: 'package.json', todo: why }
 }
