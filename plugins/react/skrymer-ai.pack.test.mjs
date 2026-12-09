@@ -2,7 +2,7 @@ import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
-import pack, { withTestProject, withTestScripts, withTestTypes } from './skrymer-ai.pack.mjs'
+import pack, { withApiProxy, withReleaseAge, withTestProject, withTestScripts, withTestTypes } from './skrymer-ai.pack.mjs'
 
 /** A `read` over a root holding [files], a map of root-relative path to content. */
 const rootOf = (files) => (file) => files[file] ?? null
@@ -162,4 +162,33 @@ test('the wizard offers the React SPA with its reason, and needs pnpm to build i
   // Then pnpm is named with how to get it, and the list gives a reason to pick it
   assert.match(why, /shadcn/)
   assert.deepEqual(needs.map(({ command }) => command), ['pnpm'])
+})
+
+test('built beside a backend, the starter Vite config proxies /api/ to the backend\'s local port; alone, it proxies nothing', () => {
+  // Given the create steps alone and beside a backend on 8080
+  const viteConfig = (answers) => pack.create.steps(answers).find(({ write }) => write === 'vite.config.ts').content()
+
+  // When each starter config is written
+  const [alone, paired] = [viteConfig({ name: 'shop' }), viteConfig({ name: 'shop', api: { port: 8080 } })]
+
+  // Then only the paired one has the dev server's proxy, keeping the /api/ path as nginx does
+  assert.doesNotMatch(alone, /proxy/)
+  assert.match(paired, /server: \{\n {4}proxy: \{\n {6}"\/api\/": "http:\/\/localhost:8080",/)
+  assert.throws(() => withApiProxy('export default {}', { port: 8080 }), /no plugins line/)
+})
+
+test('the scaffold\'s lockfile is dropped and releases under a day old held back, so the image\'s pnpm accepts the lockfile', () => {
+  // Given the create steps and shadcn's workspace file
+  const steps = pack.create.steps({ name: 'shop' })
+  const workspace = 'packages: []\n\nallowBuilds:\n  esbuild: true\n'
+
+  // When the workspace file is edited, twice
+  const once = withReleaseAge(workspace)
+
+  // Then the hoist drops shadcn's lockfile, the age is a day, before any install, and set once
+  assert.deepEqual(steps.find(({ hoist }) => hoist).drop, ['node_modules', 'pnpm-lock.yaml'])
+  assert.ok(steps.findIndex(({ edit }) => edit === 'pnpm-workspace.yaml') < steps.findIndex(({ name }) => name === 'Install the test tooling'))
+  assert.match(once, /\nminimumReleaseAge: 1440\n$/)
+  assert.equal(withReleaseAge(once), once)
+  assert.match(withReleaseAge(''), /^# Versions[^\n]*\nminimumReleaseAge: 1440\n$/)
 })

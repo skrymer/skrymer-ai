@@ -5,7 +5,7 @@ import { join } from 'node:path'
 import { tempDir } from './temp-dir.mjs'
 import { spawnSync } from 'node:child_process'
 import { fileURLToPath } from 'node:url'
-import { Cancelled, NewError, apply, askAnswers, command, creators, gumIsNew, handOff, identity, lacking, plan, pluginInstalls, readAnswers, requireFreeRepo, summary } from './new.mjs'
+import { Cancelled, NewError, apply, askAnswers, buildable, command, creators, gumIsNew, handOff, identity, lacking, plan, pluginInstalls, readAnswers, requireFreeRepo, summary } from './new.mjs'
 
 const emptyDir = () => tempDir('skrymer-new-')
 /** A stand-in pack that builds the stack `web` from two steps. */
@@ -454,4 +454,141 @@ test('Claude Code that fails to start leaves the command named', () => {
 
   // Then the command is still named
   assert.match(left, /Left to do/)
+})
+
+/** A stand-in frontend calling an api, and a backend providing it that asks which database. */
+const paired = {
+  ui: { title: 'UI', withBackend: 'the app calls the backend at /api/', service: { name: 'frontend', port: 8080, upstream: 'api' }, steps: ({ name, api }) => [{ name: 'Scaffold', run: ['true', name, String(api?.port)] }, { name: 'Write a.ts', write: 'a.ts', content: () => '' }, { name: 'Write b.ts', write: 'b.ts', content: () => '' }] },
+  api: { ...asking.api, service: { name: 'backend', port: 8081, provides: 'api' }, steps: () => [{ name: 'Scaffold', run: ['true'] }] },
+}
+
+test('a frontend is offered alone, and with the backend that provides the API it calls', () => {
+  // Given a frontend calling an api and a backend providing it
+  // When the buildable stacks are listed
+  const stacks = buildable(paired)
+
+  // Then each is offered alone, and the pair with the frontend first
+  assert.deepEqual(stacks, [['ui'], ['api'], ['ui', 'api']])
+})
+
+test('a frontend with a backend builds each in its service\'s folder, the frontend told the backend\'s port', () => {
+  // Given answers naming both, from a file that names the backend first
+  const answers = readAnswers(JSON.stringify({ name: 'shop', stacks: ['api', 'ui'], database: 'postgres' }), 'a.json', paired)
+
+  // When they are planned
+  const steps = plan(emptyDir(), answers, paired)
+
+  // Then the frontend is built in frontend/ against the backend's port, then the backend in backend/, neither keeping a repository of its own
+  assert.deepEqual(answers.stacks, ['ui', 'api'])
+  assert.deepEqual(steps.slice(0, 5).map(({ name, root }) => [name, root]), [['frontend: Scaffold', 'frontend'], ['frontend: Write a.ts', 'frontend'], ['frontend: Write b.ts', 'frontend'], ["frontend: Leave version control to the project's repository", 'frontend'], ['backend: Scaffold', 'backend']])
+  assert.deepEqual(steps[0].run, ['true', 'shop', '8081'])
+  assert.deepEqual(steps.filter(({ run }) => run?.[0] === 'rm').map(({ root, run }) => [root, ...run]), [['frontend', 'rm', '-rf', '.git'], ['backend', 'rm', '-rf', '.git']])
+  assert.match(summary(steps), /frontend: Write 2 starter files/)
+})
+
+test('two stacks that don\'t pair are refused, and the pair asks the backend\'s questions', () => {
+  // Given two frontends, then the pair asked in the terminal
+  const two = { ...paired, other: paired.ui }
+  const ask = scripted('ui+api', 'shop', 'mysql', 'no')
+
+  // When each is read
+  const refused = () => readAnswers(JSON.stringify({ name: 'shop', stacks: ['ui', 'other'] }), 'a.json', two)
+  const answers = askAnswers('/work/shop', paired, ask)
+
+  // Then the two frontends are refused, and the pair is offered with its reason and asked the database
+  assert.throws(refused, /doesn't build ui with other/)
+  assert.ok(ask.calls[0].some((option) => option.startsWith('UI + API — the app calls the backend at /api/\t')))
+  assert.deepEqual(answers, { name: 'shop', stacks: ['ui', 'api'], database: 'mysql', github: 'no' })
+})
+
+test('a step with a root runs, writes and edits in that folder', () => {
+  // Given a step in frontend/ that writes a file, and one that runs there
+  const dir = emptyDir()
+  const steps = [{ name: 'w', root: 'frontend', write: 'a.txt', content: () => 'x' }, { name: 'r', root: 'frontend', run: ['sh', '-c', 'pwd > where'] }]
+
+  // When they are taken
+  apply(dir, steps)
+
+  // Then both acted in frontend/
+  assert.equal(readFileSync(join(dir, 'frontend/a.txt'), 'utf8'), 'x')
+  assert.match(readFileSync(join(dir, 'frontend/where'), 'utf8'), /frontend\n$/)
+})
+
+test('the shipped packs pair the React SPA with the Spring Boot backend, in frontend/ and backend/', async () => {
+  // Given the packs this repo ships
+  const packs = await creators()
+
+  // When a React app beside a Spring backend is planned
+  const steps = plan(emptyDir(), { name: 'shop', stacks: ['react', 'kotlin-spring'], database: 'postgres', github: 'no' }, packs)
+
+  // Then React is offered with Spring, each built in its own folder, and Vite proxies to Spring's port, not its own
+  const moved = { ...packs, 'kotlin-spring': { ...packs['kotlin-spring'], service: { ...packs['kotlin-spring'].service, port: 9123 } } }
+  const proxied = plan(emptyDir(), { name: 'shop', stacks: ['react', 'kotlin-spring'], database: 'postgres', github: 'no' }, moved)
+  assert.ok(buildable(packs).some((stacks) => stacks.join() === 'react,kotlin-spring'))
+  assert.deepEqual([...new Set(steps.filter(({ root }) => root).map(({ root }) => root))], ['frontend', 'backend'])
+  assert.match(proxied.find(({ write }) => write === 'vite.config.ts').content(), /"\/api\/": "http:\/\/localhost:9123"/)
+})
+
+test('a pack never pairs with itself, and a backend with no port is refused rather than proxied to localhost:undefined', () => {
+  // Given a pack that both calls and provides the api, and a backend with no port
+  const both = { bff: { title: 'BFF', service: { name: 'bff', upstream: 'api', provides: 'api' }, steps: () => [] } }
+  const portless = { ...paired, api: { ...paired.api, service: { name: 'backend', provides: 'api' } } }
+
+  // When the stacks are listed and the portless pair planned
+  const stacks = buildable(both)
+
+  // Then the first is offered alone only, and the second is refused naming the backend
+  assert.deepEqual(stacks, [['bff']])
+  assert.throws(() => plan(emptyDir(), { name: 'shop', stacks: ['ui', 'api'], github: 'no' }, portless), /api's service names no port/)
+})
+
+test('a key two paired packs both ask is asked once, as the first asks it', () => {
+  // Given a frontend and a backend that both ask "database", with different options
+  const front = { ...paired.ui, questions: [{ key: 'database', header: 'Front?', options: [{ label: 'Lite', value: 'sqlite' }] }] }
+  const ask = scripted('ui+api', 'shop', 'sqlite', 'no')
+
+  // When the pair is asked
+  const answers = askAnswers('/work/shop', { ...paired, ui: front }, ask)
+
+  // Then the frontend's question is the one asked, once
+  assert.equal(ask.calls.filter((call) => call.includes('Which database?') || call.includes('Front?')).length, 1)
+  assert.equal(answers.database, 'sqlite')
+})
+
+test('two packs needing one command keep both checks, each line said once', () => {
+  // Given java needed by two packs, one checking the version
+  const needs = [{ command: 'java', install: 'get a JDK' }, { command: 'java', install: 'get a JDK', version: { args: [], pattern: /(\d+)/, minimum: 25 } }]
+
+  // When the machine has java 21
+  const missing = lacking(needs, { has: () => true, gitEmail: () => 'a@x', readVersion: () => '21' })
+
+  // Then the version check is not dropped
+  assert.deepEqual(missing, ['java 25 or newer (found 21): get a JDK'])
+})
+
+test('a minimum with a minor version is checked part by part', () => {
+  // Given pnpm needed at 10.16 or newer
+  const needs = [{ command: 'pnpm', install: 'upgrade pnpm', version: { args: [], pattern: /^(\d+)\.(\d+)/, minimum: '10.16' } }]
+  const found = (version) => lacking(needs, { has: () => true, gitEmail: () => 'a@x', readVersion: () => version })
+
+  // When the machine has 10.9, 10.30 and 11.0
+  // Then only 10.9 falls short
+  assert.deepEqual(found('10.9.1'), ['pnpm 10.16 or newer (found 10.9): upgrade pnpm'])
+  assert.deepEqual(found('10.30.3'), [])
+  assert.deepEqual(found('11.0.0'), [])
+})
+
+test('a step built in a folder looks for its skip marker there, and an edit may start from a file not yet written', () => {
+  // Given a frontend/ holding a marker, a step there that skips on it, and an edit of a file nothing wrote
+  const dir = emptyDir()
+  mkdirSync(join(dir, 'frontend'))
+  writeFileSync(join(dir, 'frontend/done'), '')
+  const steps = [{ name: 'skip', root: 'frontend', unless: 'done', write: 'ran', content: () => '' }, { name: 'edit', root: 'frontend', edit: 'w.yaml', absent: '', change: (text) => `${text}a: 1\n` }]
+
+  // When they are taken
+  apply(dir, steps)
+
+  // Then the first is skipped and the edit starts from empty
+  assert.equal(existsSync(join(dir, 'frontend/ran')), false)
+  assert.equal(readFileSync(join(dir, 'frontend/w.yaml'), 'utf8'), 'a: 1\n')
 })
