@@ -1,0 +1,67 @@
+name: Scaffold
+
+# The new-project wizard builds each stack from an answers file, and the result must build, pass
+# its tests (Playwright included) and leave setup's check reporting only the architecture to choose.
+# It runs when a change touches what scaffolds, and weekly, since the scaffolders and the versions
+# they resolve move without any change here.
+on:
+  pull_request:
+    # Setup writes files from all over the plugins into the project (its templates, the architecture
+    # tests in the skills' references, the migration test, the actions' pins), so any plugin change
+    # but a test or an eval runs it.
+    paths:
+      - bin/skrymer-ai
+      - plugins/**
+      - '!plugins/**/*.test.mjs'
+      - '!plugins/**/evals/**'
+      - scripts/check-scaffold.mjs
+      - scripts/scaffolds/**
+      - .github/workflows/scaffold.yml
+  schedule:
+    - cron: '17 4 * * 1'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow_ref }}-${{ github.event_name == 'pull_request' && github.ref || github.sha }}
+  cancel-in-progress: true
+
+jobs:
+  scaffold:
+    name: Scaffold ${{ matrix.stack }} and check it
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        stack: [react, spring-postgres, react-spring]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 24
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
+        with:
+          version: 10
+      - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
+        with:
+          distribution: temurin
+          java-version: 25
+      - run: npm install -g @anthropic-ai/claude-code@2.1.280 # zizmor: ignore[adhoc-packages] the CLI is pinned and not a project dependency
+      # The plugins install from this checkout, so the scaffold is checked against the change, not main.
+      - name: Make this checkout the skrymer-ai marketplace
+        run: claude plugin marketplace add "$GITHUB_WORKSPACE"
+      - name: Give git an identity to commit with
+        run: |
+          git config --global user.name 'Scaffold check'
+          git config --global user.email 'scaffold-check@users.noreply.github.com'
+      - name: Scaffold and check
+        env:
+          STACK: ${{ matrix.stack }}
+        run: |
+          mkdir "$RUNNER_TEMP/shop"
+          node scripts/check-scaffold.mjs "scripts/scaffolds/$STACK.json" "$RUNNER_TEMP/shop"

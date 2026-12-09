@@ -192,3 +192,16 @@ test('the scaffold\'s lockfile is dropped and releases under a day old held back
   assert.equal(withReleaseAge(once), once)
   assert.match(withReleaseAge(''), /^# Versions[^\n]*\nminimumReleaseAge: 1440\n$/)
 })
+
+test('every version the scaffold installs is listed in its pins, for the weekly check for new majors', () => {
+  // Given the create steps' commands
+  const words = pack.create.steps({ name: 'shop' }).flatMap(({ run }) => run ?? [])
+
+  // When the pins are read
+  const { npm } = pack.create.pins
+
+  // Then each pinned package is installed at its pin, and each package installed at a version is pinned
+  for (const [name, version] of Object.entries(npm)) assert.ok(words.includes(`${name}@${version}`), `${name}@${version} isn't installed`)
+  const installed = words.filter((word) => /^@?[^@]+@\d/.test(word)).map((word) => word.slice(0, word.lastIndexOf('@')))
+  assert.deepEqual(installed.sort(), Object.keys(npm).sort())
+})
