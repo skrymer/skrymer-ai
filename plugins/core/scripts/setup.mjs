@@ -312,6 +312,18 @@ const COMPOSE_OVERRIDES = ['compose.override.yaml', 'compose.override.yml', 'doc
 /** What every compose file setup writes says, so a later run knows it as setup's. */
 const COMPOSE_OWNED = '/core:setup writes this file when it is absent'
 
+/** The production overlay setup writes beside the base file, applied with -f. */
+const COMPOSE_PROD = 'compose.prod.yaml'
+
+const COMPOSE_PROD_HEADER = `# Production on a single host, applied over compose.yaml with -f and without the local override:
+#   docker compose -f compose.yaml -f compose.prod.yaml up -d
+# Each app runs the image CI built, named by its *_IMAGE variable, and is never built on the host. Every secret comes from the
+# environment or an env file (--env-file), never committed, and compose stops when one is unset.
+# Only the app's port is published.
+# /core:setup writes this file when it is absent, and never rewrites it.
+services:
+`
+
 const COMPOSE_BASE_HEADER = `# The app and the services it needs. compose.override.yaml adds what only local runs need;
 # /core:setup writes this file when it is absent, and never rewrites it.
 services:
@@ -396,10 +408,17 @@ function containers(projectDir, stacks, packs, place, hand) {
   }
   const at = (name) => relative(projectDir, join(place.top, name))
   const observed = apps.filter(({ service }) => service.metrics)
-  // The monitoring files go with compose files setup writes now, or wrote before (its header says so).
+  // The monitoring files and the production overlay go with compose files setup writes now, or wrote before (its header says so).
   const setups = own && dirname(own) === place.top && readIn(place.top)(basename(own))?.includes(COMPOSE_OWNED)
   if (observed.length && (!own || setups)) for (const [path, content] of Object.entries(monitoringFiles(observed))) files[at(path)] = content
+  // Over a base setup wrote before, only the services that base defines.
+  let overlay
+  if (!own || setups) {
+    const defined = own ? new Set([...(readIn(place.top)(basename(own)) ?? '').matchAll(/^ {2}([\w.-]+):\s*$/gm)].map(([, name]) => name)) : null
+    overlay = productionOverlay(apps, [...dependencies.values()], observed.length > 0, upstreams, defined)
+  }
   if (own) {
+    if (overlay) files[at(COMPOSE_PROD)] = overlay
     hand.push(...unrun(own, relative(projectDir, own), apps))
     return files
   }
@@ -437,7 +456,53 @@ function containers(projectDir, stacks, packs, place, hand) {
   }
   files[at(COMPOSE_BASES[0])] = COMPOSE_BASE_HEADER + yaml({ services, ...some([['volumes', volumes]]) }).slice(1).join('\n') + '\n'
   files[at(COMPOSE_OVERRIDES[0])] = COMPOSE_OVERRIDE_HEADER + yaml({ services: local }).slice(1).join('\n') + '\n'
+  files[at(COMPOSE_PROD)] = overlay
   return files
+}
+
+/** [name] as an environment variable's name: upper case, with anything but letters and digits as `_`, and never a leading digit, which compose's interpolation refuses. */
+const envName = (name) => name.toUpperCase().replace(/[^A-Z0-9]+/g, '_').replace(/^(?=\d)/, 'APP_')
+
+/** A reference to the environment variable [name] that stops compose, saying why, while it is unset. */
+const required = (name, why) => `\${${name}:?set ${name}, ${why}}`
+
+/**
+ * The production overlay for the [apps] and [dependencies], with the monitoring stack when
+ * [monitored], limited to the services a base setup wrote before defines ([defined]) when there is
+ * one: each app runs the image its `<NAME>_IMAGE` variable names, never one built on the host;
+ * every service restarts
+ * unless stopped and has its limits (https://docs.docker.com/reference/compose-file/deploy/#resources);
+ * every dev credential is read from the dependency's `secret` variable instead; and only the app's
+ * port is published, on every interface at the host port its `<NAME>_PORT` variable names (by
+ * default its own port, the next free one when another published app has it): each app but those
+ * another reaches through its first upstream, as a frontend's server proxies to one backend.
+ */
+function productionOverlay(apps, dependencies, monitored, upstreams, defined) {
+  const run = (limits) => ({ restart: 'unless-stopped', deploy: { resources: { limits } } })
+  const proxied = new Set(apps.flatMap((app) => upstreams(app).slice(0, 1).map(({ name }) => name)))
+  const secrets = (need, keys) => Object.fromEntries(Object.keys(keys).map((key) => [key, required(need.secret, `the ${need.name} password`)]))
+  const services = {}
+  const hosts = {}
+  for (const { name, port, needs, service } of apps) {
+    const host = proxied.has(name) ? null : (hosts[port] = (hosts[port] ?? port - 1) + 1)
+    const environment = Object.assign({}, ...needs.filter((need) => need.secret).map((need) => secrets(need, need.local.connection)))
+    services[name] = {
+      image: required(`${envName(name)}_IMAGE`, 'the image CI built'),
+      build: RESET,
+      ...run(service.limits ?? { cpus: '1.0', memory: '512m' }),
+      ...(Object.keys(environment).length && { environment }),
+      ...(!proxied.has(name) && { ports: [`\${${envName(name)}_PORT:-${host}}:${port}`] }),
+    }
+  }
+  for (const need of dependencies) {
+    services[need.name] = { ...run(need.limits ?? { cpus: '0.5', memory: '512m' }), ...(need.prod ?? {}), ...(need.secret && { environment: secrets(need, need.local.environment) }) }
+  }
+  if (monitored) {
+    services.prometheus = run(MONITORING_LIMITS.prometheus)
+    services.grafana = { ...run(MONITORING_LIMITS.grafana), environment: { GF_SECURITY_ADMIN_PASSWORD: required('GF_SECURITY_ADMIN_PASSWORD', "Grafana's admin password") } }
+  }
+  const kept = defined ? Object.fromEntries(Object.entries(services).filter(([name]) => defined.has(name))) : services
+  return COMPOSE_PROD_HEADER + yaml({ services: kept }).slice(1).join('\n') + '\n'
 }
 
 /**
@@ -479,6 +544,8 @@ const GRAFANA = {
 }
 /** Local runs only: a dev login, and anonymous viewers so the dashboard opens without one. The production overlay requires its own password from the environment. */
 const GRAFANA_LOCAL = { GF_SECURITY_ADMIN_PASSWORD: 'admin', GF_AUTH_ANONYMOUS_ENABLED: 'true', GF_AUTH_ANONYMOUS_ORG_ROLE: 'Viewer' }
+/** The monitoring services' production ceilings. */
+const MONITORING_LIMITS = { prometheus: { cpus: '0.5', memory: '512m' }, grafana: { cpus: '0.5', memory: '512m' } }
 
 const MONITORING_HEADER = '# /core:setup writes this file when it is absent, and never rewrites it.\n'
 
@@ -537,12 +604,16 @@ function unrun(file, path, apps) {
   )
 }
 
-/** [value], nested objects of scalars and lists, as YAML lines at [depth]; a list's items are quoted, and an empty object is `{}`. */
+/** Compose's `!reset` of a key a file it merges over sets (https://docs.docker.com/reference/compose-file/merge/#reset-value). */
+const RESET = Symbol('reset')
+
+/** [value], nested objects of scalars and lists (or RESET), as YAML lines at [depth]; a list's items are quoted, and an empty object is `{}`. */
 function yaml(value, depth = 0) {
   const pad = '  '.repeat(depth)
   return Object.entries(value).flatMap(([key, item]) => {
     const head = `${pad}${scalar(key)}:`
     if (Array.isArray(item)) return [head, ...item.map((each) => `${pad}  - ${JSON.stringify(each)}`)]
+    if (item === RESET) return [`${head} !reset null`]
     if (item && typeof item === 'object') return Object.keys(item).length ? [head, ...yaml(item, depth + 1)] : [`${head} {}`]
     return [`${head} ${scalar(item)}`]
   })
