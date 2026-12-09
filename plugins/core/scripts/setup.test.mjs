@@ -881,6 +881,144 @@ test('check reports a missing Dockerfile, .dockerignore or compose file, and not
   assert.deepEqual(b, { status: 0, stdout: 'skrymer-ai: no drift.\n', stderr: '' })
 })
 
+/** A Spring Boot build naming each of [dependencies], lines as a Gradle build writes them. */
+const springBuildWith = (...dependencies) => `${SPRING_BUILD}dependencies {\n${dependencies.map((line) => `    ${line}\n`).join('')}}\n`
+
+/** The build line that selects each dependency service, by the service's name. */
+const MARKERS = {
+  postgres: 'runtimeOnly("org.postgresql:postgresql")',
+  mysql: 'runtimeOnly("com.mysql:mysql-connector-j")',
+  mariadb: 'runtimeOnly("org.mariadb.jdbc:mariadb-java-client")',
+  mongodb: 'implementation("org.springframework.boot:spring-boot-starter-data-mongodb")',
+  kafka: 'implementation("org.springframework.kafka:spring-kafka")',
+  redis: 'implementation("org.springframework.boot:spring-boot-starter-data-redis")',
+}
+
+/** The lines of the service [name] in compose [text], from its key to the next service at the same depth. */
+const serviceIn = (text, name) => {
+  const lines = text.split('\n')
+  const from = lines.indexOf(`  ${name}:`)
+  if (from === -1) return null
+  const to = lines.findIndex((line, i) => i > from && /^ {0,2}\S/.test(line))
+  return lines.slice(from, to === -1 ? undefined : to).join('\n')
+}
+
+test('a build naming Postgres and Kafka gets both in the base compose file, the app connected to each and waiting until each is healthy', () => {
+  // Given a Spring Boot root whose build names the PostgreSQL driver and Spring Kafka
+  const repo = fixtureRepo({ 'api/build.gradle.kts': springBuildWith(MARKERS.postgres, MARKERS.kafka) })
+
+  // When the planner plans
+  const plan = planOf(repo)
+
+  // Then each dependency service has a pinned image, a health check and a named volume
+  const base = changeTo(plan, 'compose.yaml').after
+  for (const [name, image, volume] of [['postgres', 'postgres:18', 'postgres-data:/var/lib/postgresql'], ['kafka', 'apache/kafka:4.4.0', 'kafka-data:/var/lib/kafka/data']]) {
+    const service = serviceIn(base, name)
+    assert.ok(service, name)
+    assert.match(service, new RegExp(`^    image: ${image.replace(/[.]/g, '\\.')}$`, 'm'), name)
+    assert.match(service, /^    healthcheck:\n      test:\n        - "CMD-SHELL"\n/m, name)
+    assert.ok(service.includes(`      - "${volume}"`), name)
+    assert.match(base, new RegExp(`^volumes:\\n(?:  .+\\n)*  ${name}-data: \\{\\}$`, 'm'), name)
+  }
+  // And the app gets the settings that connect it, and starts once each is healthy
+  const app = serviceIn(base, 'api')
+  assert.match(app, /^      SPRING_DATASOURCE_URL: jdbc:postgresql:\/\/postgres:5432\/app$/m)
+  assert.match(app, /^      SPRING_KAFKA_BOOTSTRAP_SERVERS: kafka:9092$/m)
+  assert.match(app, /^    depends_on:\n      postgres:\n        condition: service_healthy\n      kafka:\n        condition: service_healthy$/m)
+  // And no password is in the base file: the local override holds the dev credentials, and publishes each port on the loopback
+  assert.doesNotMatch(base, /PASSWORD/)
+  const override = changeTo(plan, 'compose.override.yaml').after
+  assert.match(serviceIn(override, 'api'), /^      SPRING_DATASOURCE_PASSWORD: app$/m)
+  assert.match(serviceIn(override, 'postgres'), /^      POSTGRES_PASSWORD: app$/m)
+  assert.ok(serviceIn(override, 'postgres').includes('      - "127.0.0.1:5432:5432"'))
+  assert.ok(serviceIn(override, 'kafka').includes('      - "127.0.0.1:29092:29092"'))
+})
+
+test('each dependency marker selects its service, a build naming none gets none, and roots sharing one share its service', () => {
+  // Given a root naming each marker alone, one naming none, and two roots both naming Postgres
+  const each = Object.entries(MARKERS).map(([name, line]) => [name, fixtureRepo({ 'build.gradle.kts': springBuildWith(line) })])
+  const none = fixtureRepo({ 'build.gradle.kts': SPRING_BUILD })
+  const shared = fixtureRepo({ 'api/build.gradle.kts': springBuildWith(MARKERS.postgres), 'worker/build.gradle.kts': springBuildWith(MARKERS.postgres) })
+
+  // When each plans
+  const base = (repo) => changeTo(planOf(repo), 'compose.yaml').after
+
+  // Then each gets its service, healthy before the backend starts, and nothing else
+  for (const [name, repo] of each) {
+    const text = base(repo)
+    assert.ok(serviceIn(text, name), name)
+    assert.match(serviceIn(text, 'backend'), new RegExp(`^      ${name}:\\n        condition: service_healthy$`, 'm'), name)
+    for (const other of Object.keys(MARKERS).filter((key) => key !== name)) assert.equal(serviceIn(text, other), null, `${name} ${other}`)
+  }
+  assert.equal(base(none), composeBase(['backend', '"."']))
+  const text = base(shared)
+  assert.equal(text.split('\n').filter((line) => line === '  postgres:').length, 1)
+  for (const app of ['api', 'worker']) assert.match(serviceIn(text, app), /^      postgres:\n        condition: service_healthy$/m, app)
+})
+
+test('on Java 25 the AOT training run is kept off the dependency services the build names', () => {
+  // Given a Java 25 root naming Postgres, and one naming no dependency
+  const postgres = fixtureRepo({ 'build.gradle.kts': `${springBuildWith(MARKERS.postgres)}kotlin { jvmToolchain(25) }\n` })
+  const bare = fixtureRepo({ 'build.gradle.kts': `${SPRING_BUILD}kotlin { jvmToolchain(25) }\n` })
+
+  // When each plans
+  const [a, b] = [postgres, bare].map((repo) => changeTo(planOf(repo), 'Dockerfile').after)
+
+  // Then the first trains with migrations off and the dialect named, so it never needs the database, and the second trains plainly
+  const train = (text) => text.split('\n').find((line) => line.includes('AOTCacheOutput'))
+  for (const flag of ['-Dspring.datasource.url=jdbc:postgresql://postgres:5432/app', '-Dspring.flyway.enabled=false', '-Dspring.liquibase.enabled=false', '-Dspring.sql.init.mode=never', '-Dspring.jpa.properties.hibernate.boot.allow_jdbc_metadata_access=false', '-Dspring.jpa.database-platform=org.hibernate.dialect.PostgreSQLDialect']) {
+    assert.ok(train(a).includes(` ${flag} `), flag)
+  }
+  assert.equal(train(b), 'RUN java -XX:MaxRAMPercentage=75.0 -XX:AOTCacheOutput=app.aot -Dspring.context.exit=onRefresh -jar application.jar')
+})
+
+test('a dependency named in a version catalog or a submodule counts, one relational database serves a root, and an app named like a dependency is renumbered', () => {
+  // Given a root whose catalog names the PostgreSQL driver, one whose submodule names Kafka, one naming two drivers, and a root folder named redis that names Redis
+  const catalog = fixtureRepo({ 'build.gradle.kts': `${SPRING_BUILD}dependencies { runtimeOnly(libs.postgresql) }\n`, 'gradle/libs.versions.toml': '[libraries]\npostgresql = { module = "org.postgresql:postgresql" }\n' })
+  const submodule = fixtureRepo({ 'build.gradle.kts': SPRING_BUILD, 'events/build.gradle.kts': `dependencies {\n    ${MARKERS.kafka}\n}\n` })
+  const two = fixtureRepo({ 'build.gradle.kts': springBuildWith(MARKERS.postgres, MARKERS.mysql) })
+  const named = fixtureRepo({ 'redis/build.gradle.kts': springBuildWith(MARKERS.redis) })
+
+  // When each plans
+  const [a, b, c, d] = [catalog, submodule, two, named].map((repo) => changeTo(planOf(repo), 'compose.yaml').after)
+
+  // Then the catalog's and the submodule's dependencies are run, the first driver alone is the database, and the app keeps its own service
+  assert.ok(serviceIn(a, 'postgres'))
+  assert.ok(serviceIn(b, 'kafka'))
+  assert.ok(serviceIn(c, 'postgres'))
+  assert.equal(serviceIn(c, 'mysql'), null)
+  assert.match(serviceIn(d, 'redis-2'), /^      context: redis$/m)
+  assert.match(serviceIn(d, 'redis'), /^    image: redis:/m)
+})
+
+test('the R2DBC Postgres driver selects no JDBC database', () => {
+  // Given a root whose build names only the R2DBC Postgres driver
+  const repo = fixtureRepo({ 'build.gradle.kts': springBuildWith('runtimeOnly("org.postgresql:r2dbc-postgresql")') })
+
+  // When the planner plans
+  const text = changeTo(planOf(repo), 'compose.yaml').after
+
+  // Then no postgres service is planned with JDBC settings it would ignore
+  assert.equal(serviceIn(text, 'postgres'), null)
+})
+
+test('check reports a dependency the build selects that the base compose file doesn’t run, and nothing once it does', () => {
+  // Given an adopted repo whose build then names Redis, and one whose own compose file runs Redis and Postgres from other images under other names
+  const added = fixtureRepo({ 'api/build.gradle.kts': SPRING_BUILD, 'docs/adr/0001-architecture.md': CHOSEN_ADR })
+  adopt(added)
+  writeFileSync(join(added, 'api/build.gradle.kts'), springBuildWith(MARKERS.redis))
+  const own = fixtureRepo({ 'api/build.gradle.kts': springBuildWith(MARKERS.redis, MARKERS.postgres), 'docs/adr/0001-architecture.md': CHOSEN_ADR, 'docker-compose.yml': 'services:\n  cache:\n    image: valkey/valkey@sha256:abc\n  db:\n    image: postgis/postgis:17-3.5\n' })
+  adopt(own)
+
+  // When each is checked
+  const [a, b] = [added, own].map((repo) => runSetup(repo, 'check'))
+
+  // Then the first names the service to add to its compose file, and the second has no drift
+  assert.equal(a.status, 1)
+  assert.match(a.stdout, /^- compose\.yaml: api's build names redis, which this file doesn't run\. Add a redis service \(image redis:8\.10\), with a health check and a named volume, and the settings that connect api to it\.$/m)
+  assert.deepEqual(b, { status: 0, stdout: 'skrymer-ai: no drift.\n', stderr: '' })
+})
+
 test('a project whose stacks declare no architecture gets no architecture ADR', () => {
   // Given a repo holding only a Playwright config
   const repo = fixtureRepo({ 'playwright.config.ts': '' })

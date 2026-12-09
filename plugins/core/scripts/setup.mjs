@@ -321,36 +321,104 @@ services:
 /**
  * The container files for each root of the listed [stacks] whose pack declares a `container`, as
  * path to content: its Dockerfile and .dockerignore in the root, and at the repo's top (from
- * [place]) the base compose file building each root's image and the local override publishing its
- * port. Each root is a service named for its folder, or the pack's service name at the top, numbered
- * when the name is taken, and gets the next free host port for its container port. Each file is
- * written only when absent, and the compose files only while the project has no compose file.
+ * [place]) the base compose file building each root's image beside the dependency services its
+ * build selects, and the local override publishing each port with the dev credentials. Each root is
+ * a service named for its folder, or the pack's service name at the top, numbered when the name is
+ * taken; it gets each dependency's connection settings and waits until it is healthy. Roots
+ * selecting one dependency share its service, and each port gets the next free host port. Each file
+ * is written only when absent, and the compose files only while the project has no compose file;
+ * for one it has, a dependency it doesn't run goes to [hand].
  */
-function containers(projectDir, stacks, packs, place) {
+function containers(projectDir, stacks, packs, place, hand) {
   const files = {}
-  const services = []
+  const apps = []
+  const dependencies = new Map()
   const taken = {}
+  const hostPort = (port) => (taken[port] = (taken[port] ?? port - 1) + 1)
   for (const { pack, roots } of stacks) {
     const container = packs.find(({ name }) => name === pack)?.fragment.container
     if (!container) continue
     for (const root of roots) {
-      files[join(root, 'Dockerfile')] = container.dockerfile(readIn(join(projectDir, root)))
+      const read = readIn(join(projectDir, root))
+      const build = projectFiles(join(projectDir, root)).filter((file) => container.build?.test(file)).map((file) => read(file) ?? '').join('\n')
+      const named = (container.dependencies ?? []).filter(({ marker }) => marker.test(build))
+      // One relational database per app: the first driver named.
+      const needs = named.filter((need) => !need.relational || need === named.find((each) => each.relational))
+      files[join(root, 'Dockerfile')] = container.dockerfile(read, needs)
       files[join(root, '.dockerignore')] = container.dockerignore
+      for (const need of needs) if (!dependencies.has(need.name)) dependencies.set(need.name, need)
       const { name, port } = container.service
-      const host = (taken[port] = (taken[port] ?? port - 1) + 1)
       const wanted = root ? root.toLowerCase().replace(/[^a-z0-9_-]+/g, '-') : name
       let unique = wanted
-      for (let n = 2; services.some((service) => service.name === unique); n++) unique = `${wanted}-${n}`
-      services.push({ name: unique, context: fromTop(place.offset, root) || '.', port, host })
+      for (let n = 2; apps.some((app) => app.name === unique); n++) unique = `${wanted}-${n}`
+      apps.push({ name: unique, root, context: fromTop(place.offset, root) || '.', port, host: hostPort(port), needs })
     }
   }
+  if (!apps.length) return files
+  // An app takes the next number when a dependency service has its name.
+  for (const app of apps.filter(({ name }) => dependencies.has(name))) {
+    let n = 2
+    while (dependencies.has(`${app.name}-${n}`) || apps.some(({ name }) => name === `${app.name}-${n}`)) n++
+    app.name = `${app.name}-${n}`
+  }
+  const own = [place.top, projectDir].flatMap((dir) => [...COMPOSE_BASES, ...COMPOSE_OVERRIDES].map((name) => join(dir, name))).find((file) => existsSync(file))
+  if (own) {
+    hand.push(...unrun(own, relative(projectDir, own), apps))
+    return files
+  }
   const at = (name) => relative(projectDir, join(place.top, name))
-  const own = [...COMPOSE_BASES, ...COMPOSE_OVERRIDES].some((name) => existsSync(join(place.top, name)) || existsSync(join(projectDir, name)))
-  if (!services.length || own) return files
-  files[at(COMPOSE_BASES[0])] = COMPOSE_BASE_HEADER + services.map(({ name, context }) => `  ${scalar(name)}:\n    build:\n      context: ${scalar(context)}\n`).join('')
-  // Published on the loopback only: a port Docker publishes on every interface skips the host's firewall (https://docs.docker.com/engine/network/port-publishing/).
-  files[at(COMPOSE_OVERRIDES[0])] = COMPOSE_OVERRIDE_HEADER + services.map(({ name, port, host }) => `  ${scalar(name)}:\n    ports:\n      - "127.0.0.1:${host}:${port}"\n`).join('')
+  const some = (entries) => Object.fromEntries(entries.filter(([, value]) => Object.keys(value).length))
+  const services = {}
+  const local = {}
+  const volumes = {}
+  for (const { name, context, port, host, needs } of apps) {
+    const connection = Object.assign({}, ...needs.map((need) => need.connection))
+    const healthy = Object.fromEntries(needs.map((need) => [need.name, { condition: 'service_healthy' }]))
+    services[name] = { build: { context }, ...some([['environment', connection], ['depends_on', healthy]]) }
+    // Published on the loopback only: a port Docker publishes on every interface skips the host's firewall (https://docs.docker.com/engine/network/port-publishing/).
+    local[name] = { ports: [`127.0.0.1:${host}:${port}`], ...some([['environment', Object.assign({}, ...needs.map((need) => need.local.connection))]]) }
+  }
+  for (const { name, image, environment, healthcheck, volume, local: dev } of dependencies.values()) {
+    services[name] = { image, ...some([['environment', environment]]), healthcheck, volumes: [`${name}-data:${volume}`] }
+    volumes[`${name}-data`] = {}
+    local[name] = { ports: [`127.0.0.1:${hostPort(dev.port)}:${dev.port}`], ...some([['environment', dev.environment]]) }
+  }
+  files[at(COMPOSE_BASES[0])] = COMPOSE_BASE_HEADER + yaml({ services, ...some([['volumes', volumes]]) }).slice(1).join('\n') + '\n'
+  files[at(COMPOSE_OVERRIDES[0])] = COMPOSE_OVERRIDE_HEADER + yaml({ services: local }).slice(1).join('\n') + '\n'
   return files
+}
+
+/**
+ * For each dependency an app among [apps] needs that the project's own compose [file], named [path], runs
+ * neither as a service nor from an image its `aliases` name, the step by hand that adds it.
+ */
+function unrun(file, path, apps) {
+  let text
+  try {
+    text = readFileSync(file, 'utf8')
+  } catch {
+    return []
+  }
+  const keys = [...text.matchAll(/^ {2}([\w.-]+):/gm)].map(([, key]) => key)
+  const images = [...text.matchAll(/^\s+image:\s*(.+)$/gm)].map(([, image]) => image)
+  const runs = ({ aliases }) => [...keys, ...images].some((each) => aliases.test(each.toLowerCase()))
+  return apps.flatMap(({ root, needs }) =>
+    needs.filter((need) => !runs(need)).map(({ name, image }) => {
+      const who = root || 'the project root'
+      return { path, todo: `${who}'s build names ${name}, which this file doesn't run. Add a ${name} service (image ${image}), with a health check and a named volume, and the settings that connect ${who} to it.` }
+    })
+  )
+}
+
+/** [value], nested objects of scalars and lists, as YAML lines at [depth]; a list's items are quoted, and an empty object is `{}`. */
+function yaml(value, depth = 0) {
+  const pad = '  '.repeat(depth)
+  return Object.entries(value).flatMap(([key, item]) => {
+    const head = `${pad}${scalar(key)}:`
+    if (Array.isArray(item)) return [head, ...item.map((each) => `${pad}  - ${JSON.stringify(each)}`)]
+    if (item && typeof item === 'object') return Object.keys(item).length ? [head, ...yaml(item, depth + 1)] : [`${head} {}`]
+    return [`${head} ${scalar(item)}`]
+  })
 }
 
 /** Every file under [dir], as project-relative paths, outside hidden and build directories and those it cannot read. */
@@ -777,7 +845,7 @@ async function plan(projectDir) {
     [join(ADR_DIR, '.gitkeep')]: (before) => before ?? (existsSync(join(projectDir, ADR_DIR)) || adr ? null : ''),
     ...(adr && { [adr.path]: (before) => before ?? adr.content }),
     ...Object.fromEntries(archTests.tests.map(({ path, content }) => [path, (before) => before ?? content])),
-    ...Object.fromEntries(Object.entries(containers(projectDir, listed, packs, place)).map(([path, content]) => [path, (before) => before ?? content])),
+    ...Object.fromEntries(Object.entries(containers(projectDir, listed, packs, place, hand)).map(([path, content]) => [path, (before) => before ?? content])),
     [place.hook]: (before) => hook(before, lint, place),
     [place.workflow]: (before) => (github ? workflow(before, jobs, defaultBranch(projectDir), hand, place) : before),
   }
