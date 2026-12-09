@@ -376,21 +376,26 @@ test('architecture names a chosen variant its pack doesn’t declare, a half-rec
   assert.equal(b.stdout, 'No stack here declares architecture variants, so there is no architecture to choose.\n')
 })
 
-test('a plan that writes the default architecture ADR offers the grill, and one with an architecture ADR does not', () => {
-  // Given a Spring Boot repo with no architecture ADR, and one with its own
+test('a plan that writes the default architecture ADR offers the grill, so does one whose ADR is still not chosen, and one with a chosen ADR does not', () => {
+  // Given a Spring Boot repo with no architecture ADR, one whose ADR is the unchosen default, and one whose ADR was chosen
   const fresh = fixtureRepo({ 'api/build.gradle.kts': SPRING_BUILD })
+  const skipped = fixtureRepo({ 'api/build.gradle.kts': SPRING_BUILD })
+  adopt(skipped)
   const chosen = fixtureRepo({ 'api/build.gradle.kts': SPRING_BUILD, 'docs/adr/0001-architecture.md': CHOSEN_ADR })
 
   // When each plan is printed for a person, and as JSON
-  const [a, b] = [fresh, chosen].map((repo) => runSetup(repo, 'plan').stdout)
-  const [aJson, bJson] = [fresh, chosen].map(planOf)
+  const [a, b, c] = [fresh, skipped, chosen].map((repo) => runSetup(repo, 'plan').stdout)
+  const [aJson, bJson, cJson] = [fresh, skipped, chosen].map(planOf)
 
-  // Then only the first names the choice: the grill now, or the packs' defaults marked not chosen
-  const offer = 'Architecture: no architecture ADR yet. Choose it now with /core:architecture, or skip and this plan writes docs/adr/0001-architecture.md from each pack\u2019s default variant, marked not chosen.'
-  assert.ok(a.includes(`${offer}\n`), a)
-  assert.ok(!b.includes('Architecture: no architecture ADR yet'), b)
-  assert.equal(aJson.architecture, 'docs/adr/0001-architecture.md')
-  assert.equal(bJson.architecture, null)
+  // Then the first names the choice the plan would default, the second the choice still open, and the third nothing
+  assert.ok(a.includes('Architecture: no architecture ADR yet. Choose it now with /core:architecture, or skip and this plan writes docs/adr/0001-architecture.md from each pack\u2019s default variant, marked not chosen.\n'), a)
+  assert.ok(b.includes('Architecture: docs/adr/0001-architecture.md doesn\u2019t record the app profile and quality attributes, so the architecture wasn\u2019t chosen from them. Choose it now with /core:architecture, which amends it, or skip.\n'), b)
+  assert.ok(!c.includes('Architecture:'), c)
+  assert.deepEqual([aJson.architecture, bJson.architecture, cJson.architecture], [
+    { path: 'docs/adr/0001-architecture.md', adr: 'planned' },
+    { path: 'docs/adr/0001-architecture.md', adr: 'not chosen' },
+    null,
+  ])
 })
 
 test('the architecture ADR takes the next free number, counting ADRs numbered with any width', () => {

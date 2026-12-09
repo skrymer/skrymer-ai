@@ -752,7 +752,7 @@ async function plan(projectDir) {
     .map(({ path, before, after }) => ({ path, action: before === null ? 'create' : after === null ? 'delete' : 'update', before, after }))
   const notes = await unlistedRoots(projectDir, stacks)
   const installs = await upstreamInstalls(projectDir, packs, stacks)
-  return { stacks: stacks.map(({ pack, roots }) => ({ pack, roots })), architecture: adr?.path ?? null, notes, unreadable, changes, git, installs, hand, skipped }
+  return { stacks: stacks.map(({ pack, roots }) => ({ pack, roots })), architecture: adr ? { path: adr.path, adr: 'planned' } : notChosen ? { path: existing.path, adr: 'not chosen' } : null, notes, unreadable, changes, git, installs, hand, skipped }
 }
 
 /** The stacks the [config] lists, which a detection miss can't drop, else the [detected] ones. */
@@ -801,10 +801,11 @@ async function architecture(projectDir) {
 const diff = ({ path, before, after }) => unifiedDiff({ from: `a/${path}`, before, to: `b/${path}`, after })
 
 /** The plan as a person reads it: the stacks found, the architecture choice it leaves open, what to add to the config, and a diff of each change. */
-function render({ stacks, architecture, notes, unreadable, changes, git, installs, hand, skipped }) {
+function render({ stacks, architecture: open, notes, unreadable, changes, git, installs, hand, skipped }) {
   const lines = ['Stacks found:', ...(stacks.length ? stacks.map(({ pack, roots }) => `- ${pack}: ${roots.join(', ')}`) : ['- none']), '']
   // The grill chooses the architecture; the default is what a skip leaves, marked as not chosen.
-  if (architecture) lines.push(`Architecture: no architecture ADR yet. Choose it now with /core:architecture, or skip and this plan writes ${architecture} from each pack\u2019s default variant, marked not chosen.`, '')
+  if (open?.adr === 'planned') lines.push(`Architecture: no architecture ADR yet. Choose it now with /core:architecture, or skip and this plan writes ${open.path} from each pack\u2019s default variant, marked not chosen.`, '')
+  if (open?.adr === 'not chosen') lines.push(`Architecture: ${open.path} doesn\u2019t record the app profile and quality attributes, so the architecture wasn\u2019t chosen from them. Choose it now with /core:architecture, which amends it, or skip.`, '')
   if (notes.length) lines.push(`Add to ${CONFIG_PATH} by hand:`, ...notes.map((note) => `- ${note}`), '')
   if (hand.length) lines.push('By hand:', ...hand.map(({ path, todo }) => `- ${path}: ${todo}`), '')
   if (unreadable.length) lines.push('Cannot read, so not planned:', ...unreadable.map(({ path, code }) => `- ${path} (${code})`), '')

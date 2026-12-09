@@ -21,23 +21,13 @@ Done when: the report is in front of the user.
 
 ## Otherwise
 
-1. **Plan.** Run `node <planner> plan` and show the whole output: the stacks found, the architecture line, any stacks entry to add to an existing config by hand, any other step by hand, any file the planner cannot read, anything it skipped, the git config it sets, the skills it installs from upstream, and the diff of each file. Ask the user to confirm it.
-   Done when: the user has approved the plan, or said what is wrong with it. A wrong or missing root is fixed in `.claude/skrymer-ai.config.mjs` after applying, because the planner proposes only what it detects. A file the planner cannot read stays unplanned until it can, and the user hears which.
+1. **Plan.** Run `node <planner> plan` and show the whole output: the stacks found, the architecture line, any stacks entry to add to an existing config by hand, any other step by hand, any file the planner cannot read, anything it skipped, the git config it sets, the skills it installs from upstream, and the diff of each file. Then ask the user one question.
+   - With no `Architecture:` line, the project's architecture is chosen: ask them to confirm the plan.
+   - With an `Architecture:` line, the architecture isn't chosen yet: either the plan writes each pack's default variant marked not chosen, or the existing ADR doesn't record the app profile and quality attributes. Ask them to pick one: **choose the architecture now with `/core:architecture`, then apply the rest of the plan** (recommend it: the architecture is chosen from what the app does and the quality attributes it must meet, and the default is only what a skip leaves); **apply the plan as it stands**; or say what is wrong with the plan.
+   Done when: the user has picked, or said what is wrong with the plan. A wrong or missing root is fixed in `.claude/skrymer-ai.config.mjs` after applying, because the planner proposes only what it detects. A file the planner cannot read stays unplanned until it can, and the user hears which.
 
-2. **Offer the architecture grill.** When the plan prints an `Architecture:` line, the project has
-   no architecture ADR, and the plan would write each pack's default variant, marked not chosen.
-   Ask the user, beside the plan's confirmation, whether to choose the architecture now with
-   `/core:architecture`, and recommend it: the architecture is chosen from what the app does and
-   the quality attributes it must meet, and the default is only what a skip leaves. With no
-   `Architecture:` line, the project has its architecture ADR, so offer nothing.
-   - **Yes:** invoke `core:architecture` with the Skill tool, and follow it until it has written
-     the architecture ADR. Then run `node <planner> plan` again and show it: setup writes no
-     default ADR over the grill's, and plans the chosen variant's architecture test. The user
-     approved everything else already, so ask again only if more than the architecture changed.
-   - **Skip:** go on to apply. Tell the user the ADR records the packs' defaults as not chosen,
-     that `check` reports it until the architecture is chosen, and that `/core:architecture`
-     chooses it at any time.
-   Done when: the user has chosen, and on a yes the grill has written the ADR.
+2. **Choose the architecture**, when the user picked it. Invoke `core:architecture` with the Skill tool, tell it setup invoked it and applies next, and follow it until it has written or amended the architecture ADR. Leave out its hand-back line telling the user to run `/core:setup`: setup is already running. Then run `node <planner> plan` again and show it: setup writes no default ADR over the grill's, and plans the chosen variant's architecture test. The user approved the rest already, so ask again only if more than the architecture changed. When the user applied as it stands, tell them the ADR's architecture is not chosen, that `check` reports it until it is, and that `/core:architecture` chooses it at any time.
+   Done when: the grill has written the ADR, or the user has heard how to choose it later.
 
 3. **Apply.** Run `node <planner> apply`. It names the files it wrote, the protected files it left, the git config it set and the skills it installed. Setting `core.hooksPath` is part of the plan the user approved, so if `apply` could not set it, run the `git config` line it prints. A skill install it could not make (the sandbox may block its network or its write) goes to the user as the `!` line it prints, since a retry from the session's Bash fails the same way.
    Done when: it exits 0, `core.hooksPath` is set if the plan set it, and each planned skill is installed or its `!` line is with the user.
