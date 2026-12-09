@@ -114,3 +114,18 @@ test('each rule of each variant’s starter architecture test fails with a messa
     for (const name of messages) assert.match(definition(name), /\b(?:Move|Take|Call|Map|Load|Build|Listen|Publish)\b/, `${variant} ${name}`)
   }
 })
+
+test('the pack declares its Dockerfile template, its .dockerignore and its app service', () => {
+  // Given the pack's container declaration and a build naming toolchain 25
+  const { dockerfile, dockerignore, service } = pack.container
+  const build = { 'build.gradle.kts': 'kotlin { jvmToolchain(25) }\n' }
+
+  // When the Dockerfile is rendered for that build and for one naming no toolchain
+  const [on25, bare] = [(file) => build[file], () => null].map((read) => dockerfile(read))
+
+  // Then each runs on its build's JRE, the default 21, and the app service is the backend on Spring Boot's port
+  assert.match(on25, /^FROM eclipse-temurin:25-jre$/m)
+  assert.match(bare, /^FROM eclipse-temurin:21-jre$/m)
+  assert.ok(dockerignore.split('\n').includes('**/build/'))
+  assert.deepEqual(service, { name: 'backend', port: 8080 })
+})

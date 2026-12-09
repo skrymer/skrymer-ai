@@ -1,9 +1,10 @@
 #!/usr/bin/env node
 /**
- * Renders the workflow `/core:setup` generates for a fixture project with every pack's stack (a
- * Spring Boot root, and a React app with Playwright on pnpm), into
- * `<out>/.github/workflows/skrymer-ai.yml`, so CI can lint what adopting projects get with
- * actionlint and zizmor.
+ * Renders the workflow and the container files `/core:setup` generates for a fixture project with
+ * every pack's stack (a Spring Boot root, and a React app with Playwright on pnpm) into `<out>`:
+ * `.github/workflows/skrymer-ai.yml`, so CI can lint it with actionlint and zizmor, and each
+ * Dockerfile, `.dockerignore` and compose file, so CI can check the compose files with
+ * `docker compose config`.
  *
  *   node scripts/render-workflow.mjs <out>
  */
@@ -38,9 +39,13 @@ try {
   const plan = JSON.parse(execFileSync('node', [SETUP, 'plan', '--json'], { cwd: project, encoding: 'utf8' }))
   const workflow = plan.changes.find(({ path }) => path === join('.github', 'workflows', 'skrymer-ai.yml'))
   if (!workflow) throw new Error('setup planned no workflow for the fixture')
-  mkdirSync(join(out, '.github', 'workflows'), { recursive: true })
-  writeFileSync(join(out, '.github', 'workflows', 'skrymer-ai.yml'), workflow.after)
-  process.stdout.write(`${join(out, '.github', 'workflows', 'skrymer-ai.yml')}\n`)
+  const containers = plan.changes.filter(({ path }) => /(?:^|\/)(?:Dockerfile|\.dockerignore|compose[^/]*\.yaml)$/.test(path))
+  if (!containers.some(({ path }) => path === 'compose.yaml')) throw new Error('setup planned no compose file for the fixture')
+  for (const { path, after } of [workflow, ...containers]) {
+    mkdirSync(dirname(join(out, path)), { recursive: true })
+    writeFileSync(join(out, path), after)
+    process.stdout.write(`${join(out, path)}\n`)
+  }
 } finally {
   rmSync(project, { recursive: true, force: true })
 }

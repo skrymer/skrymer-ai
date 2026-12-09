@@ -39,7 +39,7 @@ jobs:
       - run: claude plugin validate .
 
   workflows:
-    name: Lint this repo's workflow and the one setup generates
+    name: Lint this repo's workflow, and the workflow and compose files setup generates
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
@@ -58,3 +58,6 @@ jobs:
         run: |
           docker run --rm -v "$PWD:/repo" -w /repo ghcr.io/zizmorcore/zizmor@sha256:ecd3ffe6158de1322e05a044ed43749bee12b1dccb7e1a7859bc6ac4b2a1c516 --offline .github plugins/core/actions
           docker run --rm -v "$RUNNER_TEMP/rendered:/repo" -w /repo ghcr.io/zizmorcore/zizmor@sha256:ecd3ffe6158de1322e05a044ed43749bee12b1dccb7e1a7859bc6ac4b2a1c516 --offline .github
+      - name: compose config
+        working-directory: ${{ runner.temp }}/rendered
+        run: docker compose config --quiet

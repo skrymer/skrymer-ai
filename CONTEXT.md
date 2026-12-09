@@ -59,6 +59,10 @@ _Avoid_: NFRs as wishes ("fast", "secure") with no target.
 One named architecture a pack declares for its stack (`kotlin-spring`: `layered`, `domain-modules`, `event-driven`; `react`: `feature-folders`). Each has a rules doc, the rules its architecture test enforces, and a statement of the app profiles and quality attributes it fits and doesn't. Exactly one is the pack's default. The architecture ADR names the variant chosen per stack and the ones rejected. While its App profile and Quality attributes say *Not recorded*, the default was written without a choice.
 _Avoid_: calling the default "the" architecture; a variant whose rules no test could tell from another's.
 
+**Dependency service**:
+A service the app needs at run time, such as a database, Kafka or a cache, that compose runs beside it. A pack selects one from a marker in a root's build (the PostgreSQL driver selects Postgres, Spring Kafka selects Kafka), with a pinned image, a health check, a named volume where it keeps data, and the settings that connect the app to it. The base `compose.yaml` holds it, and the app waits until it is healthy.
+_Avoid_: a dependency service the build doesn't name; calling the app's own service one.
+
 **Design findings log**:
 A branch's committed record of every finding its sign-offs' design reviewer returned, `docs/design-findings/<branch>.md`, one row each with its date, finding, remedy and resolution, fixed or justified. One file per branch, so two branches never conflict over it. The sign-off adds the pack's design findings through `design-findings.mjs` before its commit. The retro miner reads every branch's log: a finding another branch's log already records has recurred, and the miner proposes it as a lint or architecture-test rule. A finding seen once stays a row.
 _Avoid_: editing rows by hand; proposing a rule from a single occurrence, or from the written rule a finding cites.

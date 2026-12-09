@@ -126,7 +126,7 @@ test('applying the plan writes all but the settings, which Claude Code protects,
   assert.equal(applied.status, 0, applied.stderr)
   assert.equal(
     applied.stdout,
-    'Wrote .claude/skrymer-ai.config.mjs, CLAUDE.md, CONTEXT.md, docs/adr/0001-architecture.md, api/src/test/kotlin/ArchitectureTest.kt, .githooks/pre-commit, .github/workflows/skrymer-ai.yml.\n' +
+    'Wrote .claude/skrymer-ai.config.mjs, CLAUDE.md, CONTEXT.md, docs/adr/0001-architecture.md, api/src/test/kotlin/ArchitectureTest.kt, api/Dockerfile, api/.dockerignore, compose.yaml, compose.override.yaml, .githooks/pre-commit, .github/workflows/skrymer-ai.yml.\n' +
       'Left .claude/settings.json: Claude Code protects it, so write it with the Write tool and the content `plan --json` gives.\n'
   )
   assert.deepEqual(planOf(repo).changes.map((change) => change.path), ['.claude/settings.json'])
@@ -750,6 +750,137 @@ test('check reports a react root missing its dependency-cruiser config', () => {
   assert.ok(result.stdout.includes('- web/.dependency-cruiser.mjs: setup would create it.\n'), result.stdout)
 })
 
+/** The base compose file setup writes for [services], each `[name, context]`, the app services it builds. */
+const composeBase = (...services) =>
+  '# The app and the services it needs. compose.override.yaml adds what only local runs need;\n' +
+  '# /core:setup writes this file when it is absent, and never rewrites it.\n' +
+  'services:\n' +
+  services.map(([name, context]) => `  ${name}:\n    build:\n      context: ${context}\n`).join('')
+
+/** The local override setup writes, publishing each of [services], `[name, host port, container port]`. */
+const composeOverride = (...services) =>
+  '# Local runs only: docker compose up merges this file over compose.yaml by default.\n' +
+  '# /core:setup writes this file when it is absent, and never rewrites it.\n' +
+  'services:\n' +
+  services.map(([name, host, port]) => `  ${name}:\n    ports:\n      - "127.0.0.1:${host}:${port}"\n`).join('')
+
+test('a kotlin-spring root gets a Dockerfile and .dockerignore, and the repo top a base compose file and local override running it', () => {
+  // Given a Spring Boot root at api/ whose build names no toolchain
+  const repo = fixtureRepo({ 'api/build.gradle.kts': SPRING_BUILD })
+
+  // When the planner plans
+  const plan = planOf(repo)
+
+  // Then the root gets a multi-stage Dockerfile to Spring Boot's guidance, on Java 21, without an AOT cache
+  const dockerfile = changeTo(plan, 'api/Dockerfile')
+  assert.equal(dockerfile?.action, 'create')
+  const text = dockerfile.after
+  assert.match(text, /^FROM eclipse-temurin:21-jdk AS build$/m)
+  assert.match(text, /RUN --mount=type=cache,target=\/root\/\.gradle\b/)
+  assert.match(text, /java -Djarmode=tools -jar application\.jar extract --layers --destination extracted/)
+  const layers = [...text.matchAll(/^COPY --from=extract \/extract\/extracted\/([\w-]+)\/ \.\/$/gm)].map(([, layer]) => layer)
+  assert.deepEqual(layers, ['dependencies', 'spring-boot-loader', 'snapshot-dependencies', 'application'])
+  assert.match(text, /^FROM eclipse-temurin:21-jre$/m)
+  assert.match(text, /^USER app$/m)
+  assert.match(text, /^ENTRYPOINT \["java", "-XX:MaxRAMPercentage=75\.0", "-jar", "application\.jar"\]$/m)
+  assert.doesNotMatch(text, /AOTCache/)
+  // And a .dockerignore keeping build output, local state and secrets out of the context
+  const ignore = changeTo(plan, 'api/.dockerignore')
+  assert.equal(ignore?.action, 'create')
+  for (const entry of ['**/build/', '**/.gradle/', '.git/', '**/.env']) assert.ok(ignore.after.split('\n').includes(entry), entry)
+  // And the repo top a base compose file building the root's image, and a local override publishing its port
+  assert.equal(changeTo(plan, 'compose.yaml')?.after, composeBase(['api', 'api']))
+  assert.equal(changeTo(plan, 'compose.override.yaml')?.after, composeOverride(['api', 8080, 8080]))
+})
+
+test('the runtime image’s JRE follows the build’s toolchain, and only a JRE of 25 or later trains and uses an AOT cache', () => {
+  // Given Spring Boot roots whose builds name toolchains 17, 21, 24 and 25
+  const toolchains = [['jvmToolchain(17)', '17'], ['jvmToolchain(21)', '21'], ['java { toolchain { languageVersion = JavaLanguageVersion.of(24) } }', '24'], ['jvmToolchain(25)', '25']]
+  const repos = toolchains.map(([line]) => fixtureRepo({ 'build.gradle.kts': `${SPRING_BUILD}kotlin { ${line} }\n` }))
+
+  // When each plans
+  const dockerfiles = repos.map((repo) => changeTo(planOf(repo), 'Dockerfile').after)
+
+  // Then each builds and runs on its own version, and only 25 trains the cache at build time and starts with it
+  for (const [i, [, version]] of toolchains.entries()) {
+    const text = dockerfiles[i]
+    assert.match(text, new RegExp(`^FROM eclipse-temurin:${version}-jdk AS build$`, 'm'), version)
+    assert.match(text, new RegExp(`^FROM eclipse-temurin:${version}-jre$`, 'm'), version)
+    if (version === '25') {
+      assert.match(text, /^RUN java -XX:MaxRAMPercentage=75\.0 -XX:AOTCacheOutput=app\.aot -Dspring\.context\.exit=onRefresh -jar application\.jar$/m)
+      assert.match(text, /^ENTRYPOINT \["java", "-XX:MaxRAMPercentage=75\.0", "-XX:AOTCache=app\.aot", "-jar", "application\.jar"\]$/m)
+    } else assert.doesNotMatch(text, /AOTCache/, version)
+  }
+})
+
+test('each kotlin-spring root is its own compose service, a root at the top is the backend, and each gets its own local port', () => {
+  // Given a project with two Spring Boot roots, one whose root is its top, and one whose folders YAML would misread or collide
+  const two = fixtureRepo({ 'api/build.gradle.kts': SPRING_BUILD, 'worker/build.gradle.kts': SPRING_BUILD })
+  const top = fixtureRepo({ 'build.gradle.kts': SPRING_BUILD })
+  const odd = fixtureRepo({ 'build.gradle.kts': SPRING_BUILD, 'backend/build.gradle.kts': SPRING_BUILD, 'on/build.gradle.kts': SPRING_BUILD })
+
+  // When each plans
+  const [a, b, c] = [two, top, odd].map(planOf)
+
+  // Then each root is a service named for its folder, published on the next free host port, and the top root is the backend
+  assert.equal(changeTo(a, 'compose.yaml').after, composeBase(['api', 'api'], ['worker', 'worker']))
+  assert.equal(changeTo(a, 'compose.override.yaml').after, composeOverride(['api', 8080, 8080], ['worker', 8081, 8080]))
+  assert.equal(changeTo(b, 'compose.yaml').after, composeBase(['backend', '"."']))
+  // And a name YAML reads as another type is quoted, and a name taken gets a number
+  assert.equal(changeTo(c, 'compose.yaml').after, composeBase(['backend', '"."'], ['backend-2', 'backend'], ['"on"', '"on"']))
+})
+
+test('in a project in a folder of its repo, the compose files go at the repo’s top, building from the project’s folder', () => {
+  // Given a Spring Boot project in apps/billing of its repo
+  const repo = fixtureRepo({ 'apps/billing/api/build.gradle.kts': SPRING_BUILD })
+  git(repo, 'init', '-q', '-b', 'main')
+
+  // When the planner plans in the project's folder
+  const plan = planOf(join(repo, 'apps/billing'))
+
+  // Then the Dockerfile sits in the root, and the compose files at the top build from the root as the top sees it
+  assert.equal(changeTo(plan, 'api/Dockerfile')?.action, 'create')
+  assert.equal(changeTo(plan, '../../compose.yaml')?.after, composeBase(['api', 'apps/billing/api']))
+  assert.equal(changeTo(plan, '../../compose.override.yaml')?.action, 'create')
+})
+
+test('a Dockerfile, .dockerignore or compose file the project has, edited or not and under any name compose reads, is left alone', () => {
+  // Given a root with its own Dockerfile and .dockerignore, and repos with a base compose file under each name compose reads
+  const own = fixtureRepo({ 'api/build.gradle.kts': SPRING_BUILD, 'api/Dockerfile': 'FROM scratch\n', 'api/.dockerignore': '' })
+  const names = ['compose.yaml', 'compose.yml', 'docker-compose.yaml', 'docker-compose.yml', 'compose.override.yaml', 'docker-compose.override.yml']
+  const composed = names.map((name) => fixtureRepo({ 'api/build.gradle.kts': SPRING_BUILD, [name]: 'services: {}\n' }))
+  // And a project in a folder of its repo with its own compose file in that folder
+  const nested = fixtureRepo({ 'apps/billing/api/build.gradle.kts': SPRING_BUILD, 'apps/billing/compose.yaml': 'services: {}\n' })
+  git(nested, 'init', '-q', '-b', 'main')
+  composed.push(join(nested, 'apps/billing'))
+
+  // When each plans
+  const plans = [own, ...composed].map(planOf)
+
+  // Then none of the project's files is touched, and no compose file is written beside one it has
+  assert.equal(changeTo(plans[0], 'api/Dockerfile'), undefined)
+  assert.equal(changeTo(plans[0], 'api/.dockerignore'), undefined)
+  for (const plan of plans.slice(1)) assert.deepEqual(plan.changes.map(({ path }) => path).filter((path) => /compose/.test(path)), [])
+})
+
+test('check reports a missing Dockerfile, .dockerignore or compose file, and nothing for one the project has edited', () => {
+  // Given an adopted repo whose container files are then deleted, and an adopted one whose files are then edited
+  const deleted = fixtureRepo({ 'api/build.gradle.kts': SPRING_BUILD, 'docs/adr/0001-architecture.md': CHOSEN_ADR })
+  adopt(deleted)
+  for (const path of ['api/Dockerfile', 'api/.dockerignore', 'compose.yaml', 'compose.override.yaml']) rmSync(join(deleted, path))
+  const edited = fixtureRepo({ 'api/build.gradle.kts': SPRING_BUILD, 'docs/adr/0001-architecture.md': CHOSEN_ADR })
+  adopt(edited)
+  for (const path of ['api/Dockerfile', 'api/.dockerignore', 'compose.yaml', 'compose.override.yaml']) writeFileSync(join(edited, path), '# ours\n')
+
+  // When each is checked
+  const [a, b] = [deleted, edited].map((repo) => runSetup(repo, 'check'))
+
+  // Then the first names each file setup would create, and the second has no drift
+  assert.equal(a.status, 1)
+  for (const path of ['api/Dockerfile', 'api/.dockerignore', 'compose.yaml', 'compose.override.yaml']) assert.ok(a.stdout.includes(`- ${path}: setup would create it.\n`), a.stdout)
+  assert.deepEqual(b, { status: 0, stdout: 'skrymer-ai: no drift.\n', stderr: '' })
+})
+
 test('a project whose stacks declare no architecture gets no architecture ADR', () => {
   // Given a repo holding only a Playwright config
   const repo = fixtureRepo({ 'playwright.config.ts': '' })
@@ -929,7 +1060,7 @@ test('a file setup cannot read, such as settings a sandbox hides, is reported wh
   assert.deepEqual(plan.unreadable, [{ path: '.claude/settings.json', code: 'EACCES' }])
   assert.deepEqual(
     plan.changes.map((change) => change.path),
-    ['.claude/skrymer-ai.config.mjs', 'CLAUDE.md', 'CONTEXT.md', 'docs/adr/0001-architecture.md', 'src/test/kotlin/ArchitectureTest.kt', '.githooks/pre-commit', '.github/workflows/skrymer-ai.yml']
+    ['.claude/skrymer-ai.config.mjs', 'CLAUDE.md', 'CONTEXT.md', 'docs/adr/0001-architecture.md', 'src/test/kotlin/ArchitectureTest.kt', 'Dockerfile', '.dockerignore', 'compose.yaml', 'compose.override.yaml', '.githooks/pre-commit', '.github/workflows/skrymer-ai.yml']
   )
 })
 
@@ -1488,7 +1619,7 @@ test('a project in a folder of its repo gets its hook and workflow where git and
   const commit = spawnSync('git', ['-c', 'user.email=dev@acme.test', '-c', 'user.name=dev', 'commit', '-qm', 'api'], { cwd: repo, encoding: 'utf8', env: { ...process.env, ...GIT_ENV } })
 
   // Then the hook and workflow sit at the repo's top, name the root from there, and the hook stops the commit
-  assert.deepEqual(plan.changes.map(({ path }) => path).filter((path) => path.startsWith('../')), ['../../.githooks/pre-commit', '../../.github/workflows/skrymer-ai-apps__billing.yml'])
+  assert.deepEqual(plan.changes.map(({ path }) => path).filter((path) => /^(?:\.\.\/)+\.git/.test(path)), ['../../.githooks/pre-commit', '../../.github/workflows/skrymer-ai-apps__billing.yml'])
   const hook = readFileSync(join(repo, '.githooks/pre-commit'), 'utf8')
   assert.match(hook, /^# skrymer-ai:start apps\/billing$/m)
   assert.match(hook, /^if ! git diff --cached --quiet --diff-filter=ACMR -- apps\/billing\/api; then$/m)

@@ -1,0 +1,14 @@
+# Kept out of the image's build context: build output, local state and secrets, at any depth.
+# /core:setup writes this file when it is absent, and never rewrites it.
+**/build/
+**/.gradle/
+**/.kotlin/
+**/out/
+.git/
+**/.idea/
+**/*.iml
+**/.env
+**/.env.*
+**/*.log
+Dockerfile
+.dockerignore
