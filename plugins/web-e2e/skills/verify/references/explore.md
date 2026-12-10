@@ -23,10 +23,12 @@ passed. `verify.mjs` is the skill's one entrypoint, as in [SKILL.md](../SKILL.md
    Dev server: <the URL stack up printed>. Targets: <each target and its size>
    Driving: <absolute path to driving.md, beside this file>
    Heuristics: <absolute path to heuristics.md>; inputs: <absolute path to probing.md>
+   Claims: <each CLAIM row of the sign-off's pack file, as "It is claimed that X. Test that.", attributed to nobody | none, run standalone>
    ```
 
    Its contract (the charter form, the heuristic families, the report) is in its definition.
-   Add nothing that says what passed or what the change is for.
+   Add nothing that says what passed or what the change is for. A claim names the kind of
+   behaviour, never the instance the change holds.
 3. **Check**: `verify.mjs result check <issue> --explore`. It fails on a charter with no row
    and on a run with no charter at all. When it fails, send the tester back to what it names.
 4. **Clean up**: `verify.mjs browser close`, then `verify.mjs stack down`.
