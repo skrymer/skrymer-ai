@@ -10,17 +10,6 @@ const REPO = join(dirname(fileURLToPath(import.meta.url)), '..')
 
 /** Today's skills without their evals, as `<plugin>/<skill> <kind>`. Each issue that adds a skill's evals takes its entries off. */
 const ALLOWED_GAPS = [
-  'core/diagnose behaviour',
-  'core/diagnose trigger',
-  'core/improve-codebase-architecture behaviour',
-  'core/improve-codebase-architecture trigger',
-  'core/prototype behaviour',
-  'core/to-epic behaviour',
-  'core/to-epic trigger',
-  'core/triage behaviour',
-  'core/triage trigger',
-  'core/write-a-skill behaviour',
-  'core/write-a-skill trigger',
 ]
 
 /** A repo root holding the given files, each path relative to it. */
