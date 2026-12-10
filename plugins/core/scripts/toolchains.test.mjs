@@ -193,3 +193,90 @@ test('Node comes from a version file before a volta pin, at any level, and never
   // Then each takes the file that pins it exactly, and an engines range pins nothing
   assert.deepEqual(files, ['web/.node-version', 'web/.tool-versions', 'web/package.json', '.nvmrc', undefined])
 })
+
+test('a devEngines pin names the manager and its major, beats the legacy field, and pins mise.toml to its major unless it is exact', () => {
+  // Given roots pinning pnpm through devEngines by a caret range, by a two-sided range in an array, exactly, and beside a legacy packageManager it overrides
+  const devEngines = (packageManager, extra = {}) => JSON.stringify({ devEngines: { packageManager }, ...extra })
+  const roots = [
+    devEngines({ name: 'pnpm', version: '^12', onFail: 'download' }),
+    devEngines([{ name: 'pnpm', version: '>=12 <13' }]),
+    devEngines({ name: 'pnpm', version: '12.29.0' }),
+    devEngines({ name: 'pnpm', version: '^12' }, { packageManager: 'yarn@4.5.0' }),
+  ].map((pkg) => nodeToolchain('web', dirOf({ 'package.json': pkg }), dirOf()))
+
+  // When each root's manager, major and mise tools are read
+  const found = roots.map((toolchain) => [toolchain.manager, toolchain.major, toolchain.tools()[1]])
+
+  // Then each is pnpm 12, a range pinning mise to its line and carrying the range for --check, and the exact pin to its version
+  const tool = (version, range) => ({ name: 'pnpm', version, pin: { file: 'web/package.json', version, ...(range && { range }) } })
+  assert.deepEqual(found, [
+    ['pnpm', 12, tool('12', '^12')],
+    ['pnpm', 12, tool('12', '>=12 <13')],
+    ['pnpm', 12, tool('12.29.0')],
+    ['pnpm', 12, tool('12', '^12')],
+  ])
+})
+
+test('a root pinning no package manager gets pnpm 12 in mise.toml', () => {
+  // Given a root with no pin and no lockfile
+  const toolchain = nodeToolchain('web', dirOf({ 'package.json': '{}' }), dirOf())
+
+  // When its mise tools are read
+  const [, pnpm] = toolchain.tools()
+
+  // Then pnpm is at the default major, with nothing pinning it
+  assert.deepEqual(pnpm, { name: 'pnpm', version: '12' })
+})
+
+test('a range keeps the minor it names, a legacy partial pin too, and a range bounded above only gives the highest major it admits', () => {
+  // Given roots pinning pnpm at ~12.29.0 and <13 through devEngines, and at 10.4 the legacy way
+  const roots = [
+    JSON.stringify({ devEngines: { packageManager: { name: 'pnpm', version: '~12.29.0' } } }),
+    JSON.stringify({ devEngines: { packageManager: { name: 'pnpm', version: '<13' } } }),
+    JSON.stringify({ packageManager: 'pnpm@10.4' }),
+  ].map((pkg) => nodeToolchain('web', dirOf({ 'package.json': pkg }), dirOf()))
+
+  // When each root's major and mise version are read
+  const found = roots.map((toolchain) => [toolchain.major, toolchain.tools()[1].version])
+
+  // Then ~12.29.0 keeps 12.29, <13 is 12, and 10.4 stays 10.4
+  assert.deepEqual(found, [[12, '12.29'], [12, '12'], [10, '10.4']])
+})
+
+test('a devEngines entry naming a manager but no version takes the legacy field\'s version for that manager', () => {
+  // Given a Yarn root whose devEngines names yarn alone, beside packageManager yarn@4.5.0 and a yarn.lock
+  const toolchain = nodeToolchain('web', dirOf({ 'package.json': JSON.stringify({ devEngines: { packageManager: { name: 'yarn' } }, packageManager: 'yarn@4.5.0' }), 'yarn.lock': '' }), dirOf())
+
+  // When its major, mise tool and CI install are read
+  const found = [toolchain.major, toolchain.tools()[1].version, toolchain.ci().at(-1).run]
+
+  // Then it is Yarn 4, pinned exactly, installing without changing the lockfile
+  assert.deepEqual(found, [4, '4.5.0', 'yarn install --immutable'])
+})
+
+test('the first devEngines entry naming a known manager wins, and one naming none leaves the legacy field to pin', () => {
+  // Given a devEngines array naming deno before pnpm, and a devEngines naming deno alone beside packageManager pnpm@10.4.1
+  const roots = [
+    JSON.stringify({ devEngines: { packageManager: [{ name: 'deno', version: '^2' }, { name: 'pnpm', version: '^12' }] } }),
+    JSON.stringify({ devEngines: { packageManager: { name: 'deno', version: '^2' } }, packageManager: 'pnpm@10.4.1' }),
+  ].map((pkg) => nodeToolchain('web', dirOf({ 'package.json': pkg }), dirOf()))
+
+  // When each root's manager and mise version are read
+  const found = roots.map((toolchain) => [toolchain.manager, toolchain.tools()[1].version])
+
+  // Then the array gives pnpm 12, and the legacy field gives pnpm 10.4.1
+  assert.deepEqual(found, [['pnpm', '12'], ['pnpm', '10.4.1']])
+})
+
+test('a pnpm lockfile recording the pnpm that resolved a devEngines range pins mise.toml to it, unless the range no longer admits it', () => {
+  // Given roots pinning ^12 and ^13 through devEngines, each with a lockfile whose first document records pnpm 12.28.0
+  const lock = "---\nlockfileVersion: '9.0'\n\nimporters:\n\n  .:\n    configDependencies: {}\n    packageManagerDependencies:\n      pnpm:\n        specifier: ^12\n        version: 12.28.0\n\n---\nlockfileVersion: '9.0'\n"
+  const root = (range) => nodeToolchain('web', dirOf({ 'package.json': JSON.stringify({ devEngines: { packageManager: { name: 'pnpm', version: range } } }), 'pnpm-lock.yaml': lock }), dirOf())
+
+  // When each root's mise tool is read
+  const [locked, stale] = ['^12', '^13'].map((range) => root(range).tools()[1])
+
+  // Then ^12 takes the lockfile's 12.28.0, pinned by the lockfile and still carrying the range, and ^13 falls back to its line
+  assert.deepEqual(locked, { name: 'pnpm', version: '12.28.0', pin: { file: 'web/pnpm-lock.yaml', version: '12.28.0', range: '^12' } })
+  assert.deepEqual(stale, { name: 'pnpm', version: '13', pin: { file: 'web/package.json', version: '13', range: '^13' } })
+})

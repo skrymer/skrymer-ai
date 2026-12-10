@@ -8,11 +8,13 @@
  * uses: the one its package.json pins, else the one its lockfile is for, else the same read at the
  * project top (the workspace of a package inside one), else pnpm. Its pre-commit lint is
  * lint-staged when the root configures it. Nothing is read until a command, lint or step is asked
- * for, and then only what decides it: files are checked to exist, not read.
+ * for, and then only what decides it: files are checked to exist, not read, but for the package.json
+ * files and, under a pnpm range pin, the lockfile recording the pnpm that resolved it.
  */
 
 import { existsSync, readFileSync } from 'node:fs'
 import { basename, join } from 'node:path'
+import { lineOf, overlaps, rangeMajor } from './versions.mjs'
 
 const LOCKFILES = [
   ['pnpm-lock.yaml', 'pnpm'],
@@ -24,18 +26,30 @@ const LOCKFILES = [
 
 const LINT_STAGED_CONFIGS = ['.lintstagedrc', '.lintstagedrc.json', '.lintstagedrc.yaml', '.lintstagedrc.yml', '.lintstagedrc.mjs', '.lintstagedrc.cjs', '.lintstagedrc.js', 'lint-staged.config.js', 'lint-staged.config.mjs', 'lint-staged.config.cjs', 'lint-staged.config.ts']
 
-/** A packageManager pin this toolchain can run: its manager, major version, and the exact version without Corepack's hash. */
-const PIN = /^(pnpm|npm|yarn|bun)@((\d+)[^+\s]*)/
+/** The package managers this toolchain can run. */
+const MANAGERS = ['pnpm', 'npm', 'yarn', 'bun']
 
-/** The pnpm major mise installs for a root that pins none. */
-const DEFAULT_PNPM = 10
+/** A legacy packageManager pin this toolchain can run: its manager and its version, without Corepack's hash. */
+const LEGACY_PIN = /^(pnpm|npm|yarn|bun)@(\d[^+\s]*)/
+
+/** A version naming one release. */
+const EXACT = /^\d+\.\d+\.\d+(?:-[\w.]+)?$/
+
+/**
+ * The pnpm major mise installs for a root that pins none: the current line
+ * (https://pnpm.io/installation). The react pack's own PNPM_MAJOR, which it scaffolds, must match.
+ */
+export const PNPM_MAJOR = 12
+
+/** The pnpm a pnpm lockfile's first document records under `packageManagerDependencies`, as pnpm 11 on writes it (https://pnpm.io/package_json). */
+const LOCKED_PNPM = /^\s+packageManagerDependencies:\n\s+pnpm:\n(?:\s+specifier:.*\n)?\s+version:\s*'?([\w.+-]+)'?$/m
 
 /**
  * The version mise installs each package manager at when the project pins none: pnpm at the
  * default major, Yarn classic, which an unpinned yarn.lock is for, and bun's newest. npm comes with
  * Node, so mise installs none.
  */
-const UNPINNED_MANAGER = { pnpm: String(DEFAULT_PNPM), yarn: '1', bun: 'latest' }
+const UNPINNED_MANAGER = { pnpm: String(PNPM_MAJOR), yarn: '1', bun: 'latest' }
 
 /**
  * A test run through a package manager: its flags and their values, then the script, optionally
@@ -120,21 +134,25 @@ export function nodeToolchain(root, rootDir, topDir) {
           dir,
           pkg,
           path: (file) => (path ? `${path}/${file}` : file),
-          pin: PIN.exec(pkg?.packageManager ?? ''),
+          pin: managerPin(pkg),
           lock: LOCKFILES.find(([file]) => existsSync(join(dir, file))),
         }
       })
-    const manager = levels.map(({ pin, lock }) => pin?.[1] ?? lock?.[1]).find(Boolean) ?? 'pnpm'
-    const pinned = levels.find(({ pin }) => pin?.[1] === manager)
+    const manager = levels.map(({ pin, lock }) => pin?.manager ?? lock?.[1]).find(Boolean) ?? 'pnpm'
+    const pinned = levels.find(({ pin }) => pin?.manager === manager)
     const locked = levels.find(({ lock }) => lock?.[1] === manager)
     // Where the root pins Node, by kind of file first and then nearest first: an .nvmrc anywhere beats a volta pin.
     const nodeFile = NODE_VERSION_FILES.flatMap(([file, pins]) => levels.filter(({ dir, pkg }) => pins(dir, file, pkg)).map(({ path }) => path(file)))[0]
+    const lockfile = locked && locked.path(locked.lock[0])
+    // The pin for mise.toml: an exact version as it is, a range as its line, which mise reads as the newest of it, carrying the range for --check.
+    const declared = pinned?.pin.line && { file: pinned.path('package.json'), version: pinned.pin.line, ...(pinned.pin.range && { range: pinned.pin.range }) }
+    // Under a pnpm range, the release the lockfile recorded while the range still admits it, so local, CI and the lockfile agree.
+    const resolved = manager === 'pnpm' && declared?.range && lockfile && lockedPnpm(join(locked.dir, locked.lock[0]))
     found = {
       manager,
-      major: Number(pinned?.pin[3] ?? 0),
-      // The packageManager pin from the project top, for mise.toml.
-      pin: pinned && { file: pinned.path('package.json'), version: pinned.pin[2] },
-      lockfile: locked && locked.path(locked.lock[0]),
+      major: pinned?.pin.major ?? 0,
+      pin: resolved && overlaps(resolved, declared.range) ? { file: lockfile, version: resolved, range: declared.range } : declared || undefined,
+      lockfile,
       nodeFile,
     }
     return found
@@ -145,7 +163,7 @@ export function nodeToolchain(root, rootDir, topDir) {
     get manager() {
       return facts().manager
     },
-    /** The major version the root's packageManager pins, or 0. */
+    /** The major version the root's package manager pin names (its lowest, or the highest a range bounded above only admits), or 0. */
     get major() {
       return facts().major
     },
@@ -161,8 +179,9 @@ export function nodeToolchain(root, rootDir, topDir) {
     command,
     /**
      * The tools mise.toml pins for the root, `{ name, version, pin }`, with `pin` the file from the
-     * project top that pins the version exactly, if any: Node at its pin, else the current LTS, and
-     * the package manager at its packageManager pin, else its default.
+     * project top that pins the version, if any, `{ file, version, range }` with the manifest's range
+     * when it pins one: Node at its pin, else the current LTS, and the package manager at its pin (an
+     * exact version, the pnpm a range resolved to in the lockfile, else a range's line), else its default.
      */
     tools: () => {
       const { manager, pin, nodeFile } = facts()
@@ -188,6 +207,32 @@ export function nodeToolchain(root, rootDir, topDir) {
       const { manager, major, lockfile } = facts()
       return [...(lockfile ? storeCache(manager, major, lockfile) : []), { run: INSTALLS[manager]({ lockfile, major }) }]
     },
+  }
+}
+
+/**
+ * The package manager [pkg], a package.json, pins, `{ manager, major, line, range }`, or undefined:
+ * from `devEngines.packageManager` (an object, or an array whose first entry naming a manager this
+ * toolchain runs counts), which wins as pnpm's own reading does, else the legacy `packageManager`
+ * field, whose version also stands in for a devEngines entry naming the same manager without one.
+ * `major` is the major the version pins, 0 for none, `line` the version mise reads for it, and
+ * `range` the version when it names more than one release.
+ */
+function managerPin(pkg) {
+  const legacy = LEGACY_PIN.exec(pkg?.packageManager ?? '')?.slice(1) ?? []
+  const declared = [pkg?.devEngines?.packageManager].flat().find((entry) => MANAGERS.includes(entry?.name))
+  const [manager, version = ''] = declared ? [declared.name, declared.version ? String(declared.version) : legacy[0] === declared.name ? legacy[1] : ''] : legacy
+  if (!MANAGERS.includes(manager)) return undefined
+  return { manager, major: rangeMajor(version), line: lineOf(version), range: version && !EXACT.test(version) ? version : undefined }
+}
+
+/** The pnpm version the pnpm lockfile at [path] records for itself, or undefined. */
+function lockedPnpm(path) {
+  try {
+    const [first] = readFileSync(path, 'utf8').replace(/^---\n/, '').split(/^---$/m)
+    return LOCKED_PNPM.exec(first)?.[1]
+  } catch {
+    return undefined
   }
 }
 

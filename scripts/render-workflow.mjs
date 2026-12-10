@@ -27,7 +27,7 @@ const FIXTURE = {
   // Two drivers, of which the first, MySQL, is the one database it gets.
   'billing/build.gradle.kts': 'plugins {\n  id("org.springframework.boot") version "4.0.0"\n}\ndependencies {\n  runtimeOnly("com.mysql:mysql-connector-j")\n  runtimeOnly("org.mariadb.jdbc:mariadb-java-client")\n}\n',
   'ledger/build.gradle.kts': 'plugins {\n  id("org.springframework.boot") version "4.0.0"\n}\ndependencies {\n  runtimeOnly("org.mariadb.jdbc:mariadb-java-client")\n}\n',
-  'web/package.json': JSON.stringify({ packageManager: 'pnpm@10.4.1', dependencies: { react: '^19.0.0' }, devDependencies: { '@playwright/test': '^1.50.0' } }),
+  'web/package.json': JSON.stringify({ devEngines: { packageManager: { name: 'pnpm', version: '^12', onFail: 'download' } }, dependencies: { react: '^19.0.0' }, devDependencies: { '@playwright/test': '^1.50.0' } }),
   'web/pnpm-lock.yaml': "lockfileVersion: '9.0'\n",
   'web/.nvmrc': '24\n',
   'web/playwright.config.ts': 'export default {}\n',

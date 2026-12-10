@@ -4,13 +4,14 @@
  * naming the project's dev commands (https://just.systems/man/en/). Each is written only while the
  * project has none under any name its tool reads, and never rewritten: they are the project's to
  * edit. A mise config is judged against the versions the build files pin, which stay where they do
- * a job of their own: the Gradle toolchain sets the compile target, and `.nvmrc` and
- * `packageManager` set what the Dockerfile builds with.
+ * a job of their own: the Gradle toolchain sets the compile target, and `.nvmrc` and the
+ * package manager pin (`devEngines.packageManager`, or `packageManager`) set what the Dockerfile builds with.
  */
 
 import { readdirSync } from 'node:fs'
 import { basename } from 'node:path'
 import { sh, words } from './shell-quote.mjs'
+import { overlaps } from './versions.mjs'
 
 /**
  * The project configs mise reads (https://mise.jdx.dev/configuration.html), preferred first, asdf's
@@ -72,7 +73,7 @@ export const miseToml = (tools) => MISE_HEADER + toolsTable(chosen([...tools, JU
  */
 export function rootMiseToml(own, all) {
   const top = new Map(chosen(all).map((tool) => [tool.name, tool]))
-  const differing = chosen(own).filter(({ name, pin }) => pin && !agrees(top.get(name).version, pin.version))
+  const differing = chosen(own).filter(({ name, pin }) => pin && !meets(top.get(name).version, pin))
   return differing.length ? ROOT_MISE_HEADER + toolsTable(differing) : null
 }
 
@@ -132,12 +133,15 @@ function agrees(version, pinned) {
   return a.slice(0, b.length).join('.') === b.slice(0, a.length).join('.')
 }
 
+/** Whether a mise config's [version] meets a build file's [pin], `{ version, range }`: it agrees with the pinned version, or the manifest's range admits it. */
+const meets = (version, { version: pinned, range }) => agrees(version, pinned) || (range !== undefined && overlaps(version, range))
+
 /**
  * What the mise configs a root resolves get wrong about the [tools] it runs, `{ name, version, pin }`
- * with `pin` the file that pins the version exactly: [configs], each `{ path, text }`, are those at
+ * with `pin` the file that pins the version, `{ file, version, range }`: [configs], each `{ path, text }`, are those at
  * or above the root up to the repo's top, nearest first, which mise merges with the nearest naming a
  * tool winning (https://mise.jdx.dev/configuration.html). CI installs every tool from them, so each
- * tool must be named, and a pinned one at a version its pin agrees with. [root] names the root from
+ * tool must be named, and a pinned one at a version its pin agrees with or its range admits. [root] names the root from
  * the project, and [nested] says whether it sits below the top, where a mise.toml of its own can
  * pin it apart. Each disagreement is `{ path, todo }`, on the config to change.
  */
@@ -151,7 +155,7 @@ export function rootDisagreements({ root, nested, tools, configs }) {
         const path = read[0].path
         return { path, todo: `pins no ${name}, ${pin ? `but ${pin.file} pins ${pin.version}` : `which ${root || 'the project'} runs`}. ${add(path, name, version)}` }
       }
-      if (!pin || agrees(config.pins[name], pin.version)) return null
+      if (!pin || meets(config.pins[name], pin)) return null
       const fix = nested ? `Pin ${name} = "${version}" in a mise.toml in ${root}, or make them match` : 'Make them match'
       return { path: config.path, todo: `pins ${name} ${config.pins[name]}, but ${pin.file} pins ${pin.version}. ${fix}, so what runs locally is what the build and the image use.` }
     })
