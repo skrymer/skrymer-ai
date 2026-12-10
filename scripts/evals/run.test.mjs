@@ -8,8 +8,8 @@ import { tempDir } from '../../plugins/core/scripts/temp-dir.mjs'
 
 const SCRIPT = join(dirname(fileURLToPath(import.meta.url)), 'run.sh')
 
-/** Runs run.sh with [args] against stub `claude` and `docker`, and returns the `claude plugin eval` arguments the container got. */
-function evalArgs(args) {
+/** Runs run.sh with [args] against stub `claude` and `docker`, and returns the arguments `docker run` got. */
+function dockerArgs(args) {
   const dir = tempDir('evals-run-')
   writeFileSync(join(dir, '.credentials.json'), '{}')
   writeFileSync(join(dir, 'claude'), '#!/usr/bin/env bash\necho "2.1.280 (Claude Code)"\n')
@@ -18,7 +18,12 @@ function evalArgs(args) {
   chmodSync(join(dir, 'docker'), 0o755)
   const run = spawnSync('bash', [SCRIPT, ...args], { encoding: 'utf8', env: { ...process.env, PATH: `${dir}:${process.env.PATH}`, CLAUDE_CONFIG_DIR: dir } })
   assert.equal(run.status, 0, run.stderr)
-  const lines = readFileSync(join(dir, 'run.args'), 'utf8').trimEnd().split('\n')
+  return readFileSync(join(dir, 'run.args'), 'utf8').trimEnd().split('\n')
+}
+
+/** The `claude plugin eval` arguments the container got from run.sh with [args]. */
+function evalArgs(args) {
+  const lines = dockerArgs(args)
   return lines.slice(lines.indexOf('eval') + 1)
 }
 
@@ -52,4 +57,17 @@ test('runs go three at a time, and a --concurrency given to the script comes aft
   // Then the default is 3, and the given one is passed after it
   assert.equal(plain[plain.indexOf('--concurrency') + 1], '3')
   assert.ok(given.lastIndexOf('-j') > given.indexOf('--concurrency'), given.join(' '))
+})
+
+test('the image\'s TMPDIR is a directory outside /tmp, so the eval sandbox\'s /tmp write-deny leaves the run\'s workspace writable', () => {
+  // Given the eval image
+  const dockerfile = readFileSync(join(dirname(SCRIPT), 'Dockerfile'), 'utf8')
+
+  // When its TMPDIR is read
+  const dir = dockerfile.match(/^ENV TMPDIR=(\S+)$/m)?.[1]
+
+  // Then it names a directory outside /tmp that the image makes and any uid can write
+  assert.ok(dir, 'the Dockerfile sets no TMPDIR')
+  assert.ok(dir !== '/tmp' && !dir.startsWith('/tmp/'), dir)
+  assert.match(dockerfile, new RegExp(`^RUN mkdir (?:-p )?-m 1777 ${dir}$`, 'm'))
 })
