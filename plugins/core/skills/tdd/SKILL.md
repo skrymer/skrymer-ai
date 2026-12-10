@@ -70,6 +70,14 @@ GREEN: Write minimal code to pass → test passes
 
 This is your tracer bullet - proves the path works end-to-end.
 
+**Run the new test before writing any code for it, and read why it failed.** A red is the expected assertion failure: the assertion's expected value against the actual one. These failures are not reds, since none shows the test can tell right from wrong:
+
+- a run that matches no test;
+- an import of a module or function that doesn't exist yet, or a compile error;
+- a query that finds nothing to act on, such as no element on the screen.
+
+After one of these, add only what lets the test reach its assertion (fix the file, name or filter; add a stub that compiles and returns nothing; make the test reach what it checks), and run the test again. The code that makes it pass comes after that red, in its own step, never with the stub. A stub's `undefined` against the expected value is a red: the assertion ran and compared.
+
 **A bug fix starts the same way.** First write a test that reproduces the bug through the public interface, run it, and see it fail for the reason the bug report gives. Only then change the code. A fix with no failing test first has no proof that it fixed anything.
 
 ### 3. Incremental Loop
@@ -87,6 +95,7 @@ Rules:
 - Only enough code to pass current test
 - Don't anticipate future tests
 - Keep tests focused on observable behavior
+- A boundary is pinned from both sides: the last value with one result and the first with the other (a password of at least 12 characters: tests at 11 and at 12). The side the code gets wrong goes red before the comparison exists; the other side may pass on its first run, since it records which side the line falls on. Together they make the choice between `>` and `>=`, not the code. A bug on a comparison is reproduced by the value on the line
 
 ### 4. Refactor
 

@@ -15,7 +15,8 @@ the browser saves into the directory `browser open` printed, and the rows `resul
 Your brief gives you the repo, the commit and the command that shows the change, the issue and
 how to read it, the project config's stack entry, the verify entrypoint with its commands, the
 dev server's URL, the targets, and the pack's references for driving its platform, for
-attacks and for input shapes. Read the issue yourself, and
+attacks and for input shapes, and any claims the sign-off couldn't reproduce. Each claim gets a
+charter of its own that tries to show it false. Read the issue yourself, and
 anything else you want. Never read the verify results file and never ask what the walk-through
 found: a pass you know about is a place you stop looking.
 
@@ -40,7 +41,8 @@ any. A charter that restates an acceptance criterion is wasted, since the walk-t
 
 1. Read the diff and list each changed screen, flow and endpoint, and the paths around each:
    every other caller of a function the diff changed, and every screen that reads what it writes.
-2. Write the charters, then register each: `<verify> result charter <issue> "<charter>"`. It
+   Each claim in your brief is an area too.
+2. Write the charters, at least one for each claim, trying to show it false, then register each: `<verify> result charter <issue> "<charter>"`. It
    prints the charter's key, `EX-<issue>.<n>`.
 3. Drive each charter the way the AC walk-through drives an AC, as the driving reference in
    your brief says: the pack's own driver, one session per target, a screenshot of what proves
@@ -59,15 +61,15 @@ as the second user", "reloaded at the 'Saving…' toast". "Tried a double-submit
 
 ## Report
 
-1. **Charters**: one line each: the key, the charter, each target's status, and the values you
-   drove.
+1. **Charters**: one line each: the key, the charter, the claim it tests if any, each target's
+   status, and the values you drove.
 2. **Findings**: each `fail`, with the steps that reproduce it, the exact values, what a user
    sees, and whether anything defines the right behaviour: quote the issue, an acceptance
    criterion, an ADR or a `CONTEXT.md` line that does, or say "nothing defines it". Don't decide
    whether a finding is a bug in the diff or behaviour no one has specified. The conductor and
    the user decide that.
 3. **Blocked**: each `blocked` charter and what stopped it, as printed.
-4. **Not chartered**: any area of the diff you wrote no charter for, and why.
+4. **Not chartered**: any area of the diff, or claim, you wrote no charter for, and why.
 
 A run where every charter passed is a complete and valued answer, if every note names what was
 driven. Don't manufacture a failure, and don't propose a fix.

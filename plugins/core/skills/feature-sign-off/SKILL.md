@@ -105,7 +105,9 @@ Run only the selected ones, in this order. Act on what each surfaces before star
    - **Straight to the user, stopping the sign-off:** an UNSOUND ledger row, a break-it charter
      failure no AC defines (gate 5), an adversary attack
      the repo's recorded decisions can't answer, a check-adrs FAIL (offer both the code fix and
-     the same-change doc amendment), and anything an agent marks as the user's call. Each is a
+     the same-change doc amendment), a fix that needs work the PRD's Out of Scope defers or that
+     a later issue owns (the user rules whether it's done now or deferred, and only that ruling
+     lets the row cite the other issue's scope or the follow-up), and anything an agent marks as the user's call. Each is a
      product decision, and no agent owns it.
    - **Everything else is fix-or-justify** (below), the diagram auditor's STALE and MISSING rows
      included. A diagram fix passes the render check before it lands:
@@ -181,12 +183,21 @@ isn't done.
   user's ruling quotes the question as asked, and an item the question didn't name is asked again.
 - **Quote every source a dismissal cites as it stands when you write it**: the ADR, the other
   issue's scope, the precedent on the default branch. Never a handoff or a prototype.
+- **A dismissal resting on behaviour that was claimed but never reproduced doesn't hold.** Stage
+  the behaviour in the cheapest fake-backed test and cite its run. Only when no test can stage it
+  and the plan runs a break-it tester, write the row's resolution as `CLAIM: <the claim>`, which the resolutions pass leaves open.
+  verify's `--explore` fills the tester's `Claims` slot from the pack's `CLAIM` rows, as a claim
+  attributed to nobody ("It is claimed that X. Test that."), naming the kind of behaviour, never
+  the instance. Once the tester reports, each row cites its claim's charter: a pass closes the row,
+  a fail or a claim left unchartered reopens the finding, and the resolutions pass runs again on
+  those rows.
 - **"Pre-existing" holds only if the harm is reachable on the default branch**, shown by a saved
   run of the same user steps there. A root cause that predates the diff, given a new consumer by
   it, is the diff's harm.
 - **A harm the diff makes worse is fixed**, red-first if a test can measure it. "By design",
   "transient" or "accepted" is not a resolution for it, and neither is a tool refusing the fix.
-- **"A follow-up" holds only with a filed issue's number.** A risk deferred to a later or on-device
+- **"A follow-up" holds only with a filed issue's number**, and for a fix that needs deferred work,
+  only with the user's ruling to defer it. A risk deferred to a later or on-device
   check is written into that issue's criteria, with the exact steps, in the same step.
 - **A fix is pinned only by a test that fails when the fix is removed.** Prove it with the
   red-proof recorder, never by mutating the source in place:
