@@ -96,6 +96,10 @@ const KONSIST_TODO =
   'again to write the architecture test. A failing architecture test is fixed in the code, or by amending the ' +
   'architecture ADR; never by weakening the test.'
 
+
+/** Spring's own marketplace, which serves the Spring Tools plugin pinned to a release tag. */
+const SPRING_TOOLS_ENTRY = { source: { source: 'url', url: 'https://cdn.spring.io/spring-tools/release/claude-plugins/marketplace.json' } }
+
 /** Adopts the plan in [repo] as the skill does: `apply`, then the settings the user approves writing. */
 function adopt(repo) {
   const settings = changeTo(planOf(repo), '.claude/settings.json')
@@ -126,9 +130,52 @@ export default defineConfig({
 `,
   })
   assert.deepEqual(JSON.parse(changeTo(plan, '.claude/settings.json').after), {
-    extraKnownMarketplaces: { 'skrymer-ai': MARKETPLACE_ENTRY },
-    enabledPlugins: { 'core@skrymer-ai': true, 'kotlin-spring@skrymer-ai': true, 'kotlin-lsp@claude-plugins-official': true },
+    extraKnownMarketplaces: { 'skrymer-ai': MARKETPLACE_ENTRY, 'spring-tools-marketplace': SPRING_TOOLS_ENTRY },
+    enabledPlugins: {
+      'core@skrymer-ai': true,
+      'kotlin-spring@skrymer-ai': true,
+      'kotlin-lsp@claude-plugins-official': true,
+      'spring-tools@spring-tools-marketplace': true,
+    },
   })
+})
+
+test("settings with the marketplaces in another order, or a pack's own plugin turned off, are not drift", () => {
+  // Given set-up settings with their marketplaces reordered, and ones turning Spring Tools off
+  const settingsWith = (edit) => {
+    const repo = fixtureRepo({ 'build.gradle.kts': SPRING_BUILD })
+    const settings = JSON.parse(changeTo(planOf(repo), '.claude/settings.json').after)
+    edit(settings)
+    mkdirSync(join(repo, '.claude'), { recursive: true })
+    writeFileSync(join(repo, '.claude', 'settings.json'), JSON.stringify(settings, null, 2))
+    return repo
+  }
+  const reordered = settingsWith((settings) => {
+    const { 'spring-tools-marketplace': spring, ...rest } = settings.extraKnownMarketplaces
+    settings.extraKnownMarketplaces = { ...rest, 'spring-tools-marketplace': spring }
+    settings.extraKnownMarketplaces = Object.fromEntries(Object.entries(settings.extraKnownMarketplaces).reverse())
+  })
+  const off = settingsWith((settings) => {
+    settings.enabledPlugins['spring-tools@spring-tools-marketplace'] = false
+  })
+
+  // When each is planned
+  // Then neither plan touches the settings
+  assert.equal(planOf(reordered).changes.find((change) => change.path === '.claude/settings.json'), undefined)
+  assert.equal(planOf(off).changes.find((change) => change.path === '.claude/settings.json'), undefined)
+})
+
+test("a pack's plugin from a marketplace of its own keeps the project's entry for that marketplace", () => {
+  // Given settings that already declare Spring's marketplace from another source
+  const own = { source: { source: 'github', repo: 'acme/spring-tools-mirror' } }
+  const repo = fixtureRepo({ 'build.gradle.kts': SPRING_BUILD, '.claude/settings.json': JSON.stringify({ extraKnownMarketplaces: { 'spring-tools-marketplace': own } }) })
+
+  // When the planner plans the settings
+  const settings = JSON.parse(changeTo(planOf(repo), '.claude/settings.json').after)
+
+  // Then the project's entry is kept, and the plugin enabled
+  assert.deepEqual(settings.extraKnownMarketplaces['spring-tools-marketplace'], own)
+  assert.equal(settings.enabledPlugins['spring-tools@spring-tools-marketplace'], true)
 })
 
 test('the marketplace is pinned to the release setup ships in, and check reports a project on another release', () => {
@@ -253,10 +300,17 @@ test('an existing settings file keeps its own keys and plugins, with the packs m
   assert.equal(change.action, 'update')
   assert.deepEqual(JSON.parse(change.after), {
     permissions: { allow: ['Bash(./gradlew test)'] },
-    enabledPlugins: { 'acme-tools@acme': true, 'core@skrymer-ai': true, 'kotlin-spring@skrymer-ai': true, 'kotlin-lsp@claude-plugins-official': true },
+    enabledPlugins: {
+      'acme-tools@acme': true,
+      'core@skrymer-ai': true,
+      'kotlin-spring@skrymer-ai': true,
+      'kotlin-lsp@claude-plugins-official': true,
+      'spring-tools@spring-tools-marketplace': true,
+    },
     extraKnownMarketplaces: {
       acme: { source: { source: 'github', repo: 'acme/plugins' } },
       'skrymer-ai': MARKETPLACE_ENTRY,
+      'spring-tools-marketplace': SPRING_TOOLS_ENTRY,
     },
   })
 })

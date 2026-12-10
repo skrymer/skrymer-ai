@@ -730,7 +730,7 @@ function detectStacks(projectDir, files, packs) {
       .filter((file) => !detect.contains || detect.contains.test(readFileSync(join(projectDir, file), 'utf8')))
       .map((file) => dirname(file))
       .sort()
-    if (roots.length) stacks.push({ pack: name, roots, lsp: fragment.lsp ?? [], requires: fragment.requires ?? [] })
+    if (roots.length) stacks.push({ pack: name, roots, requires: fragment.requires ?? [] })
   }
   return stacks
 }
@@ -741,19 +741,29 @@ function projectConfig(stacks) {
 }
 
 /**
- * [before], the project's settings or null, with the marketplace known, core, the packs and
- * their code-intelligence plugins enabled, and no Probity hook.
+ * [before], the project's settings or null, with the marketplace known, core and the packs
+ * enabled, with each enabled pack's code-intelligence (`lsp`) and other `plugins`, and no Probity
+ * hook. A pack's `marketplaces` are declared where the project doesn't declare them itself, and a
+ * pack's other plugin the project turned off stays off, since it is optional (ADR 0024).
  */
-function settings(stacks, before) {
+function settings(stacks, packs, before) {
   const current = before === null ? {} : JSON.parse(before)
-  const packs = new Set(stacks.flatMap(({ pack, requires }) => [pack, ...requires.map((required) => required.pack)]))
-  const plugins = ['core', ...packs].map((plugin) => `${plugin}@${MARKETPLACE}`)
-  plugins.push(...new Set(stacks.flatMap(({ lsp }) => lsp)))
+  const names = new Set(stacks.flatMap(({ pack, requires }) => [pack, ...requires.map((required) => required.pack)]))
+  const fragments = packs.filter(({ name }) => names.has(name)).map(({ fragment }) => fragment)
+  const optional = new Set(fragments.flatMap((fragment) => fragment.plugins ?? []))
+  const plugins = [...new Set([...['core', ...names].map((plugin) => `${plugin}@${MARKETPLACE}`), ...fragments.flatMap((fragment) => fragment.lsp ?? []), ...optional])]
+  const turnedOn = plugins.filter((plugin) => !(optional.has(plugin) && current.enabledPlugins?.[plugin] === false))
+  const declared = Object.assign({}, ...fragments.map((fragment) => fragment.marketplaces ?? {}))
+  const missing = Object.entries(declared).filter(([name]) => !current.extraKnownMarketplaces?.[name])
   const merged = {
     ...current,
     hooks: withoutProbity(current.hooks),
-    extraKnownMarketplaces: { ...current.extraKnownMarketplaces, [MARKETPLACE]: marketplace(current.extraKnownMarketplaces?.[MARKETPLACE]) },
-    enabledPlugins: { ...current.enabledPlugins, ...Object.fromEntries(plugins.map((plugin) => [plugin, true])) },
+    extraKnownMarketplaces: {
+      ...current.extraKnownMarketplaces,
+      [MARKETPLACE]: marketplace(current.extraKnownMarketplaces?.[MARKETPLACE]),
+      ...Object.fromEntries(missing.map(([name, source]) => [name, { source }])),
+    },
+    enabledPlugins: { ...current.enabledPlugins, ...Object.fromEntries(turnedOn.map((plugin) => [plugin, true])) },
   }
   return JSON.stringify(merged) === JSON.stringify(current) ? before : `${JSON.stringify(merged, null, 2)}\n`
 }
@@ -1150,7 +1160,7 @@ async function plan(projectDir) {
   const targets = {
     // An existing config is the project's own code; `check` reports what it lacks instead.
     [CONFIG_PATH]: (before) => before ?? projectConfig(stacks),
-    [SETTINGS_PATH]: (before) => settings(stacks, before),
+    [SETTINGS_PATH]: (before) => settings(stacks, packs, before),
     'CLAUDE.md': (before) => claudeMd(before, workflowSection(diagrams)),
     'CONTEXT.md': (before) => before ?? `# ${basename(projectDir)}\n\n## Language\n`,
     // Keeps an empty ADR directory in git; one that already holds decisions, or gets the architecture ADR, needs none.

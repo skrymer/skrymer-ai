@@ -35,12 +35,16 @@ Done when: the report is in front of the user.
 4. **Write the settings.** If `apply` left `.claude/settings.json`, run `node <planner> plan --json` and write that file with the Write tool, using the `after` of its entry in `changes`, exactly as given.
    Done when: the write is made, or the user has declined it.
 
-5. **Hand over the install.** Installing plugins writes Claude Code's own config, so the user runs it. Give them one line per plugin the settings enable, to run with the `!` prefix: `! claude plugin install <plugin> --scope project`. Put `! claude plugin marketplace add skrymer/skrymer-ai#<ref> --scope project` first, for a machine that lacks the marketplace, with `<ref>` the `ref` of the `skrymer-ai` source in the settings, so the plugins install from the release the project is pinned to.
+5. **Hand over the install.** Installing plugins writes Claude Code's own config, so the user runs it. Give them the lines to run with the `!` prefix, every marketplace before any plugin:
+   - First `! claude plugin marketplace add skrymer/skrymer-ai#<ref> --scope project`, for a machine that lacks the marketplace, with `<ref>` the `ref` of the `skrymer-ai` source in the settings, so the plugins install from the release the project is pinned to.
+   - Then `! claude plugin marketplace add <source> --scope project` for each other marketplace the settings declare, such as Spring's for Spring Tools, with `<source>` its `url`, or its `repo` with `#<ref>` when it has one.
+   - Last, one `! claude plugin install <plugin> --scope project` per plugin the settings enable.
    Done when: the user has every command.
 
 6. **Finish by hand.** Tell the user, for each that applies:
    - An edited `package.json` (Probity removed) needs the package manager's install, so the lockfile drops it too.
    - A code-intelligence plugin (`kotlin-lsp`, `typescript-lsp`) needs its language server on the `PATH`; its plugin page names the binary.
+   - Spring Tools, enabled for a `kotlin-spring` root, needs Java 21 or newer and Node 22 or newer, and downloads its language server (about 100 MB) on the first session. A project that doesn't want it sets it to `false` in `enabledPlugins`, and setup leaves it off.
    - The packs' hooks and skills load in a new session.
    - An entry the plan said to add by hand goes in the project config, and a line under "By hand" goes where it names, such as the line that runs the skrymer-ai hook from a husky pre-commit hook.
    - The pre-commit hook and the CI workflow are new files to commit, and so are the files a skill install adds, `skills-lock.json` among them.
