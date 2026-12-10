@@ -1,0 +1,18 @@
+# Spring Tools validates the config, kotlin-lsp reads the code
+
+The Spring team ships an official Claude Code plugin, Spring Tools ([spring.io/tools](https://spring.io/tools)), wrapping the Spring Boot language server as MCP tools and skills: beans, endpoints, the code's structure, Spring diagnostics with fix playbooks, config validation and Spring release data. It was vetted at 2.5.0 before adoption.
+
+- **Its hooks are benign.** A SessionStart hook downloads the language server JAR (about 100 MB) from cdn.spring.io, checked against a SHA-256 fetched from the same CDN, which guards against corruption but not a compromised CDN. PostToolUse hooks tell its server about edits and file-changing shell commands. Nothing blocks a tool call or writes the project. It needs Java 21+ and Node 22+, and runs a JVM in every session.
+- **It indexes no Kotlin.** On a Kotlin Spring Boot 4.2 project it found no Kotlin beans (not even the application class), no Kotlin request mappings and no Kotlin diagnostics, while the one Java file beside them was indexed and diagnosed. Its beans, endpoints, structure, quick-fix and review tools, and its skills built on them, are useless on a kotlin-spring root, and their empty answers read as "there are none".
+- **Its config validation and release data work on Kotlin projects.** `getProjectDiagnostics` reports unknown keys (with the key meant), wrong value types and duplicate keys in `application*.properties` and `application*.yml`, which the build doesn't catch. `getSpringBootVersion` reads the Gradle build, and `getLatestReleaseInformation` and `getGenerations` give the current releases and their support dates. `getLatestBootVersionsFromMavenRepo` reads only `pom.xml`.
+
+So the kotlin-spring pack enables Spring Tools for those two uses, and kotlin-lsp, which it already enabled, for the Kotlin code:
+
+- **The pack declares Spring's marketplace,** `spring-tools-marketplace`, by its file's URL on cdn.spring.io, the route Spring documents. A marketplace file served by URL takes no `ref`, so the project can't pin it; Spring's entry pins the plugin to a release tag, and Spring moves that tag. A project that declares the marketplace itself keeps its own entry, and one that turns the plugin off keeps it off: unlike the language servers, it is optional.
+- **backend-dev uses only the two.** After a config change it runs `getProjectDiagnostics` and fixes each config diagnostic in the files it changed, and before a Spring upgrade it reads the release and support data. It answers code questions from the code and kotlin-lsp. Where Spring Tools isn't in the session, it says so and never counts the config as validated.
+
+## Considered options
+
+- **Move the backend to Java.** Spring Tools would work in full. But Kotlin 2 turns Spring 7's JSpecify annotations into compiler-checked nullability, where Java needs NullAway and `@NullMarked` on every package ([Spring blog](https://spring.io/blog/2025/11/12/null-safe-applications-with-spring-boot-4/)); Spring is investing in Kotlin ([Spring blog](https://spring.io/blog/2025/12/18/next-level-kotlin-support-in-spring-boot-4/)); the pack's Konsist tests, detekt and evals would all be rewritten; and Kotlin is the maintainer's practice.
+- **Leave Spring Tools out.** The config mistakes it catches reach runtime otherwise. Its Kotlin-blind skills still load, which backend-dev steers around, since a plugin's skills can't be disabled one by one.
+- **Pin the marketplace through a `settings` source** listing the plugin's git source at a commit. Neither `claude plugin marketplace add` nor the wizard can add one, and the repository's own marketplace file is a local test catalog, not the release.

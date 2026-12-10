@@ -40,7 +40,7 @@ const READINESS = {
  * The kotlin-spring pack's default rule fragment. Each `path` and TDD glob is relative to a
  * stack root the project config names, so a project states only its roots. `/core:setup`
  * proposes a root wherever `detect` finds a Gradle build applying Spring Boot, and enables the
- * `lsp` plugins. A test command matches within one shell command. A prompt rule matches the
+ * `lsp` plugins and the optional `plugins`, declaring the `marketplaces` they come from. A test command matches within one shell command. A prompt rule matches the
  * words of a prompt, whatever the roots. `check` is the build and tests the sign-off and CI run
  * in the root, `lint` the fast check the pre-commit hook runs when the root has staged files,
  * and `test` runs one named test, for the sign-off's red-proof recorder; a stack's own `check`,
@@ -208,6 +208,9 @@ export default {
   },
   detect: { files: ['build.gradle.kts', 'build.gradle'], contains: /org\.springframework\.boot/ },
   lsp: ['kotlin-lsp@claude-plugins-official'],
+  // Spring Tools, for its config validation and Spring versions: it indexes no Kotlin (ADR 0024).
+  plugins: ['spring-tools@spring-tools-marketplace'],
+  marketplaces: { 'spring-tools-marketplace': { source: 'url', url: 'https://cdn.spring.io/spring-tools/release/claude-plugins/marketplace.json' } },
   check: [['./gradlew', 'build']],
   lint: [['./gradlew', 'detekt']],
   ci: (root, read) => [

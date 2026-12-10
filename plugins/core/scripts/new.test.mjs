@@ -431,6 +431,22 @@ test('a marketplace pinned to a ref is added at that ref, and one the wizard can
   assert.throws(() => pluginInstalls(npm, []), /marketplace odd has a npm source/)
 })
 
+test("a marketplace a pack declares by its file's URL is added at that URL, before its plugin installs", () => {
+  // Given a Spring root's settings declaring Spring's marketplace by URL, on a machine that knows only skrymer-ai and Anthropic's
+  const url = 'https://cdn.spring.io/spring-tools/release/claude-plugins/marketplace.json'
+  const settings = {
+    extraKnownMarketplaces: { ...SETTINGS.spring.extraKnownMarketplaces, 'spring-tools-marketplace': { source: { source: 'url', url } } },
+    enabledPlugins: { ...SETTINGS.spring.enabledPlugins, 'spring-tools@spring-tools-marketplace': true },
+  }
+
+  // When the installs are planned
+  const commands = pluginInstalls(settings, ['claude-plugins-official', 'skrymer-ai'])
+
+  // Then Spring's marketplace is added in the project first, and Spring Tools installed with the rest
+  assert.deepEqual(commands[0], ['claude', 'plugin', 'marketplace', 'add', url, '--scope', 'project'])
+  assert.deepEqual(commands.at(-1), ['claude', 'plugin', 'install', 'spring-tools@spring-tools-marketplace', '--scope', 'project'])
+})
+
 test('a GitHub repository name already taken is refused before any step, and the repository step\'s failure says how to finish', () => {
   // Given answers asking for a repository whose name is taken
   const answers = { name: 'shop', stacks: ['web'], github: 'private' }

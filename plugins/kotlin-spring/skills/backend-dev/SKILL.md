@@ -1,6 +1,6 @@
 ---
 name: backend-dev
-description: The build-and-test playbook for a Kotlin / Spring Boot backend. Use when building or changing ANY backend functionality (a domain type, service, repository, controller, migration, or its tests). Sets the architecture rules, the five test layers, the Gradle commands, the Detekt refactor moves and the known gotchas, and routes to `core:tdd` and the mutation-test and feature-sign-off skills for detail.
+description: The build-and-test playbook for a Kotlin / Spring Boot backend. Use when building or changing ANY backend functionality (a domain type, service, repository, controller, migration, its config, or its tests), or upgrading Spring. Sets the architecture rules, the five test layers, the Gradle commands, the Detekt refactor moves, the known gotchas and what Spring Tools is used for, and routes to `core:tdd` and the mutation-test and feature-sign-off skills for detail.
 ---
 
 # Backend dev (Kotlin / Spring Boot)
@@ -128,6 +128,26 @@ never write a second compose file or Dockerfile. They are the project's to edit.
   `docker compose ps`, and reach the actuator or Prometheus through `docker compose exec` on the
   host.
 
+## Spring Tools: config and versions only
+
+Setup enables the Spring team's Spring Tools plugin for its config validation and Spring release
+data (skrymer-ai ADR 0024). Its language server indexes Java sources only. On Kotlin, its beans,
+endpoints, structure, quick-fix and review tools, and its own skills built on them, come back
+empty, and empty never means there are none. Answer questions about the code from the code and
+kotlin-lsp.
+
+- **Validate the config you change.** After editing any `application*.properties` or
+  `application*.yml`, run Spring Tools' `getProjectDiagnostics` and fix every `PROP_` or `YAML_`
+  diagnostic in the files you changed: an unknown key (it suggests the right one), a value of the
+  wrong type, a duplicate key. The build catches none of these.
+- **Check the release before a Spring upgrade.** Read the current version
+  (`getSpringBootVersion`), the latest release (`getLatestReleaseInformation`) and the support
+  dates of each generation (`getGenerations`), and name the target's end of OSS support.
+- **When its tools aren't in the session,** because the plugin isn't installed or its language
+  server hasn't started, say so in the hand-back, never count the config as validated, and name
+  the install: `claude plugin install spring-tools@spring-tools-marketplace --scope project`.
+  Then carry on to the sign-off: the gap is reported, not a blocker.
+
 ## Database migrations
 
 Flyway applies `src/main/resources/db/migration/V<version>__<description>.sql` at start, in
@@ -251,7 +271,7 @@ How the moves land:
 
 ## Exit
 
-When the change works and is tested, run **`feature-sign-off`** before committing. Its
+When the change works and is tested, and the config it touched validates (or you've said Spring Tools wasn't there to validate it), run **`feature-sign-off`** before committing. Its
 mutation gate is **`core:mutation-test`**, which scopes pitest to the classes the change touched,
 and every survivor gets a verdict. pitest's build contract and blind spots are in
 [references/pitest.md](references/pitest.md).
