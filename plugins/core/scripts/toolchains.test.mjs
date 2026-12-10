@@ -14,97 +14,78 @@ function dirOf(files = {}) {
 
 const pin = (packageManager) => JSON.stringify({ packageManager })
 
-test('a root pinning pnpm sets it up from its own package.json, with Node from its .nvmrc', () => {
-  // Given a root at web/ that pins pnpm and holds an .nvmrc and a pnpm lockfile
-  const toolchain = nodeToolchain('web', dirOf({ 'package.json': pin('pnpm@10.4.1'), '.nvmrc': '24\n', 'pnpm-lock.yaml': '' }), dirOf())
-
-  // When its CI steps are computed
-  const steps = toolchain.ci()
-
-  // Then pnpm comes from web/package.json, and Node and the cache from web/
-  assert.deepEqual(steps, [
-    { uses: 'pnpm/action-setup', with: { package_json_file: 'web/package.json' } },
-    { uses: 'actions/setup-node', with: { 'node-version-file': 'web/.nvmrc', cache: 'pnpm', 'cache-dependency-path': 'web/pnpm-lock.yaml' } },
-    { run: 'pnpm install --frozen-lockfile' },
-  ])
-})
-
-test('a package inside a pnpm workspace takes the workspace’s pin, lockfile and .nvmrc', () => {
-  // Given a root at apps/web/ with a bare package.json, in a workspace whose top pins pnpm
-  const toolchain = nodeToolchain('apps/web', dirOf({ 'package.json': '{}' }), dirOf({ 'package.json': pin('pnpm@9.15.0'), 'pnpm-lock.yaml': '', '.nvmrc': '22\n' }))
-
-  // When its CI steps are computed
-  const steps = toolchain.ci()
-
-  // Then pnpm/action-setup gets no version of its own to clash with the pin, and the rest comes from the top
-  assert.deepEqual(steps, [
-    { uses: 'pnpm/action-setup' },
-    { uses: 'actions/setup-node', with: { 'node-version-file': '.nvmrc', cache: 'pnpm', 'cache-dependency-path': 'pnpm-lock.yaml' } },
-    { run: 'pnpm install --frozen-lockfile' },
-  ])
-})
-
-test('a root with no pin and no lockfile anywhere gets pnpm 10 and the current Node LTS', () => {
-  // Given a bare root
-  const toolchain = nodeToolchain('web', dirOf({ 'package.json': '{}' }), dirOf())
-
-  // When its CI steps are computed
-  const steps = toolchain.ci()
-
-  // Then pnpm is set up at 10 and Node at lts/*, uncached with no lockfile to key it
-  assert.deepEqual(steps, [
-    { uses: 'pnpm/action-setup', with: { version: 10 } },
-    { uses: 'actions/setup-node', with: { 'node-version': 'lts/*' } },
-    { run: 'pnpm install --frozen-lockfile' },
-  ])
-})
-
-test('an npm root installs with npm ci and runs the pack’s commands through npm', () => {
+test('an npm root runs the pack’s commands through npm', () => {
   // Given a root holding a package-lock.json
   const toolchain = nodeToolchain('', dirOf({ 'package.json': '{}', 'package-lock.json': '{}' }), dirOf({ 'package.json': '{}', 'package-lock.json': '{}' }))
 
-  // When its steps and commands are computed
-  const steps = toolchain.ci()
+  // When its commands are computed
   const commands = [['pnpm', 'lint'], ['pnpm', 'exec', 'vitest', 'run', '-t', '{test}'], ['./gradlew', 'build']].map(toolchain.command)
 
-  // Then npm sets up and installs, a script runs through npm run, a binary through npm exec, and a non-pnpm command is left alone
-  assert.deepEqual(steps, [{ uses: 'actions/setup-node', with: { 'node-version': 'lts/*', cache: 'npm', 'cache-dependency-path': 'package-lock.json' } }, { run: 'npm ci' }])
+  // Then a script runs through npm run, a binary through npm exec, and a non-pnpm command is left alone
   assert.deepEqual(commands, [['npm', 'run', 'lint'], ['npm', 'exec', '--no', '--', 'vitest', 'run', '-t', '{test}'], ['./gradlew', 'build']])
 })
 
-test('a yarn root enables corepack before Node caches it, and installs as its yarn major expects', () => {
-  // Given one root on Yarn 4 and one on Yarn classic, each with a yarn.lock
+test('a yarn root runs a binary through yarn exec, never a script of the same name', () => {
+  // Given a root on Yarn 4 with a yarn.lock
   const berry = nodeToolchain('web', dirOf({ 'package.json': pin('yarn@4.5.0'), 'yarn.lock': '' }), dirOf())
-  const classic = nodeToolchain('web', dirOf({ 'package.json': '{}', 'yarn.lock': '' }), dirOf())
 
-  // When their steps and a command are computed
-  const found = [berry.ci(), classic.ci().at(-1), berry.command(['pnpm', 'exec', 'eslint', '--fix'])]
+  // When a command is computed
+  const command = berry.command(['pnpm', 'exec', 'eslint', '--fix'])
 
-  // Then corepack comes first, Yarn 4 installs immutably and classic with a frozen lockfile, and a binary runs through yarn exec, never a script of the same name
-  assert.deepEqual(found, [
-    [
-      { run: 'corepack enable' },
-      { uses: 'actions/setup-node', with: { 'node-version': 'lts/*', cache: 'yarn', 'cache-dependency-path': 'web/yarn.lock' } },
-      { run: 'yarn install --immutable' },
-    ],
-    { run: 'yarn install --frozen-lockfile' },
-    ['yarn', 'exec', 'eslint', '--fix'],
-  ])
+  // Then it runs through yarn exec
+  assert.deepEqual(command, ['yarn', 'exec', 'eslint', '--fix'])
 })
 
-test('a bun root sets up bun and Node, and runs a binary only if it is installed', () => {
+test('a bun root runs a binary only if it is installed', () => {
   // Given a root holding a bun.lock
   const toolchain = nodeToolchain('web', dirOf({ 'package.json': '{}', 'bun.lock': '' }), dirOf())
 
-  // When its steps and a command are computed
-  const found = [toolchain.ci(), toolchain.command(['pnpm', 'exec', 'prettier', '--write']), toolchain.command(['pnpm', 'test'])]
+  // When its commands are computed
+  const found = [toolchain.command(['pnpm', 'exec', 'prettier', '--write']), toolchain.command(['pnpm', 'test'])]
 
-  // Then bun and Node are set up and bun installs, a binary runs through npm exec --no, which never fetches one, and a script through bun run
+  // Then a binary runs through npm exec --no, which never fetches one, and a script through bun run
   assert.deepEqual(found, [
-    [{ uses: 'oven-sh/setup-bun' }, { uses: 'actions/setup-node', with: { 'node-version': 'lts/*' } }, { run: 'bun install --frozen-lockfile' }],
     ['npm', 'exec', '--no', '--', 'prettier', '--write'],
     ['bun', 'run', 'test'],
   ])
+})
+
+test('a root’s CI steps install no tool, and cache its manager’s store on its lockfile’s exact hash', () => {
+  // Given a pnpm, an npm, a Yarn 4, a Yarn classic and a bun root, each with its lockfile
+  const roots = [
+    nodeToolchain('web', dirOf({ 'package.json': pin('pnpm@10.4.1'), 'pnpm-lock.yaml': '' }), dirOf()),
+    nodeToolchain('', dirOf({ 'package.json': '{}', 'package-lock.json': '{}' }), dirOf({ 'package.json': '{}', 'package-lock.json': '{}' })),
+    nodeToolchain('web', dirOf({ 'package.json': pin('yarn@4.5.0'), 'yarn.lock': '' }), dirOf()),
+    nodeToolchain('web', dirOf({ 'package.json': '{}', 'yarn.lock': '' }), dirOf()),
+    nodeToolchain('web', dirOf({ 'package.json': '{}', 'bun.lock': '' }), dirOf()),
+  ]
+
+  // When their CI steps are computed, for a job whose mise step has installed the tools
+  const [pnpm, npm, berry, classic, bun] = roots.map((toolchain) => toolchain.ci())
+
+  // Then each reads its store's folder from its manager, failing the step when that fails, caches it on the lockfile's hash alone, and installs from the lockfile; bun's folder is fixed, and Yarn 2+ reads the global cache it uses by default
+  const cache = (manager, lockfile, path = '${{ steps.store.outputs.dir }}') => ({ uses: 'actions/cache', with: { path, key: `\${{ runner.os }}-${manager}-\${{ hashFiles('${lockfile}') }}` } })
+  const store = (dir) => ({ id: 'store', run: `${dir}\necho "dir=$dir" >> "$GITHUB_OUTPUT"` })
+  assert.deepEqual(pnpm, [store('dir=$(pnpm store path --silent)'), cache('pnpm', 'web/pnpm-lock.yaml'), { run: 'pnpm install --frozen-lockfile' }])
+  assert.deepEqual(npm, [store('dir=$(npm config get cache)'), cache('npm', 'package-lock.json'), { run: 'npm ci' }])
+  assert.deepEqual(berry, [
+    store('if [ "$(yarn config get enableGlobalCache)" = true ]; then dir="$(yarn config get globalFolder)/cache"; else dir=$(yarn config get cacheFolder); fi'),
+    cache('yarn', 'web/yarn.lock'),
+    { run: 'yarn install --immutable' },
+  ])
+  assert.deepEqual(classic, [store('dir=$(yarn cache dir)'), cache('yarn', 'web/yarn.lock'), { run: 'yarn install --frozen-lockfile' }])
+  assert.deepEqual(bun, [cache('bun', 'web/bun.lock', '~/.bun/install/cache'), { run: 'bun install --frozen-lockfile' }])
+})
+
+test('a root with no lockfile gets no cache, and a plain install, since a frozen one needs the lockfile', () => {
+  // Given a pnpm, an npm, a Yarn 4 and a bun root, none with a lockfile
+  const roots = ['pnpm@10.4.1', 'npm@10.9.0', 'yarn@4.5.0', 'bun@1.1.38'].map((manager) => nodeToolchain('web', dirOf({ 'package.json': pin(manager) }), dirOf()))
+
+  // When their CI steps are computed
+  const steps = roots.map((toolchain) => toolchain.ci())
+
+  // Then each only installs, without freezing a lockfile it doesn't have
+  assert.deepEqual(steps, [[{ run: 'pnpm install' }], [{ run: 'npm install' }], [{ run: 'yarn install' }], [{ run: 'bun install' }]])
 })
 
 test('a root’s own pin beats a lockfile, and its own lockfile beats the workspace’s pin', () => {
@@ -179,32 +160,6 @@ test('a pin to a package manager the toolchain does not know is passed over for 
   assert.deepEqual(found, ['npm', 'pnpm', ['pnpm', 'lint']])
 })
 
-test('an npm root without a lockfile gets no Node cache, since setup-node refuses to cache without one', () => {
-  // Given a root pinning npm with no lockfile
-  const toolchain = nodeToolchain('web', dirOf({ 'package.json': pin('npm@10.9.0') }), dirOf())
-
-  // When its CI steps are computed
-  const steps = toolchain.ci()
-
-  // Then Node is set up without a cache and npm installs
-  assert.deepEqual(steps, [{ uses: 'actions/setup-node', with: { 'node-version': 'lts/*' } }, { run: 'npm install' }])
-})
-
-test('a bun root pinning bun sets bun up from its own package.json, with Node from its .nvmrc', () => {
-  // Given a root at web/ pinning bun, with an .nvmrc and a bun.lock
-  const toolchain = nodeToolchain('web', dirOf({ 'package.json': pin('bun@1.1.38'), '.nvmrc': '24\n', 'bun.lock': '' }), dirOf())
-
-  // When its CI steps are computed
-  const steps = toolchain.ci()
-
-  // Then setup-bun reads the pin from web/package.json and setup-node the version from web/.nvmrc
-  assert.deepEqual(steps, [
-    { uses: 'oven-sh/setup-bun', with: { 'bun-version-file': 'web/package.json' } },
-    { uses: 'actions/setup-node', with: { 'node-version-file': 'web/.nvmrc' } },
-    { run: 'bun install --frozen-lockfile' },
-  ])
-})
-
 test('a root inside a workspace below the project top takes that workspace’s manager, lockfile and .nvmrc', () => {
   // Given a project top with no package.json, an npm workspace at web/, and a root at web/apps/shop
   const top = dirOf()
@@ -215,14 +170,11 @@ test('a root inside a workspace below the project top takes that workspace’s m
   writeFileSync(join(top, 'web', 'apps', 'shop', 'package.json'), '{}')
   const toolchain = nodeToolchain('web/apps/shop', join(top, 'web', 'apps', 'shop'), top)
 
-  // When its manager and CI steps are read
-  const found = [toolchain.manager, toolchain.ci()]
+  // When its manager, lockfile and Node file are read
+  const found = [toolchain.manager, toolchain.lockfile, toolchain.nodeFile]
 
-  // Then it is npm, cached against web/package-lock.json with Node from web/.nvmrc
-  assert.deepEqual(found, [
-    'npm',
-    [{ uses: 'actions/setup-node', with: { 'node-version-file': 'web/.nvmrc', cache: 'npm', 'cache-dependency-path': 'web/package-lock.json' } }, { run: 'npm ci' }],
-  ])
+  // Then it is npm, with web/package-lock.json and Node from web/.nvmrc
+  assert.deepEqual(found, ['npm', 'web/package-lock.json', 'web/.nvmrc'])
 })
 
 test('Node comes from a version file before a volta pin, at any level, and never from an engines range', () => {
@@ -235,12 +187,9 @@ test('Node comes from a version file before a volta pin, at any level, and never
     nodeToolchain('web', dirOf({ 'package.json': JSON.stringify({ engines: { node: '>=18' } }) }), dirOf()),
   ]
 
-  // When each plans its CI setup
-  const setups = roots.map((toolchain) => toolchain.ci().find(({ uses }) => uses === 'actions/setup-node').with)
+  // When each one's Node file is read
+  const files = roots.map((toolchain) => toolchain.nodeFile)
 
-  // Then each takes the file that pins it exactly, and an engines range floats on the newest LTS
-  assert.deepEqual(
-    setups.map((setup) => setup['node-version-file'] ?? setup['node-version']),
-    ['web/.node-version', 'web/.tool-versions', 'web/package.json', '.nvmrc', 'lts/*']
-  )
+  // Then each takes the file that pins it exactly, and an engines range pins nothing
+  assert.deepEqual(files, ['web/.node-version', 'web/.tool-versions', 'web/package.json', '.nvmrc', undefined])
 })

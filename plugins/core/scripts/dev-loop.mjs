@@ -28,6 +28,11 @@ export const JUSTFILES = ['justfile', '.justfile']
 const JUST = { name: 'just', version: '1' }
 
 const MISE_HEADER = `# The tools this project runs: run \`mise install\` (skrymer-ai ADR 0026).
+# CI installs them too. Run \`mise lock\` and commit mise.lock, and CI installs exactly the builds you do.
+# /core:setup writes this file when it is absent, and never rewrites it.
+`
+
+const ROOT_MISE_HEADER = `# The tools this root pins at other versions than the repo top's mise.toml: mise takes these here (skrymer-ai ADR 0026).
 # /core:setup writes this file when it is absent, and never rewrites it.
 `
 
@@ -45,17 +50,30 @@ export function justfileIn(dir) {
   return names.find((name) => JUSTFILES.includes(name.toLowerCase()))
 }
 
-/**
- * [tools], each `{ name, version, pin }`, as mise.toml's `[tools]` table, with just last: one entry
- * per name, the first that a build file pins exactly, else the first.
- */
-export function miseToml(tools) {
-  const names = [...new Set([...tools, JUST].map(({ name }) => name))]
-  const chosen = names.map((name) => {
-    const named = [...tools, JUST].filter((tool) => tool.name === name)
+/** [tools], each `{ name, version, pin }`, one per name: the first that a build file pins exactly, else the first. */
+function chosen(tools) {
+  const names = [...new Set(tools.map(({ name }) => name))]
+  return names.map((name) => {
+    const named = tools.filter((tool) => tool.name === name)
     return named.find(({ pin }) => pin) ?? named[0]
   })
-  return `${MISE_HEADER}[tools]\n${chosen.map(({ name, version }) => `${name} = "${version}"`).join('\n')}\n`
+}
+
+/** [tools] as a `[tools]` table, one line per tool. */
+const toolsTable = (tools) => `[tools]\n${tools.map(({ name, version }) => `${name} = "${version}"`).join('\n')}\n`
+
+/** [tools], each `{ name, version, pin }`, as mise.toml's `[tools]` table, with just last: one entry per name, the first that a build file pins exactly, else the first. */
+export const miseToml = (tools) => MISE_HEADER + toolsTable(chosen([...tools, JUST]))
+
+/**
+ * The mise.toml for a root whose [own] tools pin versions the top's, chosen from [all], doesn't
+ * hold, or null when it holds them all: each such tool at the root's version, which mise takes
+ * over the top's in that root and below (https://mise.jdx.dev/configuration.html).
+ */
+export function rootMiseToml(own, all) {
+  const top = new Map(chosen(all).map((tool) => [tool.name, tool]))
+  const differing = chosen(own).filter(({ name, pin }) => pin && !agrees(top.get(name).version, pin.version))
+  return differing.length ? ROOT_MISE_HEADER + toolsTable(differing) : null
 }
 
 /** A TOML key's segments, `tools."npm:prettier"` as `tools` and `npm:prettier`. */
@@ -115,22 +133,27 @@ function agrees(version, pinned) {
 }
 
 /**
- * What the mise config [file], read as [text], gets wrong about [tools], `{ name, version, pin }`
- * with `pin` the file that pins the version exactly: for each pinned tool, that it isn't named, or
- * that it is named at a version no root's pin agrees with. One config holds one version of a tool,
- * so roots pinning different ones are judged by whichever it took.
+ * What the mise configs a root resolves get wrong about the [tools] it runs, `{ name, version, pin }`
+ * with `pin` the file that pins the version exactly: [configs], each `{ path, text }`, are those at
+ * or above the root up to the repo's top, nearest first, which mise merges with the nearest naming a
+ * tool winning (https://mise.jdx.dev/configuration.html). CI installs every tool from them, so each
+ * tool must be named, and a pinned one at a version its pin agrees with. [root] names the root from
+ * the project, and [nested] says whether it sits below the top, where a mise.toml of its own can
+ * pin it apart. Each disagreement is `{ path, todo }`, on the config to change.
  */
-export function miseDisagreements(text, tools, file) {
-  const pinned = pinnedTools(text, file)
-  const add = (name, version) => (basename(file) === '.tool-versions' ? `Add the line "${name} ${version}".` : `Add ${name} = "${version}" under [tools].`)
-  const names = [...new Set(tools.filter(({ pin }) => pin).map(({ name }) => name))]
-  return names
-    .map((name) => {
-      const pins = tools.filter((tool) => tool.name === name && tool.pin)
-      const [{ version, pin }] = pins
-      if (pinned[name] === undefined) return `pins no ${name}, but ${pin.file} pins ${pin.version}. ${add(name, version)}`
-      if (!pins.some((tool) => agrees(pinned[name], tool.pin.version))) return `pins ${name} ${pinned[name]}, but ${pin.file} pins ${pin.version}. Make them match, so what runs locally is what the build and the image use.`
-      return null
+export function rootDisagreements({ root, nested, tools, configs }) {
+  const read = configs.map((config) => ({ ...config, pins: pinnedTools(config.text, config.path) }))
+  const add = (path, name, version) => (basename(path) === '.tool-versions' ? `Add the line "${name} ${version}".` : `Add ${name} = "${version}" under [tools].`)
+  return chosen(tools)
+    .map(({ name, version, pin }) => {
+      const config = read.find(({ pins }) => pins[name] !== undefined)
+      if (!config) {
+        const path = read[0].path
+        return { path, todo: `pins no ${name}, ${pin ? `but ${pin.file} pins ${pin.version}` : `which ${root || 'the project'} runs`}. ${add(path, name, version)}` }
+      }
+      if (!pin || agrees(config.pins[name], pin.version)) return null
+      const fix = nested ? `Pin ${name} = "${version}" in a mise.toml in ${root}, or make them match` : 'Make them match'
+      return { path: config.path, todo: `pins ${name} ${config.pins[name]}, but ${pin.file} pins ${pin.version}. ${fix}, so what runs locally is what the build and the image use.` }
     })
     .filter(Boolean)
 }

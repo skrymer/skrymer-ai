@@ -228,10 +228,8 @@ export default {
   },
   check: [['./gradlew', 'build']],
   lint: [['./gradlew', 'detekt']],
-  ci: (root, read) => [
-    { uses: 'actions/setup-java', with: { distribution: 'temurin', 'java-version': javaVersion(read) } },
-    { uses: 'gradle/actions/setup-gradle' },
-  ],
+  // The job's mise step installs the JDK the mise config pins; setup-gradle installs none, and caches Gradle's.
+  ci: () => [{ uses: 'gradle/actions/setup-gradle' }],
   // A root on a relational database fetches every branch, so its migration test finds origin's
   // default branch and applies the migrations databases have already applied before its own.
   ciCheckout: (read) => (flywayDatabase(BUILD_FILES.map((file) => read(file) ?? '').join('\n')) ? { 'fetch-depth': 0 } : undefined),
