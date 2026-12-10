@@ -12,8 +12,8 @@ const configOf = (body) => `import { defineConfig } from 'skrymer-ai'\n\nexport 
 /** A check command that records it ran in the root, then exits with [code] after printing [said]. */
 const checkThat = (name, code = 0, said = `${name} ok`) => ['node', '-e', `require('fs').writeFileSync('${name}.ran', ''); console.log(${JSON.stringify(said)}); process.exit(${code})`]
 
-/** kotlin-spring under api, react under web and web-e2e under e2e, with [signOff] and each check given by [checks]. */
-function project(branch, { signOff, api = [checkThat('api-build')], web = [checkThat('web-lint'), checkThat('web-test')] } = {}) {
+/** kotlin-spring under api, react under web and web-e2e under e2e, with [signOff], each check given by [checks] and [base] files on top. */
+function project(branch, { signOff, api = [checkThat('api-build')], web = [checkThat('web-lint'), checkThat('web-test')], base = {} } = {}) {
   const stacks = `{ 'kotlin-spring': { roots: ['api'], check: ${JSON.stringify(api)} }, react: { roots: ['web'], check: ${JSON.stringify(web)} }, 'web-e2e': { roots: ['e2e'] } }`
   return gitProject(
     {
@@ -24,6 +24,7 @@ function project(branch, { signOff, api = [checkThat('api-build')], web = [check
       'web/package.json': '{ "dependencies": { "react": "^19.0.0" } }\n',
       'web/src/utils/cart.ts': 'export const total = 0\n',
       'e2e/playwright.config.ts': '',
+      ...base,
     },
     branch
   )
@@ -194,6 +195,59 @@ test('a branch with no change stops the plan, since nothing is there to sign off
   // Then it stops and says so
   assert.equal(status, 1)
   assert.match(out, /^STOP: the branch holds no change since [0-9a-f]{7}, so there is nothing to sign off\.$/m)
+})
+
+test('a branch that still holds a prototype stops the plan and the check, naming each file', () => {
+  // Given a branch that adds a prototype beside a component and one in a prototype folder
+  const dir = project({ 'web/src/utils/cart.prototype.ts': 'export {}\n', 'web/src/prototype/basket.ts': 'export {}\n' })
+
+  // When the plan, then the check, runs
+  const plan = runScript(SCRIPT, dir)
+  const check = runScript(SCRIPT, dir, ['check'])
+
+  // Then each stops, naming both files and the way out, and the check builds nothing
+  for (const { status, out } of [plan, check]) {
+    assert.equal(status, 1, out)
+    assert.match(out, /^STOP: the branch still holds prototype code: web\/src\/prototype\/basket\.ts, web\/src\/utils\/cart\.prototype\.ts\. Delete it, or rewrite what it settled under TDD, before signing off\.$/m)
+  }
+  assert.equal(existsSync(join(dir, 'web', 'web-lint.ran')), false)
+})
+
+test('a prototype already on the base stops the plan too, since the branch still holds it', () => {
+  // Given a base holding a prototype, and a branch that only changes the component
+  const dir = project({ 'web/src/utils/cart.ts': 'export const total = 1\n' }, { base: { 'web/src/utils/cart.prototype.ts': 'export {}\n' } })
+
+  // When the plan runs
+  const { status, out } = runScript(SCRIPT, dir)
+
+  // Then it stops, naming the prototype
+  assert.equal(status, 1, out)
+  assert.match(out, /^STOP: the branch still holds prototype code: web\/src\/utils\/cart\.prototype\.ts\./m)
+})
+
+test('a project that turns the prototype convention off signs off a file named like a prototype', () => {
+  // Given a project with tdd.prototypes empty, whose branch adds a file in a prototype package
+  const dir = gitProject(
+    { '.claude/skrymer-ai.config.mjs': configOf(`{ stacks: { react: { roots: ['web'] } }, tdd: { prototypes: [] } }`), 'web/package.json': '{ "dependencies": { "react": "^19.0.0" } }\n' },
+    { 'web/src/prototype/chain.ts': 'export {}\n' }
+  )
+
+  // When the plan runs
+  const { status, out } = runScript(SCRIPT, dir)
+
+  // Then it plans the sign-off
+  assert.equal(status, 0, out)
+})
+
+test('a branch that deletes a prototype signs off', () => {
+  // Given a branch off a base holding a prototype, which deletes it and changes the component
+  const dir = project({ 'web/src/utils/cart.prototype.ts': null, 'web/src/utils/cart.ts': 'export const total = 1\n' }, { base: { 'web/src/utils/cart.prototype.ts': 'export {}\n' } })
+
+  // When the plan runs
+  const { status, out } = runScript(SCRIPT, dir)
+
+  // Then it plans the sign-off
+  assert.equal(status, 0, out)
 })
 
 test('the plan turns the diagram auditor on for the docs signOff.diagrams names, and says when it is off', () => {

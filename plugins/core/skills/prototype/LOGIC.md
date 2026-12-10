@@ -36,7 +36,7 @@ The right shape depends on the question:
 
 Pick whichever shape best fits the question being asked, *not* whichever is easiest to wire to a TUI. Keep it pure: no I/O, no terminal code, no `console.log` for control flow. The TUI imports it and calls into it; nothing flows the other direction.
 
-This is what makes the prototype useful past its own lifetime. When the question's been answered, the validated reducer / machine / function set can be lifted into the real module — the TUI shell gets deleted.
+This is what makes the prototype useful past its own lifetime. When the question's been answered, the validated reducer / machine / function set is the spec for the real module: rebuild it there under TDD, one red test per behaviour the prototype showed, then delete the prototype, TUI shell and all.
 
 ### 4. Build the smallest TUI that exposes the state
 
@@ -68,7 +68,7 @@ Give the user the run command. They'll drive it themselves; the interesting mome
 
 ### 7. Capture the answer
 
-When the prototype has done its job, the answer to the question is the only thing worth keeping. If the user is around, ask what it taught them. If not, leave a `NOTES.md` next to the prototype so the answer can be filled in (or filled in by you, if you've watched the session) before the prototype gets deleted.
+When the prototype has done its job, the answer to the question is the only thing worth keeping. If the user is around, ask what it taught them. If not, leave a `NOTES.md` inside the prototype so the answer can be filled in (or filled in by you, if you've watched the session). Before the prototype gets deleted, the answer moves to an ADR, issue or commit message, and the `NOTES.md` goes with the prototype.
 
 ## Anti-patterns
 

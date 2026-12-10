@@ -218,6 +218,31 @@ test('a sweep for a pack the project does not enable names the ones it can run',
   assert.match(out, /no stack "web-e2e" with a mutation engine\. Stacks: kotlin-spring \(api\), react \(web\)/)
 })
 
+test('the plan leaves out prototypes, named or in a prototype folder', () => {
+  // Given a react root whose branch changes a component, a prototype beside it and a file in a prototype folder
+  const config = `export default {
+  stacks: { react: { roots: ['web'], mutation: { run: ['node', 'engine.mjs', 'out/mutation.json', '--mutate', '{targets}'], report: 'out/mutation.json' } } },
+}
+`
+  const base = { '.claude/skrymer-ai.config.mjs': config, 'web/engine.mjs': ENGINE, 'web/package.json': '{}', 'README.md': '# acme\n' }
+  const dir = gitProject(
+    {
+      'web/src/checkout/Cart.tsx': 'export {}\n',
+      'web/src/checkout/Cart.prototype.tsx': 'export {}\n',
+      'web/src/prototype/Basket.tsx': 'export {}\n',
+    },
+    base
+  )
+
+  // When the plan runs
+  const { status, out } = sweep(dir)
+
+  // Then only the component is in react's scope
+  assert.equal(status, 0, out)
+  assert.match(out, /react \(web\): 1 file/)
+  assert.doesNotMatch(out, /prototype/)
+})
+
 test('the plan leaves out what the TDD gate ignores: a pack’s stories and generated code, and the project’s own list', () => {
   // Given a react root whose branch changes a component, its story, a generated route tree and a generated API schema the project ignores
   const config = `export default {

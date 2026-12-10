@@ -17,19 +17,24 @@ A UI prototype is much easier to judge when it's **butting up against the rest o
 
 ### Sub-shape A — adjustment to an existing page (preferred)
 
-The route already exists. Variants are rendered **on the same route**, gated by a `?variant=` URL search param. The existing data fetching, params, and auth all stay — only the rendering swaps. This is the default; pick it unless there's a specific reason not to.
+The page already exists. Variants are rendered **beside it**, on a prototype route next to the real one (`/settings/prototype` for `/settings`), switched by a `?variant=` URL search param. That route renders the app's real layout and calls the page's data fetching, so the variants sit in the real chrome with real data; only the rendering swaps. Import what the page already exports; what it keeps inline, copy into the prototype, since a throwaway copy costs nothing and exporting it would be an untested change to the page. This is the default; pick it unless there's a specific reason not to.
 
-If the prototype is for something that doesn't yet have a page but *would naturally live inside one* (a new section of the dashboard, a new card on the settings screen, a new step in an existing flow) — that's still sub-shape A. Mount the variants inside the host page.
+If the prototype is for something that doesn't yet have a page but *would naturally live inside one* (a new section of the dashboard, a new card on the settings screen, a new step in an existing flow) — that's still sub-shape A. The prototype route renders the host page's layout with the variants in place of the new part.
 
 ### Sub-shape B — a new page (last resort)
 
 Only use this when the thing being prototyped genuinely has no existing page to live inside — e.g. an entirely new top-level surface, or a flow that can't be embedded anywhere sensible.
 
-Create a **throwaway route** following whatever routing convention the project already uses — don't invent a new top-level structure. Name it so it's obviously a prototype (e.g. include the word `prototype` in the path or filename). Same `?variant=` pattern.
+Create a **throwaway route** under `/prototype/<name>`, following whatever routing convention the project already uses — don't invent a new top-level structure. Same `?variant=` pattern.
 
 Before committing to sub-shape B, sanity-check: is there really no existing page this could be embedded in? An empty route hides design problems that a populated one would expose.
 
-In both sub-shapes the floating bottom bar is identical.
+In both sub-shapes the floating bottom bar is identical, and the prototype **only adds files**: no production file changes, the router included. The TDD gate refuses an untested change to a production file, and deleting the prototype must leave nothing dangling. Every file follows the prototype naming convention in [SKILL.md](SKILL.md), in a `prototype/` folder or named `<name>.prototype.tsx`.
+
+The route is reached by a dev-only link, whose URL you give the user:
+
+- **File-based routing** (Next, Remix, TanStack Router's file routes, Expo Router): the route is a page in a `prototype/` folder, and the page itself refuses to render in a production build (`if (process.env.NODE_ENV === 'production') notFound()` on Next).
+- **A router defined in code** (React Router, TanStack Router's code routes): don't register the route in the router module. On Vite, give the prototype its own HTML entry, `prototype/settings.html` at the app's root with a `<script type="module" src="./settings.prototype.tsx">` that mounts the layout and the switcher. Vite's dev server serves any HTML file at its path (`/prototype/settings.html`), and a production build only bundles the entries its config names, so the prototype never ships.
 
 ## Process
 
@@ -70,7 +75,7 @@ return (
 );
 ```
 
-For sub-shape A (existing page): keep all the existing data fetching above the switcher; only the rendered subtree changes per variant.
+For sub-shape A (existing page): the prototype route calls the page's existing data fetching above the switcher; only the rendered subtree changes per variant.
 
 For sub-shape B (new page): the throwaway route under `/prototype/<name>` mounts the same switcher.
 
@@ -97,10 +102,12 @@ Surface the URL (and the `?variant=` keys). The user will flip through whenever 
 
 ### 6. Capture the answer and clean up
 
-Once a variant has won, write down which one and why (commit message, ADR, issue, or a `NOTES.md` next to the prototype if running AFK and the user hasn't responded yet). Then:
+Once a variant has won, write down which one and why (commit message, ADR or issue; a `NOTES.md` inside the prototype holds it while you're running AFK and the user hasn't responded yet, and moves to one of those before the prototype is deleted). Then:
 
-- **Sub-shape A** — delete the losing variants and the switcher; fold the winner into the existing page.
-- **Sub-shape B** — promote the winning variant to a real route, delete the throwaway route and the switcher.
+- **Sub-shape A** — rebuild the winner in the existing page under TDD, then delete the prototype route, the switcher and every variant.
+- **Sub-shape B** — rebuild the winner as a real route under TDD, then delete the throwaway route, the switcher and every variant.
+
+The winning variant is a reference to rebuild from, not code to move: copying it into the real page skips the tests the real page needs.
 
 Don't leave variant components or the switcher lying around. They rot fast and confuse the next reader.
 

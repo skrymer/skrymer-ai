@@ -60,9 +60,22 @@ export async function fromEveryPack(pluginRoot, pick) {
   return packs.flatMap((pack) => (pack.value ? [pick(pack.value)] : [])).filter(Boolean)
 }
 
-/** Whether [file], project-relative, is one the TDD [ignore] list names: by a glob, or by its exact path, brackets and all. */
+/**
+ * The prototype convention `/core:prototype` names its throwaway code by: a file named
+ * `<name>.prototype.<ext>`, or anything in a `prototype/` folder, either capitalised or not.
+ * The TDD gate, the mutation gate and the duplication scan leave it alone, and the sign-off
+ * refuses a project that still holds it, so the exemption ends where the prototype has to. A
+ * project's `tdd.prototypes` replaces the list; an empty one turns the convention off, for a
+ * project with a real `prototype` package.
+ */
+export const PROTOTYPE = ['**/*.[Pp]rototype.*', '**/[Pp]rototype/**']
+
+/**
+ * Whether [file], project-relative, is one the TDD [ignore] list names: by a glob, or by its
+ * exact path, brackets and all. A `**\/` glob also matches through a dot-directory.
+ */
 export function ignores(file, ignore) {
-  return ignore.some((glob) => glob === file || matchesGlob(file, glob))
+  return ignore.some((glob) => glob === file || matchesGlob(file, glob) || (glob.startsWith('**/') && tails(file).some((tail) => matchesGlob(tail, glob.slice(3)))))
 }
 
 /**
@@ -263,6 +276,8 @@ export async function mergeConfig(projectDir, pluginRoot, project, { missingRoot
   }
   tdd.push(...projectGlobs(project.tdd?.files, 'tdd.files', errors))
   tddIgnore.push(...projectGlobs(project.tdd?.ignore, 'tdd.ignore', errors))
+  const prototypes = project.tdd?.prototypes === undefined ? PROTOTYPE : projectGlobs(project.tdd.prototypes, 'tdd.prototypes', errors)
+  tddIgnore.push(...prototypes)
   for (const rule of rules(project.skills?.files, 'skills.files', errors)) {
     const path = toRegex(rule.path, '', `skills.files "${rule.id}": path`, errors)
     if (path) files.push({ ...rule, path })
@@ -303,7 +318,7 @@ export async function mergeConfig(projectDir, pluginRoot, project, { missingRoot
   if (errors.length) return { errors }
   // Two packs on one toolchain bring the same pattern; one copy of each is enough.
   const uniqueCommands = testCommands.filter((pattern, i) => testCommands.findIndex((other) => String(other) === String(pattern)) === i)
-  return { config: { stacks, skills: { files, prompts }, tdd: { files: tdd, ignore: tddIgnore, testCommands: uniqueCommands }, format, duplication, migrations, mutation, verify, check, lint, test, signOff, tracker, domain, report, contextErrors } }
+  return { config: { stacks, skills: { files, prompts }, tdd: { files: tdd, ignore: tddIgnore, prototypes, testCommands: uniqueCommands }, format, duplication, migrations, mutation, verify, check, lint, test, signOff, tracker, domain, report, contextErrors } }
 }
 
 /** The skills the file [rules] require before writing any of [files], each named once. */

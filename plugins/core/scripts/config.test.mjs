@@ -3,7 +3,7 @@ import assert from 'node:assert/strict'
 import { mkdirSync, writeFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
-import { isTddGated, loadConfig } from './config.mjs'
+import { isTddGated, loadConfig, PROTOTYPE } from './config.mjs'
 import { ENGINES } from './engines.mjs'
 import { MARKETPLACE_PACKS } from './marketplace-packs.mjs'
 import { tempDir } from './temp-dir.mjs'
@@ -632,6 +632,52 @@ test('a react root on shadcn leaves the components shadcn copies in ungated, and
   )
 })
 
+test('a prototype, named or in a prototype folder, is not TDD-gated, at any depth', async () => {
+  // Given a react root, with no ignore list of its own
+  const project = fixtureProject(configOf(`{ stacks: { react: { roots: ['acme-web'] } } }`), ['acme-web'])
+
+  // When the config is loaded and each file is judged
+  const { config } = await loadConfig(project, PLUGIN_ROOT)
+  const gated = (file) => isTddGated(project, join(project, file), config.tdd.files, config.tdd.ignore)
+
+  // Then the prototypes are ungated, and a component beside them stays gated
+  assert.deepEqual(
+    ['acme-web/src/checkout/Cart.prototype.tsx', 'acme-web/src/prototype/Cart.tsx', 'acme-web/src/checkout/Cart.tsx'].map(gated),
+    [false, false, true]
+  )
+})
+
+test('a prototype under a root in a dot-directory, or named in PascalCase, is not TDD-gated either', async () => {
+  // Given a react root inside a dot-directory
+  const project = fixtureProject(configOf(`{ stacks: { react: { roots: ['.apps/web'] } } }`), ['.apps/web'])
+
+  // When the config is loaded and each file is judged
+  const { config } = await loadConfig(project, PLUGIN_ROOT)
+  const gated = (file) => isTddGated(project, join(project, file), config.tdd.files, config.tdd.ignore)
+
+  // Then the prototypes are ungated, however they are cased, and a component stays gated
+  assert.deepEqual(
+    ['.apps/web/src/prototype/Cart.tsx', '.apps/web/src/Prototype/Cart.tsx', '.apps/web/src/Cart.Prototype.tsx', '.apps/web/src/Cart.tsx'].map(gated),
+    [false, false, false, true]
+  )
+})
+
+test('a project tdd.prototypes list replaces the convention, and an empty one gates prototypes like any code', async () => {
+  // Given a project with its own prototype folder, and one turning the convention off for a real prototype package
+  const own = fixtureProject(configOf(`{ stacks: { react: { roots: ['web'] } }, tdd: { prototypes: ['web/src/spikes/**'] } }`), ['web'])
+  const off = fixtureProject(configOf(`{ stacks: { 'kotlin-spring': { roots: ['api'] } }, tdd: { prototypes: [] } }`), ['api'])
+
+  // When each config is loaded
+  const [ownConfig, offConfig] = [(await loadConfig(own, PLUGIN_ROOT)).config, (await loadConfig(off, PLUGIN_ROOT)).config]
+
+  // Then the project's list is the one ignored and the one sign-off reads, and the empty one gates the prototype package
+  assert.deepEqual(ownConfig.tdd.prototypes, ['web/src/spikes/**'])
+  assert.equal(isTddGated(own, join(own, 'web/src/spikes/Cart.tsx'), ownConfig.tdd.files, ownConfig.tdd.ignore), false)
+  assert.equal(isTddGated(own, join(own, 'web/src/prototype/Cart.tsx'), ownConfig.tdd.files, ownConfig.tdd.ignore), true)
+  assert.deepEqual(offConfig.tdd.prototypes, [])
+  assert.equal(isTddGated(off, join(off, 'api/src/main/kotlin/acme/prototype/Pricing.kt'), offConfig.tdd.files, offConfig.tdd.ignore), true)
+})
+
 test('a project tdd list given as null is no globs, not an error', async () => {
   // Given a project whose tdd files and ignore lists are null
   const project = fixtureProject(configOf(`{ tdd: { files: null, ignore: null } }`))
@@ -639,9 +685,9 @@ test('a project tdd list given as null is no globs, not an error', async () => {
   // When the config is loaded
   const { config, errors } = await loadConfig(project, PLUGIN_ROOT)
 
-  // Then it loads with neither list holding anything
+  // Then it loads with no gated globs, and only the prototype convention ignored
   assert.equal(errors, undefined)
-  assert.deepEqual([config.tdd.files, config.tdd.ignore], [[], []])
+  assert.deepEqual([config.tdd.files, config.tdd.ignore], [[], PROTOTYPE])
 })
 
 test('a project tdd.ignore that is not a list of globs is an error', async () => {
