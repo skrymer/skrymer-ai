@@ -1,6 +1,6 @@
 {
   "name": "kotlin-spring",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "description": "Kotlin / Spring Boot backend pack: the backend playbook and the stack's default rule fragments.",
   "author": {
     "name": "skrymer"
