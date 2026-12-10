@@ -21,7 +21,7 @@ Done when: the report is in front of the user.
 
 ## Otherwise
 
-1. **Plan.** Run `node <planner> plan` and show the whole output: the stacks found, what the machine lacks with its install (a language server, or mise), the architecture line, any stacks entry to add to an existing config by hand, any other step by hand, any file the planner cannot read, anything it skipped, the git config it sets, the skills it installs from upstream, and the diff of each file. Then ask the user one question.
+1. **Plan.** Run `node <planner> plan` and show the whole output: the stacks found, what the machine lacks with its install (a language server, or mise), the architecture line, any stacks entry to add to an existing config by hand, any other step by hand, any suggestion, any file the planner cannot read, anything it skipped, the git config it sets, the skills it installs from upstream, and the diff of each file. Then ask the user one question.
    - With no `Architecture:` line, the project's architecture is chosen: ask them to confirm the plan.
    - With an `Architecture:` line, the architecture isn't chosen yet: either the plan writes each pack's default variant marked not chosen, or the existing ADR doesn't record the app profile and quality attributes. Ask them to pick one: **choose the architecture now with `/core:architecture`, then apply the rest of the plan** (recommend it: the architecture is chosen from what the app does and the quality attributes it must meet, and the default is only what a skip leaves); **apply the plan as it stands**; or say what is wrong with the plan.
    Done when: the user has picked, or said what is wrong with the plan. A wrong or missing root is fixed in `.claude/skrymer-ai.config.mjs` after applying, because the planner proposes only what it detects. A file the planner cannot read stays unplanned until it can, and the user hears which.
@@ -48,6 +48,7 @@ Done when: the report is in front of the user.
    - Spring Tools, enabled for a `kotlin-spring` root, needs Java 21 or newer and Node 22 or newer, and downloads its language server (about 100 MB) on the first session. A project that doesn't want it sets it to `false` in `enabledPlugins`, and setup leaves it off.
    - The packs' hooks and skills load in a new session.
    - An entry the plan said to add by hand goes in the project config, and a line under "By hand" goes where it names, such as the line that runs the skrymer-ai hook from a husky pre-commit hook.
+   - A line under "Suggested" is a convenience the project may skip, such as DevTools; `check` never reports it.
    - The pre-commit hook, the CI workflow, `mise.toml` and the `justfile` are new files to commit, and so are the files a skill install adds, `skills-lock.json` among them.
 
 7. **Validate.** Run `node <planner> check`.

@@ -47,7 +47,9 @@ const READINESS = {
  * `lint` or `test` replaces the pack's. `ci` gives the GitHub Actions steps a CI job takes in
  * the root before its `check`: the JDK the build's toolchain names, else 21, and Gradle with its
  * cache. `tools` are what `/core:setup`'s mise.toml pins for the root, each with the build file that
- * pins it, and `dev` the justfile's recipe running the root from source (ADR 0026).
+ * pins it, and `dev` the justfile's recipe running the root from source (ADR 0026). `devProfile`
+ * gives, from a root's files read with `read`, the `environment` it runs under locally, in that recipe and the
+ * local compose override: the dev profile that seeds the database of a root on Flyway (ADR 0027).
  * `architectures` are the stack's architecture variants: each one's name, title and the doc stating
  * its rules, its starter Konsist test (`template`) and the rules (by their bold lead-in) that test
  * enforces, and the app profiles and quality attributes it fits and doesn't, which
@@ -77,7 +79,8 @@ const READINESS = {
  * files from the root (the project's `own`, or setup's): the monitoring defaults, and with
  * dependencies the dev config that starts them from the IDE; one the project has without its
  * `present` lines gets the `todo` instead. `hand` gives the steps by hand for the root, from the
- * text of every Gradle file in the project (`project`), the root's `files` and `read`. Setup writes each file only when the project lacks it.
+ * text of every Gradle file in the project (`project`), the root's `files` and `read`, and `suggest`, from the same,
+ * what the plan suggests without counting it as drift. Setup writes each file only when the project lacks it.
  *
  * `create` is how the new-project wizard starts a Spring Boot backend in an empty root, on the
  * database the user picks: Spring Initializr generates it (Kotlin, Gradle's Kotlin DSL, the current
@@ -151,11 +154,17 @@ export default {
         },
       },
     },
-    files: ({ needs, compose, own }) => [
-      { path: DEFAULTS, content: readFileSync(new URL('container/skrymer-ai-defaults.properties', import.meta.url), 'utf8') },
+    files: ({ needs, compose, own, profile }) => [
+      // A root with a dev profile also ignores the seed's missing repeatable migration when run without it.
+      {
+        path: DEFAULTS,
+        content: readFileSync(new URL('container/skrymer-ai-defaults.properties', import.meta.url), 'utf8') + (profile ? SEED_DEFAULTS : ''),
+        ...(profile && { present: /^spring\.flyway\.ignore-migration-patterns\s*=/m, todo: `add ${IGNORE_SEED}, so a run without the dev profile starts on a database the dev profile seeded.` }),
+      },
       ...(needs.length && compose.length ? [devConfig(compose, own ? [] : needs)] : []),
     ],
     hand: ({ project, files, read, needs }) => [...buildSteps(project, files, needs), ...loadSteps(files, read)],
+    suggest: ({ project, files }) => devtoolsSuggestion(project, files),
     build: GRADLE_FILES,
     // Declared below the fragment, so read when asked.
     get dependencies() {
@@ -217,6 +226,8 @@ export default {
     const pin = javaToolchain(read)
     return [{ name: 'java', version: `temurin-${pin?.version ?? DEFAULT_JAVA}`, ...(pin && { pin }) }]
   },
+  // A root on Flyway runs under the dev profile locally, whose repeatable migration seeds the database (ADR 0027).
+  devProfile: (read, files) => devProfile(rootBuild(read, files)),
   // The justfile's recipe running the root from source.
   dev: {
     run: ['./gradlew', 'bootRun'],
@@ -357,6 +368,17 @@ function buildSteps(build, files, needs) {
 }
 
 /**
+ * The suggestion, while no Gradle file in the project ([build]) names DevTools, to add it: a dev
+ * convenience, not drift. It restarts the app run from source when a rebuild changes its classpath,
+ * and a repackaged jar, so the image, never holds it
+ * (https://docs.spring.io/spring-boot/reference/using/devtools.html).
+ */
+const devtoolsSuggestion = (build, files) =>
+  /spring-boot-devtools/.test(build)
+    ? []
+    : [{ path: buildFile(files), todo: 'add developmentOnly("org.springframework.boot:spring-boot-devtools"), a dev convenience that restarts the app run from source whenever a rebuild changes its classpath; the image never holds it.' }]
+
+/**
  * The step by hand that loads the defaults, on the root's application class, while no main source
  * among [files] names them. A root with no application class yet has nothing to annotate.
  */
@@ -376,6 +398,110 @@ function loadSteps(files, read) {
  * root on Liquibase has its migrations already; Flyway beside it would run a second set.
  */
 const flywayDatabase = (build) => (/\bliquibase\b/i.test(build) ? undefined : DEPENDENCIES.find((need) => need.flyway && need.marker.test(build)))
+
+/** The text of every Gradle file among a root's [files], read with [read]. */
+const rootBuild = (read, files) => files.filter((file) => GRADLE_FILES.test(file)).map((file) => read(file) ?? '').join('\n')
+
+/**
+ * The dev profile a root whose [build] (the text of its Gradle files) migrates with Flyway runs
+ * under locally, as the `environment` the justfile's recipe and the local compose override give
+ * it, and which `seeds` its database, or undefined for any other root (ADR 0027).
+ */
+const devProfile = (build) => (flywayDatabase(build) ? { environment: { SPRING_PROFILES_ACTIVE: 'dev' }, seeds: true } : undefined)
+
+/**
+ * Flyway's default ignored patterns plus a missing repeatable migration, so a run without the dev
+ * profile, production's or the tests', validates against a database the dev profile seeded
+ * (https://documentation.red-gate.com/fd/flyway-ignore-migration-patterns-setting-277579004.html).
+ */
+const IGNORE_SEED = 'spring.flyway.ignore-migration-patterns=*:future,repeatable:missing'
+
+/** The defaults' section for a root with a dev profile: the ignored patterns, and why. */
+const SEED_DEFAULTS = `
+# A run without the dev profile, such as production's or the tests', doesn't see the dev seed, so
+# Flyway would refuse a database the dev profile seeded as holding a migration it can't resolve.
+# Ignoring a missing repeatable migration lets it start; a deleted repeatable one goes unflagged too.
+${IGNORE_SEED}
+`
+
+/** Where the dev profile's seed migration lives, under the root: a location only that profile reads. */
+const DEV_MIGRATION_DIR = 'src/main/resources/dev/db/migration'
+
+/** The dev profile's config files a root may have, under the root. */
+const DEV_PROFILES = ['properties', 'yml', 'yaml'].map((ext) => `src/main/resources/application-dev.${ext}`)
+
+/** The app's own properties files, in the order Spring Boot ranks them: `config/` over the classpath root. */
+const APP_PROPERTIES = ['src/main/resources/config/application.properties', 'src/main/resources/application.properties']
+
+/** The app's own YAML files, in the same order. */
+const APP_YAML = ['config/application.yml', 'config/application.yaml', 'application.yml', 'application.yaml'].map((file) => `src/main/resources/${file}`)
+
+/**
+ * Each database's insert that skips a row already there, on a natural unique key it collides on,
+ * never a generated id. MySQL and MariaDB update the key to itself rather than `INSERT IGNORE`,
+ * which would turn every other error into a warning too.
+ */
+const IDEMPOTENT_INSERT = {
+  postgres: "INSERT INTO product (sku, name) VALUES ('SAMPLE-1', 'Sample product') ON CONFLICT (sku) DO NOTHING;",
+  mysql: "INSERT INTO product (sku, name) VALUES ('SAMPLE-1', 'Sample product') ON DUPLICATE KEY UPDATE sku = sku;",
+  mariadb: "INSERT INTO product (sku, name) VALUES ('SAMPLE-1', 'Sample product') ON DUPLICATE KEY UPDATE sku = sku;",
+}
+
+/** The seed migration setup leaves for [database], with its idempotent insert as the example. */
+const devSeed = ({ name }) => `-- Data for local development only, which Flyway applies under the dev profile (\`just\` runs
+-- the app so, as does the local compose file): after every versioned migration, and again whenever
+-- this file changes. So every statement must be idempotent, safe to run again over the rows it
+-- already wrote: insert on a unique key the rows collide on (a natural key, never a generated id)
+-- and skip the collision, such as:
+--
+-- ${IDEMPOTENT_INSERT[name]}
+--
+-- or guard the insert with WHERE NOT EXISTS (SELECT 1 FROM product WHERE sku = 'SAMPLE-1').
+--
+-- Schema changes never go here: they are versioned migrations in db/migration.
+-- /core:setup writes this file when it is absent, and never rewrites it.
+`
+
+/** Whether YAML [text] sets Flyway's locations: a `locations` key nested under a `flyway` block by indentation, or a dotted key, comments aside. */
+function yamlSetsLocations(text) {
+  let flyway = null
+  for (const line of text.split('\n')) {
+    if (/^\s*(?:#|$)/.test(line)) continue
+    const indent = line.search(/\S/)
+    if (flyway !== null && indent <= flyway) flyway = null
+    if (/^\s*(?:spring\.)?flyway\.locations\s*:/.test(line)) return true
+    if (flyway !== null && /^\s*locations\s*:/.test(line)) return true
+    if (/^\s*(?:spring\.)?flyway\s*:\s*$/.test(line)) flyway = indent
+  }
+  return false
+}
+
+/**
+ * The dev profile's files for a root on Flyway, read with [read] from its [files]: its config
+ * adding the seed location to the locations Flyway already reads (the app's own, `config/`'s over
+ * the classpath root's, else the default), and the repeatable seed migration for [database], each
+ * while absent. A dev profile of the project's own that doesn't read the seed location, or
+ * locations set in YAML, which setup doesn't parse, get a step by hand instead of the config
+ * (https://docs.spring.io/spring-boot/how-to/data-initialization.html).
+ */
+function devProfileFiles(read, files, database) {
+  const planned = files.some((file) => file.startsWith(`${DEV_MIGRATION_DIR}/`)) ? {} : { [`${DEV_MIGRATION_DIR}/R__dev_seed.sql`]: devSeed(database) }
+  const own = DEV_PROFILES.find((file) => files.includes(file))
+  const set = APP_PROPERTIES.map((file) => /^spring\.flyway\.locations\s*[=:]\s*(.+?)\s*$/m.exec(read(file) ?? '')?.[1]).find(Boolean)
+  const yaml = APP_YAML.find((file) => yamlSetsLocations(read(file) ?? ''))
+  const locations = `${set ?? 'classpath:db/migration'},classpath:dev/db/migration`
+  if (own) {
+    if ((read(own) ?? '').includes('dev/db/migration')) return { files: planned, hand: [] }
+    return { files: planned, hand: [{ path: own, todo: `add the dev seed's location to the dev profile, spring.flyway.locations=${locations}, so the app run under it applies ${DEV_MIGRATION_DIR.replace('src/main/resources/', '')}/R__dev_seed.sql.` }] }
+  }
+  if (yaml && !set) return { files: planned, hand: [{ path: yaml, todo: 'sets spring.flyway.locations, so setup wrote no dev profile: add src/main/resources/application-dev.properties setting spring.flyway.locations to those locations plus classpath:dev/db/migration.' }] }
+  const config =
+    '# The dev profile, which `just` and the local compose file run the app under: Flyway also applies\n' +
+    '# the seed data in dev/db/migration, after the versioned migrations (skrymer-ai ADR 0027).\n' +
+    '# /core:setup writes this file when it is absent, and never rewrites it.\n' +
+    `spring.flyway.locations=${locations}\n`
+  return { files: { 'src/main/resources/application-dev.properties': config, ...planned }, hand: [] }
+}
 
 /** Where setup writes the starter migration test, under the root. */
 const MIGRATION_TEST = 'src/test/kotlin/MigrationTest.kt'
@@ -414,10 +540,11 @@ Flyway applies the migrations in this directory when the app starts, in version 
  * migration test runs on: Flyway's test starter, Spring Boot's Testcontainers support and the
  * database's Testcontainers module, which a Testcontainers 1 name counts for. Versions come from
  * Spring Boot's dependency management. Setup never edits a build. Once the build names them all,
- * the starter migration test, unless a test source already names Flyway.
+ * the starter migration test, unless a test source already names Flyway. And the dev profile that
+ * seeds the database (see `devProfile`).
  */
 function migrationScaffold({ read, files, project }) {
-  const build = files.filter((file) => GRADLE_FILES.test(file)).map((file) => read(file) ?? '').join('\n')
+  const build = rootBuild(read, files)
   const database = flywayDatabase(build)
   if (!database) return {}
   const { module, testcontainers } = database.flyway
@@ -436,17 +563,22 @@ function migrationScaffold({ read, files, project }) {
   const tested = files.some((file) => TEST_SOURCES.test(file) && /\borg\.flywaydb\b/.test(read(file) ?? ''))
   // A dependency named only elsewhere in the project, such as another root's build, isn't on this root's test classpath.
   const own = /\btestcontainers\b/i.test(build)
+  const dev = devProfileFiles(read, files, database)
   return {
     files: {
       ...(files.some((file) => file.startsWith(`${MIGRATION_DIR}/`)) ? {} : { [`${MIGRATION_DIR}/README.md`]: MIGRATION_NOTE }),
+      ...dev.files,
       // A test that can't compile breaks every other, so it waits for its dependencies.
       ...(missing.length || tested || !own ? {} : { [MIGRATION_TEST]: migrationTest(database) }),
     },
-    hand: missing.length
-      ? [{ path: buildFile(files), todo: `add what the database migrations and their test need: ${missing.join(', ')}.` }]
-      : tested || own
-        ? []
-        : [{ path: buildFile(files), todo: "add the migration test's dependencies to this root's own build, as testImplementation lines, then run /core:setup again to write the migration test." }],
+    hand: [
+      ...(missing.length
+        ? [{ path: buildFile(files), todo: `add what the database migrations and their test need: ${missing.join(', ')}.` }]
+        : tested || own
+          ? []
+          : [{ path: buildFile(files), todo: "add the migration test's dependencies to this root's own build, as testImplementation lines, then run /core:setup again to write the migration test." }]),
+      ...dev.hand,
+    ],
   }
 }
 
@@ -665,7 +797,7 @@ const DETEKT = { version: '2.0.0-alpha.7', kotlin: '2.4.10' }
 const INITIALIZR_DATABASES = { postgres: 'postgresql', mysql: 'mysql', mariadb: 'mariadb' }
 
 /** The Initializr dependencies every backend gets, besides its database's. */
-export const INITIALIZR_DEPENDENCIES = ['web', 'actuator', 'prometheus', 'docker-compose', 'flyway', 'testcontainers']
+export const INITIALIZR_DEPENDENCIES = ['web', 'actuator', 'prometheus', 'docker-compose', 'devtools', 'flyway', 'testcontainers']
 
 /** Where the download sits while it is unpacked. */
 const DOWNLOAD = '.skrymer-initializr.tgz'

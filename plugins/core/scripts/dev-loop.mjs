@@ -10,7 +10,7 @@
 
 import { readdirSync } from 'node:fs'
 import { basename } from 'node:path'
-import { sh } from './shell-quote.mjs'
+import { sh, words } from './shell-quote.mjs'
 
 /**
  * The project configs mise reads (https://mise.jdx.dev/configuration.html), preferred first, asdf's
@@ -158,6 +158,9 @@ export function rootDisagreements({ root, nested, tools, configs }) {
     .filter(Boolean)
 }
 
+/** The shell line running [run], a command's words, under [environment]: each value quoted after its name, so the assignment stays one. */
+export const devCommand = (environment, run) => [...Object.entries(environment).map(([key, value]) => `${key}=${sh(value)}`), words(run)].join(' ')
+
 /** A just recipe: its doc comment, which `just --list` shows, its name, and its [lines]. */
 const recipe = (doc, name, lines) => `# ${doc}\n${name}:\n${lines.map((line) => `    ${line.replaceAll('{{', "{{'{{'}}")}`).join('\n')}`
 
@@ -167,15 +170,16 @@ const inDir = (dir, command) => (dir ? `cd ${sh(dir)} && ${command}` : command)
 /**
  * The justfile: the recipe list first, as the default; with [compose], the whole app up; each of
  * [devs], `{ name, doc, dir, command }`, running a root from source; every one of [checks], `{ dir,
- * command }`, as CI runs them; and with [compose], a reset deleting the local data.
+ * command }`, as CI runs them; and with [compose], a reset deleting the local data, which says the
+ * next run under the dev profile seeds the database again when a root's dev run is [seeded].
  */
-export function justfile({ compose, devs, checks }) {
+export function justfile({ compose, devs, checks, seeded = false }) {
   const recipes = [
     recipe('List the recipes', 'default', ['@just --list']),
     ...(compose ? [recipe(`Build and run the whole app in Docker, as ${compose} defines it`, 'up', ['docker compose up --build'])] : []),
     ...devs.map(({ name, doc, dir, command }) => recipe(doc, name, [inDir(dir, command)])),
     ...(checks.length ? [recipe("Run every root's check, as CI does", 'check', checks.map(({ dir, command }) => inDir(dir, command)))] : []),
-    ...(compose ? [recipe('Stop the app and delete its local data: the database and the monitoring volumes', 'reset', ['docker compose down -v'])] : []),
+    ...(compose ? [recipe(`Stop the app and delete its local data: the database and the monitoring volumes${seeded ? '. The next run under the dev profile seeds the database again' : ''}`, 'reset', ['docker compose down -v'])] : []),
   ]
   return `${JUSTFILE_HEADER}\n\n${recipes.join('\n\n')}\n`
 }
