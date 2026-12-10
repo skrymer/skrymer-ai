@@ -1,6 +1,6 @@
 ---
 name: diagnose
-description: Disciplined diagnosis loop for hard bugs and performance regressions. Reproduce → minimise → hypothesise → instrument → fix → regression-test. Use when user says "diagnose this" / "debug this", reports a bug, says something is broken/throwing/failing, or describes a performance regression.
+description: Finds and fixes the cause of a bug, error or performance regression through a disciplined loop - reproduce, minimise, hypothesise, instrument, fix, regression-test. Use it as your first step, before searching or reading code, whenever the user reports a bug, an error or exception, or something broken, throwing, crashing or failing, and asks you to find the cause or fix it, says "debug this" or "diagnose this", or describes something that got slower.
 ---
 
 # Diagnose

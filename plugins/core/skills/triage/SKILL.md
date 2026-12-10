@@ -1,6 +1,6 @@
 ---
 name: triage
-description: Triage issues through a state machine driven by triage roles. Use when user wants to create an issue, triage issues, review incoming bugs or feature requests, prepare issues for an AFK agent, or manage issue workflow.
+description: Triage issues through a state machine driven by triage roles. Use first, before reading the tracker, when the user wants to create an issue, triage issues, review incoming bug reports or feature requests, know which issues need their attention, prepare issues for an AFK agent, or move an issue to another state.
 ---
 
 # Triage
