@@ -53,7 +53,10 @@ const READINESS = {
  * `architectures` are the stack's architecture variants: each one's name, title and the doc stating
  * its rules, its starter Konsist test (`template`) and the rules (by their bold lead-in) that test
  * enforces, and the app profiles and quality attributes it fits and doesn't, which
- * `/core:architecture` weighs to choose one. `/core:setup` writes the default into a project's
+ * `/core:architecture` weighs to choose one, and the `dev` environment it adds to the stack's
+ * (ADR 0028): the dependency services it `needs` from day one and the local-only `tools` it runs
+ * behind a compose profile, which core handles, and the `defaults`, `build` lines and module
+ * `documents` the container's hooks read. `/core:setup` writes the default into a project's
  * architecture ADR when it has none. `architectureTest` says where setup writes the starter test
  * of the variant the ADR chooses (the default's when it names none): at `path` in a root none of
  * whose `present` files has one, once one of the project's `dependency` files names Konsist.
@@ -64,7 +67,7 @@ const READINESS = {
  * and the `scaffold` setup plans for a root on a relational database (see `migrationScaffold`).
  * A relational dependency's `flyway` names Flyway's module for it, its Testcontainers 2 module and
  * container class, and the database's `title`, which the starter migration test is rendered with.
- * `container` is what the stack runs in (unless it `declines` the root, naming why): the root's `dockerfile`, rendered from the build it reads,
+ * `container` is what the stack runs in (unless it `declines` the root, naming why): the root's `dockerfile`, rendered from the build it reads (its training run kept off the dependencies and the event publication registry),
  * its `.dockerignore`, and the app `service` core puts in the compose files, named for its root's
  * folder, or `name` for a root at the top, publishing `port` locally. `dependencies` are the
  * dependency services a `marker` in one of the root's `build` files selects (its Gradle files and
@@ -75,12 +78,14 @@ const READINESS = {
  * and the dev credentials (`local`), and for the production overlay its `limits` and the `secret`
  * variable every dev credential is read from instead. The app `service` has a `healthcheck` on its readiness probe,
  * and `metrics`: the port and path Prometheus scrapes, and the Grafana dashboards for them.
- * `files` are the root's other files, given the dependency services it `needs` and the `compose`
- * files from the root (the project's `own`, or setup's): the monitoring defaults, and with
- * dependencies the dev config that starts them from the IDE; one the project has without its
- * `present` lines gets the `todo` instead. `hand` gives the steps by hand for the root, from the
- * text of every Gradle file in the project (`project`), the root's `files` and `read`, and `suggest`, from the same,
- * what the plan suggests without counting it as drift. Setup writes each file only when the project lacks it.
+ * `files` are the root's other files, given the dependency services it `needs`, the `compose`
+ * files from the root (the project's `own`, or setup's) and the chosen architecture `variant`: the
+ * monitoring defaults with the variant's own, with dependencies the dev config that starts them
+ * from the IDE, and the variant's module docs test; one the project has without its `present`
+ * lines gets the `todo` instead, or each of its `checks` without its own. `hand` gives the steps
+ * by hand for the root, from the text of every Gradle file in the project (`project`), the root's
+ * `files`, `read` and the `variant`, and `suggest`, from the same, what the plan suggests without
+ * counting it as drift. Setup writes each file only when the project lacks it.
  *
  * `create` is how the new-project wizard starts a Spring Boot backend in an empty root, on the
  * database the user picks: Spring Initializr generates it (Kotlin, Gradle's Kotlin DSL, the current
@@ -118,7 +123,7 @@ export default {
     },
   },
   container: {
-    dockerfile: (read, dependencies) => renderDockerfile(javaVersion(read), dependencies),
+    dockerfile: (read, dependencies, { files = [] } = {}) => renderDockerfile(javaVersion(read), [...dependencies, ...registryTraining(rootBuild(read, files))]),
     // A root naming Spring Boot without applying its plugin, such as a library on its BOM, has no boot jar to run.
     declines: (read) => {
       const file = BUILD_FILES.find((each) => read(each) !== null) ?? BUILD_FILES[0]
@@ -154,17 +159,21 @@ export default {
         },
       },
     },
-    files: ({ needs, compose, own, profile }) => [
-      // A root with a dev profile also ignores the seed's missing repeatable migration when run without it.
+    files: ({ needs, compose, own, profile, files, read, variant }) => [
+      // A root with a dev profile also ignores the seed's missing repeatable migration when run without it, and a variant adds its own defaults.
       {
         path: DEFAULTS,
-        content: readFileSync(new URL('container/skrymer-ai-defaults.properties', import.meta.url), 'utf8') + (profile ? SEED_DEFAULTS : ''),
-        ...(profile && { present: /^spring\.flyway\.ignore-migration-patterns\s*=/m, todo: `add ${IGNORE_SEED}, so a run without the dev profile starts on a database the dev profile seeded.` }),
+        content: readFileSync(new URL('container/skrymer-ai-defaults.properties', import.meta.url), 'utf8') + (profile ? SEED_DEFAULTS : '') + (variant?.dev?.defaults?.text ?? ''),
+        checks: [
+          ...(profile ? [{ present: /^spring\.flyway\.ignore-migration-patterns\s*=/m, todo: `add ${IGNORE_SEED}, so a run without the dev profile starts on a database the dev profile seeded.` }] : []),
+          ...(variant?.dev?.defaults ? [variant.dev.defaults] : []),
+        ],
       },
       ...(needs.length && compose.length ? [devConfig(compose, own ? [] : needs)] : []),
+      ...documenterTest(variant?.dev?.documents, files, read),
     ],
-    hand: ({ project, files, read, needs }) => [...buildSteps(project, files, needs), ...loadSteps(files, read)],
-    suggest: ({ project, files }) => devtoolsSuggestion(project, files),
+    hand: ({ project, files, read, needs, variant }) => [...buildSteps(project, files, needs), ...variantSteps(variant, project, rootBuild(read, files), files), ...loadSteps(files, read)],
+    suggest: ({ project, files, read, variant }) => [...devtoolsSuggestion(project, files), ...documentsSuggestion(variant?.dev?.documents, project, rootBuild(read, files), files)],
     build: GRADLE_FILES,
     // Declared below the fragment, so read when asked.
     get dependencies() {
@@ -190,6 +199,9 @@ export default {
       tested: ['The domain is pure.', 'Dependencies point inward.', 'Domains talk through their services.', '`shared` stays small.'],
       fits: 'Heavy business rules and workflows: invariants spanning entities, rules that change often, several bounded contexts. Synchronous request/response at moderate load.',
       doesNotFit: 'Plain CRUD, where the pure domain only mirrors the tables; high-volume or event-driven workloads, where reads and writes need separate paths and integrations need an outbox.',
+      get dev() {
+        return DOMAIN_MODULES_DEV
+      },
     },
     {
       name: 'event-driven',
@@ -199,6 +211,9 @@ export default {
       tested: ['The domain is pure.', 'Writes and reads take separate paths.', 'Domains talk through events.', 'The broker stays at the edge.', '`shared` stays small.'],
       fits: 'Real-time and event streams, high write or read volume that must scale apart, reads far outnumbering writes over different shapes, many async integrations, eventual consistency between domains accepted.',
       doesNotFit: 'Strong consistency across domains on every read, simple CRUD, or a small team without the operational budget for an outbox, projections and a broker.',
+      get dev() {
+        return EVENT_DRIVEN_DEV
+      },
     },
   ],
   architectureTest: {
@@ -415,6 +430,159 @@ const devProfile = (build) => (flywayDatabase(build) ? { environment: { SPRING_P
  * (https://documentation.red-gate.com/fd/flyway-ignore-migration-patterns-setting-277579004.html).
  */
 const IGNORE_SEED = 'spring.flyway.ignore-migration-patterns=*:future,repeatable:missing'
+
+/** The Spring Modulith version the variants' build steps import the BOM of: Spring Boot's BOM doesn't manage it (https://docs.spring.io/spring-modulith/reference/fundamentals.html). */
+const MODULITH_VERSION = '2.2.0'
+
+/** The build line importing Spring Modulith's BOM, which versions its artifacts. */
+const MODULITH_BOM = `dependencyManagement { imports { mavenBom("org.springframework.modulith:spring-modulith-bom:${MODULITH_VERSION}") } }`
+
+/**
+ * The event-driven variant's dev environment (ADR 0028): the broker from day one, Kafbat UI behind
+ * the tools profile to inspect its topics, and Spring Modulith's JDBC event publication registry
+ * as the outbox, externalized to Kafka (https://docs.spring.io/spring-modulith/reference/events.html).
+ */
+const EVENT_DRIVEN_DEV = {
+  needs: ['kafka'],
+  tools: [
+    {
+      name: 'kafka-ui',
+      title: 'Kafbat UI',
+      // The maintained fork of kafka-ui (https://github.com/kafbat/kafka-ui).
+      image: 'ghcr.io/kafbat/kafka-ui:v1.5.1',
+      aliases: /kafka-ui|kafbat/,
+      profile: 'tools',
+      port: 8080,
+      // Past the app's 8080 and the monitoring ports.
+      host: 8090,
+      // The broker as containers reach it (https://ui.docs.kafbat.io/configuration/misc-configuration-properties).
+      environment: { KAFKA_CLUSTERS_0_NAME: 'local', KAFKA_CLUSTERS_0_BOOTSTRAPSERVERS: 'kafka:19092' },
+      after: 'kafka',
+      recipe: { name: 'topics', doc: 'Open the topic UI' },
+    },
+  ],
+  defaults: {
+    text: `
+# The event publication registry is the outbox. A restart republishes what was outstanding: compose
+# runs one instance, and Spring Modulith advises against it where several share the registry. A
+# completed publication is deleted, so the registry holds only what is still to deliver.
+spring.modulith.events.republish-outstanding-events-on-restart=true
+spring.modulith.events.completion-mode=delete
+`,
+    present: /^spring\.modulith\.events\.republish-outstanding-events-on-restart\s*=/m,
+    todo: 'add spring.modulith.events.republish-outstanding-events-on-restart=true and spring.modulith.events.completion-mode=delete, so the event publication registry republishes what was outstanding at a restart and holds only what is still to deliver.',
+  },
+  build: [
+    [/spring-boot-starter-kafka|org\.springframework\.kafka/, 'implementation("org.springframework.boot:spring-boot-starter-kafka")'],
+    [/spring-modulith-events-kafka/, 'runtimeOnly("org.springframework.modulith:spring-modulith-events-kafka")'],
+    [/spring-modulith-bom/, MODULITH_BOM],
+  ],
+  // The registry's starter for the root's database (https://docs.spring.io/spring-modulith/reference/appendix.html#starters).
+  registry: [
+    { database: (need) => need.relational, marker: /spring-modulith-(?:starter|events)-jdbc\b/, line: 'implementation("org.springframework.modulith:spring-modulith-starter-jdbc")' },
+    { database: (need) => need.name === 'mongodb', marker: /spring-modulith-(?:starter|events)-mongodb\b/, line: 'implementation("org.springframework.modulith:spring-modulith-starter-mongodb")' },
+  ],
+}
+
+/**
+ * What keeps a training run off Spring Modulith's event publication registry, which the root's
+ * [build] names: no republishing of outstanding events, which queries it as the context refreshes,
+ * and for the JDBC registry, which asks the database its type as it is built, the registry left
+ * out (verified on 2.2.0). The exclusion replaces any the app's own config sets, for the training
+ * run only.
+ */
+const registryTraining = (build) =>
+  /spring-modulith-(?:starter|events)-(?:jdbc|mongodb|jpa)\b/.test(build)
+    ? [
+        {
+          training: [
+            'spring.modulith.events.republish-outstanding-events-on-restart=false',
+            ...(/spring-modulith-(?:starter|events)-jdbc\b/.test(build) ? [`spring.autoconfigure.exclude=${JDBC_REGISTRY_CONFIGS.join(',')}`] : []),
+          ],
+        },
+      ]
+    : []
+
+/** The auto-configurations that build the JDBC registry, and the publication support that needs it. */
+const JDBC_REGISTRY_CONFIGS = ['org.springframework.modulith.events.config.EventPublicationAutoConfiguration', 'org.springframework.modulith.events.jdbc.JdbcEventPublicationAutoConfiguration']
+
+/**
+ * The domain-modules variant's dev environment (ADR 0028): Spring Modulith's module docs, from a
+ * Documenter test written once the build names Modulith's test starter, which the plan only
+ * suggests (https://docs.spring.io/spring-modulith/reference/documentation.html).
+ */
+const DOMAIN_MODULES_DEV = {
+  documents: {
+    marker: /spring-modulith-(?:starter-test|docs)\b/,
+    lines: ['testImplementation("org.springframework.modulith:spring-modulith-starter-test")', MODULITH_BOM],
+  },
+}
+
+/**
+ * The steps by hand naming what the chosen [variant]'s dev environment needs that no Gradle file in
+ * the project ([build]) names, with the registry starter of the database the root's own build
+ * ([own]) selects; a root on no database the registry supports is told its outbox needs one.
+ */
+function variantSteps(variant, build, own, files) {
+  const dev = variant?.dev
+  if (!dev?.build) return []
+  const database = DEPENDENCIES.find((need) => (need.relational || need.name === 'mongodb') && need.marker.test(own))
+  const registry = database && dev.registry.find((each) => each.database(database))
+  const missing = [...dev.build, ...(registry ? [[registry.marker, registry.line]] : [])].filter(([marker]) => !marker.test(build)).map(([, line]) => line)
+  return [
+    ...(missing.length ? [{ path: buildFile(files), todo: `add what the ${variant.name} variant's outbox and broker need: ${missing.join(', ')}. Mark an event to leave the app with @Externalized.` }] : []),
+    ...(registry
+      ? []
+      : [{ path: buildFile(files), todo: `the outbox needs a database: the ${variant.name} variant keeps its event publication registry in PostgreSQL, MySQL, MariaDB or MongoDB. Add one's driver, then run /core:setup again to name its registry starter.` }]),
+  ]
+}
+
+/**
+ * The suggestion, while the root's own build ([own]) names no Spring Modulith test starter, to add it
+ * for the module docs a variant [documents]: what no Gradle file in the project ([build]) names, or
+ * the starter alone when only another build names it, since that one isn't on this root's test
+ * classpath. No drift.
+ */
+const documentsSuggestion = (documents, build, own, files) => {
+  if (!documents || documents.marker.test(own)) return []
+  const lines = documents.marker.test(build) ? documents.lines.slice(0, 1) : documents.lines
+  const where = documents.marker.test(build) ? " to this root's own build" : ''
+  return [{ path: buildFile(files), todo: `add ${lines.join(' and ')}${where}, then run /core:setup again: it writes a test that documents the domain modules with Spring Modulith's Documenter, as C4 diagrams under build/spring-modulith-docs.` }]
+}
+
+/**
+ * The class `@SpringBootApplication` annotates: the first declared after it, past only whitespace,
+ * comments, KDoc, other annotations and modifiers.
+ */
+const APP_CLASS = /@SpringBootApplication\b(?:\([^)]*\))?(?:\s|\/\/[^\n]*|\/\*[\s\S]*?\*\/|@[\w.]+(?:\([^)]*\))?|\b(?:public|internal|open|final|abstract|data)\b)*\bclass\s+(\w+)/
+
+/** The root's application class among its [files], read with [read], as its `name` and its `pkg`, or null when it has none. */
+const appClass = (files, read) => {
+  for (const file of files.filter((each) => /^src\/main\/kotlin\/.+\.kt$/.test(each))) {
+    const text = read(file) ?? ''
+    const found = APP_CLASS.exec(text)
+    if (found) return { name: found[1], pkg: /^package\s+([\w.]+)/m.exec(text)?.[1] ?? '' }
+  }
+  return null
+}
+
+/**
+ * The Documenter test a variant that [documents] its modules gets, in the package of the root's
+ * application class, once one of the root's own Gradle files among [files], read with [read], names
+ * Modulith's test starter and none of its test sources already runs a Documenter. None while the root has
+ * no application class to document from.
+ */
+function documenterTest(documents, files, read) {
+  // A starter only another root's build names isn't on this root's test classpath.
+  if (!documents || !documents.marker.test(rootBuild(read, files))) return []
+  if (files.some((file) => TEST_SOURCES.test(file) && /\bDocumenter\b/.test(read(file) ?? ''))) return []
+  const app = appClass(files, read)
+  if (!app) return []
+  const content = readFileSync(new URL('container/ModuleDocumentationTest.kt', import.meta.url), 'utf8')
+    .replace('{{package}}', app.pkg ? `package ${app.pkg}\n\n` : '')
+    .replaceAll('{{app}}', app.name)
+  return [{ path: `src/test/kotlin/${app.pkg ? `${app.pkg.replaceAll('.', '/')}/` : ''}ModuleDocumentationTest.kt`, content }]
+}
 
 /** The defaults' section for a root with a dev profile: the ignored patterns, and why. */
 const SEED_DEFAULTS = `
