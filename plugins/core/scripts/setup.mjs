@@ -18,6 +18,7 @@ import { fileURLToPath, pathToFileURL } from 'node:url'
 import { TOOLCHAINS } from './toolchains.mjs'
 import { unifiedDiff } from './unified-diff.mjs'
 import { diagramsDoc, diagramsLine, diagramsPath, diagramsTodo } from './architecture-doc.mjs'
+import { SERVERS_HEADING, missingServers } from './language-servers.mjs'
 import { ADR_DIR, NOT_RECORDED, RECORDED, adrFiles, chosenVariants, existingArchitectureAdr, nextArchitectureAdr, unrecorded } from './architecture-adr.mjs'
 import { CONFIG_PATH, STAGED, availablePacks, loadConfig, loadPack, mergeConfig, packDir, readIn } from './config.mjs'
 
@@ -740,6 +741,15 @@ function projectConfig(stacks) {
   return ["import { defineConfig } from 'skrymer-ai'", '', 'export default defineConfig({', '  stacks: {', ...entries, '  },', '})', ''].join('\n')
 }
 
+/** The packs [stacks] enable: each stack's own, and each one it requires. */
+const enabledPacks = (stacks) => new Set(stacks.flatMap(({ pack, requires }) => [pack, ...requires.map((required) => required.pack)]))
+
+/** The rule fragment of each pack among [packs] that [stacks] enable. */
+function enabledFragments(stacks, packs) {
+  const names = enabledPacks(stacks)
+  return packs.filter(({ name }) => names.has(name)).map(({ fragment }) => fragment)
+}
+
 /**
  * [before], the project's settings or null, with the marketplace known, core and the packs
  * enabled, with each enabled pack's code-intelligence (`lsp`) and other `plugins`, and no Probity
@@ -748,10 +758,10 @@ function projectConfig(stacks) {
  */
 function settings(stacks, packs, before) {
   const current = before === null ? {} : JSON.parse(before)
-  const names = new Set(stacks.flatMap(({ pack, requires }) => [pack, ...requires.map((required) => required.pack)]))
-  const fragments = packs.filter(({ name }) => names.has(name)).map(({ fragment }) => fragment)
+  const names = enabledPacks(stacks)
+  const fragments = enabledFragments(stacks, packs)
   const optional = new Set(fragments.flatMap((fragment) => fragment.plugins ?? []))
-  const plugins = [...new Set([...['core', ...names].map((plugin) => `${plugin}@${MARKETPLACE}`), ...fragments.flatMap((fragment) => fragment.lsp ?? []), ...optional])]
+  const plugins = [...new Set([...['core', ...names].map((plugin) => `${plugin}@${MARKETPLACE}`), ...fragments.flatMap((fragment) => (fragment.lsp ?? []).map(({ plugin }) => plugin)), ...optional])]
   const turnedOn = plugins.filter((plugin) => !(optional.has(plugin) && current.enabledPlugins?.[plugin] === false))
   const declared = Object.assign({}, ...fragments.map((fragment) => fragment.marketplaces ?? {}))
   const missing = Object.entries(declared).filter(([name]) => !current.extraKnownMarketplaces?.[name])
@@ -1205,7 +1215,8 @@ async function plan(projectDir) {
     .map(({ path, before, after }) => ({ path, action: before === null ? 'create' : after === null ? 'delete' : 'update', before, after }))
   const notes = await unlistedRoots(projectDir, stacks)
   const installs = await upstreamInstalls(projectDir, packs, stacks)
-  return { stacks: stacks.map(({ pack, roots }) => ({ pack, roots })), architecture: adr ? { path: adr.path, adr: 'planned' } : notChosen ? { path: existing.path, adr: 'not chosen' } : null, notes, unreadable, changes, git, installs, hand, skipped }
+  const servers = missingServers(enabledFragments(stacks, packs).flatMap((fragment) => fragment.lsp ?? []))
+  return { stacks: stacks.map(({ pack, roots }) => ({ pack, roots })), servers, architecture: adr ? { path: adr.path, adr: 'planned' } : notChosen ? { path: existing.path, adr: 'not chosen' } : null, notes, unreadable, changes, git, installs, hand, skipped }
 }
 
 /** The stacks the [config] lists, which a detection miss can't drop, else the [detected] ones. */
@@ -1261,7 +1272,7 @@ async function architecture(projectDir) {
 const diff = ({ path, before, after }) => unifiedDiff({ from: `a/${path}`, before, to: `b/${path}`, after })
 
 /** The plan as a person reads it: the stacks found, the architecture choice it leaves open, what to add to the config, and a diff of each change. */
-function render({ stacks, architecture: open, notes, unreadable, changes, git, installs, hand, skipped }) {
+function render({ stacks, servers, architecture: open, notes, unreadable, changes, git, installs, hand, skipped }) {
   const lines = ['Stacks found:', ...(stacks.length ? stacks.map(({ pack, roots }) => `- ${pack}: ${roots.join(', ')}`) : ['- none']), '']
   // The grill chooses the architecture; the default is what a skip leaves, marked as not chosen.
   if (open?.adr === 'planned') lines.push(`Architecture: no architecture ADR yet. Choose it now with /core:architecture, or skip and this plan writes ${open.path} from each pack\u2019s default variant, marked not chosen.`, '')
@@ -1272,6 +1283,7 @@ function render({ stacks, architecture: open, notes, unreadable, changes, git, i
   if (skipped.length) lines.push('Skipped:', ...skipped.map((skip) => `- ${skip}`), '')
   if (git.length) lines.push('Git config:', ...git.map(({ key, before, after }) => `- ${key}: ${before ?? 'unset'} → ${after}`), '')
   if (installs.length) lines.push('Skills to install:', ...installs.map(({ source, skill, command }) => `- ${skill} from ${source}: ${words(command)}`), '')
+  if (servers.length) lines.push('Language servers:', ...servers.map((server) => `- ${server}`), '')
   const head = `${lines.join('\n')}\n`
   if (changes.length) return `${head}${changes.map(diff).join('\n')}`
   return git.length || installs.length ? head : `${head}Nothing to change: the project is set up.\n`
@@ -1373,11 +1385,14 @@ async function staleVersions(projectDir) {
   return stale
 }
 
-/** Each way [projectDir] has drifted from the workflow: config errors, unlisted roots, pending changes and installs, and stale packs. */
+/**
+ * Each way [projectDir] has drifted from the workflow, as `problems` (config errors, unlisted roots,
+ * pending changes and installs, and stale packs), and the language servers the machine lacks, as `servers`: a machine's PATH is no drift of the project, so those are named and don't fail the check.
+ */
 async function drift(projectDir) {
-  const { notes, unreadable, changes, git, installs, hand } = await plan(projectDir)
+  const { servers, notes, unreadable, changes, git, installs, hand } = await plan(projectDir)
   const { errors = [] } = await loadConfig(projectDir, PLUGIN_ROOT)
-  return [
+  const problems = [
     ...[...errors, ...notes].map((problem) => `${CONFIG_PATH}: ${problem}`),
     ...unreadable.map(({ path, code }) => `${path}: setup cannot read it (${code}).`),
     ...changes.map(({ path, action }) => `${path}: setup would ${action} it.`),
@@ -1386,15 +1401,17 @@ async function drift(projectDir) {
     ...hand.map(({ path, todo }) => `${path}: ${todo}`),
     ...(await staleVersions(projectDir)),
   ]
+  return { problems, servers }
 }
 
 async function check(projectDir) {
-  const problems = await drift(projectDir)
+  const { problems, servers } = await drift(projectDir)
+  const machine = servers.length ? [SERVERS_HEADING, ...servers.map((server) => `- ${server}`)] : []
   if (!problems.length) {
-    process.stdout.write('skrymer-ai: no drift.\n')
+    process.stdout.write(`${['skrymer-ai: no drift.', ...machine].join('\n')}\n`)
     return
   }
-  const lines = ['skrymer-ai: the project has drifted from the workflow. Run /core:setup to fix what it can.', ...problems.map((p) => `- ${p}`)]
+  const lines = ['skrymer-ai: the project has drifted from the workflow. Run /core:setup to fix what it can.', ...problems.map((p) => `- ${p}`), ...machine]
   process.stdout.write(`${lines.join('\n')}\n`)
   process.exitCode = 1
 }

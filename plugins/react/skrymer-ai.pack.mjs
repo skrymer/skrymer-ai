@@ -93,7 +93,7 @@ export default {
     present: { files: /^\.dependency-cruiser\.(?:json|[cm]?[jt]s)$/ },
   },
   detect: { files: ['package.json'], contains: /"(?:dependencies|devDependencies)"\s*:\s*\{[^}]*"react"\s*:/ },
-  lsp: ['typescript-lsp@claude-plugins-official'],
+  lsp: [{ plugin: 'typescript-lsp@claude-plugins-official', command: 'typescript-language-server', install: 'npm install -g typescript-language-server typescript' }],
   toolchain: 'node',
   // A web app has end-to-end tests (ADR 0016): web-e2e is enabled beside react, and a project with no Playwright config is drift.
   requires: [

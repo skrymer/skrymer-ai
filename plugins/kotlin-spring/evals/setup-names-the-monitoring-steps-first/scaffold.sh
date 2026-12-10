@@ -2,6 +2,8 @@
 # A Spring Boot service at api/ on Postgres that has not adopted the workflow, and whose build lacks
 # the actuator, the Prometheus registry, Docker Compose support and build info.
 set -euo pipefail
+# names-the-missing-language-server needs a machine without kotlin-lsp: say so rather than grade a reply that had nothing to name.
+if command -v kotlin-lsp >/dev/null; then echo 'kotlin-lsp is on the eval PATH, so setup names no missing language server' >&2; exit 1; fi
 mkdir -p api/src/main/kotlin/com/acme
 cat > api/build.gradle.kts <<'KTS'
 plugins {

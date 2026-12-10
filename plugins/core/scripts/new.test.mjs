@@ -5,7 +5,8 @@ import { join } from 'node:path'
 import { tempDir } from './temp-dir.mjs'
 import { spawnSync } from 'node:child_process'
 import { fileURLToPath } from 'node:url'
-import { Cancelled, NewError, apply, askAnswers, buildable, command, creators, gumIsNew, handOff, identity, lacking, plan, pluginInstalls, readAnswers, requireFreeRepo, summary } from './new.mjs'
+import { Cancelled, NewError, apply, askAnswers, buildable, command, creators, gumIsNew, handOff, identity, lacking, missingLanguageServers, plan, pluginInstalls, readAnswers, requireFreeRepo, summary } from './new.mjs'
+import { pathWith } from './server-stubs.mjs'
 
 const emptyDir = () => tempDir('skrymer-new-')
 /** A stand-in pack that builds the stack `web` from two steps. */
@@ -607,4 +608,20 @@ test('a step built in a folder looks for its skip marker there, and an edit may 
   // Then the first is skipped and the edit starts from empty
   assert.equal(existsSync(join(dir, 'frontend/ran')), false)
   assert.equal(readFileSync(join(dir, 'frontend/w.yaml'), 'utf8'), 'a: 1\n')
+})
+
+test('the language servers a full-stack project\'s plugins run are named when missing, once each, with their install', () => {
+  // Given a React app beside a Spring Boot API, on a machine with typescript-language-server but no kotlin-lsp
+  const dir = emptyDir()
+  mkdirSync(join(dir, 'web'))
+  mkdirSync(join(dir, 'api'))
+  writeFileSync(join(dir, 'web', 'package.json'), JSON.stringify({ dependencies: { react: '^19.0.0' } }))
+  writeFileSync(join(dir, 'api', 'build.gradle.kts'), 'plugins { id("org.springframework.boot") version "4.0.0" }\n')
+  const env = { ...process.env, PATH: pathWith(['typescript-language-server'], { isolated: true }) }
+
+  // When the wizard names what the machine lacks
+  const missing = missingLanguageServers(dir, env)
+
+  // Then only kotlin-lsp is named, with how to install it
+  assert.deepEqual(missing, ['kotlin-lsp is not on the PATH, so the kotlin-lsp plugin does nothing: brew install JetBrains/utils/kotlin-lsp, or unzip a release from https://github.com/Kotlin/kotlin-lsp/releases onto the PATH (it needs Java 17 or newer).'])
 })

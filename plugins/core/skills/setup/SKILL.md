@@ -21,7 +21,7 @@ Done when: the report is in front of the user.
 
 ## Otherwise
 
-1. **Plan.** Run `node <planner> plan` and show the whole output: the stacks found, the architecture line, any stacks entry to add to an existing config by hand, any other step by hand, any file the planner cannot read, anything it skipped, the git config it sets, the skills it installs from upstream, and the diff of each file. Then ask the user one question.
+1. **Plan.** Run `node <planner> plan` and show the whole output: the stacks found, the architecture line, any stacks entry to add to an existing config by hand, any other step by hand, any file the planner cannot read, anything it skipped, the git config it sets, the skills it installs from upstream, any language server the machine lacks with its install, and the diff of each file. Then ask the user one question.
    - With no `Architecture:` line, the project's architecture is chosen: ask them to confirm the plan.
    - With an `Architecture:` line, the architecture isn't chosen yet: either the plan writes each pack's default variant marked not chosen, or the existing ADR doesn't record the app profile and quality attributes. Ask them to pick one: **choose the architecture now with `/core:architecture`, then apply the rest of the plan** (recommend it: the architecture is chosen from what the app does and the quality attributes it must meet, and the default is only what a skip leaves); **apply the plan as it stands**; or say what is wrong with the plan.
    Done when: the user has picked, or said what is wrong with the plan. A wrong or missing root is fixed in `.claude/skrymer-ai.config.mjs` after applying, because the planner proposes only what it detects. A file the planner cannot read stays unplanned until it can, and the user hears which.
@@ -43,7 +43,7 @@ Done when: the report is in front of the user.
 
 6. **Finish by hand.** Tell the user, for each that applies:
    - An edited `package.json` (Probity removed) needs the package manager's install, so the lockfile drops it too.
-   - A code-intelligence plugin (`kotlin-lsp`, `typescript-lsp`) needs its language server on the `PATH`; its plugin page names the binary.
+   - Each language server under the plan's `Language servers:` lines, with the install it names: until it is on the `PATH`, its code-intelligence plugin does nothing. `check` names one too, without counting it as drift, since it is the machine's, not the project's.
    - Spring Tools, enabled for a `kotlin-spring` root, needs Java 21 or newer and Node 22 or newer, and downloads its language server (about 100 MB) on the first session. A project that doesn't want it sets it to `false` in `enabledPlugins`, and setup leaves it off.
    - The packs' hooks and skills load in a new session.
    - An entry the plan said to add by hand goes in the project config, and a line under "By hand" goes where it names, such as the line that runs the skrymer-ai hook from a husky pre-commit hook.
