@@ -89,12 +89,12 @@ test('what the runner lacks, which setup\'s check names after its drift, is no p
 test('the wizard\'s failing step is read from its message, or its last refusal with what it lists', () => {
   // Given a failed step after setup's own line, then a refusal listing what is missing
   const step = 'skrymer-ai: kotlin-spring lint in backend\nskrymer-ai: step 12, Commit, failed (exit 1). The project is left as it stood.'
-  const refusal = 'skrymer-ai: this machine lacks what the wizard needs:\n  - pnpm: corepack enable pnpm\n  - java 25 or newer (found 21): get a JDK'
+  const refusal = 'skrymer-ai: this machine lacks what the wizard needs:\n  - pnpm: mise use -g pnpm@12\n  - java 25 or newer (found 21): get a JDK'
 
   // When each is read
   // Then the step is named, and else the refusal with each thing it lists
   assert.equal(failedStep(step), 'step 12, Commit')
-  assert.equal(failedStep(refusal), 'this machine lacks what the wizard needs: pnpm: corepack enable pnpm java 25 or newer (found 21): get a JDK')
+  assert.equal(failedStep(refusal), 'this machine lacks what the wizard needs: pnpm: mise use -g pnpm@12 java 25 or newer (found 21): get a JDK')
   assert.equal(failedStep('Error: boom'), null)
 })
 

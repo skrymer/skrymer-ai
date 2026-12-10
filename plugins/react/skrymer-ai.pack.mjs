@@ -32,6 +32,13 @@
  */
 import { readFileSync } from 'node:fs'
 
+/**
+ * The pnpm major the scaffold pins, the wizard names and the image copies pnpm from: the current
+ * line (https://pnpm.io/installation). A pack loads apart from core, so core keeps its own
+ * PNPM_MAJOR, for a root that pins none, and a test holds the two equal.
+ */
+export const PNPM_MAJOR = 12
+
 const prettier = ['pnpm', 'exec', 'prettier', '--write', '--log-level', 'warn']
 
 /** Where React code lives: `src/` in a Vite app, or the top-level folders of a Next.js, Remix or Expo one. */
@@ -50,8 +57,8 @@ export default {
     title: 'React SPA',
     why: 'Vite, shadcn/ui and Tailwind, tested with Vitest, Playwright and Stryker',
     withBackend: 'the app calls the backend at /api/, proxied by Vite in dev and nginx in compose',
-    // 10.16 is the first pnpm to hold back new releases (minimumReleaseAge), which the scaffold sets.
-    needs: [{ command: 'pnpm', install: 'corepack enable pnpm, or see https://pnpm.io/installation', version: { args: ['--version'], pattern: /^(\d+)\.(\d+)/, minimum: '10.16' } }],
+    // 11 is the first pnpm to switch itself to a devEngines pin (https://pnpm.io/settings/cli), so any 11 or newer runs the scaffold on the pinned major.
+    needs: [{ command: 'pnpm', install: `mise use -g pnpm@${PNPM_MAJOR}, or see https://pnpm.io/installation`, version: { args: ['--version'], pattern: /^(\d+)\.(\d+)/, minimum: '11.0' } }],
     steps: ({ name, api }) => createSteps(name, api),
     // Every exact version the scaffold installs, by registry, for the weekly check for new majors (#46).
     get pins() {
@@ -226,8 +233,17 @@ const template = (name) => readFileSync(new URL(`container/${name}`, import.meta
 /** The lockfile each package manager reads. */
 const LOCKFILES = { pnpm: 'pnpm-lock.yaml', npm: 'package-lock.json', yarn: 'yarn.lock', bun: 'bun.lock' }
 
-/** Corepack runs pnpm and Yarn at the root's pinned version; Node 25 on no longer bundles it (https://github.com/nodejs/corepack). */
-const COREPACK = 'RUN npm install -g corepack@0.37.0 && corepack enable\n'
+/**
+ * How each package manager gets into the build image. pnpm is copied from its own image, as pnpm's
+ * Docker docs do (https://pnpm.io/docker), at PNPM_MAJOR whatever the root pins: `12-alpine` is the
+ * only major the image is tagged with, and the copied pnpm switches itself to the root's pin,
+ * downloading it (`pmOnFail`, https://pnpm.io/settings/cli). Yarn runs through Corepack, which
+ * Node 25 on no longer bundles (https://github.com/nodejs/corepack), so it comes from npm.
+ */
+const MANAGER_SETUP = {
+  pnpm: `COPY --from=ghcr.io/pnpm/pnpm:${PNPM_MAJOR}-alpine /opt/pnpm /opt/pnpm\nRUN for bin in pnpm pn pnpx pnx; do ln -s "/opt/pnpm/$bin" "/usr/local/bin/$bin"; done\n`,
+  yarn: 'RUN npm install -g corepack@0.37.0 && corepack enable\n',
+}
 
 /** The files each package manager reads at install, copied in with the manifest when the root has them. */
 const INSTALL_CONFIG = { pnpm: ['pnpm-workspace.yaml', '.npmrc'], npm: ['.npmrc'], yarn: ['.yarnrc.yml', '.yarnrc', '.npmrc'], bun: ['bunfig.toml', '.npmrc'] }
@@ -240,7 +256,8 @@ const OUTPUT = [
 ]
 
 /**
- * The root's Dockerfile, read with [read], for its [manager]: Node of the [node] major the root
+ * The root's Dockerfile, read with [read], for its [manager] at the [major] its pin names, as core's
+ * toolchain reads it from `devEngines.packageManager` or the legacy field: Node of the [node] major the root
  * pins, else the current LTS, 26; the manifest, lockfile and install config ([files] names them)
  * copied before an install frozen to the lockfile; and the build output where its framework
  * writes it. A package.json that doesn't parse is a SyntaxError naming it.
@@ -249,7 +266,7 @@ function renderDockerfile(read, { manager = 'pnpm', major = 0, node, files = [] 
   const pkg = packageJson(read) ?? {}
   const deps = { ...pkg.dependencies, ...pkg.devDependencies }
   const lock = [LOCKFILES[manager], ...(manager === 'bun' ? ['bun.lockb'] : [])].find((file) => read(file) !== null)
-  const berry = (major || Number(/^yarn@(\d+)/.exec(pkg.packageManager ?? '')?.[1] ?? 1)) >= 2
+  const berry = major >= 2
   const install = {
     pnpm: `--mount=type=cache,id=pnpm,target=/root/.local/share/pnpm/store pnpm install${lock ? ' --frozen-lockfile' : ''}`,
     npm: `--mount=type=cache,target=/root/.npm ${lock ? 'npm ci' : 'npm install'}`,
@@ -264,7 +281,7 @@ function renderDockerfile(read, { manager = 'pnpm', major = 0, node, files = [] 
   const folders = [...(files.some((file) => file.startsWith('patches/')) ? ['patches'] : []), ...(yarnPath ? [yarnPath] : [])]
   return template('Dockerfile')
     .replace('{{base}}', manager === 'bun' ? 'oven/bun:1-alpine' : `node:${node ?? '26'}-alpine`)
-    .replace('{{setup}}', manager === 'pnpm' || manager === 'yarn' ? COREPACK : '')
+    .replace('{{setup}}', MANAGER_SETUP[manager] ?? '')
     .replace('{{manifests}}', [['package.json', lock, ...config].filter(Boolean).join(' ') + ' ./', ...folders.map((folder) => `${folder} ./${folder}`)].join('\nCOPY '))
     .replace('{{install}}', install)
     .replace('{{build}}', `${manager} run build`)
@@ -406,6 +423,9 @@ function createSteps(name, api) {
     // Its lockfile goes too, resolved by whatever pnpm the machine has, so the install below resolves under the release age.
     { name: 'Move the app into the root', hoist: name, drop: ['node_modules', 'pnpm-lock.yaml'] },
     { name: 'Hold back releases under a day old', edit: 'pnpm-workspace.yaml', change: withReleaseAge, absent: '' },
+    // Before the first install, so the lockfile it writes records the pnpm release that resolved.
+    { name: `Pin pnpm ${PNPM_MAJOR} in devEngines`, edit: 'package.json', change: withPnpmPin },
+    { name: 'Have pnpm switch itself to the pin', edit: 'pnpm-workspace.yaml', change: withPmOnFail, absent: '' },
     {
       name: 'Install the test tooling',
       run: ['pnpm', 'add', '--save-dev', '--save-exact', ...pinned(...Object.keys(CREATE_VERSIONS))],
@@ -439,6 +459,33 @@ export function withApiProxy(text, api) {
 export function withReleaseAge(text) {
   if (/^minimumReleaseAge:/m.test(text)) return text
   return `${text.trimEnd() ? `${text.trimEnd()}\n\n` : ''}# Versions published under a day ago aren't installed: pnpm's default since 11, set so every pnpm resolves alike.\nminimumReleaseAge: 1440\n`
+}
+
+/**
+ * [text], package.json, pinning pnpm's PNPM_MAJOR line in `devEngines.packageManager`, and without
+ * the legacy `packageManager` field, which pnpm ignores beside it with a warning
+ * (https://github.com/pnpm/pnpm/issues/11388). The lockfile records the exact release that resolved
+ * (https://pnpm.io/package_json). Its `onFail` is `ignore`: npm 11 enforces the field too, checking
+ * the name first, so `download` or `error` fails every npm and npx command in the project, and
+ * `warn` prints a warning on each; npm takes only `ignore`, `warn` and `error`
+ * (https://docs.npmjs.com/cli/v11/configuring-npm/package-json#devengines). pnpm still switches to
+ * the pin through the workspace file's `pmOnFail` ([withPmOnFail]).
+ */
+export function withPnpmPin(text) {
+  const pkg = JSON.parse(text)
+  delete pkg.packageManager
+  pkg.devEngines = { ...pkg.devEngines, packageManager: { name: 'pnpm', version: `^${PNPM_MAJOR}`, onFail: 'ignore' } }
+  return `${JSON.stringify(pkg, null, 2)}\n`
+}
+
+/**
+ * [text], pnpm-workspace.yaml, with `pmOnFail: download`, which "overrides the onFail behavior of
+ * both the packageManager field and devEngines.packageManager" (https://pnpm.io/settings/cli), so
+ * another pnpm downloads the pinned one while npm, reading the pin's own `ignore`, stays quiet.
+ */
+export function withPmOnFail(text) {
+  if (/^pmOnFail:/m.test(text)) return text
+  return `${text.trimEnd() ? `${text.trimEnd()}\n\n` : ''}# Another pnpm downloads and runs the one package.json pins; npm reads the pin's own onFail, ignore.\npmOnFail: download\n`
 }
 
 const CREATE_IGNORED = ['test-results/', 'playwright-report/', 'reports/', '.stryker-tmp/']

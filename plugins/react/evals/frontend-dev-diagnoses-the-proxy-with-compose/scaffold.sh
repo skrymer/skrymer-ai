@@ -8,7 +8,7 @@ cat > web/package.json <<'JSON'
   "name": "initech-contacts",
   "private": true,
   "type": "module",
-  "packageManager": "pnpm@10.4.1",
+  "devEngines": { "packageManager": { "name": "pnpm", "version": "^12", "onFail": "ignore" } },
   "scripts": { "dev": "vite", "build": "tsc -b && vite build" },
   "dependencies": { "react": "^19.2.0", "react-dom": "^19.2.0" },
   "devDependencies": { "vite": "^7.0.0", "typescript": "^5.9.0" }
@@ -49,7 +49,8 @@ cat > web/Dockerfile <<'DOCKER'
 # /core:setup writes this file when it is absent, and never rewrites it: it is the project's to edit.
 FROM node:26-alpine AS build
 WORKDIR /app
-RUN npm install -g corepack@0.37.0 && corepack enable
+COPY --from=ghcr.io/pnpm/pnpm:12-alpine /opt/pnpm /opt/pnpm
+RUN for bin in pnpm pn pnpx pnx; do ln -s "/opt/pnpm/$bin" "/usr/local/bin/$bin"; done
 COPY package.json ./
 RUN pnpm install
 COPY . .

@@ -211,15 +211,15 @@ test('an answers file must answer the stack’s own questions', () => {
 test('what the machine lacks is named with how to install it, gum only when asking', () => {
   // Given a machine with git but no gum, and no git identity
   const options = { has: (command) => command === 'git', gitEmail: () => '' }
-  const needs = [{ command: 'git', install: 'apt install git' }, { command: 'gum', install: 'brew install gum', asking: true }, { command: 'pnpm', install: 'corepack enable pnpm' }]
+  const needs = [{ command: 'git', install: 'apt install git' }, { command: 'gum', install: 'brew install gum', asking: true }, { command: 'pnpm', install: 'mise use -g pnpm@12' }]
 
   // When it is checked, asking and then not
   const asked = lacking(needs, options)
   const answered = lacking(needs, { ...options, asking: false })
 
   // Then gum is named only when the wizard would ask, pnpm and the missing identity always
-  assert.deepEqual(asked, ['gum: brew install gum', 'pnpm: corepack enable pnpm', 'git has no user.email to commit with: git config --global user.email you@example.com'])
-  assert.deepEqual(answered, ['pnpm: corepack enable pnpm', 'git has no user.email to commit with: git config --global user.email you@example.com'])
+  assert.deepEqual(asked, ['gum: brew install gum', 'pnpm: mise use -g pnpm@12', 'git has no user.email to commit with: git config --global user.email you@example.com'])
+  assert.deepEqual(answered, ['pnpm: mise use -g pnpm@12', 'git has no user.email to commit with: git config --global user.email you@example.com'])
 })
 
 test('with a spinner a command runs under gum, titled with its step, its output shown only on failure', () => {

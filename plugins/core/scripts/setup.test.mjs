@@ -1766,7 +1766,7 @@ test('the monitoring dependencies named anywhere in the project’s Gradle files
 
 /** A React app built with Vite on pnpm, with its lockfile and a Playwright config, as setup detects one. */
 const VITE_APP = {
-  'package.json': JSON.stringify({ packageManager: 'pnpm@10.4.1', scripts: { build: 'vite build' }, dependencies: { react: '^19.0.0' }, devDependencies: { vite: '^7.0.0' } }),
+  'package.json': JSON.stringify({ devEngines: { packageManager: { name: 'pnpm', version: '^12', onFail: 'ignore' } }, scripts: { build: 'vite build' }, dependencies: { react: '^19.0.0' }, devDependencies: { vite: '^7.0.0' } }),
   'pnpm-lock.yaml': "lockfileVersion: '9.0'\n",
   'playwright.config.ts': '',
 }
@@ -1780,9 +1780,11 @@ test('a react root gets a Dockerfile building with its package manager and servi
   // When each plans
   const [a, b] = [pnpm, npm].map((repo) => changeTo(planOf(repo), 'web/Dockerfile')?.after ?? '')
 
-  // Then each builds on Node with its own package manager from its lockfile, and serves the build output from nginx as a non-root user
+  // Then each builds on Node with its own package manager from its lockfile, pnpm copied from its own image rather than run by Corepack, and serves the build output from nginx as a non-root user
   assert.match(a, /^FROM node:26-alpine AS build$/m)
-  assert.match(a, /^RUN npm install -g corepack@[\d.]+ && corepack enable$/m)
+  assert.match(a, /^COPY --from=ghcr\.io\/pnpm\/pnpm:12-alpine \/opt\/pnpm \/opt\/pnpm$/m)
+  assert.match(a, /^RUN for bin in pnpm pn pnpx pnx; do ln -s "\/opt\/pnpm\/\$bin" "\/usr\/local\/bin\/\$bin"; done$/m)
+  assert.doesNotMatch(a, /corepack/)
   assert.match(a, /^COPY package\.json pnpm-lock\.yaml \.\/$/m)
   assert.match(a, /--mount=type=cache,[^\n]*pnpm install --frozen-lockfile/)
   assert.doesNotMatch(a, /\.npmrc|pnpm-workspace/)
@@ -1843,15 +1845,27 @@ test('a react root copies its package manager’s config before installing, buil
   // When each plans
   const [a, b, c] = [pnpm, router, yarn].map((repo) => changeTo(planOf(repo), 'web/Dockerfile')?.after ?? '')
 
-  // Then the config goes in with the manifests, the output folder is the framework's, and Node and Yarn follow the root's pins
+  // Then the config goes in with the manifests, the output folder is the framework's, Node and Yarn follow the root's pins, and Yarn still runs through Corepack
   assert.match(a, /^COPY package\.json pnpm-lock\.yaml pnpm-workspace\.yaml \.npmrc \.\/$/m)
   assert.match(b, /^COPY --from=build \/app\/build\/client \/usr\/share\/nginx\/html$/m)
   assert.match(c, /^FROM node:22-alpine AS build$/m)
+  assert.match(c, /^RUN npm install -g corepack@[\d.]+ && corepack enable$/m)
   assert.match(c, /^COPY package\.json yarn\.lock \.yarnrc\.yml \.\/$/m)
   assert.match(c, /target=\/root\/\.yarn\/berry\/cache yarn install --immutable$/m)
   const ignore = changeTo(planOf(pnpm), 'web/.dockerignore').after.split('\n')
   assert.ok(ignore.includes('**/.env.local') && ignore.includes('**/*.local'))
   assert.ok(!ignore.includes('**/.env'))
+})
+
+test('a Yarn Berry root pinned through devEngines installs as Berry does, the pin read as setup reads every pin', () => {
+  // Given a Yarn root whose devEngines pins ^4, with no legacy packageManager field
+  const repo = fixtureRepo(under('web', { 'package.json': JSON.stringify({ devEngines: { packageManager: { name: 'yarn', version: '^4' } }, dependencies: { react: '^19.0.0' } }), 'yarn.lock': '', 'playwright.config.ts': '' }))
+
+  // When it plans
+  const dockerfile = changeTo(planOf(repo), 'web/Dockerfile')?.after ?? ''
+
+  // Then the install keeps Berry's cache and leaves the lockfile unchanged
+  assert.match(dockerfile, /target=\/root\/\.yarn\/berry\/cache yarn install --immutable$/m)
 })
 
 test('a Spring Boot and a React stack in one root each get their own Dockerfile, named in compose', () => {
@@ -3412,6 +3426,33 @@ test('a mise.toml missing a pinned tool, or naming another version of it, is a s
   ])
 })
 
+test('a devEngines range pins mise.toml to its major, and a mise pnpm of that line agrees with it', () => {
+  // Given a Playwright root pinning pnpm ^12 through devEngines, alone, under a mise.toml at 12.29.0, and under one at 11
+  const files = (mise) => ({ 'e2e/playwright.config.ts': '', 'e2e/package.json': JSON.stringify({ devEngines: { packageManager: { name: 'pnpm', version: '^12', onFail: 'ignore' } } }), '.nvmrc': '22\n', ...(mise && { 'mise.toml': `[tools]\nnode = "22"\npnpm = "${mise}"\n` }) })
+  const [alone, same, older] = [undefined, '12.29.0', '11'].map((mise) => planOf(fixtureRepo(files(mise))))
+
+  // When each plans
+  const written = changeTo(alone, 'mise.toml')?.after ?? ''
+  const steps = [same, older].map((plan) => plan.hand.filter(({ path }) => path === 'mise.toml').map(({ todo }) => todo))
+
+  // Then the written mise.toml takes pnpm's 12 line, a 12 release agrees, and 11 is named against the pin
+  assert.match(written, /^pnpm = "12"$/m)
+  assert.deepEqual(steps, [[], ['pins pnpm 11, but e2e/package.json pins 12. Pin pnpm = "12" in a mise.toml in e2e, or make them match, so what runs locally is what the build and the image use.']])
+})
+
+test('a mise pnpm agrees with a range pin when the range admits it, or when it is the release the lockfile recorded', () => {
+  // Given Playwright roots pinning pnpm >=12.3, and ^12 with a lockfile recording 12.28.0, under mise.toml files at 13, 12.29.0, 12.28.0 and 11
+  const lock = "---\nlockfileVersion: '9.0'\n\nimporters:\n\n  .:\n    packageManagerDependencies:\n      pnpm:\n        specifier: ^12\n        version: 12.28.0\n\n---\n"
+  const files = (range, mise, locked) => ({ 'e2e/playwright.config.ts': '', 'e2e/package.json': JSON.stringify({ devEngines: { packageManager: { name: 'pnpm', version: range } } }), ...(locked && { 'e2e/pnpm-lock.yaml': lock }), '.nvmrc': '22\n', 'mise.toml': `[tools]\nnode = "22"\npnpm = "${mise}"\n` })
+  const plans = [['>=12.3', '13'], ['^12', '12.29.0', true], ['^12', '12.28.0', true], ['^12', '11', true]].map((args) => planOf(fixtureRepo(files(...args))))
+
+  // When each plans
+  const steps = plans.map((plan) => plan.hand.filter(({ path }) => path === 'mise.toml').map(({ todo }) => todo))
+
+  // Then 13, 12.29.0 and the locked 12.28.0 agree, and 11 is named against the lockfile's release
+  assert.deepEqual(steps, [[], [], [], ['pins pnpm 11, but e2e/pnpm-lock.yaml pins 12.28.0. Pin pnpm = "12.28.0" in a mise.toml in e2e, or make them match, so what runs locally is what the build and the image use.']])
+})
+
 test('mise missing from the PATH is named with its install, and is no drift', () => {
   // Given an adopted Spring repo with its architecture chosen, on a machine with kotlin-lsp but no mise
   const repo = fixtureRepo({ 'api/build.gradle.kts': SPRING_BUILD, ...CHOSEN })
@@ -3502,7 +3543,7 @@ test('a mise config missing a tool a root runs is a step by hand, pinned or not,
   const hand = planOf(repo).hand.filter(({ path }) => path === 'mise.toml').map(({ todo }) => todo)
 
   // Then the JDK and pnpm are each named with the default to add, since CI installs every tool from mise
-  assert.deepEqual(hand, ['pins no java, which api runs. Add java = "temurin-21" under [tools].', 'pins no pnpm, which web runs. Add pnpm = "10" under [tools].'])
+  assert.deepEqual(hand, ['pins no java, which api runs. Add java = "temurin-21" under [tools].', 'pins no pnpm, which web runs. Add pnpm = "12" under [tools].'])
 })
 
 test('a root is judged by the nearest mise config naming each tool: its own where it has one, the top’s for the rest', () => {
@@ -3560,7 +3601,7 @@ test('a .tool-versions the project has is its mise config: no mise.toml is writt
   assert.deepEqual(plan.hand.filter(({ path }) => path === '.tool-versions').map(({ todo }) => todo), [
     'pins java temurin-21, but api/build.gradle.kts pins 25. Pin java = "temurin-25" in a mise.toml in api, or make them match, so what runs locally is what the build and the image use.',
     'pins node 22.1.0, but e2e/.nvmrc pins 20. Pin node = "20" in a mise.toml in e2e, or make them match, so what runs locally is what the build and the image use.',
-    'pins no pnpm, which e2e runs. Add the line "pnpm 10".',
+    'pins no pnpm, which e2e runs. Add the line "pnpm 12".',
   ])
 })
 

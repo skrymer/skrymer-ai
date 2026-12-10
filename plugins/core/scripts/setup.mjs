@@ -16,6 +16,7 @@ import { tmpdir } from 'node:os'
 import { basename, dirname, isAbsolute, join, relative, sep } from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 import { TOOLCHAINS, nodeVersion } from './toolchains.mjs'
+import { versionIn } from './versions.mjs'
 import { unifiedDiff } from './unified-diff.mjs'
 import { sh, words } from './shell-quote.mjs'
 import { diagramsDoc, diagramsLine, diagramsPath, diagramsTodo } from './architecture-doc.mjs'
@@ -1521,12 +1522,6 @@ function install(projectDir, [command, ...args]) {
   } finally {
     rmSync(dir, { recursive: true, force: true })
   }
-}
-
-/** The version a [range] such as `^3`, `~0.8.0` or `>=3` names first, as [major, minor], or null. */
-function versionIn(range) {
-  const match = /(\d+)(?:\.(\d+))?/.exec(range)
-  return match && [Number(match[1]), Number(match[2] ?? 0)]
 }
 
 /** Whether [version] is inside a pack's caret [range]: the same major, or the same minor below 1.0. */
