@@ -1,7 +1,8 @@
 name: Scaffold
 
 # The new-project wizard builds each stack from an answers file, and the result must build, pass
-# its tests (Playwright included) and leave setup's check reporting only the architecture to choose.
+# its tests (Playwright included) and leave setup's check reporting only the architecture to choose
+# and its diagrams to draw.
 # It runs when a change touches what scaffolds, and weekly, since the scaffolders and the versions
 # they resolve move without any change here.
 on:

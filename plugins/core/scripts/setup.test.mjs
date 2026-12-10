@@ -6,6 +6,7 @@ import { fileURLToPath } from 'node:url'
 import { spawnSync } from 'node:child_process'
 import { GIT_ENV, git, runScript } from './git-fixture.mjs'
 import { tempDir } from './temp-dir.mjs'
+import { diagramsDoc } from './architecture-doc.mjs'
 
 const SETUP = join(dirname(fileURLToPath(import.meta.url)), 'setup.mjs')
 // The release this core ships in, which setup pins a project's marketplace to.
@@ -37,6 +38,12 @@ springBoot { buildInfo() }
 
 /** An architecture ADR that records the app profile and quality attributes, as `/core:architecture` leaves one. */
 const CHOSEN_ADR = '# Architecture\n\n## App profile\n\nCRUD over forms and tables.\n\n## Quality attributes\n\n- Latency: p95 under 300 ms.\n'
+
+/** An architecture doc whose System Context and Container diagrams are drawn, as `/core:architecture` leaves one. */
+const DRAWN_DIAGRAMS = '# Architecture\n\n## System Context\n\n```mermaid\nC4Context\n  Person(clerk, "Clerk")\n  System(acme, "Acme")\n  Rel(clerk, acme, "Uses")\n```\n\n## Containers\n\n```mermaid\nflowchart TD\n  clerk[Clerk] -->|HTTPS| api[API: Kotlin]\n```\n'
+
+/** The files of an architecture `/core:architecture` chose and drew: the ADR and the diagrams. */
+const CHOSEN = { 'docs/adr/0001-architecture.md': CHOSEN_ADR, 'docs/architecture.md': DRAWN_DIAGRAMS }
 
 /** A temp repo holding each of [files], a map of repo-relative path to content. */
 function fixtureRepo(files) {
@@ -173,7 +180,7 @@ test('applying the plan writes all but the settings, which Claude Code protects,
   assert.equal(applied.status, 0, applied.stderr)
   assert.equal(
     applied.stdout,
-    'Wrote .claude/skrymer-ai.config.mjs, CLAUDE.md, CONTEXT.md, docs/adr/0001-architecture.md, api/src/test/kotlin/ArchitectureTest.kt, api/Dockerfile, api/.dockerignore, api/src/main/resources/skrymer-ai-defaults.properties, monitoring/prometheus.yml, monitoring/grafana/provisioning/datasources/prometheus.yaml, monitoring/grafana/provisioning/dashboards/dashboards.yaml, monitoring/grafana/dashboards/jvm-http.json, compose.yaml, compose.override.yaml, compose.prod.yaml, .githooks/pre-commit, .github/workflows/skrymer-ai.yml.\n' +
+    'Wrote .claude/skrymer-ai.config.mjs, CLAUDE.md, CONTEXT.md, docs/adr/0001-architecture.md, docs/architecture.md, api/src/test/kotlin/ArchitectureTest.kt, api/Dockerfile, api/.dockerignore, api/src/main/resources/skrymer-ai-defaults.properties, monitoring/prometheus.yml, monitoring/grafana/provisioning/datasources/prometheus.yaml, monitoring/grafana/provisioning/dashboards/dashboards.yaml, monitoring/grafana/dashboards/jvm-http.json, compose.yaml, compose.override.yaml, compose.prod.yaml, .githooks/pre-commit, .github/workflows/skrymer-ai.yml.\n' +
       'Left .claude/settings.json: Claude Code protects it, so write it with the Write tool and the content `plan --json` gives.\n'
   )
   assert.deepEqual(planOf(repo).changes.map((change) => change.path), ['.claude/settings.json'])
@@ -332,6 +339,7 @@ test('check reports an architecture ADR with no recorded app profile or quality 
   const recorded = fixtureRepo({ 'api/build.gradle.kts': SPRING_BUILD })
   adopt(recorded)
   writeFileSync(join(recorded, 'docs/adr/0001-architecture.md'), CHOSEN_ADR)
+  writeFileSync(join(recorded, 'docs/architecture.md'), DRAWN_DIAGRAMS)
   const bare = fixtureRepo({ 'api/build.gradle.kts': SPRING_BUILD, 'docs/adr/0001-architecture.md': '# Architecture\n\nOur own words.\n' })
   adopt(bare)
 
@@ -353,6 +361,7 @@ test('check judges the newest architecture ADR, by headings in any case, names w
     'api/build.gradle.kts': SPRING_BUILD,
     'docs/adr/0001-architecture.md': '# Architecture\n\n## App profile\n\nNot recorded.\n',
     'docs/adr/0004-architecture-v2.md': '# Architecture v2\n\n## App Profile \n\nCRUD.\n\n## quality attributes\n\n- Latency: p95 under 300 ms.\n',
+    'docs/architecture.md': DRAWN_DIAGRAMS,
   })
   adopt(newest)
   // And one whose profile is recorded but whose quality attributes section is empty, with a fenced example heading
@@ -369,6 +378,57 @@ test('check judges the newest architecture ADR, by headings in any case, names w
   assert.equal(a.stdout, 'skrymer-ai: no drift.\n')
   assert.equal(b.status, 1)
   assert.ok(b.stdout.includes('- docs/adr/0001-architecture.md: the quality attributes are not recorded, so the architecture was not chosen for this app.'), b.stdout)
+})
+
+test('a project without one gets docs/architecture.md, its System Context and Container diagrams placeholders named for the project', () => {
+  // Given a Spring Boot repo with no architecture doc
+  const repo = fixtureRepo({ 'api/build.gradle.kts': SPRING_BUILD })
+
+  // When the planner plans
+  const doc = changeTo(planOf(repo), 'docs/architecture.md')
+
+  // Then it creates the doc, each diagram a C4 placeholder under its heading, named for the repo
+  assert.equal(doc.action, 'create')
+  assert.match(doc.after, /^## System Context\n\n```mermaid\nC4Context\n[^`]*%% skrymer-ai:placeholder[^`]*```$/m)
+  assert.match(doc.after, /^## Containers\n\n```mermaid\nC4Container\n[^`]*%% skrymer-ai:placeholder[^`]*```$/m)
+  assert.ok(doc.after.includes(`title System Context of ${basename(repo)}`), doc.after)
+  assert.ok(!doc.after.includes('{{'), doc.after)
+})
+
+test('check reports placeholder diagrams with the grill that draws them, a diagram the doc lacks, and nothing once both are drawn', () => {
+  // Given an adopted repo with the placeholders, one whose doc lacks the Container diagram, and one with both drawn
+  const placeholders = fixtureRepo({ 'api/build.gradle.kts': SPRING_BUILD, 'docs/adr/0001-architecture.md': CHOSEN_ADR })
+  adopt(placeholders)
+  const lacking = fixtureRepo({ 'api/build.gradle.kts': SPRING_BUILD, ...CHOSEN, 'docs/architecture.md': DRAWN_DIAGRAMS.replace(/## Containers[^]*$/, '## Containers\n\nThe API and its database.\n') })
+  adopt(lacking)
+  const drawn = fixtureRepo({ 'api/build.gradle.kts': SPRING_BUILD, ...CHOSEN, 'docs/architecture.md': DRAWN_DIAGRAMS })
+  adopt(drawn)
+
+  // When each is checked
+  const [a, b, c] = [placeholders, lacking, drawn].map((repo) => runSetup(repo, 'check'))
+
+  // Then the placeholders are reported with the grill, the missing diagram with where it goes, and the drawn doc not at all
+  assert.deepEqual(a.stdout.trimEnd().split('\n').slice(1), ['- docs/architecture.md: the System Context and Container diagrams are placeholders. Run /core:architecture to draw them.'])
+  assert.deepEqual(b.stdout.trimEnd().split('\n').slice(1), ['- docs/architecture.md: draws no Container diagram. Add one as a Mermaid block under its "## Containers" heading.'])
+  assert.equal(c.stdout, 'skrymer-ai: no drift.\n')
+})
+
+test('an architecture doc the project has is left as written, and a heading or fence inside a code block doesn\'t count', () => {
+  // Given a repo whose doc holds both diagrams in another order, and one whose only Container heading sits inside a fence
+  const own = fixtureRepo({ 'api/build.gradle.kts': SPRING_BUILD, ...CHOSEN, 'docs/architecture.md': `# Ours\n\n## containers\n\n\`\`\`mermaid\nflowchart TD\n  a --> b\n\`\`\`\n\n## System context\n\n\`\`\`mermaid\nC4Context\n  Person(a, "A")\n\`\`\`\n` })
+  adopt(own)
+  const fenced = fixtureRepo({ 'api/build.gradle.kts': SPRING_BUILD, ...CHOSEN, 'docs/architecture.md': DRAWN_DIAGRAMS.replace(/## Containers[^]*$/, '## Notes\n\n````md\n## Containers\n\n```mermaid\nflowchart TD\n  a --> b\n```\n````\n') })
+  adopt(fenced)
+
+  // When each is planned and checked
+  const [ownPlan, fencedPlan] = [own, fenced].map(planOf)
+  const [a, b] = [own, fenced].map((repo) => runSetup(repo, 'check'))
+
+  // Then neither doc is rewritten, the first has no drift, and the second lacks its Container diagram
+  assert.equal(changeTo(ownPlan, 'docs/architecture.md'), undefined)
+  assert.equal(changeTo(fencedPlan, 'docs/architecture.md'), undefined)
+  assert.equal(a.stdout, 'skrymer-ai: no drift.\n')
+  assert.deepEqual(b.stdout.trimEnd().split('\n').slice(1), ['- docs/architecture.md: draws no Container diagram. Add one as a Mermaid block under its "## Containers" heading.'])
 })
 
 test('an architecture ADR in a project whose stacks declare no variants is not reported', () => {
@@ -423,12 +483,103 @@ test('architecture names a chosen variant its pack doesn’t declare, a half-rec
   assert.equal(b.stdout, 'No stack here declares architecture variants, so there is no architecture to choose.\n')
 })
 
+test('an empty or comment-only diagram block, one under a later H1, and one tagged otherwise than mermaid count as missing', () => {
+  // Given adopted repos whose Container section holds an empty block, a comment-only block, prose before an H1 with a block, and a block tagged Mermaid
+  const sections = [
+    '## Containers\n\n```mermaid\n```\n',
+    '## Containers\n\n```mermaid\n%% TODO\n```\n',
+    '## Containers\n\nProse only.\n\n# Appendix\n\n```mermaid\nflowchart TD\n  a --> b\n```\n',
+    '## Containers\n\n```Mermaid\nflowchart TD\n  a --> b\n```\n',
+  ]
+  const repos = sections.map((section) => {
+    const repo = fixtureRepo({ 'api/build.gradle.kts': SPRING_BUILD, ...CHOSEN, 'docs/architecture.md': DRAWN_DIAGRAMS.replace(/## Containers[^]*$/, section) })
+    adopt(repo)
+    return repo
+  })
+
+  // When each is checked
+  const outputs = repos.map((repo) => runSetup(repo, 'check').stdout)
+
+  // Then each reports the Container diagram as missing
+  for (const stdout of outputs) assert.deepEqual(stdout.trimEnd().split('\n').slice(1), ['- docs/architecture.md: draws no Container diagram. Add one as a Mermaid block under its "## Containers" heading.'])
+})
+
+test('a project keeping docs/ARCHITECTURE.md has that doc judged in place, and gets no second one', () => {
+  // Given an adopted repo whose architecture doc is upper-case and holds the placeholders
+  const repo = fixtureRepo({ 'api/build.gradle.kts': SPRING_BUILD, 'docs/adr/0001-architecture.md': CHOSEN_ADR, 'docs/ARCHITECTURE.md': diagramsDoc('acme') })
+  adopt(repo)
+
+  // When it is planned and checked
+  const plan = planOf(repo)
+  const { stdout } = runSetup(repo, 'check')
+
+  // Then no lower-case doc is planned, and the upper-case one is reported by its own name
+  assert.deepEqual(plan.changes.map(({ path }) => path).filter((path) => path.toLowerCase() === 'docs/architecture.md'), [])
+  assert.deepEqual(stdout.trimEnd().split('\n').slice(1), ['- docs/ARCHITECTURE.md: the System Context and Container diagrams are placeholders. Run /core:architecture to draw them.'])
+})
+
+test('a project folder whose name holds a replacement pattern gets that name in the diagrams verbatim', () => {
+  // Given a Spring Boot repo in a folder named with $& and $'
+  const repo = join(fixtureRepo({}), "a$&b$'c")
+  mkdirSync(join(repo, 'api'), { recursive: true })
+  writeFileSync(join(repo, 'api/build.gradle.kts'), SPRING_BUILD)
+
+  // When the planner plans
+  const doc = changeTo(planOf(repo), 'docs/architecture.md')
+
+  // Then the doc names the folder as it is
+  assert.ok(doc.after.startsWith("# Architecture of a$&b$'c\n"), doc.after.slice(0, 80))
+})
+
+test('CLAUDE.md points at the diagrams only where setup keeps them', () => {
+  // Given a Spring Boot repo, whose stack declares variants, and a Playwright-only repo, whose stack declares none
+  const spring = fixtureRepo({ 'api/build.gradle.kts': SPRING_BUILD })
+  const e2e = fixtureRepo({ 'playwright.config.ts': '' })
+
+  // When each is planned
+  const [a, b] = [spring, e2e].map((repo) => changeTo(planOf(repo), 'CLAUDE.md').after)
+
+  // Then only the Spring repo's workflow section names docs/architecture.md
+  assert.ok(a.includes('`docs/architecture.md`'), a)
+  assert.ok(!b.includes('architecture.md'), b)
+})
+
+test('architecture names an architecture doc it cannot read, with the reason', () => {
+  // Given a repo whose architecture doc can't be read
+  const repo = fixtureRepo({ 'api/build.gradle.kts': SPRING_BUILD, ...CHOSEN })
+  chmodSync(join(repo, 'docs/architecture.md'), 0o000)
+
+  // When architecture runs
+  const { status, stderr } = runSetup(repo, 'architecture')
+  chmodSync(join(repo, 'docs/architecture.md'), 0o644)
+
+  // Then it stops naming the doc and the code
+  assert.equal(status, 1)
+  assert.match(stderr, /docs\/architecture\.md cannot be read \(EACCES\)/)
+})
+
+test('architecture names the diagrams to draw: a doc to write, its placeholders, or both drawn to redraw where the choice changed them', () => {
+  // Given a repo with no architecture doc, an adopted one with the placeholders, and one with both diagrams drawn
+  const none = fixtureRepo({ 'api/build.gradle.kts': SPRING_BUILD })
+  const placeholders = fixtureRepo({ 'api/build.gradle.kts': SPRING_BUILD })
+  adopt(placeholders)
+  const drawn = fixtureRepo({ 'api/build.gradle.kts': SPRING_BUILD, ...CHOSEN })
+
+  // When architecture runs in each
+  const [a, b, c] = [none, placeholders, drawn].map((repo) => runSetup(repo, 'architecture').stdout)
+
+  // Then each names the doc and what to do with its diagrams
+  assert.match(a, /^Diagrams: none yet\. Write docs\/architecture\.md with the System Context and Container diagrams\.$/m)
+  assert.match(b, /^Diagrams: docs\/architecture\.md\. Draw the System Context and Container diagrams, now placeholders\.$/m)
+  assert.match(c, /^Diagrams: docs\/architecture\.md, drawn\. Redraw what the choice changes\.$/m)
+})
+
 test('a plan that writes the default architecture ADR offers the grill, so does one whose ADR is still not chosen, and one with a chosen ADR does not', () => {
   // Given a Spring Boot repo with no architecture ADR, one whose ADR is the unchosen default, and one whose ADR was chosen
   const fresh = fixtureRepo({ 'api/build.gradle.kts': SPRING_BUILD })
   const skipped = fixtureRepo({ 'api/build.gradle.kts': SPRING_BUILD })
   adopt(skipped)
-  const chosen = fixtureRepo({ 'api/build.gradle.kts': SPRING_BUILD, 'docs/adr/0001-architecture.md': CHOSEN_ADR })
+  const chosen = fixtureRepo({ 'api/build.gradle.kts': SPRING_BUILD, ...CHOSEN })
 
   // When each plan is printed for a person, and as JSON
   const [a, b, c] = [fresh, skipped, chosen].map((repo) => runSetup(repo, 'plan').stdout)
@@ -469,7 +620,7 @@ test('an ADR whose name or title starts with "architecture" is the architecture 
   const plans = [renamed, titled].map(planOf)
 
   // Then neither gets another
-  for (const plan of plans) assert.deepEqual(plan.changes.map((change) => change.path).filter((path) => path.startsWith('docs/')), [])
+  for (const plan of plans) assert.deepEqual(plan.changes.map((change) => change.path).filter((path) => path.startsWith('docs/adr/')), [])
 })
 
 test('the architecture ADR covers each stack the project config lists, detected or not, and names a root at the top as the project root', () => {
@@ -504,7 +655,7 @@ test('an ADR directory setup cannot read is reported, and no architecture ADR is
 
   // Then the directory is named as unreadable, and nothing is planned in it
   assert.deepEqual(plan.unreadable, [{ path: 'docs/adr', code: 'EACCES' }])
-  assert.deepEqual(plan.changes.map((change) => change.path).filter((path) => path.startsWith('docs/')), [])
+  assert.deepEqual(plan.changes.map((change) => change.path).filter((path) => path.startsWith('docs/adr/')), [])
 })
 
 test('each stack pack declares named architecture variants, one the default, each with its rules, its tested rules and what it fits', async () => {
@@ -604,7 +755,7 @@ test('a kotlin-spring root gets the starter test of the variant the architecture
   const choosing = (line) => `${CHOSEN_ADR}\n## Chosen variants\n\n${line}\n`
   const variants = (await packVariants('kotlin-spring')).map(({ name }) => name)
   const each = variants.map((name) => fixtureRepo({ 'api/build.gradle.kts': SPRING_BUILD, 'docs/adr/0001-architecture.md': choosing(`- kotlin-spring: \`${name}\`, forced by the workload.`) }))
-  const unnamed = fixtureRepo({ 'api/build.gradle.kts': SPRING_BUILD, 'docs/adr/0001-architecture.md': CHOSEN_ADR })
+  const unnamed = fixtureRepo({ 'api/build.gradle.kts': SPRING_BUILD, ...CHOSEN })
   const none = fixtureRepo({ 'api/build.gradle.kts': SPRING_BUILD })
 
   // When each plans
@@ -649,7 +800,7 @@ test('an unedited starter test of another variant than the ADR chooses is named 
 
 test('an architecture ADR setup cannot read leaves the architecture test unplanned', () => {
   // Given a Spring Boot repo whose architecture ADR no one may read
-  const repo = fixtureRepo({ 'api/build.gradle.kts': SPRING_BUILD, 'docs/adr/0001-architecture.md': CHOSEN_ADR })
+  const repo = fixtureRepo({ 'api/build.gradle.kts': SPRING_BUILD, ...CHOSEN })
   chmodSync(join(repo, 'docs/adr/0001-architecture.md'), 0o000)
 
   // When the planner plans
@@ -990,10 +1141,10 @@ test('a Dockerfile, .dockerignore or compose file the project has, edited or not
 
 test('check reports a missing Dockerfile, .dockerignore or compose file, and nothing for one the project has edited', () => {
   // Given an adopted repo whose container files are then deleted, and an adopted one whose files are then edited
-  const deleted = fixtureRepo({ 'api/build.gradle.kts': SPRING_BUILD, 'docs/adr/0001-architecture.md': CHOSEN_ADR })
+  const deleted = fixtureRepo({ 'api/build.gradle.kts': SPRING_BUILD, ...CHOSEN })
   adopt(deleted)
   for (const path of ['api/Dockerfile', 'api/.dockerignore', 'compose.yaml', 'compose.override.yaml']) rmSync(join(deleted, path))
-  const edited = fixtureRepo({ 'api/build.gradle.kts': SPRING_BUILD, 'docs/adr/0001-architecture.md': CHOSEN_ADR })
+  const edited = fixtureRepo({ 'api/build.gradle.kts': SPRING_BUILD, ...CHOSEN })
   adopt(edited)
   for (const path of ['api/Dockerfile', 'api/.dockerignore', 'compose.yaml', 'compose.override.yaml']) writeFileSync(join(edited, path), '# ours\n')
 
@@ -1141,10 +1292,10 @@ test('the R2DBC Postgres driver selects no JDBC database', () => {
 
 test('check reports a dependency the build selects that the base compose file doesn’t run, and nothing once it does', () => {
   // Given an adopted repo whose build then names Redis, and one whose own compose file runs Redis and Postgres from other images under other names
-  const added = fixtureRepo({ 'api/build.gradle.kts': SPRING_BUILD, 'docs/adr/0001-architecture.md': CHOSEN_ADR })
+  const added = fixtureRepo({ 'api/build.gradle.kts': SPRING_BUILD, ...CHOSEN })
   adopt(added)
   writeFileSync(join(added, 'api/build.gradle.kts'), springBuildWith(MARKERS.redis))
-  const own = fixtureRepo({ 'api/build.gradle.kts': springBuildWith(MARKERS.redis, MARKERS.postgres, ...FLYWAY_POSTGRES), 'docs/adr/0001-architecture.md': CHOSEN_ADR, 'docker-compose.yml': 'services:\n  cache:\n    image: valkey/valkey@sha256:abc\n  db:\n    image: postgis/postgis:17-3.5\n' })
+  const own = fixtureRepo({ 'api/build.gradle.kts': springBuildWith(MARKERS.redis, MARKERS.postgres, ...FLYWAY_POSTGRES), ...CHOSEN, 'docker-compose.yml': 'services:\n  cache:\n    image: valkey/valkey@sha256:abc\n  db:\n    image: postgis/postgis:17-3.5\n' })
   adopt(own)
 
   // When each is checked
@@ -1197,7 +1348,7 @@ test('an application class that doesn’t load the defaults gets the step by han
 
 test('a build lacking the actuator, the Prometheus registry, Docker Compose support or build info gets one step by hand naming each, and check reports it', () => {
   // Given a root whose build names a dependency service but none of them, and one naming no dependency service
-  const bare = fixtureRepo({ 'api/build.gradle.kts': `${BARE_SPRING_BUILD}dependencies {\n    testImplementation("com.lemonappdev:konsist:0.18.1")\n    runtimeOnly("org.postgresql:postgresql")\n${FLYWAY_POSTGRES.map((line) => `    ${line}\n`).join('')}}\n`, 'docs/adr/0001-architecture.md': CHOSEN_ADR })
+  const bare = fixtureRepo({ 'api/build.gradle.kts': `${BARE_SPRING_BUILD}dependencies {\n    testImplementation("com.lemonappdev:konsist:0.18.1")\n    runtimeOnly("org.postgresql:postgresql")\n${FLYWAY_POSTGRES.map((line) => `    ${line}\n`).join('')}}\n`, ...CHOSEN })
   const alone = fixtureRepo({ 'api/build.gradle.kts': `${BARE_SPRING_BUILD}dependencies {\n    testImplementation("com.lemonappdev:konsist:0.18.1")\n}\n` })
 
   // When each plans, and the first is adopted and checked
@@ -1280,7 +1431,7 @@ const todoOf = (path, plan) => plan.hand.find((step) => step.path === path)?.tod
 
 test('a root on a relational database with Flyway and its test dependencies gets the starter migration test for its database, and check reports it missing', () => {
   // Given roots on PostgreSQL and MySQL whose builds name everything the test needs
-  const postgres = fixtureRepo({ 'api/build.gradle.kts': springBuildWith(MARKERS.postgres, ...FLYWAY_POSTGRES), 'docs/adr/0001-architecture.md': CHOSEN_ADR })
+  const postgres = fixtureRepo({ 'api/build.gradle.kts': springBuildWith(MARKERS.postgres, ...FLYWAY_POSTGRES), ...CHOSEN })
   const mysqlLines = FLYWAY_POSTGRES.map((line) => line.replace('flyway-database-postgresql', 'flyway-mysql').replace('testcontainers-postgresql', 'testcontainers-mysql'))
   const mysql = fixtureRepo({ 'api/build.gradle.kts': springBuildWith(MARKERS.mysql, ...mysqlLines) })
 
@@ -1614,7 +1765,7 @@ test('an app named like a monitoring service is renumbered, and a compose file o
 
 test('check reports a monitoring file missing beside a compose file that mounts it', () => {
   // Given an adopted backend whose scrape config and dashboard are then deleted
-  const repo = fixtureRepo({ 'api/build.gradle.kts': SPRING_BUILD, 'docs/adr/0001-architecture.md': CHOSEN_ADR })
+  const repo = fixtureRepo({ 'api/build.gradle.kts': SPRING_BUILD, ...CHOSEN })
   adopt(repo)
   for (const path of ['monitoring/prometheus.yml', 'monitoring/grafana/dashboards/jvm-http.json']) rmSync(join(repo, path))
 
@@ -1692,7 +1843,7 @@ test('the production overlay publishes the backends no frontend proxies to, each
 
 test('over a base setup wrote before, the production overlay holds only the services that base defines', () => {
   // Given an adopted backend whose build then names Kafka, and whose overlay is deleted
-  const repo = fixtureRepo({ 'api/build.gradle.kts': SPRING_BUILD, 'docs/adr/0001-architecture.md': CHOSEN_ADR })
+  const repo = fixtureRepo({ 'api/build.gradle.kts': SPRING_BUILD, ...CHOSEN })
   adopt(repo)
   writeFileSync(join(repo, 'api/build.gradle.kts'), springBuildWith(MARKERS.kafka))
   rmSync(join(repo, 'compose.prod.yaml'))
@@ -1708,7 +1859,7 @@ test('over a base setup wrote before, the production overlay holds only the serv
 test('a production overlay the project has is left alone, and check reports one missing beside setup’s compose files', () => {
   // Given a backend with its own edited overlay, and an adopted backend whose overlay is then deleted
   const edited = fixtureRepo({ 'api/build.gradle.kts': SPRING_BUILD, 'compose.prod.yaml': 'services: {}\n' })
-  const deleted = fixtureRepo({ 'api/build.gradle.kts': SPRING_BUILD, 'docs/adr/0001-architecture.md': CHOSEN_ADR })
+  const deleted = fixtureRepo({ 'api/build.gradle.kts': SPRING_BUILD, ...CHOSEN })
   adopt(deleted)
   rmSync(join(deleted, 'compose.prod.yaml'))
 
@@ -1746,11 +1897,11 @@ test('an existing CLAUDE.md keeps its own text, with a stale workflow section re
   // When the planner plans
   const plan = planOf(repo)
 
-  // Then only the section is replaced, and the glossary and ADRs are left alone beside the new architecture ADR
+  // Then only the section is replaced, and the glossary and ADRs are left alone beside the new architecture ADR and diagrams
   assert.equal(changeTo(plan, 'CLAUDE.md').after, `# Acme\n\nIntro.\n\n${fresh}\n## Our rules\n`)
   assert.deepEqual(
     plan.changes.map((change) => change.path).filter((path) => path === 'CONTEXT.md' || path.startsWith('docs/')),
-    ['docs/adr/0002-architecture.md']
+    ['docs/adr/0002-architecture.md', 'docs/architecture.md']
   )
 })
 
@@ -1802,7 +1953,7 @@ test('each typed stack gets its code-intelligence plugin, once however many pack
 
 test('check reports no drift once the plan is applied and the architecture chosen', () => {
   // Given an adopted repo whose architecture ADR records the profile and quality attributes
-  const repo = fixtureRepo({ 'api/build.gradle.kts': SPRING_BUILD, 'docs/adr/0001-architecture.md': CHOSEN_ADR })
+  const repo = fixtureRepo({ 'api/build.gradle.kts': SPRING_BUILD, ...CHOSEN })
   adopt(repo)
 
   // When it is checked
@@ -1835,6 +1986,7 @@ test('check reports each drift without writing: a pending change, an unlisted ro
     '- CLAUDE.md: setup would create it.',
     '- CONTEXT.md: setup would create it.',
     '- docs/adr/0001-architecture.md: setup would create it.',
+    '- docs/architecture.md: setup would create it.',
     '- admin/.dependency-cruiser.mjs: setup would create it.',
     '- app/.dependency-cruiser.mjs: setup would create it.',
     ...['admin', 'app'].flatMap((root) => ['Dockerfile', '.dockerignore', 'nginx.conf'].map((file) => `- ${root}/${file}: setup would create it.`)),
@@ -1845,7 +1997,7 @@ test('check reports each drift without writing: a pending change, an unlisted ro
     `- admin/playwright.config.ts: ${PLAYWRIGHT_TODO}`,
     `- app/playwright.config.ts: ${PLAYWRIGHT_TODO}`,
   ])
-  assert.equal(planOf(repo).changes.length, 16)
+  assert.equal(planOf(repo).changes.length, 17)
 })
 
 test('the plan reads as the stacks found, then a diff of each change', () => {
@@ -1863,13 +2015,13 @@ test('the plan reads as the stacks found, then a diff of each change', () => {
   assert.equal(status, 0)
   assert.match(stdout, /^Stacks found:\n- kotlin-spring: api\n\n/)
   assert.match(stdout, /\n--- \/dev\/null\n\+\+\+ b\/\.claude\/skrymer-ai\.config\.mjs\n@@ -0,0 \+1,7 @@\n\+import \{ defineConfig \} from 'skrymer-ai'\n/)
-  assert.match(stdout, /\n--- a\/CLAUDE\.md\n\+\+\+ b\/CLAUDE\.md\n@@ -1 \+1,13 @@\n # Acme\n\+\n\+<!-- skrymer-ai:start -->\n/)
+  assert.match(stdout, /\n--- a\/CLAUDE\.md\n\+\+\+ b\/CLAUDE\.md\n@@ -1 \+1,14 @@\n # Acme\n\+\n\+<!-- skrymer-ai:start -->\n/)
   assert.match(stdout, /\n--- a\/api\/probity\.config\.ts\n\+\+\+ \/dev\/null\n@@ -1 \+0,0 @@\n-export default \{\}\n/)
 })
 
 test('a repo already set up plans nothing, in words', () => {
   // Given an adopted repo whose architecture was chosen
-  const repo = fixtureRepo({ 'api/build.gradle.kts': SPRING_BUILD, 'docs/adr/0001-architecture.md': CHOSEN_ADR })
+  const repo = fixtureRepo({ 'api/build.gradle.kts': SPRING_BUILD, ...CHOSEN })
   adopt(repo)
 
   // When the plan is printed for a person
@@ -1905,13 +2057,13 @@ test('a file setup cannot read, such as settings a sandbox hides, is reported wh
   assert.deepEqual(plan.unreadable, [{ path: '.claude/settings.json', code: 'EACCES' }])
   assert.deepEqual(
     plan.changes.map((change) => change.path),
-    ['.claude/skrymer-ai.config.mjs', 'CLAUDE.md', 'CONTEXT.md', 'docs/adr/0001-architecture.md', 'src/test/kotlin/ArchitectureTest.kt', 'Dockerfile', '.dockerignore', 'src/main/resources/skrymer-ai-defaults.properties', 'monitoring/prometheus.yml', 'monitoring/grafana/provisioning/datasources/prometheus.yaml', 'monitoring/grafana/provisioning/dashboards/dashboards.yaml', 'monitoring/grafana/dashboards/jvm-http.json', 'compose.yaml', 'compose.override.yaml', 'compose.prod.yaml', '.githooks/pre-commit', '.github/workflows/skrymer-ai.yml']
+    ['.claude/skrymer-ai.config.mjs', 'CLAUDE.md', 'CONTEXT.md', 'docs/adr/0001-architecture.md', 'docs/architecture.md', 'src/test/kotlin/ArchitectureTest.kt', 'Dockerfile', '.dockerignore', 'src/main/resources/skrymer-ai-defaults.properties', 'monitoring/prometheus.yml', 'monitoring/grafana/provisioning/datasources/prometheus.yaml', 'monitoring/grafana/provisioning/dashboards/dashboards.yaml', 'monitoring/grafana/dashboards/jvm-http.json', 'compose.yaml', 'compose.override.yaml', 'compose.prod.yaml', '.githooks/pre-commit', '.github/workflows/skrymer-ai.yml']
   )
 })
 
 test('check counts a file it cannot read as drift', () => {
   // Given an adopted repo, its architecture chosen, whose settings then become unreadable
-  const repo = fixtureRepo({ 'api/build.gradle.kts': SPRING_BUILD, 'docs/adr/0001-architecture.md': CHOSEN_ADR })
+  const repo = fixtureRepo({ 'api/build.gradle.kts': SPRING_BUILD, ...CHOSEN })
   adopt(repo)
   chmodSync(join(repo, '.claude', 'settings.json'), 0o000)
 
@@ -2234,7 +2386,7 @@ test('setup plans core.hooksPath and apply sets it, so the hook runs in this clo
 
 test('check reports a drifted generated block and an unset hooks path, and a re-run keeps edits outside the markers', () => {
   // Given an adopted repo, its architecture chosen, whose hook gained a line of its own, lost a generated line, and whose hooks path was unset
-  const repo = gitRepo({ 'api/build.gradle.kts': SPRING_BUILD, 'docs/adr/0001-architecture.md': CHOSEN_ADR })
+  const repo = gitRepo({ 'api/build.gradle.kts': SPRING_BUILD, ...CHOSEN })
   adoptInGit(repo)
   const generated = readFileSync(join(repo, HOOK), 'utf8')
   writeFileSync(join(repo, HOOK), `${generated.replace(/^ {2}echo .*\n/m, '')}npm run acme-secrets-scan\n`)
@@ -2257,7 +2409,7 @@ test('check reports a drifted generated block and an unset hooks path, and a re-
 
 test('a repo on husky keeps its hooks path, and setup prints the line to add to its pre-commit hook', () => {
   // Given a Spring Boot repo, its architecture chosen, whose husky pre-commit runs lint-staged, with husky's hooks path set
-  const repo = gitRepo({ 'api/build.gradle.kts': SPRING_BUILD, 'docs/adr/0001-architecture.md': CHOSEN_ADR, '.husky/pre-commit': 'npx lint-staged\n' })
+  const repo = gitRepo({ 'api/build.gradle.kts': SPRING_BUILD, ...CHOSEN, '.husky/pre-commit': 'npx lint-staged\n' })
   git(repo, 'config', '--local', 'core.hooksPath', '.husky/_')
 
   // When it is planned, adopted and checked, then checked again once the line is added

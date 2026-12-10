@@ -17,6 +17,7 @@ import { basename, dirname, isAbsolute, join, relative, sep } from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 import { TOOLCHAINS } from './toolchains.mjs'
 import { unifiedDiff } from './unified-diff.mjs'
+import { diagramsDoc, diagramsLine, diagramsPath, diagramsTodo } from './architecture-doc.mjs'
 import { ADR_DIR, NOT_RECORDED, RECORDED, adrFiles, chosenVariants, existingArchitectureAdr, nextArchitectureAdr, unrecorded } from './architecture-adr.mjs'
 import { CONFIG_PATH, STAGED, availablePacks, loadConfig, loadPack, mergeConfig, packDir, readIn } from './config.mjs'
 
@@ -33,15 +34,21 @@ const PROTECTED = new Set([SETTINGS_PATH])
 const SECTION_START = '<!-- skrymer-ai:start -->'
 const SECTION_END = '<!-- skrymer-ai:end -->'
 
-/** The CLAUDE.md section setup owns: everything between its markers is rewritten on each run. */
-const WORKFLOW_SECTION = `${SECTION_START}
+/** The CLAUDE.md line on the architecture doc at [path], which setup keeps where a stack declares variants. */
+const diagramsRule = (path) => `- The architecture's C4 diagrams live in \`${path}\`, in Mermaid. Update them in the change that adds or removes a container or an external system, or changes how two of them talk.\n`
+
+/**
+ * The CLAUDE.md section setup owns, naming the architecture doc at [diagrams] when setup keeps one:
+ * everything between its markers is rewritten on each run.
+ */
+const workflowSection = (diagrams) => `${SECTION_START}
 ## Workflow
 
 This project follows the skrymer-ai workflow. Its specifics (stack roots, TDD-gated trees, skill rules) live in \`.claude/skrymer-ai.config.mjs\`, never in the plugins.
 
 - Build test-first, one red-green cycle at a time (\`/core:tdd\`). The TDD gate judges every write to a gated file.
 - Settle a plan by talking it through (\`/core:grill-with-docs\`), not with plan mode. Terms go in \`CONTEXT.md\`, decisions in \`docs/adr/\`.
-- Turn a settled plan into an epic (\`/core:to-epic\`) and vertical-slice issues (\`/core:to-issues\`).
+${diagrams ? diagramsRule(diagrams) : ''}- Turn a settled plan into an epic (\`/core:to-epic\`) and vertical-slice issues (\`/core:to-issues\`).
 - Fix a bug by reproducing it first (\`/core:diagnose\`), and hand work over with \`/core:handoff\`.
 - Before committing, sign the change off with \`/core:feature-sign-off\`. Nothing is pushed unsigned.
 ${SECTION_END}
@@ -861,10 +868,10 @@ function missingRequired(stacks) {
   )
 }
 
-/** [before], CLAUDE.md or null, with the workflow section in place of any older copy, or appended. */
-function claudeMd(before) {
-  if (before === null) return WORKFLOW_SECTION
-  return replaceSection(before, WORKFLOW_SECTION, SECTION_START, SECTION_END) ?? `${before.trimEnd()}\n\n${WORKFLOW_SECTION}`
+/** [before], CLAUDE.md or null, with the workflow [section] in place of any older copy, or appended. */
+function claudeMd(before, section) {
+  if (before === null) return section
+  return replaceSection(before, section, SECTION_START, SECTION_END) ?? `${before.trimEnd()}\n\n${section}`
 }
 
 /** [before] with the lines from the [start] marker to the [end] marker replaced by [section], or null when it holds no such pair. */
@@ -1124,6 +1131,8 @@ async function plan(projectDir) {
   if (existing?.unreadable) unreadable.push(existing.unreadable)
   if (notChosen) hand.push(notChosen)
   const adr = variants && !existing ? architectureAdr(adrFiles(projectDir), listed, packs) : null
+  // The diagrams draw the architecture, so they are planned and judged wherever it is.
+  const diagrams = variants ? diagramsPath(projectDir) : null
   // An ADR setup can't read may choose any variant, so no starter test is planned until it can.
   const archTests = existing?.unreadable ? { tests: [], hand: [] } : architectureTests(projectDir, files, listed, packs, existing, unreadable)
   hand.push(...archTests.hand)
@@ -1142,11 +1151,19 @@ async function plan(projectDir) {
     // An existing config is the project's own code; `check` reports what it lacks instead.
     [CONFIG_PATH]: (before) => before ?? projectConfig(stacks),
     [SETTINGS_PATH]: (before) => settings(stacks, before),
-    'CLAUDE.md': claudeMd,
+    'CLAUDE.md': (before) => claudeMd(before, workflowSection(diagrams)),
     'CONTEXT.md': (before) => before ?? `# ${basename(projectDir)}\n\n## Language\n`,
     // Keeps an empty ADR directory in git; one that already holds decisions, or gets the architecture ADR, needs none.
     [join(ADR_DIR, '.gitkeep')]: (before) => before ?? (existsSync(join(projectDir, ADR_DIR)) || adr ? null : ''),
     ...(adr && { [adr.path]: (before) => before ?? adr.content }),
+    // An existing doc is judged as it is read here, and an unreadable one is reported with the other targets.
+    ...(diagrams && {
+      [diagrams]: (before) => {
+        if (before === null) return diagramsDoc(basename(projectDir))
+        hand.push(...diagramsTodo(before, diagrams))
+        return before
+      },
+    }),
     ...Object.fromEntries(archTests.tests.map(({ path, content }) => [path, (before) => before ?? content])),
     ...Object.fromEntries(Object.entries(migrationFiles).map(([path, content]) => [path, (before) => before ?? content])),
     ...Object.fromEntries(Object.entries(containerFiles).map(([path, content]) => [path, (before) => before ?? content])),
@@ -1209,6 +1226,13 @@ async function architecture(projectDir) {
   const missing = existing ? unrecorded(existing.text) : RECORDED
   const recorded = RECORDED.filter((heading) => !missing.includes(heading)).map((heading) => `the ${heading.toLowerCase()}`)
   lines.push(`Recorded: ${recorded.length === RECORDED.length ? recorded.join(' and ') : recorded.length ? `${recorded[0]} only` : 'neither the app profile nor the quality attributes'}.`)
+  const diagrams = diagramsPath(projectDir)
+  try {
+    lines.push(diagramsLine(read(projectDir, diagrams), diagrams))
+  } catch (error) {
+    if (error instanceof Unreadable) throw new SetupError(`${diagrams} cannot be read (${error.code}).`)
+    throw error
+  }
   const chosen = existing ? chosenVariants(existing.text) : {}
   for (const { pack, roots } of stacksWithVariants) {
     const { home, variants } = variantsOf(packs, pack)

@@ -48,11 +48,13 @@ test('a root\'s check that fails fails the job, the annotation naming the pack, 
   assert.match(result.stdout, /^::error title=react: react in web::sh -c exit 3 failed$/m)
 })
 
-test('only the architecture left to choose is expected from setup\'s check, and a check that crashed is not a pass', () => {
-  // Given setup's check reporting the architecture and a missing file, then crashing with no finding
+test('only the architecture left to choose and its diagrams left to draw are expected from setup\'s check, and a check that crashed is not a pass', () => {
+  // Given setup's check reporting the architecture, the placeholder diagrams, a diagram missing and a missing file, then crashing with no finding
   const drift = [
     'skrymer-ai: the project has drifted from the workflow. Run /core:setup to fix what it can.',
     '- docs/adr/0001-architecture.md: the app profile and quality attributes are not recorded, so the architecture was not chosen.',
+    '- docs/architecture.md: the System Context and Container diagrams are placeholders. Run /core:architecture to draw them.',
+    '- docs/architecture.md: draws no Container diagram. Add one as a Mermaid block under its "## Containers" heading.',
     '- CLAUDE.md is missing.',
   ].join('\n')
 
@@ -60,11 +62,11 @@ test('only the architecture left to choose is expected from setup\'s check, and 
   const problems = setupProblems(1, drift)
   const crashed = setupProblems(1, 'TypeError: x is undefined\n    at plan (setup.mjs:10:3)')
 
-  // Then only the missing file is a problem, the crash is one, and a clean or architecture-only check is none
-  assert.deepEqual(problems, ['CLAUDE.md is missing.'])
+  // Then the missing diagram and file are problems, the crash is one, and a clean or architecture-only check is none
+  assert.deepEqual(problems, ['docs/architecture.md: draws no Container diagram. Add one as a Mermaid block under its "## Containers" heading.', 'CLAUDE.md is missing.'])
   assert.match(crashed[0], /^exit 1: TypeError/)
   assert.deepEqual(setupProblems(0, 'skrymer-ai: no drift.'), [])
-  assert.deepEqual(setupProblems(1, drift.split('\n').slice(0, 2).join('\n')), [])
+  assert.deepEqual(setupProblems(1, drift.split('\n').slice(0, 3).join('\n')), [])
 })
 
 test('the wizard\'s failing step is read from its message, or its last refusal with what it lists', () => {

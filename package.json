@@ -15,6 +15,6 @@
     "leak-check": "node scripts/leak-check.mjs",
     "check": "npm run leak-check && npm test && npm run diagrams",
     "evals": "scripts/evals/run.sh",
-    "diagrams": "node plugins/core/scripts/mermaid-check.mjs README.md"
+    "diagrams": "node plugins/core/scripts/mermaid-check.mjs README.md plugins/core/reference/architecture-diagrams.md"
   }
 }

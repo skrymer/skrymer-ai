@@ -1,6 +1,6 @@
 ---
 name: architecture
-description: Grills the developer to choose the project's architecture from what the app does (its app profile) and the quality attributes it must meet (NFRs with targets), one question at a time with a recommended answer, then picks an architecture variant per stack from the packs' variants and records the choice in the architecture ADR, amending it in place. Use when the user wants to choose, revisit or record the architecture, says the app's workload or non-functional requirements changed, asks which architecture variant fits, or setup reports the architecture ADR as not chosen.
+description: Grills the developer to choose the project's architecture from what the app does (its app profile) and the quality attributes it must meet (NFRs with targets), one question at a time with a recommended answer, then picks an architecture variant per stack from the packs' variants, records the choice in the architecture ADR, amending it in place, and draws the C4 System Context and Container diagrams. Use when the user wants to choose, revisit or record the architecture, says the app's workload or non-functional requirements changed, asks which architecture variant fits, asks for the architecture diagrams to be drawn, or setup reports the architecture ADR as not chosen or the diagrams as placeholders.
 ---
 
 # Choose the architecture
@@ -18,9 +18,12 @@ Grill in the conversation, never in plan mode: the session ends by writing the A
 1. **Read what there is.** Run `node <base>/../../scripts/setup.mjs architecture` from the project
    root (`<base>` is this skill's base directory) and keep its output. It names the architecture
    ADR to amend in place, or the path to write one at. It says which of the app profile and
-   quality attributes the ADR already records, and lists each stack's variants: each one's rules
-   doc, and what it fits and doesn't. A stack it doesn't list has no variants, so leave it out.
+   quality attributes the ADR already records, what to do with the diagrams in
+   `docs/architecture.md`, and lists each stack's variants: each one's rules doc, and what it fits
+   and doesn't. A stack it doesn't list has no variants, so leave it out.
    When it says no stack declares variants, there is nothing to choose: say so, and stop.
+   When the ADR already records both and the developer doesn't want to revisit them, go straight
+   to drawing the diagrams (step 7).
    Read each variant's rules doc, the existing ADR if there is one, `CONTEXT.md` and the other
    ADRs.
 2. **Read the code before asking.** On an existing codebase, explore it first. Open with a short
@@ -76,7 +79,29 @@ Grill in the conversation, never in plan mode: the session ends by writing the A
      raised.
    Keep the ADR's opening paragraph, and say there that the variants were chosen from the app
    profile and quality attributes on today's date.
-7. **Hand back.** Say which variant each stack got and why, in one line each. If a stack's
+7. **Draw the diagrams.** In `docs/architecture.md`, draw what the script's `Diagrams:` line asks
+   for, from the code you read and the ADR you wrote, and redraw what the choice changed. When the
+   ADR already records the profile and quality attributes and the developer doesn't want to revisit
+   them, this is the only step left. Draw them as C4 in Mermaid (skrymer-ai ADR 0023):
+   - `## System Context` holds a `C4Context` block: the system, the people who use it, and each
+     external system it talks to, from the ADR's integrations and the code.
+   - `## Containers` holds a `C4Container` block: each deployable or data store inside a
+     `System_Boundary`, one per stack root, plus each database, queue or cache the build or compose
+     file names, with the external systems and people from the context diagram.
+   - Every container names its technology (`Container(api, "API", "Kotlin, Spring Boot", "…")`),
+     and every relationship its protocol (`Rel(spa, api, "Calls", "JSON/HTTPS")`).
+   - Keep each diagram to about 10–12 elements, and split one that grows past that. Where
+     `C4Container`'s fixed layout fights the diagram, draw it as a `flowchart TD` with the same
+     elements and labels, external systems grouped apart.
+   - Add a Component diagram, under its own heading, only where a container's insides need
+     explaining, and never a Code diagram.
+   - Draw nothing the code and the ADR don't show. Ask about an integration you can't place, as
+     one question with your recommended answer.
+   - Remove each `%% skrymer-ai:placeholder` line with the placeholder it marked, and keep the
+     doc's own text. Then render the doc: `node <base>/../../scripts/mermaid-check.mjs
+     docs/architecture.md`, and fix what doesn't render. Where the renderer itself can't start, say
+     so in the hand-back rather than counting the diagrams as rendered.
+8. **Hand back.** Say which variant each stack got and why, in one line each. If a stack's
    variant changed, tell the developer to run `/core:setup`: it writes the chosen variant's
    starter architecture test, and names an old starter test to replace. When setup invoked you,
    leave that out: setup goes on to apply.

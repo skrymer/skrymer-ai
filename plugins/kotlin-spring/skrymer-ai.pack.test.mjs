@@ -344,3 +344,15 @@ test('every version the scaffold adds to the build is listed in its pins, for th
   assert.deepEqual(unpinned, [])
   for (const version of pinned) assert.match(build, new RegExp(escapeRegex(version)))
 })
+
+test('the diagrams eval starts from the placeholder doc setup writes', async () => {
+  // Given the architecture-draws-the-diagrams scaffold and the doc setup writes for its project
+  const { diagramsDoc } = await import('../core/scripts/architecture-doc.mjs')
+  const scaffold = readFileSync(join(dirname(fileURLToPath(import.meta.url)), 'evals/architecture-draws-the-diagrams/scaffold.sh'), 'utf8')
+
+  // When the doc is cut out of the scaffold's heredoc
+  const embedded = scaffold.match(/cat > docs\/architecture\.md <<'MD'\n([^]*?)\nMD\n/)?.[1]
+
+  // Then it is that doc, word for word
+  assert.equal(`${embedded}\n`, diagramsDoc('initech-billing'))
+})
