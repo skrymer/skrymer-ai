@@ -28,7 +28,7 @@ export default {
       with: { name: 'playwright-report-${{ github.job }}', path: ['playwright-report', 'test-results'].map((dir) => [root, dir].filter(Boolean).join('/')).join('\n') },
     },
   ],
-  lsp: ['typescript-lsp@claude-plugins-official'],
+  lsp: [{ plugin: 'typescript-lsp@claude-plugins-official', command: 'typescript-language-server', install: 'npm install -g typescript-language-server typescript' }],
   versions: { msw: '^3', '@msw/playwright': '^0.7', '@playwright/test': '^1' },
   verify: { targets: { desktop: [1440, 900], phone: [390, 844] } },
   tdd: {

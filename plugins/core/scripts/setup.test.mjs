@@ -6,6 +6,7 @@ import { fileURLToPath } from 'node:url'
 import { spawnSync } from 'node:child_process'
 import { GIT_ENV, git, runScript } from './git-fixture.mjs'
 import { tempDir } from './temp-dir.mjs'
+import { pathWith } from './server-stubs.mjs'
 import { diagramsDoc } from './architecture-doc.mjs'
 
 const SETUP = join(dirname(fileURLToPath(import.meta.url)), 'setup.mjs')
@@ -55,9 +56,12 @@ function fixtureRepo(files) {
   return dir
 }
 
+/** The PATH the tests run setup on: this machine's, with a stub of each language server the packs' plugins run, so a check reads the same anywhere. */
+const WITH_SERVERS = pathWith(['kotlin-lsp', 'typescript-language-server'])
+
 /** Runs the planner in [repo] with [args], returning its exit status and stdout. */
 function runSetup(repo, ...args) {
-  const result = spawnSync('node', [SETUP, ...args], { cwd: repo, encoding: 'utf8' })
+  const result = spawnSync('node', [SETUP, ...args], { cwd: repo, encoding: 'utf8', env: { ...process.env, PATH: WITH_SERVERS } })
   return { status: result.status, stdout: result.stdout, stderr: result.stderr }
 }
 
@@ -2206,7 +2210,7 @@ function gitRepo(files) {
 }
 
 /** Runs the planner in a git [repo] with [args], with git kept off the developer's own config. */
-const runInGit = (repo, ...args) => runScript(SETUP, repo, args)
+const runInGit = (repo, ...args) => runScript(SETUP, repo, args, { PATH: WITH_SERVERS })
 
 /** Adopts the plan in a git [repo] as the skill does. */
 function adoptInGit(repo) {
@@ -2550,7 +2554,7 @@ else {
 
 /** Runs the planner in [repo] with [args] and the extra environment [env]. */
 function runSetupWith(repo, env, ...args) {
-  const result = spawnSync('node', [SETUP, ...args], { cwd: repo, encoding: 'utf8', env: { ...process.env, ...env } })
+  const result = spawnSync('node', [SETUP, ...args], { cwd: repo, encoding: 'utf8', env: { ...process.env, PATH: WITH_SERVERS, ...env } })
   return { status: result.status, stdout: result.stdout, stderr: result.stderr }
 }
 
@@ -3074,4 +3078,23 @@ test('an older skrymer-ai workflow without the token and concurrency blocks is r
   // Then it names the blocks to add
   assert.notEqual(check.status, 0)
   assert.match(check.out, /add the top-level permissions \(contents: read\) and concurrency blocks/)
+})
+
+
+test('a language server missing from the PATH is named with its install, and is no drift', () => {
+  // Given an adopted Spring repo with its architecture chosen, on a machine without kotlin-lsp, then with it
+  const repo = fixtureRepo({ 'api/build.gradle.kts': SPRING_BUILD, ...CHOSEN })
+  adopt(repo)
+
+  // When it is checked and planned on each
+  const without = runSetupWith(repo, { PATH: pathWith([], { isolated: true }) }, 'check')
+  const planned = runSetupWith(repo, { PATH: pathWith([], { isolated: true }) }, 'plan')
+  const withIt = runSetupWith(repo, { PATH: pathWith(['kotlin-lsp'], { isolated: true }) }, 'check')
+
+  // Then the check and the plan name kotlin-lsp and how to install it, the check still finds no drift, and nothing is named once it is there
+  assert.equal(without.status, 0, without.stdout + without.stderr)
+  assert.match(without.stdout, /^skrymer-ai: no drift\.$/m)
+  assert.match(without.stdout, /kotlin-lsp is not on the PATH, so the kotlin-lsp plugin does nothing: brew install JetBrains\/utils\/kotlin-lsp/)
+  assert.match(planned.stdout, /^Language servers:\n- kotlin-lsp is not on the PATH/m)
+  assert.equal(withIt.stdout, 'skrymer-ai: no drift.\n')
 })

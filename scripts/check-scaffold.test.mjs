@@ -69,6 +69,22 @@ test('only the architecture left to choose and its diagrams left to draw are exp
   assert.deepEqual(setupProblems(1, drift.split('\n').slice(0, 3).join('\n')), [])
 })
 
+test('the language servers the runner lacks, which setup\'s check names after its drift, are no problem', () => {
+  // Given a check reporting only the architecture, then naming a language server the runner lacks
+  const drift = [
+    'skrymer-ai: the project has drifted from the workflow. Run /core:setup to fix what it can.',
+    '- docs/adr/0001-architecture.md: the app profile and quality attributes are not recorded, so the architecture was not chosen.',
+    'This machine lacks a language server:',
+    '- kotlin-lsp is not on the PATH, so the kotlin-lsp plugin does nothing: brew install JetBrains/utils/kotlin-lsp.',
+  ].join('\n')
+
+  // When it is judged
+  const problems = setupProblems(1, drift)
+
+  // Then nothing is wrong
+  assert.deepEqual(problems, [])
+})
+
 test('the wizard\'s failing step is read from its message, or its last refusal with what it lists', () => {
   // Given a failed step after setup's own line, then a refusal listing what is missing
   const step = 'skrymer-ai: kotlin-spring lint in backend\nskrymer-ai: step 12, Commit, failed (exit 1). The project is left as it stood.'

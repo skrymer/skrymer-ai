@@ -22,6 +22,7 @@ import { fileURLToPath } from 'node:url'
 import { RECORDED } from '../plugins/core/scripts/architecture-adr.mjs'
 import { DIAGRAMS_DOC } from '../plugins/core/scripts/architecture-doc.mjs'
 import { loadConfig, loadPack, packDir, readIn } from '../plugins/core/scripts/config.mjs'
+import { SERVERS_HEADING } from '../plugins/core/scripts/language-servers.mjs'
 import { TOOLCHAINS } from '../plugins/core/scripts/toolchains.mjs'
 
 const REPO = join(dirname(fileURLToPath(import.meta.url)), '..')
@@ -47,7 +48,10 @@ const isArchitecture = (line) =>
  * reported only the architecture, else each other finding, or its output when it failed without one.
  */
 export function setupProblems(status, output) {
-  const findings = output.split('\n').filter((line) => line.startsWith('- '))
+  const lines = output.split('\n')
+  const end = lines.indexOf(SERVERS_HEADING)
+  // The language servers the runner lacks come after the drift, and are none of it.
+  const findings = (end >= 0 ? lines.slice(0, end) : lines).filter((line) => line.startsWith('- '))
   if (status === 0) return []
   if (status !== 1 || !findings.length) return [`exit ${status}: ${output.trim().split('\n').slice(-5).join('\n')}`]
   return findings.filter((line) => !isArchitecture(line)).map((line) => line.slice(2))
