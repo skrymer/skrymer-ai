@@ -21,8 +21,6 @@ const ALLOWED_GAPS = [
   'core/triage trigger',
   'core/write-a-skill behaviour',
   'core/write-a-skill trigger',
-  'web-e2e/playwright-best-practices behaviour',
-  'web-e2e/playwright-best-practices trigger',
 ]
 
 /** A repo root holding the given files, each path relative to it. */
