@@ -170,14 +170,16 @@ const inDir = (dir, command) => (dir ? `cd ${sh(dir)} && ${command}` : command)
 /**
  * The justfile: the recipe list first, as the default; with [compose], the whole app up; each of
  * [devs], `{ name, doc, dir, command }`, running a root from source; every one of [checks], `{ dir,
- * command }`, as CI runs them; and with [compose], a reset deleting the local data, which says the
- * next run under the dev profile seeds the database again when a root's dev run is [seeded].
+ * command }`, as CI runs them; each of [tools], `{ name, doc, lines }`, opening a local tool; and
+ * with [compose], a reset deleting the local data, which says the next run under the dev profile
+ * seeds the database again when a root's dev run is [seeded].
  */
-export function justfile({ compose, devs, checks, seeded = false }) {
+export function justfile({ compose, devs, tools = [], checks, seeded = false }) {
   const recipes = [
     recipe('List the recipes', 'default', ['@just --list']),
     ...(compose ? [recipe(`Build and run the whole app in Docker, as ${compose} defines it`, 'up', ['docker compose up --build'])] : []),
     ...devs.map(({ name, doc, dir, command }) => recipe(doc, name, [inDir(dir, command)])),
+    ...tools.map(({ name, doc, lines }) => recipe(doc, name, lines)),
     ...(checks.length ? [recipe("Run every root's check, as CI does", 'check', checks.map(({ dir, command }) => inDir(dir, command)))] : []),
     ...(compose ? [recipe(`Stop the app and delete its local data: the database and the monitoring volumes${seeded ? '. The next run under the dev profile seeds the database again' : ''}`, 'reset', ['docker compose down -v'])] : []),
   ]

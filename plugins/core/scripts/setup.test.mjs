@@ -34,6 +34,7 @@ dependencies {
     developmentOnly("org.springframework.boot:spring-boot-docker-compose")
     developmentOnly("org.springframework.boot:spring-boot-devtools")
     testImplementation("com.lemonappdev:konsist:0.18.1")
+    testImplementation("org.springframework.modulith:spring-modulith-starter-test")
 }
 springBoot { buildInfo() }
 `
@@ -3599,4 +3600,229 @@ test('a Spring root whose Docker Compose support a version catalog names gets th
 
   // Then the api recipe says Spring Boot starts the services
   assert.match(justfile, /^# Run api from source; Spring Boot's Docker Compose support starts the services it needs\napi:$/m)
+})
+
+/** The files of an architecture `/core:architecture` chose as [variant] for kotlin-spring, and drew. */
+const chosenAs = (variant) => ({ ...CHOSEN, 'docs/adr/0001-architecture.md': `${CHOSEN_ADR}\n## Chosen variants\n\n- kotlin-spring: \`${variant}\`, forced by the workload.\n` })
+
+test('the event-driven variant runs a broker from day one, with a topic UI behind a compose profile and a recipe that opens it', () => {
+  // Given a Spring Boot root on PostgreSQL whose build names no Kafka yet, and an ADR choosing event-driven
+  const repo = fixtureRepo({ ...chosenAs('event-driven'), 'api/build.gradle.kts': springBuildWith(MARKERS.postgres) })
+
+  // When the planner plans
+  const plan = planOf(repo)
+
+  // Then the base compose file runs Kafka, and the app connects to it and waits for it
+  const base = changeTo(plan, 'compose.yaml').after
+  assert.match(serviceIn(base, 'kafka'), /image: apache\/kafka:/)
+  assert.match(serviceIn(base, 'api'), /SPRING_KAFKA_BOOTSTRAP_SERVERS: kafka:19092/)
+  assert.match(serviceIn(base, 'api'), /kafka:\n {8}condition: service_healthy/)
+  // And the local override adds Kafbat UI under the tools profile, pinned, on the loopback, pointed at the broker
+  const kafkaUi = serviceIn(changeTo(plan, 'compose.override.yaml').after, 'kafka-ui')
+  assert.match(kafkaUi, /image: ghcr\.io\/kafbat\/kafka-ui:v\d+\.\d+\.\d+/)
+  assert.match(kafkaUi, /profiles:\n {6}- "tools"/)
+  assert.match(kafkaUi, /- "127\.0\.0\.1:8090:8080"/)
+  assert.match(kafkaUi, /KAFKA_CLUSTERS_0_BOOTSTRAPSERVERS: kafka:19092/)
+  assert.doesNotMatch(base, /kafka-ui/)
+  // And the justfile opens it with the topics recipe
+  assert.match(changeTo(plan, 'justfile').after, /# Open the topic UI, Kafbat UI, at http:\/\/localhost:8090\ntopics:\n {4}docker compose --profile tools up -d kafka-ui\n {4}@echo "Kafbat UI: http:\/\/localhost:8090"\n/)
+})
+
+test('the event-driven variant gets the outbox defaults and names the Kafka and Spring Modulith dependencies its build lacks', () => {
+  // Given a Spring Boot root on PostgreSQL whose build names no Kafka or Spring Modulith, and an ADR choosing event-driven
+  const repo = fixtureRepo({ ...chosenAs('event-driven'), 'api/build.gradle.kts': springBuildWith(MARKERS.postgres) })
+
+  // When the planner plans
+  const plan = planOf(repo)
+
+  // Then the defaults republish outstanding events on restart and delete completed publications
+  const defaults = changeTo(plan, `api/${DEFAULTS}`).after
+  assert.match(defaults, /^spring\.modulith\.events\.republish-outstanding-events-on-restart=true$/m)
+  assert.match(defaults, /^spring\.modulith\.events\.completion-mode=delete$/m)
+  // And a step by hand names the broker client, the registry, the externalization and the BOM
+  const step = plan.hand.find(({ path, todo }) => path === 'api/build.gradle.kts' && /spring-modulith-starter-jdbc/.test(todo))
+  assert.ok(step, JSON.stringify(plan.hand))
+  for (const line of ['implementation("org.springframework.boot:spring-boot-starter-kafka")', 'implementation("org.springframework.modulith:spring-modulith-starter-jdbc")', 'runtimeOnly("org.springframework.modulith:spring-modulith-events-kafka")', 'mavenBom("org.springframework.modulith:spring-modulith-bom:2.2.0")']) assert.ok(step.todo.includes(line), step.todo)
+})
+
+test('the layered variant brings nothing beyond the stack default', () => {
+  // Given a Spring Boot root on PostgreSQL, and an ADR choosing layered
+  const repo = fixtureRepo({ ...chosenAs('layered'), 'api/build.gradle.kts': springBuildWith(MARKERS.postgres) })
+
+  // When the planner plans
+  const plan = planOf(repo)
+
+  // Then no broker, topic UI, outbox default, Modulith step or Documenter suggestion appears
+  assert.doesNotMatch(changeTo(plan, 'compose.yaml').after, /kafka/)
+  assert.doesNotMatch(changeTo(plan, 'compose.override.yaml').after, /kafka-ui/)
+  assert.doesNotMatch(changeTo(plan, `api/${DEFAULTS}`).after, /modulith/)
+  assert.ok(![...plan.hand, ...plan.suggested].some(({ todo }) => /modulith/i.test(todo)), JSON.stringify([...plan.hand, ...plan.suggested]))
+})
+
+/** A Spring Boot application class in the package com.acme.shop, as Initializr writes one. */
+const APP_CLASS = 'package com.acme.shop\n\nimport org.springframework.boot.autoconfigure.SpringBootApplication\n\n@SpringBootApplication\nclass ShopApplication\n'
+
+test('the domain-modules variant suggests Spring Modulith\'s module docs, and writes their test once the build names Modulith\'s test starter', () => {
+  // Given a root without Modulith's test starter, and one with it, each with an application class, under the default variant
+  const app = { 'api/src/main/kotlin/com/acme/shop/ShopApplication.kt': APP_CLASS }
+  const bare = fixtureRepo({ ...CHOSEN, 'api/build.gradle.kts': SPRING_BUILD.replace(/^.*spring-modulith-starter-test.*\n/m, ''), ...app })
+  const named = fixtureRepo({ ...CHOSEN, 'api/build.gradle.kts': SPRING_BUILD, ...app })
+
+  // When the planner plans each
+  const [without, with_] = [bare, named].map(planOf)
+
+  // Then the first is suggested the test starter, as no drift, and gets no test
+  const starter = 'testImplementation("org.springframework.modulith:spring-modulith-starter-test")'
+  assert.ok(without.suggested.some(({ path, todo }) => path === 'api/build.gradle.kts' && todo.includes(starter) && todo.includes('mavenBom("org.springframework.modulith:spring-modulith-bom:2.2.0")')), JSON.stringify(without.suggested))
+  assert.ok(!without.changes.some(({ path }) => /ModuleDocumentationTest/.test(path)))
+  // And the second gets the Documenter test in the application's package, documenting its modules without verifying them
+  const test_ = changeTo(with_, 'api/src/test/kotlin/com/acme/shop/ModuleDocumentationTest.kt')
+  assert.equal(test_?.action, 'create')
+  assert.match(test_.after, /^package com\.acme\.shop$/m)
+  assert.match(test_.after, /ApplicationModules\.of\(ShopApplication::class\.java\)/)
+  assert.match(test_.after, /Documenter\(modules\)/)
+  assert.doesNotMatch(test_.after, /verify\(\)/)
+  assert.ok(!with_.suggested.some(({ todo }) => /modulith/i.test(todo)))
+})
+
+test('a Documenter test of the project\'s own anywhere in its test sources gets no second one', () => {
+  // Given a root naming Modulith's test starter, with its own Documenter test in another folder
+  const repo = fixtureRepo({
+    ...CHOSEN,
+    'api/build.gradle.kts': SPRING_BUILD,
+    'api/src/main/kotlin/com/acme/shop/ShopApplication.kt': APP_CLASS,
+    'api/src/test/kotlin/docs/Docs.kt': 'package docs\n\nclass Docs { fun write() = Documenter(ApplicationModules.of(ShopApplication::class.java)).writeDocumentation() }\n',
+  })
+
+  // When the planner plans
+  const plan = planOf(repo)
+
+  // Then no Documenter test is planned
+  assert.ok(!plan.changes.some(({ path }) => /ModuleDocumentationTest/.test(path)))
+})
+
+test('choosing event-driven after setup brings each piece of its dev environment as a step by hand where setup never rewrites the file', () => {
+  // Given a project set up under the default variant, whose ADR now chooses event-driven
+  const repo = fixtureRepo({ ...CHOSEN, 'api/build.gradle.kts': springBuildWith(MARKERS.postgres) })
+  adopt(repo)
+  writeFileSync(join(repo, 'docs/adr/0001-architecture.md'), chosenAs('event-driven')['docs/adr/0001-architecture.md'])
+
+  // When the project is checked
+  const { status, stdout } = runSetup(repo, 'check')
+
+  // Then the check fails, naming the broker, the topic UI, its recipe and the outbox defaults
+  assert.equal(status, 1)
+  assert.match(stdout, /compose\.yaml: api's build names kafka, which this file doesn't run/)
+  assert.match(stdout, /compose\.override\.yaml: add a kafka-ui service/)
+  assert.match(stdout, /justfile: add the topics recipe/)
+  assert.match(stdout, /skrymer-ai-defaults\.properties: add spring\.modulith\.events\.republish-outstanding-events-on-restart=true/)
+})
+
+test('the event-driven outbox names the registry starter of the root\'s database, and a root with none is told the outbox needs one', () => {
+  // Given event-driven roots on PostgreSQL, on MongoDB, and on no database
+  const [postgres, mongo, none] = [[MARKERS.postgres], [MARKERS.mongodb], []].map((lines) => fixtureRepo({ ...chosenAs('event-driven'), 'api/build.gradle.kts': springBuildWith(...lines) }))
+
+  // When each plans
+  const steps = [postgres, mongo, none].map((repo) => planOf(repo).hand.filter(({ path }) => path === 'api/build.gradle.kts').map(({ todo }) => todo).join('\n'))
+
+  // Then PostgreSQL gets the JDBC registry, MongoDB the MongoDB one, and the root with no database a step saying the outbox needs one
+  assert.match(steps[0], /spring-modulith-starter-jdbc/)
+  assert.doesNotMatch(steps[0], /spring-modulith-starter-mongodb/)
+  assert.match(steps[1], /implementation\("org\.springframework\.modulith:spring-modulith-starter-mongodb"\)/)
+  assert.doesNotMatch(steps[1], /spring-modulith-starter-jdbc/)
+  assert.match(steps[2], /the outbox needs a database/)
+  assert.doesNotMatch(steps[2], /spring-modulith-starter-(?:jdbc|mongodb)/)
+})
+
+test('on Java 25 the AOT training run is kept off Spring Modulith\'s event publication registry', () => {
+  // Given Java 25 event-driven roots whose builds name the JDBC registry on PostgreSQL, and the MongoDB registry on MongoDB
+  const jdbc = 'implementation("org.springframework.modulith:spring-modulith-starter-jdbc")'
+  const mongodb = 'implementation("org.springframework.modulith:spring-modulith-starter-mongodb")'
+  const [relational, document] = [[MARKERS.postgres, jdbc], [MARKERS.mongodb, mongodb]].map((lines) => fixtureRepo({ ...chosenAs('event-driven'), 'api/build.gradle.kts': `${springBuildWith(...lines)}kotlin { jvmToolchain(25) }\n` }))
+
+  // When each plans
+  const train = (repo) => changeTo(planOf(repo), 'api/Dockerfile').after.split('\n').find((line) => line.includes('AOTCacheOutput'))
+  const [a, b] = [relational, document].map(train)
+
+  // Then neither republishes outstanding events while training, which would query the registry
+  for (const line of [a, b]) assert.ok(line.includes(' -Dspring.modulith.events.republish-outstanding-events-on-restart=false '), line)
+  // And the JDBC registry, which asks the database its type as the context refreshes, is left out of the training run
+  assert.ok(a.includes(' -Dspring.autoconfigure.exclude=org.springframework.modulith.events.config.EventPublicationAutoConfiguration,org.springframework.modulith.events.jdbc.JdbcEventPublicationAutoConfiguration '), a)
+  assert.doesNotMatch(b, /autoconfigure\.exclude/)
+})
+
+test('the module docs test waits for the root\'s own build to name Modulith\'s test starter, not another root\'s', () => {
+  // Given two domain-modules roots with application classes, only the first of which names Modulith's test starter
+  const repo = fixtureRepo({
+    ...CHOSEN,
+    'api/build.gradle.kts': SPRING_BUILD,
+    'api/src/main/kotlin/com/acme/shop/ShopApplication.kt': APP_CLASS,
+    'admin/build.gradle.kts': SPRING_BUILD.replace(/^.*spring-modulith-starter-test.*\n/m, ''),
+    'admin/src/main/kotlin/com/acme/shop/ShopApplication.kt': APP_CLASS,
+  })
+
+  // When the planner plans
+  const plan = planOf(repo)
+
+  // Then only the first gets the test
+  assert.equal(changeTo(plan, 'api/src/test/kotlin/com/acme/shop/ModuleDocumentationTest.kt')?.action, 'create')
+  assert.equal(changeTo(plan, 'admin/src/test/kotlin/com/acme/shop/ModuleDocumentationTest.kt'), undefined)
+  // And the second is suggested the starter in its own build
+  assert.ok(plan.suggested.some(({ path, todo }) => path === 'admin/build.gradle.kts' && /spring-modulith-starter-test/.test(todo)), JSON.stringify(plan.suggested))
+})
+
+test('the module docs test documents the class the annotation is on, past a KDoc that mentions a class', () => {
+  // Given a root naming Modulith's test starter whose application class has a KDoc after its annotation
+  const app = 'package com.acme.shop\n\nimport org.springframework.boot.autoconfigure.SpringBootApplication\n\n@SpringBootApplication(scanBasePackages = ["com.acme"])\n/** Boots the shop: every module class lives under this package. */\n// The entry point.\n@Suppress("unused")\nopen class ShopApplication\n'
+  const repo = fixtureRepo({ ...CHOSEN, 'api/build.gradle.kts': SPRING_BUILD, 'api/src/main/kotlin/com/acme/shop/ShopApplication.kt': app })
+
+  // When the planner plans
+  const test_ = changeTo(planOf(repo), 'api/src/test/kotlin/com/acme/shop/ModuleDocumentationTest.kt')
+
+  // Then the test documents ShopApplication
+  assert.match(test_?.after ?? '', /ApplicationModules\.of\(ShopApplication::class\.java\)/)
+})
+
+test('a topic UI in the project\'s own compose file doesn\'t count as running the broker', () => {
+  // Given an event-driven root on no database, and a compose file of the project's own running only Kafbat UI
+  const repo = fixtureRepo({
+    ...chosenAs('event-driven'),
+    'api/build.gradle.kts': SPRING_BUILD,
+    'compose.yaml': 'services:\n  kafka-ui:\n    image: ghcr.io/kafbat/kafka-ui:v1.5.1\n',
+  })
+
+  // When the planner plans
+  const plan = planOf(repo)
+
+  // Then a step by hand says the file doesn't run Kafka
+  assert.ok(plan.hand.some(({ path, todo }) => path === 'compose.yaml' && /names kafka, which this file doesn't run/.test(todo)), JSON.stringify(plan.hand))
+})
+
+test('the topic UI takes a host port no app has, however many apps there are', () => {
+  // Given eleven event-driven Spring Boot roots, whose apps take host ports 8080 to 8090
+  const roots = Array.from({ length: 11 }, (_, i) => `app${String(i).padStart(2, '0')}`)
+  const repo = fixtureRepo({ ...chosenAs('event-driven'), ...Object.fromEntries(roots.map((root) => [`${root}/build.gradle.kts`, SPRING_BUILD])) })
+
+  // When the planner plans
+  const override = changeTo(planOf(repo), 'compose.override.yaml').after
+
+  // Then Kafbat UI's host port is none of theirs
+  const published = (name) => /"127\.0\.0\.1:(\d+):\d+"/.exec(serviceIn(override, name))[1]
+  const apps = roots.map(published)
+  assert.ok(apps.includes('8090'), apps.join(' '))
+  assert.ok(!apps.includes(published('kafka-ui')), published('kafka-ui'))
+})
+
+test('a root the image can\'t run brings no dependency service of its own', () => {
+  // Given a root that runs, and one that only imports Spring Boot's BOM and names MongoDB
+  const repo = fixtureRepo({
+    'api/build.gradle.kts': SPRING_BUILD,
+    'lib/build.gradle.kts': `dependencies {\n    implementation(platform("org.springframework.boot:spring-boot-dependencies:4.0.0"))\n    ${MARKERS.mongodb}\n}\n`,
+  })
+
+  // When the planner plans
+  const base = changeTo(planOf(repo), 'compose.yaml').after
+
+  // Then compose runs no MongoDB
+  assert.equal(serviceIn(base, 'mongodb'), null)
 })
