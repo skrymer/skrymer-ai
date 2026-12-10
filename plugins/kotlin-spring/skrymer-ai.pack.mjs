@@ -46,7 +46,8 @@ const READINESS = {
  * and `test` runs one named test, for the sign-off's red-proof recorder; a stack's own `check`,
  * `lint` or `test` replaces the pack's. `ci` gives the GitHub Actions steps a CI job takes in
  * the root before its `check`: the JDK the build's toolchain names, else 21, and Gradle with its
- * cache.
+ * cache. `tools` are what `/core:setup`'s mise.toml pins for the root, each with the build file that
+ * pins it, and `dev` the justfile's recipe running the root from source (ADR 0026).
  * `architectures` are the stack's architecture variants: each one's name, title and the doc stating
  * its rules, its starter Konsist test (`template`) and the rules (by their bold lead-in) that test
  * enforces, and the app profiles and quality attributes it fits and doesn't, which
@@ -211,6 +212,20 @@ export default {
   // Spring Tools, for its config validation and Spring versions: it indexes no Kotlin (ADR 0024).
   plugins: ['spring-tools@spring-tools-marketplace'],
   marketplaces: { 'spring-tools-marketplace': { source: 'url', url: 'https://cdn.spring.io/spring-tools/release/claude-plugins/marketplace.json' } },
+  // The JDK mise.toml pins, at the version the Gradle toolchain pins (ADR 0026).
+  tools: (read) => {
+    const pin = javaToolchain(read)
+    return [{ name: 'java', version: `temurin-${pin?.version ?? DEFAULT_JAVA}`, ...(pin && { pin }) }]
+  },
+  // The justfile's recipe running the root from source.
+  dev: {
+    run: ['./gradlew', 'bootRun'],
+    // Compose support named in any Gradle file or version catalog in the project counts, as for the monitoring step by hand.
+    doc: ({ name, files, read }) =>
+      files.some((file) => GRADLE_FILES.test(file) && /spring-boot-docker-compose/.test(read(file) ?? ''))
+        ? `Run ${name} from source; Spring Boot's Docker Compose support starts the services it needs`
+        : `Run ${name} from source`,
+  },
   check: [['./gradlew', 'build']],
   lint: [['./gradlew', 'detekt']],
   ci: (root, read) => [
@@ -584,11 +599,18 @@ const DEPENDENCIES = [
   },
 ]
 
-/** The Java version a root's Gradle build gives its toolchain, as text, else '21'. */
-function javaVersion(read) {
-  const build = read('build.gradle.kts') ?? read('build.gradle') ?? ''
-  return /jvmToolchain\(\s*(\d+)|JavaLanguageVersion\.of\(\s*(\d+)|JavaVersion\.VERSION_(\d+)/.exec(build)?.slice(1).find(Boolean) ?? '21'
+/** The Java version a root runs when its Gradle build gives its toolchain none. */
+const DEFAULT_JAVA = '21'
+
+/** The Java version a root's Gradle build gives its toolchain, as text, and the build file giving it, or null. */
+function javaToolchain(read) {
+  const file = BUILD_FILES.find((name) => read(name) !== null)
+  const version = file && /jvmToolchain\(\s*(\d+)|JavaLanguageVersion\.of\(\s*(\d+)|JavaVersion\.VERSION_(\d+)/.exec(read(file))?.slice(1).find(Boolean)
+  return version ? { file, version } : null
 }
+
+/** The Java version a root's Gradle build gives its toolchain, as text, else the default. */
+const javaVersion = (read) => javaToolchain(read)?.version ?? DEFAULT_JAVA
 
 /**
  * The pitest target globs for scoped Kotlin [files], read with [read]. A file's declarations

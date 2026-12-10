@@ -9,7 +9,8 @@
  * root), `lint` (what the pre-commit hook runs when the root has staged files) and `test` (one
  * named test, for the sign-off's red-proof recorder), are written for pnpm: the `node` toolchain
  * runs them through the root's own package manager, gives a CI job its setup steps, and runs
- * lint-staged at pre-commit when the root configures it. A stack's own `format`, `check`,
+ * lint-staged at pre-commit when the root configures it, and `dev`, the justfile's recipe running
+ * the root's dev server (ADR 0026), goes through it too. A stack's own `format`, `check`,
  * `lint` or `test` replaces the pack's and runs as written. A root on shadcn/ui (a `components.json`)
  * gets shadcn's own skill, installed from upstream at its latest (ADR 0015), and the TDD gate leaves
  * the components shadcn copies in alone.
@@ -117,6 +118,8 @@ export default {
     ['pnpm', 'test'],
     DEPENDENCY_CRUISER,
   ],
+  // The justfile's recipe running the root's dev server (ADR 0026).
+  dev: { run: ['pnpm', 'dev'], doc: ({ name }) => `Run ${name}'s dev server` },
   lint: (read) => (usesFlatConfig(read) ? [['pnpm', 'exec', 'eslint', '--no-warn-ignored', '{staged}']] : [['pnpm', 'lint']]),
   tdd: {
     files: SOURCE,

@@ -15,10 +15,12 @@ import { chmodSync, closeSync, existsSync, mkdirSync, mkdtempSync, openSync, rea
 import { tmpdir } from 'node:os'
 import { basename, dirname, isAbsolute, join, relative, sep } from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
-import { TOOLCHAINS } from './toolchains.mjs'
+import { TOOLCHAINS, nodeVersion } from './toolchains.mjs'
 import { unifiedDiff } from './unified-diff.mjs'
+import { sh, words } from './shell-quote.mjs'
 import { diagramsDoc, diagramsLine, diagramsPath, diagramsTodo } from './architecture-doc.mjs'
-import { SERVERS_HEADING, missingServers } from './language-servers.mjs'
+import { MACHINE_HEADING, MISE, missingCommands } from './machine.mjs'
+import { MISE_CONFIGS, JUSTFILES, devLoopRule, justfile, justfileIn, miseDisagreements, miseToml, recipeName } from './dev-loop.mjs'
 import { ADR_DIR, NOT_RECORDED, RECORDED, adrFiles, chosenVariants, existingArchitectureAdr, nextArchitectureAdr, unrecorded } from './architecture-adr.mjs'
 import { CONFIG_PATH, STAGED, availablePacks, loadConfig, loadPack, mergeConfig, packDir, readIn } from './config.mjs'
 
@@ -39,15 +41,15 @@ const SECTION_END = '<!-- skrymer-ai:end -->'
 const diagramsRule = (path) => `- The architecture's C4 diagrams live in \`${path}\`, in Mermaid. Update them in the change that adds or removes a container or an external system, or changes how two of them talk.\n`
 
 /**
- * The CLAUDE.md section setup owns, naming the architecture doc at [diagrams] when setup keeps one:
- * everything between its markers is rewritten on each run.
+ * The CLAUDE.md section setup owns, naming the architecture doc at [diagrams] when setup keeps one,
+ * and the dev loop's line ([devLoop]): everything between its markers is rewritten on each run.
  */
-const workflowSection = (diagrams) => `${SECTION_START}
+const workflowSection = (diagrams, devLoop = '') => `${SECTION_START}
 ## Workflow
 
 This project follows the skrymer-ai workflow. Its specifics (stack roots, TDD-gated trees, skill rules) live in \`.claude/skrymer-ai.config.mjs\`, never in the plugins.
 
-- Build test-first, one red-green cycle at a time (\`/core:tdd\`). The TDD gate judges every write to a gated file.
+${devLoop}- Build test-first, one red-green cycle at a time (\`/core:tdd\`). The TDD gate judges every write to a gated file.
 - Settle a plan by talking it through (\`/core:grill-with-docs\`), not with plan mode. Terms go in \`CONTEXT.md\`, decisions in \`docs/adr/\`.
 ${diagrams ? diagramsRule(diagrams) : ''}- Turn a settled plan into an epic (\`/core:to-epic\`) and vertical-slice issues (\`/core:to-issues\`).
 - Fix a bug by reproducing it first (\`/core:diagnose\`), and hand work over with \`/core:handoff\`.
@@ -414,8 +416,9 @@ services:
  * for one it has, a dependency it doesn't run goes to [hand]. A root whose pack `declines` it, as
  * one the image can't run, gets the pack's step by hand instead. Returns the `files`, and each
  * app's image, `{ pack, root, dockerfile }` with its root from the repo's top, for its CI job to build.
+ * A root's toolchain comes from [chainAt], the plan's one per root.
  */
-function containers(projectDir, stacks, packs, place, hand) {
+function containers(projectDir, stacks, packs, place, hand, chainAt) {
   const files = {}
   const images = []
   const apps = []
@@ -440,7 +443,7 @@ function containers(projectDir, stacks, packs, place, hand) {
       const wanted = root ? root.toLowerCase().replace(/[^a-z0-9_-]+/g, '-') : name
       let unique = wanted
       for (let n = 2; apps.some((app) => app.name === unique); n++) unique = `${wanted}-${n}`
-      const chain = TOOLCHAINS[fragment.toolchain]?.at(fromTop(place.offset, root), join(projectDir, root), place.top)
+      const chain = chainAt(fragment.toolchain, root)
       const declined = container.declines?.(read, { root: fromTop(place.offset, root), lockfile: chain?.lockfile })
       if (declined) {
         hand.push({ path: join(root, declined.path), todo: declined.todo })
@@ -545,6 +548,57 @@ function containers(projectDir, stacks, packs, place, hand) {
   return { files, images }
 }
 
+/**
+ * The dev loop at the repo's top (from [place], ADR 0026): the mise config and the justfile the
+ * project keeps or gets, as paths from [projectDir], and the `targets` writing each it lacks. The
+ * mise config pins each tool the listed [stacks]' packs and each root's toolchain ([chainAt]) name,
+ * the first exact pin winning, else the first root's default; one the project has is judged against
+ * the roots' exact pins, each disagreement going to [hand]. The justfile runs the app in compose
+ * when the top has a compose file or gets one ([containerFiles]), each root whose pack has a `dev`
+ * command from source, its doc read from the project's [files], and each root's check from the
+ * [config]. Neither is written while no stack names a tool.
+ */
+function devLoop(projectDir, files, stacks, packs, config, place, containerFiles, hand, chainAt) {
+  const at = (name) => relative(projectDir, join(place.top, name))
+  const tools = []
+  const devs = []
+  const taken = new Set(['default', 'up', 'check', 'reset'])
+  for (const { pack, roots } of stacks) {
+    const fragment = packs.find(({ name }) => name === pack)?.fragment
+    if (!fragment) continue
+    for (const root of roots) {
+      const read = readIn(join(projectDir, root))
+      const top = fromTop(place.offset, root)
+      const chain = chainAt(fragment.toolchain, root)
+      // A pack's pin is in its root, a toolchain's from the top: both are named from the project.
+      const packTools = (fragment.tools?.(read) ?? []).map((tool) => (tool.pin ? { ...tool, pin: { ...tool.pin, file: join(root, tool.pin.file) } } : tool))
+      const chainTools = (chain?.tools() ?? []).map((tool) => (tool.pin ? { ...tool, pin: { ...tool.pin, file: at(tool.pin.file) } } : tool))
+      tools.push(...packTools, ...chainTools)
+      if (fragment.dev) {
+        const name = recipeName(top, pack, taken)
+        devs.push({ name, doc: fragment.dev.doc({ name, files, read: readIn(projectDir) }), dir: top, command: words(chain ? chain.command(fragment.dev.run) : fragment.dev.run) })
+      }
+    }
+  }
+  if (!tools.length) return { targets: {} }
+  const targets = {}
+  const ownMise = MISE_CONFIGS.find((name) => existsSync(join(place.top, name)))
+  const mise = at(ownMise ?? MISE_CONFIGS[0])
+  targets[mise] = (before) => {
+    if (before === null) return miseToml(tools)
+    hand.push(...miseDisagreements(before, tools, mise).map((todo) => ({ path: mise, todo })))
+    return before
+  }
+  const ownJust = justfileIn(place.top)
+  const just = at(ownJust ?? JUSTFILES[0])
+  if (!ownJust) {
+    const compose = COMPOSE_BASES.find((name) => existsSync(join(place.top, name)) || containerFiles[at(name)])
+    const checks = (config?.check ?? []).flatMap(({ root, run }) => run.map((command) => ({ dir: fromTop(place.offset, root), command: words(command) })))
+    targets[just] = (before) => before ?? justfile({ compose, devs, checks })
+  }
+  return { mise, just, targets }
+}
+
 /** [name] as an environment variable's name: upper case, with anything but letters and digits as `_`, and never a leading digit, which compose's interpolation refuses. */
 const envName = (name) => name.toUpperCase().replace(/[^A-Z0-9]+/g, '_').replace(/^(?=\d)/, 'APP_')
 
@@ -594,18 +648,7 @@ function productionOverlay(apps, dependencies, monitored, upstreams, defined) {
  * The Node major the toolchain's [file] (from the repo's [top]) pins: a version file's first number,
  * or a package.json's volta pin; undefined when there is none, or it names no number (`lts/*`).
  */
-function nodeMajor(top, file) {
-  if (!file) return undefined
-  let text = readIn(top)(file) ?? ''
-  if (basename(file) === 'package.json') {
-    try {
-      text = JSON.parse(text).volta?.node ?? ''
-    } catch {
-      return undefined
-    }
-  } else if (basename(file) === '.tool-versions') text = /^node(?:js)?\s+(\S+)/m.exec(text)?.[1] ?? ''
-  return /^\s*v?(\d+)/.exec(text)?.[1]
-}
+const nodeMajor = (top, file) => (file ? /^(\d+)/.exec(nodeVersion(top, file) ?? '')?.[1] : undefined)
 
 /**
  * The monitoring stack compose runs once an app exposes metrics: Prometheus scraping each such app,
@@ -1054,9 +1097,6 @@ function scalar(value) {
   return plain && !other ? value : JSON.stringify(value)
 }
 
-/** [word] as the shell reads it back: bare when it is safe, else single-quoted. */
-const sh = (word) => (/^[\w./=:@%+,-]+$/.test(word) ? word : `'${word.replaceAll("'", "'\\''")}'`)
-const words = (command) => command.map(sh).join(' ')
 
 /** `git [args]` in [cwd], kept to its output, or null when git fails. */
 function gitIn(cwd, ...args) {
@@ -1123,13 +1163,19 @@ async function plan(projectDir) {
   const config = await mergedConfig(projectDir, stacks)
   // The hook and workflow run from the repo's top, so each root is named from there.
   const place = placement(projectDir)
+  // Each root's toolchain, built once and shared by its CI job, its container and the dev loop.
+  const chains = new Map()
+  const chainAt = (toolchain, root) => {
+    const key = `${toolchain}\0${root}`
+    if (!chains.has(key)) chains.set(key, TOOLCHAINS[toolchain]?.at(fromTop(place.offset, root), join(projectDir, root), place.top))
+    return chains.get(key)
+  }
   const lint = (config?.lint ?? []).map((stack) => ({ ...stack, root: fromTop(place.offset, stack.root) }))
   const jobs = (config?.check ?? []).map((stack) => {
     const fragment = packs.find(({ name }) => name === stack.pack)?.fragment
-    const toolchain = TOOLCHAINS[fragment?.toolchain]
     const root = fromTop(place.offset, stack.root)
     const read = readIn(join(projectDir, stack.root))
-    const chain = toolchain?.at(root, join(projectDir, stack.root), place.top)
+    const chain = chainAt(fragment?.toolchain, stack.root)
     // A pack's own steps come after its toolchain's; a step's command written for pnpm runs through the root's package manager.
     const own = (steps = []) => steps.map((step) => (Array.isArray(step.run) ? { ...step, run: words(chain ? chain.command(step.run) : step.run) } : step))
     // A root with no package.json of its own, such as an e2e folder holding only a Playwright config, installs where one is.
@@ -1161,7 +1207,8 @@ async function plan(projectDir) {
   // Each containerised root's CI job builds its image after its check, so a broken Dockerfile fails
   // the build before a deploy finds it; it pushes none. BuildKit, which the Dockerfiles' cache mounts
   // need, is Docker Engine's default builder (https://docs.docker.com/build/buildkit/).
-  const { files: containerFiles, images } = containers(projectDir, listed, packs, place, hand)
+  const { files: containerFiles, images } = containers(projectDir, listed, packs, place, hand, chainAt)
+  const loop = devLoop(projectDir, files, listed, packs, config, place, containerFiles, hand, chainAt)
   const withImage = (job) => {
     const image = images.find(({ pack, root }) => pack === job.pack && root === job.root)
     const args = (image?.buildArgs ?? []).map(([name, kind]) => `--build-arg ${name}="${BUILD_ARGS[kind].ci}" `).join('')
@@ -1171,7 +1218,7 @@ async function plan(projectDir) {
     // An existing config is the project's own code; `check` reports what it lacks instead.
     [CONFIG_PATH]: (before) => before ?? projectConfig(stacks),
     [SETTINGS_PATH]: (before) => settings(stacks, packs, before),
-    'CLAUDE.md': (before) => claudeMd(before, workflowSection(diagrams)),
+    'CLAUDE.md': (before) => claudeMd(before, workflowSection(diagrams, devLoopRule(loop.mise, loop.just))),
     'CONTEXT.md': (before) => before ?? `# ${basename(projectDir)}\n\n## Language\n`,
     // Keeps an empty ADR directory in git; one that already holds decisions, or gets the architecture ADR, needs none.
     [join(ADR_DIR, '.gitkeep')]: (before) => before ?? (existsSync(join(projectDir, ADR_DIR)) || adr ? null : ''),
@@ -1187,6 +1234,7 @@ async function plan(projectDir) {
     ...Object.fromEntries(archTests.tests.map(({ path, content }) => [path, (before) => before ?? content])),
     ...Object.fromEntries(Object.entries(migrationFiles).map(([path, content]) => [path, (before) => before ?? content])),
     ...Object.fromEntries(Object.entries(containerFiles).map(([path, content]) => [path, (before) => before ?? content])),
+    ...loop.targets,
     [place.hook]: (before) => hook(before, lint, place),
     [place.workflow]: (before) => (github ? workflow(before, jobs.map(withImage), defaultBranch(projectDir), hand, place) : before),
   }
@@ -1215,8 +1263,8 @@ async function plan(projectDir) {
     .map(({ path, before, after }) => ({ path, action: before === null ? 'create' : after === null ? 'delete' : 'update', before, after }))
   const notes = await unlistedRoots(projectDir, stacks)
   const installs = await upstreamInstalls(projectDir, packs, stacks)
-  const servers = missingServers(enabledFragments(stacks, packs).flatMap((fragment) => fragment.lsp ?? []))
-  return { stacks: stacks.map(({ pack, roots }) => ({ pack, roots })), servers, architecture: adr ? { path: adr.path, adr: 'planned' } : notChosen ? { path: existing.path, adr: 'not chosen' } : null, notes, unreadable, changes, git, installs, hand, skipped }
+  const machine = missingCommands([...enabledFragments(stacks, packs).flatMap((fragment) => fragment.lsp ?? []), ...(loop.mise ? [MISE(loop.mise)] : [])])
+  return { stacks: stacks.map(({ pack, roots }) => ({ pack, roots })), machine, architecture: adr ? { path: adr.path, adr: 'planned' } : notChosen ? { path: existing.path, adr: 'not chosen' } : null, notes, unreadable, changes, git, installs, hand, skipped }
 }
 
 /** The stacks the [config] lists, which a detection miss can't drop, else the [detected] ones. */
@@ -1271,9 +1319,11 @@ async function architecture(projectDir) {
 /** [change] as a unified diff. */
 const diff = ({ path, before, after }) => unifiedDiff({ from: `a/${path}`, before, to: `b/${path}`, after })
 
-/** The plan as a person reads it: the stacks found, the architecture choice it leaves open, what to add to the config, and a diff of each change. */
-function render({ stacks, servers, architecture: open, notes, unreadable, changes, git, installs, hand, skipped }) {
+/** The plan as a person reads it: the stacks found, what the machine lacks, the architecture choice it leaves open, what to add to the config, and a diff of each change. */
+function render({ stacks, machine, architecture: open, notes, unreadable, changes, git, installs, hand, skipped }) {
   const lines = ['Stacks found:', ...(stacks.length ? stacks.map(({ pack, roots }) => `- ${pack}: ${roots.join(', ')}`) : ['- none']), '']
+  // What the machine lacks is short and comes first, so a reader shown only the plan's start still sees it.
+  if (machine.length) lines.push(MACHINE_HEADING, ...machine.map((line) => `- ${line}`), '')
   // The grill chooses the architecture; the default is what a skip leaves, marked as not chosen.
   if (open?.adr === 'planned') lines.push(`Architecture: no architecture ADR yet. Choose it now with /core:architecture, or skip and this plan writes ${open.path} from each pack\u2019s default variant, marked not chosen.`, '')
   if (open?.adr === 'not chosen') lines.push(`Architecture: ${open.path} doesn\u2019t record the app profile and quality attributes, so the architecture wasn\u2019t chosen from them. Choose it now with /core:architecture, which amends it, or skip.`, '')
@@ -1283,7 +1333,6 @@ function render({ stacks, servers, architecture: open, notes, unreadable, change
   if (skipped.length) lines.push('Skipped:', ...skipped.map((skip) => `- ${skip}`), '')
   if (git.length) lines.push('Git config:', ...git.map(({ key, before, after }) => `- ${key}: ${before ?? 'unset'} → ${after}`), '')
   if (installs.length) lines.push('Skills to install:', ...installs.map(({ source, skill, command }) => `- ${skill} from ${source}: ${words(command)}`), '')
-  if (servers.length) lines.push('Language servers:', ...servers.map((server) => `- ${server}`), '')
   const head = `${lines.join('\n')}\n`
   if (changes.length) return `${head}${changes.map(diff).join('\n')}`
   return git.length || installs.length ? head : `${head}Nothing to change: the project is set up.\n`
@@ -1387,10 +1436,11 @@ async function staleVersions(projectDir) {
 
 /**
  * Each way [projectDir] has drifted from the workflow, as `problems` (config errors, unlisted roots,
- * pending changes and installs, and stale packs), and the language servers the machine lacks, as `servers`: a machine's PATH is no drift of the project, so those are named and don't fail the check.
+ * pending changes and installs, and stale packs), and the commands the machine lacks, as `machine`:
+ * a machine's PATH is no drift of the project, so those are named and don't fail the check.
  */
 async function drift(projectDir) {
-  const { servers, notes, unreadable, changes, git, installs, hand } = await plan(projectDir)
+  const { machine, notes, unreadable, changes, git, installs, hand } = await plan(projectDir)
   const { errors = [] } = await loadConfig(projectDir, PLUGIN_ROOT)
   const problems = [
     ...[...errors, ...notes].map((problem) => `${CONFIG_PATH}: ${problem}`),
@@ -1401,17 +1451,17 @@ async function drift(projectDir) {
     ...hand.map(({ path, todo }) => `${path}: ${todo}`),
     ...(await staleVersions(projectDir)),
   ]
-  return { problems, servers }
+  return { problems, machine }
 }
 
 async function check(projectDir) {
-  const { problems, servers } = await drift(projectDir)
-  const machine = servers.length ? [SERVERS_HEADING, ...servers.map((server) => `- ${server}`)] : []
+  const { problems, machine } = await drift(projectDir)
+  const lacks = machine.length ? [MACHINE_HEADING, ...machine.map((line) => `- ${line}`)] : []
   if (!problems.length) {
-    process.stdout.write(`${['skrymer-ai: no drift.', ...machine].join('\n')}\n`)
+    process.stdout.write(`${['skrymer-ai: no drift.', ...lacks].join('\n')}\n`)
     return
   }
-  const lines = ['skrymer-ai: the project has drifted from the workflow. Run /core:setup to fix what it can.', ...problems.map((p) => `- ${p}`), ...machine]
+  const lines = ['skrymer-ai: the project has drifted from the workflow. Run /core:setup to fix what it can.', ...problems.map((p) => `- ${p}`), ...lacks]
   process.stdout.write(`${lines.join('\n')}\n`)
   process.exitCode = 1
 }

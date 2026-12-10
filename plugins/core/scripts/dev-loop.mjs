@@ -1,0 +1,175 @@
+/**
+ * The dev loop setup writes at the repo's top (skrymer-ai ADR 0026): `mise.toml`, pinning the tools
+ * every developer and CI run (https://mise.jdx.dev/continuous-integration.html), and a `justfile`
+ * naming the project's dev commands (https://just.systems/man/en/). Each is written only while the
+ * project has none under any name its tool reads, and never rewritten: they are the project's to
+ * edit. A mise config is judged against the versions the build files pin, which stay where they do
+ * a job of their own: the Gradle toolchain sets the compile target, and `.nvmrc` and
+ * `packageManager` set what the Dockerfile builds with.
+ */
+
+import { readdirSync } from 'node:fs'
+import { basename } from 'node:path'
+import { sh } from './shell-quote.mjs'
+
+/**
+ * The project configs mise reads (https://mise.jdx.dev/configuration.html), preferred first, asdf's
+ * `.tool-versions` last; setup writes the first.
+ */
+export const MISE_CONFIGS = ['mise.toml', '.mise.toml', '.config/mise.toml', '.config/mise/config.toml', 'mise/config.toml', '.mise/config.toml', '.tool-versions']
+
+/** asdf's names for the tools a `.tool-versions` pins, where they differ from mise's. */
+const ASDF_NAMES = { nodejs: 'node' }
+
+/** The names just finds a justfile under, matched without case (https://just.systems/man/en/finding-and-running-recipes.html); setup writes the first. */
+export const JUSTFILES = ['justfile', '.justfile']
+
+/** The just version mise installs: its current major, 1. */
+const JUST = { name: 'just', version: '1' }
+
+const MISE_HEADER = `# The tools this project runs: run \`mise install\` (skrymer-ai ADR 0026).
+# /core:setup writes this file when it is absent, and never rewrites it.
+`
+
+const JUSTFILE_HEADER = `# The project's dev commands: \`just\` lists them (skrymer-ai ADR 0026).
+# /core:setup writes this file when it is absent, and never rewrites it: it is the project's to edit.`
+
+/** The justfile among the names just reads that [dir] holds, as it is spelled there, or undefined. */
+export function justfileIn(dir) {
+  let names
+  try {
+    names = readdirSync(dir)
+  } catch {
+    return undefined
+  }
+  return names.find((name) => JUSTFILES.includes(name.toLowerCase()))
+}
+
+/**
+ * [tools], each `{ name, version, pin }`, as mise.toml's `[tools]` table, with just last: one entry
+ * per name, the first that a build file pins exactly, else the first.
+ */
+export function miseToml(tools) {
+  const names = [...new Set([...tools, JUST].map(({ name }) => name))]
+  const chosen = names.map((name) => {
+    const named = [...tools, JUST].filter((tool) => tool.name === name)
+    return named.find(({ pin }) => pin) ?? named[0]
+  })
+  return `${MISE_HEADER}[tools]\n${chosen.map(({ name, version }) => `${name} = "${version}"`).join('\n')}\n`
+}
+
+/** A TOML key's segments, `tools."npm:prettier"` as `tools` and `npm:prettier`. */
+const keySegments = (key) => [...key.matchAll(/"([^"]*)"|'([^']*)'|([^\s."']+)/g)].map((match) => match.slice(1).find((part) => part !== undefined))
+
+/** The first string in a TOML value's [text], or undefined. */
+const firstString = (text) => /"([^"]*)"|'([^']*)'/.exec(text)?.slice(1).find((part) => part !== undefined)
+
+/**
+ * The tools a mise config's [text] pins, by name, read without a TOML parser. In a `.tool-versions`
+ * ([file]), each line's first version, under mise's name. In a TOML config, each tool under
+ * `[tools]` or as a dotted `tools.<name>` key: a string's version, an array's first (over several
+ * lines too), or an inline table's `version`; and a `[tools.<name>]` table's `version`.
+ */
+function pinnedTools(text, file) {
+  const tools = {}
+  const lines = text.split('\n')
+  if (basename(file) === '.tool-versions') {
+    for (const [name, version] of lines.map((line) => line.replace(/#.*/, '').trim().split(/\s+/))) if (name && version) tools[ASDF_NAMES[name] ?? name] ??= version
+    return tools
+  }
+  let table = []
+  let openArray = null
+  for (const line of lines) {
+    if (openArray) {
+      const version = firstString(line)
+      if (version !== undefined) tools[openArray] = version
+      if (version !== undefined || line.includes(']')) openArray = null
+      continue
+    }
+    const header = /^\s*\[(?!\[)([^\]]+)\]/.exec(line)
+    if (header) {
+      table = keySegments(header[1])
+      continue
+    }
+    const entry = /^\s*([^=\s#][^=]*?)\s*=\s*(.*)$/.exec(line)
+    if (!entry) continue
+    const [section, name, field] = [...table, ...keySegments(entry[1])]
+    if (section !== 'tools' || !name) continue
+    const value = entry[2]
+    if (field === 'version') tools[name] = firstString(value)
+    else if (field) continue
+    else if (value.startsWith('{')) tools[name] = firstString(/\bversion\s*=\s*(.*)/.exec(value)?.[1] ?? '')
+    else if (value.startsWith('[') && firstString(value) === undefined) openArray = name
+    else tools[name] = firstString(value)
+  }
+  return tools
+}
+
+/** A version's numbers, without a vendor prefix (`temurin-25`) or a leading `v`. */
+const numbers = (version) => version.replace(/^[a-z][\w.]*-(?=\d)/i, '').replace(/^v(?=\d)/, '').split('.')
+
+/** Whether [version] agrees with the [pinned] one: either's numbers start the other's, as `25` and `temurin-25.0.1` do. */
+function agrees(version, pinned) {
+  const [a, b] = [numbers(version), numbers(pinned)]
+  return a.slice(0, b.length).join('.') === b.slice(0, a.length).join('.')
+}
+
+/**
+ * What the mise config [file], read as [text], gets wrong about [tools], `{ name, version, pin }`
+ * with `pin` the file that pins the version exactly: for each pinned tool, that it isn't named, or
+ * that it is named at a version no root's pin agrees with. One config holds one version of a tool,
+ * so roots pinning different ones are judged by whichever it took.
+ */
+export function miseDisagreements(text, tools, file) {
+  const pinned = pinnedTools(text, file)
+  const add = (name, version) => (basename(file) === '.tool-versions' ? `Add the line "${name} ${version}".` : `Add ${name} = "${version}" under [tools].`)
+  const names = [...new Set(tools.filter(({ pin }) => pin).map(({ name }) => name))]
+  return names
+    .map((name) => {
+      const pins = tools.filter((tool) => tool.name === name && tool.pin)
+      const [{ version, pin }] = pins
+      if (pinned[name] === undefined) return `pins no ${name}, but ${pin.file} pins ${pin.version}. ${add(name, version)}`
+      if (!pins.some((tool) => agrees(pinned[name], tool.pin.version))) return `pins ${name} ${pinned[name]}, but ${pin.file} pins ${pin.version}. Make them match, so what runs locally is what the build and the image use.`
+      return null
+    })
+    .filter(Boolean)
+}
+
+/** A just recipe: its doc comment, which `just --list` shows, its name, and its [lines]. */
+const recipe = (doc, name, lines) => `# ${doc}\n${name}:\n${lines.map((line) => `    ${line.replaceAll('{{', "{{'{{'}}")}`).join('\n')}`
+
+/** [command], a shell line, run in [dir] from the justfile's folder, the top itself when empty. */
+const inDir = (dir, command) => (dir ? `cd ${sh(dir)} && ${command}` : command)
+
+/**
+ * The justfile: the recipe list first, as the default; with [compose], the whole app up; each of
+ * [devs], `{ name, doc, dir, command }`, running a root from source; every one of [checks], `{ dir,
+ * command }`, as CI runs them; and with [compose], a reset deleting the local data.
+ */
+export function justfile({ compose, devs, checks }) {
+  const recipes = [
+    recipe('List the recipes', 'default', ['@just --list']),
+    ...(compose ? [recipe(`Build and run the whole app in Docker, as ${compose} defines it`, 'up', ['docker compose up --build'])] : []),
+    ...devs.map(({ name, doc, dir, command }) => recipe(doc, name, [inDir(dir, command)])),
+    ...(checks.length ? [recipe("Run every root's check, as CI does", 'check', checks.map(({ dir, command }) => inDir(dir, command)))] : []),
+    ...(compose ? [recipe('Stop the app and delete its local data: the database and the monitoring volumes', 'reset', ['docker compose down -v'])] : []),
+  ]
+  return `${JUSTFILE_HEADER}\n\n${recipes.join('\n\n')}\n`
+}
+
+/** The recipe name for a root at [root] of [pack]: its folder's name, or the pack's at the top, as just names a recipe, numbered past those [taken]. */
+export function recipeName(root, pack, taken) {
+  const wanted = (root.split('/').at(-1) || pack).toLowerCase().replace(/[^a-z0-9_-]+/g, '-').replace(/^(?=[^a-z])/, 'run-')
+  let name = wanted
+  for (let n = 2; taken.has(name); n++) name = `${wanted}-${n}`
+  taken.add(name)
+  return name
+}
+
+/** The CLAUDE.md line naming the project's [mise] config and [just]file, each a path or undefined, or none without either. */
+export function devLoopRule(mise, just) {
+  if (mise && just) return `- Install the tools \`${mise}\` pins with \`mise install\`, and run the dev commands in the \`${just}\` with \`just\` (\`just --list\` names them).\n`
+  if (mise) return `- Install the tools \`${mise}\` pins with \`mise install\`.\n`
+  if (just) return `- Run the dev commands in the \`${just}\` with \`just\` (\`just --list\` names them).\n`
+  return ''
+}

@@ -33,7 +33,7 @@ import { existsSync, mkdirSync, readdirSync, readFileSync, renameSync, rmdirSync
 import { basename, dirname, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { availablePacks, loadPack, packDir } from './config.mjs'
-import { onPath } from './language-servers.mjs'
+import { onPath } from './machine.mjs'
 
 const PLUGIN_ROOT = join(dirname(fileURLToPath(import.meta.url)), '..')
 const SETUP = join(dirname(fileURLToPath(import.meta.url)), 'setup.mjs')
@@ -493,13 +493,14 @@ function resumeHint(projectDir, file, answers) {
 }
 
 /**
- * The language servers the machine lacks for the plugins the project in [projectDir] enables, each
- * with its install, as setup's plan names them, or none when setup can't plan. A missing one leaves
- * its plugin idle, not the project broken, so the wizard names it when done rather than refusing to start.
+ * What the machine lacks to run the project in [projectDir], each with its install, as setup's plan
+ * names it: a language server the plugins it enables run, or mise for its mise.toml; none when
+ * setup can't plan. A missing one leaves a plugin idle or a tool uninstalled, not the project
+ * broken, so the wizard names it when done rather than refusing to start.
  */
-export function missingLanguageServers(projectDir, env = process.env) {
+export function missingOnMachine(projectDir, env = process.env) {
   const result = spawnSync('node', [SETUP, 'plan', '--json'], { cwd: projectDir, encoding: 'utf8', env })
-  return result.status === 0 ? (JSON.parse(result.stdout).servers ?? []) : []
+  return result.status === 0 ? (JSON.parse(result.stdout).machine ?? []) : []
 }
 
 /** Throws when the machine lacks what the stack in [answers] needs, or what their GitHub repository needs. */
@@ -539,8 +540,8 @@ async function wizard(projectDir, file, yes) {
   apply(projectDir, steps, { spin: asking, resume: () => resumeHint(projectDir, file, answers) })
   process.stdout.write(`\n${answers.name} is ready, on the skrymer-ai workflow.\n`)
   // Before the hand-off, which may open Claude Code: its plugins want their servers there.
-  const servers = missingLanguageServers(projectDir)
-  if (servers.length) process.stdout.write(`${['Install each language server the code-intelligence plugins run:', ...servers.map((server) => `  - ${server}`)].join('\n')}\n`)
+  const missing = missingOnMachine(projectDir)
+  if (missing.length) process.stdout.write(`${['Install what this machine lacks to run the project:', ...missing.map((line) => `  - ${line}`)].join('\n')}\n`)
   // A run that asks nothing ends naming the command; one in a terminal offers to run it.
   const left = asking ? handOff(projectDir) : handOff(projectDir, { ask: () => null })
   if (left) process.stdout.write(`${left}\n`)
