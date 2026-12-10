@@ -56,12 +56,12 @@ function fixtureRepo(files) {
   return dir
 }
 
-/** The PATH the tests run setup on: this machine's, with a stub of each language server the packs' plugins run, so a check reads the same anywhere. */
-const WITH_SERVERS = pathWith(['kotlin-lsp', 'typescript-language-server'])
+/** The PATH the tests run setup on: this machine's, with a stub of each language server the packs' plugins run and of mise, so a check reads the same anywhere. */
+const WITH_TOOLS = pathWith(['kotlin-lsp', 'typescript-language-server', 'mise'])
 
 /** Runs the planner in [repo] with [args], returning its exit status and stdout. */
 function runSetup(repo, ...args) {
-  const result = spawnSync('node', [SETUP, ...args], { cwd: repo, encoding: 'utf8', env: { ...process.env, PATH: WITH_SERVERS } })
+  const result = spawnSync('node', [SETUP, ...args], { cwd: repo, encoding: 'utf8', env: { ...process.env, PATH: WITH_TOOLS } })
   return { status: result.status, stdout: result.stdout, stderr: result.stderr }
 }
 
@@ -231,7 +231,7 @@ test('applying the plan writes all but the settings, which Claude Code protects,
   assert.equal(applied.status, 0, applied.stderr)
   assert.equal(
     applied.stdout,
-    'Wrote .claude/skrymer-ai.config.mjs, CLAUDE.md, CONTEXT.md, docs/adr/0001-architecture.md, docs/architecture.md, api/src/test/kotlin/ArchitectureTest.kt, api/Dockerfile, api/.dockerignore, api/src/main/resources/skrymer-ai-defaults.properties, monitoring/prometheus.yml, monitoring/grafana/provisioning/datasources/prometheus.yaml, monitoring/grafana/provisioning/dashboards/dashboards.yaml, monitoring/grafana/dashboards/jvm-http.json, compose.yaml, compose.override.yaml, compose.prod.yaml, .githooks/pre-commit, .github/workflows/skrymer-ai.yml.\n' +
+    'Wrote .claude/skrymer-ai.config.mjs, CLAUDE.md, CONTEXT.md, docs/adr/0001-architecture.md, docs/architecture.md, api/src/test/kotlin/ArchitectureTest.kt, api/Dockerfile, api/.dockerignore, api/src/main/resources/skrymer-ai-defaults.properties, monitoring/prometheus.yml, monitoring/grafana/provisioning/datasources/prometheus.yaml, monitoring/grafana/provisioning/dashboards/dashboards.yaml, monitoring/grafana/dashboards/jvm-http.json, compose.yaml, compose.override.yaml, compose.prod.yaml, mise.toml, justfile, .githooks/pre-commit, .github/workflows/skrymer-ai.yml.\n' +
       'Left .claude/settings.json: Claude Code protects it, so write it with the Write tool and the content `plan --json` gives.\n'
   )
   assert.deepEqual(planOf(repo).changes.map((change) => change.path), ['.claude/settings.json'])
@@ -2051,11 +2051,13 @@ test('check reports each drift without writing: a pending change, an unlisted ro
     '- compose.yaml: setup would create it.',
     '- compose.override.yaml: setup would create it.',
     '- compose.prod.yaml: setup would create it.',
+    '- mise.toml: setup would create it.',
+    '- justfile: setup would create it.',
     '- app/probity.config.ts: setup would delete it.',
     `- admin/playwright.config.ts: ${PLAYWRIGHT_TODO}`,
     `- app/playwright.config.ts: ${PLAYWRIGHT_TODO}`,
   ])
-  assert.equal(planOf(repo).changes.length, 17)
+  assert.equal(planOf(repo).changes.length, 19)
 })
 
 test('the plan reads as the stacks found, then a diff of each change', () => {
@@ -2073,7 +2075,7 @@ test('the plan reads as the stacks found, then a diff of each change', () => {
   assert.equal(status, 0)
   assert.match(stdout, /^Stacks found:\n- kotlin-spring: api\n\n/)
   assert.match(stdout, /\n--- \/dev\/null\n\+\+\+ b\/\.claude\/skrymer-ai\.config\.mjs\n@@ -0,0 \+1,7 @@\n\+import \{ defineConfig \} from 'skrymer-ai'\n/)
-  assert.match(stdout, /\n--- a\/CLAUDE\.md\n\+\+\+ b\/CLAUDE\.md\n@@ -1 \+1,14 @@\n # Acme\n\+\n\+<!-- skrymer-ai:start -->\n/)
+  assert.match(stdout, /\n--- a\/CLAUDE\.md\n\+\+\+ b\/CLAUDE\.md\n@@ -1 \+1,15 @@\n # Acme\n\+\n\+<!-- skrymer-ai:start -->\n/)
   assert.match(stdout, /\n--- a\/api\/probity\.config\.ts\n\+\+\+ \/dev\/null\n@@ -1 \+0,0 @@\n-export default \{\}\n/)
 })
 
@@ -2115,7 +2117,7 @@ test('a file setup cannot read, such as settings a sandbox hides, is reported wh
   assert.deepEqual(plan.unreadable, [{ path: '.claude/settings.json', code: 'EACCES' }])
   assert.deepEqual(
     plan.changes.map((change) => change.path),
-    ['.claude/skrymer-ai.config.mjs', 'CLAUDE.md', 'CONTEXT.md', 'docs/adr/0001-architecture.md', 'docs/architecture.md', 'src/test/kotlin/ArchitectureTest.kt', 'Dockerfile', '.dockerignore', 'src/main/resources/skrymer-ai-defaults.properties', 'monitoring/prometheus.yml', 'monitoring/grafana/provisioning/datasources/prometheus.yaml', 'monitoring/grafana/provisioning/dashboards/dashboards.yaml', 'monitoring/grafana/dashboards/jvm-http.json', 'compose.yaml', 'compose.override.yaml', 'compose.prod.yaml', '.githooks/pre-commit', '.github/workflows/skrymer-ai.yml']
+    ['.claude/skrymer-ai.config.mjs', 'CLAUDE.md', 'CONTEXT.md', 'docs/adr/0001-architecture.md', 'docs/architecture.md', 'src/test/kotlin/ArchitectureTest.kt', 'Dockerfile', '.dockerignore', 'src/main/resources/skrymer-ai-defaults.properties', 'monitoring/prometheus.yml', 'monitoring/grafana/provisioning/datasources/prometheus.yaml', 'monitoring/grafana/provisioning/dashboards/dashboards.yaml', 'monitoring/grafana/dashboards/jvm-http.json', 'compose.yaml', 'compose.override.yaml', 'compose.prod.yaml', 'mise.toml', 'justfile', '.githooks/pre-commit', '.github/workflows/skrymer-ai.yml']
   )
 })
 
@@ -2210,7 +2212,7 @@ function gitRepo(files) {
 }
 
 /** Runs the planner in a git [repo] with [args], with git kept off the developer's own config. */
-const runInGit = (repo, ...args) => runScript(SETUP, repo, args, { PATH: WITH_SERVERS })
+const runInGit = (repo, ...args) => runScript(SETUP, repo, args, { PATH: WITH_TOOLS })
 
 /** Adopts the plan in a git [repo] as the skill does. */
 function adoptInGit(repo) {
@@ -2554,7 +2556,7 @@ else {
 
 /** Runs the planner in [repo] with [args] and the extra environment [env]. */
 function runSetupWith(repo, env, ...args) {
-  const result = spawnSync('node', [SETUP, ...args], { cwd: repo, encoding: 'utf8', env: { ...process.env, PATH: WITH_SERVERS, ...env } })
+  const result = spawnSync('node', [SETUP, ...args], { cwd: repo, encoding: 'utf8', env: { ...process.env, PATH: WITH_TOOLS, ...env } })
   return { status: result.status, stdout: result.stdout, stderr: result.stderr }
 }
 
@@ -3082,19 +3084,299 @@ test('an older skrymer-ai workflow without the token and concurrency blocks is r
 
 
 test('a language server missing from the PATH is named with its install, and is no drift', () => {
-  // Given an adopted Spring repo with its architecture chosen, on a machine without kotlin-lsp, then with it
+  // Given an adopted Spring repo with its architecture chosen, on a machine with mise but without kotlin-lsp, then with it
   const repo = fixtureRepo({ 'api/build.gradle.kts': SPRING_BUILD, ...CHOSEN })
   adopt(repo)
 
   // When it is checked and planned on each
-  const without = runSetupWith(repo, { PATH: pathWith([], { isolated: true }) }, 'check')
-  const planned = runSetupWith(repo, { PATH: pathWith([], { isolated: true }) }, 'plan')
-  const withIt = runSetupWith(repo, { PATH: pathWith(['kotlin-lsp'], { isolated: true }) }, 'check')
+  const without = runSetupWith(repo, { PATH: pathWith(['mise'], { isolated: true }) }, 'check')
+  const planned = runSetupWith(repo, { PATH: pathWith(['mise'], { isolated: true }) }, 'plan')
+  const withIt = runSetupWith(repo, { PATH: pathWith(['kotlin-lsp', 'mise'], { isolated: true }) }, 'check')
 
   // Then the check and the plan name kotlin-lsp and how to install it, the check still finds no drift, and nothing is named once it is there
   assert.equal(without.status, 0, without.stdout + without.stderr)
   assert.match(without.stdout, /^skrymer-ai: no drift\.$/m)
   assert.match(without.stdout, /kotlin-lsp is not on the PATH, so the kotlin-lsp plugin does nothing: brew install JetBrains\/utils\/kotlin-lsp/)
-  assert.match(planned.stdout, /^Language servers:\n- kotlin-lsp is not on the PATH/m)
+  assert.match(planned.stdout, /^This machine lacks what the project runs:\n- kotlin-lsp is not on the PATH/m)
   assert.equal(withIt.stdout, 'skrymer-ai: no drift.\n')
+})
+
+/** A Spring Boot build whose Gradle toolchain pins Java 25, as the wizard's builds do. */
+const SPRING_25 = `${SPRING_BUILD}kotlin { jvmToolchain(25) }\n`
+
+test('a Spring Boot API beside a React app gets a mise.toml pinning the tools their build files pin', () => {
+  // Given an API whose toolchain pins Java 25, and a React app pinning Node in .nvmrc and pnpm in packageManager
+  const repo = fixtureRepo({
+    'api/build.gradle.kts': SPRING_25,
+    'web/package.json': JSON.stringify({ packageManager: 'pnpm@10.12.1+sha512.abc', dependencies: { react: '^19.0.0' } }),
+    'web/.nvmrc': 'v22.11.0\n',
+    'web/playwright.config.ts': 'export default {}\n',
+  })
+
+  // When the planner plans
+  const mise = changeTo(planOf(repo), 'mise.toml')
+
+  // Then it creates mise.toml at the top, each tool at the version its build file pins, and just
+  assert.equal(mise.action, 'create')
+  assert.equal(
+    mise.after,
+    `# The tools this project runs: run \`mise install\` (skrymer-ai ADR 0026).
+# /core:setup writes this file when it is absent, and never rewrites it.
+[tools]
+java = "temurin-25"
+node = "22.11.0"
+pnpm = "10.12.1"
+just = "1"
+`
+  )
+})
+
+test('a root that pins nothing gets the tools at their defaults, and an npm root no package manager of its own', () => {
+  // Given a Playwright root on npm with no Node pin, and a Spring Boot root with no Gradle toolchain
+  const repo = fixtureRepo({ 'e2e/playwright.config.ts': '', 'e2e/package.json': '{}', 'e2e/package-lock.json': '{}', 'api/build.gradle.kts': SPRING_BUILD })
+
+  // When the planner plans
+  const mise = changeTo(planOf(repo), 'mise.toml').after
+
+  // Then Java is the Dockerfile's default, Node the current LTS, and npm comes with Node
+  assert.match(mise, /\[tools\]\njava = "temurin-21"\nnode = "lts"\njust = "1"\n$/)
+})
+
+test('a Spring Boot API beside a React app gets a justfile running each, the whole app, and every check', () => {
+  // Given an API on Spring Boot's Docker Compose support, and a React app with its Playwright config
+  const repo = fixtureRepo({
+    'api/build.gradle.kts': SPRING_25,
+    'web/package.json': JSON.stringify({ dependencies: { react: '^19.0.0' } }),
+    'web/playwright.config.ts': 'export default {}\n',
+  })
+
+  // When the planner plans
+  const justfile = changeTo(planOf(repo), 'justfile')
+
+  // Then it lists the recipes first, runs the app in compose, each root from source, every root's check, and resets the local data
+  assert.equal(justfile.action, 'create')
+  const recipes = justfile.after.split('\n\n')
+  assert.equal(recipes[0], "# The project's dev commands: `just` lists them (skrymer-ai ADR 0026).\n# /core:setup writes this file when it is absent, and never rewrites it: it is the project's to edit.")
+  assert.equal(recipes[1], '# List the recipes\ndefault:\n    @just --list')
+  assert.equal(recipes[2], '# Build and run the whole app in Docker, as compose.yaml defines it\nup:\n    docker compose up --build')
+  assert.equal(recipes[3], "# Run api from source; Spring Boot's Docker Compose support starts the services it needs\napi:\n    cd api && ./gradlew bootRun")
+  assert.equal(recipes[4], "# Run web's dev server\nweb:\n    cd web && pnpm dev")
+  assert.match(recipes[5], /^# Run every root's check, as CI does\ncheck:\n {4}cd api && \.\/gradlew build\n {4}cd web && pnpm lint\n {4}cd web && pnpm build\n {4}cd web && pnpm test\n {4}cd web && pnpm dlx [^\n]+depcruise [^\n]+\n {4}cd web && pnpm exec playwright test$/)
+  assert.equal(recipes[6], '# Stop the app and delete its local data: the database and the monitoring volumes\nreset:\n    docker compose down -v\n')
+})
+
+test('a root at the top is named for its pack and runs through its package manager, and a project without compose gets no compose recipes', () => {
+  // Given a React app on npm at the repo's top, and a Playwright suite alone, which compose doesn't run
+  const react = fixtureRepo({ 'package.json': JSON.stringify({ dependencies: { react: '^19.0.0' } }), 'package-lock.json': '{}' })
+  const e2e = fixtureRepo({ 'playwright.config.ts': '' })
+
+  // When each is planned
+  const [a, b] = [react, e2e].map((repo) => changeTo(planOf(repo), 'justfile').after)
+
+  // Then the React recipe is react, running npm's script with no cd, and the suite's justfile only lists and checks
+  assert.match(a, /^# Run react's dev server\nreact:\n {4}npm run dev$/m)
+  assert.match(a, /^check:\n {4}npm run lint$/m)
+  assert.deepEqual([...b.matchAll(/^([\w-]+):$/gm)].map(([, name]) => name), ['default', 'check'])
+})
+
+test('a mise config or justfile the project has is kept, under any name the tool reads', () => {
+  // Given a Spring repo with its own .mise.toml and Justfile
+  const repo = fixtureRepo({ 'api/build.gradle.kts': SPRING_BUILD, '.mise.toml': '[tools]\njava = "temurin-21"\n', 'Justfile': 'run:\n    echo\n' })
+
+  // When the planner plans
+  const plan = planOf(repo)
+
+  // Then it writes neither, and the workflow section names the project's own
+  assert.equal(changeTo(plan, 'mise.toml'), undefined)
+  assert.equal(changeTo(plan, 'justfile'), undefined)
+  assert.deepEqual(plan.hand.filter(({ path }) => path === '.mise.toml'), [])
+  assert.match(changeTo(plan, 'CLAUDE.md').after, /^- Install the tools `\.mise\.toml` pins with `mise install`, and run the dev commands in the `Justfile` with `just` \(`just --list` names them\)\.$/m)
+})
+
+test('check reports a mise.toml whose tools disagree with the versions the build files pin', () => {
+  // Given an adopted Spring repo whose toolchain pins Java 25, its architecture chosen
+  const repo = fixtureRepo({ 'api/build.gradle.kts': SPRING_25, ...CHOSEN })
+  adopt(repo)
+  const clean = runSetup(repo, 'check')
+
+  // When mise.toml is moved to Java 21 and checked
+  const path = join(repo, 'mise.toml')
+  writeFileSync(path, readFileSync(path, 'utf8').replace('temurin-25', 'temurin-21'))
+  const check = runSetup(repo, 'check')
+
+  // Then the adopted repo has no drift, and the moved one names both versions
+  assert.equal(clean.stdout, 'skrymer-ai: no drift.\n')
+  assert.equal(check.status, 1)
+  assert.match(check.stdout, /^- mise\.toml: pins java temurin-21, but api\/build\.gradle\.kts pins 25\. Make them match, so what runs locally is what the build and the image use\.$/m)
+})
+
+test('a mise.toml missing a pinned tool, or naming another version of it, is a step by hand', () => {
+  // Given a Playwright root pinning Node in .nvmrc and pnpm in packageManager, under a mise.toml with Node at the LTS and no pnpm
+  const repo = fixtureRepo({
+    'e2e/playwright.config.ts': '',
+    'e2e/package.json': JSON.stringify({ packageManager: 'pnpm@10.12.1' }),
+    '.nvmrc': '22\n',
+    'mise.toml': '[tools]\nnode = "lts"   # the current line\n\n[settings]\npnpm = "9"\n',
+  })
+
+  // When the planner plans
+  const hand = planOf(repo).hand.filter(({ path }) => path === 'mise.toml')
+
+  // Then it names Node's disagreement and pnpm's absence, and reads no tool outside [tools]
+  assert.deepEqual(hand, [
+    { path: 'mise.toml', todo: 'pins node lts, but .nvmrc pins 22. Make them match, so what runs locally is what the build and the image use.' },
+    { path: 'mise.toml', todo: 'pins no pnpm, but e2e/package.json pins 10.12.1. Add pnpm = "10.12.1" under [tools].' },
+  ])
+})
+
+test('mise missing from the PATH is named with its install, and is no drift', () => {
+  // Given an adopted Spring repo with its architecture chosen, on a machine with kotlin-lsp but no mise
+  const repo = fixtureRepo({ 'api/build.gradle.kts': SPRING_BUILD, ...CHOSEN })
+  adopt(repo)
+
+  // When it is checked
+  const check = runSetupWith(repo, { PATH: pathWith(['kotlin-lsp'], { isolated: true }) }, 'check')
+
+  // Then it names mise and how to install it, after finding no drift
+  assert.equal(check.status, 0, check.stderr)
+  assert.equal(check.stdout, "skrymer-ai: no drift.\nThis machine lacks what the project runs:\n- mise is not on the PATH, so mise.toml's tools aren't installed: curl https://mise.run | sh (https://mise.jdx.dev/installing-mise.html).\n")
+})
+
+test('the workflow section names mise and just only where the project keeps them', () => {
+  // Given a Spring repo, and a repo with no stack
+  const spring = fixtureRepo({ 'api/build.gradle.kts': SPRING_BUILD })
+  const bare = fixtureRepo({ 'README.md': '# Bare\n' })
+
+  // When each is planned
+  const [a, b] = [spring, bare].map((repo) => planOf(repo))
+
+  // Then only the Spring repo gets mise.toml, a justfile and the line naming them
+  assert.match(changeTo(a, 'CLAUDE.md').after, /^- Install the tools `mise\.toml` pins with `mise install`, and run the dev commands in the `justfile` with `just` \(`just --list` names them\)\.$/m)
+  assert.equal(changeTo(b, 'mise.toml'), undefined)
+  assert.equal(changeTo(b, 'justfile'), undefined)
+  assert.doesNotMatch(changeTo(b, 'CLAUDE.md').after, /mise/)
+})
+
+test('in a project in a folder of its repo, mise.toml and the justfile go at the repo’s top, each recipe running the root as the top sees it', () => {
+  // Given a Spring Boot project in apps/billing of its repo
+  const repo = fixtureRepo({ 'apps/billing/api/build.gradle.kts': SPRING_BUILD })
+  git(repo, 'init', '-q', '-b', 'main')
+
+  // When the planner plans in the project's folder
+  const plan = planOf(join(repo, 'apps/billing'))
+
+  // Then both go at the top, the recipes cd from there, and the workflow section names them from the project
+  assert.equal(changeTo(plan, '../../mise.toml')?.action, 'create')
+  const justfile = changeTo(plan, '../../justfile').after
+  assert.match(justfile, /^api:\n {4}cd apps\/billing\/api && \.\/gradlew bootRun$/m)
+  assert.match(justfile, /^check:\n {4}cd apps\/billing\/api && \.\/gradlew build$/m)
+  assert.match(changeTo(plan, 'CLAUDE.md').after, /`\.\.\/\.\.\/mise\.toml` pins with `mise install`, and run the dev commands in the `\.\.\/\.\.\/justfile`/)
+})
+
+test('mise.toml pins Yarn at its packageManager pin, and bun at its newest when unpinned', () => {
+  // Given a Playwright root on Yarn 4 pinning Node with volta, and one on bun pinning nothing
+  const yarn = fixtureRepo({ 'playwright.config.ts': '', 'package.json': JSON.stringify({ packageManager: 'yarn@4.5.0', volta: { node: '22.11.0' } }), 'yarn.lock': '' })
+  const bun = fixtureRepo({ 'playwright.config.ts': '', 'package.json': '{}', 'bun.lock': '' })
+
+  // When each is planned
+  const [a, b] = [yarn, bun].map((repo) => changeTo(planOf(repo), 'mise.toml').after)
+
+  // Then Yarn and Node are at their pins, and bun at its newest beside the LTS
+  assert.match(a, /\[tools\]\nnode = "22\.11\.0"\nyarn = "4\.5\.0"\njust = "1"\n$/)
+  assert.match(b, /\[tools\]\nnode = "lts"\nbun = "latest"\njust = "1"\n$/)
+})
+
+test('a monorepo whose roots pin different versions of a tool gets a mise.toml its check accepts', () => {
+  // Given Spring roots pinning Java 21 and 25, and Playwright roots pinning Node 20 and 22
+  const repo = fixtureRepo({
+    'api/build.gradle.kts': `${SPRING_BUILD}kotlin { jvmToolchain(21) }\n`,
+    'billing/build.gradle.kts': SPRING_25,
+    'e2e-a/playwright.config.ts': '',
+    'e2e-a/.nvmrc': '20\n',
+    'e2e-b/playwright.config.ts': '',
+    'e2e-b/.nvmrc': '22\n',
+  })
+
+  // When the mise.toml setup plans is written and the repo planned again
+  writeFileSync(join(repo, 'mise.toml'), changeTo(planOf(repo), 'mise.toml').after)
+  const hand = planOf(repo).hand.filter(({ path }) => path === 'mise.toml')
+
+  // Then no disagreement is named: each tool matches the root whose pin mise.toml took
+  assert.deepEqual(hand, [])
+})
+
+test('a root with an exact pin wins mise.toml over an earlier root with none', () => {
+  // Given a React app pinning no Node, and a Playwright root pinning Node 22
+  const repo = fixtureRepo({ 'app/package.json': JSON.stringify({ dependencies: { react: '^19.0.0' } }), 'app/playwright.config.ts': '', 'e2e/playwright.config.ts': '', 'e2e/.nvmrc': '22\n' })
+
+  // When the planner plans
+  const mise = changeTo(planOf(repo), 'mise.toml').after
+
+  // Then Node is the pinned 22, not the LTS
+  assert.match(mise, /^node = "22"$/m)
+})
+
+test('an .nvmrc naming the LTS gives mise its LTS, and a named LTS line as named', () => {
+  // Given a Playwright root on lts/*, and one on lts/iron
+  const [star, iron] = ['lts/*', 'lts/iron'].map((pin) => fixtureRepo({ 'playwright.config.ts': '', '.nvmrc': `${pin}\n` }))
+
+  // When each is planned
+  const [a, b] = [star, iron].map((repo) => changeTo(planOf(repo), 'mise.toml').after)
+
+  // Then lts/* becomes lts, and lts/iron stays, which mise reads as that line
+  assert.match(a, /^node = "lts"$/m)
+  assert.match(b, /^node = "lts\/iron"$/m)
+})
+
+test('a .tool-versions the project has is its mise config: no mise.toml is written, and its pins are checked', () => {
+  // Given a .tool-versions pinning Java 21 and nodejs 22.1.0, beside a root pinning Java 25 and one pinning Node 20
+  const repo = fixtureRepo({ '.tool-versions': 'java temurin-21\nnodejs 22.1.0\n', 'api/build.gradle.kts': SPRING_25, 'e2e/playwright.config.ts': '', 'e2e/.nvmrc': '20\n' })
+
+  // When the planner plans
+  const plan = planOf(repo)
+
+  // Then it writes no mise.toml, and names both disagreements on .tool-versions
+  assert.equal(changeTo(plan, 'mise.toml'), undefined)
+  assert.deepEqual(plan.hand.filter(({ path }) => path === '.tool-versions').map(({ todo }) => todo), [
+    'pins java temurin-21, but api/build.gradle.kts pins 25. Make them match, so what runs locally is what the build and the image use.',
+    'pins node 22.1.0, but e2e/.nvmrc pins 20. Make them match, so what runs locally is what the build and the image use.',
+  ])
+})
+
+test('a mise.toml\'s tools are read from a dotted key, a tool\'s own table and a multi-line array', () => {
+  // Given a mise.toml naming pnpm with a dotted key, Java in its own table and Node in a multi-line array, beside roots pinning Java 25, Node 22.11.0 and pnpm 10.12.1
+  const mise = 'tools.pnpm = "9"\n\n[tools.java]\nversion = "temurin-25"\n\n[tools]\nnode = [\n  "22.11.0",\n]\n'
+  const repo = fixtureRepo({ 'mise.toml': mise, 'api/build.gradle.kts': SPRING_25, 'e2e/playwright.config.ts': '', 'e2e/.nvmrc': '22.11.0\n', 'e2e/package.json': JSON.stringify({ packageManager: 'pnpm@10.12.1' }) })
+
+  // When the planner plans
+  const hand = planOf(repo).hand.filter(({ path }) => path === 'mise.toml').map(({ todo }) => todo)
+
+  // Then Java and Node agree, and only pnpm's dotted 9 is named
+  assert.deepEqual(hand, ['pins pnpm 9, but e2e/package.json pins 10.12.1. Make them match, so what runs locally is what the build and the image use.'])
+})
+
+test('a recipe quotes a root whose folder the shell would split', () => {
+  // Given a Spring Boot root in a folder with a space
+  const repo = fixtureRepo({ 'my api/build.gradle.kts': SPRING_BUILD })
+
+  // When the planner plans
+  const justfile = changeTo(planOf(repo), 'justfile').after
+
+  // Then each recipe cds into it quoted
+  assert.match(justfile, /^my-api:\n {4}cd 'my api' && \.\/gradlew bootRun$/m)
+  assert.match(justfile, /^check:\n {4}cd 'my api' && \.\/gradlew build$/m)
+})
+
+test('a Spring root whose Docker Compose support a version catalog names gets the recipe saying compose starts its services', () => {
+  // Given a build naming Compose support through the top's version catalog
+  const repo = fixtureRepo({
+    'gradle/libs.versions.toml': '[libraries]\nspring-boot-docker-compose = { module = "org.springframework.boot:spring-boot-docker-compose" }\n',
+    'api/build.gradle.kts': `${BARE_SPRING_BUILD}dependencies { developmentOnly(libs.spring.boot.docker.compose) }\n`,
+  })
+
+  // When the planner plans
+  const justfile = changeTo(planOf(repo), 'justfile').after
+
+  // Then the api recipe says Spring Boot starts the services
+  assert.match(justfile, /^# Run api from source; Spring Boot's Docker Compose support starts the services it needs\napi:$/m)
 })

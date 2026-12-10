@@ -69,13 +69,14 @@ test('only the architecture left to choose and its diagrams left to draw are exp
   assert.deepEqual(setupProblems(1, drift.split('\n').slice(0, 3).join('\n')), [])
 })
 
-test('the language servers the runner lacks, which setup\'s check names after its drift, are no problem', () => {
-  // Given a check reporting only the architecture, then naming a language server the runner lacks
+test('what the runner lacks, which setup\'s check names after its drift, is no problem', () => {
+  // Given a check reporting only the architecture, then naming a language server and mise the runner lacks
   const drift = [
     'skrymer-ai: the project has drifted from the workflow. Run /core:setup to fix what it can.',
     '- docs/adr/0001-architecture.md: the app profile and quality attributes are not recorded, so the architecture was not chosen.',
-    'This machine lacks a language server:',
+    'This machine lacks what the project runs:',
     '- kotlin-lsp is not on the PATH, so the kotlin-lsp plugin does nothing: brew install JetBrains/utils/kotlin-lsp.',
+    "- mise is not on the PATH, so mise.toml's tools aren't installed: curl https://mise.run | sh (https://mise.jdx.dev/installing-mise.html).",
   ].join('\n')
 
   // When it is judged

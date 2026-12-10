@@ -5,7 +5,7 @@ import { join } from 'node:path'
 import { tempDir } from './temp-dir.mjs'
 import { spawnSync } from 'node:child_process'
 import { fileURLToPath } from 'node:url'
-import { Cancelled, NewError, apply, askAnswers, buildable, command, creators, gumIsNew, handOff, identity, lacking, missingLanguageServers, plan, pluginInstalls, readAnswers, requireFreeRepo, summary } from './new.mjs'
+import { Cancelled, NewError, apply, askAnswers, buildable, command, creators, gumIsNew, handOff, identity, lacking, missingOnMachine, plan, pluginInstalls, readAnswers, requireFreeRepo, summary } from './new.mjs'
 import { pathWith } from './server-stubs.mjs'
 
 const emptyDir = () => tempDir('skrymer-new-')
@@ -610,8 +610,8 @@ test('a step built in a folder looks for its skip marker there, and an edit may 
   assert.equal(readFileSync(join(dir, 'frontend/w.yaml'), 'utf8'), 'a: 1\n')
 })
 
-test('the language servers a full-stack project\'s plugins run are named when missing, once each, with their install', () => {
-  // Given a React app beside a Spring Boot API, on a machine with typescript-language-server but no kotlin-lsp
+test('what a full-stack project runs is named when missing, once each, with its install', () => {
+  // Given a React app beside a Spring Boot API, on a machine with typescript-language-server but neither kotlin-lsp nor mise
   const dir = emptyDir()
   mkdirSync(join(dir, 'web'))
   mkdirSync(join(dir, 'api'))
@@ -620,8 +620,11 @@ test('the language servers a full-stack project\'s plugins run are named when mi
   const env = { ...process.env, PATH: pathWith(['typescript-language-server'], { isolated: true }) }
 
   // When the wizard names what the machine lacks
-  const missing = missingLanguageServers(dir, env)
+  const missing = missingOnMachine(dir, env)
 
-  // Then only kotlin-lsp is named, with how to install it
-  assert.deepEqual(missing, ['kotlin-lsp is not on the PATH, so the kotlin-lsp plugin does nothing: brew install JetBrains/utils/kotlin-lsp, or unzip a release from https://github.com/Kotlin/kotlin-lsp/releases onto the PATH (it needs Java 17 or newer).'])
+  // Then kotlin-lsp and mise are named, with how to install each
+  assert.deepEqual(missing, [
+    'kotlin-lsp is not on the PATH, so the kotlin-lsp plugin does nothing: brew install JetBrains/utils/kotlin-lsp, or unzip a release from https://github.com/Kotlin/kotlin-lsp/releases onto the PATH (it needs Java 17 or newer).',
+    "mise is not on the PATH, so mise.toml's tools aren't installed: curl https://mise.run | sh (https://mise.jdx.dev/installing-mise.html).",
+  ])
 })

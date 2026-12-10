@@ -12,7 +12,7 @@
  */
 
 import { existsSync, readFileSync } from 'node:fs'
-import { join } from 'node:path'
+import { basename, join } from 'node:path'
 
 const LOCKFILES = [
   ['pnpm-lock.yaml', 'pnpm'],
@@ -24,8 +24,18 @@ const LOCKFILES = [
 
 const LINT_STAGED_CONFIGS = ['.lintstagedrc', '.lintstagedrc.json', '.lintstagedrc.yaml', '.lintstagedrc.yml', '.lintstagedrc.mjs', '.lintstagedrc.cjs', '.lintstagedrc.js', 'lint-staged.config.js', 'lint-staged.config.mjs', 'lint-staged.config.cjs', 'lint-staged.config.ts']
 
-/** A packageManager pin this toolchain can run: its manager and major version. */
-const PIN = /^(pnpm|npm|yarn|bun)@(\d+)/
+/** A packageManager pin this toolchain can run: its manager, major version, and the exact version without Corepack's hash. */
+const PIN = /^(pnpm|npm|yarn|bun)@((\d+)[^+\s]*)/
+
+/** The pnpm major a root that pins none runs: CI's pnpm/action-setup installs it, and so does mise. */
+const DEFAULT_PNPM = 10
+
+/**
+ * The version mise installs each package manager at when the project pins none: pnpm at the
+ * default major, Yarn classic, which an unpinned yarn.lock is for, and bun's newest. npm comes with
+ * Node, so mise installs none.
+ */
+const UNPINNED_MANAGER = { pnpm: String(DEFAULT_PNPM), yarn: '1', bun: 'latest' }
 
 /**
  * A test run through a package manager: its flags and their values, then the script, optionally
@@ -86,7 +96,9 @@ export function nodeToolchain(root, rootDir, topDir) {
     const nodeFile = NODE_VERSION_FILES.flatMap(([file, pins]) => levels.filter(({ dir, pkg }) => pins(dir, file, pkg)).map(({ path }) => path(file)))[0]
     found = {
       manager,
-      major: Number(pinned?.pin[2] ?? 0),
+      major: Number(pinned?.pin[3] ?? 0),
+      // The packageManager pin from the project top, for mise.toml.
+      pin: pinned && { file: pinned.path('package.json'), version: pinned.pin[2] },
       // pnpm/action-setup and setup-bun read a pin from the package.json they're given, or the repo top's when given none.
       pinFile: pinned && (pinned === levels.at(-1) ? null : pinned.path('package.json')),
       lockfile: locked && locked.path(locked.lock[0]),
@@ -114,6 +126,22 @@ export function nodeToolchain(root, rootDir, topDir) {
     },
     /** [pnpm], a command written for pnpm, as the root's package manager runs it. */
     command,
+    /**
+     * The tools mise.toml pins for the root, `{ name, version, pin }`, with `pin` the file from the
+     * project top that pins the version exactly, if any: Node at its pin, else the current LTS, and
+     * the package manager at its packageManager pin, else its default.
+     */
+    tools: () => {
+      const { manager, pin, nodeFile } = facts()
+      const node = (nodeFile && nodeVersion(topDir, nodeFile)) ?? ''
+      const exact = /^\d+(?:\.\d+)*$/.test(node)
+      // A named LTS line (lts/iron) is one mise reads as it is; any other alias, lts/* among them, is the current LTS (https://mise.jdx.dev/lang/node.html).
+      const version = exact || /^lts\/[a-z]+$/.test(node) ? node : 'lts'
+      return [
+        { name: 'node', version, ...(exact && { pin: { file: nodeFile, version: node } }) },
+        ...(manager === 'npm' ? [] : [{ name: manager, version: pin?.version ?? UNPINNED_MANAGER[manager], ...(pin && { pin }) }]),
+      ]
+    },
     /** The pre-commit lint: lint-staged when the root configures it, else [lint] as the root runs it. */
     lint: (lint) => (usesLintStaged(rootDir) ? [command(['pnpm', 'exec', 'lint-staged'])] : lint.map(command)),
     /** Whether the pre-commit lint is lint-staged, which sets unstaged work aside itself. */
@@ -129,7 +157,7 @@ export function nodeToolchain(root, rootDir, topDir) {
       if (manager === 'yarn') return [{ run: 'corepack enable' }, setupNode('yarn'), { run: major >= 2 ? 'yarn install --immutable' : 'yarn install --frozen-lockfile' }]
       if (manager === 'bun') return [{ uses: 'oven-sh/setup-bun', ...pin('bun-version-file') }, { uses: 'actions/setup-node', with: node }, { run: 'bun install --frozen-lockfile' }]
       // pnpm/action-setup refuses a version beside a pin, so a pin wins.
-      const setup = pinFile !== undefined ? pin('package_json_file') : { with: { version: 10 } }
+      const setup = pinFile !== undefined ? pin('package_json_file') : { with: { version: DEFAULT_PNPM } }
       return [{ uses: 'pnpm/action-setup', ...setup }, setupNode('pnpm'), { run: 'pnpm install --frozen-lockfile' }]
     },
   }
@@ -152,6 +180,27 @@ function translate([program, ...args], { manager, major }) {
   }
   const script = verb === 'run' ? rest : args
   return { npm: ['npm', 'run', ...script], yarn: ['yarn', 'run', ...script], bun: ['bun', 'run', ...script] }[manager]
+}
+
+/**
+ * The Node version [file] (from [top]) pins, without a leading `v`: a version file's, its
+ * .tool-versions line's, or a package.json's volta pin; undefined when it pins none.
+ */
+export function nodeVersion(top, file) {
+  let text
+  try {
+    text = readFileSync(join(top, file), 'utf8')
+  } catch {
+    return undefined
+  }
+  if (basename(file) === 'package.json') {
+    try {
+      text = JSON.parse(text).volta?.node ?? ''
+    } catch {
+      return undefined
+    }
+  } else if (basename(file) === '.tool-versions') text = /^node(?:js)?\s+(\S+)/m.exec(text)?.[1] ?? ''
+  return text.trim().replace(/^v(?=\d)/, '') || undefined
 }
 
 /** Whether the root at [dir] configures lint-staged, in its package.json or a config file of its own. */
