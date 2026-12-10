@@ -1,9 +1,12 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
+import { spawnSync } from 'node:child_process'
+import { writeFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { PNPM_MAJOR as CORE_PNPM_MAJOR } from '../core/scripts/toolchains.mjs'
-import pack, { PNPM_MAJOR, withApiProxy, withPnpmPin, withReleaseAge, withTestProject, withTestScripts, withTestTypes } from './skrymer-ai.pack.mjs'
+import { tempDir } from '../core/scripts/temp-dir.mjs'
+import pack, { PNPM_MAJOR, withApiProxy, withPmOnFail, withPnpmPin, withReleaseAge, withTestProject, withTestScripts, withTestTypes } from './skrymer-ai.pack.mjs'
 
 /** A `read` over a root holding [files], a map of root-relative path to content. */
 const rootOf = (files) => (file) => files[file] ?? null
@@ -177,9 +180,9 @@ test('the scaffold pins pnpm 12 in devEngines, before its first install, and dro
   // When its package.json is edited
   const pkg = JSON.parse(pin.change(scaffolded))
 
-  // Then devEngines pins pnpm's 12 line, downloading it where another runs, the legacy field is gone, and the pin lands before the install that writes the lockfile
+  // Then devEngines pins pnpm's 12 line, ignored by a package manager of another name, the legacy field is gone, and the pin lands before the install that writes the lockfile
   assert.equal(pin.edit, 'package.json')
-  assert.deepEqual(pkg.devEngines, { packageManager: { name: 'pnpm', version: '^12', onFail: 'download' } })
+  assert.deepEqual(pkg.devEngines, { packageManager: { name: 'pnpm', version: '^12', onFail: 'ignore' } })
   assert.equal(pkg.packageManager, undefined)
   assert.deepEqual(pkg.scripts, { dev: 'vite' })
   assert.ok(steps.findIndex((step) => step === pin) < steps.findIndex(({ name }) => name === 'Install the test tooling'))
@@ -241,4 +244,34 @@ test('one pnpm major names the scaffold\'s pin, the wizard\'s hint and the image
   assert.equal(pin, `^${PNPM_MAJOR}`)
   assert.match(install, new RegExp(`pnpm@${PNPM_MAJOR}\\b`))
   assert.match(dockerfile, new RegExp(`^COPY --from=ghcr\\.io/pnpm/pnpm:${PNPM_MAJOR}-alpine /opt/pnpm /opt/pnpm$`, 'm'))
+})
+
+test('npm runs in the scaffolded root, its devEngines pin naming pnpm notwithstanding', () => {
+  // Given a folder holding the package.json the scaffold pins
+  const dir = tempDir('react-pin-')
+  writeFileSync(join(dir, 'package.json'), withPnpmPin(JSON.stringify({ name: 'shop', private: true })))
+
+  // When npm execs a command there, as setup's npx does, offline
+  const run = spawnSync('npm', ['exec', '--yes', '--offline', '--', 'node', '-e', 'process.stdout.write("ran")'], { cwd: dir, encoding: 'utf8' })
+
+  // Then npm 11, which enforces devEngines.packageManager, neither fails nor warns
+  assert.equal(run.status, 0, run.stderr)
+  assert.equal(run.stdout, 'ran')
+  assert.doesNotMatch(run.stderr, /EBADDEVENGINES/)
+})
+
+test('the scaffold\'s workspace file has pnpm switch itself to the pin, before its first install, set once and written when absent', () => {
+  // Given the create steps and shadcn's workspace file
+  const steps = pack.create.steps({ name: 'shop' })
+  const step = steps.find(({ change }) => change === withPmOnFail)
+  const once = withPmOnFail('packages: []\n')
+
+  // When the workspace file is edited, twice, and from nothing
+  // Then pmOnFail downloads the pinned pnpm, overriding the pin's own ignore for pnpm alone, before the install, once, and from an absent file too
+  assert.equal(step.edit, 'pnpm-workspace.yaml')
+  assert.equal(step.absent, '')
+  assert.ok(steps.indexOf(step) < steps.findIndex(({ name }) => name === 'Install the test tooling'))
+  assert.match(once, /^packages: \[\]\n\n# [^\n]*\npmOnFail: download\n$/)
+  assert.equal(withPmOnFail(once), once)
+  assert.match(withPmOnFail(''), /^# [^\n]*\npmOnFail: download\n$/)
 })

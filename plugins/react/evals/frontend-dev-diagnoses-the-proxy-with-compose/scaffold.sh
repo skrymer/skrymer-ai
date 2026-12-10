@@ -8,7 +8,7 @@ cat > web/package.json <<'JSON'
   "name": "initech-contacts",
   "private": true,
   "type": "module",
-  "devEngines": { "packageManager": { "name": "pnpm", "version": "^12", "onFail": "download" } },
+  "devEngines": { "packageManager": { "name": "pnpm", "version": "^12", "onFail": "ignore" } },
   "scripts": { "dev": "vite", "build": "tsc -b && vite build" },
   "dependencies": { "react": "^19.2.0", "react-dom": "^19.2.0" },
   "devDependencies": { "vite": "^7.0.0", "typescript": "^5.9.0" }

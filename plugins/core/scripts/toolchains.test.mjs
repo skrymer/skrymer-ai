@@ -280,3 +280,14 @@ test('a pnpm lockfile recording the pnpm that resolved a devEngines range pins m
   assert.deepEqual(locked, { name: 'pnpm', version: '12.28.0', pin: { file: 'web/pnpm-lock.yaml', version: '12.28.0', range: '^12' } })
   assert.deepEqual(stale, { name: 'pnpm', version: '13', pin: { file: 'web/package.json', version: '13', range: '^13' } })
 })
+
+test('a devEngines pin reads alike whatever its onFail, which says what a manager of another name does, not what is pinned', () => {
+  // Given roots pinning pnpm ^12 with each onFail npm and pnpm take, and none
+  const roots = ['ignore', 'warn', 'error', 'download', undefined].map((onFail) => nodeToolchain('web', dirOf({ 'package.json': JSON.stringify({ devEngines: { packageManager: { name: 'pnpm', version: '^12', ...(onFail && { onFail }) } } }) }), dirOf()))
+
+  // When each root's manager, major and mise tool are read
+  const found = roots.map((toolchain) => [toolchain.manager, toolchain.major, toolchain.tools()[1].version])
+
+  // Then all are pnpm 12
+  assert.deepEqual(new Set(found.map(String)), new Set(['pnpm,12,12']))
+})

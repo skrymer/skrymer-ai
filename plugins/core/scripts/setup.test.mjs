@@ -1766,7 +1766,7 @@ test('the monitoring dependencies named anywhere in the project’s Gradle files
 
 /** A React app built with Vite on pnpm, with its lockfile and a Playwright config, as setup detects one. */
 const VITE_APP = {
-  'package.json': JSON.stringify({ devEngines: { packageManager: { name: 'pnpm', version: '^12', onFail: 'download' } }, scripts: { build: 'vite build' }, dependencies: { react: '^19.0.0' }, devDependencies: { vite: '^7.0.0' } }),
+  'package.json': JSON.stringify({ devEngines: { packageManager: { name: 'pnpm', version: '^12', onFail: 'ignore' } }, scripts: { build: 'vite build' }, dependencies: { react: '^19.0.0' }, devDependencies: { vite: '^7.0.0' } }),
   'pnpm-lock.yaml': "lockfileVersion: '9.0'\n",
   'playwright.config.ts': '',
 }
@@ -3428,7 +3428,7 @@ test('a mise.toml missing a pinned tool, or naming another version of it, is a s
 
 test('a devEngines range pins mise.toml to its major, and a mise pnpm of that line agrees with it', () => {
   // Given a Playwright root pinning pnpm ^12 through devEngines, alone, under a mise.toml at 12.29.0, and under one at 11
-  const files = (mise) => ({ 'e2e/playwright.config.ts': '', 'e2e/package.json': JSON.stringify({ devEngines: { packageManager: { name: 'pnpm', version: '^12', onFail: 'download' } } }), '.nvmrc': '22\n', ...(mise && { 'mise.toml': `[tools]\nnode = "22"\npnpm = "${mise}"\n` }) })
+  const files = (mise) => ({ 'e2e/playwright.config.ts': '', 'e2e/package.json': JSON.stringify({ devEngines: { packageManager: { name: 'pnpm', version: '^12', onFail: 'ignore' } } }), '.nvmrc': '22\n', ...(mise && { 'mise.toml': `[tools]\nnode = "22"\npnpm = "${mise}"\n` }) })
   const [alone, same, older] = [undefined, '12.29.0', '11'].map((mise) => planOf(fixtureRepo(files(mise))))
 
   // When each plans

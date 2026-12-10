@@ -425,6 +425,7 @@ function createSteps(name, api) {
     { name: 'Hold back releases under a day old', edit: 'pnpm-workspace.yaml', change: withReleaseAge, absent: '' },
     // Before the first install, so the lockfile it writes records the pnpm release that resolved.
     { name: `Pin pnpm ${PNPM_MAJOR} in devEngines`, edit: 'package.json', change: withPnpmPin },
+    { name: 'Have pnpm switch itself to the pin', edit: 'pnpm-workspace.yaml', change: withPmOnFail, absent: '' },
     {
       name: 'Install the test tooling',
       run: ['pnpm', 'add', '--save-dev', '--save-exact', ...pinned(...Object.keys(CREATE_VERSIONS))],
@@ -461,16 +462,30 @@ export function withReleaseAge(text) {
 }
 
 /**
- * [text], package.json, pinning pnpm's PNPM_MAJOR line in `devEngines.packageManager`, where another pnpm
- * downloads it, and without the legacy `packageManager` field, which pnpm ignores beside it with a
- * warning (https://github.com/pnpm/pnpm/issues/11388). The lockfile records the exact release that
- * resolved (https://pnpm.io/package_json).
+ * [text], package.json, pinning pnpm's PNPM_MAJOR line in `devEngines.packageManager`, and without
+ * the legacy `packageManager` field, which pnpm ignores beside it with a warning
+ * (https://github.com/pnpm/pnpm/issues/11388). The lockfile records the exact release that resolved
+ * (https://pnpm.io/package_json). Its `onFail` is `ignore`: npm 11 enforces the field too, checking
+ * the name first, so `download` or `error` fails every npm and npx command in the project, and
+ * `warn` prints a warning on each; npm takes only `ignore`, `warn` and `error`
+ * (https://docs.npmjs.com/cli/v11/configuring-npm/package-json#devengines). pnpm still switches to
+ * the pin through the workspace file's `pmOnFail` ([withPmOnFail]).
  */
 export function withPnpmPin(text) {
   const pkg = JSON.parse(text)
   delete pkg.packageManager
-  pkg.devEngines = { ...pkg.devEngines, packageManager: { name: 'pnpm', version: `^${PNPM_MAJOR}`, onFail: 'download' } }
+  pkg.devEngines = { ...pkg.devEngines, packageManager: { name: 'pnpm', version: `^${PNPM_MAJOR}`, onFail: 'ignore' } }
   return `${JSON.stringify(pkg, null, 2)}\n`
+}
+
+/**
+ * [text], pnpm-workspace.yaml, with `pmOnFail: download`, which "overrides the onFail behavior of
+ * both the packageManager field and devEngines.packageManager" (https://pnpm.io/settings/cli), so
+ * another pnpm downloads the pinned one while npm, reading the pin's own `ignore`, stays quiet.
+ */
+export function withPmOnFail(text) {
+  if (/^pmOnFail:/m.test(text)) return text
+  return `${text.trimEnd() ? `${text.trimEnd()}\n\n` : ''}# Another pnpm downloads and runs the one package.json pins; npm reads the pin's own onFail, ignore.\npmOnFail: download\n`
 }
 
 const CREATE_IGNORED = ['test-results/', 'playwright-report/', 'reports/', '.stryker-tmp/']
