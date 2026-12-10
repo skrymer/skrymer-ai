@@ -1,6 +1,6 @@
 {
   "name": "web-e2e",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "description": "Browser end-to-end pack: Playwright best practices, MSW mocking, the browser walk-through of an issue's acceptance criteria, and the default rule fragments for e2e specs and their support code.",
   "author": {
     "name": "skrymer"

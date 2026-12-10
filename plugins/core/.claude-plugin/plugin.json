@@ -1,6 +1,6 @@
 {
   "name": "core",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "description": "Stack-agnostic workflow: process skills (tdd, grill, epics/issues, sign-off) and the config-driven hook engines.",
   "author": {
     "name": "skrymer"
