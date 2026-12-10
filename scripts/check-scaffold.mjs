@@ -6,7 +6,7 @@
  * ["react"] }, "checks": ["react", "web-e2e"] }`. It runs `skrymer-ai new --answers <file> --yes` in
  * the folder, then each root's checks as the project's own config resolves them (the packs' `check`
  * commands: builds, unit tests, Playwright), and last `setup.mjs check`, which must report nothing
- * but the architecture the wizard leaves to `/core:architecture`.
+ * but the architecture and the diagrams the wizard leaves to `/core:architecture`.
  *
  * Under CI (`CI` set), each pack's own CI `run` steps go first in its root, through the root's
  * toolchain as setup's workflow runs them, such as Playwright's browser install with its system
@@ -20,6 +20,7 @@ import { tmpdir } from 'node:os'
 import { dirname, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { RECORDED } from '../plugins/core/scripts/architecture-adr.mjs'
+import { DIAGRAMS_DOC } from '../plugins/core/scripts/architecture-doc.mjs'
 import { loadConfig, loadPack, packDir, readIn } from '../plugins/core/scripts/config.mjs'
 import { TOOLCHAINS } from '../plugins/core/scripts/toolchains.mjs'
 
@@ -33,10 +34,13 @@ const TAIL = 64 * 1024
 export const annotation = (stacks, step, message) => `::error title=${stacks.join(' + ')}: ${step}::${message.replace(/%/g, '%25').replace(/\r?\n/g, '%0A')}`
 
 /**
- * Whether [line], a finding of setup's check, is the one a fresh project has: the architecture ADR
- * not recording what the architecture is chosen from, which `/core:architecture` fills in.
+ * Whether [line], a finding of setup's check, is one a fresh project has: the architecture ADR not
+ * recording what the architecture is chosen from, or the diagrams still placeholders, which
+ * `/core:architecture` fills in and draws.
  */
-const isArchitecture = (line) => /^- docs\/adr\/\d+-[^:]*architecture[^:]*\.md: /.test(line) && RECORDED.some((heading) => line.toLowerCase().includes(heading.toLowerCase()))
+const isArchitecture = (line) =>
+  (/^- docs\/adr\/\d+-[^:]*architecture[^:]*\.md: /.test(line) && RECORDED.some((heading) => line.toLowerCase().includes(heading.toLowerCase()))) ||
+  (line.startsWith(`- ${DIAGRAMS_DOC}: `) && / placeholders?\. Run \/core:architecture /.test(line))
 
 /**
  * What is wrong with setup's check, from its exit [status] and [output]: nothing when it passed or

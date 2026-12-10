@@ -66,22 +66,37 @@ function main(paths, projectDir) {
 
 /** Each Mermaid block of the doc at [path], whose text is [markdown], with the heading above it and its place in the doc. */
 function diagramsIn(path, markdown) {
-  const diagrams = []
+  return mermaidBlocks(markdown).map(({ heading, body }, i) => ({ path, heading, n: i + 1, body }))
+}
+
+/**
+ * Each Mermaid block in [markdown], in order: its body, the nearest heading above it of any level
+ * (`heading`), and the nearest `##` heading of the section it sits in (`section`), which a `#`
+ * heading ends. A block counts only when its fence is tagged exactly `mermaid`, as GitHub draws
+ * it, and a heading or block inside another fence doesn't count.
+ */
+export function mermaidBlocks(markdown) {
+  const blocks = []
   let heading = null
+  let section = null
   let fence = null
   for (const line of markdown.split('\n')) {
     const marker = /^\s*(`{3,}|~{3,})\s*(\S*)/.exec(line)
     if (fence) {
       if (marker && marker[1][0] === fence.marker[0] && marker[1].length >= fence.marker.length && !marker[2]) {
-        if (fence.mermaid) diagrams.push({ path, heading, n: diagrams.length + 1, body: fence.lines.join('\n') })
+        if (fence.mermaid) blocks.push({ heading, section, body: fence.lines.join('\n') })
         fence = null
       } else fence.lines.push(line)
       continue
     }
+    const title = /^(#{1,6})\s+(.*)$/.exec(line)
     if (marker) fence = { marker: marker[1], mermaid: marker[2] === 'mermaid', lines: [] }
-    else if (/^#{1,6}\s/.test(line)) heading = line.replace(/^#+\s+/, '').trim()
+    else if (title) {
+      heading = title[2].trim()
+      if (title[1].length <= 2) section = title[1].length === 2 ? heading : null
+    }
   }
-  return diagrams
+  return blocks
 }
 
 /**
