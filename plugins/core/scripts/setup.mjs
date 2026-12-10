@@ -20,7 +20,7 @@ import { unifiedDiff } from './unified-diff.mjs'
 import { sh, words } from './shell-quote.mjs'
 import { diagramsDoc, diagramsLine, diagramsPath, diagramsTodo } from './architecture-doc.mjs'
 import { MACHINE_HEADING, MISE, missingCommands } from './machine.mjs'
-import { MISE_CONFIGS, JUSTFILES, devLoopRule, justfile, justfileIn, miseDisagreements, miseToml, recipeName } from './dev-loop.mjs'
+import { MISE_CONFIGS, JUSTFILES, devLoopRule, justfile, justfileIn, miseToml, recipeName, rootDisagreements, rootMiseToml } from './dev-loop.mjs'
 import { ADR_DIR, NOT_RECORDED, RECORDED, adrFiles, chosenVariants, existingArchitectureAdr, nextArchitectureAdr, unrecorded } from './architecture-adr.mjs'
 import { CONFIG_PATH, STAGED, availablePacks, loadConfig, loadPack, mergeConfig, packDir, readIn } from './config.mjs'
 
@@ -549,45 +549,81 @@ function containers(projectDir, stacks, packs, place, hand, chainAt) {
 }
 
 /**
+ * The tools mise installs for the root at [root], from the project at [projectDir], of the pack
+ * whose fragment is [fragment] and toolchain [chain]: its pack's, then its toolchain's, each
+ * `{ name, version, pin }` with `pin` naming its file from the project. A pack's pin is in its
+ * root, a toolchain's from the repo's top ([place]).
+ */
+function rootTools(projectDir, place, fragment, root, chain) {
+  const fromProject = (file) => relative(projectDir, join(place.top, file))
+  const own = (fragment?.tools?.(readIn(join(projectDir, root))) ?? []).map((tool) => (tool.pin ? { ...tool, pin: { ...tool.pin, file: join(root, tool.pin.file) } } : tool))
+  const chained = (chain?.tools() ?? []).map((tool) => (tool.pin ? { ...tool, pin: { ...tool.pin, file: fromProject(tool.pin.file) } } : tool))
+  return [...own, ...chained]
+}
+
+/** The mise config in [dir], under the first name mise reads that it holds, or undefined. */
+const miseConfigIn = (dir) => MISE_CONFIGS.find((name) => existsSync(join(dir, name)))
+
+/**
  * The dev loop at the repo's top (from [place], ADR 0026): the mise config and the justfile the
  * project keeps or gets, as paths from [projectDir], and the `targets` writing each it lacks. The
  * mise config pins each tool the listed [stacks]' packs and each root's toolchain ([chainAt]) name,
- * the first exact pin winning, else the first root's default; one the project has is judged against
- * the roots' exact pins, each disagreement going to [hand]. The justfile runs the app in compose
+ * the first exact pin winning, else the first root's default; a root below the top whose pins it
+ * doesn't hold, with no mise config of its own between, gets a mise.toml pinning them. Once the
+ * project has a mise config, each root is judged against the configs mise resolves for it, each
+ * disagreement going to [hand]. The justfile runs the app in compose
  * when the top has a compose file or gets one ([containerFiles]), each root whose pack has a `dev`
  * command from source, its doc read from the project's [files], and each root's check from the
  * [config]. Neither is written while no stack names a tool.
  */
 function devLoop(projectDir, files, stacks, packs, config, place, containerFiles, hand, chainAt) {
   const at = (name) => relative(projectDir, join(place.top, name))
-  const tools = []
+  const roots = []
   const devs = []
   const taken = new Set(['default', 'up', 'check', 'reset'])
-  for (const { pack, roots } of stacks) {
+  for (const { pack, roots: paths } of stacks) {
     const fragment = packs.find(({ name }) => name === pack)?.fragment
     if (!fragment) continue
-    for (const root of roots) {
-      const read = readIn(join(projectDir, root))
+    for (const root of paths) {
       const top = fromTop(place.offset, root)
       const chain = chainAt(fragment.toolchain, root)
-      // A pack's pin is in its root, a toolchain's from the top: both are named from the project.
-      const packTools = (fragment.tools?.(read) ?? []).map((tool) => (tool.pin ? { ...tool, pin: { ...tool.pin, file: join(root, tool.pin.file) } } : tool))
-      const chainTools = (chain?.tools() ?? []).map((tool) => (tool.pin ? { ...tool, pin: { ...tool.pin, file: at(tool.pin.file) } } : tool))
-      tools.push(...packTools, ...chainTools)
+      roots.push({ root, dir: join(projectDir, root), tools: rootTools(projectDir, place, fragment, root, chain) })
       if (fragment.dev) {
         const name = recipeName(top, pack, taken)
         devs.push({ name, doc: fragment.dev.doc({ name, files, read: readIn(projectDir) }), dir: top, command: words(chain ? chain.command(fragment.dev.run) : fragment.dev.run) })
       }
     }
   }
+  const tools = roots.flatMap((root) => root.tools)
   if (!tools.length) return { targets: {} }
   const targets = {}
-  const ownMise = MISE_CONFIGS.find((name) => existsSync(join(place.top, name)))
+  const ownMise = miseConfigIn(place.top)
   const mise = at(ownMise ?? MISE_CONFIGS[0])
+  // The folders from [dir] up to the top, nearest first.
+  const upward = (dir) => (dir === place.top || dirname(dir) === dir ? [place.top] : [dir, ...upward(dirname(dir))])
   targets[mise] = (before) => {
     if (before === null) return miseToml(tools)
-    hand.push(...miseDisagreements(before, tools, mise).map((todo) => ({ path: mise, todo })))
+    const found = new Map()
+    for (const { root, dir, tools: own } of roots) {
+      const configs = upward(dir).flatMap((folder) => {
+        if (folder === place.top) return [{ path: mise, text: before }]
+        const name = miseConfigIn(folder)
+        const text = name && readIn(folder)(name)
+        return text == null ? [] : [{ path: relative(projectDir, join(folder, name)), text }]
+      })
+      for (const todo of rootDisagreements({ root, nested: dir !== place.top, tools: own, configs })) found.set(`${todo.path}\0${todo.todo}`, todo)
+    }
+    hand.push(...found.values())
     return before
+  }
+  if (!ownMise) {
+    // Roots sharing a folder share its config; one under a mise config of its own keeps that.
+    const folders = Map.groupBy(roots.filter(({ dir }) => dir !== place.top), ({ dir }) => dir)
+    for (const [dir, here] of folders) {
+      if (upward(dir).some((folder) => folder !== place.top && miseConfigIn(folder))) continue
+      const content = rootMiseToml(here.flatMap((root) => root.tools), tools)
+      if (content) targets[relative(projectDir, join(dir, MISE_CONFIGS[0]))] = (before) => before ?? content
+    }
   }
   const ownJust = justfileIn(place.top)
   const just = at(ownJust ?? JUSTFILES[0])
@@ -1051,7 +1087,7 @@ const PINS = new Map(
   [...readFileSync(join(PLUGIN_ROOT, 'actions', 'pins', 'action.yml'), 'utf8').matchAll(/uses:\s*([\w.-]+\/[\w./-]+)@([0-9a-f]{40})\s*#\s*(\S+)/g)].map(([, name, sha, version]) => [name, { sha, version }])
 )
 
-/** [name], an action as a pack names it (`actions/setup-java`), at its pinned commit with its version. An action with no pin is an error, never rendered unpinned. */
+/** [name], an action as a pack names it (`gradle/actions/setup-gradle`), at its pinned commit with its version. An action with no pin is an error, never rendered unpinned. */
 function pinned(name) {
   const pin = PINS.get(name)
   if (!pin) throw new SetupError(`the workflow uses ${name}, which plugins/core/actions/pins/action.yml doesn't pin. Pin it there.`)
@@ -1181,7 +1217,10 @@ async function plan(projectDir) {
     // A root with no package.json of its own, such as an e2e folder holding only a Playwright config, installs where one is.
     const manifest = chain && !existsSync(join(projectDir, stack.root, 'package.json')) && nearestManifest(join(projectDir, stack.root), place.top)
     const install = (steps) => (manifest === undefined || manifest === false ? steps : steps.map((step) => (step.run ? { ...step, 'working-directory': manifest || '.' } : step)))
-    return { ...stack, root, steps: [...install(chain?.ci() ?? []), ...own(fragment?.ci?.(root, read))], after: own(fragment?.ciAfter?.(root, read)), checkout: fragment?.ciCheckout?.(read) ?? {} }
+    // The job installs the tools its root runs, and only those, from the configs mise resolves in the root (https://github.com/jdx/mise-action).
+    const tools = [...new Set(rootTools(projectDir, place, fragment, stack.root, chain).map(({ name }) => name))]
+    const mise = tools.length ? [{ uses: 'jdx/mise-action', with: { install_args: tools.join(' '), ...(root && { working_directory: root }) } }] : []
+    return { ...stack, root, steps: [...mise, ...install(chain?.ci() ?? []), ...own(fragment?.ci?.(root, read))], after: own(fragment?.ciAfter?.(root, read)), checkout: fragment?.ciCheckout?.(read) ?? {} }
   })
   const github = config?.tracker.kind === 'github'
   const skipped = jobs.length && config && !github ? [`${place.workflow}: the workflow is GitHub Actions only, and tracker.kind is "${config.tracker.kind}".`] : []

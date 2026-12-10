@@ -2246,14 +2246,14 @@ skrymer_putback || exit 1
   )
 })
 
-test('a Spring Boot repo gets a CI workflow with a job that sets up the JDK and Gradle and runs the check', () => {
-  // Given a Spring Boot build at api/ whose toolchain is Java 17
+test('a Spring Boot repo gets a CI workflow with a job that installs the tools through mise, sets Gradle up and runs the check', () => {
+  // Given a Spring Boot build at api/ whose toolchain is Java 17, so setup also writes the mise.toml pinning it
   const repo = fixtureRepo({ 'api/build.gradle.kts': `${SPRING_BUILD}\nkotlin { jvmToolchain(17) }\n` })
 
   // When the planner plans
   const workflow = changeTo(planOf(repo), WORKFLOW)
 
-  // Then it creates the workflow, with one job in api running the pack's setup steps and its check
+  // Then it creates the workflow, with one job in api installing only the JDK, from the mise config mise resolves in api, then running the pack's setup steps and its check
   assert.equal(workflow.action, 'create')
   assert.equal(
     unpinned(workflow.after),
@@ -2287,10 +2287,10 @@ jobs:
       - uses: actions/checkout@<pin>
         with:
           persist-credentials: false
-      - uses: actions/setup-java@<pin>
+      - uses: jdx/mise-action@<pin>
         with:
-          distribution: temurin
-          java-version: "17"
+          install_args: java
+          working_directory: api
       - uses: gradle/actions/setup-gradle@<pin>
       - run: ./gradlew build
       - name: Build the image
@@ -2334,7 +2334,7 @@ test('each kotlin-spring and react root’s CI job builds its image after the ch
   assert.doesNotMatch(workflow, /--push|docker push/)
 })
 
-test('a react root’s job sets up pnpm and Node from the root’s own files, and a stack’s check replaces the pack’s', () => {
+test('a react root’s job installs pnpm and Node through mise, caches pnpm’s store on the root’s lockfile, and a stack’s check replaces the pack’s', () => {
   // Given a react root at web/ with a pinned pnpm, an .nvmrc and a lockfile, and a check of its own
   const config = "import { defineConfig } from 'skrymer-ai'\n\nexport default defineConfig({ stacks: { react: { roots: ['web'], check: [['pnpm', 'run', 'ci:acme']] } } })\n"
   const repo = fixtureRepo({
@@ -2345,16 +2345,35 @@ test('a react root’s job sets up pnpm and Node from the root’s own files, an
   })
 
   // When the planner plans
-  const workflow = changeTo(planOf(repo), WORKFLOW).after
+  const workflow = unpinned(changeTo(planOf(repo), WORKFLOW).after)
 
-  // Then the job reads pnpm and Node from web/, installs, runs the stack's own check, and builds the image
-  assert.match(
-    workflow,
-    /\n {2}react-web:\n[^]*\n {6}- uses: pnpm\/action-setup@[0-9a-f]{40} # v[\d.]+\n {8}with:\n {10}package_json_file: web\/package\.json\n {6}- uses: actions\/setup-node@[0-9a-f]{40} # v[\d.]+\n {8}with:\n {10}node-version-file: web\/\.nvmrc\n {10}cache: pnpm\n {10}cache-dependency-path: web\/pnpm-lock\.yaml\n {6}- run: pnpm install --frozen-lockfile\n {6}- run: pnpm run ci:acme\n {6}- name: Build the image\n {8}run: docker build --file Dockerfile \.\n {2}# skrymer-ai:end\n$/
+  // Then the job installs only Node and pnpm, from the mise config mise resolves in web, restores pnpm's store keyed on web's lockfile, installs, runs the stack's own check, and builds the image
+  assert.ok(
+    workflow.endsWith(`    steps:
+      - uses: actions/checkout@<pin>
+        with:
+          persist-credentials: false
+      - uses: jdx/mise-action@<pin>
+        with:
+          install_args: node pnpm
+          working_directory: web
+      - id: store
+        run: "dir=$(pnpm store path --silent)\\necho \\"dir=$dir\\" >> \\"$GITHUB_OUTPUT\\""
+      - uses: actions/cache@<pin>
+        with:
+          path: "\${{ steps.store.outputs.dir }}"
+          key: "\${{ runner.os }}-pnpm-\${{ hashFiles('web/pnpm-lock.yaml') }}"
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm run ci:acme
+      - name: Build the image
+        run: docker build --file Dockerfile .
+  # skrymer-ai:end
+`),
+    workflow
   )
 })
 
-test('a react package inside a pnpm workspace sets pnpm up from the workspace’s pin', () => {
+test('a react package inside a pnpm workspace caches pnpm’s store against the workspace’s lockfile', () => {
   // Given a react root at apps/web/ without a pin, in a workspace whose top pins pnpm and holds the lockfile
   const repo = fixtureRepo({
     'package.json': JSON.stringify({ private: true, packageManager: 'pnpm@10.4.1' }),
@@ -2363,13 +2382,24 @@ test('a react package inside a pnpm workspace sets pnpm up from the workspace’
   })
 
   // When the planner plans
-  const workflow = changeTo(planOf(repo), WORKFLOW).after
+  const workflow = unpinned(changeTo(planOf(repo), WORKFLOW).after)
 
-  // Then pnpm/action-setup reads the pin itself, and Node caches against the workspace's lockfile
-  assert.match(
-    workflow,
-    /\n {6}- uses: pnpm\/action-setup@[0-9a-f]{40} # v[\d.]+\n {6}- uses: actions\/setup-node@[0-9a-f]{40} # v[\d.]+\n {8}with:\n {10}node-version: "lts\/\*"\n {10}cache: pnpm\n {10}cache-dependency-path: pnpm-lock\.yaml\n {6}- run: pnpm install --frozen-lockfile\n {6}- run: pnpm lint\n/
-  )
+  // Then the cache is keyed on the workspace's lockfile, and pnpm installs where the workspace is
+  assert.match(workflow, /\n {10}key: "\$\{\{ runner\.os \}\}-pnpm-\$\{\{ hashFiles\('pnpm-lock\.yaml'\) \}\}"\n {6}- run: pnpm install --frozen-lockfile\n {6}- run: pnpm lint\n/)
+})
+
+test('a project keeping its own mise config installs its tools through mise in CI, and setup writes no mise.toml beside it', () => {
+  // Given a Spring Boot root, and a .tool-versions at the top pinning its JDK
+  const repo = fixtureRepo({ 'build.gradle.kts': `${SPRING_BUILD}\nkotlin { jvmToolchain(21) }\n`, '.tool-versions': 'java temurin-21\n' })
+
+  // When the planner plans
+  const plan = planOf(repo)
+
+  // Then the job at the top installs the JDK through mise, with no working directory to name, in place of setup-java, and no mise.toml is planned
+  const workflow = unpinned(changeTo(plan, WORKFLOW).after)
+  assert.match(workflow, /\n {6}- uses: jdx\/mise-action@<pin>\n {8}with:\n {10}install_args: java\n {6}- uses: gradle\/actions\/setup-gradle@<pin>\n/)
+  assert.doesNotMatch(workflow, /setup-java/)
+  assert.equal(plan.changes.find(({ path }) => path === 'mise.toml'), undefined)
 })
 
 test('the workflow is skipped with a message when the tracker is not GitHub', () => {
@@ -2824,7 +2854,7 @@ test('in a project in a folder of its repo, a hook or workflow left in that fold
   assert.ok(hand.some((line) => /^\.github\/workflows\/skrymer-ai\.yml: GitHub never runs a workflow here/.test(line)), hand.join('\n'))
 })
 
-test('in a project in a folder of its repo, the CI job finds the Node version and lockfile at the repo’s top', () => {
+test('in a project in a folder of its repo, the CI job installs from the repo top’s mise config and keys its cache on the lockfile there', () => {
   // Given a pnpm workspace whose lockfile, pin and .nvmrc sit at the repo's top, with a react project in apps/shop
   const repo = gitRepo({
     'package.json': JSON.stringify({ packageManager: 'pnpm@10.0.0' }),
@@ -2836,10 +2866,11 @@ test('in a project in a folder of its repo, the CI job finds the Node version an
   // When setup plans in the project
   const plan = JSON.parse(runInGit(join(repo, 'apps', 'shop'), 'plan', '--json').stdout)
 
-  // Then the job's setup steps name those files from the repo's top
+  // Then the job installs the tools through mise, from the repo top's mise.toml holding that Node, and keys its cache on the lockfile named from the top
   const workflow = plan.changes.find(({ path }) => path.endsWith('skrymer-ai-apps__shop.yml')).after
-  assert.match(workflow, /node-version-file: \.nvmrc/)
-  assert.match(workflow, /cache-dependency-path: pnpm-lock\.yaml/)
+  assert.match(workflow, /- uses: jdx\/mise-action@/)
+  assert.match(plan.changes.find(({ path }) => path === join('..', '..', 'mise.toml')).after, /^node = "22"$/m)
+  assert.match(workflow, /hashFiles\('pnpm-lock\.yaml'\)/)
   assert.match(workflow, /working-directory: apps\/shop\/web/)
 })
 
@@ -3116,11 +3147,12 @@ test('a Spring Boot API beside a React app gets a mise.toml pinning the tools th
   // When the planner plans
   const mise = changeTo(planOf(repo), 'mise.toml')
 
-  // Then it creates mise.toml at the top, each tool at the version its build file pins, and just
+  // Then it creates mise.toml at the top, saying CI installs from it and how to lock it, each tool at the version its build file pins, and just
   assert.equal(mise.action, 'create')
   assert.equal(
     mise.after,
     `# The tools this project runs: run \`mise install\` (skrymer-ai ADR 0026).
+# CI installs them too. Run \`mise lock\` and commit mise.lock, and CI installs exactly the builds you do.
 # /core:setup writes this file when it is absent, and never rewrites it.
 [tools]
 java = "temurin-25"
@@ -3207,7 +3239,7 @@ test('check reports a mise.toml whose tools disagree with the versions the build
   // Then the adopted repo has no drift, and the moved one names both versions
   assert.equal(clean.stdout, 'skrymer-ai: no drift.\n')
   assert.equal(check.status, 1)
-  assert.match(check.stdout, /^- mise\.toml: pins java temurin-21, but api\/build\.gradle\.kts pins 25\. Make them match, so what runs locally is what the build and the image use\.$/m)
+  assert.match(check.stdout, /^- mise\.toml: pins java temurin-21, but api\/build\.gradle\.kts pins 25\. Pin java = "temurin-25" in a mise\.toml in api, or make them match, so what runs locally is what the build and the image use\.$/m)
 })
 
 test('a mise.toml missing a pinned tool, or naming another version of it, is a step by hand', () => {
@@ -3224,7 +3256,7 @@ test('a mise.toml missing a pinned tool, or naming another version of it, is a s
 
   // Then it names Node's disagreement and pnpm's absence, and reads no tool outside [tools]
   assert.deepEqual(hand, [
-    { path: 'mise.toml', todo: 'pins node lts, but .nvmrc pins 22. Make them match, so what runs locally is what the build and the image use.' },
+    { path: 'mise.toml', todo: 'pins node lts, but .nvmrc pins 22. Pin node = "22" in a mise.toml in e2e, or make them match, so what runs locally is what the build and the image use.' },
     { path: 'mise.toml', todo: 'pins no pnpm, but e2e/package.json pins 10.12.1. Add pnpm = "10.12.1" under [tools].' },
   ])
 })
@@ -3286,7 +3318,7 @@ test('mise.toml pins Yarn at its packageManager pin, and bun at its newest when 
   assert.match(b, /\[tools\]\nnode = "lts"\nbun = "latest"\njust = "1"\n$/)
 })
 
-test('a monorepo whose roots pin different versions of a tool gets a mise.toml its check accepts', () => {
+test('a monorepo whose roots pin different versions of a tool gets a mise.toml in each root that differs from the top, and its check accepts them', () => {
   // Given Spring roots pinning Java 21 and 25, and Playwright roots pinning Node 20 and 22
   const repo = fixtureRepo({
     'api/build.gradle.kts': `${SPRING_BUILD}kotlin { jvmToolchain(21) }\n`,
@@ -3297,12 +3329,49 @@ test('a monorepo whose roots pin different versions of a tool gets a mise.toml i
     'e2e-b/.nvmrc': '22\n',
   })
 
-  // When the mise.toml setup plans is written and the repo planned again
-  writeFileSync(join(repo, 'mise.toml'), changeTo(planOf(repo), 'mise.toml').after)
-  const hand = planOf(repo).hand.filter(({ path }) => path === 'mise.toml')
+  // When the mise configs setup plans are written and the repo planned again
+  const plan = planOf(repo)
+  const configs = plan.changes.filter(({ path }) => path.endsWith('mise.toml'))
+  for (const { path, after } of configs) writeFileSync(join(repo, path), after)
+  const hand = planOf(repo).hand.filter(({ path }) => path.endsWith('mise.toml'))
 
-  // Then no disagreement is named: each tool matches the root whose pin mise.toml took
+  // Then the top takes the first root's pins, each root pinning otherwise gets its own mise.toml with only what differs, and no disagreement is named
+  assert.deepEqual(configs.map(({ path }) => path).sort(), ['billing/mise.toml', 'e2e-b/mise.toml', 'mise.toml'])
+  assert.match(changeTo(plan, 'mise.toml').after, /^java = "temurin-21"\nnode = "20"\n/m)
+  assert.match(changeTo(plan, 'billing/mise.toml').after, /\n\[tools\]\njava = "temurin-25"\n$/)
+  assert.match(changeTo(plan, 'e2e-b/mise.toml').after, /\n\[tools\]\nnode = "22"\n$/)
   assert.deepEqual(hand, [])
+})
+
+test('a mise config missing a tool a root runs is a step by hand, pinned or not, naming the version to add', () => {
+  // Given a mise.toml naming only Node, beside a Spring root with no Gradle toolchain and a React root pinning no pnpm
+  const repo = fixtureRepo({ 'mise.toml': '[tools]\nnode = "lts"\n', 'api/build.gradle.kts': SPRING_BUILD, 'web/package.json': JSON.stringify({ dependencies: { react: '^19.0.0' } }) })
+
+  // When the planner plans
+  const hand = planOf(repo).hand.filter(({ path }) => path === 'mise.toml').map(({ todo }) => todo)
+
+  // Then the JDK and pnpm are each named with the default to add, since CI installs every tool from mise
+  assert.deepEqual(hand, ['pins no java, which api runs. Add java = "temurin-21" under [tools].', 'pins no pnpm, which web runs. Add pnpm = "10" under [tools].'])
+})
+
+test('a root is judged by the nearest mise config naming each tool: its own where it has one, the top’s for the rest', () => {
+  // Given a top mise.toml with Java 21 and Node 22, a Spring root pinning 25 with its own mise.toml on 25, and one pinning 25 whose own mise.toml says 24
+  const repo = fixtureRepo({
+    'mise.toml': '[tools]\njava = "temurin-21"\nnode = "22"\n',
+    'billing/build.gradle.kts': SPRING_25,
+    'billing/mise.toml': '[tools]\njava = "temurin-25"\n',
+    'ledger/build.gradle.kts': SPRING_25,
+    'ledger/mise.toml': '[tools]\njava = "temurin-24"\n',
+  })
+
+  // When the planner plans
+  const plan = planOf(repo)
+  const hand = plan.hand.filter(({ path }) => path.endsWith('mise.toml'))
+
+  // Then billing agrees through its own config, ledger's own config is named, no nested config is planned over either, and each job runs mise in its root
+  assert.deepEqual(hand, [{ path: 'ledger/mise.toml', todo: 'pins java temurin-24, but ledger/build.gradle.kts pins 25. Pin java = "temurin-25" in a mise.toml in ledger, or make them match, so what runs locally is what the build and the image use.' }])
+  assert.deepEqual(plan.changes.filter(({ path }) => path.endsWith('mise.toml')), [])
+  assert.match(changeTo(plan, WORKFLOW).after, /working_directory: billing\n[^]*working_directory: ledger\n/)
 })
 
 test('a root with an exact pin wins mise.toml over an earlier root with none', () => {
@@ -3335,11 +3404,12 @@ test('a .tool-versions the project has is its mise config: no mise.toml is writt
   // When the planner plans
   const plan = planOf(repo)
 
-  // Then it writes no mise.toml, and names both disagreements on .tool-versions
+  // Then it writes no mise.toml, names both disagreements on .tool-versions, and the pnpm it lacks in its own line format
   assert.equal(changeTo(plan, 'mise.toml'), undefined)
   assert.deepEqual(plan.hand.filter(({ path }) => path === '.tool-versions').map(({ todo }) => todo), [
-    'pins java temurin-21, but api/build.gradle.kts pins 25. Make them match, so what runs locally is what the build and the image use.',
-    'pins node 22.1.0, but e2e/.nvmrc pins 20. Make them match, so what runs locally is what the build and the image use.',
+    'pins java temurin-21, but api/build.gradle.kts pins 25. Pin java = "temurin-25" in a mise.toml in api, or make them match, so what runs locally is what the build and the image use.',
+    'pins node 22.1.0, but e2e/.nvmrc pins 20. Pin node = "20" in a mise.toml in e2e, or make them match, so what runs locally is what the build and the image use.',
+    'pins no pnpm, which e2e runs. Add the line "pnpm 10".',
   ])
 })
 
@@ -3352,7 +3422,7 @@ test('a mise.toml\'s tools are read from a dotted key, a tool\'s own table and a
   const hand = planOf(repo).hand.filter(({ path }) => path === 'mise.toml').map(({ todo }) => todo)
 
   // Then Java and Node agree, and only pnpm's dotted 9 is named
-  assert.deepEqual(hand, ['pins pnpm 9, but e2e/package.json pins 10.12.1. Make them match, so what runs locally is what the build and the image use.'])
+  assert.deepEqual(hand, ['pins pnpm 9, but e2e/package.json pins 10.12.1. Pin pnpm = "10.12.1" in a mise.toml in e2e, or make them match, so what runs locally is what the build and the image use.'])
 })
 
 test('a recipe quotes a root whose folder the shell would split', () => {

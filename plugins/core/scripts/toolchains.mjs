@@ -2,7 +2,7 @@
  * The toolchains a pack names with `toolchain`, keyed by name as the mutation engines are. A
  * toolchain gives the test commands of its package managers, and for each root a `command` that
  * turns a pack's default command into the one the root runs, a `lint` for the pre-commit hook,
- * and the GitHub Actions steps a CI job takes before its `check`.
+ * and the GitHub Actions steps a CI job takes before its `check`, after mise has installed the tools.
  *
  * `node`: a pack writes its commands for pnpm, and they run through the package manager the root
  * uses: the one its package.json pins, else the one its lockfile is for, else the same read at the
@@ -27,7 +27,7 @@ const LINT_STAGED_CONFIGS = ['.lintstagedrc', '.lintstagedrc.json', '.lintstaged
 /** A packageManager pin this toolchain can run: its manager, major version, and the exact version without Corepack's hash. */
 const PIN = /^(pnpm|npm|yarn|bun)@((\d+)[^+\s]*)/
 
-/** The pnpm major a root that pins none runs: CI's pnpm/action-setup installs it, and so does mise. */
+/** The pnpm major mise installs for a root that pins none. */
 const DEFAULT_PNPM = 10
 
 /**
@@ -52,7 +52,7 @@ export const TOOLCHAINS = {
 /**
  * The files that pin Node exactly, in the order they win, each with whether it does in a folder
  * whose package.json is [pkg]: a version file, or a package.json's volta pin. An `engines` range
- * isn't a pin: setup-node would take its newest match, not an LTS.
+ * isn't a pin: it names no one version for mise to install.
  */
 const NODE_VERSION_FILES = [
   ['.nvmrc', (dir, file) => existsSync(join(dir, file))],
@@ -60,6 +60,41 @@ const NODE_VERSION_FILES = [
   ['.tool-versions', (dir, file) => existsSync(join(dir, file)) && /^node(?:js)?\s/m.test(readFileSync(join(dir, file), 'utf8'))],
   ['package.json', (dir, file, pkg) => Boolean(pkg?.volta?.node)],
 ]
+
+/** Each package manager's CI install, given the root's [lockfile] and pinned [major]: from the lockfile, never changing it, where there is one, since a frozen install fails without it. */
+const INSTALLS = {
+  pnpm: ({ lockfile }) => (lockfile ? 'pnpm install --frozen-lockfile' : 'pnpm install'),
+  npm: ({ lockfile }) => (lockfile ? 'npm ci' : 'npm install'),
+  yarn: ({ lockfile, major }) => (!lockfile ? 'yarn install' : major >= 2 ? 'yarn install --immutable' : 'yarn install --frozen-lockfile'),
+  bun: ({ lockfile }) => (lockfile ? 'bun install --frozen-lockfile' : 'bun install'),
+}
+
+/**
+ * The shell line setting `dir` to where each package manager keeps the packages it downloads, by
+ * its [major] for Yarn; bun's is fixed. Yarn 2+ keeps them in its global folder unless
+ * `enableGlobalCache` is off, and only then in its `cacheFolder`
+ * (https://yarnpkg.com/configuration/yarnrc#enableGlobalCache).
+ */
+const STORES = {
+  pnpm: () => 'dir=$(pnpm store path --silent)',
+  npm: () => 'dir=$(npm config get cache)',
+  yarn: (major) =>
+    major >= 2
+      ? 'if [ "$(yarn config get enableGlobalCache)" = true ]; then dir="$(yarn config get globalFolder)/cache"; else dir=$(yarn config get cacheFolder); fi'
+      : 'dir=$(yarn cache dir)',
+}
+
+/**
+ * The steps that restore [manager]'s download store, and save it after the job, keyed on the
+ * [lockfile]'s hash alone, as setup-node's cache was, so a changed lockfile starts a fresh store
+ * rather than growing an old one: the store's folder, read from the manager into a step output,
+ * its own statement so the step fails when the manager does, then actions/cache.
+ */
+function storeCache(manager, major, lockfile) {
+  const cache = (path) => ({ uses: 'actions/cache', with: { path, key: `\${{ runner.os }}-${manager}-\${{ hashFiles('${lockfile}') }}` } })
+  if (manager === 'bun') return [cache('~/.bun/install/cache')]
+  return [{ id: 'store', run: `${STORES[manager](major)}\necho "dir=$dir" >> "$GITHUB_OUTPUT"` }, cache('${{ steps.store.outputs.dir }}')]
+}
 
 /**
  * The Node toolchain of the root at [rootDir], [root] its path from the project top at [topDir]
@@ -99,8 +134,6 @@ export function nodeToolchain(root, rootDir, topDir) {
       major: Number(pinned?.pin[3] ?? 0),
       // The packageManager pin from the project top, for mise.toml.
       pin: pinned && { file: pinned.path('package.json'), version: pinned.pin[2] },
-      // pnpm/action-setup and setup-bun read a pin from the package.json they're given, or the repo top's when given none.
-      pinFile: pinned && (pinned === levels.at(-1) ? null : pinned.path('package.json')),
       lockfile: locked && locked.path(locked.lock[0]),
       nodeFile,
     }
@@ -146,19 +179,14 @@ export function nodeToolchain(root, rootDir, topDir) {
     lint: (lint) => (usesLintStaged(rootDir) ? [command(['pnpm', 'exec', 'lint-staged'])] : lint.map(command)),
     /** Whether the pre-commit lint is lint-staged, which sets unstaged work aside itself. */
     lintsStaged: () => usesLintStaged(rootDir),
-    /** The GitHub Actions steps that install the package manager, Node and the dependencies. */
+    /**
+     * The GitHub Actions steps that install the dependencies, after the job's mise step has
+     * installed Node and the package manager: a cache of the manager's store keyed on the lockfile,
+     * when there is one, then the install.
+     */
     ci: () => {
-      const { manager, major, pinFile, lockfile, nodeFile } = facts()
-      const node = nodeFile ? { 'node-version-file': nodeFile } : { 'node-version': 'lts/*' }
-      // setup-node refuses to cache without the lockfile, so a root without one gets no cache.
-      const setupNode = (cache) => ({ uses: 'actions/setup-node', with: { ...node, ...(lockfile ? { cache, 'cache-dependency-path': lockfile } : {}) } })
-      const pin = (key) => (pinFile ? { with: { [key]: pinFile } } : {})
-      if (manager === 'npm') return [setupNode('npm'), { run: lockfile ? 'npm ci' : 'npm install' }]
-      if (manager === 'yarn') return [{ run: 'corepack enable' }, setupNode('yarn'), { run: major >= 2 ? 'yarn install --immutable' : 'yarn install --frozen-lockfile' }]
-      if (manager === 'bun') return [{ uses: 'oven-sh/setup-bun', ...pin('bun-version-file') }, { uses: 'actions/setup-node', with: node }, { run: 'bun install --frozen-lockfile' }]
-      // pnpm/action-setup refuses a version beside a pin, so a pin wins.
-      const setup = pinFile !== undefined ? pin('package_json_file') : { with: { version: DEFAULT_PNPM } }
-      return [{ uses: 'pnpm/action-setup', ...setup }, setupNode('pnpm'), { run: 'pnpm install --frozen-lockfile' }]
+      const { manager, major, lockfile } = facts()
+      return [...(lockfile ? storeCache(manager, major, lockfile) : []), { run: INSTALLS[manager]({ lockfile, major }) }]
     },
   }
 }
