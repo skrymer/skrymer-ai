@@ -105,7 +105,8 @@ never write a second compose file or Dockerfile. They are the project's to edit.
 
 - **Locally**, `docker compose up --build` at the repo's top runs the app and every dependency
   service its build names, merging the local override (ports on `127.0.0.1`, dev credentials).
-  For a fast loop, `./gradlew bootRun` or the IDE run: Spring Boot's Docker Compose support,
+  For a fast loop, `just <root>` (`./gradlew bootRun` under the dev profile) or the IDE run, which
+  DevTools restarts whenever the classpath changes, so a rebuild shows the change: Spring Boot's Docker Compose support,
   pointed at those files by `src/main/resources/config/application.properties`, starts just the
   dependency services and connects the app to them (all the services of a compose file of the
   project's own, unless `spring.docker.compose.start.arguments` names them). A new dependency
@@ -183,6 +184,16 @@ unless the test reports it skipped that check (no `origin/main`, other locations
 - **A repeatable `R__` migration (a view, a function) is edited in place.** Flyway reruns it
   whenever its checksum changes. The edit stays compatible with the running release: a view
   keeps every column the old code selects.
+- **Data a developer needs locally goes in the dev seed, never in a versioned migration**, which
+  would put the sample rows in production. `src/main/resources/dev/db/migration/R__dev_seed.sql`
+  runs only under the dev profile (`application-dev.properties` adds its location, and `just` and
+  the local compose file run the app under it), after the versioned migrations, and again
+  whenever it changes. So every statement in it is idempotent: each insert names a unique key its
+  rows collide on (a natural key such as a SKU or an email, never a generated id) and skips the
+  collision, with `INSERT … ON CONFLICT (sku) DO NOTHING` on PostgreSQL or
+  `INSERT … ON DUPLICATE KEY UPDATE sku = sku` on MySQL and MariaDB (`INSERT IGNORE` would hide
+  every other error too), or guards it with `WHERE NOT EXISTS`. Schema changes stay in `V<version>__`
+  migrations ([Repeatable migrations](https://documentation.red-gate.com/fd/repeatable-migrations-273973335.html)).
 
 ## Gotchas
 

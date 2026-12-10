@@ -32,6 +32,7 @@ dependencies {
     implementation("org.springframework.boot:spring-boot-starter-actuator")
     runtimeOnly("io.micrometer:micrometer-registry-prometheus")
     developmentOnly("org.springframework.boot:spring-boot-docker-compose")
+    developmentOnly("org.springframework.boot:spring-boot-devtools")
     testImplementation("com.lemonappdev:konsist:0.18.1")
 }
 springBoot { buildInfo() }
@@ -1349,11 +1350,16 @@ test('the R2DBC Postgres driver selects no JDBC database', () => {
 })
 
 test('check reports a dependency the build selects that the base compose file doesn’t run, and nothing once it does', () => {
-  // Given an adopted repo whose build then names Redis, and one whose own compose file runs Redis and Postgres from other images under other names
+  // Given an adopted repo whose build then names Redis, and one whose own compose files run Redis and Postgres from other images under other names, with the dev profile locally
   const added = fixtureRepo({ 'api/build.gradle.kts': SPRING_BUILD, ...CHOSEN })
   adopt(added)
   writeFileSync(join(added, 'api/build.gradle.kts'), springBuildWith(MARKERS.redis))
-  const own = fixtureRepo({ 'api/build.gradle.kts': springBuildWith(MARKERS.redis, MARKERS.postgres, ...FLYWAY_POSTGRES), ...CHOSEN, 'docker-compose.yml': 'services:\n  cache:\n    image: valkey/valkey@sha256:abc\n  db:\n    image: postgis/postgis:17-3.5\n' })
+  const own = fixtureRepo({
+    'api/build.gradle.kts': springBuildWith(MARKERS.redis, MARKERS.postgres, ...FLYWAY_POSTGRES),
+    ...CHOSEN,
+    'docker-compose.yml': 'services:\n  cache:\n    image: valkey/valkey@sha256:abc\n  db:\n    image: postgis/postgis:17-3.5\n',
+    'docker-compose.override.yml': 'services:\n  api:\n    environment:\n      SPRING_PROFILES_ACTIVE: dev\n',
+  })
   adopt(own)
 
   // When each is checked
@@ -1425,6 +1431,25 @@ test('a build lacking the actuator, the Prometheus registry, Docker Compose supp
   assert.ok(checked.stdout.includes(`- api/build.gradle.kts: ${todo}\n`), checked.stdout)
 })
 
+test('a build lacking DevTools gets it suggested in the plan, as a dev convenience that is no drift', () => {
+  // Given an adopted root whose build names everything but DevTools
+  const repo = fixtureRepo({ 'api/build.gradle.kts': SPRING_BUILD.replace('    developmentOnly("org.springframework.boot:spring-boot-devtools")\n', ''), ...CHOSEN })
+
+  // When it plans, and is adopted and checked
+  const plan = planOf(repo)
+  const text = runSetup(repo, 'plan').stdout
+  adopt(repo)
+  const checked = runSetup(repo, 'check')
+
+  // Then the plan suggests DevTools on its own, saying what it does, and no step by hand or check names it
+  const devtools = 'developmentOnly("org.springframework.boot:spring-boot-devtools")'
+  assert.ok(plan.suggested.some(({ path, todo }) => path === 'api/build.gradle.kts' && todo.includes(devtools) && /restarts/.test(todo)), JSON.stringify(plan.suggested))
+  assert.ok(!plan.hand.some(({ todo }) => todo.includes('devtools')))
+  assert.match(text, /^Suggested:\n- api\/build\.gradle\.kts: /m)
+  assert.equal(checked.status, 0, checked.stdout)
+  assert.doesNotMatch(checked.stdout, /devtools/)
+})
+
 const MIGRATION_NOTE = 'api/src/main/resources/db/migration/README.md'
 
 test('a root whose build names a relational driver gets the migration directory with its naming note, and one already holding migrations gets none', () => {
@@ -1443,6 +1468,131 @@ test('a root whose build names a relational driver gets the migration directory 
   assert.match(note.after, /never reused/)
   assert.match(note.after, /R__/)
   for (const plan of [b, c]) assert.ok(!plan.changes.some(({ path }) => path === MIGRATION_NOTE))
+})
+
+const DEV_PROPERTIES = 'api/src/main/resources/application-dev.properties'
+const DEV_SEED = 'api/src/main/resources/dev/db/migration/R__dev_seed.sql'
+
+test('a root on Flyway gets a dev profile reading a repeatable seed migration, in its database\'s idempotent idiom on a natural key', () => {
+  // Given a root on PostgreSQL, one on MySQL, and one on MongoDB
+  const postgres = fixtureRepo({ 'api/build.gradle.kts': springBuildWith(MARKERS.postgres, ...FLYWAY_POSTGRES) })
+  const mysql = fixtureRepo({ 'api/build.gradle.kts': springBuildWith(MARKERS.mysql) })
+  const document = fixtureRepo({ 'api/build.gradle.kts': springBuildWith(MARKERS.mongodb) })
+
+  // When each plans
+  const [a, b, c] = [postgres, mysql, document].map(planOf)
+
+  // Then the dev profile adds the seed location to the default one, and the seed says it reruns when edited
+  const properties = changeTo(a, DEV_PROPERTIES)
+  assert.equal(properties.action, 'create')
+  assert.match(properties.after, /^spring\.flyway\.locations=classpath:db\/migration,classpath:dev\/db\/migration$/m)
+  const seed = changeTo(a, DEV_SEED).after
+  assert.match(seed, /dev profile/)
+  assert.match(seed, /idempotent/)
+  // And its example skips a collision on a natural unique key, never an explicit generated id, in the database's idiom
+  assert.match(seed, /ON CONFLICT \(sku\) DO NOTHING/)
+  assert.match(seed, /WHERE NOT EXISTS/)
+  assert.doesNotMatch(seed, /\(id,/)
+  assert.match(changeTo(b, DEV_SEED).after, /ON DUPLICATE KEY UPDATE sku = sku/)
+  assert.doesNotMatch(changeTo(b, DEV_SEED).after, /INSERT IGNORE/)
+  // And a root on no relational database gets neither
+  assert.ok(!c.changes.some(({ path }) => path === DEV_PROPERTIES || path === DEV_SEED))
+})
+
+test('a run without the dev profile tolerates the seed the dev profile applied, from the defaults, or a step by hand where the defaults are the project\'s own', () => {
+  // Given a root on PostgreSQL, one on MongoDB, and one on PostgreSQL with its own defaults file
+  const postgres = fixtureRepo({ 'api/build.gradle.kts': springBuildWith(MARKERS.postgres, ...FLYWAY_POSTGRES) })
+  const document = fixtureRepo({ 'api/build.gradle.kts': springBuildWith(MARKERS.mongodb) })
+  const own = fixtureRepo({ 'api/build.gradle.kts': springBuildWith(MARKERS.postgres, ...FLYWAY_POSTGRES), 'api/src/main/resources/skrymer-ai-defaults.properties': 'server.shutdown=graceful\n' })
+
+  // When each plans
+  const [a, b, c] = [postgres, document, own].map(planOf)
+
+  // Then the Flyway root's defaults ignore a missing repeatable migration beside Flyway's own default, and the other's don't name Flyway
+  const defaults = 'api/src/main/resources/skrymer-ai-defaults.properties'
+  assert.match(changeTo(a, defaults).after, /^spring\.flyway\.ignore-migration-patterns=\*:future,repeatable:missing$/m)
+  assert.doesNotMatch(changeTo(b, defaults).after, /flyway/)
+  // And defaults of the project's own get a step naming the line
+  assert.ok(c.hand.some(({ path, todo }) => path === defaults && todo.includes('spring.flyway.ignore-migration-patterns=*:future,repeatable:missing')), JSON.stringify(c.hand))
+})
+
+test('a dev profile of the project\'s own without the seed location gets a step by hand, and a custom Flyway location is kept, config/ over the classpath root', () => {
+  // Given a root with its own dev profile, one whose config moves Flyway's migrations in both config files, and one in YAML
+  const build = springBuildWith(MARKERS.postgres, ...FLYWAY_POSTGRES)
+  const own = fixtureRepo({ 'api/build.gradle.kts': build, 'api/src/main/resources/application-dev.yml': 'logging:\n  level:\n    root: debug\n' })
+  const moved = fixtureRepo({
+    'api/build.gradle.kts': build,
+    'api/src/main/resources/application.properties': 'spring.flyway.locations=classpath:schema\n',
+    'api/src/main/resources/config/application.properties': 'spring.flyway.locations=classpath:db/schema\n',
+  })
+  const yaml = fixtureRepo({ 'api/build.gradle.kts': build, 'api/src/main/resources/application.yml': 'spring:\n  flyway:\n    # the schema lives elsewhere\n    locations: classpath:schema\n' })
+
+  // When each plans
+  const [a, b, c] = [own, moved, yaml].map(planOf)
+
+  // Then the first gets no dev properties but a step naming the line to add, and the second's dev profile keeps config/'s location
+  assert.ok(!a.changes.some(({ path }) => path === DEV_PROPERTIES))
+  assert.ok(a.hand.some(({ path, todo }) => path === 'api/src/main/resources/application-dev.yml' && todo.includes('classpath:db/migration,classpath:dev/db/migration')), JSON.stringify(a.hand))
+  assert.ok(changeTo(a, DEV_SEED))
+  assert.match(changeTo(b, DEV_PROPERTIES).after, /^spring\.flyway\.locations=classpath:db\/schema,classpath:dev\/db\/migration$/m)
+  // And locations set in YAML get a step instead of the dev properties
+  assert.ok(!c.changes.some(({ path }) => path === DEV_PROPERTIES))
+  assert.ok(c.hand.some(({ path }) => path === 'api/src/main/resources/application.yml'), JSON.stringify(c.hand))
+})
+
+test('YAML that sets no Flyway locations, such as static-locations or a commented-out one, still gets the dev profile', () => {
+  // Given a root whose YAML has web static-locations and Flyway's locations commented out
+  const yaml = 'spring:\n  flyway:\n    enabled: true\n    # locations: classpath:schema\n  web:\n    resources:\n      static-locations: classpath:/public\n'
+  const repo = fixtureRepo({ 'api/build.gradle.kts': springBuildWith(MARKERS.postgres, ...FLYWAY_POSTGRES), 'api/src/main/resources/application.yml': yaml })
+
+  // When the planner plans
+  const plan = planOf(repo)
+
+  // Then it writes the dev profile on the default location, with no step on the YAML
+  assert.match(changeTo(plan, DEV_PROPERTIES).after, /^spring\.flyway\.locations=classpath:db\/migration,classpath:dev\/db\/migration$/m)
+  assert.ok(!plan.hand.some(({ path }) => path === 'api/src/main/resources/application.yml'), JSON.stringify(plan.hand))
+})
+
+test('a root on Flyway runs from source and in the local compose file under the dev profile, and reset says a dev run seeds it again', () => {
+  // Given a root on PostgreSQL
+  const repo = fixtureRepo({ 'api/build.gradle.kts': springBuildWith(MARKERS.postgres, ...FLYWAY_POSTGRES) })
+
+  // When the planner plans
+  const plan = planOf(repo)
+
+  // Then its recipe runs it under the dev profile, and reset says the next dev run seeds the database
+  const justfile = changeTo(plan, 'justfile').after
+  assert.match(justfile, /^api:\n {4}cd api && SPRING_PROFILES_ACTIVE=dev \.\/gradlew bootRun$/m)
+  assert.match(justfile, /^# Stop the app and delete its local data: the database and the monitoring volumes\. The next run under the dev profile seeds the database again\nreset:$/m)
+  // And only the local override runs its container under the dev profile, not the base file production builds on
+  assert.match(serviceIn(changeTo(plan, 'compose.override.yaml').after, 'api'), /^      SPRING_PROFILES_ACTIVE: dev$/m)
+  assert.doesNotMatch(changeTo(plan, 'compose.yaml').after, /SPRING_PROFILES_ACTIVE/)
+  assert.doesNotMatch(changeTo(plan, 'compose.prod.yaml').after, /SPRING_PROFILES_ACTIVE/)
+})
+
+test('a project with its own compose files gets a step naming the dev profile for the app in its local override, until the override sets it', () => {
+  // Given a root on PostgreSQL whose compose files are the project's own, one override without the profile and one with it
+  const files = { 'api/build.gradle.kts': springBuildWith(MARKERS.postgres, ...FLYWAY_POSTGRES), 'compose.yaml': 'services:\n  api:\n    build: api\n  postgres:\n    image: postgres:18\n' }
+  const without = fixtureRepo({ ...files, 'compose.override.yaml': 'services:\n  api:\n    ports:\n      - "8080:8080"\n' })
+  const withProfile = fixtureRepo({ ...files, 'compose.override.yaml': 'services:\n  api:\n    environment:\n      SPRING_PROFILES_ACTIVE: dev\n' })
+
+  // When each plans
+  const [a, b] = [without, withProfile].map(planOf)
+
+  // Then only the first gets the step, on its override
+  assert.ok(a.hand.some(({ path, todo }) => path === 'compose.override.yaml' && todo.includes('SPRING_PROFILES_ACTIVE: dev')), JSON.stringify(a.hand))
+  assert.ok(!b.hand.some(({ todo }) => todo.includes('SPRING_PROFILES_ACTIVE')), JSON.stringify(b.hand))
+})
+
+test('an environment value with a space is quoted in the recipe, and the assignment stays an assignment', async () => {
+  // Given an environment whose value holds a space
+  const { devCommand } = await import('./dev-loop.mjs')
+
+  // When the recipe's command is built
+  const command = devCommand({ SPRING_PROFILES_ACTIVE: 'dev local' }, ['./gradlew', 'bootRun'])
+
+  // Then the value is quoted after the equals sign, so the shell reads one assignment
+  assert.equal(command, "SPRING_PROFILES_ACTIVE='dev local' ./gradlew bootRun")
 })
 
 test('a build lacking Flyway, its database module or the migration test’s dependencies gets one step by hand naming each, for the driver it names, and check reports it', () => {
@@ -1599,10 +1749,10 @@ test('a root naming dependency services gets the dev config that starts only the
 })
 
 test('the monitoring dependencies named anywhere in the project’s Gradle files count, such as a catalog at the repo’s top', () => {
-  // Given a root at api/ whose build takes the actuator, the registry and Compose support through a catalog at the top
+  // Given a root at api/ whose build takes the actuator, the registry, Compose support and DevTools through a catalog at the top
   const repo = fixtureRepo({
     'settings.gradle.kts': 'include("api")\n',
-    'gradle/libs.versions.toml': '[libraries]\nactuator = { module = "org.springframework.boot:spring-boot-starter-actuator" }\nprometheus = { module = "io.micrometer:micrometer-registry-prometheus" }\ncompose = { module = "org.springframework.boot:spring-boot-docker-compose" }\n',
+    'gradle/libs.versions.toml': '[libraries]\nactuator = { module = "org.springframework.boot:spring-boot-starter-actuator" }\nprometheus = { module = "io.micrometer:micrometer-registry-prometheus" }\ncompose = { module = "org.springframework.boot:spring-boot-docker-compose" }\ndevtools = { module = "org.springframework.boot:spring-boot-devtools" }\n',
     'api/build.gradle.kts': `${BARE_SPRING_BUILD}dependencies {\n    testImplementation("com.lemonappdev:konsist:0.18.1")\n}\nspringBoot { buildInfo() }\n`,
   })
 

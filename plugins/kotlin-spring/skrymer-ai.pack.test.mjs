@@ -203,7 +203,7 @@ test('the wizard asks which database, PostgreSQL first, and needs a JDK, Docker 
 })
 
 for (const [database, driver] of [['postgres', 'postgresql'], ['mysql', 'mysql'], ['mariadb', 'mariadb']]) {
-  test(`a backend on ${database} is generated with its driver, Flyway and Testcontainers, then edited in place`, () => {
+  test(`a backend on ${database} is generated with its driver, Flyway, Testcontainers and DevTools, then edited in place`, () => {
     // Given answers for a backend called my-shop on the database
     const answers = { name: 'my-shop', stacks: ['kotlin-spring'], database }
 
@@ -211,7 +211,8 @@ for (const [database, driver] of [['postgres', 'postgresql'], ['mysql', 'mysql']
     const steps = pack.create.steps(answers)
     const query = new URL(steps[0].run.at(-1)).searchParams
 
-    // Then Initializr generates a Kotlin Gradle project on Java 25 with the database's driver, and the edits name its files
+    // Then Initializr generates a Kotlin Gradle project on Java 25 with the database's driver and DevTools, and the edits name its files
+    assert.ok(INITIALIZR_DEPENDENCIES.includes('devtools'))
     assert.equal(query.get('type'), 'gradle-project-kotlin')
     assert.equal(query.get('javaVersion'), '25')
     assert.deepEqual(query.get('dependencies').split(','), [...INITIALIZR_DEPENDENCIES, driver])
