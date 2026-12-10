@@ -13,6 +13,10 @@
  * file under its root, or any file outside every root, since its merge base with origin's default
  * branch, committed or not.
  *
+ * A project that still holds prototype code, by the config's `tdd.prototypes`, stops both,
+ * whether the branch added it or the base already had it: the gates leave a prototype ungated
+ * only until it is deleted or rewritten under TDD.
+ *
  * The check runs before any agent is spawned, so a branch that doesn't build stops before it
  * costs anything. Each stack's commands run in turn and stop at the first that fails; every
  * touched stack is checked, so one run names every broken build. The full output of each stack
@@ -20,11 +24,11 @@
  */
 
 import { spawnSync } from 'node:child_process'
-import { closeSync, mkdirSync, openSync, readFileSync, writeSync } from 'node:fs'
+import { closeSync, existsSync, mkdirSync, openSync, readFileSync, writeSync } from 'node:fs'
 import { dirname, join, relative, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { changedOnBranch } from './branch.mjs'
-import { FIXED_WITH_ENGINE, GATES, loadConfig } from './config.mjs'
+import { FIXED_WITH_ENGINE, GATES, ignores, loadConfig } from './config.mjs'
 
 const SCRIPT = fileURLToPath(import.meta.url)
 const PLUGIN_ROOT = join(dirname(SCRIPT), '..')
@@ -40,6 +44,10 @@ async function main([command], projectDir) {
   const missingDoc = config.contextErrors.find((error) => error.startsWith('signOff.diagrams:'))
   if (missingDoc) throw new Stop(`${missingDoc} Fix the path or drop it from the config.`)
   const branch = measure(projectDir, config.stacks)
+  const prototypes = branch.git('-C', projectDir, '-c', 'core.quotePath=false', 'ls-files', '--cached', '--others', '--exclude-standard', '--deduplicate').split('\n')
+    // A file deleted but not yet staged is still in the index, and is gone.
+    .filter((file) => file && ignores(file, config.tdd.prototypes) && existsSync(join(projectDir, file)))
+  if (prototypes.length) throw new Stop(`the branch still holds prototype code: ${prototypes.join(', ')}. Delete it, or rewrite what it settled under TDD, before signing off.`)
   if (command === undefined) return plan(config, branch)
   if (command === 'check') return check(config.check, branch, projectDir)
   throw new Stop(`unknown command "${command}". Usage: sign-off.mjs [check]`)
