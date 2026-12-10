@@ -12,9 +12,13 @@
  * folders named for the packs' compose services, setup then wiring them together. Core knows no stack: each pack that can start one
  * declares `create: { title, why?, withBackend?, needs?, questions?, steps(answers) }` (`withBackend`
  * the reason shown for a frontend built with a backend): the commands it needs on
- * the machine (with how to install each), the questions it adds (each option a `{ label, value, why? }`,
- * the recommended one first), and its steps,
- * and its steps run in order in the root. A step runs a command (`run`), writes a file (`write`,
+ * the machine (with how to install each), the questions it adds, and its steps, which run in order
+ * in the root. A question is a `{ key, header }` that is either a choice, its `options` each a
+ * `{ label, value, why? }`, the recommended one first, or typed in, with a `placeholder?`, the
+ * `default` it starts from (text, or a function of `{ login }`, the signed-in GitHub user's login as
+ * gh gives it, or '' when gh can't name one), a `check(value)` that returns why an answer won't do,
+ * or nothing (none takes any text), and an `echo(value, answers)` said once it is answered, given
+ * the answers so far. A key two stacks ask is asked once, as the first asks it. A step runs a command (`run`), writes a file (`write`,
  * with `content()`), changes one (`edit`, with `change(text)`, and `absent`, the text to start from
  * when the file isn't there), or moves a folder's contents up into
  * the root (`hoist`, leaving out the entries `drop` names, such as a node_modules whose recorded paths
@@ -27,7 +31,7 @@
  * it creates (ADR 0021).
  */
 
-import { spawnSync } from 'node:child_process'
+import { execFile, spawnSync } from 'node:child_process'
 import { tmpdir } from 'node:os'
 import { existsSync, mkdirSync, readdirSync, readFileSync, renameSync, rmdirSync, rmSync, writeFileSync } from 'node:fs'
 import { basename, dirname, join, resolve } from 'node:path'
@@ -99,9 +103,15 @@ export function readAnswers(text, file, creators) {
   const built = combos.find((each) => each.length === stacks.length && each.every((stack) => stacks.includes(stack)))
   if (!built) throw new NewError(`${file}: the wizard doesn't build ${stacks.join(' with ')}; it builds ${combos.map((each) => each.join(' with ')).join(', ')}.`)
   const asked = {}
-  for (const { key, options } of questionsOf(built, creators)) {
-    const values = options.map(({ value }) => value)
-    if (!values.includes(answers[key])) throw new NewError(`${file}: "${key}" must be one of ${values.join(', ')}.`)
+  for (const { key, options, check } of questionsOf(built, creators)) {
+    if (options) {
+      const values = options.map(({ value }) => value)
+      if (!values.includes(answers[key])) throw new NewError(`${file}: "${key}" must be one of ${values.join(', ')}.`)
+    } else {
+      if (typeof answers[key] !== 'string') throw new NewError(`${file}: "${key}" must be text.`)
+      const reason = check?.(answers[key])
+      if (reason) throw new NewError(`${file}: "${key}" won't do: ${reason}.`)
+    }
     asked[key] = answers[key]
   }
   // Optional in a file: a run without it stays local.
@@ -134,12 +144,41 @@ const choose = (ask, header, options) =>
   ask(['choose', '--header', header, '--label-delimiter', '\t', ...options.map(({ label, value, why }) => `${label}${why ? ` — ${why}` : ''}\t${value}`)])
 
 /**
+ * The login of the user gh is signed in as, as gh gives it, or '' when gh is missing, signed out,
+ * offline or slower than [timeout] ms: it only fills in a default, so it never stops the wizard.
+ * It runs in the background, so the questions before the default don't wait on it.
+ */
+export const githubLogin = ({ env = process.env, timeout = 3000 } = {}) =>
+  new Promise((done) => execFile('gh', ['api', 'user', '-q', '.login'], { env, timeout, encoding: 'utf8' }, (error, stdout) => done(error ? '' : stdout.trim())))
+
+/**
+ * A typed [question], asked with [ask] from its default, [context]() giving what a default function
+ * takes, until its check passes, each refusal said with [say]. Null is a cancel.
+ */
+async function typeIn(ask, { header, placeholder, default: start = '', check = () => undefined }, context, say) {
+  const input = (value) => ask(['input', '--header', header, ...(placeholder ? ['--placeholder', placeholder] : []), '--value', value])
+  // A refused answer is offered again to edit, rather than the default.
+  for (let answer = input(typeof start === 'function' ? start(await context()) : start); answer !== null; answer = input(answer)) {
+    const reason = check(answer)
+    if (!reason) return answer
+    say(`"${answer}" won't do: ${reason}.`)
+  }
+  return null
+}
+
+/** Whether any pack among [creators] asks a typed question whose default needs the GitHub login. */
+const wantsLogin = (creators) => Object.values(creators).some(({ questions = [] }) => questions.some((question) => !question.options && typeof question.default === 'function'))
+
+/**
  * The answers, asked with [ask] (gum, or a stand-in): the stacks among [creators] (one, or a frontend
  * with a backend), listed by title, the app's name,
- * guessed from [projectDir]'s name when that is a valid one, and the stacks' own questions.
+ * guessed from [projectDir]'s name when that is a valid one, and the stacks' own questions, a typed
+ * one's default given the GitHub [login], looked up as the wizard starts when some pack's default
+ * needs it, and what the questions have to say said with [say].
  * Throws Cancelled when the user backs out.
  */
-export function askAnswers(projectDir, creators, ask = gum) {
+export async function askAnswers(projectDir, creators, ask = gum, { login = githubLogin, say = (line) => process.stderr.write(`${line}\n`) } = {}) {
+  const looked = wantsLogin(creators) ? login() : Promise.resolve('')
   // A pair's reason is the frontend pack's, how it reaches a backend; alone, a stack gives its own.
   const options = buildable(creators)
     .map((stacks) => ({ label: titleOf(stacks, creators), value: stacks.join('+'), why: stacks.length > 1 ? creators[stacks[0]].withBackend : creators[stacks[0]].why }))
@@ -150,14 +189,16 @@ export function askAnswers(projectDir, creators, ask = gum) {
   const guess = NAME.test(basename(projectDir)) ? basename(projectDir) : ''
   let name = null
   while (name === null || !NAME.test(name)) {
-    if (name !== null) process.stderr.write(`"${name}" won't do: use lowercase letters, digits and dashes, starting with a letter or digit.\n`)
+    if (name !== null) say(`"${name}" won't do: use lowercase letters, digits and dashes, starting with a letter or digit.`)
     name = ask(['input', '--header', 'The app’s name', '--placeholder', 'shop', '--value', guess])
     if (name === null) throw new Cancelled()
   }
+  const context = async () => ({ login: await looked })
   const asked = {}
-  for (const { key, header, options } of questionsOf(stacks, creators)) {
-    asked[key] = choose(ask, header, options)
-    if (asked[key] === null) throw new Cancelled()
+  for (const question of questionsOf(stacks, creators)) {
+    asked[question.key] = question.options ? choose(ask, question.header, question.options) : await typeIn(ask, question, context, say)
+    if (asked[question.key] === null) throw new Cancelled()
+    if (question.echo) say(question.echo(asked[question.key], { name, stacks, ...asked }))
   }
   const github = choose(ask, GITHUB.header, GITHUB.options)
   if (github === null) throw new Cancelled()
@@ -530,7 +571,7 @@ async function wizard(projectDir, file, yes) {
   requireAll(CORE_NEEDS, { asking })
   const packs = await creators()
   if (!file) requireEmpty(projectDir, '')
-  const answers = file ? answersIn(file, packs) : askAnswers(projectDir, packs)
+  const answers = file ? answersIn(file, packs) : await askAnswers(projectDir, packs)
   requireMachine(packs, answers, asking)
   const steps = plan(projectDir, answers, packs, file ?? '')
   if (!yes) {

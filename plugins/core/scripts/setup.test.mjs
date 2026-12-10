@@ -3726,6 +3726,20 @@ test('the domain-modules variant suggests Spring Modulith\'s module docs, and wr
   assert.ok(!with_.suggested.some(({ todo }) => /modulith/i.test(todo)))
 })
 
+test('the Documenter test of an app whose package names a Kotlin keyword keeps it escaped, in the bare folders', () => {
+  // Given a root naming Modulith's test starter, its application class in dev.`fun`.shop, as Initializr writes a group naming a Kotlin keyword
+  const app = { 'api/src/main/kotlin/dev/fun/shop/ShopApplication.kt': APP_CLASS.replace('package com.acme.shop', 'package dev.`fun`.shop') }
+  const repo = fixtureRepo({ ...CHOSEN, 'api/build.gradle.kts': SPRING_BUILD, ...app })
+
+  // When the planner plans
+  const plan = planOf(repo)
+
+  // Then the test sits under dev/fun/shop, in the package with fun escaped
+  const test_ = changeTo(plan, 'api/src/test/kotlin/dev/fun/shop/ModuleDocumentationTest.kt')
+  assert.equal(test_?.action, 'create')
+  assert.match(test_.after, /^package dev\.`fun`\.shop$/m)
+})
+
 test('a Documenter test of the project\'s own anywhere in its test sources gets no second one', () => {
   // Given a root naming Modulith's test starter, with its own Documenter test in another folder
   const repo = fixtureRepo({

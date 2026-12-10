@@ -1,1 +1,1 @@
-{ "answers": { "name": "shop", "stacks": ["react", "kotlin-spring"], "database": "postgres" }, "checks": ["react", "web-e2e", "kotlin-spring"] }
+{ "answers": { "name": "shop", "stacks": ["react", "kotlin-spring"], "database": "postgres", "group": "dev.skrymer" }, "checks": ["react", "web-e2e", "kotlin-spring"] }
