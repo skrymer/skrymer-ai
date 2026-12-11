@@ -1,6 +1,6 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { chmodSync, existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
+import { chmodSync, existsSync, mkdirSync, readFileSync, readdirSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { tempDir } from './temp-dir.mjs'
 import { spawnSync } from 'node:child_process'
@@ -22,6 +22,15 @@ const scripted = (...replies) => {
   }
   return Object.assign(ask, { calls })
 }
+
+/** The planner, run as the bin runs it. */
+const planner = fileURLToPath(new URL('./new.mjs', import.meta.url))
+/** Answers for a Spring Boot backend on PostgreSQL, as the scaffold check gives them. */
+const springAnswers = { name: 'shop', stacks: ['kotlin-spring'], database: 'postgres', group: 'dev.skrymer' }
+/** A machine with every command, its java the [major] given, with mise or without. */
+const javaAt = (major, { mise = true } = {}) => ({ has: (command) => mise || command !== 'mise', readVersion: () => `openjdk version "${major}.0.1" 2025-10-21` })
+/** What a step whose root mise supplies Java to runs with: the JDK mise installed, as JAVA_HOME. */
+const miseJava = [{ tool: 'java@temurin-25', home: 'JAVA_HOME' }]
 
 test('the installed packs offer React as a stack to build', async () => {
   // Given the plugins beside core
@@ -274,7 +283,6 @@ test('a gum older than the one the wizard was walked with is named, to upgrade',
 
 test('a mistyped flag is refused, not dropped', () => {
   // Given the wizard run with --answer for --answers
-  const planner = fileURLToPath(new URL('./new.mjs', import.meta.url))
 
   // When it starts
   const result = spawnSync('node', [planner, 'new', '--answer', 'app.json', '--yes'], { cwd: emptyDir(), encoding: 'utf8' })
@@ -536,11 +544,11 @@ test('the shipped packs pair the React SPA with the Spring Boot backend, in fron
   const packs = await creators()
 
   // When a React app beside a Spring backend is planned
-  const steps = plan(emptyDir(), { name: 'shop', stacks: ['react', 'kotlin-spring'], database: 'postgres', group: 'dev.skrymer', github: 'no' }, packs)
+  const steps = plan(emptyDir(), { name: 'shop', stacks: ['react', 'kotlin-spring'], database: 'postgres', group: 'dev.skrymer', github: 'no' }, packs, '', javaAt(25))
 
   // Then React is offered with Spring, each built in its own folder, and Vite proxies to Spring's port, not its own
   const moved = { ...packs, 'kotlin-spring': { ...packs['kotlin-spring'], service: { ...packs['kotlin-spring'].service, port: 9123 } } }
-  const proxied = plan(emptyDir(), { name: 'shop', stacks: ['react', 'kotlin-spring'], database: 'postgres', group: 'dev.skrymer', github: 'no' }, moved)
+  const proxied = plan(emptyDir(), { name: 'shop', stacks: ['react', 'kotlin-spring'], database: 'postgres', group: 'dev.skrymer', github: 'no' }, moved, '', javaAt(25))
   assert.ok(buildable(packs).some((stacks) => stacks.join() === 'react,kotlin-spring'))
   assert.deepEqual([...new Set(steps.filter(({ root }) => root).map(({ root }) => root))], ['frontend', 'backend'])
   assert.match(proxied.find(({ write }) => write === 'vite.config.ts').content(), /"\/api\/": "http:\/\/localhost:9123"/)
@@ -752,4 +760,123 @@ test('the GitHub login is looked up with gh, as gh gives it, and is empty when g
 
   // Then only the first names one, its case left to the pack
   assert.deepEqual(logins, ['Octo', '', '', ''])
+})
+
+
+test('on a machine with mise but no java, the Spring plan installs Java 25 with mise first, and every later step and the commit run with it', () => {
+  // Given an empty folder, the Spring answers in a file beside it, and a PATH with mise but no java
+  const dir = emptyDir()
+  const file = join(emptyDir(), 'shop.json')
+  writeFileSync(file, JSON.stringify(springAnswers))
+  const env = { ...process.env, PATH: pathWith(['mise', 'curl', 'docker'], { isolated: true }) }
+
+  // When the planner prints the plan, as data and as text
+  const json = spawnSync('node', [planner, 'plan', '--answers', file, '--json'], { cwd: dir, encoding: 'utf8', env })
+  const text = spawnSync('node', [planner, 'plan', '--answers', file], { cwd: dir, encoding: 'utf8', env })
+
+  // Then mise installs the JDK first, writing no config, each later step in the root and the commit run with it, Gradle as it is, and the text says so
+  assert.equal(json.status, 0, json.stderr)
+  const steps = JSON.parse(json.stdout)
+  const commit = steps.findIndex(({ name }) => name === 'Commit')
+  assert.deepEqual(steps[0].run, ['mise', 'install', 'java@temurin-25'])
+  assert.match(summary(steps), /^ {2}• Install java@temurin-25 with mise, for this project$/m)
+  assert.ok(steps.slice(1, steps.findIndex(({ name }) => name === 'Make the git repository')).every((step) => assert.deepEqual(step.mise, miseJava) ?? true))
+  assert.deepEqual(steps[commit].mise, miseJava)
+  assert.deepEqual(steps.find(({ name }) => name === 'Download Gradle and run detekt once').run, ['./gradlew', '--quiet', 'detekt'])
+  assert.ok(steps.every(({ run }) => !run?.includes('mise.toml')))
+  assert.match(text.stdout, /\. Download Gradle and run detekt once: \.\/gradlew --quiet detekt, with java@temurin-25 from mise$/m)
+  assert.match(text.stdout, /\. Commit: git commit .*, with java@temurin-25 from mise$/m)
+})
+
+test('beside React, mise installs Java 25 for backend/ only, and only the backend\'s steps run with it', async () => {
+  // Given the shipped packs, and a machine with mise whose java is 21
+  const packs = await creators()
+  const answers = { ...springAnswers, stacks: ['react', 'kotlin-spring'], github: 'no' }
+
+  // When the pair is planned
+  const steps = plan(emptyDir(), answers, packs, '', javaAt(21))
+
+  // Then the backend's first step is mise's install, in backend/, every later backend step runs with the JDK, and no frontend step does
+  const backend = steps.filter(({ root }) => root === 'backend')
+  assert.deepEqual(backend[0], { name: 'backend: Install java@temurin-25 with mise, for this project', root: 'backend', run: ['mise', 'install', 'java@temurin-25'] })
+  assert.ok(backend.slice(1).every(({ mise }) => mise === miseJava || assert.deepEqual(mise, miseJava) === undefined))
+  assert.ok(steps.filter(({ root }) => root === 'frontend').every(({ mise, run }) => !mise && run?.[0] !== 'mise'))
+})
+
+test('on a machine with Java 25 the Spring plan leaves mise out', async () => {
+  // Given the shipped packs, and a machine with mise whose java is 25
+  const packs = await creators()
+
+  // When Spring alone is planned
+  const steps = plan(emptyDir(), { ...springAnswers, github: 'no' }, packs, '', javaAt(25))
+
+  // Then no step runs mise or runs with it
+  assert.ok(steps.every(({ run, mise }) => run?.[0] !== 'mise' && !mise))
+})
+
+test('a java other than 25 is one mise supplies; without mise it is refused, saying the build needs 25 and naming mise first', async () => {
+  // Given the shipped Spring pack's needs
+  const { needs } = (await creators())['kotlin-spring']
+  const machine = (major, options) => ({ ...javaAt(major, options), gitEmail: () => 'a@x' })
+
+  // When the machine's java is 21 or 26, with mise and without
+  const withMise = [21, 26].map((major) => lacking(needs, machine(major)))
+  const without = [21, 26].map((major) => lacking(needs, machine(major, { mise: false })))
+
+  // Then mise supplies both, and without it each is refused, the toolchain's 25 named exactly, then mise, sdkman or any JDK 25
+  assert.deepEqual(withMise, [[], []])
+  const hint = 'mise use -g java@temurin-25 (https://mise.jdx.dev), or sdk install java 25-tem (https://sdkman.io), or any JDK 25'
+  assert.deepEqual(without, [[`java 25 exactly (found 21): ${hint}`], [`java 25 exactly (found 26): ${hint}`]])
+})
+
+test('the Spring plan asks the machine for java once, however many steps it plans', async () => {
+  // Given the shipped packs, and a machine with mise whose java is 21, counting each look
+  const packs = await creators()
+  const looks = { has: 0, version: 0 }
+  const machine = { has: (command) => looks.has++ >= 0, readVersion: () => (looks.version++, 'openjdk version "21.0.1"') }
+
+  // When Spring alone is planned
+  plan(emptyDir(), { ...springAnswers, github: 'no' }, packs, '', machine)
+
+  // Then its version is read once, and the PATH looked at only for mise and java
+  assert.deepEqual(looks, { has: 2, version: 1 })
+})
+
+test('a step that runs with a tool from mise gets its home and its bin on the PATH, asked of mise once the install before it ran', () => {
+  // Given a mise that knows where java is only once it is installed, an install step, and two steps running with it
+  const dir = emptyDir()
+  const home = join(dir, 'jdk')
+  const bin = pathWith([], { isolated: true })
+  writeFileSync(join(bin, 'mise'), `#!/bin/sh\necho "$*" >> ${join(dir, 'mise.log')}\ncase "$1" in install) : > ${join(dir, 'installed')};; where) [ -e ${join(dir, 'installed')} ] && echo ${home};; esac\n`)
+  chmodSync(join(bin, 'mise'), 0o755)
+  const env = { ...process.env, PATH: bin }
+  const steps = [
+    { name: 'Install', run: ['mise', 'install', 'java@temurin-25'] },
+    { name: 'First', run: ['sh', '-c', 'echo "$JAVA_HOME $PATH" > first'], mise: miseJava },
+    { name: 'Second', run: ['sh', '-c', 'echo "$JAVA_HOME" > second'], mise: miseJava },
+  ]
+
+  // When they are taken
+  apply(dir, steps, { env })
+
+  // Then each later step ran with the JDK's home and its bin first on the PATH, mise asked where it is once
+  assert.equal(readFileSync(join(dir, 'first'), 'utf8'), `${home} ${home}/bin:${bin}\n`)
+  assert.equal(readFileSync(join(dir, 'second'), 'utf8'), `${home}\n`)
+  assert.equal(readFileSync(join(dir, 'mise.log'), 'utf8'), 'install java@temurin-25\nwhere java@temurin-25\n')
+})
+
+test('with neither mise nor java the wizard refuses before any step, naming mise first', () => {
+  // Given an empty folder, the Spring answers in a file beside it, and a PATH with neither mise nor java
+  const dir = emptyDir()
+  const file = join(emptyDir(), 'shop.json')
+  writeFileSync(file, JSON.stringify(springAnswers))
+  const env = { ...process.env, PATH: pathWith(['claude', 'curl', 'docker'], { isolated: true }), GIT_AUTHOR_EMAIL: 'a@x', GIT_COMMITTER_EMAIL: 'a@x' }
+
+  // When the planner is asked to apply
+  const result = spawnSync('node', [planner, 'apply', '--answers', file], { cwd: dir, encoding: 'utf8', env })
+
+  // Then it refuses, naming java and mise's install, and the folder stays empty
+  assert.equal(result.status, 1)
+  assert.match(result.stderr, /- java: mise use -g java@temurin-25 \(https:\/\/mise\.jdx\.dev\), or sdk install java 25-tem/)
+  assert.deepEqual(readdirSync(dir), [])
 })

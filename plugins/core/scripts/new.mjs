@@ -13,7 +13,12 @@
  * declares `create: { title, why?, withBackend?, needs?, questions?, steps(answers) }` (`withBackend`
  * the reason shown for a frontend built with a backend): the commands it needs on
  * the machine (with how to install each), the questions it adds, and its steps, which run in order
- * in the root. A question is a `{ key, header }` that is either a choice, its `options` each a
+ * in the root. A need may name, as `mise: { tool, home }`, the mise tool that supplies it and the
+ * variable naming its home, such as `{ tool: 'java@temurin-25', home: 'JAVA_HOME' }`: on a machine
+ * with mise that lacks the command, or has it at another version, the wizard doesn't refuse but plans
+ * `mise install <tool>`, which writes no config, as the root's first step, and runs each later step
+ * in the root, and the commit whose hook builds it, with the tool's home and its bin first on the
+ * PATH. A question is a `{ key, header }` that is either a choice, its `options` each a
  * `{ label, value, why? }`, the recommended one first, or typed in, with a `placeholder?`, the
  * `default` it starts from (text, or a function of `{ login }`, the signed-in GitHub user's login as
  * gh gives it, or '' when gh can't name one), a `check(value)` that returns why an answer won't do,
@@ -258,27 +263,49 @@ const versionOf = (command, args) => {
 }
 
 
+/** The version parts [command] prints for a need's [version], `{ args, pattern }`: its major, and its minor where the pattern captures one. */
+const versionFound = (command, version, readVersion) => version.pattern.exec(readVersion(command, version.args))?.slice(1).filter(Boolean).map(Number) ?? []
+
+/** Whether the version parts [found] are what a need's [version] asks: its `exact` version, part by part, or at least its `minimum`. */
+const versionMet = (found, { exact, minimum }) => {
+  const parts = (value) => String(value).split('.').map(Number)
+  return exact === undefined ? atLeast(found, parts(minimum)) : found.length > 0 && parts(exact).every((part, index) => (found[index] ?? 0) === part)
+}
+
+/** How a need's [version] names what it asks: `25 exactly`, or `11.0 or newer`. */
+const versionAsked = ({ exact, minimum }) => (exact === undefined ? `${minimum} or newer` : `${exact} exactly`)
+
 /**
- * What the machine lacks for [needs] (`{ command, install, asking?, version?, ready? }`, a `ready` being the `args`
- * that succeed once it is set up and the `todo` until then, and a `version` being the
- * `args` that print it, the `pattern` whose first group is its major and the `minimum`), each with how to install it,
- * skipping gum when nothing is [asking]. Git with no identity can't make the first commit, so that
- * counts too.
+ * Whether mise supplies [need] on the machine ([has] and [readVersion] probing it): the need names
+ * the `mise` tool that is it, mise is on the PATH, and the command is missing or at a version the
+ * need doesn't take.
+ */
+const byMise = (need, { has = onPath, readVersion = versionOf } = {}) =>
+  Boolean(need.mise) && has('mise') && (!has(need.command) || Boolean(need.version && !versionMet(versionFound(need.command, need.version, readVersion), need.version)))
+
+/**
+ * What the machine lacks for [needs] (`{ command, install, asking?, version?, ready?, mise? }`, a `ready` being the `args`
+ * that succeed once it is set up and the `todo` until then, a `version` being the
+ * `args` that print it, the `pattern` whose first group is its major, and the `minimum` it takes or
+ * the `exact` version it must be, and `mise` the tool mise installs it as), each with how to install it,
+ * skipping gum when nothing is [asking], and a need mise supplies, which the plan installs instead.
+ * Git with no identity can't make the first commit, so that counts too.
  */
 export function lacking(needs, { asking = true, has = onPath, gitEmail = identity, gumVersion = () => spawnSync('gum', ['--version'], { encoding: 'utf8' }).stdout ?? '', readVersion = versionOf, isReady = (command, args) => spawnSync(command, args, { stdio: 'ignore' }).status === 0 } = {}) {
-  const missing = needs.filter((need) => (asking || !need.asking) && !has(need.command)).map(({ command, install }) => `${command}: ${install}`)
-  for (const { command, ready } of needs) {
+  const checked = needs.filter((need) => !byMise(need, { has, readVersion }))
+  const missing = checked.filter((need) => (asking || !need.asking) && !has(need.command)).map(({ command, install }) => `${command}: ${install}`)
+  for (const { command, ready } of checked) {
     if (ready && has(command) && !isReady(command, ready.args)) missing.push(`${command}: ${ready.todo}`)
   }
-  for (const { command, install, version } of needs) {
+  for (const { command, install, version } of checked) {
     if (!version || !has(command)) continue
     // The pattern captures the major, and the minor where the minimum names one, such as '10.16'.
-    const found = version.pattern.exec(readVersion(command, version.args))?.slice(1).filter(Boolean).map(Number) ?? []
-    if (!atLeast(found, String(version.minimum).split('.').map(Number))) missing.push(`${command} ${version.minimum} or newer (found ${found.join('.') || 'an unknown version'}): ${install}`)
+    const found = versionFound(command, version, readVersion)
+    if (!versionMet(found, version)) missing.push(`${command} ${versionAsked(version)} (found ${found.join('.') || 'an unknown version'}): ${install}`)
   }
-  if (needs.some(({ command, asking: forAsking }) => command === 'gum' && forAsking) && asking && has('gum') && !gumIsNew(gumVersion()))
+  if (checked.some(({ command, asking: forAsking }) => command === 'gum' && forAsking) && asking && has('gum') && !gumIsNew(gumVersion()))
     missing.push(`gum ${GUM_VERSION.join('.')} or newer: upgrade it (brew upgrade gum, or your package manager)`)
-  if (needs.some(({ command }) => command === 'git') && has('git') && !gitEmail()) missing.push('git has no user.email to commit with: git config --global user.email you@example.com')
+  if (checked.some(({ command }) => command === 'git') && has('git') && !gitEmail()) missing.push('git has no user.email to commit with: git config --global user.email you@example.com')
   return missing
 }
 
@@ -313,32 +340,52 @@ function requireEmpty(projectDir, file) {
 /** Whether the answers [file] sits in [projectDir]. */
 const insideOf = (projectDir, file) => Boolean(file) && resolve(dirname(file)) === resolve(projectDir)
 
+/** What [creator] needs that mise supplies on the [machine], each need's `mise`, `{ tool, home }`. */
+const supplied = (creator, machine) => (creator.needs ?? []).filter((need) => byMise(need, machine)).map(({ mise }) => mise)
+
 /**
- * The steps that build each stack in [answers]: in the root for one stack; for a frontend with a
+ * [steps], a root's, led by mise installing the [tools] that supply its needs (each `{ tool, home }`),
+ * each step after it run with them (its `mise`). `mise install` adds nothing to the project's config
+ * (https://mise.jdx.dev/cli/install.html), so setup writes the project's mise.toml as on any machine.
+ */
+function withMise(steps, tools) {
+  if (!tools.length) return steps
+  const names = tools.map(({ tool }) => tool)
+  return [{ name: `Install ${names.join(' and ')} with mise, for this project`, run: ['mise', 'install', ...names] }, ...steps.map((step) => ({ ...step, mise: tools }))]
+}
+
+/**
+ * The steps that build each stack in [answers], each run with the [tools] mise supplies it: in the root for one stack; for a frontend with a
  * backend, each in a folder named for its compose service, the frontend's given the backend's
  * local port as `api`, for its dev server's proxy, and any repository a scaffolder made in a folder removed.
  */
-function stackSteps(answers, creators) {
+function stackSteps(answers, creators, tools) {
   const { stacks } = answers
-  if (stacks.length === 1) return creators[stacks[0]].steps(answers)
+  if (stacks.length === 1) return withMise(creators[stacks[0]].steps(answers), tools[stacks[0]])
   // buildable() puts the frontend first and the backend it calls second.
   const { port } = creators[stacks[1]].service
   if (!Number.isInteger(port)) throw new NewError(`${stacks[1]}'s service names no port for ${stacks[0]} to reach it on.`)
   return stacks.flatMap((stack, index) => {
     const { service, steps } = creators[stack]
     const own = index === 0 ? steps({ ...answers, api: { port } }) : steps(answers)
-    const rooted = own.map((step) => ({ ...step, root: service.name, name: `${service.name}: ${step.name}` }))
     // A scaffolder that makes its own repository (shadcn does) would leave the folder a nested one, staged as a gitlink.
-    return [...rooted, { name: `${service.name}: Leave version control to the project's repository`, root: service.name, run: ['rm', '-rf', '.git'] }]
+    const unnested = [...own, { name: "Leave version control to the project's repository", run: ['rm', '-rf', '.git'] }]
+    return withMise(unnested, tools[stack]).map((step) => ({ ...step, root: service.name, name: `${service.name}: ${step.name}` }))
   })
 }
 
-/** Every step that builds [answers] in the empty [projectDir], each with its `name`. */
-export function plan(projectDir, answers, creators, file = '') {
+/**
+ * Every step that builds [answers] in the empty [projectDir], each with its `name`, on the
+ * [machine] (its `has` and `readVersion`), which decides what mise installs.
+ */
+export function plan(projectDir, answers, creators, file = '', machine = {}) {
   requireEmpty(projectDir, file)
   const inside = insideOf(projectDir, file)
+  const tools = Object.fromEntries(answers.stacks.map((stack) => [stack, supplied(creators[stack], machine)]))
+  // The commit's hook runs each root's lint, so it runs with every tool mise supplies.
+  const all = [...new Map(Object.values(tools).flat().map((each) => [each.tool, each])).values()]
   return [
-    ...stackSteps(answers, creators),
+    ...stackSteps(answers, creators, tools),
     { name: 'Make the git repository', run: ['git', 'init', '--quiet'], unless: '.git' },
     // Setup reports what it couldn't do (a skill install, the hooks path) and still succeeds, so its output stays in view.
     { name: 'Set up the workflow', run: ['node', SETUP, 'apply'], shown: true },
@@ -353,7 +400,7 @@ export function plan(projectDir, answers, creators, file = '') {
     { name: 'Record the answers', write: '.claude/skrymer-ai.answers.json', content: () => `${JSON.stringify(answers, null, 2)}\n` },
     // The answers file, when it sits in the folder, is the wizard's input, not the app's.
     { name: 'Stage the project', run: ['git', 'add', '--all', '--', '.', ...(inside ? [`:!${resolve(file).slice(resolve(projectDir).length + 1)}`] : [])] },
-    { name: 'Commit', run: ['git', 'commit', '--quiet', '--message', `Start ${answers.name} on the skrymer-ai workflow`] },
+    { name: 'Commit', run: ['git', 'commit', '--quiet', '--message', `Start ${answers.name} on the skrymer-ai workflow`], ...(all.length && { mise: all }) },
     // Setup's CI runs on pushes to main and the migration test reads origin/main, whatever git's init.defaultBranch named it.
     { name: 'Name the branch main', run: ['git', 'branch', '--move', '--force', 'main'] },
     ...(wantsRepo(answers) ? [repoStep(answers)] : []),
@@ -398,8 +445,11 @@ export function pluginInstalls(settings, known) {
 /** The command a `run` [step] runs, in one line. */
 const describe = (step) => step.run.map((arg) => (arg === SETUP ? 'setup.mjs' : /\s/.test(arg) ? JSON.stringify(arg) : arg)).join(' ')
 
-/** The plan, one numbered line per step: its name, and the command a `run` step runs. */
-const render = (steps) => `${steps.map((step, i) => `${i + 1}. ${step.name}${step.run ? `: ${describe(step)}` : step.shows ? `: ${step.shows}` : ''}`).join('\n')}\n`
+/** What a [step] runs with from mise, said after its command, or nothing. */
+const withTools = (step) => (step.mise ? `, with ${step.mise.map(({ tool }) => tool).join(' and ')} from mise` : '')
+
+/** The plan, one numbered line per step: its name, the command a `run` step runs, and what it runs with from mise. */
+const render = (steps) => `${steps.map((step, i) => `${i + 1}. ${step.name}${step.run ? `: ${describe(step)}${withTools(step)}` : step.shows ? `: ${step.shows}` : ''}`).join('\n')}\n`
 
 /**
  * [steps] as the confirmation shows them: one name a line, a run of starter files written one
@@ -423,11 +473,12 @@ export function summary(steps) {
 const toJson = (steps) => steps.map(({ content, change, ...step }) => step)
 
 /**
- * Takes each of [steps] in [projectDir], in order. With [spin], each command runs under a gum
+ * Takes each of [steps] in [projectDir], in order, in the environment [env]. With [spin], each command runs under a gum
  * spinner titled with its step, its output shown only if it fails, and each step done gets a tick.
  * A step that fails stops the wizard, naming it and [resume](), how to run again.
  */
-export function apply(projectDir, steps, { spin = false, resume = () => 'empty the folder and run the wizard again once the cause is fixed' } = {}) {
+export function apply(projectDir, steps, { spin = false, resume = () => 'empty the folder and run the wizard again once the cause is fixed', env = process.env } = {}) {
+  const tools = miseTools(env)
   steps.forEach((step, index) => {
     if (step.unless && existsSync(join(projectDir, step.root ?? '', step.unless))) {
       process.stdout.write(`- ${step.name}: skipped, ${step.unless} is already there\n`)
@@ -435,7 +486,7 @@ export function apply(projectDir, steps, { spin = false, resume = () => 'empty t
     }
     if (!spin) process.stdout.write(`→ ${step.name}\n`)
     try {
-      take(projectDir, step, spin)
+      take(projectDir, step, spin, step.mise ? tools(step.mise) : env)
     } catch (error) {
       throw new NewError(`step ${index + 1}, ${step.name}, failed (${error.message}). The project is left as it stood; ${step.hint ?? resume()}.`)
     }
@@ -446,9 +497,32 @@ export function apply(projectDir, steps, { spin = false, resume = () => 'empty t
 /** The command [step] runs: its own, or under a gum spinner titled with its name when [spin], unless its output is to be `shown`. */
 export const command = (step, spin) => (spin && !step.shown ? ['gum', 'spin', '--show-error', '--title', `${step.name}…`, '--', ...step.run] : step.run)
 
-/** Runs [commandLine] in [projectDir], its output shown; throws when it fails. */
-function runIn(projectDir, [bin, ...args]) {
-  const result = spawnSync(bin, args, { cwd: projectDir, stdio: 'inherit' })
+/**
+ * The environment [env] with each of the given mise tools (`{ tool, home }`): its home, where mise
+ * installed it (https://mise.jdx.dev/cli/where.html), as its variable, and its bin first on the PATH,
+ * as mise exec gives it (https://mise.jdx.dev/lang/java.html). Each tool is asked of mise once, when
+ * a step first runs with it, so after the step installing it.
+ */
+function miseTools(env) {
+  const homes = new Map()
+  const where = (tool) => {
+    if (!homes.has(tool)) {
+      const result = spawnSync('mise', ['where', tool], { env, encoding: 'utf8' })
+      if (result.status !== 0) throw new Error(`mise could not say where ${tool} is: ${(result.stderr ?? result.error?.message ?? '').trim()}`)
+      homes.set(tool, result.stdout.trim())
+    }
+    return homes.get(tool)
+  }
+  return (tools) =>
+    tools.reduce((each, { tool, home }) => {
+      const dir = where(tool)
+      return { ...each, [home]: dir, PATH: `${dir}/bin${each.PATH ? `:${each.PATH}` : ''}` }
+    }, env)
+}
+
+/** Runs [commandLine] in [projectDir] in the environment [env], its output shown; throws when it fails. */
+function runIn(projectDir, [bin, ...args], env = process.env) {
+  const result = spawnSync(bin, args, { cwd: projectDir, stdio: 'inherit', env })
   if (result.error) throw result.error
   if (result.status !== 0) throw new Error(`exit ${result.status}`)
 }
@@ -466,13 +540,13 @@ function installPlugins(projectDir, step, spin) {
   }
 }
 
-/** Takes one [step] in [projectDir], or in its `root` folder there; throws when it fails. */
-function take(projectDir, step, spin) {
+/** Takes one [step] in [projectDir], or in its `root` folder there, a command in the environment [env]; throws when it fails. */
+function take(projectDir, step, spin, env) {
   if (step.root) {
     mkdirSync(join(projectDir, step.root), { recursive: true })
-    return take(join(projectDir, step.root), { ...step, root: undefined }, spin)
+    return take(join(projectDir, step.root), { ...step, root: undefined }, spin, env)
   }
-  if (step.run) runIn(projectDir, command(step, spin))
+  if (step.run) runIn(projectDir, command(step, spin), env)
   else if (step.plugins) installPlugins(projectDir, step, spin)
   else if (step.write) {
     mkdirSync(dirname(join(projectDir, step.write)), { recursive: true })
