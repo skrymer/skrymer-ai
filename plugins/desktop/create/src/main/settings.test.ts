@@ -1,9 +1,10 @@
 import { describe, expect, it } from "vitest"
 import { BACKEND_PORT } from "./port.ts"
-import { bootJarIn, resolveJar, settingsFrom } from "./settings.ts"
+import { bootJarIn, logDirFrom, resolveJar, settingsFrom } from "./settings.ts"
 
 const unpackaged = {
   userData: "/home/me/.config/app",
+  logs: "/home/me/.config/app/logs",
   resourcesPath: "/opt/electron/resources",
   appPath: "/work/shop/desktop",
   isPackaged: false,
@@ -34,6 +35,7 @@ describe("the shell's settings", () => {
       jar: "/work/shop/backend/build/libs",
       frontendDir: "/work/shop/frontend/dist",
       java: "java",
+      logDir: "/home/me/.config/app/logs",
     })
     expect([built.jar, built.frontendDir]).toEqual([
       "/opt/shop/resources/backend/app.jar",
@@ -68,6 +70,7 @@ describe("the shell's settings", () => {
       DESKTOP_DATA_DIR: "/tmp/data",
       DESKTOP_BACKEND_JAR: "/tmp/app.jar",
       DESKTOP_FRONTEND_DIR: "/tmp/dist",
+      DESKTOP_LOG_DIR: "/tmp/logs",
       JAVA_HOME: "/opt/jdk",
     }
 
@@ -80,6 +83,7 @@ describe("the shell's settings", () => {
       dataDir: "/tmp/data",
       jar: "/tmp/app.jar",
       frontendDir: "/tmp/dist",
+      logDir: "/tmp/logs",
       java: "/opt/jdk/bin/java",
     })
   })
@@ -99,6 +103,25 @@ describe("the shell's settings", () => {
     errors[0]!.toThrow(/DESKTOP_BACKEND must be attach or spawn, not attached/)
     errors[1]!.toThrow(/DESKTOP_BACKEND_PORT must be a port, not 70000/)
     errors[2]!.toThrow(/a built app always spawns its backend/)
+  })
+})
+
+describe("the logs' folder", () => {
+  it("is the override, else Electron's logs folder, the same before and after the settings are read", () => {
+    // Given an environment with and without the override
+    const logs = "/home/me/.config/app/logs"
+
+    // When the folder is asked for alone, and as part of the settings
+    const folders = [{}, { DESKTOP_LOG_DIR: "/tmp/logs" }].map((env) => [
+      logDirFrom(env, logs),
+      settingsFrom(env, { ...unpackaged, logs }).logDir,
+    ])
+
+    // Then both agree: Electron's folder, then the override
+    expect(folders).toEqual([
+      [logs, logs],
+      ["/tmp/logs", "/tmp/logs"],
+    ])
   })
 })
 
@@ -134,10 +157,12 @@ describe("the jar to spawn", () => {
   it("is looked for only in spawn mode", () => {
     // Given a folder holding the boot jar, and a disk that fails if attach mode reads it
     const folder = {
+      exists: () => true,
       isDirectory: (path: string) => path === "/work/shop/backend/build/libs",
       list: () => ["shop-0.0.1-SNAPSHOT.jar"],
     }
     const untouched = {
+      exists: () => expect.unreachable("attach mode read the disk"),
       isDirectory: () => expect.unreachable("attach mode read the disk"),
       list: () => expect.unreachable("attach mode read the disk"),
     }
@@ -154,5 +179,39 @@ describe("the jar to spawn", () => {
       "/work/shop/backend/build/libs/shop-0.0.1-SNAPSHOT.jar"
     )
     expect(attach.jar).toBe("/work/shop/backend/build/libs")
+  })
+})
+
+describe("a missing jar", () => {
+  it("is refused before spawning, naming where it was looked for and how to build it", () => {
+    // Given a jar named by the environment that isn't there, and a libs folder with no boot jar
+    const nothing = {
+      exists: () => false,
+      isDirectory: () => false,
+      list: () => [],
+    }
+    const empty = {
+      exists: () => true,
+      isDirectory: () => true,
+      list: () => ["shop-0.0.1-SNAPSHOT-plain.jar"],
+    }
+
+    // When each is resolved
+    const [named, built] = [
+      () =>
+        resolveJar(
+          settingsFrom({ DESKTOP_BACKEND_JAR: "/tmp/gone.jar" }, unpackaged),
+          nothing
+        ),
+      () => resolveJar(settingsFrom({}, unpackaged), empty),
+    ]
+
+    // Then each is refused, saying to build the jar
+    expect(named).toThrow(
+      /no backend jar at \/tmp\/gone\.jar: run \.\/gradlew bootJar in backend\//
+    )
+    expect(built).toThrow(
+      /no backend jar in \/work\/shop\/backend\/build\/libs/
+    )
   })
 })

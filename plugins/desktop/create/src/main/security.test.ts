@@ -1,9 +1,12 @@
 import { describe, expect, it } from "vitest"
 import { EventEmitter } from "node:events"
+import { FAILURE_CSP } from "./failure.ts"
 import {
   CSP,
   allowedNavigation,
+  cspFor,
   devCsp,
+  fromApp,
   guardContents,
   webPreferences,
 } from "./security.ts"
@@ -62,6 +65,52 @@ describe("the content security policy", () => {
     expect(CSP).toMatch(/^default-src 'self'; connect-src 'self';/)
     expect(CSP).not.toMatch(/unsafe/)
     expect(dev).toMatch(/connect-src 'self' ws:\/\/localhost:5173;/)
+  })
+})
+
+describe("the policy each response carries", () => {
+  it("is the failure page's own for it, else dev's in dev, else the built app's", () => {
+    // Given the failure page, and an SPA page in a built app and in dev
+
+    // When each response's policy is worked out
+    const policies = [
+      cspFor("app://failure/", null),
+      cspFor("app://app/", null),
+      cspFor("http://localhost:5173/", "http://localhost:5173"),
+    ]
+
+    // Then each gets its own
+    expect(policies).toEqual([
+      FAILURE_CSP,
+      CSP,
+      devCsp("http://localhost:5173"),
+    ])
+  })
+})
+
+describe("a message from the renderer", () => {
+  const from = (origin: string | null) => ({
+    senderFrame: origin === null ? null : { origin },
+  })
+
+  it("is the app's only from its own origin, or the dev server's in dev", () => {
+    // Given messages from the app, the dev server, the failure page, another site, and a frame gone
+    const origins = [
+      "app://app",
+      "http://localhost:5173",
+      "app://failure",
+      "https://example.com",
+      null,
+    ]
+
+    // When each is checked in a built app and in dev
+    const [built, dev] = [null, "http://localhost:5173"].map((devUrl) =>
+      origins.map((origin) => fromApp(from(origin), devUrl))
+    )
+
+    // Then only the app's origin counts, and the dev server's in dev
+    expect(built).toEqual([true, false, false, false, false])
+    expect(dev).toEqual([true, true, false, false, false])
   })
 })
 

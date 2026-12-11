@@ -1,6 +1,8 @@
 import { spawn, type ChildProcess } from "node:child_process"
-import type { BackendMode } from "./settings.ts"
 import { createServer } from "node:net"
+import type { Failure } from "./failure.ts"
+import type { Running } from "./lifecycle.ts"
+import type { BackendMode } from "./settings.ts"
 
 /** The loopback address the backend binds, and nothing else: the shell is its only client. */
 export const LOOPBACK = "127.0.0.1"
@@ -108,7 +110,7 @@ export async function waitForHealth(
 
 /**
  * Starts [java] with [args] as the leader of a process group of its own, so stopping it stops
- * anything it started too, its output passed on to the shell's.
+ * anything it started too, its output piped to the shell, which logs it.
  */
 export function spawnBackend(
   java: string,
@@ -117,7 +119,7 @@ export function spawnBackend(
 ): ChildProcess {
   return start(java, args, {
     detached: true,
-    stdio: "inherit",
+    stdio: ["ignore", "pipe", "pipe"],
     env: process.env,
   })
 }
@@ -160,19 +162,35 @@ export function stopBackend(
   })
 }
 
-type Abort = {
-  backend: ChildProcess | null
-  stop: (child: ChildProcess) => Promise<void>
-  exit: (code: number) => void
-  log: (line: string) => void
-}
+/** The failure of a [java] that wouldn't start, with the spawn's [error]. */
+export const javaFailure = (java: string, error: Error): Failure => ({
+  reason: `Java could not be started (${java}): ${error.message}.`,
+  hint: "Install JDK 25, for example with mise install java@temurin-25, or set JAVA_HOME to one.",
+})
 
-/** Ends a startup that failed with [error]: says why, stops any [backend] it spawned and waits for it, then exits 1. */
-export async function abortStartup(
-  error: unknown,
-  { backend, stop, exit, log }: Abort
-): Promise<void> {
-  log(error instanceof Error ? error.message : String(error))
-  if (backend) await stop(backend)
-  exit(1)
+const exitWhy = (code: number | null, signal: string | null) =>
+  `The backend stopped unexpectedly (${signal ?? `exit code ${code}`}).`
+
+/**
+ * Resolves with why [child] stopped once it exited and its output pipes drained, so its last lines
+ * are logged by then: Node's 'close', not 'exit', after which output may still come
+ * (https://nodejs.org/api/child_process.html#event-close). Watch from the spawn, so no close is missed.
+ */
+export const closed = (child: ChildProcess): Promise<string> =>
+  new Promise((resolve) =>
+    child.once("close", (code: number | null, signal: string | null) =>
+      resolve(exitWhy(code, signal))
+    )
+  )
+
+/** [child], seen healthy, as the app's life runs it: [stop] stops it, and its end, [ended], is told once. */
+export function running(
+  child: ChildProcess,
+  stop: (child: ChildProcess) => Promise<void>,
+  ended: Promise<string>
+): Running {
+  return {
+    stop: () => stop(child),
+    onExit: (listener) => void ended.then(listener),
+  }
 }

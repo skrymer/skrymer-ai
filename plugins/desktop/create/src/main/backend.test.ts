@@ -4,11 +4,13 @@ import { createServer, type Socket } from "node:net"
 import { describe, expect, it, vi } from "vitest"
 import {
   SHUTDOWN_GRACE_MS,
-  abortStartup,
   healthUrl,
   healthWaitFor,
   javaArgs,
+  javaFailure,
   portTaken,
+  closed,
+  running,
   spawnBackend,
   stopBackend,
   waitForHealth,
@@ -179,47 +181,98 @@ describe("starting the backend", () => {
     )
   })
 
-  it("failing after the backend spawned stops it before the app exits, so no JVM is orphaned", async () => {
-    // Given a spawned backend whose stop takes a while, and a record of what happened
-    const order: string[] = []
-    const stop = async () => {
-      await new Promise((resolve) => setTimeout(resolve, 5))
-      order.push("stopped")
-    }
+  it("pipes its output, so the shell can log it", () => {
+    // Given a stand-in for spawn
+    const spawned: SpawnOptions[] = []
+    const fake = ((_: string, __: string[], options: SpawnOptions) => (
+      spawned.push(options),
+      {}
+    )) as unknown as typeof import("node:child_process").spawn
 
-    // When startup fails
-    await abortStartup(
-      new Error("the backend exited (1) before it was healthy"),
-      {
-        backend: {} as ChildProcess,
-        stop,
-        exit: (code) => order.push(`exit ${code}`),
-        log: (line) => order.push(line),
-      }
+    // When the backend is spawned
+    spawnBackend("java", [], fake)
+
+    // Then its stdin is closed and its stdout and stderr piped to the shell
+    expect(spawned[0]!.stdio).toEqual(["ignore", "pipe", "pipe"])
+  })
+
+  it("that Java can't start fails naming the Java tried, and how to give it one", () => {
+    // Given Java missing from the PATH
+
+    // When the failure is worked out
+    const failure = javaFailure(
+      "java",
+      Object.assign(new Error("spawn java ENOENT"), { code: "ENOENT" })
     )
 
-    // Then the reason is said, the backend stopped, and only then the app exits
-    expect(order).toEqual([
-      "the backend exited (1) before it was healthy",
-      "stopped",
-      "exit 1",
+    // Then it names java and says to install a JDK or set JAVA_HOME
+    expect(failure.reason).toBe(
+      "Java could not be started (java): spawn java ENOENT."
+    )
+    expect(failure.hint).toMatch(/JAVA_HOME/)
+  })
+})
+
+describe("a backend once healthy", () => {
+  const child = () =>
+    Object.assign(new EventEmitter(), {
+      exitCode: null as number | null,
+      signalCode: null as string | null,
+    }) as unknown as ChildProcess
+
+  it("says why when it exits, by its exit code or its signal", async () => {
+    // Given two healthy backends
+    const [crashed, killed] = [child(), child()]
+    const said: string[] = []
+    for (const each of [crashed, killed])
+      running(each, async () => {}, closed(each)).onExit((why) =>
+        said.push(why)
+      )
+
+    // When one exits with code 1 and the other is killed
+    crashed.emit("close", 1, null)
+    killed.emit("close", null, "SIGKILL")
+    await Promise.resolve()
+
+    // Then each says how it stopped
+    expect(said).toEqual([
+      "The backend stopped unexpectedly (exit code 1).",
+      "The backend stopped unexpectedly (SIGKILL).",
     ])
   })
 
-  it("failing before any backend spawned exits at once", async () => {
-    // Given no backend
-    const order: string[] = []
+  it("tells of its exit only once its output has drained, so the failure page has its last lines", async () => {
+    // Given a healthy backend whose last output comes through its pipe after it exited
+    const backend = child()
+    const heard: string[] = []
+    running(backend, async () => {}, closed(backend)).onExit(() =>
+      heard.push("exit told")
+    )
 
-    // When startup fails
-    await abortStartup("no jar", {
-      backend: null,
-      stop: async () => void order.push("stopped"),
-      exit: (code) => order.push(`exit ${code}`),
-      log: (line) => order.push(line),
-    })
+    // When it exits, its last line arrives, and its pipes close
+    backend.emit("exit", 1, null)
+    await Promise.resolve()
+    heard.push("last line")
+    backend.emit("close", 1, null)
+    await Promise.resolve()
 
-    // Then nothing is stopped
-    expect(order).toEqual(["no jar", "exit 1"])
+    // Then the exit was told after the last line
+    expect(heard).toEqual(["last line", "exit told"])
+  })
+
+  it("that ended before it is listened to says so as soon as it is", async () => {
+    // Given a backend watched from its spawn, which ended between its health check and the listener
+    const gone = child()
+    const ended = closed(gone)
+    gone.emit("close", 3, null)
+    const said: string[] = []
+
+    // When its exit is listened for
+    running(gone, async () => {}, ended).onExit((why) => said.push(why))
+    await Promise.resolve()
+
+    // Then the listener hears
+    expect(said).toEqual(["The backend stopped unexpectedly (exit code 3)."])
   })
 })
 
