@@ -3,6 +3,12 @@ import { readFileSync } from 'node:fs'
 /** The Konsist the architecture tests are written against. */
 const KONSIST_VERSION = '0.18.1'
 
+/** The Java version the wizard asks Initializr for, which its build then gives its toolchain. */
+const CREATED_JAVA = 25
+
+/** The JDK mise installs for the Java [version]: Temurin's, which mise picks for a bare version too (https://mise.jdx.dev/lang/java.html). */
+const jdk = (version) => `temurin-${version}`
+
 /** A root's build file, in the order a step by hand names one. */
 const BUILD_FILES = ['build.gradle.kts', 'build.gradle']
 
@@ -100,8 +106,14 @@ export default {
     why: 'Kotlin on Spring Boot, Flyway migrations on the database you pick, monitored from the first run',
     needs: [
       { command: 'curl', install: 'install curl from your package manager' },
-      // Initializr pins Gradle's toolchain to 25 and adds no resolver to download one, so the hook's first build needs it installed.
-      { command: 'java', install: 'install a JDK 25, such as with sdk install java 25-tem (https://sdkman.io)', version: { args: ['-version'], pattern: /version "(\d+)/, minimum: 25 } },
+      // Initializr pins Gradle's toolchain to the JDK it is asked for, exactly, and adds no resolver to download one, so the wizard's Gradle run and the hook's first build need that one installed:
+      // mise installs it for the project where the machine has mise, and the steps run with it as JAVA_HOME (https://mise.jdx.dev/lang/java.html).
+      {
+        command: 'java',
+        install: `mise use -g java@${jdk(CREATED_JAVA)} (https://mise.jdx.dev), or sdk install java ${CREATED_JAVA}-tem (https://sdkman.io), or any JDK ${CREATED_JAVA}`,
+        version: { args: ['-version'], pattern: /version "(\d+)/, exact: CREATED_JAVA },
+        mise: { tool: `java@${jdk(CREATED_JAVA)}`, home: 'JAVA_HOME' },
+      },
       { command: 'docker', install: 'install Docker, which the tests run their database in (https://docs.docker.com/engine/install/)' },
     ],
     questions: [
@@ -248,7 +260,7 @@ export default {
   // The JDK mise.toml pins, at the version the Gradle toolchain pins (ADR 0026).
   tools: (read) => {
     const pin = javaToolchain(read)
-    return [{ name: 'java', version: `temurin-${pin?.version ?? DEFAULT_JAVA}`, ...(pin && { pin }) }]
+    return [{ name: 'java', version: jdk(pin?.version ?? DEFAULT_JAVA), ...(pin && { pin }) }]
   },
   // A root on Flyway runs under the dev profile locally, whose repeatable migration seeds the database (ADR 0027).
   devProfile: (read, files) => devProfile(rootBuild(read, files)),
@@ -1030,7 +1042,7 @@ export function initializrUrl(name, database, group) {
   const query = new URLSearchParams({
     type: 'gradle-project-kotlin',
     language: 'kotlin',
-    javaVersion: '25',
+    javaVersion: String(CREATED_JAVA),
     groupId: group,
     artifactId: name,
     name,
