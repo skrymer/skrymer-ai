@@ -5,7 +5,7 @@ import { chmodSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { tempDir } from '../plugins/core/scripts/temp-dir.mjs'
-import { annotation, failedStep, setupProblems } from './check-scaffold.mjs'
+import { annotation, failedStep, imageBuilds, setupProblems } from './check-scaffold.mjs'
 
 const SCRIPT = fileURLToPath(new URL('./check-scaffold.mjs', import.meta.url))
 
@@ -128,4 +128,36 @@ test('a wizard that leaves no config fails the job with an annotation, not a sta
   // Then the job fails naming the missing config
   assert.equal(result.status, 1)
   assert.match(result.stdout, /^::error title=react: the config::the wizard wrote no \.claude\/skrymer-ai\.config\.mjs$/m)
+})
+
+test('the image builds are the ones the project’s workflow runs, each in its job’s working directory', () => {
+  // Given a workflow with a job at the top building one image, a job in api building another with a build argument, and a step working elsewhere
+  const workflow = [
+    'jobs:',
+    '  kotlin-spring:',
+    '    runs-on: ubuntu-latest',
+    '    steps:',
+    '      - run: ./gradlew build',
+    '      - name: Build the image',
+    '        run: docker build --file Dockerfile .',
+    '  react-web:',
+    '    defaults:',
+    '      run:',
+    '        working-directory: web',
+    '    steps:',
+    '      - run: pnpm install',
+    '        working-directory: .',
+    '      - name: Build the image',
+    '        run: "docker build --build-arg GIT_COMMIT=\\"$GITHUB_SHA\\" --file Dockerfile ."',
+    '',
+  ].join('\n')
+
+  // When its image builds are read
+  const builds = imageBuilds(workflow)
+
+  // Then each is the command as the shell runs it, in its job's directory
+  assert.deepEqual(builds, [
+    { dir: '', command: 'docker build --file Dockerfile .' },
+    { dir: 'web', command: 'docker build --build-arg GIT_COMMIT="$GITHUB_SHA" --file Dockerfile .' },
+  ])
 })

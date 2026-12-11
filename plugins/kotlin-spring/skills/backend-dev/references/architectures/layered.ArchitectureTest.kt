@@ -1,5 +1,6 @@
 import com.lemonappdev.konsist.api.Konsist
 import com.lemonappdev.konsist.api.declaration.KoFileDeclaration
+import com.lemonappdev.konsist.api.declaration.KoImportDeclaration
 import com.lemonappdev.konsist.api.verify.assertFalse
 import org.junit.jupiter.api.Test
 
@@ -27,7 +28,7 @@ class ArchitectureTest {
     @Test
     fun `web never reaches persistence`() {
         files(WEB).assertFalse(additionalMessage = PERSISTENCE_IN_WEB) { file ->
-            file.internalImports().any { it.layer == PERSISTENCE }
+            file.internalImports().any { it.layer == PERSISTENCE } || file.imports.any { it.isJooq() }
         }
     }
 
@@ -69,14 +70,19 @@ class ArchitectureTest {
             packages.filter { import.name.startsWith("$it.") }.maxByOrNull { it.length }?.let(::place)
         }
 
+    /** Whether the import is jOOQ's: its own API, or a class it generates into the app's `jooq` package. */
+    private fun KoImportDeclaration.isJooq() = ".$name.".contains(".jooq.")
+
     private companion object {
-        val scope = Konsist.scopeFromProduction()
+        // jOOQ's generated classes are committed under src/generated, and no rule judges generated code.
+        val scope = Konsist.scopeFromProduction().slice { GENERATED !in it.path }
         val packages = scope.files.mapNotNull { it.packagee?.name }.toSet()
 
         const val WEB = "web"
         const val SERVICE = "service"
         const val PERSISTENCE = "persistence"
         const val SHARED = "shared"
+        const val GENERATED = "/src/generated/"
         val LAYERS = setOf(WEB, SERVICE, PERSISTENCE)
 
         const val UP_FROM_PERSISTENCE =
@@ -86,7 +92,8 @@ class ArchitectureTest {
             "A service depends on no web code. Take HTTP types and DTOs in web, and pass the service plain values " +
                 "or entities."
         const val PERSISTENCE_IN_WEB =
-            "web never reaches persistence. Call the service, and map what it returns to a DTO, never an entity."
+            "web never reaches persistence, jOOQ's generated tables and records included. Call the service, " +
+                "and map what it returns to a DTO, never an entity or a record."
         const val ACROSS_DOMAINS =
             "A domain reaches another only through its service, never its web or persistence. Call the other " +
                 "domain's service instead."
