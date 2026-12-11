@@ -4,7 +4,7 @@ import { readFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { escapeRegex } from '../core/scripts/config.mjs'
-import pack, { INITIALIZR_DEPENDENCIES, appPackage, initializrUrl, withContextComment, withDefaults, withPinnedImage, withWorkflowBuild } from './skrymer-ai.pack.mjs'
+import pack, { INITIALIZR_DEPENDENCIES, initializrUrl, withContextComment, withDefaults, withPinnedImage, withWorkflowBuild } from './skrymer-ai.pack.mjs'
 
 const { targets, survivors } = pack.mutation
 
@@ -194,7 +194,7 @@ test('the wizard asks which database, PostgreSQL first, and needs a JDK, Docker 
   const { questions, needs } = pack.create
 
   // When the wizard reads its question and needs
-  const [database] = questions
+  const database = questions.find(({ key }) => key === 'database')
 
   // Then it offers the three relational databases, recommending PostgreSQL, and names what the build runs on
   assert.deepEqual(database.options.map(({ value }) => value), ['postgres', 'mysql', 'mariadb'])
@@ -204,38 +204,108 @@ test('the wizard asks which database, PostgreSQL first, and needs a JDK, Docker 
 
 for (const [database, driver] of [['postgres', 'postgresql'], ['mysql', 'mysql'], ['mariadb', 'mariadb']]) {
   test(`a backend on ${database} is generated with its driver, Flyway, Testcontainers and DevTools, then edited in place`, () => {
-    // Given answers for a backend called my-shop on the database
-    const answers = { name: 'my-shop', stacks: ['kotlin-spring'], database }
+    // Given answers for a backend called my-shop in the group dev.skrymer on the database
+    const answers = { name: 'my-shop', stacks: ['kotlin-spring'], database, group: 'dev.skrymer' }
 
     // When the wizard plans it
     const steps = pack.create.steps(answers)
     const query = new URL(steps[0].run.at(-1)).searchParams
 
-    // Then Initializr generates a Kotlin Gradle project on Java 25 with the database's driver and DevTools, and the edits name its files
+    // Then Initializr generates a Kotlin Gradle project in the group on Java 25 with the database's driver and DevTools, and the edits name its files in the group's package
     assert.ok(INITIALIZR_DEPENDENCIES.includes('devtools'))
+    assert.equal(query.get('groupId'), 'dev.skrymer')
+    assert.equal(query.get('packageName'), 'dev.skrymer.myshop')
     assert.equal(query.get('type'), 'gradle-project-kotlin')
     assert.equal(query.get('javaVersion'), '25')
     assert.deepEqual(query.get('dependencies').split(','), [...INITIALIZR_DEPENDENCIES, driver])
     assert.deepEqual(steps.filter((step) => step.edit).map((step) => step.edit), [
       'build.gradle.kts',
-      'src/main/kotlin/com/example/myshop/Application.kt',
-      'src/test/kotlin/com/example/myshop/ApplicationTests.kt',
-      'src/test/kotlin/com/example/myshop/TestcontainersConfiguration.kt',
+      'src/main/kotlin/dev/skrymer/myshop/Application.kt',
+      'src/test/kotlin/dev/skrymer/myshop/ApplicationTests.kt',
+      'src/test/kotlin/dev/skrymer/myshop/TestcontainersConfiguration.kt',
     ])
     assert.deepEqual(steps.at(-1).run, ['./gradlew', '--quiet', 'detekt'])
     assert.ok(steps.some((step) => step.run?.includes('compose.yaml')), "Initializr's compose file is removed for setup's")
   })
 }
 
-test('an app name starting with a digit still makes a package', () => {
-  // Given a name Kotlin can't start a package with
-  const name = '2shop'
+test('the package follows the group and the name, each segment made a Java one by the same rule', () => {
+  // Given a hyphenated group with a digit-led segment, an app named for a Java keyword, and one starting with a digit
+  const answers = [
+    { name: 'new', stacks: ['kotlin-spring'], database: 'postgres', group: 'io.github.sonni-n' },
+    { name: '2shop', stacks: ['kotlin-spring'], database: 'postgres', group: 'com.42x' },
+  ]
 
-  // When its package is made
-  const made = appPackage(name)
+  // When the wizard plans each
+  const queries = answers.map((each) => new URL(pack.create.steps(each)[0].run.at(-1)).searchParams)
+  const apps = answers.map((each) => pack.create.steps(each).find((step) => step.edit?.endsWith('/Application.kt')).edit)
 
-  // Then it starts with a letter
-  assert.equal(made, 'com.example.app2shop')
+  // Then Initializr gets the group as it is, and a package with dashes dropped, a leading digit after _ and a keyword before one, where the edits look
+  assert.deepEqual(queries.map((query) => [query.get('groupId'), query.get('packageName')]), [
+    ['io.github.sonni-n', 'io.github.sonnin.new_'],
+    ['com.42x', 'com._42x._2shop'],
+  ])
+  assert.deepEqual(apps, ['src/main/kotlin/io/github/sonnin/new_/Application.kt', 'src/main/kotlin/com/_42x/_2shop/Application.kt'])
+})
+
+/** The question that asks for the project's group. */
+const groupQuestion = () => pack.create.questions.find(({ key }) => key === 'group')
+
+test('the group starts as the GitHub login under io.github, in lowercase, or com.example without one', () => {
+  // Given the group question
+  const { default: start, header } = groupQuestion()
+
+  // When its default is made for plain, capitalised, dashed and digit-led logins, and for none
+  const defaults = ['skrymer', 'Skrymer', 'sonni-n', '42ship', ''].map((login) => start({ login }))
+
+  // Then each is the login's own Maven Central namespace, lowercased, and a valid group
+  assert.match(header, /groupId/)
+  assert.deepEqual(defaults, ['io.github.skrymer', 'io.github.skrymer', 'io.github.sonni-n', 'io.github.42ship', 'com.example'])
+  assert.deepEqual(defaults.map(groupQuestion().check), defaults.map(() => undefined))
+})
+
+test('the group must be a lowercase Maven groupId, each refusal saying why', () => {
+  // Given the group question's check
+  const { check } = groupQuestion()
+
+  // When good and bad groups are checked
+  const good = ['dev.skrymer', 'com.example', 'io.github.sonni-n', 'com.my-domain', 'a', '_x.y2', 'com.42x', 'dev.class']
+  const reasons = Object.fromEntries(['', 'Dev.Skrymer', 'dev..skrymer', 'dev.skrymer.', 'dev.--', 'dev.sk!rymer', 'dev skrymer'].map((group) => [group, check(group)]))
+
+  // Then the good pass, and each bad one is named for what is wrong
+  assert.deepEqual(good.map(check), good.map(() => undefined))
+  assert.match(reasons[''], /at least one/)
+  assert.match(reasons['Dev.Skrymer'], /lowercase/)
+  assert.match(reasons['dev..skrymer'], /empty/)
+  assert.match(reasons['dev.skrymer.'], /empty/)
+  assert.match(reasons['dev.--'], /"--"/)
+  assert.match(reasons['dev.sk!rymer'], /"sk!rymer"/)
+  assert.match(reasons['dev skrymer'], /"dev skrymer"/)
+})
+
+test('once the group is given, the wizard says the package the code goes in', () => {
+  // Given the group question
+  const { echo } = groupQuestion()
+
+  // When it is answered for the app my-shop
+  const said = echo('io.github.sonni-n', { name: 'my-shop' })
+
+  // Then it names the derived package
+  assert.match(said, /io\.github\.sonnin\.myshop/)
+})
+
+test('a package with Kotlin keywords escaped in backticks is read without them', () => {
+  // Given files in the package dev.`fun`.shop, as Initializr writes a group naming a Kotlin keyword
+  const escaped = { 'src/main/kotlin/dev/fun/shop/Order.kt': 'package dev.`fun`.shop\n\nclass Order\n' }
+  const xml = report(mutation({ sourceFile: 'Order.kt', mutatedClass: 'dev.fun.shop.Order' }))
+
+  // When the targets and survivors are found
+  const found = targets(Object.keys(escaped), (file) => escaped[file])
+  const [survivor] = survivors(xml, Object.keys(escaped), (file) => escaped[file])
+
+  // Then the classes are named as the JVM names them, and the survivor is the file
+  assert.deepEqual(found, ['dev.fun.shop.Order', 'dev.fun.shop.Order$*', 'dev.fun.shop.OrderKt'])
+  assert.equal(survivor.file, 'src/main/kotlin/dev/fun/shop/Order.kt')
 })
 
 test('the build gains detekt, Konsist and build info, with detekt kept on its own Kotlin', () => {
@@ -300,7 +370,7 @@ test('every dependency the wizard asks Initializr for is in its metadata', async
 
   // When the wizard's requests are read for each database
   const listed = new Set(metadata.dependencies.values.flatMap((group) => group.values.map(({ id }) => id)))
-  const asked = pack.create.questions[0].options.flatMap(({ value }) => new URL(initializrUrl('shop', value)).searchParams.get('dependencies').split(','))
+  const asked = pack.create.questions.find(({ key }) => key === 'database').options.flatMap(({ value }) => new URL(initializrUrl('shop', value, 'com.example')).searchParams.get('dependencies').split(','))
 
   // Then Initializr lists each one, and the project type and Java version
   assert.deepEqual([...new Set(asked)].filter((id) => !listed.has(id)), [])
@@ -332,7 +402,7 @@ test('the build info setup asks for counts with the time excluded', () => {
 
 test('every version the scaffold adds to the build is listed in its pins, for the weekly check for new majors', () => {
   // Given the build the scaffold edits Initializr's into
-  const edit = pack.create.steps({ name: 'shop', database: 'postgres' }).find((step) => step.edit === 'build.gradle.kts')
+  const edit = pack.create.steps({ name: 'shop', database: 'postgres', group: 'com.example' }).find((step) => step.edit === 'build.gradle.kts')
   const build = edit.change(INITIALIZR_BUILD)
   const added = build.split('\n').filter((line) => !INITIALIZR_BUILD.includes(line))
 

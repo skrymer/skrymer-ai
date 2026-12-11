@@ -87,8 +87,8 @@ const READINESS = {
  * `files`, `read` and the `variant`, and `suggest`, from the same, what the plan suggests without
  * counting it as drift. Setup writes each file only when the project lacks it.
  *
- * `create` is how the new-project wizard starts a Spring Boot backend in an empty root, on the
- * database the user picks: Spring Initializr generates it (Kotlin, Gradle's Kotlin DSL, the current
+ * `create` is how the new-project wizard starts a Spring Boot backend in an empty root, in the
+ * group and on the database the user picks: Spring Initializr generates it (Kotlin, Gradle's Kotlin DSL, the current
  * Boot, Java 25), with the database's driver and Flyway and Testcontainers modules among its
  * dependencies, and the wizard then makes the edits setup would list by hand: detekt and Konsist in
  * the build, build info, and the application class loading the monitoring defaults. Initializr's
@@ -105,6 +105,15 @@ export default {
       { command: 'docker', install: 'install Docker, which the tests run their database in (https://docs.docker.com/engine/install/)' },
     ],
     questions: [
+      {
+        key: 'group',
+        header: 'The project’s groupId, such as com.example; the code’s package is made from it and the name',
+        placeholder: 'com.example',
+        // Maven Central's namespace for an account without a domain (https://central.sonatype.org/publish/requirements/coordinates/).
+        default: ({ login }) => (login ? `io.github.${login.toLowerCase()}` : 'com.example'),
+        check: groupProblem,
+        echo: (group, { name }) => `The code goes in the package ${appPackage(name, group)}.`,
+      },
       {
         key: 'database',
         header: 'Which database?',
@@ -561,7 +570,7 @@ const appClass = (files, read) => {
   for (const file of files.filter((each) => /^src\/main\/kotlin\/.+\.kt$/.test(each))) {
     const text = read(file) ?? ''
     const found = APP_CLASS.exec(text)
-    if (found) return { name: found[1], pkg: /^package\s+([\w.]+)/m.exec(text)?.[1] ?? '' }
+    if (found) return { name: found[1], pkg: packageOf(text) }
   }
   return null
 }
@@ -579,7 +588,7 @@ function documenterTest(documents, files, read) {
   const app = appClass(files, read)
   if (!app) return []
   const content = readFileSync(new URL('container/ModuleDocumentationTest.kt', import.meta.url), 'utf8')
-    .replace('{{package}}', app.pkg ? `package ${app.pkg}\n\n` : '')
+    .replace('{{package}}', app.pkg ? `package ${kotlinPackage(app.pkg)}\n\n` : '')
     .replaceAll('{{app}}', app.name)
   return [{ path: `src/test/kotlin/${app.pkg ? `${app.pkg.replaceAll('.', '/')}/` : ''}ModuleDocumentationTest.kt`, content }]
 }
@@ -953,7 +962,14 @@ function pitestSurvivors(xml, files, read) {
     })
 }
 
-const packageOf = (text) => /^package\s+([\w.]+)/m.exec(text)?.[1] ?? ''
+/** The package a Kotlin source [text] declares, its segments bare of the backticks a keyword among them is escaped in, or ''. */
+const packageOf = (text) => /^package\s+((?:\w+|`[^`\n]+`)(?:\.(?:\w+|`[^`\n]+`))*)/m.exec(text)?.[1].replaceAll('`', '') ?? ''
+
+/** Kotlin's hard keywords, which a package segment can be only in backticks (https://kotlinlang.org/docs/keyword-reference.html#hard-keywords). */
+const KOTLIN_KEYWORDS = new Set('as break class continue do else false for fun if in interface is null object package return super this throw true try typealias typeof val var when while'.split(' '))
+
+/** The package [pkg] as a Kotlin `package` line writes it, each hard keyword among its segments in backticks. */
+const kotlinPackage = (pkg) => pkg.split('.').map((segment) => (KOTLIN_KEYWORDS.has(segment) ? `\`${segment}\`` : segment)).join('.')
 const qualify = (pkg, name) => (pkg ? `${pkg}.${name}` : name)
 const ENTITIES = { lt: '<', gt: '>', amp: '&', quot: '"', apos: "'" }
 const decode = (text) => text.replace(/&(lt|gt|amp|quot|apos);/g, (_, name) => ENTITIES[name])
@@ -970,19 +986,55 @@ export const INITIALIZR_DEPENDENCIES = ['web', 'actuator', 'prometheus', 'docker
 /** Where the download sits while it is unpacked. */
 const DOWNLOAD = '.skrymer-initializr.tgz'
 
-/** The package of the app [name]: its letters and digits, after a letter. */
-export const appPackage = (name) => `com.example.${name.replaceAll('-', '').replace(/^(\d)/, 'app$1')}`
+/** The words Java reserves, and its literals, none of which can name a package. */
+const JAVA_KEYWORDS = new Set(
+  ('abstract assert boolean break byte case catch char class const continue default do double else enum extends final finally float for goto if ' +
+    'implements import instanceof int interface long native new package private protected public return short static strictfp super switch ' +
+    'synchronized this throw throws transient try void volatile while _ true false null').split(' '),
+)
 
-/** The Initializr request for the app [name] on [database]. */
-export function initializrUrl(name, database) {
+/**
+ * A segment of a groupId, or an app name, made a Java package segment: its dashes dropped (my-shop
+ * reads as myshop, where Initializr's own guess would make it my_shop), a leading digit after a _,
+ * and a keyword before one, as the JLS names packages
+ * (https://docs.oracle.com/javase/specs/jls/se25/html/jls-6.html#jls-6.1).
+ */
+const packageSegment = (word) => {
+  const segment = word.replaceAll('-', '').replace(/^(\d)/, '_$1')
+  return JAVA_KEYWORDS.has(segment) ? `${segment}_` : segment
+}
+
+/** The package of the app [name] in [group]: each of the group's segments, then the name's, made a package segment. */
+const appPackage = (name, group) => [...group.split('.'), name].map(packageSegment).join('.')
+
+/**
+ * Why [group] won't do as the project's groupId, or nothing: Maven takes letters, digits, _, - and
+ * dots (isValidIdCharacter in Maven's DefaultModelValidator), and its naming guide and Central ask for
+ * lowercase segments of a reversed domain, dashes and all
+ * (https://maven.apache.org/guides/mini/guide-naming-conventions.html,
+ * https://central.sonatype.org/publish/requirements/coordinates/). Each segment needs a letter, digit
+ * or _ to leave a package segment once its dashes go.
+ */
+function groupProblem(group) {
+  if (group === '') return 'give at least one segment, such as com.example'
+  if (/[A-Z]/.test(group)) return 'a groupId is lowercase, by convention'
+  for (const segment of group.split('.')) {
+    if (segment === '') return 'a segment between its dots is empty'
+    if (!/^[a-z0-9_-]*[a-z0-9_][a-z0-9_-]*$/.test(segment)) return `"${segment}" isn't a groupId segment: use lowercase letters, digits, _ and -, with at least one letter, digit or _`
+  }
+  return undefined
+}
+
+/** The Initializr request for the app [name] in [group] on [database]. */
+export function initializrUrl(name, database, group) {
   const query = new URLSearchParams({
     type: 'gradle-project-kotlin',
     language: 'kotlin',
     javaVersion: '25',
-    groupId: 'com.example',
+    groupId: group,
     artifactId: name,
     name,
-    packageName: appPackage(name),
+    packageName: appPackage(name, group),
     // A fixed class name, so the edits below know its file.
     applicationName: 'Application',
     dependencies: [...INITIALIZR_DEPENDENCIES, INITIALIZR_DATABASES[database]].join(','),
@@ -990,11 +1042,11 @@ export function initializrUrl(name, database) {
   return `https://start.spring.io/starter.tgz?${query}`
 }
 
-/** The steps that build the backend [name] on [database] in an empty root. */
-function createSteps({ name, database }) {
-  const source = (dir, file) => `src/${dir}/kotlin/${appPackage(name).replaceAll('.', '/')}/${file}`
+/** The steps that build the backend [name] in [group] on [database] in an empty root. */
+function createSteps({ name, database, group }) {
+  const source = (dir, file) => `src/${dir}/kotlin/${appPackage(name, group).replaceAll('.', '/')}/${file}`
   return [
-    { name: 'Generate the app with Spring Initializr', run: ['curl', '--fail', '--silent', '--show-error', '--location', '--output', DOWNLOAD, initializrUrl(name, database)] },
+    { name: 'Generate the app with Spring Initializr', run: ['curl', '--fail', '--silent', '--show-error', '--location', '--output', DOWNLOAD, initializrUrl(name, database, group)] },
     // GNU tar warns of each libarchive header keyword it skips; the warnings show only when the unpacking fails.
     { name: 'Unpack it', run: ['sh', '-c', 'tar -xzf "$0" 2>/dev/null || tar -xzf "$0"', DOWNLOAD] },
     // Setup writes the compose files for the whole stack, which it does only while the project has none of its own.

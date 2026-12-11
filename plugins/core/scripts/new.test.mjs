@@ -1,11 +1,11 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
+import { chmodSync, existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { tempDir } from './temp-dir.mjs'
 import { spawnSync } from 'node:child_process'
 import { fileURLToPath } from 'node:url'
-import { Cancelled, NewError, apply, askAnswers, buildable, command, creators, gumIsNew, handOff, identity, lacking, missingOnMachine, plan, pluginInstalls, readAnswers, requireFreeRepo, summary } from './new.mjs'
+import { Cancelled, NewError, apply, askAnswers, buildable, command, creators, githubLogin, gumIsNew, handOff, identity, lacking, missingOnMachine, plan, pluginInstalls, readAnswers, requireFreeRepo, summary } from './new.mjs'
 import { pathWith } from './server-stubs.mjs'
 
 const emptyDir = () => tempDir('skrymer-new-')
@@ -158,12 +158,12 @@ test('an answers file in the folder is left out of the first commit', () => {
   assert.deepEqual(stage.run, ['git', 'add', '--all', '--', '.', ':!app.json'])
 })
 
-test('the questions offer each stack with its reason, then the name, guessed from the folder', () => {
+test('the questions offer each stack with its reason, then the name, guessed from the folder', async () => {
   // Given a folder called shop and a user who picks the API and accepts the name
   const ask = scripted('api', 'shop', 'mysql', 'private')
 
   // When the wizard asks
-  const answers = askAnswers('/work/shop', { ...fake, ...asking }, ask)
+  const answers = await askAnswers('/work/shop', { ...fake, ...asking }, ask)
 
   // Then the stack list shows each title and reason against its value, by title, the name starts as the folder's, and the pack's own question follows
   assert.deepEqual(ask.calls[0].slice(-2), ['API — a backend\tapi', 'Web\tweb'])
@@ -173,12 +173,12 @@ test('the questions offer each stack with its reason, then the name, guessed fro
   assert.deepEqual(answers, { name: 'shop', stacks: ['api'], database: 'mysql', github: 'private' })
 })
 
-test('a name that will not do is asked again, and a folder name that will not do is not guessed', () => {
+test('a name that will not do is asked again, and a folder name that will not do is not guessed', async () => {
   // Given a folder called My App and a user who types a bad name, then a good one
   const ask = scripted('web', 'My App', 'my-app', 'no')
 
   // When the wizard asks
-  const answers = askAnswers('/work/My App', fake, ask)
+  const answers = await askAnswers('/work/My App', fake, ask)
 
   // Then the name starts blank, is asked twice, and the good one is kept
   assert.deepEqual(ask.calls[1].slice(-2), ['--value', ''])
@@ -186,7 +186,7 @@ test('a name that will not do is asked again, and a folder name that will not do
   assert.equal(answers.name, 'my-app')
 })
 
-test('backing out of a question cancels the wizard', () => {
+test('backing out of a question cancels the wizard', async () => {
   // Given a user who presses Esc at the name
   const ask = scripted('web', null)
 
@@ -194,7 +194,7 @@ test('backing out of a question cancels the wizard', () => {
   const asking = () => askAnswers('/work/shop', fake, ask)
 
   // Then it is cancelled, before anything is planned
-  assert.throws(asking, Cancelled)
+  await assert.rejects(asking, Cancelled)
 })
 
 test('an answers file must answer the stack’s own questions', () => {
@@ -503,14 +503,14 @@ test('a frontend with a backend builds each in its service\'s folder, the fronte
   assert.match(summary(steps), /frontend: Write 2 starter files/)
 })
 
-test('two stacks that don\'t pair are refused, and the pair asks the backend\'s questions', () => {
+test('two stacks that don\'t pair are refused, and the pair asks the backend\'s questions', async () => {
   // Given two frontends, then the pair asked in the terminal
   const two = { ...paired, other: paired.ui }
   const ask = scripted('ui+api', 'shop', 'mysql', 'no')
 
   // When each is read
   const refused = () => readAnswers(JSON.stringify({ name: 'shop', stacks: ['ui', 'other'] }), 'a.json', two)
-  const answers = askAnswers('/work/shop', paired, ask)
+  const answers = await askAnswers('/work/shop', paired, ask)
 
   // Then the two frontends are refused, and the pair is offered with its reason and asked the database
   assert.throws(refused, /doesn't build ui with other/)
@@ -536,14 +536,31 @@ test('the shipped packs pair the React SPA with the Spring Boot backend, in fron
   const packs = await creators()
 
   // When a React app beside a Spring backend is planned
-  const steps = plan(emptyDir(), { name: 'shop', stacks: ['react', 'kotlin-spring'], database: 'postgres', github: 'no' }, packs)
+  const steps = plan(emptyDir(), { name: 'shop', stacks: ['react', 'kotlin-spring'], database: 'postgres', group: 'dev.skrymer', github: 'no' }, packs)
 
   // Then React is offered with Spring, each built in its own folder, and Vite proxies to Spring's port, not its own
   const moved = { ...packs, 'kotlin-spring': { ...packs['kotlin-spring'], service: { ...packs['kotlin-spring'].service, port: 9123 } } }
-  const proxied = plan(emptyDir(), { name: 'shop', stacks: ['react', 'kotlin-spring'], database: 'postgres', github: 'no' }, moved)
+  const proxied = plan(emptyDir(), { name: 'shop', stacks: ['react', 'kotlin-spring'], database: 'postgres', group: 'dev.skrymer', github: 'no' }, moved)
   assert.ok(buildable(packs).some((stacks) => stacks.join() === 'react,kotlin-spring'))
   assert.deepEqual([...new Set(steps.filter(({ root }) => root).map(({ root }) => root))], ['frontend', 'backend'])
   assert.match(proxied.find(({ write }) => write === 'vite.config.ts').content(), /"\/api\/": "http:\/\/localhost:9123"/)
+})
+
+test('the shipped Spring backend asks for its group, once beside React, and a React app alone is never asked for one', async () => {
+  // Given the packs this repo ships, and a user building React with Spring in the group dev.skrymer
+  const packs = await creators()
+  const ask = scripted('react+kotlin-spring', 'shop', 'dev.skrymer', 'postgres', 'no')
+
+  // When the pair is asked, and answers files for React alone and for Spring without a group are read
+  const answers = await askAnswers('/work/shop', packs, ask, { login: async () => '', say: () => {} })
+  const react = readAnswers('{ "name": "shop", "stacks": ["react"] }', 'a.json', packs)
+  const groupless = () => readAnswers('{ "name": "shop", "stacks": ["kotlin-spring"], "database": "postgres" }', 'a.json', packs)
+
+  // Then the group is typed in once, React alone takes no group, and Spring's answers must give one
+  assert.equal(ask.calls.filter(([kind]) => kind === 'input').length, 2)
+  assert.equal(answers.group, 'dev.skrymer')
+  assert.equal(react.group, undefined)
+  assert.throws(groupless, /"group" must be text/)
 })
 
 test('a pack never pairs with itself, and a backend with no port is refused rather than proxied to localhost:undefined', () => {
@@ -559,13 +576,13 @@ test('a pack never pairs with itself, and a backend with no port is refused rath
   assert.throws(() => plan(emptyDir(), { name: 'shop', stacks: ['ui', 'api'], github: 'no' }, portless), /api's service names no port/)
 })
 
-test('a key two paired packs both ask is asked once, as the first asks it', () => {
+test('a key two paired packs both ask is asked once, as the first asks it', async () => {
   // Given a frontend and a backend that both ask "database", with different options
   const front = { ...paired.ui, questions: [{ key: 'database', header: 'Front?', options: [{ label: 'Lite', value: 'sqlite' }] }] }
   const ask = scripted('ui+api', 'shop', 'sqlite', 'no')
 
   // When the pair is asked
-  const answers = askAnswers('/work/shop', { ...paired, ui: front }, ask)
+  const answers = await askAnswers('/work/shop', { ...paired, ui: front }, ask)
 
   // Then the frontend's question is the one asked, once
   assert.equal(ask.calls.filter((call) => call.includes('Which database?') || call.includes('Front?')).length, 1)
@@ -627,4 +644,112 @@ test('what a full-stack project runs is named when missing, once each, with its 
     'kotlin-lsp is not on the PATH, so the kotlin-lsp plugin does nothing: brew install JetBrains/utils/kotlin-lsp, or unzip a release from https://github.com/Kotlin/kotlin-lsp/releases onto the PATH (it needs Java 17 or newer).',
     "mise is not on the PATH, so mise.toml's tools aren't installed: curl https://mise.run | sh (https://mise.jdx.dev/installing-mise.html).",
   ])
+})
+
+/** A stand-in pack that asks a typed question, as Spring asks for the group: lowercase words joined by dots, its default from the GitHub login, echoing where the code goes. */
+const typing = {
+  lib: {
+    title: 'Lib',
+    questions: [
+      {
+        key: 'group',
+        header: 'Which group?',
+        placeholder: 'com.example',
+        default: ({ login }) => (login ? `io.github.${login}` : 'com.example'),
+        check: (value) => (/^[a-z]+(\.[a-z]+)*$/.test(value) ? undefined : 'use lowercase words joined by dots'),
+        echo: (value, { name }) => `The code goes in ${value}.${name}.`,
+      },
+    ],
+    steps: () => [],
+  },
+}
+
+/** A recorder of what the wizard says between its questions. */
+const saying = () => {
+  const lines = []
+  return Object.assign((line) => lines.push(line), { lines })
+}
+
+test('a typed question is asked with its default from the GitHub login, an answer that will not do is asked again saying why, and the good one is echoed', async () => {
+  // Given a signed-in user called octo who types a bad group, then a good one
+  const ask = scripted('lib', 'shop', 'Dev.X', 'dev.x', 'no')
+  const say = saying()
+
+  // When the wizard asks
+  const answers = await askAnswers('/work/shop', typing, ask, { login: async () => 'octo', say })
+
+  // Then the group is typed in, starting from the login's, asked twice, the refusal and the good one's echo said, and the good one kept
+  const typed = ask.calls.filter((call) => call.includes('Which group?'))
+  assert.equal(typed.length, 2)
+  assert.deepEqual(typed[0].slice(0, 1), ['input'])
+  assert.deepEqual(typed[0].slice(-4), ['--placeholder', 'com.example', '--value', 'io.github.octo'])
+  assert.deepEqual(say.lines, ['"Dev.X" won\'t do: use lowercase words joined by dots.', 'The code goes in dev.x.shop.'])
+  assert.deepEqual(answers, { name: 'shop', stacks: ['lib'], group: 'dev.x', github: 'no' })
+})
+
+test('the GitHub login is looked up before the first question, and a pack set with no typed default never looks it up', async () => {
+  // Given a user gh can't name, a lookup that records how many questions were asked when it started, and packs asking nothing typed
+  const ask = scripted('lib', 'shop', 'com.example', 'no')
+  const started = []
+  const login = async () => {
+    started.push(ask.calls.length)
+    return ''
+  }
+
+  // When the wizard asks with each
+  await askAnswers('/work/shop', typing, ask, { login, say: () => {} })
+  await askAnswers('/work/shop', fake, scripted('web', 'shop', 'no'), { login, say: () => {} })
+
+  // Then the group starts as com.example, and the login was looked up once, before any question, for the typed default only
+  assert.deepEqual(ask.calls[2].slice(-2), ['--value', 'com.example'])
+  assert.deepEqual(started, [0])
+})
+
+test('a typed question without a check takes any text, asked or from a file', async () => {
+  // Given a pack whose typed question has no check
+  const free = { lib: { title: 'Lib', questions: [{ key: 'motto', header: 'Motto?' }], steps: () => [] } }
+
+  // When it is asked, and read from a file
+  const asked = await askAnswers('/work/shop', free, scripted('lib', 'shop', 'Anything Goes!', 'no'), { say: () => {} })
+  const read = readAnswers('{ "name": "shop", "stacks": ["lib"], "motto": "Anything Goes!" }', 'a.json', free)
+
+  // Then both keep the text
+  assert.equal(asked.motto, 'Anything Goes!')
+  assert.equal(read.motto, 'Anything Goes!')
+})
+
+test('an answers file must give a typed answer the pack accepts, and is refused with its reason', () => {
+  // Given answers with a bad group, and with none
+  const bad = '{ "name": "shop", "stacks": ["lib"], "group": "Dev.X" }'
+  const none = '{ "name": "shop", "stacks": ["lib"] }'
+
+  // When each is read, and a good one
+  const answers = readAnswers('{ "name": "shop", "stacks": ["lib"], "group": "dev.x" }', 'a.json', typing)
+
+  // Then the bad and missing ones are refused saying why, and the good one is kept
+  assert.throws(() => readAnswers(bad, 'a.json', typing), (error) => error instanceof NewError && error.message === 'a.json: "group" won\'t do: use lowercase words joined by dots.')
+  assert.throws(() => readAnswers(none, 'a.json', typing), (error) => error instanceof NewError && /a\.json: "group" must be text/.test(error.message))
+  assert.equal(answers.group, 'dev.x')
+})
+
+/** A PATH holding only a gh that runs [script], and sh to run it. */
+const ghRunning = (script) => {
+  const bin = pathWith([], { isolated: true })
+  writeFileSync(join(bin, 'gh'), `#!/bin/sh\n${script}\n`)
+  chmodSync(join(bin, 'gh'), 0o755)
+  return { ...process.env, PATH: bin }
+}
+
+test('the GitHub login is looked up with gh, as gh gives it, and is empty when gh fails, hangs or is missing', async () => {
+  // Given a gh that names Octo, one that fails, one that hangs, and none
+  const named = ghRunning('[ "$*" = "api user -q .login" ] && echo Octo')
+  const failing = ghRunning('exit 1')
+  const hanging = ghRunning('exec sleep 5')
+  const missing = { ...process.env, PATH: pathWith([], { isolated: true }) }
+
+  // When the login is looked up with each
+  const logins = await Promise.all([named, failing, hanging, missing].map((env) => githubLogin({ env, timeout: 300 })))
+
+  // Then only the first names one, its case left to the pack
+  assert.deepEqual(logins, ['Octo', '', '', ''])
 })
