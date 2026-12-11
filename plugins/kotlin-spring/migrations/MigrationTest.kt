@@ -1,5 +1,5 @@
 /*
- * Runs every migration with Flyway against a real {{database}} in a container, the way the app's
+ * Runs every migration with Flyway against {{target}}, the way the app's
  * own start runs them. It fails on a migration that won't apply or won't validate, and on a
  * migration on origin's default branch, which some database has applied, that this branch edited:
  * the default branch's migrations are applied first, then this branch's validate on top of them.
@@ -22,9 +22,7 @@ import org.springframework.boot.flyway.autoconfigure.FlywayMigrationStrategy
 import org.springframework.boot.jdbc.test.autoconfigure.AutoConfigureTestDatabase
 import org.springframework.boot.jdbc.test.autoconfigure.JdbcTest
 import org.springframework.boot.SpringBootConfiguration
-import org.springframework.boot.testcontainers.service.connection.ServiceConnection
-import org.springframework.context.annotation.Bean
-import {{container}}
+{{imports}}
 
 @JdbcTest
 @AutoConfigureTestDatabase(replace = AutoConfigureTestDatabase.Replace.NONE)
@@ -52,9 +50,7 @@ class MigrationTest {
 
     @SpringBootConfiguration(proxyBeanMethods = false)
     class Database {
-        @Bean
-        @ServiceConnection
-        fun container() = {{class}}("{{image}}")
+{{connection}}
 
         @Bean
         fun fromTheDefaultBranch() = FlywayMigrationStrategy { flyway ->

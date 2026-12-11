@@ -128,7 +128,8 @@ export default {
         version: { args: ['-version'], pattern: /version "(\d+)/, exact: CREATED_JAVA },
         mise: { tool: `java@${jdk(CREATED_JAVA)}`, home: 'JAVA_HOME' },
       },
-      { command: 'docker', install: 'install Docker, which the tests run their database in (https://docs.docker.com/engine/install/)' },
+      // A database that runs in the app, SQLite, needs no container for its tests or its jOOQ code generation.
+      { command: 'docker', install: 'install Docker, which the tests run their database in (https://docs.docker.com/engine/install/)', when: ({ database }) => !embedded(database) },
     ],
     questions: [
       {
@@ -518,7 +519,8 @@ spring.modulith.events.completion-mode=delete
   ],
   // The registry's starter for the root's database (https://docs.spring.io/spring-modulith/reference/appendix.html#starters).
   registry: [
-    { database: (need) => need.relational, marker: /spring-modulith-(?:starter|events)-jdbc\b/, line: 'implementation("org.springframework.modulith:spring-modulith-starter-jdbc")' },
+    // Not on a database the JDBC registry doesn't support, such as SQLite.
+    { database: (need) => need.relational && need.registry !== false, marker: /spring-modulith-(?:starter|events)-jdbc\b/, line: 'implementation("org.springframework.modulith:spring-modulith-starter-jdbc")' },
     { database: (need) => need.name === 'mongodb', marker: /spring-modulith-(?:starter|events)-mongodb\b/, line: 'implementation("org.springframework.modulith:spring-modulith-starter-mongodb")' },
   ],
 }
@@ -560,19 +562,24 @@ const DOMAIN_MODULES_DEV = {
 /**
  * The steps by hand naming what the chosen [variant]'s dev environment needs that no Gradle file in
  * the project ([build]) names, with the registry starter of the database the root's own build
- * ([own]) selects; a root on no database the registry supports is told its outbox needs one.
+ * ([own]) selects, past one it doesn't support; a root on such a database alone is told the registry
+ * doesn't support it, and a root on no database that its outbox needs one.
  */
 function variantSteps(variant, build, own, files) {
   const dev = variant?.dev
   if (!dev?.build) return []
-  const database = DEPENDENCIES.find((need) => (need.relational || need.name === 'mongodb') && need.marker.test(own))
-  const registry = database && dev.registry.find((each) => each.database(database))
+  const named = DEPENDENCIES.filter((need) => (need.relational || need.name === 'mongodb') && need.marker.test(own))
+  // The first database the root names that the registry supports, past one it doesn't, such as SQLite.
+  const registry = named.map((need) => dev.registry.find((each) => each.database(need))).find(Boolean)
+  const unsupported = named.find((need) => need.registry === false)
   const missing = [...dev.build, ...(registry ? [[registry.marker, registry.line]] : [])].filter(([marker]) => !marker.test(build)).map(([, line]) => line)
   return [
     ...(missing.length ? [{ path: buildFile(files), todo: `add what the ${variant.name} variant's outbox and broker need: ${missing.join(', ')}. Mark an event to leave the app with @Externalized.` }] : []),
     ...(registry
       ? []
-      : [{ path: buildFile(files), todo: `the outbox needs a database: the ${variant.name} variant keeps its event publication registry in PostgreSQL, MySQL, MariaDB or MongoDB. Add one's driver, then run /core:setup again to name its registry starter.` }]),
+      : unsupported
+        ? [{ path: buildFile(files), todo: `Spring Modulith's event publication registry doesn't support ${unsupported.flyway.title}, which this root runs on, so the ${variant.name} variant's outbox has nowhere to keep its publications (https://docs.spring.io/spring-modulith/reference/appendix.html#starters). Choose another variant with /core:architecture, or keep the registry in PostgreSQL, MySQL, MariaDB or MongoDB beside it, then run /core:setup again.` }]
+        : [{ path: buildFile(files), todo: `the outbox needs a database: the ${variant.name} variant keeps its event publication registry in PostgreSQL, MySQL, MariaDB or MongoDB. Add one's driver, then run /core:setup again to name its registry starter.` }]),
   ]
 }
 
@@ -648,10 +655,13 @@ const APP_YAML = ['config/application.yml', 'config/application.yaml', 'applicat
  * never a generated id. MySQL and MariaDB update the key to itself rather than `INSERT IGNORE`,
  * which would turn every other error into a warning too.
  */
+const ON_CONFLICT_DO_NOTHING = "INSERT INTO product (sku, name) VALUES ('SAMPLE-1', 'Sample product') ON CONFLICT (sku) DO NOTHING;"
 const IDEMPOTENT_INSERT = {
-  postgres: "INSERT INTO product (sku, name) VALUES ('SAMPLE-1', 'Sample product') ON CONFLICT (sku) DO NOTHING;",
+  postgres: ON_CONFLICT_DO_NOTHING,
   mysql: "INSERT INTO product (sku, name) VALUES ('SAMPLE-1', 'Sample product') ON DUPLICATE KEY UPDATE sku = sku;",
   mariadb: "INSERT INTO product (sku, name) VALUES ('SAMPLE-1', 'Sample product') ON DUPLICATE KEY UPDATE sku = sku;",
+  // SQLite's upsert (https://www.sqlite.org/lang_upsert.html), rather than INSERT OR IGNORE, which would skip a row failing any other constraint too.
+  sqlite: ON_CONFLICT_DO_NOTHING,
 }
 
 /** The seed migration setup leaves for [database], with its idempotent insert as the example. */
@@ -713,14 +723,25 @@ function devProfileFiles(read, files, database) {
 /** Where setup writes the starter migration test, under the root. */
 const MIGRATION_TEST = 'src/test/kotlin/MigrationTest.kt'
 
-/** The starter migration test for [database], from the pack's template. */
-const migrationTest = ({ image, flyway }) =>
-  readFileSync(new URL('./migrations/MigrationTest.kt', import.meta.url), 'utf8')
-    .replaceAll('{{database}}', flyway.title)
-    .replaceAll('{{container}}', flyway.container)
-    .replaceAll('{{class}}', flyway.container.split('.').at(-1))
-    .replaceAll('{{image}}', image)
+/**
+ * The starter migration test for [database], from the pack's template: on a container of the image
+ * compose pins, wired by @ServiceConnection, or on the connection the database's own `flyway.test`
+ * gives, as one that runs in the app does.
+ */
+const migrationTest = ({ image, flyway }) => {
+  const { target, imports, connection } = flyway.test ?? {
+    target: `a real ${flyway.title} in a container`,
+    imports: ['org.springframework.boot.testcontainers.service.connection.ServiceConnection', 'org.springframework.context.annotation.Bean', flyway.container],
+    connection: `        @Bean
+        @ServiceConnection
+        fun container() = ${flyway.container.split('.').at(-1)}("${image}")`,
+  }
+  return readFileSync(new URL('./migrations/MigrationTest.kt', import.meta.url), 'utf8')
+    .replace('{{target}}', target)
+    .replace('{{imports}}', imports.map((each) => `import ${each}`).join('\n'))
+    .replace('{{connection}}', connection)
     .replaceAll('{{migrations}}', MIGRATION_DIR)
+}
 
 /** The note setup leaves in a fresh migration directory. */
 const MIGRATION_NOTE = `# Database migrations
@@ -756,20 +777,25 @@ function migrationScaffold({ read, files, project }) {
   if (!database) return {}
   const { module, testcontainers } = database.flyway
   const named = project.files.filter((file) => GRADLE_FILES.test(file)).map((file) => project.read(file) ?? '').join('\n')
+  // A database whose support is in Flyway's core has no module to name, and one whose test opens a file needs no Testcontainers.
   const wanted = [
     // Boot 4's Flyway module counts as well as its starter.
     [/\bspring-boot-(?:starter-)?flyway\b(?!-)/, 'implementation("org.springframework.boot:spring-boot-starter-flyway")'],
-    [new RegExp(`\\b${module}\\b`), `implementation("org.flywaydb:${module}")`],
+    ...(module ? [[new RegExp(`\\b${module}\\b`), `implementation("org.flywaydb:${module}")`]] : []),
     [/\bspring-boot-starter-flyway-test\b/, 'testImplementation("org.springframework.boot:spring-boot-starter-flyway-test")'],
-    [/\bspring-boot-testcontainers\b/, 'testImplementation("org.springframework.boot:spring-boot-testcontainers")'],
-    // Testcontainers 2's module: the starter test imports its package, which Testcontainers 1 lacks.
-    [new RegExp(`\\btestcontainers-${testcontainers}\\b`), `testImplementation("org.testcontainers:testcontainers-${testcontainers}")`],
+    ...(testcontainers
+      ? [
+          [/\bspring-boot-testcontainers\b/, 'testImplementation("org.springframework.boot:spring-boot-testcontainers")'],
+          // Testcontainers 2's module: the starter test imports its package, which Testcontainers 1 lacks.
+          [new RegExp(`\\btestcontainers-${testcontainers}\\b`), `testImplementation("org.testcontainers:testcontainers-${testcontainers}")`],
+        ]
+      : []),
   ]
   const missing = wanted.filter(([marker]) => !marker.test(named)).map(([, line]) => line)
   // Any test source naming Flyway, in any module under the root, is its migration test, wherever it was moved and however edited.
   const tested = files.some((file) => TEST_SOURCES.test(file) && /\borg\.flywaydb\b/.test(read(file) ?? ''))
   // A dependency named only elsewhere in the project, such as another root's build, isn't on this root's test classpath.
-  const own = /\btestcontainers\b/i.test(build)
+  const own = /\bflyway[-.]test\b/i.test(build) && (!testcontainers || /\btestcontainers\b/i.test(build))
   const dev = devProfileFiles(read, files, database)
   return {
     files: {
@@ -810,7 +836,7 @@ function jooqSteps(build, files, read, database) {
     [/\bspring-boot-(?:starter-)?jooq\b(?!-)|\borg\.jooq:jooq\b(?!-)|\blibs\.(?!plugins\.)[\w.]*\bjooq\b(?![\w.]*codegen)/, 'implementation("org.springframework.boot:spring-boot-starter-jooq")'],
     [
       /\bjooqCodegen\b|\bjooq-codegen\b|\bdev\.monosoul\.jooq-docker\b|\bnu\.studer\.jooq\b|\blibs\.plugins\.[\w.]*\bjooq\b/,
-      `the ${JOOQ_PLUGIN.id} plugin, whose generateJooqClasses runs the migrations in ${MIGRATION_DIR} on ${database.image} and generates ${pkg}.jooq as Kotlin into ${JOOQ_SOURCES}, which is committed and compiled with main, with detekt excluding that directory (kotlin-spring's skills/backend-dev/references/jooq.md has the block)`,
+      `the ${JOOQ_PLUGIN.id} plugin, whose generateJooqClasses runs the migrations in ${MIGRATION_DIR} on ${database.jooq?.on ?? database.image} and generates ${pkg}.jooq as Kotlin into ${JOOQ_SOURCES}, which is committed and compiled with main, with detekt excluding that directory (kotlin-spring's skills/backend-dev/references/jooq.md has the block)`,
     ],
   ]
   const missing = wanted.filter(([marker]) => !marker.test(build)).map(([, part]) => part)
@@ -865,6 +891,38 @@ const relational = (url, dialect, jdbc) => [
 const healthcheck = (command, startPeriod = '10s') => ({ test: ['CMD-SHELL', command], interval: '5s', timeout: '5s', retries: 10, start_period: startPeriod })
 
 /**
+ * The test task of a build on SQLite: its tests open files of their own under build/test-data, which
+ * the test classpath's test-data.properties points the data directory at for every runner, and which
+ * each Gradle run starts empty and existing. Each Spring context of a run shares the file, as each
+ * shares a container on another database.
+ */
+const SQLITE_TESTS = `// Tests run on SQLite files of their own under build/test-data, never the app's data: emptied before each run.
+tasks.test {
+\tval testData = layout.buildDirectory.dir("test-data").get().asFile
+\tdoFirst {
+\t\ttestData.deleteRecursively()
+\t\ttestData.mkdirs()
+\t}
+}
+`
+
+/**
+ * The starter migration test's connection on SQLite: a file in a temporary folder deleted whole at
+ * exit, the write-ahead log's -wal and -shm files with it, keeping the app's other data source
+ * settings, with a second pooled connection for Flyway beside the one each test's transaction holds.
+ */
+const SQLITE_MIGRATION_CONNECTION = `        @Bean
+        fun database() = DynamicPropertyRegistrar { registry ->
+            val folder = Files.createTempDirectory("migration-test")
+            Runtime.getRuntime().addShutdownHook(Thread { folder.toFile().deleteRecursively() })
+            registry.add("spring.datasource.url") { "jdbc:sqlite:\${folder.resolve("app.db")}" }
+            // Each test holds the app's one connection in its transaction, and Flyway's calls take another.
+            registry.add("spring.datasource.hikari.maximum-pool-size") { 2 }
+        }`
+
+
+
+/**
  * The dependency services. Images are pinned to a release line that takes only patches. A database
  * reports healthy over TCP, so not while its image's init runs a socket-only server. No password
  * is in the base file: the local override holds the dev ones, and production reads its own from the
@@ -873,6 +931,7 @@ const healthcheck = (command, startPeriod = '10s') => ({ test: ['CMD-SHELL', com
 const DEPENDENCIES = [
   {
     name: 'postgres',
+    initializr: 'postgresql',
     limits: { cpus: '1.0', memory: '1g' },
     // The production overlay reads it, for the service and the app alike, from the environment.
     secret: 'POSTGRES_PASSWORD',
@@ -894,6 +953,7 @@ const DEPENDENCIES = [
   },
   {
     name: 'mysql',
+    initializr: 'mysql',
     limits: { cpus: '1.0', memory: '1g' },
     // The production overlay reads it, for the service and the app alike, from the environment.
     secret: 'MYSQL_PASSWORD',
@@ -912,6 +972,7 @@ const DEPENDENCIES = [
   },
   {
     name: 'mariadb',
+    initializr: 'mariadb',
     limits: { cpus: '1.0', memory: '1g' },
     // The production overlay reads it, for the service and the app alike, from the environment.
     secret: 'MARIADB_PASSWORD',
@@ -928,6 +989,24 @@ const DEPENDENCIES = [
     connection: { SPRING_DATASOURCE_URL: 'jdbc:mariadb://mariadb:3306/app', SPRING_DATASOURCE_USERNAME: 'app' },
     local: { port: 3306, environment: { MARIADB_PASSWORD: 'app' }, connection: { SPRING_DATASOURCE_PASSWORD: 'app' } },
     training: relational('jdbc:mariadb://mariadb:3306/app', 'MariaDBDialect', 'mariadb'),
+  },
+  {
+    // A file the app opens, so it runs in no container: core gives it no service, connection or wait.
+    // The wizard never offers it; the desktop stack fixes it (#247).
+    name: 'sqlite',
+    marker: /\borg\.xerial:sqlite-jdbc\b/,
+    relational: true,
+    embedded: true,
+    initializr: 'sqlite',
+    // Spring Modulith's JDBC event publication registry doesn't support it (https://docs.spring.io/spring-modulith/reference/appendix.html#starters).
+    registry: false,
+    // Flyway's SQLite support is in flyway-core, which its starter brings, so it needs no module of its
+    // own; and its migration test opens a temporary file, so it needs no Testcontainers module.
+    flyway: { title: 'SQLite', test: { target: 'a real SQLite file of its own', imports: ['org.springframework.context.annotation.Bean', 'org.springframework.test.context.DynamicPropertyRegistrar'], connection: SQLITE_MIGRATION_CONNECTION } },
+    // Codegen loads Flyway from its own classpath, so names the core there; it migrates a file under build/.
+    jooq: { driver: 'org.xerial:sqlite-jdbc', flyway: 'flyway-core', on: 'a throwaway SQLite file under build/, with no container,', block: (pkg) => sqliteJooqBlock(pkg) },
+    // The data file, its folder, and the tests' own files (see `sqliteSteps`).
+    app: { steps: (paths) => sqliteSteps(paths), tests: SQLITE_TESTS },
   },
   {
     name: 'mongodb',
@@ -1067,11 +1146,18 @@ const decode = (text) => text.replace(/&(lt|gt|amp|quot|apos);/g, (_, name) => E
 /** The detekt the wizard adds, and the Kotlin it was compiled with, which its own classpath must keep. */
 const DETEKT = { version: '2.0.0-alpha.7', kotlin: '2.4.10' }
 
-/** The Initializr dependency of each database the wizard offers. */
-const INITIALIZR_DATABASES = { postgres: 'postgresql', mysql: 'mysql', mariadb: 'mariadb' }
 
 /** The Initializr dependencies every backend gets, besides its database's. */
 export const INITIALIZR_DEPENDENCIES = ['web', 'actuator', 'prometheus', 'docker-compose', 'devtools', 'flyway', 'jooq', 'testcontainers']
+
+/** The Initializr dependencies that run the database in a container, which a backend on an embedded database goes without. */
+const CONTAINER_DEPENDENCIES = ['docker-compose', 'testcontainers']
+
+/** Whether [database], by name, runs inside the app, as SQLite does, with no container. */
+const embedded = (database) => Boolean(dependencyOf(database)?.embedded)
+
+/** The dependency entry of [database], by name. */
+const dependencyOf = (database) => DEPENDENCIES.find(({ name }) => name === database)
 
 /** Where the download sits while it is unpacked. */
 const DOWNLOAD = '.skrymer-initializr.tgz'
@@ -1127,7 +1213,7 @@ export function initializrUrl(name, database, group) {
     packageName: appPackage(name, group),
     // A fixed class name, so the edits below know its file.
     applicationName: 'Application',
-    dependencies: [...INITIALIZR_DEPENDENCIES, INITIALIZR_DATABASES[database]].join(','),
+    dependencies: [...INITIALIZR_DEPENDENCIES.filter((id) => !embedded(database) || !CONTAINER_DEPENDENCIES.includes(id)), dependencyOf(database).initializr].join(','),
   })
   return `https://start.spring.io/starter.tgz?${query}`
 }
@@ -1144,7 +1230,9 @@ function createSteps({ name, database, group }) {
     { name: 'Add detekt, Konsist, jOOQ’s code generation and build info to the build', edit: 'build.gradle.kts', change: (text) => withWorkflowBuild(text, { database, pkg: appPackage(name, group) }) },
     { name: 'Load the monitoring defaults, and pass main’s arguments on', edit: source('main', 'Application.kt'), change: withDefaults },
     { name: 'Say what the context test checks', edit: source('test', 'ApplicationTests.kt'), change: withContextComment },
-    { name: 'Pin the test database’s image to compose’s', edit: source('test', 'TestcontainersConfiguration.kt'), change: (text) => withPinnedImage(text, database) },
+    ...(dependencyOf(database).app
+      ? dependencyOf(database).app.steps({ source, pkg: appPackage(name, group) })
+      : [{ name: 'Pin the test database’s image to compose’s', edit: source('test', 'TestcontainersConfiguration.kt'), change: (text) => withPinnedImage(text, database) }]),
     // The first Gradle run downloads Gradle and the build's plugins; here it is a step of its own, not hidden in the commit's hook.
     // It generates jOOQ's sources once, so the first commit holds what the migrations generate: nothing while there are none.
     { name: 'Download Gradle and generate jOOQ’s classes from the migrations', run: ['./gradlew', '--quiet', 'generateJooqClasses'] },
@@ -1166,7 +1254,10 @@ function expect(text, pattern, file) {
  */
 export function withWorkflowBuild(text, { database, pkg }) {
   const plugin = /^(\s*)id\("io\.spring\.dependency-management"\).*$/m
-  const tests = /^(\s*)testImplementation\("org\.springframework\.boot:spring-boot-testcontainers"\)$/m
+  // Konsist joins the test dependencies: after Testcontainers, or Flyway's test starter on a database with none.
+  const tests = embedded(database)
+    ? /^(\s*)testImplementation\("org\.springframework\.boot:spring-boot-starter-flyway-test"\)$/m
+    : /^(\s*)testImplementation\("org\.springframework\.boot:spring-boot-testcontainers"\)$/m
   const dependencies = /^dependencies \{\n[^]*?(?=^\}$)/m
   for (const pattern of [plugin, tests, dependencies]) expect(text, pattern, 'build.gradle.kts')
   const jooq = jooqParts({ database, pkg })
@@ -1190,8 +1281,28 @@ configurations.matching { it.name == "detekt" }.all {
 \t}
 }
 
-${jooq.block}`
+${jooq.block}${dependencyOf(database).app?.tests ? `\n${dependencyOf(database).app.tests}` : ''}`
 }
+
+/** [text], Initializr's application.properties, keeping the app's data in one SQLite file in the data directory, through one pooled connection (see the template's comments). */
+export const withSqliteDataSource = (text) => `${text.trimEnd()}\n${readFileSync(new URL('sqlite/application.properties', import.meta.url), 'utf8')}`
+
+/** The class in [pkg] that makes the SQLite file's folder as the environment is ready, before any data source connects. */
+const sqliteDataDirectory = (pkg) => readFileSync(new URL('sqlite/SqliteDataDirectory.kt', import.meta.url), 'utf8').replace('{{package}}', kotlinPackage(pkg))
+
+/**
+ * The steps that keep an app in [pkg] on one SQLite file, with [source] the path of a file in the
+ * app's package: the data source, the class making the file's folder, which Spring Boot runs from
+ * spring.factories for every context, slices too, the test classpath's data directory, and git
+ * ignoring the file bootRun writes.
+ */
+const sqliteSteps = ({ source, pkg }) => [
+  { name: 'Keep the data in one SQLite file in the data directory', edit: 'src/main/resources/application.properties', change: withSqliteDataSource },
+  { name: 'Make the data directory when it is missing', write: source('main', 'SqliteDataDirectory.kt'), content: () => sqliteDataDirectory(pkg) },
+  { name: 'Run it as the environment is ready', write: 'src/main/resources/META-INF/spring.factories', content: () => `org.springframework.boot.EnvironmentPostProcessor=${pkg}.SqliteDataDirectory\n` },
+  { name: 'Point the tests at a data directory of their own', write: 'src/test/resources/test-data.properties', content: () => readFileSync(new URL('sqlite/test-data.properties', import.meta.url), 'utf8') },
+  { name: 'Keep the data bootRun writes out of git', edit: '.gitignore', change: (text) => `${text.trimEnd()}\n\n### The SQLite file bootRun writes ###\n/data/\n` },
+]
 
 /** Whether [build], a root's own build, generates jOOQ with the plugin the wizard adds, whose task is `generateJooqClasses`. */
 const generatesJooq = (build) => /\bdev\.monosoul\.jooq-docker\b|\bgenerateJooqClasses\b/.test(build)
@@ -1222,6 +1333,9 @@ const JOOQ_PLUGIN = { id: 'dev.monosoul.jooq-docker', version: '9.0.13' }
  */
 function jooqParts({ database, pkg }) {
   const { image, flyway, jooq } = DEPENDENCIES.find(({ name }) => name === database)
+  const dependencies = ['org.jooq:jooq-codegen', `org.flywaydb:${jooq.flyway ?? flyway.module}`, jooq.driver].map((dependency) => `jooqCodegen("${dependency}")`)
+  const plugin = `id("${JOOQ_PLUGIN.id}") version "${JOOQ_PLUGIN.version}"`
+  if (jooq.block) return { plugin, dependencies, block: jooq.block(pkg) }
   const env = Object.entries(jooq.environment?.(jooq.password) ?? {}).map(([key, value]) => `"${key}" to "${value}"`)
   const container = jooq.jdbc
     ? `\t\timage {
@@ -1267,7 +1381,12 @@ tasks.generateJooqClasses {
 \t}
 }
 
-kotlin {
+${JOOQ_SOURCE_SET}`
+  return { plugin, dependencies, block }
+}
+
+/** The part of the codegen block every database shares: main compiling the committed directory, and every detekt task leaving it out. */
+const JOOQ_SOURCE_SET = `kotlin {
 \tsourceSets.main {
 \t\tkotlin.srcDir(jooqSources)
 \t}
@@ -1278,12 +1397,56 @@ tasks.matching { it.name.startsWith("detekt") }.withType<SourceTask>().configure
 \texclude { it.file.startsWith(jooqSources.asFile) }
 }
 `
-  return {
-    plugin: `id("${JOOQ_PLUGIN.id}") version "${JOOQ_PLUGIN.version}"`,
-    dependencies: ['org.jooq:jooq-codegen', `org.flywaydb:${flyway.module}`, jooq.driver].map((dependency) => `jooqCodegen("${dependency}")`),
-    block,
-  }
+
+/**
+ * jOOQ's code generation block for an app in [pkg] on SQLite, which runs in no container: the plugin
+ * connects to a file under build/ instead, which each run empties and whose folder it makes, since
+ * the driver creates a missing file but not a missing folder. Its URL is `jdbc:sqlite:` and the
+ * file's absolute path, with no host, as the plugin builds it from `schema://name`. Flyway migrates
+ * SQLite's `main` schema, while jOOQ reads SQLite as having no schemas, so its own are cleared.
+ */
+const sqliteJooqBlock = (pkg) => `// jOOQ's Kotlin is generated from the versioned migrations, which Flyway applies to a throwaway SQLite
+// file under build/, with no container, into ${JOOQ_SOURCES}, which is committed: run generateJooqClasses after
+// a migration and commit what changes. CI regenerates it and fails on a difference (skrymer-ai ADR 0030).
+val jooqSources = layout.projectDirectory.dir("${JOOQ_SOURCES}")
+val codegenDatabase = layout.buildDirectory.file("jooq/codegen.db")
+
+jooq {
+\t// SQLite is a file the driver opens: the URL is jdbc:sqlite: and the file's absolute path, with no host.
+\twithoutContainer {
+\t\tdb {
+\t\t\thost = null
+\t\t\tname = codegenDatabase.get().asFile.absolutePath
+\t\t\tjdbc {
+\t\t\t\tschema = "jdbc:sqlite"
+\t\t\t\tdriverClassName = "org.sqlite.JDBC"
+\t\t\t}
+\t\t}
+\t}
 }
+
+tasks.generateJooqClasses {
+\t// Flyway migrates SQLite's main schema; jOOQ reads SQLite as having no schemas, so it is given none below.
+\tschemas.set(listOf("main"))
+\tbasePackageName.set("${pkg}.jooq")
+\tmigrationLocations.setFromFilesystem("${MIGRATION_DIR}")
+\toutputDirectory.set(jooqSources)
+\t// No source set takes the output, so compiling never runs the task.
+\ttargetSourceSet.set("none")
+\tusingJavaConfig {
+\t\twithName("org.jooq.codegen.KotlinGenerator")
+\t\tgenerate.withKotlinNotNullRecordAttributes(true)
+\t\tdatabase.schemata.clear()
+\t}
+\t// Each run migrates an empty file; the driver creates a missing file, but not its folder.
+\tval codegenFile = codegenDatabase.get().asFile
+\tdoFirst {
+\t\tcodegenFile.delete()
+\t\tcodegenFile.parentFile.mkdirs()
+\t}
+}
+
+${JOOQ_SOURCE_SET}`
 
 /** jOOQ's code generation for an app in [pkg] on [database], as a build file of the project's own adds it beside Spring Boot's plugins and its jOOQ starter. */
 export function jooqBuild({ database, pkg }) {

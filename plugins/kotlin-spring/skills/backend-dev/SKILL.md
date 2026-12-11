@@ -153,7 +153,7 @@ kotlin-lsp.
 
 Database code is written with jOOQ's DSL over the Kotlin classes it generates from the Flyway
 migrations (skrymer-ai ADR 0030). The build's `generateJooqClasses` runs the migrations on a
-throwaway container of the root's database and generates `<app package>.jooq` into
+throwaway container of the root's database, or a throwaway file on SQLite, and generates `<app package>.jooq` into
 `src/generated/jooq`, which is committed, so compiling never needs Docker. The build, the
 exclusions and an example adapter are in [references/jooq.md](references/jooq.md).
 

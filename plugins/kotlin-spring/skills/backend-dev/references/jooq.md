@@ -67,9 +67,9 @@ tasks.matching { it.name.startsWith("detekt") }.withType<SourceTask>().configure
 - **`generateJooqClasses`** runs the migrations in `src/main/resources/db/migration` with Flyway
   on a throwaway container of the image compose pins. It then generates jOOQ's Kotlin from that
   database into `src/generated/jooq`, deleting what was there first. It never reads the dev seed
-  in `dev/db/migration`. It needs Docker, and nothing else runs it: no source set takes its
-  output, so `compileKotlin`, `build` and the image's `docker build` compile the committed classes
-  without Docker.
+  in `dev/db/migration`. It needs Docker, except on SQLite (below), and nothing else runs it: no
+  source set takes its output, so `compileKotlin`, `build` and the image's `docker build` compile
+  the committed classes without Docker.
 - **The Kotlin generator** types a record's property non-null for a NOT NULL column
   (`ProductRecord.sku: String`). A nullable column stays nullable (`note: String?`), and so does a
   column with a default or an identity (`id: Long?`), which is null until the insert writes it
@@ -91,6 +91,77 @@ tasks.matching { it.name.startsWith("detekt") }.withType<SourceTask>().configure
   when `src/generated/jooq` differs from the commit, a new file included. `/core:setup --check`
   flags it too: jOOQ stamps each generated class with the schema version it was generated at, and
   check reports one behind the newest migration.
+- **On SQLite** no container runs: the database is a file. The block below is what the wizard
+  writes for SQLite. The plugin's `withoutContainer` connects to a throwaway file under `build/`,
+  which each run empties first, and Flyway's SQLite support comes from `flyway-core`. jOOQ reads
+  SQLite as having no schemas, so the block clears the ones it would be given, and sets no
+  `outputSchemaToDefault`. The task, the output and the checks are the same as on any other
+  database, and nothing in it needs Docker.
+
+```kotlin
+plugins {
+	id("dev.monosoul.jooq-docker") version "9.0.13"
+}
+
+dependencies {
+	implementation("org.springframework.boot:spring-boot-starter-jooq")
+	jooqCodegen("org.jooq:jooq-codegen")
+	jooqCodegen("org.flywaydb:flyway-core")
+	jooqCodegen("org.xerial:sqlite-jdbc")
+}
+
+// jOOQ's Kotlin is generated from the versioned migrations, which Flyway applies to a throwaway SQLite
+// file under build/, with no container, into src/generated/jooq, which is committed: run generateJooqClasses after
+// a migration and commit what changes. CI regenerates it and fails on a difference (skrymer-ai ADR 0030).
+val jooqSources = layout.projectDirectory.dir("src/generated/jooq")
+val codegenDatabase = layout.buildDirectory.file("jooq/codegen.db")
+
+jooq {
+	// SQLite is a file the driver opens: the URL is jdbc:sqlite: and the file's absolute path, with no host.
+	withoutContainer {
+		db {
+			host = null
+			name = codegenDatabase.get().asFile.absolutePath
+			jdbc {
+				schema = "jdbc:sqlite"
+				driverClassName = "org.sqlite.JDBC"
+			}
+		}
+	}
+}
+
+tasks.generateJooqClasses {
+	// Flyway migrates SQLite's main schema; jOOQ reads SQLite as having no schemas, so it is given none below.
+	schemas.set(listOf("main"))
+	basePackageName.set("com.acme.shop.jooq")
+	migrationLocations.setFromFilesystem("src/main/resources/db/migration")
+	outputDirectory.set(jooqSources)
+	// No source set takes the output, so compiling never runs the task.
+	targetSourceSet.set("none")
+	usingJavaConfig {
+		withName("org.jooq.codegen.KotlinGenerator")
+		generate.withKotlinNotNullRecordAttributes(true)
+		database.schemata.clear()
+	}
+	// Each run migrates an empty file; the driver creates a missing file, but not its folder.
+	val codegenFile = codegenDatabase.get().asFile
+	doFirst {
+		codegenFile.delete()
+		codegenFile.parentFile.mkdirs()
+	}
+}
+
+kotlin {
+	sourceSets.main {
+		kotlin.srcDir(jooqSources)
+	}
+}
+
+// detekt checks the code written by hand: every detekt task leaves the generated directory out.
+tasks.matching { it.name.startsWith("detekt") }.withType<SourceTask>().configureEach {
+	exclude { it.file.startsWith(jooqSources.asFile) }
+}
+```
 
 ## Generated code stays out of the checks
 
@@ -139,6 +210,15 @@ class ProductPersistence(private val dsl: DSLContext) : Products {
     private fun ProductRecord.toProduct() = Product(Sku(sku), name)
 }
 ```
+
+- **On SQLite the app holds one connection** (skrymer-ai ADR 0030), so code that asks for a second
+  while it holds the first waits five seconds for it and fails with "Connection is not available":
+  `Propagation.REQUIRES_NEW`, a synchronous `AFTER_COMMIT` listener opening a transaction of its
+  own (the caller's connection is released only after its listeners run), or a `@Transactional`
+  `RANDOM_PORT` test whose request runs on the server's thread. Do the work in the caller's
+  transaction, hand follow-up work to an asynchronous listener (`@Async` on the
+  `@TransactionalEventListener`), which takes the connection once the caller has released it, and in
+  a test against the running server leave out `@Transactional` and delete what it wrote.
 
 ## After a migration
 

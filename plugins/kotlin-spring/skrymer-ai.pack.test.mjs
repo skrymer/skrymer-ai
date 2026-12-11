@@ -4,6 +4,7 @@ import { readFileSync } from 'node:fs'
 import { dirname, join, matchesGlob } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { escapeRegex, isTddGated } from '../core/scripts/config.mjs'
+import { needsOf, readAnswers } from '../core/scripts/new.mjs'
 import pack, { INITIALIZR_DEPENDENCIES, initializrUrl, jooqBuild, withContextComment, withDefaults, withPinnedImage, withWorkflowBuild } from './skrymer-ai.pack.mjs'
 
 const { targets, survivors } = pack.mutation
@@ -138,9 +139,10 @@ test('each dependency service declares its marker, pinned image, health check, v
   // When each is read
   const names = dependencies.map(({ name }) => name)
 
-  // Then the six services are there, each complete, its image pinned to a version and its data in a volume
-  assert.deepEqual(names, ['postgres', 'mysql', 'mariadb', 'mongodb', 'kafka', 'redis'])
-  for (const { name, marker, image, healthcheck, volume, connection, local } of dependencies) {
+  // Then the six services are there, each complete, its image pinned to a version and its data in a volume, and SQLite runs embedded in the app
+  assert.deepEqual(names, ['postgres', 'mysql', 'mariadb', 'sqlite', 'mongodb', 'kafka', 'redis'])
+  assert.deepEqual(dependencies.filter(({ embedded }) => embedded).map(({ name }) => name), ['sqlite'])
+  for (const { name, marker, image, healthcheck, volume, connection, local } of dependencies.filter(({ embedded }) => !embedded)) {
     assert.ok(marker instanceof RegExp, name)
     assert.match(image, /^[\w./-]+:\d+(?:\.\d+)*$/, name)
     assert.equal(healthcheck.test[0], 'CMD-SHELL', name)
@@ -553,7 +555,9 @@ test('every dependency the wizard asks Initializr for is in its metadata', async
 
   // When the wizard's requests are read for each database
   const listed = new Set(metadata.dependencies.values.flatMap((group) => group.values.map(({ id }) => id)))
-  const asked = pack.create.questions.find(({ key }) => key === 'database').options.flatMap(({ value }) => new URL(initializrUrl('shop', value, 'com.example')).searchParams.get('dependencies').split(','))
+  // SQLite is no option, but a stack fixes it.
+  const databases = [...pack.create.questions.find(({ key }) => key === 'database').options.map(({ value }) => value), 'sqlite']
+  const asked = databases.flatMap((database) => new URL(initializrUrl('shop', database, 'com.example')).searchParams.get('dependencies').split(','))
 
   // Then Initializr lists each one, and the project type and Java version
   assert.deepEqual([...new Set(asked)].filter((id) => !listed.has(id)), [])
@@ -621,4 +625,192 @@ test('the diagrams eval starts from the placeholder doc setup writes', async () 
 
   // Then it is that doc, word for word
   assert.equal(`${embedded}\n`, diagramsDoc('initech-billing'))
+})
+
+/** Initializr's build.gradle.kts for a backend on SQLite, which names no Testcontainers. */
+const SQLITE_BUILD = `plugins {
+\tkotlin("jvm") version "2.4.21"
+\tid("org.springframework.boot") version "4.2.0"
+\tid("io.spring.dependency-management") version "1.1.7"
+}
+
+dependencies {
+\truntimeOnly("org.xerial:sqlite-jdbc")
+\ttestImplementation("org.springframework.boot:spring-boot-starter-flyway-test")
+}
+`
+
+/** The wizard's stacks: kotlin-spring, and a stand-in desktop stack around it in backend/ that fixes the database to SQLite. */
+const DESK = {
+  'kotlin-spring': { ...pack.create, service: pack.container.service },
+  desk: { title: 'Desk', uses: [{ pack: 'kotlin-spring', dir: 'backend' }], answers: { database: 'sqlite' }, steps: () => [] },
+}
+
+test('the wizard never offers SQLite, but a stack fixing it gets a backend on it with no Docker to install', () => {
+  // Given the database question, and an answers file for a stand-in desktop stack that fixes SQLite
+  const options = pack.create.questions.find(({ key }) => key === 'database').options.map(({ value }) => value)
+  const file = JSON.stringify({ name: 'shop', stacks: ['desk'], group: 'dev.skrymer' })
+
+  // When the answers are read, and the stack's needs listed
+  const answers = readAnswers(file, 'a.json', DESK)
+  const needs = needsOf(answers, DESK).map(({ command }) => command)
+
+  // Then SQLite is no option on its own, the fixed answer is kept, and Docker isn't needed, as it is on PostgreSQL
+  assert.ok(!options.includes('sqlite'))
+  assert.equal(answers.database, 'sqlite')
+  assert.deepEqual(needs, ['curl', 'java'])
+  assert.deepEqual(needsOf({ ...answers, database: 'postgres' }, DESK).map(({ command }) => command), ['curl', 'java', 'docker'])
+})
+
+test('a backend on SQLite is generated with its driver and without Docker Compose or Testcontainers, and given its data file', () => {
+  // Given answers for a backend called my-shop in dev.skrymer on SQLite
+  const answers = { name: 'my-shop', stacks: ['kotlin-spring'], database: 'sqlite', group: 'dev.skrymer' }
+
+  // When the wizard plans it
+  const steps = pack.create.steps(answers)
+  const query = new URL(steps[0].run.at(-1)).searchParams
+
+  // Then Initializr adds SQLite's driver and nothing that runs a container, and no step pins a container image
+  assert.deepEqual(query.get('dependencies').split(','), [...INITIALIZR_DEPENDENCIES.filter((id) => !['docker-compose', 'testcontainers'].includes(id)), 'sqlite'])
+  assert.deepEqual(steps.filter((step) => step.edit).map((step) => step.edit), [
+    'build.gradle.kts',
+    'src/main/kotlin/dev/skrymer/myshop/Application.kt',
+    'src/test/kotlin/dev/skrymer/myshop/ApplicationTests.kt',
+    'src/main/resources/application.properties',
+    '.gitignore',
+  ])
+  // And the folder its data file lives in is made as the environment is ready, by a class in the app's package Spring Boot runs for every context, slices too
+  const written = Object.fromEntries(steps.filter((step) => step.write).map((step) => [step.write, step.content()]))
+  const folder = written['src/main/kotlin/dev/skrymer/myshop/SqliteDataDirectory.kt']
+  assert.match(folder, /^package dev\.skrymer\.myshop\n/)
+  assert.match(folder, /class SqliteDataDirectory : EnvironmentPostProcessor \{/)
+  assert.match(folder, /environment\.getProperty\("spring\.datasource\.url"\)/)
+  assert.match(folder, /Files::createDirectories/)
+  assert.doesNotMatch(folder, /@Component|BeanPostProcessor/)
+  assert.equal(written['src/main/resources/META-INF/spring.factories'], 'org.springframework.boot.EnvironmentPostProcessor=dev.skrymer.myshop.SqliteDataDirectory\n')
+  // And the test classpath alone holds the file pointing the data directory under build/, for every runner of the tests
+  assert.match(written['src/test/resources/test-data.properties'], /^app\.data-dir=build\/test-data$/m)
+  assert.deepEqual(steps.at(-1).run, ['./gradlew', '--quiet', 'detekt'])
+})
+
+test('the app on SQLite keeps its file in the data directory, through one pooled connection with foreign keys on and a write-ahead log', () => {
+  // Given Initializr's application.properties for an app on SQLite
+  const edit = pack.create.steps({ name: 'shop', database: 'sqlite', group: 'dev.skrymer' }).find((step) => step.edit === 'src/main/resources/application.properties')
+
+  // When the wizard edits it
+  const properties = edit.change('spring.application.name=shop\n')
+
+  // Then the file is app.db in app.data-dir, ./data by default, one connection writes, and each connection enforces foreign keys, writes ahead and waits on a lock
+  assert.match(properties, /^spring\.application\.name=shop\n/)
+  assert.match(properties, /^spring\.datasource\.url=jdbc:sqlite:\$\{app\.data-dir:\.\/data\}\/app\.db$/m)
+  assert.match(properties, /^spring\.datasource\.hikari\.maximum-pool-size=1$/m)
+  // And a second connection asked for while the one is held fails within seconds, not the pool's default half minute
+  assert.match(properties, /^spring\.datasource\.hikari\.connection-timeout=5000$/m)
+  // And the test classpath's data directory is imported where it exists, which the main classpath never shadows
+  assert.match(properties, /^spring\.config\.import=optional:classpath:test-data\.properties$/m)
+  assert.match(properties, /^spring\.datasource\.hikari\.data-source-properties\.foreign_keys=true$/m)
+  assert.match(properties, /^spring\.datasource\.hikari\.data-source-properties\.journal_mode=WAL$/m)
+  assert.match(properties, /^spring\.datasource\.hikari\.data-source-properties\.busy_timeout=\d+$/m)
+})
+
+test('the SQLite file bootRun writes under the root is never committed', () => {
+  // Given Initializr's .gitignore for an app on SQLite
+  const edit = pack.create.steps({ name: 'shop', database: 'sqlite', group: 'dev.skrymer' }).find((step) => step.edit === '.gitignore')
+
+  // When the wizard edits it
+  const ignored = edit.change('HELP.md\n.gradle\nbuild/\n')
+
+  // Then the default data directory is ignored beside what Initializr ignores
+  assert.match(ignored, /^HELP\.md\n\.gradle\nbuild\/\n/)
+  assert.match(ignored, /^\/data\/$/m)
+})
+
+test('the build on SQLite generates jOOQ from the migrations on a throwaway file, with no container, into the committed directory', () => {
+  // Given Initializr's build for an app on SQLite
+
+  // When the wizard edits it
+  const edited = withWorkflowBuild(SQLITE_BUILD, { database: 'sqlite', pkg: 'dev.skrymer.shop' })
+
+  // Then the plugin is the same, with codegen on Boot's jOOQ, Flyway's core, which holds its SQLite support, and the driver
+  assert.match(edited, /\tid\("dev\.monosoul\.jooq-docker"\) version "/)
+  for (const line of ['jooqCodegen("org.jooq:jooq-codegen")', 'jooqCodegen("org.flywaydb:flyway-core")', 'jooqCodegen("org.xerial:sqlite-jdbc")']) assert.ok(edited.includes(`\t${line}\n`), line)
+  // And Konsist goes beside the test dependencies Initializr does write
+  assert.match(edited, /spring-boot-starter-flyway-test"\)\n\ttestImplementation\("com\.lemonappdev:konsist:/)
+  // And no container runs: the database is a file under build/, emptied before each run, its folder made
+  assert.match(edited, /withoutContainer \{/)
+  assert.doesNotMatch(edited, /withContainer|image \{/)
+  assert.match(edited, /\t\t\thost = null\n\t\t\tname = codegenDatabase\.get\(\)\.asFile\.absolutePath\n/)
+  assert.match(edited, /schema = "jdbc:sqlite"\n\t\t\t\tdriverClassName = "org\.sqlite\.JDBC"/)
+  assert.match(edited, /\tval codegenFile = codegenDatabase\.get\(\)\.asFile\n\tdoFirst \{\n\t\tcodegenFile\.delete\(\)\n\t\tcodegenFile\.parentFile\.mkdirs\(\)\n\t\}/)
+  assert.doesNotMatch(edited, /val database =/)
+  // And Flyway migrates SQLite's main schema, while jOOQ, which reads SQLite as having no schemas, is given none
+  assert.match(edited, /schemas\.set\(listOf\("main"\)\)/)
+  assert.match(edited, /\t\tdatabase\.schemata\.clear\(\)\n/)
+  // And the contract is ADR 0030's: the versioned migrations only, Kotlin into the committed directory, compiled with main and never by codegen
+  assert.match(edited, /migrationLocations\.setFromFilesystem\("src\/main\/resources\/db\/migration"\)/)
+  assert.match(edited, /basePackageName\.set\("dev\.skrymer\.shop\.jooq"\)/)
+  assert.match(edited, /\ttargetSourceSet\.set\("none"\)\n/)
+  assert.match(edited, /kotlin \{\n\tsourceSets\.main \{\n\t\tkotlin\.srcDir\(jooqSources\)\n\t\}\n\}/)
+  assert.match(edited, /tasks\.matching \{ it\.name\.startsWith\("detekt"\) \}/)
+})
+
+test('tests on SQLite run on files of their own under build/, emptied before each run, never the app\'s data', () => {
+  // Given Initializr's build for an app on SQLite, and one on PostgreSQL
+
+  // When the wizard edits each
+  const [sqlite, postgres] = [withWorkflowBuild(SQLITE_BUILD, { database: 'sqlite', pkg: 'dev.skrymer.shop' }), withWorkflowBuild(INITIALIZR_BUILD, SHOP)]
+
+  // Then the SQLite build's tests start on an empty build/test-data, which exists, and leave pointing at it to the test classpath, and the PostgreSQL one's tests are left to Testcontainers
+  assert.match(sqlite, /tasks\.test \{\n\tval testData = layout\.buildDirectory\.dir\("test-data"\)\.get\(\)\.asFile\n\tdoFirst \{\n\t\ttestData\.deleteRecursively\(\)\n\t\ttestData\.mkdirs\(\)\n\t\}\n\}/)
+  assert.doesNotMatch(sqlite, /systemProperty/)
+  assert.doesNotMatch(postgres, /app\.data-dir/)
+})
+
+test('an embedded database\'s parts come from its own dependency entry, so a second would never get SQLite\'s', () => {
+  // Given a stand-in embedded database beside SQLite, with parts of its own
+  const h2 = {
+    name: 'h2',
+    marker: /\bcom\.h2database:h2\b/,
+    relational: true,
+    embedded: true,
+    initializr: 'h2',
+    flyway: { title: 'H2', test: { target: 'an H2 file of its own', imports: ['org.example.H2Only'], connection: '        // the H2 connection' } },
+    jooq: { driver: 'com.h2database:h2', flyway: 'flyway-core', on: 'an H2 file under build/,', block: (pkg) => `// the H2 codegen for ${pkg}\n` },
+    app: { steps: () => [{ name: 'Keep the data in an H2 file', write: 'h2.txt', content: () => '' }], tests: '// the H2 tests\n' },
+  }
+  const { dependencies } = pack.container
+  dependencies.push(h2)
+  try {
+    // When the wizard and setup plan a root on it
+    const steps = pack.create.steps({ name: 'shop', database: 'h2', group: 'dev.skrymer' })
+    const build = withWorkflowBuild(SQLITE_BUILD.replace('org.xerial:sqlite-jdbc', 'com.h2database:h2'), { database: 'h2', pkg: 'dev.skrymer.shop' })
+    const root = `dependencies {\n\truntimeOnly("com.h2database:h2")\n\timplementation("org.springframework.boot:spring-boot-starter-flyway")\n\ttestImplementation("org.springframework.boot:spring-boot-starter-flyway-test")\n}\n`
+    const read = (file) => (file === 'build.gradle.kts' ? root : undefined)
+    const scaffold = pack.migrations.scaffold({ read, files: ['build.gradle.kts'], project: { files: ['build.gradle.kts'], read } })
+
+    // Then Initializr, the steps, the build, the migration test and the jOOQ step are all the stand-in's, none SQLite's
+    assert.equal(new URL(steps[0].run.at(-1)).searchParams.get('dependencies').split(',').at(-1), 'h2')
+    assert.ok(steps.some(({ name }) => name === 'Keep the data in an H2 file'))
+    assert.match(build, /\/\/ the H2 codegen for dev\.skrymer\.shop\n/)
+    assert.match(build, /\/\/ the H2 tests\n/)
+    const migrationTest = scaffold.files['src/test/kotlin/MigrationTest.kt']
+    assert.match(migrationTest, /against an H2 file of its own/)
+    assert.match(migrationTest, /^import org\.example\.H2Only$/m)
+    assert.match(migrationTest, /\/\/ the H2 connection/)
+    assert.match(scaffold.hand.map(({ todo }) => todo).join('\n'), /runs the migrations in \S+ on an H2 file under build\/, and generates/)
+    for (const text of [steps.map(({ name }) => name).join('\n'), build, migrationTest]) assert.doesNotMatch(text, /sqlite/i)
+  } finally {
+    dependencies.splice(dependencies.indexOf(h2), 1)
+  }
+})
+
+test('the backend-dev reference shows the SQLite block the wizard writes, word for word', () => {
+  // Given the jOOQ reference and the block the wizard writes for SQLite in com.acme.shop
+  const reference = readFileSync(join(dirname(fileURLToPath(import.meta.url)), 'skills/backend-dev/references/jooq.md'), 'utf8')
+
+  // When the block is cut out of the reference's second kotlin fence
+  const shown = [...reference.matchAll(/```kotlin\n([^]*?)```/g)][1]?.[1]
+
+  // Then it is the wizard's
+  assert.equal(shown, jooqBuild({ database: 'sqlite', pkg: 'com.acme.shop' }))
 })
