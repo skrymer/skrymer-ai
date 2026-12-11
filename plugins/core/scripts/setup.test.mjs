@@ -1758,6 +1758,70 @@ test('a root on a relational database with Flyway and its test dependencies gets
   assert.ok(checked.stdout.includes(`- ${MIGRATION_TEST}: setup would create it.\n`), checked.stdout)
 })
 
+/** The build lines a root on SQLite has from the wizard: the driver, Flyway and its test starter, and jOOQ. */
+const SQLITE = [
+  'runtimeOnly("org.xerial:sqlite-jdbc")',
+  'implementation("org.springframework.boot:spring-boot-starter-flyway")',
+  'testImplementation("org.springframework.boot:spring-boot-starter-flyway-test")',
+]
+
+test('a root on SQLite needs no Testcontainers for its migrations: its starter test opens a temporary file, and its seed skips a collision with ON CONFLICT', () => {
+  // Given a root on SQLite with everything the wizard gives it, and one lacking Flyway's test starter
+  const adopted = fixtureRepo({ 'api/build.gradle.kts': springBuildWith(...SQLITE), ...CHOSEN })
+  const lacking = fixtureRepo({ 'api/build.gradle.kts': springBuildWith(...SQLITE.slice(0, 2)) })
+
+  // When each plans
+  const [a, b] = [adopted, lacking].map(planOf)
+
+  // Then the first gets the starter test on a SQLite file of its own, with no container, and no step about its migrations
+  const migrationTest = changeTo(a, MIGRATION_TEST).after
+  assert.match(migrationTest, /against a real SQLite file of its own/)
+  assert.match(migrationTest, /DynamicPropertyRegistrar \{ registry ->/)
+  // And the file sits in a temporary folder deleted whole at exit, so the write-ahead log's -wal and -shm files go with it
+  assert.match(migrationTest, /val folder = Files\.createTempDirectory\("migration-test"\)/)
+  assert.match(migrationTest, /Runtime\.getRuntime\(\)\.addShutdownHook\(Thread \{ folder\.toFile\(\)\.deleteRecursively\(\) \}\)/)
+  assert.match(migrationTest, /registry\.add\("spring\.datasource\.url"\) \{ "jdbc:sqlite:\$\{folder\.resolve\("app\.db"\)\}" \}/)
+  assert.doesNotMatch(migrationTest, /createTempFile|deleteOnExit/)
+  // And its pool lets Flyway take a connection beside the one each test's transaction holds, past the app's single connection
+  assert.match(migrationTest, /registry\.add\("spring\.datasource\.hikari\.maximum-pool-size"\) \{ 2 \}/)
+  assert.doesNotMatch(migrationTest, /testcontainers|ServiceConnection|\{\{/)
+  assert.deepEqual(a.hand.filter(({ todo }) => /database migrations|migration test/.test(todo)), [])
+  // And its seed skips a collision on its natural key, as SQLite's upsert does
+  assert.match(changeTo(a, DEV_SEED).after, /ON CONFLICT \(sku\) DO NOTHING/)
+  // And it gets no compose service and no dev config starting one, since SQLite runs in the app
+  assert.doesNotMatch(changeTo(a, 'compose.yaml').after, /sqlite/)
+  assert.equal(changeTo(a, 'api/src/main/resources/config/application.properties'), undefined)
+  // And the second is told to add only Flyway's test starter: SQLite has no Testcontainers module, and Flyway's core holds its support
+  assert.deepEqual(b.hand.filter(({ todo }) => /database migrations/.test(todo)), [{ path: 'api/build.gradle.kts', todo: 'add what the database migrations and their test need: testImplementation("org.springframework.boot:spring-boot-starter-flyway-test").' }])
+})
+
+test('a root on SQLite whose migration test dependency only another root names gets no starter test, but the step to name it in its own build', () => {
+  // Given api on PostgreSQL naming everything, and desk on SQLite naming the driver and Flyway but not Flyway's test starter
+  const repo = fixtureRepo({
+    'api/build.gradle.kts': springBuildWith(MARKERS.postgres, ...FLYWAY_POSTGRES),
+    'desk/build.gradle.kts': springBuildWith(...SQLITE.slice(0, 2)),
+  })
+
+  // When it plans
+  const plan = planOf(repo)
+
+  // Then desk gets no starter test, which couldn't compile on its classpath, and the step to name the dependency in its own build
+  assert.ok(!plan.changes.some(({ path }) => path === 'desk/src/test/kotlin/MigrationTest.kt'))
+  assert.match(todoOf('desk/build.gradle.kts', plan), /^add the migration test's dependencies to this root's own build/)
+})
+
+test('a root on SQLite without jOOQ\'s code generation is told to generate on a throwaway SQLite file, with no container', () => {
+  // Given a root on SQLite with Flyway but no jOOQ
+  const repo = fixtureRepo({ 'api/build.gradle.kts': springBuildWith(...SQLITE) })
+
+  // When it plans
+  const [step] = planOf(repo).hand.filter(({ todo }) => /jOOQ/.test(todo))
+
+  // Then the step names the codegen on a SQLite file under build/, never an image, and points to the block
+  for (const part of ['spring-boot-starter-jooq', 'dev.monosoul.jooq-docker', 'a throwaway SQLite file under build/, with no container', 'src/generated/jooq', 'references/jooq.md']) assert.ok(step.todo.includes(part), part)
+  assert.doesNotMatch(step.todo, /:\d+\b| on undefined/)
+})
+
 test('a root whose test dependencies only another root names gets no starter test, but the step to name them in its own build', () => {
   // Given api naming everything, and worker on PostgreSQL naming only the driver and Flyway
   const repo = fixtureRepo({
@@ -3881,6 +3945,21 @@ test('the event-driven outbox names the registry starter of the root\'s database
   assert.doesNotMatch(steps[1], /spring-modulith-starter-jdbc/)
   assert.match(steps[2], /the outbox needs a database/)
   assert.doesNotMatch(steps[2], /spring-modulith-starter-(?:jdbc|mongodb)/)
+})
+
+test('the event-driven outbox on SQLite keeps its registry in the root\'s other database, and a root on SQLite alone is told the registry doesn\'t support it', () => {
+  // Given event-driven roots on SQLite beside MongoDB, and on SQLite alone
+  const [beside, alone] = [[...SQLITE, MARKERS.mongodb], SQLITE].map((lines) => fixtureRepo({ ...chosenAs('event-driven'), 'api/build.gradle.kts': springBuildWith(...lines) }))
+
+  // When each plans
+  const [withMongo, sqlite] = [beside, alone].map((repo) => planOf(repo).hand.filter(({ path }) => path === 'api/build.gradle.kts').map(({ todo }) => todo).join('\n'))
+
+  // Then the first gets MongoDB's registry starter, SQLite not standing in its way, and no step saying the outbox lacks a database
+  assert.match(withMongo, /implementation\("org\.springframework\.modulith:spring-modulith-starter-mongodb"\)/)
+  assert.doesNotMatch(withMongo, /spring-modulith-starter-jdbc|the outbox needs a database|doesn't support SQLite/)
+  // And the second is told Spring Modulith's registry doesn't support SQLite, not to add a driver it already has
+  assert.match(sqlite, /Spring Modulith's event publication registry doesn't support SQLite/)
+  assert.doesNotMatch(sqlite, /spring-modulith-starter-(?:jdbc|mongodb)|Add one's driver/)
 })
 
 test('on Java 25 the AOT training run is kept off Spring Modulith\'s event publication registry', () => {
