@@ -1,9 +1,11 @@
 import {
   app,
   BrowserWindow,
+  ipcMain,
   net,
   protocol,
   session,
+  type IpcMainEvent,
   type Session,
 } from "electron"
 import type { ChildProcess } from "node:child_process"
@@ -11,16 +13,30 @@ import { existsSync, readdirSync, statSync } from "node:fs"
 import { readFile } from "node:fs/promises"
 import { join } from "node:path"
 import {
-  abortStartup,
+  closed,
   healthUrl,
   healthWaitFor,
   javaArgs,
+  javaFailure,
   portTaken,
+  running,
   signalGroup,
   spawnBackend,
   stopBackend,
   waitForHealth,
 } from "./backend.ts"
+import {
+  FAILURE_CSP,
+  FAILURE_ORIGIN,
+  FAILURE_URL,
+  StartupFailure,
+  failurePage,
+  fromFailurePage,
+  portTakenFailure,
+  type Failure,
+} from "./failure.ts"
+import { lifecycle, shownWindow, type Running } from "./lifecycle.ts"
+import { LogTail, RotatingLog } from "./log.ts"
 import {
   APP_ORIGIN,
   SCHEME,
@@ -29,8 +45,14 @@ import {
   forwardUrl,
   isApiCall,
 } from "./protocol.ts"
-import { CSP, devCsp, guardContents, webPreferences } from "./security.ts"
-import { resolveJar, settingsFrom, type Settings } from "./settings.ts"
+import { QUIT, RESTART } from "../preload/buttons.ts"
+import { cspFor, guardContents, webPreferences } from "./security.ts"
+import {
+  logDirFrom,
+  resolveJar,
+  settingsFrom,
+  type Settings,
+} from "./settings.ts"
 
 // app:// is a standard, secure scheme, so the SPA gets an origin of its own, fetch, and relative
 // /api calls (https://www.electronjs.org/docs/latest/api/protocol#protocolregisterschemesasprivilegedcustomschemes).
@@ -43,30 +65,52 @@ protocol.registerSchemesAsPrivileged([
 ])
 
 const SPLASH = `data:text/html;charset=utf-8,${encodeURIComponent(
-  `<!doctype html><meta charset="utf-8"><title>${app.getName()}</title><style>html{height:100%;display:grid;place-items:center;font:16px system-ui;background:#fafafa;color:#333}</style><p>Starting ${app.getName()}…</p>`
+  `<!doctype html><meta charset="utf-8"><meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'"><title>${app.getName()}</title><style>html{height:100%;display:grid;place-items:center;font:16px system-ui;background:#fafafa;color:#333}</style><p>Starting ${app.getName()}…</p>`
 )}`
 
-let backend: ChildProcess | null = null
+/** How many of the backend's last log lines the failure page shows. */
+const TAIL_LINES = 60
+
+let splash: BrowserWindow | null = null
 let main: BrowserWindow | null = null
-/** The settings, resolved once at startup, before any window exists. */
+let failed: BrowserWindow | null = null
+/** The settings, resolved at each launch, before its windows open. */
 let current: Settings | null = null
+/** The page the failure window shows, served from app://failure. */
+let failureHtml = ""
+/** The backend's log, and the tail of this launch's output, for the failure page. */
+let backendLog: RotatingLog | null = null
+let tail = new LogTail(TAIL_LINES)
+let shellLog: RotatingLog | null = null
+
+/** Where the logs go before any settings are read: Electron's logs folder, or the override. */
+const logDir = () => logDirFrom(process.env, app.getPath("logs"))
+
+/** Says [line] on the shell's console and in desktop.log. */
+function say(line: string) {
+  console.log(line)
+  shellLog ??= new RotatingLog(join(logDir(), "desktop.log"))
+  shellLog.write(`${new Date().toISOString()} ${line}\n`)
+}
 
 /** The settings from the environment; in spawn mode, the jar bootJar wrote when it names a folder. */
 function settings(): Settings {
   const read = settingsFrom(process.env, {
     userData: app.getPath("userData"),
+    logs: app.getPath("logs"),
     resourcesPath: process.resourcesPath,
     appPath: app.getAppPath(),
     isPackaged: app.isPackaged,
   })
   return resolveJar(read, {
+    exists: existsSync,
     isDirectory: (path) => existsSync(path) && statSync(path).isDirectory(),
     list: (path) => readdirSync(path),
   })
 }
 
-/** No permission is ever granted, and every response carries the policy. */
-function harden(ses: Session, { devUrl }: Settings) {
+/** No permission is ever granted, and every response carries its policy. */
+function harden(ses: Session) {
   ses.setPermissionRequestHandler((_contents, _permission, callback) =>
     callback(false)
   )
@@ -75,36 +119,46 @@ function harden(ses: Session, { devUrl }: Settings) {
     callback({
       responseHeaders: {
         ...details.responseHeaders,
-        "Content-Security-Policy": [devUrl ? devCsp(devUrl) : CSP],
+        "Content-Security-Policy": [
+          cspFor(details.url, current?.devUrl ?? null),
+        ],
       },
     })
   })
 }
 
-// Every window, the splash included, is guarded with the settings resolved at startup.
+// Every window, the splash included, is guarded with the settings resolved at launch.
 app.on("web-contents-created", (_event, contents) =>
   guardContents(contents, current?.devUrl ?? null)
 )
 
-/** Serves the built SPA from [root], and forwards /api calls to the backend on [port]. */
-function serveApp(root: string, port: number) {
+/** Serves the failure page from app://failure, and the built SPA from app://app, forwarding its /api calls to the backend. */
+function serveApp() {
   protocol.handle(SCHEME, async (request) => {
+    if (request.url.startsWith(FAILURE_URL))
+      return new Response(failureHtml, {
+        headers: {
+          "Content-Type": "text/html; charset=utf-8",
+          "Content-Security-Policy": FAILURE_CSP,
+        },
+      })
+    if (!current) return new Response("Not found", { status: 404 })
     if (isApiCall(request.url)) {
       // #249 adds the per-launch token here.
-      return net.fetch(forwardUrl(request.url, port), {
+      return net.fetch(forwardUrl(request.url, current.port), {
         method: request.method,
         headers: request.headers,
         body: request.body,
         duplex: "half",
       } as RequestInit)
     }
-    const file = assetPath(root, request.url, existsSync)
+    const file = assetPath(current.frontendDir, request.url, existsSync)
     if (!file) return new Response("Forbidden", { status: 403 })
     try {
       return new Response(await readFile(file), {
         headers: {
           "Content-Type": contentType(file),
-          "Content-Security-Policy": CSP,
+          "Content-Security-Policy": cspFor(request.url, null),
         },
       })
     } catch {
@@ -113,85 +167,201 @@ function serveApp(root: string, port: number) {
   })
 }
 
-function window(options: { show: boolean; preload?: string; dev: boolean }) {
+function window(options: { show: boolean; preload?: string; large: boolean }) {
   return new BrowserWindow({
-    width: options.preload ? 1200 : 420,
-    height: options.preload ? 800 : 240,
+    width: options.large ? 1000 : 420,
+    height: options.large ? 720 : 240,
     show: options.show,
-    frame: Boolean(options.preload),
+    frame: options.large,
     webPreferences: webPreferences({
       preload: options.preload,
-      dev: options.dev,
+      dev: current?.devUrl != null,
       args: [`--desktop-version=${app.getVersion()}`],
     }),
   })
 }
 
-async function start() {
-  const resolved = settings()
-  current = resolved
-  const dev = resolved.devUrl !== null
-  harden(session.defaultSession, resolved)
-  serveApp(resolved.frontendDir, resolved.port)
-  const splash = window({ show: true, dev })
-  await splash.loadURL(SPLASH)
+const preload = (name: string) =>
+  join(import.meta.dirname, `../preload/${name}.cjs`)
 
-  let exited: string | null = null
-  if (resolved.mode === "spawn") {
-    // PR 4 of #247 picks another port and tells the user; until then a taken port stops the app.
-    if (await portTaken(resolved.port)) {
-      throw new Error(
-        `The backend's port ${resolved.port} is taken on 127.0.0.1. Stop what listens on it, or set DESKTOP_BACKEND_PORT.`
-      )
-    }
-    backend = spawnBackend(resolved.java, javaArgs(resolved))
-    backend.once(
-      "error",
-      (error) =>
-        (exited = `the backend could not start with ${resolved.java}: ${error.message}`)
-    )
-    backend.once(
-      "exit",
-      (code, signal) =>
-        (exited = `the backend exited (${signal ?? code}) before it was healthy`)
-    )
-  }
-  await waitForHealth(healthUrl(resolved.port), {
-    ...healthWaitFor(resolved.mode),
-    failed: () => exited,
-    progress: (elapsed) =>
-      console.log(
-        `Waiting for the backend at ${healthUrl(resolved.port)}: ${Math.round(elapsed / 1000)}s${resolved.mode === "attach" ? " (is just up running it?)" : ""}`
-      ),
-  })
-
-  main = window({
-    show: false,
-    preload: join(import.meta.dirname, "../preload/index.cjs"),
-    dev,
-  })
-  main.once("ready-to-show", () => {
-    main?.show()
-    splash.destroy()
-  })
-  await main.loadURL(resolved.devUrl ?? `${APP_ORIGIN}/`)
+/** Closes every window but [keep]: each screen opens its own before the last closes, so the app never has none. */
+function closeAllBut(keep: BrowserWindow | null) {
+  for (const other of [splash, main, failed])
+    if (other && other !== keep && !other.isDestroyed()) other.destroy()
+  splash = keep === splash ? splash : null
+  main = keep === main ? main : null
+  failed = keep === failed ? failed : null
 }
 
-/** Stops the backend before the app quits, whichever way it quits. */
-function stopOnQuit() {
-  let stopping = false
-  app.on("before-quit", (event) => {
-    if (!backend || backend.exitCode !== null || backend.signalCode !== null)
-      return
-    event.preventDefault()
-    if (stopping) return
-    stopping = true
-    stopBackend(backend).finally(() => app.quit())
-  })
-  // Whatever got past before-quit, such as app.exit, still takes the backend down with it.
-  const kill = () => backend && signalGroup(backend, "SIGKILL")
+const screens = {
+  splash() {
+    const next = window({ show: true, large: false })
+    void next.loadURL(SPLASH)
+    closeAllBut(null)
+    splash = next
+  },
+  async main() {
+    const next = window({ show: false, preload: preload("index"), large: true })
+    main = next
+    next.once("ready-to-show", () => {
+      next.show()
+      closeAllBut(next)
+    })
+    await next.loadURL(current?.devUrl ?? `${APP_ORIGIN}/`)
+  },
+  failure(failure: Failure) {
+    say(`Failed: ${failure.reason}`)
+    // In attach mode the backend's output went to `just up`'s terminal, not to a log of the shell's.
+    const logPath =
+      current?.mode === "attach"
+        ? null
+        : join(current?.logDir ?? logDir(), "backend.log")
+    failureHtml = failurePage({
+      app: app.getName(),
+      failure,
+      tail: tail.lines(),
+      logPath,
+    })
+    const next = window({
+      show: true,
+      preload: preload("failure"),
+      large: true,
+    })
+    void next.loadURL(FAILURE_URL)
+    closeAllBut(null)
+    failed = next
+  },
+}
+
+/** Passes [child]'s output to its launch's [log], the failure page's [tail] and the shell's console. */
+function capture(child: ChildProcess, log: RotatingLog, tail: LogTail) {
+  for (const stream of [child.stdout, child.stderr]) {
+    stream?.setEncoding("utf8")
+    stream?.on("data", (chunk: string) => {
+      log.write(chunk)
+      tail.push(chunk)
+      process.stdout.write(chunk)
+    })
+  }
+}
+
+/** Kills [child]'s process group if the app gets past before-quit, such as by app.exit, while it runs. */
+function killOnExit(child: ChildProcess) {
+  const kill = () => signalGroup(child, "SIGKILL")
   app.on("will-quit", kill)
   process.on("exit", kill)
+  child.once("exit", () => {
+    app.off("will-quit", kill)
+    process.off("exit", kill)
+  })
+}
+
+/** A backend in attach mode belongs to `just up`, so the shell neither stops it nor watches it exit: DevTools restarts it. */
+const attached: Running = { stop: async () => {}, onExit: () => {} }
+
+/**
+ * Starts the backend, or attaches to one, and resolves once it is healthy. A backend spawned for a
+ * start that fails, or that [signal] calls off because the app is quitting, is stopped first.
+ */
+async function start(signal: AbortSignal): Promise<Running> {
+  // Nothing of an earlier launch may show on this one's failure page, whatever fails first.
+  backendLog?.close()
+  backendLog = null
+  tail = new LogTail(TAIL_LINES)
+  current = null
+  const resolved = settings()
+  current = resolved
+  const url = healthUrl(resolved.port)
+  const progress = (elapsed: number) =>
+    say(
+      `Waiting for the backend at ${url}: ${Math.round(elapsed / 1000)}s${resolved.mode === "attach" ? " (is just up running it?)" : ""}`
+    )
+  const quitting = () => (signal.aborted ? "the app is quitting" : null)
+  if (resolved.mode === "attach") {
+    await waitForHealth(url, {
+      ...healthWaitFor("attach"),
+      failed: quitting,
+      progress,
+    })
+    return attached
+  }
+  // There's no other port to fall back to: scripts and AI clients rely on this one.
+  if (await portTaken(resolved.port))
+    throw new StartupFailure(portTakenFailure(resolved.port))
+  signal.throwIfAborted()
+  const log = new RotatingLog(join(resolved.logDir, "backend.log"))
+  backendLog = log
+  log.write(
+    `--- ${new Date().toISOString()} ${resolved.java} ${javaArgs(resolved).join(" ")}\n`
+  )
+  const child = spawnBackend(resolved.java, javaArgs(resolved))
+  killOnExit(child)
+  capture(child, log, tail)
+  const ended = closed(child)
+  let spawnError: Error | null = null
+  let exited: string | null = null
+  child.once("error", (error) => (spawnError = error))
+  void ended.then(
+    () =>
+      (exited = `the backend exited (${child.signalCode ?? child.exitCode}) before it was healthy`)
+  )
+  try {
+    await waitForHealth(url, {
+      ...healthWaitFor("spawn"),
+      failed: () => quitting() ?? (spawnError ? spawnError.message : exited),
+      progress,
+    })
+  } catch (error) {
+    await stopBackend(child)
+    signal.throwIfAborted()
+    if (spawnError)
+      throw new StartupFailure(javaFailure(resolved.java, spawnError))
+    throw error
+  }
+  say(`The backend is healthy at ${url}`)
+  return running(child, stopBackend, ended)
+}
+
+const life = lifecycle({ screens, start })
+
+/** Acts on [event] only when it came from the failure page (https://www.electronjs.org/docs/latest/tutorial/security#17-validate-the-sender-of-all-ipc-messages). */
+const fromFailure = (event: IpcMainEvent) =>
+  fromFailurePage(
+    event,
+    failed && !failed.isDestroyed() ? failed.webContents : null
+  )
+
+ipcMain.on(RESTART, (event) => {
+  if (!fromFailure(event))
+    return say(`Ignored ${RESTART} from outside ${FAILURE_ORIGIN}`)
+  say("Restarting")
+  void life.restart()
+})
+ipcMain.on(QUIT, (event) => {
+  if (!fromFailure(event))
+    return say(`Ignored ${QUIT} from outside ${FAILURE_ORIGIN}`)
+  app.quit()
+})
+
+/**
+ * Stops the backend before the app quits, whichever way it quits: the app's life hands it over,
+ * running or still starting, and the quit waits for it to stop.
+ */
+function stopOnQuit() {
+  let stopping = false
+  let stopped = false
+  app.on("before-quit", (event) => {
+    if (stopped) return
+    const backend = life.release()
+    if (!backend && !stopping) return
+    event.preventDefault()
+    if (stopping || !backend) return
+    stopping = true
+    void backend.stop().finally(() => {
+      stopped = true
+      app.quit()
+    })
+  })
   for (const signal of ["SIGINT", "SIGTERM", "SIGHUP"] as const)
     process.on(signal, () => app.quit())
 }
@@ -200,22 +370,18 @@ if (!app.requestSingleInstanceLock()) {
   app.quit()
 } else {
   app.on("second-instance", () => {
-    if (!main) return
-    if (main.isMinimized()) main.restore()
-    main.focus()
+    // The main window is hidden until it is ready to show, behind the splash.
+    const shown = shownWindow([failed, main, splash])
+    if (!shown) return
+    say("A second launch focused the running window")
+    if (shown.isMinimized()) shown.restore()
+    shown.focus()
   })
   stopOnQuit()
   app.on("window-all-closed", () => app.quit())
-  app
-    .whenReady()
-    .then(start)
-    .catch((error: unknown) =>
-      // A backend already spawned is stopped, and waited for, before the app exits.
-      abortStartup(error, {
-        backend,
-        stop: stopBackend,
-        exit: (code) => app.exit(code),
-        log: (line) => console.error(line),
-      })
-    )
+  app.whenReady().then(() => {
+    harden(session.defaultSession)
+    serveApp()
+    return life.launch()
+  })
 }

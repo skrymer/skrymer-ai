@@ -1,0 +1,117 @@
+---
+name: desktop-dev
+description: The playbook for an Electron desktop app's shell, in a project the desktop pack scaffolded (frontend/, backend/ and desktop/). Use when changing ANYTHING in desktop/ (the main process, the preload, a window, the app:// protocol, the backend's child process, its logs or failure window), when giving the React app a native capability (a file or folder dialog, a menu, a notification, the clipboard, a tray), or when wiring the renderer to the backend or to Electron. Sets the security rules (the preload bridge, validated IPC, the hardened windows and CSP), the /api rule, the browser fallback, the data folder and the port, and the dev loop, and routes backend work to `kotlin-spring:backend-dev` and frontend work to `react:frontend-dev`.
+---
+
+# Desktop dev (Electron shell)
+
+The playbook for any change under a `desktop` stack root, and for any React feature that needs the
+desktop. A desktop app is three roots, each with its own playbook:
+
+| Root | What it is | Playbook |
+| --- | --- | --- |
+| `frontend/` | The React SPA, unchanged from a web app's | `react:frontend-dev` |
+| `backend/` | The Kotlin/Spring backend, on SQLite, the shell's child process | `kotlin-spring:backend-dev` |
+| `desktop/` | The Electron shell: main process, preloads, windows | this skill |
+
+Read the project's ADRs first: the scaffold's design is skrymer-ai ADR 0031, and `desktop/README.md`
+lists the shell's settings. Build test-first (`core:tdd`) and hand off to `feature-sign-off`.
+
+## The security rules
+
+The shell follows [Electron's security checklist](https://www.electronjs.org/docs/latest/tutorial/security).
+These are the rules a change most easily breaks. Setup's `--check` reports the first two as drift.
+
+- **Never weaken a window.** Every window gets `webPreferences(...)` from `src/main/security.ts`:
+  `contextIsolation` and `sandbox` on, `nodeIntegration` off, `webSecurity` on, no webviews. Never
+  set `nodeIntegration: true`, `contextIsolation: false`, `sandbox: false` or `webSecurity: false`,
+  not in dev, and not "just to get it working". A feature that seems to need one goes through the
+  preload instead.
+- **Never loosen the CSP.** The built app's policy is `default-src 'self'; connect-src 'self'`. Add
+  no host, no `'unsafe-inline'` script and no `'unsafe-eval'`. Something the renderer can't load
+  under it belongs in the backend, which the renderer reaches through `/api`.
+- **The renderer reaches Electron only through the preload bridge.** The SPA never imports
+  `electron` or a Node module, and never sees `ipcRenderer`. The preload exposes `window.desktop`
+  with `contextBridge`: a small typed object of named functions, each wrapping **one fixed
+  channel**, and never `ipcRenderer` itself, a generic `send(channel, ...)` or a callback that
+  receives the raw event (checklist item 20).
+- **Every IPC handler validates its sender.** An `ipcMain.handle` for the main window checks
+  `fromApp(event, devUrl)` from `security.ts` before it does anything, so only the app's own origin
+  (`app://app`, or the dev server in dev) is served (checklist item 17). It also validates the
+  arguments, since the renderer is untrusted: types, lengths and allowed values, never a path or a
+  command passed through.
+- **Navigation, new windows and permissions stay blocked.** `guardContents` blocks navigation off
+  the app's origin and denies `window.open`. The session denies every permission request. To open
+  a link in the user's browser, add a bridge function whose handler validates the URL as
+  `https:`, then calls `shell.openExternal`.
+
+## Adding a native capability
+
+A file or folder dialog, a menu, a notification or the clipboard is a main-process feature, which
+the SPA reaches through the bridge. The worked example, a folder chooser, is in
+[native-capability.md](references/native-capability.md). Each new capability has the same four parts:
+
+1. **A handler in the main process,** on one channel named for what it does, such as
+   `dialog:choose-export-folder`. It checks `fromApp` first, then does the work with Electron's
+   API, the window from `BrowserWindow.fromWebContents(event.sender)`, and returns plain data.
+   Register it once, when the app is ready, next to the other handlers in `src/main/`. Keep its
+   logic in a small module of its own, unit-tested with fakes, as `failure.ts` and `lifecycle.ts`
+   are.
+2. **A function on `window.desktop`,** in the preload: `chooseExportFolder: () =>
+   ipcRenderer.invoke("dialog:choose-export-folder")`, added to the `Desktop` type in
+   `src/preload/desktop.ts`. A sandboxed preload can `require` only `electron`, and bundles the
+   rest.
+3. **A browser fallback in the SPA.** `window.desktop` is missing in a browser, where verify walks
+   `frontend/`, and in the SPA's own tests, so the SPA declares it optional and every call checks for it.
+   Without it the feature degrades: a text field instead of the dialog, a download instead of a
+   saved file, or the control hidden. It never throws.
+4. **Tests at each seam.** The handler's logic gets a Vitest test in `desktop/`, the SPA's
+   fallback a component test in `frontend/`, and a flow worth proving end to end a Playwright test
+   in `desktop/e2e/`.
+
+## The renderer calls the backend at `/api`
+
+The SPA calls the backend only by relative URLs under `/api/`, as in a web app. In dev, Vite's
+proxy forwards them. In the built app, the `app://` handler forwards them to
+`http://127.0.0.1:<port>`. So:
+
+- never `fetch("http://127.0.0.1:47123/api/...")` or `http://localhost:<port>` in the SPA. The
+  CSP blocks it, and the port isn't the SPA's to know;
+- never add CORS to the backend (`@CrossOrigin`, `allowedOrigins`): the SPA's calls are same-origin;
+- never call the backend from the main process on the renderer's behalf, unless the feature is
+  the shell's own, such as the health check;
+- #249 adds the per-launch UI token in the `app://` handler, so the token never reaches the renderer.
+
+## Paths, the port and the data
+
+- **The data folder comes from `app.data-dir`.** The shell passes `--app.data-dir=<userData>/data`
+  to the backend, which keeps its SQLite file there. New files the backend writes go under
+  `${app.data-dir}`, read through configuration. Never hard-code a path, a home folder or `./data`.
+  The shell reads every place from `src/main/settings.ts`: `userData`, the logs folder and the
+  overrides `desktop/README.md` lists.
+- **The port lives in three places, which change together:** `desktop/src/main/port.ts`, the
+  backend's `server.port`, and `frontend/vite.config.ts`'s `/api` proxy. Setup's `--check` reports
+  any disagreement. The backend binds `127.0.0.1` only.
+- **The backend knows nothing of Electron.** It is a plain Spring Boot app, run by `bootRun` in dev
+  and `java -jar` by the shell. A desktop feature never adds an Electron concept to it.
+
+## Failures and logs
+
+A splash shows until the backend is healthy. If the backend can't start or stops later, the
+failure window shows the reason, the backend's last log lines and the log's path, with Restart and
+Quit. There's no auto-restart. Report a new startup problem through it, by throwing a
+`StartupFailure` with a reason and a hint, never through a native dialog, which Playwright can't
+see under xvfb. The backend's output goes to `backend.log`, and the shell's events to
+`desktop.log`. Both are in Electron's logs folder, or `DESKTOP_LOG_DIR`, and each is rotated at 5 MB.
+
+## The dev loop
+
+- `just up` runs the SPA's Vite server, the backend under `bootRun` (DevTools restarts), and the
+  shell in **attach** mode: the shell waits for that backend and never stops it.
+- `just desktop-built` builds every part and runs the app as it ships, in **spawn** mode: the shell
+  starts the backend's jar and stops it on quit. Use it to try anything about the child process,
+  the failure window or the logs.
+- In `desktop/`, `pnpm test` runs the unit tests, and `pnpm test:e2e` builds everything and drives
+  the built app with Playwright's `_electron`, under `xvfb-run` on a Linux machine with no display.
+- A backend change follows `kotlin-spring:backend-dev`, and an SPA change `react:frontend-dev`. A
+  feature that spans both is still two changes, each test-first in its own root.

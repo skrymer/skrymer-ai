@@ -1,12 +1,15 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { mkdtempSync, readFileSync, rmSync } from 'node:fs'
+import { mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
-import { join } from 'node:path'
+import { dirname, join } from 'node:path'
 import { createServer } from 'node:net'
+import { spawnSync } from 'node:child_process'
+import { pathWith } from '../core/scripts/server-stubs.mjs'
+import { tempDir } from '../core/scripts/temp-dir.mjs'
 import { creators, plan, readAnswers } from '../core/scripts/new.mjs'
 import { PNPM_MAJOR as CORE_PNPM_MAJOR } from '../core/scripts/toolchains.mjs'
-import pack, { PNPM_MAJOR, PORTS, freePortFor, packageJson, portFor, portFree, portProblem } from './skrymer-ai.pack.mjs'
+import pack, { PNPM_MAJOR, PORTS, freePortFor, packageJson, portFor, portFree, portModule, portProblem } from './skrymer-ai.pack.mjs'
 
 /** The wizard's packs, as installed beside this one. */
 const installed = await creators(join(import.meta.dirname, '..', 'core'))
@@ -195,4 +198,140 @@ test('the shell\'s workspace allows no build scripts, since Electron runs none a
   // Then it allows none, and the shell's own test fails should an Electron upgrade bring an install script
   assert.equal(allowed, false)
   assert.ok(written.includes('scripts/electron.test.ts'))
+})
+
+/** The scaffold's own files setup's desktop checks read, as the wizard writes them for port 47123. */
+const SHELL = {
+  'desktop/package.json': '{}',
+  'desktop/electron.vite.config.ts': '',
+  'desktop/src/main/port.ts': portModule(47123),
+  'desktop/src/main/security.ts': readFileSync(new URL('./create/src/main/security.ts', import.meta.url), 'utf8'),
+  'desktop/src/main/index.ts': readFileSync(new URL('./create/src/main/index.ts', import.meta.url), 'utf8'),
+  'frontend/package.json': JSON.stringify({ dependencies: { react: '^19.0.0' } }),
+  'frontend/vite.config.ts': 'export default defineConfig({\n  server: { proxy: { "/api/": "http://127.0.0.1:47123" } },\n})\n',
+  'backend/build.gradle.kts': 'plugins {\n    id("org.springframework.boot") version "4.0.0"\n}\n',
+  'backend/src/main/resources/application.properties': 'spring.application.name=shop\nserver.address=127.0.0.1\nserver.port=47123\nmanagement.endpoints.web.base-path=/api/actuator\n',
+}
+
+/** The files setup's desktop checks speak of. */
+const CHECKED = /^(?:desktop\/|frontend\/vite\.config\.ts$|backend\/src\/main\/resources\/application\.properties$)/
+
+/** The desktop steps by hand setup's plan names for a desktop app of [files], each "path: todo", and whether check fails on each. */
+function desktopDrift(files) {
+  const repo = tempDir('desktop-drift-')
+  for (const [path, content] of Object.entries(files)) {
+    mkdirSync(dirname(join(repo, path)), { recursive: true })
+    writeFileSync(join(repo, path), content)
+  }
+  const setup = (...args) => spawnSync('node', [join(import.meta.dirname, '..', 'core', 'scripts', 'setup.mjs'), ...args], { cwd: repo, encoding: 'utf8', env: { ...process.env, PATH: pathWith(['kotlin-lsp', 'typescript-language-server', 'mise']) } })
+  const planned = setup('plan', '--json')
+  assert.equal(planned.status, 0, planned.stderr)
+  const hand = JSON.parse(planned.stdout).hand.filter(({ path }) => CHECKED.test(path)).map(({ path, todo }) => `${path}: ${todo}`)
+  const checked = setup('check').stdout.split('\n')
+  return { hand, reported: hand.every((step) => checked.includes(`- ${step}`)) }
+}
+
+test('a desktop app as the wizard writes it has no desktop drift', () => {
+  // Given the shell, the SPA and the backend agreeing on port 47123, hardened and on the loopback address
+
+  // When setup plans it
+  const { hand } = desktopDrift(SHELL)
+
+  // Then it names no desktop step by hand
+  assert.deepEqual(hand, [])
+})
+
+test('a port the SPA\'s proxy or the backend disagrees on with the shell is a step by hand, and check reports it', () => {
+  // Given the SPA proxying to 47124 and the backend on 47125, while the shell says 47123
+  const files = {
+    ...SHELL,
+    'frontend/vite.config.ts': SHELL['frontend/vite.config.ts'].replace('47123', '47124'),
+    'backend/src/main/resources/application.properties': SHELL['backend/src/main/resources/application.properties'].replace('server.port=47123', 'server.port=47125'),
+  }
+
+  // When setup plans and checks it
+  const { hand, reported } = desktopDrift(files)
+
+  // Then each disagreement is named on its file, with the shell's port to set, and check reports both
+  assert.deepEqual(hand, [
+    "frontend/vite.config.ts: proxies /api to port 47124, but the shell runs the backend on 47123 (desktop/src/main/port.ts): set the proxy's target to http://127.0.0.1:47123. A port changes in all three places at once.",
+    'backend/src/main/resources/application.properties: sets server.port=47125, but the shell runs the backend on 47123 (desktop/src/main/port.ts): set server.port=47123. A port changes in all three places at once.',
+  ])
+  assert.ok(reported)
+})
+
+test('a backend no longer bound to the loopback address, or with its actuator moved off /api, is a step by hand', () => {
+  // Given a backend that dropped server.address, its actuator's base path and its port
+  const files = { ...SHELL, 'backend/src/main/resources/application.properties': 'spring.application.name=shop\n' }
+
+  // When setup plans it
+  const { hand, reported } = desktopDrift(files)
+
+  // Then each missing setting is named, saying why the shell needs it
+  assert.deepEqual(hand, [
+    'backend/src/main/resources/application.properties: sets no server.port, but the shell runs the backend on 47123 (desktop/src/main/port.ts): set server.port=47123. A port changes in all three places at once.',
+    'backend/src/main/resources/application.properties: add server.address=127.0.0.1: a desktop app\'s backend listens on the loopback address only, so nothing else on the network reaches its API.',
+    'backend/src/main/resources/application.properties: add management.endpoints.web.base-path=/api/actuator: the shell waits on health at /api/actuator/health, so without it the app never leaves its splash.',
+  ])
+  assert.ok(reported)
+})
+
+test('the backend\'s settings written in Spring\'s other forms, or as a placeholder defaulting to them, are not drift', () => {
+  // Given application.properties with spaces or a colon around the separator, a comment line, and the port as ${PORT:47123}
+  const forms = [
+    'server.address = 127.0.0.1\nserver.port = 47123\nmanagement.endpoints.web.base-path = /api/actuator\n',
+    '# the shell owns these\nserver.address: 127.0.0.1\nserver.port:47123\n  ! moved under /api\nmanagement.endpoints.web.base-path /api/actuator\n',
+    'server.address=127.0.0.1\nserver.port=${PORT:47123}\nmanagement.endpoints.web.base-path=/api/actuator\n',
+  ]
+
+  // When setup plans each
+  const hands = forms.map((properties) => desktopDrift({ ...SHELL, 'backend/src/main/resources/application.properties': properties }).hand)
+
+  // Then none names a desktop step by hand
+  assert.deepEqual(hands, [[], [], []])
+})
+
+test('a port Spring would not read as the shell\'s, in any form, is a step by hand naming what it reads', () => {
+  // Given the port spaced but different, a placeholder defaulting elsewhere, one with no default, and one with text after it, which Spring keeps as part of the value
+  const forms = ['server.port = 47125', 'server.port=${PORT:47125}', 'server.port=${PORT}', 'server.port=47123 # the shell\'s port']
+
+  // When setup plans each
+  const hands = forms.map((port) => desktopDrift({ ...SHELL, 'backend/src/main/resources/application.properties': SHELL['backend/src/main/resources/application.properties'].replace('server.port=47123', port) }).hand)
+
+  // Then each names what the backend reads, with the shell's port to set
+  const step = (reads) => [`backend/src/main/resources/application.properties: sets server.port=${reads}, but the shell runs the backend on 47123 (desktop/src/main/port.ts): set server.port=47123. A port changes in all three places at once.`]
+  assert.deepEqual(hands, [step('47125'), step('${PORT:47125}'), step('${PORT}'), step("47123 # the shell's port")])
+})
+
+test('a window\'s hardening weakened, or the CSP letting the renderer call elsewhere, is a step by hand', () => {
+  // Given the hardening flags turned off in security.ts, a CSP connecting anywhere, and Node integration turned on in index.ts
+  const files = {
+    ...SHELL,
+    'desktop/src/main/security.ts': SHELL['desktop/src/main/security.ts'].replace('sandbox: true', 'sandbox: false').replace('webSecurity: true', 'webSecurity: false').replace(/connect-src 'self';( img-src 'self' data:; object-src)/, "connect-src *;$1"),
+    'desktop/src/main/index.ts': SHELL['desktop/src/main/index.ts'].replace('webPreferences: webPreferences({', 'webPreferences: { nodeIntegration: true, ...webPreferences({'),
+  }
+
+  // When setup plans it
+  const { hand, reported } = desktopDrift(files)
+
+  // Then each file is named once, saying what it lacks and what it weakens, with the checklist to follow
+  assert.deepEqual(hand, [
+    "desktop/src/main/security.ts: weakens the windows' hardening: it lacks sandbox: true, webSecurity: true and connect-src 'self' in the CSP, and sets sandbox: false and webSecurity: false. Restore it: the renderer reaches Electron only through the preload, and the backend only through /api (https://www.electronjs.org/docs/latest/tutorial/security).",
+    "desktop/src/main/index.ts: weakens the windows' hardening: it sets nodeIntegration: true. Restore it: the renderer reaches Electron only through the preload, and the backend only through /api (https://www.electronjs.org/docs/latest/tutorial/security).",
+  ])
+  assert.ok(reported)
+})
+
+test('every starter file under create/ is written into the shell', () => {
+  // Given the files under create/
+  const root = join(import.meta.dirname, 'create')
+  const files = readdirSync(root, { recursive: true, withFileTypes: true })
+    .filter((entry) => entry.isFile())
+    .map((entry) => join(entry.parentPath, entry.name).slice(root.length + 1))
+
+  // When the shell's steps are listed
+  const written = pack.create.steps({ name: 'shop', port: '47123' }).filter(({ write }) => write).map(({ name }) => name)
+
+  // Then each file has a step writing it, under its own name or, for a dotfile, the dotted one
+  for (const file of files) assert.ok(written.includes(`Write ${file}`) || written.includes(`Write .${file}`), file)
 })

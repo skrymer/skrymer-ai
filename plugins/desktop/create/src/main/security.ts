@@ -1,4 +1,5 @@
 import type { WebPreferences } from "electron"
+import { FAILURE_CSP, FAILURE_URL } from "./failure.ts"
 import { APP_ORIGIN } from "./protocol.ts"
 
 /**
@@ -15,6 +16,12 @@ export const CSP =
 export const devCsp = (devUrl: string) => {
   const { host } = new URL(devUrl)
   return `default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; connect-src 'self' ws://${host}; img-src 'self' data:; object-src 'none'; base-uri 'none'`
+}
+
+/** The policy a response from [url] carries: the failure page's own, else dev's for [devUrl] in dev, else the built app's. */
+export function cspFor(url: string, devUrl: string | null): string {
+  if (url.startsWith(FAILURE_URL)) return FAILURE_CSP
+  return devUrl ? devCsp(devUrl) : CSP
 }
 
 /**
@@ -81,4 +88,17 @@ export function guardContents(contents: Guarded, devUrl: string | null) {
   contents.on("will-navigate", (event, url) => {
     if (!allowedNavigation(url, devUrl)) event.preventDefault()
   })
+}
+
+/**
+ * Whether an IPC message's [event] came from the app's own page, by its frame's origin: app://app,
+ * or the dev server's in dev. Every ipcMain handler for the main window checks it first
+ * (https://www.electronjs.org/docs/latest/tutorial/security#17-validate-the-sender-of-all-ipc-messages).
+ */
+export function fromApp(
+  event: { senderFrame: { origin: string } | null },
+  devUrl: string | null
+): boolean {
+  const origin = event.senderFrame?.origin
+  return origin !== undefined && allowedNavigation(origin, devUrl)
 }

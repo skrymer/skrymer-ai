@@ -17,15 +17,28 @@ export type Settings = {
   jar: string
   frontendDir: string
   java: string
+  /** Where backend.log and desktop.log go. */
+  logDir: string
 }
 
-/** Where the app's own files are: Electron's userData, its resources, and the desktop/ folder unpackaged. */
+/**
+ * Where the app's own files are: Electron's userData, its logs folder (~/Library/Logs/<app> on
+ * macOS, under userData on Linux: https://www.electronjs.org/docs/latest/api/app#appsetapplogspathpath),
+ * its resources, and the desktop/ folder unpackaged.
+ */
 export type Places = {
   userData: string
+  logs: string
   resourcesPath: string
   appPath: string
   isPackaged: boolean
 }
+
+/** Where backend.log and desktop.log go: DESKTOP_LOG_DIR in [env], else Electron's [logs] folder. */
+export const logDirFrom = (
+  env: Record<string, string | undefined>,
+  logs: string
+): string => env.DESKTOP_LOG_DIR ?? logs
 
 /**
  * The shell's settings from [env], each override documented in desktop/README.md, else from where
@@ -66,6 +79,7 @@ export function settingsFrom(
         ? join(places.resourcesPath, "frontend")
         : join(project, "frontend", "dist")),
     java: env.JAVA_HOME ? join(env.JAVA_HOME, "bin", "java") : "java",
+    logDir: logDirFrom(env, places.logs),
   }
 }
 
@@ -86,14 +100,24 @@ export function bootJarIn(files: string[]): string | undefined {
 
 /** What resolveJar reads of the disk. */
 export type Disk = {
+  exists: (path: string) => boolean
   isDirectory: (path: string) => boolean
   list: (path: string) => string[]
 }
 
-/** [settings] with the jar to spawn found, when it names a folder, in spawn mode only: attach mode runs no jar. */
+/**
+ * [settings] with the jar to spawn found, when it names a folder, in spawn mode only: attach mode
+ * runs no jar. A jar that isn't there is refused before Java is started on it.
+ */
 export function resolveJar(settings: Settings, disk: Disk): Settings {
-  if (settings.mode !== "spawn" || !disk.isDirectory(settings.jar))
+  if (settings.mode !== "spawn") return settings
+  if (!disk.isDirectory(settings.jar)) {
+    if (!disk.exists(settings.jar))
+      throw new Error(
+        `no backend jar at ${settings.jar}: run ./gradlew bootJar in backend/`
+      )
     return settings
+  }
   const jar = bootJarIn(disk.list(settings.jar))
   if (!jar)
     throw new Error(

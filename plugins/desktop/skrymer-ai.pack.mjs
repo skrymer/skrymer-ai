@@ -93,9 +93,18 @@ const CREATE_FILES = [
   'src/main/protocol.test.ts',
   'src/main/security.ts',
   'src/main/security.test.ts',
+  'src/main/log.ts',
+  'src/main/log.test.ts',
+  'src/main/failure.ts',
+  'src/main/failure.test.ts',
+  'src/main/lifecycle.ts',
+  'src/main/lifecycle.test.ts',
   'src/preload/index.ts',
   'src/preload/desktop.ts',
   'src/preload/desktop.test.ts',
+  'src/preload/failure.ts',
+  'src/preload/buttons.ts',
+  'src/preload/buttons.test.ts',
   'scripts/run.ts',
   'scripts/sandbox.ts',
   'scripts/display.ts',
@@ -164,6 +173,92 @@ function createSteps({ name, port }) {
   ]
 }
 
+/** The SPA's Vite config and the backend's properties, from the shell's root: the scaffold keeps them beside it, where the shell's settings look too. */
+const VITE_CONFIG = '../frontend/vite.config.ts'
+const PROPERTIES = '../backend/src/main/resources/application.properties'
+const SAME_PORT = 'A port changes in all three places at once.'
+
+/** The port the SPA's Vite config proxies /api to, as a string or under `target`, else undefined. */
+const proxiedPort = (vite) => /["']\/api\/?["']\s*:\s*(?:\{[^}]*?target\s*:\s*)?["']https?:\/\/[^"'/]+:(\d+)/.exec(vite)?.[1]
+
+/** The value [key] has in the Spring properties [text], else undefined. */
+/**
+ * The value [key] has in a .properties [text], as Spring's loader reads it: the last line naming it wins, a line
+ * starting with # or ! is a comment, the separator is =, : or whitespace, and everything after it is the value, a
+ * trailing # included (https://github.com/spring-projects/spring-boot/blob/main/core/spring-boot/src/main/java/org/springframework/boot/env/OriginTrackedPropertiesLoader.java).
+ */
+function property(text, key) {
+  const line = new RegExp(`^[ \\t\\f]*${key.replaceAll('.', '\\.')}(?:[ \\t\\f]*[=:][ \\t\\f]*|[ \\t\\f]+)(.*?)[ \\t\\f]*$`, 'gm')
+  return [...text.matchAll(line)].at(-1)?.[1]
+}
+
+/** What Spring resolves a [value] to, when its own resolution is known: a ${VAR:default} placeholder's default (https://docs.spring.io/spring-boot/reference/features/external-config.html#features.external-config.files.property-placeholders). */
+const resolved = (value) => /^\$\{[^:}]+:([^}]*)\}$/.exec(value ?? '')?.[1] ?? value
+
+/**
+ * A step by hand for each place the backend's port disagrees with the shell's, in src/main/port.ts:
+ * the SPA's Vite proxy, which dev's /api calls go through, and the backend's server.port, which
+ * `just up`'s bootRun listens on. Each drifts silently: the app starts, and its calls fail.
+ */
+function portSteps(read) {
+  const shell = /BACKEND_PORT\s*=\s*(\d+)/.exec(read('src/main/port.ts') ?? '')?.[1]
+  if (!shell) return []
+  const why = `the shell runs the backend on ${shell} (desktop/src/main/port.ts)`
+  const steps = []
+  const vite = read(VITE_CONFIG)
+  if (vite !== null && proxiedPort(vite) !== shell) {
+    const proxied = proxiedPort(vite)
+    steps.push({ path: VITE_CONFIG, todo: `${proxied ? `proxies /api to port ${proxied}` : 'proxies no /api'}, but ${why}: set the proxy's target to http://127.0.0.1:${shell}. ${SAME_PORT}` })
+  }
+  const properties = read(PROPERTIES)
+  const port = properties === null ? shell : property(properties, 'server.port')
+  if (resolved(port) !== shell) steps.push({ path: PROPERTIES, todo: `${port ? `sets server.port=${port}` : 'sets no server.port'}, but ${why}: set server.port=${shell}. ${SAME_PORT}` })
+  return steps
+}
+
+/** The backend's settings the shell relies on, and why, named by hand while its properties lack them. */
+const BACKEND_SETTINGS = [
+  ['server.address', '127.0.0.1', "a desktop app's backend listens on the loopback address only, so nothing else on the network reaches its API"],
+  ['management.endpoints.web.base-path', '/api/actuator', 'the shell waits on health at /api/actuator/health, so without it the app never leaves its splash'],
+]
+
+function backendSteps(read) {
+  const properties = read(PROPERTIES)
+  if (properties === null) return []
+  return BACKEND_SETTINGS.filter(([key, value]) => resolved(property(properties, key)) !== value).map(([key, value, why]) => ({ path: PROPERTIES, todo: `add ${key}=${value}: ${why}.` }))
+}
+
+/** What the windows' preferences and the built app's CSP must keep (https://www.electronjs.org/docs/latest/tutorial/security). */
+const HARDENING = [
+  ['contextIsolation: true', /\bcontextIsolation:\s*true\b/],
+  ['sandbox: true', /\bsandbox:\s*true\b/],
+  ['nodeIntegration: false', /\bnodeIntegration:\s*false\b/],
+  ['webSecurity: true', /\bwebSecurity:\s*true\b/],
+  ["connect-src 'self' in the CSP", { test: (text) => /(?:^|;)\s*connect-src 'self'\s*(?:;|$)/.test(/export const CSP =\s*(["`])([^"`]*)\1/.exec(text)?.[2] ?? '') }],
+]
+
+/** What turns the hardening off, wherever the main process sets it. */
+const WEAKENING = [/\bcontextIsolation:\s*false\b/, /\bsandbox:\s*false\b/, /\bnodeIntegration(?:InWorker|InSubFrames)?:\s*true\b/, /\bwebSecurity:\s*false\b/, /\ballowRunningInsecureContent:\s*true\b/, /\bwebviewTag:\s*true\b/]
+
+const listed = (items) => (items.length > 1 ? `${items.slice(0, -1).join(', ')} and ${items.at(-1)}` : items[0])
+
+/**
+ * A step by hand for each of the shell's main-process files that weakens the windows' hardening:
+ * security.ts lacking a setting the checklist asks for, or either file turning one off. The
+ * scaffold's own tests check the same, but a test is edited as easily as the code it checks.
+ */
+function hardeningSteps(read) {
+  return ['src/main/security.ts', 'src/main/index.ts'].flatMap((path) => {
+    const text = read(path)
+    if (text === null) return []
+    const lacks = path.endsWith('security.ts') ? HARDENING.filter(([, kept]) => !kept.test(text)).map(([name]) => name) : []
+    const sets = WEAKENING.map((weak) => weak.exec(text)?.[0].replace(/:\s*/, ': ')).filter(Boolean)
+    if (!lacks.length && !sets.length) return []
+    const what = [lacks.length ? `lacks ${listed(lacks)}` : '', sets.length ? `sets ${listed(sets)}` : ''].filter(Boolean).join(', and ')
+    return [{ path, todo: `weakens the windows' hardening: it ${what}. Restore it: the renderer reaches Electron only through the preload, and the backend only through /api (https://www.electronjs.org/docs/latest/tutorial/security).` }]
+  })
+}
+
 const SOURCE = ['src/**/*.ts', 'scripts/**/*.ts']
 const prettier = ['pnpm', 'exec', 'prettier', '--write', '--log-level', 'warn']
 
@@ -201,6 +296,9 @@ export default {
   },
   detect: { files: ['electron.vite.config.ts', 'electron.vite.config.mts'] },
   containerless: true,
+  // What drifts silently in a desktop app, named by hand and reported by check: the port the three
+  // roots must share, the backend's loopback binding and health path, and the windows' hardening.
+  hand: ({ read }) => [...portSteps(read), ...backendSteps(read), ...hardeningSteps(read)],
   lsp: [{ plugin: 'typescript-lsp@claude-plugins-official', command: 'typescript-language-server', install: 'npm install -g typescript-language-server typescript' }],
   toolchain: 'node',
   // The shell spawns the backend's jar on the JDK the backend builds with.
@@ -245,6 +343,24 @@ export default {
     { files: ['**/*.{js,mjs,cjs,ts,mts,cts}'], run: [prettier, ['pnpm', 'exec', 'eslint', '--fix']], report: true },
     { files: ['**/*.{json,md,yml,yaml}'], run: [prettier] },
   ],
+  skills: {
+    prompts: [
+      {
+        id: 'desktop-native',
+        pattern: /\belectron\b|\bpreload\b|\bcontextbridge\b|\bipc(?:main|renderer)?\b|\bwindow\.desktop\b|\bnative (?:dialog|menu|notification)s?\b/i,
+        skills: ['desktop:desktop-dev'],
+        why: 'the renderer reaches Electron only through the preload bridge, over validated IPC, with the windows kept hardened.',
+      },
+    ],
+    files: [
+      {
+        id: 'desktop-shell',
+        path: /src\/(?:main|preload)\//,
+        skills: ['desktop:desktop-dev'],
+        why: 'The main process and the preloads follow the playbook’s security rules.',
+      },
+    ],
+  },
   // The ranges this pack's starter files are written against, checked against the root's node_modules.
   versions: { electron: '^45', 'electron-vite': '^6', '@playwright/test': '^1' },
 }
