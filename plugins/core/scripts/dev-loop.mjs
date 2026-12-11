@@ -188,18 +188,20 @@ const inDir = (dir, command) => (dir ? `cd ${sh(dir)} && ${command}` : command)
  * The justfile: the recipe list first, as the default; with [compose], the whole app up, or with
  * [parallel] instead, for an app that runs in no container, the whole app up from source, every one
  * of [devs] at once; each of
- * [devs], `{ name, doc, dir, command }`, running a root from source; every one of [checks], `{ dir,
+ * [devs], `{ name, doc, dir, command }`, running a root from source; each of [extras], alike, a
+ * further recipe a root's pack runs it with, which up leaves out; every one of [checks], `{ dir,
  * command }`, as CI runs them; each of [tools], `{ name, doc, lines }`, opening a local tool; and
  * with [compose], a reset deleting the local data, which says the next run under the dev profile
  * seeds the database again when a root's dev run is [seeded].
  */
-export function justfile({ compose, devs, tools = [], checks, seeded = false, parallel = false }) {
+export function justfile({ compose, devs, extras = [], tools = [], checks, seeded = false, parallel = false }) {
   const recipes = [
     recipe('List the recipes', 'default', ['@just --list']),
     ...(compose ? [recipe(`Build and run the whole app in Docker, as ${compose} defines it`, 'up', ['docker compose up --build'])] : []),
     // just 1.42 runs a recipe's dependencies at once under [parallel] (https://just.systems/man/en/parallelism.html); setup names an older one on the PATH (PARALLEL_JUST).
     ...(parallel && devs.length ? [`# Run the whole app from source: every root's dev command at once\n[parallel]\nup: ${devs.map(({ name }) => name).join(' ')}`] : []),
     ...devs.map(({ name, doc, dir, command }) => recipe(doc, name, [inDir(dir, command)])),
+    ...extras.map(({ name, doc, dir, command }) => recipe(doc, name, [inDir(dir, command)])),
     ...tools.map(({ name, doc, lines }) => recipe(doc, name, lines)),
     ...(checks.length ? [recipe("Run every root's check, as CI does", 'check', checks.map(({ dir, command }) => inDir(dir, command)))] : []),
     ...(compose ? [recipe(`Stop the app and delete its local data: the database and the monitoring volumes${seeded ? '. The next run under the dev profile seeds the database again' : ''}`, 'reset', ['docker compose down -v'])] : []),

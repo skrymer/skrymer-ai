@@ -1,0 +1,110 @@
+import { describe, expect, it } from "vitest"
+import { EventEmitter } from "node:events"
+import {
+  CSP,
+  allowedNavigation,
+  devCsp,
+  guardContents,
+  webPreferences,
+} from "./security.ts"
+
+describe("the windows", () => {
+  it("are isolated, sandboxed, without Node and with web security, devtools only in dev", () => {
+    // Given a built app's window and a dev one
+
+    // When their preferences are worked out
+    const [built, dev] = [
+      webPreferences({ preload: "/p.cjs", dev: false }),
+      webPreferences({ preload: "/p.cjs", dev: true }),
+    ]
+
+    // Then both are hardened, and only dev opens devtools
+    expect(built).toMatchObject({
+      contextIsolation: true,
+      sandbox: true,
+      nodeIntegration: false,
+      webSecurity: true,
+      webviewTag: false,
+      devTools: false,
+    })
+    expect(dev.devTools).toBe(true)
+  })
+
+  it("navigate only within the app, or the dev server in dev", () => {
+    // Given the app's origin, another site, a file, and the dev server, in a built app and in dev
+    const urls = [
+      "app://app/orders",
+      "https://example.com/",
+      "file:///etc/passwd",
+      "http://localhost:5173/x",
+      "not a url",
+    ]
+
+    // When each navigation is checked
+    const [built, dev] = [null, "http://localhost:5173"].map((devUrl) =>
+      urls.map((url) => allowedNavigation(url, devUrl))
+    )
+
+    // Then the app always may, the dev server only in dev, and nothing else
+    expect(built).toEqual([true, false, false, false, false])
+    expect(dev).toEqual([true, false, false, true, false])
+  })
+})
+
+describe("the content security policy", () => {
+  it("allows the app's own origin only, and in dev the dev server's websocket", () => {
+    // Given the built app's policy and dev's
+
+    // When dev's is worked out for Vite's port
+    const dev = devCsp("http://localhost:5173")
+
+    // Then both start from self, the built one never inline, and dev allows Vite's socket
+    expect(CSP).toMatch(/^default-src 'self'; connect-src 'self';/)
+    expect(CSP).not.toMatch(/unsafe/)
+    expect(dev).toMatch(/connect-src 'self' ws:\/\/localhost:5173;/)
+  })
+})
+
+describe("each window's contents", () => {
+  const contents = () =>
+    Object.assign(new EventEmitter(), {
+      opener: null as null | ((details: { url: string }) => { action: string }),
+      setWindowOpenHandler(
+        handler: (details: { url: string }) => { action: string }
+      ) {
+        this.opener = handler
+      },
+    })
+  const navigate = (target: EventEmitter, url: string) => {
+    let prevented = false
+    target.emit(
+      "will-navigate",
+      { preventDefault: () => (prevented = true) },
+      url
+    )
+    return prevented
+  }
+
+  it("navigate only where the settings' dev URL or the app allows, and open no windows or webviews", () => {
+    // Given a window guarded with dev settings on another Vite port, and one guarded for the built app
+    const [dev, built] = [contents(), contents()]
+    guardContents(dev, "http://localhost:5174")
+    guardContents(built, null)
+
+    // When each is sent to the dev server, and a window or a webview is asked for
+    const blocked = [
+      navigate(dev, "http://localhost:5174/orders"),
+      navigate(built, "http://localhost:5174/orders"),
+      navigate(dev, "https://example.com/"),
+    ]
+    let webview = false
+    dev.emit("will-attach-webview", { preventDefault: () => (webview = true) })
+
+    // Then only the dev window may go to its dev server, no window opens, and the webview is refused
+    expect(blocked).toEqual([false, true, true])
+    expect(dev.opener?.({ url: "https://example.com/" })).toEqual({
+      action: "deny",
+    })
+    expect(webview).toBe(true)
+  })
+})

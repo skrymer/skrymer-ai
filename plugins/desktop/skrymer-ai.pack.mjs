@@ -1,0 +1,250 @@
+/**
+ * The desktop pack's default rule fragment (skrymer-ai ADR 0031). A desktop app is three roots: the
+ * React SPA in frontend/, the Kotlin/Spring backend on SQLite in backend/, and the Electron shell in
+ * desktop/, which this pack's fragment covers. `/core:setup` proposes the shell's root wherever
+ * `detect` finds an electron-vite config. The shell is `containerless`: the whole app runs from
+ * source with no compose, so the justfile's `up` runs the three roots' dev commands at once, the
+ * shell's in attach mode against the backend bootRun runs. Its `dev` gives a further recipe,
+ * `desktop-built`, which builds every part and runs the app as it ships, spawning the backend's
+ * jar. Its commands are written for pnpm, run through the `node` toolchain as the react pack's.
+ * Its `check` typechecks, lints, unit-tests the main process, the preload and the scripts with
+ * Vitest, and drives the built app end to end with Playwright's Electron support, under xvfb on a
+ * Linux machine with no display. Its CI job runs on Ubuntu 24.04 (`ciRunsOn`) with AppArmor's
+ * restriction on unprivileged user namespaces lifted, so Chromium's sandbox runs as it does for a
+ * user. `unsupportedVariants` names the backend's variants the shell can't run beside it yet.
+ * `create` is how the new-project wizard builds a desktop app: the react and kotlin-spring packs in
+ * frontend/ and backend/, the backend fixed on SQLite and bound to the loopback port asked for, then
+ * the shell's starter files under `create/`, each pinned.
+ */
+
+import { createServer } from 'node:net'
+import { readFileSync } from 'node:fs'
+
+/** pnpm's major line, as core's toolchains has it: a pack can't import another, so a test holds them equal. */
+export const PNPM_MAJOR = 12
+
+/** The range the wizard suggests the backend's port from: above the usual dev ports, below the ephemeral range. */
+export const PORTS = { from: 47000, to: 47999 }
+
+/**
+ * The port the wizard suggests for [name]: the same for the same name, from its 32-bit FNV-1a hash
+ * (http://www.isthe.com/chongo/tech/comp/fnv/), so two apps seldom share one.
+ */
+export function portFor(name) {
+  let hash = 0x811c9dc5
+  for (const byte of new TextEncoder().encode(name)) hash = Math.imul(hash ^ byte, 0x01000193) >>> 0
+  return PORTS.from + (hash % (PORTS.to - PORTS.from + 1))
+}
+
+/** Whether nothing listens on the loopback [port] now. */
+export const portFree = (port) =>
+  new Promise((resolve) => {
+    const server = createServer()
+    server.once('error', () => resolve(false))
+    server.listen(port, '127.0.0.1', () => server.close(() => resolve(true)))
+  })
+
+/** [name]'s port, or the next free one after it in the range, wrapping round; the hashed one when none is free. */
+export async function freePortFor(name, free = portFree) {
+  const start = portFor(name)
+  const size = PORTS.to - PORTS.from + 1
+  for (let step = 0; step < size; step++) {
+    const port = PORTS.from + ((start - PORTS.from + step) % size)
+    if (await free(port)) return port
+  }
+  return start
+}
+
+/** Why [value] won't do for the backend's port, or nothing. */
+export function portProblem(value) {
+  if (!/^\d+$/.test(value ?? '') || Number(value) < PORTS.from || Number(value) > PORTS.to) return `the port must be a whole number from ${PORTS.from} to ${PORTS.to}`
+}
+
+/** The shell's tooling, at the versions the walk-through last passed with. */
+const CREATE_VERSIONS = {
+  electron: '45.7.0',
+  'electron-vite': '6.0.0',
+  vite: '8.4.2',
+  typescript: '6.0.3',
+  '@types/node': '24.12.0',
+  vitest: '5.1.2',
+  '@playwright/test': '1.65.2',
+  eslint: '10.16.0',
+  '@eslint/js': '10.0.1',
+  'typescript-eslint': '8.75.0',
+  globals: '17.15.0',
+  prettier: '3.10.2',
+}
+
+/** The starter files under `create/`, written as they are, by where they go. */
+const CREATE_FILES = [
+  '.prettierrc',
+  'electron.vite.config.ts',
+  'tsconfig.json',
+  'eslint.config.js',
+  'vitest.config.ts',
+  'e2e.config.ts',
+  'src/main/index.ts',
+  'src/main/settings.ts',
+  'src/main/settings.test.ts',
+  'src/main/backend.ts',
+  'src/main/backend.test.ts',
+  'src/main/protocol.ts',
+  'src/main/protocol.test.ts',
+  'src/main/security.ts',
+  'src/main/security.test.ts',
+  'src/preload/index.ts',
+  'src/preload/desktop.ts',
+  'src/preload/desktop.test.ts',
+  'scripts/run.ts',
+  'scripts/sandbox.ts',
+  'scripts/display.ts',
+  'scripts/scripts.test.ts',
+  'scripts/electron.test.ts',
+  'scripts/build-all.ts',
+  'scripts/built.ts',
+  'scripts/dev.ts',
+  'scripts/e2e.ts',
+  'e2e/app.spec.ts',
+  'README.md',
+]
+
+const starter = (path) => readFileSync(new URL(`create/${path}`, import.meta.url), 'utf8')
+
+/** desktop/package.json for the app [name]: the scripts the pack's commands run, pnpm pinned, every tool exact. */
+export function packageJson(name) {
+  const pkg = {
+    name: `${name}-desktop`,
+    productName: name,
+    version: '0.1.0',
+    private: true,
+    type: 'module',
+    main: 'out/main/index.js',
+    scripts: {
+      dev: 'node scripts/dev.ts',
+      build: 'electron-vite build',
+      built: 'node scripts/built.ts',
+      typecheck: 'tsc --noEmit',
+      lint: 'eslint .',
+      test: 'vitest run',
+      'test:e2e': 'node scripts/e2e.ts',
+    },
+    devEngines: { packageManager: { name: 'pnpm', version: `^${PNPM_MAJOR}`, onFail: 'ignore' } },
+    devDependencies: Object.fromEntries(Object.entries(CREATE_VERSIONS).sort(([a], [b]) => a.localeCompare(b))),
+  }
+  return `${JSON.stringify(pkg, null, 2)}\n`
+}
+
+/**
+ * desktop/pnpm-workspace.yaml, as the react pack writes the SPA's: releases under a day old held
+ * back (https://pnpm.io/settings/dependency-resolution#minimumreleaseage), and another pnpm
+ * switching to the pin (https://pnpm.io/settings/cli).
+ */
+const WORKSPACE = `# Versions published under a day ago aren't installed: pnpm's default since 11, set so every pnpm resolves alike.
+minimumReleaseAge: 1440
+
+# Another pnpm downloads and runs the one package.json pins; npm reads the pin's own onFail, ignore.
+pmOnFail: download
+`
+
+/** desktop/src/main/port.ts: the backend's port, as the wizard was answered. */
+export const portModule = (port) => `// The backend's loopback port, as the wizard was answered; DESKTOP_BACKEND_PORT overrides it.\nexport const BACKEND_PORT = ${Number(port)}\n`
+
+/** The steps that write the shell in desktop/ for the app [name], its backend on [port]. */
+function createSteps({ name, port }) {
+  const at = (step) => ({ ...step, root: 'desktop' })
+  return [
+    at({ name: 'Write package.json', write: 'package.json', content: () => packageJson(name) }),
+    at({ name: 'Write pnpm-workspace.yaml', write: 'pnpm-workspace.yaml', content: () => WORKSPACE }),
+    at({ name: 'Write .gitignore', write: '.gitignore', content: () => starter('gitignore') }),
+    at({ name: 'Write .prettierignore', write: '.prettierignore', content: () => starter('prettierignore') }),
+    at({ name: 'Write src/main/port.ts', write: 'src/main/port.ts', content: () => portModule(port) }),
+    ...CREATE_FILES.map((path) => at({ name: `Write ${path}`, write: path, content: () => starter(path) })),
+    at({ name: 'Install the shell’s tooling', run: ['pnpm', 'install'] }),
+  ]
+}
+
+const SOURCE = ['src/**/*.ts', 'scripts/**/*.ts']
+const prettier = ['pnpm', 'exec', 'prettier', '--write', '--log-level', 'warn']
+
+export default {
+  create: {
+    title: 'Desktop app',
+    why: 'an Electron shell around the React SPA, with the Spring Boot backend on SQLite as its child process',
+    // 11 is the first pnpm to switch itself to a devEngines pin, as for the react pack.
+    needs: [{ command: 'pnpm', install: `mise use -g pnpm@${PNPM_MAJOR}, or see https://pnpm.io/installation`, version: { args: ['--version'], pattern: /^(\d+)\.(\d+)/, minimum: '11.0' } }],
+    questions: [
+      {
+        key: 'port',
+        header: `The backend's port on 127.0.0.1, from ${PORTS.from} to ${PORTS.to}`,
+        placeholder: String(PORTS.from),
+        default: async (_, { name }) => String(await freePortFor(name)),
+        check: portProblem,
+      },
+    ],
+    uses: [
+      { pack: 'react', dir: 'frontend', with: ({ port }) => ({ api: { host: '127.0.0.1', port: Number(port) } }) },
+      {
+        pack: 'kotlin-spring',
+        dir: 'backend',
+        // Bound to the loopback address on the port asked for, its actuator under /api, so the
+        // renderer reaches health through app:// and Vite's proxy as it reaches the API.
+        with: ({ port }) => ({ properties: { 'server.address': '127.0.0.1', 'server.port': Number(port), 'management.endpoints.web.base-path': '/api/actuator' } }),
+      },
+    ],
+    answers: { database: 'sqlite' },
+    steps: createSteps,
+    // Every exact version the scaffold installs, by registry, for the weekly check for new majors (#46).
+    get pins() {
+      return { npm: { ...CREATE_VERSIONS } }
+    },
+  },
+  detect: { files: ['electron.vite.config.ts', 'electron.vite.config.mts'] },
+  containerless: true,
+  lsp: [{ plugin: 'typescript-lsp@claude-plugins-official', command: 'typescript-language-server', install: 'npm install -g typescript-language-server typescript' }],
+  toolchain: 'node',
+  // The shell spawns the backend's jar on the JDK the backend builds with.
+  tools: () => [{ name: 'java', version: 'temurin-25' }],
+  // The backend's variants the shell can't run beside it yet.
+  unsupportedVariants: {
+    'kotlin-spring': { 'event-driven': 'it needs Kafka, and a desktop app runs no containers' },
+  },
+  test: ['pnpm', 'exec', 'vitest', 'run', '-t', '{testPattern}', '--reporter=default', '--reporter=junit', '--outputFile.junit={report}'],
+  check: [
+    ['pnpm', 'typecheck'],
+    ['pnpm', 'lint'],
+    ['pnpm', 'test'],
+    ['pnpm', 'test:e2e'],
+  ],
+  dev: {
+    run: ['pnpm', 'dev'],
+    doc: ({ name }) => `Run ${name}, the Electron shell, attached to the backend and the dev server`,
+    recipes: [{ name: 'built', doc: 'Build every part, then run the app as it ships, spawning the backend', run: ['pnpm', 'built'] }],
+  },
+  // Ubuntu 24.04 restricts unprivileged user namespaces with AppArmor, which Chromium's sandbox
+  // needs; lifting it keeps the sandbox on (https://github.com/electron/electron/issues/42510).
+  ciRunsOn: 'ubuntu-24.04',
+  ci: () => [
+    { uses: 'gradle/actions/setup-gradle' },
+    { run: 'sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0' },
+  ],
+  ciAfter: (root) => [
+    {
+      uses: 'actions/upload-artifact',
+      if: 'failure()',
+      with: { name: 'playwright-report-${{ github.job }}', path: ['playwright-report', 'test-results'].map((dir) => [root, dir].filter(Boolean).join('/')).join('\n') },
+    },
+  ],
+  lint: [['pnpm', 'exec', 'eslint', '--no-warn-ignored', '{staged}']],
+  tdd: {
+    files: SOURCE,
+    ignore: ['src/main/port.ts'],
+    testCommands: [/\bvitest\b/],
+  },
+  format: [
+    { files: ['**/*.{js,mjs,cjs,ts,mts,cts}'], run: [prettier, ['pnpm', 'exec', 'eslint', '--fix']], report: true },
+    { files: ['**/*.{json,md,yml,yaml}'], run: [prettier] },
+  ],
+  // The ranges this pack's starter files are written against, checked against the root's node_modules.
+  versions: { electron: '^45', 'electron-vite': '^6', '@playwright/test': '^1' },
+}

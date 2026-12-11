@@ -112,7 +112,9 @@ const READINESS = {
  * dependencies, and the wizard then makes the edits setup would list by hand: detekt, Konsist and
  * jOOQ's code generation from the migrations in the build, build info, and the application class
  * loading the monitoring defaults. Initializr's
- * compose file goes, so setup writes the whole stack's.
+ * compose file goes, so setup writes the whole stack's. A stack built around the backend may give it
+ * `properties` (through its `uses` entry's `with`), which the wizard appends to its
+ * application.properties, as a desktop shell sets its port and loopback address.
  */
 export default {
   create: {
@@ -896,8 +898,15 @@ const healthcheck = (command, startPeriod = '10s') => ({ test: ['CMD-SHELL', com
  * each Gradle run starts empty and existing. Each Spring context of a run shares the file, as each
  * shares a container on another database.
  */
-const SQLITE_TESTS = `// Tests run on SQLite files of their own under build/test-data, never the app's data: emptied before each run.
+const SQLITE_TESTS = `// sqlite-jdbc loads its native library through System.load, which JDK 24 on warns of unless native
+// access is granted (JEP 472, https://openjdk.org/jeps/472); the app's code is the unnamed module.
+tasks.bootRun {
+\tjvmArgs("--enable-native-access=ALL-UNNAMED")
+}
+
+// Tests run on SQLite files of their own under build/test-data, never the app's data: emptied before each run.
 tasks.test {
+\tjvmArgs("--enable-native-access=ALL-UNNAMED")
 \tval testData = layout.buildDirectory.dir("test-data").get().asFile
 \tdoFirst {
 \t\ttestData.deleteRecursively()
@@ -1218,8 +1227,12 @@ export function initializrUrl(name, database, group) {
   return `https://start.spring.io/starter.tgz?${query}`
 }
 
-/** The steps that build the backend [name] in [group] on [database] in an empty root. */
-function createSteps({ name, database, group }) {
+/**
+ * The steps that build the backend [name] in [group] on [database] in an empty root, its
+ * application.properties given the [properties] a stack using it sets, such as a desktop shell's
+ * port and loopback address.
+ */
+function createSteps({ name, database, group, properties = {} }) {
   const source = (dir, file) => `src/${dir}/kotlin/${appPackage(name, group).replaceAll('.', '/')}/${file}`
   return [
     { name: 'Generate the app with Spring Initializr', run: ['curl', '--fail', '--silent', '--show-error', '--location', '--output', DOWNLOAD, initializrUrl(name, database, group)] },
@@ -1233,6 +1246,7 @@ function createSteps({ name, database, group }) {
     ...(dependencyOf(database).app
       ? dependencyOf(database).app.steps({ source, pkg: appPackage(name, group) })
       : [{ name: 'Pin the test database’s image to compose’s', edit: source('test', 'TestcontainersConfiguration.kt'), change: (text) => withPinnedImage(text, database) }]),
+    ...(Object.keys(properties).length ? [{ name: 'Set the properties the stack using the backend gives', edit: 'src/main/resources/application.properties', change: (text) => withProperties(text, properties) }] : []),
     // The first Gradle run downloads Gradle and the build's plugins; here it is a step of its own, not hidden in the commit's hook.
     // It generates jOOQ's sources once, so the first commit holds what the migrations generate: nothing while there are none.
     { name: 'Download Gradle and generate jOOQ’s classes from the migrations', run: ['./gradlew', '--quiet', 'generateJooqClasses'] },
@@ -1283,6 +1297,9 @@ configurations.matching { it.name == "detekt" }.all {
 
 ${jooq.block}${dependencyOf(database).app?.tests ? `\n${dependencyOf(database).app.tests}` : ''}`
 }
+
+/** [text], Initializr's application.properties, with each of [properties], by key, on a line of its own after it. */
+export const withProperties = (text, properties) => `${text.trimEnd()}\n${Object.entries(properties).map(([key, value]) => `${key}=${value}`).join('\n')}\n`
 
 /** [text], Initializr's application.properties, keeping the app's data in one SQLite file in the data directory, through one pooled connection (see the template's comments). */
 export const withSqliteDataSource = (text) => `${text.trimEnd()}\n${readFileSync(new URL('sqlite/application.properties', import.meta.url), 'utf8')}`

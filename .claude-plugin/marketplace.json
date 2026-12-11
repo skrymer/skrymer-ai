@@ -11,6 +11,11 @@
       "description": "Stack-agnostic workflow: process skills (tdd, grill, epics/issues, sign-off) and the config-driven hook engines."
     },
     {
+      "name": "desktop",
+      "source": "./plugins/desktop",
+      "description": "Desktop app pack: an Electron shell around the React SPA with the Kotlin/Spring backend as a child process on SQLite, and the default rule fragments for the shell."
+    },
+    {
       "name": "kotlin-spring",
       "source": "./plugins/kotlin-spring",
       "description": "Kotlin / Spring Boot backend pack: the backend playbook and the stack's default rule fragments."

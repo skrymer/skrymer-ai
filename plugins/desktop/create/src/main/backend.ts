@@ -1,0 +1,178 @@
+import { spawn, type ChildProcess } from "node:child_process"
+import type { BackendMode } from "./settings.ts"
+import { createServer } from "node:net"
+
+/** The loopback address the backend binds, and nothing else: the shell is its only client. */
+export const LOOPBACK = "127.0.0.1"
+
+/** The backend's health check, under /api so the renderer reaches it through app:// and Vite's proxy alike. */
+export const healthUrl = (port: number) =>
+  `http://${LOOPBACK}:${port}/api/actuator/health`
+
+/**
+ * The arguments that run the Spring Boot [jar] on [port], bound to the loopback address, keeping
+ * its SQLite file in [dataDir]. Native access is granted for sqlite-jdbc's native library, which
+ * JDK 24 on warns of otherwise (JEP 472, https://openjdk.org/jeps/472).
+ */
+export function javaArgs({
+  jar,
+  port,
+  dataDir,
+}: {
+  jar: string
+  port: number
+  dataDir: string
+}): string[] {
+  return [
+    "--enable-native-access=ALL-UNNAMED",
+    "-jar",
+    jar,
+    `--server.port=${port}`,
+    `--server.address=${LOOPBACK}`,
+    `--app.data-dir=${dataDir}`,
+  ]
+}
+
+/** Whether something already listens on the loopback [port]. */
+export function portTaken(port: number): Promise<boolean> {
+  return new Promise((resolve) => {
+    const server = createServer()
+    server.once("error", () => resolve(true))
+    server.listen(port, LOOPBACK, () => server.close(() => resolve(false)))
+  })
+}
+
+/** How long a single health request may take before it is dropped and polled again. */
+const REQUEST_MS = 2_000
+
+/**
+ * The wait for health in [mode]: two minutes for a backend the shell spawned, and no deadline for
+ * one it attaches to, which `just up` may still be building with a cold Gradle.
+ */
+export const healthWaitFor = (mode: BackendMode) => ({
+  timeoutMs: mode === "attach" ? Number.POSITIVE_INFINITY : 120_000,
+})
+
+type HealthWait = {
+  timeoutMs?: number
+  everyMs?: number
+  requestMs?: number
+  progressMs?: number
+  progress?: (elapsedMs: number) => void
+  failed?: () => string | null
+  fetch?: typeof globalThis.fetch
+}
+
+/**
+ * Resolves once [url] answers UP, polling every [everyMs], each request dropped after
+ * [requestMs]; says it is still waiting through [progress] every [progressMs]; rejects after
+ * [timeoutMs], or as soon as [failed] names why it never will, such as the backend having exited.
+ */
+export async function waitForHealth(
+  url: string,
+  {
+    timeoutMs = 120_000,
+    everyMs = 250,
+    requestMs = REQUEST_MS,
+    progressMs = 10_000,
+    progress = () => {},
+    failed = () => null,
+    fetch = globalThis.fetch,
+  }: HealthWait = {}
+): Promise<void> {
+  const started = Date.now()
+  let said = started
+  for (;;) {
+    const why = failed()
+    if (why) throw new Error(why)
+    try {
+      const response = await fetch(url, {
+        signal: AbortSignal.timeout(requestMs),
+      })
+      if (response.ok && (await response.json()).status === "UP") return
+    } catch {
+      // Not listening yet, or not answering in time.
+    }
+    const now = Date.now()
+    if (now - started > timeoutMs)
+      throw new Error(
+        `the backend gave no healthy answer at ${url} within ${timeoutMs / 1000}s`
+      )
+    if (now - said >= progressMs) {
+      said = now
+      progress(now - started)
+    }
+    await new Promise((resolve) => setTimeout(resolve, everyMs))
+  }
+}
+
+/**
+ * Starts [java] with [args] as the leader of a process group of its own, so stopping it stops
+ * anything it started too, its output passed on to the shell's.
+ */
+export function spawnBackend(
+  java: string,
+  args: string[],
+  start: typeof spawn = spawn
+): ChildProcess {
+  return start(java, args, {
+    detached: true,
+    stdio: "inherit",
+    env: process.env,
+  })
+}
+
+/** Signals [child]'s whole process group, and the child alone when the group is gone. */
+export function signalGroup(child: ChildProcess, signal: NodeJS.Signals) {
+  if (
+    child.pid === undefined ||
+    child.exitCode !== null ||
+    child.signalCode !== null
+  )
+    return
+  try {
+    process.kill(-child.pid, signal)
+  } catch {
+    child.kill(signal)
+  }
+}
+
+/**
+ * How long the backend has to stop before it is killed: longer than the 20s Spring's graceful
+ * shutdown phase may take (spring.lifecycle.timeout-per-shutdown-phase in the backend's defaults).
+ */
+export const SHUTDOWN_GRACE_MS = 30_000
+
+/** Stops [child]: SIGTERM, which Spring answers with a graceful shutdown, then SIGKILL after [graceMs]. */
+export function stopBackend(
+  child: ChildProcess,
+  graceMs = SHUTDOWN_GRACE_MS
+): Promise<void> {
+  if (child.exitCode !== null || child.signalCode !== null)
+    return Promise.resolve()
+  return new Promise((resolve) => {
+    const kill = setTimeout(() => signalGroup(child, "SIGKILL"), graceMs)
+    child.once("exit", () => {
+      clearTimeout(kill)
+      resolve()
+    })
+    signalGroup(child, "SIGTERM")
+  })
+}
+
+type Abort = {
+  backend: ChildProcess | null
+  stop: (child: ChildProcess) => Promise<void>
+  exit: (code: number) => void
+  log: (line: string) => void
+}
+
+/** Ends a startup that failed with [error]: says why, stops any [backend] it spawned and waits for it, then exits 1. */
+export async function abortStartup(
+  error: unknown,
+  { backend, stop, exit, log }: Abort
+): Promise<void> {
+  log(error instanceof Error ? error.message : String(error))
+  if (backend) await stop(backend)
+  exit(1)
+}
