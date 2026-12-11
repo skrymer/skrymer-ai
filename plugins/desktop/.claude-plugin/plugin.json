@@ -1,0 +1,9 @@
+{
+  "name": "desktop",
+  "version": "0.1.2",
+  "description": "Desktop app pack: an Electron shell around the React SPA, with the Spring Boot backend as a child process on SQLite, hardened, and driven end to end by Playwright.",
+  "author": {
+    "name": "skrymer"
+  },
+  "dependencies": ["core", "react", "kotlin-spring"]
+}

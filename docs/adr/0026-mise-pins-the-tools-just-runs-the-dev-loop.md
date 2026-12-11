@@ -14,7 +14,7 @@ The user chose mise for the tools and just for the commands. mise's own advice i
 - **A root pinning a tool otherwise gets a `mise.toml` of its own.** mise merges every config from the folder it runs in up to the top, and the nearest one naming a tool wins ([mise configuration](https://mise.jdx.dev/configuration.html)). So when setup writes the top's `mise.toml`, it also writes one in each root below the top whose exact pins the top's doesn't hold, pinning only those tools, unless a mise config already sits between the root and the top. A monorepo with one root on Java 21 and another on 25 gets the 21 at the top and the 25 in the second root. Each nested config needs `mise trust` once on a developer's machine; CI trusts them.
 - **Setup writes a `justfile` at the top** ([just](https://just.systems/man/en/)). It has these recipes:
   - The recipe list, which is the default recipe.
-  - `up`, which runs the app in compose, and `reset`, which deletes its local volumes. Both are written only when the top has a compose file.
+  - `up`, which runs the app in compose, and `reset`, which deletes its local volumes. Both are written only when the top has a compose file. A containerless app instead gets an `up` that runs every root's dev recipe at once ([ADR 0031](0031-an-electron-desktop-stack-with-a-kotlin-spring-child-process-backend.md)).
   - One recipe per root, running the root from source with its pack's `dev` command (`./gradlew bootRun`, or the root's package manager's `dev` script).
   - `check`, which runs every root's check, as CI does.
 - **The project owns both files.** Setup writes each only while the project has no file of that kind under any name its tool reads, asdf's `.tool-versions` among mise's. It never rewrites one.

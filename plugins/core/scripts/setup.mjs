@@ -15,7 +15,11 @@
  * is told what it would have run in compose: each dependency, to run embedded or by hand, and each of
  * its variant's dev tools. A project all of whose roots run in no container gets no compose file,
  * monitoring file or production overlay, and its justfile's `up` runs every root's `dev` command at
- * once instead of compose, which needs just 1.42.
+ * once instead of compose, which needs just 1.42. Such a pack may name the variants of the packs
+ * beside it that it can't run (`unsupportedVariants`), which an architecture ADR choosing one is
+ * told by hand. Any pack may give its `dev` further `recipes`, each `{ name, doc, run }`, which the
+ * justfile names after the root's recipe and `up` leaves out, and the runner its root's CI job runs
+ * on (`ciRunsOn`), else ubuntu-latest.
  */
 
 import { spawnSync } from 'node:child_process'
@@ -31,7 +35,7 @@ import { diagramsDoc, diagramsLine, diagramsPath, diagramsTodo } from './archite
 import { MACHINE_HEADING, MISE, missingCommands } from './machine.mjs'
 import { MISE_CONFIGS, JUSTFILES, PARALLEL_JUST, devCommand, devLoopRule, justfile, justfileIn, miseToml, recipeName, rootDisagreements, rootMiseToml } from './dev-loop.mjs'
 import { ADR_DIR, NOT_RECORDED, RECORDED, adrFiles, chosenVariants, existingArchitectureAdr, nextArchitectureAdr, unrecorded } from './architecture-adr.mjs'
-import { CONFIG_PATH, STAGED, availablePacks, loadConfig, loadPack, mergeConfig, packDir, readIn } from './config.mjs'
+import { CONFIG_PATH, STAGED, availablePacks, escapeRegex, loadConfig, loadPack, mergeConfig, packDir, readIn } from './config.mjs'
 
 const PLUGIN_ROOT = join(dirname(fileURLToPath(import.meta.url)), '..')
 const MARKETPLACE = 'skrymer-ai'
@@ -309,6 +313,23 @@ function variantOf(packs, pack, chosen) {
   if (!chosen) return undefined
   const variants = packs.find(({ name }) => name === pack)?.fragment.architectures ?? []
   return chosen[pack] ? variants.find(({ name }) => name === chosen[pack]) : variants.find((each) => each.default)
+}
+
+/**
+ * The steps by hand for each variant the architecture [adr] (`{ path }`, or null) chooses, by its
+ * [chosen] variants (see variantOf), that a pack among the listed [stacks] can't run beside it: a
+ * desktop shell declares `unsupportedVariants: { 'kotlin-spring': { 'event-driven': why } }`, by
+ * the other pack and its variant, saying why. None while the ADR can't be read.
+ */
+function unsupportedVariants(stacks, packs, chosen, adr) {
+  if (!chosen) return []
+  return stacks.flatMap(({ pack }) =>
+    Object.entries(packs.find(({ name }) => name === pack)?.fragment.unsupportedVariants ?? {}).flatMap(([other, refused]) => {
+      const variant = stacks.some((stack) => stack.pack === other) && variantOf(packs, other, chosen)?.name
+      if (!variant || !refused[variant]) return []
+      return [{ path: adr?.path ?? ADR_DIR, todo: `chooses ${other}'s \`${variant}\` variant, which is unsupported on ${pack} for now: ${refused[variant]}. Choose another with /core:architecture.` }]
+    }),
+  )
 }
 
 /**
@@ -651,6 +672,7 @@ function devLoop(projectDir, files, stacks, packs, config, place, containerFiles
   const at = (name) => relative(projectDir, join(place.top, name))
   const roots = []
   const devs = []
+  const extras = []
   const taken = new Set(['default', 'up', 'check', 'reset', ...tools.map(({ recipe }) => recipe.name)])
   for (const { pack, roots: paths } of stacks) {
     const fragment = packs.find(({ name }) => name === pack)?.fragment
@@ -665,6 +687,11 @@ function devLoop(projectDir, files, stacks, packs, config, place, containerFiles
         const profile = profileAt(fragment, root)
         const command = devCommand(profile?.environment ?? {}, chain ? chain.command(fragment.dev.run) : fragment.dev.run)
         devs.push({ name, doc: fragment.dev.doc({ name, files, read: readIn(projectDir) }), dir: top, command, seeds: Boolean(profile?.seeds) })
+        // A further recipe, such as a desktop shell's built app, is named after the root's and left out of up.
+        for (const more of fragment.dev.recipes ?? []) {
+          const named = recipeName(`${name}-${more.name}`, pack, taken)
+          extras.push({ name: named, doc: more.doc, dir: top, command: devCommand(profile?.environment ?? {}, chain ? chain.command(more.run) : more.run) })
+        }
       }
     }
   }
@@ -704,11 +731,15 @@ function devLoop(projectDir, files, stacks, packs, config, place, containerFiles
   if (!ownJust) {
     const compose = containerless ? undefined : COMPOSE_BASES.find((name) => existsSync(join(place.top, name)) || containerFiles[at(name)])
     const checks = (config?.check ?? []).flatMap(({ root, run }) => run.map((command) => ({ dir: fromTop(place.offset, root), command: words(command) })))
-    targets[just] = (before) => before ?? justfile({ compose, devs, tools: tools.map(toolRecipe), checks, seeded: devs.some(({ seeds }) => seeds), parallel: containerless })
+    targets[just] = (before) => before ?? justfile({ compose, devs, extras, tools: tools.map(toolRecipe), checks, seeded: devs.some(({ seeds }) => seeds), parallel: containerless })
   } else {
     const text = readIn(place.top)(ownJust) ?? ''
     for (const tool of tools.map(toolRecipe)) {
       if (!new RegExp(`^${tool.name}\\b[^\\n]*:`, 'm').test(text)) hand.push({ path: just, todo: `add the ${tool.name} recipe, which opens ${tool.title}: ${tool.lines.join(', then ')}.` })
+    }
+    // A pack's further recipe, such as a desktop shell's built app, is named too, as the project's own justfile is never rewritten.
+    for (const extra of extras) {
+      if (!new RegExp(`^${escapeRegex(extra.name)}\\b[^\\n]*:`, 'm').test(text)) hand.push({ path: just, todo: `add the ${extra.name} recipe ("${extra.doc}"): ${extra.dir ? `cd ${extra.dir} && ` : ''}${extra.command}.` })
     }
   }
   return { mise, just, targets }
@@ -1216,13 +1247,17 @@ function pinned(name) {
 /** A job's minutes before GitHub stops it, so a hung build doesn't run for the default six hours. */
 const JOB_TIMEOUT_MINUTES = 30
 
-/** A root's CI job: checkout (with what its pack adds to it), its pack's setup steps, its check, each command a step run in the root, then its pack's steps after the check. */
-function jobLines({ pack, root, run, steps, after = [], checkout = {} }) {
+/**
+ * A root's CI job, on the runner its pack names (`ciRunsOn`, such as a desktop shell's pinned
+ * Ubuntu), else ubuntu-latest: checkout (with what its pack adds to it), its pack's setup steps, its
+ * check, each command a step run in the root, then its pack's steps after the check.
+ */
+function jobLines({ pack, root, run, steps, after = [], checkout = {}, runsOn = 'ubuntu-latest' }) {
   const id = root ? `${pack}-${root.replace(/[^A-Za-z0-9_-]/g, '-')}` : pack
   return [
     `  ${id}:`,
     `    name: ${scalar(`${pack} check${root ? ` in ${root}` : ''}`)}`,
-    '    runs-on: ubuntu-latest',
+    `    runs-on: ${scalar(runsOn)}`,
     `    timeout-minutes: ${JOB_TIMEOUT_MINUTES}`,
     ...(root ? ['    defaults:', '      run:', `        working-directory: ${scalar(root)}`] : []),
     '    steps:',
@@ -1346,7 +1381,7 @@ async function plan(projectDir) {
     // The job installs the tools its root runs, and only those, from the configs mise resolves in the root (https://github.com/jdx/mise-action).
     const tools = [...new Set(rootTools(projectDir, place, fragment, stack.root, chain).map(({ name }) => name))]
     const mise = tools.length ? [{ uses: 'jdx/mise-action', with: { install_args: tools.join(' '), ...(root && { working_directory: root }) } }] : []
-    return { ...stack, root, steps: [...mise, ...install(chain?.ci() ?? []), ...own(fragment?.ci?.(root, read))], after: own(fragment?.ciAfter?.(root, read)), checkout: fragment?.ciCheckout?.(read) ?? {} }
+    return { ...stack, root, steps: [...mise, ...install(chain?.ci() ?? []), ...own(fragment?.ci?.(root, read))], after: own(fragment?.ciAfter?.(root, read)), checkout: fragment?.ciCheckout?.(read) ?? {}, runsOn: fragment?.ciRunsOn }
   })
   const github = config?.tracker.kind === 'github'
   const skipped = jobs.length && config && !github ? [`${place.workflow}: the workflow is GitHub Actions only, and tracker.kind is "${config.tracker.kind}".`] : []
@@ -1363,6 +1398,7 @@ async function plan(projectDir) {
   // The variants the ADR chooses, by pack, parsed once; null while it can't be read, which may choose any.
   const chosen = existing?.unreadable ? null : existing?.text ? chosenVariants(existing.text) : {}
   if (notChosen) hand.push(notChosen)
+  hand.push(...unsupportedVariants(listed, packs, chosen, existing))
   const adr = variants && !existing ? architectureAdr(adrFiles(projectDir), listed, packs) : null
   // The diagrams draw the architecture, so they are planned and judged wherever it is.
   const diagrams = variants ? diagramsPath(projectDir) : null

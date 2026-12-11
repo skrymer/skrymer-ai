@@ -761,9 +761,36 @@ test('tests on SQLite run on files of their own under build/, emptied before eac
   const [sqlite, postgres] = [withWorkflowBuild(SQLITE_BUILD, { database: 'sqlite', pkg: 'dev.skrymer.shop' }), withWorkflowBuild(INITIALIZR_BUILD, SHOP)]
 
   // Then the SQLite build's tests start on an empty build/test-data, which exists, and leave pointing at it to the test classpath, and the PostgreSQL one's tests are left to Testcontainers
-  assert.match(sqlite, /tasks\.test \{\n\tval testData = layout\.buildDirectory\.dir\("test-data"\)\.get\(\)\.asFile\n\tdoFirst \{\n\t\ttestData\.deleteRecursively\(\)\n\t\ttestData\.mkdirs\(\)\n\t\}\n\}/)
+  assert.match(sqlite, /tasks\.test \{\n\tjvmArgs\("--enable-native-access=ALL-UNNAMED"\)\n\tval testData = layout\.buildDirectory\.dir\("test-data"\)\.get\(\)\.asFile\n\tdoFirst \{\n\t\ttestData\.deleteRecursively\(\)\n\t\ttestData\.mkdirs\(\)\n\t\}\n\}/)
   assert.doesNotMatch(sqlite, /systemProperty/)
   assert.doesNotMatch(postgres, /app\.data-dir/)
+})
+
+test('sqlite-jdbc loads its native library with native access granted, under bootRun and the tests, so JDK 25 prints no restricted-method warning', () => {
+  // Given Initializr's build for an app on SQLite, and one on PostgreSQL
+
+  // When the wizard edits each
+  const [sqlite, postgres] = [withWorkflowBuild(SQLITE_BUILD, { database: 'sqlite', pkg: 'dev.skrymer.shop' }), withWorkflowBuild(INITIALIZR_BUILD, SHOP)]
+
+  // Then the SQLite build's bootRun and test tasks enable native access for the unnamed module, and the PostgreSQL one's leave it alone
+  assert.match(sqlite, /tasks\.bootRun \{\n\tjvmArgs\("--enable-native-access=ALL-UNNAMED"\)\n\}/)
+  assert.match(sqlite, /tasks\.test \{\n\tjvmArgs\("--enable-native-access=ALL-UNNAMED"\)\n/)
+  assert.doesNotMatch(postgres, /enable-native-access/)
+})
+
+test('a stack using the backend may set its application properties, which the wizard appends after Initializr\'s', () => {
+  // Given a desktop stack's backend on SQLite, bound to 127.0.0.1 on port 47123
+  const properties = { 'server.address': '127.0.0.1', 'server.port': 47123 }
+  const steps = pack.create.steps({ name: 'shop', database: 'sqlite', group: 'dev.skrymer', properties })
+
+  // When the wizard edits application.properties, and a backend given none does
+  const edited = steps.filter((step) => step.edit === 'src/main/resources/application.properties').reduce((text, step) => step.change(text), 'spring.application.name=shop\n')
+  const plain = pack.create.steps({ name: 'shop', database: 'postgres', group: 'dev.skrymer' }).filter((step) => step.edit === 'src/main/resources/application.properties')
+
+  // Then the given properties follow Initializr's, each on its line, and a backend given none gets no edit for them
+  assert.match(edited, /^spring\.application\.name=shop\n/)
+  assert.match(edited, /\nserver\.address=127\.0\.0\.1\nserver\.port=47123\n$/)
+  assert.deepEqual(plain, [])
 })
 
 test('an embedded database\'s parts come from its own dependency entry, so a second would never get SQLite\'s', () => {

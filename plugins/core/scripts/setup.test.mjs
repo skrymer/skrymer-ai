@@ -4202,3 +4202,68 @@ test('a containerless project names a just older than 1.42, whose justfile\'s pa
   assert.deepEqual(old.filter((line) => line.startsWith('just')), ["just 1.40 is older than 1.42, so the justfile's up can't run its recipes at once under [parallel]: mise install just, or upgrade just (https://just.systems/man/en/packages.html)."])
   assert.deepEqual(current.filter((line) => line.startsWith('just')), [])
 })
+
+test('a pack\'s further dev recipes join the justfile beside its root\'s, each named after the root\'s and run in the root', () => {
+  // Given a desktop app whose shell's pack runs its dev server and, as a further recipe, the built app
+  const script = setupWith({ desktop: "export default { detect: { files: ['electron.vite.config.ts'] }, containerless: true, toolchain: 'node', dev: { run: ['pnpm', 'dev'], doc: () => 'Run the shell', recipes: [{ name: 'built', doc: 'Build every part, then run the built app', run: ['pnpm', 'built'] }] } }\n" })
+  const repo = fixtureRepo({ ...DESKTOP_APP, 'desktop/package.json': JSON.stringify({ devEngines: { packageManager: { name: 'pnpm', version: '^12', onFail: 'ignore' } } }) })
+
+  // When the planner plans
+  const justfile = changeTo(planWith(script, repo), 'justfile').after
+
+  // Then up runs the shell's dev recipe with the others, and the built app has a recipe of its own that up leaves out
+  assert.match(justfile, /\nup: desktop backend frontend\n/)
+  assert.match(justfile, /^# Build every part, then run the built app\ndesktop-built:\n {4}cd desktop && pnpm built$/m)
+})
+
+test('a pack may name the runner its root\'s CI job runs on, and every other job keeps ubuntu-latest', () => {
+  // Given a desktop app whose shell's pack runs its checks on Ubuntu 24.04
+  const script = setupWith({ desktop: "export default { detect: { files: ['electron.vite.config.ts'] }, containerless: true, toolchain: 'node', check: [['pnpm', 'test']], ciRunsOn: 'ubuntu-24.04' }\n" })
+  const repo = fixtureRepo({ ...DESKTOP_APP, 'desktop/package.json': '{}' })
+
+  // When the planner plans the workflow
+  const jobs = changeTo(planWith(script, repo), WORKFLOW).after.split(/\n(?= {2}[\w-]+:\n)/)
+
+  // Then the shell's job runs on ubuntu-24.04, and the backend's on ubuntu-latest
+  assert.match(jobs.find((job) => job.trim().startsWith('desktop-desktop:')), /\n {4}runs-on: ubuntu-24\.04\n/)
+  assert.match(jobs.find((job) => job.trim().startsWith('kotlin-spring-backend:')), /\n {4}runs-on: ubuntu-latest\n/)
+})
+
+test('a containerless shell names a variant it can\'t run as unsupported, on the architecture ADR, and leaves the others be', () => {
+  // Given a desktop app whose shell's pack can't run the backend's event-driven variant, and ADRs choosing it and domain-modules
+  const script = setupWith({ desktop: "export default { detect: { files: ['electron.vite.config.ts'] }, containerless: true, unsupportedVariants: { 'kotlin-spring': { 'event-driven': 'it needs Kafka, which runs in no container here' } } }\n" })
+  const [eventDriven, modules] = ['event-driven', 'domain-modules'].map((variant) => fixtureRepo({ ...DESKTOP_APP, ...chosenAs(variant) }))
+
+  // When the planner plans each
+  const [unsupported, supported] = [eventDriven, modules].map((repo) => planWith(script, repo).hand.filter(({ todo }) => /unsupported/.test(todo)))
+
+  // Then only the event-driven ADR is told the variant is unsupported here, and why
+  assert.deepEqual(unsupported, [{ path: 'docs/adr/0001-architecture.md', todo: 'chooses kotlin-spring\'s `event-driven` variant, which is unsupported on desktop for now: it needs Kafka, which runs in no container here. Choose another with /core:architecture.' }])
+  assert.deepEqual(supported, [])
+})
+
+test('a pack\'s further dev recipe runs under the root\'s dev profile, as its main recipe does', () => {
+  // Given a shell whose pack runs its root under a dev profile's environment, with a further recipe
+  const script = setupWith({ desktop: "export default { detect: { files: ['electron.vite.config.ts'] }, containerless: true, devProfile: () => ({ environment: { APP_MODE: 'dev' } }), dev: { run: ['pnpm', 'dev'], doc: () => 'Run the shell', recipes: [{ name: 'built', doc: 'Run the built app', run: ['pnpm', 'built'] }] } }\n" })
+  const repo = fixtureRepo({ ...DESKTOP_APP })
+
+  // When the planner plans the justfile
+  const justfile = changeTo(planWith(script, repo), 'justfile').after
+
+  // Then both the main recipe and the further one carry the profile's environment
+  assert.match(justfile, /^desktop:\n {4}cd desktop && APP_MODE=dev pnpm dev$/m)
+  assert.match(justfile, /^desktop-built:\n {4}cd desktop && APP_MODE=dev pnpm built$/m)
+})
+
+test('a project\'s own justfile is told by hand of each further dev recipe it lacks, and not of one it has', () => {
+  // Given a shell with a further recipe, in a project with a justfile of its own lacking it, and one having it
+  const script = setupWith({ desktop: "export default { detect: { files: ['electron.vite.config.ts'] }, containerless: true, dev: { run: ['pnpm', 'dev'], doc: () => 'Run the shell', recipes: [{ name: 'built', doc: 'Run the built app', run: ['pnpm', 'built'] }] } }\n" })
+  const [lacking, having] = ['default:\n    @just --list\n', 'desktop-built:\n    cd desktop && pnpm built\n'].map((text) => fixtureRepo({ ...DESKTOP_APP, justfile: text }))
+
+  // When the planner plans each
+  const [told, untold] = [lacking, having].map((repo) => planWith(script, repo).hand.filter(({ path }) => path === 'justfile'))
+
+  // Then only the first is told to add the recipe, with what it runs
+  assert.deepEqual(told, [{ path: 'justfile', todo: 'add the desktop-built recipe ("Run the built app"): cd desktop && pnpm built.' }])
+  assert.deepEqual(untold, [])
+})

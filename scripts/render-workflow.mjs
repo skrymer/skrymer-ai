@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 /**
  * Renders the workflow and the container files `/core:setup` generates for a fixture project with
- * every pack's stack (a Spring Boot root, and a React app with Playwright on pnpm) into `<out>`:
+ * every pack's stack (a Spring Boot root, a React app with Playwright on pnpm, and a desktop shell) into `<out>`:
  * `.github/workflows/skrymer-ai.yml`, so CI can lint it with actionlint and zizmor, and each
  * Dockerfile, `.dockerignore` and compose file, so CI can check the compose files with
  * `docker compose config`, with `prod.env` giving each variable the production overlay requires a
@@ -31,6 +31,11 @@ const FIXTURE = {
   'web/pnpm-lock.yaml': "lockfileVersion: '9.0'\n",
   'web/.nvmrc': '24\n',
   'web/playwright.config.ts': 'export default {}\n',
+  // A desktop shell, nested so its containerless app leaves the others' compose be: its job runs on
+  // the runner its pack names, and lifts AppArmor's restriction for Chromium's sandbox.
+  'app/desktop/electron.vite.config.ts': 'export default {}\n',
+  'app/desktop/package.json': JSON.stringify({ devEngines: { packageManager: { name: 'pnpm', version: '^12', onFail: 'ignore' } }, devDependencies: { electron: '^45.0.0' } }),
+  'app/desktop/pnpm-lock.yaml': "lockfileVersion: '9.0'\n",
 }
 
 const [out] = process.argv.slice(2)
