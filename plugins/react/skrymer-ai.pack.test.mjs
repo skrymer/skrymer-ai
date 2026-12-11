@@ -201,6 +201,28 @@ test('built beside a backend, the starter Vite config proxies /api/ to the backe
   assert.throws(() => withApiProxy('export default {}', { port: 8080 }), /no plugins line/)
 })
 
+test('the starter Vite config proxies /api/ to the host the backend is given, on its port', () => {
+  // Given a backend listening on 127.0.0.1:47001, as a desktop app's does
+  const steps = pack.create.steps({ name: 'shop', api: { host: '127.0.0.1', port: 47001 } })
+
+  // When the starter config is written
+  const config = steps.find(({ write }) => write === 'vite.config.ts').content()
+
+  // Then the dev server proxies /api/ to that host and port
+  assert.match(config, /"\/api\/": "http:\/\/127\.0\.0\.1:47001",/)
+})
+
+test('the starter Vite config proxies /api/ to an IPv6 host in brackets', () => {
+  // Given a backend listening on the IPv6 loopback
+  const steps = pack.create.steps({ name: 'shop', api: { host: '::1', port: 47001 } })
+
+  // When the starter config is written
+  const config = steps.find(({ write }) => write === 'vite.config.ts').content()
+
+  // Then the dev server proxies /api/ to the bracketed address, as a URL needs it
+  assert.match(config, /"\/api\/": "http:\/\/\[::1\]:47001",/)
+})
+
 test('the scaffold\'s lockfile is dropped and releases under a day old held back, so the image\'s pnpm accepts the lockfile', () => {
   // Given the create steps and shadcn's workspace file
   const steps = pack.create.steps({ name: 'shop' })

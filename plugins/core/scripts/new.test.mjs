@@ -5,7 +5,7 @@ import { join } from 'node:path'
 import { tempDir } from './temp-dir.mjs'
 import { spawnSync } from 'node:child_process'
 import { fileURLToPath } from 'node:url'
-import { Cancelled, NewError, apply, askAnswers, buildable, command, creators, githubLogin, gumIsNew, handOff, identity, lacking, missingOnMachine, plan, pluginInstalls, readAnswers, requireFreeRepo, summary } from './new.mjs'
+import { Cancelled, NewError, apply, askAnswers, buildable, command, creators, githubLogin, gumIsNew, handOff, identity, lacking, missingOnMachine, needsOf, plan, pluginInstalls, readAnswers, requireFreeRepo, summary } from './new.mjs'
 import { pathWith } from './server-stubs.mjs'
 
 const emptyDir = () => tempDir('skrymer-new-')
@@ -880,4 +880,197 @@ test('with neither mise nor java the wizard refuses before any step, naming mise
   assert.equal(result.status, 1)
   assert.match(result.stderr, /- java: mise use -g java@temurin-25 \(https:\/\/mise\.jdx\.dev\), or sdk install java 25-tem/)
   assert.deepEqual(readdirSync(dir), [])
+})
+
+test('a typed default may be a promise, worked out from the answers so far', async () => {
+  // Given a pack whose port question suggests a port from the app's name, after probing for a free one
+  const probing = { app: { title: 'App', questions: [{ key: 'port', header: 'Which port?', default: async (_, { name }) => String(47000 + name.length) }], steps: () => [] } }
+  const ask = scripted('app', 'shop', '47004', 'no')
+
+  // When the wizard asks
+  const answers = await askAnswers('/work/shop', probing, ask, { login: async () => '', say: () => {} })
+
+  // Then the port starts as the default the promise gave, and is kept
+  assert.deepEqual(ask.calls[2].slice(-2), ['--value', '47004'])
+  assert.equal(answers.port, '47004')
+})
+
+/** A stand-in stack that builds a shell around the paired UI and API, in frontend/ and backend/, the UI proxying to the port answered, then writes its own file. */
+const shell = {
+  title: 'Shell',
+  uses: [{ pack: 'ui', dir: 'frontend', with: ({ port }) => ({ api: { port } }) }, { pack: 'api', dir: 'backend' }],
+  questions: [{ key: 'port', header: 'Port?' }],
+  steps: () => [{ name: 'Write shell/main.ts', write: 'shell/main.ts', content: () => '' }],
+}
+
+test('a stack that uses other packs builds each in its folder, given what the stack adds, then takes its own steps', () => {
+  // Given a shell using the UI and the API, and answers naming it
+  const packs = { ...paired, shell }
+  const answers = readAnswers(JSON.stringify({ name: 'shop', stacks: ['shell'], database: 'postgres', port: '47001' }), 'a.json', packs)
+
+  // When it is planned, and answers leaving out the API's question are read
+  const steps = plan(emptyDir(), answers, packs)
+  const unanswered = () => readAnswers(JSON.stringify({ name: 'shop', stacks: ['shell'], port: '47001' }), 'a.json', packs)
+
+  // Then the UI is built in frontend/ against the port answered, the API in backend/, neither keeping a repository, then the shell's own step in the root, and the API's question is asked of the shell
+  assert.deepEqual(steps.slice(0, 7).map(({ name, root }) => [name, root]), [
+    ['frontend: Scaffold', 'frontend'],
+    ['frontend: Write a.ts', 'frontend'],
+    ['frontend: Write b.ts', 'frontend'],
+    ["frontend: Leave version control to the project's repository", 'frontend'],
+    ['backend: Scaffold', 'backend'],
+    ["backend: Leave version control to the project's repository", 'backend'],
+    ['Write shell/main.ts', undefined],
+  ])
+  assert.deepEqual(steps[0].run, ['true', 'shop', '47001'])
+  assert.throws(unanswered, /"database" must be one of postgres, mysql/)
+})
+
+test('an answer the stack fixes for a pack it uses is not asked, and an answers file may leave it out but not change it', async () => {
+  // Given a shell that fixes the API's database to MySQL
+  const packs = { ...paired, shell: { ...shell, answers: { database: 'mysql' } } }
+  const ask = scripted('shell', 'shop', '47001', 'no')
+
+  // When it is asked, and read from files without the database and with another
+  const asked = await askAnswers('/work/shop', packs, ask, { say: () => {} })
+  const read = readAnswers(JSON.stringify({ name: 'shop', stacks: ['shell'], port: '47001' }), 'a.json', packs)
+  const changed = () => readAnswers(JSON.stringify({ name: 'shop', stacks: ['shell'], database: 'postgres', port: '47001' }), 'a.json', packs)
+
+  // Then the database is never asked, both answers hold MySQL, and the other database is refused
+  assert.equal(ask.calls.filter((call) => call.includes('Which database?')).length, 0)
+  assert.equal(asked.database, 'mysql')
+  assert.equal(read.database, 'mysql')
+  assert.throws(changed, (error) => error instanceof NewError && error.message === 'a.json: "database" is mysql for Shell, so it can\'t be postgres.')
+})
+
+test('an answer the stack restricts for a pack it uses offers only the choices it allows', async () => {
+  // Given a shell that allows the API only MySQL
+  const packs = { ...paired, shell: { ...shell, answers: { database: ['mysql'] } } }
+  const ask = scripted('shell', 'shop', 'mysql', '47001', 'no')
+
+  // When it is asked, and read from a file naming a database it doesn't allow
+  const answers = await askAnswers('/work/shop', packs, ask, { say: () => {} })
+  const refused = () => readAnswers(JSON.stringify({ name: 'shop', stacks: ['shell'], database: 'postgres', port: '47001' }), 'a.json', packs)
+
+  // Then the database question offers MySQL alone, and PostgreSQL is refused
+  assert.deepEqual(ask.calls.find((call) => call.includes('Which database?')).slice(-1), ['MySQL\tmysql'])
+  assert.equal(answers.database, 'mysql')
+  assert.throws(refused, /"database" must be one of mysql\./)
+})
+
+test('a need applies only when the answers match its `when`, in a pack a stack uses too', () => {
+  // Given an API needing docker unless its database is SQLite, and a shell using it with SQLite fixed
+  const api = { ...paired.api, needs: [{ command: 'curl', install: 'get curl' }, { command: 'docker', install: 'get docker', when: ({ database }) => database !== 'sqlite' }] }
+  const packs = { ...paired, api, shell: { ...shell, answers: { database: 'sqlite' } } }
+
+  // When the needs of the API on PostgreSQL, and of the shell, are listed
+  const [postgres, shelled] = [{ stacks: ['api'], database: 'postgres' }, { stacks: ['shell'], database: 'sqlite' }].map((answers) => needsOf(answers, packs).map(({ command }) => command))
+
+  // Then docker is needed on PostgreSQL, and not by the shell on SQLite, which still needs curl
+  assert.deepEqual(postgres, ['curl', 'docker'])
+  assert.deepEqual(shelled, ['curl'])
+})
+
+test('mise installs what a used pack needs in that pack\'s folder, and the commit runs with it', () => {
+  // Given an API needing Java 25, which mise supplies, used by a shell, on a machine with mise and Java 21
+  const java = { command: 'java', install: 'get a JDK', version: { args: ['-version'], pattern: /version "(\d+)/, exact: 25 }, mise: miseJava[0] }
+  const packs = { ...paired, api: { ...paired.api, needs: [java] }, shell }
+
+  // When the shell is planned
+  const steps = plan(emptyDir(), { name: 'shop', stacks: ['shell'], database: 'postgres', port: '47001', github: 'no' }, packs, '', javaAt(21))
+
+  // Then backend/ installs Java first and its steps run with it, the frontend's don't, and the commit does
+  assert.deepEqual(steps.find(({ run }) => run?.[0] === 'mise').root, 'backend')
+  assert.deepEqual(steps.find(({ name }) => name === 'backend: Scaffold').mise, miseJava)
+  assert.equal(steps.find(({ name }) => name === 'frontend: Scaffold').mise, undefined)
+  assert.deepEqual(steps.find(({ name }) => name === 'Commit').mise, miseJava)
+})
+
+test('a paired stack that uses another pack builds it in a folder inside its own', () => {
+  // Given the UI paired with an API that uses a schema pack, built in its schema/ folder
+  const schema = { title: 'Schema', steps: () => [{ name: 'Write schema.sql', write: 'schema.sql', content: () => '' }] }
+  const packs = { ...paired, schema, api: { ...paired.api, uses: [{ pack: 'schema', dir: 'schema' }] } }
+
+  // When the pair is planned
+  const steps = plan(emptyDir(), { name: 'shop', stacks: ['ui', 'api'], database: 'postgres', github: 'no' }, packs)
+
+  // Then the schema is built in backend/schema/, keeping no repository, before the API's own steps in backend/
+  assert.deepEqual(steps.filter(({ root }) => root?.startsWith('backend')).map(({ name, root }) => [name, root]), [
+    ['backend/schema: Write schema.sql', 'backend/schema'],
+    ["backend/schema: Leave version control to the project's repository", 'backend/schema'],
+    ['backend: Scaffold', 'backend'],
+    ["backend: Leave version control to the project's repository", 'backend'],
+  ])
+})
+
+test('a used pack that uses others builds them in folders inside its own, its questions and needs joining, and a stack built around itself is refused', () => {
+  // Given a desk stack using the shell in app/, the API needing curl, and a UI that uses the desk, closing a loop
+  const api = { ...paired.api, needs: [{ command: 'curl', install: 'get curl' }] }
+  const desk = { title: 'Desk', uses: [{ pack: 'shell', dir: 'app' }], steps: () => [] }
+  const packs = { ...paired, api, shell, desk }
+  const looped = { ...packs, ui: { ...paired.ui, uses: [{ pack: 'desk', dir: 'desk' }] } }
+  const file = (answers) => JSON.stringify({ name: 'shop', stacks: ['desk'], database: 'postgres', ...answers })
+
+  // When the desk is read without the shell's port, then with it and planned, its needs listed, and the loop read
+  const unanswered = () => readAnswers(file({}), 'a.json', packs)
+  const answers = readAnswers(file({ port: '47001' }), 'a.json', packs)
+  const steps = plan(emptyDir(), answers, packs)
+  const loop = () => readAnswers(file({ port: '47001' }), 'a.json', looped)
+
+  // Then the shell's port is asked of the desk, the UI and API are built in app/frontend/ and app/backend/ before the shell in app/, the UI given the port, the API's need joins, and the loop is refused
+  assert.throws(unanswered, /"port" must be text/)
+  assert.deepEqual([...new Set(steps.map(({ root }) => root))].slice(0, 3), ['app/frontend', 'app/backend', 'app'])
+  assert.deepEqual(steps.find(({ name }) => name === 'app: Write shell/main.ts').root, 'app')
+  assert.deepEqual(steps[0].run, ['true', 'shop', '47001'])
+  assert.deepEqual(needsOf(answers, packs).map(({ command }) => command), ['curl'])
+  assert.throws(loop, (error) => error instanceof NewError && error.message === 'desk uses shell uses ui uses desk, so it would be built inside itself.')
+})
+
+/** A desk stack around the shell in app/, the desk fixing [deskAnswers] and the shell [shellAnswers]. */
+const deskWith = (deskAnswers, shellAnswers) => ({ ...paired, shell: { ...shell, answers: shellAnswers }, desk: { title: 'Desk', uses: [{ pack: 'shell', dir: 'app' }], answers: deskAnswers, steps: () => [] } })
+
+test('two stacks fixing one answer differently are refused, and two restrictions offer only the choices both allow', async () => {
+  // Given a desk and its shell fixing the database apart, restricting it apart, one fixing it outside the other's restriction, and both restricting it to MySQL among others
+  const read = (packs) => () => readAnswers(JSON.stringify({ name: 'shop', stacks: ['desk'], database: 'mysql', port: '47001' }), 'a.json', packs)
+  const ask = scripted('desk', 'shop', 'mysql', '47001', 'no')
+
+  // When each is read, and the overlapping restrictions asked
+  const [clash, disjoint, outside] = [deskWith({ database: 'postgres' }, { database: 'mysql' }), deskWith({ database: ['postgres'] }, { database: ['mysql'] }), deskWith({ database: 'postgres' }, { database: ['mysql'] })].map(read)
+  const answers = await askAnswers('/work/shop', deskWith({ database: ['postgres', 'mysql'] }, { database: ['mysql', 'sqlite'] }), ask, { say: () => {} })
+
+  // Then each clash is refused naming both stacks and what they fix, and the overlap offers MySQL alone
+  assert.throws(clash, (error) => error instanceof NewError && error.message === 'Shell and Desk fix "database" as mysql and postgres, which no answer satisfies.')
+  assert.throws(disjoint, (error) => error instanceof NewError && error.message === 'Shell and Desk fix "database" as one of mysql and one of postgres, which no answer satisfies.')
+  assert.throws(outside, (error) => error instanceof NewError && error.message === 'Shell and Desk fix "database" as one of mysql and postgres, which no answer satisfies.')
+  assert.deepEqual(ask.calls.find((call) => call.includes('Which database?')).slice(-1), ['MySQL\tmysql'])
+  assert.equal(answers.database, 'mysql')
+})
+
+test('a restriction on a typed question, or one leaving a choice no option, is refused as the stack\'s mistake', () => {
+  // Given a shell restricting its typed port to a list, and one restricting the API's database to a value it doesn't offer
+  const read = (answers) => () => readAnswers(JSON.stringify({ name: 'shop', stacks: ['shell'], database: 'postgres', port: '47001' }), 'a.json', { ...paired, shell: { ...shell, answers } })
+
+  // When each is read
+  const [typed, none] = [read({ port: ['47001'] }), read({ database: ['sqlite'] })]
+
+  // Then each is refused, naming the stack and the key
+  assert.throws(typed, (error) => error instanceof NewError && error.message === 'Shell restricts "port" to one of 47001, but it is typed in, not chosen.')
+  assert.throws(none, (error) => error instanceof NewError && error.message === 'Shell restricts "database" to one of sqlite, which none of its options is.')
+})
+
+test('a typed default that fails starts from nothing, and one that never reads the login never waits on it', async () => {
+  // Given a port default that rejects, a label default from the name alone, and a login lookup that never ends
+  const fail = async () => {
+    throw new Error('no free port')
+  }
+  const probing = { app: { title: 'App', questions: [{ key: 'port', header: 'Which port?', default: fail }, { key: 'label', header: 'Label?', default: (_, { name }) => name.toUpperCase() }], steps: () => [] } }
+  const ask = scripted('app', 'shop', '47004', 'SHOP', 'no')
+
+  // When the wizard asks
+  const answers = await askAnswers('/work/shop', probing, ask, { login: () => new Promise(() => {}), say: () => {} })
+
+  // Then the port starts empty, the label from the name, and both answers are kept
+  assert.deepEqual(ask.calls[2].slice(-2), ['--value', ''])
+  assert.deepEqual(ask.calls[3].slice(-2), ['--value', 'SHOP'])
+  assert.deepEqual([answers.port, answers.label], ['47004', 'SHOP'])
 })

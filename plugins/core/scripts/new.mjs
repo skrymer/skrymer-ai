@@ -10,10 +10,18 @@
  * The answers name the app, the stacks to build (one, or a frontend with the backend it calls) and
  * any answer their packs ask for: `{ "name": "shop", "stacks": ["react"] }`. A pair is built in two
  * folders named for the packs' compose services, setup then wiring them together. Core knows no stack: each pack that can start one
- * declares `create: { title, why?, withBackend?, needs?, questions?, steps(answers) }` (`withBackend`
+ * declares `create: { title, why?, withBackend?, uses?, answers?, needs?, questions?, steps(answers) }` (`withBackend`
  * the reason shown for a frontend built with a backend): the commands it needs on
  * the machine (with how to install each), the questions it adds, and its steps, which run in order
- * in the root. A need may name, as `mise: { tool, home }`, the mise tool that supplies it and the
+ * in the root. A stack may be built around other packs' stacks: `uses`, each `{ pack, dir, with? }`,
+ * builds that pack's stack in the folder `dir` first, its steps given the answers with what
+ * `with(answers)` adds (such as the `api` a frontend's dev server proxies to), the pack's needs and
+ * questions joining the stack's; a used pack's own `uses` are built in folders inside its `dir`,
+ * and a stack its uses lead back to is refused. Its `answers` fix those packs' answers by key: a
+ * value is never asked, and a list of values restricts a choice to them (a list on a typed question,
+ * or one no option is in, is refused). Two packs fixing a key must agree: values alike, a value the
+ * other's list allows, or lists sharing a value, which only the shared values are offered. A need may apply only `when(answers)` is
+ * true, such as Docker for a database that runs in it. A need may name, as `mise: { tool, home }`, the mise tool that supplies it and the
  * variable naming its home, such as `{ tool: 'java@temurin-25', home: 'JAVA_HOME' }`: on a machine
  * with mise that lacks the command, or has it at another version, the wizard doesn't refuse but plans
  * `mise install <tool>`, which writes no config, as the root's first step, and runs each later step
@@ -21,7 +29,9 @@
  * PATH. A question is a `{ key, header }` that is either a choice, its `options` each a
  * `{ label, value, why? }`, the recommended one first, or typed in, with a `placeholder?`, the
  * `default` it starts from (text, or a function of `{ login }`, the signed-in GitHub user's login as
- * gh gives it, or '' when gh can't name one), a `check(value)` that returns why an answer won't do,
+ * gh gives it, or '' when gh can't name one, and the answers so far, which may return a promise, as
+ * a default that probes the machine does; one that throws or rejects starts from nothing, and one that
+ * never reads the login never waits on it), a `check(value)` that returns why an answer won't do,
  * or nothing (none takes any text), and an `echo(value, answers)` said once it is answered, given
  * the answers so far. A key two stacks ask is asked once, as the first asks it. A step runs a command (`run`), writes a file (`write`,
  * with `content()`), changes one (`edit`, with `change(text)`, and `absent`, the text to start from
@@ -77,11 +87,74 @@ export function buildable(creators) {
   return [...Object.keys(creators).map((stack) => [stack]), ...pairs]
 }
 
-/** The questions [stacks] ask among [creators], in the order the stacks name them; a key two ask is asked once, as the first asks it. */
+/**
+ * The packs [stacks] are built from among [creators]: each stack, after each pack it `uses`, and
+ * each of theirs before them. A stack the packs it uses lead back to, [path] naming the way there, is refused.
+ */
+function partsOf(stacks, creators, path = []) {
+  return stacks.flatMap((stack) => {
+    if (path.includes(stack)) throw new NewError(`${[...path, stack].join(' uses ')}, so it would be built inside itself.`)
+    const used = (creators[stack].uses ?? []).map(({ pack }) => pack)
+    const unknown = used.find((pack) => !creators[pack])
+    if (unknown) throw new NewError(`${stack} uses ${unknown}, which no pack builds.`)
+    return [...partsOf(used, creators, [...path, stack]), stack]
+  })
+}
+
+/** How a fixed answer [value] reads: the value, or the values a choice may take. */
+const shownFix = (value) => (Array.isArray(value) ? `one of ${value.join(', ')}` : value)
+
+/**
+ * [a] and [b], what two packs fix one answer [key] as, `{ value, by }`, taken together: two values
+ * alike, a value the other's values allow, or the values both allow. Anything else is refused,
+ * naming both packs.
+ */
+function bothFix(key, a, b) {
+  const lists = [a.value, b.value].filter(Array.isArray)
+  const values = [a.value, b.value].filter((value) => !Array.isArray(value))
+  const value = values.length ? (values.every((each) => each === values[0]) && lists.every((list) => list.includes(values[0])) ? values[0] : undefined) : a.value.filter((each) => b.value.includes(each))
+  if (value === undefined || (Array.isArray(value) && !value.length)) throw new NewError(`${a.by} and ${b.by} fix "${key}" as ${shownFix(a.value)} and ${shownFix(b.value)}, which no answer satisfies.`)
+  return { value, by: a.by }
+}
+
+/**
+ * The answers [stacks] fix among [creators] (`answers`), the packs they use included, by key: each
+ * `{ value, by }`, the value never asked or the values a choice may take, and the title of the pack fixing it.
+ */
+function fixedOf(stacks, creators) {
+  const fixed = {}
+  for (const pack of new Set(partsOf(stacks, creators))) {
+    for (const [key, value] of Object.entries(creators[pack].answers ?? {})) {
+      const fix = { value, by: creators[pack].title }
+      fixed[key] = fixed[key] ? bothFix(key, fixed[key], fix) : fix
+    }
+  }
+  return fixed
+}
+
+/** The answers [stacks] fix to a value among [creators], which the answers hold without asking. */
+const fixedValues = (stacks, creators) =>
+  Object.fromEntries(Object.entries(fixedOf(stacks, creators)).filter(([, { value }]) => !Array.isArray(value)).map(([key, { value }]) => [key, value]))
+
+/**
+ * The questions [stacks] ask among [creators], those of the packs they use first, in the order the
+ * stacks name them; a key two ask is asked once, as the first asks it. A key a stack fixes to a
+ * value isn't asked, and a choice it restricts offers only the values it allows.
+ */
 function questionsOf(stacks, creators) {
+  const fixed = fixedOf(stacks, creators)
   const questions = new Map()
-  for (const question of stacks.flatMap((stack) => creators[stack].questions ?? [])) if (!questions.has(question.key)) questions.set(question.key, question)
-  return [...questions.values()]
+  for (const question of partsOf(stacks, creators).flatMap((pack) => creators[pack].questions ?? [])) if (!questions.has(question.key)) questions.set(question.key, question)
+  return [...questions.values()].flatMap((question) => {
+    if (!fixed[question.key]) return [question]
+    const { value: allowed, by } = fixed[question.key]
+    if (!Array.isArray(allowed)) return []
+    // A restriction the question can't honour is the stack's mistake, not the user's.
+    if (!question.options) throw new NewError(`${by} restricts "${question.key}" to ${shownFix(allowed)}, but it is typed in, not chosen.`)
+    const options = question.options.filter(({ value }) => allowed.includes(value))
+    if (!options.length) throw new NewError(`${by} restricts "${question.key}" to ${shownFix(allowed)}, which none of its options is.`)
+    return [{ ...question, options }]
+  })
 }
 
 /** The title of [stacks] among [creators]: one stack's, or each joined with a +. */
@@ -119,10 +192,14 @@ export function readAnswers(text, file, creators) {
     }
     asked[key] = answers[key]
   }
+  const fixed = fixedValues(built, creators)
+  for (const [key, value] of Object.entries(fixed)) {
+    if (answers[key] !== undefined && answers[key] !== value) throw new NewError(`${file}: "${key}" is ${value} for ${titleOf(built, creators)}, so it can't be ${answers[key]}.`)
+  }
   // Optional in a file: a run without it stays local.
   const github = answers.github ?? 'no'
   if (!GITHUB.options.some(({ value }) => value === github)) throw new NewError(`${file}: "github" must be one of ${GITHUB.options.map(({ value }) => value).join(', ')}.`)
-  return { name, stacks: built, ...asked, github }
+  return { name, stacks: built, ...fixed, ...asked, github }
 }
 
 /** The user cancelled a question or declined the plan; nothing was written. */
@@ -156,14 +233,58 @@ const choose = (ask, header, options) =>
 export const githubLogin = ({ env = process.env, timeout = 3000 } = {}) =>
   new Promise((done) => execFile('gh', ['api', 'user', '-q', '.login'], { env, timeout, encoding: 'utf8' }, (error, stdout) => done(error ? '' : stdout.trim())))
 
+/** Thrown by a default function reading the login before its lookup is done, so it is called again once it is. */
+const PENDING = Symbol('the GitHub login is still being looked up')
+
 /**
- * A typed [question], asked with [ask] from its default, [context]() giving what a default function
- * takes, until its check passes, each refusal said with [say]. Null is a cancel.
+ * What a default function takes first, from the login [looked] up: `now()`, whose `login` is the
+ * login once the lookup is done and throws PENDING before, and `done()`, waiting on the lookup.
+ * A default that never reads the login never waits on it.
  */
-async function typeIn(ask, { header, placeholder, default: start = '', check = () => undefined }, context, say) {
+function loginContext(looked) {
+  let login
+  looked.then((value) => {
+    login = value
+  })
+  return {
+    now: () => ({
+      get login() {
+        if (login === undefined) throw PENDING
+        return login
+      },
+    }),
+    done: async () => ({ login: await looked }),
+  }
+}
+
+/**
+ * The text a typed question starts from: its default [start], or what the function gives for the
+ * [context] and the [answers] so far. A function that fails gives none, since a default only
+ * saves typing.
+ */
+async function defaultOf(start, context, answers) {
+  if (typeof start !== 'function') return start
+  try {
+    return (await start(context.now(), answers)) ?? ''
+  } catch (error) {
+    if (error !== PENDING) return ''
+  }
+  try {
+    return (await start(await context.done(), answers)) ?? ''
+  } catch {
+    return ''
+  }
+}
+
+/**
+ * A typed [question], asked with [ask] from its default, [context] (loginContext's) giving what a
+ * default function takes first and [answers] the answers so far, until its check passes, each
+ * refusal said with [say]. Null is a cancel.
+ */
+async function typeIn(ask, { header, placeholder, default: start = '', check = () => undefined }, context, say, answers) {
   const input = (value) => ask(['input', '--header', header, ...(placeholder ? ['--placeholder', placeholder] : []), '--value', value])
   // A refused answer is offered again to edit, rather than the default.
-  for (let answer = input(typeof start === 'function' ? start(await context()) : start); answer !== null; answer = input(answer)) {
+  for (let answer = input(await defaultOf(start, context, answers)); answer !== null; answer = input(answer)) {
     const reason = check(answer)
     if (!reason) return answer
     say(`"${answer}" won't do: ${reason}.`)
@@ -198,10 +319,10 @@ export async function askAnswers(projectDir, creators, ask = gum, { login = gith
     name = ask(['input', '--header', 'The app’s name', '--placeholder', 'shop', '--value', guess])
     if (name === null) throw new Cancelled()
   }
-  const context = async () => ({ login: await looked })
-  const asked = {}
+  const context = loginContext(looked)
+  const asked = fixedValues(stacks, creators)
   for (const question of questionsOf(stacks, creators)) {
-    asked[question.key] = question.options ? choose(ask, question.header, question.options) : await typeIn(ask, question, context, say)
+    asked[question.key] = question.options ? choose(ask, question.header, question.options) : await typeIn(ask, question, context, say, { name, stacks, ...asked })
     if (asked[question.key] === null) throw new Cancelled()
     if (question.echo) say(question.echo(asked[question.key], { name, stacks, ...asked }))
   }
@@ -340,8 +461,14 @@ function requireEmpty(projectDir, file) {
 /** Whether the answers [file] sits in [projectDir]. */
 const insideOf = (projectDir, file) => Boolean(file) && resolve(dirname(file)) === resolve(projectDir)
 
-/** What [creator] needs that mise supplies on the [machine], each need's `mise`, `{ tool, home }`. */
-const supplied = (creator, machine) => (creator.needs ?? []).filter((need) => byMise(need, machine)).map(({ mise }) => mise)
+/** What [creator] needs for [answers]: each of its `needs` but one whose `when` the answers don't match. */
+const applicable = (creator, answers) => (creator.needs ?? []).filter((need) => !need.when || need.when(answers))
+
+/** What building the stacks in [answers] needs on the machine among [creators]: each of their packs' needs, the packs they use included, that applies. */
+export const needsOf = (answers, creators) => partsOf(answers.stacks, creators).flatMap((pack) => applicable(creators[pack], answers))
+
+/** What [creator] needs for [answers] that mise supplies on the [machine], each need's `mise`, `{ tool, home }`. */
+const supplied = (creator, machine, answers) => applicable(creator, answers).filter((need) => byMise(need, machine)).map(({ mise }) => mise)
 
 /**
  * [steps], a root's, led by mise installing the [tools] that supply its needs (each `{ tool, home }`),
@@ -355,22 +482,35 @@ function withMise(steps, tools) {
 }
 
 /**
- * The steps that build each stack in [answers], each run with the [tools] mise supplies it: in the root for one stack; for a frontend with a
- * backend, each in a folder named for its compose service, the frontend's given the backend's
- * local port as `api`, for its dev server's proxy, and any repository a scaffolder made in a folder removed.
+ * The steps that build each stack in [answers], each part run with the [tools] mise supplies it (by pack): in the root for one stack; for a frontend with a
+ * backend, each in a folder named for its compose service, the packs it uses in folders inside it,
+ * the frontend's given the backend's local port as `api`, for its dev server's proxy.
  */
 function stackSteps(answers, creators, tools) {
   const { stacks } = answers
-  if (stacks.length === 1) return withMise(creators[stacks[0]].steps(answers), tools[stacks[0]])
+  if (stacks.length === 1) return stepsOf(stacks[0], answers, creators, tools)
   // buildable() puts the frontend first and the backend it calls second.
   const { port } = creators[stacks[1]].service
   if (!Number.isInteger(port)) throw new NewError(`${stacks[1]}'s service names no port for ${stacks[0]} to reach it on.`)
-  return stacks.flatMap((stack, index) => {
-    const { service, steps } = creators[stack]
-    const own = index === 0 ? steps({ ...answers, api: { port } }) : steps(answers)
-    // A scaffolder that makes its own repository (shadcn does) would leave the folder a nested one, staged as a gitlink.
-    const unnested = [...own, { name: "Leave version control to the project's repository", run: ['rm', '-rf', '.git'] }]
-    return withMise(unnested, tools[stack]).map((step) => ({ ...step, root: service.name, name: `${service.name}: ${step.name}` }))
+  return stacks.flatMap((stack, index) => inFolder(creators[stack].service.name, stack, index === 0 ? { ...answers, api: { port } } : answers, creators, tools))
+}
+
+/** The steps that build each pack [stack] `uses` with [answers], each in the entry's `dir`, given the answers with what its `with(answers)` adds. */
+const usedSteps = (stack, answers, creators, tools) => (creators[stack].uses ?? []).flatMap(({ pack, dir, with: given }) => inFolder(dir, pack, { ...answers, ...given?.(answers) }, creators, tools))
+
+/** The steps that build [stack] in the root: each pack it `uses`, then its own steps. */
+const stepsOf = (stack, answers, creators, tools) => [...usedSteps(stack, answers, creators, tools), ...withMise(creators[stack].steps(answers), tools[stack])]
+
+/**
+ * The steps that build [stack] with [answers] in [folder]: each pack it `uses` in a folder inside it,
+ * then its own steps, with the tools mise supplies it, and any repository a scaffolder made there removed.
+ */
+function inFolder(folder, stack, answers, creators, tools) {
+  // A scaffolder that makes its own repository (shadcn does) would leave the folder a nested one, staged as a gitlink.
+  const own = withMise([...creators[stack].steps(answers), { name: "Leave version control to the project's repository", run: ['rm', '-rf', '.git'] }], tools[stack])
+  return [...usedSteps(stack, answers, creators, tools), ...own].map(({ root, name, ...step }) => {
+    const at = root ? `${folder}/${root}` : folder
+    return { ...step, root: at, name: `${at}: ${root ? name.slice(root.length + 2) : name}` }
   })
 }
 
@@ -381,7 +521,7 @@ function stackSteps(answers, creators, tools) {
 export function plan(projectDir, answers, creators, file = '', machine = {}) {
   requireEmpty(projectDir, file)
   const inside = insideOf(projectDir, file)
-  const tools = Object.fromEntries(answers.stacks.map((stack) => [stack, supplied(creators[stack], machine)]))
+  const tools = Object.fromEntries(partsOf(answers.stacks, creators).map((pack) => [pack, supplied(creators[pack], machine, answers)]))
   // The commit's hook runs each root's lint, so it runs with every tool mise supplies.
   const all = [...new Map(Object.values(tools).flat().map((each) => [each.tool, each])).values()]
   return [
@@ -620,8 +760,7 @@ export function missingOnMachine(projectDir, env = process.env) {
 
 /** Throws when the machine lacks what the stack in [answers] needs, or what their GitHub repository needs. */
 function requireMachine(packs, answers, asking) {
-  const needs = answers.stacks.flatMap((stack) => packs[stack].needs ?? [])
-  requireAll([...needs, ...(wantsRepo(answers) ? GITHUB_NEEDS : [])], { asking })
+  requireAll([...needsOf(answers, packs), ...(wantsRepo(answers) ? GITHUB_NEEDS : [])], { asking })
   requireFreeRepo(answers)
 }
 

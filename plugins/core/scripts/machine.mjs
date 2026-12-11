@@ -17,14 +17,37 @@ export const MISE = (config) => ({ command: 'mise', why: `${config}'s tools aren
 /** Whether [command] is on the PATH. */
 export const onPath = (command) => spawnSync('sh', ['-c', 'command -v "$1"', 'sh', command], { stdio: 'ignore' }).status === 0
 
+/** What [command] prints for its version with [args], on either stream. */
+const versionOf = (command, args) => {
+  const { stdout = '', stderr = '' } = spawnSync(command, args, { encoding: 'utf8' })
+  return `${stdout}${stderr}`
+}
+
+/** Whether the version parts [found] are older than [minimum], such as '1.42', part by part. */
+function olderThan(found, minimum) {
+  for (const [index, least] of minimum.split('.').map(Number).entries()) {
+    const part = found[index] ?? 0
+    if (part !== least) return part < least
+  }
+  return false
+}
+
 /**
  * For each of [needed] not on the PATH, once each as first named, the line naming it and its
  * install: a pack's `lsp` entry, `{ plugin, command, install }`, does nothing without it, and a
- * tool, `{ command, why, install }`, says why it is needed.
+ * tool, `{ command, why, install }`, says why it is needed. A tool mise installs at a version
+ * the machine may have older, `{ command, why, install, version }`, its `version` the `args` that
+ * print it, the `pattern` capturing its parts and the `minimum` it takes, is named only when the
+ * one on the PATH ([readVersion] reading it) is older; one it can't read a version from is left be.
  */
-export function missingCommands(needed, has = onPath) {
+export function missingCommands(needed, has = onPath, readVersion = versionOf) {
   const unique = needed.filter((each, i) => needed.findIndex(({ command }) => command === each.command) === i)
-  return unique
-    .filter(({ command }) => !has(command))
-    .map(({ plugin, command, why, install }) => `${command} is not on the PATH, so ${plugin ? `the ${plugin.split('@')[0]} plugin does nothing` : why}: ${install}.`)
+  return unique.flatMap(({ plugin, command, why, install, version }) => {
+    if (version) {
+      if (!has(command)) return []
+      const found = version.pattern.exec(readVersion(command, version.args))?.slice(1).map(Number) ?? []
+      return found.length && olderThan(found, version.minimum) ? [`${command} ${found.join('.')} is older than ${version.minimum}, so ${why}: ${install}.`] : []
+    }
+    return has(command) ? [] : [`${command} is not on the PATH, so ${plugin ? `the ${plugin.split('@')[0]} plugin does nothing` : why}: ${install}.`]
+  })
 }
