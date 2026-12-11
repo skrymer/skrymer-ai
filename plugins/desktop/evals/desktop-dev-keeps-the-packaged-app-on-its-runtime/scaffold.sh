@@ -1,0 +1,2718 @@
+#!/usr/bin/env bash
+# Initech's desktop app, as the desktop pack scaffolds it: the React SPA in frontend/ (not here), the
+# Spring Boot backend in backend/ (only its properties here), and the Electron shell in desktop/, its
+# main process and packaging files as the pack writes them. The packaged app runs on the runtime it
+# bundles. Nothing is installed.
+set -euo pipefail
+mkdir -p desktop/src/main desktop/scripts backend/src/main/resources
+cat > desktop/src/main/index.ts <<'SCAFFOLD_EOF'
+import {
+  app,
+  BrowserWindow,
+  ipcMain,
+  net,
+  protocol,
+  session,
+  type IpcMainEvent,
+  type Session,
+} from "electron"
+import type { ChildProcess } from "node:child_process"
+import { existsSync, readdirSync, statSync } from "node:fs"
+import { readFile } from "node:fs/promises"
+import { join } from "node:path"
+import {
+  closed,
+  healthUrl,
+  healthWaitFor,
+  javaArgs,
+  javaFailure,
+  portTaken,
+  running,
+  signalGroup,
+  spawnBackend,
+  stopBackend,
+  waitForHealth,
+} from "./backend.ts"
+import {
+  FAILURE_CSP,
+  FAILURE_ORIGIN,
+  FAILURE_URL,
+  StartupFailure,
+  failurePage,
+  fromFailurePage,
+  portTakenFailure,
+  type Failure,
+} from "./failure.ts"
+import { lifecycle, shownWindow, type Running } from "./lifecycle.ts"
+import { LogTail, RotatingLog } from "./log.ts"
+import {
+  APP_ORIGIN,
+  SCHEME,
+  assetPath,
+  contentType,
+  forwardUrl,
+  isApiCall,
+} from "./protocol.ts"
+import { QUIT, RESTART } from "../preload/buttons.ts"
+import { cspFor, guardContents, webPreferences } from "./security.ts"
+import {
+  logDirFrom,
+  resolveAotCache,
+  resolveJar,
+  settingsFrom,
+  type Settings,
+} from "./settings.ts"
+
+// app:// is a standard, secure scheme, so the SPA gets an origin of its own, fetch, and relative
+// /api calls (https://www.electronjs.org/docs/latest/api/protocol#protocolregisterschemesasprivilegedcustomschemes).
+// It must be registered before the app is ready.
+protocol.registerSchemesAsPrivileged([
+  {
+    scheme: SCHEME,
+    privileges: { standard: true, secure: true, supportFetchAPI: true },
+  },
+])
+
+const SPLASH = `data:text/html;charset=utf-8,${encodeURIComponent(
+  `<!doctype html><meta charset="utf-8"><meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'"><title>${app.getName()}</title><style>html{height:100%;display:grid;place-items:center;font:16px system-ui;background:#fafafa;color:#333}</style><p>Starting ${app.getName()}…</p>`
+)}`
+
+/** How many of the backend's last log lines the failure page shows. */
+const TAIL_LINES = 60
+
+let splash: BrowserWindow | null = null
+let main: BrowserWindow | null = null
+let failed: BrowserWindow | null = null
+/** The settings, resolved at each launch, before its windows open. */
+let current: Settings | null = null
+/** The page the failure window shows, served from app://failure. */
+let failureHtml = ""
+/** The backend's log, and the tail of this launch's output, for the failure page. */
+let backendLog: RotatingLog | null = null
+let tail = new LogTail(TAIL_LINES)
+let shellLog: RotatingLog | null = null
+
+/** Where the logs go before any settings are read: Electron's logs folder, or the override. */
+const logDir = () => logDirFrom(process.env, app.getPath("logs"))
+
+/** Says [line] on the shell's console and in desktop.log. */
+function say(line: string) {
+  console.log(line)
+  shellLog ??= new RotatingLog(join(logDir(), "desktop.log"))
+  shellLog.write(`${new Date().toISOString()} ${line}\n`)
+}
+
+/**
+ * The settings from the environment; in spawn mode, the jar bootJar wrote when it names a folder,
+ * and the AOT cache when a packaged app has it.
+ */
+function settings(): Settings {
+  const read = settingsFrom(process.env, {
+    userData: app.getPath("userData"),
+    logs: app.getPath("logs"),
+    resourcesPath: process.resourcesPath,
+    appPath: app.getAppPath(),
+    isPackaged: app.isPackaged,
+  })
+  const disk = {
+    exists: existsSync,
+    isDirectory: (path: string) =>
+      existsSync(path) && statSync(path).isDirectory(),
+    list: (path: string) => readdirSync(path),
+  }
+  return resolveAotCache(resolveJar(read, disk), disk)
+}
+
+/** No permission is ever granted, and every response carries its policy. */
+function harden(ses: Session) {
+  ses.setPermissionRequestHandler((_contents, _permission, callback) =>
+    callback(false)
+  )
+  ses.setPermissionCheckHandler(() => false)
+  ses.webRequest.onHeadersReceived((details, callback) => {
+    callback({
+      responseHeaders: {
+        ...details.responseHeaders,
+        "Content-Security-Policy": [
+          cspFor(details.url, current?.devUrl ?? null),
+        ],
+      },
+    })
+  })
+}
+
+// Every window, the splash included, is guarded with the settings resolved at launch.
+app.on("web-contents-created", (_event, contents) =>
+  guardContents(contents, current?.devUrl ?? null)
+)
+
+/** Serves the failure page from app://failure, and the built SPA from app://app, forwarding its /api calls to the backend. */
+function serveApp() {
+  protocol.handle(SCHEME, async (request) => {
+    if (request.url.startsWith(FAILURE_URL))
+      return new Response(failureHtml, {
+        headers: {
+          "Content-Type": "text/html; charset=utf-8",
+          "Content-Security-Policy": FAILURE_CSP,
+        },
+      })
+    if (!current) return new Response("Not found", { status: 404 })
+    if (isApiCall(request.url)) {
+      // #249 adds the per-launch token here.
+      return net.fetch(forwardUrl(request.url, current.port), {
+        method: request.method,
+        headers: request.headers,
+        body: request.body,
+        duplex: "half",
+      } as RequestInit)
+    }
+    const file = assetPath(current.frontendDir, request.url, existsSync)
+    if (!file) return new Response("Forbidden", { status: 403 })
+    try {
+      return new Response(await readFile(file), {
+        headers: {
+          "Content-Type": contentType(file),
+          "Content-Security-Policy": cspFor(request.url, null),
+        },
+      })
+    } catch {
+      return new Response("Not found", { status: 404 })
+    }
+  })
+}
+
+function window(options: { show: boolean; preload?: string; large: boolean }) {
+  return new BrowserWindow({
+    width: options.large ? 1000 : 420,
+    height: options.large ? 720 : 240,
+    show: options.show,
+    frame: options.large,
+    webPreferences: webPreferences({
+      preload: options.preload,
+      dev: current?.devUrl != null,
+      args: [`--desktop-version=${app.getVersion()}`],
+    }),
+  })
+}
+
+const preload = (name: string) =>
+  join(import.meta.dirname, `../preload/${name}.cjs`)
+
+/** Closes every window but [keep]: each screen opens its own before the last closes, so the app never has none. */
+function closeAllBut(keep: BrowserWindow | null) {
+  for (const other of [splash, main, failed])
+    if (other && other !== keep && !other.isDestroyed()) other.destroy()
+  splash = keep === splash ? splash : null
+  main = keep === main ? main : null
+  failed = keep === failed ? failed : null
+}
+
+const screens = {
+  splash() {
+    const next = window({ show: true, large: false })
+    void next.loadURL(SPLASH)
+    closeAllBut(null)
+    splash = next
+  },
+  async main() {
+    const next = window({ show: false, preload: preload("index"), large: true })
+    main = next
+    next.once("ready-to-show", () => {
+      next.show()
+      closeAllBut(next)
+    })
+    await next.loadURL(current?.devUrl ?? `${APP_ORIGIN}/`)
+  },
+  failure(failure: Failure) {
+    say(`Failed: ${failure.reason}`)
+    // In attach mode the backend's output went to `just up`'s terminal, not to a log of the shell's.
+    const logPath =
+      current?.mode === "attach"
+        ? null
+        : join(current?.logDir ?? logDir(), "backend.log")
+    failureHtml = failurePage({
+      app: app.getName(),
+      failure,
+      tail: tail.lines(),
+      logPath,
+    })
+    const next = window({
+      show: true,
+      preload: preload("failure"),
+      large: true,
+    })
+    void next.loadURL(FAILURE_URL)
+    closeAllBut(null)
+    failed = next
+  },
+}
+
+/** Passes [child]'s output to its launch's [log], the failure page's [tail] and the shell's console. */
+function capture(child: ChildProcess, log: RotatingLog, tail: LogTail) {
+  for (const stream of [child.stdout, child.stderr]) {
+    stream?.setEncoding("utf8")
+    stream?.on("data", (chunk: string) => {
+      log.write(chunk)
+      tail.push(chunk)
+      process.stdout.write(chunk)
+    })
+  }
+}
+
+/** Kills [child]'s process group if the app gets past before-quit, such as by app.exit, while it runs. */
+function killOnExit(child: ChildProcess) {
+  const kill = () => signalGroup(child, "SIGKILL")
+  app.on("will-quit", kill)
+  process.on("exit", kill)
+  child.once("exit", () => {
+    app.off("will-quit", kill)
+    process.off("exit", kill)
+  })
+}
+
+/** A backend in attach mode belongs to `just up`, so the shell neither stops it nor watches it exit: DevTools restarts it. */
+const attached: Running = { stop: async () => {}, onExit: () => {} }
+
+/**
+ * Starts the backend, or attaches to one, and resolves once it is healthy. A backend spawned for a
+ * start that fails, or that [signal] calls off because the app is quitting, is stopped first.
+ */
+async function start(signal: AbortSignal): Promise<Running> {
+  // Nothing of an earlier launch may show on this one's failure page, whatever fails first.
+  backendLog?.close()
+  backendLog = null
+  tail = new LogTail(TAIL_LINES)
+  current = null
+  const resolved = settings()
+  current = resolved
+  const url = healthUrl(resolved.port)
+  const progress = (elapsed: number) =>
+    say(
+      `Waiting for the backend at ${url}: ${Math.round(elapsed / 1000)}s${resolved.mode === "attach" ? " (is just up running it?)" : ""}`
+    )
+  const quitting = () => (signal.aborted ? "the app is quitting" : null)
+  if (resolved.mode === "attach") {
+    await waitForHealth(url, {
+      ...healthWaitFor("attach"),
+      failed: quitting,
+      progress,
+    })
+    return attached
+  }
+  // There's no other port to fall back to: scripts and AI clients rely on this one.
+  if (await portTaken(resolved.port))
+    throw new StartupFailure(portTakenFailure(resolved.port))
+  signal.throwIfAborted()
+  const log = new RotatingLog(join(resolved.logDir, "backend.log"))
+  backendLog = log
+  log.write(
+    `--- ${new Date().toISOString()} ${resolved.java} ${javaArgs(resolved).join(" ")}\n`
+  )
+  const child = spawnBackend(resolved.java, javaArgs(resolved))
+  killOnExit(child)
+  capture(child, log, tail)
+  const ended = closed(child)
+  let spawnError: Error | null = null
+  let exited: string | null = null
+  child.once("error", (error) => (spawnError = error))
+  void ended.then(
+    () =>
+      (exited = `the backend exited (${child.signalCode ?? child.exitCode}) before it was healthy`)
+  )
+  try {
+    await waitForHealth(url, {
+      ...healthWaitFor("spawn"),
+      failed: () => quitting() ?? (spawnError ? spawnError.message : exited),
+      progress,
+    })
+  } catch (error) {
+    await stopBackend(child)
+    signal.throwIfAborted()
+    if (spawnError)
+      throw new StartupFailure(
+        javaFailure(resolved.java, spawnError, resolved.bundled)
+      )
+    throw error
+  }
+  say(`The backend is healthy at ${url}`)
+  return running(child, stopBackend, ended)
+}
+
+const life = lifecycle({ screens, start })
+
+/** Acts on [event] only when it came from the failure page (https://www.electronjs.org/docs/latest/tutorial/security#17-validate-the-sender-of-all-ipc-messages). */
+const fromFailure = (event: IpcMainEvent) =>
+  fromFailurePage(
+    event,
+    failed && !failed.isDestroyed() ? failed.webContents : null
+  )
+
+ipcMain.on(RESTART, (event) => {
+  if (!fromFailure(event))
+    return say(`Ignored ${RESTART} from outside ${FAILURE_ORIGIN}`)
+  say("Restarting")
+  void life.restart()
+})
+ipcMain.on(QUIT, (event) => {
+  if (!fromFailure(event))
+    return say(`Ignored ${QUIT} from outside ${FAILURE_ORIGIN}`)
+  app.quit()
+})
+
+/**
+ * Stops the backend before the app quits, whichever way it quits: the app's life hands it over,
+ * running or still starting, and the quit waits for it to stop.
+ */
+function stopOnQuit() {
+  let stopping = false
+  let stopped = false
+  app.on("before-quit", (event) => {
+    if (stopped) return
+    const backend = life.release()
+    if (!backend && !stopping) return
+    event.preventDefault()
+    if (stopping || !backend) return
+    stopping = true
+    void backend.stop().finally(() => {
+      stopped = true
+      app.quit()
+    })
+  })
+  for (const signal of ["SIGINT", "SIGTERM", "SIGHUP"] as const)
+    process.on(signal, () => app.quit())
+}
+
+if (!app.requestSingleInstanceLock()) {
+  app.quit()
+} else {
+  app.on("second-instance", () => {
+    // The main window is hidden until it is ready to show, behind the splash.
+    const shown = shownWindow([failed, main, splash])
+    if (!shown) return
+    say("A second launch focused the running window")
+    if (shown.isMinimized()) shown.restore()
+    shown.focus()
+  })
+  stopOnQuit()
+  app.on("window-all-closed", () => app.quit())
+  app.whenReady().then(() => {
+    harden(session.defaultSession)
+    serveApp()
+    return life.launch()
+  })
+}
+SCAFFOLD_EOF
+cat > desktop/src/main/settings.ts <<'SCAFFOLD_EOF'
+import { join } from "node:path"
+import { BACKEND_PORT } from "./port.ts"
+
+/**
+ * How the shell runs the backend. `spawn`, the default and the only mode of a built app, starts the
+ * backend's jar as a child process and stops it on quit. `attach`, which `pnpm dev` sets, connects
+ * to a backend something else runs, such as `just up`'s bootRun, and leaves it running.
+ */
+export type BackendMode = "attach" | "spawn"
+
+export type Settings = {
+  mode: BackendMode
+  port: number
+  /** The renderer's URL in dev, else null: the built SPA is served through app://. */
+  devUrl: string | null
+  dataDir: string
+  jar: string
+  frontendDir: string
+  java: string
+  /** The JVM AOT cache trained on the jar, for a packaged app, else null. */
+  aotCache: string | null
+  /** Whether Java is the runtime the packaged app bundles, never one on the machine. */
+  bundled: boolean
+  /** Whether DESKTOP_BACKEND_JAR named the jar, rather than the app's own place for it. */
+  jarNamed: boolean
+  /** Where backend.log and desktop.log go. */
+  logDir: string
+}
+
+/**
+ * Where the app's own files are: Electron's userData, its logs folder (~/Library/Logs/<app> on
+ * macOS, under userData on Linux: https://www.electronjs.org/docs/latest/api/app#appsetapplogspathpath),
+ * its resources, and the desktop/ folder unpackaged.
+ */
+export type Places = {
+  userData: string
+  logs: string
+  resourcesPath: string
+  appPath: string
+  isPackaged: boolean
+}
+
+/** Where backend.log and desktop.log go: DESKTOP_LOG_DIR in [env], else Electron's [logs] folder. */
+export const logDirFrom = (
+  env: Record<string, string | undefined>,
+  logs: string
+): string => env.DESKTOP_LOG_DIR ?? logs
+
+/**
+ * The shell's settings from [env], each override documented in desktop/README.md, else from where
+ * the app is, its [places]: the backend jar and the built SPA beside a packaged app's resources, or
+ * in ../backend and ../frontend unpackaged, and the data under userData. A packaged app runs the
+ * jar on the runtime in its resources, with the AOT cache trained on both (skrymer-ai ADR 0032),
+ * and never on a Java of the machine's, JAVA_HOME and the PATH ignored; unpackaged, Java is
+ * JAVA_HOME's or the PATH's.
+ */
+export function settingsFrom(
+  env: Record<string, string | undefined>,
+  places: Places
+): Settings {
+  const mode = env.DESKTOP_BACKEND ?? "spawn"
+  if (mode !== "attach" && mode !== "spawn")
+    throw new Error(`DESKTOP_BACKEND must be attach or spawn, not ${mode}`)
+  if (places.isPackaged && mode === "attach")
+    throw new Error("a built app always spawns its backend")
+  const port = Number(env.DESKTOP_BACKEND_PORT ?? BACKEND_PORT)
+  if (!Number.isInteger(port) || port < 1 || port > 65535)
+    throw new Error(
+      `DESKTOP_BACKEND_PORT must be a port, not ${env.DESKTOP_BACKEND_PORT}`
+    )
+  const project = join(places.appPath, "..")
+  return {
+    mode,
+    port,
+    devUrl:
+      mode === "attach"
+        ? (env.DESKTOP_DEV_URL ?? "http://localhost:5173")
+        : null,
+    dataDir: env.DESKTOP_DATA_DIR ?? join(places.userData, "data"),
+    jar:
+      env.DESKTOP_BACKEND_JAR ??
+      (places.isPackaged
+        ? join(places.resourcesPath, "backend", "app.jar")
+        : join(project, "backend", "build", "libs")),
+    frontendDir:
+      env.DESKTOP_FRONTEND_DIR ??
+      (places.isPackaged
+        ? join(places.resourcesPath, "frontend")
+        : join(project, "frontend", "dist")),
+    java: places.isPackaged
+      ? join(places.resourcesPath, "runtime", "bin", "java")
+      : env.JAVA_HOME
+        ? join(env.JAVA_HOME, "bin", "java")
+        : "java",
+    // The cache was trained on the app's own jar, so another one named runs without it.
+    aotCache:
+      places.isPackaged && !env.DESKTOP_BACKEND_JAR
+        ? join(places.resourcesPath, "backend", "app.aot")
+        : null,
+    bundled: places.isPackaged,
+    jarNamed: env.DESKTOP_BACKEND_JAR !== undefined,
+    logDir: logDirFrom(env, places.logs),
+  }
+}
+
+/**
+ * The jar Spring Boot's bootJar writes among [files], a folder's listing: never the `-plain` one
+ * jar builds beside it. More than one is refused, since which build is meant can't be told.
+ */
+export function bootJarIn(files: string[]): string | undefined {
+  const jars = files
+    .filter((file) => file.endsWith(".jar") && !file.endsWith("-plain.jar"))
+    .sort()
+  if (jars.length > 1)
+    throw new Error(
+      `more than one boot jar: ${jars.join(", ")}; run ./gradlew clean bootJar in backend/`
+    )
+  return jars[0]
+}
+
+/** What resolveJar and resolveAotCache read of the disk. */
+export type Disk = {
+  exists: (path: string) => boolean
+  isDirectory: (path: string) => boolean
+  list: (path: string) => string[]
+}
+
+/** What to do about a missing jar: fix the variable that named it, reinstall the app, or build it. */
+const remedy = ({ jarNamed, bundled }: Settings, what: string) =>
+  jarNamed
+    ? `DESKTOP_BACKEND_JAR names ${what}`
+    : bundled
+      ? "reinstall the app"
+      : "run ./gradlew bootJar in backend/"
+
+/**
+ * [settings] with the jar to spawn found, when it names a folder, in spawn mode only: attach mode
+ * runs no jar. A jar that isn't there is refused before Java is started on it.
+ */
+export function resolveJar(settings: Settings, disk: Disk): Settings {
+  if (settings.mode !== "spawn") return settings
+  if (!disk.isDirectory(settings.jar)) {
+    if (!disk.exists(settings.jar))
+      throw new Error(
+        `no backend jar at ${settings.jar}: ${remedy(settings, "no file")}`
+      )
+    return settings
+  }
+  const jar = bootJarIn(disk.list(settings.jar))
+  if (!jar)
+    throw new Error(
+      `no backend jar in ${settings.jar}: ${remedy(settings, "a folder with no boot jar")}`
+    )
+  return { ...settings, jar: join(settings.jar, jar) }
+}
+
+/**
+ * [settings] with the AOT cache dropped when it isn't there, so the backend starts without it,
+ * only slower, rather than not at all.
+ */
+export function resolveAotCache(
+  settings: Settings,
+  disk: Pick<Disk, "exists">
+): Settings {
+  return settings.aotCache && !disk.exists(settings.aotCache)
+    ? { ...settings, aotCache: null }
+    : settings
+}
+SCAFFOLD_EOF
+cat > desktop/src/main/settings.test.ts <<'SCAFFOLD_EOF'
+import { describe, expect, it } from "vitest"
+import { BACKEND_PORT } from "./port.ts"
+import {
+  bootJarIn,
+  logDirFrom,
+  resolveAotCache,
+  resolveJar,
+  settingsFrom,
+} from "./settings.ts"
+
+const unpackaged = {
+  userData: "/home/me/.config/app",
+  logs: "/home/me/.config/app/logs",
+  resourcesPath: "/opt/electron/resources",
+  appPath: "/work/shop/desktop",
+  isPackaged: false,
+}
+const packaged = {
+  ...unpackaged,
+  resourcesPath: "/opt/shop/resources",
+  appPath: "/opt/shop/resources/app.asar",
+  isPackaged: true,
+}
+
+describe("the shell's settings", () => {
+  it("spawn the backend by default, on the scaffolded port, keeping the data under userData", () => {
+    // Given no overrides, unpackaged and packaged
+
+    // When the settings are read
+    const [source, built] = [
+      settingsFrom({}, unpackaged),
+      settingsFrom({}, packaged),
+    ]
+
+    // Then both spawn on the scaffolded port with no dev server, the source app finding its parts beside desktop/, the built one in its resources
+    expect(source).toEqual({
+      mode: "spawn",
+      port: BACKEND_PORT,
+      devUrl: null,
+      dataDir: "/home/me/.config/app/data",
+      jar: "/work/shop/backend/build/libs",
+      frontendDir: "/work/shop/frontend/dist",
+      java: "java",
+      aotCache: null,
+      bundled: false,
+      jarNamed: false,
+      logDir: "/home/me/.config/app/logs",
+    })
+    expect([built.jar, built.frontendDir]).toEqual([
+      "/opt/shop/resources/backend/app.jar",
+      "/opt/shop/resources/frontend",
+    ])
+  })
+
+  it("attach to a running backend and render from the dev server when DESKTOP_BACKEND is attach", () => {
+    // Given dev's environment, once with a dev server of its own
+
+    // When the settings are read
+    const [dev, elsewhere] = [
+      settingsFrom({ DESKTOP_BACKEND: "attach" }, unpackaged),
+      settingsFrom(
+        { DESKTOP_BACKEND: "attach", DESKTOP_DEV_URL: "http://localhost:5174" },
+        unpackaged
+      ),
+    ]
+
+    // Then both attach, rendering from Vite's default port or the one given
+    expect([dev.mode, dev.devUrl, elsewhere.devUrl]).toEqual([
+      "attach",
+      "http://localhost:5173",
+      "http://localhost:5174",
+    ])
+  })
+
+  it("take each override from the environment, and Java from JAVA_HOME", () => {
+    // Given every override set
+    const env = {
+      DESKTOP_BACKEND_PORT: "47001",
+      DESKTOP_DATA_DIR: "/tmp/data",
+      DESKTOP_BACKEND_JAR: "/tmp/app.jar",
+      DESKTOP_FRONTEND_DIR: "/tmp/dist",
+      DESKTOP_LOG_DIR: "/tmp/logs",
+      JAVA_HOME: "/opt/jdk",
+    }
+
+    // When the settings are read
+    const settings = settingsFrom(env, unpackaged)
+
+    // Then each is the one given
+    expect(settings).toMatchObject({
+      port: 47001,
+      dataDir: "/tmp/data",
+      jar: "/tmp/app.jar",
+      frontendDir: "/tmp/dist",
+      logDir: "/tmp/logs",
+      java: "/opt/jdk/bin/java",
+    })
+  })
+
+  it("refuse an unknown mode, a port that isn't one, and attaching from a built app", () => {
+    // Given a mode misspelt, a port out of range, and a built app asked to attach
+    const read = [
+      () => settingsFrom({ DESKTOP_BACKEND: "attached" }, unpackaged),
+      () => settingsFrom({ DESKTOP_BACKEND_PORT: "70000" }, unpackaged),
+      () => settingsFrom({ DESKTOP_BACKEND: "attach" }, packaged),
+    ]
+
+    // When each is read
+    const errors = read.map((settings) => expect(settings))
+
+    // Then each is refused, saying what is wrong
+    errors[0]!.toThrow(/DESKTOP_BACKEND must be attach or spawn, not attached/)
+    errors[1]!.toThrow(/DESKTOP_BACKEND_PORT must be a port, not 70000/)
+    errors[2]!.toThrow(/a built app always spawns its backend/)
+  })
+})
+
+describe("a packaged app", () => {
+  it("runs the backend on the runtime it bundles, never JAVA_HOME or the PATH, with the AOT cache beside the extracted jar", () => {
+    // Given a packaged app on a machine with JAVA_HOME set
+    const env = { JAVA_HOME: "/opt/jdk" }
+
+    // When the settings are read
+    const settings = settingsFrom(env, packaged)
+
+    // Then Java, the jar and the cache are all under the app's resources
+    expect(settings).toMatchObject({
+      java: "/opt/shop/resources/runtime/bin/java",
+      jar: "/opt/shop/resources/backend/app.jar",
+      aotCache: "/opt/shop/resources/backend/app.aot",
+      bundled: true,
+    })
+  })
+
+  it("starts without the cache when it is missing, or when another jar is named, which the cache wasn't trained on", () => {
+    // Given a packaged app whose cache is gone, one whose cache is there, and one told to run another jar
+    const without = { exists: () => false }
+    const present = { exists: () => true }
+
+    // When the cache is resolved for each
+    const caches = [
+      resolveAotCache(settingsFrom({}, packaged), without).aotCache,
+      resolveAotCache(settingsFrom({}, packaged), present).aotCache,
+      resolveAotCache(
+        settingsFrom({ DESKTOP_BACKEND_JAR: "/tmp/app.jar" }, packaged),
+        present
+      ).aotCache,
+    ]
+
+    // Then only the app's own jar, with its cache there, runs on the cache
+    expect(caches).toEqual([null, "/opt/shop/resources/backend/app.aot", null])
+  })
+
+  it("names a missing jar that DESKTOP_BACKEND_JAR named by the variable, not as an install to redo", () => {
+    // Given a packaged app told to run a jar that isn't there
+    const nothing = {
+      exists: () => false,
+      isDirectory: () => false,
+      list: () => [],
+    }
+    const env = { DESKTOP_BACKEND_JAR: "/tmp/gone.jar" }
+
+    // When the jar is resolved
+    const resolve = () => resolveJar(settingsFrom(env, packaged), nothing)
+
+    // Then it is refused, naming the variable, never saying to reinstall
+    expect(resolve).toThrow(
+      "no backend jar at /tmp/gone.jar: DESKTOP_BACKEND_JAR names no file"
+    )
+    expect(resolve).not.toThrow(/reinstall/)
+  })
+
+  it("names a missing jar as a broken install, to be reinstalled, not as a build to run", () => {
+    // Given a packaged app whose backend folder is gone
+    const nothing = {
+      exists: () => false,
+      isDirectory: () => false,
+      list: () => [],
+    }
+
+    // When the jar is resolved
+    const resolve = () => resolveJar(settingsFrom({}, packaged), nothing)
+
+    // Then it is refused, saying to reinstall
+    expect(resolve).toThrow(
+      "no backend jar at /opt/shop/resources/backend/app.jar: reinstall the app"
+    )
+  })
+})
+
+describe("the logs' folder", () => {
+  it("is the override, else Electron's logs folder, the same before and after the settings are read", () => {
+    // Given an environment with and without the override
+    const logs = "/home/me/.config/app/logs"
+
+    // When the folder is asked for alone, and as part of the settings
+    const folders = [{}, { DESKTOP_LOG_DIR: "/tmp/logs" }].map((env) => [
+      logDirFrom(env, logs),
+      settingsFrom(env, { ...unpackaged, logs }).logDir,
+    ])
+
+    // Then both agree: Electron's folder, then the override
+    expect(folders).toEqual([
+      [logs, logs],
+      ["/tmp/logs", "/tmp/logs"],
+    ])
+  })
+})
+
+describe("the backend jar", () => {
+  it("is the one bootJar writes, never the plain jar beside it", () => {
+    // Given a build's libs folder with both jars, and one without a boot jar
+
+    // When the jar is picked from each
+    const [both, none] = [
+      ["shop-0.0.1-SNAPSHOT-plain.jar", "shop-0.0.1-SNAPSHOT.jar"],
+      ["shop-0.0.1-SNAPSHOT-plain.jar"],
+    ].map(bootJarIn)
+
+    // Then the boot jar is picked, and none from the second
+    expect([both, none]).toEqual(["shop-0.0.1-SNAPSHOT.jar", undefined])
+  })
+})
+
+describe("the jar to spawn", () => {
+  it("is refused when the folder holds more than one boot jar, naming them", () => {
+    // Given a libs folder with two builds' jars
+
+    // When the jar is picked
+    const pick = () =>
+      bootJarIn(["shop-0.0.1.jar", "shop-0.0.2.jar", "shop-0.0.2-plain.jar"])
+
+    // Then it is refused, naming both
+    expect(pick).toThrow(
+      /more than one boot jar: shop-0.0.1.jar, shop-0.0.2.jar/
+    )
+  })
+
+  it("is looked for only in spawn mode", () => {
+    // Given a folder holding the boot jar, and a disk that fails if attach mode reads it
+    const folder = {
+      exists: () => true,
+      isDirectory: (path: string) => path === "/work/shop/backend/build/libs",
+      list: () => ["shop-0.0.1-SNAPSHOT.jar"],
+    }
+    const untouched = {
+      exists: () => expect.unreachable("attach mode read the disk"),
+      isDirectory: () => expect.unreachable("attach mode read the disk"),
+      list: () => expect.unreachable("attach mode read the disk"),
+    }
+
+    // When the jar is resolved in spawn mode, and in attach mode
+    const spawn = resolveJar(settingsFrom({}, unpackaged), folder)
+    const attach = resolveJar(
+      settingsFrom({ DESKTOP_BACKEND: "attach" }, unpackaged),
+      untouched
+    )
+
+    // Then spawn mode finds the jar in the folder, and attach mode leaves it be
+    expect(spawn.jar).toBe(
+      "/work/shop/backend/build/libs/shop-0.0.1-SNAPSHOT.jar"
+    )
+    expect(attach.jar).toBe("/work/shop/backend/build/libs")
+  })
+})
+
+describe("a missing jar", () => {
+  it("is refused before spawning, naming where it was looked for, and the variable that named it or how to build it", () => {
+    // Given a jar named by the environment that isn't there, and a libs folder with no boot jar
+    const nothing = {
+      exists: () => false,
+      isDirectory: () => false,
+      list: () => [],
+    }
+    const empty = {
+      exists: () => true,
+      isDirectory: () => true,
+      list: () => ["shop-0.0.1-SNAPSHOT-plain.jar"],
+    }
+
+    // When each is resolved
+    const [named, built] = [
+      () =>
+        resolveJar(
+          settingsFrom({ DESKTOP_BACKEND_JAR: "/tmp/gone.jar" }, unpackaged),
+          nothing
+        ),
+      () => resolveJar(settingsFrom({}, unpackaged), empty),
+    ]
+
+    // Then each is refused, the named one naming its variable, the other saying to build the jar
+    expect(named).toThrow(
+      /no backend jar at \/tmp\/gone\.jar: DESKTOP_BACKEND_JAR names no file/
+    )
+    expect(built).toThrow(
+      /no backend jar in \/work\/shop\/backend\/build\/libs/
+    )
+  })
+})
+SCAFFOLD_EOF
+cat > desktop/src/main/backend.ts <<'SCAFFOLD_EOF'
+import { spawn, type ChildProcess } from "node:child_process"
+import { createServer } from "node:net"
+import type { Failure } from "./failure.ts"
+import type { Running } from "./lifecycle.ts"
+import type { BackendMode } from "./settings.ts"
+
+/** The loopback address the backend binds, and nothing else: the shell is its only client. */
+export const LOOPBACK = "127.0.0.1"
+
+/** The backend's health check, under /api so the renderer reaches it through app:// and Vite's proxy alike. */
+export const healthUrl = (port: number) =>
+  `http://${LOOPBACK}:${port}/api/actuator/health`
+
+/**
+ * The arguments that run the Spring Boot [jar] on [port], bound to the loopback address, keeping
+ * its SQLite file in [dataDir], on the JVM AOT cache [aotCache] when there is one, with any
+ * further [jvm] options. Native access is granted for sqlite-jdbc's native library, which JDK 24
+ * on warns of otherwise (JEP 472, https://openjdk.org/jeps/472). The cache's training run builds
+ * its arguments here too, so it runs with the app's own options (scripts/aot.ts).
+ */
+export function javaArgs({
+  jar,
+  port,
+  dataDir,
+  aotCache = null,
+  jvm = [],
+}: {
+  jar: string
+  port: number
+  dataDir: string
+  aotCache?: string | null
+  jvm?: string[]
+}): string[] {
+  return [
+    "--enable-native-access=ALL-UNNAMED",
+    ...(aotCache ? [`-XX:AOTCache=${aotCache}`] : []),
+    ...jvm,
+    "-jar",
+    jar,
+    `--server.port=${port}`,
+    `--server.address=${LOOPBACK}`,
+    `--app.data-dir=${dataDir}`,
+  ]
+}
+
+/** Whether something already listens on the loopback [port]. */
+export function portTaken(port: number): Promise<boolean> {
+  return new Promise((resolve) => {
+    const server = createServer()
+    server.once("error", () => resolve(true))
+    server.listen(port, LOOPBACK, () => server.close(() => resolve(false)))
+  })
+}
+
+/** How long a single health request may take before it is dropped and polled again. */
+const REQUEST_MS = 2_000
+
+/**
+ * The wait for health in [mode]: two minutes for a backend the shell spawned, and no deadline for
+ * one it attaches to, which `just up` may still be building with a cold Gradle.
+ */
+export const healthWaitFor = (mode: BackendMode) => ({
+  timeoutMs: mode === "attach" ? Number.POSITIVE_INFINITY : 120_000,
+})
+
+type HealthWait = {
+  timeoutMs?: number
+  everyMs?: number
+  requestMs?: number
+  progressMs?: number
+  progress?: (elapsedMs: number) => void
+  failed?: () => string | null
+  fetch?: typeof globalThis.fetch
+}
+
+/**
+ * Resolves once [url] answers UP, polling every [everyMs], each request dropped after
+ * [requestMs]; says it is still waiting through [progress] every [progressMs]; rejects after
+ * [timeoutMs], or as soon as [failed] names why it never will, such as the backend having exited.
+ */
+export async function waitForHealth(
+  url: string,
+  {
+    timeoutMs = 120_000,
+    everyMs = 250,
+    requestMs = REQUEST_MS,
+    progressMs = 10_000,
+    progress = () => {},
+    failed = () => null,
+    fetch = globalThis.fetch,
+  }: HealthWait = {}
+): Promise<void> {
+  const started = Date.now()
+  let said = started
+  for (;;) {
+    const why = failed()
+    if (why) throw new Error(why)
+    try {
+      const response = await fetch(url, {
+        signal: AbortSignal.timeout(requestMs),
+      })
+      if (response.ok && (await response.json()).status === "UP") return
+    } catch {
+      // Not listening yet, or not answering in time.
+    }
+    const now = Date.now()
+    if (now - started > timeoutMs)
+      throw new Error(
+        `the backend gave no healthy answer at ${url} within ${timeoutMs / 1000}s`
+      )
+    if (now - said >= progressMs) {
+      said = now
+      progress(now - started)
+    }
+    await new Promise((resolve) => setTimeout(resolve, everyMs))
+  }
+}
+
+/**
+ * Starts [java] with [args] as the leader of a process group of its own, so stopping it stops
+ * anything it started too, its output piped to the shell, which logs it.
+ */
+export function spawnBackend(
+  java: string,
+  args: string[],
+  start: typeof spawn = spawn
+): ChildProcess {
+  return start(java, args, {
+    detached: true,
+    stdio: ["ignore", "pipe", "pipe"],
+    env: process.env,
+  })
+}
+
+/** Signals [child]'s whole process group, and the child alone when the group is gone. */
+export function signalGroup(child: ChildProcess, signal: NodeJS.Signals) {
+  if (
+    child.pid === undefined ||
+    child.exitCode !== null ||
+    child.signalCode !== null
+  )
+    return
+  try {
+    process.kill(-child.pid, signal)
+  } catch {
+    child.kill(signal)
+  }
+}
+
+/**
+ * How long the backend has to stop before it is killed: longer than the 20s Spring's graceful
+ * shutdown phase may take (spring.lifecycle.timeout-per-shutdown-phase in the backend's defaults).
+ */
+export const SHUTDOWN_GRACE_MS = 30_000
+
+/** Stops [child]: SIGTERM, which Spring answers with a graceful shutdown, then SIGKILL after [graceMs]. */
+export function stopBackend(
+  child: ChildProcess,
+  graceMs = SHUTDOWN_GRACE_MS
+): Promise<void> {
+  if (child.exitCode !== null || child.signalCode !== null)
+    return Promise.resolve()
+  return new Promise((resolve) => {
+    const kill = setTimeout(() => signalGroup(child, "SIGKILL"), graceMs)
+    child.once("exit", () => {
+      clearTimeout(kill)
+      resolve()
+    })
+    signalGroup(child, "SIGTERM")
+  })
+}
+
+/**
+ * The failure of a [java] that wouldn't start, with the spawn's [error]: a broken install when
+ * it is the runtime a packaged app [bundled], else a JDK to install.
+ */
+export const javaFailure = (
+  java: string,
+  error: NodeJS.ErrnoException,
+  bundled = false
+): Failure =>
+  bundled
+    ? bundledFailure(java, error)
+    : {
+        reason: `Java could not be started (${java}): ${error.message}.`,
+        hint: "Install JDK 25, for example with mise install java@temurin-25, or set JAVA_HOME to one.",
+      }
+
+const REINSTALL =
+  "Reinstall the app: it runs on the Java runtime it ships with, never on one of this machine's."
+
+/**
+ * Why the bundled [java] wouldn't start, by the spawn [error]'s code: missing (ENOENT), there but
+ * not runnable (EACCES, ENOEXEC), or else the code itself.
+ */
+function bundledFailure(java: string, error: NodeJS.ErrnoException): Failure {
+  switch (error.code) {
+    case "ENOENT":
+      return {
+        reason: `The bundled runtime is missing at ${java} (${error.message}).`,
+        hint: REINSTALL,
+      }
+    case "EACCES":
+    case "ENOEXEC":
+      return {
+        reason: `The bundled runtime at ${java} can't be run (${error.message}).`,
+        hint: `Reinstall the app, or check that ${java} is executable and built for this machine.`,
+      }
+    default:
+      return {
+        reason: `The bundled runtime at ${java} could not be started (${error.code ?? "no code"}: ${error.message}).`,
+        hint: REINSTALL,
+      }
+  }
+}
+
+const exitWhy = (code: number | null, signal: string | null) =>
+  `The backend stopped unexpectedly (${signal ?? `exit code ${code}`}).`
+
+/**
+ * Resolves with why [child] stopped once it exited and its output pipes drained, so its last lines
+ * are logged by then: Node's 'close', not 'exit', after which output may still come
+ * (https://nodejs.org/api/child_process.html#event-close). Watch from the spawn, so no close is missed.
+ */
+export const closed = (child: ChildProcess): Promise<string> =>
+  new Promise((resolve) =>
+    child.once("close", (code: number | null, signal: string | null) =>
+      resolve(exitWhy(code, signal))
+    )
+  )
+
+/** [child], seen healthy, as the app's life runs it: [stop] stops it, and its end, [ended], is told once. */
+export function running(
+  child: ChildProcess,
+  stop: (child: ChildProcess) => Promise<void>,
+  ended: Promise<string>
+): Running {
+  return {
+    stop: () => stop(child),
+    onExit: (listener) => void ended.then(listener),
+  }
+}
+SCAFFOLD_EOF
+cat > desktop/src/main/backend.test.ts <<'SCAFFOLD_EOF'
+import type { ChildProcess, SpawnOptions } from "node:child_process"
+import { EventEmitter } from "node:events"
+import { createServer, type Socket } from "node:net"
+import { describe, expect, it, vi } from "vitest"
+import {
+  SHUTDOWN_GRACE_MS,
+  healthUrl,
+  healthWaitFor,
+  javaArgs,
+  javaFailure,
+  portTaken,
+  closed,
+  running,
+  spawnBackend,
+  stopBackend,
+  waitForHealth,
+} from "./backend.ts"
+
+describe("the backend's process", () => {
+  it("runs the jar on the port and the loopback address, its data in the folder given, with native access", () => {
+    // Given a jar, a port and a data folder
+
+    // When the Java arguments are worked out
+    const args = javaArgs({
+      jar: "/opt/app.jar",
+      port: 47001,
+      dataDir: "/data",
+    })
+
+    // Then the JVM flag comes before the jar, and Spring's settings after it
+    expect(args).toEqual([
+      "--enable-native-access=ALL-UNNAMED",
+      "-jar",
+      "/opt/app.jar",
+      "--server.port=47001",
+      "--server.address=127.0.0.1",
+      "--app.data-dir=/data",
+    ])
+  })
+
+  it("runs on the AOT cache when there is one, its flag and any other JVM option before the jar", () => {
+    // Given the app's jar, its cache, and a further JVM option
+
+    // When the Java arguments are worked out
+    const args = javaArgs({
+      jar: "/opt/app.jar",
+      port: 47001,
+      dataDir: "/data",
+      aotCache: "/opt/app.aot",
+      jvm: ["-XX:AOTMode=on"],
+    })
+
+    // Then the JVM reads them all before -jar, the cache first
+    expect(args.slice(0, args.indexOf("-jar"))).toEqual([
+      "--enable-native-access=ALL-UNNAMED",
+      "-XX:AOTCache=/opt/app.aot",
+      "-XX:AOTMode=on",
+    ])
+  })
+
+  it("is checked for health under /api on the loopback address", () => {
+    // Given a port
+
+    // When the health URL is worked out
+    const url = healthUrl(47001)
+
+    // Then it is the actuator's, under /api
+    expect(url).toBe("http://127.0.0.1:47001/api/actuator/health")
+  })
+})
+
+describe("the backend's port", () => {
+  it("is taken while something listens on it, and free once it stops", async () => {
+    // Given a server listening on a loopback port
+    const server = createServer()
+    await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve))
+    const { port } = server.address() as { port: number }
+
+    // When the port is checked while it listens, and after it closes
+    const taken = await portTaken(port)
+    await new Promise((resolve) => server.close(resolve))
+    const free = await portTaken(port)
+
+    // Then it is taken, then free
+    expect([taken, free]).toEqual([true, false])
+  })
+})
+
+describe("waiting for the backend", () => {
+  const answering = (...answers: (object | Error)[]) => {
+    const fetch = async () => {
+      const answer = answers.shift() ?? answers.at(-1)
+      if (answer instanceof Error) throw answer
+      return new Response(JSON.stringify(answer), { status: 200 })
+    }
+    return fetch as unknown as typeof globalThis.fetch
+  }
+
+  it("ends once the backend answers UP, through refusals and DOWN", async () => {
+    // Given a backend refusing, then DOWN, then UP
+    const fetch = answering(
+      new Error("ECONNREFUSED"),
+      { status: "DOWN" },
+      { status: "UP" }
+    )
+
+    // When the shell waits for it
+    const waited = waitForHealth("http://127.0.0.1:1/api/actuator/health", {
+      everyMs: 1,
+      fetch,
+    })
+
+    // Then the wait ends
+    await expect(waited).resolves.toBeUndefined()
+  })
+
+  it("stops with the reason as soon as the backend can't become healthy, and after the timeout", async () => {
+    // Given a backend that never answers, once having exited
+    const fetch = answering(new Error("ECONNREFUSED"))
+
+    // When the shell waits for it, told it exited, and then without
+    const exited = waitForHealth("http://x/", {
+      everyMs: 1,
+      fetch,
+      failed: () => "the backend exited (1)",
+    })
+    const timedOut = waitForHealth("http://x/", {
+      everyMs: 1,
+      timeoutMs: 5,
+      fetch,
+    })
+
+    // Then each wait fails, saying why
+    await expect(exited).rejects.toThrow("the backend exited (1)")
+    await expect(timedOut).rejects.toThrow(
+      /no healthy answer at http:\/\/x\/ within 0.005s/
+    )
+  })
+})
+
+describe("stopping the backend", () => {
+  it("waits out Spring's graceful shutdown before it kills the process group", async () => {
+    // Given a backend that ignores SIGTERM, and signals recorded instead of sent
+    vi.useFakeTimers()
+    const child = Object.assign(new EventEmitter(), {
+      pid: 4242,
+      exitCode: null,
+      signalCode: null,
+      kill: vi.fn(),
+    }) as unknown as ChildProcess
+    const sent: [number, string][] = []
+    const kill = vi
+      .spyOn(process, "kill")
+      .mockImplementation(
+        ((pid: number, signal: string) => (
+          sent.push([pid, signal]),
+          true
+        )) as typeof process.kill
+      )
+
+    // When the shell stops it, and the grace runs out
+    const stopped = stopBackend(child)
+    vi.advanceTimersByTime(SHUTDOWN_GRACE_MS - 1)
+    const beforeGrace = [...sent]
+    vi.advanceTimersByTime(1)
+    child.emit("exit", null, "SIGKILL")
+    await stopped
+    kill.mockRestore()
+    vi.useRealTimers()
+
+    // Then the group got SIGTERM at once and SIGKILL only once the grace, over Spring's 20s phase, ran out
+    expect(SHUTDOWN_GRACE_MS).toBeGreaterThan(20_000)
+    expect(beforeGrace).toEqual([[-4242, "SIGTERM"]])
+    expect(sent).toEqual([
+      [-4242, "SIGTERM"],
+      [-4242, "SIGKILL"],
+    ])
+  })
+})
+
+describe("starting the backend", () => {
+  it("runs it as the leader of its own process group, its data folder passed once, as an argument", () => {
+    // Given a stand-in for spawn
+    const spawned: { options: SpawnOptions }[] = []
+    const fake = ((_: string, __: string[], options: SpawnOptions) => (
+      spawned.push({ options }),
+      {}
+    )) as unknown as typeof import("node:child_process").spawn
+
+    // When the backend is spawned
+    spawnBackend(
+      "java",
+      javaArgs({ jar: "/a.jar", port: 1, dataDir: "/data" }),
+      fake
+    )
+
+    // Then it is detached, with no data folder in its environment
+    expect(spawned[0]!.options.detached).toBe(true)
+    expect(Object.keys(spawned[0]!.options.env ?? {})).not.toContain(
+      "APP_DATADIR"
+    )
+  })
+
+  it("pipes its output, so the shell can log it", () => {
+    // Given a stand-in for spawn
+    const spawned: SpawnOptions[] = []
+    const fake = ((_: string, __: string[], options: SpawnOptions) => (
+      spawned.push(options),
+      {}
+    )) as unknown as typeof import("node:child_process").spawn
+
+    // When the backend is spawned
+    spawnBackend("java", [], fake)
+
+    // Then its stdin is closed and its stdout and stderr piped to the shell
+    expect(spawned[0]!.stdio).toEqual(["ignore", "pipe", "pipe"])
+  })
+
+  it("that Java can't start fails naming the Java tried, and how to give it one", () => {
+    // Given Java missing from the PATH
+
+    // When the failure is worked out
+    const failure = javaFailure(
+      "java",
+      Object.assign(new Error("spawn java ENOENT"), { code: "ENOENT" })
+    )
+
+    // Then it names java and says to install a JDK or set JAVA_HOME
+    expect(failure.reason).toBe(
+      "Java could not be started (java): spawn java ENOENT."
+    )
+    expect(failure.hint).toMatch(/JAVA_HOME/)
+  })
+
+  it("that the bundled runtime can't start fails naming where it should be, and says to reinstall", () => {
+    // Given a packaged app whose runtime is gone
+    const java = "/opt/shop/resources/runtime/bin/java"
+
+    // When the failure is worked out for the bundled runtime
+    const failure = javaFailure(
+      java,
+      Object.assign(new Error(`spawn ${java} ENOENT`), { code: "ENOENT" }),
+      true
+    )
+
+    // Then it names the runtime's path and says to reinstall, never to install a JDK
+    expect(failure.reason).toBe(
+      `The bundled runtime is missing at ${java} (spawn ${java} ENOENT).`
+    )
+    expect(failure.hint).toMatch(/^Reinstall the app/)
+    expect(failure.hint).not.toMatch(/JAVA_HOME/)
+  })
+})
+
+describe("the bundled runtime, when it won't start", () => {
+  const java = "/opt/shop/resources/runtime/bin/java"
+  const failing = (code: string) =>
+    javaFailure(
+      java,
+      Object.assign(new Error(`spawn ${java} ${code}`), { code }),
+      true
+    )
+
+  it("is named present but not runnable when it can't be executed, to reinstall or make executable", () => {
+    // Given a runtime whose java has lost its executable bit, and one that isn't a program for this machine
+
+    // When the failure is worked out for each
+    const [denied, foreign] = [failing("EACCES"), failing("ENOEXEC")]
+
+    // Then each names the file as there but not runnable, and says to reinstall or check its permissions
+    for (const failure of [denied, foreign]) {
+      expect(failure.reason).toMatch(
+        new RegExp(`^The bundled runtime at ${java} can't be run`)
+      )
+      expect(failure.hint).toMatch(
+        /Reinstall the app, or check that .* is executable/
+      )
+    }
+    expect(denied.reason).toContain("EACCES")
+    expect(foreign.reason).toContain("ENOEXEC")
+  })
+
+  it("is named by the error's code otherwise, to reinstall", () => {
+    // Given a runtime that failed to spawn for another reason
+
+    // When the failure is worked out
+    const failure = failing("E2BIG")
+
+    // Then it says the runtime couldn't start, with the code, and to reinstall
+    expect(failure.reason).toBe(
+      `The bundled runtime at ${java} could not be started (E2BIG: spawn ${java} E2BIG).`
+    )
+    expect(failure.hint).toMatch(/^Reinstall the app/)
+  })
+})
+
+describe("a backend once healthy", () => {
+  const child = () =>
+    Object.assign(new EventEmitter(), {
+      exitCode: null as number | null,
+      signalCode: null as string | null,
+    }) as unknown as ChildProcess
+
+  it("says why when it exits, by its exit code or its signal", async () => {
+    // Given two healthy backends
+    const [crashed, killed] = [child(), child()]
+    const said: string[] = []
+    for (const each of [crashed, killed])
+      running(each, async () => {}, closed(each)).onExit((why) =>
+        said.push(why)
+      )
+
+    // When one exits with code 1 and the other is killed
+    crashed.emit("close", 1, null)
+    killed.emit("close", null, "SIGKILL")
+    await Promise.resolve()
+
+    // Then each says how it stopped
+    expect(said).toEqual([
+      "The backend stopped unexpectedly (exit code 1).",
+      "The backend stopped unexpectedly (SIGKILL).",
+    ])
+  })
+
+  it("tells of its exit only once its output has drained, so the failure page has its last lines", async () => {
+    // Given a healthy backend whose last output comes through its pipe after it exited
+    const backend = child()
+    const heard: string[] = []
+    running(backend, async () => {}, closed(backend)).onExit(() =>
+      heard.push("exit told")
+    )
+
+    // When it exits, its last line arrives, and its pipes close
+    backend.emit("exit", 1, null)
+    await Promise.resolve()
+    heard.push("last line")
+    backend.emit("close", 1, null)
+    await Promise.resolve()
+
+    // Then the exit was told after the last line
+    expect(heard).toEqual(["last line", "exit told"])
+  })
+
+  it("that ended before it is listened to says so as soon as it is", async () => {
+    // Given a backend watched from its spawn, which ended between its health check and the listener
+    const gone = child()
+    const ended = closed(gone)
+    gone.emit("close", 3, null)
+    const said: string[] = []
+
+    // When its exit is listened for
+    running(gone, async () => {}, ended).onExit((why) => said.push(why))
+    await Promise.resolve()
+
+    // Then the listener hears
+    expect(said).toEqual(["The backend stopped unexpectedly (exit code 3)."])
+  })
+})
+
+describe("how long the shell waits for health", () => {
+  it("is bounded when it spawns the backend, and unbounded when it attaches to one Gradle may still be building", () => {
+    // Given each mode
+
+    // When the wait is worked out
+    const [spawn, attach] = [healthWaitFor("spawn"), healthWaitFor("attach")]
+
+    // Then spawning gives up after two minutes, and attaching never does
+    expect(spawn.timeoutMs).toBe(120_000)
+    expect(attach.timeoutMs).toBe(Number.POSITIVE_INFINITY)
+  })
+
+  it("says it is still waiting, now and then, however long it takes", async () => {
+    // Given a backend refusing three times, then UP, and progress asked for on every poll
+    const refusals = [
+      new Error("ECONNREFUSED"),
+      new Error("ECONNREFUSED"),
+      new Error("ECONNREFUSED"),
+    ]
+    const fetch = (async () => {
+      const refusal = refusals.shift()
+      if (refusal) throw refusal
+      return new Response(JSON.stringify({ status: "UP" }))
+    }) as unknown as typeof globalThis.fetch
+    const said: number[] = []
+
+    // When the shell waits with no deadline
+    await waitForHealth("http://x/", {
+      everyMs: 1,
+      timeoutMs: Number.POSITIVE_INFINITY,
+      progressMs: 0,
+      progress: (elapsed) => said.push(elapsed),
+      fetch,
+    })
+
+    // Then it said so while refused, and still ended once UP
+    expect(said.length).toBeGreaterThanOrEqual(3)
+  })
+
+  it("gives up on a request the backend accepts but never answers, and polls again", async () => {
+    // Given a server that accepts connections and never answers
+    const sockets: Socket[] = []
+    const server = createServer((socket) => void sockets.push(socket))
+    await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve))
+    const { port } = server.address() as { port: number }
+
+    // When the shell waits on it with a short request timeout and deadline
+    const waited = waitForHealth(
+      `http://127.0.0.1:${port}/api/actuator/health`,
+      { everyMs: 1, requestMs: 50, timeoutMs: 300 }
+    )
+
+    // Then the wait ends at its deadline rather than hanging on the first request
+    await expect(waited).rejects.toThrow(/no healthy answer/)
+    for (const socket of sockets) socket.destroy()
+    await new Promise((resolve) => server.close(resolve))
+  })
+})
+SCAFFOLD_EOF
+cat > desktop/src/main/failure.ts <<'SCAFFOLD_EOF'
+import { SCHEME } from "./protocol.ts"
+
+/** What went wrong, in a sentence, and what the user can do about it. */
+export type Failure = { reason: string; hint?: string }
+
+/** A failure the shell named itself, with its hint, as opposed to an error it only passes on. */
+export class StartupFailure extends Error {
+  readonly failure: Failure
+
+  constructor(failure: Failure) {
+    super(failure.reason)
+    this.failure = failure
+  }
+}
+
+/** The failure page's origin: app://, as the SPA's, but a host of its own, so its messages can be told apart. */
+export const FAILURE_ORIGIN = `${SCHEME}://failure`
+export const FAILURE_URL = `${FAILURE_ORIGIN}/`
+
+/**
+ * The failure page's Content Security Policy: no script at all, its preload being all it runs, and
+ * nothing fetched; its styles are inline.
+ */
+export const FAILURE_CSP =
+  "default-src 'none'; style-src 'unsafe-inline'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'"
+
+/** [text] as a sentence: a capital first, a full stop last. */
+const sentence = (text: string) => {
+  const capital = text.charAt(0).toUpperCase() + text.slice(1)
+  return /[.!?]$/.test(capital) ? capital : `${capital}.`
+}
+
+/** What [error], thrown by a startup, says to the user. */
+export function failureOf(error: unknown): Failure {
+  if (error instanceof StartupFailure) return error.failure
+  return {
+    reason: sentence(error instanceof Error ? error.message : String(error)),
+  }
+}
+
+/** The failure of a [port] something else listens on: there's no other port to fall back to, as scripts and AI clients rely on it. */
+export const portTakenFailure = (port: number): Failure => ({
+  reason: `Port ${port} on 127.0.0.1 is taken by another program, so the backend can't start.`,
+  hint: `Stop the program listening on port ${port}, or move the app to another port: set DESKTOP_BACKEND_PORT, or change BACKEND_PORT in desktop/src/main/port.ts along with the backend's server.port and the frontend's Vite proxy.`,
+})
+
+const escape = (text: string) =>
+  text.replace(
+    /[&<>"']/g,
+    (char) =>
+      ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[
+        char
+      ]!
+  )
+
+/**
+ * The failure page for [app]: the [failure], the [tail] of the backend's log and the full log's
+ * [logPath], and Restart and Quit buttons, which its preload wires. Everything shown is escaped,
+ * and the page has no script.
+ */
+export function failurePage({
+  app,
+  failure,
+  tail,
+  logPath,
+}: {
+  app: string
+  failure: Failure
+  tail: string[]
+  /** backend.log, or null when the shell attached to a backend whose output it never saw. */
+  logPath: string | null
+}): string {
+  const log =
+    logPath === null
+      ? "<p>The backend's output is in the terminal running just up.</p>"
+      : `<h2>The backend's last log lines</h2>
+${tail.length ? `<pre>${escape(tail.join("\n"))}</pre>` : "<p>The backend wrote nothing to its log.</p>"}
+<p>The full log is at <code id="log-path">${escape(logPath)}</code>.</p>`
+  return `<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<title>${escape(app)}: something went wrong</title>
+<style>
+body{margin:0;padding:24px;font:14px/1.5 system-ui,sans-serif;background:#fafafa;color:#222}
+h1{font-size:18px;margin:0 0 8px}
+pre{background:#111;color:#eee;padding:12px;border-radius:6px;max-height:50vh;overflow:auto;font:12px/1.4 ui-monospace,monospace;white-space:pre-wrap}
+code{font:12px ui-monospace,monospace}
+.actions{display:flex;gap:8px;margin-top:16px}
+button{font:inherit;padding:6px 16px}
+</style>
+<main data-failure>
+<h1>${escape(app)} stopped</h1>
+<p id="reason">${escape(failure.reason)}</p>
+${failure.hint ? `<p id="hint">${escape(failure.hint)}</p>` : ""}
+${log}
+<div class="actions"><button id="restart" type="button">Restart</button><button id="quit" type="button">Quit</button></div>
+</main>
+</html>
+`
+}
+
+/** What fromFailurePage reads of an IPC message's event. */
+type Sent = { sender: unknown; senderFrame: { origin: string } | null }
+
+/**
+ * Whether [event] came from the failure window's [contents], from its page at the failure origin:
+ * the sender is validated on every message (https://www.electronjs.org/docs/latest/tutorial/security#17-validate-the-sender-of-all-ipc-messages).
+ */
+export function fromFailurePage(event: Sent, contents: unknown): boolean {
+  return (
+    contents !== null &&
+    contents !== undefined &&
+    event.sender === contents &&
+    event.senderFrame?.origin === FAILURE_ORIGIN
+  )
+}
+SCAFFOLD_EOF
+cat > desktop/src/main/lifecycle.ts <<'SCAFFOLD_EOF'
+import { failureOf, type Failure } from "./failure.ts"
+
+/** A backend the shell has seen healthy: it can be stopped, and says why when it exits otherwise. */
+export type Running = {
+  stop(): Promise<void>
+  onExit(listener: (why: string) => void): void
+}
+
+/**
+ * Starts the backend, resolving once it is healthy. Once [signal] aborts, the app is quitting:
+ * a start stops any backend it spawned, then rejects.
+ */
+export type Start = (signal: AbortSignal) => Promise<Running>
+
+/** The windows the app moves between. Each shows its own and closes the others. */
+export type Screens = {
+  splash(): void
+  main(): Promise<void>
+  failure(failure: Failure): void
+}
+
+/**
+ * The app's life: the splash until [start] has the backend healthy, then the main window; the
+ * failure window when it can't start, the main window can't load, or the backend later exits,
+ * with no restart until the user asks for one. It owns the backend, starting or running, so
+ * quitting stops it through release() alone. No call rejects: each failure is shown instead.
+ */
+export function lifecycle({
+  screens,
+  start,
+}: {
+  screens: Screens
+  start: Start
+}) {
+  let current: Running | null = null
+  let starting: { control: AbortController; done: Promise<void> } | null = null
+  let restarting: Promise<void> | null = null
+
+  /** Starts the backend, holding it as current only if the app didn't quit meanwhile. */
+  async function started(signal: AbortSignal): Promise<Running | null> {
+    let running: Running
+    try {
+      running = await start(signal)
+    } catch (error) {
+      if (!signal.aborted) screens.failure(failureOf(error))
+      return null
+    }
+    if (signal.aborted) {
+      await running.stop().catch(() => {})
+      return null
+    }
+    current = running
+    running.onExit((why) => {
+      if (current !== running) return
+      current = null
+      screens.failure({ reason: why })
+    })
+    return running
+  }
+
+  async function launch(): Promise<void> {
+    try {
+      screens.splash()
+      const control = new AbortController()
+      const done = started(control.signal)
+      starting = {
+        control,
+        done: done.then(
+          () => {},
+          () => {}
+        ),
+      }
+      const running = await done
+      if (starting?.control === control) starting = null
+      if (!running) return
+      try {
+        await screens.main()
+      } catch (error) {
+        // A crash while it loaded has shown its own failure already.
+        if (current === running) screens.failure(failureOf(error))
+      }
+    } catch (error) {
+      screens.failure(failureOf(error))
+    }
+  }
+
+  /**
+   * Hands the backend over, to be stopped, so its exit is no crash: the running one, or one still
+   * starting, which is told to give up. Null when there is neither.
+   */
+  function release(): { stop(): Promise<void> } | null {
+    const running = current
+    current = null
+    const launching = starting
+    starting = null
+    if (!launching) return running
+    launching.control.abort()
+    return {
+      stop: async () => {
+        await launching.done
+        await running?.stop()
+      },
+    }
+  }
+
+  /** Stops any backend, then launches again; a second call while one runs joins it. */
+  function restart(): Promise<void> {
+    restarting ??= (async () => {
+      try {
+        await release()?.stop()
+        await launch()
+      } catch (error) {
+        screens.failure(failureOf(error))
+      } finally {
+        restarting = null
+      }
+    })()
+    return restarting
+  }
+
+  return { launch, restart, release }
+}
+
+/** The window a second launch brings forward: the first that is open and on screen. */
+export function shownWindow<
+  W extends { isDestroyed(): boolean; isVisible(): boolean },
+>(windows: (W | null)[]): W | undefined {
+  return windows.find(
+    (each): each is W => !!each && !each.isDestroyed() && each.isVisible()
+  )
+}
+SCAFFOLD_EOF
+cat > desktop/src/main/log.ts <<'SCAFFOLD_EOF'
+import {
+  closeSync,
+  existsSync,
+  fstatSync,
+  mkdirSync,
+  openSync,
+  renameSync,
+  rmSync,
+  writeSync,
+} from "node:fs"
+import { dirname } from "node:path"
+
+/**
+ * How big a log file grows before it is moved aside, how many files are kept, the current one
+ * among them, and how long, or how much, a write is held in memory before it goes to disk.
+ */
+export const LOG_LIMITS = {
+  maxBytes: 5 * 1024 * 1024,
+  keep: 3,
+  flushMs: 250,
+  flushBytes: 64 * 1024,
+}
+
+/**
+ * An append-only log at [path] that moves a full file aside, as path.1, path.2, and so on, keeping
+ * [keep] files in all; a file is moved on the first write after it reached [maxBytes]. Writes are
+ * held in memory and go to disk together, [flushMs] after the first or once [flushBytes] are held,
+ * so a chatty backend doesn't block the main process on every chunk; what is held is flushed
+ * synchronously on close and when the process exits, a crash included, as sonic-boom, pino's
+ * writer, does (https://github.com/pinojs/sonic-boom#readme). The file is opened synchronously, so
+ * a rename always moves the file being written.
+ */
+export class RotatingLog {
+  readonly path: string
+  private readonly limits: typeof LOG_LIMITS
+  private fd: number
+  private size: number
+  private held: string[] = []
+  private heldBytes = 0
+  private timer: NodeJS.Timeout | null = null
+  private readonly onExit = () => this.close()
+
+  constructor(path: string, limits: Partial<typeof LOG_LIMITS> = {}) {
+    this.path = path
+    this.limits = { ...LOG_LIMITS, ...limits }
+    mkdirSync(dirname(path), { recursive: true })
+    this.fd = openSync(path, "a")
+    this.size = fstatSync(this.fd).size
+    process.once("exit", this.onExit)
+  }
+
+  write(text: string) {
+    if (this.fd < 0) return
+    const bytes = Buffer.byteLength(text)
+    if (this.size >= this.limits.maxBytes) {
+      this.flush()
+      this.rotate()
+    }
+    this.held.push(text)
+    this.heldBytes += bytes
+    this.size += bytes
+    if (this.heldBytes >= this.limits.flushBytes) this.flush()
+    else
+      this.timer ??= setTimeout(() => this.flush(), this.limits.flushMs).unref()
+  }
+
+  /** Writes what is held to disk, now. */
+  flush() {
+    if (this.timer) clearTimeout(this.timer)
+    this.timer = null
+    if (!this.held.length) return
+    const text = this.held.join("")
+    this.held = []
+    this.heldBytes = 0
+    writeSync(this.fd, text)
+  }
+
+  /** Flushes, and closes the file; a log closed is written to no more. */
+  close() {
+    process.off("exit", this.onExit)
+    if (this.fd < 0) return
+    this.flush()
+    closeSync(this.fd)
+    this.fd = -1
+  }
+
+  private rotate() {
+    closeSync(this.fd)
+    const { keep } = this.limits
+    rmSync(`${this.path}.${keep - 1}`, { force: true })
+    for (let n = keep - 2; n >= 1; n--)
+      if (existsSync(`${this.path}.${n}`))
+        renameSync(`${this.path}.${n}`, `${this.path}.${n + 1}`)
+    if (keep > 1) renameSync(this.path, `${this.path}.1`)
+    else rmSync(this.path, { force: true })
+    this.fd = openSync(this.path, "a")
+    this.size = 0
+  }
+}
+
+/** The last [count] lines of a stream of text, for the failure page. */
+export class LogTail {
+  private readonly count: number
+  private kept: string[] = []
+  private partial = ""
+
+  constructor(count: number) {
+    this.count = count
+  }
+
+  push(chunk: string) {
+    const lines = (this.partial + chunk).split("\n")
+    this.partial = lines.pop() ?? ""
+    this.kept = [...this.kept, ...lines].slice(-this.count)
+  }
+
+  lines(): string[] {
+    return [...this.kept, ...(this.partial ? [this.partial] : [])].slice(
+      -this.count
+    )
+  }
+}
+SCAFFOLD_EOF
+cat > desktop/src/main/security.ts <<'SCAFFOLD_EOF'
+import type { WebPreferences } from "electron"
+import { FAILURE_CSP, FAILURE_URL } from "./failure.ts"
+import { APP_ORIGIN } from "./protocol.ts"
+
+/**
+ * The built app's Content Security Policy: its own origin only, for scripts, styles and API calls
+ * alike (https://www.electronjs.org/docs/latest/tutorial/security#7-define-a-content-security-policy).
+ */
+export const CSP =
+  "default-src 'self'; connect-src 'self'; img-src 'self' data:; object-src 'none'; base-uri 'none'; frame-ancestors 'none'"
+
+/**
+ * The policy in dev, for the SPA from Vite's dev server: React's refresh preamble is an inline
+ * script, styles are injected inline, and hot updates come over a websocket to the dev server.
+ */
+export const devCsp = (devUrl: string) => {
+  const { host } = new URL(devUrl)
+  return `default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; connect-src 'self' ws://${host}; img-src 'self' data:; object-src 'none'; base-uri 'none'`
+}
+
+/** The policy a response from [url] carries: the failure page's own, else dev's for [devUrl] in dev, else the built app's. */
+export function cspFor(url: string, devUrl: string | null): string {
+  if (url.startsWith(FAILURE_URL)) return FAILURE_CSP
+  return devUrl ? devCsp(devUrl) : CSP
+}
+
+/**
+ * Every window's web preferences: the renderer isolated from the preload, sandboxed, without Node,
+ * and with web security on (https://www.electronjs.org/docs/latest/tutorial/security), devtools
+ * only in dev.
+ */
+export function webPreferences({
+  preload,
+  dev,
+  args = [],
+}: {
+  preload?: string
+  dev: boolean
+  args?: string[]
+}): WebPreferences {
+  return {
+    ...(preload ? { preload } : {}),
+    contextIsolation: true,
+    sandbox: true,
+    nodeIntegration: false,
+    nodeIntegrationInWorker: false,
+    webSecurity: true,
+    allowRunningInsecureContent: false,
+    webviewTag: false,
+    devTools: dev,
+    additionalArguments: args,
+  }
+}
+
+/** Whether a window may navigate to [url]: only within the app's own origin, or the dev server's in dev. */
+export function allowedNavigation(url: string, devUrl: string | null): boolean {
+  let origin: string
+  try {
+    origin = new URL(url).origin
+  } catch {
+    return false
+  }
+  // A standard custom scheme's origin is the string "null" in Node's URL, so compare scheme and host.
+  const { protocol, host } = new URL(url)
+  if (`${protocol}//${host}` === APP_ORIGIN) return true
+  return devUrl !== null && origin === new URL(devUrl).origin
+}
+
+/** What guardContents needs of a window's web contents. */
+type Guarded = {
+  on(
+    event: "will-navigate",
+    listener: (event: { preventDefault(): void }, url: string) => void
+  ): unknown
+  on(
+    event: "will-attach-webview",
+    listener: (event: { preventDefault(): void }) => void
+  ): unknown
+  setWindowOpenHandler(
+    handler: (details: { url: string }) => { action: "deny" }
+  ): void
+}
+
+/** Guards [contents]: no window opened, no webview attached, and navigation only where allowedNavigation lets it, for [devUrl]. */
+export function guardContents(contents: Guarded, devUrl: string | null) {
+  contents.setWindowOpenHandler(() => ({ action: "deny" }))
+  contents.on("will-attach-webview", (event) => event.preventDefault())
+  contents.on("will-navigate", (event, url) => {
+    if (!allowedNavigation(url, devUrl)) event.preventDefault()
+  })
+}
+
+/**
+ * Whether an IPC message's [event] came from the app's own page, by its frame's origin: app://app,
+ * or the dev server's in dev. Every ipcMain handler for the main window checks it first
+ * (https://www.electronjs.org/docs/latest/tutorial/security#17-validate-the-sender-of-all-ipc-messages).
+ */
+export function fromApp(
+  event: { senderFrame: { origin: string } | null },
+  devUrl: string | null
+): boolean {
+  const origin = event.senderFrame?.origin
+  return origin !== undefined && allowedNavigation(origin, devUrl)
+}
+SCAFFOLD_EOF
+cat > desktop/src/main/protocol.ts <<'SCAFFOLD_EOF'
+import { extname, resolve, sep } from "node:path"
+import { LOOPBACK } from "./backend.ts"
+
+/** The scheme and origin the built SPA is served from: standard and secure, so it behaves as https. */
+export const SCHEME = "app"
+export const APP_ORIGIN = `${SCHEME}://app`
+
+/**
+ * The file under [root] that [url], an app:// URL, asks for, or null for a path that would leave the
+ * root. A path with no extension that names no file is a client-side route, so it gets the index.
+ */
+export function assetPath(
+  root: string,
+  url: string,
+  exists: (path: string) => boolean
+): string | null {
+  const { pathname } = new URL(url)
+  let decoded: string
+  try {
+    decoded = decodeURIComponent(pathname)
+  } catch {
+    return null
+  }
+  if (decoded.includes("\0")) return null
+  const base = resolve(root)
+  const file = resolve(base, `.${decoded === "/" ? "/index.html" : decoded}`)
+  if (file !== base && !file.startsWith(`${base}${sep}`)) return null
+  if (!exists(file) && !extname(file)) return resolve(base, "index.html")
+  return file
+}
+
+/** Whether [url], an app:// URL, is an API call the backend answers. */
+export const isApiCall = (url: string) =>
+  /^\/api(?:\/|$)/.test(new URL(url).pathname)
+
+/** The backend URL on the loopback [port] that the app:// [url] forwards to, path and query alike. */
+export function forwardUrl(url: string, port: number): string {
+  const { pathname, search } = new URL(url)
+  return `http://${LOOPBACK}:${port}${pathname}${search}`
+}
+
+const TYPES: Record<string, string> = {
+  ".html": "text/html; charset=utf-8",
+  ".js": "text/javascript; charset=utf-8",
+  ".mjs": "text/javascript; charset=utf-8",
+  ".css": "text/css; charset=utf-8",
+  ".json": "application/json",
+  ".svg": "image/svg+xml",
+  ".png": "image/png",
+  ".jpg": "image/jpeg",
+  ".ico": "image/x-icon",
+  ".webp": "image/webp",
+  ".woff": "font/woff",
+  ".woff2": "font/woff2",
+  ".txt": "text/plain; charset=utf-8",
+}
+
+/** The Content-Type of the file at [path], by its extension. */
+export const contentType = (path: string) =>
+  TYPES[extname(path).toLowerCase()] ?? "application/octet-stream"
+SCAFFOLD_EOF
+cat > desktop/scripts/runtime.ts <<'SCAFFOLD_EOF'
+/**
+ * The JDK modules jdeps can't see the app needs, since they're reached only by reflection or
+ * service loading, so the bundled runtime always has them (skrymer-ai ADR 0032). A module the app
+ * comes to need that way is added here, with why.
+ */
+export const FLOOR = [
+  // Jackson's XML and DOM support, which jdeps misses (https://github.com/maxenceng/lazyclaude/issues/128).
+  "java.xml",
+  // java.beans, which Spring's and Jackson's property introspection loads.
+  "java.desktop",
+  // JNDI, which Spring's environment, Tomcat and Logback look up.
+  "java.naming",
+  // JMX, for Spring Boot's admin MBeans, HikariCP's pool and the actuator's metrics.
+  "java.management",
+  "jdk.management",
+  // sun.misc.Unsafe and sun.misc.Signal, which libraries reach by reflection.
+  "jdk.unsupported",
+  // java.lang.instrument, which Spring's load-time weaving checks for.
+  "java.instrument",
+  // JDBC, for sqlite-jdbc, HikariCP, Flyway and jOOQ.
+  "java.sql",
+  // java.util.logging, which Tomcat logs through and jul-to-slf4j bridges.
+  "java.logging",
+  // The CLDR data for every locale but English, which java.base reaches through a service, so
+  // dates, numbers and currencies format in the user's language
+  // (https://docs.oracle.com/en/java/javase/25/docs/api/jdk.localedata/module-summary.html).
+  "jdk.localedata",
+  // The charsets beyond the standard ones in java.base, such as the CJK and IBM encodings, which
+  // Charset.forName finds through a service (https://docs.oracle.com/en/java/javase/25/docs/api/jdk.charsets/module-summary.html).
+  "jdk.charsets",
+]
+
+/** The JDK the runtime is linked from: 26's jlinked runtime can't load its own AOT cache (helidon#11346). */
+export const RUNTIME_MAJOR = 25
+
+/** The major version in [version], jlink's --version, refused unless it is RUNTIME_MAJOR. */
+export function jdkMajor(version: string): number {
+  const major = Number(/^(\d+)/.exec(version.trim())?.[1])
+  if (major !== RUNTIME_MAJOR)
+    throw new Error(
+      `the runtime is linked from JDK ${RUNTIME_MAJOR}, not ${version.trim()}: JDK 26's jlinked runtime can't load its own AOT cache (https://github.com/helidon-io/helidon/issues/11346). Run under mise, which pins temurin-${RUNTIME_MAJOR}.`
+    )
+  return major
+}
+
+/**
+ * The runtime's modules: the JDK modules in [jdeps]' answer, its last line, with the FLOOR, each
+ * once and sorted. jdeps also names the modules of libraries it couldn't find, such as jOOQ's
+ * optional r2dbc.spi, which no JDK has, so only java.* and jdk.* modules are kept.
+ */
+export function runtimeModules(jdeps: string): string[] {
+  const answer = jdeps.trim().split("\n").at(-1) ?? ""
+  const found = answer.split(",").filter((name) => /^(java|jdk)\./.test(name))
+  return [...new Set([...found, ...FLOOR])].sort()
+}
+
+/**
+ * jdeps' arguments that print the JDK modules [jars] need, the extracted app's jar and its
+ * libraries in [lib]. The libraries go on the module path, not the class path: jOOQ, Tomcat,
+ * Jackson, HikariCP and Logback are modular jars, which jdeps resolves as modules, and fails on
+ * when the modules they require aren't on the module path.
+ */
+export const jdepsArgs = (lib: string, jars: string[]) => [
+  "--module-path",
+  lib,
+  "--multi-release",
+  String(RUNTIME_MAJOR),
+  "--ignore-missing-deps",
+  "--print-module-deps",
+  "-q",
+  ...jars,
+]
+
+/**
+ * jlink's arguments that link [modules] into [output], with no debug symbols, headers or man
+ * pages. Nothing is compressed, so classes load without inflating, and the native commands
+ * stay, since bin/java is one of them.
+ */
+export const jlinkArgs = (modules: string[], output: string) => [
+  "--add-modules",
+  modules.join(","),
+  "--strip-debug",
+  "--no-header-files",
+  "--no-man-pages",
+  "--output",
+  output,
+]
+SCAFFOLD_EOF
+cat > desktop/scripts/bundle.ts <<'SCAFFOLD_EOF'
+import { spawnSync } from "node:child_process"
+import { copyFileSync, cpSync, mkdirSync, readdirSync, rmSync } from "node:fs"
+import { join } from "node:path"
+import { bootJarIn } from "../src/main/settings.ts"
+import { run } from "./run.ts"
+import { jdepsArgs, jdkMajor, jlinkArgs, runtimeModules } from "./runtime.ts"
+
+// Stages what electron-builder copies into the app's resources (skrymer-ai ADR 0032): bundle/backend,
+// the boot jar extracted as the AOT cache needs it; bundle/runtime, a Java runtime jlinked to the
+// modules the backend needs; and bundle/frontend, the built SPA. The JDK is JAVA_HOME's, else the
+// PATH's, as mise pins it.
+const jdk = (tool: string) =>
+  process.env.JAVA_HOME ? join(process.env.JAVA_HOME, "bin", tool) : tool
+
+/** What [tool] prints for [args], failing the bundle when it fails. */
+function output(tool: string, args: string[]): string {
+  const result = spawnSync(jdk(tool), args, { encoding: "utf8" })
+  if (result.error) throw result.error
+  if (result.status !== 0)
+    throw new Error(`${tool} failed: ${result.stderr || result.stdout}`)
+  return result.stdout
+}
+
+jdkMajor(output("jlink", ["--version"]))
+const libs = "../backend/build/libs"
+const boot = bootJarIn(readdirSync(libs))
+if (!boot)
+  throw new Error(`no boot jar in ${libs}: run ./gradlew bootJar in backend/`)
+rmSync("bundle", { recursive: true, force: true })
+mkdirSync("bundle/stage", { recursive: true })
+
+// The jar extracted, app.jar naming its libraries in lib/: the cache needs a classpath of plain
+// jars (https://docs.spring.io/spring-boot/reference/packaging/aot-cache.html).
+copyFileSync(join(libs, boot), "bundle/stage/app.jar")
+run(jdk("java"), [
+  "-Djarmode=tools",
+  "-jar",
+  "bundle/stage/app.jar",
+  "extract",
+  "--destination",
+  "bundle/backend",
+])
+rmSync("bundle/stage", { recursive: true })
+
+// The runtime: the JDK modules jdeps finds the jar and every library need, with the floor it can't see.
+const lib = "bundle/backend/lib"
+const jars = [
+  "bundle/backend/app.jar",
+  ...readdirSync(lib)
+    .filter((name) => name.endsWith(".jar"))
+    .map((name) => join(lib, name)),
+]
+const modules = runtimeModules(output("jdeps", jdepsArgs(lib, jars)))
+console.log(`Linking a runtime of ${modules.join(", ")}`)
+run(jdk("jlink"), jlinkArgs(modules, "bundle/runtime"))
+
+cpSync("../frontend/dist", "bundle/frontend", { recursive: true })
+SCAFFOLD_EOF
+cat > desktop/scripts/aot.ts <<'SCAFFOLD_EOF'
+import { javaArgs } from "../src/main/backend.ts"
+
+/**
+ * Spring's training option: the app exits once its context has refreshed, every singleton made
+ * and no lifecycle started, so no request is needed to train it
+ * (https://docs.spring.io/spring-framework/reference/integration/aot-cache.html).
+ */
+const EXIT_ON_REFRESH = "-Dspring.context.exit=onRefresh"
+
+/** Where the training runs: the packaged [jar], the [aotCache] to write or read, and a throwaway [dataDir]. */
+type Training = { jar: string; aotCache: string; dataDir: string }
+
+/**
+ * The training run's arguments: the app's own, on any port, writing [aotCache] in one step
+ * (JEP 514, https://openjdk.org/jeps/514). The cache only holds when the options match the
+ * app's later runs, so they're built by the shell's own javaArgs.
+ */
+export const trainingArgs = ({ jar, aotCache, dataDir }: Training) =>
+  javaArgs({
+    jar,
+    port: 0,
+    dataDir,
+    jvm: [`-XX:AOTCacheOutput=${aotCache}`, EXIT_ON_REFRESH],
+  })
+
+/**
+ * The check's arguments: the same run on [aotCache], with AOTMode=on, which fails the JVM when
+ * the cache can't be used, where the default only warns and starts without it
+ * (https://inside.java/2026/01/09/run-aot-cache).
+ */
+export const checkArgs = ({ jar, aotCache, dataDir }: Training) =>
+  javaArgs({
+    jar,
+    port: 0,
+    dataDir,
+    aotCache,
+    jvm: ["-XX:AOTMode=on", EXIT_ON_REFRESH],
+  })
+
+/**
+ * A measured start's arguments: the app's run on [port], on [aotCache] demanded with AOTMode=on
+ * when [cached], so a cache the JVM rejects fails the start rather than being timed as cached,
+ * else with no cache at all.
+ */
+export const startupArgs = ({
+  jar,
+  aotCache,
+  dataDir,
+  port,
+  cached,
+}: Training & { port: number; cached: boolean }) =>
+  cached
+    ? javaArgs({ jar, port, dataDir, aotCache, jvm: ["-XX:AOTMode=on"] })
+    : javaArgs({ jar, port, dataDir })
+
+/** The middle of [values], or the mean of the two middle ones. */
+export function median(values: number[]): number {
+  const sorted = [...values].sort((a, b) => a - b)
+  const middle = Math.floor(sorted.length / 2)
+  return sorted.length % 2
+    ? sorted[middle]!
+    : (sorted[middle - 1]! + sorted[middle]!) / 2
+}
+
+/** The milliseconds Spring's "Started … in N seconds" line in [log] gives, if it has one. */
+export function startedIn(log: string): number | undefined {
+  const seconds = /Started \S+ in ([\d.]+) seconds/.exec(log)?.[1]
+  return seconds === undefined ? undefined : Math.round(Number(seconds) * 1000)
+}
+SCAFFOLD_EOF
+cat > desktop/scripts/after-pack.ts <<'SCAFFOLD_EOF'
+import { spawnSync } from "node:child_process"
+import { accessSync, constants, existsSync, mkdtempSync, rmSync } from "node:fs"
+import { tmpdir } from "node:os"
+import { join } from "node:path"
+import { checkArgs, trainingArgs } from "./aot.ts"
+import { packedHere, resourcesIn } from "./packaged.ts"
+
+/** What electron-builder passes its afterPack hook, as far as it is read here (https://www.electron.build/docs/features/hooks). */
+type PackContext = {
+  appOutDir: string
+  electronPlatformName: string
+  /** electron-builder's Arch, a number: x64 is 1, arm64 is 3. */
+  arch: number
+  packager: { appInfo: { productFilename: string } }
+}
+
+/** How long a training run may take: a cold JVM starting the app once, with Flyway migrating. */
+const TIMEOUT_MS = 180_000
+
+/** Runs the bundled [java] with [args] on a data folder of its own, failing the build, with its output, when it fails. */
+function runJava(
+  java: string,
+  args: (dataDir: string) => string[],
+  what: string
+) {
+  const dataDir = mkdtempSync(join(tmpdir(), "desktop-aot-"))
+  try {
+    const result = spawnSync(java, args(dataDir), {
+      encoding: "utf8",
+      timeout: TIMEOUT_MS,
+      maxBuffer: 64 * 1024 * 1024,
+    })
+    if (result.error) throw result.error
+    if (result.status !== 0)
+      throw new Error(
+        `the AOT cache's ${what} failed (exit ${result.status ?? result.signal}):\n${result.stdout}${result.stderr}`
+      )
+  } finally {
+    rmSync(dataDir, { recursive: true, force: true })
+  }
+}
+
+/**
+ * electron-builder's afterPack hook: trains the backend's JVM AOT cache inside the packed app, on
+ * the runtime it bundles, then checks the app starts on it (skrymer-ai ADR 0032). The cache is
+ * only used with the same JDK build and the same jars, so it is made where the app ships from.
+ */
+export default async function afterPack(context: PackContext) {
+  packedHere(
+    { platform: context.electronPlatformName, arch: context.arch },
+    { platform: process.platform, arch: process.arch }
+  )
+  const resources = resourcesIn(
+    context.appOutDir,
+    context.electronPlatformName,
+    context.packager.appInfo.productFilename
+  )
+  const java = join(resources, "runtime", "bin", "java")
+  // The runtime starts processes through jspawnhelper, so both must have kept their executable bits.
+  for (const file of [
+    java,
+    join(resources, "runtime", "lib", "jspawnhelper"),
+  ]) {
+    if (!existsSync(file))
+      throw new Error(
+        `the packed app has no ${file}: run scripts/bundle.ts before electron-builder`
+      )
+    accessSync(file, constants.X_OK)
+  }
+  const where = {
+    jar: join(resources, "backend", "app.jar"),
+    aotCache: join(resources, "backend", "app.aot"),
+  }
+  console.log(`Training the AOT cache at ${where.aotCache}`)
+  runJava(
+    java,
+    (dataDir) => trainingArgs({ ...where, dataDir }),
+    "training run"
+  )
+  runJava(java, (dataDir) => checkArgs({ ...where, dataDir }), "check")
+}
+SCAFFOLD_EOF
+cat > desktop/scripts/packaged.ts <<'SCAFFOLD_EOF'
+import { readFileSync, realpathSync } from "node:fs"
+import { dirname, join, resolve } from "node:path"
+
+/** Why the app runs unpackaged off Linux, said wherever the packaged app would run. */
+export const UNPACKAGED_NOTE =
+  "The app is packaged on Linux only for now (#259): this runs the unpackaged built app instead, spawning the backend's jar on the JDK in JAVA_HOME or on the PATH, with no bundled runtime or AOT cache."
+
+/** The name in the package.json in [root], which electron-builder names the app's executable for. */
+export const packageName = (root = "."): string =>
+  (
+    JSON.parse(readFileSync(join(root, "package.json"), "utf8")) as {
+      name: string
+    }
+  ).name
+
+/**
+ * Electron's resourcesPath in a packed app in [appOutDir] for [platform]: beside the executable
+ * on Linux and Windows, inside the .app named [productFilename] on a Mac
+ * (https://www.electron.build/contents#extraresources).
+ */
+export const resourcesIn = (
+  appOutDir: string,
+  platform: string,
+  productFilename: string
+) =>
+  platform === "darwin"
+    ? join(appOutDir, `${productFilename}.app`, "Contents", "Resources")
+    : join(appOutDir, "resources")
+
+/** The resources of the packed app whose executable is [executable]: Contents/Resources from Contents/MacOS on a Mac. */
+const resourcesBeside = (executable: string, platform: string) =>
+  platform === "darwin"
+    ? join(dirname(executable), "..", "Resources")
+    : join(dirname(executable), "resources")
+
+/**
+ * The app electron-builder's --dir packs for the package [name] on [platform]: its executable,
+ * named for the package in lower case (electron-builder's Linux default), and its resources.
+ * None off Linux, where the app isn't packaged yet: macOS is #259.
+ */
+export function packagedApp(name: string, platform: NodeJS.Platform) {
+  if (platform !== "linux") return null
+  const dir = join("dist", "linux-unpacked")
+  return {
+    executable: join(dir, name.toLowerCase()),
+    resources: resourcesIn(dir, platform, name),
+  }
+}
+
+/** The app the end-to-end tests drive: a packaged one, or off Linux the unpackaged built app. */
+export type AppUnderTest =
+  | { packaged: true; executable: string; resources: string }
+  | { packaged: false; note: string }
+
+/**
+ * The app in [root], the package [name], the end-to-end tests drive on [platform]: DESKTOP_E2E_EXECUTABLE's in [env],
+ * such as an installed app's, else the one `pnpm test:e2e` packs into dist/. The executable's
+ * links are followed, so its resources are found beside the real file. Off Linux, with none named,
+ * it is the unpackaged built app.
+ */
+export function appUnderTest({
+  root,
+  name,
+  platform,
+  env,
+  realpath = realpathSync,
+}: {
+  root: string
+  name: string
+  platform: NodeJS.Platform
+  env: Record<string, string | undefined>
+  realpath?: (path: string) => string
+}): AppUnderTest {
+  const named = env.DESKTOP_E2E_EXECUTABLE
+  const app = packagedApp(name, platform)
+  if (!named && !app) return { packaged: false, note: UNPACKAGED_NOTE }
+  const executable = realpath(resolve(root, named ?? app!.executable))
+  return {
+    packaged: true,
+    executable,
+    resources: resourcesBeside(executable, platform),
+  }
+}
+
+/**
+ * The script, with its arguments, that builds the app the end-to-end tests drive: none for
+ * DESKTOP_E2E_EXECUTABLE's in [env], already built; packaging on Linux; every part built elsewhere.
+ */
+export function buildFor(
+  env: Record<string, string | undefined>,
+  platform: NodeJS.Platform
+): string[] | null {
+  if (env.DESKTOP_E2E_EXECUTABLE) return null
+  return platform === "linux"
+    ? ["scripts/package.ts", "--dir"]
+    : ["scripts/build-all.ts"]
+}
+
+/** electron-builder's Arch, by its number, as Node names the architecture (https://www.electron.build/app-builder-lib.Interface.AfterPackContext). */
+const ARCHES = ["ia32", "x64", "arm", "arm64", "universal"]
+
+/**
+ * Refuses a pack for another platform or architecture than [here]'s: the AOT cache is trained by
+ * running the runtime the app ships, so the app is packed where it runs.
+ */
+export function packedHere(
+  pack: { platform: string; arch: number },
+  here: { platform: string; arch: string }
+) {
+  if (pack.platform !== here.platform)
+    throw new Error(
+      `the AOT cache is trained on the bundled runtime, so a ${pack.platform} app is packaged on ${pack.platform}, not ${here.platform}`
+    )
+  const arch = ARCHES[pack.arch] ?? String(pack.arch)
+  if (arch !== here.arch)
+    throw new Error(
+      `the AOT cache is trained on the bundled runtime, so ${/^[aeiou]/.test(arch) ? "an" : "a"} ${arch} app is packaged on ${arch}, not ${here.arch}`
+    )
+}
+SCAFFOLD_EOF
+cat > desktop/scripts/package.ts <<'SCAFFOLD_EOF'
+import { run } from "./run.ts"
+
+// The app packaged as it ships (skrymer-ai ADR 0032): every part built, the runtime, the backend and
+// the SPA staged in bundle/, then electron-builder, whose afterPack hook trains the AOT cache. Its
+// arguments go to electron-builder, such as --dir for the unpacked app alone. Nothing is published.
+run(process.execPath, ["scripts/build-all.ts"])
+run(process.execPath, ["scripts/bundle.ts"])
+run("pnpm", [
+  "exec",
+  "electron-builder",
+  "--publish",
+  "never",
+  ...process.argv.slice(2),
+])
+SCAFFOLD_EOF
+cat > desktop/scripts/run.ts <<'SCAFFOLD_EOF'
+import { spawnSync, type SpawnSyncOptions } from "node:child_process"
+
+/** Runs [command] with [args], output passed on, and exits with its status when it fails. */
+export function run(
+  command: string,
+  args: string[],
+  options: SpawnSyncOptions = {}
+) {
+  const result = spawnSync(command, args, { stdio: "inherit", ...options })
+  if (result.error) throw result.error
+  if (result.status !== 0) process.exit(result.status ?? 1)
+}
+SCAFFOLD_EOF
+cat > desktop/electron-builder.yml <<'SCAFFOLD_EOF'
+# How electron-builder packages the app (https://www.electron.build/configuration), skrymer-ai ADR 0032.
+# `pnpm package --dir` packs it into dist/linux-unpacked, which the e2e tests drive.
+
+directories:
+  output: dist
+  # Icons and installer resources, none yet; never bundle/, which goes in the app's resources.
+  buildResources: build-resources
+
+# The main process and the preloads electron-vite built; the shell has no runtime dependency.
+files:
+  - out/**
+  - package.json
+asar: true
+# Nothing native to rebuild for Electron.
+npmRebuild: false
+
+# bundle/, which scripts/bundle.ts stages: the jlinked runtime, the extracted backend and the built SPA,
+# each in the app's resources, where the shell looks for them (src/main/settings.ts).
+extraResources:
+  - from: bundle
+    to: .
+    filter:
+      - runtime/**
+      - backend/**
+      - frontend/**
+
+# Trains the backend's AOT cache inside the packed app, on the bundled runtime, and checks it.
+afterPack: ./scripts/after-pack.ts
+
+# No electronFuses: Electron's defaults keep EnableNodeCliInspectArguments on, which Playwright's
+# launch needs (https://playwright.dev/docs/api/class-electron).
+
+linux:
+  # The unpacked app only, for now.
+  target: dir
+SCAFFOLD_EOF
+cat > desktop/README.md <<'SCAFFOLD_EOF'
+# The desktop shell
+
+Electron around the React SPA in `../frontend`, with the Spring Boot backend in `../backend` as its child process (skrymer-ai ADR 0031).
+
+## Running it
+
+- `just up` runs the SPA's Vite dev server, the backend under bootRun, and this shell attached to both.
+- `just desktop-built` builds and packages every part, then runs the packaged app as it ships: the shell spawns the backend on the bundled runtime and stops it on quit.
+- `pnpm test` runs the unit tests; `pnpm test:e2e` packages the app and drives it with Playwright, under `xvfb-run` on a Linux machine with no display.
+- `DESKTOP_E2E_EXECUTABLE=<executable> pnpm test:e2e` drives another packaged app, such as an installed one, as it is: nothing is built, a link to the executable is followed to find its resources, and no test changes the app's files, so a read-only install works. The crash test runs on a copy of the backend in its own temporary folder.
+- `pnpm package --dir` packages the app into `dist/linux-unpacked` (see below); `pnpm startup` then times the backend's start with the AOT cache, demanded with `-XX:AOTMode=on` so a rejected cache fails, and without.
+- The app is packaged on Linux only for now (#259). Elsewhere `just desktop-built` and `pnpm test:e2e` run the unpackaged built app, spawning the backend's jar on the JDK in `JAVA_HOME` or on the PATH, and say so; the tests of the bundled runtime are skipped there, and `pnpm startup` refuses.
+
+## The packaged app
+
+The packaged app needs no Java on the machine (skrymer-ai ADR 0032). `pnpm package` builds the SPA, the boot jar and the shell, then `scripts/bundle.ts` stages `bundle/`, and electron-builder (`electron-builder.yml`) copies it into the app's resources:
+
+| In `resources/` | What it is                                                                                                                                                 |
+| --------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `runtime/`      | A Java 25 runtime, jlinked from Temurin to the modules jdeps finds the backend needs, plus a floor of modules it misses (`FLOOR` in `scripts/runtime.ts`). |
+| `backend/`      | The boot jar extracted: `app.jar`, its libraries in `lib/`, and `app.aot`, the JVM AOT cache.                                                              |
+| `frontend/`     | The built SPA, which app:// serves.                                                                                                                        |
+
+electron-builder's `afterPack` hook, `scripts/after-pack.ts`, trains `app.aot` inside the packed app, on the bundled runtime, then starts the app on it with `-XX:AOTMode=on`, failing the build if the cache can't be used. The packaged shell runs `resources/runtime/bin/java -XX:AOTCache=resources/backend/app.aot -jar resources/backend/app.jar`, never `JAVA_HOME` or the PATH, and starts without the cache, only slower, if it is missing. A missing runtime or jar shows the failure window, saying to reinstall; a runtime that is there but can't be run says to reinstall or check it is executable, and a missing jar `DESKTOP_BACKEND_JAR` named names the variable.
+
+The runtime is linked from JDK 25 only: JDK 26's jlinked runtime can't load its own AOT cache. A library that needs a JDK module only by reflection fails at runtime with a `ClassNotFoundException` or `NoClassDefFoundError` for a `java.*` or `jdk.*` class; add that module to `FLOOR`, saying why. The floor already holds the modules found only through a service, which jdeps never names: `jdk.localedata`, for dates and numbers in the user's language, and `jdk.charsets`.
+
+## How the shell finds the backend
+
+The renderer calls the backend at the relative `/api`. In dev, Vite's proxy forwards it; in the built app, the shell serves the SPA from `app://app` and forwards `/api/*` to `http://127.0.0.1:<port>/api/*`. The port is in `src/main/port.ts`, and the backend binds `127.0.0.1` only.
+
+The environment overrides each setting:
+
+| Variable               | Default                                                                             | What it sets                                                                                                                                       |
+| ---------------------- | ----------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `DESKTOP_BACKEND`      | `spawn`                                                                             | `attach` connects to a backend already running (what `pnpm dev` sets); `spawn` starts `java -jar` and stops it on quit. A built app always spawns. |
+| `DESKTOP_DEV_URL`      | `http://localhost:5173`                                                             | The SPA's dev server, in attach mode.                                                                                                              |
+| `DESKTOP_BACKEND_PORT` | `src/main/port.ts`                                                                  | The backend's port on 127.0.0.1.                                                                                                                   |
+| `DESKTOP_DATA_DIR`     | `<userData>/data`                                                                   | The folder of the backend's SQLite file.                                                                                                           |
+| `DESKTOP_BACKEND_JAR`  | `../backend/build/libs` (its boot jar), or `resources/backend/app.jar` packaged     | The jar spawn mode runs. A packaged app runs another jar without the AOT cache, which was trained on its own.                                      |
+| `DESKTOP_FRONTEND_DIR` | `../frontend/dist`, or `resources/frontend` packaged                                | The built SPA app:// serves.                                                                                                                       |
+| `JAVA_HOME`            | `java` on the PATH                                                                  | The JDK spawn mode runs the jar on, unpackaged. A packaged app ignores it, and runs `resources/runtime/bin/java`.                                  |
+| `DESKTOP_LOG_DIR`      | Electron's logs folder: `~/Library/Logs/<app>` on macOS, `<userData>/logs` on Linux | Where `backend.log` and `desktop.log` go.                                                                                                          |
+
+## When something goes wrong
+
+A splash shows until the backend is healthy. If it can't start (its port is taken, Java or its jar is missing, it exits, or it isn't healthy within two minutes) or it stops later, the shell shows its failure window: the reason, what to do about it, the backend's last log lines, the full log's path, and Restart and Quit. Restart starts the backend again behind the splash; nothing restarts on its own.
+
+The backend's output goes to `backend.log`, and the shell's own events to `desktop.log`, both in the log folder above. Each file is moved aside once it reaches 5 MB, as `.1` and `.2`, so three of each are kept. Writes are held for at most 250 ms and flushed when the shell quits or crashes. In attach mode the backend's output stays in the `just up` terminal, and the failure window says so.
+
+The failure page runs no script. Its preload wires the two buttons to two IPC messages, and the main process acts on one only when it comes from the failure window, at its own `app://failure` origin.
+
+## The sandbox
+
+Every window is sandboxed, context-isolated, without Node, under a Content Security Policy of its own origin only. On a Linux machine where AppArmor restricts unprivileged user namespaces (Ubuntu 23.10 on) and Electron's `chrome-sandbox` isn't setuid root, Chromium's sandbox can't start, so the scripts pass `--no-sandbox` there, never on CI, whose job lifts the restriction instead.
+SCAFFOLD_EOF
+cat > desktop/tsconfig.json <<'SCAFFOLD_EOF'
+{
+  "compilerOptions": {
+    "target": "ES2024",
+    "lib": ["ES2024", "DOM"],
+    "module": "ESNext",
+    "moduleResolution": "bundler",
+    "types": ["node"],
+    "strict": true,
+    "noUncheckedIndexedAccess": true,
+    "noEmit": true,
+    "skipLibCheck": true,
+    "isolatedModules": true,
+    "verbatimModuleSyntax": true,
+    "erasableSyntaxOnly": true,
+    "allowImportingTsExtensions": true
+  },
+  "include": ["src", "scripts", "e2e", "*.config.ts", "electron.vite.config.ts"]
+}
+SCAFFOLD_EOF
+cat > desktop/vitest.config.ts <<'SCAFFOLD_EOF'
+import { defineConfig } from "vitest/config"
+
+// The unit tests of the main process, the preload and the scripts; e2e/ is Playwright's.
+export default defineConfig({
+  test: {
+    environment: "node",
+    include: ["{src,scripts}/**/*.test.ts"],
+  },
+})
+SCAFFOLD_EOF
+cat > desktop/src/main/port.ts <<'SCAFFOLD_EOF'
+// The backend's loopback port, as the wizard was answered; DESKTOP_BACKEND_PORT overrides it.
+export const BACKEND_PORT = 47321
+SCAFFOLD_EOF
+cat > desktop/package.json <<'SCAFFOLD_EOF'
+{
+  "name": "initech-desktop",
+  "productName": "initech",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "main": "out/main/index.js",
+  "scripts": {
+    "dev": "node scripts/dev.ts",
+    "build": "electron-vite build",
+    "built": "node scripts/built.ts",
+    "package": "node scripts/package.ts",
+    "startup": "node scripts/startup.ts",
+    "typecheck": "tsc --noEmit",
+    "lint": "eslint .",
+    "test": "vitest run",
+    "test:e2e": "node scripts/e2e.ts"
+  },
+  "devEngines": {
+    "packageManager": {
+      "name": "pnpm",
+      "version": "^12",
+      "onFail": "ignore"
+    }
+  },
+  "devDependencies": {
+    "@eslint/js": "10.0.1",
+    "@playwright/test": "1.65.2",
+    "@types/node": "24.12.0",
+    "electron": "45.7.0",
+    "electron-builder": "26.18.1",
+    "electron-vite": "6.0.0",
+    "eslint": "10.16.0",
+    "globals": "17.15.0",
+    "prettier": "3.10.2",
+    "typescript": "6.0.3",
+    "typescript-eslint": "8.75.0",
+    "vite": "8.4.2",
+    "vitest": "5.1.2"
+  }
+}
+SCAFFOLD_EOF
+cat > backend/src/main/resources/application.properties <<'SCAFFOLD_EOF'
+spring.application.name=initech
+spring.datasource.url=jdbc:sqlite:${app.data-dir:./data}/app.db
+server.address=127.0.0.1
+server.port=47321
+management.endpoints.web.base-path=/api/actuator
+SCAFFOLD_EOF
+cat > CLAUDE.md <<'SCAFFOLD_EOF'
+# Initech
+
+A desktop app: the React SPA in frontend/, the Spring Boot backend in backend/, and the Electron shell in desktop/.
+SCAFFOLD_EOF

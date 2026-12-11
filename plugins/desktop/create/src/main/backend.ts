@@ -13,20 +13,28 @@ export const healthUrl = (port: number) =>
 
 /**
  * The arguments that run the Spring Boot [jar] on [port], bound to the loopback address, keeping
- * its SQLite file in [dataDir]. Native access is granted for sqlite-jdbc's native library, which
- * JDK 24 on warns of otherwise (JEP 472, https://openjdk.org/jeps/472).
+ * its SQLite file in [dataDir], on the JVM AOT cache [aotCache] when there is one, with any
+ * further [jvm] options. Native access is granted for sqlite-jdbc's native library, which JDK 24
+ * on warns of otherwise (JEP 472, https://openjdk.org/jeps/472). The cache's training run builds
+ * its arguments here too, so it runs with the app's own options (scripts/aot.ts).
  */
 export function javaArgs({
   jar,
   port,
   dataDir,
+  aotCache = null,
+  jvm = [],
 }: {
   jar: string
   port: number
   dataDir: string
+  aotCache?: string | null
+  jvm?: string[]
 }): string[] {
   return [
     "--enable-native-access=ALL-UNNAMED",
+    ...(aotCache ? [`-XX:AOTCache=${aotCache}`] : []),
+    ...jvm,
     "-jar",
     jar,
     `--server.port=${port}`,
@@ -162,11 +170,49 @@ export function stopBackend(
   })
 }
 
-/** The failure of a [java] that wouldn't start, with the spawn's [error]. */
-export const javaFailure = (java: string, error: Error): Failure => ({
-  reason: `Java could not be started (${java}): ${error.message}.`,
-  hint: "Install JDK 25, for example with mise install java@temurin-25, or set JAVA_HOME to one.",
-})
+/**
+ * The failure of a [java] that wouldn't start, with the spawn's [error]: a broken install when
+ * it is the runtime a packaged app [bundled], else a JDK to install.
+ */
+export const javaFailure = (
+  java: string,
+  error: NodeJS.ErrnoException,
+  bundled = false
+): Failure =>
+  bundled
+    ? bundledFailure(java, error)
+    : {
+        reason: `Java could not be started (${java}): ${error.message}.`,
+        hint: "Install JDK 25, for example with mise install java@temurin-25, or set JAVA_HOME to one.",
+      }
+
+const REINSTALL =
+  "Reinstall the app: it runs on the Java runtime it ships with, never on one of this machine's."
+
+/**
+ * Why the bundled [java] wouldn't start, by the spawn [error]'s code: missing (ENOENT), there but
+ * not runnable (EACCES, ENOEXEC), or else the code itself.
+ */
+function bundledFailure(java: string, error: NodeJS.ErrnoException): Failure {
+  switch (error.code) {
+    case "ENOENT":
+      return {
+        reason: `The bundled runtime is missing at ${java} (${error.message}).`,
+        hint: REINSTALL,
+      }
+    case "EACCES":
+    case "ENOEXEC":
+      return {
+        reason: `The bundled runtime at ${java} can't be run (${error.message}).`,
+        hint: `Reinstall the app, or check that ${java} is executable and built for this machine.`,
+      }
+    default:
+      return {
+        reason: `The bundled runtime at ${java} could not be started (${error.code ?? "no code"}: ${error.message}).`,
+        hint: REINSTALL,
+      }
+  }
+}
 
 const exitWhy = (code: number | null, signal: string | null) =>
   `The backend stopped unexpectedly (${signal ?? `exit code ${code}`}).`

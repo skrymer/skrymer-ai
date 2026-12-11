@@ -5,19 +5,28 @@ import {
   type ElectronApplication,
   type Page,
 } from "@playwright/test"
-import { execFileSync, spawn } from "node:child_process"
+import { execFileSync, spawn, spawnSync } from "node:child_process"
 import {
+  chmodSync,
   copyFileSync,
+  cpSync,
   existsSync,
+  mkdirSync,
   mkdtempSync,
   readdirSync,
   readFileSync,
+  readlinkSync,
+  realpathSync,
+  renameSync,
   rmSync,
+  writeFileSync,
 } from "node:fs"
 import { createServer, type Server } from "node:net"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
+import { appUnderTest, packageName } from "../scripts/packaged.ts"
 import { sandboxArgs, thisMachine } from "../scripts/sandbox.ts"
+import { bootJarIn } from "../src/main/settings.ts"
 
 /** The pid of the JVM running the backend on [dataDir], if any. */
 function backendPid(dataDir: string): number | undefined {
@@ -40,18 +49,74 @@ const alive = (pid: number) => {
   }
 }
 
-/** Electron's executable, as Playwright launches it. */
+/**
+ * The app under test: the packaged app `pnpm test:e2e` packs into dist/, or DESKTOP_E2E_EXECUTABLE's,
+ * with its resources, where the bundled runtime, the backend and the SPA are; or, off Linux, where
+ * the app isn't packaged yet (#259), the unpackaged built app. The tests never change the app's
+ * files, so they also run against an installed, read-only one.
+ */
+const root = join(import.meta.dirname, "..")
+const subject = appUnderTest({
+  root,
+  name: packageName(root),
+  platform: process.platform,
+  env: process.env,
+})
+const onlyPackaged = (why: string) =>
+  test.skip(!subject.packaged || process.platform !== "linux", why)
+
+/** The packaged app's resources, in a test only a packaged app runs. */
+function resources(): string {
+  if (!subject.packaged) throw new Error("the app under test isn't packaged")
+  return subject.resources
+}
+
+/** Electron's executable, as Playwright launches it, for the unpackaged app. */
 async function electronPath(): Promise<string> {
   return (await import("electron")).default as unknown as string
 }
 
-/** The boot jar ./gradlew bootJar wrote, which the built app runs unpackaged. */
-function bootJar(): string {
-  const libs = join(import.meta.dirname, "..", "..", "backend", "build", "libs")
-  const jar = readdirSync(libs).find(
-    (name) => name.endsWith(".jar") && !name.endsWith("-plain.jar")
-  )
-  return join(libs, jar!)
+/** The executable, its arguments, and the environment it needs to run the app under test. */
+async function command(): Promise<{
+  executable: string
+  args: string[]
+  env: Record<string, string>
+}> {
+  if (subject.packaged)
+    return {
+      executable: subject.executable,
+      args: sandboxArgs(thisMachine(subject.executable)),
+      env: {},
+    }
+  const executable = await electronPath()
+  return {
+    executable,
+    args: [...sandboxArgs(thisMachine(executable)), root],
+    env: { DESKTOP_BACKEND: "spawn" },
+  }
+}
+
+/**
+ * A copy of the backend's folder in [dir], to make go missing without touching the app: the
+ * packaged app's extracted jar with its libraries, less the cache, which a named jar runs without;
+ * or the boot jar, unpackaged.
+ */
+function backendCopy(dir: string): string {
+  const copy = join(dir, "backend")
+  if (subject.packaged)
+    cpSync(join(subject.resources, "backend"), copy, {
+      recursive: true,
+      filter: (path) => !path.endsWith("app.aot"),
+    })
+  else {
+    const libs = join(root, "..", "backend", "build", "libs")
+    mkdirSync(copy)
+    copyFileSync(
+      join(libs, bootJarIn(readdirSync(libs))!),
+      join(copy, "app.jar")
+    )
+  }
+  return copy
 }
 
 /** A data folder and a log folder of the test's own, removed after it. */
@@ -65,16 +130,19 @@ function folders() {
   }
 }
 
-/** The built app, spawning its backend, on its own [dataDir] and [logDir], with [env] besides. */
+/** The app, spawning its backend, on its own [dataDir] and [logDir], in [base] with [env] besides. */
 async function launch(
   { dataDir, logDir }: { dataDir: string; logDir: string },
-  env: Record<string, string> = {}
+  env: Record<string, string> = {},
+  base: NodeJS.ProcessEnv = process.env
 ): Promise<ElectronApplication> {
+  const { executable, args, env: needs } = await command()
   return electron.launch({
-    args: [...sandboxArgs(thisMachine(await electronPath())), "."],
+    executablePath: executable,
+    args,
     env: {
-      ...process.env,
-      DESKTOP_BACKEND: "spawn",
+      ...base,
+      ...needs,
       DESKTOP_DATA_DIR: dataDir,
       DESKTOP_LOG_DIR: logDir,
       ...env,
@@ -105,8 +173,8 @@ const health = (page: Page) =>
     fetch("/api/actuator/health").then((response) => response.json())
   )
 
-test("the built app starts its backend behind a splash, talks to it through app://, and stops it on quit", async () => {
-  // Given a data folder of its own, and the built app launched in spawn mode
+test("the app starts its backend behind a splash, talks to it through app://, and stops it on quit", async () => {
+  // Given a data folder of its own, and the app launched
   const dirs = folders()
   const app = await launch(dirs)
   let pid: number | undefined
@@ -139,11 +207,11 @@ test("the built app starts its backend behind a splash, talks to it through app:
     expect(pid).toBeDefined()
 
     // When the app is launched a second time
-    const second = spawn(
-      await electronPath(),
-      [...sandboxArgs(thisMachine(await electronPath())), "."],
-      { env: { ...process.env, DESKTOP_BACKEND: "spawn" }, stdio: "ignore" }
-    )
+    const again = await command()
+    const second = spawn(again.executable, again.args, {
+      env: { ...process.env, ...again.env },
+      stdio: "ignore",
+    })
     const code = await new Promise((resolve) => second.once("exit", resolve))
 
     // Then the second exits at once, the first focuses its window, and one backend still runs
@@ -200,7 +268,10 @@ test("quitting while the backend starts stops it quietly, with no failure", asyn
   let pid: number | undefined
   try {
     await expect
-      .poll(() => (pid = backendPid(dirs.dataDir)), { timeout: 30_000 })
+      .poll(() => (pid = backendPid(dirs.dataDir)), {
+        timeout: 30_000,
+        intervals: [20],
+      })
       .toBeDefined()
 
     // When the app quits
@@ -219,11 +290,13 @@ test("quitting while the backend starts stops it quietly, with no failure", asyn
 })
 
 test("a backend that crashes shows the failure window with its log, and Restart brings it back", async () => {
-  // Given the app running on a jar of its own, its backend healthy
+  // Given the app running on a copy of its backend, healthy
   const dirs = folders()
-  const jar = join(dirs.root, "app.jar")
-  copyFileSync(bootJar(), jar)
-  const app = await launch(dirs, { DESKTOP_BACKEND_JAR: jar })
+  const backend = backendCopy(dirs.root)
+  const aside = join(dirs.root, "backend.aside")
+  const app = await launch(dirs, {
+    DESKTOP_BACKEND_JAR: join(backend, "app.jar"),
+  })
   let pid: number | undefined
   try {
     await mainWindow(app)
@@ -242,19 +315,21 @@ test("a backend that crashes shows the failure window with its log, and Restart 
       join(dirs.logDir, "backend.log")
     )
 
-    // When the jar goes missing, and Restart is clicked
-    rmSync(jar)
+    // When the backend's folder goes missing, and Restart is clicked
+    renameSync(backend, aside)
     const gone = page.waitForEvent("close")
     await page.getByRole("button", { name: "Restart" }).click()
     await gone
     const missing = await failureWindow(app)
 
-    // Then the failure names the missing jar, and shows none of the crashed launch's log lines
-    await expect(missing.locator("#reason")).toContainText(/no backend jar/i)
+    // Then the failure names the missing jar and the variable that named it, and shows none of the crashed launch's log lines
+    await expect(missing.locator("#reason")).toContainText(
+      /no backend jar at .*: DESKTOP_BACKEND_JAR names no file/i
+    )
     await expect(missing.locator("main")).not.toContainText("Started")
 
-    // When the jar is back, and Restart is clicked
-    copyFileSync(bootJar(), jar)
+    // When the backend is back, and Restart is clicked
+    renameSync(aside, backend)
     await missing.getByRole("button", { name: "Restart" }).click()
     const again = await mainWindow(app)
 
@@ -269,4 +344,82 @@ test("a backend that crashes shows the failure window with its log, and Restart 
 
   // And no Java process is left once the app quits
   await expect.poll(() => alive(pid!), { timeout: 20_000 }).toBe(false)
+})
+
+/** What Electron needs of the environment to show a window, and nothing else. */
+const DISPLAY_ENV = [
+  "DISPLAY",
+  "XAUTHORITY",
+  "WAYLAND_DISPLAY",
+  "XDG_RUNTIME_DIR",
+  "HOME",
+]
+
+test("the packaged app runs its backend on the runtime it bundles, with the AOT cache, never on a Java of the machine's", async () => {
+  onlyPackaged(
+    "the app is packaged on Linux only for now (#259), and /proc is Linux's"
+  )
+  // Given a PATH holding only a decoy java, which fails and leaves a mark, and JAVA_HOME naming no folder
+  const dirs = folders()
+  const bin = join(dirs.root, "bin")
+  const mark = join(dirs.root, "decoy-ran")
+  mkdirSync(bin)
+  writeFileSync(join(bin, "java"), `#!/bin/sh\ntouch '${mark}'\nexit 1\n`)
+  chmodSync(join(bin, "java"), 0o755)
+  const bare = Object.fromEntries(
+    DISPLAY_ENV.flatMap((key) =>
+      process.env[key] ? [[key, process.env[key]!]] : []
+    )
+  )
+  const app = await launch(
+    dirs,
+    { PATH: bin, JAVA_HOME: join(dirs.root, "no-jdk") },
+    bare
+  )
+  let pid: number | undefined
+  try {
+    // When the main window shows
+    const page = await mainWindow(app)
+    pid = backendPid(dirs.dataDir)
+
+    // Then the backend answers UP, its JVM is the bundled runtime's, it has mapped the AOT cache, and the decoy never ran
+    expect((await health(page)).status).toBe("UP")
+    expect(pid).toBeDefined()
+    expect(readlinkSync(`/proc/${pid}/exe`)).toBe(
+      realpathSync(join(resources(), "runtime", "bin", "java"))
+    )
+    expect(readFileSync(`/proc/${pid}/maps`, "utf8")).toContain(
+      realpathSync(join(resources(), "backend", "app.aot"))
+    )
+    expect(existsSync(mark)).toBe(false)
+  } finally {
+    await app.close()
+    dirs.remove()
+  }
+
+  // And no Java process is left once the app quits
+  await expect.poll(() => alive(pid!), { timeout: 20_000 }).toBe(false)
+})
+
+test("the bundled runtime formats in the user's language, with the locale data jdeps can't see", () => {
+  onlyPackaged("the app is packaged on Linux only for now (#259)")
+  // Given the bundled runtime, and a Danish user
+  const java = join(resources(), "runtime", "bin", "java")
+
+  // When it reports its locale settings for Danish
+  const { stdout, stderr } = spawnSync(
+    java,
+    [
+      "-Duser.language=da",
+      "-Duser.country=DK",
+      "-XshowSettings:locale",
+      "-version",
+    ],
+    { encoding: "utf8" }
+  )
+  const settings = stdout + stderr
+
+  // Then it names the locale in Danish, and has Danish among its locales
+  expect(settings).toMatch(/default format locale = dansk \(Danmark\)/)
+  expect(settings).toMatch(/available locales = [^]*\bda_DK\b/)
 })

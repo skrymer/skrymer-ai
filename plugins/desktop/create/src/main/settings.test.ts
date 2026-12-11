@@ -1,6 +1,12 @@
 import { describe, expect, it } from "vitest"
 import { BACKEND_PORT } from "./port.ts"
-import { bootJarIn, logDirFrom, resolveJar, settingsFrom } from "./settings.ts"
+import {
+  bootJarIn,
+  logDirFrom,
+  resolveAotCache,
+  resolveJar,
+  settingsFrom,
+} from "./settings.ts"
 
 const unpackaged = {
   userData: "/home/me/.config/app",
@@ -35,6 +41,9 @@ describe("the shell's settings", () => {
       jar: "/work/shop/backend/build/libs",
       frontendDir: "/work/shop/frontend/dist",
       java: "java",
+      aotCache: null,
+      bundled: false,
+      jarNamed: false,
       logDir: "/home/me/.config/app/logs",
     })
     expect([built.jar, built.frontendDir]).toEqual([
@@ -103,6 +112,79 @@ describe("the shell's settings", () => {
     errors[0]!.toThrow(/DESKTOP_BACKEND must be attach or spawn, not attached/)
     errors[1]!.toThrow(/DESKTOP_BACKEND_PORT must be a port, not 70000/)
     errors[2]!.toThrow(/a built app always spawns its backend/)
+  })
+})
+
+describe("a packaged app", () => {
+  it("runs the backend on the runtime it bundles, never JAVA_HOME or the PATH, with the AOT cache beside the extracted jar", () => {
+    // Given a packaged app on a machine with JAVA_HOME set
+    const env = { JAVA_HOME: "/opt/jdk" }
+
+    // When the settings are read
+    const settings = settingsFrom(env, packaged)
+
+    // Then Java, the jar and the cache are all under the app's resources
+    expect(settings).toMatchObject({
+      java: "/opt/shop/resources/runtime/bin/java",
+      jar: "/opt/shop/resources/backend/app.jar",
+      aotCache: "/opt/shop/resources/backend/app.aot",
+      bundled: true,
+    })
+  })
+
+  it("starts without the cache when it is missing, or when another jar is named, which the cache wasn't trained on", () => {
+    // Given a packaged app whose cache is gone, one whose cache is there, and one told to run another jar
+    const without = { exists: () => false }
+    const present = { exists: () => true }
+
+    // When the cache is resolved for each
+    const caches = [
+      resolveAotCache(settingsFrom({}, packaged), without).aotCache,
+      resolveAotCache(settingsFrom({}, packaged), present).aotCache,
+      resolveAotCache(
+        settingsFrom({ DESKTOP_BACKEND_JAR: "/tmp/app.jar" }, packaged),
+        present
+      ).aotCache,
+    ]
+
+    // Then only the app's own jar, with its cache there, runs on the cache
+    expect(caches).toEqual([null, "/opt/shop/resources/backend/app.aot", null])
+  })
+
+  it("names a missing jar that DESKTOP_BACKEND_JAR named by the variable, not as an install to redo", () => {
+    // Given a packaged app told to run a jar that isn't there
+    const nothing = {
+      exists: () => false,
+      isDirectory: () => false,
+      list: () => [],
+    }
+    const env = { DESKTOP_BACKEND_JAR: "/tmp/gone.jar" }
+
+    // When the jar is resolved
+    const resolve = () => resolveJar(settingsFrom(env, packaged), nothing)
+
+    // Then it is refused, naming the variable, never saying to reinstall
+    expect(resolve).toThrow(
+      "no backend jar at /tmp/gone.jar: DESKTOP_BACKEND_JAR names no file"
+    )
+    expect(resolve).not.toThrow(/reinstall/)
+  })
+
+  it("names a missing jar as a broken install, to be reinstalled, not as a build to run", () => {
+    // Given a packaged app whose backend folder is gone
+    const nothing = {
+      exists: () => false,
+      isDirectory: () => false,
+      list: () => [],
+    }
+
+    // When the jar is resolved
+    const resolve = () => resolveJar(settingsFrom({}, packaged), nothing)
+
+    // Then it is refused, saying to reinstall
+    expect(resolve).toThrow(
+      "no backend jar at /opt/shop/resources/backend/app.jar: reinstall the app"
+    )
   })
 })
 
@@ -183,7 +265,7 @@ describe("the jar to spawn", () => {
 })
 
 describe("a missing jar", () => {
-  it("is refused before spawning, naming where it was looked for and how to build it", () => {
+  it("is refused before spawning, naming where it was looked for, and the variable that named it or how to build it", () => {
     // Given a jar named by the environment that isn't there, and a libs folder with no boot jar
     const nothing = {
       exists: () => false,
@@ -206,9 +288,9 @@ describe("a missing jar", () => {
       () => resolveJar(settingsFrom({}, unpackaged), empty),
     ]
 
-    // Then each is refused, saying to build the jar
+    // Then each is refused, the named one naming its variable, the other saying to build the jar
     expect(named).toThrow(
-      /no backend jar at \/tmp\/gone\.jar: run \.\/gradlew bootJar in backend\//
+      /no backend jar at \/tmp\/gone\.jar: DESKTOP_BACKEND_JAR names no file/
     )
     expect(built).toThrow(
       /no backend jar in \/work\/shop\/backend\/build\/libs/
