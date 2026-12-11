@@ -33,11 +33,11 @@ tasks.register<JavaExec>("mutationTest") {
         "--targetClasses", providers.gradleProperty("mutationTargets").get(),
         "--targetTests", "com.acme.*",
         "--excludedGroups", "e2e",
-        "--excludedClasses", "com.acme.*\$\$inlined\$*",
+        "--excludedClasses", "com.acme.*\$\$inlined\$*,com.acme.jooq.*",
         "--avoidCallsTo", "kotlin.jvm.internal.Intrinsics,java.util.logging,org.apache.log4j,org.slf4j,org.apache.commons.logging",
         "--sourceDirs", file("src/main/kotlin").absolutePath,
         "--classPath", sourceSets["test"].runtimeClasspath.joinToString(","),
-        "--mutableCodePaths", sourceSets["main"].output.classesDirs.joinToString(","),
+        "--mutableCodePaths", layout.buildDirectory.dir("classes/kotlin/main").get().asFile.absolutePath,
         "--outputFormats", "HTML,XML",
         "--timestampedReports", "false",
         "--threads", "1",
@@ -70,9 +70,10 @@ per mutant for domain code, and ~1.6 s for anything a `@SpringBootTest` covers. 
   assertion on every platform-type access. `--avoidCallsTo` **replaces** pitest's default list,
   so the logging frameworks are restated. Drop them and every deleted log line comes back as a
   survivor.
-- **Generated code is excluded by output directory, not by name.** If jOOQ (or any generator)
-  writes Java while hand-written code is Kotlin, pass only the Kotlin output to
-  `--mutableCodePaths`.
+- **Generated code is excluded by package.** jOOQ's Kotlin is committed under
+  `src/generated/jooq` and compiles into the same `build/classes/kotlin/main` as the code written
+  by hand, so `--excludedClasses` names its package, `<app package>.jooq.*`, as above. The sweep's
+  targets come from `src/main/kotlin` only, so it never names a generated class either.
 - **`--threads 1` is on purpose.** If the tests share one database file, parallel minions
   contend for it and report mutants as killed by lock timeouts rather than by assertions.
 - **A `ConditionalsBoundary` survivor in an `init` block is usually a real gap.** It means a

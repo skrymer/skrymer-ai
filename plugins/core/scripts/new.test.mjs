@@ -782,9 +782,10 @@ test('on a machine with mise but no java, the Spring plan installs Java 25 with 
   assert.match(summary(steps), /^ {2}• Install java@temurin-25 with mise, for this project$/m)
   assert.ok(steps.slice(1, steps.findIndex(({ name }) => name === 'Make the git repository')).every((step) => assert.deepEqual(step.mise, miseJava) ?? true))
   assert.deepEqual(steps[commit].mise, miseJava)
-  assert.deepEqual(steps.find(({ name }) => name === 'Download Gradle and run detekt once').run, ['./gradlew', '--quiet', 'detekt'])
+  assert.deepEqual(steps.find(({ name }) => name === 'Download Gradle and generate jOOQ’s classes from the migrations').run, ['./gradlew', '--quiet', 'generateJooqClasses'])
   assert.ok(steps.every(({ run }) => !run?.includes('mise.toml')))
-  assert.match(text.stdout, /\. Download Gradle and run detekt once: \.\/gradlew --quiet detekt, with java@temurin-25 from mise$/m)
+  assert.match(text.stdout, /\. Download Gradle and generate jOOQ’s classes from the migrations: \.\/gradlew --quiet generateJooqClasses, with java@temurin-25 from mise$/m)
+  assert.match(text.stdout, /\. Run detekt once: \.\/gradlew --quiet detekt, with java@temurin-25 from mise$/m)
   assert.match(text.stdout, /\. Commit: git commit .*, with java@temurin-25 from mise$/m)
 })
 

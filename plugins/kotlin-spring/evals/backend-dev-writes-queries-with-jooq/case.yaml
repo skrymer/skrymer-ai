@@ -1,0 +1,4 @@
+schema_version: "1.1"
+name: backend-dev-writes-queries-with-jooq
+context:
+  scaffold_script: scaffold.sh

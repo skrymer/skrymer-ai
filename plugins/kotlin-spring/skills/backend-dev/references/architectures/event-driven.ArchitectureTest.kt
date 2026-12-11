@@ -1,5 +1,6 @@
 import com.lemonappdev.konsist.api.Konsist
 import com.lemonappdev.konsist.api.declaration.KoFileDeclaration
+import com.lemonappdev.konsist.api.declaration.KoImportDeclaration
 import com.lemonappdev.konsist.api.verify.assertFalse
 import org.junit.jupiter.api.Test
 
@@ -14,7 +15,7 @@ class ArchitectureTest {
     @Test
     fun `the domain imports no framework type`() {
         files(DOMAIN).assertFalse(additionalMessage = FRAMEWORK_IN_DOMAIN) { file ->
-            file.imports.any { import -> FRAMEWORKS.any { import.name.startsWith(it) } }
+            file.imports.any { import -> import.isJooq() || FRAMEWORKS.any { import.name.startsWith(it) } }
         }
     }
 
@@ -86,8 +87,12 @@ class ArchitectureTest {
             packages.filter { import.name.startsWith("$it.") }.maxByOrNull { it.length }?.let(::place)
         }
 
+    /** Whether the import is jOOQ's: its own API, or a class it generates into the app's `jooq` package. */
+    private fun KoImportDeclaration.isJooq() = ".$name.".contains(".jooq.")
+
     private companion object {
-        val scope = Konsist.scopeFromProduction()
+        // jOOQ's generated classes are committed under src/generated, and no rule judges generated code.
+        val scope = Konsist.scopeFromProduction().slice { GENERATED !in it.path }
         val packages = scope.files.mapNotNull { it.packagee?.name }.toSet()
 
         const val DOMAIN = "domain"
@@ -97,6 +102,7 @@ class ArchitectureTest {
         const val PERSISTENCE = "persistence"
         const val MESSAGING = "messaging"
         const val SHARED = "shared"
+        const val GENERATED = "/src/generated/"
         val LAYERS = setOf(DOMAIN, COMMAND, QUERY, API, PERSISTENCE, MESSAGING)
 
         val BROKERS = listOf(
@@ -105,11 +111,12 @@ class ArchitectureTest {
         )
         val FRAMEWORKS = listOf(
             "org.springframework.", "jakarta.persistence.", "javax.persistence.", "org.hibernate.",
-            "org.jooq.", "com.fasterxml.jackson.", "jakarta.servlet.", "javax.servlet.",
+            "com.fasterxml.jackson.", "jakarta.servlet.", "javax.servlet.",
         ) + BROKERS
 
         const val FRAMEWORK_IN_DOMAIN =
-            "The domain is plain Kotlin and imports no Spring, persistence, Jackson, servlet or broker type. " +
+            "The domain is plain Kotlin and imports no Spring, persistence (jOOQ's generated classes included), " +
+                "Jackson, servlet or broker type. " +
                 "Move the framework code to command, query, persistence or messaging, and map to domain types there. " +
                 "Mark an event for externalization with jMolecules' @Externalized, or route it from an " +
                 "EventExternalizationConfiguration bean in messaging, not Spring Modulith's annotation."

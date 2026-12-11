@@ -1,5 +1,6 @@
 import com.lemonappdev.konsist.api.Konsist
 import com.lemonappdev.konsist.api.declaration.KoFileDeclaration
+import com.lemonappdev.konsist.api.declaration.KoImportDeclaration
 import com.lemonappdev.konsist.api.verify.assertFalse
 import org.junit.jupiter.api.Test
 
@@ -13,7 +14,7 @@ class ArchitectureTest {
     @Test
     fun `the domain imports no framework type`() {
         files(DOMAIN).assertFalse(additionalMessage = FRAMEWORK_IN_DOMAIN) { file ->
-            file.imports.any { import -> FRAMEWORKS.any { import.name.startsWith(it) } }
+            file.imports.any { import -> import.isJooq() || FRAMEWORKS.any { import.name.startsWith(it) } }
         }
     }
 
@@ -83,8 +84,12 @@ class ArchitectureTest {
             packages.filter { import.name.startsWith("$it.") }.maxByOrNull { it.length }?.let(::place)
         }
 
+    /** Whether the import is jOOQ's: its own API, or a class it generates into the app's `jooq` package. */
+    private fun KoImportDeclaration.isJooq() = ".$name.".contains(".jooq.")
+
     private companion object {
-        val scope = Konsist.scopeFromProduction()
+        // jOOQ's generated classes are committed under src/generated, and no rule judges generated code.
+        val scope = Konsist.scopeFromProduction().slice { GENERATED !in it.path }
         val packages = scope.files.mapNotNull { it.packagee?.name }.toSet()
 
         const val DOMAIN = "domain"
@@ -92,16 +97,18 @@ class ArchitectureTest {
         const val API = "api"
         const val PERSISTENCE = "persistence"
         const val SHARED = "shared"
+        const val GENERATED = "/src/generated/"
         val LAYERS = setOf(DOMAIN, SERVICE, API, PERSISTENCE)
 
         val FRAMEWORKS = listOf(
             "org.springframework.", "jakarta.persistence.", "javax.persistence.", "org.hibernate.",
-            "org.jooq.", "com.fasterxml.jackson.", "jakarta.servlet.", "javax.servlet.",
+            "com.fasterxml.jackson.", "jakarta.servlet.", "javax.servlet.",
         )
 
         const val FRAMEWORK_IN_DOMAIN =
-            "The domain is plain Kotlin and imports no Spring, persistence, Jackson or servlet type. " +
-                "Move the framework code to service, api or persistence, and map to domain types at that boundary."
+            "The domain is plain Kotlin and imports no Spring, persistence (jOOQ's generated classes included), " +
+                "Jackson or servlet type. Move the framework code to service, api or persistence, and map to domain " +
+                "types at that boundary."
         const val LAYER_IN_DOMAIN =
             "The domain depends on no service, api or persistence code. Move the rule that needs it into the " +
                 "service that calls the domain, or the type it needs into the domain."

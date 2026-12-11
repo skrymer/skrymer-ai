@@ -1,10 +1,10 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
-import { dirname, join } from 'node:path'
+import { dirname, join, matchesGlob } from 'node:path'
 import { fileURLToPath } from 'node:url'
-import { escapeRegex } from '../core/scripts/config.mjs'
-import pack, { INITIALIZR_DEPENDENCIES, initializrUrl, withContextComment, withDefaults, withPinnedImage, withWorkflowBuild } from './skrymer-ai.pack.mjs'
+import { escapeRegex, isTddGated } from '../core/scripts/config.mjs'
+import pack, { INITIALIZR_DEPENDENCIES, initializrUrl, jooqBuild, withContextComment, withDefaults, withPinnedImage, withWorkflowBuild } from './skrymer-ai.pack.mjs'
 
 const { targets, survivors } = pack.mutation
 
@@ -189,6 +189,9 @@ dependencies {
 }
 `
 
+/** The app the build edits are made for. */
+const SHOP = { database: 'postgres', pkg: 'com.example.shop' }
+
 test('the wizard asks which database, PostgreSQL first, and needs a JDK, Docker and curl', () => {
   // Given the kotlin-spring pack's create hook
   const { questions, needs } = pack.create
@@ -213,6 +216,7 @@ for (const [database, driver] of [['postgres', 'postgresql'], ['mysql', 'mysql']
 
     // Then Initializr generates a Kotlin Gradle project in the group on Java 25 with the database's driver and DevTools, and the edits name its files in the group's package
     assert.ok(INITIALIZR_DEPENDENCIES.includes('devtools'))
+    assert.ok(INITIALIZR_DEPENDENCIES.includes('jooq'))
     assert.equal(query.get('groupId'), 'dev.skrymer')
     assert.equal(query.get('packageName'), 'dev.skrymer.myshop')
     assert.equal(query.get('type'), 'gradle-project-kotlin')
@@ -312,7 +316,7 @@ test('the build gains detekt, Konsist and build info, with detekt kept on its ow
   // Given Initializr's build
 
   // When the wizard edits it
-  const edited = withWorkflowBuild(INITIALIZR_BUILD)
+  const edited = withWorkflowBuild(INITIALIZR_BUILD, SHOP)
 
   // Then each line is added in its block, and detekt's configuration pins its Kotlin
   assert.match(edited, /id\("io\.spring\.dependency-management"\) version "1\.1\.7"\n\tid\("dev\.detekt"\) version "/)
@@ -321,12 +325,191 @@ test('the build gains detekt, Konsist and build info, with detekt kept on its ow
   assert.match(edited, /it\.name == "detekt"[\s\S]*useVersion\("2\.4\.10"\)/)
 })
 
+/** The jOOQ code generation the wizard adds for each database: its codegen driver, Flyway module, and the image compose pins. */
+const CODEGEN = [
+  ['postgres', 'org.postgresql:postgresql', 'flyway-database-postgresql', 'postgres:18'],
+  ['mysql', 'com.mysql:mysql-connector-j', 'flyway-mysql', 'mysql:8.4'],
+  ['mariadb', 'org.mariadb.jdbc:mariadb-java-client', 'flyway-mysql', 'mariadb:11.8'],
+]
+
+for (const [database, driver, flyway, image] of CODEGEN) {
+  test(`the build generates jOOQ's Kotlin from the migrations on ${database}'s pinned image, into a committed directory compiling never regenerates`, () => {
+    // Given Initializr's build for the app dev.skrymer.shop on the database
+
+    // When the wizard edits it
+    const edited = withWorkflowBuild(INITIALIZR_BUILD, { database, pkg: 'dev.skrymer.shop' })
+
+    // Then the codegen plugin runs the versioned migrations only on compose's image, with Boot's jOOQ and Flyway, under the app's package
+    assert.match(edited, /\tid\("dev\.monosoul\.jooq-docker"\) version "/)
+    assert.match(edited, /\tjooqCodegen\("org\.jooq:jooq-codegen"\)\n/)
+    assert.ok(edited.includes(`\tjooqCodegen("org.flywaydb:${flyway}")\n`), flyway)
+    assert.ok(edited.includes(`\tjooqCodegen("${driver}")\n`), driver)
+    assert.ok(edited.includes(`name = "${image}"`), image)
+    assert.match(edited, /migrationLocations\.setFromFilesystem\("src\/main\/resources\/db\/migration"\)/)
+    assert.doesNotMatch(edited, /dev\/db\/migration/)
+    assert.match(edited, /basePackageName\.set\("dev\.skrymer\.shop\.jooq"\)/)
+    // And the generated SQL names no schema, so it runs on the test database and production's alike
+    assert.match(edited, /outputSchemaToDefault\.add\("(?:public|app)"\)/)
+    // And it writes Kotlin, a NOT NULL column's record property non-null, into src/generated/jooq, which main compiles
+    assert.match(edited, /usingJavaConfig \{\n\t\twithName\("org\.jooq\.codegen\.KotlinGenerator"\)\n\t\tgenerate\.withKotlinNotNullRecordAttributes\(true\)\n\t\}/)
+    assert.match(edited, /val jooqSources = layout\.projectDirectory\.dir\("src\/generated\/jooq"\)/)
+    assert.match(edited, /outputDirectory\.set\(jooqSources\)/)
+    assert.match(edited, /kotlin \{\n\tsourceSets\.main \{\n\t\tkotlin\.srcDir\(jooqSources\)\n\t\}\n\}/)
+    assert.doesNotMatch(edited, /buildDirectory\.dir\("generated-jooq"\)/)
+    // And no source set takes the task's output, so compiling, as in the image's docker build, never needs Docker
+    assert.match(edited, /\ttargetSourceSet\.set\("none"\)\n/)
+    // And every detekt task, whatever detekt's version names its class, leaves the generated directory out
+    assert.match(edited, /tasks\.matching \{ it\.name\.startsWith\("detekt"\) \}\.withType<SourceTask>\(\)\.configureEach \{\n\texclude \{ it\.file\.startsWith\(jooqSources\.asFile\) \}\n\}/)
+    assert.doesNotMatch(edited, /dev\.detekt\.gradle\.Detekt/)
+  })
+}
+
+for (const database of ['mysql', 'mariadb']) {
+  test(`codegen on ${database} connects with the root password its container is started with`, () => {
+    // Given Initializr's build for an app on the database
+
+    // When the wizard edits it
+    const edited = withWorkflowBuild(INITIALIZR_BUILD, { database, pkg: 'dev.skrymer.shop' })
+
+    // Then the db block's password is the one the container's root password variable sets
+    const env = /"(?:MYSQL|MARIADB)_ROOT_PASSWORD" to "([^"]+)"/.exec(edited)?.[1]
+    const password = /\tpassword = "([^"]+)"/.exec(edited)?.[1]
+    assert.ok(env, edited)
+    assert.equal(password, env)
+  })
+}
+
+test('the wizard generates jOOQ once before detekt, so the first commit holds the generated sources', () => {
+  // Given answers for a backend on PostgreSQL
+
+  // When the wizard plans it
+  const steps = pack.create.steps({ name: 'shop', database: 'postgres', group: 'com.acme' })
+
+  // Then codegen runs after the build edit and before the first detekt run
+  const runs = steps.map((step) => step.run?.join(' ') ?? step.edit)
+  assert.ok(runs.indexOf('./gradlew --quiet generateJooqClasses') > runs.indexOf('build.gradle.kts'), runs.join('\n'))
+  assert.equal(runs.indexOf('./gradlew --quiet generateJooqClasses'), runs.indexOf('./gradlew --quiet detekt') - 1)
+})
+
+/** The root's Gradle build, readable as `ci` and `tdd.ignore` read a root. */
+const rootWith = (files) => (file) => files[file] ?? null
+
+test('CI regenerates jOOQ and fails when the commit lacks what the migrations generate, in a root that generates it', () => {
+  // Given a root whose build applies the codegen plugin, and one whose build doesn't
+  const generating = rootWith({ 'build.gradle.kts': withWorkflowBuild(INITIALIZR_BUILD, SHOP) })
+  const plain = rootWith({ 'build.gradle.kts': INITIALIZR_BUILD })
+
+  // When each root's CI steps are read
+  const [steps, none] = [generating, plain].map((read) => pack.ci('api', read))
+
+  // Then the generating root regenerates, then fails on any change or new file under the committed directory, and the other only sets up Gradle
+  assert.deepEqual(steps[0], { uses: 'gradle/actions/setup-gradle' })
+  assert.deepEqual(steps.slice(1).map(({ run }) => run), [
+    ['./gradlew', 'generateJooqClasses'],
+    ['sh', '-c', 'git diff --exit-code -- "$0" && test -z "$(git status --porcelain -- "$0")"', 'src/generated/jooq'],
+  ])
+  assert.ok(steps.slice(1).every(({ name }) => name), 'each step says what it checks')
+  assert.deepEqual(none, [{ uses: 'gradle/actions/setup-gradle' }])
+})
+
+test('the generated jOOQ sources are no hand-written code: the TDD gate, the duplication gate and the mutation sweep leave them out', () => {
+  // Given the pack's TDD globs and its mutation scope
+  const { files, ignore } = pack.tdd
+
+  // When a generated class and a hand-written one are matched against them
+  const generated = 'src/generated/jooq/com/acme/shop/jooq/tables/Product.kt'
+  const written = 'src/main/kotlin/com/acme/shop/catalog/Product.kt'
+
+  // Then only the hand-written one is gated or mutated
+  assert.equal(isTddGated('/p', `/p/${generated}`, files, ignore), false)
+  assert.equal(isTddGated('/p', `/p/${written}`, files, ignore), true)
+  assert.ok(!pack.mutation.source.some((glob) => matchesGlob(generated, glob)))
+  assert.ok(pack.mutation.source.some((glob) => matchesGlob(written, glob)))
+})
+
+test('the wizard edits the build for the database and the package it was asked for', () => {
+  // Given answers for my-shop in io.github.sonni-n on MariaDB
+
+  // When the wizard plans it, and its build edit runs on Initializr's build
+  const edit = pack.create.steps({ name: 'my-shop', database: 'mariadb', group: 'io.github.sonni-n' }).find((step) => step.edit === 'build.gradle.kts')
+  const build = edit.change(INITIALIZR_BUILD)
+
+  // Then jOOQ generates into the app's own package, on MariaDB's image
+  assert.match(build, /basePackageName\.set\("io\.github\.sonnin\.myshop\.jooq"\)/)
+  assert.match(build, /name = "mariadb:11\.8"/)
+})
+
+test('the backend-dev reference shows the build block the wizard writes, word for word', () => {
+  // Given the jOOQ reference and the block the wizard writes for PostgreSQL in com.acme.shop
+  const reference = readFileSync(join(dirname(fileURLToPath(import.meta.url)), 'skills/backend-dev/references/jooq.md'), 'utf8')
+
+  // When the block is cut out of the reference's first kotlin fence
+  const shown = reference.match(/```kotlin\n([^]*?)```/)?.[1]
+
+  // Then it is the wizard's, so a project set up by hand gets what a new one has
+  assert.equal(shown, jooqBuild({ database: 'postgres', pkg: 'com.acme.shop' }))
+})
+
+test('pitest never mutates the generated jOOQ package, which compiles beside the code written by hand', () => {
+  // Given the pitest reference's mutationTest task, for an app in com.acme
+  const reference = readFileSync(join(dirname(fileURLToPath(import.meta.url)), 'skills/backend-dev/references/pitest.md'), 'utf8')
+
+  // When its excluded classes are read
+  const excluded = reference.match(/"--excludedClasses", "(.+)",\n/)?.[1].split(',')
+
+  // Then they name the generated package beside the inlined lambdas
+  assert.ok(excluded?.includes('com.acme.jooq.*'), String(excluded))
+})
+
+test('every starter architecture test scans the production scope less the generated jOOQ sources', () => {
+  for (const { name, template } of pack.architectures) {
+    // Given the variant's starter Konsist test
+    const text = readFileSync(join(dirname(fileURLToPath(import.meta.url)), template), 'utf8')
+
+    // When its scopes are read
+    const scopes = [...text.matchAll(/Konsist\.(scope\w+)\(\)(.*)/g)].map(([, scope, rest]) => [scope, rest])
+
+    // Then the one scope is the production scope sliced to leave src/generated out, so no rule judges generated code
+    assert.deepEqual(scopes, [['scopeFromProduction', '.slice { GENERATED !in it.path }']], name)
+    assert.match(text, /const val GENERATED = "\/src\/generated\/"/, name)
+  }
+})
+
+test('every starter architecture test keeps to detekt’s line length, since the commit hook runs detekt on it', () => {
+  for (const { name, template } of pack.architectures) {
+    // Given the variant's starter Konsist test
+    const text = readFileSync(join(dirname(fileURLToPath(import.meta.url)), template), 'utf8')
+
+    // When its lines past detekt's default MaxLineLength of 120 are found
+    const long = text.split('\n').filter((line) => line.length > 120)
+
+    // Then there are none
+    assert.deepEqual(long, [], name)
+  }
+})
+
+test('the domain imports no jOOQ type, the generated package included, and layered web none either', () => {
+  for (const { name, template } of pack.architectures) {
+    // Given the variant's starter Konsist test
+    const text = readFileSync(join(dirname(fileURLToPath(import.meta.url)), template), 'utf8')
+
+    // When the rule keeping jOOQ out is found
+    const rule = name === 'layered' ? /fun `web never reaches persistence`\(\) \{[^]*?\n {4}\}/ : /fun `the domain imports no framework type`\(\) \{[^]*?\n {4}\}/
+    const body = text.match(rule)?.[0] ?? ''
+
+    // Then it refuses any import with a jooq package segment, org.jooq's and the app's generated one alike
+    assert.match(body, /\.isJooq\(\)/, name)
+    assert.match(text, /private fun KoImportDeclaration\.isJooq\(\) = "\.\$name\."\.contains\("\.jooq\."\)/, name)
+    assert.doesNotMatch(text, /"org\.jooq\."/, name)
+  }
+})
+
 test('a changed Initializr template stops the edit, naming the file', () => {
   // Given a build without the dependency-management plugin
   const changed = INITIALIZR_BUILD.replace(/\tid\("io\.spring\.dependency-management"\).*\n/, '')
 
   // When the wizard edits it
-  const editing = () => withWorkflowBuild(changed)
+  const editing = () => withWorkflowBuild(changed, SHOP)
 
   // Then it fails, naming the build file
   assert.throws(editing, /build\.gradle\.kts has no .*Initializr's template changed/)
@@ -406,14 +589,26 @@ test('every version the scaffold adds to the build is listed in its pins, for th
   const build = edit.change(INITIALIZR_BUILD)
   const added = build.split('\n').filter((line) => !INITIALIZR_BUILD.includes(line))
 
-  // When the pins are read
-  const pinned = Object.values(pack.create.pins.maven)
+  // When the pins are read, from every registry
+  const pinned = Object.values(pack.create.pins).flatMap(Object.values)
 
   // Then each exact version the scaffold adds is a pin, but detekt's Kotlin, which follows detekt
   const versions = added.flatMap((line) => [...line.matchAll(/(?:version\s+|:|useVersion\()"?(\d+\.\d+[\w.-]*)"?/g)].map((match) => ({ line, version: match[1] })))
   const unpinned = versions.filter(({ line, version }) => !pinned.includes(version) && !line.includes('useVersion('))
   assert.deepEqual(unpinned, [])
   for (const version of pinned) assert.match(build, new RegExp(escapeRegex(version)))
+})
+
+test('each pin is listed under the registry it is published on, so the weekly check queries the right one', () => {
+  // Given the scaffold's pins
+
+  // When they are read by registry
+  const { maven, 'gradle-plugin': plugins, ...rest } = pack.create.pins
+
+  // Then the libraries are Maven Central's, and the codegen plugin, published only on the Gradle Plugin Portal, is listed by its plugin id there
+  assert.deepEqual(Object.keys(maven).sort(), ['com.lemonappdev:konsist', 'dev.detekt:detekt-gradle-plugin'])
+  assert.deepEqual(plugins, { 'dev.monosoul.jooq-docker': '9.0.13' })
+  assert.deepEqual(rest, {})
 })
 
 test('the diagrams eval starts from the placeholder doc setup writes', async () => {

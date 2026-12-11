@@ -1239,6 +1239,8 @@ const FLYWAY_POSTGRES = [
   'testImplementation("org.springframework.boot:spring-boot-starter-flyway-test")',
   'testImplementation("org.springframework.boot:spring-boot-testcontainers")',
   'testImplementation("org.testcontainers:testcontainers-postgresql")',
+  'implementation("org.springframework.boot:spring-boot-starter-jooq")',
+  'jooqCodegen("org.jooq:jooq-codegen")',
 ]
 
 /** The lines of the service [name] in compose [text], from its key to the next service at the same depth. */
@@ -1620,6 +1622,98 @@ test('a build lacking Flyway, its database module or the migration test’s depe
   assert.ok(checked.stdout.includes(`- api/build.gradle.kts: ${todo('flyway-database-postgresql', 'testcontainers-postgresql')}\n`), checked.stdout)
 })
 
+test('a root on Flyway without jOOQ’s code generation gets one step by hand naming the starter and the codegen on its database’s image, in its app’s package, and check reports it', () => {
+  // Given roots on PostgreSQL and MariaDB with Flyway but no jOOQ, the first with its application class, and one naming jOOQ and its codegen
+  const app = { 'api/src/main/kotlin/acme/shop/Shop.kt': 'package acme.shop\n\n@SpringBootApplication\nclass Shop\n' }
+  const postgres = fixtureRepo({ 'api/build.gradle.kts': springBuildWith(MARKERS.postgres, ...FLYWAY_POSTGRES.filter((line) => !/jooq/i.test(line))), ...app, ...CHOSEN })
+  const mariadb = fixtureRepo({ 'api/build.gradle.kts': springBuildWith(MARKERS.mariadb, ...FLYWAY_POSTGRES.filter((line) => !/jooq/i.test(line)).map((line) => line.replace('flyway-database-postgresql', 'flyway-mysql').replace('testcontainers-postgresql', 'testcontainers-mariadb'))) })
+  const generated = fixtureRepo({ 'api/build.gradle.kts': springBuildWith(MARKERS.postgres, ...FLYWAY_POSTGRES) })
+
+  // When each plans, and the PostgreSQL one is adopted and checked
+  const [a, b, c] = [postgres, mariadb, generated].map(planOf)
+  adopt(postgres)
+  const checked = runSetup(postgres, 'check')
+
+  // Then each names the starter and the codegen running the versioned migrations on its compose image, with detekt off the output, and points to the block
+  const jooqSteps = (plan) => plan.hand.filter(({ todo }) => /jOOQ/.test(todo))
+  const [step] = jooqSteps(a)
+  assert.equal(step.path, 'api/build.gradle.kts')
+  for (const part of ['implementation("org.springframework.boot:spring-boot-starter-jooq")', 'dev.monosoul.jooq-docker', 'postgres:18', 'src/main/resources/db/migration', 'src/generated/jooq', 'acme.shop.jooq', 'detekt', 'references/jooq.md']) assert.ok(step.todo.includes(part), part)
+  const [maria] = jooqSteps(b)
+  assert.ok(maria.todo.includes('mariadb:11.8') && maria.todo.includes('<app package>.jooq'), maria.todo)
+  assert.deepEqual(jooqSteps(c), [])
+  assert.equal(checked.status, 1)
+  assert.ok(checked.stdout.includes(`- api/build.gradle.kts: ${step.todo}\n`), checked.stdout)
+})
+
+/** The steps by hand about jOOQ in [plan], by path. */
+const jooqTodos = (plan) => plan.hand.filter(({ todo }) => /jOOQ|generateJooqClasses/.test(todo))
+
+test('each root is judged on its own build for jOOQ, so a sibling naming it is no cover', () => {
+  // Given api naming jOOQ and its codegen, and worker on Flyway naming neither
+  const repo = fixtureRepo({
+    'api/build.gradle.kts': springBuildWith(MARKERS.postgres, ...FLYWAY_POSTGRES),
+    'worker/build.gradle.kts': springBuildWith(MARKERS.postgres, ...FLYWAY_POSTGRES.filter((line) => !/jooq/i.test(line))),
+  })
+
+  // When it plans
+  const plan = planOf(repo)
+
+  // Then only worker gets the step, naming both parts
+  assert.deepEqual(jooqTodos(plan).map(({ path }) => path), ['worker/build.gradle.kts'])
+  assert.match(jooqTodos(plan)[0].todo, /spring-boot-starter-jooq[^]*dev\.monosoul\.jooq-docker/)
+})
+
+test('Boot 4’s jOOQ module and version-catalog accessors count as jOOQ and its codegen', () => {
+  // Given a root naming Boot's jOOQ module, and one naming the starter and the plugin through catalog accessors
+  const withoutJooq = FLYWAY_POSTGRES.filter((line) => !/jooq/i.test(line))
+  const module = fixtureRepo({ 'api/build.gradle.kts': springBuildWith(MARKERS.postgres, ...withoutJooq, 'implementation("org.springframework.boot:spring-boot-jooq")', 'jooqCodegen("org.jooq:jooq-codegen")') })
+  const catalog = fixtureRepo({
+    'api/build.gradle.kts': `plugins {\n    alias(libs.plugins.jooq.docker)\n}\n${springBuildWith(MARKERS.postgres, ...withoutJooq, 'implementation(libs.spring.boot.starter.jooq)')}`,
+    'gradle/libs.versions.toml': '[libraries]\nspring-boot-starter-jooq = { module = "org.springframework.boot:spring-boot-starter-jooq" }\n[plugins]\njooq-docker = { id = "dev.monosoul.jooq-docker", version = "9.0.13" }\n',
+  })
+
+  // When each plans / Then neither gets the step
+  for (const plan of [module, catalog].map(planOf)) assert.deepEqual(jooqTodos(plan), [])
+})
+
+test('a Groovy build is told the jOOQ block is Kotlin DSL, to translate', () => {
+  // Given a root on Flyway whose build is Groovy, without jOOQ
+  const groovy = fixtureRepo({ 'api/build.gradle': springBuildWith(MARKERS.postgres, ...FLYWAY_POSTGRES.filter((line) => !/jooq/i.test(line))) })
+
+  // When it plans
+  const [step] = jooqTodos(planOf(groovy))
+
+  // Then the step on build.gradle says the reference's block is Kotlin DSL and is translated for it
+  assert.equal(step.path, 'api/build.gradle')
+  assert.match(step.todo, /Kotlin DSL[^.]*translate/)
+})
+
+test('committed jOOQ sources generated at an older schema version than the migrations are drift that check reports', () => {
+  // Given roots generating jOOQ into src/generated/jooq: one current, one a migration behind, and one with migrations but nothing generated
+  const build = `${springBuildWith(MARKERS.postgres, ...FLYWAY_POSTGRES)}\ntasks.generateJooqClasses {\n}\n`
+  const migrations = { 'api/src/main/resources/db/migration/V1__product.sql': 'select 1;\n', 'api/src/main/resources/db/migration/V2__stock.sql': 'select 1;\n' }
+  const catalog = (version) => ({ 'api/src/generated/jooq/acme/shop/jooq/DefaultCatalog.kt': `@Generated(\n    value = [\n        "https://www.jooq.org",\n        "jOOQ version:3.21.9",\n        "schema version:${version}"\n    ],\n)\nopen class DefaultCatalog\n` })
+  const current = fixtureRepo({ 'api/build.gradle.kts': build, ...migrations, ...catalog('2'), ...CHOSEN })
+  const behind = fixtureRepo({ 'api/build.gradle.kts': build, ...migrations, ...catalog('1'), ...CHOSEN })
+  const missing = fixtureRepo({ 'api/build.gradle.kts': build, ...migrations })
+
+  // When each plans, and the one behind is adopted and checked
+  const [a, b, c] = [current, behind, missing].map(planOf)
+  adopt(behind)
+  const checked = runSetup(behind, 'check')
+
+  // Then the current one has no step, and the others are told to regenerate and commit, naming the versions
+  assert.deepEqual(jooqTodos(a), [])
+  const [stale] = jooqTodos(b)
+  assert.equal(stale.path, 'api/src/generated/jooq')
+  assert.match(stale.todo, /schema version 1[^.]*V2[^]*\.\/gradlew generateJooqClasses[^]*commit/)
+  const [absent] = jooqTodos(c)
+  assert.match(absent.todo, /no generated classes[^.]*V2[^]*\.\/gradlew generateJooqClasses[^]*commit/)
+  assert.equal(checked.status, 1)
+  assert.ok(checked.stdout.includes(`- api/src/generated/jooq: ${stale.todo}\n`), checked.stdout)
+})
+
 test('a root on Liquibase gets no migration directory or Flyway step, and Boot’s Flyway module counts as the starter', () => {
   // Given a root on PostgreSQL migrating with Liquibase, and one naming Boot's Flyway module in place of the starter
   const liquibase = fixtureRepo({ 'api/build.gradle.kts': springBuildWith(MARKERS.postgres, 'implementation("org.springframework.boot:spring-boot-starter-liquibase")') })
@@ -1682,7 +1776,7 @@ test('a root whose test dependencies only another root names gets no starter tes
 
 test('no starter migration test while the build lacks what it runs on, nor for a root that has a migration test, edited or moved', () => {
   // Given a root lacking the Testcontainers module, and one whose own migration test lives elsewhere
-  const lacking = fixtureRepo({ 'api/build.gradle.kts': springBuildWith(MARKERS.postgres, ...FLYWAY_POSTGRES.slice(0, -1)) })
+  const lacking = fixtureRepo({ 'api/build.gradle.kts': springBuildWith(MARKERS.postgres, ...FLYWAY_POSTGRES.filter((line) => !line.includes('testcontainers-postgresql'))) })
   const own = fixtureRepo({ 'api/build.gradle.kts': springBuildWith(MARKERS.postgres, ...FLYWAY_POSTGRES), 'api/src/integrationTest/kotlin/acme/SchemaTest.kt': 'import org.flywaydb.core.Flyway\n\nclass SchemaTest\n' })
   const moved = fixtureRepo({ 'api/build.gradle.kts': springBuildWith(MARKERS.postgres, ...FLYWAY_POSTGRES), 'api/app/src/test/kotlin/MigrationTest.kt': 'import org.flywaydb.core.Flyway\n\nclass MigrationTest\n' })
 

@@ -5,8 +5,9 @@
  * `answers` and the packs whose `checks` must run: `{ "answers": { "name": "shop", "stacks":
  * ["react"] }, "checks": ["react", "web-e2e"] }`. It runs `skrymer-ai new --answers <file> --yes` in
  * the folder, then each root's checks as the project's own config resolves them (the packs' `check`
- * commands: builds, unit tests, Playwright), and last `setup.mjs check`, which must report nothing
- * but the architecture and the diagrams the wizard leaves to `/core:architecture`.
+ * commands: builds, unit tests, Playwright), then builds each image the project's workflow builds,
+ * as its CI does, and last `setup.mjs check`, which must report nothing but the architecture and the
+ * diagrams the wizard leaves to `/core:architecture`.
  *
  * Under CI (`CI` set), each pack's own CI `run` steps go first in its root, through the root's
  * toolchain as setup's workflow runs them, such as Playwright's browser install with its system
@@ -15,7 +16,7 @@
  */
 
 import { spawn } from 'node:child_process'
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { dirname, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -101,6 +102,31 @@ function capture([bin, ...args], cwd) {
   })
 }
 
+/**
+ * The `docker build` commands the project's [workflow] runs, each `{ dir, command }`: the command
+ * as the shell reads it, and the working directory its job's defaults set, '' for the top. A
+ * step's own working directory is a setup step's, never an image build's.
+ */
+export function imageBuilds(workflow) {
+  const builds = []
+  let dir = ''
+  let inSteps = false
+  for (const line of workflow.split('\n')) {
+    if (/^ {2}[\w-]+:$/.test(line)) [dir, inSteps] = ['', false]
+    else if (line === '    steps:') inSteps = true
+    else if (!inSteps && /^ {8}working-directory: /.test(line)) dir = scalarValue(line.replace(/^ {8}working-directory: /, ''))
+    else {
+      const run = /^ {6}(?:- | {2})run: (.+)$/.exec(line)?.[1]
+      const command = run && scalarValue(run)
+      if (command?.startsWith('docker build ')) builds.push({ dir, command })
+    }
+  }
+  return builds
+}
+
+/** A YAML scalar as setup writes one: plain, or double-quoted as JSON. */
+const scalarValue = (text) => (text.startsWith('"') ? JSON.parse(text) : text)
+
 /** The commands to run before [pack]'s checks in [root] of [projectDir]: under CI, its own CI `run` steps, as its toolchain runs them. */
 async function prepFor(pack, root, projectDir) {
   if (!process.env.CI) return []
@@ -136,6 +162,12 @@ export async function checkScaffold(scaffoldFile, projectDir) {
       process.stdout.write(`\n▶ ${where}: ${command.join(' ')}\n`)
       if ((await run(command, join(projectDir, root))).status !== 0) return [annotation(stacks, where, `${command.join(' ')} failed`)]
     }
+  }
+  // Each image CI builds, so a Dockerfile that can't build the scaffold fails here, before a project's first push.
+  const workflow = join(projectDir, '.github/workflows/skrymer-ai.yml') // setup's WORKFLOW_PATH
+  for (const { dir, command } of existsSync(workflow) ? imageBuilds(readFileSync(workflow, 'utf8')) : []) {
+    process.stdout.write(`\n▶ ${dir || '.'}: ${command}\n`)
+    if ((await run(['sh', '-c', command], join(projectDir, dir))).status !== 0) return [annotation(stacks, `the image in ${dir || '.'}`, `${command} failed`)]
   }
   const check = await capture(['node', join(PLUGIN_ROOT, 'scripts/setup.mjs'), 'check'], projectDir)
   return setupProblems(check.status, check.output).map((problem) => annotation(stacks, 'setup check', problem))

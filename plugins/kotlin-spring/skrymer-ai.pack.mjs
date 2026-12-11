@@ -21,6 +21,16 @@ const TEST_SOURCES = /(?:^|\/)src\/[^/]*[tT]est[^/]*\/.+\.kt$/
 /** Where Flyway reads a Spring Boot app's migrations from, under the root (`classpath:db/migration`). */
 const MIGRATION_DIR = 'src/main/resources/db/migration'
 
+/**
+ * Where jOOQ's generated Kotlin is committed, in each root. A tree of its own, since the task
+ * deletes its output directory before every run, and outside `src/main/kotlin`, so the globs for
+ * the code written by hand (pitest's scope, the mutation sweep's) never hold it (ADR 0030).
+ */
+export const JOOQ_SOURCES = 'src/generated/jooq'
+
+/** A versioned migration's version from its file [name], as Flyway reads it (`V1_1` is `1.1`, `V01` is `1`), else undefined. */
+const MIGRATION_VERSION = (name) => /^V(\d+(?:[._]\d+)*)__/.exec(name)?.[1].split(/[._]/).map(BigInt).join('.')
+
 /** The actuator's port in compose, which its environment sets, its health check reads and Prometheus scrapes. */
 const MANAGEMENT_PORT = 8081
 
@@ -95,9 +105,10 @@ const READINESS = {
  *
  * `create` is how the new-project wizard starts a Spring Boot backend in an empty root, in the
  * group and on the database the user picks: Spring Initializr generates it (Kotlin, Gradle's Kotlin DSL, the current
- * Boot, Java 25), with the database's driver and Flyway and Testcontainers modules among its
- * dependencies, and the wizard then makes the edits setup would list by hand: detekt and Konsist in
- * the build, build info, and the application class loading the monitoring defaults. Initializr's
+ * Boot, Java 25), with the database's driver, jOOQ, and Flyway and Testcontainers modules among its
+ * dependencies, and the wizard then makes the edits setup would list by hand: detekt, Konsist and
+ * jOOQ's code generation from the migrations in the build, build info, and the application class
+ * loading the monitoring defaults. Initializr's
  * compose file goes, so setup writes the whole stack's.
  */
 export default {
@@ -140,7 +151,8 @@ export default {
     // Every exact version the scaffold adds to the build, by registry, for the weekly check for new majors (#46).
     // detekt's Kotlin follows detekt, so it isn't a pin of its own.
     get pins() {
-      return { maven: { 'com.lemonappdev:konsist': KONSIST_VERSION, 'dev.detekt:detekt-gradle-plugin': DETEKT.version } }
+      // The codegen plugin is published on the Gradle Plugin Portal only, so it is listed there by its plugin id.
+      return { maven: { 'com.lemonappdev:konsist': KONSIST_VERSION, 'dev.detekt:detekt-gradle-plugin': DETEKT.version }, 'gradle-plugin': { [JOOQ_PLUGIN.id]: JOOQ_PLUGIN.version } }
     },
   },
   container: {
@@ -276,7 +288,8 @@ export default {
   check: [['./gradlew', 'build']],
   lint: [['./gradlew', 'detekt']],
   // The job's mise step installs the JDK the mise config pins; setup-gradle installs none, and caches Gradle's.
-  ci: () => [{ uses: 'gradle/actions/setup-gradle' }],
+  // A root generating jOOQ regenerates it from the migrations and fails on any difference from what it commits (ADR 0030).
+  ci: (root, read) => [{ uses: 'gradle/actions/setup-gradle' }, ...(generatesJooq(BUILD_FILES.map((file) => read(file) ?? '').join('\n')) ? JOOQ_DRIFT : [])],
   // A root on a relational database fetches every branch, so its migration test finds origin's
   // default branch and applies the migrations databases have already applied before its own.
   ciCheckout: (read) => (flywayDatabase(BUILD_FILES.map((file) => read(file) ?? '').join('\n')) ? { 'fetch-depth': 0 } : undefined),
@@ -285,6 +298,8 @@ export default {
   testReports: 'build/test-results/test',
   tdd: {
     files: ['src/**/*.kt'],
+    // jOOQ's generated classes are no code written by hand, so neither the gates nor the mutation sweep judge them.
+    ignore: [`${JOOQ_SOURCES}/**`],
     testCommands: [/\bgradlew\b[^;&|]*\b(?:test|check|build)\b/],
   },
   duplication: {
@@ -302,7 +317,7 @@ export default {
     files: [`${MIGRATION_DIR}/**/V*`],
     scaffold: migrationScaffold,
     // Flyway reads `V1_1` as `V1.1` and compares each part as a number, so `V01` is `V1`.
-    version: (name) => /^V(\d+(?:[._]\d+)*)__/.exec(name)?.[1].split(/[._]/).map(BigInt).join('.'),
+    version: (name) => MIGRATION_VERSION(name),
     remedy:
       'Add a new migration with the next version that changes the schema forward, such as ' +
       '`V<next>__<what changes>.sql`; never reuse a version. `flyway repair` is no remedy for an edited migration.',
@@ -730,7 +745,7 @@ Flyway applies the migrations in this directory when the app starts, in version 
  * database's Testcontainers module, which a Testcontainers 1 name counts for. Versions come from
  * Spring Boot's dependency management. Setup never edits a build. Once the build names them all,
  * the starter migration test, unless a test source already names Flyway. And the dev profile that
- * seeds the database (see `devProfile`).
+ * seeds the database (see `devProfile`), and jOOQ generated from the migrations (see `jooqSteps`).
  */
 function migrationScaffold({ read, files, project }) {
   const build = rootBuild(read, files)
@@ -766,9 +781,65 @@ function migrationScaffold({ read, files, project }) {
         : tested || own
           ? []
           : [{ path: buildFile(files), todo: "add the migration test's dependencies to this root's own build, as testImplementation lines, then run /core:setup again to write the migration test." }]),
+      ...jooqSteps(build, files, read, database),
       ...dev.hand,
     ],
   }
+}
+
+/**
+ * The steps by hand for jOOQ in a root on [database], judged on the root's own Gradle files
+ * ([build]), as its Testcontainers are, since a sibling's jOOQ isn't on its classpath. The first
+ * names what the build lacks: the starter (or Boot 4's module, or a catalog accessor for either)
+ * and code generation from the migrations on the compose image, in the package of the root's
+ * application class among [files], with detekt off its output (see `jooqParts`; ADR 0030). Any
+ * codegen counts, the official plugin's or another, so a project's own choice is no drift. The
+ * reference's block is Kotlin DSL, so a Groovy build is told to translate it. The second, for a
+ * root generating with the wizard's plugin, is drift in the committed sources: the schema version
+ * jOOQ stamps on each generated class behind the newest versioned migration, or none generated
+ * while migrations exist.
+ */
+function jooqSteps(build, files, read, database) {
+  const pkg = appClass(files, read)?.pkg || '<app package>'
+  const file = buildFile(files)
+  const groovy = file === 'build.gradle' ? ' That block is Kotlin DSL: translate it to Groovy for this build.gradle.' : ''
+  const wanted = [
+    [/\bspring-boot-(?:starter-)?jooq\b(?!-)|\borg\.jooq:jooq\b(?!-)|\blibs\.(?!plugins\.)[\w.]*\bjooq\b(?![\w.]*codegen)/, 'implementation("org.springframework.boot:spring-boot-starter-jooq")'],
+    [
+      /\bjooqCodegen\b|\bjooq-codegen\b|\bdev\.monosoul\.jooq-docker\b|\bnu\.studer\.jooq\b|\blibs\.plugins\.[\w.]*\bjooq\b/,
+      `the ${JOOQ_PLUGIN.id} plugin, whose generateJooqClasses runs the migrations in ${MIGRATION_DIR} on ${database.image} and generates ${pkg}.jooq as Kotlin into ${JOOQ_SOURCES}, which is committed and compiled with main, with detekt excluding that directory (kotlin-spring's skills/backend-dev/references/jooq.md has the block)`,
+    ],
+  ]
+  const missing = wanted.filter(([marker]) => !marker.test(build)).map(([, part]) => part)
+  return [
+    ...(missing.length ? [{ path: file, todo: `add jOOQ, so database code is written against classes generated from the migrations: ${missing.join(', and ')}.${groovy}` }] : []),
+    ...(generatesJooq(build) ? jooqDrift(files, read) : []),
+  ]
+}
+
+/** The step by hand when the jOOQ sources committed under JOOQ_SOURCES among [files] were generated at another schema version than the newest migration's. */
+function jooqDrift(files, read) {
+  const parts = (version) => version.split('.').map(BigInt)
+  const newer = (a, b) => {
+    const [x, y] = [parts(a), parts(b)]
+    for (let i = 0; i < Math.max(x.length, y.length); i++) if ((x[i] ?? 0n) !== (y[i] ?? 0n)) return (x[i] ?? 0n) > (y[i] ?? 0n)
+    return false
+  }
+  const newest = files
+    .filter((file) => file.startsWith(`${MIGRATION_DIR}/`))
+    .map((file) => ({ file, version: MIGRATION_VERSION(file.split('/').at(-1)) }))
+    .filter(({ version }) => version)
+    .reduce((top, each) => (!top || newer(each.version, top.version) ? each : top), null)
+  const stamped = files
+    .filter((file) => file.startsWith(`${JOOQ_SOURCES}/`))
+    .map((file) => /"schema version:([^"]*)"/.exec(read(file) ?? '')?.[1])
+    .find((version) => version !== undefined)
+  const regenerate = `Run ./gradlew generateJooqClasses, then commit what changes in ${JOOQ_SOURCES}.`
+  if (!newest) return []
+  const name = newest.file.split('/').at(-1).replace(/__.*$/, '')
+  if (stamped === undefined) return [{ path: JOOQ_SOURCES, todo: `holds no generated classes, but the migrations reach ${name}. ${regenerate}` }]
+  const same = !newer(stamped, newest.version) && !newer(newest.version, stamped)
+  return same ? [] : [{ path: JOOQ_SOURCES, todo: `was generated at schema version ${stamped}, but the migrations reach ${name}. ${regenerate}` }]
 }
 
 /**
@@ -805,6 +876,8 @@ const DEPENDENCIES = [
     // The JDBC driver only: R2DBC's reads other settings.
     marker: /\borg\.postgresql:postgresql\b/,
     flyway: { module: 'flyway-database-postgresql', testcontainers: 'postgresql', container: 'org.testcontainers.postgresql.PostgreSQLContainer', title: 'PostgreSQL' },
+    // The codegen plugin's container and connection default to PostgreSQL's.
+    jooq: { driver: 'org.postgresql:postgresql', schema: 'public' },
     aliases: /postgres|postgis|pgvector|timescale/,
     relational: true,
     image: 'postgres:18',
@@ -823,6 +896,7 @@ const DEPENDENCIES = [
     secret: 'MYSQL_PASSWORD',
     marker: /\bcom\.mysql:mysql-connector-j\b|\bmysql:mysql-connector-java\b/,
     flyway: { module: 'flyway-mysql', testcontainers: 'mysql', container: 'org.testcontainers.mysql.MySQLContainer', title: 'MySQL' },
+    jooq: { driver: 'com.mysql:mysql-connector-j', schema: 'app', jdbc: 'jdbc:mysql', driverClass: 'com.mysql.cj.jdbc.Driver', port: 3306, password: 'jooq', environment: (password) => ({ MYSQL_ROOT_PASSWORD: password, MYSQL_DATABASE: 'app' }) },
     aliases: /mysql|percona/,
     relational: true,
     image: 'mysql:8.4',
@@ -841,6 +915,7 @@ const DEPENDENCIES = [
     marker: /\borg\.mariadb\.jdbc\b/,
     // Flyway's MariaDB support is in its MySQL module (https://documentation.red-gate.com/fd/mariadb-277579320.html).
     flyway: { module: 'flyway-mysql', testcontainers: 'mariadb', container: 'org.testcontainers.mariadb.MariaDBContainer', title: 'MariaDB' },
+    jooq: { driver: 'org.mariadb.jdbc:mariadb-java-client', schema: 'app', jdbc: 'jdbc:mariadb', driverClass: 'org.mariadb.jdbc.Driver', port: 3306, password: 'jooq', environment: (password) => ({ MARIADB_ROOT_PASSWORD: password, MARIADB_DATABASE: 'app' }) },
     aliases: /mariadb/,
     relational: true,
     image: 'mariadb:11.8',
@@ -993,7 +1068,7 @@ const DETEKT = { version: '2.0.0-alpha.7', kotlin: '2.4.10' }
 const INITIALIZR_DATABASES = { postgres: 'postgresql', mysql: 'mysql', mariadb: 'mariadb' }
 
 /** The Initializr dependencies every backend gets, besides its database's. */
-export const INITIALIZR_DEPENDENCIES = ['web', 'actuator', 'prometheus', 'docker-compose', 'devtools', 'flyway', 'testcontainers']
+export const INITIALIZR_DEPENDENCIES = ['web', 'actuator', 'prometheus', 'docker-compose', 'devtools', 'flyway', 'jooq', 'testcontainers']
 
 /** Where the download sits while it is unpacked. */
 const DOWNLOAD = '.skrymer-initializr.tgz'
@@ -1063,12 +1138,14 @@ function createSteps({ name, database, group }) {
     { name: 'Unpack it', run: ['sh', '-c', 'tar -xzf "$0" 2>/dev/null || tar -xzf "$0"', DOWNLOAD] },
     // Setup writes the compose files for the whole stack, which it does only while the project has none of its own.
     { name: 'Remove the download, and Initializr’s compose file for setup’s', run: ['rm', '-f', DOWNLOAD, 'compose.yaml', 'HELP.md'] },
-    { name: 'Add detekt, Konsist and build info to the build', edit: 'build.gradle.kts', change: withWorkflowBuild },
+    { name: 'Add detekt, Konsist, jOOQ’s code generation and build info to the build', edit: 'build.gradle.kts', change: (text) => withWorkflowBuild(text, { database, pkg: appPackage(name, group) }) },
     { name: 'Load the monitoring defaults, and pass main’s arguments on', edit: source('main', 'Application.kt'), change: withDefaults },
     { name: 'Say what the context test checks', edit: source('test', 'ApplicationTests.kt'), change: withContextComment },
     { name: 'Pin the test database’s image to compose’s', edit: source('test', 'TestcontainersConfiguration.kt'), change: (text) => withPinnedImage(text, database) },
     // The first Gradle run downloads Gradle and the build's plugins; here it is a step of its own, not hidden in the commit's hook.
-    { name: 'Download Gradle and run detekt once', run: ['./gradlew', '--quiet', 'detekt'] },
+    // It generates jOOQ's sources once, so the first commit holds what the migrations generate: nothing while there are none.
+    { name: 'Download Gradle and generate jOOQ’s classes from the migrations', run: ['./gradlew', '--quiet', 'generateJooqClasses'] },
+    { name: 'Run detekt once', run: ['./gradlew', '--quiet', 'detekt'] },
   ]
 }
 
@@ -1079,18 +1156,21 @@ function expect(text, pattern, file) {
 
 /**
  * [text], Initializr's build.gradle.kts, with detekt's plugin, Konsist for the architecture test,
- * build info for the info endpoint (without the build time, which would rerun every test task), and detekt kept on the Kotlin it was compiled with: Spring's
+ * jOOQ's code generation from the migrations on [database] (see `jooqParts`), in [pkg]'s `jooq`
+ * package, build info for the info endpoint (without the build time, which would rerun every test task), and detekt kept on the Kotlin it was compiled with: Spring's
  * dependency management aligns every Kotlin artifact to the build's, and detekt then refuses to run
  * (https://detekt.dev/docs/gettingstarted/gradle#dependencies).
  */
-export function withWorkflowBuild(text) {
+export function withWorkflowBuild(text, { database, pkg }) {
   const plugin = /^(\s*)id\("io\.spring\.dependency-management"\).*$/m
   const tests = /^(\s*)testImplementation\("org\.springframework\.boot:spring-boot-testcontainers"\)$/m
-  expect(text, plugin, 'build.gradle.kts')
-  expect(text, tests, 'build.gradle.kts')
+  const dependencies = /^dependencies \{\n[^]*?(?=^\}$)/m
+  for (const pattern of [plugin, tests, dependencies]) expect(text, pattern, 'build.gradle.kts')
+  const jooq = jooqParts({ database, pkg })
   return `${text
-    .replace(plugin, (line, indent) => `${line}\n${indent}id("dev.detekt") version "${DETEKT.version}"`)
+    .replace(plugin, (line, indent) => `${line}\n${indent}id("dev.detekt") version "${DETEKT.version}"\n${indent}${jooq.plugin}`)
     .replace(tests, (line, indent) => `${line}\n${indent}testImplementation("com.lemonappdev:konsist:${KONSIST_VERSION}")`)
+    .replace(dependencies, (block) => `${block}${jooq.dependencies.map((line) => `\t${line}\n`).join('')}`)
     .trimEnd()}
 
 // Without the time, build-info.properties changes only with the version, so an unchanged build stays up to date.
@@ -1106,7 +1186,106 @@ configurations.matching { it.name == "detekt" }.all {
 \t\tif (requested.group == "org.jetbrains.kotlin") useVersion("${DETEKT.kotlin}")
 \t}
 }
+
+${jooq.block}`
+}
+
+/** Whether [build], a root's own build, generates jOOQ with the plugin the wizard adds, whose task is `generateJooqClasses`. */
+const generatesJooq = (build) => /\bdev\.monosoul\.jooq-docker\b|\bgenerateJooqClasses\b/.test(build)
+
+/**
+ * CI's check that the committed jOOQ sources are what the migrations generate: regenerate, then fail
+ * on a changed, deleted or new file under JOOQ_SOURCES (`git diff` alone misses a new one).
+ */
+const JOOQ_DRIFT = [
+  { name: 'Regenerate jOOQ’s classes from the migrations', run: ['./gradlew', 'generateJooqClasses'] },
+  {
+    name: 'Fail when the committed jOOQ classes differ from the generated',
+    run: ['sh', '-c', 'git diff --exit-code -- "$0" && test -z "$(git status --porcelain -- "$0")"', JOOQ_SOURCES],
+  },
+]
+
+/** The Gradle plugin that generates jOOQ's classes from the migrations, run by Flyway on a throwaway container (ADR 0030). */
+const JOOQ_PLUGIN = { id: 'dev.monosoul.jooq-docker', version: '9.0.13' }
+
+/**
+ * jOOQ's code generation for an app in [pkg] on [database]: the codegen plugin, its `jooqCodegen`
+ * classpath, versionless so Spring Boot's dependency management gives codegen the jOOQ and Flyway the
+ * app runs (the plugin loads them over its own), and the `block` configuring it. Flyway applies the
+ * versioned migrations only, never the dev seed, on a container of the image compose pins, and jOOQ's
+ * Kotlin generator writes `<pkg>.jooq` into JOOQ_SOURCES, which is committed: no source set takes the
+ * task's output, so compiling, the image's `docker build` included, never runs it and never needs
+ * Docker. main compiles the committed directory, and every detekt task excludes it.
+ */
+function jooqParts({ database, pkg }) {
+  const { image, flyway, jooq } = DEPENDENCIES.find(({ name }) => name === database)
+  const env = Object.entries(jooq.environment?.(jooq.password) ?? {}).map(([key, value]) => `"${key}" to "${value}"`)
+  const container = jooq.jdbc
+    ? `\t\timage {
+\t\t\tname = "${image}"
+\t\t\tenvVars = mapOf(${env.join(', ')})
+\t\t}
+\t\tdb {
+\t\t\tusername = "root"
+\t\t\tpassword = "${jooq.password}"
+\t\t\tname = "${jooq.schema}"
+\t\t\tport = ${jooq.port}
+\t\t\tjdbc {
+\t\t\t\tschema = "${jooq.jdbc}"
+\t\t\t\tdriverClassName = "${jooq.driverClass}"
+\t\t\t}
+\t\t}`
+    : `\t\timage {
+\t\t\tname = "${image}"
+\t\t}`
+  const block = `// jOOQ's Kotlin is generated from the versioned migrations, which Flyway applies to a throwaway ${flyway.title}
+// container of the image compose runs, into ${JOOQ_SOURCES}, which is committed: run generateJooqClasses after
+// a migration and commit what changes. CI regenerates it and fails on a difference (skrymer-ai ADR 0030).
+val jooqSources = layout.projectDirectory.dir("${JOOQ_SOURCES}")
+
+jooq {
+\twithContainer {
+${container}
+\t}
+}
+
+tasks.generateJooqClasses {
+\tschemas.set(listOf("${jooq.schema}"))
+\t// Its tables are generated in the default schema, so the SQL names none, and runs on whatever database the app connects to.
+\toutputSchemaToDefault.add("${jooq.schema}")
+\tbasePackageName.set("${pkg}.jooq")
+\tmigrationLocations.setFromFilesystem("${MIGRATION_DIR}")
+\toutputDirectory.set(jooqSources)
+\t// No source set takes the output, so compiling, as in the image's docker build, never runs the task or needs Docker.
+\ttargetSourceSet.set("none")
+\tusingJavaConfig {
+\t\twithName("org.jooq.codegen.KotlinGenerator")
+\t\tgenerate.withKotlinNotNullRecordAttributes(true)
+\t}
+}
+
+kotlin {
+\tsourceSets.main {
+\t\tkotlin.srcDir(jooqSources)
+\t}
+}
+
+// detekt checks the code written by hand: every detekt task leaves the generated directory out.
+tasks.matching { it.name.startsWith("detekt") }.withType<SourceTask>().configureEach {
+\texclude { it.file.startsWith(jooqSources.asFile) }
+}
 `
+  return {
+    plugin: `id("${JOOQ_PLUGIN.id}") version "${JOOQ_PLUGIN.version}"`,
+    dependencies: ['org.jooq:jooq-codegen', `org.flywaydb:${flyway.module}`, jooq.driver].map((dependency) => `jooqCodegen("${dependency}")`),
+    block,
+  }
+}
+
+/** jOOQ's code generation for an app in [pkg] on [database], as a build file of the project's own adds it beside Spring Boot's plugins and its jOOQ starter. */
+export function jooqBuild({ database, pkg }) {
+  const { plugin, dependencies, block } = jooqParts({ database, pkg })
+  return `plugins {\n\t${plugin}\n}\n\ndependencies {\n\timplementation("org.springframework.boot:spring-boot-starter-jooq")\n${dependencies.map((line) => `\t${line}\n`).join('')}}\n\n${block}`
 }
 
 /**

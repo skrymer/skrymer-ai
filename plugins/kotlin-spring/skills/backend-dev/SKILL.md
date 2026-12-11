@@ -149,6 +149,32 @@ kotlin-lsp.
   the install: `claude plugin install spring-tools@spring-tools-marketplace --scope project`.
   Then carry on to the sign-off: the gap is reported, not a blocker.
 
+## Database code: jOOQ, generated from the migrations
+
+Database code is written with jOOQ's DSL over the Kotlin classes it generates from the Flyway
+migrations (skrymer-ai ADR 0030). The build's `generateJooqClasses` runs the migrations on a
+throwaway container of the root's database and generates `<app package>.jooq` into
+`src/generated/jooq`, which is committed, so compiling never needs Docker. The build, the
+exclusions and an example adapter are in [references/jooq.md](references/jooq.md).
+
+- **Query through the generated classes.** `PRODUCT` from `<app package>.jooq.tables.references`,
+  its fields (`PRODUCT.SKU`) and its `ProductRecord`, so a wrong column or type is a compile error
+  at the TDD gate. Never JPA, Hibernate or Spring Data, and no SQL strings: not through `JdbcClient`
+  or `JdbcTemplate`, and not through jOOQ's plain SQL (`DSL.table("product")`, `DSL.field("sku")`,
+  `dsl.fetch("select …")`). An older adapter written with SQL strings is no precedent: new code
+  uses the DSL.
+- **A build without codegen gets it first.** Add the block from the reference, for the root's
+  database, before writing the query; `/core:setup --check` names it too.
+- **A schema change is a migration, then regeneration, committed together.** Add the `V<next>__`
+  migration, run `./gradlew generateJooqClasses`, and commit what changes in `src/generated/jooq`
+  with the migration; CI fails when the two disagree. Never write or edit a file under
+  `src/generated/jooq` by hand. Where Docker can't run, write against the field jOOQ will generate,
+  `PRODUCT.DISCONTINUED` for a `discontinued` column, never a string, and say the classes still
+  have to be regenerated and committed.
+- **jOOQ stays in the persistence adapter.** It injects the `DSLContext`, implements the
+  repository interface the service or domain declares, and maps each record to a domain type
+  there. `domain` imports no jOOQ type, `org.jooq` or the generated package.
+
 ## Database migrations
 
 Flyway applies `src/main/resources/db/migration/V<version>__<description>.sql` at start, in
