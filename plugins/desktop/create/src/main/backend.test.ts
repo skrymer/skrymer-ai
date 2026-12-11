@@ -38,6 +38,26 @@ describe("the backend's process", () => {
     ])
   })
 
+  it("runs on the AOT cache when there is one, its flag and any other JVM option before the jar", () => {
+    // Given the app's jar, its cache, and a further JVM option
+
+    // When the Java arguments are worked out
+    const args = javaArgs({
+      jar: "/opt/app.jar",
+      port: 47001,
+      dataDir: "/data",
+      aotCache: "/opt/app.aot",
+      jvm: ["-XX:AOTMode=on"],
+    })
+
+    // Then the JVM reads them all before -jar, the cache first
+    expect(args.slice(0, args.indexOf("-jar"))).toEqual([
+      "--enable-native-access=ALL-UNNAMED",
+      "-XX:AOTCache=/opt/app.aot",
+      "-XX:AOTMode=on",
+    ])
+  })
+
   it("is checked for health under /api on the loopback address", () => {
     // Given a port
 
@@ -210,6 +230,67 @@ describe("starting the backend", () => {
       "Java could not be started (java): spawn java ENOENT."
     )
     expect(failure.hint).toMatch(/JAVA_HOME/)
+  })
+
+  it("that the bundled runtime can't start fails naming where it should be, and says to reinstall", () => {
+    // Given a packaged app whose runtime is gone
+    const java = "/opt/shop/resources/runtime/bin/java"
+
+    // When the failure is worked out for the bundled runtime
+    const failure = javaFailure(
+      java,
+      Object.assign(new Error(`spawn ${java} ENOENT`), { code: "ENOENT" }),
+      true
+    )
+
+    // Then it names the runtime's path and says to reinstall, never to install a JDK
+    expect(failure.reason).toBe(
+      `The bundled runtime is missing at ${java} (spawn ${java} ENOENT).`
+    )
+    expect(failure.hint).toMatch(/^Reinstall the app/)
+    expect(failure.hint).not.toMatch(/JAVA_HOME/)
+  })
+})
+
+describe("the bundled runtime, when it won't start", () => {
+  const java = "/opt/shop/resources/runtime/bin/java"
+  const failing = (code: string) =>
+    javaFailure(
+      java,
+      Object.assign(new Error(`spawn ${java} ${code}`), { code }),
+      true
+    )
+
+  it("is named present but not runnable when it can't be executed, to reinstall or make executable", () => {
+    // Given a runtime whose java has lost its executable bit, and one that isn't a program for this machine
+
+    // When the failure is worked out for each
+    const [denied, foreign] = [failing("EACCES"), failing("ENOEXEC")]
+
+    // Then each names the file as there but not runnable, and says to reinstall or check its permissions
+    for (const failure of [denied, foreign]) {
+      expect(failure.reason).toMatch(
+        new RegExp(`^The bundled runtime at ${java} can't be run`)
+      )
+      expect(failure.hint).toMatch(
+        /Reinstall the app, or check that .* is executable/
+      )
+    }
+    expect(denied.reason).toContain("EACCES")
+    expect(foreign.reason).toContain("ENOEXEC")
+  })
+
+  it("is named by the error's code otherwise, to reinstall", () => {
+    // Given a runtime that failed to spawn for another reason
+
+    // When the failure is worked out
+    const failure = failing("E2BIG")
+
+    // Then it says the runtime couldn't start, with the code, and to reinstall
+    expect(failure.reason).toBe(
+      `The bundled runtime at ${java} could not be started (E2BIG: spawn ${java} E2BIG).`
+    )
+    expect(failure.hint).toMatch(/^Reinstall the app/)
   })
 })
 

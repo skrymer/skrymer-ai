@@ -67,6 +67,15 @@ jobs:
       - name: Let Electron's sandbox start
         if: matrix.stack == 'desktop'
         run: sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
+      # The desktop stack packages its app, downloading Electron's build and electron-builder's tools.
+      - name: Cache the Electron downloads
+        if: matrix.stack == 'desktop'
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/.cache/electron
+            ~/.cache/electron-builder
+          key: electron-${{ runner.os }}-${{ hashFiles('plugins/desktop/skrymer-ai.pack.mjs') }}
       - name: Scaffold and check
         env:
           STACK: ${{ matrix.stack }}

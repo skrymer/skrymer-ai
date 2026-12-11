@@ -187,17 +187,44 @@ test('the shell gives the backend longer to stop than Spring\'s graceful shutdow
   assert.ok(grace >= phase + 5000, `grace ${grace}ms against Spring's ${phase}ms`)
 })
 
-test('the shell\'s workspace allows no build scripts, since Electron runs none and fetches its binary on first import', () => {
-  // Given the steps that write the shell, and its starter test of Electron's package
-  const workspace = pack.create.steps({ name: 'shop', port: '47123' }).find(({ write }) => write === 'pnpm-workspace.yaml').content()
-  const written = pack.create.steps({ name: 'shop', port: '47123' }).map(({ write }) => write)
+test('the shell\'s workspace denies the one build script its tooling has, electron-winstaller\'s, which only picks a 7-Zip for Windows installers', () => {
+  // Given the steps that write the shell, and its starter test of the installed packages' scripts
+  const steps = pack.create.steps({ name: 'shop', port: '47123' })
+  const workspace = steps.find(({ write }) => write === 'pnpm-workspace.yaml').content()
+  const written = steps.map(({ write }) => write)
 
   // When the workspace's build policy is read
-  const allowed = /^allowBuilds:/m.test(workspace)
+  const policy = /^allowBuilds:\n((?: {2}.+\n)*)/m.exec(workspace)?.[1]
 
-  // Then it allows none, and the shell's own test fails should an Electron upgrade bring an install script
-  assert.equal(allowed, false)
+  // Then it denies electron-winstaller alone, and the shell's own test fails should an upgrade bring another
+  assert.equal(policy, '  electron-winstaller: false\n')
   assert.ok(written.includes('scripts/electron.test.ts'))
+})
+
+test('the shell packages with electron-builder 26, pinned, and its scripts package the app and measure its start', () => {
+  // Given the shell's package.json and the pack's ranges
+  const pkg = JSON.parse(packageJson('shop'))
+
+  // When electron-builder's pin and the packaging scripts are read
+  const pin = pkg.devDependencies['electron-builder']
+
+  // Then it is a 26 release, checked against the range, and the scripts run the packaging and the measurement
+  assert.match(pin, /^26\.\d+\.\d+$/)
+  assert.equal(pack.versions['electron-builder'], '^26')
+  assert.equal(pkg.scripts.package, 'node scripts/package.ts')
+  assert.equal(pkg.scripts.startup, 'node scripts/startup.ts')
+})
+
+test('the CI job caches the Electron and electron-builder downloads packaging needs, keyed on the root\'s lockfile', () => {
+  // Given the shell in desktop/, and at the project's top
+
+  // When its CI steps are worked out for each
+  const [nested, top] = ['desktop', ''].map((root) => pack.ci(root, () => null).find(({ uses }) => uses === 'actions/cache'))
+
+  // Then each caches both downloads, keyed on its own lockfile
+  assert.equal(nested.with.path, '~/.cache/electron\n~/.cache/electron-builder')
+  assert.equal(nested.with.key, "electron-${{ runner.os }}-${{ hashFiles('desktop/pnpm-lock.yaml') }}")
+  assert.equal(top.with.key, "electron-${{ runner.os }}-${{ hashFiles('pnpm-lock.yaml') }}")
 })
 
 /** The scaffold's own files setup's desktop checks read, as the wizard writes them for port 47123. */

@@ -49,6 +49,7 @@ import { QUIT, RESTART } from "../preload/buttons.ts"
 import { cspFor, guardContents, webPreferences } from "./security.ts"
 import {
   logDirFrom,
+  resolveAotCache,
   resolveJar,
   settingsFrom,
   type Settings,
@@ -93,7 +94,10 @@ function say(line: string) {
   shellLog.write(`${new Date().toISOString()} ${line}\n`)
 }
 
-/** The settings from the environment; in spawn mode, the jar bootJar wrote when it names a folder. */
+/**
+ * The settings from the environment; in spawn mode, the jar bootJar wrote when it names a folder,
+ * and the AOT cache when a packaged app has it.
+ */
 function settings(): Settings {
   const read = settingsFrom(process.env, {
     userData: app.getPath("userData"),
@@ -102,11 +106,13 @@ function settings(): Settings {
     appPath: app.getAppPath(),
     isPackaged: app.isPackaged,
   })
-  return resolveJar(read, {
+  const disk = {
     exists: existsSync,
-    isDirectory: (path) => existsSync(path) && statSync(path).isDirectory(),
-    list: (path) => readdirSync(path),
-  })
+    isDirectory: (path: string) =>
+      existsSync(path) && statSync(path).isDirectory(),
+    list: (path: string) => readdirSync(path),
+  }
+  return resolveAotCache(resolveJar(read, disk), disk)
 }
 
 /** No permission is ever granted, and every response carries its policy. */
@@ -315,7 +321,9 @@ async function start(signal: AbortSignal): Promise<Running> {
     await stopBackend(child)
     signal.throwIfAborted()
     if (spawnError)
-      throw new StartupFailure(javaFailure(resolved.java, spawnError))
+      throw new StartupFailure(
+        javaFailure(resolved.java, spawnError, resolved.bundled)
+      )
     throw error
   }
   say(`The backend is healthy at ${url}`)

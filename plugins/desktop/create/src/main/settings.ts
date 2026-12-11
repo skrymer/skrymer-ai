@@ -17,6 +17,12 @@ export type Settings = {
   jar: string
   frontendDir: string
   java: string
+  /** The JVM AOT cache trained on the jar, for a packaged app, else null. */
+  aotCache: string | null
+  /** Whether Java is the runtime the packaged app bundles, never one on the machine. */
+  bundled: boolean
+  /** Whether DESKTOP_BACKEND_JAR named the jar, rather than the app's own place for it. */
+  jarNamed: boolean
   /** Where backend.log and desktop.log go. */
   logDir: string
 }
@@ -43,7 +49,10 @@ export const logDirFrom = (
 /**
  * The shell's settings from [env], each override documented in desktop/README.md, else from where
  * the app is, its [places]: the backend jar and the built SPA beside a packaged app's resources, or
- * in ../backend and ../frontend unpackaged, and the data under userData.
+ * in ../backend and ../frontend unpackaged, and the data under userData. A packaged app runs the
+ * jar on the runtime in its resources, with the AOT cache trained on both (skrymer-ai ADR 0032),
+ * and never on a Java of the machine's, JAVA_HOME and the PATH ignored; unpackaged, Java is
+ * JAVA_HOME's or the PATH's.
  */
 export function settingsFrom(
   env: Record<string, string | undefined>,
@@ -78,7 +87,18 @@ export function settingsFrom(
       (places.isPackaged
         ? join(places.resourcesPath, "frontend")
         : join(project, "frontend", "dist")),
-    java: env.JAVA_HOME ? join(env.JAVA_HOME, "bin", "java") : "java",
+    java: places.isPackaged
+      ? join(places.resourcesPath, "runtime", "bin", "java")
+      : env.JAVA_HOME
+        ? join(env.JAVA_HOME, "bin", "java")
+        : "java",
+    // The cache was trained on the app's own jar, so another one named runs without it.
+    aotCache:
+      places.isPackaged && !env.DESKTOP_BACKEND_JAR
+        ? join(places.resourcesPath, "backend", "app.aot")
+        : null,
+    bundled: places.isPackaged,
+    jarNamed: env.DESKTOP_BACKEND_JAR !== undefined,
     logDir: logDirFrom(env, places.logs),
   }
 }
@@ -98,12 +118,20 @@ export function bootJarIn(files: string[]): string | undefined {
   return jars[0]
 }
 
-/** What resolveJar reads of the disk. */
+/** What resolveJar and resolveAotCache read of the disk. */
 export type Disk = {
   exists: (path: string) => boolean
   isDirectory: (path: string) => boolean
   list: (path: string) => string[]
 }
+
+/** What to do about a missing jar: fix the variable that named it, reinstall the app, or build it. */
+const remedy = ({ jarNamed, bundled }: Settings, what: string) =>
+  jarNamed
+    ? `DESKTOP_BACKEND_JAR names ${what}`
+    : bundled
+      ? "reinstall the app"
+      : "run ./gradlew bootJar in backend/"
 
 /**
  * [settings] with the jar to spawn found, when it names a folder, in spawn mode only: attach mode
@@ -114,14 +142,27 @@ export function resolveJar(settings: Settings, disk: Disk): Settings {
   if (!disk.isDirectory(settings.jar)) {
     if (!disk.exists(settings.jar))
       throw new Error(
-        `no backend jar at ${settings.jar}: run ./gradlew bootJar in backend/`
+        `no backend jar at ${settings.jar}: ${remedy(settings, "no file")}`
       )
     return settings
   }
   const jar = bootJarIn(disk.list(settings.jar))
   if (!jar)
     throw new Error(
-      `no backend jar in ${settings.jar}: run ./gradlew bootJar in backend/`
+      `no backend jar in ${settings.jar}: ${remedy(settings, "a folder with no boot jar")}`
     )
   return { ...settings, jar: join(settings.jar, jar) }
+}
+
+/**
+ * [settings] with the AOT cache dropped when it isn't there, so the backend starts without it,
+ * only slower, rather than not at all.
+ */
+export function resolveAotCache(
+  settings: Settings,
+  disk: Pick<Disk, "exists">
+): Settings {
+  return settings.aotCache && !disk.exists(settings.aotCache)
+    ? { ...settings, aotCache: null }
+    : settings
 }

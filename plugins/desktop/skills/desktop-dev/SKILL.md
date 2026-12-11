@@ -1,6 +1,6 @@
 ---
 name: desktop-dev
-description: The playbook for an Electron desktop app's shell, in a project the desktop pack scaffolded (frontend/, backend/ and desktop/). Use when changing ANYTHING in desktop/ (the main process, the preload, a window, the app:// protocol, the backend's child process, its logs or failure window), when giving the React app a native capability (a file or folder dialog, a menu, a notification, the clipboard, a tray), or when wiring the renderer to the backend or to Electron. Sets the security rules (the preload bridge, validated IPC, the hardened windows and CSP), the /api rule, the browser fallback, the data folder and the port, and the dev loop, and routes backend work to `kotlin-spring:backend-dev` and frontend work to `react:frontend-dev`.
+description: The playbook for an Electron desktop app's shell, in a project the desktop pack scaffolded (frontend/, backend/ and desktop/). Use when changing ANYTHING in desktop/ (the main process, the preload, a window, the app:// protocol, the backend's child process, its logs or failure window, the packaging with its bundled Java runtime and AOT cache), when giving the React app a native capability (a file or folder dialog, a menu, a notification, the clipboard, a tray), or when wiring the renderer to the backend or to Electron. Sets the security rules (the preload bridge, validated IPC, the hardened windows and CSP), the /api rule, the browser fallback, the data folder and the port, the packaged app's runtime, and the dev loop, and routes backend work to `kotlin-spring:backend-dev` and frontend work to `react:frontend-dev`.
 ---
 
 # Desktop dev (Electron shell)
@@ -95,6 +95,31 @@ proxy forwards them. In the built app, the `app://` handler forwards them to
 - **The backend knows nothing of Electron.** It is a plain Spring Boot app, run by `bootRun` in dev
   and `java -jar` by the shell. A desktop feature never adds an Electron concept to it.
 
+## The packaged app
+
+`pnpm package` jlinks a Java 25 runtime into the app's `resources/runtime`, extracts the backend's
+jar into `resources/backend`, and trains the JVM AOT cache, `resources/backend/app.aot`, on that
+runtime (skrymer-ai ADR 0032, `desktop/README.md`).
+
+- **A packaged app never uses the user's Java.** It runs `resources/runtime/bin/java` and ignores
+  `JAVA_HOME` and the PATH, never falling back to them, not even when the bundled runtime is
+  missing. The AOT cache loads only on the JDK build it was trained with, the runtime holds only
+  the modules the backend needs, and the user's Java may be any version, or none. A missing runtime
+  or jar is a broken install, and its failure says to reinstall. Decline a fallback to the
+  machine's Java, say why, and keep that failure clear instead.
+- **A module needed only by reflection goes in the floor.** The runtime has the modules jdeps finds
+  plus `FLOOR` in `desktop/scripts/runtime.ts`. A library that reaches a JDK module by reflection or
+  a service loader works under `just up`, on the full JDK, and fails only packaged, with a
+  `ClassNotFoundException`, `NoClassDefFoundError` or `UnsupportedCharsetException` naming
+  something of a `java.*` or `jdk.*` module. Add that module to `FLOOR`, with a comment naming the
+  library and why, then repackage with `pnpm test:e2e`. Never pass `--add-modules` to the backend's
+  `java`, which can't add a module the runtime lacks.
+- **The JVM's options live in `javaArgs`.** The cache holds only while the app runs with the
+  options it was trained with, and the training run (`scripts/aot.ts`) builds them from the
+  shell's `javaArgs` too. Add a JVM option there, never in a second place.
+- **The runtime stays on JDK 25.** JDK 26's jlinked runtime can't load its own AOT cache, so
+  `scripts/bundle.ts` refuses any other JDK.
+
 ## Failures and logs
 
 A splash shows until the backend is healthy. If the backend can't start or stops later, the
@@ -108,10 +133,11 @@ see under xvfb. The backend's output goes to `backend.log`, and the shell's even
 
 - `just up` runs the SPA's Vite server, the backend under `bootRun` (DevTools restarts), and the
   shell in **attach** mode: the shell waits for that backend and never stops it.
-- `just desktop-built` builds every part and runs the app as it ships, in **spawn** mode: the shell
-  starts the backend's jar and stops it on quit. Use it to try anything about the child process,
-  the failure window or the logs.
-- In `desktop/`, `pnpm test` runs the unit tests, and `pnpm test:e2e` builds everything and drives
-  the built app with Playwright's `_electron`, under `xvfb-run` on a Linux machine with no display.
+- `just desktop-built` builds and packages every part and runs the packaged app, in **spawn**
+  mode: the shell starts the backend on the bundled runtime and stops it on quit. Use it to try
+  anything about the child process, the failure window or the logs.
+- In `desktop/`, `pnpm test` runs the unit tests, and `pnpm test:e2e` packages the app and drives
+  it with Playwright's `_electron`, under `xvfb-run` on a Linux machine with no display. Off Linux,
+  until #259, both run the unpackaged built app on the machine's JDK, and say so.
 - A backend change follows `kotlin-spring:backend-dev`, and an SPA change `react:frontend-dev`. A
   feature that spans both is still two changes, each test-first in its own root.

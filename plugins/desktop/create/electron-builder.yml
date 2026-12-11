@@ -1,0 +1,35 @@
+# How electron-builder packages the app (https://www.electron.build/configuration), skrymer-ai ADR 0032.
+# `pnpm package --dir` packs it into dist/linux-unpacked, which the e2e tests drive.
+
+directories:
+  output: dist
+  # Icons and installer resources, none yet; never bundle/, which goes in the app's resources.
+  buildResources: build-resources
+
+# The main process and the preloads electron-vite built; the shell has no runtime dependency.
+files:
+  - out/**
+  - package.json
+asar: true
+# Nothing native to rebuild for Electron.
+npmRebuild: false
+
+# bundle/, which scripts/bundle.ts stages: the jlinked runtime, the extracted backend and the built SPA,
+# each in the app's resources, where the shell looks for them (src/main/settings.ts).
+extraResources:
+  - from: bundle
+    to: .
+    filter:
+      - runtime/**
+      - backend/**
+      - frontend/**
+
+# Trains the backend's AOT cache inside the packed app, on the bundled runtime, and checks it.
+afterPack: ./scripts/after-pack.ts
+
+# No electronFuses: Electron's defaults keep EnableNodeCliInspectArguments on, which Playwright's
+# launch needs (https://playwright.dev/docs/api/class-electron).
+
+linux:
+  # The unpacked app only, for now.
+  target: dir

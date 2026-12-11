@@ -5,10 +5,10 @@
  * `detect` finds an electron-vite config. The shell is `containerless`: the whole app runs from
  * source with no compose, so the justfile's `up` runs the three roots' dev commands at once, the
  * shell's in attach mode against the backend bootRun runs. Its `dev` gives a further recipe,
- * `desktop-built`, which builds every part and runs the app as it ships, spawning the backend's
- * jar. Its commands are written for pnpm, run through the `node` toolchain as the react pack's.
+ * `desktop-built`, which builds every part, packages the app with electron-builder and runs it as
+ * it ships, spawning the backend on the runtime it bundles (ADR 0032). Its commands are written for pnpm, run through the `node` toolchain as the react pack's.
  * Its `check` typechecks, lints, unit-tests the main process, the preload and the scripts with
- * Vitest, and drives the built app end to end with Playwright's Electron support, under xvfb on a
+ * Vitest, and drives the packaged app end to end with Playwright's Electron support, under xvfb on a
  * Linux machine with no display. Its CI job runs on Ubuntu 24.04 (`ciRunsOn`) with AppArmor's
  * restriction on unprivileged user namespaces lifted, so Chromium's sandbox runs as it does for a
  * user. `unsupportedVariants` names the backend's variants the shell can't run beside it yet.
@@ -63,6 +63,7 @@ export function portProblem(value) {
 /** The shell's tooling, at the versions the walk-through last passed with. */
 const CREATE_VERSIONS = {
   electron: '45.7.0',
+  'electron-builder': '26.18.1',
   'electron-vite': '6.0.0',
   vite: '8.4.2',
   typescript: '6.0.3',
@@ -114,6 +115,15 @@ const CREATE_FILES = [
   'scripts/built.ts',
   'scripts/dev.ts',
   'scripts/e2e.ts',
+  'scripts/runtime.ts',
+  'scripts/bundle.ts',
+  'scripts/aot.ts',
+  'scripts/after-pack.ts',
+  'scripts/packaged.ts',
+  'scripts/package.ts',
+  'scripts/package.test.ts',
+  'scripts/startup.ts',
+  'electron-builder.yml',
   'e2e/app.spec.ts',
   'README.md',
 ]
@@ -133,6 +143,8 @@ export function packageJson(name) {
       dev: 'node scripts/dev.ts',
       build: 'electron-vite build',
       built: 'node scripts/built.ts',
+      package: 'node scripts/package.ts',
+      startup: 'node scripts/startup.ts',
       typecheck: 'tsc --noEmit',
       lint: 'eslint .',
       test: 'vitest run',
@@ -154,6 +166,11 @@ minimumReleaseAge: 1440
 
 # Another pnpm downloads and runs the one package.json pins; npm reads the pin's own onFail, ignore.
 pmOnFail: download
+
+# No package's build script runs. electron-builder brings electron-winstaller, whose script only picks
+# a 7-Zip for Windows' Squirrel installer; scripts/electron.test.ts fails should another appear.
+allowBuilds:
+  electron-winstaller: false
 `
 
 /** desktop/src/main/port.ts: the backend's port, as the wizard was answered. */
@@ -301,7 +318,7 @@ export default {
   hand: ({ read }) => [...portSteps(read), ...backendSteps(read), ...hardeningSteps(read)],
   lsp: [{ plugin: 'typescript-lsp@claude-plugins-official', command: 'typescript-language-server', install: 'npm install -g typescript-language-server typescript' }],
   toolchain: 'node',
-  // The shell spawns the backend's jar on the JDK the backend builds with.
+  // The shell links its bundled runtime from Temurin 25, and runs the backend's jar on it unpackaged.
   tools: () => [{ name: 'java', version: 'temurin-25' }],
   // The backend's variants the shell can't run beside it yet.
   unsupportedVariants: {
@@ -317,13 +334,21 @@ export default {
   dev: {
     run: ['pnpm', 'dev'],
     doc: ({ name }) => `Run ${name}, the Electron shell, attached to the backend and the dev server`,
-    recipes: [{ name: 'built', doc: 'Build every part, then run the app as it ships, spawning the backend', run: ['pnpm', 'built'] }],
+    recipes: [{ name: 'built', doc: 'Build and package every part, then run the app as it ships, on its bundled runtime', run: ['pnpm', 'built'] }],
   },
   // Ubuntu 24.04 restricts unprivileged user namespaces with AppArmor, which Chromium's sandbox
   // needs; lifting it keeps the sandbox on (https://github.com/electron/electron/issues/42510).
   ciRunsOn: 'ubuntu-24.04',
-  ci: () => [
+  ci: (root) => [
     { uses: 'gradle/actions/setup-gradle' },
+    // Packaging downloads Electron's build and electron-builder's tools; both are kept between runs.
+    {
+      uses: 'actions/cache',
+      with: {
+        path: '~/.cache/electron\n~/.cache/electron-builder',
+        key: `electron-\${{ runner.os }}-\${{ hashFiles('${[root, 'pnpm-lock.yaml'].filter(Boolean).join('/')}') }}`,
+      },
+    },
     { run: 'sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0' },
   ],
   ciAfter: (root) => [
@@ -362,5 +387,5 @@ export default {
     ],
   },
   // The ranges this pack's starter files are written against, checked against the root's node_modules.
-  versions: { electron: '^45', 'electron-vite': '^6', '@playwright/test': '^1' },
+  versions: { electron: '^45', 'electron-builder': '^26', 'electron-vite': '^6', '@playwright/test': '^1' },
 }
