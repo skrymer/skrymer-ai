@@ -92,13 +92,16 @@ const READINESS = {
  * `healthcheck`, the `volume` path its data lives at, its own `environment` and the app's
  * `connection` settings in the base compose file, and in the local override its published `port`
  * and the dev credentials (`local`), and for the production overlay its `limits` and the `secret`
- * variable every dev credential is read from instead. The app `service` has a `healthcheck` on its readiness probe,
+ * variable every dev credential is read from instead. One marked `embedded` runs inside the app, as
+ * SQLite does, so core gives it no service, connection or wait. The app `service` has a `healthcheck` on its readiness probe,
  * and `metrics`: the port and path Prometheus scrapes, and the Grafana dashboards for them.
- * `files` are the root's other files, given the dependency services it `needs`, the `compose`
+ * `files` are the root's other files, given the dependency services it `needs` (none in a root that
+ * runs in no container, which so gets no dev config and no ask for Compose support), the `compose`
  * files from the root (the project's `own`, or setup's) and the chosen architecture `variant`: the
  * monitoring defaults with the variant's own, with dependencies the dev config that starts them
  * from the IDE, and the variant's module docs test; one the project has without its `present`
- * lines gets the `todo` instead, or each of its `checks` without its own. `hand` gives the steps
+ * lines gets the `todo` instead, or each of its `checks` without its own; one marked `image` only
+ * the image needs, so an app that runs in no container gets none. `hand` gives the steps
  * by hand for the root, from the text of every Gradle file in the project (`project`), the root's
  * `files`, `read` and the `variant`, and `suggest`, from the same, what the plan suggests without
  * counting it as drift. Setup writes each file only when the project lacks it.

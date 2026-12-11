@@ -1,8 +1,8 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { chmodSync, mkdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs'
+import { chmodSync, cpSync, existsSync, mkdirSync, readFileSync, readdirSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs'
 import { basename, dirname, join } from 'node:path'
-import { fileURLToPath } from 'node:url'
+import { fileURLToPath, pathToFileURL } from 'node:url'
 import { spawnSync } from 'node:child_process'
 import { GIT_ENV, git, runScript } from './git-fixture.mjs'
 import { tempDir } from './temp-dir.mjs'
@@ -3974,4 +3974,152 @@ test('a root the image can\'t run brings no dependency service of its own', () =
 
   // Then compose runs no MongoDB
   assert.equal(serviceIn(base, 'mongodb'), null)
+})
+
+/**
+ * The setup.mjs of a plugins folder holding a copy of core, the shipped packs, and each of [packs],
+ * a map of a pack's name to its fragment's source, for a seam no shipped pack uses yet. A pack named
+ * like a shipped one takes its place, and may import it from [shipped](name).
+ */
+function setupWith(packs) {
+  const dir = tempDir('setup-plugins-')
+  cpSync(join(PLUGINS, 'core'), join(dir, 'core'), { recursive: true, filter: (path) => path !== join(PLUGINS, 'core', 'evals') })
+  for (const pack of ['kotlin-spring', 'react', 'web-e2e'].filter((name) => !packs[name])) symlinkSync(join(PLUGINS, pack), join(dir, pack))
+  for (const [name, source] of Object.entries(packs)) {
+    mkdirSync(join(dir, name))
+    // A pack taking a shipped one's place keeps its other files, such as the docs its variants name.
+    const own = join(PLUGINS, name)
+    for (const entry of existsSync(own) ? readdirSync(own).filter((entry) => entry !== 'skrymer-ai.pack.mjs') : []) symlinkSync(join(own, entry), join(dir, name, entry))
+    writeFileSync(join(dir, name, 'skrymer-ai.pack.mjs'), source)
+  }
+  return join(dir, 'core', 'scripts', 'setup.mjs')
+}
+
+/** The URL a fixture pack imports the shipped pack [name] from. */
+const shipped = (name) => pathToFileURL(join(PLUGINS, name, 'skrymer-ai.pack.mjs')).href
+
+/** The plan the planner at [script] makes for [repo], on a machine with the [path] given, as its JSON. */
+function planWith(script, repo, path = WITH_TOOLS) {
+  const result = spawnSync('node', [script, 'plan', '--json'], { cwd: repo, encoding: 'utf8', env: { ...process.env, PATH: path } })
+  assert.equal(result.status, 0, result.stderr)
+  return JSON.parse(result.stdout)
+}
+
+/** A stand-in desktop pack, found by its electron-vite config, whose app runs in no container. */
+const CONTAINERLESS_PACK = "export default { detect: { files: ['electron.vite.config.ts'] }, containerless: true }\n"
+
+/** A desktop app: a React frontend, a Spring Boot backend and the shell the stand-in pack finds. */
+const DESKTOP_APP = {
+  ...under('frontend', VITE_APP),
+  'backend/build.gradle.kts': SPRING_25,
+  'desktop/electron.vite.config.ts': '',
+}
+
+test('a project with a containerless pack gets no image, compose or monitoring file and no image build, but keeps each root\'s runtime files', () => {
+  // Given a desktop app, whose shell's pack is containerless
+  const script = setupWith({ desktop: CONTAINERLESS_PACK })
+  const repo = fixtureRepo(DESKTOP_APP)
+
+  // When the planner plans
+  const plan = planWith(script, repo)
+
+  // Then no Dockerfile, .dockerignore, nginx config, compose file, production overlay or monitoring file is planned, no CI job builds an image, and the backend still gets its monitoring defaults
+  assert.deepEqual(plan.changes.map(({ path }) => path).filter((path) => /Dockerfile|dockerignore|nginx|compose|monitoring/.test(path)), [])
+  assert.doesNotMatch(changeTo(plan, WORKFLOW).after, /docker build/)
+  assert.equal(changeTo(plan, 'backend/src/main/resources/skrymer-ai-defaults.properties').action, 'create')
+})
+
+test('a containerless project\'s justfile brings the whole app up by running each root\'s dev command in parallel, and resets nothing in compose', () => {
+  // Given a desktop app, whose shell's pack is containerless
+  const script = setupWith({ desktop: CONTAINERLESS_PACK })
+  const repo = fixtureRepo(DESKTOP_APP)
+
+  // When the planner plans
+  const justfile = changeTo(planWith(script, repo), 'justfile').after
+
+  // Then up runs the backend's and the frontend's recipes at once, as just 1.42's [parallel] does, and no recipe runs compose
+  assert.match(justfile, /\n\n# Run the whole app from source: every root's dev command at once\n\[parallel\]\nup: backend frontend\n\n/)
+  assert.match(justfile, /^backend:\n {4}cd backend && \.\/gradlew bootRun$/m)
+  assert.doesNotMatch(justfile, /docker compose|^reset:/m)
+})
+
+test('a dependency that runs embedded gets no compose service, and the app neither waits for it nor starts it from the IDE', () => {
+  // Given a kotlin-spring pack whose SQLite runs embedded, and a backend on SQLite
+  const script = setupWith({
+    'kotlin-spring': `import pack from '${shipped('kotlin-spring')}'\nconst sqlite = { name: 'sqlite', marker: /\\borg\\.xerial:sqlite-jdbc\\b/, relational: true, embedded: true }\nexport default { ...pack, container: { ...pack.container, dependencies: [sqlite, ...pack.container.dependencies] } }\n`,
+  })
+  const repo = fixtureRepo({ 'api/build.gradle.kts': `${SPRING_BUILD}dependencies { runtimeOnly("org.xerial:sqlite-jdbc:3.50.3.0") }\n` })
+
+  // When the planner plans
+  const plan = planWith(script, repo)
+
+  // Then compose runs the app alone, waiting on nothing, and no dev config starts a service from compose
+  const compose = changeTo(plan, 'compose.yaml').after
+  assert.deepEqual([...compose.matchAll(/^ {2}([\w-]+):$/gm)].map(([, name]) => name), ['api', 'prometheus', 'grafana'])
+  assert.doesNotMatch(compose, /sqlite|depends_on:\n {6}sqlite/)
+  assert.equal(changeTo(plan, 'api/src/main/resources/config/application.properties'), undefined)
+})
+
+test('a containerless backend is told each dependency it names must run embedded or by hand, and is never asked for Docker Compose support', () => {
+  // Given a desktop app whose backend names PostgreSQL
+  const script = setupWith({ desktop: CONTAINERLESS_PACK })
+  const repo = fixtureRepo({ ...DESKTOP_APP, 'backend/build.gradle.kts': `${springBuildWith(MARKERS.postgres)}kotlin { jvmToolchain(25) }\n` })
+
+  // When the planner plans
+  const { hand } = planWith(script, repo)
+
+  // Then the backend is told PostgreSQL runs in no container setup writes, and no step asks for spring-boot-docker-compose
+  assert.deepEqual(hand.filter(({ todo }) => /no container/.test(todo)), [{ path: 'backend', todo: 'the project runs in no container, so postgres must run embedded in the app, or be provided by hand.' }])
+  assert.deepEqual(hand.filter(({ todo }) => /spring-boot-docker-compose/.test(todo)), [])
+})
+
+test('a containerless backend is told which of its variant\'s dev tools no compose runs', () => {
+  // Given a desktop app whose backend is on PostgreSQL, and an ADR choosing event-driven, whose dev environment runs Kafka and Kafbat UI
+  const script = setupWith({ desktop: CONTAINERLESS_PACK })
+  const repo = fixtureRepo({ ...DESKTOP_APP, ...chosenAs('event-driven'), 'backend/build.gradle.kts': `${springBuildWith(MARKERS.postgres)}kotlin { jvmToolchain(25) }\n` })
+
+  // When the planner plans
+  const { hand } = planWith(script, repo)
+
+  // Then the backend is told Kafbat UI isn't run, and Kafka must run embedded or by hand
+  assert.ok(hand.some(({ path, todo }) => path === 'backend' && todo === 'the project runs in no container, so the event-driven variant\'s Kafbat UI is not run: run it by hand if you want it.'), JSON.stringify(hand))
+  assert.ok(hand.some(({ path, todo }) => path === 'backend' && todo === 'the project runs in no container, so kafka must run embedded in the app, or be provided by hand.'))
+})
+
+test('in a monorepo a containerless pack takes only the roots under its own app out of containers', () => {
+  // Given a desktop app in apps/shop beside a Spring Boot service in services/api
+  const script = setupWith({ desktop: CONTAINERLESS_PACK })
+  const repo = fixtureRepo({ ...under('apps/shop', DESKTOP_APP), 'services/api/build.gradle.kts': SPRING_25 })
+
+  // When the planner plans
+  const plan = planWith(script, repo)
+
+  // Then the service keeps its Dockerfile, its compose service and its CI image build, the desktop app's roots get none, and up runs compose
+  const paths = plan.changes.map(({ path }) => path)
+  assert.ok(paths.includes('services/api/Dockerfile'))
+  assert.deepEqual(paths.filter((path) => path.startsWith('apps/shop/') && /Dockerfile|dockerignore|nginx/.test(path)), [])
+  assert.deepEqual([...changeTo(plan, 'compose.yaml').after.matchAll(/^ {2}([\w-]+):$/gm)].map(([, name]) => name), ['services-api', 'prometheus', 'grafana'])
+  const jobs = changeTo(plan, WORKFLOW).after.split(/\n(?= {2}[\w-]+:\n)/)
+  assert.deepEqual(jobs.filter((job) => /docker build/.test(job)).map((job) => job.trim().split(':')[0]), ['kotlin-spring-services-api'])
+  assert.match(changeTo(plan, 'justfile').after, /^up:\n {4}docker compose up --build$/m)
+  assert.doesNotMatch(changeTo(plan, 'justfile').after, /\[parallel\]/)
+})
+
+test('a containerless project names a just older than 1.42, whose justfile\'s parallel up it can\'t run, and leaves a newer one be', () => {
+  // Given a desktop app, and machines whose just is 1.40 and 1.42
+  const script = setupWith({ desktop: CONTAINERLESS_PACK })
+  const repo = fixtureRepo(DESKTOP_APP)
+  const justAt = (version) => {
+    const bin = tempDir('skrymer-ai-just-')
+    writeFileSync(join(bin, 'just'), `#!/bin/sh\necho "just ${version}"\n`)
+    chmodSync(join(bin, 'just'), 0o755)
+    return `${bin}:${WITH_TOOLS}`
+  }
+
+  // When the planner plans on each
+  const [old, current] = ['1.40.0', '1.42.4'].map((version) => planWith(script, repo, justAt(version)).machine)
+
+  // Then only the older just is named, with how to get a newer one
+  assert.deepEqual(old.filter((line) => line.startsWith('just')), ["just 1.40 is older than 1.42, so the justfile's up can't run its recipes at once under [parallel]: mise install just, or upgrade just (https://just.systems/man/en/packages.html)."])
+  assert.deepEqual(current.filter((line) => line.startsWith('just')), [])
 })

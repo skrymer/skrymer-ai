@@ -8,6 +8,14 @@
  *   setup.mjs check           reports drift without writing, and exits 1 when there is any
  *
  * It runs in the project's root, the directory the session works in.
+ *
+ * A pack whose app runs in no container, such as a desktop app's shell, declares `containerless:
+ * true`: every root beside one of its roots, under that root's parent folder (the whole repo for a
+ * shell at its top), gets no Dockerfile, image-only file, compose service or image build in CI, and
+ * is told what it would have run in compose: each dependency, to run embedded or by hand, and each of
+ * its variant's dev tools. A project all of whose roots run in no container gets no compose file,
+ * monitoring file or production overlay, and its justfile's `up` runs every root's `dev` command at
+ * once instead of compose, which needs just 1.42.
  */
 
 import { spawnSync } from 'node:child_process'
@@ -21,7 +29,7 @@ import { unifiedDiff } from './unified-diff.mjs'
 import { sh, words } from './shell-quote.mjs'
 import { diagramsDoc, diagramsLine, diagramsPath, diagramsTodo } from './architecture-doc.mjs'
 import { MACHINE_HEADING, MISE, missingCommands } from './machine.mjs'
-import { MISE_CONFIGS, JUSTFILES, devCommand, devLoopRule, justfile, justfileIn, miseToml, recipeName, rootDisagreements, rootMiseToml } from './dev-loop.mjs'
+import { MISE_CONFIGS, JUSTFILES, PARALLEL_JUST, devCommand, devLoopRule, justfile, justfileIn, miseToml, recipeName, rootDisagreements, rootMiseToml } from './dev-loop.mjs'
 import { ADR_DIR, NOT_RECORDED, RECORDED, adrFiles, chosenVariants, existingArchitectureAdr, nextArchitectureAdr, unrecorded } from './architecture-adr.mjs'
 import { CONFIG_PATH, STAGED, availablePacks, loadConfig, loadPack, mergeConfig, packDir, readIn } from './config.mjs'
 
@@ -433,8 +441,15 @@ services:
  * behind a compose profile in the override, or a step by hand in an override of the project's own.
  * Returns the `tools` too, each with its URL, for the justfile's recipes. What a root needs by hand
  * goes to [hand], and what the plan only suggests to [suggested].
+ * A dependency marked `embedded` runs inside the app, as SQLite does, so it brings no service and the
+ * app neither connects to nor waits for one. A root [containerlessAt] says runs in no container, as
+ * a desktop app's do, gets no Dockerfile, no .dockerignore, no `files` entry marked `image` (an nginx
+ * config), no compose service and no image for CI to build, and its pack sees it need no service;
+ * what compose would have run for it, each dependency and each of its variant's dev tools, goes to
+ * [hand]. Its other files, such as its runtime defaults, are still written. A project with no root
+ * that runs in a container gets no compose file, monitoring file or production overlay.
  */
-function containers(projectDir, stacks, packs, place, { hand, suggested }, chainAt, profileAt, variantOf) {
+function containers(projectDir, stacks, packs, place, { hand, suggested }, chainAt, profileAt, variantOf, containerlessAt = () => false) {
   const files = {}
   const images = []
   const apps = []
@@ -463,22 +478,31 @@ function containers(projectDir, stacks, packs, place, { hand, suggested }, chain
       let unique = wanted
       for (let n = 2; apps.some((app) => app.name === unique); n++) unique = `${wanted}-${n}`
       const chain = chainAt(fragment.toolchain, root)
-      const declined = container.declines?.(read, { root: fromTop(place.offset, root), lockfile: chain?.lockfile })
+      const containerless = containerlessAt(root)
+      // Why the image can't run the root is moot where no image is built.
+      const declined = !containerless && container.declines?.(read, { root: fromTop(place.offset, root), lockfile: chain?.lockfile })
       if (declined) {
         hand.push({ path: join(root, declined.path), todo: declined.todo })
         continue
       }
       // A root that runs brings its dependencies and its variant's tools; one the image can't run brings none.
       const variant = variantOf(pack)
-      const named = (container.dependencies ?? []).filter(({ name, marker }) => marker.test(build) || variant?.dev?.needs?.includes(name))
-      for (const tool of variant?.dev?.tools ?? []) if (!tools.has(tool.name)) tools.set(tool.name, tool)
+      const named = (container.dependencies ?? []).filter(({ name, marker, embedded }) => !embedded && (marker.test(build) || variant?.dev?.needs?.includes(name)))
       // One relational database per app: the first driver named.
-      const needs = named.filter((need) => !need.relational || need === named.find((each) => each.relational))
+      const selected = named.filter((need) => !need.relational || need === named.find((each) => each.relational))
+      // A root in no container has no compose to run its services and tools, so it is told what it goes without.
+      if (containerless) {
+        const without = [...selected.map(({ name }) => `${name} must run embedded in the app, or be provided by hand`), ...(variant?.dev?.tools ?? []).map(({ title }) => `the ${variant.name} variant's ${title} is not run: run it by hand if you want it`)]
+        hand.push(...without.map((todo) => ({ path: root || '.', todo: `the project runs in no container, so ${todo}.` })))
+      }
+      const needs = containerless ? [] : selected
+      // A tool runs behind a compose profile, so a root with no compose service has none.
+      if (!containerless) for (const tool of variant?.dev?.tools ?? []) if (!tools.has(tool.name)) tools.set(tool.name, tool)
       for (const need of needs) if (!dependencies.has(need.name)) dependencies.set(need.name, need)
       const toolchain = chain && { manager: chain.manager, major: chain.major, node: nodeMajor(place.top, chain.nodeFile) }
       // A second stack in the same root gets a Dockerfile of its own, which Docker pairs with its own .dockerignore.
       const dockerfile = apps.some((app) => app.root === root) ? `Dockerfile.${unique}` : 'Dockerfile'
-      apps.push({ pack, name: unique, root, context: fromTop(place.offset, root) || '.', port, host: hostPort(port), needs, service: container.service, container, read, inRoot, toolchain, dockerfile, profile: profileAt(fragment, root), variant })
+      apps.push({ pack, name: unique, root, context: fromTop(place.offset, root) || '.', port, host: containerless ? undefined : hostPort(port), needs, service: container.service, container, read, inRoot, toolchain, dockerfile, profile: profileAt(fragment, root), variant, containerless })
     }
   }
   if (!apps.length) return { files, images, tools: [] }
@@ -490,27 +514,30 @@ function containers(projectDir, stacks, packs, place, { hand, suggested }, chain
     app.name = `${app.name}-${n}`
   }
   // The apps an app's service waits for and reaches: those that provide what it is the upstream of, such as a frontend's API.
-  const upstreams = ({ service }) => apps.filter((other) => service.upstream && other.service.provides === service.upstream)
+  const upstreams = ({ service }) => apps.filter((other) => !other.containerless && service.upstream && other.service.provides === service.upstream)
   // Each pack's build files across the project, read once per pack.
   const projectBuild = new Map()
   for (const app of apps) {
-    const { pack, root, container, read, inRoot, needs, toolchain, dockerfile, profile, variant } = app
-    try {
-      files[join(root, dockerfile)] = container.dockerfile(read, needs, { ...toolchain, files: inRoot, variant })
-    } catch (error) {
-      if (error instanceof SyntaxError) throw new SetupError(`${join(root, error.message)} Fix it, then run setup again.`)
-      throw error
+    const { pack, root, container, read, inRoot, needs, toolchain, dockerfile, profile, variant, containerless } = app
+    if (!containerless) {
+      try {
+        files[join(root, dockerfile)] = container.dockerfile(read, needs, { ...toolchain, files: inRoot, variant })
+      } catch (error) {
+        if (error instanceof SyntaxError) throw new SetupError(`${join(root, error.message)} Fix it, then run setup again.`)
+        throw error
+      }
+      files[join(root, dockerfile === 'Dockerfile' ? '.dockerignore' : `${dockerfile}.dockerignore`)] = container.dockerignore
+      // A build argument goes only to a Dockerfile that takes it: setup's, or the project's own with its ARG.
+      const text = read(dockerfile) ?? files[join(root, dockerfile)]
+      app.buildArgs = Object.entries(app.service.buildArgs ?? {}).filter(([name]) => new RegExp(`^ARG\\s+${name}\\b`, 'm').test(text))
+      images.push({ pack, root: fromTop(place.offset, root), dockerfile, buildArgs: app.buildArgs })
     }
-    files[join(root, dockerfile === 'Dockerfile' ? '.dockerignore' : `${dockerfile}.dockerignore`)] = container.dockerignore
-    // A build argument goes only to a Dockerfile that takes it: setup's, or the project's own with its ARG.
-    const text = read(dockerfile) ?? files[join(root, dockerfile)]
-    app.buildArgs = Object.entries(app.service.buildArgs ?? {}).filter(([name]) => new RegExp(`^ARG\\s+${name}\\b`, 'm').test(text))
-    images.push({ pack, root: fromTop(place.offset, root), dockerfile, buildArgs: app.buildArgs })
-    const fromRoot = compose.map((file) => relative(join(projectDir, root), file).split(sep).join('/'))
+    const fromRoot = (containerless ? [] : compose).map((file) => relative(join(projectDir, root), file).split(sep).join('/'))
     const apis = upstreams(app).map(({ name, port }) => ({ name, port }))
     if (!projectBuild.has(container)) projectBuild.set(container, projectFiles(projectDir).filter((file) => container.build?.test(file)).map((file) => readIn(projectDir)(file) ?? '').join('\n'))
     // A file the root has is judged by each of its checks, a `present` with its `todo` or each of its `checks`.
-    for (const { path, content, present, todo, checks = [] } of container.files?.({ needs, compose: fromRoot, own: Boolean(own), read, apis, profile, files: inRoot, variant }) ?? []) {
+    for (const { path, content, present, todo, checks = [], image } of container.files?.({ needs, compose: fromRoot, own: Boolean(own), read, apis, profile, files: inRoot, variant }) ?? []) {
+      if (image && containerless) continue
       const before = read(path)
       if (before === null) files[join(root, path)] = content
       else for (const check of [...(present ? [{ present, todo }] : []), ...checks]) if (!check.present.test(before)) hand.push({ path: join(root, path), todo: check.todo })
@@ -518,10 +545,13 @@ function containers(projectDir, stacks, packs, place, { hand, suggested }, chain
     hand.push(...rooted(root, container.hand?.({ project: projectBuild.get(container), files: inRoot, read, needs, variant })))
     suggested.push(...rooted(root, container.suggest?.({ project: projectBuild.get(container), files: inRoot, read, variant })))
   }
+  // Compose runs only the apps in containers.
+  const running = apps.filter(({ containerless }) => !containerless)
+  if (!running.length) return { files, images, tools: [] }
   // Each tool's host port is taken after the apps', so it moves past an app's rather than an app past it.
   const local = [...tools.values()].map((tool) => ({ ...tool, url: `http://localhost:${hostPort(tool.host)}` }))
   const at = (name) => relative(projectDir, join(place.top, name))
-  const observed = apps.filter(({ service }) => service.metrics)
+  const observed = running.filter(({ service }) => service.metrics)
   // The monitoring files and the production overlay go with compose files setup writes now, or wrote before (its header says so).
   const setups = own && dirname(own) === place.top && readIn(place.top)(basename(own))?.includes(COMPOSE_OWNED)
   if (observed.length && (!own || setups)) for (const [path, content] of Object.entries(monitoringFiles(observed))) files[at(path)] = content
@@ -529,12 +559,12 @@ function containers(projectDir, stacks, packs, place, { hand, suggested }, chain
   let overlay
   if (!own || setups) {
     const defined = own ? new Set([...(readIn(place.top)(basename(own)) ?? '').matchAll(/^ {2}([\w.-]+):\s*$/gm)].map(([, name]) => name)) : null
-    overlay = productionOverlay(apps, [...dependencies.values()], observed.length > 0, upstreams, defined)
+    overlay = productionOverlay(running, [...dependencies.values()], observed.length > 0, upstreams, defined)
   }
   if (own) {
     if (overlay) files[at(COMPOSE_PROD)] = overlay
-    hand.push(...unrun(own, relative(projectDir, own), apps, local))
-    hand.push(...unprofiled(own, apps, projectDir))
+    hand.push(...unrun(own, relative(projectDir, own), running, local))
+    hand.push(...unprofiled(own, running, projectDir))
     hand.push(...untooled(own, local, projectDir))
     return { files, images, tools: local }
   }
@@ -542,7 +572,7 @@ function containers(projectDir, stacks, packs, place, { hand, suggested }, chain
   const services = {}
   const overrides = {}
   const volumes = {}
-  for (const app of apps) {
+  for (const app of running) {
     const { name, context, port, host, needs, service, dockerfile, buildArgs } = app
     const environment = Object.assign({}, service.environment, ...needs.map((need) => need.connection))
     const healthy = Object.fromEntries([
@@ -612,9 +642,12 @@ const miseConfigIn = (dir) => MISE_CONFIGS.find((name) => existsSync(join(dir, n
  * when the top has a compose file or gets one ([containerFiles]), each root whose pack has a `dev`
  * command from source, its doc read from the project's [files], and each root's check from the
  * [config], and a recipe opening each of the variants' [tools], which a justfile of the project's
- * own lacking it gets as a step by hand. Neither is written while no stack names a tool.
+ * own lacking it gets as a step by hand. A [containerless] project, none of whose roots runs in a
+ * container, runs nothing in compose: its justfile brings the app up by running every root's dev
+ * command at once. Neither is written while
+ * no stack names a tool.
  */
-function devLoop(projectDir, files, stacks, packs, config, place, containerFiles, hand, chainAt, profileAt, tools = []) {
+function devLoop(projectDir, files, stacks, packs, config, place, containerFiles, hand, chainAt, profileAt, tools = [], containerless = false) {
   const at = (name) => relative(projectDir, join(place.top, name))
   const roots = []
   const devs = []
@@ -669,9 +702,9 @@ function devLoop(projectDir, files, stacks, packs, config, place, containerFiles
   const ownJust = justfileIn(place.top)
   const just = at(ownJust ?? JUSTFILES[0])
   if (!ownJust) {
-    const compose = COMPOSE_BASES.find((name) => existsSync(join(place.top, name)) || containerFiles[at(name)])
+    const compose = containerless ? undefined : COMPOSE_BASES.find((name) => existsSync(join(place.top, name)) || containerFiles[at(name)])
     const checks = (config?.check ?? []).flatMap(({ root, run }) => run.map((command) => ({ dir: fromTop(place.offset, root), command: words(command) })))
-    targets[just] = (before) => before ?? justfile({ compose, devs, tools: tools.map(toolRecipe), checks, seeded: devs.some(({ seeds }) => seeds) })
+    targets[just] = (before) => before ?? justfile({ compose, devs, tools: tools.map(toolRecipe), checks, seeded: devs.some(({ seeds }) => seeds), parallel: containerless })
   } else {
     const text = readIn(place.top)(ownJust) ?? ''
     for (const tool of tools.map(toolRecipe)) {
@@ -1342,8 +1375,12 @@ async function plan(projectDir) {
   // the build before a deploy finds it; it pushes none. BuildKit, which the Dockerfiles' cache mounts
   // need, is Docker Engine's default builder (https://docs.docker.com/build/buildkit/).
   const suggested = []
-  const { files: containerFiles, images, tools } = containers(projectDir, listed, packs, place, { hand, suggested }, chainAt, profileAt, (pack) => variantOf(packs, pack, chosen))
-  const loop = devLoop(projectDir, files, listed, packs, config, place, containerFiles, hand, chainAt, profileAt, tools)
+  // A pack whose app runs in no container, such as a desktop app's shell, takes the roots beside it, under its folder's parent, out of containers.
+  const shells = listed.flatMap(({ pack, roots }) => (packs.find(({ name }) => name === pack)?.fragment.containerless ? roots : []))
+  const containerlessAt = (root) => shells.some((shell) => [dirname(shell)].some((parent) => parent === '.' || root === parent || root.startsWith(`${parent}/`)))
+  const containerless = shells.length > 0 && listed.every(({ roots }) => roots.every(containerlessAt))
+  const { files: containerFiles, images, tools } = containers(projectDir, listed, packs, place, { hand, suggested }, chainAt, profileAt, (pack) => variantOf(packs, pack, chosen), containerlessAt)
+  const loop = devLoop(projectDir, files, listed, packs, config, place, containerFiles, hand, chainAt, profileAt, tools, containerless)
   const withImage = (job) => {
     const image = images.find(({ pack, root }) => pack === job.pack && root === job.root)
     const args = (image?.buildArgs ?? []).map(([name, kind]) => `--build-arg ${name}="${BUILD_ARGS[kind].ci}" `).join('')
@@ -1398,7 +1435,7 @@ async function plan(projectDir) {
     .map(({ path, before, after }) => ({ path, action: before === null ? 'create' : after === null ? 'delete' : 'update', before, after }))
   const notes = await unlistedRoots(projectDir, stacks)
   const installs = await upstreamInstalls(projectDir, packs, stacks)
-  const machine = missingCommands([...enabledFragments(stacks, packs).flatMap((fragment) => fragment.lsp ?? []), ...(loop.mise ? [MISE(loop.mise)] : [])])
+  const machine = missingCommands([...enabledFragments(stacks, packs).flatMap((fragment) => fragment.lsp ?? []), ...(loop.mise ? [MISE(loop.mise)] : []), ...(containerless && loop.just ? [PARALLEL_JUST] : [])])
   return { stacks: stacks.map(({ pack, roots }) => ({ pack, roots })), machine, architecture: adr ? { path: adr.path, adr: 'planned' } : notChosen ? { path: existing.path, adr: 'not chosen' } : null, notes, unreadable, changes, git, installs, hand, suggested, skipped }
 }
 

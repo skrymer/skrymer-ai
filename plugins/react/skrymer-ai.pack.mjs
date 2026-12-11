@@ -24,7 +24,8 @@
  * `container` is what the root runs in, as in the kotlin-spring pack: a Dockerfile that builds with
  * the root's package manager and serves from unprivileged nginx, its `.dockerignore`, the nginx
  * config `files` gives (falling back to the index for client-side routes, and proxying `/api/` to
- * the first service that `provides` the API), and the app `service`, which waits for that one.
+ * the first service that `provides` the API), marked `image` as a file only the image needs, and
+ * the app `service`, which waits for that one.
  * `create` is how the new-project wizard scaffolds a React SPA in an empty root: shadcn's Vite
  * template, then the test tooling the pack's commands run, each pinned, and the starter files under
  * `create/`. Its steps run in order in the root: a command, a file written, a file edited, or a
@@ -72,7 +73,8 @@ export default {
     get dockerignore() {
       return template('dockerignore')
     },
-    files: ({ apis = [] }) => [{ path: 'nginx.conf', content: renderNginx(apis[0]) }],
+    // The nginx config serves the image, so an app that runs in no container gets none.
+    files: ({ apis = [] }) => [{ path: 'nginx.conf', content: renderNginx(apis[0]), image: true }],
     service: {
       name: 'frontend',
       port: 8080,
@@ -411,7 +413,7 @@ const pinned = (...names) => names.map((name) => `${name}@${CREATE_VERSIONS[name
 
 /**
  * The steps that scaffold the React SPA [name] in an empty root, its dev server proxying `/api/`
- * to [api] (`{ port }`), the backend run locally, when it is built beside one.
+ * to [api] (`{ host?, port }`), the backend run locally, when it is built beside one.
  */
 function createSteps(name, api) {
   return [
@@ -441,12 +443,17 @@ function createSteps(name, api) {
 
 /**
  * [text], the starter vite.config.ts, with its dev server proxying `/api/` to the backend on [api]'s
- * port, path and all, as nginx does in compose, so `pnpm dev` against `bootRun` needs no CORS setup.
+ * `host` (localhost unless given, such as the 127.0.0.1 a desktop app's backend binds, an IPv6 one
+ * bracketed) and `port`,
+ * path and all, as nginx does in compose, so `pnpm dev` against `bootRun` needs no CORS setup.
  */
-export function withApiProxy(text, api) {
+export function withApiProxy(text, { host, port }) {
+  // A URL takes an IPv6 address in brackets (RFC 3986, section 3.2.2).
+  const hostOf = (name = 'localhost') => (name.includes(':') ? `[${name}]` : name)
   const plugins = '  plugins: [react(), tailwindcss()],\n'
   if (!text.includes(plugins)) throw new Error('vite.config.ts has no plugins line to add the proxy after')
-  const proxy = `  // API calls go to the backend run locally (./gradlew bootRun), as nginx sends them in compose.\n  server: {\n    proxy: {\n      "/api/": "http://localhost:${api.port}",\n    },\n  },\n`
+  // A backend given its own host isn't the one nginx proxies to in compose.
+  const proxy = `  // API calls go to the backend run locally (./gradlew bootRun)${host ? '' : ', as nginx sends them in compose'}.\n  server: {\n    proxy: {\n      "/api/": "http://${hostOf(host)}:${port}",\n    },\n  },\n`
   return text.replace(plugins, `${plugins}${proxy}`)
 }
 
