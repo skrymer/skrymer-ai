@@ -510,6 +510,159 @@ test("Settings ▸ API key… shows a key once, scripts call the API with it alo
   await expect.poll(() => alive(pid!), { timeout: 20_000 }).toBe(false)
 })
 
+// <mcp>
+/** The MCP endpoint, beside REST on the backend's loopback port, as an agent such as Claude Code calls it. */
+const MCP_URL = HEALTH_URL.replace("/api/actuator/health", "/mcp")
+
+/** An MCP session: its id, and the revision initialize agreed on, which each later request names. */
+type McpSession = { id: string; version: string }
+
+/** The headers of a request with [key] in [session], if any. */
+const mcpHeaders = (key?: string, session?: McpSession) => ({
+  ...(key ? { Authorization: `Bearer ${key}` } : {}),
+  ...(session
+    ? { "Mcp-Session-Id": session.id, "MCP-Protocol-Version": session.version }
+    : {}),
+})
+
+/**
+ * Sends the JSON-RPC [message] to the MCP endpoint over streamable HTTP, with [key] and the
+ * [session] initialize opened, if any: the status, the session id the answer opens, and the
+ * JSON-RPC answer, which comes as an event stream's data or as JSON.
+ */
+async function mcp(message: object, key?: string, session?: McpSession) {
+  const response = await fetch(MCP_URL, {
+    method: "POST",
+    headers: {
+      "Content-Type": "application/json",
+      Accept: "application/json, text/event-stream",
+      ...mcpHeaders(key, session),
+    },
+    body: JSON.stringify({ jsonrpc: "2.0", ...message }),
+  })
+  const text = await response.text()
+  // An event's data may span several data: lines; the answer is the last event that has any.
+  const data = response.headers.get("content-type")?.includes("event-stream")
+    ? text
+        .split(/\r?\n\r?\n/)
+        .map((event) =>
+          event
+            .split(/\r?\n/)
+            .filter((line) => line.startsWith("data:"))
+            .map((line) => line.slice("data:".length).replace(/^ /, ""))
+            .join("\n")
+        )
+        .filter(Boolean)
+        .at(-1)
+    : text
+  return {
+    status: response.status,
+    session: response.headers.get("mcp-session-id") ?? undefined,
+    answer: data ? JSON.parse(data) : undefined,
+  }
+}
+
+/** MCP's opening request, as an agent sends it, asking for the 2025-11-25 revision, streamable HTTP's (skrymer-ai ADR 0036). */
+const INITIALIZE = {
+  id: 1,
+  method: "initialize",
+  params: {
+    protocolVersion: "2025-11-25",
+    capabilities: {},
+    clientInfo: { name: "e2e", version: "1" },
+  },
+}
+
+test("an agent with the API key lists the app's MCP tools and calls one, getting what the REST endpoint answers, one without the key is refused, and its open stream doesn't hold up quitting", async () => {
+  // Given the app running, healthy, and an API key generated in Settings ▸ API key…
+  const dirs = folders()
+  const app = await launch(dirs)
+  let pid: number | undefined
+  let quit = false
+  try {
+    const page = await mainWindow(app)
+    expect((await health(page)).status).toBe("UP")
+    pid = backendPid(dirs.dataDir)
+    await app.evaluate(({ Menu }) =>
+      Menu.getApplicationMenu()?.getMenuItemById("api-key")?.click()
+    )
+    const keys = await windowAt(app, "app://api-key/")
+    await keys.getByRole("button", { name: "Generate" }).click()
+    await expect(keys.locator("#key")).toHaveText(/^api_[\w-]{43}$/)
+    const key = (await keys.locator("#key").textContent())!
+
+    // When an agent connects to /mcp with the key, as `claude mcp add --transport http` sets it up
+    const opened = await mcp(INITIALIZE, key)
+
+    // Then the handshake opens a session, at a revision the server names
+    expect(opened.status).toBe(200)
+    expect(opened.session).toBeTruthy()
+    expect(opened.answer.result.protocolVersion).toBeTruthy()
+    const session: McpSession = {
+      id: opened.session!,
+      version: opened.answer.result.protocolVersion,
+    }
+
+    // When it acknowledges the handshake, lists the tools and calls greet, in the session at its revision
+    const initialized = await mcp(
+      { method: "notifications/initialized" },
+      key,
+      session
+    )
+    const listed = await mcp({ id: 2, method: "tools/list" }, key, session)
+    const called = await mcp(
+      {
+        id: 3,
+        method: "tools/call",
+        params: { name: "greet", arguments: { name: "Ada" } },
+      },
+      key,
+      session
+    )
+
+    // Then the acknowledgement is accepted, greet is listed, and its answer is the REST endpoint's for the same name
+    expect(initialized.status).toBe(202)
+    expect(
+      listed.answer.result.tools.map(({ name }: { name: string }) => name)
+    ).toContain("greet")
+    expect(called.answer.result.isError).toBeFalsy()
+    const rest = await fetch(
+      HEALTH_URL.replace("/api/actuator/health", "/api/greetings?name=Ada"),
+      { headers: { Authorization: `Bearer ${key}` } }
+    )
+    expect(JSON.parse(called.answer.result.content[0].text)).toEqual(
+      await rest.json()
+    )
+
+    // And an agent without the key is refused
+    expect((await mcp(INITIALIZE)).status).toBe(401)
+
+    // When the agent holds its stream for the server's messages open, as Claude Code does, and the app quits
+    const stream = fetch(MCP_URL, {
+      headers: { Accept: "text/event-stream", ...mcpHeaders(key, session) },
+    }).then(async (response) => {
+      await response.text()
+      return response.status
+    })
+    // A round trip after it, so the stream is open on the server before the quit.
+    expect((await mcp({ id: 4, method: "ping" }, key, session)).status).toBe(200)
+    const quitting = Date.now()
+    await app.close()
+    quit = true
+
+    // Then the app quits in seconds, not the backend's 20s shutdown phase, the server having ended the stream
+    expect(Date.now() - quitting).toBeLessThan(10_000)
+    expect(await stream).toBe(200)
+  } finally {
+    if (!quit) await app.close()
+    dirs.remove()
+  }
+
+  // And no Java process is left once the app quits
+  await expect.poll(() => alive(pid!), { timeout: 20_000 }).toBe(false)
+})
+// </mcp>
+
 /**
  * Stubs the native dialogs in [app]'s main process: the save and open dialogs answer [file], each
  * message box [response] (0 being Restore on the confirmation), and the boxes' options are recorded

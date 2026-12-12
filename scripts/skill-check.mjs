@@ -1,6 +1,12 @@
 import { posix } from 'node:path'
 
-/** A skill's `name` must match its directory, and every relative link in a skill or reference file must reach a file. */
+/** The longest description a skill may have (https://agentskills.io/specification#description-field). */
+const DESCRIPTION_MAX = 1024
+
+/**
+ * A skill's `name` must match its directory, its `description` be at most DESCRIPTION_MAX
+ * characters, and every relative link in a skill or reference file must reach a file.
+ */
 export function findSkillProblems(files) {
   const paths = new Set(files.map((f) => f.path))
   const resolves = (target) => paths.has(target) || [...paths].some((p) => p.startsWith(target.replace(/\/?$/, '/')))
@@ -11,6 +17,8 @@ export function findSkillProblems(files) {
       const frontmatter = content.match(/^---\n([\s\S]*?)\n---/)?.[1] ?? ''
       const name = frontmatter.match(/^name:\s*(.+)$/m)?.[1].trim().replace(/^(['"])(.*)\1$/, '$2')
       if (name !== dir) problems.push(`${path}: name "${name}" should be "${dir}"`)
+      const description = frontmatter.match(/^description:\s*(.+)$/m)?.[1].trim() ?? ''
+      if (description.length > DESCRIPTION_MAX) problems.push(`${path}: description is ${description.length} characters; the most is ${DESCRIPTION_MAX}`)
     }
     if (!/^plugins\/[^/]+\/(skills|reference)\/.+\.md$/.test(path)) continue
     let fence = null

@@ -589,10 +589,13 @@ test('the build info setup asks for counts with the time excluded', () => {
 })
 
 test('every version the scaffold adds to the build is listed in its pins, for the weekly check for new majors', () => {
-  // Given the build the scaffold edits Initializr's into
-  const edit = pack.create.steps({ name: 'shop', database: 'postgres', group: 'com.example' }).find((step) => step.edit === 'build.gradle.kts')
-  const build = edit.change(INITIALIZR_BUILD)
-  const added = build.split('\n').filter((line) => !INITIALIZR_BUILD.includes(line))
+  // Given the builds the scaffold edits Initializr's into: a backend's, and a desktop stack's with its local API
+  const edited = (steps, initial) => steps.filter((step) => step.edit === 'build.gradle.kts').reduce((text, step) => step.change(text), initial)
+  const plain = edited(pack.create.steps({ name: 'shop', database: 'postgres', group: 'com.example' }), INITIALIZR_BUILD)
+  const local = edited(pack.create.steps({ name: 'shop', database: 'sqlite', group: 'com.example', localApi: LOCAL_API }), SQLITE_BUILD)
+  const build = `${plain}\n${local}`
+  const addedTo = (edits, base) => edits.split('\n').filter((line) => !base.split('\n').includes(line))
+  const added = [...addedTo(plain, INITIALIZR_BUILD), ...addedTo(local, SQLITE_BUILD)]
 
   // When the pins are read, from every registry
   const pinned = Object.values(pack.create.pins).flatMap(Object.values)
@@ -610,8 +613,8 @@ test('each pin is listed under the registry it is published on, so the weekly ch
   // When they are read by registry
   const { maven, 'gradle-plugin': plugins, ...rest } = pack.create.pins
 
-  // Then the libraries are Maven Central's, and the codegen plugin, published only on the Gradle Plugin Portal, is listed by its plugin id there
-  assert.deepEqual(Object.keys(maven).sort(), ['com.lemonappdev:konsist', 'dev.detekt:detekt-gradle-plugin'])
+  // Then the libraries and Spring AI's BOM are Maven Central's, and the codegen plugin, published only on the Gradle Plugin Portal, is listed by its plugin id there
+  assert.deepEqual(Object.keys(maven).sort(), ['com.lemonappdev:konsist', 'dev.detekt:detekt-gradle-plugin', 'org.springframework.ai:spring-ai-bom'])
   assert.deepEqual(plugins, { 'dev.monosoul.jooq-docker': '9.0.13' })
   assert.deepEqual(rest, {})
 })
@@ -844,7 +847,15 @@ test('the backend-dev reference shows the SQLite block the wizard writes, word f
 })
 
 /** What a desktop stack asks of its backend's local API: the dev profile's fixed token and the dev server's origin. */
-const LOCAL_API = { devToken: 'dev-token', devShellToken: 'dev-shell-token', devOrigin: 'http://localhost:5173' }
+const LOCAL_API = { devToken: 'dev-token', devShellToken: 'dev-shell-token', devOrigin: 'http://localhost:5173', mcp: true }
+
+/** Each file [steps] write or edit, as the plan leaves it: a written file through every later edit, an edited one from its [initial] text. */
+const planned = (steps, initial = {}) =>
+  steps.reduce((files, step) => {
+    if (step.write) return { ...files, [step.write]: step.content() }
+    if (step.edit && (step.edit in files || step.edit in initial)) return { ...files, [step.edit]: step.change(files[step.edit] ?? initial[step.edit]) }
+    return files
+  }, {})
 
 test('a stack asking for a local API gets Spring Security, its guards and the API key, in a package of their own, tested', () => {
   // Given answers for a desktop stack's backend, my-shop in dev.skrymer on SQLite, with a local API
@@ -948,6 +959,83 @@ test('a local API on SQLite gets backup and restore, behind the shell\'s token, 
   assert.doesNotMatch(build, /runtimeOnly\("org\.xerial:sqlite-jdbc"\)/)
 })
 
+test('a local API asked to serve MCP serves it beside REST at /mcp, behind the API key alone, with an example its REST endpoint and its tool share, tested', () => {
+  // Given answers for a desktop stack's backend, my-shop in dev.skrymer on SQLite, with a local API serving MCP
+  const steps = pack.create.steps({ name: 'my-shop', database: 'sqlite', group: 'dev.skrymer', localApi: LOCAL_API })
+
+  // When the wizard plans it, writing and editing the build, application.properties and the guards
+  const files = planned(steps, { 'build.gradle.kts': SQLITE_BUILD, 'src/main/resources/application.properties': 'spring.application.name=shop\n' })
+  const build = files['build.gradle.kts']
+  const properties = files['src/main/resources/application.properties']
+  const main = 'src/main/kotlin/dev/skrymer/myshop'
+  const tests = 'src/test/kotlin/dev/skrymer/myshop'
+
+  // Then the build adds Spring AI's MCP server starter for Spring MVC, versioned by Spring AI's BOM at its pin
+  assert.match(build, /^\timplementation\("org\.springframework\.ai:spring-ai-starter-mcp-server-webmvc"\)$/m)
+  assert.match(build, new RegExp(`^dependencyManagement \\{\n\timports \\{\n\t\tmavenBom\\("org\\.springframework\\.ai:spring-ai-bom:${escapeRegex(pack.create.pins.maven['org.springframework.ai:spring-ai-bom'])}"\\)\n\t\\}\n\\}$`, 'm'))
+  // And the server speaks streamable HTTP at /mcp, named for the app, pinging open streams every 30s
+  assert.match(properties, /^spring\.ai\.mcp\.server\.protocol=STREAMABLE$/m)
+  assert.match(properties, /^spring\.ai\.mcp\.server\.streamable-http\.mcp-endpoint=\/mcp$/m)
+  assert.match(properties, /^spring\.ai\.mcp\.server\.name=\$\{spring\.application\.name\}$/m)
+  assert.match(properties, /^spring\.ai\.mcp\.server\.streamable-http\.keep-alive-interval=30s$/m)
+  // And only the API key reaches it, wherever its endpoint property puts it, neither the UI's token nor the shell's
+  const security = files[`${main}/localapi/LocalApiSecurity.kt`]
+  assert.match(security, /^\s+mcp: McpServerStreamableHttpProperties,$/m)
+  assert.match(security, /authorize\("\$\{mcp\.mcpEndpoint\}\/\*\*", hasAuthority\(Caller\.API_KEY\.name\)\)\n\s+authorize\(anyRequest, authenticated\)/)
+  assert.doesNotMatch(security, /"\/mcp/)
+  // And its transport closes agents' sessions on a new key and on quit
+  assert.match(files[`${main}/localapi/McpTransport.kt`], /@EventListener\(ApiKeyRegenerated::class\)/)
+  assert.match(files[`${main}/localapi/McpTransport.kt`], /SmartLifecycle/)
+  // And real MCP clients check its guards and its sessions, through a helper beside localCaller
+  assert.match(files[`${tests}/localapi/McpEndpointGuardsTest.kt`], /^package dev\.skrymer\.myshop\.localapi\n/)
+  assert.match(files[`${tests}/localapi/McpSessionsTest.kt`], /^package dev\.skrymer\.myshop\.localapi\n/)
+  assert.match(files[`${tests}/localapi/LocalMcpClient.kt`], /^fun localMcpClient\(/m)
+  // And the example puts a pure domain and its service under the REST controller and the MCP tool, the two inbound adapters side by side
+  assert.doesNotMatch(files[`${main}/greeting/domain/Greeting.kt`], /^import /m)
+  assert.match(files[`${main}/greeting/service/Greetings.kt`], /^package dev\.skrymer\.myshop\.greeting\.service\n/)
+  assert.match(files[`${main}/greeting/api/GreetingController.kt`], /private val greetings: Greetings/)
+  assert.match(files[`${main}/greeting/api/GreetingTools.kt`], /@McpTool\(\n\s*name = "greet",/)
+  assert.match(files[`${main}/greeting/api/GreetingTools.kt`], /private val greetings: Greetings/)
+  // And each is tested: the domain's rule, the endpoint through localCaller, the tool through the MCP client
+  assert.match(files[`${tests}/greeting/domain/GreetingTest.kt`], /^package dev\.skrymer\.myshop\.greeting\.domain\n/)
+  assert.match(files[`${tests}/greeting/api/GreetingControllerTest.kt`], /^import dev\.skrymer\.myshop\.localapi\.localCaller$/m)
+  assert.match(files[`${tests}/greeting/api/GreetingToolsTest.kt`], /^import dev\.skrymer\.myshop\.localapi\.localMcpClient$/m)
+})
+
+test('a local API asked to serve no MCP keeps the example\'s REST endpoint, with no Spring AI, no MCP tool and no /mcp rule', () => {
+  // Given answers for a desktop stack's backend whose user said no to MCP
+  const steps = pack.create.steps({ name: 'my-shop', database: 'sqlite', group: 'dev.skrymer', localApi: { ...LOCAL_API, mcp: false } })
+
+  // When the wizard plans it, writing and editing the build, application.properties and the guards
+  const files = planned(steps, { 'build.gradle.kts': SQLITE_BUILD, 'src/main/resources/application.properties': 'spring.application.name=shop\n' })
+  const main = 'src/main/kotlin/dev/skrymer/myshop'
+
+  // Then neither the build nor the properties name Spring AI, and the guards have no MCP rule
+  assert.doesNotMatch(files['build.gradle.kts'], /spring-ai|springframework\.ai/)
+  assert.doesNotMatch(files['src/main/resources/application.properties'], /spring\.ai\.|mcp/i)
+  assert.doesNotMatch(files[`${main}/localapi/LocalApiSecurity.kt`], /mcp/i)
+  // And nothing about MCP is written: no tool, no transport, no MCP client or test
+  assert.deepEqual(Object.keys(files).filter((path) => /Mcp|GreetingTools/.test(path)), [])
+  assert.deepEqual(Object.values(files).filter((text) => /io\.modelcontextprotocol|org\.springframework\.ai/.test(text)), [])
+  // And the example's REST endpoint, its service and pure domain stay, tested
+  for (const file of ['greeting/domain/Greeting.kt', 'greeting/service/Greetings.kt', 'greeting/api/GreetingController.kt']) assert.ok(files[`${main}/${file}`], file)
+  assert.ok(files['src/test/kotlin/dev/skrymer/myshop/greeting/api/GreetingControllerTest.kt'])
+})
+
+test('a backend asking for no local API serves no MCP', () => {
+  // Given a backend on SQLite with no local API, as any stack but the desktop's builds it
+  const steps = pack.create.steps({ name: 'shop', database: 'sqlite', group: 'dev.skrymer' })
+
+  // When the wizard plans it, and edits its build and application.properties
+  const build = steps.filter((step) => step.edit === 'build.gradle.kts').reduce((text, step) => step.change(text), SQLITE_BUILD)
+  const properties = steps.filter((step) => step.edit === 'src/main/resources/application.properties').reduce((text, step) => step.change(text), 'spring.application.name=shop\n')
+
+  // Then neither Spring AI nor the example is added
+  assert.doesNotMatch(build, /spring-ai/)
+  assert.doesNotMatch(properties, /spring\.ai\./)
+  assert.deepEqual(steps.filter((step) => /greeting|Mcp/.test(step.write ?? '')), [])
+})
+
 test('a local API on a database other than SQLite is refused, since its backup and restore are SQLite\'s', () => {
   // Given answers for a backend on PostgreSQL asking for a local API
 
@@ -958,12 +1046,13 @@ test('a local API on a database other than SQLite is refused, since its backup a
   assert.throws(plan, /local API's backup and restore need SQLite/)
 })
 
-test('the local API\'s Kotlin keeps to detekt\'s line length, since the commit hook runs detekt on it', () => {
+test('the local API\'s Kotlin, the backup\'s and the MCP example\'s keep to detekt\'s line length, since the commit hook runs detekt on it', () => {
   // Given each local API template
   const dir = join(dirname(fileURLToPath(import.meta.url)), 'local-api')
-  const files = ['LocalApiSecurity.kt', 'LocalRequestFilter.kt', 'LocalCredentials.kt', 'Caller.kt', 'ApiKeys.kt', 'ApiKeyController.kt', 'LocalApiProperties.kt', 'LocalApiSecurityTest.kt', 'LocalApiEnvironmentTest.kt', 'LocalCaller.kt']
+  const files = ['LocalApiSecurity.kt', 'LocalRequestFilter.kt', 'LocalCredentials.kt', 'Caller.kt', 'ApiKeys.kt', 'ApiKeyController.kt', 'LocalApiProperties.kt', 'LocalApiSecurityTest.kt', 'LocalApiEnvironmentTest.kt', 'LocalCaller.kt', 'LocalMcpClient.kt', 'McpEndpointGuardsTest.kt', 'McpSessionsTest.kt', 'McpTransport.kt']
     .map((file) => join(dir, file))
     .concat(['Backups.kt', 'BackupController.kt', 'BackupProperties.kt', 'DataRestored.kt', 'DatabaseFile.kt', 'UntrustedSqlite.kt', 'UploadChecks.kt', 'BackupRestoreTest.kt', 'DatabaseFileTest.kt'].map((file) => join(dir, '..', 'backup', file)))
+    .concat(['Greeting.kt', 'Greetings.kt', 'GreetingController.kt', 'GreetingTools.kt', 'GreetingTest.kt', 'GreetingControllerTest.kt', 'GreetingToolsTest.kt'].map((file) => join(dir, '..', 'greeting', file)))
 
   // When its lines are measured, its package placeholder filled
   const long = files.flatMap((file) => readFileSync(file, 'utf8').replaceAll('{{package}}', 'dev.skrymer.shop').split('\n').filter((line) => line.length > 120).map((line) => `${file}: ${line}`))
