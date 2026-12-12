@@ -11,7 +11,10 @@
  * Vitest, and drives the packaged app end to end with Playwright's Electron support, under xvfb on a
  * Linux machine with no display. Its CI job runs on Ubuntu 24.04 (`ciRunsOn`) with AppArmor's
  * restriction on unprivileged user namespaces lifted, so Chromium's sandbox runs as it does for a
- * user. `unsupportedVariants` names the backend's variants the shell can't run beside it yet.
+ * user; after its checks (`ciAfter`) it builds the AppImage and the deb from the packed app and drives
+ * the e2e tests against each, the deb installed. Its `release` is the build job of setup's release
+ * workflow, which a v tag runs to attach both installers to a GitHub release (ADR 0033).
+ * `unsupportedVariants` names the backend's variants the shell can't run beside it yet.
  * `create` is how the new-project wizard builds a desktop app: the react and kotlin-spring packs in
  * frontend/ and backend/, the backend fixed on SQLite and bound to the loopback port asked for, then
  * the shell's starter files under `create/`, each pinned.
@@ -19,6 +22,7 @@
 
 import { createServer } from 'node:net'
 import { readFileSync } from 'node:fs'
+import { spawnSync } from 'node:child_process'
 
 /** pnpm's major line, as core's toolchains has it: a pack can't import another, so a test holds them equal. */
 export const PNPM_MAJOR = 12
@@ -120,9 +124,11 @@ const CREATE_FILES = [
   'scripts/aot.ts',
   'scripts/after-pack.ts',
   'scripts/packaged.ts',
+  'scripts/installers.ts',
   'scripts/package.ts',
   'scripts/package.test.ts',
   'scripts/startup.ts',
+  'scripts/smoke.ts',
   'electron-builder.yml',
   'e2e/app.spec.ts',
   'README.md',
@@ -130,12 +136,22 @@ const CREATE_FILES = [
 
 const starter = (path) => readFileSync(new URL(`create/${path}`, import.meta.url), 'utf8')
 
-/** desktop/package.json for the app [name]: the scripts the pack's commands run, pnpm pinned, every tool exact. */
-export function packageJson(name) {
+/** The email the author's placeholder has, which `apt show` would list until it is set. */
+const NO_EMAIL = 'set-your-email@example.com'
+
+/**
+ * desktop/package.json for the app [name] by [author]: the scripts the pack's commands run, pnpm
+ * pinned, every tool exact, and the description, author email and homepage a deb must have
+ * (https://www.electron.build/linux), the author's email a placeholder when none is known.
+ */
+export function packageJson(name, author = {}, homepage = `https://example.com/${name}`) {
   const pkg = {
     name: `${name}-desktop`,
     productName: name,
     version: '0.1.0',
+    description: `${name}, a desktop app`,
+    author: { name: author.name || name, email: author.email || NO_EMAIL },
+    homepage,
     private: true,
     type: 'module',
     main: 'out/main/index.js',
@@ -145,6 +161,7 @@ export function packageJson(name) {
       built: 'node scripts/built.ts',
       package: 'node scripts/package.ts',
       startup: 'node scripts/startup.ts',
+      smoke: 'node scripts/smoke.ts',
       typecheck: 'tsc --noEmit',
       lint: 'eslint .',
       test: 'vitest run',
@@ -176,11 +193,23 @@ allowBuilds:
 /** desktop/src/main/port.ts: the backend's port, as the wizard was answered. */
 export const portModule = (port) => `// The backend's loopback port, as the wizard was answered; DESKTOP_BACKEND_PORT overrides it.\nexport const BACKEND_PORT = ${Number(port)}\n`
 
-/** The steps that write the shell in desktop/ for the app [name], its backend on [port]. */
-function createSteps({ name, port }) {
+/** What [command] prints, trimmed, or '' when it fails or can't run. */
+const output = ([command, ...args]) => spawnSync(command, args, { encoding: 'utf8', timeout: 5000 }).stdout?.trim() ?? ''
+
+/** The author git commits as, from its environment, else its config, as the wizard's own commit is made. */
+const gitAuthor = (env = process.env) => ({
+  name: env.GIT_AUTHOR_NAME || output(['git', 'config', 'user.name']),
+  email: env.GIT_AUTHOR_EMAIL || env.EMAIL || output(['git', 'config', 'user.email']),
+})
+
+/** The GitHub repository the wizard creates for [name] under [login] when [github] asks for one, else undefined. */
+const repositoryUrl = (name, github, login) => (github && github !== 'no' && login ? `https://github.com/${login}/${name}` : undefined)
+
+/** The steps that write the shell in desktop/ for the app [name], its backend on [port], its repository under the wizard's [login]. */
+function createSteps({ name, port, github }, { login = '' } = {}) {
   const at = (step) => ({ ...step, root: 'desktop' })
   return [
-    at({ name: 'Write package.json', write: 'package.json', content: () => packageJson(name) }),
+    at({ name: 'Write package.json', write: 'package.json', content: () => packageJson(name, gitAuthor(), repositoryUrl(name, github, login)) }),
     at({ name: 'Write pnpm-workspace.yaml', write: 'pnpm-workspace.yaml', content: () => WORKSPACE }),
     at({ name: 'Write .gitignore', write: '.gitignore', content: () => starter('gitignore') }),
     at({ name: 'Write .prettierignore', write: '.prettierignore', content: () => starter('prettierignore') }),
@@ -339,6 +368,9 @@ export default {
   // Ubuntu 24.04 restricts unprivileged user namespaces with AppArmor, which Chromium's sandbox
   // needs; lifting it keeps the sandbox on (https://github.com/electron/electron/issues/42510).
   ciRunsOn: 'ubuntu-24.04',
+  // It packs the app, builds both installers and drives the e2e tests three times: about 8 minutes on
+  // GitHub's runner, which 45 leaves room for (ADR 0033).
+  ciTimeoutMinutes: 45,
   ci: (root) => [
     { uses: 'gradle/actions/setup-gradle' },
     // Packaging downloads Electron's build and electron-builder's tools; both are kept between runs.
@@ -351,13 +383,25 @@ export default {
     },
     { run: 'sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0' },
   ],
+  // The installers built from the app the e2e tests drove, then driven by them, the deb installed
+  // where the runner allows it (scripts/smoke.ts).
   ciAfter: (root) => [
+    { run: ['pnpm', 'package', '--prepackaged'] },
+    { run: ['pnpm', 'smoke'] },
     {
       uses: 'actions/upload-artifact',
       if: 'failure()',
       with: { name: 'playwright-report-${{ github.job }}', path: ['playwright-report', 'test-results'].map((dir) => [root, dir].filter(Boolean).join('/')).join('\n') },
     },
   ],
+  // A v tag's release: the AppImage and the deb, packaged on the runner the AOT cache is trained
+  // for, with Gradle's cache off as the release reads none (skrymer-ai ADR 0033).
+  release: () => ({
+    runsOn: 'ubuntu-24.04',
+    version: ['node', '-p', 'require("./package.json").version'],
+    steps: [{ uses: 'gradle/actions/setup-gradle', with: { 'cache-disabled': true } }, { run: ['pnpm', 'package'] }],
+    artifacts: ['dist/*.AppImage', 'dist/*.deb'],
+  }),
   lint: [['pnpm', 'exec', 'eslint', '--no-warn-ignored', '{staged}']],
   tdd: {
     files: SOURCE,

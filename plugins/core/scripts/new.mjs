@@ -10,7 +10,7 @@
  * The answers name the app, the stacks to build (one, or a frontend with the backend it calls) and
  * any answer their packs ask for: `{ "name": "shop", "stacks": ["react"] }`. A pair is built in two
  * folders named for the packs' compose services, setup then wiring them together. Core knows no stack: each pack that can start one
- * declares `create: { title, why?, withBackend?, uses?, answers?, needs?, questions?, steps(answers) }` (`withBackend`
+ * declares `create: { title, why?, withBackend?, uses?, answers?, needs?, questions?, steps(answers, { login }) }` (`withBackend`
  * the reason shown for a frontend built with a backend): the commands it needs on
  * the machine (with how to install each), the questions it adds, and its steps, which run in order
  * in the root. A stack may be built around other packs' stacks: `uses`, each `{ pack, dir, with? }`,
@@ -232,6 +232,12 @@ const choose = (ask, header, options) =>
  */
 export const githubLogin = ({ env = process.env, timeout = 3000 } = {}) =>
   new Promise((done) => execFile('gh', ['api', 'user', '-q', '.login'], { env, timeout, encoding: 'utf8' }, (error, stdout) => done(error ? '' : stdout.trim())))
+
+/** [lookup], called at most once, its promise kept for every later call. */
+const once = (lookup) => {
+  let looked
+  return () => (looked ??= lookup())
+}
 
 /** Thrown by a default function reading the login before its lookup is done, so it is called again once it is. */
 const PENDING = Symbol('the GitHub login is still being looked up')
@@ -486,29 +492,29 @@ function withMise(steps, tools) {
  * backend, each in a folder named for its compose service, the packs it uses in folders inside it,
  * the frontend's given the backend's local port as `api`, for its dev server's proxy.
  */
-function stackSteps(answers, creators, tools) {
+function stackSteps(answers, creators, tools, context) {
   const { stacks } = answers
-  if (stacks.length === 1) return stepsOf(stacks[0], answers, creators, tools)
+  if (stacks.length === 1) return stepsOf(stacks[0], answers, creators, tools, context)
   // buildable() puts the frontend first and the backend it calls second.
   const { port } = creators[stacks[1]].service
   if (!Number.isInteger(port)) throw new NewError(`${stacks[1]}'s service names no port for ${stacks[0]} to reach it on.`)
-  return stacks.flatMap((stack, index) => inFolder(creators[stack].service.name, stack, index === 0 ? { ...answers, api: { port } } : answers, creators, tools))
+  return stacks.flatMap((stack, index) => inFolder(creators[stack].service.name, stack, index === 0 ? { ...answers, api: { port } } : answers, creators, tools, context))
 }
 
 /** The steps that build each pack [stack] `uses` with [answers], each in the entry's `dir`, given the answers with what its `with(answers)` adds. */
-const usedSteps = (stack, answers, creators, tools) => (creators[stack].uses ?? []).flatMap(({ pack, dir, with: given }) => inFolder(dir, pack, { ...answers, ...given?.(answers) }, creators, tools))
+const usedSteps = (stack, answers, creators, tools, context) => (creators[stack].uses ?? []).flatMap(({ pack, dir, with: given }) => inFolder(dir, pack, { ...answers, ...given?.(answers) }, creators, tools, context))
 
 /** The steps that build [stack] in the root: each pack it `uses`, then its own steps. */
-const stepsOf = (stack, answers, creators, tools) => [...usedSteps(stack, answers, creators, tools), ...withMise(creators[stack].steps(answers), tools[stack])]
+const stepsOf = (stack, answers, creators, tools, context) => [...usedSteps(stack, answers, creators, tools, context), ...withMise(creators[stack].steps(answers, context), tools[stack])]
 
 /**
  * The steps that build [stack] with [answers] in [folder]: each pack it `uses` in a folder inside it,
  * then its own steps, with the tools mise supplies it, and any repository a scaffolder made there removed.
  */
-function inFolder(folder, stack, answers, creators, tools) {
+function inFolder(folder, stack, answers, creators, tools, context) {
   // A scaffolder that makes its own repository (shadcn does) would leave the folder a nested one, staged as a gitlink.
-  const own = withMise([...creators[stack].steps(answers), { name: "Leave version control to the project's repository", run: ['rm', '-rf', '.git'] }], tools[stack])
-  return [...usedSteps(stack, answers, creators, tools), ...own].map(({ root, name, ...step }) => {
+  const own = withMise([...creators[stack].steps(answers, context), { name: "Leave version control to the project's repository", run: ['rm', '-rf', '.git'] }], tools[stack])
+  return [...usedSteps(stack, answers, creators, tools, context), ...own].map(({ root, name, ...step }) => {
     const at = root ? `${folder}/${root}` : folder
     return { ...step, root: at, name: `${at}: ${root ? name.slice(root.length + 2) : name}` }
   })
@@ -516,16 +522,17 @@ function inFolder(folder, stack, answers, creators, tools) {
 
 /**
  * Every step that builds [answers] in the empty [projectDir], each with its `name`, on the
- * [machine] (its `has` and `readVersion`), which decides what mise installs.
+ * [machine] (its `has` and `readVersion`), which decides what mise installs. Each pack's steps get
+ * the [context]: `login`, the GitHub login the repository is created under, '' when none is.
  */
-export function plan(projectDir, answers, creators, file = '', machine = {}) {
+export function plan(projectDir, answers, creators, file = '', machine = {}, context = { login: '' }) {
   requireEmpty(projectDir, file)
   const inside = insideOf(projectDir, file)
   const tools = Object.fromEntries(partsOf(answers.stacks, creators).map((pack) => [pack, supplied(creators[pack], machine, answers)]))
   // The commit's hook runs each root's lint, so it runs with every tool mise supplies.
   const all = [...new Map(Object.values(tools).flat().map((each) => [each.tool, each])).values()]
   return [
-    ...stackSteps(answers, creators, tools),
+    ...stackSteps(answers, creators, tools, context),
     { name: 'Make the git repository', run: ['git', 'init', '--quiet'], unless: '.git' },
     // Setup reports what it couldn't do (a skill install, the hooks path) and still succeeds, so its output stays in view.
     { name: 'Set up the workflow', run: ['node', SETUP, 'apply'], shown: true },
@@ -784,9 +791,11 @@ async function wizard(projectDir, file, yes) {
   requireAll(CORE_NEEDS, { asking })
   const packs = await creators()
   if (!file) requireEmpty(projectDir, '')
-  const answers = file ? answersIn(file, packs) : await askAnswers(projectDir, packs)
+  // One lookup of the GitHub login, shared by the questions' defaults and the steps.
+  const login = once(githubLogin)
+  const answers = file ? answersIn(file, packs) : await askAnswers(projectDir, packs, gum, { login })
   requireMachine(packs, answers, asking)
-  const steps = plan(projectDir, answers, packs, file ?? '')
+  const steps = plan(projectDir, answers, packs, file ?? '', {}, { login: wantsRepo(answers) ? await login() : '' })
   if (!yes) {
     showSummary(steps, answers, packs, projectDir)
     if (gum(['confirm', 'Take these steps?']) === null) throw new Cancelled(true)
@@ -831,7 +840,7 @@ async function main([command, ...args], projectDir) {
   if (!['plan', 'apply'].includes(command) || !file) throw new NewError('usage: new.mjs new [--answers <file>] [--yes] | plan|apply --answers <file> [--json]')
   const packs = await creators()
   const answers = answersIn(file, packs)
-  const steps = plan(projectDir, answers, packs, file)
+  const steps = plan(projectDir, answers, packs, file, {}, { login: wantsRepo(answers) ? await githubLogin() : '' })
   if (command === 'plan') return process.stdout.write(args.includes('--json') ? `${JSON.stringify(toJson(steps), null, 2)}\n` : render(steps))
   requireAll(CORE_NEEDS, { asking: false })
   requireMachine(packs, answers, false)

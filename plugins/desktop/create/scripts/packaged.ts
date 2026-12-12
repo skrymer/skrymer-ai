@@ -3,7 +3,7 @@ import { dirname, join, resolve } from "node:path"
 
 /** Why the app runs unpackaged off Linux, said wherever the packaged app would run. */
 export const UNPACKAGED_NOTE =
-  "The app is packaged on Linux only for now (#259): this runs the unpackaged built app instead, spawning the backend's jar on the JDK in JAVA_HOME or on the PATH, with no bundled runtime or AOT cache."
+  "The app is packaged for Linux only: off Linux this runs the unpackaged built app instead, spawning the backend's jar on the JDK in JAVA_HOME or on the PATH, with no bundled runtime or AOT cache."
 
 /** The name in the package.json in [root], which electron-builder names the app's executable for. */
 export const packageName = (root = "."): string =>
@@ -36,7 +36,7 @@ const resourcesBeside = (executable: string, platform: string) =>
 /**
  * The app electron-builder's --dir packs for the package [name] on [platform]: its executable,
  * named for the package in lower case (electron-builder's Linux default), and its resources.
- * None off Linux, where the app isn't packaged yet: macOS is #259.
+ * None off Linux, where the app isn't packaged: it ships for Linux only.
  */
 export function packagedApp(name: string, platform: NodeJS.Platform) {
   if (platform !== "linux") return null

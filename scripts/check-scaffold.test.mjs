@@ -9,8 +9,8 @@ import { annotation, failedStep, imageBuilds, setupProblems } from './check-scaf
 
 const SCRIPT = fileURLToPath(new URL('./check-scaffold.mjs', import.meta.url))
 
-/** Runs the script on answers naming [stacks], expecting [checks], with [wizard], a shell script standing in for skrymer-ai. */
-function checkWith(stacks, wizard, checks = []) {
+/** Runs the script on answers naming [stacks], expecting [checks], with [wizard], a shell script standing in for skrymer-ai, under CI when [ci]. */
+function checkWith(stacks, wizard, checks = [], { ci = false } = {}) {
   const dir = tempDir('check-scaffold-')
   const fake = join(dir, 'wizard')
   writeFileSync(fake, `#!/bin/sh\n${wizard}\n`)
@@ -20,6 +20,7 @@ function checkWith(stacks, wizard, checks = []) {
   spawnSync('mkdir', [project])
   const env = { ...process.env, SKRYMER_AI_WIZARD: fake }
   delete env.CI
+  if (ci) env.CI = 'true'
   return spawnSync('node', [SCRIPT, join(dir, 'a.json'), project], { encoding: 'utf8', env })
 }
 
@@ -160,4 +161,18 @@ test('the image builds are the ones the project’s workflow runs, each in its j
     { dir: '', command: 'docker build --file Dockerfile .' },
     { dir: 'web', command: 'docker build --build-arg GIT_COMMIT="$GITHUB_SHA" --file Dockerfile .' },
   ])
+})
+
+test('under CI, a pack\'s run steps after its check run once its checks pass, the annotation naming the one that failed', () => {
+  // Given a wizard leaving a desktop shell whose checks pass, though it has no script to build the installers its steps after the check run
+  const config = `export default { stacks: { desktop: { roots: ['app'], check: [['true']] } } }`
+  const wizard = `mkdir -p .claude app && echo '{"name":"shop"}' > app/package.json && echo "${config}" > .claude/skrymer-ai.config.mjs`
+
+  // When the desktop stack is checked under CI, and without
+  const [ci, local] = [true, false].map((under) => checkWith(['desktop'], wizard, [], { ci: under }))
+
+  // Then under CI the job fails at the shell's first step after its check, and without CI that step never runs
+  assert.equal(ci.status, 1)
+  assert.match(ci.stdout, /^::error title=desktop: desktop in app::pnpm package --prepackaged failed$/m)
+  assert.doesNotMatch(local.stdout, /pnpm package/)
 })

@@ -39,7 +39,7 @@ jobs:
       - run: claude plugin validate .
 
   workflows:
-    name: Lint this repo's workflow, and the workflow and compose files setup generates
+    name: Lint this repo's workflow, and the workflows and compose files setup generates
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
@@ -53,7 +53,7 @@ jobs:
       - name: actionlint
         run: |
           docker run --rm -v "$PWD:/repo" -w /repo rhysd/actionlint@sha256:b1934ee5f1c509618f2508e6eb47ee0d3520686341fec936f3b79331f9315667 -color
-          docker run --rm -v "$RUNNER_TEMP/rendered:/repo" -w /repo rhysd/actionlint@sha256:b1934ee5f1c509618f2508e6eb47ee0d3520686341fec936f3b79331f9315667 -color .github/workflows/skrymer-ai.yml
+          docker run --rm -v "$RUNNER_TEMP/rendered:/repo" -w /repo rhysd/actionlint@sha256:b1934ee5f1c509618f2508e6eb47ee0d3520686341fec936f3b79331f9315667 -color .github/workflows/skrymer-ai.yml .github/workflows/skrymer-ai.release.yml
       - name: zizmor
         run: |
           docker run --rm -v "$PWD:/repo" -w /repo ghcr.io/zizmorcore/zizmor@sha256:ecd3ffe6158de1322e05a044ed43749bee12b1dccb7e1a7859bc6ac4b2a1c516 --offline .github plugins/core/actions
