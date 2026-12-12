@@ -16,8 +16,9 @@
  * workflow, which a v tag runs to attach both installers to a GitHub release (ADR 0033).
  * `unsupportedVariants` names the backend's variants the shell can't run beside it yet.
  * `create` is how the new-project wizard builds a desktop app: the react and kotlin-spring packs in
- * frontend/ and backend/, the backend fixed on SQLite and bound to the loopback port asked for, then
- * the shell's starter files under `create/`, each pinned.
+ * frontend/ and backend/, the backend fixed on SQLite, bound to the loopback port asked for and
+ * guarded as a local API (Host and Origin checks, the shell's UI token, the user's API key: ADR
+ * 0034), then the shell's starter files under `create/`, each pinned.
  */
 
 import { createServer } from 'node:net'
@@ -26,6 +27,19 @@ import { spawnSync } from 'node:child_process'
 
 /** pnpm's major line, as core's toolchains has it: a pack can't import another, so a test holds them equal. */
 export const PNPM_MAJOR = 12
+
+/**
+ * The tokens in dev (ADR 0034): the SPA's Vite proxy adds the UI's to each /api call, the shell
+ * sends its own in attach mode, and the backend's dev profile accepts both. The proxy never carries
+ * the shell's, which alone manages the API key. They are fixed and no secret, since in dev the
+ * proxy opens the API to any local process anyway; a packaged app's shell passes the backend random
+ * tokens of each launch, and its jar has no dev profile. src/main/token.ts holds the same.
+ */
+export const DEV_UI_TOKEN = 'dev-ui-token-not-a-secret'
+export const DEV_SHELL_TOKEN = 'dev-shell-token-not-a-secret'
+
+/** The dev server's origin, the renderer's in attach mode, which the backend's dev profile allows beside app://app. */
+const DEV_ORIGIN = 'http://localhost:5173'
 
 /** The range the wizard suggests the backend's port from: above the usual dev ports, below the ephemeral range. */
 export const PORTS = { from: 47000, to: 47999 }
@@ -104,12 +118,26 @@ const CREATE_FILES = [
   'src/main/failure.test.ts',
   'src/main/lifecycle.ts',
   'src/main/lifecycle.test.ts',
+  'src/main/sender.ts',
+  'src/main/token.ts',
+  'src/main/token.test.ts',
+  'src/main/apikey.ts',
+  'src/main/apikey.test.ts',
+  'src/main/menu.ts',
+  'src/main/menu.test.ts',
+  'src/main/page.ts',
+  'src/main/page.test.ts',
+  'src/main/windows.ts',
+  'src/main/windows.test.ts',
   'src/preload/index.ts',
   'src/preload/desktop.ts',
   'src/preload/desktop.test.ts',
   'src/preload/failure.ts',
   'src/preload/buttons.ts',
   'src/preload/buttons.test.ts',
+  'src/preload/api-key.ts',
+  'src/preload/apikey-page.ts',
+  'src/preload/apikey-page.test.ts',
   'scripts/run.ts',
   'scripts/sandbox.ts',
   'scripts/display.ts',
@@ -324,13 +352,15 @@ export default {
       },
     ],
     uses: [
-      { pack: 'react', dir: 'frontend', with: ({ port }) => ({ api: { host: '127.0.0.1', port: Number(port) } }) },
+      // Its proxy adds the dev token, and names the backend's own host, which the backend checks.
+      { pack: 'react', dir: 'frontend', with: ({ port }) => ({ api: { host: '127.0.0.1', port: Number(port), headers: { Authorization: `Bearer ${DEV_UI_TOKEN}` } } }) },
       {
         pack: 'kotlin-spring',
         dir: 'backend',
         // Bound to the loopback address on the port asked for, its actuator under /api, so the
-        // renderer reaches health through app:// and Vite's proxy as it reaches the API.
-        with: ({ port }) => ({ properties: { 'server.address': '127.0.0.1', 'server.port': Number(port), 'management.endpoints.web.base-path': '/api/actuator' } }),
+        // renderer reaches health through app:// and Vite's proxy as it reaches the API; its local
+        // API guarded by the Host and Origin checks, the UI's token and the API key (ADR 0034).
+        with: ({ port }) => ({ localApi: { devToken: DEV_UI_TOKEN, devShellToken: DEV_SHELL_TOKEN, devOrigin: DEV_ORIGIN }, properties: { 'server.address': '127.0.0.1', 'server.port': Number(port), 'management.endpoints.web.base-path': '/api/actuator' } }),
       },
     ],
     answers: { database: 'sqlite' },

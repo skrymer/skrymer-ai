@@ -446,14 +446,20 @@ function createSteps(name, api) {
  * `host` (localhost unless given, such as the 127.0.0.1 a desktop app's backend binds, an IPv6 one
  * bracketed) and `port`,
  * path and all, as nginx does in compose, so `pnpm dev` against `bootRun` needs no CORS setup.
+ * Given `headers`, such as the bearer token a desktop backend's dev profile expects of its UI, the
+ * proxy adds them to each call, and sends the backend's own host as Host, which such a backend checks.
  */
-export function withApiProxy(text, { host, port }) {
+export function withApiProxy(text, { host, port, headers }) {
   // A URL takes an IPv6 address in brackets (RFC 3986, section 3.2.2).
   const hostOf = (name = 'localhost') => (name.includes(':') ? `[${name}]` : name)
   const plugins = '  plugins: [react(), tailwindcss()],\n'
   if (!text.includes(plugins)) throw new Error('vite.config.ts has no plugins line to add the proxy after')
   // A backend given its own host isn't the one nginx proxies to in compose.
-  const proxy = `  // API calls go to the backend run locally (./gradlew bootRun)${host ? '' : ', as nginx sends them in compose'}.\n  server: {\n    proxy: {\n      "/api/": "http://${hostOf(host)}:${port}",\n    },\n  },\n`
+  const target = `"http://${hostOf(host)}:${port}"`
+  const route = headers
+    ? `{\n        target: ${target},\n        changeOrigin: true,\n        headers: { ${Object.entries(headers).map(([name, value]) => `${/^[A-Za-z_$][\w$]*$/.test(name) ? name : JSON.stringify(name)}: ${JSON.stringify(value)}`).join(', ')} },\n      }`
+    : target
+  const proxy = `  // API calls go to the backend run locally (./gradlew bootRun)${host ? '' : ', as nginx sends them in compose'}.\n  server: {\n    proxy: {\n      "/api/": ${route},\n    },\n  },\n`
   return text.replace(plugins, `${plugins}${proxy}`)
 }
 

@@ -1210,8 +1210,8 @@ function groupProblem(group) {
   return undefined
 }
 
-/** The Initializr request for the app [name] in [group] on [database]. */
-export function initializrUrl(name, database, group) {
+/** The Initializr request for the app [name] in [group] on [database], with Spring Security when it serves a [localApi]. */
+export function initializrUrl(name, database, group, { localApi } = {}) {
   const query = new URLSearchParams({
     type: 'gradle-project-kotlin',
     language: 'kotlin',
@@ -1222,7 +1222,11 @@ export function initializrUrl(name, database, group) {
     packageName: appPackage(name, group),
     // A fixed class name, so the edits below know its file.
     applicationName: 'Application',
-    dependencies: [...INITIALIZR_DEPENDENCIES.filter((id) => !embedded(database) || !CONTAINER_DEPENDENCIES.includes(id)), dependencyOf(database).initializr].join(','),
+    dependencies: [
+      ...INITIALIZR_DEPENDENCIES.filter((id) => !embedded(database) || !CONTAINER_DEPENDENCIES.includes(id)),
+      dependencyOf(database).initializr,
+      ...(localApi ? ['security'] : []),
+    ].join(','),
   })
   return `https://start.spring.io/starter.tgz?${query}`
 }
@@ -1230,12 +1234,12 @@ export function initializrUrl(name, database, group) {
 /**
  * The steps that build the backend [name] in [group] on [database] in an empty root, its
  * application.properties given the [properties] a stack using it sets, such as a desktop shell's
- * port and loopback address.
+ * port and loopback address, and the guarded [localApi] a desktop shell asks for (see `localApiSteps`).
  */
-function createSteps({ name, database, group, properties = {} }) {
+function createSteps({ name, database, group, properties = {}, localApi }) {
   const source = (dir, file) => `src/${dir}/kotlin/${appPackage(name, group).replaceAll('.', '/')}/${file}`
   return [
-    { name: 'Generate the app with Spring Initializr', run: ['curl', '--fail', '--silent', '--show-error', '--location', '--output', DOWNLOAD, initializrUrl(name, database, group)] },
+    { name: 'Generate the app with Spring Initializr', run: ['curl', '--fail', '--silent', '--show-error', '--location', '--output', DOWNLOAD, initializrUrl(name, database, group, { localApi })] },
     // GNU tar warns of each libarchive header keyword it skips; the warnings show only when the unpacking fails.
     { name: 'Unpack it', run: ['sh', '-c', 'tar -xzf "$0" 2>/dev/null || tar -xzf "$0"', DOWNLOAD] },
     // Setup writes the compose files for the whole stack, which it does only while the project has none of its own.
@@ -1246,6 +1250,7 @@ function createSteps({ name, database, group, properties = {} }) {
     ...(dependencyOf(database).app
       ? dependencyOf(database).app.steps({ source, pkg: appPackage(name, group) })
       : [{ name: 'Pin the test database’s image to compose’s', edit: source('test', 'TestcontainersConfiguration.kt'), change: (text) => withPinnedImage(text, database) }]),
+    ...(localApi ? localApiSteps({ source, pkg: appPackage(name, group), localApi }) : []),
     ...(Object.keys(properties).length ? [{ name: 'Set the properties the stack using the backend gives', edit: 'src/main/resources/application.properties', change: (text) => withProperties(text, properties) }] : []),
     // The first Gradle run downloads Gradle and the build's plugins; here it is a step of its own, not hidden in the commit's hook.
     // It generates jOOQ's sources once, so the first commit holds what the migrations generate: nothing while there are none.
@@ -1319,6 +1324,64 @@ const sqliteSteps = ({ source, pkg }) => [
   { name: 'Run it as the environment is ready', write: 'src/main/resources/META-INF/spring.factories', content: () => `org.springframework.boot.EnvironmentPostProcessor=${pkg}.SqliteDataDirectory\n` },
   { name: 'Point the tests at a data directory of their own', write: 'src/test/resources/test-data.properties', content: () => readFileSync(new URL('sqlite/test-data.properties', import.meta.url), 'utf8') },
   { name: 'Keep the data bootRun writes out of git', edit: '.gitignore', change: (text) => `${text.trimEnd()}\n\n### The SQLite file bootRun writes ###\n/data/\n` },
+]
+
+/** The local API template [file], for an app in [pkg], with the dev profile's [devToken], [devShellToken] and [devOrigin] where it names them. */
+const localApiFile = (file, pkg, { devToken = '', devShellToken = '', devOrigin = '' } = {}) =>
+  readFileSync(new URL(`local-api/${file}`, import.meta.url), 'utf8')
+    .replaceAll('{{package}}', kotlinPackage(pkg))
+    .replaceAll('{{devToken}}', devToken)
+    .replaceAll('{{devShellToken}}', devShellToken)
+    .replaceAll('{{devOrigin}}', devOrigin)
+
+/** The local API's Kotlin, in the app's `localapi` package, which no architecture's layer names. */
+const LOCAL_API_SOURCES = ['LocalApiProperties.kt', 'LocalRequestFilter.kt', 'Caller.kt', 'LocalCredentials.kt', 'LocalApiSecurity.kt', 'ApiKeys.kt', 'ApiKeyController.kt']
+
+/** Its tests, and the helper every endpoint's test sends its requests through, in the same package. */
+const LOCAL_API_TESTS = ['LocalCaller.kt', 'LocalApiSecurityTest.kt', 'LocalApiEnvironmentTest.kt']
+
+/** The test classpath's file of the local API's tokens, imported beside the tests' data directory. */
+const TEST_TOKENS = 'test-local-api.properties'
+
+/**
+ * [text], application.properties, with the local API's tokens file imported beside the tests' data
+ * directory, both optional, so only the test classpath brings them.
+ */
+const withTestTokens = (text) => {
+  const imports = /^spring\.config\.import=(.*)$/m
+  return imports.test(text)
+    ? text.replace(imports, (_line, list) => `spring.config.import=${list},optional:classpath:${TEST_TOKENS}`)
+    : `${text.trimEnd()}\nspring.config.import=optional:classpath:${TEST_TOKENS}\n`
+}
+
+/**
+ * The build's bootJar leaving out the dev profile's files, its config wherever it sits and its seed
+ * migrations, so the jar a desktop app ships can't run with the dev tokens whatever profile is
+ * active (bootRun, which `just up` runs, reads the resources folder, not the jar).
+ */
+const BOOT_JAR_WITHOUT_DEV = `
+// The jar the desktop app ships has no dev profile: its fixed tokens stay in dev (skrymer-ai ADR 0034).
+tasks.bootJar {
+\texclude("**/application-dev.*", "dev/db/migration/**")
+}
+`
+
+/**
+ * The steps that guard an app in [pkg] as a desktop shell's local API (ADR 0034), with [source]
+ * the path of a file in the app's package: the Host and Origin checks, the UI's token and the API
+ * key, every path behind them, with their tests and the tests' tokens; the key's table, migrated
+ * before jOOQ generates its classes; the tokens from the environment; the dev profile's fixed
+ * [localApi] tokens and the dev server's origin, in a config file of its own beside the one setup
+ * writes; and a jar without the dev profile.
+ */
+const localApiSteps = ({ source, pkg, localApi }) => [
+  ...LOCAL_API_SOURCES.map((file) => ({ name: `Guard the local API: ${file}`, write: source('main', `localapi/${file}`), content: () => localApiFile(file, pkg) })),
+  ...LOCAL_API_TESTS.map((file) => ({ name: `Test the local API: ${file}`, write: source('test', `localapi/${file}`), content: () => localApiFile(file, pkg) })),
+  { name: 'Give the tests the local API’s tokens', write: `src/test/resources/${TEST_TOKENS}`, content: () => localApiFile(TEST_TOKENS, pkg) },
+  { name: 'Leave the dev profile out of the jar', edit: 'build.gradle.kts', change: (text) => `${text.trimEnd()}\n${BOOT_JAR_WITHOUT_DEV}` },
+  { name: 'Keep the API key’s hash in a table of its own', write: `${MIGRATION_DIR}/V1__api_key.sql`, content: () => localApiFile('V1__api_key.sql', pkg) },
+  { name: 'Take the tokens from the environment alone, and show health without details', edit: 'src/main/resources/application.properties', change: (text) => `${withTestTokens(text).trimEnd()}\n${localApiFile('application.properties', pkg)}` },
+  { name: 'Give the dev profile the dev tokens and the dev server’s origin', write: 'src/main/resources/config/application-dev.properties', content: () => localApiFile('application-dev.properties', pkg, localApi) },
 ]
 
 /** Whether [build], a root's own build, generates jOOQ with the plugin the wizard adds, whose task is `generateJooqClasses`. */

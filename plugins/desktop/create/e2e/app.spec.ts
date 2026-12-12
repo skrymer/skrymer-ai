@@ -21,11 +21,13 @@ import {
   rmSync,
   writeFileSync,
 } from "node:fs"
+import { request } from "node:http"
 import { createServer, type Server } from "node:net"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { appUnderTest, packageName } from "../scripts/packaged.ts"
 import { sandboxArgs, thisMachine } from "../scripts/sandbox.ts"
+import { BACKEND_PORT } from "../src/main/port.ts"
 import { bootJarIn } from "../src/main/settings.ts"
 
 /** The pid of the JVM running the backend on [dataDir], if any. */
@@ -339,6 +341,149 @@ test("a backend that crashes shows the failure window with its log, and Restart 
     expect(pid).not.toBe(crashed)
   } finally {
     await app.close()
+    dirs.remove()
+  }
+
+  // And no Java process is left once the app quits
+  await expect.poll(() => alive(pid!), { timeout: 20_000 }).toBe(false)
+})
+
+/** The backend's health on its loopback port, as a script outside the app calls it. */
+const HEALTH_URL = `http://127.0.0.1:${process.env.DESKTOP_BACKEND_PORT ?? BACKEND_PORT}/api/actuator/health`
+
+/** The status a script gets asking health with [key], or with none. */
+const scriptStatus = async (key?: string) =>
+  (
+    await fetch(HEALTH_URL, {
+      headers: key ? { Authorization: `Bearer ${key}` } : {},
+    })
+  ).status
+
+/**
+ * The status health answers a request with [key] that names [host] as its Host, as a page whose
+ * own name a DNS rebinding pointed at the loopback address sends it. fetch won't set Host, so it
+ * goes through node:http.
+ */
+const statusForHost = (host: string, key: string) =>
+  new Promise<number>((resolve, reject) =>
+    request(
+      HEALTH_URL,
+      { headers: { Host: host, Authorization: `Bearer ${key}` } },
+      (response) => {
+        response.resume()
+        resolve(response.statusCode ?? 0)
+      }
+    )
+      .on("error", reject)
+      .end()
+  )
+
+/** The status the API key's endpoint answers a GET with [token], as a process holding it would ask. */
+const keyEndpointStatus = async (token: string) =>
+  (
+    await fetch(
+      HEALTH_URL.replace("/api/actuator/health", "/api/auth/api-key"),
+      {
+        headers: { Authorization: `Bearer ${token}` },
+      }
+    )
+  ).status
+
+/** The variable [name] in process [pid]'s environment, read from /proc, Linux's. */
+const environOf = (pid: number, name: string) =>
+  readFileSync(`/proc/${pid}/environ`, "utf8")
+    .split("\0")
+    .find((line) => line.startsWith(`${name}=`))
+    ?.slice(name.length + 1)
+
+test("Settings ▸ API key… shows a key once, scripts call the API with it alone, regenerating it after a warning retires the old one, and it closes with the app", async () => {
+  // Given the app running, healthy, with no API key yet, launched from a terminal whose environment has the dev profile active
+  const dirs = folders()
+  const app = await launch(dirs, { SPRING_PROFILES_ACTIVE: "dev" })
+  let pid: number | undefined
+  let quit = false
+  try {
+    const page = await mainWindow(app)
+    expect((await health(page)).status).toBe("UP")
+    pid = backendPid(dirs.dataDir)!
+
+    // When a script calls the API with no key, or with the dev profile's public UI token
+    // Then it is refused
+    expect(await scriptStatus()).toBe(401)
+    expect(await scriptStatus("dev-ui-token-not-a-secret")).toBe(401)
+    if (process.platform === "linux") {
+      // And the backend got the launch's two tokens in its environment, never on its command line, and no SPRING_ variable
+      const ui = environOf(pid, "APP_LOCALAPI_UITOKEN")
+      const shell = environOf(pid, "APP_LOCALAPI_SHELLTOKEN")
+      expect(ui).toMatch(/^[0-9a-f]{64}$/)
+      expect(shell).toMatch(/^[0-9a-f]{64}$/)
+      expect(shell).not.toBe(ui)
+      const cmdline = readFileSync(`/proc/${pid}/cmdline`, "utf8")
+      expect(cmdline).not.toContain(ui!)
+      expect(cmdline).not.toContain(shell!)
+      expect(environOf(pid, "SPRING_PROFILES_ACTIVE")).toBeUndefined()
+      // And the UI's token, which the renderer's calls carry, can't reach the key's endpoints, while the shell's own can
+      expect(await keyEndpointStatus(ui!)).toBe(403)
+      expect(await keyEndpointStatus(shell!)).toBe(200)
+    }
+
+    // When Settings ▸ API key… is chosen, and Generate clicked once the window knows there's no key
+    await app.evaluate(({ Menu }) =>
+      Menu.getApplicationMenu()?.getMenuItemById("api-key")?.click()
+    )
+    const keys = await windowAt(app, "app://api-key/")
+    await expect(keys.locator("#status")).toContainText("no API key")
+    await keys.getByRole("button", { name: "Generate" }).click()
+    await expect(keys.locator("#key")).toHaveText(/^api_[\w-]{43}$/)
+    const key = (await keys.locator("#key").textContent())!
+
+    // Then a script with the key is answered, one without it refused, and one naming a foreign Host refused as misdirected, key or not
+    expect(await scriptStatus(key)).toBe(200)
+    expect(await scriptStatus()).toBe(401)
+    expect(await statusForHost("attacker.example", key)).toBe(421)
+    // And Copy puts the key on the clipboard
+    await keys.getByRole("button", { name: "Copy" }).click()
+    await expect
+      .poll(() => app.evaluate(({ clipboard }) => clipboard.readText()))
+      .toBe(key)
+    // And the app's own renderer can't reach the key's endpoints
+    const minted = await page.evaluate(() =>
+      fetch("/api/auth/api-key", { method: "POST" }).then(
+        (response) => response.status
+      )
+    )
+    expect(minted).toBe(403)
+
+    // When Regenerate is clicked
+    await keys.getByRole("button", { name: "Regenerate" }).click()
+
+    // Then it first warns that scripts using the key will stop working, and the key still works
+    await expect(keys.locator("#warning")).toBeVisible()
+    await expect(keys.locator("#warning")).toContainText("stop working")
+    expect(await scriptStatus(key)).toBe(200)
+
+    // When the regenerate is confirmed
+    await keys.getByRole("button", { name: "Confirm regenerate" }).click()
+    await expect(keys.locator("#key")).not.toHaveText(key)
+    const regenerated = (await keys.locator("#key").textContent())!
+
+    // Then the old key is refused, and the new one answered
+    expect(await scriptStatus(key)).toBe(401)
+    expect(await scriptStatus(regenerated)).toBe(200)
+
+    // When the main window is closed, the API key window still open
+    const exited = new Promise((resolve) => app.process().once("exit", resolve))
+    await app.evaluate(({ BrowserWindow }) =>
+      BrowserWindow.getAllWindows()
+        .find((each) => each.webContents.getURL().startsWith("app://app/"))
+        ?.close()
+    )
+
+    // Then the API key window closes with it, and the app quits
+    await exited
+    quit = true
+  } finally {
+    if (!quit) await app.close()
     dirs.remove()
   }
 

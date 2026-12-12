@@ -1,5 +1,6 @@
 import { extname, resolve, sep } from "node:path"
 import { LOOPBACK } from "./backend.ts"
+import { bearer } from "./token.ts"
 
 /** The scheme and origin the built SPA is served from: standard and secure, so it behaves as https. */
 export const SCHEME = "app"
@@ -32,6 +33,33 @@ export function assetPath(
 /** Whether [url], an app:// URL, is an API call the backend answers. */
 export const isApiCall = (url: string) =>
   /^\/api(?:\/|$)/.test(new URL(url).pathname)
+
+/**
+ * Whether [url], an app:// URL, calls the API key's endpoints, which the shell never forwards: the
+ * key is made and shown in the shell's own window alone, so the renderer can never mint one. The
+ * path is judged as the backend would route it, decoded and in any case; one that won't decode is
+ * refused too.
+ */
+export function isAuthCall(url: string): boolean {
+  let path: string
+  try {
+    path = decodeURIComponent(new URL(url).pathname)
+  } catch {
+    return true
+  }
+  return /^\/api\/+auth(?:[/;]|$)/i.test(path)
+}
+
+/**
+ * The headers a renderer's API call is forwarded with: its own, but with the shell's UI [token] as
+ * the only credential, whatever Authorization the renderer sent (skrymer-ai ADR 0034). The
+ * renderer never sees the token.
+ */
+export function forwardHeaders(headers: Headers, token: string): Headers {
+  const forwarded = new Headers(headers)
+  forwarded.set("Authorization", bearer(token).Authorization)
+  return forwarded
+}
 
 /** The backend URL on the loopback [port] that the app:// [url] forwards to, path and query alike. */
 export function forwardUrl(url: string, port: number): string {

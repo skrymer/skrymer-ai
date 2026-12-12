@@ -9,7 +9,7 @@ import { pathWith } from '../core/scripts/server-stubs.mjs'
 import { tempDir } from '../core/scripts/temp-dir.mjs'
 import { creators, plan, readAnswers } from '../core/scripts/new.mjs'
 import { PNPM_MAJOR as CORE_PNPM_MAJOR } from '../core/scripts/toolchains.mjs'
-import pack, { PNPM_MAJOR, PORTS, freePortFor, packageJson, portFor, portFree, portModule, portProblem } from './skrymer-ai.pack.mjs'
+import pack, { DEV_SHELL_TOKEN, DEV_UI_TOKEN, PNPM_MAJOR, PORTS, freePortFor, packageJson, portFor, portFree, portModule, portProblem } from './skrymer-ai.pack.mjs'
 
 /** The wizard's packs, as installed beside this one. */
 const installed = await creators(join(import.meta.dirname, '..', 'core'))
@@ -99,14 +99,24 @@ test('a desktop app builds the SPA proxying to the loopback port, the backend on
   // When the wizard plans it
   const steps = planned(desktop())
 
-  // Then the SPA is built in frontend/, proxying /api to 127.0.0.1:47123
-  const vite = steps.find(({ root, write }) => root === 'frontend' && write === 'vite.config.ts')
-  assert.match(vite.content(), /"\/api\/": "http:\/\/127\.0\.0\.1:47123"/)
+  // Then the SPA is built in frontend/, proxying /api to 127.0.0.1:47123 with the dev profile's UI token, under the backend's own Host
+  const vite = steps.find(({ root, write }) => root === 'frontend' && write === 'vite.config.ts').content()
+  assert.match(vite, /"\/api\/": \{\n\s*target: "http:\/\/127\.0\.0\.1:47123",\n\s*changeOrigin: true,/)
+  assert.ok(vite.includes(`headers: { Authorization: "Bearer ${DEV_UI_TOKEN}" }`))
+  // And never the shell's own dev token, so the renderer can't manage the API key in dev either
+  assert.ok(!vite.includes(DEV_SHELL_TOKEN))
   // And the backend in backend/, on SQLite, bound to the port with its actuator under /api
   const backend = steps.filter(({ root }) => root === 'backend')
   assert.ok(backend.some(({ name }) => /SQLite/.test(name)))
   const properties = backend.filter(({ edit }) => edit === 'src/main/resources/application.properties').reduce((text, step) => step.change(text), 'spring.application.name=shop\n')
   assert.match(properties, /\nserver\.address=127\.0\.0\.1\nserver\.port=47123\nmanagement\.endpoints\.web\.base-path=\/api\/actuator\n$/)
+  // And its local API guarded, its dev profile accepting the same UI token and the shell's own dev token, from the shell's page or the dev server's
+  assert.match(backend[0].run.at(-1), /dependencies=[^&]*security/)
+  const dev = backend.find(({ write }) => write === 'src/main/resources/config/application-dev.properties').content()
+  assert.match(dev, new RegExp(`^app\\.local-api\\.ui-token=${DEV_UI_TOKEN}$`, 'm'))
+  assert.match(dev, new RegExp(`^app\\.local-api\\.shell-token=${DEV_SHELL_TOKEN}$`, 'm'))
+  assert.notEqual(DEV_SHELL_TOKEN, DEV_UI_TOKEN)
+  assert.match(dev, /^app\.local-api\.allowed-origins=app:\/\/app,http:\/\/localhost:5173$/m)
   // And the shell's files go in desktop/, the port in its own module, before its install
   const shell = steps.filter(({ root }) => root === 'desktop')
   assert.equal(shell.find(({ write }) => write === 'src/main/port.ts').content(), "// The backend's loopback port, as the wizard was answered; DESKTOP_BACKEND_PORT overrides it.\nexport const BACKEND_PORT = 47123\n")
@@ -115,6 +125,19 @@ test('a desktop app builds the SPA proxying to the loopback port, the backend on
   // And the shell's files, the SPA's and the backend's all come before the workflow's setup
   const setup = steps.findIndex(({ name }) => name === 'Set up the workflow')
   assert.ok(steps.findLastIndex(({ root }) => root) < setup)
+})
+
+test('the shell attaches with the dev tokens the backend\'s dev profile has, and loads the dev server whose origin the profile allows', () => {
+  // Given the shell's token module and settings, as the wizard writes them
+  const token = readFileSync(new URL('./create/src/main/token.ts', import.meta.url), 'utf8')
+  const settings = readFileSync(new URL('./create/src/main/settings.ts', import.meta.url), 'utf8')
+
+  // When their dev tokens and dev URL are read
+
+  // Then they are the ones the wizard gives the SPA and the backend
+  assert.ok(token.includes(`export const DEV_UI_TOKEN = "${DEV_UI_TOKEN}"`))
+  assert.ok(token.includes(`export const DEV_SHELL_TOKEN = "${DEV_SHELL_TOKEN}"`))
+  assert.ok(settings.includes('"http://localhost:5173"'))
 })
 
 test('a desktop app\'s database is SQLite, so an answers file naming another is refused', () => {

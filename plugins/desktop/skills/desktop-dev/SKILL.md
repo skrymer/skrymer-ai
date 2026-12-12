@@ -1,6 +1,6 @@
 ---
 name: desktop-dev
-description: The playbook for an Electron desktop app's shell, in a project the desktop pack scaffolded (frontend/, backend/ and desktop/). Use when changing ANYTHING in desktop/ (the main process, the preload, a window, the app:// protocol, the backend's child process, its logs or failure window, the packaging with its bundled Java runtime and AOT cache), when giving the React app a native capability (a file or folder dialog, a menu, a notification, the clipboard, a tray), or when wiring the renderer to the backend or to Electron. Sets the security rules (the preload bridge, validated IPC, the hardened windows and CSP), the /api rule, the browser fallback, the data folder and the port, the packaged app's runtime, and the dev loop, and routes backend work to `kotlin-spring:backend-dev` and frontend work to `react:frontend-dev`.
+description: The playbook for an Electron desktop app's shell, in a project the desktop pack scaffolded (frontend/, backend/ and desktop/). Use when changing ANYTHING in desktop/ (the main process, the preload, a window, the app:// protocol, the backend's child process, its logs or failure window, the packaging with its bundled Java runtime and AOT cache), when giving the React app a native capability (a file or folder dialog, a menu, a notification, the clipboard, a tray), when wiring the renderer to the backend or to Electron, or when letting a script or another program call the desktop app's API. Sets the security rules (the preload bridge, validated IPC, the hardened windows and CSP), the /api rule, the local API's guards (Host and Origin checks, the UI and shell tokens, the API key, testing endpoints behind them), the browser fallback, the data folder and the port, the packaged app's runtime, and the dev loop, and routes backend work to `kotlin-spring:backend-dev` and frontend work to `react:frontend-dev`.
 ---
 
 # Desktop dev (Electron shell)
@@ -79,8 +79,50 @@ proxy forwards them. In the built app, the `app://` handler forwards them to
   CSP blocks it, and the port isn't the SPA's to know;
 - never add CORS to the backend (`@CrossOrigin`, `allowedOrigins`): the SPA's calls are same-origin;
 - never call the backend from the main process on the renderer's behalf, unless the feature is
-  the shell's own, such as the health check;
-- #249 adds the per-launch UI token in the `app://` handler, so the token never reaches the renderer.
+  the shell's own, such as the health check or the API key window;
+- never handle a token or a key in the SPA: no `Authorization` header, no token in config or
+  storage. The `app://` handler and Vite's proxy add the UI token to every `/api` call, and the
+  renderer never sees it.
+
+## The local API's guards
+
+The backend checks every request itself (skrymer-ai ADR 0034, `backend/.../localapi/`,
+`desktop/README.md`): the Host must be `127.0.0.1:<port>` or `localhost:<port>` (else `421`), an
+Origin, when sent, must be the app's (else `403`), and every `/api` path, health included, needs a
+bearer credential, the shell's per-launch **UI token**, the shell's own token or the user's **API
+key** (else `401`).
+
+- **A new endpoint is protected automatically.** Add a controller and nothing else: Spring
+  Security's `anyRequest().authenticated()` already guards it. Never `permitAll` a path, not for a
+  script, a health probe or a webhook, and never `@CrossOrigin` or a `CorsConfigurationSource`.
+- **Tests go through `localCaller()`.** An endpoint's MockMvc test sends each request
+  `.with(localCaller())`, from `src/test/.../localapi/LocalCaller.kt`: the loopback Host and the
+  tests' UI token (`localCaller(key)` for a script's call, `localCaller(null)` for none). A test
+  answered `421` or `401` is missing it. Never fix such a test by loosening the guards: no
+  `permitAll`, no test profile that turns them off, no `@WithMockUser`, no mocked-away filter, no
+  extra host.
+- **External callers use the API key.** A script, a CLI or another program on the machine sends
+  `Authorization: Bearer <key>`, the key the user generates once in **Settings ▸ API key…**. So "an
+  endpoint a script can call" is an ordinary endpoint, plus the README's `curl` example. There's no
+  key until the user makes one, so external access stays off by default; never generate one at
+  startup, or store or log it in plain text.
+- **Never weaken the Host and Origin checks** in `LocalRequestFilter`, nor add a host, an origin or
+  a bypass to them. They are what stops a web page reaching the API through DNS rebinding or a
+  cross-site request. A client that is refused needs the key, not another host.
+- **The tokens go in the environment.** The shell generates two for each spawned backend, the UI
+  token it adds to the renderer's calls and its own, and passes them as `APP_LOCALAPI_UITOKEN` and
+  `APP_LOCALAPI_SHELLTOKEN`, which outrank every properties file; it passes on no `SPRING_*`
+  variable. Never put a token, or any secret, in `javaArgs`, where `ps` shows it, or in a
+  properties file. In dev the tokens are the fixed `dev-ui-token-not-a-secret` and
+  `dev-shell-token-not-a-secret`, in the dev profile alone, which the jar leaves out.
+- **The API key's endpoints are the shell's.** `/api/auth/**` takes the shell's own token alone:
+  the UI token, which the `app://` handler and Vite's proxy add, is refused there, and the handler
+  doesn't forward them either. Only the API key window, through the main process, reaches them.
+  Never add the shell's token to Vite's proxy or a forwarded call.
+- **The key never enters the SPA.** It is shown in the shell's own window alone, which an XSS in
+  the SPA can't read. To manage it from the app's UI, the SPA's button asks the main process, over
+  a bridged channel with its sender validated, to open that window (`openApiKey()`); never bridge a
+  channel that generates the key or returns it, or its status, to the renderer.
 
 ## Paths, the port and the data
 

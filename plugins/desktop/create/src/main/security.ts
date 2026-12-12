@@ -1,5 +1,7 @@
 import type { WebPreferences } from "electron"
-import { FAILURE_CSP, FAILURE_URL } from "./failure.ts"
+import { API_KEY_URL } from "./apikey.ts"
+import { FAILURE_URL } from "./failure.ts"
+import { PAGE_CSP } from "./page.ts"
 import { APP_ORIGIN } from "./protocol.ts"
 
 /**
@@ -18,9 +20,10 @@ export const devCsp = (devUrl: string) => {
   return `default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; connect-src 'self' ws://${host}; img-src 'self' data:; object-src 'none'; base-uri 'none'`
 }
 
-/** The policy a response from [url] carries: the failure page's own, else dev's for [devUrl] in dev, else the built app's. */
+/** The policy a response from [url] carries: the failure page's or the API key page's own, else dev's for [devUrl] in dev, else the built app's. */
 export function cspFor(url: string, devUrl: string | null): string {
-  if (url.startsWith(FAILURE_URL)) return FAILURE_CSP
+  if (url.startsWith(FAILURE_URL) || url.startsWith(API_KEY_URL))
+    return PAGE_CSP
   return devUrl ? devCsp(devUrl) : CSP
 }
 

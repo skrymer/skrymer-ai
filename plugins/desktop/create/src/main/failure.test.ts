@@ -1,6 +1,5 @@
 import { describe, expect, it } from "vitest"
 import {
-  FAILURE_CSP,
   FAILURE_ORIGIN,
   StartupFailure,
   failureOf,
@@ -90,11 +89,9 @@ describe("the failure page", () => {
     // When the page is made
     const html = page()
 
-    // Then the line is escaped, the page has no script, and its policy allows none
+    // Then the line is escaped, and the page has no script
     expect(html).toContain("&lt;script&gt;alert(1)&lt;/script&gt;")
     expect(html).not.toMatch(/<script/i)
-    expect(FAILURE_CSP).toMatch(/^default-src 'none';/)
-    expect(FAILURE_CSP).not.toMatch(/script-src/)
   })
 })
 

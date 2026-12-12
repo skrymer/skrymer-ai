@@ -1,5 +1,12 @@
 import { describe, expect, it } from "vitest"
-import { assetPath, contentType, forwardUrl, isApiCall } from "./protocol.ts"
+import {
+  assetPath,
+  contentType,
+  forwardHeaders,
+  forwardUrl,
+  isApiCall,
+  isAuthCall,
+} from "./protocol.ts"
 
 const files = new Set(["/app/dist/index.html", "/app/dist/assets/index-abc.js"])
 const exists = (path: string) => files.has(path)
@@ -77,5 +84,44 @@ describe("the app:// API calls", () => {
 
     // Then it goes to the backend, as asked
     expect(url).toBe("http://127.0.0.1:47001/api/orders?page=2")
+  })
+})
+
+describe("a forwarded API call", () => {
+  it("carries the UI token in place of any credential the renderer sent, its other headers kept", () => {
+    // Given a call from the renderer with headers of its own and an Authorization it made up
+    const sent = new Headers({
+      "Content-Type": "application/json",
+      Authorization: "Bearer from-the-page",
+      Origin: "app://app",
+    })
+
+    // When the shell forwards it with its token
+    const forwarded = forwardHeaders(sent, "launch-token")
+
+    // Then the backend gets the shell's token and the rest as sent, and the renderer's headers are left alone
+    expect(forwarded.get("authorization")).toBe("Bearer launch-token")
+    expect(forwarded.get("content-type")).toBe("application/json")
+    expect(forwarded.get("origin")).toBe("app://app")
+    expect(sent.get("authorization")).toBe("Bearer from-the-page")
+  })
+
+  it("is never one for the API key's endpoints, however its path is spelt, so the renderer can't make a key", () => {
+    // Given calls to the key's endpoints, plainly, in another case, percent-encoded and badly encoded, and an ordinary call
+    const urls = [
+      "app://app/api/auth/api-key",
+      "app://app/api/auth",
+      "app://app/api/AUTH/api-key",
+      "app://app/api/%61uth/api-key",
+      "app://app/api/%E0%A4%A",
+      "app://app/api/orders",
+      "app://app/api/authors",
+    ]
+
+    // When each is checked
+    const auth = urls.map(isAuthCall)
+
+    // Then each of the key's is, the ordinary ones not
+    expect(auth).toEqual([true, true, true, true, true, false, false])
   })
 })

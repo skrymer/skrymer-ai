@@ -4,22 +4,33 @@
 # main process and packaging files as the pack writes them. The packaged app runs on the runtime it
 # bundles. Nothing is installed.
 set -euo pipefail
-mkdir -p desktop/src/main desktop/scripts backend/src/main/resources
+mkdir -p desktop/src/main desktop/src/preload desktop/scripts backend/src/main/resources
 cat > desktop/src/main/index.ts <<'SCAFFOLD_EOF'
 import {
   app,
   BrowserWindow,
+  clipboard,
   ipcMain,
+  Menu,
   net,
   protocol,
   session,
   type IpcMainEvent,
+  type IpcMainInvokeEvent,
   type Session,
 } from "electron"
 import type { ChildProcess } from "node:child_process"
 import { existsSync, readdirSync, statSync } from "node:fs"
 import { readFile } from "node:fs/promises"
 import { join } from "node:path"
+import {
+  API_KEY_ORIGIN,
+  API_KEY_URL,
+  apiKeyPage,
+  apiKeyStatus,
+  fromApiKeyPage,
+  generateApiKey,
+} from "./apikey.ts"
 import {
   closed,
   healthUrl,
@@ -34,7 +45,6 @@ import {
   waitForHealth,
 } from "./backend.ts"
 import {
-  FAILURE_CSP,
   FAILURE_ORIGIN,
   FAILURE_URL,
   StartupFailure,
@@ -43,16 +53,21 @@ import {
   portTakenFailure,
   type Failure,
 } from "./failure.ts"
-import { lifecycle, shownWindow, type Running } from "./lifecycle.ts"
+import { lifecycle, type Running } from "./lifecycle.ts"
 import { LogTail, RotatingLog } from "./log.ts"
+import { menuTemplate } from "./menu.ts"
+import { PAGE_CSP } from "./page.ts"
 import {
   APP_ORIGIN,
   SCHEME,
   assetPath,
   contentType,
+  forwardHeaders,
   forwardUrl,
   isApiCall,
+  isAuthCall,
 } from "./protocol.ts"
+import { COPY, GENERATE, STATUS } from "../preload/apikey-page.ts"
 import { QUIT, RESTART } from "../preload/buttons.ts"
 import { cspFor, guardContents, webPreferences } from "./security.ts"
 import {
@@ -62,6 +77,8 @@ import {
   settingsFrom,
   type Settings,
 } from "./settings.ts"
+import { bearer, tokensFor, type Tokens } from "./token.ts"
+import { Windows } from "./windows.ts"
 
 // app:// is a standard, secure scheme, so the SPA gets an origin of its own, fetch, and relative
 // /api calls (https://www.electronjs.org/docs/latest/api/protocol#protocolregisterschemesasprivilegedcustomschemes).
@@ -80,9 +97,16 @@ const SPLASH = `data:text/html;charset=utf-8,${encodeURIComponent(
 /** How many of the backend's last log lines the failure page shows. */
 const TAIL_LINES = 60
 
-let splash: BrowserWindow | null = null
-let main: BrowserWindow | null = null
-let failed: BrowserWindow | null = null
+/** The splash, main and failure windows, and the API key window, which closes with the main one. */
+const windows = new Windows<BrowserWindow>()
+/** The key the API key window showed, which Copy copies and closing the window forgets. */
+let shownKey: string | null = null
+/**
+ * The tokens of the backend this launch runs or attaches to (skrymer-ai ADR 0034): the shell adds
+ * the UI's to each API call it forwards for the renderer and keeps its own for its own calls, and
+ * the renderer never sees either.
+ */
+let tokens: Tokens = { ui: "", shell: "" }
 /** The settings, resolved at each launch, before its windows open. */
 let current: Settings | null = null
 /** The page the failure window shows, served from app://failure. */
@@ -146,22 +170,35 @@ app.on("web-contents-created", (_event, contents) =>
   guardContents(contents, current?.devUrl ?? null)
 )
 
-/** Serves the failure page from app://failure, and the built SPA from app://app, forwarding its /api calls to the backend. */
+/**
+ * Serves the failure page from app://failure, the API key page from app://api-key, and the built
+ * SPA from app://app, forwarding its /api calls to the backend with the UI token, but never those
+ * for the API key's endpoints: the backend refuses the UI token there anyway, and only the API key
+ * window reaches them, through the main process, with the shell's own.
+ */
 function serveApp() {
   protocol.handle(SCHEME, async (request) => {
     if (request.url.startsWith(FAILURE_URL))
       return new Response(failureHtml, {
         headers: {
           "Content-Type": "text/html; charset=utf-8",
-          "Content-Security-Policy": FAILURE_CSP,
+          "Content-Security-Policy": PAGE_CSP,
+        },
+      })
+    if (request.url.startsWith(API_KEY_URL))
+      return new Response(apiKeyPage(app.getName()), {
+        headers: {
+          "Content-Type": "text/html; charset=utf-8",
+          "Content-Security-Policy": PAGE_CSP,
         },
       })
     if (!current) return new Response("Not found", { status: 404 })
     if (isApiCall(request.url)) {
-      // #249 adds the per-launch token here.
+      if (isAuthCall(request.url))
+        return new Response("Forbidden", { status: 403 })
       return net.fetch(forwardUrl(request.url, current.port), {
         method: request.method,
-        headers: request.headers,
+        headers: forwardHeaders(request.headers, tokens.ui),
         body: request.body,
         duplex: "half",
       } as RequestInit)
@@ -198,28 +235,25 @@ function window(options: { show: boolean; preload?: string; large: boolean }) {
 const preload = (name: string) =>
   join(import.meta.dirname, `../preload/${name}.cjs`)
 
-/** Closes every window but [keep]: each screen opens its own before the last closes, so the app never has none. */
-function closeAllBut(keep: BrowserWindow | null) {
-  for (const other of [splash, main, failed])
-    if (other && other !== keep && !other.isDestroyed()) other.destroy()
-  splash = keep === splash ? splash : null
-  main = keep === main ? main : null
-  failed = keep === failed ? failed : null
-}
-
+// Each screen opens its own window before the last closes, so the app never has none; the API key
+// window goes with every screen change.
 const screens = {
   splash() {
     const next = window({ show: true, large: false })
     void next.loadURL(SPLASH)
-    closeAllBut(null)
-    splash = next
+    windows.closeAllBut(null)
+    windows.set("splash", next)
   },
   async main() {
     const next = window({ show: false, preload: preload("index"), large: true })
-    main = next
+    windows.set("main", next)
+    // Closing the main window closes the API key window too, so window-all-closed quits the app.
+    next.once("closed", () => {
+      if (windows.get("main") === null) windows.closed("main")
+    })
     next.once("ready-to-show", () => {
       next.show()
-      closeAllBut(next)
+      windows.closeAllBut(next)
     })
     await next.loadURL(current?.devUrl ?? `${APP_ORIGIN}/`)
   },
@@ -242,9 +276,30 @@ const screens = {
       large: true,
     })
     void next.loadURL(FAILURE_URL)
-    closeAllBut(null)
-    failed = next
+    windows.closeAllBut(null)
+    windows.set("failed", next)
   },
+}
+
+/** Opens the API key window, or brings it forward when it is open already. */
+function openApiKey() {
+  const open = windows.get("keys")
+  if (open) return open.focus()
+  const next = new BrowserWindow({
+    width: 560,
+    height: 380,
+    title: `${app.getName()}: API key`,
+    webPreferences: webPreferences({
+      preload: preload("api-key"),
+      dev: current?.devUrl != null,
+    }),
+  })
+  windows.set("keys", next)
+  next.once("closed", () => {
+    if (windows.get("keys") === null) windows.closed("keys")
+    shownKey = null
+  })
+  void next.loadURL(API_KEY_URL)
 }
 
 /** Passes [child]'s output to its launch's [log], the failure page's [tail] and the shell's console. */
@@ -284,6 +339,7 @@ async function start(signal: AbortSignal): Promise<Running> {
   tail = new LogTail(TAIL_LINES)
   current = null
   const resolved = settings()
+  tokens = tokensFor(resolved.mode)
   current = resolved
   const url = healthUrl(resolved.port)
   const progress = (elapsed: number) =>
@@ -296,6 +352,7 @@ async function start(signal: AbortSignal): Promise<Running> {
       ...healthWaitFor("attach"),
       failed: quitting,
       progress,
+      headers: bearer(tokens.shell),
     })
     return attached
   }
@@ -308,7 +365,7 @@ async function start(signal: AbortSignal): Promise<Running> {
   log.write(
     `--- ${new Date().toISOString()} ${resolved.java} ${javaArgs(resolved).join(" ")}\n`
   )
-  const child = spawnBackend(resolved.java, javaArgs(resolved))
+  const child = spawnBackend(resolved.java, javaArgs(resolved), tokens)
   killOnExit(child)
   capture(child, log, tail)
   const ended = closed(child)
@@ -324,6 +381,7 @@ async function start(signal: AbortSignal): Promise<Running> {
       ...healthWaitFor("spawn"),
       failed: () => quitting() ?? (spawnError ? spawnError.message : exited),
       progress,
+      headers: bearer(tokens.shell),
     })
   } catch (error) {
     await stopBackend(child)
@@ -342,10 +400,7 @@ const life = lifecycle({ screens, start })
 
 /** Acts on [event] only when it came from the failure page (https://www.electronjs.org/docs/latest/tutorial/security#17-validate-the-sender-of-all-ipc-messages). */
 const fromFailure = (event: IpcMainEvent) =>
-  fromFailurePage(
-    event,
-    failed && !failed.isDestroyed() ? failed.webContents : null
-  )
+  fromFailurePage(event, windows.get("failed")?.webContents ?? null)
 
 ipcMain.on(RESTART, (event) => {
   if (!fromFailure(event))
@@ -357,6 +412,35 @@ ipcMain.on(QUIT, (event) => {
   if (!fromFailure(event))
     return say(`Ignored ${QUIT} from outside ${FAILURE_ORIGIN}`)
   app.quit()
+})
+
+/** Acts on [event] only when it came from the API key page, the window open. */
+function fromKeyPage(event: IpcMainInvokeEvent, channel: string) {
+  if (fromApiKeyPage(event, windows.get("keys")?.webContents ?? null)) return
+  say(`Refused ${channel} from outside ${API_KEY_ORIGIN}`)
+  throw new Error(`${channel} is answered only for the API key window`)
+}
+
+/** The running backend's port, else a failure the API key page shows. */
+function backendPort() {
+  if (!current) throw new Error("the backend isn't running")
+  return current.port
+}
+
+ipcMain.handle(STATUS, (event) => {
+  fromKeyPage(event, STATUS)
+  return apiKeyStatus(backendPort(), tokens.shell)
+})
+ipcMain.handle(GENERATE, async (event) => {
+  fromKeyPage(event, GENERATE)
+  const made = await generateApiKey(backendPort(), tokens.shell)
+  say(`Generated the API key starting ${made.prefix}`)
+  shownKey = made.key
+  return made
+})
+ipcMain.handle(COPY, (event) => {
+  fromKeyPage(event, COPY)
+  if (shownKey) clipboard.writeText(shownKey)
 })
 
 /**
@@ -387,7 +471,7 @@ if (!app.requestSingleInstanceLock()) {
 } else {
   app.on("second-instance", () => {
     // The main window is hidden until it is ready to show, behind the splash.
-    const shown = shownWindow([failed, main, splash])
+    const shown = windows.shown()
     if (!shown) return
     say("A second launch focused the running window")
     if (shown.isMinimized()) shown.restore()
@@ -398,6 +482,11 @@ if (!app.requestSingleInstanceLock()) {
   app.whenReady().then(() => {
     harden(session.defaultSession)
     serveApp()
+    Menu.setApplicationMenu(
+      Menu.buildFromTemplate(
+        menuTemplate({ openApiKey, mac: process.platform === "darwin" })
+      )
+    )
     return life.launch()
   })
 }
@@ -879,6 +968,7 @@ import { createServer } from "node:net"
 import type { Failure } from "./failure.ts"
 import type { Running } from "./lifecycle.ts"
 import type { BackendMode } from "./settings.ts"
+import { SHELL_TOKEN_ENV, UI_TOKEN_ENV, type Tokens } from "./token.ts"
 
 /** The loopback address the backend binds, and nothing else: the shell is its only client. */
 export const LOOPBACK = "127.0.0.1"
@@ -947,10 +1037,12 @@ type HealthWait = {
   progress?: (elapsedMs: number) => void
   failed?: () => string | null
   fetch?: typeof globalThis.fetch
+  /** The request's headers: the shell's token's, since health is behind a token as every /api path is. */
+  headers?: Record<string, string>
 }
 
 /**
- * Resolves once [url] answers UP, polling every [everyMs], each request dropped after
+ * Resolves once [url] answers UP, asked with [headers], polling every [everyMs], each request dropped after
  * [requestMs]; says it is still waiting through [progress] every [progressMs]; rejects after
  * [timeoutMs], or as soon as [failed] names why it never will, such as the backend having exited.
  */
@@ -964,6 +1056,7 @@ export async function waitForHealth(
     progress = () => {},
     failed = () => null,
     fetch = globalThis.fetch,
+    headers = {},
   }: HealthWait = {}
 ): Promise<void> {
   const started = Date.now()
@@ -973,6 +1066,7 @@ export async function waitForHealth(
     if (why) throw new Error(why)
     try {
       const response = await fetch(url, {
+        headers,
         signal: AbortSignal.timeout(requestMs),
       })
       if (response.ok && (await response.json()).status === "UP") return
@@ -993,18 +1087,36 @@ export async function waitForHealth(
 }
 
 /**
+ * The backend's environment: the shell's own [env] less every SPRING_ variable, so a profile, a
+ * config location or JSON settings inherited from a terminal that ran just up can't change how the
+ * packaged backend runs, and with the launch's [tokens] (skrymer-ai ADR 0034).
+ */
+export function backendEnv(
+  env: NodeJS.ProcessEnv,
+  tokens: Tokens
+): NodeJS.ProcessEnv {
+  const kept = Object.fromEntries(
+    Object.entries(env).filter(([name]) => !name.startsWith("SPRING_"))
+  )
+  return { ...kept, [UI_TOKEN_ENV]: tokens.ui, [SHELL_TOKEN_ENV]: tokens.shell }
+}
+
+/**
  * Starts [java] with [args] as the leader of a process group of its own, so stopping it stops
- * anything it started too, its output piped to the shell, which logs it.
+ * anything it started too, its output piped to the shell, which logs it. The launch's [tokens] go
+ * in its environment, which only the user's own processes can read (/proc/<pid>/environ), and
+ * never on its command line, which `ps` shows every user (skrymer-ai ADR 0034).
  */
 export function spawnBackend(
   java: string,
   args: string[],
+  tokens: Tokens,
   start: typeof spawn = spawn
 ): ChildProcess {
   return start(java, args, {
     detached: true,
     stdio: ["ignore", "pipe", "pipe"],
-    env: process.env,
+    env: backendEnv(process.env, tokens),
   })
 }
 
@@ -1124,6 +1236,7 @@ import { createServer, type Socket } from "node:net"
 import { describe, expect, it, vi } from "vitest"
 import {
   SHUTDOWN_GRACE_MS,
+  backendEnv,
   healthUrl,
   healthWaitFor,
   javaArgs,
@@ -1234,6 +1347,25 @@ describe("waiting for the backend", () => {
     await expect(waited).resolves.toBeUndefined()
   })
 
+  it("asks with the headers it is given, the UI token among them", async () => {
+    // Given a backend answering UP, and the requests it gets recorded
+    const asked: RequestInit[] = []
+    const fetch = (async (_: string, init: RequestInit) => (
+      asked.push(init),
+      new Response(JSON.stringify({ status: "UP" }))
+    )) as unknown as typeof globalThis.fetch
+
+    // When the shell waits for it with its token
+    await waitForHealth("http://x/", {
+      everyMs: 1,
+      fetch,
+      headers: { Authorization: "Bearer t" },
+    })
+
+    // Then the request carried the token
+    expect(asked[0]!.headers).toEqual({ Authorization: "Bearer t" })
+  })
+
   it("stops with the reason as soon as the backend can't become healthy, and after the timeout", async () => {
     // Given a backend that never answers, once having exited
     const fetch = answering(new Error("ECONNREFUSED"))
@@ -1311,6 +1443,7 @@ describe("starting the backend", () => {
     spawnBackend(
       "java",
       javaArgs({ jar: "/a.jar", port: 1, dataDir: "/data" }),
+      { ui: "ui", shell: "shell" },
       fake
     )
 
@@ -1319,6 +1452,56 @@ describe("starting the backend", () => {
     expect(Object.keys(spawned[0]!.options.env ?? {})).not.toContain(
       "APP_DATADIR"
     )
+  })
+
+  it("passes it the launch's tokens in its environment, never on its command line, where ps shows them", () => {
+    // Given a stand-in for spawn, and the shell's own environment
+    const spawned: { args: string[]; options: SpawnOptions }[] = []
+    const fake = ((_: string, args: string[], options: SpawnOptions) => (
+      spawned.push({ args, options }),
+      {}
+    )) as unknown as typeof import("node:child_process").spawn
+    process.env.DESKTOP_TEST_INHERITED = "kept"
+
+    // When the backend is spawned with its tokens
+    spawnBackend(
+      "java",
+      javaArgs({ jar: "/a.jar", port: 1, dataDir: "/data" }),
+      { ui: "s3cret-ui", shell: "s3cret-shell" },
+      fake
+    )
+    delete process.env.DESKTOP_TEST_INHERITED
+
+    // Then each token is in the variable Spring binds to its property, beside the shell's own environment, and in no argument
+    const { args, options } = spawned[0]!
+    expect(options.env?.APP_LOCALAPI_UITOKEN).toBe("s3cret-ui")
+    expect(options.env?.APP_LOCALAPI_SHELLTOKEN).toBe("s3cret-shell")
+    expect(options.env?.DESKTOP_TEST_INHERITED).toBe("kept")
+    expect(args.join(" ")).not.toMatch(/s3cret/)
+  })
+
+  it("passes on none of Spring's settings from the shell's environment, so an inherited dev profile can't run", () => {
+    // Given an environment with the dev profile active and Spring settings in JSON, as a terminal that ran just up might have
+    const env = backendEnv(
+      {
+        PATH: "/usr/bin",
+        SPRING_PROFILES_ACTIVE: "dev",
+        SPRING_APPLICATION_JSON: '{"app":{"local-api":{"ui-token":"x"}}}',
+        SPRING_CONFIG_ADDITIONAL_LOCATION: "/tmp/evil/",
+        APP_LOCALAPI_UITOKEN: "inherited",
+      },
+      { ui: "random-ui", shell: "random-shell" }
+    )
+
+    // When the backend's environment is read
+
+    // Then no SPRING_ variable is left, the tokens are the launch's, and the rest is kept
+    expect(
+      Object.keys(env).filter((name) => name.startsWith("SPRING_"))
+    ).toEqual([])
+    expect(env.APP_LOCALAPI_UITOKEN).toBe("random-ui")
+    expect(env.APP_LOCALAPI_SHELLTOKEN).toBe("random-shell")
+    expect(env.PATH).toBe("/usr/bin")
   })
 
   it("pipes its output, so the shell can log it", () => {
@@ -1330,7 +1513,7 @@ describe("starting the backend", () => {
     )) as unknown as typeof import("node:child_process").spawn
 
     // When the backend is spawned
-    spawnBackend("java", [], fake)
+    spawnBackend("java", [], { ui: "ui", shell: "shell" }, fake)
 
     // Then its stdin is closed and its stdout and stderr piped to the shell
     expect(spawned[0]!.stdio).toEqual(["ignore", "pipe", "pipe"])
@@ -1537,7 +1720,9 @@ describe("how long the shell waits for health", () => {
 })
 SCAFFOLD_EOF
 cat > desktop/src/main/failure.ts <<'SCAFFOLD_EOF'
+import { escapeHtml, shellPage } from "./page.ts"
 import { SCHEME } from "./protocol.ts"
+import { sentFrom, type Sent } from "./sender.ts"
 
 /** What went wrong, in a sentence, and what the user can do about it. */
 export type Failure = { reason: string; hint?: string }
@@ -1555,13 +1740,6 @@ export class StartupFailure extends Error {
 /** The failure page's origin: app://, as the SPA's, but a host of its own, so its messages can be told apart. */
 export const FAILURE_ORIGIN = `${SCHEME}://failure`
 export const FAILURE_URL = `${FAILURE_ORIGIN}/`
-
-/**
- * The failure page's Content Security Policy: no script at all, its preload being all it runs, and
- * nothing fetched; its styles are inline.
- */
-export const FAILURE_CSP =
-  "default-src 'none'; style-src 'unsafe-inline'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'"
 
 /** [text] as a sentence: a capital first, a full stop last. */
 const sentence = (text: string) => {
@@ -1582,15 +1760,6 @@ export const portTakenFailure = (port: number): Failure => ({
   reason: `Port ${port} on 127.0.0.1 is taken by another program, so the backend can't start.`,
   hint: `Stop the program listening on port ${port}, or move the app to another port: set DESKTOP_BACKEND_PORT, or change BACKEND_PORT in desktop/src/main/port.ts along with the backend's server.port and the frontend's Vite proxy.`,
 })
-
-const escape = (text: string) =>
-  text.replace(
-    /[&<>"']/g,
-    (char) =>
-      ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[
-        char
-      ]!
-  )
 
 /**
  * The failure page for [app]: the [failure], the [tail] of the backend's log and the full log's
@@ -1613,46 +1782,28 @@ export function failurePage({
     logPath === null
       ? "<p>The backend's output is in the terminal running just up.</p>"
       : `<h2>The backend's last log lines</h2>
-${tail.length ? `<pre>${escape(tail.join("\n"))}</pre>` : "<p>The backend wrote nothing to its log.</p>"}
-<p>The full log is at <code id="log-path">${escape(logPath)}</code>.</p>`
-  return `<!doctype html>
-<html lang="en">
-<meta charset="utf-8">
-<title>${escape(app)}: something went wrong</title>
-<style>
-body{margin:0;padding:24px;font:14px/1.5 system-ui,sans-serif;background:#fafafa;color:#222}
-h1{font-size:18px;margin:0 0 8px}
-pre{background:#111;color:#eee;padding:12px;border-radius:6px;max-height:50vh;overflow:auto;font:12px/1.4 ui-monospace,monospace;white-space:pre-wrap}
-code{font:12px ui-monospace,monospace}
-.actions{display:flex;gap:8px;margin-top:16px}
-button{font:inherit;padding:6px 16px}
-</style>
-<main data-failure>
-<h1>${escape(app)} stopped</h1>
-<p id="reason">${escape(failure.reason)}</p>
-${failure.hint ? `<p id="hint">${escape(failure.hint)}</p>` : ""}
+${tail.length ? `<pre>${escapeHtml(tail.join("\n"))}</pre>` : "<p>The backend wrote nothing to its log.</p>"}
+<p>The full log is at <code id="log-path">${escapeHtml(logPath)}</code>.</p>`
+  return shellPage({
+    title: `${app}: something went wrong`,
+    style: `pre{background:#111;color:#eee;padding:12px;border-radius:6px;max-height:50vh;overflow:auto;font:12px/1.4 ui-monospace,monospace;white-space:pre-wrap}
+code{font:12px ui-monospace,monospace}`,
+    body: `<main data-failure>
+<h1>${escapeHtml(app)} stopped</h1>
+<p id="reason">${escapeHtml(failure.reason)}</p>
+${failure.hint ? `<p id="hint">${escapeHtml(failure.hint)}</p>` : ""}
 ${log}
 <div class="actions"><button id="restart" type="button">Restart</button><button id="quit" type="button">Quit</button></div>
-</main>
-</html>
-`
+</main>`,
+  })
 }
-
-/** What fromFailurePage reads of an IPC message's event. */
-type Sent = { sender: unknown; senderFrame: { origin: string } | null }
 
 /**
- * Whether [event] came from the failure window's [contents], from its page at the failure origin:
- * the sender is validated on every message (https://www.electronjs.org/docs/latest/tutorial/security#17-validate-the-sender-of-all-ipc-messages).
+ * Whether [event] came from the failure window's [contents], from its page at the failure origin
+ * (see sentFrom).
  */
-export function fromFailurePage(event: Sent, contents: unknown): boolean {
-  return (
-    contents !== null &&
-    contents !== undefined &&
-    event.sender === contents &&
-    event.senderFrame?.origin === FAILURE_ORIGIN
-  )
-}
+export const fromFailurePage = (event: Sent, contents: unknown): boolean =>
+  sentFrom(event, contents, FAILURE_ORIGIN)
 SCAFFOLD_EOF
 cat > desktop/src/main/lifecycle.ts <<'SCAFFOLD_EOF'
 import { failureOf, type Failure } from "./failure.ts"
@@ -1913,7 +2064,9 @@ export class LogTail {
 SCAFFOLD_EOF
 cat > desktop/src/main/security.ts <<'SCAFFOLD_EOF'
 import type { WebPreferences } from "electron"
-import { FAILURE_CSP, FAILURE_URL } from "./failure.ts"
+import { API_KEY_URL } from "./apikey.ts"
+import { FAILURE_URL } from "./failure.ts"
+import { PAGE_CSP } from "./page.ts"
 import { APP_ORIGIN } from "./protocol.ts"
 
 /**
@@ -1932,9 +2085,10 @@ export const devCsp = (devUrl: string) => {
   return `default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; connect-src 'self' ws://${host}; img-src 'self' data:; object-src 'none'; base-uri 'none'`
 }
 
-/** The policy a response from [url] carries: the failure page's own, else dev's for [devUrl] in dev, else the built app's. */
+/** The policy a response from [url] carries: the failure page's or the API key page's own, else dev's for [devUrl] in dev, else the built app's. */
 export function cspFor(url: string, devUrl: string | null): string {
-  if (url.startsWith(FAILURE_URL)) return FAILURE_CSP
+  if (url.startsWith(FAILURE_URL) || url.startsWith(API_KEY_URL))
+    return PAGE_CSP
   return devUrl ? devCsp(devUrl) : CSP
 }
 
@@ -2020,6 +2174,7 @@ SCAFFOLD_EOF
 cat > desktop/src/main/protocol.ts <<'SCAFFOLD_EOF'
 import { extname, resolve, sep } from "node:path"
 import { LOOPBACK } from "./backend.ts"
+import { bearer } from "./token.ts"
 
 /** The scheme and origin the built SPA is served from: standard and secure, so it behaves as https. */
 export const SCHEME = "app"
@@ -2052,6 +2207,33 @@ export function assetPath(
 /** Whether [url], an app:// URL, is an API call the backend answers. */
 export const isApiCall = (url: string) =>
   /^\/api(?:\/|$)/.test(new URL(url).pathname)
+
+/**
+ * Whether [url], an app:// URL, calls the API key's endpoints, which the shell never forwards: the
+ * key is made and shown in the shell's own window alone, so the renderer can never mint one. The
+ * path is judged as the backend would route it, decoded and in any case; one that won't decode is
+ * refused too.
+ */
+export function isAuthCall(url: string): boolean {
+  let path: string
+  try {
+    path = decodeURIComponent(new URL(url).pathname)
+  } catch {
+    return true
+  }
+  return /^\/api\/+auth(?:[/;]|$)/i.test(path)
+}
+
+/**
+ * The headers a renderer's API call is forwarded with: its own, but with the shell's UI [token] as
+ * the only credential, whatever Authorization the renderer sent (skrymer-ai ADR 0034). The
+ * renderer never sees the token.
+ */
+export function forwardHeaders(headers: Headers, token: string): Headers {
+  const forwarded = new Headers(headers)
+  forwarded.set("Authorization", bearer(token).Authorization)
+  return forwarded
+}
 
 /** The backend URL on the loopback [port] that the app:// [url] forwards to, path and query alike. */
 export function forwardUrl(url: string, port: number): string {
@@ -2781,13 +2963,42 @@ The environment overrides each setting:
 | `JAVA_HOME`            | `java` on the PATH                                                                  | The JDK spawn mode runs the jar on, unpackaged. A packaged app ignores it, and runs `resources/runtime/bin/java`.                                  |
 | `DESKTOP_LOG_DIR`      | Electron's logs folder: `~/Library/Logs/<app>` on macOS, `<userData>/logs` on Linux | Where `backend.log` and `desktop.log` go.                                                                                                          |
 
+## Who may call the API
+
+Binding to `127.0.0.1` keeps the network out, but not the browser's pages or the other programs on this computer, so the backend checks every request itself (`backend/src/main/kotlin/<package>/localapi/`, skrymer-ai ADR 0034):
+
+- **Host.** A request must be for `127.0.0.1:<port>` or `localhost:<port>`; any other is answered `421 Misdirected Request`. A web page that rebinds its own DNS name to `127.0.0.1` still sends its own name, so this is what stops DNS rebinding.
+- **Origin.** A request naming an origin must come from `app://app` (or, under the dev profile, the Vite dev server); any other, a preflight included, is answered `403`. Scripts send no origin. There is no CORS configuration: no page of another origin may call the API.
+- **A credential.** Every `/api` path, health included, needs `Authorization: Bearer <credential>`: the UI token or the API key, else `401`. A new endpoint is protected without a line of configuration.
+
+The **UI token** is the shell's. It makes a new 256-bit token each time it spawns the backend and passes it in the backend's environment (`APP_UI_TOKEN`), never on the command line, where `ps` shows it. The shell adds it to each `/api` call it forwards; the renderer never sees it, and the shell never forwards a call to the API key's endpoints (`/api/auth/**`), which only the UI token reaches.
+
+In dev the token is fixed and no secret, `dev-ui-token-not-a-secret`: the SPA's Vite proxy adds it, the shell sends it in attach mode, and only the backend's dev profile (`backend/src/main/resources/config/application-dev.properties`) accepts it, so `just up` works as before. A packaged backend never runs the dev profile. Attached to a backend on another port, or a Vite server on another origin, change the profile, the proxy and `DESKTOP_DEV_URL` together.
+
+The **API key** is for scripts and other programs. There's none until you make one, so the API is closed to them by default: choose **Settings ▸ API key…**, then **Generate**. The key is shown once, there; **Copy** puts it on the clipboard. The backend keeps only its SHA-256 and its first 12 characters, which the window shows afterwards to name it. **Regenerate** replaces it, and the old key stops working at once. A script calls the API with it:
+
+```sh
+curl -H "Authorization: Bearer $API_KEY" http://127.0.0.1:<port>/api/actuator/health
+```
+
+or, from Node:
+
+```js
+const response = await fetch("http://127.0.0.1:<port>/api/actuator/health", {
+  headers: { Authorization: `Bearer ${process.env.API_KEY}` },
+})
+console.log(response.status, await response.json())
+```
+
+Never `permitAll` a path, add a CORS configuration, or widen the hosts and origins the backend accepts: a new client brings the key.
+
 ## When something goes wrong
 
 A splash shows until the backend is healthy. If it can't start (its port is taken, Java or its jar is missing, it exits, or it isn't healthy within two minutes) or it stops later, the shell shows its failure window: the reason, what to do about it, the backend's last log lines, the full log's path, and Restart and Quit. Restart starts the backend again behind the splash; nothing restarts on its own.
 
 The backend's output goes to `backend.log`, and the shell's own events to `desktop.log`, both in the log folder above. Each file is moved aside once it reaches 5 MB, as `.1` and `.2`, so three of each are kept. Writes are held for at most 250 ms and flushed when the shell quits or crashes. In attach mode the backend's output stays in the `just up` terminal, and the failure window says so.
 
-The failure page runs no script. Its preload wires the two buttons to two IPC messages, and the main process acts on one only when it comes from the failure window, at its own `app://failure` origin.
+The failure page runs no script. Its preload wires the two buttons to two IPC messages, and the main process acts on one only when it comes from the failure window, at its own `app://failure` origin. The API key window is built the same way, at `app://api-key`.
 
 ## The sandbox
 
@@ -2827,6 +3038,424 @@ SCAFFOLD_EOF
 cat > desktop/src/main/port.ts <<'SCAFFOLD_EOF'
 // The backend's loopback port, as the wizard was answered; DESKTOP_BACKEND_PORT overrides it.
 export const BACKEND_PORT = 47321
+SCAFFOLD_EOF
+cat > desktop/src/main/sender.ts <<'SCAFFOLD_EOF'
+/** What sentFrom reads of an IPC message's event. */
+export type Sent = { sender: unknown; senderFrame: { origin: string } | null }
+
+/**
+ * Whether [event] came from the window whose web contents are [contents], from its page at
+ * [origin]: the sender is validated on every message
+ * (https://www.electronjs.org/docs/latest/tutorial/security#17-validate-the-sender-of-all-ipc-messages).
+ * A window not open, [contents] null, sends nothing.
+ */
+export function sentFrom(
+  event: Sent,
+  contents: unknown,
+  origin: string
+): boolean {
+  return (
+    contents !== null &&
+    contents !== undefined &&
+    event.sender === contents &&
+    event.senderFrame?.origin === origin
+  )
+}
+SCAFFOLD_EOF
+cat > desktop/src/main/token.ts <<'SCAFFOLD_EOF'
+import { randomBytes } from "node:crypto"
+import type { BackendMode } from "./settings.ts"
+
+/**
+ * The launch's two tokens (skrymer-ai ADR 0034): [ui], which the shell adds to each API call it
+ * forwards for the renderer, and [shell], which it keeps for its own calls, health and the API
+ * key's endpoints, which only it reaches. The renderer never sees either.
+ */
+export type Tokens = { ui: string; shell: string }
+
+/**
+ * The tokens in dev: the SPA's Vite proxy adds the UI's to each /api call, the shell sends its own
+ * in attach mode, and the backend's dev profile accepts both. They are fixed and no secret: in dev
+ * the proxy opens the API to any local process anyway. The proxy never carries the shell's, so the
+ * renderer can't manage the key in dev either. A built app never sends them, and its backend, whose
+ * jar has no dev profile, never accepts them.
+ */
+export const DEV_UI_TOKEN = "dev-ui-token-not-a-secret"
+export const DEV_SHELL_TOKEN = "dev-shell-token-not-a-secret"
+
+/**
+ * The environment variables the spawned backend reads its tokens from: Spring binds them to
+ * app.local-api.ui-token and app.local-api.shell-token, and they outrank every properties file.
+ */
+export const UI_TOKEN_ENV = "APP_LOCALAPI_UITOKEN"
+export const SHELL_TOKEN_ENV = "APP_LOCALAPI_SHELLTOKEN"
+
+/** A new token: 256 bits from the OS's secure random source, as hex. */
+const newToken = () => randomBytes(32).toString("hex")
+
+/** The tokens of the backend the shell runs in [mode]: new ones for each spawned backend, the dev tokens for just up's. */
+export const tokensFor = (mode: BackendMode): Tokens =>
+  mode === "attach"
+    ? { ui: DEV_UI_TOKEN, shell: DEV_SHELL_TOKEN }
+    : { ui: newToken(), shell: newToken() }
+
+/** The Authorization header carrying [token] as a bearer credential (RFC 6750, section 2.1). */
+export const bearer = (token: string) => ({ Authorization: `Bearer ${token}` })
+SCAFFOLD_EOF
+cat > desktop/src/main/apikey.ts <<'SCAFFOLD_EOF'
+import { LOOPBACK } from "./backend.ts"
+import { escapeHtml, shellPage } from "./page.ts"
+import { SCHEME } from "./protocol.ts"
+import { sentFrom, type Sent } from "./sender.ts"
+import { bearer } from "./token.ts"
+
+/**
+ * The API key window, Settings ▸ API key…: where the user generates the key scripts and other
+ * external callers send, and sees it once (skrymer-ai ADR 0034). Its page is the shell's own, served
+ * from app://api-key, a host of its own, so its messages can be told apart from the SPA's. The main
+ * process asks the backend with the shell's own token, which the renderer's calls never carry, so
+ * the SPA can't reach the key's endpoints.
+ */
+export const API_KEY_ORIGIN = `${SCHEME}://api-key`
+export const API_KEY_URL = `${API_KEY_ORIGIN}/`
+
+/** How long the shell waits for the backend to answer about the key before the page says it didn't. */
+export const KEY_TIMEOUT_MS = 10_000
+
+/** Whether a key exists, and if so its visible prefix and when it was made: all the backend says of it after. */
+export type KeyStatus = {
+  exists: boolean
+  prefix: string | null
+  createdAt: string | null
+}
+
+/** A key just generated, the only time it is seen. */
+export type NewKey = { key: string; prefix: string; createdAt: string }
+
+/** How the shell asks: with [fetch], giving up after [timeoutMs]. */
+type Asking = { fetch?: typeof globalThis.fetch; timeoutMs?: number }
+
+/** The backend's endpoint for the key, on the loopback [port]. */
+const endpoint = (port: number) => `http://${LOOPBACK}:${port}/api/auth/api-key`
+
+/**
+ * Asks the backend on [port], with the shell's [token], with [method]; fails naming its status
+ * when it refuses, and saying so when it doesn't answer within [timeoutMs].
+ */
+async function ask<T>(
+  method: "GET" | "POST",
+  port: number,
+  token: string,
+  { fetch = globalThis.fetch, timeoutMs = KEY_TIMEOUT_MS }: Asking
+): Promise<T> {
+  try {
+    const response = await fetch(endpoint(port), {
+      method,
+      headers: bearer(token),
+      signal: AbortSignal.timeout(timeoutMs),
+    })
+    if (!response.ok) throw new Error(`the backend answered ${response.status}`)
+    return (await response.json()) as T
+  } catch (error) {
+    if (error instanceof DOMException && error.name === "TimeoutError")
+      throw new Error(`the backend didn't answer within ${timeoutMs / 1000}s`, {
+        cause: error,
+      })
+    throw error
+  }
+}
+
+/** Whether the backend on [port] has a key, asked with the shell's [token]. */
+export const apiKeyStatus = (
+  port: number,
+  token: string,
+  asking: Asking = {}
+) => ask<KeyStatus>("GET", port, token, asking)
+
+/** A new key from the backend on [port], asked with the shell's [token]; the one before it stops working. */
+export const generateApiKey = (
+  port: number,
+  token: string,
+  asking: Asking = {}
+) => ask<NewKey>("POST", port, token, asking)
+
+/**
+ * The API key page for [app]: what the key is for, the key once generated, the Generate and Copy
+ * buttons, the warning and Cancel that confirm a regenerate, and Retry, which its preload wires.
+ * It has no script, and Generate waits, disabled, until the preload knows whether a key exists.
+ */
+export function apiKeyPage(app: string): string {
+  return shellPage({
+    title: `${app}: API key`,
+    style: `code{display:block;min-height:1.5em;margin:12px 0;padding:8px;background:#fff;border:1px solid #ccc;border-radius:4px;font:13px ui-monospace,monospace;word-break:break-all;user-select:all}
+#warning{color:#8a1c00}`,
+    body: `<main data-api-key>
+<h1>API key</h1>
+<p>Scripts and other programs on this computer call ${escapeHtml(app)}'s API with this key, as <code>Authorization: Bearer &lt;key&gt;</code>. The key is shown once, when it is generated: copy it then. Regenerating it stops the old one working.</p>
+<p id="status"></p>
+<code id="key"></code>
+<p id="warning" hidden></p>
+<div class="actions"><button id="generate" type="button" disabled>Generate</button><button id="cancel" type="button" hidden>Cancel</button><button id="copy" type="button" disabled>Copy</button><button id="retry" type="button" hidden>Retry</button></div>
+</main>`,
+  })
+}
+
+/** Whether [event] came from the API key window's [contents], from its page at its origin (see sentFrom). */
+export const fromApiKeyPage = (event: Sent, contents: unknown): boolean =>
+  sentFrom(event, contents, API_KEY_ORIGIN)
+SCAFFOLD_EOF
+cat > desktop/src/main/menu.ts <<'SCAFFOLD_EOF'
+import type { MenuItemConstructorOptions } from "electron"
+
+/** The id of the Settings ▸ API key… item, by which the e2e tests click it. */
+export const API_KEY_ITEM = "api-key"
+
+/**
+ * The app's menu: Electron's own File, Edit, View and Window menus, the app menu first on macOS
+ * (https://www.electronjs.org/docs/latest/api/menu#examples), and Settings ▸ API key…, which runs
+ * [openApiKey].
+ */
+export function menuTemplate({
+  openApiKey,
+  mac,
+}: {
+  openApiKey: () => void
+  mac: boolean
+}): MenuItemConstructorOptions[] {
+  return [
+    ...(mac ? [{ role: "appMenu" } as const] : []),
+    { role: "fileMenu" },
+    { role: "editMenu" },
+    {
+      label: "Settings",
+      submenu: [
+        { id: API_KEY_ITEM, label: "API key…", click: () => openApiKey() },
+      ],
+    },
+    { role: "viewMenu" },
+    { role: "windowMenu" },
+  ]
+}
+SCAFFOLD_EOF
+cat > desktop/src/main/page.ts <<'SCAFFOLD_EOF'
+/**
+ * The Content Security Policy of the shell's own pages, the failure page and the API key page: no
+ * script at all, their preloads being all they run, and nothing fetched; their styles are inline.
+ */
+export const PAGE_CSP =
+  "default-src 'none'; style-src 'unsafe-inline'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'"
+
+/** [text] with the characters HTML gives meaning to escaped, for a page with no script. */
+export const escapeHtml = (text: string) =>
+  text.replace(
+    /[&<>"']/g,
+    (char) =>
+      ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[
+        char
+      ]!
+  )
+
+/** The styles every page of the shell's shares. */
+const COMMON_STYLE = `body{margin:0;padding:24px;font:14px/1.5 system-ui,sans-serif;background:#fafafa;color:#222}
+h1{font-size:18px;margin:0 0 8px}
+.actions{display:flex;gap:8px;margin-top:16px}
+button{font:inherit;padding:6px 16px}`
+
+/**
+ * One of the shell's own pages: the document with its [title], escaped, the common styles and the
+ * page's own [style], then its [body], which the caller has escaped. It has no script.
+ */
+export const shellPage = ({
+  title,
+  style,
+  body,
+}: {
+  title: string
+  style: string
+  body: string
+}) => `<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<title>${escapeHtml(title)}</title>
+<style>
+${COMMON_STYLE}
+${style}
+</style>
+${body}
+</html>
+`
+SCAFFOLD_EOF
+cat > desktop/src/main/windows.ts <<'SCAFFOLD_EOF'
+import { shownWindow } from "./lifecycle.ts"
+
+/** The app's windows by role: the three screens, and the API key window beside them. */
+export type Role = "splash" | "main" | "failed" | "keys"
+
+type Window = { isDestroyed(): boolean; isVisible(): boolean; destroy(): void }
+
+/** The order a second launch looks for a window to focus in: a screen first, the API key window last. */
+const FOCUS: Role[] = ["failed", "main", "splash", "keys"]
+
+/**
+ * The app's open windows. The API key window belongs to the main window: it closes with it and
+ * whenever the screen changes, so it never keeps the app alive alone once the main window is gone
+ * (window-all-closed quits the app).
+ */
+export class Windows<W extends Window> {
+  private open: Partial<Record<Role, W>> = {}
+
+  /** The window in [role], or null when there's none or it was destroyed. */
+  get(role: Role): W | null {
+    const window = this.open[role]
+    if (window && !window.isDestroyed()) return window
+    delete this.open[role]
+    return null
+  }
+
+  set(role: Role, window: W) {
+    this.open[role] = window
+  }
+
+  /** Destroys every window but [keep], the API key window among them, and forgets them. */
+  closeAllBut(keep: W | null) {
+    for (const [role, window] of Object.entries(this.open) as [Role, W][]) {
+      if (window === keep) continue
+      if (!window.isDestroyed()) window.destroy()
+      delete this.open[role]
+    }
+  }
+
+  /** Forgets the window in [role], which closed; with the main window goes the API key window. */
+  closed(role: Role) {
+    delete this.open[role]
+    if (role !== "main") return
+    this.get("keys")?.destroy()
+    delete this.open.keys
+  }
+
+  /** The window a second launch focuses: the first shown in FOCUS's order. */
+  shown(): W | undefined {
+    return shownWindow(FOCUS.map((role) => this.get(role)))
+  }
+}
+SCAFFOLD_EOF
+cat > desktop/src/preload/api-key.ts <<'SCAFFOLD_EOF'
+import { ipcRenderer } from "electron"
+import { wireApiKeyPage } from "./apikey-page.ts"
+
+// The API key window's preload: it only asks for the key's status, a new key and a copy of it, and
+// the main process checks each message came from the API key page
+// (https://www.electronjs.org/docs/latest/tutorial/security#17-validate-the-sender-of-all-ipc-messages).
+window.addEventListener(
+  "DOMContentLoaded",
+  () => void wireApiKeyPage(document, (channel) => ipcRenderer.invoke(channel))
+)
+SCAFFOLD_EOF
+cat > desktop/src/preload/apikey-page.ts <<'SCAFFOLD_EOF'
+import type { KeyStatus, NewKey } from "../main/apikey.ts"
+
+/** The channels the API key page asks the main process on, and the only ones it answers from it. */
+export const STATUS = "api-key:status"
+export const GENERATE = "api-key:generate"
+export const COPY = "api-key:copy"
+
+type Shown = { textContent: string | null; hidden: boolean }
+type Button = Shown & {
+  disabled: boolean
+  addEventListener(type: "click", listener: () => void): void
+}
+
+/** What the page says of a key that exists, by its prefix, and of none. */
+const said = ({ exists, prefix, createdAt }: KeyStatus) =>
+  exists
+    ? `The key starting ${prefix} was generated ${createdAt}. It can't be shown again: regenerate it to get a new one.`
+    : "There's no API key yet, so no script can call the API."
+
+/** [error]'s message, without the "Error invoking remote method '…': Error: " Electron puts before it. */
+const messageOf = (error: unknown) =>
+  (error instanceof Error ? error.message : String(error)).replace(
+    /^Error invoking remote method '[^']*': (?:\w*Error: )?/,
+    ""
+  )
+
+/**
+ * Wires the API key page in [doc] to the main process through [invoke]. Generate stays disabled
+ * until the page knows whether a key exists, and while it can't ask, Retry asks again. Generate
+ * shows a new key; once a key exists it is Regenerate, which first warns that scripts using the
+ * current key will stop working and waits for a second click, or Cancel. Copy has the main process
+ * copy the key, since a sandboxed page has no clipboard of its own. As the failure page's, the page
+ * runs no script and the preload exposes nothing to it: it reaches the page's DOM itself.
+ */
+export async function wireApiKeyPage(
+  doc: { getElementById(id: string): unknown },
+  invoke: (channel: string) => Promise<unknown>
+) {
+  const [status, key, warning] = ["status", "key", "warning"].map(
+    (id) => doc.getElementById(id) as Shown | null
+  )
+  const [generate, cancel, copy, retry] = [
+    "generate",
+    "cancel",
+    "copy",
+    "retry",
+  ].map((id) => doc.getElementById(id) as Button | null)
+  if (!status || !key || !warning || !generate || !cancel || !copy || !retry)
+    return
+  let current: KeyStatus | null = null
+  let confirming = false
+  const failed = (error: unknown) => {
+    status.textContent = `Couldn't ask the backend: ${messageOf(error)}.`
+  }
+  const settle = () => {
+    confirming = false
+    warning.hidden = true
+    cancel.hidden = true
+    generate.textContent = current?.exists ? "Regenerate" : "Generate"
+  }
+  const show = (shown: KeyStatus) => {
+    current = shown
+    status.textContent = said(shown)
+    settle()
+  }
+  const ask = async () => {
+    retry.hidden = true
+    generate.disabled = true
+    try {
+      show((await invoke(STATUS)) as KeyStatus)
+      generate.disabled = false
+    } catch (error) {
+      failed(error)
+      retry.hidden = false
+    }
+  }
+  generate.addEventListener("click", () => {
+    if (current?.exists && !confirming) {
+      confirming = true
+      warning.textContent = `Every script using the key starting ${current.prefix} will stop working. Regenerate it?`
+      warning.hidden = false
+      cancel.hidden = false
+      generate.textContent = "Confirm regenerate"
+      return
+    }
+    generate.disabled = true
+    cancel.hidden = true
+    void (invoke(GENERATE) as Promise<NewKey>)
+      .then((made) => {
+        key.textContent = made.key
+        copy.disabled = false
+        show({ exists: true, prefix: made.prefix, createdAt: made.createdAt })
+        status.textContent = "Copy the key now: it won't be shown again."
+      }, failed)
+      .finally(() => {
+        generate.disabled = false
+        if (confirming) settle()
+      })
+  })
+  cancel.addEventListener("click", settle)
+  copy.addEventListener("click", () => void invoke(COPY).catch(failed))
+  retry.addEventListener("click", () => void ask())
+  await ask()
+}
 SCAFFOLD_EOF
 cat > desktop/package.json <<'SCAFFOLD_EOF'
 {
@@ -2884,6 +3513,10 @@ spring.datasource.url=jdbc:sqlite:${app.data-dir:./data}/app.db
 server.address=127.0.0.1
 server.port=47321
 management.endpoints.web.base-path=/api/actuator
+app.local-api.ui-token=${APP_UI_TOKEN:}
+app.local-api.allowed-origins=app://app
+management.endpoint.health.show-details=never
+management.endpoint.health.show-components=never
 SCAFFOLD_EOF
 cat > CLAUDE.md <<'SCAFFOLD_EOF'
 # Initech

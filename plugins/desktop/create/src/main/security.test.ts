@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest"
 import { EventEmitter } from "node:events"
-import { FAILURE_CSP } from "./failure.ts"
+import { PAGE_CSP } from "./page.ts"
 import {
   CSP,
   allowedNavigation,
@@ -69,19 +69,21 @@ describe("the content security policy", () => {
 })
 
 describe("the policy each response carries", () => {
-  it("is the failure page's own for it, else dev's in dev, else the built app's", () => {
-    // Given the failure page, and an SPA page in a built app and in dev
+  it("is the failure page's and the API key page's own for each, else dev's in dev, else the built app's", () => {
+    // Given the failure page, the API key page in dev, and an SPA page in a built app and in dev
 
     // When each response's policy is worked out
     const policies = [
       cspFor("app://failure/", null),
+      cspFor("app://api-key/", "http://localhost:5173"),
       cspFor("app://app/", null),
       cspFor("http://localhost:5173/", "http://localhost:5173"),
     ]
 
-    // Then each gets its own
+    // Then the shell's own pages get theirs, and the SPA its own
     expect(policies).toEqual([
-      FAILURE_CSP,
+      PAGE_CSP,
+      PAGE_CSP,
       CSP,
       devCsp("http://localhost:5173"),
     ])
@@ -94,11 +96,12 @@ describe("a message from the renderer", () => {
   })
 
   it("is the app's only from its own origin, or the dev server's in dev", () => {
-    // Given messages from the app, the dev server, the failure page, another site, and a frame gone
+    // Given messages from the app, the dev server, the failure page, the API key page, another site, and a frame gone
     const origins = [
       "app://app",
       "http://localhost:5173",
       "app://failure",
+      "app://api-key",
       "https://example.com",
       null,
     ]
@@ -109,8 +112,8 @@ describe("a message from the renderer", () => {
     )
 
     // Then only the app's origin counts, and the dev server's in dev
-    expect(built).toEqual([true, false, false, false, false])
-    expect(dev).toEqual([true, true, false, false, false])
+    expect(built).toEqual([true, false, false, false, false, false])
+    expect(dev).toEqual([true, true, false, false, false, false])
   })
 })
 
