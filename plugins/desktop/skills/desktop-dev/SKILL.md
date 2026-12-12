@@ -1,6 +1,6 @@
 ---
 name: desktop-dev
-description: The playbook for an Electron desktop app's shell, in a project the desktop pack scaffolded (frontend/, backend/ and desktop/). Use when changing ANYTHING in desktop/ (the main process, the preload, a window, the app:// protocol, the backend's child process, its logs or failure window, the packaging with its bundled Java runtime and AOT cache), when giving the React app a native capability (a file or folder dialog, a menu, a notification, the clipboard, a tray), when wiring the renderer to the backend or to Electron, or when letting a script or another program call the desktop app's API, or when backing up, restoring, exporting or importing the app's data. Sets the security rules (the preload bridge, validated IPC, the hardened windows and CSP), the /api rule, the local API's guards (Host and Origin checks, the UI and shell tokens, the API key, testing endpoints behind them), the browser fallback, the data folder and the port, backup and restore, the packaged app's runtime, and the dev loop, and routes backend work to `kotlin-spring:backend-dev` and frontend work to `react:frontend-dev`.
+description: The playbook for an Electron desktop app's shell in a project the desktop pack scaffolded (frontend/, backend/, desktop/). Use when changing ANYTHING in desktop/ (main process, preload, windows, the app:// protocol, the backend's child process, its logs or failure window, packaging with its bundled JRE and AOT cache), when giving the React app a native capability (a file dialog, a menu, a notification, the clipboard, a tray), when wiring the renderer to the backend or to Electron, when letting a script, another program or an AI agent (an MCP tool, Claude Code) call the app, or when backing up, restoring, exporting or importing its data. Sets the security rules (preload bridge, validated IPC, hardened windows, CSP), the /api rule, the local API's guards (Host and Origin checks, tokens, API key, tests behind them), MCP beside REST, the browser fallback, data folder, port, backup, packaged runtime and dev loop, and routes backend work to `kotlin-spring:backend-dev` and frontend work to `react:frontend-dev`.
 ---
 
 # Desktop dev (Electron shell)
@@ -123,6 +123,44 @@ key** (else `401`).
   the SPA can't read. To manage it from the app's UI, the SPA's button asks the main process, over
   a bridged channel with its sender validated, to open that window (`openApiKey()`); never bridge a
   channel that generates the key or returns it, or its status, to the renderer.
+
+## MCP for AI agents
+
+The wizard asks whether the backend serves MCP, yes by default (skrymer-ai ADR 0036). When it does,
+it serves MCP at `/mcp` over streamable HTTP, beside REST, through Spring AI's MCP server
+(`desktop/README.md`), and the example `greeting/` has one service under both
+`api/GreetingController` and `api/GreetingTools`.
+
+- **Check that the app serves MCP before adding a tool.** It does when `backend/build.gradle.kts`
+  has `spring-ai-starter-mcp-server-webmvc` and `localapi/McpTransport.kt` exists. Without them the
+  app was created without MCP: say so, and that adding it back means re-adding every piece ADR 0036
+  lists, which this playbook doesn't cover; never add a tool, a starter or an `/mcp` rule on its own.
+- **A tool is an inbound adapter beside the REST controllers.** An `@McpTool` method on a
+  `@Component` in the domain's `api` package (`web` in the layered architecture), calling the same
+  service the controller calls, and returning its result. Never put the logic in the tool, reach a
+  repository or jOOQ from it, or duplicate a REST endpoint's rules there: an agent and the UI get
+  the same answer. Give it a description the agent can choose it by, and `readOnlyHint = true` when
+  it changes nothing.
+- **MCP stays behind the API key.** `LocalApiSecurity` builds its rule from Spring AI's endpoint
+  property (`McpServerStreamableHttpProperties.mcpEndpoint`), so the endpoint takes the API key
+  alone wherever it is set, behind the same Host and Origin checks: the UI's and the shell's tokens
+  are refused, and the `app://` handler forwards nothing outside `/api`. Never `permitAll` it, move
+  it under `/api`, open it to a token, hard-code its path in the rule, or turn on Spring AI's own
+  security in its place. An agent is set up with the README's `claude mcp add --transport http ...
+  --header "Authorization: Bearer <key>"`, a key from Settings ▸ API key…; give it with the app's
+  own port, read from `desktop/src/main/port.ts`, never a placeholder or a test's port. After the
+  key is regenerated, `claude mcp remove` it and add it again.
+- **Keep `McpTransport`.** It closes the agents' sessions, streams and all, when the key is
+  regenerated (`ApiKeyRegenerated`), and as the app stops, before the web server's graceful shutdown
+  waits on them; without it an agent's open stream holds the quit for the whole shutdown phase.
+- **Never stdio.** A stdio server is a second backend the agent starts, opening the same SQLite
+  file as the running app's. Never add `spring.ai.mcp.server.stdio`, a second entry point or a
+  launcher script; the agent connects to the running app over HTTP.
+- **Test a tool through a real MCP client.** `localMcpClient(port, key)`, from
+  `src/test/.../localapi/LocalMcpClient.kt`, connects over the backend's socket in a
+  `@SpringBootTest(webEnvironment = RANDOM_PORT)` test with a key from `ApiKeys.generate()`, as
+  `GreetingToolsTest` does: list the tools, call the new one, and compare its answer with the REST
+  endpoint's for the same input. Unit-test the service, not the tool.
 
 ## Paths, the port and the data
 

@@ -232,7 +232,11 @@ unless the test reports it skipped that check (no `origin/main`, other locations
   tests' token; a test answered `421` or `401` lacks it. Never make one pass by loosening the guards
   (`permitAll`, a profile that drops them, `@WithMockUser`, a mocked filter). Its `backup` package
   backs up every table with no code (ADR 0035): never copy the SQLite file while the app runs, and
-  clear a cache of the database's data on `DataRestored`. `desktop:desktop-dev` has the rest.
+  clear a cache of the database's data on `DataRestored`. When it serves MCP (ADR 0036, chosen in
+  the wizard: `spring-ai-starter-mcp-server-webmvc` in the build), its tools are inbound adapters
+  beside the controllers, `@McpTool` methods calling the controller's service, tested through
+  `localMcpClient`; never over stdio, and its endpoint takes the API key alone.
+  `desktop:desktop-dev` has the rest.
 - **A test database that outlives the run is shared state.** An assertion on "the first"
   row depends on what ran before. Key it by table or name, and ablate a fix on a fresh
   build directory. A test that cannot be `@Transactional` cleans up its own rows in

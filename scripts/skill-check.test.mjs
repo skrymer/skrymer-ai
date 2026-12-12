@@ -19,6 +19,18 @@ test('a SKILL.md whose name differs from its directory is a problem', () => {
   assert.deepEqual(problems, ['plugins/acme/skills/billing/SKILL.md: name "invoicing" should be "billing"'])
 })
 
+test('a SKILL.md whose description is longer than 1024 characters is a problem, and one of 1024 is not', () => {
+  // Given a skill with a description one character over the limit, and one at it
+  const skill = (dir, length) => ({ path: `plugins/acme/skills/${dir}/SKILL.md`, content: `---\nname: ${dir}\ndescription: ${'x'.repeat(length)}\n---\n` })
+  const files = [skill('billing', 1025), skill('invoicing', 1024)]
+
+  // When they are checked
+  const problems = findSkillProblems(files)
+
+  // Then only the longer is a problem, naming its length
+  assert.deepEqual(problems, ['plugins/acme/skills/billing/SKILL.md: description is 1025 characters; the most is 1024'])
+})
+
 test('the name is read from the frontmatter only, with its quotes stripped', () => {
   // Given
   const files = [{ path: 'plugins/acme/skills/billing/SKILL.md', content: '---\nname: "billing"\n---\nname: invoicing\n' }]

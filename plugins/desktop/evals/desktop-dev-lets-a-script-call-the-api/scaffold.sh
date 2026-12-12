@@ -154,6 +154,7 @@ package com.initech.desk.localapi
 
 import jakarta.servlet.DispatcherType
 import jakarta.servlet.http.HttpServletRequest
+import org.springframework.ai.mcp.server.common.autoconfigure.properties.McpServerStreamableHttpProperties
 import org.springframework.boot.context.properties.EnableConfigurationProperties
 import org.springframework.context.annotation.Bean
 import org.springframework.context.annotation.Configuration
@@ -180,6 +181,8 @@ import org.springframework.security.web.util.matcher.DispatcherTypeRequestMatche
  * 3. Every path needs one of them, health included, and the API key's own endpoints and backup and
  *    restore need the shell's: the UI's token, which the shell and the dev server's proxy add to the
  *    renderer's calls, never reaches them, nor does the API key.
+ *    MCP (skrymer-ai ADR 0036) needs the API key alone, wherever Spring AI's endpoint property puts
+ *    it: agents are external callers, and neither the shell nor the renderer calls it.
  *
  * A new endpoint is protected without a line here, and its tests send their requests through
  * `localCaller()`. Never `permitAll` a path, add a CORS configuration, or widen the hosts and
@@ -194,6 +197,7 @@ class LocalApiSecurity {
         http: HttpSecurity,
         properties: LocalApiProperties,
         credentials: LocalCredentials,
+        mcp: McpServerStreamableHttpProperties,
     ): SecurityFilterChain {
         val unauthorized = AuthenticationEntryPoint { _, response, _ ->
             response.setHeader(HttpHeaders.WWW_AUTHENTICATE, "Bearer")
@@ -216,6 +220,8 @@ class LocalApiSecurity {
                 authorize(DispatcherTypeRequestMatcher(DispatcherType.ERROR), permitAll)
                 authorize("/api/auth/**", hasAuthority(Caller.SHELL.name))
                 authorize("/api/backup/**", hasAuthority(Caller.SHELL.name))
+                // MCP's endpoint, wherever its property puts it; the pattern matches the path itself too.
+                authorize("${mcp.mcpEndpoint}/**", hasAuthority(Caller.API_KEY.name))
                 authorize(anyRequest, authenticated)
             }
             addFilterBefore<DisableEncodeUrlFilter>(LocalRequestFilter(properties.allowedOrigins.toSet()))
@@ -247,6 +253,7 @@ import java.time.temporal.ChronoUnit
 import java.util.Base64
 import java.util.HexFormat
 import org.jooq.DSLContext
+import org.springframework.context.ApplicationEventPublisher
 import org.springframework.context.event.EventListener
 import org.springframework.stereotype.Service
 
@@ -257,6 +264,13 @@ data class ApiKeyStatus(val exists: Boolean, val prefix: String?, val createdAt:
 data class NewApiKey(val key: String, val prefix: String, val createdAt: Instant)
 
 /**
+ * Published once a new API key has replaced the one before it, in the database and in memory, so
+ * the old key is refused from then on. Anything a caller opened with the old key and keeps open,
+ * such as an agent's MCP session and its stream (skrymer-ai ADR 0036), listens for it and closes.
+ */
+data object ApiKeyRegenerated
+
+/**
  * The one API key external callers use (skrymer-ai ADR 0034). There's none until the user generates
  * one, so external access is off by default. A key is 256 random bits; only its SHA-256 and its
  * first characters are stored, and regenerating it replaces both, so the old key stops working at
@@ -265,10 +279,10 @@ data class NewApiKey(val key: String, val prefix: String, val createdAt: Instant
  * The current hash is read from the database once, at the first check, and kept in memory, which
  * [generate] replaces as it writes the row, so a request costs no query; a restore, which may bring
  * back another key, clears it ([DataRestored]). Each hash takes a MessageDigest of its own, since
- * one instance isn't safe to share between threads.
+ * one instance isn't safe to share between threads. Each new key is announced ([ApiKeyRegenerated]).
  */
 @Service
-class ApiKeys(private val dsl: DSLContext) {
+class ApiKeys(private val dsl: DSLContext, private val events: ApplicationEventPublisher) {
     private val random = SecureRandom()
 
     /** The current key's hash, null until first read; a [Current] with no hash when there's no key. */
@@ -280,7 +294,7 @@ class ApiKeys(private val dsl: DSLContext) {
         return ApiKeyStatus(true, row.prefix, Instant.parse(row.createdAt))
     }
 
-    /** A new key, replacing any before it, in the database and in memory alike. */
+    /** A new key, replacing any before it, in the database and in memory alike, then announced. */
     fun generate(): NewApiKey {
         val secret = ByteArray(KEY_BYTES).also(random::nextBytes)
         val key = PREFIX + Base64.getUrlEncoder().withoutPadding().encodeToString(secret)
@@ -302,6 +316,7 @@ class ApiKeys(private val dsl: DSLContext) {
                 .execute()
             current = Current(sha256)
         }
+        events.publishEvent(ApiKeyRegenerated)
         return NewApiKey(key, prefix, created)
     }
 
@@ -1273,6 +1288,14 @@ app.local-api.allowed-origins=app://app
 # Health answers UP or DOWN and nothing more, to the shell and to callers with the key alike.
 management.endpoint.health.show-details=never
 management.endpoint.health.show-components=never
+# MCP for AI agents, beside REST (skrymer-ai ADR 0036): streamable HTTP at /mcp, which the guards
+# above cover and only the API key reaches. Stateful, so a tool can still stream progress or ask the
+# user back; clients of the newest revision fall back to it. Never over stdio: a second backend
+# would open the same SQLite file.
+spring.ai.mcp.server.protocol=STREAMABLE
+spring.ai.mcp.server.streamable-http.mcp-endpoint=/mcp
+spring.ai.mcp.server.name=${spring.application.name}
+spring.ai.mcp.server.streamable-http.keep-alive-interval=30s
 server.address=127.0.0.1
 server.port=47321
 management.endpoints.web.base-path=/api/actuator
@@ -1383,6 +1406,23 @@ console.log(response.status, await response.json())
 ```
 
 Never `permitAll` a path, add a CORS configuration, or widen the hosts and origins the backend accepts: a new client brings the key.
+
+## Letting an AI agent call the app
+
+Beside REST, the backend serves [MCP](https://modelcontextprotocol.io/specification/2025-11-25/basic/transports) at `/mcp` over streamable HTTP, the 2025-11-25 revision's transport, which newer clients fall back to, so an agent such as Claude Code can call the app's tools while it runs (skrymer-ai ADR 0036). Only the API key reaches it, behind the same Host and Origin checks: the shell's tokens are refused, and the shell forwards nothing outside `/api`, so the renderer never calls it. Generate a key in **Settings ▸ API key…**, then add the server to Claude Code, with the port from `src/main/port.ts`:
+
+```sh
+claude mcp add --transport http <name> http://127.0.0.1:<port>/mcp --header "Authorization: Bearer <key>"
+```
+
+The app must be running for the agent to reach it. Regenerating the key closes the agents' open sessions, and the old key is refused from then on. `claude mcp add` refuses a name it already has and has no option to overwrite it, so remove the server and add it again with the new key (pass `--scope` to both if you added it with one, [Claude Code's MCP docs](https://code.claude.com/docs/en/mcp)):
+
+```sh
+claude mcp remove <name>
+claude mcp add --transport http <name> http://127.0.0.1:<port>/mcp --header "Authorization: Bearer <new key>"
+```
+
+The example tool, `greet`, calls the same service as `GET /api/greetings` (`backend/src/main/kotlin/<package>/greeting/`). A new tool is an `@McpTool` method on a component beside the REST controllers, calling the same service, never a second way into the domain. There is no stdio server: an agent would start a second backend, and two backends would open the one SQLite file.
 
 ## Backing up and restoring
 

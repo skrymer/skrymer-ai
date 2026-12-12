@@ -168,6 +168,32 @@ const CREATE_FILES = [
 
 const starter = (path) => readFileSync(new URL(`create/${path}`, import.meta.url), 'utf8')
 
+/**
+ * [text], a starter file, with each part between a line naming `<[name]>` and one naming
+ * `</[name]>` kept, the marker lines dropped, when [kept], else left out with the blank line after
+ * it, so the file reads as if it never had the part.
+ */
+export function withPart(text, name, kept) {
+  const out = []
+  let skipping = false
+  let blankAfter = false
+  for (const line of text.split('\n')) {
+    if (line.includes(`<${name}>`)) {
+      skipping = !kept
+      continue
+    }
+    if (line.includes(`</${name}>`)) {
+      skipping = false
+      blankAfter = !kept
+      continue
+    }
+    const droppedBlank = blankAfter && line.trim() === ''
+    blankAfter = false
+    if (!skipping && !droppedBlank) out.push(line)
+  }
+  return out.join('\n')
+}
+
 /** The email the author's placeholder has, which `apt show` would list until it is set. */
 const NO_EMAIL = 'set-your-email@example.com'
 
@@ -238,7 +264,7 @@ const gitAuthor = (env = process.env) => ({
 const repositoryUrl = (name, github, login) => (github && github !== 'no' && login ? `https://github.com/${login}/${name}` : undefined)
 
 /** The steps that write the shell in desktop/ for the app [name], its backend on [port], its repository under the wizard's [login]. */
-function createSteps({ name, port, github }, { login = '' } = {}) {
+function createSteps({ name, port, github, mcp }, { login = '' } = {}) {
   const at = (step) => ({ ...step, root: 'desktop' })
   return [
     at({ name: 'Write package.json', write: 'package.json', content: () => packageJson(name, gitAuthor(), repositoryUrl(name, github, login)) }),
@@ -246,7 +272,8 @@ function createSteps({ name, port, github }, { login = '' } = {}) {
     at({ name: 'Write .gitignore', write: '.gitignore', content: () => starter('gitignore') }),
     at({ name: 'Write .prettierignore', write: '.prettierignore', content: () => starter('prettierignore') }),
     at({ name: 'Write src/main/port.ts', write: 'src/main/port.ts', content: () => portModule(port) }),
-    ...CREATE_FILES.map((path) => at({ name: `Write ${path}`, write: path, content: () => starter(path) })),
+    // The parts about MCP go with it: its README section, its e2e test, the forwarding test naming it.
+    ...CREATE_FILES.map((path) => at({ name: `Write ${path}`, write: path, content: () => withPart(starter(path), 'mcp', mcp === 'yes') })),
     at({ name: 'Install the shell’s tooling', run: ['pnpm', 'install'] }),
   ]
 }
@@ -354,6 +381,14 @@ export default {
         default: async (_, { name }) => String(await freePortFor(name)),
         check: portProblem,
       },
+      {
+        key: 'mcp',
+        header: 'Serve MCP, so Claude and other agents can call the app? (adds about 0.7 s to startup)',
+        options: [
+          { label: 'Yes', value: 'yes', why: 'agents call its tools at /mcp with the API key, beside REST' },
+          { label: 'No', value: 'no', why: 'a faster start; REST, the API key and the example endpoint stay' },
+        ],
+      },
     ],
     uses: [
       // Its proxy adds the dev token, and names the backend's own host, which the backend checks.
@@ -363,8 +398,9 @@ export default {
         dir: 'backend',
         // Bound to the loopback address on the port asked for, its actuator under /api, so the
         // renderer reaches health through app:// and Vite's proxy as it reaches the API; its local
-        // API guarded by the Host and Origin checks, the UI's token and the API key (ADR 0034).
-        with: ({ port }) => ({ localApi: { devToken: DEV_UI_TOKEN, devShellToken: DEV_SHELL_TOKEN, devOrigin: DEV_ORIGIN }, properties: { 'server.address': '127.0.0.1', 'server.port': Number(port), 'management.endpoints.web.base-path': '/api/actuator' } }),
+        // API guarded by the Host and Origin checks, the UI's token and the API key (ADR 0034), and MCP
+        // beside REST when asked for (ADR 0036).
+        with: ({ port, mcp }) => ({ localApi: { devToken: DEV_UI_TOKEN, devShellToken: DEV_SHELL_TOKEN, devOrigin: DEV_ORIGIN, mcp: mcp === 'yes' }, properties: { 'server.address': '127.0.0.1', 'server.port': Number(port), 'management.endpoints.web.base-path': '/api/actuator' } }),
       },
     ],
     answers: { database: 'sqlite' },
