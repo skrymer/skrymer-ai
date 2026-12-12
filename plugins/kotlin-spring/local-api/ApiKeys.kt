@@ -9,6 +9,7 @@ import java.time.temporal.ChronoUnit
 import java.util.Base64
 import java.util.HexFormat
 import org.jooq.DSLContext
+import org.springframework.context.ApplicationEventPublisher
 import org.springframework.context.event.EventListener
 import org.springframework.stereotype.Service
 
@@ -19,6 +20,13 @@ data class ApiKeyStatus(val exists: Boolean, val prefix: String?, val createdAt:
 data class NewApiKey(val key: String, val prefix: String, val createdAt: Instant)
 
 /**
+ * Published once a new API key has replaced the one before it, in the database and in memory, so
+ * the old key is refused from then on. Anything a caller opened with the old key and keeps open,
+ * such as an agent's MCP session and its stream (skrymer-ai ADR 0036), listens for it and closes.
+ */
+data object ApiKeyRegenerated
+
+/**
  * The one API key external callers use (skrymer-ai ADR 0034). There's none until the user generates
  * one, so external access is off by default. A key is 256 random bits; only its SHA-256 and its
  * first characters are stored, and regenerating it replaces both, so the old key stops working at
@@ -27,10 +35,10 @@ data class NewApiKey(val key: String, val prefix: String, val createdAt: Instant
  * The current hash is read from the database once, at the first check, and kept in memory, which
  * [generate] replaces as it writes the row, so a request costs no query; a restore, which may bring
  * back another key, clears it ([DataRestored]). Each hash takes a MessageDigest of its own, since
- * one instance isn't safe to share between threads.
+ * one instance isn't safe to share between threads. Each new key is announced ([ApiKeyRegenerated]).
  */
 @Service
-class ApiKeys(private val dsl: DSLContext) {
+class ApiKeys(private val dsl: DSLContext, private val events: ApplicationEventPublisher) {
     private val random = SecureRandom()
 
     /** The current key's hash, null until first read; a [Current] with no hash when there's no key. */
@@ -42,7 +50,7 @@ class ApiKeys(private val dsl: DSLContext) {
         return ApiKeyStatus(true, row.prefix, Instant.parse(row.createdAt))
     }
 
-    /** A new key, replacing any before it, in the database and in memory alike. */
+    /** A new key, replacing any before it, in the database and in memory alike, then announced. */
     fun generate(): NewApiKey {
         val secret = ByteArray(KEY_BYTES).also(random::nextBytes)
         val key = PREFIX + Base64.getUrlEncoder().withoutPadding().encodeToString(secret)
@@ -64,6 +72,7 @@ class ApiKeys(private val dsl: DSLContext) {
                 .execute()
             current = Current(sha256)
         }
+        events.publishEvent(ApiKeyRegenerated)
         return NewApiKey(key, prefix, created)
     }
 

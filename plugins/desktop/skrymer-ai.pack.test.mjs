@@ -17,7 +17,7 @@ const installed = await creators(join(import.meta.dirname, '..', 'core'))
 /** A machine with Java 25 and mise, as the wizard's plan reads it. */
 const java25 = { has: () => true, readVersion: () => 'openjdk version "25.0.1" 2025-10-21' }
 
-const desktop = (more = {}) => readAnswers(JSON.stringify({ name: 'shop', stacks: ['desktop'], group: 'dev.skrymer', port: '47123', github: 'no', ...more }), 'a.json', installed)
+const desktop = (more = {}) => readAnswers(JSON.stringify({ name: 'shop', stacks: ['desktop'], group: 'dev.skrymer', port: '47123', mcp: 'yes', github: 'no', ...more }), 'a.json', installed)
 
 /** The plan for [answers] in a fresh empty folder, removed after. */
 function planned(answers) {
@@ -125,6 +125,56 @@ test('a desktop app builds the SPA proxying to the loopback port, the backend on
   // And the shell's files, the SPA's and the backend's all come before the workflow's setup
   const setup = steps.findIndex(({ name }) => name === 'Set up the workflow')
   assert.ok(steps.findLastIndex(({ root }) => root) < setup)
+})
+
+test('the wizard asks whether to serve MCP, yes first, naming what it costs at startup, and an answers file must say', () => {
+  // Given the desktop stack's questions
+  const question = pack.create.questions.find(({ key }) => key === 'mcp')
+
+  // When the MCP question is read, and an answers file without it is read
+  const unanswered = () => desktop({ mcp: undefined })
+
+  // Then it offers yes, the recommended answer, before no, says what it costs, and a file must answer it
+  assert.deepEqual(question.options.map(({ value }) => value), ['yes', 'no'])
+  assert.match(question.header, /MCP/)
+  assert.match(question.header, /startup/)
+  assert.throws(unanswered, /"mcp" must be one of yes, no/)
+})
+
+test('a desktop app serving MCP has its backend serve it, and the shell\'s README, e2e test and forwarding test cover it, with no part markers left', () => {
+  // Given a desktop app whose user said yes to MCP
+
+  // When the wizard plans it
+  const steps = planned(desktop({ mcp: 'yes' }))
+
+  // Then the backend serves MCP beside the example's REST endpoint
+  const backend = steps.filter(({ root }) => root === 'backend')
+  assert.ok(backend.some(({ write }) => write?.endsWith('greeting/api/GreetingTools.kt')))
+  assert.ok(backend.some(({ edit, name }) => edit === 'build.gradle.kts' && /MCP server/.test(name)))
+  // And the shell's README, e2e test and forwarding test speak of it, their markers gone
+  const shell = Object.fromEntries(steps.filter(({ root, write }) => root === 'desktop' && write).map(({ write, content }) => [write, content()]))
+  assert.match(shell['README.md'], /^## Letting an AI agent call the app$/m)
+  assert.match(shell['e2e/app.spec.ts'], /an agent with the API key lists the app's MCP tools/)
+  assert.match(shell['src/main/protocol.test.ts'], /leave out MCP/)
+  for (const [path, text] of Object.entries(shell)) assert.doesNotMatch(text, /<\/?mcp>/, path)
+})
+
+test('a desktop app serving no MCP keeps its REST example, with no MCP in the backend\'s plan or the shell\'s README, e2e test or forwarding test', () => {
+  // Given a desktop app whose user said no to MCP
+
+  // When the wizard plans it
+  const steps = planned(desktop({ mcp: 'no' }))
+
+  // Then the backend writes no MCP piece, and still the example's REST endpoint
+  const backend = steps.filter(({ root }) => root === 'backend')
+  assert.deepEqual(backend.filter(({ name }) => /MCP/.test(name)).map(({ name }) => name), [])
+  assert.ok(backend.some(({ write }) => write?.endsWith('greeting/api/GreetingController.kt')))
+  // And the shell's files never name MCP, nor keep a blank line where its part was
+  const shell = Object.fromEntries(steps.filter(({ root, write }) => root === 'desktop' && write).map(({ write, content }) => [write, content()]))
+  for (const [path, text] of Object.entries(shell)) {
+    assert.doesNotMatch(text, /\bmcp\b/i, path)
+    assert.doesNotMatch(text, /\n\n\n/, path)
+  }
 })
 
 test('the shell attaches with the dev tokens the backend\'s dev profile has, and loads the dev server whose origin the profile allows', () => {

@@ -76,6 +76,18 @@ describe("the app:// API calls", () => {
     expect(calls).toEqual([true, true, false])
   })
 
+  // <mcp>
+  it("leave out MCP, which agents call with the API key, never the renderer", () => {
+    // Given the MCP endpoint, as the renderer could name it
+
+    // When it is checked
+    const call = isApiCall("app://app/mcp")
+
+    // Then it isn't forwarded to the backend
+    expect(call).toBe(false)
+  })
+  // </mcp>
+
   it("go to the backend on the loopback port, path and query kept", () => {
     // Given a call with a query
 

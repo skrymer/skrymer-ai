@@ -158,7 +158,10 @@ export default {
     // detekt's Kotlin follows detekt, so it isn't a pin of its own.
     get pins() {
       // The codegen plugin is published on the Gradle Plugin Portal only, so it is listed there by its plugin id.
-      return { maven: { 'com.lemonappdev:konsist': KONSIST_VERSION, 'dev.detekt:detekt-gradle-plugin': DETEKT.version }, 'gradle-plugin': { [JOOQ_PLUGIN.id]: JOOQ_PLUGIN.version } }
+      return {
+        maven: { 'com.lemonappdev:konsist': KONSIST_VERSION, 'dev.detekt:detekt-gradle-plugin': DETEKT.version, 'org.springframework.ai:spring-ai-bom': SPRING_AI_VERSION },
+        'gradle-plugin': { [JOOQ_PLUGIN.id]: JOOQ_PLUGIN.version },
+      }
     },
   },
   container: {
@@ -1234,7 +1237,8 @@ export function initializrUrl(name, database, group, { localApi } = {}) {
 /**
  * The steps that build the backend [name] in [group] on [database] in an empty root, its
  * application.properties given the [properties] a stack using it sets, such as a desktop shell's
- * port and loopback address, and the guarded [localApi] a desktop shell asks for (see `localApiSteps`).
+ * port and loopback address, and the guarded [localApi] a desktop shell asks for (see `localApiSteps`),
+ * with the example's REST endpoint, and MCP beside it when its `mcp` is set (see `mcpSteps`).
  */
 function createSteps({ name, database, group, properties = {}, localApi }) {
   if (localApi && database !== 'sqlite') throw new Error(`a local API's backup and restore need SQLite, not ${database}: Postgres's, through pg_dump, is #251`)
@@ -1253,6 +1257,8 @@ function createSteps({ name, database, group, properties = {}, localApi }) {
       : [{ name: 'Pin the test database’s image to compose’s', edit: source('test', 'TestcontainersConfiguration.kt'), change: (text) => withPinnedImage(text, database) }]),
     ...(localApi ? localApiSteps({ source, pkg: appPackage(name, group), localApi }) : []),
     ...(localApi ? backupSteps({ source, pkg: appPackage(name, group) }) : []),
+    ...(localApi ? greetingSteps({ source, pkg: appPackage(name, group) }) : []),
+    ...(localApi?.mcp ? mcpSteps({ source, pkg: appPackage(name, group) }) : []),
     ...(Object.keys(properties).length ? [{ name: 'Set the properties the stack using the backend gives', edit: 'src/main/resources/application.properties', change: (text) => withProperties(text, properties) }] : []),
     // The first Gradle run downloads Gradle and the build's plugins; here it is a step of its own, not hidden in the commit's hook.
     // It generates jOOQ's sources once, so the first commit holds what the migrations generate: nothing while there are none.
@@ -1260,6 +1266,9 @@ function createSteps({ name, database, group, properties = {}, localApi }) {
     { name: 'Run detekt once', run: ['./gradlew', '--quiet', 'detekt'] },
   ]
 }
+
+/** Initializr's build.gradle.kts's `dependencies` block, up to its closing brace, which steps add lines to the end of. */
+const DEPENDENCIES_BLOCK = /^dependencies \{\n[^]*?(?=^\}$)/m
 
 /** Throws naming [file] when [pattern] isn't in [text], since Initializr's template changed. */
 function expect(text, pattern, file) {
@@ -1279,13 +1288,12 @@ export function withWorkflowBuild(text, { database, pkg }) {
   const tests = embedded(database)
     ? /^(\s*)testImplementation\("org\.springframework\.boot:spring-boot-starter-flyway-test"\)$/m
     : /^(\s*)testImplementation\("org\.springframework\.boot:spring-boot-testcontainers"\)$/m
-  const dependencies = /^dependencies \{\n[^]*?(?=^\}$)/m
-  for (const pattern of [plugin, tests, dependencies]) expect(text, pattern, 'build.gradle.kts')
+  for (const pattern of [plugin, tests, DEPENDENCIES_BLOCK]) expect(text, pattern, 'build.gradle.kts')
   const jooq = jooqParts({ database, pkg })
   return `${text
     .replace(plugin, (line, indent) => `${line}\n${indent}id("dev.detekt") version "${DETEKT.version}"\n${indent}${jooq.plugin}`)
     .replace(tests, (line, indent) => `${line}\n${indent}testImplementation("com.lemonappdev:konsist:${KONSIST_VERSION}")`)
-    .replace(dependencies, (block) => `${block}${jooq.dependencies.map((line) => `\t${line}\n`).join('')}`)
+    .replace(DEPENDENCIES_BLOCK, (block) => `${block}${jooq.dependencies.map((line) => `\t${line}\n`).join('')}`)
     .trimEnd()}
 
 // Without the time, build-info.properties changes only with the version, so an unchanged build stays up to date.
@@ -1311,8 +1319,11 @@ export const withProperties = (text, properties) => `${text.trimEnd()}\n${Object
 /** [text], Initializr's application.properties, keeping the app's data in one SQLite file in the data directory, through one pooled connection (see the template's comments). */
 export const withSqliteDataSource = (text) => `${text.trimEnd()}\n${readFileSync(new URL('sqlite/application.properties', import.meta.url), 'utf8')}`
 
+/** The template [file] in the pack's [dir], for an app in [pkg]: its `{{package}}` the app's package, as Kotlin names it. */
+const templateFile = (dir, file, pkg) => readFileSync(new URL(`${dir}/${file}`, import.meta.url), 'utf8').replaceAll('{{package}}', kotlinPackage(pkg))
+
 /** The class in [pkg] that makes the SQLite file's folder as the environment is ready, before any data source connects. */
-const sqliteDataDirectory = (pkg) => readFileSync(new URL('sqlite/SqliteDataDirectory.kt', import.meta.url), 'utf8').replace('{{package}}', kotlinPackage(pkg))
+const sqliteDataDirectory = (pkg) => templateFile('sqlite', 'SqliteDataDirectory.kt', pkg)
 
 /**
  * The steps that keep an app in [pkg] on one SQLite file, with [source] the path of a file in the
@@ -1330,8 +1341,7 @@ const sqliteSteps = ({ source, pkg }) => [
 
 /** The local API template [file], for an app in [pkg], with the dev profile's [devToken], [devShellToken] and [devOrigin] where it names them. */
 const localApiFile = (file, pkg, { devToken = '', devShellToken = '', devOrigin = '' } = {}) =>
-  readFileSync(new URL(`local-api/${file}`, import.meta.url), 'utf8')
-    .replaceAll('{{package}}', kotlinPackage(pkg))
+  templateFile('local-api', file, pkg)
     .replaceAll('{{devToken}}', devToken)
     .replaceAll('{{devShellToken}}', devShellToken)
     .replaceAll('{{devOrigin}}', devOrigin)
@@ -1341,6 +1351,9 @@ const LOCAL_API_SOURCES = ['LocalApiProperties.kt', 'LocalRequestFilter.kt', 'Ca
 
 /** Its tests, and the helper every endpoint's test sends its requests through, in the same package. */
 const LOCAL_API_TESTS = ['LocalCaller.kt', 'LocalApiSecurityTest.kt', 'LocalApiEnvironmentTest.kt']
+
+/** MCP's guards' and sessions' tests, and the client every tool's test connects through, beside the local API's tests: written with the MCP server, so it goes as one. */
+const MCP_TESTS = ['LocalMcpClient.kt', 'McpEndpointGuardsTest.kt', 'McpSessionsTest.kt']
 
 /** The test classpath's file of the local API's tokens, imported beside the tests' data directory. */
 const TEST_TOKENS = 'test-local-api.properties'
@@ -1387,7 +1400,7 @@ const localApiSteps = ({ source, pkg, localApi }) => [
 ]
 
 /** The backup and restore template [file], for an app in [pkg]. */
-const backupFile = (file, pkg) => readFileSync(new URL(`backup/${file}`, import.meta.url), 'utf8').replaceAll('{{package}}', kotlinPackage(pkg))
+const backupFile = (file, pkg) => templateFile('backup', file, pkg)
 
 /** Backup and restore's Kotlin, in the app's `backup` package, which no architecture's layer names. */
 const BACKUP_SOURCES = ['Backups.kt', 'BackupController.kt', 'BackupProperties.kt', 'DataRestored.kt', 'DatabaseFile.kt', 'UntrustedSqlite.kt', 'UploadChecks.kt']
@@ -1412,6 +1425,82 @@ const backupSteps = ({ source, pkg }) => [
   { name: 'Test where backup finds the database', write: source('test', 'backup/DatabaseFileTest.kt'), content: () => backupFile('DatabaseFileTest.kt', pkg) },
   { name: 'Give the test’s newer app a migration of its own', write: 'src/test/resources/backup-test/migration/V9999__backup_test.sql', content: () => backupFile('V9999__backup_test.sql', pkg) },
   { name: 'Compile against sqlite-jdbc, for its backup API', edit: 'build.gradle.kts', change: withSqliteCompiled },
+]
+
+/**
+ * The Spring AI version whose BOM versions the MCP server starter: Spring Boot's BOM doesn't manage
+ * it, and 2.1 is the line built on Boot 4.2, as its autoconfigure module's pom names
+ * (https://repo1.maven.org/maven2/org/springframework/ai/spring-ai-autoconfigure-mcp-server-webmvc/2.1.0/).
+ */
+const SPRING_AI_VERSION = '2.1.0'
+
+/** The example's Kotlin and tests, by layer, in the app's `greeting` domain: a pure domain, its service, and the REST endpoint calling it. */
+const GREETING_SOURCES = { domain: ['Greeting.kt'], service: ['Greetings.kt'], api: ['GreetingController.kt'] }
+const GREETING_TESTS = { domain: ['GreetingTest.kt'], api: ['GreetingControllerTest.kt'] }
+
+/** The example's MCP tool, the REST endpoint's twin calling the same service, and its test, in the `greeting` domain's `api` layer. */
+const GREETING_TOOL = { main: 'GreetingTools.kt', test: 'GreetingToolsTest.kt' }
+
+/** The steps writing [files], by layer, in the `greeting` domain of [source]'s [set], each named [named] it. */
+const greetingFiles = ({ source, pkg }, set, files, named) =>
+  Object.entries(files).flatMap(([layer, each]) => each.map((file) => ({ name: `${named}: ${file}`, write: source(set, `greeting/${layer}/${file}`), content: () => templateFile('greeting', file, pkg) })))
+
+/**
+ * The steps writing the example an app in [pkg] with a local API starts from, with [source] the path
+ * of a file in the app's package: a pure domain and its service under a REST endpoint, each tested,
+ * which an MCP tool joins when the app serves MCP (`mcpSteps`).
+ */
+const greetingSteps = (place) => [...greetingFiles(place, 'main', GREETING_SOURCES, 'Show a REST endpoint over a service and a pure domain'), ...greetingFiles(place, 'test', GREETING_TESTS, 'Test the example')]
+
+/** [text], build.gradle.kts, with Spring AI's MCP server starter for Spring MVC, versioned by Spring AI's BOM. */
+function withMcpServer(text) {
+  expect(text, DEPENDENCIES_BLOCK, 'build.gradle.kts')
+  const starter = '\t// MCP beside REST, at /mcp, for AI agents (skrymer-ai ADR 0036).\n\timplementation("org.springframework.ai:spring-ai-starter-mcp-server-webmvc")\n'
+  return `${text.replace(DEPENDENCIES_BLOCK, (block) => `${block}${starter}`).trimEnd()}
+
+dependencyManagement {
+\timports {
+\t\tmavenBom("org.springframework.ai:spring-ai-bom:${SPRING_AI_VERSION}")
+\t}
+}
+`
+}
+
+/**
+ * [text], LocalApiSecurity.kt, with MCP's endpoint for the API key alone: the rule built from Spring
+ * AI's endpoint property, so moving the endpoint moves the rule, and the guards' doc saying so.
+ */
+export function withMcpRule(text) {
+  const anchors = {
+    imports: /^import org\.springframework\.boot\.context\.properties\.EnableConfigurationProperties$/m,
+    doc: /^ \*    renderer's calls, never reaches them, nor does the API key\.$/m,
+    parameter: /^(\s*)credentials: LocalCredentials,$/m,
+    rule: /^(\s*)authorize\(anyRequest, authenticated\)$/m,
+  }
+  for (const pattern of Object.values(anchors)) expect(text, pattern, 'LocalApiSecurity.kt')
+  return text
+    .replace(anchors.imports, (line) => `import org.springframework.ai.mcp.server.common.autoconfigure.properties.McpServerStreamableHttpProperties\n${line}`)
+    .replace(anchors.doc, (line) => `${line}\n *    MCP (skrymer-ai ADR 0036) needs the API key alone, wherever Spring AI's endpoint property puts\n *    it: agents are external callers, and neither the shell nor the renderer calls it.`)
+    .replace(anchors.parameter, (line, indent) => `${line}\n${indent}mcp: McpServerStreamableHttpProperties,`)
+    .replace(anchors.rule, (line, indent) => `${indent}// MCP's endpoint, wherever its property puts it; the pattern matches the path itself too.\n${indent}authorize("\${mcp.mcpEndpoint}/**", hasAuthority(Caller.API_KEY.name))\n${line}`)
+}
+
+/**
+ * The steps that serve MCP beside REST for an app in [pkg] with a local API (ADR 0036), when the
+ * wizard's MCP question says so, with [source] the path of a file in the app's package: Spring AI's
+ * MCP server, whose endpoint the local API's guards cover and only its API key reaches, the
+ * transport that closes agents' sessions on a new key and on quit, the example's MCP tool beside its
+ * REST endpoint, and their tests, through the client every tool's test connects with. Every piece of
+ * MCP comes in these steps, so an app without them has no Spring AI and no MCP rule.
+ */
+const mcpSteps = ({ source, pkg }) => [
+  { name: `Give the example an MCP tool beside its REST endpoint: ${GREETING_TOOL.main}`, write: source('main', `greeting/api/${GREETING_TOOL.main}`), content: () => templateFile('greeting', GREETING_TOOL.main, pkg) },
+  { name: `Test the tool: ${GREETING_TOOL.test}`, write: source('test', `greeting/api/${GREETING_TOOL.test}`), content: () => templateFile('greeting', GREETING_TOOL.test, pkg) },
+  { name: 'Close agents’ MCP sessions on a new key and on quit: McpTransport.kt', write: source('main', 'localapi/McpTransport.kt'), content: () => localApiFile('McpTransport.kt', pkg) },
+  ...MCP_TESTS.map((file) => ({ name: `Test MCP's guards and sessions: ${file}`, write: source('test', `localapi/${file}`), content: () => localApiFile(file, pkg) })),
+  { name: 'Let only the API key reach MCP', edit: source('main', 'localapi/LocalApiSecurity.kt'), change: withMcpRule },
+  { name: 'Add Spring AI’s MCP server, for agents at /mcp', edit: 'build.gradle.kts', change: withMcpServer },
+  { name: 'Serve MCP over streamable HTTP at /mcp', edit: 'src/main/resources/application.properties', change: (text) => `${text.trimEnd()}\n${localApiFile('mcp.properties', pkg)}` },
 ]
 
 /** Whether [build], a root's own build, generates jOOQ with the plugin the wizard adds, whose task is `generateJooqClasses`. */
