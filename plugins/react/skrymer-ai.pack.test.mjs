@@ -212,6 +212,17 @@ test('the starter Vite config proxies /api/ to the host the backend is given, on
   assert.match(config, /"\/api\/": "http:\/\/127\.0\.0\.1:47001",/)
 })
 
+test('a backend wanting headers of the UI gets them from the dev server\'s proxy, which names the backend\'s own host', () => {
+  // Given a backend on 127.0.0.1:47001 whose dev profile expects a bearer token of the UI
+  const api = { host: '127.0.0.1', port: 47001, headers: { Authorization: 'Bearer dev-token' } }
+
+  // When the starter config is written
+  const config = pack.create.steps({ name: 'shop', api }).find(({ write }) => write === 'vite.config.ts').content()
+
+  // Then the proxy adds the header to each /api/ call, the target first, and sends the backend's host as Host, not the dev server's
+  assert.match(config, /"\/api\/": \{\n {8}target: "http:\/\/127\.0\.0\.1:47001",\n {8}changeOrigin: true,\n {8}headers: \{ Authorization: "Bearer dev-token" \},\n {6}\},/)
+})
+
 test('the starter Vite config proxies /api/ to an IPv6 host in brackets', () => {
   // Given a backend listening on the IPv6 loopback
   const steps = pack.create.steps({ name: 'shop', api: { host: '::1', port: 47001 } })

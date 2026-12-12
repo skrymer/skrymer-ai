@@ -3,6 +3,7 @@ import { createServer } from "node:net"
 import type { Failure } from "./failure.ts"
 import type { Running } from "./lifecycle.ts"
 import type { BackendMode } from "./settings.ts"
+import { SHELL_TOKEN_ENV, UI_TOKEN_ENV, type Tokens } from "./token.ts"
 
 /** The loopback address the backend binds, and nothing else: the shell is its only client. */
 export const LOOPBACK = "127.0.0.1"
@@ -71,10 +72,12 @@ type HealthWait = {
   progress?: (elapsedMs: number) => void
   failed?: () => string | null
   fetch?: typeof globalThis.fetch
+  /** The request's headers: the shell's token's, since health is behind a token as every /api path is. */
+  headers?: Record<string, string>
 }
 
 /**
- * Resolves once [url] answers UP, polling every [everyMs], each request dropped after
+ * Resolves once [url] answers UP, asked with [headers], polling every [everyMs], each request dropped after
  * [requestMs]; says it is still waiting through [progress] every [progressMs]; rejects after
  * [timeoutMs], or as soon as [failed] names why it never will, such as the backend having exited.
  */
@@ -88,6 +91,7 @@ export async function waitForHealth(
     progress = () => {},
     failed = () => null,
     fetch = globalThis.fetch,
+    headers = {},
   }: HealthWait = {}
 ): Promise<void> {
   const started = Date.now()
@@ -97,6 +101,7 @@ export async function waitForHealth(
     if (why) throw new Error(why)
     try {
       const response = await fetch(url, {
+        headers,
         signal: AbortSignal.timeout(requestMs),
       })
       if (response.ok && (await response.json()).status === "UP") return
@@ -117,18 +122,36 @@ export async function waitForHealth(
 }
 
 /**
+ * The backend's environment: the shell's own [env] less every SPRING_ variable, so a profile, a
+ * config location or JSON settings inherited from a terminal that ran just up can't change how the
+ * packaged backend runs, and with the launch's [tokens] (skrymer-ai ADR 0034).
+ */
+export function backendEnv(
+  env: NodeJS.ProcessEnv,
+  tokens: Tokens
+): NodeJS.ProcessEnv {
+  const kept = Object.fromEntries(
+    Object.entries(env).filter(([name]) => !name.startsWith("SPRING_"))
+  )
+  return { ...kept, [UI_TOKEN_ENV]: tokens.ui, [SHELL_TOKEN_ENV]: tokens.shell }
+}
+
+/**
  * Starts [java] with [args] as the leader of a process group of its own, so stopping it stops
- * anything it started too, its output piped to the shell, which logs it.
+ * anything it started too, its output piped to the shell, which logs it. The launch's [tokens] go
+ * in its environment, which only the user's own processes can read (/proc/<pid>/environ), and
+ * never on its command line, which `ps` shows every user (skrymer-ai ADR 0034).
  */
 export function spawnBackend(
   java: string,
   args: string[],
+  tokens: Tokens,
   start: typeof spawn = spawn
 ): ChildProcess {
   return start(java, args, {
     detached: true,
     stdio: ["ignore", "pipe", "pipe"],
-    env: process.env,
+    env: backendEnv(process.env, tokens),
   })
 }
 

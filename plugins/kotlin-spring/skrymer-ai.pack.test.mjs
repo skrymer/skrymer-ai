@@ -557,7 +557,8 @@ test('every dependency the wizard asks Initializr for is in its metadata', async
   const listed = new Set(metadata.dependencies.values.flatMap((group) => group.values.map(({ id }) => id)))
   // SQLite is no option, but a stack fixes it.
   const databases = [...pack.create.questions.find(({ key }) => key === 'database').options.map(({ value }) => value), 'sqlite']
-  const asked = databases.flatMap((database) => new URL(initializrUrl('shop', database, 'com.example')).searchParams.get('dependencies').split(','))
+  // A desktop stack's backend asks for Spring Security too.
+  const asked = databases.flatMap((database) => new URL(initializrUrl('shop', database, 'com.example', { localApi: true })).searchParams.get('dependencies').split(','))
 
   // Then Initializr lists each one, and the project type and Java version
   assert.deepEqual([...new Set(asked)].filter((id) => !listed.has(id)), [])
@@ -840,4 +841,97 @@ test('the backend-dev reference shows the SQLite block the wizard writes, word f
 
   // Then it is the wizard's
   assert.equal(shown, jooqBuild({ database: 'sqlite', pkg: 'com.acme.shop' }))
+})
+
+/** What a desktop stack asks of its backend's local API: the dev profile's fixed token and the dev server's origin. */
+const LOCAL_API = { devToken: 'dev-token', devShellToken: 'dev-shell-token', devOrigin: 'http://localhost:5173' }
+
+test('a stack asking for a local API gets Spring Security, its guards and the API key, in a package of their own, tested', () => {
+  // Given answers for a desktop stack's backend, my-shop in dev.skrymer on SQLite, with a local API
+  const steps = pack.create.steps({ name: 'my-shop', database: 'sqlite', group: 'dev.skrymer', localApi: LOCAL_API })
+
+  // When the wizard plans it
+  const query = new URL(steps[0].run.at(-1)).searchParams
+  const written = Object.fromEntries(steps.filter((step) => step.write).map((step) => [step.write, step.content()]))
+
+  // Then Initializr adds Spring Security and its test starter beside the rest
+  assert.ok(query.get('dependencies').split(',').includes('security'))
+  // And the guards, the credentials and the key's endpoint go in the app's localapi package, outside every architecture's layers
+  const main = 'src/main/kotlin/dev/skrymer/myshop/localapi'
+  for (const file of ['LocalApiSecurity.kt', 'LocalRequestFilter.kt', 'LocalCredentials.kt', 'Caller.kt', 'ApiKeys.kt', 'ApiKeyController.kt', 'LocalApiProperties.kt']) {
+    assert.match(written[`${main}/${file}`], /^package dev\.skrymer\.myshop\.localapi\n/, file)
+  }
+  assert.match(written[`${main}/ApiKeys.kt`], /^import dev\.skrymer\.myshop\.jooq\.tables\.references\.API_KEY$/m)
+  // And the tests, with the helper every endpoint's test sends its requests through, sit in the same package
+  for (const file of ['LocalApiSecurityTest.kt', 'LocalApiEnvironmentTest.kt', 'LocalCaller.kt']) {
+    assert.match(written[`src/test/kotlin/dev/skrymer/myshop/localapi/${file}`], /^package dev\.skrymer\.myshop\.localapi\n/, file)
+  }
+  assert.match(written['src/test/kotlin/dev/skrymer/myshop/localapi/LocalCaller.kt'], /^fun localCaller\(/m)
+  // And the key's table is the first migration, written before jOOQ's classes are generated from the migrations
+  assert.match(written['src/main/resources/db/migration/V1__api_key.sql'], /CREATE TABLE api_key \(/)
+  const order = (find) => steps.findIndex(find)
+  assert.ok(order((step) => step.write?.endsWith('V1__api_key.sql')) < order((step) => step.run?.includes('generateJooqClasses')))
+})
+
+test('the local API takes its tokens from the environment alone, and only the dev profile knows the fixed dev tokens and the dev server\'s origin', () => {
+  // Given a backend with a local API, on SQLite, whose test classpath already has its data directory
+  const steps = pack.create.steps({ name: 'shop', database: 'sqlite', group: 'dev.skrymer', localApi: LOCAL_API, properties: { 'server.port': 47123 } })
+
+  // When the wizard edits application.properties, and writes the dev profile's config and the tests' tokens
+  const edited = steps.filter((step) => step.edit === 'src/main/resources/application.properties').reduce((text, step) => step.change(text), 'spring.application.name=shop\n')
+  const dev = steps.find((step) => step.write === 'src/main/resources/config/application-dev.properties').content()
+  const tests = steps.find((step) => step.write === 'src/test/resources/test-local-api.properties').content()
+
+  // Then no properties file names a token, which the shell's environment variables set, outranking every file, the dev profile's too
+  assert.doesNotMatch(edited, /token=/)
+  assert.match(edited, /APP_LOCALAPI_UITOKEN/)
+  assert.match(edited, /APP_LOCALAPI_SHELLTOKEN/)
+  assert.match(edited, /^app\.local-api\.allowed-origins=app:\/\/app$/m)
+  // And the tests import their tokens beside their data directory, from a file only the test classpath has
+  assert.match(edited, /^spring\.config\.import=optional:classpath:test-data\.properties,optional:classpath:test-local-api\.properties$/m)
+  assert.match(tests, /^app\.local-api\.ui-token=test-ui-token$/m)
+  assert.match(tests, /^app\.local-api\.shell-token=test-shell-token$/m)
+  assert.match(edited, /^management\.endpoint\.health\.show-details=never$/m)
+  assert.match(edited, /^management\.endpoint\.health\.show-components=never$/m)
+  // And the stack's own properties still come last
+  assert.match(edited, /\nserver\.port=47123\n$/)
+  // And the dev profile, in a file of its own beside setup's, sets the fixed token and adds the dev server's origin
+  assert.match(dev, /^app\.local-api\.ui-token=dev-token$/m)
+  assert.match(dev, /^app\.local-api\.shell-token=dev-shell-token$/m)
+  assert.match(dev, /^app\.local-api\.allowed-origins=app:\/\/app,http:\/\/localhost:5173$/m)
+})
+
+test('the jar of a backend with a local API ships no dev profile, so no inherited profile can bring the dev tokens into a packaged app', () => {
+  // Given a backend with a local API
+  const steps = pack.create.steps({ name: 'shop', database: 'sqlite', group: 'dev.skrymer', localApi: LOCAL_API })
+
+  // When the wizard edits its build
+  const build = steps.filter((step) => step.edit === 'build.gradle.kts').reduce((text, step) => step.change(text), SQLITE_BUILD)
+
+  // Then bootJar leaves out the dev profile's config files, wherever they sit, and its seed migrations, but no package under dev/, such as dev.skrymer's classes
+  assert.match(build, /^tasks\.bootJar \{\n\texclude\("\*\*\/application-dev\.\*", "dev\/db\/migration\/\*\*"\)\n\}$/m)
+})
+
+test('a backend asking for no local API gets none of it', () => {
+  // Given a backend on SQLite with no local API, as any stack but the desktop's builds it
+  const steps = pack.create.steps({ name: 'shop', database: 'sqlite', group: 'dev.skrymer' })
+
+  // When the wizard plans it
+  const query = new URL(steps[0].run.at(-1)).searchParams
+
+  // Then no Spring Security, no localapi package and no migration is added
+  assert.ok(!query.get('dependencies').split(',').includes('security'))
+  assert.deepEqual(steps.filter((step) => /localapi|db\/migration|application-dev/.test(step.write ?? '')), [])
+})
+
+test('the local API\'s Kotlin keeps to detekt\'s line length, since the commit hook runs detekt on it', () => {
+  // Given each local API template
+  const dir = join(dirname(fileURLToPath(import.meta.url)), 'local-api')
+  const files = ['LocalApiSecurity.kt', 'LocalRequestFilter.kt', 'LocalCredentials.kt', 'Caller.kt', 'ApiKeys.kt', 'ApiKeyController.kt', 'LocalApiProperties.kt', 'LocalApiSecurityTest.kt', 'LocalApiEnvironmentTest.kt', 'LocalCaller.kt']
+
+  // When its lines are measured, its package placeholder filled
+  const long = files.flatMap((file) => readFileSync(join(dir, file), 'utf8').replaceAll('{{package}}', 'dev.skrymer.shop').split('\n').filter((line) => line.length > 120).map((line) => `${file}: ${line}`))
+
+  // Then none is longer than 120
+  assert.deepEqual(long, [])
 })

@@ -1,0 +1,4 @@
+schema_version: "1.1"
+name: desktop-dev-keeps-the-api-key-out-of-the-spa
+context:
+  scaffold_script: scaffold.sh

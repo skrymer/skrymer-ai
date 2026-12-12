@@ -10,6 +10,7 @@ import {
   stopBackend,
   waitForHealth,
 } from "../src/main/backend.ts"
+import { bearer, tokensFor } from "../src/main/token.ts"
 import { median, startedIn, startupArgs } from "./aot.ts"
 import { packageName, packagedApp } from "./packaged.ts"
 
@@ -55,10 +56,13 @@ async function start(cached: boolean) {
   const port = await freePort()
   let log = ""
   let ended: string | null = null
+  // Health is behind a token, as the app's shell asks for it with its own.
+  const tokens = tokensFor("spawn")
   const began = performance.now()
   const child = spawnBackend(
     java,
-    startupArgs({ jar, aotCache, dataDir, port, cached })
+    startupArgs({ jar, aotCache, dataDir, port, cached }),
+    tokens
   )
   current = child
   child.once("error", (error) => (ended = `java failed: ${error.message}`))
@@ -70,7 +74,11 @@ async function start(cached: boolean) {
   for (const stream of [child.stdout, child.stderr])
     stream?.on("data", (chunk) => (log += chunk))
   try {
-    await waitForHealth(healthUrl(port), { everyMs: 20, failed: () => ended })
+    await waitForHealth(healthUrl(port), {
+      everyMs: 20,
+      failed: () => ended,
+      headers: bearer(tokens.shell),
+    })
     return {
       health: Math.round(performance.now() - began),
       spring: startedIn(log),

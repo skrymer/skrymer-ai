@@ -1,17 +1,28 @@
 import {
   app,
   BrowserWindow,
+  clipboard,
   ipcMain,
+  Menu,
   net,
   protocol,
   session,
   type IpcMainEvent,
+  type IpcMainInvokeEvent,
   type Session,
 } from "electron"
 import type { ChildProcess } from "node:child_process"
 import { existsSync, readdirSync, statSync } from "node:fs"
 import { readFile } from "node:fs/promises"
 import { join } from "node:path"
+import {
+  API_KEY_ORIGIN,
+  API_KEY_URL,
+  apiKeyPage,
+  apiKeyStatus,
+  fromApiKeyPage,
+  generateApiKey,
+} from "./apikey.ts"
 import {
   closed,
   healthUrl,
@@ -26,7 +37,6 @@ import {
   waitForHealth,
 } from "./backend.ts"
 import {
-  FAILURE_CSP,
   FAILURE_ORIGIN,
   FAILURE_URL,
   StartupFailure,
@@ -35,16 +45,21 @@ import {
   portTakenFailure,
   type Failure,
 } from "./failure.ts"
-import { lifecycle, shownWindow, type Running } from "./lifecycle.ts"
+import { lifecycle, type Running } from "./lifecycle.ts"
 import { LogTail, RotatingLog } from "./log.ts"
+import { menuTemplate } from "./menu.ts"
+import { PAGE_CSP } from "./page.ts"
 import {
   APP_ORIGIN,
   SCHEME,
   assetPath,
   contentType,
+  forwardHeaders,
   forwardUrl,
   isApiCall,
+  isAuthCall,
 } from "./protocol.ts"
+import { COPY, GENERATE, STATUS } from "../preload/apikey-page.ts"
 import { QUIT, RESTART } from "../preload/buttons.ts"
 import { cspFor, guardContents, webPreferences } from "./security.ts"
 import {
@@ -54,6 +69,8 @@ import {
   settingsFrom,
   type Settings,
 } from "./settings.ts"
+import { bearer, tokensFor, type Tokens } from "./token.ts"
+import { Windows } from "./windows.ts"
 
 // app:// is a standard, secure scheme, so the SPA gets an origin of its own, fetch, and relative
 // /api calls (https://www.electronjs.org/docs/latest/api/protocol#protocolregisterschemesasprivilegedcustomschemes).
@@ -72,9 +89,16 @@ const SPLASH = `data:text/html;charset=utf-8,${encodeURIComponent(
 /** How many of the backend's last log lines the failure page shows. */
 const TAIL_LINES = 60
 
-let splash: BrowserWindow | null = null
-let main: BrowserWindow | null = null
-let failed: BrowserWindow | null = null
+/** The splash, main and failure windows, and the API key window, which closes with the main one. */
+const windows = new Windows<BrowserWindow>()
+/** The key the API key window showed, which Copy copies and closing the window forgets. */
+let shownKey: string | null = null
+/**
+ * The tokens of the backend this launch runs or attaches to (skrymer-ai ADR 0034): the shell adds
+ * the UI's to each API call it forwards for the renderer and keeps its own for its own calls, and
+ * the renderer never sees either.
+ */
+let tokens: Tokens = { ui: "", shell: "" }
 /** The settings, resolved at each launch, before its windows open. */
 let current: Settings | null = null
 /** The page the failure window shows, served from app://failure. */
@@ -138,22 +162,35 @@ app.on("web-contents-created", (_event, contents) =>
   guardContents(contents, current?.devUrl ?? null)
 )
 
-/** Serves the failure page from app://failure, and the built SPA from app://app, forwarding its /api calls to the backend. */
+/**
+ * Serves the failure page from app://failure, the API key page from app://api-key, and the built
+ * SPA from app://app, forwarding its /api calls to the backend with the UI token, but never those
+ * for the API key's endpoints: the backend refuses the UI token there anyway, and only the API key
+ * window reaches them, through the main process, with the shell's own.
+ */
 function serveApp() {
   protocol.handle(SCHEME, async (request) => {
     if (request.url.startsWith(FAILURE_URL))
       return new Response(failureHtml, {
         headers: {
           "Content-Type": "text/html; charset=utf-8",
-          "Content-Security-Policy": FAILURE_CSP,
+          "Content-Security-Policy": PAGE_CSP,
+        },
+      })
+    if (request.url.startsWith(API_KEY_URL))
+      return new Response(apiKeyPage(app.getName()), {
+        headers: {
+          "Content-Type": "text/html; charset=utf-8",
+          "Content-Security-Policy": PAGE_CSP,
         },
       })
     if (!current) return new Response("Not found", { status: 404 })
     if (isApiCall(request.url)) {
-      // #249 adds the per-launch token here.
+      if (isAuthCall(request.url))
+        return new Response("Forbidden", { status: 403 })
       return net.fetch(forwardUrl(request.url, current.port), {
         method: request.method,
-        headers: request.headers,
+        headers: forwardHeaders(request.headers, tokens.ui),
         body: request.body,
         duplex: "half",
       } as RequestInit)
@@ -190,28 +227,25 @@ function window(options: { show: boolean; preload?: string; large: boolean }) {
 const preload = (name: string) =>
   join(import.meta.dirname, `../preload/${name}.cjs`)
 
-/** Closes every window but [keep]: each screen opens its own before the last closes, so the app never has none. */
-function closeAllBut(keep: BrowserWindow | null) {
-  for (const other of [splash, main, failed])
-    if (other && other !== keep && !other.isDestroyed()) other.destroy()
-  splash = keep === splash ? splash : null
-  main = keep === main ? main : null
-  failed = keep === failed ? failed : null
-}
-
+// Each screen opens its own window before the last closes, so the app never has none; the API key
+// window goes with every screen change.
 const screens = {
   splash() {
     const next = window({ show: true, large: false })
     void next.loadURL(SPLASH)
-    closeAllBut(null)
-    splash = next
+    windows.closeAllBut(null)
+    windows.set("splash", next)
   },
   async main() {
     const next = window({ show: false, preload: preload("index"), large: true })
-    main = next
+    windows.set("main", next)
+    // Closing the main window closes the API key window too, so window-all-closed quits the app.
+    next.once("closed", () => {
+      if (windows.get("main") === null) windows.closed("main")
+    })
     next.once("ready-to-show", () => {
       next.show()
-      closeAllBut(next)
+      windows.closeAllBut(next)
     })
     await next.loadURL(current?.devUrl ?? `${APP_ORIGIN}/`)
   },
@@ -234,9 +268,30 @@ const screens = {
       large: true,
     })
     void next.loadURL(FAILURE_URL)
-    closeAllBut(null)
-    failed = next
+    windows.closeAllBut(null)
+    windows.set("failed", next)
   },
+}
+
+/** Opens the API key window, or brings it forward when it is open already. */
+function openApiKey() {
+  const open = windows.get("keys")
+  if (open) return open.focus()
+  const next = new BrowserWindow({
+    width: 560,
+    height: 380,
+    title: `${app.getName()}: API key`,
+    webPreferences: webPreferences({
+      preload: preload("api-key"),
+      dev: current?.devUrl != null,
+    }),
+  })
+  windows.set("keys", next)
+  next.once("closed", () => {
+    if (windows.get("keys") === null) windows.closed("keys")
+    shownKey = null
+  })
+  void next.loadURL(API_KEY_URL)
 }
 
 /** Passes [child]'s output to its launch's [log], the failure page's [tail] and the shell's console. */
@@ -276,6 +331,7 @@ async function start(signal: AbortSignal): Promise<Running> {
   tail = new LogTail(TAIL_LINES)
   current = null
   const resolved = settings()
+  tokens = tokensFor(resolved.mode)
   current = resolved
   const url = healthUrl(resolved.port)
   const progress = (elapsed: number) =>
@@ -288,6 +344,7 @@ async function start(signal: AbortSignal): Promise<Running> {
       ...healthWaitFor("attach"),
       failed: quitting,
       progress,
+      headers: bearer(tokens.shell),
     })
     return attached
   }
@@ -300,7 +357,7 @@ async function start(signal: AbortSignal): Promise<Running> {
   log.write(
     `--- ${new Date().toISOString()} ${resolved.java} ${javaArgs(resolved).join(" ")}\n`
   )
-  const child = spawnBackend(resolved.java, javaArgs(resolved))
+  const child = spawnBackend(resolved.java, javaArgs(resolved), tokens)
   killOnExit(child)
   capture(child, log, tail)
   const ended = closed(child)
@@ -316,6 +373,7 @@ async function start(signal: AbortSignal): Promise<Running> {
       ...healthWaitFor("spawn"),
       failed: () => quitting() ?? (spawnError ? spawnError.message : exited),
       progress,
+      headers: bearer(tokens.shell),
     })
   } catch (error) {
     await stopBackend(child)
@@ -334,10 +392,7 @@ const life = lifecycle({ screens, start })
 
 /** Acts on [event] only when it came from the failure page (https://www.electronjs.org/docs/latest/tutorial/security#17-validate-the-sender-of-all-ipc-messages). */
 const fromFailure = (event: IpcMainEvent) =>
-  fromFailurePage(
-    event,
-    failed && !failed.isDestroyed() ? failed.webContents : null
-  )
+  fromFailurePage(event, windows.get("failed")?.webContents ?? null)
 
 ipcMain.on(RESTART, (event) => {
   if (!fromFailure(event))
@@ -349,6 +404,35 @@ ipcMain.on(QUIT, (event) => {
   if (!fromFailure(event))
     return say(`Ignored ${QUIT} from outside ${FAILURE_ORIGIN}`)
   app.quit()
+})
+
+/** Acts on [event] only when it came from the API key page, the window open. */
+function fromKeyPage(event: IpcMainInvokeEvent, channel: string) {
+  if (fromApiKeyPage(event, windows.get("keys")?.webContents ?? null)) return
+  say(`Refused ${channel} from outside ${API_KEY_ORIGIN}`)
+  throw new Error(`${channel} is answered only for the API key window`)
+}
+
+/** The running backend's port, else a failure the API key page shows. */
+function backendPort() {
+  if (!current) throw new Error("the backend isn't running")
+  return current.port
+}
+
+ipcMain.handle(STATUS, (event) => {
+  fromKeyPage(event, STATUS)
+  return apiKeyStatus(backendPort(), tokens.shell)
+})
+ipcMain.handle(GENERATE, async (event) => {
+  fromKeyPage(event, GENERATE)
+  const made = await generateApiKey(backendPort(), tokens.shell)
+  say(`Generated the API key starting ${made.prefix}`)
+  shownKey = made.key
+  return made
+})
+ipcMain.handle(COPY, (event) => {
+  fromKeyPage(event, COPY)
+  if (shownKey) clipboard.writeText(shownKey)
 })
 
 /**
@@ -379,7 +463,7 @@ if (!app.requestSingleInstanceLock()) {
 } else {
   app.on("second-instance", () => {
     // The main window is hidden until it is ready to show, behind the splash.
-    const shown = shownWindow([failed, main, splash])
+    const shown = windows.shown()
     if (!shown) return
     say("A second launch focused the running window")
     if (shown.isMinimized()) shown.restore()
@@ -390,6 +474,11 @@ if (!app.requestSingleInstanceLock()) {
   app.whenReady().then(() => {
     harden(session.defaultSession)
     serveApp()
+    Menu.setApplicationMenu(
+      Menu.buildFromTemplate(
+        menuTemplate({ openApiKey, mac: process.platform === "darwin" })
+      )
+    )
     return life.launch()
   })
 }

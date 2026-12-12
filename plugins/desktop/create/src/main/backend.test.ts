@@ -4,6 +4,7 @@ import { createServer, type Socket } from "node:net"
 import { describe, expect, it, vi } from "vitest"
 import {
   SHUTDOWN_GRACE_MS,
+  backendEnv,
   healthUrl,
   healthWaitFor,
   javaArgs,
@@ -114,6 +115,25 @@ describe("waiting for the backend", () => {
     await expect(waited).resolves.toBeUndefined()
   })
 
+  it("asks with the headers it is given, the UI token among them", async () => {
+    // Given a backend answering UP, and the requests it gets recorded
+    const asked: RequestInit[] = []
+    const fetch = (async (_: string, init: RequestInit) => (
+      asked.push(init),
+      new Response(JSON.stringify({ status: "UP" }))
+    )) as unknown as typeof globalThis.fetch
+
+    // When the shell waits for it with its token
+    await waitForHealth("http://x/", {
+      everyMs: 1,
+      fetch,
+      headers: { Authorization: "Bearer t" },
+    })
+
+    // Then the request carried the token
+    expect(asked[0]!.headers).toEqual({ Authorization: "Bearer t" })
+  })
+
   it("stops with the reason as soon as the backend can't become healthy, and after the timeout", async () => {
     // Given a backend that never answers, once having exited
     const fetch = answering(new Error("ECONNREFUSED"))
@@ -191,6 +211,7 @@ describe("starting the backend", () => {
     spawnBackend(
       "java",
       javaArgs({ jar: "/a.jar", port: 1, dataDir: "/data" }),
+      { ui: "ui", shell: "shell" },
       fake
     )
 
@@ -199,6 +220,56 @@ describe("starting the backend", () => {
     expect(Object.keys(spawned[0]!.options.env ?? {})).not.toContain(
       "APP_DATADIR"
     )
+  })
+
+  it("passes it the launch's tokens in its environment, never on its command line, where ps shows them", () => {
+    // Given a stand-in for spawn, and the shell's own environment
+    const spawned: { args: string[]; options: SpawnOptions }[] = []
+    const fake = ((_: string, args: string[], options: SpawnOptions) => (
+      spawned.push({ args, options }),
+      {}
+    )) as unknown as typeof import("node:child_process").spawn
+    process.env.DESKTOP_TEST_INHERITED = "kept"
+
+    // When the backend is spawned with its tokens
+    spawnBackend(
+      "java",
+      javaArgs({ jar: "/a.jar", port: 1, dataDir: "/data" }),
+      { ui: "s3cret-ui", shell: "s3cret-shell" },
+      fake
+    )
+    delete process.env.DESKTOP_TEST_INHERITED
+
+    // Then each token is in the variable Spring binds to its property, beside the shell's own environment, and in no argument
+    const { args, options } = spawned[0]!
+    expect(options.env?.APP_LOCALAPI_UITOKEN).toBe("s3cret-ui")
+    expect(options.env?.APP_LOCALAPI_SHELLTOKEN).toBe("s3cret-shell")
+    expect(options.env?.DESKTOP_TEST_INHERITED).toBe("kept")
+    expect(args.join(" ")).not.toMatch(/s3cret/)
+  })
+
+  it("passes on none of Spring's settings from the shell's environment, so an inherited dev profile can't run", () => {
+    // Given an environment with the dev profile active and Spring settings in JSON, as a terminal that ran just up might have
+    const env = backendEnv(
+      {
+        PATH: "/usr/bin",
+        SPRING_PROFILES_ACTIVE: "dev",
+        SPRING_APPLICATION_JSON: '{"app":{"local-api":{"ui-token":"x"}}}',
+        SPRING_CONFIG_ADDITIONAL_LOCATION: "/tmp/evil/",
+        APP_LOCALAPI_UITOKEN: "inherited",
+      },
+      { ui: "random-ui", shell: "random-shell" }
+    )
+
+    // When the backend's environment is read
+
+    // Then no SPRING_ variable is left, the tokens are the launch's, and the rest is kept
+    expect(
+      Object.keys(env).filter((name) => name.startsWith("SPRING_"))
+    ).toEqual([])
+    expect(env.APP_LOCALAPI_UITOKEN).toBe("random-ui")
+    expect(env.APP_LOCALAPI_SHELLTOKEN).toBe("random-shell")
+    expect(env.PATH).toBe("/usr/bin")
   })
 
   it("pipes its output, so the shell can log it", () => {
@@ -210,7 +281,7 @@ describe("starting the backend", () => {
     )) as unknown as typeof import("node:child_process").spawn
 
     // When the backend is spawned
-    spawnBackend("java", [], fake)
+    spawnBackend("java", [], { ui: "ui", shell: "shell" }, fake)
 
     // Then its stdin is closed and its stdout and stderr piped to the shell
     expect(spawned[0]!.stdio).toEqual(["ignore", "pipe", "pipe"])
