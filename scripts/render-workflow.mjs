@@ -2,7 +2,8 @@
 /**
  * Renders the workflow and the container files `/core:setup` generates for a fixture project with
  * every pack's stack (a Spring Boot root, a React app with Playwright on pnpm, and a desktop shell) into `<out>`:
- * `.github/workflows/skrymer-ai.yml`, so CI can lint it with actionlint and zizmor, and each
+ * `.github/workflows/skrymer-ai.yml` and the desktop shell's `.github/workflows/skrymer-ai.release.yml`, so
+ * CI can lint them with actionlint and zizmor, and each
  * Dockerfile, `.dockerignore` and compose file, so CI can check the compose files with
  * `docker compose config`, with `prod.env` giving each variable the production overlay requires a
  * placeholder.
@@ -53,13 +54,15 @@ try {
   const plan = JSON.parse(execFileSync('node', [SETUP, 'plan', '--json'], { cwd: project, encoding: 'utf8' }))
   const workflow = plan.changes.find(({ path }) => path === join('.github', 'workflows', 'skrymer-ai.yml'))
   if (!workflow) throw new Error('setup planned no workflow for the fixture')
+  const release = plan.changes.find(({ path }) => path === join('.github', 'workflows', 'skrymer-ai.release.yml'))
+  if (!release) throw new Error('setup planned no release workflow for the fixture')
   const containers = plan.changes.filter(({ path }) => /(?:^|\/)(?:Dockerfile|\.dockerignore|compose[^/]*\.yaml)$/.test(path))
   if (!containers.some(({ path }) => path === 'compose.yaml')) throw new Error('setup planned no compose file for the fixture')
   const prod = containers.find(({ path }) => path === 'compose.prod.yaml')
   if (!prod) throw new Error('setup planned no production overlay for the fixture')
   const required = [...new Set([...prod.after.matchAll(/\$\{(\w+):\?/g)].map(([, name]) => name))]
   const env = { path: 'prod.env', after: required.map((name) => `${name}=placeholder`).join('\n') + '\n' }
-  for (const { path, after } of [workflow, ...containers, env]) {
+  for (const { path, after } of [workflow, release, ...containers, env]) {
     mkdirSync(dirname(join(out, path)), { recursive: true })
     writeFileSync(join(out, path), after)
     process.stdout.write(`${join(out, path)}\n`)

@@ -201,11 +201,11 @@ export function nodeToolchain(root, rootDir, topDir) {
     /**
      * The GitHub Actions steps that install the dependencies, after the job's mise step has
      * installed Node and the package manager: a cache of the manager's store keyed on the lockfile,
-     * when there is one, then the install.
+     * when there is one and [cache] isn't false, as a release build's isn't, then the install.
      */
-    ci: () => {
+    ci: ({ cache = true } = {}) => {
       const { manager, major, lockfile } = facts()
-      return [...(lockfile ? storeCache(manager, major, lockfile) : []), { run: INSTALLS[manager]({ lockfile, major }) }]
+      return [...(lockfile && cache ? storeCache(manager, major, lockfile) : []), { run: INSTALLS[manager]({ lockfile, major }) }]
     },
   }
 }

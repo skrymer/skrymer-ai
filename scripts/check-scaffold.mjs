@@ -11,7 +11,8 @@
  *
  * Under CI (`CI` set), each pack's own CI `run` steps go first in its root, through the root's
  * toolchain as setup's workflow runs them, such as Playwright's browser install with its system
- * packages. Each command's output streams as it runs. A failure is a GitHub annotation naming the
+ * packages, and its `run` steps after the check (`ciAfter`) follow the checks, such as the desktop
+ * shell's installers, built and smoked. Each command's output streams as it runs. A failure is a GitHub annotation naming the
  * stacks and the step, the wizard's own or the check's, so the job's summary says what broke.
  */
 
@@ -127,12 +128,18 @@ export function imageBuilds(workflow) {
 /** A YAML scalar as setup writes one: plain, or double-quoted as JSON. */
 const scalarValue = (text) => (text.startsWith('"') ? JSON.parse(text) : text)
 
-/** The commands to run before [pack]'s checks in [root] of [projectDir]: under CI, its own CI `run` steps, as its toolchain runs them. */
-async function prepFor(pack, root, projectDir) {
-  if (!process.env.CI) return []
+/**
+ * The commands [pack]'s CI job runs in [root] of [projectDir] around its checks: under CI, the `run`
+ * steps its `ci` takes before them (`before`) and its `ciAfter` after them (`after`), as its toolchain
+ * runs them; none otherwise.
+ */
+async function stepsFor(pack, root, projectDir) {
+  if (!process.env.CI) return { before: [], after: [] }
   const fragment = await loadPack(packDir(PLUGIN_ROOT, pack))
   const chain = TOOLCHAINS[fragment.toolchain]?.at(root, join(projectDir, root), projectDir)
-  return (fragment.ci?.(root, readIn(join(projectDir, root))) ?? []).filter((step) => Array.isArray(step.run)).map((step) => (chain ? chain.command(step.run) : step.run))
+  const read = readIn(join(projectDir, root))
+  const runs = (steps = []) => steps.filter((step) => Array.isArray(step.run)).map((step) => (chain ? chain.command(step.run) : step.run))
+  return { before: runs(fragment.ci?.(root, read)), after: runs(fragment.ciAfter?.(root, read)) }
 }
 
 /** Scaffolds what [scaffoldFile] describes in [projectDir] and checks it; returns the annotations of what failed, empty when all passed. */
@@ -158,7 +165,8 @@ export async function checkScaffold(scaffoldFile, projectDir) {
   if (missing.length) return [annotation(stacks, 'the config', `no check runs for ${missing.join(', ')}`)]
   for (const { pack, root, run: commands } of config.check) {
     const where = `${pack} in ${root || '.'}`
-    for (const command of [...(await prepFor(pack, root, projectDir)), ...commands]) {
+    const { before, after } = await stepsFor(pack, root, projectDir)
+    for (const command of [...before, ...commands, ...after]) {
       process.stdout.write(`\n▶ ${where}: ${command.join(' ')}\n`)
       if ((await run(command, join(projectDir, root))).status !== 0) return [annotation(stacks, where, `${command.join(' ')} failed`)]
     }

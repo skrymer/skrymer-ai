@@ -21,7 +21,7 @@ const runs = Number(process.argv[2] ?? 5)
 const app = packagedApp(packageName(), process.platform)
 if (!app)
   throw new Error(
-    "startup measures the packaged app's bundled runtime and AOT cache, and the app is packaged on Linux only for now (#259)"
+    "startup measures the packaged app's bundled runtime and AOT cache, and the app is packaged for Linux only"
   )
 const { resources } = app
 const java = join(resources, "runtime", "bin", "java")

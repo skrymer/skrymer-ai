@@ -1,5 +1,6 @@
-# How electron-builder packages the app (https://www.electron.build/configuration), skrymer-ai ADR 0032.
-# `pnpm package --dir` packs it into dist/linux-unpacked, which the e2e tests drive.
+# How electron-builder packages the app (https://www.electron.build/configuration), skrymer-ai ADR 0032 and 0033.
+# `pnpm package --dir` packs it into dist/linux-unpacked, which the e2e tests drive; `pnpm package` then
+# builds the AppImage and the deb from that folder (scripts/installers.ts).
 
 directories:
   output: dist
@@ -31,5 +32,21 @@ afterPack: ./scripts/after-pack.ts
 # launch needs (https://playwright.dev/docs/api/class-electron).
 
 linux:
-  # The unpacked app only, for now.
-  target: dir
+  # The installers a v tag releases: an AppImage, which runs anywhere once made executable, and a deb.
+  target:
+    - AppImage
+    - deb
+
+deb:
+  # xz, the default, written out: the smallest deb of the three fpm offers. For the scaffold, xz gave 194 MB
+  # in 73 s, gz 235 MB in 71 s, and zst 297 MB in 7 s; a download is smaller for every user, a build is
+  # slower once. Its description, author email and homepage come from package.json; without them the deb
+  # fails to build.
+  compression: xz
+
+# The static AppImage runtime, which needs no libfuse2 on the user's machine, where electron-builder 26's
+# default legacy one does, and Ubuntu ships without it since 22.04 (https://github.com/AppImage/type2-runtime,
+# https://docs.appimage.org/user-guide/troubleshooting/fuse.html). 1.0.3 is the newest appimage toolset
+# electron-builder 26.18 offers (`ToolsetConfig` in app-builder-lib's scheme.json).
+toolsets:
+  appimage: "1.0.3"

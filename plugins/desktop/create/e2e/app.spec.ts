@@ -52,8 +52,8 @@ const alive = (pid: number) => {
 /**
  * The app under test: the packaged app `pnpm test:e2e` packs into dist/, or DESKTOP_E2E_EXECUTABLE's,
  * with its resources, where the bundled runtime, the backend and the SPA are; or, off Linux, where
- * the app isn't packaged yet (#259), the unpackaged built app. The tests never change the app's
- * files, so they also run against an installed, read-only one.
+ * the app isn't packaged (it ships for Linux only), the unpackaged built app. The tests never change
+ * the app's files, so they also run against an installed, read-only one.
  */
 const root = join(import.meta.dirname, "..")
 const subject = appUnderTest({
@@ -356,9 +356,7 @@ const DISPLAY_ENV = [
 ]
 
 test("the packaged app runs its backend on the runtime it bundles, with the AOT cache, never on a Java of the machine's", async () => {
-  onlyPackaged(
-    "the app is packaged on Linux only for now (#259), and /proc is Linux's"
-  )
+  onlyPackaged("the app is packaged for Linux only, and /proc is Linux's")
   // Given a PATH holding only a decoy java, which fails and leaves a mark, and JAVA_HOME naming no folder
   const dirs = folders()
   const bin = join(dirs.root, "bin")
@@ -402,7 +400,7 @@ test("the packaged app runs its backend on the runtime it bundles, with the AOT 
 })
 
 test("the bundled runtime formats in the user's language, with the locale data jdeps can't see", () => {
-  onlyPackaged("the app is packaged on Linux only for now (#259)")
+  onlyPackaged("the app is packaged for Linux only")
   // Given the bundled runtime, and a Danish user
   const java = join(resources(), "runtime", "bin", "java")
 

@@ -137,7 +137,7 @@ see under xvfb. The backend's output goes to `backend.log`, and the shell's even
   mode: the shell starts the backend on the bundled runtime and stops it on quit. Use it to try
   anything about the child process, the failure window or the logs.
 - In `desktop/`, `pnpm test` runs the unit tests, and `pnpm test:e2e` packages the app and drives
-  it with Playwright's `_electron`, under `xvfb-run` on a Linux machine with no display. Off Linux,
-  until #259, both run the unpackaged built app on the machine's JDK, and say so.
+  it with Playwright's `_electron`, under `xvfb-run` on a Linux machine with no display. The app
+  ships for Linux only: off it, both run the unpackaged built app on the machine's JDK, and say so.
 - A backend change follows `kotlin-spring:backend-dev`, and an SPA change `react:frontend-dev`. A
   feature that spans both is still two changes, each test-first in its own root.

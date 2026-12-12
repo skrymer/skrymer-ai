@@ -227,6 +227,48 @@ test('the CI job caches the Electron and electron-builder downloads packaging ne
   assert.equal(top.with.key, "electron-${{ runner.os }}-${{ hashFiles('pnpm-lock.yaml') }}")
 })
 
+test('the shell releases its AppImage and deb, packaged on Ubuntu 24.04 with no cache, its version read from package.json', () => {
+  // Given the shell in desktop/, and a package.json at version 1.2.3
+  const release = pack.release('desktop', () => null)
+  const dir = tempDir('desktop-version-')
+  writeFileSync(join(dir, 'package.json'), JSON.stringify({ version: '1.2.3', type: 'module' }))
+
+  // When the release's version command runs in it
+  const [command, ...args] = release.version
+  const printed = spawnSync(command, args, { cwd: dir, encoding: 'utf8' }).stdout.trim()
+
+  // Then it prints 1.2.3, Gradle reads no cache, pnpm package builds the installers, and both are the artifacts
+  assert.equal(printed, '1.2.3')
+  assert.equal(release.runsOn, 'ubuntu-24.04')
+  assert.deepEqual(release.steps, [{ uses: 'gradle/actions/setup-gradle', with: { 'cache-disabled': true } }, { run: ['pnpm', 'package'] }])
+  assert.deepEqual(release.artifacts, ['dist/*.AppImage', 'dist/*.deb'])
+})
+
+test('the CI job builds the installers from the app the e2e tests drove, then smokes them, before keeping a failed run\'s report', () => {
+  // Given the shell in desktop/
+
+  // When its steps after the check are worked out
+  const after = pack.ciAfter('desktop', () => null)
+
+  // Then the installers are built from the packed app, smoked, and the report is kept on failure
+  assert.deepEqual(after.slice(0, 2), [{ run: ['pnpm', 'package', '--prepackaged'] }, { run: ['pnpm', 'smoke'] }])
+  assert.equal(after.at(-1).uses, 'actions/upload-artifact')
+})
+
+test('the shell\'s package.json carries what a deb needs: a description, and an author with an email and a homepage', () => {
+  // Given an author as git names one, and none
+
+  // When the package.json is written with each
+  const [named, unnamed] = [{ name: 'Ada', email: 'ada@example.com' }, {}].map((author) => JSON.parse(packageJson('shop', author)))
+
+  // Then each has a description, an author with an email, the given one or a placeholder saying to set it, and a homepage, and smoke is a script
+  assert.equal(named.description, 'shop, a desktop app')
+  assert.deepEqual(named.author, { name: 'Ada', email: 'ada@example.com' })
+  assert.deepEqual(unnamed.author, { name: 'shop', email: 'set-your-email@example.com' })
+  assert.match(named.homepage, /^https:\/\//)
+  assert.equal(named.scripts.smoke, 'node scripts/smoke.ts')
+})
+
 /** The scaffold's own files setup's desktop checks read, as the wizard writes them for port 47123. */
 const SHELL = {
   'desktop/package.json': '{}',
@@ -361,4 +403,38 @@ test('every starter file under create/ is written into the shell', () => {
 
   // Then each file has a step writing it, under its own name or, for a dotfile, the dotted one
   for (const file of files) assert.ok(written.includes(`Write ${file}`) || written.includes(`Write .${file}`), file)
+})
+
+test('the shell\'s homepage is the GitHub repository the wizard creates, under the login it already looked up, without asking gh again', () => {
+  // Given gh standing in to leave a mark when called, and the login the wizard looked up
+  const dir = tempDir('desktop-gh-')
+  writeFileSync(join(dir, 'gh'), `#!/bin/sh\ntouch ${join(dir, 'called')}\necho octo\n`, { mode: 0o755 })
+  const path = process.env.PATH
+  process.env.PATH = `${dir}:${path}`
+
+  // When the wizard plans a desktop app with a private repository, and one with none, and writes each package.json
+  const homepage = (github) => {
+    const write = plan(tempDir('desktop-home-'), desktop({ github }), installed, '', java25, { login: 'ada' }).find(({ name, root }) => name === 'Write package.json' && root === 'desktop')
+    return JSON.parse(write.content()).homepage
+  }
+  let pages
+  try {
+    pages = [homepage('private'), homepage('no')]
+  } finally {
+    process.env.PATH = path
+  }
+
+  // Then the repository's homepage is under the login given, the local app's a placeholder, and gh was never run
+  assert.deepEqual(pages, ['https://github.com/ada/shop', 'https://example.com/shop'])
+  assert.equal(readdirSync(dir).includes('called'), false)
+})
+
+test('the shell\'s CI job has 45 minutes, as it packages the app, builds both installers and drives the e2e tests three times', () => {
+  // Given the desktop pack, whose job took about 8 minutes on GitHub's runner
+
+  // When its check job's minutes are read
+  const minutes = pack.ciTimeoutMinutes
+
+  // Then it has 45, five times what it took
+  assert.equal(minutes, 45)
 })

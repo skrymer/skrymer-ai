@@ -16,6 +16,13 @@ import {
   UNPACKAGED_NOTE,
 } from "./packaged.ts"
 import { FLOOR, jdkMajor, runtimeModules } from "./runtime.ts"
+import {
+  builderRuns,
+  debMode,
+  installersIn,
+  sandboxRestriction,
+  smokedExecutables,
+} from "./installers.ts"
 
 describe("the bundled runtime's modules", () => {
   it("are jdeps' JDK modules and the floor, each once and sorted, leaving out the app's own modules jdeps names", () => {
@@ -143,7 +150,7 @@ describe("the AOT cache", () => {
 })
 
 describe("the packaged app", () => {
-  it("is none off Linux, where the app isn't packaged yet (#259)", () => {
+  it("is none off Linux, where the app isn't packaged: it ships for Linux only", () => {
     // Given the shell's package name
 
     // When the packaged app is found on a Mac
@@ -241,9 +248,9 @@ describe("the app the end-to-end tests drive", () => {
     })
     const build = buildFor({}, "darwin")
 
-    // Then it is the built app, every part built, with the note naming #259
+    // Then it is the built app, every part built, with the note saying the app is packaged for Linux only
     expect(app).toEqual({ packaged: false, note: UNPACKAGED_NOTE })
-    expect(UNPACKAGED_NOTE).toMatch(/#259/)
+    expect(UNPACKAGED_NOTE).toMatch(/packaged for Linux only/)
     expect(build).toEqual(["scripts/build-all.ts"])
   })
 })
@@ -262,5 +269,149 @@ describe("the afterPack hook", () => {
     expect(same).not.toThrow()
     expect(arm).toThrow(/an arm64 app is packaged on arm64, not x64/)
     expect(mac).toThrow(/a darwin app is packaged on darwin/)
+  })
+})
+
+describe("the installers", () => {
+  it("are built by building every part and packing the app once, which trains its cache, then building the AppImage and the deb from it, the AppImage's stage hard-linked so the jars keep their times", () => {
+    // Given no arguments, as `pnpm package` and the release run it
+
+    // When the package's plan is worked out
+    const plan = builderRuns([])
+
+    // Then every part is built, the app packed into dist/linux-unpacked, then the installers built from it with hard links
+    expect(plan).toEqual({
+      build: true,
+      runs: [
+        { args: ["--dir"], env: {} },
+        {
+          args: ["--prepackaged", "dist/linux-unpacked"],
+          env: { USE_HARD_LINKS: "true" },
+        },
+      ],
+    })
+  })
+
+  it("are left out by --dir, which builds and packs the app alone, and built alone by --prepackaged, from the app already packed, with nothing built", () => {
+    // Given --dir, as the e2e tests package, and --prepackaged, as CI builds the installers after them
+
+    // When the package's plan is worked out for each
+    const [dir, prepackaged] = [
+      builderRuns(["--dir"]),
+      builderRuns(["--prepackaged"]),
+    ]
+
+    // Then --dir builds and packs only, and --prepackaged builds nothing and makes only the installers
+    expect(dir.build).toBe(true)
+    expect(dir.runs.map(({ args }) => args)).toEqual([["--dir"]])
+    expect(prepackaged.build).toBe(false)
+    expect(prepackaged.runs.map(({ args }) => args)).toEqual([
+      ["--prepackaged", "dist/linux-unpacked"],
+    ])
+  })
+
+  it("refuse --dir with --prepackaged, which ask for opposite halves, and a folder after --prepackaged, which always builds from dist/linux-unpacked", () => {
+    // Given both flags, and --prepackaged with a folder, as electron-builder's own flag takes one
+
+    // When the package's plan is worked out for each
+    const both = () => builderRuns(["--dir", "--prepackaged"])
+    const folder = () => builderRuns(["--prepackaged", "out/app"])
+
+    // Then each is refused, saying why
+    expect(both).toThrow(
+      /--dir packs the app without the installers, and --prepackaged builds the installers without packing it: pass one/
+    )
+    expect(folder).toThrow(
+      /--prepackaged takes no folder: it builds the installers from dist\/linux-unpacked, not out\/app/
+    )
+  })
+
+  it("are the AppImage and the deb named exactly for the package's version in dist/, never another version's that starts the same or a prerelease of it, and their absence says to package first", () => {
+    // Given dist/ holding 1.0.1's installers beside 1.0.10's and a beta of 1.0.1, the AppImage of an arm64 build, and dist/ holding neither
+    const dist = [
+      "shop-1.0.10.AppImage",
+      "shop-desktop_1.0.10_amd64.deb",
+      "shop-1.0.1-beta.2.AppImage",
+      "shop-desktop_1.0.1-beta.2_amd64.deb",
+      "shop-1.0.1.AppImage",
+      "shop-desktop_1.0.1_amd64.deb",
+      "linux-unpacked",
+    ]
+    const app = { productName: "shop", name: "shop-desktop" }
+
+    // When the installers of 1.0.1, of the beta and of an arm64 build are found, and of 1.0.1 where there are none
+    const [release, beta, arm] = [
+      installersIn(dist, { ...app, version: "1.0.1" }),
+      installersIn(dist, { ...app, version: "1.0.1-beta.2" }),
+      installersIn(
+        ["shop-2.0.0-arm64.AppImage", "shop-desktop_2.0.0_arm64.deb"],
+        { ...app, version: "2.0.0" }
+      ),
+    ]
+    const none = () =>
+      installersIn(dist.slice(0, 4), { ...app, version: "1.0.1" })
+
+    // Then each is that version's own, and none names how to build them
+    expect(release).toEqual({
+      appImage: "shop-1.0.1.AppImage",
+      deb: "shop-desktop_1.0.1_amd64.deb",
+    })
+    expect(beta).toEqual({
+      appImage: "shop-1.0.1-beta.2.AppImage",
+      deb: "shop-desktop_1.0.1-beta.2_amd64.deb",
+    })
+    expect(arm).toEqual({
+      appImage: "shop-2.0.0-arm64.AppImage",
+      deb: "shop-desktop_2.0.0_arm64.deb",
+    })
+    expect(none).toThrow(
+      /no AppImage or deb of 1\.0\.1 in dist\/: run pnpm package/
+    )
+  })
+
+  it("install the deb on CI where sudo asks no password, as a user installs it, and otherwise extract it", () => {
+    // Given CI with sudo, CI without it, and a developer's machine with it
+
+    // When the deb's smoke is chosen for each
+    const modes = [
+      debMode({ ci: true, sudo: true }),
+      debMode({ ci: true, sudo: false }),
+      debMode({ ci: false, sudo: true }),
+    ]
+
+    // Then only CI with sudo installs it
+    expect(modes).toEqual(["install", "extract", "extract"])
+  })
+
+  it("are driven where each puts the app: the extracted AppImage's tree, the installed deb's link on the PATH, or the extracted deb's folder under opt/", () => {
+    // Given the scratch folder they are extracted into, and the folder the deb has under opt/
+
+    // When the executables to drive are worked out
+    const executables = smokedExecutables({
+      scratch: "/tmp/smoke",
+      name: "shop-desktop",
+      debFolder: "shop",
+    })
+
+    // Then each is the package's executable, named in lower case
+    expect(executables).toEqual({
+      appImage: "/tmp/smoke/squashfs-root/shop-desktop",
+      installed: "/usr/bin/shop-desktop",
+      extracted: "/tmp/smoke/deb/opt/shop/shop-desktop",
+    })
+  })
+
+  it("run the installed deb with AppArmor's restriction on user namespaces back on, so the profile it installs is what lets the sandbox start", () => {
+    // Given the restriction lifted, as CI lifts it, already on, and a kernel without it
+
+    // When the setting the installed deb's run needs is worked out for each
+    const settings = ["0", "1", null].map((current) =>
+      sandboxRestriction("install", current)
+    )
+    const extracted = sandboxRestriction("extract", "0")
+
+    // Then only a lifted restriction is put back on, and an extracted deb's run changes nothing
+    expect(settings).toEqual(["1", null, null])
+    expect(extracted).toBeNull()
   })
 })

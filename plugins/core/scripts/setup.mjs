@@ -19,7 +19,14 @@
  * beside it that it can't run (`unsupportedVariants`), which an architecture ADR choosing one is
  * told by hand. Any pack may give its `dev` further `recipes`, each `{ name, doc, run }`, which the
  * justfile names after the root's recipe and `up` leaves out, and the runner its root's CI job runs
- * on (`ciRunsOn`), else ubuntu-latest.
+ * on (`ciRunsOn`), else ubuntu-latest, and its minutes (`ciTimeoutMinutes`), else 30.
+ *
+ * A pack may give a `release`, `{ runsOn, version, steps, artifacts }`: its root's build job in
+ * `.github/workflows/skrymer-ai.release.yml`, which a `v*` tag (for a project in a folder, the
+ * folder's slug and a slash before it) or a manual run starts. The job sets
+ * up the root's tools with no cache, checks on a tag that the `version` command prints the tag less
+ * its `v`, runs the pack's `steps` and uploads the `artifacts`; on a tag, a publish job, the only one
+ * that can write, attaches them all to a GitHub release (ADR 0033).
  */
 
 import { spawnSync } from 'node:child_process'
@@ -81,18 +88,22 @@ const HOOKS_DIR = '.githooks'
 const HOOK_PATH = join(HOOKS_DIR, 'pre-commit')
 const HOOK_LINE = `sh ${HOOK_PATH}`
 const WORKFLOW_PATH = join('.github', 'workflows', 'skrymer-ai.yml')
+// A release workflow's name ends in .release.yml, which no check workflow's can: a slug holds no dot.
+const RELEASE_PATH = join('.github', 'workflows', 'skrymer-ai.release.yml')
 
 /**
  * Where the hook and workflow of the project in [projectDir] go. Git runs hooks from the top of the
  * repo and GitHub reads workflows only there, so a project in a folder of its repo puts them at the
  * top: one hook, holding a block per project marked with the project's folder, and a workflow of
  * its own. Each path is relative to [projectDir]; `offset` is the project's folder from the top.
+ * Its release tags start with `tagPrefix`: none at the top, else the folder's slug and a slash, so
+ * `v*` never matches another project's tags (a filter's `*` matches no slash).
  */
 function placement(projectDir) {
   const top = gitIn(projectDir, 'rev-parse', '--show-toplevel')
   // A folder as git and the shell read it, with forward slashes on Windows too.
   const offset = top ? relative(realpathSync(top), realpathSync(projectDir)).split(sep).join('/') : ''
-  if (!offset) return { offset, top: projectDir, hook: HOOK_PATH, workflow: WORKFLOW_PATH, start: BLOCK_START, end: BLOCK_END }
+  if (!offset) return { offset, top: projectDir, hook: HOOK_PATH, workflow: WORKFLOW_PATH, release: RELEASE_PATH, tagPrefix: '', start: BLOCK_START, end: BLOCK_END }
   // A name only this folder maps to: `/` becomes `__`, any other unsafe character `_` and its code.
   const slug = offset.replace(/[^A-Za-z0-9/-]/g, (char) => `_${char.charCodeAt(0).toString(16)}`).replaceAll('/', '__')
   return {
@@ -100,6 +111,8 @@ function placement(projectDir) {
     top,
     hook: relative(projectDir, join(top, HOOK_PATH)),
     workflow: relative(projectDir, join(top, '.github', 'workflows', `skrymer-ai-${slug}.yml`)),
+    release: relative(projectDir, join(top, '.github', 'workflows', `skrymer-ai-${slug}.release.yml`)),
+    tagPrefix: `${slug}/`,
     start: `${BLOCK_START} ${offset}`,
     end: `${BLOCK_END} ${offset}`,
   }
@@ -130,6 +143,32 @@ permissions:
 concurrency:
   group: ${scalar("${{ github.workflow_ref }}-${{ github.event_name == 'pull_request' && github.ref || github.sha }}")}
   cancel-in-progress: true
+
+jobs:
+`
+
+/**
+ * The release workflow's header: a pushed tag of [prefix] and a v builds and publishes, a run by hand
+ * only builds (https://docs.github.com/en/actions/reference/workflows-and-actions/events-that-trigger-workflows).
+ */
+const releaseHeader = (prefix) => `# The skrymer-ai release: pushing a ${prefix}v tag builds each root's release and attaches it to a GitHub release.
+# Run by hand, it builds without publishing. /core:setup rewrites the jobs between the skrymer-ai markers;
+# edits outside them are kept.
+name: skrymer-ai release
+
+on:
+  push:
+    tags: [${scalar(`${prefix}v*`)}]
+  workflow_dispatch:
+
+# The token reads only; the publish job alone may write, to create the release.
+permissions:
+  contents: read
+
+# One release of a ref at a time, never cancelled halfway.
+concurrency:
+  group: ${scalar('${{ github.workflow_ref }}')}
+  cancel-in-progress: false
 
 jobs:
 `
@@ -1224,6 +1263,91 @@ function workflow(before, jobs, branch, hand, { offset, workflow: path }) {
   return after ?? before
 }
 
+/**
+ * [before], the release workflow or null, with a build job per root of [jobs] whose pack releases,
+ * and the job publishing what they built; one without markers is left, and [hand] says why. With no
+ * root releasing, a workflow setup wrote, unedited outside its markers, is deleted; an edited one is
+ * left, and [hand] says to delete it.
+ */
+function releaseWorkflow(before, jobs, hand, { release: path, tagPrefix }) {
+  const header = releaseHeader(tagPrefix)
+  if (!jobs.length) {
+    if (before === null) return null
+    const outside = replaceSection(before, `  ${BLOCK_START}\n  ${BLOCK_END}\n`, BLOCK_START, BLOCK_END)
+    if (outside === `${header}  ${BLOCK_START}\n  ${BLOCK_END}\n`) return null
+    hand.push({ path, todo: 'no root releases any more: delete the file, keeping what you added to it elsewhere.' })
+    return before
+  }
+  const block = [`  ${BLOCK_START}`, ...jobs.flatMap(releaseJobLines), ...publishLines(jobs), `  ${BLOCK_END}`, ''].join('\n')
+  if (before === null) return `${header}${block}`
+  const after = replaceSection(before, block, BLOCK_START, BLOCK_END)
+  if (after === null) hand.push({ path, todo: `put the skrymer-ai jobs between "${BLOCK_START}" and "${BLOCK_END}" lines under jobs:, or delete the file, then run setup again.` })
+  return after ?? before
+}
+
+/**
+ * The step failing a tag's build whose version, as the pack's [version] command prints it, isn't
+ * the tag's less its [prefix] and v. The tag is read from GITHUB_REF_NAME, never expanded into the script
+ * (https://docs.github.com/en/actions/reference/security/secure-use#good-practices-for-mitigating-script-injection-attacks).
+ */
+function versionCheck(version, prefix) {
+  if (!version) return []
+  const run = [
+    `version="$(${words(version)})"`,
+    `if [ "$version" != "\${GITHUB_REF_NAME#${prefix}v}" ]; then`,
+    `  echo "::error::The version is $version, but the tag is $GITHUB_REF_NAME. Tag ${prefix}v$version, or set the version to \${GITHUB_REF_NAME#${prefix}v} and tag that commit."`,
+    '  exit 1',
+    'fi',
+  ].join('\n')
+  return [{ name: "Check the version is the tag's", if: "startsWith(github.ref, 'refs/tags/')", run }]
+}
+
+/** The release build's id and artifact name for the job [id] checks a root under. */
+const releaseId = (job) => `build-${jobId(job)}`
+const releaseArtifact = (job) => `release-${jobId(job)}`
+
+/**
+ * A root's release build, on the runner its pack's release names: checkout, mise and the install
+ * uncached, the version check, the pack's steps, then its artifacts uploaded, from the root.
+ */
+function releaseJobLines(job) {
+  const { pack, root, release } = job
+  const { runsOn = 'ubuntu-latest', steps, artifacts } = release
+  const upload = { uses: 'actions/upload-artifact', with: { name: releaseArtifact(job), path: artifacts.map((path) => [root, path].filter(Boolean).join('/')).join('\n'), 'if-no-files-found': 'error' } }
+  return [
+    `  ${releaseId(job)}:`,
+    `    name: ${scalar(`${pack} release${root ? ` in ${root}` : ''}`)}`,
+    `    runs-on: ${scalar(runsOn)}`,
+    `    timeout-minutes: ${JOB_TIMEOUT_MINUTES}`,
+    ...(root ? ['    defaults:', '      run:', `        working-directory: ${scalar(root)}`] : []),
+    '    steps:',
+    ...[{ uses: 'actions/checkout', with: { 'persist-credentials': false } }, ...steps, upload].flatMap(stepLines),
+  ]
+}
+
+/**
+ * The job publishing a pushed tag's release, once every build has passed: the one job whose token
+ * may write, it downloads what they uploaded and creates the release with generated notes, failing
+ * should the tag not be on GitHub (https://cli.github.com/manual/gh_release_create).
+ */
+function publishLines(jobs) {
+  return [
+    '  publish:',
+    '    name: Publish the release',
+    `    needs: [${jobs.map(releaseId).join(', ')}]`,
+    `    if: ${scalar("github.event_name == 'push' && startsWith(github.ref, 'refs/tags/')")}`,
+    '    runs-on: ubuntu-latest',
+    '    timeout-minutes: 10',
+    '    permissions:',
+    '      contents: write # to create the release and attach its files',
+    '    steps:',
+    ...[
+      { uses: 'actions/download-artifact', with: { pattern: 'release-*', path: 'release', 'merge-multiple': true } },
+      { env: { GH_TOKEN: '${{ github.token }}' }, run: 'gh release create "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --verify-tag --generate-notes release/*' },
+    ].flatMap(stepLines),
+  ]
+}
+
 /** The folder, from [top], of the nearest package.json at or above [dir], or undefined when there is none. */
 function nearestManifest(dir, top) {
   for (let at = dir; ; at = dirname(at)) {
@@ -1247,18 +1371,22 @@ function pinned(name) {
 /** A job's minutes before GitHub stops it, so a hung build doesn't run for the default six hours. */
 const JOB_TIMEOUT_MINUTES = 30
 
+/** The id of the job checking [root] of [pack]. */
+const jobId = ({ pack, root }) => (root ? `${pack}-${root.replace(/[^A-Za-z0-9_-]/g, '-')}` : pack)
+
 /**
  * A root's CI job, on the runner its pack names (`ciRunsOn`, such as a desktop shell's pinned
- * Ubuntu), else ubuntu-latest: checkout (with what its pack adds to it), its pack's setup steps, its
- * check, each command a step run in the root, then its pack's steps after the check.
+ * Ubuntu), else ubuntu-latest, with the minutes it names (`ciTimeoutMinutes`), else 30: checkout
+ * (with what its pack adds to it), its pack's setup steps, its check, each command a step run in
+ * the root, then its pack's steps after the check.
  */
-function jobLines({ pack, root, run, steps, after = [], checkout = {}, runsOn = 'ubuntu-latest' }) {
-  const id = root ? `${pack}-${root.replace(/[^A-Za-z0-9_-]/g, '-')}` : pack
+function jobLines({ pack, root, run, steps, after = [], checkout = {}, runsOn = 'ubuntu-latest', timeout = JOB_TIMEOUT_MINUTES }) {
+  const id = jobId({ pack, root })
   return [
     `  ${id}:`,
     `    name: ${scalar(`${pack} check${root ? ` in ${root}` : ''}`)}`,
     `    runs-on: ${scalar(runsOn)}`,
-    `    timeout-minutes: ${JOB_TIMEOUT_MINUTES}`,
+    `    timeout-minutes: ${timeout}`,
     ...(root ? ['    defaults:', '      run:', `        working-directory: ${scalar(root)}`] : []),
     '    steps:',
     // The checkout keeps no token in .git/config, where an install script could read it.
@@ -1381,7 +1509,19 @@ async function plan(projectDir) {
     // The job installs the tools its root runs, and only those, from the configs mise resolves in the root (https://github.com/jdx/mise-action).
     const tools = [...new Set(rootTools(projectDir, place, fragment, stack.root, chain).map(({ name }) => name))]
     const mise = tools.length ? [{ uses: 'jdx/mise-action', with: { install_args: tools.join(' '), ...(root && { working_directory: root }) } }] : []
-    return { ...stack, root, steps: [...mise, ...install(chain?.ci() ?? []), ...own(fragment?.ci?.(root, read))], after: own(fragment?.ciAfter?.(root, read)), checkout: fragment?.ciCheckout?.(read) ?? {}, runsOn: fragment?.ciRunsOn }
+    // A release build reads no cache, which a pull request's run could have poisoned (https://docs.zizmor.sh/audits/#cache-poisoning).
+    const release = fragment?.release?.(root, read)
+    const uncached = mise.map((step) => ({ ...step, with: { ...step.with, cache: false } }))
+    return {
+      ...stack,
+      root,
+      steps: [...mise, ...install(chain?.ci() ?? []), ...own(fragment?.ci?.(root, read))],
+      after: own(fragment?.ciAfter?.(root, read)),
+      checkout: fragment?.ciCheckout?.(read) ?? {},
+      runsOn: fragment?.ciRunsOn,
+      timeout: fragment?.ciTimeoutMinutes,
+      release: release && { ...release, steps: [...uncached, ...install(chain?.ci({ cache: false }) ?? []), ...versionCheck(release.version, place.tagPrefix), ...own(release.steps)] },
+    }
   })
   const github = config?.tracker.kind === 'github'
   const skipped = jobs.length && config && !github ? [`${place.workflow}: the workflow is GitHub Actions only, and tracker.kind is "${config.tracker.kind}".`] : []
@@ -1445,6 +1585,7 @@ async function plan(projectDir) {
     ...loop.targets,
     [place.hook]: (before) => hook(before, lint, place),
     [place.workflow]: (before) => (github ? workflow(before, jobs.map(withImage), defaultBranch(projectDir), hand, place) : before),
+    [place.release]: (before) => (github ? releaseWorkflow(before, jobs.filter(({ release }) => release), hand, place) : before),
   }
   for (const file of files) {
     if (PROBITY_CONFIG.test(basename(file))) targets[file] = () => null

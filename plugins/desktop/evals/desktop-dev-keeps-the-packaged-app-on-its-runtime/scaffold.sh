@@ -2387,7 +2387,7 @@ import { dirname, join, resolve } from "node:path"
 
 /** Why the app runs unpackaged off Linux, said wherever the packaged app would run. */
 export const UNPACKAGED_NOTE =
-  "The app is packaged on Linux only for now (#259): this runs the unpackaged built app instead, spawning the backend's jar on the JDK in JAVA_HOME or on the PATH, with no bundled runtime or AOT cache."
+  "The app is packaged for Linux only: off Linux this runs the unpackaged built app instead, spawning the backend's jar on the JDK in JAVA_HOME or on the PATH, with no bundled runtime or AOT cache."
 
 /** The name in the package.json in [root], which electron-builder names the app's executable for. */
 export const packageName = (root = "."): string =>
@@ -2420,7 +2420,7 @@ const resourcesBeside = (executable: string, platform: string) =>
 /**
  * The app electron-builder's --dir packs for the package [name] on [platform]: its executable,
  * named for the package in lower case (electron-builder's Linux default), and its resources.
- * None off Linux, where the app isn't packaged yet: macOS is #259.
+ * None off Linux, where the app isn't packaged: it ships for Linux only.
  */
 export function packagedApp(name: string, platform: NodeJS.Platform) {
   if (platform !== "linux") return null
@@ -2503,20 +2503,150 @@ export function packedHere(
 }
 SCAFFOLD_EOF
 cat > desktop/scripts/package.ts <<'SCAFFOLD_EOF'
+import { builderRuns } from "./installers.ts"
 import { run } from "./run.ts"
 
-// The app packaged as it ships (skrymer-ai ADR 0032): every part built, the runtime, the backend and
-// the SPA staged in bundle/, then electron-builder, whose afterPack hook trains the AOT cache. Its
-// arguments go to electron-builder, such as --dir for the unpacked app alone. Nothing is published.
-run(process.execPath, ["scripts/build-all.ts"])
-run(process.execPath, ["scripts/bundle.ts"])
-run("pnpm", [
-  "exec",
-  "electron-builder",
-  "--publish",
-  "never",
-  ...process.argv.slice(2),
-])
+// The app packaged as it ships (skrymer-ai ADR 0032, 0033): every part built, the runtime, the
+// backend and the SPA staged in bundle/, then electron-builder packs the app into dist/linux-unpacked,
+// its afterPack hook training the AOT cache, and builds the AppImage and the deb from it. --dir builds
+// and packs the app alone; --prepackaged builds the installers alone, from the app already packed.
+// Nothing is ever published: the release workflow attaches the installers to a GitHub release.
+let plan: ReturnType<typeof builderRuns>
+try {
+  plan = builderRuns(process.argv.slice(2))
+} catch (error) {
+  console.error(`package: ${(error as Error).message}`)
+  process.exit(2)
+}
+if (plan.build) {
+  run(process.execPath, ["scripts/build-all.ts"])
+  run(process.execPath, ["scripts/bundle.ts"])
+}
+for (const { args, env } of plan.runs)
+  run("pnpm", ["exec", "electron-builder", "--publish", "never", ...args], {
+    env: { ...process.env, ...env },
+  })
+SCAFFOLD_EOF
+cat > desktop/scripts/installers.ts <<'SCAFFOLD_EOF'
+import { join } from "node:path"
+
+/** Where `pnpm package --dir` packs the app, and the installers are built from (electron-builder's Linux default). */
+export const UNPACKED = join("dist", "linux-unpacked")
+
+/** One electron-builder run: its arguments, after `--publish never`, and the environment it adds. */
+export type BuilderRun = { args: string[]; env: Record<string, string> }
+
+/**
+ * What `pnpm package [args]` does (skrymer-ai ADR 0033): whether it builds every part first, and its
+ * electron-builder runs. The app is packed into dist/linux-unpacked first, which trains the AOT cache
+ * there; then the AppImage and the deb are built from that folder (`--prepackaged`). The JVM uses the
+ * cache only while the jars keep their modification times. electron-builder copies the app into the
+ * AppImage's stage, dist/__appImage-<arch>, resetting them, unless USE_HARD_LINKS links each file
+ * instead (builder-util's copyDir), which keeps them; the stage is beside the packed app, on its
+ * disk, so a link never crosses one. The deb's fpm keeps them either way. `--dir` builds and packs
+ * the app alone; `--prepackaged` builds the installers alone, from the app already packed.
+ */
+export function builderRuns(args: string[]): {
+  build: boolean
+  runs: BuilderRun[]
+} {
+  const dir = args.includes("--dir")
+  const at = args.indexOf("--prepackaged")
+  const prepackaged = at >= 0
+  if (dir && prepackaged)
+    throw new Error(
+      "--dir packs the app without the installers, and --prepackaged builds the installers without packing it: pass one, or neither for both"
+    )
+  const folder = args[at + 1]
+  if (prepackaged && folder !== undefined && !folder.startsWith("-"))
+    throw new Error(
+      `--prepackaged takes no folder: it builds the installers from ${UNPACKED}, not ${folder}`
+    )
+  const rest = args.filter((arg) => arg !== "--dir" && arg !== "--prepackaged")
+  const pack = { args: ["--dir", ...rest], env: {} }
+  const installers = {
+    args: ["--prepackaged", UNPACKED, ...rest],
+    env: { USE_HARD_LINKS: "true" },
+  }
+  if (dir) return { build: true, runs: [pack] }
+  if (prepackaged) return { build: false, runs: [installers] }
+  return { build: true, runs: [pack, installers] }
+}
+
+/** [text] matching itself in a regular expression. */
+const literal = (text: string) => text.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")
+
+/** The arch an AppImage's name carries, electron-builder's, none for x64. */
+const APPIMAGE_ARCH = "(?:-(?:arm64|armv7l|i386))?"
+
+/**
+ * The AppImage and the deb of [version] among dist/'s [files], named exactly as electron-builder names
+ * them: `<productName>-<version>[-<arch>].AppImage`, the arch left out for x64, and
+ * `<name>_<version>_<arch>.deb`. Another version that starts the same, such as 1.0.10 for 1.0.1, or a
+ * prerelease of it, is never taken.
+ */
+export function installersIn(
+  files: string[],
+  {
+    productName,
+    name,
+    version,
+  }: { productName: string; name: string; version: string }
+) {
+  const appImageName = new RegExp(
+    `^${literal(productName)}-${literal(version)}${APPIMAGE_ARCH}\\.AppImage$`
+  )
+  const debName = new RegExp(
+    `^${literal(name)}_${literal(version)}_[a-z0-9]+\\.deb$`
+  )
+  const appImage = files.find((file) => appImageName.test(file))
+  const deb = files.find((file) => debName.test(file))
+  if (!appImage || !deb)
+    throw new Error(
+      `no AppImage or deb of ${version} in dist/: run pnpm package, or pnpm package --prepackaged after pnpm test:e2e`
+    )
+  return { appImage, deb }
+}
+
+/**
+ * How the deb is smoked: installed, as a user installs it, on CI where sudo asks no password, so its
+ * after-install script and AppArmor profile run; else extracted, which needs no root.
+ */
+export const debMode = ({ ci, sudo }: { ci: boolean; sudo: boolean }) =>
+  ci && sudo ? "install" : "extract"
+
+/**
+ * The executables the smoke drives, from the [scratch] folder the installers are extracted into: the
+ * AppImage's tree, the link on the PATH an installed deb makes, and an extracted deb's folder under
+ * opt/, [debFolder]. Each is the package [name] in lower case, electron-builder's Linux executable.
+ */
+export function smokedExecutables({
+  scratch,
+  name,
+  debFolder,
+}: {
+  scratch: string
+  name: string
+  debFolder: string
+}) {
+  const executable = name.toLowerCase()
+  return {
+    appImage: join(scratch, "squashfs-root", executable),
+    installed: join("/usr/bin", executable),
+    extracted: join(scratch, "deb", "opt", debFolder, executable),
+  }
+}
+
+/**
+ * The value AppArmor's restriction on unprivileged user namespaces is set to for an installed deb's
+ * run, from its [current] one, or null to leave it. Ubuntu 24.04 turns it on, and CI lifts it for
+ * the other tests; turned back on, the profile the deb installs is what lets Chromium's sandbox
+ * start, as on a user's machine (https://github.com/electron-userland/electron-builder/issues/8635).
+ */
+export const sandboxRestriction = (
+  mode: "install" | "extract",
+  current: string | null
+) => (mode === "install" && current === "0" ? "1" : null)
 SCAFFOLD_EOF
 cat > desktop/scripts/run.ts <<'SCAFFOLD_EOF'
 import { spawnSync, type SpawnSyncOptions } from "node:child_process"
@@ -2533,8 +2663,9 @@ export function run(
 }
 SCAFFOLD_EOF
 cat > desktop/electron-builder.yml <<'SCAFFOLD_EOF'
-# How electron-builder packages the app (https://www.electron.build/configuration), skrymer-ai ADR 0032.
-# `pnpm package --dir` packs it into dist/linux-unpacked, which the e2e tests drive.
+# How electron-builder packages the app (https://www.electron.build/configuration), skrymer-ai ADR 0032 and 0033.
+# `pnpm package --dir` packs it into dist/linux-unpacked, which the e2e tests drive; `pnpm package` then
+# builds the AppImage and the deb from that folder (scripts/installers.ts).
 
 directories:
   output: dist
@@ -2566,8 +2697,24 @@ afterPack: ./scripts/after-pack.ts
 # launch needs (https://playwright.dev/docs/api/class-electron).
 
 linux:
-  # The unpacked app only, for now.
-  target: dir
+  # The installers a v tag releases: an AppImage, which runs anywhere once made executable, and a deb.
+  target:
+    - AppImage
+    - deb
+
+deb:
+  # xz, the default, written out: the smallest deb of the three fpm offers. For the scaffold, xz gave 194 MB
+  # in 73 s, gz 235 MB in 71 s, and zst 297 MB in 7 s; a download is smaller for every user, a build is
+  # slower once. Its description, author email and homepage come from package.json; without them the deb
+  # fails to build.
+  compression: xz
+
+# The static AppImage runtime, which needs no libfuse2 on the user's machine, where electron-builder 26's
+# default legacy one does, and Ubuntu ships without it since 22.04 (https://github.com/AppImage/type2-runtime,
+# https://docs.appimage.org/user-guide/troubleshooting/fuse.html). 1.0.3 is the newest appimage toolset
+# electron-builder 26.18 offers (`ToolsetConfig` in app-builder-lib's scheme.json).
+toolsets:
+  appimage: "1.0.3"
 SCAFFOLD_EOF
 cat > desktop/README.md <<'SCAFFOLD_EOF'
 # The desktop shell
@@ -2580,8 +2727,10 @@ Electron around the React SPA in `../frontend`, with the Spring Boot backend in 
 - `just desktop-built` builds and packages every part, then runs the packaged app as it ships: the shell spawns the backend on the bundled runtime and stops it on quit.
 - `pnpm test` runs the unit tests; `pnpm test:e2e` packages the app and drives it with Playwright, under `xvfb-run` on a Linux machine with no display.
 - `DESKTOP_E2E_EXECUTABLE=<executable> pnpm test:e2e` drives another packaged app, such as an installed one, as it is: nothing is built, a link to the executable is followed to find its resources, and no test changes the app's files, so a read-only install works. The crash test runs on a copy of the backend in its own temporary folder.
-- `pnpm package --dir` packages the app into `dist/linux-unpacked` (see below); `pnpm startup` then times the backend's start with the AOT cache, demanded with `-XX:AOTMode=on` so a rejected cache fails, and without.
-- The app is packaged on Linux only for now (#259). Elsewhere `just desktop-built` and `pnpm test:e2e` run the unpackaged built app, spawning the backend's jar on the JDK in `JAVA_HOME` or on the PATH, and say so; the tests of the bundled runtime are skipped there, and `pnpm startup` refuses.
+- `pnpm package` packages the app into `dist/linux-unpacked`, then builds the AppImage and the deb from it in `dist/` (see below). `--dir` stops at the packed app; `--prepackaged` builds the installers alone, from the app `pnpm test:e2e` packed.
+- `pnpm smoke` drives the end-to-end tests against the AppImage, extracted, and the deb: installed on CI, where sudo asks no password, else extracted. Its arguments go to Playwright, such as `--grep`.
+- After `pnpm package --dir`, `pnpm startup` times the backend's start with the AOT cache, demanded with `-XX:AOTMode=on` so a rejected cache fails, and without.
+- The app is packaged for Linux only. Elsewhere, such as on a developer's Mac, `just desktop-built` and `pnpm test:e2e` run the unpackaged built app, spawning the backend's jar on the JDK in `JAVA_HOME` or on the PATH, and say so; the tests of the bundled runtime are skipped there, and `pnpm startup` refuses.
 
 ## The packaged app
 
@@ -2596,6 +2745,24 @@ The packaged app needs no Java on the machine (skrymer-ai ADR 0032). `pnpm packa
 electron-builder's `afterPack` hook, `scripts/after-pack.ts`, trains `app.aot` inside the packed app, on the bundled runtime, then starts the app on it with `-XX:AOTMode=on`, failing the build if the cache can't be used. The packaged shell runs `resources/runtime/bin/java -XX:AOTCache=resources/backend/app.aot -jar resources/backend/app.jar`, never `JAVA_HOME` or the PATH, and starts without the cache, only slower, if it is missing. A missing runtime or jar shows the failure window, saying to reinstall; a runtime that is there but can't be run says to reinstall or check it is executable, and a missing jar `DESKTOP_BACKEND_JAR` named names the variable.
 
 The runtime is linked from JDK 25 only: JDK 26's jlinked runtime can't load its own AOT cache. A library that needs a JDK module only by reflection fails at runtime with a `ClassNotFoundException` or `NoClassDefFoundError` for a `java.*` or `jdk.*` class; add that module to `FLOOR`, saying why. The floor already holds the modules found only through a service, which jdeps never names: `jdk.localedata`, for dates and numbers in the user's language, and `jdk.charsets`.
+
+## The installers
+
+`pnpm package` builds two, named for the version in `package.json`:
+
+- **The AppImage**, `dist/<productName>-<version>.AppImage`, runs on any Linux once it is executable: `chmod +x shop-0.1.0.AppImage && ./shop-0.1.0.AppImage`. Its runtime is the static one (`toolsets` in `electron-builder.yml`), so libfuse2 isn't needed, only FUSE itself. Where AppArmor restricts unprivileged user namespaces (Ubuntu 24.04), the AppImage's launcher finds Chromium's sandbox can't start and runs the app with `--no-sandbox`: it runs, unsandboxed. Install the deb to keep the sandbox there.
+- **The deb**, `dist/<name>_<version>_amd64.deb`, for Debian and Ubuntu: `sudo apt install ./shop-desktop_0.1.0_amd64.deb`. It installs the app in `/opt/<productName>/`, links it onto the PATH, and, where AppArmor is there, an AppArmor profile that lets its sandbox start. `sudo apt remove shop-desktop` uninstalls it. Its description, author and homepage come from `package.json`: set the author's email if the wizard left `set-your-email@example.com`.
+
+The AOT cache is trained in `dist/linux-unpacked` and holds the jars' modification times, which the JVM checks before using it. The installers are built from that folder, the AppImage's files hard-linked into its stage so they keep their times (`scripts/installers.ts`); `pnpm smoke` proves each still starts with the cache.
+
+## Cutting a release
+
+The `skrymer-ai release` workflow (`.github/workflows/skrymer-ai.release.yml`, which setup writes) builds both installers on a `v` tag and attaches them to a GitHub release:
+
+1. Bump `version` in `package.json` (say to `0.2.0`), commit and push.
+2. Tag that commit `v0.2.0`, and push the tag: `git tag v0.2.0 && git push origin v0.2.0`.
+
+The workflow fails if the tag isn't the version with a `v` before it. In a repo holding more than this project, setup writes it as `skrymer-ai-<folder>.release.yml`, and the tag carries the folder's slug and a slash first: `apps__desktop/v0.2.0` for a project in `apps/desktop`. Run it by hand (Actions, `skrymer-ai release`, Run workflow) to build the installers as artifacts without releasing them. The installers aren't signed and the app doesn't update itself yet.
 
 ## How the shell finds the backend
 
@@ -2666,6 +2833,12 @@ cat > desktop/package.json <<'SCAFFOLD_EOF'
   "name": "initech-desktop",
   "productName": "initech",
   "version": "0.1.0",
+  "description": "initech, a desktop app",
+  "author": {
+    "name": "initech",
+    "email": "set-your-email@example.com"
+  },
+  "homepage": "https://example.com/initech",
   "private": true,
   "type": "module",
   "main": "out/main/index.js",
@@ -2675,6 +2848,7 @@ cat > desktop/package.json <<'SCAFFOLD_EOF'
     "built": "node scripts/built.ts",
     "package": "node scripts/package.ts",
     "startup": "node scripts/startup.ts",
+    "smoke": "node scripts/smoke.ts",
     "typecheck": "tsc --noEmit",
     "lint": "eslint .",
     "test": "vitest run",

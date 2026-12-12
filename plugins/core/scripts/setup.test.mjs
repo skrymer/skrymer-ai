@@ -4267,3 +4267,193 @@ test('a project\'s own justfile is told by hand of each further dev recipe it la
   assert.deepEqual(told, [{ path: 'justfile', todo: 'add the desktop-built recipe ("Run the built app"): cd desktop && pnpm built.' }])
   assert.deepEqual(untold, [])
 })
+
+const RELEASE_WORKFLOW = '.github/workflows/skrymer-ai.release.yml'
+
+/** A stand-in desktop pack whose shell releases installers: its version read from package.json, packaged by pnpm, uncached. */
+const RELEASING_PACK = `export default { detect: { files: ['electron.vite.config.ts'] }, containerless: true, toolchain: 'node', check: [['pnpm', 'test']],
+  release: (root) => ({ runsOn: 'ubuntu-24.04', version: ['node', '-p', 'require("./package.json").version'], steps: [{ uses: 'gradle/actions/setup-gradle', with: { 'cache-disabled': true } }, { run: ['pnpm', 'package'] }], artifacts: ['dist/*.AppImage', 'dist/*.deb'] }) }\n`
+
+/** A desktop app whose shell pins pnpm and has a lockfile. */
+const RELEASED_APP = { ...DESKTOP_APP, 'desktop/package.json': JSON.stringify({ version: '1.2.3', devEngines: { packageManager: { name: 'pnpm', version: '^12', onFail: 'ignore' } } }), 'desktop/pnpm-lock.yaml': "lockfileVersion: '9.0'\n" }
+
+test('a pack\'s release becomes a release workflow: a v tag builds, checks the version and publishes, a run by hand only builds, and only the publish job writes', () => {
+  // Given a desktop app whose shell's pack releases its installers
+  const script = setupWith({ desktop: RELEASING_PACK })
+  const repo = fixtureRepo(RELEASED_APP)
+
+  // When the planner plans
+  const release = changeTo(planWith(script, repo), RELEASE_WORKFLOW)
+
+  // Then it creates the release workflow: tag and dispatch triggers, a read-only token, an uncached build checking the version against the tag and uploading the installers, and a publish job on tag pushes alone that may write
+  assert.equal(release.action, 'create')
+  assert.equal(
+    unpinned(release.after),
+    `# The skrymer-ai release: pushing a v tag builds each root's release and attaches it to a GitHub release.
+# Run by hand, it builds without publishing. /core:setup rewrites the jobs between the skrymer-ai markers;
+# edits outside them are kept.
+name: skrymer-ai release
+
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+
+# The token reads only; the publish job alone may write, to create the release.
+permissions:
+  contents: read
+
+# One release of a ref at a time, never cancelled halfway.
+concurrency:
+  group: "\${{ github.workflow_ref }}"
+  cancel-in-progress: false
+
+jobs:
+  # skrymer-ai:start
+  build-desktop-desktop:
+    name: desktop release in desktop
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    defaults:
+      run:
+        working-directory: desktop
+    steps:
+      - uses: actions/checkout@<pin>
+        with:
+          persist-credentials: false
+      - uses: jdx/mise-action@<pin>
+        with:
+          install_args: node pnpm
+          working_directory: desktop
+          cache: false
+      - run: pnpm install --frozen-lockfile
+      - name: "Check the version is the tag's"
+        if: "startsWith(github.ref, 'refs/tags/')"
+        run: "version=\\"$(node -p 'require(\\"./package.json\\").version')\\"\\nif [ \\"$version\\" != \\"\${GITHUB_REF_NAME#v}\\" ]; then\\n  echo \\"::error::The version is $version, but the tag is $GITHUB_REF_NAME. Tag v$version, or set the version to \${GITHUB_REF_NAME#v} and tag that commit.\\"\\n  exit 1\\nfi"
+      - uses: gradle/actions/setup-gradle@<pin>
+        with:
+          cache-disabled: true
+      - run: pnpm package
+      - uses: actions/upload-artifact@<pin>
+        with:
+          name: release-desktop-desktop
+          path: "desktop/dist/*.AppImage\\ndesktop/dist/*.deb"
+          if-no-files-found: error
+  publish:
+    name: Publish the release
+    needs: [build-desktop-desktop]
+    if: "github.event_name == 'push' && startsWith(github.ref, 'refs/tags/')"
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: write # to create the release and attach its files
+    steps:
+      - uses: actions/download-artifact@<pin>
+        with:
+          pattern: "release-*"
+          path: release
+          merge-multiple: true
+      - env:
+          GH_TOKEN: "\${{ github.token }}"
+        run: "gh release create \\"$GITHUB_REF_NAME\\" --repo \\"$GITHUB_REPOSITORY\\" --verify-tag --generate-notes release/*"
+  # skrymer-ai:end
+`
+  )
+})
+
+test('a project none of whose packs releases gets no release workflow', () => {
+  // Given a desktop app whose shell's pack has no release
+  const script = setupWith({ desktop: "export default { detect: { files: ['electron.vite.config.ts'] }, containerless: true, toolchain: 'node', check: [['pnpm', 'test']] }\n" })
+  const repo = fixtureRepo(RELEASED_APP)
+
+  // When the planner plans
+  const plan = planWith(script, repo)
+
+  // Then the check workflow is planned, and no release workflow
+  assert.ok(changeTo(plan, WORKFLOW))
+  assert.equal(changeTo(plan, RELEASE_WORKFLOW), undefined)
+})
+
+test('check reports a release workflow whose jobs drifted from the pack, and keeps edits outside its markers', () => {
+  // Given a desktop app set up with its release workflow, then one with its build's steps edited, and one with a line added above the jobs
+  const script = setupWith({ desktop: RELEASING_PACK })
+  const [drifted, kept] = [0, 1].map(() => fixtureRepo(RELEASED_APP))
+  const after = changeTo(planWith(script, drifted), RELEASE_WORKFLOW).after
+  for (const repo of [drifted, kept]) mkdirSync(join(repo, '.github', 'workflows'), { recursive: true })
+  writeFileSync(join(drifted, RELEASE_WORKFLOW), after.replace('- run: pnpm package\n', ''))
+  writeFileSync(join(kept, RELEASE_WORKFLOW), after.replace('jobs:\n', '# Ours.\njobs:\n'))
+
+  // When the planner plans each, and checks the drifted one
+  const [fixed, left] = [drifted, kept].map((repo) => changeTo(planWith(script, repo), RELEASE_WORKFLOW))
+  const checked = spawnSync('node', [script, 'check'], { cwd: drifted, encoding: 'utf8', env: { ...process.env, PATH: WITH_TOOLS } })
+
+  // Then the drifted build gets its step back, check fails naming the file, and the edit outside the markers is no change
+  assert.equal(fixed.action, 'update')
+  assert.equal(fixed.after, after)
+  assert.equal(checked.status, 1)
+  assert.match(checked.stdout, /skrymer-ai\.release\.yml/)
+  assert.equal(left, undefined)
+})
+
+test('a project in a folder of its repo releases on tags of its own, the folder\'s slug before the v, so projects sharing a repo never release on each other\'s tags', () => {
+  // Given a repo whose releasing desktop app sits in apps/desktop
+  const script = setupWith({ desktop: RELEASING_PACK })
+  const repo = gitRepo(under('apps/desktop', RELEASED_APP))
+
+  // When the planner plans in the project
+  const plan = planWith(script, join(repo, 'apps', 'desktop'))
+
+  // Then its release workflow runs on apps__desktop/v tags, and its version check strips that prefix and names it
+  const release = changeTo(plan, '../../.github/workflows/skrymer-ai-apps__desktop.release.yml').after
+  assert.match(release, /^ {4}tags: \["apps__desktop\/v\*"\]$/m)
+  assert.match(release, /\$\{GITHUB_REF_NAME#apps__desktop\/v\}/)
+  assert.match(release, /Tag apps__desktop\/v\$version/)
+  assert.doesNotMatch(release, /#v\}/)
+})
+
+test('a release workflow\'s file is one no project\'s check workflow can be named, even a project in a folder called release', () => {
+  // Given a repo with a releasing desktop app at its top, and another in a folder named release
+  const script = setupWith({ desktop: RELEASING_PACK })
+  const repo = gitRepo({ ...RELEASED_APP, ...under('release', RELEASED_APP) })
+
+  // When the planner plans in each
+  const [top, folder] = [repo, join(repo, 'release')].map((dir) => planWith(script, dir).changes.map(({ path }) => path).filter((path) => path.includes('.github/workflows/')))
+
+  // Then the four workflows have four names: the folder's check workflow is skrymer-ai-release.yml, and the release workflows end in .release.yml
+  assert.deepEqual(top, ['.github/workflows/skrymer-ai.yml', '.github/workflows/skrymer-ai.release.yml'])
+  assert.deepEqual(folder, ['../.github/workflows/skrymer-ai-release.yml', '../.github/workflows/skrymer-ai-release.release.yml'])
+})
+
+test('a release workflow no root releases any more is deleted, and check reports it; one edited outside its markers is left, with what to do', () => {
+  // Given a desktop app set up with its release workflow, as written and with a line of its own above the jobs, whose pack then stops releasing
+  const before = changeTo(planWith(setupWith({ desktop: RELEASING_PACK }), fixtureRepo(RELEASED_APP)), RELEASE_WORKFLOW).after
+  const script = setupWith({ desktop: "export default { detect: { files: ['electron.vite.config.ts'] }, containerless: true, toolchain: 'node', check: [['pnpm', 'test']] }\n" })
+  const [stale, edited] = [0, 1].map(() => fixtureRepo(RELEASED_APP))
+  for (const repo of [stale, edited]) mkdirSync(join(repo, '.github', 'workflows'), { recursive: true })
+  writeFileSync(join(stale, RELEASE_WORKFLOW), before)
+  writeFileSync(join(edited, RELEASE_WORKFLOW), before.replace('jobs:\n', '# Ours.\njobs:\n'))
+
+  // When the planner plans each, and checks the stale one
+  const [deleted, left] = [stale, edited].map((repo) => planWith(script, repo))
+  const checked = spawnSync('node', [script, 'check'], { cwd: stale, encoding: 'utf8', env: { ...process.env, PATH: WITH_TOOLS } })
+
+  // Then the unedited workflow is deleted and check fails naming it, and the edited one is kept with a todo to delete it
+  assert.equal(changeTo(deleted, RELEASE_WORKFLOW).action, 'delete')
+  assert.equal(checked.status, 1)
+  assert.match(checked.stdout, /skrymer-ai\.release\.yml/)
+  assert.equal(changeTo(left, RELEASE_WORKFLOW), undefined)
+  assert.deepEqual(left.hand.filter(({ path }) => path === RELEASE_WORKFLOW), [{ path: RELEASE_WORKFLOW, todo: 'no root releases any more: delete the file, keeping what you added to it elsewhere.' }])
+})
+
+test('a pack may give its check job more minutes than the default 30, for a check that packages and drives installers', () => {
+  // Given a desktop app whose shell's pack gives its job 45 minutes
+  const script = setupWith({ desktop: "export default { detect: { files: ['electron.vite.config.ts'] }, containerless: true, toolchain: 'node', check: [['pnpm', 'test']], ciTimeoutMinutes: 45 }\n" })
+  const repo = fixtureRepo(RELEASED_APP)
+
+  // When the planner plans
+  const workflow = changeTo(planWith(script, repo), WORKFLOW).after
+
+  // Then the shell's job has 45 minutes, and the others keep 30
+  assert.match(workflow, /^ {2}desktop-desktop:\n(?: {4}.*\n)*? {4}timeout-minutes: 45$/m)
+  assert.match(workflow, /^ {2}kotlin-spring-backend:\n(?: {4}.*\n)*? {4}timeout-minutes: 30$/m)
+})
