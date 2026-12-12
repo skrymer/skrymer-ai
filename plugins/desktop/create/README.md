@@ -70,7 +70,7 @@ Binding to `127.0.0.1` keeps the network out, but not the browser's pages or the
 - **Origin.** A request naming an origin must come from `app://app` (or, under the dev profile, the Vite dev server); any other, a preflight included, is answered `403`. Scripts send no origin. There is no CORS configuration: no page of another origin may call the API.
 - **A credential.** Every `/api` path, health included, needs `Authorization: Bearer <credential>`: one of the shell's tokens or the API key, else `401`. A new endpoint is protected without a line of configuration.
 
-The shell makes two new 256-bit tokens each time it spawns the backend and passes them in the backend's environment (`APP_LOCALAPI_UITOKEN`, `APP_LOCALAPI_SHELLTOKEN`), never on the command line, where `ps` shows it. Environment variables outrank every properties file, so no profile can replace them, and the shell passes on no `SPRING_*` variable. It adds the **UI token** to each `/api` call it forwards for the renderer, which never sees it. The **shell token** goes only on the main process's own calls, and only it reaches the API key's endpoints (`/api/auth/**`), which the shell never forwards either.
+The shell makes two new 256-bit tokens each time it spawns the backend and passes them in the backend's environment (`APP_LOCALAPI_UITOKEN`, `APP_LOCALAPI_SHELLTOKEN`), never on the command line, where `ps` shows it. Environment variables outrank every properties file, so no profile can replace them, and the shell passes on no `SPRING_*` variable. It adds the **UI token** to each `/api` call it forwards for the renderer, which never sees it. The **shell token** goes only on the main process's own calls, and only it reaches the API key's endpoints (`/api/auth/**`) and backup and restore's (`/api/backup`), which the shell never forwards either.
 
 The backend's tests send their requests through `localCaller()` (`backend/src/test/kotlin/<package>/localapi/LocalCaller.kt`), which gives them the loopback Host and a test token. A test answered `421` or `401` is missing it; never loosen the checks to make one pass.
 
@@ -92,6 +92,16 @@ console.log(response.status, await response.json())
 ```
 
 Never `permitAll` a path, add a CORS configuration, or widen the hosts and origins the backend accepts: a new client brings the key.
+
+## Backing up and restoring
+
+**File ▸ Back up…** saves all the app's data to a file you choose; **File ▸ Restore…** replaces all of it with a backup you choose, once you have confirmed. Both work while the app runs (skrymer-ai ADR 0035). The shell asks the backend with its own token, `GET /api/backup` for a backup, `GET /api/backup/limits` for the restore's size limit, and `PUT /api/backup` with the file's bytes for a restore (`backend/src/main/kotlin/<package>/backup/`), and no file path ever crosses HTTP. Only the shell token reaches them: the renderer's calls are refused, and so is the API key, for now, since a restore replaces everything.
+
+- **A backup** is SQLite's online backup of the live file, every page copied in one step on a connection of its own, so the app keeps serving. Every table is in it, a new one included, with no code to add. It is staged in the temporary folder, `app.backup.staging-dir` to change it, which so needs room for one copy of the data, then sent and deleted. A name typed without an extension is saved as `.db`.
+- **A restore** first checks the file's size against the backend's limit, sending nothing when it is over. The backend stages the upload in the staging folder, opens it with its schema untrusted (`trusted_schema` off), and refuses it, the data untouched, unless it is a whole SQLite file (its header and `PRAGMA integrity_check`) with this app's page size and a Flyway history this app knows. One from a newer version of the app is refused, saying so; an older one is migrated to this app's schema, and refused when a migration fails on its data; one with a trigger or view this app's database doesn't have is refused by name. The live data is then saved in `<data folder>/backups/before-restore-<time>.db`, the last three kept, and the backup copied over it in one write transaction: other requests wait for it, and never see half of it. Another program holding the database's lock is refused as such, the safety copy deleted. A small window says it is restoring meanwhile, and the main window reloads on the restored data.
+- **The size limit** is 1 GB, `app.backup.max-restore-size`: room for the staged file and the safety copy beside the live one, and no runaway upload fills the disk.
+
+Never copy `app.db` itself while the app runs: the copy can catch it mid-write, and misses what its write-ahead log (`app.db-wal`) still holds. Back up from the menu, or quit the app first.
 
 ## When something goes wrong
 

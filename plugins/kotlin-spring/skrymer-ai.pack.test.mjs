@@ -924,13 +924,49 @@ test('a backend asking for no local API gets none of it', () => {
   assert.deepEqual(steps.filter((step) => /localapi|db\/migration|application-dev/.test(step.write ?? '')), [])
 })
 
+test('a local API on SQLite gets backup and restore, behind the shell\'s token, in a package of its own, tested', () => {
+  // Given answers for a desktop stack's backend, my-shop in dev.skrymer on SQLite, with a local API
+  const steps = pack.create.steps({ name: 'my-shop', database: 'sqlite', group: 'dev.skrymer', localApi: LOCAL_API })
+
+  // When the wizard plans it, and edits the build and the guards
+  const written = Object.fromEntries(steps.filter((step) => step.write).map((step) => [step.write, step.content()]))
+  const build = steps.filter((step) => step.edit === 'build.gradle.kts').reduce((text, step) => step.change(text), SQLITE_BUILD)
+  const main = 'src/main/kotlin/dev/skrymer/myshop'
+
+  // Then backup and restore go in the app's backup package, outside every architecture's layers, with their test and its newer app's migration
+  for (const file of ['Backups.kt', 'BackupController.kt', 'BackupProperties.kt', 'DataRestored.kt', 'DatabaseFile.kt', 'UntrustedSqlite.kt', 'UploadChecks.kt']) {
+    assert.match(written[`${main}/backup/${file}`], /^package dev\.skrymer\.myshop\.backup\n/, file)
+  }
+  assert.match(written['src/test/kotlin/dev/skrymer/myshop/backup/BackupRestoreTest.kt'], /^import dev\.skrymer\.myshop\.localapi\.localCaller$/m)
+  assert.match(written['src/test/kotlin/dev/skrymer/myshop/backup/DatabaseFileTest.kt'], /^package dev\.skrymer\.myshop\.backup\n/)
+  assert.match(written['src/test/resources/backup-test/migration/V9999__backup_test.sql'], /CREATE TABLE backup_test/)
+  // And only the shell's token reaches them, and the API key's cached hash is read again after a restore
+  assert.match(written[`${main}/localapi/LocalApiSecurity.kt`], /authorize\("\/api\/backup\/\*\*", hasAuthority\(Caller\.SHELL\.name\)\)/)
+  assert.match(written[`${main}/localapi/ApiKeys.kt`], /@EventListener\(DataRestored::class\)\n\s*fun forget\(\)/)
+  // And sqlite-jdbc moves to the compile classpath, for its backup API, saying why
+  assert.match(build, /^\t\/\/ Backup and restore call sqlite-jdbc's online backup API[^\n]*\n\timplementation\("org\.xerial:sqlite-jdbc"\)$/m)
+  assert.doesNotMatch(build, /runtimeOnly\("org\.xerial:sqlite-jdbc"\)/)
+})
+
+test('a local API on a database other than SQLite is refused, since its backup and restore are SQLite\'s', () => {
+  // Given answers for a backend on PostgreSQL asking for a local API
+
+  // When the wizard plans it
+  const plan = () => pack.create.steps({ name: 'shop', database: 'postgres', group: 'dev.skrymer', localApi: LOCAL_API })
+
+  // Then it refuses, naming SQLite
+  assert.throws(plan, /local API's backup and restore need SQLite/)
+})
+
 test('the local API\'s Kotlin keeps to detekt\'s line length, since the commit hook runs detekt on it', () => {
   // Given each local API template
   const dir = join(dirname(fileURLToPath(import.meta.url)), 'local-api')
   const files = ['LocalApiSecurity.kt', 'LocalRequestFilter.kt', 'LocalCredentials.kt', 'Caller.kt', 'ApiKeys.kt', 'ApiKeyController.kt', 'LocalApiProperties.kt', 'LocalApiSecurityTest.kt', 'LocalApiEnvironmentTest.kt', 'LocalCaller.kt']
+    .map((file) => join(dir, file))
+    .concat(['Backups.kt', 'BackupController.kt', 'BackupProperties.kt', 'DataRestored.kt', 'DatabaseFile.kt', 'UntrustedSqlite.kt', 'UploadChecks.kt', 'BackupRestoreTest.kt', 'DatabaseFileTest.kt'].map((file) => join(dir, '..', 'backup', file)))
 
   // When its lines are measured, its package placeholder filled
-  const long = files.flatMap((file) => readFileSync(join(dir, file), 'utf8').replaceAll('{{package}}', 'dev.skrymer.shop').split('\n').filter((line) => line.length > 120).map((line) => `${file}: ${line}`))
+  const long = files.flatMap((file) => readFileSync(file, 'utf8').replaceAll('{{package}}', 'dev.skrymer.shop').split('\n').filter((line) => line.length > 120).map((line) => `${file}: ${line}`))
 
   // Then none is longer than 120
   assert.deepEqual(long, [])

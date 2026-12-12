@@ -35,19 +35,20 @@ export const isApiCall = (url: string) =>
   /^\/api(?:\/|$)/.test(new URL(url).pathname)
 
 /**
- * Whether [url], an app:// URL, calls the API key's endpoints, which the shell never forwards: the
- * key is made and shown in the shell's own window alone, so the renderer can never mint one. The
- * path is judged as the backend would route it, decoded and in any case; one that won't decode is
- * refused too.
+ * Whether [url], an app:// URL, calls the shell's own endpoints, which it never forwards: the API
+ * key's, since the key is made and shown in the shell's own window alone, so the renderer can never
+ * mint one, and backup and restore's, run from the shell's File menu alone, so the renderer can
+ * never replace the data. The path is judged as the backend would route it, decoded and in any
+ * case; one that won't decode is refused too.
  */
-export function isAuthCall(url: string): boolean {
+export function isShellCall(url: string): boolean {
   let path: string
   try {
     path = decodeURIComponent(new URL(url).pathname)
   } catch {
     return true
   }
-  return /^\/api\/+auth(?:[/;]|$)/i.test(path)
+  return /^\/api\/+(?:auth|backup)(?:[/;]|$)/i.test(path)
 }
 
 /**

@@ -9,6 +9,7 @@ import {
   app,
   BrowserWindow,
   clipboard,
+  dialog,
   ipcMain,
   Menu,
   net,
@@ -30,6 +31,14 @@ import {
   fromApiKeyPage,
   generateApiKey,
 } from "./apikey.ts"
+import {
+  BACKUP_FILTERS,
+  backupMenu,
+  backupName,
+  progressPage,
+  withDbExtension,
+  type Dialogs,
+} from "./backup.ts"
 import {
   closed,
   healthUrl,
@@ -64,7 +73,7 @@ import {
   forwardHeaders,
   forwardUrl,
   isApiCall,
-  isAuthCall,
+  isShellCall,
 } from "./protocol.ts"
 import { COPY, GENERATE, STATUS } from "../preload/apikey-page.ts"
 import { QUIT, RESTART } from "../preload/buttons.ts"
@@ -172,8 +181,8 @@ app.on("web-contents-created", (_event, contents) =>
 /**
  * Serves the failure page from app://failure, the API key page from app://api-key, and the built
  * SPA from app://app, forwarding its /api calls to the backend with the UI token, but never those
- * for the API key's endpoints: the backend refuses the UI token there anyway, and only the API key
- * window reaches them, through the main process, with the shell's own.
+ * for the API key's or backup's endpoints: the backend refuses the UI token there anyway, and only
+ * the API key window and the File menu reach them, through the main process, with the shell's own.
  */
 function serveApp() {
   protocol.handle(SCHEME, async (request) => {
@@ -193,7 +202,7 @@ function serveApp() {
       })
     if (!current) return new Response("Not found", { status: 404 })
     if (isApiCall(request.url)) {
-      if (isAuthCall(request.url))
+      if (isShellCall(request.url))
         return new Response("Forbidden", { status: 403 })
       return net.fetch(forwardUrl(request.url, current.port), {
         method: request.method,
@@ -300,6 +309,110 @@ function openApiKey() {
   })
   void next.loadURL(API_KEY_URL)
 }
+
+/** The main window, which the backup and restore dialogs belong to, when it is open. */
+const mainWindow = () => windows.get("main")
+
+/**
+ * [show] as a sheet of the main window when it is open, so the dialog stays over it, else on its own:
+ * Electron's dialogs take the parent window as an optional first argument.
+ */
+const withParent = <O, R>(
+  show: {
+    (parent: BrowserWindow, options: O): Promise<R>
+    (options: O): Promise<R>
+  },
+  options: O
+): Promise<R> => {
+  const parent = mainWindow()
+  return parent ? show(parent, options) : show(options)
+}
+
+/**
+ * The backup and restore dialogs: Electron's own, looked up on `dialog` at each call, so the e2e
+ * tests can stub them from the main process (https://www.electronjs.org/docs/latest/api/dialog).
+ */
+const backupDialogs: Dialogs = {
+  async saveTo(defaultPath) {
+    const { canceled, filePath } = await withParent(dialog.showSaveDialog, {
+      title: "Back up",
+      defaultPath,
+      filters: [BACKUP_FILTERS[0]!],
+    })
+    return canceled || !filePath ? null : withDbExtension(filePath)
+  },
+  async openBackup() {
+    const { canceled, filePaths } = await withParent(dialog.showOpenDialog, {
+      title: "Restore",
+      properties: ["openFile" as const],
+      filters: BACKUP_FILTERS,
+    })
+    return canceled ? null : (filePaths[0] ?? null)
+  },
+  async confirmRestore({ message, detail }) {
+    const { response } = await withParent(dialog.showMessageBox, {
+      type: "warning" as const,
+      buttons: ["Restore", "Cancel"],
+      defaultId: 1,
+      cancelId: 1,
+      message,
+      detail,
+    })
+    return response === 0
+  },
+  async tell({ type, message, detail }) {
+    say(`${message}: ${detail}`)
+    await withParent(dialog.showMessageBox, {
+      type,
+      message,
+      detail,
+      buttons: ["OK"],
+    })
+  },
+}
+
+/** The window that says a restore is running, over the main window, which it keeps the user out of meanwhile. */
+let restoring: BrowserWindow | null = null
+
+/**
+ * File ▸ Back up… and Restore…: they ask the backend once it is healthy, the main window open, with
+ * the shell's own token. A restore replaces the data under the main window, so it reloads after.
+ */
+const backups = backupMenu({
+  dialogs: backupDialogs,
+  backend: () =>
+    current && mainWindow()
+      ? { port: current.port, token: tokens.shell }
+      : null,
+  progress: {
+    show() {
+      const parent = mainWindow()
+      restoring = new BrowserWindow({
+        width: 420,
+        height: 160,
+        ...(parent ? { parent, modal: true } : {}),
+        resizable: false,
+        minimizable: false,
+        closable: false,
+        title: `Restoring ${app.getName()}`,
+        webPreferences: webPreferences({ dev: current?.devUrl != null }),
+      })
+      void restoring.loadURL(progressPage(app.getName()))
+    },
+    hide() {
+      if (restoring && !restoring.isDestroyed()) restoring.destroy()
+      restoring = null
+    },
+  },
+  reload: () => mainWindow()?.webContents.reload(),
+  // In attach mode the backend is `just up`'s, with a data folder of its own.
+  safetyFolder: () =>
+    current?.mode === "spawn"
+      ? join(current.dataDir, "backups")
+      : "the backups folder in the backend's data folder",
+  defaultPath: () =>
+    join(app.getPath("documents"), backupName(app.getName(), new Date())),
+})
 
 /** Passes [child]'s output to its launch's [log], the failure page's [tail] and the shell's console. */
 function capture(child: ChildProcess, log: RotatingLog, tail: LogTail) {
@@ -483,7 +596,12 @@ if (!app.requestSingleInstanceLock()) {
     serveApp()
     Menu.setApplicationMenu(
       Menu.buildFromTemplate(
-        menuTemplate({ openApiKey, mac: process.platform === "darwin" })
+        menuTemplate({
+          openApiKey,
+          backUp: () => void backups.backUp(),
+          restore: () => void backups.restore(),
+          mac: process.platform === "darwin",
+        })
       )
     )
     return life.launch()
@@ -637,19 +755,20 @@ export const isApiCall = (url: string) =>
   /^\/api(?:\/|$)/.test(new URL(url).pathname)
 
 /**
- * Whether [url], an app:// URL, calls the API key's endpoints, which the shell never forwards: the
- * key is made and shown in the shell's own window alone, so the renderer can never mint one. The
- * path is judged as the backend would route it, decoded and in any case; one that won't decode is
- * refused too.
+ * Whether [url], an app:// URL, calls the shell's own endpoints, which it never forwards: the API
+ * key's, since the key is made and shown in the shell's own window alone, so the renderer can never
+ * mint one, and backup and restore's, run from the shell's File menu alone, so the renderer can
+ * never replace the data. The path is judged as the backend would route it, decoded and in any
+ * case; one that won't decode is refused too.
  */
-export function isAuthCall(url: string): boolean {
+export function isShellCall(url: string): boolean {
   let path: string
   try {
     path = decodeURIComponent(new URL(url).pathname)
   } catch {
     return true
   }
-  return /^\/api\/+auth(?:[/;]|$)/i.test(path)
+  return /^\/api\/+(?:auth|backup)(?:[/;]|$)/i.test(path)
 }
 
 /**
@@ -1810,13 +1929,15 @@ Binding to `127.0.0.1` keeps the network out, but not the browser's pages or the
 
 - **Host.** A request must be for `127.0.0.1:<port>` or `localhost:<port>`; any other is answered `421 Misdirected Request`. A web page that rebinds its own DNS name to `127.0.0.1` still sends its own name, so this is what stops DNS rebinding.
 - **Origin.** A request naming an origin must come from `app://app` (or, under the dev profile, the Vite dev server); any other, a preflight included, is answered `403`. Scripts send no origin. There is no CORS configuration: no page of another origin may call the API.
-- **A credential.** Every `/api` path, health included, needs `Authorization: Bearer <credential>`: the UI token or the API key, else `401`. A new endpoint is protected without a line of configuration.
+- **A credential.** Every `/api` path, health included, needs `Authorization: Bearer <credential>`: one of the shell's tokens or the API key, else `401`. A new endpoint is protected without a line of configuration.
 
-The **UI token** is the shell's. It makes a new 256-bit token each time it spawns the backend and passes it in the backend's environment (`APP_UI_TOKEN`), never on the command line, where `ps` shows it. The shell adds it to each `/api` call it forwards; the renderer never sees it, and the shell never forwards a call to the API key's endpoints (`/api/auth/**`), which only the UI token reaches.
+The shell makes two new 256-bit tokens each time it spawns the backend and passes them in the backend's environment (`APP_LOCALAPI_UITOKEN`, `APP_LOCALAPI_SHELLTOKEN`), never on the command line, where `ps` shows it. Environment variables outrank every properties file, so no profile can replace them, and the shell passes on no `SPRING_*` variable. It adds the **UI token** to each `/api` call it forwards for the renderer, which never sees it. The **shell token** goes only on the main process's own calls, and only it reaches the API key's endpoints (`/api/auth/**`) and backup and restore's (`/api/backup`), which the shell never forwards either.
 
-In dev the token is fixed and no secret, `dev-ui-token-not-a-secret`: the SPA's Vite proxy adds it, the shell sends it in attach mode, and only the backend's dev profile (`backend/src/main/resources/config/application-dev.properties`) accepts it, so `just up` works as before. A packaged backend never runs the dev profile. Attached to a backend on another port, or a Vite server on another origin, change the profile, the proxy and `DESKTOP_DEV_URL` together.
+The backend's tests send their requests through `localCaller()` (`backend/src/test/kotlin/<package>/localapi/LocalCaller.kt`), which gives them the loopback Host and a test token. A test answered `421` or `401` is missing it; never loosen the checks to make one pass.
 
-The **API key** is for scripts and other programs. There's none until you make one, so the API is closed to them by default: choose **Settings ▸ API key…**, then **Generate**. The key is shown once, there; **Copy** puts it on the clipboard. The backend keeps only its SHA-256 and its first 12 characters, which the window shows afterwards to name it. **Regenerate** replaces it, and the old key stops working at once. A script calls the API with it:
+In dev the tokens are fixed and no secret: the SPA's Vite proxy adds `dev-ui-token-not-a-secret`, the shell sends `dev-shell-token-not-a-secret` for its own calls in attach mode, and only the backend's dev profile (`backend/src/main/resources/config/application-dev.properties`) accepts them, so `just up` works as before. A packaged backend never runs the dev profile, and its jar leaves the file out. Attached to a backend on another port, or a Vite server on another origin, change the profile, the proxy and `DESKTOP_DEV_URL` together.
+
+The **API key** is for scripts and other programs. There's none until you make one, so the API is closed to them by default: choose **Settings ▸ API key…**, then **Generate**. The key is shown once, there; **Copy** puts it on the clipboard. The backend keeps only its SHA-256 and its first 12 characters, which the window shows afterwards to name it. **Regenerate** asks you to confirm, then replaces it, and the old key stops working at once. A script calls the API with it:
 
 ```sh
 curl -H "Authorization: Bearer $API_KEY" http://127.0.0.1:<port>/api/actuator/health
@@ -1832,6 +1953,16 @@ console.log(response.status, await response.json())
 ```
 
 Never `permitAll` a path, add a CORS configuration, or widen the hosts and origins the backend accepts: a new client brings the key.
+
+## Backing up and restoring
+
+**File ▸ Back up…** saves all the app's data to a file you choose; **File ▸ Restore…** replaces all of it with a backup you choose, once you have confirmed. Both work while the app runs (skrymer-ai ADR 0035). The shell asks the backend with its own token, `GET /api/backup` for a backup, `GET /api/backup/limits` for the restore's size limit, and `PUT /api/backup` with the file's bytes for a restore (`backend/src/main/kotlin/<package>/backup/`), and no file path ever crosses HTTP. Only the shell token reaches them: the renderer's calls are refused, and so is the API key, for now, since a restore replaces everything.
+
+- **A backup** is SQLite's online backup of the live file, every page copied in one step on a connection of its own, so the app keeps serving. Every table is in it, a new one included, with no code to add. It is staged in the temporary folder, `app.backup.staging-dir` to change it, which so needs room for one copy of the data, then sent and deleted. A name typed without an extension is saved as `.db`.
+- **A restore** first checks the file's size against the backend's limit, sending nothing when it is over. The backend stages the upload in the staging folder, opens it with its schema untrusted (`trusted_schema` off), and refuses it, the data untouched, unless it is a whole SQLite file (its header and `PRAGMA integrity_check`) with this app's page size and a Flyway history this app knows. One from a newer version of the app is refused, saying so; an older one is migrated to this app's schema, and refused when a migration fails on its data; one with a trigger or view this app's database doesn't have is refused by name. The live data is then saved in `<data folder>/backups/before-restore-<time>.db`, the last three kept, and the backup copied over it in one write transaction: other requests wait for it, and never see half of it. Another program holding the database's lock is refused as such, the safety copy deleted. A small window says it is restoring meanwhile, and the main window reloads on the restored data.
+- **The size limit** is 1 GB, `app.backup.max-restore-size`: room for the staged file and the safety copy beside the live one, and no runaway upload fills the disk.
+
+Never copy `app.db` itself while the app runs: the copy can catch it mid-write, and misses what its write-ahead log (`app.db-wal`) still holds. Back up from the menu, or quit the app first.
 
 ## When something goes wrong
 
@@ -2016,25 +2147,39 @@ export const fromApiKeyPage = (event: Sent, contents: unknown): boolean =>
 SCAFFOLD_EOF
 cat > desktop/src/main/menu.ts <<'SCAFFOLD_EOF'
 import type { MenuItemConstructorOptions } from "electron"
+import { BACK_UP_ITEM, RESTORE_ITEM } from "./backup.ts"
 
 /** The id of the Settings ▸ API key… item, by which the e2e tests click it. */
 export const API_KEY_ITEM = "api-key"
 
 /**
- * The app's menu: Electron's own File, Edit, View and Window menus, the app menu first on macOS
- * (https://www.electronjs.org/docs/latest/api/menu#examples), and Settings ▸ API key…, which runs
- * [openApiKey].
+ * The app's menu: File ▸ Back up… and Restore…, which run [backUp] and [restore], then Electron's
+ * own Quit, or Close on macOS, where Quit is the app menu's; Electron's own Edit, View and Window
+ * menus, the app menu first on macOS (https://www.electronjs.org/docs/latest/api/menu#examples);
+ * and Settings ▸ API key…, which runs [openApiKey].
  */
 export function menuTemplate({
   openApiKey,
+  backUp,
+  restore,
   mac,
 }: {
   openApiKey: () => void
+  backUp: () => void
+  restore: () => void
   mac: boolean
 }): MenuItemConstructorOptions[] {
   return [
     ...(mac ? [{ role: "appMenu" } as const] : []),
-    { role: "fileMenu" },
+    {
+      label: "File",
+      submenu: [
+        { id: BACK_UP_ITEM, label: "Back up…", click: () => backUp() },
+        { id: RESTORE_ITEM, label: "Restore…", click: () => restore() },
+        { type: "separator" },
+        mac ? { role: "close" } : { role: "quit" },
+      ],
+    },
     { role: "editMenu" },
     {
       label: "Settings",
@@ -2045,6 +2190,336 @@ export function menuTemplate({
     { role: "viewMenu" },
     { role: "windowMenu" },
   ]
+}
+SCAFFOLD_EOF
+cat > desktop/src/main/backup.ts <<'SCAFFOLD_EOF'
+import { createWriteStream, openAsBlob } from "node:fs"
+import { rename, rm } from "node:fs/promises"
+import { extname } from "node:path"
+import { Readable } from "node:stream"
+import { pipeline } from "node:stream/promises"
+import type { ReadableStream as WebStream } from "node:stream/web"
+import { Agent, fetch as undiciFetch } from "undici"
+import { LOOPBACK } from "./backend.ts"
+import { escapeHtml, PAGE_CSP, shellPage } from "./page.ts"
+import { bearer } from "./token.ts"
+
+/**
+ * File ▸ Back up… and File ▸ Restore… (skrymer-ai ADR 0035): the shell asks the backend for a
+ * backup, `GET /api/backup`, and saves it where the user chose, or uploads the file the user chose,
+ * `PUT /api/backup`, once they have confirmed it replaces all the data. Only the main process asks,
+ * with the shell's own token: the renderer's calls never reach the endpoints, and no file path
+ * crosses HTTP, only the bytes.
+ *
+ * A restore checks the file against the backend's limit, `GET /api/backup/limits`, before it uploads:
+ * the backend answers 413 to a larger one, but Tomcat then closes the connection on the rest of the
+ * upload, and fetch sees the closed socket, not the answer
+ * (https://tomcat.apache.org/tomcat-11.0-doc/config/http.html, maxSwallowSize).
+ */
+
+/** The ids of the File menu's items, by which the e2e tests click them. */
+export const BACK_UP_ITEM = "back-up"
+export const RESTORE_ITEM = "restore"
+
+/**
+ * undici's options for the backup's and restore's requests: fetch's own wait of 300 seconds for the
+ * headers, and between body chunks, is lifted (https://undici.nodejs.org/#/docs/api/Client.md), since
+ * the backend stages a large backup before it answers, and checks and migrates a large upload; an
+ * overall timeout, sized to the file for a restore, bounds each instead. The requests go through the
+ * undici package's fetch, at the version package.json pins, with its own Agent, rather than the
+ * undici Node bundles (https://github.com/nodejs/undici#undici-vs-fetch).
+ */
+export const LONG_REQUEST = { headersTimeout: 0, bodyTimeout: 0 }
+const longRequests = new Agent(LONG_REQUEST)
+
+/** A backup may take this long, its staging and download together. */
+const BACKUP_TIMEOUT_MS = 30 * 60_000
+
+/** A restore of [bytes] may take five minutes, and a second more for each megabyte. */
+const restoreTimeout = (bytes: number) =>
+  5 * 60_000 + Math.ceil(bytes / 1024 ** 2) * 1000
+
+/** The open dialog's filters: backups first, then any file, since a backup may be named otherwise. */
+export const BACKUP_FILTERS = [
+  { name: "Backups", extensions: ["db"] },
+  { name: "All files", extensions: ["*"] },
+]
+
+/**
+ * [path] as the backup's file: with .db added when the user typed a name without an extension.
+ * Electron's filters narrow the files a dialog shows and promise no extension
+ * (https://www.electronjs.org/docs/latest/api/dialog), and Linux's save dialog adds none.
+ */
+export const withDbExtension = (path: string) =>
+  extname(path) ? path : `${path}.db`
+
+/** The content type of a backup, a SQLite file (https://www.iana.org/assignments/media-types/application/vnd.sqlite3). */
+const SQLITE_TYPE = "application/vnd.sqlite3"
+
+/** What the shell tells the user once a backup or restore is done, or has failed. */
+export type Notice = { type: "info" | "error"; message: string; detail: string }
+
+/** The native dialogs the flows ask through, which the e2e tests stub. */
+export type Dialogs = {
+  /** Where to save a backup, offering [defaultPath]; null when cancelled. */
+  saveTo: (defaultPath: string) => Promise<string | null>
+  /** Which backup to restore; null when cancelled. */
+  openBackup: () => Promise<string | null>
+  /** Whether to go ahead with the restore [question] asks. */
+  confirmRestore: (question: {
+    message: string
+    detail: string
+  }) => Promise<boolean>
+  tell: (notice: Notice) => Promise<void>
+}
+
+/** How a backup or restore ended: done, cancelled by the user, failed, not possible yet, or ignored while another ran. */
+export type Outcome = "done" | "cancelled" | "failed" | "unavailable" | "busy"
+
+/** What the flows need of the shell. */
+export type BackupShell = {
+  dialogs: Dialogs
+  /** The running backend's port and the shell's token, or null before it is healthy. */
+  backend: () => { port: number; token: string } | null
+  /** The window that says a restore is running, while the backend replaces the data. */
+  progress: { show: () => void; hide: () => void }
+  /** Reloads the main window, so the app shows the restored data. */
+  reload: () => void
+  /** The folder the backend saves the data in before each restore. */
+  safetyFolder: () => string
+  /** The path the save dialog offers. */
+  defaultPath: () => string
+  fetch?: typeof globalThis.fetch
+}
+
+const NOT_STARTED = "Back up and restore work once the app has started."
+
+/** The backend's endpoint for backups, on the loopback [port]. */
+const endpoint = (port: number) => `http://${LOOPBACK}:${port}/api/backup`
+
+/** [bytes] in the largest of GB, MB and KB that divides them, else in bytes, as the backend words its limit. */
+const readable = (bytes: number) => {
+  const unit = (
+    [
+      ["GB", 1024 ** 3],
+      ["MB", 1024 ** 2],
+      ["KB", 1024],
+    ] as const
+  ).find(([, size]) => bytes % size === 0)
+  return unit ? `${bytes / unit[1]}${unit[0]}` : `${bytes}B`
+}
+
+/** Ends an error that came before the upload, so before the data could change. */
+const NOTHING_CHANGED = "Nothing was changed."
+
+/** Why the backend refused, from its problem detail, else its status. */
+async function refusal(response: Response): Promise<string> {
+  try {
+    const { detail } = (await response.json()) as { detail?: unknown }
+    if (typeof detail === "string" && detail) return detail
+  } catch {
+    // No problem detail: the status is all there is.
+  }
+  return `The backend answered ${response.status}.`
+}
+
+/** A failure the backend explained with [status], as opposed to one it never answered. */
+class Refused extends Error {
+  readonly status: number
+
+  constructor(message: string, status: number) {
+    super(message)
+    this.status = status
+  }
+}
+
+/**
+ * The statuses of a restore the backend refused without changing the data: another program's lock,
+ * too large, or a file that failed a check. Any other failure may have come after the data was
+ * replaced.
+ */
+const UNTOUCHED = new Set([409, 413, 422])
+
+/** [error]'s message as a sentence. */
+const sentence = (error: unknown) => {
+  const message = error instanceof Error ? error.message : String(error)
+  return /[.!?]$/.test(message) ? message : `${message}.`
+}
+
+/** The confirmation before a restore of [file]: everything is replaced, and the data now is saved in [folder] first. */
+export const restoreQuestion = (file: string, folder: string) => ({
+  message: "Replace all of the app's data with this backup?",
+  detail: `Restoring ${file} replaces everything in the app now. The data as it is now is saved first, in ${folder}, where the last three such copies are kept.`,
+})
+
+/** The name a backup of [app] made on [date] is offered under. */
+export const backupName = (app: string, date: Date) => {
+  const day = [date.getFullYear(), date.getMonth() + 1, date.getDate()]
+  return `${app}-backup-${day.map((part) => String(part).padStart(2, "0")).join("-")}.db`
+}
+
+/** The page the progress window shows while [app] restores: no script, nothing fetched. */
+export const progressPage = (app: string) =>
+  `data:text/html;charset=utf-8,${encodeURIComponent(
+    shellPage({
+      title: `Restoring ${app}`,
+      style:
+        "body{display:grid;place-items:center;height:100vh;box-sizing:border-box}",
+      body: `<meta http-equiv="Content-Security-Policy" content="${PAGE_CSP}">
+<p>Restoring ${escapeHtml(app)}… The app reloads once the backup is in.</p>`,
+    })
+  )}`
+
+/**
+ * File ▸ Back up… and File ▸ Restore… over [shell], one at a time: a choice while one runs is
+ * ignored, since a restore under way must not be raced by another.
+ */
+export function backupMenu(shell: BackupShell) {
+  const fetch =
+    shell.fetch ?? (undiciFetch as unknown as typeof globalThis.fetch)
+  let busy = false
+
+  /** Runs [flow] alone, once the backend is up; says so when it isn't. */
+  const alone =
+    (flow: (backend: { port: number; token: string }) => Promise<Outcome>) =>
+    async (): Promise<Outcome> => {
+      if (busy) return "busy"
+      const backend = shell.backend()
+      if (!backend) {
+        await shell.dialogs.tell({
+          type: "error",
+          message: "Not yet",
+          detail: NOT_STARTED,
+        })
+        return "unavailable"
+      }
+      busy = true
+      try {
+        return await flow(backend)
+      } finally {
+        busy = false
+      }
+    }
+
+  /** Saves a backup where the user chooses, written beside it first so a failure leaves no half file. */
+  const backUp = alone(async ({ port, token }) => {
+    const target = await shell.dialogs.saveTo(shell.defaultPath())
+    if (!target) return "cancelled"
+    const part = `${target}.part`
+    try {
+      const response = await fetch(endpoint(port), {
+        headers: bearer(token),
+        signal: AbortSignal.timeout(BACKUP_TIMEOUT_MS),
+        dispatcher: longRequests,
+      } as RequestInit)
+      if (!response.ok || !response.body)
+        throw new Refused(await refusal(response), response.status)
+      await pipeline(
+        Readable.fromWeb(response.body as WebStream),
+        createWriteStream(part)
+      )
+      await rename(part, target)
+    } catch (error) {
+      await rm(part, { force: true })
+      await shell.dialogs.tell({
+        type: "error",
+        message: "Couldn't back up",
+        detail: sentence(error),
+      })
+      return "failed"
+    }
+    await shell.dialogs.tell({
+      type: "info",
+      message: "Backed up",
+      detail: `Saved to ${target}.`,
+    })
+    return "done"
+  })
+
+  /** Tells the user the restore failed, for [error]. */
+  const restoreFailed = async (error: unknown, after = "") => {
+    await shell.dialogs.tell({
+      type: "error",
+      message: "Couldn't restore",
+      detail: after ? `${sentence(error)} ${after}` : sentence(error),
+    })
+    return "failed" as const
+  }
+
+  /**
+   * The file at [file], ready to upload, once it is within the backend's limit; throws, before
+   * anything is sent, when it can't be read, the limit can't be asked, or the file is over it.
+   */
+  const upload = async (file: string, port: number, token: string) => {
+    const body = await openAsBlob(file)
+    const response = await fetch(`${endpoint(port)}/limits`, {
+      headers: bearer(token),
+    })
+    if (!response.ok)
+      throw new Refused(await refusal(response), response.status)
+    const { maxRestoreSize } = (await response.json()) as {
+      maxRestoreSize: number
+    }
+    if (body.size > maxRestoreSize)
+      throw new Error(`The file is over the ${readable(maxRestoreSize)} limit.`)
+    return body
+  }
+
+  /**
+   * Restores the backup the user chooses, once they confirm, uploading it streamed from the disk
+   * behind the progress window, then reloads the app on the restored data. A failure before the
+   * upload, or a refusal, changed nothing; any other failure may have come after the data was
+   * replaced, so the app reloads on whatever it now has. A success whose answer can't be read is
+   * still one, its safety copy's file unknown.
+   */
+  const restore = alone(async ({ port, token }) => {
+    const file = await shell.dialogs.openBackup()
+    if (!file) return "cancelled"
+    const folder = shell.safetyFolder()
+    if (!(await shell.dialogs.confirmRestore(restoreQuestion(file, folder))))
+      return "cancelled"
+    let body: Blob
+    try {
+      body = await upload(file, port, token)
+    } catch (error) {
+      return restoreFailed(error, NOTHING_CHANGED)
+    }
+    let response: Response
+    shell.progress.show()
+    try {
+      response = await fetch(endpoint(port), {
+        method: "PUT",
+        headers: { ...bearer(token), "Content-Type": SQLITE_TYPE },
+        body,
+        signal: AbortSignal.timeout(restoreTimeout(body.size)),
+        dispatcher: longRequests,
+      } as RequestInit)
+      if (!response.ok)
+        throw new Refused(await refusal(response), response.status)
+    } catch (error) {
+      shell.progress.hide()
+      if (!(error instanceof Refused && UNTOUCHED.has(error.status)))
+        shell.reload()
+      return restoreFailed(error)
+    }
+    const safetyCopy = await response
+      .json()
+      .then((answer) => (answer as { safetyCopy?: unknown }).safetyCopy)
+      .catch(() => undefined)
+    shell.progress.hide()
+    shell.reload()
+    await shell.dialogs.tell({
+      type: "info",
+      message: "Restored",
+      detail:
+        typeof safetyCopy === "string"
+          ? `Restored from ${file}. The data from before is saved at ${safetyCopy}.`
+          : `Restored from ${file}. The data from before is saved in ${folder}.`,
+    })
+    return "done"
+  })
+
+  return { backUp, restore }
 }
 SCAFFOLD_EOF
 cat > desktop/src/main/page.ts <<'SCAFFOLD_EOF'
@@ -2276,7 +2751,7 @@ cat > desktop/package.json <<'SCAFFOLD_EOF'
   "type": "module",
   "main": "out/main/index.js",
   "scripts": { "dev": "node scripts/dev.ts", "build": "electron-vite build", "typecheck": "tsc --noEmit", "lint": "eslint .", "test": "vitest run", "test:e2e": "node scripts/e2e.ts" },
-  "devDependencies": { "electron": "45.7.0", "electron-vite": "6.0.0", "typescript": "6.0.3", "vitest": "5.1.2", "@playwright/test": "1.65.2" }
+  "devDependencies": { "electron": "45.7.0", "electron-vite": "6.0.0", "typescript": "6.0.3", "vitest": "5.1.2", "@playwright/test": "1.65.2", "undici": "8.14.1" }
 }
 SCAFFOLD_EOF
 cat > frontend/package.json <<'SCAFFOLD_EOF'

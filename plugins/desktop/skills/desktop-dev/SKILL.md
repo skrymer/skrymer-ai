@@ -1,6 +1,6 @@
 ---
 name: desktop-dev
-description: The playbook for an Electron desktop app's shell, in a project the desktop pack scaffolded (frontend/, backend/ and desktop/). Use when changing ANYTHING in desktop/ (the main process, the preload, a window, the app:// protocol, the backend's child process, its logs or failure window, the packaging with its bundled Java runtime and AOT cache), when giving the React app a native capability (a file or folder dialog, a menu, a notification, the clipboard, a tray), when wiring the renderer to the backend or to Electron, or when letting a script or another program call the desktop app's API. Sets the security rules (the preload bridge, validated IPC, the hardened windows and CSP), the /api rule, the local API's guards (Host and Origin checks, the UI and shell tokens, the API key, testing endpoints behind them), the browser fallback, the data folder and the port, the packaged app's runtime, and the dev loop, and routes backend work to `kotlin-spring:backend-dev` and frontend work to `react:frontend-dev`.
+description: The playbook for an Electron desktop app's shell, in a project the desktop pack scaffolded (frontend/, backend/ and desktop/). Use when changing ANYTHING in desktop/ (the main process, the preload, a window, the app:// protocol, the backend's child process, its logs or failure window, the packaging with its bundled Java runtime and AOT cache), when giving the React app a native capability (a file or folder dialog, a menu, a notification, the clipboard, a tray), when wiring the renderer to the backend or to Electron, or when letting a script or another program call the desktop app's API, or when backing up, restoring, exporting or importing the app's data. Sets the security rules (the preload bridge, validated IPC, the hardened windows and CSP), the /api rule, the local API's guards (Host and Origin checks, the UI and shell tokens, the API key, testing endpoints behind them), the browser fallback, the data folder and the port, backup and restore, the packaged app's runtime, and the dev loop, and routes backend work to `kotlin-spring:backend-dev` and frontend work to `react:frontend-dev`.
 ---
 
 # Desktop dev (Electron shell)
@@ -136,6 +136,35 @@ key** (else `401`).
   any disagreement. The backend binds `127.0.0.1` only.
 - **The backend knows nothing of Electron.** It is a plain Spring Boot app, run by `bootRun` in dev
   and `java -jar` by the shell. A desktop feature never adds an Electron concept to it.
+
+## Backup and restore
+
+**File ▸ Back up…** and **File ▸ Restore…** (skrymer-ai ADR 0035, `desktop/src/main/backup.ts`,
+`backend/.../backup/`) save and replace the whole SQLite file while the app runs, through SQLite's
+online backup API, behind `GET` and `PUT /api/backup`; the shell asks `GET /api/backup/limits`
+before it uploads, and a restore checks, migrates and refuses an upload before the data changes.
+
+- **New data is backed up with no code.** A backup copies every page of the database, so a new
+  table, column or migration is in it automatically. Never add a table to a backup list, write a
+  per-table export for it, or put data the user would lose outside the database (a file beside it
+  isn't in the backup). An older backup is migrated on restore, so a new migration needs nothing
+  either.
+- **Never copy the database file while the app runs**, nor read it with `Files.copy`, `cp` or a
+  second writer: the copy can catch it mid-write and misses what the write-ahead log holds. Back up
+  through `Backups.backUpTo`, or quit the app first.
+- **Backup and restore are the shell's.** `/api/backup/**` takes the shell's own token alone: the
+  UI token and the API key are refused (for now: a restore replaces all the data), and the `app://`
+  handler doesn't forward the path. To start one from the SPA, bridge a channel, its sender
+  validated, that asks the main process to run the menu's flow; never send the backup's bytes or a
+  file path to the renderer, or a path over HTTP.
+- **What the backend holds in memory listens for `DataRestored`.** A restore replaces every row
+  under the running app; a cache of the database's data (like `ApiKeys`' hash) clears itself with
+  `@EventListener(DataRestored::class)`, else it serves the data from before. The data is replaced
+  by the time the event goes out, so a listener that fails is logged and the restore still succeeds:
+  a listener must not count on failing to undo it.
+- **A restore runs no trigger it didn't ship with.** An upload is opened with `trusted_schema` off
+  and refused when, migrated, it has a trigger or view this app's database lacks, so a new trigger
+  or view goes in a migration, never into data a user restores.
 
 ## The packaged app
 

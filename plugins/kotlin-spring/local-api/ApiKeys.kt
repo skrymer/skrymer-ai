@@ -1,5 +1,6 @@
 package {{package}}.localapi
 
+import {{package}}.backup.DataRestored
 import {{package}}.jooq.tables.references.API_KEY
 import java.security.MessageDigest
 import java.security.SecureRandom
@@ -8,6 +9,7 @@ import java.time.temporal.ChronoUnit
 import java.util.Base64
 import java.util.HexFormat
 import org.jooq.DSLContext
+import org.springframework.context.event.EventListener
 import org.springframework.stereotype.Service
 
 /** Whether an API key exists, and if so its visible [prefix] and when it was made. */
@@ -23,8 +25,9 @@ data class NewApiKey(val key: String, val prefix: String, val createdAt: Instant
  * once. A fast hash is enough for a key this random: no dictionary or brute force reaches it.
  *
  * The current hash is read from the database once, at the first check, and kept in memory, which
- * [generate] replaces as it writes the row, so a request costs no query. Each hash takes a
- * MessageDigest of its own, since one instance isn't safe to share between threads.
+ * [generate] replaces as it writes the row, so a request costs no query; a restore, which may bring
+ * back another key, clears it ([DataRestored]). Each hash takes a MessageDigest of its own, since
+ * one instance isn't safe to share between threads.
  */
 @Service
 class ApiKeys(private val dsl: DSLContext) {
@@ -72,6 +75,10 @@ class ApiKeys(private val dsl: DSLContext) {
         val stored = (current ?: load()).sha256 ?: return false
         return MessageDigest.isEqual(sha256(presented), stored)
     }
+
+    /** Forgets the hash in memory once a restore has replaced the data, so the next check reads the restored key's. */
+    @EventListener(DataRestored::class)
+    fun forget() = synchronized(this) { current = null }
 
     /** The hash in the database, read once and kept, unless [generate] got there first. */
     private fun load(): Current = synchronized(this) {

@@ -1237,6 +1237,7 @@ export function initializrUrl(name, database, group, { localApi } = {}) {
  * port and loopback address, and the guarded [localApi] a desktop shell asks for (see `localApiSteps`).
  */
 function createSteps({ name, database, group, properties = {}, localApi }) {
+  if (localApi && database !== 'sqlite') throw new Error(`a local API's backup and restore need SQLite, not ${database}: Postgres's, through pg_dump, is #251`)
   const source = (dir, file) => `src/${dir}/kotlin/${appPackage(name, group).replaceAll('.', '/')}/${file}`
   return [
     { name: 'Generate the app with Spring Initializr', run: ['curl', '--fail', '--silent', '--show-error', '--location', '--output', DOWNLOAD, initializrUrl(name, database, group, { localApi })] },
@@ -1251,6 +1252,7 @@ function createSteps({ name, database, group, properties = {}, localApi }) {
       ? dependencyOf(database).app.steps({ source, pkg: appPackage(name, group) })
       : [{ name: 'Pin the test database’s image to compose’s', edit: source('test', 'TestcontainersConfiguration.kt'), change: (text) => withPinnedImage(text, database) }]),
     ...(localApi ? localApiSteps({ source, pkg: appPackage(name, group), localApi }) : []),
+    ...(localApi ? backupSteps({ source, pkg: appPackage(name, group) }) : []),
     ...(Object.keys(properties).length ? [{ name: 'Set the properties the stack using the backend gives', edit: 'src/main/resources/application.properties', change: (text) => withProperties(text, properties) }] : []),
     // The first Gradle run downloads Gradle and the build's plugins; here it is a step of its own, not hidden in the commit's hook.
     // It generates jOOQ's sources once, so the first commit holds what the migrations generate: nothing while there are none.
@@ -1382,6 +1384,34 @@ const localApiSteps = ({ source, pkg, localApi }) => [
   { name: 'Keep the API key’s hash in a table of its own', write: `${MIGRATION_DIR}/V1__api_key.sql`, content: () => localApiFile('V1__api_key.sql', pkg) },
   { name: 'Take the tokens from the environment alone, and show health without details', edit: 'src/main/resources/application.properties', change: (text) => `${withTestTokens(text).trimEnd()}\n${localApiFile('application.properties', pkg)}` },
   { name: 'Give the dev profile the dev tokens and the dev server’s origin', write: 'src/main/resources/config/application-dev.properties', content: () => localApiFile('application-dev.properties', pkg, localApi) },
+]
+
+/** The backup and restore template [file], for an app in [pkg]. */
+const backupFile = (file, pkg) => readFileSync(new URL(`backup/${file}`, import.meta.url), 'utf8').replaceAll('{{package}}', kotlinPackage(pkg))
+
+/** Backup and restore's Kotlin, in the app's `backup` package, which no architecture's layer names. */
+const BACKUP_SOURCES = ['Backups.kt', 'BackupController.kt', 'BackupProperties.kt', 'DataRestored.kt', 'DatabaseFile.kt', 'UntrustedSqlite.kt', 'UploadChecks.kt']
+
+/** [text], build.gradle.kts, with sqlite-jdbc on the compile classpath, where its backup API's classes are, not on the runtime's alone. */
+function withSqliteCompiled(text) {
+  const runtime = /^(\s*)runtimeOnly\("org\.xerial:sqlite-jdbc"\)$/m
+  expect(text, runtime, 'build.gradle.kts')
+  return text.replace(runtime, (_line, indent) => `${indent}// Backup and restore call sqlite-jdbc's online backup API, so its classes are compiled against (skrymer-ai ADR 0035).\n${indent}implementation("org.xerial:sqlite-jdbc")`)
+}
+
+/**
+ * The steps that back up and restore an app in [pkg] on SQLite through the shell's local API (ADR
+ * 0035), with [source] the path of a file in the app's package: the service and its endpoint, with
+ * their test and the migration its newer app has beyond the app's own, and sqlite-jdbc compiled
+ * against. They ship with the local API alone, whose shell token is all that reaches them: a
+ * restore replaces all the data.
+ */
+const backupSteps = ({ source, pkg }) => [
+  ...BACKUP_SOURCES.map((file) => ({ name: `Back up and restore the data: ${file}`, write: source('main', `backup/${file}`), content: () => backupFile(file, pkg) })),
+  { name: 'Test backup and restore', write: source('test', 'backup/BackupRestoreTest.kt'), content: () => backupFile('BackupRestoreTest.kt', pkg) },
+  { name: 'Test where backup finds the database', write: source('test', 'backup/DatabaseFileTest.kt'), content: () => backupFile('DatabaseFileTest.kt', pkg) },
+  { name: 'Give the test’s newer app a migration of its own', write: 'src/test/resources/backup-test/migration/V9999__backup_test.sql', content: () => backupFile('V9999__backup_test.sql', pkg) },
+  { name: 'Compile against sqlite-jdbc, for its backup API', edit: 'build.gradle.kts', change: withSqliteCompiled },
 ]
 
 /** Whether [build], a root's own build, generates jOOQ with the plugin the wizard adds, whose task is `generateJooqClasses`. */
