@@ -2,6 +2,7 @@ import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { chmodSync, existsSync, mkdirSync, readFileSync, readdirSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
+import { withPart } from './parts.mjs'
 import { tempDir } from './temp-dir.mjs'
 import { spawnSync } from 'node:child_process'
 import { fileURLToPath } from 'node:url'
@@ -81,6 +82,19 @@ test('the answers file itself may sit in the folder', () => {
 
   // Then the folder counts as empty
   assert.equal(steps[0].name, 'Scaffold')
+})
+
+test("each pack's steps get core's withPart beside the login, since a pack can't import another's helpers", () => {
+  // Given a pack whose steps record the context they get
+  const given = []
+  const recording = { web: { title: 'Web', steps: (_answers, context) => given.push(context) && [] } }
+
+  // When the wizard plans it for the login octo
+  plan(emptyDir(), { name: 'shop', stacks: ['web'] }, recording, '', {}, { login: 'octo' })
+
+  // Then its steps get the login and core's withPart
+  assert.equal(given[0].login, 'octo')
+  assert.equal(given[0].withPart, withPart)
 })
 
 test('answers that are not JSON, lack a valid name, or name no known stack are refused with the reason', () => {
@@ -956,6 +970,23 @@ test('an answer the stack restricts for a pack it uses offers only the choices i
   assert.deepEqual(ask.calls.find((call) => call.includes('Which database?')).slice(-1), ['MySQL\tmysql'])
   assert.equal(answers.database, 'mysql')
   assert.throws(refused, /"database" must be one of mysql\./)
+})
+
+test('a restricted option is offered only to a stack whose restriction allows it, in the question\'s order', async () => {
+  // Given an API offering SQLite and an embedded PostgreSQL only where a stack allows them, and a shell allowing both, listed in the other order
+  const options = [...asking.api.questions[0].options, { label: 'SQLite', value: 'sqlite', restricted: true }, { label: 'Embedded PostgreSQL', value: 'embedded-postgres', restricted: true }]
+  const api = { ...paired.api, questions: [{ ...asking.api.questions[0], options }] }
+  const packs = { ...paired, api, shell: { ...shell, answers: { database: ['embedded-postgres', 'sqlite'] } } }
+  const ask = scripted('shell', 'shop', 'sqlite', '47001', 'no')
+
+  // When the shell is asked, and the API alone read from a file naming SQLite
+  const answers = await askAnswers('/work/shop', packs, ask, { say: () => {} })
+  const alone = () => readAnswers(JSON.stringify({ name: 'shop', stacks: ['api'], database: 'sqlite' }), 'a.json', packs)
+
+  // Then the shell is offered SQLite then the embedded PostgreSQL, and the API alone refuses SQLite, offering only its own choices
+  assert.deepEqual(ask.calls.find((call) => call.includes('Which database?')).slice(-2), ['SQLite\tsqlite', 'Embedded PostgreSQL\tembedded-postgres'])
+  assert.equal(answers.database, 'sqlite')
+  assert.throws(alone, /"database" must be one of postgres, mysql\./)
 })
 
 test('a need applies only when the answers match its `when`, in a pack a stack uses too', () => {

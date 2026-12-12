@@ -1,0 +1,1 @@
+{ "answers": { "name": "shop", "stacks": ["desktop"], "group": "dev.skrymer", "database": "embedded-postgres", "port": "47321", "mcp": "yes" }, "checks": ["react", "web-e2e", "kotlin-spring", "desktop"] }

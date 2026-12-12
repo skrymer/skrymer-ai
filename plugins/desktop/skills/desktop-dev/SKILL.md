@@ -1,6 +1,6 @@
 ---
 name: desktop-dev
-description: The playbook for an Electron desktop app's shell in a project the desktop pack scaffolded (frontend/, backend/, desktop/). Use when changing ANYTHING in desktop/ (main process, preload, windows, the app:// protocol, the backend's child process, its logs or failure window, packaging with its bundled JRE and AOT cache), when giving the React app a native capability (a file dialog, a menu, a notification, the clipboard, a tray), when wiring the renderer to the backend or to Electron, when letting a script, another program or an AI agent (an MCP tool, Claude Code) call the app, or when backing up, restoring, exporting or importing its data. Sets the security rules (preload bridge, validated IPC, hardened windows, CSP), the /api rule, the local API's guards (Host and Origin checks, tokens, API key, tests behind them), MCP beside REST, the browser fallback, data folder, port, backup, packaged runtime and dev loop, and routes backend work to `kotlin-spring:backend-dev` and frontend work to `react:frontend-dev`.
+description: The playbook for an Electron desktop app's shell in a project the desktop pack scaffolded (frontend/, backend/, desktop/). Use when changing ANYTHING in desktop/ (main process, preload, windows, the app:// protocol, the backend's child process, its logs or failure window, packaging, bundled JRE, AOT cache), when giving the SPA a native capability (a file dialog, a menu, a notification, the clipboard, a tray), when wiring the renderer to the backend or to Electron, when letting a script, a program or an AI agent (an MCP tool, Claude Code) call the app, or when backing up, restoring, exporting or importing its data. Sets the security rules (preload bridge, validated IPC, hardened windows, CSP), the /api rule, the local API's guards (Host and Origin, tokens, API key, tests behind them), MCP beside REST, the browser fallback, data folder, SQLite or embedded PostgreSQL, port, backup, packaged runtime and dev loop, and routes backend work to `kotlin-spring:backend-dev` and frontend work to `react:frontend-dev`.
 ---
 
 # Desktop dev (Electron shell)
@@ -11,7 +11,7 @@ desktop. A desktop app is three roots, each with its own playbook:
 | Root | What it is | Playbook |
 | --- | --- | --- |
 | `frontend/` | The React SPA, unchanged from a web app's | `react:frontend-dev` |
-| `backend/` | The Kotlin/Spring backend, on SQLite, the shell's child process | `kotlin-spring:backend-dev` |
+| `backend/` | The Kotlin/Spring backend, on SQLite or an embedded PostgreSQL it runs itself, the shell's child process | `kotlin-spring:backend-dev` |
 | `desktop/` | The Electron shell: main process, preloads, windows | this skill |
 
 Read the project's ADRs first: the scaffold's design is skrymer-ai ADR 0031, and `desktop/README.md`
@@ -153,8 +153,8 @@ it serves MCP at `/mcp` over streamable HTTP, beside REST, through Spring AI's M
 - **Keep `McpTransport`.** It closes the agents' sessions, streams and all, when the key is
   regenerated (`ApiKeyRegenerated`), and as the app stops, before the web server's graceful shutdown
   waits on them; without it an agent's open stream holds the quit for the whole shutdown phase.
-- **Never stdio.** A stdio server is a second backend the agent starts, opening the same SQLite
-  file as the running app's. Never add `spring.ai.mcp.server.stdio`, a second entry point or a
+- **Never stdio.** A stdio server is a second backend the agent starts, opening the same data as
+  the running app's. Never add `spring.ai.mcp.server.stdio`, a second entry point or a
   launcher script; the agent connects to the running app over HTTP.
 - **Test a tool through a real MCP client.** `localMcpClient(port, key)`, from
   `src/test/.../localapi/LocalMcpClient.kt`, connects over the backend's socket in a
@@ -165,7 +165,8 @@ it serves MCP at `/mcp` over streamable HTTP, beside REST, through Spring AI's M
 ## Paths, the port and the data
 
 - **The data folder comes from `app.data-dir`.** The shell passes `--app.data-dir=<userData>/data`
-  to the backend, which keeps its SQLite file there. New files the backend writes go under
+  to the backend, which keeps its database there (`app.db`, or the PostgreSQL cluster in
+  `postgres/`). New files the backend writes go under
   `${app.data-dir}`, read through configuration. Never hard-code a path, a home folder or `./data`.
   The shell reads every place from `src/main/settings.ts`: `userData`, the logs folder and the
   overrides `desktop/README.md` lists.
@@ -175,7 +176,37 @@ it serves MCP at `/mcp` over streamable HTTP, beside REST, through Spring AI's M
 - **The backend knows nothing of Electron.** It is a plain Spring Boot app, run by `bootRun` in dev
   and `java -jar` by the shell. A desktop feature never adds an Electron concept to it.
 
-## Backup and restore
+## The database: SQLite or embedded PostgreSQL
+
+The wizard asked which. Tell them apart before touching data, the backend or packaging:
+`backend/build.gradle.kts` has a `postgresqlBinaries` task (theseus-rs's binaries) on embedded
+PostgreSQL, and `org.xerial:sqlite-jdbc` on SQLite; `desktop/README.md` has a "The database"
+section on PostgreSQL and "Backing up and restoring" on SQLite. Never assume SQLite.
+
+On embedded PostgreSQL (skrymer-ai ADR 0037), the backend starts PostgreSQL 18 itself as it
+starts, from the binaries the app ships in `resources/postgres` (`backend/build/postgresql` in
+dev, `DESKTOP_POSTGRES_DIR` to override), on `${app.data-dir}/postgres`, listening on 127.0.0.1
+alone on a free port with a generated password, and stops it after its data source has closed.
+
+- **Never `pg_ctl`**, `pg_ctlcluster`, `systemctl` or a server of the machine's. `pg_ctl` starts
+  a server in a session of its own that outlives the app. The backend's `database/EmbeddedPostgres.kt`
+  runs `postgres` as its own child; change it there, keeping it a direct child.
+- **Never Testcontainers, Docker or an H2 for the backend's tests.** They run on the binaries the
+  app ships: the Gradle test task downloads them once and names them in `APP_POSTGRES_BINARIES`,
+  and every Spring context gets a cluster under `build/test-data`. jOOQ's code generation runs on
+  the same binaries. A test needs nothing more than `@SpringBootTest`, as on SQLite.
+- **The shell stops the backend with `SIGTERM` to Java alone**, so the server stops in Spring's
+  order, then sweeps what is left of its process group once Java exits. Keep both: signalling the
+  whole group first stops PostgreSQL before the pool closes, and dropping the sweep leaves a
+  crashed backend's server running.
+- **Its failures have exit codes the shell explains**: 69, the server couldn't start; 78, the data
+  is another major version's (`databaseFailure` in `backend.ts`). The shell refuses a glibc older
+  than 2.36 before it starts, which the binaries need.
+- **No backup or restore yet** on PostgreSQL: they come through `pg_dump` and `pg_restore`, which
+  the app ships for them. Never copy the cluster folder while the app runs, nor add a SQLite-style
+  backup for it.
+
+## Backup and restore (SQLite)
 
 **File ▸ Back up…** and **File ▸ Restore…** (skrymer-ai ADR 0035, `desktop/src/main/backup.ts`,
 `backend/.../backup/`) save and replace the whole SQLite file while the app runs, through SQLite's

@@ -1,6 +1,8 @@
 package {{package}}.localapi
 
+// <backup>
 import {{package}}.backup.DataRestored
+// </backup>
 import {{package}}.jooq.tables.references.API_KEY
 import java.security.MessageDigest
 import java.security.SecureRandom
@@ -10,7 +12,9 @@ import java.util.Base64
 import java.util.HexFormat
 import org.jooq.DSLContext
 import org.springframework.context.ApplicationEventPublisher
+// <backup>
 import org.springframework.context.event.EventListener
+// </backup>
 import org.springframework.stereotype.Service
 
 /** Whether an API key exists, and if so its visible [prefix] and when it was made. */
@@ -33,9 +37,12 @@ data object ApiKeyRegenerated
  * once. A fast hash is enough for a key this random: no dictionary or brute force reaches it.
  *
  * The current hash is read from the database once, at the first check, and kept in memory, which
- * [generate] replaces as it writes the row, so a request costs no query; a restore, which may bring
- * back another key, clears it ([DataRestored]). Each hash takes a MessageDigest of its own, since
- * one instance isn't safe to share between threads. Each new key is announced ([ApiKeyRegenerated]).
+ * [generate] replaces as it writes the row, so a request costs no query.
+ * <backup>
+ * A restore, which may bring back another key, clears it ([DataRestored]).
+ * </backup>
+ * Each hash takes a MessageDigest of its own, since one instance isn't safe to share between
+ * threads. Each new key is announced ([ApiKeyRegenerated]).
  */
 @Service
 class ApiKeys(private val dsl: DSLContext, private val events: ApplicationEventPublisher) {
@@ -85,9 +92,11 @@ class ApiKeys(private val dsl: DSLContext, private val events: ApplicationEventP
         return MessageDigest.isEqual(sha256(presented), stored)
     }
 
+    // <backup>
     /** Forgets the hash in memory once a restore has replaced the data, so the next check reads the restored key's. */
     @EventListener(DataRestored::class)
     fun forget() = synchronized(this) { current = null }
+    // </backup>
 
     /** The hash in the database, read once and kept, unless [generate] got there first. */
     private fun load(): Current = synchronized(this) {

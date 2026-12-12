@@ -51,6 +51,7 @@ import {
   signalGroup,
   spawnBackend,
   stopBackend,
+  sweepGroup,
   waitForHealth,
 } from "./backend.ts"
 import {
@@ -105,7 +106,6 @@ const SPLASH = `data:text/html;charset=utf-8,${encodeURIComponent(
 
 /** How many of the backend's last log lines the failure page shows. */
 const TAIL_LINES = 60
-
 /** The splash, main and failure windows, and the API key window, which closes with the main one. */
 const windows = new Windows<BrowserWindow>()
 /** The key the API key window showed, which Copy copies and closing the window forgets. */
@@ -480,6 +480,9 @@ async function start(signal: AbortSignal): Promise<Running> {
   )
   const child = spawnBackend(resolved.java, javaArgs(resolved), tokens)
   killOnExit(child)
+  // Whatever the backend started goes with it, however it ends: a crash leaves nothing running. The
+  // sweep's one owner: stopBackend leaves it to this handler.
+  child.once("exit", () => sweepGroup(child))
   capture(child, log, tail)
   const ended = closed(child)
   let spawnError: Error | null = null
@@ -1097,10 +1100,12 @@ export const healthUrl = (port: number) =>
 
 /**
  * The arguments that run the Spring Boot [jar] on [port], bound to the loopback address, keeping
- * its SQLite file in [dataDir], on the JVM AOT cache [aotCache] when there is one, with any
- * further [jvm] options. Native access is granted for sqlite-jdbc's native library, which JDK 24
- * on warns of otherwise (JEP 472, https://openjdk.org/jeps/472). The cache's training run builds
- * its arguments here too, so it runs with the app's own options (scripts/aot.ts).
+ * its data in [dataDir], on the JVM AOT cache [aotCache] when there is one, with any further [jvm]
+ * options.
+ * Native access is granted for sqlite-jdbc's native library, which JDK 24 on warns of otherwise
+ * (JEP 472, https://openjdk.org/jeps/472).
+ * The cache's training run builds its arguments here too, so it runs with the app's own options
+ * (scripts/aot.ts).
  */
 export function javaArgs({
   jar,
@@ -1254,12 +1259,18 @@ export function signalGroup(child: ChildProcess, signal: NodeJS.Signals) {
 }
 
 /**
- * How long the backend has to stop before it is killed: longer than the 20s Spring's graceful
- * shutdown phase may take (spring.lifecycle.timeout-per-shutdown-phase in the backend's defaults).
+ * How long the backend has to stop before its process group is killed: well over the 20s Spring's
+ * graceful shutdown phase may take (spring.lifecycle.timeout-per-shutdown-phase in the backend's
+ * defaults), with room for what the backend stops after it.
  */
-export const SHUTDOWN_GRACE_MS = 30_000
+export const SHUTDOWN_GRACE_MS = 50_000
 
-/** Stops [child]: SIGTERM, which Spring answers with a graceful shutdown, then SIGKILL after [graceMs]. */
+/**
+ * Stops [child]: SIGTERM to Java alone, which Spring answers with a graceful shutdown that stops
+ * whatever the backend started in its own order, such as a database after the connections to it;
+ * then SIGKILL to the whole group after [graceMs]. What Java leaves in its group is swept by the
+ * handler start() puts on its exit, which runs however it ends (sweepGroup).
+ */
 export function stopBackend(
   child: ChildProcess,
   graceMs = SHUTDOWN_GRACE_MS
@@ -1272,8 +1283,21 @@ export function stopBackend(
       clearTimeout(kill)
       resolve()
     })
-    signalGroup(child, "SIGTERM")
+    child.kill("SIGTERM")
   })
+}
+
+/**
+ * Sends SIGTERM to what is left of [child]'s process group once [child] has exited, such as a
+ * database a crashed backend started; nothing, when the group is gone.
+ */
+export function sweepGroup(child: ChildProcess) {
+  if (child.pid === undefined) return
+  try {
+    process.kill(-child.pid, "SIGTERM")
+  } catch {
+    // The group is empty: everything in it has exited.
+  }
 }
 
 /**
@@ -1364,13 +1388,13 @@ import {
   running,
   spawnBackend,
   stopBackend,
+  sweepGroup,
   waitForHealth,
 } from "./backend.ts"
 
 describe("the backend's process", () => {
-  it("runs the jar on the port and the loopback address, its data in the folder given, with native access", () => {
+  it("runs the jar on the port and the loopback address, its data in the folder given", () => {
     // Given a jar, a port and a data folder
-
     // When the Java arguments are worked out
     const args = javaArgs({
       jar: "/opt/app.jar",
@@ -1378,7 +1402,7 @@ describe("the backend's process", () => {
       dataDir: "/data",
     })
 
-    // Then the JVM flag comes before the jar, and Spring's settings after it
+    // Then any JVM flag comes before the jar, and Spring's settings after it
     expect(args).toEqual([
       "--enable-native-access=ALL-UNNAMED",
       "-jar",
@@ -1509,16 +1533,15 @@ describe("waiting for the backend", () => {
 })
 
 describe("stopping the backend", () => {
-  it("waits out Spring's graceful shutdown before it kills the process group", async () => {
-    // Given a backend that ignores SIGTERM, and signals recorded instead of sent
-    vi.useFakeTimers()
+  /** A backend that ignores SIGTERM, its own signals and those sent its group recorded instead of sent. */
+  function stubbornBackend() {
+    const sent: [number, string][] = []
     const child = Object.assign(new EventEmitter(), {
       pid: 4242,
       exitCode: null,
       signalCode: null,
-      kill: vi.fn(),
+      kill: vi.fn((signal: string) => sent.push([4242, signal])),
     }) as unknown as ChildProcess
-    const sent: [number, string][] = []
     const kill = vi
       .spyOn(process, "kill")
       .mockImplementation(
@@ -1527,24 +1550,68 @@ describe("stopping the backend", () => {
           true
         )) as typeof process.kill
       )
+    return { child, sent, restore: () => kill.mockRestore() }
+  }
+
+  it("asks Java alone to stop, waits out Spring's graceful shutdown, then kills the process group", async () => {
+    // Given a backend that ignores SIGTERM
+    vi.useFakeTimers()
+    const { child, sent, restore } = stubbornBackend()
 
     // When the shell stops it, and the grace runs out
     const stopped = stopBackend(child)
     vi.advanceTimersByTime(SHUTDOWN_GRACE_MS - 1)
     const beforeGrace = [...sent]
     vi.advanceTimersByTime(1)
+    const atGrace = [...sent]
     child.emit("exit", null, "SIGKILL")
     await stopped
-    kill.mockRestore()
+    restore()
     vi.useRealTimers()
 
-    // Then the group got SIGTERM at once and SIGKILL only once the grace, over Spring's 20s phase, ran out
-    expect(SHUTDOWN_GRACE_MS).toBeGreaterThan(20_000)
-    expect(beforeGrace).toEqual([[-4242, "SIGTERM"]])
-    expect(sent).toEqual([
-      [-4242, "SIGTERM"],
+    // Then Java alone got SIGTERM at once, so what it started stops in Spring's order, and the group SIGKILL only once the grace, over Spring's 20s phase and a database's stop, ran out
+    expect(SHUTDOWN_GRACE_MS).toBeGreaterThan(40_000)
+    expect(beforeGrace).toEqual([[4242, "SIGTERM"]])
+    expect(atGrace).toEqual([
+      [4242, "SIGTERM"],
       [-4242, "SIGKILL"],
     ])
+  })
+
+  it("sends nothing more once Java has exited: the sweep of its group is the exit handler's alone", async () => {
+    // Given a backend that stops when asked
+    const { child, sent, restore } = stubbornBackend()
+
+    // When the shell stops it, and Java exits
+    const stopped = stopBackend(child)
+    child.emit("exit", 0, null)
+    await stopped
+    restore()
+
+    // Then Java alone got SIGTERM: what it left in its group is swept by the handler start() puts on its exit, once
+    expect(sent).toEqual([[4242, "SIGTERM"]])
+  })
+
+  it("sweeps what Java left in its group with SIGTERM, and nothing once the group is gone", () => {
+    // Given a backend that has exited, once with something left in its group, once with nothing
+    const { child, sent, restore } = stubbornBackend()
+
+    // When its group is swept, then swept again once the group is gone
+    sweepGroup(child)
+    vi.mocked(process.kill).mockImplementation(() => {
+      throw Object.assign(new Error("kill ESRCH"), { code: "ESRCH" })
+    })
+    let again: unknown = null
+    try {
+      sweepGroup(child)
+    } catch (error) {
+      again = error
+    }
+    restore()
+
+    // Then the group got SIGTERM, and the empty group's ESRCH is no failure
+    expect(sent).toEqual([[-4242, "SIGTERM"]])
+    expect(again).toBeNull()
   })
 })
 
@@ -1560,7 +1627,11 @@ describe("starting the backend", () => {
     // When the backend is spawned
     spawnBackend(
       "java",
-      javaArgs({ jar: "/a.jar", port: 1, dataDir: "/data" }),
+      javaArgs({
+        jar: "/a.jar",
+        port: 1,
+        dataDir: "/data",
+      }),
       { ui: "ui", shell: "shell" },
       fake
     )
@@ -1584,7 +1655,11 @@ describe("starting the backend", () => {
     // When the backend is spawned with its tokens
     spawnBackend(
       "java",
-      javaArgs({ jar: "/a.jar", port: 1, dataDir: "/data" }),
+      javaArgs({
+        jar: "/a.jar",
+        port: 1,
+        dataDir: "/data",
+      }),
       { ui: "s3cret-ui", shell: "s3cret-shell" },
       fake
     )
@@ -2400,7 +2475,7 @@ export const FLOOR = [
   "jdk.unsupported",
   // java.lang.instrument, which Spring's load-time weaving checks for.
   "java.instrument",
-  // JDBC, for sqlite-jdbc, HikariCP, Flyway and jOOQ.
+  // JDBC, for the database driver, HikariCP, Flyway and jOOQ.
   "java.sql",
   // java.util.logging, which Tomcat logs through and jul-to-slf4j bridges.
   "java.logging",
@@ -2471,7 +2546,13 @@ export const jlinkArgs = (modules: string[], output: string) => [
 SCAFFOLD_EOF
 cat > desktop/scripts/bundle.ts <<'SCAFFOLD_EOF'
 import { spawnSync } from "node:child_process"
-import { copyFileSync, cpSync, mkdirSync, readdirSync, rmSync } from "node:fs"
+import {
+  copyFileSync,
+  cpSync,
+  mkdirSync,
+  readdirSync,
+  rmSync,
+} from "node:fs"
 import { join } from "node:path"
 import { bootJarIn } from "../src/main/settings.ts"
 import { run } from "./run.ts"
@@ -2479,8 +2560,8 @@ import { jdepsArgs, jdkMajor, jlinkArgs, runtimeModules } from "./runtime.ts"
 
 // Stages what electron-builder copies into the app's resources (skrymer-ai ADR 0032): bundle/backend,
 // the boot jar extracted as the AOT cache needs it; bundle/runtime, a Java runtime jlinked to the
-// modules the backend needs; and bundle/frontend, the built SPA. The JDK is JAVA_HOME's, else the
-// PATH's, as mise pins it.
+// modules the backend needs; and bundle/frontend, the built SPA.
+// The JDK is JAVA_HOME's, else the PATH's, as mise pins it.
 const jdk = (tool: string) =>
   process.env.JAVA_HOME ? join(process.env.JAVA_HOME, "bin", tool) : tool
 
@@ -2526,8 +2607,7 @@ const modules = runtimeModules(output("jdeps", jdepsArgs(lib, jars)))
 console.log(`Linking a runtime of ${modules.join(", ")}`)
 run(jdk("jlink"), jlinkArgs(modules, "bundle/runtime"))
 
-cpSync("../frontend/dist", "bundle/frontend", { recursive: true })
-SCAFFOLD_EOF
+cpSync("../frontend/dist", "bundle/frontend", { recursive: true })SCAFFOLD_EOF
 cat > desktop/scripts/aot.ts <<'SCAFFOLD_EOF'
 import { javaArgs } from "../src/main/backend.ts"
 
@@ -2538,19 +2618,25 @@ import { javaArgs } from "../src/main/backend.ts"
  */
 const EXIT_ON_REFRESH = "-Dspring.context.exit=onRefresh"
 
-/** Where the training runs: the packaged [jar], the [aotCache] to write or read, and a throwaway [dataDir]. */
-type Training = { jar: string; aotCache: string; dataDir: string }
+/**
+ * Where the training runs: the packaged [jar], the [aotCache] to write or read, and a throwaway [dataDir]
+ * .
+ */
+type Training = {
+  jar: string
+  aotCache: string
+  dataDir: string
+}
 
 /**
  * The training run's arguments: the app's own, on any port, writing [aotCache] in one step
  * (JEP 514, https://openjdk.org/jeps/514). The cache only holds when the options match the
  * app's later runs, so they're built by the shell's own javaArgs.
  */
-export const trainingArgs = ({ jar, aotCache, dataDir }: Training) =>
+export const trainingArgs = ({ aotCache, ...run }: Training) =>
   javaArgs({
-    jar,
+    ...run,
     port: 0,
-    dataDir,
     jvm: [`-XX:AOTCacheOutput=${aotCache}`, EXIT_ON_REFRESH],
   })
 
@@ -2559,11 +2645,10 @@ export const trainingArgs = ({ jar, aotCache, dataDir }: Training) =>
  * the cache can't be used, where the default only warns and starts without it
  * (https://inside.java/2026/01/09/run-aot-cache).
  */
-export const checkArgs = ({ jar, aotCache, dataDir }: Training) =>
+export const checkArgs = ({ aotCache, ...run }: Training) =>
   javaArgs({
-    jar,
+    ...run,
     port: 0,
-    dataDir,
     aotCache,
     jvm: ["-XX:AOTMode=on", EXIT_ON_REFRESH],
   })
@@ -2574,15 +2659,13 @@ export const checkArgs = ({ jar, aotCache, dataDir }: Training) =>
  * else with no cache at all.
  */
 export const startupArgs = ({
-  jar,
   aotCache,
-  dataDir,
-  port,
   cached,
+  ...run
 }: Training & { port: number; cached: boolean }) =>
   cached
-    ? javaArgs({ jar, port, dataDir, aotCache, jvm: ["-XX:AOTMode=on"] })
-    : javaArgs({ jar, port, dataDir })
+    ? javaArgs({ ...run, aotCache, jvm: ["-XX:AOTMode=on"] })
+    : javaArgs(run)
 
 /** The middle of [values], or the mean of the two middle ones. */
 export function median(values: number[]): number {
@@ -2600,12 +2683,11 @@ export function startedIn(log: string): number | undefined {
 }
 SCAFFOLD_EOF
 cat > desktop/scripts/after-pack.ts <<'SCAFFOLD_EOF'
-import { spawnSync } from "node:child_process"
 import { accessSync, constants, existsSync, mkdtempSync, rmSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { checkArgs, trainingArgs } from "./aot.ts"
-import { packedHere, resourcesIn } from "./packaged.ts"
+import { packedHere, resourcesIn, runInGroup } from "./packaged.ts"
 
 /** What electron-builder passes its afterPack hook, as far as it is read here (https://www.electron.build/docs/features/hooks). */
 type PackContext = {
@@ -2619,23 +2701,26 @@ type PackContext = {
 /** How long a training run may take: a cold JVM starting the app once, with Flyway migrating. */
 const TIMEOUT_MS = 180_000
 
-/** Runs the bundled [java] with [args] on a data folder of its own, failing the build, with its output, when it fails. */
-function runJava(
+/**
+ * Runs the bundled [java] with [args] on a data folder of its own, in a process group of its own,
+ * failing the build, with its output, when it fails. The folder is deleted only once nothing the run
+ * started is left, so never under a server still running on it.
+ */
+async function runJava(
   java: string,
   args: (dataDir: string) => string[],
   what: string
 ) {
   const dataDir = mkdtempSync(join(tmpdir(), "desktop-aot-"))
   try {
-    const result = spawnSync(java, args(dataDir), {
-      encoding: "utf8",
-      timeout: TIMEOUT_MS,
-      maxBuffer: 64 * 1024 * 1024,
-    })
-    if (result.error) throw result.error
+    const result = await runInGroup(java, args(dataDir), TIMEOUT_MS)
+    if (result.timedOut)
+      throw new Error(
+        `the AOT cache's ${what} took longer than ${TIMEOUT_MS / 1000}s:\n${result.output}`
+      )
     if (result.status !== 0)
       throw new Error(
-        `the AOT cache's ${what} failed (exit ${result.status ?? result.signal}):\n${result.stdout}${result.stderr}`
+        `the AOT cache's ${what} failed (exit ${result.status ?? result.signal}):\n${result.output}`
       )
   } finally {
     rmSync(dataDir, { recursive: true, force: true })
@@ -2674,16 +2759,19 @@ export default async function afterPack(context: PackContext) {
     aotCache: join(resources, "backend", "app.aot"),
   }
   console.log(`Training the AOT cache at ${where.aotCache}`)
-  runJava(
+  await runJava(
     java,
     (dataDir) => trainingArgs({ ...where, dataDir }),
     "training run"
   )
-  runJava(java, (dataDir) => checkArgs({ ...where, dataDir }), "check")
+  await runJava(java, (dataDir) => checkArgs({ ...where, dataDir }), "check")
 }
 SCAFFOLD_EOF
 cat > desktop/scripts/packaged.ts <<'SCAFFOLD_EOF'
+import { spawn } from "node:child_process"
+import { once } from "node:events"
 import { readFileSync, realpathSync } from "node:fs"
+import { setTimeout as sleep } from "node:timers/promises"
 import { dirname, join, resolve } from "node:path"
 
 /** Why the app runs unpackaged off Linux, said wherever the packaged app would run. */
@@ -2801,6 +2889,79 @@ export function packedHere(
     throw new Error(
       `the AOT cache is trained on the bundled runtime, so ${/^[aeiou]/.test(arch) ? "an" : "a"} ${arch} app is packaged on ${arch}, not ${here.arch}`
     )
+}
+
+/** How long a run's process group may take to be gone once it is killed, and how often that is checked. */
+const GROUP_GONE_MS = 10_000
+const GROUP_POLL_MS = 20
+
+/** What a run in a group of its own ended with. */
+export type GroupRun = {
+  status: number | null
+  signal: NodeJS.Signals | null
+  output: string
+  timedOut: boolean
+}
+
+/**
+ * Runs [command] with [args] as the leader of a process group of its own, its output and errors
+ * together, and resolves once it has exited and nothing is left in its group: after [timeoutMs] the
+ * whole group is killed, and once it has exited, whatever it left in the group is too, so a server it
+ * started never outlives it, nor runs on while its data folder is deleted.
+ */
+export async function runInGroup(
+  command: string,
+  args: string[],
+  timeoutMs: number
+): Promise<GroupRun> {
+  const child = spawn(command, args, {
+    detached: true,
+    stdio: ["ignore", "pipe", "pipe"],
+  })
+  let output = ""
+  for (const stream of [child.stdout, child.stderr])
+    stream.on("data", (chunk: Buffer) => (output += chunk.toString()))
+  const closed = once(child, "close")
+  let timedOut = false
+  const timer = setTimeout(() => {
+    timedOut = true
+    killGroup(child.pid!)
+  }, timeoutMs)
+  const [status, signal] = (await once(child, "exit")) as [
+    number | null,
+    NodeJS.Signals | null,
+  ]
+  clearTimeout(timer)
+  killGroup(child.pid!)
+  await groupGone(child.pid!)
+  await closed
+  return { status, signal, output, timedOut }
+}
+
+/** SIGKILLs the process group [pid] leads, if anything is left in it. */
+function killGroup(pid: number) {
+  try {
+    process.kill(-pid, "SIGKILL")
+  } catch {
+    // The group is empty.
+  }
+}
+
+/** Resolves once nothing is left in the process group [pid] leads, failing if something is after [GROUP_GONE_MS]. */
+async function groupGone(pid: number) {
+  const deadline = Date.now() + GROUP_GONE_MS
+  for (;;) {
+    try {
+      process.kill(-pid, 0)
+    } catch {
+      return
+    }
+    if (Date.now() > deadline)
+      throw new Error(
+        `process group ${pid} was still running ${GROUP_GONE_MS / 1000}s after it was killed`
+      )
+    await sleep(GROUP_POLL_MS)
+  }
 }
 SCAFFOLD_EOF
 cat > desktop/scripts/package.ts <<'SCAFFOLD_EOF'
@@ -2990,7 +3151,6 @@ extraResources:
       - runtime/**
       - backend/**
       - frontend/**
-
 # Trains the backend's AOT cache inside the packed app, on the bundled runtime, and checks it.
 afterPack: ./scripts/after-pack.ts
 
@@ -3360,8 +3520,9 @@ import { BACK_UP_ITEM, RESTORE_ITEM } from "./backup.ts"
 export const API_KEY_ITEM = "api-key"
 
 /**
- * The app's menu: File ▸ Back up… and Restore…, which run [backUp] and [restore], then Electron's
- * own Quit, or Close on macOS, where Quit is the app menu's; Electron's own Edit, View and Window
+ * The app's menu: File ▸
+ * Back up… and Restore…, which run [backUp] and [restore], then
+ * Electron's own Quit, or Close on macOS, where Quit is the app menu's; Electron's own Edit, View and Window
  * menus, the app menu first on macOS (https://www.electronjs.org/docs/latest/api/menu#examples);
  * and Settings ▸ API key…, which runs [openApiKey].
  */

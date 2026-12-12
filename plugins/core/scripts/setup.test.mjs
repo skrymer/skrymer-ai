@@ -4152,6 +4152,19 @@ test('a containerless backend is told each dependency it names must run embedded
   assert.deepEqual(hand.filter(({ todo }) => /spring-boot-docker-compose/.test(todo)), [])
 })
 
+test('a backend whose embedded database runs on another\'s driver is that database alone, which runs in no container', () => {
+  // Given a desktop app whose backend runs PostgreSQL itself, from the binaries its build downloads, through PostgreSQL's driver
+  const script = setupWith({ desktop: CONTAINERLESS_PACK })
+  const embedded = 'val postgresBinaries = "https://github.com/theseus-rs/postgresql-binaries/releases/download/18.7.0/postgresql-18.7.0-x86_64-unknown-linux-gnu.tar.gz"\n'
+  const repo = fixtureRepo({ ...DESKTOP_APP, 'backend/build.gradle.kts': `${springBuildWith(MARKERS.postgres)}kotlin { jvmToolchain(25) }\n${embedded}` })
+
+  // When the planner plans
+  const { hand } = planWith(script, repo)
+
+  // Then the backend is never told PostgreSQL must run embedded or by hand: it does
+  assert.deepEqual(hand.filter(({ todo }) => /must run embedded/.test(todo)), [])
+})
+
 test('a containerless backend is told which of its variant\'s dev tools no compose runs', () => {
   // Given a desktop app whose backend is on PostgreSQL, and an ADR choosing event-driven, whose dev environment runs Kafka and Kafbat UI
   const script = setupWith({ desktop: CONTAINERLESS_PACK })

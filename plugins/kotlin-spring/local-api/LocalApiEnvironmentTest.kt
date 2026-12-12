@@ -25,6 +25,10 @@ class LocalApiEnvironmentTest {
                         "SPRING_PROFILES_ACTIVE" to "dev",
                         "APP_LOCALAPI_UITOKEN" to "random-ui-token",
                         "APP_LOCALAPI_SHELLTOKEN" to "random-shell-token",
+                        // <postgres>
+                        // The binaries the app's PostgreSQL runs from, as Gradle names them.
+                        "APP_POSTGRES_BINARIES" to System.getenv("APP_POSTGRES_BINARIES"),
+                        // </postgres>
                     ),
                 ),
             )

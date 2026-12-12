@@ -2,7 +2,9 @@ import {
   app,
   BrowserWindow,
   clipboard,
+  // <backup>
   dialog,
+  // </backup>
   ipcMain,
   Menu,
   net,
@@ -24,6 +26,7 @@ import {
   fromApiKeyPage,
   generateApiKey,
 } from "./apikey.ts"
+// <backup>
 import {
   BACKUP_FILTERS,
   backupMenu,
@@ -32,8 +35,14 @@ import {
   withDbExtension,
   type Dialogs,
 } from "./backup.ts"
+// </backup>
 import {
   closed,
+  // <postgres>
+  databaseFailure,
+  glibcFailure,
+  glibcReader,
+  // </postgres>
   healthUrl,
   healthWaitFor,
   javaArgs,
@@ -43,6 +52,7 @@ import {
   signalGroup,
   spawnBackend,
   stopBackend,
+  sweepGroup,
   waitForHealth,
 } from "./backend.ts"
 import {
@@ -97,6 +107,11 @@ const SPLASH = `data:text/html;charset=utf-8,${encodeURIComponent(
 
 /** How many of the backend's last log lines the failure page shows. */
 const TAIL_LINES = 60
+// <postgres>
+
+/** The machine's glibc version, read once, however often the backend starts. */
+const runtimeGlibc = glibcReader(process.report)
+// </postgres>
 
 /** The splash, main and failure windows, and the API key window, which closes with the main one. */
 const windows = new Windows<BrowserWindow>()
@@ -303,6 +318,7 @@ function openApiKey() {
   void next.loadURL(API_KEY_URL)
 }
 
+// <backup>
 /** The main window, which the backup and restore dialogs belong to, when it is open. */
 const mainWindow = () => windows.get("main")
 
@@ -406,6 +422,7 @@ const backups = backupMenu({
   defaultPath: () =>
     join(app.getPath("documents"), backupName(app.getName(), new Date())),
 })
+// </backup>
 
 /** Passes [child]'s output to its launch's [log], the failure page's [tail] and the shell's console. */
 function capture(child: ChildProcess, log: RotatingLog, tail: LogTail) {
@@ -464,6 +481,13 @@ async function start(signal: AbortSignal): Promise<Running> {
   // There's no other port to fall back to: scripts and AI clients rely on this one.
   if (await portTaken(resolved.port))
     throw new StartupFailure(portTakenFailure(resolved.port))
+  // <postgres>
+  // The bundled PostgreSQL needs a glibc as new as the one it was built on, which Linux alone has.
+  if (process.platform === "linux") {
+    const glibc = glibcFailure(runtimeGlibc())
+    if (glibc) throw new StartupFailure(glibc)
+  }
+  // </postgres>
   signal.throwIfAborted()
   const log = new RotatingLog(join(resolved.logDir, "backend.log"))
   backendLog = log
@@ -472,6 +496,9 @@ async function start(signal: AbortSignal): Promise<Running> {
   )
   const child = spawnBackend(resolved.java, javaArgs(resolved), tokens)
   killOnExit(child)
+  // Whatever the backend started goes with it, however it ends: a crash leaves nothing running. The
+  // sweep's one owner: stopBackend leaves it to this handler.
+  child.once("exit", () => sweepGroup(child))
   capture(child, log, tail)
   const ended = closed(child)
   let spawnError: Error | null = null
@@ -495,6 +522,10 @@ async function start(signal: AbortSignal): Promise<Running> {
       throw new StartupFailure(
         javaFailure(resolved.java, spawnError, resolved.bundled)
       )
+    // <postgres>
+    const database = databaseFailure(child.exitCode)
+    if (database) throw new StartupFailure(database)
+    // </postgres>
     throw error
   }
   say(`The backend is healthy at ${url}`)
@@ -591,8 +622,10 @@ if (!app.requestSingleInstanceLock()) {
       Menu.buildFromTemplate(
         menuTemplate({
           openApiKey,
+          // <backup>
           backUp: () => void backups.backUp(),
           restore: () => void backups.restore(),
+          // </backup>
           mac: process.platform === "darwin",
         })
       )

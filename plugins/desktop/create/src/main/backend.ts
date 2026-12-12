@@ -14,26 +14,42 @@ export const healthUrl = (port: number) =>
 
 /**
  * The arguments that run the Spring Boot [jar] on [port], bound to the loopback address, keeping
- * its SQLite file in [dataDir], on the JVM AOT cache [aotCache] when there is one, with any
- * further [jvm] options. Native access is granted for sqlite-jdbc's native library, which JDK 24
- * on warns of otherwise (JEP 472, https://openjdk.org/jeps/472). The cache's training run builds
- * its arguments here too, so it runs with the app's own options (scripts/aot.ts).
+ * its data in [dataDir], on the JVM AOT cache [aotCache] when there is one, with any further [jvm]
+ * options.
+ * <sqlite>
+ * Native access is granted for sqlite-jdbc's native library, which JDK 24 on warns of otherwise
+ * (JEP 472, https://openjdk.org/jeps/472).
+ * </sqlite>
+ * <postgres>
+ * The backend starts its PostgreSQL from the binaries in [postgres] (skrymer-ai ADR 0037), a
+ * folder named on the command line as the data folder is: neither is a secret.
+ * </postgres>
+ * The cache's training run builds its arguments here too, so it runs with the app's own options
+ * (scripts/aot.ts).
  */
 export function javaArgs({
   jar,
   port,
   dataDir,
+  // <postgres>
+  postgres,
+  // </postgres>
   aotCache = null,
   jvm = [],
 }: {
   jar: string
   port: number
   dataDir: string
+  // <postgres>
+  postgres: string
+  // </postgres>
   aotCache?: string | null
   jvm?: string[]
 }): string[] {
   return [
+    // <sqlite>
     "--enable-native-access=ALL-UNNAMED",
+    // </sqlite>
     ...(aotCache ? [`-XX:AOTCache=${aotCache}`] : []),
     ...jvm,
     "-jar",
@@ -41,6 +57,9 @@ export function javaArgs({
     `--server.port=${port}`,
     `--server.address=${LOOPBACK}`,
     `--app.data-dir=${dataDir}`,
+    // <postgres>
+    `--app.postgres.binaries=${postgres}`,
+    // </postgres>
   ]
 }
 
@@ -171,12 +190,21 @@ export function signalGroup(child: ChildProcess, signal: NodeJS.Signals) {
 }
 
 /**
- * How long the backend has to stop before it is killed: longer than the 20s Spring's graceful
- * shutdown phase may take (spring.lifecycle.timeout-per-shutdown-phase in the backend's defaults).
+ * How long the backend has to stop before its process group is killed: well over the 20s Spring's
+ * graceful shutdown phase may take (spring.lifecycle.timeout-per-shutdown-phase in the backend's
+ * defaults), with room for what the backend stops after it.
+ * <postgres>
+ * Its PostgreSQL's fast, then immediate, shutdown may take 20s more (skrymer-ai ADR 0037).
+ * </postgres>
  */
-export const SHUTDOWN_GRACE_MS = 30_000
+export const SHUTDOWN_GRACE_MS = 50_000
 
-/** Stops [child]: SIGTERM, which Spring answers with a graceful shutdown, then SIGKILL after [graceMs]. */
+/**
+ * Stops [child]: SIGTERM to Java alone, which Spring answers with a graceful shutdown that stops
+ * whatever the backend started in its own order, such as a database after the connections to it;
+ * then SIGKILL to the whole group after [graceMs]. What Java leaves in its group is swept by the
+ * handler start() puts on its exit, which runs however it ends (sweepGroup).
+ */
 export function stopBackend(
   child: ChildProcess,
   graceMs = SHUTDOWN_GRACE_MS
@@ -189,8 +217,21 @@ export function stopBackend(
       clearTimeout(kill)
       resolve()
     })
-    signalGroup(child, "SIGTERM")
+    child.kill("SIGTERM")
   })
+}
+
+/**
+ * Sends SIGTERM to what is left of [child]'s process group once [child] has exited, such as a
+ * database a crashed backend started; nothing, when the group is gone.
+ */
+export function sweepGroup(child: ChildProcess) {
+  if (child.pid === undefined) return
+  try {
+    process.kill(-child.pid, "SIGTERM")
+  } catch {
+    // The group is empty: everything in it has exited.
+  }
 }
 
 /**
@@ -236,6 +277,79 @@ function bundledFailure(java: string, error: NodeJS.ErrnoException): Failure {
       }
   }
 }
+
+// <postgres>
+/** The exit code of a backend whose PostgreSQL couldn't start (sysexits.h's EX_UNAVAILABLE). */
+export const EXIT_DATABASE_UNAVAILABLE = 69
+/** The exit code of a backend whose data another major version of PostgreSQL made (EX_CONFIG). */
+export const EXIT_DATABASE_ANOTHER_MAJOR = 78
+
+/**
+ * Why a backend that exited with [code] before it was healthy couldn't start its database, or null
+ * when the code says nothing of it. The backend's last log lines, which the failure page shows, hold
+ * PostgreSQL's own (skrymer-ai ADR 0037).
+ */
+export function databaseFailure(code: number | null): Failure | null {
+  switch (code) {
+    case EXIT_DATABASE_UNAVAILABLE:
+      return {
+        reason: "The app's database, PostgreSQL, couldn't start.",
+        hint: "Its last log lines below say why. Restart the app; if it fails again, reinstall it.",
+      }
+    case EXIT_DATABASE_ANOTHER_MAJOR:
+      return {
+        reason:
+          "The app's data was made by another major version of PostgreSQL than the one this version of the app runs.",
+        hint: "Run the version of the app that made the data. Your data is untouched.",
+      }
+    default:
+      return null
+  }
+}
+
+/** The oldest glibc the bundled PostgreSQL runs on: it is built on Debian 12 (skrymer-ai ADR 0037). */
+/** As much of Node's process.report as reading the glibc version takes; @types/node lacks excludeNetwork. */
+type Report = {
+  excludeNetwork?: boolean
+  getReport(): object
+}
+
+/**
+ * Reads the glibc version the machine runs from Node's diagnostic [report], once, however often it
+ * is asked: making a report blocks the main process, and its network part, left out, would list the
+ * network interfaces and look up every open socket's endpoints by reverse DNS
+ * (https://nodejs.org/api/report.html#configuration).
+ */
+export function glibcReader(report: Report): () => string | undefined {
+  let read: { version: string | undefined } | null = null
+  return () => {
+    if (read) return read.version
+    report.excludeNetwork = true
+    const { header } = report.getReport() as {
+      header: { glibcVersionRuntime?: string }
+    }
+    read = { version: header.glibcVersionRuntime }
+    return read.version
+  }
+}
+
+export const GLIBC_FLOOR = "2.36"
+
+/**
+ * Why the bundled PostgreSQL can't run on a Linux machine with the glibc [version], as Node's
+ * process report gives it, else null: an older one, or none at all, such as musl's.
+ */
+export function glibcFailure(version: string | undefined): Failure | null {
+  const [major = 0, minor = 0] = (version ?? "").split(".").map(Number)
+  const [floorMajor = 0, floorMinor = 0] = GLIBC_FLOOR.split(".").map(Number)
+  if (major > floorMajor || (major === floorMajor && minor >= floorMinor))
+    return null
+  return {
+    reason: `This machine's C library is ${version ? `glibc ${version}` : "not glibc"}, but the app's database, PostgreSQL, needs glibc ${GLIBC_FLOOR} or newer.`,
+    hint: "Run the app on a newer Linux, such as Debian 12, Ubuntu 24.04 or Fedora 37, or newer.",
+  }
+}
+// </postgres>
 
 const exitWhy = (code: number | null, signal: string | null) =>
   `The backend stopped unexpectedly (${signal ?? `exit code ${code}`}).`

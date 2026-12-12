@@ -163,6 +163,15 @@ tasks.matching { it.name.startsWith("detekt") }.withType<SourceTask>().configure
 }
 ```
 
+- **On a desktop app's embedded PostgreSQL** (skrymer-ai ADR 0037) no container runs either: a
+  Gradle build service starts a throwaway cluster of the binaries the app ships under
+  `build/jooq/postgresql`, trusting its connections, on a free loopback port, and the plugin's
+  `withoutContainer` connects to it as PostgreSQL's default `postgres` user and database; Flyway
+  migrates it with `flyway-database-postgresql`, jOOQ reads its `public` schema with the
+  `POSTGRES` dialect, and the build stops it when it ends. The wizard writes the block, with the
+  `postgresqlBinaries` task it runs on, in `build.gradle.kts`; never swap it for `withContainer`,
+  which would make Docker a desktop app's requirement.
+
 ## Generated code stays out of the checks
 
 The generated Kotlin sits under `src` and compiles with main, so each check leaves out its
@@ -225,6 +234,6 @@ class ProductPersistence(private val dsl: DSLContext) : Products {
 Add the migration, run `./gradlew generateJooqClasses`, and commit what changes in
 `src/generated/jooq` with the migration and the code that uses it. Never write or edit a file
 under `src/generated/jooq` by hand: the next run deletes it, and CI fails on the difference.
-Where Docker can't run, the classes can't be regenerated. Write the migration and the code against
+Where Docker can't run, the classes can't be regenerated, except on SQLite and embedded PostgreSQL, which need none. Write the migration and the code against
 the field jOOQ will generate (the column in upper snake case on its table, `PRODUCT.DISCONTINUED`),
 and say that `generateJooqClasses` still has to run and its output be committed.

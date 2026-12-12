@@ -40,6 +40,9 @@ describe("the shell's settings", () => {
       dataDir: "/home/me/.config/app/data",
       jar: "/work/shop/backend/build/libs",
       frontendDir: "/work/shop/frontend/dist",
+      // <postgres>
+      postgres: "/work/shop/backend/build/postgresql",
+      // </postgres>
       java: "java",
       aotCache: null,
       bundled: false,
@@ -50,6 +53,9 @@ describe("the shell's settings", () => {
       "/opt/shop/resources/backend/app.jar",
       "/opt/shop/resources/frontend",
     ])
+    // <postgres>
+    expect(built.postgres).toBe("/opt/shop/resources/postgres")
+    // </postgres>
   })
 
   it("attach to a running backend and render from the dev server when DESKTOP_BACKEND is attach", () => {
@@ -80,6 +86,9 @@ describe("the shell's settings", () => {
       DESKTOP_BACKEND_JAR: "/tmp/app.jar",
       DESKTOP_FRONTEND_DIR: "/tmp/dist",
       DESKTOP_LOG_DIR: "/tmp/logs",
+      // <postgres>
+      DESKTOP_POSTGRES_DIR: "/tmp/postgres",
+      // </postgres>
       JAVA_HOME: "/opt/jdk",
     }
 
@@ -93,6 +102,9 @@ describe("the shell's settings", () => {
       jar: "/tmp/app.jar",
       frontendDir: "/tmp/dist",
       logDir: "/tmp/logs",
+      // <postgres>
+      postgres: "/tmp/postgres",
+      // </postgres>
       java: "/opt/jdk/bin/java",
     })
   })
