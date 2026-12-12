@@ -3,14 +3,15 @@ name: Scaffold
 # The new-project wizard builds each stack from an answers file, and the result must build, pass
 # its tests (Playwright included) and leave setup's check reporting only the architecture to choose
 # and its diagrams to draw.
-# It runs when a change touches what scaffolds, and weekly, since the scaffolders and the versions
-# they resolve move without any change here.
+# It runs when a change touches what scaffolds, on main once that change merges (which refreshes
+# the Gradle cache pull requests read), and weekly, since the scaffolders and the versions they
+# resolve move without any change here.
 on:
   pull_request:
     # Setup writes files from all over the plugins into the project (its templates, the architecture
     # tests in the skills' references, the migration test, the actions' pins), so any plugin change
     # but a test or an eval runs it.
-    paths:
+    paths: &scaffolds
       - bin/skrymer-ai
       - plugins/**
       - '!plugins/**/*.test.mjs'
@@ -18,6 +19,9 @@ on:
       - scripts/check-scaffold.mjs
       - scripts/scaffolds/**
       - .github/workflows/scaffold.yml
+  push:
+    branches: [main]
+    paths: *scaffolds
   schedule:
     - cron: '17 4 * * 1'
   workflow_dispatch:
@@ -54,6 +58,29 @@ jobs:
         with:
           distribution: temurin
           java-version: 25
+      # The scaffolded backend's Gradle build resolves every plugin and dependency from Maven Central
+      # and the Plugin Portal, which answer an uncached runner's burst with 429 Too Many Requests.
+      # setup-gradle keeps Gradle's caches between runs. Only main's runs write them, a push or a
+      # dispatch, and pull requests read them (https://github.com/gradle/actions/blob/v6.4.1/docs/setup-gradle.md#using-the-cache-read-only).
+      # The weekly run starts empty and writes what it resolved, so it still proves a fresh machine
+      # resolves the scaffold, and it renews the entry GitHub evicts after 7 days unused. The react
+      # stack has no Gradle build.
+      - if: matrix.stack != 'react'
+        uses: gradle/actions/setup-gradle@8da46b539cd8fe6ab27ca75128919a18d757604c # v6.4.1
+        with:
+          cache-write-only: ${{ github.event_name == 'schedule' }}
+      # What the cache lacks (its first run, the weekly run, a bumped dependency) still downloads, and
+      # Gradle retries a 429 only 3 times over about 3s. 6 tries from 2s, doubling, wait out about a
+      # minute (ErrorHandlingModuleComponentRepository and NetworkingIssueVerifier, at
+      # https://github.com/gradle/gradle/tree/v9.9.4/platforms/software/dependency-management).
+      - name: Let Gradle wait out a rate limit
+        if: matrix.stack != 'react'
+        run: |
+          mkdir -p ~/.gradle
+          {
+            echo 'systemProp.org.gradle.internal.repository.max.tentatives=6'
+            echo 'systemProp.org.gradle.internal.repository.initial.backoff=2000'
+          } >> ~/.gradle/gradle.properties
       - run: npm install -g @anthropic-ai/claude-code@2.1.280 # zizmor: ignore[adhoc-packages] the CLI is pinned and not a project dependency
       # The plugins install from this checkout, so the scaffold is checked against the change, not main.
       - name: Make this checkout the skrymer-ai marketplace
