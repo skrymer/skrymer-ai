@@ -162,8 +162,27 @@ async function windowAt(
   return find()!
 }
 
-/** The window the app:// page renders in, once the splash has made way for it. */
-const mainWindow = (app: ElectronApplication) => windowAt(app, "app://app/")
+/**
+ * The window the app:// page renders in, once the splash has made way for it: once it shows, when
+ * the shell has closed every other window, so a window a test opens next isn't closed with them.
+ */
+async function mainWindow(app: ElectronApplication): Promise<Page> {
+  const page = await windowAt(app, "app://app/")
+  await expect
+    .poll(
+      () =>
+        app.evaluate(({ BrowserWindow }) =>
+          BrowserWindow.getAllWindows().some(
+            (window) =>
+              window.isVisible() &&
+              window.webContents.getURL().startsWith("app://app/")
+          )
+        ),
+      { timeout: 150_000 }
+    )
+    .toBe(true)
+  return page
+}
 
 /** The failure window, once it shows. */
 const failureWindow = (app: ElectronApplication) =>
@@ -489,6 +508,135 @@ test("Settings ▸ API key… shows a key once, scripts call the API with it alo
 
   // And no Java process is left once the app quits
   await expect.poll(() => alive(pid!), { timeout: 20_000 }).toBe(false)
+})
+
+/**
+ * Stubs the native dialogs in [app]'s main process: the save and open dialogs answer [file], each
+ * message box [response] (0 being Restore on the confirmation), and the boxes' options are recorded
+ * in the main process's `boxes`, where [boxes] reads them.
+ */
+const stubDialogs = (
+  app: ElectronApplication,
+  file: string,
+  response: number
+) =>
+  app.evaluate(
+    ({ dialog }, { file, response }) => {
+      const record = globalThis as { boxes?: { message: string }[] }
+      record.boxes ??= []
+      Object.assign(dialog, {
+        showSaveDialog: async () => ({ canceled: false, filePath: file }),
+        showOpenDialog: async () => ({ canceled: false, filePaths: [file] }),
+        showMessageBox: async (...args: unknown[]) => {
+          record.boxes!.push(args.at(-1) as { message: string })
+          return { response, checkboxChecked: false }
+        },
+      })
+    },
+    { file, response }
+  )
+
+/** The messages of the boxes [app] has shown since its dialogs were stubbed. */
+const boxes = (app: ElectronApplication) =>
+  app.evaluate(() =>
+    ((globalThis as { boxes?: { message: string }[] }).boxes ?? []).map(
+      ({ message }) => message
+    )
+  )
+
+/** Clicks the File menu's item [id] in [app]. */
+const choose = (app: ElectronApplication, id: string) =>
+  app.evaluate(
+    ({ Menu }, id) => Menu.getApplicationMenu()?.getMenuItemById(id)?.click(),
+    id
+  )
+
+test("File ▸ Back up… saves the data, and File ▸ Restore… brings it back on a fresh data folder once confirmed, the old key with it, keeping a safety copy", async () => {
+  // Given the app running on a data folder of its own, with an API key generated
+  const first = folders()
+  const backup = join(first.root, "backup.db")
+  let app = await launch(first)
+  let key: string
+  try {
+    await mainWindow(app)
+    await choose(app, "api-key")
+    const keys = await windowAt(app, "app://api-key/")
+    await expect(keys.locator("#status")).toContainText("no API key")
+    await keys.getByRole("button", { name: "Generate" }).click()
+    await expect(keys.locator("#key")).toHaveText(/^api_[\w-]{43}$/)
+    key = (await keys.locator("#key").textContent())!
+
+    // When File ▸ Back up… is chosen, the save dialog answering a name without an extension, as GTK's leaves it
+    await stubDialogs(app, join(first.root, "backup"), 0)
+    await choose(app, "back-up")
+
+    // Then the backup is saved there as a .db file, a SQLite file, and the app says so
+    await expect
+      .poll(() => boxes(app), { timeout: 30_000 })
+      .toEqual(["Backed up"])
+    expect(readFileSync(backup).subarray(0, 16).toString("latin1")).toBe(
+      "SQLite format 3\0"
+    )
+  } finally {
+    await app.close()
+  }
+
+  // Given the app relaunched on a fresh data folder, where the old key is refused
+  const second = folders()
+  app = await launch(second)
+  try {
+    const page = await mainWindow(app)
+    expect(await scriptStatus(key)).toBe(401)
+    // And the renderer can't reach backup, restore or the restore's limit itself
+    const reached = await page.evaluate(() =>
+      Promise.all(
+        [
+          ["GET", "/api/backup"],
+          ["PUT", "/api/backup"],
+          ["GET", "/api/backup/limits"],
+        ].map(([method, path]) =>
+          fetch(path!, { method }).then((response) => response.status)
+        )
+      )
+    )
+    expect(reached).toEqual([403, 403, 403])
+
+    // When File ▸ Restore… is chosen on the backup, and the confirmation cancelled
+    await stubDialogs(app, backup, 1)
+    await choose(app, "restore")
+
+    // Then it asked, and nothing was restored
+    await expect
+      .poll(() => boxes(app))
+      .toEqual(["Replace all of the app's data with this backup?"])
+    expect(await scriptStatus(key)).toBe(401)
+    expect(existsSync(join(second.dataDir, "backups"))).toBe(false)
+
+    // When it is chosen again, and confirmed
+    await stubDialogs(app, backup, 0)
+    const reloaded = page.waitForEvent("load", { timeout: 60_000 })
+    await choose(app, "restore")
+
+    // Then the app reloads on the restored data, healthy, says it restored, and the old key works again
+    await reloaded
+    await expect
+      .poll(() => boxes(app), { timeout: 60_000 })
+      .toEqual([
+        "Replace all of the app's data with this backup?",
+        "Replace all of the app's data with this backup?",
+        "Restored",
+      ])
+    expect((await health(page)).status).toBe("UP")
+    expect(await scriptStatus(key)).toBe(200)
+    // And the fresh folder's data from before the restore was saved first
+    expect(readdirSync(join(second.dataDir, "backups"))).toEqual([
+      expect.stringMatching(/^before-restore-[\d-]+\.db$/),
+    ])
+  } finally {
+    await app.close()
+    first.remove()
+    second.remove()
+  }
 })
 
 /** What Electron needs of the environment to show a window, and nothing else. */

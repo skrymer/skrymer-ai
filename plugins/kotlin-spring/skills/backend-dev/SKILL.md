@@ -230,8 +230,9 @@ unless the test reports it skipped that check (no `origin/main`, other locations
 - **A desktop app's backend guards every request** (a `localapi` package, skrymer-ai ADR 0034).
   Its MockMvc tests send each request `.with(localCaller())`, which gives the loopback Host and the
   tests' token; a test answered `421` or `401` lacks it. Never make one pass by loosening the guards
-  (`permitAll`, a profile that drops them, `@WithMockUser`, a mocked filter); `desktop:desktop-dev`
-  has the rest.
+  (`permitAll`, a profile that drops them, `@WithMockUser`, a mocked filter). Its `backup` package
+  backs up every table with no code (ADR 0035): never copy the SQLite file while the app runs, and
+  clear a cache of the database's data on `DataRestored`. `desktop:desktop-dev` has the rest.
 - **A test database that outlives the run is shared state.** An assertion on "the first"
   row depends on what ran before. Key it by table or name, and ablate a fix on a fresh
   build directory. A test that cannot be `@Transactional` cleans up its own rows in

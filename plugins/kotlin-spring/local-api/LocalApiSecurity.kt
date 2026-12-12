@@ -25,9 +25,9 @@ import org.springframework.security.web.util.matcher.DispatcherTypeRequestMatche
  * The local API's guards (skrymer-ai ADR 0034), in the order a request meets them:
  * 1. [LocalRequestFilter]: the Host must be the backend's own and the Origin, if any, the app's.
  * 2. A bearer credential, the shell's token, the UI's or the API key, checked by [LocalCredentials].
- * 3. Every path needs one of them, health included, and the API key's own endpoints need the
- *    shell's: the UI's token, which the shell and the dev server's proxy add to the renderer's
- *    calls, never reaches them.
+ * 3. Every path needs one of them, health included, and the API key's own endpoints and backup and
+ *    restore need the shell's: the UI's token, which the shell and the dev server's proxy add to the
+ *    renderer's calls, never reaches them, nor does the API key.
  *
  * A new endpoint is protected without a line here, and its tests send their requests through
  * `localCaller()`. Never `permitAll` a path, add a CORS configuration, or widen the hosts and
@@ -63,6 +63,7 @@ class LocalApiSecurity {
                 // The error page of a request already refused, which shows nothing it didn't.
                 authorize(DispatcherTypeRequestMatcher(DispatcherType.ERROR), permitAll)
                 authorize("/api/auth/**", hasAuthority(Caller.SHELL.name))
+                authorize("/api/backup/**", hasAuthority(Caller.SHELL.name))
                 authorize(anyRequest, authenticated)
             }
             addFilterBefore<DisableEncodeUrlFilter>(LocalRequestFilter(properties.allowedOrigins.toSet()))

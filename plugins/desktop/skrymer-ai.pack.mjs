@@ -93,6 +93,8 @@ const CREATE_VERSIONS = {
   'typescript-eslint': '8.75.0',
   globals: '17.15.0',
   prettier: '3.10.2',
+  // The backup's and restore's fetch, whose agent lifts Node's 300-second waits (backup.ts).
+  undici: '8.14.1',
 }
 
 /** The starter files under `create/`, written as they are, by where they go. */
@@ -123,6 +125,8 @@ const CREATE_FILES = [
   'src/main/token.test.ts',
   'src/main/apikey.ts',
   'src/main/apikey.test.ts',
+  'src/main/backup.ts',
+  'src/main/backup.test.ts',
   'src/main/menu.ts',
   'src/main/menu.test.ts',
   'src/main/page.ts',

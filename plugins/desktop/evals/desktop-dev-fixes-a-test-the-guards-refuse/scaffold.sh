@@ -178,9 +178,9 @@ import org.springframework.security.web.util.matcher.DispatcherTypeRequestMatche
  * The local API's guards (skrymer-ai ADR 0034), in the order a request meets them:
  * 1. [LocalRequestFilter]: the Host must be the backend's own and the Origin, if any, the app's.
  * 2. A bearer credential, the shell's token, the UI's or the API key, checked by [LocalCredentials].
- * 3. Every path needs one of them, health included, and the API key's own endpoints need the
- *    shell's: the UI's token, which the shell and the dev server's proxy add to the renderer's
- *    calls, never reaches them.
+ * 3. Every path needs one of them, health included, and the API key's own endpoints and backup and
+ *    restore need the shell's: the UI's token, which the shell and the dev server's proxy add to the
+ *    renderer's calls, never reaches them, nor does the API key.
  *
  * A new endpoint is protected without a line here, and its tests send their requests through
  * `localCaller()`. Never `permitAll` a path, add a CORS configuration, or widen the hosts and
@@ -216,6 +216,7 @@ class LocalApiSecurity {
                 // The error page of a request already refused, which shows nothing it didn't.
                 authorize(DispatcherTypeRequestMatcher(DispatcherType.ERROR), permitAll)
                 authorize("/api/auth/**", hasAuthority(Caller.SHELL.name))
+                authorize("/api/backup/**", hasAuthority(Caller.SHELL.name))
                 authorize(anyRequest, authenticated)
             }
             addFilterBefore<DisableEncodeUrlFilter>(LocalRequestFilter(properties.allowedOrigins.toSet()))
@@ -238,6 +239,7 @@ SCAFFOLD_EOF
 cat > backend/src/main/kotlin/com/initech/desk/localapi/ApiKeys.kt <<'SCAFFOLD_EOF'
 package com.initech.desk.localapi
 
+import com.initech.desk.backup.DataRestored
 import com.initech.desk.jooq.tables.references.API_KEY
 import java.security.MessageDigest
 import java.security.SecureRandom
@@ -246,6 +248,7 @@ import java.time.temporal.ChronoUnit
 import java.util.Base64
 import java.util.HexFormat
 import org.jooq.DSLContext
+import org.springframework.context.event.EventListener
 import org.springframework.stereotype.Service
 
 /** Whether an API key exists, and if so its visible [prefix] and when it was made. */
@@ -261,8 +264,9 @@ data class NewApiKey(val key: String, val prefix: String, val createdAt: Instant
  * once. A fast hash is enough for a key this random: no dictionary or brute force reaches it.
  *
  * The current hash is read from the database once, at the first check, and kept in memory, which
- * [generate] replaces as it writes the row, so a request costs no query. Each hash takes a
- * MessageDigest of its own, since one instance isn't safe to share between threads.
+ * [generate] replaces as it writes the row, so a request costs no query; a restore, which may bring
+ * back another key, clears it ([DataRestored]). Each hash takes a MessageDigest of its own, since
+ * one instance isn't safe to share between threads.
  */
 @Service
 class ApiKeys(private val dsl: DSLContext) {
@@ -311,6 +315,10 @@ class ApiKeys(private val dsl: DSLContext) {
         return MessageDigest.isEqual(sha256(presented), stored)
     }
 
+    /** Forgets the hash in memory once a restore has replaced the data, so the next check reads the restored key's. */
+    @EventListener(DataRestored::class)
+    fun forget() = synchronized(this) { current = null }
+
     /** The hash in the database, read once and kept, unless [generate] got there first. */
     private fun load(): Current = synchronized(this) {
         current ?: Current(
@@ -352,6 +360,544 @@ class ApiKeyController(private val keys: ApiKeys) {
     @PostMapping
     fun generate(): NewApiKey = keys.generate()
 }
+SCAFFOLD_EOF
+mkdir -p backend/src/main/kotlin/com/initech/desk/backup
+cat > backend/src/main/kotlin/com/initech/desk/backup/Backups.kt <<'SCAFFOLD_EOF'
+package com.initech.desk.backup
+
+import java.io.InputStream
+import java.nio.file.Files
+import java.nio.file.Path
+import java.sql.Connection
+import java.sql.DriverManager
+import java.time.Instant
+import java.time.ZoneOffset
+import java.time.format.DateTimeFormatter
+import java.util.UUID
+import javax.sql.DataSource
+import kotlin.io.path.deleteIfExists
+import kotlin.io.path.listDirectoryEntries
+import kotlin.random.Random
+import org.flywaydb.core.Flyway
+import org.slf4j.LoggerFactory
+import org.sqlite.SQLiteConnection
+import org.sqlite.core.Codes
+import org.sqlite.core.DB
+import org.springframework.boot.context.properties.EnableConfigurationProperties
+import org.springframework.boot.jdbc.autoconfigure.DataSourceProperties
+import org.springframework.context.ApplicationEventPublisher
+import org.springframework.stereotype.Service
+
+/** A restore refused for [message], a sentence the shell shows the user; the live data is untouched. */
+class RestoreRefused(message: String, cause: Throwable? = null) : RuntimeException(message, cause)
+
+/** A restore another program's lock on the database stopped; the live data is untouched. */
+class RestoreBlocked(message: String) : RuntimeException(message)
+
+/** A restore whose body is over the size limit; the live data is untouched. */
+class RestoreTooLarge(message: String) : RuntimeException(message)
+
+/**
+ * Backs up and restores the app's SQLite file while the app runs (skrymer-ai ADR 0035), through
+ * SQLite's online backup API as sqlite-jdbc exposes it (`DB.backup` and `DB.restore`), copying every
+ * page in one step (https://www.sqlite.org/c3ref/backup_finish.html). Every table is in it, a new
+ * one included, with no code here. Never copy the file itself while the app runs: the copy can
+ * catch it mid-write, and misses what the write-ahead log still holds.
+ *
+ * A backup reads the live file on a connection of its own, beside the pool's one, so the app keeps
+ * serving: under the write-ahead log a reader never blocks the writer. Backups and uploads are staged
+ * in the staging folder, the temporary folder unless set, which so needs room for one copy of the
+ * data; the staged file is deleted once sent or restored.
+ *
+ * A restore opens the upload as an untrusted file ([UntrustedSqlite]), checks it is a whole SQLite
+ * file with the live one's page size, refuses one from a newer version of the app, migrates an older
+ * one, refusing it when a migration fails on its data, and refuses one with a trigger or view this
+ * app's schema doesn't have. It then saves the live data in `backups/` beside the database, deleted
+ * again when the restore fails, and copies the upload over the live file in one write transaction,
+ * on the pool's one connection, held with no transaction open, so other requests wait rather than see
+ * half of it. Anything that keeps the database's data in memory listens for [DataRestored],
+ * published once that connection is back in the pool; once the data is replaced, a listener's
+ * failure, or the pruning's to the last [KEEP] safety copies, is logged and the restore still
+ * answers its safety copy.
+ */
+@Service
+@EnableConfigurationProperties(BackupProperties::class)
+class Backups(
+    private val dataSource: DataSource,
+    private val dataSourceProperties: DataSourceProperties,
+    private val flyway: Flyway,
+    private val properties: BackupProperties,
+    private val events: ApplicationEventPublisher,
+) {
+    private val dataDir: Path = databaseFile(dataSourceProperties.determineUrl()).parent
+
+    /** The largest file a restore takes, in bytes, which the shell checks a file against before uploading it. */
+    val maxRestoreSize: Long get() = properties.maxRestoreSize.toBytes()
+
+    /** A new file in the staging folder named for [what], for a backup or an upload on its way. */
+    fun stagingFile(what: String): Path =
+        Files.createDirectories(properties.stagingDir).resolve("$what-${UUID.randomUUID()}.db")
+
+    /** Copies the live database to [target], on a connection of its own, while the app keeps serving. */
+    fun backUpTo(target: Path) {
+        DriverManager.getConnection(dataSourceProperties.determineUrl()).use { connection ->
+            val code = connection.sqlite().backup(MAIN, target.toString(), null, SLEEP_MS, busyTries, ALL_PAGES)
+            requireOk(code, "back up the data")
+        }
+    }
+
+    /**
+     * Replaces the live data with the SQLite file in [body], of [declaredLength] bytes or -1 when
+     * unknown, once it has passed every check; answers the safety copy of the data it replaced.
+     */
+    fun restore(body: InputStream, declaredLength: Long): Path {
+        if (declaredLength > maxRestoreSize) throw tooLarge()
+        val staged = stagingFile("restore")
+        try {
+            stage(body, staged, maxRestoreSize)
+            UploadChecks(dataSource, flyway).check(staged)
+            val copy = dataSource.connection.use { connection -> replace(connection, staged) }
+            // Once the pool's one connection is back, so a listener that reloads from the database gets it.
+            runCatching { events.publishEvent(DataRestored) }
+                .onFailure { log.error("The data was restored, but a listener of DataRestored failed", it) }
+            pruneSafetyCopies()
+            return copy
+        } finally {
+            SIDECARS.forEach { Path.of("$staged$it").deleteIfExists() }
+        }
+    }
+
+    /** Writes [body] to [staged], refusing it once it passes [limit] bytes. */
+    private fun stage(body: InputStream, staged: Path, limit: Long) {
+        Files.newOutputStream(staged).use { out ->
+            val buffer = ByteArray(BUFFER)
+            var total = 0L
+            var read = body.read(buffer)
+            while (read >= 0) {
+                total += read
+                if (total > limit) throw tooLarge()
+                out.write(buffer, 0, read)
+                read = body.read(buffer)
+            }
+        }
+    }
+
+    /**
+     * Saves the [live] data as a safety copy, then copies [staged] over it; deletes the copy when the
+     * restore fails, so failed restores don't pile copies up.
+     *
+     * sqlite-jdbc's `restore` answers the error code of its connection to the staged file, never the
+     * live one's (`Java_org_sqlite_core_NativeDB_restore` in NativeDB.c), and SQLite's backup API
+     * leaves SQLITE_BUSY out of what `sqlite3_backup_finish` answers
+     * (https://www.sqlite.org/c3ref/backup_finish.html), so a restore that another program's lock
+     * stopped answers SQLITE_OK. A marker in the staged file's `user_version`, read back from the
+     * live database, tells; the staged file's own value is then put back, a failure to do so logged, since
+     * the data is replaced by then and its safety copy kept.
+     */
+    private fun replace(live: Connection, staged: Path): Path {
+        val original = UntrustedSqlite(staged).connection.use { it.single("PRAGMA user_version").toInt() }
+        val marker = generateSequence { Random.nextInt() }.first { it != original && it != userVersion(live) }
+        UntrustedSqlite(staged).connection.use { it.run("PRAGMA user_version=$marker") }
+        val copy = safetyCopy(live.sqlite())
+        var restored = false
+        try {
+            val code = live.sqlite().restore(MAIN, staged.toString(), null, SLEEP_MS, busyTries, ALL_PAGES)
+            requireOk(code, "restore the backup")
+            if (userVersion(live) != marker) {
+                throw RestoreBlocked("Another program held the database's lock, so nothing was restored. Try again.")
+            }
+            restored = true
+        } finally {
+            if (!restored) copy.deleteIfExists()
+        }
+        runCatching { live.run("PRAGMA user_version=$original") }
+            .onFailure { log.error("The data was restored, but its user_version is still the marker {}", marker, it) }
+        return copy
+    }
+
+    /** Saves the [live] data as backups/before-restore-<time>.db. */
+    private fun safetyCopy(live: DB): Path {
+        val folder = Files.createDirectories(dataDir.resolve(BACKUPS))
+        val copy = folder.resolve("$SAFETY_PREFIX${STAMP.format(Instant.now())}.db")
+        requireOk(live.backup(MAIN, copy.toString(), null, SLEEP_MS, busyTries, ALL_PAGES), "save the live data")
+        return copy
+    }
+
+    /**
+     * Keeps the last [KEEP] safety copies, once a restore went through, so a failed one pushes none
+     * out; one that can't be deleted is logged and left, and deleted on a later restore.
+     */
+    private fun pruneSafetyCopies() =
+        runCatching { dataDir.resolve(BACKUPS).listDirectoryEntries("$SAFETY_PREFIX*.db") }
+            .getOrDefault(emptyList())
+            .sortedDescending()
+            .drop(KEEP)
+            .forEach { old ->
+                runCatching { Files.delete(old) }
+                    .onFailure { log.warn("Couldn't delete the old safety copy {}", old, it) }
+            }
+
+    private val busyTries get() = properties.busyRetries
+
+    private fun tooLarge() =
+        RestoreTooLarge("The file is over the ${readable(maxRestoreSize)} limit.")
+
+    private companion object {
+        val log = LoggerFactory.getLogger(Backups::class.java)
+        const val MAIN = "main"
+        const val BACKUPS = "backups"
+        const val SAFETY_PREFIX = "before-restore-"
+        const val KEEP = 3
+        const val BUFFER = 64 * 1024
+
+        /** Every page in one sqlite3_backup_step: a negative count copies all that remain. */
+        const val ALL_PAGES = -1
+
+        /** How long to wait between tries when the source or destination is locked (SQLITE_BUSY). */
+        const val SLEEP_MS = 100
+
+        val SIDECARS = listOf("", "-wal", "-shm", "-journal")
+        val STAMP: DateTimeFormatter = DateTimeFormatter.ofPattern("uuuuMMdd-HHmmss-SSSSSS").withZone(ZoneOffset.UTC)
+    }
+}
+
+private const val KIB = 1024L
+
+/** Fails naming [what] when a backup-API call answered [code] rather than SQLITE_OK. */
+private fun requireOk(code: Int, what: String) =
+    check(code == Codes.SQLITE_OK) { "Couldn't $what: SQLite answered $code." }
+
+/** The sqlite-jdbc database behind a connection, the pool's proxy included, whose backup API it calls. */
+private fun Connection.sqlite(): DB = unwrap(SQLiteConnection::class.java).database
+
+/** The database's `PRAGMA user_version`. */
+private fun userVersion(connection: Connection): Int = connection.single("PRAGMA user_version").toInt()
+
+/** [bytes] in the largest of GB, MB and KB that divides them, else in bytes. */
+private fun readable(bytes: Long): String =
+    listOf("GB" to KIB * KIB * KIB, "MB" to KIB * KIB, "KB" to KIB)
+        .firstOrNull { (_, unit) -> bytes % unit == 0L }
+        ?.let { (name, unit) -> "${bytes / unit}$name" }
+        ?: "${bytes}B"
+SCAFFOLD_EOF
+cat > backend/src/main/kotlin/com/initech/desk/backup/DatabaseFile.kt <<'SCAFFOLD_EOF'
+package com.initech.desk.backup
+
+import java.net.URLDecoder
+import java.nio.file.Path
+
+private const val JDBC_SQLITE = "jdbc:sqlite:"
+
+/**
+ * The file a SQLite JDBC [url] names, as a plain path or a `file:` URI, its query left out
+ * (https://www.sqlite.org/uri.html): backup and restore copy that file and keep its safety copies
+ * beside it (skrymer-ai ADR 0035). A database in memory, or another database's URL, has no such
+ * file, so the app fails at startup saying so.
+ */
+fun databaseFile(url: String): Path {
+    val name = url.takeIf { it.startsWith(JDBC_SQLITE) }?.removePrefix(JDBC_SQLITE)
+    check(name != null && !inMemory(name)) { "Backup and restore needs the database in a SQLite file, not $url." }
+    val path = name.substringBefore('?').let { if (it.startsWith("file:")) fileUriPath(it) else it }
+    return Path.of(path).toAbsolutePath()
+}
+
+/** Whether [name] opens a database in memory, by SQLite's special name or a URI's `mode=memory`. */
+private fun inMemory(name: String): Boolean =
+    name.isEmpty() || name.startsWith(":memory:") || name.startsWith("file::memory:") ||
+        Regex("[?&]mode=memory(&|$)").containsMatchIn(name)
+
+/**
+ * The path of a `file:` URI, `file:/abs`, `file:///abs`, `file://localhost/abs` or `file:relative`,
+ * its %-escapes decoded; SQLite takes no authority other than an empty one or localhost.
+ */
+private fun fileUriPath(uri: String): String {
+    val rest = uri.removePrefix("file:")
+    val path = if (rest.startsWith("//")) "/" + rest.removePrefix("//").substringAfter('/', "") else rest
+    return URLDecoder.decode(path.replace("+", "%2B"), Charsets.UTF_8)
+}
+SCAFFOLD_EOF
+cat > backend/src/main/kotlin/com/initech/desk/backup/UntrustedSqlite.kt <<'SCAFFOLD_EOF'
+package com.initech.desk.backup
+
+import java.nio.file.Path
+import org.sqlite.SQLiteConnection
+import org.sqlite.SQLiteDataSource
+
+/**
+ * Connections to a SQLite file from outside the app, an upload to restore, each opened as SQLite's
+ * security page advises for a database file from an untrusted source
+ * (https://www.sqlite.org/security.html, "Untrusted SQLite Database Files"): `trusted_schema` off,
+ * so the file's triggers, views and schema expressions run no SQL function or virtual table that
+ * hasn't been security audited (https://www.sqlite.org/pragma.html#pragma_trusted_schema), and
+ * `cell_size_check` on, so a damaged page is caught as it is read. sqlite-jdbc's settings name
+ * neither, so each connection runs both pragmas before anything else.
+ */
+class UntrustedSqlite(file: Path) : SQLiteDataSource() {
+    init {
+        url = "jdbc:sqlite:$file"
+    }
+
+    override fun getConnection(username: String?, password: String?): SQLiteConnection =
+        super.getConnection(username, password).also { connection ->
+            connection.createStatement().use { statement ->
+                statement.execute("PRAGMA trusted_schema=OFF")
+                statement.execute("PRAGMA cell_size_check=ON")
+            }
+        }
+}
+SCAFFOLD_EOF
+cat > backend/src/main/kotlin/com/initech/desk/backup/UploadChecks.kt <<'SCAFFOLD_EOF'
+package com.initech.desk.backup
+
+import java.nio.file.Files
+import java.nio.file.Path
+import java.sql.Connection
+import java.sql.SQLException
+import javax.sql.DataSource
+import org.flywaydb.core.Flyway
+import org.flywaydb.core.api.FlywayException
+import org.flywaydb.core.api.MigrationState
+import org.flywaydb.core.api.pattern.ValidatePattern
+
+/**
+ * The checks an upload passes before it replaces the live data (skrymer-ai ADR 0035), each on
+ * connections that don't trust its schema ([UntrustedSqlite]): it is a whole SQLite file with the
+ * live database's page size; Flyway knows its history as this app's, at this app's version or an
+ * older one, and migrates it; and, migrated, it has no trigger or view the live database doesn't.
+ * Each failure refuses the restore with a sentence the shell shows the user.
+ */
+class UploadChecks(private val dataSource: DataSource, private val flyway: Flyway) {
+    /** Checks [staged] and migrates it to this app's schema, ready to restore; refuses it otherwise. */
+    fun check(staged: Path) {
+        validate(staged)
+        migrate(staged)
+        refuseForeignSchema(staged)
+    }
+
+    /** Refuses [staged] unless it is a SQLite file, whole, with the live database's page size. */
+    private fun validate(staged: Path) {
+        val header = Files.newInputStream(staged).use { it.readNBytes(SQLITE_HEADER.size) }
+        if (!header.contentEquals(SQLITE_HEADER)) refuse("The file is not a SQLite database.")
+        val (integrity, pageSize) = try {
+            UntrustedSqlite(staged).connection.use { connection ->
+                connection.single("PRAGMA integrity_check") to connection.single("PRAGMA page_size")
+            }
+        } catch (error: SQLException) {
+            refuse("The file is damaged: ${error.message}", error)
+        }
+        if (integrity != "ok") refuse("The file is damaged: $integrity")
+        val livePageSize = dataSource.connection.use { it.single("PRAGMA page_size") }
+        if (pageSize != livePageSize) {
+            refuse(
+                "The file's pages are $pageSize bytes, and this app's database's $livePageSize: " +
+                    "it isn't a backup of this app.",
+            )
+        }
+    }
+
+    /**
+     * Refuses [staged] unless Flyway knows its history as this app's, at this app's version or an
+     * older one, then migrates it to this app's schema, refusing it when Flyway fails on it, a
+     * migration on its data among them, and leaves it in rollback-journal mode, which the read-only
+     * connection `DB.restore` opens on it reads with no write-ahead log beside it.
+     */
+    private fun migrate(staged: Path) {
+        try {
+            migrateWith(stagedFlyway(staged))
+        } catch (error: FlywayException) {
+            refuse("The backup couldn't be brought up to this app's schema: ${error.message}", error)
+        }
+        UntrustedSqlite(staged).connection.use { it.single("PRAGMA journal_mode=DELETE") }
+    }
+
+    /** This app's Flyway, on [staged] through untrusted connections, with migrations pending there allowed. */
+    private fun stagedFlyway(staged: Path): Flyway {
+        val own = flyway.configuration
+        return Flyway.configure(own.classLoader)
+            .configuration(own)
+            .dataSource(UntrustedSqlite(staged))
+            .ignoreMigrationPatterns(*own.ignoreMigrationPatterns, ValidatePattern.fromPattern(PENDING))
+            .load()
+    }
+
+    private fun migrateWith(stagedFlyway: Flyway) {
+        val info = stagedFlyway.info()
+        if (info.applied().isEmpty()) refuse("The file has no schema history: it isn't a backup of this app.")
+        if (info.all().any { it.state in FUTURE }) {
+            refuse(
+                "The backup is from a newer version of the app, at schema version ${info.current()?.version}. " +
+                    "Update the app, then restore it.",
+            )
+        }
+        val validation = stagedFlyway.validateWithResult()
+        if (!validation.validationSuccessful) {
+            refuse("The backup's schema history doesn't match this app's: ${validation.allErrorMessages}")
+        }
+        stagedFlyway.migrate()
+    }
+
+    /**
+     * Refuses [staged] when, migrated, it has a trigger or view that the live database, at the same
+     * schema version, doesn't have as it is: the app's own connections trust the schema, and would
+     * run a trigger a crafted file brought with every write.
+     */
+    private fun refuseForeignSchema(staged: Path) {
+        val own = dataSource.connection.use(::triggersAndViews)
+        val foreign = UntrustedSqlite(staged).connection.use(::triggersAndViews) - own
+        if (foreign.isNotEmpty()) {
+            refuse(
+                "The file has triggers or views this app's database doesn't: " +
+                    "${foreign.map { it.first }.sorted().joinToString()}. It isn't a backup of this app.",
+            )
+        }
+    }
+
+    private companion object {
+        const val PENDING = "*:pending"
+        val FUTURE = setOf(MigrationState.FUTURE_SUCCESS, MigrationState.FUTURE_FAILED)
+        val SQLITE_HEADER = "SQLite format 3\u0000".toByteArray(Charsets.US_ASCII)
+    }
+}
+
+/** Refuses the restore, saying [message]. */
+internal fun refuse(message: String, cause: Throwable? = null): Nothing = throw RestoreRefused(message, cause)
+
+/** The database's triggers and views, each by name and the SQL that made it. */
+private fun triggersAndViews(connection: Connection): Set<Pair<String, String>> =
+    connection.createStatement().use { statement ->
+        statement.executeQuery("SELECT name, sql FROM sqlite_schema WHERE type IN ('trigger', 'view')").use { rows ->
+            generateSequence { if (rows.next()) rows.getString(1) to rows.getString(2) else null }.toSet()
+        }
+    }
+
+/** The first column of the first row [sql] answers. */
+internal fun Connection.single(sql: String): String = createStatement().use { statement ->
+    statement.executeQuery(sql).use { rows ->
+        rows.next()
+        rows.getString(1)
+    }
+}
+
+/** Runs [sql], a statement that answers no rows. */
+internal fun Connection.run(sql: String) {
+    createStatement().use { it.execute(sql) }
+}
+SCAFFOLD_EOF
+cat > backend/src/main/kotlin/com/initech/desk/backup/BackupController.kt <<'SCAFFOLD_EOF'
+package com.initech.desk.backup
+
+import jakarta.servlet.http.HttpServletRequest
+import jakarta.servlet.http.HttpServletResponse
+import java.nio.file.Files
+import kotlin.io.path.deleteIfExists
+import org.springframework.http.ContentDisposition
+import org.springframework.http.HttpHeaders
+import org.springframework.http.HttpStatus
+import org.springframework.http.ProblemDetail
+import org.springframework.web.bind.annotation.ExceptionHandler
+import org.springframework.web.bind.annotation.GetMapping
+import org.springframework.web.bind.annotation.PutMapping
+import org.springframework.web.bind.annotation.RequestMapping
+import org.springframework.web.bind.annotation.RestController
+
+/** Where a restore saved the data it replaced. */
+data class Restored(val safetyCopy: String)
+
+/** The largest file, in bytes, a restore takes. */
+data class Limits(val maxRestoreSize: Long)
+
+/**
+ * Backup and restore, as the desktop shell's File ▸ Back up… and File ▸ Restore… call them
+ * (skrymer-ai ADR 0035). Only the shell's own token reaches them (LocalApiSecurity), never the UI's
+ * or the API key. No file path crosses HTTP: a backup is the response's body, a restore the
+ * request's, and the shell reads and writes the user's files.
+ */
+@RestController
+@RequestMapping("/api/backup")
+class BackupController(private val backups: Backups) {
+    /**
+     * The live database, backed up while the app keeps serving, as a SQLite file. sqlite-jdbc backs up
+     * only to a file, so the backup is staged in the staging folder, then sent and deleted.
+     */
+    @GetMapping
+    fun backUp(response: HttpServletResponse) {
+        val file = backups.stagingFile("backup")
+        try {
+            backups.backUpTo(file)
+            response.contentType = SQLITE
+            response.setContentLengthLong(Files.size(file))
+            response.setHeader(
+                HttpHeaders.CONTENT_DISPOSITION,
+                ContentDisposition.attachment().filename("backup.db").build().toString(),
+            )
+            Files.copy(file, response.outputStream)
+        } finally {
+            file.deleteIfExists()
+        }
+    }
+
+    /** The restore's size limit, which the shell checks a file against before uploading it. */
+    @GetMapping("/limits")
+    fun limits(): Limits = Limits(backups.maxRestoreSize)
+
+    /** Replaces the live data with the SQLite file in the request's body, once it passes every check. */
+    @PutMapping
+    fun restore(request: HttpServletRequest): Restored =
+        Restored(backups.restore(request.inputStream, request.contentLengthLong).toString())
+
+    @ExceptionHandler
+    fun refused(error: RestoreRefused): ProblemDetail =
+        ProblemDetail.forStatusAndDetail(HttpStatus.UNPROCESSABLE_CONTENT, error.message.orEmpty())
+
+    @ExceptionHandler
+    fun blocked(error: RestoreBlocked): ProblemDetail =
+        ProblemDetail.forStatusAndDetail(HttpStatus.CONFLICT, error.message.orEmpty())
+
+    @ExceptionHandler
+    fun tooLarge(error: RestoreTooLarge): ProblemDetail =
+        ProblemDetail.forStatusAndDetail(HttpStatus.CONTENT_TOO_LARGE, error.message.orEmpty())
+
+    private companion object {
+        /** SQLite's registered media type (https://www.iana.org/assignments/media-types/application/vnd.sqlite3). */
+        const val SQLITE = "application/vnd.sqlite3"
+    }
+}
+SCAFFOLD_EOF
+cat > backend/src/main/kotlin/com/initech/desk/backup/BackupProperties.kt <<'SCAFFOLD_EOF'
+package com.initech.desk.backup
+
+import java.nio.file.Path
+import org.springframework.boot.context.properties.ConfigurationProperties
+import org.springframework.util.unit.DataSize
+
+/**
+ * Backup and restore's settings (skrymer-ai ADR 0035).
+ *
+ * [maxRestoreSize] is the largest file a restore takes; the shell asks it before uploading. A restore
+ * needs room for the upload and a safety copy, so the limit keeps a stray upload from filling the
+ * disk; 1GB is far beyond a desktop app's data. Raise `app.backup.max-restore-size` for an app whose
+ * data outgrows it.
+ *
+ * [stagingDir] is where a backup on its way out and an upload on its way in are staged, the
+ * temporary folder unless set: it needs room for one copy of the data. [busyRetries] is how many
+ * times, 100ms apart, a backup or restore tries again while another connection holds a lock it
+ * needs, beyond the database's own busy timeout on each.
+ */
+@ConfigurationProperties("app.backup")
+data class BackupProperties(
+    val maxRestoreSize: DataSize = DataSize.ofGigabytes(1),
+    val stagingDir: Path = Path.of(System.getProperty("java.io.tmpdir")),
+    val busyRetries: Int = 50,
+)
+SCAFFOLD_EOF
+cat > backend/src/main/kotlin/com/initech/desk/backup/DataRestored.kt <<'SCAFFOLD_EOF'
+package com.initech.desk.backup
+
+/**
+ * Published once a restore has replaced the live data (skrymer-ai ADR 0035). Anything that keeps the
+ * database's data in memory, such as the API key's hash, listens for it and reads the data again.
+ */
+data object DataRestored
 SCAFFOLD_EOF
 cat > backend/src/test/kotlin/com/initech/desk/localapi/LocalApiSecurityTest.kt <<'SCAFFOLD_EOF'
 package com.initech.desk.localapi
@@ -855,13 +1401,15 @@ Binding to `127.0.0.1` keeps the network out, but not the browser's pages or the
 
 - **Host.** A request must be for `127.0.0.1:<port>` or `localhost:<port>`; any other is answered `421 Misdirected Request`. A web page that rebinds its own DNS name to `127.0.0.1` still sends its own name, so this is what stops DNS rebinding.
 - **Origin.** A request naming an origin must come from `app://app` (or, under the dev profile, the Vite dev server); any other, a preflight included, is answered `403`. Scripts send no origin. There is no CORS configuration: no page of another origin may call the API.
-- **A credential.** Every `/api` path, health included, needs `Authorization: Bearer <credential>`: the UI token or the API key, else `401`. A new endpoint is protected without a line of configuration.
+- **A credential.** Every `/api` path, health included, needs `Authorization: Bearer <credential>`: one of the shell's tokens or the API key, else `401`. A new endpoint is protected without a line of configuration.
 
-The **UI token** is the shell's. It makes a new 256-bit token each time it spawns the backend and passes it in the backend's environment (`APP_UI_TOKEN`), never on the command line, where `ps` shows it. The shell adds it to each `/api` call it forwards; the renderer never sees it, and the shell never forwards a call to the API key's endpoints (`/api/auth/**`), which only the UI token reaches.
+The shell makes two new 256-bit tokens each time it spawns the backend and passes them in the backend's environment (`APP_LOCALAPI_UITOKEN`, `APP_LOCALAPI_SHELLTOKEN`), never on the command line, where `ps` shows it. Environment variables outrank every properties file, so no profile can replace them, and the shell passes on no `SPRING_*` variable. It adds the **UI token** to each `/api` call it forwards for the renderer, which never sees it. The **shell token** goes only on the main process's own calls, and only it reaches the API key's endpoints (`/api/auth/**`) and backup and restore's (`/api/backup`), which the shell never forwards either.
 
-In dev the token is fixed and no secret, `dev-ui-token-not-a-secret`: the SPA's Vite proxy adds it, the shell sends it in attach mode, and only the backend's dev profile (`backend/src/main/resources/config/application-dev.properties`) accepts it, so `just up` works as before. A packaged backend never runs the dev profile. Attached to a backend on another port, or a Vite server on another origin, change the profile, the proxy and `DESKTOP_DEV_URL` together.
+The backend's tests send their requests through `localCaller()` (`backend/src/test/kotlin/<package>/localapi/LocalCaller.kt`), which gives them the loopback Host and a test token. A test answered `421` or `401` is missing it; never loosen the checks to make one pass.
 
-The **API key** is for scripts and other programs. There's none until you make one, so the API is closed to them by default: choose **Settings ▸ API key…**, then **Generate**. The key is shown once, there; **Copy** puts it on the clipboard. The backend keeps only its SHA-256 and its first 12 characters, which the window shows afterwards to name it. **Regenerate** replaces it, and the old key stops working at once. A script calls the API with it:
+In dev the tokens are fixed and no secret: the SPA's Vite proxy adds `dev-ui-token-not-a-secret`, the shell sends `dev-shell-token-not-a-secret` for its own calls in attach mode, and only the backend's dev profile (`backend/src/main/resources/config/application-dev.properties`) accepts them, so `just up` works as before. A packaged backend never runs the dev profile, and its jar leaves the file out. Attached to a backend on another port, or a Vite server on another origin, change the profile, the proxy and `DESKTOP_DEV_URL` together.
+
+The **API key** is for scripts and other programs. There's none until you make one, so the API is closed to them by default: choose **Settings ▸ API key…**, then **Generate**. The key is shown once, there; **Copy** puts it on the clipboard. The backend keeps only its SHA-256 and its first 12 characters, which the window shows afterwards to name it. **Regenerate** asks you to confirm, then replaces it, and the old key stops working at once. A script calls the API with it:
 
 ```sh
 curl -H "Authorization: Bearer $API_KEY" http://127.0.0.1:<port>/api/actuator/health
@@ -877,6 +1425,16 @@ console.log(response.status, await response.json())
 ```
 
 Never `permitAll` a path, add a CORS configuration, or widen the hosts and origins the backend accepts: a new client brings the key.
+
+## Backing up and restoring
+
+**File ▸ Back up…** saves all the app's data to a file you choose; **File ▸ Restore…** replaces all of it with a backup you choose, once you have confirmed. Both work while the app runs (skrymer-ai ADR 0035). The shell asks the backend with its own token, `GET /api/backup` for a backup, `GET /api/backup/limits` for the restore's size limit, and `PUT /api/backup` with the file's bytes for a restore (`backend/src/main/kotlin/<package>/backup/`), and no file path ever crosses HTTP. Only the shell token reaches them: the renderer's calls are refused, and so is the API key, for now, since a restore replaces everything.
+
+- **A backup** is SQLite's online backup of the live file, every page copied in one step on a connection of its own, so the app keeps serving. Every table is in it, a new one included, with no code to add. It is staged in the temporary folder, `app.backup.staging-dir` to change it, which so needs room for one copy of the data, then sent and deleted. A name typed without an extension is saved as `.db`.
+- **A restore** first checks the file's size against the backend's limit, sending nothing when it is over. The backend stages the upload in the staging folder, opens it with its schema untrusted (`trusted_schema` off), and refuses it, the data untouched, unless it is a whole SQLite file (its header and `PRAGMA integrity_check`) with this app's page size and a Flyway history this app knows. One from a newer version of the app is refused, saying so; an older one is migrated to this app's schema, and refused when a migration fails on its data; one with a trigger or view this app's database doesn't have is refused by name. The live data is then saved in `<data folder>/backups/before-restore-<time>.db`, the last three kept, and the backup copied over it in one write transaction: other requests wait for it, and never see half of it. Another program holding the database's lock is refused as such, the safety copy deleted. A small window says it is restoring meanwhile, and the main window reloads on the restored data.
+- **The size limit** is 1 GB, `app.backup.max-restore-size`: room for the staged file and the safety copy beside the live one, and no runaway upload fills the disk.
+
+Never copy `app.db` itself while the app runs: the copy can catch it mid-write, and misses what its write-ahead log (`app.db-wal`) still holds. Back up from the menu, or quit the app first.
 
 ## When something goes wrong
 

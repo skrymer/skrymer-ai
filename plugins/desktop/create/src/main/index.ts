@@ -2,6 +2,7 @@ import {
   app,
   BrowserWindow,
   clipboard,
+  dialog,
   ipcMain,
   Menu,
   net,
@@ -23,6 +24,14 @@ import {
   fromApiKeyPage,
   generateApiKey,
 } from "./apikey.ts"
+import {
+  BACKUP_FILTERS,
+  backupMenu,
+  backupName,
+  progressPage,
+  withDbExtension,
+  type Dialogs,
+} from "./backup.ts"
 import {
   closed,
   healthUrl,
@@ -57,7 +66,7 @@ import {
   forwardHeaders,
   forwardUrl,
   isApiCall,
-  isAuthCall,
+  isShellCall,
 } from "./protocol.ts"
 import { COPY, GENERATE, STATUS } from "../preload/apikey-page.ts"
 import { QUIT, RESTART } from "../preload/buttons.ts"
@@ -165,8 +174,8 @@ app.on("web-contents-created", (_event, contents) =>
 /**
  * Serves the failure page from app://failure, the API key page from app://api-key, and the built
  * SPA from app://app, forwarding its /api calls to the backend with the UI token, but never those
- * for the API key's endpoints: the backend refuses the UI token there anyway, and only the API key
- * window reaches them, through the main process, with the shell's own.
+ * for the API key's or backup's endpoints: the backend refuses the UI token there anyway, and only
+ * the API key window and the File menu reach them, through the main process, with the shell's own.
  */
 function serveApp() {
   protocol.handle(SCHEME, async (request) => {
@@ -186,7 +195,7 @@ function serveApp() {
       })
     if (!current) return new Response("Not found", { status: 404 })
     if (isApiCall(request.url)) {
-      if (isAuthCall(request.url))
+      if (isShellCall(request.url))
         return new Response("Forbidden", { status: 403 })
       return net.fetch(forwardUrl(request.url, current.port), {
         method: request.method,
@@ -293,6 +302,110 @@ function openApiKey() {
   })
   void next.loadURL(API_KEY_URL)
 }
+
+/** The main window, which the backup and restore dialogs belong to, when it is open. */
+const mainWindow = () => windows.get("main")
+
+/**
+ * [show] as a sheet of the main window when it is open, so the dialog stays over it, else on its own:
+ * Electron's dialogs take the parent window as an optional first argument.
+ */
+const withParent = <O, R>(
+  show: {
+    (parent: BrowserWindow, options: O): Promise<R>
+    (options: O): Promise<R>
+  },
+  options: O
+): Promise<R> => {
+  const parent = mainWindow()
+  return parent ? show(parent, options) : show(options)
+}
+
+/**
+ * The backup and restore dialogs: Electron's own, looked up on `dialog` at each call, so the e2e
+ * tests can stub them from the main process (https://www.electronjs.org/docs/latest/api/dialog).
+ */
+const backupDialogs: Dialogs = {
+  async saveTo(defaultPath) {
+    const { canceled, filePath } = await withParent(dialog.showSaveDialog, {
+      title: "Back up",
+      defaultPath,
+      filters: [BACKUP_FILTERS[0]!],
+    })
+    return canceled || !filePath ? null : withDbExtension(filePath)
+  },
+  async openBackup() {
+    const { canceled, filePaths } = await withParent(dialog.showOpenDialog, {
+      title: "Restore",
+      properties: ["openFile" as const],
+      filters: BACKUP_FILTERS,
+    })
+    return canceled ? null : (filePaths[0] ?? null)
+  },
+  async confirmRestore({ message, detail }) {
+    const { response } = await withParent(dialog.showMessageBox, {
+      type: "warning" as const,
+      buttons: ["Restore", "Cancel"],
+      defaultId: 1,
+      cancelId: 1,
+      message,
+      detail,
+    })
+    return response === 0
+  },
+  async tell({ type, message, detail }) {
+    say(`${message}: ${detail}`)
+    await withParent(dialog.showMessageBox, {
+      type,
+      message,
+      detail,
+      buttons: ["OK"],
+    })
+  },
+}
+
+/** The window that says a restore is running, over the main window, which it keeps the user out of meanwhile. */
+let restoring: BrowserWindow | null = null
+
+/**
+ * File ▸ Back up… and Restore…: they ask the backend once it is healthy, the main window open, with
+ * the shell's own token. A restore replaces the data under the main window, so it reloads after.
+ */
+const backups = backupMenu({
+  dialogs: backupDialogs,
+  backend: () =>
+    current && mainWindow()
+      ? { port: current.port, token: tokens.shell }
+      : null,
+  progress: {
+    show() {
+      const parent = mainWindow()
+      restoring = new BrowserWindow({
+        width: 420,
+        height: 160,
+        ...(parent ? { parent, modal: true } : {}),
+        resizable: false,
+        minimizable: false,
+        closable: false,
+        title: `Restoring ${app.getName()}`,
+        webPreferences: webPreferences({ dev: current?.devUrl != null }),
+      })
+      void restoring.loadURL(progressPage(app.getName()))
+    },
+    hide() {
+      if (restoring && !restoring.isDestroyed()) restoring.destroy()
+      restoring = null
+    },
+  },
+  reload: () => mainWindow()?.webContents.reload(),
+  // In attach mode the backend is `just up`'s, with a data folder of its own.
+  safetyFolder: () =>
+    current?.mode === "spawn"
+      ? join(current.dataDir, "backups")
+      : "the backups folder in the backend's data folder",
+  defaultPath: () =>
+    join(app.getPath("documents"), backupName(app.getName(), new Date())),
+})
 
 /** Passes [child]'s output to its launch's [log], the failure page's [tail] and the shell's console. */
 function capture(child: ChildProcess, log: RotatingLog, tail: LogTail) {
@@ -476,7 +589,12 @@ if (!app.requestSingleInstanceLock()) {
     serveApp()
     Menu.setApplicationMenu(
       Menu.buildFromTemplate(
-        menuTemplate({ openApiKey, mac: process.platform === "darwin" })
+        menuTemplate({
+          openApiKey,
+          backUp: () => void backups.backUp(),
+          restore: () => void backups.restore(),
+          mac: process.platform === "darwin",
+        })
       )
     )
     return life.launch()

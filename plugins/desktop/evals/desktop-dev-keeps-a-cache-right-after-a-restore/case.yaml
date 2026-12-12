@@ -1,0 +1,4 @@
+schema_version: "1.1"
+name: desktop-dev-keeps-a-cache-right-after-a-restore
+context:
+  scaffold_script: scaffold.sh

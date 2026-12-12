@@ -5,7 +5,7 @@ import {
   forwardHeaders,
   forwardUrl,
   isApiCall,
-  isAuthCall,
+  isShellCall,
 } from "./protocol.ts"
 
 const files = new Set(["/app/dist/index.html", "/app/dist/assets/index-abc.js"])
@@ -106,22 +106,38 @@ describe("a forwarded API call", () => {
     expect(sent.get("authorization")).toBe("Bearer from-the-page")
   })
 
-  it("is never one for the API key's endpoints, however its path is spelt, so the renderer can't make a key", () => {
-    // Given calls to the key's endpoints, plainly, in another case, percent-encoded and badly encoded, and an ordinary call
+  it("is never one for the shell's own endpoints, the API key's and backup's, however its path is spelt, so the renderer can't make a key or replace the data", () => {
+    // Given calls to the key's and backup's endpoints, plainly, in another case, percent-encoded and badly encoded, and ordinary calls
     const urls = [
       "app://app/api/auth/api-key",
       "app://app/api/auth",
       "app://app/api/AUTH/api-key",
       "app://app/api/%61uth/api-key",
       "app://app/api/%E0%A4%A",
+      "app://app/api/backup",
+      "app://app/api//Backup/",
+      "app://app/api/%62ackup",
       "app://app/api/orders",
       "app://app/api/authors",
+      "app://app/api/backups-report",
     ]
 
     // When each is checked
-    const auth = urls.map(isAuthCall)
+    const shell = urls.map(isShellCall)
 
-    // Then each of the key's is, the ordinary ones not
-    expect(auth).toEqual([true, true, true, true, true, false, false])
+    // Then each of the key's and backup's is, the ordinary ones not
+    expect(shell).toEqual([
+      true,
+      true,
+      true,
+      true,
+      true,
+      true,
+      true,
+      true,
+      false,
+      false,
+      false,
+    ])
   })
 })
