@@ -18,32 +18,52 @@ import javax.inject.Inject
 // generation run it from there, and the desktop shell ships the same folder.
 val postgresql = layout.buildDirectory.dir("postgresql")
 
+/** What of a theseus-rs build the app keeps, whichever major it is. */
+val postgresqlKept = listOf(
+	"LICENSE", "COPYRIGHT",
+	"bin/postgres", "bin/initdb", "bin/pg_dump", "bin/pg_restore",
+	// The server's modules: every extension and encoding conversion it ships.
+	"lib/*.so",
+	// What the binaries and modules load, found by reading each one's needed libraries; libc's own come from the machine.
+	"lib/libcom_err.so.2", "lib/libcrypto.so.3", "lib/libgcc_s.so.1", "lib/libgssapi_krb5.so.2", "lib/libicudata.so.72",
+	"lib/libicui18n.so.72", "lib/libicuuc.so.72", "lib/libk5crypto.so.3", "lib/libkeyutils.so.1", "lib/libkrb5.so.3",
+	"lib/libkrb5support.so.0", "lib/liblz4.so.1", "lib/liblzma.so.5", "lib/libossp-uuid.so.16", "lib/libpq.so.5",
+	"lib/libssl.so.3", "lib/libstdc++.so.6", "lib/libxml2.so.2", "lib/libxslt.so.1", "lib/libz.so.1", "lib/libzstd.so.1",
+	"share/**",
+	// The Debian copyright files of the packages those libraries come from.
+	*listOf(
+		"libcom-err2", "libgcc-s1", "libgssapi-krb5-2", "libicu72", "libk5crypto3", "libkeyutils1", "libkrb5-3",
+		"libkrb5support0", "liblz4-1", "liblzma5", "libossp-uuid16", "libssl3", "libstdc++6", "libxml2", "libxslt1.1",
+		"zlib1g", "libzstd1",
+	).map { "dependency-notices/${it}_amd64/**" }.toTypedArray(),
+)
+
+// No development files, and no PL/Python: it loads libpython, whose licence isn't the server's.
+val postgresqlLeft = listOf("lib/lib*.so", "lib/*plpython*", "share/extension/*plpython*")
+
 val postgresqlBinaries = tasks.register<PostgresqlBinaries>("postgresqlBinaries") {
 	description = "Downloads the pinned PostgreSQL and keeps what the app runs in build/postgresql."
 	url = "{{binaries}}"
 	sha256 = "{{sha256}}"
 	cache = File(gradle.gradleUserHomeDir, "caches/postgresql-binaries")
 	into = postgresql
-	kept = listOf(
-		"LICENSE", "COPYRIGHT",
-		"bin/postgres", "bin/initdb", "bin/pg_dump", "bin/pg_restore",
-		// The server's modules: every extension and encoding conversion it ships.
-		"lib/*.so",
-		// What the binaries and modules load, found by reading each one's needed libraries; libc's own come from the machine.
-		"lib/libcom_err.so.2", "lib/libcrypto.so.3", "lib/libgcc_s.so.1", "lib/libgssapi_krb5.so.2", "lib/libicudata.so.72",
-		"lib/libicui18n.so.72", "lib/libicuuc.so.72", "lib/libk5crypto.so.3", "lib/libkeyutils.so.1", "lib/libkrb5.so.3",
-		"lib/libkrb5support.so.0", "lib/liblz4.so.1", "lib/liblzma.so.5", "lib/libossp-uuid.so.16", "lib/libpq.so.5",
-		"lib/libssl.so.3", "lib/libstdc++.so.6", "lib/libxml2.so.2", "lib/libxslt.so.1", "lib/libz.so.1", "lib/libzstd.so.1",
-		"share/**",
-		// The Debian copyright files of the packages those libraries come from.
-		*listOf(
-			"libcom-err2", "libgcc-s1", "libgssapi-krb5-2", "libicu72", "libk5crypto3", "libkeyutils1", "libkrb5-3",
-			"libkrb5support0", "liblz4-1", "liblzma5", "libossp-uuid16", "libssl3", "libstdc++6", "libxml2", "libxslt1.1",
-			"zlib1g", "libzstd1",
-		).map { "dependency-notices/${it}_amd64/**" }.toTypedArray(),
-	)
-	// No development files, and no PL/Python: it loads libpython, whose licence isn't the server's.
-	left = listOf("lib/lib*.so", "lib/*plpython*", "share/extension/*plpython*")
+	kept = postgresqlKept
+	left = postgresqlLeft
+}
+
+// The major the app shipped before, which the tests make a cluster with and upgrade to the pinned one, as an app
+// update does on a user's machine (skrymer-ai ADR 0038), and the desktop shell's end-to-end tests too. Bumping the
+// pin to a new major moves the old pin here, so the upgrade from what users run now stays tested.
+val postgresqlPrevious = layout.buildDirectory.dir("postgresql-previous")
+
+val previousPostgresqlBinaries = tasks.register<PostgresqlBinaries>("previousPostgresqlBinaries") {
+	description = "Downloads the PostgreSQL major the app shipped before into build/postgresql-previous, for the upgrade's tests."
+	url = "{{previousBinaries}}"
+	sha256 = "{{previousSha256}}"
+	cache = File(gradle.gradleUserHomeDir, "caches/postgresql-binaries")
+	into = postgresqlPrevious
+	kept = postgresqlKept
+	left = postgresqlLeft
 }
 
 /**
@@ -267,13 +287,14 @@ tasks.bootRun {
 	environment("APP_POSTGRES_BINARIES", postgresql.get().asFile.absolutePath)
 }
 
-// Tests run on the same binaries, never the app's data or a container: each run on clusters in a folder of its own
-// under build/test-data, named in app.data-dir. A folder an earlier run left is deleted, once any server a killed
-// run left there is stopped, unless a live run uses it: one whose server's parent is a running Java, such as the
-// IDE's, or one younger than a minute, whose server may not have started yet.
+// Tests run on the same binaries, never the app's data or a container, the upgrade's on the previous major's too:
+// each run on clusters in a folder of its own under build/test-data, named in app.data-dir. A folder an earlier run
+// left is deleted, once any server a killed run left there is stopped, unless a live run uses it: one whose server's
+// parent is a running Java, such as the IDE's, or one younger than a minute, whose server may not have started yet.
 tasks.test {
-	dependsOn(postgresqlBinaries)
+	dependsOn(postgresqlBinaries, previousPostgresqlBinaries)
 	environment("APP_POSTGRES_BINARIES", postgresql.get().asFile.absolutePath)
+	environment("APP_POSTGRES_PREVIOUS_BINARIES", postgresqlPrevious.get().asFile.absolutePath)
 	val testData = layout.buildDirectory.dir("test-data").get().asFile
 	doFirst {
 		val settled = System.currentTimeMillis() - TimeUnit.MINUTES.toMillis(1)

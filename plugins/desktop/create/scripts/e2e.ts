@@ -14,6 +14,13 @@ else {
   if (process.platform !== "linux") console.log(UNPACKAGED_NOTE)
   run(process.execPath, build)
 }
+// <postgres>
+// The upgrade's test starts the app on the previous major's PostgreSQL first, which the backend's
+// build downloads, pinned, beside the one the app ships, for x86_64 Linux alone (skrymer-ai ADR 0038).
+// Driving an app already built builds nothing, the download included: the test then skips, saying why.
+if (build && process.platform === "linux" && process.arch === "x64")
+  run("./gradlew", ["previousPostgresqlBinaries"], { cwd: "../backend" })
+// </postgres>
 const [command, ...args] = onDisplay(
   [
     "pnpm",

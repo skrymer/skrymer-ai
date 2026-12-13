@@ -199,9 +199,31 @@ alone on a free port with a generated password, and stops it after its data sour
   order, then sweeps what is left of its process group once Java exits. Keep both: signalling the
   whole group first stops PostgreSQL before the pool closes, and dropping the sweep leaves a
   crashed backend's server running.
-- **Its failures have exit codes the shell explains**: 69, the server couldn't start; 78, the data
-  is another major version's (`databaseFailure` in `backend.ts`). The shell refuses a glibc older
-  than 2.36 before it starts, which the binaries need.
+- **An update that brings a new major upgrades the user's data itself** (ADR 0038,
+  `database/ClusterUpgrade.kt`): on the first start, the old major's server, from the copy an
+  earlier version kept in `postgres/runtime/<major>`, runs the old cluster while the new `pg_dump`
+  dumps it; `pg_restore` restores it into a new cluster in one transaction, checked against the old,
+  swapped in by renames, the old one kept as `data.pg<major>-<time>` until a later start is fully
+  up (ApplicationReadyEvent). Crash-safe and restartable; it carries the database's and its user's
+  settings; a hung tool is stopped by a no-progress watchdog. The splash says "Upgrading your data
+  to PostgreSQL N…" from the backend's `skrymer-ai: upgrading-postgres to=N` heartbeat lines
+  (`UpgradeWatch`), and the health wait doesn't time out while they keep coming. Never add
+  `pg_upgrade`, a migration of your own or a special case per version beside it.
+- **To bump the major, change the pins alone**: the new release's URL and SHA-256 in
+  `postgresqlBinaries` (`build.gradle.kts`), and the old pin moved to `previousPostgresqlBinaries`,
+  which the upgrade's tests (`ClusterUpgradeTest`) and the e2e test start from, so they prove the
+  upgrade from what users run now. The upgrade path carries every user, however many versions they
+  skipped, from 18 on.
+- **Never touch `data`, `runtime`, `upgrade`, `lock` or `cluster.properties` under `postgres/` by hand or
+  in code**, nor stop making the `runtime/<major>` copy to save its 71 MB: an update replaces
+  `resources/postgres`, and that copy is all the next major has to read the user's data with. The
+  backend deletes old runtimes and kept clusters itself, once nothing needs them.
+- **Its failures have exit codes the shell explains** (`databaseFailure` in `backend.ts`): 69, the
+  server couldn't start; 70, the upgrade failed, the data untouched, with `postgres/upgrade.log`'s
+  path; 73, another running backend holds the data's `postgres/lock`; 75, too little disk space for
+  the upgrade (about 3× the data plus the 71 MB runtime copy) or for the runtime copy; 78, data a newer major made,
+  or an older one with no runtime kept. The shell refuses a glibc older than 2.36 before it starts,
+  which the binaries need.
 - **No backup or restore yet** on PostgreSQL: they come through `pg_dump` and `pg_restore`, which
   the app ships for them. Never copy the cluster folder while the app runs, nor add a SQLite-style
   backup for it.

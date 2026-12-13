@@ -1,5 +1,8 @@
 import { spawn, type ChildProcess } from "node:child_process"
 import { createServer } from "node:net"
+// <postgres>
+import { join } from "node:path"
+// </postgres>
 import type { Failure } from "./failure.ts"
 import type { Running } from "./lifecycle.ts"
 import type { BackendMode } from "./settings.ts"
@@ -90,6 +93,10 @@ type HealthWait = {
   progressMs?: number
   progress?: (elapsedMs: number) => void
   failed?: () => string | null
+  /** What the backend is busy with, such as upgrading its data, while it is, else null. */
+  busy?: () => string | null
+  /** Told each time the backend turns busy with something new, and with null once it no longer is. */
+  onBusy?: (what: string | null) => void
   fetch?: typeof globalThis.fetch
   /** The request's headers: the shell's token's, since health is behind a token as every /api path is. */
   headers?: Record<string, string>
@@ -99,6 +106,9 @@ type HealthWait = {
  * Resolves once [url] answers UP, asked with [headers], polling every [everyMs], each request dropped after
  * [requestMs]; says it is still waiting through [progress] every [progressMs]; rejects after
  * [timeoutMs], or as soon as [failed] names why it never will, such as the backend having exited.
+ * While [busy] names something the backend is doing, such as upgrading its data, which takes as
+ * long as the data is large, the deadline waits: it counts from when the backend was last busy, and
+ * [onBusy] is told each new thing it does, and when it is done.
  */
 export async function waitForHealth(
   url: string,
@@ -109,15 +119,23 @@ export async function waitForHealth(
     progressMs = 10_000,
     progress = () => {},
     failed = () => null,
+    busy = () => null,
+    onBusy = () => {},
     fetch = globalThis.fetch,
     headers = {},
   }: HealthWait = {}
 ): Promise<void> {
   const started = Date.now()
+  let deadlineFrom = started
   let said = started
+  let doing: string | null = null
   for (;;) {
     const why = failed()
     if (why) throw new Error(why)
+    const task = busy()
+    if (task !== null) deadlineFrom = Date.now()
+    if (task !== doing) onBusy(task)
+    doing = task
     try {
       const response = await fetch(url, {
         headers,
@@ -128,9 +146,9 @@ export async function waitForHealth(
       // Not listening yet, or not answering in time.
     }
     const now = Date.now()
-    if (now - started > timeoutMs)
+    if (now - deadlineFrom > timeoutMs)
       throw new Error(
-        `the backend gave no healthy answer at ${url} within ${timeoutMs / 1000}s`
+        `the backend gave no healthy answer at ${url} within ${timeoutMs / 1000}s${deadlineFrom > started ? " of its last being busy" : ""}`
       )
     if (now - said >= progressMs) {
       said = now
@@ -281,29 +299,106 @@ function bundledFailure(java: string, error: NodeJS.ErrnoException): Failure {
 // <postgres>
 /** The exit code of a backend whose PostgreSQL couldn't start (sysexits.h's EX_UNAVAILABLE). */
 export const EXIT_DATABASE_UNAVAILABLE = 69
-/** The exit code of a backend whose data another major version of PostgreSQL made (EX_CONFIG). */
+/** The exit code of a backend whose upgrade of its data to a new PostgreSQL failed (EX_SOFTWARE). */
+export const EXIT_DATABASE_UPGRADE_FAILED = 70
+/** The exit code of a backend with too little disk space to upgrade its data (EX_TEMPFAIL). */
+export const EXIT_DATABASE_NO_SPACE = 75
+/** The exit code of a backend whose data another running backend holds the lock on (EX_CANTCREAT). */
+export const EXIT_DATABASE_IN_USE = 73
+/**
+ * The exit code of a backend whose data a version of PostgreSQL made that it can neither read nor
+ * upgrade: a newer one, or an older one whose server it has no copy of (EX_CONFIG).
+ */
 export const EXIT_DATABASE_ANOTHER_MAJOR = 78
 
 /**
  * Why a backend that exited with [code] before it was healthy couldn't start its database, or null
  * when the code says nothing of it. The backend's last log lines, which the failure page shows, hold
- * PostgreSQL's own (skrymer-ai ADR 0037).
+ * PostgreSQL's own (skrymer-ai ADR 0037); an upgrade's are in its own log in [dataDir] (ADR 0038).
  */
-export function databaseFailure(code: number | null): Failure | null {
+export function databaseFailure(
+  code: number | null,
+  dataDir: string
+): Failure | null {
   switch (code) {
     case EXIT_DATABASE_UNAVAILABLE:
       return {
         reason: "The app's database, PostgreSQL, couldn't start.",
         hint: "Its last log lines below say why. Restart the app; if it fails again, reinstall it.",
       }
+    case EXIT_DATABASE_UPGRADE_FAILED:
+      return {
+        reason:
+          "Upgrading the app's data to a new version of PostgreSQL failed.",
+        hint: `Your data is untouched. The upgrade's log, ${join(dataDir, "postgres", "upgrade.log")}, says why. Restart the app to try again.`,
+      }
+    case EXIT_DATABASE_NO_SPACE:
+      return {
+        reason:
+          "There is not enough free disk space to upgrade the app's data to a new version of PostgreSQL.",
+        hint: "Your data is untouched. The last log lines below say how much the upgrade needs: free that much and restart the app.",
+      }
+    case EXIT_DATABASE_IN_USE:
+      return {
+        reason:
+          "Another running copy of the app has the app's data open, so this one can't use it.",
+        hint: "Close it, or the backend `just up` runs, then restart this one. Your data is untouched.",
+      }
     case EXIT_DATABASE_ANOTHER_MAJOR:
       return {
         reason:
-          "The app's data was made by another major version of PostgreSQL than the one this version of the app runs.",
+          "The app's data was made by a version of PostgreSQL this version of the app can't read.",
         hint: "Run the version of the app that made the data. Your data is untouched.",
       }
     default:
       return null
+  }
+}
+
+/** What the backend says on its output while it upgrades its data to a new PostgreSQL major (skrymer-ai ADR 0038). */
+export const UPGRADING = "skrymer-ai: upgrading-postgres"
+
+/**
+ * How long after the backend last said it is upgrading the shell still takes it to be: three of the
+ * backend's ten-second heartbeats. A backend gone quiet longer is waited on no further than any other.
+ */
+export const UPGRADE_HEARD_MS = 30_000
+
+/**
+ * Reads the backend's output for what it says of an upgrade of its data: `skrymer-ai:
+ * upgrading-postgres to=<major>` when it starts one and every heartbeat while it runs, and
+ * `skrymer-ai: upgrading-postgres done` once it is over, whichever way it ended. Lines may come split
+ * across chunks. [now] is the clock the heartbeats are timed by.
+ */
+export class UpgradeWatch {
+  private readonly now: () => number
+  private partial = ""
+  private major: number | null = null
+  private heardAt = 0
+
+  constructor(now: () => number = Date.now) {
+    this.now = now
+  }
+
+  push(chunk: string) {
+    const lines = (this.partial + chunk).split("\n")
+    this.partial = lines.pop() ?? ""
+    for (const line of lines) {
+      const said = line.trim()
+      if (said === `${UPGRADING} done`) this.major = null
+      const to = new RegExp(`^${UPGRADING} to=(\\d+)$`).exec(said)?.[1]
+      if (to !== undefined) {
+        this.major = Number(to)
+        this.heardAt = this.now()
+      }
+    }
+  }
+
+  /** The major the backend is upgrading its data to, while it is and was heard from lately, else null. */
+  upgradingTo(): number | null {
+    return this.major !== null && this.now() - this.heardAt <= UPGRADE_HEARD_MS
+      ? this.major
+      : null
   }
 }
 

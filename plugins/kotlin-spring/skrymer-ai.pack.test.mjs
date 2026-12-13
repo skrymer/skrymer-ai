@@ -5,7 +5,7 @@ import { dirname, join, matchesGlob } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { escapeRegex, isTddGated } from '../core/scripts/config.mjs'
 import { needsOf, readAnswers } from '../core/scripts/new.mjs'
-import imported, { INITIALIZR_DEPENDENCIES, initializrUrl, jooqBuild, withContextComment, withDefaults, withPinnedImage, withWorkflowBuild } from './skrymer-ai.pack.mjs'
+import imported, { INITIALIZR_DEPENDENCIES, POSTGRESQL_BINARIES, PREVIOUS_POSTGRESQL_BINARIES, initializrUrl, jooqBuild, withContextComment, withDefaults, withPinnedImage, withWorkflowBuild } from './skrymer-ai.pack.mjs'
 import { withPart } from '../core/scripts/parts.mjs'
 
 /** The pack, its steps given what the planner gives them beside the answers: core's withPart. */
@@ -1068,7 +1068,7 @@ test('a local API on a database in a container is refused, since a desktop app r
   assert.throws(plan, /a local API is a desktop app's, on a database it runs itself, not postgres/)
 })
 
-test('a desktop backend on an embedded PostgreSQL runs it from the pinned binaries, with no container and no backup yet', () => {
+test('a desktop backend on an embedded PostgreSQL runs it from the pinned binaries, upgrades a cluster from the previous major, with no container and no backup yet', () => {
   // Given answers for a desktop backend called my-shop in dev.skrymer on an embedded PostgreSQL
   const steps = pack.create.steps({ name: 'my-shop', database: 'embedded-postgres', group: 'dev.skrymer', localApi: LOCAL_API })
 
@@ -1080,8 +1080,8 @@ test('a desktop backend on an embedded PostgreSQL runs it from the pinned binari
   // Then Initializr adds PostgreSQL's driver and nothing that runs a container
   assert.deepEqual(query.get('dependencies').split(','), [...INITIALIZR_DEPENDENCIES.filter((id) => !['docker-compose', 'testcontainers'].includes(id)), 'postgresql', 'security'])
   // And the server's Kotlin and its tests are in the app's database package, started and stopped by hooks Spring Boot runs for every context
-  for (const file of ['EmbeddedPostgres.kt', 'Clusters.kt', 'EmbeddedPostgresEnvironment.kt', 'EmbeddedPostgresContext.kt']) assert.match(files[source('main', `database/${file}`)], /^package dev\.skrymer\.myshop\.database\n/, file)
-  for (const file of ['EmbeddedPostgresTest.kt', 'ClustersTest.kt', 'EmbeddedPostgresContextTest.kt']) assert.ok(files[source('test', `database/${file}`)], file)
+  for (const file of ['EmbeddedPostgres.kt', 'ClusterUpgrade.kt', 'Clusters.kt', 'EmbeddedPostgresEnvironment.kt', 'EmbeddedPostgresContext.kt']) assert.match(files[source('main', `database/${file}`)], /^package dev\.skrymer\.myshop\.database\n/, file)
+  for (const file of ['EmbeddedPostgresTest.kt', 'ClusterUpgradeTest.kt', 'ClustersTest.kt', 'EmbeddedPostgresContextTest.kt']) assert.ok(files[source('test', `database/${file}`)], file)
   assert.equal(files['src/main/resources/META-INF/spring.factories'], 'org.springframework.boot.EnvironmentPostProcessor=dev.skrymer.myshop.database.EmbeddedPostgresEnvironment\norg.springframework.context.ApplicationContextInitializer=dev.skrymer.myshop.database.EmbeddedPostgresContext\n')
   assert.match(files['src/test/resources/test-data.properties'], /^app\.data-dir=build\/test-data\/default$/m)
   assert.match(files['.gitignore'], /^\/data\/$/m)
@@ -1093,10 +1093,27 @@ test('a desktop backend on an embedded PostgreSQL runs it from the pinned binari
   assert.match(build, /withoutContainer \{/)
   assert.doesNotMatch(build, /withContainer|testcontainers|\{\{/)
   assert.equal(build.match(/environment\("APP_POSTGRES_BINARIES"/g).length, 2)
+  // And the tests have the major the app shipped before, an older one, checked too, to upgrade a cluster from
+  assert.match(build, /url = "https:\/\/github\.com\/theseus-rs\/postgresql-binaries\/releases\/download\/17\.12\.0\/postgresql-17\.12\.0-x86_64-unknown-linux-gnu\.tar\.gz"/)
+  assert.equal(build.match(/sha256 = "[0-9a-f]{64}"/g).length, 2)
+  assert.match(build, /dependsOn\(postgresqlBinaries, previousPostgresqlBinaries\)\n\tenvironment\("APP_POSTGRES_BINARIES", [^\n]+\n\tenvironment\("APP_POSTGRES_PREVIOUS_BINARIES"/)
   // And it has no backup and restore, which follow, nor anything of theirs in the local API
   assert.deepEqual(Object.keys(files).filter((file) => /backup/i.test(file)), [])
   assert.doesNotMatch(files[source('main', 'localapi/ApiKeys.kt')], /DataRestored|EventListener|<\/?backup>/)
   assert.doesNotMatch(files[source('main', 'localapi/LocalApiSecurity.kt')], /api\/backup|backup and restore|<\/?backup>/)
+})
+
+test('the upgrade\'s tests start from the major just before the pinned one, which is what the app shipped before', () => {
+  // Given the pinned PostgreSQL and the previous one the upgrade's tests make a cluster with
+  const major = ({ version }) => Number(version.split('.')[0])
+
+  // When their majors are compared, and the previous one's asset read
+  const [pinned, previous] = [POSTGRESQL_BINARIES, PREVIOUS_POSTGRESQL_BINARIES].map(major)
+
+  // Then the previous is one major older, for the same machine as the pinned one, with a SHA-256
+  assert.equal(previous, pinned - 1)
+  assert.equal(PREVIOUS_POSTGRESQL_BINARIES.asset, POSTGRESQL_BINARIES.asset.replace(POSTGRESQL_BINARIES.version, PREVIOUS_POSTGRESQL_BINARIES.version))
+  assert.match(PREVIOUS_POSTGRESQL_BINARIES.sha256, /^[0-9a-f]{64}$/)
 })
 
 test('a desktop backend on SQLite keeps backup and restore, with the local API\'s parts for them', () => {

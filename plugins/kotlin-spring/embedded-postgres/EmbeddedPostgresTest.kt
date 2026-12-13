@@ -177,27 +177,139 @@ class EmbeddedPostgresTest {
         // Given a server this JVM, a running app, serves
         val first = start()
 
-        // When a second app starts on the same cluster
-        val second = runCatching { start() }
+        // When a second start on the same data folder is made
+        val second = runCatching { start() }.exceptionOrNull() as EmbeddedPostgresException
 
-        // Then it is refused, and the first still serves
-        assertThat(second.exceptionOrNull()).isInstanceOf(EmbeddedPostgresException::class.java)
-            .hasMessageContaining("another running app's PostgreSQL (pid ${first.pid})")
+        // Then it is refused with the code of data in use, naming the folder, and the first still serves
+        assertThat(second.exitCode).isEqualTo(EmbeddedPostgres.EXIT_IN_USE)
+        assertThat(second.message).contains("another running app", "$home")
         assertThat(connect(first).use { it.isValid(1) }).isTrue()
+        // And the first still holds the folder's lock, which another process can't take
+        val other = locker()
+        assertThat(other.waitFor(LOCKER_SECONDS, TimeUnit.SECONDS)).isTrue()
+        assertThat(other.exitValue()).isEqualTo(1)
     }
 
     @Test
-    fun `a cluster another major version made is refused, with an exit code of its own`() {
-        // Given a cluster PG_VERSION says PostgreSQL 17 made
+    fun `a data folder another process holds is refused before anything in it is touched`() {
+        // Given another process holding the data folder's lock, as a second backend would
+        Files.createDirectories(home)
+        val other = locker()
+        assertThat(other.inputReader().readLine()).isEqualTo("locked")
+
+        // When the app starts on it
+        val refused = runCatching { start() }.exceptionOrNull() as EmbeddedPostgresException
+
+        // Then it is refused with the code of data in use, and no cluster was made
+        assertThat(refused.exitCode).isEqualTo(EmbeddedPostgres.EXIT_IN_USE)
+        assertThat(refused.message).contains("another running app", "$home")
+        assertThat(home.resolve("data")).doesNotExist()
+        other.destroyForcibly().waitFor()
+    }
+
+    @Test
+    fun `a disk without room for the copy of the server is refused as no space, leaving no half copy`() {
+        // Given a fresh cluster folder, on a disk with almost nothing free
+        val options = EmbeddedPostgres.Options(freeSpace = { ONE_MB })
+
+        // When the app starts on it
+        val refused = runCatching { EmbeddedPostgres(binaries, home, options = options).start().also { started += it } }
+            .exceptionOrNull() as EmbeddedPostgresException
+
+        // Then it is refused with the code of no space, saying what it needs, and nothing of a copy is left
+        assertThat(refused.exitCode).isEqualTo(EmbeddedPostgres.EXIT_NO_SPACE)
+        assertThat(refused.message).contains("MB free", "has 1 MB")
+        assertThat(home.resolve("runtime").toFile().list().orEmpty()).isEmpty()
+    }
+
+    @Test
+    fun `an initdb that hangs is stopped once its time is up, with what it started, and the start fails saying so`() {
+        // Given a bundled initdb that hangs
+        val copy = home.resolveSibling("${home.fileName}-binaries")
+        assertThat(ProcessBuilder("cp", "-al", binaries.toString(), copy.toString()).start().waitFor()).isZero()
+        val initdb = copy.resolve("bin/initdb")
+        val pid = home.resolveSibling("${home.fileName}-sleep.pid")
+        Files.delete(initdb)
+        initdb.writeText("#!/bin/sh\nsleep 600 & echo \$! > $pid; wait\n")
+        initdb.toFile().setExecutable(true)
+        val options = EmbeddedPostgres.Options(initdbLimit = java.time.Duration.ofSeconds(1))
+
+        // When the app starts on a fresh folder
+        val refused = runCatching { EmbeddedPostgres(copy, home, options = options).start() }.exceptionOrNull()
+            as EmbeddedPostgresException
+
+        // Then it fails with the code of no database, saying initdb didn't finish in time, and what it started is gone
+        assertThat(refused.exitCode).isEqualTo(EmbeddedPostgres.EXIT_UNAVAILABLE)
+        assertThat(refused.message).contains("initdb didn't finish within 1s")
+        assertThat(ProcessHandle.of(pid.readText().trim().toLong()).map { it.isAlive }.orElse(false)).isFalse()
+    }
+
+    @Test
+    fun `a cluster a newer major made, as a downgraded app finds it, is refused, untouched, with its own exit code`() {
+        // Given a cluster PG_VERSION says a major newer than the bundled one made
         start().stop()
-        home.resolve("data/PG_VERSION").writeText("17\n")
+        val bundled = home.resolve("data/PG_VERSION").readText().trim().toInt()
+        home.resolve("data/PG_VERSION").writeText("${bundled + 1}\n")
 
         // When the app starts it
         val refused = runCatching { start() }.exceptionOrNull() as EmbeddedPostgresException
 
-        // Then it is refused, naming both majors, with the exit code the shell explains
-        assertThat(refused.message).contains("made by PostgreSQL 17", "runs PostgreSQL 18")
+        // Then it is refused, naming both majors, with the exit code the shell explains, and the data is left as it was
+        assertThat(refused.message).contains("made by PostgreSQL ${bundled + 1}", "runs PostgreSQL $bundled")
         assertThat(refused.exitCode).isEqualTo(EmbeddedPostgres.EXIT_ANOTHER_MAJOR)
+        assertThat(home.resolve("data/PG_VERSION").readText()).isEqualTo("${bundled + 1}\n")
+        assertThat(home.resolve("upgrade")).doesNotExist()
+    }
+
+    @Test
+    fun `a kept server of an earlier minor release is replaced by the bundled one, which last wrote the cluster`() {
+        // Given a cluster whose kept server says it is an earlier minor release of the bundled major
+        start().stop()
+        val runtime = home.resolve("runtime").toFile().listFiles()!!.single().toPath()
+        val kept = runtime.resolve("bin/postgres")
+        Files.delete(kept)
+        kept.writeText("#!/bin/sh\necho 'postgres (PostgreSQL) ${runtime.fileName}.0'\n")
+        kept.toFile().setExecutable(true)
+
+        // When the app starts again
+        start()
+
+        // Then the kept server is the bundled one again, and nothing of the one it replaced is left
+        val version = { postgres: Path ->
+            ProcessBuilder(postgres.toString(), "--version").start().inputStream.bufferedReader().readText()
+        }
+        assertThat(version(kept)).isEqualTo(version(binaries.resolve("bin/postgres")))
+        assertThat(home.resolve("runtime").toFile().list()).containsExactly(runtime.fileName.toString())
+    }
+
+    @Test
+    fun `the bundled server is kept under runtime, once, copied whole before it is moved in, for a later upgrade`() {
+        // Given a fresh cluster folder, and a copy of the runtime an earlier start left half done
+        val major = binaries.resolve("bin/postgres").let { postgres ->
+            Regex("""\(PostgreSQL\) (\d+)""").find(
+                ProcessBuilder(postgres.toString(), "--version").start().inputStream.bufferedReader().readText(),
+            )!!.groupValues[1]
+        }
+        val halfDone = home.resolve("runtime/.$major-1")
+        Files.createDirectories(halfDone.resolve("bin"))
+
+        // When the app starts, stops and starts again
+        start().stop()
+        val runtime = home.resolve("runtime/$major")
+        val copied = Files.getAttribute(runtime.resolve("bin/postgres"), "unix:ino")
+        start()
+
+        // Then the runtime is the server with its libraries and share, the server alone of the binaries, which runs
+        assertThat(runtime.resolve("bin/postgres")).isExecutable()
+        assertThat(runtime.resolve("bin").toFile().list()).containsExactly("postgres")
+        assertThat(runtime.resolve("lib/libicudata.so.72")).exists()
+        assertThat(runtime.resolve("share/postgres.bki")).exists()
+        val version = ProcessBuilder(runtime.resolve("bin/postgres").toString(), "--version").start()
+        assertThat(version.inputStream.bufferedReader().readText()).contains("(PostgreSQL) $major")
+        // And the half-done copy is gone, the second start kept the first's copy, and cluster.properties records it
+        assertThat(home.resolve("runtime").toFile().list()).containsExactly(major)
+        assertThat(Files.getAttribute(runtime.resolve("bin/postgres"), "unix:ino")).isEqualTo(copied)
+        assertThat(home.resolve("cluster.properties").readText()).contains("major=$major", "runtime=runtime/$major")
     }
 
     @Test
@@ -283,6 +395,16 @@ class EmbeddedPostgresTest {
 
     private fun freePort() = ServerSocket(0).use { it.localPort }
 
+    /** Another JVM trying to take the data folder's lock: it exits 1 when it can't, and holds it when it can. */
+    private fun locker(): Process {
+        val source = home.resolveSibling("${home.fileName}-locker").resolve("Locker.java")
+        Files.createDirectories(source.parent)
+        Files.writeString(source, LOCKER)
+        val java = ProcessHandle.current().info().command().orElseThrow()
+        return ProcessBuilder(java, source.toString(), home.resolve("lock").toString()).start()
+            .also { orphans += it.pid() }
+    }
+
     private fun connect(server: EmbeddedPostgres.Server) =
         DriverManager.getConnection(server.url, server.username, server.password)
 
@@ -305,6 +427,26 @@ class EmbeddedPostgresTest {
         const val LOCK_POLLS = 500
         const val POLL_MS = 20L
         const val READY_LINE = 7
+        const val ONE_MB = 1L shl 20
+        const val LOCKER_SECONDS = 60L
+
+        /** A program that holds the lock on the file it is given until it is killed, as another backend would. */
+        const val LOCKER = """
+            import java.nio.channels.FileChannel;
+            import java.nio.file.Path;
+            import java.nio.file.StandardOpenOption;
+
+            public class Locker {
+                public static void main(String[] args) throws Exception {
+                    var channel = FileChannel.open(
+                        Path.of(args[0]), StandardOpenOption.CREATE, StandardOpenOption.WRITE);
+                    if (channel.tryLock() == null) System.exit(1);
+                    System.out.println("locked");
+                    System.out.flush();
+                    Thread.sleep(600_000);
+                }
+            }
+        """
         const val DATA_DIR = "app.data-dir"
         const val DEFAULT_DATA_DIR = "build/test-data/default"
     }

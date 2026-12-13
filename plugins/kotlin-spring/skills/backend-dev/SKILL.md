@@ -239,7 +239,10 @@ unless the test reports it skipped that check (no `origin/main`, other locations
   start it with `pg_ctl` or point it at a server of the machine's, and never give its tests
   Testcontainers, Docker or H2: they and jOOQ's codegen run on the shipped binaries, which the Gradle
   test task downloads and names in `APP_POSTGRES_BINARIES`, each context on a cluster under
-  `build/test-data`. Its SQL is PostgreSQL's (jOOQ's `POSTGRES` dialect). It has no backup yet. When it serves MCP (ADR 0036, chosen in
+  `build/test-data`. A cluster an older major made is upgraded on start by dump and restore
+  (`ClusterUpgrade`, ADR 0038): bumping the major is the pins alone, the old one moved to
+  `previousPostgresqlBinaries`, and nothing touches `postgres/runtime` or `data` by hand. Its SQL is
+  PostgreSQL's (jOOQ's `POSTGRES` dialect). It has no backup yet. When it serves MCP (ADR 0036, chosen in
   the wizard: `spring-ai-starter-mcp-server-webmvc` in the build), its tools are inbound adapters
   beside the controllers, `@McpTool` methods calling the controller's service, tested through
   `localMcpClient`; never over stdio, and its endpoint takes the API key alone.

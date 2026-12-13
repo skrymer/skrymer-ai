@@ -145,9 +145,22 @@ The backend keeps its data in PostgreSQL 18, which it runs itself: no server to 
 
 - **Never `pg_ctl`.** It starts a server of its own that outlives the app. The backend starts `postgres` itself, and its log of the current run is `<data folder>/postgres/postgres.log`.
 - **Linux on glibc 2.36 or newer**, such as Debian 12, Ubuntu 24.04 or Fedora 37: the binaries are [theseus-rs's portable build](https://github.com/theseus-rs/postgresql-binaries), made on Debian 12, and the shell says so before it starts on an older one.
-- **Another major version.** A cluster an app on another major version of PostgreSQL made can't be read, so the backend refuses it, and the failure window says so; the data is left as it was.
+- **Never touch `data`, `runtime` or `upgrade` in `<data folder>/postgres` by hand.** `runtime/<major>` is the copy of this version's server that a later version of the app reads your data with to upgrade it; the rest is the cluster and an upgrade's work.
 - **Backup and restore** aren't there yet: they come through `pg_dump` and `pg_restore`, which the app ships for them. Until then, quit the app and copy the data folder.
 - **Licences.** `resources/postgres` holds PostgreSQL's `COPYRIGHT`, the build's `LICENSE`, and the Debian copyright files of the libraries it ships in `dependency-notices/`. The build leaves out `psql`, which links GNU readline, and PL/Python, which loads libpython.
+
+### When an update brings a new major version of PostgreSQL
+
+Your data is upgraded on the first start of the new version, behind a splash that says "Upgrading your data to PostgreSQL N…" (skrymer-ai ADR 0038). The backend starts the old version's server from `runtime/<old major>`, dumps your data with the new `pg_dump`, restores it into a new cluster with `pg_restore` in one transaction, carries the database's settings (`ALTER DATABASE … SET`, `ALTER ROLE … SET`), checks every table's row count, the sequences, Flyway's history and those settings match, and only then swaps the new cluster in, keeping the old one as `data.pg<old major>-<time>`. The old data and its server are deleted once a later start is fully up; a start that fails first keeps them. The upgrade's log is `<data folder>/postgres/upgrade.log`.
+
+- **Your old data is never changed.** If the app is killed mid-upgrade, the next start finishes or redoes it. If the upgrade fails, the failure window says so with the log's path, and restarting tries again.
+- **A step that hangs is stopped.** If `pg_dump` or `pg_restore` makes no progress for three minutes, the upgrade stops it and fails as above; the splash waits only while the backend keeps saying it is upgrading.
+- **One copy of the app at a time.** A second backend on the same data folder is refused, and the failure window says to close the other one.
+- **It needs room**: about three times your data's size plus 71 MB for the copy of the new PostgreSQL, free on the same disk. With less, the failure window says how much is needed, and your data is untouched.
+- **Any skipped versions are fine**: one upgrade brings data from any version of the app on PostgreSQL 18 or later.
+- **A newer major's data**, as you find it running an older version of the app, can't be read: the backend refuses it, the failure window says to run the version that made it, and the data is left as it was.
+
+To bump the major the app ships, change the pinned binaries in `build.gradle.kts` (`postgresqlBinaries`) and move the old pin to `previousPostgresqlBinaries`, whose tests prove the upgrade from it; nothing else changes.
 
 The backend is built, run and tested on x86_64 Linux alone: the binaries are built for nothing else, and the build says so elsewhere. The backend's build downloads the binaries once into Gradle's cache, checked against their pinned SHA-256, into `backend/build/postgresql`, which bootRun, the tests and jOOQ's code generation run from too.
 <!-- </postgres> -->
@@ -155,7 +168,7 @@ The backend is built, run and tested on x86_64 Linux alone: the binaries are bui
 ## When something goes wrong
 
 <!-- <postgres> -->
-A splash shows until the backend is healthy. If it can't start (its port is taken, Java or its jar is missing, its database can't start or its data is another major version's, it exits, or it isn't healthy within two minutes) or it stops later, the shell shows its failure window: the reason, what to do about it, the backend's last log lines, the full log's path, and Restart and Quit. Restart starts the backend again behind the splash; nothing restarts on its own.
+A splash shows until the backend is healthy. If it can't start (its port is taken, Java or its jar is missing, its database can't start, its data can't be upgraded or is a newer major version's, it exits, or it isn't healthy within two minutes) or it stops later, the shell shows its failure window: the reason, what to do about it, the backend's last log lines, the full log's path, and Restart and Quit. Restart starts the backend again behind the splash; nothing restarts on its own.
 <!-- </postgres> -->
 <!-- <sqlite> -->
 A splash shows until the backend is healthy. If it can't start (its port is taken, Java or its jar is missing, it exits, or it isn't healthy within two minutes) or it stops later, the shell shows its failure window: the reason, what to do about it, the backend's last log lines, the full log's path, and Restart and Quit. Restart starts the backend again behind the splash; nothing restarts on its own.

@@ -226,7 +226,7 @@ test('a desktop app on SQLite has backup and restore in its shell, and none of t
   }
 })
 
-test('a desktop app on embedded PostgreSQL ships its binaries and explains its failures, with no backup yet, nor SQLite, nor part markers left', () => {
+test('a desktop app on embedded PostgreSQL ships its binaries, explains its failures and upgrades its data behind the splash, with no backup yet, nor SQLite, nor part markers left', () => {
   // Given a desktop app on embedded PostgreSQL
 
   // When the wizard plans it
@@ -242,7 +242,13 @@ test('a desktop app on embedded PostgreSQL ships its binaries and explains its f
   assert.match(shell['electron-builder.yml'], /postgres\/\*\*/)
   assert.match(shell['scripts/build-all.ts'], /postgresqlBinaries/)
   assert.match(shell['README.md'], /^## The database$/m)
-  assert.match(shell['e2e/app.spec.ts'], /another major version of PostgreSQL made shows the failure window/)
+  assert.match(shell['e2e/app.spec.ts'], /a newer major version of PostgreSQL made, as a downgraded app finds it, shows the failure window/)
+  // And the splash says while the backend upgrades the data to a new major, which the e2e test proves from the previous major
+  assert.match(shell['src/main/index.ts'], /upgrade\.upgradingTo\(\)/)
+  assert.match(shell['src/main/backend.ts'], /case EXIT_DATABASE_UPGRADE_FAILED:/)
+  assert.match(shell['scripts/e2e.ts'], /previousPostgresqlBinaries/)
+  assert.match(shell['e2e/app.spec.ts'], /an update that brings a new major version of PostgreSQL upgrades the data behind the splash/)
+  assert.match(shell['README.md'], /^### When an update brings a new major version of PostgreSQL$/m)
   // And no backup or restore yet, nor SQLite's native access
   assert.ok(!('src/main/backup.ts' in shell) && !('src/main/backup.test.ts' in shell))
   assert.doesNotMatch(shell['src/main/menu.ts'], /Back up|Restore/)
