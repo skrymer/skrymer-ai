@@ -1,0 +1,2562 @@
+#!/usr/bin/env bash
+# Initech's desktop app on embedded PostgreSQL 18, as the desktop pack scaffolds it: the Spring Boot
+# backend in backend/ with its build pinning the PostgreSQL binaries the app ships and the previous
+# major's for the upgrade's tests, its database package starting PostgreSQL and upgrading a cluster
+# an older major made, the upgrade's test, and the shell's README. Nothing is installed, and the
+# binaries aren't downloaded.
+set -euo pipefail
+mkdir -p backend \
+  backend/src/main/kotlin/com/initech/desk/database \
+  backend/src/main/resources \
+  backend/src/main/resources/META-INF \
+  backend/src/main/resources/db/migration \
+  backend/src/test/kotlin/com/initech/desk/database \
+  backend/src/test/resources \
+  desktop
+cat > backend/build.gradle.kts <<'SCAFFOLD_EOF'
+import java.net.InetAddress
+import java.net.ServerSocket
+import java.net.URI
+import java.net.http.HttpClient
+import java.net.http.HttpRequest
+import java.net.http.HttpResponse
+import java.nio.file.Files
+import java.nio.file.StandardCopyOption
+import java.security.MessageDigest
+import java.util.HexFormat
+import java.util.concurrent.TimeUnit
+import javax.inject.Inject
+
+plugins {
+	kotlin("jvm") version "2.4.21"
+	kotlin("plugin.spring") version "2.4.21"
+	id("org.springframework.boot") version "4.2.0"
+	id("io.spring.dependency-management") version "1.1.7"
+	id("dev.detekt") version "2.0.0-alpha.7"
+	id("dev.monosoul.jooq-docker") version "9.0.13"
+}
+
+group = "com.initech"
+version = "0.0.1-SNAPSHOT"
+
+java {
+	toolchain {
+		languageVersion = JavaLanguageVersion.of(25)
+	}
+}
+
+repositories {
+	mavenCentral()
+}
+
+dependencies {
+	implementation("org.springframework.boot:spring-boot-starter-actuator")
+	implementation("org.springframework.boot:spring-boot-starter-flyway")
+	implementation("org.springframework.boot:spring-boot-starter-jooq")
+	implementation("org.springframework.boot:spring-boot-starter-security")
+	implementation("org.springframework.boot:spring-boot-starter-webmvc")
+	implementation("org.flywaydb:flyway-database-postgresql")
+	implementation("org.jetbrains.kotlin:kotlin-reflect")
+	implementation("tools.jackson.module:jackson-module-kotlin")
+	developmentOnly("org.springframework.boot:spring-boot-devtools")
+	runtimeOnly("io.micrometer:micrometer-registry-prometheus")
+	runtimeOnly("org.postgresql:postgresql")
+	testImplementation("org.springframework.boot:spring-boot-starter-actuator-test")
+	testImplementation("org.springframework.boot:spring-boot-starter-flyway-test")
+	testImplementation("com.lemonappdev:konsist:0.18.1")
+	testImplementation("org.springframework.boot:spring-boot-starter-jooq-test")
+	testImplementation("org.springframework.boot:spring-boot-starter-security-test")
+	testImplementation("org.springframework.boot:spring-boot-starter-webmvc-test")
+	testImplementation("org.jetbrains.kotlin:kotlin-test-junit5")
+	testRuntimeOnly("org.junit.platform:junit-platform-launcher")
+	jooqCodegen("org.jooq:jooq-codegen")
+	jooqCodegen("org.flywaydb:flyway-database-postgresql")
+	jooqCodegen("org.postgresql:postgresql")
+	// MCP beside REST, at /mcp, for AI agents (skrymer-ai ADR 0036).
+	implementation("org.springframework.ai:spring-ai-starter-mcp-server-webmvc")
+}
+
+kotlin {
+	compilerOptions {
+		freeCompilerArgs.addAll("-Xjsr305=strict")
+	}
+}
+
+tasks.withType<Test> {
+	useJUnitPlatform()
+}
+
+// Without the time, build-info.properties changes only with the version, so an unchanged build stays up to date.
+springBoot {
+	buildInfo {
+		excludes.set(setOf("time"))
+	}
+}
+
+// Spring's dependency management aligns every Kotlin artifact to the build's; detekt runs only on the one it was compiled with.
+configurations.matching { it.name == "detekt" }.all {
+	resolutionStrategy.eachDependency {
+		if (requested.group == "org.jetbrains.kotlin") useVersion("2.4.10")
+	}
+}
+
+// The PostgreSQL the app keeps its data in, which it starts itself as a child process (skrymer-ai
+// ADR 0037): theseus-rs's portable build of the server, downloaded once into Gradle's cache and checked
+// against its SHA-256, then cut down in build/postgresql to the server, initdb, pg_dump and pg_restore,
+// the modules and libraries they load, and their licences. bootRun, the tests and jOOQ's code
+// generation run it from there, and the desktop shell ships the same folder.
+val postgresql = layout.buildDirectory.dir("postgresql")
+
+/** What of a theseus-rs build the app keeps, whichever major it is. */
+val postgresqlKept = listOf(
+	"LICENSE", "COPYRIGHT",
+	"bin/postgres", "bin/initdb", "bin/pg_dump", "bin/pg_restore",
+	// The server's modules: every extension and encoding conversion it ships.
+	"lib/*.so",
+	// What the binaries and modules load, found by reading each one's needed libraries; libc's own come from the machine.
+	"lib/libcom_err.so.2", "lib/libcrypto.so.3", "lib/libgcc_s.so.1", "lib/libgssapi_krb5.so.2", "lib/libicudata.so.72",
+	"lib/libicui18n.so.72", "lib/libicuuc.so.72", "lib/libk5crypto.so.3", "lib/libkeyutils.so.1", "lib/libkrb5.so.3",
+	"lib/libkrb5support.so.0", "lib/liblz4.so.1", "lib/liblzma.so.5", "lib/libossp-uuid.so.16", "lib/libpq.so.5",
+	"lib/libssl.so.3", "lib/libstdc++.so.6", "lib/libxml2.so.2", "lib/libxslt.so.1", "lib/libz.so.1", "lib/libzstd.so.1",
+	"share/**",
+	// The Debian copyright files of the packages those libraries come from.
+	*listOf(
+		"libcom-err2", "libgcc-s1", "libgssapi-krb5-2", "libicu72", "libk5crypto3", "libkeyutils1", "libkrb5-3",
+		"libkrb5support0", "liblz4-1", "liblzma5", "libossp-uuid16", "libssl3", "libstdc++6", "libxml2", "libxslt1.1",
+		"zlib1g", "libzstd1",
+	).map { "dependency-notices/${it}_amd64/**" }.toTypedArray(),
+)
+
+// No development files, and no PL/Python: it loads libpython, whose licence isn't the server's.
+val postgresqlLeft = listOf("lib/lib*.so", "lib/*plpython*", "share/extension/*plpython*")
+
+val postgresqlBinaries = tasks.register<PostgresqlBinaries>("postgresqlBinaries") {
+	description = "Downloads the pinned PostgreSQL and keeps what the app runs in build/postgresql."
+	url = "https://github.com/theseus-rs/postgresql-binaries/releases/download/18.7.0/postgresql-18.7.0-x86_64-unknown-linux-gnu.tar.gz"
+	sha256 = "53ca01952cb581145e4fb16b6b3b675da345a82879f350707b9f65863a0642f4"
+	cache = File(gradle.gradleUserHomeDir, "caches/postgresql-binaries")
+	into = postgresql
+	kept = postgresqlKept
+	left = postgresqlLeft
+}
+
+// The major the app shipped before, which the tests make a cluster with and upgrade to the pinned one, as an app
+// update does on a user's machine (skrymer-ai ADR 0038), and the desktop shell's end-to-end tests too. Bumping the
+// pin to a new major moves the old pin here, so the upgrade from what users run now stays tested.
+val postgresqlPrevious = layout.buildDirectory.dir("postgresql-previous")
+
+val previousPostgresqlBinaries = tasks.register<PostgresqlBinaries>("previousPostgresqlBinaries") {
+	description = "Downloads the PostgreSQL major the app shipped before into build/postgresql-previous, for the upgrade's tests."
+	url = "https://github.com/theseus-rs/postgresql-binaries/releases/download/17.12.0/postgresql-17.12.0-x86_64-unknown-linux-gnu.tar.gz"
+	sha256 = "af316b6e42266ec0a153bdc9194e0b1b5f12c9ce4f0b13d9a96dfca77d9aaecc"
+	cache = File(gradle.gradleUserHomeDir, "caches/postgresql-binaries")
+	into = postgresqlPrevious
+	kept = postgresqlKept
+	left = postgresqlLeft
+}
+
+/**
+ * Downloads [url] into [cache] unless it is there already, refusing it unless its SHA-256 is
+ * [sha256], unpacks it, and keeps in [into] the files [kept] names but [left]. Symbolic links are
+ * copied as the files they name, so the folder ships as plain files.
+ */
+abstract class PostgresqlBinaries @Inject constructor(private val files: FileSystemOperations) : DefaultTask() {
+	@get:Input abstract val url: Property<String>
+	@get:Input abstract val sha256: Property<String>
+	@get:Input abstract val kept: ListProperty<String>
+	@get:Input abstract val left: ListProperty<String>
+	@get:Internal abstract val cache: DirectoryProperty
+	@get:OutputDirectory abstract val into: DirectoryProperty
+
+	@TaskAction
+	fun install() {
+		val os = System.getProperty("os.name")
+		val arch = System.getProperty("os.arch")
+		if (os != "Linux" || arch !in setOf("amd64", "x86_64")) {
+			throw GradleException("the app's PostgreSQL is built for x86_64 Linux alone, and this is $os on $arch (skrymer-ai ADR 0037)")
+		}
+		val archive = cache.file(url.get().substringAfterLast('/')).get().asFile
+		if (!archive.exists() || sha256Of(archive) != sha256.get()) download(archive)
+		val unpacked = temporaryDir.resolve("unpacked")
+		unpacked.deleteRecursively()
+		unpacked.mkdirs()
+		val tar = ProcessBuilder("tar", "-xzf", archive.path, "-C", unpacked.path, "--strip-components=1").inheritIO().start()
+		if (tar.waitFor() != 0) throw GradleException("tar couldn't unpack $archive")
+		val staged = temporaryDir.resolve("kept")
+		files.sync {
+			from(unpacked) {
+				include(kept.get())
+				exclude(left.get())
+			}
+			into(staged)
+		}
+		unpacked.deleteRecursively()
+		// Replaced whole, never written over: a server still running from the folder, such as an IDE's test run's,
+		// keeps the files it runs, which Linux refuses to write to while they run.
+		val target = into.get().asFile
+		target.deleteRecursively()
+		Files.move(staged.toPath(), target.toPath(), StandardCopyOption.ATOMIC_MOVE)
+	}
+
+	private fun download(archive: File) {
+		archive.parentFile.mkdirs()
+		val part = File("${archive.path}.part")
+		val client = HttpClient.newBuilder().followRedirects(HttpClient.Redirect.NORMAL).build()
+		val request = HttpRequest.newBuilder(URI(url.get())).build()
+		val response = client.send(request, HttpResponse.BodyHandlers.ofFile(part.toPath()))
+		if (response.statusCode() != 200) throw GradleException("${url.get()} answered ${response.statusCode()}")
+		val actual = sha256Of(part)
+		if (actual != sha256.get()) {
+			part.delete()
+			throw GradleException("${url.get()} has the SHA-256 $actual, not the pinned ${sha256.get()}: it was not used")
+		}
+		Files.move(part.toPath(), archive.toPath(), StandardCopyOption.REPLACE_EXISTING)
+	}
+
+	private fun sha256Of(file: File): String {
+		val digest = MessageDigest.getInstance("SHA-256")
+		file.inputStream().use { input ->
+			val buffer = ByteArray(1 shl 16)
+			while (true) {
+				val read = input.read(buffer)
+				if (read < 0) break
+				digest.update(buffer, 0, read)
+			}
+		}
+		return HexFormat.of().formatHex(digest.digest())
+	}
+}
+
+// jOOQ's Kotlin is generated from the versioned migrations, which Flyway applies to a throwaway PostgreSQL
+// cluster under build/, started from the same binaries with no container, into src/generated/jooq, which is
+// committed: run generateJooqClasses after a migration and commit what changes. CI regenerates it and fails
+// on a difference (skrymer-ai ADR 0030).
+val jooqSources = layout.projectDirectory.dir("src/generated/jooq")
+val codegenPostgresql = gradle.sharedServices.registerIfAbsent("codegenPostgresql", CodegenPostgresql::class) {
+	parameters.binaries = postgresql
+	parameters.cluster = layout.buildDirectory.dir("jooq/postgresql")
+}
+
+jooq {
+	// The plugin's connection is PostgreSQL's by default: its postgres database, user and password. The port is
+	// the one the server binds, given as the task runs.
+	withoutContainer {
+		db {
+			host = "127.0.0.1"
+		}
+	}
+}
+
+tasks.generateJooqClasses {
+	dependsOn(postgresqlBinaries)
+	usesService(codegenPostgresql)
+	schemas.set(listOf("public"))
+	// Its tables are generated in the default schema, so the SQL names none, and runs on whatever database the app connects to.
+	outputSchemaToDefault.add("public")
+	basePackageName.set("com.initech.desk.jooq")
+	migrationLocations.setFromFilesystem("src/main/resources/db/migration")
+	outputDirectory.set(jooqSources)
+	// No source set takes the output, so compiling never runs the task.
+	targetSourceSet.set("none")
+	usingJavaConfig {
+		withName("org.jooq.codegen.KotlinGenerator")
+		generate.withKotlinNotNullRecordAttributes(true)
+	}
+	val server = codegenPostgresql
+	doFirst {
+		val port = server.get().start()
+		withoutContainer {
+			db {
+				host = "127.0.0.1"
+				this.port = port
+			}
+		}
+	}
+}
+
+/**
+ * The throwaway PostgreSQL jOOQ's code generation connects to: a fresh cluster under build/ on a free
+ * loopback port, picked as it starts and picked again if something takes it first, trusting its
+ * connections, with no data worth an fsync, stopped when the build ends, whether the generation passed
+ * or not.
+ */
+abstract class CodegenPostgresql : BuildService<CodegenPostgresql.Parameters>, AutoCloseable {
+	interface Parameters : BuildServiceParameters {
+		val binaries: DirectoryProperty
+		val cluster: DirectoryProperty
+	}
+
+	private var server: Process? = null
+	private var port = 0
+
+	/** Starts the server unless it runs, and returns the port it listens on. */
+	@Synchronized
+	fun start(): Int {
+		if (server?.isAlive == true) return port
+		val bin = parameters.binaries.get().asFile.resolve("bin")
+		val cluster = parameters.cluster.get().asFile
+		val running = serversUnder(cluster)
+		running.firstOrNull(::isLiveRun)?.let {
+			throw GradleException("another build's code generation runs PostgreSQL (pid ${it.pid()}) on $cluster: let it finish")
+		}
+		running.forEach(::stop)
+		cluster.deleteRecursively()
+		cluster.parentFile.mkdirs()
+		val initdb = ProcessBuilder(
+			bin.resolve("initdb").path, "-D", cluster.path, "--username=postgres", "--auth=trust", "--encoding=UTF8",
+			"--locale=C", "--locale-provider=builtin", "--builtin-locale=C.UTF-8", "--no-instructions",
+		).redirectErrorStream(true).start()
+		val said = initdb.inputStream.bufferedReader().readText()
+		if (initdb.waitFor() != 0) throw GradleException("initdb failed:\n$said")
+		val log = cluster.resolveSibling("postgresql.log")
+		repeat(PORT_ATTEMPTS) {
+			val free = ServerSocket(0, 1, InetAddress.getLoopbackAddress()).use { it.localPort }
+			val process = ProcessBuilder(
+				bin.resolve("postgres").path, "-D", cluster.path, "-p", free.toString(),
+				"-c", "listen_addresses=127.0.0.1", "-c", "unix_socket_directories=", "-c", "fsync=off",
+			).redirectErrorStream(true).redirectOutput(log).start()
+			server = process
+			val lock = cluster.resolve("postmaster.pid")
+			val deadline = System.nanoTime() + TimeUnit.MINUTES.toNanos(1)
+			while (lock.readLinesOrEmpty().getOrNull(7)?.trim() != "ready") {
+				if (!process.isAlive && PORT_TAKEN in log.readText()) break
+				if (!process.isAlive || System.nanoTime() > deadline) {
+					throw GradleException("the code generation's PostgreSQL didn't start: see $log")
+				}
+				Thread.sleep(20)
+			}
+			if (process.isAlive) {
+				port = free
+				return port
+			}
+		}
+		throw GradleException("the code generation's PostgreSQL found each of the $PORT_ATTEMPTS ports it tried taken: see $log")
+	}
+
+	override fun close() {
+		server?.let { stop(it.toHandle()) }
+	}
+
+	companion object {
+		/** What a server logs when its port is taken, and how many ports it tries. */
+		private const val PORT_TAKEN = "Address already in use"
+		private const val PORT_ATTEMPTS = 3
+
+		/**
+		 * The servers running on clusters under [root], from each postmaster.pid naming a live postgres on
+		 * its folder: the pid may since have gone to another program, or another PostgreSQL.
+		 */
+		fun serversUnder(root: File): List<ProcessHandle> =
+			root.walkTopDown().filter { it.name == "postmaster.pid" }.mapNotNull { lock ->
+				val folder = lock.parentFile.absolutePath
+				lock.readLinesOrEmpty().firstOrNull()?.trim()?.toLongOrNull()?.let { ProcessHandle.of(it).orElse(null) }
+					// One run from binaries since replaced, as postgresqlBinaries replaces them, reads "… (deleted)" in /proc.
+					?.takeIf { it.isAlive && it.info().command().orElse("").removeSuffix(" (deleted)").endsWith("/postgres") }
+					?.takeIf { server -> server.info().arguments().map { folder in it }.orElse(false) }
+			}.toList()
+
+		/** Whether [server]'s parent is a running Java: a live test run's, the IDE's or another build's, never to be stopped. */
+		fun isLiveRun(server: ProcessHandle) =
+			server.parent().filter { it.isAlive }.flatMap { it.info().command() }.map { it.endsWith("/java") }.orElse(false)
+
+		/** A fast shutdown, SIGINT, which Java's destroy can't send, then a kill after half a minute. */
+		fun stop(process: ProcessHandle) {
+			if (!process.isAlive) return
+			ProcessBuilder("kill", "-INT", process.pid().toString()).start().waitFor()
+			runCatching { process.onExit().get(30, TimeUnit.SECONDS) }.onFailure { process.destroyForcibly() }
+		}
+
+		private fun File.readLinesOrEmpty() = runCatching { readLines() }.getOrDefault(emptyList())
+	}
+}
+
+// bootRun runs the app's PostgreSQL from build/postgresql, named in APP_POSTGRES_BINARIES as the desktop shell names the one it ships.
+tasks.bootRun {
+	dependsOn(postgresqlBinaries)
+	environment("APP_POSTGRES_BINARIES", postgresql.get().asFile.absolutePath)
+}
+
+// Tests run on the same binaries, never the app's data or a container, the upgrade's on the previous major's too:
+// each run on clusters in a folder of its own under build/test-data, named in app.data-dir. A folder an earlier run
+// left is deleted, once any server a killed run left there is stopped, unless a live run uses it: one whose server's
+// parent is a running Java, such as the IDE's, or one younger than a minute, whose server may not have started yet.
+tasks.test {
+	dependsOn(postgresqlBinaries, previousPostgresqlBinaries)
+	environment("APP_POSTGRES_BINARIES", postgresql.get().asFile.absolutePath)
+	environment("APP_POSTGRES_PREVIOUS_BINARIES", postgresqlPrevious.get().asFile.absolutePath)
+	val testData = layout.buildDirectory.dir("test-data").get().asFile
+	doFirst {
+		val settled = System.currentTimeMillis() - TimeUnit.MINUTES.toMillis(1)
+		testData.listFiles().orEmpty().filter { it.lastModified() < settled }.forEach { folder ->
+			val servers = CodegenPostgresql.serversUnder(folder)
+			if (servers.none(CodegenPostgresql::isLiveRun)) {
+				servers.forEach(CodegenPostgresql::stop)
+				folder.deleteRecursively()
+			}
+		}
+		val run = testData.resolve("run-${System.currentTimeMillis()}").also { it.mkdirs() }
+		systemProperty("app.data-dir", run.absolutePath)
+	}
+}
+
+kotlin {
+	sourceSets.main {
+		kotlin.srcDir(jooqSources)
+	}
+}
+
+// detekt checks the code written by hand: every detekt task leaves the generated directory out.
+tasks.matching { it.name.startsWith("detekt") }.withType<SourceTask>().configureEach {
+	exclude { it.file.startsWith(jooqSources.asFile) }
+}
+
+// The jar the desktop app ships has no dev profile: its fixed tokens stay in dev (skrymer-ai ADR 0034).
+tasks.bootJar {
+	exclude("**/application-dev.*", "dev/db/migration/**")
+}
+
+dependencyManagement {
+	imports {
+		mavenBom("org.springframework.ai:spring-ai-bom:2.1.0")
+	}
+}
+SCAFFOLD_EOF
+cat > backend/src/main/resources/application.properties <<'SCAFFOLD_EOF'
+spring.application.name=desk
+
+# The app's data is in a PostgreSQL cluster the app runs itself, under postgres/ in app.data-dir: the
+# folder the desktop shell passes, else ./data under bootRun. EmbeddedPostgresEnvironment starts it, from
+# the binaries APP_POSTGRES_BINARIES names, and gives the data source its URL, user and password
+# (skrymer-ai ADR 0037).
+# Only the test classpath has this file, which points app.data-dir under build/ for every runner of
+# the tests: Gradle, the IDE, the mutation sweep.
+spring.config.import=optional:classpath:test-data.properties,optional:classpath:test-local-api.properties
+# The local API (skrymer-ai ADR 0034). The desktop shell passes its per-launch tokens in environment
+# variables, APP_LOCALAPI_UITOKEN for the renderer's calls and APP_LOCALAPI_SHELLTOKEN for its own,
+# which ps doesn't show and which outrank every properties file, the dev profile's too. No file here
+# names a token: without the shell's, only the API key is accepted.
+# The only origins a request may name: the app's own page, whose /api calls the shell forwards.
+app.local-api.allowed-origins=app://app
+# Health answers UP or DOWN and nothing more, to the shell and to callers with the key alike.
+management.endpoint.health.show-details=never
+management.endpoint.health.show-components=never
+# MCP for AI agents, beside REST (skrymer-ai ADR 0036): streamable HTTP at /mcp, which the guards
+# above cover and only the API key reaches. Stateful, so a tool can still stream progress or ask the
+# user back; clients of the newest revision fall back to it. Never over stdio: a second backend
+# would open the same data.
+spring.ai.mcp.server.protocol=STREAMABLE
+spring.ai.mcp.server.streamable-http.mcp-endpoint=/mcp
+spring.ai.mcp.server.name=${spring.application.name}
+# A ping down each agent's open stream every 30s, the SDK's own default, which the client must answer
+# (https://modelcontextprotocol.io/specification/2025-11-25/basic/utilities/ping): a write to a dead
+# connection fails, so a socket an agent left without closing isn't held for good.
+spring.ai.mcp.server.streamable-http.keep-alive-interval=30s
+server.address=127.0.0.1
+server.port=47321
+management.endpoints.web.base-path=/api/actuator
+SCAFFOLD_EOF
+cat > backend/src/main/resources/META-INF/spring.factories <<'SCAFFOLD_EOF'
+org.springframework.boot.EnvironmentPostProcessor=com.initech.desk.database.EmbeddedPostgresEnvironment
+org.springframework.context.ApplicationContextInitializer=com.initech.desk.database.EmbeddedPostgresContext
+SCAFFOLD_EOF
+cat > backend/src/main/resources/db/migration/V1__api_key.sql <<'SCAFFOLD_EOF'
+-- The API key scripts and other external callers use (skrymer-ai ADR 0034). There is at most one:
+-- regenerating it replaces the row. Only the key's SHA-256 is kept, and its first characters, which
+-- name it in the app's settings; the key itself is shown once, when it is generated, and never stored.
+CREATE TABLE api_key (
+    id         INTEGER PRIMARY KEY CHECK (id = 1),
+    prefix     TEXT NOT NULL,
+    sha256     TEXT NOT NULL,
+    created_at TEXT NOT NULL
+);
+SCAFFOLD_EOF
+cat > backend/src/main/kotlin/com/initech/desk/database/EmbeddedPostgres.kt <<'SCAFFOLD_EOF'
+package com.initech.desk.database
+
+import java.lang.ProcessBuilder.Redirect
+import java.net.InetAddress
+import java.net.ServerSocket
+import java.io.IOException
+import java.nio.channels.FileChannel
+import java.nio.file.FileSystemException
+import java.nio.file.Files
+import java.nio.file.Path
+import java.nio.file.StandardCopyOption
+import java.nio.file.StandardOpenOption
+import java.nio.file.attribute.PosixFilePermissions
+import java.security.SecureRandom
+import java.time.Duration
+import java.util.Base64
+import java.util.concurrent.TimeUnit
+import kotlin.io.path.exists
+import kotlin.io.path.readLines
+import kotlin.io.path.readText
+import org.springframework.boot.ExitCodeGenerator
+
+/**
+ * The PostgreSQL cluster the app keeps its data in, in [home], run from the bundled [binaries]
+ * (skrymer-ai ADR 0037). `postgres` is the app's own child process, started directly and never
+ * through `pg_ctl`, which would leave a server of its own that outlives the app. It listens on
+ * 127.0.0.1 alone, on a free port, with no Unix socket, and every connection needs the password
+ * generated when the cluster was made, kept in a file only the user reads.
+ *
+ * [home] holds the cluster (`data`), its `password`, the settings initdb made it with and the major
+ * it is (`cluster.properties`), the server's log of its current run (`postgres.log`), a copy of the
+ * bundled server in `runtime/<major>`, which a later version of the app, on a newer major, reads the
+ * cluster with to upgrade it ([ClusterUpgrade], skrymer-ai ADR 0038), and the `lock` one backend at a
+ * time holds while it runs on them. The server's port is one of [ports], and each process is handed
+ * to [spawned] the moment it exists, before it is ready, so the JVM's exit can stop a server that is
+ * still starting. The tests tune the rest through [options].
+ */
+class EmbeddedPostgres(
+    private val binaries: Path,
+    private val home: Path,
+    private val ports: () -> Int = { freePort() },
+    private val spawned: (ProcessHandle) -> Unit = {},
+    internal val options: Options = Options(),
+) {
+    val data: Path = home.resolve("data")
+    private val passwordFile = home.resolve("password")
+    private val log = home.resolve("postgres.log")
+    internal val properties = ClusterProperties(home.resolve("cluster.properties"))
+    internal val runtimes = Runtimes(binaries, home, properties, options.freeSpace)
+
+    /**
+     * What a start may be tuned with, the tests' alone but [tell]: the disk's [freeSpace]; the
+     * [checkpoint] told of each stage an upgrade reaches, which the tests stop it at; where the
+     * upgrade's lines for the desktop shell go, [tell], the backend's output, every [heartbeat]
+     * while it upgrades; how long pg_dump and pg_restore may make no progress, [stall], and how long
+     * initdb may take, [initdbLimit], before they are stopped.
+     */
+    data class Options(
+        val freeSpace: (Path) -> Long = { Files.getFileStore(it).usableSpace },
+        val checkpoint: (UpgradeStage, Server?) -> Unit = { _, _ -> },
+        val tell: (String) -> Unit = { line -> println(line).also { System.out.flush() } },
+        val heartbeat: Duration = HEARTBEAT,
+        val stall: Duration = STALL,
+        val initdbLimit: Duration = INITDB_LIMIT,
+    )
+
+    /**
+     * Starts the server, making the cluster first when there is none, and upgrading it first when an
+     * older major made it, and returns it once it accepts connections, holding [home]'s lock until it
+     * stops. A port something else bound between being picked and the server binding it is given up
+     * for a fresh one, a few times. Once the app is fully up ([Server.ready]), a start that upgraded
+     * nothing deletes what an earlier upgrade kept.
+     */
+    fun start(): Server {
+        val postgres = binary("postgres")
+        val version = Tools.outputOf(listOf(postgres.toString(), "--version")).trim()
+        val bundled = VERSION.find(version)?.groupValues?.get(1)?.toInt()
+            ?: throw EmbeddedPostgresException("$postgres --version answered: $version, which names no version")
+        Files.createDirectories(home)
+        val lock = lock()
+        return runCatching {
+            val upgrade = ClusterUpgrade(this, home)
+            var upgraded = upgrade.finishInterrupted(bundled)
+            if (data.resolve("PG_VERSION").exists()) {
+                val made = madeBy()
+                if (made == null || made > bundled) refuseAnotherMajor(made, bundled)
+                if (made < bundled) {
+                    upgrade.upgrade(made, bundled)
+                    upgraded = true
+                }
+            } else {
+                initialize(bundled)
+            }
+            runtimes.keep(bundled, version)
+            stopStaleServer(data)
+            spawn(postgres, data, log, readPassword()).also { server ->
+                server.holds(lock) { if (!upgraded) upgrade.deleteWhatWasKept(bundled) }
+            }
+        }.onFailure { lock.close() }.getOrThrow()
+    }
+
+    /**
+     * Takes [home]'s lock, which one backend at a time holds while it runs on the data, so a second,
+     * of another app or of this one, never touches the data the first runs on: refused, it says so.
+     * The operating system lets go of it when the backend exits, however it ends. A start in this JVM
+     * on data it holds already is refused before any channel to the file is opened: closing one would
+     * let go of the JVM's lock on it, as POSIX locks are the process's
+     * (https://docs.oracle.com/en/java/javase/25/docs/api/java.base/java/nio/channels/FileLock.html).
+     */
+    private fun lock(): AutoCloseable {
+        val inUse = EmbeddedPostgresException(
+            "another running app has the app's data in $home open: close it, then start this one again. " +
+                "The data is untouched",
+            EXIT_IN_USE,
+        )
+        if (!HELD.add(home)) throw inUse
+        val channel = FileChannel.open(home.resolve(LOCK), StandardOpenOption.CREATE, StandardOpenOption.WRITE)
+        val release = AutoCloseable {
+            channel.close()
+            HELD.remove(home)
+        }
+        if (channel.tryLock() == null) {
+            release.close()
+            throw inUse
+        }
+        return release
+    }
+
+    /** The major PG_VERSION says made the cluster in [data], or null when it names none, as before PostgreSQL 10's. */
+    internal fun madeBy(cluster: Path = data): Int? = cluster.resolve("PG_VERSION").readText().trim().toIntOrNull()
+
+    /**
+     * Spawns [postgres] on the cluster in [cluster], its output in [output], appended to it when
+     * [append], with the [settings] given beside the loopback's, and returns it once it is ready.
+     */
+    internal fun spawn(
+        postgres: Path,
+        cluster: Path,
+        output: Path,
+        password: String,
+        settings: List<String> = emptyList(),
+        append: Boolean = false,
+    ): Server {
+        repeat(PORT_ATTEMPTS) {
+            val port = ports()
+            val from = if (output.exists()) Files.size(output) else 0L
+            val process = ProcessBuilder(
+                listOf(
+                    postgres.toString(), "-D", cluster.toString(), "-p", port.toString(),
+                    "-c", "listen_addresses=$LOOPBACK", "-c", "unix_socket_directories=",
+                ) + settings.flatMap { listOf("-c", it) },
+            ).redirectErrorStream(true)
+                .redirectOutput(if (append) Redirect.appendTo(output.toFile()) else Redirect.to(output.toFile()))
+                .start()
+            spawned(process.toHandle())
+            if (awaitReady(process, cluster, output, if (append) from else 0L)) {
+                return Server(process, port, password)
+            }
+        }
+        throw EmbeddedPostgresException(
+            "PostgreSQL found each of the $PORT_ATTEMPTS ports it was given taken. Its log, $output, ends:\n" +
+                Tools.tail(output),
+        )
+    }
+
+    /** The cluster's password, read before the server starts, so a missing one starts no server. */
+    internal fun readPassword(): String =
+        runCatching { passwordFile.readText().trim() }.getOrNull()?.takeIf { it.isNotEmpty() }
+            ?: throw EmbeddedPostgresException(
+                "the app's data in $data has no password in $passwordFile, so nothing can connect to it",
+            )
+
+    /** The binary [name] in the bundle, refused when it is missing or can't be run. */
+    internal fun binary(name: String): Path {
+        val file = binaries.resolve("bin").resolve(name)
+        if (!Files.isExecutable(file)) {
+            throw EmbeddedPostgresException(
+                "the bundled PostgreSQL has no runnable $file: " +
+                    "reinstall the app, or run it through Gradle, which downloads it",
+            )
+        }
+        return file
+    }
+
+    /**
+     * Refuses a cluster made by a newer major version than the [bundled] one, as an app downgraded
+     * finds its data, or by one PG_VERSION doesn't name: its files are that major's format, which this
+     * server can't read, and only an older cluster can be upgraded.
+     */
+    private fun refuseAnotherMajor(made: Int?, bundled: Int): Nothing {
+        val which = made?.let { "PostgreSQL $it" } ?: "a PostgreSQL older than 10"
+        throw EmbeddedPostgresException(
+            "the app's data in $data was made by $which, but this version of the app runs PostgreSQL $bundled, " +
+                "which can't read it: run the version of the app that made it. The data is untouched",
+            EXIT_ANOTHER_MAJOR,
+        )
+    }
+
+    /**
+     * Makes the cluster with the settings in [INITDB], into a folder beside `data` that is moved into
+     * place once initdb has finished, so a cluster initdb left half made is never taken for one. Its
+     * password is the one in [passwordFile], generated only when there is none, so a password is
+     * never lost. A `data` folder holding files but no cluster is refused before anything is touched.
+     */
+    private fun initialize(major: Int) {
+        refuseWhatIsNoCluster()
+        Files.list(home).use { entries ->
+            entries.filter { it.fileName.toString().startsWith(UNFINISHED) }
+                .forEach { it.toFile().deleteRecursively() }
+        }
+        Files.deleteIfExists(data)
+        if (runCatching { passwordFile.readText() }.getOrDefault("").isBlank()) {
+            writeSecret(passwordFile, generatedPassword())
+        }
+        makeCluster(data, INITDB, log)
+        properties.write(mapOf("initdb" to INITDB.joinToString(" "), "major" to "$major"))
+    }
+
+    /**
+     * Makes a cluster in [cluster] with initdb's [settings] and the cluster's password, into a folder
+     * beside it that is moved into place once initdb has finished, its output added to [output].
+     * initdb that hasn't finished within [Options.initdbLimit] is stopped.
+     */
+    internal fun makeCluster(cluster: Path, settings: List<String>, output: Path) {
+        val unfinished = cluster.resolveSibling("$UNFINISHED${System.nanoTime()}")
+        val command = listOf(binary("initdb").toString(), "-D", unfinished.toString(), "--pwfile=$passwordFile") +
+            settings
+        Tools.runLogged(command, output, limit = Tools.Limit.Within(options.initdbLimit))
+        Files.move(unfinished, cluster, StandardCopyOption.ATOMIC_MOVE)
+    }
+
+    /** Refuses a `data` folder holding files but no PG_VERSION: whatever they are, they aren't the app's to delete. */
+    private fun refuseWhatIsNoCluster() {
+        val holds = Files.isDirectory(data) && Files.list(data).use { it.findAny().isPresent }
+        if (holds || (data.exists() && !Files.isDirectory(data))) {
+            throw EmbeddedPostgresException(
+                "$data holds files but no PostgreSQL cluster (it has no PG_VERSION), so the app leaves it alone: " +
+                    "move what is in it elsewhere",
+            )
+        }
+    }
+
+    /**
+     * A running server: the process, the loopback port it listens on and the password it takes. The
+     * app's own holds the lock on its data until it stops.
+     */
+    class Server internal constructor(private val process: Process, val port: Int, val password: String) {
+        val pid: Long get() = process.pid()
+        val url: String get() = "jdbc:postgresql://$LOOPBACK:$port/$DATABASE"
+        val username: String get() = USER
+        val isRunning: Boolean get() = process.isAlive
+        private var lock: AutoCloseable? = null
+        private var whenReady: () -> Unit = {}
+
+        internal fun holds(lock: AutoCloseable, whenReady: () -> Unit) {
+            this.lock = lock
+            this.whenReady = whenReady
+        }
+
+        /**
+         * Tells the server the app is fully up on it, its migrations run, which [EmbeddedPostgresContext]
+         * does on Spring's ApplicationReadyEvent: once it is, what an earlier upgrade kept is deleted.
+         */
+        @Synchronized
+        fun ready() {
+            val action = whenReady
+            whenReady = {}
+            // The app is up and stays so: what couldn't be deleted is tried again on the next start.
+            runCatching(action).onFailure {
+                System.err.println("skrymer-ai: what an upgrade kept couldn't be deleted, so the next start tries: $it")
+            }
+        }
+
+        /** Stops the server with a fast shutdown: open sessions are ended, and the cluster is left consistent. */
+        @Synchronized
+        fun stop() {
+            EmbeddedPostgres.stop(process.toHandle())
+            lock?.close()
+            lock = null
+        }
+    }
+
+    companion object {
+        /** The address the server listens on, and the only one. */
+        const val LOOPBACK = "127.0.0.1"
+
+        /** The superuser initdb makes, whom the app connects as: the cluster is the app's alone. */
+        const val USER = "app"
+
+        /** The database initdb makes for applications' use, which the app keeps its data in. */
+        const val DATABASE = "postgres"
+
+        /** The exit code of a backend that couldn't start its database (sysexits.h's EX_UNAVAILABLE). */
+        const val EXIT_UNAVAILABLE = 69
+
+        /**
+         * The exit code of a backend whose data a major version of PostgreSQL made that it can neither
+         * read nor upgrade: a newer one, or an older one with no copy of its server left (EX_CONFIG).
+         */
+        const val EXIT_ANOTHER_MAJOR = 78
+
+        /** The exit code of a backend whose upgrade of its data failed, the data untouched (EX_SOFTWARE). */
+        const val EXIT_UPGRADE_FAILED = 70
+
+        /**
+         * The exit code of a backend with too little disk space free to upgrade its data, or to keep a
+         * copy of its server (EX_TEMPFAIL).
+         */
+        const val EXIT_NO_SPACE = 75
+
+        /**
+         * The exit code of a backend whose data another running backend holds: sysexits.h has no code
+         * for a resource in use, and EX_CANTCREAT's "can't create" is nearest: the lock can't be made its.
+         */
+        const val EXIT_IN_USE = 73
+
+        /** The file whose lock one backend at a time holds while it runs on the data. */
+        private const val LOCK = "lock"
+
+        /** The data folders this JVM holds the lock of. */
+        private val HELD: MutableSet<Path> = java.util.concurrent.ConcurrentHashMap.newKeySet()
+
+        /** The folder of the copies of the server kept per major. */
+        internal const val RUNTIME = "runtime"
+
+        /**
+         * initdb's settings, explicit rather than the machine's: UTF-8, PostgreSQL's builtin C.UTF-8
+         * collation, which sorts by code point and never changes with the OS's locale data, the C
+         * locale for messages and formats, data checksums, and SCRAM for every connection.
+         */
+        val INITDB = listOf(
+            "--username=$USER", "--auth=scram-sha-256", "--encoding=UTF8", "--locale=C",
+            "--locale-provider=builtin", "--builtin-locale=C.UTF-8", "--data-checksums", "--no-instructions",
+        )
+
+        private val VERSION = Regex("""\(PostgreSQL\) (\d+)""")
+        private const val UNFINISHED = "initdb-"
+        private const val DELETED = " (deleted)"
+        private const val READY = "ready"
+        internal const val MB = 1L shl 20
+
+        /** What the server logs when its port is taken (in the C locale), and how many ports it tries. */
+        private const val PORT_TAKEN = "Address already in use"
+        private const val PORT_ATTEMPTS = 3
+
+        /** postmaster.pid's line saying the server's status, counting from 0. */
+        private const val STATUS_LINE = 7
+        private const val PASSWORD_BYTES = 32
+        private val POLL = Duration.ofMillis(20)
+
+        /**
+         * How long the server may take to accept connections: crash recovery after a power cut replays the
+         * log. Shorter than the desktop shell's two-minute wait for health, so a slow start ends in this
+         * backend's own failure, with the server's log, not the shell's.
+         */
+        private val START_TIMEOUT = Duration.ofSeconds(90)
+
+        /**
+         * How long a fast shutdown, then an immediate one, may take before the next step: their sum, after
+         * Spring's 20s graceful phase, or after [Clusters.CONTEXT_CLOSE] at the JVM's exit, stays inside
+         * the desktop shell's 50s before it kills the backend's process group (skrymer-ai ADR 0037).
+         */
+        val FAST_SHUTDOWN: Duration = Duration.ofSeconds(15)
+
+        /**
+         * How often the backend says, while it upgrades the data, that it still does, which the desktop
+         * shell waits on for as long as it hears it, up to three of these (skrymer-ai ADR 0038).
+         */
+        val HEARTBEAT: Duration = Duration.ofSeconds(10)
+
+        /**
+         * How long pg_dump and pg_restore may make no progress, writing nothing and running no statement,
+         * before they are taken for hung and stopped; and how long initdb, whose work is the same for any
+         * data, may take (skrymer-ai ADR 0038).
+         */
+        val STALL: Duration = Duration.ofMinutes(3)
+        val INITDB_LIMIT: Duration = Duration.ofMinutes(3)
+        val IMMEDIATE_SHUTDOWN: Duration = Duration.ofSeconds(5)
+
+        private fun generatedPassword(): String {
+            val bytes = ByteArray(PASSWORD_BYTES).also(SecureRandom()::nextBytes)
+            return Base64.getUrlEncoder().withoutPadding().encodeToString(bytes)
+        }
+
+        private fun freePort() = ServerSocket(0, 1, InetAddress.getByName(LOOPBACK)).use { it.localPort }
+
+        /**
+         * Stops the server [process]: SIGINT, its fast shutdown, then SIGQUIT, its immediate one, which
+         * the next start recovers from, then SIGKILL. Java's destroy sends SIGTERM, a smart shutdown that
+         * waits for every session to end, so the signals go through kill(1)
+         * (https://www.postgresql.org/docs/current/server-shutdown.html).
+         */
+        internal fun stop(process: ProcessHandle) {
+            for ((signal, wait) in listOf("INT" to FAST_SHUTDOWN, "QUIT" to IMMEDIATE_SHUTDOWN)) {
+                if (!process.isAlive) return
+                ProcessBuilder("kill", "-$signal", process.pid().toString()).start().waitFor()
+                runCatching { process.onExit().get(wait.toMillis(), TimeUnit.MILLISECONDS) }
+            }
+            process.destroyForcibly()
+            runCatching { process.onExit().get(IMMEDIATE_SHUTDOWN.toMillis(), TimeUnit.MILLISECONDS) }
+        }
+
+        /**
+         * Stops a server left running on the cluster in [cluster] by an app that died without stopping it:
+         * its pid is in postmaster.pid, alive, and a `postgres` on this folder. Called with the data's
+         * lock held, so no running app's server is on it: a running app holds the lock until its server
+         * stops. A pid that is gone, or now another program's, leaves a stale file, which is deleted.
+         */
+        internal fun stopStaleServer(cluster: Path) {
+            val lock = cluster.resolve("postmaster.pid")
+            val pid = lock.takeIf { it.exists() }?.readLines()?.firstOrNull()?.trim()?.toLongOrNull() ?: return
+            val stale = ProcessHandle.of(pid).filter { it.isAlive && isServerOf(it, cluster) }.orElse(null)
+            if (stale == null) Files.deleteIfExists(lock) else stop(stale)
+        }
+
+        private fun isServerOf(process: ProcessHandle, cluster: Path): Boolean {
+            val info = process.info()
+            // A binary replaced since it started, as an update replaces the app's, reads "… (deleted)" in /proc.
+            return info.command().map { it.removeSuffix(DELETED).endsWith("/postgres") }.orElse(false) &&
+                info.arguments().map { cluster.toString() in it }.orElse(false)
+        }
+
+        /**
+         * Waits until [process] says in [cluster]'s postmaster.pid that it takes connections, true then;
+         * false when it exits because its port was taken, as what its log, [output], got past its first
+         * [from] bytes says, since an upgrade's servers share one log; failing with the log's end if it
+         * exits otherwise.
+         */
+        private fun awaitReady(process: Process, cluster: Path, output: Path, from: Long): Boolean {
+            val deadline = System.nanoTime() + START_TIMEOUT.toNanos()
+            val lock = cluster.resolve("postmaster.pid")
+            while (System.nanoTime() < deadline) {
+                if (!process.isAlive) {
+                    if (PORT_TAKEN in Tools.since(output, from)) return false
+                    throw EmbeddedPostgresException(
+                        "PostgreSQL exited (${process.exitValue()}) before it was ready. " +
+                            "Its log, $output, ends:\n${Tools.tail(output)}",
+                    )
+                }
+                val lines = runCatching { lock.readLines() }.getOrDefault(emptyList())
+                val ours = lines.size > STATUS_LINE && lines[0].trim() == process.pid().toString()
+                if (ours && lines[STATUS_LINE].trim() == READY) return true
+                Thread.sleep(POLL.toMillis())
+            }
+            stop(process.toHandle())
+            throw EmbeddedPostgresException(
+                "PostgreSQL wasn't ready within ${START_TIMEOUT.toSeconds()}s. Its log, $output, ends:\n" +
+                    Tools.tail(output),
+            )
+        }
+    }
+}
+
+/**
+ * cluster.properties in [file]: the settings initdb made the cluster with, the major it is, the copy
+ * of its server kept for a later major (skrymer-ai ADR 0037, ADR 0038), and, after an upgrade, the
+ * major it came from and the name its old cluster is kept under, as `key=value` lines. It is written
+ * whole, through a file moved over it, so it is never half written.
+ */
+internal class ClusterProperties(private val file: Path) {
+    fun read(): Map<String, String> =
+        if (!file.exists()) {
+            emptyMap()
+        } else {
+            file.readLines().filter { '=' in it && !it.startsWith("#") }
+                .associate { it.substringBefore('=').trim() to it.substringAfter('=').trim() }
+        }
+
+    /** The settings initdb made the cluster with, as recorded, else today's. */
+    fun initdb(): List<String> =
+        read()["initdb"]?.split(" ")?.filter { it.isNotBlank() }?.takeIf { it.isNotEmpty() } ?: EmbeddedPostgres.INITDB
+
+    fun write(values: Map<String, String>) = writeAtomically(
+        file,
+        "# The settings initdb made the cluster in data/ with, the major it is, the copy of its server a\n" +
+            "# later major upgrades it with, and what an upgrade kept (skrymer-ai ADR 0037, ADR 0038).\n" +
+            values.entries.joinToString("") { (key, value) -> "$key=$value\n" },
+    )
+
+    /** Records [changes] and drops the keys [removed], keeping the rest and the initdb settings. */
+    fun update(changes: Map<String, String>, removed: Set<String> = emptySet()) =
+        write(mapOf("initdb" to initdb().joinToString(" ")) + read() + changes - removed)
+}
+
+/**
+ * The copies of the server kept per major in [home]'s `runtime`, from the bundled [binaries]: the
+ * server, its libraries and share, and their licences, which is all reading a cluster takes, so the
+ * version of the app on the next major can still start this one's server to upgrade the cluster
+ * (skrymer-ai ADR 0038). [properties] records the copy the cluster's major runs from; a copy is
+ * refused when [freeSpace] has too little room for it.
+ */
+internal class Runtimes(
+    private val binaries: Path,
+    home: Path,
+    private val properties: ClusterProperties,
+    private val freeSpace: (Path) -> Long,
+) {
+    private val folder = home.resolve(EmbeddedPostgres.RUNTIME)
+
+    /**
+     * Keeps a copy of the bundled server of [major], whose `postgres --version` is [version], unless
+     * one of the same release is there: an update to a later minor replaces it, so the next major's
+     * upgrade reads the cluster with the server that last wrote it. It is copied into a folder beside
+     * it, each file synced, and moved into place, so a copy a crash cut short is never taken for one;
+     * such a copy, and one replaced, is deleted.
+     */
+    fun keep(major: Int, version: String) {
+        Files.createDirectories(folder)
+        Files.list(folder).use { entries -> entries.filter { it.fileName.toString().startsWith(".") }.toList() }
+            .forEach { it.toFile().deleteRecursively() }
+        val kept = folder.resolve("$major")
+        if (!kept.exists() || versionOf(kept) != version) replace(kept, major)
+        val runtime = "${EmbeddedPostgres.RUNTIME}/$major"
+        val recorded = properties.read()
+        if (recorded["runtime"] != runtime || recorded["major"] != "$major") {
+            properties.update(mapOf("major" to "$major", "runtime" to runtime))
+        }
+    }
+
+    /** How large a copy of the bundled server is, in bytes. */
+    fun size(): Long = PARTS.map(binaries::resolve).filter { it.exists() }.sumOf { part ->
+        Files.walk(part).use { files -> files.filter { Files.isRegularFile(it) }.mapToLong { Files.size(it) }.sum() }
+    }
+
+    /** Copies the bundled server of [major] into [kept], in place of any copy there, refused without room for it. */
+    private fun replace(kept: Path, major: Int) {
+        val needed = size()
+        if (freeSpace(folder) < needed) throw noSpace(major, needed)
+        val staged = folder.resolve(".$major-${System.nanoTime()}")
+        try {
+            PARTS.map(binaries::resolve).filter { it.exists() }.forEach { copy(it, staged) }
+        } catch (failure: IOException) {
+            staged.toFile().deleteRecursively()
+            throw if (failure is FileSystemException && failure.reason == NO_SPACE) {
+                noSpace(major, needed)
+            } else {
+                EmbeddedPostgresException("the app couldn't keep a copy of its PostgreSQL in $folder: $failure")
+            }
+        }
+        val replaced = folder.resolve(".$major-replaced-${System.nanoTime()}")
+        if (kept.exists()) Files.move(kept, replaced, StandardCopyOption.ATOMIC_MOVE)
+        Files.move(staged, kept, StandardCopyOption.ATOMIC_MOVE)
+        syncFolder(folder)
+        replaced.toFile().deleteRecursively()
+    }
+
+    private fun noSpace(major: Int, needed: Long) = EmbeddedPostgresException(
+        "keeping a copy of PostgreSQL $major in $folder, which a later version of the app upgrades the data with, " +
+            "needs about ${needed / EmbeddedPostgres.MB + 1} MB free, and the disk has " +
+            "${freeSpace(folder) / EmbeddedPostgres.MB} MB: free some space and start the app again",
+        EmbeddedPostgres.EXIT_NO_SPACE,
+    )
+
+    /** Copies [source], a file or a folder of the binaries, to the same place under [staged], synced. */
+    private fun copy(source: Path, staged: Path) = Files.walk(source).use { files ->
+        files.forEach { file ->
+            val target = staged.resolve(binaries.relativize(file).toString())
+            if (Files.isDirectory(file)) {
+                Files.createDirectories(target)
+            } else {
+                Files.createDirectories(target.parent)
+                Files.copy(file, target, StandardCopyOption.COPY_ATTRIBUTES)
+                FileChannel.open(target, StandardOpenOption.READ).use { it.force(true) }
+            }
+        }
+    }
+
+    private companion object {
+        val PARTS = listOf("bin/postgres", "lib", "share", "LICENSE", "COPYRIGHT")
+
+        /** What Linux's ENOSPC reads as in a FileSystemException's reason. */
+        const val NO_SPACE = "No space left on device"
+
+        /** What the server in [binaries] says `postgres --version` is, such as "postgres (PostgreSQL) 18.7". */
+        fun versionOf(binaries: Path): String? = runCatching {
+            Tools.outputOf(listOf(binaries.resolve("bin/postgres").toString(), "--version")).trim()
+        }.getOrNull()
+    }
+}
+
+/** Runs the bundled tools, each within a limit, and reads the logs they and the server write. */
+internal object Tools {
+    private const val LOG_LINES = 20
+    private val WATCH = Duration.ofSeconds(1)
+    private val KILLED = Duration.ofSeconds(5)
+
+    /** How long a tool may run: [Within] a fixed time, or as long as it makes progress ([WhileProgressing]). */
+    sealed interface Limit {
+        /** Stopped once it has run for [time]. */
+        data class Within(val time: Duration) : Limit
+
+        /** Stopped once what [progress] reads, checked every second, has stayed the same for [stall]. */
+        class WhileProgressing(val stall: Duration, val progress: () -> Any) : Limit
+    }
+
+    /**
+     * Runs [command], its output and errors appended to [output], with [environment] besides the
+     * JVM's, failing with the end of [output] when it exits other than 0, or when it outruns [limit],
+     * when it and everything it started are killed first.
+     */
+    fun runLogged(command: List<String>, output: Path, environment: Map<String, String> = emptyMap(), limit: Limit) {
+        val process = ProcessBuilder(command).redirectErrorStream(true)
+            .redirectOutput(Redirect.appendTo(output.toFile()))
+            .also { it.environment().putAll(environment) }
+            .start()
+        val name = Path.of(command.first()).fileName
+        val outran = outran(process, limit)
+        if (outran != null) {
+            kill(process)
+            throw EmbeddedPostgresException(
+                "$name $outran, so it was stopped. Its log, $output, ends:\n${tail(output)}",
+            )
+        }
+        if (process.exitValue() != 0) {
+            throw EmbeddedPostgresException(
+                "$name failed (${process.exitValue()}). Its log, $output, ends:\n${tail(output)}",
+            )
+        }
+    }
+
+    /** Waits for [process] to exit, null once it has, or how it outran [limit] when it did first. */
+    private fun outran(process: Process, limit: Limit): String? {
+        val started = System.nanoTime()
+        var seen = (limit as? Limit.WhileProgressing)?.progress?.invoke()
+        var progressed = started
+        var outran: String? = null
+        while (outran == null && !process.waitFor(WATCH.toMillis(), TimeUnit.MILLISECONDS)) {
+            val now = System.nanoTime()
+            outran = when (limit) {
+                is Limit.Within ->
+                    "didn't finish within ${limit.time.toSeconds()}s".takeIf { now - started > limit.time.toNanos() }
+                is Limit.WhileProgressing -> {
+                    val progress = limit.progress()
+                    if (progress != seen) {
+                        seen = progress
+                        progressed = now
+                    }
+                    "made no progress for ${limit.stall.toSeconds()}s"
+                        .takeIf { now - progressed > limit.stall.toNanos() }
+                }
+            }
+        }
+        return outran
+    }
+
+    /** Kills [process] and every process it started, which a shell script's tool leaves running otherwise. */
+    private fun kill(process: Process) {
+        val all = process.descendants().toList() + process.toHandle()
+        all.forEach { it.destroyForcibly() }
+        all.forEach { runCatching { it.onExit().get(KILLED.toMillis(), TimeUnit.MILLISECONDS) } }
+    }
+
+    /** What [command] printed, its output and errors together, failing with it when it exits other than 0. */
+    fun outputOf(command: List<String>): String {
+        val process = ProcessBuilder(command).redirectErrorStream(true).start()
+        val output = process.inputStream.bufferedReader().readText()
+        if (process.waitFor() != 0) {
+            throw EmbeddedPostgresException("${command.first()} failed (${process.exitValue()}):\n${output.trim()}")
+        }
+        return output
+    }
+
+    /** What [output] has had written to it past its first [from] bytes: this server's own lines of a shared log. */
+    fun since(output: Path, from: Long): String = runCatching {
+        Files.newInputStream(output).use { it.skipNBytes(from); it.readAllBytes().decodeToString() }
+    }.getOrDefault("")
+
+    fun tail(output: Path) =
+        runCatching { output.readLines().takeLast(LOG_LINES).joinToString("\n") }.getOrDefault("(no log)")
+}
+
+/** Syncs the folder [folder], so the renames in it are on the disk before what follows them. */
+internal fun syncFolder(folder: Path) {
+    FileChannel.open(folder, StandardOpenOption.READ).use { it.force(true) }
+}
+
+/**
+ * Writes [text] to [file] through a file beside it, synced, then moved over it, the folder synced
+ * after, so the file is whole on the disk, never half written nor empty, whenever the machine stops.
+ */
+internal fun writeAtomically(file: Path, text: String) {
+    val staged = file.resolveSibling("${file.fileName}.new")
+    FileChannel.open(
+        staged, StandardOpenOption.CREATE, StandardOpenOption.WRITE, StandardOpenOption.TRUNCATE_EXISTING,
+    ).use { channel ->
+        channel.write(java.nio.ByteBuffer.wrap(text.toByteArray()))
+        channel.force(true)
+    }
+    Files.move(staged, file, StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING)
+    syncFolder(file.parent)
+}
+
+/**
+ * Writes [text] to [file], made anew, only the user reading it, and synced, as the cluster's password
+ * and the upgrade's passfile are: a cluster made with a password the disk then lost is one nothing opens.
+ */
+internal fun writeSecret(file: Path, text: String) {
+    Files.deleteIfExists(file)
+    val ownerOnly = PosixFilePermissions.asFileAttribute(PosixFilePermissions.fromString("rw-------"))
+    FileChannel.open(file, setOf(StandardOpenOption.CREATE_NEW, StandardOpenOption.WRITE), ownerOnly).use { channel ->
+        channel.write(java.nio.ByteBuffer.wrap(text.toByteArray()))
+        channel.force(true)
+    }
+}
+
+/** Why the app's database couldn't start, ending the backend with an [exitCode] the desktop shell explains. */
+class EmbeddedPostgresException(
+    message: String,
+    private val exitCode: Int = EmbeddedPostgres.EXIT_UNAVAILABLE,
+    cause: Throwable? = null,
+) : RuntimeException(message, cause), ExitCodeGenerator {
+    override fun getExitCode() = exitCode
+}
+SCAFFOLD_EOF
+cat > backend/src/main/kotlin/com/initech/desk/database/ClusterUpgrade.kt <<'SCAFFOLD_EOF'
+package com.initech.desk.database
+
+import java.nio.file.Files
+import java.nio.file.Path
+import java.nio.file.StandardCopyOption
+import java.nio.file.StandardOpenOption
+import java.sql.Connection
+import java.sql.DriverManager
+import java.time.Instant
+import java.time.ZoneOffset
+import java.time.format.DateTimeFormatter
+import java.util.concurrent.CompletableFuture
+import java.util.concurrent.ExecutionException
+import java.util.concurrent.Executors
+import java.util.concurrent.TimeUnit
+import kotlin.io.path.exists
+import kotlin.io.path.isRegularFile
+import kotlin.io.path.listDirectoryEntries
+import kotlin.io.path.name
+import kotlin.io.path.readText
+
+/** The stages of an upgrade, in order, each reached once the work before it is done. */
+enum class UpgradeStage {
+    /** The upgrade's folder and plan are written; nothing has run yet. */
+    MARKED,
+
+    /** The old major's server runs on the old cluster. */
+    OLD_STARTED,
+
+    /** The bundled pg_dump has dumped the old cluster; its server still runs. */
+    DUMPED,
+
+    /** initdb has made the new cluster, with the recorded settings and the cluster's password. */
+    INITIALIZED,
+
+    /**
+     * pg_restore has restored the dump into the new cluster, and the database's settings are made
+     * again; its server still runs, and nothing is checked yet.
+     */
+    RESTORED,
+
+    /** The new cluster matched the old, and is marked as checked; the old data is still in place. */
+    CHECKED,
+
+    /** The old cluster is moved aside, and the new one not yet into its place. */
+    SWAPPING,
+
+    /** The new cluster is in place; cluster.properties is still the old one's. */
+    SWAPPED,
+}
+
+/**
+ * Brings the cluster in [home]'s `data`, made by an older PostgreSQL major, to the bundled one by
+ * dump and restore (skrymer-ai ADR 0038), for [postgres], whose binaries are the bundled ones. The
+ * old major's server, from the copy an earlier version of the app kept in `runtime/<major>`, runs on
+ * the old cluster while the bundled `pg_dump` dumps it; initdb makes a new cluster beside it with the
+ * recorded settings and the same password; `pg_restore` restores the dump into it, and the database's
+ * settings are made again; it is checked against the old; and the two are swapped by renaming them.
+ * The old cluster is never changed, beyond its server running on it, and is kept until a later start
+ * is fully up; every step is restartable, so an app that dies mid-upgrade finishes it, or starts it
+ * over, on its next start. The disk's room, the stages and the lines for the shell are [postgres]'s
+ * [EmbeddedPostgres.Options].
+ */
+internal class ClusterUpgrade(private val postgres: EmbeddedPostgres, private val home: Path) {
+    private val options = postgres.options
+    private val data = postgres.data
+    private val work = home.resolve(WORK)
+    private val plan = work.resolve("plan")
+    private val checked = work.resolve("checked")
+    private val restored = work.resolve("data")
+    private val dump = work.resolve("dump")
+    private val passfile = work.resolve("pgpass")
+    private val log = home.resolve(LOG)
+
+    /**
+     * Finishes or abandons an upgrade an app died in, true when it finished one. One whose new cluster
+     * was checked is swapped in, or its swap finished, by an app on the major it upgraded to, the
+     * [bundled] one; an app on another major, as one downgraded since is, undoes what of the swap was
+     * done and throws it away. One that hadn't got as far as checked is thrown away, its servers
+     * stopped, and the old cluster, untouched, is upgraded again. A checked one whose plan can't be
+     * read is left as it is, and the start fails, saying so.
+     */
+    fun finishInterrupted(bundled: Int): Boolean {
+        if (!checked.exists()) {
+            if (work.exists()) discard()
+            return false
+        }
+        val plan = Plan.read(plan) ?: throw EmbeddedPostgresException(
+            "the upgrade of the app's data in $work was checked, but its plan, $plan, is missing or unreadable, " +
+                "so the app can't tell how to finish it. The old data is in $data, or beside it as " +
+                "${home.resolve("data.pg*")}, and the upgraded data in $restored or $data",
+            EmbeddedPostgres.EXIT_UPGRADE_FAILED,
+        )
+        if (plan.to == bundled) swap(plan) else undo(plan)
+        return plan.to == bundled
+    }
+
+    /**
+     * Upgrades the old cluster, made by [from], to the bundled major [to], refusing it, untouched,
+     * when no copy of [from]'s server is kept, or there is too little room beside it.
+     */
+    fun upgrade(from: Int, to: Int) {
+        val old = home.resolve("${EmbeddedPostgres.RUNTIME}/$from/bin/postgres")
+        if (!Files.isExecutable(old)) {
+            throw EmbeddedPostgresException(
+                "the app's data in $data was made by PostgreSQL $from, and the app keeps no PostgreSQL $from " +
+                    "(${EmbeddedPostgres.RUNTIME}/$from) to read it with and upgrade it to PostgreSQL $to: run the " +
+                    "version of the app that made it. The data is untouched",
+                EmbeddedPostgres.EXIT_ANOTHER_MAJOR,
+            )
+        }
+        EmbeddedPostgres.stopStaleServer(data)
+        refuseWithoutRoom(to)
+        val plan = Plan(from, to, "data.pg$from-${STAMP.format(Instant.now())}")
+        Files.createDirectories(work)
+        plan.write(this.plan)
+        Files.writeString(log, "Upgrading $data from PostgreSQL $from to $to (skrymer-ai ADR 0038)\n")
+        telling(options, to) {
+            options.checkpoint(UpgradeStage.MARKED, null)
+            // Any exception ends it as a failed upgrade; an Error, such as the JVM running out of memory, isn't
+            // the upgrade's to handle, and leaves the work for the next start to throw away.
+            runCatching { restore(old) }.onFailure { if (it is Error) throw it else fail(from, to, it) }
+            options.checkpoint(UpgradeStage.CHECKED, null)
+            swap(plan)
+        }
+    }
+
+    /**
+     * Dumps the old cluster through its own major's server, [old], counting what it holds meanwhile,
+     * restores the dump into a new cluster, makes the database's settings again, checks it matches
+     * the old, and marks it checked, so it is never thrown away after.
+     */
+    private fun restore(old: Path) {
+        val password = postgres.readPassword()
+        val escaped = password.replace("""\""", """\\""").replace(":", """\:""")
+        writeSecret(passfile, "${EmbeddedPostgres.LOOPBACK}:*:*:${EmbeddedPostgres.USER}:$escaped\n")
+        val before = postgres.spawn(old, data, log, password, OLD_SERVER, append = true)
+        val facts = try {
+            options.checkpoint(UpgradeStage.OLD_STARTED, before)
+            // Counted while pg_dump runs: the old server changes nothing, so both read the same data.
+            val counted = CompletableFuture.supplyAsync { Facts.of(before) }
+            val part = Path.of("$dump.part")
+            run("pg_dump", before, listOf("--format=custom", "--verbose", "--file=$part", EmbeddedPostgres.DATABASE)) {
+                listOf(sizeOf(part))
+            }
+            Files.move(part, dump, StandardCopyOption.ATOMIC_MOVE)
+            val facts = try {
+                counted.get()
+            } catch (failure: ExecutionException) {
+                throw failure.cause ?: failure
+            }
+            options.checkpoint(UpgradeStage.DUMPED, before)
+            facts
+        } finally {
+            before.stop()
+        }
+        postgres.makeCluster(restored, postgres.properties.initdb(), log)
+        options.checkpoint(UpgradeStage.INITIALIZED, null)
+        val after = postgres.spawn(postgres.binary("postgres"), restored, log, password, append = true)
+        try {
+            run("pg_restore", after, RESTORE + "$dump") { listOf(sizeOf(restored)) }
+            DatabaseSettings.apply(after, facts.settings)
+            options.checkpoint(UpgradeStage.RESTORED, after)
+            val got = Facts.of(after)
+            if (got != facts) {
+                throw EmbeddedPostgresException("the restored data doesn't match the old: ${facts.differenceFrom(got)}")
+            }
+        } finally {
+            after.stop()
+        }
+        Files.writeString(checked, "")
+        syncFolder(work)
+        say("The restored cluster matches the old one: ${facts.rows.size} tables, ${facts.rows.values.sum()} rows")
+    }
+
+    /**
+     * Moves the old cluster aside, to the name [plan] keeps it under, and the checked new one into
+     * its place, each a rename, then records the new major. Run again after a crash, it does what is
+     * left of it.
+     */
+    private fun swap(plan: Plan) {
+        if (restored.exists()) {
+            if (data.exists()) Files.move(data, home.resolve(plan.kept), StandardCopyOption.ATOMIC_MOVE)
+            syncFolder(home)
+            options.checkpoint(UpgradeStage.SWAPPING, null)
+            Files.move(restored, data, StandardCopyOption.ATOMIC_MOVE)
+            syncFolder(home)
+        }
+        options.checkpoint(UpgradeStage.SWAPPED, null)
+        postgres.properties.update(
+            mapOf("major" to "${plan.to}", "upgraded-from" to "${plan.from}", "previous" to plan.kept),
+        )
+        // The mark goes first, so a crash while the rest goes never leaves it without the plan it needs.
+        Files.deleteIfExists(checked)
+        syncFolder(work)
+        work.toFile().deleteRecursively()
+        say("Upgraded to PostgreSQL ${plan.to}; the old data is kept in ${home.resolve(plan.kept)} for now")
+    }
+
+    /**
+     * Undoes what of [plan]'s swap a dead app did, for an app on another major than it upgraded to:
+     * the new cluster, if in `data` (cluster.properties still the old one's, as the swap's last step
+     * records the major), goes back to the upgrade's folder, the old one back into `data`, and the
+     * upgrade is thrown away.
+     */
+    private fun undo(plan: Plan) {
+        val kept = home.resolve(plan.kept)
+        val newInPlace = !restored.exists() && data.resolve("PG_VERSION").exists() &&
+            postgres.madeBy() == plan.to && kept.exists()
+        if (newInPlace) Files.move(data, restored, StandardCopyOption.ATOMIC_MOVE)
+        if (!data.exists() && kept.exists()) Files.move(kept, data, StandardCopyOption.ATOMIC_MOVE)
+        syncFolder(home)
+        discard()
+        say("An app on another major than PostgreSQL ${plan.to} found this upgrade unfinished, and threw it away")
+    }
+
+    /**
+     * Deletes what upgrades kept, once a start that upgraded nothing is fully up: the old clusters,
+     * and every copy of a server but the bundled [major]'s, which the cluster now is.
+     */
+    fun deleteWhatWasKept(major: Int) {
+        val kept = home.listDirectoryEntries("data.pg*")
+        val runtimes = home.resolve(EmbeddedPostgres.RUNTIME).takeIf { it.exists() }?.listDirectoryEntries()
+            .orEmpty().filter { it.name != "$major" && !it.name.startsWith(".") }
+        (kept + runtimes).forEach { it.toFile().deleteRecursively() }
+        if (postgres.properties.read().keys.any { it in UPGRADE_KEYS }) {
+            postgres.properties.update(emptyMap(), UPGRADE_KEYS)
+        }
+    }
+
+    /**
+     * Refuses the upgrade when the disk lacks room for the new cluster, its log and the dump beside
+     * the old, and for the copy of the bundled server kept after it.
+     */
+    private fun refuseWithoutRoom(to: Int) {
+        val needed = ROOM_PER_BYTE * sizeOf(data) + SLACK + postgres.runtimes.size()
+        val free = options.freeSpace(home)
+        if (free < needed) {
+            throw EmbeddedPostgresException(
+                "upgrading the app's data in $data to PostgreSQL $to needs about ${needed / MB} MB free beside it, " +
+                    "and the disk has ${free / MB} MB: free some space and start the app again. The data is untouched",
+                EmbeddedPostgres.EXIT_NO_SPACE,
+            )
+        }
+    }
+
+    /** Ends an upgrade that failed: its servers stopped already, its work thrown away, the old cluster untouched. */
+    private fun fail(from: Int, to: Int, failure: Throwable): Nothing {
+        say("The upgrade failed: ${failure.message}")
+        discard()
+        throw EmbeddedPostgresException(
+            "upgrading the app's data in $data from PostgreSQL $from to $to failed, and the data is untouched. " +
+                "The upgrade's log, $log, says why: ${failure.message}",
+            EmbeddedPostgres.EXIT_UPGRADE_FAILED,
+            failure,
+        )
+    }
+
+    /** Throws away an upgrade's work, once any server a dead app left on either cluster is stopped. */
+    private fun discard() {
+        EmbeddedPostgres.stopStaleServer(data)
+        if (restored.exists()) EmbeddedPostgres.stopStaleServer(restored)
+        work.toFile().deleteRecursively()
+    }
+
+    /**
+     * Runs the bundled [tool] against [server], as the cluster's user, its password from the passfile
+     * alone, for as long as it makes progress: what [written] reads of the files it writes grows, its
+     * log grows, or its session on the server is busy, as when it validates a foreign key.
+     */
+    private fun run(tool: String, server: EmbeddedPostgres.Server, arguments: List<String>, written: () -> Any) {
+        val connection = listOf(
+            "--host=${EmbeddedPostgres.LOOPBACK}", "--port=${server.port}", "--username=${server.username}",
+            "--no-password",
+        )
+        say("Running $tool")
+        val command = listOf(postgres.binary(tool).toString()) + connection + arguments
+        DriverManager.getConnection(server.url, server.username, server.password).use { watch ->
+            var busy = 0L
+            val progress = {
+                if (busyIn(watch, tool)) busy++
+                listOf(written(), sizeOf(log), busy)
+            }
+            Tools.runLogged(
+                command, log, mapOf("PGPASSFILE" to "$passfile"), Tools.Limit.WhileProgressing(options.stall, progress),
+            )
+        }
+    }
+
+    /** Adds [line] to the upgrade's log, with the time. */
+    private fun say(line: String) {
+        Files.writeString(log, "${Instant.now()} $line\n", StandardOpenOption.CREATE, StandardOpenOption.APPEND)
+    }
+
+    private companion object {
+        const val WORK = "upgrade"
+        const val LOG = "upgrade.log"
+        const val MB = EmbeddedPostgres.MB
+
+        /** What the backend's output says while it upgrades, which the desktop shell reads (skrymer-ai ADR 0038). */
+        const val TOLD = "skrymer-ai: upgrading-postgres"
+
+        /**
+         * The room an upgrade needs per byte of the old cluster: the new cluster, as large at most; the
+         * write-ahead log its restore writes, as large again until a checkpoint recycles it; and the
+         * dump, compressed, no larger. A margin besides for the new cluster's own files.
+         */
+        const val ROOM_PER_BYTE = 3L
+        const val SLACK = 64 * MB
+
+        /**
+         * The old server's settings: no autovacuum and read-only transactions, so it changes nothing of
+         * the old cluster beyond what starting and stopping a server writes.
+         */
+        val OLD_SERVER = listOf("autovacuum=off", "default_transaction_read_only=on")
+
+        /**
+         * pg_restore's options: into the database initdb made, in one transaction, so a restore that
+         * fails leaves nothing half restored, stopping at the first error, which one transaction implies,
+         * and saying each object it restores in the log. The objects keep their owner and grants, all
+         * the cluster's own user's, so a grant to a role the cluster no longer has fails the restore
+         * rather than being dropped.
+         */
+        val RESTORE = listOf(
+            "--dbname=${EmbeddedPostgres.DATABASE}", "--single-transaction", "--exit-on-error", "--verbose",
+        )
+
+        /** What cluster.properties records of an upgrade until the start after it. */
+        val UPGRADE_KEYS = setOf("previous", "upgraded-from")
+
+        val STAMP: DateTimeFormatter = DateTimeFormatter.ofPattern("yyyyMMdd'T'HHmmss'Z'").withZone(ZoneOffset.UTC)
+
+        /**
+         * Runs [upgrade], telling the desktop shell through [options], on the backend's output, that the data is being
+         * upgraded to [to], and again every heartbeat while it is, so the shell waits as long as it
+         * hears from it, then that it is done (skrymer-ai ADR 0038).
+         */
+        fun telling(options: EmbeddedPostgres.Options, to: Int, upgrade: () -> Unit) {
+            val upgrading = "$TOLD to=$to"
+            options.tell(upgrading)
+            val beats = Executors.newSingleThreadScheduledExecutor { beat ->
+                Thread(beat, "embedded-postgres-upgrade-heartbeat").apply { isDaemon = true }
+            }
+            val every = options.heartbeat.toMillis()
+            beats.scheduleAtFixedRate({ options.tell(upgrading) }, every, every, TimeUnit.MILLISECONDS)
+            try {
+                upgrade()
+            } finally {
+                beats.shutdownNow()
+                beats.awaitTermination(every, TimeUnit.MILLISECONDS)
+                options.tell("$TOLD done")
+            }
+        }
+
+        /** Whether [tool]'s session is running a statement, not waiting on a lock or on the tool itself. */
+        fun busyIn(watch: Connection, tool: String): Boolean = runCatching {
+            watch.prepareStatement(
+                "SELECT count(*) FROM pg_stat_activity WHERE application_name = ? AND state = 'active' " +
+                    "AND coalesce(wait_event_type, '') NOT IN ('Lock', 'Client')",
+            ).use { query ->
+                query.setString(1, tool)
+                query.executeQuery().use { it.next() && it.getLong(1) > 0 }
+            }
+        }.getOrDefault(false)
+
+        /** How many bytes the files in [path] hold, none when it isn't there. */
+        fun sizeOf(path: Path): Long = if (!path.exists()) {
+            0L
+        } else {
+            runCatching {
+                Files.walk(path).use { files -> files.filter { it.isRegularFile() }.mapToLong { Files.size(it) }.sum() }
+            }.getOrDefault(0L)
+        }
+    }
+}
+
+/** An upgrade from the major [from] to [to], the old cluster to be kept as [kept] beside the new. */
+private data class Plan(val from: Int, val to: Int, val kept: String) {
+    fun write(file: Path) =
+        writeAtomically(file, listOf("from=$from", "to=$to", "kept=$kept").joinToString("") { "$it\n" })
+
+    companion object {
+        /** The plan in [file], or null when it is missing or garbled. */
+        fun read(file: Path): Plan? = runCatching {
+            val values = file.readText().lines().filter { '=' in it }
+                .associate { it.substringBefore('=') to it.substringAfter('=') }
+            val kept = values.getValue("kept").takeIf { KEPT.matches(it) } ?: error("no kept folder")
+            Plan(values.getValue("from").toInt(), values.getValue("to").toInt(), kept)
+        }.getOrNull()
+
+        private val KEPT = Regex("""data\.pg\d+-\d{8}T\d{6}Z""")
+    }
+}
+
+/**
+ * What a restore must keep of a cluster: each table's row count, each sequence's value, Flyway's
+ * history, and the settings of the database and its user, ALTER DATABASE's and ALTER ROLE's.
+ */
+private data class Facts(
+    val rows: Map<String, Long>,
+    val sequences: Map<String, String>,
+    val history: List<String>,
+    val settings: List<DatabaseSettings.Setting>,
+) {
+    fun differenceFrom(other: Facts): String = listOfNotNull(
+        (rows.keys + other.rows.keys).filter { rows[it] != other.rows[it] }.takeIf { it.isNotEmpty() }
+            ?.joinToString(prefix = "rows differ in ") { "$it (${rows[it]} before, ${other.rows[it]} after)" },
+        (sequences.keys + other.sequences.keys).filter { sequences[it] != other.sequences[it] }
+            .takeIf { it.isNotEmpty() }?.joinToString(prefix = "sequences differ: "),
+        "Flyway's history differs".takeIf { history != other.history },
+        "the database's settings differ: $settings before, ${other.settings} after"
+            .takeIf { settings != other.settings },
+    ).joinToString("; ")
+
+    companion object {
+        /** Every table of the database's own, quoted, outside PostgreSQL's catalogs. */
+        const val TABLES = "SELECT format('%I.%I', n.nspname, c.relname) FROM pg_class c " +
+            "JOIN pg_namespace n ON n.oid = c.relnamespace WHERE c.relkind IN ('r', 'p') " +
+            "AND n.nspname NOT IN ('pg_catalog', 'information_schema') AND n.nspname NOT LIKE 'pg\\_%' ORDER BY 1"
+
+        /** Every sequence's last value, quoted. */
+        const val SEQUENCES = "SELECT format('%I.%I', schemaname, sequencename), last_value::text FROM pg_sequences"
+
+        /** Flyway's history tables, quoted, in whichever schema they are. */
+        const val HISTORIES = "SELECT format('%I.%I', n.nspname, c.relname) FROM pg_class c " +
+            "JOIN pg_namespace n ON n.oid = c.relnamespace " +
+            "WHERE c.relname = 'flyway_schema_history' AND c.relkind = 'r'"
+
+        /** The facts of the database of [server]: each table counted once. */
+        fun of(server: EmbeddedPostgres.Server): Facts =
+            DriverManager.getConnection(server.url, server.username, server.password).use { connection ->
+                val rows = connection.rows(TABLES).associateWith { table ->
+                    connection.rows("SELECT count(*) FROM $table").single().toLong()
+                }
+                val history = connection.rows(HISTORIES).flatMap { table ->
+                    connection.rows("SELECT * FROM $table ORDER BY installed_rank").map { "$table: $it" }
+                }
+                val sequences = connection.rows(SEQUENCES)
+                    .associate { it.substringBefore('|') to it.substringAfter('|') }
+                Facts(rows, sequences, history, DatabaseSettings.read(connection))
+            }
+    }
+}
+
+/**
+ * The settings ALTER DATABASE and ALTER ROLE give the app's database and its user, in
+ * pg_db_role_setting, which a dump without `--create` leaves out, as pg_dumpall's globals do the
+ * user's own: read from the old cluster and made again on the new
+ * (https://www.postgresql.org/docs/current/app-pgdump.html, `--create`).
+ */
+internal object DatabaseSettings {
+    /** A setting [name] = [value], of the [database] (or every one, when empty) for the [role] (or every one). */
+    data class Setting(val role: String, val database: String, val name: String, val value: String)
+
+    /** The database's and its user's settings, each in the order it was set, so the new arrays match the old. */
+    private const val READ = "SELECT coalesce(r.rolname, ''), coalesce(d.datname, ''), c.setting " +
+        "FROM pg_db_role_setting s LEFT JOIN pg_roles r ON r.oid = s.setrole " +
+        "LEFT JOIN pg_database d ON d.oid = s.setdatabase " +
+        "CROSS JOIN LATERAL unnest(s.setconfig) WITH ORDINALITY AS c(setting, n) " +
+        "WHERE (s.setdatabase = 0 OR d.datname = current_database()) AND (s.setrole = 0 OR r.rolname = current_user) " +
+        "ORDER BY 1, 2, c.n"
+
+    /**
+     * The settings whose values are lists of names, each element given as a literal of its own, as
+     * pg_dumpall's makeAlterConfigCommand gives them (src/fe_utils/string_utils.c, variable_is_guc_list_quote).
+     */
+    private val LISTS = setOf(
+        "local_preload_libraries", "search_path", "session_preload_libraries", "shared_preload_libraries",
+        "temp_tablespaces", "unix_socket_directories",
+    )
+
+    fun read(connection: Connection): List<Setting> = connection.createStatement().executeQuery(READ).use { rows ->
+        buildList {
+            while (rows.next()) {
+                val (role, database, setting) = (1..COLUMNS).map(rows::getString)
+                add(Setting(role, database, setting.substringBefore('='), setting.substringAfter('=')))
+            }
+        }
+    }
+
+    /** Gives the database of [server] and its user each of [settings] again. */
+    fun apply(server: EmbeddedPostgres.Server, settings: List<Setting>) {
+        if (settings.isEmpty()) return
+        DriverManager.getConnection(server.url, server.username, server.password).use { connection ->
+            connection.createStatement().use { statement -> settings.forEach { statement.execute(alter(it)) } }
+        }
+    }
+
+    private fun alter(setting: Setting): String {
+        val target = when {
+            setting.role.isEmpty() -> "DATABASE ${identifier(setting.database)}"
+            setting.database.isEmpty() -> "ROLE ${identifier(setting.role)}"
+            else -> "ROLE ${identifier(setting.role)} IN DATABASE ${identifier(setting.database)}"
+        }
+        val value = if (setting.name in LISTS) {
+            elements(setting.value).joinToString(", ", transform = ::literal)
+        } else {
+            literal(setting.value)
+        }
+        return "ALTER $target SET ${identifier(setting.name)} = $value"
+    }
+
+    private fun identifier(name: String) = QUOTE + name.replace("$QUOTE", "$QUOTE$QUOTE") + QUOTE
+
+    private fun literal(text: String) = "'${text.replace("'", "''")}'"
+
+    /**
+     * The elements of a list setting's [value], as PostgreSQL's SplitGUCList reads them: separated by
+     * commas, spaces around them dropped, double quotes around one dropped and doubled ones made single.
+     */
+    private fun elements(value: String): List<String> = generateSequence(ELEMENT.find(value)) { last ->
+        ELEMENT.find(value, last.range.last + 1).takeIf { last.groups["comma"] != null }
+    }.map { it.groups["quoted"]?.value?.replace("$QUOTE$QUOTE", "$QUOTE") ?: it.groupValues[BARE] }.toList()
+
+    /** One element, quoted or bare, from where the last ended, and the comma after it, or the end. */
+    private val ELEMENT = Regex("""\G\s*(?:"(?<quoted>(?:[^"]|"")*)"|(?<bare>[^,]*?))\s*(?:(?<comma>,)|$)""")
+    private const val BARE = 2
+    private const val QUOTE = '"'
+
+    /** The columns [READ] gives: the role, the database and the setting. */
+    private const val COLUMNS = 3
+}
+
+/** Each row [query] returns, its columns joined by `|`, a null as "null". */
+private fun Connection.rows(query: String): List<String> = createStatement().executeQuery(query).use { result ->
+    buildList {
+        while (result.next()) add((1..result.metaData.columnCount).joinToString("|") { "${result.getString(it)}" })
+    }
+}
+SCAFFOLD_EOF
+cat > backend/src/main/kotlin/com/initech/desk/database/EmbeddedPostgresEnvironment.kt <<'SCAFFOLD_EOF'
+package com.initech.desk.database
+
+import java.nio.file.Path
+import org.springframework.boot.EnvironmentPostProcessor
+import org.springframework.boot.SpringApplication
+import org.springframework.core.env.ConfigurableEnvironment
+import org.springframework.core.env.MapPropertySource
+
+/**
+ * Starts the app's PostgreSQL once the environment is ready, before any data source is made, and
+ * points the data source at it: its cluster under `postgres` in `app.data-dir`, its binaries the
+ * folder `app.postgres.binaries` names, which the desktop shell passes as APP_POSTGRES_BINARIES and
+ * Gradle's bootRun and test tasks pass from the download they share (skrymer-ai ADR 0037). Spring
+ * Boot runs it from META-INF/spring.factories for every context, the app's and every test's, slices
+ * included. [EmbeddedPostgresContext] hands the server to the context, which stops it on close.
+ */
+class EmbeddedPostgresEnvironment : EnvironmentPostProcessor {
+    override fun postProcessEnvironment(environment: ConfigurableEnvironment, application: SpringApplication) {
+        val binaries = environment.getProperty(BINARIES)?.takeIf { it.isNotBlank() }
+            ?: throw EmbeddedPostgresException(
+                "$BINARIES, or APP_POSTGRES_BINARIES, names no folder of PostgreSQL's binaries: " +
+                    "run the app through Gradle (bootRun, test), which downloads them, " +
+                    "or the desktop shell, which passes the ones it ships",
+            )
+        val home = Path.of(environment.getProperty("app.data-dir", "./data"), "postgres").toAbsolutePath().normalize()
+        val lease = Clusters.jvm.lease(Path.of(binaries).toAbsolutePath().normalize(), home)
+        environment.propertySources.addFirst(
+            MapPropertySource(
+                SOURCE,
+                mapOf(
+                    "spring.datasource.url" to lease.server.url,
+                    "spring.datasource.username" to lease.server.username,
+                    "spring.datasource.password" to lease.server.password,
+                    LEASE to lease,
+                ),
+            ),
+        )
+    }
+
+    companion object {
+        const val BINARIES = "app.postgres.binaries"
+
+        /** The property source the server's connection is in, and the key its lease is kept under for the context. */
+        internal const val SOURCE = "embeddedPostgres"
+        internal const val LEASE = "embedded-postgres.lease"
+    }
+}
+SCAFFOLD_EOF
+cat > backend/src/main/kotlin/com/initech/desk/database/EmbeddedPostgresContext.kt <<'SCAFFOLD_EOF'
+package com.initech.desk.database
+
+import java.util.function.Supplier
+import org.springframework.beans.factory.SmartInitializingSingleton
+import org.springframework.beans.factory.support.BeanDefinitionRegistry
+import org.springframework.beans.factory.support.DefaultListableBeanFactory
+import org.springframework.beans.factory.support.RootBeanDefinition
+import org.springframework.boot.context.event.ApplicationReadyEvent
+import org.springframework.context.ApplicationContextInitializer
+import org.springframework.context.ApplicationEvent
+import org.springframework.context.ApplicationListener
+import org.springframework.context.ConfigurableApplicationContext
+
+/**
+ * Hands the context the PostgreSQL [EmbeddedPostgresEnvironment] started for its environment, before
+ * any bean is made: registered first, it is destroyed last, after the data source has closed its
+ * connections and the web server has finished its requests, and then lets go of the server, which
+ * stops once no other context of the JVM uses it. A context that fails to start lets go of it too.
+ * Once the context is fully up, its migrations run, the server is told it is ready, and deletes
+ * what an earlier upgrade kept (skrymer-ai ADR 0038): a start that fails before then keeps it.
+ *
+ * A training run of the JVM's AOT cache, `-Dspring.context.exit=onRefresh`, halts the JVM once its
+ * singletons are made, running no shutdown hook, which would leave the server running with no app:
+ * there it is let go of once every other bean has finished starting, before the halt.
+ */
+class EmbeddedPostgresContext : ApplicationContextInitializer<ConfigurableApplicationContext> {
+    override fun initialize(context: ConfigurableApplicationContext) {
+        val source = context.environment.propertySources.get(EmbeddedPostgresEnvironment.SOURCE) ?: return
+        val lease = source.getProperty(EmbeddedPostgresEnvironment.LEASE) as? Lease ?: return
+        val factory = context.beanFactory as DefaultListableBeanFactory
+        lease.claim()
+        factory.registerSingleton(BEAN, lease)
+        factory.registerDisposableBean(BEAN, lease)
+        context.addApplicationListener(
+            ApplicationListener<ApplicationEvent> { event -> if (event is ApplicationReadyEvent) lease.server.ready() },
+        )
+        if (context.environment.getProperty(EXIT) == ON_REFRESH) {
+            // A definition, not a made singleton: only definitions are called once every singleton is made, in the
+            // order they were registered. Registered by a post-processor, which runs after the configuration
+            // classes' definitions are in, it is called last, after any of the app's own that use the database.
+            val stop = Supplier { SmartInitializingSingleton { lease.destroy() } }
+            context.addBeanFactoryPostProcessor { registry ->
+                (registry as BeanDefinitionRegistry).registerBeanDefinition(
+                    "$BEAN.exitOnRefresh",
+                    RootBeanDefinition(SmartInitializingSingleton::class.java, stop),
+                )
+            }
+        }
+    }
+
+    private companion object {
+        const val BEAN = "embeddedPostgres"
+        const val EXIT = "spring.context.exit"
+        const val ON_REFRESH = "onRefresh"
+    }
+}
+SCAFFOLD_EOF
+cat > backend/src/main/kotlin/com/initech/desk/database/Clusters.kt <<'SCAFFOLD_EOF'
+package com.initech.desk.database
+
+import java.nio.file.Path
+import java.time.Duration
+import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.atomic.AtomicInteger
+import org.springframework.beans.factory.DisposableBean
+
+/**
+ * The PostgreSQL servers a JVM runs, one per cluster folder, shared by every context on it, as a test
+ * run's contexts share one: each context holds a [Lease], and the server stops when the last is let
+ * go. At the JVM's exit, [jvm] alone stops what is still running: it gives the contexts that took a
+ * lease [CONTEXT_CLOSE] to close, each stopping its server after its data source, in Spring's order,
+ * then stops every server still running, whether started or still starting, so none outlives the app.
+ */
+internal class Clusters {
+    private val running = mutableMapOf<Path, Shared>()
+
+    /** Every server process spawned and not yet exited, taken without the lock, which a start holds while it waits. */
+    private val spawned = ConcurrentHashMap.newKeySet<ProcessHandle>()
+
+    /** The leases contexts have taken and not yet let go of. */
+    private val claims = AtomicInteger()
+
+    /** A lease on the server of the cluster in [home], started from [binaries] when none runs. */
+    @Synchronized
+    fun lease(binaries: Path, home: Path): Lease {
+        val shared = running[home]?.takeIf { it.server.isRunning }
+            ?: Shared(EmbeddedPostgres(binaries, home, spawned = ::track).start()).also { running[home] = it }
+        shared.leases++
+        return Lease(this, shared, home)
+    }
+
+    private fun track(process: ProcessHandle) {
+        spawned += process
+        process.onExit().thenRun { spawned -= process }
+    }
+
+    fun claim() {
+        claims.incrementAndGet()
+    }
+
+    fun release(home: Path, shared: Shared, claimed: Boolean) {
+        synchronized(this) {
+            shared.leases--
+            if (shared.leases == 0) {
+                running.remove(home, shared)
+                shared.server.stop()
+            }
+        }
+        // Counted down once the server has stopped, so the exit never stops it under the context.
+        if (claimed) claims.decrementAndGet()
+    }
+
+    /**
+     * What the JVM's exit does: waits up to [wait] for every lease a context took to be let go of,
+     * then stops every server still running, together.
+     */
+    fun stopAtExit(wait: Duration = CONTEXT_CLOSE) {
+        val deadline = System.nanoTime() + wait.toNanos()
+        while (claims.get() > 0 && System.nanoTime() < deadline) Thread.sleep(POLL.toMillis())
+        spawned.toList().parallelStream().forEach(EmbeddedPostgres::stop)
+    }
+
+    class Shared(val server: EmbeddedPostgres.Server) {
+        var leases = 0
+    }
+
+    companion object {
+        /**
+         * How long the exit waits for the contexts to close: Spring's 20s graceful phase
+         * (spring.lifecycle.timeout-per-shutdown-phase) and the rest of the close (skrymer-ai ADR 0037).
+         */
+        val CONTEXT_CLOSE: Duration = Duration.ofSeconds(25)
+        private val POLL = Duration.ofMillis(20)
+
+        /** This JVM's servers, stopped by its shutdown hook. */
+        val jvm = Clusters().also { clusters ->
+            Runtime.getRuntime().addShutdownHook(Thread({ clusters.stopAtExit() }, "embedded-postgres-shutdown"))
+        }
+    }
+}
+
+/** A context's hold on its PostgreSQL server, let go when the context is destroyed. */
+class Lease internal constructor(
+    private val clusters: Clusters,
+    private val shared: Clusters.Shared,
+    private val home: Path,
+) : DisposableBean {
+    private var claimed = false
+    private var released = false
+
+    val server: EmbeddedPostgres.Server get() = shared.server
+
+    /** Marks the lease a context's, which lets go of it when it closes, in Spring's order. */
+    @Synchronized
+    internal fun claim() {
+        if (claimed || released) return
+        claimed = true
+        clusters.claim()
+    }
+
+    @Synchronized
+    override fun destroy() {
+        if (released) return
+        released = true
+        clusters.release(home, shared, claimed)
+    }
+
+    override fun toString() = "the PostgreSQL server on port ${shared.server.port}"
+}
+SCAFFOLD_EOF
+cat > backend/src/test/resources/test-data.properties <<'SCAFFOLD_EOF'
+# The tests' data directory, which only the test classpath has: application.properties imports it, so
+# every runner of the tests keeps its PostgreSQL clusters under build/, never the app's data. Gradle's
+# test task gives each of its runs a folder of its own instead, in app.data-dir.
+app.data-dir=build/test-data/default
+SCAFFOLD_EOF
+cat > backend/src/test/kotlin/com/initech/desk/database/ClusterUpgradeTest.kt <<'SCAFFOLD_EOF'
+package com.initech.desk.database
+
+import com.initech.desk.Application
+import java.nio.file.Files
+import java.nio.file.Path
+import java.sql.DriverManager
+import java.util.UUID
+import java.util.concurrent.TimeUnit
+import kotlin.io.path.exists
+import kotlin.io.path.listDirectoryEntries
+import kotlin.io.path.name
+import kotlin.io.path.readText
+import org.assertj.core.api.Assertions.assertThat
+import org.flywaydb.core.Flyway
+import org.junit.jupiter.api.AfterEach
+import org.junit.jupiter.api.BeforeAll
+import org.junit.jupiter.api.Test
+import org.junit.jupiter.params.ParameterizedTest
+import org.junit.jupiter.params.provider.EnumSource
+import org.springframework.boot.builder.SpringApplicationBuilder
+
+/**
+ * The upgrade of a cluster an older PostgreSQL major made to the major the app ships, by dump and
+ * restore (skrymer-ai ADR 0038). The older cluster is made once per run by the previous major's
+ * binaries, which Gradle's test task downloads and names in APP_POSTGRES_PREVIOUS_BINARIES, as the
+ * app before an update made it: migrated by Flyway, with rows and an API key, its runtime kept beside
+ * it. Each test upgrades a copy of it in a folder of its own.
+ */
+class ClusterUpgradeTest {
+    private val dataDir = Path.of(System.getProperty(DATA_DIR, DEFAULT_DATA_DIR), "upgrade-${UUID.randomUUID()}")
+        .toAbsolutePath()
+    private val home = dataDir.resolve("postgres")
+    private val started = mutableListOf<EmbeddedPostgres.Server>()
+    private val spawned = mutableListOf<ProcessHandle>()
+
+    @AfterEach
+    fun stopEverything() {
+        started.forEach { it.stop() }
+        spawned.forEach(EmbeddedPostgres::stop)
+    }
+
+    /** The app's PostgreSQL on [home], from the bundled [binaries], as the updated app starts it, with [options]. */
+    private fun postgres(
+        options: EmbeddedPostgres.Options = EmbeddedPostgres.Options(),
+        binaries: Path = BINARIES,
+    ) = EmbeddedPostgres(binaries, home, spawned = { spawned += it }, options = options)
+
+    private fun postgres(checkpoint: (UpgradeStage, EmbeddedPostgres.Server?) -> Unit) =
+        postgres(EmbeddedPostgres.Options(checkpoint = checkpoint))
+
+    /** The app, on the bundled major, started on [dataDir] with [arguments] besides, as the desktop shell starts it. */
+    private fun app(vararg arguments: String) = SpringApplicationBuilder(Application::class.java)
+        .run("--server.port=0", "--app.data-dir=$dataDir", *arguments)
+
+    private fun start() = postgres().start().also { started += it }
+
+    /** A start that fails, and why. */
+    private fun refused(postgres: EmbeddedPostgres = postgres()) =
+        runCatching { postgres.start().also { started += it } }.exceptionOrNull() as EmbeddedPostgresException
+
+    @Test
+    fun `the app started on a cluster the previous major made upgrades it, nothing lost, keeping the old data`() {
+        // Given the app's data folder holding the cluster the previous major made, its runtime beside it
+        olderCluster()
+
+        // When the app, on the bundled major, starts on it, and the data is read through its own data source
+        val app = app()
+        val read = snapshot(app.getBean(Lease::class.java).server)
+        val migrations = app.getBean(Flyway::class.java).info().applied().map { it.state.isFailed }
+        app.close()
+
+        // Then the cluster is the bundled major's, with every row, the API key and the Flyway history as they were
+        assertThat(home.resolve("data/PG_VERSION").readText().trim()).isEqualTo("$BUNDLED")
+        assertThat(read).isEqualTo(FIXTURE)
+        assertThat(migrations).isNotEmpty().containsOnly(false)
+        // And cluster.properties records the major and where it came from
+        val properties = home.resolve("cluster.properties").readText()
+        assertThat(properties).contains("major=$BUNDLED", "runtime=runtime/$BUNDLED", "upgraded-from=$PREVIOUS")
+        // And the old data and its runtime are kept until the next start, the upgrade's workings gone
+        val kept = home.listDirectoryEntries("data.pg$PREVIOUS-*").single()
+        assertThat(properties).contains("previous=${kept.name}")
+        assertThat(kept.resolve("PG_VERSION").readText().trim()).isEqualTo("$PREVIOUS")
+        assertThat(home.resolve("runtime/$PREVIOUS/bin/postgres")).isExecutable()
+        assertThat(home.resolve("runtime/$BUNDLED/bin/postgres")).isExecutable()
+        assertThat(home.resolve("upgrade")).doesNotExist()
+    }
+
+    @Test
+    fun `the old data and its runtime go only once a start after the upgrade is fully up, past its migrations`() {
+        // Given a cluster the app upgraded on one start, and a migration that fails
+        olderCluster()
+        app().close()
+        val broken = Files.createDirectories(dataDir.resolve("broken-migrations"))
+        Files.writeString(broken.resolve("V9999__broken.sql"), "SELECT * FROM no_such_table;\n")
+
+        // When the app starts again and its migration fails
+        val failed = runCatching { app("--spring.flyway.locations=classpath:db/migration,filesystem:$broken") }
+
+        // Then the start failed, and the old data and the previous major's runtime are still kept
+        assertThat(failed.isFailure).isTrue()
+        assertThat(home.listDirectoryEntries("data.pg$PREVIOUS-*")).hasSize(1)
+        assertThat(home.resolve("runtime/$PREVIOUS/bin/postgres")).isExecutable()
+
+        // When the app then starts and is fully up
+        val app = app()
+        val read = snapshot(app.getBean(Lease::class.java).server)
+        app.close()
+
+        // Then the old data and the previous major's runtime are gone, and the data is all there
+        assertThat(home.listDirectoryEntries("data.pg*")).isEmpty()
+        assertThat(home.resolve("runtime").listDirectoryEntries().map { it.name }).containsExactly("$BUNDLED")
+        assertThat(home.resolve("cluster.properties").readText()).doesNotContain("previous=", "upgraded-from=")
+        assertThat(read).isEqualTo(FIXTURE)
+    }
+
+    @ParameterizedTest
+    @EnumSource(UpgradeStage::class)
+    fun `an upgrade the app dies in at any stage ends, on the next start, upgraded, nothing lost`(at: UpgradeStage) {
+        // Given the previous major's cluster, and an app that dies at the stage, its servers killed with it
+        olderCluster()
+        val dying = postgres(checkpoint = { stage, _ -> if (stage == at) die() })
+
+        // When it starts, dies, and the app is started again
+        val died = runCatching { dying.start() }.exceptionOrNull()
+        val server = start()
+
+        // Then the second start upgraded the cluster, or finished the upgrade, with every row as it was
+        assertThat(died).isInstanceOf(Died::class.java)
+        assertThat(home.resolve("data/PG_VERSION").readText().trim()).isEqualTo("$BUNDLED")
+        assertThat(snapshot(server)).isEqualTo(FIXTURE)
+        // And one copy of the old data is kept, untouched, and nothing of the upgrade's workings is left
+        assertThat(home.listDirectoryEntries("data.pg$PREVIOUS-*").single().resolve("PG_VERSION").readText().trim())
+            .isEqualTo("$PREVIOUS")
+        assertThat(home.resolve("upgrade")).doesNotExist()
+    }
+
+    @Test
+    fun `while it upgrades, the backend says so on its output, the major, again and again, then that it is done`() {
+        // Given the previous major's cluster, and an upgrade whose old server is slow, its output recorded
+        olderCluster()
+        val told = java.util.concurrent.CopyOnWriteArrayList<String>()
+        val options = EmbeddedPostgres.Options(
+            tell = { told += it },
+            heartbeat = java.time.Duration.ofMillis(HEARTBEAT_MS),
+            checkpoint = { stage, _ -> if (stage == UpgradeStage.OLD_STARTED) Thread.sleep(HEARTBEAT_MS * 6) },
+        )
+
+        // When the app starts on it
+        val server = postgres(options).start().also { started += it }
+
+        // Then it said it upgrades to the bundled major, said it again while it worked, and then that it is done
+        val upgrading = "skrymer-ai: upgrading-postgres to=$BUNDLED"
+        assertThat(told.first()).isEqualTo(upgrading)
+        assertThat(told.count { it == upgrading }).isGreaterThanOrEqualTo(3)
+        assertThat(told.last()).isEqualTo("skrymer-ai: upgrading-postgres done")
+        assertThat(server.isRunning).isTrue()
+    }
+
+    @ParameterizedTest
+    @EnumSource(UpgradeStage::class, names = ["CHECKED", "SWAPPING", "SWAPPED"])
+    fun `a checked upgrade an app died in is never swapped in by a downgraded app, which starts on the old data`(
+        at: UpgradeStage,
+    ) {
+        // Given an upgrade to the bundled major checked, then cut short at the stage
+        olderCluster()
+        runCatching { postgres(checkpoint = { stage, _ -> if (stage == at) die() }).start() }
+
+        // When the app, downgraded to the previous major, starts
+        val server = postgres(binaries = PREVIOUS_BINARIES).start().also { started += it }
+
+        // Then it threw the upgrade away and serves the old data, untouched, nothing kept beside it
+        assertThat(home.resolve("data/PG_VERSION").readText().trim()).isEqualTo("$PREVIOUS")
+        assertThat(home.resolve("upgrade")).doesNotExist()
+        assertThat(home.listDirectoryEntries("data.pg*")).isEmpty()
+        assertThat(snapshot(server)).isEqualTo(FIXTURE)
+    }
+
+    @Test
+    fun `a checked upgrade whose plan is garbled isn't guessed at, so the start fails, saying so, the data in place`() {
+        // Given an upgrade checked and then cut short, its plan since garbled
+        olderCluster()
+        runCatching { postgres(checkpoint = { stage, _ -> if (stage == UpgradeStage.CHECKED) die() }).start() }
+        Files.writeString(home.resolve("upgrade/plan"), "fr\u0000m=")
+
+        // When the app starts again
+        val refused = refused()
+
+        // Then the start fails as a failed upgrade, naming the plan, and the old data is still in data/
+        assertThat(refused.exitCode).isEqualTo(EmbeddedPostgres.EXIT_UPGRADE_FAILED)
+        assertThat(refused.message).contains("${home.resolve("upgrade/plan")}")
+        assertThat(home.resolve("data/PG_VERSION").readText().trim()).isEqualTo("$PREVIOUS")
+    }
+
+    @Test
+    fun `an upgrade cut short before it was checked, its plan garbled, is thrown away and done again`() {
+        // Given an upgrade cut short once it had dumped the old cluster, its plan since garbled
+        olderCluster()
+        runCatching { postgres(checkpoint = { stage, _ -> if (stage == UpgradeStage.DUMPED) die() }).start() }
+        Files.writeString(home.resolve("upgrade/plan"), "garbled")
+
+        // When the app starts again
+        val server = start()
+
+        // Then it upgraded the cluster, nothing lost
+        assertThat(home.resolve("data/PG_VERSION").readText().trim()).isEqualTo("$BUNDLED")
+        assertThat(snapshot(server)).isEqualTo(FIXTURE)
+    }
+
+    @Test
+    fun `an older cluster whose major's runtime isn't there is refused, untouched, as data no version here can read`() {
+        // Given the previous major's cluster with no runtime of its major beside it, as the app before this one left it
+        olderCluster()
+        home.resolve("runtime/$PREVIOUS").toFile().deleteRecursively()
+
+        // When the app starts on it
+        val refused = refused()
+
+        // Then it is refused with the code of another major's data, naming the major, and the data is untouched
+        assertThat(refused.exitCode).isEqualTo(EmbeddedPostgres.EXIT_ANOTHER_MAJOR)
+        assertThat(refused.message).contains("PostgreSQL $PREVIOUS", "runtime/$PREVIOUS")
+        assertUntouched()
+    }
+
+    @Test
+    fun `too little free space for the upgrade is refused, saying how much it needs, the data untouched`() {
+        // Given the previous major's cluster, on a disk with almost nothing free
+        olderCluster()
+
+        // When the app starts on it
+        val refused = refused(postgres(EmbeddedPostgres.Options(freeSpace = { ONE_MB })))
+
+        // Then it is refused with the code of no space, naming what it needs and has, before anything is made
+        assertThat(refused.exitCode).isEqualTo(EmbeddedPostgres.EXIT_NO_SPACE)
+        assertThat(refused.message).contains("MB free", "has 1 MB", "untouched")
+        assertUntouched()
+    }
+
+    @Test
+    fun `the room an upgrade needs counts the copy of the bundled server it keeps after it`() {
+        // Given the previous major's cluster, on a disk with room for the new cluster, its log and the dump alone
+        olderCluster()
+        val data = Files.walk(home.resolve("data")).use { files ->
+            files.filter { Files.isRegularFile(it) }.mapToLong { Files.size(it) }.sum()
+        }
+        val roomForTheClusterAlone = ROOM_PER_BYTE * data + SLACK_MB * ONE_MB + ONE_MB
+
+        // When the app starts on it
+        val refused = refused(postgres(EmbeddedPostgres.Options(freeSpace = { roomForTheClusterAlone })))
+
+        // Then it is refused for want of room, the data untouched
+        assertThat(refused.exitCode).isEqualTo(EmbeddedPostgres.EXIT_NO_SPACE)
+        assertUntouched()
+    }
+
+    @Test
+    fun `a tool that hangs, making no progress, is stopped, and the upgrade fails with its log, the data untouched`() {
+        // Given the previous major's cluster, and a bundled pg_dump that hangs, doing nothing
+        olderCluster()
+        val hanging = binariesWith("pg_dump", "sleep 600 & echo \$! > ${dataDir.resolve("sleep.pid")}; wait")
+        val options = EmbeddedPostgres.Options(stall = java.time.Duration.ofSeconds(2))
+
+        // When the app starts on it
+        val refused = refused(postgres(options, hanging))
+
+        // Then the upgrade failed with its own code and its log's path, saying the tool made no progress
+        assertThat(refused.exitCode).isEqualTo(EmbeddedPostgres.EXIT_UPGRADE_FAILED)
+        assertThat(refused.message).contains("${home.resolve("upgrade.log")}", "pg_dump made no progress")
+        // And the tool and what it started are stopped, and the old data is untouched
+        val sleep = dataDir.resolve("sleep.pid").readText().trim().toLong()
+        assertThat(ProcessHandle.of(sleep).map { it.isAlive }.orElse(false)).isFalse()
+        assertUntouched()
+    }
+
+    @Test
+    fun `a restore that fails ends the upgrade with its log's path, the old data untouched and nothing left behind`() {
+        // Given the previous major's cluster with a table granted to a role of its own, which the upgrade doesn't carry
+        olderCluster()
+        val previous = EmbeddedPostgres(PREVIOUS_BINARIES, home).start()
+        DriverManager.getConnection(previous.url, previous.username, previous.password).use {
+            it.createStatement().execute("CREATE ROLE reporter; GRANT SELECT ON upgrade_check TO reporter")
+        }
+        previous.stop()
+
+        // When the app starts on it
+        val refused = refused()
+
+        // Then the upgrade failed with its own code, its log saying why, and the old data is untouched
+        val log = home.resolve("upgrade.log")
+        assertThat(refused.exitCode).isEqualTo(EmbeddedPostgres.EXIT_UPGRADE_FAILED)
+        assertThat(refused.message).contains("$log", "untouched")
+        assertThat(log.readText()).contains("role \"reporter\" does not exist")
+        assertUntouched()
+    }
+
+    @Test
+    fun `a restored cluster whose rows differ from the old one's is never swapped in`() {
+        // Given the previous major's cluster, and a restore that loses a row before it is checked
+        olderCluster()
+        val losing = postgres(checkpoint = { stage, server ->
+            if (stage == UpgradeStage.RESTORED) {
+                DriverManager.getConnection(server!!.url, server.username, server.password).use {
+                    it.createStatement().execute("DELETE FROM upgrade_check WHERE id = 1")
+                }
+            }
+        })
+
+        // When the app starts on it
+        val refused = refused(losing)
+
+        // Then the upgrade failed, naming the table, and the old data is untouched
+        assertThat(refused.exitCode).isEqualTo(EmbeddedPostgres.EXIT_UPGRADE_FAILED)
+        assertThat(refused.message).contains("upgrade_check")
+        assertUntouched()
+    }
+
+    /** The cluster the previous major made, copied into [home]. */
+    private fun olderCluster() {
+        Files.createDirectories(dataDir)
+        val copy = ProcessBuilder("cp", "-a", FIXTURE_HOME.toString(), home.toString()).inheritIO().start()
+        assertThat(copy.waitFor()).isZero()
+    }
+
+    /** That the previous major's cluster is still in data/, as it was, with nothing of an upgrade left. */
+    private fun assertUntouched() {
+        assertThat(home.resolve("data/PG_VERSION").readText().trim()).isEqualTo("$PREVIOUS")
+        assertThat(home.listDirectoryEntries("data.pg*")).isEmpty()
+        assertThat(home.resolve("upgrade")).doesNotExist()
+        val server = EmbeddedPostgres(PREVIOUS_BINARIES, home).start()
+        try {
+            assertThat(snapshot(server).filterKeys { it != "upgrade_check" })
+                .isEqualTo(FIXTURE.filterKeys { it != "upgrade_check" })
+        } finally {
+            server.stop()
+        }
+    }
+
+    /** A copy of the bundled binaries, hard-linked, whose [tool] is a shell script running [script]. */
+    private fun binariesWith(tool: String, script: String): Path {
+        val copy = dataDir.resolve("binaries")
+        Files.createDirectories(dataDir)
+        assertThat(ProcessBuilder("cp", "-al", BINARIES.toString(), copy.toString()).start().waitFor()).isZero()
+        val file = copy.resolve("bin/$tool")
+        Files.delete(file)
+        Files.writeString(file, "#!/bin/sh\n$script\n")
+        file.toFile().setExecutable(true)
+        return copy
+    }
+
+    /** The app dying: every server it started killed at once, and the start abandoned. */
+    private fun die(): Nothing {
+        spawned.flatMap { listOf(it) + it.descendants().toList() }.forEach { process ->
+            process.destroyForcibly()
+            runCatching { process.onExit().get(KILL_SECONDS, TimeUnit.SECONDS) }
+        }
+        throw Died()
+    }
+
+    /** What the app dying throws: an Error, as no failure of the upgrade's own is, so nothing handles it. */
+    private class Died : Error("the app died")
+
+    companion object {
+        private val BINARIES = binaries("APP_POSTGRES_BINARIES")
+        private val PREVIOUS_BINARIES = binaries("APP_POSTGRES_PREVIOUS_BINARIES")
+        private val BUNDLED = majorOf(BINARIES)
+        private val PREVIOUS = majorOf(PREVIOUS_BINARIES)
+        private const val DATA_DIR = "app.data-dir"
+        private const val DEFAULT_DATA_DIR = "build/test-data/default"
+        private const val ONE_MB = 1L shl 20
+        private const val KILL_SECONDS = 10L
+        private const val ROWS = 500
+        private const val HEARTBEAT_MS = 50L
+
+        /** The room an upgrade needs for the cluster alone: three times its size and 64 MB (skrymer-ai ADR 0038). */
+        private const val ROOM_PER_BYTE = 3L
+        private const val SLACK_MB = 64L
+
+        private lateinit var FIXTURE_HOME: Path
+        private lateinit var FIXTURE: Map<String, List<String>>
+
+        /**
+         * Makes the previous major's cluster once: started from its binaries, as the app before the
+         * update started it, which keeps its runtime beside it; migrated by the app's own Flyway; then
+         * given rows of every kind and an API key.
+         */
+        @BeforeAll
+        @JvmStatic
+        fun makeOlderCluster() {
+            FIXTURE_HOME = Path.of(System.getProperty(DATA_DIR, DEFAULT_DATA_DIR))
+                .resolve("upgrade-fixture-${UUID.randomUUID()}").toAbsolutePath()
+            val server = EmbeddedPostgres(PREVIOUS_BINARIES, FIXTURE_HOME).start()
+            try {
+                Flyway.configure().dataSource(server.url, server.username, server.password).load().migrate()
+                DriverManager.getConnection(server.url, server.username, server.password).use {
+                    it.createStatement().execute(
+                        """
+                        CREATE TABLE upgrade_check (
+                            id BIGINT GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+                            name TEXT NOT NULL,
+                            details JSONB NOT NULL,
+                            payload BYTEA NOT NULL,
+                            at TIMESTAMPTZ NOT NULL
+                        );
+                        INSERT INTO upgrade_check (name, details, payload, at)
+                        SELECT 'row ' || n || ' ✓ ø', jsonb_build_object('n', n, 'tags', jsonb_build_array('a', n)),
+                               decode(md5(n::text), 'hex'),
+                               timestamptz '2026-12-13 10:00:00+00' + n * interval '1 minute'
+                        FROM generate_series(1, $ROWS) n;
+                        INSERT INTO api_key (id, prefix, sha256, created_at)
+                        VALUES (1, 'sk_upgrd', 'a1b2c3', '2026-12-13T10:00:00Z');
+                        ALTER DATABASE postgres SET statement_timeout = '5min';
+                        ALTER DATABASE postgres SET search_path = "${'$'}user", public, "it's ""odd"" one";
+                        ALTER ROLE app SET work_mem = '8MB';
+                        ALTER ROLE app IN DATABASE postgres SET lock_timeout = '30s';
+                        """.trimIndent(),
+                    )
+                }
+                FIXTURE = snapshot(server)
+            } finally {
+                server.stop()
+            }
+        }
+
+        private fun binaries(variable: String) =
+            Path.of(System.getenv(variable) ?: error("run the tests through Gradle, which names $variable"))
+
+        /** The major version of the server in [binaries], from `postgres --version`. */
+        private fun majorOf(binaries: Path): Int {
+            val version = ProcessBuilder(binaries.resolve("bin/postgres").toString(), "--version").start()
+                .inputStream.bufferedReader().readText()
+            return Regex("""\(PostgreSQL\) (\d+)""").find(version)!!.groupValues[1].toInt()
+        }
+
+        /**
+     * Every row of the test's table, the API key's and Flyway's history, each as text, by table, and
+     * the settings of the database and its user.
+     */
+        private fun snapshot(server: EmbeddedPostgres.Server): Map<String, List<String>> =
+            DriverManager.getConnection(server.url, server.username, server.password).use { connection ->
+                mapOf(
+                    "upgrade_check" to "SELECT id, name, details, payload, at FROM upgrade_check ORDER BY id",
+                    "api_key" to "SELECT id, prefix, sha256, created_at FROM api_key ORDER BY id",
+                    "flyway_schema_history" to
+                        "SELECT installed_rank, version, description, script, checksum, installed_on, success " +
+                        "FROM flyway_schema_history ORDER BY installed_rank",
+                    "settings" to
+                        "SELECT coalesce(r.rolname, ''), coalesce(d.datname, ''), s.setconfig::text " +
+                        "FROM pg_db_role_setting s LEFT JOIN pg_roles r ON r.oid = s.setrole " +
+                        "LEFT JOIN pg_database d ON d.oid = s.setdatabase ORDER BY 1, 2",
+                ).mapValues { (_, query) ->
+                    connection.createStatement().executeQuery(query).use { rows ->
+                        buildList {
+                            while (rows.next()) {
+                                add((1..rows.metaData.columnCount).joinToString("|") { rows.getString(it) })
+                            }
+                        }
+                    }
+                }
+            }
+    }
+}
+SCAFFOLD_EOF
+cat > desktop/README.md <<'SCAFFOLD_EOF'
+# The desktop shell
+
+Electron around the React SPA in `../frontend`, with the Spring Boot backend in `../backend` as its child process (skrymer-ai ADR 0031).
+
+## Running it
+
+- `just up` runs the SPA's Vite dev server, the backend under bootRun, and this shell attached to both.
+- `just desktop-built` builds and packages every part, then runs the packaged app as it ships: the shell spawns the backend on the bundled runtime and stops it on quit.
+- `pnpm test` runs the unit tests; `pnpm test:e2e` packages the app and drives it with Playwright, under `xvfb-run` on a Linux machine with no display.
+- `DESKTOP_E2E_EXECUTABLE=<executable> pnpm test:e2e` drives another packaged app, such as an installed one, as it is: nothing is built, a link to the executable is followed to find its resources, and no test changes the app's files, so a read-only install works. The crash test runs on a copy of the backend in its own temporary folder.
+- `pnpm package` packages the app into `dist/linux-unpacked`, then builds the AppImage and the deb from it in `dist/` (see below). `--dir` stops at the packed app; `--prepackaged` builds the installers alone, from the app `pnpm test:e2e` packed.
+- `pnpm smoke` drives the end-to-end tests against the AppImage, extracted, and the deb: installed on CI, where sudo asks no password, else extracted. Its arguments go to Playwright, such as `--grep`.
+- After `pnpm package --dir`, `pnpm startup` times the backend's start with the AOT cache, demanded with `-XX:AOTMode=on` so a rejected cache fails, and without.
+- The app is packaged for Linux only. Elsewhere, such as on a developer's Mac, `just desktop-built` and `pnpm test:e2e` run the unpackaged built app, spawning the backend's jar on the JDK in `JAVA_HOME` or on the PATH, and say so; the tests of the bundled runtime are skipped there, and `pnpm startup` refuses.
+
+## The packaged app
+
+The packaged app needs no Java on the machine (skrymer-ai ADR 0032). `pnpm package` builds the SPA, the boot jar and the shell, then `scripts/bundle.ts` stages `bundle/`, and electron-builder (`electron-builder.yml`) copies it into the app's resources:
+
+| In `resources/` | What it is                                                                                                                                                 |
+| --------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `runtime/`      | A Java 25 runtime, jlinked from Temurin to the modules jdeps finds the backend needs, plus a floor of modules it misses (`FLOOR` in `scripts/runtime.ts`). |
+| `backend/`      | The boot jar extracted: `app.jar`, its libraries in `lib/`, and `app.aot`, the JVM AOT cache.                                                              |
+| `frontend/`     | The built SPA, which app:// serves.                                                                                                                        |
+| `postgres/`     | The PostgreSQL the backend runs its database from: the server, `initdb`, `pg_dump` and `pg_restore`, their libraries, and their licences (see below).      |
+
+electron-builder's `afterPack` hook, `scripts/after-pack.ts`, trains `app.aot` inside the packed app, on the bundled runtime, then starts the app on it with `-XX:AOTMode=on`, failing the build if the cache can't be used. The packaged shell runs `resources/runtime/bin/java -XX:AOTCache=resources/backend/app.aot -jar resources/backend/app.jar`, never `JAVA_HOME` or the PATH, and starts without the cache, only slower, if it is missing. A missing runtime or jar shows the failure window, saying to reinstall; a runtime that is there but can't be run says to reinstall or check it is executable, and a missing jar `DESKTOP_BACKEND_JAR` named names the variable.
+
+The runtime is linked from JDK 25 only: JDK 26's jlinked runtime can't load its own AOT cache. A library that needs a JDK module only by reflection fails at runtime with a `ClassNotFoundException` or `NoClassDefFoundError` for a `java.*` or `jdk.*` class; add that module to `FLOOR`, saying why. The floor already holds the modules found only through a service, which jdeps never names: `jdk.localedata`, for dates and numbers in the user's language, and `jdk.charsets`.
+
+## The installers
+
+`pnpm package` builds two, named for the version in `package.json`:
+
+- **The AppImage**, `dist/<productName>-<version>.AppImage`, runs on any Linux once it is executable: `chmod +x shop-0.1.0.AppImage && ./shop-0.1.0.AppImage`. Its runtime is the static one (`toolsets` in `electron-builder.yml`), so libfuse2 isn't needed, only FUSE itself. Where AppArmor restricts unprivileged user namespaces (Ubuntu 24.04), the AppImage's launcher finds Chromium's sandbox can't start and runs the app with `--no-sandbox`: it runs, unsandboxed. Install the deb to keep the sandbox there.
+- **The deb**, `dist/<name>_<version>_amd64.deb`, for Debian and Ubuntu: `sudo apt install ./shop-desktop_0.1.0_amd64.deb`. It installs the app in `/opt/<productName>/`, links it onto the PATH, and, where AppArmor is there, an AppArmor profile that lets its sandbox start. `sudo apt remove shop-desktop` uninstalls it. Its description, author and homepage come from `package.json`: set the author's email if the wizard left `set-your-email@example.com`.
+
+The AOT cache is trained in `dist/linux-unpacked` and holds the jars' modification times, which the JVM checks before using it. The installers are built from that folder, the AppImage's files hard-linked into its stage so they keep their times (`scripts/installers.ts`); `pnpm smoke` proves each still starts with the cache.
+
+## Cutting a release
+
+The `skrymer-ai release` workflow (`.github/workflows/skrymer-ai.release.yml`, which setup writes) builds both installers on a `v` tag and attaches them to a GitHub release:
+
+1. Bump `version` in `package.json` (say to `0.2.0`), commit and push.
+2. Tag that commit `v0.2.0`, and push the tag: `git tag v0.2.0 && git push origin v0.2.0`.
+
+The workflow fails if the tag isn't the version with a `v` before it. In a repo holding more than this project, setup writes it as `skrymer-ai-<folder>.release.yml`, and the tag carries the folder's slug and a slash first: `apps__desktop/v0.2.0` for a project in `apps/desktop`. Run it by hand (Actions, `skrymer-ai release`, Run workflow) to build the installers as artifacts without releasing them. The installers aren't signed and the app doesn't update itself yet.
+
+## How the shell finds the backend
+
+The renderer calls the backend at the relative `/api`. In dev, Vite's proxy forwards it; in the built app, the shell serves the SPA from `app://app` and forwards `/api/*` to `http://127.0.0.1:<port>/api/*`. The port is in `src/main/port.ts`, and the backend binds `127.0.0.1` only.
+
+The environment overrides each setting:
+
+| Variable               | Default                                                                             | What it sets                                                                                                                                       |
+| ---------------------- | ----------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `DESKTOP_BACKEND`      | `spawn`                                                                             | `attach` connects to a backend already running (what `pnpm dev` sets); `spawn` starts `java -jar` and stops it on quit. A built app always spawns. |
+| `DESKTOP_DEV_URL`      | `http://localhost:5173`                                                             | The SPA's dev server, in attach mode.                                                                                                              |
+| `DESKTOP_BACKEND_PORT` | `src/main/port.ts`                                                                  | The backend's port on 127.0.0.1.                                                                                                                   |
+| `DESKTOP_DATA_DIR`     | `<userData>/data`                                                                   | The folder of the backend's data: its PostgreSQL cluster, in `postgres/`.                                                                          |
+| `DESKTOP_POSTGRES_DIR` | `../backend/build/postgresql`, or `resources/postgres` packaged                     | The PostgreSQL binaries the backend runs its database from.                                                                                        |
+| `DESKTOP_BACKEND_JAR`  | `../backend/build/libs` (its boot jar), or `resources/backend/app.jar` packaged     | The jar spawn mode runs. A packaged app runs another jar without the AOT cache, which was trained on its own.                                      |
+| `DESKTOP_FRONTEND_DIR` | `../frontend/dist`, or `resources/frontend` packaged                                | The built SPA app:// serves.                                                                                                                       |
+| `JAVA_HOME`            | `java` on the PATH                                                                  | The JDK spawn mode runs the jar on, unpackaged. A packaged app ignores it, and runs `resources/runtime/bin/java`.                                  |
+| `DESKTOP_LOG_DIR`      | Electron's logs folder: `~/Library/Logs/<app>` on macOS, `<userData>/logs` on Linux | Where `backend.log` and `desktop.log` go.                                                                                                          |
+
+## Who may call the API
+
+Binding to `127.0.0.1` keeps the network out, but not the browser's pages or the other programs on this computer, so the backend checks every request itself (`backend/src/main/kotlin/<package>/localapi/`, skrymer-ai ADR 0034):
+
+- **Host.** A request must be for `127.0.0.1:<port>` or `localhost:<port>`; any other is answered `421 Misdirected Request`. A web page that rebinds its own DNS name to `127.0.0.1` still sends its own name, so this is what stops DNS rebinding.
+- **Origin.** A request naming an origin must come from `app://app` (or, under the dev profile, the Vite dev server); any other, a preflight included, is answered `403`. Scripts send no origin. There is no CORS configuration: no page of another origin may call the API.
+- **A credential.** Every `/api` path, health included, needs `Authorization: Bearer <credential>`: one of the shell's tokens or the API key, else `401`. A new endpoint is protected without a line of configuration.
+
+The shell makes two new 256-bit tokens each time it spawns the backend and passes them in the backend's environment (`APP_LOCALAPI_UITOKEN`, `APP_LOCALAPI_SHELLTOKEN`), never on the command line, where `ps` shows it. Environment variables outrank every properties file, so no profile can replace them, and the shell passes on no `SPRING_*` variable. It adds the **UI token** to each `/api` call it forwards for the renderer, which never sees it. The **shell token** goes only on the main process's own calls, and only it reaches the API key's endpoints (`/api/auth/**`), which the shell never forwards either.
+
+The backend's tests send their requests through `localCaller()` (`backend/src/test/kotlin/<package>/localapi/LocalCaller.kt`), which gives them the loopback Host and a test token. A test answered `421` or `401` is missing it; never loosen the checks to make one pass.
+
+In dev the tokens are fixed and no secret: the SPA's Vite proxy adds `dev-ui-token-not-a-secret`, the shell sends `dev-shell-token-not-a-secret` for its own calls in attach mode, and only the backend's dev profile (`backend/src/main/resources/config/application-dev.properties`) accepts them, so `just up` works as before. A packaged backend never runs the dev profile, and its jar leaves the file out. Attached to a backend on another port, or a Vite server on another origin, change the profile, the proxy and `DESKTOP_DEV_URL` together.
+
+The **API key** is for scripts and other programs. There's none until you make one, so the API is closed to them by default: choose **Settings ▸ API key…**, then **Generate**. The key is shown once, there; **Copy** puts it on the clipboard. The backend keeps only its SHA-256 and its first 12 characters, which the window shows afterwards to name it. **Regenerate** asks you to confirm, then replaces it, and the old key stops working at once. A script calls the API with it:
+
+```sh
+curl -H "Authorization: Bearer $API_KEY" http://127.0.0.1:<port>/api/actuator/health
+```
+
+or, from Node:
+
+```js
+const response = await fetch("http://127.0.0.1:<port>/api/actuator/health", {
+  headers: { Authorization: `Bearer ${process.env.API_KEY}` },
+})
+console.log(response.status, await response.json())
+```
+
+Never `permitAll` a path, add a CORS configuration, or widen the hosts and origins the backend accepts: a new client brings the key.
+
+## Letting an AI agent call the app
+
+Beside REST, the backend serves [MCP](https://modelcontextprotocol.io/specification/2025-11-25/basic/transports) at `/mcp` over streamable HTTP, the 2025-11-25 revision's transport, which newer clients fall back to, so an agent such as Claude Code can call the app's tools while it runs (skrymer-ai ADR 0036). Only the API key reaches it, behind the same Host and Origin checks: the shell's tokens are refused, and the shell forwards nothing outside `/api`, so the renderer never calls it. Generate a key in **Settings ▸ API key…**, then add the server to Claude Code, with the port from `src/main/port.ts`:
+
+```sh
+claude mcp add --transport http <name> http://127.0.0.1:<port>/mcp --header "Authorization: Bearer <key>"
+```
+
+The app must be running for the agent to reach it. Regenerating the key closes the agents' open sessions, and the old key is refused from then on. `claude mcp add` refuses a name it already has and has no option to overwrite it, so remove the server and add it again with the new key (pass `--scope` to both if you added it with one, [Claude Code's MCP docs](https://code.claude.com/docs/en/mcp)):
+
+```sh
+claude mcp remove <name>
+claude mcp add --transport http <name> http://127.0.0.1:<port>/mcp --header "Authorization: Bearer <new key>"
+```
+
+The example tool, `greet`, calls the same service as `GET /api/greetings` (`backend/src/main/kotlin/<package>/greeting/`). A new tool is an `@McpTool` method on a component beside the REST controllers, calling the same service, never a second way into the domain. There is no stdio server: an agent would start a second backend, and two backends would open the same data.
+
+## The database
+
+The backend keeps its data in PostgreSQL 18, which it runs itself: no server to install, and no container (skrymer-ai ADR 0037). As it starts, before any connection, it starts `postgres` as its own child process, from the binaries in `resources/postgres` (`DESKTOP_POSTGRES_DIR`), on the cluster in `<data folder>/postgres/data`, made with `initdb` on the first start. The server listens on `127.0.0.1` alone, on a free port, with no Unix socket, and every connection needs the password generated with the cluster, in `<data folder>/postgres/password`, which only you can read. The backend stops it with a fast shutdown once its connections have closed, and the shell sends whatever is left of the backend's processes `SIGTERM` once Java has exited, so a crashed backend leaves no server running. A server a crash left behind is stopped on the next start; one another running copy of the app serves is refused.
+
+- **Never `pg_ctl`.** It starts a server of its own that outlives the app. The backend starts `postgres` itself, and its log of the current run is `<data folder>/postgres/postgres.log`.
+- **Linux on glibc 2.36 or newer**, such as Debian 12, Ubuntu 24.04 or Fedora 37: the binaries are [theseus-rs's portable build](https://github.com/theseus-rs/postgresql-binaries), made on Debian 12, and the shell says so before it starts on an older one.
+- **Never touch `data`, `runtime` or `upgrade` in `<data folder>/postgres` by hand.** `runtime/<major>` is the copy of this version's server that a later version of the app reads your data with to upgrade it; the rest is the cluster and an upgrade's work.
+- **Backup and restore** aren't there yet: they come through `pg_dump` and `pg_restore`, which the app ships for them. Until then, quit the app and copy the data folder.
+- **Licences.** `resources/postgres` holds PostgreSQL's `COPYRIGHT`, the build's `LICENSE`, and the Debian copyright files of the libraries it ships in `dependency-notices/`. The build leaves out `psql`, which links GNU readline, and PL/Python, which loads libpython.
+
+### When an update brings a new major version of PostgreSQL
+
+Your data is upgraded on the first start of the new version, behind a splash that says "Upgrading your data to PostgreSQL N…" (skrymer-ai ADR 0038). The backend starts the old version's server from `runtime/<old major>`, dumps your data with the new `pg_dump`, restores it into a new cluster with `pg_restore` in one transaction, carries the database's settings (`ALTER DATABASE … SET`, `ALTER ROLE … SET`), checks every table's row count, the sequences, Flyway's history and those settings match, and only then swaps the new cluster in, keeping the old one as `data.pg<old major>-<time>`. The old data and its server are deleted once a later start is fully up; a start that fails first keeps them. The upgrade's log is `<data folder>/postgres/upgrade.log`.
+
+- **Your old data is never changed.** If the app is killed mid-upgrade, the next start finishes or redoes it. If the upgrade fails, the failure window says so with the log's path, and restarting tries again.
+- **A step that hangs is stopped.** If `pg_dump` or `pg_restore` makes no progress for three minutes, the upgrade stops it and fails as above; the splash waits only while the backend keeps saying it is upgrading.
+- **One copy of the app at a time.** A second backend on the same data folder is refused, and the failure window says to close the other one.
+- **It needs room**: about three times your data's size plus 71 MB for the copy of the new PostgreSQL, free on the same disk. With less, the failure window says how much is needed, and your data is untouched.
+- **Any skipped versions are fine**: one upgrade brings data from any version of the app on PostgreSQL 18 or later.
+- **A newer major's data**, as you find it running an older version of the app, can't be read: the backend refuses it, the failure window says to run the version that made it, and the data is left as it was.
+
+To bump the major the app ships, change the pinned binaries in `build.gradle.kts` (`postgresqlBinaries`) and move the old pin to `previousPostgresqlBinaries`, whose tests prove the upgrade from it; nothing else changes.
+
+The backend is built, run and tested on x86_64 Linux alone: the binaries are built for nothing else, and the build says so elsewhere. The backend's build downloads the binaries once into Gradle's cache, checked against their pinned SHA-256, into `backend/build/postgresql`, which bootRun, the tests and jOOQ's code generation run from too.
+
+## When something goes wrong
+
+A splash shows until the backend is healthy. If it can't start (its port is taken, Java or its jar is missing, its database can't start, its data can't be upgraded or is a newer major version's, it exits, or it isn't healthy within two minutes) or it stops later, the shell shows its failure window: the reason, what to do about it, the backend's last log lines, the full log's path, and Restart and Quit. Restart starts the backend again behind the splash; nothing restarts on its own.
+The backend's output goes to `backend.log`, and the shell's own events to `desktop.log`, both in the log folder above. Each file is moved aside once it reaches 5 MB, as `.1` and `.2`, so three of each are kept. Writes are held for at most 250 ms and flushed when the shell quits or crashes. In attach mode the backend's output stays in the `just up` terminal, and the failure window says so.
+
+The failure page runs no script. Its preload wires the two buttons to two IPC messages, and the main process acts on one only when it comes from the failure window, at its own `app://failure` origin. The API key window is built the same way, at `app://api-key`.
+
+## The sandbox
+
+Every window is sandboxed, context-isolated, without Node, under a Content Security Policy of its own origin only. On a Linux machine where AppArmor restricts unprivileged user namespaces (Ubuntu 23.10 on) and Electron's `chrome-sandbox` isn't setuid root, Chromium's sandbox can't start, so the scripts pass `--no-sandbox` there, never on CI, whose job lifts the restriction instead.
+SCAFFOLD_EOF
+cat > CLAUDE.md <<'SCAFFOLD_EOF'
+# Initech
+
+A desktop app: the React SPA in frontend/, the Spring Boot backend in backend/, and the Electron shell in desktop/.
+SCAFFOLD_EOF

@@ -44,3 +44,12 @@ ${style}
 ${body}
 </html>
 `
+
+/**
+ * The splash the app shows while it starts, as a data URL: the app's [name] and what it is [doing],
+ * escaped, centred, with no script and nothing fetched.
+ */
+export const splashUrl = (name: string, doing: string) =>
+  `data:text/html;charset=utf-8,${encodeURIComponent(
+    `<!doctype html><meta charset="utf-8"><meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'"><title>${escapeHtml(name)}</title><style>html{height:100%;display:grid;place-items:center;font:16px system-ui;background:#fafafa;color:#333}</style><p>${escapeHtml(doing)}</p>`
+  )}`

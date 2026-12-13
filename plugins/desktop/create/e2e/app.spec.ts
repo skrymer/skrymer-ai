@@ -663,7 +663,9 @@ test("an agent with the API key lists the app's MCP tools and calls one, getting
       return response.status
     })
     // A round trip after it, so the stream is open on the server before the quit.
-    expect((await mcp({ id: 4, method: "ping" }, key, session)).status).toBe(200)
+    expect((await mcp({ id: 4, method: "ping" }, key, session)).status).toBe(
+      200
+    )
     const quitting = Date.now()
     await app.close()
     quit = true
@@ -876,28 +878,126 @@ test("the backend runs its PostgreSQL from the binaries the app ships, as its ow
   }
 })
 
-test("data another major version of PostgreSQL made shows the failure window saying so, and leaves the data alone", async () => {
-  // Given a data folder whose cluster PostgreSQL 17 made
+test("data a newer major version of PostgreSQL made, as a downgraded app finds it, shows the failure window saying so, and leaves the data alone", async () => {
+  // Given a data folder whose cluster a PostgreSQL newer than the app's made
   const dirs = folders()
   const cluster = join(dirs.dataDir, "postgres", "data")
   mkdirSync(cluster, { recursive: true })
-  writeFileSync(join(cluster, "PG_VERSION"), "17\n")
+  writeFileSync(join(cluster, "PG_VERSION"), "99\n")
   const app = await launch(dirs)
   try {
     // When the app starts
     const page = await failureWindow(app)
 
-    // Then the failure window names the other major and says to run the app that made the data, which is untouched
+    // Then the failure window says the app can't read the data and to run the app that made it, which is untouched
     await expect(page.locator("#reason")).toContainText(
-      "another major version of PostgreSQL"
+      "a version of PostgreSQL this version of the app can't read"
     )
     await expect(page.locator("#hint")).toContainText(
       "Run the version of the app that made the data"
     )
-    await expect(page.locator("pre")).toContainText("made by PostgreSQL 17")
-    expect(readFileSync(join(cluster, "PG_VERSION"), "utf8")).toBe("17\n")
+    await expect(page.locator("pre")).toContainText("made by PostgreSQL 99")
+    expect(readFileSync(join(cluster, "PG_VERSION"), "utf8")).toBe("99\n")
   } finally {
     await app.close()
+    dirs.remove()
+  }
+})
+
+/** The major version of the PostgreSQL in [binaries], such as 18. */
+const majorOf = (binaries: string) =>
+  /\(PostgreSQL\) (\d+)/.exec(
+    execFileSync(join(binaries, "bin", "postgres"), ["--version"], {
+      encoding: "utf8",
+    })
+  )![1]!
+
+/** The PostgreSQL major before the app's, which the backend's build downloads for this test. */
+const previousBinaries = join(
+  root,
+  "..",
+  "backend",
+  "build",
+  "postgresql-previous"
+)
+
+/** Generates an API key through Settings ▸ API key… in [app], and returns it. */
+async function generateKey(app: ElectronApplication): Promise<string> {
+  await app.evaluate(({ Menu }) =>
+    Menu.getApplicationMenu()?.getMenuItemById("api-key")?.click()
+  )
+  const keys = await windowAt(app, "app://api-key/")
+  await expect(keys.locator("#status")).toContainText("no API key")
+  await keys.getByRole("button", { name: "Generate" }).click()
+  await expect(keys.locator("#key")).toHaveText(/^api_[\w-]{43}$/)
+  return (await keys.locator("#key").textContent())!
+}
+
+test("an update that brings a new major version of PostgreSQL upgrades the data behind the splash, keeping it all, and the old data goes on the start after", async () => {
+  onlyLinux("the bundled PostgreSQL is Linux's")
+  test.skip(
+    !existsSync(join(previousBinaries, "bin", "postgres")),
+    `the previous major's PostgreSQL isn't in ${previousBinaries}: scripts/e2e.ts downloads it only when it builds the app, on x86_64 Linux`
+  )
+  // Given data the app made on the previous major's PostgreSQL, with an API key, as the app before an update left it
+  const dirs = folders()
+  const previous = majorOf(previousBinaries)
+  const bundled = majorOf(postgresBinaries())
+  const home = join(dirs.dataDir, "postgres")
+  const before = await launch(dirs, { DESKTOP_POSTGRES_DIR: previousBinaries })
+  let key: string
+  try {
+    await mainWindow(before)
+    key = await generateKey(before)
+  } finally {
+    await before.close()
+  }
+  expect(readFileSync(join(home, "data", "PG_VERSION"), "utf8").trim()).toBe(
+    previous
+  )
+
+  try {
+    // When the updated app, on its own PostgreSQL, starts on it
+    const updated = await launch(dirs)
+    try {
+      await mainWindow(updated)
+
+      // Then the splash said it was upgrading the data, the cluster is the new major's, and the key still works
+      expect(readFileSync(join(dirs.logDir, "desktop.log"), "utf8")).toContain(
+        `Upgrading your data to PostgreSQL ${bundled}…`
+      )
+      expect(
+        readFileSync(join(home, "data", "PG_VERSION"), "utf8").trim()
+      ).toBe(bundled)
+      expect(await scriptStatus(key)).toBe(200)
+      // And the old data and the old PostgreSQL are kept, for this start
+      expect(
+        readdirSync(home).filter((name) =>
+          name.startsWith(`data.pg${previous}-`)
+        )
+      ).toHaveLength(1)
+      expect(existsSync(join(home, "runtime", previous))).toBe(true)
+    } finally {
+      await updated.close()
+    }
+
+    // When the app starts again
+    const again = await launch(dirs)
+    try {
+      await mainWindow(again)
+
+      // Then the old data and the old PostgreSQL are gone once it is fully up, and the key still works
+      await expect
+        .poll(() =>
+          readdirSync(home).filter((name) => name.startsWith("data.pg"))
+        )
+        .toEqual([])
+      await expect.poll(() => readdirSync(join(home, "runtime"))).toEqual([bundled])
+      expect(await scriptStatus(key)).toBe(200)
+    } finally {
+      await again.close()
+    }
+  } finally {
     dirs.remove()
   }
 })

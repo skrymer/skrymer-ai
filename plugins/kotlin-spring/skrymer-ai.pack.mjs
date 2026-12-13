@@ -1575,23 +1575,43 @@ export const POSTGRESQL_BINARIES = {
 }
 
 /**
+ * The major the app shipped before [POSTGRESQL_BINARIES]'s, which the upgrade's tests make a cluster
+ * with and upgrade (ADR 0038): its newest release, for the same machine. It is no pin of the
+ * scaffold's, which the weekly check would move to the newest major: bumping the pin to a new major
+ * moves the old pin here, so the upgrade from what users run now stays tested.
+ */
+export const PREVIOUS_POSTGRESQL_BINARIES = {
+  version: '17.12.0',
+  asset: 'postgresql-17.12.0-x86_64-unknown-linux-gnu.tar.gz',
+  sha256: 'af316b6e42266ec0a153bdc9194e0b1b5f12c9ce4f0b13d9a96dfca77d9aaecc',
+}
+
+/** The download URL of the theseus-rs [release]. */
+const theseusUrl = ({ version, asset }) => `https://github.com/${POSTGRESQL_BINARIES.repository}/releases/download/${version}/${asset}`
+
+/**
  * The Gradle part of an app in [pkg] on an embedded PostgreSQL: the task downloading and trimming the
  * pinned binaries, jOOQ's code generation on a throwaway cluster from them, and bootRun and the tests
  * running on them (see the template's comments), then the part every codegen block shares.
  */
 const embeddedPostgresBuild = (pkg) => `${readFileSync(new URL('embedded-postgres/build.gradle.kts', import.meta.url), 'utf8')
   .replaceAll('{{package}}', pkg)
-  .replaceAll('{{binaries}}', `https://github.com/${POSTGRESQL_BINARIES.repository}/releases/download/${POSTGRESQL_BINARIES.version}/${POSTGRESQL_BINARIES.asset}`)
+  .replaceAll('{{binaries}}', theseusUrl(POSTGRESQL_BINARIES))
   .replaceAll('{{sha256}}', POSTGRESQL_BINARIES.sha256)
+  .replaceAll('{{previousBinaries}}', theseusUrl(PREVIOUS_POSTGRESQL_BINARIES))
+  .replaceAll('{{previousSha256}}', PREVIOUS_POSTGRESQL_BINARIES.sha256)
   .replaceAll('{{migrations}}', MIGRATION_DIR)
   .replaceAll('{{jooqSources}}', JOOQ_SOURCES)}
 ${JOOQ_SOURCE_SET}`
 
-/** The Kotlin of an app's embedded PostgreSQL, in its `database` package: the server, the context's hold on it and the hooks starting and stopping it. */
-const EMBEDDED_POSTGRES_SOURCES = ['EmbeddedPostgres.kt', 'Clusters.kt', 'EmbeddedPostgresEnvironment.kt', 'EmbeddedPostgresContext.kt']
+/**
+ * The Kotlin of an app's embedded PostgreSQL, in its `database` package: the server, the upgrade of a
+ * cluster an older major made, the context's hold on it and the hooks starting and stopping it.
+ */
+const EMBEDDED_POSTGRES_SOURCES = ['EmbeddedPostgres.kt', 'ClusterUpgrade.kt', 'Clusters.kt', 'EmbeddedPostgresEnvironment.kt', 'EmbeddedPostgresContext.kt']
 
-/** Its tests, on the binaries the app ships. */
-const EMBEDDED_POSTGRES_TESTS = ['EmbeddedPostgresTest.kt', 'ClustersTest.kt', 'EmbeddedPostgresContextTest.kt']
+/** Its tests, on the binaries the app ships, and the upgrade's on the previous major's too. */
+const EMBEDDED_POSTGRES_TESTS = ['EmbeddedPostgresTest.kt', 'ClusterUpgradeTest.kt', 'ClustersTest.kt', 'EmbeddedPostgresContextTest.kt']
 
 /**
  * The steps that keep an app in [pkg] on a PostgreSQL it runs itself (ADR 0037), with [source] the

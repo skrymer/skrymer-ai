@@ -65,7 +65,7 @@ import {
 import { lifecycle, type Running } from "./lifecycle.ts"
 import { LogTail, RotatingLog } from "./log.ts"
 import { menuTemplate } from "./menu.ts"
-import { PAGE_CSP } from "./page.ts"
+import { PAGE_CSP, splashUrl } from "./page.ts"
 import {
   APP_ORIGIN,
   SCHEME,
@@ -98,10 +98,6 @@ protocol.registerSchemesAsPrivileged([
     privileges: { standard: true, secure: true, supportFetchAPI: true },
   },
 ])
-
-const SPLASH = `data:text/html;charset=utf-8,${encodeURIComponent(
-  `<!doctype html><meta charset="utf-8"><meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'"><title>${app.getName()}</title><style>html{height:100%;display:grid;place-items:center;font:16px system-ui;background:#fafafa;color:#333}</style><p>Starting ${app.getName()}…</p>`
-)}`
 
 /** How many of the backend's last log lines the failure page shows. */
 const TAIL_LINES = 60
@@ -248,7 +244,7 @@ const preload = (name: string) =>
 const screens = {
   splash() {
     const next = window({ show: true, large: false })
-    void next.loadURL(SPLASH)
+    void next.loadURL(splashUrl(app.getName(), `Starting ${app.getName()}…`))
     windows.closeAllBut(null)
     windows.set("splash", next)
   },
@@ -1057,6 +1053,10 @@ type HealthWait = {
   progressMs?: number
   progress?: (elapsedMs: number) => void
   failed?: () => string | null
+  /** What the backend is busy with, such as upgrading its data, while it is, else null. */
+  busy?: () => string | null
+  /** Told each time the backend turns busy with something new, and with null once it no longer is. */
+  onBusy?: (what: string | null) => void
   fetch?: typeof globalThis.fetch
   /** The request's headers: the shell's token's, since health is behind a token as every /api path is. */
   headers?: Record<string, string>
@@ -1066,6 +1066,9 @@ type HealthWait = {
  * Resolves once [url] answers UP, asked with [headers], polling every [everyMs], each request dropped after
  * [requestMs]; says it is still waiting through [progress] every [progressMs]; rejects after
  * [timeoutMs], or as soon as [failed] names why it never will, such as the backend having exited.
+ * While [busy] names something the backend is doing, such as upgrading its data, which takes as
+ * long as the data is large, the deadline waits: it counts from when the backend was last busy, and
+ * [onBusy] is told each new thing it does, and when it is done.
  */
 export async function waitForHealth(
   url: string,
@@ -1076,15 +1079,23 @@ export async function waitForHealth(
     progressMs = 10_000,
     progress = () => {},
     failed = () => null,
+    busy = () => null,
+    onBusy = () => {},
     fetch = globalThis.fetch,
     headers = {},
   }: HealthWait = {}
 ): Promise<void> {
   const started = Date.now()
+  let deadlineFrom = started
   let said = started
+  let doing: string | null = null
   for (;;) {
     const why = failed()
     if (why) throw new Error(why)
+    const task = busy()
+    if (task !== null) deadlineFrom = Date.now()
+    if (task !== doing) onBusy(task)
+    doing = task
     try {
       const response = await fetch(url, {
         headers,
@@ -1095,9 +1106,9 @@ export async function waitForHealth(
       // Not listening yet, or not answering in time.
     }
     const now = Date.now()
-    if (now - started > timeoutMs)
+    if (now - deadlineFrom > timeoutMs)
       throw new Error(
-        `the backend gave no healthy answer at ${url} within ${timeoutMs / 1000}s`
+        `the backend gave no healthy answer at ${url} within ${timeoutMs / 1000}s${deadlineFrom > started ? " of its last being busy" : ""}`
       )
     if (now - said >= progressMs) {
       said = now
@@ -2611,6 +2622,15 @@ ${style}
 ${body}
 </html>
 `
+
+/**
+ * The splash the app shows while it starts, as a data URL: the app's [name] and what it is [doing],
+ * escaped, centred, with no script and nothing fetched.
+ */
+export const splashUrl = (name: string, doing: string) =>
+  `data:text/html;charset=utf-8,${encodeURIComponent(
+    `<!doctype html><meta charset="utf-8"><meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'"><title>${escapeHtml(name)}</title><style>html{height:100%;display:grid;place-items:center;font:16px system-ui;background:#fafafa;color:#333}</style><p>${escapeHtml(doing)}</p>`
+  )}`
 SCAFFOLD_EOF
 cat > desktop/src/main/windows.ts <<'SCAFFOLD_EOF'
 import { shownWindow } from "./lifecycle.ts"

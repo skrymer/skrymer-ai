@@ -9,6 +9,9 @@ import {
   databaseFailure,
   glibcFailure,
   glibcReader,
+  UPGRADE_HEARD_MS,
+  UPGRADING,
+  UpgradeWatch,
   // </postgres>
   healthUrl,
   healthWaitFor,
@@ -265,22 +268,100 @@ describe("stopping the backend", () => {
 
 // <postgres>
 describe("a backend whose database couldn't start", () => {
-  it("is told apart by its exit code: a PostgreSQL that couldn't start, or data another major version made", () => {
-    // Given the exit codes the backend ends with when its database can't start, and others
+  it("is told apart by its exit code: a PostgreSQL that couldn't start, an upgrade that failed or had no room, data another app holds, or data it can't read", () => {
+    // Given the exit codes the backend ends with when its database can't start, and others, and its data folder
 
     // When each is explained
-    const [unavailable, anotherMajor, other, signalled] = [69, 78, 1, null].map(
-      databaseFailure
-    )
+    const [
+      unavailable,
+      upgradeFailed,
+      noSpace,
+      inUse,
+      anotherMajor,
+      other,
+      signalled,
+    ] = [69, 70, 75, 73, 78, 1, null].map((code) => databaseFailure(code, "/d"))
 
-    // Then each of the two names the database and what to do, and any other code says nothing of it
+    // Then each names the database and what to do, and any other code says nothing of it
     expect(unavailable?.reason).toMatch(/PostgreSQL, couldn't start/)
     expect(unavailable?.hint).toMatch(/last log lines/)
-    expect(anotherMajor?.reason).toMatch(/another major version of PostgreSQL/)
+    expect(upgradeFailed?.reason).toMatch(
+      /upgrading the app's data to a new version of PostgreSQL failed/i
+    )
+    expect(upgradeFailed?.hint).toContain("/d/postgres/upgrade.log")
+    expect(upgradeFailed?.hint).toMatch(/data is untouched/)
+    expect(noSpace?.reason).toMatch(/not enough free disk space/i)
+    expect(noSpace?.hint).toMatch(/data is untouched/)
+    expect(inUse?.reason).toMatch(/another running copy of the app/i)
+    expect(inUse?.hint).toMatch(/Close it.*data is untouched/)
+    expect(anotherMajor?.reason).toMatch(
+      /version of PostgreSQL this version of the app can't read/
+    )
     expect(anotherMajor?.hint).toMatch(
       /Run the version of the app that made the data/
     )
     expect([other, signalled]).toEqual([null, null])
+  })
+})
+
+describe("an upgrade of the backend's data", () => {
+  const clock = () => {
+    const at = { ms: 1_000_000 }
+    return { at, now: () => at.ms }
+  }
+
+  it("is told by the backend's output, naming the major it upgrades to, however the line is split", () => {
+    // Given a backend saying, among its other lines, that it upgrades to PostgreSQL 19, the line split across chunks
+    const watch = new UpgradeWatch(clock().now)
+
+    // When the shell reads its output
+    watch.push("Starting Application\nskrymer-ai: upgrading-")
+    const halfway = watch.upgradingTo()
+    watch.push("postgres to=19\nmore output\n")
+
+    // Then it is upgrading to 19 once the whole line is in, and not before
+    expect(halfway).toBeNull()
+    expect(watch.upgradingTo()).toBe(19)
+  })
+
+  it("is over once the backend says it is done", () => {
+    // Given a backend that said it upgrades to PostgreSQL 19
+    const watch = new UpgradeWatch(clock().now)
+    watch.push(`${UPGRADING} to=19\n`)
+
+    // When it says it is done
+    watch.push(`${UPGRADING} done\n`)
+
+    // Then it is no longer upgrading
+    expect(watch.upgradingTo()).toBeNull()
+  })
+
+  it("is taken for one only while its heartbeats keep coming, so a backend gone quiet is waited on no longer", () => {
+    // Given a backend that said it upgrades to PostgreSQL 19
+    const { at, now } = clock()
+    const watch = new UpgradeWatch(now)
+    watch.push(`${UPGRADING} to=19\n`)
+
+    // When the heartbeat's allowance passes in silence, and then it beats again
+    at.ms += UPGRADE_HEARD_MS
+    const within = watch.upgradingTo()
+    at.ms += 1
+    const quiet = watch.upgradingTo()
+    watch.push(`${UPGRADING} to=19\n`)
+
+    // Then it was upgrading up to the allowance, not past it, and is again once heard from
+    expect([within, quiet, watch.upgradingTo()]).toEqual([19, null, 19])
+  })
+
+  it("isn't told by output that only looks like it", () => {
+    // Given lines that mention the upgrade but aren't the backend's own line
+    const watch = new UpgradeWatch(clock().now)
+
+    // When the shell reads them
+    watch.push(`echo ${UPGRADING} to=19\n${UPGRADING} to=nineteen\n`)
+
+    // Then it isn't upgrading
+    expect(watch.upgradingTo()).toBeNull()
   })
 })
 
@@ -606,6 +687,51 @@ describe("how long the shell waits for health", () => {
 
     // Then it said so while refused, and still ended once UP
     expect(said.length).toBeGreaterThanOrEqual(3)
+  })
+
+  it("waits past its deadline while the backend says it is busy, as an upgrade of its data is, saying so once and when it is done", async () => {
+    // Given a backend refusing for longer than the deadline while busy upgrading, then UP
+    let polls = 0
+    const fetch = (async () => {
+      polls += 1
+      if (polls < 40) throw new Error("ECONNREFUSED")
+      return new Response(JSON.stringify({ status: "UP" }))
+    }) as unknown as typeof globalThis.fetch
+    const told: (string | null)[] = []
+
+    // When the shell waits on it with a short deadline
+    const waited = waitForHealth("http://x/", {
+      everyMs: 1,
+      timeoutMs: 10,
+      busy: () => (polls < 35 ? "upgrading" : null),
+      onBusy: (what) => told.push(what),
+      fetch,
+    })
+
+    // Then the wait outlasted the deadline, and was told of the business once, and of its end
+    await expect(waited).resolves.toBeUndefined()
+    expect(told).toEqual(["upgrading", null])
+  })
+
+  it("keeps its deadline from when the backend stopped being busy, however long it was", async () => {
+    // Given a backend busy for a while, then never answering
+    let polls = 0
+    const fetch = (async () => {
+      polls += 1
+      throw new Error("ECONNREFUSED")
+    }) as unknown as typeof globalThis.fetch
+
+    // When the shell waits on it with a short deadline
+    const waited = waitForHealth("http://x/", {
+      everyMs: 1,
+      timeoutMs: 20,
+      busy: () => (polls < 30 ? "upgrading" : null),
+      fetch,
+    })
+
+    // Then it gave up once the deadline passed after the business ended, not before it ended, saying so
+    await expect(waited).rejects.toThrow(/within 0.02s of its last being busy/)
+    expect(polls).toBeGreaterThan(30)
   })
 
   it("gives up on a request the backend accepts but never answers, and polls again", async () => {

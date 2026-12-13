@@ -42,6 +42,7 @@ import {
   databaseFailure,
   glibcFailure,
   glibcReader,
+  UpgradeWatch,
   // </postgres>
   healthUrl,
   healthWaitFor,
@@ -67,7 +68,7 @@ import {
 import { lifecycle, type Running } from "./lifecycle.ts"
 import { LogTail, RotatingLog } from "./log.ts"
 import { menuTemplate } from "./menu.ts"
-import { PAGE_CSP } from "./page.ts"
+import { PAGE_CSP, splashUrl } from "./page.ts"
 import {
   APP_ORIGIN,
   SCHEME,
@@ -100,10 +101,6 @@ protocol.registerSchemesAsPrivileged([
     privileges: { standard: true, secure: true, supportFetchAPI: true },
   },
 ])
-
-const SPLASH = `data:text/html;charset=utf-8,${encodeURIComponent(
-  `<!doctype html><meta charset="utf-8"><meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'"><title>${app.getName()}</title><style>html{height:100%;display:grid;place-items:center;font:16px system-ui;background:#fafafa;color:#333}</style><p>Starting ${app.getName()}…</p>`
-)}`
 
 /** How many of the backend's last log lines the failure page shows. */
 const TAIL_LINES = 60
@@ -256,7 +253,7 @@ const preload = (name: string) =>
 const screens = {
   splash() {
     const next = window({ show: true, large: false })
-    void next.loadURL(SPLASH)
+    void next.loadURL(splashUrl(app.getName(), `Starting ${app.getName()}…`))
     windows.closeAllBut(null)
     windows.set("splash", next)
   },
@@ -500,6 +497,10 @@ async function start(signal: AbortSignal): Promise<Running> {
   // sweep's one owner: stopBackend leaves it to this handler.
   child.once("exit", () => sweepGroup(child))
   capture(child, log, tail)
+  // <postgres>
+  const upgrade = new UpgradeWatch()
+  child.stdout?.on("data", (chunk: string) => upgrade.push(chunk))
+  // </postgres>
   const ended = closed(child)
   let spawnError: Error | null = null
   let exited: string | null = null
@@ -514,6 +515,21 @@ async function start(signal: AbortSignal): Promise<Running> {
       failed: () => quitting() ?? (spawnError ? spawnError.message : exited),
       progress,
       headers: bearer(tokens.shell),
+      // <postgres>
+      // An upgrade of the data to a new PostgreSQL takes as long as the data is large: the splash
+      // says so, and the wait outlasts it while the backend's heartbeats say it runs (skrymer-ai ADR 0038).
+      busy: () => {
+        const major = upgrade.upgradingTo()
+        return major === null
+          ? null
+          : `Upgrading your data to PostgreSQL ${major}…`
+      },
+      onBusy: (doing) => {
+        if (doing) say(doing)
+        const shown = doing ?? `Starting ${app.getName()}…`
+        void windows.get("splash")?.loadURL(splashUrl(app.getName(), shown))
+      },
+      // </postgres>
     })
   } catch (error) {
     await stopBackend(child)
@@ -523,7 +539,7 @@ async function start(signal: AbortSignal): Promise<Running> {
         javaFailure(resolved.java, spawnError, resolved.bundled)
       )
     // <postgres>
-    const database = databaseFailure(child.exitCode)
+    const database = databaseFailure(child.exitCode, resolved.dataDir)
     if (database) throw new StartupFailure(database)
     // </postgres>
     throw error
