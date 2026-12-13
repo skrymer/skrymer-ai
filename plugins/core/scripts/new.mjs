@@ -10,7 +10,7 @@
  * The answers name the app, the stacks to build (one, or a frontend with the backend it calls) and
  * any answer their packs ask for: `{ "name": "shop", "stacks": ["react"] }`. A pair is built in two
  * folders named for the packs' compose services, setup then wiring them together. Core knows no stack: each pack that can start one
- * declares `create: { title, why?, withBackend?, uses?, answers?, needs?, questions?, steps(answers, { login }) }` (`withBackend`
+ * declares `create: { title, why?, withBackend?, uses?, answers?, needs?, questions?, steps(answers, { login, withPart }) }` (`withBackend`
  * the reason shown for a frontend built with a backend): the commands it needs on
  * the machine (with how to install each), the questions it adds, and its steps, which run in order
  * in the root. A stack may be built around other packs' stacks: `uses`, each `{ pack, dir, with? }`,
@@ -27,7 +27,8 @@
  * `mise install <tool>`, which writes no config, as the root's first step, and runs each later step
  * in the root, and the commit whose hook builds it, with the tool's home and its bin first on the
  * PATH. A question is a `{ key, header }` that is either a choice, its `options` each a
- * `{ label, value, why? }`, the recommended one first, or typed in, with a `placeholder?`, the
+ * `{ label, value, why?, restricted? }`, the recommended one first, one marked `restricted` offered
+ * only to a stack whose `answers` list allows it (as the desktop stack allows the embedded databases), or typed in, with a `placeholder?`, the
  * `default` it starts from (text, or a function of `{ login }`, the signed-in GitHub user's login as
  * gh gives it, or '' when gh can't name one, and the answers so far, which may return a promise, as
  * a default that probes the machine does; one that throws or rejects starts from nothing, and one that
@@ -53,6 +54,7 @@ import { basename, dirname, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { availablePacks, loadPack, packDir } from './config.mjs'
 import { onPath } from './machine.mjs'
+import { withPart } from './parts.mjs'
 
 const PLUGIN_ROOT = join(dirname(fileURLToPath(import.meta.url)), '..')
 const SETUP = join(dirname(fileURLToPath(import.meta.url)), 'setup.mjs')
@@ -139,14 +141,16 @@ const fixedValues = (stacks, creators) =>
 /**
  * The questions [stacks] ask among [creators], those of the packs they use first, in the order the
  * stacks name them; a key two ask is asked once, as the first asks it. A key a stack fixes to a
- * value isn't asked, and a choice it restricts offers only the values it allows.
+ * value isn't asked, a choice it restricts offers only the values it allows, in the question's
+ * order, and a choice no stack restricts offers none of its options marked `restricted`.
  */
 function questionsOf(stacks, creators) {
   const fixed = fixedOf(stacks, creators)
   const questions = new Map()
   for (const question of partsOf(stacks, creators).flatMap((pack) => creators[pack].questions ?? [])) if (!questions.has(question.key)) questions.set(question.key, question)
   return [...questions.values()].flatMap((question) => {
-    if (!fixed[question.key]) return [question]
+    // An option marked `restricted` is offered only where a stack's restriction allows it.
+    if (!fixed[question.key]) return [question.options ? { ...question, options: question.options.filter(({ restricted }) => !restricted) } : question]
     const { value: allowed, by } = fixed[question.key]
     if (!Array.isArray(allowed)) return []
     // A restriction the question can't honour is the stack's mistake, not the user's.
@@ -523,7 +527,8 @@ function inFolder(folder, stack, answers, creators, tools, context) {
 /**
  * Every step that builds [answers] in the empty [projectDir], each with its `name`, on the
  * [machine] (its `has` and `readVersion`), which decides what mise installs. Each pack's steps get
- * the [context]: `login`, the GitHub login the repository is created under, '' when none is.
+ * the [context]: `login`, the GitHub login the repository is created under, '' when none is, and
+ * `withPart`, parts.mjs's, for the parts of its starter files, since a pack can't import another's.
  */
 export function plan(projectDir, answers, creators, file = '', machine = {}, context = { login: '' }) {
   requireEmpty(projectDir, file)
@@ -532,7 +537,7 @@ export function plan(projectDir, answers, creators, file = '', machine = {}, con
   // The commit's hook runs each root's lint, so it runs with every tool mise supplies.
   const all = [...new Map(Object.values(tools).flat().map((each) => [each.tool, each])).values()]
   return [
-    ...stackSteps(answers, creators, tools, context),
+    ...stackSteps(answers, creators, tools, { ...context, withPart }),
     { name: 'Make the git repository', run: ['git', 'init', '--quiet'], unless: '.git' },
     // Setup reports what it couldn't do (a skill install, the hooks path) and still succeeds, so its output stays in view.
     { name: 'Set up the workflow', run: ['node', SETUP, 'apply'], shown: true },

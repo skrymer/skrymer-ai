@@ -36,13 +36,14 @@ concurrency:
 jobs:
   scaffold:
     name: Scaffold ${{ matrix.stack }} and check it
-    # The desktop stack's CI job runs on Ubuntu 24.04, as its generated workflow does (ADR 0031).
-    runs-on: ${{ matrix.stack == 'desktop' && 'ubuntu-24.04' || 'ubuntu-latest' }}
+    # The desktop stack's CI job runs on Ubuntu 24.04, as its generated workflow does (ADR 0031), on
+    # either database (ADR 0037).
+    runs-on: ${{ startsWith(matrix.stack, 'desktop') && 'ubuntu-24.04' || 'ubuntu-latest' }}
     timeout-minutes: 45
     strategy:
       fail-fast: false
       matrix:
-        stack: [react, spring-postgres, react-spring, desktop]
+        stack: [react, spring-postgres, react-spring, desktop, desktop-postgres]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -92,11 +93,11 @@ jobs:
       # Chromium's sandbox needs unprivileged user namespaces, which AppArmor restricts on Ubuntu 24.04;
       # lifting it keeps the e2e run sandboxed, as the generated workflow does (electron/electron#42510).
       - name: Let Electron's sandbox start
-        if: matrix.stack == 'desktop'
+        if: startsWith(matrix.stack, 'desktop')
         run: sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
       # The desktop stack packages its app, downloading Electron's build and electron-builder's tools.
       - name: Cache the Electron downloads
-        if: matrix.stack == 'desktop'
+        if: startsWith(matrix.stack, 'desktop')
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: |

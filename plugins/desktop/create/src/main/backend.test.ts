@@ -5,6 +5,11 @@ import { describe, expect, it, vi } from "vitest"
 import {
   SHUTDOWN_GRACE_MS,
   backendEnv,
+  // <postgres>
+  databaseFailure,
+  glibcFailure,
+  glibcReader,
+  // </postgres>
   healthUrl,
   healthWaitFor,
   javaArgs,
@@ -14,28 +19,40 @@ import {
   running,
   spawnBackend,
   stopBackend,
+  sweepGroup,
   waitForHealth,
 } from "./backend.ts"
 
 describe("the backend's process", () => {
-  it("runs the jar on the port and the loopback address, its data in the folder given, with native access", () => {
+  it("runs the jar on the port and the loopback address, its data in the folder given", () => {
     // Given a jar, a port and a data folder
+    // <postgres>
+    // And the PostgreSQL binaries the backend runs its database from
+    // </postgres>
 
     // When the Java arguments are worked out
     const args = javaArgs({
       jar: "/opt/app.jar",
       port: 47001,
       dataDir: "/data",
+      // <postgres>
+      postgres: "/opt/postgres",
+      // </postgres>
     })
 
-    // Then the JVM flag comes before the jar, and Spring's settings after it
+    // Then any JVM flag comes before the jar, and Spring's settings after it
     expect(args).toEqual([
+      // <sqlite>
       "--enable-native-access=ALL-UNNAMED",
+      // </sqlite>
       "-jar",
       "/opt/app.jar",
       "--server.port=47001",
       "--server.address=127.0.0.1",
       "--app.data-dir=/data",
+      // <postgres>
+      "--app.postgres.binaries=/opt/postgres",
+      // </postgres>
     ])
   })
 
@@ -47,13 +64,18 @@ describe("the backend's process", () => {
       jar: "/opt/app.jar",
       port: 47001,
       dataDir: "/data",
+      // <postgres>
+      postgres: "/opt/postgres",
+      // </postgres>
       aotCache: "/opt/app.aot",
       jvm: ["-XX:AOTMode=on"],
     })
 
     // Then the JVM reads them all before -jar, the cache first
     expect(args.slice(0, args.indexOf("-jar"))).toEqual([
+      // <sqlite>
       "--enable-native-access=ALL-UNNAMED",
+      // </sqlite>
       "-XX:AOTCache=/opt/app.aot",
       "-XX:AOTMode=on",
     ])
@@ -159,16 +181,15 @@ describe("waiting for the backend", () => {
 })
 
 describe("stopping the backend", () => {
-  it("waits out Spring's graceful shutdown before it kills the process group", async () => {
-    // Given a backend that ignores SIGTERM, and signals recorded instead of sent
-    vi.useFakeTimers()
+  /** A backend that ignores SIGTERM, its own signals and those sent its group recorded instead of sent. */
+  function stubbornBackend() {
+    const sent: [number, string][] = []
     const child = Object.assign(new EventEmitter(), {
       pid: 4242,
       exitCode: null,
       signalCode: null,
-      kill: vi.fn(),
+      kill: vi.fn((signal: string) => sent.push([4242, signal])),
     }) as unknown as ChildProcess
-    const sent: [number, string][] = []
     const kill = vi
       .spyOn(process, "kill")
       .mockImplementation(
@@ -177,26 +198,132 @@ describe("stopping the backend", () => {
           true
         )) as typeof process.kill
       )
+    return { child, sent, restore: () => kill.mockRestore() }
+  }
+
+  it("asks Java alone to stop, waits out Spring's graceful shutdown, then kills the process group", async () => {
+    // Given a backend that ignores SIGTERM
+    vi.useFakeTimers()
+    const { child, sent, restore } = stubbornBackend()
 
     // When the shell stops it, and the grace runs out
     const stopped = stopBackend(child)
     vi.advanceTimersByTime(SHUTDOWN_GRACE_MS - 1)
     const beforeGrace = [...sent]
     vi.advanceTimersByTime(1)
+    const atGrace = [...sent]
     child.emit("exit", null, "SIGKILL")
     await stopped
-    kill.mockRestore()
+    restore()
     vi.useRealTimers()
 
-    // Then the group got SIGTERM at once and SIGKILL only once the grace, over Spring's 20s phase, ran out
-    expect(SHUTDOWN_GRACE_MS).toBeGreaterThan(20_000)
-    expect(beforeGrace).toEqual([[-4242, "SIGTERM"]])
-    expect(sent).toEqual([
-      [-4242, "SIGTERM"],
+    // Then Java alone got SIGTERM at once, so what it started stops in Spring's order, and the group SIGKILL only once the grace, over Spring's 20s phase and a database's stop, ran out
+    expect(SHUTDOWN_GRACE_MS).toBeGreaterThan(40_000)
+    expect(beforeGrace).toEqual([[4242, "SIGTERM"]])
+    expect(atGrace).toEqual([
+      [4242, "SIGTERM"],
       [-4242, "SIGKILL"],
     ])
   })
+
+  it("sends nothing more once Java has exited: the sweep of its group is the exit handler's alone", async () => {
+    // Given a backend that stops when asked
+    const { child, sent, restore } = stubbornBackend()
+
+    // When the shell stops it, and Java exits
+    const stopped = stopBackend(child)
+    child.emit("exit", 0, null)
+    await stopped
+    restore()
+
+    // Then Java alone got SIGTERM: what it left in its group is swept by the handler start() puts on its exit, once
+    expect(sent).toEqual([[4242, "SIGTERM"]])
+  })
+
+  it("sweeps what Java left in its group with SIGTERM, and nothing once the group is gone", () => {
+    // Given a backend that has exited, once with something left in its group, once with nothing
+    const { child, sent, restore } = stubbornBackend()
+
+    // When its group is swept, then swept again once the group is gone
+    sweepGroup(child)
+    vi.mocked(process.kill).mockImplementation(() => {
+      throw Object.assign(new Error("kill ESRCH"), { code: "ESRCH" })
+    })
+    let again: unknown = null
+    try {
+      sweepGroup(child)
+    } catch (error) {
+      again = error
+    }
+    restore()
+
+    // Then the group got SIGTERM, and the empty group's ESRCH is no failure
+    expect(sent).toEqual([[-4242, "SIGTERM"]])
+    expect(again).toBeNull()
+  })
 })
+
+// <postgres>
+describe("a backend whose database couldn't start", () => {
+  it("is told apart by its exit code: a PostgreSQL that couldn't start, or data another major version made", () => {
+    // Given the exit codes the backend ends with when its database can't start, and others
+
+    // When each is explained
+    const [unavailable, anotherMajor, other, signalled] = [69, 78, 1, null].map(
+      databaseFailure
+    )
+
+    // Then each of the two names the database and what to do, and any other code says nothing of it
+    expect(unavailable?.reason).toMatch(/PostgreSQL, couldn't start/)
+    expect(unavailable?.hint).toMatch(/last log lines/)
+    expect(anotherMajor?.reason).toMatch(/another major version of PostgreSQL/)
+    expect(anotherMajor?.hint).toMatch(
+      /Run the version of the app that made the data/
+    )
+    expect([other, signalled]).toEqual([null, null])
+  })
+})
+
+describe("the machine's C library", () => {
+  it("is glibc 2.36 or newer, which the bundled PostgreSQL was built against, or the app says so before it starts", () => {
+    // Given glibc versions around the floor, and a machine without glibc
+
+    // When each is checked
+    const [older, floor, newer, major, none] = [
+      "2.35",
+      "2.36",
+      "2.39",
+      "3.0",
+      undefined,
+    ].map(glibcFailure)
+
+    // Then an older glibc and none at all are refused, naming the floor, and the floor and newer pass
+    expect(older?.reason).toMatch(/glibc 2\.35.*needs glibc 2\.36 or newer/)
+    expect(none?.reason).toMatch(/not glibc/)
+    expect([floor, newer, major]).toEqual([null, null, null])
+  })
+
+  it("is read once, from Node's report with its network part left out, which would look up every socket's endpoints by reverse DNS", () => {
+    // Given a report that records whether it was asked for its network part
+    const asked: boolean[] = []
+    const report = {
+      excludeNetwork: false,
+      getReport() {
+        asked.push(this.excludeNetwork)
+        return { header: { glibcVersionRuntime: "2.39" } }
+      },
+    }
+
+    // When the glibc version is read twice
+    const read = glibcReader(report)
+    const versions = [read(), read()]
+
+    // Then both reads give it, from one report made without its network part
+    expect(versions).toEqual(["2.39", "2.39"])
+    expect(asked).toEqual([true])
+  })
+})
+// </postgres>
 
 describe("starting the backend", () => {
   it("runs it as the leader of its own process group, its data folder passed once, as an argument", () => {
@@ -210,7 +337,14 @@ describe("starting the backend", () => {
     // When the backend is spawned
     spawnBackend(
       "java",
-      javaArgs({ jar: "/a.jar", port: 1, dataDir: "/data" }),
+      javaArgs({
+        jar: "/a.jar",
+        port: 1,
+        dataDir: "/data",
+        // <postgres>
+        postgres: "/postgres",
+        // </postgres>
+      }),
       { ui: "ui", shell: "shell" },
       fake
     )
@@ -234,7 +368,14 @@ describe("starting the backend", () => {
     // When the backend is spawned with its tokens
     spawnBackend(
       "java",
-      javaArgs({ jar: "/a.jar", port: 1, dataDir: "/data" }),
+      javaArgs({
+        jar: "/a.jar",
+        port: 1,
+        dataDir: "/data",
+        // <postgres>
+        postgres: "/postgres",
+        // </postgres>
+      }),
       { ui: "s3cret-ui", shell: "s3cret-shell" },
       fake
     )

@@ -7,19 +7,31 @@ import { javaArgs } from "../src/main/backend.ts"
  */
 const EXIT_ON_REFRESH = "-Dspring.context.exit=onRefresh"
 
-/** Where the training runs: the packaged [jar], the [aotCache] to write or read, and a throwaway [dataDir]. */
-type Training = { jar: string; aotCache: string; dataDir: string }
+/**
+ * Where the training runs: the packaged [jar], the [aotCache] to write or read, and a throwaway [dataDir]
+ * <postgres>
+ * , with the bundled [postgres] binaries the backend starts its database from
+ * </postgres>
+ * .
+ */
+type Training = {
+  jar: string
+  aotCache: string
+  dataDir: string
+  // <postgres>
+  postgres: string
+  // </postgres>
+}
 
 /**
  * The training run's arguments: the app's own, on any port, writing [aotCache] in one step
  * (JEP 514, https://openjdk.org/jeps/514). The cache only holds when the options match the
  * app's later runs, so they're built by the shell's own javaArgs.
  */
-export const trainingArgs = ({ jar, aotCache, dataDir }: Training) =>
+export const trainingArgs = ({ aotCache, ...run }: Training) =>
   javaArgs({
-    jar,
+    ...run,
     port: 0,
-    dataDir,
     jvm: [`-XX:AOTCacheOutput=${aotCache}`, EXIT_ON_REFRESH],
   })
 
@@ -28,11 +40,10 @@ export const trainingArgs = ({ jar, aotCache, dataDir }: Training) =>
  * the cache can't be used, where the default only warns and starts without it
  * (https://inside.java/2026/01/09/run-aot-cache).
  */
-export const checkArgs = ({ jar, aotCache, dataDir }: Training) =>
+export const checkArgs = ({ aotCache, ...run }: Training) =>
   javaArgs({
-    jar,
+    ...run,
     port: 0,
-    dataDir,
     aotCache,
     jvm: ["-XX:AOTMode=on", EXIT_ON_REFRESH],
   })
@@ -43,15 +54,13 @@ export const checkArgs = ({ jar, aotCache, dataDir }: Training) =>
  * else with no cache at all.
  */
 export const startupArgs = ({
-  jar,
   aotCache,
-  dataDir,
-  port,
   cached,
+  ...run
 }: Training & { port: number; cached: boolean }) =>
   cached
-    ? javaArgs({ jar, port, dataDir, aotCache, jvm: ["-XX:AOTMode=on"] })
-    : javaArgs({ jar, port, dataDir })
+    ? javaArgs({ ...run, aotCache, jvm: ["-XX:AOTMode=on"] })
+    : javaArgs(run)
 
 /** The middle of [values], or the mean of the two middle ones. */
 export function median(values: number[]): number {

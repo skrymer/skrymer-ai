@@ -17,7 +17,7 @@ export const FLOOR = [
   "jdk.unsupported",
   // java.lang.instrument, which Spring's load-time weaving checks for.
   "java.instrument",
-  // JDBC, for sqlite-jdbc, HikariCP, Flyway and jOOQ.
+  // JDBC, for the database driver, HikariCP, Flyway and jOOQ.
   "java.sql",
   // java.util.logging, which Tomcat logs through and jul-to-slf4j bridges.
   "java.logging",

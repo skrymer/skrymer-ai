@@ -50,6 +50,7 @@ import {
   signalGroup,
   spawnBackend,
   stopBackend,
+  sweepGroup,
   waitForHealth,
 } from "./backend.ts"
 import {
@@ -104,7 +105,6 @@ const SPLASH = `data:text/html;charset=utf-8,${encodeURIComponent(
 
 /** How many of the backend's last log lines the failure page shows. */
 const TAIL_LINES = 60
-
 /** The splash, main and failure windows, and the API key window, which closes with the main one. */
 const windows = new Windows<BrowserWindow>()
 /** The key the API key window showed, which Copy copies and closing the window forgets. */
@@ -479,6 +479,9 @@ async function start(signal: AbortSignal): Promise<Running> {
   )
   const child = spawnBackend(resolved.java, javaArgs(resolved), tokens)
   killOnExit(child)
+  // Whatever the backend started goes with it, however it ends: a crash leaves nothing running. The
+  // sweep's one owner: stopBackend leaves it to this handler.
+  child.once("exit", () => sweepGroup(child))
   capture(child, log, tail)
   const ended = closed(child)
   let spawnError: Error | null = null
@@ -995,10 +998,12 @@ export const healthUrl = (port: number) =>
 
 /**
  * The arguments that run the Spring Boot [jar] on [port], bound to the loopback address, keeping
- * its SQLite file in [dataDir], on the JVM AOT cache [aotCache] when there is one, with any
- * further [jvm] options. Native access is granted for sqlite-jdbc's native library, which JDK 24
- * on warns of otherwise (JEP 472, https://openjdk.org/jeps/472). The cache's training run builds
- * its arguments here too, so it runs with the app's own options (scripts/aot.ts).
+ * its data in [dataDir], on the JVM AOT cache [aotCache] when there is one, with any further [jvm]
+ * options.
+ * Native access is granted for sqlite-jdbc's native library, which JDK 24 on warns of otherwise
+ * (JEP 472, https://openjdk.org/jeps/472).
+ * The cache's training run builds its arguments here too, so it runs with the app's own options
+ * (scripts/aot.ts).
  */
 export function javaArgs({
   jar,
@@ -1152,12 +1157,18 @@ export function signalGroup(child: ChildProcess, signal: NodeJS.Signals) {
 }
 
 /**
- * How long the backend has to stop before it is killed: longer than the 20s Spring's graceful
- * shutdown phase may take (spring.lifecycle.timeout-per-shutdown-phase in the backend's defaults).
+ * How long the backend has to stop before its process group is killed: well over the 20s Spring's
+ * graceful shutdown phase may take (spring.lifecycle.timeout-per-shutdown-phase in the backend's
+ * defaults), with room for what the backend stops after it.
  */
-export const SHUTDOWN_GRACE_MS = 30_000
+export const SHUTDOWN_GRACE_MS = 50_000
 
-/** Stops [child]: SIGTERM, which Spring answers with a graceful shutdown, then SIGKILL after [graceMs]. */
+/**
+ * Stops [child]: SIGTERM to Java alone, which Spring answers with a graceful shutdown that stops
+ * whatever the backend started in its own order, such as a database after the connections to it;
+ * then SIGKILL to the whole group after [graceMs]. What Java leaves in its group is swept by the
+ * handler start() puts on its exit, which runs however it ends (sweepGroup).
+ */
 export function stopBackend(
   child: ChildProcess,
   graceMs = SHUTDOWN_GRACE_MS
@@ -1170,8 +1181,21 @@ export function stopBackend(
       clearTimeout(kill)
       resolve()
     })
-    signalGroup(child, "SIGTERM")
+    child.kill("SIGTERM")
   })
+}
+
+/**
+ * Sends SIGTERM to what is left of [child]'s process group once [child] has exited, such as a
+ * database a crashed backend started; nothing, when the group is gone.
+ */
+export function sweepGroup(child: ChildProcess) {
+  if (child.pid === undefined) return
+  try {
+    process.kill(-child.pid, "SIGTERM")
+  } catch {
+    // The group is empty: everything in it has exited.
+  }
 }
 
 /**
@@ -2170,8 +2194,9 @@ import { BACK_UP_ITEM, RESTORE_ITEM } from "./backup.ts"
 export const API_KEY_ITEM = "api-key"
 
 /**
- * The app's menu: File ▸ Back up… and Restore…, which run [backUp] and [restore], then Electron's
- * own Quit, or Close on macOS, where Quit is the app menu's; Electron's own Edit, View and Window
+ * The app's menu: File ▸
+ * Back up… and Restore…, which run [backUp] and [restore], then
+ * Electron's own Quit, or Close on macOS, where Quit is the app menu's; Electron's own Edit, View and Window
  * menus, the app menu first on macOS (https://www.electronjs.org/docs/latest/api/menu#examples);
  * and Settings ▸ API key…, which runs [openApiKey].
  */

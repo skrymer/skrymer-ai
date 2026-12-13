@@ -153,7 +153,8 @@ kotlin-lsp.
 
 Database code is written with jOOQ's DSL over the Kotlin classes it generates from the Flyway
 migrations (skrymer-ai ADR 0030). The build's `generateJooqClasses` runs the migrations on a
-throwaway container of the root's database, or a throwaway file on SQLite, and generates `<app package>.jooq` into
+throwaway container of the root's database, a throwaway file on SQLite, or a throwaway cluster of
+the bundled binaries on a desktop app's embedded PostgreSQL, and generates `<app package>.jooq` into
 `src/generated/jooq`, which is committed, so compiling never needs Docker. The build, the
 exclusions and an example adapter are in [references/jooq.md](references/jooq.md).
 
@@ -232,7 +233,13 @@ unless the test reports it skipped that check (no `origin/main`, other locations
   tests' token; a test answered `421` or `401` lacks it. Never make one pass by loosening the guards
   (`permitAll`, a profile that drops them, `@WithMockUser`, a mocked filter). Its `backup` package
   backs up every table with no code (ADR 0035): never copy the SQLite file while the app runs, and
-  clear a cache of the database's data on `DataRestored`. When it serves MCP (ADR 0036, chosen in
+  clear a cache of the database's data on `DataRestored`. Its database is SQLite or an embedded
+  PostgreSQL (ADR 0037): a `postgresqlBinaries` task in `build.gradle.kts` and a `database` package
+  mean the latter, which the app starts itself as a child process from the binaries it ships; never
+  start it with `pg_ctl` or point it at a server of the machine's, and never give its tests
+  Testcontainers, Docker or H2: they and jOOQ's codegen run on the shipped binaries, which the Gradle
+  test task downloads and names in `APP_POSTGRES_BINARIES`, each context on a cluster under
+  `build/test-data`. Its SQL is PostgreSQL's (jOOQ's `POSTGRES` dialect). It has no backup yet. When it serves MCP (ADR 0036, chosen in
   the wizard: `spring-ai-starter-mcp-server-webmvc` in the build), its tools are inbound adapters
   beside the controllers, `@McpTool` methods calling the controller's service, tested through
   `localMcpClient`; never over stdio, and its endpoint takes the API key alone.

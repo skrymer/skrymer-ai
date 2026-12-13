@@ -501,8 +501,9 @@ services:
  * behind a compose profile in the override, or a step by hand in an override of the project's own.
  * Returns the `tools` too, each with its URL, for the justfile's recipes. What a root needs by hand
  * goes to [hand], and what the plan only suggests to [suggested].
- * A dependency marked `embedded` runs inside the app, as SQLite does, so it brings no service and the
- * app neither connects to nor waits for one. A root [containerlessAt] says runs in no container, as
+ * A dependency marked `embedded` runs inside the app or as its child, as SQLite and a desktop app's
+ * PostgreSQL do, so it brings no service and the app neither connects to nor waits for one; listed
+ * before the server it shares a driver with, it claims the app's one relational database first. A root [containerlessAt] says runs in no container, as
  * a desktop app's do, gets no Dockerfile, no .dockerignore, no `files` entry marked `image` (an nginx
  * config), no compose service and no image for CI to build, and its pack sees it need no service;
  * what compose would have run for it, each dependency and each of its variant's dev tools, goes to
@@ -547,9 +548,10 @@ function containers(projectDir, stacks, packs, place, { hand, suggested }, chain
       }
       // A root that runs brings its dependencies and its variant's tools; one the image can't run brings none.
       const variant = variantOf(pack)
-      const named = (container.dependencies ?? []).filter(({ name, marker, embedded }) => !embedded && (marker.test(build) || variant?.dev?.needs?.includes(name)))
-      // One relational database per app: the first driver named.
-      const selected = named.filter((need) => !need.relational || need === named.find((each) => each.relational))
+      const named = (container.dependencies ?? []).filter(({ name, marker }) => marker.test(build) || variant?.dev?.needs?.includes(name))
+      // One relational database per app: the first named, which may be one the app runs embedded,
+      // such as a PostgreSQL it starts on PostgreSQL's driver; an embedded one brings no service.
+      const selected = named.filter((need) => !need.relational || need === named.find((each) => each.relational)).filter(({ embedded }) => !embedded)
       // A root in no container has no compose to run its services and tools, so it is told what it goes without.
       if (containerless) {
         const without = [...selected.map(({ name }) => `${name} must run embedded in the app, or be provided by hand`), ...(variant?.dev?.tools ?? []).map(({ title }) => `the ${variant.name} variant's ${title} is not run: run it by hand if you want it`)]

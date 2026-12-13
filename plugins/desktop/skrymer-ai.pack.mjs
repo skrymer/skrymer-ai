@@ -1,6 +1,6 @@
 /**
  * The desktop pack's default rule fragment (skrymer-ai ADR 0031). A desktop app is three roots: the
- * React SPA in frontend/, the Kotlin/Spring backend on SQLite in backend/, and the Electron shell in
+ * React SPA in frontend/, the Kotlin/Spring backend in backend/, and the Electron shell in
  * desktop/, which this pack's fragment covers. `/core:setup` proposes the shell's root wherever
  * `detect` finds an electron-vite config. The shell is `containerless`: the whole app runs from
  * source with no compose, so the justfile's `up` runs the three roots' dev commands at once, the
@@ -16,9 +16,11 @@
  * workflow, which a v tag runs to attach both installers to a GitHub release (ADR 0033).
  * `unsupportedVariants` names the backend's variants the shell can't run beside it yet.
  * `create` is how the new-project wizard builds a desktop app: the react and kotlin-spring packs in
- * frontend/ and backend/, the backend fixed on SQLite, bound to the loopback port asked for and
- * guarded as a local API (Host and Origin checks, the shell's UI token, the user's API key: ADR
- * 0034), then the shell's starter files under `create/`, each pinned.
+ * frontend/ and backend/, the backend on a database it runs itself, SQLite or embedded PostgreSQL
+ * (ADR 0037), bound to the loopback port asked for and guarded as a local API (Host and Origin
+ * checks, the shell's UI token, the user's API key: ADR 0034), then the shell's starter files under
+ * `create/`, each pinned, their parts for the database asked for kept: backup and restore on SQLite
+ * alone, for now, and the shipped PostgreSQL's binaries and failures on PostgreSQL.
  */
 
 import { createServer } from 'node:net'
@@ -93,7 +95,7 @@ const CREATE_VERSIONS = {
   'typescript-eslint': '8.75.0',
   globals: '17.15.0',
   prettier: '3.10.2',
-  // The backup's and restore's fetch, whose agent lifts Node's 300-second waits (backup.ts).
+  // The backup's and restore's fetch, whose agent lifts Node's 300-second waits (backup.ts): installed on SQLite alone, which has them.
   undici: '8.14.1',
 }
 
@@ -168,41 +170,16 @@ const CREATE_FILES = [
 
 const starter = (path) => readFileSync(new URL(`create/${path}`, import.meta.url), 'utf8')
 
-/**
- * [text], a starter file, with each part between a line naming `<[name]>` and one naming
- * `</[name]>` kept, the marker lines dropped, when [kept], else left out with the blank line after
- * it, so the file reads as if it never had the part.
- */
-export function withPart(text, name, kept) {
-  const out = []
-  let skipping = false
-  let blankAfter = false
-  for (const line of text.split('\n')) {
-    if (line.includes(`<${name}>`)) {
-      skipping = !kept
-      continue
-    }
-    if (line.includes(`</${name}>`)) {
-      skipping = false
-      blankAfter = !kept
-      continue
-    }
-    const droppedBlank = blankAfter && line.trim() === ''
-    blankAfter = false
-    if (!skipping && !droppedBlank) out.push(line)
-  }
-  return out.join('\n')
-}
-
 /** The email the author's placeholder has, which `apt show` would list until it is set. */
 const NO_EMAIL = 'set-your-email@example.com'
 
 /**
  * desktop/package.json for the app [name] by [author]: the scripts the pack's commands run, pnpm
  * pinned, every tool exact, and the description, author email and homepage a deb must have
- * (https://www.electron.build/linux), the author's email a placeholder when none is known.
+ * (https://www.electron.build/linux), the author's email a placeholder when none is known. undici
+ * only on [database] SQLite, whose backup and restore use it.
  */
-export function packageJson(name, author = {}, homepage = `https://example.com/${name}`) {
+export function packageJson(name, author = {}, homepage = `https://example.com/${name}`, { database = 'sqlite' } = {}) {
   const pkg = {
     name: `${name}-desktop`,
     productName: name,
@@ -226,7 +203,11 @@ export function packageJson(name, author = {}, homepage = `https://example.com/$
       'test:e2e': 'node scripts/e2e.ts',
     },
     devEngines: { packageManager: { name: 'pnpm', version: `^${PNPM_MAJOR}`, onFail: 'ignore' } },
-    devDependencies: Object.fromEntries(Object.entries(CREATE_VERSIONS).sort(([a], [b]) => a.localeCompare(b))),
+    devDependencies: Object.fromEntries(
+      Object.entries(CREATE_VERSIONS)
+        .filter(([tool]) => database === 'sqlite' || tool !== 'undici')
+        .sort(([a], [b]) => a.localeCompare(b)),
+    ),
   }
   return `${JSON.stringify(pkg, null, 2)}\n`
 }
@@ -263,17 +244,34 @@ const gitAuthor = (env = process.env) => ({
 /** The GitHub repository the wizard creates for [name] under [login] when [github] asks for one, else undefined. */
 const repositoryUrl = (name, github, login) => (github && github !== 'no' && login ? `https://github.com/${login}/${name}` : undefined)
 
-/** The steps that write the shell in desktop/ for the app [name], its backend on [port], its repository under the wizard's [login]. */
-function createSteps({ name, port, github, mcp }, { login = '' } = {}) {
+/** The starter files backup and restore are, which only an app on SQLite has, for now. */
+const BACKUP_FILES = new Set(['src/main/backup.ts', 'src/main/backup.test.ts'])
+
+/** Starter [text] with the parts the answers [mcp] and [database] ask for kept, and the others left out. */
+const withParts = (text, { mcp, database }, withPart) =>
+  [
+    ['mcp', mcp === 'yes'],
+    ['sqlite', database === 'sqlite'],
+    ['postgres', database === 'embedded-postgres'],
+    ['backup', database === 'sqlite'],
+  ].reduce((kept, [name, keep]) => withPart(kept, name, keep), text)
+
+/**
+ * The steps that write the shell in desktop/ for the app [name], its backend on [port] and on
+ * [database], with MCP as [mcp] says, its repository under the wizard's [login].
+ */
+function createSteps({ name, port, github, mcp, database }, { login = '', withPart } = {}) {
   const at = (step) => ({ ...step, root: 'desktop' })
   return [
-    at({ name: 'Write package.json', write: 'package.json', content: () => packageJson(name, gitAuthor(), repositoryUrl(name, github, login)) }),
+    at({ name: 'Write package.json', write: 'package.json', content: () => packageJson(name, gitAuthor(), repositoryUrl(name, github, login), { database }) }),
     at({ name: 'Write pnpm-workspace.yaml', write: 'pnpm-workspace.yaml', content: () => WORKSPACE }),
     at({ name: 'Write .gitignore', write: '.gitignore', content: () => starter('gitignore') }),
     at({ name: 'Write .prettierignore', write: '.prettierignore', content: () => starter('prettierignore') }),
     at({ name: 'Write src/main/port.ts', write: 'src/main/port.ts', content: () => portModule(port) }),
-    // The parts about MCP go with it: its README section, its e2e test, the forwarding test naming it.
-    ...CREATE_FILES.map((path) => at({ name: `Write ${path}`, write: path, content: () => withPart(starter(path), 'mcp', mcp === 'yes') })),
+    // The parts about MCP go with it: its README section, its e2e test, the forwarding test naming it; the database's likewise.
+    ...CREATE_FILES.filter((path) => database === 'sqlite' || !BACKUP_FILES.has(path)).map((path) =>
+      at({ name: `Write ${path}`, write: path, content: () => withParts(starter(path), { mcp, database }, withPart) }),
+    ),
     at({ name: 'Install the shell’s tooling', run: ['pnpm', 'install'] }),
   ]
 }
@@ -370,7 +368,7 @@ const prettier = ['pnpm', 'exec', 'prettier', '--write', '--log-level', 'warn']
 export default {
   create: {
     title: 'Desktop app',
-    why: 'an Electron shell around the React SPA, with the Spring Boot backend on SQLite as its child process',
+    why: 'an Electron shell around the React SPA, with the Spring Boot backend as its child process, on SQLite or a PostgreSQL it runs itself',
     // 11 is the first pnpm to switch itself to a devEngines pin, as for the react pack.
     needs: [{ command: 'pnpm', install: `mise use -g pnpm@${PNPM_MAJOR}, or see https://pnpm.io/installation`, version: { args: ['--version'], pattern: /^(\d+)\.(\d+)/, minimum: '11.0' } }],
     questions: [
@@ -403,7 +401,8 @@ export default {
         with: ({ port, mcp }) => ({ localApi: { devToken: DEV_UI_TOKEN, devShellToken: DEV_SHELL_TOKEN, devOrigin: DEV_ORIGIN, mcp: mcp === 'yes' }, properties: { 'server.address': '127.0.0.1', 'server.port': Number(port), 'management.endpoints.web.base-path': '/api/actuator' } }),
       },
     ],
-    answers: { database: 'sqlite' },
+    // SQLite or a PostgreSQL the backend runs itself, the databases needing no container (ADR 0037).
+    answers: { database: ['sqlite', 'embedded-postgres'] },
     steps: createSteps,
     // Every exact version the scaffold installs, by registry, for the weekly check for new majors (#46).
     get pins() {

@@ -9,7 +9,11 @@ import { pathWith } from '../core/scripts/server-stubs.mjs'
 import { tempDir } from '../core/scripts/temp-dir.mjs'
 import { creators, plan, readAnswers } from '../core/scripts/new.mjs'
 import { PNPM_MAJOR as CORE_PNPM_MAJOR } from '../core/scripts/toolchains.mjs'
-import pack, { DEV_SHELL_TOKEN, DEV_UI_TOKEN, PNPM_MAJOR, PORTS, freePortFor, packageJson, portFor, portFree, portModule, portProblem } from './skrymer-ai.pack.mjs'
+import imported, { DEV_SHELL_TOKEN, DEV_UI_TOKEN, PNPM_MAJOR, PORTS, freePortFor, packageJson, portFor, portFree, portModule, portProblem } from './skrymer-ai.pack.mjs'
+import { withPart } from '../core/scripts/parts.mjs'
+
+/** The pack, its steps given what the planner gives them beside the answers: core's withPart. */
+const pack = { ...imported, create: { ...imported.create, steps: (answers, context = {}) => imported.create.steps(answers, { withPart, ...context }) } }
 
 /** The wizard's packs, as installed beside this one. */
 const installed = await creators(join(import.meta.dirname, '..', 'core'))
@@ -17,7 +21,7 @@ const installed = await creators(join(import.meta.dirname, '..', 'core'))
 /** A machine with Java 25 and mise, as the wizard's plan reads it. */
 const java25 = { has: () => true, readVersion: () => 'openjdk version "25.0.1" 2025-10-21' }
 
-const desktop = (more = {}) => readAnswers(JSON.stringify({ name: 'shop', stacks: ['desktop'], group: 'dev.skrymer', port: '47123', mcp: 'yes', github: 'no', ...more }), 'a.json', installed)
+const desktop = (more = {}) => readAnswers(JSON.stringify({ name: 'shop', stacks: ['desktop'], group: 'dev.skrymer', port: '47123', mcp: 'yes', database: 'sqlite', github: 'no', ...more }), 'a.json', installed)
 
 /** The plan for [answers] in a fresh empty folder, removed after. */
 function planned(answers) {
@@ -190,14 +194,86 @@ test('the shell attaches with the dev tokens the backend\'s dev profile has, and
   assert.ok(settings.includes('"http://localhost:5173"'))
 })
 
-test('a desktop app\'s database is SQLite, so an answers file naming another is refused', () => {
-  // Given answers naming PostgreSQL
+test('a desktop app\'s database is one it runs itself, SQLite or embedded PostgreSQL, so an answers file naming a server one is refused', () => {
+  // Given answers naming a PostgreSQL server, and answers naming none
 
   // When they are read
-  const read = () => desktop({ database: 'postgres' })
+  const server = () => desktop({ database: 'postgres' })
+  const none = () => desktop({ database: undefined })
 
-  // Then they are refused
-  assert.throws(read, /"database" is sqlite for Desktop app, so it can't be postgres/)
+  // Then both are refused, naming the two it may be
+  assert.throws(server, /"database" must be one of sqlite, embedded-postgres/)
+  assert.throws(none, /"database" must be one of sqlite, embedded-postgres/)
+})
+
+test('a desktop app on SQLite has backup and restore in its shell, and none of the shipped PostgreSQL, with no part markers left', () => {
+  // Given a desktop app on SQLite
+
+  // When the wizard plans it
+  const steps = planned(desktop({ database: 'sqlite' }))
+
+  // Then the shell has backup and restore, in its menu, README and e2e test, and ships no PostgreSQL
+  const shell = Object.fromEntries(steps.filter(({ root, write }) => root === 'desktop' && write).map(({ write, content }) => [write, content()]))
+  assert.ok('src/main/backup.ts' in shell)
+  assert.match(shell['src/main/menu.ts'], /Back up…/)
+  assert.match(shell['README.md'], /^## Backing up and restoring$/m)
+  assert.match(shell['e2e/app.spec.ts'], /File ▸ Back up… saves the data/)
+  assert.match(shell['src/main/backend.ts'], /--enable-native-access=ALL-UNNAMED/)
+  for (const [path, text] of Object.entries(shell)) {
+    assert.doesNotMatch(text, /postgres/i, path)
+    assert.doesNotMatch(text, /<\/?(sqlite|backup)>/, path)
+    assert.doesNotMatch(text, /\n\n\n/, path)
+  }
+})
+
+test('a desktop app on embedded PostgreSQL ships its binaries and explains its failures, with no backup yet, nor SQLite, nor part markers left', () => {
+  // Given a desktop app on embedded PostgreSQL
+
+  // When the wizard plans it
+  const steps = planned(desktop({ database: 'embedded-postgres' }))
+
+  // Then the backend runs the PostgreSQL the build downloads
+  const backend = steps.filter(({ root }) => root === 'backend')
+  assert.ok(backend.some(({ write }) => write?.endsWith('database/EmbeddedPostgres.kt')))
+  // And the shell passes the binaries, bundles them, checks glibc, and explains the database's exit codes
+  const shell = Object.fromEntries(steps.filter(({ root, write }) => root === 'desktop' && write).map(({ write, content }) => [write, content()]))
+  assert.match(shell['src/main/backend.ts'], /--app\.postgres\.binaries=/)
+  assert.match(shell['src/main/backend.ts'], /export function glibcFailure/)
+  assert.match(shell['electron-builder.yml'], /postgres\/\*\*/)
+  assert.match(shell['scripts/build-all.ts'], /postgresqlBinaries/)
+  assert.match(shell['README.md'], /^## The database$/m)
+  assert.match(shell['e2e/app.spec.ts'], /another major version of PostgreSQL made shows the failure window/)
+  // And no backup or restore yet, nor SQLite's native access
+  assert.ok(!('src/main/backup.ts' in shell) && !('src/main/backup.test.ts' in shell))
+  assert.doesNotMatch(shell['src/main/menu.ts'], /Back up|Restore/)
+  assert.doesNotMatch(shell['src/main/index.ts'], /backup\.ts|backUp|restoreFrom/)
+  assert.doesNotMatch(shell['README.md'], /^## Backing up and restoring$/m)
+  for (const [path, text] of Object.entries(shell)) {
+    // The renderer stays barred from the backup's path (protocol.ts), which nothing serves yet.
+    assert.doesNotMatch(text, /sqlite|native-access|backup\.ts|app\.db|Back up…/i, path)
+    assert.doesNotMatch(text, /<\/?(postgres|backup)>/, path)
+    assert.doesNotMatch(text, /\n\n\n/, path)
+  }
+})
+
+test("a quit's waits nest: Spring's graceful phase, then PostgreSQL's fast and immediate shutdowns, end before the shell kills the group", () => {
+  // Given the backend's graceful phase, its PostgreSQL's shutdown waits and the exit's wait for the contexts, and the shell's grace
+  const read = (path) => readFileSync(new URL(path, import.meta.url), 'utf8')
+  const seconds = (text, name) => Number(text.match(new RegExp(`${name}: Duration = Duration\\.ofSeconds\\((\\d+)\\)`))[1])
+  const graceful = Number(read('../kotlin-spring/container/skrymer-ai-defaults.properties').match(/timeout-per-shutdown-phase=(\d+)s/)[1])
+  const server = read('../kotlin-spring/embedded-postgres/EmbeddedPostgres.kt')
+  const stop = seconds(server, 'FAST_SHUTDOWN') + seconds(server, 'IMMEDIATE_SHUTDOWN')
+  const contextClose = seconds(read('../kotlin-spring/embedded-postgres/Clusters.kt'), 'CONTEXT_CLOSE')
+  const grace = Number(read('create/src/main/backend.ts').match(/SHUTDOWN_GRACE_MS = ([\d_]+)/)[1].replaceAll('_', '')) / 1000
+
+  // When each way the backend stops is added up, with a margin for the rest of the JVM's exit
+  const margin = 5
+  const [closing, exiting] = [graceful + stop, contextClose + stop]
+
+  // Then the exit waits out Spring's phase, and both ways end, PostgreSQL's log written, before the shell's SIGKILL
+  assert.ok(contextClose > graceful, `the exit waits ${contextClose}s, Spring's phase ${graceful}s`)
+  assert.ok(closing + margin <= grace, `a close takes up to ${closing}s, the shell waits ${grace}s`)
+  assert.ok(exiting + margin <= grace, `an exit takes up to ${exiting}s, the shell waits ${grace}s`)
 })
 
 test('a port out of the range is refused from an answers file', () => {
@@ -224,6 +300,18 @@ test('the shell\'s package.json pins pnpm\'s major as core does, every tool exac
   assert.deepEqual(pkg.devDependencies, Object.fromEntries(Object.entries(pack.create.pins.npm).sort(([a], [b]) => a.localeCompare(b))))
   for (const [, script] of pack.check) assert.ok(pkg.scripts[script], script)
   assert.equal(pkg.productName, 'shop')
+})
+
+test('undici, which only the backup and restore use, is installed on SQLite alone', () => {
+  // Given the package.json each database's plan writes for the shell
+  const written = (database) => pack.create.steps({ name: 'shop', port: '47123', database }).find(({ write }) => write === 'package.json').content()
+  const [sqlite, postgres] = ['sqlite', 'embedded-postgres'].map((database) => JSON.parse(written(database)).devDependencies)
+
+  // When undici is looked for
+
+  // Then the SQLite app has it at the pinned version, and the PostgreSQL app, which has no backup, lacks it
+  assert.equal(sqlite.undici, pack.create.pins.npm.undici)
+  assert.equal(postgres.undici, undefined)
 })
 
 test('the starter files the ranges cover match the versions installed', () => {
@@ -472,7 +560,7 @@ test('every starter file under create/ is written into the shell', () => {
     .map((entry) => join(entry.parentPath, entry.name).slice(root.length + 1))
 
   // When the shell's steps are listed
-  const written = pack.create.steps({ name: 'shop', port: '47123' }).filter(({ write }) => write).map(({ name }) => name)
+  const written = pack.create.steps({ name: 'shop', port: '47123', database: 'sqlite' }).filter(({ write }) => write).map(({ name }) => name)
 
   // Then each file has a step writing it, under its own name or, for a dotfile, the dotted one
   for (const file of files) assert.ok(written.includes(`Write ${file}`) || written.includes(`Write .${file}`), file)

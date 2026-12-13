@@ -1,5 +1,14 @@
 import { spawnSync } from "node:child_process"
-import { copyFileSync, cpSync, mkdirSync, readdirSync, rmSync } from "node:fs"
+import {
+  copyFileSync,
+  cpSync,
+  // <postgres>
+  existsSync,
+  // </postgres>
+  mkdirSync,
+  readdirSync,
+  rmSync,
+} from "node:fs"
 import { join } from "node:path"
 import { bootJarIn } from "../src/main/settings.ts"
 import { run } from "./run.ts"
@@ -7,8 +16,12 @@ import { jdepsArgs, jdkMajor, jlinkArgs, runtimeModules } from "./runtime.ts"
 
 // Stages what electron-builder copies into the app's resources (skrymer-ai ADR 0032): bundle/backend,
 // the boot jar extracted as the AOT cache needs it; bundle/runtime, a Java runtime jlinked to the
-// modules the backend needs; and bundle/frontend, the built SPA. The JDK is JAVA_HOME's, else the
-// PATH's, as mise pins it.
+// modules the backend needs; and bundle/frontend, the built SPA.
+// <postgres>
+// bundle/postgres is the PostgreSQL the backend runs its database from, as its build downloaded and
+// trimmed it (skrymer-ai ADR 0037).
+// </postgres>
+// The JDK is JAVA_HOME's, else the PATH's, as mise pins it.
 const jdk = (tool: string) =>
   process.env.JAVA_HOME ? join(process.env.JAVA_HOME, "bin", tool) : tool
 
@@ -55,3 +68,11 @@ console.log(`Linking a runtime of ${modules.join(", ")}`)
 run(jdk("jlink"), jlinkArgs(modules, "bundle/runtime"))
 
 cpSync("../frontend/dist", "bundle/frontend", { recursive: true })
+// <postgres>
+const postgres = "../backend/build/postgresql"
+if (!existsSync(join(postgres, "bin", "postgres")))
+  throw new Error(
+    `no PostgreSQL in ${postgres}: run ./gradlew postgresqlBinaries in backend/`
+  )
+cpSync(postgres, "bundle/postgres", { recursive: true })
+// </postgres>

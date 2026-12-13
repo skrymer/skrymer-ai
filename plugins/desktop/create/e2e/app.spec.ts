@@ -66,6 +66,9 @@ const subject = appUnderTest({
 })
 const onlyPackaged = (why: string) =>
   test.skip(!subject.packaged || process.platform !== "linux", why)
+// <postgres>
+const onlyLinux = (why: string) => test.skip(process.platform !== "linux", why)
+// </postgres>
 
 /** The packaged app's resources, in a test only a packaged app runs. */
 function resources(): string {
@@ -217,10 +220,17 @@ test("the app starts its backend behind a splash, talks to it through app://, an
       () => (window as unknown as { desktop?: { version: string } }).desktop
     )
 
-    // Then the backend answers UP, the preload gave the version, the SQLite file is in the data folder, and the backend logs to its file
+    // Then the backend answers UP, the preload gave the version, the data is in the data folder, and the backend logs to its file
     expect(answer.status).toBe("UP")
     expect(desktop?.version).toMatch(/^\d+\.\d+\.\d+/)
+    // <sqlite>
     expect(existsSync(join(dirs.dataDir, "app.db"))).toBe(true)
+    // </sqlite>
+    // <postgres>
+    expect(
+      existsSync(join(dirs.dataDir, "postgres", "data", "PG_VERSION"))
+    ).toBe(true)
+    // </postgres>
     expect(readFileSync(join(dirs.logDir, "backend.log"), "utf8")).toMatch(
       /Started \w+ in/
     )
@@ -322,10 +332,18 @@ test("a backend that crashes shows the failure window with its log, and Restart 
   try {
     await mainWindow(app)
     const crashed = backendPid(dirs.dataDir)!
+    // <postgres>
+    const database = postgresPid(dirs.dataDir)!
+    // </postgres>
 
     // When the backend is killed
     process.kill(crashed, "SIGKILL")
     const page = await failureWindow(app)
+    // <postgres>
+
+    // Then the PostgreSQL it started doesn't outlive it
+    await expect.poll(() => alive(database), { timeout: 20_000 }).toBe(false)
+    // </postgres>
 
     // Then the failure window says it stopped, with its last log lines and the log's path
     await expect(page.locator("#reason")).toContainText(
@@ -663,6 +681,7 @@ test("an agent with the API key lists the app's MCP tools and calls one, getting
 })
 // </mcp>
 
+// <backup>
 /**
  * Stubs the native dialogs in [app]'s main process: the save and open dialogs answer [file], each
  * message box [response] (0 being Restore on the confirmation), and the boxes' options are recorded
@@ -791,6 +810,98 @@ test("File ▸ Back up… saves the data, and File ▸ Restore… brings it back
     second.remove()
   }
 })
+// </backup>
+
+// <postgres>
+/** The pid of the PostgreSQL server on the cluster in [dataDir], from its postmaster.pid, if it runs. */
+function postgresPid(dataDir: string): number | undefined {
+  const lock = join(dataDir, "postgres", "data", "postmaster.pid")
+  if (!existsSync(lock)) return undefined
+  const pid = Number(readFileSync(lock, "utf8").split("\n")[0])
+  return Number.isInteger(pid) && alive(pid) ? pid : undefined
+}
+
+/** The PostgreSQL binaries the app under test runs: in the packaged app's resources, else where the backend's build put them. */
+const postgresBinaries = () =>
+  subject.packaged
+    ? join(subject.resources, "postgres")
+    : join(root, "..", "backend", "build", "postgresql")
+
+test("the backend runs its PostgreSQL from the binaries the app ships, as its own child on the loopback address, and stops it cleanly on quit", async () => {
+  onlyLinux("/proc is Linux's")
+  // Given a data folder of its own, and the app launched
+  const dirs = folders()
+  const app = await launch(dirs)
+  let pid: number | undefined
+  try {
+    // When the main window shows
+    await mainWindow(app)
+    pid = postgresPid(dirs.dataDir)
+    const java = backendPid(dirs.dataDir)
+
+    // Then PostgreSQL runs from the shipped binaries, as the backend's child, listening on 127.0.0.1 alone with no Unix socket
+    expect(pid).toBeDefined()
+    expect(readlinkSync(`/proc/${pid}/exe`)).toBe(
+      realpathSync(join(postgresBinaries(), "bin", "postgres"))
+    )
+    expect(
+      Number(
+        readFileSync(`/proc/${pid}/stat`, "utf8").split(") ")[1]!.split(" ")[1]
+      )
+    ).toBe(java)
+    const command = readFileSync(`/proc/${pid}/cmdline`, "utf8").split("\0")
+    expect(command).toEqual(
+      expect.arrayContaining([
+        "listen_addresses=127.0.0.1",
+        "unix_socket_directories=",
+      ])
+    )
+  } finally {
+    // When the app quits
+    await app.close()
+  }
+
+  // Then its PostgreSQL has stopped with it, by a fast shutdown of its own, never killed
+  try {
+    await expect.poll(() => alive(pid!), { timeout: 20_000 }).toBe(false)
+    const log = readFileSync(
+      join(dirs.dataDir, "postgres", "postgres.log"),
+      "utf8"
+    )
+    expect(log).toContain("received fast shutdown request")
+    expect(log).toContain("database system is shut down")
+    expect(log).not.toContain("immediate shutdown")
+  } finally {
+    dirs.remove()
+  }
+})
+
+test("data another major version of PostgreSQL made shows the failure window saying so, and leaves the data alone", async () => {
+  // Given a data folder whose cluster PostgreSQL 17 made
+  const dirs = folders()
+  const cluster = join(dirs.dataDir, "postgres", "data")
+  mkdirSync(cluster, { recursive: true })
+  writeFileSync(join(cluster, "PG_VERSION"), "17\n")
+  const app = await launch(dirs)
+  try {
+    // When the app starts
+    const page = await failureWindow(app)
+
+    // Then the failure window names the other major and says to run the app that made the data, which is untouched
+    await expect(page.locator("#reason")).toContainText(
+      "another major version of PostgreSQL"
+    )
+    await expect(page.locator("#hint")).toContainText(
+      "Run the version of the app that made the data"
+    )
+    await expect(page.locator("pre")).toContainText("made by PostgreSQL 17")
+    expect(readFileSync(join(cluster, "PG_VERSION"), "utf8")).toBe("17\n")
+  } finally {
+    await app.close()
+    dirs.remove()
+  }
+})
+// </postgres>
 
 /** What Electron needs of the environment to show a window, and nothing else. */
 const DISPLAY_ENV = [

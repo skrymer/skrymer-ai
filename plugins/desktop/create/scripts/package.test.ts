@@ -12,6 +12,7 @@ import {
   buildFor,
   packagedApp,
   packedHere,
+  runInGroup,
   resourcesIn,
   UNPACKAGED_NOTE,
 } from "./packaged.ts"
@@ -75,6 +76,9 @@ describe("the AOT cache", () => {
     jar: "/dist/resources/backend/app.jar",
     aotCache: "/dist/resources/backend/app.aot",
     dataDir: "/tmp/train",
+    // <postgres>
+    postgres: "/dist/resources/postgres",
+    // </postgres>
   }
   const withoutCacheFlags = (args: string[]) =>
     args.filter((arg) => !arg.startsWith("-XX:AOT"))
@@ -269,6 +273,40 @@ describe("the afterPack hook", () => {
     expect(same).not.toThrow()
     expect(arm).toThrow(/an arm64 app is packaged on arm64, not x64/)
     expect(mac).toThrow(/a darwin app is packaged on darwin/)
+  })
+
+  /** Whether [pid] is a process still running. */
+  const alive = (pid: number) => {
+    try {
+      process.kill(pid, 0)
+      return true
+    } catch {
+      return false
+    }
+  }
+
+  it("kills a training run's whole process group once its time runs out, and returns only once nothing in it is left", async () => {
+    // Given a run that starts a process of its own and then hangs, as a JVM whose server still runs
+    const hanging = ["-c", "sleep 30 & echo $!; sleep 30"]
+
+    // When it is run with a short time
+    const ran = await runInGroup("sh", hanging, 500)
+
+    // Then it timed out, and the process it started is gone by the time the run returns
+    expect(ran.timedOut).toBe(true)
+    expect(alive(Number(ran.output.trim()))).toBe(false)
+  })
+
+  it("kills what a run that exited left in its group before it returns, so its data folder is never deleted under it", async () => {
+    // Given a run that starts a process of its own and exits, leaving it running
+    const leaving = ["-c", "sleep 30 & echo $!"]
+
+    // When it is run
+    const ran = await runInGroup("sh", leaving, 10_000)
+
+    // Then it exited by itself, and the process it left is gone by the time the run returns
+    expect(ran).toMatchObject({ status: 0, timedOut: false })
+    expect(alive(Number(ran.output.trim()))).toBe(false)
   })
 })
 

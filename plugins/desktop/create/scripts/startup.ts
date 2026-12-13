@@ -28,6 +28,9 @@ const { resources } = app
 const java = join(resources, "runtime", "bin", "java")
 const jar = join(resources, "backend", "app.jar")
 const aotCache = join(resources, "backend", "app.aot")
+// <postgres>
+const postgres = join(resources, "postgres")
+// </postgres>
 if (!existsSync(aotCache))
   throw new Error(
     `no packaged app with its cache at ${resources}: run pnpm package --dir first`
@@ -61,7 +64,16 @@ async function start(cached: boolean) {
   const began = performance.now()
   const child = spawnBackend(
     java,
-    startupArgs({ jar, aotCache, dataDir, port, cached }),
+    startupArgs({
+      jar,
+      aotCache,
+      dataDir,
+      port,
+      cached,
+      // <postgres>
+      postgres,
+      // </postgres>
+    }),
     tokens
   )
   current = child

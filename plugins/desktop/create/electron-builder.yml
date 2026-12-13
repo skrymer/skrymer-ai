@@ -17,6 +17,9 @@ npmRebuild: false
 
 # bundle/, which scripts/bundle.ts stages: the jlinked runtime, the extracted backend and the built SPA,
 # each in the app's resources, where the shell looks for them (src/main/settings.ts).
+# <postgres>
+# And the PostgreSQL the backend runs, with its licences and its libraries' copyright files (ADR 0037).
+# </postgres>
 extraResources:
   - from: bundle
     to: .
@@ -24,6 +27,9 @@ extraResources:
       - runtime/**
       - backend/**
       - frontend/**
+      # <postgres>
+      - postgres/**
+      # </postgres>
 
 # Trains the backend's AOT cache inside the packed app, on the bundled runtime, and checks it.
 afterPack: ./scripts/after-pack.ts

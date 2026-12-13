@@ -17,6 +17,10 @@ export type Settings = {
   jar: string
   frontendDir: string
   java: string
+  // <postgres>
+  /** The folder of the PostgreSQL binaries the backend runs its database from (skrymer-ai ADR 0037). */
+  postgres: string
+  // </postgres>
   /** The JVM AOT cache trained on the jar, for a packaged app, else null. */
   aotCache: string | null
   /** Whether Java is the runtime the packaged app bundles, never one on the machine. */
@@ -53,6 +57,10 @@ export const logDirFrom = (
  * jar on the runtime in its resources, with the AOT cache trained on both (skrymer-ai ADR 0032),
  * and never on a Java of the machine's, JAVA_HOME and the PATH ignored; unpackaged, Java is
  * JAVA_HOME's or the PATH's.
+ * <postgres>
+ * The PostgreSQL binaries are in a packaged app's resources, else where the backend's build put
+ * them, ../backend/build/postgresql.
+ * </postgres>
  */
 export function settingsFrom(
   env: Record<string, string | undefined>,
@@ -87,6 +95,13 @@ export function settingsFrom(
       (places.isPackaged
         ? join(places.resourcesPath, "frontend")
         : join(project, "frontend", "dist")),
+    // <postgres>
+    postgres:
+      env.DESKTOP_POSTGRES_DIR ??
+      (places.isPackaged
+        ? join(places.resourcesPath, "postgres")
+        : join(project, "backend", "build", "postgresql")),
+    // </postgres>
     java: places.isPackaged
       ? join(places.resourcesPath, "runtime", "bin", "java")
       : env.JAVA_HOME

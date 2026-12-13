@@ -1,11 +1,15 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { readFileSync } from 'node:fs'
+import { readFileSync, readdirSync } from 'node:fs'
 import { dirname, join, matchesGlob } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { escapeRegex, isTddGated } from '../core/scripts/config.mjs'
 import { needsOf, readAnswers } from '../core/scripts/new.mjs'
-import pack, { INITIALIZR_DEPENDENCIES, initializrUrl, jooqBuild, withContextComment, withDefaults, withPinnedImage, withWorkflowBuild } from './skrymer-ai.pack.mjs'
+import imported, { INITIALIZR_DEPENDENCIES, initializrUrl, jooqBuild, withContextComment, withDefaults, withPinnedImage, withWorkflowBuild } from './skrymer-ai.pack.mjs'
+import { withPart } from '../core/scripts/parts.mjs'
+
+/** The pack, its steps given what the planner gives them beside the answers: core's withPart. */
+const pack = { ...imported, create: { ...imported.create, steps: (answers, context = {}) => imported.create.steps(answers, { withPart, ...context }) } }
 
 const { targets, survivors } = pack.mutation
 
@@ -139,9 +143,9 @@ test('each dependency service declares its marker, pinned image, health check, v
   // When each is read
   const names = dependencies.map(({ name }) => name)
 
-  // Then the six services are there, each complete, its image pinned to a version and its data in a volume, and SQLite runs embedded in the app
-  assert.deepEqual(names, ['postgres', 'mysql', 'mariadb', 'sqlite', 'mongodb', 'kafka', 'redis'])
-  assert.deepEqual(dependencies.filter(({ embedded }) => embedded).map(({ name }) => name), ['sqlite'])
+  // Then the six services are there, each complete, its image pinned to a version and its data in a volume, and an embedded PostgreSQL and SQLite run in the app
+  assert.deepEqual(names, ['embedded-postgres', 'postgres', 'mysql', 'mariadb', 'sqlite', 'mongodb', 'kafka', 'redis'])
+  assert.deepEqual(dependencies.filter(({ embedded }) => embedded).map(({ name }) => name), ['embedded-postgres', 'sqlite'])
   for (const { name, marker, image, healthcheck, volume, connection, local } of dependencies.filter(({ embedded }) => !embedded)) {
     assert.ok(marker instanceof RegExp, name)
     assert.match(image, /^[\w./-]+:\d+(?:\.\d+)*$/, name)
@@ -201,9 +205,11 @@ test('the wizard asks which database, PostgreSQL first, and needs a JDK, Docker 
   // When the wizard reads its question and needs
   const database = questions.find(({ key }) => key === 'database')
 
-  // Then it offers the three relational databases, recommending PostgreSQL, and names what the build runs on
-  assert.deepEqual(database.options.map(({ value }) => value), ['postgres', 'mysql', 'mariadb'])
+  // Then it offers the three relational databases, recommending PostgreSQL, and those the app runs itself only to a stack allowing them, SQLite first; and it names what the build runs on
+  assert.deepEqual(database.options.filter(({ restricted }) => !restricted).map(({ value }) => value), ['postgres', 'mysql', 'mariadb'])
+  assert.deepEqual(database.options.filter(({ restricted }) => restricted).map(({ value }) => value), ['sqlite', 'embedded-postgres'])
   assert.match(database.options[0].why, /default/)
+  assert.match(database.options.find(({ value }) => value === 'sqlite').why, /default/)
   assert.deepEqual(needs.map(({ command }) => command), ['curl', 'java', 'docker'])
 })
 
@@ -593,9 +599,10 @@ test('every version the scaffold adds to the build is listed in its pins, for th
   const edited = (steps, initial) => steps.filter((step) => step.edit === 'build.gradle.kts').reduce((text, step) => step.change(text), initial)
   const plain = edited(pack.create.steps({ name: 'shop', database: 'postgres', group: 'com.example' }), INITIALIZR_BUILD)
   const local = edited(pack.create.steps({ name: 'shop', database: 'sqlite', group: 'com.example', localApi: LOCAL_API }), SQLITE_BUILD)
-  const build = `${plain}\n${local}`
+  const embeddedPostgres = edited(pack.create.steps({ name: 'shop', database: 'embedded-postgres', group: 'com.example', localApi: LOCAL_API }), EMBEDDED_POSTGRES_BUILD)
+  const build = `${plain}\n${local}\n${embeddedPostgres}`
   const addedTo = (edits, base) => edits.split('\n').filter((line) => !base.split('\n').includes(line))
-  const added = [...addedTo(plain, INITIALIZR_BUILD), ...addedTo(local, SQLITE_BUILD)]
+  const added = [...addedTo(plain, INITIALIZR_BUILD), ...addedTo(local, SQLITE_BUILD), ...addedTo(embeddedPostgres, EMBEDDED_POSTGRES_BUILD)]
 
   // When the pins are read, from every registry
   const pinned = Object.values(pack.create.pins).flatMap(Object.values)
@@ -611,11 +618,12 @@ test('each pin is listed under the registry it is published on, so the weekly ch
   // Given the scaffold's pins
 
   // When they are read by registry
-  const { maven, 'gradle-plugin': plugins, ...rest } = pack.create.pins
+  const { maven, 'gradle-plugin': plugins, 'github-release': releases, ...rest } = pack.create.pins
 
-  // Then the libraries and Spring AI's BOM are Maven Central's, and the codegen plugin, published only on the Gradle Plugin Portal, is listed by its plugin id there
+  // Then the libraries and Spring AI's BOM are Maven Central's, the codegen plugin, published only on the Gradle Plugin Portal, is listed by its plugin id there, and the embedded PostgreSQL's binaries by their GitHub repository
   assert.deepEqual(Object.keys(maven).sort(), ['com.lemonappdev:konsist', 'dev.detekt:detekt-gradle-plugin', 'org.springframework.ai:spring-ai-bom'])
   assert.deepEqual(plugins, { 'dev.monosoul.jooq-docker': '9.0.13' })
+  assert.deepEqual(releases, { 'theseus-rs/postgresql-binaries': '18.7.0' })
   assert.deepEqual(rest, {})
 })
 
@@ -644,26 +652,40 @@ dependencies {
 }
 `
 
+/** Initializr's build.gradle.kts for a backend on an embedded PostgreSQL: PostgreSQL's driver, and no Testcontainers. */
+const EMBEDDED_POSTGRES_BUILD = `plugins {
+\tkotlin("jvm") version "2.4.21"
+\tid("org.springframework.boot") version "4.2.0"
+\tid("io.spring.dependency-management") version "1.1.7"
+}
+
+dependencies {
+\truntimeOnly("org.postgresql:postgresql")
+\ttestImplementation("org.springframework.boot:spring-boot-starter-flyway-test")
+}
+`
+
 /** The wizard's stacks: kotlin-spring, and a stand-in desktop stack around it in backend/ that fixes the database to SQLite. */
 const DESK = {
   'kotlin-spring': { ...pack.create, service: pack.container.service },
   desk: { title: 'Desk', uses: [{ pack: 'kotlin-spring', dir: 'backend' }], answers: { database: 'sqlite' }, steps: () => [] },
 }
 
-test('the wizard never offers SQLite, but a stack fixing it gets a backend on it with no Docker to install', () => {
+test('the wizard offers SQLite and an embedded PostgreSQL only to a stack allowing them, which then needs no Docker', () => {
   // Given the database question, and an answers file for a stand-in desktop stack that fixes SQLite
-  const options = pack.create.questions.find(({ key }) => key === 'database').options.map(({ value }) => value)
+  const options = pack.create.questions.find(({ key }) => key === 'database').options
   const file = JSON.stringify({ name: 'shop', stacks: ['desk'], group: 'dev.skrymer' })
 
   // When the answers are read, and the stack's needs listed
   const answers = readAnswers(file, 'a.json', DESK)
-  const needs = needsOf(answers, DESK).map(({ command }) => command)
+  const needs = (database) => needsOf({ ...answers, database }, DESK).map(({ command }) => command)
 
-  // Then SQLite is no option on its own, the fixed answer is kept, and Docker isn't needed, as it is on PostgreSQL
-  assert.ok(!options.includes('sqlite'))
+  // Then neither is an option on its own, the fixed answer is kept, and Docker isn't needed on either, as it is on PostgreSQL's service
+  assert.deepEqual(options.filter(({ value }) => ['sqlite', 'embedded-postgres'].includes(value)).map(({ restricted }) => restricted), [true, true])
   assert.equal(answers.database, 'sqlite')
-  assert.deepEqual(needs, ['curl', 'java'])
-  assert.deepEqual(needsOf({ ...answers, database: 'postgres' }, DESK).map(({ command }) => command), ['curl', 'java', 'docker'])
+  assert.deepEqual(needs('sqlite'), ['curl', 'java'])
+  assert.deepEqual(needs('embedded-postgres'), ['curl', 'java'])
+  assert.deepEqual(needs('postgres'), ['curl', 'java', 'docker'])
 })
 
 test('a backend on SQLite is generated with its driver and without Docker Compose or Testcontainers, and given its data file', () => {
@@ -1036,23 +1058,72 @@ test('a backend asking for no local API serves no MCP', () => {
   assert.deepEqual(steps.filter((step) => /greeting|Mcp/.test(step.write ?? '')), [])
 })
 
-test('a local API on a database other than SQLite is refused, since its backup and restore are SQLite\'s', () => {
-  // Given answers for a backend on PostgreSQL asking for a local API
+test('a local API on a database in a container is refused, since a desktop app runs its database itself', () => {
+  // Given answers for a backend on PostgreSQL's service asking for a local API
 
   // When the wizard plans it
   const plan = () => pack.create.steps({ name: 'shop', database: 'postgres', group: 'dev.skrymer', localApi: LOCAL_API })
 
-  // Then it refuses, naming SQLite
-  assert.throws(plan, /local API's backup and restore need SQLite/)
+  // Then it refuses, naming the database
+  assert.throws(plan, /a local API is a desktop app's, on a database it runs itself, not postgres/)
 })
 
-test('the local API\'s Kotlin, the backup\'s and the MCP example\'s keep to detekt\'s line length, since the commit hook runs detekt on it', () => {
+test('a desktop backend on an embedded PostgreSQL runs it from the pinned binaries, with no container and no backup yet', () => {
+  // Given answers for a desktop backend called my-shop in dev.skrymer on an embedded PostgreSQL
+  const steps = pack.create.steps({ name: 'my-shop', database: 'embedded-postgres', group: 'dev.skrymer', localApi: LOCAL_API })
+
+  // When the wizard plans it
+  const query = new URL(steps[0].run.at(-1)).searchParams
+  const files = planned(steps, { 'build.gradle.kts': EMBEDDED_POSTGRES_BUILD, 'src/main/resources/application.properties': 'spring.application.name=my-shop\n', '.gitignore': '' })
+  const source = (dir, file) => `src/${dir}/kotlin/dev/skrymer/myshop/${file}`
+
+  // Then Initializr adds PostgreSQL's driver and nothing that runs a container
+  assert.deepEqual(query.get('dependencies').split(','), [...INITIALIZR_DEPENDENCIES.filter((id) => !['docker-compose', 'testcontainers'].includes(id)), 'postgresql', 'security'])
+  // And the server's Kotlin and its tests are in the app's database package, started and stopped by hooks Spring Boot runs for every context
+  for (const file of ['EmbeddedPostgres.kt', 'Clusters.kt', 'EmbeddedPostgresEnvironment.kt', 'EmbeddedPostgresContext.kt']) assert.match(files[source('main', `database/${file}`)], /^package dev\.skrymer\.myshop\.database\n/, file)
+  for (const file of ['EmbeddedPostgresTest.kt', 'ClustersTest.kt', 'EmbeddedPostgresContextTest.kt']) assert.ok(files[source('test', `database/${file}`)], file)
+  assert.equal(files['src/main/resources/META-INF/spring.factories'], 'org.springframework.boot.EnvironmentPostProcessor=dev.skrymer.myshop.database.EmbeddedPostgresEnvironment\norg.springframework.context.ApplicationContextInitializer=dev.skrymer.myshop.database.EmbeddedPostgresContext\n')
+  assert.match(files['src/test/resources/test-data.properties'], /^app\.data-dir=build\/test-data\/default$/m)
+  assert.match(files['.gitignore'], /^\/data\/$/m)
+  // And the build downloads the pinned binaries, checked against their SHA-256, generates jOOQ's classes on a cluster of them, and runs bootRun and the tests on them
+  const build = files['build.gradle.kts']
+  assert.match(build, /url = "https:\/\/github\.com\/theseus-rs\/postgresql-binaries\/releases\/download\/18\.7\.0\/postgresql-18\.7\.0-x86_64-unknown-linux-gnu\.tar\.gz"/)
+  assert.match(build, /sha256 = "[0-9a-f]{64}"/)
+  assert.match(build, /basePackageName\.set\("dev\.skrymer\.myshop\.jooq"\)/)
+  assert.match(build, /withoutContainer \{/)
+  assert.doesNotMatch(build, /withContainer|testcontainers|\{\{/)
+  assert.equal(build.match(/environment\("APP_POSTGRES_BINARIES"/g).length, 2)
+  // And it has no backup and restore, which follow, nor anything of theirs in the local API
+  assert.deepEqual(Object.keys(files).filter((file) => /backup/i.test(file)), [])
+  assert.doesNotMatch(files[source('main', 'localapi/ApiKeys.kt')], /DataRestored|EventListener|<\/?backup>/)
+  assert.doesNotMatch(files[source('main', 'localapi/LocalApiSecurity.kt')], /api\/backup|backup and restore|<\/?backup>/)
+})
+
+test('a desktop backend on SQLite keeps backup and restore, with the local API\'s parts for them', () => {
+  // Given answers for a desktop backend on SQLite
+  const steps = pack.create.steps({ name: 'shop', database: 'sqlite', group: 'dev.skrymer', localApi: LOCAL_API })
+
+  // When the wizard plans it
+  const files = planned(steps, { 'build.gradle.kts': SQLITE_BUILD, 'src/main/resources/application.properties': 'spring.application.name=shop\n', '.gitignore': '' })
+  const source = (file) => `src/main/kotlin/dev/skrymer/shop/${file}`
+
+  // Then backup's Kotlin is there, the key forgets itself on a restore, and only the shell reaches backup and restore, with no part markers left
+  assert.ok(files[source('backup/Backups.kt')])
+  assert.match(files[source('localapi/ApiKeys.kt')], /^import dev\.skrymer\.shop\.backup\.DataRestored$/m)
+  assert.match(files[source('localapi/ApiKeys.kt')], /@EventListener\(DataRestored::class\)/)
+  assert.match(files[source('localapi/LocalApiSecurity.kt')], /authorize\("\/api\/backup\/\*\*", hasAuthority\(Caller\.SHELL\.name\)\)/)
+  assert.doesNotMatch(Object.values(files).join('\n'), /<\/?backup>/)
+})
+
+test('the local API\'s Kotlin, the backup\'s, the MCP example\'s and the embedded PostgreSQL\'s keep to detekt\'s line length, since the commit hook runs detekt on it', () => {
   // Given each local API template
   const dir = join(dirname(fileURLToPath(import.meta.url)), 'local-api')
   const files = ['LocalApiSecurity.kt', 'LocalRequestFilter.kt', 'LocalCredentials.kt', 'Caller.kt', 'ApiKeys.kt', 'ApiKeyController.kt', 'LocalApiProperties.kt', 'LocalApiSecurityTest.kt', 'LocalApiEnvironmentTest.kt', 'LocalCaller.kt', 'LocalMcpClient.kt', 'McpEndpointGuardsTest.kt', 'McpSessionsTest.kt', 'McpTransport.kt']
     .map((file) => join(dir, file))
     .concat(['Backups.kt', 'BackupController.kt', 'BackupProperties.kt', 'DataRestored.kt', 'DatabaseFile.kt', 'UntrustedSqlite.kt', 'UploadChecks.kt', 'BackupRestoreTest.kt', 'DatabaseFileTest.kt'].map((file) => join(dir, '..', 'backup', file)))
     .concat(['Greeting.kt', 'Greetings.kt', 'GreetingController.kt', 'GreetingTools.kt', 'GreetingTest.kt', 'GreetingControllerTest.kt', 'GreetingToolsTest.kt'].map((file) => join(dir, '..', 'greeting', file)))
+    // Every embedded PostgreSQL template the wizard writes, so a new one is never missed.
+    .concat(readdirSync(join(dir, '..', 'embedded-postgres')).filter((file) => file.endsWith('.kt')).map((file) => join(dir, '..', 'embedded-postgres', file)))
 
   // When its lines are measured, its package placeholder filled
   const long = files.flatMap((file) => readFileSync(file, 'utf8').replaceAll('{{package}}', 'dev.skrymer.shop').split('\n').filter((line) => line.length > 120).map((line) => `${file}: ${line}`))

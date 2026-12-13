@@ -277,9 +277,10 @@ data object ApiKeyRegenerated
  * once. A fast hash is enough for a key this random: no dictionary or brute force reaches it.
  *
  * The current hash is read from the database once, at the first check, and kept in memory, which
- * [generate] replaces as it writes the row, so a request costs no query; a restore, which may bring
- * back another key, clears it ([DataRestored]). Each hash takes a MessageDigest of its own, since
- * one instance isn't safe to share between threads. Each new key is announced ([ApiKeyRegenerated]).
+ * [generate] replaces as it writes the row, so a request costs no query.
+ * A restore, which may bring back another key, clears it ([DataRestored]).
+ * Each hash takes a MessageDigest of its own, since one instance isn't safe to share between
+ * threads. Each new key is announced ([ApiKeyRegenerated]).
  */
 @Service
 class ApiKeys(private val dsl: DSLContext, private val events: ApplicationEventPublisher) {

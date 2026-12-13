@@ -130,7 +130,7 @@ export default {
         version: { args: ['-version'], pattern: /version "(\d+)/, exact: CREATED_JAVA },
         mise: { tool: `java@${jdk(CREATED_JAVA)}`, home: 'JAVA_HOME' },
       },
-      // A database that runs in the app, SQLite, needs no container for its tests or its jOOQ code generation.
+      // A database that runs in the app, SQLite or an embedded PostgreSQL, needs no container for its tests or its jOOQ code generation.
       { command: 'docker', install: 'install Docker, which the tests run their database in (https://docs.docker.com/engine/install/)', when: ({ database }) => !embedded(database) },
     ],
     questions: [
@@ -150,6 +150,9 @@ export default {
           { label: 'PostgreSQL', value: 'postgres', why: 'the default: the widest SQL and the richest types' },
           { label: 'MySQL', value: 'mysql' },
           { label: 'MariaDB', value: 'mariadb' },
+          // Databases the app runs itself, in no container, offered only to a stack that allows them, as the desktop stack does.
+          { label: 'SQLite', value: 'sqlite', why: 'the default: one file in the data folder, the smallest app', restricted: true },
+          { label: 'PostgreSQL, embedded', value: 'embedded-postgres', why: 'PostgreSQL itself, which the app starts from the binaries it ships: about 30 MB more', restricted: true },
         ],
       },
     ],
@@ -161,6 +164,8 @@ export default {
       return {
         maven: { 'com.lemonappdev:konsist': KONSIST_VERSION, 'dev.detekt:detekt-gradle-plugin': DETEKT.version, 'org.springframework.ai:spring-ai-bom': SPRING_AI_VERSION },
         'gradle-plugin': { [JOOQ_PLUGIN.id]: JOOQ_PLUGIN.version },
+        // The embedded PostgreSQL's portable build, a GitHub release whose tag is PostgreSQL's version and the build's.
+        'github-release': { [POSTGRESQL_BINARIES.repository]: POSTGRESQL_BINARIES.version },
       }
     },
   },
@@ -667,6 +672,7 @@ const IDEMPOTENT_INSERT = {
   mariadb: "INSERT INTO product (sku, name) VALUES ('SAMPLE-1', 'Sample product') ON DUPLICATE KEY UPDATE sku = sku;",
   // SQLite's upsert (https://www.sqlite.org/lang_upsert.html), rather than INSERT OR IGNORE, which would skip a row failing any other constraint too.
   sqlite: ON_CONFLICT_DO_NOTHING,
+  'embedded-postgres': ON_CONFLICT_DO_NOTHING,
 }
 
 /** The seed migration setup leaves for [database], with its idempotent insert as the example. */
@@ -933,6 +939,21 @@ const SQLITE_MIGRATION_CONNECTION = `        @Bean
         }`
 
 
+/**
+ * The starter migration test's connection on an embedded PostgreSQL: a database of its own, created
+ * on the cluster the tests share, keeping the app's other data source settings.
+ */
+const EMBEDDED_POSTGRES_MIGRATION_CONNECTION = `        @Bean
+        fun database(environment: Environment) = DynamicPropertyRegistrar { registry ->
+            val url = environment.getRequiredProperty("spring.datasource.url")
+            val database = "migration_test_\${UUID.randomUUID().toString().replace("-", "")}"
+            val user = environment.getProperty("spring.datasource.username")
+            val password = environment.getProperty("spring.datasource.password")
+            DriverManager.getConnection(url, user, password).use {
+                it.createStatement().execute("CREATE DATABASE \$database")
+            }
+            registry.add("spring.datasource.url") { "\${url.substringBeforeLast('/')}/\$database" }
+        }`
 
 /**
  * The dependency services. Images are pinned to a release line that takes only patches. A database
@@ -941,6 +962,23 @@ const SQLITE_MIGRATION_CONNECTION = `        @Bean
  * environment. Property names are Spring Boot 4's (`spring.mongodb.*`).
  */
 const DEPENDENCIES = [
+  {
+    // PostgreSQL that the app starts itself, from the binaries its build downloads, as a child process
+    // on the loopback address, so it runs in no container: core gives it no service, connection or wait
+    // (ADR 0037). It talks through PostgreSQL's driver, so it comes before postgres, and a build naming
+    // the binaries is on it rather than on postgres's service. The wizard offers it to the desktop stack (#251).
+    name: 'embedded-postgres',
+    marker: /\btheseus-rs\/postgresql-binaries\b/,
+    relational: true,
+    embedded: true,
+    initializr: 'postgresql',
+    // Its migration test opens a database of its own on the tests' cluster, so it needs no Testcontainers module.
+    flyway: { module: 'flyway-database-postgresql', title: 'PostgreSQL', test: { target: 'the PostgreSQL the app ships, in a database of its own', imports: ['java.sql.DriverManager', 'java.util.UUID', 'org.springframework.context.annotation.Bean', 'org.springframework.core.env.Environment', 'org.springframework.test.context.DynamicPropertyRegistrar'], connection: EMBEDDED_POSTGRES_MIGRATION_CONNECTION } },
+    // Codegen migrates a throwaway cluster under build/, started from the same binaries.
+    jooq: { driver: 'org.postgresql:postgresql', schema: 'public', on: 'a throwaway PostgreSQL cluster under build/, from the binaries the app ships, with no container,', block: (pkg) => embeddedPostgresBuild(pkg) },
+    // The cluster's Kotlin, its folder, and the tests' own clusters (see `embeddedPostgresSteps`).
+    app: { steps: (paths) => embeddedPostgresSteps(paths) },
+  },
   {
     name: 'postgres',
     initializr: 'postgresql',
@@ -1240,8 +1278,8 @@ export function initializrUrl(name, database, group, { localApi } = {}) {
  * port and loopback address, and the guarded [localApi] a desktop shell asks for (see `localApiSteps`),
  * with the example's REST endpoint, and MCP beside it when its `mcp` is set (see `mcpSteps`).
  */
-function createSteps({ name, database, group, properties = {}, localApi }) {
-  if (localApi && database !== 'sqlite') throw new Error(`a local API's backup and restore need SQLite, not ${database}: Postgres's, through pg_dump, is #251`)
+function createSteps({ name, database, group, properties = {}, localApi }, { withPart } = {}) {
+  if (localApi && !embedded(database)) throw new Error(`a local API is a desktop app's, on a database it runs itself, not ${database}`)
   const source = (dir, file) => `src/${dir}/kotlin/${appPackage(name, group).replaceAll('.', '/')}/${file}`
   return [
     { name: 'Generate the app with Spring Initializr', run: ['curl', '--fail', '--silent', '--show-error', '--location', '--output', DOWNLOAD, initializrUrl(name, database, group, { localApi })] },
@@ -1255,8 +1293,9 @@ function createSteps({ name, database, group, properties = {}, localApi }) {
     ...(dependencyOf(database).app
       ? dependencyOf(database).app.steps({ source, pkg: appPackage(name, group) })
       : [{ name: 'Pin the test database’s image to compose’s', edit: source('test', 'TestcontainersConfiguration.kt'), change: (text) => withPinnedImage(text, database) }]),
-    ...(localApi ? localApiSteps({ source, pkg: appPackage(name, group), localApi }) : []),
-    ...(localApi ? backupSteps({ source, pkg: appPackage(name, group) }) : []),
+    ...(localApi ? localApiSteps({ source, pkg: appPackage(name, group), localApi, backup: database === 'sqlite', postgres: database === 'embedded-postgres', withPart }) : []),
+    // Backup and restore are SQLite's for now; an embedded PostgreSQL's, through pg_dump, follow (#251).
+    ...(localApi && database === 'sqlite' ? backupSteps({ source, pkg: appPackage(name, group) }) : []),
     ...(localApi ? greetingSteps({ source, pkg: appPackage(name, group) }) : []),
     ...(localApi?.mcp ? mcpSteps({ source, pkg: appPackage(name, group) }) : []),
     ...(Object.keys(properties).length ? [{ name: 'Set the properties the stack using the backend gives', edit: 'src/main/resources/application.properties', change: (text) => withProperties(text, properties) }] : []),
@@ -1290,7 +1329,7 @@ export function withWorkflowBuild(text, { database, pkg }) {
     : /^(\s*)testImplementation\("org\.springframework\.boot:spring-boot-testcontainers"\)$/m
   for (const pattern of [plugin, tests, DEPENDENCIES_BLOCK]) expect(text, pattern, 'build.gradle.kts')
   const jooq = jooqParts({ database, pkg })
-  return `${text
+  return `${jooq.imports ? `${jooq.imports}\n\n` : ''}${text
     .replace(plugin, (line, indent) => `${line}\n${indent}id("dev.detekt") version "${DETEKT.version}"\n${indent}${jooq.plugin}`)
     .replace(tests, (line, indent) => `${line}\n${indent}testImplementation("com.lemonappdev:konsist:${KONSIST_VERSION}")`)
     .replace(DEPENDENCIES_BLOCK, (block) => `${block}${jooq.dependencies.map((line) => `\t${line}\n`).join('')}`)
@@ -1339,7 +1378,10 @@ const sqliteSteps = ({ source, pkg }) => [
   { name: 'Keep the data bootRun writes out of git', edit: '.gitignore', change: (text) => `${text.trimEnd()}\n\n### The SQLite file bootRun writes ###\n/data/\n` },
 ]
 
-/** The local API template [file], for an app in [pkg], with the dev profile's [devToken], [devShellToken] and [devOrigin] where it names them. */
+/**
+ * The local API template [file], for an app in [pkg], with the dev profile's [devToken],
+ * [devShellToken] and [devOrigin] where it names them.
+ */
 const localApiFile = (file, pkg, { devToken = '', devShellToken = '', devOrigin = '' } = {}) =>
   templateFile('local-api', file, pkg)
     .replaceAll('{{devToken}}', devToken)
@@ -1389,9 +1431,10 @@ tasks.bootJar {
  * [localApi] tokens and the dev server's origin, in a config file of its own beside the one setup
  * writes; and a jar without the dev profile.
  */
-const localApiSteps = ({ source, pkg, localApi }) => [
-  ...LOCAL_API_SOURCES.map((file) => ({ name: `Guard the local API: ${file}`, write: source('main', `localapi/${file}`), content: () => localApiFile(file, pkg) })),
-  ...LOCAL_API_TESTS.map((file) => ({ name: `Test the local API: ${file}`, write: source('test', `localapi/${file}`), content: () => localApiFile(file, pkg) })),
+const localApiSteps = ({ source, pkg, localApi, backup, postgres, withPart }) => [
+  // Its backup parts are kept when the app has [backup] and restore, its PostgreSQL parts when it runs an embedded one ([postgres]).
+  ...LOCAL_API_SOURCES.map((file) => ({ name: `Guard the local API: ${file}`, write: source('main', `localapi/${file}`), content: () => withPart(localApiFile(file, pkg), 'backup', backup) })),
+  ...LOCAL_API_TESTS.map((file) => ({ name: `Test the local API: ${file}`, write: source('test', `localapi/${file}`), content: () => withPart(localApiFile(file, pkg), 'postgres', postgres) })),
   { name: 'Give the tests the local API’s tokens', write: `src/test/resources/${TEST_TOKENS}`, content: () => localApiFile(TEST_TOKENS, pkg) },
   { name: 'Leave the dev profile out of the jar', edit: 'build.gradle.kts', change: (text) => `${text.trimEnd()}\n${BOOT_JAR_WITHOUT_DEV}` },
   { name: 'Keep the API key’s hash in a table of its own', write: `${MIGRATION_DIR}/V1__api_key.sql`, content: () => localApiFile('V1__api_key.sql', pkg) },
@@ -1518,6 +1561,64 @@ const JOOQ_DRIFT = [
   },
 ]
 
+/**
+ * The embedded PostgreSQL's portable build (ADR 0037): theseus-rs's, of PostgreSQL 18, the newest
+ * major past its first minors and the one the postgres service runs, for x86-64 Linux on glibc 2.36 or
+ * newer, which it is built against (Debian 12). The release's tag is PostgreSQL's version and the
+ * build's; the SHA-256 is the archive's, which the build refuses to run without.
+ */
+export const POSTGRESQL_BINARIES = {
+  repository: 'theseus-rs/postgresql-binaries',
+  version: '18.7.0',
+  asset: 'postgresql-18.7.0-x86_64-unknown-linux-gnu.tar.gz',
+  sha256: '53ca01952cb581145e4fb16b6b3b675da345a82879f350707b9f65863a0642f4',
+}
+
+/**
+ * The Gradle part of an app in [pkg] on an embedded PostgreSQL: the task downloading and trimming the
+ * pinned binaries, jOOQ's code generation on a throwaway cluster from them, and bootRun and the tests
+ * running on them (see the template's comments), then the part every codegen block shares.
+ */
+const embeddedPostgresBuild = (pkg) => `${readFileSync(new URL('embedded-postgres/build.gradle.kts', import.meta.url), 'utf8')
+  .replaceAll('{{package}}', pkg)
+  .replaceAll('{{binaries}}', `https://github.com/${POSTGRESQL_BINARIES.repository}/releases/download/${POSTGRESQL_BINARIES.version}/${POSTGRESQL_BINARIES.asset}`)
+  .replaceAll('{{sha256}}', POSTGRESQL_BINARIES.sha256)
+  .replaceAll('{{migrations}}', MIGRATION_DIR)
+  .replaceAll('{{jooqSources}}', JOOQ_SOURCES)}
+${JOOQ_SOURCE_SET}`
+
+/** The Kotlin of an app's embedded PostgreSQL, in its `database` package: the server, the context's hold on it and the hooks starting and stopping it. */
+const EMBEDDED_POSTGRES_SOURCES = ['EmbeddedPostgres.kt', 'Clusters.kt', 'EmbeddedPostgresEnvironment.kt', 'EmbeddedPostgresContext.kt']
+
+/** Its tests, on the binaries the app ships. */
+const EMBEDDED_POSTGRES_TESTS = ['EmbeddedPostgresTest.kt', 'ClustersTest.kt', 'EmbeddedPostgresContextTest.kt']
+
+/**
+ * The steps that keep an app in [pkg] on a PostgreSQL it runs itself (ADR 0037), with [source] the
+ * path of a file in the app's package: the server's Kotlin and its tests, the hooks Spring Boot runs
+ * from spring.factories for every context, slices too, the data source's comment, the test
+ * classpath's data directory, and git ignoring the cluster bootRun makes.
+ */
+const embeddedPostgresSteps = ({ source, pkg }) => [
+  ...EMBEDDED_POSTGRES_SOURCES.map((file) => ({ name: `Run PostgreSQL in the app: ${file}`, write: source('main', `database/${file}`), content: () => templateFile('embedded-postgres', file, pkg) })),
+  ...EMBEDDED_POSTGRES_TESTS.map((file) => ({ name: `Test the app’s PostgreSQL: ${file}`, write: source('test', `database/${file}`), content: () => templateFile('embedded-postgres', file, pkg) })),
+  {
+    name: 'Start it as the environment is ready, and stop it with the context',
+    write: 'src/main/resources/META-INF/spring.factories',
+    content: () => `org.springframework.boot.EnvironmentPostProcessor=${pkg}.database.EmbeddedPostgresEnvironment
+org.springframework.context.ApplicationContextInitializer=${pkg}.database.EmbeddedPostgresContext
+`,
+  },
+  { name: 'Say where the data is', edit: 'src/main/resources/application.properties', change: (text) => `${text.trimEnd()}
+${readFileSync(new URL('embedded-postgres/application.properties', import.meta.url), 'utf8')}` },
+  { name: 'Point the tests at a data directory of their own', write: 'src/test/resources/test-data.properties', content: () => readFileSync(new URL('embedded-postgres/test-data.properties', import.meta.url), 'utf8') },
+  { name: 'Keep the data bootRun writes out of git', edit: '.gitignore', change: (text) => `${text.trimEnd()}
+
+### The PostgreSQL cluster bootRun makes ###
+/data/
+` },
+]
+
 /** The Gradle plugin that generates jOOQ's classes from the migrations, run by Flyway on a throwaway container (ADR 0030). */
 const JOOQ_PLUGIN = { id: 'dev.monosoul.jooq-docker', version: '9.0.13' }
 
@@ -1534,7 +1635,11 @@ function jooqParts({ database, pkg }) {
   const { image, flyway, jooq } = DEPENDENCIES.find(({ name }) => name === database)
   const dependencies = ['org.jooq:jooq-codegen', `org.flywaydb:${jooq.flyway ?? flyway.module}`, jooq.driver].map((dependency) => `jooqCodegen("${dependency}")`)
   const plugin = `id("${JOOQ_PLUGIN.id}") version "${JOOQ_PLUGIN.version}"`
-  if (jooq.block) return { plugin, dependencies, block: jooq.block(pkg) }
+  if (jooq.block) {
+    // A build script's imports go at its top, before its plugins; the rest goes at the end.
+    const [, imports = '', block] = /^((?:import .*\n)*)\n*([^]*)$/.exec(jooq.block(pkg))
+    return { plugin, dependencies, block, imports: imports.trimEnd() }
+  }
   const env = Object.entries(jooq.environment?.(jooq.password) ?? {}).map(([key, value]) => `"${key}" to "${value}"`)
   const container = jooq.jdbc
     ? `\t\timage {
@@ -1649,8 +1754,8 @@ ${JOOQ_SOURCE_SET}`
 
 /** jOOQ's code generation for an app in [pkg] on [database], as a build file of the project's own adds it beside Spring Boot's plugins and its jOOQ starter. */
 export function jooqBuild({ database, pkg }) {
-  const { plugin, dependencies, block } = jooqParts({ database, pkg })
-  return `plugins {\n\t${plugin}\n}\n\ndependencies {\n\timplementation("org.springframework.boot:spring-boot-starter-jooq")\n${dependencies.map((line) => `\t${line}\n`).join('')}}\n\n${block}`
+  const { plugin, dependencies, block, imports } = jooqParts({ database, pkg })
+  return `${imports ? `${imports}\n\n` : ''}plugins {\n\t${plugin}\n}\n\ndependencies {\n\timplementation("org.springframework.boot:spring-boot-starter-jooq")\n${dependencies.map((line) => `\t${line}\n`).join('')}}\n\n${block}`
 }
 
 /**

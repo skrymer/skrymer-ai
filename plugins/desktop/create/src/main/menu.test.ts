@@ -1,6 +1,8 @@
 import type { MenuItemConstructorOptions } from "electron"
 import { describe, expect, it } from "vitest"
+// <backup>
 import { BACK_UP_ITEM, RESTORE_ITEM } from "./backup.ts"
+// </backup>
 import { API_KEY_ITEM, menuTemplate } from "./menu.ts"
 
 /** The item [id] anywhere in [items], else undefined. */
@@ -19,9 +21,16 @@ function find(
 }
 
 /** Menu actions that do nothing. */
-const NONE = { openApiKey: () => {}, backUp: () => {}, restore: () => {} }
+const NONE = {
+  openApiKey: () => {},
+  // <backup>
+  backUp: () => {},
+  restore: () => {},
+  // </backup>
+}
 
 describe("the app's menu", () => {
+  // <backup>
   it("has File ▸ Back up… and File ▸ Restore…, which run the backup and the restore, then Quit", () => {
     // Given a menu whose backup and restore are recorded
     const ran: string[] = []
@@ -51,6 +60,7 @@ describe("the app's menu", () => {
     expect([backUp?.label, restore?.label]).toEqual(["Back up…", "Restore…"])
     expect(ran).toEqual(["back up", "restore"])
   })
+  // </backup>
 
   it("closes the window, not the app, from File on macOS, where Quit is the app menu's", () => {
     // Given the menu on macOS
