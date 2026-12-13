@@ -31,13 +31,14 @@ import org.springframework.boot.ExitCodeGenerator
  * it is (`cluster.properties`), the server's log of its current run (`postgres.log`), a copy of the
  * bundled server in `runtime/<major>`, which a later version of the app, on a newer major, reads the
  * cluster with to upgrade it ([ClusterUpgrade], skrymer-ai ADR 0038), and the `lock` one backend at a
- * time holds while it runs on them. The server's port is one of [ports], and each process is handed
+ * time holds while it runs on them, and, while a restore swaps a database in, its `restore-swap`
+ * marker ([AppDatabase], skrymer-ai ADR 0039). The server's port is one of [ports], and each process is handed
  * to [spawned] the moment it exists, before it is ready, so the JVM's exit can stop a server that is
  * still starting. The tests tune the rest through [options].
  */
 class EmbeddedPostgres(
     private val binaries: Path,
-    private val home: Path,
+    internal val home: Path,
     private val ports: () -> Int = { freePort() },
     private val spawned: (ProcessHandle) -> Unit = {},
     internal val options: Options = Options(),
@@ -68,8 +69,9 @@ class EmbeddedPostgres(
      * Starts the server, making the cluster first when there is none, and upgrading it first when an
      * older major made it, and returns it once it accepts connections, holding [home]'s lock until it
      * stops. A port something else bound between being picked and the server binding it is given up
-     * for a fresh one, a few times. Once the app is fully up ([Server.ready]), a start that upgraded
-     * nothing deletes what an earlier upgrade kept.
+     * for a fresh one, a few times. A restore's swap an app died in is finished on it before it is
+     * returned ([AppDatabase.finishInterruptedSwap]). Once the app is fully up ([Server.ready]), a
+     * start that upgraded nothing deletes what an earlier upgrade kept.
      */
     fun start(): Server {
         val postgres = binary("postgres")
@@ -95,6 +97,8 @@ class EmbeddedPostgres(
             stopStaleServer(data)
             spawn(postgres, data, log, readPassword()).also { server ->
                 server.holds(lock) { if (!upgraded) upgrade.deleteWhatWasKept(bundled) }
+                runCatching { AppDatabase(this, server).finishInterruptedSwap() }
+                    .onFailure { failure -> server.stop().also { throw failure } }
             }
         }.onFailure { lock.close() }.getOrThrow()
     }
@@ -180,6 +184,40 @@ class EmbeddedPostgres(
             )
         }
         return file
+    }
+
+    /**
+     * Runs the bundled [tool] against [server] as [user], whose password reaches it from [passfile]
+     * alone, never its command line, its output added to [output], for as long as it makes progress
+     * (skrymer-ai ADR 0038): what [written] reads of the files it writes grows, [output] grows, or its
+     * session on the server is busy, as when it validates a foreign key. One that makes none for
+     * [Options.stall] is stopped; one that exits other than 0 fails with [ToolFailed].
+     */
+    internal fun runTool(
+        tool: String,
+        server: Server,
+        user: String,
+        passfile: Path,
+        output: Path,
+        arguments: List<String>,
+        environment: Map<String, String> = emptyMap(),
+        written: () -> Any,
+    ) {
+        val connection = listOf("--host=$LOOPBACK", "--port=${server.port}", "--username=$user", "--no-password")
+        val command = listOf(binary(tool).toString()) + connection + arguments
+        java.sql.DriverManager.getConnection(server.url, server.username, server.password).use { watch ->
+            var busy = 0L
+            val progress = {
+                if (Tools.busyIn(watch, tool)) busy++
+                listOf(written(), Tools.sizeOf(output), busy)
+            }
+            Tools.runLogged(
+                command,
+                output,
+                environment + ("PGPASSFILE" to "$passfile"),
+                Tools.Limit.WhileProgressing(options.stall, progress),
+            )
+        }
     }
 
     /**
@@ -612,10 +650,30 @@ internal object Tools {
             )
         }
         if (process.exitValue() != 0) {
-            throw EmbeddedPostgresException(
-                "$name failed (${process.exitValue()}). Its log, $output, ends:\n${tail(output)}",
-            )
+            throw ToolFailed("$name failed (${process.exitValue()}). Its log, $output, ends:\n${tail(output)}")
         }
+    }
+
+    /** Whether [tool]'s session is running a statement, not waiting on a lock or on the tool itself. */
+    fun busyIn(watch: java.sql.Connection, tool: String): Boolean = runCatching {
+        watch.prepareStatement(
+            "SELECT count(*) FROM pg_stat_activity WHERE application_name = ? AND state = 'active' " +
+                "AND coalesce(wait_event_type, '') NOT IN ('Lock', 'Client')",
+        ).use { query ->
+            query.setString(1, tool)
+            query.executeQuery().use { it.next() && it.getLong(1) > 0 }
+        }
+    }.getOrDefault(false)
+
+    /** How many bytes the files in [path] hold, none when it isn't there. */
+    fun sizeOf(path: Path): Long = if (!path.exists()) {
+        0L
+    } else {
+        runCatching {
+            Files.walk(path).use { files ->
+                files.filter { Files.isRegularFile(it) }.mapToLong { Files.size(it) }.sum()
+            }
+        }.getOrDefault(0L)
     }
 
     /** Waits for [process] to exit, null once it has, or how it outran [limit] when it did first. */
@@ -704,10 +762,13 @@ internal fun writeSecret(file: Path, text: String) {
 }
 
 /** Why the app's database couldn't start, ending the backend with an [exitCode] the desktop shell explains. */
-class EmbeddedPostgresException(
+open class EmbeddedPostgresException(
     message: String,
     private val exitCode: Int = EmbeddedPostgres.EXIT_UNAVAILABLE,
     cause: Throwable? = null,
 ) : RuntimeException(message, cause), ExitCodeGenerator {
     override fun getExitCode() = exitCode
 }
+
+/** A bundled tool that ran and exited other than 0, as pg_restore does on an archive it can't restore. */
+class ToolFailed(message: String) : EmbeddedPostgresException(message)

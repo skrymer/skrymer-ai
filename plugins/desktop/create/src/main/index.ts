@@ -2,9 +2,7 @@ import {
   app,
   BrowserWindow,
   clipboard,
-  // <backup>
   dialog,
-  // </backup>
   ipcMain,
   Menu,
   net,
@@ -26,16 +24,14 @@ import {
   fromApiKeyPage,
   generateApiKey,
 } from "./apikey.ts"
-// <backup>
 import {
-  BACKUP_FILTERS,
+  backupFilters,
   backupMenu,
   backupName,
   progressPage,
-  withDbExtension,
+  withExtension,
   type Dialogs,
 } from "./backup.ts"
-// </backup>
 import {
   closed,
   // <postgres>
@@ -315,7 +311,6 @@ function openApiKey() {
   void next.loadURL(API_KEY_URL)
 }
 
-// <backup>
 /** The main window, which the backup and restore dialogs belong to, when it is open. */
 const mainWindow = () => windows.get("main")
 
@@ -339,19 +334,19 @@ const withParent = <O, R>(
  * tests can stub them from the main process (https://www.electronjs.org/docs/latest/api/dialog).
  */
 const backupDialogs: Dialogs = {
-  async saveTo(defaultPath) {
+  async saveTo(defaultPath, extension) {
     const { canceled, filePath } = await withParent(dialog.showSaveDialog, {
       title: "Back up",
       defaultPath,
-      filters: [BACKUP_FILTERS[0]!],
+      filters: [backupFilters(extension)[0]!],
     })
-    return canceled || !filePath ? null : withDbExtension(filePath)
+    return canceled || !filePath ? null : withExtension(filePath, extension)
   },
-  async openBackup() {
+  async openBackup(extension) {
     const { canceled, filePaths } = await withParent(dialog.showOpenDialog, {
       title: "Restore",
       properties: ["openFile" as const],
-      filters: BACKUP_FILTERS,
+      filters: backupFilters(extension),
     })
     return canceled ? null : (filePaths[0] ?? null)
   },
@@ -411,15 +406,12 @@ const backups = backupMenu({
     },
   },
   reload: () => mainWindow()?.webContents.reload(),
-  // In attach mode the backend is `just up`'s, with a data folder of its own.
-  safetyFolder: () =>
-    current?.mode === "spawn"
-      ? join(current.dataDir, "backups")
-      : "the backups folder in the backend's data folder",
-  defaultPath: () =>
-    join(app.getPath("documents"), backupName(app.getName(), new Date())),
+  defaultPath: (extension) =>
+    join(
+      app.getPath("documents"),
+      backupName(app.getName(), new Date(), extension)
+    ),
 })
-// </backup>
 
 /** Passes [child]'s output to its launch's [log], the failure page's [tail] and the shell's console. */
 function capture(child: ChildProcess, log: RotatingLog, tail: LogTail) {
@@ -638,10 +630,8 @@ if (!app.requestSingleInstanceLock()) {
       Menu.buildFromTemplate(
         menuTemplate({
           openApiKey,
-          // <backup>
           backUp: () => void backups.backUp(),
           restore: () => void backups.restore(),
-          // </backup>
           mac: process.platform === "darwin",
         })
       )

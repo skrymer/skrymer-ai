@@ -967,9 +967,11 @@ test('a local API on SQLite gets backup and restore, behind the shell\'s token, 
   const main = 'src/main/kotlin/dev/skrymer/myshop'
 
   // Then backup and restore go in the app's backup package, outside every architecture's layers, with their test and its newer app's migration
-  for (const file of ['Backups.kt', 'BackupController.kt', 'BackupProperties.kt', 'DataRestored.kt', 'DatabaseFile.kt', 'UntrustedSqlite.kt', 'UploadChecks.kt']) {
+  for (const file of ['Backups.kt', 'BackupController.kt', 'BackupProperties.kt', 'DataRestored.kt', 'StagedMigration.kt', 'SqliteBackups.kt', 'DatabaseFile.kt', 'UntrustedSqlite.kt', 'UploadChecks.kt']) {
     assert.match(written[`${main}/backup/${file}`], /^package dev\.skrymer\.myshop\.backup\n/, file)
   }
+  // And none of PostgreSQL's, through pg_dump
+  assert.deepEqual(Object.keys(written).filter((file) => /Postgres|ArchiveChecks/.test(file)), [])
   assert.match(written['src/test/kotlin/dev/skrymer/myshop/backup/BackupRestoreTest.kt'], /^import dev\.skrymer\.myshop\.localapi\.localCaller$/m)
   assert.match(written['src/test/kotlin/dev/skrymer/myshop/backup/DatabaseFileTest.kt'], /^package dev\.skrymer\.myshop\.backup\n/)
   assert.match(written['src/test/resources/backup-test/migration/V9999__backup_test.sql'], /CREATE TABLE backup_test/)
@@ -1068,7 +1070,7 @@ test('a local API on a database in a container is refused, since a desktop app r
   assert.throws(plan, /a local API is a desktop app's, on a database it runs itself, not postgres/)
 })
 
-test('a desktop backend on an embedded PostgreSQL runs it from the pinned binaries, upgrades a cluster from the previous major, with no container and no backup yet', () => {
+test('a desktop backend on an embedded PostgreSQL runs it from the pinned binaries, upgrades a cluster from the previous major, and backs it up through pg_dump, with no container', () => {
   // Given answers for a desktop backend called my-shop in dev.skrymer on an embedded PostgreSQL
   const steps = pack.create.steps({ name: 'my-shop', database: 'embedded-postgres', group: 'dev.skrymer', localApi: LOCAL_API })
 
@@ -1080,8 +1082,8 @@ test('a desktop backend on an embedded PostgreSQL runs it from the pinned binari
   // Then Initializr adds PostgreSQL's driver and nothing that runs a container
   assert.deepEqual(query.get('dependencies').split(','), [...INITIALIZR_DEPENDENCIES.filter((id) => !['docker-compose', 'testcontainers'].includes(id)), 'postgresql', 'security'])
   // And the server's Kotlin and its tests are in the app's database package, started and stopped by hooks Spring Boot runs for every context
-  for (const file of ['EmbeddedPostgres.kt', 'ClusterUpgrade.kt', 'Clusters.kt', 'EmbeddedPostgresEnvironment.kt', 'EmbeddedPostgresContext.kt']) assert.match(files[source('main', `database/${file}`)], /^package dev\.skrymer\.myshop\.database\n/, file)
-  for (const file of ['EmbeddedPostgresTest.kt', 'ClusterUpgradeTest.kt', 'ClustersTest.kt', 'EmbeddedPostgresContextTest.kt']) assert.ok(files[source('test', `database/${file}`)], file)
+  for (const file of ['EmbeddedPostgres.kt', 'ClusterUpgrade.kt', 'AppDatabase.kt', 'Clusters.kt', 'EmbeddedPostgresEnvironment.kt', 'EmbeddedPostgresContext.kt']) assert.match(files[source('main', `database/${file}`)], /^package dev\.skrymer\.myshop\.database\n/, file)
+  for (const file of ['EmbeddedPostgresTest.kt', 'ClusterUpgradeTest.kt', 'AppDatabaseTest.kt', 'ClustersTest.kt', 'EmbeddedPostgresContextTest.kt']) assert.ok(files[source('test', `database/${file}`)], file)
   assert.equal(files['src/main/resources/META-INF/spring.factories'], 'org.springframework.boot.EnvironmentPostProcessor=dev.skrymer.myshop.database.EmbeddedPostgresEnvironment\norg.springframework.context.ApplicationContextInitializer=dev.skrymer.myshop.database.EmbeddedPostgresContext\n')
   assert.match(files['src/test/resources/test-data.properties'], /^app\.data-dir=build\/test-data\/default$/m)
   assert.match(files['.gitignore'], /^\/data\/$/m)
@@ -1097,10 +1099,16 @@ test('a desktop backend on an embedded PostgreSQL runs it from the pinned binari
   assert.match(build, /url = "https:\/\/github\.com\/theseus-rs\/postgresql-binaries\/releases\/download\/17\.12\.0\/postgresql-17\.12\.0-x86_64-unknown-linux-gnu\.tar\.gz"/)
   assert.equal(build.match(/sha256 = "[0-9a-f]{64}"/g).length, 2)
   assert.match(build, /dependsOn\(postgresqlBinaries, previousPostgresqlBinaries\)\n\tenvironment\("APP_POSTGRES_BINARIES", [^\n]+\n\tenvironment\("APP_POSTGRES_PREVIOUS_BINARIES"/)
-  // And it has no backup and restore, which follow, nor anything of theirs in the local API
-  assert.deepEqual(Object.keys(files).filter((file) => /backup/i.test(file)), [])
-  assert.doesNotMatch(files[source('main', 'localapi/ApiKeys.kt')], /DataRestored|EventListener|<\/?backup>/)
-  assert.doesNotMatch(files[source('main', 'localapi/LocalApiSecurity.kt')], /api\/backup|backup and restore|<\/?backup>/)
+  // And backup and restore through pg_dump and pg_restore, with their test, and none of SQLite's
+  const backup = Object.keys(files).filter((file) => /\/backup\//.test(file)).map((file) => file.split('/').at(-1)).sort()
+  assert.deepEqual(backup, ['ArchiveChecks.kt', 'BackupController.kt', 'BackupProperties.kt', 'Backups.kt', 'DataRestored.kt', 'PostgresBackupRestoreTest.kt', 'PostgresBackups.kt', 'StagedMigration.kt'])
+  assert.match(files['src/test/resources/backup-test/migration/V9999__backup_test.sql'], /CREATE TABLE backup_test/)
+  assert.doesNotMatch(build, /implementation\("org\.xerial:sqlite-jdbc"\)/)
+  // And the pool may be suspended while a restore swaps the database in, the key forgetting itself after, only the shell reaching them
+  assert.match(files['src/main/resources/application.properties'], /^spring\.datasource\.hikari\.allow-pool-suspension=true$/m)
+  assert.match(files[source('main', 'localapi/ApiKeys.kt')], /@EventListener\(DataRestored::class\)/)
+  assert.match(files[source('main', 'localapi/LocalApiSecurity.kt')], /authorize\("\/api\/backup\/\*\*", hasAuthority\(Caller\.SHELL\.name\)\)/)
+  assert.doesNotMatch(Object.values(files).join('\n'), /<\/?backup>/)
 })
 
 test('the upgrade\'s tests start from the major just before the pinned one, which is what the app shipped before', () => {
@@ -1137,7 +1145,8 @@ test('the local API\'s Kotlin, the backup\'s, the MCP example\'s and the embedde
   const dir = join(dirname(fileURLToPath(import.meta.url)), 'local-api')
   const files = ['LocalApiSecurity.kt', 'LocalRequestFilter.kt', 'LocalCredentials.kt', 'Caller.kt', 'ApiKeys.kt', 'ApiKeyController.kt', 'LocalApiProperties.kt', 'LocalApiSecurityTest.kt', 'LocalApiEnvironmentTest.kt', 'LocalCaller.kt', 'LocalMcpClient.kt', 'McpEndpointGuardsTest.kt', 'McpSessionsTest.kt', 'McpTransport.kt']
     .map((file) => join(dir, file))
-    .concat(['Backups.kt', 'BackupController.kt', 'BackupProperties.kt', 'DataRestored.kt', 'DatabaseFile.kt', 'UntrustedSqlite.kt', 'UploadChecks.kt', 'BackupRestoreTest.kt', 'DatabaseFileTest.kt'].map((file) => join(dir, '..', 'backup', file)))
+    // Every backup template, either database's, so a new one is never missed.
+    .concat(readdirSync(join(dir, '..', 'backup')).filter((file) => file.endsWith('.kt')).map((file) => join(dir, '..', 'backup', file)))
     .concat(['Greeting.kt', 'Greetings.kt', 'GreetingController.kt', 'GreetingTools.kt', 'GreetingTest.kt', 'GreetingControllerTest.kt', 'GreetingToolsTest.kt'].map((file) => join(dir, '..', 'greeting', file)))
     // Every embedded PostgreSQL template the wizard writes, so a new one is never missed.
     .concat(readdirSync(join(dir, '..', 'embedded-postgres')).filter((file) => file.endsWith('.kt')).map((file) => join(dir, '..', 'embedded-postgres', file)))

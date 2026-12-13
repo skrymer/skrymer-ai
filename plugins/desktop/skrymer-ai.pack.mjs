@@ -19,8 +19,9 @@
  * frontend/ and backend/, the backend on a database it runs itself, SQLite or embedded PostgreSQL
  * (ADR 0037), bound to the loopback port asked for and guarded as a local API (Host and Origin
  * checks, the shell's UI token, the user's API key: ADR 0034), then the shell's starter files under
- * `create/`, each pinned, their parts for the database asked for kept: backup and restore on SQLite
- * alone, for now, and the shipped PostgreSQL's binaries and failures on PostgreSQL.
+ * `create/`, each pinned, their parts for the database asked for kept: the shipped PostgreSQL's
+ * binaries and failures on PostgreSQL. Backup and restore are the same in the shell for either
+ * database, which asks the backend what its backups are (ADR 0035, ADR 0039).
  */
 
 import { createServer } from 'node:net'
@@ -95,7 +96,7 @@ const CREATE_VERSIONS = {
   'typescript-eslint': '8.75.0',
   globals: '17.15.0',
   prettier: '3.10.2',
-  // The backup's and restore's fetch, whose agent lifts Node's 300-second waits (backup.ts): installed on SQLite alone, which has them.
+  // The backup's and restore's fetch, whose agent lifts Node's 300-second waits (backup.ts).
   undici: '8.14.1',
 }
 
@@ -176,10 +177,9 @@ const NO_EMAIL = 'set-your-email@example.com'
 /**
  * desktop/package.json for the app [name] by [author]: the scripts the pack's commands run, pnpm
  * pinned, every tool exact, and the description, author email and homepage a deb must have
- * (https://www.electron.build/linux), the author's email a placeholder when none is known. undici
- * only on [database] SQLite, whose backup and restore use it.
+ * (https://www.electron.build/linux), the author's email a placeholder when none is known.
  */
-export function packageJson(name, author = {}, homepage = `https://example.com/${name}`, { database = 'sqlite' } = {}) {
+export function packageJson(name, author = {}, homepage = `https://example.com/${name}`) {
   const pkg = {
     name: `${name}-desktop`,
     productName: name,
@@ -203,11 +203,7 @@ export function packageJson(name, author = {}, homepage = `https://example.com/$
       'test:e2e': 'node scripts/e2e.ts',
     },
     devEngines: { packageManager: { name: 'pnpm', version: `^${PNPM_MAJOR}`, onFail: 'ignore' } },
-    devDependencies: Object.fromEntries(
-      Object.entries(CREATE_VERSIONS)
-        .filter(([tool]) => database === 'sqlite' || tool !== 'undici')
-        .sort(([a], [b]) => a.localeCompare(b)),
-    ),
+    devDependencies: Object.fromEntries(Object.entries(CREATE_VERSIONS).sort(([a], [b]) => a.localeCompare(b))),
   }
   return `${JSON.stringify(pkg, null, 2)}\n`
 }
@@ -244,16 +240,12 @@ const gitAuthor = (env = process.env) => ({
 /** The GitHub repository the wizard creates for [name] under [login] when [github] asks for one, else undefined. */
 const repositoryUrl = (name, github, login) => (github && github !== 'no' && login ? `https://github.com/${login}/${name}` : undefined)
 
-/** The starter files backup and restore are, which only an app on SQLite has, for now. */
-const BACKUP_FILES = new Set(['src/main/backup.ts', 'src/main/backup.test.ts'])
-
 /** Starter [text] with the parts the answers [mcp] and [database] ask for kept, and the others left out. */
 const withParts = (text, { mcp, database }, withPart) =>
   [
     ['mcp', mcp === 'yes'],
     ['sqlite', database === 'sqlite'],
     ['postgres', database === 'embedded-postgres'],
-    ['backup', database === 'sqlite'],
   ].reduce((kept, [name, keep]) => withPart(kept, name, keep), text)
 
 /**
@@ -263,13 +255,13 @@ const withParts = (text, { mcp, database }, withPart) =>
 function createSteps({ name, port, github, mcp, database }, { login = '', withPart } = {}) {
   const at = (step) => ({ ...step, root: 'desktop' })
   return [
-    at({ name: 'Write package.json', write: 'package.json', content: () => packageJson(name, gitAuthor(), repositoryUrl(name, github, login), { database }) }),
+    at({ name: 'Write package.json', write: 'package.json', content: () => packageJson(name, gitAuthor(), repositoryUrl(name, github, login)) }),
     at({ name: 'Write pnpm-workspace.yaml', write: 'pnpm-workspace.yaml', content: () => WORKSPACE }),
     at({ name: 'Write .gitignore', write: '.gitignore', content: () => starter('gitignore') }),
     at({ name: 'Write .prettierignore', write: '.prettierignore', content: () => starter('prettierignore') }),
     at({ name: 'Write src/main/port.ts', write: 'src/main/port.ts', content: () => portModule(port) }),
     // The parts about MCP go with it: its README section, its e2e test, the forwarding test naming it; the database's likewise.
-    ...CREATE_FILES.filter((path) => database === 'sqlite' || !BACKUP_FILES.has(path)).map((path) =>
+    ...CREATE_FILES.map((path) =>
       at({ name: `Write ${path}`, write: path, content: () => withParts(starter(path), { mcp, database }, withPart) }),
     ),
     at({ name: 'Install the shell’s tooling', run: ['pnpm', 'install'] }),

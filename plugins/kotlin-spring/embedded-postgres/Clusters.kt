@@ -26,7 +26,8 @@ internal class Clusters {
     @Synchronized
     fun lease(binaries: Path, home: Path): Lease {
         val shared = running[home]?.takeIf { it.server.isRunning }
-            ?: Shared(EmbeddedPostgres(binaries, home, spawned = ::track).start()).also { running[home] = it }
+            ?: EmbeddedPostgres(binaries, home, spawned = ::track).let { Shared(it, it.start()) }
+                .also { running[home] = it }
         shared.leases++
         return Lease(this, shared, home)
     }
@@ -62,7 +63,7 @@ internal class Clusters {
         spawned.toList().parallelStream().forEach(EmbeddedPostgres::stop)
     }
 
-    class Shared(val server: EmbeddedPostgres.Server) {
+    class Shared(val postgres: EmbeddedPostgres, val server: EmbeddedPostgres.Server) {
         var leases = 0
     }
 
@@ -91,6 +92,9 @@ class Lease internal constructor(
     private var released = false
 
     val server: EmbeddedPostgres.Server get() = shared.server
+
+    /** The app's database on the server, as backup and restore use it (skrymer-ai ADR 0039). */
+    val database: AppDatabase get() = AppDatabase(shared.postgres, shared.server)
 
     /** Marks the lease a context's, which lets go of it when it closes, in Spring's order. */
     @Synchronized

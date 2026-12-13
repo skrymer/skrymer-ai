@@ -14,7 +14,6 @@ import java.util.concurrent.ExecutionException
 import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
 import kotlin.io.path.exists
-import kotlin.io.path.isRegularFile
 import kotlin.io.path.listDirectoryEntries
 import kotlin.io.path.name
 import kotlin.io.path.readText
@@ -126,9 +125,10 @@ internal class ClusterUpgrade(private val postgres: EmbeddedPostgres, private va
     }
 
     /**
-     * Dumps the old cluster through its own major's server, [old], counting what it holds meanwhile,
-     * restores the dump into a new cluster, makes the database's settings again, checks it matches
-     * the old, and marks it checked, so it is never thrown away after.
+     * Dumps the old cluster through its own major's server, [old], once a restore's swap the app died
+     * in is finished on it, counting what it holds meanwhile, restores the dump into a new cluster,
+     * makes the database's settings again, checks it matches the old, and marks it checked, so it is
+     * never thrown away after.
      */
     private fun restore(old: Path) {
         val password = postgres.readPassword()
@@ -137,11 +137,13 @@ internal class ClusterUpgrade(private val postgres: EmbeddedPostgres, private va
         val before = postgres.spawn(old, data, log, password, OLD_SERVER, append = true)
         val facts = try {
             options.checkpoint(UpgradeStage.OLD_STARTED, before)
+            // A restore's swap the app died in is finished first, on the old major: pg_dump dumps the live database.
+            AppDatabase(postgres, before).finishInterruptedSwap()
             // Counted while pg_dump runs: the old server changes nothing, so both read the same data.
             val counted = CompletableFuture.supplyAsync { Facts.of(before) }
             val part = Path.of("$dump.part")
             run("pg_dump", before, listOf("--format=custom", "--verbose", "--file=$part", EmbeddedPostgres.DATABASE)) {
-                listOf(sizeOf(part))
+                listOf(Tools.sizeOf(part))
             }
             Files.move(part, dump, StandardCopyOption.ATOMIC_MOVE)
             val facts = try {
@@ -158,7 +160,7 @@ internal class ClusterUpgrade(private val postgres: EmbeddedPostgres, private va
         options.checkpoint(UpgradeStage.INITIALIZED, null)
         val after = postgres.spawn(postgres.binary("postgres"), restored, log, password, append = true)
         try {
-            run("pg_restore", after, RESTORE + "$dump") { listOf(sizeOf(restored)) }
+            run("pg_restore", after, RESTORE + "$dump") { listOf(Tools.sizeOf(restored)) }
             DatabaseSettings.apply(after, facts.settings)
             options.checkpoint(UpgradeStage.RESTORED, after)
             val got = Facts.of(after)
@@ -233,7 +235,7 @@ internal class ClusterUpgrade(private val postgres: EmbeddedPostgres, private va
      * the old, and for the copy of the bundled server kept after it.
      */
     private fun refuseWithoutRoom(to: Int) {
-        val needed = ROOM_PER_BYTE * sizeOf(data) + SLACK + postgres.runtimes.size()
+        val needed = ROOM_PER_BYTE * Tools.sizeOf(data) + SLACK + postgres.runtimes.size()
         val free = options.freeSpace(home)
         if (free < needed) {
             throw EmbeddedPostgresException(
@@ -263,28 +265,10 @@ internal class ClusterUpgrade(private val postgres: EmbeddedPostgres, private va
         work.toFile().deleteRecursively()
     }
 
-    /**
-     * Runs the bundled [tool] against [server], as the cluster's user, its password from the passfile
-     * alone, for as long as it makes progress: what [written] reads of the files it writes grows, its
-     * log grows, or its session on the server is busy, as when it validates a foreign key.
-     */
+    /** Runs the bundled [tool] against [server], as the cluster's user, through the passfile, while it progresses. */
     private fun run(tool: String, server: EmbeddedPostgres.Server, arguments: List<String>, written: () -> Any) {
-        val connection = listOf(
-            "--host=${EmbeddedPostgres.LOOPBACK}", "--port=${server.port}", "--username=${server.username}",
-            "--no-password",
-        )
         say("Running $tool")
-        val command = listOf(postgres.binary(tool).toString()) + connection + arguments
-        DriverManager.getConnection(server.url, server.username, server.password).use { watch ->
-            var busy = 0L
-            val progress = {
-                if (busyIn(watch, tool)) busy++
-                listOf(written(), sizeOf(log), busy)
-            }
-            Tools.runLogged(
-                command, log, mapOf("PGPASSFILE" to "$passfile"), Tools.Limit.WhileProgressing(options.stall, progress),
-            )
-        }
+        postgres.runTool(tool, server, server.username, passfile, log, arguments, written = written)
     }
 
     /** Adds [line] to the upgrade's log, with the time. */
@@ -350,26 +334,6 @@ internal class ClusterUpgrade(private val postgres: EmbeddedPostgres, private va
                 beats.awaitTermination(every, TimeUnit.MILLISECONDS)
                 options.tell("$TOLD done")
             }
-        }
-
-        /** Whether [tool]'s session is running a statement, not waiting on a lock or on the tool itself. */
-        fun busyIn(watch: Connection, tool: String): Boolean = runCatching {
-            watch.prepareStatement(
-                "SELECT count(*) FROM pg_stat_activity WHERE application_name = ? AND state = 'active' " +
-                    "AND coalesce(wait_event_type, '') NOT IN ('Lock', 'Client')",
-            ).use { query ->
-                query.setString(1, tool)
-                query.executeQuery().use { it.next() && it.getLong(1) > 0 }
-            }
-        }.getOrDefault(false)
-
-        /** How many bytes the files in [path] hold, none when it isn't there. */
-        fun sizeOf(path: Path): Long = if (!path.exists()) {
-            0L
-        } else {
-            runCatching {
-                Files.walk(path).use { files -> files.filter { it.isRegularFile() }.mapToLong { Files.size(it) }.sum() }
-            }.getOrDefault(0L)
         }
     }
 }
@@ -486,7 +450,8 @@ internal object DatabaseSettings {
         }
     }
 
-    private fun alter(setting: Setting): String {
+    /** The statement that gives [setting] again. */
+    fun alter(setting: Setting): String {
         val target = when {
             setting.role.isEmpty() -> "DATABASE ${identifier(setting.database)}"
             setting.database.isEmpty() -> "ROLE ${identifier(setting.role)}"
@@ -519,11 +484,4 @@ internal object DatabaseSettings {
 
     /** The columns [READ] gives: the role, the database and the setting. */
     private const val COLUMNS = 3
-}
-
-/** Each row [query] returns, its columns joined by `|`, a null as "null". */
-private fun Connection.rows(query: String): List<String> = createStatement().executeQuery(query).use { result ->
-    buildList {
-        while (result.next()) add((1..result.metaData.columnCount).joinToString("|") { "${result.getString(it)}" })
-    }
 }

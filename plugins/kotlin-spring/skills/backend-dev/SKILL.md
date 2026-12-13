@@ -242,7 +242,7 @@ unless the test reports it skipped that check (no `origin/main`, other locations
   `build/test-data`. A cluster an older major made is upgraded on start by dump and restore
   (`ClusterUpgrade`, ADR 0038): bumping the major is the pins alone, the old one moved to
   `previousPostgresqlBinaries`, and nothing touches `postgres/runtime` or `data` by hand. Its SQL is
-  PostgreSQL's (jOOQ's `POSTGRES` dialect). It has no backup yet. When it serves MCP (ADR 0036, chosen in
+  PostgreSQL's (jOOQ's `POSTGRES` dialect). Backup and restore go through the bundled `pg_dump` and `pg_restore` (`PostgresBackups`, ADR 0039): never run them, or psql, by hand. When it serves MCP (ADR 0036, chosen in
   the wizard: `spring-ai-starter-mcp-server-webmvc` in the build), its tools are inbound adapters
   beside the controllers, `@McpTool` methods calling the controller's service, tested through
   `localMcpClient`; never over stdio, and its endpoint takes the API key alone.

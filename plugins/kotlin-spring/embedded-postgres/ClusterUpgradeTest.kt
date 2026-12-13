@@ -313,6 +313,39 @@ class ClusterUpgradeTest {
         assertUntouched()
     }
 
+    @Test
+    fun `a restore's swap the app died in on the previous major is finished before the upgrade, nothing lost`() {
+        // Given the previous major's cluster with a restore's swap cut short: the live database renamed to
+        // its safety copy, the restored one still under its staging name, the marker saying so
+        olderCluster()
+        val old = EmbeddedPostgres(PREVIOUS_BINARIES, home).start()
+        try {
+            val maintenance = old.url.replaceAfterLast('/', "template1")
+            DriverManager.getConnection(maintenance, old.username, old.password).use {
+                it.createStatement().execute(
+                    """
+                    CREATE DATABASE app_restore_0123456789ab TEMPLATE postgres;
+                    ALTER DATABASE postgres RENAME TO before_restore_20261213_100000_000000;
+                    """.trimIndent(),
+                )
+            }
+        } finally {
+            old.stop()
+        }
+        Files.writeString(
+            home.resolve("restore-swap"),
+            "staged=app_restore_0123456789ab\nkept=before_restore_20261213_100000_000000\n",
+        )
+
+        // When the app, on the bundled major, starts on it
+        val server = start()
+
+        // Then the restored database is the live one, upgraded with every row, and the swap's marker is gone
+        assertThat(home.resolve("data/PG_VERSION").readText().trim()).isEqualTo("$BUNDLED")
+        assertThat(snapshot(server).getValue("upgrade_check")).isEqualTo(FIXTURE.getValue("upgrade_check"))
+        assertThat(home.resolve("restore-swap")).doesNotExist()
+    }
+
     /** The cluster the previous major made, copied into [home]. */
     private fun olderCluster() {
         Files.createDirectories(dataDir)
