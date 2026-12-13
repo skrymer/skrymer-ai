@@ -224,25 +224,45 @@ alone on a free port with a generated password, and stops it after its data sour
   the upgrade (about 3× the data plus the 71 MB runtime copy) or for the runtime copy; 78, data a newer major made,
   or an older one with no runtime kept. The shell refuses a glibc older than 2.36 before it starts,
   which the binaries need.
-- **No backup or restore yet** on PostgreSQL: they come through `pg_dump` and `pg_restore`, which
-  the app ships for them. Never copy the cluster folder while the app runs, nor add a SQLite-style
-  backup for it.
+- **Never copy the cluster folder while the app runs**: back up from the menu (below).
 
-## Backup and restore (SQLite)
+## Backup and restore
 
-**File ▸ Back up…** and **File ▸ Restore…** (skrymer-ai ADR 0035, `desktop/src/main/backup.ts`,
-`backend/.../backup/`) save and replace the whole SQLite file while the app runs, through SQLite's
-online backup API, behind `GET` and `PUT /api/backup`; the shell asks `GET /api/backup/limits`
-before it uploads, and a restore checks, migrates and refuses an upload before the data changes.
+**File ▸ Back up…** and **File ▸ Restore…** (`desktop/src/main/backup.ts`, `backend/.../backup/`)
+save and replace all the app's data while it runs, behind `GET` and `PUT /api/backup`, on either
+database: on SQLite, the database file through SQLite's online backup API (skrymer-ai ADR 0035); on
+the embedded PostgreSQL, a `pg_dump` custom-format archive, `.dump`, restored by `pg_restore` into
+a staging database as a role that is no superuser, checked, migrated, then swapped in by renames
+(ADR 0039). The shell holds nothing of the database: it asks `GET /api/backup/limits` for the
+backup's extension, its size limit and where the data a restore replaces is kept, and shows the
+backend's words. A restore checks, migrates and refuses an upload before the data changes.
 
-- **New data is backed up with no code.** A backup copies every page of the database, so a new
-  table, column or migration is in it automatically. Never add a table to a backup list, write a
+- **New data is backed up with no code.** A backup holds the whole database, so a new table,
+  column or migration is in it automatically. Never add a table to a backup list, write a
   per-table export for it, or put data the user would lose outside the database (a file beside it
   isn't in the backup). An older backup is migrated on restore, so a new migration needs nothing
   either.
-- **Never copy the database file while the app runs**, nor read it with `Files.copy`, `cp` or a
-  second writer: the copy can catch it mid-write and misses what the write-ahead log holds. Back up
-  through `Backups.backUpTo`, or quit the app first.
+- **Never back up by hand while the app runs.** On SQLite, never copy the database file or read it
+  with `Files.copy`, `cp` or a second writer: the copy can catch it mid-write and misses what the
+  write-ahead log holds; back up through `Backups.backUpTo`, or quit the app first. On PostgreSQL,
+  never run `pg_dump`, `pg_restore` or `psql` by hand, nor copy `postgres/`: the backend runs the
+  bundled tools with the cluster's password file, under its watchdog, and a restore by hand skips
+  the checks, the staging and the swap.
+- **A backup in code goes through `Backups`.** A scheduled backup, a support endpoint or a backup
+  before a risky change injects `Backups` (`backend/src/main/kotlin/<package>/backup/Backups.kt`)
+  and calls `backUpTo(file)`, which makes the same archive the menu does, on either database. Never
+  launch `pg_dump` from Kotlin (`ProcessBuilder`, `Runtime.exec`), look up the binaries, or read
+  the database's password for it; say so if asked to.
+- **Where the safety copies are.** Each restore keeps the data it replaced, the newest three. On
+  SQLite they are files, `backups/before-restore-<time>.db` beside the database, which the menu can
+  restore. On PostgreSQL they are databases, `before_restore_<time>`, inside the app's cluster: to
+  go back to one, it has to be the live database, so they aren't restorable from the menu, they
+  count toward the disk an upgrade needs, and a new major's upgrade dumps the live database alone,
+  so they don't survive it. The restore's message names the copy.
+- **Never change the swap's pieces.** On PostgreSQL, `postgres/restore-swap` is the swap's crash
+  marker, finished on the next start; `app_restore_*` databases and roles are a restore's staging,
+  dropped on the next start; `spring.datasource.hikari.allow-pool-suspension` holds requests during
+  the swap. Don't remove any of them, or touch them by hand.
 - **Backup and restore are the shell's.** `/api/backup/**` takes the shell's own token alone: the
   UI token and the API key are refused (for now: a restore replaces all the data), and the `app://`
   handler doesn't forward the path. To start one from the SPA, bridge a channel, its sender
@@ -253,9 +273,11 @@ before it uploads, and a restore checks, migrates and refuses an upload before t
   `@EventListener(DataRestored::class)`, else it serves the data from before. The data is replaced
   by the time the event goes out, so a listener that fails is logged and the restore still succeeds:
   a listener must not count on failing to undo it.
-- **A restore runs no trigger it didn't ship with.** An upload is opened with `trusted_schema` off
-  and refused when, migrated, it has a trigger or view this app's database lacks, so a new trigger
-  or view goes in a migration, never into data a user restores.
+- **A restore runs no code it didn't ship with.** On SQLite an upload is opened with
+  `trusted_schema` off and refused when, migrated, it has a trigger or view this app's database
+  lacks. On PostgreSQL it is refused when, migrated, its schema isn't the live database's to the
+  letter, as `pg_dump --schema-only` writes it. So every table, function, trigger, view or default
+  goes in a migration, never made at runtime or into data a user restores.
 
 ## The packaged app
 

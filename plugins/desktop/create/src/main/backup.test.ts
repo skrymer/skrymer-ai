@@ -4,13 +4,14 @@ import { join } from "node:path"
 import { Agent } from "undici"
 import { afterEach, describe, expect, it } from "vitest"
 import {
-  BACKUP_FILTERS,
+  backupFilters,
   backupMenu,
   backupName,
   LONG_REQUEST,
   progressPage,
   restoreQuestion,
-  withDbExtension,
+  withExtension,
+  type BackupFormat,
   type Dialogs,
   type Notice,
 } from "./backup.ts"
@@ -20,11 +21,25 @@ afterEach(() => {
   process.env.TZ = zone
 })
 
+/**
+ * What a backend says of its backups: files it keeps its safety copies among, as one database's
+ * does, or, as another's, copies kept inside the database server; the shell holds nothing of either.
+ */
+const IN_FILES: BackupFormat = {
+  maxRestoreSize: 1024 ** 3,
+  extension: "db",
+  safetyCopies: "in /data/backups",
+}
+const IN_SERVER: BackupFormat = {
+  maxRestoreSize: 1024 ** 3,
+  extension: "dump",
+  safetyCopies: "as a database inside the app's database server",
+}
+
 /** A backend that answers the limits, then fails to take the upload, as one that went away would. */
 function uploadFails() {
   return (async (url: string) => {
-    if (url.endsWith("/limits"))
-      return new Response(JSON.stringify({ maxRestoreSize: 1024 ** 3 }))
+    if (url.endsWith("/limits")) return new Response(JSON.stringify(IN_FILES))
     throw new TypeError("fetch failed")
   }) as unknown as typeof globalThis.fetch
 }
@@ -41,11 +56,14 @@ function dialogs(answers: {
   const asked: string[] = []
   const told: Notice[] = []
   const fake: Dialogs = {
-    saveTo: async (defaultPath) => (
-      asked.push(`save ${defaultPath}`),
+    saveTo: async (defaultPath, extension) => (
+      asked.push(`save ${defaultPath} as .${extension}`),
       answers.saveTo ?? null
     ),
-    openBackup: async () => (asked.push("open"), answers.openBackup ?? null),
+    openBackup: async (extension) => (
+      asked.push(`open .${extension}`),
+      answers.openBackup ?? null
+    ),
     confirmRestore: async ({ message }) => (
       asked.push(`confirm ${message}`),
       answers.confirm ?? false
@@ -60,20 +78,19 @@ type Sent = { url: string; init: RequestInit & { dispatcher?: unknown } }
 
 /**
  * A stand-in for fetch answering [body] with [status] for a backup or restore, the requests it gets
- * recorded in [requests], and the limits, a restore of up to [maxRestoreSize] bytes, to a request for
- * them, recorded in [asked].
+ * recorded in [requests], and the limits, [format], to a request for them, recorded in [asked].
  */
 function backend(
   body: BodyInit | null,
   status = 200,
-  maxRestoreSize = 1024 ** 3
+  format: BackupFormat = IN_FILES
 ) {
   const requests: Sent[] = []
   const asked: Sent[] = []
   const fetch = (async (url: string, init: Sent["init"]) => {
     if (url.endsWith("/limits")) {
       asked.push({ url, init })
-      return new Response(JSON.stringify({ maxRestoreSize }))
+      return new Response(JSON.stringify(format))
     }
     requests.push({ url, init })
     return new Response(body, { status })
@@ -98,8 +115,7 @@ function shell(
         hide: () => void shown.push("hidden"),
       },
       reload: () => void shown.push("reloaded"),
-      safetyFolder: () => "/data/backups",
-      defaultPath: () => "/home/me/shop-backup.db",
+      defaultPath: (extension) => `/home/me/shop-backup.${extension}`,
       fetch,
     }),
   }
@@ -114,20 +130,20 @@ describe("File ▸ Back up…", () => {
     const dir = folder()
     const target = join(dir, "shop.db")
     const answers = dialogs({ saveTo: target })
-    const { requests, fetch } = backend("SQLite format 3\0pages")
+    const { requests, fetch } = backend("backup\0pages")
     const { menu } = shell(answers, fetch)
 
     // When Back up… is chosen
     const outcome = await menu.backUp()
 
-    // Then it offered the default path, got the backup with the shell's token, and saved it whole, leaving nothing else
-    expect(answers.asked).toEqual(["save /home/me/shop-backup.db"])
+    // Then it offered the default path as a .db file, got the backup with the shell's token, and saved it whole, leaving nothing else
+    expect(answers.asked).toEqual(["save /home/me/shop-backup.db as .db"])
     expect(requests[0]!.url).toBe("http://127.0.0.1:47123/api/backup")
     expect(requests[0]!.init.method ?? "GET").toBe("GET")
     expect(requests[0]!.init.headers).toEqual({
       Authorization: "Bearer shell-token",
     })
-    expect(readFileSync(target, "utf8")).toBe("SQLite format 3\0pages")
+    expect(readFileSync(target, "utf8")).toBe("backup\0pages")
     expect(readdirSync(dir)).toEqual(["shop.db"])
     expect(outcome).toBe("done")
     expect(answers.told).toEqual([
@@ -148,6 +164,47 @@ describe("File ▸ Back up…", () => {
     expect(outcome).toBe("cancelled")
     expect(requests).toEqual([])
     expect(answers.told).toEqual([])
+  })
+
+  it("offers a file of the extension the backend says before the dialog, .dump for one", async () => {
+    // Given a backend whose backups are .dump files, and the user choosing where to save
+    const target = join(folder(), "shop.dump")
+    const answers = dialogs({ saveTo: target })
+    const { asked, fetch } = backend("dump\u0001", 200, IN_SERVER)
+    const { menu } = shell(answers, fetch)
+
+    // When Back up… is chosen
+    const outcome = await menu.backUp()
+
+    // Then it asked the backend's format with the shell's token first, then offered a .dump file
+    expect(asked[0]!.url).toBe("http://127.0.0.1:47123/api/backup/limits")
+    expect(asked[0]!.init.headers).toEqual({
+      Authorization: "Bearer shell-token",
+    })
+    expect(answers.asked).toEqual(["save /home/me/shop-backup.dump as .dump"])
+    expect(readFileSync(target, "utf8")).toBe("dump\u0001")
+    expect(outcome).toBe("done")
+  })
+
+  it("opens no dialog when the backend can't say what its backups are, and says why", async () => {
+    // Given a backend refusing to answer its format
+    const answers = dialogs({ saveTo: "/home/me/shop.db" })
+    const fetch = (async () =>
+      new Response(problem("Not today."), {
+        status: 500,
+      })) as unknown as typeof globalThis.fetch
+    const { menu } = shell(answers, fetch)
+
+    // When Back up… and Restore… are chosen
+    const outcomes = [await menu.backUp(), await menu.restore()]
+
+    // Then neither opened a dialog, and each said why
+    expect(outcomes).toEqual(["failed", "failed"])
+    expect(answers.asked).toEqual([])
+    expect(answers.told.map(({ detail }) => detail)).toEqual([
+      "Not today.",
+      "Not today. Nothing was changed.",
+    ])
   })
 
   it("shows why the backend refused, and writes no file", async () => {
@@ -173,7 +230,7 @@ describe("File ▸ Restore…", () => {
   it("asks first, then uploads the chosen file with the shell's token behind a progress window, reloads the app and says where the safety copy is", async () => {
     // Given a backup file, a user who chooses it and confirms, and a backend that restores it
     const file = join(folder(), "old.db")
-    writeFileSync(file, "SQLite format 3\0old")
+    writeFileSync(file, "backup\0old")
     const answers = dialogs({ openBackup: file, confirm: true })
     const { requests, fetch } = backend(
       JSON.stringify({
@@ -185,19 +242,19 @@ describe("File ▸ Restore…", () => {
     // When Restore… is chosen
     const outcome = await menu.restore()
 
-    // Then it asked which file and confirmed, PUT the file's bytes with the shell's token, and reloaded once done
+    // Then it asked which .db file and confirmed, PUT the file's bytes with the shell's token, and reloaded once done
     expect(answers.asked).toEqual([
-      "open",
+      "open .db",
       "confirm Replace all of the app's data with this backup?",
     ])
     expect(requests[0]!.url).toBe("http://127.0.0.1:47123/api/backup")
     expect(requests[0]!.init.method).toBe("PUT")
     expect(requests[0]!.init.headers).toEqual({
       Authorization: "Bearer shell-token",
-      "Content-Type": "application/vnd.sqlite3",
+      "Content-Type": "application/octet-stream",
     })
     expect(await new Response(requests[0]!.init.body).text()).toBe(
-      "SQLite format 3\0old"
+      "backup\0old"
     )
     expect(shown).toEqual(["progress", "hidden", "reloaded"])
     expect(outcome).toBe("done")
@@ -206,9 +263,45 @@ describe("File ▸ Restore…", () => {
       {
         type: "info",
         message: "Restored",
-        detail: `Restored from ${file}. The data from before is saved at /data/backups/before-restore-20261212.db.`,
+        detail: `Restored from ${file}. The data from before is saved as /data/backups/before-restore-20261212.db.`,
       },
     ])
+  })
+
+  it("restores a backup kept inside the database server alike, in the words the backend gives", async () => {
+    // Given a .dump file, a user who chooses it and confirms, and a backend keeping safety copies inside its server that restores it
+    const file = join(folder(), "old.dump")
+    writeFileSync(file, "dump\u0001old")
+    const questions: string[] = []
+    const answers = dialogs({ openBackup: file, confirm: true })
+    answers.fake.confirmRestore = async ({ detail }) => (
+      questions.push(detail),
+      true
+    )
+    const safetyCopy =
+      "the database before_restore_20261212 inside the app's database server"
+    const { requests, fetch } = backend(
+      JSON.stringify({ safetyCopy }),
+      200,
+      IN_SERVER
+    )
+    const { menu } = shell(answers, fetch)
+
+    // When Restore… is chosen
+    const outcome = await menu.restore()
+
+    // Then it offered .dump files, said where the data now is kept first, uploaded the file, and named the safety copy
+    expect(answers.asked).toEqual(["open .dump"])
+    expect(questions[0]).toContain(
+      "saved first, as a database inside the app's database server, where the last three"
+    )
+    expect(await new Response(requests[0]!.init.body).text()).toBe(
+      "dump\u0001old"
+    )
+    expect(outcome).toBe("done")
+    expect(answers.told[0]!.detail).toBe(
+      `Restored from ${file}. The data from before is saved as ${safetyCopy}.`
+    )
   })
 
   it("does nothing when the user cancels the open dialog", async () => {
@@ -222,7 +315,7 @@ describe("File ▸ Restore…", () => {
 
     // Then it asked nothing more, and sent nothing
     expect(outcome).toBe("cancelled")
-    expect(answers.asked).toEqual(["open"])
+    expect(answers.asked).toEqual(["open .db"])
     expect(requests).toEqual([])
     expect(shown).toEqual([])
   })
@@ -246,7 +339,7 @@ describe("File ▸ Restore…", () => {
   it("shows the backend's reason for refusing a file, and doesn't reload", async () => {
     // Given a file the backend refuses
     const file = join(folder(), "new.db")
-    writeFileSync(file, "SQLite format 3\0")
+    writeFileSync(file, "backup\0")
     const answers = dialogs({ openBackup: file, confirm: true })
     const { fetch } = backend(
       problem("The backup is from a newer version of the app."),
@@ -270,9 +363,9 @@ describe("File ▸ Restore…", () => {
   })
 
   it("reloads the app after a failure that may have come after the data was replaced, but not after a refusal", async () => {
-    // Given a file, and a backend failing with 500, one not answering the upload, and ones refusing it with 422, 409 and 413
+    // Given a file, and a backend failing with 500, one not answering the upload, and ones refusing it with 422, 409, 413 and 507
     const file = join(folder(), "old.db")
-    writeFileSync(file, "SQLite format 3\0")
+    writeFileSync(file, "backup\0")
     const backends = [
       backend(problem("Couldn't restore the backup."), 500).fetch,
       uploadFails(),
@@ -284,6 +377,8 @@ describe("File ▸ Restore…", () => {
         409
       ).fetch,
       backend(null, 413).fetch,
+      backend(problem("Restoring this backup needs about 900 MB free."), 507)
+        .fetch,
     ]
 
     // When Restore… is chosen against each
@@ -299,6 +394,7 @@ describe("File ▸ Restore…", () => {
     expect(shown).toEqual([
       ["progress", "hidden", "reloaded"],
       ["progress", "hidden", "reloaded"],
+      ["progress", "hidden"],
       ["progress", "hidden"],
       ["progress", "hidden"],
       ["progress", "hidden"],
@@ -329,7 +425,10 @@ describe("File ▸ Restore…", () => {
     const file = join(folder(), "big.db")
     writeFileSync(file, Buffer.alloc(2048))
     const answers = dialogs({ openBackup: file, confirm: true })
-    const { requests, asked, fetch } = backend("{}", 200, 1024)
+    const { requests, asked, fetch } = backend("{}", 200, {
+      ...IN_FILES,
+      maxRestoreSize: 1024,
+    })
     const { menu, shown } = shell(answers, fetch)
 
     // When Restore… is chosen
@@ -372,7 +471,7 @@ describe("File ▸ Restore…", () => {
   it("reports a restore the backend answered with success as done, though its answer can't be read", async () => {
     // Given a backend that restores, answering a body that isn't JSON
     const file = join(folder(), "old.db")
-    writeFileSync(file, "SQLite format 3\0")
+    writeFileSync(file, "backup\0")
     const answers = dialogs({ openBackup: file, confirm: true })
     const { fetch } = backend("<html>")
     const { menu, shown } = shell(answers, fetch)
@@ -380,7 +479,7 @@ describe("File ▸ Restore…", () => {
     // When Restore… is chosen
     const outcome = await menu.restore()
 
-    // Then it is done, the app reloaded, and the safety copy's folder is named, its file unknown
+    // Then it is done, the app reloaded, and where safety copies go is said, the copy itself unnamed
     expect(outcome).toBe("done")
     expect(shown).toEqual(["progress", "hidden", "reloaded"])
     expect(answers.told).toEqual([
@@ -396,7 +495,7 @@ describe("File ▸ Restore…", () => {
     // Given a backup file, a target for a backup, and a backend that answers both
     const dir = folder()
     const file = join(dir, "old.db")
-    writeFileSync(file, "SQLite format 3\0")
+    writeFileSync(file, "backup\0")
     const answers = dialogs({
       openBackup: file,
       confirm: true,
@@ -445,10 +544,14 @@ describe("the backup and restore menu items", () => {
   it("run one at a time: a choice while one runs is ignored", async () => {
     // Given a backup waiting on the save dialog
     let choose: (path: string | null) => void = () => {}
+    let opened: () => void = () => {}
+    const open = new Promise<void>((resolve) => (opened = resolve))
     const answers = dialogs({})
-    answers.fake.saveTo = () => new Promise((resolve) => (choose = resolve))
+    answers.fake.saveTo = () =>
+      new Promise((resolve) => ((choose = resolve), opened()))
     const { menu } = shell(answers, backend("").fetch)
     const first = menu.backUp()
+    await open
 
     // When Restore… and Back up… are chosen meanwhile, then the first is cancelled
     const meanwhile = [await menu.restore(), await menu.backUp()]
@@ -463,10 +566,10 @@ describe("the backup and restore menu items", () => {
 
 describe("the words around a restore", () => {
   it("names the backup, says every piece of data is replaced, and where the safety copy goes", () => {
-    // Given a backup chosen, and the safety copies' folder
+    // Given a backup chosen, and where the backend says safety copies go
 
     // When the confirmation is worded
-    const question = restoreQuestion("/home/me/old.db", "/data/backups")
+    const question = restoreQuestion("/home/me/old.db", "in /data/backups")
 
     // Then it asks to replace all the data, and says where the current data is kept first
     expect(question.message).toBe(
@@ -474,7 +577,7 @@ describe("the words around a restore", () => {
     )
     expect(question.detail).toContain("/home/me/old.db")
     expect(question.detail).toContain("replaces everything in the app now")
-    expect(question.detail).toContain("/data/backups")
+    expect(question.detail).toContain("saved first, in /data/backups, where")
   })
 
   it("names a backup after the app and the day where the user is, not in UTC", () => {
@@ -482,45 +585,50 @@ describe("the words around a restore", () => {
     process.env.TZ = "America/Los_Angeles"
     const evening = new Date("2026-12-13T05:30:00Z")
 
-    // When a backup's default name is made
-    const name = backupName("shop", evening)
+    // When a backup's default name is made, as a .db and a .dump file
+    const names = ["db", "dump"].map((ext) => backupName("shop", evening, ext))
 
-    // Then it is the app, backup and the local date
-    expect(name).toBe("shop-backup-2026-12-12.db")
+    // Then it is the app, backup and the local date, with the extension
+    expect(names).toEqual([
+      "shop-backup-2026-12-12.db",
+      "shop-backup-2026-12-12.dump",
+    ])
   })
 
-  it("saves a backup as a .db file when the user names it without the extension, and keeps any other", () => {
+  it("saves a backup with the backend's extension when the user names it without one, and keeps any other", () => {
     // Given names typed in the save dialog, with and without an extension
 
-    // When each is made the backup's file
+    // When each is made a .db backup's file, and the bare name a .dump one's
     const files = [
       "/home/me/shop",
       "/home/me/shop.db",
       "/home/me/shop.DB",
-      "/home/me/shop.sqlite",
+      "/home/me/shop.bak",
       "/home/me/v1.2/shop",
-    ].map(withDbExtension)
+    ].map((path) => withExtension(path, "db"))
+    const dump = withExtension("/home/me/shop", "dump")
 
-    // Then only the ones without one gain .db
+    // Then only the ones without one gain the extension
     expect(files).toEqual([
       "/home/me/shop.db",
       "/home/me/shop.db",
       "/home/me/shop.DB",
-      "/home/me/shop.sqlite",
+      "/home/me/shop.bak",
       "/home/me/v1.2/shop.db",
     ])
+    expect(dump).toBe("/home/me/shop.dump")
   })
 
-  it("offers backups, and every file, in the open dialog", () => {
-    // Given the open dialog's filters
+  it("offers backups of the backend's extension, and every file, in the open dialog", () => {
+    // Given the open dialog's filters for .dump backups
 
     // When they are listed
-    const names = BACKUP_FILTERS.map(
+    const names = backupFilters("dump").map(
       ({ name, extensions }) => `${name}: ${extensions.join(" ")}`
     )
 
-    // Then .db files come first, and any file can be chosen
-    expect(names).toEqual(["Backups: db", "All files: *"])
+    // Then .dump files come first, and any file can be chosen
+    expect(names).toEqual(["Backups: dump", "All files: *"])
   })
 
   it("shows a progress page with no script, the app's name escaped", () => {

@@ -683,7 +683,14 @@ test("an agent with the API key lists the app's MCP tools and calls one, getting
 })
 // </mcp>
 
-// <backup>
+/** What a backup of the app's database is: its file's extension, and the bytes the file starts with. */
+// <sqlite>
+const BACKUP = { extension: "db", magic: "SQLite format 3\0" }
+// </sqlite>
+// <postgres>
+const BACKUP = { extension: "dump", magic: "PGDMP" }
+// </postgres>
+
 /**
  * Stubs the native dialogs in [app]'s main process: the save and open dialogs answer [file], each
  * message box [response] (0 being Restore on the confirmation), and the boxes' options are recorded
@@ -696,13 +703,17 @@ const stubDialogs = (
 ) =>
   app.evaluate(
     ({ dialog }, { file, response }) => {
-      const record = globalThis as { boxes?: { message: string }[] }
+      const record = globalThis as {
+        boxes?: { message: string; detail?: string }[]
+      }
       record.boxes ??= []
       Object.assign(dialog, {
         showSaveDialog: async () => ({ canceled: false, filePath: file }),
         showOpenDialog: async () => ({ canceled: false, filePaths: [file] }),
         showMessageBox: async (...args: unknown[]) => {
-          record.boxes!.push(args.at(-1) as { message: string })
+          record.boxes!.push(
+            args.at(-1) as { message: string; detail?: string }
+          )
           return { response, checkboxChecked: false }
         },
       })
@@ -718,6 +729,13 @@ const boxes = (app: ElectronApplication) =>
     )
   )
 
+/** The detail of the box [app] showed last since its dialogs were stubbed. */
+const lastDetail = (app: ElectronApplication) =>
+  app.evaluate(
+    () =>
+      (globalThis as { boxes?: { detail?: string }[] }).boxes?.at(-1)?.detail
+  )
+
 /** Clicks the File menu's item [id] in [app]. */
 const choose = (app: ElectronApplication, id: string) =>
   app.evaluate(
@@ -728,7 +746,7 @@ const choose = (app: ElectronApplication, id: string) =>
 test("File ▸ Back up… saves the data, and File ▸ Restore… brings it back on a fresh data folder once confirmed, the old key with it, keeping a safety copy", async () => {
   // Given the app running on a data folder of its own, with an API key generated
   const first = folders()
-  const backup = join(first.root, "backup.db")
+  const backup = join(first.root, `backup.${BACKUP.extension}`)
   let app = await launch(first)
   let key: string
   try {
@@ -744,13 +762,13 @@ test("File ▸ Back up… saves the data, and File ▸ Restore… brings it back
     await stubDialogs(app, join(first.root, "backup"), 0)
     await choose(app, "back-up")
 
-    // Then the backup is saved there as a .db file, a SQLite file, and the app says so
+    // Then the backup is saved there with the database's extension, a backup of its kind, and the app says so
     await expect
       .poll(() => boxes(app), { timeout: 30_000 })
       .toEqual(["Backed up"])
-    expect(readFileSync(backup).subarray(0, 16).toString("latin1")).toBe(
-      "SQLite format 3\0"
-    )
+    expect(
+      readFileSync(backup).subarray(0, BACKUP.magic.length).toString("latin1")
+    ).toBe(BACKUP.magic)
   } finally {
     await app.close()
   }
@@ -784,7 +802,9 @@ test("File ▸ Back up… saves the data, and File ▸ Restore… brings it back
       .poll(() => boxes(app))
       .toEqual(["Replace all of the app's data with this backup?"])
     expect(await scriptStatus(key)).toBe(401)
+    // <sqlite>
     expect(existsSync(join(second.dataDir, "backups"))).toBe(false)
+    // </sqlite>
 
     // When it is chosen again, and confirmed
     await stubDialogs(app, backup, 0)
@@ -802,17 +822,25 @@ test("File ▸ Back up… saves the data, and File ▸ Restore… brings it back
       ])
     expect((await health(page)).status).toBe("UP")
     expect(await scriptStatus(key)).toBe(200)
-    // And the fresh folder's data from before the restore was saved first
-    expect(readdirSync(join(second.dataDir, "backups"))).toEqual([
-      expect.stringMatching(/^before-restore-[\d-]+\.db$/),
-    ])
+    // And the fresh folder's data from before the restore was saved first, where the app says
+    // <sqlite>
+    const [copy] = readdirSync(join(second.dataDir, "backups"))
+    expect(copy).toMatch(/^before-restore-[\d-]+\.db$/)
+    expect(await lastDetail(app)).toContain(
+      `saved as ${join(second.dataDir, "backups", copy!)}.`
+    )
+    // </sqlite>
+    // <postgres>
+    expect(await lastDetail(app)).toMatch(
+      /saved as the database before_restore_\d{8}_\d{6}_\d{6} inside the app's PostgreSQL\.$/
+    )
+    // </postgres>
   } finally {
     await app.close()
     first.remove()
     second.remove()
   }
 })
-// </backup>
 
 // <postgres>
 /** The pid of the PostgreSQL server on the cluster in [dataDir], from its postmaster.pid, if it runs. */
@@ -992,7 +1020,9 @@ test("an update that brings a new major version of PostgreSQL upgrades the data 
           readdirSync(home).filter((name) => name.startsWith("data.pg"))
         )
         .toEqual([])
-      await expect.poll(() => readdirSync(join(home, "runtime"))).toEqual([bundled])
+      await expect
+        .poll(() => readdirSync(join(home, "runtime")))
+        .toEqual([bundled])
       expect(await scriptStatus(key)).toBe(200)
     } finally {
       await again.close()

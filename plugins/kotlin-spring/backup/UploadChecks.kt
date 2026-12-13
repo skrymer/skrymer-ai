@@ -6,9 +6,6 @@ import java.sql.Connection
 import java.sql.SQLException
 import javax.sql.DataSource
 import org.flywaydb.core.Flyway
-import org.flywaydb.core.api.FlywayException
-import org.flywaydb.core.api.MigrationState
-import org.flywaydb.core.api.pattern.ValidatePattern
 
 /**
  * The checks an upload passes before it replaces the live data (skrymer-ai ADR 0035), each on
@@ -47,44 +44,13 @@ class UploadChecks(private val dataSource: DataSource, private val flyway: Flywa
     }
 
     /**
-     * Refuses [staged] unless Flyway knows its history as this app's, at this app's version or an
-     * older one, then migrates it to this app's schema, refusing it when Flyway fails on it, a
-     * migration on its data among them, and leaves it in rollback-journal mode, which the read-only
-     * connection `DB.restore` opens on it reads with no write-ahead log beside it.
+     * Refuses [staged] unless Flyway knows its history as this app's, then migrates it ([migrateStaged]),
+     * and leaves it in rollback-journal mode, which the read-only connection `DB.restore` opens on it
+     * reads with no write-ahead log beside it.
      */
     private fun migrate(staged: Path) {
-        try {
-            migrateWith(stagedFlyway(staged))
-        } catch (error: FlywayException) {
-            refuse("The backup couldn't be brought up to this app's schema: ${error.message}", error)
-        }
+        migrateStaged(flyway, UntrustedSqlite(staged))
         UntrustedSqlite(staged).connection.use { it.single("PRAGMA journal_mode=DELETE") }
-    }
-
-    /** This app's Flyway, on [staged] through untrusted connections, with migrations pending there allowed. */
-    private fun stagedFlyway(staged: Path): Flyway {
-        val own = flyway.configuration
-        return Flyway.configure(own.classLoader)
-            .configuration(own)
-            .dataSource(UntrustedSqlite(staged))
-            .ignoreMigrationPatterns(*own.ignoreMigrationPatterns, ValidatePattern.fromPattern(PENDING))
-            .load()
-    }
-
-    private fun migrateWith(stagedFlyway: Flyway) {
-        val info = stagedFlyway.info()
-        if (info.applied().isEmpty()) refuse("The file has no schema history: it isn't a backup of this app.")
-        if (info.all().any { it.state in FUTURE }) {
-            refuse(
-                "The backup is from a newer version of the app, at schema version ${info.current()?.version}. " +
-                    "Update the app, then restore it.",
-            )
-        }
-        val validation = stagedFlyway.validateWithResult()
-        if (!validation.validationSuccessful) {
-            refuse("The backup's schema history doesn't match this app's: ${validation.allErrorMessages}")
-        }
-        stagedFlyway.migrate()
     }
 
     /**
@@ -104,14 +70,9 @@ class UploadChecks(private val dataSource: DataSource, private val flyway: Flywa
     }
 
     private companion object {
-        const val PENDING = "*:pending"
-        val FUTURE = setOf(MigrationState.FUTURE_SUCCESS, MigrationState.FUTURE_FAILED)
         val SQLITE_HEADER = "SQLite format 3\u0000".toByteArray(Charsets.US_ASCII)
     }
 }
-
-/** Refuses the restore, saying [message]. */
-internal fun refuse(message: String, cause: Throwable? = null): Nothing = throw RestoreRefused(message, cause)
 
 /** The database's triggers and views, each by name and the SQL that made it. */
 private fun triggersAndViews(connection: Connection): Set<Pair<String, String>> =

@@ -33,11 +33,11 @@ import {
   generateApiKey,
 } from "./apikey.ts"
 import {
-  BACKUP_FILTERS,
+  backupFilters,
   backupMenu,
   backupName,
   progressPage,
-  withDbExtension,
+  withExtension,
   type Dialogs,
 } from "./backup.ts"
 import {
@@ -330,19 +330,19 @@ const withParent = <O, R>(
  * tests can stub them from the main process (https://www.electronjs.org/docs/latest/api/dialog).
  */
 const backupDialogs: Dialogs = {
-  async saveTo(defaultPath) {
+  async saveTo(defaultPath, extension) {
     const { canceled, filePath } = await withParent(dialog.showSaveDialog, {
       title: "Back up",
       defaultPath,
-      filters: [BACKUP_FILTERS[0]!],
+      filters: [backupFilters(extension)[0]!],
     })
-    return canceled || !filePath ? null : withDbExtension(filePath)
+    return canceled || !filePath ? null : withExtension(filePath, extension)
   },
-  async openBackup() {
+  async openBackup(extension) {
     const { canceled, filePaths } = await withParent(dialog.showOpenDialog, {
       title: "Restore",
       properties: ["openFile" as const],
-      filters: BACKUP_FILTERS,
+      filters: backupFilters(extension),
     })
     return canceled ? null : (filePaths[0] ?? null)
   },
@@ -402,13 +402,11 @@ const backups = backupMenu({
     },
   },
   reload: () => mainWindow()?.webContents.reload(),
-  // In attach mode the backend is `just up`'s, with a data folder of its own.
-  safetyFolder: () =>
-    current?.mode === "spawn"
-      ? join(current.dataDir, "backups")
-      : "the backups folder in the backend's data folder",
-  defaultPath: () =>
-    join(app.getPath("documents"), backupName(app.getName(), new Date())),
+  defaultPath: (extension) =>
+    join(
+      app.getPath("documents"),
+      backupName(app.getName(), new Date(), extension)
+    ),
 })
 
 /** Passes [child]'s output to its launch's [log], the failure page's [tail] and the shell's console. */
@@ -2206,8 +2204,7 @@ import { BACK_UP_ITEM, RESTORE_ITEM } from "./backup.ts"
 export const API_KEY_ITEM = "api-key"
 
 /**
- * The app's menu: File ▸
- * Back up… and Restore…, which run [backUp] and [restore], then
+ * The app's menu: File ▸ Back up… and Restore…, which run [backUp] and [restore], then
  * Electron's own Quit, or Close on macOS, where Quit is the app menu's; Electron's own Edit, View and Window
  * menus, the app menu first on macOS (https://www.electronjs.org/docs/latest/api/menu#examples);
  * and Settings ▸ API key…, which runs [openApiKey].
@@ -2259,16 +2256,18 @@ import { escapeHtml, PAGE_CSP, shellPage } from "./page.ts"
 import { bearer } from "./token.ts"
 
 /**
- * File ▸ Back up… and File ▸ Restore… (skrymer-ai ADR 0035): the shell asks the backend for a
- * backup, `GET /api/backup`, and saves it where the user chose, or uploads the file the user chose,
+ * File ▸ Back up… and File ▸ Restore… (skrymer-ai ADR 0035, ADR 0039): the shell asks the backend for
+ * a backup, `GET /api/backup`, and saves it where the user chose, or uploads the file the user chose,
  * `PUT /api/backup`, once they have confirmed it replaces all the data. Only the main process asks,
  * with the shell's own token: the renderer's calls never reach the endpoints, and no file path
  * crosses HTTP, only the bytes.
  *
- * A restore checks the file against the backend's limit, `GET /api/backup/limits`, before it uploads:
- * the backend answers 413 to a larger one, but Tomcat then closes the connection on the rest of the
- * upload, and fetch sees the closed socket, not the answer
- * (https://tomcat.apache.org/tomcat-11.0-doc/config/http.html, maxSwallowSize).
+ * The shell holds nothing of the database the backend runs on: before its dialogs, each flow asks
+ * `GET /api/backup/limits` for the backup's file extension, `dump` for pg_dump's archive among them,
+ * where a restore keeps the data it replaces, and the largest file a restore takes. A
+ * restore checks the file against that limit before it uploads: the backend answers 413 to a larger
+ * one, but Tomcat then closes the connection on the rest of the upload, and fetch sees the closed
+ * socket, not the answer (https://tomcat.apache.org/tomcat-11.0-doc/config/http.html, maxSwallowSize).
  */
 
 /** The ids of the File menu's items, by which the e2e tests click them. */
@@ -2293,32 +2292,43 @@ const BACKUP_TIMEOUT_MS = 30 * 60_000
 const restoreTimeout = (bytes: number) =>
   5 * 60_000 + Math.ceil(bytes / 1024 ** 2) * 1000
 
-/** The open dialog's filters: backups first, then any file, since a backup may be named otherwise. */
-export const BACKUP_FILTERS = [
-  { name: "Backups", extensions: ["db"] },
+/** The open dialog's filters for backups with [extension]: those first, then any file, since a backup may be named otherwise. */
+export const backupFilters = (extension: string) => [
+  { name: "Backups", extensions: [extension] },
   { name: "All files", extensions: ["*"] },
 ]
 
 /**
- * [path] as the backup's file: with .db added when the user typed a name without an extension.
+ * [path] as the backup's file: with .[extension] added when the user typed a name without one.
  * Electron's filters narrow the files a dialog shows and promise no extension
  * (https://www.electronjs.org/docs/latest/api/dialog), and Linux's save dialog adds none.
  */
-export const withDbExtension = (path: string) =>
-  extname(path) ? path : `${path}.db`
+export const withExtension = (path: string, extension: string) =>
+  extname(path) ? path : `${path}.${extension}`
 
-/** The content type of a backup, a SQLite file (https://www.iana.org/assignments/media-types/application/vnd.sqlite3). */
-const SQLITE_TYPE = "application/vnd.sqlite3"
+/** The content type a restore's upload is sent as: its bytes, whichever database's backup they are. */
+const UPLOAD_TYPE = "application/octet-stream"
+
+/**
+ * What the backend says of its backups, before the dialogs: their file [extension], where a restore
+ * keeps the data it replaces, [safetyCopies], worded to follow "saved first, ", and the largest file
+ * a restore takes, in bytes.
+ */
+export type BackupFormat = {
+  maxRestoreSize: number
+  extension: string
+  safetyCopies: string
+}
 
 /** What the shell tells the user once a backup or restore is done, or has failed. */
 export type Notice = { type: "info" | "error"; message: string; detail: string }
 
 /** The native dialogs the flows ask through, which the e2e tests stub. */
 export type Dialogs = {
-  /** Where to save a backup, offering [defaultPath]; null when cancelled. */
-  saveTo: (defaultPath: string) => Promise<string | null>
-  /** Which backup to restore; null when cancelled. */
-  openBackup: () => Promise<string | null>
+  /** Where to save a backup, a file with [extension], offering [defaultPath]; null when cancelled. */
+  saveTo: (defaultPath: string, extension: string) => Promise<string | null>
+  /** Which backup, a file with [extension] as a rule, to restore; null when cancelled. */
+  openBackup: (extension: string) => Promise<string | null>
   /** Whether to go ahead with the restore [question] asks. */
   confirmRestore: (question: {
     message: string
@@ -2339,10 +2349,8 @@ export type BackupShell = {
   progress: { show: () => void; hide: () => void }
   /** Reloads the main window, so the app shows the restored data. */
   reload: () => void
-  /** The folder the backend saves the data in before each restore. */
-  safetyFolder: () => string
-  /** The path the save dialog offers. */
-  defaultPath: () => string
+  /** The path the save dialog offers, a file with [extension]. */
+  defaultPath: (extension: string) => string
   fetch?: typeof globalThis.fetch
 }
 
@@ -2389,10 +2397,10 @@ class Refused extends Error {
 
 /**
  * The statuses of a restore the backend refused without changing the data: another program's lock,
- * too large, or a file that failed a check. Any other failure may have come after the data was
- * replaced.
+ * too large, a file that failed a check, or too little room on the disk. Any other failure may have
+ * come after the data was replaced.
  */
-const UNTOUCHED = new Set([409, 413, 422])
+const UNTOUCHED = new Set([409, 413, 422, 507])
 
 /** [error]'s message as a sentence. */
 const sentence = (error: unknown) => {
@@ -2400,16 +2408,19 @@ const sentence = (error: unknown) => {
   return /[.!?]$/.test(message) ? message : `${message}.`
 }
 
-/** The confirmation before a restore of [file]: everything is replaced, and the data now is saved in [folder] first. */
-export const restoreQuestion = (file: string, folder: string) => ({
+/**
+ * The confirmation before a restore of [file]: everything is replaced, and the data now is saved
+ * first, where the backend keeps it, [safetyCopies].
+ */
+export const restoreQuestion = (file: string, safetyCopies: string) => ({
   message: "Replace all of the app's data with this backup?",
-  detail: `Restoring ${file} replaces everything in the app now. The data as it is now is saved first, in ${folder}, where the last three such copies are kept.`,
+  detail: `Restoring ${file} replaces everything in the app now. The data as it is now is saved first, ${safetyCopies}, where the last three such copies are kept.`,
 })
 
-/** The name a backup of [app] made on [date] is offered under. */
-export const backupName = (app: string, date: Date) => {
+/** The name a backup of [app] made on [date], a file with [extension], is offered under. */
+export const backupName = (app: string, date: Date, extension: string) => {
   const day = [date.getFullYear(), date.getMonth() + 1, date.getDate()]
-  return `${app}-backup-${day.map((part) => String(part).padStart(2, "0")).join("-")}.db`
+  return `${app}-backup-${day.map((part) => String(part).padStart(2, "0")).join("-")}.${extension}`
 }
 
 /** The page the progress window shows while [app] restores: no script, nothing fetched. */
@@ -2455,9 +2466,29 @@ export function backupMenu(shell: BackupShell) {
       }
     }
 
+  /** What the backend says of its backups; throws when it can't be asked. */
+  const formatOf = async (port: number, token: string) => {
+    const response = await fetch(`${endpoint(port)}/limits`, {
+      headers: bearer(token),
+    })
+    if (!response.ok)
+      throw new Refused(await refusal(response), response.status)
+    return (await response.json()) as BackupFormat
+  }
+
   /** Saves a backup where the user chooses, written beside it first so a failure leaves no half file. */
   const backUp = alone(async ({ port, token }) => {
-    const target = await shell.dialogs.saveTo(shell.defaultPath())
+    let format: BackupFormat
+    try {
+      format = await formatOf(port, token)
+    } catch (error) {
+      return backUpFailed(error)
+    }
+    const { extension } = format
+    const target = await shell.dialogs.saveTo(
+      shell.defaultPath(extension),
+      extension
+    )
     if (!target) return "cancelled"
     const part = `${target}.part`
     try {
@@ -2475,12 +2506,7 @@ export function backupMenu(shell: BackupShell) {
       await rename(part, target)
     } catch (error) {
       await rm(part, { force: true })
-      await shell.dialogs.tell({
-        type: "error",
-        message: "Couldn't back up",
-        detail: sentence(error),
-      })
-      return "failed"
+      return backUpFailed(error)
     }
     await shell.dialogs.tell({
       type: "info",
@@ -2489,6 +2515,16 @@ export function backupMenu(shell: BackupShell) {
     })
     return "done"
   })
+
+  /** Tells the user the backup failed, for [error]. */
+  const backUpFailed = async (error: unknown) => {
+    await shell.dialogs.tell({
+      type: "error",
+      message: "Couldn't back up",
+      detail: sentence(error),
+    })
+    return "failed" as const
+  }
 
   /** Tells the user the restore failed, for [error]. */
   const restoreFailed = async (error: unknown, after = "") => {
@@ -2501,19 +2537,11 @@ export function backupMenu(shell: BackupShell) {
   }
 
   /**
-   * The file at [file], ready to upload, once it is within the backend's limit; throws, before
-   * anything is sent, when it can't be read, the limit can't be asked, or the file is over it.
+   * The file at [file], ready to upload, once it is within [maxRestoreSize]; throws, before anything
+   * is sent, when it can't be read or is over it.
    */
-  const upload = async (file: string, port: number, token: string) => {
+  const upload = async (file: string, maxRestoreSize: number) => {
     const body = await openAsBlob(file)
-    const response = await fetch(`${endpoint(port)}/limits`, {
-      headers: bearer(token),
-    })
-    if (!response.ok)
-      throw new Refused(await refusal(response), response.status)
-    const { maxRestoreSize } = (await response.json()) as {
-      maxRestoreSize: number
-    }
     if (body.size > maxRestoreSize)
       throw new Error(`The file is over the ${readable(maxRestoreSize)} limit.`)
     return body
@@ -2524,17 +2552,22 @@ export function backupMenu(shell: BackupShell) {
    * behind the progress window, then reloads the app on the restored data. A failure before the
    * upload, or a refusal, changed nothing; any other failure may have come after the data was
    * replaced, so the app reloads on whatever it now has. A success whose answer can't be read is
-   * still one, its safety copy's file unknown.
+   * still one, its safety copy unnamed.
    */
   const restore = alone(async ({ port, token }) => {
-    const file = await shell.dialogs.openBackup()
+    let format: BackupFormat
+    try {
+      format = await formatOf(port, token)
+    } catch (error) {
+      return restoreFailed(error, NOTHING_CHANGED)
+    }
+    const file = await shell.dialogs.openBackup(format.extension)
     if (!file) return "cancelled"
-    const folder = shell.safetyFolder()
-    if (!(await shell.dialogs.confirmRestore(restoreQuestion(file, folder))))
-      return "cancelled"
+    const question = restoreQuestion(file, format.safetyCopies)
+    if (!(await shell.dialogs.confirmRestore(question))) return "cancelled"
     let body: Blob
     try {
-      body = await upload(file, port, token)
+      body = await upload(file, format.maxRestoreSize)
     } catch (error) {
       return restoreFailed(error, NOTHING_CHANGED)
     }
@@ -2543,7 +2576,7 @@ export function backupMenu(shell: BackupShell) {
     try {
       response = await fetch(endpoint(port), {
         method: "PUT",
-        headers: { ...bearer(token), "Content-Type": SQLITE_TYPE },
+        headers: { ...bearer(token), "Content-Type": UPLOAD_TYPE },
         body,
         signal: AbortSignal.timeout(restoreTimeout(body.size)),
         dispatcher: longRequests,
@@ -2567,8 +2600,8 @@ export function backupMenu(shell: BackupShell) {
       message: "Restored",
       detail:
         typeof safetyCopy === "string"
-          ? `Restored from ${file}. The data from before is saved at ${safetyCopy}.`
-          : `Restored from ${file}. The data from before is saved in ${folder}.`,
+          ? `Restored from ${file}. The data from before is saved as ${safetyCopy}.`
+          : `Restored from ${file}. The data from before is saved ${format.safetyCopies}.`,
     })
     return "done"
   })

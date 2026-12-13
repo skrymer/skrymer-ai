@@ -218,6 +218,7 @@ test('a desktop app on SQLite has backup and restore in its shell, and none of t
   assert.match(shell['src/main/menu.ts'], /Back up…/)
   assert.match(shell['README.md'], /^## Backing up and restoring$/m)
   assert.match(shell['e2e/app.spec.ts'], /File ▸ Back up… saves the data/)
+  assert.match(shell['e2e/app.spec.ts'], /extension: "db", magic: "SQLite format 3\\0"/)
   assert.match(shell['src/main/backend.ts'], /--enable-native-access=ALL-UNNAMED/)
   for (const [path, text] of Object.entries(shell)) {
     assert.doesNotMatch(text, /postgres/i, path)
@@ -226,7 +227,7 @@ test('a desktop app on SQLite has backup and restore in its shell, and none of t
   }
 })
 
-test('a desktop app on embedded PostgreSQL ships its binaries, explains its failures and upgrades its data behind the splash, with no backup yet, nor SQLite, nor part markers left', () => {
+test('a desktop app on embedded PostgreSQL ships its binaries, explains its failures, upgrades its data behind the splash and backs it up, with no SQLite nor part markers left', () => {
   // Given a desktop app on embedded PostgreSQL
 
   // When the wizard plans it
@@ -249,14 +250,15 @@ test('a desktop app on embedded PostgreSQL ships its binaries, explains its fail
   assert.match(shell['scripts/e2e.ts'], /previousPostgresqlBinaries/)
   assert.match(shell['e2e/app.spec.ts'], /an update that brings a new major version of PostgreSQL upgrades the data behind the splash/)
   assert.match(shell['README.md'], /^### When an update brings a new major version of PostgreSQL$/m)
-  // And no backup or restore yet, nor SQLite's native access
-  assert.ok(!('src/main/backup.ts' in shell) && !('src/main/backup.test.ts' in shell))
-  assert.doesNotMatch(shell['src/main/menu.ts'], /Back up|Restore/)
-  assert.doesNotMatch(shell['src/main/index.ts'], /backup\.ts|backUp|restoreFrom/)
-  assert.doesNotMatch(shell['README.md'], /^## Backing up and restoring$/m)
+  // And backup and restore, the shell's the same as on SQLite, its e2e test expecting pg_dump's archive
+  assert.ok('src/main/backup.ts' in shell && 'src/main/backup.test.ts' in shell)
+  assert.match(shell['src/main/menu.ts'], /Back up…/)
+  assert.match(shell['README.md'], /^## Backing up and restoring$/m)
+  assert.match(shell['e2e/app.spec.ts'], /File ▸ Back up… saves the data/)
+  assert.match(shell['e2e/app.spec.ts'], /extension: "dump", magic: "PGDMP"/)
+  // And none of SQLite's native access
   for (const [path, text] of Object.entries(shell)) {
-    // The renderer stays barred from the backup's path (protocol.ts), which nothing serves yet.
-    assert.doesNotMatch(text, /sqlite|native-access|backup\.ts|app\.db|Back up…/i, path)
+    assert.doesNotMatch(text, /sqlite|native-access|app\.db/i, path)
     assert.doesNotMatch(text, /<\/?(postgres|backup)>/, path)
     assert.doesNotMatch(text, /\n\n\n/, path)
   }
@@ -308,16 +310,16 @@ test('the shell\'s package.json pins pnpm\'s major as core does, every tool exac
   assert.equal(pkg.productName, 'shop')
 })
 
-test('undici, which only the backup and restore use, is installed on SQLite alone', () => {
+test('undici, which the backup and restore use, is installed on either database', () => {
   // Given the package.json each database's plan writes for the shell
   const written = (database) => pack.create.steps({ name: 'shop', port: '47123', database }).find(({ write }) => write === 'package.json').content()
   const [sqlite, postgres] = ['sqlite', 'embedded-postgres'].map((database) => JSON.parse(written(database)).devDependencies)
 
   // When undici is looked for
 
-  // Then the SQLite app has it at the pinned version, and the PostgreSQL app, which has no backup, lacks it
+  // Then both apps have it at the pinned version
   assert.equal(sqlite.undici, pack.create.pins.npm.undici)
-  assert.equal(postgres.undici, undefined)
+  assert.equal(postgres.undici, pack.create.pins.npm.undici)
 })
 
 test('the starter files the ranges cover match the versions installed', () => {

@@ -1293,9 +1293,8 @@ function createSteps({ name, database, group, properties = {}, localApi }, { wit
     ...(dependencyOf(database).app
       ? dependencyOf(database).app.steps({ source, pkg: appPackage(name, group) })
       : [{ name: 'Pin the test database’s image to compose’s', edit: source('test', 'TestcontainersConfiguration.kt'), change: (text) => withPinnedImage(text, database) }]),
-    ...(localApi ? localApiSteps({ source, pkg: appPackage(name, group), localApi, backup: database === 'sqlite', postgres: database === 'embedded-postgres', withPart }) : []),
-    // Backup and restore are SQLite's for now; an embedded PostgreSQL's, through pg_dump, follow (#251).
-    ...(localApi && database === 'sqlite' ? backupSteps({ source, pkg: appPackage(name, group) }) : []),
+    ...(localApi ? localApiSteps({ source, pkg: appPackage(name, group), localApi, postgres: database === 'embedded-postgres', withPart }) : []),
+    ...(localApi ? backupSteps({ source, pkg: appPackage(name, group), database }) : []),
     ...(localApi ? greetingSteps({ source, pkg: appPackage(name, group) }) : []),
     ...(localApi?.mcp ? mcpSteps({ source, pkg: appPackage(name, group) }) : []),
     ...(Object.keys(properties).length ? [{ name: 'Set the properties the stack using the backend gives', edit: 'src/main/resources/application.properties', change: (text) => withProperties(text, properties) }] : []),
@@ -1431,9 +1430,9 @@ tasks.bootJar {
  * [localApi] tokens and the dev server's origin, in a config file of its own beside the one setup
  * writes; and a jar without the dev profile.
  */
-const localApiSteps = ({ source, pkg, localApi, backup, postgres, withPart }) => [
-  // Its backup parts are kept when the app has [backup] and restore, its PostgreSQL parts when it runs an embedded one ([postgres]).
-  ...LOCAL_API_SOURCES.map((file) => ({ name: `Guard the local API: ${file}`, write: source('main', `localapi/${file}`), content: () => withPart(localApiFile(file, pkg), 'backup', backup) })),
+const localApiSteps = ({ source, pkg, localApi, postgres, withPart }) => [
+  // Its tests' PostgreSQL parts are kept when the app runs an embedded one ([postgres]).
+  ...LOCAL_API_SOURCES.map((file) => ({ name: `Guard the local API: ${file}`, write: source('main', `localapi/${file}`), content: () => localApiFile(file, pkg) })),
   ...LOCAL_API_TESTS.map((file) => ({ name: `Test the local API: ${file}`, write: source('test', `localapi/${file}`), content: () => withPart(localApiFile(file, pkg), 'postgres', postgres) })),
   { name: 'Give the tests the local API’s tokens', write: `src/test/resources/${TEST_TOKENS}`, content: () => localApiFile(TEST_TOKENS, pkg) },
   { name: 'Leave the dev profile out of the jar', edit: 'build.gradle.kts', change: (text) => `${text.trimEnd()}\n${BOOT_JAR_WITHOUT_DEV}` },
@@ -1445,8 +1444,16 @@ const localApiSteps = ({ source, pkg, localApi, backup, postgres, withPart }) =>
 /** The backup and restore template [file], for an app in [pkg]. */
 const backupFile = (file, pkg) => templateFile('backup', file, pkg)
 
-/** Backup and restore's Kotlin, in the app's `backup` package, which no architecture's layer names. */
-const BACKUP_SOURCES = ['Backups.kt', 'BackupController.kt', 'BackupProperties.kt', 'DataRestored.kt', 'DatabaseFile.kt', 'UntrustedSqlite.kt', 'UploadChecks.kt']
+/** Backup and restore's Kotlin, in the app's `backup` package, which no architecture's layer names: what either database's has. */
+const BACKUP_SOURCES = ['Backups.kt', 'BackupController.kt', 'BackupProperties.kt', 'DataRestored.kt', 'StagedMigration.kt']
+
+/** What SQLite's backup and restore has besides, through its online backup API, and its tests. */
+const SQLITE_BACKUP_SOURCES = ['SqliteBackups.kt', 'DatabaseFile.kt', 'UntrustedSqlite.kt', 'UploadChecks.kt']
+const SQLITE_BACKUP_TESTS = ['BackupRestoreTest.kt', 'DatabaseFileTest.kt']
+
+/** What an embedded PostgreSQL's has besides, through pg_dump and pg_restore, and its test. */
+const POSTGRES_BACKUP_SOURCES = ['PostgresBackups.kt', 'ArchiveChecks.kt']
+const POSTGRES_BACKUP_TESTS = ['PostgresBackupRestoreTest.kt']
 
 /** [text], build.gradle.kts, with sqlite-jdbc on the compile classpath, where its backup API's classes are, not on the runtime's alone. */
 function withSqliteCompiled(text) {
@@ -1456,19 +1463,25 @@ function withSqliteCompiled(text) {
 }
 
 /**
- * The steps that back up and restore an app in [pkg] on SQLite through the shell's local API (ADR
- * 0035), with [source] the path of a file in the app's package: the service and its endpoint, with
- * their test and the migration its newer app has beyond the app's own, and sqlite-jdbc compiled
- * against. They ship with the local API alone, whose shell token is all that reaches them: a
- * restore replaces all the data.
+ * The steps that back up and restore an app in [pkg] through the shell's local API, with [source]
+ * the path of a file in the app's package: the service its [database] needs, SQLite's online backup
+ * API (ADR 0035) or an embedded PostgreSQL's pg_dump and pg_restore (ADR 0039), its endpoint, their
+ * tests and the migration their newer app has beyond the app's own; with sqlite-jdbc compiled
+ * against, or the pool let suspend while a restore swaps the database. They ship with the local API
+ * alone, whose shell token is all that reaches them: a restore replaces all the data.
  */
-const backupSteps = ({ source, pkg }) => [
-  ...BACKUP_SOURCES.map((file) => ({ name: `Back up and restore the data: ${file}`, write: source('main', `backup/${file}`), content: () => backupFile(file, pkg) })),
-  { name: 'Test backup and restore', write: source('test', 'backup/BackupRestoreTest.kt'), content: () => backupFile('BackupRestoreTest.kt', pkg) },
-  { name: 'Test where backup finds the database', write: source('test', 'backup/DatabaseFileTest.kt'), content: () => backupFile('DatabaseFileTest.kt', pkg) },
-  { name: 'Give the test’s newer app a migration of its own', write: 'src/test/resources/backup-test/migration/V9999__backup_test.sql', content: () => backupFile('V9999__backup_test.sql', pkg) },
-  { name: 'Compile against sqlite-jdbc, for its backup API', edit: 'build.gradle.kts', change: withSqliteCompiled },
-]
+const backupSteps = ({ source, pkg, database }) => {
+  const postgres = database === 'embedded-postgres'
+  const sources = [...BACKUP_SOURCES, ...(postgres ? POSTGRES_BACKUP_SOURCES : SQLITE_BACKUP_SOURCES)]
+  return [
+    ...sources.map((file) => ({ name: `Back up and restore the data: ${file}`, write: source('main', `backup/${file}`), content: () => backupFile(file, pkg) })),
+    ...(postgres ? POSTGRES_BACKUP_TESTS : SQLITE_BACKUP_TESTS).map((file) => ({ name: `Test backup and restore: ${file}`, write: source('test', `backup/${file}`), content: () => backupFile(file, pkg) })),
+    { name: 'Give the test’s newer app a migration of its own', write: 'src/test/resources/backup-test/migration/V9999__backup_test.sql', content: () => backupFile('V9999__backup_test.sql', pkg) },
+    postgres
+      ? { name: 'Let a restore suspend the pool while it swaps the database', edit: 'src/main/resources/application.properties', change: (text) => `${text.trimEnd()}\n${backupFile('postgres.properties', pkg)}` }
+      : { name: 'Compile against sqlite-jdbc, for its backup API', edit: 'build.gradle.kts', change: withSqliteCompiled },
+  ]
+}
 
 /**
  * The Spring AI version whose BOM versions the MCP server starter: Spring Boot's BOM doesn't manage
@@ -1606,12 +1619,13 @@ ${JOOQ_SOURCE_SET}`
 
 /**
  * The Kotlin of an app's embedded PostgreSQL, in its `database` package: the server, the upgrade of a
- * cluster an older major made, the context's hold on it and the hooks starting and stopping it.
+ * cluster an older major made, the database as backup and restore use it, the context's hold on it and
+ * the hooks starting and stopping it.
  */
-const EMBEDDED_POSTGRES_SOURCES = ['EmbeddedPostgres.kt', 'ClusterUpgrade.kt', 'Clusters.kt', 'EmbeddedPostgresEnvironment.kt', 'EmbeddedPostgresContext.kt']
+const EMBEDDED_POSTGRES_SOURCES = ['EmbeddedPostgres.kt', 'ClusterUpgrade.kt', 'AppDatabase.kt', 'Clusters.kt', 'EmbeddedPostgresEnvironment.kt', 'EmbeddedPostgresContext.kt']
 
 /** Its tests, on the binaries the app ships, and the upgrade's on the previous major's too. */
-const EMBEDDED_POSTGRES_TESTS = ['EmbeddedPostgresTest.kt', 'ClusterUpgradeTest.kt', 'ClustersTest.kt', 'EmbeddedPostgresContextTest.kt']
+const EMBEDDED_POSTGRES_TESTS = ['EmbeddedPostgresTest.kt', 'ClusterUpgradeTest.kt', 'AppDatabaseTest.kt', 'ClustersTest.kt', 'EmbeddedPostgresContextTest.kt']
 
 /**
  * The steps that keep an app in [pkg] on a PostgreSQL it runs itself (ADR 0037), with [source] the

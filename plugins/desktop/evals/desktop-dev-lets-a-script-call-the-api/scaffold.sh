@@ -383,6 +383,88 @@ package com.initech.desk.backup
 import java.io.InputStream
 import java.nio.file.Files
 import java.nio.file.Path
+
+/** A restore refused for [message], a sentence the shell shows the user; the live data is untouched. */
+class RestoreRefused(message: String, cause: Throwable? = null) : RuntimeException(message, cause)
+
+/** A restore something else holding the database stopped; the live data is untouched. */
+class RestoreBlocked(message: String, cause: Throwable? = null) : RuntimeException(message, cause)
+
+/** A restore whose body is over the size limit; the live data is untouched. */
+class RestoreTooLarge(message: String) : RuntimeException(message)
+
+/** A restore the disk has too little room for; the live data is untouched. */
+class RestoreNoRoom(message: String) : RuntimeException(message)
+
+/**
+ * What a backup of this app's database is, which the shell asks before its dialogs, so it holds
+ * nothing of either database: the file's [extension], its [mediaType], and [safetyCopies], where a
+ * restore keeps the data it replaces, worded to follow "the data as it is now is saved first, ".
+ */
+data class BackupFormat(val extension: String, val mediaType: String, val safetyCopies: String)
+
+/**
+ * Backs up and restores the app's data while it runs, behind the shell's File ▸ Back up… and File ▸
+ * Restore… (skrymer-ai ADR 0035, ADR 0039): one implementation per database the app can run on,
+ * SQLite's online backup API or PostgreSQL's pg_dump and pg_restore, the wizard writing the one its
+ * database needs. A backup has every table, a new one included, with no code here.
+ */
+interface Backups {
+    /** The largest file a restore takes, in bytes, which the shell checks a file against before uploading it. */
+    val maxRestoreSize: Long
+
+    val format: BackupFormat
+
+    /** A new file in the staging folder named for [what], for a backup or an upload on its way. */
+    fun stagingFile(what: String): Path
+
+    /** Backs the live data up to [target] while the app keeps serving. */
+    fun backUpTo(target: Path)
+
+    /**
+     * Replaces the live data with the backup in [body], of [declaredLength] bytes or -1 when unknown,
+     * once it has passed every check; answers where the data it replaced is kept, as the shell shows it.
+     */
+    fun restore(body: InputStream, declaredLength: Long): String
+}
+
+private const val BUFFER = 64 * 1024
+private const val KIB = 1024L
+
+/**
+ * Writes [body] to [staged], refusing it before it is read when [declaredLength] is over [limit]
+ * bytes, and as it is read once it passes them.
+ */
+internal fun stageUpload(body: InputStream, declaredLength: Long, staged: Path, limit: Long) {
+    if (declaredLength > limit) throw tooLarge(limit)
+    Files.newOutputStream(staged).use { out ->
+        val buffer = ByteArray(BUFFER)
+        var total = 0L
+        var read = body.read(buffer)
+        while (read >= 0) {
+            total += read
+            if (total > limit) throw tooLarge(limit)
+            out.write(buffer, 0, read)
+            read = body.read(buffer)
+        }
+    }
+}
+
+internal fun tooLarge(limit: Long) = RestoreTooLarge("The file is over the ${readable(limit)} limit.")
+
+/** [bytes] in the largest of GB, MB and KB that divides them, else in bytes. */
+internal fun readable(bytes: Long): String =
+    listOf("GB" to KIB * KIB * KIB, "MB" to KIB * KIB, "KB" to KIB)
+        .firstOrNull { (_, unit) -> bytes % unit == 0L }
+        ?.let { (name, unit) -> "${bytes / unit}$name" }
+        ?: "${bytes}B"
+SCAFFOLD_EOF
+cat > backend/src/main/kotlin/com/initech/desk/backup/SqliteBackups.kt <<'SCAFFOLD_EOF'
+package com.initech.desk.backup
+
+import java.io.InputStream
+import java.nio.file.Files
+import java.nio.file.Path
 import java.sql.Connection
 import java.sql.DriverManager
 import java.time.Instant
@@ -402,15 +484,6 @@ import org.springframework.boot.context.properties.EnableConfigurationProperties
 import org.springframework.boot.jdbc.autoconfigure.DataSourceProperties
 import org.springframework.context.ApplicationEventPublisher
 import org.springframework.stereotype.Service
-
-/** A restore refused for [message], a sentence the shell shows the user; the live data is untouched. */
-class RestoreRefused(message: String, cause: Throwable? = null) : RuntimeException(message, cause)
-
-/** A restore another program's lock on the database stopped; the live data is untouched. */
-class RestoreBlocked(message: String) : RuntimeException(message)
-
-/** A restore whose body is over the size limit; the live data is untouched. */
-class RestoreTooLarge(message: String) : RuntimeException(message)
 
 /**
  * Backs up and restores the app's SQLite file while the app runs (skrymer-ai ADR 0035), through
@@ -437,63 +510,45 @@ class RestoreTooLarge(message: String) : RuntimeException(message)
  */
 @Service
 @EnableConfigurationProperties(BackupProperties::class)
-class Backups(
+class SqliteBackups(
     private val dataSource: DataSource,
     private val dataSourceProperties: DataSourceProperties,
     private val flyway: Flyway,
     private val properties: BackupProperties,
     private val events: ApplicationEventPublisher,
-) {
+) : Backups {
     private val dataDir: Path = databaseFile(dataSourceProperties.determineUrl()).parent
 
-    /** The largest file a restore takes, in bytes, which the shell checks a file against before uploading it. */
-    val maxRestoreSize: Long get() = properties.maxRestoreSize.toBytes()
+    override val maxRestoreSize: Long get() = properties.maxRestoreSize.toBytes()
 
-    /** A new file in the staging folder named for [what], for a backup or an upload on its way. */
-    fun stagingFile(what: String): Path =
+    /** A SQLite file, of the registered type (https://www.iana.org/assignments/media-types/application/vnd.sqlite3). */
+    override val format = BackupFormat("db", "application/vnd.sqlite3", "in ${dataDir.resolve(BACKUPS)}")
+
+    override fun stagingFile(what: String): Path =
         Files.createDirectories(properties.stagingDir).resolve("$what-${UUID.randomUUID()}.db")
 
     /** Copies the live database to [target], on a connection of its own, while the app keeps serving. */
-    fun backUpTo(target: Path) {
+    override fun backUpTo(target: Path) {
         DriverManager.getConnection(dataSourceProperties.determineUrl()).use { connection ->
             val code = connection.sqlite().backup(MAIN, target.toString(), null, SLEEP_MS, busyTries, ALL_PAGES)
             requireOk(code, "back up the data")
         }
     }
 
-    /**
-     * Replaces the live data with the SQLite file in [body], of [declaredLength] bytes or -1 when
-     * unknown, once it has passed every check; answers the safety copy of the data it replaced.
-     */
-    fun restore(body: InputStream, declaredLength: Long): Path {
-        if (declaredLength > maxRestoreSize) throw tooLarge()
+    /** Replaces the live data with the SQLite file in [body] once it passes every check; answers its safety copy. */
+    override fun restore(body: InputStream, declaredLength: Long): String {
         val staged = stagingFile("restore")
         try {
-            stage(body, staged, maxRestoreSize)
+            stageUpload(body, declaredLength, staged, maxRestoreSize)
             UploadChecks(dataSource, flyway).check(staged)
             val copy = dataSource.connection.use { connection -> replace(connection, staged) }
             // Once the pool's one connection is back, so a listener that reloads from the database gets it.
             runCatching { events.publishEvent(DataRestored) }
                 .onFailure { log.error("The data was restored, but a listener of DataRestored failed", it) }
             pruneSafetyCopies()
-            return copy
+            return copy.toString()
         } finally {
             SIDECARS.forEach { Path.of("$staged$it").deleteIfExists() }
-        }
-    }
-
-    /** Writes [body] to [staged], refusing it once it passes [limit] bytes. */
-    private fun stage(body: InputStream, staged: Path, limit: Long) {
-        Files.newOutputStream(staged).use { out ->
-            val buffer = ByteArray(BUFFER)
-            var total = 0L
-            var read = body.read(buffer)
-            while (read >= 0) {
-                total += read
-                if (total > limit) throw tooLarge()
-                out.write(buffer, 0, read)
-                read = body.read(buffer)
-            }
         }
     }
 
@@ -554,16 +609,12 @@ class Backups(
 
     private val busyTries get() = properties.busyRetries
 
-    private fun tooLarge() =
-        RestoreTooLarge("The file is over the ${readable(maxRestoreSize)} limit.")
-
     private companion object {
-        val log = LoggerFactory.getLogger(Backups::class.java)
+        val log = LoggerFactory.getLogger(SqliteBackups::class.java)
         const val MAIN = "main"
         const val BACKUPS = "backups"
         const val SAFETY_PREFIX = "before-restore-"
         const val KEEP = 3
-        const val BUFFER = 64 * 1024
 
         /** Every page in one sqlite3_backup_step: a negative count copies all that remain. */
         const val ALL_PAGES = -1
@@ -576,8 +627,6 @@ class Backups(
     }
 }
 
-private const val KIB = 1024L
-
 /** Fails naming [what] when a backup-API call answered [code] rather than SQLITE_OK. */
 private fun requireOk(code: Int, what: String) =
     check(code == Codes.SQLITE_OK) { "Couldn't $what: SQLite answered $code." }
@@ -587,13 +636,52 @@ private fun Connection.sqlite(): DB = unwrap(SQLiteConnection::class.java).datab
 
 /** The database's `PRAGMA user_version`. */
 private fun userVersion(connection: Connection): Int = connection.single("PRAGMA user_version").toInt()
+SCAFFOLD_EOF
+cat > backend/src/main/kotlin/com/initech/desk/backup/StagedMigration.kt <<'SCAFFOLD_EOF'
+package com.initech.desk.backup
 
-/** [bytes] in the largest of GB, MB and KB that divides them, else in bytes. */
-private fun readable(bytes: Long): String =
-    listOf("GB" to KIB * KIB * KIB, "MB" to KIB * KIB, "KB" to KIB)
-        .firstOrNull { (_, unit) -> bytes % unit == 0L }
-        ?.let { (name, unit) -> "${bytes / unit}$name" }
-        ?: "${bytes}B"
+import javax.sql.DataSource
+import org.flywaydb.core.Flyway
+import org.flywaydb.core.api.FlywayException
+import org.flywaydb.core.api.MigrationState
+import org.flywaydb.core.api.pattern.ValidatePattern
+
+/**
+ * Brings a staged backup, on [staged], to this app's schema with the app's own Flyway, [own]
+ * (skrymer-ai ADR 0035): refuses it unless Flyway knows its history as this app's, at this app's
+ * version or an older one, then migrates it, refusing it when Flyway fails on it, a migration on its
+ * data among them. Each refusal is a sentence the shell shows the user.
+ */
+internal fun migrateStaged(own: Flyway, staged: DataSource) {
+    val flyway = Flyway.configure(own.configuration.classLoader)
+        .configuration(own.configuration)
+        .dataSource(staged)
+        .ignoreMigrationPatterns(*own.configuration.ignoreMigrationPatterns, ValidatePattern.fromPattern(PENDING))
+        .load()
+    try {
+        val info = flyway.info()
+        if (info.applied().isEmpty()) refuse("The file has no schema history: it isn't a backup of this app.")
+        if (info.all().any { it.state in FUTURE }) {
+            refuse(
+                "The backup is from a newer version of the app, at schema version ${info.current()?.version}. " +
+                    "Update the app, then restore it.",
+            )
+        }
+        val validation = flyway.validateWithResult()
+        if (!validation.validationSuccessful) {
+            refuse("The backup's schema history doesn't match this app's: ${validation.allErrorMessages}")
+        }
+        flyway.migrate()
+    } catch (error: FlywayException) {
+        refuse("The backup couldn't be brought up to this app's schema: ${error.message}", error)
+    }
+}
+
+/** Refuses the restore, saying [message]. */
+internal fun refuse(message: String, cause: Throwable? = null): Nothing = throw RestoreRefused(message, cause)
+
+private const val PENDING = "*:pending"
+private val FUTURE = setOf(MigrationState.FUTURE_SUCCESS, MigrationState.FUTURE_FAILED)
 SCAFFOLD_EOF
 cat > backend/src/main/kotlin/com/initech/desk/backup/DatabaseFile.kt <<'SCAFFOLD_EOF'
 package com.initech.desk.backup
@@ -670,9 +758,6 @@ import java.sql.Connection
 import java.sql.SQLException
 import javax.sql.DataSource
 import org.flywaydb.core.Flyway
-import org.flywaydb.core.api.FlywayException
-import org.flywaydb.core.api.MigrationState
-import org.flywaydb.core.api.pattern.ValidatePattern
 
 /**
  * The checks an upload passes before it replaces the live data (skrymer-ai ADR 0035), each on
@@ -711,44 +796,13 @@ class UploadChecks(private val dataSource: DataSource, private val flyway: Flywa
     }
 
     /**
-     * Refuses [staged] unless Flyway knows its history as this app's, at this app's version or an
-     * older one, then migrates it to this app's schema, refusing it when Flyway fails on it, a
-     * migration on its data among them, and leaves it in rollback-journal mode, which the read-only
-     * connection `DB.restore` opens on it reads with no write-ahead log beside it.
+     * Refuses [staged] unless Flyway knows its history as this app's, then migrates it ([migrateStaged]),
+     * and leaves it in rollback-journal mode, which the read-only connection `DB.restore` opens on it
+     * reads with no write-ahead log beside it.
      */
     private fun migrate(staged: Path) {
-        try {
-            migrateWith(stagedFlyway(staged))
-        } catch (error: FlywayException) {
-            refuse("The backup couldn't be brought up to this app's schema: ${error.message}", error)
-        }
+        migrateStaged(flyway, UntrustedSqlite(staged))
         UntrustedSqlite(staged).connection.use { it.single("PRAGMA journal_mode=DELETE") }
-    }
-
-    /** This app's Flyway, on [staged] through untrusted connections, with migrations pending there allowed. */
-    private fun stagedFlyway(staged: Path): Flyway {
-        val own = flyway.configuration
-        return Flyway.configure(own.classLoader)
-            .configuration(own)
-            .dataSource(UntrustedSqlite(staged))
-            .ignoreMigrationPatterns(*own.ignoreMigrationPatterns, ValidatePattern.fromPattern(PENDING))
-            .load()
-    }
-
-    private fun migrateWith(stagedFlyway: Flyway) {
-        val info = stagedFlyway.info()
-        if (info.applied().isEmpty()) refuse("The file has no schema history: it isn't a backup of this app.")
-        if (info.all().any { it.state in FUTURE }) {
-            refuse(
-                "The backup is from a newer version of the app, at schema version ${info.current()?.version}. " +
-                    "Update the app, then restore it.",
-            )
-        }
-        val validation = stagedFlyway.validateWithResult()
-        if (!validation.validationSuccessful) {
-            refuse("The backup's schema history doesn't match this app's: ${validation.allErrorMessages}")
-        }
-        stagedFlyway.migrate()
     }
 
     /**
@@ -768,14 +822,9 @@ class UploadChecks(private val dataSource: DataSource, private val flyway: Flywa
     }
 
     private companion object {
-        const val PENDING = "*:pending"
-        val FUTURE = setOf(MigrationState.FUTURE_SUCCESS, MigrationState.FUTURE_FAILED)
         val SQLITE_HEADER = "SQLite format 3\u0000".toByteArray(Charsets.US_ASCII)
     }
 }
-
-/** Refuses the restore, saying [message]. */
-internal fun refuse(message: String, cause: Throwable? = null): Nothing = throw RestoreRefused(message, cause)
 
 /** The database's triggers and views, each by name and the SQL that made it. */
 private fun triggersAndViews(connection: Connection): Set<Pair<String, String>> =
@@ -815,35 +864,39 @@ import org.springframework.web.bind.annotation.PutMapping
 import org.springframework.web.bind.annotation.RequestMapping
 import org.springframework.web.bind.annotation.RestController
 
-/** Where a restore saved the data it replaced. */
+/** Where a restore kept the data it replaced. */
 data class Restored(val safetyCopy: String)
 
-/** The largest file, in bytes, a restore takes. */
-data class Limits(val maxRestoreSize: Long)
+/**
+ * What the shell asks before its dialogs: the largest file, in bytes, a restore takes, a backup's
+ * file [extension], and where a restore keeps the data it replaces ([BackupFormat.safetyCopies]).
+ */
+data class Limits(val maxRestoreSize: Long, val extension: String, val safetyCopies: String)
 
 /**
  * Backup and restore, as the desktop shell's File ▸ Back up… and File ▸ Restore… call them
- * (skrymer-ai ADR 0035). Only the shell's own token reaches them (LocalApiSecurity), never the UI's
- * or the API key. No file path crosses HTTP: a backup is the response's body, a restore the
- * request's, and the shell reads and writes the user's files.
+ * (skrymer-ai ADR 0035, ADR 0039), the same for either database [Backups] runs on. Only the
+ * shell's own token reaches them (LocalApiSecurity), never the UI's or the API key. No file path
+ * crosses HTTP: a backup is the response's body, a restore the request's, and the shell reads and
+ * writes the user's files.
  */
 @RestController
 @RequestMapping("/api/backup")
 class BackupController(private val backups: Backups) {
     /**
-     * The live database, backed up while the app keeps serving, as a SQLite file. sqlite-jdbc backs up
-     * only to a file, so the backup is staged in the staging folder, then sent and deleted.
+     * The live database, backed up while the app keeps serving. SQLite's backup API and pg_dump each
+     * write a file, so the backup is staged in the staging folder, then sent and deleted.
      */
     @GetMapping
     fun backUp(response: HttpServletResponse) {
         val file = backups.stagingFile("backup")
         try {
             backups.backUpTo(file)
-            response.contentType = SQLITE
+            response.contentType = backups.format.mediaType
             response.setContentLengthLong(Files.size(file))
             response.setHeader(
                 HttpHeaders.CONTENT_DISPOSITION,
-                ContentDisposition.attachment().filename("backup.db").build().toString(),
+                ContentDisposition.attachment().filename("backup.${backups.format.extension}").build().toString(),
             )
             Files.copy(file, response.outputStream)
         } finally {
@@ -851,14 +904,14 @@ class BackupController(private val backups: Backups) {
         }
     }
 
-    /** The restore's size limit, which the shell checks a file against before uploading it. */
+    /** The restore's size limit, which the shell checks a file against before uploading it, and the backups' format. */
     @GetMapping("/limits")
-    fun limits(): Limits = Limits(backups.maxRestoreSize)
+    fun limits(): Limits = Limits(backups.maxRestoreSize, backups.format.extension, backups.format.safetyCopies)
 
-    /** Replaces the live data with the SQLite file in the request's body, once it passes every check. */
+    /** Replaces the live data with the backup in the request's body, once it passes every check. */
     @PutMapping
     fun restore(request: HttpServletRequest): Restored =
-        Restored(backups.restore(request.inputStream, request.contentLengthLong).toString())
+        Restored(backups.restore(request.inputStream, request.contentLengthLong))
 
     @ExceptionHandler
     fun refused(error: RestoreRefused): ProblemDetail =
@@ -872,10 +925,9 @@ class BackupController(private val backups: Backups) {
     fun tooLarge(error: RestoreTooLarge): ProblemDetail =
         ProblemDetail.forStatusAndDetail(HttpStatus.CONTENT_TOO_LARGE, error.message.orEmpty())
 
-    private companion object {
-        /** SQLite's registered media type (https://www.iana.org/assignments/media-types/application/vnd.sqlite3). */
-        const val SQLITE = "application/vnd.sqlite3"
-    }
+    @ExceptionHandler
+    fun noRoom(error: RestoreNoRoom): ProblemDetail =
+        ProblemDetail.forStatusAndDetail(HttpStatus.INSUFFICIENT_STORAGE, error.message.orEmpty())
 }
 SCAFFOLD_EOF
 cat > backend/src/main/kotlin/com/initech/desk/backup/BackupProperties.kt <<'SCAFFOLD_EOF'

@@ -79,12 +79,7 @@ Binding to `127.0.0.1` keeps the network out, but not the browser's pages or the
 - **Origin.** A request naming an origin must come from `app://app` (or, under the dev profile, the Vite dev server); any other, a preflight included, is answered `403`. Scripts send no origin. There is no CORS configuration: no page of another origin may call the API.
 - **A credential.** Every `/api` path, health included, needs `Authorization: Bearer <credential>`: one of the shell's tokens or the API key, else `401`. A new endpoint is protected without a line of configuration.
 
-<!-- <backup> -->
 The shell makes two new 256-bit tokens each time it spawns the backend and passes them in the backend's environment (`APP_LOCALAPI_UITOKEN`, `APP_LOCALAPI_SHELLTOKEN`), never on the command line, where `ps` shows it. Environment variables outrank every properties file, so no profile can replace them, and the shell passes on no `SPRING_*` variable. It adds the **UI token** to each `/api` call it forwards for the renderer, which never sees it. The **shell token** goes only on the main process's own calls, and only it reaches the API key's endpoints (`/api/auth/**`) and backup and restore's (`/api/backup`), which the shell never forwards either.
-<!-- </backup> -->
-<!-- <postgres> -->
-The shell makes two new 256-bit tokens each time it spawns the backend and passes them in the backend's environment (`APP_LOCALAPI_UITOKEN`, `APP_LOCALAPI_SHELLTOKEN`), never on the command line, where `ps` shows it. Environment variables outrank every properties file, so no profile can replace them, and the shell passes on no `SPRING_*` variable. It adds the **UI token** to each `/api` call it forwards for the renderer, which never sees it. The **shell token** goes only on the main process's own calls, and only it reaches the API key's endpoints (`/api/auth/**`), which the shell never forwards either.
-<!-- </postgres> -->
 
 The backend's tests send their requests through `localCaller()` (`backend/src/test/kotlin/<package>/localapi/LocalCaller.kt`), which gives them the loopback Host and a test token. A test answered `421` or `401` is missing it; never loosen the checks to make one pass.
 
@@ -126,17 +121,25 @@ claude mcp add --transport http <name> http://127.0.0.1:<port>/mcp --header "Aut
 The example tool, `greet`, calls the same service as `GET /api/greetings` (`backend/src/main/kotlin/<package>/greeting/`). A new tool is an `@McpTool` method on a component beside the REST controllers, calling the same service, never a second way into the domain. There is no stdio server: an agent would start a second backend, and two backends would open the same data.
 <!-- </mcp> -->
 
-<!-- <backup> -->
 ## Backing up and restoring
 
-**File ▸ Back up…** saves all the app's data to a file you choose; **File ▸ Restore…** replaces all of it with a backup you choose, once you have confirmed. Both work while the app runs (skrymer-ai ADR 0035). The shell asks the backend with its own token, `GET /api/backup` for a backup, `GET /api/backup/limits` for the restore's size limit, and `PUT /api/backup` with the file's bytes for a restore (`backend/src/main/kotlin/<package>/backup/`), and no file path ever crosses HTTP. Only the shell token reaches them: the renderer's calls are refused, and so is the API key, for now, since a restore replaces everything.
+**File ▸ Back up…** saves all the app's data to a file you choose; **File ▸ Restore…** replaces all of it with a backup you choose, once you have confirmed. Both work while the app runs (skrymer-ai ADR 0035, ADR 0039). The shell asks the backend with its own token, `GET /api/backup/limits` first for the backup's file extension, where a restore keeps the data it replaces, and the restore's size limit, then `GET /api/backup` for a backup, and `PUT /api/backup` with the file's bytes for a restore (`backend/src/main/kotlin/<package>/backup/`), and no file path ever crosses HTTP. The shell holds nothing of the database: the backend answers for it. Only the shell token reaches these endpoints: the renderer's calls are refused, and so is the API key, for now, since a restore replaces everything.
 
+<!-- <sqlite> -->
 - **A backup** is SQLite's online backup of the live file, every page copied in one step on a connection of its own, so the app keeps serving. Every table is in it, a new one included, with no code to add. It is staged in the temporary folder, `app.backup.staging-dir` to change it, which so needs room for one copy of the data, then sent and deleted. A name typed without an extension is saved as `.db`.
 - **A restore** first checks the file's size against the backend's limit, sending nothing when it is over. The backend stages the upload in the staging folder, opens it with its schema untrusted (`trusted_schema` off), and refuses it, the data untouched, unless it is a whole SQLite file (its header and `PRAGMA integrity_check`) with this app's page size and a Flyway history this app knows. One from a newer version of the app is refused, saying so; an older one is migrated to this app's schema, and refused when a migration fails on its data; one with a trigger or view this app's database doesn't have is refused by name. The live data is then saved in `<data folder>/backups/before-restore-<time>.db`, the last three kept, and the backup copied over it in one write transaction: other requests wait for it, and never see half of it. Another program holding the database's lock is refused as such, the safety copy deleted. A small window says it is restoring meanwhile, and the main window reloads on the restored data.
 - **The size limit** is 1 GB, `app.backup.max-restore-size`: room for the staged file and the safety copy beside the live one, and no runaway upload fills the disk.
 
 Never copy `app.db` itself while the app runs: the copy can catch it mid-write, and misses what its write-ahead log (`app.db-wal`) still holds. Back up from the menu, or quit the app first.
-<!-- </backup> -->
+<!-- </sqlite> -->
+<!-- <postgres> -->
+- **A backup** is `pg_dump --format=custom` of the live database, the bundled `pg_dump` given its password in a file only you can read, never on its command line. It reads one snapshot, so the app keeps serving and writing meanwhile, and every table is in it, a new one included, with no code to add. It is compressed, staged in the temporary folder, `app.backup.staging-dir` to change it, then sent and deleted. A name typed without an extension is saved as `.dump`.
+- **A restore** first checks the file's size against the backend's limit, sending nothing when it is over. The backend stages the upload and refuses it, the data untouched, unless it is a custom-format archive (its `PGDMP` header) that this `pg_restore` can read: one from a newer PostgreSQL is refused, saying so, as is one the disk lacks room for, about four times the file and 64 MB. It restores the archive into a staging database, `app_restore_<n>`, as a role made for it that is no superuser, in one transaction that stops at the first error, so whatever SQL the file carries can't reach the rest of the server: a statement only a superuser may run, such as an event trigger, fails it. One whose Flyway history this app doesn't know, or from a newer version of the app, is refused; an older one is migrated to this app's schema, and refused when a migration fails on its data; one whose schema, migrated, isn't this app's database's to the letter (a function, trigger, default or table this app doesn't have, or has otherwise) is refused, naming what differs. Only then is the staging database given to the app's user and swapped in: the backend holds its connection pool, ends what sessions are left on the live database, and renames the two, keeping the live one as the database `before_restore_<time>` inside the app's PostgreSQL, the last three kept. Requests made meanwhile wait, and never see half of it. If the app dies mid-swap, the next start finishes it. A small window says it is restoring meanwhile, and the main window reloads on the restored data.
+- **The safety copies** are databases, not files: the menu restores only a backup file, so to go back to one, back it up while it is live, which means a restore. They take room inside the cluster, and an upgrade to a new major version of PostgreSQL carries over only the live database, so they go with it.
+- **The size limit** is 1 GB, `app.backup.max-restore-size`.
+
+Never run `pg_dump`, `pg_restore` or `psql` against the app's server by hand, nor copy `<data folder>/postgres` while the app runs: back up from the menu, or quit the app first.
+<!-- </postgres> -->
 
 <!-- <postgres> -->
 ## The database
@@ -146,7 +149,7 @@ The backend keeps its data in PostgreSQL 18, which it runs itself: no server to 
 - **Never `pg_ctl`.** It starts a server of its own that outlives the app. The backend starts `postgres` itself, and its log of the current run is `<data folder>/postgres/postgres.log`.
 - **Linux on glibc 2.36 or newer**, such as Debian 12, Ubuntu 24.04 or Fedora 37: the binaries are [theseus-rs's portable build](https://github.com/theseus-rs/postgresql-binaries), made on Debian 12, and the shell says so before it starts on an older one.
 - **Never touch `data`, `runtime` or `upgrade` in `<data folder>/postgres` by hand.** `runtime/<major>` is the copy of this version's server that a later version of the app reads your data with to upgrade it; the rest is the cluster and an upgrade's work.
-- **Backup and restore** aren't there yet: they come through `pg_dump` and `pg_restore`, which the app ships for them. Until then, quit the app and copy the data folder.
+- **Backup and restore** are in the File menu, through the `pg_dump` and `pg_restore` the app ships: see [Backing up and restoring](#backing-up-and-restoring).
 - **Licences.** `resources/postgres` holds PostgreSQL's `COPYRIGHT`, the build's `LICENSE`, and the Debian copyright files of the libraries it ships in `dependency-notices/`. The build leaves out `psql`, which links GNU readline, and PL/Python, which loads libpython.
 
 ### When an update brings a new major version of PostgreSQL

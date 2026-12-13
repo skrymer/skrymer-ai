@@ -227,15 +227,18 @@ class BackupRestoreTest {
     }
 
     @Test
-    fun `the shell can ask the restore's size limit before it uploads`() {
+    fun `the shell can ask the size limit, the backup's extension and where safety copies go, before its dialogs`() {
         // Given the limit set to 1MB
 
-        // When the shell asks for it
+        // When the shell asks for them
         val result = mvc.get().uri("$BACKUP/limits").with(localCaller(TEST_SHELL_TOKEN)).exchange()
 
-        // Then it is answered in bytes
+        // Then the limit is answered in bytes, with the extension, and the safety copies placed in the backups folder
         assertThat(result).hasStatusOk()
         assertThat(result).bodyJson().extractingPath("$.maxRestoreSize").isEqualTo(LIMIT)
+        assertThat(result).bodyJson().extractingPath("$.extension").isEqualTo("db")
+        assertThat(result).bodyJson().extractingPath("$.safetyCopies").asString()
+            .isEqualTo("in ${DATA.resolve("backups").toAbsolutePath()}")
     }
 
     @Test
