@@ -299,14 +299,16 @@ export default {
         ? `Run ${name} from source; Spring Boot's Docker Compose support starts the services it needs`
         : `Run ${name} from source`,
   },
-  check: [['./gradlew', 'build']],
+  // A root generating jOOQ regenerates it first, failing when that changed the classes it found (ADR 0030).
+  check: (read) => [...(rootGeneratesJooq(read) ? [JOOQ_REGENERATED] : []), ['./gradlew', 'build']],
   lint: [['./gradlew', 'detekt']],
   // The job's mise step installs the JDK the mise config pins; setup-gradle installs none, and caches Gradle's.
   // A root generating jOOQ regenerates it from the migrations and fails on any difference from what it commits (ADR 0030).
-  ci: (root, read) => [{ uses: 'gradle/actions/setup-gradle' }, ...(generatesJooq(BUILD_FILES.map((file) => read(file) ?? '').join('\n')) ? JOOQ_DRIFT : [])],
+  // The check's own regeneration then finds the task up to date, so it costs no second codegen.
+  ci: (root, read) => [{ uses: 'gradle/actions/setup-gradle' }, ...(rootGeneratesJooq(read) ? JOOQ_DRIFT : [])],
   // A root on a relational database fetches every branch, so its migration test finds origin's
   // default branch and applies the migrations databases have already applied before its own.
-  ciCheckout: (read) => (flywayDatabase(BUILD_FILES.map((file) => read(file) ?? '').join('\n')) ? { 'fetch-depth': 0 } : undefined),
+  ciCheckout: (read) => (flywayDatabase(rootBuildText(read)) ? { 'fetch-depth': 0 } : undefined),
   test: ['./gradlew', 'test', '--tests', '{test}'],
   // Where Gradle writes the JUnit reports the sign-off's red-proof reads.
   testReports: 'build/test-results/test',
@@ -1562,9 +1564,49 @@ const mcpSteps = ({ source, pkg }) => [
 /** Whether [build], a root's own build, generates jOOQ with the plugin the wizard adds, whose task is `generateJooqClasses`. */
 const generatesJooq = (build) => /\bdev\.monosoul\.jooq-docker\b|\bgenerateJooqClasses\b/.test(build)
 
+/** The text of the root [read] reads' own Gradle build files, together: what its root-dependent parts judge it on. */
+const rootBuildText = (read) => BUILD_FILES.map((file) => read(file) ?? '').join('\n')
+
+/** Whether the root [read] reads generates jOOQ, judged on its own Gradle files, as its Testcontainers are. */
+const rootGeneratesJooq = (read) => generatesJooq(rootBuildText(read))
+
+/**
+ * The check's step regenerating jOOQ from the migrations: it copies JOOQ_SOURCES aside, regenerates,
+ * and fails when that changed, added or deleted a file, naming each. It compares with the tree it
+ * found, not the commit, so classes regenerated but not yet committed pass, while an edited or new
+ * migration whose classes weren't regenerated fails. Regenerating leaves the classes current, to
+ * commit. Only diff's 1 is drift: a failed codegen or a comparison in trouble fails with its own
+ * status. Then generated files that differ from HEAD or are untracked are listed, to commit: a
+ * warning in `just check`, where they are normal before a commit, and a failure in the sign-off
+ * (SKRYMER_AI_SIGN_OFF), which signs off what CI will see. The snapshot goes on exit, interrupted
+ * too. One line, as the justfile runs each.
+ */
+const JOOQ_REGENERATED = [
+  'sh',
+  '-c',
+  [
+    'before=$(mktemp -d) || exit',
+    `trap 'rm -rf "$before"' EXIT`,
+    `trap 'exit 130' INT`,
+    `trap 'exit 143' TERM`,
+    '{ [ ! -d "$0" ] || cp -R "$0/." "$before"; } || exit',
+    './gradlew generateJooqClasses || exit',
+    'if [ -d "$0" ]; then diff -r -q "$before" "$0" >&2; else [ -z "$(ls -A "$before")" ]; fi',
+    'status=$?',
+    '[ $status -ne 1 ] || echo "$0 is not what the migrations generate: ./gradlew generateJooqClasses has regenerated it, so commit what changed there." >&2',
+    '[ $status -eq 0 ] || exit $status',
+    'pending=$(git status --porcelain --untracked-files=all -- "$0" 2>/dev/null)',
+    '[ -n "$pending" ] || exit 0',
+    'printf "warning: these generated jOOQ files differ from HEAD or are untracked, and must be committed:\\n%s\\n" "$pending" >&2',
+    '[ -z "$SKRYMER_AI_SIGN_OFF" ] || { echo "The sign-off checks what CI will see: commit them first." >&2; exit 1; }',
+  ].join('; '),
+  JOOQ_SOURCES,
+]
+
 /**
  * CI's check that the committed jOOQ sources are what the migrations generate: regenerate, then fail
- * on a changed, deleted or new file under JOOQ_SOURCES (`git diff` alone misses a new one).
+ * on a changed, deleted or new file under JOOQ_SOURCES (`git diff` alone misses a new one). It runs
+ * whatever check the stack names, its own included.
  */
 const JOOQ_DRIFT = [
   { name: 'Regenerate jOOQ’s classes from the migrations', run: ['./gradlew', 'generateJooqClasses'] },
@@ -1614,7 +1656,8 @@ const embeddedPostgresBuild = (pkg) => `${readFileSync(new URL('embedded-postgre
   .replaceAll('{{previousBinaries}}', theseusUrl(PREVIOUS_POSTGRESQL_BINARIES))
   .replaceAll('{{previousSha256}}', PREVIOUS_POSTGRESQL_BINARIES.sha256)
   .replaceAll('{{migrations}}', MIGRATION_DIR)
-  .replaceAll('{{jooqSources}}', JOOQ_SOURCES)}
+  .replaceAll('{{jooqSources}}', JOOQ_SOURCES)
+  .replaceAll('{{dropHash}}', JOOQ_DROP_HASH)}
 ${JOOQ_SOURCE_SET}`
 
 /**
@@ -1695,7 +1738,7 @@ function jooqParts({ database, pkg }) {
 \t\t}`
   const block = `// jOOQ's Kotlin is generated from the versioned migrations, which Flyway applies to a throwaway ${flyway.title}
 // container of the image compose runs, into ${JOOQ_SOURCES}, which is committed: run generateJooqClasses after
-// a migration and commit what changes. CI regenerates it and fails on a difference (skrymer-ai ADR 0030).
+// a migration and commit what changes. The check and CI regenerate it and fail on a difference (skrymer-ai ADR 0030).
 val jooqSources = layout.projectDirectory.dir("${JOOQ_SOURCES}")
 
 jooq {
@@ -1717,13 +1760,41 @@ tasks.generateJooqClasses {
 \t\twithName("org.jooq.codegen.KotlinGenerator")
 \t\tgenerate.withKotlinNotNullRecordAttributes(true)
 \t}
+${JOOQ_DROP_HASH}
 }
 
 ${JOOQ_SOURCE_SET}`
   return { plugin, dependencies, block }
 }
 
-/** The part of the codegen block every database shares: main compiling the committed directory, and every detekt task leaving it out. */
+/**
+ * The lines ending each database's one `tasks.generateJooqClasses` block, dropping jOOQ's
+ * configuration hash from what the run generated. The hash is an MD5 of jOOQ's whole configuration,
+ * the codegen database's URL and the output's absolute path among it: a container's random port, a
+ * free port, a machine's path. Each run would change every class, so CI's comparison could never
+ * pass. jOOQ records the schema version only while the hash is on (JavaGenerator.generate(
+ * SchemaDefinition) at 3.21.9), and setup's check reads that version, so the hash stays on and its
+ * line goes after the run, the comma before it with it (ADR 0030). Without the hash jOOQ never
+ * skips a schema as up to date, so each run regenerates.
+ */
+const JOOQ_DROP_HASH = `\t// jOOQ stamps each class with a hash of its whole configuration, which holds the codegen database's URL and
+\t// this machine's paths: each run drops it, so the classes change only with the migrations (skrymer-ai ADR 0030).
+\tval generated = jooqSources.asFile
+\tdoLast {
+\t\tval hash = Regex(""",\\n[ \\t]*"configuration hash:[^"]*"(?=[,\\n])""")
+\t\tgenerated.walk().filter { it.isFile && it.extension == "kt" }.forEach { file ->
+\t\t\tval text = file.readText()
+\t\t\tval stable = text.replace(hash, "")
+\t\t\t// A layout the pattern misses would bring the hash back silently, so it fails here instead.
+\t\t\tif ("\\"configuration hash:" in stable) throw GradleException("jOOQ's configuration hash is still in $file")
+\t\t\tif (stable != text) file.writeText(stable)
+\t\t}
+\t}`
+
+/**
+ * The part of the codegen block every database shares: main compiling the committed directory, and
+ * every detekt task leaving it out.
+ */
 const JOOQ_SOURCE_SET = `kotlin {
 \tsourceSets.main {
 \t\tkotlin.srcDir(jooqSources)
@@ -1745,7 +1816,7 @@ tasks.matching { it.name.startsWith("detekt") }.withType<SourceTask>().configure
  */
 const sqliteJooqBlock = (pkg) => `// jOOQ's Kotlin is generated from the versioned migrations, which Flyway applies to a throwaway SQLite
 // file under build/, with no container, into ${JOOQ_SOURCES}, which is committed: run generateJooqClasses after
-// a migration and commit what changes. CI regenerates it and fails on a difference (skrymer-ai ADR 0030).
+// a migration and commit what changes. The check and CI regenerate it and fail on a difference (skrymer-ai ADR 0030).
 val jooqSources = layout.projectDirectory.dir("${JOOQ_SOURCES}")
 val codegenDatabase = layout.buildDirectory.file("jooq/codegen.db")
 
@@ -1782,6 +1853,7 @@ tasks.generateJooqClasses {
 \t\tcodegenFile.delete()
 \t\tcodegenFile.parentFile.mkdirs()
 \t}
+${JOOQ_DROP_HASH}
 }
 
 ${JOOQ_SOURCE_SET}`

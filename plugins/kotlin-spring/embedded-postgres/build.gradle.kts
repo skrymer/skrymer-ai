@@ -140,8 +140,8 @@ abstract class PostgresqlBinaries @Inject constructor(private val files: FileSys
 
 // jOOQ's Kotlin is generated from the versioned migrations, which Flyway applies to a throwaway PostgreSQL
 // cluster under build/, started from the same binaries with no container, into {{jooqSources}}, which is
-// committed: run generateJooqClasses after a migration and commit what changes. CI regenerates it and fails
-// on a difference (skrymer-ai ADR 0030).
+// committed: run generateJooqClasses after a migration and commit what changes. The check and CI regenerate it
+// and fail on a difference (skrymer-ai ADR 0030).
 val jooqSources = layout.projectDirectory.dir("{{jooqSources}}")
 val codegenPostgresql = gradle.sharedServices.registerIfAbsent("codegenPostgresql", CodegenPostgresql::class) {
 	parameters.binaries = postgresql
@@ -183,6 +183,7 @@ tasks.generateJooqClasses {
 			}
 		}
 	}
+{{dropHash}}
 }
 
 /**

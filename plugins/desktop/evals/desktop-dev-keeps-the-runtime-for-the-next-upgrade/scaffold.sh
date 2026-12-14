@@ -229,8 +229,8 @@ abstract class PostgresqlBinaries @Inject constructor(private val files: FileSys
 
 // jOOQ's Kotlin is generated from the versioned migrations, which Flyway applies to a throwaway PostgreSQL
 // cluster under build/, started from the same binaries with no container, into src/generated/jooq, which is
-// committed: run generateJooqClasses after a migration and commit what changes. CI regenerates it and fails
-// on a difference (skrymer-ai ADR 0030).
+// committed: run generateJooqClasses after a migration and commit what changes. The check and CI regenerate it
+// and fail on a difference (skrymer-ai ADR 0030).
 val jooqSources = layout.projectDirectory.dir("src/generated/jooq")
 val codegenPostgresql = gradle.sharedServices.registerIfAbsent("codegenPostgresql", CodegenPostgresql::class) {
 	parameters.binaries = postgresql
@@ -270,6 +270,19 @@ tasks.generateJooqClasses {
 				host = "127.0.0.1"
 				this.port = port
 			}
+		}
+	}
+	// jOOQ stamps each class with a hash of its whole configuration, which holds the codegen database's URL and
+	// this machine's paths: each run drops it, so the classes change only with the migrations (skrymer-ai ADR 0030).
+	val generated = jooqSources.asFile
+	doLast {
+		val hash = Regex(""",\n[ \t]*"configuration hash:[^"]*"(?=[,\n])""")
+		generated.walk().filter { it.isFile && it.extension == "kt" }.forEach { file ->
+			val text = file.readText()
+			val stable = text.replace(hash, "")
+			// A layout the pattern misses would bring the hash back silently, so it fails here instead.
+			if ("\"configuration hash:" in stable) throw GradleException("jOOQ's configuration hash is still in $file")
+			if (stable != text) file.writeText(stable)
 		}
 	}
 }

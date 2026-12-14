@@ -20,7 +20,8 @@
  * The check runs before any agent is spawned, so a branch that doesn't build stops before it
  * costs anything. Each stack's commands run in turn and stop at the first that fails; every
  * touched stack is checked, so one run names every broken build. The full output of each stack
- * goes to a log in the repo's git dir, under `skrymer-ai/sign-off/`.
+ * goes to a log in the repo's git dir, under `skrymer-ai/sign-off/`. The commands run with
+ * `SKRYMER_AI_SIGN_OFF=1`, so a pack's check can hold the sign-off to what must be committed.
  */
 
 import { spawnSync } from 'node:child_process'
@@ -121,7 +122,9 @@ function build(stack, out, git, projectDir) {
     writeSync(log, `$ ${words.join(' ')}\n`)
     const start = readFileSync(logPath).length
     // Playwright's HTML reporter otherwise serves a failed run's report and waits for Ctrl+C.
-    const run = spawnSync(words[0], words.slice(1), { cwd: join(projectDir, stack.root), env: { ...process.env, PLAYWRIGHT_HTML_OPEN: 'never' }, stdio: ['ignore', log, log] })
+    // SKRYMER_AI_SIGN_OFF tells a pack's check it signs off what CI will see, such as kotlin-spring's
+    // failing on generated jOOQ classes not committed, which `just check` only warns about.
+    const run = spawnSync(words[0], words.slice(1), { cwd: join(projectDir, stack.root), env: { ...process.env, PLAYWRIGHT_HTML_OPEN: 'never', SKRYMER_AI_SIGN_OFF: '1' }, stdio: ['ignore', log, log] })
     const exit = run.error?.message ?? run.status ?? run.signal
     writeSync(log, `exit: ${exit}\n\n`)
     if (run.status !== 0) {

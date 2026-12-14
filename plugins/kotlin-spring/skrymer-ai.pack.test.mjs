@@ -1,6 +1,8 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { readFileSync, readdirSync } from 'node:fs'
+import { spawnSync } from 'node:child_process'
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
 import { dirname, join, matchesGlob } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { escapeRegex, isTddGated } from '../core/scripts/config.mjs'
@@ -419,6 +421,192 @@ test('CI regenerates jOOQ and fails when the commit lacks what the migrations ge
   assert.ok(steps.slice(1).every(({ name }) => name), 'each step says what it checks')
   assert.deepEqual(none, [{ uses: 'gradle/actions/setup-gradle' }])
 })
+
+test('the check regenerates jOOQ before the build in a root that generates it, and only builds in one that doesn\'t', () => {
+  // Given a root whose build applies the codegen plugin, and one whose build doesn't
+  const generating = rootWith({ 'build.gradle.kts': withWorkflowBuild(INITIALIZR_BUILD, SHOP) })
+  const plain = rootWith({ 'build.gradle.kts': INITIALIZR_BUILD })
+
+  // When each root's check is read
+  const [drifting, building] = [pack.check(generating), pack.check(plain)]
+
+  // Then the generating root regenerates and compares first, then builds, and the other only builds
+  assert.deepEqual(drifting.map((command) => command.slice(0, 2)), [['sh', '-c'], ['./gradlew', 'build']])
+  assert.match(drifting[0][2], /\.\/gradlew generateJooqClasses/)
+  assert.equal(drifting[0][3], 'src/generated/jooq')
+  assert.deepEqual(building, [['./gradlew', 'build']])
+})
+
+/**
+ * Runs the check's jOOQ step in a root holding [generated], the files under src/generated/jooq, with
+ * a gradlew standing in for Gradle whose generateJooqClasses replaces them with [regenerated], or
+ * fails when [regenerated] is null, then runs [then], shell lines; committed first when [committed]
+ * is given, then [generated] left uncommitted over it. [env] adds to the step's environment.
+ */
+function regenerate({ generated, regenerated, committed, then = [], env = {} }) {
+  const dir = mkdtempSync(join(tmpdir(), 'jooq-drift-'))
+  const write = (files) => {
+    rmSync(join(dir, 'src/generated/jooq'), { recursive: true, force: true })
+    for (const [file, text] of Object.entries(files)) {
+      mkdirSync(dirname(join(dir, 'src/generated/jooq', file)), { recursive: true })
+      writeFileSync(join(dir, 'src/generated/jooq', file), text)
+    }
+  }
+  const git = (...args) => spawnSync('git', ['-c', 'user.name=t', '-c', 'user.email=t@example.com', ...args], { cwd: dir, encoding: 'utf8' })
+  if (committed) {
+    write(committed)
+    git('init', '--quiet')
+    git('add', '--all')
+    git('commit', '--quiet', '--message', 'classes')
+  }
+  write(generated)
+  const writes = Object.entries(regenerated ?? {}).map(([file, text]) => `mkdir -p "$(dirname "src/generated/jooq/${file}")" && printf '%s' '${text}' > "src/generated/jooq/${file}"`)
+  writeFileSync(join(dir, 'gradlew'), `#!/bin/sh\n[ "$1" = generateJooqClasses ] || exit 9\n${regenerated === null ? 'echo boom >&2; exit 7' : ['rm -rf src/generated/jooq', ...writes, ...then].join('\n')}\n`)
+  chmodSync(join(dir, 'gradlew'), 0o755)
+  const [[command, ...args]] = pack.check(rootWith({ 'build.gradle.kts': withWorkflowBuild(INITIALIZR_BUILD, SHOP) }))
+  // A snapshot left in the temp dir would show up here, so the step gets one of its own.
+  const scratch = mkdtempSync(join(tmpdir(), 'jooq-drift-tmp-'))
+  const base = { ...process.env, TMPDIR: scratch }
+  delete base.SKRYMER_AI_SIGN_OFF
+  const result = spawnSync(command, args, { cwd: dir, encoding: 'utf8', env: { ...base, ...env } })
+  const left = readdirSync(scratch)
+  rmSync(dir, { recursive: true, force: true })
+  rmSync(scratch, { recursive: true, force: true })
+  return { ...result, left }
+}
+
+test('the check\'s jOOQ step fails when regenerating changes the classes, naming the command, and leaves them regenerated', () => {
+  // Given classes that the migrations now generate otherwise: one changed, one new
+  // When the check's jOOQ step runs
+  const result = regenerate({ generated: { 'Note.kt': 'class Note' }, regenerated: { 'Note.kt': 'class Note(val body: String)', 'Tag.kt': 'class Tag' } })
+
+  // Then it fails, saying what changed and that the regenerated classes are to be committed
+  assert.equal(result.status, 1, result.stderr)
+  assert.match(result.stderr, /Note\.kt/)
+  assert.match(result.stderr, /Tag\.kt/)
+  assert.match(result.stderr, /src\/generated\/jooq[^\n]*\.\/gradlew generateJooqClasses[^\n]*commit/)
+})
+
+test('the check\'s jOOQ step passes on regenerated classes not yet committed, comparing with the tree it found, not the commit', () => {
+  // Given a commit with older classes, and the classes regenerated since left uncommitted
+  // When the check's jOOQ step regenerates the same classes again
+  const result = regenerate({ committed: { 'Note.kt': 'class Note' }, generated: { 'Note.kt': 'class Note(val body: String)' }, regenerated: { 'Note.kt': 'class Note(val body: String)' } })
+
+  // Then it passes, and leaves no snapshot behind
+  assert.equal(result.status, 0, result.stderr)
+  assert.deepEqual(result.left, [])
+  // And it warns that the regenerated classes, uncommitted, must be committed, listing each
+  assert.match(result.stderr, /warning: [^\n]*must be committed[^\n]*\n[^\n]*src\/generated\/jooq\/Note\.kt/)
+})
+
+test('the check\'s jOOQ step run again on regenerated classes never committed warns, listing the new and the changed', () => {
+  // Given classes regenerated by a failed run and left uncommitted: one changed since the commit, one new
+  // When the check's jOOQ step runs again
+  const result = regenerate({
+    committed: { 'Note.kt': 'class Note' },
+    generated: { 'Note.kt': 'class Note(val body: String)', 'Tag.kt': 'class Tag' },
+    regenerated: { 'Note.kt': 'class Note(val body: String)', 'Tag.kt': 'class Tag' },
+  })
+
+  // Then it passes, but warns, naming both files
+  assert.equal(result.status, 0, result.stderr)
+  assert.match(result.stderr, /must be committed/)
+  assert.match(result.stderr, /src\/generated\/jooq\/Note\.kt/)
+  assert.match(result.stderr, /src\/generated\/jooq\/Tag\.kt/)
+})
+
+test('the check\'s jOOQ step in the sign-off fails on generated classes not committed, and passes once they are', () => {
+  // Given classes regenerated and left uncommitted, and classes that match the commit
+  // When the check's jOOQ step runs as the sign-off runs it
+  const pending = regenerate({ committed: { 'Note.kt': 'class Note' }, generated: { 'Note.kt': 'class Note(val body: String)' }, regenerated: { 'Note.kt': 'class Note(val body: String)' }, env: { SKRYMER_AI_SIGN_OFF: '1' } })
+  const committed = regenerate({ committed: { 'Note.kt': 'class Note' }, generated: { 'Note.kt': 'class Note' }, regenerated: { 'Note.kt': 'class Note' }, env: { SKRYMER_AI_SIGN_OFF: '1' } })
+
+  // Then the uncommitted classes fail it, named, and the committed pass with no warning
+  assert.equal(pending.status, 1, pending.stderr)
+  assert.match(pending.stderr, /src\/generated\/jooq\/Note\.kt/)
+  assert.match(pending.stderr, /sign-off/)
+  assert.equal(committed.status, 0, committed.stderr)
+  assert.equal(committed.stderr, '')
+})
+
+test('the check\'s jOOQ step fails with diff\'s own status when the comparison is in trouble, and calls it no drift', () => {
+  // Given a regenerated class diff can't read, so it exits 2, in trouble
+  // When the check's jOOQ step runs
+  const result = regenerate({ generated: { 'Note.kt': 'class Note' }, regenerated: { 'Note.kt': 'class Note' }, then: ['chmod 000 src/generated/jooq/Note.kt'] })
+
+  // Then it fails with diff's status, not as drift, and leaves no snapshot behind
+  assert.equal(result.status, 2, result.stderr)
+  assert.doesNotMatch(result.stderr, /is not what the migrations generate/)
+  assert.deepEqual(result.left, [])
+})
+
+test('the check\'s jOOQ step interrupted while it regenerates leaves no snapshot behind', () => {
+  // Given a codegen during which the step is terminated
+  // When the check's jOOQ step runs
+  const result = regenerate({ generated: { 'Note.kt': 'class Note' }, regenerated: { 'Note.kt': 'class Note' }, then: ['kill -TERM $PPID', 'sleep 0.2'] })
+
+  // Then it stops, and its snapshot is gone
+  assert.notEqual(result.status, 0)
+  assert.deepEqual(result.left, [])
+})
+
+test('the check\'s jOOQ step passes when nothing is generated before or after, and fails when classes appear or vanish', () => {
+  // Given no migrations yet, then classes a first migration generates, then classes a dropped table no longer generates
+  // When the check's jOOQ step runs on each
+  const none = regenerate({ generated: {}, regenerated: {} })
+  const appeared = regenerate({ generated: {}, regenerated: { 'Note.kt': 'class Note' } })
+  const vanished = regenerate({ generated: { 'Note.kt': 'class Note' }, regenerated: {} })
+
+  // Then only the unchanged run passes, and none leaves a snapshot behind
+  assert.equal(none.status, 0, none.stderr)
+  assert.equal(appeared.status, 1, appeared.stderr)
+  assert.equal(vanished.status, 1, vanished.stderr)
+  assert.deepEqual([none, appeared, vanished].flatMap(({ left }) => left), [])
+})
+
+test('the check\'s jOOQ step fails with Gradle\'s own status when regeneration fails, and calls it no drift', () => {
+  // Given a codegen that fails
+  // When the check's jOOQ step runs
+  const result = regenerate({ generated: { 'Note.kt': 'class Note' }, regenerated: null })
+
+  // Then it fails with Gradle's status and error, not the drift message, and leaves no snapshot behind
+  assert.equal(result.status, 7)
+  assert.match(result.stderr, /boom/)
+  assert.doesNotMatch(result.stderr, /commit/)
+  assert.deepEqual(result.left, [])
+})
+
+/**
+ * jOOQ 3.21's Kotlin @Generated annotations, as KotlinGenerator prints them: a schema's class, with
+ * the configuration hash before the schema version the codegen plugin passes, and the catalog's,
+ * with the hash last (jOOQ 3.21.9's JavaGenerator.printClassAnnotations).
+ */
+const annotation = (...values) => `@Generated(\n    value = [\n${values.map((value) => `        "${value}"`).join(',\n')}\n    ],\n    comments = "This class is generated by jOOQ"\n)\n`
+const HASH = 'configuration hash:5A115A5237363B2F73B5E2CA7E56B7DD'
+
+for (const database of ['postgres', 'mysql', 'mariadb', 'sqlite', 'embedded-postgres']) {
+  test(`codegen on ${database} drops jOOQ's configuration hash after each run, keeping the schema version setup's check reads`, () => {
+    // Given the codegen block the wizard writes for the database
+    const block = jooqBuild({ database, pkg: 'dev.skrymer.shop' })
+
+    // When the hash its doLast drops is read out of the block and dropped from a schema's class and the catalog's
+    const strip = /\n\t\tval hash = Regex\("""(.*)"""\)\n/.exec(block)?.[1]
+    assert.ok(strip, block)
+    // And the drop is a doLast of the block's one generateJooqClasses task, not a second block beside it
+    const tasks = block.match(/^tasks\.generateJooqClasses \{\n[^]*?^\}$/gm) ?? []
+    assert.equal(tasks.length, 1, block)
+    assert.match(tasks[0], /\n\tdoLast \{\n\t\tval hash = Regex/)
+    const [schema, catalog] = [annotation('https://www.jooq.org', 'jOOQ version:3.21.9', HASH, 'schema version:1'), annotation('https://www.jooq.org', 'jOOQ version:3.21.9', HASH)].map((text) => text.replace(new RegExp(strip, 'g'), ''))
+
+    // Then each keeps jOOQ's version, and the schema's its schema version, and loses only the hash, with no comma left dangling
+    assert.equal(schema, annotation('https://www.jooq.org', 'jOOQ version:3.21.9', 'schema version:1'))
+    assert.equal(catalog, annotation('https://www.jooq.org', 'jOOQ version:3.21.9'))
+    // And it rewrites only the Kotlin it generated, and only a file the hash was in
+    assert.match(block, /\t\tgenerated\.walk\(\)\.filter \{ it\.isFile && it\.extension == "kt" \}\.forEach \{ file ->\n/)
+    // And a hash the pattern missed fails the run rather than coming back silently
+    assert.match(block, /\t\t\tif \("\\"configuration hash:" in stable\) throw GradleException\(/)
+  })
+}
 
 test('the generated jOOQ sources are no hand-written code: the TDD gate, the duplication gate and the mutation sweep leave them out', () => {
   // Given the pack's TDD globs and its mutation scope
@@ -866,6 +1054,23 @@ test('the backend-dev reference shows the SQLite block the wizard writes, word f
 
   // Then it is the wizard's
   assert.equal(shown, jooqBuild({ database: 'sqlite', pkg: 'com.acme.shop' }))
+})
+
+test('every eval scaffold that writes a backend build holds the codegen block the wizard writes, word for word', () => {
+  // Given the desktop evals' scaffolds whose backend build generates jOOQ, and the wizard's codegen part for an app in com.initech.desk
+  const evals = join(dirname(fileURLToPath(import.meta.url)), '../desktop/evals')
+  const scaffolds = readdirSync(evals).map((name) => join(evals, name, 'scaffold.sh')).filter((file) => existsSync(file) && readFileSync(file, 'utf8').includes('generateJooqClasses'))
+  const part = (database) => jooqBuild({ database, pkg: 'com.initech.desk' }).replace(/^[^]*?\n\n(?=\/\/ The PostgreSQL|\/\/ jOOQ's Kotlin)/, '')
+  assert.ok(scaffolds.length >= 4, String(scaffolds))
+
+  for (const file of scaffolds) {
+    // When the backend build is cut out of the scaffold's heredoc
+    const build = readFileSync(file, 'utf8').match(/^cat > backend\/build\.gradle\.kts <<'SCAFFOLD_EOF'\n([^]*?)^SCAFFOLD_EOF$/m)?.[1]
+
+    // Then it holds the wizard's part for its database, so the eval runs on what a new project has
+    assert.ok(build, file)
+    assert.ok(['embedded-postgres', 'sqlite'].some((database) => build.includes(part(database))), `${file} holds no codegen part the wizard writes; regenerate it`)
+  }
 })
 
 /** What a desktop stack asks of its backend's local API: the dev profile's fixed token and the dev server's origin. */

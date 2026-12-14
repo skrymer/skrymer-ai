@@ -930,6 +930,38 @@ test('each stack root gets its pack’s check commands, unless the stack names i
   ])
 })
 
+test('a pack whose check depends on the root gets each root its own, read from that root', async () => {
+  // Given kotlin-spring at a root whose build generates jOOQ and at one whose build doesn't
+  const project = fixtureProject(configOf(`{ stacks: { 'kotlin-spring': { roots: ['acme-api', 'globex-api'] } } }`), ['acme-api', 'globex-api'])
+  writeFileSync(join(project, 'acme-api', 'build.gradle.kts'), 'plugins {\n\tid("dev.monosoul.jooq-docker") version "9.0.13"\n}\n')
+  writeFileSync(join(project, 'globex-api', 'build.gradle.kts'), 'plugins {\n\tid("org.springframework.boot") version "4.2.0"\n}\n')
+
+  // When the config is loaded
+  const { config } = await loadConfig(project, PLUGIN_ROOT)
+
+  // Then the generating root regenerates jOOQ before its build, and the other only builds
+  const [acme, globex] = config.check.map(({ run }) => run)
+  assert.deepEqual(acme.map((command) => command[0]), ['sh', './gradlew'])
+  assert.match(acme[0].join(' '), /generateJooqClasses/)
+  assert.deepEqual(globex, [['./gradlew', 'build']])
+})
+
+test('a root-dependent check reads the root’s build only when the check is asked for, so the hooks loading the config read no build file', async () => {
+  // Given kotlin-spring at a root whose build doesn't generate jOOQ yet
+  const project = fixtureProject(configOf(`{ stacks: { 'kotlin-spring': { roots: ['acme-api'] } } }`), ['acme-api'])
+  writeFileSync(join(project, 'acme-api', 'build.gradle.kts'), 'plugins {\n\tid("org.springframework.boot") version "4.2.0"\n}\n')
+
+  // When the config is loaded, then the build adds the codegen plugin, then the check is read
+  const { config } = await loadConfig(project, PLUGIN_ROOT)
+  writeFileSync(join(project, 'acme-api', 'build.gradle.kts'), 'plugins {\n\tid("dev.monosoul.jooq-docker") version "9.0.13"\n}\n')
+  const [{ run }] = config.check
+
+  // Then the check is the build's as it stood when read, not when loaded
+  assert.match(run[0].join(' '), /generateJooqClasses/)
+  // And read again, it is the same list
+  assert.equal(config.check, config.check)
+})
+
 test('a stack check that is not a list of commands is an error showing the shape', async () => {
   // Given a react stack whose check is one command rather than a list of them
   const project = fixtureProject(configOf(`{ stacks: { react: { roots: ['acme-web'], check: ['pnpm', 'test'] } } }`), ['acme-web'])

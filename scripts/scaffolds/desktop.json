@@ -1,1 +1,1 @@
-{ "answers": { "name": "shop", "stacks": ["desktop"], "group": "dev.skrymer", "database": "sqlite", "port": "47321", "mcp": "yes" }, "checks": ["react", "web-e2e", "kotlin-spring", "desktop"] }
+{ "answers": { "name": "shop", "stacks": ["desktop"], "group": "dev.skrymer", "database": "sqlite", "port": "47321", "mcp": "yes" }, "checks": ["react", "web-e2e", "kotlin-spring", "desktop"], "migration": { "sql": "create table note (id bigint primary key, body text not null);", "generate": ["./gradlew", "generateJooqClasses"], "generated": "src/generated/jooq" } }

@@ -1,1 +1,1 @@
-{ "answers": { "name": "shop", "stacks": ["kotlin-spring"], "database": "postgres", "group": "dev.skrymer" }, "checks": ["kotlin-spring"] }
+{ "answers": { "name": "shop", "stacks": ["kotlin-spring"], "database": "postgres", "group": "dev.skrymer" }, "checks": ["kotlin-spring"], "migration": { "sql": "create table note (id bigint primary key, body text not null);", "generate": ["./gradlew", "generateJooqClasses"], "generated": "src/generated/jooq" } }
