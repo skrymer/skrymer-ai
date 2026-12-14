@@ -51,8 +51,9 @@ is the project's to change, and wins where the two differ. The rules below hold 
   the user can act on, centralised in the mutation hook, rather than a toast that fades before
   it is read. A render error is caught by an error boundary at the route, not left to blank the
   page.
-- **Style by token name.** Type, shape and colour come from named tokens, never a restated
-  value. See [Styling](#styling-use-tokens-by-name).
+- **Style by token name.** Type, shape, spacing and colour come from the app's named tokens in
+  its theme, never a stock size, weight or palette class or a restated value. A token the theme
+  lacks is defined there first. See [Styling](#styling-the-apps-own-tokens-by-name).
 - **Fetch through the generated client.** When the backend publishes an OpenAPI spec, call it
   through a client generated from that spec, and regenerate after a backend contract change
   rather than hand-writing a request type.
@@ -63,25 +64,95 @@ is the project's to change, and wins where the two differ. The rules below hold 
   constraint, a unit. No caller inventory either: say *why* a helper is shared, and leave
   *who* to `git grep`.
 
-## Styling: use tokens by name
+## Styling: the app's own tokens, by name
 
-Before styling a feature, read the project's design doc (its type scale, shape and colour
-sections) and its rendered style guide page if it has one. The values and their reasons live
-there and in the stylesheet only. This skill names the rule and never copies the values.
+An app defines its own styling, and its tokens live in its theme: the stylesheet Tailwind reads
+(the `tailwind.css` that `components.json` names, `src/index.css` in a Vite app). On shadcn/ui
+that is shadcn's colour variables under `:root` and `.dark`, exposed to Tailwind in `@theme
+inline` ([shadcn: theming](https://ui.shadcn.com/docs/theming)), and Tailwind v4's theme
+variables in `@theme`, each of which makes a utility: `--text-*`, `--font-weight-*`,
+`--radius-*`, `--spacing` ([Tailwind: theme variables](https://tailwindcss.com/docs/theme)).
+Without Tailwind, the theme is the stylesheet's custom properties under `:root`, used through
+`var(--…)`. Read the theme before styling a feature. Where the project keeps a design doc, it is
+authoritative and the theme mirrors it: read its type scale, shape and colour sections, and its
+rendered style guide page if it has one. The values live in the theme and the doc only. This
+skill names the rule and never copies them.
 
-- **Type**: the scale's tokens, never stock size and weight classes or a literal `font-size`.
-- **Shape**: a card or inset takes the project's radius tokens, never a stock step or an
-  arbitrary radius.
-- **Colour**: the design system's colour roles and CSS variables, never hex, and never the
-  only signal.
-- **A value the scale lacks** becomes a token first, through the design doc.
+- **Type**: the app's own `--text-*` steps, named for their role (`text-title`, `text-body`),
+  never a stock size or weight class (`text-sm`, `text-2xl`, `font-bold`) or a literal
+  `font-size`. A step can carry its own `--line-height` and `--font-weight`; a weight used on
+  its own is a `--font-weight-*` token.
+- **Shape**: the radius steps the theme defines (shadcn derives `--radius-sm` to
+  `--radius-4xl` from `--radius`), never a stock step it leaves at Tailwind's value
+  (`rounded-xs`) or an arbitrary radius. `rounded-full` and `rounded-none` are shapes, not
+  steps, and stay.
+- **Spacing**: multiples of the theme's one `--spacing` unit (`gap-4`, `p-6`), which change
+  together when the unit does. Never an arbitrary length.
+- **Colour**: shadcn's semantic colours (`bg-card`, `text-muted-foreground`, `bg-primary
+  text-primary-foreground`, `text-destructive`), or the design system's colour roles. Never hex,
+  a stock palette colour (`text-gray-500`), `white` or `black` (`text-white` on a primary
+  surface is `text-primary-foreground`), or colour as the only signal. `bg-transparent` and
+  `currentColor` (`text-current`, `fill-current`) name no colour, and stay.
+- **No arbitrary values.** A class like `text-[15px]`, `rounded-[6px]` or `bg-[#1f2328]`
+  restates a value the theme should name.
+
+**A value the theme lacks becomes the app's token first.** A fresh shadcn scaffold has colours
+and a radius but no type scale of its own. When the UI needs one, or any step the theme lacks,
+add it to the theme before its first use, each step named for its role, then use it. The
+snippet shows the shape only: the values are the app's to choose, from its design doc or for
+its screens, never these placeholders.
+
+```css
+@theme {
+  --text-title: <size>;
+  --text-title--line-height: <line-height>;
+  --text-title--font-weight: <weight>;
+  --font-weight-strong: <weight>;
+}
+```
+
+A literal value goes in `@theme`. A token that points at another variable goes in `@theme
+inline`. A new colour is defined under `:root` and `.dark` and mapped in `@theme inline`
+(`--color-warning: var(--warning)`). With a design doc, the value comes from it, and a step the
+doc lacks is added there in the same change. Without one, choose the values and carry on. Don't
+stall asking for a doc, and don't fall back to a stock class or a raw value in the meantime.
+
+Name a weight apart from the font families. `font-*` makes both family and weight utilities,
+and the family wins. shadcn's preset defines `--font-heading` and `--font-sans`, so
+`font-heading` sets the family and a `--font-weight-heading` is never applied. Name it
+`--font-weight-strong`, or put the weight on the `--text-*` step.
+
+**Register each new type and weight token with the class merger** in the same change.
+shadcn's `cn` (`src/lib/utils.ts`) merges with tailwind-merge's rules, which read an unknown
+`text-title` as a text colour and an unknown `font-strong` as a family. So
+`cn('text-primary-foreground', 'text-title')` drops the colour, and `font-strong` drops
+`font-sans` while keeping `font-medium` beside it. Extend the merger with the app's tokens
+([cn: custom themes](https://github.com/shadcn-ui/cn#custom-themes)):
+
+```ts
+import { createCn } from "cn/config"
+
+export const cn = createCn({
+  extend: {
+    classGroups: {
+      "font-size": [{ text: ["title", "body"] }],
+      "font-weight": [{ font: ["strong"] }],
+    },
+  },
+})
+```
+
+On tailwind-merge itself, the same `extend` goes to `extendTailwindMerge`. The radius steps
+shadcn derives (`rounded-sm` to `rounded-4xl`) and a new colour (`bg-warning`) already merge
+right, so they need no entry.
 
 Where the project has guard tests for its tokens, a red guard means the change broke the
 rule. Go back to the token; don't loosen the guard.
 
 On shadcn/ui (a `components.json` in the root), the `shadcn` skill owns component choice,
-composition and the CLI. `/core:setup` installs it from upstream. Its semantic colours are
-the colour roles above.
+composition and the CLI, and the components it copies into `components/ui/` stay as shadcn
+wrote them. `/core:setup` installs it from upstream. Its semantic colours are the colour roles
+above.
 
 ## Test strategy: layers, test-first
 

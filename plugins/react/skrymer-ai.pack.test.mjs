@@ -1,7 +1,7 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { spawnSync } from 'node:child_process'
-import { writeFileSync } from 'node:fs'
+import { existsSync, readFileSync, writeFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { PNPM_MAJOR as CORE_PNPM_MAJOR } from '../core/scripts/toolchains.mjs'
@@ -307,4 +307,18 @@ test('the scaffold\'s workspace file has pnpm switch itself to the pin, before i
   assert.match(once, /^packages: \[\]\n\n# [^\n]*\npmOnFail: download\n$/)
   assert.equal(withPmOnFail(once), once)
   assert.match(withPmOnFail(''), /^# [^\n]*\npmOnFail: download\n$/)
+})
+
+test('the theme-scale eval embeds the starter files word for word', () => {
+  // Given the defines-the-scale-in-the-theme scaffold, a copy of what the wizard writes
+  const here = dirname(fileURLToPath(import.meta.url))
+  const scaffold = readFileSync(join(here, 'evals/frontend-dev-defines-the-scale-in-the-theme/scaffold.sh'), 'utf8')
+
+  // When its heredocs of files under create/ are cut out
+  const copies = [...scaffold.matchAll(/^cat > (\S+) <<'SCAFFOLD_EOF'\n([^]*?)^SCAFFOLD_EOF\n/gm)]
+    .filter(([, path]) => existsSync(join(here, 'create', path)))
+
+  // Then all ten starters are there, each as create/ holds it now
+  assert.equal(copies.length, 10)
+  for (const [, path, body] of copies) assert.equal(body, readFileSync(join(here, 'create', path), 'utf8'), `${path} drifted from create/${path}`)
 })
