@@ -13,7 +13,7 @@
  * the root's dev server (ADR 0026), goes through it too. A stack's own `format`, `check`,
  * `lint` or `test` replaces the pack's and runs as written. A root on shadcn/ui (a `components.json`)
  * gets shadcn's own skill, installed from upstream at its latest (ADR 0015), and the TDD gate leaves
- * the components shadcn copies in alone.
+ * the components, and the few named hooks and libs, shadcn copies in alone.
  * `architectures` are the stack's architecture variants, as in the kotlin-spring pack; `/core:setup`
  * writes the default into a project's architecture ADR when it has none. React has one: a
  * form-and-table admin app is feature folders with a feature per resource, under the same import
@@ -32,6 +32,7 @@
  * folder whose contents move up into the root (shadcn scaffolds into a folder of its own).
  */
 import { readFileSync } from 'node:fs'
+import { posix } from 'node:path'
 
 /**
  * The pnpm major the scaffold pins, the wizard names and the image copies pnpm from: the current
@@ -140,7 +141,7 @@ export default {
       '**/test-utils.{ts,tsx,js,jsx}',
       '**/test/{setup,utils}.{ts,tsx,js,jsx}',
       '**/__mocks__/**',
-      ...shadcnUi(read),
+      ...shadcnVendored(read),
     ],
     testCommands: [/\bvitest\b/],
   },
@@ -214,19 +215,89 @@ function usesFlatConfig(read) {
 }
 
 /**
- * The folder shadcn/ui copies its components into, for a root on it (one with a `components.json`):
- * its `aliases.ui` without the alias prefix, `components/ui` by default. That code is the
- * upstream's, restyled in place, so no test drives it.
+ * The files shadcn's registry ships outside `aliases.ui`, by the alias the CLI writes each to and
+ * their names without the extension. Sidebar pulls in the `use-mobile` hook in every style
+ * (https://ui.shadcn.com/r/styles/new-york-v4/sidebar.json). The radix-* and base-* styles'
+ * code-block pulls in `use-highlighted-code`, whose item ships the `highlighter` lib too, and the
+ * legacy default and new-york styles' toast ships `use-toast` (each style's
+ * https://ui.shadcn.com/r/styles/{style}/registry.json). A named list, not the whole folder: the
+ * project's own hooks and libs sit beside these and stay gated. `lib/utils` is the registry's
+ * `utils` item, which `shadcn init` writes, so the one file `aliases.utils` names is ungated too.
+ * To refresh the list, fetch each style's registry.json (the styles are new-york-v4, the legacy
+ * default and new-york, and radix-* and base-* × nova, vega, maia, lyra, mira) and collect every
+ * file of type `registry:hook` or `registry:lib` in its items.
  */
-function shadcnUi(read) {
+const SHADCN_VENDORED = {
+  hooks: ['use-mobile', 'use-highlighted-code', 'use-toast'],
+  lib: ['highlighter'],
+}
+
+const SOURCE_EXTENSIONS = '{ts,tsx,js,jsx}'
+
+/**
+ * What shadcn/ui copies in, for a root on it (one with a `components.json`): the folder of its
+ * `aliases.ui`, the file of its `aliases.utils`, and the registry's named files (SHADCN_VENDORED)
+ * under `aliases.hooks` and `aliases.lib`. Each glob is anchored where the alias resolves (see
+ * aliasDirs), so a `hooks/` or `ui/` folder deeper in stays gated. An alias left out falls back as
+ * the CLI's does (packages/registry/src/get-config.ts in shadcn-ui/ui): ui to `{components}/ui`,
+ * hooks to `hooks` beside the components folder, lib to the folder of the utils file. That code is
+ * the upstream's, restyled in place, so no test drives it.
+ */
+function shadcnVendored(read) {
   const json = read('components.json')
   if (json === null) return []
-  let ui
+  let aliases
   try {
-    ui = JSON.parse(json).aliases?.ui
+    aliases = JSON.parse(json).aliases
   } catch {}
-  const dir = typeof ui === 'string' ? ui.replace(/^[@~][^/]*\//, '') : 'components/ui'
-  return [`**/${dir}/**`]
+  const resolve = aliasDirs(read)
+  const alias = (key) => (typeof aliases?.[key] === 'string' ? resolve(aliases[key]) : null)
+  const components = alias('components') ?? resolve('@/components')
+  const utils = alias('utils') ?? resolve('@/lib/utils')
+  const dirs = {
+    hooks: alias('hooks') ?? components.map((dir) => posix.join(posix.dirname(dir), 'hooks')),
+    lib: alias('lib') ?? utils.map((dir) => posix.dirname(dir)),
+  }
+  const ui = alias('ui') ?? components.map((dir) => posix.join(dir, 'ui'))
+  const vendored = Object.entries(SHADCN_VENDORED).flatMap(([key, names]) => {
+    if (!dirs[key]) throw new Error(`SHADCN_VENDORED.${key}: no alias resolves this key`)
+    return dirs[key].flatMap((dir) => names.map((name) => `${posix.join(dir, name)}.${SOURCE_EXTENSIONS}`))
+  })
+  return [...ui.map((dir) => posix.join(dir, '**')), ...utils.map((file) => `${file}.${SOURCE_EXTENSIONS}`), ...vendored]
+}
+
+/**
+ * A resolver of an import alias to the root-relative paths it may name, for the root [read] reads
+ * from. Through the first `compilerOptions.paths` in tsconfig.json or tsconfig.app.json (Vite's
+ * split config) that matches the alias, relative to its `baseUrl`, the one path it maps to.
+ * Otherwise the alias without its prefix, under `src/` or the root itself, both, since a file
+ * reader can't tell which folder exists. `extends` is not followed.
+ */
+function aliasDirs(read) {
+  const tsconfig = ['tsconfig.json', 'tsconfig.app.json'].map((file) => parseJsonc(read(file))?.compilerOptions).find((options) => options?.paths)
+  const paths = Object.entries(tsconfig?.paths ?? {})
+  return (alias) => {
+    for (const [pattern, [target] = []] of paths) {
+      if (typeof target !== 'string') continue
+      const [prefix, suffix] = pattern.split('*')
+      const exact = suffix === undefined
+      if (exact ? alias !== pattern : !(alias.startsWith(prefix) && alias.endsWith(suffix) && alias.length >= prefix.length + suffix.length)) continue
+      const path = exact ? target : target.replace('*', alias.slice(prefix.length, alias.length - suffix.length))
+      return [posix.normalize(posix.join(tsconfig.baseUrl ?? '.', path))]
+    }
+    const rest = alias.replace(/^[@~#][^/]*\//, '')
+    return [posix.join('src', rest), posix.normalize(rest)]
+  }
+}
+
+/** [text], JSON with comments and trailing commas as tsconfig allows, parsed, or null when absent or unreadable. */
+function parseJsonc(text) {
+  if (text === null) return null
+  try {
+    return JSON.parse(text.replace(/("(?:\\.|[^"\\])*")|\/\/[^\n]*|\/\*[\s\S]*?\*\//g, (match, string) => string ?? '').replace(/,(\s*[}\]])/g, '$1'))
+  } catch {
+    return null
+  }
 }
 
 /** The pack's container template [name]. */

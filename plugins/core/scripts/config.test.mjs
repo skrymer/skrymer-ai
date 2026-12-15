@@ -625,11 +625,94 @@ test('a react root on shadcn leaves the components shadcn copies in ungated, and
   const { config } = await loadConfig(project, PLUGIN_ROOT)
   const gated = (file) => isTddGated(project, join(project, file), config.tdd.files, config.tdd.ignore)
 
-  // Then each shadcn root's ui folder is ungated, its own components stay gated, and the root without shadcn gates components/ui
+  // Then each shadcn root's ui folder is ungated, its own components and a ui folder deeper in stay gated, and the root without shadcn gates components/ui
   assert.deepEqual(
-    ['acme-web/src/components/ui/button.tsx', 'acme-web/src/components/Header.tsx', 'globex-web/src/shared/ui/card.tsx', 'globex-web/src/components/ui/Mine.tsx', 'initech-web/src/components/ui/button.tsx'].map(gated),
-    [false, true, false, true, true]
+    [
+      'acme-web/src/components/ui/button.tsx',
+      'acme-web/src/components/Header.tsx',
+      'acme-web/src/features/x/ui/button.tsx',
+      'acme-web/src/features/x/components/ui/button.tsx',
+      'globex-web/src/shared/ui/card.tsx',
+      'globex-web/src/components/ui/Mine.tsx',
+      'initech-web/src/components/ui/button.tsx',
+    ].map(gated),
+    [false, true, true, true, false, true, true]
   )
+})
+
+test('a react root on shadcn leaves the hooks shadcn ships ungated under its hooks alias, and gates hand-written hooks and roots without components.json', async () => {
+  // Given a root on shadcn with the default hooks alias, one with a custom alias, and one without components.json
+  const project = fixtureProject(configOf(`{ stacks: { react: { roots: ['web', 'globex-web', 'initech-web'] } } }`), ['web', 'globex-web', 'initech-web'])
+  writeFileSync(join(project, 'web', 'components.json'), JSON.stringify({ aliases: { ui: '@/components/ui', hooks: '@/hooks' } }))
+  writeFileSync(join(project, 'globex-web', 'components.json'), JSON.stringify({ aliases: { hooks: '~/shared/hooks' } }))
+
+  // When the config is loaded and each file is judged
+  const { config } = await loadConfig(project, PLUGIN_ROOT)
+  const gated = (file) => isTddGated(project, join(project, file), config.tdd.files, config.tdd.ignore)
+
+  // Then the registry's hooks, lib and utils are ungated where each alias resolves, a hand-written hook or one in a deeper hooks folder stays gated, and the root without shadcn gates use-mobile
+  assert.deepEqual(
+    [
+      'web/src/hooks/use-mobile.ts',
+      'web/src/hooks/use-cart.ts',
+      'web/src/hooks/use-highlighted-code.ts',
+      'web/src/lib/highlighter.tsx',
+      'web/src/lib/utils.ts',
+      'web/src/features/cart/hooks/use-toast.ts',
+      'web/src/features/cart/lib/utils.ts',
+      'globex-web/src/shared/hooks/use-mobile.ts',
+      'globex-web/src/hooks/use-mobile.ts',
+      'initech-web/src/hooks/use-mobile.ts',
+    ].map(gated),
+    [false, true, false, false, false, true, true, false, true, true]
+  )
+})
+
+test('a react root on shadcn without hooks or lib aliases finds the registry’s files where the CLI derives them, in any source extension', async () => {
+  // Given a shadcn root whose components and utils aliases sit under app/, with no hooks or lib alias
+  const project = fixtureProject(configOf(`{ stacks: { react: { roots: ['web'] } } }`), ['web'])
+  writeFileSync(join(project, 'web', 'components.json'), JSON.stringify({ tsx: false, aliases: { components: '@/app/components', utils: '@/app/utils/cn' } }))
+
+  // When the config is loaded and each file is judged
+  const { config } = await loadConfig(project, PLUGIN_ROOT)
+  const gated = (file) => isTddGated(project, join(project, file), config.tdd.files, config.tdd.ignore)
+
+  // Then ui sits in the components folder, hooks beside it and the lib beside utils, as .js, .jsx or .tsx, and src/hooks stays gated
+  assert.deepEqual(
+    ['web/src/app/components/ui/sidebar.jsx', 'web/src/app/hooks/use-mobile.js', 'web/src/app/hooks/use-mobile.tsx', 'web/src/app/utils/highlighter.jsx', 'web/src/app/utils/cn.js', 'web/src/hooks/use-mobile.js'].map(gated),
+    [false, false, false, false, false, true]
+  )
+})
+
+test('a react root on shadcn resolves its aliases through the tsconfig paths, and only there', async () => {
+  // Given a shadcn root whose tsconfig.app.json, with comments, maps @/* to app/*
+  const project = fixtureProject(configOf(`{ stacks: { react: { roots: ['web'] } } }`), ['web'])
+  writeFileSync(join(project, 'web', 'components.json'), JSON.stringify({ aliases: { components: '@/components', utils: '@/lib/utils', hooks: '@/hooks' } }))
+  writeFileSync(join(project, 'web', 'tsconfig.json'), '{ "files": [], "references": [{ "path": "./tsconfig.app.json" }] }')
+  writeFileSync(join(project, 'web', 'tsconfig.app.json'), '{\n  // Vite\n  "compilerOptions": {\n    /* aliases */\n    "baseUrl": ".",\n    "paths": { "@/*": ["./app/*"], },\n  },\n}')
+
+  // When the config is loaded and each file is judged
+  const { config } = await loadConfig(project, PLUGIN_ROOT)
+  const gated = (file) => isTddGated(project, join(project, file), config.tdd.files, config.tdd.ignore)
+
+  // Then the files under app/ are ungated, and the same names under src/ stay gated
+  assert.deepEqual(
+    ['web/app/components/ui/button.tsx', 'web/app/hooks/use-mobile.ts', 'web/app/lib/utils.ts', 'web/src/components/ui/button.tsx', 'web/src/hooks/use-mobile.ts', 'web/src/lib/utils.ts'].map(gated),
+    [false, false, false, true, true, true]
+  )
+})
+
+test('a react root on shadcn whose utils alias is one segment ungates the registry lib beside it, not every file of that name', async () => {
+  // Given a shadcn root whose utils alias is @/utils
+  const project = fixtureProject(configOf(`{ stacks: { react: { roots: ['web'] } } }`), ['web'])
+  writeFileSync(join(project, 'web', 'components.json'), JSON.stringify({ aliases: { components: '@/components', utils: '@/utils' } }))
+
+  // When the config is loaded and each file is judged
+  const { config } = await loadConfig(project, PLUGIN_ROOT)
+  const gated = (file) => isTddGated(project, join(project, file), config.tdd.files, config.tdd.ignore)
+
+  // Then src/highlighter and src/utils are ungated, and a highlighter in a feature folder stays gated
+  assert.deepEqual(['web/src/highlighter.tsx', 'web/src/utils.ts', 'web/src/features/editor/highlighter.tsx'].map(gated), [false, false, true])
 })
 
 test('a prototype, named or in a prototype folder, is not TDD-gated, at any depth', async () => {

@@ -112,6 +112,37 @@ test('a new gated file a command creates is removed', () => {
   assert.match(JSON.parse(stdout).reason, /web\/src\/tax\.ts \(the command's version: git cat-file -p [0-9a-f]{40}\)/)
 })
 
+test('shadcn adding the sidebar keeps the component and the hook it copies in, and a hand-written hook beside them is removed', () => {
+  // Given a react root on shadcn
+  const dir = project({ 'web/components.json': '{ "aliases": { "ui": "@/components/ui", "hooks": "@/hooks" } }\n' })
+
+  // When a command writes what `shadcn add sidebar` writes, the sidebar and the registry's use-mobile hook, and a hook of its own
+  const { stdout } = bash(
+    dir,
+    'mkdir -p web/src/components/ui web/src/hooks && echo "export const Sidebar = 0" > web/src/components/ui/sidebar.tsx && echo "export const useIsMobile = 0" > web/src/hooks/use-mobile.ts && echo "export const useCart = 0" > web/src/hooks/use-cart.ts'
+  )
+
+  // Then the sidebar and use-mobile stand, and only the hand-written hook is removed and named
+  assert.equal(read(dir, 'web/src/components/ui/sidebar.tsx'), 'export const Sidebar = 0\n')
+  assert.equal(read(dir, 'web/src/hooks/use-mobile.ts'), 'export const useIsMobile = 0\n')
+  assert.equal(existsSync(join(dir, 'web/src/hooks/use-cart.ts')), false)
+  const { reason } = JSON.parse(stdout)
+  assert.match(reason, /web\/src\/hooks\/use-cart\.ts/)
+  assert.doesNotMatch(reason, /use-mobile|sidebar/)
+})
+
+test('shadcn init keeps the utils file it writes', () => {
+  // Given a react root on shadcn with no lib/utils yet
+  const dir = project({ 'web/components.json': '{ "aliases": { "components": "@/components", "utils": "@/lib/utils" } }\n' })
+
+  // When a command writes what `shadcn init` writes: lib/utils with cn
+  const { stdout } = bash(dir, 'mkdir -p web/src/lib && echo "export function cn() {}" > web/src/lib/utils.ts')
+
+  // Then the file stands and the guard says nothing
+  assert.equal(stdout, '')
+  assert.equal(read(dir, 'web/src/lib/utils.ts'), 'export function cn() {}\n')
+})
+
 test('a git command that only puts files back as HEAD has them stands', () => {
   // Given uncommitted work on a gated file, and a branch whose gated file differs
   const dir = project()
