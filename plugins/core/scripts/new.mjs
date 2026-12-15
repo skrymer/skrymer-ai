@@ -10,10 +10,12 @@
  * The answers name the app, the stacks to build (one, or a frontend with the backend it calls) and
  * any answer their packs ask for: `{ "name": "shop", "stacks": ["react"] }`. A pair is built in two
  * folders named for the packs' compose services, setup then wiring them together. Core knows no stack: each pack that can start one
- * declares `create: { title, why?, withBackend?, uses?, answers?, needs?, questions?, steps(answers, { login, withPart }) }` (`withBackend`
+ * declares `create: { title, why?, withBackend?, uses?, answers?, needs?, questions?, steps(answers, { login, withPart }), settled?(answers, { login, withPart }) }` (`withBackend`
  * the reason shown for a frontend built with a backend): the commands it needs on
  * the machine (with how to install each), the questions it adds, and its steps, which run in order
- * in the root. A stack may be built around other packs' stacks: `uses`, each `{ pack, dir, with? }`,
+ * in the root; its `settled` steps run in the same folder once setup has applied, the plugins are
+ * installed and the answers recorded, before the commit, for what needs the files setup writes, each
+ * failing with how to finish the project by hand. A stack may be built around other packs' stacks: `uses`, each `{ pack, dir, with? }`,
  * builds that pack's stack in the folder `dir` first, its steps given the answers with what
  * `with(answers)` adds (such as the `api` a frontend's dev server proxies to), the pack's needs and
  * questions joining the stack's; a used pack's own `uses` are built in folders inside its `dir`,
@@ -481,14 +483,14 @@ export const needsOf = (answers, creators) => partsOf(answers.stacks, creators).
 const supplied = (creator, machine, answers) => applicable(creator, answers).filter((need) => byMise(need, machine)).map(({ mise }) => mise)
 
 /**
- * [steps], a root's, led by mise installing the [tools] that supply its needs (each `{ tool, home }`),
- * each step after it run with them (its `mise`). `mise install` adds nothing to the project's config
+ * [steps], a root's, each run with the [tools] that supply its needs (each `{ tool, home }`, its
+ * `mise`), led by mise installing them when [install]. `mise install` adds nothing to the project's config
  * (https://mise.jdx.dev/cli/install.html), so setup writes the project's mise.toml as on any machine.
  */
-function withMise(steps, tools) {
+function withMise(steps, tools, { install = true } = {}) {
   if (!tools.length) return steps
   const names = tools.map(({ tool }) => tool)
-  return [{ name: `Install ${names.join(' and ')} with mise, for this project`, run: ['mise', 'install', ...names] }, ...steps.map((step) => ({ ...step, mise: tools }))]
+  return [...(install ? [{ name: `Install ${names.join(' and ')} with mise, for this project`, run: ['mise', 'install', ...names] }] : []), ...steps.map((step) => ({ ...step, mise: tools }))]
 }
 
 /**
@@ -509,7 +511,17 @@ function stackSteps(answers, creators, tools, context) {
 const usedSteps = (stack, answers, creators, tools, context) => (creators[stack].uses ?? []).flatMap(({ pack, dir, with: given }) => inFolder(dir, pack, { ...answers, ...given?.(answers) }, creators, tools, context))
 
 /** The steps that build [stack] in the root: each pack it `uses`, then its own steps. */
-const stepsOf = (stack, answers, creators, tools, context) => [...usedSteps(stack, answers, creators, tools, context), ...withMise(creators[stack].steps(answers, context), tools[stack])]
+const stepsOf = (stack, answers, creators, tools, context) => [...usedSteps(stack, answers, creators, tools, context), ...ownSteps(stack, answers, creators, tools, context)]
+
+/**
+ * [stack]'s own steps in the phase [context] names, each run with the tools mise supplies it: its build
+ * `steps` then the [extra] ones, after mise installs the tools, or once setup has applied
+ * (`context.settled`) its `settled` steps, the tools installed by then.
+ */
+function ownSteps(stack, answers, creators, tools, context, extra = []) {
+  const { steps, settled } = creators[stack]
+  return context.settled ? withMise(settled?.(answers, context) ?? [], tools[stack], { install: false }) : withMise([...steps(answers, context), ...extra], tools[stack])
+}
 
 /**
  * The steps that build [stack] with [answers] in [folder]: each pack it `uses` in a folder inside it,
@@ -517,7 +529,7 @@ const stepsOf = (stack, answers, creators, tools, context) => [...usedSteps(stac
  */
 function inFolder(folder, stack, answers, creators, tools, context) {
   // A scaffolder that makes its own repository (shadcn does) would leave the folder a nested one, staged as a gitlink.
-  const own = withMise([...creators[stack].steps(answers, context), { name: "Leave version control to the project's repository", run: ['rm', '-rf', '.git'] }], tools[stack])
+  const own = ownSteps(stack, answers, creators, tools, context, [{ name: "Leave version control to the project's repository", run: ['rm', '-rf', '.git'] }])
   return [...usedSteps(stack, answers, creators, tools, context), ...own].map(({ root, name, ...step }) => {
     const at = root ? `${folder}/${root}` : folder
     return { ...step, root: at, name: `${at}: ${root ? name.slice(root.length + 2) : name}` }
@@ -536,7 +548,7 @@ export function plan(projectDir, answers, creators, file = '', machine = {}, con
   const tools = Object.fromEntries(partsOf(answers.stacks, creators).map((pack) => [pack, supplied(creators[pack], machine, answers)]))
   // The commit's hook runs each root's lint, so it runs with every tool mise supplies.
   const all = [...new Map(Object.values(tools).flat().map((each) => [each.tool, each])).values()]
-  return [
+  const steps = [
     ...stackSteps(answers, creators, tools, { ...context, withPart }),
     { name: 'Make the git repository', run: ['git', 'init', '--quiet'], unless: '.git' },
     // Setup reports what it couldn't do (a skill install, the hooks path) and still succeeds, so its output stays in view.
@@ -550,6 +562,8 @@ export function plan(projectDir, answers, creators, file = '', machine = {}, con
       shows: 'claude plugin marketplace add <each marketplace they need that claude lacks>; claude plugin install <each plugin they enable> --scope project',
     },
     { name: 'Record the answers', write: '.claude/skrymer-ai.answers.json', content: () => `${JSON.stringify(answers, null, 2)}\n` },
+    // Each pack's steps that need the workflow set up, such as a test run that loads the files setup writes.
+    ...stackSteps(answers, creators, tools, { ...context, withPart, settled: true }).map((step) => ({ ...step, settled: true })),
     // The answers file, when it sits in the folder, is the wizard's input, not the app's.
     { name: 'Stage the project', run: ['git', 'add', '--all', '--', '.', ...(inside ? [`:!${resolve(file).slice(resolve(projectDir).length + 1)}`] : [])] },
     { name: 'Commit', run: ['git', 'commit', '--quiet', '--message', `Start ${answers.name} on the skrymer-ai workflow`], ...(all.length && { mise: all }) },
@@ -557,6 +571,16 @@ export function plan(projectDir, answers, creators, file = '', machine = {}, con
     { name: 'Name the branch main', run: ['git', 'branch', '--move', '--force', 'main'] },
     ...(wantsRepo(answers) ? [repoStep(answers)] : []),
   ]
+  return steps.map(({ settled, ...step }, index) => (settled ? { ...step, hint: finishing(steps.slice(index)) } : step))
+}
+
+/**
+ * How to finish by hand a project whose settled step, the first of [rest], failed: setup has applied
+ * and the answers are recorded, so it and each command after it run in turn from the project folder.
+ */
+function finishing(rest) {
+  const commands = rest.filter((step) => step.run).map((step) => (step.root ? `(cd ${step.root} && ${describe(step)})` : describe(step)))
+  return `the project is set up but not committed; once the cause is fixed, finish it in the project folder: ${commands.join(' && ')}`
 }
 
 /** The step that creates the GitHub repository [answers] ask for and pushes to it, last, so a failure leaves a finished project. */

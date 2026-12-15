@@ -28,6 +28,21 @@ const MIGRATION_DIR = 'src/main/resources/db/migration'
  */
 export const JOOQ_SOURCES = 'src/generated/jooq'
 
+/**
+ * Where a root commits its REST API's OpenAPI document, which springdoc-openapi generates from the
+ * controllers, and the run that writes it: every Gradle test run (ADR 0040). In the root, so a
+ * frontend beside it reads `../<root>/openapi.json`; the frontend's client, query options and mocks
+ * are generated from it.
+ */
+export const OPENAPI_DOCUMENT = 'openapi.json'
+const OPENAPI_REGENERATE = ['./gradlew', 'test']
+
+/** springdoc-openapi's API starter, without Swagger UI: its 3.x line is built on Spring Boot 4.2 (https://github.com/springdoc/springdoc-openapi/releases/tag/v3.3.0). */
+const SPRINGDOC = { module: 'org.springdoc:springdoc-openapi-starter-webmvc-api', version: '3.3.0' }
+
+/** springdoc-openapi's line for Spring Boot 3, for a project set up by hand: 2.8.17 upgraded to Spring Boot 3.5.13 (https://github.com/springdoc/springdoc-openapi/releases/tag/v2.8.17). */
+const SPRINGDOC_BOOT_3 = '2.8.17'
+
 /** A versioned migration's version from its file [name], as Flyway reads it (`V1_1` is `1.1`, `V01` is `1`), else undefined. */
 const MIGRATION_VERSION = (name) => /^V(\d+(?:[._]\d+)*)__/.exec(name)?.[1].split(/[._]/).map(BigInt).join('.')
 
@@ -131,7 +146,13 @@ export default {
         mise: { tool: `java@${jdk(CREATED_JAVA)}`, home: 'JAVA_HOME' },
       },
       // A database that runs in the app, SQLite or an embedded PostgreSQL, needs no container for its tests or its jOOQ code generation.
-      { command: 'docker', install: 'install Docker, which the tests run their database in (https://docs.docker.com/engine/install/)', when: ({ database }) => !embedded(database) },
+      // Running, too, since the wizard's last step runs the tests, which write the OpenAPI document.
+      {
+        command: 'docker',
+        install: 'install Docker, which the tests run their database in (https://docs.docker.com/engine/install/)',
+        ready: { args: ['info'], todo: 'start the Docker daemon (or Docker Desktop): docker info must answer, as the tests run their database in it' },
+        when: ({ database }) => !embedded(database),
+      },
     ],
     questions: [
       {
@@ -157,12 +178,15 @@ export default {
       },
     ],
     steps: createSteps,
+    // The app's context loads the monitoring defaults setup writes, so the test writing the OpenAPI
+    // document runs once setup has applied, and the first commit holds the document (ADR 0040).
+    settled: () => [{ name: 'Write the OpenAPI document the controllers describe', run: ['./gradlew', '--quiet', 'test', '--tests', '*.OpenApiDocumentTest'] }],
     // Every exact version the scaffold adds to the build, by registry, for the weekly check for new majors (#46).
     // detekt's Kotlin follows detekt, so it isn't a pin of its own.
     get pins() {
       // The codegen plugin is published on the Gradle Plugin Portal only, so it is listed there by its plugin id.
       return {
-        maven: { 'com.lemonappdev:konsist': KONSIST_VERSION, 'dev.detekt:detekt-gradle-plugin': DETEKT.version, 'org.springframework.ai:spring-ai-bom': SPRING_AI_VERSION },
+        maven: { 'com.lemonappdev:konsist': KONSIST_VERSION, 'dev.detekt:detekt-gradle-plugin': DETEKT.version, [SPRINGDOC.module]: SPRINGDOC.version, 'org.springframework.ai:spring-ai-bom': SPRING_AI_VERSION },
         'gradle-plugin': { [JOOQ_PLUGIN.id]: JOOQ_PLUGIN.version },
         // The embedded PostgreSQL's portable build, a GitHub release whose tag is PostgreSQL's version and the build's.
         'github-release': { [POSTGRESQL_BINARIES.repository]: POSTGRESQL_BINARIES.version },
@@ -219,7 +243,12 @@ export default {
       ...(needs.length && compose.length ? [devConfig(compose, own ? [] : needs)] : []),
       ...documenterTest(variant?.dev?.documents, files, read),
     ],
-    hand: ({ project, files, read, needs, variant }) => [...buildSteps(project, files, needs), ...variantSteps(variant, project, rootBuild(read, files), files), ...loadSteps(files, read)],
+    hand: ({ project, files, read, needs, variant }) => [
+      ...buildSteps(project, files, needs),
+      ...variantSteps(variant, project, rootBuild(read, files), files),
+      ...loadSteps(files, read),
+      ...openApiSteps(files, read),
+    ],
     suggest: ({ project, files, read, variant }) => [...devtoolsSuggestion(project, files), ...documentsSuggestion(variant?.dev?.documents, project, rootBuild(read, files), files)],
     build: GRADLE_FILES,
     // Declared below the fragment, so read when asked.
@@ -299,17 +328,21 @@ export default {
         ? `Run ${name} from source; Spring Boot's Docker Compose support starts the services it needs`
         : `Run ${name} from source`,
   },
-  // A root generating jOOQ regenerates it first, failing when that changed the classes it found (ADR 0030).
-  check: (read) => [...(rootGeneratesJooq(read) ? [JOOQ_REGENERATED] : []), ['./gradlew', 'build']],
+  // A root generating jOOQ regenerates it first, failing when that changed the classes it found (ADR 0030),
+  // and a root documenting its REST API then regenerates the OpenAPI document the same way (ADR 0040).
+  check: (read) => [...(rootGeneratesJooq(read) ? [JOOQ_REGENERATED] : []), ...(rootDocumentsApi(read) ? [OPENAPI_REGENERATED] : []), ['./gradlew', 'build']],
   lint: [['./gradlew', 'detekt']],
   // The job's mise step installs the JDK the mise config pins; setup-gradle installs none, and caches Gradle's.
   // A root generating jOOQ regenerates it from the migrations and fails on any difference from what it commits (ADR 0030).
   // The check's own regeneration then finds the task up to date, so it costs no second codegen.
-  ci: (root, read) => [{ uses: 'gradle/actions/setup-gradle' }, ...(rootGeneratesJooq(read) ? JOOQ_DRIFT : [])],
+  // A root documenting its REST API runs its tests, which write the OpenAPI document, and fails on a difference too (ADR 0040).
+  ci: (root, read) => [{ uses: 'gradle/actions/setup-gradle' }, ...(rootGeneratesJooq(read) ? JOOQ_DRIFT : []), ...(rootDocumentsApi(read) ? OPENAPI_DRIFT : [])],
   // A root on a relational database fetches every branch, so its migration test finds origin's
   // default branch and applies the migrations databases have already applied before its own.
   ciCheckout: (read) => (flywayDatabase(rootBuildText(read)) ? { 'fetch-depth': 0 } : undefined),
   test: ['./gradlew', 'test', '--tests', '{test}'],
+  // Where a root commits its OpenAPI document and what writes it, for the frontend that generates its client from it (ADR 0040).
+  openapi: { document: OPENAPI_DOCUMENT, regenerate: OPENAPI_REGENERATE },
   // Where Gradle writes the JUnit reports the sign-off's red-proof reads.
   testReports: 'build/test-results/test',
   tdd: {
@@ -1299,6 +1332,7 @@ function createSteps({ name, database, group, properties = {}, localApi }, { wit
     ...(localApi ? backupSteps({ source, pkg: appPackage(name, group), database }) : []),
     ...(localApi ? greetingSteps({ source, pkg: appPackage(name, group) }) : []),
     ...(localApi?.mcp ? mcpSteps({ source, pkg: appPackage(name, group) }) : []),
+    ...openApiCreateSteps({ source, pkg: appPackage(name, group), database, localApi }),
     ...(Object.keys(properties).length ? [{ name: 'Set the properties the stack using the backend gives', edit: 'src/main/resources/application.properties', change: (text) => withProperties(text, properties) }] : []),
     // The first Gradle run downloads Gradle and the build's plugins; here it is a step of its own, not hidden in the commit's hook.
     // It generates jOOQ's sources once, so the first commit holds what the migrations generate: nothing while there are none.
@@ -1578,17 +1612,18 @@ const rootBuildText = (read) => BUILD_FILES.map((file) => read(file) ?? '').join
 const rootGeneratesJooq = (read) => generatesJooq(rootBuildText(read))
 
 /**
- * The check's step regenerating jOOQ from the migrations: it copies JOOQ_SOURCES aside, regenerates,
- * and fails when that changed, added or deleted a file, naming each. It compares with the tree it
- * found, not the commit, so classes regenerated but not yet committed pass, while an edited or new
- * migration whose classes weren't regenerated fails. Regenerating leaves the classes current, to
- * commit. Only diff's 1 is drift: a failed codegen or a comparison in trouble fails with its own
- * status. Then generated files that differ from HEAD or are untracked are listed, to commit: a
+ * The check's step regenerating [path] with [regenerate]: it copies [path] aside, regenerates, and
+ * fails when that changed, added or deleted a file, naming each, and saying it is not what [source].
+ * It compares with the tree it found, not the commit, so what was regenerated but not yet committed
+ * passes, while an edited input whose output wasn't regenerated fails. Regenerating leaves the
+ * output current, to commit. A missing path and an empty folder are both nothing. Only diff's 1 is
+ * drift: a failed regeneration or a comparison in trouble fails with its own status. Then the
+ * generated files that differ from HEAD or are untracked are listed after [pending], to commit: a
  * warning in `just check`, where they are normal before a commit, and a failure in the sign-off
  * (SKRYMER_AI_SIGN_OFF), which signs off what CI will see. The snapshot goes on exit, interrupted
  * too. One line, as the justfile runs each.
  */
-const JOOQ_REGENERATED = [
+const regenerationStep = ({ path, regenerate, source, pending }) => [
   'sh',
   '-c',
   [
@@ -1596,32 +1631,68 @@ const JOOQ_REGENERATED = [
     `trap 'rm -rf "$before"' EXIT`,
     `trap 'exit 130' INT`,
     `trap 'exit 143' TERM`,
-    '{ [ ! -d "$0" ] || cp -R "$0/." "$before"; } || exit',
-    './gradlew generateJooqClasses || exit',
-    'if [ -d "$0" ]; then diff -r -q "$before" "$0" >&2; else [ -z "$(ls -A "$before")" ]; fi',
+    'nothing() { [ ! -e "$1" ] || { [ -d "$1" ] && [ -z "$(ls -A "$1")" ]; }; }',
+    '{ [ ! -e "$0" ] || cp -R "$0" "$before/found"; } || exit',
+    `${regenerate.join(' ')} || exit`,
+    'if [ -e "$before/found" ] && [ -e "$0" ]; then diff -r -q "$before/found" "$0" >&2; else nothing "$before/found" && nothing "$0"; fi',
     'status=$?',
-    '[ $status -ne 1 ] || echo "$0 is not what the migrations generate: ./gradlew generateJooqClasses has regenerated it, so commit what changed there." >&2',
+    `[ $status -ne 1 ] || echo "$0 is not what ${source}: ${regenerate.join(' ')} has regenerated it, so commit what changed there." >&2`,
     '[ $status -eq 0 ] || exit $status',
     'pending=$(git status --porcelain --untracked-files=all -- "$0" 2>/dev/null)',
     '[ -n "$pending" ] || exit 0',
-    'printf "warning: these generated jOOQ files differ from HEAD or are untracked, and must be committed:\\n%s\\n" "$pending" >&2',
-    '[ -z "$SKRYMER_AI_SIGN_OFF" ] || { echo "The sign-off checks what CI will see: commit them first." >&2; exit 1; }',
+    `printf "warning: ${pending}, and must be committed:\\n%s\\n" "$pending" >&2`,
+    '[ -z "$SKRYMER_AI_SIGN_OFF" ] || { echo "The sign-off checks what CI will see: commit what is listed first." >&2; exit 1; }',
   ].join('; '),
-  JOOQ_SOURCES,
+  path,
 ]
 
 /**
- * CI's check that the committed jOOQ sources are what the migrations generate: regenerate, then fail
- * on a changed, deleted or new file under JOOQ_SOURCES (`git diff` alone misses a new one). It runs
- * whatever check the stack names, its own included.
+ * CI's check that the committed [path] is what [regenerate] writes: regenerate, then fail on a
+ * changed, deleted or new file under it (`git diff` alone misses a new one). It runs whatever check
+ * the stack names, its own included.
  */
-const JOOQ_DRIFT = [
-  { name: 'Regenerate jOOQ’s classes from the migrations', run: ['./gradlew', 'generateJooqClasses'] },
-  {
-    name: 'Fail when the committed jOOQ classes differ from the generated',
-    run: ['sh', '-c', 'git diff --exit-code -- "$0" && test -z "$(git status --porcelain -- "$0")"', JOOQ_SOURCES],
-  },
+const driftSteps = ({ path, regenerate, regenerating, comparing }) => [
+  { name: regenerating, run: regenerate },
+  { name: comparing, run: ['sh', '-c', 'git diff --exit-code -- "$0" && test -z "$(git status --porcelain -- "$0")"', path] },
 ]
+
+/** The check's step regenerating jOOQ from the migrations (ADR 0030). */
+const JOOQ_REGENERATED = regenerationStep({
+  path: JOOQ_SOURCES,
+  regenerate: ['./gradlew', 'generateJooqClasses'],
+  source: 'the migrations generate',
+  pending: 'these generated jOOQ files differ from HEAD or are untracked',
+})
+
+/** CI's check that the committed jOOQ sources are what the migrations generate. */
+const JOOQ_DRIFT = driftSteps({
+  path: JOOQ_SOURCES,
+  regenerate: ['./gradlew', 'generateJooqClasses'],
+  regenerating: 'Regenerate jOOQ’s classes from the migrations',
+  comparing: 'Fail when the committed jOOQ classes differ from the generated',
+})
+
+/** Whether [build], a root's own build, writes the OpenAPI document as the wizard's does: its test task names the file. */
+const documentsApi = (build) => /\bopenapi\.document\b/.test(build)
+
+/** Whether the root [read] reads writes the OpenAPI document, judged on its own Gradle files. */
+const rootDocumentsApi = (read) => documentsApi(rootBuildText(read))
+
+/** The check's step regenerating the OpenAPI document with a test run (ADR 0040). */
+const OPENAPI_REGENERATED = regenerationStep({
+  path: OPENAPI_DOCUMENT,
+  regenerate: OPENAPI_REGENERATE,
+  source: 'the controllers describe',
+  pending: 'the generated OpenAPI document differs from HEAD or is untracked',
+})
+
+/** CI's check that the committed OpenAPI document is what the controllers describe: the test run writes it. The check's build then finds the tests up to date. */
+const OPENAPI_DRIFT = driftSteps({
+  path: OPENAPI_DOCUMENT,
+  regenerate: OPENAPI_REGENERATE,
+  regenerating: 'Run the tests, which write the OpenAPI document from the controllers',
+  comparing: 'Fail when the committed OpenAPI document differs from the generated',
+})
 
 /**
  * The embedded PostgreSQL's portable build (ADR 0037): theseus-rs's, of PostgreSQL 18, the newest
@@ -1902,4 +1973,141 @@ export function withContextComment(text) {
   const empty = /fun contextLoads\(\) \{\s*\}/
   expect(text, empty, 'the context test')
   return text.replace(empty, 'fun contextLoads() {\n\t\t// Starting the context, on the test database, is the check.\n\t}')
+}
+
+
+/**
+ * The build's part writing the OpenAPI document (ADR 0040): the test task names the committed file to
+ * every run, relative to the project, the tests' working folder, so the task's inputs hold no absolute
+ * path, and declares it as its output, so a hand edit or a deletion reruns the tests.
+ */
+const OPENAPI_BLOCK = `// The REST API's OpenAPI document, which springdoc-openapi, on the tests' classpath alone, generates from the
+// controllers: each test run writes it to ${OPENAPI_DOCUMENT}, which is committed with the change. The check and CI
+// regenerate it and fail on a difference (skrymer-ai ADR 0040).
+tasks.test {
+\tsystemProperty("openapi.document", "${OPENAPI_DOCUMENT}")
+\toutputs.file("${OPENAPI_DOCUMENT}")
+}
+`
+
+/** springdoc-openapi's dependency at [version], as a build names it: the tests' alone, as only they generate the document, so the app's jar and a desktop bundle ship none of it. */
+const springdocDependency = (version = SPRINGDOC.version) => `testImplementation("${SPRINGDOC.module}:${version}")`
+
+/** The OpenAPI document's part of application.properties: the document calls its responses JSON rather than `*\/*`. */
+export const OPENAPI_PROPERTIES = `# The OpenAPI document the tests generate, committed as ${OPENAPI_DOCUMENT} (skrymer-ai ADR 0040), says the responses
+# are JSON rather than */*. springdoc is on the tests' classpath alone, so the running app serves no document.
+springdoc.default-produces-media-type=application/json
+`
+
+/** [text], a build.gradle.kts, with springdoc-openapi among its dependencies and its test task writing the OpenAPI document. */
+export function withOpenApiDocument(text) {
+  expect(text, DEPENDENCIES_BLOCK, 'build.gradle.kts')
+  return `${text.replace(DEPENDENCIES_BLOCK, (block) => `${block}\t${springdocDependency()}\n`).trimEnd()}\n\n${OPENAPI_BLOCK}`
+}
+
+/** What a build file of the project's own adds to write the OpenAPI document. */
+export const openApiBuild = () => `dependencies {\n\t${springdocDependency()}\n}\n\n${OPENAPI_BLOCK}`
+
+/** The imports of the OpenAPI document's test, before those its context and caller add. */
+const OPENAPI_TEST_IMPORTS = [
+  'org.assertj.core.api.Assertions.assertThat',
+  'org.junit.jupiter.api.Test',
+  'org.junit.jupiter.api.condition.EnabledIfSystemProperty',
+  'org.springframework.beans.factory.annotation.Autowired',
+  'org.springframework.boot.test.context.SpringBootTest',
+  'org.springframework.test.web.servlet.assertj.MockMvcTester',
+  'tools.jackson.core.util.DefaultIndenter',
+  'tools.jackson.core.util.DefaultPrettyPrinter',
+  'tools.jackson.core.util.Separators',
+  'tools.jackson.databind.DeserializationFeature',
+  'tools.jackson.databind.SerializationFeature',
+  'tools.jackson.databind.json.JsonMapper',
+  'tools.jackson.module.kotlin.readValue',
+  'java.io.File',
+]
+
+/**
+ * The test writing the OpenAPI document for an app in [pkg] on [database]. It starts the context the
+ * app's other tests start, by their annotations, so the test context cache gives it theirs: Initializr's
+ * context test's, on the test database in a container where there is one, with MockMvc built on it; or
+ * on a [localApi], the MockMvc tests', its request passing the guards as the UI's does. Imports sorted
+ * as ktlint sorts them, java's last.
+ */
+function openApiDocumentTest(pkg, { database, localApi }) {
+  const container = !embedded(database) && !localApi
+  const imports = [
+    ...OPENAPI_TEST_IMPORTS,
+    ...(container ? ['org.springframework.context.annotation.Import'] : []),
+    ...(localApi
+      ? [`${kotlinPackage(pkg)}.localapi.localCaller`, 'org.springframework.boot.webmvc.test.autoconfigure.AutoConfigureMockMvc']
+      : ['org.springframework.web.context.WebApplicationContext']),
+  ]
+  const order = (name) => (name.startsWith('java.') ? `~${name}` : name)
+  return templateFile('openapi', 'OpenApiDocumentTest.kt', pkg)
+    .replace('{{imports}}', imports.sort((a, b) => (order(a) < order(b) ? -1 : 1)).map((name) => `import ${name}`).join('\n'))
+    .replace('{{context}}', container ? '@Import(TestcontainersConfiguration::class)\n' : '')
+    .replace('{{mockMvc}}', localApi ? '@AutoConfigureMockMvc\n' : '')
+    .replace('{{field}}', localApi ? 'mvc: MockMvcTester' : 'context: WebApplicationContext')
+    .replace('{{mvc}}', localApi ? 'mvc' : 'MockMvcTester.from(context)')
+    .replace('{{caller}}', localApi ? '.with(localCaller())' : '')
+}
+
+/** The wizard's steps describing the REST API of an app in [pkg] on [database] in its committed OpenAPI document (ADR 0040). */
+const openApiCreateSteps = ({ source, pkg, database, localApi }) => [
+  { name: 'Describe the REST API in openapi.json, which every test run writes from the controllers', edit: 'build.gradle.kts', change: withOpenApiDocument },
+  { name: 'Write the test that writes the OpenAPI document: OpenApiDocumentTest.kt', write: source('test', 'OpenApiDocumentTest.kt'), content: () => openApiDocumentTest(pkg, { database, localApi }) },
+  { name: 'Serve no OpenAPI document from the running app, which is committed instead', edit: 'src/main/resources/application.properties', change: (text) => `${text.trimEnd()}\n${OPENAPI_PROPERTIES}` },
+]
+
+/** springdoc-openapi in a build: a starter, or a catalog accessor for one. */
+const SPRINGDOC_MARKER = /\bspringdoc-openapi-starter-web(?:mvc|flux)-(?:api|ui)\b|\blibs\.[\w.]*\bspringdoc\b/
+
+/** A main or test source, Kotlin or Java, of the root's own project. */
+const sourceIn = (dir) => new RegExp(`^src/${dir}/.+\\.(?:kt|java)$`)
+
+/** The major of the Spring Boot plugin a root applies, read from its [build] or its version catalog's [catalog], or undefined where neither says. */
+function bootMajor(build, catalog) {
+  const major = build.match(/org\.springframework\.boot['"]\)?\s+version\s+['"](\d+)\./)?.[1] ?? catalog?.match(/^\s*spring-?boot\s*=\s*"(\d+)\./im)?.[1]
+  return major && Number(major)
+}
+
+/**
+ * How to add springdoc-openapi to a build on Spring Boot [major]: its 3.x line on Boot 4, its 2.8 line
+ * on Boot 3, whose test takes Boot 3's packages, and both where the build doesn't say.
+ */
+function addingSpringdoc(major) {
+  const webflux = ' (its -webflux-api starter on WebFlux)'
+  if (major === 4) return `add springdoc-openapi as a test dependency, ${springdocDependency()}${webflux}`
+  if (major === 3) return `add springdoc-openapi as a test dependency, ${springdocDependency(SPRINGDOC_BOOT_3)}${webflux}, its line for Spring Boot 3, whose test imports Jackson 2's com.fasterxml.jackson for tools.jackson`
+  return `add springdoc-openapi for this Spring Boot version as a test dependency, ${springdocDependency()} on Spring Boot 4 or ${springdocDependency(SPRINGDOC_BOOT_3)} on Spring Boot 3${webflux}`
+}
+
+/**
+ * The steps by hand for a Spring REST backend, one whose own main sources declare a `@RestController`
+ * among its [files]: what of springdoc, the test task's property and the test writing the OpenAPI
+ * document its build or its tests lack, then the document itself while it isn't there (ADR 0040).
+ * Setup judges a single-module build, as the check and CI regenerate the root's document: controllers
+ * in a subproject alone are past it. Setup writes none of it, as it edits no build.
+ */
+function openApiSteps(files, read) {
+  const declares = (dir, marker) => files.some((file) => sourceIn(dir).test(file) && marker.test(read(file) ?? ''))
+  if (!declares('main', /@RestController\b/)) return []
+  const build = rootBuildText(read)
+  const regenerate = OPENAPI_REGENERATE.join(' ')
+  const lacks = [
+    ...(SPRINGDOC_MARKER.test(build) ? [] : [addingSpringdoc(bootMajor(build, read('gradle/libs.versions.toml')))]),
+    ...(documentsApi(build) ? [] : ["add the test task's openapi.document property and output"]),
+    ...(declares('test', /\bopenapi\.document\b/) ? [] : ['add the test that writes the document']),
+  ]
+  if (lacks.length) {
+    const file = buildFile(files)
+    const groovy = file === 'build.gradle' ? ' The block is Kotlin DSL: translate it to Groovy for this build.gradle.' : ''
+    return [
+      {
+        path: file,
+        todo: `describe the REST API in an OpenAPI document generated from the controllers and committed: ${lacks.join('; ')}; then run ${regenerate} and commit ${OPENAPI_DOCUMENT} (kotlin-spring's skills/backend-dev/references/openapi.md has the block and the test). Setup judges a single-module build, whose own src/main holds the controllers.${groovy}`,
+      },
+    ]
+  }
+  return files.includes(OPENAPI_DOCUMENT) ? [] : [{ path: OPENAPI_DOCUMENT, todo: `is missing, though the build and its test write it: run ${regenerate}, which writes it from the controllers, and commit it.` }]
 }

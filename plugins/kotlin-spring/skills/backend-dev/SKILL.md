@@ -56,7 +56,7 @@ ADR, or one naming no variant, the default holds. The rules below hold within an
   parameter, never defaulted to `LocalDate.now()`, so a missing one is a compile error.
   Where the server does need "now", it reads an injected `Clock`.
 - **Absence on the wire is an explicit `null`.** A nullable DTO field is serialized as
-  `null` and described as nullable in the OpenAPI spec, derived from the Kotlin type. Never
+  `null` and described as nullable in the OpenAPI document, derived from the Kotlin type. Never
   hand-annotate it, and never suppress it with `@JsonInclude(NON_NULL)`.
 - **Config that must be right has no default.** A value nobody can guess is better as a
   boot failure than as a wrong fallback. State it in every boot path you add.
@@ -92,10 +92,8 @@ ADR, or one naming no variant, the default holds. The rules below hold within an
   checks the rule itself, for example by recording the SQL the persistence layer executes
   and failing on a statement that breaks it. Extend an existing guard before writing a new
   one.
-- **A controller change is not done until the spec is regenerated.** If the project
-  snapshots its OpenAPI spec, the snapshot test names the regeneration commands.
 - Gradle commands, run in the stack root: `./gradlew build` (compile, Detekt and the fast
-  suite), `detekt`, and the project's e2e, OpenAPI and mutation tasks.
+  suite), `detekt`, and the project's e2e and mutation tasks.
 
 ## Running it and reading its health
 
@@ -148,6 +146,27 @@ kotlin-lsp.
   server hasn't started, say so in the hand-back, never count the config as validated, and name
   the install: `claude plugin install spring-tools@spring-tools-marketplace --scope project`.
   Then carry on to the sign-off: the gap is reported, not a blocker.
+
+## REST API: its OpenAPI document, generated from the controllers
+
+A REST API is described by `openapi.json` in the root, which springdoc-openapi generates from the
+controllers and their types (skrymer-ai ADR 0040). It is committed, and the frontend generates its
+client, query options and mocks from it. Every Gradle test run rewrites it, so the build, the test
+writing it and how to shape it are in [references/openapi.md](references/openapi.md).
+
+- **An API change is not done until the document is regenerated and committed with it.** A new
+  or changed endpoint, DTO or status: after the last edit to the code, run the whole `./gradlew
+  test` (a `--tests` run skips the document's test), review what changed in `openapi.json`, and
+  commit it with the controller. Run it even when Java or Docker looks missing, since the wrapper
+  or a toolchain may supply them; only when the run itself fails, say the document still has to be
+  regenerated. `just check` fails when the document isn't what the
+  controllers describe, and warns while it is uncommitted; the sign-off and CI fail on both.
+- **The code shapes the document.** Never edit `openapi.json` by hand or keep a second spec.
+  Change the controller or its types; nullability comes from the Kotlin type, the operation id
+  from the method name.
+- **A build without it gets it first.** A REST backend lacking springdoc or the test writing
+  the document adds the block from the reference before the endpoint; `/core:setup --check`
+  names it too.
 
 ## Database code: jOOQ, generated from the migrations
 
