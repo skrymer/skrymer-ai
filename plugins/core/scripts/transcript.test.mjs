@@ -1,7 +1,7 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { mkdirSync, readFileSync, writeFileSync } from 'node:fs'
-import { dirname, join } from 'node:path'
+import { basename, dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { git, runScript } from './git-fixture.mjs'
 import { tempDir } from './temp-dir.mjs'
@@ -153,4 +153,199 @@ test('the report names the raw transcript and lists every tool call, so a read-o
   assert.equal(status, 0)
   assert.match(stdout, new RegExp(`^agent: core:adversary\\ntranscript: ${path.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}\\n`))
   assert.match(stdout, /\n--- tool calls\nBash: git diff\nSubagentHandback\nEdit: \/work\/acme\/web\/app\/cart\.ts\n/)
+})
+
+/** An assistant line of API message [id] at [time], with its [usage] and [content]. */
+const turn = (id, time, usage, content) =>
+  line({ type: 'assistant', timestamp: `2026-12-15T${time}.000Z`, requestId: `req_${id}`, message: { id, role: 'assistant', content, usage: { input_tokens: usage[0], output_tokens: usage[1], cache_read_input_tokens: usage[2], cache_creation_input_tokens: usage[3] } } })
+
+/** A user line at [time] carrying the result of tool call [id], [content] as given. */
+const result = (id, time, content) => line({ type: 'user', timestamp: `2026-12-15T${time}.000Z`, message: { role: 'user', content: [{ type: 'tool_result', tool_use_id: id, content }] } })
+
+/**
+ * A timed transcript as Claude Code writes it: the brief at 09:00, the ledger read twice, a test
+ * run that returns at 09:02, an attachment line, and the hand-back turn, which starts at 12:13
+ * and hands back at 12:14. A response is logged once per content block, as Claude Code logs it,
+ * each line with that response's usage.
+ */
+function timedTranscript(dir = join(tempDir('transcript-session-'), 'subagents')) {
+  mkdirSync(dir, { recursive: true })
+  const path = join(dir, 'agent-c3d4.jsonl')
+  const ledger = 'x'.repeat(48000)
+  writeFileSync(
+    path,
+    line({ type: 'user', timestamp: '2026-12-15T09:00:00.000Z', message: { role: 'user', content: BRIEF } }) +
+      turn('msg_1', '09:00:02', [3, 5, 0, 1000], [{ type: 'thinking', thinking: '' }]) +
+      turn('msg_1', '09:00:03', [3, 40, 0, 1000], [{ type: 'tool_use', id: 't1', name: 'Read', input: { file_path: '/work/src/ledger.ts' } }]) +
+      result('t1', '09:00:04', ledger) +
+      turn('msg_2', '09:00:10', [2, 30, 1000, 12000], [{ type: 'tool_use', id: 't2', name: 'Read', input: { file_path: '/work/src/ledger.ts' } }]) +
+      result('t2', '09:00:11', ledger) +
+      turn('msg_3', '09:00:20', [2, 20, 13000, 50], [{ type: 'tool_use', id: 't3', name: 'Bash', input: { command: 'npm test' } }]) +
+      result('t3', '09:02:00', [{ type: 'text', text: 'pass\n'.repeat(100) }]) +
+      line({ type: 'attachment', timestamp: '2026-12-15T09:02:30.000Z', attachment: { type: 'mcp_instructions_delta' } }) +
+      turn('msg_4', '12:13:00', [1, 8, 13050, 400], [{ type: 'thinking', thinking: '' }]) +
+      turn('msg_4', '12:14:00', [1, 300, 13050, 400], [{ type: 'tool_use', id: 't4', name: 'SubagentHandback', input: { message: REPORT } }])
+  )
+  writeFileSync(join(dir, 'agent-c3d4.meta.json'), JSON.stringify({ agentType: 'core:code-reviewer' }))
+  return path
+}
+
+const TIMED_USAGE =
+  'tokens: input 8, output 390, cache read 27,050, cache creation 13,450\n' +
+  'turns: 4\n' +
+  'largest tool results:\n  48,000 chars  Read: /work/src/ledger.ts\n  48,000 chars  Read: /work/src/ledger.ts\n  500 chars  Bash: npm test\n' +
+  'span: 3h 14m, 2026-12-15T09:00:00Z to 2026-12-15T12:14:00Z\n' +
+  'longest pause: 3h 11m, after Bash: npm test returned\n'
+
+test('the run summary gives each agent’s usage and timing: tokens once per response, turns, largest results, span, pause and idle', () => {
+  // Given a code reviewer's transcript whose responses are logged once per block, with an attachment line after its test run and a hand-back turn that began hours after its last tool call
+  const path = timedTranscript()
+
+  // When the run is summarised
+  const { status, stdout } = runScript(SCRIPT, project(), ['run', path])
+
+  // Then the usage counts each response once and ranks the tool results with their calls, and the idle time runs from the last tool result to the hand-back turn's start, skipping the attachment
+  assert.equal(status, 0)
+  assert.equal(stdout.slice(stdout.indexOf('--- agent usage'), stdout.indexOf('--- conductor')), `--- agent usage: code-reviewer, ${path}\n${TIMED_USAGE}idle before the hand-back turn: 3h 11m, after Bash: npm test returned\n`)
+})
+
+test('the report names an Agent call by the type it spawned and its description', () => {
+  // Given a transcript whose agent spawned a subagent
+  const path = transcript()
+  writeFileSync(path, readFileSync(path, 'utf8') + line({ type: 'assistant', message: { role: 'assistant', content: [{ type: 'tool_use', id: 't9', name: 'Agent', input: { subagent_type: 'Explore', description: 'Find the callers', prompt: 'Find every caller of total.' } }] } }))
+
+  // When it is reported
+  const { stdout } = runScript(SCRIPT, project(), [path])
+
+  // Then the call names the subagent type and the description, not a bare Agent
+  assert.match(stdout, /\nSubagentHandback\nAgent: Explore \(Find the callers\)\n$/)
+})
+
+/** A session dir holding the conductor's transcript [conductor], or none when null, and its subagents' transcripts, each [id, agentType, brief]. */
+function session(agents, conductor = turn('msg_c', '08:30:00', [10, 200, 5000, 3000], [{ type: 'text', text: 'Signing off.' }])) {
+  const root = tempDir('transcript-projects-')
+  const id = 'c0ffee00-1111-2222-3333-444455556666'
+  const dir = join(root, id, 'subagents')
+  mkdirSync(dir, { recursive: true })
+  if (conductor !== null) writeFileSync(join(root, `${id}.jsonl`), line({ type: 'user', timestamp: '2026-12-15T08:29:00.000Z', message: { role: 'user', content: 'sign off' } }) + conductor)
+  const paths = agents.map(([agent, agentType, brief = BRIEF]) => {
+    const path = join(dir, `agent-${agent}.jsonl`)
+    writeFileSync(path, line({ type: 'user', message: { role: 'user', content: brief } }))
+    writeFileSync(join(dir, `agent-${agent}.meta.json`), JSON.stringify({ agentType }))
+    return path
+  })
+  return { conductor: join(root, `${id}.jsonl`), paths }
+}
+
+test('the run summary counts each gate’s rounds with the pack’s findings per round, and finds the conductor’s usage beside its subagents', () => {
+  // Given a run that launched the code reviewer twice, the adversary once and two blind arbiters, and a pack naming the re-run with its label
+  const { conductor, paths } = session([['a1', 'core:code-reviewer'], ['a2', 'core:adversary'], ['a3', 'core:code-reviewer'], ['a4', 'core:blind-arbiter'], ['a5', 'core:blind-arbiter']])
+  const dir = project()
+  writeFileSync(
+    join(dir, 'pack.md'),
+    '# Pack\n\n## Sources\n\n| agent | transcript | findings |\n| --- | --- | --- |\n| code-reviewer | a1.jsonl | 3 |\n| adversary | a2.jsonl | 0 |\n| code-reviewer-2 | a3.jsonl | 2 |\n\n## Resolutions\n\n| id | agent | finding | remedy | resolution |\n| --- | --- | --- | --- | --- |\n'
+  )
+
+  // When the run is summarised
+  const { status, stdout } = runScript(SCRIPT, dir, ['run', '--pack', 'pack.md', ...paths])
+
+  // Then each gate shows its rounds and findings per round, the arbiters their launches, and the conductor its session's usage
+  assert.equal(status, 0)
+  assert.equal(stdout.slice(0, stdout.indexOf('--- agent usage')), '--- rounds per gate\ncode-reviewer: 2 rounds (findings 3, 2)\nadversary: 1 round (findings 0)\nblind-arbiter: 2 launches, one per split\n')
+  assert.equal((stdout.match(/^--- agent usage: /gm) ?? []).length, 5)
+  assert.equal(
+    stdout.slice(stdout.indexOf('--- conductor')),
+    `--- conductor usage\nsession: ${conductor}\ntokens: input 10, output 200, cache read 5,000, cache creation 3,000\nturns: 1\nlargest tool results: none\nspan: 1m 0s, 2026-12-15T08:29:00Z to 2026-12-15T08:30:00Z\nlongest pause: 1m 0s, after a user message\n`
+  )
+})
+
+test('the run summary says the conductor’s usage is unavailable when its session transcript is not there', () => {
+  // Given subagent transcripts whose session transcript is missing, and one kept outside any session
+  const { conductor, paths } = session([['a1', 'core:adversary']], null)
+  const loose = join(tempDir('transcript-loose-'), basename(paths[0]))
+  writeFileSync(loose, readFileSync(paths[0], 'utf8'))
+
+  // When each run is summarised
+  const missing = runScript(SCRIPT, project(), ['run', ...paths])
+  const outside = runScript(SCRIPT, project(), ['run', loose])
+
+  // Then each names why the conductor's usage is unavailable
+  assert.deepEqual(
+    [missing.status, missing.stdout.slice(missing.stdout.indexOf('--- conductor'))],
+    [0, `--- conductor usage\nunavailable: no session transcript at ${conductor}\n`]
+  )
+  assert.deepEqual(
+    [outside.status, outside.stdout.slice(outside.stdout.indexOf('--- conductor'))],
+    [0, `--- conductor usage\nunavailable: ${loose} is not in a session's subagents directory, so its session is unknown\n`]
+  )
+})
+
+test('the run summary stops on a transcript that is not there and on a pack without its Sources table', () => {
+  // Given a run whose transcript exists, and a pack with no Sources table
+  const { paths } = session([['a1', 'core:adversary']])
+  const dir = project()
+  writeFileSync(join(dir, 'pack.md'), '# Pack\n')
+
+  // When the run is summarised with a missing transcript, and with the pack
+  const missing = runScript(SCRIPT, dir, ['run', ...paths, join(dir, 'gone.jsonl')])
+  const tableless = runScript(SCRIPT, dir, ['run', '--pack', 'pack.md', ...paths])
+
+  // Then each stops, naming what is wrong, with no stack trace
+  assert.deepEqual([missing.status, missing.stdout], [1, `STOP: no transcript at ${join(dir, 'gone.jsonl')}.\n`])
+  assert.deepEqual([tableless.status, tableless.stdout], [1, 'STOP: the pack has no "Sources" section with its table: | agent | transcript | findings |.\n'])
+})
+
+test('the run summary counts the pack’s rounds over relaunches, and reads the conductor only from its first agent’s launch', () => {
+  // Given a code reviewer launched twice, once rejected and re-run, whose pack lists one round, and a conductor that worked an hour before its first agent
+  const conductor = turn('msg_x', '07:00:00', [500, 9000, 90000, 40000], [{ type: 'text', text: 'Implemented.' }]) + turn('msg_y', '09:00:30', [10, 200, 5000, 3000], [{ type: 'text', text: 'Signing off.' }])
+  const { paths } = session([['a1', 'core:code-reviewer'], ['a2', 'core:code-reviewer']], conductor)
+  writeFileSync(paths[0], line({ type: 'user', timestamp: '2026-12-15T09:00:00.000Z', message: { role: 'user', content: BRIEF } }))
+  const dir = project()
+  writeFileSync(join(dir, 'pack.md'), '## Sources\n\n| agent | transcript | findings |\n| --- | --- | --- |\n| code-reviewer | a2.jsonl | 3 |\n')
+
+  // When the run is summarised
+  const { status, stdout } = runScript(SCRIPT, dir, ['run', '--pack', 'pack.md', ...paths])
+
+  // Then the gate shows the pack's one round beside its two launches, and the conductor's usage starts at the first agent's launch
+  assert.equal(status, 0)
+  assert.match(stdout, /^--- rounds per gate\ncode-reviewer: 1 round \(findings 3\), 2 launches\n/)
+  assert.match(stdout, /\nfrom: 2026-12-15T09:00:00Z, the first agent's launch\ntokens: input 10, output 200, cache read 5,000, cache creation 3,000\nturns: 1\n/)
+})
+
+test('idle before a hand-back counts from a follow-up message, not from the last tool result before it', () => {
+  // Given a transcript handed back, then followed up nearly four hours later and handed back again without a tool call
+  const path = timedTranscript()
+  writeFileSync(
+    path,
+    readFileSync(path, 'utf8') +
+      line({ type: 'user', timestamp: '2026-12-15T16:00:00.000Z', message: { role: 'user', content: 'Test the null id too.' } }) +
+      turn('msg_5', '16:00:20', [1, 50, 13500, 100], [{ type: 'tool_use', id: 't5', name: 'SubagentHandback', input: { message: 'Null ids: refused.' } }])
+  )
+
+  // When the run is summarised
+  const { stdout } = runScript(SCRIPT, project(), ['run', path])
+
+  // Then the second hand-back's idle runs from the follow-up, and the wait for it shows as after a hand-back
+  assert.match(stdout, /\nlongest pause: 3h 46m, after a hand-back\nidle before the hand-back turn: 3h 11m, after Bash: npm test returned\nidle before the hand-back turn: 20s, after a user message\n--- conductor/)
+})
+
+test('a gate’s rounds are its labelled re-runs, clean ones too, in label order, whatever prefix the pack gives the agent', () => {
+  // Given a code reviewer re-run as code-reviewer-2, which found nothing and has no pack row, and a security reviewer whose pack rows run to a tenth round
+  const second = `${BRIEF}Commit: after the fixes.\n`
+  const { paths } = session([['a1', 'core:code-reviewer'], ['a2', 'core:code-reviewer', second]])
+  const dir = project()
+  writeFileSync(join(dir, '.git', 'skrymer-ai', 'sign-off', 'briefs', 'code-reviewer.txt'), BRIEF)
+  writeFileSync(join(dir, '.git', 'skrymer-ai', 'sign-off', 'briefs', 'code-reviewer-2.txt'), second)
+  writeFileSync(
+    join(dir, 'pack.md'),
+    '## Sources\n\n| agent | transcript | findings |\n| --- | --- | --- |\n| core:code-reviewer | a1.jsonl | 3 |\n| security-reviewer-10 | s10.jsonl | 1 |\n| security-reviewer | s1.jsonl | 4 |\n| security-reviewer-2 | s2.jsonl | 2 |\n'
+  )
+
+  // When the run is summarised
+  const { status, stdout } = runScript(SCRIPT, dir, ['run', '--pack', 'pack.md', ...paths])
+
+  // Then the clean re-run is a round with no findings, the security reviewer's rounds go 1, 2, 10, and each agent's usage names its round
+  assert.equal(status, 0)
+  assert.equal(stdout.slice(0, stdout.indexOf('--- agent usage')), '--- rounds per gate\ncode-reviewer: 2 rounds (findings 3, 0)\nsecurity-reviewer: 3 rounds (findings 4, 2, 1)\n')
+  assert.match(stdout, new RegExp(`\n--- agent usage: code-reviewer-2, ${paths[1].replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}\n`))
 })

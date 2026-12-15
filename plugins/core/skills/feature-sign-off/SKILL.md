@@ -51,7 +51,9 @@ its judging.
    (`git diff <base> <commit> > diff-<gate>.patch`), never one file rewritten as fixes land; and
    the **resolutions pack**, a Markdown file with two tables. Under `## Sources`,
    `| agent | transcript | findings |`: one row per agent whose findings it carries, with the
-   count it returned, or `survivors <path>` for a mutant triager. Under `## Resolutions`,
+   count it returned, or `survivors <path>` for a mutant triager. A gate's re-run after fixes is
+   always rendered with `--label 2`, `3` and on, so its brief and its row read `<gate>-N` and the
+   retro can count rounds; relaunching a rejected agent reuses its brief. Under `## Resolutions`,
    `| id | agent | finding | remedy | resolution |`: one row per finding and remedy, a finding
    split into several remedies sharing its id up to a dot (`CR-2.a`, `CR-2.b`).
 
@@ -227,12 +229,17 @@ isn't done.
    later sign-off's retro can see a finding recur.
 3. **Commit and push** on the feature branch, grouped by concern. Open the PR if the user wants
    one, noting the gates that ran.
-4. **Retro.** Spawn the **retro miner** (`core:retro-miner`) with every transcript report, the pack,
-   the base and the design findings logs, which its brief names. It proposes lessons, each with
-   evidence and the one file it belongs in, and a design finding that recurs as a lint or
-   architecture-test rule. You apply the local ones: a skill, hook, lint or architecture-test edit
-   goes on its own branch and PR, never onto the feature branch, and a memory entry is written
-   directly. "Nothing worth recording" is a result.
+4. **Retro.** Save the run summary, `transcript.mjs run --pack <pack> <every transcript>`: each
+   gate's rounds, each agent's usage and timing, and your own usage, read from the session
+   transcript the subagents sit under, or "unavailable". Spawn the **retro miner** (`core:retro-miner`) with every transcript report,
+   the pack, the base, the design findings logs and that summary (`--slot-file usage=…`), which
+   its brief names. It proposes lessons, each with evidence and the one file it belongs in, a
+   design finding that recurs as a lint or architecture-test rule, and a cut in tokens or time
+   with its expected saving. You apply the local ones: a skill, hook, lint or architecture-test
+   edit goes on its own branch and PR, never onto the feature branch, and a memory entry is
+   written directly. A cut that edits a skill, agent or brief lands only with that skill's
+   behaviour evals passing at the same score before and after. "Nothing worth recording" is a
+   result.
    An **upstream** lesson, whose home is a skrymer-ai plugin's cached copy, is never edited there.
    It goes to skrymer-ai as an issue, one at a time (skrymer-ai ADR 0017), the miner's draft
    filed by the steps in [/core:report's "File it"](../report/SKILL.md#file-it): scrubbed through

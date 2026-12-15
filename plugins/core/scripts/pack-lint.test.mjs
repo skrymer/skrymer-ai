@@ -96,3 +96,15 @@ test('a design finding fixed by a refactor cites its commit and the passing chec
     '- CR-1: only a design finding is fixed by a refactor; a code-reviewer finding is FIXED with a recorded red.',
   ])
 })
+
+test('a re-run is a source of its own under its label, so two sources naming one agent fail', () => {
+  // Given a pack listing the code reviewer's re-run under the bare name again
+  const dir = run([...SOURCES, ['code-reviewer', 'triager.jsonl', '0']], ROWS)
+
+  // When it is linted
+  const { status, stdout } = runScript(SCRIPT, dir, ['pack.md'])
+
+  // Then the duplicate is named with the label it takes
+  assert.equal(status, 1)
+  assert.match(stdout, /\n- code-reviewer: two sources name this agent\. A re-run's row names it with its label, code-reviewer-2, code-reviewer-3 and on\.\n/)
+})
