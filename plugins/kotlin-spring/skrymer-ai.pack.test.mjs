@@ -1783,6 +1783,32 @@ test('setup names the missing document for a root that writes it, and nothing on
   assert.deepEqual(fifth, [])
 })
 
+test('the wizard gives the Gradle daemon the metaspace a day of builds takes, as its default runs out after jOOQ\'s generation and the test runs', () => {
+  // Given answers for a backend on PostgreSQL
+  const steps = pack.create.steps({ name: 'shop', database: 'postgres', group: 'dev.skrymer' })
+
+  // When the wizard plans it
+  const properties = steps.find((step) => step.write === 'gradle.properties')?.content()
+
+  // Then gradle.properties raises only the daemon's metaspace, keeping the default heap its settings would otherwise replace, and says why
+  assert.ok(properties, steps.map(({ write }) => write).filter(Boolean).join('\n'))
+  assert.match(properties, /^org\.gradle\.jvmargs=-Xmx512m -XX:MaxMetaspaceSize=1g -Dfile\.encoding=UTF-8$/m)
+  assert.match(properties, /docs\.gradle\.org\/current\/userguide\/config_gradle\.html#sec:configuring_jvm_memory/)
+})
+
+test('the backup tests keep their rows in a table of their own name, so an app with a note table of its own still passes them', () => {
+  // Given the backup tests the wizard writes, on SQLite and on PostgreSQL
+  const dir = dirname(fileURLToPath(import.meta.url))
+  const tests = ['BackupRestoreTest.kt', 'PostgresBackupRestoreTest.kt'].map((file) => readFileSync(join(dir, 'backup', file), 'utf8'))
+
+  // When the tables their SQL names are read
+  const tables = tests.flatMap((text) => [...text.matchAll(/\b(?:FROM|INTO|UPDATE|JOIN|ON|TABLE(?:\s+IF(?:\s+NOT)?\s+EXISTS)?)\s+(\w+)/gi)].map((match) => match[1].toLowerCase()))
+
+  // Then none is note, the name the scaffold check's migration, as an app's, gives its own table, and the tests' is backup_test_note
+  assert.ok(!tables.includes('note'), tables.join(' '))
+  assert.ok(tables.includes('backup_test_note'), tables.join(' '))
+})
+
 test('the backend-dev reference shows the OpenAPI build block, properties and test the wizard writes, word for word', () => {
   // Given the OpenAPI reference and what the wizard writes for an app in com.acme.shop on PostgreSQL
   const reference = readFileSync(join(dirname(fileURLToPath(import.meta.url)), 'skills/backend-dev/references/openapi.md'), 'utf8')

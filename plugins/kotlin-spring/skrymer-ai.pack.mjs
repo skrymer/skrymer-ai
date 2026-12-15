@@ -1323,6 +1323,7 @@ function createSteps({ name, database, group, properties = {}, localApi }, { wit
     // Setup writes the compose files for the whole stack, which it does only while the project has none of its own.
     { name: 'Remove the download, and Initializr’s compose file for setup’s', run: ['rm', '-f', DOWNLOAD, 'compose.yaml', 'HELP.md'] },
     { name: 'Add detekt, Konsist, jOOQ’s code generation and build info to the build', edit: 'build.gradle.kts', change: (text) => withWorkflowBuild(text, { database, pkg: appPackage(name, group) }) },
+    { name: 'Give the Gradle daemon the memory its builds take: gradle.properties', write: 'gradle.properties', content: () => GRADLE_PROPERTIES },
     { name: 'Load the monitoring defaults, and pass main’s arguments on', edit: source('main', 'Application.kt'), change: withDefaults },
     { name: 'Say what the context test checks', edit: source('test', 'ApplicationTests.kt'), change: withContextComment },
     ...(dependencyOf(database).app
@@ -1975,6 +1976,20 @@ export function withContextComment(text) {
   return text.replace(empty, 'fun contextLoads() {\n\t\t// Starting the context, on the test database, is the check.\n\t}')
 }
 
+
+/**
+ * The Gradle daemon's memory. Its metaspace grows by 20 to 30 MiB with each build running jOOQ's
+ * generation or the tests, and in the scaffold check's CI a build failed past 340 MiB of the default
+ * 384. A day of `just check` runs is as many builds. Setting `org.gradle.jvmargs` replaces the
+ * defaults, so the heap keeps its default 512 MiB, which no build ran short of, and only metaspace is
+ * raised; the Kotlin daemon, which takes these when its own are unset, gets no more heap either.
+ */
+const GRADLE_PROPERTIES = `# The Gradle daemon's memory. Its metaspace grows with each build that runs jOOQ's code generation or the tests,
+# and past the default 384 MiB a build fails. These keep the default heap and raise only metaspace; they replace
+# the defaults, -Xmx512m and -XX:MaxMetaspaceSize=384m:
+# https://docs.gradle.org/current/userguide/config_gradle.html#sec:configuring_jvm_memory
+org.gradle.jvmargs=-Xmx512m -XX:MaxMetaspaceSize=1g -Dfile.encoding=UTF-8
+`
 
 /**
  * The build's part writing the OpenAPI document (ADR 0040): the test task names the committed file to
