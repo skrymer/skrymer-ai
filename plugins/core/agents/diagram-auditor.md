@@ -22,6 +22,14 @@ claims to draw, as it stands at the commit. Read anything else you want.
    stale because of an earlier change. Find the file:line that makes it true, or show that none
    does: a node with no code behind it, an edge the code doesn't make, an order the code runs
    differently, a label that names the old thing.
+   A doc may state the notation its diagrams follow; judge each claim as that notation means it.
+   core's architecture doc marks what isn't built: "An element, relationship or description with
+   no code behind it yet carries "(planned)" in its label: after a name or a relationship's label
+   it marks the whole element or relationship, and inside a description only the phrase it
+   follows." So a "(planned)" with no code behind what it marks holds. One with code behind it
+   now is a stale claim, and the marker comes off. A node or edge with no code and no marker is
+   stale. A person, or an external system, has no code of its own: the code behind it is what
+   serves the person or calls the system.
 4. Then look the other way, from the diff: each module, service, step or flow the change adds or
    renames that sits at the level one of the diagrams draws, and that no diagram shows.
 
@@ -32,7 +40,9 @@ One row per diagram, in the docs' order:
 - **CURRENT**: every claim holds. Cite the file:line for the claims that a change could most
   easily make false.
 - **STALE**: a claim no longer holds. Name each one: what the diagram says, what the code does,
-  with file:line on both sides.
+  with file:line on both sides. For a "(planned)" element the code now builds, cite the code and
+  say to take the marker off; for an unmarked element with no code, say to mark it "(planned)"
+  or remove it.
 
 Then a **MISSING** tail: one row per thing the change added that no diagram draws, with the
 diagram it belongs in and why it sits at that diagram's level. Leave out what sits below every
