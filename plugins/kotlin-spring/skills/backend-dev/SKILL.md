@@ -260,6 +260,10 @@ unless the test reports it skipped that check (no `origin/main`, other locations
 - **`src/test/resources/application.yml` shadows main entirely** in `@SpringBootTest`. It
   does not merge, so a new main-only key must be restated there or every context fails to
   load.
+- **`SpringApplicationBuilder.properties(…)` sets default properties, which every config file
+  outranks**, so `.properties("server.port=0")` loses to `application.properties`' port. A test's
+  override goes in as an argument (`.run("--server.port=0")`) or a file the test classpath imports:
+  an imported file outranks its importer, but not `config/` or profile-specific files.
 - **A test reading a repo file through `java.io.File` is invisible to Gradle.** Without an
   `inputs.file` on the test task, editing only that file leaves `:test` UP-TO-DATE and the
   test silently never runs.

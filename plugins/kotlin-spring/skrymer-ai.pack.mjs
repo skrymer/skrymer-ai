@@ -1402,14 +1402,21 @@ const MCP_TESTS = ['LocalMcpClient.kt', 'McpEndpointGuardsTest.kt', 'McpSessions
 const TEST_TOKENS = 'test-local-api.properties'
 
 /**
+ * Why application.properties imports the local API's test file: its tokens, and the free port that
+ * outranks the fixed one only as an import, and only this file's (`config/` and profile files win).
+ */
+const TEST_TOKENS_COMMENT = `# ${TEST_TOKENS}, only on the test classpath too, gives the tests the local API's tokens and a free
+# port: imported, it outranks the fixed server.port here, though not classpath:/config/ or a profile's file.`
+
+/**
  * [text], application.properties, with the local API's tokens file imported beside the tests' data
  * directory, both optional, so only the test classpath brings them.
  */
 const withTestTokens = (text) => {
   const imports = /^spring\.config\.import=(.*)$/m
   return imports.test(text)
-    ? text.replace(imports, (_line, list) => `spring.config.import=${list},optional:classpath:${TEST_TOKENS}`)
-    : `${text.trimEnd()}\nspring.config.import=optional:classpath:${TEST_TOKENS}\n`
+    ? text.replace(imports, (_line, list) => `${TEST_TOKENS_COMMENT}\nspring.config.import=${list},optional:classpath:${TEST_TOKENS}`)
+    : `${text.trimEnd()}\n${TEST_TOKENS_COMMENT}\nspring.config.import=optional:classpath:${TEST_TOKENS}\n`
 }
 
 /**

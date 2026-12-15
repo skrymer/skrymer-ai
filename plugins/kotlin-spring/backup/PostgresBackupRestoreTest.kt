@@ -582,7 +582,6 @@ class PostgresBackupRestoreTest {
     private fun newerApp(): ConfigurableApplicationContext =
         SpringApplicationBuilder(Application::class.java)
             .run(
-                "--server.port=0",
                 "--app.data-dir=build/test-data/pg-backup-${UUID.randomUUID()}",
                 "--spring.flyway.locations=classpath:db/migration,classpath:backup-test/migration",
             )
