@@ -1139,6 +1139,103 @@ test('the local API takes its tokens from the environment alone, and only the de
   assert.match(dev, /^app\.local-api\.allowed-origins=app:\/\/app,http:\/\/localhost:5173$/m)
 })
 
+/** The pack's root, where its templates sit in a folder each, beside its evals. */
+const PACK_ROOT = dirname(fileURLToPath(import.meta.url))
+
+/** Every Kotlin template of the pack, by its path in the pack, the evals' scaffolds left out. */
+const kotlinTemplates = () =>
+  readdirSync(PACK_ROOT, { withFileTypes: true }).filter((entry) => entry.isDirectory() && entry.name !== 'evals')
+    .flatMap(({ name }) => readdirSync(join(PACK_ROOT, name), { recursive: true }).filter((file) => file.endsWith('.kt')).map((file) => join(name, file)))
+
+/**
+ * The string literals in the Kotlin [text] that name Spring's server.port, each with what it
+ * interpolates (`${…}`) taken out first, so a PostgreSQL server's own `${server.port}` is no mention,
+ * nor is local.server.port, the port a started app reports.
+ */
+const serverPortMentions = (text) =>
+  [...text.matchAll(/"((?:[^"\\\n]|\\.)*)"/g)].map(([, literal]) => literal.replace(/\$\{[^}]*\}/g, '')).filter((literal) => /(?<![\w.])server\.port/.test(literal))
+
+/** The answers of a backend with a local API on each embedded database, and of one with none. */
+const PORT_SCENARIOS = [
+  ...['sqlite', 'embedded-postgres'].map((database) => ({ name: 'shop', database, group: 'dev.skrymer', localApi: LOCAL_API, properties: { 'server.port': 47123 } })),
+  ...['sqlite', 'embedded-postgres', 'postgres'].map((database) => ({ name: 'shop', database, group: 'dev.skrymer' })),
+]
+
+test('only the local API\'s test file gives the app in the tests a free port, the data directory\'s file naming none', () => {
+  // Given a backend with a local API on each embedded database, and one with none on each database
+  const written = (answers) => Object.fromEntries(pack.create.steps(answers).filter((step) => step.write).map((step) => [step.write, step.content()]))
+
+  // When the wizard writes their files
+  const [sqlite, postgres, ...withoutLocalApi] = PORT_SCENARIOS.map(written)
+
+  // Then the local API's test file, which application.properties imports beside the data directory's, asks for a free port, and the data directory's file names no port
+  for (const files of [sqlite, postgres]) {
+    assert.match(files['src/test/resources/test-local-api.properties'], /^server\.port=0$/m)
+    assert.doesNotMatch(files['src/test/resources/test-data.properties'], /server\.port/)
+  }
+  // And a backend with no local API, which holds no fixed port while it runs, gets no file setting one
+  for (const files of withoutLocalApi) assert.deepEqual(Object.entries(files).filter(([, text]) => /^server\.port=/m.test(text)).map(([file]) => file), [])
+})
+
+test('no config/ or profile-specific properties file a template writes sets server.port, which would outrank the free port the tests import', () => {
+  // Given every backend the port scenarios cover
+  const outranking = /(?:^|\/)config\/application[^/]*\.properties$|(?:^|\/)application-[^/]+\.properties$/
+
+  // When the files the wizard writes that outrank application.properties' imports are read
+  const files = PORT_SCENARIOS.flatMap((answers) => pack.create.steps(answers).filter((step) => outranking.test(step.write ?? '')).map((step) => [step.write, step.content()]))
+
+  // Then the dev profile's file is among them, and none sets server.port
+  assert.ok(files.some(([file]) => file.endsWith('config/application-dev.properties')))
+  assert.deepEqual(files.filter(([, text]) => /^\s*server\.port\s*[=:]/m.test(text)).map(([file]) => file), [])
+})
+
+test('a server.port mention is found in any string literal, a nested call\'s or a variable\'s, but not in an interpolation or local.server.port', () => {
+  // Given Kotlin setting the port as a default in a nested call, through a variable, and as an argument, and Kotlin only reading ports
+  const setting = ['.properties(listOf("server.port=0").joinToString())', 'val port = "server.port=0"\nbuilder.properties(port)', '.properties(mapOf("server.port" to 0))', '.run("--server.port=0")']
+  const reading = ['getRequiredProperty("local.server.port", Int::class.java)', '"--port=${server.port}"', 'Socket().connect(InetSocketAddress(other, server.port))']
+
+  // When each is searched
+  const found = (texts) => texts.map(serverPortMentions)
+
+  // Then every setting is found, and no read is
+  assert.deepEqual(found(setting), [['server.port=0'], ['server.port=0'], ['server.port'], ['--server.port=0']])
+  assert.deepEqual(found(reading), [[], [], []])
+})
+
+test('the Kotlin templates name server.port only where a test needs it: the local API\'s tests get their free port from a file, and only tests written without a local API pass it as an argument', () => {
+  // Given every Kotlin template of the pack
+  const templates = kotlinTemplates()
+
+  // When each is searched for string literals naming server.port
+  const mentions = templates.flatMap((file) => serverPortMentions(readFileSync(join(PACK_ROOT, file), 'utf8')).map((literal) => [file, literal]))
+
+  // Then the embedded PostgreSQL's tests, written with or without a local API, pass a free port as an argument, the local API's test reads the configured one to hold it and names the rule when it is broken, and nothing else names it
+  assert.ok(templates.length > 0)
+  assert.deepEqual(mentions.sort(), [
+    ['embedded-postgres/ClusterUpgradeTest.kt', '--server.port=0'],
+    ['embedded-postgres/EmbeddedPostgresContextTest.kt', '--server.port=0'],
+    ['embedded-postgres/EmbeddedPostgresContextTest.kt', '--server.port=0'],
+    ['embedded-postgres/EmbeddedPostgresContextTest.kt', '--server.port=0'],
+    ['local-api/LocalApiEnvironmentTest.kt', 'server.port'],
+    ['local-api/LocalApiEnvironmentTest.kt', 'the tests bound the configured port $configured; server.port=0 must outrank it'],
+  ])
+})
+
+test('the local API\'s port test holds Spring Boot\'s default port when application.properties sets none, or one it can\'t resolve, rather than failing', () => {
+  // Given a backend with a local API whose stack sets no application properties, so no server.port
+  const steps = pack.create.steps({ name: 'shop', database: 'sqlite', group: 'dev.skrymer', localApi: LOCAL_API })
+
+  // When the wizard writes the local API's environment test and edits application.properties
+  const test_ = steps.find((step) => step.write?.endsWith('localapi/LocalApiEnvironmentTest.kt')).content()
+  const edited = steps.filter((step) => step.edit === 'src/main/resources/application.properties').reduce((text, step) => step.change(text), 'spring.application.name=shop\n')
+
+  // Then application.properties sets no port, and the test resolves what it can of server.port and falls back to 8080 for the rest, with no throw on a port it can't read
+  assert.doesNotMatch(edited, /^server\.port=/m)
+  assert.match(test_, /^private const val SPRING_DEFAULT_PORT = 8080$/m)
+  assert.match(test_, /\.getProperty\("server\.port"\)\n\s*\?\.let\(StandardEnvironment\(\)::resolvePlaceholders\)\?\.trim\(\)\?\.toIntOrNull\(\)\n\s*\?: SPRING_DEFAULT_PORT/)
+  assert.doesNotMatch(test_, /resolveRequiredPlaceholders|requireNotNull|error\(/)
+})
+
 test('the jar of a backend with a local API ships no dev profile, so no inherited profile can bring the dev tokens into a packaged app', () => {
   // Given a backend with a local API
   const steps = pack.create.steps({ name: 'shop', database: 'sqlite', group: 'dev.skrymer', localApi: LOCAL_API })
