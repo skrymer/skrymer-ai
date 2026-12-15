@@ -337,3 +337,19 @@ test('the check runs with Playwright told not to serve its report, so a failed s
   assert.equal(status, 0, out)
   assert.equal(readFileSync(join(dir, 'e2e', 'open.ran'), 'utf8'), 'never')
 })
+
+test('the check tells its commands they run in the sign-off, so a pack can hold the sign-off to what must be committed', () => {
+  // Given a web-e2e root whose check records what it is told
+  const record = ['node', '-e', "require('fs').writeFileSync('sign-off.ran', String(process.env.SKRYMER_AI_SIGN_OFF))"]
+  const dir = gitProject(
+    { '.claude/skrymer-ai.config.mjs': configOf(`{ stacks: { 'web-e2e': { roots: ['e2e'], check: [${JSON.stringify(record)}] } } }`), '.gitignore': '*.ran\n', 'e2e/playwright.config.ts': '' },
+    { 'e2e/cart.spec.ts': "test('cart', () => {})\n" }
+  )
+
+  // When the check runs
+  const { status, out } = runScript(SCRIPT, dir, ['check'])
+
+  // Then its commands ran with SKRYMER_AI_SIGN_OFF set
+  assert.equal(status, 0, out)
+  assert.equal(readFileSync(join(dir, 'e2e', 'sign-off.ran'), 'utf8'), '1')
+})

@@ -241,8 +241,10 @@ export async function mergeConfig(projectDir, pluginRoot, project, { missingRoot
         files.push({ ...rule, path: new RegExp(`^${rootPrefix(root)}(?:${rule.path.source})`) })
       }
       tdd.push(...under(fragment.tdd?.files))
+      // What a pack's root-dependent parts read: the root's own files.
+      const read = readIn(join(projectDir, root))
       const ignore = fragment.tdd?.ignore
-      tddIgnore.push(...under(typeof ignore === 'function' ? ignore(readIn(join(projectDir, root))) : ignore))
+      tddIgnore.push(...under(typeof ignore === 'function' ? ignore(read) : ignore))
       if (groups?.length) {
         const run = (group) => ({ ...group, run: group.run.map((command) => ours(command, stack.format)) })
         format.push({ root: trimRoot(root), tests: fragment.duplication?.tests ?? [], groups: groups.map(run) })
@@ -261,8 +263,13 @@ export async function mergeConfig(projectDir, pluginRoot, project, { missingRoot
         mutation.push({ ...engine, run: ours(engine.run, stack.mutation?.run), pack, root: trimRoot(root), notes, source: under(engine.source), tests: under(fragment.duplication?.tests) })
       }
       if (checks) verify.push({ pack, root: trimRoot(root), ...checks })
-      if (build?.length) check.push({ pack, root: trimRoot(root), run: build.map((command) => ours(command, stack.check)) })
-      const hook = typeof linted === 'function' ? linted(readIn(join(projectDir, root))) : linted
+      // A pack's check may depend on the root, such as kotlin-spring's regenerating jOOQ where the build
+      // generates it. It is worked out when first read, so the hooks loading the config read no build file.
+      check.push(() => {
+        const commands = typeof build === 'function' ? build(read) : build
+        return commands?.length ? [{ pack, root: trimRoot(root), run: commands.map((command) => ours(command, stack.check)) }] : []
+      })
+      const hook = typeof linted === 'function' ? linted(read) : linted
       if (hook?.length) {
         // Only the pre-commit hook reads a root's lint, so whether it runs lint-staged is looked up then.
         const run = chain && stack.lint === undefined ? () => chain.lint(hook) : () => hook
@@ -318,7 +325,11 @@ export async function mergeConfig(projectDir, pluginRoot, project, { missingRoot
   if (errors.length) return { errors }
   // Two packs on one toolchain bring the same pattern; one copy of each is enough.
   const uniqueCommands = testCommands.filter((pattern, i) => testCommands.findIndex((other) => String(other) === String(pattern)) === i)
-  return { config: { stacks, skills: { files, prompts }, tdd: { files: tdd, ignore: tddIgnore, prototypes, testCommands: uniqueCommands }, format, duplication, migrations, mutation, verify, check, lint, test, signOff, tracker, domain, report, contextErrors } }
+  // Each root's check is worked out once, when first read.
+  let checks
+  const config = { stacks, skills: { files, prompts }, tdd: { files: tdd, ignore: tddIgnore, prototypes, testCommands: uniqueCommands }, format, duplication, migrations, mutation, verify, lint, test, signOff, tracker, domain, report, contextErrors }
+  Object.defineProperty(config, 'check', { enumerable: true, get: () => (checks ??= check.flatMap((root) => root())) })
+  return { config }
 }
 
 /** The skills the file [rules] require before writing any of [files], each named once. */

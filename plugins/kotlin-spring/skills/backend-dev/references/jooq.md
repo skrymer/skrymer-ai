@@ -26,7 +26,7 @@ dependencies {
 
 // jOOQ's Kotlin is generated from the versioned migrations, which Flyway applies to a throwaway PostgreSQL
 // container of the image compose runs, into src/generated/jooq, which is committed: run generateJooqClasses after
-// a migration and commit what changes. CI regenerates it and fails on a difference (skrymer-ai ADR 0030).
+// a migration and commit what changes. The check and CI regenerate it and fail on a difference (skrymer-ai ADR 0030).
 val jooqSources = layout.projectDirectory.dir("src/generated/jooq")
 
 jooq {
@@ -49,6 +49,19 @@ tasks.generateJooqClasses {
 	usingJavaConfig {
 		withName("org.jooq.codegen.KotlinGenerator")
 		generate.withKotlinNotNullRecordAttributes(true)
+	}
+	// jOOQ stamps each class with a hash of its whole configuration, which holds the codegen database's URL and
+	// this machine's paths: each run drops it, so the classes change only with the migrations (skrymer-ai ADR 0030).
+	val generated = jooqSources.asFile
+	doLast {
+		val hash = Regex(""",\n[ \t]*"configuration hash:[^"]*"(?=[,\n])""")
+		generated.walk().filter { it.isFile && it.extension == "kt" }.forEach { file ->
+			val text = file.readText()
+			val stable = text.replace(hash, "")
+			// A layout the pattern misses would bring the hash back silently, so it fails here instead.
+			if ("\"configuration hash:" in stable) throw GradleException("jOOQ's configuration hash is still in $file")
+			if (stable != text) file.writeText(stable)
+		}
 	}
 }
 
@@ -87,10 +100,20 @@ tasks.matching { it.name.startsWith("detekt") }.withType<SourceTask>().configure
   that password, `name = "app"`, `port = 3306` and `jdbc { schema = "jdbc:mysql"` (or
   `"jdbc:mariadb"`) and its `driverClassName`, and `schemas` and `outputSchemaToDefault` naming
   `app` instead of `public`. `/core:setup` names the image for the root's database.
-- **CI keeps the commit honest.** The job `/core:setup` writes runs `generateJooqClasses`, then fails
-  when `src/generated/jooq` differs from the commit, a new file included. `/core:setup --check`
-  flags it too: jOOQ stamps each generated class with the schema version it was generated at, and
-  check reports one behind the newest migration.
+- **Each run drops jOOQ's configuration hash.** jOOQ stamps every class with an MD5 of its whole
+  configuration, which holds the codegen database's URL (a container's random port, a free port, a
+  file's absolute path) and the output's absolute path, so the classes would change on every run
+  and every machine. The task's `doLast` removes that line, so they change only with the migrations. The
+  hash stays on, since jOOQ records the schema version only beside it.
+- **The check and CI keep the commit honest.** In a root that generates jOOQ, the pack's check,
+  which `just check` and the sign-off run, starts by regenerating: it fails when that changed,
+  added or deleted a file under `src/generated/jooq`, compared with what was there before, so
+  classes regenerated but not yet committed pass `just check`, with a warning listing them to
+  commit. The sign-off fails on them, since it signs off what CI will see. CI's job regenerates
+  first and fails when `src/generated/jooq` differs from the commit, a new file included, then
+  runs the check. `/core:setup --check` flags
+  it too, without Docker: jOOQ stamps each generated class with the schema version it was
+  generated at, and check reports one behind the newest migration.
 - **On SQLite** no container runs: the database is a file. The block below is what the wizard
   writes for SQLite. The plugin's `withoutContainer` connects to a throwaway file under `build/`,
   which each run empties first, and Flyway's SQLite support comes from `flyway-core`. jOOQ reads
@@ -112,7 +135,7 @@ dependencies {
 
 // jOOQ's Kotlin is generated from the versioned migrations, which Flyway applies to a throwaway SQLite
 // file under build/, with no container, into src/generated/jooq, which is committed: run generateJooqClasses after
-// a migration and commit what changes. CI regenerates it and fails on a difference (skrymer-ai ADR 0030).
+// a migration and commit what changes. The check and CI regenerate it and fail on a difference (skrymer-ai ADR 0030).
 val jooqSources = layout.projectDirectory.dir("src/generated/jooq")
 val codegenDatabase = layout.buildDirectory.file("jooq/codegen.db")
 
@@ -148,6 +171,19 @@ tasks.generateJooqClasses {
 	doFirst {
 		codegenFile.delete()
 		codegenFile.parentFile.mkdirs()
+	}
+	// jOOQ stamps each class with a hash of its whole configuration, which holds the codegen database's URL and
+	// this machine's paths: each run drops it, so the classes change only with the migrations (skrymer-ai ADR 0030).
+	val generated = jooqSources.asFile
+	doLast {
+		val hash = Regex(""",\n[ \t]*"configuration hash:[^"]*"(?=[,\n])""")
+		generated.walk().filter { it.isFile && it.extension == "kt" }.forEach { file ->
+			val text = file.readText()
+			val stable = text.replace(hash, "")
+			// A layout the pattern misses would bring the hash back silently, so it fails here instead.
+			if ("\"configuration hash:" in stable) throw GradleException("jOOQ's configuration hash is still in $file")
+			if (stable != text) file.writeText(stable)
+		}
 	}
 }
 
@@ -233,7 +269,7 @@ class ProductPersistence(private val dsl: DSLContext) : Products {
 
 Add the migration, run `./gradlew generateJooqClasses`, and commit what changes in
 `src/generated/jooq` with the migration and the code that uses it. Never write or edit a file
-under `src/generated/jooq` by hand: the next run deletes it, and CI fails on the difference.
+under `src/generated/jooq` by hand: the next run deletes it, and the check and CI fail on the difference.
 Where Docker can't run, the classes can't be regenerated, except on SQLite and embedded PostgreSQL, which need none. Write the migration and the code against
 the field jOOQ will generate (the column in upper snake case on its table, `PRODUCT.DISCONTINUED`),
 and say that `generateJooqClasses` still has to run and its output be committed.

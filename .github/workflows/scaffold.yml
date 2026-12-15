@@ -2,7 +2,8 @@ name: Scaffold
 
 # The new-project wizard builds each stack from an answers file, and the result must build, pass
 # its tests (Playwright included) and leave setup's check reporting only the architecture to choose
-# and its diagrams to draw.
+# and its diagrams to draw. A stack with a database then gets a first migration, generates jOOQ from
+# it and commits, and a fresh clone's drift steps must pass.
 # It runs when a change touches what scaffolds, on main once that change merges (which refreshes
 # the Gradle cache pull requests read), and weekly, since the scaffolders and the versions they
 # resolve move without any change here.

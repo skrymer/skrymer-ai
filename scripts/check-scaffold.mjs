@@ -9,6 +9,16 @@
  * as its CI does, and last `setup.mjs check`, which must report nothing but the architecture and the
  * diagrams the wizard leaves to `/core:architecture`.
  *
+ * A scaffold file's `migration` (`{ "sql": "create table …", "generate": ["./gradlew",
+ * "generateJooqClasses"], "generated": "src/generated/jooq" }`) adds the next versioned migration to
+ * each root whose pack keeps migrations, generates from it and commits, as a developer does. A fresh
+ * clone, at another path as CI's checkout is, then runs the root's steps that regenerate or compare
+ * what `generated` holds, from its CI job and its check: they must pass, since nothing changed. In
+ * the scaffold's own folder they would prove nothing: Gradle finds the task up to date and skips it.
+ * A root whose steps generate nothing, such as kotlin-spring on MongoDB, gets no migration. The
+ * commit holds the migration and the generated folder alone. setup's check runs before it, on the
+ * scaffold as the wizard left it, and again after it.
+ *
  * Under CI (`CI` set), each pack's own CI `run` steps go first in its root, through the root's
  * toolchain as setup's workflow runs them, such as Playwright's browser install with its system
  * packages, and its `run` steps after the check (`ciAfter`) follow the checks, such as the desktop
@@ -17,9 +27,9 @@
  */
 
 import { spawn } from 'node:child_process'
-import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
-import { dirname, join, resolve } from 'node:path'
+import { basename, dirname, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { RECORDED } from '../plugins/core/scripts/architecture-adr.mjs'
 import { DIAGRAMS_DOC } from '../plugins/core/scripts/architecture-doc.mjs'
@@ -30,6 +40,8 @@ import { TOOLCHAINS } from '../plugins/core/scripts/toolchains.mjs'
 const REPO = join(dirname(fileURLToPath(import.meta.url)), '..')
 const PLUGIN_ROOT = join(REPO, 'plugins/core')
 const WIZARD = process.env.SKRYMER_AI_WIZARD ?? join(REPO, 'bin/skrymer-ai')
+// What runs setup's check: core's, or a stand-in a test names.
+const SETUP = process.env.SKRYMER_AI_SETUP ?? join(PLUGIN_ROOT, 'scripts/setup.mjs')
 /** How much of a command's output is kept to name a failure: its tail, where the error is. */
 const TAIL = 64 * 1024
 
@@ -129,12 +141,12 @@ export function imageBuilds(workflow) {
 const scalarValue = (text) => (text.startsWith('"') ? JSON.parse(text) : text)
 
 /**
- * The commands [pack]'s CI job runs in [root] of [projectDir] around its checks: under CI, the `run`
- * steps its `ci` takes before them (`before`) and its `ciAfter` after them (`after`), as its toolchain
- * runs them; none otherwise.
+ * The commands [pack]'s CI job runs in [root] of [projectDir] around its checks: under CI, or with
+ * [ci], the `run` steps its `ci` takes before them (`before`) and its `ciAfter` after them (`after`),
+ * as its toolchain runs them; none otherwise.
  */
-async function stepsFor(pack, root, projectDir) {
-  if (!process.env.CI) return { before: [], after: [] }
+async function stepsFor(pack, root, projectDir, { ci = Boolean(process.env.CI) } = {}) {
+  if (!ci) return { before: [], after: [] }
   const fragment = await loadPack(packDir(PLUGIN_ROOT, pack))
   const chain = TOOLCHAINS[fragment.toolchain]?.at(root, join(projectDir, root), projectDir)
   const read = readIn(join(projectDir, root))
@@ -142,9 +154,88 @@ async function stepsFor(pack, root, projectDir) {
   return { before: runs(fragment.ci?.(root, read)), after: runs(fragment.ciAfter?.(root, read)) }
 }
 
+/**
+ * The steps among [commands] that regenerate what [generate] writes or compare [generated], the
+ * folder it writes: those naming its task (the last word of [generate]) or that folder.
+ */
+export const generationSteps = (commands, { generate, generated }) => commands.filter((command) => command.some((word) => word.includes(generate.at(-1)) || word.includes(generated)))
+
+/** The folder a versioned migration goes in, from [pack]'s migration globs, such as `db/migration` from `db/migration/**\/V*`; null when it keeps none. */
+export const migrationDir = (pack) => {
+  const glob = pack.migrations?.files?.[0]
+  return glob ? glob.split('/').filter((part, i, parts) => !parts.slice(0, i + 1).some((each) => /[*?[{]/.test(each))).join('/') : null
+}
+
+/**
+ * The name of a migration after those in [dir] and its subfolders, as the pack's `**` glob finds
+ * them, versions read as [pack] reads them: `V<n>__note.sql`, one past the newest's first part,
+ * since a version is never reused (the desktop stack's starts at V1).
+ */
+export const nextMigration = (pack, dir) => {
+  const names = readdirSync(dir, { recursive: true }).map((file) => basename(String(file)))
+  const newest = Math.max(0, ...names.map((name) => Number(pack.migrations.version?.(name)?.split('.')[0])).filter(Number.isInteger))
+  return `V${newest + 1}__note.sql`
+}
+
+/**
+ * Adds [migration]'s SQL as the next versioned migration of each root in [config] whose CI job or
+ * check regenerates or compares the generated folder (a root on MongoDB, or with no database, has
+ * none), generates from it and commits the migration and the generated folder alone; then, in a
+ * fresh clone of [projectDir], runs those steps. The annotations of what failed, empty when all passed.
+ */
+async function checkGeneration(migration, config, projectDir, stacks) {
+  const roots = []
+  for (const { pack, root, run: commands } of config.check) {
+    const fragment = await loadPack(packDir(PLUGIN_ROOT, pack))
+    const dir = migrationDir(fragment)
+    // CI's own steps run in the clone with or without CI set: they are what a push runs on a fresh checkout.
+    const { before, after } = await stepsFor(pack, root, projectDir, { ci: true })
+    const steps = generationSteps([...before, ...commands, ...after], migration)
+    if (dir && steps.length) roots.push({ pack, root, steps, dir, fragment })
+  }
+  if (!roots.length) return [annotation(stacks, 'the migration', 'no root generates from versioned migrations')]
+  const staged = []
+  for (const { pack, root, dir, fragment } of roots) {
+    const where = join(projectDir, root)
+    mkdirSync(join(where, dir), { recursive: true })
+    writeFileSync(join(where, dir, nextMigration(fragment, join(where, dir))), `${migration.sql}\n`)
+    process.stdout.write(`\n▶ ${pack} in ${root || '.'}: ${migration.generate.join(' ')}\n`)
+    if ((await run(migration.generate, where)).status !== 0) return [annotation(stacks, `${pack} in ${root || '.'}`, `${migration.generate.join(' ')} failed`)]
+    staged.push(...[dir, migration.generated].map((folder) => join(root, folder)).filter((folder) => existsSync(join(projectDir, folder))))
+  }
+  // The commit holds what a developer commits after a migration, and skips the hooks: what is checked
+  // is the generated classes, not the lint the checks already ran. It names its own author and signs
+  // nothing, so it commits on a machine with no git identity or a signing key.
+  const commit = ['git', '-c', 'user.name=Scaffold check', '-c', 'user.email=scaffold-check@users.noreply.github.com', '-c', 'commit.gpgsign=false', 'commit', '--quiet', '--no-verify', '--message', 'Add a migration, and the classes generated from it']
+  for (const command of [['git', 'add', '--all', '--', ...staged], commit]) {
+    if ((await run(command, projectDir)).status !== 0) return [annotation(stacks, 'the migration', `${command.join(' ')} failed`)]
+  }
+  const clone = mkdtempSync(join(tmpdir(), 'skrymer-ai-clone-'))
+  try {
+    if ((await run(['git', 'clone', '--quiet', projectDir, clone], tmpdir())).status !== 0) return [annotation(stacks, 'the clone', 'git clone failed')]
+    for (const { pack, root, steps } of roots) {
+      const where = `${pack} in ${root || '.'}, cloned`
+      for (const command of steps) {
+        process.stdout.write(`\n▶ ${where}: ${command.join(' ')}\n`)
+        if ((await run(command, join(clone, root))).status !== 0) return [annotation(stacks, where, `${command.join(' ')} failed`)]
+      }
+    }
+  } finally {
+    rmSync(clone, { recursive: true, force: true })
+  }
+  return []
+}
+
+/** setup's check in [projectDir]: the annotations of what it reports beyond what the wizard leaves to do. */
+async function setupCheck(projectDir, stacks) {
+  process.stdout.write('\n▶ setup.mjs check\n')
+  const check = await capture(['node', SETUP, 'check'], projectDir)
+  return setupProblems(check.status, check.output).map((problem) => annotation(stacks, 'setup check', problem))
+}
+
 /** Scaffolds what [scaffoldFile] describes in [projectDir] and checks it; returns the annotations of what failed, empty when all passed. */
 export async function checkScaffold(scaffoldFile, projectDir) {
-  const { answers, checks = [] } = JSON.parse(readFileSync(scaffoldFile, 'utf8'))
+  const { answers, checks = [], migration } = JSON.parse(readFileSync(scaffoldFile, 'utf8'))
   const { stacks } = answers
   const scratch = mkdtempSync(join(tmpdir(), 'skrymer-ai-scaffold-'))
   const answersFile = join(scratch, 'answers.json')
@@ -177,8 +268,11 @@ export async function checkScaffold(scaffoldFile, projectDir) {
     process.stdout.write(`\n▶ ${dir || '.'}: ${command}\n`)
     if ((await run(['sh', '-c', command], join(projectDir, dir))).status !== 0) return [annotation(stacks, `the image in ${dir || '.'}`, `${command} failed`)]
   }
-  const check = await capture(['node', join(PLUGIN_ROOT, 'scripts/setup.mjs'), 'check'], projectDir)
-  return setupProblems(check.status, check.output).map((problem) => annotation(stacks, 'setup check', problem))
+  // setup's check judges the scaffold as the wizard left it, and again once the migration is committed, as its jOOQ drift check reads the classes.
+  const problems = await setupCheck(projectDir, stacks)
+  if (problems.length || !migration) return problems
+  const failures = await checkGeneration(migration, config, projectDir, stacks)
+  return failures.length ? failures : setupCheck(projectDir, stacks)
 }
 
 if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {

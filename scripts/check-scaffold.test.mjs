@@ -1,27 +1,37 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { spawnSync } from 'node:child_process'
-import { chmodSync, writeFileSync } from 'node:fs'
+import { chmodSync, existsSync, mkdirSync, readdirSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { tempDir } from '../plugins/core/scripts/temp-dir.mjs'
-import { annotation, failedStep, imageBuilds, setupProblems } from './check-scaffold.mjs'
+import { annotation, failedStep, generationSteps, imageBuilds, migrationDir, nextMigration, setupProblems } from './check-scaffold.mjs'
 
 const SCRIPT = fileURLToPath(new URL('./check-scaffold.mjs', import.meta.url))
 
-/** Runs the script on answers naming [stacks], expecting [checks], with [wizard], a shell script standing in for skrymer-ai, under CI when [ci]. */
-function checkWith(stacks, wizard, checks = [], { ci = false } = {}) {
+/**
+ * Runs the script on answers naming [stacks], expecting [checks], with [wizard], a shell script
+ * standing in for skrymer-ai, under CI when [ci], adding [migration] when given, and with [setup],
+ * a module standing in for setup.mjs, when given; the result carries the project's folder.
+ */
+function checkWith(stacks, wizard, checks = [], { ci = false, migration, setup } = {}) {
   const dir = tempDir('check-scaffold-')
   const fake = join(dir, 'wizard')
   writeFileSync(fake, `#!/bin/sh\n${wizard}\n`)
   chmodSync(fake, 0o755)
-  writeFileSync(join(dir, 'a.json'), JSON.stringify({ answers: { name: 'shop', stacks }, checks }))
+  writeFileSync(join(dir, 'a.json'), JSON.stringify({ answers: { name: 'shop', stacks }, checks, ...(migration && { migration }) }))
   const project = join(dir, 'project')
   spawnSync('mkdir', [project])
-  const env = { ...process.env, SKRYMER_AI_WIZARD: fake }
+  // No global or system git config, as on a runner that set no identity.
+  writeFileSync(join(dir, 'gitconfig'), '')
+  const env = { ...process.env, SKRYMER_AI_WIZARD: fake, GIT_CONFIG_GLOBAL: join(dir, 'gitconfig'), GIT_CONFIG_NOSYSTEM: '1' }
   delete env.CI
   if (ci) env.CI = 'true'
-  return spawnSync('node', [SCRIPT, join(dir, 'a.json'), project], { encoding: 'utf8', env })
+  if (setup) {
+    writeFileSync(join(dir, 'setup.mjs'), setup)
+    env.SKRYMER_AI_SETUP = join(dir, 'setup.mjs')
+  }
+  return { ...spawnSync('node', [SCRIPT, join(dir, 'a.json'), project], { encoding: 'utf8', env }), project }
 }
 
 test('a scaffold step that fails fails the job, the annotation naming the stacks and the wizard\'s step', () => {
@@ -175,4 +185,162 @@ test('under CI, a pack\'s run steps after its check run once its checks pass, th
   assert.equal(ci.status, 1)
   assert.match(ci.stdout, /^::error title=desktop: desktop in app::pnpm package --prepackaged failed$/m)
   assert.doesNotMatch(local.stdout, /pnpm package/)
+})
+
+/** A setup.mjs whose check finds nothing, for a project the wizard set up: the fakes here aren't. */
+const SETUP_CLEAN = 'process.exitCode = 0\n'
+
+/** The scaffold file's migration: one table, generated with the jOOQ task into its committed folder. */
+const MIGRATION = { sql: 'create table note (id bigint primary key)', generate: ['./gradlew', 'generateJooqClasses'], generated: 'src/generated/jooq' }
+
+/**
+ * A wizard leaving a committed kotlin-spring root in api whose build generates jOOQ, with a V1
+ * migration of its own, as the desktop stack's API key table is, generated from as the wizard does,
+ * and a gradlew standing in for Gradle: its generateJooqClasses writes a class naming the migrations it finds, and
+ * the class carries [stamp], a shell word, as jOOQ's configuration hash did. Its build passes.
+ * [others] adds a kotlin-spring root per name with that build text.
+ */
+const jooqWizard = (stamp, { others = {} } = {}) => {
+  const gradlew = `#!/bin/sh
+[ "$1" = generateJooqClasses ] || exit 0
+rm -rf src/generated/jooq
+ls src/main/resources/db/migration/V* >/dev/null 2>&1 || exit 0
+mkdir -p src/generated/jooq && { echo "class Note // ${stamp}"; ls src/main/resources/db/migration; } > src/generated/jooq/Note.kt`
+  const config = `export default { stacks: { 'kotlin-spring': { roots: [${['api', ...Object.keys(others)].map((root) => `'${root}'`).join(', ')}] } } }`
+  // Each other root holds its build, a migration folder and a gradlew that passes.
+  const otherRoots = Object.entries(others).flatMap(([root, build]) => [
+    `mkdir -p ${root}/src/main/resources/db/migration`,
+    `printf '%s\\n' '${build}' > ${root}/build.gradle.kts`,
+    `printf '#!/bin/sh\\nexit 0\\n' > ${root}/gradlew && chmod +x ${root}/gradlew`,
+  ])
+  return [
+    `mkdir -p .claude api/src/main/resources/db/migration`,
+    ...otherRoots,
+    `echo 'create table api_key (id bigint primary key);' > api/src/main/resources/db/migration/V1__api_key.sql`,
+    `echo "${config}" > .claude/skrymer-ai.config.mjs`,
+    `printf 'plugins {\\n\\tid("org.springframework.boot")\\n\\tid("dev.monosoul.jooq-docker")\\n}\\n' > api/build.gradle.kts`,
+    `cat > api/gradlew <<'EOF'\n${gradlew}\nEOF`,
+    `chmod +x api/gradlew`,
+    `(cd api && ./gradlew generateJooqClasses)`,
+    `git init --quiet && git add --all && git -c user.name=t -c user.email=t@example.com commit --quiet --message start`,
+  ].join('\n')
+}
+
+test('the generation steps are the ones regenerating with the task or naming the folder it writes', () => {
+  // Given a root's commands: a build, the regeneration, a comparison of the folder, and a test run
+  const commands = [['./gradlew', 'build'], ['./gradlew', 'generateJooqClasses'], ['sh', '-c', 'git diff --exit-code -- "$0"', 'src/generated/jooq'], ['./gradlew', 'test']]
+
+  // When the generation steps are picked out
+  const steps = generationSteps(commands, MIGRATION)
+
+  // Then they are the regeneration and the comparison, in order
+  assert.deepEqual(steps, [commands[1], commands[2]])
+})
+
+test('a versioned migration goes in the folder before the first wildcard of the pack\'s migration glob', () => {
+  // Given packs keeping migrations under a glob, and one keeping none
+  // When each one's migration folder is read
+  // Then it is the glob's literal folder, and none for the pack without
+  assert.equal(migrationDir({ migrations: { files: ['src/main/resources/db/migration/**/V*'] } }), 'src/main/resources/db/migration')
+  assert.equal(migrationDir({}), null)
+})
+
+test('the scaffold\'s migration takes the version after the newest one the root has, in a subfolder too', () => {
+  // Given kotlin-spring's migration versions, and folders with no migration, with V1 and V1_1, with V2 beside a repeatable one, and with V4 in a subfolder
+  const pack = { migrations: { version: (name) => /^V(\d+(?:[._]\d+)*)__/.exec(name)?.[1].replace(/_/g, '.') ?? null } }
+  const folders = [[], ['V1__api_key.sql', 'V1_1__index.sql'], ['R__seed.sql', 'V2__x.sql', 'README.md'], ['V1__a.sql', 'billing/V4__invoice.sql']].map((files) => {
+    const dir = tempDir('migrations-')
+    for (const file of files) {
+      mkdirSync(join(dir, file, '..'), { recursive: true })
+      writeFileSync(join(dir, file), '')
+    }
+    return dir
+  })
+
+  // When the next migration is named for each
+  const names = folders.map((dir) => nextMigration(pack, dir))
+
+  // Then it is one past the newest's first part wherever it sits, never reusing a version
+  assert.deepEqual(names, ['V1__note.sql', 'V2__note.sql', 'V3__note.sql', 'V5__note.sql'])
+})
+
+test('a migration whose classes regenerate differently in a fresh clone fails the job at the step that compares them', () => {
+  // Given a root whose generated class carries its folder's path, as jOOQ's configuration hash did on SQLite: the same in one checkout, not in another
+  const wizard = jooqWizard('$(pwd)')
+
+  // When it is checked with a first migration
+  const result = checkWith(['kotlin-spring'], wizard, [], { migration: MIGRATION, setup: SETUP_CLEAN })
+
+  // Then the job fails in the clone, at a step comparing the generated folder
+  assert.match(result.stdout, /^::error title=kotlin-spring: kotlin-spring in api, cloned::.*src\/generated\/jooq failed$/m, result.stdout + result.stderr)
+})
+
+test('a migration whose classes regenerate the same in a fresh clone passes the clone\'s steps, and the migration and its classes are committed', () => {
+  // Given a root whose generated class is the same on every run
+  const wizard = jooqWizard('stable')
+
+  // When it is checked with a first migration
+  const result = checkWith(['kotlin-spring'], wizard, [], { migration: MIGRATION, setup: SETUP_CLEAN })
+
+  // Then the migration is committed with no git identity configured, no step in the clone fails, and the clone ran the regeneration
+  assert.doesNotMatch(result.stdout, /::error title=kotlin-spring: (?:the migration|the clone|kotlin-spring in api)/, result.stdout + result.stderr)
+  assert.match(result.stdout, /▶ kotlin-spring in api, cloned: .*generateJooqClasses/)
+})
+
+test('a root whose steps generate nothing gets no migration: kotlin-spring on MongoDB, or with no database', () => {
+  // Given the jOOQ root in api beside a kotlin-spring root on MongoDB and one with no database, each with a migration folder
+  const wizard = jooqWizard('stable', {
+    others: { mongo: 'dependencies { implementation("org.springframework.boot:spring-boot-starter-data-mongodb") }', plain: 'plugins { id("org.springframework.boot") }' },
+  })
+
+  // When it is checked with a migration
+  const result = checkWith(['kotlin-spring'], wizard, [], { migration: MIGRATION, setup: SETUP_CLEAN })
+
+  // Then only api gets the migration and regenerates, and neither other root does
+  assert.doesNotMatch(result.stdout, /::error title=kotlin-spring: (?:the migration|the clone|kotlin-spring in)/, result.stdout + result.stderr)
+  assert.match(result.stdout, /▶ kotlin-spring in api: \.\/gradlew generateJooqClasses/)
+  for (const root of ['mongo', 'plain']) {
+    assert.doesNotMatch(result.stdout, new RegExp(`▶ kotlin-spring in ${root}(?:, cloned)?: .*generateJooqClasses`))
+    assert.deepEqual(readdirSync(join(result.project, root, 'src/main/resources/db/migration')), [])
+  }
+})
+
+test('setup\'s check runs on the scaffold as the wizard left it, before the migration is added', () => {
+  // Given a root generating jOOQ
+  const wizard = jooqWizard('stable')
+
+  // When it is checked with a migration
+  const result = checkWith(['kotlin-spring'], wizard, [], { migration: MIGRATION, setup: SETUP_CLEAN })
+
+  // Then setup's check runs before the migration's generation, and again once it is committed
+  const lines = result.stdout.split('\n')
+  const setup = lines.flatMap((line, i) => (line.startsWith('▶ setup.mjs check') ? [i] : []))
+  const generation = lines.findIndex((line) => line.startsWith('▶ kotlin-spring in api: ./gradlew generateJooqClasses'))
+  assert.equal(setup.length, 2, result.stdout)
+  assert.ok(setup[0] < generation && generation < setup[1], result.stdout)
+})
+
+test('the migration\'s commit holds only the migration and the generated classes, not what else the tree holds', () => {
+  // Given a root generating jOOQ, and a file the wizard left uncommitted beside it
+  const wizard = `${jooqWizard('stable')}\necho stray > api/stray.txt`
+
+  // When it is checked with a migration
+  const result = checkWith(['kotlin-spring'], wizard, [], { migration: MIGRATION, setup: SETUP_CLEAN })
+
+  // Then the commit holds the migration and the class, and the stray file stays untracked
+  const shown = spawnSync('git', ['show', '--name-only', '--format=', 'HEAD'], { cwd: result.project, encoding: 'utf8' }).stdout.trim().split('\n')
+  assert.deepEqual(shown.sort(), ['api/src/generated/jooq/Note.kt', 'api/src/main/resources/db/migration/V2__note.sql'], result.stdout + result.stderr)
+  assert.ok(existsSync(join(result.project, 'api/stray.txt')))
+})
+
+test('a fresh scaffold setup\'s check finds drift in fails the job before any migration is added', () => {
+  // Given a root generating jOOQ, and setup's check reporting a file setup would create
+  const setup = "console.log('- CLAUDE.md: setup would create it.')\nprocess.exitCode = 1\n"
+
+  // When it is checked with a migration
+  const result = checkWith(['kotlin-spring'], jooqWizard('stable'), [], { migration: MIGRATION, setup })
+
+  // Then the job fails at setup's check, and no migration is generated
+  assert.match(result.stdout, /^::error title=kotlin-spring: setup check::CLAUDE\.md: setup would create it\.$/m, result.stdout)
+  assert.doesNotMatch(result.stdout, /▶ kotlin-spring in api: \.\/gradlew generateJooqClasses/)
 })
