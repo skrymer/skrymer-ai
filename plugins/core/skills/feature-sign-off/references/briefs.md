@@ -36,6 +36,7 @@ reads one from a file, for output too long to quote, such as the scope script's.
 | `results`, `head` | The verify results file and the commit its head file names (verdict auditor) |
 | `probes` | Each `MET (probe: …)` row the acceptance ledger returned, quoted, or none |
 | `memory` | The memory index's path, or none (retro miner) |
+| `usage` | `transcript.mjs run --pack <pack> <every transcript>`'s output, whole: rounds per gate, each agent's usage and timing, and the conductor's usage, or unavailable (retro miner) |
 | `docs` | The docs the plan names for the diagram auditor, from `signOff.diagrams` |
 | `language` | `language.mjs`'s output, whole (language judge) |
 | `epic` | How to read the epic: its file, `gh issue view <n>`, or none |

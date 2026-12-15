@@ -4,3 +4,5 @@ Transcript reports: {transcripts}
 The resolutions pack: {pack}
 Memory index: {memory}
 The design findings logs: {findings}
+The run's rounds per gate, each agent's usage and the conductor's usage:
+{usage}

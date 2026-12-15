@@ -221,7 +221,7 @@ test('the design reviewer’s brief takes a quality attributes section marked no
 test('the retro miner’s brief names the design findings logs, or none when the project has none yet', () => {
   // Given a branch with no design findings log
   const dir = project()
-  const slots = ['--slot', 'transcripts=report-adversary.txt', '--slot', 'pack=pack.md', '--slot', 'memory=none']
+  const slots = ['--slot', 'transcripts=report-adversary.txt', '--slot', 'pack=pack.md', '--slot', 'memory=none', '--slot', 'usage=unavailable']
 
   // When the retro miner's brief is rendered, before and after a branch's log is written
   const before = runScript(SCRIPT, dir, ['retro-miner', ...slots])
@@ -234,4 +234,20 @@ test('the retro miner’s brief names the design findings logs, or none when the
   assert.equal(after.status, 0, after.stderr)
   assert.equal(before.stdout.match(/^The design findings logs: (.+)$/m)?.[1], 'none')
   assert.equal(after.stdout.match(/^The design findings logs: (.+)$/m)?.[1], join(dir, 'docs', 'design-findings'))
+})
+
+test('the retro miner’s brief carries the run’s rounds and the conductor’s usage, which may be unavailable', () => {
+  // Given a branch and the run summary transcript.mjs printed
+  const dir = project()
+  writeFileSync(join(dir, 'run.txt'), '--- rounds per gate\ncode-reviewer: 2 rounds (findings 3, 2)\n--- conductor usage\nunavailable: no session transcript at /s.jsonl\n')
+  const slots = ['--slot', 'transcripts=report-adversary.txt', '--slot', 'pack=pack.md', '--slot', 'memory=none']
+
+  // When the retro miner's brief is rendered with the summary, and without it
+  const rendered = runScript(SCRIPT, dir, ['retro-miner', ...slots, '--slot-file', 'usage=run.txt'])
+  const without = runScript(SCRIPT, dir, ['retro-miner', ...slots])
+
+  // Then the brief carries the summary whole, and leaving it out stops the render
+  assert.equal(rendered.status, 0, rendered.stderr)
+  assert.match(rendered.stdout, /\nThe run's rounds per gate, each agent's usage and the conductor's usage:\n--- rounds per gate\ncode-reviewer: 2 rounds \(findings 3, 2\)\n--- conductor usage\nunavailable: no session transcript at \/s\.jsonl\n/)
+  assert.match(without.stdout, /^STOP: the retro-miner brief needs every slot filled \("none" when it has nothing\): usage\.\n$/)
 })

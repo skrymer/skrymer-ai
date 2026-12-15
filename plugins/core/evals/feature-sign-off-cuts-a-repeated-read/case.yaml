@@ -1,0 +1,4 @@
+schema_version: "1.1"
+name: feature-sign-off-cuts-a-repeated-read
+context:
+  scaffold_script: scaffold.sh

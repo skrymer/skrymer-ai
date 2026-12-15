@@ -29,6 +29,7 @@ import { parseArgs } from 'node:util'
 import { branchOf } from './branch.mjs'
 import { loadConfig, requiredSkills } from './config.mjs'
 import { LOGS } from './design-findings.mjs'
+import { LABELLED } from './labelled-agents.mjs'
 import { existingArchitectureAdr, unrecorded } from './architecture-adr.mjs'
 
 const SCRIPT = fileURLToPath(import.meta.url)
@@ -37,7 +38,6 @@ const TEMPLATES = join(PLUGIN_ROOT, 'skills', 'feature-sign-off', 'briefs')
 const PRINCIPLES = join(PLUGIN_ROOT, 'reference', 'design-principles.md')
 const OPENING = '_opening'
 const FROM_BRANCH = ['repo', 'checkout', 'base', 'commit', 'diff', 'principles', 'playbooks', 'qualities', 'findings']
-const LABELLED = ['blind-arbiter']
 
 /** The lockfiles a gate's diff leaves out: they change with every dependency and judge nothing. */
 const LOCKFILES = ['package-lock.json', 'pnpm-lock.yaml', 'yarn.lock', 'bun.lockb', 'gradle.lockfile', 'Cargo.lock', 'poetry.lock']

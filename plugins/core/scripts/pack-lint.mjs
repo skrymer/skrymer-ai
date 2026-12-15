@@ -7,7 +7,8 @@
  *
  * The pack holds two tables. **Sources**, `| agent | transcript | findings |`, has one row per
  * agent whose findings the pack carries, with its transcript and either the count of findings it
- * returned or, for a mutant triager, `survivors <path>`, its survivors file. **Resolutions**,
+ * returned or, for a mutant triager, `survivors <path>`, its survivors file. A re-run is a source
+ * of its own, named with its label (`code-reviewer-2`), so two sources never share a name. **Resolutions**,
  * `| id | agent | finding | remedy | resolution |`, has one row per finding and remedy; a finding
  * split into several remedies shares its id up to a dot (`CR-2.a`, `CR-2.b`).
  *
@@ -43,7 +44,10 @@ function main([path], projectDir) {
   const exists = (file) => existsSync(resolve(projectDir, file))
   const problems = []
 
+  const named = new Set()
   for (const { agent, transcript, findings } of sources) {
+    if (named.has(agent)) problems.push(`${agent}: two sources name this agent. A re-run's row names it with its label, ${agent}-2, ${agent}-3 and on.`)
+    named.add(agent)
     if (!exists(transcript)) problems.push(`${agent}: no transcript at ${transcript}.`)
     const mine = rows.filter((row) => row.agent === agent)
     const survivors = /^survivors\s+(\S+)$/.exec(findings)?.[1]
