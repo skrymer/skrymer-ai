@@ -43,7 +43,7 @@ springBoot { buildInfo() }
 const CHOSEN_ADR = '# Architecture\n\n## App profile\n\nCRUD over forms and tables.\n\n## Quality attributes\n\n- Latency: p95 under 300 ms.\n'
 
 /** An architecture doc whose System Context and Container diagrams are drawn, as `/core:architecture` leaves one. */
-const DRAWN_DIAGRAMS = '# Architecture\n\n## System Context\n\n```mermaid\nC4Context\n  Person(clerk, "Clerk")\n  System(acme, "Acme")\n  Rel(clerk, acme, "Uses")\n```\n\n## Containers\n\n```mermaid\nflowchart TD\n  clerk[Clerk] -->|HTTPS| api[API: Kotlin]\n```\n'
+const DRAWN_DIAGRAMS = '# Architecture\n\n## System Context\n\n```mermaid\nC4Context\n  Person(clerk, "Clerk")\n  System(acme, "Acme")\n  Rel(clerk, acme, "Issues invoices with")\n```\n\n## Containers\n\n```mermaid\nflowchart TD\n  clerk[Clerk] -->|Issues invoices with| api[API: Kotlin]\n```\n'
 
 /** The files of an architecture `/core:architecture` chose and drew: the ADR and the diagrams. */
 const CHOSEN = { 'docs/adr/0001-architecture.md': CHOSEN_ADR, 'docs/architecture.md': DRAWN_DIAGRAMS }
@@ -453,6 +453,76 @@ test('a project without one gets docs/architecture.md, its System Context and Co
   assert.match(doc.after, /^## Containers\n\n```mermaid\nC4Container\n[^`]*%% skrymer-ai:placeholder[^`]*```$/m)
   assert.ok(doc.after.includes(`title System Context of ${basename(repo)}`), doc.after)
   assert.ok(!doc.after.includes('{{'), doc.after)
+})
+
+/** The C4 relationships in [doc] that break its notation: a relationship with no person at either end and no protocol, or a label of a single word. */
+function relationshipsBreakingTheNotation(doc) {
+  const people = new Set([...doc.matchAll(/^\s*Person(?:_Ext)?\((\w+),/gm)].map(([, id]) => id))
+  const rels = [...doc.matchAll(/^\s*(?:Bi)?Rel(?:_[UDLR]|_Back)?\((\w+),\s*(\w+),\s*"([^"]*)"(?:,\s*"([^"]*)")?/gm)].map(([, from, to, label, protocol]) => ({ from, to, label, protocol }))
+  return rels.filter(({ from, to, label, protocol }) => (!people.has(from) && !people.has(to) && !protocol) || !label.includes(' ')).map(({ from, to }) => `${from}->${to}`)
+}
+
+test('the architecture doc asks a protocol only between containers and between systems, marks what isn\'t built as planned, and its placeholders follow it', () => {
+  // Given the doc setup writes for a project
+  const doc = diagramsDoc('acme')
+
+  // When its relationships are judged against its own notation
+  const breaking = relationshipsBreakingTheNotation(doc)
+
+  // Then the rule names C4's container rule and the workflow's own system rule apart, the planned marker is the doc's own rule, and no placeholder breaks either
+  assert.ok(doc.includes('every relationship between containers with its protocol, as [C4\'s notation](https://c4model.com/diagrams/notation) asks, and every relationship between software systems too; a person\'s relationship needs none'), doc)
+  assert.ok(doc.includes('An element, relationship or description with no code behind it yet carries "(planned)" in its label'), doc)
+  assert.ok(doc.includes('Rel('), doc)
+  assert.deepEqual(breaking, [])
+})
+
+test('the diagram auditor quotes the planned marker as the architecture doc states it, and the architecture skill reads the doc\'s rules from it', () => {
+  // Given the doc setup writes, the diagram auditor's definition and the architecture skill
+  const core = join(dirname(SETUP), '..')
+  const flat = (text) => text.replace(/\s+/g, ' ')
+  const auditor = flat(readFileSync(join(core, 'agents', 'diagram-auditor.md'), 'utf8'))
+  const skill = flat(readFileSync(join(core, 'skills', 'architecture', 'SKILL.md'), 'utf8'))
+
+  // When the doc's planned-marker sentence is cut out
+  const planned = /An element, relationship or description with no code behind it yet[^.]*\./.exec(flat(diagramsDoc('acme')))?.[0]
+
+  // Then the auditor holds it word for word, and the skill points at the reference rather than restating it
+  assert.ok(planned, 'the doc states no planned marker')
+  assert.ok(auditor.includes(planned), `the auditor drifted from: ${planned}`)
+  assert.ok(skill.includes('reference/architecture-diagrams.md'), 'the skill does not point at the reference')
+  assert.ok(!skill.includes(planned), 'the skill restates the planned marker')
+})
+
+test('a person at either end of a relationship needs no protocol, in every C4 relationship form, and a system pair without one breaks the notation', () => {
+  // Given a C4 diagram whose relationships take each form Mermaid has, a person at the source of one and at the target of another
+  const doc = [
+    'Person(clerk, "Clerk")',
+    'Container(api, "API", "Kotlin")',
+    'ContainerDb(db, "Database", "PostgreSQL")',
+    'System_Ext(stripe, "Stripe")',
+    'Rel_D(clerk, api, "Issues invoices with")',
+    'Rel_Back(api, clerk, "Emails receipts to")',
+    'Rel_L(api, db, "Reads and writes", "JDBC")',
+    'BiRel(api, stripe, "Syncs charges with")',
+    'Rel_U(api, stripe, "Charges")',
+  ].map((line) => `  ${line}`).join('\n')
+
+  // When its relationships are judged
+  const breaking = relationshipsBreakingTheNotation(doc)
+
+  // Then only the system pair without a protocol and the single-word label break it
+  assert.deepEqual(breaking, ['api->stripe', 'api->stripe'])
+})
+
+test('the drawn diagrams the setup tests use follow the notation', () => {
+  // Given the drawn architecture doc these tests adopt
+
+  // When its relationships are judged
+  const breaking = relationshipsBreakingTheNotation(DRAWN_DIAGRAMS)
+
+  // Then none breaks it, and the flowchart's edge says what the clerk does rather than only a protocol
+  assert.deepEqual(breaking, [])
+  assert.doesNotMatch(DRAWN_DIAGRAMS, /-->\|HTTPS\|/)
 })
 
 test('check reports placeholder diagrams with the grill that draws them, a diagram the doc lacks, and nothing once both are drawn', () => {

@@ -88,8 +88,11 @@ Grill in the conversation, never in plan mode: the session ends by writing the A
    - `## Containers` holds a `C4Container` block: each deployable or data store inside a
      `System_Boundary`, one per stack root, plus each database, queue or cache the build or compose
      file names, with the external systems and people from the context diagram.
-   - Every container names its technology (`Container(api, "API", "Kotlin, Spring Boot", "…")`),
-     and every relationship its protocol (`Rel(spa, api, "Calls", "JSON/HTTPS")`).
+   - Label them by the notation `<base>/../../reference/architecture-diagrams.md` states in its
+     second paragraph, which setup copied into the doc: read it before you draw. It covers the
+     technology on each container, which relationships name a protocol, labels more specific than
+     "Uses", and the "(planned)" marker on whatever has no code behind it yet, such as an
+     integration only the ADR names, with how to quote it in a `flowchart`.
    - Keep each diagram to about 10–12 elements, and split one that grows past that. Where
      `C4Container`'s fixed layout fights the diagram, draw it as a `flowchart TD` with the same
      elements and labels, external systems grouped apart.
