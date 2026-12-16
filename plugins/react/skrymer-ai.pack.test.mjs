@@ -9,7 +9,7 @@ import { isTddGated } from '../core/scripts/config.mjs'
 import { tempDir } from '../core/scripts/temp-dir.mjs'
 import { committed, regenerationStep } from '../core/scripts/regeneration.mjs'
 import kotlinSpring from '../kotlin-spring/skrymer-ai.pack.mjs'
-import pack, { API_CLIENT, HEY_API_VERSIONS, PNPM_MAJOR, openApiTsConfig, withApiProxy, withClientFormatIgnored, withClientLintIgnored, withGenerateScript, withPmOnFail, withPnpmPin, withReleaseAge, withTestProject, withTestScripts, withTestTypes } from './skrymer-ai.pack.mjs'
+import pack, { API_CLIENT, HEY_API_VERSIONS, PNPM_MAJOR, openApiTsConfig, withApiProxy, withClientFormatIgnored, withClientLintIgnored, withGenerateScript, withPmOnFail, withPnpmPin, withReleaseAge, withTestProject, withHandlersUnchecked, withTestScripts, withTestTypes } from './skrymer-ai.pack.mjs'
 
 /** A `read` over a root holding [files], a map of root-relative path to content. */
 const rootOf = (files) => (file) => files[file] ?? null
@@ -299,15 +299,40 @@ test('beside a backend that commits an OpenAPI document, the scaffold installs H
   assert.ok(runs.includes(`pnpm add --save-exact @tanstack/react-query@${HEY_API_VERSIONS['@tanstack/react-query']}`), runs.join('\n'))
   assert.ok(runs.includes(`pnpm add --save-dev --save-exact @hey-api/openapi-ts@${HEY_API_VERSIONS['@hey-api/openapi-ts']} typescript@${pack.create.pins.npm.typescript}`), runs.join('\n'))
   assert.equal(config.content(), openApiTsConfig('../backend/openapi.json'))
-  assert.deepEqual(steps.filter(({ edit }) => ['package.json', 'eslint.config.js', '.prettierignore'].includes(edit)).map(({ edit, change }) => [edit, change]).slice(-3), [
+  assert.deepEqual(steps.filter(({ edit }) => ['package.json', 'eslint.config.js', '.prettierignore', 'tsconfig.app.json'].includes(edit)).map(({ edit, change }) => [edit, change]).slice(-4), [
     ['package.json', withGenerateScript],
     ['eslint.config.js', withClientLintIgnored],
     ['.prettierignore', withClientFormatIgnored],
+    ['tsconfig.app.json', withHandlersUnchecked],
   ])
   // And once setup has applied, the client is generated from the document; a frontend without one gets none of it
   assert.deepEqual(pack.create.settled({ name: 'shop', api }), [{ name: 'Generate the API client from the OpenAPI document', run: ['pnpm', 'generate:api'] }])
   assert.deepEqual(pack.create.settled({ name: 'shop', api: { port: 8080 } }), [])
   assert.ok(!bare.some(({ write, run }) => write === 'openapi-ts.config.ts' || run?.some((word) => word.startsWith('@hey-api/'))))
+})
+
+test('the app\'s typecheck reaches the generated handlers only through code importing them, as 0.99.0 leaves locals unused in those of a document without operations', () => {
+  // Given shadcn's tsconfig.app.json, comments and all
+  const text = '{\n  "compilerOptions": {\n    /* Linting */\n    "noUnusedLocals": true\n  },\n  "include": ["src"]\n}\n'
+
+  // When the handlers are left out of its files, twice
+  const changed = withHandlersUnchecked(text)
+
+  // Then it excludes them once, the comment stays, and a tsconfig without the template's include stops the wizard
+  assert.match(changed, /"include": \["src"\],\n  "exclude": \["src\/api\/generated\/msw\.gen\.ts"\]\n\}/)
+  assert.match(changed, /\/\* Linting \*\//)
+  assert.equal(withHandlersUnchecked(changed), changed)
+  assert.throws(() => withHandlersUnchecked('{ "include": ["src", "test"] }'), /tsconfig\.app\.json/)
+  // And a tsconfig already excluding files gains the handlers in that list, not a second exclude its last key would override
+  const excluding = withHandlersUnchecked('{\n  "include": ["src"],\n  "exclude": ["src/**/*.stories.tsx"]\n}\n')
+  assert.equal(excluding.match(/"exclude"/g).length, 1)
+  assert.match(excluding, /"exclude": \["src\/\*\*\/\*\.stories\.tsx",\n    "src\/api\/generated\/msw\.gen\.ts"\n  \]/)
+  // And in JSONC, a list ending in a comma gains no second one, and one ending in a line comment keeps the entry out of it
+  const trailing = withHandlersUnchecked('{\n  "include": ["src"],\n  "exclude": [\n    "src/a.ts",\n  ]\n}\n')
+  const commented = withHandlersUnchecked('{\n  "include": ["src"],\n  "exclude": ["src/a.ts" // stories\n  ]\n}\n')
+  assert.doesNotMatch(trailing, /,\s*,/)
+  assert.match(trailing, /"src\/a\.ts",\n    "src\/api\/generated\/msw\.gen\.ts"\n  \]/)
+  assert.match(commented, /"src\/a\.ts", \/\/ stories\n    "src\/api\/generated\/msw\.gen\.ts"\n  \]/)
 })
 
 test('the scaffold\'s generated client is left to its generator by ESLint and Prettier, and its script runs openapi-ts', () => {
@@ -408,7 +433,7 @@ test('the theme-scale eval embeds the starter files word for word', () => {
 /** A root generating its API client: Hey API's config, the script and the client it wrote. */
 const GENERATING = {
   'openapi-ts.config.ts': openApiTsConfig('../backend/openapi.json'),
-  'package.json': JSON.stringify({ scripts: { 'generate:api': 'openapi-ts' }, dependencies: { react: '^19.0.0' } }),
+  'package.json': JSON.stringify({ scripts: { 'generate:api': 'openapi-ts' }, dependencies: { react: '^19.0.0' }, devDependencies: { msw: '3.0.10' } }),
   'src/api/generated/client.gen.ts': '// generated\n',
 }
 
@@ -441,7 +466,7 @@ test('the config\'s own output and input are read, not a plugin\'s, a quoted key
 
 test('a template literal built from code names no output or input, so the default folder is ignored, no document is read and a missing client is still reported', () => {
   // Given a generating root whose config builds its output and input in template literals, without its client
-  const config = 'const dir = "src"\nexport default { input: `${process.env.API}/openapi.json`, output: `${dir}/client` }\n'
+  const config = 'const dir = "src"\nexport default { input: `${process.env.API}/openapi.json`, output: `${dir}/client`, plugins: ["msw"] }\n'
   const files = { 'openapi-ts.config.ts': config, 'package.json': GENERATING['package.json'] }
 
   // When the TDD gate's ignores, the documents its check reads and setup's steps by hand are worked out
@@ -470,10 +495,60 @@ test('the check reads only a document in the repository, and only in a root that
   assert.deepEqual(unscripted, [])
 })
 
+test('a slash and star inside a config\'s string opens no comment, so a glob input hides neither the plugin nor the output', () => {
+  // Given a config whose input is a glob holding /*, with a block comment after the plugins and a URL holding //
+  const config = 'export default {\n  input: "../specs/*.json",\n  output: "src/client", // "msw" not here\n  plugins: ["https://x.example/a", "msw"], /* note */\n}\n'
+  const files = { 'openapi-ts.config.ts': config, 'package.json': GENERATING['package.json'], 'src/client/client.gen.ts': '' }
+
+  // When setup's steps are read
+  const steps = handOf(files, ['../specs/a.json'])
+
+  // Then the plugin is seen and the output read, so nothing is asked
+  assert.deepEqual(steps, [])
+})
+
+test('setup tells the msw plugin in backticks, and asks nothing of a plugin list built in code, which only running the config would tell', () => {
+  // Given configs naming the plugin in backticks, listing a variable, spreading one, and listing literals without the plugin
+  const configOf = (plugins) => `export default { input: "../backend/openapi.json", output: "src/api/generated", plugins: ${plugins} }\n`
+  const steps = (plugins) => handOf({ ...GENERATING, 'openapi-ts.config.ts': configOf(plugins) }, ['../backend/openapi.json']).map(({ path }) => path)
+
+  // When each one's steps by hand are read
+  const [backticks, variable, spread, literals] = ['["@hey-api/sdk", `msw`]', 'plugins', '[...base, "@hey-api/sdk"]', '["@hey-api/sdk"]'].map(steps)
+
+  // Then only the literal list without the plugin is asked to add it
+  assert.deepEqual([backticks, variable, spread], [[], [], []])
+  assert.deepEqual(literals, ['openapi-ts.config.ts'])
+})
+
+test('setup reports a generating root whose config generates no MSW handlers, or that lacks msw, and nothing for one with both', () => {
+  // Given a generating root whose config leaves the msw plugin out, one naming it only in a comment, one without msw installed, and one with both
+  const without = GENERATING['openapi-ts.config.ts'].replace(/^\s*"msw",\n/m, '')
+  const commented = without.replace('"@hey-api/sdk",', '"@hey-api/sdk", // "msw" later')
+  const manifest = JSON.stringify({ scripts: { 'generate:api': 'openapi-ts' }, devDependencies: { vitest: '5.1.2' } })
+  const documents = ['../backend/openapi.json']
+
+  // When each one's steps by hand are read
+  const [noPlugin, inComment, noMsw, ready] = [
+    handOf({ ...GENERATING, 'openapi-ts.config.ts': without }, documents),
+    handOf({ ...GENERATING, 'openapi-ts.config.ts': commented }, documents),
+    handOf({ ...GENERATING, 'package.json': manifest }, documents),
+    handOf(GENERATING, documents),
+  ]
+
+  // Then the first two are asked to add the plugin, the third to install msw at its pin, and the last for nothing
+  for (const steps of [noPlugin, inComment]) {
+    assert.deepEqual(steps.map(({ path }) => path), ['openapi-ts.config.ts'], JSON.stringify(steps))
+    assert.match(steps[0].todo, /add "msw" to its plugins[^]*msw\.gen\.ts[^]*without operations[^]*tsconfig\.app\.json[^]*references\/openapi-client\.md/)
+  }
+  assert.deepEqual(noMsw.map(({ path }) => path), ['package.json'])
+  assert.match(noMsw[0].todo, new RegExp(`pnpm add --save-dev --save-exact msw@${pack.create.pins.npm.msw}`))
+  assert.deepEqual(ready, [])
+})
+
 test('setup skips a root with Hey API\'s config but no package.json, and asks for the client of a root reading its document from a URL', () => {
   // Given a root with the config and no package.json, and a generating root reading its document from a URL, without its client
   const { 'package.json': _, ...noManifest } = GENERATING
-  const remote = { 'openapi-ts.config.ts': 'export default { input: "https://api.example.com/openapi.json" }\n', 'package.json': GENERATING['package.json'] }
+  const remote = { 'openapi-ts.config.ts': 'export default { input: "https://api.example.com/openapi.json", plugins: ["msw"] }\n', 'package.json': GENERATING['package.json'] }
 
   // When each one's steps by hand are read
   const [bare, fromUrl] = [handOf(noManifest, ['../backend/openapi.json']), handOf(remote, ['../backend/openapi.json'])]
@@ -483,7 +558,7 @@ test('setup skips a root with Hey API\'s config but no package.json, and asks fo
   assert.deepEqual(fromUrl, [{ path: API_CLIENT, todo: 'is missing, though openapi-ts.config.ts generates it: run pnpm generate:api and commit it.' }])
 })
 
-test('a root\'s Hey API config is read once however many of the pack\'s parts ask, and a root listing none is not probed for one', () => {
+test('a root\'s Hey API config is read once however many of the pack\'s parts ask, setup\'s steps among them, and a root listing none is not probed for one', () => {
   // Given a generating root whose reads are counted, and a root whose listing holds no Hey API config
   const reads = []
   const counted = (files) => (file) => (reads.push(file), files[file] ?? null)
@@ -496,6 +571,7 @@ test('a root\'s Hey API config is read once however many of the pack\'s parts as
     pack.check(read, CHECKED)
     pack.checkReads(read)
     pack.ciAfter('web', read, AFTER)
+    pack.hand({ read, files: read === bare ? ['package.json'] : Object.keys(GENERATING), check: [], mutation: null, documents: ['../backend/openapi.json'] })
   }
 
   // Then the generating root's config was read once, and no config was looked for in the bare root
@@ -547,13 +623,15 @@ test('a package.json that doesn\'t parse stops setup\'s report on a generating r
   assert.throws(hand, /package\.json is not valid JSON/)
 })
 
-test('Hey API is pinned exactly, and setup reports a root outside the line the skills are written for', () => {
+test('Hey API and MSW are pinned exactly, and setup reports a root outside the line the skills are written for', () => {
   // Given the pack's pins of the API client's generator and its query library, and the ranges it targets
   const generator = HEY_API_VERSIONS['@hey-api/openapi-ts']
 
   // When each is read
 
   // Then the generator is pinned to an exact pre-1.0 version, as Hey API asks, and setup's range is its own minor, which breaks below 1.0
+  assert.equal(pack.versions.msw, `^${pack.create.pins.npm.msw.split('.')[0]}`)
+  assert.equal(pack.versions.msw, '^3')
   assert.match(generator, /^0\.\d+\.\d+$/)
   assert.equal(pack.versions['@hey-api/openapi-ts'], `^${generator.split('.').slice(0, 2).join('.')}`)
   // And TanStack Query is pinned exactly too, on the v5 line the plugin generates for
@@ -587,11 +665,11 @@ test('the Hey API config reads the backend\'s committed document and generates t
   assert.match(config, new RegExp(`^\\s*input: "${input.replaceAll('.', '\\.')}",$`, 'm'))
   assert.match(config, /^\s*output: "src\/api\/generated",$/m)
   assert.equal(API_CLIENT, 'src/api/generated')
-  // And it generates the bundled fetch client, rejecting on a non-2xx, the SDK, and the query and mutation options, and no mocks yet
+  // And it generates the bundled fetch client, rejecting on a non-2xx, the SDK, the query and mutation options, and the MSW handlers the tests answer with
   assert.match(config, /\{ name: "@hey-api\/client-fetch", throwOnError: true \}/)
   assert.match(config, /"@hey-api\/sdk"/)
   assert.match(config, /\{ name: "@tanstack\/react-query", queryOptions: true, mutationOptions: true \}/)
-  assert.doesNotMatch(config, /msw/i)
+  assert.match(config, /^\s*"msw",$/m)
 })
 
 test('frontend-dev\'s reference holds the config, the setup line and the tests word for word', () => {
@@ -605,12 +683,28 @@ test('frontend-dev\'s reference holds the config, the setup line and the tests w
   assert.ok(reference.includes(openApiTsConfig('../backend/openapi.json')), 'the config drifted from openapi/openapi-ts.config.ts')
   for (const [name, version] of Object.entries(HEY_API_VERSIONS)) assert.ok(reference.includes(`${name}@${version}`), name)
   assert.match(reference, /client\.setConfig\(\{ baseUrl: location\.origin \}\)/)
+  // And files under test/, outside the app's tsconfig and its @/ alias, import the generated client by a relative path
+  assert.match(reference, /import \{ client \} from "\.\.\/src\/api\/generated\/client\.gen"/)
+  assert.match(reference, /from "\.\.\/\.\.\/\.\.\/src\/api\/generated\/msw\.gen"/)
   // And its tests answer a query and a mutation with a 4xx, and expect the error shown
-  assert.match(reference, /status: 4\d\d/)
+  assert.match(reference, /server\.use\(handle\w+\(\(\) => problem\(4\d\d\b/)
+  assert.match(reference, /^\s+handle\w+\(\(\) => problem\(4\d\d\b[^\n]*\)$/m)
   assert.match(reference, /useMutation\(\{\s*\.\.\.\w+Mutation\(\)/)
   assert.match(reference, /useQuery\(\w+Options\(\)\)/)
   // And a change refreshes the list by the generated key, which a hand-written one wouldn't match
   assert.match(reference, /invalidateQueries\(\{ queryKey: \w+QueryKey\(\) \}\)/)
+  // And its tests answer through the generated handlers, an error and a bodiless reply through a resolver, with no handler written by hand
+  assert.match(reference, /from "@\/api\/generated\/msw\.gen"/)
+  assert.match(reference, /server\.use\(handle\w+\(\{ body: \[/)
+  assert.match(reference, /export function problem\(status: number[^)]*\)[^{]*\{\s*return HttpResponse\.json\(/)
+  // And a mutation's handler answers its success only for the request the test expects, a 400 otherwise, never a fixed reply
+  assert.match(reference, /handle\w+\(\(\{ params \}\) =>\s*params\.id === "\d+" \? new HttpResponse\(null, \{ status: 204 \}\) : problem\(400\b/)
+  assert.match(reference, /handle\w+\(async \(\{ request \}\) => \{[^]*?await request\.json\(\)[^]*?problem\(400\b/)
+  assert.doesNotMatch(reference, /handle\w+\(\(\) => new HttpResponse\(/)
+  // And passthrough is banned for what it does: falls to the catch-all's 501, or without one to the network
+  assert.match(reference, /responseFallback: "passthrough"[^]{0,300}catch-all[^]{0,200}network/)
+  assert.doesNotMatch(reference, /\bhttp\.(?:get|post|put|patch|delete|all)\(/)
+  assert.match(reference, new RegExp(`msw@${pack.create.pins.npm.msw}`))
 })
 
 test('the generated client is no code written by hand, so neither the TDD gate, the duplication gate nor the mutation sweep judges it', () => {
@@ -735,6 +829,8 @@ test('setup reports a root beside a REST backend\'s OpenAPI document that genera
   assert.equal(steps.length, 1)
   assert.equal(steps[0].path, 'openapi-ts.config.ts')
   for (const part of ['../backend/openapi.json', '@hey-api/openapi-ts 0.99.0', 'generate:api', 'src/api/generated', 'references/openapi-client.md']) assert.ok(steps[0].todo.includes(part), part)
+  // And, in the same step, msw at its pin, the "msw" plugin and the handlers' exclude, so setting up by hand takes one round
+  for (const part of [`msw ${pack.create.pins.npm.msw}`, 'the "msw" plugin', 'src/api/generated/msw.gen.ts', 'tsconfig.app.json']) assert.ok(steps[0].todo.includes(part), part)
 })
 
 test('setup reports a generating root that lacks the script the check runs or the generated client, and nothing for one that has both', () => {
@@ -744,7 +840,7 @@ test('setup reports a generating root that lacks the script the check runs or th
   const documents = ['../backend/openapi.json']
 
   // When each one's steps by hand are read
-  const [script, client, ready, alone] = [handOf({ ...noScript, 'package.json': '{"scripts":{"test":"vitest run"}}' }, documents), handOf({ ...noClient, '../backend/openapi.json': '{}' }, documents), handOf(GENERATING, documents), handOf({ 'package.json': '{"scripts":{"test":"vitest run"}}' })]
+  const [script, client, ready, alone] = [handOf({ ...noScript, 'package.json': '{"scripts":{"test":"vitest run"},"devDependencies":{"msw":"3.0.10"}}' }, documents), handOf({ ...noClient, '../backend/openapi.json': '{}' }, documents), handOf(GENERATING, documents), handOf({ 'package.json': '{"scripts":{"test":"vitest run"}}' })]
 
   // Then the first is asked for the script, the second to generate and commit the client, and the others for nothing
   assert.deepEqual(script.map(({ path }) => path), ['package.json'])

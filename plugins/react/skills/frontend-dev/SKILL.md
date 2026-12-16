@@ -64,6 +64,17 @@ is the project's to change, and wins where the two differ. The rules below hold 
   `client.setConfig({ baseUrl: location.origin })`, or Node's `fetch` fails every request. After
   the document changes, run `pnpm generate:api` and commit the client with the code using it.
   Never edit the generated files.
+- **Tests answer through the MSW handlers generated from the same document.** Hey API's `"msw"`
+  plugin writes `msw.gen.ts` in `src/api/generated`: a config without it gets it, then
+  `pnpm generate:api`. It has a `handle<Operation>` per endpoint, its body typed by the document: the
+  baseline and each test's `server.use` override call them, `handleThings({ body: [] })` for an
+  empty list, and a resolver for an error, `handleThings(() => problem(503, "Down"))` through one
+  named helper, as no type checks an error's body. A mutation's resolver answers its success, a
+  bodiless 204 included (a handler given no body answers 501), only for the right `params` or
+  body, and `problem(400, …)` otherwise. Never mock `fetch`, nor write a handler with msw's `http`,
+  whose response is checked against nothing, but for the baseline's terminal catch-all and APIs
+  outside the document. An unhandled request fails (`onUnhandledFrame: "error"`, msw 3's name; it
+  ignores `onUnhandledRequest`).
 - **The client owns "today".** An endpoint that resolves a calendar day takes the user's local
   date from the client. The server's zone is not the user's.
 - **Doc comments are brief, present-tense and non-obvious**, and never a changelog. A JSDoc

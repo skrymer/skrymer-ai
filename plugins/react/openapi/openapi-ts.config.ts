@@ -10,5 +10,7 @@ export default defineConfig({
     { name: "@hey-api/client-fetch", throwOnError: true },
     "@hey-api/sdk",
     { name: "@tanstack/react-query", queryOptions: true, mutationOptions: true },
+    // The tests answer with the MSW handlers it generates in msw.gen.ts, each typed by the document.
+    "msw",
   ],
 })

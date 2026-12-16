@@ -140,10 +140,10 @@ export default {
     ...(mutation?.engine === 'stryker' && !namesStrykerConfig(mutation.run) ? strykerSteps(read, files) : []),
     ...apiClientSteps(read, documents),
   ],
-  // The skills' Hey API pages are written for its 0.99 line, which breaks below 1.0, and TanStack Query v5.
-  // Declared below the fragment, so read when asked.
+  // The skills' Hey API pages are written for its 0.99 line, which breaks below 1.0, TanStack Query v5,
+  // and msw 3, whose server options the generated handlers' tests start with. Declared below the fragment, so read when asked.
   get versions() {
-    return { '@hey-api/openapi-ts': `^${HEY_API_VERSIONS['@hey-api/openapi-ts'].split('.').slice(0, 2).join('.')}`, '@tanstack/react-query': '^5' }
+    return { '@hey-api/openapi-ts': `^${HEY_API_VERSIONS['@hey-api/openapi-ts'].split('.').slice(0, 2).join('.')}`, '@tanstack/react-query': '^5', msw: `^${CREATE_VERSIONS.msw.split('.')[0]}` }
   },
   upstreamSkills: [{ source: 'shadcn/ui', skill: 'shadcn', when: 'components.json' }],
   test: ['pnpm', 'exec', 'vitest', 'run', '-t', '{testPattern}', '--reporter=default', '--reporter=junit', '--outputFile.junit={report}'],
@@ -279,7 +279,8 @@ const apiClients = new WeakMap()
 /**
  * The Hey API config the root [read] reads holds, or undefined when it has none: its `file`, the
  * folder its `output` generates into, API_CLIENT when it names none the config spells out, and the
- * document its `input` reads, a path from the root, when it spells one out. [files], the root's own
+ * document its `input` reads, a path from the root, when it spells one out, and whether it generates
+ * MSW `handlers`. [files], the root's own
  * entries when known, spares a root listing no config the probe for each name it may have.
  */
 function apiClient(read, files) {
@@ -292,20 +293,20 @@ function parsedApiClient(read) {
   for (const file of API_CLIENT_CONFIGS) {
     const text = read(file)
     if (text === null) continue
-    const output = configPath(text, 'output')
-    return { file, output: output ? posix.normalize(output).replace(/\/$/, '') : API_CLIENT, input: configPath(text, 'input') }
+    const code = withoutComments(text)
+    const output = configPath(code, 'output')
+    return { file, output: output ? posix.normalize(output).replace(/\/$/, '') : API_CLIENT, input: configPath(code, 'input'), handlers: generatesHandlers(code) }
   }
   return undefined
 }
 
 /**
- * The path the config [text] gives its own [key], the shallowest one outside comments, so not a
+ * The path the config's [code], its comments blanked, gives its own [key], the shallowest one, so not a
  * plugin's: a string, or an object's own `path`, not one in an object nested inside it. Undefined
  * when the value is built in code, which only running the config would tell, a template literal
  * with a `${…}` in it among them.
  */
-function configPath(text, key) {
-  const code = text.replace(/\/\*[\s\S]*?\*\//g, '').replace(/(^|[^:"'`])\/\/.*$/gm, '$1')
+function configPath(code, key) {
   const keys = new RegExp(`["']?\\b${key}["']?\\s*:\\s*`, 'g')
   let best
   for (let match; (match = keys.exec(code)); ) {
@@ -325,6 +326,21 @@ function configPath(text, key) {
   const path = /["']?\bpath["']?\s*:\s*(["'`])([^"'`]+)["'`]/.exec(own)
   return path?.[1] === '`' && path[2].includes('${') ? undefined : path?.[2]
 }
+
+/**
+ * Whether the Hey API config's [code], its comments blanked, runs the msw plugin: names "msw" in a
+ * string, as a plugin or a plugin object's `name`. Undefined when its plugins are built in code, a
+ * variable or a spread, which only running the config would tell.
+ */
+function generatesHandlers(code) {
+  if (/["'`]msw["'`]/.test(code)) return true
+  const plugins = /["']?\bplugins["']?\s*:\s*(\[[^\]]*\]|[^,}\s]+)/.exec(code)?.[1]
+  return plugins && (!plugins.startsWith('[') || plugins.includes('...')) ? undefined : false
+}
+
+/** [text], code, with each comment blanked to spaces, its line breaks kept, and its strings, a `//` or `/*` in them included, kept whole. */
+const withoutComments = (text) =>
+  text.replace(/("(?:\\.|[^"\\\n])*"|'(?:\\.|[^'\\\n])*'|`(?:\\.|[^`\\])*`)|\/\*[\s\S]*?\*\/|\/\/[^\n]*/g, (match, string) => string ?? match.replace(/[^\n]/g, ' '))
 
 /** Whether [input], a config's input, is a relative path to a file, rather than a URL, an absolute path or nothing spelled out. */
 const isLocalPath = (input) => typeof input === 'string' && !/^[a-z][a-z\d+.-]*:/i.test(input) && !posix.isAbsolute(input)
@@ -363,7 +379,7 @@ function apiClientSteps(read, documents) {
     return [
       {
         path: 'openapi-ts.config.ts',
-        todo: `generate the API client from the backend's OpenAPI document, ${document}, rather than writing fetch calls by hand: install ${pins}, each exactly; add this config reading ${document}, a "${GENERATE_SCRIPT}" script running openapi-ts, and ${API_CLIENT} to ESLint's and Prettier's ignores; wrap the app in QueryClientProvider and point the tests' client at jsdom's page; then run pnpm ${GENERATE_SCRIPT} and commit ${API_CLIENT} (react's skills/frontend-dev/references/openapi-client.md has each).`,
+        todo: `generate the API client from the backend's OpenAPI document, ${document}, rather than writing fetch calls by hand: install ${pins}, each exactly, and msw ${CREATE_VERSIONS.msw} as a dev dependency; add this config reading ${document}, with the "msw" plugin that generates the tests' handlers, a "${GENERATE_SCRIPT}" script running openapi-ts, and ${API_CLIENT} to ESLint's and Prettier's ignores; while the document has no operations, exclude ${API_CLIENT}/msw.gen.ts in tsconfig.app.json; wrap the app in QueryClientProvider and point the tests' client at jsdom's page; then run pnpm ${GENERATE_SCRIPT} and commit ${API_CLIENT} (react's skills/frontend-dev/references/openapi-client.md has each).`,
       },
     ]
   }
@@ -374,8 +390,11 @@ function apiClientSteps(read, documents) {
   // Before a document beside the root is there, as in the wizard until the backend writes it, there is
   // nothing to generate from. A URL, an absolute path or an input built in code is no file to wait for.
   const waiting = isLocalPath(input) && read(input) === null
+  const hasMsw = typeof (pkg.devDependencies?.msw ?? pkg.dependencies?.msw) === 'string'
   return [
     ...(pkg.scripts?.[GENERATE_SCRIPT] ? [] : [{ path: 'package.json', todo: `add a "${GENERATE_SCRIPT}" script running openapi-ts: the react pack's check regenerates the API client ${file} generates with it.` }]),
+    ...(config.handlers !== false ? [] : [{ path: file, todo: `add "msw" to its plugins, so Hey API generates ${output}/msw.gen.ts, the MSW handlers typed by the document that the tests answer with, then run pnpm ${GENERATE_SCRIPT} and commit it. For a document without operations yet, 0.99.0 writes that file with unused locals: exclude it in tsconfig.app.json until a test imports it (react's skills/frontend-dev/references/openapi-client.md has the config, the exclude and the tests).` }]),
+    ...(hasMsw ? [] : [{ path: 'package.json', todo: `install msw, which the generated handlers and the tests' server run on: pnpm add --save-dev --save-exact msw@${CREATE_VERSIONS.msw}.` }]),
     ...(!waiting && read(`${output}/client.gen.ts`) === null ? [{ path: output, todo: `is missing, though ${file} generates it: run pnpm ${GENERATE_SCRIPT} and commit it.` }] : []),
   ]
 }
@@ -711,7 +730,32 @@ function apiClientCreateSteps(document) {
     { name: 'Add the script that generates the API client', edit: 'package.json', change: withGenerateScript },
     { name: 'Leave the generated API client out of ESLint', edit: 'eslint.config.js', change: withClientLintIgnored },
     { name: 'Leave the generated API client out of Prettier', edit: '.prettierignore', change: withClientFormatIgnored, absent: '' },
+    { name: 'Typecheck the generated MSW handlers through the code importing them', edit: 'tsconfig.app.json', change: withHandlersUnchecked },
   ]
+}
+
+/**
+ * [text], shadcn's tsconfig.app.json, excluding the generated MSW handlers from its files. Hey API 0.99.0
+ * generates them with unused locals for a document without operations, as the backend's first one is,
+ * which `noUnusedLocals` fails. An excluded file a test imports is still checked, by then with operations.
+ */
+export function withHandlersUnchecked(text) {
+  const handlers = `"${API_CLIENT}/msw.gen.ts"`
+  if (text.includes(handlers)) return text
+  const include = /"include": \["src"\]/
+  if (!include.test(text)) throw new Error('tsconfig.app.json has no "include": ["src"] to exclude the generated MSW handlers beside')
+  // A second "exclude" would lose to the last one, so an existing list gains the file instead.
+  // The entry goes on its own line, after any comment ending the list, with one comma after the last name.
+  const exclude = /("exclude":\s*\[)([^\]]*)\]/
+  if (exclude.test(text)) {
+    return text.replace(exclude, (_, open, names) => {
+      const blanked = withoutComments(names)
+      const last = blanked.trimEnd().length
+      const comma = last && blanked[last - 1] !== ',' ? ',' : ''
+      return `${open}${names.slice(0, last)}${comma}${names.slice(last).trimEnd()}\n    ${handlers}\n  ]`
+    })
+  }
+  return text.replace(include, `$&,\n  "exclude": [${handlers}]`)
 }
 
 /** [text], package.json, with the script that generates the API client. */
