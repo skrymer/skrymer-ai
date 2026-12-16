@@ -336,8 +336,12 @@ export default {
   lint: [['./gradlew', 'detekt']],
   // The job's mise step installs the JDK the mise config pins; setup-gradle installs none, and caches Gradle's.
   // The job then runs the check, whose regeneration compares with the tree it found, here the commit, so
-  // it fails on drift from what is committed with no Gradle run of CI's own (ADR 0030, ADR 0040).
+  // it fails on drift from what is committed with no Gradle run of CI's own before it (ADR 0030, ADR 0040).
   ci: () => [{ uses: 'gradle/actions/setup-gradle' }],
+  // After the check, what it regenerated is compared with the commit again, so a check a project names
+  // itself, which may regenerate nothing, is guarded too: jOOQ's task, which the pack's check left up to
+  // date, and the document, which any check running the tests writes.
+  ciAfter: (root, read) => [...(rootGeneratesJooq(read) ? JOOQ_DRIFT : []), ...(rootDocumentsApi(read) ? [committed(OPENAPI_DOCUMENT, 'Fail when the committed OpenAPI document differs from what the tests wrote')] : [])],
   // A root on a relational database fetches every branch, so its migration test finds origin's
   // default branch and applies the migrations databases have already applied before its own.
   ciCheckout: (read) => (flywayDatabase(rootBuildText(read)) ? { 'fetch-depth': 0 } : undefined),
@@ -1618,9 +1622,11 @@ const rootGeneratesJooq = (read) => generatesJooq(rootBuildText(read))
  * fails when that changed, added or deleted a file, naming each, and saying it is not what [source].
  * It compares with the tree it found, not the commit, so what was regenerated but not yet committed
  * passes, while an edited input whose output wasn't regenerated fails. Regenerating leaves the
- * output current, to commit. A missing path and an empty folder are both nothing; where one side is
- * nothing, each file on the other is named, new or deleted, as diff names a changed folder's. Only diff's 1 is
- * drift: a failed regeneration or a comparison in trouble fails with its own status. Then the
+ * output current, to commit. A path holding no file, missing or of empty folders, is nothing; where
+ * one side is nothing, each file on the other is named, new or deleted, as diff names a changed
+ * folder's. Only diff's 1 is drift: a comparison in trouble fails with its own status, and a failed
+ * regeneration with its own, saying too when it changed the output first, as a test run does before
+ * a later task fails the build. Then the
  * generated files that differ from HEAD or are untracked are listed after [pending], to commit: a
  * warning in `just check`, where they are normal before a commit, and a failure in the sign-off
  * (SKRYMER_AI_SIGN_OFF), which signs off what CI will see. The snapshot goes on exit, interrupted
@@ -1634,12 +1640,14 @@ const regenerationStep = ({ path, regenerate, source, pending }) => [
     `trap 'rm -rf "$before"' EXIT`,
     `trap 'exit 130' INT`,
     `trap 'exit 143' TERM`,
-    'nothing() { [ ! -e "$1" ] || { [ -d "$1" ] && [ -z "$(ls -A "$1")" ]; }; }',
-    `listed() { [ ! -e "$1" ] || find "$1" -type f | sed "s|^$1|$2: $0|" >&2; }`,
+    'nothing() { [ -z "$(find "$1" -type f 2>/dev/null)" ]; }',
+    'listed() { find "$1" -type f 2>/dev/null | sort | while IFS= read -r file; do echo "$2: $0${file#"$1"}"; done >&2; }',
     '{ [ ! -e "$0" ] || cp -R "$0" "$before/found"; } || exit',
-    `${regenerate.join(' ')} || exit`,
+    regenerate.join(' '),
+    'built=$?',
     'if [ -e "$before/found" ] && [ -e "$0" ]; then diff -r -q "$before/found" "$0" >&2; else nothing "$before/found" && nothing "$0" || { listed "$0" new; listed "$before/found" deleted; false; }; fi',
     'status=$?',
+    `[ $built -eq 0 ] || { [ $status -ne 1 ] || echo "$0 changed while ${regenerate.join(' ')} failed: commit what changed there once it passes." >&2; exit $built; }`,
     `[ $status -ne 1 ] || echo "$0 is not what ${source}: ${regenerate.join(' ')} has regenerated it, so commit what changed there." >&2`,
     '[ $status -eq 0 ] || exit $status',
     'pending=$(git status --porcelain --untracked-files=all -- "$0" 2>/dev/null)',
@@ -1648,6 +1656,15 @@ const regenerationStep = ({ path, regenerate, source, pending }) => [
     '[ -z "$SKRYMER_AI_SIGN_OFF" ] || { echo "The sign-off checks what CI will see: commit what is listed first." >&2; exit 1; }',
   ].join('; '),
   path,
+]
+
+/** CI's step failing on a changed, deleted or new file under [path], from the commit, [name]d: `git diff` alone misses a new one. */
+const committed = (path, name) => ({ name, run: ['sh', '-c', 'git diff --exit-code -- "$0" && test -z "$(git status --porcelain -- "$0")"', path] })
+
+/** CI's steps after the check regenerating jOOQ, up to date after the pack's check, and failing on any difference from the commit. */
+const JOOQ_DRIFT = [
+  { name: 'Regenerate jOOQ’s classes from the migrations, up to date after the check', run: ['./gradlew', 'generateJooqClasses'] },
+  committed(JOOQ_SOURCES, 'Fail when the committed jOOQ classes differ from the generated'),
 ]
 
 /** The check's step regenerating jOOQ from the migrations (ADR 0030). */
@@ -2055,10 +2072,11 @@ const openApiCreateSteps = ({ source, pkg, database, localApi }) => [
 ]
 
 /**
- * springdoc-openapi in a build: a starter, or a catalog accessor naming springdoc, which Gradle
- * spells dotted (libs.springdoc.openapi…) or in camelCase (libs.springdocOpenapi…), a bundle's too.
+ * springdoc-openapi in a build: a starter, or a catalog accessor of a library or bundle naming
+ * springdoc, which Gradle spells dotted (libs.springdoc.openapi…) or in camelCase
+ * (libs.springdocOpenapi…). A plugin's or a version's accessor is no starter.
  */
-const SPRINGDOC_MARKER = /\bspringdoc-openapi-starter-web(?:mvc|flux)-(?:api|ui)\b|\blibs\.[\w.]*springdoc/i
+const SPRINGDOC_MARKER = /\bspringdoc-openapi-starter-web(?:mvc|flux)-(?:api|ui)\b|\blibs\.(?!plugins\.|versions\.)[\w.]*springdoc/i
 
 /** A main or test source, Kotlin or Java, of the root's own project. */
 const sourceIn = (dir) => new RegExp(`^src/${dir}/.+\\.(?:kt|java)$`)

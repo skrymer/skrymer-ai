@@ -465,14 +465,16 @@ test('a migration and an endpoint are committed together and pass one fresh clon
   // When it is checked with a migration and an endpoint
   const result = checkWith(['kotlin-spring'], wizard, [], { migration: MIGRATION, endpoint: ENDPOINT, setup: SETUP_CLEAN })
 
-  // Then nothing fails, one commit holds the migration, its classes, the controller and the document, and the clone ran jOOQ's step then the build's, once each
+  // Then nothing fails, one commit holds the migration, its classes, the controller and the document, and the clone ran the check's jOOQ step then its build, once each
   assert.doesNotMatch(result.stdout, /::error title=/, result.stdout + result.stderr)
   const log = spawnSync('git', ['log', '--format=%s'], { cwd: result.project, encoding: 'utf8' }).stdout.trim().split('\n')
   assert.equal(log.length, 2, log.join('\n'))
   const shown = spawnSync('git', ['show', '--name-only', '--format=', 'HEAD'], { cwd: result.project, encoding: 'utf8' }).stdout.trim().split('\n')
   assert.deepEqual(shown.sort(), ['api/openapi.json', 'api/src/generated/jooq/Note.kt', `api/${ENDPOINT.file}`, 'api/src/main/resources/db/migration/V1__note.sql'].sort())
   const cloned = result.stdout.split('\n').filter((line) => line.startsWith('▶ kotlin-spring in api, cloned: '))
-  assert.equal(cloned.length, 2, result.stdout)
-  assert.match(cloned[0], /generateJooqClasses/)
+  assert.equal(cloned.length, 5, result.stdout)
+  assert.match(cloned[0], /generateJooqClasses[^\n]*src\/generated\/jooq$/)
   assert.match(cloned[1], /\.\/gradlew build[^\n]*openapi\.json$/)
+  // And then CI's steps after the check, comparing each output with the commit
+  assert.deepEqual(cloned.slice(2).map((line) => line.split(': ').at(-1).split(' ').at(-1)), ['generateJooqClasses', 'src/generated/jooq', 'openapi.json'])
 })

@@ -16,8 +16,9 @@
  * what `generated` holds, from its CI job and its check: they must pass, since nothing changed. In
  * the scaffold's own folder they would prove nothing: Gradle finds the task up to date and skips it.
  * A root whose steps generate nothing, such as kotlin-spring on MongoDB, gets no migration. The
- * commit holds the migration and the generated folder alone. setup's check runs before it, on the
- * scaffold as the wizard left it, and again after it.
+ * commit holds the migration and the generated folder, and the endpoint's files when there is one,
+ * and nothing else the tree holds. setup's check runs before it, on the scaffold as the wizard left
+ * it, and again after it.
  *
  * A scaffold file's `endpoint` (`{ "file": "src/main/kotlin/…/NoteController.kt", "content": "…",
  * "expect": "/api/notes" }`) adds that controller to each root whose pack records an OpenAPI document
@@ -189,24 +190,31 @@ export const nextMigration = (pack, dir) => {
 }
 
 /**
- * Each root in [config], of the project in [dir], whose pack [picks], given its fragment, with the
- * steps of its CI job and check that regenerate or compare what the pick generates, and all of them
- * (`all`); a root with no such step is left out.
+ * Each root in [config], of the project in [dir], with its pack's fragment and every step of its CI
+ * job and check (`all`), as a push runs them on a fresh checkout. Worked out once for every change
+ * the scaffold check makes, as the build files it reads are the wizard's.
  */
-async function generatingRoots(config, dir, picks) {
+async function rootSteps(config, dir) {
   const roots = []
   for (const { pack, root, run: commands } of config.check) {
     const fragment = await loadPack(packDir(PLUGIN_ROOT, pack))
-    const generation = picks(fragment)
-    if (!generation) continue
     // CI's own steps run in the clone with or without CI set: they are what a push runs on a fresh checkout.
     const { before, after } = await stepsFor(pack, root, dir, { ci: true })
-    const all = [...before, ...commands, ...after]
-    const steps = generationSteps(all, generation)
-    if (steps.length) roots.push({ pack, root, steps, all, fragment, generation })
+    roots.push({ pack, root, fragment, all: [...before, ...commands, ...after] })
   }
   return roots
 }
+
+/**
+ * Each of [roots] whose pack [picks], given its fragment, with the steps that regenerate or compare
+ * what the pick generates; a root with no such step is left out.
+ */
+const generatingRoots = (roots, picks) =>
+  roots.flatMap((each) => {
+    const generation = picks(each.fragment)
+    const steps = generation ? generationSteps(each.all, generation) : []
+    return steps.length ? [{ ...each, steps, generation }] : []
+  })
 
 /**
  * Commits [staged], paths in [dir], as a developer commits [message], then, in a fresh clone of
@@ -237,26 +245,25 @@ async function commitAndClone(dir, staged, message, roots, stacks, step) {
 }
 
 /**
- * [lists] of generating roots as one, a root in several running the steps any of them picks once
- * each, in the order its CI job and check run them.
+ * [lists] of generating roots as one, a root in several running each step any of them picks once,
+ * in the order its CI job and check run them.
  */
 const mergedRoots = (...lists) => {
   const merged = new Map()
   for (const { pack, root, steps, all } of lists.flat()) {
     const key = `${pack}\0${root}`
-    const picked = new Set([...(merged.get(key)?.steps ?? []), ...steps].map((command) => command.join('\0')))
-    merged.set(key, { pack, root, all, steps: all.filter((command) => picked.has(command.join('\0'))) })
+    merged.set(key, { pack, root, all, picked: new Set([...(merged.get(key)?.picked ?? []), ...steps]) })
   }
-  return [...merged.values()]
+  return [...merged.values()].map(({ pack, root, all, picked }) => ({ pack, root, steps: all.filter((command, index) => picked.has(command) && all.indexOf(command) === index) }))
 }
 
 /**
- * Adds [migration]'s SQL as the next versioned migration of each root in [config] whose CI job or
+ * Adds [migration]'s SQL as the next versioned migration of each of [all], the roots, whose CI job or
  * check regenerates or compares the generated folder (a root on MongoDB, or with no database, has
  * none) and generates from it. The paths to commit and those roots, or the annotations of what failed.
  */
-async function addMigration(migration, config, dir, stacks) {
-  const roots = await generatingRoots(config, dir, (fragment) => migrationDir(fragment) && migration)
+async function addMigration(migration, all, dir, stacks) {
+  const roots = generatingRoots(all, (fragment) => migrationDir(fragment) && migration)
   if (!roots.length) return { failures: [annotation(stacks, 'the migration', 'no root generates from versioned migrations')] }
   const staged = []
   for (const { pack, root, fragment } of roots) {
@@ -272,13 +279,13 @@ async function addMigration(migration, config, dir, stacks) {
 }
 
 /**
- * Adds [endpoint]'s controller to each root in [config] whose pack records an OpenAPI document
+ * Adds [endpoint]'s controller to each of [all], the roots, whose pack records an OpenAPI document
  * (`openapi`) that its CI job or check regenerates or compares, regenerates the document as the pack
  * records, and fails unless it describes [endpoint]'s path. The paths to commit and those roots, or
  * the annotations of what failed.
  */
-async function addEndpoint(endpoint, config, dir, stacks) {
-  const roots = await generatingRoots(config, dir, ({ openapi }) => openapi && { generate: openapi.regenerate, generated: openapi.document })
+async function addEndpoint(endpoint, all, dir, stacks) {
+  const roots = generatingRoots(all, ({ openapi }) => openapi && { generate: openapi.regenerate, generated: openapi.document })
   if (!roots.length) return { failures: [annotation(stacks, 'the endpoint', 'no root writes an OpenAPI document')] }
   const staged = []
   for (const { pack, root, generation } of roots) {
@@ -303,9 +310,10 @@ async function addEndpoint(endpoint, config, dir, stacks) {
  */
 async function checkChanges({ migration, endpoint }, config, dir, stacks) {
   const changes = []
+  const all = await rootSteps(config, dir)
   for (const [given, add] of [[migration, addMigration], [endpoint, addEndpoint]]) {
     if (!given) continue
-    const change = await add(given, config, dir, stacks)
+    const change = await add(given, all, dir, stacks)
     if (change.failures) return change.failures
     changes.push(change)
   }

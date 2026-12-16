@@ -591,8 +591,8 @@ function finishing(rest) {
   return `the project is set up but not committed; once the cause is fixed, finish it in the project folder: ${parts.join('; then ')}`
 }
 
-/** A word bash, zsh and fish all take as it stands. */
-const PLAIN = /^[\w@%+=:,./-]+$/
+/** A word bash, zsh and fish all take as it stands: zsh expands one starting with `=` to a command's path. */
+const PLAIN = /^[\w@%+:,./-][\w@%+=:,./-]*$/
 
 /**
  * [word] as bash, zsh and fish all read it: as it stands when plain, otherwise in single quotes,
@@ -602,10 +602,14 @@ const PLAIN = /^[\w@%+=:,./-]+$/
  */
 const quoted = (word) => (PLAIN.test(word) ? word : `'${word.replace(/['\\]/g, (char) => `'"${char === '\\' ? '\\\\' : char}"'`)}'`)
 
-/** The command a `run` [step] runs, pasted into a shell in the project folder: in its folder, with the tools mise gave it. */
+/**
+ * The command a `run` [step] runs, pasted into a shell in the project folder: in its folder, with the
+ * tools mise gave it. A step in a folder goes into it and back out, as fish reads parentheses as a
+ * command substitution rather than a subshell (https://fishshell.com/docs/current/language.html#command-substitution).
+ */
 const pasteable = (step) => {
   const line = [...(step.mise ? ['mise', 'exec', ...step.mise.map(({ tool }) => tool), '--'] : []), ...step.run].map(quoted).join(' ')
-  return step.root ? `(cd ${quoted(step.root)} && ${line})` : line
+  return step.root ? `cd ${quoted(step.root)} && ${line} && cd ${step.root.split('/').map(() => '..').join('/')}` : line
 }
 
 /** The step that creates the GitHub repository [answers] ask for and pushes to it, last, so a failure leaves a finished project. */
