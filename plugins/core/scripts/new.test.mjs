@@ -972,7 +972,40 @@ test('a settled step that fails says the project is set up but not committed, an
   // Then its hint runs it again in its folder, then stages, commits, names the branch and creates the repository, never the whole wizard again
   assert.equal(
     step.hint,
-    'the project is set up but not committed; once the cause is fixed, finish it in the project folder: (cd backend && true document) && git add --all -- . && git commit --quiet --message "Start shop on the skrymer-ai workflow" && git branch --move --force main && gh repo create shop --private --source . --push',
+    "the project is set up but not committed; once the cause is fixed, finish it in the project folder: (cd backend && true document) && git add --all -- . && git commit --quiet --message 'Start shop on the skrymer-ai workflow' && git branch --move --force main && gh repo create shop --private --source . --push",
+  )
+})
+
+test('the hint of a settled step quotes each word a shell would expand, and runs with the tools from mise as the wizard did', async () => {
+  // Given the shipped Spring pack, whose settled step names its test with a glob, on a machine where mise supplies Java, and the answers file in the folder
+  const packs = await creators()
+  const dir = emptyDir()
+  const file = join(dir, 'a.json')
+  writeFileSync(file, '{}')
+
+  // When it is planned with a GitHub repository asked for
+  const step = plan(dir, { ...springAnswers, github: 'private' }, packs, file, javaAt(21)).find(({ hint }) => hint?.startsWith('the project is set up'))
+
+  // Then the hint pastes into bash, zsh and fish alike: the glob and the pathspec held in single quotes, and each step mise ran with Java run under mise exec
+  assert.equal(
+    step.hint,
+    "the project is set up but not committed; once the cause is fixed, finish it in the project folder: mise exec java@temurin-25 -- ./gradlew --quiet test --tests '*.OpenApiDocumentTest' && git add --all -- . ':!a.json' && mise exec java@temurin-25 -- git commit --quiet --message 'Start shop on the skrymer-ai workflow' && git branch --move --force main && gh repo create shop --private --source . --push",
+  )
+})
+
+test('the hint holds a quote and a backslash as every shell reads them, and names a settled step no command repeats', () => {
+  // Given an API whose settled steps write a file, then run a command whose words hold a quote, a backslash, a dollar and a bang
+  const api = { ...paired.api, settled: () => [{ name: 'Write notes.md', write: 'notes.md', content: () => '' }, { name: 'Say it', run: ['echo', "it's", 'a\\b', '$HOME!', ''] }] }
+  const packs = { ...paired, shell, api }
+  const answers = readAnswers(JSON.stringify({ name: 'shop', stacks: ['shell'], database: 'postgres', port: '47001', github: 'no' }), 'a.json', packs)
+
+  // When it is planned
+  const step = plan(emptyDir(), answers, packs).find(({ name }) => name === 'backend: Write notes.md')
+
+  // Then the written file is named as left to do by hand, and the quote and the backslash leave the single quotes, which fish reads differently, while the rest stays inside them
+  assert.equal(
+    step.hint,
+    `the project is set up but not committed; once the cause is fixed, finish it in the project folder: by hand, what "backend: Write notes.md" does, which no command repeats; then (cd backend && echo 'it'"'"'s' 'a'"\\\\"'b' '$HOME!' '') && git add --all -- . && git commit --quiet --message 'Start shop on the skrymer-ai workflow' && git branch --move --force main`,
   )
 })
 

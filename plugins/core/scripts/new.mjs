@@ -576,11 +576,36 @@ export function plan(projectDir, answers, creators, file = '', machine = {}, con
 
 /**
  * How to finish by hand a project whose settled step, the first of [rest], failed: setup has applied
- * and the answers are recorded, so it and each command after it run in turn from the project folder.
+ * and the answers are recorded, so it and each step after it are taken in turn from the project
+ * folder. A command runs as the wizard ran it, in its folder and under `mise exec` with the tools
+ * mise gave it (https://mise.jdx.dev/cli/exec.html); a step no command repeats, such as a file the
+ * wizard writes, is named as left to do by hand.
  */
 function finishing(rest) {
-  const commands = rest.filter((step) => step.run).map((step) => (step.root ? `(cd ${step.root} && ${describe(step)})` : describe(step)))
-  return `the project is set up but not committed; once the cause is fixed, finish it in the project folder: ${commands.join(' && ')}`
+  const parts = []
+  for (const step of rest) {
+    if (!step.run) parts.push(`by hand, what "${step.name}" does, which no command repeats`)
+    else if (parts.length && !parts.at(-1).startsWith('by hand')) parts[parts.length - 1] += ` && ${pasteable(step)}`
+    else parts.push(pasteable(step))
+  }
+  return `the project is set up but not committed; once the cause is fixed, finish it in the project folder: ${parts.join('; then ')}`
+}
+
+/** A word bash, zsh and fish all take as it stands. */
+const PLAIN = /^[\w@%+=:,./-]+$/
+
+/**
+ * [word] as bash, zsh and fish all read it: as it stands when plain, otherwise in single quotes,
+ * where none of them expands a glob, a variable or a `!`. Fish alone reads `\\` and `\'` inside single
+ * quotes as escapes, so each quote and backslash goes in double quotes between them, which all three
+ * read alike for those two characters.
+ */
+const quoted = (word) => (PLAIN.test(word) ? word : `'${word.replace(/['\\]/g, (char) => `'"${char === '\\' ? '\\\\' : char}"'`)}'`)
+
+/** The command a `run` [step] runs, pasted into a shell in the project folder: in its folder, with the tools mise gave it. */
+const pasteable = (step) => {
+  const line = [...(step.mise ? ['mise', 'exec', ...step.mise.map(({ tool }) => tool), '--'] : []), ...step.run].map(quoted).join(' ')
+  return step.root ? `(cd ${quoted(step.root)} && ${line})` : line
 }
 
 /** The step that creates the GitHub repository [answers] ask for and pushes to it, last, so a failure leaves a finished project. */

@@ -420,21 +420,16 @@ test('the wizard generates jOOQ once before detekt, so the first commit holds th
 /** The root's Gradle build, readable as `ci` and `tdd.ignore` read a root. */
 const rootWith = (files) => (file) => files[file] ?? null
 
-test('CI regenerates jOOQ and fails when the commit lacks what the migrations generate, in a root that generates it', () => {
-  // Given a root whose build applies the codegen plugin, and one whose build doesn't
-  const generating = rootWith({ 'build.gradle.kts': withWorkflowBuild(INITIALIZR_BUILD, SHOP) })
+test('CI only sets up Gradle and leaves the regeneration to the check it runs, which compares with the commit it checked out', () => {
+  // Given a root whose build applies the codegen plugin and writes the OpenAPI document, and one whose build does neither
+  const generating = rootWith({ 'build.gradle.kts': DOCUMENTED_BUILD() })
   const plain = rootWith({ 'build.gradle.kts': INITIALIZR_BUILD })
 
   // When each root's CI steps are read
   const [steps, none] = [generating, plain].map((read) => pack.ci('api', read))
 
-  // Then the generating root regenerates, then fails on any change or new file under the committed directory, and the other only sets up Gradle
-  assert.deepEqual(steps[0], { uses: 'gradle/actions/setup-gradle' })
-  assert.deepEqual(steps.slice(1).map(({ run }) => run), [
-    ['./gradlew', 'generateJooqClasses'],
-    ['sh', '-c', 'git diff --exit-code -- "$0" && test -z "$(git status --porcelain -- "$0")"', 'src/generated/jooq'],
-  ])
-  assert.ok(steps.slice(1).every(({ name }) => name), 'each step says what it checks')
+  // Then neither runs Gradle before the check, whose regeneration steps fail on drift from the checkout
+  assert.deepEqual(steps, [{ uses: 'gradle/actions/setup-gradle' }])
   assert.deepEqual(none, [{ uses: 'gradle/actions/setup-gradle' }])
 })
 
@@ -566,7 +561,7 @@ test('the check\'s jOOQ step interrupted while it regenerates leaves no snapshot
   assert.deepEqual(result.left, [])
 })
 
-test('the check\'s jOOQ step passes when nothing is generated before or after, and fails when classes appear or vanish', () => {
+test('the check\'s jOOQ step passes when nothing is generated before or after, and fails when classes appear or vanish, naming each', () => {
   // Given no migrations yet, then classes a first migration generates, then classes a dropped table no longer generates
   // When the check's jOOQ step runs on each
   const none = regenerate({ generated: {}, regenerated: {} })
@@ -577,6 +572,9 @@ test('the check\'s jOOQ step passes when nothing is generated before or after, a
   assert.equal(none.status, 0, none.stderr)
   assert.equal(appeared.status, 1, appeared.stderr)
   assert.equal(vanished.status, 1, vanished.stderr)
+  // And the failures name each class that appeared or vanished, as a changed folder's do
+  assert.match(appeared.stderr, /new: src\/generated\/jooq\/Note\.kt/)
+  assert.match(vanished.stderr, /deleted: src\/generated\/jooq\/Note\.kt/)
   assert.deepEqual([none, appeared, vanished].flatMap(({ left }) => left), [])
 })
 
@@ -1565,7 +1563,7 @@ test('the wizard writes the OpenAPI document once the workflow is set up, so the
   assert.ok(!built.includes('./gradlew --quiet test --tests *.OpenApiDocumentTest'), built.join('\n'))
 })
 
-test('the check regenerates the OpenAPI document after jOOQ and before the build, in a root that documents its API', () => {
+test('the check regenerates the OpenAPI document with the build itself, after jOOQ, in a root that documents its API', () => {
   // Given a root whose build writes the document and generates jOOQ, and one whose build does neither
   const documented = rootWith({ 'build.gradle.kts': DOCUMENTED_BUILD() })
   const plain = rootWith({ 'build.gradle.kts': INITIALIZR_BUILD })
@@ -1573,35 +1571,18 @@ test('the check regenerates the OpenAPI document after jOOQ and before the build
   // When each root's check is read
   const [checked, building] = [pack.check(documented), pack.check(plain)]
 
-  // Then the documented root regenerates jOOQ, then the document with a test run, then builds; the other only builds
-  assert.equal(checked.length, 3)
+  // Then the documented root regenerates jOOQ, then builds, its tests writing the document the step compares, in two Gradle runs; the other only builds
+  assert.equal(checked.length, 2)
   assert.match(checked[0][2], /generateJooqClasses/)
   assert.deepEqual(checked[1].slice(0, 2), ['sh', '-c'])
-  assert.match(checked[1][2], /\.\/gradlew test \|\| exit/)
+  assert.match(checked[1][2], /\.\/gradlew build \|\| exit/)
   assert.equal(checked[1][3], 'openapi.json')
-  assert.deepEqual(checked[2], ['./gradlew', 'build'])
   assert.deepEqual(building, [['./gradlew', 'build']])
-})
-
-test('CI regenerates the OpenAPI document and fails when the commit lacks it or holds another, in a root that documents its API', () => {
-  // Given a root whose build writes the document and generates jOOQ
-  const documented = rootWith({ 'build.gradle.kts': DOCUMENTED_BUILD() })
-
-  // When its CI steps are read
-  const steps = pack.ci('api', documented)
-
-  // Then after jOOQ's, it runs the tests, which write the document, then fails on a changed or new openapi.json
-  assert.deepEqual(steps.slice(-2).map(({ run }) => run), [
-    ['./gradlew', 'test'],
-    ['sh', '-c', 'git diff --exit-code -- "$0" && test -z "$(git status --porcelain -- "$0")"', 'openapi.json'],
-  ])
-  assert.match(steps.at(-1).name, /OpenAPI/)
-  assert.match(steps.at(-3).name, /jOOQ/)
 })
 
 /**
  * Runs the check's OpenAPI step in a root holding [document] as openapi.json (none when null), with a
- * gradlew standing in for Gradle whose test run writes [regenerated] there (or removes it when null),
+ * gradlew standing in for Gradle whose build, running the tests, writes [regenerated] there (or removes it when null),
  * or fails when [failing]; committed first as [committed] when given. [env] adds to its environment.
  */
 function regenerateDocument({ document, regenerated, committed, failing = false, env = {} }) {
@@ -1616,7 +1597,7 @@ function regenerateDocument({ document, regenerated, committed, failing = false,
   }
   write(document)
   const run = failing ? 'echo "3 tests failed" >&2; exit 5' : regenerated === null ? 'rm -f openapi.json' : `printf '%s' '${regenerated}' > openapi.json`
-  writeFileSync(join(dir, 'gradlew'), `#!/bin/sh\n[ "$1" = test ] || exit 9\n${run}\n`)
+  writeFileSync(join(dir, 'gradlew'), `#!/bin/sh\n[ "$1" = build ] || exit 9\n${run}\n`)
   chmodSync(join(dir, 'gradlew'), 0o755)
   const step = pack.check(rootWith({ 'build.gradle.kts': DOCUMENTED_BUILD() })).find((command) => command.at(-1) === 'openapi.json')
   const scratch = mkdtempSync(join(tmpdir(), 'openapi-drift-tmp-'))
@@ -1655,12 +1636,12 @@ test('the check\'s OpenAPI step fails when a controller changed and the document
 
   // Then it fails, naming the file and the run that regenerated it, which is left to commit
   assert.equal(result.status, 1, result.stderr)
-  assert.match(result.stderr, /openapi\.json is not what the controllers describe: \.\/gradlew test has regenerated it, so commit what changed there\./)
+  assert.match(result.stderr, /openapi\.json is not what the controllers describe: \.\/gradlew build has regenerated it, so commit what changed there\./)
   assert.equal(result.after, NOTES_AND_TAGS)
   assert.deepEqual(result.left, [])
 })
 
-test('the check\'s OpenAPI step fails when a root that documents its API has no document yet, and when it vanishes', () => {
+test('the check\'s OpenAPI step fails when a root that documents its API has no document yet, and when it vanishes, naming it', () => {
   // Given no document, which the test run then writes, and a document the test run no longer writes
   // When the check's OpenAPI step runs on each
   const appeared = regenerateDocument({ document: null, regenerated: NOTES })
@@ -1669,6 +1650,9 @@ test('the check\'s OpenAPI step fails when a root that documents its API has no 
   // Then each fails as drift, and neither leaves a snapshot behind
   assert.equal(appeared.status, 1, appeared.stderr)
   assert.equal(vanished.status, 1, vanished.stderr)
+  // And each names the document, new or deleted
+  assert.match(appeared.stderr, /new: openapi\.json/)
+  assert.match(vanished.stderr, /deleted: openapi\.json/)
   assert.deepEqual([...appeared.left, ...vanished.left], [])
 })
 
@@ -1755,6 +1739,21 @@ test('setup names what a Spring REST backend lacks to write its OpenAPI document
   assert.match(steps.springdoc[0].todo, /the test that writes the document/)
   assert.doesNotMatch(steps.untested[0].todo, /openapi\.document property/)
   assert.match(steps.untested[0].todo, /the test that writes the document/)
+})
+
+test('setup takes springdoc from the version catalog however the build spells its accessor', () => {
+  // Given REST roots naming springdoc through the catalog, by a camelCase accessor, a dotted one, and a bundle
+  const accessors = ['libs.springdocOpenapiStarterWebmvcApi', 'libs.springdoc.openapi.starter.webmvc.api', 'libs.bundles.springdoc']
+  const builds = accessors.map((accessor) => WEB_BUILD.replace('dependencies {\n', `dependencies {\n\ttestImplementation(${accessor})\n`))
+
+  // When setup asks what is left by hand in each
+  const todos = builds.map((build) => handFor({ 'build.gradle.kts': build, 'src/main/kotlin/acme/notes/NoteController.kt': CONTROLLER }).find(({ todo }) => /OpenAPI/.test(todo)).todo)
+
+  // Then none is told to add springdoc, only the property and the test it lacks
+  for (const todo of todos) {
+    assert.doesNotMatch(todo, /add springdoc|testImplementation\("org\.springdoc/)
+    assert.match(todo, /openapi\.document property/)
+  }
 })
 
 test('setup names the missing document for a root that writes it, and nothing once it is committed or the root serves no REST API', () => {

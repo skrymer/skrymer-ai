@@ -328,15 +328,16 @@ export default {
         ? `Run ${name} from source; Spring Boot's Docker Compose support starts the services it needs`
         : `Run ${name} from source`,
   },
-  // A root generating jOOQ regenerates it first, failing when that changed the classes it found (ADR 0030),
-  // and a root documenting its REST API then regenerates the OpenAPI document the same way (ADR 0040).
-  check: (read) => [...(rootGeneratesJooq(read) ? [JOOQ_REGENERATED] : []), ...(rootDocumentsApi(read) ? [OPENAPI_REGENERATED] : []), ['./gradlew', 'build']],
+  // A root generating jOOQ regenerates it first, failing when that changed the classes it found (ADR 0030).
+  // It takes a Gradle run of its own: compileKotlin reads the directory the task writes, with no dependency
+  // declared, and Gradle fails a run executing both (https://docs.gradle.org/current/userguide/validation_problems.html#implicit_dependency).
+  // A root documenting its REST API then builds, the test run regenerating the document, compared the same way (ADR 0040).
+  check: (read) => [...(rootGeneratesJooq(read) ? [JOOQ_REGENERATED] : []), rootDocumentsApi(read) ? OPENAPI_BUILT : ['./gradlew', 'build']],
   lint: [['./gradlew', 'detekt']],
   // The job's mise step installs the JDK the mise config pins; setup-gradle installs none, and caches Gradle's.
-  // A root generating jOOQ regenerates it from the migrations and fails on any difference from what it commits (ADR 0030).
-  // The check's own regeneration then finds the task up to date, so it costs no second codegen.
-  // A root documenting its REST API runs its tests, which write the OpenAPI document, and fails on a difference too (ADR 0040).
-  ci: (root, read) => [{ uses: 'gradle/actions/setup-gradle' }, ...(rootGeneratesJooq(read) ? JOOQ_DRIFT : []), ...(rootDocumentsApi(read) ? OPENAPI_DRIFT : [])],
+  // The job then runs the check, whose regeneration compares with the tree it found, here the commit, so
+  // it fails on drift from what is committed with no Gradle run of CI's own (ADR 0030, ADR 0040).
+  ci: () => [{ uses: 'gradle/actions/setup-gradle' }],
   // A root on a relational database fetches every branch, so its migration test finds origin's
   // default branch and applies the migrations databases have already applied before its own.
   ciCheckout: (read) => (flywayDatabase(rootBuildText(read)) ? { 'fetch-depth': 0 } : undefined),
@@ -1617,7 +1618,8 @@ const rootGeneratesJooq = (read) => generatesJooq(rootBuildText(read))
  * fails when that changed, added or deleted a file, naming each, and saying it is not what [source].
  * It compares with the tree it found, not the commit, so what was regenerated but not yet committed
  * passes, while an edited input whose output wasn't regenerated fails. Regenerating leaves the
- * output current, to commit. A missing path and an empty folder are both nothing. Only diff's 1 is
+ * output current, to commit. A missing path and an empty folder are both nothing; where one side is
+ * nothing, each file on the other is named, new or deleted, as diff names a changed folder's. Only diff's 1 is
  * drift: a failed regeneration or a comparison in trouble fails with its own status. Then the
  * generated files that differ from HEAD or are untracked are listed after [pending], to commit: a
  * warning in `just check`, where they are normal before a commit, and a failure in the sign-off
@@ -1633,9 +1635,10 @@ const regenerationStep = ({ path, regenerate, source, pending }) => [
     `trap 'exit 130' INT`,
     `trap 'exit 143' TERM`,
     'nothing() { [ ! -e "$1" ] || { [ -d "$1" ] && [ -z "$(ls -A "$1")" ]; }; }',
+    `listed() { [ ! -e "$1" ] || find "$1" -type f | sed "s|^$1|$2: $0|" >&2; }`,
     '{ [ ! -e "$0" ] || cp -R "$0" "$before/found"; } || exit',
     `${regenerate.join(' ')} || exit`,
-    'if [ -e "$before/found" ] && [ -e "$0" ]; then diff -r -q "$before/found" "$0" >&2; else nothing "$before/found" && nothing "$0"; fi',
+    'if [ -e "$before/found" ] && [ -e "$0" ]; then diff -r -q "$before/found" "$0" >&2; else nothing "$before/found" && nothing "$0" || { listed "$0" new; listed "$before/found" deleted; false; }; fi',
     'status=$?',
     `[ $status -ne 1 ] || echo "$0 is not what ${source}: ${regenerate.join(' ')} has regenerated it, so commit what changed there." >&2`,
     '[ $status -eq 0 ] || exit $status',
@@ -1647,16 +1650,6 @@ const regenerationStep = ({ path, regenerate, source, pending }) => [
   path,
 ]
 
-/**
- * CI's check that the committed [path] is what [regenerate] writes: regenerate, then fail on a
- * changed, deleted or new file under it (`git diff` alone misses a new one). It runs whatever check
- * the stack names, its own included.
- */
-const driftSteps = ({ path, regenerate, regenerating, comparing }) => [
-  { name: regenerating, run: regenerate },
-  { name: comparing, run: ['sh', '-c', 'git diff --exit-code -- "$0" && test -z "$(git status --porcelain -- "$0")"', path] },
-]
-
 /** The check's step regenerating jOOQ from the migrations (ADR 0030). */
 const JOOQ_REGENERATED = regenerationStep({
   path: JOOQ_SOURCES,
@@ -1665,34 +1658,21 @@ const JOOQ_REGENERATED = regenerationStep({
   pending: 'these generated jOOQ files differ from HEAD or are untracked',
 })
 
-/** CI's check that the committed jOOQ sources are what the migrations generate. */
-const JOOQ_DRIFT = driftSteps({
-  path: JOOQ_SOURCES,
-  regenerate: ['./gradlew', 'generateJooqClasses'],
-  regenerating: 'Regenerate jOOQ’s classes from the migrations',
-  comparing: 'Fail when the committed jOOQ classes differ from the generated',
-})
-
 /** Whether [build], a root's own build, writes the OpenAPI document as the wizard's does: its test task names the file. */
 const documentsApi = (build) => /\bopenapi\.document\b/.test(build)
 
 /** Whether the root [read] reads writes the OpenAPI document, judged on its own Gradle files. */
 const rootDocumentsApi = (read) => documentsApi(rootBuildText(read))
 
-/** The check's step regenerating the OpenAPI document with a test run (ADR 0040). */
-const OPENAPI_REGENERATED = regenerationStep({
+/**
+ * The check's build, whose test run regenerates the OpenAPI document, compared as any regeneration is
+ * (ADR 0040): the build and the document cost one Gradle run.
+ */
+const OPENAPI_BUILT = regenerationStep({
   path: OPENAPI_DOCUMENT,
-  regenerate: OPENAPI_REGENERATE,
+  regenerate: ['./gradlew', 'build'],
   source: 'the controllers describe',
   pending: 'the generated OpenAPI document differs from HEAD or is untracked',
-})
-
-/** CI's check that the committed OpenAPI document is what the controllers describe: the test run writes it. The check's build then finds the tests up to date. */
-const OPENAPI_DRIFT = driftSteps({
-  path: OPENAPI_DOCUMENT,
-  regenerate: OPENAPI_REGENERATE,
-  regenerating: 'Run the tests, which write the OpenAPI document from the controllers',
-  comparing: 'Fail when the committed OpenAPI document differs from the generated',
 })
 
 /**
@@ -2071,11 +2051,14 @@ function openApiDocumentTest(pkg, { database, localApi }) {
 const openApiCreateSteps = ({ source, pkg, database, localApi }) => [
   { name: 'Describe the REST API in openapi.json, which every test run writes from the controllers', edit: 'build.gradle.kts', change: withOpenApiDocument },
   { name: 'Write the test that writes the OpenAPI document: OpenApiDocumentTest.kt', write: source('test', 'OpenApiDocumentTest.kt'), content: () => openApiDocumentTest(pkg, { database, localApi }) },
-  { name: 'Serve no OpenAPI document from the running app, which is committed instead', edit: 'src/main/resources/application.properties', change: (text) => `${text.trimEnd()}\n${OPENAPI_PROPERTIES}` },
+  { name: 'Have the OpenAPI document say the responses are JSON', edit: 'src/main/resources/application.properties', change: (text) => `${text.trimEnd()}\n${OPENAPI_PROPERTIES}` },
 ]
 
-/** springdoc-openapi in a build: a starter, or a catalog accessor for one. */
-const SPRINGDOC_MARKER = /\bspringdoc-openapi-starter-web(?:mvc|flux)-(?:api|ui)\b|\blibs\.[\w.]*\bspringdoc\b/
+/**
+ * springdoc-openapi in a build: a starter, or a catalog accessor naming springdoc, which Gradle
+ * spells dotted (libs.springdoc.openapi…) or in camelCase (libs.springdocOpenapi…), a bundle's too.
+ */
+const SPRINGDOC_MARKER = /\bspringdoc-openapi-starter-web(?:mvc|flux)-(?:api|ui)\b|\blibs\.[\w.]*springdoc/i
 
 /** A main or test source, Kotlin or Java, of the root's own project. */
 const sourceIn = (dir) => new RegExp(`^src/${dir}/.+\\.(?:kt|java)$`)

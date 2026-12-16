@@ -365,13 +365,13 @@ const ENDPOINT = {
 
 /**
  * A wizard leaving a committed kotlin-spring root in api whose build writes the OpenAPI document, and a
- * gradlew standing in for Gradle: its test run writes openapi.json naming each path a main source
+ * gradlew standing in for Gradle: its test run, and its build, which runs the tests, write openapi.json naming each path a main source
  * maps, unless [ignores] it, with [stamp], a shell word. Its build passes.
  */
 const openApiWizard = (stamp, { ignores = false } = {}) => {
   const paths = ignores ? 'true' : `grep -rhoE 'Mapping\\("[^"]+"' src/main 2>/dev/null | sed -E 's/.*"(.*)"/\\1/' | sort`
   const gradlew = `#!/bin/sh
-[ "$1" = test ] || exit 0
+[ "$1" = test ] || [ "$1" = build ] || exit 0
 { echo "stamp ${stamp}"; ${paths}; } > openapi.json`
   const config = `export default { stacks: { 'kotlin-spring': { roots: ['api'] } } }`
   return [
@@ -431,4 +431,48 @@ test('an endpoint with no root documenting its API fails the job rather than pas
 
   // Then the job fails, saying no root documents a REST API
   assert.match(result.stdout, /^::error title=kotlin-spring: the endpoint::no root writes an OpenAPI document$/m, result.stdout + result.stderr)
+})
+
+/**
+ * A wizard leaving a committed kotlin-spring root in api whose build generates jOOQ and writes the
+ * OpenAPI document, as the wizard's on PostgreSQL does, with a gradlew standing in for Gradle that
+ * does what jooqWizard's and openApiWizard's do, each the same on every run.
+ */
+const bothWizard = () => {
+  const gradlew = `#!/bin/sh
+case "$1" in
+generateJooqClasses)
+  rm -rf src/generated/jooq
+  ls src/main/resources/db/migration/V* >/dev/null 2>&1 || exit 0
+  mkdir -p src/generated/jooq && ls src/main/resources/db/migration > src/generated/jooq/Note.kt ;;
+test|build) grep -rhoE 'Mapping\\("[^"]+"' src/main 2>/dev/null | sed -E 's/.*"(.*)"/\\1/' | sort > openapi.json ;;
+esac`
+  return [
+    `mkdir -p .claude api/src/main/resources/db/migration api/src/main/kotlin`,
+    `echo "export default { stacks: { 'kotlin-spring': { roots: ['api'] } } }" > .claude/skrymer-ai.config.mjs`,
+    `printf 'plugins {\\n\\tid("dev.monosoul.jooq-docker")\\n}\\ntasks.test {\\n\\tsystemProperty("openapi.document", "openapi.json")\\n}\\n' > api/build.gradle.kts`,
+    `cat > api/gradlew <<'EOF'\n${gradlew}\nEOF`,
+    `chmod +x api/gradlew`,
+    `(cd api && ./gradlew test)`,
+    `git init --quiet && git add --all && git -c user.name=t -c user.email=t@example.com commit --quiet --message start`,
+  ].join('\n')
+}
+
+test('a migration and an endpoint are committed together and pass one fresh clone, each regeneration run there once', () => {
+  // Given a root that generates jOOQ and writes the OpenAPI document
+  const wizard = bothWizard()
+
+  // When it is checked with a migration and an endpoint
+  const result = checkWith(['kotlin-spring'], wizard, [], { migration: MIGRATION, endpoint: ENDPOINT, setup: SETUP_CLEAN })
+
+  // Then nothing fails, one commit holds the migration, its classes, the controller and the document, and the clone ran jOOQ's step then the build's, once each
+  assert.doesNotMatch(result.stdout, /::error title=/, result.stdout + result.stderr)
+  const log = spawnSync('git', ['log', '--format=%s'], { cwd: result.project, encoding: 'utf8' }).stdout.trim().split('\n')
+  assert.equal(log.length, 2, log.join('\n'))
+  const shown = spawnSync('git', ['show', '--name-only', '--format=', 'HEAD'], { cwd: result.project, encoding: 'utf8' }).stdout.trim().split('\n')
+  assert.deepEqual(shown.sort(), ['api/openapi.json', 'api/src/generated/jooq/Note.kt', `api/${ENDPOINT.file}`, 'api/src/main/resources/db/migration/V1__note.sql'].sort())
+  const cloned = result.stdout.split('\n').filter((line) => line.startsWith('▶ kotlin-spring in api, cloned: '))
+  assert.equal(cloned.length, 2, result.stdout)
+  assert.match(cloned[0], /generateJooqClasses/)
+  assert.match(cloned[1], /\.\/gradlew build[^\n]*openapi\.json$/)
 })
