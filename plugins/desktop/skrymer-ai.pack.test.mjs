@@ -447,6 +447,7 @@ const SHELL = {
   'desktop/src/main/port.ts': portModule(47123),
   'desktop/src/main/security.ts': readFileSync(new URL('./create/src/main/security.ts', import.meta.url), 'utf8'),
   'desktop/src/main/index.ts': readFileSync(new URL('./create/src/main/index.ts', import.meta.url), 'utf8'),
+  'desktop/scripts/launch.ts': readFileSync(new URL('./create/scripts/launch.ts', import.meta.url), 'utf8'),
   'frontend/package.json': JSON.stringify({ dependencies: { react: '^19.0.0' } }),
   'frontend/vite.config.ts': 'export default defineConfig({\n  server: { proxy: { "/api/": "http://127.0.0.1:47123" } },\n})\n',
   'backend/build.gradle.kts': 'plugins {\n    id("org.springframework.boot") version "4.0.0"\n}\n',
@@ -468,8 +469,37 @@ function desktopDrift(files) {
   assert.equal(planned.status, 0, planned.stderr)
   const hand = JSON.parse(planned.stdout).hand.filter(({ path }) => CHECKED.test(path)).map(({ path, todo }) => `${path}: ${todo}`)
   const checked = setup('check').stdout.split('\n')
-  return { hand, reported: hand.every((step) => checked.includes(`- ${step}`)) }
+  return { hand, checked, reported: hand.every((step) => checked.includes(`- ${step}`)) }
 }
+
+test('a shell without the launch contract verify drives it through is a step by hand, and check reports it', () => {
+  // Given a desktop app whose shell has no scripts/launch.ts
+  const { 'desktop/scripts/launch.ts': _, ...files } = SHELL
+
+  // When setup plans and checks it
+  const { hand, reported } = desktopDrift(files)
+
+  // Then the missing file is named, with what it holds and where its starter is, and check reports it
+  assert.deepEqual(hand, [
+    "desktop/scripts/launch.ts: add the launch contract the desktop verify engine starts the app through (skrymer-ai ADR 0041): run as `node scripts/launch.ts [--packaged]`, it prints as JSON the commands that build the app, and the executable, arguments and environment Playwright's Electron launch takes, and the URLs of the main and failure windows. The desktop pack's starter is create/scripts/launch.ts.",
+  ])
+  assert.ok(reported)
+})
+
+test('a web-e2e verify block on a desktop app does nothing beside the desktop one, and check reports it', () => {
+  // Given a desktop app whose project config gives its SPA's web-e2e stack a verify block of its own
+  const config = "export default { stacks: { desktop: { roots: ['desktop'] }, react: { roots: ['frontend'] }, 'web-e2e': { roots: ['frontend'], verify: { targets: { desktop: [1440, 900] } } } } }\n"
+  const files = { ...SHELL, 'frontend/playwright.config.ts': 'export default {}\n', '.claude/skrymer-ai.config.mjs': config }
+
+  // When setup checks it
+  const { checked } = desktopDrift(files)
+
+  // Then check names the block as superseded by the desktop walk, to remove
+  assert.ok(
+    checked.includes("- .claude/skrymer-ai.config.mjs: stacks.web-e2e.verify does nothing: the desktop stack's verify supersedes the web-e2e walk of frontend (skrymer-ai ADR 0041). Remove the block; the web-e2e stack keeps its Playwright check."),
+    checked.join('\n')
+  )
+})
 
 test('a desktop app as the wizard writes it has no desktop drift', () => {
   // Given the shell, the SPA and the backend agreeing on port 47123, hardened and on the loopback address

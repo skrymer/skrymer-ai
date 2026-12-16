@@ -7,13 +7,19 @@
  *   node verify-result.mjs head <issue>
  *       stamps the code the walk-through runs on: HEAD's commit and a hash of the uncommitted
  *       diff, untracked files included. Stamped again on changed code, it drops the rows walked
- *       on the old code, since a result stands for the code that ships.
+ *       on the old code, since a result stands for the code that ships. It notes whose walk it is:
+ *       the pack named by SKRYMER_AI_VERIFY_PACK, which each pack's verify entrypoint sets, else
+ *       every pack with a verify stack. Those walks' packs give the issue its targets: a desktop
+ *       walk records at the window, a browser walk at the web-e2e stacks' targets, and an issue
+ *       both walk needs a row at each (ADR 0041).
  *   node verify-result.mjs record <AC> <target> <status> [--screenshot <file>] [--note <text>]
  *       one row, `AC-<issue>.<n><TAB>target<TAB>status<TAB>screenshot<TAB>note`. The status is
  *       pass, fail, blocked or not-visible; a pass or fail needs a screenshot, which is copied
- *       beside the results, and anything but a pass needs a note. A not-visible AC has `-` for
- *       its target and screenshot. A row replaces the AC's earlier row at that target, and a
- *       not-visible row and a walked one replace each other.
+ *       beside the results, and anything but a pass needs a note. A not-visible AC is recorded
+ *       with `-` for its target and no screenshot, and is written as a row at each of the walk's
+ *       own targets. A row replaces the AC's earlier row at that target; within one walk's
+ *       targets, its not-visible rows and a walked one replace each other. Another walk's rows,
+ *       at its own targets, stay.
  *   node verify-result.mjs charter <issue> "explore <area> with <attack> to discover <risk>"
  *       registers an exploratory charter, which the break-it tester derives from the diff, and
  *       prints its key, `EX-<issue>.<n>`. A charter's row is recorded like an AC's, at the target
@@ -21,7 +27,7 @@
  *       note naming what was tried.
  *   node verify-result.mjs check <issue> [--explore]
  *       reads the issue's ACs through gh and fails unless every one has a row at every target
- *       the config names, or a not-visible row, all on the code head stamped. With --explore it
+ *       of the walks that stamped head, or a not-visible row, all on the code head stamped. With --explore it
  *       also fails unless at least one charter was registered and each has a row.
  *
  * The rows, screenshots and head sit in the repo's git dir under `skrymer-ai/verify/<issue>/`.
@@ -42,16 +48,21 @@ const RESULTS = 'results.tsv'
 const CHARTERS = 'charters.tsv'
 const CHARTER_FORM = /^explore\s+\S.*\swith\s+\S.*\sto discover\s+\S.*$/i
 const HEAD = 'head'
+const WALKS = 'walks'
 
 async function main(argv, projectDir) {
   const { positionals, values } = parseArgs({ args: argv, allowPositionals: true, options: { screenshot: { type: 'string' }, note: { type: 'string' }, explore: { type: 'boolean' } } })
   const [command, ...args] = positionals
-  const config = await verifyConfig(projectDir)
-  const targets = [...new Set(config.verify.flatMap((stack) => Object.keys(stack.targets)))]
-  if (command === 'head' && args.length === 1) return head(projectDir, issueOf(args[0]))
+  const pack = process.env.SKRYMER_AI_VERIFY_PACK?.trim() || undefined
+  const config = await verifyConfig(projectDir, pack)
+  // The walks that stamped the issue's head name its targets: those of their packs' verify stacks.
+  const targets = (issue) => targetsOf(config, walksOf(verifyDir(projectDir, issue)))
+  // This walk's own targets, the only ones it records at.
+  const own = pack ? Object.keys(config.targets) : targetsOf(config, walkingPacks(config))
+  if (command === 'head' && args.length === 1) return head(projectDir, issueOf(args[0]), pack ? [pack] : walkingPacks(config))
   if (command === 'charter' && args.length === 2) return charter(projectDir, issueOf(args[0]), args[1])
-  if (command === 'record' && args.length === 3) return record(projectDir, targets, args, values)
-  if (command === 'check' && args.length === 1) return check(projectDir, targets, issueOf(args[0]), config.tracker, values)
+  if (command === 'record' && args.length === 3) return record(projectDir, own, args, values)
+  if (command === 'check' && args.length === 1) return check(projectDir, targets(issueOf(args[0])), issueOf(args[0]), config.tracker, values)
   throw new Stop('usage: verify-result.mjs head <issue> | charter <issue> <charter> | record <AC|EX> <target> <status> [--screenshot <file>] [--note <text>] | check <issue> [--explore]')
 }
 
@@ -60,7 +71,16 @@ function issueOf(arg) {
   return arg
 }
 
-function head(projectDir, issue) {
+/** The packs whose walk this is when no pack's verify entrypoint says so: every pack with a verify stack. */
+const walkingPacks = (config) => [...new Set(config.verify.map((stack) => stack.pack))]
+
+/** The targets of [packs]' verify stacks, in config order. */
+const targetsOf = (config, packs) => [...new Set(config.verify.filter((stack) => packs.includes(stack.pack)).flatMap((stack) => Object.keys(stack.targets)))]
+
+/** The packs whose walks stamped the head in [dir]. */
+const walksOf = (dir) => (existsSync(join(dir, WALKS)) ? readFileSync(join(dir, WALKS), 'utf8').split('\n').filter(Boolean) : [])
+
+function head(projectDir, issue, packs) {
   const dir = verifyDir(projectDir, issue)
   const stamp = stampOf(projectDir)
   const previous = existsSync(join(dir, HEAD)) && readFileSync(join(dir, HEAD), 'utf8')
@@ -72,6 +92,7 @@ function head(projectDir, issue) {
   }
   mkdirSync(dir, { recursive: true })
   writeFileSync(join(dir, HEAD), stamp)
+  writeFileSync(join(dir, WALKS), [...new Set([...walksOf(dir), ...packs])].map((pack) => `${pack}\n`).join(''))
   lines.push(`head for issue ${issue}: ${stamp.trim().replace('\n', ', ')}`)
   process.stdout.write(`${lines.join('\n')}\n`)
 }
@@ -118,12 +139,14 @@ function charter(projectDir, issue, text) {
 function record(projectDir, targets, [ac, target, status], { screenshot, note = '' }) {
   const [, kind, issue] = /^(AC|EX)-(\d+)\.[1-9]\d*$/.exec(ac) ?? []
   if (!issue) throw new Stop(`"${ac}" is not an AC key such as AC-8.1, or a charter key such as EX-8.1.`)
+  const dir = verifyDir(projectDir, issue)
+  requireHead(projectDir, dir, issue)
   if (!STATUSES.includes(status)) throw new Stop(`"${status}" is not a status. Statuses: ${STATUSES.join(', ')}.`)
   if (/[\t\r\n]/.test(note)) throw new Stop('a note is one line without tabs.')
   if (kind === 'EX') {
     if (status === 'not-visible') throw new Stop('a charter is driven at a target, so it is never not-visible.')
     if (!note.trim()) throw new Stop('a charter row needs a --note naming what was tried, the values included.')
-    if (!chartersOf(verifyDir(projectDir, issue)).some((c) => c.key === ac)) {
+    if (!chartersOf(dir).some((c) => c.key === ac)) {
       throw new Stop(`there is no charter ${ac} for issue ${issue}. Register it first: charter ${issue} "explore <area> with <attack> to discover <risk>".`)
     }
   }
@@ -136,17 +159,20 @@ function record(projectDir, targets, [ac, target, status], { screenshot, note = 
     if (screenshot === undefined && status !== 'blocked') throw new Stop(`a ${status} needs a --screenshot of what the walk-through saw.`)
     if (screenshot !== undefined && !existsSync(resolve(projectDir, screenshot))) throw new Stop(`no screenshot at ${screenshot}.`)
   }
-  const dir = verifyDir(projectDir, issue)
-  requireHead(projectDir, dir, issue)
 
   const shot = screenshot === undefined ? '-' : `${ac}-${target}${extname(screenshot)}`
   if (shot !== '-' && resolve(projectDir, screenshot) !== join(dir, shot)) copyFileSync(resolve(projectDir, screenshot), join(dir, shot))
-  const replaced = (row) => row.ac === ac && (row.target === target || row.status === 'not-visible' || status === 'not-visible')
-  const kept = rowsOf(dir).filter((row) => !replaced(row))
-  for (const row of rowsOf(dir).filter(replaced)) {
+  // A not-visible AC is so at each of this walk's targets, and replaces its rows there; a walked
+  // row replaces the AC's row at its target, and its not-visible rows at this walk's others. Another
+  // walk's rows, at its own targets, stay.
+  const added = status === 'not-visible' ? targets.map((at) => ({ ac, target: at, status, screenshot: '-', note: note.trim() })) : [{ ac, target, status, screenshot: shot, note: note.trim() }]
+  const replaced = (row) => row.ac === ac && (row.target === target || (targets.includes(row.target) && (row.status === 'not-visible' || status === 'not-visible')))
+  const all = rowsOf(dir)
+  const kept = all.filter((row) => !replaced(row))
+  for (const row of all.filter(replaced)) {
     if (row.screenshot !== '-' && row.screenshot !== shot) rmSync(join(dir, row.screenshot), { force: true })
   }
-  const rows = [...kept, { ac, target, status, screenshot: shot, note: note.trim() }]
+  const rows = [...kept, ...added]
   writeFileSync(join(dir, RESULTS), rows.map((row) => `${[row.ac, row.target, row.status, row.screenshot, row.note].join('\t')}\n`).join(''))
   process.stdout.write(`recorded ${ac} ${target} ${status}\n`)
 }
@@ -163,11 +189,13 @@ function check(projectDir, targets, issue, tracker, { explore }) {
   acs.forEach((_, i) => {
     const key = `AC-${issue}.${i + 1}`
     const mine = rows.filter((row) => row.ac === key)
-    const hidden = mine.find((row) => row.status === 'not-visible')
-    if (hidden) return lines.push(`${key}  not visible: ${hidden.note}`)
-    const results = targets.map((target) => {
-      const row = mine.find((r) => r.target === target)
-      return row ? `${target} ${row.status}${row.note ? `: ${row.note}` : ''}` : `${target} MISSING`
+    const at = targets.map((target) => mine.find((r) => r.target === target))
+    // Not visible at every target, for one reason, it reads as one line.
+    if (at.every((row) => row?.status === 'not-visible') && new Set(at.map((row) => row.note)).size === 1) return lines.push(`${key}  not visible: ${at[0].note}`)
+    const results = at.map((row, i) => {
+      if (!row) return `${targets[i]} MISSING`
+      if (row.status === 'not-visible') return `${targets[i]} not visible: ${row.note}`
+      return `${targets[i]} ${row.status}${row.note ? `: ${row.note}` : ''}`
     })
     if (!mine.length) results.splice(0, results.length, 'MISSING')
     if (results.some((result) => result.endsWith('MISSING'))) missing++
@@ -176,7 +204,7 @@ function check(projectDir, targets, issue, tracker, { explore }) {
   const strays = rows.flatMap((row) => {
     const n = Number(row.ac.split('.')[1])
     if (!row.ac.startsWith(`AC-${issue}.`) || n > acs.length) return [`${row.ac}: issue ${issue} has ${count(acs.length, 'AC')}`]
-    if (row.status !== 'not-visible' && !targets.includes(row.target)) return [`${row.ac} ${row.target}: there is no target "${row.target}". Targets: ${targets.join(', ')}.`]
+    if (!targets.includes(row.target)) return [`${row.ac} ${row.target}: there is no target "${row.target}". Targets: ${targets.join(', ')}.`]
     return []
   })
   if (missing) lines.push(`INCOMPLETE: ${missing} of ${count(acs.length, 'AC')} lack a result.`)

@@ -1791,15 +1791,24 @@ async function staleVersions(projectDir) {
 }
 
 /**
+ * A line for each verify block the project wrote for a stack another pack's verify supersedes, such as a
+ * web-e2e walk of a desktop app's SPA (ADR 0041): it does nothing, so it only misleads. Report only.
+ */
+const supersededBlocks = (config) =>
+  (config?.superseded ?? [])
+    .filter(({ own }) => own)
+    .map(({ pack, root, by }) => `stacks.${pack}.verify does nothing: the ${by} stack's verify supersedes the ${pack} walk of ${root || '.'} (skrymer-ai ADR 0041). Remove the block; the ${pack} stack keeps its Playwright check.`)
+
+/**
  * Each way [projectDir] has drifted from the workflow, as `problems` (config errors, unlisted roots,
  * pending changes and installs, and stale packs), and the commands the machine lacks, as `machine`:
  * a machine's PATH is no drift of the project, so those are named and don't fail the check.
  */
 async function drift(projectDir) {
   const { machine, notes, unreadable, changes, git, installs, hand } = await plan(projectDir)
-  const { errors = [] } = await loadConfig(projectDir, PLUGIN_ROOT)
+  const { config, errors = [] } = await loadConfig(projectDir, PLUGIN_ROOT)
   const problems = [
-    ...[...errors, ...notes].map((problem) => `${CONFIG_PATH}: ${problem}`),
+    ...[...errors, ...notes, ...supersededBlocks(config)].map((problem) => `${CONFIG_PATH}: ${problem}`),
     ...unreadable.map(({ path, code }) => `${path}: setup cannot read it (${code}).`),
     ...changes.map(({ path, action }) => `${path}: setup would ${action} it.`),
     ...git.map(({ key, before, after }) => `${key}: setup would set it to ${after}; it is ${before === null ? 'unset' : `"${before}"`}.`),

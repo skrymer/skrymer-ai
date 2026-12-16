@@ -5,7 +5,7 @@ import { chmodSync, existsSync, mkdirSync, readdirSync, readFileSync, writeFileS
 import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { tempDir } from '../plugins/core/scripts/temp-dir.mjs'
-import { annotation, failedStep, generationSteps, imageBuilds, migrationDir, nextMigration, setupProblems } from './check-scaffold.mjs'
+import { annotation, buttonRef, failedStep, generationSteps, imageBuilds, migrationDir, nextMigration, setupProblems, tabIndex, walkApp } from './check-scaffold.mjs'
 
 const SCRIPT = fileURLToPath(new URL('./check-scaffold.mjs', import.meta.url))
 
@@ -477,4 +477,140 @@ test('a migration and an endpoint are committed together and pass one fresh clon
   assert.match(cloned[1], /\.\/gradlew build[^\n]*openapi\.json$/)
   // And then CI's steps after the pack's check, which regenerated both, comparing each output with the commit and regenerating neither again
   assert.deepEqual(cloned.slice(2).map((line) => line.split(': ').at(-1).split(' ').at(-1)), ['src/generated/jooq', 'openapi.json'])
+})
+
+test('the walk finds a button by its name in a snapshot, and a window by its URL in the tab list', () => {
+  // Given a snapshot with a disabled button beside another, and two tabs
+  const snapshot = '- generic [ref=e8]:\n  - button "Generate" [ref=e9]\n  - button "Copy" [disabled] [ref=e10]'
+  const tabs = '- 0: [vite-app](app://app/)\n- 1: (current) [shop: API key](app://api-key/)'
+
+  // When each is looked up
+  // Then the refs and the index are found, and what isn't there is null
+  assert.deepEqual([buttonRef(snapshot, 'Generate'), buttonRef(snapshot, 'Copy'), buttonRef(snapshot, 'Regenerate')], ['e9', 'e10', null])
+  assert.deepEqual([tabIndex(tabs, 'app://api-key/'), tabIndex(tabs, 'app://failure/')], ['1', null])
+})
+
+/**
+ * Stand-ins for the desktop verify engine and playwright-cli in a fresh folder, each logging its
+ * arguments to `walk.log`: open prints the command that drives the app (or fails under OPEN_FAIL),
+ * csp fails under CSP_FAIL, result check prints what gh says; playwright-cli prints two tabs and a
+ * snapshot with both buttons, and writes the screenshot it is asked for. Under SLOW, as a real window
+ * opens and a key generates, the first tab list lacks the API key window and Regenerate shows only on
+ * the second snapshot after Generate's click.
+ */
+function walkStandIns() {
+  const dir = tempDir('walk-')
+  const log = join(dir, 'walk.log')
+  writeFileSync(join(dir, 'cli.mjs'), `
+import { appendFileSync, existsSync, readFileSync, writeFileSync } from 'node:fs'
+const args = process.argv.slice(2)
+appendFileSync(${JSON.stringify(log)}, 'cli ' + args.join(' ') + '\\n')
+const count = (name) => { const file = ${JSON.stringify(dir)} + '/' + name; const n = existsSync(file) ? Number(readFileSync(file, 'utf8')) + 1 : 1; writeFileSync(file, String(n)); return n }
+const slow = !!process.env.SLOW
+if (args.includes('tab-list')) console.log(slow && count('tabs') === 1 ? '- 0: [vite-app](app://app/)' : '- 0: [vite-app](app://app/)\\n- 1: [shop: API key](app://api-key/)')
+if (args.includes('snapshot')) console.log(slow && count('snapshots') < 3 ? '- button "Generate" [ref=e9]' : '- button "Generate" [ref=e9]\\n- button "Regenerate" [ref=e11]')
+const shot = args.find((arg) => arg.startsWith('--filename='))
+if (shot) writeFileSync(shot.slice(11), 'png')
+`)
+  writeFileSync(join(dir, 'verify.mjs'), `
+import { appendFileSync } from 'node:fs'
+import { spawnSync } from 'node:child_process'
+const args = process.argv.slice(2)
+appendFileSync(${JSON.stringify(log)}, 'verify ' + args.join(' ') + '\\n')
+if (args.join(' ') === 'app open' && process.env.OPEN_FAIL) { console.log('STOP: building the app failed'); process.exit(1) }
+if (args.join(' ') === 'app open') console.log('window 1280x800: NO_UPDATE_NOTIFIER=1 node ${join(dir, 'cli.mjs')} -s=verify-abc-app <command>')
+if (args.join(' ') === 'app csp' && process.env.CSP_FAIL) { console.log("1 Content Security Policy violation since launch:\\n  app://app/: Refused to apply inline style"); process.exit(1) }
+if (args[1] === 'check') appendFileSync(${JSON.stringify(log)}, 'gh ' + spawnSync('gh', [], { encoding: 'utf8' }).stdout)
+`)
+  return { dir, log }
+}
+
+test('the walk opens the app, clicks the menu item and each button in its window, screenshots it, checks CSP, records and checks the AC, and closes', async () => {
+  // Given the stand-ins
+  const { dir, log } = walkStandIns()
+  process.env.SKRYMER_AI_DESKTOP_VERIFY = join(dir, 'verify.mjs')
+
+  // When the API key window is walked
+  const failures = await walkApp({ issue: 1, menu: 'api-key', window: 'app://api-key/', clicks: ['Generate', 'Regenerate'] }, dir, ['desktop'])
+  delete process.env.SKRYMER_AI_DESKTOP_VERIFY
+
+  // Then it passed, each step in order, the AC recorded with the screenshot and checked against gh's one AC
+  assert.deepEqual(failures, [])
+  const steps = readFileSync(log, 'utf8').trim().split('\n').map((line) => line.replace(/(--filename=|--screenshot )\S*walk\.png/, '$1<shot>'))
+  assert.deepEqual(steps, [
+    'verify app open',
+    'verify app menu api-key',
+    'cli -s=verify-abc-app tab-list',
+    'cli -s=verify-abc-app tab-select 1',
+    'cli -s=verify-abc-app snapshot',
+    'cli -s=verify-abc-app click e9',
+    'cli -s=verify-abc-app snapshot',
+    'cli -s=verify-abc-app click e11',
+    'cli -s=verify-abc-app screenshot --filename=<shot>',
+    'verify app csp',
+    'verify result head 1',
+    'verify result record AC-1.1 window pass --screenshot <shot>',
+    'verify result check 1',
+    'gh ## Acceptance criteria',
+    '- [ ] Generate, then Regenerate in app://api-key/',
+    'verify app close',
+  ])
+})
+
+test('a Content Security Policy violation fails the walk, naming it, and the app is still closed', async () => {
+  // Given the stand-ins, with a violation since launch
+  const { dir, log } = walkStandIns()
+  process.env.SKRYMER_AI_DESKTOP_VERIFY = join(dir, 'verify.mjs')
+  process.env.CSP_FAIL = '1'
+
+  // When the walk runs
+  const failures = await walkApp({ issue: 1, menu: 'api-key', window: 'app://api-key/', clicks: ['Generate'] }, dir, ['desktop'])
+  delete process.env.SKRYMER_AI_DESKTOP_VERIFY
+  delete process.env.CSP_FAIL
+
+  // Then it failed at csp with the violation, recorded nothing, and closed the app
+  assert.equal(failures.length, 1)
+  assert.match(failures[0], /^::error title=desktop: the walk: csp::1 Content Security Policy violation since launch: {3}app:\/\/app\/: Refused to apply inline style$/)
+  const steps = readFileSync(log, 'utf8').trim().split('\n')
+  assert.ok(!steps.some((line) => line.startsWith('verify result')))
+  assert.equal(steps.at(-1), 'verify app close')
+})
+
+test('the walk waits for a window to open and a button to show, as the app takes its time', async () => {
+  // Given the stand-ins, slow to show the API key window and its Regenerate button
+  const { dir, log } = walkStandIns()
+  process.env.SKRYMER_AI_DESKTOP_VERIFY = join(dir, 'verify.mjs')
+  process.env.SLOW = '1'
+
+  // When the walk runs
+  const failures = await walkApp({ issue: 1, menu: 'api-key', window: 'app://api-key/', clicks: ['Generate', 'Regenerate'] }, dir, ['desktop'])
+  delete process.env.SKRYMER_AI_DESKTOP_VERIFY
+  delete process.env.SLOW
+
+  // Then it passed, having asked again for the tabs and the snapshot
+  assert.deepEqual(failures, [])
+  const steps = readFileSync(log, 'utf8').trim().split('\n')
+  assert.equal(steps.filter((line) => line.endsWith('tab-list')).length, 2)
+  assert.ok(steps.includes('cli -s=verify-abc-app click e11'))
+})
+
+test('a walk whose app does not open fails at open and leaves no scratch folder behind', async () => {
+  // Given the stand-ins, whose open fails, and a temp folder of the test's own
+  const { dir } = walkStandIns()
+  const tmp = tempDir('walk-tmp-')
+  const before = process.env.TMPDIR
+  process.env.SKRYMER_AI_DESKTOP_VERIFY = join(dir, 'verify.mjs')
+  process.env.OPEN_FAIL = '1'
+  process.env.TMPDIR = tmp
+
+  // When the walk runs
+  const failures = await walkApp({ issue: 1, menu: 'api-key', window: 'app://api-key/', clicks: ['Generate'] }, dir, ['desktop'])
+  delete process.env.SKRYMER_AI_DESKTOP_VERIFY
+  delete process.env.OPEN_FAIL
+  if (before === undefined) delete process.env.TMPDIR
+  else process.env.TMPDIR = before
+
+  // Then it failed at open, and the temp folder is as empty as it began
+  assert.match(failures[0], /^::error title=desktop: the walk: open::STOP: building the app failed$/)
+  assert.deepEqual(readdirSync(tmp), [])
 })

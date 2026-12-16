@@ -5,7 +5,7 @@
 
 import { spawnSync } from 'node:child_process'
 import { randomBytes } from 'node:crypto'
-import { appendFileSync } from 'node:fs'
+import { appendFileSync, readFileSync } from 'node:fs'
 import { dirname, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { loadConfig } from './config.mjs'
@@ -15,13 +15,24 @@ const PLUGIN_ROOT = join(dirname(fileURLToPath(import.meta.url)), '..')
 /** A reason to stop that the person running the script can act on, printed without a stack trace. */
 export class Stop extends Error {}
 
-/** The merged project config of [projectDir], with at least one stack that verifies. */
-export async function verifyConfig(projectDir) {
+/**
+ * The merged project config of [projectDir], with at least one stack that verifies. Given the
+ * [pack] whose walk this is, also `stacks`, that pack's verify stacks, and `targets`, theirs by
+ * name, the first stack's winning; a project none of whose stacks that pack verifies stops,
+ * naming the verify that walks it.
+ */
+export async function verifyConfig(projectDir, pack) {
   const { config, errors } = await loadConfig(projectDir, PLUGIN_ROOT)
   if (errors) throw new Stop(`the project config has errors:\n${errors.map((error) => `  ${error}`).join('\n')}`)
   if (!config) throw new Stop('the project has no skrymer-ai config. /core:setup writes one.')
-  if (!config.verify.length) throw new Stop('no stack in the project config verifies. The web-e2e pack does.')
-  return config
+  if (!config.verify.length) throw new Stop('no stack in the project config verifies. The web-e2e and desktop packs do.')
+  if (!pack) return config
+  const stacks = config.verify.filter((stack) => stack.pack === pack)
+  if (!stacks.length) {
+    const others = [...new Set(config.verify.map((stack) => `/${stack.pack}:verify`))]
+    throw new Stop(`no ${pack} stack in the project config verifies. It verifies through ${others.join(' and ')}.`)
+  }
+  return { ...config, stacks, targets: Object.assign({}, ...stacks.toReversed().map((stack) => stack.targets)) }
 }
 
 /** `git [args]` run in [cwd], or a Stop carrying git's own last word. */
@@ -67,4 +78,67 @@ export function runAsScript(script, name, main) {
     process.stdout.write(error instanceof Stop ? `STOP: ${error.message}\n` : `${name} failed: ${error.stack}\n`)
     process.exitCode = 1
   })
+}
+
+/**
+ * When [pid] started, or null when there is no such process or it has exited: in clock ticks
+ * since boot on Linux, else as `ps` reports it, to the second. With [args], the command line
+ * too, so that a PID reused within that second by another program still doesn't match; leave
+ * them out for a process whose command line changes after it starts, as an exec does.
+ */
+export function startTimeOf(pid, { args = true } = {}) {
+  if (process.platform === 'linux') {
+    try {
+      const stat = readFileSync(`/proc/${pid}/stat`, 'utf8')
+      const [state, ...fields] = stat.slice(stat.lastIndexOf(')') + 2).split(' ')
+      if (state === 'Z') return null
+      const ticks = fields[18]
+      return args ? `${ticks} ${readFileSync(`/proc/${pid}/cmdline`, 'utf8').replaceAll('\0', ' ').trim()}` : ticks
+    } catch {
+      return null
+    }
+  }
+  const state = ps(pid, 'stat')
+  if (!state || state.startsWith('Z')) return null
+  const started = ps(pid, 'lstart')
+  return args ? `${started} ${ps(pid, 'args')}` : started
+}
+
+/** Whether a process group led by [pid] still has a member. */
+export function groupAlive(pid) {
+  try {
+    process.kill(-pid, 0)
+    return true
+  } catch (error) {
+    return error.code === 'EPERM'
+  }
+}
+
+/**
+ * Stops the process group led by [pid]: TERM, then KILL after [graceMs]. A group's ID is never
+ * handed to a new process while the group lives, so the group is still the one started. It
+ * waits without blocking, so a child this process started is reaped as it exits. With
+ * [leaderFirst], the TERM goes to the leader alone, which stops the rest in its own order, as a
+ * Spring backend stops its database; what is left once it is gone, or the grace is up, is killed.
+ * It returns once the leader is gone.
+ */
+export async function stopGroup(pid, graceMs = 10_000, { leaderFirst = false } = {}) {
+  const signal = (name, target = -pid) => {
+    try {
+      process.kill(target, name)
+    } catch {}
+  }
+  signal('SIGTERM', leaderFirst ? pid : -pid)
+  const deadline = Date.now() + graceMs
+  const running = leaderFirst ? () => startTimeOf(pid, { args: false }) !== null : () => groupAlive(pid)
+  while (running() && Date.now() < deadline) await new Promise((resolve) => setTimeout(resolve, 50))
+  if (!groupAlive(pid)) return
+  signal('SIGKILL')
+  // A kill lands a moment later, on a stopped process too; it is waited for, so the caller sees it gone.
+  for (const killed = Date.now() + 2_000; startTimeOf(pid, { args: false }) !== null && Date.now() < killed; ) await new Promise((resolve) => setTimeout(resolve, 20))
+}
+
+function ps(pid, field) {
+  const run = spawnSync('ps', ['-o', `${field}=`, '-p', String(pid)], { encoding: 'utf8' })
+  return run.status === 0 ? run.stdout.trim() : ''
 }

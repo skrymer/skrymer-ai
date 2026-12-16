@@ -85,8 +85,9 @@ function plan({ signOff, mutation, verify, check: stacks }, { base, changed, tou
   const engines = { mutation, verify }
   const lines = [`base ${base.slice(0, 7)}: ${changed.length} file${changed.length === 1 ? '' : 's'} changed on the branch`, "gates, in core's order:"]
   signOff.gates.forEach((gate, i) => {
-    const over = engines[gate]?.map(label).join(', ')
-    const fixed = FIXED_WITH_ENGINE.includes(gate) ? " — fixed: a web app's acceptance criteria are walked in a browser" : ''
+    // Each stack's verify is its pack's own skill, which drives that platform: a browser, or the Electron app.
+    const over = engines[gate]?.map((stack) => (gate === 'verify' ? `${label(stack)} by /${stack.pack}:verify` : label(stack))).join(', ')
+    const fixed = FIXED_WITH_ENGINE.includes(gate) ? " — fixed: an app's acceptance criteria are walked in the running app" : ''
     lines.push(`  ${i + 1}. ${over ? `${gate.padEnd(14)}${over}` : gate}${fixed}`)
   })
   const unselected = GATES.filter((gate) => !signOff.gates.includes(gate))
