@@ -59,6 +59,20 @@ test('the plan runs verify over each web-e2e stack even when the gates leave it 
   assert.doesNotMatch(out, /not selected:.*verify/)
 })
 
+test('a branch changing only the OpenAPI document a frontend generates its client from runs the frontend\'s check too', () => {
+  // Given a frontend regenerating its client from the backend's committed document, and a branch changing only that document
+  const base = { 'api/openapi.json': '{}\n', 'web/package.json': JSON.stringify({ scripts: { 'generate:api': 'openapi-ts' } }), 'web/openapi-ts.config.ts': 'export default { input: "../api/openapi.json", output: "src/api/generated" }\n' }
+  const dir = project({ 'api/openapi.json': '{"paths":{}}\n' }, { base })
+
+  // When the plan runs
+  const { status, out } = runScript(SCRIPT, dir)
+
+  // Then the frontend's check is named beside the backend's, not skipped as untouched
+  assert.equal(status, 0, out)
+  assert.match(out, /^ {2}react \(web\): node -e /m)
+  assert.match(out, /^ {2}kotlin-spring \(api\): node -e /m)
+})
+
 test('the plan names the fixed core, which runs whatever gates are selected', () => {
   // Given a config selecting a single gate
   const dir = project(KOTLIN_CHANGE, { signOff: `{ gates: ['simplify'] }` })

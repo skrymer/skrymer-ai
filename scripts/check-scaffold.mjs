@@ -44,6 +44,7 @@ import { RECORDED } from '../plugins/core/scripts/architecture-adr.mjs'
 import { DIAGRAMS_DOC } from '../plugins/core/scripts/architecture-doc.mjs'
 import { loadConfig, loadPack, packDir, readIn } from '../plugins/core/scripts/config.mjs'
 import { MACHINE_HEADING } from '../plugins/core/scripts/machine.mjs'
+import { committed } from '../plugins/core/scripts/regeneration.mjs'
 import { TOOLCHAINS } from '../plugins/core/scripts/toolchains.mjs'
 
 const REPO = join(dirname(fileURLToPath(import.meta.url)), '..')
@@ -152,15 +153,16 @@ const scalarValue = (text) => (text.startsWith('"') ? JSON.parse(text) : text)
 /**
  * The commands [pack]'s CI job runs in [root] of [projectDir] around its checks: under CI, or with
  * [ci], the `run` steps its `ci` takes before them (`before`) and its `ciAfter` after them (`after`),
- * as its toolchain runs them; none otherwise. [fragment], when given, is [pack]'s, already loaded.
+ * as its toolchain runs them; none otherwise. [fragment], when given, is [pack]'s, already loaded;
+ * [ownCheck], whether the project names the root's check, which the pack's `ciAfter` regenerates around.
  */
-async function stepsFor(pack, root, projectDir, { ci = Boolean(process.env.CI), fragment: loaded } = {}) {
+async function stepsFor(pack, root, projectDir, { ci = Boolean(process.env.CI), fragment: loaded, ownCheck = false } = {}) {
   if (!ci) return { before: [], after: [] }
   const fragment = loaded ?? (await loadPack(packDir(PLUGIN_ROOT, pack)))
   const chain = TOOLCHAINS[fragment.toolchain]?.at(root, join(projectDir, root), projectDir)
   const read = readIn(join(projectDir, root))
   const runs = (steps = []) => steps.filter((step) => Array.isArray(step.run)).map((step) => (chain ? chain.command(step.run) : step.run))
-  return { before: runs(fragment.ci?.(root, read)), after: runs(fragment.ciAfter?.(root, read)) }
+  return { before: runs(fragment.ci?.(root, read)), after: runs(fragment.ciAfter?.(root, read, { committed, ownCheck })) }
 }
 
 /**
@@ -197,11 +199,11 @@ export const nextMigration = (pack, dir) => {
  */
 async function rootSteps(config, dir, picks) {
   const roots = []
-  for (const { pack, root, run: commands } of config.check) {
+  for (const { pack, root, run: commands, own } of config.check) {
     const fragment = await loadPack(packDir(PLUGIN_ROOT, pack))
     if (!picks.some((pick) => pick(fragment))) continue
     // CI's own steps run in the clone with or without CI set: they are what a push runs on a fresh checkout.
-    const { before, after } = await stepsFor(pack, root, dir, { ci: true, fragment })
+    const { before, after } = await stepsFor(pack, root, dir, { ci: true, fragment, ownCheck: Boolean(own) })
     roots.push({ pack, root, fragment, all: [...before, ...commands, ...after] })
   }
   return roots
@@ -360,9 +362,9 @@ export async function checkScaffold(scaffoldFile, projectDir) {
   const ran = new Set(config.check.map(({ pack }) => pack))
   const missing = checks.filter((pack) => !ran.has(pack))
   if (missing.length) return [annotation(stacks, 'the config', `no check runs for ${missing.join(', ')}`)]
-  for (const { pack, root, run: commands } of config.check) {
+  for (const { pack, root, run: commands, own } of config.check) {
     const where = `${pack} in ${root || '.'}`
-    const { before, after } = await stepsFor(pack, root, projectDir)
+    const { before, after } = await stepsFor(pack, root, projectDir, { ownCheck: Boolean(own) })
     for (const command of [...before, ...commands, ...after]) {
       process.stdout.write(`\n▶ ${where}: ${command.join(' ')}\n`)
       if ((await run(command, join(projectDir, root))).status !== 0) return [annotation(stacks, where, `${command.join(' ')} failed`)]

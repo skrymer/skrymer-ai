@@ -472,9 +472,9 @@ test('a migration and an endpoint are committed together and pass one fresh clon
   const shown = spawnSync('git', ['show', '--name-only', '--format=', 'HEAD'], { cwd: result.project, encoding: 'utf8' }).stdout.trim().split('\n')
   assert.deepEqual(shown.sort(), ['api/openapi.json', 'api/src/generated/jooq/Note.kt', `api/${ENDPOINT.file}`, 'api/src/main/resources/db/migration/V1__note.sql'].sort())
   const cloned = result.stdout.split('\n').filter((line) => line.startsWith('▶ kotlin-spring in api, cloned: '))
-  assert.equal(cloned.length, 5, result.stdout)
+  assert.equal(cloned.length, 4, result.stdout)
   assert.match(cloned[0], /generateJooqClasses[^\n]*src\/generated\/jooq$/)
   assert.match(cloned[1], /\.\/gradlew build[^\n]*openapi\.json$/)
-  // And then CI's steps after the check, comparing each output with the commit
-  assert.deepEqual(cloned.slice(2).map((line) => line.split(': ').at(-1).split(' ').at(-1)), ['generateJooqClasses', 'src/generated/jooq', 'openapi.json'])
+  // And then CI's steps after the pack's check, which regenerated both, comparing each output with the commit and regenerating neither again
+  assert.deepEqual(cloned.slice(2).map((line) => line.split(': ').at(-1).split(' ').at(-1)), ['src/generated/jooq', 'openapi.json'])
 })

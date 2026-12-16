@@ -2727,6 +2727,25 @@ test('each kotlin-spring and react root’s CI job builds its image after the ch
   assert.doesNotMatch(workflow, /--push|docker push/)
 })
 
+test('a react root generating its API client compares it with the commit after the check, regenerating it first only under a check the project names', () => {
+  // Given a react root at web/ generating its client under the pack's check, and the same root under a check of its own
+  const web = {
+    'web/package.json': JSON.stringify({ name: 'acme-web', scripts: { 'generate:api': 'openapi-ts' }, dependencies: { react: '^19.0.0' } }),
+    'web/pnpm-lock.yaml': "lockfileVersion: '9.0'\n",
+    'web/openapi-ts.config.ts': 'export default { input: "../api/openapi.json" }\n',
+  }
+  const named = "import { defineConfig } from 'skrymer-ai'\n\nexport default defineConfig({ stacks: { react: { roots: ['web'], check: [['pnpm', 'run', 'ci:acme']] } } })\n"
+  const [packs, own] = [fixtureRepo(web), fixtureRepo({ ...web, '.claude/skrymer-ai.config.mjs': named })]
+
+  // When each is planned
+  const [underPack, underOwn] = [packs, own].map((repo) => changeTo(planOf(repo), WORKFLOW).after)
+
+  // Then both compare the client with the commit, and only the project's check is followed by the regeneration
+  for (const workflow of [underPack, underOwn]) assert.match(workflow, /- name: Fail when the committed API client differs from the generated\n/)
+  assert.doesNotMatch(underPack, /Regenerate the API client/)
+  assert.match(underOwn, /- name: Regenerate the API client from the OpenAPI document\n {8}run: pnpm generate:api\n/)
+})
+
 test('a react root’s job installs pnpm and Node through mise, caches pnpm’s store on the root’s lockfile, and a stack’s check replaces the pack’s', () => {
   // Given a react root at web/ with a pinned pnpm, an .nvmrc and a lockfile, and a check of its own
   const config = "import { defineConfig } from 'skrymer-ai'\n\nexport default defineConfig({ stacks: { react: { roots: ['web'], check: [['pnpm', 'run', 'ci:acme']] } } })\n"
@@ -3132,6 +3151,21 @@ test('a react root with no test script or no Stryker config is a step by hand an
   ])
   assert.equal(checked.status, 1)
   for (const line of [`- bare/package.json: ${TEST_SCRIPT_TODO}`, `- bare/stryker.config.json: ${STRYKER_TODO}`]) assert.ok(checked.stdout.split('\n').includes(line), checked.stdout)
+})
+
+test('a react root beside a backend whose pack commits an OpenAPI document is asked to generate its client from that document, and one beside no document is not', () => {
+  // Given a Spring backend at api/ that has committed its document, a React app at web/ generating no client, and one at lone/ in a project with no document
+  const web = { 'web/package.json': READY_APP, 'web/stryker.config.json': STRYKER_VITEST, 'web/playwright.config.ts': '' }
+  const repo = fixtureRepo({ 'api/build.gradle.kts': SPRING_BUILD, 'api/openapi.json': '{}\n', ...web })
+  const lone = fixtureRepo({ 'api/build.gradle.kts': SPRING_BUILD, ...web })
+
+  // When each is planned
+  const [beside, alone] = [repo, lone].map((dir) => planOf(dir).hand.filter(({ path }) => path.startsWith('web/')))
+
+  // Then the first is asked for Hey API's config, reading the backend's document from the frontend's root, and the second for nothing
+  assert.deepEqual(beside.map(({ path }) => path), ['web/openapi-ts.config.ts'])
+  assert.match(beside[0].todo, /\.\.\/api\/openapi\.json/)
+  assert.deepEqual(alone, [])
 })
 
 test('any config file name Stryker looks for counts as the root\'s Stryker config', () => {

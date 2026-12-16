@@ -43,6 +43,7 @@ import { MACHINE_HEADING, MISE, missingCommands } from './machine.mjs'
 import { MISE_CONFIGS, JUSTFILES, PARALLEL_JUST, devCommand, devLoopRule, justfile, justfileIn, miseToml, recipeName, rootDisagreements, rootMiseToml } from './dev-loop.mjs'
 import { ADR_DIR, NOT_RECORDED, RECORDED, adrFiles, chosenVariants, existingArchitectureAdr, nextArchitectureAdr, unrecorded } from './architecture-adr.mjs'
 import { CONFIG_PATH, STAGED, availablePacks, escapeRegex, loadConfig, loadPack, mergeConfig, packDir, readIn } from './config.mjs'
+import { committed } from './regeneration.mjs'
 
 const PLUGIN_ROOT = join(dirname(fileURLToPath(import.meta.url)), '..')
 const MARKETPLACE = 'skrymer-ai'
@@ -321,10 +322,16 @@ const rooted = (root, steps = []) => steps.map(({ path, todo }) => ({ path: join
  * [hand]. It reads the root (`read`, and `files`, the names directly in it, from the project's
  * [files]) and gets what the merged [config] runs there: `check`, its check commands, and
  * `mutation`, its mutation engine, or null when the sign-off runs no mutation gate. So a step a
- * project's own commands make moot isn't asked for. A file the pack can't parse stops the run, named.
+ * project's own commands make moot isn't asked for. It gets `documents` too: the OpenAPI documents
+ * other roots commit, where their pack's `openapi` says, each a path from the root, for a frontend
+ * that generates its client from one (ADR 0040). A file the pack can't parse stops the run, named.
  */
 function packHand(projectDir, files, stacks, packs, config, hand) {
   const mutates = config?.signOff.gates.includes('mutation')
+  const committed = stacks.flatMap(({ pack, roots }) => {
+    const document = packs.find(({ name }) => name === pack)?.fragment.openapi?.document
+    return document ? roots.map((root) => ({ root, path: join(root, document) })).filter(({ path }) => files.includes(path)) : []
+  })
   for (const { pack, roots } of stacks) {
     const steps = packs.find(({ name }) => name === pack)?.fragment.hand
     if (!steps) continue
@@ -334,7 +341,8 @@ function packHand(projectDir, files, stacks, packs, config, hand) {
       const check = at(config?.check)?.run ?? []
       const mutation = (mutates && at(config?.mutation)) || null
       try {
-        hand.push(...rooted(root, steps({ read: readIn(join(projectDir, root)), files: names, check, mutation })))
+        const documents = committed.filter((other) => other.root !== root).map(({ path }) => relative(root || '.', path))
+        hand.push(...rooted(root, steps({ read: readIn(join(projectDir, root)), files: names, check, mutation, documents })))
       } catch (error) {
         if (error instanceof SyntaxError) throw new SetupError(`${join(root, error.message)} Fix it, then run setup again.`)
         throw error
@@ -1518,7 +1526,8 @@ async function plan(projectDir) {
       ...stack,
       root,
       steps: [...mise, ...install(chain?.ci() ?? []), ...own(fragment?.ci?.(root, read))],
-      after: own(fragment?.ciAfter?.(root, read)),
+      // A pack's steps after the check get core's comparison with the commit, and whether the project names its own check.
+      after: own(fragment?.ciAfter?.(root, read, { committed, ownCheck: Boolean(stack.own) })),
       checkout: fragment?.ciCheckout?.(read) ?? {},
       runsOn: fragment?.ciRunsOn,
       timeout: fragment?.ciTimeoutMinutes,

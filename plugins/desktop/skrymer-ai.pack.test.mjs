@@ -9,7 +9,8 @@ import { pathWith } from '../core/scripts/server-stubs.mjs'
 import { tempDir } from '../core/scripts/temp-dir.mjs'
 import { creators, plan, readAnswers } from '../core/scripts/new.mjs'
 import { PNPM_MAJOR as CORE_PNPM_MAJOR } from '../core/scripts/toolchains.mjs'
-import imported, { DEV_SHELL_TOKEN, DEV_UI_TOKEN, PNPM_MAJOR, PORTS, freePortFor, packageJson, portFor, portFree, portModule, portProblem } from './skrymer-ai.pack.mjs'
+import { OPENAPI_DOCUMENT } from '../kotlin-spring/skrymer-ai.pack.mjs'
+import imported, { BACKEND_DOCUMENT, DEV_SHELL_TOKEN, DEV_UI_TOKEN, PNPM_MAJOR, PORTS, freePortFor, packageJson, portFor, portFree, portModule, portProblem } from './skrymer-ai.pack.mjs'
 import { withPart } from '../core/scripts/parts.mjs'
 
 /** The pack, its steps given what the planner gives them beside the answers: core's withPart. */
@@ -126,10 +127,10 @@ test('a desktop app builds the SPA proxying to the loopback port, the backend on
   assert.equal(shell.find(({ write }) => write === 'src/main/port.ts').content(), "// The backend's loopback port, as the wizard was answered; DESKTOP_BACKEND_PORT overrides it.\nexport const BACKEND_PORT = 47123\n")
   assert.ok(shell.some(({ write }) => write === 'electron.vite.config.ts'))
   assert.deepEqual(shell.at(-1).run, ['pnpm', 'install'])
-  // And the shell's files, the SPA's and the backend's all come before the workflow's setup, and after it only the backend's run writing its OpenAPI document, once setup's files are there
+  // And the shell's files, the SPA's and the backend's all come before the workflow's setup, and after it only the backend's run writing its OpenAPI document, once setup's files are there, then the SPA's generating its client from it
   const setup = steps.findIndex(({ name }) => name === 'Set up the workflow')
   assert.ok(steps.slice(0, setup).findLastIndex(({ root }) => root === 'desktop') > steps.slice(0, setup).findLastIndex(({ root }) => root === 'backend'))
-  assert.deepEqual(steps.slice(setup).filter(({ root }) => root).map(({ root, run }) => [root, run?.join(' ')]), [['backend', './gradlew --quiet test --tests *.OpenApiDocumentTest']])
+  assert.deepEqual(steps.slice(setup).filter(({ root }) => root).map(({ root, run }) => [root, run?.join(' ')]), [['backend', './gradlew --quiet test --tests *.OpenApiDocumentTest'], ['frontend', 'pnpm generate:api']])
 })
 
 test('the wizard asks whether to serve MCP, yes first, naming what it costs at startup, and an answers file must say', () => {
@@ -607,4 +608,19 @@ test('the shell\'s CI job has 45 minutes, as it packages the app, builds both in
 
   // Then it has 45, five times what it took
   assert.equal(minutes, 45)
+})
+
+test('the desktop app\'s UI generates its API client from the OpenAPI document its backend writes, once the backend has written it', () => {
+  // Given a desktop app
+  const steps = planned(desktop())
+
+  // When its UI's Hey API config and its settled steps are read
+  const names = steps.map(({ name }) => name)
+  const config = steps.find(({ name }) => name === 'frontend: Write openapi-ts.config.ts')
+
+  // Then the config reads the document beside the UI's folder, and the backend writes it before the UI generates from it
+  assert.equal(BACKEND_DOCUMENT, `../backend/${OPENAPI_DOCUMENT}`)
+  assert.match(config.content(), /input: "\.\.\/backend\/openapi\.json"/)
+  assert.ok(names.indexOf('backend: Write the OpenAPI document the controllers describe') < names.indexOf('frontend: Generate the API client from the OpenAPI document'), names.join('\n'))
+  assert.ok(names.indexOf('frontend: Generate the API client from the OpenAPI document') < names.indexOf('Stage the project'), names.join('\n'))
 })

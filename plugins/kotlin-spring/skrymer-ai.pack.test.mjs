@@ -9,6 +9,7 @@ import { escapeRegex, isTddGated } from '../core/scripts/config.mjs'
 import { lacking, needsOf, readAnswers } from '../core/scripts/new.mjs'
 import imported, { INITIALIZR_DEPENDENCIES, OPENAPI_PROPERTIES, POSTGRESQL_BINARIES, PREVIOUS_POSTGRESQL_BINARIES, initializrUrl, jooqBuild, openApiBuild, withContextComment, withDefaults, withPinnedImage, withWorkflowBuild } from './skrymer-ai.pack.mjs'
 import { withPart } from '../core/scripts/parts.mjs'
+import { committed as committedStep, regenerationStep } from '../core/scripts/regeneration.mjs'
 
 /** The pack, its steps given what the planner gives them beside the answers: core's withPart. */
 const pack = { ...imported, create: { ...imported.create, steps: (answers, context = {}) => imported.create.steps(answers, { withPart, ...context }) } }
@@ -420,22 +421,30 @@ test('the wizard generates jOOQ once before detekt, so the first commit holds th
 /** The root's Gradle build, readable as `ci` and `tdd.ignore` read a root. */
 const rootWith = (files) => (file) => files[file] ?? null
 
-test('CI sets up Gradle, runs the check, then compares what it regenerated with the commit, so a check a project names itself is guarded too', () => {
+/** What core hands a check: the one regeneration step. */
+const CHECKED = { regenerationStep }
+
+/** What core hands CI's steps after the check: the one comparison with the commit, and whether the project names its own check. */
+const AFTER = { committed: committedStep, ownCheck: false }
+
+test('CI sets up Gradle, runs the check, then compares what it generated with the commit, regenerating jOOQ first only where the project names its own check', () => {
   // Given a root whose build applies the codegen plugin and writes the OpenAPI document, and one whose build does neither
   const generating = rootWith({ 'build.gradle.kts': DOCUMENTED_BUILD() })
   const plain = rootWith({ 'build.gradle.kts': INITIALIZR_BUILD })
 
-  // When each root's CI steps, before and after the check, are read
+  // When each root's CI steps, before and after the check, are read, under the pack's check and under one the project names
   const [before, none] = [generating, plain].map((read) => pack.ci('api', read))
-  const [after, nothingAfter] = [generating, plain].map((read) => pack.ciAfter?.('api', read) ?? [])
+  const [after, named, nothingAfter] = [pack.ciAfter('api', generating, AFTER), pack.ciAfter('api', generating, { ...AFTER, ownCheck: true }), pack.ciAfter('api', plain, { ...AFTER, ownCheck: true })]
 
   // Then neither runs Gradle before the check
   assert.deepEqual(before, [{ uses: 'gradle/actions/setup-gradle' }])
   assert.deepEqual(none, [{ uses: 'gradle/actions/setup-gradle' }])
-  // And after it the generating root regenerates jOOQ, which the check's own run left up to date, and fails on a changed, deleted or new file under either output, the document's written by any check that runs the tests
+  // And after the pack's check, which regenerated both, the generating root only fails on a changed, deleted or new file under either output
   const compare = (path) => ['sh', '-c', 'git diff --exit-code -- "$0" && test -z "$(git status --porcelain -- "$0")"', path]
-  assert.deepEqual(after.map(({ run }) => run), [['./gradlew', 'generateJooqClasses'], compare('src/generated/jooq'), compare('openapi.json')])
-  assert.ok(after.every(({ name }) => name), 'each step says what it checks')
+  assert.deepEqual(after.map(({ run }) => run), [compare('src/generated/jooq'), compare('openapi.json')])
+  // And after a check the project names it regenerates jOOQ first, the document's written by any check that runs the tests
+  assert.deepEqual(named.map(({ run }) => run), [['./gradlew', 'generateJooqClasses'], compare('src/generated/jooq'), compare('openapi.json')])
+  assert.ok(named.every(({ name }) => name), 'each step says what it checks')
   assert.deepEqual(nothingAfter, [])
 })
 
@@ -445,7 +454,7 @@ test('the check regenerates jOOQ before the build in a root that generates it, a
   const plain = rootWith({ 'build.gradle.kts': INITIALIZR_BUILD })
 
   // When each root's check is read
-  const [drifting, building] = [pack.check(generating), pack.check(plain)]
+  const [drifting, building] = [pack.check(generating, CHECKED), pack.check(plain, CHECKED)]
 
   // Then the generating root regenerates and compares first, then builds, and the other only builds
   assert.deepEqual(drifting.map((command) => command.slice(0, 2)), [['sh', '-c'], ['./gradlew', 'build']])
@@ -481,7 +490,7 @@ function regenerate({ generated, regenerated, committed, then = [], env = {}, sc
   const writes = Object.entries(regenerated ?? {}).map(([file, text]) => `mkdir -p "$(dirname "src/generated/jooq/${file}")" && printf '%s' '${text}' > "src/generated/jooq/${file}"`)
   writeFileSync(join(dir, 'gradlew'), `#!/bin/sh\n[ "$1" = generateJooqClasses ] || exit 9\n${regenerated === null ? 'echo boom >&2; exit 7' : ['rm -rf src/generated/jooq', ...writes, ...then].join('\n')}\n`)
   chmodSync(join(dir, 'gradlew'), 0o755)
-  const [[command, ...args]] = pack.check(rootWith({ 'build.gradle.kts': withWorkflowBuild(INITIALIZR_BUILD, SHOP) }))
+  const [[command, ...args]] = pack.check(rootWith({ 'build.gradle.kts': withWorkflowBuild(INITIALIZR_BUILD, SHOP) }), CHECKED)
   // A snapshot left in the temp dir would show up here, so the step gets one of its own.
   const scratch = mkdtempSync(join(tmpdir(), scratchName))
   const base = { ...process.env, TMPDIR: scratch }
@@ -1591,7 +1600,7 @@ test('the check regenerates the OpenAPI document with the build itself, after jO
   const plain = rootWith({ 'build.gradle.kts': INITIALIZR_BUILD })
 
   // When each root's check is read
-  const [checked, building] = [pack.check(documented), pack.check(plain)]
+  const [checked, building] = [pack.check(documented, CHECKED), pack.check(plain, CHECKED)]
 
   // Then the documented root regenerates jOOQ, then builds, its tests writing the document the step compares, in two Gradle runs; the other only builds
   assert.equal(checked.length, 2)
@@ -1624,7 +1633,7 @@ function regenerateDocument({ document, regenerated, committed, failing = false,
   const run = failing ? `${writes}; echo "the build failed" >&2; exit 5` : regenerated === null ? 'rm -f openapi.json' : `printf '%s' '${regenerated}' > openapi.json`
   writeFileSync(join(dir, 'gradlew'), `#!/bin/sh\n[ "$1" = build ] || exit 9\n${run}\n`)
   chmodSync(join(dir, 'gradlew'), 0o755)
-  const step = pack.check(rootWith({ 'build.gradle.kts': DOCUMENTED_BUILD() })).find((command) => command.at(-1) === 'openapi.json')
+  const step = pack.check(rootWith({ 'build.gradle.kts': DOCUMENTED_BUILD() }), CHECKED).find((command) => command.at(-1) === 'openapi.json')
   const scratch = mkdtempSync(join(tmpdir(), 'openapi-drift-tmp-'))
   const base = { ...process.env, TMPDIR: scratch }
   delete base.SKRYMER_AI_SIGN_OFF

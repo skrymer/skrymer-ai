@@ -25,7 +25,9 @@ src/
   index exports it deliberately.
 - **Dependencies point down.** `pages` may import `features` and shared code; `features` may
   import shared code; shared code imports no feature and no page.
-- **The API is reached through the data layer.** Components call the feature's query and mutation
-  hooks, which call the generated client in `api/`. No component fetches directly.
+- **The API is reached through the data layer.** Components pass the options generated in `api/`
+  to TanStack Query, `useQuery(getThingOptions(...))`, or call a feature hook that wraps them where
+  the feature adds to the call, such as a mutation's refresh and its error. No component fetches
+  directly, and only `api/` and the tests' setup import the generated SDK and fetch client.
 - **A page holds no rule.** It lays features out and wires the route's parameters into them.
   Domain verdicts come from the backend, and presentation logic lives in the feature.

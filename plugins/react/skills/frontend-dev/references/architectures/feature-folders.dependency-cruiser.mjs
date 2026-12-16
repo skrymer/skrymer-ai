@@ -6,8 +6,10 @@
  * together. Never weaken a rule, narrow its scope or delete it to make a change pass.
  *
  * The paths hold for a Vite app (src/), a Remix or React Router one (app/, routes in app/routes/)
- * and a Next.js one (top-level folders, routes in app/). `fetch` is a global, not an import, so no
- * rule here can see it: the design reviewer judges a component that fetches directly.
+ * and a Next.js one (top-level folders, routes in app/). Code outside api/ reaches the API through
+ * the TanStack Query options Hey API generates: a rule keeps its SDK and fetch client in api/, another
+ * axios. `fetch` is a global, not an import, so no rule here can see it: the design reviewer judges a
+ * component that fetches directly.
  */
 import { existsSync } from 'node:fs'
 import { join } from 'node:path'
@@ -29,8 +31,10 @@ const PAGE = [
   `^(?:src/)?app/(?!(?:components|hooks|utils|lib|features)/).*/${ROUTE_FILE}`,
 ]
 const SHARED = `${BASE}(?:components|hooks|utils|lib|api)/`
-/** Tests and their mocks, which may stub what the code they test imports. */
-const TEST = ['\\.(?:test|spec)\\.[cm]?[jt]sx?$', '(?:^|/)__mocks__/', '(?:^|/)setupTests\\.[jt]sx?$']
+/** Tests, their mocks and their setup, which may stub what the code they test imports, or point the generated client at jsdom's page. */
+const TEST = ['\\.(?:test|spec)\\.[cm]?[jt]sx?$', '(?:^|/)__mocks__/', '(?:^|/)setupTests\\.[jt]sx?$', '(?:^|/)test/(?:setup|utils)\\.[cm]?[jt]sx?$']
+/** The SDK and the fetch client Hey API generates, by the names it gives them, wherever its output is: not its TanStack Query options. */
+const GENERATED_CALLS = '(?:^|/)(?:sdk|client)\\.gen\\.[cm]?[jt]sx?$'
 /** The config holding the path aliases, such as @/, beside this file whatever directory the check runs from. */
 const ALIASES = ['tsconfig.app.json', 'tsconfig.json', 'jsconfig.json'].map((name) => join(import.meta.dirname, name)).find(existsSync)
 
@@ -75,11 +79,20 @@ export default {
       to: { path: PAGE },
     },
     {
+      name: 'generated-client-outside-api',
+      severity: 'error',
+      comment:
+        "Code outside api/ imports the generated SDK or fetch client. Call useQuery or useMutation with the options " +
+        "generated in @tanstack/react-query.gen.ts, or the feature's hook that wraps them.",
+      from: { pathNot: [`${BASE}api/`, ...TEST] },
+      to: { path: GENERATED_CALLS },
+    },
+    {
       name: 'http-client-outside-api',
       severity: 'error',
       comment:
-        "Code outside api/ imports axios. Call the feature's query or mutation hook, which calls the client " +
-        'in api/, and add the call there.',
+        "Code outside api/ imports axios. Call useQuery or useMutation with the options generated in api/, or " +
+        "the feature's hook that wraps them.",
       from: { pathNot: [`${BASE}api/`, ...TEST] },
       to: { path: '(?:^|/)node_modules/axios/|^axios$' },
     },
