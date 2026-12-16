@@ -940,6 +940,75 @@ test('a stack that uses other packs builds each in its folder, given what the st
   assert.throws(unanswered, /"database" must be one of postgres, mysql/)
 })
 
+test('a pack\'s settled steps run once setup has applied and the answers are recorded, before the commit, each in its pack\'s folder', () => {
+  // Given a shell whose API, in backend/, writes a document only once the workflow is set up, and a lone web stack with the same step
+  const api = { ...paired.api, settled: () => [{ name: 'Write the document', run: ['true', 'document'] }] }
+  const packs = { ...paired, shell, api }
+  const answers = readAnswers(JSON.stringify({ name: 'shop', stacks: ['shell'], database: 'postgres', port: '47001' }), 'a.json', packs)
+  const lone = { web: { ...fake.web, settled: () => [{ name: 'Write the document', run: ['true', 'document'] }] } }
+
+  // When each is planned
+  const names = plan(emptyDir(), answers, packs).map(({ name, root }) => [name, root])
+  const alone = plan(emptyDir(), { name: 'shop', stacks: ['web'] }, lone).map(({ name }) => name)
+
+  // Then the step follows setup and the recorded answers and comes before the commit, in backend/ for the shell and the root alone
+  const step = names.findIndex(([name]) => name === 'backend: Write the document')
+  assert.deepEqual(names[step], ['backend: Write the document', 'backend'])
+  assert.ok(step > names.findIndex(([name]) => name === 'Install the plugins the settings enable'), names.join('\n'))
+  assert.ok(step > names.findIndex(([name]) => name === 'Record the answers'), names.join('\n'))
+  assert.ok(step < names.findIndex(([name]) => name === 'Stage the project'), names.join('\n'))
+  assert.ok(alone.indexOf('Write the document') > alone.indexOf('Record the answers') && alone.indexOf('Write the document') < alone.indexOf('Stage the project'), alone.join('\n'))
+})
+
+test('a settled step that fails says the project is set up but not committed, and how to finish it by hand', () => {
+  // Given a shell whose API, in backend/, writes a document once the workflow is set up, with a GitHub repository asked for
+  const api = { ...paired.api, settled: () => [{ name: 'Write the document', run: ['true', 'document'] }] }
+  const packs = { ...paired, shell, api }
+  const answers = readAnswers(JSON.stringify({ name: 'shop', stacks: ['shell'], database: 'postgres', port: '47001', github: 'private' }), 'a.json', packs)
+
+  // When it is planned
+  const step = plan(emptyDir(), answers, packs).find(({ name }) => name === 'backend: Write the document')
+
+  // Then its hint runs it again in its folder through sh, leaving the shell where it was, with no parentheses, which fish reads as a command substitution, and no CDPATH lookup, then stages, commits, names the branch and creates the repository, never the whole wizard again
+  assert.equal(
+    step.hint,
+    "the project is set up but not committed; once the cause is fixed, finish it in the project folder: sh -c 'cd \"$0\" && exec \"$@\"' ./backend true document && git add --all -- . && git commit --quiet --message 'Start shop on the skrymer-ai workflow' && git branch --move --force main && gh repo create shop --private --source . --push",
+  )
+})
+
+test('the hint of a settled step quotes each word a shell would expand, and runs with the tools from mise as the wizard did', async () => {
+  // Given the shipped Spring pack, whose settled step names its test with a glob, on a machine where mise supplies Java, and the answers file in the folder
+  const packs = await creators()
+  const dir = emptyDir()
+  const file = join(dir, 'a.json')
+  writeFileSync(file, '{}')
+
+  // When it is planned with a GitHub repository asked for
+  const step = plan(dir, { ...springAnswers, github: 'private' }, packs, file, javaAt(21)).find(({ hint }) => hint?.startsWith('the project is set up'))
+
+  // Then the hint pastes into bash, zsh and fish alike: the glob and the pathspec held in single quotes, and each step mise ran with Java run under mise exec
+  assert.equal(
+    step.hint,
+    "the project is set up but not committed; once the cause is fixed, finish it in the project folder: mise exec java@temurin-25 -- ./gradlew --quiet test --tests '*.OpenApiDocumentTest' && git add --all -- . ':!a.json' && mise exec java@temurin-25 -- git commit --quiet --message 'Start shop on the skrymer-ai workflow' && git branch --move --force main && gh repo create shop --private --source . --push",
+  )
+})
+
+test('the hint holds a quote and a backslash as every shell reads them, and names a settled step no command repeats', () => {
+  // Given an API whose settled steps write a file, then run a command whose words hold a quote, a backslash, a dollar and a bang, and ones starting with =, which zsh expands, and %, which fish does
+  const api = { ...paired.api, settled: () => [{ name: 'Write notes.md', write: 'notes.md', content: () => '' }, { name: 'Say it', run: ['echo', "it's", 'a\\b', '$HOME!', '', '=value', '%self', 'a=b'] }] }
+  const packs = { ...paired, shell, api }
+  const answers = readAnswers(JSON.stringify({ name: 'shop', stacks: ['shell'], database: 'postgres', port: '47001', github: 'no' }), 'a.json', packs)
+
+  // When it is planned
+  const step = plan(emptyDir(), answers, packs).find(({ name }) => name === 'backend: Write notes.md')
+
+  // Then the written file is named as left to do by hand, the quote and the backslash leave the single quotes, which fish reads differently, the rest stays inside them, and so do the words starting with = and %
+  assert.equal(
+    step.hint,
+    `the project is set up but not committed; once the cause is fixed, finish it in the project folder: by hand, what "backend: Write notes.md" does, which no command repeats; then sh -c 'cd "$0" && exec "$@"' ./backend echo 'it'"'"'s' 'a'"\\\\"'b' '$HOME!' '' '=value' '%self' a=b && git add --all -- . && git commit --quiet --message 'Start shop on the skrymer-ai workflow' && git branch --move --force main`,
+  )
+})
+
 test('an answer the stack fixes for a pack it uses is not asked, and an answers file may leave it out but not change it', async () => {
   // Given a shell that fixes the API's database to MySQL
   const packs = { ...paired, shell: { ...shell, answers: { database: 'mysql' } } }

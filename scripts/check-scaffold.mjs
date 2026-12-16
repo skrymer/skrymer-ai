@@ -16,8 +16,17 @@
  * what `generated` holds, from its CI job and its check: they must pass, since nothing changed. In
  * the scaffold's own folder they would prove nothing: Gradle finds the task up to date and skips it.
  * A root whose steps generate nothing, such as kotlin-spring on MongoDB, gets no migration. The
- * commit holds the migration and the generated folder alone. setup's check runs before it, on the
- * scaffold as the wizard left it, and again after it.
+ * commit holds the migration and the generated folder, and the endpoint's files when there is one,
+ * and nothing else the tree holds. setup's check runs before it, on the scaffold as the wizard left
+ * it, and again after it.
+ *
+ * A scaffold file's `endpoint` (`{ "file": "src/main/kotlin/…/NoteController.kt", "content": "…",
+ * "expect": "/api/notes" }`) adds that controller to each root whose pack records an OpenAPI document
+ * (`openapi`), regenerates the document as the pack says, fails unless it then holds `expect`, and
+ * commits the two; the fresh clone then runs the steps that regenerate or compare the document. It
+ * follows the migration, when there is one, in the same commit and the same clone, each root running
+ * the steps either picks once, so the clone's Gradle runs aren't repeated; a failure still names
+ * whose it is. setup's check runs again after both.
  *
  * Under CI (`CI` set), each pack's own CI `run` steps go first in its root, through the root's
  * toolchain as setup's workflow runs them, such as Playwright's browser install with its system
@@ -143,11 +152,11 @@ const scalarValue = (text) => (text.startsWith('"') ? JSON.parse(text) : text)
 /**
  * The commands [pack]'s CI job runs in [root] of [projectDir] around its checks: under CI, or with
  * [ci], the `run` steps its `ci` takes before them (`before`) and its `ciAfter` after them (`after`),
- * as its toolchain runs them; none otherwise.
+ * as its toolchain runs them; none otherwise. [fragment], when given, is [pack]'s, already loaded.
  */
-async function stepsFor(pack, root, projectDir, { ci = Boolean(process.env.CI) } = {}) {
+async function stepsFor(pack, root, projectDir, { ci = Boolean(process.env.CI), fragment: loaded } = {}) {
   if (!ci) return { before: [], after: [] }
-  const fragment = await loadPack(packDir(PLUGIN_ROOT, pack))
+  const fragment = loaded ?? (await loadPack(packDir(PLUGIN_ROOT, pack)))
   const chain = TOOLCHAINS[fragment.toolchain]?.at(root, join(projectDir, root), projectDir)
   const read = readIn(join(projectDir, root))
   const runs = (steps = []) => steps.filter((step) => Array.isArray(step.run)).map((step) => (chain ? chain.command(step.run) : step.run))
@@ -156,9 +165,12 @@ async function stepsFor(pack, root, projectDir, { ci = Boolean(process.env.CI) }
 
 /**
  * The steps among [commands] that regenerate what [generate] writes or compare [generated], the
- * folder it writes: those naming its task (the last word of [generate]) or that folder.
+ * folder or file it writes: [generate] itself, or ending a toolchain's wrapper, and those naming [generated], as the check's
+ * regeneration and CI's comparison do. A word merely holding the task's name, as `--tests` holds
+ * `test`, is no match.
  */
-export const generationSteps = (commands, { generate, generated }) => commands.filter((command) => command.some((word) => word.includes(generate.at(-1)) || word.includes(generated)))
+export const generationSteps = (commands, { generate, generated }) =>
+  commands.filter((command) => command.slice(-generate.length).join('\0') === generate.join('\0') || command.some((word) => word.includes(generated)))
 
 /** The folder a versioned migration goes in, from [pack]'s migration globs, such as `db/migration` from `db/migration/**\/V*`; null when it keeps none. */
 export const migrationDir = (pack) => {
@@ -178,41 +190,49 @@ export const nextMigration = (pack, dir) => {
 }
 
 /**
- * Adds [migration]'s SQL as the next versioned migration of each root in [config] whose CI job or
- * check regenerates or compares the generated folder (a root on MongoDB, or with no database, has
- * none), generates from it and commits the migration and the generated folder alone; then, in a
- * fresh clone of [projectDir], runs those steps. The annotations of what failed, empty when all passed.
+ * Each root in [config], of the project in [dir], whose pack one of [picks] wants, given its fragment,
+ * with the fragment and every step of its CI job and check (`all`), as a push runs them on a fresh
+ * checkout. Worked out once for every change the scaffold check makes, so each change's picks share
+ * the same step arrays.
  */
-async function checkGeneration(migration, config, projectDir, stacks) {
+async function rootSteps(config, dir, picks) {
   const roots = []
   for (const { pack, root, run: commands } of config.check) {
     const fragment = await loadPack(packDir(PLUGIN_ROOT, pack))
-    const dir = migrationDir(fragment)
+    if (!picks.some((pick) => pick(fragment))) continue
     // CI's own steps run in the clone with or without CI set: they are what a push runs on a fresh checkout.
-    const { before, after } = await stepsFor(pack, root, projectDir, { ci: true })
-    const steps = generationSteps([...before, ...commands, ...after], migration)
-    if (dir && steps.length) roots.push({ pack, root, steps, dir, fragment })
+    const { before, after } = await stepsFor(pack, root, dir, { ci: true, fragment })
+    roots.push({ pack, root, fragment, all: [...before, ...commands, ...after] })
   }
-  if (!roots.length) return [annotation(stacks, 'the migration', 'no root generates from versioned migrations')]
-  const staged = []
-  for (const { pack, root, dir, fragment } of roots) {
-    const where = join(projectDir, root)
-    mkdirSync(join(where, dir), { recursive: true })
-    writeFileSync(join(where, dir, nextMigration(fragment, join(where, dir))), `${migration.sql}\n`)
-    process.stdout.write(`\n▶ ${pack} in ${root || '.'}: ${migration.generate.join(' ')}\n`)
-    if ((await run(migration.generate, where)).status !== 0) return [annotation(stacks, `${pack} in ${root || '.'}`, `${migration.generate.join(' ')} failed`)]
-    staged.push(...[dir, migration.generated].map((folder) => join(root, folder)).filter((folder) => existsSync(join(projectDir, folder))))
-  }
-  // The commit holds what a developer commits after a migration, and skips the hooks: what is checked
-  // is the generated classes, not the lint the checks already ran. It names its own author and signs
+  return roots
+}
+
+/**
+ * Each of [roots] whose pack [picks], given its fragment, with the steps that regenerate or compare
+ * what the pick generates; a root with no such step is left out.
+ */
+const generatingRoots = (roots, picks) =>
+  roots.flatMap((each) => {
+    const generation = picks(each.fragment)
+    const steps = generation ? generationSteps(each.all, generation) : []
+    return steps.length ? [{ ...each, steps, generation }] : []
+  })
+
+/**
+ * Commits [staged], paths in [dir], as a developer commits [message], then, in a fresh clone of
+ * [dir] at another path, runs each of [roots]' generation steps. The annotations of what failed.
+ */
+async function commitAndClone(dir, staged, message, roots, stacks, step) {
+  // The commit holds what a developer commits after the change, and skips the hooks: what is checked
+  // is the generated output, not the lint the checks already ran. It names its own author and signs
   // nothing, so it commits on a machine with no git identity or a signing key.
-  const commit = ['git', '-c', 'user.name=Scaffold check', '-c', 'user.email=scaffold-check@users.noreply.github.com', '-c', 'commit.gpgsign=false', 'commit', '--quiet', '--no-verify', '--message', 'Add a migration, and the classes generated from it']
+  const commit = ['git', '-c', 'user.name=Scaffold check', '-c', 'user.email=scaffold-check@users.noreply.github.com', '-c', 'commit.gpgsign=false', 'commit', '--quiet', '--no-verify', '--message', message]
   for (const command of [['git', 'add', '--all', '--', ...staged], commit]) {
-    if ((await run(command, projectDir)).status !== 0) return [annotation(stacks, 'the migration', `${command.join(' ')} failed`)]
+    if ((await run(command, dir)).status !== 0) return [annotation(stacks, step, `${command.join(' ')} failed`)]
   }
   const clone = mkdtempSync(join(tmpdir(), 'skrymer-ai-clone-'))
   try {
-    if ((await run(['git', 'clone', '--quiet', projectDir, clone], tmpdir())).status !== 0) return [annotation(stacks, 'the clone', 'git clone failed')]
+    if ((await run(['git', 'clone', '--quiet', dir, clone], tmpdir())).status !== 0) return [annotation(stacks, 'the clone', 'git clone failed')]
     for (const { pack, root, steps } of roots) {
       const where = `${pack} in ${root || '.'}, cloned`
       for (const command of steps) {
@@ -226,6 +246,92 @@ async function checkGeneration(migration, config, projectDir, stacks) {
   return []
 }
 
+/**
+ * [lists] of generating roots, picked from one rootSteps result, as one: a root in several runs each
+ * step any of them picks once, in the order its CI job and check run them. A step is matched by its
+ * text, so lists worked out apart merge alike.
+ */
+const mergedRoots = (...lists) => {
+  const merged = new Map()
+  for (const { pack, root, steps, all } of lists.flat()) {
+    const key = `${pack}\0${root}`
+    merged.set(key, { pack, root, all, picked: new Set([...(merged.get(key)?.picked ?? []), ...steps.map((command) => command.join('\0'))]) })
+  }
+  // A command the root lists twice runs at its first place only.
+  const once = (all, picked) => all.filter((command, index) => picked.has(command.join('\0')) && all.findIndex((other) => other.join('\0') === command.join('\0')) === index)
+  return [...merged.values()].map(({ pack, root, all, picked }) => ({ pack, root, steps: once(all, picked) }))
+}
+
+/** What a migration generates, for a pack keeping versioned migrations. */
+const migrationPick = (migration) => (fragment) => migrationDir(fragment) && migration
+
+/** What an endpoint regenerates, for a pack recording an OpenAPI document. */
+const endpointPick = ({ openapi }) => openapi && { generate: openapi.regenerate, generated: openapi.document }
+
+/**
+ * Adds [migration]'s SQL as the next versioned migration of each of [all], the roots, whose CI job or
+ * check regenerates or compares the generated folder (a root on MongoDB, or with no database, has
+ * none) and generates from it. The paths to commit and those roots, or the annotations of what failed.
+ */
+async function addMigration(migration, all, dir, stacks) {
+  const roots = generatingRoots(all, migrationPick(migration))
+  if (!roots.length) return { failures: [annotation(stacks, 'the migration', 'no root generates from versioned migrations')] }
+  const staged = []
+  for (const { pack, root, fragment } of roots) {
+    const where = join(dir, root)
+    const folder = migrationDir(fragment)
+    mkdirSync(join(where, folder), { recursive: true })
+    writeFileSync(join(where, folder, nextMigration(fragment, join(where, folder))), `${migration.sql}\n`)
+    process.stdout.write(`\n▶ ${pack} in ${root || '.'}: ${migration.generate.join(' ')}\n`)
+    if ((await run(migration.generate, where)).status !== 0) return { failures: [annotation(stacks, `${pack} in ${root || '.'}`, `${migration.generate.join(' ')} failed`)] }
+    staged.push(...[folder, migration.generated].map((each) => join(root, each)).filter((each) => existsSync(join(dir, each))))
+  }
+  return { staged, roots, what: 'a migration', step: 'the migration' }
+}
+
+/**
+ * Adds [endpoint]'s controller to each of [all], the roots, whose pack records an OpenAPI document
+ * (`openapi`) that its CI job or check regenerates or compares, regenerates the document as the pack
+ * records, and fails unless it describes [endpoint]'s path. The paths to commit and those roots, or
+ * the annotations of what failed.
+ */
+async function addEndpoint(endpoint, all, dir, stacks) {
+  const roots = generatingRoots(all, endpointPick)
+  if (!roots.length) return { failures: [annotation(stacks, 'the endpoint', 'no root writes an OpenAPI document')] }
+  const staged = []
+  for (const { pack, root, generation } of roots) {
+    const where = join(dir, root)
+    const named = `${pack} in ${root || '.'}`
+    mkdirSync(dirname(join(where, endpoint.file)), { recursive: true })
+    writeFileSync(join(where, endpoint.file), `${endpoint.content}\n`)
+    process.stdout.write(`\n▶ ${named}: ${generation.generate.join(' ')}\n`)
+    if ((await run(generation.generate, where)).status !== 0) return { failures: [annotation(stacks, named, `${generation.generate.join(' ')} failed`)] }
+    const document = join(where, generation.generated)
+    if (!existsSync(document) || !readFileSync(document, 'utf8').includes(endpoint.expect)) return { failures: [annotation(stacks, named, `${generation.generated} does not describe ${endpoint.expect}`)] }
+    staged.push(join(root, endpoint.file), join(root, generation.generated))
+  }
+  return { staged, roots, what: 'an endpoint', step: 'the endpoint' }
+}
+
+/**
+ * Adds [migration] and [endpoint], those given, as a developer would, then commits what each
+ * generated and runs the steps regenerating it in one fresh clone of [dir]. A failure adding either
+ * is annotated as that one's, and one in the clone names the step that failed, which says whose it
+ * is, so sharing the clone loses no failure's cause. The annotations of what failed.
+ */
+async function checkChanges({ migration, endpoint }, config, dir, stacks) {
+  const changes = []
+  const all = await rootSteps(config, dir, [...(migration ? [migrationPick(migration)] : []), ...(endpoint ? [endpointPick] : [])])
+  for (const [given, add] of [[migration, addMigration], [endpoint, addEndpoint]]) {
+    if (!given) continue
+    const change = await add(given, all, dir, stacks)
+    if (change.failures) return change.failures
+    changes.push(change)
+  }
+  const message = `Add ${changes.map(({ what }) => what).join(' and ')}, and what is generated from ${changes.length > 1 ? 'them' : 'it'}`
+  return commitAndClone(dir, changes.flatMap(({ staged }) => staged), message, mergedRoots(...changes.map(({ roots }) => roots)), stacks, changes.map(({ step }) => step).join(' and '))
+}
+
 /** setup's check in [projectDir]: the annotations of what it reports beyond what the wizard leaves to do. */
 async function setupCheck(projectDir, stacks) {
   process.stdout.write('\n▶ setup.mjs check\n')
@@ -235,7 +341,7 @@ async function setupCheck(projectDir, stacks) {
 
 /** Scaffolds what [scaffoldFile] describes in [projectDir] and checks it; returns the annotations of what failed, empty when all passed. */
 export async function checkScaffold(scaffoldFile, projectDir) {
-  const { answers, checks = [], migration } = JSON.parse(readFileSync(scaffoldFile, 'utf8'))
+  const { answers, checks = [], migration, endpoint } = JSON.parse(readFileSync(scaffoldFile, 'utf8'))
   const { stacks } = answers
   const scratch = mkdtempSync(join(tmpdir(), 'skrymer-ai-scaffold-'))
   const answersFile = join(scratch, 'answers.json')
@@ -268,10 +374,11 @@ export async function checkScaffold(scaffoldFile, projectDir) {
     process.stdout.write(`\n▶ ${dir || '.'}: ${command}\n`)
     if ((await run(['sh', '-c', command], join(projectDir, dir))).status !== 0) return [annotation(stacks, `the image in ${dir || '.'}`, `${command} failed`)]
   }
-  // setup's check judges the scaffold as the wizard left it, and again once the migration is committed, as its jOOQ drift check reads the classes.
+  // setup's check judges the scaffold as the wizard left it, and again once the migration and the
+  // endpoint are committed, as its drift checks read the jOOQ classes and the OpenAPI document.
   const problems = await setupCheck(projectDir, stacks)
-  if (problems.length || !migration) return problems
-  const failures = await checkGeneration(migration, config, projectDir, stacks)
+  if (problems.length || !(migration || endpoint)) return problems
+  const failures = await checkChanges({ migration, endpoint }, config, projectDir, stacks)
   return failures.length ? failures : setupCheck(projectDir, stacks)
 }
 

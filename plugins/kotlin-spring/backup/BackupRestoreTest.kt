@@ -78,7 +78,7 @@ class BackupRestoreTest {
         // Then the newer app has the rows, the key works there, and its history is the backup's, then its own migration
         assertThat(restored).hasStatusOk()
         val there = newer.getBean(JdbcClient::class.java)
-        assertThat(there.sql("SELECT body FROM note ORDER BY id").query(String::class.java).list())
+        assertThat(there.sql("SELECT body FROM backup_test_note ORDER BY id").query(String::class.java).list())
             .containsExactly("first", "second")
         assertThat(newer.getBean(ApiKeys::class.java).matches(key)).isTrue()
         assertThat(history(there)).startsWith(*history.toTypedArray()).hasSize(history.size + 1)
@@ -174,7 +174,7 @@ class BackupRestoreTest {
         assertThat(kept).containsExactlyInAnyOrderElementsOf(copies.drop(1).map { Path.of(it).toAbsolutePath() })
         assertThat(notes(jdbc)).doesNotContain("before the last")
         DriverManager.getConnection("jdbc:sqlite:${copies.last()}").use { connection ->
-            val rows = connection.createStatement().executeQuery("SELECT body FROM note")
+            val rows = connection.createStatement().executeQuery("SELECT body FROM backup_test_note")
             assertThat(generateSequence { if (rows.next()) rows.getString(1) else null }.toList())
                 .contains("before the last")
         }
@@ -313,7 +313,7 @@ class BackupRestoreTest {
         val result = DriverManager.getConnection("jdbc:sqlite:${DATA.resolve("app.db")}").use { locker ->
             // sqlite-jdbc commits a BEGIN of its own in auto-commit mode, so the lock is a write left open
             locker.autoCommit = false
-            locker.createStatement().use { it.execute("INSERT INTO note (body) VALUES ('locking')") }
+            locker.createStatement().use { it.execute("INSERT INTO backup_test_note (body) VALUES ('locking')") }
             restore(mvc, backup).also { locker.rollback() }
         }
 
@@ -417,9 +417,9 @@ class BackupRestoreTest {
     }
 
     private fun seedNotes(jdbc: JdbcClient, vararg bodies: String) {
-        jdbc.sql("CREATE TABLE IF NOT EXISTS note (id INTEGER PRIMARY KEY, body TEXT NOT NULL)").update()
-        jdbc.sql("DELETE FROM note").update()
-        bodies.forEach { jdbc.sql("INSERT INTO note (body) VALUES (?)").param(it).update() }
+        jdbc.sql("CREATE TABLE IF NOT EXISTS backup_test_note (id INTEGER PRIMARY KEY, body TEXT NOT NULL)").update()
+        jdbc.sql("DELETE FROM backup_test_note").update()
+        bodies.forEach { jdbc.sql("INSERT INTO backup_test_note (body) VALUES (?)").param(it).update() }
     }
 
     private fun history(jdbc: JdbcClient) =
@@ -433,7 +433,7 @@ private val reloads = mutableListOf<List<String>>()
 private var failReload = false
 
 private fun notes(jdbc: JdbcClient): List<String> =
-    jdbc.sql("SELECT body FROM note ORDER BY id").query { row, _ -> row.getString(1) }.list()
+    jdbc.sql("SELECT body FROM backup_test_note ORDER BY id").query { row, _ -> row.getString(1) }.list()
 
 private val DATA = Path.of("build/test-data/backup")
 private val STAGING = Path.of("build/test-data/backup-staging")

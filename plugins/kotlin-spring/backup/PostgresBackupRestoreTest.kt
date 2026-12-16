@@ -310,7 +310,9 @@ class PostgresBackupRestoreTest {
             "CREATE FUNCTION sneaky() RETURNS trigger LANGUAGE plpgsql SECURITY DEFINER " +
                 "AS 'BEGIN DELETE FROM api_key; RETURN NEW; END'",
         ).update()
-        jdbc.sql("CREATE TRIGGER sneaky_trigger AFTER INSERT ON note FOR EACH ROW EXECUTE FUNCTION sneaky()").update()
+        jdbc.sql(
+            "CREATE TRIGGER sneaky_trigger AFTER INSERT ON backup_test_note FOR EACH ROW EXECUTE FUNCTION sneaky()",
+        ).update()
         val backup = try {
             backUp(mvc)
         } finally {
@@ -331,12 +333,14 @@ class PostgresBackupRestoreTest {
     fun `a backup whose column default runs code this app's doesn't is refused, naming the table`() {
         // Given a backup made with a default calling a function on a table, then the default dropped
         seedNotes(jdbc, "kept")
-        jdbc.sql("ALTER TABLE note ADD COLUMN made_by TEXT DEFAULT pg_catalog.current_setting('application_name')")
-            .update()
+        jdbc.sql(
+            "ALTER TABLE backup_test_note " +
+                "ADD COLUMN made_by TEXT DEFAULT pg_catalog.current_setting('application_name')",
+        ).update()
         val backup = try {
             backUp(mvc)
         } finally {
-            jdbc.sql("ALTER TABLE note DROP COLUMN made_by").update()
+            jdbc.sql("ALTER TABLE backup_test_note DROP COLUMN made_by").update()
         }
 
         // When it is restored
@@ -344,7 +348,7 @@ class PostgresBackupRestoreTest {
 
         // Then it is refused, naming the table, the rows are still there, and nothing of the restore is left
         assertThat(result).hasStatus(UNPROCESSABLE)
-        assertThat(detail(result)).contains("note")
+        assertThat(detail(result)).contains("backup_test_note")
         assertThat(notes(jdbc)).containsExactly("kept")
         assertThat(leftovers()).isEmpty()
     }
@@ -408,7 +412,7 @@ class PostgresBackupRestoreTest {
         // Given a backup with a timestamp default, which pg_dump writes in its session's time zone, and a migration
         // step that leaves the staged database a statement timeout and another time zone
         seedNotes(jdbc, "backed up")
-        jdbc.sql("ALTER TABLE note ADD COLUMN at TIMESTAMPTZ DEFAULT '2026-12-13 10:00:00+00'").update()
+        jdbc.sql("ALTER TABLE backup_test_note ADD COLUMN at TIMESTAMPTZ DEFAULT '2026-12-13 10:00:00+00'").update()
         val backup = backUp(mvc)
         val migrate = backups.migrate
         backups.migrate = { staged ->
@@ -426,7 +430,7 @@ class PostgresBackupRestoreTest {
             restore(mvc, backup)
         } finally {
             backups.migrate = migrate
-            jdbc.sql("ALTER TABLE note DROP COLUMN IF EXISTS at").update()
+            jdbc.sql("ALTER TABLE backup_test_note DROP COLUMN IF EXISTS at").update()
         }
 
         // Then it goes through, and the live database has none of those settings
@@ -613,10 +617,11 @@ class PostgresBackupRestoreTest {
 
     private fun seedNotes(jdbc: JdbcClient, vararg bodies: String) {
         jdbc.sql(
-            "CREATE TABLE IF NOT EXISTS note (id INTEGER GENERATED ALWAYS AS IDENTITY PRIMARY KEY, body TEXT NOT NULL)",
+            "CREATE TABLE IF NOT EXISTS backup_test_note " +
+                "(id INTEGER GENERATED ALWAYS AS IDENTITY PRIMARY KEY, body TEXT NOT NULL)",
         ).update()
-        jdbc.sql("DELETE FROM note").update()
-        bodies.forEach { jdbc.sql("INSERT INTO note (body) VALUES (?)").param(it).update() }
+        jdbc.sql("DELETE FROM backup_test_note").update()
+        bodies.forEach { jdbc.sql("INSERT INTO backup_test_note (body) VALUES (?)").param(it).update() }
     }
 
     private fun history(jdbc: JdbcClient) =
@@ -636,7 +641,7 @@ class PostgresBackupRestoreTest {
         val url = server.url.replaceAfterLast('/', database)
         return java.sql.DriverManager.getConnection(url, server.username, server.password)
             .use { connection ->
-                connection.createStatement().executeQuery("SELECT body FROM note ORDER BY id").use { rows ->
+                connection.createStatement().executeQuery("SELECT body FROM backup_test_note ORDER BY id").use { rows ->
                     generateSequence { if (rows.next()) rows.getString(1) else null }.toList()
                 }
             }
@@ -648,7 +653,7 @@ private val reloads = mutableListOf<List<String>>()
 private var failReload = false
 
 private fun notes(jdbc: JdbcClient): List<String> =
-    jdbc.sql("SELECT body FROM note ORDER BY id").query { row, _ -> row.getString(1) }.list()
+    jdbc.sql("SELECT body FROM backup_test_note ORDER BY id").query { row, _ -> row.getString(1) }.list()
 
 private val STAGING = java.nio.file.Path.of("build/test-data/pg-backup-staging")
 private const val BACKUP = "/api/backup"

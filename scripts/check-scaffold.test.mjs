@@ -1,7 +1,7 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { spawnSync } from 'node:child_process'
-import { chmodSync, existsSync, mkdirSync, readdirSync, writeFileSync } from 'node:fs'
+import { chmodSync, existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { tempDir } from '../plugins/core/scripts/temp-dir.mjs'
@@ -11,15 +11,15 @@ const SCRIPT = fileURLToPath(new URL('./check-scaffold.mjs', import.meta.url))
 
 /**
  * Runs the script on answers naming [stacks], expecting [checks], with [wizard], a shell script
- * standing in for skrymer-ai, under CI when [ci], adding [migration] when given, and with [setup],
+ * standing in for skrymer-ai, under CI when [ci], adding [migration] and [endpoint] when given, and with [setup],
  * a module standing in for setup.mjs, when given; the result carries the project's folder.
  */
-function checkWith(stacks, wizard, checks = [], { ci = false, migration, setup } = {}) {
+function checkWith(stacks, wizard, checks = [], { ci = false, migration, endpoint, setup } = {}) {
   const dir = tempDir('check-scaffold-')
   const fake = join(dir, 'wizard')
   writeFileSync(fake, `#!/bin/sh\n${wizard}\n`)
   chmodSync(fake, 0o755)
-  writeFileSync(join(dir, 'a.json'), JSON.stringify({ answers: { name: 'shop', stacks }, checks, ...(migration && { migration }) }))
+  writeFileSync(join(dir, 'a.json'), JSON.stringify({ answers: { name: 'shop', stacks }, checks, ...(migration && { migration }), ...(endpoint && { endpoint }) }))
   const project = join(dir, 'project')
   spawnSync('mkdir', [project])
   // No global or system git config, as on a runner that set no identity.
@@ -237,6 +237,17 @@ test('the generation steps are the ones regenerating with the task or naming the
   assert.deepEqual(steps, [commands[1], commands[2]])
 })
 
+test('the OpenAPI document\'s generation steps are the test run itself and those naming the document, not every command with test in it', () => {
+  // Given a root's commands: a build, the test run writing the document, one test class, the check's regeneration naming the document, the comparison, and the test run as a toolchain wraps it
+  const commands = [['./gradlew', 'build'], ['./gradlew', 'test'], ['./gradlew', 'test', '--tests', '*.NoteTest'], ['sh', '-c', './gradlew test || exit', 'openapi.json'], ['sh', '-c', 'git diff --exit-code -- "$0"', 'openapi.json'], ['mise', 'exec', '--', './gradlew', 'test']]
+
+  // When the generation steps for the document are picked out
+  const steps = generationSteps(commands, { generate: ['./gradlew', 'test'], generated: 'openapi.json' })
+
+  // Then they are the full test run, the regeneration, the comparison and the wrapped run, in order
+  assert.deepEqual(steps, [commands[1], commands[3], commands[4], commands[5]])
+})
+
 test('a versioned migration goes in the folder before the first wildcard of the pack\'s migration glob', () => {
   // Given packs keeping migrations under a glob, and one keeping none
   // When each one's migration folder is read
@@ -343,4 +354,127 @@ test('a fresh scaffold setup\'s check finds drift in fails the job before any mi
   // Then the job fails at setup's check, and no migration is generated
   assert.match(result.stdout, /^::error title=kotlin-spring: setup check::CLAUDE\.md: setup would create it\.$/m, result.stdout)
   assert.doesNotMatch(result.stdout, /▶ kotlin-spring in api: \.\/gradlew generateJooqClasses/)
+})
+
+/** The scaffold file's endpoint: a controller serving one path, which the regenerated OpenAPI document must describe. */
+const ENDPOINT = {
+  file: 'src/main/kotlin/dev/skrymer/shop/note/NoteController.kt',
+  content: '@RestController\nclass NoteController {\n    @GetMapping("/api/notes")\n    fun notes() = listOf<String>()\n}',
+  expect: '/api/notes',
+}
+
+/**
+ * A wizard leaving a committed kotlin-spring root in api whose build writes the OpenAPI document, and a
+ * gradlew standing in for Gradle: its test run, and its build, which runs the tests, write openapi.json naming each path a main source
+ * maps, unless [ignores] it, with [stamp], a shell word. Its build passes.
+ */
+const openApiWizard = (stamp, { ignores = false } = {}) => {
+  const paths = ignores ? 'true' : `grep -rhoE 'Mapping\\("[^"]+"' src/main 2>/dev/null | sed -E 's/.*"(.*)"/\\1/' | sort`
+  const gradlew = `#!/bin/sh
+[ "$1" = test ] || [ "$1" = build ] || exit 0
+{ echo "stamp ${stamp}"; ${paths}; } > openapi.json`
+  const config = `export default { stacks: { 'kotlin-spring': { roots: ['api'] } } }`
+  return [
+    `mkdir -p .claude api/src/main/kotlin`,
+    `echo "${config}" > .claude/skrymer-ai.config.mjs`,
+    `printf 'tasks.test {\\n\\tsystemProperty("openapi.document", "openapi.json")\\n}\\n' > api/build.gradle.kts`,
+    `cat > api/gradlew <<'EOF'\n${gradlew}\nEOF`,
+    `chmod +x api/gradlew`,
+    `(cd api && ./gradlew test)`,
+    `git init --quiet && git add --all && git -c user.name=t -c user.email=t@example.com commit --quiet --message start`,
+  ].join('\n')
+}
+
+test('a new endpoint regenerates the OpenAPI document, which describes it, and the controller and the document are committed and pass in a fresh clone', () => {
+  // Given a root whose document is the same on every run
+  const wizard = openApiWizard('stable')
+
+  // When it is checked with an endpoint
+  const result = checkWith(['kotlin-spring'], wizard, [], { endpoint: ENDPOINT, setup: SETUP_CLEAN })
+
+  // Then nothing fails, the commit holds the controller and the document alone, the document names the path, and the clone ran the comparison
+  assert.doesNotMatch(result.stdout, /::error title=/, result.stdout + result.stderr)
+  const shown = spawnSync('git', ['show', '--name-only', '--format=', 'HEAD'], { cwd: result.project, encoding: 'utf8' }).stdout.trim().split('\n')
+  assert.deepEqual(shown.sort(), ['api/openapi.json', `api/${ENDPOINT.file}`])
+  assert.match(readFileSync(join(result.project, 'api/openapi.json'), 'utf8'), /\/api\/notes/)
+  assert.match(result.stdout, /▶ kotlin-spring in api, cloned: .*openapi\.json/)
+})
+
+test('a document that regenerates differently in a fresh clone fails the job at the step comparing it', () => {
+  // Given a root whose document carries its folder's path
+  const wizard = openApiWizard('$(pwd)')
+
+  // When it is checked with an endpoint
+  const result = checkWith(['kotlin-spring'], wizard, [], { endpoint: ENDPOINT, setup: SETUP_CLEAN })
+
+  // Then the job fails in the clone, at a step naming the document
+  assert.match(result.stdout, /^::error title=kotlin-spring: kotlin-spring in api, cloned::.*openapi\.json failed$/m, result.stdout + result.stderr)
+})
+
+test('a document the regeneration leaves without the new endpoint fails the job, naming the path it lacks', () => {
+  // Given a root whose document never describes the controllers
+  const wizard = openApiWizard('stable', { ignores: true })
+
+  // When it is checked with an endpoint
+  const result = checkWith(['kotlin-spring'], wizard, [], { endpoint: ENDPOINT, setup: SETUP_CLEAN })
+
+  // Then the job fails at the endpoint, naming the path missing from the document
+  assert.match(result.stdout, /^::error title=kotlin-spring: kotlin-spring in api::openapi\.json does not describe \/api\/notes$/m, result.stdout + result.stderr)
+})
+
+test('an endpoint with no root documenting its API fails the job rather than passing untested', () => {
+  // Given a root generating jOOQ, whose build writes no OpenAPI document
+  const wizard = jooqWizard('stable')
+
+  // When it is checked with an endpoint
+  const result = checkWith(['kotlin-spring'], wizard, [], { endpoint: ENDPOINT, setup: SETUP_CLEAN })
+
+  // Then the job fails, saying no root documents a REST API
+  assert.match(result.stdout, /^::error title=kotlin-spring: the endpoint::no root writes an OpenAPI document$/m, result.stdout + result.stderr)
+})
+
+/**
+ * A wizard leaving a committed kotlin-spring root in api whose build generates jOOQ and writes the
+ * OpenAPI document, as the wizard's on PostgreSQL does, with a gradlew standing in for Gradle that
+ * does what jooqWizard's and openApiWizard's do, each the same on every run.
+ */
+const bothWizard = () => {
+  const gradlew = `#!/bin/sh
+case "$1" in
+generateJooqClasses)
+  rm -rf src/generated/jooq
+  ls src/main/resources/db/migration/V* >/dev/null 2>&1 || exit 0
+  mkdir -p src/generated/jooq && ls src/main/resources/db/migration > src/generated/jooq/Note.kt ;;
+test|build) grep -rhoE 'Mapping\\("[^"]+"' src/main 2>/dev/null | sed -E 's/.*"(.*)"/\\1/' | sort > openapi.json ;;
+esac`
+  return [
+    `mkdir -p .claude api/src/main/resources/db/migration api/src/main/kotlin`,
+    `echo "export default { stacks: { 'kotlin-spring': { roots: ['api'] } } }" > .claude/skrymer-ai.config.mjs`,
+    `printf 'plugins {\\n\\tid("dev.monosoul.jooq-docker")\\n}\\ntasks.test {\\n\\tsystemProperty("openapi.document", "openapi.json")\\n}\\n' > api/build.gradle.kts`,
+    `cat > api/gradlew <<'EOF'\n${gradlew}\nEOF`,
+    `chmod +x api/gradlew`,
+    `(cd api && ./gradlew test)`,
+    `git init --quiet && git add --all && git -c user.name=t -c user.email=t@example.com commit --quiet --message start`,
+  ].join('\n')
+}
+
+test('a migration and an endpoint are committed together and pass one fresh clone, each regeneration run there once', () => {
+  // Given a root that generates jOOQ and writes the OpenAPI document
+  const wizard = bothWizard()
+
+  // When it is checked with a migration and an endpoint
+  const result = checkWith(['kotlin-spring'], wizard, [], { migration: MIGRATION, endpoint: ENDPOINT, setup: SETUP_CLEAN })
+
+  // Then nothing fails, one commit holds the migration, its classes, the controller and the document, and the clone ran the check's jOOQ step then its build, once each
+  assert.doesNotMatch(result.stdout, /::error title=/, result.stdout + result.stderr)
+  const log = spawnSync('git', ['log', '--format=%s'], { cwd: result.project, encoding: 'utf8' }).stdout.trim().split('\n')
+  assert.equal(log.length, 2, log.join('\n'))
+  const shown = spawnSync('git', ['show', '--name-only', '--format=', 'HEAD'], { cwd: result.project, encoding: 'utf8' }).stdout.trim().split('\n')
+  assert.deepEqual(shown.sort(), ['api/openapi.json', 'api/src/generated/jooq/Note.kt', `api/${ENDPOINT.file}`, 'api/src/main/resources/db/migration/V1__note.sql'].sort())
+  const cloned = result.stdout.split('\n').filter((line) => line.startsWith('▶ kotlin-spring in api, cloned: '))
+  assert.equal(cloned.length, 5, result.stdout)
+  assert.match(cloned[0], /generateJooqClasses[^\n]*src\/generated\/jooq$/)
+  assert.match(cloned[1], /\.\/gradlew build[^\n]*openapi\.json$/)
+  // And then CI's steps after the check, comparing each output with the commit
+  assert.deepEqual(cloned.slice(2).map((line) => line.split(': ').at(-1).split(' ').at(-1)), ['generateJooqClasses', 'src/generated/jooq', 'openapi.json'])
 })

@@ -6,8 +6,8 @@ import { tmpdir } from 'node:os'
 import { dirname, join, matchesGlob } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { escapeRegex, isTddGated } from '../core/scripts/config.mjs'
-import { needsOf, readAnswers } from '../core/scripts/new.mjs'
-import imported, { INITIALIZR_DEPENDENCIES, POSTGRESQL_BINARIES, PREVIOUS_POSTGRESQL_BINARIES, initializrUrl, jooqBuild, withContextComment, withDefaults, withPinnedImage, withWorkflowBuild } from './skrymer-ai.pack.mjs'
+import { lacking, needsOf, readAnswers } from '../core/scripts/new.mjs'
+import imported, { INITIALIZR_DEPENDENCIES, OPENAPI_PROPERTIES, POSTGRESQL_BINARIES, PREVIOUS_POSTGRESQL_BINARIES, initializrUrl, jooqBuild, openApiBuild, withContextComment, withDefaults, withPinnedImage, withWorkflowBuild } from './skrymer-ai.pack.mjs'
 import { withPart } from '../core/scripts/parts.mjs'
 
 /** The pack, its steps given what the planner gives them beside the answers: core's withPart. */
@@ -215,6 +215,20 @@ test('the wizard asks which database, PostgreSQL first, and needs a JDK, Docker 
   assert.deepEqual(needs.map(({ command }) => command), ['curl', 'java', 'docker'])
 })
 
+test('a container database needs Docker running, not only installed, before the wizard does any work, as its tests and the OpenAPI document start their database in it', () => {
+  // Given the stack's Docker need, on a machine with docker installed whose daemon answers docker info only when it runs
+  const docker = pack.create.needs.find(({ command }) => command === 'docker')
+  const machine = (running) => ({ has: () => true, gitEmail: () => 'a@b.c', isReady: (command, args) => !(command === 'docker' && args.join(' ') === 'info') || running })
+
+  // When the machine is judged with the daemon stopped and running
+  const stopped = lacking([docker], machine(false))
+  const started = lacking([docker], machine(true))
+
+  // Then a stopped daemon is named, with how to start it, and a running one passes
+  assert.deepEqual(stopped, ['docker: start the Docker daemon (or Docker Desktop): docker info must answer, as the tests run their database in it'])
+  assert.deepEqual(started, [])
+})
+
 for (const [database, driver] of [['postgres', 'postgresql'], ['mysql', 'mysql'], ['mariadb', 'mariadb']]) {
   test(`a backend on ${database} is generated with its driver, Flyway, Testcontainers and DevTools, then edited in place`, () => {
     // Given answers for a backend called my-shop in the group dev.skrymer on the database
@@ -237,6 +251,8 @@ for (const [database, driver] of [['postgres', 'postgresql'], ['mysql', 'mysql']
       'src/main/kotlin/dev/skrymer/myshop/Application.kt',
       'src/test/kotlin/dev/skrymer/myshop/ApplicationTests.kt',
       'src/test/kotlin/dev/skrymer/myshop/TestcontainersConfiguration.kt',
+      'build.gradle.kts',
+      'src/main/resources/application.properties',
     ])
     assert.deepEqual(steps.at(-1).run, ['./gradlew', '--quiet', 'detekt'])
     assert.ok(steps.some((step) => step.run?.includes('compose.yaml')), "Initializr's compose file is removed for setup's")
@@ -398,28 +414,29 @@ test('the wizard generates jOOQ once before detekt, so the first commit holds th
   // Then codegen runs after the build edit and before the first detekt run
   const runs = steps.map((step) => step.run?.join(' ') ?? step.edit)
   assert.ok(runs.indexOf('./gradlew --quiet generateJooqClasses') > runs.indexOf('build.gradle.kts'), runs.join('\n'))
-  assert.equal(runs.indexOf('./gradlew --quiet generateJooqClasses'), runs.indexOf('./gradlew --quiet detekt') - 1)
+  assert.ok(runs.indexOf('./gradlew --quiet generateJooqClasses') < runs.indexOf('./gradlew --quiet detekt'), runs.join('\n'))
 })
 
 /** The root's Gradle build, readable as `ci` and `tdd.ignore` read a root. */
 const rootWith = (files) => (file) => files[file] ?? null
 
-test('CI regenerates jOOQ and fails when the commit lacks what the migrations generate, in a root that generates it', () => {
-  // Given a root whose build applies the codegen plugin, and one whose build doesn't
-  const generating = rootWith({ 'build.gradle.kts': withWorkflowBuild(INITIALIZR_BUILD, SHOP) })
+test('CI sets up Gradle, runs the check, then compares what it regenerated with the commit, so a check a project names itself is guarded too', () => {
+  // Given a root whose build applies the codegen plugin and writes the OpenAPI document, and one whose build does neither
+  const generating = rootWith({ 'build.gradle.kts': DOCUMENTED_BUILD() })
   const plain = rootWith({ 'build.gradle.kts': INITIALIZR_BUILD })
 
-  // When each root's CI steps are read
-  const [steps, none] = [generating, plain].map((read) => pack.ci('api', read))
+  // When each root's CI steps, before and after the check, are read
+  const [before, none] = [generating, plain].map((read) => pack.ci('api', read))
+  const [after, nothingAfter] = [generating, plain].map((read) => pack.ciAfter?.('api', read) ?? [])
 
-  // Then the generating root regenerates, then fails on any change or new file under the committed directory, and the other only sets up Gradle
-  assert.deepEqual(steps[0], { uses: 'gradle/actions/setup-gradle' })
-  assert.deepEqual(steps.slice(1).map(({ run }) => run), [
-    ['./gradlew', 'generateJooqClasses'],
-    ['sh', '-c', 'git diff --exit-code -- "$0" && test -z "$(git status --porcelain -- "$0")"', 'src/generated/jooq'],
-  ])
-  assert.ok(steps.slice(1).every(({ name }) => name), 'each step says what it checks')
+  // Then neither runs Gradle before the check
+  assert.deepEqual(before, [{ uses: 'gradle/actions/setup-gradle' }])
   assert.deepEqual(none, [{ uses: 'gradle/actions/setup-gradle' }])
+  // And after it the generating root regenerates jOOQ, which the check's own run left up to date, and fails on a changed, deleted or new file under either output, the document's written by any check that runs the tests
+  const compare = (path) => ['sh', '-c', 'git diff --exit-code -- "$0" && test -z "$(git status --porcelain -- "$0")"', path]
+  assert.deepEqual(after.map(({ run }) => run), [['./gradlew', 'generateJooqClasses'], compare('src/generated/jooq'), compare('openapi.json')])
+  assert.ok(after.every(({ name }) => name), 'each step says what it checks')
+  assert.deepEqual(nothingAfter, [])
 })
 
 test('the check regenerates jOOQ before the build in a root that generates it, and only builds in one that doesn\'t', () => {
@@ -441,9 +458,10 @@ test('the check regenerates jOOQ before the build in a root that generates it, a
  * Runs the check's jOOQ step in a root holding [generated], the files under src/generated/jooq, with
  * a gradlew standing in for Gradle whose generateJooqClasses replaces them with [regenerated], or
  * fails when [regenerated] is null, then runs [then], shell lines; committed first when [committed]
- * is given, then [generated] left uncommitted over it. [env] adds to the step's environment.
+ * is given, then [generated] left uncommitted over it. [env] adds to the step's environment, and
+ * [scratchName] names its temp dir.
  */
-function regenerate({ generated, regenerated, committed, then = [], env = {} }) {
+function regenerate({ generated, regenerated, committed, then = [], env = {}, scratchName = 'jooq-drift-tmp-' }) {
   const dir = mkdtempSync(join(tmpdir(), 'jooq-drift-'))
   const write = (files) => {
     rmSync(join(dir, 'src/generated/jooq'), { recursive: true, force: true })
@@ -465,14 +483,16 @@ function regenerate({ generated, regenerated, committed, then = [], env = {} }) 
   chmodSync(join(dir, 'gradlew'), 0o755)
   const [[command, ...args]] = pack.check(rootWith({ 'build.gradle.kts': withWorkflowBuild(INITIALIZR_BUILD, SHOP) }))
   // A snapshot left in the temp dir would show up here, so the step gets one of its own.
-  const scratch = mkdtempSync(join(tmpdir(), 'jooq-drift-tmp-'))
+  const scratch = mkdtempSync(join(tmpdir(), scratchName))
   const base = { ...process.env, TMPDIR: scratch }
   delete base.SKRYMER_AI_SIGN_OFF
   const result = spawnSync(command, args, { cwd: dir, encoding: 'utf8', env: { ...base, ...env } })
   const left = readdirSync(scratch)
+  // The empty folder a test's [then] may leave, which the step must leave in place, as Gradle recorded it.
+  const emptyKept = existsSync(join(dir, 'src/generated/jooq/acme/empty'))
   rmSync(dir, { recursive: true, force: true })
   rmSync(scratch, { recursive: true, force: true })
-  return { ...result, left }
+  return { ...result, left, emptyKept }
 }
 
 test('the check\'s jOOQ step fails when regenerating changes the classes, naming the command, and leaves them regenerated', () => {
@@ -485,6 +505,8 @@ test('the check\'s jOOQ step fails when regenerating changes the classes, naming
   assert.match(result.stderr, /Note\.kt/)
   assert.match(result.stderr, /Tag\.kt/)
   assert.match(result.stderr, /src\/generated\/jooq[^\n]*\.\/gradlew generateJooqClasses[^\n]*commit/)
+  // And the failure is not called a warning
+  assert.doesNotMatch(result.stderr, /warning/)
 })
 
 test('the check\'s jOOQ step passes on regenerated classes not yet committed, comparing with the tree it found, not the commit', () => {
@@ -550,17 +572,31 @@ test('the check\'s jOOQ step interrupted while it regenerates leaves no snapshot
   assert.deepEqual(result.left, [])
 })
 
-test('the check\'s jOOQ step passes when nothing is generated before or after, and fails when classes appear or vanish', () => {
-  // Given no migrations yet, then classes a first migration generates, then classes a dropped table no longer generates
+test('the check\'s jOOQ step passes when nothing is generated before or after, and fails when classes appear or vanish, naming each', () => {
+  // Given no migrations yet, once leaving only an empty package folder, then classes a first migration generates, then classes a dropped table no longer generates
   // When the check's jOOQ step runs on each
   const none = regenerate({ generated: {}, regenerated: {} })
+  const emptied = regenerate({ generated: {}, regenerated: {}, then: ['mkdir -p src/generated/jooq/acme/tables'] })
   const appeared = regenerate({ generated: {}, regenerated: { 'Note.kt': 'class Note' } })
   const vanished = regenerate({ generated: { 'Note.kt': 'class Note' }, regenerated: {} })
 
   // Then only the unchanged run passes, and none leaves a snapshot behind
   assert.equal(none.status, 0, none.stderr)
+  assert.equal(emptied.status, 0, emptied.stderr)
   assert.equal(appeared.status, 1, appeared.stderr)
   assert.equal(vanished.status, 1, vanished.stderr)
+  // And the failures name each class that appeared or vanished, as a changed folder's do, in order
+  assert.match(appeared.stderr, /new: src\/generated\/jooq\/Note\.kt/)
+  const kept = regenerate({ generated: { 'Note.kt': 'class Note' }, regenerated: { 'Note.kt': 'class Note' }, then: ['mkdir -p src/generated/jooq/acme/empty'] })
+  assert.equal(kept.status, 0, `an empty folder beside the same classes is nothing to commit: ${kept.stderr}`)
+  assert.ok(kept.emptyKept, 'the step compares copies, leaving the task\'s output as Gradle recorded it')
+  const slashed = regenerate({ generated: {}, regenerated: { 'a\\nb.kt': 'class A' } })
+  assert.match(slashed.stderr, /^new: src\/generated\/jooq\/a\\nb\.kt$/m, 'a backslash in a name is printed as it is')
+  const odd = regenerate({ generated: { 'Note.kt': 'class Note' }, regenerated: {}, scratchName: 'jooq|drift&tmp-' })
+  assert.match(odd.stderr, /^deleted: src\/generated\/jooq\/Note\.kt$/m, 'a temp dir holding | or & names the file as any other does')
+  const many = regenerate({ generated: {}, regenerated: { 'b/Tag.kt': 'class Tag', 'a/Note.kt': 'class Note' } })
+  assert.match(many.stderr, /new: src\/generated\/jooq\/a\/Note\.kt\nnew: src\/generated\/jooq\/b\/Tag\.kt\n/)
+  assert.match(vanished.stderr, /deleted: src\/generated\/jooq\/Note\.kt/)
   assert.deepEqual([none, appeared, vanished].flatMap(({ left }) => left), [])
 })
 
@@ -808,8 +844,8 @@ test('each pin is listed under the registry it is published on, so the weekly ch
   // When they are read by registry
   const { maven, 'gradle-plugin': plugins, 'github-release': releases, ...rest } = pack.create.pins
 
-  // Then the libraries and Spring AI's BOM are Maven Central's, the codegen plugin, published only on the Gradle Plugin Portal, is listed by its plugin id there, and the embedded PostgreSQL's binaries by their GitHub repository
-  assert.deepEqual(Object.keys(maven).sort(), ['com.lemonappdev:konsist', 'dev.detekt:detekt-gradle-plugin', 'org.springframework.ai:spring-ai-bom'])
+  // Then the libraries, springdoc-openapi among them, and Spring AI's BOM are Maven Central's, the codegen plugin, published only on the Gradle Plugin Portal, is listed by its plugin id there, and the embedded PostgreSQL's binaries by their GitHub repository
+  assert.deepEqual(Object.keys(maven).sort(), ['com.lemonappdev:konsist', 'dev.detekt:detekt-gradle-plugin', 'org.springdoc:springdoc-openapi-starter-webmvc-api', 'org.springframework.ai:spring-ai-bom'])
   assert.deepEqual(plugins, { 'dev.monosoul.jooq-docker': '9.0.13' })
   assert.deepEqual(releases, { 'theseus-rs/postgresql-binaries': '18.7.0' })
   assert.deepEqual(rest, {})
@@ -892,6 +928,8 @@ test('a backend on SQLite is generated with its driver and without Docker Compos
     'src/test/kotlin/dev/skrymer/myshop/ApplicationTests.kt',
     'src/main/resources/application.properties',
     '.gitignore',
+    'build.gradle.kts',
+    'src/main/resources/application.properties',
   ])
   // And the folder its data file lives in is made as the environment is ready, by a class in the app's package Spring Boot runs for every context, slices too
   const written = Object.fromEntries(steps.filter((step) => step.write).map((step) => [step.write, step.content()]))
@@ -999,7 +1037,7 @@ test('a stack using the backend may set its application properties, which the wi
 
   // When the wizard edits application.properties, and a backend given none does
   const edited = steps.filter((step) => step.edit === 'src/main/resources/application.properties').reduce((text, step) => step.change(text), 'spring.application.name=shop\n')
-  const plain = pack.create.steps({ name: 'shop', database: 'postgres', group: 'dev.skrymer' }).filter((step) => step.edit === 'src/main/resources/application.properties')
+  const plain = pack.create.steps({ name: 'shop', database: 'postgres', group: 'dev.skrymer' }).filter((step) => step.edit === 'src/main/resources/application.properties' && !/OpenAPI/.test(step.name))
 
   // Then the given properties follow Initializr's, each on its line, and a backend given none gets no edit for them
   assert.match(edited, /^spring\.application\.name=shop\n/)
@@ -1452,10 +1490,412 @@ test('the local API\'s Kotlin, the backup\'s, the MCP example\'s and the embedde
     .concat(['Greeting.kt', 'Greetings.kt', 'GreetingController.kt', 'GreetingTools.kt', 'GreetingTest.kt', 'GreetingControllerTest.kt', 'GreetingToolsTest.kt'].map((file) => join(dir, '..', 'greeting', file)))
     // Every embedded PostgreSQL template the wizard writes, so a new one is never missed.
     .concat(readdirSync(join(dir, '..', 'embedded-postgres')).filter((file) => file.endsWith('.kt')).map((file) => join(dir, '..', 'embedded-postgres', file)))
+    .concat([join(dir, '..', 'openapi', 'OpenApiDocumentTest.kt')])
 
   // When its lines are measured, its package placeholder filled
   const long = files.flatMap((file) => readFileSync(file, 'utf8').replaceAll('{{package}}', 'dev.skrymer.shop').split('\n').filter((line) => line.length > 120).map((line) => `${file}: ${line}`))
 
   // Then none is longer than 120
   assert.deepEqual(long, [])
+})
+
+/** A root's build once the wizard has described its REST API in a committed OpenAPI document. */
+const DOCUMENTED_BUILD = () => planned(pack.create.steps({ name: 'shop', database: 'postgres', group: 'com.example' }), { 'build.gradle.kts': INITIALIZR_BUILD })['build.gradle.kts']
+
+test('the pack says where a root commits its OpenAPI document and what regenerates it, for the frontend that generates its client from it', () => {
+  // Given the pack's fragment
+  // When its OpenAPI entry is read
+  const { openapi } = pack
+
+  // Then it names the document in the root and the Gradle run that writes it
+  assert.deepEqual(openapi, { document: 'openapi.json', regenerate: ['./gradlew', 'test'] })
+})
+
+test('the wizard describes the REST API in openapi.json: springdoc on the tests\' classpath alone, and every test run writing the document', () => {
+  // Given answers for a backend on PostgreSQL
+  // When the wizard plans it on Initializr's build
+  const build = DOCUMENTED_BUILD()
+
+  // Then springdoc-openapi's API starter, without its UI, is a test dependency at the pinned version, so the app's jar and a desktop bundle ship none of it
+  assert.match(build, /\ttestImplementation\("org\.springdoc:springdoc-openapi-starter-webmvc-api:3\.3\.0"\)\n/)
+  assert.doesNotMatch(build, /\timplementation\("org\.springdoc/)
+  // And no dependency is excluded, nor springdoc turned on, as the app has none to clash with or turn off
+  assert.doesNotMatch(build, /exclude\(|springdoc\.api-docs\.enabled/)
+  // And the test task names the committed file to every run by a path relative to the project, which is the tests' working folder, and declares it as its output, so a hand edit or a deletion reruns it and the build cache stays relocatable
+  assert.match(build, /tasks\.test \{\n\tsystemProperty\("openapi\.document", "openapi\.json"\)\n\toutputs\.file\("openapi\.json"\)\n\}/)
+  assert.doesNotMatch(build, /absolutePath\)\n\toutputs/)
+})
+
+for (const [database, localApi] of [['postgres'], ['mysql'], ['sqlite', LOCAL_API], ['embedded-postgres', LOCAL_API]]) {
+  test(`the wizard writes the test that writes the OpenAPI document, booting the app as its tests do on ${database}`, () => {
+    // Given answers for a backend on the database, a desktop stack's with its local API
+    const steps = pack.create.steps({ name: 'shop', database, group: 'dev.skrymer', localApi })
+
+    // When the wizard plans it
+    const test = steps.find((step) => step.write === 'src/test/kotlin/dev/skrymer/shop/OpenApiDocumentTest.kt')?.content()
+
+    // Then the test sits in the app's package, runs only when the build names the file, and asks springdoc for the document
+    assert.ok(test, steps.map(({ write }) => write).filter(Boolean).join('\n'))
+    assert.match(test, /^package dev\.skrymer\.shop\n/)
+    assert.match(test, /@EnabledIfSystemProperty\(named = "openapi\.document", matches = "\.\+"\)/)
+    assert.match(test, /\.uri\("\/v3\/api-docs"\)/)
+    // And it starts the context the app's other tests start, by their annotations: Initializr's context test's, MockMvc built on that context, or a desktop backend's MockMvc tests'
+    const annotations = test.match(/^@[^]*?(?=^class )/m)[0].split('\n').filter((line) => line.startsWith('@') && !line.startsWith('@EnabledIf'))
+    assert.deepEqual(annotations, localApi ? ['@SpringBootTest', '@AutoConfigureMockMvc'] : [...(['postgres', 'mysql'].includes(database) ? ['@Import(TestcontainersConfiguration::class)'] : []), '@SpringBootTest'])
+    assert.equal(/MockMvcTester\.from\(context\)/.test(test), !localApi)
+    // And it sorts the tags, the document's and each operation's, whose order is the order springdoc found the controllers in, and no other list, as the order of the others carries meaning
+    assert.match(test, /sortedBy \{ it\["name"\] as String \}/)
+    assert.match(test, /operation \+ \("tags" to it\.sorted\(\)\)/)
+    // And it reads the response's bytes, which are UTF-8 as JSON is, never decoded as the response's default ISO-8859-1
+    assert.match(test, /readValue<Map<String, Any\?>>\(result\.response\.contentAsByteArray\)/)
+    assert.doesNotMatch(test, /contentAsString/)
+    // And it writes the document sorted, its exact decimals kept, with no server URL, so the file changes only with the API
+    assert.match(test, /SerializationFeature\.ORDER_MAP_ENTRIES_BY_KEYS/)
+    assert.match(test, /DeserializationFeature\.USE_BIG_DECIMAL_FOR_FLOATS/)
+    assert.match(test, /- "servers"/)
+    // And a database in a container is the test one, and a desktop backend's request passes its guards as the UI's does
+    assert.equal(/^@Import\(TestcontainersConfiguration::class\)$/m.test(test), !localApi)
+    assert.equal(/\.with\(localCaller\(\)\)/.test(test), Boolean(localApi))
+    assert.equal(/^import dev\.skrymer\.shop\.localapi\.localCaller$/m.test(test), Boolean(localApi))
+    // And no placeholder is left
+    assert.doesNotMatch(test, /\{\{/)
+  })
+}
+
+test('the document says its responses are JSON, and nothing turns off a springdoc the running app hasn\'t got', () => {
+  // Given answers for a backend on PostgreSQL
+  // When the wizard edits application.properties
+  const edited = planned(pack.create.steps({ name: 'shop', database: 'postgres', group: 'com.example' }), { 'src/main/resources/application.properties': 'spring.application.name=shop\n' })['src/main/resources/application.properties']
+
+  // Then springdoc's default media type is JSON rather than */*, and its endpoint is left as the tests' classpath has it
+  assert.match(edited, /^springdoc\.default-produces-media-type=application\/json$/m)
+  assert.doesNotMatch(edited, /springdoc\.api-docs\.enabled/)
+})
+
+test('the wizard writes the OpenAPI document once the workflow is set up, so the first commit holds it', () => {
+  // Given answers for a backend on PostgreSQL
+  const answers = { name: 'shop', database: 'postgres', group: 'com.acme' }
+
+  // When the wizard plans its build and its steps once setup has applied
+  const built = pack.create.steps(answers).map((step) => step.run?.join(' '))
+  const settled = pack.create.settled(answers)
+
+  // Then the document's test runs alone after setup, which writes the monitoring defaults the app's context loads, and not while it is built
+  assert.deepEqual(settled.map((step) => step.run), [['./gradlew', '--quiet', 'test', '--tests', '*.OpenApiDocumentTest']])
+  assert.ok(!built.includes('./gradlew --quiet test --tests *.OpenApiDocumentTest'), built.join('\n'))
+})
+
+test('the check regenerates the OpenAPI document with the build itself, after jOOQ, in a root that documents its API', () => {
+  // Given a root whose build writes the document and generates jOOQ, and one whose build does neither
+  const documented = rootWith({ 'build.gradle.kts': DOCUMENTED_BUILD() })
+  const plain = rootWith({ 'build.gradle.kts': INITIALIZR_BUILD })
+
+  // When each root's check is read
+  const [checked, building] = [pack.check(documented), pack.check(plain)]
+
+  // Then the documented root regenerates jOOQ, then builds, its tests writing the document the step compares, in two Gradle runs; the other only builds
+  assert.equal(checked.length, 2)
+  assert.match(checked[0][2], /generateJooqClasses/)
+  assert.deepEqual(checked[1].slice(0, 2), ['sh', '-c'])
+  assert.match(checked[1][2], /\.\/gradlew build; built=\$\?/)
+  assert.equal(checked[1][3], 'openapi.json')
+  assert.deepEqual(building, [['./gradlew', 'build']])
+})
+
+/**
+ * Runs the check's OpenAPI step in a root holding [document] as openapi.json (none when null), with a
+ * gradlew standing in for Gradle whose build, running the tests, writes [regenerated] there (or removes it when null),
+ * or fails when [failing], having written [regenerated] when given; committed first as [committed]
+ * when given. [env] adds to its environment.
+ */
+function regenerateDocument({ document, regenerated, committed, failing = false, env = {} }) {
+  // A failing build may have written the document first, when [regenerated] is given with it.
+  const dir = mkdtempSync(join(tmpdir(), 'openapi-drift-'))
+  const write = (text) => (text === null ? rmSync(join(dir, 'openapi.json'), { force: true }) : writeFileSync(join(dir, 'openapi.json'), text))
+  const git = (...args) => spawnSync('git', ['-c', 'user.name=t', '-c', 'user.email=t@example.com', ...args], { cwd: dir, encoding: 'utf8' })
+  git('init', '--quiet')
+  if (committed !== undefined) {
+    write(committed)
+    git('add', '--all')
+    git('commit', '--quiet', '--message', 'document')
+  }
+  write(document)
+  const writes = regenerated === null ? 'rm -f openapi.json' : regenerated === undefined ? 'true' : `printf '%s' '${regenerated}' > openapi.json`
+  const run = failing ? `${writes}; echo "the build failed" >&2; exit 5` : regenerated === null ? 'rm -f openapi.json' : `printf '%s' '${regenerated}' > openapi.json`
+  writeFileSync(join(dir, 'gradlew'), `#!/bin/sh\n[ "$1" = build ] || exit 9\n${run}\n`)
+  chmodSync(join(dir, 'gradlew'), 0o755)
+  const step = pack.check(rootWith({ 'build.gradle.kts': DOCUMENTED_BUILD() })).find((command) => command.at(-1) === 'openapi.json')
+  const scratch = mkdtempSync(join(tmpdir(), 'openapi-drift-tmp-'))
+  const base = { ...process.env, TMPDIR: scratch }
+  delete base.SKRYMER_AI_SIGN_OFF
+  const [command, ...args] = step
+  const result = spawnSync(command, args, { cwd: dir, encoding: 'utf8', env: { ...base, ...env } })
+  const left = readdirSync(scratch)
+  const after = existsSync(join(dir, 'openapi.json')) ? readFileSync(join(dir, 'openapi.json'), 'utf8') : null
+  rmSync(dir, { recursive: true, force: true })
+  rmSync(scratch, { recursive: true, force: true })
+  return { ...result, left, after }
+}
+
+const NOTES = '{"paths":{"/api/notes":{}}}'
+const NOTES_AND_TAGS = '{"paths":{"/api/notes":{},"/api/tags":{}}}'
+
+test('the check\'s OpenAPI step passes when the committed document is what the controllers describe', () => {
+  // Given a committed document the test run writes again unchanged
+  // When the check's OpenAPI step runs, as the sign-off runs it too
+  const local = regenerateDocument({ committed: NOTES, document: NOTES, regenerated: NOTES })
+  const signOff = regenerateDocument({ committed: NOTES, document: NOTES, regenerated: NOTES, env: { SKRYMER_AI_SIGN_OFF: '1' } })
+
+  // Then both pass quietly, leaving no snapshot behind
+  for (const result of [local, signOff]) {
+    assert.equal(result.status, 0, result.stderr)
+    assert.equal(result.stderr, '')
+    assert.deepEqual(result.left, [])
+  }
+})
+
+test('the check\'s OpenAPI step fails when a controller changed and the document wasn\'t regenerated, and leaves it regenerated', () => {
+  // Given a committed document, and a controller since given an endpoint it doesn't describe
+  // When the check's OpenAPI step runs
+  const result = regenerateDocument({ committed: NOTES, document: NOTES, regenerated: NOTES_AND_TAGS })
+
+  // Then it fails, naming the file and the run that regenerated it, which is left to commit
+  assert.equal(result.status, 1, result.stderr)
+  assert.match(result.stderr, /openapi\.json is not what the controllers describe: \.\/gradlew build has regenerated it, so commit what changed there\./)
+  assert.equal(result.after, NOTES_AND_TAGS)
+  assert.deepEqual(result.left, [])
+})
+
+test('the check\'s OpenAPI step fails when a root that documents its API has no document yet, and when it vanishes, naming it', () => {
+  // Given no document, which the test run then writes, and a document the test run no longer writes
+  // When the check's OpenAPI step runs on each
+  const appeared = regenerateDocument({ document: null, regenerated: NOTES })
+  const vanished = regenerateDocument({ committed: NOTES, document: NOTES, regenerated: null })
+
+  // Then each fails as drift, and neither leaves a snapshot behind
+  assert.equal(appeared.status, 1, appeared.stderr)
+  assert.equal(vanished.status, 1, vanished.stderr)
+  // And each names the document, new or deleted
+  assert.match(appeared.stderr, /new: openapi\.json/)
+  assert.match(vanished.stderr, /deleted: openapi\.json/)
+  assert.deepEqual([...appeared.left, ...vanished.left], [])
+})
+
+test('the check\'s OpenAPI step warns about a regenerated document not yet committed, and the sign-off fails on it', () => {
+  // Given a document regenerated since the commit and left uncommitted, which the test run writes again
+  const pending = { committed: NOTES, document: NOTES_AND_TAGS, regenerated: NOTES_AND_TAGS }
+
+  // When the check's OpenAPI step runs locally, then as the sign-off runs it
+  const local = regenerateDocument(pending)
+  const signOff = regenerateDocument({ ...pending, env: { SKRYMER_AI_SIGN_OFF: '1' } })
+
+  // Then locally it passes with a warning naming the file, and the sign-off fails, saying to commit it
+  assert.equal(local.status, 0, local.stderr)
+  assert.match(local.stderr, /warning: [^\n]*OpenAPI document[^\n]*must be committed[^\n]*\n[^\n]*openapi\.json/)
+  assert.equal(signOff.status, 1, signOff.stderr)
+  assert.match(signOff.stderr, /sign-off[^\n]*commit/)
+})
+
+test('the check\'s OpenAPI step in the sign-off fails on a document never committed', () => {
+  // Given a document the test run writes but no commit holds
+  // When the check's OpenAPI step runs as the sign-off runs it
+  const result = regenerateDocument({ committed: null, document: NOTES, regenerated: NOTES, env: { SKRYMER_AI_SIGN_OFF: '1' } })
+
+  // Then it fails, naming the untracked file
+  assert.equal(result.status, 1, result.stderr)
+  assert.match(result.stderr, /\?\? openapi\.json/)
+})
+
+test('the check\'s OpenAPI step whose build fails after the tests rewrote the document still names the drift, failing with the build\'s status', () => {
+  // Given a controller change whose test run rewrites the document, then a later task, such as detekt, failing the build
+  // When the check's OpenAPI step runs
+  const result = regenerateDocument({ committed: NOTES, document: NOTES, regenerated: NOTES_AND_TAGS, failing: true })
+
+  // Then it fails with the build's status and error, and says the document changed, so the next run's pass on it is no surprise
+  assert.equal(result.status, 5, result.stderr)
+  assert.match(result.stderr, /the build failed/)
+  assert.match(result.stderr, /openapi\.json changed while \.\/gradlew build failed/)
+  // And it lists the document as differing from HEAD, without telling the user to commit it now
+  assert.match(result.stderr, /differs from HEAD[^\n]*:\n M openapi\.json/)
+  assert.doesNotMatch(result.stderr, /warning|must be committed/)
+})
+
+test('the check\'s OpenAPI step fails with Gradle\'s own status when the tests fail, and calls it no drift', () => {
+  // Given a test run that fails
+  // When the check's OpenAPI step runs
+  const result = regenerateDocument({ committed: NOTES, document: NOTES, failing: true })
+
+  // Then it fails with Gradle's status and output, not the drift message, and leaves no snapshot behind
+  assert.equal(result.status, 5)
+  assert.match(result.stderr, /the build failed/)
+  assert.doesNotMatch(result.stderr, /commit/)
+  assert.deepEqual(result.left, [])
+})
+
+/** setup's steps by hand for a root holding [files], each file's text as given. */
+const handFor = (files) => {
+  const read = rootWith(files)
+  return pack.container.hand({ project: Object.values(files).join('\n'), files: Object.keys(files), read, needs: [] })
+}
+
+const WEB_BUILD = 'plugins {\n\tid("org.springframework.boot") version "4.2.0"\n}\n\ndependencies {\n\timplementation("org.springframework.boot:spring-boot-starter-webmvc")\n}\n'
+const CONTROLLER = 'package acme.notes\n\n@RestController\nclass NoteController\n'
+
+/** WEB_BUILD on Spring Boot [version]. */
+const bootBuild = (version) => WEB_BUILD.replace('version "4.2.0"', `version "${version}"`)
+
+test('setup names what a Spring REST backend lacks to write its OpenAPI document, springdoc at the line its Spring Boot takes, and installs nothing', () => {
+  // Given REST roots on Spring Boot 4, on Spring Boot 3, on a version its build doesn't say, one with springdoc already, and one with springdoc and the property but no test writing the document
+  const roots = {
+    boot4: { 'build.gradle.kts': WEB_BUILD },
+    boot3: { 'build.gradle.kts': bootBuild('3.5.13') },
+    unknown: { 'build.gradle.kts': WEB_BUILD.replace('id("org.springframework.boot") version "4.2.0"', 'alias(libs.plugins.spring.boot)') },
+    springdoc: { 'build.gradle.kts': WEB_BUILD.replace('dependencies {\n', 'dependencies {\n\timplementation("org.springdoc:springdoc-openapi-starter-webmvc-ui:3.3.0")\n') },
+    untested: { 'build.gradle.kts': DOCUMENTED_BUILD() },
+  }
+
+  // When setup asks what is left by hand in each
+  const steps = Object.fromEntries(Object.entries(roots).map(([key, files]) => [key, handFor({ ...files, 'src/main/kotlin/acme/notes/NoteController.kt': CONTROLLER }).filter(({ todo }) => /OpenAPI/.test(todo))]))
+
+  // Then each gets one step in its build file, pointing to the reference, and none suggests excluding a dependency
+  for (const each of Object.values(steps)) {
+    assert.deepEqual(each.map(({ path }) => path), ['build.gradle.kts'])
+    assert.match(each[0].todo, /skills\/backend-dev\/references\/openapi\.md/)
+    assert.doesNotMatch(each[0].todo, /exclu/)
+  }
+  // And springdoc is named as a test dependency where it is missing: 3.x on Boot 4, 2.8 on Boot 3 with its Boot 3 imports, both where the build doesn't say
+  assert.match(steps.boot4[0].todo, /testImplementation\("org\.springdoc:springdoc-openapi-starter-webmvc-api:3\.3\.0"\)/)
+  assert.doesNotMatch(steps.boot4[0].todo, /2\.8\./)
+  assert.match(steps.boot3[0].todo, /testImplementation\("org\.springdoc:springdoc-openapi-starter-webmvc-api:2\.8\.17"\)/)
+  assert.doesNotMatch(steps.boot3[0].todo, /:3\.3\.0/)
+  assert.match(steps.boot3[0].todo, /com\.fasterxml\.jackson/)
+  assert.match(steps.unknown[0].todo, /for this Spring Boot version/)
+  assert.match(steps.unknown[0].todo, /:3\.3\.0"\) on Spring Boot 4/)
+  assert.match(steps.unknown[0].todo, /:2\.8\.17"\) on Spring Boot 3/)
+  // And a build with springdoc is not told to add it, only what it lacks
+  for (const key of ['springdoc', 'untested']) assert.doesNotMatch(steps[key][0].todo, /add springdoc|testImplementation/)
+  assert.match(steps.springdoc[0].todo, /openapi\.document property/)
+  assert.match(steps.springdoc[0].todo, /the test that writes the document/)
+  assert.doesNotMatch(steps.untested[0].todo, /openapi\.document property/)
+  assert.match(steps.untested[0].todo, /the test that writes the document/)
+})
+
+test('setup takes springdoc from the version catalog however the build spells its accessor', () => {
+  // Given REST roots naming springdoc through the catalog, by a camelCase accessor, a dotted one, and a bundle
+  const accessors = ['libs.springdocOpenapiStarterWebmvcApi', 'libs.springdoc.openapi.starter.webmvc.api', 'libs.bundles.springdoc']
+  const builds = accessors.map((accessor) => WEB_BUILD.replace('dependencies {\n', `dependencies {\n\ttestImplementation(${accessor})\n`))
+
+  // When setup asks what is left by hand in each
+  const todos = builds.map((build) => handFor({ 'build.gradle.kts': build, 'src/main/kotlin/acme/notes/NoteController.kt': CONTROLLER }).find(({ todo }) => /OpenAPI/.test(todo)).todo)
+
+  // Then none is told to add springdoc, only the property and the test it lacks
+  for (const todo of todos) {
+    assert.doesNotMatch(todo, /add springdoc|testImplementation\("org\.springdoc/)
+    assert.match(todo, /openapi\.document property/)
+  }
+})
+
+test('setup takes no springdoc plugin or version accessor for the starter', () => {
+  // Given REST roots naming springdoc in the catalog only as a Gradle plugin or as a version
+  const builds = ['alias(libs.plugins.springdocOpenapiGradlePlugin)', 'val springdoc = libs.versions.springdoc.get()'].map((line) => WEB_BUILD.replace('dependencies {\n', `${line}\ndependencies {\n`))
+
+  // When setup asks what is left by hand in each
+  const todos = builds.map((build) => handFor({ 'build.gradle.kts': build, 'src/main/kotlin/acme/notes/NoteController.kt': CONTROLLER }).find(({ todo }) => /OpenAPI/.test(todo)).todo)
+
+  // Then each is still told to add the starter as a test dependency
+  for (const todo of todos) assert.match(todo, /testImplementation\("org\.springdoc:springdoc-openapi-starter-webmvc-api:3\.3\.0"\)/)
+})
+
+test('setup names the missing document for a root that writes it, and nothing once it is committed or the root serves no REST API', () => {
+  // Given a REST root whose build and test write the document but has none, the same root with it, a root on Spring MVC with no REST controller, and one whose subproject alone writes it
+  const rest = { 'build.gradle.kts': DOCUMENTED_BUILD(), 'src/main/kotlin/acme/notes/NoteController.kt': CONTROLLER, 'src/test/kotlin/acme/OpenApiDocumentTest.kt': 'System.getProperty("openapi.document")' }
+  const missing = handFor(rest)
+  const committed = handFor({ ...rest, 'openapi.json': NOTES })
+  const pages = handFor({ 'build.gradle.kts': WEB_BUILD, 'src/main/kotlin/acme/PageController.kt': 'package acme\n\n@Controller\nclass PageController\n' })
+  const nested = handFor({ ...rest, 'build.gradle.kts': WEB_BUILD, 'app/build.gradle.kts': DOCUMENTED_BUILD() })
+  const modules = handFor({ 'build.gradle.kts': WEB_BUILD, 'app/build.gradle.kts': WEB_BUILD, 'app/src/main/kotlin/acme/notes/NoteController.kt': CONTROLLER })
+
+  // When setup asks what is left by hand
+  const [first, second, third, fourth, fifth] = [missing, committed, pages, nested, modules].map((hand) => hand.filter(({ path, todo }) => path === 'openapi.json' || /OpenAPI/.test(todo)))
+
+  // Then the root missing the document gets a step at the document, saying how it is written and to commit it; the committed one and the page app get none
+  assert.equal(first.length, 1)
+  assert.equal(first[0].path, 'openapi.json')
+  assert.match(first[0].todo, /\.\/gradlew test/)
+  assert.match(first[0].todo, /commit/)
+  assert.deepEqual([second, third], [[], []])
+  // And a subproject's build is not the root's, which the check and CI judge, so the root holding the controllers is told to describe its API, saying setup judges a single-module build
+  assert.equal(fourth.length, 1)
+  assert.equal(fourth[0].path, 'build.gradle.kts')
+  assert.match(fourth[0].todo, /single-module/)
+  // And controllers in a subproject alone are past what setup judges, as the check and CI regenerate the root's document only
+  assert.deepEqual(fifth, [])
+})
+
+test('the wizard gives the Gradle daemon the metaspace a day of builds takes, as its default runs out after jOOQ\'s generation and the test runs', () => {
+  // Given answers for a backend on PostgreSQL
+  const steps = pack.create.steps({ name: 'shop', database: 'postgres', group: 'dev.skrymer' })
+
+  // When the wizard plans it
+  const properties = steps.find((step) => step.write === 'gradle.properties')?.content()
+
+  // Then gradle.properties raises only the daemon's metaspace, keeping the default heap its settings would otherwise replace, and says why
+  assert.ok(properties, steps.map(({ write }) => write).filter(Boolean).join('\n'))
+  assert.match(properties, /^org\.gradle\.jvmargs=-Xmx512m -XX:MaxMetaspaceSize=1g -Dfile\.encoding=UTF-8$/m)
+  assert.match(properties, /docs\.gradle\.org\/current\/userguide\/config_gradle\.html#sec:configuring_jvm_memory/)
+})
+
+test('the backup tests keep their rows in a table of their own name, so an app with a note table of its own still passes them', () => {
+  // Given the backup tests the wizard writes, on SQLite and on PostgreSQL
+  const dir = dirname(fileURLToPath(import.meta.url))
+  const tests = ['BackupRestoreTest.kt', 'PostgresBackupRestoreTest.kt'].map((file) => readFileSync(join(dir, 'backup', file), 'utf8'))
+
+  // When the tables their SQL names are read
+  const tables = tests.flatMap((text) => [...text.matchAll(/\b(?:FROM|INTO|UPDATE|JOIN|ON|TABLE(?:\s+IF(?:\s+NOT)?\s+EXISTS)?)\s+(\w+)/gi)].map((match) => match[1].toLowerCase()))
+
+  // Then none is note, the name the scaffold check's migration, as an app's, gives its own table, and the tests' is backup_test_note
+  assert.ok(!tables.includes('note'), tables.join(' '))
+  assert.ok(tables.includes('backup_test_note'), tables.join(' '))
+})
+
+test('the backend-dev reference shows the OpenAPI build block, properties and test the wizard writes, word for word', () => {
+  // Given the OpenAPI reference and what the wizard writes for an app in com.acme.shop on PostgreSQL
+  const reference = readFileSync(join(dirname(fileURLToPath(import.meta.url)), 'skills/backend-dev/references/openapi.md'), 'utf8')
+  const steps = pack.create.steps({ name: 'shop', database: 'postgres', group: 'com.acme' })
+  const test = steps.find((step) => step.write?.endsWith('/OpenApiDocumentTest.kt')).content()
+
+  // When its kotlin and properties fences are cut out
+  const [build, kotlinTest] = [...reference.matchAll(/```kotlin\n([^]*?)```/g)].map((match) => match[1])
+  const properties = reference.match(/```properties\n([^]*?)```/)?.[1]
+
+  // Then they are the wizard's, so a project set up by hand gets what a new one has
+  assert.equal(build, openApiBuild())
+  assert.equal(properties, OPENAPI_PROPERTIES)
+  assert.equal(kotlinTest, test)
+})
+
+test('the OpenAPI document\'s test keeps to detekt\'s line length, since the commit hook runs detekt on it', () => {
+  // Given the test as the wizard writes it for each kind of backend
+  const tests = [['postgres'], ['sqlite', LOCAL_API]].map(([database, localApi]) => pack.create.steps({ name: 'shop', database, group: 'dev.skrymer', localApi }).find((step) => step.write?.endsWith('/OpenApiDocumentTest.kt')).content())
+
+  // When its lines are measured
+  const long = tests.flatMap((text) => text.split('\n').filter((line) => line.length > 120))
+
+  // Then none is longer than 120
+  assert.deepEqual(long, [])
+})
+
+test('the eval\'s scaffold holds the OpenAPI build block, properties and test the wizard writes, its comments left out, so it measures the project the wizard makes', () => {
+  // Given the regeneration eval's scaffold, and a rendering of Kotlin and properties with no comment or blank line
+  const scaffold = readFileSync(join(dirname(fileURLToPath(import.meta.url)), 'evals/backend-dev-regenerates-the-openapi-document/scaffold.sh'), 'utf8')
+  const code = (text) => text.replace(/\/\*\*[^]*?\*\/\n/g, '').split('\n').filter((line) => line.trim() && !/^\s*(?:\/\/|#)/.test(line)).join('\n')
+
+  // When the wizard's parts are rendered for its app, com.initech's library on PostgreSQL
+  const test = pack.create.steps({ name: 'library', database: 'postgres', group: 'com.initech' }).find((step) => step.write?.endsWith('/OpenApiDocumentTest.kt')).content()
+  const block = openApiBuild().slice(openApiBuild().indexOf('}\n\n') + 3)
+
+  // Then the scaffold holds the code of each, line for line
+  assert.ok(code(scaffold).includes(code(test)), 'the scaffold\'s OpenApiDocumentTest.kt is not the wizard\'s')
+  assert.ok(code(scaffold).includes(code(block)), 'the scaffold\'s build block is not the wizard\'s')
+  assert.ok(code(scaffold).includes(code(OPENAPI_PROPERTIES)), 'the scaffold\'s properties are not the wizard\'s')
 })
