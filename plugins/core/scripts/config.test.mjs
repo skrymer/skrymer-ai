@@ -1005,11 +1005,11 @@ test('each stack root gets its pack’s check commands, unless the stack names i
   // When the config is loaded
   const { config } = await loadConfig(project, PLUGIN_ROOT)
 
-  // Then each root carries the commands its stack runs to build and test it
+  // Then each root carries the commands its stack runs to build and test it, the stack's own marked so
   assert.deepEqual(config.check, [
     { pack: 'kotlin-spring', root: 'acme-api', run: [['./gradlew', 'build']] },
     { pack: 'kotlin-spring', root: 'globex-api', run: [['./gradlew', 'build']] },
-    { pack: 'react', root: 'acme-web', run: [['npm', 'run', 'verify']] },
+    { pack: 'react', root: 'acme-web', run: [['npm', 'run', 'verify']], own: true },
   ])
 })
 
@@ -1027,6 +1027,81 @@ test('a pack whose check depends on the root gets each root its own, read from t
   assert.deepEqual(acme.map((command) => command[0]), ['sh', './gradlew'])
   assert.match(acme[0].join(' '), /generateJooqClasses/)
   assert.deepEqual(globex, [['./gradlew', 'build']])
+})
+
+test('a check names the files outside its root it reads, from the project\'s top, so the sign-off runs it when only they changed', async () => {
+  // Given react at web/ whose Hey API config reads the backend's document from api/, under a stack check of its own
+  const project = fixtureProject(configOf(`{ stacks: { react: { roots: ['web'], check: [['pnpm', 'build']] } } }`), ['web'])
+  writeFileSync(join(project, 'web', 'package.json'), JSON.stringify({ scripts: { 'generate:api': 'openapi-ts' } }))
+  writeFileSync(join(project, 'web', 'openapi-ts.config.ts'), 'export default { input: "../api/openapi.json" }\n')
+
+  // When the config is loaded and its check read
+  const { config } = await loadConfig(project, PLUGIN_ROOT)
+  const [{ reads }] = config.check
+
+  // Then the check reads the document at its path from the project's top
+  assert.deepEqual(reads, ['api/openapi.json'])
+})
+
+test('a check at the project\'s top reads a document beside it by its own path, and none outside the repository', async () => {
+  // Given react at the top, generating its client from a document beside it, and one reading a document above the repository
+  const project = (input) => {
+    const dir = fixtureProject(configOf(`{ stacks: { react: { roots: ['.'] } } }`))
+    writeFileSync(join(dir, 'package.json'), JSON.stringify({ scripts: { 'generate:api': 'openapi-ts' } }))
+    writeFileSync(join(dir, 'openapi-ts.config.ts'), `export default { input: "${input}" }\n`)
+    return dir
+  }
+
+  // When each config is loaded and its check read
+  const [[beside], [outside]] = await Promise.all([project('./openapi.json'), project('../api/openapi.json')].map(async (dir) => (await loadConfig(dir, PLUGIN_ROOT)).config.check))
+
+  // Then the first reads the document at its path from the top, and the second reads nothing a branch could change
+  assert.deepEqual(beside.reads, ['openapi.json'])
+  assert.equal(outside.reads, undefined)
+})
+
+test('a pack\'s TDD ignores that depend on the root are worked out when the gate first reads them, once', async () => {
+  // Given react at web/, with no Hey API config yet
+  const project = fixtureProject(configOf(`{ stacks: { react: { roots: ['web'] } } }`), ['web'])
+
+  // When the config is loaded, then a config generating into src/client is added, then the ignores are read twice
+  const { config } = await loadConfig(project, PLUGIN_ROOT)
+  writeFileSync(join(project, 'web', 'openapi-ts.config.ts'), 'export default { output: "src/client" }\n')
+  const [first, second] = [config.tdd.ignore, config.tdd.ignore]
+
+  // Then the ignores follow the root as it is when read, and the second read is the first's list
+  assert.ok(first.includes('web/src/client/**'), first.join(', '))
+  assert.equal(second, first)
+})
+
+test('a check the project names is marked its own, which CI regenerates around, and the pack\'s is not', async () => {
+  // Given react at web/ with a check of its own, and at app/ with the pack's
+  const project = fixtureProject(configOf(`{ stacks: { react: { roots: ['web'], check: [['pnpm', 'build']] }, 'web-e2e': { roots: ['e2e'] } } }`), ['web', 'e2e'])
+  writeFileSync(join(project, 'e2e', 'playwright.config.ts'), '')
+
+  // When the config is loaded and its checks read
+  const { config } = await loadConfig(project, PLUGIN_ROOT)
+  const own = Object.fromEntries(config.check.map(({ pack, own }) => [pack, own]))
+
+  // Then the project's check is its own, and the pack's isn't
+  assert.deepEqual(own, { react: true, 'web-e2e': undefined })
+})
+
+test('a root-dependent check gets its toolchain, so a command it runs inside a shell step goes through the root\'s package manager', async () => {
+  // Given react at a root on npm that generates its API client from an OpenAPI document
+  const project = fixtureProject(configOf(`{ stacks: { react: { roots: ['web'] } } }`), ['web'])
+  writeFileSync(join(project, 'web', 'package.json'), JSON.stringify({ scripts: { 'generate:api': 'openapi-ts' } }))
+  writeFileSync(join(project, 'web', 'package-lock.json'), '{}')
+  writeFileSync(join(project, 'web', 'openapi-ts.config.ts'), 'export default {}\n')
+
+  // When the config is loaded and its check read
+  const { config } = await loadConfig(project, PLUGIN_ROOT)
+  const [{ run }] = config.check
+
+  // Then the regeneration, inside its shell step, runs npm's script, as the commands after it do
+  assert.equal(run[0][0], 'sh')
+  assert.match(run[0][2], /; npm run generate:api; built=\$\?/)
+  assert.deepEqual(run[1], ['npm', 'run', 'lint'])
 })
 
 test('a root-dependent check reads the root’s build only when the check is asked for, so the hooks loading the config read no build file', async () => {
@@ -1114,7 +1189,7 @@ test('a react root on npm runs the pack’s commands through npm, and a stack’
   assert.deepEqual(react(config.test).run, ['npm', 'exec', '--no', '--', 'vitest', 'run', '-t', '{testPattern}', '--reporter=default', '--reporter=junit', '--outputFile.junit={report}'])
   assert.deepEqual(config.format.find(({ root }) => root === 'acme-web').groups[0].run[0], ['npm', 'exec', '--no', '--', 'prettier', '--write', '--log-level', 'warn'])
   assert.deepEqual(react(config.mutation).run.slice(0, 6), ['npm', 'exec', '--no', '--', 'stryker', 'run'])
-  assert.deepEqual(ownConfig.check, [{ pack: 'react', root: 'globex-web', run: [['pnpm', 'run', 'ci:globex']] }])
+  assert.deepEqual(ownConfig.check, [{ pack: 'react', root: 'globex-web', run: [['pnpm', 'run', 'ci:globex']], own: true }])
 })
 
 test('a stack lint with {staged} anywhere but its last word is an error showing the shape', async () => {

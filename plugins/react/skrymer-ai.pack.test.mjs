@@ -1,15 +1,24 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { spawnSync } from 'node:child_process'
-import { existsSync, readFileSync, writeFileSync } from 'node:fs'
+import { chmodSync, existsSync, mkdirSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { PNPM_MAJOR as CORE_PNPM_MAJOR } from '../core/scripts/toolchains.mjs'
+import { isTddGated } from '../core/scripts/config.mjs'
 import { tempDir } from '../core/scripts/temp-dir.mjs'
-import pack, { PNPM_MAJOR, withApiProxy, withPmOnFail, withPnpmPin, withReleaseAge, withTestProject, withTestScripts, withTestTypes } from './skrymer-ai.pack.mjs'
+import { committed, regenerationStep } from '../core/scripts/regeneration.mjs'
+import kotlinSpring from '../kotlin-spring/skrymer-ai.pack.mjs'
+import pack, { API_CLIENT, HEY_API_VERSIONS, PNPM_MAJOR, openApiTsConfig, withApiProxy, withClientFormatIgnored, withClientLintIgnored, withGenerateScript, withPmOnFail, withPnpmPin, withReleaseAge, withTestProject, withTestScripts, withTestTypes } from './skrymer-ai.pack.mjs'
 
 /** A `read` over a root holding [files], a map of root-relative path to content. */
 const rootOf = (files) => (file) => files[file] ?? null
+
+/** What core hands a check: the one regeneration step, and the command as the root's package manager runs it. */
+const CHECKED = { regenerationStep }
+
+/** What core hands CI's steps after the check: the one comparison with the commit, and whether the project names its own check. */
+const AFTER = { committed, ownCheck: false }
 
 test('a root on ESLint flat config lints its staged files', () => {
   // Given a root with an eslint.config.js and no lint-staged
@@ -37,7 +46,7 @@ test('check runs the architecture check through a pinned dlx, over the whole roo
   // Given the pack's check commands
 
   // When the architecture check is picked out
-  const found = pack.check.find((command) => command.includes('depcruise'))
+  const found = pack.check(rootOf({})).find((command) => command.includes('depcruise'))
 
   // Then it fetches exact versions of dependency-cruiser and the TypeScript it parses with, and prints long errors
   assert.deepEqual(found, ['pnpm', 'dlx', '--package', 'dependency-cruiser@18.9.0', '--package', 'typescript@6.0.3', 'depcruise', '--output-type', 'err-long', '.'])
@@ -57,6 +66,32 @@ test('each rule of the starter dependency-cruiser config fails with a comment na
     assert.equal(severity, 'error', name)
     assert.match(comment, /\b(?:Import|Move|Call|Export)\b/, name)
   }
+})
+
+/** Whether depcruise's [rule] forbids [from] importing [to], both resolved paths: each of its `from` and `to` matches as depcruise matches a path, by regex, any of a list. */
+const forbids = (rule, from, to) => {
+  const matches = (patterns, path) => [patterns].flat().some((pattern) => new RegExp(pattern).test(path))
+  const side = (part = {}, path) => (part.path === undefined || matches(part.path, path)) && (part.pathNot === undefined || !matches(part.pathNot, path))
+  return side(rule.from, from) && side(rule.to, to)
+}
+
+test('the starter rules keep the generated SDK and client inside api/, and let code outside it use the generated TanStack Query options', async () => {
+  // Given the starter config's rules, and imports of the generated code from a feature, from api/ and from the tests' setup
+  const { template } = pack.architectures.find((variant) => variant.default)
+  const { forbidden } = (await import(join(dirname(fileURLToPath(import.meta.url)), template))).default
+  const generated = (file) => `src/api/generated/${file}`
+
+  // When each import is judged by every rule
+  const broken = (from, to) => forbidden.filter((rule) => forbids(rule, from, to)).map(({ name }) => name)
+
+  // Then a feature importing the SDK or the client breaks a rule, while the options, api/'s own imports and the tests' setup break none
+  assert.equal(broken('src/features/loans/LoanList.tsx', generated('sdk.gen.ts')).length, 1)
+  assert.equal(broken('src/features/loans/LoanList.tsx', generated('client.gen.ts')).length, 1)
+  assert.equal(broken('src/pages/Loans.tsx', generated('client/client.gen.ts')).length, 1)
+  assert.deepEqual(broken('src/features/loans/LoanList.tsx', generated('@tanstack/react-query.gen.ts')), [])
+  assert.deepEqual(broken('src/api/queryClient.ts', generated('client.gen.ts')), [])
+  assert.deepEqual(broken('src/test/setup.ts', generated('client.gen.ts')), [])
+  assert.deepEqual(broken('src/features/loans/LoanList.test.tsx', generated('sdk.gen.ts')), [])
 })
 
 test('the pack declares its Dockerfile template, its .dockerignore, its nginx config and its app service', () => {
@@ -250,9 +285,56 @@ test('the scaffold\'s lockfile is dropped and releases under a day old held back
   assert.match(withReleaseAge(''), /^# Versions[^\n]*\nminimumReleaseAge: 1440\n$/)
 })
 
+test('beside a backend that commits an OpenAPI document, the scaffold installs Hey API, writes its config and generates the client once the backend has written the document', () => {
+  // Given a frontend told the backend's document, and one told only its port
+  const api = { port: 8080, document: '../backend/openapi.json' }
+  const steps = pack.create.steps({ name: 'shop', api })
+  const bare = pack.create.steps({ name: 'shop', api: { port: 8080 } })
+
+  // When their steps and settled steps are read
+  const config = steps.find(({ write }) => write === 'openapi-ts.config.ts')
+  const runs = steps.map(({ run }) => run?.join(' ')).filter(Boolean)
+
+  // Then the generator and the query library are installed exactly, the config reads the document, the script and the ignores are added
+  assert.ok(runs.includes(`pnpm add --save-exact @tanstack/react-query@${HEY_API_VERSIONS['@tanstack/react-query']}`), runs.join('\n'))
+  assert.ok(runs.includes(`pnpm add --save-dev --save-exact @hey-api/openapi-ts@${HEY_API_VERSIONS['@hey-api/openapi-ts']} typescript@${pack.create.pins.npm.typescript}`), runs.join('\n'))
+  assert.equal(config.content(), openApiTsConfig('../backend/openapi.json'))
+  assert.deepEqual(steps.filter(({ edit }) => ['package.json', 'eslint.config.js', '.prettierignore'].includes(edit)).map(({ edit, change }) => [edit, change]).slice(-3), [
+    ['package.json', withGenerateScript],
+    ['eslint.config.js', withClientLintIgnored],
+    ['.prettierignore', withClientFormatIgnored],
+  ])
+  // And once setup has applied, the client is generated from the document; a frontend without one gets none of it
+  assert.deepEqual(pack.create.settled({ name: 'shop', api }), [{ name: 'Generate the API client from the OpenAPI document', run: ['pnpm', 'generate:api'] }])
+  assert.deepEqual(pack.create.settled({ name: 'shop', api: { port: 8080 } }), [])
+  assert.ok(!bare.some(({ write, run }) => write === 'openapi-ts.config.ts' || run?.some((word) => word.startsWith('@hey-api/'))))
+})
+
+test('the scaffold\'s generated client is left to its generator by ESLint and Prettier, and its script runs openapi-ts', () => {
+  // Given shadcn's ESLint config, the scaffold's .prettierignore and package.json
+  const eslint = "export default defineConfig([\n  globalIgnores(['dist']),\n  {\n"
+  const prettier = 'node_modules/\ncoverage/\n'
+
+  // When the generated client is ignored and the script added, twice
+  const ignored = withClientLintIgnored(eslint)
+  const prettierIgnored = withClientFormatIgnored(prettier)
+
+  // Then ESLint's global ignores and Prettier's ignore file name the folder once, and the script runs openapi-ts
+  assert.match(ignored, /globalIgnores\(\['dist', 'src\/api\/generated'\]\)/)
+  assert.equal(withClientLintIgnored(ignored), ignored)
+  assert.equal(prettierIgnored, 'node_modules/\ncoverage/\nsrc/api/generated/\n')
+  assert.equal(withClientFormatIgnored(prettierIgnored), prettierIgnored)
+  assert.deepEqual(JSON.parse(withGenerateScript('{"scripts":{"dev":"vite"}}')).scripts, { dev: 'vite', 'generate:api': 'openapi-ts' })
+  // And an ESLint config without shadcn's global ignores is refused, rather than left linting the client
+  assert.throws(() => withClientLintIgnored('export default []\n'), /globalIgnores/)
+  // And a config that already ignores it in double quotes, as the reference writes it, is left alone
+  const reference = 'globalIgnores(["dist", "src/api/generated"])\n'
+  assert.equal(withClientLintIgnored(reference), reference)
+})
+
 test('every version the scaffold installs is listed in its pins, for the weekly check for new majors', () => {
   // Given the create steps' commands
-  const words = pack.create.steps({ name: 'shop' }).flatMap(({ run }) => run ?? [])
+  const words = pack.create.steps({ name: 'shop', api: { port: 8080, document: '../backend/openapi.json' } }).flatMap(({ run }) => run ?? [])
 
   // When the pins are read
   const { npm } = pack.create.pins
@@ -321,4 +403,353 @@ test('the theme-scale eval embeds the starter files word for word', () => {
   // Then all ten starters are there, each as create/ holds it now
   assert.equal(copies.length, 10)
   for (const [, path, body] of copies) assert.equal(body, readFileSync(join(here, 'create', path), 'utf8'), `${path} drifted from create/${path}`)
+})
+
+/** A root generating its API client: Hey API's config, the script and the client it wrote. */
+const GENERATING = {
+  'openapi-ts.config.ts': openApiTsConfig('../backend/openapi.json'),
+  'package.json': JSON.stringify({ scripts: { 'generate:api': 'openapi-ts' }, dependencies: { react: '^19.0.0' } }),
+  'src/api/generated/client.gen.ts': '// generated\n',
+}
+
+test('a config whose output object nests another before its path still names the folder it generates into', () => {
+  // Given a config whose output object holds a nested object before its path, and one naming a folder directly
+  const nested = rootOf({ 'package.json': GENERATING['package.json'], 'openapi-ts.config.ts': 'export default defineConfig({ input: "../api/openapi.json", output: { postProcess: { lint: "eslint" }, path: "src/client/" }, plugins: [] })\n' })
+  const direct = rootOf({ 'package.json': GENERATING['package.json'], 'openapi-ts.config.mjs': "export default { input: { path: '../api/openapi.json' }, output: 'src/http' }\n" })
+
+  // When the TDD gate's ignores and the documents each check reads are worked out
+  const [nestedIgnore, directIgnore] = [nested, direct].map((read) => pack.tdd.ignore(read))
+
+  // Then each names its own folder, not the default, and the document its input names
+  assert.ok(nestedIgnore.includes('src/client/**') && !nestedIgnore.includes(`${API_CLIENT}/**`), nestedIgnore.join('\n'))
+  assert.ok(directIgnore.includes('src/http/**'), directIgnore.join('\n'))
+  assert.deepEqual([nested, direct].map((read) => pack.checkReads(read)), [['../api/openapi.json'], ['../api/openapi.json']])
+  assert.deepEqual(pack.checkReads(rootOf({})), [])
+})
+
+test('the config\'s own output and input are read, not a plugin\'s, a quoted key\'s or a commented-out line\'s', () => {
+  // Given a config whose plugin names an output before the top-level one, a commented-out output, and one with quoted keys
+  const plugin = rootOf({ 'openapi-ts.config.ts': 'export default defineConfig({\n  // output: "old",\n  plugins: [{ name: "@hey-api/sdk", output: "sdk" }],\n  input: "../api/openapi.json",\n  output: "src/client",\n})\n' })
+  const quoted = rootOf({ 'package.json': GENERATING['package.json'], 'openapi-ts.config.json': '', 'openapi-ts.config.mjs': 'export default { "input": "../api/openapi.json", "output": "src/http" }\n' })
+
+  // When the TDD gate's ignores and the documents read are worked out
+  // Then each names the config's own folder and document
+  assert.ok(pack.tdd.ignore(plugin).includes('src/client/**'), pack.tdd.ignore(plugin).join('\n'))
+  assert.ok(pack.tdd.ignore(quoted).includes('src/http/**'), pack.tdd.ignore(quoted).join('\n'))
+  assert.deepEqual(pack.checkReads(quoted), ['../api/openapi.json'])
+})
+
+test('a template literal built from code names no output or input, so the default folder is ignored, no document is read and a missing client is still reported', () => {
+  // Given a generating root whose config builds its output and input in template literals, without its client
+  const config = 'const dir = "src"\nexport default { input: `${process.env.API}/openapi.json`, output: `${dir}/client` }\n'
+  const files = { 'openapi-ts.config.ts': config, 'package.json': GENERATING['package.json'] }
+
+  // When the TDD gate's ignores, the documents its check reads and setup's steps by hand are worked out
+  const ignore = pack.tdd.ignore(rootOf(files))
+  const reads = pack.checkReads(rootOf(files))
+  const hand = handOf(files, ['../backend/openapi.json'])
+
+  // Then no `${…}` text is taken for a path: the default folder is ignored, no document is read, and the client is asked for there
+  assert.ok(ignore.includes(`${API_CLIENT}/**`) && !ignore.some((glob) => glob.includes('${')), ignore.join('\n'))
+  assert.deepEqual(reads, [])
+  assert.deepEqual(hand, [{ path: API_CLIENT, todo: 'is missing, though openapi-ts.config.ts generates it: run pnpm generate:api and commit it.' }])
+})
+
+test('the check reads only a document in the repository, and only in a root that regenerates its client from it', () => {
+  // Given generating roots reading their document from a URL, an absolute path and a relative one, and a root with the config but no script
+  const withInput = (input, pkg = GENERATING['package.json']) => rootOf({ 'openapi-ts.config.ts': `export default { input: "${input}" }\n`, 'package.json': pkg })
+  const roots = [withInput('https://api.example.com/openapi.json'), withInput('/srv/api/openapi.json'), withInput('../api/openapi.json'), withInput('../api/openapi.json', '{"scripts":{}}')]
+
+  // When the documents each check reads are worked out
+  const [url, absolute, relative, unscripted] = roots.map((read) => pack.checkReads(read))
+
+  // Then only the relative document of the root that regenerates is read
+  assert.deepEqual(url, [])
+  assert.deepEqual(absolute, [])
+  assert.deepEqual(relative, ['../api/openapi.json'])
+  assert.deepEqual(unscripted, [])
+})
+
+test('setup skips a root with Hey API\'s config but no package.json, and asks for the client of a root reading its document from a URL', () => {
+  // Given a root with the config and no package.json, and a generating root reading its document from a URL, without its client
+  const { 'package.json': _, ...noManifest } = GENERATING
+  const remote = { 'openapi-ts.config.ts': 'export default { input: "https://api.example.com/openapi.json" }\n', 'package.json': GENERATING['package.json'] }
+
+  // When each one's steps by hand are read
+  const [bare, fromUrl] = [handOf(noManifest, ['../backend/openapi.json']), handOf(remote, ['../backend/openapi.json'])]
+
+  // Then the first asks for no script in a file it lacks, and the second is asked for its client, as a URL is no file to wait for
+  assert.deepEqual(bare, [])
+  assert.deepEqual(fromUrl, [{ path: API_CLIENT, todo: 'is missing, though openapi-ts.config.ts generates it: run pnpm generate:api and commit it.' }])
+})
+
+test('a root\'s Hey API config is read once however many of the pack\'s parts ask, and a root listing none is not probed for one', () => {
+  // Given a generating root whose reads are counted, and a root whose listing holds no Hey API config
+  const reads = []
+  const counted = (files) => (file) => (reads.push(file), files[file] ?? null)
+  const generating = counted(GENERATING)
+  const bare = counted({ 'package.json': '{}' })
+
+  // When the TDD gate's ignores, the check, the documents it reads and CI's steps are worked out for each, the bare one given its listing
+  for (const read of [generating, bare]) {
+    pack.tdd.ignore(read, { files: read === bare ? ['package.json'] : Object.keys(GENERATING) })
+    pack.check(read, CHECKED)
+    pack.checkReads(read)
+    pack.ciAfter('web', read, AFTER)
+  }
+
+  // Then the generating root's config was read once, and no config was looked for in the bare root
+  const configs = reads.filter((file) => file.startsWith('openapi-ts.config.'))
+  assert.deepEqual(configs, ['openapi-ts.config.ts'])
+})
+
+test('a package.json that doesn\'t parse leaves the check and CI without the regeneration, for setup to name', () => {
+  // Given a generating root whose package.json is broken
+  const read = rootOf({ ...GENERATING, 'package.json': '{ "scripts": ' })
+
+  // When its check and CI steps are read
+  // Then neither throws, and neither regenerates
+  assert.deepEqual(pack.check(read, CHECKED)[0], ['pnpm', 'lint'])
+  assert.deepEqual(pack.ciAfter('web', read, AFTER), [])
+})
+
+test('setup asks for the generated client only once the document it generates from is there', () => {
+  // Given a generating root without its client, beside a backend that has written its document, and one that hasn't yet, as in the wizard before its settled steps
+  const { 'src/api/generated/client.gen.ts': _, ...noClient } = GENERATING
+  const written = handOf({ ...noClient, '../backend/openapi.json': '{}' }, ['../backend/openapi.json'])
+  const pending = handOf(noClient, ['../backend/openapi.json'])
+
+  // When setup asks for its steps by hand
+  // Then the client is asked for where the document is there, and not before
+  assert.ok(written.some(({ path }) => path === API_CLIENT), JSON.stringify(written))
+  assert.ok(!pending.some(({ path }) => path === API_CLIENT), JSON.stringify(pending))
+})
+
+test('a root with Hey API\'s config but no generate:api script is checked without the regeneration, which setup asks for instead', () => {
+  // Given a generating root whose package.json has no generate:api script
+  const read = rootOf({ ...GENERATING, 'package.json': '{"scripts":{"test":"vitest run"}}' })
+
+  // When its check is read
+  const [first] = pack.check(read, CHECKED)
+
+  // Then it starts with the lint, as a root that generates nothing does
+  assert.deepEqual(first, ['pnpm', 'lint'])
+})
+
+test('a package.json that doesn\'t parse stops setup\'s report on a generating root, named', () => {
+  // Given a generating root whose package.json is broken
+  const broken = { ...GENERATING, 'package.json': '{ "scripts": ' }
+
+  // When setup asks for its steps by hand
+  const hand = () => handOf(broken, ['../backend/openapi.json'])
+
+  // Then the parse error names package.json, rather than asking for a script it may have
+  assert.throws(hand, /package\.json is not valid JSON/)
+})
+
+test('Hey API is pinned exactly, and setup reports a root outside the line the skills are written for', () => {
+  // Given the pack's pins of the API client's generator and its query library, and the ranges it targets
+  const generator = HEY_API_VERSIONS['@hey-api/openapi-ts']
+
+  // When each is read
+
+  // Then the generator is pinned to an exact pre-1.0 version, as Hey API asks, and setup's range is its own minor, which breaks below 1.0
+  assert.match(generator, /^0\.\d+\.\d+$/)
+  assert.equal(pack.versions['@hey-api/openapi-ts'], `^${generator.split('.').slice(0, 2).join('.')}`)
+  // And TanStack Query is pinned exactly too, on the v5 line the plugin generates for
+  assert.match(HEY_API_VERSIONS['@tanstack/react-query'], /^5\.\d+\.\d+$/)
+  assert.equal(pack.versions['@tanstack/react-query'], '^5')
+})
+
+test('where the wizard installs Hey API it pins TypeScript exactly to the 6 line depcruise parses with, as Hey API 0.99 crashes on TypeScript 7', () => {
+  // Given a frontend built beside a backend's document, and one built alone
+  const [beside, alone] = [{ port: 8080, document: '../backend/openapi.json' }, undefined].map((api) => pack.create.steps({ name: 'shop', api }).flatMap(({ run }) => run ?? []))
+
+  // When the TypeScript each installs, the pins and depcruise's are read
+  const typescript = (words) => words.filter((word) => word.startsWith('typescript@'))
+  const depcruise = typescript(pack.check(rootOf({})).find((command) => command.includes('depcruise')))
+
+  // Then the one beside the document installs, exactly, the 6.x TypeScript depcruise fetches and the pins list, and the one alone keeps its scaffold's
+  assert.deepEqual(typescript(beside), depcruise)
+  assert.match(depcruise[0], /^typescript@6\.\d+\.\d+$/)
+  assert.equal(`typescript@${pack.create.pins.npm.typescript}`, depcruise[0])
+  assert.deepEqual(typescript(alone), [])
+})
+
+test('the Hey API config reads the backend\'s committed document and generates the fetch client, the SDK and TanStack Query\'s options into src/api/generated', () => {
+  // Given the backend's document, as the frontend beside it reads it
+  const input = `../backend/${kotlinSpring.openapi.document}`
+
+  // When the config is rendered for it
+  const config = openApiTsConfig(input)
+
+  // Then it reads that document and writes the generated folder
+  assert.match(config, new RegExp(`^\\s*input: "${input.replaceAll('.', '\\.')}",$`, 'm'))
+  assert.match(config, /^\s*output: "src\/api\/generated",$/m)
+  assert.equal(API_CLIENT, 'src/api/generated')
+  // And it generates the bundled fetch client, rejecting on a non-2xx, the SDK, and the query and mutation options, and no mocks yet
+  assert.match(config, /\{ name: "@hey-api\/client-fetch", throwOnError: true \}/)
+  assert.match(config, /"@hey-api\/sdk"/)
+  assert.match(config, /\{ name: "@tanstack\/react-query", queryOptions: true, mutationOptions: true \}/)
+  assert.doesNotMatch(config, /msw/i)
+})
+
+test('frontend-dev\'s reference holds the config, the setup line and the tests word for word', () => {
+  // Given the reference setup points to
+  const here = dirname(fileURLToPath(import.meta.url))
+  const reference = readFileSync(join(here, 'skills/frontend-dev/references/openapi-client.md'), 'utf8')
+
+  // When it is read
+
+  // Then it holds the config for a backend beside the frontend, the exact pins and the client's base URL in tests
+  assert.ok(reference.includes(openApiTsConfig('../backend/openapi.json')), 'the config drifted from openapi/openapi-ts.config.ts')
+  for (const [name, version] of Object.entries(HEY_API_VERSIONS)) assert.ok(reference.includes(`${name}@${version}`), name)
+  assert.match(reference, /client\.setConfig\(\{ baseUrl: location\.origin \}\)/)
+  // And its tests answer a query and a mutation with a 4xx, and expect the error shown
+  assert.match(reference, /status: 4\d\d/)
+  assert.match(reference, /useMutation\(\{\s*\.\.\.\w+Mutation\(\)/)
+  assert.match(reference, /useQuery\(\w+Options\(\)\)/)
+  // And a change refreshes the list by the generated key, which a hand-written one wouldn't match
+  assert.match(reference, /invalidateQueries\(\{ queryKey: \w+QueryKey\(\) \}\)/)
+})
+
+test('the generated client is no code written by hand, so neither the TDD gate, the duplication gate nor the mutation sweep judges it', () => {
+  // Given a generated file Hey API names without .gen, and one written by hand beside it
+  const generated = 'src/api/generated/client/index.ts'
+  const written = 'src/api/notes.ts'
+
+  // When the TDD gate's globs judge each
+  const ignore = pack.tdd.ignore(rootOf({}))
+
+  // Then the generated one is left out, which leaves it out of the gates that read the TDD gate's ignore, and the other is gated
+  assert.equal(isTddGated('/p', `/p/${generated}`, pack.tdd.files, ignore), false)
+  assert.equal(isTddGated('/p', `/p/${written}`, pack.tdd.files, ignore), true)
+})
+
+test('the check regenerates the API client first in a root that generates it, through the root\'s package manager, and only builds in one that doesn\'t', () => {
+  // Given a root generating its client, and one that doesn't
+  const generating = rootOf(GENERATING)
+  const plain = rootOf({ 'package.json': '{}' })
+
+  // When each root's check is read, the first on pnpm and on npm
+  const [regenerating, building] = [pack.check(generating, CHECKED), pack.check(plain, CHECKED)]
+  const onNpm = pack.check(generating, { ...CHECKED, command: ([, ...script]) => ['npm', 'run', ...script] })
+
+  // Then the generating root regenerates the generated folder before the lint, the build and the tests, and the other runs only those
+  assert.deepEqual(regenerating.slice(1), building)
+  assert.deepEqual(regenerating[0], regenerationStep({ path: API_CLIENT, regenerate: ['pnpm', 'generate:api'], source: 'the OpenAPI document generates', pending: 'these generated API client files differ from HEAD or are untracked' }))
+  assert.match(onNpm[0][2], /; npm run generate:api; built=\$\?/)
+})
+
+/**
+ * Runs the check's API client step in a root holding [generated], its files under src/api/generated,
+ * with a pnpm standing in whose `generate:api` replaces them with [regenerated]; committed first when
+ * [committed] is given, then [generated] left over it. [env] adds to the step's environment.
+ */
+function regenerateClient({ generated, regenerated, committed, env = {} }) {
+  const dir = tempDir('client-drift-')
+  const bin = tempDir('client-drift-bin-')
+  const scratch = tempDir('client-drift-tmp-')
+  const write = (files) => {
+    rmSync(join(dir, API_CLIENT), { recursive: true, force: true })
+    for (const [file, text] of Object.entries(files)) {
+      mkdirSync(dirname(join(dir, API_CLIENT, file)), { recursive: true })
+      writeFileSync(join(dir, API_CLIENT, file), text)
+    }
+  }
+  const git = (...args) => spawnSync('git', ['-c', 'user.name=t', '-c', 'user.email=t@example.com', ...args], { cwd: dir, encoding: 'utf8' })
+  git('init', '--quiet')
+  if (committed) {
+    write(committed)
+    git('add', '--all')
+    git('commit', '--quiet', '--message', 'client')
+  }
+  write(generated)
+  const writes = Object.entries(regenerated).map(([file, text]) => `mkdir -p "$(dirname "${API_CLIENT}/${file}")" && printf '%s' '${text}' > "${API_CLIENT}/${file}"`)
+  writeFileSync(join(bin, 'pnpm'), `#!/bin/sh\n[ "$1" = generate:api ] || exit 9\n${['rm -rf src/api/generated', ...writes].join('\n')}\n`)
+  chmodSync(join(bin, 'pnpm'), 0o755)
+  const [command, ...args] = pack.check(rootOf(GENERATING), CHECKED)[0]
+  const base = { ...process.env, TMPDIR: scratch, PATH: `${bin}:${process.env.PATH}` }
+  delete base.SKRYMER_AI_SIGN_OFF
+  const result = spawnSync(command, args, { cwd: dir, encoding: 'utf8', env: { ...base, ...env } })
+  const left = readdirSync(scratch)
+  const after = readFileSync(join(dir, API_CLIENT, 'sdk.gen.ts'), 'utf8')
+  for (const each of [dir, bin, scratch]) rmSync(each, { recursive: true, force: true })
+  return { ...result, left, after }
+}
+
+test('the check fails when the regenerated client differs from the one it found, naming it, and leaves it regenerated to commit', () => {
+  // Given a committed client that the document now generates otherwise
+  // When the check's API client step runs
+  const result = regenerateClient({ committed: { 'sdk.gen.ts': 'notes' }, generated: { 'sdk.gen.ts': 'notes' }, regenerated: { 'sdk.gen.ts': 'notes, tags' } })
+
+  // Then it fails, naming the file and the command, and the client is left regenerated, with no snapshot left behind
+  assert.equal(result.status, 1)
+  assert.match(result.stderr, /sdk\.gen\.ts/)
+  assert.match(result.stderr, /src\/api\/generated is not what the OpenAPI document generates: pnpm generate:api has regenerated it, so commit what changed there\./)
+  assert.equal(result.after, 'notes, tags')
+  assert.deepEqual(result.left, [])
+})
+
+test('the check passes on a client regenerated and not yet committed with a warning, and the sign-off fails on it, as CI will', () => {
+  // Given a client regenerated since the commit and left uncommitted, and one that matches the commit
+  const pending = { committed: { 'sdk.gen.ts': 'notes' }, generated: { 'sdk.gen.ts': 'notes, tags' }, regenerated: { 'sdk.gen.ts': 'notes, tags' } }
+  const clean = { committed: { 'sdk.gen.ts': 'notes' }, generated: { 'sdk.gen.ts': 'notes' }, regenerated: { 'sdk.gen.ts': 'notes' } }
+
+  // When the check runs locally, and under the sign-off
+  const [local, signOff, committed] = [regenerateClient(pending), regenerateClient({ ...pending, env: { SKRYMER_AI_SIGN_OFF: '1' } }), regenerateClient({ ...clean, env: { SKRYMER_AI_SIGN_OFF: '1' } })]
+
+  // Then locally it passes, warning that the client must be committed; the sign-off fails on it; and a committed client passes both
+  assert.equal(local.status, 0, local.stderr)
+  assert.match(local.stderr, /warning: these generated API client files differ from HEAD or are untracked, and must be committed/)
+  assert.equal(signOff.status, 1)
+  assert.match(signOff.stderr, /The sign-off checks what CI will see/)
+  assert.equal(committed.status, 0, committed.stderr)
+  assert.equal(committed.stderr, '')
+})
+
+test('CI compares the client with the commit after the check, regenerating it first only where the project names its own check, which may not', () => {
+  // Given a root generating its client, and one that doesn't
+  const [generating, plain] = [rootOf(GENERATING), rootOf({ 'package.json': '{}' })]
+
+  // When each root's CI steps after the check are read, under the pack's check and under one the project names
+  const [after, named, none] = [pack.ciAfter('web', generating, AFTER), pack.ciAfter('web', generating, { ...AFTER, ownCheck: true }), pack.ciAfter('web', plain, { ...AFTER, ownCheck: true })]
+
+  // Then under the pack's check, which has regenerated it, the generating root only fails on a changed, deleted or new file under the client; under the project's it regenerates first; and the other runs nothing
+  const compare = ['sh', '-c', 'git diff --exit-code -- "$0" && test -z "$(git status --porcelain -- "$0")"', API_CLIENT]
+  assert.deepEqual(after.map(({ run }) => run), [compare])
+  assert.deepEqual(named.map(({ run }) => run), [['pnpm', 'generate:api'], compare])
+  assert.ok(named.every(({ name }) => name), 'each step says what it does')
+  assert.deepEqual(none, [])
+})
+
+const handOf = (files, documents = []) => pack.hand({ read: rootOf(files), files: Object.keys(files).filter((file) => !file.includes('/')), check: [], mutation: null, documents })
+
+test('setup reports a root beside a REST backend\'s OpenAPI document that generates no client from it, naming the document', () => {
+  // Given a react root beside a backend's committed document, with no Hey API config
+  const steps = handOf({ 'package.json': JSON.stringify({ scripts: { test: 'vitest run' } }) }, ['../backend/openapi.json'])
+
+  // When its steps by hand are read
+
+  // Then it is asked for the config reading that document, the pinned generator, the script and the committed client, pointing to the reference
+  assert.equal(steps.length, 1)
+  assert.equal(steps[0].path, 'openapi-ts.config.ts')
+  for (const part of ['../backend/openapi.json', '@hey-api/openapi-ts 0.99.0', 'generate:api', 'src/api/generated', 'references/openapi-client.md']) assert.ok(steps[0].todo.includes(part), part)
+})
+
+test('setup reports a generating root that lacks the script the check runs or the generated client, and nothing for one that has both', () => {
+  // Given a root with the config but no script, one with the script but no client, one with all, and a root beside no document
+  const { 'package.json': _, ...noScript } = GENERATING
+  const { 'src/api/generated/client.gen.ts': __, ...noClient } = GENERATING
+  const documents = ['../backend/openapi.json']
+
+  // When each one's steps by hand are read
+  const [script, client, ready, alone] = [handOf({ ...noScript, 'package.json': '{"scripts":{"test":"vitest run"}}' }, documents), handOf({ ...noClient, '../backend/openapi.json': '{}' }, documents), handOf(GENERATING, documents), handOf({ 'package.json': '{"scripts":{"test":"vitest run"}}' })]
+
+  // Then the first is asked for the script, the second to generate and commit the client, and the others for nothing
+  assert.deepEqual(script.map(({ path }) => path), ['package.json'])
+  assert.match(script[0].todo, /"generate:api" script/)
+  assert.deepEqual(client, [{ path: API_CLIENT, todo: 'is missing, though openapi-ts.config.ts generates it: run pnpm generate:api and commit it.' }])
+  assert.deepEqual(ready, [])
+  assert.deepEqual(alone, [])
 })

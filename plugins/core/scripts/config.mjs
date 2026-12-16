@@ -6,9 +6,10 @@
 import { spawnSync } from 'node:child_process'
 import { existsSync, readdirSync, readFileSync, realpathSync, statSync } from 'node:fs'
 import { registerHooks } from 'node:module'
-import { basename, dirname, isAbsolute, join, matchesGlob, relative, resolve } from 'node:path'
+import { basename, dirname, isAbsolute, join, matchesGlob, posix, relative, resolve } from 'node:path'
 import { pathToFileURL } from 'node:url'
 import { ENGINES } from './engines.mjs'
+import { regenerationStep } from './regeneration.mjs'
 import { TOOLCHAINS } from './toolchains.mjs'
 
 export const CONFIG_PATH = join('.claude', 'skrymer-ai.config.mjs')
@@ -241,10 +242,12 @@ export async function mergeConfig(projectDir, pluginRoot, project, { missingRoot
         files.push({ ...rule, path: new RegExp(`^${rootPrefix(root)}(?:${rule.path.source})`) })
       }
       tdd.push(...under(fragment.tdd?.files))
-      // What a pack's root-dependent parts read: the root's own files.
+      // What a pack's root-dependent parts read: the root's own files, and its entries, listed when first asked for.
       const read = readIn(join(projectDir, root))
+      const at = rootEntries(join(projectDir, root))
+      // A pack's ignores that depend on the root are worked out when the gate first reads them.
       const ignore = fragment.tdd?.ignore
-      tddIgnore.push(...under(typeof ignore === 'function' ? ignore(read) : ignore))
+      tddIgnore.push(typeof ignore === 'function' ? () => under(ignore(read, at)) : under(ignore))
       if (groups?.length) {
         const run = (group) => ({ ...group, run: group.run.map((command) => ours(command, stack.format)) })
         format.push({ root: trimRoot(root), tests: fragment.duplication?.tests ?? [], groups: groups.map(run) })
@@ -265,9 +268,15 @@ export async function mergeConfig(projectDir, pluginRoot, project, { missingRoot
       if (checks) verify.push({ pack, root: trimRoot(root), ...checks })
       // A pack's check may depend on the root, such as kotlin-spring's regenerating jOOQ where the build
       // generates it. It is worked out when first read, so the hooks loading the config read no build file.
+      // It gets the root's toolchain too, for a command it runs inside a shell step, which the toolchain can't see.
+      // It gets core's regeneration step, the one copy, as packs load apart. It names the files outside the
+      // root it reads, such as the OpenAPI document a frontend's client generates from, so the sign-off runs
+      // it when only they changed: each from the project's top, and none outside the repository. A check the
+      // project names is marked its own, so CI regenerates what a pack's check would before comparing it.
       check.push(() => {
-        const commands = typeof build === 'function' ? build(read) : build
-        return commands?.length ? [{ pack, root: trimRoot(root), run: commands.map((command) => ours(command, stack.check)) }] : []
+        const commands = typeof build === 'function' ? build(read, { command: (command) => ours(command), regenerationStep, get files() { return at.files } }) : build
+        const reads = (fragment.checkReads?.(read) ?? []).map((path) => posix.normalize(posix.join(trimRoot(root) || '.', path))).filter((path) => !path.startsWith('../') && path !== '..' && !posix.isAbsolute(path))
+        return commands?.length ? [{ pack, root: trimRoot(root), run: commands.map((command) => ours(command, stack.check)), ...(reads.length && { reads }), ...(stack.check !== undefined && { own: true }) }] : []
       })
       const hook = typeof linted === 'function' ? linted(read) : linted
       if (hook?.length) {
@@ -327,7 +336,8 @@ export async function mergeConfig(projectDir, pluginRoot, project, { missingRoot
   const uniqueCommands = testCommands.filter((pattern, i) => testCommands.findIndex((other) => String(other) === String(pattern)) === i)
   // Each root's check is worked out once, when first read.
   let checks
-  const config = { stacks, skills: { files, prompts }, tdd: { files: tdd, ignore: tddIgnore, prototypes, testCommands: uniqueCommands }, format, duplication, migrations, mutation, verify, lint, test, signOff, tracker, domain, report, contextErrors }
+  let ignored
+  const config = { stacks, skills: { files, prompts }, tdd: { files: tdd, get ignore() { return (ignored ??= tddIgnore.flatMap((part) => (typeof part === 'function' ? part() : part))) }, prototypes, testCommands: uniqueCommands }, format, duplication, migrations, mutation, verify, lint, test, signOff, tracker, domain, report, contextErrors }
   Object.defineProperty(config, 'check', { enumerable: true, get: () => (checks ??= check.flatMap((root) => root())) })
   return { config }
 }
@@ -428,6 +438,20 @@ function projectGlobs(globs, label, errors) {
   if (listOf(globs, (glob) => typeof glob === 'string')) return globs.map((glob) => glob.replace(/^(?:\.\/+)+/, ''))
   errors.push(`${label}: expected a list of globs.`)
   return []
+}
+
+/** What a pack's root-dependent parts know of the root at [dir] besides its files: its `files`, the names directly in it, listed once when first asked for. */
+function rootEntries(dir) {
+  let names
+  return {
+    get files() {
+      try {
+        return (names ??= readdirSync(dir))
+      } catch {
+        return (names = [])
+      }
+    },
+  }
 }
 
 /** A reader of the files under [dir]: a path relative to it maps to the file's text, or null when it can't be read. */

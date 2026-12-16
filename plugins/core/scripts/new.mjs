@@ -15,7 +15,11 @@
  * the machine (with how to install each), the questions it adds, and its steps, which run in order
  * in the root; its `settled` steps run in the same folder once setup has applied, the plugins are
  * installed and the answers recorded, before the commit, for what needs the files setup writes, each
- * failing with how to finish the project by hand. A stack may be built around other packs' stacks: `uses`, each `{ pack, dir, with? }`,
+ * failing with how to finish the project by hand. A pack whose stack commits an OpenAPI document
+ * declares it, `openapi: { document, regenerate }`, the path in its folder and the command writing
+ * it; a frontend built beside it is given the path from its own folder as `api.document`, as a
+ * stack's `with` may give one, and a part whose answers carry `api.document` runs its settled steps
+ * after the other parts', its producer's among them, whatever order the parts are listed in. A stack may be built around other packs' stacks: `uses`, each `{ pack, dir, with? }`,
  * builds that pack's stack in the folder `dir` first, its steps given the answers with what
  * `with(answers)` adds (such as the `api` a frontend's dev server proxies to), the pack's needs and
  * questions joining the stack's; a used pack's own `uses` are built in folders inside its `dir`,
@@ -68,13 +72,14 @@ export class NewError extends Error {}
 /**
  * The packs that can start a stack, by name: `{ react: { title, steps, service } }`, each with its
  * compose `service` (`{ name, port, upstream?, provides? }`), which pairs a frontend with a backend
- * and names the folder each is built in when they are built together.
+ * and names the folder each is built in when they are built together, and the pack's `openapi`, where
+ * a backend commits its OpenAPI document, when it records one.
  */
 export async function creators(pluginRoot = PLUGIN_ROOT) {
   const packs = await Promise.all(
     availablePacks(pluginRoot).map(async (name) => {
       const pack = await loadPack(packDir(pluginRoot, name))
-      return [name, pack.create && { ...pack.create, service: pack.container?.service ?? {} }]
+      return [name, pack.create && { ...pack.create, service: pack.container?.service ?? {}, ...(pack.openapi && { openapi: pack.openapi }) }]
     }),
   )
   return Object.fromEntries(packs.filter(([, create]) => create))
@@ -496,19 +501,34 @@ function withMise(steps, tools, { install = true } = {}) {
 /**
  * The steps that build each stack in [answers], each part run with the [tools] mise supplies it (by pack): in the root for one stack; for a frontend with a
  * backend, each in a folder named for its compose service, the packs it uses in folders inside it,
- * the frontend's given the backend's local port as `api`, for its dev server's proxy.
+ * the frontend's given the backend as `api`: its local port, for its dev server's proxy, and the
+ * path from the frontend to the OpenAPI document the backend commits, when its pack records one.
  */
 function stackSteps(answers, creators, tools, context) {
   const { stacks } = answers
   if (stacks.length === 1) return stepsOf(stacks[0], answers, creators, tools, context)
   // buildable() puts the frontend first and the backend it calls second.
-  const { port } = creators[stacks[1]].service
-  if (!Number.isInteger(port)) throw new NewError(`${stacks[1]}'s service names no port for ${stacks[0]} to reach it on.`)
-  return stacks.flatMap((stack, index) => inFolder(creators[stack].service.name, stack, index === 0 ? { ...answers, api: { port } } : answers, creators, tools, context))
+  const { service, openapi } = creators[stacks[1]]
+  if (!Number.isInteger(service.port)) throw new NewError(`${stacks[1]}'s service names no port for ${stacks[0]} to reach it on.`)
+  const api = { port: service.port, ...(openapi?.document && { document: `../${service.name}/${openapi.document}` }) }
+  const parts = stacks.map((stack, index) => [stack, index === 0 ? { ...answers, api } : answers])
+  return settledOrder(parts, context).flatMap(([stack, given]) => inFolder(creators[stack].service.name, stack, given, creators, tools, context))
 }
 
+/**
+ * [parts], each `[stack, answers]`, in the order their steps run in the phase [context] names: as
+ * given while building, and once setup has applied with each part that consumes another's OpenAPI
+ * document (its answers carry `api.document`) after the rest, so the producer's settled steps, such
+ * as writing the document, come before the consumer's, such as generating its client from it.
+ */
+const settledOrder = (parts, context) => (context.settled ? [...parts.filter(([, given]) => !consumes(given)), ...parts.filter(([, given]) => consumes(given))] : parts)
+
+/** Whether a part given [answers] consumes another part's OpenAPI document: its `api` names one. */
+const consumes = (answers) => Boolean(answers?.api?.document)
+
 /** The steps that build each pack [stack] `uses` with [answers], each in the entry's `dir`, given the answers with what its `with(answers)` adds. */
-const usedSteps = (stack, answers, creators, tools, context) => (creators[stack].uses ?? []).flatMap(({ pack, dir, with: given }) => inFolder(dir, pack, { ...answers, ...given?.(answers) }, creators, tools, context))
+const usedSteps = (stack, answers, creators, tools, context) =>
+  settledOrder((creators[stack].uses ?? []).map(({ pack, dir, with: given }) => [pack, { ...answers, ...given?.(answers) }, dir]), context).flatMap(([pack, given, dir]) => inFolder(dir, pack, given, creators, tools, context))
 
 /** The steps that build [stack] in the root: each pack it `uses`, then its own steps. */
 const stepsOf = (stack, answers, creators, tools, context) => [...usedSteps(stack, answers, creators, tools, context), ...ownSteps(stack, answers, creators, tools, context)]

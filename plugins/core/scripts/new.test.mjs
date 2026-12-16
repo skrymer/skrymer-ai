@@ -525,6 +525,39 @@ test('a frontend with a backend builds each in its service\'s folder, the fronte
   assert.match(summary(steps), /frontend: Write 2 starter files/)
 })
 
+test('a frontend beside a backend that commits an OpenAPI document is told the path to it from its own folder', () => {
+  // Given a frontend and a backend whose pack records the document it commits, and one recording none
+  const documented = { ...paired, api: { ...paired.api, openapi: { document: 'openapi.json' } }, ui: { ...paired.ui, steps: ({ api }) => [{ name: 'Scaffold', run: ['true', JSON.stringify(api)] }] } }
+  const undocumented = { ...documented, api: paired.api }
+  const answers = { name: 'shop', stacks: ['ui', 'api'], database: 'postgres' }
+
+  // When each pair is planned
+  const told = (packs) => JSON.parse(plan(emptyDir(), answers, packs)[0].run[1])
+
+  // Then the frontend's api names the backend's port and its document beside the frontend's folder, and no document when the backend records none
+  assert.deepEqual(told(documented), { port: 8081, document: '../backend/openapi.json' })
+  assert.deepEqual(told(undocumented), { port: 8081 })
+})
+
+test('once setup has applied, the settled steps of a part that generates from another part\'s OpenAPI document run after that part\'s, in whatever order the parts are listed', () => {
+  // Given a backend that writes its OpenAPI document once the workflow is set up and a frontend that generates from it, paired, and used by shells listing either first
+  const settledUi = { ...paired.ui, settled: () => [{ name: 'Generate the client', run: ['true', 'client'] }] }
+  const settledApi = { ...paired.api, openapi: { document: 'openapi.json' }, settled: () => [{ name: 'Write the document', run: ['true', 'document'] }] }
+  const consuming = { pack: 'ui', dir: 'frontend', with: ({ port }) => ({ api: { port, document: '../backend/openapi.json' } }) }
+  const frontendFirst = { ...shell, uses: [consuming, { pack: 'api', dir: 'backend' }] }
+  const backendFirst = { ...shell, uses: [{ pack: 'api', dir: 'backend' }, consuming] }
+  const packs = { ...paired, ui: settledUi, api: settledApi, frontendFirst, backendFirst }
+
+  // When the pair and each shell are planned
+  const order = (stacks) => plan(emptyDir(), readAnswers(JSON.stringify({ name: 'shop', stacks, database: 'postgres', port: '47001' }), 'a.json', packs), packs).map(({ name }) => name)
+  const [pair, first, last] = [order(['ui', 'api']), order(['frontendFirst']), order(['backendFirst'])]
+
+  // Then each part is built in the order listed, and the backend's document is written before the frontend generates from it
+  for (const names of [pair, first]) assert.ok(names.indexOf('frontend: Scaffold') < names.indexOf('backend: Scaffold'), names.join('\n'))
+  assert.ok(last.indexOf('backend: Scaffold') < last.indexOf('frontend: Scaffold'), last.join('\n'))
+  for (const names of [pair, first, last]) assert.ok(names.indexOf('backend: Write the document') < names.indexOf('frontend: Generate the client'), names.join('\n'))
+})
+
 test('two stacks that don\'t pair are refused, and the pair asks the backend\'s questions', async () => {
   // Given two frontends, then the pair asked in the terminal
   const two = { ...paired, other: paired.ui }

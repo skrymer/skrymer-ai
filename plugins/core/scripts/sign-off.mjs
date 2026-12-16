@@ -58,7 +58,8 @@ async function main([command], projectDir) {
 const DOC = /(?:^|\/)(?:docs|\.claude)\/|\.md$/
 
 /**
- * The branch as `changedOnBranch` measures it, plus whether it touched a stack root. A file
+ * The branch as `changedOnBranch` measures it, plus whether it touched a stack root, or a file its
+ * check `reads` from outside it. A file
  * outside every root of [stacks] that isn't a doc, such as the lockfile or a shared package,
  * touches them all, since any of them may build on it. So does such a file at the top of the
  * repo, for a project in a folder of it: a monorepo's lockfile or workspace config.
@@ -75,7 +76,8 @@ function measure(projectDir, stacks) {
   if (!changed.length && !atTop.length) throw new Stop(`the branch holds no change since ${base.slice(0, 7)}, so there is nothing to sign off.`)
   const under = (file, root) => !root || file.startsWith(`${root}/`)
   const shared = atTop.length > 0 || changed.some((file) => !DOC.test(file) && !stacks.some(({ root }) => under(file, root)))
-  const touches = ({ root }) => shared || changed.some((file) => under(file, root))
+  // A check reading a file outside its root, such as the OpenAPI document a frontend's client generates from, is touched by it too.
+  const touches = ({ root, reads = [] }) => shared || changed.some((file) => under(file, root) || reads.includes(file))
   return { ...branch, changed: [...changed, ...atTop.map((file) => relative(projectDir, join(top, file)))], touches }
 }
 

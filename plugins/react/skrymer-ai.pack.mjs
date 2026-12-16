@@ -30,6 +30,13 @@
  * template, then the test tooling the pack's commands run, each pinned, and the starter files under
  * `create/`. Its steps run in order in the root: a command, a file written, a file edited, or a
  * folder whose contents move up into the root (shadcn scaffolds into a folder of its own).
+ * A root beside a REST backend calls it through the client Hey API generates from the backend's
+ * committed OpenAPI document (ADR 0040): its `openapi-ts.config.*` names the document and writes
+ * API_CLIENT, which is committed, and `generate:api` regenerates it. The check regenerates it
+ * first and fails on drift, as kotlin-spring's does the document, CI compares it with the commit
+ * after the check, and setup names what such a root lacks, given the documents beside it. The
+ * wizard sets it up beside a backend that commits a document, and generates the client once the
+ * backend's settled step has written the document.
  */
 import { readFileSync } from 'node:fs'
 import { posix } from 'node:path'
@@ -48,11 +55,19 @@ const DIRS = ['src', 'app', 'pages', 'components', 'hooks', 'lib', 'utils']
 const SOURCE = DIRS.map((dir) => `${dir}/**/*.{ts,tsx,js,jsx}`)
 
 /**
+ * The TypeScript the tools that parse the project's code run on, pinned to the 6 line: Hey API 0.99
+ * crashes on TypeScript 7 ("Cannot read properties of undefined (reading 'AnyKeyword')"), as it reads
+ * the compiler API 7 no longer exposes, so the wizard pins it in a project that generates its client,
+ * and dependency-cruiser parses with it.
+ */
+const TYPESCRIPT_VERSION = '6.0.3'
+
+/**
  * The architecture check, pinned like the duplication gate's jscpd. TypeScript is pinned beside it
  * because a dlx package can't import the project's own, and without it dependency-cruiser skips
  * every .ts file. `err-long` prints each rule's comment, its remedy, with the failure.
  */
-const DEPENDENCY_CRUISER = ['pnpm', 'dlx', '--package', 'dependency-cruiser@18.9.0', '--package', 'typescript@6.0.3', 'depcruise', '--output-type', 'err-long', '.']
+const DEPENDENCY_CRUISER = ['pnpm', 'dlx', '--package', 'dependency-cruiser@18.9.0', '--package', `typescript@${TYPESCRIPT_VERSION}`, 'depcruise', '--output-type', 'err-long', '.']
 
 export default {
   create: {
@@ -62,9 +77,12 @@ export default {
     // 11 is the first pnpm to switch itself to a devEngines pin (https://pnpm.io/settings/cli), so any 11 or newer runs the scaffold on the pinned major.
     needs: [{ command: 'pnpm', install: `mise use -g pnpm@${PNPM_MAJOR}, or see https://pnpm.io/installation`, version: { args: ['--version'], pattern: /^(\d+)\.(\d+)/, minimum: '11.0' } }],
     steps: ({ name, api }) => createSteps(name, api),
+    // Beside a backend that commits an OpenAPI document, the client generates once setup has applied,
+    // when the backend's own settled step has written the document (ADR 0040).
+    settled: ({ api }) => (api?.document ? [{ name: 'Generate the API client from the OpenAPI document', run: ['pnpm', GENERATE_SCRIPT] }] : []),
     // Every exact version the scaffold installs, by registry, for the weekly check for new majors (#46).
     get pins() {
-      return { npm: { shadcn: SHADCN_VERSION, ...CREATE_VERSIONS } }
+      return { npm: { shadcn: SHADCN_VERSION, ...CREATE_VERSIONS, ...HEY_API_VERSIONS, typescript: TYPESCRIPT_VERSION } }
     },
   },
   container: {
@@ -115,25 +133,54 @@ export default {
     },
   ],
   // What setup can't add but the project's check and mutation sweep need, named by hand until the
-  // root has it, and only while they run the command that needs it.
-  hand: ({ read, files, check, mutation }) => [
+  // root has it, and only while they run the command that needs it; and the API client a root beside
+  // a backend's OpenAPI document ([documents], each from the root) generates from it.
+  hand: ({ read, files, check, mutation, documents = [] }) => [
     ...(check.some(runsTestScript) ? testScriptSteps(read) : []),
     ...(mutation?.engine === 'stryker' && !namesStrykerConfig(mutation.run) ? strykerSteps(read, files) : []),
+    ...apiClientSteps(read, documents),
   ],
+  // The skills' Hey API pages are written for its 0.99 line, which breaks below 1.0, and TanStack Query v5.
+  // Declared below the fragment, so read when asked.
+  get versions() {
+    return { '@hey-api/openapi-ts': `^${HEY_API_VERSIONS['@hey-api/openapi-ts'].split('.').slice(0, 2).join('.')}`, '@tanstack/react-query': '^5' }
+  },
   upstreamSkills: [{ source: 'shadcn/ui', skill: 'shadcn', when: 'components.json' }],
   test: ['pnpm', 'exec', 'vitest', 'run', '-t', '{testPattern}', '--reporter=default', '--reporter=junit', '--outputFile.junit={report}'],
-  check: [
+  // A root generating its API client regenerates it first, failing when that changed the client it
+  // found, so the lint, the type check and the tests run on the client the document generates (ADR 0040).
+  // Core hands the regeneration step, and the command as the root's package manager runs it, as the
+  // regeneration runs inside a shell step. A root without the script is checked without it, and setup
+  // asks for the script. Core's root listing spares a root without a config the probe for one.
+  check: (read, { command = (words) => words, regenerationStep, files } = {}) => [
+    ...(regeneratesClient(read, files) ? [clientRegenerated(regenerationStep, clientOutput(read), command(['pnpm', GENERATE_SCRIPT]))] : []),
     ['pnpm', 'lint'],
     ['pnpm', 'build'],
     ['pnpm', 'test'],
     DEPENDENCY_CRUISER,
   ],
+  // The OpenAPI document a root regenerating its client reads lies outside the root, so a branch
+  // changing only the document still runs the check, whose type check finds the code it breaks. Only a
+  // path in the repository is a file a branch changes: a URL or an absolute path is none.
+  checkReads: (read) => {
+    const input = regeneratesClient(read) && apiClient(read).input
+    return isLocalPath(input) ? [input] : []
+  },
+  // After the check the client is compared with the commit. The pack's check has regenerated it; one
+  // the project names may not, so then CI regenerates it first, and that check is guarded too.
+  ciAfter: (root, read, { committed, ownCheck } = {}) =>
+    regeneratesClient(read)
+      ? [
+          ...(ownCheck ? [{ name: 'Regenerate the API client from the OpenAPI document', run: ['pnpm', GENERATE_SCRIPT] }] : []),
+          committed(clientOutput(read), 'Fail when the committed API client differs from the generated'),
+        ]
+      : [],
   // The justfile's recipe running the root's dev server (ADR 0026).
   dev: { run: ['pnpm', 'dev'], doc: ({ name }) => `Run ${name}'s dev server` },
   lint: (read) => (usesFlatConfig(read) ? [['pnpm', 'exec', 'eslint', '--no-warn-ignored', '{staged}']] : [['pnpm', 'lint']]),
   tdd: {
     files: SOURCE,
-    ignore: (read) => [
+    ignore: (read, { files } = {}) => [
       '**/*.stories.{ts,tsx,js,jsx}',
       '**/*.{gen,generated}.{ts,tsx,js}',
       '**/*.d.ts',
@@ -141,6 +188,8 @@ export default {
       '**/test-utils.{ts,tsx,js,jsx}',
       '**/test/{setup,utils}.{ts,tsx,js,jsx}',
       '**/__mocks__/**',
+      // The API client Hey API generates is no code written by hand, so neither the gates nor the mutation sweep judge it.
+      `${clientOutput(read, files)}/**`,
       ...shadcnVendored(read),
     ],
     testCommands: [/\bvitest\b/],
@@ -202,6 +251,143 @@ export default {
     ],
   },
 }
+
+/**
+ * Where a root commits the API client Hey API generates, unless its config names another output: the
+ * bundled fetch client, the SDK and TanStack Query's options (ADR 0040).
+ */
+export const API_CLIENT = 'src/api/generated'
+
+/** The script that regenerates it, which the check and CI run. */
+const GENERATE_SCRIPT = 'generate:api'
+
+/**
+ * The API client's generator and its query library, each pinned exactly. Hey API is pre-1.0, and its
+ * docs ask for an exact pin "so you can safely upgrade when you're ready"
+ * (https://heyapi.dev/openapi-ts/get-started). An upgrade is a deliberate change that reruns the type
+ * check and the evals. The fetch client is bundled in it since 0.73, so `@hey-api/client-fetch` is no
+ * dependency.
+ */
+export const HEY_API_VERSIONS = { '@hey-api/openapi-ts': '0.99.0', '@tanstack/react-query': '5.108.7' }
+
+/** The names Hey API reads its config from in the root, which its loader takes in any of these. */
+const API_CLIENT_CONFIGS = ['ts', 'mts', 'cts', 'js', 'mjs', 'cjs'].map((extension) => `openapi-ts.config.${extension}`)
+
+/** Each root's Hey API config, by the [read] that reads the root: worked out once, however many parts ask. */
+const apiClients = new WeakMap()
+
+/**
+ * The Hey API config the root [read] reads holds, or undefined when it has none: its `file`, the
+ * folder its `output` generates into, API_CLIENT when it names none the config spells out, and the
+ * document its `input` reads, a path from the root, when it spells one out. [files], the root's own
+ * entries when known, spares a root listing no config the probe for each name it may have.
+ */
+function apiClient(read, files) {
+  if (!apiClients.has(read)) apiClients.set(read, files && !API_CLIENT_CONFIGS.some((file) => files.includes(file)) ? undefined : parsedApiClient(read))
+  return apiClients.get(read)
+}
+
+/** [apiClient], read from the root's files. */
+function parsedApiClient(read) {
+  for (const file of API_CLIENT_CONFIGS) {
+    const text = read(file)
+    if (text === null) continue
+    const output = configPath(text, 'output')
+    return { file, output: output ? posix.normalize(output).replace(/\/$/, '') : API_CLIENT, input: configPath(text, 'input') }
+  }
+  return undefined
+}
+
+/**
+ * The path the config [text] gives its own [key], the shallowest one outside comments, so not a
+ * plugin's: a string, or an object's own `path`, not one in an object nested inside it. Undefined
+ * when the value is built in code, which only running the config would tell, a template literal
+ * with a `${…}` in it among them.
+ */
+function configPath(text, key) {
+  const code = text.replace(/\/\*[\s\S]*?\*\//g, '').replace(/(^|[^:"'`])\/\/.*$/gm, '$1')
+  const keys = new RegExp(`["']?\\b${key}["']?\\s*:\\s*`, 'g')
+  let best
+  for (let match; (match = keys.exec(code)); ) {
+    const before = code.slice(0, match.index)
+    const depth = (before.match(/[{[]/g) ?? []).length - (before.match(/[}\]]/g) ?? []).length
+    if (!best || depth < best.depth) best = { depth, at: match.index + match[0].length }
+  }
+  if (!best) return undefined
+  const value = code.slice(best.at)
+  const string = /^["'`]([^"'`]+)["'`]/.exec(value)
+  if (string || !value.startsWith('{')) return string?.[1].includes('${') && value.startsWith('`') ? undefined : string?.[1]
+  let depth = 0
+  let end = 0
+  while (end < value.length && !(value[end] === '}' && --depth === 0)) depth += value[end++] === '{' ? 1 : 0
+  let own = value.slice(1, end)
+  for (let inner = own.replace(/\{[^{}]*\}/g, ''); inner !== own; inner = own.replace(/\{[^{}]*\}/g, '')) own = inner
+  const path = /["']?\bpath["']?\s*:\s*(["'`])([^"'`]+)["'`]/.exec(own)
+  return path?.[1] === '`' && path[2].includes('${') ? undefined : path?.[2]
+}
+
+/** Whether [input], a config's input, is a relative path to a file, rather than a URL, an absolute path or nothing spelled out. */
+const isLocalPath = (input) => typeof input === 'string' && !/^[a-z][a-z\d+.-]*:/i.test(input) && !posix.isAbsolute(input)
+
+/** The folder the root [read] reads, its entries [files] when known, generates its API client into. */
+const clientOutput = (read, files) => apiClient(read, files)?.output ?? API_CLIENT
+
+/**
+ * Whether the root [read] reads, its entries [files] when known, generates its API client and has the
+ * script that regenerates it. A package.json that doesn't parse has none, and setup names the parse error.
+ */
+function regeneratesClient(read, files) {
+  if (!apiClient(read, files)) return false
+  try {
+    return Boolean(packageJson(read)?.scripts?.[GENERATE_SCRIPT])
+  } catch {
+    return false
+  }
+}
+
+/** The starter Hey API config, reading the OpenAPI document at [input], from the root. */
+export const openApiTsConfig = (input) => readFileSync(new URL('openapi/openapi-ts.config.ts', import.meta.url), 'utf8').replace('{{input}}', input)
+
+/**
+ * The steps by hand for a root, read with [read], with [files] directly in it, beside the backends'
+ * OpenAPI [documents], each a path from the root: Hey API's config reading the first, while it has
+ * none; then, for a root that generates its client, the script the check runs and the client itself.
+ * Setup writes none of it, as it installs nothing (ADR 0021).
+ */
+function apiClientSteps(read, documents) {
+  const config = apiClient(read)
+  if (!config) {
+    if (!documents.length) return []
+    const [document] = documents
+    const pins = Object.entries(HEY_API_VERSIONS).map(([name, version]) => `${name} ${version}`).join(' and ')
+    return [
+      {
+        path: 'openapi-ts.config.ts',
+        todo: `generate the API client from the backend's OpenAPI document, ${document}, rather than writing fetch calls by hand: install ${pins}, each exactly; add this config reading ${document}, a "${GENERATE_SCRIPT}" script running openapi-ts, and ${API_CLIENT} to ESLint's and Prettier's ignores; wrap the app in QueryClientProvider and point the tests' client at jsdom's page; then run pnpm ${GENERATE_SCRIPT} and commit ${API_CLIENT} (react's skills/frontend-dev/references/openapi-client.md has each).`,
+      },
+    ]
+  }
+  const pkg = packageJson(read)
+  // A root without a package.json is no project pnpm runs, so there is no script to ask for there.
+  if (pkg === null) return []
+  const { output, file, input } = config
+  // Before a document beside the root is there, as in the wizard until the backend writes it, there is
+  // nothing to generate from. A URL, an absolute path or an input built in code is no file to wait for.
+  const waiting = isLocalPath(input) && read(input) === null
+  return [
+    ...(pkg.scripts?.[GENERATE_SCRIPT] ? [] : [{ path: 'package.json', todo: `add a "${GENERATE_SCRIPT}" script running openapi-ts: the react pack's check regenerates the API client ${file} generates with it.` }]),
+    ...(!waiting && read(`${output}/client.gen.ts`) === null ? [{ path: output, todo: `is missing, though ${file} generates it: run pnpm ${GENERATE_SCRIPT} and commit it.` }] : []),
+  ]
+}
+
+/** The check's step regenerating the API client at [path] with [regenerate], compared as any regeneration is (ADR 0040), by core's [regenerationStep]. */
+const clientRegenerated = (regenerationStep, path, regenerate) =>
+  regenerationStep({
+    path,
+    regenerate,
+    source: 'the OpenAPI document generates',
+    pending: 'these generated API client files differ from HEAD or are untracked',
+  })
 
 const FLAT_CONFIGS = ['eslint.config.js', 'eslint.config.mjs', 'eslint.config.cjs', 'eslint.config.ts', 'eslint.config.mts', 'eslint.config.cts']
 
@@ -484,7 +670,8 @@ const pinned = (...names) => names.map((name) => `${name}@${CREATE_VERSIONS[name
 
 /**
  * The steps that scaffold the React SPA [name] in an empty root, its dev server proxying `/api/`
- * to [api] (`{ host?, port }`), the backend run locally, when it is built beside one.
+ * to [api] (`{ host?, port, document? }`), the backend run locally, when it is built beside one,
+ * and Hey API set up to generate the client from the backend's OpenAPI `document` when it commits one.
  */
 function createSteps(name, api) {
   return [
@@ -509,7 +696,43 @@ function createSteps(name, api) {
     { name: 'Typecheck the tests in the build', edit: 'tsconfig.json', change: withTestProject },
     { name: 'Add the test scripts', edit: 'package.json', change: withTestScripts },
     { name: 'Ignore the test reports', edit: '.gitignore', change: (text) => `${text.trimEnd()}\n${CREATE_IGNORED.join('\n')}\n` },
+    ...(api?.document ? apiClientCreateSteps(api.document) : []),
   ]
+}
+
+/** The steps that set Hey API up to generate the client from the OpenAPI [document], a path from the root; the settled step generates it. */
+function apiClientCreateSteps(document) {
+  const exact = (name) => `${name}@${HEY_API_VERSIONS[name]}`
+  return [
+    { name: 'Install TanStack Query, which the generated options feed', run: ['pnpm', 'add', '--save-exact', exact('@tanstack/react-query')] },
+    // shadcn's template writes TypeScript ~6.0.2, below 7 only until a range is widened; the exact pin, listed with the others, keeps it there.
+    { name: 'Install Hey API, which generates the API client, and the TypeScript 6 it runs on', run: ['pnpm', 'add', '--save-dev', '--save-exact', exact('@hey-api/openapi-ts'), `typescript@${TYPESCRIPT_VERSION}`] },
+    { name: 'Write openapi-ts.config.ts', write: 'openapi-ts.config.ts', content: () => openApiTsConfig(document) },
+    { name: 'Add the script that generates the API client', edit: 'package.json', change: withGenerateScript },
+    { name: 'Leave the generated API client out of ESLint', edit: 'eslint.config.js', change: withClientLintIgnored },
+    { name: 'Leave the generated API client out of Prettier', edit: '.prettierignore', change: withClientFormatIgnored, absent: '' },
+  ]
+}
+
+/** [text], package.json, with the script that generates the API client. */
+export function withGenerateScript(text) {
+  const pkg = JSON.parse(text)
+  pkg.scripts = { ...pkg.scripts, [GENERATE_SCRIPT]: 'openapi-ts' }
+  return `${JSON.stringify(pkg, null, 2)}\n`
+}
+
+/** [text], shadcn's eslint.config.js, with the generated client among its global ignores: the generated code uses `any`, and Hey API says to ignore its output (https://heyapi.dev/openapi-ts/configuration/output). */
+export function withClientLintIgnored(text) {
+  if (text.includes(`'${API_CLIENT}'`) || text.includes(`"${API_CLIENT}"`)) return text
+  const ignores = /globalIgnores\(\[([^\]]*)\]\)/
+  if (!ignores.test(text)) throw new Error('eslint.config.js has no globalIgnores([...]) to add the generated API client to')
+  return text.replace(ignores, (_, names) => `globalIgnores([${names.trim() ? `${names.trim()}, ` : ''}'${API_CLIENT}'])`)
+}
+
+/** [text], .prettierignore, with the generated client in it, so `pnpm format` leaves it as generated. */
+export function withClientFormatIgnored(text) {
+  const line = `${API_CLIENT}/`
+  return text.split('\n').includes(line) ? text : `${text.trimEnd() ? `${text.trimEnd()}\n` : ''}${line}\n`
 }
 
 /**

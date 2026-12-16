@@ -13,8 +13,8 @@ require alongside this one.
 
 Paths here are a Vite app's, under `src/`. In a Next.js, Remix or Expo app read them from its
 top-level folders instead (`app/`, `components/`, `hooks/`, `lib/`, `utils/`); the gates cover
-both. A generated file the TDD gate should leave alone, such as an API client, goes in the
-project config's `tdd.ignore`.
+both. The gates leave the generated API client, `src/api/generated`, alone. Any other generated
+file goes in the project config's `tdd.ignore`.
 
 ## Architecture rules
 
@@ -54,9 +54,16 @@ is the project's to change, and wins where the two differ. The rules below hold 
 - **Style by token name.** Type, shape, spacing and colour come from the app's named tokens in
   its theme, never a stock size, weight or palette class or a restated value. A token the theme
   lacks is defined there first. See [Styling](#styling-the-apps-own-tokens-by-name).
-- **Fetch through the generated client.** When the backend publishes an OpenAPI spec, call it
-  through a client generated from that spec, and regenerate after a backend contract change
-  rather than hand-writing a request type.
+- **Call the API through the client generated from its OpenAPI document.** Hey API generates
+  the client and TanStack Query's options from the backend's committed `openapi.json` into
+  `src/api/generated` ([references/openapi-client.md](references/openapi-client.md)). Fetch with
+  `useQuery(getThingOptions({ path: { id } }))`, change with `useMutation(createThingMutation())`,
+  and refresh with `invalidateQueries({ queryKey: getThingsQueryKey() })`. Never hand-write a
+  `fetch`, a response type or a query key: the generated key is an object, so `["things"]` matches
+  nothing. The tests' setup file points the client's relative URLs at jsdom's page,
+  `client.setConfig({ baseUrl: location.origin })`, or Node's `fetch` fails every request. After
+  the document changes, run `pnpm generate:api` and commit the client with the code using it.
+  Never edit the generated files.
 - **The client owns "today".** An endpoint that resolves a calendar day takes the user's local
   date from the client. The server's zone is not the user's.
 - **Doc comments are brief, present-tense and non-obvious**, and never a changelog. A JSDoc

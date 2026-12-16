@@ -357,6 +357,9 @@ function hardeningSteps(read) {
 const SOURCE = ['src/**/*.ts', 'scripts/**/*.ts']
 const prettier = ['pnpm', 'exec', 'prettier', '--write', '--log-level', 'warn']
 
+/** The OpenAPI document the backend commits, from the UI's folder: kotlin-spring's OPENAPI_DOCUMENT, which a pack can't import, in the folder beside it. */
+export const BACKEND_DOCUMENT = '../backend/openapi.json'
+
 export default {
   create: {
     title: 'Desktop app',
@@ -381,8 +384,9 @@ export default {
       },
     ],
     uses: [
-      // Its proxy adds the dev token, and names the backend's own host, which the backend checks.
-      { pack: 'react', dir: 'frontend', with: ({ port }) => ({ api: { host: '127.0.0.1', port: Number(port), headers: { Authorization: `Bearer ${DEV_UI_TOKEN}` } } }) },
+      // Its proxy adds the dev token, and names the backend's own host, which the backend checks. Its API
+      // client generates from the OpenAPI document the backend commits beside it (ADR 0040).
+      { pack: 'react', dir: 'frontend', with: ({ port }) => ({ api: { host: '127.0.0.1', port: Number(port), headers: { Authorization: `Bearer ${DEV_UI_TOKEN}` }, document: BACKEND_DOCUMENT } }) },
       {
         pack: 'kotlin-spring',
         dir: 'backend',
