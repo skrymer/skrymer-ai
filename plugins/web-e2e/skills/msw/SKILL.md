@@ -71,8 +71,9 @@ Setup per runtime, typing and GraphQL: [REFERENCE.md](REFERENCE.md), [graphql.md
    answers correctly only when the request is right, and answers 400 otherwise, which the
    user meets as the error state. A mutation's handler keeps what it was sent, and the test
    asserts the screen after the re-read. A fixed reply proves nothing about what was sent.
-6. **Type every response** from the API schema where one exists (`openapi-msw` for OpenAPI,
-   typed documents for GraphQL), so a schema change breaks the mocks at compile time. Use an
+6. **Type every response** from the API schema where one exists (the handlers Hey API's `msw`
+   plugin generates where the project generates its client with it, else `openapi-msw` for
+   OpenAPI; typed documents for GraphQL), so a schema change breaks the mocks at compile time. Use an
    untyped response only for a status the schema doesn't declare, behind one named helper.
 7. **A mock can't prove a backend decision.** If an assertion holds only because a handler
    encodes a business rule, the test proves the mock. Put that case in a backend test.

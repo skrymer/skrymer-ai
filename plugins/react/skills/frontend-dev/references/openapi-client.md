@@ -2,9 +2,10 @@
 
 A frontend beside a REST backend calls it through the client that [Hey API](https://heyapi.dev/)
 generates from the backend's committed OpenAPI document (skrymer-ai ADR 0040). It generates the
-fetch client, the SDK, and TanStack Query's `queryOptions` and `mutationOptions`, into
-`src/api/generated`. That folder is committed, and nothing edits it by hand. This page covers the
-setup, for a project set up by hand, and the tests that pin the errors.
+fetch client, the SDK, TanStack Query's `queryOptions` and `mutationOptions`, and the MSW handlers
+the tests answer with, into `src/api/generated`. That folder is committed, and nothing edits it by
+hand. This page covers the setup, for a project set up by hand, and the tests, which mock the API
+through the generated handlers.
 
 ## Setup
 
@@ -18,8 +19,11 @@ deliberate change that reruns the type check. The fetch client is bundled in it,
 
 ```sh
 pnpm add --save-exact @tanstack/react-query@5.108.7
-pnpm add --save-dev --save-exact @hey-api/openapi-ts@0.99.0
+pnpm add --save-dev --save-exact @hey-api/openapi-ts@0.99.0 typescript@6.0.3
+pnpm add --save-dev --save-exact msw@3.0.10
 ```
+
+The wizard installs msw with the test tooling, for every react app.
 
 Hey API needs TypeScript's JavaScript API, which TypeScript 7 doesn't have: 0.99.0 stops with
 `Cannot read properties of undefined (reading 'AnyKeyword')`. Stay on TypeScript 6 until a Hey
@@ -40,6 +44,8 @@ export default defineConfig({
     { name: "@hey-api/client-fetch", throwOnError: true },
     "@hey-api/sdk",
     { name: "@tanstack/react-query", queryOptions: true, mutationOptions: true },
+    // The tests answer with the MSW handlers it generates in msw.gen.ts, each typed by the document.
+    "msw",
   ],
 })
 ```
@@ -78,10 +84,11 @@ throwing.
 
 The generated client calls relative URLs (`/api/...`), which the browser resolves and Node's `fetch`
 can't parse. So the tests' setup, `test/setup.ts`, points the client at jsdom's page. Without this,
-every request fails, and an error test passes for the wrong reason:
+every request fails, and an error test passes for the wrong reason. Files under `test/` belong to
+`tsconfig.test.json`, which has no `@/` alias, so they import `src` by a relative path:
 
 ```ts
-import { client } from "@/api/generated/client.gen"
+import { client } from "../src/api/generated/client.gen"
 
 // The generated client calls relative URLs, which Node's fetch can't parse: resolve them against jsdom's page.
 client.setConfig({ baseUrl: location.origin })
@@ -117,14 +124,74 @@ export function Notes() {
 }
 ```
 
-Its tests answer with a 4xx through MSW. Retries are off, so the query fails at once:
+## Mocking the API in tests
+
+The `msw` plugin generates `src/api/generated/msw.gen.ts`: one handler factory per operation,
+`handle<Operation>`, named for its operationId as the SDK's functions are (`handleNotes` for
+`notes`). Each matches its method and path under any origin (`*`), so it answers the client
+wherever the tests' base URL points it. Its `body` is the operation's success response type from
+the document, and its `status` only that success code, so a handler that drifts from the API fails
+`pnpm build`. The tests answer through these handlers, never a `fetch` mocked with `vi.mock` or
+`vi.spyOn`, and never a handler written by hand with msw's `http`, whose response no type
+checks. Two handlers are the exceptions: the baseline's terminal catch-all, and one for an API
+outside the document, such as a third party's. (Hey API marks the plugin "In Progress", and its page shows an older API, `getAllMocks`
+and `<operationId>Mock`; what 0.99.0 generates is `handle<Operation>` and `createMswHandlers`.)
+
+- **Unhandled requests fail.** The wizard's `test/setup.ts` starts the server with
+  `onUnhandledFrame: "error"`, msw 3's name for msw 2's `onUnhandledRequest`, which msw 3 ignores,
+  and resets the handlers after each test, so an override lasts one test. The baseline's last
+  handler answers any `*/api/*` request the others let through with a 501, as a handler that
+  matches and returns nothing sends the request to the real network.
+- **The baseline answers with the generated handlers.** One file per resource under
+  `test/mocks/handlers/`, spread into the index before that last handler.
+- **A test overrides only what it is about**, with `server.use`: an empty list as a body,
+  `handleNotes({ body: [] })`; an error, which the success-only `status` can't express, through a
+  resolver. Its body is the one response no type checks, so it comes from one named helper,
+  `problem`, as the MSW skill asks of a status the document doesn't type:
+  `handleNotes(() => problem(403, "Not allowed"))`.
+- **A mutation's handler answers its success only for the right request**, and `problem(400, …)`
+  otherwise, as the MSW skill's request rule asks: a fixed reply passes whatever the component
+  sends. The path's params and the request body are typed from the document. Called without a
+  `body`, a handler answers 501 Not Implemented, a 204's included, so a removal is a resolver too:
+  `handleDeleteNote(({ params }) => params.id === "1" ? new HttpResponse(null, { status: 204 }) : problem(400, "Unexpected note"))`.
+  After the change, the list answers what the backend would now hold: the resolver overrides the
+  list's handler, as the create test below does.
+- **Never set `responseFallback: "passthrough"`.** A handler with no body would then let its
+  request through, to the baseline's catch-all, which answers 501, or, in a setup without one, to
+  the real network: either way the test fails far from the handler that caused it.
+- **A document without operations.** For one, as a new backend's is, 0.99.0 writes `msw.gen.ts`
+  with unused locals, which `noUnusedLocals` fails. The wizard's `tsconfig.app.json` excludes the
+  file (`"exclude": ["src/api/generated/msw.gen.ts"]`), and a file a test imports is checked anyway.
+
+The baseline, the helper, and the Notes tests that answer through them:
+
+```ts
+// test/mocks/handlers/notes.ts
+import { handleNotes } from "../../../src/api/generated/msw.gen"
+
+export const notes = [handleNotes({ body: [{ id: 1, body: "Hello" }] })]
+```
+
+```ts
+// test/mocks/problem.ts
+import { HttpResponse } from "msw"
+
+/** An error reply, as Spring's ProblemDetail shapes it: the one response body no generated type checks. */
+export function problem(status: number, detail: string) {
+  return HttpResponse.json({ status, detail }, { status })
+}
+```
+
+Retries are off, so the query fails at once:
 
 ```tsx
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query"
 import { render, screen } from "@testing-library/react"
 import userEvent from "@testing-library/user-event"
-import { http, HttpResponse } from "msw"
+import { HttpResponse } from "msw"
+import { handleCreate, handleNotes } from "@/api/generated/msw.gen"
 import { server } from "../test/mocks/node"
+import { problem } from "../test/mocks/problem"
 import { Notes } from "./Notes"
 
 function renderNotes() {
@@ -138,7 +205,7 @@ function renderNotes() {
 
 it("shows the notes the API lists", async () => {
   // Given the API lists a note
-  server.use(http.get("*/api/notes", () => HttpResponse.json([{ id: 1, body: "Hello" }])))
+  server.use(handleNotes({ body: [{ id: 1, body: "Hello" }] }))
   // When the notes render
   renderNotes()
   // Then the note is shown
@@ -147,18 +214,36 @@ it("shows the notes the API lists", async () => {
 
 it("shows an error when the API refuses the notes", async () => {
   // Given the API answers the notes with a 4xx
-  server.use(http.get("*/api/notes", () => HttpResponse.json({ detail: "Not allowed" }, { status: 403 })))
+  server.use(handleNotes(() => problem(403, "Not allowed")))
   // When the notes render
   renderNotes()
   // Then the query's error is shown
   expect(await screen.findByRole("alert")).toHaveTextContent("The notes couldn't be loaded.")
 })
 
+it("adds a note, after which the list shows it", async () => {
+  // Given the API lists no notes, and creates the note the user writes, which the list then holds
+  server.use(
+    handleNotes({ body: [] }),
+    handleCreate(async ({ request }) => {
+      const { body } = await request.json()
+      if (body !== "Hello") return problem(400, "Unexpected note")
+      server.use(handleNotes({ body: [{ id: 2, body }] }))
+      return HttpResponse.json({ id: 2, body }, { status: 201 })
+    })
+  )
+  renderNotes()
+  // When the user adds a note
+  await userEvent.click(await screen.findByRole("button", { name: "Add a note" }))
+  // Then the list, refetched by the generated key, shows it
+  expect(await screen.findByRole("listitem")).toHaveTextContent("Hello")
+})
+
 it("shows an error when the API refuses a new note", async () => {
   // Given the API lists no notes and answers a new one with a 4xx
   server.use(
-    http.get("*/api/notes", () => HttpResponse.json([])),
-    http.post("*/api/notes", () => HttpResponse.json({ detail: "Body is blank" }, { status: 400 }))
+    handleNotes({ body: [] }),
+    handleCreate(() => problem(400, "Body is blank"))
   )
   renderNotes()
   // When the user adds a note
@@ -168,4 +253,4 @@ it("shows an error when the API refuses a new note", async () => {
 })
 ```
 
-The success test proves the client reaches MSW, so the 4xx tests fail only on the 4xx.
+The success tests prove the client reaches MSW, so the 4xx tests fail only on the 4xx.
