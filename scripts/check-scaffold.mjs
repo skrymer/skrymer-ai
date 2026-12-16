@@ -257,7 +257,9 @@ const mergedRoots = (...lists) => {
     const key = `${pack}\0${root}`
     merged.set(key, { pack, root, all, picked: new Set([...(merged.get(key)?.picked ?? []), ...steps.map((command) => command.join('\0'))]) })
   }
-  return [...merged.values()].map(({ pack, root, all, picked }) => ({ pack, root, steps: all.filter((command) => picked.has(command.join('\0'))) }))
+  // A command the root lists twice runs at its first place only.
+  const once = (all, picked) => all.filter((command, index) => picked.has(command.join('\0')) && all.findIndex((other) => other.join('\0') === command.join('\0')) === index)
+  return [...merged.values()].map(({ pack, root, all, picked }) => ({ pack, root, steps: once(all, picked) }))
 }
 
 /** What a migration generates, for a pack keeping versioned migrations. */

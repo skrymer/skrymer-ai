@@ -488,9 +488,11 @@ function regenerate({ generated, regenerated, committed, then = [], env = {}, sc
   delete base.SKRYMER_AI_SIGN_OFF
   const result = spawnSync(command, args, { cwd: dir, encoding: 'utf8', env: { ...base, ...env } })
   const left = readdirSync(scratch)
+  // The empty folder a test's [then] may leave, which the step must leave in place, as Gradle recorded it.
+  const emptyKept = existsSync(join(dir, 'src/generated/jooq/acme/empty'))
   rmSync(dir, { recursive: true, force: true })
   rmSync(scratch, { recursive: true, force: true })
-  return { ...result, left }
+  return { ...result, left, emptyKept }
 }
 
 test('the check\'s jOOQ step fails when regenerating changes the classes, naming the command, and leaves them regenerated', () => {
@@ -503,6 +505,8 @@ test('the check\'s jOOQ step fails when regenerating changes the classes, naming
   assert.match(result.stderr, /Note\.kt/)
   assert.match(result.stderr, /Tag\.kt/)
   assert.match(result.stderr, /src\/generated\/jooq[^\n]*\.\/gradlew generateJooqClasses[^\n]*commit/)
+  // And the failure is not called a warning
+  assert.doesNotMatch(result.stderr, /warning/)
 })
 
 test('the check\'s jOOQ step passes on regenerated classes not yet committed, comparing with the tree it found, not the commit', () => {
@@ -585,6 +589,7 @@ test('the check\'s jOOQ step passes when nothing is generated before or after, a
   assert.match(appeared.stderr, /new: src\/generated\/jooq\/Note\.kt/)
   const kept = regenerate({ generated: { 'Note.kt': 'class Note' }, regenerated: { 'Note.kt': 'class Note' }, then: ['mkdir -p src/generated/jooq/acme/empty'] })
   assert.equal(kept.status, 0, `an empty folder beside the same classes is nothing to commit: ${kept.stderr}`)
+  assert.ok(kept.emptyKept, 'the step compares copies, leaving the task\'s output as Gradle recorded it')
   const slashed = regenerate({ generated: {}, regenerated: { 'a\\nb.kt': 'class A' } })
   assert.match(slashed.stderr, /^new: src\/generated\/jooq\/a\\nb\.kt$/m, 'a backslash in a name is printed as it is')
   const odd = regenerate({ generated: { 'Note.kt': 'class Note' }, regenerated: {}, scratchName: 'jooq|drift&tmp-' })
@@ -1710,8 +1715,9 @@ test('the check\'s OpenAPI step whose build fails after the tests rewrote the do
   assert.equal(result.status, 5, result.stderr)
   assert.match(result.stderr, /the build failed/)
   assert.match(result.stderr, /openapi\.json changed while \.\/gradlew build failed/)
-  // And it lists the document as uncommitted, as a passing run does
-  assert.match(result.stderr, /must be committed:\n M openapi\.json/)
+  // And it lists the document as differing from HEAD, without telling the user to commit it now
+  assert.match(result.stderr, /differs from HEAD[^\n]*:\n M openapi\.json/)
+  assert.doesNotMatch(result.stderr, /warning|must be committed/)
 })
 
 test('the check\'s OpenAPI step fails with Gradle\'s own status when the tests fail, and calls it no drift', () => {

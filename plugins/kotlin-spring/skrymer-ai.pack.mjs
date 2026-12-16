@@ -1622,39 +1622,45 @@ const rootGeneratesJooq = (read) => generatesJooq(rootBuildText(read))
  * fails when that changed, added or deleted a file, naming each, and saying it is not what [source].
  * It compares with the tree it found, not the commit, so what was regenerated but not yet committed
  * passes, while an edited input whose output wasn't regenerated fails. Regenerating leaves the
- * output current, to commit. Empty folders are no difference, as git tracks none, so a path holding
- * no file is nothing; where one side is nothing, each file on the other is named, new or deleted, as
- * diff names a changed folder's. Only diff's 1 is drift: a comparison in trouble fails with its own
- * status, and a failed regeneration with its own, saying too when it changed the output first, as a
- * test run does before a later task fails the build, and listing what is uncommitted as a pass does. Then the
- * generated files that differ from HEAD or are untracked are listed after [pending], to commit: a
- * warning in `just check`, where they are normal before a commit, and a failure in the sign-off
- * (SKRYMER_AI_SIGN_OFF), which signs off what CI will see. The snapshot goes on exit, interrupted
- * too. One line, as the justfile runs each.
+ * output current, to commit. It compares copies taken before and after, their empty folders pruned,
+ * as git tracks none, and leaves the output as Gradle recorded it, so the task stays up to date. A
+ * path holding no file is nothing; where one side is nothing, each file on the other is named, new
+ * or deleted, as diff names a changed folder's. Only diff's 1 is drift: a comparison in trouble,
+ * a failed copy among it, fails with diff's 2, and a failed regeneration with its own, saying too
+ * when it changed the output first, as a test run does before a later task fails the build. On a
+ * failure the generated files that differ from HEAD or are untracked are listed after [pending],
+ * plainly. On a pass they are listed as a warning to commit them: in `just check`, where they are
+ * normal before a commit, and as a failure in the sign-off (SKRYMER_AI_SIGN_OFF), which signs off
+ * what CI will see. [pending] is printf's argument, never its format. The copies go on exit,
+ * interrupted too. One line, as the justfile runs each.
  */
 const regenerationStep = ({ path, regenerate, source, pending }) => [
   'sh',
   '-c',
   [
-    'before=$(mktemp -d) || exit',
-    `trap 'rm -rf "$before"' EXIT`,
+    'snap=$(mktemp -d) || exit',
+    `trap 'rm -rf "$snap"' EXIT`,
     `trap 'exit 130' INT`,
     `trap 'exit 143' TERM`,
     'nothing() { [ -z "$(find "$1" -type f 2>/dev/null)" ]; }',
-    'listed() { find "$1" -type f 2>/dev/null | sort | while IFS= read -r file; do printf \'%s: %s%s\\n\' "$2" "$0" "${file#"$1"}"; done >&2; }',
-    '{ [ ! -e "$0" ] || cp -R "$0" "$before/found"; } || exit',
+    'listed() { find "$snap/$1" -type f 2>/dev/null | sort | while IFS= read -r file; do printf \'%s: %s%s\\n\' "$2" "$0" "${file#"$snap/$1"}"; done >&2; }',
+    '{ [ ! -e "$0" ] || cp -R "$0" "$snap/before"; } || exit',
     regenerate.join(' '),
     'built=$?',
-    // git tracks no folder, so an empty one on either side is no difference.
-    'for side in "$before/found" "$0"; do [ ! -d "$side" ] || find "$side" -mindepth 1 -type d -empty -delete; done',
-    'if [ -e "$before/found" ] && [ -e "$0" ]; then diff -r -q "$before/found" "$0" >&2; else nothing "$before/found" && nothing "$0" || { listed "$0" new; listed "$before/found" deleted; false; }; fi',
+    // The comparison is of copies, their empty folders pruned, as git tracks none: the task's output stays as Gradle recorded it.
+    // A copy that fails is the comparison in trouble, diff's 2.
+    '{ [ ! -e "$0" ] || cp -R "$0" "$snap/after"; } || exit 2',
+    'for side in "$snap/before" "$snap/after"; do [ ! -d "$side" ] || find "$side" -mindepth 1 -type d -empty -delete 2>/dev/null; done',
+    'if [ -e "$snap/before" ] && [ -e "$snap/after" ]; then ( cd "$snap" && diff -r -q before after ) >&2; else nothing "$snap/before" && nothing "$snap/after" || { listed after new; listed before deleted; false; }; fi',
     'status=$?',
     `[ $status -ne 1 ] || if [ $built -ne 0 ]; then echo "$0 changed while ${regenerate.join(' ')} failed: commit what changed there once it passes." >&2; else echo "$0 is not what ${source}: ${regenerate.join(' ')} has regenerated it, so commit what changed there." >&2; fi`,
     'pending=$(git status --porcelain --untracked-files=all -- "$0" 2>/dev/null)',
-    `[ -z "$pending" ] || printf "warning: ${pending}, and must be committed:\\n%s\\n" "$pending" >&2`,
+    // A failing step lists what differs from HEAD plainly; only a pass warns that it must be committed.
+    `if [ -n "$pending" ] && { [ $built -ne 0 ] || [ $status -ne 0 ]; }; then printf '%s:\\n%s\\n' "${pending}" "$pending" >&2; fi`,
     '[ $built -eq 0 ] || exit $built',
     '[ $status -eq 0 ] || exit $status',
     '[ -n "$pending" ] || exit 0',
+    `printf 'warning: %s, and must be committed:\\n%s\\n' "${pending}" "$pending" >&2`,
     '[ -z "$SKRYMER_AI_SIGN_OFF" ] || { echo "The sign-off checks what CI will see: commit what is listed first." >&2; exit 1; }',
   ].join('; '),
   path,
