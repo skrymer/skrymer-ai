@@ -152,11 +152,11 @@ const scalarValue = (text) => (text.startsWith('"') ? JSON.parse(text) : text)
 /**
  * The commands [pack]'s CI job runs in [root] of [projectDir] around its checks: under CI, or with
  * [ci], the `run` steps its `ci` takes before them (`before`) and its `ciAfter` after them (`after`),
- * as its toolchain runs them; none otherwise.
+ * as its toolchain runs them; none otherwise. [fragment], when given, is [pack]'s, already loaded.
  */
-async function stepsFor(pack, root, projectDir, { ci = Boolean(process.env.CI) } = {}) {
+async function stepsFor(pack, root, projectDir, { ci = Boolean(process.env.CI), fragment: loaded } = {}) {
   if (!ci) return { before: [], after: [] }
-  const fragment = await loadPack(packDir(PLUGIN_ROOT, pack))
+  const fragment = loaded ?? (await loadPack(packDir(PLUGIN_ROOT, pack)))
   const chain = TOOLCHAINS[fragment.toolchain]?.at(root, join(projectDir, root), projectDir)
   const read = readIn(join(projectDir, root))
   const runs = (steps = []) => steps.filter((step) => Array.isArray(step.run)).map((step) => (chain ? chain.command(step.run) : step.run))
@@ -190,16 +190,18 @@ export const nextMigration = (pack, dir) => {
 }
 
 /**
- * Each root in [config], of the project in [dir], with its pack's fragment and every step of its CI
- * job and check (`all`), as a push runs them on a fresh checkout. Worked out once for every change
- * the scaffold check makes, as the build files it reads are the wizard's.
+ * Each root in [config], of the project in [dir], whose pack one of [picks] wants, given its fragment,
+ * with the fragment and every step of its CI job and check (`all`), as a push runs them on a fresh
+ * checkout. Worked out once for every change the scaffold check makes, so each change's picks share
+ * the same step arrays.
  */
-async function rootSteps(config, dir) {
+async function rootSteps(config, dir, picks) {
   const roots = []
   for (const { pack, root, run: commands } of config.check) {
     const fragment = await loadPack(packDir(PLUGIN_ROOT, pack))
+    if (!picks.some((pick) => pick(fragment))) continue
     // CI's own steps run in the clone with or without CI set: they are what a push runs on a fresh checkout.
-    const { before, after } = await stepsFor(pack, root, dir, { ci: true })
+    const { before, after } = await stepsFor(pack, root, dir, { ci: true, fragment })
     roots.push({ pack, root, fragment, all: [...before, ...commands, ...after] })
   }
   return roots
@@ -245,17 +247,24 @@ async function commitAndClone(dir, staged, message, roots, stacks, step) {
 }
 
 /**
- * [lists] of generating roots as one, a root in several running each step any of them picks once,
- * in the order its CI job and check run them.
+ * [lists] of generating roots, picked from one rootSteps result, as one: a root in several runs each
+ * step any of them picks once, in the order its CI job and check run them. A step is matched by its
+ * text, so lists worked out apart merge alike.
  */
 const mergedRoots = (...lists) => {
   const merged = new Map()
   for (const { pack, root, steps, all } of lists.flat()) {
     const key = `${pack}\0${root}`
-    merged.set(key, { pack, root, all, picked: new Set([...(merged.get(key)?.picked ?? []), ...steps]) })
+    merged.set(key, { pack, root, all, picked: new Set([...(merged.get(key)?.picked ?? []), ...steps.map((command) => command.join('\0'))]) })
   }
-  return [...merged.values()].map(({ pack, root, all, picked }) => ({ pack, root, steps: all.filter((command, index) => picked.has(command) && all.indexOf(command) === index) }))
+  return [...merged.values()].map(({ pack, root, all, picked }) => ({ pack, root, steps: all.filter((command) => picked.has(command.join('\0'))) }))
 }
+
+/** What a migration generates, for a pack keeping versioned migrations. */
+const migrationPick = (migration) => (fragment) => migrationDir(fragment) && migration
+
+/** What an endpoint regenerates, for a pack recording an OpenAPI document. */
+const endpointPick = ({ openapi }) => openapi && { generate: openapi.regenerate, generated: openapi.document }
 
 /**
  * Adds [migration]'s SQL as the next versioned migration of each of [all], the roots, whose CI job or
@@ -263,7 +272,7 @@ const mergedRoots = (...lists) => {
  * none) and generates from it. The paths to commit and those roots, or the annotations of what failed.
  */
 async function addMigration(migration, all, dir, stacks) {
-  const roots = generatingRoots(all, (fragment) => migrationDir(fragment) && migration)
+  const roots = generatingRoots(all, migrationPick(migration))
   if (!roots.length) return { failures: [annotation(stacks, 'the migration', 'no root generates from versioned migrations')] }
   const staged = []
   for (const { pack, root, fragment } of roots) {
@@ -285,7 +294,7 @@ async function addMigration(migration, all, dir, stacks) {
  * the annotations of what failed.
  */
 async function addEndpoint(endpoint, all, dir, stacks) {
-  const roots = generatingRoots(all, ({ openapi }) => openapi && { generate: openapi.regenerate, generated: openapi.document })
+  const roots = generatingRoots(all, endpointPick)
   if (!roots.length) return { failures: [annotation(stacks, 'the endpoint', 'no root writes an OpenAPI document')] }
   const staged = []
   for (const { pack, root, generation } of roots) {
@@ -310,7 +319,7 @@ async function addEndpoint(endpoint, all, dir, stacks) {
  */
 async function checkChanges({ migration, endpoint }, config, dir, stacks) {
   const changes = []
-  const all = await rootSteps(config, dir)
+  const all = await rootSteps(config, dir, [...(migration ? [migrationPick(migration)] : []), ...(endpoint ? [endpointPick] : [])])
   for (const [given, add] of [[migration, addMigration], [endpoint, addEndpoint]]) {
     if (!given) continue
     const change = await add(given, all, dir, stacks)

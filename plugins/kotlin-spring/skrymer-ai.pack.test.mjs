@@ -583,6 +583,10 @@ test('the check\'s jOOQ step passes when nothing is generated before or after, a
   assert.equal(vanished.status, 1, vanished.stderr)
   // And the failures name each class that appeared or vanished, as a changed folder's do, in order
   assert.match(appeared.stderr, /new: src\/generated\/jooq\/Note\.kt/)
+  const kept = regenerate({ generated: { 'Note.kt': 'class Note' }, regenerated: { 'Note.kt': 'class Note' }, then: ['mkdir -p src/generated/jooq/acme/empty'] })
+  assert.equal(kept.status, 0, `an empty folder beside the same classes is nothing to commit: ${kept.stderr}`)
+  const slashed = regenerate({ generated: {}, regenerated: { 'a\\nb.kt': 'class A' } })
+  assert.match(slashed.stderr, /^new: src\/generated\/jooq\/a\\nb\.kt$/m, 'a backslash in a name is printed as it is')
   const odd = regenerate({ generated: { 'Note.kt': 'class Note' }, regenerated: {}, scratchName: 'jooq|drift&tmp-' })
   assert.match(odd.stderr, /^deleted: src\/generated\/jooq\/Note\.kt$/m, 'a temp dir holding | or & names the file as any other does')
   const many = regenerate({ generated: {}, regenerated: { 'b/Tag.kt': 'class Tag', 'a/Note.kt': 'class Note' } })
@@ -1706,6 +1710,8 @@ test('the check\'s OpenAPI step whose build fails after the tests rewrote the do
   assert.equal(result.status, 5, result.stderr)
   assert.match(result.stderr, /the build failed/)
   assert.match(result.stderr, /openapi\.json changed while \.\/gradlew build failed/)
+  // And it lists the document as uncommitted, as a passing run does
+  assert.match(result.stderr, /must be committed:\n M openapi\.json/)
 })
 
 test('the check\'s OpenAPI step fails with Gradle\'s own status when the tests fail, and calls it no drift', () => {

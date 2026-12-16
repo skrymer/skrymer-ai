@@ -969,10 +969,10 @@ test('a settled step that fails says the project is set up but not committed, an
   // When it is planned
   const step = plan(emptyDir(), answers, packs).find(({ name }) => name === 'backend: Write the document')
 
-  // Then its hint runs it again in its folder, with no parentheses, which fish reads as a command substitution, then stages, commits, names the branch and creates the repository from the project folder, never the whole wizard again
+  // Then its hint runs it again in its folder through sh, leaving the shell where it was, with no parentheses, which fish reads as a command substitution, and no CDPATH lookup, then stages, commits, names the branch and creates the repository, never the whole wizard again
   assert.equal(
     step.hint,
-    "the project is set up but not committed; once the cause is fixed, finish it in the project folder: cd backend && true document && cd .. && git add --all -- . && git commit --quiet --message 'Start shop on the skrymer-ai workflow' && git branch --move --force main && gh repo create shop --private --source . --push",
+    "the project is set up but not committed; once the cause is fixed, finish it in the project folder: sh -c 'cd \"$0\" && exec \"$@\"' ./backend true document && git add --all -- . && git commit --quiet --message 'Start shop on the skrymer-ai workflow' && git branch --move --force main && gh repo create shop --private --source . --push",
   )
 })
 
@@ -994,18 +994,18 @@ test('the hint of a settled step quotes each word a shell would expand, and runs
 })
 
 test('the hint holds a quote and a backslash as every shell reads them, and names a settled step no command repeats', () => {
-  // Given an API whose settled steps write a file, then run a command whose words hold a quote, a backslash, a dollar and a bang, and one starting with =, which zsh expands
-  const api = { ...paired.api, settled: () => [{ name: 'Write notes.md', write: 'notes.md', content: () => '' }, { name: 'Say it', run: ['echo', "it's", 'a\\b', '$HOME!', '', '=value', 'a=b'] }] }
+  // Given an API whose settled steps write a file, then run a command whose words hold a quote, a backslash, a dollar and a bang, and ones starting with =, which zsh expands, and %, which fish does
+  const api = { ...paired.api, settled: () => [{ name: 'Write notes.md', write: 'notes.md', content: () => '' }, { name: 'Say it', run: ['echo', "it's", 'a\\b', '$HOME!', '', '=value', '%self', 'a=b'] }] }
   const packs = { ...paired, shell, api }
   const answers = readAnswers(JSON.stringify({ name: 'shop', stacks: ['shell'], database: 'postgres', port: '47001', github: 'no' }), 'a.json', packs)
 
   // When it is planned
   const step = plan(emptyDir(), answers, packs).find(({ name }) => name === 'backend: Write notes.md')
 
-  // Then the written file is named as left to do by hand, the quote and the backslash leave the single quotes, which fish reads differently, the rest stays inside them, and so does the word starting with =
+  // Then the written file is named as left to do by hand, the quote and the backslash leave the single quotes, which fish reads differently, the rest stays inside them, and so do the words starting with = and %
   assert.equal(
     step.hint,
-    `the project is set up but not committed; once the cause is fixed, finish it in the project folder: by hand, what "backend: Write notes.md" does, which no command repeats; then cd backend && echo 'it'"'"'s' 'a'"\\\\"'b' '$HOME!' '' '=value' a=b && cd .. && git add --all -- . && git commit --quiet --message 'Start shop on the skrymer-ai workflow' && git branch --move --force main`,
+    `the project is set up but not committed; once the cause is fixed, finish it in the project folder: by hand, what "backend: Write notes.md" does, which no command repeats; then sh -c 'cd "$0" && exec "$@"' ./backend echo 'it'"'"'s' 'a'"\\\\"'b' '$HOME!' '' '=value' '%self' a=b && git add --all -- . && git commit --quiet --message 'Start shop on the skrymer-ai workflow' && git branch --move --force main`,
   )
 })
 

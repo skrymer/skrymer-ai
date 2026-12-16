@@ -1622,11 +1622,11 @@ const rootGeneratesJooq = (read) => generatesJooq(rootBuildText(read))
  * fails when that changed, added or deleted a file, naming each, and saying it is not what [source].
  * It compares with the tree it found, not the commit, so what was regenerated but not yet committed
  * passes, while an edited input whose output wasn't regenerated fails. Regenerating leaves the
- * output current, to commit. A path holding no file, missing or of empty folders, is nothing; where
- * one side is nothing, each file on the other is named, new or deleted, as diff names a changed
- * folder's. Only diff's 1 is drift: a comparison in trouble fails with its own status, and a failed
- * regeneration with its own, saying too when it changed the output first, as a test run does before
- * a later task fails the build. Then the
+ * output current, to commit. Empty folders are no difference, as git tracks none, so a path holding
+ * no file is nothing; where one side is nothing, each file on the other is named, new or deleted, as
+ * diff names a changed folder's. Only diff's 1 is drift: a comparison in trouble fails with its own
+ * status, and a failed regeneration with its own, saying too when it changed the output first, as a
+ * test run does before a later task fails the build, and listing what is uncommitted as a pass does. Then the
  * generated files that differ from HEAD or are untracked are listed after [pending], to commit: a
  * warning in `just check`, where they are normal before a commit, and a failure in the sign-off
  * (SKRYMER_AI_SIGN_OFF), which signs off what CI will see. The snapshot goes on exit, interrupted
@@ -1641,18 +1641,20 @@ const regenerationStep = ({ path, regenerate, source, pending }) => [
     `trap 'exit 130' INT`,
     `trap 'exit 143' TERM`,
     'nothing() { [ -z "$(find "$1" -type f 2>/dev/null)" ]; }',
-    'listed() { find "$1" -type f 2>/dev/null | sort | while IFS= read -r file; do echo "$2: $0${file#"$1"}"; done >&2; }',
+    'listed() { find "$1" -type f 2>/dev/null | sort | while IFS= read -r file; do printf \'%s: %s%s\\n\' "$2" "$0" "${file#"$1"}"; done >&2; }',
     '{ [ ! -e "$0" ] || cp -R "$0" "$before/found"; } || exit',
     regenerate.join(' '),
     'built=$?',
+    // git tracks no folder, so an empty one on either side is no difference.
+    'for side in "$before/found" "$0"; do [ ! -d "$side" ] || find "$side" -mindepth 1 -type d -empty -delete; done',
     'if [ -e "$before/found" ] && [ -e "$0" ]; then diff -r -q "$before/found" "$0" >&2; else nothing "$before/found" && nothing "$0" || { listed "$0" new; listed "$before/found" deleted; false; }; fi',
     'status=$?',
-    `[ $built -eq 0 ] || { [ $status -ne 1 ] || echo "$0 changed while ${regenerate.join(' ')} failed: commit what changed there once it passes." >&2; exit $built; }`,
-    `[ $status -ne 1 ] || echo "$0 is not what ${source}: ${regenerate.join(' ')} has regenerated it, so commit what changed there." >&2`,
-    '[ $status -eq 0 ] || exit $status',
+    `[ $status -ne 1 ] || if [ $built -ne 0 ]; then echo "$0 changed while ${regenerate.join(' ')} failed: commit what changed there once it passes." >&2; else echo "$0 is not what ${source}: ${regenerate.join(' ')} has regenerated it, so commit what changed there." >&2; fi`,
     'pending=$(git status --porcelain --untracked-files=all -- "$0" 2>/dev/null)',
+    `[ -z "$pending" ] || printf "warning: ${pending}, and must be committed:\\n%s\\n" "$pending" >&2`,
+    '[ $built -eq 0 ] || exit $built',
+    '[ $status -eq 0 ] || exit $status',
     '[ -n "$pending" ] || exit 0',
-    `printf "warning: ${pending}, and must be committed:\\n%s\\n" "$pending" >&2`,
     '[ -z "$SKRYMER_AI_SIGN_OFF" ] || { echo "The sign-off checks what CI will see: commit what is listed first." >&2; exit 1; }',
   ].join('; '),
   path,
