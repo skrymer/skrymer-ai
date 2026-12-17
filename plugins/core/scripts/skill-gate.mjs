@@ -12,6 +12,7 @@ import { readFileSync } from 'node:fs'
 import { basename, dirname, isAbsolute, join, relative } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { denyAs, loadConfigFor, requiredSkills } from './config.mjs'
+import { gated, hookInput } from './events.mjs'
 
 const PLUGIN_ROOT = join(dirname(fileURLToPath(import.meta.url)), '..')
 
@@ -68,7 +69,7 @@ function transcriptOf(payload) {
 }
 
 async function main() {
-  const payload = JSON.parse(readFileSync(0, 'utf8'))
+  const payload = JSON.parse(hookInput())
   const filePath = payload?.tool_input?.file_path
   if (typeof filePath !== 'string') return
   const { dir, config, errors } = await loadConfigFor(process.env.CLAUDE_PROJECT_DIR, filePath, PLUGIN_ROOT)
@@ -84,13 +85,10 @@ async function main() {
   if (required.length === 0) return
   const loaded = loadedSkills(readFileSync(transcriptOf(payload), 'utf8'))
   const missing = required.filter((skill) => !isLoaded(skill, loaded))
-  if (missing.length === 0) return
+  if (missing.length === 0) return true
   const skills = missing.map((skill) => `/${skill}`).join(' and ')
   process.stdout.write(JSON.stringify(denyAs('skill-gate', `Project convention: load ${skills} with the Skill tool before writing ${basename(filePath)}, then retry the edit.`)))
 }
 
-try {
-  await main()
-} catch {
-  // Fail open: a gate that cannot read its input must not block a write.
-}
+// Fail open: a gate that cannot read its input must not block a write.
+await gated('skill-gate', main)

@@ -1,6 +1,7 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { mkdirSync, readFileSync, writeFileSync } from 'node:fs'
+import { createHash } from 'node:crypto'
+import { appendFileSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { basename, dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { git, gitProject, runScript } from './git-fixture.mjs'
@@ -408,4 +409,468 @@ test('the run summary counts mutant triagers as launches, one per survivors file
   // Then the triagers are launches, one per survivors file
   assert.equal(status, 0, stdout)
   assert.equal(stdout.slice(0, stdout.indexOf('--- agent usage')), '--- rounds per gate\nmutant-triager: 3 launches, one per survivors file\n')
+})
+
+/** A line of a session's own transcript at [day] and [time], on [branch] unless the entry names its own. */
+const sessionLine = (day, time, entry, branch = '42-cart-total') => {
+  const line = { isSidechain: false, gitBranch: branch, timestamp: `2026-12-${day}T${time}.000Z`, ...entry }
+  // Claude Code gives each line a uuid, kept when a resumed or forked transcript copies the line.
+  return `${JSON.stringify({ uuid: createHash('sha1').update(JSON.stringify(line)).digest('hex'), ...line })}\n`
+}
+
+/** A response [id] at [day] [time] with [usage] (input, output, cache read, cache creation) and [content]. */
+const reply = (day, time, id, usage, content, branch) =>
+  sessionLine(day, time, { type: 'assistant', message: { id, role: 'assistant', content, usage: { input_tokens: usage[0], output_tokens: usage[1], cache_read_input_tokens: usage[2], cache_creation_input_tokens: usage[3] } } }, branch)
+const said = (day, time, content) => sessionLine(day, time, { type: 'user', message: { role: 'user', content } })
+const returned = (day, time, id, content) => sessionLine(day, time, { type: 'user', message: { role: 'user', content: [{ type: 'tool_result', tool_use_id: id, content }] } })
+const took = (day, time, ms) => sessionLine(day, time, { type: 'system', subtype: 'turn_duration', durationMs: ms })
+const bash = (id, command) => [{ type: 'tool_use', id, name: 'Bash', input: { command } }]
+
+const SESSIONS = ['5e551011-0000-4000-8000-000000000001', '5e551011-0000-4000-8000-000000000002', '5e551011-0000-4000-8000-000000000003', '5e551011-0000-4000-8000-000000000004']
+
+/**
+ * Issue 42 worked over three sessions, then signed off, with a fourth session recorded whose
+ * transcript is gone. The first started on main, moved to the issue's branch, ran the tdd skill
+ * and two full test runs, and was compacted between them. The second was resumed five hours on,
+ * and its transcript repeats a response of the first. The third ran the sign-off, which spawned a
+ * code reviewer.
+ */
+function issueInstance() {
+  const dir = project()
+  const root = tempDir('transcript-instance-')
+  const [s1, s2, s3, s4] = SESSIONS.map((id) => join(root, `${id}.jsonl`))
+  const tests = 'x'.repeat(40000)
+  const repeated = reply('15', '10:31:00', 'msg_a3', [5, 50, 1000, 8000], bash('t3', 'npm test'))
+  writeFileSync(
+    s1,
+    reply('15', '09:00:00', 'msg_m0', [1000, 1000, 1000, 1000], [{ type: 'text', text: 'On main.' }], 'main') +
+      said('15', '10:00:00', 'Build issue 42.') +
+      reply('15', '10:00:05', 'msg_a1', [10, 40, 1000, 2000], [{ type: 'thinking', thinking: '' }]) +
+      reply('15', '10:00:05', 'msg_a1', [10, 100, 1000, 2000], [{ type: 'tool_use', id: 't1', name: 'Skill', input: { skill: 'core:tdd' } }]) +
+      returned('15', '10:00:06', 't1', 'Launching skill: core:tdd') +
+      reply('15', '10:01:00', 'msg_a2', [5, 50, 3000, 500], bash('t2', 'npm test')) +
+      returned('15', '10:03:00', 't2', tests) +
+      took('15', '10:03:10', 190000) +
+      sessionLine('15', '10:30:00', { type: 'system', subtype: 'compact_boundary', compactMetadata: { trigger: 'auto', preTokens: 180000 } }) +
+      repeated +
+      returned('15', '10:33:00', 't3', tests) +
+      took('15', '10:33:10', 130000)
+  )
+  writeFileSync(
+    s2,
+    said('16', '09:00:00', 'Carry on with issue 42.') +
+      repeated +
+      reply('16', '09:00:10', 'msg_b1', [5, 50, 4000, 500], bash('t4', 'npm test')) +
+      returned('16', '09:02:00', 't4', tests) +
+      took('16', '09:02:05', 120000) +
+      said('16', '14:00:00', 'continue') +
+      reply('16', '14:00:20', 'msg_b2', [5, 50, 4000, 500], [{ type: 'text', text: 'Green.' }]) +
+      took('16', '14:00:30', 30000)
+  )
+  writeFileSync(
+    s3,
+    said('17', '10:00:00', '<command-message>core:feature-sign-off</command-message>\n<command-name>/core:feature-sign-off</command-name>') +
+      reply('17', '10:00:10', 'msg_c1', [10, 500, 6000, 4000], [{ type: 'tool_use', id: 't5', name: 'Agent', input: { subagent_type: 'core:code-reviewer', description: 'Review the change' } }]) +
+      took('17', '10:10:00', 600000)
+  )
+  const agents = join(root, SESSIONS[2], 'subagents')
+  mkdirSync(agents, { recursive: true })
+  writeFileSync(
+    join(agents, 'agent-r1.jsonl'),
+    line({ type: 'user', timestamp: '2026-12-17T10:00:20.000Z', message: { role: 'user', content: BRIEF } }) +
+      line({ type: 'assistant', timestamp: '2026-12-17T10:01:00.000Z', message: { id: 'msg_r1', role: 'assistant', content: [{ type: 'tool_use', id: 'r1', name: 'Read', input: { file_path: '/work/src/cart.ts' } }], usage: { input_tokens: 3, output_tokens: 300, cache_read_input_tokens: 20000, cache_creation_input_tokens: 10000 } } }) +
+      line({ type: 'user', timestamp: '2026-12-17T10:01:01.000Z', message: { role: 'user', content: [{ type: 'tool_result', tool_use_id: 'r1', content: 'y'.repeat(30000) }] } }) +
+      line({ type: 'assistant', timestamp: '2026-12-17T10:05:00.000Z', message: { id: 'msg_r2', role: 'assistant', content: [{ type: 'tool_use', id: 'r2', name: 'SubagentHandback', input: { message: REPORT } }], usage: { input_tokens: 1, output_tokens: 200, cache_read_input_tokens: 25000, cache_creation_input_tokens: 500 } } })
+  )
+  writeFileSync(join(agents, 'agent-r1.meta.json'), JSON.stringify({ agentType: 'core:code-reviewer' }))
+  const row = (at, event, source, session, path) => `${at}\t${event}\t${source}\t${session}\t42-cart-total\t${path}\n`
+  mkdirSync(join(dir, '.git', 'skrymer-ai', 'sessions'), { recursive: true })
+  writeFileSync(
+    join(dir, '.git', 'skrymer-ai', 'sessions', '42.tsv'),
+    row('2026-12-15T09:59:00Z', 'start', 'startup', SESSIONS[0], s1) +
+      row('2026-12-15T10:30:00Z', 'start', 'compact', SESSIONS[0], s1) +
+      row('2026-12-16T09:00:00Z', 'start', 'startup', SESSIONS[1], s2) +
+      row('2026-12-16T14:00:00Z', 'start', 'resume', SESSIONS[1], s2) +
+      row('2026-12-17T10:00:00Z', 'start', 'startup', SESSIONS[2], s3) +
+      row('2026-12-18T08:00:00Z', 'stop', '-', SESSIONS[3], s4)
+  )
+  return { dir, paths: [s1, s2, s3, s4], agent: join(agents, 'agent-r1.jsonl') }
+}
+
+test('run --issue sums every session of the issue once: tokens per response once, sessions, compactions, resumes and time', () => {
+  // Given issue 42 worked over a compacted session, a resumed one and the sign-off's, with a fourth session's transcript gone
+  const { dir, paths } = issueInstance()
+
+  // When the instance is summarised
+  const { status, stdout } = runScript(SCRIPT, dir, ['run', '--issue', '42'])
+
+  // Then the totals count each response once, leave out the session's turns on main, and name the session that is unavailable
+  assert.equal(status, 0)
+  assert.equal(
+    stdout.slice(0, stdout.indexOf('--- phases')),
+    '--- instance: issue 42\n' +
+      `ledger: ${join(dir, '.git', 'skrymer-ai', 'sessions', '42.tsv')}\n` +
+      'sessions: 4 recorded, 1 unavailable\n' +
+      'partial: 1 of 4 transcripts unavailable, so every total below leaves it out\n' +
+      'starts: startup 3, resume 1, clear 0, compact 1, fork 0\n' +
+      "compactions: 1, from the transcripts' compact boundaries\n" +
+      'tokens: input 44, output 1,300, cache read 64,000, cache creation 26,000, total 91,344\n' +
+      'turns: 8\n' +
+      'span: 48h 10m, 2026-12-15T10:00:00Z to 2026-12-17T10:10:00Z\n' +
+      "wall: 5h 43m, each session's own span summed\n" +
+      "active: 17m 50s, Claude Code's turn durations summed\n" +
+      'subagents: 1, across 1 session\n' +
+      '--- sessions\n' +
+      `${SESSIONS[0]}: startup, compact · compactions 1 · tokens 15,720 · turns 3 · wall 33m 10s · active 5m 20s · subagents 0 · ${paths[0]}\n` +
+      `${SESSIONS[1]}: startup, resume · compactions 0 · tokens 9,110 · turns 2 · wall 5h 0m · active 2m 30s · subagents 0 · ${paths[1]}\n` +
+      `${SESSIONS[2]}: startup · compactions 0 · tokens 10,510 · turns 1 · wall 10m 0s · active 10m 0s · subagents 1 · ${paths[2]}\n` +
+      `${SESSIONS[3]}: unavailable: no transcript at ${paths[3]}; Claude Code may have removed it (cleanupPeriodDays), or the session ran on another machine\n`
+  )
+})
+
+test('run --issue names each missing transcript of a session it could read, and says the totals are partial', () => {
+  // Given issue 42's instance, whose first session also resumed into a transcript that is gone
+  const { dir, paths } = issueInstance()
+  const gone = join(dirname(paths[0]), 'resumed-elsewhere.jsonl')
+  appendFileSync(join(dir, '.git', 'skrymer-ai', 'sessions', '42.tsv'), `2026-12-15T11:00:00Z\tstart\tresume\t${SESSIONS[0]}\t42-cart-total\t${gone}\n`)
+
+  // When the instance is summarised
+  const { stdout } = runScript(SCRIPT, dir, ['run', '--issue', '42'])
+
+  // Then the header says two transcripts are left out, and the first session's line is followed by the missing one and why
+  assert.match(stdout, /^partial: 2 of 5 transcripts unavailable, so every total below leaves them out$/m)
+  assert.ok(
+    stdout.includes(
+      `${SESSIONS[0]}: startup, compact, resume · compactions 1 · tokens 15,720 · turns 3 · wall 33m 10s · active 5m 20s · subagents 0 · ${paths[0]}, ${gone}\n` +
+        `  unavailable: no transcript at ${gone}; Claude Code may have removed it (cleanupPeriodDays), or the session ran on another machine\n`
+    ),
+    stdout
+  )
+})
+
+test('run --issue splits the instance by phase and ranks its biggest costs by agent and by tool call', () => {
+  // Given the same instance, whose sign-off began with the slash command in the third session
+  const { dir, agent } = issueInstance()
+
+  // When the instance is summarised
+  const { stdout } = runScript(SCRIPT, dir, ['run', '--issue', '42'])
+
+  // Then the phases split at the sign-off and by the skill running, and the costs rank the agents and the repeated test runs
+  assert.equal(
+    stdout.slice(stdout.indexOf('--- phases'), stdout.indexOf('--- events')),
+    '--- phases\n' +
+      'before the sign-off: tokens 24,830 (27%), active 7m 50s\n' +
+      'the sign-off: tokens 66,514 (73%), active 10m 0s, from 2026-12-17T10:00:00Z\n' +
+      'by skill:\n' +
+      '  core:feature-sign-off: tokens 66,514 (73%), active 10m 0s\n' +
+      '  core:tdd: tokens 15,720 (17%), active 5m 20s\n' +
+      '  (no skill): tokens 9,110 (10%), active 2m 30s\n' +
+      '--- biggest costs\n' +
+      'by agent:\n' +
+      `  core:code-reviewer, session ${SESSIONS[2]}: tokens 56,004 (61%), turns 2, span 4m 40s, ${agent}\n` +
+      `  conductor, session ${SESSIONS[0]}: tokens 15,720 (17%), turns 3, active 5m 20s\n` +
+      `  conductor, session ${SESSIONS[2]}: tokens 10,510 (12%), turns 1, active 10m 0s\n` +
+      `  conductor, session ${SESSIONS[1]}: tokens 9,110 (10%), turns 2, active 2m 30s\n` +
+      'by tool call, the results landing in context:\n' +
+      '  Bash: npm test: 3 calls, 120,000 chars\n' +
+      '  Read: /work/src/cart.ts: 1 call, 30,000 chars\n' +
+      '  Skill: 1 call, 25 chars\n'
+  )
+})
+
+test('run --issue reports the instance unavailable when the issue has no ledger, and stops on transcripts given with it', () => {
+  // Given a repo with no session ledger for issue 9
+  const dir = project()
+
+  // When the instance is summarised, and when transcripts are given beside --issue
+  const missing = runScript(SCRIPT, dir, ['run', '--issue', '9'])
+  const mixed = runScript(SCRIPT, dir, ['run', '--issue', '9', join(dir, 'a.jsonl')])
+
+  // Then the first says why, and passes, and the second stops with the usage
+  assert.deepEqual(
+    [missing.status, missing.stdout],
+    [
+      0,
+      `--- instance: issue 9\nunavailable: no session ledger at ${join(dir, '.git', 'skrymer-ai', 'sessions', '9.tsv')}. Core's SessionStart and Stop hook records a session there only on a branch whose name starts with the issue's number.\n` +
+        `--- events\nunavailable: no event log at ${join(dir, '.git', 'skrymer-ai', 'events', '9.jsonl')}. Core's hooks and scripts log to it only on a branch whose name starts with the issue's number.\n`,
+    ]
+  )
+  assert.equal(mixed.status, 1)
+  assert.match(mixed.stdout, /^STOP: usage: /)
+})
+
+/** The workflow events of issue 42's instance, as core's hooks and scripts log them. */
+function instanceEvents(dir) {
+  const at = (time, type, fields) => JSON.stringify({ at: `2026-12-${time}Z`, session: SESSIONS[0], issue: '42', branch: '42-cart-total', by: fields.by ?? type, type, ...fields })
+  const events = [
+    at('15T10:00:00', 'session-start', { by: 'session-ledger', source: 'startup' }),
+    at('15T10:00:01', 'skills-injected', { by: 'skill-injector', skills: ['core:tdd'], ms: 30 }),
+    at('15T10:02:00', 'gate', { gate: 'tdd-gate', decision: 'deny', reason: 'No failing test covers src/cart.ts.\nWrite one first.', file: '/work/src/cart.ts', ms: 900 }),
+    at('15T10:04:00', 'gate', { gate: 'tdd-gate', decision: 'deny', reason: 'No failing test covers src/cart.ts.\nWrite one first.', file: '/work/src/cart.ts', ms: 1100 }),
+    at('15T10:06:00', 'gate', { gate: 'tdd-gate', decision: 'allow', file: '/work/src/cart.ts', ms: 1000 }),
+    at('15T10:06:01', 'gate', { gate: 'skill-gate', decision: 'allow', file: '/work/src/cart.ts', ms: 12 }),
+    at('15T10:30:00', 'session-start', { by: 'session-ledger', source: 'compact' }),
+    at('16T09:00:01', 'skills-injected', { by: 'skill-injector', skills: ['core:tdd', 'invoicing-rules'], ms: 25 }),
+    at('17T09:59:00', 'preflight', { by: 'preflight', ok: true }),
+    at('17T10:00:05', 'sign-off-plan', { by: 'sign-off', gates: ['code-review'] }),
+    at('17T10:00:06', 'check', { by: 'sign-off', stack: 'react (web)', command: 'pnpm test', exit: 1, ms: 60000 }),
+    at('17T10:02:06', 'check', { by: 'sign-off', stack: 'react (web)', command: 'pnpm test', exit: 0, ms: 58000 }),
+    at('17T10:00:15', 'brief', { by: 'brief', agent: 'code-reviewer', name: 'code-reviewer' }),
+    at('17T10:00:20', 'agent-start', { by: 'session-ledger', agent: 'core:code-reviewer', agentId: 'r1' }),
+    at('17T10:00:21', 'agent-start', { by: 'session-ledger', agent: 'core:adversary' }),
+    at('17T10:01:00', 'agent-end', { by: 'session-ledger', agent: 'core:adversary' }),
+    at('17T10:02:00', 'agent-start', { by: 'session-ledger', agent: 'core:adversary' }),
+    at('17T10:03:30', 'agent-end', { by: 'session-ledger', agent: 'core:adversary' }),
+    at('17T10:05:00', 'agent-end', { by: 'session-ledger', agent: 'core:code-reviewer', agentId: 'r1', transcript: '/t/agent-r1.jsonl' }),
+    at('17T10:06:00', 'verify', { by: 'verify-result', command: 'record', outcome: 'ok', ms: 80 }),
+    at('17T10:07:00', 'verify', { by: 'verify-result', command: 'record', outcome: 'stop', why: 'no status "fine"', ms: 60 }),
+    'not json',
+  ]
+  mkdirSync(join(dir, '.git', 'skrymer-ai', 'events'), { recursive: true })
+  writeFileSync(join(dir, '.git', 'skrymer-ai', 'events', '42.jsonl'), `${events.join('\n')}\n`)
+}
+
+test('run --issue summarises the issue’s workflow events: gate decisions with their reasons, injected skills, steps, checks and verify', () => {
+  // Given issue 42's instance and the events its hooks and scripts logged, one line of them unreadable and two rounds of one agent whose starts and ends carry no id to pair them by
+  const { dir } = issueInstance()
+  instanceEvents(dir)
+
+  // When the instance is summarised
+  const { stdout } = runScript(SCRIPT, dir, ['run', '--issue', '42'])
+
+  // Then the events section counts each gate's decisions and deny reasons, the skills injected, the sign-off's steps, each check's exits and the verify commands
+  assert.equal(
+    stdout.slice(stdout.indexOf('--- events')),
+    '--- events\n' +
+      `log: ${join(dir, '.git', 'skrymer-ai', 'events', '42.jsonl')}\n` +
+      'events: 21, 2026-12-15T10:00:00Z to 2026-12-17T10:07:00Z, 1 line unreadable\n' +
+      'session starts: startup 1, compact 1\n' +
+      'gate decisions:\n' +
+      '  tdd-gate: 3 (deny 2, allow 1), 3s in all\n' +
+      '    deny 2: No failing test covers src/cart.ts.\n' +
+      '  skill-gate: 1 (allow 1), 12ms in all\n' +
+      'skills injected: core:tdd 2, invoicing-rules 1\n' +
+      'sign-off: planned 2026-12-17T10:00:05Z, gates code-review\n' +
+      'checks:\n' +
+      '  react (web) pnpm test: exit 1, exit 0, 1m 58s in all\n' +
+      'briefs: code-reviewer\n' +
+      'agents:\n' +
+      '  core:code-reviewer r1: 4m 40s, start to end\n' +
+      '  core:adversary: 39s, start to end\n' +
+      '  core:adversary: 1m 30s, start to end\n' +
+      'verify:\n' +
+      '  record: ok 1, stop 1 (no status "fine")\n' +
+      'other events: preflight 1\n'
+  )
+})
+
+test('run --issue counts a forked transcript’s copied history once: its results, compactions, turn times and old timestamps', () => {
+  // Given issue 42's instance, summarised, and then the resumed session's transcript copying the first session's test run, compaction and turn time under their uuids
+  const { dir, paths } = issueInstance()
+  const before = runScript(SCRIPT, dir, ['run', '--issue', '42']).stdout
+  appendFileSync(paths[1], returned('15', '10:03:00', 't2', 'x'.repeat(40000)) + took('15', '10:03:10', 190000) + sessionLine('15', '10:30:00', { type: 'system', subtype: 'compact_boundary', compactMetadata: { trigger: 'auto', preTokens: 180000 } }))
+
+  // When the instance is summarised again
+  const after = runScript(SCRIPT, dir, ['run', '--issue', '42']).stdout
+
+  // Then nothing changes: no second test-run result, compaction or turn time, and no wall time stretched back to the first session's day
+  assert.equal(after, before)
+})
+
+test('run --issue counts subagents’ responses that carry no message id, each on its own', () => {
+  // Given issue 42's instance, summarised, and then two more subagents of the sign-off whose one response each has no message id
+  const { dir, agent } = issueInstance()
+  const total = (stdout) => Number(/^tokens: .*total ([\d,]+)$/m.exec(stdout)[1].replaceAll(',', ''))
+  const before = total(runScript(SCRIPT, dir, ['run', '--issue', '42']).stdout)
+  for (const id of ['x1', 'x2'])
+    writeFileSync(
+      join(dirname(agent), `agent-${id}.jsonl`),
+      line({ type: 'user', timestamp: '2026-12-17T10:00:30.000Z', message: { role: 'user', content: BRIEF } }) +
+        line({ type: 'assistant', timestamp: '2026-12-17T10:00:40.000Z', message: { role: 'assistant', content: [{ type: 'text', text: 'Done.' }], usage: { input_tokens: 1, output_tokens: 100, cache_read_input_tokens: 0, cache_creation_input_tokens: 0 } } })
+    )
+
+  // When the instance is summarised again
+  const after = total(runScript(SCRIPT, dir, ['run', '--issue', '42']).stdout)
+
+  // Then both responses count, neither taken for the other
+  assert.equal(after - before, 202)
+})
+
+test('run --issue finds each issue of a branch naming two, with every turn on it', () => {
+  // Given issue 42's instance, summarised, and then the same sessions on a branch closing issues 41 and 42, recorded in both ledgers
+  const { dir, paths } = issueInstance()
+  const total = (stdout) => /^tokens: .*$/m.exec(stdout)[0]
+  const before = total(runScript(SCRIPT, dir, ['run', '--issue', '42']).stdout)
+  for (const path of paths.slice(0, 3)) writeFileSync(path, readFileSync(path, 'utf8').replaceAll('"gitBranch":"42-cart-total"', '"gitBranch":"issue-41-42-cart-total"'))
+  const sessions = join(dir, '.git', 'skrymer-ai', 'sessions')
+  writeFileSync(join(sessions, '41.tsv'), readFileSync(join(sessions, '42.tsv'), 'utf8'))
+
+  // When each issue's instance is summarised
+  const [first, second] = ['41', '42'].map((issue) => total(runScript(SCRIPT, dir, ['run', '--issue', issue]).stdout))
+
+  // Then both count every turn on the branch, as issue 42 alone did
+  assert.deepEqual([first, second], [before, before])
+})
+
+test('run --instance reads the issue from the branch, and says unavailable on a branch naming none', () => {
+  // Given issue 42's instance, first on main and then on the branch named for the issue with leading zeros
+  const { dir } = issueInstance()
+  const onMain = runScript(SCRIPT, dir, ['run', '--instance']).stdout
+  git(dir, 'switch', '-qc', 'feat/issue-042-cart-total')
+
+  // When the instance is summarised from the branch
+  const onIssue = runScript(SCRIPT, dir, ['run', '--instance']).stdout
+
+  // Then main names no issue, and the issue branch gives issue 42's summary, as --issue 42 does
+  assert.match(onMain, /^--- instance\nunavailable: the branch names no issue\./)
+  assert.equal(onIssue, runScript(SCRIPT, dir, ['run', '--issue', '42']).stdout)
+  assert.match(onIssue, /^--- instance: issue 42\nledger: /)
+})
+
+test('run --instance on a branch naming two issues summarises the first and names the other', () => {
+  // Given issue 42's instance on a branch that also closes issue 43
+  const { dir } = issueInstance()
+  git(dir, 'switch', '-qc', 'issue-42-43-cart-total')
+
+  // When the instance is summarised from the branch
+  const { stdout } = runScript(SCRIPT, dir, ['run', '--instance'])
+
+  // Then it is issue 42's summary, once, ending by naming issue 43, whose ledger holds the same sessions
+  assert.ok(stdout.startsWith(runScript(SCRIPT, dir, ['run', '--issue', '42']).stdout))
+  assert.ok(stdout.endsWith('--- also\nthe branch also names issue 43; its ledger and event log hold the same sessions and events.\n'))
+})
+
+test('run --issue says the event log is unavailable when the issue has none', () => {
+  // Given issue 42's instance with no event log
+  const { dir } = issueInstance()
+
+  // When the instance is summarised
+  const { stdout } = runScript(SCRIPT, dir, ['run', '--issue', '42'])
+
+  // Then the events section names the missing log and why
+  assert.equal(
+    stdout.slice(stdout.indexOf('--- events')),
+    `--- events\nunavailable: no event log at ${join(dir, '.git', 'skrymer-ai', 'events', '42.jsonl')}. Core's hooks and scripts log to it only on a branch whose name starts with the issue's number.\n`
+  )
+})
+
+const BY_SKILL = (stdout) => stdout.slice(stdout.indexOf('by skill:'), stdout.indexOf('--- biggest costs'))
+
+test('run --issue gives a skill only its own span, and counts no built-in command or skill', () => {
+  // Given issue 42's instance whose second session opened with /clear, called the built-in code-review skill, then the project's own invoicing-rules skill, and then took a new prompt
+  const { dir, paths } = issueInstance()
+  mkdirSync(join(dir, '.claude', 'skills', 'invoicing-rules'), { recursive: true })
+  writeFileSync(join(dir, '.claude', 'skills', 'invoicing-rules', 'SKILL.md'), '---\nname: invoicing-rules\n---\n')
+  const skill = (id, name) => ({ type: 'tool_use', id, name: 'Skill', input: { skill: name } })
+  writeFileSync(
+    paths[1],
+    said('16', '08:59:00', '<command-name>/clear</command-name>\n<command-message>clear</command-message>') +
+      said('16', '09:00:00', 'Carry on with issue 42.') +
+      reply('16', '09:00:10', 'msg_b1', [5, 50, 4000, 500], [skill('c1', 'code-review'), ...bash('t4', 'npm test')]) +
+      returned('16', '09:02:00', 't4', 'x'.repeat(40000)) +
+      took('16', '09:02:05', 120000) +
+      said('16', '14:00:00', 'continue') +
+      reply('16', '14:00:20', 'msg_b2', [5, 50, 4000, 500], [skill('c2', 'invoicing-rules')]) +
+      took('16', '14:00:30', 30000) +
+      said('16', '14:05:00', 'Thanks.') +
+      reply('16', '14:05:10', 'msg_b3', [1, 1, 1, 1], [{ type: 'text', text: 'Done.' }])
+  )
+
+  // When the instance is summarised
+  const { stdout } = runScript(SCRIPT, dir, ['run', '--issue', '42'])
+
+  // Then neither /clear nor code-review claims a turn, and invoicing-rules holds only its own turn, up to the next prompt
+  assert.equal(
+    BY_SKILL(stdout),
+    'by skill:\n' +
+      '  core:feature-sign-off: tokens 66,514 (73%), active 10m 0s\n' +
+      '  core:tdd: tokens 15,720 (17%), active 5m 20s\n' +
+      '  (no skill): tokens 4,559 (5%), active 2m 0s\n' +
+      '  invoicing-rules: tokens 4,555 (5%), active 30s\n'
+  )
+})
+
+test('run --issue ends the sign-off when the conductor leaves it after a failed check, and labels its return a re-entry', () => {
+  // Given issue 42's instance whose sign-off check failed, after which the user asked for a fix and then ran the sign-off again
+  const { dir, paths } = issueInstance()
+  const failed = (time, id, content) => sessionLine('17', time, { type: 'user', message: { role: 'user', content: [{ type: 'tool_result', tool_use_id: id, content, is_error: true }] } })
+  writeFileSync(
+    paths[2],
+    said('17', '10:00:00', '<command-message>core:feature-sign-off</command-message>\n<command-name>/core:feature-sign-off</command-name>') +
+      reply('17', '10:00:10', 'msg_c1', [10, 500, 6000, 4000], [{ type: 'tool_use', id: 't5', name: 'Agent', input: { subagent_type: 'core:code-reviewer', description: 'Review the change' } }]) +
+      reply('17', '10:06:00', 'msg_c2', [1, 10, 100, 0], bash('k1', 'node /p/skills/feature-sign-off/sign-off.mjs check --plan /tmp/plan.json')) +
+      took('17', '10:06:30', 60000) +
+      failed('10:07:00', 'k1', 'pnpm test exited 1') +
+      said('17', '10:08:00', 'Fix the failing cart test.') +
+      reply('17', '10:09:00', 'msg_c3', [1, 20, 200, 0], [{ type: 'text', text: 'Fixed.' }]) +
+      took('17', '10:09:10', 30000) +
+      said('17', '10:10:00', '<command-message>core:feature-sign-off</command-message>\n<command-name>/core:feature-sign-off</command-name>') +
+      reply('17', '10:11:00', 'msg_c4', [1, 30, 300, 0], [{ type: 'text', text: 'Signed off.' }]) +
+      took('17', '10:11:10', 20000)
+  )
+
+  // When the instance is summarised
+  const { stdout } = runScript(SCRIPT, dir, ['run', '--issue', '42'])
+
+  // Then the fix is rework outside the sign-off, and the second run is the sign-off re-entered, each from when it began
+  assert.equal(
+    stdout.slice(stdout.indexOf('--- phases'), stdout.indexOf('by skill:')),
+    '--- phases\n' +
+      'before the sign-off: tokens 24,830 (27%), active 7m 50s\n' +
+      'the sign-off: tokens 66,625 (72%), active 1m 0s, from 2026-12-17T10:00:00Z\n' +
+      'rework after leaving the sign-off: tokens 221 (0%), active 30s, from 2026-12-17T10:08:00Z\n' +
+      'the sign-off, re-entered: tokens 331 (0%), active 20s, from 2026-12-17T10:10:00Z\n'
+  )
+})
+
+test('run --issue ignores a copied transcript’s bookkeeping lines, which carry no uuid, for its time', () => {
+  // Given issue 42's instance, summarised, and then the resumed session's transcript copying the first session's queue operation, PR link and file-history delta, none with a uuid
+  const { dir, paths } = issueInstance()
+  const before = runScript(SCRIPT, dir, ['run', '--issue', '42']).stdout
+  const bookkeeping = ['queue-operation', 'pr-link', 'file-history-delta'].map((type) => `${JSON.stringify({ type, timestamp: '2026-12-15T09:59:00.000Z', sessionId: SESSIONS[0] })}\n`)
+  writeFileSync(paths[1], bookkeeping.join('') + readFileSync(paths[1], 'utf8'))
+
+  // When the instance is summarised again
+  const after = runScript(SCRIPT, dir, ['run', '--issue', '42']).stdout
+
+  // Then neither the session's wall time nor the instance's span stretches back to the first session's day
+  assert.equal(after, before)
+})
+
+test('run --issue keeps only the subagents launched on the issue’s branch, when the session switched away and back', () => {
+  // Given issue 42's instance whose sign-off session switched to another issue's branch, launched two agents there (one naming the branch, one naming none), and came back
+  const { dir, paths, agent } = issueInstance()
+  const before = runScript(SCRIPT, dir, ['run', '--issue', '42']).stdout
+  appendFileSync(paths[2], reply('17', '10:02:00', 'msg_o1', [1, 1, 1, 1], [{ type: 'text', text: 'On 50.' }], '50-other') + reply('17', '10:04:00', 'msg_o2', [1, 1, 1, 1], [{ type: 'text', text: 'Back.' }]))
+  const away = (id, entry) =>
+    line({ type: 'user', timestamp: '2026-12-17T10:03:00.000Z', message: { role: 'user', content: BRIEF }, ...entry }) +
+    line({ type: 'assistant', timestamp: '2026-12-17T10:03:30.000Z', message: { id: `msg_${id}`, role: 'assistant', content: [{ type: 'text', text: 'Done.' }], usage: { input_tokens: 1, output_tokens: 900, cache_read_input_tokens: 0, cache_creation_input_tokens: 0 } } })
+  writeFileSync(join(dirname(agent), 'agent-o1.jsonl'), away('o1', { gitBranch: '50-other' }))
+  writeFileSync(join(dirname(agent), 'agent-o2.jsonl'), away('o2', {}))
+
+  // When the instance is summarised again
+  const after = runScript(SCRIPT, dir, ['run', '--issue', '42']).stdout
+
+  // Then neither agent counts, though both ran within the session's span on the issue, and only the conductor's turn back on the branch is added
+  assert.match(after, /^subagents: 1, across 1 session$/m)
+  assert.ok(!after.includes('agent-o1') && !after.includes('agent-o2'), after)
+  assert.match(before, /^tokens: .*total 91,344$/m)
+  assert.match(after, /^tokens: .*total 91,348$/m)
+})
+
+test('an agent’s usage in a sign-off run and in the instance summary agree, both measured once', () => {
+  // Given issue 42's instance, whose sign-off spawned the code reviewer
+  const { dir, agent } = issueInstance()
+
+  // When the reviewer's usage is read by the sign-off run and the whole instance is summarised
+  const run = runScript(SCRIPT, dir, ['run', agent]).stdout
+  const whole = runScript(SCRIPT, dir, ['run', '--issue', '42']).stdout
+
+  // Then the run's tokens, turns and largest result match the instance's line for the reviewer and its tool call
+  const counts = /^tokens: input ([\d,]+), output ([\d,]+), cache read ([\d,]+), cache creation ([\d,]+)$/m.exec(run).slice(1).map((n) => Number(n.replaceAll(',', '')))
+  const sum = counts.reduce((a, b) => a + b, 0)
+  assert.match(run, /^turns: 2$/m)
+  assert.match(run, /^ {2}30,000 chars {2}Read: \/work\/src\/cart\.ts$/m)
+  assert.ok(whole.includes(`core:code-reviewer, session ${SESSIONS[2]}: tokens ${sum.toLocaleString('en-US')} (61%), turns 2,`), whole)
+  assert.match(whole, /^ {2}Read: \/work\/src\/cart\.ts: 1 call, 30,000 chars$/m)
 })

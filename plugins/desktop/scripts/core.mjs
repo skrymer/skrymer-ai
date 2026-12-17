@@ -16,7 +16,7 @@ import { fileURLToPath, pathToFileURL } from 'node:url'
 const PACK_ROOT = join(dirname(fileURLToPath(import.meta.url)), '..')
 
 /** The core modules the packs' verify scripts import or run. */
-const MODULES = ['verify-common.mjs', 'playwright-cli.mjs', 'layout-check.js', 'verify-result.mjs', 'verify-stack.mjs', 'verify-api.mjs', 'brief.mjs']
+const MODULES = ['verify-common.mjs', 'playwright-cli.mjs', 'layout-check.js', 'verify-result.mjs', 'verify-stack.mjs', 'verify-api.mjs', 'brief.mjs', 'events.mjs', 'session-ledger.mjs']
 
 /** The core files besides its modules a pack's verify needs: the break-it tester's brief template, which `verify.mjs brief` renders. */
 const FILES = [join('skills', 'feature-sign-off', 'briefs', 'break-it-tester.txt')]

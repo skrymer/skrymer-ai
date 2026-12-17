@@ -17,8 +17,9 @@
  * unfilled stops the render: "none" is a value, an absent slot is not.
  *
  * It prints the brief, exactly as it is to be sent, and saves it in the repo's git dir under
- * `skrymer-ai/sign-off/briefs/<agent>[-<label>].txt`, where the transcript report checks it. A
- * blind arbiter and a mutant triager always take a label: each settles its own split, or its own
+ * `skrymer-ai/sign-off/briefs/<agent>[-<label>].txt`, where the transcript report checks it, and
+ * logs a `brief` event naming it to the issue's workflow event log (events.mjs). A blind
+ * arbiter and a mutant triager always take a label: each settles its own split, or its own
  * stack's survivors file. The base is the merge base with origin's default branch, or with
  * `--base <ref>` in a repo that has no origin.
  */
@@ -32,6 +33,7 @@ import { branchOf, NoBaseline } from './branch.mjs'
 import { loadConfig, requiredSkills } from './config.mjs'
 import { LOGS } from './design-findings.mjs'
 import { LABELLED, labelNeeded } from './labelled-agents.mjs'
+import { logEvent } from './events.mjs'
 import { existingArchitectureAdr, unrecorded } from './architecture-adr.mjs'
 
 const SCRIPT = fileURLToPath(import.meta.url)
@@ -90,6 +92,7 @@ async function main(argv, projectDir) {
   writeFileSync(saved, brief)
   process.stdout.write(brief)
   process.stderr.write(`saved: ${saved}\n`)
+  logEvent('brief', { agent, name }, { by: 'brief', cwd: projectDir })
 }
 
 /** The playbooks the files [commit] changed follow, from the project's file rules, or "none". Core's skills are process, not playbooks. */

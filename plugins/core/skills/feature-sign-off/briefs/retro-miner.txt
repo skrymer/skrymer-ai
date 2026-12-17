@@ -6,3 +6,5 @@ Memory index: {memory}
 The design findings logs: {findings}
 The run's rounds per gate, each agent's usage and the conductor's usage:
 {usage}
+The whole workflow instance, every session that worked on the issue, its phases, biggest costs and workflow events:
+{instance}

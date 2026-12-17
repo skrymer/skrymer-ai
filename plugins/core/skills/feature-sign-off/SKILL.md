@@ -233,13 +233,24 @@ isn't done.
    later sign-off's retro can see a finding recur.
 3. **Commit and push** on the feature branch, grouped by concern. Open the PR if the user wants
    one, noting the gates that ran.
-4. **Retro.** Save the run summary, `transcript.mjs run --pack <pack> <every transcript>`: each
-   gate's rounds, each agent's usage and timing, and your own usage, read from the session
-   transcript the subagents sit under, or "unavailable". Spawn the **retro miner** (`core:retro-miner`) with every transcript report,
-   the pack, the base, the design findings logs and that summary (`--slot-file usage=…`), which
-   its brief names. It proposes lessons, each with evidence and the one file it belongs in, a
-   design finding that recurs as a lint or architecture-test rule, and a cut in tokens or time
-   with its expected saving. You apply the local ones: a skill, hook, lint or architecture-test
+4. **Retro.** Save two summaries:
+   - the run summary, `transcript.mjs run --pack <pack> <every transcript>`: each gate's rounds,
+     each agent's usage and timing, and your own usage, read from the session transcript the
+     subagents sit under, or "unavailable";
+   - the instance summary, `transcript.mjs run --instance`, for the issue the branch names, read
+     from the branch by the script itself: every session that worked on the issue, as core's hooks
+     recorded them in its session ledger, with the tokens, time, compactions, resumes and
+     subagents across them, the split by phase, the biggest costs, and the workflow event log's
+     summary. A missing ledger or transcript, or a branch naming no issue, reads "unavailable",
+     with why.
+
+   Spawn the **retro miner** (`core:retro-miner`) with every transcript report, the pack, the
+   base, the design findings logs and both summaries (`--slot-file usage=…`,
+   `--slot-file instance=…`), which its brief names. It reports the instance's three biggest
+   costs in tokens and time, each with a cut or why it bought quality, and proposes lessons, each
+   with evidence and the one file it belongs in, a design finding that recurs as a lint or
+   architecture-test rule, and cuts in tokens or time, each tagged `project` or `workflow`, with
+   its expected saving. You apply the local ones: a skill, hook, lint or architecture-test
    edit goes on its own branch and PR, never onto the feature branch, and a memory entry is
    written directly. A cut that edits a skill, agent or brief lands only with that skill's
    behaviour evals passing at the same score before and after. "Nothing worth recording" is a

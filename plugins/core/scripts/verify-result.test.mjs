@@ -4,6 +4,7 @@ import { chmodSync, existsSync, mkdirSync, readFileSync, statSync, utimesSync, w
 import { delimiter, dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { spawnSync } from 'node:child_process'
+import { readEvents } from './events.mjs'
 import { GIT_ENV, git } from './git-fixture.mjs'
 import { tempDir } from './temp-dir.mjs'
 
@@ -524,4 +525,32 @@ test('a desktop not-visible row leaves the browser walk\'s pass at its own targe
     const check = walks.desktop(dir, 'check', '8')
     assert.match(check.out, /^AC-8\.1 {2}window not visible: the shell shows no orders, desktop pass, phone MISSING$/m, order.join(' then '))
   }
+})
+
+test('each verify command is logged to the issue’s event log with its outcome', () => {
+  // Given a project on the branch for issue 8
+  const dir = project()
+  git(dir, 'switch', '-qc', '8-order-history')
+
+  // When the walk stamps its head, records a pass, tries a status that doesn't exist, and checks while criteria still lack a result
+  result(dir, 'head', '8')
+  result(dir, 'record', 'AC-8.1', 'desktop', 'pass', '--screenshot', 'shot.png')
+  result(dir, 'record', 'AC-8.2', 'desktop', 'fine')
+  const check = result(dir, 'check', '8')
+
+  // Then each command is an event naming the script, the command and how it ended, the INCOMPLETE check failed with its exit code, never its arguments, which can carry a secret
+  assert.match(check.out, /INCOMPLETE/)
+  const events = readEvents(join(dir, '.git', 'skrymer-ai', 'events', '8.jsonl'))
+  assert.deepEqual(
+    events.map(({ type, by, command, args, outcome }) => [type, by, command, args, outcome]),
+    [
+      ['verify', 'verify-result', 'head', undefined, 'ok'],
+      ['verify', 'verify-result', 'record', undefined, 'ok'],
+      ['verify', 'verify-result', 'record', undefined, 'stop'],
+      ['verify', 'verify-result', 'check', undefined, 'failed'],
+    ]
+  )
+  assert.deepEqual(events.map(({ exit }) => exit), [0, 0, 1, 1])
+  assert.match(events[2].why, /fine/)
+  assert.ok(events.every(({ ms }) => Number.isInteger(ms)))
 })
