@@ -5,9 +5,9 @@ import { mkdirSync, writeFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 import { tempDir } from '../../core/scripts/temp-dir.mjs'
+import { ESLINT } from './eslint-pin.mjs'
 
 const PRESET = join(dirname(fileURLToPath(import.meta.url)), 'eslint-msw.mjs')
-const ESLINT = 'eslint@10.13.0'
 
 // The tests run the real ESLint through npx, so its first download happens before them.
 before(() => execFileSync('npx', ['-y', ESLINT, '--version'], { stdio: 'ignore' }))

@@ -107,18 +107,30 @@ Never turn it on in a build that ships.
 The web-e2e pack ships `lint/eslint-msw.mjs`, built from core ESLint rules alone. In test files
 it refuses `vi.mock` of an HTTP client or the project's API module, a stubbed or replaced
 `fetch`, and a `page.route` / `context.route` on the app's API, on every
-request, or on a pattern it can't read. Until setup installs it, copy the file into the
-project and spread it last:
+request, or on a pattern it can't read. In a frontend whose handlers Hey API generates,
+`/core:setup` copies it in as `eslint/msw-bans.mjs` and keeps it at the release's. There, never
+write, copy or edit that file by hand, even when it is missing: a copy that differs from the
+release's is drift `setup --check` reports, and setup rewrites it. Where it is missing, wire the
+config below and tell the user to run `/core:setup`, which writes it. The ESLint config imports
+the copy and spreads it last, and on Prettier, `.prettierignore` lists the copy:
 
 ```js
-// eslint.config.mjs
+// eslint.config.js
 import { mswBans } from './eslint/msw-bans.mjs'
-export default [...config, ...mswBans({ apiModules: ['~/api/client'], clients: ['@acme/http'] })]
+export default [...config, ...mswBans({ generatedHandlers: true, apiModules: ['~/api/client'], clients: ['@acme/http'] })]
 ```
 
-Where Hey API generates the handlers from the OpenAPI document, as react's wizard sets up, pass
-`generatedHandlers: true` when you copy the preset in. An msw `http` handler on the app's own API is
-then refused too, pointing at the generated `handle<Operation>`: a relative `/api` path, one behind
+React's wizard writes that config. In an existing project, setup names the edit, without making
+it: the import and the spread when the config has no preset, the import from the copy when it
+imports the preset from elsewhere, `generatedHandlers: true` when no call of the preset turns it
+on, the spread last when a later `no-restricted-syntax` follows without `mswRestrictedSyntax` in
+its own list, the move to flat config from a legacy `.eslintrc`, and the `.prettierignore` line.
+Once the msw plugin goes, it names deleting the copy.
+
+A frontend whose handlers aren't generated gets no copy from setup. Copy the pack's file in
+yourself as `lint/eslint-msw.mjs`, never as `eslint/msw-bans.mjs`, which setup owns, and spread
+`mswBans(options)` last without `generatedHandlers`. With `generatedHandlers: true`, an msw `http` handler on the
+app's own API is refused too, pointing at the generated `handle<Operation>`: a relative `/api` path, one behind
 a `*` wildcard, or one on the origin `apiOrigin` names, when the app calls its API on one. So is one
 whose URL the ban can't read: pass a string or regex literal, or a template beginning with its URL.
 A third-party host passes, `/api` in its path or not. The preset judges the shared handlers in

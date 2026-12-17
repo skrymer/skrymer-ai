@@ -4574,3 +4574,101 @@ test('a pack may give its check job more minutes than the default 30, for a chec
   assert.match(workflow, /^ {2}desktop-desktop:\n(?: {4}.*\n)*? {4}timeout-minutes: 45$/m)
   assert.match(workflow, /^ {2}kotlin-spring-backend:\n(?: {4}.*\n)*? {4}timeout-minutes: 30$/m)
 })
+
+/** A react root at web/ generating its client and its MSW handlers from the backend's document, its ESLint config [eslint]. */
+const generatingApp = (eslint) => ({
+  'api/build.gradle.kts': SPRING_BUILD,
+  'api/openapi.json': '{}\n',
+  'web/package.json': JSON.stringify({ scripts: { build: 'vite build', test: 'vitest run', 'generate:api': 'openapi-ts' }, dependencies: { react: '^19.0.0' }, devDependencies: { msw: '3.0.10' } }),
+  'web/stryker.config.json': STRYKER_VITEST,
+  'web/playwright.config.ts': '',
+  'web/openapi-ts.config.ts': 'export default { input: "../api/openapi.json", output: "src/api/generated", plugins: ["@hey-api/sdk", "msw"] }\n',
+  'web/src/api/generated/client.gen.ts': '// generated\n',
+  'web/eslint.config.js': eslint,
+})
+
+/** The web-e2e pack's MSW lint preset, which setup copies into a frontend generating its handlers. */
+const MSW_PRESET_SOURCE = readFileSync(join(PLUGINS, 'web-e2e', 'lint', 'eslint-msw.mjs'), 'utf8')
+
+test('a frontend generating its MSW handlers gets the web-e2e MSW lint preset copied in, and check reports a copy that differs from the release\'s', () => {
+  // Given a frontend generating its handlers with no copy of the preset, and one whose copy differs from the pack's
+  const wired = 'import { mswBans } from "./eslint/msw-bans.mjs"\n\nexport default [...mswBans({ generatedHandlers: true })]\n'
+  const fresh = fixtureRepo(generatingApp(wired))
+  const stale = fixtureRepo({ ...generatingApp(wired), 'web/eslint/msw-bans.mjs': MSW_PRESET_SOURCE.replace('mswBans', 'oldBans') })
+
+  // When each is planned, and the stale one checked
+  const [created, updated] = [fresh, stale].map((repo) => changeTo(planOf(repo), 'web/eslint/msw-bans.mjs'))
+  const checked = runSetup(stale, 'check')
+
+  // Then the first gets the pack's preset, the second gets it back, and check names the copy as drift
+  assert.equal(created.action, 'create')
+  assert.equal(created.after, MSW_PRESET_SOURCE)
+  assert.equal(updated.action, 'update')
+  assert.equal(updated.after, MSW_PRESET_SOURCE)
+  assert.equal(checked.status, 1)
+  assert.ok(checked.stdout.split('\n').includes('- web/eslint/msw-bans.mjs: setup would update it.'), checked.stdout)
+})
+
+test('setup reports a frontend generating its MSW handlers whose ESLint config lacks the preset, or spreads it without generatedHandlers, and check flags each, without editing the config', () => {
+  // Given a frontend generating its handlers whose ESLint config spreads no preset, and one spreading it without the ban
+  const missing = 'export default [{ ignores: ["dist"] }]\n'
+  const withoutBan = 'import { mswBans } from "./eslint/msw-bans.mjs"\n\nexport default [...mswBans()]\n'
+  const repos = [missing, withoutBan].map((eslint) => fixtureRepo({ ...generatingApp(eslint), 'web/eslint/msw-bans.mjs': MSW_PRESET_SOURCE }))
+
+  // When each is planned and checked
+  const [noPreset, noBan] = repos.map((repo) => ({ plan: planOf(repo), check: runSetup(repo, 'check') }))
+
+  // Then each is one step by hand at its ESLint config: import and spread the preset with the ban on, or turn the ban on
+  const at = ({ plan }) => plan.hand.filter(({ path }) => path === 'web/eslint.config.js')
+  assert.equal(at(noPreset).length, 1)
+  assert.match(at(noPreset)[0].todo, /^import \{ mswBans \} from "\.\/eslint\/msw-bans\.mjs"[^]*\.\.\.mswBans\(\{ generatedHandlers: true \}\) last/)
+  assert.equal(at(noBan).length, 1)
+  assert.match(at(noBan)[0].todo, /generatedHandlers: true/)
+  // And check flags each, while the plan leaves the ESLint config as written
+  for (const each of [noPreset, noBan]) {
+    assert.equal(each.check.status, 1)
+    assert.ok(each.check.stdout.split('\n').includes(`- web/eslint.config.js: ${at(each)[0].todo}`), each.check.stdout)
+    assert.equal(changeTo(each.plan, 'web/eslint.config.js'), undefined)
+  }
+})
+
+test('a web-e2e at another version than core leaves the copy as it is and is named by hand, so an older pack never rewrites a newer copy', () => {
+  // Given plugins whose web-e2e is at an older version than core, and a frontend generating its handlers whose copy is the release's
+  const script = setupWith({})
+  const plugins = dirname(dirname(dirname(script)))
+  rmSync(join(plugins, 'web-e2e'))
+  cpSync(join(PLUGINS, 'web-e2e'), join(plugins, 'web-e2e'), { recursive: true, filter: (path) => !path.includes(`${join('web-e2e', 'evals')}`) })
+  const manifest = join(plugins, 'web-e2e', '.claude-plugin', 'plugin.json')
+  writeFileSync(manifest, JSON.stringify({ ...JSON.parse(readFileSync(manifest, 'utf8')), version: '0.0.1' }))
+  writeFileSync(join(plugins, 'web-e2e', 'lint', 'eslint-msw.mjs'), '// an older preset\n')
+  const wired = 'import { mswBans } from "./eslint/msw-bans.mjs"\n\nexport default [...mswBans({ generatedHandlers: true })]\n'
+  const repo = fixtureRepo({ ...generatingApp(wired), 'web/eslint/msw-bans.mjs': MSW_PRESET_SOURCE })
+
+  // When the planner plans
+  const plan = planWith(script, repo)
+
+  // Then the copy is left alone, and a step by hand at it names both versions and the update
+  assert.equal(changeTo(plan, 'web/eslint/msw-bans.mjs'), undefined)
+  const steps = plan.hand.filter(({ path }) => path === 'web/eslint/msw-bans.mjs')
+  assert.equal(steps.length, 1)
+  const core = JSON.parse(readFileSync(join(PLUGINS, 'core', '.claude-plugin', 'plugin.json'), 'utf8')).version
+  assert.ok(steps[0].todo.includes('0.0.1') && steps[0].todo.includes(core), steps[0].todo)
+  assert.match(steps[0].todo, /update the plugins/)
+})
+
+test('a frontend whose MSW handlers are no longer generated, holding the copy setup made, is asked to delete it, which setup leaves to the user', () => {
+  // Given a frontend whose Hey API config dropped the msw plugin, still holding the copy
+  const app = generatingApp('export default []\n')
+  const repo = fixtureRepo({ ...app, 'web/openapi-ts.config.ts': app['web/openapi-ts.config.ts'].replace(', "msw"', ''), 'web/eslint/msw-bans.mjs': MSW_PRESET_SOURCE })
+
+  // When it is planned and checked
+  const plan = planOf(repo)
+  const checked = runSetup(repo, 'check')
+
+  // Then a step by hand at the copy asks to delete it, check flags it, and the plan neither rewrites nor deletes it
+  const steps = plan.hand.filter(({ path }) => path === 'web/eslint/msw-bans.mjs')
+  assert.equal(steps.length, 1)
+  assert.match(steps[0].todo, /delete it/)
+  assert.ok(checked.stdout.split('\n').includes(`- web/eslint/msw-bans.mjs: ${steps[0].todo}`), checked.stdout)
+  assert.equal(changeTo(plan, 'web/eslint/msw-bans.mjs'), undefined)
+})

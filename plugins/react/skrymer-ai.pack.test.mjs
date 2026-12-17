@@ -1,15 +1,16 @@
-import { test } from 'node:test'
+import { before, test } from 'node:test'
 import assert from 'node:assert/strict'
-import { spawnSync } from 'node:child_process'
+import { execFileSync, spawnSync } from 'node:child_process'
 import { chmodSync, existsSync, mkdirSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { PNPM_MAJOR as CORE_PNPM_MAJOR } from '../core/scripts/toolchains.mjs'
 import { isTddGated } from '../core/scripts/config.mjs'
 import { tempDir } from '../core/scripts/temp-dir.mjs'
+import { ESLINT } from '../web-e2e/lint/eslint-pin.mjs'
 import { committed, regenerationStep } from '../core/scripts/regeneration.mjs'
 import kotlinSpring from '../kotlin-spring/skrymer-ai.pack.mjs'
-import pack, { API_CLIENT, HEY_API_VERSIONS, apiStarterFiles, PNPM_MAJOR, openApiTsConfig, withApiProxy, withClientFormatIgnored, withClientLintIgnored, withGenerateScript, withPmOnFail, withPnpmPin, withReleaseAge, withTestProject, withQueryClient, withStarterScreen, withTestScripts, withTestTypes, withThemeSwitchingClass, withThemeSwitchingRule } from './skrymer-ai.pack.mjs'
+import pack, { API_CLIENT, HEY_API_VERSIONS, MSW_PRESET, withMswBans, apiStarterFiles, PNPM_MAJOR, openApiTsConfig, withApiProxy, withClientFormatIgnored, withClientLintIgnored, withGenerateScript, withPmOnFail, withPnpmPin, withReleaseAge, withTestProject, withQueryClient, withStarterScreen, withTestScripts, withTestTypes, withThemeSwitchingClass, withThemeSwitchingRule } from './skrymer-ai.pack.mjs'
 
 /** A backend as the wizard tells a frontend of it: its port, and its OpenAPI document from the frontend's folder. */
 const BACKEND = { port: 8080, document: '../backend/openapi.json' }
@@ -302,9 +303,10 @@ test('beside a backend that commits an OpenAPI document, the scaffold installs H
   assert.ok(runs.includes(`pnpm add --save-exact @tanstack/react-query@${HEY_API_VERSIONS['@tanstack/react-query']}`), runs.join('\n'))
   assert.ok(runs.includes(`pnpm add --save-dev --save-exact @hey-api/openapi-ts@${HEY_API_VERSIONS['@hey-api/openapi-ts']} typescript@${pack.create.pins.npm.typescript}`), runs.join('\n'))
   assert.equal(config.content(), openApiTsConfig('../backend/openapi.json'))
-  assert.deepEqual(steps.filter(({ edit }) => ['package.json', 'eslint.config.js', '.prettierignore'].includes(edit)).map(({ edit, change }) => [edit, change]).slice(-3), [
+  assert.deepEqual(steps.filter(({ edit }) => ['package.json', 'eslint.config.js', '.prettierignore'].includes(edit)).map(({ edit, change }) => [edit, change]).slice(-4), [
     ['package.json', withGenerateScript],
     ['eslint.config.js', withClientLintIgnored],
+    ['eslint.config.js', withMswBans],
     ['.prettierignore', withClientFormatIgnored],
   ])
   // And the app's typecheck checks the generated MSW handlers with the rest of src, as the backend's example gives the document an operation from the start
@@ -314,6 +316,8 @@ test('beside a backend that commits an OpenAPI document, the scaffold installs H
   assert.deepEqual(pack.create.settled({ name: 'shop', api }), [{ name: 'Generate the API client from the OpenAPI document', run: ['pnpm', 'generate:api'] }])
   assert.deepEqual(pack.create.settled({ name: 'shop', api: { port: 8080 } }), [])
   assert.ok(!bare.some(({ write, run }) => write === 'openapi-ts.config.ts' || run?.some((word) => word.startsWith('@hey-api/'))))
+  // And the frontend that generates its MSW handlers lints with the MSW preset's ban on hand-written ones, the frontend without a document without it
+  assert.ok(!bare.some(({ change }) => change === withMswBans))
 })
 
 /** shadcn's tsconfig.app.json, as its Vite template writes it, cut to what the wizard's edits read. */
@@ -469,10 +473,10 @@ test('the scaffold\'s generated client is left to its generator by ESLint and Pr
   const ignored = withClientLintIgnored(eslint)
   const prettierIgnored = withClientFormatIgnored(prettier)
 
-  // Then ESLint's global ignores and Prettier's ignore file name the folder once, and the script runs openapi-ts
+  // Then ESLint's global ignores name the folder once, Prettier's ignore file the folder and the preset's copy once, and the script runs openapi-ts
   assert.match(ignored, /globalIgnores\(\['dist', 'src\/api\/generated'\]\)/)
   assert.equal(withClientLintIgnored(ignored), ignored)
-  assert.equal(prettierIgnored, 'node_modules/\ncoverage/\nsrc/api/generated/\n')
+  assert.equal(prettierIgnored, `node_modules/\ncoverage/\nsrc/api/generated/\n${MSW_PRESET}\n`)
   assert.equal(withClientFormatIgnored(prettierIgnored), prettierIgnored)
   assert.deepEqual(JSON.parse(withGenerateScript('{"scripts":{"dev":"vite"}}')).scripts, { dev: 'vite', 'generate:api': 'openapi-ts' })
   // And an ESLint config without shadcn's global ignores is refused, rather than left linting the client
@@ -560,6 +564,7 @@ const GENERATING = {
   'openapi-ts.config.ts': openApiTsConfig('../backend/openapi.json'),
   'package.json': JSON.stringify({ scripts: { 'generate:api': 'openapi-ts' }, dependencies: { react: '^19.0.0' }, devDependencies: { msw: '3.0.10' } }),
   'src/api/generated/client.gen.ts': '// generated\n',
+  'eslint.config.js': `import { mswBans } from "./${MSW_PRESET}"\n\nexport default [...mswBans({ generatedHandlers: true })]\n`,
 }
 
 test('a config whose output object nests another before its path still names the folder it generates into', () => {
@@ -592,7 +597,7 @@ test('the config\'s own output and input are read, not a plugin\'s, a quoted key
 test('a template literal built from code names no output or input, so the default folder is ignored, no document is read and a missing client is still reported', () => {
   // Given a generating root whose config builds its output and input in template literals, without its client
   const config = 'const dir = "src"\nexport default { input: `${process.env.API}/openapi.json`, output: `${dir}/client`, plugins: ["msw"] }\n'
-  const files = { 'openapi-ts.config.ts': config, 'package.json': GENERATING['package.json'] }
+  const files = { 'openapi-ts.config.ts': config, 'package.json': GENERATING['package.json'], 'eslint.config.js': GENERATING['eslint.config.js'] }
 
   // When the TDD gate's ignores, the documents its check reads and setup's steps by hand are worked out
   const ignore = pack.tdd.ignore(rootOf(files))
@@ -623,7 +628,7 @@ test('the check reads only a document in the repository, and only in a root that
 test('a slash and star inside a config\'s string opens no comment, so a glob input hides neither the plugin nor the output', () => {
   // Given a config whose input is a glob holding /*, with a block comment after the plugins and a URL holding //
   const config = 'export default {\n  input: "../specs/*.json",\n  output: "src/client", // "msw" not here\n  plugins: ["https://x.example/a", "msw"], /* note */\n}\n'
-  const files = { 'openapi-ts.config.ts': config, 'package.json': GENERATING['package.json'], 'src/client/client.gen.ts': '' }
+  const files = { 'openapi-ts.config.ts': config, 'package.json': GENERATING['package.json'], 'eslint.config.js': GENERATING['eslint.config.js'], 'src/client/client.gen.ts': '' }
 
   // When setup's steps are read
   const steps = handOf(files, ['../specs/a.json'])
@@ -673,7 +678,7 @@ test('setup reports a generating root whose config generates no MSW handlers, or
 test('setup skips a root with Hey API\'s config but no package.json, and asks for the client of a root reading its document from a URL', () => {
   // Given a root with the config and no package.json, and a generating root reading its document from a URL, without its client
   const { 'package.json': _, ...noManifest } = GENERATING
-  const remote = { 'openapi-ts.config.ts': 'export default { input: "https://api.example.com/openapi.json", plugins: ["msw"] }\n', 'package.json': GENERATING['package.json'] }
+  const remote = { 'openapi-ts.config.ts': 'export default { input: "https://api.example.com/openapi.json", plugins: ["msw"] }\n', 'package.json': GENERATING['package.json'], 'eslint.config.js': GENERATING['eslint.config.js'] }
 
   // When each one's steps by hand are read
   const [bare, fromUrl] = [handOf(noManifest, ['../backend/openapi.json']), handOf(remote, ['../backend/openapi.json'])]
@@ -942,7 +947,7 @@ test('CI compares the client with the commit after the check, regenerating it fi
   assert.deepEqual(none, [])
 })
 
-const handOf = (files, documents = []) => pack.hand({ read: rootOf(files), files: Object.keys(files).filter((file) => !file.includes('/')), check: [], mutation: null, documents })
+const handOf = (files, documents = [], root = '') => pack.hand({ read: rootOf(files), files: Object.keys(files).filter((file) => !file.includes('/')), check: [], mutation: null, documents, root })
 
 test('setup reports a root beside a REST backend\'s OpenAPI document that generates no client from it, naming the document', () => {
   // Given a react root beside a backend's committed document, with no Hey API config
@@ -1396,4 +1401,274 @@ test('setup reports nothing for a theme provider in the class form with its rule
 
   // Then none is reported
   assert.deepEqual(steps, [[], [], [], [], []])
+})
+
+/** shadcn's eslint.config.js, as its Vite template writes it. */
+const SHADCN_ESLINT = `import js from "@eslint/js"
+import globals from "globals"
+import reactHooks from "eslint-plugin-react-hooks"
+import reactRefresh from "eslint-plugin-react-refresh"
+import tseslint from "typescript-eslint"
+import { defineConfig, globalIgnores } from "eslint/config"
+
+export default defineConfig([
+  globalIgnores(["dist"]),
+  {
+    files: ["**/*.{ts,tsx}"],
+    extends: [
+      js.configs.recommended,
+      tseslint.configs.recommended,
+      reactHooks.configs.flat.recommended,
+      reactRefresh.configs.vite,
+    ],
+    languageOptions: {
+      ecmaVersion: 2020,
+      globals: globals.browser,
+    },
+  },
+])
+`
+
+test('the wizard spreads the MSW lint preset last in shadcn\'s ESLint config, with the ban on hand-written handlers on, once', () => {
+  // Given shadcn's ESLint config
+  const config = SHADCN_ESLINT
+
+  // When the preset is wired in, twice
+  const wired = withMswBans(config)
+
+  // Then the preset's copy is imported after the other imports, and spread with generatedHandlers as the array's last entry
+  assert.match(wired, new RegExp(`import \\{ defineConfig, globalIgnores \\} from "eslint/config"\\nimport \\{ mswBans \\} from "\\./${MSW_PRESET.replace('.', '\\.')}"\\n`))
+  assert.match(wired, /  },\n  \.\.\.mswBans\(\{ generatedHandlers: true \}\),\n\]\)\n$/)
+  assert.equal(withMswBans(wired), wired)
+  // And a config the edit can't place the spread in is refused, naming the file
+  assert.throws(() => withMswBans('module.exports = {}\n'), /eslint\.config\.js/)
+})
+
+test('a root generating its MSW handlers gets the web-e2e pack\'s MSW lint preset copied in, and a root generating none gets none', () => {
+  // Given a root generating its handlers, one whose config leaves the msw plugin out, and one with no Hey API config
+  const without = GENERATING['openapi-ts.config.ts'].replace(/^\s*"msw",\n/m, '')
+  const roots = [GENERATING, { ...GENERATING, 'openapi-ts.config.ts': without }, { 'package.json': '{}' }]
+
+  // When each root's copies are read
+  const [generating, noHandlers, plain] = roots.map((files) => pack.copies({ read: rootOf(files), files: Object.keys(files) }))
+
+  // Then only the first gets the preset, copied from the web-e2e pack's lint folder
+  assert.deepEqual(generating, [{ path: MSW_PRESET, from: { pack: 'web-e2e', path: 'lint/eslint-msw.mjs' } }])
+  assert.deepEqual([noHandlers, plain], [[], []])
+})
+
+test('setup reports a root generating its MSW handlers whose ESLint config lacks the preset, or spreads it without generatedHandlers, as the step that fixes each', () => {
+  // Given a generating root with no MSW preset in its ESLint config, one spreading it without the ban, one turning the ban on in a comment only, and one with the ban on
+  const documents = ['../backend/openapi.json']
+  const configs = {
+    missing: SHADCN_ESLINT,
+    withoutBan: withMswBans(SHADCN_ESLINT).replace('mswBans({ generatedHandlers: true })', "mswBans({ apiModules: ['~/api/client'] })"),
+    commented: withMswBans(SHADCN_ESLINT).replace('mswBans({ generatedHandlers: true })', 'mswBans() // generatedHandlers: true'),
+    banned: withMswBans(SHADCN_ESLINT),
+  }
+
+  // When each one's steps by hand are read
+  const steps = Object.fromEntries(Object.entries(configs).map(([name, config]) => [name, handOf({ ...GENERATING, 'eslint.config.js': config }, documents)]))
+
+  // Then the first is asked to import the copy and spread it last with the ban on, the next two to turn the ban on, each at the ESLint config, and the last for nothing
+  assert.deepEqual(steps.missing.map(({ path }) => path), ['eslint.config.js'])
+  for (const part of [`import { mswBans } from "./${MSW_PRESET}"`, '...mswBans({ generatedHandlers: true })', 'last', 'handle<Operation>', 'skills/msw/REFERENCE.md']) assert.ok(steps.missing[0].todo.includes(part), part)
+  for (const each of [steps.withoutBan, steps.commented]) {
+    assert.deepEqual(each.map(({ path }) => path), ['eslint.config.js'])
+    assert.match(each[0].todo, /generatedHandlers: true[^]*handle<Operation>/)
+  }
+  assert.deepEqual(steps.banned, [])
+})
+
+test('a generating root with no ESLint config is asked for the preset in eslint.config.js, and a root generating no MSW handlers is not', () => {
+  // Given a generating root with no ESLint config, and a root whose Hey API config generates no handlers, with no preset either
+  const { 'eslint.config.js': _, ...noConfig } = GENERATING
+  const without = { ...noConfig, 'openapi-ts.config.ts': GENERATING['openapi-ts.config.ts'].replace(/^\s*"msw",\n/m, '') }
+
+  // When each one's steps by hand are read
+  const [bare, noHandlers] = [handOf(noConfig, ['../backend/openapi.json']), handOf(without, ['../backend/openapi.json'])]
+
+  // Then the first is asked for the preset in eslint.config.js, and the second only for the msw plugin
+  assert.deepEqual(bare.map(({ path }) => path), ['eslint.config.js'])
+  assert.deepEqual(noHandlers.map(({ path }) => path), ['openapi-ts.config.ts'])
+})
+
+// The lint test below runs the real ESLint through npx, so its first download happens before the tests.
+before(() => execFileSync('npx', ['-y', ESLINT, '--version'], { stdio: 'ignore' }))
+
+test('a frontend wired as the wizard wires it fails lint on a hand-written */api/notes handler, in a test and in the shared handlers', () => {
+  // Given a frontend with the web-e2e preset copied in, its ESLint config edited by the wizard, a test and a shared handler each hand-writing */api/notes, and a test answering through the generated handler
+  const dir = tempDir('msw-preset-')
+  const preset = readFileSync(join(dirname(fileURLToPath(import.meta.url)), '..', 'web-e2e', 'lint', 'eslint-msw.mjs'), 'utf8')
+  const files = {
+    'eslint.config.js': withMswBans('export default [\n  { ignores: ["dist"] },\n]\n'),
+    [MSW_PRESET]: preset,
+    'src/notes.test.js': ["server.use(http.get('*/api/notes', () => HttpResponse.json([])))", 'server.use(handleNotes({ body: [] }))', ''].join('\n'),
+    'test/mocks/handlers/notes.js': "export const notes = [http.get('*/api/notes', () => HttpResponse.json([]))]\n",
+    'test/mocks/handlers/index.js': "export const handlers = [...notes, http.all('*/api/*', () => HttpResponse.json({}, { status: 501 }))]\n",
+  }
+  for (const [path, content] of Object.entries(files)) {
+    mkdirSync(dirname(join(dir, path)), { recursive: true })
+    writeFileSync(join(dir, path), content)
+  }
+
+  // When it is linted
+  const { status, stdout, stderr } = spawnSync('npx', ['-y', ESLINT, '--format', 'json', '.'], { cwd: dir, encoding: 'utf8' })
+
+  // Then lint fails on the two hand-written handlers alone, each naming the generated handler
+  assert.equal(status, 1, stderr)
+  const problems = JSON.parse(stdout).flatMap(({ filePath, messages }) => messages.map(({ line, message }) => ({ file: filePath.slice(dir.length + 1), line, message })))
+  assert.deepEqual(problems.map(({ file, line }) => `${file}:${line}`), ['src/notes.test.js:1', 'test/mocks/handlers/notes.js:1'])
+  for (const { message } of problems) assert.match(message, /handle<Operation>/)
+})
+
+test('setup asks a generating root to import the preset from the copy setup keeps, and to spread it after any other no-restricted-syntax', () => {
+  // Given a generating root importing the preset from a hand-made copy elsewhere, and one spreading it before a later no-restricted-syntax
+  const documents = ['../backend/openapi.json']
+  const elsewhere = GENERATING['eslint.config.js'].replace(`./${MSW_PRESET}`, './lint/eslint-msw.mjs')
+  const overridden = GENERATING['eslint.config.js'].replace('})]', "}), { files: ['**/*.test.ts'], rules: { 'no-restricted-syntax': ['error', 'WithStatement'] } }]")
+
+  // When each one's steps by hand are read
+  const [copied, later] = [elsewhere, overridden].map((config) => handOf({ ...GENERATING, 'eslint.config.js': config }, documents))
+
+  // Then the first is asked to import from the copy setup keeps, and the second to spread the preset last, each at the ESLint config
+  assert.deepEqual(copied.map(({ path }) => path), ['eslint.config.js'])
+  assert.ok(copied[0].todo.includes(`"./${MSW_PRESET}"`), copied[0].todo)
+  assert.deepEqual(later.map(({ path }) => path), ['eslint.config.js'])
+  assert.match(later[0].todo, /no-restricted-syntax[^]*last/)
+})
+
+test('a generating root on a legacy .eslintrc is asked to move to flat config first, and one on Prettier to leave the copy unformatted', () => {
+  // Given a generating root on a legacy .eslintrc.cjs, and one on Prettier whose .prettierignore leaves the copy out
+  const documents = ['../backend/openapi.json']
+  const { 'eslint.config.js': _, ...noFlat } = GENERATING
+  const pkg = JSON.parse(GENERATING['package.json'])
+  const prettier = { ...GENERATING, 'package.json': JSON.stringify({ ...pkg, devDependencies: { ...pkg.devDependencies, prettier: '3.6.2' } }), '.prettierignore': 'dist/\n' }
+
+  // When each one's steps by hand are read, and once the wizard's ignore is in
+  const legacy = handOf({ ...noFlat, '.eslintrc.cjs': 'module.exports = {}\n' }, documents)
+  const formatted = handOf(prettier, documents)
+  const ignored = handOf({ ...prettier, '.prettierignore': withClientFormatIgnored('dist/\n') }, documents)
+
+  // Then the legacy config is named with the move, the Prettier root is asked to ignore the copy, and once it does, nothing
+  assert.deepEqual(legacy.map(({ path }) => path), ['.eslintrc.cjs'])
+  assert.match(legacy[0].todo, /flat config[^]*eslint\.config\.js/)
+  assert.deepEqual(formatted, [{ path: '.prettierignore', todo: `leaves out ${MSW_PRESET}, the MSW lint preset setup copies in and keeps at the release's: add it, so Prettier never reformats the copy into drift.` }])
+  assert.deepEqual(ignored, [])
+})
+
+test('the wizard places the preset\'s import after a multi-line import, and a root with no package.json gets no copy', () => {
+  // Given an ESLint config whose last import spans lines, and a generating root with no package.json
+  const config = 'import js from "@eslint/js"\nimport {\n  defineConfig,\n  globalIgnores,\n} from "eslint/config"\n\nexport default defineConfig([\n  globalIgnores(["dist"]),\n])\n'
+  const { 'package.json': _, ...noManifest } = GENERATING
+
+  // When the preset is wired in, and the root's copies read
+  const wired = withMswBans(config)
+  const copies = pack.copies({ read: rootOf(noManifest), files: Object.keys(noManifest) })
+
+  // Then the import follows the whole multi-line import, and the manifest-less root gets nothing
+  assert.match(wired, /\} from "eslint\/config"\nimport \{ mswBans \} from "\.\/eslint\/msw-bans\.mjs"\n/)
+  assert.deepEqual(copies, [])
+})
+
+test('a later no-restricted-syntax that adds the preset\'s own selectors keeps the ban, and one that doesn\'t, or turns the rule off, is flagged', () => {
+  // Given a generating root whose later no-restricted-syntax adds mswRestrictedSyntax with the ban, one adding it without the ban, and one turning the rule off
+  const later = (list) => GENERATING['eslint.config.js'].replace('})]', `}), { files: ['**/*.test.ts'], rules: { 'no-restricted-syntax': ${list} } }]`).replace('import { mswBans }', 'import { mswBans, mswRestrictedSyntax }')
+  const configs = {
+    adds: later("['error', 'WithStatement', ...mswRestrictedSyntax({ generatedHandlers: true })]"),
+    addsWithout: later("['error', 'WithStatement', ...mswRestrictedSyntax()]"),
+    off: later("'off'"),
+  }
+
+  // When each one's steps by hand are read
+  const steps = Object.fromEntries(Object.entries(configs).map(([name, config]) => [name, handOf({ ...GENERATING, 'eslint.config.js': config }, ['../backend/openapi.json'])]))
+
+  // Then the first is asked for nothing, and the other two to spread the preset last, at the ESLint config
+  assert.deepEqual(steps.adds, [])
+  for (const each of [steps.addsWithout, steps.off]) {
+    assert.deepEqual(each.map(({ path }) => path), ['eslint.config.js'])
+    assert.match(each[0].todo, /no-restricted-syntax[^]*last/)
+  }
+})
+
+test('the ban counts only when the preset\'s own call turns generatedHandlers on, by value or by a const set to true', () => {
+  // Given configs turning it on literally, by shorthand of a const, by a const named otherwise, and ones setting it false, from a false const, or naming it only in a string, a comment or another object
+  const wired = (before, options) => `import { mswBans } from "./${MSW_PRESET}"\n${before}\nexport default [...mswBans(${options})]\n`
+  const passing = {
+    literal: wired('', '{ generatedHandlers: true }'),
+    shorthand: wired('const generatedHandlers = true', '{ generatedHandlers }'),
+    named: wired('const generating = true', '{ generatedHandlers: generating }'),
+  }
+  const failing = {
+    off: wired('', '{ generatedHandlers: false }'),
+    offConst: wired('const generatedHandlers = false', '{ generatedHandlers }'),
+    inString: wired('const note = "generatedHandlers: true"', '{ apiOrigin: note }'),
+    inComment: wired('// generatedHandlers: true', '{}'),
+    elsewhere: wired('const other = { generatedHandlers: true }', '{}'),
+  }
+
+  // When each one's steps by hand are read
+  const stepsOf = (configs) => Object.fromEntries(Object.entries(configs).map(([name, config]) => [name, handOf({ ...GENERATING, 'eslint.config.js': config }, ['../backend/openapi.json'])]))
+  const [passed, failed] = [stepsOf(passing), stepsOf(failing)]
+
+  // Then each passing one is asked for nothing, and each failing one to turn the ban on, at the ESLint config
+  assert.deepEqual(passed, { literal: [], shorthand: [], named: [] })
+  for (const [name, steps] of Object.entries(failed)) {
+    assert.deepEqual(steps.map(({ path }) => path), ['eslint.config.js'], name)
+    assert.match(steps[0].todo, /without generatedHandlers: true/, name)
+  }
+})
+
+test('the copy counts as left to setup when .prettierignore ignores it by any pattern Prettier honours, and Prettier is found in a workspace\'s top too', () => {
+  // Given a generating root on Prettier ignoring the copy by its folder, by an anchored path, by a glob, and with CRLF line ends
+  const pkg = JSON.parse(GENERATING['package.json'])
+  const onPrettier = { ...GENERATING, 'package.json': JSON.stringify({ ...pkg, devDependencies: { ...pkg.devDependencies, prettier: '3.6.2' } }) }
+  const ignoring = { folder: 'eslint/\n', anchored: '/eslint/msw-bans.mjs\n', glob: '**/msw-bans.mjs\n', crlf: 'dist/\r\neslint/msw-bans.mjs\r\n' }
+  // And a root in a workspace whose top, two folders up, declares Prettier, ignoring nothing, and one ignoring the copy from the top
+  const workspace = { ...GENERATING, '../../package.json': JSON.stringify({ devDependencies: { prettier: '3.6.2' } }) }
+
+  // When each one's steps by hand are read, and those of one un-ignoring the copy after its folder
+  const steps = Object.fromEntries(Object.entries(ignoring).map(([name, text]) => [name, handOf({ ...onPrettier, '.prettierignore': text }, ['../backend/openapi.json'])]))
+  const reIncluded = handOf({ ...onPrettier, '.prettierignore': 'eslint/*\n!eslint/msw-bans.mjs\n' }, ['../backend/openapi.json'])
+  const inWorkspace = handOf(workspace, ['../backend/openapi.json'], 'apps/web')
+  const ignoredAtTop = handOf({ ...workspace, '../../.prettierignore': 'apps/web/eslint/\n' }, ['../backend/openapi.json'], 'apps/web')
+
+  // Then each ignoring one is asked for nothing, and the re-included one and the workspace's root without an ignore are asked to ignore the copy
+  assert.deepEqual(steps, { folder: [], anchored: [], glob: [], crlf: [] })
+  assert.deepEqual(reIncluded.map(({ path }) => path), ['.prettierignore'])
+  assert.deepEqual(inWorkspace.map(({ path }) => path), ['.prettierignore'])
+  assert.deepEqual(ignoredAtTop, [])
+})
+
+test('the wizard\'s edit reads code, not comments, keeps CRLF line ends, and names the edit by hand for a config it can\'t place the spread in', () => {
+  // Given shadcn's config naming mswBans( in a comment, the same config with CRLF line ends, and one ending in a comment
+  const commented = SHADCN_ESLINT.replace('export default', '// mswBans() goes last, below\nexport default')
+  const crlf = SHADCN_ESLINT.replace(/\n/g, '\r\n')
+  const trailing = SHADCN_ESLINT.replace(/\]\)\n$/, ']) // the app\'s lint\n')
+
+  // When the preset is wired into each
+  const [wiredCommented, wiredCrlf, wiredTrailing] = [commented, crlf, trailing].map((text) => withMswBans(text))
+
+  // Then the commented one still gets it, once, the CRLF one keeps CRLF throughout, and the trailing comment stays
+  assert.match(wiredCommented, /\.\.\.mswBans\(\{ generatedHandlers: true \}\),\n\]\)\n$/)
+  assert.equal(withMswBans(wiredCommented), wiredCommented)
+  assert.equal(wiredCrlf, withMswBans(SHADCN_ESLINT).replace(/\n/g, '\r\n'))
+  assert.match(wiredTrailing, /\.\.\.mswBans\(\{ generatedHandlers: true \}\),\n\]\) \/\/ the app's lint\n$/)
+  // And an object export is refused with the exact import and spread to add by hand
+  assert.throws(() => withMswBans('export default { rules: {} }\n'), (error) => error.message.includes(`import { mswBans } from "./${MSW_PRESET}"`) && error.message.includes('...mswBans({ generatedHandlers: true })'))
+})
+
+test('a root that no longer generates its MSW handlers, holding the copy setup made, has it named as retired, and one without the copy has nothing', () => {
+  // Given a root whose Hey API config dropped the msw plugin, with the copy, and one without it
+  const without = { ...GENERATING, 'openapi-ts.config.ts': GENERATING['openapi-ts.config.ts'].replace(/^\s*"msw",\n/m, '') }
+  const withCopy = { ...without, [MSW_PRESET]: '// the preset\n' }
+
+  // When each root's copies are read
+  const [stale, none] = [withCopy, without].map((files) => pack.copies({ read: rootOf(files), files: Object.keys(files) }))
+
+  // Then the first names the copy as retired, saying why, and the second names nothing
+  assert.equal(stale.length, 1)
+  assert.equal(stale[0].path, MSW_PRESET)
+  assert.match(stale[0].retired, /no MSW handlers/)
+  assert.deepEqual(none, [])
 })

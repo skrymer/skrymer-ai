@@ -47,8 +47,9 @@ import { committed } from './regeneration.mjs'
 
 const PLUGIN_ROOT = join(dirname(fileURLToPath(import.meta.url)), '..')
 const MARKETPLACE = 'skrymer-ai'
+const CORE_VERSION = JSON.parse(readFileSync(join(PLUGIN_ROOT, '.claude-plugin', 'plugin.json'), 'utf8')).version
 // The marketplace at the release this core ships in, so every refresh stays on what was released (#218).
-const RELEASE = `v${JSON.parse(readFileSync(join(PLUGIN_ROOT, '.claude-plugin', 'plugin.json'), 'utf8')).version}`
+const RELEASE = `v${CORE_VERSION}`
 const MARKETPLACE_SOURCE = { source: 'github', repo: 'skrymer/skrymer-ai', ref: RELEASE }
 const SETTINGS_PATH = join('.claude', 'settings.json')
 
@@ -314,6 +315,9 @@ function migrationScaffolds(projectDir, files, stacks, packs, hand) {
   return planned
 }
 
+/** The names directly in [root], from the project's [files]. */
+const namesIn = (files, root) => files.filter((file) => dirname(file) === (root || '.')).map((file) => basename(file))
+
 /** [steps], each `{ path, todo }` with its path from [root], with their paths from the project. */
 const rooted = (root, steps = []) => steps.map(({ path, todo }) => ({ path: join(root, path), todo }))
 
@@ -324,7 +328,8 @@ const rooted = (root, steps = []) => steps.map(({ path, todo }) => ({ path: join
  * `mutation`, its mutation engine, or null when the sign-off runs no mutation gate. So a step a
  * project's own commands make moot isn't asked for. It gets `documents` too: the OpenAPI documents
  * other roots commit, where their pack's `openapi` says, each a path from the root, for a frontend
- * that generates its client from one (ADR 0040). A file the pack can't parse stops the run, named.
+ * that generates its client from one (ADR 0040), and `root`, the root's path from the project's top,
+ * so it can read the folders above it up to there. A file the pack can't parse stops the run, named.
  */
 function packHand(projectDir, files, stacks, packs, config, hand) {
   const mutates = config?.signOff.gates.includes('mutation')
@@ -337,17 +342,60 @@ function packHand(projectDir, files, stacks, packs, config, hand) {
     if (!steps) continue
     for (const root of roots) {
       const at = (entries) => entries?.find((entry) => entry.pack === pack && entry.root === root)
-      const names = files.filter((file) => dirname(file) === (root || '.')).map((file) => basename(file))
+      const names = namesIn(files, root)
       const check = at(config?.check)?.run ?? []
       const mutation = (mutates && at(config?.mutation)) || null
       try {
         const documents = committed.filter((other) => other.root !== root).map(({ path }) => relative(root || '.', path))
-        hand.push(...rooted(root, steps({ read: readIn(join(projectDir, root)), files: names, check, mutation, documents })))
+        hand.push(...rooted(root, steps({ read: readIn(join(projectDir, root)), files: names, check, mutation, documents, root })))
       } catch (error) {
         if (error instanceof SyntaxError) throw new SetupError(`${join(root, error.message)} Fix it, then run setup again.`)
         throw error
       }
     }
+  }
+}
+
+/**
+ * For each root of the listed [stacks], the files its pack's `copies` names there, each another pack's
+ * file (`{ path, from: { pack, path } }`), by their paths from the project, with that file's content.
+ * Setup owns a copy: it writes it, and rewrites it to the release's, so check reports a copy that
+ * differs as drift (ADR 0044). Only a pack at core's own version is the release's: one at another
+ * version, or not installed beside core, is named by hand, and the copy left as it is, so an older
+ * pack never rewrites a newer copy. A copy the pack marks `retired`, saying why, is named by hand for
+ * deleting where the project holds it; setup deletes nothing (ADR 0021).
+ */
+function packCopies(projectDir, files, stacks, packs, hand) {
+  const planned = {}
+  for (const { pack, roots } of stacks) {
+    const copies = packs.find(({ name }) => name === pack)?.fragment.copies
+    if (!copies) continue
+    for (const root of roots) {
+      for (const { path, from, retired } of copies({ read: readIn(join(projectDir, root)), files: namesIn(files, root) })) {
+        const at = join(root, path)
+        const source = packs.find(({ name }) => name === from.pack)
+        const version = source && pluginVersion(source.dir)
+        if (retired) {
+          if (files.includes(at)) hand.push({ path: at, todo: `is the ${from.pack} pack's ${from.path}, which setup copied in, but ${retired}: delete it, and its import.` })
+        } else if (!source) {
+          hand.push({ path: at, todo: `is the ${from.pack} pack's ${from.path}, which setup copies in, but that pack isn't installed beside core. Install it, then run /core:setup again.` })
+        } else if (version !== CORE_VERSION) {
+          hand.push({ path: at, todo: `is the ${from.pack} pack's ${from.path}, which setup copies in and keeps at the release's, but ${from.pack} ${version ?? 'of no version'} differs from core ${CORE_VERSION}, so setup left the copy as it is: update the plugins to one release, then run /core:setup again.` })
+        } else {
+          planned[at] = readFileSync(join(source.dir, from.path), 'utf8')
+        }
+      }
+    }
+  }
+  return planned
+}
+
+/** The version the plugin at [dir] declares in its manifest, or null where it can't be read. */
+function pluginVersion(dir) {
+  try {
+    return JSON.parse(readFileSync(join(dir, '.claude-plugin', 'plugin.json'), 'utf8')).version ?? null
+  } catch {
+    return null
   }
 }
 
@@ -1558,6 +1606,7 @@ async function plan(projectDir) {
   hand.push(...archTests.hand)
   const migrationFiles = migrationScaffolds(projectDir, files, listed, packs, hand)
   packHand(projectDir, files, listed, packs, config, hand)
+  const copies = packCopies(projectDir, files, listed, packs, hand)
   // Each containerised root's CI job builds its image after its check, so a broken Dockerfile fails
   // the build before a deploy finds it; it pushes none. BuildKit, which the Dockerfiles' cache mounts
   // need, is Docker Engine's default builder (https://docs.docker.com/build/buildkit/).
@@ -1592,6 +1641,8 @@ async function plan(projectDir) {
     }),
     ...Object.fromEntries(archTests.tests.map(({ path, content }) => [path, (before) => before ?? content])),
     ...Object.fromEntries(Object.entries(migrationFiles).map(([path, content]) => [path, (before) => before ?? content])),
+    // A copy of a pack's file is setup's own, kept at the release's.
+    ...Object.fromEntries(Object.entries(copies).map(([path, content]) => [path, () => content])),
     ...Object.fromEntries(Object.entries(containerFiles).map(([path, content]) => [path, (before) => before ?? content])),
     ...loop.targets,
     [place.hook]: (before) => hook(before, lint, place),
