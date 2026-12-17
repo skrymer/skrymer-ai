@@ -1395,7 +1395,7 @@ test('a local API asked to serve no MCP keeps the example\'s REST endpoint, with
   assert.ok(files['src/test/kotlin/dev/skrymer/myshop/greeting/api/GreetingControllerTest.kt'])
 })
 
-test('a backend asking for no local API serves no MCP', () => {
+test('a backend asking for no local API serves no MCP, and starts from the example\'s REST endpoint', () => {
   // Given a backend on SQLite with no local API, as any stack but the desktop's builds it
   const steps = pack.create.steps({ name: 'shop', database: 'sqlite', group: 'dev.skrymer' })
 
@@ -1403,11 +1403,41 @@ test('a backend asking for no local API serves no MCP', () => {
   const build = steps.filter((step) => step.edit === 'build.gradle.kts').reduce((text, step) => step.change(text), SQLITE_BUILD)
   const properties = steps.filter((step) => step.edit === 'src/main/resources/application.properties').reduce((text, step) => step.change(text), 'spring.application.name=shop\n')
 
-  // Then neither Spring AI nor the example is added
+  // Then Spring AI is not added, and nothing about MCP is written
   assert.doesNotMatch(build, /spring-ai/)
   assert.doesNotMatch(properties, /spring\.ai\./)
-  assert.deepEqual(steps.filter((step) => /greeting|Mcp/.test(step.write ?? '')), [])
+  assert.deepEqual(steps.filter((step) => /Mcp|GreetingTools/.test(step.write ?? '')), [])
+  // And the example's REST endpoint, its service and pure domain are written, tested, so the OpenAPI document and a frontend's client start with an operation
+  const main = 'src/main/kotlin/dev/skrymer/shop/greeting'
+  const tests = 'src/test/kotlin/dev/skrymer/shop/greeting'
+  assert.deepEqual(steps.filter((step) => /greeting/.test(step.write ?? '')).map((step) => step.write).sort(), [`${main}/api/GreetingController.kt`, `${main}/domain/Greeting.kt`, `${main}/service/Greetings.kt`, `${tests}/api/GreetingControllerTest.kt`, `${tests}/domain/GreetingTest.kt`])
 })
+
+for (const [database, localApi] of [['postgres'], ['mongodb'], ['sqlite'], ['sqlite', LOCAL_API], ['embedded-postgres', LOCAL_API]]) {
+  test(`the example endpoint's test boots the app as its other tests do on ${database}${localApi ? ', through the local API' : ''}`, () => {
+    // Given answers for a backend on the database, a desktop stack's with its local API
+    const steps = pack.create.steps({ name: 'shop', database, group: 'dev.skrymer', localApi })
+
+    // When the wizard plans the endpoint's test
+    const test = steps.find((step) => step.write === 'src/test/kotlin/dev/skrymer/shop/greeting/api/GreetingControllerTest.kt')?.content()
+
+    // Then it sits in the example's api package and asks the endpoint for a named greeting and for the world's
+    assert.ok(test, steps.map(({ write }) => write).filter(Boolean).join('\n'))
+    assert.match(test, /^package dev\.skrymer\.shop\.greeting\.api\n/)
+    assert.match(test, /\.uri\("\/api\/greetings"\)\.param\("name", "Ada"\)/)
+    assert.match(test, /\{"message":"Hello, world!"\}/)
+    // And it starts the context the OpenAPI document's test starts, by the same annotations, so the two share it
+    const annotations = (text) => text.match(/^@[^]*?(?=^class )/m)[0].split('\n').filter((line) => line.startsWith('@') && !line.startsWith('@EnabledIf'))
+    const document = steps.find((step) => step.write?.endsWith('/OpenApiDocumentTest.kt')).content()
+    assert.deepEqual(annotations(test), annotations(document))
+    // And a container's configuration is imported from the app's package, and only a local API's caller goes through localCaller
+    assert.equal(/^import dev\.skrymer\.shop\.TestcontainersConfiguration$/m.test(test), !localApi && !['sqlite', 'embedded-postgres'].includes(database))
+    assert.equal(/^import dev\.skrymer\.shop\.localapi\.localCaller$/m.test(test), Boolean(localApi))
+    assert.equal((test.match(/\.with\(localCaller\(\)\)/g) ?? []).length, localApi ? 2 : 0)
+    // And no line passes detekt's 120
+    assert.deepEqual(test.split('\n').filter((line) => line.length > 120), [])
+  })
+}
 
 test('a local API on a database in a container is refused, since a desktop app runs its database itself', () => {
   // Given answers for a backend on PostgreSQL's service asking for a local API

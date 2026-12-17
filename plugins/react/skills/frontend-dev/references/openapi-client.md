@@ -10,9 +10,11 @@ through the generated handlers.
 ## Setup
 
 The wizard installs the pins, writes the config, the script and the ignores, and generates the
-client for a frontend it scaffolds beside a REST backend; the provider and the tests' base URL
-below are added with the first screen that fetches. Setup names each as a step by hand for a react
-root beside a backend's document, set up some other way. Install each
+client for a frontend it scaffolds beside a REST backend. It also writes the starter screen, a
+`greeting` feature asking for the backend's example endpoint, `GET /api/greetings`, through
+`greetOptions`, with the provider, the tests' base URL, the `problem` helper and the baseline
+below. Setup names each as a step by hand for a react root beside a backend's document, set up
+some other way. Install each
 package at its exact version. Hey API is pre-1.0 and asks for an exact pin, so an upgrade is a
 deliberate change that reruns the type check. The fetch client is bundled in it, so
 `@hey-api/client-fetch` is no dependency.
@@ -159,9 +161,11 @@ and `<operationId>Mock`; what 0.99.0 generates is `handle<Operation>` and `creat
 - **Never set `responseFallback: "passthrough"`.** A handler with no body would then let its
   request through, to the baseline's catch-all, which answers 501, or, in a setup without one, to
   the real network: either way the test fails far from the handler that caused it.
-- **A document without operations.** For one, as a new backend's is, 0.99.0 writes `msw.gen.ts`
-  with unused locals, which `noUnusedLocals` fails. The wizard's `tsconfig.app.json` excludes the
-  file (`"exclude": ["src/api/generated/msw.gen.ts"]`), and a file a test imports is checked anyway.
+- **A document without operations.** For one, 0.99.0 writes `msw.gen.ts` with unused locals, which
+  `noUnusedLocals` fails. Every backend the wizard builds serves the example endpoint, so its document
+  has an operation from the start. A backend set up by hand with none yet: exclude the file in
+  `tsconfig.app.json` (`"exclude": ["src/api/generated/msw.gen.ts"]`) until its first endpoint, and a
+  file a test imports is checked anyway.
 
 The baseline, the helper, and the Notes tests that answer through them:
 

@@ -28,9 +28,11 @@
  * the steps either picks once, so the clone's Gradle runs aren't repeated; a failure still names
  * whose it is. setup's check runs again after both.
  *
- * A scaffold file's `walk` (`{ "issue": 1, "menu": "api-key", "window": "app://api-key/", "clicks":
- * ["Generate", "Regenerate"] }`) walks the desktop app last, as `/desktop:verify` does (ADR 0041):
- * it opens the real app through the desktop pack's verify engine, clicks the menu item of that id,
+ * A scaffold file's `walk` (`{ "issue": 1, "sees": [{ "window": "app://app/", "text": "Hello, world!" }],
+ * "menu": "api-key", "window": "app://api-key/", "clicks": ["Generate", "Regenerate"] }`) walks the
+ * desktop app last, as `/desktop:verify` does (ADR 0041): it opens the real app through the desktop
+ * pack's verify engine, waits for each window `sees` names to show its text, as the starter screen
+ * shows the greeting the real backend answers, clicks the menu item of that id,
  * selects the window at that URL, clicks each button in turn from a fresh snapshot, screenshots it,
  * fails on any Content Security Policy violation since launch, records the issue's one AC as a pass
  * and checks the results against a stand-in gh, then closes the app.
@@ -45,11 +47,11 @@
 import { spawn } from 'node:child_process'
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
-import { basename, dirname, join, resolve } from 'node:path'
+import { basename, dirname, join, posix, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { RECORDED } from '../plugins/core/scripts/architecture-adr.mjs'
 import { DIAGRAMS_DOC } from '../plugins/core/scripts/architecture-doc.mjs'
-import { loadConfig, loadPack, packDir, readIn } from '../plugins/core/scripts/config.mjs'
+import { insideRoot, loadConfig, loadPack, packDir, readIn } from '../plugins/core/scripts/config.mjs'
 import { MACHINE_HEADING } from '../plugins/core/scripts/machine.mjs'
 import { committed } from '../plugins/core/scripts/regeneration.mjs'
 import { TOOLCHAINS } from '../plugins/core/scripts/toolchains.mjs'
@@ -162,6 +164,7 @@ const scalarValue = (text) => (text.startsWith('"') ? JSON.parse(text) : text)
  * [ci], the `run` steps its `ci` takes before them (`before`) and its `ciAfter` after them (`after`),
  * as its toolchain runs them; none otherwise. [fragment], when given, is [pack]'s, already loaded;
  * [ownCheck], whether the project names the root's check, which the pack's `ciAfter` regenerates around.
+ * With the root's toolchain (`chain`), when it is CI's and its pack names one.
  */
 async function stepsFor(pack, root, projectDir, { ci = Boolean(process.env.CI), fragment: loaded, ownCheck = false } = {}) {
   if (!ci) return { before: [], after: [] }
@@ -169,7 +172,7 @@ async function stepsFor(pack, root, projectDir, { ci = Boolean(process.env.CI), 
   const chain = TOOLCHAINS[fragment.toolchain]?.at(root, join(projectDir, root), projectDir)
   const read = readIn(join(projectDir, root))
   const runs = (steps = []) => steps.filter((step) => Array.isArray(step.run)).map((step) => (chain ? chain.command(step.run) : step.run))
-  return { before: runs(fragment.ci?.(root, read)), after: runs(fragment.ciAfter?.(root, read, { committed, ownCheck })) }
+  return { before: runs(fragment.ci?.(root, read)), after: runs(fragment.ciAfter?.(root, read, { committed, ownCheck })), chain }
 }
 
 /**
@@ -200,18 +203,18 @@ export const nextMigration = (pack, dir) => {
 
 /**
  * Each root in [config], of the project in [dir], whose pack one of [picks] wants, given its fragment,
- * with the fragment and every step of its CI job and check (`all`), as a push runs them on a fresh
- * checkout. Worked out once for every change the scaffold check makes, so each change's picks share
+ * with the fragment, its toolchain (`chain`), its check (`commands`), the files it reads, and every
+ * step of its CI job and check (`all`), as a push runs them on a fresh checkout. Worked out once for every change the scaffold check makes, so each change's picks share
  * the same step arrays.
  */
 async function rootSteps(config, dir, picks) {
   const roots = []
-  for (const { pack, root, run: commands, own } of config.check) {
+  for (const { pack, root, run: commands, reads = [], own } of config.check) {
     const fragment = await loadPack(packDir(PLUGIN_ROOT, pack))
     if (!picks.some((pick) => pick(fragment))) continue
     // CI's own steps run in the clone with or without CI set: they are what a push runs on a fresh checkout.
-    const { before, after } = await stepsFor(pack, root, dir, { ci: true, fragment, ownCheck: Boolean(own) })
-    roots.push({ pack, root, fragment, all: [...before, ...commands, ...after] })
+    const { before, after, chain } = await stepsFor(pack, root, dir, { ci: true, fragment, ownCheck: Boolean(own) })
+    roots.push({ pack, root, fragment, chain, commands, reads, all: [...before, ...commands, ...after] })
   }
   return roots
 }
@@ -277,6 +280,9 @@ const migrationPick = (migration) => (fragment) => migrationDir(fragment) && mig
 /** What an endpoint regenerates, for a pack recording an OpenAPI document. */
 const endpointPick = ({ openapi }) => openapi && { generate: openapi.regenerate, generated: openapi.document }
 
+/** Whether a pack, given its fragment, generates an API client from a root's OpenAPI document. */
+const clientPick = ({ openapiClient }) => Boolean(openapiClient)
+
 /**
  * Adds [migration]'s SQL as the next versioned migration of each of [all], the roots, whose CI job or
  * check regenerates or compares the generated folder (a root on MongoDB, or with no database, has
@@ -301,8 +307,9 @@ async function addMigration(migration, all, dir, stacks) {
 /**
  * Adds [endpoint]'s controller to each of [all], the roots, whose pack records an OpenAPI document
  * (`openapi`) that its CI job or check regenerates or compares, regenerates the document as the pack
- * records, and fails unless it describes [endpoint]'s path. The paths to commit and those roots, or
- * the annotations of what failed.
+ * records, and fails unless it describes [endpoint]'s path; then regenerates each client of [config]'s
+ * roots generated from a changed document, and runs that root's check (see `regenerateClients`). The
+ * paths to commit and those roots, or the annotations of what failed.
  */
 async function addEndpoint(endpoint, all, dir, stacks) {
   const roots = generatingRoots(all, endpointPick)
@@ -319,7 +326,45 @@ async function addEndpoint(endpoint, all, dir, stacks) {
     if (!existsSync(document) || !readFileSync(document, 'utf8').includes(endpoint.expect)) return { failures: [annotation(stacks, named, `${generation.generated} does not describe ${endpoint.expect}`)] }
     staged.push(join(root, endpoint.file), join(root, generation.generated))
   }
-  return { staged, roots, what: 'an endpoint', step: 'the endpoint' }
+  const documents = roots.map(({ root, generation }) => posix.join(root || '.', generation.generated))
+  const consumed = await regenerateClients(documents, all, dir, stacks)
+  if (consumed.failures) return consumed
+  return { staged: [...staged, ...consumed.staged], roots: [...roots, ...consumed.roots], what: 'an endpoint', step: 'the endpoint' }
+}
+
+/**
+ * Regenerates the API client of each of [all], the roots of the project in [dir], whose check reads
+ * one of [documents] and whose pack generates a client from it (`openapiClient`), through the root's
+ * toolchain, then runs the root's check on it, so a contract change runs through to the frontend's
+ * type check and tests, as a developer's next check would. The clients to commit and those roots,
+ * each with what the fresh clone runs in it as CI's job would: the install, then the steps of its CI
+ * job and check that regenerate or compare the client. Or the annotations of what failed.
+ */
+async function regenerateClients(documents, all, dir, stacks) {
+  const staged = []
+  const roots = []
+  for (const each of all) {
+    const { pack, root, fragment, chain, commands, reads } = each
+    const client = fragment.openapiClient
+    if (!client || !reads.some((path) => documents.includes(path))) continue
+    const where = join(dir, root)
+    const named = `${pack} in ${root || '.'}`
+    const output = client.output(readIn(where))
+    // The root itself is no client folder: staging it would commit the whole root as the client.
+    if (!insideRoot(output) || posix.normalize(output) === '.') return { failures: [annotation(stacks, named, `the API client's output, ${output}, is no folder inside the root`)] }
+    const regenerate = chain ? chain.command(client.regenerate) : client.regenerate
+    for (const command of [regenerate, ...commands]) {
+      process.stdout.write(`\n▶ ${named}: ${command.join(' ')}\n`)
+      if ((await run(command, where)).status !== 0) return { failures: [annotation(stacks, named, `${command.join(' ')} failed`)] }
+    }
+    staged.push(join(root, output))
+    // A CI step's run is a shell line, so it runs through a shell, as given.
+    const install = (chain?.ci({ cache: false }) ?? []).filter((step) => typeof step.run === 'string').map((step) => ['sh', '-c', step.run])
+    const steps = [...install, ...generationSteps(each.all, { generate: regenerate, generated: output })]
+    // The clone keeps a root's steps in the order of `all`, so the install, which CI's job runs first, leads it.
+    roots.push({ ...each, steps, all: [...install, ...each.all] })
+  }
+  return { staged, roots }
 }
 
 /**
@@ -330,7 +375,7 @@ async function addEndpoint(endpoint, all, dir, stacks) {
  */
 async function checkChanges({ migration, endpoint }, config, dir, stacks) {
   const changes = []
-  const all = await rootSteps(config, dir, [...(migration ? [migrationPick(migration)] : []), ...(endpoint ? [endpointPick] : [])])
+  const all = await rootSteps(config, dir, [...(migration ? [migrationPick(migration)] : []), ...(endpoint ? [endpointPick, clientPick] : [])])
   for (const [given, add] of [[migration, addMigration], [endpoint, addEndpoint]]) {
     if (!given) continue
     const change = await add(given, all, dir, stacks)
@@ -347,7 +392,7 @@ export const buttonRef = (snapshot, label) => new RegExp(`button "${label.replac
 /** The index playwright-cli's [tabList] gives the tab at [url], or null. */
 export const tabIndex = (tabList, url) => new RegExp(`^- (\\d+): .*\\]\\(${url.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}\\)$`, 'm').exec(tabList)?.[1] ?? null
 
-/** How long the walk waits for a window to open or a button to show. */
+/** How long the walk waits for a window to open or a text or a button to show; SKRYMER_AI_WALK_WAIT_MS sets another. */
 const WALK_WAIT_MS = 30_000
 
 /**
@@ -373,18 +418,32 @@ export async function walkApp(walk, projectDir, stacks) {
       process.stdout.write(`\n▶ the walk: playwright-cli ${args.join(' ')}\n`)
       return capture(['env', 'NO_UPDATE_NOTIFIER=1', ...drive.split(' '), ...args], projectDir)
     }
-    const menu = await engine(['app', 'menu', walk.menu])
-    if (menu.status !== 0) return fail(`menu ${walk.menu}`, menu.output.trim().split('\n').at(-1))
-    // A window opens and a button shows when the app gets there, so each is asked for until it does.
+    // A window opens, and a text or a button shows, when the app gets there, so each is asked for until it does.
+    // A setting that is no positive number would never time out, or never wait, so it falls back.
+    const set = Number(process.env.SKRYMER_AI_WALK_WAIT_MS)
+    const wait = Number.isFinite(set) && set > 0 ? set : WALK_WAIT_MS
     const until = async (find) => {
-      for (const deadline = Date.now() + WALK_WAIT_MS; ; await new Promise((resolve) => setTimeout(resolve, 500))) {
+      for (const deadline = Date.now() + wait; ; await new Promise((resolve) => setTimeout(resolve, 500))) {
         const found = await find()
         if (found !== null || Date.now() > deadline) return found
       }
     }
-    const tab = await until(async () => tabIndex((await cli(['tab-list'])).output, walk.window))
-    if (tab === null) return fail('tab-list', `no window shows ${walk.window}`)
-    if ((await cli(['tab-select', tab])).status !== 0) return fail('tab-select', `${walk.window} could not be selected`)
+    // The annotation of selecting the window at [url], or null once it is selected.
+    const select = async (url) => {
+      const tab = await until(async () => tabIndex((await cli(['tab-list'])).output, url))
+      if (tab === null) return fail('tab-list', `no window shows ${url}`)
+      return (await cli(['tab-select', tab])).status === 0 ? null : fail('tab-select', `${url} could not be selected`)
+    }
+    // Each text the walk sees first, such as the starter screen's greeting, which the backend answers.
+    for (const { window, text } of walk.sees ?? []) {
+      const failed = await select(window)
+      if (failed) return failed
+      if (!(await until(async () => ((await cli(['snapshot'])).output.includes(text) ? true : null)))) return fail('snapshot', `"${text}" never showed in ${window}`)
+    }
+    const menu = await engine(['app', 'menu', walk.menu])
+    if (menu.status !== 0) return fail(`menu ${walk.menu}`, menu.output.trim().split('\n').at(-1))
+    const selected = await select(walk.window)
+    if (selected) return selected
     for (const label of walk.clicks) {
       const ref = await until(async () => buttonRef((await cli(['snapshot'])).output, label))
       if (!ref) return fail('snapshot', `no button "${label}" in ${walk.window}`)

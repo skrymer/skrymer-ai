@@ -3,7 +3,7 @@ import assert from 'node:assert/strict'
 import { mkdirSync, writeFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
-import { isTddGated, loadConfig, PROTOTYPE } from './config.mjs'
+import { insideRoot, isTddGated, loadConfig, PROTOTYPE } from './config.mjs'
 import { ENGINES } from './engines.mjs'
 import { MARKETPLACE_PACKS } from './marketplace-packs.mjs'
 import { tempDir } from './temp-dir.mjs'
@@ -1330,4 +1330,15 @@ test('a stack test command without {test} is an error showing the shape', async 
   assert.deepEqual(result, {
     errors: ["stacks.react.test: expected a command as a list of words, one holding {test} (the name) or {testPattern} (a regex matching it alone), such as ['pnpm', 'exec', 'vitest', 'run', '-t', '{testPattern}']."],
   })
+})
+
+test('a relative path is inside its root unless it climbs out of it or is absolute', () => {
+  // Given paths that stay in the root, the root itself among them, and paths leaving it
+  const inside = ['src/api', '.', 'src/../api', '..a/b']
+  const outside = ['..', '../shared', 'src/../..', '/etc/passwd']
+
+  // When each is judged
+  // Then the first stay inside and the rest don't
+  assert.deepEqual(inside.map(insideRoot), [true, true, true, true])
+  assert.deepEqual(outside.map(insideRoot), [false, false, false, false])
 })
