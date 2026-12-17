@@ -10,21 +10,37 @@ passed. `verify.mjs` is the skill's one entrypoint, as in [SKILL.md](../SKILL.md
    changes nothing. On changed code it drops the walk-through's rows, which no longer stand.
    Then **bring the stack up**, if the walk-through has taken it down: `verify.mjs stack up`.
    Note the URL it prints.
-2. **Spawn the tester** (`subagent_type: core:break-it-tester`) with this brief, every slot
-   filled:
+2. **Spawn the tester** (`subagent_type: core:break-it-tester`) with the brief the renderer
+   prints, every slot filled. Each slot's text goes into a file of its own, written with the
+   Write tool into a fresh directory under the system's temp dir, never with `echo`, `printf` or
+   a heredoc: a slot holds free text, backticks and `$` among it (a STOP quotes commands), and
+   the shell would run them. Then render it from the project root, each file named in single
+   quotes:
 
    ```
-   Repo: <absolute path> (<a git worktree | the main checkout>; stay in it).
-   The change: cd <path> && git diff <base> <commit>
-   What it does: <one or two sentences in the code's own terms; description, never assessment>
-   The issue: gh issue view <n> --comments | <the local issue file>
-   Stack config: the stacks entry for <root> in .claude/skrymer-ai.config.mjs
-   Verify: node <absolute path to verify.mjs>; run from the project root
-   Dev server: <the URL stack up printed>. Targets: <each target and its size>
-   Driving: <absolute path to driving.md, beside this file>
-   Heuristics: <absolute path to heuristics.md>; inputs: <absolute path to probing.md>
-   Claims: <each CLAIM row of the sign-off's pack file, as "It is claimed that X. Test that.", attributed to nobody | none, run standalone>
+   verify.mjs brief break-it-tester --slot-file what='<file>' --slot-file issue='<file>' \
+     --slot-file stack='<file>' --slot-file verify='<file>' --slot-file app='<file>' \
+     --slot-file targets='<file>' --slot-file driving='<file>' --slot-file heuristics='<file>' \
+     --slot-file inputs='<file>' --slot-file claims='<file>'
    ```
+
+   | Slot | Its file holds |
+   | --- | --- |
+   | `what` | One or two sentences in the code's own terms: description, never assessment |
+   | `issue` | `gh issue view <n> --comments`, or the local issue file |
+   | `stack` | `the stacks entry for <root> in .claude/skrymer-ai.config.mjs` |
+   | `verify` | `node <absolute path to verify.mjs>; run from the project root` |
+   | `app` | The URL `stack up` printed |
+   | `targets` | Each target and its size |
+   | `driving`, `heuristics`, `inputs` | The absolute path to driving.md, heuristics.md and probing.md, beside this file |
+   | `claims` | Each CLAIM row of the sign-off's pack file, as "It is claimed that X. Test that.", attributed to nobody; `none`, run standalone |
+
+   It fills the repo, the base, the commit and the diff from the branch; in a repo with no
+   origin, add `--base <ref>`, the base the user names. Send its output as the tester's prompt
+   **exactly as printed**: never retyped, trimmed or added to. The sign-off checks the tester's
+   transcript (`transcript.mjs check <transcript> break-it-tester`), which compares the brief it
+   was sent with the one rendered, byte for byte. A re-run takes `--label 2`, `3` and on, and
+   its check the same label.
 
    Its contract (the charter form, the heuristic families, the report) is in its definition.
    Add nothing that says what passed or what the change is for. A claim names the kind of

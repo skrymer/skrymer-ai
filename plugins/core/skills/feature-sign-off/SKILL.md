@@ -148,7 +148,10 @@ Run only the selected ones, in this order. Act on what each surfaces before star
    this pass owes, re-read against the code as it now ships. When the walk-through's results are
    recorded, run the same verify skill with `--explore <issue>`: it spawns the **break-it tester**
    (`core:break-it-tester`) fresh, without the walk-through's results, to drive charters beyond
-   the ACs, and `check --explore` holds every charter to a row. Rule each charter `fail` one of
+   the ACs, and `check --explore` holds every charter to a row. It launches after the resolutions
+   pass checked the other transcripts, so check its own before reading its charters:
+   `transcript.mjs check <transcript> break-it-tester [--label <n>]`, and re-run a rejected
+   tester, briefed as rendered. Rule each charter `fail` one of
    two ways. A bug in the diff is fixed red-first, like any finding. Behaviour no AC defines goes
    to the user, stopping the sign-off, and their decision is written into the issue as an AC in
    their words, the route an UNSOUND ledger row takes, before the sign-off continues. Then spawn

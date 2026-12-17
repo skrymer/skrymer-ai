@@ -1218,6 +1218,8 @@ test('the theme provider pauses transitions through a class, not an injected sty
   assert.match(once, /document\.documentElement\.classList\.add\("theme-switching"\)/)
   assert.match(once, /document\.documentElement\.classList\.remove\("theme-switching"\)/)
   assert.ok(once.includes('function isEditableTarget'), 'the rest of the file is kept')
+  const [before, after] = SHADCN_THEME_PROVIDER.split(/function disableTransitionsTemporarily\(\) \{\n[\s\S]*?\n\}/)
+  assert.ok(once.startsWith(before) && once.endsWith(after), 'the text around the function is kept as it was')
   assert.equal(twice, once)
 })
 
@@ -1279,4 +1281,119 @@ test('beside a document, the scaffold writes every file under create/api/, in pl
     assert.equal(written(path).length, 1, path)
     assert.equal(written(path)[0].content(), readFileSync(join(folder, path), 'utf8'), path)
   }
+})
+
+const TESTED = { 'package.json': JSON.stringify({ scripts: { test: 'vitest run' } }) }
+/** The CSP each case of a root is under, as the provider step says it. */
+const UNDER = {
+  none: "no policy this root sets is one, so nothing blocks it yet; change it before the app is served under such a policy, as a desktop shell serves its renderer.",
+  page: "this root's index.html sets such a policy, so the browser blocks it on every theme change.",
+  desktop: "the desktop shell beside this root, ../desktop, serves it under such a policy: its CSP reports a violation on startup, so the desktop verify fails every walk.",
+}
+const providerTodo = (under) =>
+  `injects a <style> element in disableTransitionsTemporarily to pause transitions while the theme changes, which a Content Security Policy without 'unsafe-inline' in style-src blocks: ${under} Toggle a class on <html> instead, the form the react pack writes into a new app: replace the lines that create the <style> element and append it to document.head with \`document.documentElement.classList.add("theme-switching")\`, and the call that removes the element with \`document.documentElement.classList.remove("theme-switching")\`, keeping the requestAnimationFrame calls around it.`
+const PROVIDER_TODO = providerTodo(UNDER.none)
+const RULE_TODO =
+  'lacks the rule the theme provider\'s "theme-switching" class turns transitions off by. Add it: `.theme-switching, .theme-switching *, .theme-switching *::before, .theme-switching *::after { -webkit-transition: none !important; transition: none !important; }`.'
+
+test('setup reports a theme provider that still injects a <style> element, with the exact change, and the rule its stylesheet lacks', () => {
+  // Given a root whose shadcn theme provider predates the class form, its stylesheet without the rule, and one whose stylesheet has it
+  const css = '@import "tailwindcss";\n'
+  const [bare, styled] = [css, withThemeSwitchingRule(css)].map((sheet) => handOf({ ...TESTED, 'src/components/theme-provider.tsx': SHADCN_THEME_PROVIDER, 'src/index.css': sheet }))
+
+  // When their steps by hand are read
+
+  // Then the provider is asked to toggle the class instead, and the stylesheet for the rule only where it lacks it
+  assert.deepEqual(bare, [
+    { path: 'src/components/theme-provider.tsx', todo: PROVIDER_TODO },
+    { path: 'src/index.css', todo: RULE_TODO },
+  ])
+  assert.deepEqual(styled, [{ path: 'src/components/theme-provider.tsx', todo: PROVIDER_TODO }])
+})
+
+test('setup reports the injected <style> element in a provider its formatter rewrote to single quotes', () => {
+  // Given shadcn's theme provider with its strings single-quoted
+  const steps = handOf({ ...TESTED, 'src/components/theme-provider.tsx': SHADCN_THEME_PROVIDER.replaceAll('"', "'"), 'src/index.css': withThemeSwitchingRule('') })
+
+  // When its steps by hand are read
+
+  // Then the provider is still reported
+  assert.deepEqual(steps, [{ path: 'src/components/theme-provider.tsx', todo: PROVIDER_TODO }])
+})
+
+test('setup says which Content Security Policy blocks the injected <style> element: the page\'s own, a desktop shell\'s beside the root, or none yet', () => {
+  // Given the old provider in a root whose index.html sets a strict policy, one whose policy allows inline styles, one beside a desktop shell, and one under no policy
+  const old = { ...TESTED, 'src/components/theme-provider.tsx': SHADCN_THEME_PROVIDER, 'src/index.css': withThemeSwitchingRule('') }
+  const page = (policy) => `<!doctype html>\n<html>\n  <head>\n    <meta\n      content="${policy}"\n      http-equiv="Content-Security-Policy"\n    />\n  </head>\n</html>\n`
+  const roots = [
+    { ...old, 'index.html': page("default-src 'self'; img-src data:") },
+    { ...old, 'index.html': page("default-src 'self'; style-src 'self' 'unsafe-inline'") },
+    { ...old, '../desktop/package.json': JSON.stringify({ devDependencies: { electron: '41.0.0' } }) },
+    { ...old, 'index.html': page("script-src 'self'") },
+  ]
+
+  // When each one's steps by hand are read
+  const todos = roots.map((files) => handOf(files).map(({ todo }) => todo))
+
+  // Then each names what blocks it, and a policy that allows inline styles or never governs them counts as none
+  assert.deepEqual(todos, [[providerTodo(UNDER.page)], [PROVIDER_TODO], [providerTodo(UNDER.desktop)], [PROVIDER_TODO]])
+})
+
+test('setup finds the injected <style> element however the provider\'s function is written', () => {
+  // Given shadcn's function with a return type, as an arrow const, and at the very end of the file with no newline after it
+  const typed = SHADCN_THEME_PROVIDER.replace('function disableTransitionsTemporarily() {', 'function disableTransitionsTemporarily(): () => void {')
+  const arrow = SHADCN_THEME_PROVIDER.replace('function disableTransitionsTemporarily() {', 'const disableTransitionsTemporarily = (): (() => void) => {')
+  const body = /function disableTransitionsTemporarily\(\) \{\n[\s\S]*?\n\}\n/.exec(SHADCN_THEME_PROVIDER)[0]
+  const last = `${SHADCN_THEME_PROVIDER.replace(body, '')}\n${body.trimEnd()}`
+  const css = { 'src/index.css': withThemeSwitchingRule('') }
+
+  // When each one's steps by hand are read
+  const steps = [typed, arrow, last].map((provider) => handOf({ ...TESTED, ...css, 'src/components/theme-provider.tsx': provider }))
+
+  // Then each is reported
+  assert.deepEqual(steps, [0, 1, 2].map(() => [{ path: 'src/components/theme-provider.tsx', todo: PROVIDER_TODO }]))
+})
+
+test('setup takes the rule from any stylesheet the entry loads, not only index.css', () => {
+  // Given the class form whose rule sits in a stylesheet main.tsx imports, and in one index.css @imports
+  const provider = { 'src/components/theme-provider.tsx': withThemeSwitchingClass(SHADCN_THEME_PROVIDER) }
+  const roots = [
+    { ...provider, 'src/main.tsx': 'import "./index.css"\nimport "./styles/theme.css"\n', 'src/index.css': '@import "tailwindcss";\n', 'src/styles/theme.css': withThemeSwitchingRule('') },
+    { ...provider, 'src/main.tsx': "import './index.css'\n", 'src/index.css': '@import "tailwindcss";\n@import "./styles/motion.css";\n', 'src/styles/motion.css': withThemeSwitchingRule('') },
+  ]
+
+  // When each one's steps by hand are read
+  const steps = roots.map((files) => handOf({ ...TESTED, ...files }))
+
+  // Then neither is asked for the rule
+  assert.deepEqual(steps, [[], []])
+})
+
+test('setup reports the rule a theme provider in the class form lacks, once the provider is changed', () => {
+  // Given a provider already in the class form, beside a stylesheet without the rule
+  const steps = handOf({ ...TESTED, 'src/components/theme-provider.tsx': withThemeSwitchingClass(SHADCN_THEME_PROVIDER), 'src/index.css': '@import "tailwindcss";\n' })
+
+  // When its steps by hand are read
+
+  // Then only the stylesheet is asked for the rule
+  assert.deepEqual(steps, [{ path: 'src/index.css', todo: RULE_TODO }])
+})
+
+test('setup reports nothing for a theme provider in the class form with its rule, one that is not shadcn\'s, or none at all', () => {
+  // Given a provider in the class form beside its rule, the class form beside another <style> element, the class form as an arrow const, a provider of another library injecting its own, and a root with no provider
+  const classForm = withThemeSwitchingClass(SHADCN_THEME_PROVIDER)
+  const another = "export function disableAnimation() {\n  const css = document.createElement('style')\n  document.head.appendChild(css)\n  return () => css.remove()\n}\n"
+  const roots = [
+    { 'src/components/theme-provider.tsx': classForm, 'src/index.css': withThemeSwitchingRule('') },
+    { 'src/components/theme-provider.tsx': `${classForm}\nexport const printStyle = () => document.createElement("style")\n`, 'src/index.css': withThemeSwitchingRule('') },
+    { 'src/components/theme-provider.tsx': classForm.replace('function disableTransitionsTemporarily() {', 'const disableTransitionsTemporarily = (): (() => void) => {'), 'src/index.css': withThemeSwitchingRule('') },
+    { 'src/components/theme-provider.tsx': another, 'src/index.css': '' },
+    {},
+  ]
+
+  // When each one's steps by hand are read
+  const steps = roots.map((files) => handOf({ ...TESTED, ...files }))
+
+  // Then none is reported
+  assert.deepEqual(steps, [[], [], [], [], []])
 })

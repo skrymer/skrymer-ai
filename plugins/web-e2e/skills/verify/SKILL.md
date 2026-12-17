@@ -19,6 +19,7 @@ Scripts do the deterministic parts, all through one entrypoint, `node <base>/../
 | `verify.mjs stack up [--disposable-db] [--env K=V …]` / `down` | Starts the stack, a fresh signed-in verify user and the dev server from the project config; prints `dev server: <url>`. `down` stops only what `up` started. |
 | `verify.mjs api users <n>` / `request <METHOD> <path> [--as <email>] [--data <json>] [--expect <status>]` | Seeds data and checks server rules through the dev proxy, with the cookie jar and CSRF pair handled. |
 | `verify.mjs browser open [--headed] <url>` / `layout <target>` / `close` | One headless `playwright-cli` session per target; prints the command that drives each and where screenshots go. `layout` runs the scripted layout checks. |
+| `verify.mjs brief break-it-tester [--label <n>] --slot-file <name>='<file>' …` | Core's brief renderer: prints the break-it tester's brief, to send exactly as printed, and saves it where the sign-off's transcript check compares the brief the tester was sent. |
 
 Run them from the project root and show what they print. Never retype their steps as shell,
 and never write the results file or a verdict table in place of `record` and `check`.

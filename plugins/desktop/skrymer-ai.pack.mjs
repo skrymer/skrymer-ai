@@ -26,7 +26,10 @@
 
 import { createServer } from 'node:net'
 import { readFileSync } from 'node:fs'
+import { posix } from 'node:path'
+import { fileURLToPath } from 'node:url'
 import { spawnSync } from 'node:child_process'
+import { copyCommand, LAUNCH } from './scripts/launch-contract.mjs'
 
 /** pnpm's major line, as core's toolchains has it: a pack can't import another, so a test holds them equal. */
 export const PNPM_MAJOR = 12
@@ -355,14 +358,92 @@ function hardeningSteps(read) {
   })
 }
 
-/** The file the verify engine starts the app through, and what it holds (skrymer-ai ADR 0041). */
-const LAUNCH = 'scripts/launch.ts'
+/** The installed pack's create/ folder, whose starter files an existing shell may take. */
+const CREATE = fileURLToPath(new URL('create/', import.meta.url))
 
-/** A step by hand while the shell lacks the launch contract, without which verify can't start the app. */
-const launchSteps = (read) =>
-  read(LAUNCH) === null
-    ? [{ path: LAUNCH, todo: "add the launch contract the desktop verify engine starts the app through (skrymer-ai ADR 0041): run as `node scripts/launch.ts [--packaged]`, it prints as JSON the commands that build the app, and the executable, arguments and environment Playwright's Electron launch takes, and the URLs of the main and failure windows. The desktop pack's starter is create/scripts/launch.ts." }]
-    : []
+/**
+ * The relative imports of the module [text], at [path], that load a module when it runs, as
+ * `{ path, names }`, paths from the shell's root. Node strips an `import type` whole, so it loads nothing.
+ */
+const valueImports = (path, text) =>
+  [...text.matchAll(/^import (?!type )\{([^}]+)\} from "(\.\.?\/[^"]+)"/gm)].map(([, names, from]) => ({
+    path: posix.join(posix.dirname(path), from),
+    names: names.split(',').map((name) => name.trim().replace(/^type\s+/, '')).filter(Boolean),
+  }))
+
+/** The scripts the module [text] runs with node, each named from the shell's root. */
+const runsIn = (text) => [...text.matchAll(/"(scripts\/[\w./-]+\.ts)"/g)].map(([, run]) => run)
+
+/**
+ * What the copied starter contract needs from the shell read with [read]: each file it imports from,
+ * with the names it imports; each script its builds run, which it or those files name; and every
+ * file the shell lacks for them to load. A file the shell keeps is followed through its own imports;
+ * one it lacks would be taken from the starter, so through the starter's. Paths are from the shell's root.
+ */
+function launchNeeds(read) {
+  const copied = starter(LAUNCH)
+  const imports = valueImports(LAUNCH, copied)
+  const runs = [...new Set([copied, ...imports.map(({ path }) => read(path) ?? starter(path))].flatMap(runsIn))].filter((run) => run !== LAUNCH)
+  const seen = new Set([LAUNCH])
+  const queue = [...imports.map(({ path }) => path), ...runs]
+  const lacking = []
+  while (queue.length) {
+    const path = queue.shift()
+    if (seen.has(path)) continue
+    seen.add(path)
+    const own = read(path)
+    if (own === null) lacking.push(path)
+    let text = own
+    if (text === null) {
+      try {
+        text = starter(path)
+      } catch {
+        continue
+      }
+    }
+    queue.push(...valueImports(path, text).map(({ path: next }) => next))
+  }
+  return { imports, runs, lacking }
+}
+
+/** Whether the module [text] exports [name], declared or listed. */
+const exportsName = (text, name) =>
+  new RegExp(`^export (?:declare )?(?:async )?(?:const|let|var|function\\*?|class|type|interface|enum) ${name}\\b`, 'm').test(text) ||
+  [...text.matchAll(/^export (?:type )?\{([^}]+)\}/gm)].some(([, names]) => names.split(',').some((listed) => listed.trim().split(/\s+as\s+/).at(-1).replace(/^type\s+/, '') === name))
+
+/**
+ * A step by hand while the shell lacks the launch contract, without which verify can't start the
+ * app: the exact copy from the installed pack, what the copy imports from the shell and runs, and
+ * whether this shell, read with [read], has each, so the project can tell whether it fits.
+ */
+function launchSteps(read) {
+  if (read(LAUNCH) !== null) return []
+  const { imports, runs, lacking } = launchNeeds(read)
+  const lacks = [
+    ...imports.flatMap(({ path, names }) => {
+      const text = read(path)
+      if (text === null) return []
+      const missing = names.filter((name) => !exportsName(text, name))
+      return missing.length ? [`${listed(missing)} in ${path}`] : []
+    }),
+    ...lacking,
+  ]
+  const each = imports.map(({ path, names }) => `${listed(names)} from ${path}`)
+  const imported = each.length > 1 ? `${each.slice(0, -1).join('; ')}; and ${each.at(-1)}` : each[0]
+  const takes = [imported && `imports ${imported}`, runs.length && `builds the app through ${listed(runs)}`].filter(Boolean).join('; and ')
+  const fits = lacks.length
+    ? `This shell lacks ${listed(lacks)}: take each from the pack's starter under ${CREATE}, or point the copy at the shell's own.`
+    : 'This shell has each, so the copy fits as it is.'
+  return [
+    {
+      path: LAUNCH,
+      todo:
+        "add the launch contract the desktop verify engine starts the app through (skrymer-ai ADR 0041): run as `node scripts/launch.ts [--packaged]`, it prints as JSON the commands that build the app, and the executable, arguments and environment Playwright's Electron launch takes, and the URLs of the main and failure windows. " +
+        `From the folder this step's path starts at, the one holding the shell's package.json, copy the installed desktop pack's starter in: \`${copyCommand(LAUNCH)}\`. ` +
+        `It ${takes}. ${fits}`,
+    },
+  ]
+}
 
 const SOURCE = ['src/**/*.ts', 'scripts/**/*.ts']
 const prettier = ['pnpm', 'exec', 'prettier', '--write', '--log-level', 'warn']

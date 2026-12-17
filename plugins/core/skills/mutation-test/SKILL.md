@@ -53,16 +53,21 @@ process structure.
 
 3. **Hand every survivors file to the triager.** The deliverable is a verdict on each survivor,
    not a score, and the author doesn't give it. Spawn the **mutant triager**
-   (`subagent_type: core:mutant-triager`) fresh, in the background, with this brief, every slot
-   filled with a path, never with a verdict you lean towards:
+   (`subagent_type: core:mutant-triager`) fresh, in the background, with the brief the brief
+   renderer prints, every slot filled with a path, never with a verdict you lean towards. From
+   the project root:
 
    ```
-   Repo: <absolute path> (<a git worktree | the main checkout>; stay in it).
-   The change: cd <path> && git diff <base sha>. The sweep ran at <HEAD sha>.
-   Survivors file: <path>. Engine report: <path>. Sweep log: <path>.
-   Engine notes: <path>
-   Standing verdicts: <the project's known-survivors file> | none
+   node <base>/../../scripts/brief.mjs mutant-triager --label <stack> --commit <the HEAD its log records> \
+     --slot survivors=<path> --slot report=<path> --slot log=<path> --slot notes=<path> \
+     --slot standing=<the project's known-survivors file | none>
    ```
+
+   The label is the stack as its survivors file is named (`react-web` for
+   `react-web.survivors.tsv`). The renderer fills the repo, the base and the commit. Send its
+   output as the triager's prompt **exactly as printed**: never retyped, trimmed or added to.
+   The sign-off's transcript check (`transcript.mjs check <transcript> mutant-triager --label
+   <stack>`) compares the brief the triager was sent with the one rendered, byte for byte.
 
    One triager per stack, each with its own survivors file. A stack with no survivors needs
    none. The four verdicts, their rules of evidence and the row format are in its definition.
@@ -79,8 +84,8 @@ process structure.
    Done when: each real gap has a test that kills its mutant.
 
 5. **Re-sweep after a fix.** A later fix on lines the sweep covered re-runs the sweep over the
-   files the fix touched, and its new survivors go to a fresh triager in the same way. A verdict
-   on a changed line no longer stands.
+   files the fix touched, and its new survivors go to a fresh triager in the same way, its brief
+   rendered with `--label <stack>-2`, `-3` and on. A verdict on a changed line no longer stands.
 
 6. **Report** per stack: killed against total (not just a percentage), the survivors file's
    path, and the triager's rows as it returned them:

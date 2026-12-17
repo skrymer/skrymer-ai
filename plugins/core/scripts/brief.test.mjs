@@ -4,6 +4,7 @@ import { existsSync, mkdirSync, readFileSync, realpathSync, writeFileSync } from
 import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { git, gitProject, runScript } from './git-fixture.mjs'
+import { tempDir } from './temp-dir.mjs'
 
 const SCRIPT = join(dirname(fileURLToPath(import.meta.url)), 'brief.mjs')
 
@@ -83,7 +84,7 @@ test('a slot left unfilled, a slot the template lacks, and an agent with no temp
   assert.deepEqual([missing.status, missing.stdout], [1, 'STOP: the adversary brief needs every slot filled ("none" when it has nothing): issue, parent, files.\n'])
   assert.deepEqual([extra.status, extra.stdout], [1, 'STOP: the blind-arbiter brief has no slot "what". Its slots: question, position1, position2.\n'])
   assert.equal(unknown.status, 1)
-  assert.match(unknown.stdout, /^STOP: there is no brief template for "devils-advocate"\. Templates: acceptance-ledger, adversary, blind-arbiter, check-adrs, code-reviewer, design-reviewer, diagram-auditor, language-judge, resolutions, retro-miner, security-reviewer, verdict-auditor\.\n$/)
+  assert.match(unknown.stdout, /^STOP: there is no brief template for "devils-advocate"\. Templates: acceptance-ledger, adversary, blind-arbiter, break-it-tester, check-adrs, code-reviewer, design-reviewer, diagram-auditor, language-judge, mutant-triager, resolutions, retro-miner, security-reviewer, verdict-auditor\.\n$/)
   assert.equal(existsSync(signOffDir(dir, 'briefs')), false)
 })
 
@@ -250,4 +251,143 @@ test('the retro miner’s brief carries the run’s rounds and the conductor’s
   assert.equal(rendered.status, 0, rendered.stderr)
   assert.match(rendered.stdout, /\nThe run's rounds per gate, each agent's usage and the conductor's usage:\n--- rounds per gate\ncode-reviewer: 2 rounds \(findings 3, 2\)\n--- conductor usage\nunavailable: no session transcript at \/s\.jsonl\n/)
   assert.match(without.stdout, /^STOP: the retro-miner brief needs every slot filled \("none" when it has nothing\): usage\.\n$/)
+})
+
+test('a repo with no origin renders from the base --base names, and stops without one, saying how to fix it', () => {
+  // Given a local-only repo whose feature branch commits a change on top of main
+  const dir = realpathSync(tempDir('brief-local-'))
+  git(dir, 'init', '-q', '-b', 'main')
+  writeFileSync(join(dir, 'cart.ts'), 'export const total = 0\n')
+  git(dir, 'add', '-A')
+  git(dir, 'commit', '-qm', 'base')
+  const base = git(dir, 'rev-parse', 'HEAD')
+  git(dir, 'switch', '-qc', 'feature')
+  writeFileSync(join(dir, 'cart.ts'), 'export const total = 1\n')
+  git(dir, 'commit', '-qam', 'Change the total')
+  const slots = ['--slot', 'what=w', '--slot', 'issue=none', '--slot', 'parent=none', '--slot', 'files=cart.ts']
+
+  // When the adversary's brief is rendered with --base main, and without it
+  const named = runScript(SCRIPT, dir, ['adversary', '--base', 'main', ...slots])
+  const bare = runScript(SCRIPT, dir, ['adversary', ...slots])
+
+  // Then the first measures the change from main, and the second stops naming --base
+  assert.equal(named.status, 0, named.stdout)
+  assert.match(named.stdout, new RegExp(`^The change: git diff ${base} `, 'm'))
+  assert.equal(bare.status, 1)
+  assert.match(bare.stdout, /^STOP: no baseline to compare with: .*Without an origin, name the base: --base <ref>\.\n$/)
+})
+
+test('a branch that cannot be measured for another reason stops with that reason, never the missing-origin hint', () => {
+  // Given a directory outside any repo, and a repo with an origin whose --base names no ref
+  const outside = realpathSync(tempDir('brief-outside-'))
+  const { dir } = gitProject({ 'cart.ts': 'export const total = 0\n' })
+  const slots = ['--slot', 'what=w', '--slot', 'issue=none', '--slot', 'parent=none', '--slot', 'files=cart.ts']
+
+  // When the adversary's brief is rendered in each
+  const results = [runScript(SCRIPT, outside, ['adversary', ...slots]), runScript(SCRIPT, dir, ['adversary', '--base', 'no-such-ref', ...slots])]
+
+  // Then each stops on git's own reason, without telling the user to name a base
+  assert.deepEqual(results.map(({ status }) => status), [1, 1])
+  assert.match(results[0].stdout, /^STOP: git: /)
+  assert.match(results[1].stdout, /^STOP: git: fatal: Not a valid object name no-such-ref/)
+  for (const { stdout } of results) assert.doesNotMatch(stdout, /Without an origin/)
+})
+
+test('the mutant triager’s brief carries the sweep’s files under its stack’s label, never a verdict', () => {
+  // Given a committed change whose react sweep has run
+  const dir = project()
+  const base = git(dir, 'merge-base', 'HEAD', 'origin/main')
+  const commit = git(dir, 'rev-parse', 'HEAD')
+  const slots = [
+    '--slot', 'survivors=.git/skrymer-ai/mutation/react-web.survivors.tsv',
+    '--slot', 'report=web/reports/mutation/mutation.json',
+    '--slot', 'log=.git/skrymer-ai/mutation/react-web.log',
+    '--slot', 'notes=/plugins/react/skills/frontend-dev/references/stryker.md',
+    '--slot', 'standing=none',
+  ]
+
+  // When its brief is rendered for the react sweep
+  const { status, stdout, stderr } = runScript(SCRIPT, dir, ['mutant-triager', '--label', 'react-web', ...slots])
+
+  // Then it holds the repo, the change from its base, the sweep's commit and each file, and is saved under the stack's label
+  assert.equal(status, 0, stderr)
+  assert.equal(
+    stdout,
+    `Repo: ${dir} (the main checkout; stay in it).
+The change: cd ${dir} && git diff ${base}, and the untracked files git status lists. The sweep ran at ${commit}.
+Survivors file: .git/skrymer-ai/mutation/react-web.survivors.tsv. Engine report: web/reports/mutation/mutation.json. Sweep log: .git/skrymer-ai/mutation/react-web.log.
+Engine notes: /plugins/react/skills/frontend-dev/references/stryker.md
+Standing verdicts: none
+`
+  )
+  assert.equal(readFileSync(signOffDir(dir, 'briefs', 'mutant-triager-react-web.txt'), 'utf8'), stdout)
+})
+
+test('a mutant triager’s brief needs a label, so one stack’s brief never overwrites another’s', () => {
+  // Given a committed change
+  const dir = project()
+
+  // When a mutant triager is rendered without a label
+  const { status, stdout } = runScript(SCRIPT, dir, ['mutant-triager', '--slot', 'survivors=s', '--slot', 'report=r', '--slot', 'log=l', '--slot', 'notes=n', '--slot', 'standing=none'])
+
+  // Then it stops, asking for the stack's label
+  assert.deepEqual([status, stdout], [1, 'STOP: each mutant triager settles one survivors file, so its brief takes a --label naming it (its stack, as the survivors file is named: react-web for react-web.survivors.tsv).\n'])
+})
+
+test('the break-it tester’s brief carries the change, the issue and how to drive the app, never the walk-through’s results', () => {
+  // Given a committed change
+  const dir = project()
+  const base = git(dir, 'merge-base', 'HEAD', 'origin/main')
+  const commit = git(dir, 'rev-parse', 'HEAD')
+
+  // When the tester's brief is rendered with its per-run slots
+  const { status, stdout, stderr } = runScript(SCRIPT, dir, [
+    'break-it-tester',
+    '--slot', 'what=The cart total starts at 1.',
+    '--slot', 'issue=gh issue view 12 --comments',
+    '--slot', 'stack=the stacks entry for web in .claude/skrymer-ai.config.mjs',
+    '--slot', 'verify=node /plugins/web-e2e/scripts/verify.mjs; run from the project root',
+    '--slot', 'app=http://127.0.0.1:4173/',
+    '--slot', 'targets=desktop 1280x800',
+    '--slot', 'driving=/plugins/web-e2e/skills/verify/references/driving.md',
+    '--slot', 'heuristics=/plugins/web-e2e/skills/verify/references/heuristics.md',
+    '--slot', 'inputs=/plugins/web-e2e/skills/verify/references/probing.md',
+    '--slot', 'claims=none, run standalone',
+  ])
+
+  // Then stdout is the brief exactly, saved with the gate's diff in the git dir
+  assert.equal(status, 0, stderr)
+  const diff = signOffDir(dir, 'diff-break-it-tester.patch')
+  assert.equal(
+    stdout,
+    `Repo: ${dir} (the main checkout; stay in it).
+The change: git diff ${base} ${commit}, saved without lockfiles at ${diff}
+What it does: The cart total starts at 1.
+The issue: gh issue view 12 --comments
+Stack config: the stacks entry for web in .claude/skrymer-ai.config.mjs
+Verify: node /plugins/web-e2e/scripts/verify.mjs; run from the project root
+The app: http://127.0.0.1:4173/. Targets: desktop 1280x800
+Driving: /plugins/web-e2e/skills/verify/references/driving.md
+Heuristics: /plugins/web-e2e/skills/verify/references/heuristics.md; inputs: /plugins/web-e2e/skills/verify/references/probing.md
+Claims: none, run standalone
+`
+  )
+  assert.equal(readFileSync(signOffDir(dir, 'briefs', 'break-it-tester.txt'), 'utf8'), stdout)
+  assert.match(readFileSync(diff, 'utf8'), /^\+export const total = 1$/m)
+})
+
+test('a slot read from a file keeps the backticks, quotes and dollar signs a STOP quotes, as written', () => {
+  // Given a desktop app's STOP, quoting a command, written to the app slot's file
+  const dir = project()
+  const stop = 'STOP: /w/desktop has no scripts/launch.ts. Copy it in: `cp \'/p/create/scripts/launch.ts\' "$ROOT/scripts/launch.ts"`.'
+  const file = join(dir, 'app.txt')
+  writeFileSync(file, `${stop}\n`)
+  const slots = ['what', 'issue', 'stack', 'verify', 'targets', 'driving', 'heuristics', 'inputs', 'claims'].flatMap((slot) => ['--slot', `${slot}=x`])
+
+  // When the tester's brief is rendered with the app slot from that file
+  const { status, stdout, stderr } = runScript(SCRIPT, dir, ['break-it-tester', ...slots, '--slot-file', `app=${file}`])
+
+  // Then the STOP stands in the brief character for character
+  assert.equal(status, 0, stderr)
+  assert.ok(stdout.includes(`The app: ${stop}. Targets: x\n`), stdout)
 })
