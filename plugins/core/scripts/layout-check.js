@@ -1,4 +1,4 @@
-// The layout checks verify-browser.mjs runs on a target's current page through playwright-cli's
+// The layout checks a pack's verify runs (playwright-cli.mjs's layout) on a target's current page through playwright-cli's
 // run-code, which takes one function expression and hands it the page. It returns a list of
 // { check, element, detail }, empty when the page is clean. Focus is walked with real Tab
 // presses, since only keyboard focus shows :focus-visible.

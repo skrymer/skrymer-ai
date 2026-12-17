@@ -142,7 +142,8 @@ Run only the selected ones, in this order. Act on what each surfaces before star
    gate's re-run closes it. It is not a second code review: it hunts nothing.
 
 5. **verify: does the shipping code work?** Run the verify skill of each stack the plan names
-   (for a web stack, `/web-e2e:verify`), once, last, on the code that ships, so nothing changes
+   (`/web-e2e:verify` walks a web app in a browser; `/desktop:verify` walks a desktop app in
+   Electron, and replaces the browser walk of its SPA), once, last, on the code that ships, so nothing changes
    under it. **Its probe list starts with the ledger's**: every `MET (probe: …)` row is a value
    this pass owes, re-read against the code as it now ships. When the walk-through's results are
    recorded, run the same verify skill with `--explore <issue>`: it spawns the **break-it tester**

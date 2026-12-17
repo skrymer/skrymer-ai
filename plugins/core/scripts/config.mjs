@@ -290,6 +290,17 @@ export async function mergeConfig(projectDir, pluginRoot, project, { missingRoot
       if (one) test.push({ pack, root: trimRoot(root), run: ours(one, stack.test), ...(reports && { reports }) })
     }
   }
+  // A pack whose verify drives the same app another pack's walks in a lesser way supersedes it, as a
+  // desktop app's walk in the Electron app supersedes its SPA's in a browser (ADR 0041): one walk, at
+  // the superseding pack's targets. Each entry names the pack and its root, relative to the superseding
+  // stack's, so a separate web app beside the shell keeps its own walk. Each superseded stack is named,
+  // and whether the project wrote it a verify block of its own, which then does nothing.
+  const superseding = new Map(verify.flatMap((stack) => (stack.supersedes ?? []).map(({ pack, root }) => [`${pack}:${trimRoot(posix.join(stack.root || '.', root))}`, stack.pack])))
+  const supersededBy = ({ pack, root }) => superseding.get(`${pack}:${trimRoot(posix.normalize(root || '.'))}`)
+  // A stack's verify block does nothing only when every root of the stack is superseded.
+  const wholly = (pack) => verify.filter((stack) => stack.pack === pack).every(supersededBy)
+  const superseded = verify.filter(supersededBy).map((stack) => ({ pack: stack.pack, root: stack.root, by: supersededBy(stack), own: project.stacks[stack.pack]?.verify !== undefined && wholly(stack.pack) }))
+  verify.splice(0, verify.length, ...verify.filter((stack) => !supersededBy(stack)))
   tdd.push(...projectGlobs(project.tdd?.files, 'tdd.files', errors))
   tddIgnore.push(...projectGlobs(project.tdd?.ignore, 'tdd.ignore', errors))
   const prototypes = project.tdd?.prototypes === undefined ? PROTOTYPE : projectGlobs(project.tdd.prototypes, 'tdd.prototypes', errors)
@@ -337,7 +348,7 @@ export async function mergeConfig(projectDir, pluginRoot, project, { missingRoot
   // Each root's check is worked out once, when first read.
   let checks
   let ignored
-  const config = { stacks, skills: { files, prompts }, tdd: { files: tdd, get ignore() { return (ignored ??= tddIgnore.flatMap((part) => (typeof part === 'function' ? part() : part))) }, prototypes, testCommands: uniqueCommands }, format, duplication, migrations, mutation, verify, lint, test, signOff, tracker, domain, report, contextErrors }
+  const config = { stacks, skills: { files, prompts }, tdd: { files: tdd, get ignore() { return (ignored ??= tddIgnore.flatMap((part) => (typeof part === 'function' ? part() : part))) }, prototypes, testCommands: uniqueCommands }, format, duplication, migrations, mutation, verify, superseded, lint, test, signOff, tracker, domain, report, contextErrors }
   Object.defineProperty(config, 'check', { enumerable: true, get: () => (checks ??= check.flatMap((root) => root())) })
   return { config }
 }
@@ -356,7 +367,7 @@ const OPT_IN = ['security', 'language']
 /** The gates that need an engine from an enabled pack, and run once per stack root that has one. */
 const ENGINE_GATES = ['mutation', 'verify']
 
-/** The engine gates that run in every sign-off once an enabled pack provides their engine: a web app's ACs are walked in a browser (ADR 0016). */
+/** The engine gates that run in every sign-off once an enabled pack provides their engine: an app's ACs are walked in the running app, a web app's in a browser (ADR 0016) and a desktop app's in the Electron app (ADR 0041). */
 export const FIXED_WITH_ENGINE = ['verify']
 
 const SIGN_OFF_FIELDS = ['gates', 'docs', 'diagrams']

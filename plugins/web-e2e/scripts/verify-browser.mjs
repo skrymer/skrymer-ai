@@ -18,23 +18,19 @@
  *
  * Each session's config, snapshots and screenshots sit in `skrymer-ai/verify/browser/` in the
  * repo's git dir, and its name carries the worktree, so two worktrees walk side by side.
- * playwright-cli runs through a pinned npx unless `SKRYMER_AI_PLAYWRIGHT_CLI` names another
- * command.
+ * playwright-cli runs as core's playwright-cli.mjs runs it.
  */
 
-import { spawnSync } from 'node:child_process'
 import { createHash } from 'node:crypto'
-import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
-import { dirname, join } from 'node:path'
+import { mkdirSync, rmSync, writeFileSync } from 'node:fs'
+import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { parseArgs } from 'node:util'
-import { verifyCommon } from './core.mjs'
+import { playwrightCli, verifyCommon } from './core.mjs'
 
 const { runAsScript, Stop, verifyConfig, verifyDir } = await verifyCommon()
+const { cli, driveCommand, lastLine, layout: layoutChecks, saveSessions: save, sessionsFile, sessionsOf } = await playwrightCli()
 const SCRIPT = fileURLToPath(import.meta.url)
-const LAYOUT_CHECK = join(dirname(SCRIPT), 'layout-check.js')
-const CLI = ['npx', '-y', '@playwright/cli@0.1.22']
-const SESSIONS = 'sessions.json'
 
 async function main(argv, projectDir) {
   const { positionals, values } = parseArgs({ args: argv, allowPositionals: true, options: { headed: { type: 'boolean' } } })
@@ -47,8 +43,8 @@ async function main(argv, projectDir) {
 }
 
 async function open(projectDir, url, { headed = false }) {
-  const config = await verifyConfig(projectDir)
-  const targets = Object.entries(Object.assign({}, ...config.verify.toReversed().map((stack) => stack.targets)))
+  // The browser walks the web-e2e stacks alone: another pack's verify, a desktop app's window, drives its own (ADR 0041).
+  const targets = Object.entries((await verifyConfig(projectDir, 'web-e2e')).targets)
   const dir = verifyDir(projectDir, 'browser')
   close(projectDir, { quiet: true })
   mkdirSync(dir, { recursive: true })
@@ -68,7 +64,7 @@ async function open(projectDir, url, { headed = false }) {
       throw new Stop(`the browser for "${target}" did not start: ${lastLine(run)}`)
     }
     opened[target] = session
-    lines.push(`${target} ${width}x${height}: ${[...cliCommand(), `-s=${session}`].join(' ')} <command>`)
+    lines.push(`${target} ${width}x${height}: ${driveCommand(session)} <command>`)
   }
   save(dir, opened)
   lines.push(`Save screenshots under ${dir}/<target>/: a relative --filename lands in the project.`)
@@ -78,42 +74,16 @@ async function open(projectDir, url, { headed = false }) {
 function layout(projectDir, target) {
   const session = sessionsOf(verifyDir(projectDir, 'browser'))[target]
   if (!session) throw new Stop(`no browser is open for "${target}". Open one first: node ${SCRIPT} open <url>`)
-  const run = cli(projectDir, [`-s=${session}`, '--raw', 'run-code', `--filename=${LAYOUT_CHECK}`])
-  if (run.status !== 0) throw new Stop(`the layout checks did not run on "${target}": ${lastLine(run)}`)
-  let findings
-  try {
-    findings = JSON.parse(run.stdout)
-  } catch {
-    throw new Stop(`the layout checks on "${target}" printed no findings list: ${lastLine(run)}`)
-  }
-  if (!findings.length) return process.stdout.write(`${target}: no layout findings\n`)
-  const rows = findings.map(({ check, element, detail }) => `  ${check}  ${element}: ${detail}`)
-  process.stdout.write(`${target}: ${findings.length} layout finding${findings.length === 1 ? '' : 's'}\n${rows.join('\n')}\n`)
-  process.exitCode = 1
+  layoutChecks(projectDir, session, target)
 }
 
 function close(projectDir, { quiet = false } = {}) {
   const dir = verifyDir(projectDir, 'browser')
   const sessions = Object.entries(sessionsOf(dir))
   for (const [, session] of sessions) cli(projectDir, [`-s=${session}`, 'close'])
-  rmSync(join(dir, SESSIONS), { force: true })
+  rmSync(sessionsFile(dir), { force: true })
   if (quiet) return
   process.stdout.write(sessions.length ? `closed ${sessions.map(([target]) => target).join(', ')}\n` : 'no browser is open\n')
 }
-
-const cliCommand = () => process.env.SKRYMER_AI_PLAYWRIGHT_CLI?.trim().split(/\s+/) ?? CLI
-
-function cli(cwd, args) {
-  const [command, ...prefix] = cliCommand()
-  const run = spawnSync(command, [...prefix, ...args], { cwd, encoding: 'utf8', timeout: 120_000 })
-  if (run.error) throw run.error
-  return run
-}
-
-const sessionsOf = (dir) => (existsSync(join(dir, SESSIONS)) ? JSON.parse(readFileSync(join(dir, SESSIONS), 'utf8')) : {})
-
-const save = (dir, sessions) => writeFileSync(join(dir, SESSIONS), `${JSON.stringify(sessions)}\n`)
-
-const lastLine = (run) => (run.stderr || run.stdout || `exit ${run.status}`).trim().split('\n').at(-1)
 
 runAsScript(SCRIPT, 'verify-browser', main)

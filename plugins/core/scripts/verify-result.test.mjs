@@ -138,7 +138,7 @@ test('recording an AC again at the same target replaces its row', () => {
   assert.equal(rows(dir), 'AC-8.2\tdesktop\tpass\tAC-8.2-desktop.png\t\nAC-8.2\tphone\tpass\tAC-8.2-phone.png\t\n')
 })
 
-test('an AC marked not visible replaces its target rows, and a walked target replaces the not-visible row', () => {
+test('an AC marked not visible replaces its rows at the walk\'s targets, and a walked target replaces the not-visible rows', () => {
   // Given an AC walked at desktop
   const dir = project()
   result(dir, 'head', '8')
@@ -147,10 +147,10 @@ test('an AC marked not visible replaces its target rows, and a walked target rep
   // When it is marked not visible
   result(dir, 'record', 'AC-8.3', '-', 'not-visible', '--note', 'a backend-only rule')
 
-  // Then only the not-visible row is left
-  assert.equal(rows(dir), 'AC-8.3\t-\tnot-visible\t-\ta backend-only rule\n')
+  // Then only the not-visible rows are left, one at each of the walk's targets
+  assert.equal(rows(dir), 'AC-8.3\tdesktop\tnot-visible\t-\ta backend-only rule\nAC-8.3\tphone\tnot-visible\t-\ta backend-only rule\n')
 
-  // And when it is walked after all, the not-visible row goes
+  // And when it is walked after all, the not-visible rows go
   result(dir, 'record', 'AC-8.3', 'phone', 'pass', '--screenshot', 'shot.png')
   assert.equal(rows(dir), 'AC-8.3\tphone\tpass\tAC-8.3-phone.png\t\n')
 })
@@ -443,4 +443,85 @@ test('check --explore fails on a charter with no row, and on a run that explored
   assert.equal(none.status, 1)
   assert.equal(none.out.trimEnd().split('\n').at(-1), 'INCOMPLETE: no charter was explored. Each is registered with charter 8 "<charter>" and driven to a row.')
   assert.equal(plain.status, 0, plain.out)
+})
+
+/** A desktop shell around frontend, with a separate web app in admin-web, its own issue 8 from the stub `gh`. */
+function desktopProject() {
+  const dir = project()
+  mkdirSync(join(dir, 'desktop'))
+  mkdirSync(join(dir, 'frontend'))
+  mkdirSync(join(dir, 'admin-web'))
+  writeFileSync(join(dir, 'desktop', 'electron.vite.config.ts'), '')
+  writeFileSync(join(dir, '.claude', 'skrymer-ai.config.mjs'), `export default { stacks: { desktop: { roots: ['desktop'] }, 'web-e2e': { roots: ['frontend', 'admin-web'] } } }\n`)
+  git(dir, 'add', '-A')
+  git(dir, 'commit', '-qm', 'desktop')
+  return dir
+}
+
+/** The results script run as [pack]'s verify entrypoint runs it. */
+const walkOf = (pack) => (dir, ...args) => {
+  const run = spawnSync('node', [SCRIPT, ...args], {
+    cwd: dir,
+    encoding: 'utf8',
+    env: { ...process.env, ...GIT_ENV, SKRYMER_AI_VERIFY_PACK: pack, PATH: `${join(dir, 'bin')}${delimiter}${process.env.PATH}` },
+  })
+  return { status: run.status, out: run.stdout + run.stderr }
+}
+
+test('a desktop walk records and checks at the window alone, though a web app beside it walks at the browser targets', () => {
+  // Given a desktop app with a separate web app beside it, and the desktop walk of issue 8
+  const dir = desktopProject()
+  const desktop = walkOf('desktop')
+  desktop(dir, 'head', '8')
+
+  // When it records each AC at the window, and tries the phone
+  for (const ac of ['AC-8.1', 'AC-8.2']) assert.equal(desktop(dir, 'record', ac, 'window', 'pass', '--screenshot', 'shot.png').status, 0)
+  desktop(dir, 'record', 'AC-8.3', '-', 'not-visible', '--note', 'a backend-only rule')
+  const phone = desktop(dir, 'record', 'AC-8.1', 'phone', 'pass', '--screenshot', 'shot.png')
+  const check = desktop(dir, 'check', '8')
+
+  // Then the phone is no target of this walk, and the check passes on the window rows
+  assert.equal(phone.status, 1)
+  assert.match(phone.out, /^STOP: there is no target "phone"\. Targets: window\./m)
+  assert.equal(check.status, 0, check.out)
+  assert.match(check.out, /^AC-8\.1 {2}window pass$/m)
+})
+
+test('when the web app walks the same issue too, the check wants its targets as well as the window', () => {
+  // Given issue 8 walked in the desktop app at the window
+  const dir = desktopProject()
+  const desktop = walkOf('desktop')
+  desktop(dir, 'head', '8')
+  for (const ac of ['AC-8.1', 'AC-8.2']) desktop(dir, 'record', ac, 'window', 'pass', '--screenshot', 'shot.png')
+  desktop(dir, 'record', 'AC-8.3', '-', 'not-visible', '--note', 'a backend-only rule')
+
+  // When the browser walk stamps the same code and checks before recording
+  const web = walkOf('web-e2e')
+  web(dir, 'head', '8')
+  const check = web(dir, 'check', '8')
+
+  // Then each AC lacks the browser targets, and keeps its window row
+  assert.equal(check.status, 1)
+  assert.match(check.out, /^AC-8\.1 {2}window pass, desktop MISSING, phone MISSING$/m)
+})
+
+test('a desktop not-visible row leaves the browser walk\'s pass at its own target, whichever is recorded first', () => {
+  for (const order of [['desktop', 'web-e2e'], ['web-e2e', 'desktop']]) {
+    // Given issue 8 stamped by the desktop walk and the browser walk
+    const dir = desktopProject()
+    const walks = { desktop: walkOf('desktop'), 'web-e2e': walkOf('web-e2e') }
+    walks.desktop(dir, 'head', '8')
+    walks['web-e2e'](dir, 'head', '8')
+    const records = {
+      desktop: () => walks.desktop(dir, 'record', 'AC-8.1', '-', 'not-visible', '--note', 'the shell shows no orders'),
+      'web-e2e': () => walks['web-e2e'](dir, 'record', 'AC-8.1', 'desktop', 'pass', '--screenshot', 'shot.png'),
+    }
+
+    // When the desktop walk records AC 1 not visible and the browser walk a pass at its desktop viewport, in this order
+    for (const pack of order) assert.equal(records[pack]().status, 0, pack)
+
+    // Then neither row deleted the other
+    const check = walks.desktop(dir, 'check', '8')
+    assert.match(check.out, /^AC-8\.1 {2}window not visible: the shell shows no orders, desktop pass, phone MISSING$/m, order.join(' then '))
+  }
 })

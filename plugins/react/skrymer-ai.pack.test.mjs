@@ -9,7 +9,7 @@ import { isTddGated } from '../core/scripts/config.mjs'
 import { tempDir } from '../core/scripts/temp-dir.mjs'
 import { committed, regenerationStep } from '../core/scripts/regeneration.mjs'
 import kotlinSpring from '../kotlin-spring/skrymer-ai.pack.mjs'
-import pack, { API_CLIENT, HEY_API_VERSIONS, PNPM_MAJOR, openApiTsConfig, withApiProxy, withClientFormatIgnored, withClientLintIgnored, withGenerateScript, withPmOnFail, withPnpmPin, withReleaseAge, withTestProject, withHandlersUnchecked, withTestScripts, withTestTypes } from './skrymer-ai.pack.mjs'
+import pack, { API_CLIENT, HEY_API_VERSIONS, PNPM_MAJOR, openApiTsConfig, withApiProxy, withClientFormatIgnored, withClientLintIgnored, withGenerateScript, withPmOnFail, withPnpmPin, withReleaseAge, withTestProject, withHandlersUnchecked, withTestScripts, withTestTypes, withThemeSwitchingClass, withThemeSwitchingRule } from './skrymer-ai.pack.mjs'
 
 /** A `read` over a root holding [files], a map of root-relative path to content. */
 const rootOf = (files) => (file) => files[file] ?? null
@@ -848,4 +848,279 @@ test('setup reports a generating root that lacks the script the check runs or th
   assert.deepEqual(client, [{ path: API_CLIENT, todo: 'is missing, though openapi-ts.config.ts generates it: run pnpm generate:api and commit it.' }])
   assert.deepEqual(ready, [])
   assert.deepEqual(alone, [])
+})
+
+/** shadcn's theme provider as its vite template writes it, injecting a <style> element to pause transitions. */
+const SHADCN_THEME_PROVIDER = `import * as React from "react"
+
+type Theme = "dark" | "light" | "system"
+type ResolvedTheme = "dark" | "light"
+
+type ThemeProviderProps = {
+  children: React.ReactNode
+  defaultTheme?: Theme
+  storageKey?: string
+  disableTransitionOnChange?: boolean
+}
+
+type ThemeProviderState = {
+  theme: Theme
+  setTheme: (theme: Theme) => void
+}
+
+const COLOR_SCHEME_QUERY = "(prefers-color-scheme: dark)"
+const THEME_VALUES: Theme[] = ["dark", "light", "system"]
+
+const ThemeProviderContext = React.createContext<
+  ThemeProviderState | undefined
+>(undefined)
+
+function isTheme(value: string | null): value is Theme {
+  if (value === null) {
+    return false
+  }
+
+  return THEME_VALUES.includes(value as Theme)
+}
+
+function getSystemTheme(): ResolvedTheme {
+  if (window.matchMedia(COLOR_SCHEME_QUERY).matches) {
+    return "dark"
+  }
+
+  return "light"
+}
+
+function disableTransitionsTemporarily() {
+  const style = document.createElement("style")
+  style.appendChild(
+    document.createTextNode(
+      "*,*::before,*::after{-webkit-transition:none!important;transition:none!important}"
+    )
+  )
+  document.head.appendChild(style)
+
+  return () => {
+    window.getComputedStyle(document.body)
+    requestAnimationFrame(() => {
+      requestAnimationFrame(() => {
+        style.remove()
+      })
+    })
+  }
+}
+
+function isEditableTarget(target: EventTarget | null) {
+  if (!(target instanceof HTMLElement)) {
+    return false
+  }
+
+  if (target.isContentEditable) {
+    return true
+  }
+
+  const editableParent = target.closest(
+    "input, textarea, select, [contenteditable='true']"
+  )
+  if (editableParent) {
+    return true
+  }
+
+  return false
+}
+
+export function ThemeProvider({
+  children,
+  defaultTheme = "system",
+  storageKey = "theme",
+  disableTransitionOnChange = true,
+  ...props
+}: ThemeProviderProps) {
+  const [theme, setThemeState] = React.useState<Theme>(() => {
+    const storedTheme = localStorage.getItem(storageKey)
+    if (isTheme(storedTheme)) {
+      return storedTheme
+    }
+
+    return defaultTheme
+  })
+
+  const setTheme = React.useCallback(
+    (nextTheme: Theme) => {
+      localStorage.setItem(storageKey, nextTheme)
+      setThemeState(nextTheme)
+    },
+    [storageKey]
+  )
+
+  const applyTheme = React.useCallback(
+    (nextTheme: Theme) => {
+      const root = document.documentElement
+      const resolvedTheme =
+        nextTheme === "system" ? getSystemTheme() : nextTheme
+      const restoreTransitions = disableTransitionOnChange
+        ? disableTransitionsTemporarily()
+        : null
+
+      root.classList.remove("light", "dark")
+      root.classList.add(resolvedTheme)
+
+      if (restoreTransitions) {
+        restoreTransitions()
+      }
+    },
+    [disableTransitionOnChange]
+  )
+
+  React.useEffect(() => {
+    applyTheme(theme)
+
+    if (theme !== "system") {
+      return undefined
+    }
+
+    const mediaQuery = window.matchMedia(COLOR_SCHEME_QUERY)
+    const handleChange = () => {
+      applyTheme("system")
+    }
+
+    mediaQuery.addEventListener("change", handleChange)
+
+    return () => {
+      mediaQuery.removeEventListener("change", handleChange)
+    }
+  }, [theme, applyTheme])
+
+  React.useEffect(() => {
+    const handleKeyDown = (event: KeyboardEvent) => {
+      if (event.repeat) {
+        return
+      }
+
+      if (event.metaKey || event.ctrlKey || event.altKey) {
+        return
+      }
+
+      if (isEditableTarget(event.target)) {
+        return
+      }
+
+      if (event.key.toLowerCase() !== "d") {
+        return
+      }
+
+      setThemeState((currentTheme) => {
+        const nextTheme =
+          currentTheme === "dark"
+            ? "light"
+            : currentTheme === "light"
+              ? "dark"
+              : getSystemTheme() === "dark"
+                ? "light"
+                : "dark"
+
+        localStorage.setItem(storageKey, nextTheme)
+        return nextTheme
+      })
+    }
+
+    window.addEventListener("keydown", handleKeyDown)
+
+    return () => {
+      window.removeEventListener("keydown", handleKeyDown)
+    }
+  }, [storageKey])
+
+  React.useEffect(() => {
+    const handleStorageChange = (event: StorageEvent) => {
+      if (event.storageArea !== localStorage) {
+        return
+      }
+
+      if (event.key !== storageKey) {
+        return
+      }
+
+      if (isTheme(event.newValue)) {
+        setThemeState(event.newValue)
+        return
+      }
+
+      setThemeState(defaultTheme)
+    }
+
+    window.addEventListener("storage", handleStorageChange)
+
+    return () => {
+      window.removeEventListener("storage", handleStorageChange)
+    }
+  }, [defaultTheme, storageKey])
+
+  const value = React.useMemo(
+    () => ({
+      theme,
+      setTheme,
+    }),
+    [theme, setTheme]
+  )
+
+  return (
+    <ThemeProviderContext.Provider {...props} value={value}>
+      {children}
+    </ThemeProviderContext.Provider>
+  )
+}
+
+export const useTheme = () => {
+  const context = React.useContext(ThemeProviderContext)
+
+  if (context === undefined) {
+    throw new Error("useTheme must be used within a ThemeProvider")
+  }
+
+  return context
+}
+`
+
+test('the theme provider pauses transitions through a class, not an injected style element a CSP without unsafe-inline blocks', () => {
+  // Given shadcn's theme provider
+  // When it is edited, then edited again
+  const once = withThemeSwitchingClass(SHADCN_THEME_PROVIDER)
+  const twice = withThemeSwitchingClass(once)
+
+  // Then it no longer creates a style element, it toggles the class on <html> instead, and a second edit changes nothing
+  assert.doesNotMatch(once, /createElement\("style"\)/)
+  assert.match(once, /document\.documentElement\.classList\.add\("theme-switching"\)/)
+  assert.match(once, /document\.documentElement\.classList\.remove\("theme-switching"\)/)
+  assert.ok(once.includes('function isEditableTarget'), 'the rest of the file is kept')
+  assert.equal(twice, once)
+})
+
+test('a theme provider shadcn reshaped stops the edit, naming what it looked for', () => {
+  // Given a theme provider without the function the edit replaces
+  // When it is edited
+  // Then it throws rather than leave the style element in
+  assert.throws(() => withThemeSwitchingClass('export function ThemeProvider() {}\n'), /theme-provider\.tsx has no disableTransitionsTemporarily creating a <style> element/)
+})
+
+test('the stylesheet turns transitions off under the theme-switching class, once', () => {
+  // Given shadcn's index.css
+  const css = '@import "tailwindcss";\n\n@layer base {\n  html {\n    @apply font-sans;\n  }\n}'
+
+  // When the rule is added, twice
+  const once = withThemeSwitchingRule(css)
+
+  // Then the rule follows what was there, for <html> and everything under it, and only once
+  assert.ok(once.startsWith(css))
+  assert.match(once, /\.theme-switching,\n\.theme-switching \*,\n\.theme-switching \*::before,\n\.theme-switching \*::after \{\n {2}-webkit-transition: none !important;\n {2}transition: none !important;\n\}\n$/)
+  assert.equal(withThemeSwitchingRule(once), once)
+})
+
+test('the wizard edits the theme provider and the stylesheet after shadcn writes them', () => {
+  // Given the create steps of an app
+  const edits = pack.create.steps({ name: 'shop' }).filter(({ edit }) => edit).map(({ name, edit }) => `${name}: ${edit}`)
+
+  // Then both edits are among them
+  assert.ok(edits.includes('Pause theme transitions through a class the CSP allows: src/components/theme-provider.tsx'), edits.join('\n'))
+  assert.ok(edits.includes('Style the class that pauses theme transitions: src/index.css'), edits.join('\n'))
 })

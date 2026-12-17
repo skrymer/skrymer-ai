@@ -715,8 +715,60 @@ function createSteps(name, api) {
     { name: 'Typecheck the tests in the build', edit: 'tsconfig.json', change: withTestProject },
     { name: 'Add the test scripts', edit: 'package.json', change: withTestScripts },
     { name: 'Ignore the test reports', edit: '.gitignore', change: (text) => `${text.trimEnd()}\n${CREATE_IGNORED.join('\n')}\n` },
+    { name: 'Pause theme transitions through a class the CSP allows', edit: 'src/components/theme-provider.tsx', change: withThemeSwitchingClass },
+    { name: 'Style the class that pauses theme transitions', edit: 'src/index.css', change: withThemeSwitchingRule },
     ...(api?.document ? apiClientCreateSteps(api.document) : []),
   ]
+}
+
+/** The class on <html> that turns transitions off while the theme changes. */
+const THEME_SWITCHING = 'theme-switching'
+
+/**
+ * [text], shadcn's theme-provider.tsx, pausing transitions during a theme change by a class on <html>
+ * that index.css styles, instead of the <style> element it injects. A Content Security Policy without
+ * 'unsafe-inline' in style-src blocks an inserted <style> element and a style attribute (CSP Level 3,
+ * https://www.w3.org/TR/CSP3/#should-block-inline, run when a style block updates and for style
+ * attributes), though not a property set on an element's style through the CSSOM
+ * (https://developer.mozilla.org/en-US/docs/Web/HTTP/Reference/Headers/Content-Security-Policy/style-src).
+ * The desktop shell's CSP is such a policy, so the injected element is a violation on every theme
+ * change, the first on startup. A class needs no CSP allowance at all.
+ */
+export function withThemeSwitchingClass(text) {
+  if (text.includes(`classList.add("${THEME_SWITCHING}")`)) return text
+  const injection = /function disableTransitionsTemporarily\(\) \{\n[\s\S]*?\n\}\n/
+  const found = injection.exec(text)?.[0]
+  if (!found?.includes('document.createElement("style")')) {
+    throw new Error('src/components/theme-provider.tsx has no disableTransitionsTemporarily creating a <style> element, which the wizard replaces so the app passes a CSP without unsafe-inline; shadcn reshaped its theme provider')
+  }
+  return text.replace(
+    found,
+    `/**
+ * Turns transitions off until the next frames have painted, so the theme flips at once: through a
+ * class index.css styles, not an injected <style> element, which a Content Security Policy without
+ * 'unsafe-inline' blocks.
+ */
+function disableTransitionsTemporarily() {
+  document.documentElement.classList.add("${THEME_SWITCHING}")
+
+  return () => {
+    window.getComputedStyle(document.body)
+    requestAnimationFrame(() => {
+      requestAnimationFrame(() => {
+        document.documentElement.classList.remove("${THEME_SWITCHING}")
+      })
+    })
+  }
+}
+`,
+  )
+}
+
+/** [text], shadcn's index.css, with the rule the theme provider's class turns transitions off by, the one its <style> element held. */
+export function withThemeSwitchingRule(text) {
+  if (text.includes(`.${THEME_SWITCHING}`)) return text
+  const rule = [`.${THEME_SWITCHING},`, `.${THEME_SWITCHING} *,`, `.${THEME_SWITCHING} *::before,`, `.${THEME_SWITCHING} *::after {`, '  -webkit-transition: none !important;', '  transition: none !important;', '}']
+  return `${text.trimEnd()}\n\n/* While the theme changes, nothing transitions (theme-provider.tsx). */\n${rule.join('\n')}\n`
 }
 
 /** The steps that set Hey API up to generate the client from the OpenAPI [document], a path from the root; the settled step generates it. */

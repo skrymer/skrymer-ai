@@ -1,6 +1,6 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { existsSync, readFileSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { runScript as runCoreScript, stackProject } from '../../core/scripts/verify-fixtures.mjs'
 
@@ -14,7 +14,7 @@ import { appendFileSync, readFileSync } from 'node:fs'
 const args = process.argv.slice(2)
 const session = args.find((arg) => arg.startsWith('-s='))?.slice(3)
 const config = args.find((arg) => arg.startsWith('--config='))?.slice(9)
-appendFileSync('cli.log', JSON.stringify({ args, config: config && JSON.parse(readFileSync(config, 'utf8')) }) + '\\n')
+appendFileSync('cli.log', JSON.stringify({ args, config: config && JSON.parse(readFileSync(config, 'utf8')), quiet: process.env.NO_UPDATE_NOTIFIER ?? null }) + '\\n')
 if (args.includes('open') && session.endsWith(process.env.FAIL_OPEN ?? '\\0')) {
   console.error('Error: browserType.launch: Executable doesn\\'t exist at /home/eval/.cache/ms-playwright/chromium-1200/chrome')
   process.exit(1)
@@ -63,9 +63,10 @@ test('open prints the command that drives each target', () => {
   // When the browser opens
   const { out } = browser(dir, ['open', 'http://127.0.0.1:3000/'])
 
-  // Then it names the target, its size and the session to drive it with, and where screenshots go
+  // Then it names the target, its size and the session to drive it with, playwright-cli's update notice off, and where screenshots go
   const session = calls(dir)[0].args.find((arg) => arg.startsWith('-s='))
-  assert.match(out, new RegExp(`tablet 820x1180: node \\S+cli\\.mjs ${session} <command>`))
+  assert.match(out, new RegExp(`tablet 820x1180: NO_UPDATE_NOTIFIER=1 node \\S+cli\\.mjs ${session} <command>`))
+  assert.equal(calls(dir)[0].quiet, '1')
   assert.ok(out.includes(`Save screenshots under ${browserDir(dir)}/<target>/`), out)
   assert.equal(calls(dir)[0].config.browser.contextOptions.deviceScaleFactor, 2)
 })
@@ -155,4 +156,36 @@ test('close closes every session open opened, and forgets them', () => {
   assert.equal(first.status, 0, first.out)
   assert.deepEqual(calls(dir).map((call) => [call.args.find((arg) => arg.startsWith('-s=')), call.args.includes('close')]), sessions.map((s) => [s, true]))
   assert.match(second.out, /no browser is open/)
+})
+
+test('open starts sessions at the web-e2e targets alone, never at a desktop stack\'s window', () => {
+  // Given a desktop shell beside the web-e2e root, which walks at desktop and phone
+  const dir = project()
+  mkdirSync(join(dir, 'shell'))
+  writeFileSync(join(dir, 'shell', 'electron.vite.config.ts'), '')
+  const config = join(dir, '.claude', 'skrymer-ai.config.mjs')
+  writeFileSync(config, readFileSync(config, 'utf8').replace('stacks: {', "stacks: { desktop: { roots: ['shell'] },"))
+
+  // When the browser opens
+  const { status, out } = browser(dir, ['open', 'http://127.0.0.1:3000/'])
+
+  // Then one session per web-e2e target opened, and none at the window
+  assert.equal(status, 0, out)
+  assert.deepEqual(calls(dir).map(({ config }) => config.browser.contextOptions.viewport.width), [1440, 390])
+})
+
+test('open in a project whose only walk is a desktop app\'s stops, naming the desktop verify, and opens nothing', () => {
+  // Given a project whose one verifying stack is a desktop shell
+  const dir = project()
+  mkdirSync(join(dir, 'shell'))
+  writeFileSync(join(dir, 'shell', 'electron.vite.config.ts'), '')
+  writeFileSync(join(dir, '.claude', 'skrymer-ai.config.mjs'), "export default { stacks: { desktop: { roots: ['shell'] } } }\n")
+
+  // When the browser opens
+  const { status, out } = browser(dir, ['open', 'http://127.0.0.1:3000/'])
+
+  // Then it stops, pointing at the desktop walk, with no session opened
+  assert.equal(status, 1, out)
+  assert.match(out, /^STOP: no web-e2e stack in the project config verifies\. It verifies through \/desktop:verify\./m)
+  assert.deepEqual(calls(dir), [])
 })

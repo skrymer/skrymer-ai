@@ -34,7 +34,7 @@ import { appendFileSync, closeSync, existsSync, mkdirSync, openSync, readdirSync
 import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { parseArgs } from 'node:util'
-import { freshEmails, mint, runAsScript, Stop, verifyConfig, verifyDir } from './verify-common.mjs'
+import { freshEmails, groupAlive, mint, runAsScript, startTimeOf, Stop, stopGroup, verifyConfig, verifyDir } from './verify-common.mjs'
 
 const SCRIPT = fileURLToPath(import.meta.url)
 const STOP_GRACE_MS = 10_000
@@ -222,7 +222,7 @@ async function undo(state) {
       lines.push(`${command.join(' ')} (pid ${pid}) had already exited`)
       continue
     }
-    await stopGroup(pid)
+    await stopGroup(pid, STOP_GRACE_MS)
     lines.push(`stopped ${command.join(' ')} (pid ${pid})`)
   }
   for (const { command, cwd } of [...state.undo].reverse()) {
@@ -236,51 +236,6 @@ async function undo(state) {
     lines.push(before === null ? `removed ${path}` : `restored ${path}`)
   }
   return lines
-}
-
-/**
- * Stops the process group led by [pid]: TERM, then KILL after a grace period. A group's ID is
- * never handed to a new process while the group lives, so the group is still the one started.
- * It waits without blocking, so a dev server this process started is reaped as it exits.
- */
-async function stopGroup(pid) {
-  const signal = (name) => {
-    try {
-      process.kill(-pid, name)
-    } catch {}
-  }
-  signal('SIGTERM')
-  const deadline = Date.now() + STOP_GRACE_MS
-  while (groupAlive(pid) && Date.now() < deadline) await new Promise((resolve) => setTimeout(resolve, 50))
-  if (groupAlive(pid)) signal('SIGKILL')
-}
-
-function groupAlive(pid) {
-  try {
-    process.kill(-pid, 0)
-    return true
-  } catch (error) {
-    return error.code === 'EPERM'
-  }
-}
-
-/**
- * When [pid] started, or null when there is no such process: in clock ticks since boot on
- * Linux, else as `ps` reports it, to the second. With the command line, so that a PID reused
- * within that second by another program still doesn't match.
- */
-function startTimeOf(pid) {
-  if (process.platform === 'linux') {
-    try {
-      const stat = readFileSync(`/proc/${pid}/stat`, 'utf8')
-      const args = readFileSync(`/proc/${pid}/cmdline`, 'utf8').replaceAll('\0', ' ').trim()
-      return `${stat.slice(stat.lastIndexOf(')') + 2).split(' ')[19]} ${args}`
-    } catch {
-      return null
-    }
-  }
-  const started = ps(pid, 'lstart')
-  return started ? `${started} ${ps(pid, 'args')}` : null
 }
 
 /** Whether [pid] is [ancestor] or one of its descendants, or in the process group [ancestor] leads. */

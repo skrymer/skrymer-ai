@@ -28,6 +28,13 @@
  * the steps either picks once, so the clone's Gradle runs aren't repeated; a failure still names
  * whose it is. setup's check runs again after both.
  *
+ * A scaffold file's `walk` (`{ "issue": 1, "menu": "api-key", "window": "app://api-key/", "clicks":
+ * ["Generate", "Regenerate"] }`) walks the desktop app last, as `/desktop:verify` does (ADR 0041):
+ * it opens the real app through the desktop pack's verify engine, clicks the menu item of that id,
+ * selects the window at that URL, clicks each button in turn from a fresh snapshot, screenshots it,
+ * fails on any Content Security Policy violation since launch, records the issue's one AC as a pass
+ * and checks the results against a stand-in gh, then closes the app.
+ *
  * Under CI (`CI` set), each pack's own CI `run` steps go first in its root, through the root's
  * toolchain as setup's workflow runs them, such as Playwright's browser install with its system
  * packages, and its `run` steps after the check (`ciAfter`) follow the checks, such as the desktop
@@ -334,6 +341,75 @@ async function checkChanges({ migration, endpoint }, config, dir, stacks) {
   return commitAndClone(dir, changes.flatMap(({ staged }) => staged), message, mergedRoots(...changes.map(({ roots }) => roots)), stacks, changes.map(({ step }) => step).join(' and '))
 }
 
+/** The ref playwright-cli's [snapshot] gives the button named [label], or null. */
+export const buttonRef = (snapshot, label) => new RegExp(`button "${label.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}"(?: \\[[^\\]]*\\])* \\[ref=(e\\d+)\\]`).exec(snapshot)?.[1] ?? null
+
+/** The index playwright-cli's [tabList] gives the tab at [url], or null. */
+export const tabIndex = (tabList, url) => new RegExp(`^- (\\d+): .*\\]\\(${url.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}\\)$`, 'm').exec(tabList)?.[1] ?? null
+
+/** How long the walk waits for a window to open or a button to show. */
+const WALK_WAIT_MS = 30_000
+
+/**
+ * Walks the desktop app in [projectDir] as [walk] says, through the desktop pack's verify engine (its
+ * `verify.mjs`, or `SKRYMER_AI_DESKTOP_VERIFY`'s) and playwright-cli as it prints the command to drive
+ * it. The annotations of what failed; the app is closed whatever happened.
+ */
+export async function walkApp(walk, projectDir, stacks) {
+  const verify = process.env.SKRYMER_AI_DESKTOP_VERIFY ?? join(REPO, 'plugins/desktop/scripts/verify.mjs')
+  const fail = (step, message) => [annotation(stacks, `the walk: ${step}`, message)]
+  const engine = async (args, env = {}) => {
+    process.stdout.write(`\n▶ the walk: verify.mjs ${args.join(' ')}\n`)
+    return capture(['env', ...Object.entries(env).map(([key, value]) => `${key}=${value}`), 'node', verify, ...args], projectDir)
+  }
+  const opened = await engine(['app', 'open'])
+  if (opened.status !== 0) return fail('open', opened.output.trim().split('\n').at(-1))
+  const scratch = mkdtempSync(join(tmpdir(), 'skrymer-ai-walk-'))
+  try {
+    // The line naming the window target holds the command that drives it, with its session.
+    const drive = /^\S+ \d+x\d+: NO_UPDATE_NOTIFIER=1 (.+) <command>$/m.exec(opened.output)?.[1]
+    if (!drive) return fail('open', 'it printed no command to drive the app')
+    const cli = (args) => {
+      process.stdout.write(`\n▶ the walk: playwright-cli ${args.join(' ')}\n`)
+      return capture(['env', 'NO_UPDATE_NOTIFIER=1', ...drive.split(' '), ...args], projectDir)
+    }
+    const menu = await engine(['app', 'menu', walk.menu])
+    if (menu.status !== 0) return fail(`menu ${walk.menu}`, menu.output.trim().split('\n').at(-1))
+    // A window opens and a button shows when the app gets there, so each is asked for until it does.
+    const until = async (find) => {
+      for (const deadline = Date.now() + WALK_WAIT_MS; ; await new Promise((resolve) => setTimeout(resolve, 500))) {
+        const found = await find()
+        if (found !== null || Date.now() > deadline) return found
+      }
+    }
+    const tab = await until(async () => tabIndex((await cli(['tab-list'])).output, walk.window))
+    if (tab === null) return fail('tab-list', `no window shows ${walk.window}`)
+    if ((await cli(['tab-select', tab])).status !== 0) return fail('tab-select', `${walk.window} could not be selected`)
+    for (const label of walk.clicks) {
+      const ref = await until(async () => buttonRef((await cli(['snapshot'])).output, label))
+      if (!ref) return fail('snapshot', `no button "${label}" in ${walk.window}`)
+      if ((await cli(['click', ref])).status !== 0) return fail(`click ${label}`, `clicking "${label}" failed`)
+    }
+    const shot = join(scratch, 'walk.png')
+    if ((await cli(['screenshot', `--filename=${shot}`])).status !== 0 || !existsSync(shot)) return fail('screenshot', `no screenshot at ${shot}`)
+    const csp = await engine(['app', 'csp'])
+    if (csp.status !== 0) return fail('csp', csp.output.trim().split('\n').slice(0, 2).join(' '))
+    // The results check reads the issue's ACs through gh, here a stand-in printing one.
+    const bin = join(scratch, 'bin')
+    mkdirSync(bin)
+    writeFileSync(join(bin, 'gh'), `#!/bin/sh\nprintf '## Acceptance criteria\\n- [ ] ${walk.clicks.join(', then ')} in ${walk.window}\\n'\n`, { mode: 0o755 })
+    const ac = `AC-${walk.issue}.1`
+    for (const args of [['head', String(walk.issue)], ['record', ac, 'window', 'pass', '--screenshot', shot], ['check', String(walk.issue)]]) {
+      const result = await engine(['result', ...args], { PATH: `${bin}:${process.env.PATH}` })
+      if (result.status !== 0) return fail(`result ${args[0]}`, result.output.trim().split('\n').at(-1))
+    }
+    return []
+  } finally {
+    await engine(['app', 'close'])
+    rmSync(scratch, { recursive: true, force: true })
+  }
+}
+
 /** setup's check in [projectDir]: the annotations of what it reports beyond what the wizard leaves to do. */
 async function setupCheck(projectDir, stacks) {
   process.stdout.write('\n▶ setup.mjs check\n')
@@ -343,7 +419,7 @@ async function setupCheck(projectDir, stacks) {
 
 /** Scaffolds what [scaffoldFile] describes in [projectDir] and checks it; returns the annotations of what failed, empty when all passed. */
 export async function checkScaffold(scaffoldFile, projectDir) {
-  const { answers, checks = [], migration, endpoint } = JSON.parse(readFileSync(scaffoldFile, 'utf8'))
+  const { answers, checks = [], migration, endpoint, walk } = JSON.parse(readFileSync(scaffoldFile, 'utf8'))
   const { stacks } = answers
   const scratch = mkdtempSync(join(tmpdir(), 'skrymer-ai-scaffold-'))
   const answersFile = join(scratch, 'answers.json')
@@ -379,9 +455,14 @@ export async function checkScaffold(scaffoldFile, projectDir) {
   // setup's check judges the scaffold as the wizard left it, and again once the migration and the
   // endpoint are committed, as its drift checks read the jOOQ classes and the OpenAPI document.
   const problems = await setupCheck(projectDir, stacks)
-  if (problems.length || !(migration || endpoint)) return problems
-  const failures = await checkChanges({ migration, endpoint }, config, projectDir, stacks)
-  return failures.length ? failures : setupCheck(projectDir, stacks)
+  if (problems.length) return problems
+  if (migration || endpoint) {
+    const failures = await checkChanges({ migration, endpoint }, config, projectDir, stacks)
+    const after = failures.length ? failures : await setupCheck(projectDir, stacks)
+    if (after.length) return after
+  }
+  // The walk goes last, on the app as everything before left it.
+  return walk ? walkApp(walk, projectDir, stacks) : []
 }
 
 if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {

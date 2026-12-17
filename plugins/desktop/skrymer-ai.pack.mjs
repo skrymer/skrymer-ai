@@ -154,6 +154,7 @@ const CREATE_FILES = [
   'scripts/built.ts',
   'scripts/dev.ts',
   'scripts/e2e.ts',
+  'scripts/launch.ts',
   'scripts/runtime.ts',
   'scripts/bundle.ts',
   'scripts/aot.ts',
@@ -354,6 +355,15 @@ function hardeningSteps(read) {
   })
 }
 
+/** The file the verify engine starts the app through, and what it holds (skrymer-ai ADR 0041). */
+const LAUNCH = 'scripts/launch.ts'
+
+/** A step by hand while the shell lacks the launch contract, without which verify can't start the app. */
+const launchSteps = (read) =>
+  read(LAUNCH) === null
+    ? [{ path: LAUNCH, todo: "add the launch contract the desktop verify engine starts the app through (skrymer-ai ADR 0041): run as `node scripts/launch.ts [--packaged]`, it prints as JSON the commands that build the app, and the executable, arguments and environment Playwright's Electron launch takes, and the URLs of the main and failure windows. The desktop pack's starter is create/scripts/launch.ts." }]
+    : []
+
 const SOURCE = ['src/**/*.ts', 'scripts/**/*.ts']
 const prettier = ['pnpm', 'exec', 'prettier', '--write', '--log-level', 'warn']
 
@@ -407,9 +417,14 @@ export default {
   },
   detect: { files: ['electron.vite.config.ts', 'electron.vite.config.mts'] },
   containerless: true,
+  // The walk-through drives the Electron app itself, built from source with the shell spawning its
+  // backend, its main window sized to each target; it supersedes a web-e2e walk of the SPA in a browser,
+  // which never sees the preload, app:// or the shell (skrymer-ai ADR 0041). The SPA is the one beside the shell.
+  verify: { targets: { window: [1280, 800] }, supersedes: [{ pack: 'web-e2e', root: '../frontend' }] },
   // What drifts silently in a desktop app, named by hand and reported by check: the port the three
-  // roots must share, the backend's loopback binding and health path, and the windows' hardening.
-  hand: ({ read }) => [...portSteps(read), ...backendSteps(read), ...hardeningSteps(read)],
+  // roots must share, the backend's loopback binding and health path, the windows' hardening, and the
+  // launch contract verify starts the app through.
+  hand: ({ read }) => [...portSteps(read), ...backendSteps(read), ...hardeningSteps(read), ...launchSteps(read)],
   lsp: [{ plugin: 'typescript-lsp@claude-plugins-official', command: 'typescript-language-server', install: 'npm install -g typescript-language-server typescript' }],
   toolchain: 'node',
   // The shell links its bundled runtime from Temurin 25, and runs the backend's jar on it unpackaged.

@@ -1,6 +1,7 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { cpSync, mkdirSync, rmSync, utimesSync } from 'node:fs'
+import { cpSync, mkdirSync, readFileSync, rmSync, utimesSync } from 'node:fs'
+import { GIT_ENV, git, writeFiles } from '../../core/scripts/git-fixture.mjs'
 import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { spawnSync } from 'node:child_process'
@@ -66,6 +67,19 @@ test("in the plugin cache, it runs core's scripts at the pack's version", () => 
   assert.match(out, /usage: verify-stack\.mjs up/)
 })
 
+test('in the plugin cache, a core at the pack\'s version that lacks a module the pack uses is passed over', () => {
+  // Given a cache whose core at the pack's version is a stale copy without the playwright-cli module, and a newer one with it
+  const script = cache('abc123', ['abc123', 'def456'])
+  rmSync(join(dirname(script), '..', '..', '..', 'core', 'abc123', 'scripts', 'playwright-cli.mjs'))
+
+  // When the browser script, which drives through that module, is run outside a project
+  const { out } = verify(script, 'browser', 'layout', 'desktop')
+
+  // Then the newer core answered, rather than the module going missing
+  assert.doesNotMatch(out, /ERR_MODULE_NOT_FOUND|Cannot find module/)
+  assert.match(out, /^STOP: /m)
+})
+
 test('in the plugin cache without core at its version, it runs the newest core installed', () => {
   // Given a cache holding two cores at other versions, the older one without a stack script
   const script = cache('abc123', ['old111', 'new222'])
@@ -100,4 +114,20 @@ test('an unknown command stops with the usage', () => {
   // Then it names the commands it has
   assert.equal(status, 1)
   assert.match(out, /^STOP: usage: verify\.mjs stack\|api\|result\|browser <arguments…>/m)
+})
+
+test('result stamps the walk as the web-e2e pack\'s, so it records at the web-e2e targets alone', () => {
+  // Given a web app beside a desktop shell, in a git repo
+  const dir = tempDir('verify-walk-')
+  writeFiles(dir, { '.claude/skrymer-ai.config.mjs': "export default { stacks: { desktop: { roots: ['desktop'] }, 'web-e2e': { roots: ['admin-web'] } } }\n", 'desktop/electron.vite.config.ts': '', 'admin-web/index.html': '' })
+  git(dir, 'init', '-q', '-b', 'main')
+  git(dir, 'add', '-A')
+  git(dir, 'commit', '-qm', 'base')
+
+  // When the entrypoint stamps head for issue 4
+  const run = spawnSync('node', [join(SCRIPTS, 'verify.mjs'), 'result', 'head', '4'], { cwd: dir, encoding: 'utf8', env: { ...process.env, ...GIT_ENV } })
+
+  // Then the head names the web-e2e walk alone
+  assert.equal(run.status, 0, run.stdout + run.stderr)
+  assert.equal(readFileSync(join(dir, '.git', 'skrymer-ai', 'verify', '4', 'walks'), 'utf8'), 'web-e2e\n')
 })

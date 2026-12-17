@@ -859,6 +859,65 @@ test('a project’s verify targets replace the pack’s, and a stack with no ver
   assert.deepEqual(config.verify, [{ pack: 'web-e2e', root: 'acme-web', targets: { tablet: [820, 1180] } }])
 })
 
+test('a desktop stack verifies at its window target, and its verify supersedes the web-e2e stack of its SPA, which is named', async () => {
+  // Given a desktop app: the shell's root, and the SPA's react and web-e2e roots beside it, the web-e2e one with its own verify block
+  const project = fixtureProject(
+    configOf(`{ stacks: { desktop: { roots: ['desktop'] }, react: { roots: ['frontend'] }, 'web-e2e': { roots: ['frontend'], verify: { targets: { desktop: [1440, 900] } } } } }`),
+    ['desktop', 'frontend']
+  )
+
+  // When the config loads
+  const { config, errors } = await loadConfig(project, PLUGIN_ROOT)
+
+  // Then only the desktop root verifies, at the window target, and the web-e2e walk it replaces is named with its own block
+  assert.equal(errors, undefined)
+  assert.deepEqual(config.verify, [{ pack: 'desktop', root: 'desktop', targets: { window: [1280, 800] }, supersedes: [{ pack: 'web-e2e', root: '../frontend' }] }])
+  assert.deepEqual(config.superseded, [{ pack: 'web-e2e', root: 'frontend', by: 'desktop', own: true }])
+  assert.ok(config.signOff.gates.includes('verify'))
+})
+
+test('a web app beside a desktop shell that is not its SPA keeps its browser walk', async () => {
+  // Given a desktop shell around frontend, and a separate web app in admin-web
+  const project = fixtureProject(
+    configOf(`{ stacks: { desktop: { roots: ['desktop'] }, react: { roots: ['frontend', 'admin-web'] }, 'web-e2e': { roots: ['frontend', 'admin-web'] } } }`),
+    ['desktop', 'frontend', 'admin-web']
+  )
+
+  // When the config loads
+  const { config } = await loadConfig(project, PLUGIN_ROOT)
+
+  // Then the shell's SPA is walked in the app, and the separate web app still in a browser
+  assert.deepEqual(config.verify.map(({ pack, root }) => `${pack}:${root}`), ['desktop:desktop', 'web-e2e:admin-web'])
+  assert.deepEqual(config.superseded.map(({ root }) => root), ['frontend'])
+})
+
+test('a web-e2e verify block a separate web app still uses is not named as doing nothing', async () => {
+  // Given a desktop shell around frontend, and a web-e2e stack over frontend and admin-web with its own verify block
+  const project = fixtureProject(
+    configOf(`{ stacks: { desktop: { roots: ['desktop'] }, react: { roots: ['frontend', 'admin-web'] }, 'web-e2e': { roots: ['frontend', 'admin-web'], verify: { targets: { desktop: [1440, 900] } } } } }`),
+    ['desktop', 'frontend', 'admin-web']
+  )
+
+  // When the config loads
+  const { config } = await loadConfig(project, PLUGIN_ROOT)
+
+  // Then frontend's walk is superseded, but the block is admin-web's too, so it is not its own to remove
+  assert.deepEqual(config.superseded, [{ pack: 'web-e2e', root: 'frontend', by: 'desktop', own: false }])
+  assert.deepEqual(config.verify.find(({ root }) => root === 'admin-web').targets, { desktop: [1440, 900] })
+})
+
+test('a web-e2e stack with no desktop stack beside it supersedes nothing', async () => {
+  // Given a web app alone
+  const project = fixtureProject(configOf(`{ stacks: { react: { roots: ['acme-web'] }, 'web-e2e': { roots: ['acme-web'] } } }`), ['acme-web'])
+
+  // When the config loads
+  const { config } = await loadConfig(project, PLUGIN_ROOT)
+
+  // Then the web-e2e root still verifies and nothing is superseded
+  assert.deepEqual(config.verify.map(({ pack }) => pack), ['web-e2e'])
+  assert.deepEqual(config.superseded, [])
+})
+
 test('a verify block with bad targets, commands, ready pattern, user or API is an error per field', async () => {
   // Given a verify block wrong in every field
   const project = fixtureProject(

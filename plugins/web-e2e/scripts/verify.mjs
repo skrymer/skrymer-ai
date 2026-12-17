@@ -29,5 +29,6 @@ try {
   process.stdout.write(`STOP: ${error.message}\n`)
   process.exit(1)
 }
-const run = spawnSync(process.execPath, [script, ...args], { stdio: 'inherit' })
+// Core's scripts learn whose walk this is, so a result is recorded at this pack's targets alone.
+const run = spawnSync(process.execPath, [script, ...args], { stdio: 'inherit', env: { ...process.env, SKRYMER_AI_VERIFY_PACK: 'web-e2e' } })
 process.exitCode = run.status ?? 1

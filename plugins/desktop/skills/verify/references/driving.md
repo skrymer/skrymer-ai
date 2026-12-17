@@ -1,0 +1,77 @@
+# Driving the app
+
+How a walk-through drives an AC, and how the break-it tester drives a charter: the same way,
+through `verify.mjs app`, which starts the real Electron app and attaches `playwright-cli` to it
+(ADR 0012, ADR 0041). There is no other driver.
+
+## The app
+
+- `verify.mjs app open` builds the app, starts it off screen on a fresh data folder, a fresh
+  user data folder and a backend port of its own, so it never touches the app you run yourself,
+  and prints the command that drives it. Use that command as printed. Add `--headed` only when
+  the user asks to watch.
+- One app, one session. A target is a size of the main window: `verify.mjs app target <name>`
+  resizes it, and a result at one target says nothing about another.
+- `verify.mjs app close` when you're done. It gives the app as long to quit as its launch says
+  (`shutdownMs`), then stops whatever the app left, its backend included, and deletes the data
+  unless you opened with `--keep-data`. A backend that won't stop keeps the data, and close says so.
+
+## Windows
+
+- `tab-list` names every window by its URL: the main window, and any the app opened (a settings
+  window, the failure window). `tab-select <n>` picks the one to drive. After a menu click opens
+  a window, list them again.
+- `verify.mjs app windows` lists them from the main process too, with whether each is shown. A
+  window that exists but is hidden is not one a person sees.
+
+## Acting
+
+- `snapshot` for element refs, and act by ref: `click e12`, `fill e5 "…"`, `press Enter`. Never
+  by pixel coordinates.
+- `fill` sets a field's value at once, while `type` sends keys. Drive the golden path and one
+  boundary with `type`, since keystroke and blur timing is where some bugs live.
+- Assert a precondition before a committing click. A selector that matches nothing changes
+  nothing, and the Save after it saves the record unchanged: a probe that reads as passed.
+- **The menu**: `verify.mjs app menu <id>` clicks the item with that id, as a person choosing it
+  would; `menu "File > Back up…"` finds it by its labels instead. A key equivalent is the same
+  click.
+- **Native dialogs** can't be clicked in a page. Before the action that opens one, answer it:
+  `verify.mjs app dialog showOpenDialog '{"canceled":false,"filePaths":["<file>"]}'`, or
+  `showSaveDialog`, `showMessageBox` (`'{"response":0}'`). Each answer goes to one call, in
+  the order you gave them; once they are used, the real dialog shows again, so answer each dialog
+  the step opens. The note says the
+  dialog was answered, and with what.
+- **The main process**: `verify.mjs app main '({ app, BrowserWindow }) => …'` runs a function
+  there and prints what it returns. Use it to read state a page can't (a window's bounds, a
+  path the app wrote), never to do what a person does through a window.
+- **The API** the windows call is behind the app's own protocol, with the token the shell adds:
+  call it from the main window, `eval "fetch('/api/…').then((r) => r.status)"`, never straight
+  at the backend's port.
+
+## Lifecycle
+
+- `verify.mjs app backend` names the backend process the app spawned; `backend kill` ends it at
+  once, as a crash would. Then `verify.mjs app windows`: the app should say so, and offer a way
+  back.
+- `verify.mjs app second-instance` starts the app again on the same data, as a person
+  double-clicking it would, and prints how it exited and the first one's windows. It needs the
+  first one running, so after `quit`, `relaunch` first. A second instance still up after 30s is
+  stopped, with whatever it spawned, and the note says the app let a second copy run.
+- `verify.mjs app quit` quits as the menu would; `verify.mjs app relaunch` starts it again on
+  the same data and attaches the session again. Snapshot afresh after either: the old refs are
+  gone.
+
+## Evidence
+
+Before you move on from what you drove:
+
+- `screenshot --filename=<the dir open printed>/<target>/<key>.png`, where the key is the AC's
+  or the charter's, of what proves the result.
+- `console error`: an uncaught error makes the result a `fail` even when the window looks right.
+- `verify.mjs app csp`: a Content Security Policy violation since launch, an inline style or
+  script the shell's policy blocked, is a `fail` for what it broke, and a finding either way.
+- `verify.mjs app layout` on the window. A finding on what you drove is a `fail`. One elsewhere
+  goes into the note.
+
+Then record the result through `verify.mjs result record`, with the screenshot and a note that
+names the values you drove.
