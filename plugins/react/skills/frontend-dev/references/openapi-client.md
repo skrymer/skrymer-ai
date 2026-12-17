@@ -57,7 +57,11 @@ Then:
 - **package.json** gets `"generate:api": "openapi-ts"`. The check runs it.
 - **`eslint.config.js`** ignores the folder: `globalIgnores(["dist", "src/api/generated"])`. The
   generated code uses `any`, and Hey API's docs say to put its output in the tools' ignore files.
-- **`.prettierignore`** gets `src/api/generated/`, so `pnpm format` leaves the output as generated.
+  It also spreads web-e2e's MSW lint preset last, `...mswBans({ generatedHandlers: true })` from
+  `./eslint/msw-bans.mjs`, so a hand-written msw `http` handler for the app's own API fails lint.
+  `/core:setup` copies that file in; web-e2e's msw skill (REFERENCE.md, Lint preset) has the rest.
+- **`.prettierignore`** gets `src/api/generated/`, so `pnpm format` leaves the output as generated,
+  and `eslint/msw-bans.mjs`, so Prettier leaves the preset's copy as setup writes it.
 - **Coverage**, where the root measures it, excludes `src/api/generated/**`.
 - **`src/main.tsx`** wraps the app in `<QueryClientProvider client={queryClient}>`, with one
   `QueryClient` made at module level.

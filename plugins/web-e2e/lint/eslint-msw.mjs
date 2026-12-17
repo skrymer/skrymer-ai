@@ -5,6 +5,10 @@
  *   import { mswBans } from '<this file>'
  *   export default [...yourConfig, ...mswBans({ apiModules: ['~/api/client'] })]
  *
+ * A frontend whose handlers Hey API generates gets this file as `eslint/msw-bans.mjs`: `/core:setup`
+ * copies it in and rewrites it to its release's, and its check reports a copy that differs (ADR 0044).
+ * Change this file, not a project's copy.
+ *
  * Spread it last. A later `no-restricted-syntax` replaces this one rather than merging, so a
  * project with selectors of its own adds `mswRestrictedSyntax(options)` to its list instead.
  *

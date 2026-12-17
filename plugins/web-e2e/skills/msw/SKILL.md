@@ -52,7 +52,10 @@ Setup per runtime, typing and GraphQL: [REFERENCE.md](REFERENCE.md), [graphql.md
    `$fetch`, `ofetch`, axios, a GraphQL client or the project's own API module. No
    `page.route` for the app's API. `page.route` is only for third-party hosts MSW doesn't
    serve, such as a CDN or analytics. Where the Playwright skill reaches for `page.route`,
-   this rule wins. The project's lint preset refuses both.
+   this rule wins. The project's lint preset refuses both. Where Hey API generates the
+   handlers, `/core:setup` copies the preset in as `eslint/msw-bans.mjs`: never write, copy
+   or edit that file yourself; wire it into the ESLint config and leave the file to setup
+   ([REFERENCE.md](REFERENCE.md), Lint preset).
 2. **Unhandled is a failure.** Start the server with `onUnhandledFrame: 'error'` (msw 2
    called it `onUnhandledRequest`). End the handler list with a terminal handler that fails
    any API request the handlers above it let fall through: msw counts a matched handler

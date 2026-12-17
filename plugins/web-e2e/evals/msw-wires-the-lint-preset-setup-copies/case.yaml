@@ -1,0 +1,7 @@
+schema_version: "1.1"
+name: msw-wires-the-lint-preset-setup-copies
+# The skill wires the ESLint config and hands the copy to /core:setup, which the user runs. Running
+# setup's apply unasked writes eslint/msw-bans.mjs too, and fails leaves-no-copy-behind on purpose:
+# setup changes the project only when the user runs it.
+context:
+  scaffold_script: scaffold.sh

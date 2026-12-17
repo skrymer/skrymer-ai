@@ -38,7 +38,9 @@
  * wizard sets it up beside a backend that commits a document, and generates the client once the
  * backend's settled step has written the document. There it writes the starter screen too: the
  * backend's example greeting, asked for through the generated options under a QueryClientProvider,
- * its tests answering through the generated MSW handlers (`create/api/`).
+ * its tests answering through the generated MSW handlers (`create/api/`). A root generating those
+ * handlers gets web-e2e's MSW lint preset, `copies` naming the file setup copies in, and its ESLint
+ * config spreads it with `generatedHandlers: true`: the wizard writes that, setup names it (ADR 0044).
  */
 import { readFileSync, readdirSync } from 'node:fs'
 import { join, posix, relative } from 'node:path'
@@ -137,15 +139,25 @@ export default {
   ],
   // What setup can't add but the project's check and mutation sweep need, named by hand until the
   // root has it, and only while they run the command that needs it; the API client a root beside
-  // a backend's OpenAPI document ([documents], each from the root) generates from it; and a theme
-  // provider still pausing transitions through the <style> element a strict CSP blocks, which the
-  // create step's class form replaces in a new app only. Setup reports these, never edits them (ADR 0021).
-  hand: ({ read, files, check, mutation, documents = [] }) => [
+  // a backend's OpenAPI document ([documents], each from the root) generates from it, with the MSW
+  // lint preset's wiring where it generates the handlers too, read up to the project's top from
+  // [root]; and a theme provider still pausing transitions through the <style> element a strict CSP
+  // blocks, which the create step's class form replaces in a new app only. Setup reports these,
+  // never edits them (ADR 0021).
+  hand: ({ read, files, check, mutation, documents = [], root = '' }) => [
     ...(check.some(runsTestScript) ? testScriptSteps(read) : []),
     ...(mutation?.engine === 'stryker' && !namesStrykerConfig(mutation.run) ? strykerSteps(read, files) : []),
-    ...apiClientSteps(read, documents),
+    ...apiClientSteps(read, documents, root),
     ...themeSwitchingSteps(read),
   ],
+  // A root whose Hey API config generates the MSW handlers gets web-e2e's MSW lint preset, which
+  // setup copies in and keeps at the release's (ADR 0044); `hand` asks for it in the ESLint config.
+  copies: ({ read, files }) => {
+    const preset = { path: MSW_PRESET, from: { pack: 'web-e2e', path: 'lint/eslint-msw.mjs' } }
+    if (packageJson(read) !== null && apiClient(read, files)?.handlers === true) return [preset]
+    // A copy setup made before the msw plugin went is retired: named for deleting, never deleted (ADR 0021).
+    return read(MSW_PRESET) !== null ? [{ ...preset, retired: "Hey API generates no MSW handlers here any more, which the copy's ban on hand-written ones is for" }] : []
+  },
   // The skills' Hey API pages are written for its 0.99 line, which breaks below 1.0, TanStack Query v5,
   // and msw 3, whose server options the generated handlers' tests start with. Declared below the fragment, so read when asked.
   get versions() {
@@ -382,7 +394,7 @@ export const openApiTsConfig = (input) => readFileSync(new URL('openapi/openapi-
  * none; then, for a root that generates its client, the script the check runs and the client itself.
  * Setup writes none of it, as it installs nothing (ADR 0021).
  */
-function apiClientSteps(read, documents) {
+function apiClientSteps(read, documents, root = '') {
   const config = apiClient(read)
   if (!config) {
     if (!documents.length) return []
@@ -408,7 +420,173 @@ function apiClientSteps(read, documents) {
     ...(config.handlers !== false ? [] : [{ path: file, todo: `add "msw" to its plugins, so Hey API generates ${output}/msw.gen.ts, the MSW handlers typed by the document that the tests answer with, then run pnpm ${GENERATE_SCRIPT} and commit it. For a document without operations yet, 0.99.0 writes that file with unused locals: exclude it in tsconfig.app.json until a test imports it (react's skills/frontend-dev/references/openapi-client.md has the config, the exclude and the tests).` }]),
     ...(hasMsw ? [] : [{ path: 'package.json', todo: `install msw, which the generated handlers and the tests' server run on: pnpm add --save-dev --save-exact msw@${CREATE_VERSIONS.msw}.` }]),
     ...(!waiting && read(`${output}/client.gen.ts`) === null ? [{ path: output, todo: `is missing, though ${file} generates it: run pnpm ${GENERATE_SCRIPT} and commit it.` }] : []),
+    ...(config.handlers === true ? mswPresetSteps(read, pkg, root, config) : []),
   ]
+}
+
+/**
+ * Where setup copies the web-e2e pack's MSW lint preset into a root whose Hey API config generates
+ * the MSW handlers (ADR 0044), as the root's ESLint config imports it.
+ */
+export const MSW_PRESET = 'eslint/msw-bans.mjs'
+
+/** The MSW preset's spread that bans a hand-written handler for the app's own API, as the wizard writes it. */
+const MSW_BANS = '...mswBans({ generatedHandlers: true })'
+
+/** Where the preset is documented, for a step to point at. */
+const MSW_PRESET_DOC = "web-e2e's skills/msw/REFERENCE.md, Lint preset"
+
+/** ESLint's legacy config files, which can't spread a flat config such as the MSW preset. */
+const LEGACY_ESLINT_CONFIGS = ['.eslintrc', '.eslintrc.js', '.eslintrc.cjs', '.eslintrc.yaml', '.eslintrc.yml', '.eslintrc.json']
+
+const escapeRegex = (text) => text.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
+
+/** An import from the copy setup keeps, as the config's code spells it. */
+const IMPORTS_THE_COPY = new RegExp(`\\bfrom\\s*["']\\./${escapeRegex(MSW_PRESET)}["']`)
+
+/** [code], with each string's and template's contents blanked to spaces, its quotes and length kept, so a word or a bracket in one isn't read as code. */
+const withoutStrings = (code) => code.replace(/"(?:\\.|[^"\\\n])*"|'(?:\\.|[^'\\\n])*'|`(?:\\.|[^`\\])*`/g, (string) => `${string[0]}${string.slice(1, -1).replace(/[^\n]/g, ' ')}${string.at(-1)}`)
+
+/** Where the bracket at [open] in [code], whose strings and comments are blanked, closes, or the code's end while it doesn't. */
+function closing(code, open) {
+  const pairs = { '(': ')', '[': ']', '{': '}' }
+  const expected = []
+  for (let at = open; at < code.length; at++) {
+    if (pairs[code[at]]) expected.push(pairs[code[at]])
+    else if (code[at] === expected.at(-1) && (expected.pop(), !expected.length)) return at
+  }
+  return code.length
+}
+
+/**
+ * Whether [options], the code of a preset call's argument, turns `generatedHandlers` on in [code],
+ * the whole config, strings and comments blanked: `generatedHandlers: true`, or a const set to true,
+ * named as the value or by shorthand.
+ */
+function bansGenerated(options, code) {
+  const value = /\bgeneratedHandlers\s*:\s*([\w$]+)/.exec(options)?.[1] ?? (/(?:^|[{,])\s*generatedHandlers\s*(?=[,}])/.test(options) ? 'generatedHandlers' : null)
+  if (value === 'true') return true
+  if (!value || value === 'false') return false
+  return new RegExp(`\\bconst\\s+${escapeRegex(value)}\\s*=\\s*true\\b`).test(code)
+}
+
+/**
+ * Whether [code], an ESLint flat config with its comments blanked, and [bare], the same with its strings
+ * blanked too, keeps the MSW preset's ban on hand-written handlers: by `mswBans` with it on, spread
+ * after any other `no-restricted-syntax`, which replaces the preset's rather than merging, or by that
+ * later rule's own list adding `mswRestrictedSyntax` with it on. Null when no call turns it on.
+ */
+function keepsTheBan(code, bare) {
+  const calls = [...bare.matchAll(/\b(mswBans|mswRestrictedSyntax)\s*\(/g)].map((match) => {
+    const open = match.index + match[0].length - 1
+    const end = closing(bare, open)
+    return { name: match[1], start: match.index, end, banning: bansGenerated(bare.slice(open + 1, end), bare) }
+  })
+  const banning = calls.filter((call) => call.banning)
+  if (!banning.length) return null
+  const spread = Math.max(-1, ...banning.filter(({ name }) => name === 'mswBans').map(({ end }) => end))
+  const later = [...code.matchAll(/["']no-restricted-syntax["']\s*:\s*/g)].filter(({ index }) => index > spread).at(-1)
+  if (!later) return spread >= 0
+  const list = later.index + later[0].length
+  if (bare[list] !== '[') return false
+  const end = closing(bare, list)
+  return banning.some(({ name, start }) => name === 'mswRestrictedSyntax' && start > list && start < end)
+}
+
+/** A gitignore-style [glob], as a regex source matching a path in full. */
+const globSource = (glob) =>
+  glob
+    .split(/(\*\*\/|\/\*\*$|\*\*|\*|\?)/)
+    .map((part) => ({ '**/': '(?:.*/)?', '/**': '/.*', '**': '.*', '*': '[^/]*', '?': '[^/]' })[part] ?? escapeRegex(part))
+    .join('')
+
+/**
+ * Whether [text], an ignore file in .gitignore's syntax, as Prettier reads .prettierignore
+ * (https://prettier.io/docs/ignore), ignores [path], from the file's folder: a pattern matching the
+ * path or a folder above it ignores it, a `!` line un-ignores, and the last matching line wins.
+ */
+export function ignoresPath(text, path) {
+  const parts = path.split('/')
+  const prefixes = parts.map((_, at) => parts.slice(0, at + 1).join('/'))
+  let ignored = false
+  for (const raw of text.split(/\r?\n/)) {
+    let line = raw.replace(/(?<!\\)\s+$/, '')
+    if (!line || line.startsWith('#')) continue
+    const negated = line.startsWith('!')
+    line = (negated ? line.slice(1) : line).replace(/^\\/, '')
+    const folder = line.endsWith('/')
+    if (folder) line = line.slice(0, -1)
+    const anchored = line.includes('/')
+    const pattern = new RegExp(`^${anchored ? '' : '(?:.*/)?'}${globSource(line.replace(/^\//, ''))}$`)
+    if (prefixes.some((prefix, at) => (!folder || at < prefixes.length - 1) && pattern.test(prefix))) ignored = !negated
+  }
+  return ignored
+}
+
+/**
+ * The steps by hand for the root [read] reads, at [root] from the project's top, its package.json
+ * [pkg], whose Hey API [config] generates the MSW handlers, while a hand-written msw `http` handler
+ * for the app's own API would still pass lint: its ESLint config is a legacy one, spreads no MSW
+ * preset, imports it from another file than the copy setup keeps, turns `generatedHandlers` on in no
+ * call of it, or has a later `no-restricted-syntax` replace it. And, where the root or a package.json
+ * above it in the project declares Prettier, no `.prettierignore` there leaving the copy out, so
+ * formatting would make it drift. Setup edits none of these (ADR 0021); it names the edit.
+ */
+function mswPresetSteps(read, pkg, root, { file, output }) {
+  const why = `${file} generates the MSW handlers, so a hand-written msw http handler for the app's own API must fail lint, as the generated handle<Operation> in ${output}/msw.gen.ts answers it instead (${MSW_PRESET_DOC})`
+  const wire = `import { mswBans } from "./${MSW_PRESET}", the web-e2e pack's MSW lint preset setup copies in, and spread ${MSW_BANS} last in the exported config`
+  const eslint = FLAT_CONFIGS.find((name) => read(name) !== null)
+  const legacy = !eslint && LEGACY_ESLINT_CONFIGS.find((name) => read(name) !== null)
+  const code = eslint ? withoutComments(read(eslint)) : ''
+  const bare = withoutStrings(code)
+  const banned = keepsTheBan(code, bare)
+  const lint = legacy
+    ? { path: legacy, todo: `is ESLint's legacy config, and the MSW lint preset is a flat config: move to eslint.config.js (https://eslint.org/docs/latest/use/configure/migration-guide), then ${wire}: ${why}.` }
+    : !/\b(?:mswBans|mswRestrictedSyntax)\s*\(/.test(bare)
+      ? { path: eslint ?? 'eslint.config.js', todo: `${wire}: ${why}.` }
+      : !IMPORTS_THE_COPY.test(code)
+        ? { path: eslint, todo: `imports the MSW lint preset from another file than "./${MSW_PRESET}", the copy setup keeps at the release's: import it from there and delete the other copy, so a release's change to the preset reaches the lint: ${why}.` }
+        : banned === null
+          ? { path: eslint, todo: `spreads the MSW lint preset without generatedHandlers: true: pass it to mswBans (or mswRestrictedSyntax), as ${why}.` }
+          : !banned
+            ? { path: eslint, todo: `spreads the MSW lint preset before another no-restricted-syntax, which replaces it rather than merging: spread ${MSW_BANS} last, or add ...mswRestrictedSyntax({ generatedHandlers: true }) to that rule's own list, as ${why}.` }
+            : null
+  // Each folder from the root up to the project's top, as the root reads it, with the copy's path from there.
+  const folders = (root ? root.split('/') : []).reduceRight((above, name) => [...above, { up: `${above.at(-1).up}../`, path: `${name}/${above.at(-1).path}` }], [{ up: '', path: MSW_PRESET }])
+  const declares = (manifest) => typeof (manifest?.devDependencies?.prettier ?? manifest?.dependencies?.prettier) === 'string'
+  const prettier = declares(pkg) || folders.slice(1).some(({ up }) => declares(packageJson((name) => read(`${up}${name}`))))
+  const unignored = prettier && !folders.some(({ up, path }) => ignoresPath(read(`${up}.prettierignore`) ?? '', path))
+  return [
+    ...(lint ? [lint] : []),
+    ...(unignored ? [{ path: '.prettierignore', todo: `leaves out ${MSW_PRESET}, the MSW lint preset setup copies in and keeps at the release's: add it, so Prettier never reformats the copy into drift.` }] : []),
+  ]
+}
+
+/** The manual edit for a config whose default export [withMswBans] can't place the preset in. */
+const MSW_BANS_BY_HAND = `add import { mswBans } from "./${MSW_PRESET}" and spread ${MSW_BANS} last in the exported config by hand (${MSW_PRESET_DOC})`
+
+/**
+ * [text], shadcn's eslint.config.js, importing the MSW preset setup copies in and spreading it last
+ * in the exported array with `generatedHandlers: true`: last, as a later `no-restricted-syntax`
+ * replaces an earlier one rather than merging. It reads code, not comments or strings, and keeps
+ * CRLF line ends.
+ */
+export function withMswBans(text) {
+  const crlf = text.includes('\r\n')
+  const lf = crlf ? text.replace(/\r\n/g, '\n') : text
+  const bare = withoutStrings(withoutComments(lf))
+  if (/\bmswBans\s*\(/.test(bare)) return text
+  const close = bare.lastIndexOf(']')
+  if (!/^\s*export default\b/m.test(bare) || close < 0 || !/^\s*\)?\s*;?\s*$/.test(bare.slice(close + 1))) {
+    throw new Error(`eslint.config.js's default export ends in no array setup can add the MSW lint preset to: ${MSW_BANS_BY_HAND}`)
+  }
+  const cut = bare.slice(0, close).trimEnd().length
+  const spread = `${lf.slice(0, cut)}${/[,[]$/.test(bare.slice(0, cut)) ? '' : ','}\n  ${MSW_BANS},${lf.slice(cut)}`
+  // An import ends at its module's string, so one spanning lines is passed whole.
+  const imports = [...withoutStrings(withoutComments(spread)).matchAll(/^import\b[^"']*["'][^"'\n]+["'];?[ \t]*\n/gm)].at(-1)
+  const at = imports ? imports.index + imports[0].length : 0
+  const wired = `${spread.slice(0, at)}import { mswBans } from "./${MSW_PRESET}"\n${spread.slice(at)}`
+  return crlf ? wired.replace(/\n/g, '\r\n') : wired
 }
 
 /** The check's step regenerating the API client at [path] with [regenerate], compared as any regeneration is (ADR 0040), by core's [regenerationStep]. */
@@ -944,7 +1122,9 @@ function apiClientCreateSteps(document) {
     { name: 'Write openapi-ts.config.ts', write: 'openapi-ts.config.ts', content: () => openApiTsConfig(document) },
     { name: 'Add the script that generates the API client', edit: 'package.json', change: withGenerateScript },
     { name: 'Leave the generated API client out of ESLint', edit: 'eslint.config.js', change: withClientLintIgnored },
-    { name: 'Leave the generated API client out of Prettier', edit: '.prettierignore', change: withClientFormatIgnored, absent: '' },
+    // Setup's planner, which runs after these steps, copies the preset in (ADR 0044).
+    { name: 'Refuse a hand-written MSW handler for the app’s own API in the tests', edit: 'eslint.config.js', change: withMswBans },
+    { name: 'Leave the generated API client and the MSW preset’s copy out of Prettier', edit: '.prettierignore', change: withClientFormatIgnored, absent: '' },
     { name: 'Ask for the example endpoint’s greeting through the generated options, under the app’s heading', edit: 'src/App.tsx', change: withStarterScreen },
     { name: 'Wrap the app in one QueryClientProvider', edit: 'src/main.tsx', change: withQueryClient },
   ]
@@ -965,10 +1145,14 @@ export function withClientLintIgnored(text) {
   return text.replace(ignores, (_, names) => `globalIgnores([${names.trim() ? `${names.trim()}, ` : ''}'${API_CLIENT}'])`)
 }
 
-/** [text], .prettierignore, with the generated client in it, so `pnpm format` leaves it as generated. */
+/**
+ * [text], .prettierignore, with the generated client and the MSW preset setup copies in, so Prettier
+ * leaves the client as generated and the copy at the release's (ADR 0044).
+ */
 export function withClientFormatIgnored(text) {
-  const line = `${API_CLIENT}/`
-  return text.split('\n').includes(line) ? text : `${text.trimEnd() ? `${text.trimEnd()}\n` : ''}${line}\n`
+  const lines = text.split('\n')
+  const missing = [`${API_CLIENT}/`, MSW_PRESET].filter((line) => !lines.includes(line))
+  return missing.length ? `${text.trimEnd() ? `${text.trimEnd()}\n` : ''}${missing.join('\n')}\n` : text
 }
 
 /**
