@@ -39,9 +39,19 @@ test('anything else names the commands it takes', () => {
   // When the entrypoint is asked for a stack, which a desktop app doesn't have
   const { status, out } = verify('stack', 'up')
 
-  // Then it stops, naming result and app
+  // Then it stops, naming result, app and brief
   assert.equal(status, 1)
-  assert.match(out, /^STOP: usage: verify\.mjs result\|app/m)
+  assert.match(out, /^STOP: usage: verify\.mjs result\|app\|brief/m)
+})
+
+test("the brief command runs core's brief renderer, which the break-it tester's brief comes from", () => {
+  // Given this repo
+  // When the brief command is run without an agent
+  const { status, out } = verify('brief')
+
+  // Then core's renderer answers with its usage and exit status
+  assert.equal(status, 1)
+  assert.match(out, /^STOP: usage: brief\.mjs <agent>/m)
 })
 
 test('result stamps the walk as the desktop pack\'s, so it records at the desktop targets', () => {
