@@ -15,10 +15,10 @@
  */
 
 import { spawnSync } from 'node:child_process'
-import { readFileSync } from 'node:fs'
 import { basename, dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { denyAs, isTddGated, loadConfigFor, withReportHint } from './config.mjs'
+import { gated, hookInput } from './events.mjs'
 
 const PLUGIN_ROOT = join(dirname(fileURLToPath(import.meta.url)), '..')
 const PROBITY_CONFIG = join(PLUGIN_ROOT, 'scripts', 'probity.config.mjs')
@@ -27,7 +27,7 @@ const PROBITY = 'npx -y @nizos/probity@1.10.1'
 const PROBITY_TIMEOUT_MS = 110_000
 
 async function main() {
-  const input = readFileSync(0, 'utf8')
+  const input = hookInput()
   const filePath = JSON.parse(input)?.tool_input?.file_path
   if (typeof filePath !== 'string') return
   const { dir, config, errors } = await loadConfigFor(process.env.CLAUDE_PROJECT_DIR, filePath, PLUGIN_ROOT)
@@ -47,7 +47,7 @@ async function main() {
   // A verdict stands whatever Probity exits with; silence allows only from a clean exit.
   if (!probity.error && (isDecision(probity.stdout) || (probity.status === 0 && !probity.stdout.trim()))) {
     process.stdout.write(hinted(probity.stdout))
-    return
+    return true
   }
   if (probity.error?.code === 'ENOENT') {
     deny(
@@ -97,8 +97,5 @@ function deny(reason) {
   process.stdout.write(JSON.stringify({ hookSpecificOutput: { hookEventName: 'PreToolUse', permissionDecision: 'deny', permissionDecisionReason: reason } }))
 }
 
-try {
-  await main()
-} catch {
-  // Fail open: a gate that cannot read its input must not block a write.
-}
+// Fail open: a gate that cannot read its input must not block a write.
+await gated('tdd-gate', main)

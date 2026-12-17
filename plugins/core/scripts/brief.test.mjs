@@ -3,6 +3,7 @@ import assert from 'node:assert/strict'
 import { existsSync, mkdirSync, readFileSync, realpathSync, writeFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
+import { readEvents } from './events.mjs'
 import { git, gitProject, runScript } from './git-fixture.mjs'
 import { tempDir } from './temp-dir.mjs'
 
@@ -222,7 +223,7 @@ test('the design reviewer’s brief takes a quality attributes section marked no
 test('the retro miner’s brief names the design findings logs, or none when the project has none yet', () => {
   // Given a branch with no design findings log
   const dir = project()
-  const slots = ['--slot', 'transcripts=report-adversary.txt', '--slot', 'pack=pack.md', '--slot', 'memory=none', '--slot', 'usage=unavailable']
+  const slots = ['--slot', 'transcripts=report-adversary.txt', '--slot', 'pack=pack.md', '--slot', 'memory=none', '--slot', 'usage=unavailable', '--slot', 'instance=unavailable']
 
   // When the retro miner's brief is rendered, before and after a branch's log is written
   const before = runScript(SCRIPT, dir, ['retro-miner', ...slots])
@@ -241,7 +242,7 @@ test('the retro miner’s brief carries the run’s rounds and the conductor’s
   // Given a branch and the run summary transcript.mjs printed
   const dir = project()
   writeFileSync(join(dir, 'run.txt'), '--- rounds per gate\ncode-reviewer: 2 rounds (findings 3, 2)\n--- conductor usage\nunavailable: no session transcript at /s.jsonl\n')
-  const slots = ['--slot', 'transcripts=report-adversary.txt', '--slot', 'pack=pack.md', '--slot', 'memory=none']
+  const slots = ['--slot', 'transcripts=report-adversary.txt', '--slot', 'pack=pack.md', '--slot', 'memory=none', '--slot', 'instance=unavailable']
 
   // When the retro miner's brief is rendered with the summary, and without it
   const rendered = runScript(SCRIPT, dir, ['retro-miner', ...slots, '--slot-file', 'usage=run.txt'])
@@ -390,4 +391,40 @@ test('a slot read from a file keeps the backticks, quotes and dollar signs a STO
   // Then the STOP stands in the brief character for character
   assert.equal(status, 0, stderr)
   assert.ok(stdout.includes(`The app: ${stop}. Targets: x\n`), stdout)
+})
+
+test('the retro miner’s brief carries the whole instance’s summary, every session of the issue', () => {
+  // Given a branch and the instance summary transcript.mjs run --issue printed
+  const dir = project()
+  writeFileSync(join(dir, 'instance.txt'), '--- instance: issue 12\nsessions: 3 recorded, 0 unavailable\n--- phases\nbefore the sign-off: tokens 900,000 (75%), active 2h 0m\n')
+  const slots = ['--slot', 'transcripts=report-adversary.txt', '--slot', 'pack=pack.md', '--slot', 'memory=none', '--slot', 'usage=unavailable']
+
+  // When the retro miner's brief is rendered with the instance summary, and without it
+  const rendered = runScript(SCRIPT, dir, ['retro-miner', ...slots, '--slot-file', 'instance=instance.txt'])
+  const without = runScript(SCRIPT, dir, ['retro-miner', ...slots])
+
+  // Then the brief carries the summary whole, and leaving it out stops the render
+  assert.equal(rendered.status, 0, rendered.stderr)
+  assert.match(rendered.stdout, /\nThe whole workflow instance, every session that worked on the issue, its phases, biggest costs and workflow events:\n--- instance: issue 12\nsessions: 3 recorded, 0 unavailable\n--- phases\nbefore the sign-off: tokens 900,000 \(75%\), active 2h 0m\n/)
+  assert.match(without.stdout, /^STOP: the retro-miner brief needs every slot filled \("none" when it has nothing\): instance\.\n$/)
+})
+
+test('each rendered brief is logged to the issue’s event log, naming the agent and its round', () => {
+  // Given a committed change on the branch for issue 12
+  const dir = project()
+  git(dir, 'switch', '-qc', '12-cart-total')
+  const slots = ['--slot', 'what=The cart total starts at 1.', '--slot', 'issue=gh issue view 12 --comments', '--slot', 'parent=none', '--slot', 'files=web/app/cart.ts']
+
+  // When the adversary's brief is rendered, then its re-run's
+  runScript(SCRIPT, dir, ['adversary', ...slots])
+  runScript(SCRIPT, dir, ['adversary', '--label', '2', ...slots])
+
+  // Then each render is an event naming the agent and the brief's name
+  assert.deepEqual(
+    readEvents(join(dir, '.git', 'skrymer-ai', 'events', '12.jsonl')).map(({ type, by, agent, name }) => [type, by, agent, name]),
+    [
+      ['brief', 'brief', 'adversary', 'adversary'],
+      ['brief', 'brief', 'adversary', 'adversary-2'],
+    ]
+  )
 })

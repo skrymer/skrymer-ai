@@ -18,6 +18,19 @@
  *       its last tool result or message to the start of each hand-back turn. Then the conductor's
  *       usage from its first agent's launch on, read from the session transcript its subagents
  *       sit under, or "unavailable" with why.
+ *   node transcript.mjs run --issue <n> | run --instance
+ *       summarises the whole workflow instance of issue <n>, or with --instance of the issue the
+ *       branch names (by the session ledger's rule, or "unavailable" when it names none), for the
+ *       retro: every session its
+ *       session ledger records (session-ledger.mjs), each read from its transcript, its turns on
+ *       another branch left out, with the subagents it launched while on the issue. The totals
+ *       (tokens, turns, span, wall time and the active time Claude Code logs per turn), the
+ *       sessions with their starts and compactions, the phases (before the sign-off, the sign-off,
+ *       rework after leaving it and the sign-off re-entered; the plugin or user skill running,
+ *       each from its Skill call or slash command to the next typed prompt or skill), the biggest
+ *       costs by agent and by tool call, then the issue's workflow event log (events.mjs). A
+ *       ledger, a transcript or an event log that is not there is "unavailable", with why, and a
+ *       session's missing transcript makes the totals partial, which the summary says.
  *   node transcript.mjs check <transcript> <agent> [--label <name>]
  *       fails unless the transcript exists, the agent ran as `core:<agent>` (not a fork, not a
  *       general-purpose subagent), it handed back, and the brief it was sent is, byte for byte,
@@ -28,31 +41,40 @@
  * subagent's transcript is `<session>/subagents/agent-<id>.jsonl`, beside its session's own,
  * `<session>.jsonl`, so the session that spawned it is known, never guessed from file times.
  * Claude Code logs each content block of one API response as its own line, every line repeating
- * that response's usage, so usage is counted once per response id, from its last line.
+ * that response's usage, so usage is counted once per response id, from its last line, and an
+ * instance counts a response once across all its transcripts, since a fork copies its history.
  */
 
 import { spawnSync } from 'node:child_process'
 import { existsSync, readdirSync, readFileSync, realpathSync } from 'node:fs'
 import { basename, dirname, join, resolve } from 'node:path'
+import { homedir } from 'node:os'
 import { fileURLToPath } from 'node:url'
 import { parseArgs } from 'node:util'
 import { LABELLED, labelNeeded } from './labelled-agents.mjs'
 import { Stop as PackStop, tableUnder } from './pack-lint.mjs'
+import { eventsFile, readEventLog } from './events.mjs'
+import { issueAt, issuesOfBranch, ledgerFile, readLedger } from './session-ledger.mjs'
 import { unifiedDiff } from './unified-diff.mjs'
 
 const SCRIPT = fileURLToPath(import.meta.url)
 const HANDBACK = 'SubagentHandback'
 const TOP_RESULTS = 5
+const USAGE = 'usage: transcript.mjs <transcript> | check <transcript> <agent> [--label <name>] | run [--pack <pack>] <transcript>… | run --issue <n> | run --instance'
 
 class Stop extends Error {}
 class Rejected extends Error {}
 
 function main(argv, projectDir) {
-  const { positionals, values } = parseArgs({ args: argv, allowPositionals: true, options: { label: { type: 'string' }, pack: { type: 'string' } } })
+  const { positionals, values } = parseArgs({ args: argv, allowPositionals: true, options: { label: { type: 'string' }, pack: { type: 'string' }, issue: { type: 'string' }, instance: { type: 'boolean' } } })
+  const alone = positionals.length === 1 && positionals[0] === 'run' && !values.pack
+  if (values.instance && values.issue === undefined && alone) return process.stdout.write(branchInstance(projectDir))
+  if (values.issue !== undefined && !values.instance && alone) return process.stdout.write(instance(projectDir, values.issue.replace(/^0+(?=\d)/, '')))
+  if (values.issue !== undefined || values.instance) throw new Stop(USAGE)
   if (positionals.length === 1 && positionals[0] !== 'run') return report(readTranscript(positionals[0]))
   if (positionals[0] === 'check' && positionals.length === 3) return check(projectDir, positionals[1], positionals[2], values.label)
   if (positionals[0] === 'run' && positionals.length > 1) return run(projectDir, positionals.slice(1), values.pack)
-  throw new Stop('usage: transcript.mjs <transcript> | check <transcript> <agent> [--label <name>] | run [--pack <pack>] <transcript>…')
+  throw new Stop(USAGE)
 }
 
 function report({ path, agentType, brief, handbacks, calls }) {
@@ -93,6 +115,341 @@ function run(projectDir, paths, pack) {
       sessions.map((session) => `--- conductor usage\n${conductorUsage(session, start)}`).join('')
   )
 }
+
+const SIGN_OFF = 'feature-sign-off'
+const NO_SKILL = '(no skill)'
+const [BEFORE, SIGNING, LEFT, REENTERED] = ['before', 'signing', 'left', 're-entered']
+const SOURCES = ['startup', 'resume', 'clear', 'compact', 'fork']
+const GONE = '; Claude Code may have removed it (cleanupPeriodDays), or the session ran on another machine'
+const TOKEN_FIELDS = ['input_tokens', 'output_tokens', 'cache_read_input_tokens', 'cache_creation_input_tokens']
+
+/**
+ * The instance summary of the issue the branch in [projectDir] names, by the session ledger's
+ * own rule, or "unavailable" when it names none.
+ */
+function branchInstance(projectDir) {
+  const at = issueAt(projectDir)
+  if (!at) return '--- instance\nunavailable: the branch names no issue. Its last path segment starts with the issue\'s number after `issue-` or `gh-`, or before a word (`issue-42`, `42-cart-total`), and the default branch names none.\n'
+  const [first, ...others] = at.issues
+  // Every issue a branch names has the same sessions, so one summary covers them all.
+  return instance(projectDir, first) + (others.length ? `--- also\nthe branch also names ${others.map((issue) => `issue ${issue}`).join(', ')}; its ledger and event log hold the same sessions and events.\n` : '')
+}
+
+/**
+ * The summary of the whole workflow instance of [issue]: every session its ledger records, each
+ * read from its own transcript (its turns on another issue's branch left out) and its subagents'
+ * (those launched while it worked on the issue), every API response counted once across all of
+ * them, then split by phase and ranked by cost, and the event log's summary. A ledger or
+ * transcript that is not there is "unavailable", with why.
+ */
+function instance(projectDir, issue) {
+  const head = `--- instance: issue ${issue}\n`
+  const common = resolve(projectDir, git(projectDir, 'rev-parse', '--git-common-dir'))
+  const file = ledgerFile(common, issue)
+  if (!existsSync(file)) return `${head}unavailable: no session ledger at ${file}. Core's SessionStart and Stop hook records a session there only on a branch whose name starts with the issue's number.\n${eventsSummary(common, issue)}`
+  const rows = readLedger(file)
+  const sessions = [...new Set(rows.map(({ session }) => session))].map((id) => {
+    const own = rows.filter(({ session }) => session === id)
+    return { id, sources: own.filter(({ event }) => event === 'start').map(({ source }) => source), transcripts: [...new Set(own.map(({ transcript }) => transcript))] }
+  })
+  const seen = new Set()
+  // A resumed or forked transcript, or a fork subagent's, repeats lines another transcript already holds, under the same uuid.
+  const copied = new Set()
+  const fresh = (entries) => {
+    const unseen = entries.filter((entry) => !entry.uuid || !copied.has(entry.uuid))
+    for (const entry of unseen) if (entry.uuid) copied.add(entry.uuid)
+    return unseen
+  }
+  const onIssue = (branch) => issuesOfBranch(branch).includes(issue)
+  const isSkill = skillCheck(projectDir)
+  const state = { phase: BEFORE, failed: false, checks: new Set(), from: new Map() }
+  const units = []
+  const lines = []
+  for (const session of sessions) {
+    const missing = session.transcripts.filter((path) => !existsSync(path))
+    if (missing.length === session.transcripts.length) {
+      lines.push(`${session.id}: unavailable: no transcript at ${missing.join(', ')}${GONE}\n`)
+      continue
+    }
+    const entries = session.transcripts.filter((path) => existsSync(path)).flatMap((path) => readEntries(path).map((entry) => ({ ...entry, path })))
+    const kept = fresh(entries.filter((entry) => !entry.gitBranch || onIssue(entry.gitBranch)))
+    const labels = walk(kept, isSkill, state)
+    // Only the session's own lines time it: a response another session already logged (a fork's
+    // copied history) keeps its old time, and a bookkeeping line (a queue operation, a PR link, a
+    // file-history delta) has no uuid to tell a copy by, so it never times one.
+    const own = kept.filter((entry) => entry.uuid && !(entry.type === 'assistant' && seen.has(entry.message?.id)))
+    const conductor = { kind: 'conductor', session: session.id, ...measure(kept, { seen, labelAt: (i) => labels[i] }), active: activeOf(kept, labels) }
+    const times = own.map(({ timestamp }) => Date.parse(timestamp)).filter((at) => !Number.isNaN(at))
+    const window = times.length ? [Math.min(...times), Math.max(...times)] : null
+    // What the conductor was doing when a subagent launched: its line just before, on any branch.
+    const byTime = (a, b) => a.at - b.at
+    const timeline = entries.map((entry) => ({ at: Date.parse(entry.timestamp), entry })).filter(({ at }) => !Number.isNaN(at)).sort(byTime)
+    const labelled = kept.map((entry, i) => ({ at: Date.parse(entry.timestamp), label: labels[i] })).filter(({ at }) => !Number.isNaN(at)).sort(byTime)
+    const agents = session.transcripts
+      .flatMap((path) => subagentsOf(path))
+      .map((path) => ({ path, entries: readEntries(path).map((entry) => ({ ...entry, path })) }))
+      .filter(({ entries: own }) => {
+        // A subagent works on the issue when its own lines say it ran on the issue's branch, or, when they name none, the conductor was on it as it launched.
+        const branch = own.find((entry) => entry.gitBranch)?.gitBranch ?? timeline.findLast(({ at }) => at <= firstTime(own))?.entry.gitBranch
+        return !branch || onIssue(branch)
+      })
+      .map(({ path, entries }) => {
+        const own = fresh(entries)
+        const label = labelled.findLast(({ at }) => at <= firstTime(own))?.label ?? { skill: NO_SKILL, phase: BEFORE }
+        return { kind: 'agent', session: session.id, type: agentTypeOf(path) ?? 'unknown (no meta file)', path, span: spanOf(own), ...measure(own, { seen, labelAt: () => label }) }
+      })
+    units.push(conductor, ...agents)
+    const compactions = kept.filter((entry) => entry.type === 'system' && entry.subtype === 'compact_boundary').length
+    const tokens = [conductor, ...agents].reduce((sum, unit) => sum + total(unit.tokens), 0)
+    lines.push(
+      `${session.id}: ${session.sources.join(', ') || 'no start recorded'} · compactions ${compactions} · tokens ${number(total(conductor.tokens))} · turns ${conductor.turns} · wall ${window ? duration(window[1] - window[0]) : 'unknown'} · active ${duration(conductor.active.ms)} · subagents ${agents.length} · ${session.transcripts.join(', ')}\n` +
+        missing.map((path) => `  unavailable: no transcript at ${path}${GONE}\n`).join('')
+    )
+    session.read = { compactions, window, agents: agents.length, tokens }
+  }
+  const read = sessions.filter(({ read }) => read)
+  const transcripts = sessions.reduce((n, session) => n + session.transcripts.length, 0)
+  const gone = sessions.reduce((n, session) => n + session.transcripts.filter((path) => !existsSync(path)).length, 0)
+  const all = units.flatMap(({ responses }) => responses)
+  const sum = (field) => all.reduce((n, { usage }) => n + (usage[field] ?? 0), 0)
+  const grand = TOKEN_FIELDS.reduce((n, field) => n + sum(field), 0)
+  const windows = read.map(({ read: { window } }) => window).filter(Boolean)
+  const starts = SOURCES.map((source) => `${source} ${sessions.reduce((n, { sources }) => n + sources.filter((s) => s === source).length, 0)}`)
+  const share = (tokens) => `tokens ${number(tokens)} (${grand ? Math.round((tokens / grand) * 100) : 0}%)`
+  const activeIn = (test) => units.filter(({ kind }) => kind === 'conductor').reduce((ms, { active }) => ms + active.turns.filter(test).reduce((n, turn) => n + turn.ms, 0), 0)
+  const tokensIn = (test) => all.filter(test).reduce((n, { usage }) => n + total(usage), 0)
+  const phase = (name, label) => `${label}: ${share(tokensIn((r) => r.phase === name))}, active ${duration(activeIn((t) => t.phase === name))}${state.from.has(name) ? `, from ${iso(state.from.get(name))}` : ''}\n`
+  const skills = [...new Set(all.map(({ skill }) => skill))].map((skill) => ({ skill, tokens: tokensIn((r) => r.skill === skill), active: activeIn((t) => t.skill === skill) })).sort((a, b) => b.tokens - a.tokens)
+  const calls = new Map()
+  for (const { results } of units) for (const { call, size } of results) calls.set(call, { count: (calls.get(call)?.count ?? 0) + 1, size: (calls.get(call)?.size ?? 0) + size })
+  const ranked = [...units].sort((a, b) => total(b.tokens) - total(a.tokens))
+  return (
+    head +
+    `ledger: ${file}\n` +
+    `sessions: ${sessions.length} recorded, ${sessions.length - read.length} unavailable\n` +
+    (gone ? `partial: ${gone} of ${plural(transcripts, 'transcript')} unavailable, so every total below leaves ${gone === 1 ? 'it' : 'them'} out\n` : '') +
+    `starts: ${starts.join(', ')}\n` +
+    `compactions: ${read.reduce((n, { read: { compactions } }) => n + compactions, 0)}, from the transcripts' compact boundaries\n` +
+    `tokens: input ${number(sum('input_tokens'))}, output ${number(sum('output_tokens'))}, cache read ${number(sum('cache_read_input_tokens'))}, cache creation ${number(sum('cache_creation_input_tokens'))}, total ${number(grand)}\n` +
+    `turns: ${all.length}\n` +
+    (windows.length
+      ? `span: ${duration(Math.max(...windows.map(([, to]) => to)) - Math.min(...windows.map(([from]) => from)))}, ${iso(Math.min(...windows.map(([from]) => from)))} to ${iso(Math.max(...windows.map(([, to]) => to)))}\n`
+      : 'span: unknown (no timestamps)\n') +
+    `wall: ${duration(windows.reduce((ms, [from, to]) => ms + to - from, 0))}, each session's own span summed\n` +
+    `active: ${duration(activeIn(() => true))}, Claude Code's turn durations summed\n` +
+    `subagents: ${units.filter(({ kind }) => kind === 'agent').length}, across ${plural(read.filter(({ read: { agents } }) => agents).length, 'session')}\n` +
+    `--- sessions\n${lines.join('')}` +
+    '--- phases\n' +
+    phase(BEFORE, 'before the sign-off') +
+    (state.from.has(SIGNING) ? phase(SIGNING, 'the sign-off') : 'the sign-off: not started\n') +
+    (state.from.has(LEFT) ? phase(LEFT, 'rework after leaving the sign-off') : '') +
+    (state.from.has(REENTERED) ? phase(REENTERED, 'the sign-off, re-entered') : '') +
+    `by skill:\n${skills.map(({ skill, tokens, active }) => `  ${skill}: ${share(tokens)}, active ${duration(active)}\n`).join('')}` +
+    '--- biggest costs\n' +
+    `by agent:\n${ranked
+      .slice(0, TOP_RESULTS)
+      .map((unit) =>
+        unit.kind === 'agent'
+          ? `  ${unit.type}, session ${unit.session}: ${share(total(unit.tokens))}, turns ${unit.turns}, span ${unit.span}, ${unit.path}\n`
+          : `  conductor, session ${unit.session}: ${share(total(unit.tokens))}, turns ${unit.turns}, active ${duration(unit.active.ms)}\n`
+      )
+      .join('')}` +
+    `by tool call, the results landing in context:\n${
+      [...calls]
+        .sort(([, a], [, b]) => b.size - a.size)
+        .slice(0, TOP_RESULTS)
+        .map(([call, { count, size }]) => `  ${call}: ${plural(count, 'call')}, ${number(size)} chars\n`)
+        .join('') || '  none\n'
+    }` +
+    eventsSummary(common, issue)
+  )
+}
+
+const KNOWN_EVENTS = ['session-start', 'skills-injected', 'gate', 'sign-off-plan', 'check', 'brief', 'agent-start', 'agent-end', 'verify']
+const REASON_SHOWN = 120
+
+/**
+ * The summary of [issue]'s workflow event log in the repo whose common git dir is [common]:
+ * session starts, each gate's decisions with its deny reasons, the skills injected, the
+ * sign-off's plan, checks, briefs and agents, the verify commands, and a count of any other
+ * event type, or "unavailable" with why.
+ */
+function eventsSummary(common, issue) {
+  const file = eventsFile(common, issue)
+  if (!existsSync(file)) return `--- events\nunavailable: no event log at ${file}. Core's hooks and scripts log to it only on a branch whose name starts with the issue's number.\n`
+  const { events, unreadable } = readEventLog(file)
+  const of = (type) => events.filter((event) => event.type === type)
+  const counts = (values) => [...values.reduce((map, value) => map.set(value, (map.get(value) ?? 0) + 1), new Map())]
+  const listed = (pairs) => pairs.map(([value, n]) => `${value} ${n}`).join(', ')
+  const times = events.map(({ at }) => Date.parse(at)).filter((at) => !Number.isNaN(at))
+  const out = [
+    `log: ${file}`,
+    `events: ${events.length}${times.length ? `, ${iso(Math.min(...times))} to ${iso(Math.max(...times))}` : ''}${unreadable ? `, ${plural(unreadable, 'line')} unreadable` : ''}`,
+  ]
+  const starts = of('session-start')
+  if (starts.length) out.push(`session starts: ${listed(counts(starts.map(({ source }) => source)))}`)
+  const gates = of('gate')
+  if (gates.length) {
+    out.push('gate decisions:')
+    for (const gate of new Set(gates.map((event) => event.gate))) {
+      const own = gates.filter((event) => event.gate === gate)
+      out.push(`  ${gate}: ${own.length} (${listed(counts(own.map(({ decision }) => decision)))}), ${elapsed(own.reduce((ms, event) => ms + (event.ms ?? 0), 0))} in all`)
+      const refused = own.filter(({ decision }) => decision !== 'allow').map(({ decision, reason = '' }) => JSON.stringify([decision, reason.split('\n')[0].slice(0, REASON_SHOWN)]))
+      for (const [key, n] of counts(refused)) {
+        const [decision, text] = JSON.parse(key)
+        out.push(`    ${decision} ${n}: ${text || '(no reason)'}`)
+      }
+    }
+  }
+  const skills = of('skills-injected').flatMap(({ skills = [] }) => skills)
+  if (skills.length) out.push(`skills injected: ${listed(counts(skills).sort(([, a], [, b]) => b - a))}`)
+  for (const { at, gates: selected = [] } of of('sign-off-plan')) out.push(`sign-off: planned ${iso(Date.parse(at))}, gates ${selected.join(', ') || 'none'}`)
+  const checks = of('check')
+  if (checks.length) {
+    out.push('checks:')
+    for (const key of new Set(checks.map(({ stack, command }) => `${stack} ${command}`))) {
+      const own = checks.filter(({ stack, command }) => `${stack} ${command}` === key)
+      out.push(`  ${key}: ${own.map(({ exit }) => `exit ${exit}`).join(', ')}, ${elapsed(own.reduce((ms, event) => ms + (event.ms ?? 0), 0))} in all`)
+    }
+  }
+  const briefs = of('brief')
+  if (briefs.length) out.push(`briefs: ${briefs.map(({ name }) => name).join(', ')}`)
+  const ends = of('agent-end')
+  // Each end pairs with one start, the first unpaired one after it: by agent id, or by agent type when the hook payload carried no id.
+  const paired = new Set()
+  const agents = of('agent-start').map((start) => {
+    const same = (end) => (start.agentId ? end.agentId === start.agentId : !end.agentId && end.agent === start.agent)
+    const end = ends.find((end) => !paired.has(end) && same(end) && Date.parse(end.at) >= Date.parse(start.at))
+    if (end) paired.add(end)
+    return { start, end }
+  })
+  if (agents.length) {
+    out.push('agents:')
+    for (const { start, end } of agents) out.push(`  ${start.agent}${start.agentId ? ` ${start.agentId}` : ''}: ${end ? `${duration(Date.parse(end.at) - Date.parse(start.at))}, start to end` : 'no end logged'}`)
+  }
+  const verify = of('verify')
+  if (verify.length) {
+    out.push('verify:')
+    for (const command of new Set(verify.map((event) => event.command))) {
+      const own = verify.filter((event) => event.command === command)
+      const whys = own.filter(({ why }) => why).map(({ why }) => why.split('\n')[0].slice(0, REASON_SHOWN))
+      out.push(`  ${command}: ${listed(counts(own.map(({ outcome }) => outcome)))}${whys.length ? ` (${[...new Set(whys)].join('; ')})` : ''}`)
+    }
+  }
+  const other = events.filter(({ type }) => !KNOWN_EVENTS.includes(type))
+  if (other.length) out.push(`other events: ${listed(counts(other.map(({ type }) => type)))}`)
+  return `--- events\n${out.map((line) => `${line}\n`).join('')}`
+}
+
+/** [ms] in milliseconds under a second, else as `duration` gives it. */
+const elapsed = (ms) => (ms < 1000 ? `${ms}ms` : duration(ms))
+
+/**
+ * Each API response in [entries] once, by its message id (its last line's usage, since a
+ * response's lines repeat it), with its time and the labels [labelAt] gives its line; their
+ * tokens and turns; and each tool result's size with the call it answered. What [seen] already
+ * holds is skipped and what is counted is added to it, so several transcripts that copy one
+ * another count each response and result once. `usage` and the instance summary both measure
+ * through it.
+ */
+export function measure(entries, { seen = new Set(), labelAt = () => ({}) } = {}) {
+  const last = new Map()
+  entries.forEach((entry, i) => {
+    if (entry.type === 'assistant') last.set(entry.message?.id ?? `${entry.path ?? ''} line ${i}`, { usage: entry.message?.usage ?? {}, at: Date.parse(entry.timestamp), ...labelAt(i) })
+  })
+  const responses = [...last].filter(([id]) => !seen.has(id)).map(([id, response]) => (seen.add(id), response))
+  const tokens = Object.fromEntries(TOKEN_FIELDS.map((field) => [field, responses.reduce((n, { usage }) => n + (usage[field] ?? 0), 0)]))
+  const calls = new Map(entries.flatMap(toolUses).map((block) => [block.id, callLine(block)]))
+  const results = entries
+    .flatMap(toolResults)
+    .filter((block) => !block.tool_use_id || !seen.has(`result ${block.tool_use_id}`))
+    .map((block) => (block.tool_use_id && seen.add(`result ${block.tool_use_id}`), { size: resultSize(block.content), call: calls.get(block.tool_use_id) ?? 'unknown call' }))
+  return { responses, tokens, turns: responses.length, results, calls }
+}
+
+/**
+ * Whether [name] is a plugin or user skill rather than one of Claude Code's built-in commands or
+ * skills (`/clear`, `/model`, `/loop`, `code-review`): a plugin's names its plugin (`core:tdd`),
+ * and a user or project skill has its SKILL.md under `~/.claude/skills` (or
+ * `$CLAUDE_CONFIG_DIR/skills`) or the project's `.claude/skills`.
+ */
+function skillCheck(projectDir) {
+  const dirs = [join(projectDir, '.claude', 'skills'), join(process.env.CLAUDE_CONFIG_DIR || join(homedir(), '.claude'), 'skills')]
+  const known = new Map()
+  return (name) => {
+    if (name.includes(':')) return true
+    if (!known.has(name)) known.set(name, dirs.some((dir) => existsSync(join(dir, name, 'SKILL.md'))))
+    return known.get(name)
+  }
+}
+
+/** A prompt the user typed, with the command it runs if any, or null for any other line. */
+function typedPrompt(entry) {
+  if (entry.type !== 'user' || entry.isMeta || entry.isCompactSummary) return null
+  const content = entry.message?.content
+  if (Array.isArray(content) && content.some((block) => block.type === 'tool_result')) return null
+  const text = typeof content === 'string' ? content : Array.isArray(content) ? content.filter((block) => block.type === 'text').map((block) => block.text).join('') : ''
+  return text ? { command: /<command-name>\/?([^<\s]+)<\/command-name>/.exec(text)?.[1] ?? null } : null
+}
+
+const CHECK = /\bsign-off\.mjs['"]?\s+check\b/
+
+/**
+ * Labels each of a conductor's [entries] with the skill running and the phase, carrying the phase
+ * across sessions in [state]. A skill runs from its Skill call or slash command until the next
+ * prompt the user types or the next skill; only plugin and user skills count, by [isSkill]. The
+ * sign-off starts at its first Skill call or command. The conductor leaves it for rework when the
+ * user starts another skill, or, after a failed `sign-off.mjs check`, at the next prompt the user
+ * types or the next skill it starts; a Skill call inside the sign-off otherwise is one of its own
+ * gates. Starting the sign-off again after leaving is its re-entry.
+ */
+function walk(entries, isSkill, state) {
+  let skill = null
+  return entries.map((entry) => {
+    const at = Date.parse(entry.timestamp)
+    const prompt = typedPrompt(entry)
+    const called = toolUses(entry).filter((block) => block.name === 'Skill' && typeof block.input?.skill === 'string' && isSkill(block.input.skill)).at(-1)?.input.skill ?? null
+    const started = prompt ? (prompt.command && isSkill(prompt.command) ? prompt.command : null) : called
+    if (prompt || started) skill = started
+    const signing = state.phase === SIGNING || state.phase === REENTERED
+    if (started && bare(started) === SIGN_OFF) {
+      if (!signing) enter(state, state.phase === BEFORE ? SIGNING : REENTERED, at)
+    } else if (signing && ((started && (prompt || state.failed)) || (prompt && state.failed))) enter(state, LEFT, at)
+    for (const block of toolUses(entry)) if (block.name === 'Bash' && CHECK.test(String(block.input?.command ?? ''))) state.checks.add(block.id)
+    for (const block of toolResults(entry)) if (block.is_error && state.checks.has(block.tool_use_id)) state.failed = true
+    return { skill: skill ?? NO_SKILL, phase: state.phase }
+  })
+}
+
+/** Moves [state] into [phase] at [at], noting when the phase was first entered. */
+function enter(state, phase, at) {
+  state.phase = phase
+  state.failed = false
+  if (!state.from.has(phase) && !Number.isNaN(at)) state.from.set(phase, at)
+}
+
+/** The turns Claude Code timed in [entries], each with its time and its line's [labels], and their sum. */
+function activeOf(entries, labels) {
+  const turns = entries.flatMap((entry, i) => (entry.type === 'system' && entry.subtype === 'turn_duration' && Number.isFinite(entry.durationMs) ? [{ ms: entry.durationMs, at: Date.parse(entry.timestamp), ...labels[i] }] : []))
+  return { turns, ms: turns.reduce((n, { ms }) => n + ms, 0) }
+}
+
+/** Every subagent transcript beside the session transcript at [path]. */
+function subagentsOf(path) {
+  const dir = join(path.replace(/\.jsonl$/, ''), 'subagents')
+  return existsSync(dir) ? readdirSync(dir).filter((file) => file.endsWith('.jsonl')).sort().map((file) => join(dir, file)) : []
+}
+
+const firstTime = (entries) => Date.parse(entries.find((entry) => !Number.isNaN(Date.parse(entry.timestamp)))?.timestamp)
+
+/** The span from the first to the last timed user or assistant line of [entries]. */
+function spanOf(entries) {
+  const times = entries.filter((entry) => entry.type === 'user' || entry.type === 'assistant').map(({ timestamp }) => Date.parse(timestamp)).filter((at) => !Number.isNaN(at))
+  return times.length > 1 ? duration(Math.max(...times) - Math.min(...times)) : 'unknown'
+}
+
+const total = (usage) => TOKEN_FIELDS.reduce((n, field) => n + (usage[field] ?? 0), 0)
+const iso = (ms) => new Date(ms).toISOString().replace(/\.\d{3}Z$/, 'Z')
 
 /** [type] less its plugin prefix (`core:code-reviewer` is `code-reviewer`). */
 const bare = (type) => type?.replace(/^[\w-]+:/, '')
@@ -210,21 +567,12 @@ const toolResults = (entry) => (entry.type === 'user' && Array.isArray(entry.mes
  * pause and the idle time before each hand-back turn starts, so writing the report is not idle.
  */
 export function usage(entries) {
-  const responses = new Map()
-  entries.forEach((entry, i) => {
-    if (entry.type === 'assistant') responses.set(entry.message?.id ?? `line ${i}`, entry.message?.usage ?? {})
-  })
-  const sum = (field) => [...responses.values()].reduce((total, counts) => total + (counts[field] ?? 0), 0)
-  const calls = new Map(entries.flatMap(toolUses).map((block) => [block.id, callLine(block)]))
-  const results = entries
-    .flatMap(toolResults)
-    .map((block) => ({ size: resultSize(block.content), call: calls.get(block.tool_use_id) ?? 'unknown call' }))
-    .sort((a, b) => b.size - a.size)
-    .slice(0, TOP_RESULTS)
+  const { tokens, turns, results, calls } = measure(entries)
+  const largest = [...results].sort((a, b) => b.size - a.size).slice(0, TOP_RESULTS)
   return (
-    `tokens: input ${number(sum('input_tokens'))}, output ${number(sum('output_tokens'))}, cache read ${number(sum('cache_read_input_tokens'))}, cache creation ${number(sum('cache_creation_input_tokens'))}\n` +
-    `turns: ${responses.size}\n` +
-    `largest tool results:${results.length ? `\n${results.map(({ size, call }) => `  ${number(size)} chars  ${call}\n`).join('')}` : ' none\n'}` +
+    `tokens: input ${number(tokens.input_tokens)}, output ${number(tokens.output_tokens)}, cache read ${number(tokens.cache_read_input_tokens)}, cache creation ${number(tokens.cache_creation_input_tokens)}\n` +
+    `turns: ${turns}\n` +
+    `largest tool results:${largest.length ? `\n${largest.map(({ size, call }) => `  ${number(size)} chars  ${call}\n`).join('')}` : ' none\n'}` +
     timing(entries, calls)
   )
 }

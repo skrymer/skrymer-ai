@@ -41,6 +41,7 @@ reads one from a file, for output too long to quote, such as the scope script's.
 | `probes` | Each `MET (probe: …)` row the acceptance ledger returned, quoted, or none |
 | `memory` | The memory index's path, or none (retro miner) |
 | `usage` | `transcript.mjs run --pack <pack> <every transcript>`'s output, whole: rounds per gate, each agent's usage and timing, and the conductor's usage, or unavailable (retro miner) |
+| `instance` | `transcript.mjs run --instance`'s output, whole: every session of the issue, its tokens and time, its phases, its biggest costs and its workflow events, or unavailable with why (retro miner) |
 | `docs` | The docs the plan names for the diagram auditor, from `signOff.diagrams` |
 | `language` | `language.mjs`'s output, whole (language judge) |
 | `epic` | How to read the epic: its file, `gh issue view <n>`, or none |

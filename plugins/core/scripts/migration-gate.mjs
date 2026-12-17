@@ -22,18 +22,18 @@
  * match, wherever it sits, since the session start already names the errors.
  */
 
-import { readFileSync } from 'node:fs'
 import { basename, dirname, join, matchesGlob } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { defaultBranch, filesOn } from './branch.mjs'
 import { denyAs, fromEveryPack, inside, loadConfigFor, tails } from './config.mjs'
+import { gated, hookInput } from './events.mjs'
 
 const PLUGIN_ROOT = join(dirname(fileURLToPath(import.meta.url)), '..')
 /** Each git call's limit: the five a write can take stay inside the hook's 10-second timeout, so a slow repo ends in a skip that says so. */
 const TIMEOUT_MS = 2000
 
 async function main() {
-  const input = JSON.parse(readFileSync(0, 'utf8'))?.tool_input ?? {}
+  const input = JSON.parse(hookInput())?.tool_input ?? {}
   if (typeof input.file_path !== 'string') return
   const { dir: projectDir, config, errors } = await loadConfigFor(process.env.CLAUDE_PROJECT_DIR, input.file_path, PLUGIN_ROOT)
   if (!config && !errors) return
@@ -50,6 +50,7 @@ async function main() {
   const version = owner.version?.(basename(file))
   const holder = applied.find((path) => path === file) ?? (version === undefined ? undefined : applied.find((path) => owner.version(basename(path)) === version))
   if (holder) process.stdout.write(JSON.stringify(refusal(file, holder, branch, owner.remedy)))
+  return true
 }
 
 /** Every installed pack's migration globs, to be matched at any depth, for a config with errors. */
@@ -72,8 +73,4 @@ function skipped(error) {
   process.stdout.write(JSON.stringify({ systemMessage: message, hookSpecificOutput: { hookEventName: 'PreToolUse', additionalContext: message } }))
 }
 
-try {
-  await main()
-} catch (error) {
-  skipped(error)
-}
+await gated('migration-gate', main, skipped)

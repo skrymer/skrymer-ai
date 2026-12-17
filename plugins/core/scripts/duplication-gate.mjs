@@ -28,6 +28,7 @@ import { dirname, join, matchesGlob, relative } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { branchOf } from './branch.mjs'
 import { denyAs, fromEveryPack, ignores, inside, loadConfigFor, tails } from './config.mjs'
+import { gated, hookInput } from './events.mjs'
 
 const PLUGIN_ROOT = join(dirname(fileURLToPath(import.meta.url)), '..')
 const JSCPD = 'jscpd@5.4.0'
@@ -36,7 +37,7 @@ const MIN_TOKENS = 30
 const TIMEOUT_MS = Number(process.env.SKRYMER_AI_DUPLICATION_GATE_TIMEOUT_MS) || 8000
 
 async function main() {
-  const input = JSON.parse(readFileSync(0, 'utf8'))?.tool_input ?? {}
+  const input = JSON.parse(hookInput())?.tool_input ?? {}
   if (typeof input.file_path !== 'string') return
   const { dir: projectDir, config, errors } = await loadConfigFor(process.env.CLAUDE_PROJECT_DIR, input.file_path, PLUGIN_ROOT)
   if (!config && !errors) return
@@ -58,6 +59,7 @@ async function main() {
     (pair) => pair.some((side) => changes.touches(side)) && !pair.some((side) => ignores(side.file, config.tdd.ignore))
   )
   if (clones.length) process.stdout.write(JSON.stringify(refusal(clones, writing)))
+  return true
 }
 
 /** The [stacks] whose tests [file] is, when the pending Write or Edit [input] adds a test there; else none. */
@@ -242,8 +244,4 @@ function skipped(error) {
   process.stdout.write(JSON.stringify({ systemMessage: message, hookSpecificOutput: { hookEventName: 'PreToolUse', additionalContext: message } }))
 }
 
-try {
-  await main()
-} catch (error) {
-  skipped(error)
-}
+await gated('duplication-gate', main, skipped)
