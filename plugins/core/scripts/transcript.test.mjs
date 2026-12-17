@@ -3,7 +3,7 @@ import assert from 'node:assert/strict'
 import { mkdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { basename, dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
-import { git, runScript } from './git-fixture.mjs'
+import { git, gitProject, runScript } from './git-fixture.mjs'
 import { tempDir } from './temp-dir.mjs'
 
 const SCRIPT = join(dirname(fileURLToPath(import.meta.url)), 'transcript.mjs')
@@ -348,4 +348,64 @@ test('a gate’s rounds are its labelled re-runs, clean ones too, in label order
   assert.equal(status, 0)
   assert.equal(stdout.slice(0, stdout.indexOf('--- agent usage')), '--- rounds per gate\ncode-reviewer: 2 rounds (findings 3, 0)\nsecurity-reviewer: 3 rounds (findings 4, 2, 1)\n')
   assert.match(stdout, new RegExp(`\n--- agent usage: code-reviewer-2, ${paths[1].replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}\n`))
+})
+
+const BRIEF_SCRIPT = join(dirname(fileURLToPath(import.meta.url)), 'brief.mjs')
+
+/** `--slot` for each of [slots], each `name=value`. */
+const slotArgs = (...slots) => slots.flatMap((slot) => ['--slot', slot])
+
+test('check passes a mutant triager and a break-it tester sent the brief the renderer printed', () => {
+  // Given a committed change, and the brief the renderer printed for a triager of the react sweep and for a break-it tester
+  const dir = gitProject({ 'web/cart.ts': 'export const total = 0\n' }, { 'web/cart.ts': 'export const total = 1\n' })
+  git(dir, 'commit', '-qam', 'Change the total')
+  const triager = runScript(BRIEF_SCRIPT, dir, ['mutant-triager', '--label', 'react-web', ...slotArgs('survivors=s.tsv', 'report=r.json', 'log=s.log', 'notes=n.md', 'standing=none')])
+  const tester = runScript(BRIEF_SCRIPT, dir, ['break-it-tester', ...slotArgs('what=w', 'issue=none', 'stack=s', 'verify=v', 'app=a', 'targets=t', 'driving=d', 'heuristics=h', 'inputs=i', 'claims=none')])
+  assert.equal(triager.status, 0, triager.stdout)
+  assert.equal(tester.status, 0, tester.stdout)
+
+  // When each agent, sent its brief as printed, is checked
+  const triaged = transcript({ brief: triager.stdout, agentType: 'core:mutant-triager' })
+  const tested = transcript({ brief: tester.stdout, agentType: 'core:break-it-tester' })
+  const results = [runScript(SCRIPT, dir, ['check', triaged, 'mutant-triager', '--label', 'react-web']), runScript(SCRIPT, dir, ['check', tested, 'break-it-tester'])]
+
+  // Then both pass
+  assert.deepEqual(
+    results.map(({ status, stdout }) => [status, stdout]),
+    [
+      [0, `ok: ${triaged} ran as core:mutant-triager with its rendered brief.\n`],
+      [0, `ok: ${tested} ran as core:break-it-tester with its rendered brief.\n`],
+    ]
+  )
+})
+
+test('check stops on the usage, before reading the transcript, when an agent whose brief always takes a label has none', () => {
+  // Given a mutant triager's transcript, and a path where none was written
+  const path = transcript({ agentType: 'core:mutant-triager' })
+  const absent = join(dirname(path), 'absent.jsonl')
+
+  // When each is checked without the label its brief was rendered with
+  const results = [path, absent].map((each) => runScript(SCRIPT, project(), ['check', each, 'mutant-triager']))
+
+  // Then both stop on the usage, naming the label it needs, and neither verdict is a rejection of the agent
+  const stop = 'STOP: each mutant triager settles one survivors file, so its check takes a --label naming it (its stack, as the survivors file is named: react-web for react-web.survivors.tsv).\n'
+  assert.deepEqual(results.map(({ status, stdout }) => [status, stdout]), [[1, stop], [1, stop]])
+})
+
+test('the run summary counts mutant triagers as launches, one per survivors file, not as rounds', () => {
+  // Given a run that triaged two stacks' survivors and a re-sweep of one
+  const { paths } = session([['a1', 'core:mutant-triager'], ['a2', 'core:mutant-triager'], ['a3', 'core:mutant-triager']])
+  const dir = project()
+  writeFileSync(join(dir, 'react-web.survivors'), '')
+  writeFileSync(
+    join(dir, 'pack.md'),
+    '## Sources\n\n| agent | transcript | findings |\n| --- | --- | --- |\n| mutant-triager-react-web | a1.jsonl | survivors react-web.survivors |\n| mutant-triager-api | a2.jsonl | survivors react-web.survivors |\n| mutant-triager-react-web-2 | a3.jsonl | survivors react-web.survivors |\n'
+  )
+
+  // When the run is summarised with a pack whose rows carry the triagers' labels
+  const { status, stdout } = runScript(SCRIPT, dir, ['run', '--pack', 'pack.md', ...paths])
+
+  // Then the triagers are launches, one per survivors file
+  assert.equal(status, 0, stdout)
+  assert.equal(stdout.slice(0, stdout.indexOf('--- agent usage')), '--- rounds per gate\nmutant-triager: 3 launches, one per survivors file\n')
 })

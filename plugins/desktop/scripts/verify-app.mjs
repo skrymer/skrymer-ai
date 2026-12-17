@@ -37,6 +37,7 @@ import { dirname, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { parseArgs } from 'node:util'
 import { playwrightCli, verifyCommon } from './core.mjs'
+import { copyCommand, LAUNCH } from './launch-contract.mjs'
 
 const { groupAlive, runAsScript, startTimeOf, Stop, stopGroup, verifyConfig, verifyDir } = await verifyCommon()
 const { cli, driveCommand, lastLine, layout: layoutChecks } = await playwrightCli()
@@ -172,8 +173,17 @@ async function open(projectDir, values) {
   )
 }
 
-/** The launch the shell's contract prints in [root], or a Stop naming the contract. */
+/**
+ * The launch the shell's contract prints in [root], or a Stop naming the contract: for a shell
+ * created before it, which has none, setup's step by hand that adds it and the copy it takes.
+ */
 function launchOf(root, rootName, packaged) {
+  if (!existsSync(join(root, LAUNCH))) {
+    const at = rootName ? `${rootName}/${LAUNCH}` : LAUNCH
+    throw new Stop(
+      `${rootName || '.'} has no ${LAUNCH}, the launch contract verify starts the app through (skrymer-ai ADR 0041). /core:setup --check reports it as a step by hand, ${at}: the copy from the installed desktop pack (${copyCommand(at)}), and the exports the shell must have for it to run.`,
+    )
+  }
   const run = spawnSync('node', ['scripts/launch.ts', ...(packaged ? ['--packaged'] : [])], { cwd: root, encoding: 'utf8' })
   try {
     const spec = JSON.parse(run.stdout.trim().split('\n').at(-1))

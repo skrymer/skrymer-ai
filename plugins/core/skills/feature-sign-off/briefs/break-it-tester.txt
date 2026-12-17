@@ -1,0 +1,8 @@
+{opening}
+The issue: {issue}
+Stack config: {stack}
+Verify: {verify}
+The app: {app}. Targets: {targets}
+Driving: {driving}
+Heuristics: {heuristics}; inputs: {inputs}
+Claims: {claims}

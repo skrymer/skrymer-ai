@@ -1,0 +1,5 @@
+Repo: {repo} ({checkout}; stay in it).
+The change: cd {repo} && git diff {base}, and the untracked files git status lists. The sweep ran at {commit}.
+Survivors file: {survivors}. Engine report: {report}. Sweep log: {log}.
+Engine notes: {notes}
+Standing verdicts: {standing}

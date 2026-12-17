@@ -22,6 +22,7 @@ Scripts do the deterministic parts, all through one entrypoint, `node <base>/../
 | `verify.mjs app windows` / `target <name>` / `layout` / `csp` | The app's windows; the main window sized to another target; the scripted layout checks; every Content Security Policy violation since launch. |
 | `verify.mjs app main '<fn>'` / `menu <id>` / `dialog <method> '<json>'` | What a page can't reach: a function in the main process, a menu item clicked, the next native dialog answered. |
 | `verify.mjs app backend [kill]` / `second-instance` / `quit` / `relaunch` / `close` | The backend the app spawned, killed at once; a second launch on the same data; quit and start again on the same data; stop and clean up. |
+| `verify.mjs brief break-it-tester [--label <n>] --slot-file <name>='<file>' …` | Core's brief renderer: prints the break-it tester's brief, to send exactly as printed, and saves it where the sign-off's transcript check compares the brief the tester was sent. |
 
 Run them from the project root and show what they print. Never retype their steps as shell,
 and never write the results file or a verdict table in place of `record` and `check`. There is

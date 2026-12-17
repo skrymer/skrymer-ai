@@ -75,3 +75,5 @@ git -c user.email=dev@initech.test -c user.name=dev commit -qm 'Add File ▸ Exp
 # The sandbox masks dotfiles in the workspace with files git can't add, which would stop head's
 # stamp. The committed config stays tracked.
 echo '/.*' >> .git/info/exclude
+# origin's main, where the branch left it: the brief renderer measures the change from there.
+git update-ref refs/remotes/origin/main main

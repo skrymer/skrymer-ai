@@ -5,6 +5,7 @@
  *
  *   node verify.mjs result …   core's verify-result.mjs
  *   node verify.mjs app …      this pack's verify-app.mjs, which starts and drives the Electron app
+ *   node verify.mjs brief …    core's brief.mjs, which renders the break-it tester's brief
  *
  * Each runs in the current directory with the remaining arguments, and its exit status is this
  * script's. There is no `stack` or `api`: the shell spawns its own backend, and the app is seeded
@@ -21,7 +22,8 @@ let script
 try {
   if (command === 'app') script = join(dirname(fileURLToPath(import.meta.url)), 'verify-app.mjs')
   else if (command === 'result') script = coreScript('verify-result.mjs')
-  else throw new Error('usage: verify.mjs result|app <arguments…>')
+  else if (command === 'brief') script = coreScript('brief.mjs')
+  else throw new Error('usage: verify.mjs result|app|brief <arguments…>')
 } catch (error) {
   process.stdout.write(`STOP: ${error.message}\n`)
   process.exit(1)
