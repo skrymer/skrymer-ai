@@ -32,7 +32,7 @@ The example: kotlin-spring had no example domain, so the desktop stack's backend
 
 The domain-modules, layered and event-driven architecture tests all pass on it. In domain-modules each package is its layer. The layered test places only `web`, `service` and `persistence`, so `api` and `domain` sit outside its layers; the event-driven one has `domain` and `api` but no `service`, which sits outside its. Planting a Spring import in `Greeting` fails the domain-modules test, so the example is checked, not skipped. The wizard doesn't know which architecture `/core:architecture` will record, so the example follows the default; a project on layered moves the two adapters to `web`, and the skills say where a tool goes in each.
 
-kotlin-spring writes the example's REST side with the local API, which only the desktop stack asks for, and MCP, its tool included, only when the wizard's MCP question says yes. The web stacks are unchanged: no Spring AI, no `/mcp`, no `greeting`.
+kotlin-spring writes MCP, its tool included, only when the wizard's MCP question says yes. The web stacks get no Spring AI and no `/mcp`. The example's REST side was the local API's alone; since #300 every backend gets it, so the OpenAPI document starts with an operation (ADR 0040).
 
 Testing:
 

@@ -227,10 +227,13 @@ test("the app starts its backend behind a splash, talks to it through app://, an
     const firstUrl = splash.url()
     const page = await mainWindow(app)
 
-    // Then the splash came first, and the SPA renders from app://
+    // Then the splash came first, and the SPA renders from app://, its starter screen showing the greeting the backend answers through the generated client
     expect(firstUrl).toMatch(/^data:text\/html/)
     await expect(
       page.getByRole("heading", { name: "Project ready!" })
+    ).toBeVisible()
+    await expect(
+      page.getByRole("status").filter({ hasText: "Hello, world!" })
     ).toBeVisible()
     // And nothing the windows did on the way violated the shell's Content Security Policy
     expect(violations).toEqual([])

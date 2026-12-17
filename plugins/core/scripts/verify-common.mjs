@@ -9,6 +9,7 @@ import { appendFileSync, readFileSync } from 'node:fs'
 import { dirname, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { loadConfig } from './config.mjs'
+import { logEvent } from './events.mjs'
 
 const PLUGIN_ROOT = join(dirname(fileURLToPath(import.meta.url)), '..')
 
@@ -71,14 +72,32 @@ export function mint(stack, projectDir, email, { env = {}, log } = {}) {
   return token
 }
 
-/** Runs [main] with the arguments of this process if [script] is the one Node was started on. */
+/**
+ * Runs [main] with the arguments of this process if [script] is the one Node was started on, and
+ * logs the command and how it ended (ok; failed, by the exit code it set or a crash; or a stop),
+ * with its exit code, to the issue's event log: never its arguments, which can
+ * carry a token, a password or a request body, and a stop's own reason only, never a crash's.
+ */
 export function runAsScript(script, name, main) {
   if (process.argv[1] !== script) return
-  main(process.argv.slice(2), process.cwd()).catch((error) => {
-    process.stdout.write(error instanceof Stop ? `STOP: ${error.message}\n` : `${name} failed: ${error.stack}\n`)
-    process.exitCode = 1
-  })
+  const [command] = process.argv.slice(2)
+  const started = performance.now()
+  const logged = (outcome, why) =>
+    logEvent('verify', { command, outcome, exit: Number(process.exitCode ?? 0), ...(why && { why: why.split('\n')[0].slice(0, WHY_CHARS) }), ms: Math.round(performance.now() - started) }, { by: name })
+  main(process.argv.slice(2), process.cwd()).then(
+    // A check that finds the work incomplete fails through the exit code it sets, not by throwing.
+    () => logged(Number(process.exitCode ?? 0) === 0 ? 'ok' : 'failed'),
+    (error) => {
+      process.stdout.write(error instanceof Stop ? `STOP: ${error.message}\n` : `${name} failed: ${error.stack}\n`)
+      process.exitCode = 1
+      if (error instanceof Stop) logged('stop', error.message)
+      else logged('failed')
+    }
+  )
 }
+
+/** How much of a stop's reason a verify event keeps. */
+const WHY_CHARS = 300
 
 /**
  * When [pid] started, or null when there is no such process or it has exited: in clock ticks

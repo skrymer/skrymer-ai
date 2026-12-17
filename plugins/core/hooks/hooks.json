@@ -8,6 +8,12 @@
             "command": "node \"${CLAUDE_PLUGIN_ROOT}/scripts/session-context.mjs\"",
             "timeout": 10,
             "statusMessage": "Loading the project’s tracker and domain context"
+          },
+          {
+            "type": "command",
+            "command": "node \"${CLAUDE_PLUGIN_ROOT}/scripts/session-ledger.mjs\"",
+            "timeout": 5,
+            "statusMessage": "Recording the session against its issue"
           }
         ]
       },
@@ -18,6 +24,39 @@
             "command": "node \"${CLAUDE_PLUGIN_ROOT}/scripts/session-preflight.mjs\"",
             "timeout": 5,
             "statusMessage": "Checking this machine has the workflow’s tools"
+          }
+        ]
+      }
+    ],
+    "Stop": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "node \"${CLAUDE_PLUGIN_ROOT}/scripts/session-ledger.mjs\"",
+            "timeout": 5
+          }
+        ]
+      }
+    ],
+    "SubagentStart": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "node \"${CLAUDE_PLUGIN_ROOT}/scripts/session-ledger.mjs\"",
+            "timeout": 5
+          }
+        ]
+      }
+    ],
+    "SubagentStop": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "node \"${CLAUDE_PLUGIN_ROOT}/scripts/session-ledger.mjs\"",
+            "timeout": 5
           }
         ]
       }

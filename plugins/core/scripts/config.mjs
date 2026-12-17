@@ -39,6 +39,12 @@ export function isTddGated(projectDir, file, globs, ignore = []) {
   return globs.some((glob) => matchesGlob(inProject, glob)) && !ignores(inProject, ignore)
 }
 
+/** Whether [path], a POSIX path relative to a root, stays in that root, the root itself included: it neither climbs out nor is absolute. */
+export function insideRoot(path) {
+  const normal = posix.normalize(path)
+  return normal !== '..' && !normal.startsWith('../') && !posix.isAbsolute(normal)
+}
+
 /** [file] relative to [dir], or null when it lies outside it. */
 export function inside(dir, file) {
   const path = relative(dir, file)
@@ -277,7 +283,7 @@ export async function mergeConfig(projectDir, pluginRoot, project, { missingRoot
       // project names is marked its own, so CI regenerates what a pack's check would before comparing it.
       check.push(() => {
         const commands = typeof build === 'function' ? build(read, { command: (command) => ours(command), regenerationStep, get files() { return at.files } }) : build
-        const reads = (fragment.checkReads?.(read) ?? []).map((path) => posix.normalize(posix.join(trimRoot(root) || '.', path))).filter((path) => !path.startsWith('../') && path !== '..' && !posix.isAbsolute(path))
+        const reads = (fragment.checkReads?.(read) ?? []).map((path) => posix.normalize(posix.join(trimRoot(root) || '.', path))).filter(insideRoot)
         return commands?.length ? [{ pack, root: trimRoot(root), run: commands.map((command) => ours(command, stack.check)), ...(reads.length && { reads }), ...(stack.check !== undefined && { own: true }) }] : []
       })
       const hook = typeof linted === 'function' ? linted(read) : linted

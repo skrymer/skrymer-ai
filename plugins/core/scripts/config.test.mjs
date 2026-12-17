@@ -3,7 +3,7 @@ import assert from 'node:assert/strict'
 import { mkdirSync, writeFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
-import { isTddGated, loadConfig, PROTOTYPE } from './config.mjs'
+import { insideRoot, isTddGated, loadConfig, PROTOTYPE } from './config.mjs'
 import { ENGINES } from './engines.mjs'
 import { MARKETPLACE_PACKS } from './marketplace-packs.mjs'
 import { tempDir } from './temp-dir.mjs'
@@ -1414,4 +1414,15 @@ test('a pack whose ready is no list is a config error', async () => {
 
   // Then the error shows the shape
   assert.deepEqual(result, { errors: ["the acme pack's ready: expected a list of checks, each { gate, command, args?, why, install, when?, timeout? }."] })
+})
+
+test('a relative path is inside its root unless it climbs out of it or is absolute', () => {
+  // Given paths that stay in the root, the root itself among them, and paths leaving it
+  const inside = ['src/api', '.', 'src/../api', '..a/b']
+  const outside = ['..', '../shared', 'src/../..', '/etc/passwd']
+
+  // When each is judged
+  // Then the first stay inside and the rest don't
+  assert.deepEqual(inside.map(insideRoot), [true, true, true, true])
+  assert.deepEqual(outside.map(insideRoot), [false, false, false, false])
 })

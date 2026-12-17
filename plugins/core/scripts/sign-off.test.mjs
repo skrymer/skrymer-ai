@@ -3,7 +3,8 @@ import assert from 'node:assert/strict'
 import { existsSync, readFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
-import { gitProject, runScript } from './git-fixture.mjs'
+import { readEvents } from './events.mjs'
+import { git, gitProject, runScript } from './git-fixture.mjs'
 
 const SCRIPT = join(dirname(fileURLToPath(import.meta.url)), 'sign-off.mjs')
 
@@ -366,4 +367,27 @@ test('the check tells its commands they run in the sign-off, so a pack can hold 
   // Then its commands ran with SKRYMER_AI_SIGN_OFF set
   assert.equal(status, 0, out)
   assert.equal(readFileSync(join(dir, 'e2e', 'sign-off.ran'), 'utf8'), '1')
+})
+
+test('the plan and each check command are logged to the issue’s event log, the check with its exit code', () => {
+  // Given a branch for issue 42 whose react lint fails after kotlin-spring's build passes
+  const dir = project({ ...KOTLIN_CHANGE, 'web/src/utils/cart.ts': 'export const total = 1\n' }, { web: [checkThat('web-lint', 2), checkThat('web-test')] })
+  git(dir, 'switch', '-qc', '42-cart-total')
+
+  // When the plan and the check run
+  runScript(SCRIPT, dir, [])
+  runScript(SCRIPT, dir, ['check'])
+
+  // Then the log holds the plan's gates and one check event per command run, with its exit
+  const events = readEvents(join(dir, '.git', 'skrymer-ai', 'events', '42.jsonl'))
+  assert.deepEqual(
+    events.map(({ type, by, stack, exit }) => [type, by, stack, exit]),
+    [
+      ['sign-off-plan', 'sign-off', undefined, undefined],
+      ['check', 'sign-off', 'kotlin-spring (api)', 0],
+      ['check', 'sign-off', 'react (web)', 2],
+    ]
+  )
+  assert.ok(Array.isArray(events[0].gates))
+  assert.ok(events.slice(1).every(({ command, ms }) => command.startsWith('node -e ') && Number.isInteger(ms)))
 })

@@ -70,3 +70,15 @@ _Avoid_: a committed secret; publishing a dependency service, the management por
 **Design findings log**:
 A branch's committed record of every finding its sign-offs' design reviewer returned, `docs/design-findings/<branch>.md`, one row each with its date, finding, remedy and resolution, fixed or justified. One file per branch, so two branches never conflict over it. The sign-off adds the pack's design findings through `design-findings.mjs` before its commit. The retro miner reads every branch's log: a finding another branch's log already records has recurred, and the miner proposes it as a lint or architecture-test rule. A finding seen once stays a row.
 _Avoid_: editing rows by hand; proposing a rule from a single occurrence, or from the written rule a finding cites.
+
+**Workflow instance**:
+Everything the workflow did for one issue, across every session that worked on it: shaping, planning, red-green building, handoffs, compactions, resumes, then the sign-off. The issue is the number the branch's name starts with. `transcript.mjs run --instance` (or `run --issue <n>`) summarises it from the session ledger, the transcripts and the workflow event log, and the retro judges its cost.
+_Avoid_: the sign-off's cost standing in for the issue's; guessing a session whose transcript is gone.
+
+**Session ledger**:
+The per-issue record of every session that worked on it, `skrymer-ai/sessions/<issue>.tsv` in the repo's common git dir: one row per session start (with its source: startup, resume, clear, compact or fork) and one for a session first seen at a turn's end, each with its session id, branch and transcript path. Core's SessionStart and Stop hook writes it, and only on a branch whose name starts with an issue number.
+_Avoid_: committing it; recording a session on the default branch.
+
+**Workflow event log**:
+The per-issue record of what core's hooks and scripts did, `skrymer-ai/events/<issue>.jsonl` in the repo's common git dir: one JSON line per event (a session start, a gate's decision with its reason and duration, the skills injected, the sign-off's plan, each check's exit, each brief, each judging agent's start and end, each verify command), each with its time, session, issue, branch, emitter and type. Written through `events.mjs`'s `logEvent`, which drops an event it can't write. The schema is ADR 0043's.
+_Avoid_: a hook whose answer depends on the log being written; logging a prompt's text.

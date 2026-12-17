@@ -5,6 +5,7 @@ import { createServer } from 'node:net'
 import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { loadConfig, mergeConfig } from './config.mjs'
+import { readEvents } from './events.mjs'
 import { git, gitProject, runScript, writeFiles } from './git-fixture.mjs'
 import { runChecks, signOffChecks } from './preflight.mjs'
 import { pathWith } from './server-stubs.mjs'
@@ -431,4 +432,26 @@ test('in CI a detached HEAD is no reason to stop, as a CI checkout is one; elsew
   assert.equal(desk.status, 1)
   assert.match(desk.stdout, /- core, tree: HEAD is detached/)
   assert.deepEqual([ci.status, flagged.status], [0, 0])
+})
+
+test('the sign-off’s preflight logs its outcome and the checks that weren’t ready to the issue’s event log, never their lines', { skip: process.platform !== 'linux' }, () => {
+  // Given a desktop project on the branch of issue 12, on a Linux box with no display
+  const project = desktopProject()
+  git(project, 'switch', '-qc', '12-window-title')
+
+  // When the preflight runs without xvfb-run, then with it
+  runScript(SCRIPT, project, ['--sign-off'], headless())
+  runScript(SCRIPT, project, ['--sign-off'], headless(['xvfb-run']))
+
+  // Then the log holds a stop naming the xvfb check by its label, then a ready with nothing lacking, each with how many checks ran
+  const events = readEvents(join(project, '.git', 'skrymer-ai', 'events', '12.jsonl'))
+  assert.deepEqual(
+    events.map(({ type, by, mode, outcome, lacking, checks }) => [type, by, mode, outcome, lacking, checks]),
+    [
+      ['preflight', 'preflight', 'sign-off', 'stop', ['desktop (desktop), verify'], 4],
+      ['preflight', 'preflight', 'sign-off', 'ready', [], 4],
+    ]
+  )
+  assert.ok(events.every(({ ms }) => Number.isInteger(ms)))
+  assert.doesNotMatch(JSON.stringify(events), /xvfb|apt install/)
 })

@@ -4,6 +4,7 @@ import { spawnSync } from 'node:child_process'
 import { readdirSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
+import { readEvents } from './events.mjs'
 import { writeFiles } from './git-fixture.mjs'
 import { pathWith } from './server-stubs.mjs'
 import { tempDir } from './temp-dir.mjs'
@@ -293,4 +294,36 @@ test('the check stays well inside the hook’s timeout', () => {
 
   // Then it ends in under two seconds of its five
   assert.ok(ms < 2000, `took ${ms} ms`)
+})
+
+test('the session’s preflight logs whether it warned and what was lacking to the issue’s event log, with the session it ran in', () => {
+  // Given a kotlin-spring project on the branch of issue 7, and a PATH without kotlin-lsp
+  const box = fixture()
+  for (const args of [['init', '-q', '-b', '7-spring-tools'], ['-c', 'user.email=a@b.c', '-c', 'user.name=a', 'commit', '-q', '--allow-empty', '-m', 'start']]) spawnSync('git', args, { cwd: box.project })
+
+  // When a session starts
+  const { status } = runHook(box, pathWith([], { isolated: true }), { input: JSON.stringify({ hook_event_name: 'SessionStart', source: 'startup', session_id: 'sess-7' }) })
+
+  // Then the log holds one warning event naming kotlin-lsp by its command alone, in that session
+  assert.equal(status, 0)
+  const events = readEvents(join(box.project, '.git', 'skrymer-ai', 'events', '7.jsonl'))
+  assert.deepEqual(
+    events.map(({ type, by, session, mode, outcome, lacking }) => [type, by, session, mode, outcome, lacking]),
+    [['preflight', 'session-preflight', 'sess-7', 'session', 'warn', ['kotlin-lsp']]]
+  )
+})
+
+test('the hook runs at session start in a group of its own with a 5 s timeout, beside the context and the session ledger', () => {
+  // Given core's hooks.json
+  const { hooks } = JSON.parse(readFileSync(join(dirname(HOOK), '..', 'hooks', 'hooks.json'), 'utf8'))
+
+  // When its SessionStart groups are read
+  const groups = hooks.SessionStart.map((group) => group.hooks.map(({ command, timeout }) => [command.split('/').at(-1).replace(/"$/, ''), timeout]))
+
+  // Then this hook has its own group, so its timeout is its own, and the context and ledger hooks still run, and no other event runs it
+  assert.ok(groups.some((group) => group.length === 1 && group[0][0] === 'session-preflight.mjs' && group[0][1] === 5), JSON.stringify(groups))
+  assert.ok(groups.flat().some(([script]) => script === 'session-context.mjs'))
+  assert.ok(groups.flat().some(([script]) => script === 'session-ledger.mjs'))
+  const elsewhere = Object.entries(hooks).filter(([event, list]) => event !== 'SessionStart' && JSON.stringify(list).includes('session-preflight.mjs')).map(([event]) => event)
+  assert.deepEqual(elsewhere, [])
 })

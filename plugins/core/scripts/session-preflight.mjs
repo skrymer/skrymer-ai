@@ -18,8 +18,9 @@ import { homedir, hostname } from 'node:os'
 import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { loadConfig } from './config.mjs'
+import { hookInput, logEvent } from './events.mjs'
 import { onPath } from './machine.mjs'
-import { sessionProblems } from './preflight.mjs'
+import { lackingOf, sessionProblems } from './preflight.mjs'
 
 const PLUGIN_ROOT = join(dirname(fileURLToPath(import.meta.url)), '..')
 const DAY_MS = 24 * 3600 * 1000
@@ -62,8 +63,11 @@ export function cachedLookup(file, { ttl = DAY_MS, now = Date.now(), lookup = on
 }
 
 async function main(env) {
-  // The hook's input names nothing this check needs; it is read so Claude Code's write never meets a closed pipe.
-  readFileSync(0)
+  // The input is read so Claude Code's write never meets a closed pipe; only its session id is used, for the event log.
+  let session
+  try {
+    session = JSON.parse(hookInput()).session_id
+  } catch {}
   const projectDir = env.CLAUDE_PROJECT_DIR
   if (!projectDir) return
   const { config } = await loadConfig(projectDir, PLUGIN_ROOT)
@@ -72,6 +76,7 @@ async function main(env) {
   const lookup = cachedLookup(join(cacheDir(env), `${key}.json`))
   const problems = await sessionProblems(config, projectDir, { loadedFrom: env.CLAUDE_PLUGIN_ROOT || PLUGIN_ROOT, has: lookup.has, env })
   lookup.save()
+  logEvent('preflight', { mode: 'session', outcome: problems.length ? 'warn' : 'ready', lacking: lackingOf(problems) }, { by: 'session-preflight', cwd: projectDir, session })
   if (!problems.length) return
   // systemMessage reaches the user, and additionalContext Claude, which then knows why a plugin or gate fails (https://code.claude.com/docs/en/hooks).
   const warning = `skrymer-ai: this machine isn't ready for the workflow, so a gate or plugin will fail later:\n${problems.map((line) => `- ${line}`).join('\n')}`

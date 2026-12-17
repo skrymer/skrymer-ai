@@ -1,6 +1,6 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { createServer } from 'node:net'
@@ -249,6 +249,8 @@ test('a desktop app on embedded PostgreSQL ships its binaries, explains its fail
   assert.match(shell['e2e/app.spec.ts'], /a newer major version of PostgreSQL made, as a downgraded app finds it, shows the failure window/)
   // And the splash says while the backend upgrades the data to a new major, which the e2e test proves from the previous major
   assert.match(shell['src/main/index.ts'], /upgrade\.upgradingTo\(\)/)
+  // And the health wait counts its deadline from when the upgrade was last heard, so one begun and ended within a request still counts
+  assert.match(shell['src/main/index.ts'], /lastAt: upgrade\.lastHeard\(\)/)
   assert.match(shell['src/main/backend.ts'], /case EXIT_DATABASE_UPGRADE_FAILED:/)
   assert.match(shell['scripts/e2e.ts'], /previousPostgresqlBinaries/)
   assert.match(shell['e2e/app.spec.ts'], /an update that brings a new major version of PostgreSQL upgrades the data behind the splash/)
@@ -711,4 +713,93 @@ test('the walk-through needs xvfb-run only on Linux with no display, and always 
   // Then only the headless Linux box needs it, and the launch contract runs for verify everywhere
   assert.deepEqual(applies, [true, false, false, false])
   assert.deepEqual([xvfb.gate, launch.gate, launch.command, launch.args, launch.when], ['verify', 'verify', 'node', ['scripts/launch.ts'], undefined])
+})
+
+/** The files the desktop evals write by hand rather than as the wizard does: a trimmed package.json, and READMEs with the eval's own wording. */
+const HAND_WRITTEN = ['package.json', 'README.md']
+
+/** The evals whose scaffolds are a few stand-in files of their own, for the verify engine or the sign-off's preflight, and no copy of the app the wizard writes. */
+const STAND_INS = ['feature-sign-off-stops-without-xvfb', 'verify-explore-kills-the-backend', 'verify-explore-renders-the-tester-brief', 'verify-records-every-ac-in-the-app']
+
+/** The files the wizard writes without a final newline, which a heredoc can't copy (#336): taken as ending with one, till that is fixed. */
+const NO_FINAL_NEWLINE = ['scripts/bundle.ts']
+
+/** The files the wizard writes for each MCP and database answer, for the app named [name] on [port]. */
+const wizardPlans = ({ name, port }) =>
+  ['yes', 'no'].flatMap((mcp) => ['sqlite', 'embedded-postgres'].map((database) => ({
+    answers: `MCP ${mcp} on ${database}`,
+    files: new Map(pack.create.steps({ name, port, mcp, database }).filter(({ write }) => write).map(({ write, content }) => [write, content])),
+  })))
+
+/** [content] as a heredoc copies it of the [file] the wizard writes: with its final newline, which only #336's files lack. */
+const asCopied = (file, content) => (NO_FINAL_NEWLINE.includes(file) && !content.endsWith('\n') ? `${content}\n` : content)
+
+/**
+ * Why the desktop eval scaffold [text] isn't a copy of the app the wizard writes for one of its
+ * answers, every file of it, each heredoc closing on its own line; nothing when it is.
+ */
+function scaffoldDrift(text) {
+  const openers = [...text.matchAll(/^cat\s+>\s*["']?desktop\//gm)].length
+  const copies = [...text.matchAll(/^cat\s+>\s*(["']?)desktop\/([^\s"']+)\1\s*<<-?\s*(["']?)(\w+)\3[ \t]*\n([^]*?)^\4\n/gm)]
+    .map(([, , file, , , body]) => ({ file, body }))
+  const problems = copies.length === openers ? [] : [`${openers} heredocs open, but ${copies.length} close on a line of their own`]
+  const compared = copies.filter(({ file }) => !HAND_WRITTEN.includes(file))
+  const plans = wizardPlans({ name: /"productName": "(\S+)"/.exec(text)?.[1] ?? 'initech', port: /BACKEND_PORT = (\d+)/.exec(text)?.[1] ?? '47321' })
+  for (const { file } of compared) if (plans.every(({ files }) => !files.has(file))) problems.push(`${file} is no file the wizard writes`)
+  const [closest] = plans
+    .map(({ answers, files }) => ({ answers, differ: compared.filter(({ file, body }) => files.has(file) && asCopied(file, files.get(file)()) !== body).map(({ file }) => file) }))
+    .sort((a, b) => a.differ.length - b.differ.length)
+  if (closest.differ.length > 0) problems.push(`no answers write every copy; the closest, ${closest.answers}, differs in ${closest.differ.join(', ')}`)
+  return problems
+}
+
+test('the desktop evals embed the app the wizard writes word for word, for one of its answers', () => {
+  // Given the desktop evals' scaffolds, each a copy of the app the wizard writes
+  const evals = join(import.meta.dirname, 'evals')
+  const named = readdirSync(evals).filter((name) => existsSync(join(evals, name, 'scaffold.sh')))
+  const scaffolds = named
+    .filter((name) => !STAND_INS.includes(name))
+    .map((name) => ({ name, text: readFileSync(join(evals, name, 'scaffold.sh'), 'utf8') }))
+
+  // When each is checked against the files the wizard writes for each answer
+  const drift = scaffolds.map(({ name, text }) => ({ name, problems: scaffoldDrift(text) }))
+
+  // Then every one is a copy of the app for one answer, there are enough to have checked something, and every stand-in named is still there
+  assert.ok(scaffolds.length >= 10, `only ${scaffolds.length} scaffolds`)
+  assert.deepEqual(drift.filter(({ problems }) => problems.length > 0), [])
+  assert.deepEqual(STAND_INS.filter((name) => !named.includes(name)), [])
+})
+
+test('the eval copies\' check reads any quoting of a heredoc, counts one it can\'t close, and wants one answer for the whole scaffold', () => {
+  // Given the wizard's files for SQLite and for PostgreSQL, and scaffolds made of them: heredocs quoted otherwise, one glued to its terminator, and one mixing the databases
+  const plans = wizardPlans({ name: 'initech', port: '47321' })
+  const [sqlite, postgres] = ['MCP yes on sqlite', 'MCP yes on embedded-postgres'].map((answers) => plans.find((plan) => plan.answers === answers).files)
+  const heredoc = (file, body, opener = `cat > desktop/${file} <<'SCAFFOLD_EOF'`) => `${opener}\n${body}SCAFFOLD_EOF\n`
+  const token = sqlite.get('src/main/token.ts')()
+  const quoted = heredoc('src/main/token.ts', token, 'cat > "desktop/src/main/token.ts" << SCAFFOLD_EOF') + heredoc('src/main/sender.ts', sqlite.get('src/main/sender.ts')(), 'cat >desktop/src/main/sender.ts <<"SCAFFOLD_EOF"')
+  const quotedWrong = heredoc('src/main/token.ts', `${token}// edited\n`, 'cat > "desktop/src/main/token.ts" << SCAFFOLD_EOF')
+  const glued = `cat > desktop/src/main/token.ts <<'SCAFFOLD_EOF'\n${token}// last line SCAFFOLD_EOF\n${heredoc('src/main/sender.ts', sqlite.get('src/main/sender.ts')())}`
+  const mixed = heredoc('src/main/backend.ts', sqlite.get('src/main/backend.ts')()) + heredoc('src/main/index.ts', postgres.get('src/main/index.ts')())
+  const consistent = heredoc('src/main/backend.ts', postgres.get('src/main/backend.ts')()) + heredoc('src/main/index.ts', postgres.get('src/main/index.ts')())
+
+  // When each is checked
+  const [quotedDrift, quotedWrongDrift, gluedDrift, mixedDrift, consistentDrift] = [quoted, quotedWrong, glued, mixed, consistent].map(scaffoldDrift)
+
+  // Then the quoted copies are compared, and found right or wrong; the glued one is counted unclosed; the mix is refused, and one database throughout passes
+  assert.deepEqual(quotedDrift, [])
+  assert.match(quotedWrongDrift.join('\n'), /differs in src\/main\/token\.ts/)
+  assert.match(gluedDrift.join('\n'), /2 heredocs open, but 1 close/)
+  assert.match(mixedDrift.join('\n'), /no answers write every copy/)
+  assert.deepEqual(consistentDrift, [])
+})
+
+test('the eval copies\' check forgives a missing final newline only in the files #336 names', () => {
+  // Given a file #336 names and another, each as the wizard might write it without its final newline
+
+  // When each is taken as a heredoc copies it
+  const [named, other] = ['scripts/bundle.ts', 'src/main/token.ts'].map((file) => asCopied(file, 'last line'))
+
+  // Then only #336's file gains the newline, so any other file missing it differs from its copy
+  assert.equal(named, 'last line\n')
+  assert.equal(other, 'last line')
 })

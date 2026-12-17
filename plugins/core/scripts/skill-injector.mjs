@@ -11,6 +11,7 @@ import { readFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { escapeRegex, loadConfig } from './config.mjs'
+import { logEvent } from './events.mjs'
 
 const PLUGIN_ROOT = join(dirname(fileURLToPath(import.meta.url)), '..')
 
@@ -52,6 +53,7 @@ function render(reminders) {
 
 async function main() {
   const payload = JSON.parse(readFileSync(0, 'utf8'))
+  const started = performance.now()
   const prompt = payload?.prompt
   if (typeof prompt !== 'string' || !prompt.trim()) return
   const { config, errors } = await loadConfig(process.env.CLAUDE_PROJECT_DIR, PLUGIN_ROOT)
@@ -63,6 +65,7 @@ async function main() {
   if (!config) return
   const reminders = selectSkills(config.skills.prompts, prompt)
   if (reminders.length === 0) return
+  logEvent('skills-injected', { skills: reminders.map(({ skill }) => skill), ms: Math.round(performance.now() - started) }, { by: 'skill-injector', cwd: payload.cwd ?? process.env.CLAUDE_PROJECT_DIR, session: payload.session_id })
   process.stdout.write(
     JSON.stringify({
       systemMessage: `skill-injector: ${reminders.map((r) => r.skill).join(', ')}`,

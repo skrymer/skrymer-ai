@@ -1,0 +1,30 @@
+# Setup copies the MSW lint preset into a frontend, and keeps it at the release's
+
+web-e2e ships an ESLint preset, `lint/eslint-msw.mjs`, that refuses every way a test can fake the API other than the shared MSW handlers. With `generatedHandlers: true` it also refuses a hand-written msw `http` handler for the app's own API, so every response comes from the `handle<Operation>` Hey API generates from the OpenAPI document (ADR 0040). Nothing put the preset in a project: its reference said to copy the file by hand. So a wizard-built frontend whose handlers are generated never got the ban (#335).
+
+A project's `eslint.config.js` is committed code that runs wherever `pnpm lint` runs: on each developer's machine, in the pre-commit hook and in CI. So the preset has to be somewhere all of those can import it from.
+
+## Decision
+
+**Setup copies the preset into the frontend, owns the copy, and keeps it at the release's.**
+
+- **Where.** A root whose Hey API config runs the msw plugin, the one `generatedHandlers` is for, gets `eslint/msw-bans.mjs`. A pack declares such a file in its fragment's `copies`: `{ path, from: { pack, path } }`. The react pack declares this one, as it reads the Hey API config, and the file comes from web-e2e, which ships it. Core finds the other pack beside itself, as ADR 0004 says.
+- **Owned, so drift-checked.** Setup writes the copy and rewrites it to the release's content, as it does the pre-commit hook and the CI workflow. `setup --check` reports a copy that differs, or a missing one, as drift: `setup would update it`. A change to the preset is made in the pack and reaches projects with a release (ADR 0022), never by editing a copy. The preset's header says so. Only a web-e2e at core's own version is the release's: where the installed web-e2e is at another version, setup leaves the copy as it is and names the update by hand, so an older pack never rewrites a newer copy back.
+- **Wired by the wizard, named by setup.** The wizard edits shadcn's `eslint.config.js` to import the copy and spread `...mswBans({ generatedHandlers: true })` last, as a later `no-restricted-syntax` replaces an earlier one. In an existing project, setup edits no ESLint config (ADR 0021). It names the exact edit as a step by hand, and `--check` flags it: the import and the spread where the config uses no preset; the import from the copy where it imports the preset from another file, which no release would reach; `generatedHandlers` on where no call of the preset turns it on, judged from the call's own options, a `true` or a const set to true, never a string or a comment; the spread last where a later `no-restricted-syntax` would replace it, unless that rule's own list adds `mswRestrictedSyntax` with the ban; and the move to flat config from a legacy `.eslintrc`, which can't spread a flat config.
+- **Left unformatted.** Setup owns the copy byte for byte, so a formatter rewriting it would make drift setup undoes on every run. On Prettier, declared by the root or a package.json above it in the project, the wizard adds the copy to `.prettierignore`, beside the generated client, and setup names that line in an existing project. It reads `.prettierignore` as Prettier does, in .gitignore's syntax (https://prettier.io/docs/ignore), in the root or a folder above it, so an ignored folder or a glob counts.
+- **Retired, never deleted.** Where a root's Hey API config no longer runs the msw plugin but the copy is still there, setup names deleting it, and its import, by hand: it deletes nothing (ADR 0021).
+
+## Why a copy
+
+ESLint's documented way to share a config is a package: "A sharable configuration is an npm package that exports a configuration object or array", which "should be installed as a dependency in your project and then referenced from inside of your `eslint.config.js` file" ([Configuration Files](https://eslint.org/docs/latest/use/configure/configuration-files)), published to npm "to share it with others", with ESLint as a peer dependency ([Share Configurations](https://eslint.org/docs/latest/extend/shareable-configs)). Combining configs works the same way, with configs "importing … from another module" ([Combine Configs](https://eslint.org/docs/latest/use/configure/combine-configs)). Since a flat config is a plain ES module, any module the config file can import, a local file among them, works the same as a package.
+
+skrymer-ai publishes nothing to npm (ADR 0021), so a package isn't on offer. That leaves the installed pack, or a copy in the project:
+
+- **Importing from the installed pack** would put a machine's plugin cache path, `~/.claude/plugins/cache/<marketplace>/web-e2e/<version>/…`, in a committed file. That path differs per machine and per release, and CI and any machine without Claude Code have none, so `pnpm lint` would fail there.
+- **A copy** sits in the repository, so every place that runs `pnpm lint` imports the same file. This is how the repo already ships what a project runs: setup writes dependency-cruiser's starter config, the Dockerfiles, the compose files and the CI workflow into the project, and only what runs inside Claude Code, such as Probity's config (ADR 0005), is read from the installed plugin. The cost of a copy is drift, and setup's check is where this repo already catches drift.
+
+## Considered options
+
+- **A git dependency on the repo at the release tag** (`github:skrymer/skrymer-ai#v<version>`, with a subdirectory). It is a package, as ESLint asks, but it fetches the whole marketplace for one file, the lint folder has no `package.json` of its own, and the install is the project's change to make, which setup may not (ADR 0021).
+- **Publishing the preset to npm as `@skrymer-ai/eslint-config-msw`.** The shape ESLint documents, but it starts a publishing pipeline and a second version line for one file, against ADR 0021's nothing-published-to-npm.
+- **A copy setup writes only when absent, as with dependency-cruiser's starter config.** That config is the project's to amend with its architecture ADR. The preset is not the project's to change, so a stale copy is drift to report, not a choice to respect.

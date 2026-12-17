@@ -34,7 +34,7 @@ Every check is a single probe with a timeout: 5 s by default and at most 60 s. T
 - **jscpd, when duplication is configured.** It must be in npx's cache, or resolvable on the registry through `npm view`. Neither downloads it. `SKRYMER_AI_JSCPD` is checked in its place when set. The sign-off runs no scan itself, but each fix it pins writes a test, and the duplication gate scans that test or, without jscpd, fails open and lets it through unscanned.
 - **Each verify stack's `dev.port` free**, which #302 asked for. Nothing may listen on it, by verify-stack.mjs's own listener lookup, which would otherwise refuse to start late in the walk-through. The check is core's, for every pack whose verify names a port.
 
-When any check fails, the preflight prints one line per failure, naming the check's pack and root, what fails without it, and its fix. It then prints a STOP and exits 1. The skill relays those lines and ends the run, so no build has run and no agent has been spawned. Because the script is a plain CLI, CI can also run it, with `--ci`.
+Each run is logged to the issue's event log (ADR 0043) as a `preflight` event: the outcome and the label of each check that wasn't ready, never the line. When any check fails, the preflight prints one line per failure, naming the check's pack and root, what fails without it, and its fix. It then prints a STOP and exits 1. The skill relays those lines and ends the run, so no build has run and no agent has been spawned. Because the script is a plain CLI, CI can also run it, with `--ci`.
 
 ## The session-start check
 
@@ -52,6 +52,7 @@ The hook's behaviour follows the hooks docs ([hooks](https://code.claude.com/doc
 - **Found commands are cached.** Each command found is cached for 24 h, keyed by a hash of the hostname and the PATH, so another machine or another PATH looks again. A command not found is never cached, so installing it clears the warning at the next session.
 - **The cache lives in `CLAUDE_PLUGIN_DATA`** (`~/.claude/plugins/data/<id>/`), which the plugins docs give for caches and which survives plugin updates ([plugins reference](https://code.claude.com/docs/en/plugins-reference)). Outside Claude Code, the cache goes to `$XDG_CACHE_HOME/skrymer-ai`.
 - **A cache that can't be read is empty, and one that can't be written is skipped.**
+- **It logs a `preflight` event** to the issue's event log (ADR 0043), in the session the hook input names: whether it warned, and the command, plugin or `core` each line is about. Logging fails open like the rest.
 
 ## Considered options
 

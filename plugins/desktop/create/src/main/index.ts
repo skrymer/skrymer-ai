@@ -510,11 +510,16 @@ async function start(signal: AbortSignal): Promise<Running> {
       // <postgres>
       // An upgrade of the data to a new PostgreSQL takes as long as the data is large: the splash
       // says so, and the wait outlasts it while the backend's heartbeats say it runs (skrymer-ai ADR 0038).
+      // An upgrade begun and ended within one health request still holds the deadline off, by when it was last heard.
       busy: () => {
         const major = upgrade.upgradingTo()
-        return major === null
-          ? null
-          : `Upgrading your data to PostgreSQL ${major}…`
+        return {
+          doing:
+            major === null
+              ? null
+              : `Upgrading your data to PostgreSQL ${major}…`,
+          lastAt: upgrade.lastHeard(),
+        }
       },
       onBusy: (doing) => {
         if (doing) say(doing)

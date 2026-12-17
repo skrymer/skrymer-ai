@@ -29,6 +29,7 @@ import { fileURLToPath } from 'node:url'
 import { parseArgs } from 'node:util'
 import { defaultBranch } from './branch.mjs'
 import { loadConfig, loadPack, packDir } from './config.mjs'
+import { logEvent } from './events.mjs'
 import { JSCPD, machineNeeds, missingCommands, onPath, readiness } from './machine.mjs'
 import { measure as measureMutation } from './mutation.mjs'
 import { measure } from './sign-off.mjs'
@@ -278,6 +279,13 @@ export function signOffChecks(config, projectDir, { base, issue, ci = false, env
   return [...core, ...packs.filter((check, i) => packs.findIndex((other) => key(other) === key(check)) === i)]
 }
 
+/**
+ * What each of the session's lines [problems] is about, for the event log (ADR 0043): its first word,
+ * the command, the plugin or core. Never the line, which can
+ * carry a path or a host.
+ */
+export const lackingOf = (problems) => problems.map((line) => line.split(' ')[0])
+
 /** [args] as a person reads them: a path by its file name. */
 const shown = (command, args) => [command, ...args].map((word) => (isAbsolute(word) ? basename(word) : word)).join(' ')
 
@@ -317,8 +325,11 @@ async function main(argv, projectDir) {
   }
   const issue = values.issue?.replace(/^#/, '')
   const ci = Boolean(values.ci) || !['', 'false', '0'].includes(process.env.CI?.trim() ?? '')
+  const started = performance.now()
   const checks = signOffChecks(config, projectDir, { base: values.base, issue, ci })
   const problems = await runChecks(checks)
+  const outcome = problems.length ? 'stop' : 'ready'
+  logEvent('preflight', { mode: 'sign-off', outcome, lacking: problems.map((line) => line.split(': ')[0]), checks: checks.length, ms: Math.round(performance.now() - started) }, { by: 'preflight', cwd: projectDir })
   const gates = config.signOff.gates.join(', ') || 'none'
   if (!problems.length) {
     process.stdout.write(`preflight: ready for the sign-off (gates: ${gates}; ${checks.length} checks).\n`)

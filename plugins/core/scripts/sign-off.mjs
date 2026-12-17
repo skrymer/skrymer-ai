@@ -22,6 +22,8 @@
  * touched stack is checked, so one run names every broken build. The full output of each stack
  * goes to a log in the repo's git dir, under `skrymer-ai/sign-off/`. The commands run with
  * `SKRYMER_AI_SIGN_OFF=1`, so a pack's check can hold the sign-off to what must be committed.
+ * The plan logs its gates, and the check each command's exit and duration, to the issue's
+ * workflow event log (events.mjs).
  */
 
 import { spawnSync } from 'node:child_process'
@@ -30,6 +32,7 @@ import { dirname, join, relative, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { changedOnBranch } from './branch.mjs'
 import { FIXED_WITH_ENGINE, GATES, ignores, loadConfig } from './config.mjs'
+import { logEvent } from './events.mjs'
 
 const SCRIPT = fileURLToPath(import.meta.url)
 const PLUGIN_ROOT = join(dirname(SCRIPT), '..')
@@ -49,7 +52,10 @@ async function main([command], projectDir) {
     // A file deleted but not yet staged is still in the index, and is gone.
     .filter((file) => file && ignores(file, config.tdd.prototypes) && existsSync(join(projectDir, file)))
   if (prototypes.length) throw new Stop(`the branch still holds prototype code: ${prototypes.join(', ')}. Delete it, or rewrite what it settled under TDD, before signing off.`)
-  if (command === undefined) return plan(config, branch)
+  if (command === undefined) {
+    logEvent('sign-off-plan', { gates: config.signOff.gates }, { by: 'sign-off', cwd: projectDir })
+    return plan(config, branch)
+  }
   if (command === 'check') return check(config.check, branch, projectDir)
   throw new Stop(`unknown command "${command}". Usage: sign-off.mjs [check]`)
 }
@@ -124,12 +130,14 @@ function build(stack, out, git, projectDir) {
   for (const words of stack.run) {
     writeSync(log, `$ ${words.join(' ')}\n`)
     const start = readFileSync(logPath).length
+    const began = performance.now()
     // Playwright's HTML reporter otherwise serves a failed run's report and waits for Ctrl+C.
     // SKRYMER_AI_SIGN_OFF tells a pack's check it signs off what CI will see, such as kotlin-spring's
     // failing on generated jOOQ classes not committed, which `just check` only warns about.
     const run = spawnSync(words[0], words.slice(1), { cwd: join(projectDir, stack.root), env: { ...process.env, PLAYWRIGHT_HTML_OPEN: 'never', SKRYMER_AI_SIGN_OFF: '1' }, stdio: ['ignore', log, log] })
     const exit = run.error?.message ?? run.status ?? run.signal
     writeSync(log, `exit: ${exit}\n\n`)
+    logEvent('check', { stack: label(stack), command: words.join(' '), exit, ms: Math.round(performance.now() - began) }, { by: 'sign-off', cwd: projectDir })
     if (run.status !== 0) {
       failure = { words, exit, output: readFileSync(logPath, 'utf8').slice(start) }
       break

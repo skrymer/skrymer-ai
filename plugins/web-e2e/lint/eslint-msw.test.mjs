@@ -5,9 +5,9 @@ import { mkdirSync, writeFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 import { tempDir } from '../../core/scripts/temp-dir.mjs'
+import { ESLINT } from './eslint-pin.mjs'
 
 const PRESET = join(dirname(fileURLToPath(import.meta.url)), 'eslint-msw.mjs')
-const ESLINT = 'eslint@10.13.0'
 
 // The tests run the real ESLint through npx, so its first download happens before them.
 before(() => execFileSync('npx', ['-y', ESLINT, '--version'], { stdio: 'ignore' }))
@@ -111,4 +111,104 @@ test("the project's own API module and its extra clients are refused too", () =>
 
   // Then both are refused
   assert.deepEqual(linesOf(problems), [1, 2])
+})
+
+/** Each of [cases], `[code, verdict]`, as a line of a file, and the lines whose verdict is [verdict]. */
+const linesOfFile = (cases) => [...cases.map(([code]) => code), ''].join('\n')
+const verdictLines = (cases, verdict) => cases.flatMap(([, each], index) => (each === verdict ? [index + 1] : []))
+
+/** The lines of a test in a project generating its handlers, each with the verdict the ban gives it. */
+const HANDLER_CASES = [
+  ["server.use(http.get('*/api/invoices', () => HttpResponse.json([])))", 'api'],
+  ["server.use(http.all('/api/invoices/:id', () => new HttpResponse(null, { status: 204 })))", 'api'],
+  ["server.use(http.get('api/invoices', () => HttpResponse.json([])))", 'api'],
+  ['server.use(http.get(/\\/api\\/invoices/, () => HttpResponse.json([])))', 'api'],
+  ["server.use(http.get(`/api/invoices/${id}`, () => HttpResponse.json({})))", 'api'],
+  ["server.use(http.all('*/api/*', () => HttpResponse.json({})))", 'api'],
+  ["server.use(http.get(`${origin}/api/invoices/${id}`, () => HttpResponse.json({})))", 'unread'],
+  ["server.use(http.get(`${STRIPE}/v1/charges`, () => HttpResponse.json({})))", 'unread'],
+  ['server.use(http.get(INVOICES, () => HttpResponse.json([])))', 'unread'],
+  ["server.use(http.get('/api' + '/invoices', () => HttpResponse.json([])))", 'unread'],
+  ["server.use(http.post('https://api.stripe.test/v1/charges', () => HttpResponse.json({})))", 'legal'],
+  ['server.use(http.post(/https:\\/\\/api\\.stripe\\.test\\/v1\\/charges/, () => HttpResponse.json({})))', 'legal'],
+  ['server.use(http.get(/rapidapi\\.com\\/v1/, () => HttpResponse.json({})))', 'legal'],
+  ["server.use(http.get('https://partner.test/api/orders', () => HttpResponse.json([])))", 'legal'],
+  ["server.use(http.get(`https://api.stripe.test/v1/charges/${id}`, () => HttpResponse.json({})))", 'legal'],
+  ['server.use(handleInvoices({ body: [] }))', 'legal'],
+]
+
+test('where the handlers are generated from the OpenAPI document, a test\'s hand-written http handler for the app\'s own API is refused, and one for a third-party host stays legal', () => {
+  // Given a test overriding the app's API with msw's http by relative path, */api, a regex and a template, others by a path the ban can't read, and third parties' by URL, in a project generating its handlers
+  const dir = fixture({ 'src/invoices.test.js': linesOfFile(HANDLER_CASES) }, '{ generatedHandlers: true }')
+
+  // When it is linted
+  const problems = lint(dir)['src/invoices.test.js']
+
+  // Then those on the app's API are refused, naming the generated handlers, those it can't read are refused, asking for a literal, and the third parties' and the generated one pass
+  assert.deepEqual(linesOf(problems), [...verdictLines(HANDLER_CASES, 'api'), ...verdictLines(HANDLER_CASES, 'unread')].sort((a, b) => a - b))
+  for (const { line, message } of problems) assert.match(message, verdictLines(HANDLER_CASES, 'api').includes(line) ? /handle<Operation>/ : /literal/, `line ${line}`)
+})
+
+test('a third party\'s URL gives the same verdict as a string and as a regex', () => {
+  // Given the same URLs, the app's and a third party's, spelled as strings and as regexes, in a project generating its handlers
+  const dir = fixture(
+    {
+      'src/spellings.test.js': [
+        "server.use(http.get('https://api.stripe.test/v1', () => HttpResponse.json({})))",
+        'server.use(http.get(/https:\\/\\/api\\.stripe\\.test\\/v1/, () => HttpResponse.json({})))',
+        "server.use(http.get('/api/invoices', () => HttpResponse.json([])))",
+        'server.use(http.get(/\\/api\\/invoices/, () => HttpResponse.json([])))',
+        '',
+      ].join('\n'),
+    },
+    '{ generatedHandlers: true }',
+  )
+
+  // When it is linted
+  const problems = lint(dir)['src/spellings.test.js']
+
+  // Then both spellings of the third party's pass and both of the app's are refused
+  assert.deepEqual(linesOf(problems), [3, 4])
+})
+
+test('with the API origin configured, a handler on that origin\'s /api is refused as the app\'s own', () => {
+  // Given a test on the configured API origin and one on another host's /api, in a project generating its handlers
+  const dir = fixture(
+    {
+      'src/origin.test.js': [
+        "server.use(http.get('http://localhost:8080/api/invoices', () => HttpResponse.json([])))",
+        "server.use(http.get('https://partner.test/api/orders', () => HttpResponse.json([])))",
+        '',
+      ].join('\n'),
+    },
+    "{ generatedHandlers: true, apiOrigin: 'http://localhost:8080' }",
+  )
+
+  // When it is linted
+  const problems = lint(dir)['src/origin.test.js']
+
+  // Then the configured origin's is refused, naming the generated handlers, and the other host's passes
+  assert.deepEqual(linesOf(problems), [1])
+  assert.match(problems[0].message, /handle<Operation>/)
+})
+
+test('the shared handlers folder is judged too, its baseline catch-all and third-party hosts alone passing', () => {
+  // Given the baseline with its catch-all, a third party's handler, and a hand-written one on the app's API, in a project generating its handlers
+  const dir = fixture(
+    {
+      'test/mocks/handlers/index.js': [
+        "export const handlers = [http.all('*/api/*', () => HttpResponse.json({}, { status: 501 }))]",
+        "export const stripe = [http.post('https://api.stripe.test/v1/charges', () => HttpResponse.json({}))]",
+        "export const notes = [http.get('/api/notes', () => HttpResponse.json([]))]",
+        '',
+      ].join('\n'),
+    },
+    '{ generatedHandlers: true }',
+  )
+
+  // When it is linted
+  const problems = lint(dir)['test/mocks/handlers/index.js']
+
+  // Then only the hand-written handler on the app's API is refused
+  assert.deepEqual(linesOf(problems), [3])
 })
