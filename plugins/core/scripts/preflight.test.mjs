@@ -22,8 +22,8 @@ const LAUNCH = 'console.log(JSON.stringify({ build: [], executablePath: "electro
 const desktopProject = (config = `{ stacks: { desktop: { roots: ['desktop'] } }, tracker: { kind: 'local' } }`) =>
   gitProject({ '.claude/skrymer-ai.config.mjs': configOf(config), 'desktop/scripts/launch.ts': LAUNCH, 'desktop/package.json': '{ "name": "acme-desk", "private": true }\n' }, { 'desktop/src/main.ts': 'export {}\n' })
 
-/** The environment of a Linux box with no display, whose PATH holds only node, git, sh and each of [commands]. */
-const headless = (commands = []) => ({ PATH: pathWith(commands, { isolated: true }), DISPLAY: '', WAYLAND_DISPLAY: '' })
+/** The environment of a Linux box with no display, outside CI, whose PATH holds only node, git, sh and each of [commands]. */
+const headless = (commands = []) => ({ PATH: pathWith(commands, { isolated: true }), DISPLAY: '', WAYLAND_DISPLAY: '', CI: '' })
 
 test('a sign-off selecting the desktop verify on a Linux box with no display and no xvfb-run stops, naming the install', { skip: process.platform !== 'linux' }, () => {
   // Given a desktop project, and a machine with no display and no xvfb-run
@@ -116,12 +116,14 @@ test('a merge stopped halfway stops the sign-off, naming the files to resolve', 
     git(project, 'merge', '-q', 'main')
   } catch {}
 
-  // When the preflight runs
-  const { status, stdout } = runScript(SCRIPT, project, ['--sign-off'], headless(['xvfb-run']))
+  // When the preflight runs on a desk, and in CI
+  const runs = [{}, { CI: 'true' }].map((env) => runScript(SCRIPT, project, ['--sign-off'], { ...headless(['xvfb-run']), ...env }))
 
-  // Then the tree is named as not committable
-  assert.equal(status, 1)
-  assert.match(stdout, /- core, tree: a merge is in progress, with desktop\/package\.json unmerged: resolve it and commit, or abort it, before signing off\./)
+  // Then each names the tree as not committable, as CI forgives a detached HEAD alone
+  for (const { status, stdout } of runs) {
+    assert.equal(status, 1)
+    assert.match(stdout, /- core, tree: a merge is in progress, with desktop\/package\.json unmerged: resolve it and commit, or abort it, before signing off\./)
+  }
 })
 
 test('uncommitted work is no reason to stop: the sign-off commits it', () => {

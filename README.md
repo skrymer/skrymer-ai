@@ -133,7 +133,7 @@ signOff: { gates: ['simplify', 'code-review', 'check-adrs'], docs: ['handbook/**
 First of all, `preflight.mjs --sign-off` checks what the selected gates need, and installs nothing. When any check fails, it stops the sign-off before the build and before any agent, printing each fix ([ADR 0042](docs/adr/0042-what-the-workflow-needs-is-checked-at-session-start-and-before-the-sign-off-spends-anything.md)). It checks:
 
 - a base to diff against;
-- a tree git can commit on, meaning no merge or rebase left half done and no detached HEAD. This is skipped in CI;
+- a tree git can commit on, meaning no merge or rebase left half done and no detached HEAD, which CI forgives;
 - `gh auth status` on the tracker's host, for a GitHub issue;
 - jscpd, cached or downloadable;
 - the union of the enabled packs' `ready` checks over the gates the plan selects, plus each pack's checks for the build. These are:

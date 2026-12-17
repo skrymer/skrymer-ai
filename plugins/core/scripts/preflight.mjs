@@ -14,8 +14,8 @@
  *                                          the union of the enabled packs' readiness checks over the
  *                                          gates the plan selects, plus each build step's. Exits 1
  *                                          naming each fix when any isn't ready. In CI (--ci, or the
- *                                          CI variable set), whose checkout is detached and commits
- *                                          nothing, the tree check is skipped.
+ *                                          CI variable set), whose checkout is detached, a detached
+ *                                          HEAD is no reason to stop; a half-done merge still is.
  *
  * The session start runs the first through session-preflight.mjs, cached and failing open. The
  * sign-off runs the second before its plan, so a missing engine stops it before any agent is spawned.
@@ -162,9 +162,10 @@ const IN_PROGRESS = [
 
 /**
  * Why the tree in [dir] is one the sign-off can't commit on, or null: an operation left half done,
- * files unmerged, or a detached HEAD. Uncommitted work is no reason: the sign-off commits it.
+ * files unmerged, or a detached HEAD, which [ci] forgives, as a CI checkout is detached. Uncommitted
+ * work is no reason: the sign-off commits it.
  */
-function treeProblem(dir) {
+function treeProblem(dir, { ci = false } = {}) {
   const paths = gitIn(dir, ['rev-parse', '--path-format=absolute', ...IN_PROGRESS.flatMap(([name]) => ['--git-path', name])]).stdout.split('\n')
   const operation = IN_PROGRESS.find((_, i) => paths[i] && existsSync(paths[i]))?.[1]
   const unmerged = [...new Set(gitIn(dir, ['-c', 'core.quotePath=false', 'diff', '--name-only', '--diff-filter=U']).stdout.split('\n').filter(Boolean))]
@@ -172,7 +173,7 @@ function treeProblem(dir) {
     const files = unmerged.length ? `, with ${unmerged.join(', ')} unmerged` : ''
     return `${operation ?? 'a merge'} is in progress${files}: resolve it and commit, or abort it, before signing off.`
   }
-  if (gitIn(dir, ['symbolic-ref', '-q', 'HEAD']).status !== 0) return 'HEAD is detached, so the sign-off has no branch to commit and push: switch to the feature branch.'
+  if (!ci && gitIn(dir, ['symbolic-ref', '-q', 'HEAD']).status !== 0) return 'HEAD is detached, so the sign-off has no branch to commit and push: switch to the feature branch.'
   return null
 }
 
@@ -261,7 +262,7 @@ export function signOffChecks(config, projectDir, { base, issue, ci = false, env
   const verifying = config.signOff.gates.includes('verify') ? portChecks(config.verify) : []
   const core = [
     { label: 'core, briefs', test: () => baseProblem(projectDir, base) },
-    ...(ci ? [] : [{ label: 'core, tree', test: () => treeProblem(projectDir) }]),
+    { label: 'core, tree', test: () => treeProblem(projectDir, { ci }) },
     ...(config.tracker.kind === 'github' && issue !== undefined
       ? [{ label: 'core, tracker', command: 'gh', args: ['auth', 'status', '--hostname', trackerHost(projectDir, env)], cwd: projectDir, why: `the acceptance ledger and verify can't read issue #${issue}`, install: 'install the GitHub CLI (https://cli.github.com), then sign in with gh auth login', timeout: GH_TIMEOUT_MS }]
       : []),
