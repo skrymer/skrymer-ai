@@ -36,7 +36,7 @@ import { existsSync, readdirSync, readFileSync, realpathSync } from 'node:fs'
 import { basename, dirname, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { parseArgs } from 'node:util'
-import { LABELLED } from './labelled-agents.mjs'
+import { LABELLED, labelNeeded } from './labelled-agents.mjs'
 import { Stop as PackStop, tableUnder } from './pack-lint.mjs'
 import { unifiedDiff } from './unified-diff.mjs'
 
@@ -78,7 +78,7 @@ function run(projectDir, paths, pack) {
   const gates = [...new Set([...agents.map(({ gate }) => gate), ...sources.map(({ name }) => roundOf(name).gate)])]
   const rounds = gates.map((gate) => {
     const launched = agents.filter((agent) => agent.gate === gate)
-    if (LABELLED.includes(gate)) return `${gate}: ${plural(launched.length, 'launch', 'launches')}, one per split\n`
+    if (Object.hasOwn(LABELLED, gate)) return `${gate}: ${plural(launched.length, 'launch', 'launches')}, one per ${LABELLED[gate].settles}\n`
     const rows = sources.filter(({ name }) => roundOf(name).gate === gate)
     const names = [...new Set([...launched.map(({ round }) => round), ...rows.map(({ name }) => name)])].sort((a, b) => roundOf(a).n - roundOf(b).n)
     const findings = rows.length ? ` (findings ${names.map((name) => rows.find((row) => row.name === name)?.findings ?? '0').join(', ')})` : ''
@@ -97,8 +97,13 @@ function run(projectDir, paths, pack) {
 /** [type] less its plugin prefix (`core:code-reviewer` is `code-reviewer`). */
 const bare = (type) => type?.replace(/^[\w-]+:/, '')
 
-/** The gate a round's name belongs to and its number: `code-reviewer-2` is round 2, a bare name round 1. */
+/**
+ * The gate a round's name belongs to and its number: `code-reviewer-2` is round 2, a bare name round 1.
+ * A labelled agent's name is its agent and whatever label follows (`mutant-triager-react-web-2`), never a round.
+ */
 function roundOf(name) {
+  const agent = Object.keys(LABELLED).find((each) => name === each || name.startsWith(`${each}-`))
+  if (agent) return { gate: agent, n: 1 }
   const labelled = /^(.+)-(\d+)$/.exec(name)
   return labelled ? { gate: labelled[1], n: Number(labelled[2]) } : { gate: name, n: 1 }
 }
@@ -141,6 +146,7 @@ function sessionOf(path) {
 }
 
 function check(projectDir, path, agent, label) {
+  if (Object.hasOwn(LABELLED, agent) && !label) throw new Stop(labelNeeded(agent, 'its check'))
   if (!existsSync(path)) throw new Rejected(`no transcript at ${path}. Every judging agent leaves one; re-run it.`)
   const { agentType, brief, handbacks } = readTranscript(path)
   const want = `core:${agent}`

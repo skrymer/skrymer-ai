@@ -7,13 +7,17 @@ each sent brief against the rendered one by exact diff, so a brief is sent as pr
 all:
 
 ```
-node <scripts>/brief.mjs <agent> [--label <name>] [--commit <sha>] --slot <name>=<value> … --slot-file <name>=<file> …
+node <scripts>/brief.mjs <agent> [--label <name>] [--commit <sha>] [--base <ref>] --slot <name>=<value> … --slot-file <name>=<file> …
 ```
 
 It prints the brief and saves it in the repo's git dir under `skrymer-ai/sign-off/briefs/`. A
 re-run of an agent takes a `--label` (`--label 2`), and so does its transcript check. Each blind
-arbiter takes one always, its pack row id, since each settles its own split. `--commit`
+arbiter takes one always, its pack row id, since each settles its own split, and so does each
+mutant triager, its stack as the survivors file names it (`--label react-web`, `react-web-2` for a
+re-sweep's). `--commit`
 defaults to HEAD, which is the commit the judging message points at once you've committed.
+The base is the merge base with origin's default branch; a repo with no origin names it with
+`--base <ref>`.
 
 The renderer fills from the branch: the repo, whether it is a worktree, the base, the commit, and
 the gate's diff, saved without lockfiles. For the design reviewer it also fills the principles
@@ -40,6 +44,9 @@ reads one from a file, for output too long to quote, such as the scope script's.
 | `docs` | The docs the plan names for the diagram auditor, from `signOff.diagrams` |
 | `language` | `language.mjs`'s output, whole (language judge) |
 | `epic` | How to read the epic: its file, `gh issue view <n>`, or none |
+| `survivors`, `report`, `log`, `notes`, `standing` | The sweep's survivors file, engine report and log, the engine notes, and the project's standing verdicts or none (mutant triager) |
+| `stack`, `verify`, `app`, `targets` | The project config's stack entry, the verify entrypoint, the URL or drive command the verify `open` printed (or its STOP), and each target with its size (break-it tester) |
+| `driving`, `heuristics`, `inputs`, `claims` | The pack's driving, heuristics and probing references by absolute path, and each CLAIM row as a claim to test, or none (break-it tester) |
 
 The blind arbiter's brief has no diff, by design: the working tree is not evidence for either
 position. A position carries what its agent cited, never your resolution row, and never a "for
