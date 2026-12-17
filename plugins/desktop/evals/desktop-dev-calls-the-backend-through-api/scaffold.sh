@@ -1044,6 +1044,19 @@ export const healthWaitFor = (mode: BackendMode) => ({
   timeoutMs: mode === "attach" ? Number.POSITIVE_INFINITY : 120_000,
 })
 
+/** What the backend is busy with, such as upgrading its data, as the shell last heard. */
+export type Busy = {
+  /** What it is busy with now, else null. */
+  doing: string | null
+  /**
+   * When it was last heard busy, by Date.now's clock, else null: business begun and ended between
+   * two looks still counts.
+   */
+  lastAt: number | null
+}
+
+const IDLE: Busy = { doing: null, lastAt: null }
+
 type HealthWait = {
   timeoutMs?: number
   everyMs?: number
@@ -1051,9 +1064,11 @@ type HealthWait = {
   progressMs?: number
   progress?: (elapsedMs: number) => void
   failed?: () => string | null
-  /** What the backend is busy with, such as upgrading its data, while it is, else null. */
-  busy?: () => string | null
-  /** Told each time the backend turns busy with something new, and with null once it no longer is. */
+  busy?: () => Busy
+  /**
+   * Told each time the backend turns busy with something new, and with null once it no longer is,
+   * while the wait lasts: a wait that ends, healthy or not, tells nothing more.
+   */
   onBusy?: (what: string | null) => void
   fetch?: typeof globalThis.fetch
   /** The request's headers: the shell's token's, since health is behind a token as every /api path is. */
@@ -1064,9 +1079,10 @@ type HealthWait = {
  * Resolves once [url] answers UP, asked with [headers], polling every [everyMs], each request dropped after
  * [requestMs]; says it is still waiting through [progress] every [progressMs]; rejects after
  * [timeoutMs], or as soon as [failed] names why it never will, such as the backend having exited.
- * While [busy] names something the backend is doing, such as upgrading its data, which takes as
+ * While [busy] says the backend is doing something, such as upgrading its data, which takes as
  * long as the data is large, the deadline waits: it counts from when the backend was last busy, and
- * [onBusy] is told each new thing it does, and when it is done.
+ * [onBusy] is told each new thing it does, and when it is done. [failed] and [busy] are heard again
+ * after each request, before the deadline is judged, so an exit or business during it counts.
  */
 export async function waitForHealth(
   url: string,
@@ -1077,7 +1093,7 @@ export async function waitForHealth(
     progressMs = 10_000,
     progress = () => {},
     failed = () => null,
-    busy = () => null,
+    busy = () => IDLE,
     onBusy = () => {},
     fetch = globalThis.fetch,
     headers = {},
@@ -1087,13 +1103,20 @@ export async function waitForHealth(
   let deadlineFrom = started
   let said = started
   let doing: string | null = null
-  for (;;) {
+  /** Rejects if the backend never will be healthy, else moves the deadline by its business; gives the time it heard. */
+  const hear = () => {
     const why = failed()
     if (why) throw new Error(why)
-    const task = busy()
-    if (task !== null) deadlineFrom = Date.now()
+    const { doing: task, lastAt } = busy()
+    const now = Date.now()
+    if (task !== null) deadlineFrom = now
+    if (lastAt !== null) deadlineFrom = Math.max(deadlineFrom, lastAt)
     if (task !== doing) onBusy(task)
     doing = task
+    return now
+  }
+  for (;;) {
+    hear()
     try {
       const response = await fetch(url, {
         headers,
@@ -1103,7 +1126,7 @@ export async function waitForHealth(
     } catch {
       // Not listening yet, or not answering in time.
     }
-    const now = Date.now()
+    const now = hear()
     if (now - deadlineFrom > timeoutMs)
       throw new Error(
         `the backend gave no healthy answer at ${url} within ${timeoutMs / 1000}s${deadlineFrom > started ? " of its last being busy" : ""}`
