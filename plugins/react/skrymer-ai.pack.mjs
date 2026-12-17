@@ -36,10 +36,13 @@
  * first and fails on drift, as kotlin-spring's does the document, CI compares it with the commit
  * after the check, and setup names what such a root lacks, given the documents beside it. The
  * wizard sets it up beside a backend that commits a document, and generates the client once the
- * backend's settled step has written the document.
+ * backend's settled step has written the document. There it writes the starter screen too: the
+ * backend's example greeting, asked for through the generated options under a QueryClientProvider,
+ * its tests answering through the generated MSW handlers (`create/api/`).
  */
-import { readFileSync } from 'node:fs'
-import { posix } from 'node:path'
+import { readFileSync, readdirSync } from 'node:fs'
+import { join, posix, relative } from 'node:path'
+import { fileURLToPath } from 'node:url'
 
 /**
  * The pnpm major the scaffold pins, the wizard names and the image copies pnpm from: the current
@@ -165,6 +168,12 @@ export default {
   checkReads: (read) => {
     const input = regeneratesClient(read) && apiClient(read).input
     return isLocalPath(input) ? [input] : []
+  },
+  // How a root generating its client regenerates it, and the folder it writes there: what the scaffold
+  // check runs once a backend's new endpoint changed the document, before the root's check (ADR 0040).
+  // A getter, as the fragment is built before the constants it names.
+  get openapiClient() {
+    return { regenerate: ['pnpm', GENERATE_SCRIPT], output: (read) => clientOutput(read) }
   },
   // After the check the client is compared with the commit. The pack's check has regenerated it; one
   // the project names may not, so then CI regenerates it first, and that check is guarded too.
@@ -685,6 +694,50 @@ function strykerSteps(read, files) {
 /** The starter file at [path] under `create/`. */
 const starter = (path) => readFileSync(new URL(`create/${path}`, import.meta.url), 'utf8')
 
+/** Every file under [dir], at any depth, by its path in it, sorted. */
+export const apiStarterFiles = (dir) =>
+  readdirSync(dir, { recursive: true, withFileTypes: true })
+    .filter((entry) => entry.isFile())
+    .map((entry) => relative(dir, join(entry.parentPath, entry.name)))
+    .sort()
+
+/**
+ * The starter files a frontend beside a REST backend's OpenAPI document gets: every file under
+ * `create/api/`, each in place of the base starter at the same path, where there is one. They add
+ * the starter screen's `greeting` feature, asking for the greeting through the query options Hey API
+ * generates, its tests answering through the MSW handlers it generates, the test setup pointing the
+ * generated client at jsdom's page, and the baseline answering the greeting. They call kotlin-spring's
+ * example endpoint, `GET /api/greetings`, by its operation `greet`, which every backend the wizard
+ * builds serves; a backend without it fails the scaffold check's type check on the `greetOptions`
+ * and `handleGreet` they import.
+ */
+const API_STARTERS = apiStarterFiles(fileURLToPath(new URL('create/api/', import.meta.url)))
+
+/** The starter file at [path] for a frontend given [api]: the API variant beside a backend's document, the base one otherwise. */
+const starterFor = (path, api) => starter(api?.document && API_STARTERS.includes(path) ? `api/${path}` : path)
+
+/** The API starters with no base starter at their path, written besides. */
+const apiOnlyFiles = () => API_STARTERS.filter((path) => !CREATE_FILES.includes(path))
+
+/** [text], shadcn's App.tsx, showing the starter screen's greeting under the heading, imported from the feature's index. */
+export function withStarterScreen(text) {
+  if (text.includes('<Greeting />')) return text
+  const heading = /^( *)<h1[^>]*>Project ready!<\/h1>$/m
+  if (!heading.test(text)) throw new Error('src/App.tsx has no "Project ready!" heading to show the starter screen under; shadcn reshaped its App')
+  return `import { Greeting } from "@/features/greeting"\n${text}`.replace(heading, (line, indent) => `${line}\n${indent}<Greeting />`)
+}
+
+/** [text], shadcn's main.tsx, with one QueryClient made at module level and the app wrapped in its provider, which the generated query options need. */
+export function withQueryClient(text) {
+  if (text.includes('QueryClientProvider')) return text
+  const app = /^( *)<App \/>$/gm
+  const render = /^createRoot\(/m
+  if (text.match(app)?.length !== 1 || !render.test(text)) throw new Error('src/main.tsx does not render <App /> once through createRoot, to wrap it in QueryClientProvider; shadcn reshaped its main.tsx')
+  return `import { QueryClient, QueryClientProvider } from "@tanstack/react-query"\n${text}`
+    .replace(render, 'const queryClient = new QueryClient()\n\n$&')
+    .replace(app, (_, indent) => `${indent}<QueryClientProvider client={queryClient}>\n${indent}  <App />\n${indent}</QueryClientProvider>`)
+}
+
 const pinned = (...names) => names.map((name) => `${name}@${CREATE_VERSIONS[name]}`)
 
 /**
@@ -710,7 +763,8 @@ function createSteps(name, api) {
       run: ['pnpm', 'add', '--save-dev', '--save-exact', ...pinned(...Object.keys(CREATE_VERSIONS))],
     },
     { name: 'Install Playwright’s browser', run: ['pnpm', 'exec', 'playwright', 'install', 'chromium'] },
-    ...CREATE_FILES.map((path) => ({ name: `Write ${path}`, write: path, content: () => (path === 'vite.config.ts' && api ? withApiProxy(starter(path), api) : starter(path)) })),
+    ...CREATE_FILES.map((path) => ({ name: `Write ${path}`, write: path, content: () => (path === 'vite.config.ts' && api ? withApiProxy(starter(path), api) : starterFor(path, api)) })),
+    ...(api?.document ? apiOnlyFiles().map((path) => ({ name: `Write ${path}`, write: path, content: () => starter(`api/${path}`) })) : []),
     { name: 'Give the app’s tests their types', edit: 'tsconfig.app.json', change: withTestTypes },
     { name: 'Typecheck the tests in the build', edit: 'tsconfig.json', change: withTestProject },
     { name: 'Add the test scripts', edit: 'package.json', change: withTestScripts },
@@ -782,32 +836,9 @@ function apiClientCreateSteps(document) {
     { name: 'Add the script that generates the API client', edit: 'package.json', change: withGenerateScript },
     { name: 'Leave the generated API client out of ESLint', edit: 'eslint.config.js', change: withClientLintIgnored },
     { name: 'Leave the generated API client out of Prettier', edit: '.prettierignore', change: withClientFormatIgnored, absent: '' },
-    { name: 'Typecheck the generated MSW handlers through the code importing them', edit: 'tsconfig.app.json', change: withHandlersUnchecked },
+    { name: 'Ask for the example endpoint’s greeting through the generated options, under the app’s heading', edit: 'src/App.tsx', change: withStarterScreen },
+    { name: 'Wrap the app in one QueryClientProvider', edit: 'src/main.tsx', change: withQueryClient },
   ]
-}
-
-/**
- * [text], shadcn's tsconfig.app.json, excluding the generated MSW handlers from its files. Hey API 0.99.0
- * generates them with unused locals for a document without operations, as the backend's first one is,
- * which `noUnusedLocals` fails. An excluded file a test imports is still checked, by then with operations.
- */
-export function withHandlersUnchecked(text) {
-  const handlers = `"${API_CLIENT}/msw.gen.ts"`
-  if (text.includes(handlers)) return text
-  const include = /"include": \["src"\]/
-  if (!include.test(text)) throw new Error('tsconfig.app.json has no "include": ["src"] to exclude the generated MSW handlers beside')
-  // A second "exclude" would lose to the last one, so an existing list gains the file instead.
-  // The entry goes on its own line, after any comment ending the list, with one comma after the last name.
-  const exclude = /("exclude":\s*\[)([^\]]*)\]/
-  if (exclude.test(text)) {
-    return text.replace(exclude, (_, open, names) => {
-      const blanked = withoutComments(names)
-      const last = blanked.trimEnd().length
-      const comma = last && blanked[last - 1] !== ',' ? ',' : ''
-      return `${open}${names.slice(0, last)}${comma}${names.slice(last).trimEnd()}\n    ${handlers}\n  ]`
-    })
-  }
-  return text.replace(include, `$&,\n  "exclude": [${handlers}]`)
 }
 
 /** [text], package.json, with the script that generates the API client. */

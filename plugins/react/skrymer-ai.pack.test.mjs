@@ -9,7 +9,10 @@ import { isTddGated } from '../core/scripts/config.mjs'
 import { tempDir } from '../core/scripts/temp-dir.mjs'
 import { committed, regenerationStep } from '../core/scripts/regeneration.mjs'
 import kotlinSpring from '../kotlin-spring/skrymer-ai.pack.mjs'
-import pack, { API_CLIENT, HEY_API_VERSIONS, PNPM_MAJOR, openApiTsConfig, withApiProxy, withClientFormatIgnored, withClientLintIgnored, withGenerateScript, withPmOnFail, withPnpmPin, withReleaseAge, withTestProject, withHandlersUnchecked, withTestScripts, withTestTypes, withThemeSwitchingClass, withThemeSwitchingRule } from './skrymer-ai.pack.mjs'
+import pack, { API_CLIENT, HEY_API_VERSIONS, apiStarterFiles, PNPM_MAJOR, openApiTsConfig, withApiProxy, withClientFormatIgnored, withClientLintIgnored, withGenerateScript, withPmOnFail, withPnpmPin, withReleaseAge, withTestProject, withQueryClient, withStarterScreen, withTestScripts, withTestTypes, withThemeSwitchingClass, withThemeSwitchingRule } from './skrymer-ai.pack.mjs'
+
+/** A backend as the wizard tells a frontend of it: its port, and its OpenAPI document from the frontend's folder. */
+const BACKEND = { port: 8080, document: '../backend/openapi.json' }
 
 /** A `read` over a root holding [files], a map of root-relative path to content. */
 const rootOf = (files) => (file) => files[file] ?? null
@@ -287,7 +290,7 @@ test('the scaffold\'s lockfile is dropped and releases under a day old held back
 
 test('beside a backend that commits an OpenAPI document, the scaffold installs Hey API, writes its config and generates the client once the backend has written the document', () => {
   // Given a frontend told the backend's document, and one told only its port
-  const api = { port: 8080, document: '../backend/openapi.json' }
+  const api = BACKEND
   const steps = pack.create.steps({ name: 'shop', api })
   const bare = pack.create.steps({ name: 'shop', api: { port: 8080 } })
 
@@ -299,40 +302,162 @@ test('beside a backend that commits an OpenAPI document, the scaffold installs H
   assert.ok(runs.includes(`pnpm add --save-exact @tanstack/react-query@${HEY_API_VERSIONS['@tanstack/react-query']}`), runs.join('\n'))
   assert.ok(runs.includes(`pnpm add --save-dev --save-exact @hey-api/openapi-ts@${HEY_API_VERSIONS['@hey-api/openapi-ts']} typescript@${pack.create.pins.npm.typescript}`), runs.join('\n'))
   assert.equal(config.content(), openApiTsConfig('../backend/openapi.json'))
-  assert.deepEqual(steps.filter(({ edit }) => ['package.json', 'eslint.config.js', '.prettierignore', 'tsconfig.app.json'].includes(edit)).map(({ edit, change }) => [edit, change]).slice(-4), [
+  assert.deepEqual(steps.filter(({ edit }) => ['package.json', 'eslint.config.js', '.prettierignore'].includes(edit)).map(({ edit, change }) => [edit, change]).slice(-3), [
     ['package.json', withGenerateScript],
     ['eslint.config.js', withClientLintIgnored],
     ['.prettierignore', withClientFormatIgnored],
-    ['tsconfig.app.json', withHandlersUnchecked],
   ])
+  // And the app's typecheck checks the generated MSW handlers with the rest of src, as the backend's example gives the document an operation from the start
+  const tsconfig = steps.filter(({ edit }) => edit === 'tsconfig.app.json').reduce((text, { change }) => change(text), '{\n  "compilerOptions": {\n    "types": ["vite/client"]\n  },\n  "include": ["src"]\n}\n')
+  assert.doesNotMatch(tsconfig, /msw\.gen\.ts|"exclude"/)
   // And once setup has applied, the client is generated from the document; a frontend without one gets none of it
   assert.deepEqual(pack.create.settled({ name: 'shop', api }), [{ name: 'Generate the API client from the OpenAPI document', run: ['pnpm', 'generate:api'] }])
   assert.deepEqual(pack.create.settled({ name: 'shop', api: { port: 8080 } }), [])
   assert.ok(!bare.some(({ write, run }) => write === 'openapi-ts.config.ts' || run?.some((word) => word.startsWith('@hey-api/'))))
 })
 
-test('the app\'s typecheck reaches the generated handlers only through code importing them, as 0.99.0 leaves locals unused in those of a document without operations', () => {
-  // Given shadcn's tsconfig.app.json, comments and all
-  const text = '{\n  "compilerOptions": {\n    /* Linting */\n    "noUnusedLocals": true\n  },\n  "include": ["src"]\n}\n'
+/** shadcn's tsconfig.app.json, as its Vite template writes it, cut to what the wizard's edits read. */
+const TSCONFIG_APP = '{\n  "compilerOptions": {\n    "types": ["vite/client"],\n    /* Linting */\n    "noUnusedLocals": true\n  },\n  "include": ["src"]\n}\n'
 
-  // When the handlers are left out of its files, twice
-  const changed = withHandlersUnchecked(text)
+/** shadcn's main.tsx, as its Vite template writes it. */
+const SHADCN_MAIN = `import { StrictMode } from "react"
+import { createRoot } from "react-dom/client"
 
-  // Then it excludes them once, the comment stays, and a tsconfig without the template's include stops the wizard
-  assert.match(changed, /"include": \["src"\],\n  "exclude": \["src\/api\/generated\/msw\.gen\.ts"\]\n\}/)
-  assert.match(changed, /\/\* Linting \*\//)
-  assert.equal(withHandlersUnchecked(changed), changed)
-  assert.throws(() => withHandlersUnchecked('{ "include": ["src", "test"] }'), /tsconfig\.app\.json/)
-  // And a tsconfig already excluding files gains the handlers in that list, not a second exclude its last key would override
-  const excluding = withHandlersUnchecked('{\n  "include": ["src"],\n  "exclude": ["src/**/*.stories.tsx"]\n}\n')
-  assert.equal(excluding.match(/"exclude"/g).length, 1)
-  assert.match(excluding, /"exclude": \["src\/\*\*\/\*\.stories\.tsx",\n    "src\/api\/generated\/msw\.gen\.ts"\n  \]/)
-  // And in JSONC, a list ending in a comma gains no second one, and one ending in a line comment keeps the entry out of it
-  const trailing = withHandlersUnchecked('{\n  "include": ["src"],\n  "exclude": [\n    "src/a.ts",\n  ]\n}\n')
-  const commented = withHandlersUnchecked('{\n  "include": ["src"],\n  "exclude": ["src/a.ts" // stories\n  ]\n}\n')
-  assert.doesNotMatch(trailing, /,\s*,/)
-  assert.match(trailing, /"src\/a\.ts",\n    "src\/api\/generated\/msw\.gen\.ts"\n  \]/)
-  assert.match(commented, /"src\/a\.ts", \/\/ stories\n    "src\/api\/generated\/msw\.gen\.ts"\n  \]/)
+import "./index.css"
+import App from "./App.tsx"
+import { ThemeProvider } from "@/components/theme-provider.tsx"
+
+createRoot(document.getElementById("root")!).render(
+  <StrictMode>
+    <ThemeProvider>
+      <App />
+    </ThemeProvider>
+  </StrictMode>
+)
+`
+
+/** shadcn's App.tsx, as its Vite template writes it. */
+const SHADCN_APP = `import { Button } from "@/components/ui/button"
+
+export function App() {
+  return (
+    <div className="flex min-h-svh p-6">
+      <div className="flex max-w-md min-w-0 flex-col gap-4 text-sm leading-loose">
+        <div>
+          <h1 className="font-medium">Project ready!</h1>
+          <p>You may now add components and start building.</p>
+          <p>We&apos;ve already added the button component for you.</p>
+          <Button className="mt-2">Button</Button>
+        </div>
+        <div className="font-mono text-xs text-muted-foreground">
+          (Press <kbd>d</kbd> to toggle dark mode)
+        </div>
+      </div>
+    </div>
+  )
+}
+
+export default App
+`
+
+/** What the wizard writes and edits for [api], over shadcn's main.tsx, App.tsx and tsconfig.app.json: each file's text by path. */
+function scaffolded(api) {
+  const files = { 'src/main.tsx': SHADCN_MAIN, 'src/App.tsx': SHADCN_APP, 'tsconfig.app.json': TSCONFIG_APP }
+  for (const step of pack.create.steps({ name: 'shop', api })) {
+    if (step.write) files[step.write] = step.content()
+    if (step.edit && step.edit in files) files[step.edit] = step.change(files[step.edit])
+  }
+  return files
+}
+
+test('beside a backend\'s document, the starter screen shows the example endpoint\'s greeting through the generated options, under one QueryClientProvider', () => {
+  // Given a frontend told the backend's document
+
+  // When the wizard plans it over shadcn's files
+  const files = scaffolded(BACKEND)
+
+  // Then the greeting feature asks for the greeting through the generated query options, behind its index, and shows each state
+  const greeting = files['src/features/greeting/Greeting.tsx']
+  assert.match(greeting, /^import \{ greetOptions \} from "@\/api\/generated\/@tanstack\/react-query\.gen"$/m)
+  assert.match(greeting, /useQuery\(greetOptions\(\{ query: \{ name \} \}\)\)/)
+  assert.match(greeting, /role="alert"/)
+  assert.doesNotMatch(greeting, /\bfetch\(|sdk\.gen|client\.gen/)
+  assert.equal(files['src/features/greeting/index.ts'], 'export { Greeting } from "./Greeting"\n')
+  // And the app shows it under its heading, imported from the feature's index
+  assert.match(files['src/App.tsx'], /^import \{ Greeting \} from "@\/features\/greeting"$/m)
+  assert.match(files['src/App.tsx'], /<h1 className="font-medium">Project ready!<\/h1>\n {10}<Greeting \/>\n/)
+  // And main.tsx makes one QueryClient at module level and wraps the app in its provider
+  assert.match(files['src/main.tsx'], /^import \{ QueryClient, QueryClientProvider \} from "@tanstack\/react-query"$/m)
+  assert.match(files['src/main.tsx'], /\nconst queryClient = new QueryClient\(\)\n\ncreateRoot\(/)
+  assert.match(files['src/main.tsx'], /<ThemeProvider>\n {6}<QueryClientProvider client=\{queryClient\}>\n {8}<App \/>\n {6}<\/QueryClientProvider>\n {4}<\/ThemeProvider>/)
+})
+
+test('beside a backend\'s document, the starter tests answer through the generated handlers, check the request, and fail an unhandled one', () => {
+  // Given a frontend told the backend's document
+
+  // When the wizard plans it over shadcn's files
+  const files = scaffolded(BACKEND)
+
+  // Then the setup points the generated client at jsdom's page, fails an unhandled request and resets each test's overrides
+  const setup = files['test/setup.ts']
+  assert.match(setup, /^import \{ client \} from "\.\.\/src\/api\/generated\/client\.gen"$/m)
+  assert.match(setup, /^client\.setConfig\(\{ baseUrl: location\.origin \}\)$/m)
+  assert.match(setup, /server\.listen\(\{ onUnhandledFrame: "error" \}\)/)
+  assert.match(setup, /server\.resetHandlers\(\)/)
+  // And the baseline answers the greeting with the generated handler, before the terminal catch-all
+  assert.match(files['test/mocks/handlers/greetings.ts'], /^import \{ handleGreet \} from "\.\.\/\.\.\/\.\.\/src\/api\/generated\/msw\.gen"$/m)
+  assert.match(files['test/mocks/handlers/greetings.ts'], /handleGreet\(\{ body: \{ message: "Hello, world!" \} \}\)/)
+  assert.match(files['test/mocks/handlers/index.ts'], /\.\.\.greetings,\n\s+http\.all\("\*\/api\/\*"/)
+  // And the feature's tests answer through handleGreet: a resolver answering only the names they give, problem() for an error, never a hand-written http handler or a fetch mock
+  const tests = files['src/features/greeting/Greeting.test.tsx']
+  assert.match(tests, /handleGreet\(\(\{ request \}\) => \{\n\s+const name = new URL\(request\.url\)\.searchParams\.get\("name"\)/)
+  assert.match(tests, /return problem\(400, /)
+  assert.match(tests, /handleGreet\(\(\) => problem\(500, /)
+  assert.doesNotMatch(tests, /\bhttp\.|vi\.(?:mock|spyOn)|responseFallback/)
+  assert.match(files['test/mocks/problem.ts'], /HttpResponse\.json\(\{ status, detail \}, \{ status \}\)/)
+  // And the app's test and the home page's e2e see the baseline's greeting
+  assert.match(files['src/App.test.tsx'], /findByText\("Hello, world!"\)/)
+  assert.match(files['e2e/home.spec.ts'], /getByText\("Hello, world!"\)/)
+})
+
+test('a frontend without a backend\'s document keeps shadcn\'s screen, with no greeting, no query client and no client in the setup', () => {
+  // Given a frontend alone, and one told only the backend's port
+  for (const api of [undefined, { port: 8080 }]) {
+    // When the wizard plans it over shadcn's files
+    const files = scaffolded(api)
+
+    // Then nothing of the starter screen is written, main.tsx and App.tsx stay shadcn's, and the base starters are written as create/ holds them
+    assert.deepEqual(Object.keys(files).filter((path) => /greeting|problem/i.test(path)), [])
+    assert.equal(files['src/main.tsx'], SHADCN_MAIN)
+    assert.equal(files['src/App.tsx'], SHADCN_APP)
+    for (const path of ['test/setup.ts', 'test/mocks/handlers/index.ts', 'src/App.test.tsx', 'e2e/home.spec.ts']) assert.equal(files[path], readFileSync(join(dirname(fileURLToPath(import.meta.url)), 'create', path), 'utf8'), path)
+  }
+})
+
+test('main.tsx and App.tsx in another shape stop the wizard, naming the file, rather than leave the starter screen unwired', () => {
+  // Given a main.tsx rendering the app twice, and an App.tsx without shadcn's heading
+
+  // When the starter screen is wired into each
+  // Then each edit refuses, naming its file
+  assert.throws(() => withQueryClient(SHADCN_MAIN.replace('<App />', '<App />\n      <App />')), /src\/main\.tsx/)
+  assert.throws(() => withStarterScreen(SHADCN_APP.replace('Project ready!', 'Welcome')), /src\/App\.tsx/)
+  // And an edit made twice changes nothing more
+  assert.equal(withQueryClient(withQueryClient(SHADCN_MAIN)), withQueryClient(SHADCN_MAIN))
+  assert.equal(withStarterScreen(withStarterScreen(SHADCN_APP)), withStarterScreen(SHADCN_APP))
+})
+
+test('the frontend-dev reference\'s problem helper and client base URL are the ones the wizard writes', () => {
+  // Given the reference, and the starter files the wizard writes beside a backend's document
+  const reference = readFileSync(join(dirname(fileURLToPath(import.meta.url)), 'skills/frontend-dev/references/openapi-client.md'), 'utf8')
+  const files = scaffolded(BACKEND)
+
+  // When the reference's problem helper fence is cut out, without the comment naming its file
+  const helper = reference.match(/```ts\n\/\/ test\/mocks\/problem\.ts\n([^]*?)```/)?.[1]
+
+  // Then it is the wizard's, and the setup holds the reference's base URL lines
+  assert.equal(helper, files['test/mocks/problem.ts'])
+  const baseUrl = reference.match(/```ts\n(import \{ client \}[^]*?)```/)?.[1]
+  assert.ok(baseUrl && files['test/setup.ts'].includes(baseUrl.split('\n\n')[1]), baseUrl)
 })
 
 test('the scaffold\'s generated client is left to its generator by ESLint and Prettier, and its script runs openapi-ts', () => {
@@ -359,7 +484,7 @@ test('the scaffold\'s generated client is left to its generator by ESLint and Pr
 
 test('every version the scaffold installs is listed in its pins, for the weekly check for new majors', () => {
   // Given the create steps' commands
-  const words = pack.create.steps({ name: 'shop', api: { port: 8080, document: '../backend/openapi.json' } }).flatMap(({ run }) => run ?? [])
+  const words = pack.create.steps({ name: 'shop', api: BACKEND }).flatMap(({ run }) => run ?? [])
 
   // When the pins are read
   const { npm } = pack.create.pins
@@ -641,7 +766,7 @@ test('Hey API and MSW are pinned exactly, and setup reports a root outside the l
 
 test('where the wizard installs Hey API it pins TypeScript exactly to the 6 line depcruise parses with, as Hey API 0.99 crashes on TypeScript 7', () => {
   // Given a frontend built beside a backend's document, and one built alone
-  const [beside, alone] = [{ port: 8080, document: '../backend/openapi.json' }, undefined].map((api) => pack.create.steps({ name: 'shop', api }).flatMap(({ run }) => run ?? []))
+  const [beside, alone] = [BACKEND, undefined].map((api) => pack.create.steps({ name: 'shop', api }).flatMap(({ run }) => run ?? []))
 
   // When the TypeScript each installs, the pins and depcruise's are read
   const typescript = (words) => words.filter((word) => word.startsWith('typescript@'))
@@ -1123,4 +1248,35 @@ test('the wizard edits the theme provider and the stylesheet after shadcn writes
   // Then both edits are among them
   assert.ok(edits.includes('Pause theme transitions through a class the CSP allows: src/components/theme-provider.tsx'), edits.join('\n'))
   assert.ok(edits.includes('Style the class that pauses theme transitions: src/index.css'), edits.join('\n'))
+})
+
+test('the starter files beside a document are every file under the folder given, at any depth', () => {
+  // Given an API starter folder holding a file that overrides a base starter and a new one nested deeper
+  const dir = tempDir('react-api-starters-')
+  for (const path of ['test/setup.ts', 'src/features/notes/Notes.tsx']) {
+    mkdirSync(dirname(join(dir, path)), { recursive: true })
+    writeFileSync(join(dir, path), '')
+  }
+
+  // When its files are listed
+  const files = apiStarterFiles(dir)
+
+  // Then both are, by their paths in the folder
+  assert.deepEqual(files, ['src/features/notes/Notes.tsx', 'test/setup.ts'])
+  rmSync(dir, { recursive: true, force: true })
+})
+
+test('beside a document, the scaffold writes every file under create/api/, in place of the base starter at the same path', () => {
+  // Given the API starter folder, and a frontend scaffolded beside a document
+  const folder = fileURLToPath(new URL('create/api/', import.meta.url))
+  const writes = pack.create.steps({ name: 'shop', api: BACKEND }).filter(({ write }) => write)
+
+  // When the files it writes are read
+  const written = (path) => writes.filter(({ write }) => write === path)
+
+  // Then each file in the folder is written once, with that file's content
+  for (const path of apiStarterFiles(folder)) {
+    assert.equal(written(path).length, 1, path)
+    assert.equal(written(path)[0].content(), readFileSync(join(folder, path), 'utf8'), path)
+  }
 })

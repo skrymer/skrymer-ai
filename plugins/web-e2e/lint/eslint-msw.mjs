@@ -11,7 +11,14 @@
  * Options:
  *   clients     extra HTTP client modules to refuse in `vi.mock`, beside the defaults
  *   apiModules  the project's own API-client modules, as the tests import them
+ *   generatedHandlers  true where Hey API generates the MSW handlers from the project's OpenAPI
+ *               document (react's frontend-dev): an msw `http` handler on the app's own API (a
+ *               relative /api path, one behind a `*` wildcard, or [apiOrigin]'s) is refused too, as
+ *               the generated `handle<Operation>` types what it answers, and so is one whose URL
+ *               the ban can't read; in the shared handlers folder, the baseline's catch-all passes
+ *   apiOrigin   the origin the app calls its API on, when it names one, as `http://localhost:8080`
  *   files       the test globs it judges
+ *   handlerFiles  the shared handlers' globs it judges
  */
 
 /** HTTP and GraphQL client modules a test must never mock. */
@@ -19,13 +26,32 @@ export const DEFAULT_CLIENTS = ['ofetch', 'axios', 'ky', 'node-fetch', 'cross-fe
 
 export const DEFAULT_FILES = ['**/*.{test,spec}.{js,mjs,cjs,ts,mts,cts,jsx,tsx}']
 
+/** The shared MSW handlers, which the baseline and a test's overrides build on (the web-e2e:msw skill). */
+export const DEFAULT_HANDLER_FILES = ['**/test/mocks/handlers/**/*.{js,mjs,cjs,ts,mts,cts,jsx,tsx}']
+
+/** The baseline's catch-all, failing any API request no handler answers: legal in the shared handlers alone. */
+const CATCH_ALL = '*/api/*'
+
 const HANDLERS = 'Fake the API with the shared MSW handlers (server.use / network.use) instead; see the web-e2e:msw skill.'
+
+/** [text] as a part of an esquery regex: its specials escaped, and its slashes \x2f, as an esquery regex literal ends at the first slash it holds. */
+const regexPart = (text) => text.replace(/[.*+?^${}()|[\]\\]/g, '\\$&').replaceAll('/', '\\x2f')
+
+/**
+ * An esquery regex for a URL on the app's own API, as a string or a template's first part spells it:
+ * a relative /api path, with or without its slash, `*` before it, or [apiOrigin] before it. A
+ * third-party host's /api path is none.
+ */
+const appApi = (apiOrigin) => `/^(?:(?:\\*${apiOrigin ? `|${regexPart(apiOrigin.replace(/\/+$/, ''))}` : ''})?\\x2f)?api(?:\\x2f|$)/`
+
+/** The same as a regex literal's source spells it, `\/api` at its start, after a `^` or a `.*`: escaped, a host can't sit before it. */
+const APP_API_REGEX = String.raw`/^\^?(?:\.\*)?\\\x2fapi(?:\\\x2f|\$|$)/`
 
 /** [value] as an esquery string literal. */
 const quoted = (value) => JSON.stringify(String(value))
 
 /** The `no-restricted-syntax` entries refusing HTTP mocks, for a project merging them into its own list. */
-export function mswRestrictedSyntax({ clients = [], apiModules = [] } = {}) {
+export function mswRestrictedSyntax({ clients = [], apiModules = [], generatedHandlers = false, apiOrigin } = {}, { catchAll = false } = {}) {
   const modules = [...DEFAULT_CLIENTS, ...clients, ...apiModules]
   const mocked = modules.map((name) => `[arguments.0.value=${quoted(name)}]`).join(', ')
   // esquery's regex literals can't hold a slash, so the API test is a word and the catch-all `.*`.
@@ -55,10 +81,35 @@ export function mswRestrictedSyntax({ clients = [], apiModules = [] } = {}) {
       selector: `${route}:not([arguments.0.type='Literal'])`,
       message: 'Pass route() a string or regex literal, so the API-mock ban can read it.',
     },
+    ...(generatedHandlers ? handlerBans(apiOrigin, catchAll) : []),
   ]
 }
 
-/** The flat-config objects that refuse HTTP mocks in [files]. */
-export function mswBans({ files = DEFAULT_FILES, ...options } = {}) {
-  return [{ name: 'skrymer-ai/web-e2e/msw-bans', files, rules: { 'no-restricted-syntax': ['error', ...mswRestrictedSyntax(options)] } }]
+/**
+ * The entries refusing an msw `http` handler, where the handlers are generated, on the app's own API
+ * by [apiOrigin] (the baseline's catch-all passing where [catchAll]), and on a URL the ban can't
+ * read: anything but a string or regex literal, or a template beginning with its URL.
+ */
+function handlerBans(apiOrigin, catchAll) {
+  const http = "CallExpression[callee.object.name='http'][callee.property.name=/^(?:all|get|head|post|put|patch|delete|options)$/]"
+  const app = appApi(apiOrigin)
+  return [
+    {
+      selector: `${http}:matches([arguments.0.value=${app}], [arguments.0.regex.pattern=${APP_API_REGEX}], [arguments.0.quasis.0.value.raw=${app}])${catchAll ? `:not([arguments.0.value=${quoted(CATCH_ALL)}])` : ''}`,
+      message:
+        "Don't hand-write an msw http handler for the app's own API: answer through the handler Hey API generates from the OpenAPI document, handle<Operation> in msw.gen.ts, whose response the document types. http is for the baseline's catch-all and third-party hosts.",
+    },
+    {
+      selector: `${http}:not([arguments.0.type='Literal'], [arguments.0.quasis.0.value.raw=/./])`,
+      message: "Pass msw's http a string or regex literal, or a template beginning with its URL, so the ban can tell the app's API from a third party's; the app's API answers through handle<Operation>.",
+    },
+  ]
+}
+
+/** The flat-config objects that refuse HTTP mocks in [files], and in the shared handlers, [handlerFiles], where the baseline's catch-all passes. */
+export function mswBans({ files = DEFAULT_FILES, handlerFiles = DEFAULT_HANDLER_FILES, ...options } = {}) {
+  return [
+    { name: 'skrymer-ai/web-e2e/msw-bans', files, rules: { 'no-restricted-syntax': ['error', ...mswRestrictedSyntax(options)] } },
+    { name: 'skrymer-ai/web-e2e/msw-bans/handlers', files: handlerFiles, ignores: files, rules: { 'no-restricted-syntax': ['error', ...mswRestrictedSyntax(options, { catchAll: true })] } },
+  ]
 }

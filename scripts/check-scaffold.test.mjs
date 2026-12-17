@@ -11,10 +11,11 @@ const SCRIPT = fileURLToPath(new URL('./check-scaffold.mjs', import.meta.url))
 
 /**
  * Runs the script on answers naming [stacks], expecting [checks], with [wizard], a shell script
- * standing in for skrymer-ai, under CI when [ci], adding [migration] and [endpoint] when given, and with [setup],
- * a module standing in for setup.mjs, when given; the result carries the project's folder.
+ * standing in for skrymer-ai, under CI when [ci], adding [migration] and [endpoint] when given, with [setup],
+ * a module standing in for setup.mjs, when given, and [bin], a folder of stand-in commands, first on the PATH
+ * when given; the result carries the project's folder.
  */
-function checkWith(stacks, wizard, checks = [], { ci = false, migration, endpoint, setup } = {}) {
+function checkWith(stacks, wizard, checks = [], { ci = false, migration, endpoint, setup, bin } = {}) {
   const dir = tempDir('check-scaffold-')
   const fake = join(dir, 'wizard')
   writeFileSync(fake, `#!/bin/sh\n${wizard}\n`)
@@ -24,7 +25,7 @@ function checkWith(stacks, wizard, checks = [], { ci = false, migration, endpoin
   spawnSync('mkdir', [project])
   // No global or system git config, as on a runner that set no identity.
   writeFileSync(join(dir, 'gitconfig'), '')
-  const env = { ...process.env, SKRYMER_AI_WIZARD: fake, GIT_CONFIG_GLOBAL: join(dir, 'gitconfig'), GIT_CONFIG_NOSYSTEM: '1' }
+  const env = { ...process.env, SKRYMER_AI_WIZARD: fake, GIT_CONFIG_GLOBAL: join(dir, 'gitconfig'), GIT_CONFIG_NOSYSTEM: '1', ...(bin && { PATH: `${bin}:${process.env.PATH}` }) }
   delete env.CI
   if (ci) env.CI = 'true'
   if (setup) {
@@ -434,6 +435,83 @@ test('an endpoint with no root documenting its API fails the job rather than pas
 })
 
 /**
+ * A folder holding a pnpm standing in for the frontend's: its `generate:api` writes the client as the
+ * document beside it, at api/openapi.json, says, or `broken` when [breaks].
+ */
+function clientGenerator({ breaks = false } = {}) {
+  const bin = tempDir('pnpm-')
+  writeFileSync(join(bin, 'pnpm'), `#!/bin/sh
+[ "$1" = generate:api ] || exit 0
+mkdir -p src/api/generated
+${breaks ? 'echo broken > src/api/generated/client.gen.ts' : 'cp ../api/openapi.json src/api/generated/client.gen.ts'}
+`, { mode: 0o755 })
+  return bin
+}
+
+/**
+ * openApiWizard's, with a react root in web generating its API client from api/openapi.json, generated
+ * once, whose check passes only while the client is the one the document generates, as a type check
+ * and tests fail on a client the code doesn't match.
+ */
+const clientWizard = ({ output = 'src/api/generated' } = {}) => {
+  const config = `export default { stacks: { 'kotlin-spring': { roots: ['api'] }, react: { roots: ['web'], check: [['sh', '-c', 'cmp src/api/generated/client.gen.ts ../api/openapi.json']] } } }`
+  const web = [
+    `mkdir -p web`,
+    `printf '%s\\n' 'export default { input: "../api/openapi.json", output: "${output}" }' > web/openapi-ts.config.ts`,
+    `printf '%s\\n' '{ "packageManager": "pnpm@11.0.0", "scripts": { "generate:api": "openapi-ts" }, "dependencies": { "react": "^19.0.0" } }' > web/package.json`,
+    `(cd web && pnpm generate:api)`,
+  ]
+  return openApiWizard('stable')
+    .replace(/^echo ".*" > \.claude\/skrymer-ai\.config\.mjs$/m, `echo "${config}" > .claude/skrymer-ai.config.mjs`)
+    .replace(/^git init/m, `${web.join('\n')}\ngit init`)
+}
+
+test('a new endpoint regenerates the frontend\'s client from the new document, which the frontend\'s check then runs on, and the client is committed with it', () => {
+  // Given a backend writing the OpenAPI document and a frontend generating its client from it
+  const wizard = clientWizard()
+
+  // When it is checked with an endpoint
+  const result = checkWith(['react', 'kotlin-spring'], wizard, [], { endpoint: ENDPOINT, setup: SETUP_CLEAN, bin: clientGenerator() })
+
+  // Then nothing fails, the frontend's check ran after the client was regenerated from the new document, and the commit holds the client too
+  assert.doesNotMatch(result.stdout, /::error title=/, result.stdout + result.stderr)
+  const after = result.stdout.slice(result.stdout.indexOf('▶ kotlin-spring in api: ./gradlew'))
+  assert.match(after, /▶ react in web: pnpm generate:api\n[^]*▶ react in web: sh -c cmp src\/api\/generated\/client\.gen\.ts \.\.\/api\/openapi\.json\n/)
+  const shown = spawnSync('git', ['show', '--name-only', '--format=', 'HEAD'], { cwd: result.project, encoding: 'utf8' }).stdout.trim().split('\n')
+  assert.deepEqual(shown.sort(), ['api/openapi.json', `api/${ENDPOINT.file}`, 'web/src/api/generated/client.gen.ts'])
+  assert.match(readFileSync(join(result.project, 'web/src/api/generated/client.gen.ts'), 'utf8'), /\/api\/notes/)
+  // And the fresh clone installs the frontend through a shell, its CI step's line as given, then regenerates its client from the committed document, comparing it with the commit, as CI does
+  const cloned = result.stdout.split('\n').filter((line) => line.startsWith('▶ react in web, cloned: '))
+  assert.equal(cloned[0], '▶ react in web, cloned: sh -c pnpm install')
+  assert.ok(cloned.includes('▶ react in web, cloned: pnpm generate:api'), result.stdout)
+  assert.ok(cloned.some((line) => /git diff --exit-code[^]*src\/api\/generated$/.test(line)), result.stdout)
+})
+
+for (const [output, named] of [['../shared/api', '../shared/api'], ['..', '..'], ['src/../..', '..'], ['.', '.']]) {
+  test(`a frontend whose client config writes to ${output}, outside or onto its root, fails the job rather than commit a path beside it`, () => {
+    // Given a frontend generating its client outside its root
+    const wizard = clientWizard({ output })
+
+    // When it is checked with an endpoint
+    const result = checkWith(['react', 'kotlin-spring'], wizard, [], { endpoint: ENDPOINT, setup: SETUP_CLEAN, bin: clientGenerator() })
+
+    // Then the job fails at the frontend, naming the output, as the config reader resolves it, that isn't a folder inside its root
+    assert.ok(result.stdout.split('\n').includes(`::error title=react + kotlin-spring: react in web::the API client's output, ${named}, is no folder inside the root`), result.stdout + result.stderr)
+  })
+}
+
+test('a frontend whose check fails on the client the new document generates fails the job, naming its root', () => {
+  // Given a frontend whose client the new document's regeneration breaks
+  const wizard = clientWizard()
+
+  // When it is checked with an endpoint, the generator breaking only once the wizard is done
+  const result = checkWith(['react', 'kotlin-spring'], `PATH="${clientGenerator()}:$PATH"\n${wizard}`, [], { endpoint: ENDPOINT, setup: SETUP_CLEAN, bin: clientGenerator({ breaks: true }) })
+
+  // Then the job fails at the frontend's check, after the endpoint's regeneration
+  assert.match(result.stdout, /^::error title=react \+ kotlin-spring: react in web::sh -c cmp src\/api\/generated\/client\.gen\.ts \.\.\/api\/openapi\.json failed$/m, result.stdout + result.stderr)
+})
+
+/**
  * A wizard leaving a committed kotlin-spring root in api whose build generates jOOQ and writes the
  * OpenAPI document, as the wizard's on PostgreSQL does, with a gradlew standing in for Gradle that
  * does what jooqWizard's and openApiWizard's do, each the same on every run.
@@ -494,7 +572,8 @@ test('the walk finds a button by its name in a snapshot, and a window by its URL
  * Stand-ins for the desktop verify engine and playwright-cli in a fresh folder, each logging its
  * arguments to `walk.log`: open prints the command that drives the app (or fails under OPEN_FAIL),
  * csp fails under CSP_FAIL, result check prints what gh says; playwright-cli prints two tabs and a
- * snapshot with both buttons, and writes the screenshot it is asked for. Under SLOW, as a real window
+ * snapshot with the main window's greeting, unless under NO_GREETING, and both buttons, and writes the
+ * screenshot it is asked for. Under SLOW, as a real window
  * opens and a key generates, the first tab list lacks the API key window and Regenerate shows only on
  * the second snapshot after Generate's click.
  */
@@ -508,7 +587,8 @@ appendFileSync(${JSON.stringify(log)}, 'cli ' + args.join(' ') + '\\n')
 const count = (name) => { const file = ${JSON.stringify(dir)} + '/' + name; const n = existsSync(file) ? Number(readFileSync(file, 'utf8')) + 1 : 1; writeFileSync(file, String(n)); return n }
 const slow = !!process.env.SLOW
 if (args.includes('tab-list')) console.log(slow && count('tabs') === 1 ? '- 0: [vite-app](app://app/)' : '- 0: [vite-app](app://app/)\\n- 1: [shop: API key](app://api-key/)')
-if (args.includes('snapshot')) console.log(slow && count('snapshots') < 3 ? '- button "Generate" [ref=e9]' : '- button "Generate" [ref=e9]\\n- button "Regenerate" [ref=e11]')
+const greeting = process.env.NO_GREETING ? '' : '- status [ref=e4]: Hello, world!\\n'
+if (args.includes('snapshot')) console.log(greeting + (slow && count('snapshots') < 3 ? '- button "Generate" [ref=e9]' : '- button "Generate" [ref=e9]\\n- button "Regenerate" [ref=e11]'))
 const shot = args.find((arg) => arg.startsWith('--filename='))
 if (shot) writeFileSync(shot.slice(11), 'png')
 `)
@@ -555,6 +635,37 @@ test('the walk opens the app, clicks the menu item and each button in its window
     '- [ ] Generate, then Regenerate in app://api-key/',
     'verify app close',
   ])
+})
+
+test('the walk first sees each text it is given in its window, as the starter screen shows the backend\'s greeting', async () => {
+  // Given the stand-ins, whose main window shows the greeting
+  const { dir, log } = walkStandIns()
+  process.env.SKRYMER_AI_DESKTOP_VERIFY = join(dir, 'verify.mjs')
+
+  // When the walk is asked to see the greeting in the main window before the API key window
+  const failures = await walkApp({ issue: 1, sees: [{ window: 'app://app/', text: 'Hello, world!' }], menu: 'api-key', window: 'app://api-key/', clicks: ['Generate'] }, dir, ['desktop'])
+  delete process.env.SKRYMER_AI_DESKTOP_VERIFY
+
+  // Then it passed, having selected the main window and snapshotted it before the menu
+  assert.deepEqual(failures, [])
+  const steps = readFileSync(log, 'utf8').trim().split('\n')
+  assert.deepEqual(steps.slice(0, 5), ['verify app open', 'cli -s=verify-abc-app tab-list', 'cli -s=verify-abc-app tab-select 0', 'cli -s=verify-abc-app snapshot', 'verify app menu api-key'])
+})
+
+test('a text the walk never sees in its window fails the walk, naming both, and the app is still closed', async () => {
+  // Given the stand-ins, whose main window never shows the greeting, and a short wait
+  const { dir, log } = walkStandIns()
+  Object.assign(process.env, { SKRYMER_AI_DESKTOP_VERIFY: join(dir, 'verify.mjs'), NO_GREETING: '1', SKRYMER_AI_WALK_WAIT_MS: '600' })
+
+  // When the walk is asked to see the greeting
+  const failures = await walkApp({ issue: 1, sees: [{ window: 'app://app/', text: 'Hello, world!' }], menu: 'api-key', window: 'app://api-key/', clicks: ['Generate'] }, dir, ['desktop'])
+  for (const name of ['SKRYMER_AI_DESKTOP_VERIFY', 'NO_GREETING', 'SKRYMER_AI_WALK_WAIT_MS']) delete process.env[name]
+
+  // Then it failed at the snapshot, naming the text and the window, opened no menu, and closed the app
+  assert.deepEqual(failures, ['::error title=desktop: the walk: snapshot::"Hello, world!" never showed in app://app/'])
+  const steps = readFileSync(log, 'utf8').trim().split('\n')
+  assert.ok(!steps.some((line) => line.startsWith('verify app menu')))
+  assert.equal(steps.at(-1), 'verify app close')
 })
 
 test('a Content Security Policy violation fails the walk, naming it, and the app is still closed', async () => {

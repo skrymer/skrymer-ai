@@ -1316,7 +1316,7 @@ export function initializrUrl(name, database, group, { localApi } = {}) {
  * The steps that build the backend [name] in [group] on [database] in an empty root, its
  * application.properties given the [properties] a stack using it sets, such as a desktop shell's
  * port and loopback address, and the guarded [localApi] a desktop shell asks for (see `localApiSteps`),
- * with the example's REST endpoint, and MCP beside it when its `mcp` is set (see `mcpSteps`).
+ * with the example's REST endpoint every backend starts from, and MCP beside it when its `mcp` is set (see `mcpSteps`).
  */
 function createSteps({ name, database, group, properties = {}, localApi }, { withPart } = {}) {
   if (localApi && !embedded(database)) throw new Error(`a local API is a desktop app's, on a database it runs itself, not ${database}`)
@@ -1336,7 +1336,7 @@ function createSteps({ name, database, group, properties = {}, localApi }, { wit
       : [{ name: 'Pin the test database’s image to compose’s', edit: source('test', 'TestcontainersConfiguration.kt'), change: (text) => withPinnedImage(text, database) }]),
     ...(localApi ? localApiSteps({ source, pkg: appPackage(name, group), localApi, postgres: database === 'embedded-postgres', withPart }) : []),
     ...(localApi ? backupSteps({ source, pkg: appPackage(name, group), database }) : []),
-    ...(localApi ? greetingSteps({ source, pkg: appPackage(name, group) }) : []),
+    ...greetingSteps({ source, pkg: appPackage(name, group), database, localApi }),
     ...(localApi?.mcp ? mcpSteps({ source, pkg: appPackage(name, group) }) : []),
     ...openApiCreateSteps({ source, pkg: appPackage(name, group), database, localApi }),
     ...(Object.keys(properties).length ? [{ name: 'Set the properties the stack using the backend gives', edit: 'src/main/resources/application.properties', change: (text) => withProperties(text, properties) }] : []),
@@ -1541,7 +1541,10 @@ const SPRING_AI_VERSION = '2.1.0'
 
 /** The example's Kotlin and tests, by layer, in the app's `greeting` domain: a pure domain, its service, and the REST endpoint calling it. */
 const GREETING_SOURCES = { domain: ['Greeting.kt'], service: ['Greetings.kt'], api: ['GreetingController.kt'] }
-const GREETING_TESTS = { domain: ['GreetingTest.kt'], api: ['GreetingControllerTest.kt'] }
+const GREETING_TESTS = { domain: ['GreetingTest.kt'] }
+
+/** The example endpoint's test, which starts the context the app's other tests start (see `contextTest`). */
+const GREETING_ENDPOINT_TEST = 'GreetingControllerTest.kt'
 
 /** The example's MCP tool, the REST endpoint's twin calling the same service, and its test, in the `greeting` domain's `api` layer. */
 const GREETING_TOOL = { main: 'GreetingTools.kt', test: 'GreetingToolsTest.kt' }
@@ -1551,11 +1554,21 @@ const greetingFiles = ({ source, pkg }, set, files, named) =>
   Object.entries(files).flatMap(([layer, each]) => each.map((file) => ({ name: `${named}: ${file}`, write: source(set, `greeting/${layer}/${file}`), content: () => templateFile('greeting', file, pkg) })))
 
 /**
- * The steps writing the example an app in [pkg] with a local API starts from, with [source] the path
+ * The steps writing the example every app in [pkg] on [database] starts from, with [source] the path
  * of a file in the app's package: a pure domain and its service under a REST endpoint, each tested,
- * which an MCP tool joins when the app serves MCP (`mcpSteps`).
+ * the endpoint's test through the [localApi] when there is one, which an MCP tool joins when the app
+ * serves MCP (`mcpSteps`). The endpoint gives the OpenAPI document an operation from the start, so a
+ * frontend's generated client, and the starter screen calling it, have one (ADR 0040).
  */
-const greetingSteps = (place) => [...greetingFiles(place, 'main', GREETING_SOURCES, 'Show a REST endpoint over a service and a pure domain'), ...greetingFiles(place, 'test', GREETING_TESTS, 'Test the example')]
+const greetingSteps = (place) => [
+  ...greetingFiles(place, 'main', GREETING_SOURCES, 'Show a REST endpoint over a service and a pure domain'),
+  ...greetingFiles(place, 'test', GREETING_TESTS, 'Test the example'),
+  {
+    name: `Test the example: ${GREETING_ENDPOINT_TEST}`,
+    write: place.source('test', `greeting/api/${GREETING_ENDPOINT_TEST}`),
+    content: () => contextTest(templateFile('greeting', GREETING_ENDPOINT_TEST, place.pkg), place.pkg, place, GREETING_TEST_IMPORTS),
+  },
+]
 
 /** [text], build.gradle.kts, with Spring AI's MCP server starter for Spring MVC, versioned by Spring AI's BOM. */
 function withMcpServer(text) {
@@ -2008,22 +2021,43 @@ const OPENAPI_TEST_IMPORTS = [
  * as ktlint sorts them, java's last.
  */
 function openApiDocumentTest(pkg, { database, localApi }) {
+  return contextTest(templateFile('openapi', 'OpenApiDocumentTest.kt', pkg), pkg, { database, localApi }, OPENAPI_TEST_IMPORTS)
+}
+
+/** The imports of the example endpoint's test, before those of the context it starts. */
+const GREETING_TEST_IMPORTS = [
+  'org.assertj.core.api.Assertions.assertThat',
+  'org.junit.jupiter.api.Test',
+  'org.springframework.beans.factory.annotation.Autowired',
+  'org.springframework.boot.test.context.SpringBootTest',
+  'org.springframework.test.web.servlet.assertj.MockMvcTester',
+]
+
+/**
+ * [template], a test of an app in [pkg] on [database] calling it through MockMvc, with [imports] and
+ * the context the app's other tests start, by their annotations, so it shares theirs: Initializr's
+ * context test's, on a Testcontainers database when the database runs in a container, with MockMvc
+ * built on that context, or a desktop backend's [localApi] MockMvc tests', each request going
+ * `.with(localCaller())`. A test outside the app's package imports the container's configuration.
+ */
+function contextTest(template, pkg, { database, localApi }, imports) {
   const container = !embedded(database) && !localApi
-  const imports = [
-    ...OPENAPI_TEST_IMPORTS,
-    ...(container ? ['org.springframework.context.annotation.Import'] : []),
+  const outside = template.match(/^package (.+)$/m)[1] !== kotlinPackage(pkg)
+  const all = [
+    ...imports,
+    ...(container ? ['org.springframework.context.annotation.Import', ...(outside ? [`${kotlinPackage(pkg)}.TestcontainersConfiguration`] : [])] : []),
     ...(localApi
       ? [`${kotlinPackage(pkg)}.localapi.localCaller`, 'org.springframework.boot.webmvc.test.autoconfigure.AutoConfigureMockMvc']
       : ['org.springframework.web.context.WebApplicationContext']),
   ]
   const order = (name) => (name.startsWith('java.') ? `~${name}` : name)
-  return templateFile('openapi', 'OpenApiDocumentTest.kt', pkg)
-    .replace('{{imports}}', imports.sort((a, b) => (order(a) < order(b) ? -1 : 1)).map((name) => `import ${name}`).join('\n'))
+  return template
+    .replace('{{imports}}', all.sort((a, b) => (order(a) < order(b) ? -1 : 1)).map((name) => `import ${name}`).join('\n'))
     .replace('{{context}}', container ? '@Import(TestcontainersConfiguration::class)\n' : '')
     .replace('{{mockMvc}}', localApi ? '@AutoConfigureMockMvc\n' : '')
     .replace('{{field}}', localApi ? 'mvc: MockMvcTester' : 'context: WebApplicationContext')
-    .replace('{{mvc}}', localApi ? 'mvc' : 'MockMvcTester.from(context)')
-    .replace('{{caller}}', localApi ? '.with(localCaller())' : '')
+    .replaceAll('{{mvc}}', localApi ? 'mvc' : 'MockMvcTester.from(context)')
+    .replaceAll('{{caller}}', localApi ? '.with(localCaller())' : '')
 }
 
 /** The wizard's steps describing the REST API of an app in [pkg] on [database] in its committed OpenAPI document (ADR 0040). */

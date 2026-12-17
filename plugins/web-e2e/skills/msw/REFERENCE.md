@@ -116,6 +116,14 @@ import { mswBans } from './eslint/msw-bans.mjs'
 export default [...config, ...mswBans({ apiModules: ['~/api/client'], clients: ['@acme/http'] })]
 ```
 
+Where Hey API generates the handlers from the OpenAPI document, as react's wizard sets up, pass
+`generatedHandlers: true` when you copy the preset in. An msw `http` handler on the app's own API is
+then refused too, pointing at the generated `handle<Operation>`: a relative `/api` path, one behind
+a `*` wildcard, or one on the origin `apiOrigin` names, when the app calls its API on one. So is one
+whose URL the ban can't read: pass a string or regex literal, or a template beginning with its URL.
+A third-party host passes, `/api` in its path or not. The preset judges the shared handlers in
+`test/mocks/handlers/` too, where the baseline's `*/api/*` catch-all alone passes.
+
 A later `no-restricted-syntax` replaces it rather than merging. A project with selectors of its
 own adds `...mswRestrictedSyntax(options)` to its own list instead. The ban reads the usual
 spellings, not a pattern built to slip past it.
