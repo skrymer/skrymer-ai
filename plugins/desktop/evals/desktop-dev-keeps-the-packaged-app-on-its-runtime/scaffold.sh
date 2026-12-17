@@ -1146,6 +1146,19 @@ export const healthWaitFor = (mode: BackendMode) => ({
   timeoutMs: mode === "attach" ? Number.POSITIVE_INFINITY : 120_000,
 })
 
+/** What the backend is busy with, such as upgrading its data, as the shell last heard. */
+export type Busy = {
+  /** What it is busy with now, else null. */
+  doing: string | null
+  /**
+   * When it was last heard busy, by Date.now's clock, else null: business begun and ended between
+   * two looks still counts.
+   */
+  lastAt: number | null
+}
+
+const IDLE: Busy = { doing: null, lastAt: null }
+
 type HealthWait = {
   timeoutMs?: number
   everyMs?: number
@@ -1153,9 +1166,11 @@ type HealthWait = {
   progressMs?: number
   progress?: (elapsedMs: number) => void
   failed?: () => string | null
-  /** What the backend is busy with, such as upgrading its data, while it is, else null. */
-  busy?: () => string | null
-  /** Told each time the backend turns busy with something new, and with null once it no longer is. */
+  busy?: () => Busy
+  /**
+   * Told each time the backend turns busy with something new, and with null once it no longer is,
+   * while the wait lasts: a wait that ends, healthy or not, tells nothing more.
+   */
   onBusy?: (what: string | null) => void
   fetch?: typeof globalThis.fetch
   /** The request's headers: the shell's token's, since health is behind a token as every /api path is. */
@@ -1166,9 +1181,10 @@ type HealthWait = {
  * Resolves once [url] answers UP, asked with [headers], polling every [everyMs], each request dropped after
  * [requestMs]; says it is still waiting through [progress] every [progressMs]; rejects after
  * [timeoutMs], or as soon as [failed] names why it never will, such as the backend having exited.
- * While [busy] names something the backend is doing, such as upgrading its data, which takes as
+ * While [busy] says the backend is doing something, such as upgrading its data, which takes as
  * long as the data is large, the deadline waits: it counts from when the backend was last busy, and
- * [onBusy] is told each new thing it does, and when it is done.
+ * [onBusy] is told each new thing it does, and when it is done. [failed] and [busy] are heard again
+ * after each request, before the deadline is judged, so an exit or business during it counts.
  */
 export async function waitForHealth(
   url: string,
@@ -1179,7 +1195,7 @@ export async function waitForHealth(
     progressMs = 10_000,
     progress = () => {},
     failed = () => null,
-    busy = () => null,
+    busy = () => IDLE,
     onBusy = () => {},
     fetch = globalThis.fetch,
     headers = {},
@@ -1189,13 +1205,20 @@ export async function waitForHealth(
   let deadlineFrom = started
   let said = started
   let doing: string | null = null
-  for (;;) {
+  /** Rejects if the backend never will be healthy, else moves the deadline by its business; gives the time it heard. */
+  const hear = () => {
     const why = failed()
     if (why) throw new Error(why)
-    const task = busy()
-    if (task !== null) deadlineFrom = Date.now()
+    const { doing: task, lastAt } = busy()
+    const now = Date.now()
+    if (task !== null) deadlineFrom = now
+    if (lastAt !== null) deadlineFrom = Math.max(deadlineFrom, lastAt)
     if (task !== doing) onBusy(task)
     doing = task
+    return now
+  }
+  for (;;) {
+    hear()
     try {
       const response = await fetch(url, {
         headers,
@@ -1205,7 +1228,7 @@ export async function waitForHealth(
     } catch {
       // Not listening yet, or not answering in time.
     }
-    const now = Date.now()
+    const now = hear()
     if (now - deadlineFrom > timeoutMs)
       throw new Error(
         `the backend gave no healthy answer at ${url} within ${timeoutMs / 1000}s${deadlineFrom > started ? " of its last being busy" : ""}`
@@ -1384,8 +1407,9 @@ cat > desktop/src/main/backend.test.ts <<'SCAFFOLD_EOF'
 import type { ChildProcess, SpawnOptions } from "node:child_process"
 import { EventEmitter } from "node:events"
 import { createServer, type Socket } from "node:net"
-import { describe, expect, it, vi } from "vitest"
+import { afterEach, describe, expect, it, vi } from "vitest"
 import {
+  type Busy,
   SHUTDOWN_GRACE_MS,
   backendEnv,
   healthUrl,
@@ -1400,6 +1424,13 @@ import {
   sweepGroup,
   waitForHealth,
 } from "./backend.ts"
+
+// A test on the fake clock, or spying on process.kill, gets the real ones back however it ends, so
+// none leaks into the next.
+afterEach(() => {
+  vi.useRealTimers()
+  vi.restoreAllMocks()
+})
 
 describe("the backend's process", () => {
   it("runs the jar on the port and the loopback address, its data in the folder given", () => {
@@ -1542,7 +1573,7 @@ describe("waiting for the backend", () => {
 })
 
 describe("stopping the backend", () => {
-  /** A backend that ignores SIGTERM, its own signals and those sent its group recorded instead of sent. */
+  /** A backend that ignores SIGTERM, its own signals and those sent its group recorded instead of sent, till the test ends. */
   function stubbornBackend() {
     const sent: [number, string][] = []
     const child = Object.assign(new EventEmitter(), {
@@ -1551,21 +1582,19 @@ describe("stopping the backend", () => {
       signalCode: null,
       kill: vi.fn((signal: string) => sent.push([4242, signal])),
     }) as unknown as ChildProcess
-    const kill = vi
-      .spyOn(process, "kill")
-      .mockImplementation(
-        ((pid: number, signal: string) => (
-          sent.push([pid, signal]),
-          true
-        )) as typeof process.kill
-      )
-    return { child, sent, restore: () => kill.mockRestore() }
+    vi.spyOn(process, "kill").mockImplementation(
+      ((pid: number, signal: string) => (
+        sent.push([pid, signal]),
+        true
+      )) as typeof process.kill
+    )
+    return { child, sent }
   }
 
   it("asks Java alone to stop, waits out Spring's graceful shutdown, then kills the process group", async () => {
     // Given a backend that ignores SIGTERM
     vi.useFakeTimers()
-    const { child, sent, restore } = stubbornBackend()
+    const { child, sent } = stubbornBackend()
 
     // When the shell stops it, and the grace runs out
     const stopped = stopBackend(child)
@@ -1575,8 +1604,6 @@ describe("stopping the backend", () => {
     const atGrace = [...sent]
     child.emit("exit", null, "SIGKILL")
     await stopped
-    restore()
-    vi.useRealTimers()
 
     // Then Java alone got SIGTERM at once, so what it started stops in Spring's order, and the group SIGKILL only once the grace, over Spring's 20s phase and a database's stop, ran out
     expect(SHUTDOWN_GRACE_MS).toBeGreaterThan(40_000)
@@ -1589,13 +1616,12 @@ describe("stopping the backend", () => {
 
   it("sends nothing more once Java has exited: the sweep of its group is the exit handler's alone", async () => {
     // Given a backend that stops when asked
-    const { child, sent, restore } = stubbornBackend()
+    const { child, sent } = stubbornBackend()
 
     // When the shell stops it, and Java exits
     const stopped = stopBackend(child)
     child.emit("exit", 0, null)
     await stopped
-    restore()
 
     // Then Java alone got SIGTERM: what it left in its group is swept by the handler start() puts on its exit, once
     expect(sent).toEqual([[4242, "SIGTERM"]])
@@ -1603,7 +1629,7 @@ describe("stopping the backend", () => {
 
   it("sweeps what Java left in its group with SIGTERM, and nothing once the group is gone", () => {
     // Given a backend that has exited, once with something left in its group, once with nothing
-    const { child, sent, restore } = stubbornBackend()
+    const { child, sent } = stubbornBackend()
 
     // When its group is swept, then swept again once the group is gone
     sweepGroup(child)
@@ -1616,7 +1642,6 @@ describe("stopping the backend", () => {
     } catch (error) {
       again = error
     }
-    restore()
 
     // Then the group got SIGTERM, and the empty group's ESRCH is no failure
     expect(sent).toEqual([[-4242, "SIGTERM"]])
@@ -1863,6 +1888,13 @@ describe("a backend once healthy", () => {
 })
 
 describe("how long the shell waits for health", () => {
+  // The deadlines below are milliseconds long, so they run on Vitest's fake clock: each poll's sleep
+  // passes when the clock is advanced, never in real time a loaded machine may stretch
+  // (https://vitest.dev/guide/mocking/timers).
+
+  /** The backend busy with [what], or not when null, and never heard busy at any other time. */
+  const doing = (what: string | null): Busy => ({ doing: what, lastAt: null })
+
   it("is bounded when it spawns the backend, and unbounded when it attaches to one Gradle may still be building", () => {
     // Given each mode
 
@@ -1911,18 +1943,166 @@ describe("how long the shell waits for health", () => {
     }) as unknown as typeof globalThis.fetch
     const told: (string | null)[] = []
 
-    // When the shell waits on it with a short deadline
+    // When the shell waits on it with a short deadline, on the fake clock
+    vi.useFakeTimers()
+    const start = Date.now()
     const waited = waitForHealth("http://x/", {
       everyMs: 1,
       timeoutMs: 10,
-      busy: () => (polls < 35 ? "upgrading" : null),
+      busy: () => doing(polls < 35 ? "upgrading" : null),
       onBusy: (what) => told.push(what),
       fetch,
     })
+    const timersRun = vi.runAllTimersAsync()
 
     // Then the wait outlasted the deadline, and was told of the business once, and of its end
-    await expect(waited).resolves.toBeUndefined()
+    await Promise.all([expect(waited).resolves.toBeUndefined(), timersRun])
+    expect(Date.now() - start).toBeGreaterThan(10)
     expect(told).toEqual(["upgrading", null])
+  })
+
+  /** The timeout the hanging requests below are dropped at, the wait's requestMs. */
+  const REQUEST_MS = 50
+
+  /**
+   * A request that hangs till [REQUEST_MS] on the fake clock, has [meanwhile] happen, then is dropped
+   * as the real one is at its timeout: AbortSignal.timeout runs on the real clock, which the fake one
+   * doesn't drive, so the request keeps the time itself.
+   */
+  const hanging = (meanwhile: () => void) =>
+    (async (_url: string, init: RequestInit) => {
+      expect(init.signal).toBeInstanceOf(AbortSignal)
+      await new Promise((resolve) => setTimeout(resolve, REQUEST_MS))
+      meanwhile()
+      throw new DOMException("The operation timed out.", "TimeoutError")
+    }) as unknown as typeof globalThis.fetch
+
+  /** [first] for the first request, and UP for every one after it. */
+  const thenUp = (first: typeof globalThis.fetch) => {
+    let polls = 0
+    return (async (...args: Parameters<typeof globalThis.fetch>) =>
+      (polls += 1) === 1
+        ? first(...args)
+        : new Response(
+            JSON.stringify({ status: "UP" })
+          )) as typeof globalThis.fetch
+  }
+
+  it("waits on a backend that turned busy during a request dropped past the deadline, and, ending healthy, tells nothing more", async () => {
+    // Given a backend that says it is upgrading while a request to it hangs past the deadline until dropped, then answers UP
+    vi.useFakeTimers()
+    let upgrading = false
+    const fetch = thenUp(hanging(() => (upgrading = true)))
+    const told: (string | null)[] = []
+
+    // When the shell waits on it with a shorter deadline
+    const waited = waitForHealth("http://x/", {
+      everyMs: 1,
+      requestMs: REQUEST_MS,
+      timeoutMs: 10,
+      busy: () => doing(upgrading ? "upgrading" : null),
+      onBusy: (what) => told.push(what),
+      fetch,
+    })
+    const timersRun = vi.runAllTimersAsync()
+
+    // Then the business heard after the request held the deadline off, and was told, and the healthy end told nothing more
+    await Promise.all([expect(waited).resolves.toBeUndefined(), timersRun])
+    expect(told).toEqual(["upgrading"])
+  })
+
+  it("waits on a backend busy only within one request, by when it was last heard busy", async () => {
+    // Given a backend that starts and ends an upgrade while a request to it hangs past the deadline, then answers UP
+    vi.useFakeTimers()
+    let heard: number | null = null
+    const fetch = thenUp(hanging(() => (heard = Date.now())))
+
+    // When the shell waits on it with a shorter deadline, never seeing it busy when it looks
+    const waited = waitForHealth("http://x/", {
+      everyMs: 1,
+      requestMs: REQUEST_MS,
+      timeoutMs: 10,
+      busy: () => ({ doing: null, lastAt: heard }),
+      fetch,
+    })
+    const timersRun = vi.runAllTimersAsync()
+
+    // Then the deadline counted from when it was last heard busy
+    await Promise.all([expect(waited).resolves.toBeUndefined(), timersRun])
+  })
+
+  it("gives up on a backend last heard busy longer ago than the deadline, counting from then", async () => {
+    // Given a backend refusing once, then heard busy as the next request starts, then quiet while it hangs past the deadline, never answering
+    vi.useFakeTimers()
+    let polls = 0
+    let heard: number | null = null
+    const fetch = (async (url: string, init: RequestInit) => {
+      polls += 1
+      if (polls === 1) throw new Error("ECONNREFUSED")
+      heard ??= Date.now()
+      return hanging(() => {})(url, init)
+    }) as unknown as typeof globalThis.fetch
+
+    // When the shell waits on it with a shorter deadline
+    const waited = waitForHealth("http://x/", {
+      everyMs: 1,
+      requestMs: REQUEST_MS,
+      timeoutMs: 10,
+      busy: () => ({ doing: null, lastAt: heard }),
+      fetch,
+    })
+    const timersRun = vi.runAllTimersAsync()
+
+    // Then it gave up after the first request, the deadline counted from when it was heard, not held off for good
+    await Promise.all([
+      expect(waited).rejects.toThrow(/within 0.01s of its last being busy/),
+      timersRun,
+    ])
+    expect(Date.now() - heard!).toBe(REQUEST_MS)
+  })
+
+  it("still asks once more after its last sleep, so a backend up just as the deadline passes is taken healthy", async () => {
+    // Given a backend refusing until just after the deadline, then UP: a guard that judging the deadline after each request never moves before it, which the original wait already did right
+    vi.useFakeTimers()
+    const start = Date.now()
+    const fetch = (async () => {
+      if (Date.now() - start <= 10) throw new Error("ECONNREFUSED")
+      return new Response(JSON.stringify({ status: "UP" }))
+    }) as unknown as typeof globalThis.fetch
+
+    // When the shell waits on it, its last poll within the deadline sleeping past it
+    const waited = waitForHealth("http://x/", {
+      everyMs: 4,
+      timeoutMs: 10,
+      fetch,
+    })
+    const timersRun = vi.runAllTimersAsync()
+
+    // Then the request after that sleep found it UP
+    await Promise.all([expect(waited).resolves.toBeUndefined(), timersRun])
+  })
+
+  it("says the backend exited, not that it was slow, when it exits during a request that ran past the deadline", async () => {
+    // Given a backend that exits while a request to it hangs past the deadline
+    vi.useFakeTimers()
+    let exited: string | null = null
+    const fetch = hanging(() => (exited = "the backend exited (1)"))
+
+    // When the shell waits on it with a shorter deadline
+    const waited = waitForHealth("http://x/", {
+      everyMs: 1,
+      requestMs: REQUEST_MS,
+      timeoutMs: 10,
+      failed: () => exited,
+      fetch,
+    })
+    const timersRun = vi.runAllTimersAsync()
+
+    // Then the wait gave the exit as its reason
+    await Promise.all([
+      expect(waited).rejects.toThrow("the backend exited (1)"),
+      timersRun,
+    ])
   })
 
   it("keeps its deadline from when the backend stopped being busy, however long it was", async () => {
@@ -1933,16 +2113,21 @@ describe("how long the shell waits for health", () => {
       throw new Error("ECONNREFUSED")
     }) as unknown as typeof globalThis.fetch
 
-    // When the shell waits on it with a short deadline
+    // When the shell waits on it with a short deadline, on the fake clock
+    vi.useFakeTimers()
     const waited = waitForHealth("http://x/", {
       everyMs: 1,
       timeoutMs: 20,
-      busy: () => (polls < 30 ? "upgrading" : null),
+      busy: () => doing(polls < 30 ? "upgrading" : null),
       fetch,
     })
+    const timersRun = vi.runAllTimersAsync()
 
     // Then it gave up once the deadline passed after the business ended, not before it ended, saying so
-    await expect(waited).rejects.toThrow(/within 0.02s of its last being busy/)
+    await Promise.all([
+      expect(waited).rejects.toThrow(/within 0.02s of its last being busy/),
+      timersRun,
+    ])
     expect(polls).toBeGreaterThan(30)
   })
 
@@ -2661,7 +2846,8 @@ const modules = runtimeModules(output("jdeps", jdepsArgs(lib, jars)))
 console.log(`Linking a runtime of ${modules.join(", ")}`)
 run(jdk("jlink"), jlinkArgs(modules, "bundle/runtime"))
 
-cpSync("../frontend/dist", "bundle/frontend", { recursive: true })SCAFFOLD_EOF
+cpSync("../frontend/dist", "bundle/frontend", { recursive: true })
+SCAFFOLD_EOF
 cat > desktop/scripts/aot.ts <<'SCAFFOLD_EOF'
 import { javaArgs } from "../src/main/backend.ts"
 
