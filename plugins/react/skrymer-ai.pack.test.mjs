@@ -1124,3 +1124,15 @@ test('the wizard edits the theme provider and the stylesheet after shadcn writes
   assert.ok(edits.includes('Pause theme transitions through a class the CSP allows: src/components/theme-provider.tsx'), edits.join('\n'))
   assert.ok(edits.includes('Style the class that pauses theme transitions: src/index.css'), edits.join('\n'))
 })
+
+test('the mutation sweep needs Stryker resolvable in the root', () => {
+  // Given the fragment's readiness checks
+  const checks = pack.ready
+
+  // When they are read
+  const [stryker] = checks
+
+  // Then one check, for the mutation gate, asks the root's pnpm for Stryker's version
+  assert.equal(checks.length, 1)
+  assert.deepEqual([stryker.gate, stryker.command, stryker.args], ['mutation', 'pnpm', ['exec', 'stryker', '--version']])
+})

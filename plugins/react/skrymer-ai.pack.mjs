@@ -211,6 +211,18 @@ export default {
     memory: '10G',
     notes: 'skills/frontend-dev/references/stryker.md',
   },
+  // What the mutation sweep needs before the sign-off spends anything (skrymer-ai ADR 0042): Stryker,
+  // resolvable in the root, through the root's package manager as the sweep runs it.
+  ready: [
+    {
+      gate: 'mutation',
+      command: 'pnpm',
+      args: ['exec', 'stryker', '--version'],
+      why: 'the mutation sweep runs Stryker',
+      install: "add it to the root (pnpm add -D @stryker-mutator/core @stryker-mutator/vitest-runner) and install the root's dependencies",
+      timeout: 15_000,
+    },
+  ],
   duplication: {
     tests: ['**/*.{test,spec}.{js,mjs,cjs,jsx,ts,mts,cts,tsx}'],
     declaration: /(?<![\w.])(?:it|test)(?:\.\w+(?:\([^)]*\))?)*\s*\(/,

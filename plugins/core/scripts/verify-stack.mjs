@@ -254,7 +254,7 @@ function ps(pid, field) {
 }
 
 /** The PIDs listening on TCP [port], from /proc on Linux and lsof elsewhere. */
-function listeners(port) {
+export function listeners(port) {
   if (process.platform !== 'linux') {
     const run = spawnSync('lsof', ['-nP', `-iTCP:${port}`, '-sTCP:LISTEN', '-t'], { encoding: 'utf8' })
     return [...new Set(run.stdout?.split('\n').filter(Boolean).map(Number) ?? [])]
@@ -292,7 +292,7 @@ function listeners(port) {
 }
 
 /** `pid <n> (in <dir>)` for a process, its directory where it can be read; 0 is one this user can't inspect. */
-function processName(pid) {
+export function processName(pid) {
   if (!pid) return 'a process this user cannot inspect'
   try {
     return `pid ${pid} (in ${readlinkSync(`/proc/${pid}/cwd`)})`

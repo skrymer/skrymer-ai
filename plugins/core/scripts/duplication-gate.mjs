@@ -28,9 +28,9 @@ import { dirname, join, matchesGlob, relative } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { branchOf } from './branch.mjs'
 import { denyAs, fromEveryPack, ignores, inside, loadConfigFor, tails } from './config.mjs'
+import { JSCPD } from './machine.mjs'
 
 const PLUGIN_ROOT = join(dirname(fileURLToPath(import.meta.url)), '..')
-const JSCPD = 'jscpd@5.4.0'
 const MIN_TOKENS = 30
 /** Inside the hook's 10-second timeout, so a slow scan ends in a skip that says so. */
 const TIMEOUT_MS = Number(process.env.SKRYMER_AI_DUPLICATION_GATE_TIMEOUT_MS) || 8000

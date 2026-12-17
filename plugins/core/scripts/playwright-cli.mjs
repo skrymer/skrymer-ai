@@ -18,6 +18,15 @@ const QUIET = { NO_UPDATE_NOTIFIER: '1' }
 const SESSIONS = 'sessions.json'
 const LAYOUT_CHECK = join(dirname(fileURLToPath(import.meta.url)), 'layout-check.js')
 
+/**
+ * The browser every verify session opens: the Chromium build Playwright bundles, through its own
+ * channel. Without a browserName playwright-cli takes channel chrome, the machine's Google Chrome,
+ * which ADR 0012's walk-through never meant; channel chromium runs the full build in the new headless
+ * mode, headed or not, so one install serves both (https://playwright.dev/docs/browsers#chromium-new-headless-mode).
+ * The web walk-through's readiness probe looks for this build.
+ */
+export const BROWSER = { browserName: 'chromium', launchOptions: { channel: 'chromium' } }
+
 export const cliCommand = () => process.env.SKRYMER_AI_PLAYWRIGHT_CLI?.trim().split(/\s+/) ?? CLI
 
 /** The command line that drives [session], as an agent types it, its update notice off. */

@@ -29,7 +29,7 @@ import { parseArgs } from 'node:util'
 import { playwrightCli, verifyCommon } from './core.mjs'
 
 const { runAsScript, Stop, verifyConfig, verifyDir } = await verifyCommon()
-const { cli, driveCommand, lastLine, layout: layoutChecks, saveSessions: save, sessionsFile, sessionsOf } = await playwrightCli()
+const { BROWSER, cli, driveCommand, lastLine, layout: layoutChecks, saveSessions: save, sessionsFile, sessionsOf } = await playwrightCli()
 const SCRIPT = fileURLToPath(import.meta.url)
 
 async function main(argv, projectDir) {
@@ -56,7 +56,7 @@ async function open(projectDir, url, { headed = false }) {
     const touch = width < 1024
     const file = join(dir, `${target}.json`)
     const contextOptions = { viewport: { width, height }, deviceScaleFactor: touch ? (width < 600 ? 3 : 2) : 1, isMobile: touch, hasTouch: touch }
-    writeFileSync(file, `${JSON.stringify({ outputDir: join(dir, target), browser: { contextOptions } }, null, 2)}\n`)
+    writeFileSync(file, `${JSON.stringify({ outputDir: join(dir, target), browser: { ...BROWSER, contextOptions } }, null, 2)}\n`)
     const run = cli(projectDir, [`-s=${session}`, 'open', `--config=${file}`, ...(headed ? ['--headed'] : []), url])
     if (run.status !== 0) {
       save(dir, opened)

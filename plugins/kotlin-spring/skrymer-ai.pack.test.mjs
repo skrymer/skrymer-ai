@@ -216,14 +216,14 @@ test('the wizard asks which database, PostgreSQL first, and needs a JDK, Docker 
   assert.deepEqual(needs.map(({ command }) => command), ['curl', 'java', 'docker'])
 })
 
-test('a container database needs Docker running, not only installed, before the wizard does any work, as its tests and the OpenAPI document start their database in it', () => {
+test('a container database needs Docker running, not only installed, before the wizard does any work, as its tests and the OpenAPI document start their database in it', async () => {
   // Given the stack's Docker need, on a machine with docker installed whose daemon answers docker info only when it runs
   const docker = pack.create.needs.find(({ command }) => command === 'docker')
   const machine = (running) => ({ has: () => true, gitEmail: () => 'a@b.c', isReady: (command, args) => !(command === 'docker' && args.join(' ') === 'info') || running })
 
   // When the machine is judged with the daemon stopped and running
-  const stopped = lacking([docker], machine(false))
-  const started = lacking([docker], machine(true))
+  const stopped = await lacking([docker], machine(false))
+  const started = await lacking([docker], machine(true))
 
   // Then a stopped daemon is named, with how to start it, and a running one passes
   assert.deepEqual(stopped, ['docker: start the Docker daemon (or Docker Desktop): docker info must answer, as the tests run their database in it'])
@@ -1907,4 +1907,21 @@ test('the eval\'s scaffold holds the OpenAPI build block, properties and test th
   assert.ok(code(scaffold).includes(code(test)), 'the scaffold\'s OpenApiDocumentTest.kt is not the wizard\'s')
   assert.ok(code(scaffold).includes(code(block)), 'the scaffold\'s build block is not the wizard\'s')
   assert.ok(code(scaffold).includes(code(OPENAPI_PROPERTIES)), 'the scaffold\'s properties are not the wizard\'s')
+})
+
+test('the check needs a Docker daemon only at a root whose build names Testcontainers', () => {
+  // Given the fragment's docker check, and roots with Testcontainers in the build, in the version catalog, and nowhere
+  const [docker] = imported.ready
+  const reader = (files) => (path) => files[path] ?? null
+
+  // When it is asked whether it applies at each
+  const applies = [
+    docker.when({ read: reader({ 'build.gradle.kts': 'testImplementation("org.testcontainers:postgresql")' }) }),
+    docker.when({ read: reader({ 'build.gradle.kts': 'plugins {}', 'gradle/libs.versions.toml': 'testcontainers = "1.21.0"' }) }),
+    docker.when({ read: reader({ 'build.gradle.kts': 'plugins {}' }) }),
+  ]
+
+  // Then it applies with Testcontainers alone, and pings the Docker host Testcontainers would use for the build step, needing no docker CLI
+  assert.deepEqual(applies, [true, true, false])
+  assert.deepEqual([docker.gate, docker.command, docker.args.map((arg) => arg.split('/').slice(-2).join('/'))], ['check', 'node', ['scripts/docker-ready.mjs']])
 })

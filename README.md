@@ -87,6 +87,15 @@ On each prompt, `core` reminds the session of the skills whose `skills.prompts` 
 
 At session start, `core` tells the session the issue tracker (`github` or `local`), the project's label for each triage role (`bug`, `enhancement`, `needs-triage`, `needs-info`, `ready-for-agent`, `ready-for-human`, `wontfix`; each defaults to its own name) and the domain contexts, each a directory holding a `CONTEXT.md` and a `docs/adr/`. A config without `tracker` or `domain` gets GitHub and one context at the root; a project with no config gets only the nudge to run `/core:setup`. A bad `tracker` block withholds only the tracker and labels, and a bad `domain` block only the contexts, with the error named; any other context error, such as a missing diagrams doc, is named and withholds no context. The block says which part it withheld. A bad `report` block stops the report script instead, so nothing is filed unscrubbed. The gates and reminders stay on.
 
+Also at session start, `core` warns once, to the user and to Claude, when the machine lacks something the workflow needs, naming each fix ([ADR 0042](docs/adr/0042-what-the-workflow-needs-is-checked-at-session-start-and-before-the-sign-off-spends-anything.md)). It checks:
+
+- the enabled packs' language servers, and whether their plugins are enabled. An optional plugin you turned off, such as Spring Tools, stays off without a warning;
+- mise, where the project has a mise config;
+- the commands the packs' readiness checks name;
+- whether the loaded `core` is the release the project pins. The check fails when `core` loads from outside Claude Code's plugin cache, as a marketplace added from a local checkout makes it, or when `core`'s version isn't the pinned tag.
+
+The check never blocks, never installs anything, and fails open. Each command found is cached for a day per machine and PATH, in the plugin's data dir. A missing command is looked up again at every session, so installing it clears the warning at once. `node plugins/core/scripts/preflight.mjs` prints the same check by hand.
+
 ### Formatter
 
 After each Write or Edit, `core` formats the file with the formatter of the stack whose root holds it, running in that root so the root's own Prettier and ESLint configs apply. A pack gives its formatter as `format` groups (`react`: Prettier then `eslint --fix` on script files, `.jsx` and `.tsx` included, Prettier alone on JSON, CSS, Markdown and YAML, both through `pnpm exec`). A Node pack's commands are written for pnpm and run through the root's own package manager, the one its `package.json` pins or its lockfile is for, else the workspace's. A stack replaces its pack's groups with its own:
@@ -120,6 +129,20 @@ signOff: { gates: ['simplify', 'code-review', 'check-adrs'], docs: ['handbook/**
 ```
 
 `signOff.diagrams` names the docs whose Mermaid diagrams should still draw the code. Each must exist. When it names any, the **diagram auditor** joins the judging message and returns one row per diagram, CURRENT or STALE, and a MISSING tail for what the change added that no diagram draws. STALE and MISSING rows go through fix-or-justify, and a fixed diagram must pass the render check (`mermaid-check.mjs`), which renders each block through mermaid-cli and names any that doesn't render by its heading.
+
+First of all, `preflight.mjs --sign-off` checks what the selected gates need, and installs nothing. When any check fails, it stops the sign-off before the build and before any agent, printing each fix ([ADR 0042](docs/adr/0042-what-the-workflow-needs-is-checked-at-session-start-and-before-the-sign-off-spends-anything.md)). It checks:
+
+- a base to diff against;
+- a tree git can commit on, meaning no merge or rebase left half done and no detached HEAD. This is skipped in CI;
+- `gh auth status` on the tracker's host, for a GitHub issue;
+- jscpd, cached or downloadable;
+- the union of the enabled packs' `ready` checks over the gates the plan selects, plus each pack's checks for the build. These are:
+  - `desktop`: `xvfb-run` on a headless Linux box, and the launch contract;
+  - `web-e2e`: the Chromium build Playwright bundles, which verify pins its browser to;
+  - `kotlin-spring`: a Docker host that answers, found as Testcontainers finds it, where the build uses Testcontainers;
+  - `react`: Stryker, for the mutation sweep.
+
+Core also checks that each verify stack's dev port is free. Pack checks run only at roots their gate runs at: the build's only where the branch touched a root, and the mutation sweep's only where it changed source the sweep would mutate. The preflight never fetches. The probes run side by side, each with a timeout, and die with the preflight. CI can run the same command, with `--ci`. A pack declares each check as `{ gate, command, args, why, install, when?, timeout? }`.
 
 Before any agent is spawned, each stack the branch touched runs its pack's `check` commands in its root (a change outside every root, such as the lockfile or a shared package, touches them all, and so does one to a build file at the repo's top for a project in a folder of it; docs and `.claude/` touch none): the full build and tests (`kotlin-spring`: `./gradlew build`, after regenerating jOOQ's classes in a root that generates them, failing when that changed them or when generated classes aren't committed ([ADR 0030](docs/adr/0030-jooq-generated-from-the-flyway-migrations.md)); `react`: `pnpm lint`, `pnpm build`, `pnpm test`; `web-e2e`: the whole Playwright suite, `pnpm exec playwright test`, so a change that breaks an existing flow is caught, not only the issue's criteria). A failure stops the sign-off. A stack replaces its pack's commands with its own:
 

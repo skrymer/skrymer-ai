@@ -39,7 +39,7 @@ import { versionIn } from './versions.mjs'
 import { unifiedDiff } from './unified-diff.mjs'
 import { sh, words } from './shell-quote.mjs'
 import { diagramsDoc, diagramsLine, diagramsPath, diagramsTodo } from './architecture-doc.mjs'
-import { MACHINE_HEADING, MISE, missingCommands } from './machine.mjs'
+import { MACHINE_HEADING, machineNeeds, missingCommands } from './machine.mjs'
 import { MISE_CONFIGS, JUSTFILES, PARALLEL_JUST, devCommand, devLoopRule, justfile, justfileIn, miseToml, recipeName, rootDisagreements, rootMiseToml } from './dev-loop.mjs'
 import { ADR_DIR, NOT_RECORDED, RECORDED, adrFiles, chosenVariants, existingArchitectureAdr, nextArchitectureAdr, unrecorded } from './architecture-adr.mjs'
 import { CONFIG_PATH, STAGED, availablePacks, escapeRegex, loadConfig, loadPack, mergeConfig, packDir, readIn } from './config.mjs'
@@ -1623,7 +1623,7 @@ async function plan(projectDir) {
     .map(({ path, before, after }) => ({ path, action: before === null ? 'create' : after === null ? 'delete' : 'update', before, after }))
   const notes = await unlistedRoots(projectDir, stacks)
   const installs = await upstreamInstalls(projectDir, packs, stacks)
-  const machine = missingCommands([...enabledFragments(stacks, packs).flatMap((fragment) => fragment.lsp ?? []), ...(loop.mise ? [MISE(loop.mise)] : []), ...(containerless && loop.just ? [PARALLEL_JUST] : [])])
+  const machine = missingCommands([...machineNeeds(enabledFragments(stacks, packs), projectDir, { mise: loop.mise }), ...(containerless && loop.just ? [PARALLEL_JUST] : [])])
   return { stacks: stacks.map(({ pack, roots }) => ({ pack, roots })), machine, architecture: adr ? { path: adr.path, adr: 'planned' } : notChosen ? { path: existing.path, adr: 'not chosen' } : null, notes, unreadable, changes, git, installs, hand, suggested, skipped }
 }
 

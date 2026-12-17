@@ -203,6 +203,7 @@ export async function mergeConfig(projectDir, pluginRoot, project, { missingRoot
   const lint = []
   const test = []
   const stacks = []
+  const ready = []
   for (const [pack, stack] of Object.entries(project.stacks ?? {})) {
     const roots = stack?.roots
     if (!listOf(roots, (root) => typeof root === 'string')) {
@@ -227,6 +228,7 @@ export async function mergeConfig(projectDir, pluginRoot, project, { missingRoot
     const one = stack.test === undefined ? fragment.test : validTest(stack.test, `stacks.${pack}.test`, errors)
     if (stack.testReports !== undefined && !isStrings([stack.testReports])) errors.push(`stacks.${pack}.testReports: expected the folder, relative to the root, a test command writes its JUnit reports to, such as 'build/test-results/test'.`)
     const groups = stack.format === undefined ? fragment.format : validFormat(stack.format, `stacks.${pack}.format`, errors)
+    const readiness = validReady(fragment.ready, pack, errors)
     for (const root of roots) {
       if (!isDirectory(join(projectDir, root))) {
         if (missingRoots) continue
@@ -288,6 +290,8 @@ export async function mergeConfig(projectDir, pluginRoot, project, { missingRoot
       // The folder a runner writes its JUnit reports to: the pack's for its own command, the stack's for one it names.
       const reports = stack.test === undefined ? fragment.testReports : stack.testReports
       if (one) test.push({ pack, root: trimRoot(root), run: ours(one, stack.test), ...(reports && { reports }) })
+      // A pack's readiness checks may read the root, so they are worked out when the preflight first reads them.
+      if (readiness.length) ready.push({ pack, root: trimRoot(root), read, entries: readiness, chain })
     }
   }
   // A pack whose verify drives the same app another pack's walks in a lesser way supersedes it, as a
@@ -350,7 +354,66 @@ export async function mergeConfig(projectDir, pluginRoot, project, { missingRoot
   let ignored
   const config = { stacks, skills: { files, prompts }, tdd: { files: tdd, get ignore() { return (ignored ??= tddIgnore.flatMap((part) => (typeof part === 'function' ? part() : part))) }, prototypes, testCommands: uniqueCommands }, format, duplication, migrations, mutation, verify, superseded, lint, test, signOff, tracker, domain, report, contextErrors }
   Object.defineProperty(config, 'check', { enumerable: true, get: () => (checks ??= check.flatMap((root) => root())) })
+  let readied
+  Object.defineProperty(config, 'ready', { enumerable: true, get: () => (readied ??= ready.flatMap((root) => readyAt(root, { verify, mutation }))) })
   return { config }
+}
+
+/** How long a readiness check may run, in ms, unless it names its own `timeout`. */
+export const READY_TIMEOUT_MS = 5000
+const READY_TIMEOUT_MAX_MS = 60_000
+
+/**
+ * The readiness checks of [pack]'s fragment, `[{ gate, command, args?, why, install, when?, timeout? }]`:
+ * the wizard's `ready` shape, with the gate whose engine it checks (`check` for the build step every
+ * sign-off runs). `args` and `when` may be functions of the root. None when there are none; an error
+ * per bad field, under the pack's name.
+ */
+function validReady(entries, pack, errors) {
+  if (entries === undefined) return []
+  const label = `the ${pack} pack's ready`
+  if (!Array.isArray(entries)) {
+    errors.push(`${label}: expected a list of checks, each { gate, command, args?, why, install, when?, timeout? }.`)
+    return []
+  }
+  const before = errors.length
+  const gates = ['check', ...GATES]
+  const text = (value) => typeof value === 'string' && value.trim() !== ''
+  entries.forEach((entry, i) => {
+    const at = `${label}[${i}]`
+    if (!gates.includes(entry?.gate)) errors.push(`${at}.gate: expected one of ${gates.join(', ')}, not "${String(entry?.gate)}".`)
+    if (!text(entry?.command)) errors.push(`${at}.command: expected the command the check runs, such as 'docker'.`)
+    if (entry?.args !== undefined && typeof entry.args !== 'function' && !listOf(entry.args, text)) errors.push(`${at}.args: expected a list of words, or a function of the root giving one.`)
+    if (!text(entry?.why)) errors.push(`${at}.why: expected what fails without it, in a few words.`)
+    if (!text(entry?.install)) errors.push(`${at}.install: expected how to fix it, such as the install command.`)
+    if (entry?.when !== undefined && typeof entry.when !== 'function') errors.push(`${at}.when: expected a function of the root saying whether the check applies.`)
+    if (entry?.timeout !== undefined && !(Number.isInteger(entry.timeout) && entry.timeout >= 1 && entry.timeout <= READY_TIMEOUT_MAX_MS)) errors.push(`${at}.timeout: expected milliseconds from 1 to ${READY_TIMEOUT_MAX_MS}.`)
+  })
+  return errors.length === before ? entries : []
+}
+
+/**
+ * The readiness checks that apply at one root, `{ pack, root, read, entries, chain }`, each with its
+ * args worked out and its timeout filled in. A `when` and a function `args` get the root's files
+ * (`read`), the platform, the environment, and the root's merged `verify` and `mutation` stacks from
+ * [engines], when it has them. A pack's pnpm command runs through the root's toolchain, as its other
+ * commands do.
+ */
+function readyAt({ pack, root, read, entries, chain }, engines) {
+  const at = (list) => list.find((stack) => stack.pack === pack && stack.root === root)
+  const context = { read, platform: process.platform, env: process.env, verify: at(engines.verify), mutation: at(engines.mutation) }
+  // A pack's when or args that throws, or args that aren't words, is the pack's fault: it comes back as an `error`, never thrown.
+  return entries.flatMap(({ gate, command, args = [], why, install, when, timeout = READY_TIMEOUT_MS }) => {
+    try {
+      if (when && !when(context)) return []
+      const given = typeof args === 'function' ? args(context) : args
+      if (!Array.isArray(given) || !given.every((word) => typeof word === 'string')) throw new Error(`its args gave ${JSON.stringify(given)}, not a list of words`)
+      const [run, ...rest] = chain && command === 'pnpm' ? chain.command([command, ...given]) : [command, ...given]
+      return [{ pack, root, gate, command: run, args: rest, why, install, timeout }]
+    } catch (error) {
+      return [{ pack, root, gate, command, args: [], why, install, timeout, error: `the ${pack} pack's ready check for ${command} couldn't be worked out (${error.message}): fix the pack's ready entry.` }]
+    }
+  })
 }
 
 /** The skills the file [rules] require before writing any of [files], each named once. */

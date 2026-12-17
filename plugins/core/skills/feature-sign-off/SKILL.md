@@ -30,7 +30,7 @@ and send its output exactly as printed, never retyped or added to
 
 Scripts do the bookkeeping, from the project root, where `<scripts>` is `<base>/../../scripts`
 and `<base>` is this skill's base directory: `sign-off.mjs` (the plan and the check),
-`brief.mjs` (each brief), `transcript.mjs` (what each agent was sent and returned),
+`preflight.mjs` (what the gates need, before anything runs), `brief.mjs` (each brief), `transcript.mjs` (what each agent was sent and returned),
 `red-proof.mjs` (the red that pins a fix), `pack-lint.mjs` (the pack's bookkeeping),
 `design-findings.mjs` (the design findings logs) and `report.mjs` (a lesson filed upstream). Never
 retype their steps as shell: scripts do the sign-off's bookkeeping, and agents and the user do
@@ -38,6 +38,12 @@ its judging.
 
 ## Before any agent
 
+0. **Preflight.** First of all, before the plan, run
+   `node <scripts>/preflight.mjs --sign-off`, adding `--issue <n>` when the change has an issue
+   and `--base <ref>` when the user named a base. It checks what the gates the plan selects need
+   on this machine and in this repo, and installs nothing (ADR 0042). A **STOP** ends the sign-off
+   here, before any build or agent: relay each line it printed, with its fix, and stop. Never
+   work around a line, skip the gate it names, or spawn an agent to look into it.
 1. **Plan.** Run `sign-off.mjs` and show its output: the selected gates in core's order, the
    stacks each engine gate runs over, the fixed core, and the check each touched stack runs. A
    **STOP** (a config error, no change on the branch) ends the sign-off before it starts. Report

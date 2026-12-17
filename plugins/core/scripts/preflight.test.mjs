@@ -1,0 +1,432 @@
+import { test } from 'node:test'
+import assert from 'node:assert/strict'
+import { chmodSync, readFileSync, writeFileSync } from 'node:fs'
+import { createServer } from 'node:net'
+import { dirname, join } from 'node:path'
+import { fileURLToPath } from 'node:url'
+import { loadConfig, mergeConfig } from './config.mjs'
+import { git, gitProject, runScript, writeFiles } from './git-fixture.mjs'
+import { runChecks, signOffChecks } from './preflight.mjs'
+import { pathWith } from './server-stubs.mjs'
+import { tempDir } from './temp-dir.mjs'
+
+const SCRIPT = join(dirname(fileURLToPath(import.meta.url)), 'preflight.mjs')
+const PLUGIN_ROOT = join(dirname(fileURLToPath(import.meta.url)), '..')
+
+const configOf = (body) => `import { defineConfig } from 'skrymer-ai'\n\nexport default defineConfig(${body})\n`
+
+/** A launch contract that prints a launch, as the desktop pack's starter does, without Electron installed. */
+const LAUNCH = 'console.log(JSON.stringify({ build: [], executablePath: "electron", args: ["."], env: {}, mainUrl: "app://app/" }))\n'
+
+/** A desktop project on a feature branch, its config [config], with the launch contract in its shell. */
+const desktopProject = (config = `{ stacks: { desktop: { roots: ['desktop'] } }, tracker: { kind: 'local' } }`) =>
+  gitProject({ '.claude/skrymer-ai.config.mjs': configOf(config), 'desktop/scripts/launch.ts': LAUNCH, 'desktop/package.json': '{ "name": "acme-desk", "private": true }\n' }, { 'desktop/src/main.ts': 'export {}\n' })
+
+/** The environment of a Linux box with no display, whose PATH holds only node, git, sh and each of [commands]. */
+const headless = (commands = []) => ({ PATH: pathWith(commands, { isolated: true }), DISPLAY: '', WAYLAND_DISPLAY: '' })
+
+test('a sign-off selecting the desktop verify on a Linux box with no display and no xvfb-run stops, naming the install', { skip: process.platform !== 'linux' }, () => {
+  // Given a desktop project, and a machine with no display and no xvfb-run
+  const project = desktopProject()
+
+  // When the sign-off's preflight runs
+  const { status, stdout } = runScript(SCRIPT, project, ['--sign-off'], headless())
+
+  // Then it stops, naming xvfb-run, what it is needed for and its install, and says no agent was spawned
+  assert.equal(status, 1)
+  assert.match(stdout, /- desktop \(desktop\), verify: xvfb-run is not on the PATH, so the walk-through has no display to run the app in: install xvfb, which gives xvfb-run \(sudo apt install xvfb\)\./)
+  assert.match(stdout, /^STOP: /m)
+})
+
+test('the same sign-off is ready once xvfb-run is on the PATH', { skip: process.platform !== 'linux' }, () => {
+  // Given the desktop project, and xvfb-run on the PATH
+  const project = desktopProject()
+
+  // When the preflight runs
+  const { status, stdout } = runScript(SCRIPT, project, ['--sign-off'], headless(['xvfb-run']))
+
+  // Then every check passes
+  assert.equal(stdout, 'preflight: ready for the sign-off (gates: simplify, code-review, design-review, check-adrs, verify; 4 checks).\n')
+  assert.equal(status, 0)
+})
+
+test('a shell whose launch contract fails stops the sign-off, naming the contract', { skip: process.platform !== 'linux' }, () => {
+  // Given a desktop project whose launch contract throws
+  const project = desktopProject()
+  writeFiles(project, { 'desktop/scripts/launch.ts': 'throw new Error("no electron")\n' })
+
+  // When the preflight runs with xvfb-run there
+  const { status, stdout } = runScript(SCRIPT, project, ['--sign-off'], headless(['xvfb-run']))
+
+  // Then it stops on the launch contract alone
+  assert.equal(status, 1)
+  assert.match(stdout, /- desktop \(desktop\), verify: `node scripts\/launch\.ts` failed, so verify can't start the app/)
+  assert.doesNotMatch(stdout, /xvfb-run/)
+})
+
+test('a repo with no origin and no base given stops the sign-off, naming both ways to give the briefs a base', () => {
+  // Given a project whose repo has no origin
+  const project = desktopProject()
+  git(project, 'remote', 'remove', 'origin')
+
+  // When the preflight runs
+  const { status, stdout } = runScript(SCRIPT, project, ['--sign-off'], headless(['xvfb-run']))
+
+  // Then it names the missing base and the fixes
+  assert.equal(status, 1)
+  assert.match(stdout, /- core, briefs: no base to diff the change against \(.*\): add the remote and run git remote set-head origin -a, or pass --base <ref>\./)
+})
+
+test('a base given by name stands in for origin', () => {
+  // Given a project with no origin, and its main branch named as the base
+  const project = desktopProject()
+  git(project, 'remote', 'remove', 'origin')
+
+  // When the preflight runs with --base main
+  const { status, stdout } = runScript(SCRIPT, project, ['--sign-off', '--base', 'main'], headless(['xvfb-run']))
+
+  // Then the base is ready
+  assert.equal(status, 0, stdout)
+})
+
+test('a base that names no commit stops the sign-off', () => {
+  // Given a project, and a base that doesn't exist
+  const project = desktopProject()
+
+  // When the preflight runs with it
+  const { status, stdout } = runScript(SCRIPT, project, ['--sign-off', '--base', 'nowhere'], headless(['xvfb-run']))
+
+  // Then the base is named as unknown
+  assert.equal(status, 1)
+  assert.match(stdout, /- core, briefs: --base nowhere names no commit: pass a branch, tag or commit that exists\./)
+})
+
+test('a merge stopped halfway stops the sign-off, naming the files to resolve', () => {
+  // Given a feature branch whose merge of main stopped on a conflict
+  const project = desktopProject()
+  git(project, 'add', '-A')
+  git(project, 'commit', '-qm', 'feature')
+  writeFiles(project, { 'desktop/package.json': '{ "name": "acme-feature" }\n' })
+  git(project, 'commit', '-qam', 'rename on the feature')
+  git(project, 'switch', '-q', 'main')
+  writeFiles(project, { 'desktop/package.json': '{ "name": "acme-main" }\n' })
+  git(project, 'commit', '-qam', 'rename on main')
+  git(project, 'switch', '-q', 'feature')
+  try {
+    git(project, 'merge', '-q', 'main')
+  } catch {}
+
+  // When the preflight runs
+  const { status, stdout } = runScript(SCRIPT, project, ['--sign-off'], headless(['xvfb-run']))
+
+  // Then the tree is named as not committable
+  assert.equal(status, 1)
+  assert.match(stdout, /- core, tree: a merge is in progress, with desktop\/package\.json unmerged: resolve it and commit, or abort it, before signing off\./)
+})
+
+test('uncommitted work is no reason to stop: the sign-off commits it', () => {
+  // Given the desktop project with its change uncommitted
+  const project = desktopProject()
+
+  // When the preflight runs
+  const { status } = runScript(SCRIPT, project, ['--sign-off'], headless(['xvfb-run']))
+
+  // Then the tree is ready
+  assert.equal(status, 0)
+})
+
+test('a GitHub-tracked change with an issue needs gh signed in; one without an issue does not', () => {
+  // Given a desktop project tracked on GitHub, and a machine with no gh
+  const project = desktopProject(`{ stacks: { desktop: { roots: ['desktop'] } } }`)
+
+  // When the preflight runs for issue 12, then for no issue
+  const withIssue = runScript(SCRIPT, project, ['--sign-off', '--issue', '12'], headless(['xvfb-run']))
+  const without = runScript(SCRIPT, project, ['--sign-off'], headless(['xvfb-run']))
+
+  // Then only the run with an issue names gh
+  assert.equal(withIssue.status, 1)
+  assert.match(withIssue.stdout, /- core, tracker: gh is not on the PATH, so the acceptance ledger and verify can't read issue #12: install the GitHub CLI \(https:\/\/cli\.github\.com\), then sign in with gh auth login\./)
+  assert.equal(without.status, 0)
+})
+
+test('a project with no config stops the preflight, naming setup', () => {
+  // Given a repo with no skrymer-ai config
+  const project = gitProject({ 'README.md': 'acme\n' })
+
+  // When the preflight runs
+  const { status, stdout } = runScript(SCRIPT, project, ['--sign-off'])
+
+  // Then it stops and names setup
+  assert.equal(status, 1)
+  assert.equal(stdout, 'STOP: the project has no skrymer-ai config. /core:setup writes one.\n')
+})
+
+/** A project with a react root, its Playwright e2e beside it, and a Spring backend on Testcontainers, its sign-off selecting [gates]. */
+async function fullStackConfig(gates) {
+  const project = tempDir('preflight-union-')
+  writeFiles(project, {
+    'web/package.json': '{ "name": "acme-web", "dependencies": { "react": "^19.0.0" } }\n',
+    'api/build.gradle.kts': 'dependencies { testImplementation("org.testcontainers:postgresql") }\n',
+  })
+  const projectConfig = { stacks: { react: { roots: ['web'] }, 'web-e2e': { roots: ['web'], verify: { dev: { run: ['pnpm', 'dev'], ready: /Local:\s+(http\S+)/, port: 5174 } } }, 'kotlin-spring': { roots: ['api'] } }, signOff: { gates }, tracker: { kind: 'local' } }
+  const { config, errors } = await mergeConfig(project, PLUGIN_ROOT, projectConfig)
+  assert.equal(errors, undefined)
+  return { config, project }
+}
+
+/** Each pack check in [checks] as `label: command args`, the core checks left out. */
+const packChecks = (checks) => checks.filter(({ label }) => !label.startsWith('core')).map(({ label, command, args }) => `${label}: ${[command, ...args.map((arg) => (arg.includes('/') ? arg.split('/').at(-1) : arg))].join(' ')}`)
+
+test('the sign-off’s pack checks are the union over the gates it selected, plus every build step’s', async () => {
+  // Given a project whose sign-off selects simplify alone, so verify runs as the fixed gate and mutation doesn't
+  const { config, project } = await fullStackConfig(['simplify'])
+
+  // When the sign-off's checks are listed
+  const checks = signOffChecks(config, project)
+
+  // Then the backend's build step needs Docker, the web verify needs its browser, and Stryker isn't asked for
+  assert.deepEqual(packChecks(checks), [
+    'web-e2e (web), verify: node ready.mjs',
+    'kotlin-spring (api), check: node docker-ready.mjs',
+  ])
+})
+
+test('selecting mutation adds the Stryker check of the react root', async () => {
+  // Given the same project with mutation selected
+  const { config, project } = await fullStackConfig(['mutation'])
+
+  // When the sign-off's checks are listed
+  const checks = signOffChecks(config, project)
+
+  // Then the react root's Stryker check joins, through the root's package manager
+  assert.deepEqual(packChecks(checks), [
+    'react (web), mutation: pnpm exec stryker --version',
+    'web-e2e (web), verify: node ready.mjs',
+    'kotlin-spring (api), check: node docker-ready.mjs',
+  ])
+})
+
+test('the core checks come first: the base, the tree, jscpd where a pack has a duplication scan, and each verify dev port', async () => {
+  // Given the project with a react root, whose pack scans for duplication
+  const { config, project } = await fullStackConfig(['simplify'])
+
+  // When the sign-off's checks are listed
+  const checks = signOffChecks(config, project)
+
+  // Then the core checks lead
+  assert.deepEqual(
+    checks.filter(({ label }) => label.startsWith('core')).map(({ label }) => label),
+    ['core, briefs', 'core, tree', 'core, duplication', 'core (web), verify']
+  )
+})
+
+test('a check that runs past its timeout is named as too slow, not as failed', async () => {
+  // Given a check whose command sleeps past its 200 ms limit
+  const bin = tempDir('preflight-slow-')
+  writeFileSync(join(bin, 'slow'), '#!/bin/sh\nsleep 5\n')
+  chmodSync(join(bin, 'slow'), 0o755)
+  const check = { label: 'acme (.), check', command: join(bin, 'slow'), args: ['--ready'], cwd: bin, why: 'the tests wait on it', install: 'start it', timeout: 200 }
+
+  // When the checks run
+  const started = Date.now()
+  const problems = await runChecks([check])
+
+  // Then the check is named as too slow, and the run ends near its limit
+  assert.deepEqual(problems, [`acme (.), check: \`slow --ready\` took longer than 0.2 s, so the tests wait on it: start it.`])
+  assert.ok(Date.now() - started < 3000)
+})
+
+test('a duplication scan with jscpd neither cached nor downloadable is named; one SKRYMER_AI_JSCPD runs is checked instead', async () => {
+  // Given the project with a react root, and an override command for jscpd that fails
+  const { config, project } = await fullStackConfig(['simplify'])
+  const before = process.env.SKRYMER_AI_JSCPD
+  process.env.SKRYMER_AI_JSCPD = 'false'
+  try {
+    // When the core duplication check runs
+    const problems = await runChecks(signOffChecks(config, project).filter(({ label }) => label === 'core, duplication'))
+
+    // Then it names the override that failed
+    assert.deepEqual(problems, ["core, duplication: `false --version` failed, so the duplication gate lets through, unscanned, every test the sign-off's fixes write: fix SKRYMER_AI_JSCPD, or unset it to run the pinned jscpd@5.4.0 through npx."])
+  } finally {
+    if (before === undefined) delete process.env.SKRYMER_AI_JSCPD
+    else process.env.SKRYMER_AI_JSCPD = before
+  }
+})
+
+test('without --sign-off the preflight reports what every session needs and never fails', () => {
+  // Given a desktop project on a machine without its language server
+  const project = desktopProject()
+
+  // When the preflight runs by hand
+  const { status, stdout } = runScript(SCRIPT, project, [], headless())
+
+  // Then it names the language server and xvfb-run, and exits 0
+  assert.equal(status, 0)
+  assert.match(stdout, /typescript-language-server is not on the PATH, so the typescript-lsp plugin does nothing/)
+  assert.match(stdout, /xvfb-run is not on the PATH, so the walk-through has no display to run the app in/)
+})
+
+test('a timed-out check is killed with everything it started, and the checks run side by side', async () => {
+  // Given two checks that each start a grandchild which sleeps past their 500 ms limit, recording its pid
+  const bin = tempDir('preflight-group-')
+  writeFileSync(join(bin, 'slow'), '#!/bin/sh\nsleep 30 &\necho $! > "$1"\nwait\n')
+  chmodSync(join(bin, 'slow'), 0o755)
+  const checks = ['a', 'b'].map((name) => ({ label: `acme (${name}), check`, command: join(bin, 'slow'), args: [join(bin, `${name}.pid`)], cwd: bin, why: 'w', install: 'i', timeout: 500 }))
+
+  // When the checks run
+  const started = Date.now()
+  const problems = await runChecks(checks)
+  const elapsed = Date.now() - started
+
+  // Then both are named as too slow, in their order, within about one limit, and neither grandchild lives on
+  assert.deepEqual(problems.map((line) => line.split(':')[0]), ['acme (a), check', 'acme (b), check'])
+  assert.ok(elapsed < 900, `took ${elapsed} ms`)
+  for (const name of ['a', 'b']) {
+    const pid = Number(readFileSync(join(bin, `${name}.pid`), 'utf8'))
+    await new Promise((resolve) => setTimeout(resolve, 50))
+    assert.throws(() => process.kill(pid, 0), { code: 'ESRCH' })
+  }
+})
+
+test('a pack check at a root the branch left untouched is skipped, as its build and its mutation sweep are', async () => {
+  // Given a react frontend and a Spring backend on Testcontainers, on a branch that changes only the frontend
+  const files = {
+    '.claude/skrymer-ai.config.mjs': configOf(`{ stacks: { react: { roots: ['web'] }, 'kotlin-spring': { roots: ['api'] } }, signOff: { gates: ['mutation'] }, tracker: { kind: 'local' } }`),
+    'web/package.json': '{ "name": "acme-web", "dependencies": { "react": "^19.0.0" } }\n',
+    'web/src/app.ts': 'export const a = 1\n',
+    'api/build.gradle.kts': 'dependencies { testImplementation("org.testcontainers:postgresql") }\n',
+    'api/src/main/kotlin/App.kt': 'class App\n',
+  }
+  const webOnly = gitProject(files, { 'web/src/app.ts': 'export const a = 2\n' })
+  const apiOnly = gitProject(files, { 'api/src/main/kotlin/App.kt': 'class App2\n' })
+
+  // When the sign-off's checks are listed for each
+  const listed = await Promise.all([webOnly, apiOnly].map(async (project) => packChecks(signOffChecks((await loadConfig(project, PLUGIN_ROOT)).config, project))))
+
+  // Then the frontend change asks for Stryker and not Docker, and the backend change for Docker and not Stryker
+  assert.deepEqual(listed, [['react (web), mutation: pnpm exec stryker --version'], ['kotlin-spring (api), check: node docker-ready.mjs']])
+})
+
+test('a pack check whose when or args throws is named as the pack’s fault, and the rest still run', async () => {
+  // Given a pack whose one check throws in its when, and whose other gives args that aren't words
+  const project = tempDir('preflight-broken-')
+  const plugins = tempDir('preflight-broken-plugins-')
+  writeFiles(plugins, {
+    'core/skrymer-ai.pack.mjs': 'export default {}\n',
+    'acme/skrymer-ai.pack.mjs': `export default { ready: [
+      { gate: 'check', command: 'docker', why: 'w', install: 'i', when: ({ read }) => read('missing').includes('x') },
+      { gate: 'check', command: 'node', args: () => [3], why: 'w', install: 'i' },
+      { gate: 'check', command: 'node', args: ['--version'], why: 'w', install: 'i' },
+    ] }\n`,
+  })
+  const { config, errors } = await mergeConfig(project, join(plugins, 'core'), { stacks: { acme: { roots: ['.'], check: [['node', '--version']] } }, tracker: { kind: 'local' } })
+  assert.equal(errors, undefined)
+
+  // When the sign-off's pack checks run
+  const problems = await runChecks(signOffChecks(config, project).filter(({ label }) => label.startsWith('acme')))
+
+  // Then each broken check is named as the pack's, and the sound one passes
+  assert.equal(problems.length, 2)
+  assert.match(problems[0], /^acme \(\.\), check: the acme pack's ready check for docker couldn't be worked out \(.+\): fix the pack's ready entry\.$/)
+  assert.match(problems[1], /^acme \(\.\), check: the acme pack's ready check for node couldn't be worked out \(its args gave \[3\], not a list of words\): fix the pack's ready entry\.$/)
+})
+
+test('a verify dev port something already listens on stops the sign-off, naming what holds it', async () => {
+  // Given the project with its web verify on a port a server here holds
+  const server = createServer().listen(0, '127.0.0.1')
+  await new Promise((resolve) => server.once('listening', resolve))
+  const { port } = server.address()
+  const project = tempDir('preflight-port-')
+  writeFiles(project, { 'web/package.json': '{ "name": "acme-web", "private": true }\n' })
+  const { config } = await mergeConfig(project, PLUGIN_ROOT, { stacks: { 'web-e2e': { roots: ['web'], verify: { dev: { run: ['pnpm', 'dev'], ready: /Local:\s+(http\S+)/, port } } } }, tracker: { kind: 'local' } })
+
+  try {
+    // When the port check runs, while held and once free
+    const portCheck = signOffChecks(config, project).filter(({ label }) => label === 'core (web), verify')
+    const held = await runChecks(portCheck)
+    await new Promise((resolve) => server.close(resolve))
+    const free = await runChecks(portCheck)
+
+    // Then it names the port and its holder while held, and nothing once free
+    assert.match(held[0], new RegExp(`^core \\(web\\), verify: port ${port} is already held by pid ${process.pid}\\b.*: stop that server, or set the stack's verify\\.dev\\.port to a free one\\.$`))
+    assert.deepEqual(free, [])
+  } finally {
+    server.close()
+  }
+})
+
+test('Stryker is asked for only when the branch changes source the mutation sweep would mutate', async () => {
+  // Given a react root on a branch that changes only a test, a stylesheet, the package.json and CI, and one that changes source too
+  const files = {
+    '.claude/skrymer-ai.config.mjs': configOf(`{ stacks: { react: { roots: ['web'] } }, signOff: { gates: ['mutation'] }, tracker: { kind: 'local' } }`),
+    'web/package.json': '{ "name": "acme-web", "dependencies": { "react": "^19.0.0" } }\n',
+    'web/src/app.ts': 'export const a = 1\n',
+    'web/src/app.test.ts': 'test("a", () => {})\n',
+    'web/src/app.css': 'a {}\n',
+    '.github/workflows/ci.yml': 'on: push\n',
+  }
+  const noSource = { 'web/src/app.test.ts': 'test("b", () => {})\n', 'web/src/app.css': 'b {}\n', 'web/package.json': '{ "name": "acme-web", "version": "1.0.1", "dependencies": { "react": "^19.0.0" } }\n', '.github/workflows/ci.yml': 'on: pull_request\n' }
+  const [elsewhere, mutated] = [gitProject(files, noSource), gitProject(files, { ...noSource, 'web/src/app.ts': 'export const a = 2\n' })]
+
+  // When the sign-off's checks are listed for each
+  const listed = await Promise.all([elsewhere, mutated].map(async (project) => packChecks(signOffChecks((await loadConfig(project, PLUGIN_ROOT)).config, project)).filter((label) => label.includes('mutation'))))
+
+  // Then only the branch with source to mutate asks for Stryker
+  assert.deepEqual(listed, [[], ['react (web), mutation: pnpm exec stryker --version']])
+})
+
+test('gh is asked about the tracker’s host: GH_HOST, else origin’s host, else github.com', async () => {
+  // Given a GitHub-tracked project whose origin is on a GitHub Enterprise host, one whose origin is a local path, and GH_HOST set
+  const files = { '.claude/skrymer-ai.config.mjs': configOf(`{ stacks: { desktop: { roots: ['desktop'] } } }`), 'desktop/package.json': '{ "name": "acme-desk" }\n' }
+  const enterprise = gitProject(files)
+  git(enterprise, 'remote', 'set-url', 'origin', 'git@ghe.acme.test:acme/desk.git')
+  const local = gitProject(files)
+
+  // When the tracker check is listed for each
+  const hostOf = async (project, env = {}) => signOffChecks((await loadConfig(project, PLUGIN_ROOT)).config, project, { issue: '12', env }).find(({ label }) => label === 'core, tracker').args
+  const hosts = [await hostOf(enterprise), await hostOf(local), await hostOf(local, { GH_HOST: 'gh.example.test' })]
+
+  // Then each asks gh about that host
+  assert.deepEqual(hosts, [
+    ['auth', 'status', '--hostname', 'ghe.acme.test'],
+    ['auth', 'status', '--hostname', 'github.com'],
+    ['auth', 'status', '--hostname', 'gh.example.test'],
+  ])
+})
+
+test('the preflight never fetches: an origin that hangs costs it nothing', async () => {
+  // Given a react project whose origin, once fetched, would hang for 20 seconds
+  const project = gitProject(
+    { '.claude/skrymer-ai.config.mjs': configOf(`{ stacks: { react: { roots: ['web'] } }, signOff: { gates: ['mutation'] }, tracker: { kind: 'local' } }`), 'web/package.json': '{ "name": "acme-web" }\n', 'web/src/app.ts': 'export const a = 1\n' },
+    { 'web/src/app.ts': 'export const a = 2\n' }
+  )
+  git(project, 'remote', 'set-url', 'origin', 'ssh://origin.invalid/acme.git')
+  git(project, 'config', 'core.sshCommand', "sh -c 'sleep 20' sh")
+  const { config } = await loadConfig(project, PLUGIN_ROOT)
+
+  // When the sign-off's checks are listed
+  const started = Date.now()
+  const checks = signOffChecks(config, project)
+
+  // Then it answers at once, from the refs it has
+  assert.ok(Date.now() - started < 5000, `took ${Date.now() - started} ms`)
+  assert.deepEqual(packChecks(checks), ['react (web), mutation: pnpm exec stryker --version'])
+})
+
+test('in CI a detached HEAD is no reason to stop, as a CI checkout is one; elsewhere it is', { skip: process.platform !== 'linux' }, () => {
+  // Given the desktop project checked out at its commit, detached, as CI checks out a pull request
+  const project = desktopProject()
+  git(project, 'add', '-A')
+  git(project, 'commit', '-qm', 'change')
+  git(project, 'checkout', '-q', '--detach')
+
+  // When the preflight runs on a desk, in CI by its CI variable, and with --ci
+  const desk = runScript(SCRIPT, project, ['--sign-off'], { ...headless(['xvfb-run']), CI: '' })
+  const ci = runScript(SCRIPT, project, ['--sign-off'], { ...headless(['xvfb-run']), CI: 'true' })
+  const flagged = runScript(SCRIPT, project, ['--sign-off', '--ci'], { ...headless(['xvfb-run']), CI: '' })
+
+  // Then only the desk run stops, on the detached HEAD
+  assert.equal(desk.status, 1)
+  assert.match(desk.stdout, /- core, tree: HEAD is detached/)
+  assert.deepEqual([ci.status, flagged.status], [0, 0])
+})

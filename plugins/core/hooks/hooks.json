@@ -10,6 +10,16 @@
             "statusMessage": "Loading the project’s tracker and domain context"
           }
         ]
+      },
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "node \"${CLAUDE_PLUGIN_ROOT}/scripts/session-preflight.mjs\"",
+            "timeout": 5,
+            "statusMessage": "Checking this machine has the workflow’s tools"
+          }
+        ]
       }
     ],
     "UserPromptSubmit": [

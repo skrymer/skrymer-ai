@@ -421,6 +421,26 @@ export default {
   // backend, its main window sized to each target; it supersedes a web-e2e walk of the SPA in a browser,
   // which never sees the preload, app:// or the shell (skrymer-ai ADR 0041). The SPA is the one beside the shell.
   verify: { targets: { window: [1280, 800] }, supersedes: [{ pack: 'web-e2e', root: '../frontend' }] },
+  // What the walk-through needs before the sign-off spends anything (skrymer-ai ADR 0042): on Linux with
+  // no display, xvfb-run to give the app one, as scripts/verify-app.mjs runs it; and a launch contract
+  // that prints a launch, which verify starts the app through (ADR 0041).
+  ready: [
+    {
+      gate: 'verify',
+      command: process.env.SKRYMER_AI_XVFB_RUN || 'xvfb-run',
+      why: 'the walk-through has no display to run the app in',
+      install: 'install xvfb, which gives xvfb-run (sudo apt install xvfb)',
+      when: ({ platform, env }) => platform === 'linux' && !env.DISPLAY && !env.WAYLAND_DISPLAY,
+    },
+    {
+      gate: 'verify',
+      command: 'node',
+      args: [LAUNCH],
+      why: "verify can't start the app through the shell's launch contract (ADR 0041)",
+      install: `add ${LAUNCH} from the desktop pack's create/${LAUNCH}, install the root's dependencies, and run node ${LAUNCH} to see it print the launch`,
+      timeout: 10_000,
+    },
+  ],
   // What drifts silently in a desktop app, named by hand and reported by check: the port the three
   // roots must share, the backend's loopback binding and health path, the windows' hardening, and the
   // launch contract verify starts the app through.

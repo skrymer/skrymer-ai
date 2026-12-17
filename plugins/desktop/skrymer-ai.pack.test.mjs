@@ -654,3 +654,20 @@ test('the desktop app\'s UI generates its API client from the OpenAPI document i
   assert.ok(names.indexOf('backend: Write the OpenAPI document the controllers describe') < names.indexOf('frontend: Generate the API client from the OpenAPI document'), names.join('\n'))
   assert.ok(names.indexOf('frontend: Generate the API client from the OpenAPI document') < names.indexOf('Stage the project'), names.join('\n'))
 })
+
+test('the walk-through needs xvfb-run only on Linux with no display, and always a launch contract', () => {
+  // Given the fragment's readiness checks
+  const [xvfb, launch] = imported.ready
+
+  // When xvfb-run's check is asked on a headless Linux box, a Linux desktop, a Wayland session and a Mac
+  const applies = [
+    xvfb.when({ platform: 'linux', env: {} }),
+    xvfb.when({ platform: 'linux', env: { DISPLAY: ':0' } }),
+    xvfb.when({ platform: 'linux', env: { WAYLAND_DISPLAY: 'wayland-0' } }),
+    xvfb.when({ platform: 'darwin', env: {} }),
+  ]
+
+  // Then only the headless Linux box needs it, and the launch contract runs for verify everywhere
+  assert.deepEqual(applies, [true, false, false, false])
+  assert.deepEqual([xvfb.gate, launch.gate, launch.command, launch.args, launch.when], ['verify', 'verify', 'node', ['scripts/launch.ts'], undefined])
+})
