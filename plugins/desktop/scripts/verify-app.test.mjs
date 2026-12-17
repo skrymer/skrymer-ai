@@ -2,7 +2,8 @@ import { test } from 'node:test'
 import { execFileSync } from 'node:child_process'
 import assert from 'node:assert/strict'
 import { chmodSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
-import { join } from 'node:path'
+import { dirname, join } from 'node:path'
+import { fileURLToPath } from 'node:url'
 import { git, writeFiles } from '../../core/scripts/git-fixture.mjs'
 import { tempDir } from '../../core/scripts/temp-dir.mjs'
 import { runScript } from '../../core/scripts/verify-fixtures.mjs'
@@ -186,8 +187,25 @@ test('open stops on a failing build with its last line, and starts nothing', () 
   assert.deepEqual(json(dir, 'holder.log'), [])
 })
 
-test('open stops without the launch contract, naming it', () => {
-  // Given a shell with no scripts/launch.ts
+test('open stops without the launch contract, naming setup\'s step that adds it and the copy it takes', () => {
+  // Given a shell created before the launch contract, with no scripts/launch.ts
+  const dir = project()
+  rmSync(join(dir, 'desktop', 'scripts', 'launch.ts'))
+
+  // When the app opens
+  const { status, out } = app(dir, ['open'])
+
+  // Then it stops, naming the missing file, setup's step by hand for it, and the copy from the installed pack
+  const starter = join(dirname(fileURLToPath(import.meta.url)), '..', 'create', 'scripts', 'launch.ts')
+  assert.equal(status, 1)
+  assert.equal(
+    out.split('\n').find((line) => line.startsWith('STOP:')),
+    `STOP: desktop has no scripts/launch.ts, the launch contract verify starts the app through (skrymer-ai ADR 0041). /core:setup --check reports it as a step by hand, desktop/scripts/launch.ts: the copy from the installed desktop pack (cp '${starter}' 'desktop/scripts/launch.ts'), and the exports the shell must have for it to run.`
+  )
+})
+
+test('open stops on a launch contract that prints no launch, naming it', () => {
+  // Given a shell whose scripts/launch.ts exits without printing one
   const dir = project()
   writeFileSync(join(dir, 'desktop', 'scripts', 'launch.ts'), 'process.exit(1)\n')
 

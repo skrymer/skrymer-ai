@@ -3,7 +3,7 @@
  * Renders a sign-off agent's brief from its template, so the brief an agent is sent can be
  * checked against what it should have been by exact diff, never by a hand comparison.
  *
- *   node brief.mjs <agent> [--label <name>] [--commit <sha>] --slot <name>=<value> … --slot-file <name>=<file> …
+ *   node brief.mjs <agent> [--label <name>] [--commit <sha>] [--base <ref>] --slot <name>=<value> … --slot-file <name>=<file> …
  *
  * A template, `skills/feature-sign-off/briefs/<agent>.txt`, is only its slots: the agent's
  * contract lives in its definition. `{opening}` stands for the opening every diff-reading brief
@@ -18,7 +18,9 @@
  *
  * It prints the brief, exactly as it is to be sent, and saves it in the repo's git dir under
  * `skrymer-ai/sign-off/briefs/<agent>[-<label>].txt`, where the transcript report checks it. A
- * blind arbiter always takes a label: each settles its own split.
+ * blind arbiter and a mutant triager always take a label: each settles its own split, or its own
+ * stack's survivors file. The base is the merge base with origin's default branch, or with
+ * `--base <ref>` in a repo that has no origin.
  */
 
 import { spawnSync } from 'node:child_process'
@@ -26,10 +28,10 @@ import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from 
 import { dirname, join, relative, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { parseArgs } from 'node:util'
-import { branchOf } from './branch.mjs'
+import { branchOf, NoBaseline } from './branch.mjs'
 import { loadConfig, requiredSkills } from './config.mjs'
 import { LOGS } from './design-findings.mjs'
-import { LABELLED } from './labelled-agents.mjs'
+import { LABELLED, labelNeeded } from './labelled-agents.mjs'
 import { existingArchitectureAdr, unrecorded } from './architecture-adr.mjs'
 
 const SCRIPT = fileURLToPath(import.meta.url)
@@ -48,13 +50,13 @@ async function main(argv, projectDir) {
   const { positionals, values } = parseArgs({
     args: argv,
     allowPositionals: true,
-    options: { slot: { type: 'string', multiple: true }, 'slot-file': { type: 'string', multiple: true }, label: { type: 'string' }, commit: { type: 'string' } },
+    options: { slot: { type: 'string', multiple: true }, 'slot-file': { type: 'string', multiple: true }, label: { type: 'string' }, commit: { type: 'string' }, base: { type: 'string' } },
   })
-  if (positionals.length !== 1) throw new Stop('usage: brief.mjs <agent> [--label <name>] [--commit <sha>] --slot <name>=<value> … --slot-file <name>=<file> …')
+  if (positionals.length !== 1) throw new Stop('usage: brief.mjs <agent> [--label <name>] [--commit <sha>] [--base <ref>] --slot <name>=<value> … --slot-file <name>=<file> …')
   const [agent] = positionals
   const name = values.label ? `${agent}-${values.label}` : agent
   const template = templateOf(agent)
-  if (LABELLED.includes(agent) && !values.label) throw new Stop(`each ${agent.replace('-', ' ')} settles one split, so its brief takes a --label naming it (the pack row id).`)
+  if (Object.hasOwn(LABELLED, agent) && !values.label) throw new Stop(labelNeeded(agent, 'its brief'))
   const given = { ...slotsGiven(values.slot ?? [], '--slot', (value) => value), ...slotsGiven(values['slot-file'] ?? [], '--slot-file', (value, slot) => readSlot(projectDir, slot, value)) }
   const wanted = [...new Set([...template.matchAll(/\{(\w+)\}/g)].map((match) => match[1]))]
   const asked = wanted.filter((slot) => !FROM_BRANCH.includes(slot))
@@ -63,7 +65,7 @@ async function main(argv, projectDir) {
   const missing = asked.filter((slot) => !(slot in given))
   if (missing.length) throw new Stop(`the ${agent} brief needs every slot filled ("none" when it has nothing): ${missing.join(', ')}.`)
 
-  const branch = branchOf(projectDir)
+  const branch = branchFrom(projectDir, values.base)
   const out = resolve(branch.top, branch.git('rev-parse', '--git-path', 'skrymer-ai/sign-off'))
   const commit = values.commit ? branch.git('rev-parse', '--verify', `${values.commit}^{commit}`) : branch.git('rev-parse', 'HEAD')
   const filled = {
@@ -124,6 +126,15 @@ function qualities(projectDir, { top, git }, commit) {
     if (dir === '.' || dir === '') break
   }
   return 'none recorded, so judge against no NFR target'
+}
+
+/** The branch [projectDir] is on, measured from [from] when given, or a Stop saying why it can't be measured, with the --base hint only when there is no origin to measure from. */
+function branchFrom(projectDir, from) {
+  try {
+    return branchOf(projectDir, { from })
+  } catch (error) {
+    throw new Stop(`${error.message.trim().split('\n').at(-1)}${error instanceof NoBaseline ? ' Without an origin, name the base: --base <ref>.' : ''}`)
+  }
 }
 
 /** [agent]'s template with the shared opening in place of `{opening}`, or a Stop naming the templates there are. */

@@ -5,6 +5,7 @@ import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { createServer } from 'node:net'
 import { spawnSync } from 'node:child_process'
+import { fileURLToPath } from 'node:url'
 import { pathWith } from '../core/scripts/server-stubs.mjs'
 import { tempDir } from '../core/scripts/temp-dir.mjs'
 import { creators, plan, readAnswers } from '../core/scripts/new.mjs'
@@ -472,18 +473,58 @@ function desktopDrift(files) {
   return { hand, checked, reported: hand.every((step) => checked.includes(`- ${step}`)) }
 }
 
-test('a shell without the launch contract verify drives it through is a step by hand, and check reports it', () => {
-  // Given a desktop app whose shell has no scripts/launch.ts
-  const { 'desktop/scripts/launch.ts': _, ...files } = SHELL
+/** The installed desktop pack's create/ folder, which setup's step names by its absolute path. */
+const CREATE = fileURLToPath(new URL('./create/', import.meta.url))
+
+const LAUNCH_TODO =
+  "add the launch contract the desktop verify engine starts the app through (skrymer-ai ADR 0041): run as `node scripts/launch.ts [--packaged]`, it prints as JSON the commands that build the app, and the executable, arguments and environment Playwright's Electron launch takes, and the URLs of the main and failure windows. " +
+  `From the folder this step's path starts at, the one holding the shell's package.json, copy the installed desktop pack's starter in: \`cp '${CREATE}scripts/launch.ts' 'scripts/launch.ts'\`. ` +
+  'It imports SHUTDOWN_GRACE_MS from src/main/backend.ts; appUnderTest, buildFor and packageName from scripts/packaged.ts; and sandboxArgs, thisMachine and Machine from scripts/sandbox.ts; and builds the app through scripts/build-all.ts and scripts/package.ts.'
+
+/** The shell files launch.ts imports or runs, and those they import in turn, as the wizard writes them. */
+const LAUNCHED = Object.fromEntries(['src/main/backend.ts', 'scripts/packaged.ts', 'scripts/sandbox.ts', 'scripts/build-all.ts', 'scripts/package.ts', 'scripts/installers.ts', 'scripts/run.ts', 'src/main/token.ts'].map((path) => [`desktop/${path}`, readFileSync(join(CREATE, path), 'utf8')]))
+
+test('a shell without the launch contract is a step by hand naming the exact copy and what it imports, and check reports it', () => {
+  // Given a desktop app whose shell has no scripts/launch.ts but every file and export the starter imports
+  const { 'desktop/scripts/launch.ts': _, ...files } = { ...SHELL, ...LAUNCHED }
 
   // When setup plans and checks it
   const { hand, reported } = desktopDrift(files)
 
-  // Then the missing file is named, with what it holds and where its starter is, and check reports it
-  assert.deepEqual(hand, [
-    "desktop/scripts/launch.ts: add the launch contract the desktop verify engine starts the app through (skrymer-ai ADR 0041): run as `node scripts/launch.ts [--packaged]`, it prints as JSON the commands that build the app, and the executable, arguments and environment Playwright's Electron launch takes, and the URLs of the main and failure windows. The desktop pack's starter is create/scripts/launch.ts.",
-  ])
+  // Then the step gives the copy from the installed pack and the exports it imports, says the shell has each, and check reports it
+  assert.deepEqual(hand, [`desktop/scripts/launch.ts: ${LAUNCH_TODO} This shell has each, so the copy fits as it is.`])
   assert.ok(reported)
+})
+
+test('the launch contract step names each file and export the shell lacks for the copy to run', () => {
+  // Given a shell without scripts/launch.ts, scripts/sandbox.ts or the scripts/run.ts its build reaches, whose backend.ts lacks the grace it imports
+  const { 'desktop/scripts/launch.ts': _, 'desktop/scripts/sandbox.ts': __, 'desktop/scripts/run.ts': ___, ...files } = { ...SHELL, ...LAUNCHED, 'desktop/src/main/backend.ts': 'export const spawnBackend = () => {}\n' }
+
+  // When setup plans it
+  const { hand } = desktopDrift(files)
+
+  // Then the step says what the shell lacks, and where the pack's own copy of each is
+  assert.deepEqual(hand, [
+    `desktop/scripts/launch.ts: ${LAUNCH_TODO} This shell lacks SHUTDOWN_GRACE_MS in src/main/backend.ts, scripts/sandbox.ts and scripts/run.ts: take each from the pack's starter under ${CREATE}, or point the copy at the shell's own.`,
+  ])
+})
+
+test('the launch contract step follows the shell\'s own imports for the files it keeps, and the starter\'s only for those it takes', () => {
+  // Given a shell without scripts/launch.ts whose own backend.ts needs no token module, and whose own packaged.ts imports a module it lacks
+  const { 'desktop/scripts/launch.ts': _, 'desktop/src/main/token.ts': __, ...files } = {
+    ...SHELL,
+    ...LAUNCHED,
+    'desktop/src/main/backend.ts': 'export const SHUTDOWN_GRACE_MS = 5000\n',
+    'desktop/scripts/packaged.ts': `import { appDir } from "./paths.ts"\n${LAUNCHED['desktop/scripts/packaged.ts']}`,
+  }
+
+  // When setup plans it
+  const { hand } = desktopDrift(files)
+
+  // Then only the module the shell's own file imports is missing, never the starter's token module the shell's backend doesn't use
+  assert.deepEqual(hand, [
+    `desktop/scripts/launch.ts: ${LAUNCH_TODO} This shell lacks scripts/paths.ts: take each from the pack's starter under ${CREATE}, or point the copy at the shell's own.`,
+  ])
 })
 
 test('a web-e2e verify block on a desktop app does nothing beside the desktop one, and check reports it', () => {

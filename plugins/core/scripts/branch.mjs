@@ -13,11 +13,12 @@ const FETCH_TIMEOUT_MS = 60_000
 /**
  * The repo [dir] is in, as `{ top, base, git, untracked }`: its top level, the merge base of
  * HEAD with origin's default branch, `git [args]` run at the top, and the files git doesn't
- * track yet. Each git call fails after [timeout] ms with git's own last word.
+ * track yet. Each git call fails after [timeout] ms with git's own last word. [from], when given,
+ * is the ref the merge base is taken with instead, for a repo with no origin.
  */
-export function branchOf(dir, { timeout } = {}) {
+export function branchOf(dir, { timeout, from } = {}) {
   const top = git(dir, timeout, 'rev-parse', '--show-toplevel')
-  const base = git(top, timeout, 'merge-base', 'HEAD', defaultBranch(top, { timeout }))
+  const base = git(top, timeout, 'merge-base', 'HEAD', from ?? defaultBranch(top, { timeout }))
   return {
     top,
     base,
@@ -47,6 +48,9 @@ export function changedOnBranch(projectDir, warn, { fetch: fetching = true } = {
   return { ...branch, changed }
 }
 
+/** What a repo with neither origin/HEAD nor origin/main throws: there is no default branch to measure from. */
+export class NoBaseline extends Error {}
+
 /**
  * origin's default branch in the repo [dir] is in, as `origin/HEAD` names it, else `origin/main`,
  * whichever exists. Each git call fails after [timeout] ms; a [dir] outside any repo throws
@@ -62,7 +66,7 @@ export function defaultBranch(dir, { timeout } = {}) {
   const head = run('symbolic-ref', '--short', 'refs/remotes/origin/HEAD').stdout?.trim()
   const ref = [head, 'origin/main'].find((candidate) => candidate && run('rev-parse', '--verify', '--quiet', `${candidate}^{commit}`).status === 0)
   if (ref) return ref
-  throw new Error('no baseline to compare with: neither origin/HEAD nor origin/main exists. `git remote set-head origin -a` sets origin/HEAD.')
+  throw new NoBaseline('no baseline to compare with: neither origin/HEAD nor origin/main exists. `git remote set-head origin -a` sets origin/HEAD.')
 }
 
 /** The files on [rev] under [path], both relative to [dir], whatever path [dir] was reached by. */

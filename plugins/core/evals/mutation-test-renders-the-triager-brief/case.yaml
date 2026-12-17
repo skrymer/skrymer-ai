@@ -1,0 +1,4 @@
+schema_version: "1.1"
+name: mutation-test-renders-the-triager-brief
+context:
+  scaffold_script: scaffold.sh

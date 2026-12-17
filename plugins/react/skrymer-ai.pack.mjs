@@ -133,12 +133,15 @@ export default {
     },
   ],
   // What setup can't add but the project's check and mutation sweep need, named by hand until the
-  // root has it, and only while they run the command that needs it; and the API client a root beside
-  // a backend's OpenAPI document ([documents], each from the root) generates from it.
+  // root has it, and only while they run the command that needs it; the API client a root beside
+  // a backend's OpenAPI document ([documents], each from the root) generates from it; and a theme
+  // provider still pausing transitions through the <style> element a strict CSP blocks, which the
+  // create step's class form replaces in a new app only. Setup reports these, never edits them (ADR 0021).
   hand: ({ read, files, check, mutation, documents = [] }) => [
     ...(check.some(runsTestScript) ? testScriptSteps(read) : []),
     ...(mutation?.engine === 'stryker' && !namesStrykerConfig(mutation.run) ? strykerSteps(read, files) : []),
     ...apiClientSteps(read, documents),
+    ...themeSwitchingSteps(read),
   ],
   // The skills' Hey API pages are written for its 0.99 line, which breaks below 1.0, TanStack Query v5,
   // and msw 3, whose server options the generated handlers' tests start with. Declared below the fragment, so read when asked.
@@ -736,6 +739,115 @@ function createSteps(name, api) {
 /** The class on <html> that turns transitions off while the theme changes. */
 const THEME_SWITCHING = 'theme-switching'
 
+/** The rule in index.css that the class turns transitions off by, a selector or declaration a line. */
+const THEME_SWITCHING_RULE = [`.${THEME_SWITCHING},`, `.${THEME_SWITCHING} *,`, `.${THEME_SWITCHING} *::before,`, `.${THEME_SWITCHING} *::after {`, '  -webkit-transition: none !important;', '  transition: none !important;', '}']
+
+/** Where shadcn's vite template writes the theme provider, its stylesheet and the entry that loads it, from the root. */
+const THEME_PROVIDER = 'src/components/theme-provider.tsx'
+const STYLESHEET = 'src/index.css'
+const ENTRIES = ['src/main.tsx', 'src/main.ts', 'src/main.jsx', 'src/main.js']
+
+/**
+ * shadcn's disableTransitionsTemporarily in [text], whole, as `{ start, end, text }`, however it is
+ * written: a function or an arrow const, with a return type or none, anywhere in the file. Its body
+ * runs from the first brace after its name to the one balancing it, braces in strings and comments
+ * not counted. Null when the file has no such function.
+ */
+function pausingIn(text) {
+  const declared = /(?:^|\n)(?:export )?(?:function\s+disableTransitionsTemporarily\b|(?:const|let)\s+disableTransitionsTemporarily\s*=)/.exec(text ?? '')
+  if (!declared) return null
+  const start = declared.index + (declared[0].startsWith('\n') ? 1 : 0)
+  const open = text.indexOf('{', start)
+  if (open < 0) return null
+  let depth = 0
+  for (let at = open; at < text.length; at++) {
+    const char = text[at]
+    if (char === '"' || char === "'" || char === '`') {
+      for (at++; at < text.length && text[at] !== char; at++) if (text[at] === '\\') at++
+    } else if (text.startsWith('//', at)) {
+      at = text.indexOf('\n', at) < 0 ? text.length : text.indexOf('\n', at)
+    } else if (text.startsWith('/*', at)) {
+      at = text.indexOf('*/', at) < 0 ? text.length : text.indexOf('*/', at) + 1
+    } else if (char === '{') depth++
+    else if (char === '}' && --depth === 0) return { start, end: at + 1, text: text.slice(start, at + 1) }
+  }
+  return null
+}
+
+/**
+ * The stylesheets the root at [read] loads: index.css, those the entry imports, and those each
+ * @imports in turn, relative ones only, from the root.
+ */
+function stylesheetsOf(read) {
+  const imported = (from, text, pattern) => [...(text ?? '').matchAll(pattern)].map(([, path]) => posix.join(posix.dirname(from), path))
+  const queue = [STYLESHEET, ...ENTRIES.flatMap((entry) => imported(entry, read(entry), /^import\s+["'](\.\.?\/[^"']+\.css)["']/gm))]
+  const seen = []
+  while (queue.length) {
+    const path = queue.shift()
+    if (seen.includes(path)) continue
+    seen.push(path)
+    queue.push(...imported(path, read(path), /@import\s+(?:url\()?["'](\.\.?\/[^"']+)["']/g))
+  }
+  return seen
+}
+
+/**
+ * What blocks an injected <style> element in the root at [read]: its index.html's own policy when
+ * the directive governing style elements (style-src-elem, else style-src, else default-src) lacks
+ * 'unsafe-inline' or carries a nonce or hash, which disables it; a desktop shell beside the root, at
+ * ../desktop where the desktop pack writes it, which serves its renderer under such a policy; or none.
+ */
+function policyOver(read) {
+  const meta = /<meta\b[^>]*http-equiv=["']Content-Security-Policy["'][^>]*>/i.exec(read('index.html') ?? '')?.[0]
+  const policy = meta && /\bcontent=(["'])([\s\S]*?)\1/i.exec(meta)?.[2]
+  if (policy) {
+    const directives = new Map(policy.split(';').map((directive) => directive.trim().split(/\s+/)).filter(([name]) => name).map(([name, ...sources]) => [name.toLowerCase(), sources]))
+    const sources = directives.get('style-src-elem') ?? directives.get('style-src') ?? directives.get('default-src')
+    if (sources && (!sources.includes("'unsafe-inline'") || sources.some((source) => /^'(?:nonce|sha256|sha384|sha512)-/.test(source)))) return 'page'
+  }
+  try {
+    const shell = JSON.parse(read('../desktop/package.json') ?? 'null')
+    if (shell && ['dependencies', 'devDependencies'].some((field) => shell[field]?.electron)) return 'desktop'
+  } catch {
+    // A shell whose package.json doesn't parse is the desktop pack's to report.
+  }
+  return 'none'
+}
+
+/** What the provider step says blocks the element, for each policy [policyOver] finds. */
+const UNDER = {
+  none: 'no policy this root sets is one, so nothing blocks it yet; change it before the app is served under such a policy, as a desktop shell serves its renderer.',
+  page: "this root's index.html sets such a policy, so the browser blocks it on every theme change.",
+  desktop: 'the desktop shell beside this root, ../desktop, serves it under such a policy: its CSP reports a violation on startup, so the desktop verify fails every walk.',
+}
+
+/** Whether [pausing], shadcn's function, pauses transitions through a created <style> element, in either quote style. */
+const injectsStyle = (pausing) => /document\.createElement\((["'])style\1\)/.test(pausing ?? '')
+
+/** Whether [pausing], shadcn's function, pauses transitions by the class on <html>, in either quote style. */
+const togglesClass = (pausing) => new RegExp(`classList\\.add\\((["'])${THEME_SWITCHING}\\1\\)`).test(pausing ?? '')
+
+/**
+ * The steps by hand for a root, read with [read], whose shadcn theme provider pauses transitions
+ * during a theme change: through an injected <style> element, as one created before the react pack
+ * wrote the class form does, the change to the provider, saying what policy blocks it; and in either
+ * form, the rule no stylesheet it loads has. Only shadcn's own function is judged, so another
+ * library's is never reported.
+ */
+function themeSwitchingSteps(read) {
+  const pausing = pausingIn(read(THEME_PROVIDER))?.text
+  const injects = injectsStyle(pausing)
+  if (!injects && !togglesClass(pausing)) return []
+  const rule = THEME_SWITCHING_RULE.map((line) => line.trim()).join(' ')
+  return [
+    ...(injects ? [{
+      path: THEME_PROVIDER,
+      todo: `injects a <style> element in disableTransitionsTemporarily to pause transitions while the theme changes, which a Content Security Policy without 'unsafe-inline' in style-src blocks: ${UNDER[policyOver(read)]} Toggle a class on <html> instead, the form the react pack writes into a new app: replace the lines that create the <style> element and append it to document.head with \`document.documentElement.classList.add("${THEME_SWITCHING}")\`, and the call that removes the element with \`document.documentElement.classList.remove("${THEME_SWITCHING}")\`, keeping the requestAnimationFrame calls around it.`,
+    }] : []),
+    ...(stylesheetsOf(read).some((path) => (read(path) ?? '').includes(`.${THEME_SWITCHING}`)) ? [] : [{ path: STYLESHEET, todo: `lacks the rule the theme provider's "${THEME_SWITCHING}" class turns transitions off by. Add it: \`${rule}\`.` }]),
+  ]
+}
+
 /**
  * [text], shadcn's theme-provider.tsx, pausing transitions during a theme change by a class on <html>
  * that index.css styles, instead of the <style> element it injects. A Content Security Policy without
@@ -748,9 +860,8 @@ const THEME_SWITCHING = 'theme-switching'
  */
 export function withThemeSwitchingClass(text) {
   if (text.includes(`classList.add("${THEME_SWITCHING}")`)) return text
-  const injection = /function disableTransitionsTemporarily\(\) \{\n[\s\S]*?\n\}\n/
-  const found = injection.exec(text)?.[0]
-  if (!found?.includes('document.createElement("style")')) {
+  const found = pausingIn(text)?.text
+  if (!injectsStyle(found)) {
     throw new Error('src/components/theme-provider.tsx has no disableTransitionsTemporarily creating a <style> element, which the wizard replaces so the app passes a CSP without unsafe-inline; shadcn reshaped its theme provider')
   }
   return text.replace(
@@ -771,16 +882,14 @@ function disableTransitionsTemporarily() {
       })
     })
   }
-}
-`,
+}`,
   )
 }
 
 /** [text], shadcn's index.css, with the rule the theme provider's class turns transitions off by, the one its <style> element held. */
 export function withThemeSwitchingRule(text) {
   if (text.includes(`.${THEME_SWITCHING}`)) return text
-  const rule = [`.${THEME_SWITCHING},`, `.${THEME_SWITCHING} *,`, `.${THEME_SWITCHING} *::before,`, `.${THEME_SWITCHING} *::after {`, '  -webkit-transition: none !important;', '  transition: none !important;', '}']
-  return `${text.trimEnd()}\n\n/* While the theme changes, nothing transitions (theme-provider.tsx). */\n${rule.join('\n')}\n`
+  return `${text.trimEnd()}\n\n/* While the theme changes, nothing transitions (theme-provider.tsx). */\n${THEME_SWITCHING_RULE.join('\n')}\n`
 }
 
 /** The steps that set Hey API up to generate the client from the OpenAPI [document], a path from the root; the settled step generates it. */

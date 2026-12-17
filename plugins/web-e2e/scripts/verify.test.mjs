@@ -9,6 +9,7 @@ import { tempDir } from '../../core/scripts/temp-dir.mjs'
 
 const SCRIPTS = dirname(fileURLToPath(import.meta.url))
 const CORE = join(SCRIPTS, '..', '..', 'core')
+const BRIEFS = join('skills', 'feature-sign-off', 'briefs')
 
 /** Runs the entrypoint at [script] in a fresh directory with [args]. */
 function verify(script, ...args) {
@@ -26,6 +27,7 @@ function cache(pack, cores) {
   mkdirSync(join(marketplace, 'core'))
   cores.forEach((version, i) => {
     cpSync(join(CORE, 'scripts'), join(marketplace, 'core', version, 'scripts'), { recursive: true })
+    cpSync(join(CORE, BRIEFS), join(marketplace, 'core', version, BRIEFS), { recursive: true })
     const when = new Date(Date.now() - (cores.length - i) * 60_000)
     utimesSync(join(marketplace, 'core', version), when, when)
   })
@@ -80,6 +82,19 @@ test('in the plugin cache, a core at the pack\'s version that lacks a module the
   assert.match(out, /^STOP: /m)
 })
 
+test('in the plugin cache, a core at the pack\'s version without the break-it tester\'s brief template is passed over', () => {
+  // Given a cache whose core at the pack's version predates the tester's template, and a newer one with it
+  const script = cache('abc123', ['abc123', 'def456'])
+  rmSync(join(dirname(script), '..', '..', '..', 'core', 'abc123', BRIEFS, 'break-it-tester.txt'))
+
+  // When the tester's brief is rendered with no slots
+  const { out } = verify(script, 'brief', 'break-it-tester')
+
+  // Then the newer core answered, asking for the slots, rather than finding no template
+  assert.doesNotMatch(out, /no brief template/)
+  assert.match(out, /^STOP: the break-it-tester brief needs every slot filled/m)
+})
+
 test('in the plugin cache without core at its version, it runs the newest core installed', () => {
   // Given a cache holding two cores at other versions, the older one without a stack script
   const script = cache('abc123', ['old111', 'new222'])
@@ -113,7 +128,19 @@ test('an unknown command stops with the usage', () => {
 
   // Then it names the commands it has
   assert.equal(status, 1)
-  assert.match(out, /^STOP: usage: verify\.mjs stack\|api\|result\|browser <arguments…>/m)
+  assert.match(out, /^STOP: usage: verify\.mjs stack\|api\|result\|browser\|brief <arguments…>/m)
+})
+
+test("the brief command runs core's brief renderer, which the break-it tester's brief comes from", () => {
+  // Given this repo
+  const script = join(SCRIPTS, 'verify.mjs')
+
+  // When the brief command is run without an agent
+  const { status, out } = verify(script, 'brief')
+
+  // Then core's renderer answers with its usage and exit status
+  assert.equal(status, 1)
+  assert.match(out, /^STOP: usage: brief\.mjs <agent>/m)
 })
 
 test('result stamps the walk as the web-e2e pack\'s, so it records at the web-e2e targets alone', () => {

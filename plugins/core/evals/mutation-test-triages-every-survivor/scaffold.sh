@@ -109,3 +109,5 @@ printf '%s\t%s\t%s\n' \
   'web/src/utils/cart.ts:3' 'ConditionalExpression → false' 'Survived' \
   'web/src/utils/coupon.ts:3' 'MethodExpression → typed.toUpperCase()' 'Survived' \
   > "$out/react-web.survivors.tsv"
+# origin's main, where the branch left it: the brief renderer measures the change from there.
+git update-ref refs/remotes/origin/main main
