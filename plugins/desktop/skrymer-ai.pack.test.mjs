@@ -702,7 +702,7 @@ test('the desktop app\'s UI generates its API client from the OpenAPI document i
 const HAND_WRITTEN = ['package.json', 'README.md']
 
 /** The evals whose scaffolds are a few stand-in files of their own, for the verify engine, and no copy of the app the wizard writes. */
-const STAND_INS = ['verify-explore-kills-the-backend', 'verify-records-every-ac-in-the-app']
+const STAND_INS = ['verify-explore-kills-the-backend', 'verify-explore-renders-the-tester-brief', 'verify-records-every-ac-in-the-app']
 
 /** The files the wizard writes without a final newline, which a heredoc can't copy (#336): taken as ending with one, till that is fixed. */
 const NO_FINAL_NEWLINE = ['scripts/bundle.ts']
