@@ -1,6 +1,7 @@
 package {{package}}.backup
 
 import {{package}}.Application
+import {{package}}.jooq.tables.references.API_KEY
 import {{package}}.localapi.ApiKeys
 import {{package}}.localapi.TEST_SHELL_TOKEN
 import {{package}}.localapi.TEST_UI_TOKEN
@@ -14,6 +15,13 @@ import kotlin.io.path.listDirectoryEntries
 import kotlin.io.path.name
 import org.assertj.core.api.Assertions.assertThat
 import org.assertj.core.api.Assertions.assertThatThrownBy
+import org.jooq.DSLContext
+import org.jooq.SQLDialect
+import org.jooq.impl.DSL
+import org.jooq.impl.DSL.field
+import org.jooq.impl.DSL.name
+import org.jooq.impl.DSL.table
+import org.jooq.impl.SQLDataType
 import org.junit.jupiter.api.AfterEach
 import org.junit.jupiter.api.Test
 import org.springframework.beans.factory.annotation.Autowired
@@ -24,7 +32,6 @@ import org.springframework.boot.webmvc.test.autoconfigure.AutoConfigureMockMvc
 import org.springframework.context.ConfigurableApplicationContext
 import org.springframework.context.annotation.Bean
 import org.springframework.context.event.EventListener
-import org.springframework.jdbc.core.simple.JdbcClient
 import org.springframework.security.test.web.servlet.setup.SecurityMockMvcConfigurers.springSecurity
 import org.springframework.test.web.servlet.assertj.MockMvcTester
 import org.springframework.test.web.servlet.setup.DefaultMockMvcBuilder
@@ -36,7 +43,9 @@ import tools.jackson.databind.json.JsonMapper
  * (skrymer-ai ADR 0035). This class's app keeps its data in a folder of its own, since a restore
  * replaces all of it; another app, started beside it on a fresh folder, has one migration more, as a
  * newer version of the app would. A backup on its way out is staged in a folder of the test's own,
- * and a restore waits for a lock once, so a test that holds one fails it in seconds.
+ * and a restore waits for a lock once, so a test that holds one fails it in seconds. Every table a
+ * test reads or writes it reaches through jOOQ's DSL; a restore replaces all the data, so each test
+ * sets the whole of its notes table in its Given.
  */
 @SpringBootTest(
     properties = [
@@ -52,7 +61,7 @@ class BackupRestoreTest {
     lateinit var mvc: MockMvcTester
 
     @Autowired
-    lateinit var jdbc: JdbcClient
+    lateinit var dsl: DSLContext
 
     @Autowired
     lateinit var backups: Backups
@@ -66,9 +75,9 @@ class BackupRestoreTest {
     @Test
     fun `a backup restores into a newer app on a fresh data folder, every table's rows with it, migrated`() {
         // Given rows in a table of the app's own and an API key, and its Flyway history
-        seedNotes(jdbc, "first", "second")
+        seedNotes(dsl, "first", "second")
         val key = generate(mvc)
-        val history = history(jdbc)
+        val history = history(dsl)
 
         // When it is backed up, and the backup restored into a newer app on a fresh data folder
         val backup = backUp(mvc)
@@ -77,20 +86,19 @@ class BackupRestoreTest {
 
         // Then the newer app has the rows, the key works there, and its history is the backup's, then its own migration
         assertThat(restored).hasStatusOk()
-        val there = newer.getBean(JdbcClient::class.java)
-        assertThat(there.sql("SELECT body FROM backup_test_note ORDER BY id").query(String::class.java).list())
-            .containsExactly("first", "second")
+        val there = newer.getBean(DSLContext::class.java)
+        assertThat(notes(there)).containsExactly("first", "second")
         assertThat(newer.getBean(ApiKeys::class.java).matches(key)).isTrue()
         assertThat(history(there)).startsWith(*history.toTypedArray()).hasSize(history.size + 1)
         assertThat(history(there).last()).isEqualTo("$NEWER_VERSION backup test true")
-        assertThat(there.sql("SELECT count(*) FROM backup_test").query(Int::class.java).single()).isZero()
+        assertThat(there.fetchCount(BACKUP_TEST)).isZero()
     }
 
     @Test
     fun `a backup from a newer version of the app is refused, saying so, and the data is unchanged`() {
         // Given a backup a newer app made, and rows in this app
         val backup = backUp(mvc(newerApp()))
-        seedNotes(jdbc, "kept")
+        seedNotes(dsl, "kept")
 
         // When it is restored into this app
         val result = restore(mvc, backup)
@@ -98,13 +106,13 @@ class BackupRestoreTest {
         // Then it is refused as newer, and the rows are still there
         assertThat(result).hasStatus(UNPROCESSABLE)
         assertThat(result).bodyJson().extractingPath("$.detail").asString().contains("newer version of the app")
-        assertThat(notes(jdbc)).containsExactly("kept")
+        assertThat(notes(dsl)).containsExactly("kept")
     }
 
     @Test
     fun `a file that isn't a whole SQLite database is refused, the data unchanged and nothing left behind`() {
         // Given rows in the app, a file of random bytes, and a backup cut short
-        seedNotes(jdbc, "kept")
+        seedNotes(dsl, "kept")
         val random = ByteArray(PAGE * 4).also(java.util.Random(1)::nextBytes)
         val truncated = backUp(mvc).copyOf(PAGE * 2)
 
@@ -115,7 +123,7 @@ class BackupRestoreTest {
         results.forEach { assertThat(it).hasStatus(UNPROCESSABLE) }
         assertThat(results[0]).bodyJson().extractingPath("$.detail").asString().contains("not a SQLite database")
         assertThat(results[1]).bodyJson().extractingPath("$.detail").asString().contains("damaged")
-        assertThat(notes(jdbc)).containsExactly("kept")
+        assertThat(notes(dsl)).containsExactly("kept")
         assertThat(DATA.listDirectoryEntries("restore-*")).isEmpty()
     }
 
@@ -124,10 +132,8 @@ class BackupRestoreTest {
         // Given a SQLite file with 8 KiB pages, where the app's have 4 KiB
         val other = Files.createTempFile(DATA, "other", ".db")
         DriverManager.getConnection("jdbc:sqlite:$other").use { connection ->
-            connection.createStatement().use {
-                it.execute("PRAGMA page_size=8192")
-                it.execute("CREATE TABLE t (x INTEGER)")
-            }
+            connection.createStatement().use { it.execute("PRAGMA page_size=8192") }
+            DSL.using(connection, SQLDialect.SQLITE).createTable(PAGE_SIZE_PROBE).column(PAGE_SIZE_PROBE_X).execute()
         }
 
         // When it is restored
@@ -163,7 +169,7 @@ class BackupRestoreTest {
 
         // When it is restored four times, a row added before the last
         val copies = (1..RESTORES).map { restore ->
-            if (restore == RESTORES) seedNotes(jdbc, "before the last")
+            if (restore == RESTORES) seedNotes(dsl, "before the last")
             val result = restore(mvc, backup)
             assertThat(result).hasStatusOk()
             json.readTree(result.response.contentAsString).get("safetyCopy").asString()
@@ -172,11 +178,9 @@ class BackupRestoreTest {
         // Then three copies are kept, the last three, and the newest holds the row the last restore replaced
         val kept = DATA.resolve("backups").listDirectoryEntries("before-restore-*.db").map { it.toAbsolutePath() }
         assertThat(kept).containsExactlyInAnyOrderElementsOf(copies.drop(1).map { Path.of(it).toAbsolutePath() })
-        assertThat(notes(jdbc)).doesNotContain("before the last")
+        assertThat(notes(dsl)).doesNotContain("before the last")
         DriverManager.getConnection("jdbc:sqlite:${copies.last()}").use { connection ->
-            val rows = connection.createStatement().executeQuery("SELECT body FROM backup_test_note")
-            assertThat(generateSequence { if (rows.next()) rows.getString(1) else null }.toList())
-                .contains("before the last")
+            assertThat(notes(DSL.using(connection, SQLDialect.SQLITE))).contains("before the last")
         }
     }
 
@@ -198,9 +202,9 @@ class BackupRestoreTest {
     @Test
     fun `what listens for a restore reads the restored data, the pool's one connection given back first`() {
         // Given a row, a backup of it, then the row replaced
-        seedNotes(jdbc, "backed up")
+        seedNotes(dsl, "backed up")
         val backup = backUp(mvc)
-        seedNotes(jdbc, "after")
+        seedNotes(dsl, "after")
         reloads.clear()
 
         // When the backup is restored
@@ -214,7 +218,7 @@ class BackupRestoreTest {
     @Test
     fun `a backup is staged outside the data folder and the staged copy is deleted once sent`() {
         // Given rows in the app
-        seedNotes(jdbc, "sent")
+        seedNotes(dsl, "sent")
 
         // When it is backed up
         val backup = backUp(mvc)
@@ -244,11 +248,11 @@ class BackupRestoreTest {
     @Test
     fun `a backup whose data a newer migration fails on is refused, saying why, and the newer app is unchanged`() {
         // Given a backup with a table of the name the newer app's own migration creates
-        jdbc.sql("CREATE TABLE IF NOT EXISTS backup_test (id INTEGER PRIMARY KEY)").update()
+        dsl.createTableIfNotExists(BACKUP_TEST).column(BACKUP_TEST_ID).primaryKey(BACKUP_TEST_ID).execute()
         val backup = backUp(mvc)
-        jdbc.sql("DROP TABLE backup_test").update()
+        dsl.dropTable(BACKUP_TEST).execute()
         val newer = newerApp()
-        val before = history(newer.getBean(JdbcClient::class.java))
+        val before = history(newer.getBean(DSLContext::class.java))
 
         // When it is restored into the newer app
         val result = restore(mvc(newer), backup)
@@ -257,7 +261,7 @@ class BackupRestoreTest {
         assertThat(result).hasStatus(UNPROCESSABLE)
         assertThat(result).bodyJson().extractingPath("$.detail").asString()
             .contains("couldn't be brought up to this app's schema")
-        assertThat(history(newer.getBean(JdbcClient::class.java))).isEqualTo(before)
+        assertThat(history(newer.getBean(DSLContext::class.java))).isEqualTo(before)
         assertThat(newer.getBean(Backups::class.java)).isNotNull()
     }
 
@@ -269,10 +273,10 @@ class BackupRestoreTest {
         DriverManager.getConnection("jdbc:sqlite:$file").use { connection ->
             connection.createStatement().use {
                 it.execute("CREATE TRIGGER sneaky AFTER INSERT ON api_key BEGIN DELETE FROM api_key; END")
-                it.execute("CREATE VIEW peek AS SELECT * FROM api_key")
             }
+            DSL.using(connection, SQLDialect.SQLITE).createView(name("peek")).`as`(DSL.selectFrom(API_KEY)).execute()
         }
-        seedNotes(jdbc, "kept")
+        seedNotes(dsl, "kept")
 
         // When it is restored
         val result = restore(mvc, Files.readAllBytes(file))
@@ -280,7 +284,7 @@ class BackupRestoreTest {
         // Then it is refused, naming both, and the rows are still there
         assertThat(result).hasStatus(UNPROCESSABLE)
         assertThat(result).bodyJson().extractingPath("$.detail").asString().contains("sneaky").contains("peek")
-        assertThat(notes(jdbc)).containsExactly("kept")
+        assertThat(notes(dsl)).containsExactly("kept")
         Files.delete(file)
     }
 
@@ -305,15 +309,15 @@ class BackupRestoreTest {
     fun `a restore another program's lock stops is refused, not claimed, and deletes its safety copy`() {
         // Given a backup, and another connection holding the live database's write lock
         DATA.resolve("backups").toFile().deleteRecursively()
-        seedNotes(jdbc, "kept")
+        seedNotes(dsl, "kept")
         val backup = backUp(mvc)
-        seedNotes(jdbc, "live")
+        seedNotes(dsl, "live")
 
         // When it is restored while the lock is held
         val result = DriverManager.getConnection("jdbc:sqlite:${DATA.resolve("app.db")}").use { locker ->
             // sqlite-jdbc commits a BEGIN of its own in auto-commit mode, so the lock is a write left open
             locker.autoCommit = false
-            locker.createStatement().use { it.execute("INSERT INTO backup_test_note (body) VALUES ('locking')") }
+            DSL.using(locker, SQLDialect.SQLITE).insertInto(NOTE, NOTE_BODY).values("locking").execute()
             restore(mvc, backup).also { locker.rollback() }
         }
 
@@ -321,15 +325,15 @@ class BackupRestoreTest {
         assertThat(result).hasStatus(CONFLICT)
         assertThat(result).bodyJson().extractingPath("$.detail").asString().contains("nothing was restored")
         assertThat(DATA.resolve("backups").toFile().listFiles().orEmpty()).isEmpty()
-        assertThat(notes(jdbc)).containsExactly("live")
+        assertThat(notes(dsl)).containsExactly("live")
     }
 
     @Test
     fun `a restore that went through answers its safety copy though a listener or the pruning then fails`() {
         // Given a backup, a listener that fails, and the oldest of four safety copies one that can't be deleted
-        seedNotes(jdbc, "backed up")
+        seedNotes(dsl, "backed up")
         val backup = backUp(mvc)
-        seedNotes(jdbc, "after")
+        seedNotes(dsl, "after")
         val backups = Files.createDirectories(DATA.resolve("backups"))
         val stuck = backups.resolve("before-restore-00000000-000000-000000.db")
         Files.createDirectories(stuck.resolve("in-the-way"))
@@ -347,7 +351,7 @@ class BackupRestoreTest {
         assertThat(result).hasStatusOk()
         val safetyCopy = json.readTree(result.response.contentAsString).get("safetyCopy").asString()
         assertThat(safetyCopy).contains("before-restore-")
-        assertThat(notes(jdbc)).containsExactly("backed up")
+        assertThat(notes(dsl)).containsExactly("backed up")
         assertThat(stuck).exists()
         stuck.toFile().deleteRecursively()
     }
@@ -375,14 +379,14 @@ class BackupRestoreTest {
     @TestConfiguration
     class ReloadingCache {
         @Bean
-        fun reloader(jdbc: JdbcClient) = Reloader(jdbc)
+        fun reloader(dsl: DSLContext) = Reloader(dsl)
     }
 
-    class Reloader(private val jdbc: JdbcClient) {
+    class Reloader(private val dsl: DSLContext) {
         @EventListener(DataRestored::class)
         fun reload() {
             check(!failReload) { "the reload failed" }
-            reloads.add(notes(jdbc))
+            reloads.add(notes(dsl))
         }
     }
 
@@ -416,24 +420,41 @@ class BackupRestoreTest {
         return json.readTree(result.response.contentAsString).get("key").asString()
     }
 
-    private fun seedNotes(jdbc: JdbcClient, vararg bodies: String) {
-        jdbc.sql("CREATE TABLE IF NOT EXISTS backup_test_note (id INTEGER PRIMARY KEY, body TEXT NOT NULL)").update()
-        jdbc.sql("DELETE FROM backup_test_note").update()
-        bodies.forEach { jdbc.sql("INSERT INTO backup_test_note (body) VALUES (?)").param(it).update() }
+    /** The notes table holds exactly [bodies], in order: a restore replaces every table, so no test shares it. */
+    private fun seedNotes(dsl: DSLContext, vararg bodies: String) {
+        dsl.createTableIfNotExists(NOTE).column(NOTE_ID).column(NOTE_BODY).primaryKey(NOTE_ID).execute()
+        dsl.deleteFrom(NOTE).execute()
+        bodies.forEach { dsl.insertInto(NOTE, NOTE_BODY).values(it).execute() }
     }
 
-    private fun history(jdbc: JdbcClient) =
-        jdbc.sql("SELECT version, description, success FROM flyway_schema_history ORDER BY installed_rank")
-            .query { row, _ -> "${row.getString(1)} ${row.getString(2)} ${row.getBoolean(3)}" }
-            .list()
+    private fun history(dsl: DSLContext) =
+        dsl.select(HISTORY_VERSION, HISTORY_DESCRIPTION, HISTORY_SUCCESS).from(HISTORY).orderBy(HISTORY_RANK)
+            .fetch { (version, description, success) -> "$version $description $success" }
 }
 
 /** What each reload on [DataRestored] read, and whether the next one fails. */
 private val reloads = mutableListOf<List<String>>()
 private var failReload = false
 
-private fun notes(jdbc: JdbcClient): List<String> =
-    jdbc.sql("SELECT body FROM backup_test_note ORDER BY id").query { row, _ -> row.getString(1) }.list()
+private fun notes(dsl: DSLContext): List<String> = dsl.select(NOTE_BODY).from(NOTE).orderBy(NOTE_ID).fetch(NOTE_BODY)
+
+/**
+ * The tables no class is generated for, named once: the test's own notes, which no migration creates
+ * since a backup must carry a table the app's code doesn't know; the newer app's migration's table;
+ * the table that makes another page size stick in a file of the test's own; and Flyway's history.
+ */
+private val NOTE = table(name("backup_test_note"))
+private val NOTE_ID = field(name("id"), SQLDataType.INTEGER.notNull().generatedByDefaultAsIdentity())
+private val NOTE_BODY = field(name("body"), SQLDataType.CLOB.notNull())
+private val BACKUP_TEST = table(name("backup_test"))
+private val BACKUP_TEST_ID = field(name("id"), SQLDataType.INTEGER.notNull())
+private val PAGE_SIZE_PROBE = table(name("t"))
+private val PAGE_SIZE_PROBE_X = field(name("x"), SQLDataType.INTEGER)
+private val HISTORY = table(name("flyway_schema_history"))
+private val HISTORY_RANK = field(name("installed_rank"), SQLDataType.INTEGER)
+private val HISTORY_VERSION = field(name("version"), SQLDataType.VARCHAR)
+private val HISTORY_DESCRIPTION = field(name("description"), SQLDataType.VARCHAR)
+private val HISTORY_SUCCESS = field(name("success"), SQLDataType.BOOLEAN)
 
 private val DATA = Path.of("build/test-data/backup")
 private val STAGING = Path.of("build/test-data/backup-staging")

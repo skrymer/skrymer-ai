@@ -8,6 +8,13 @@ import java.util.concurrent.TimeUnit
 import kotlin.io.path.exists
 import kotlin.io.path.readText
 import org.assertj.core.api.Assertions.assertThat
+import org.jooq.DSLContext
+import org.jooq.SQLDialect
+import org.jooq.impl.DSL
+import org.jooq.impl.DSL.field
+import org.jooq.impl.DSL.name
+import org.jooq.impl.DSL.table
+import org.jooq.impl.SQLDataType
 import org.junit.jupiter.api.AfterEach
 import org.junit.jupiter.api.Test
 import org.junit.jupiter.params.ParameterizedTest
@@ -16,7 +23,9 @@ import org.junit.jupiter.params.provider.EnumSource
 /**
  * The swap that puts a restored database in for the app's live one (skrymer-ai ADR 0039), on the
  * PostgreSQL the app ships, outside any app: the live database is dumped, changed, and the dump staged
- * and adopted, as a restore does once its checks pass. Each test has a cluster of its own.
+ * and adopted, as a restore does once its checks pass. Each test has a cluster of its own. The test's
+ * own table it reaches through jOOQ's DSL; roles, database settings and catalog reads, which the DSL
+ * can't express, stay SQL.
  */
 class AppDatabaseTest {
     private val home = Path.of(System.getProperty(DATA_DIR, DEFAULT_DATA_DIR), "swap-${UUID.randomUUID()}", "postgres")
@@ -100,7 +109,7 @@ class AppDatabaseTest {
         val staged = AppDatabase(postgres, server).stage(dump).also { it.adopt() }
         val session = DriverManager.getConnection(server.url, server.username, server.password)
         session.autoCommit = false
-        session.createStatement().use { it.execute("UPDATE swap_check SET body = 'held'") }
+        DSL.using(session, SQLDialect.POSTGRES).update(SWAP_CHECK).set(SWAP_BODY, "held").execute()
 
         // When it is swapped in
         staged.swapIn(pause = { AutoCloseable {} })
@@ -165,8 +174,9 @@ class AppDatabaseTest {
     fun `a leftover restore role that can't be dropped is logged, and the server still starts`() {
         // Given a role named as a restore's that owns a table in the live database, so it can't be dropped
         val (_, server) = start()
-        sql(server, "CREATE ROLE app_restore_0123456789ab", "CREATE TABLE held (id INTEGER)",
-            "ALTER TABLE held OWNER TO app_restore_0123456789ab")
+        sql(server, "CREATE ROLE app_restore_0123456789ab")
+        dsl(server) { it.createTable(HELD).column(HELD_ID).execute() }
+        sql(server, "ALTER TABLE held OWNER TO app_restore_0123456789ab")
         server.stop()
         started.remove(server)
 
@@ -184,13 +194,13 @@ class AppDatabaseTest {
         // Given a live database with a dump, and template0, which a staging database is made from, renamed away
         val (postgres, server) = start()
         val dump = dumped(postgres, server)
-        sql(server, "ALTER DATABASE template0 RENAME TO template0_away")
+        dsl(server) { it.alterDatabase(TEMPLATE0).renameTo(TEMPLATE0_AWAY).execute() }
 
         // When the dump is staged
         val failed = try {
             runCatching { AppDatabase(postgres, server).stage(dump) }.exceptionOrNull()
         } finally {
-            sql(server, "ALTER DATABASE template0_away RENAME TO template0")
+            dsl(server) { it.alterDatabase(TEMPLATE0_AWAY).renameTo(TEMPLATE0).execute() }
         }
 
         // Then it fails, no staging role or database is left, and the server's log names no password
@@ -234,16 +244,18 @@ class AppDatabaseTest {
 
     /** A live database with a row and settings of its own, dumped while the row said "dumped", then changed. */
     private fun dumped(postgres: EmbeddedPostgres, server: EmbeddedPostgres.Server): Path {
+        dsl(server) {
+            it.createTable(SWAP_CHECK).column(SWAP_ID).column(SWAP_BODY).primaryKey(SWAP_ID).execute()
+            it.insertInto(SWAP_CHECK, SWAP_ID, SWAP_BODY).values(1, "dumped").execute()
+        }
         sql(
             server,
-            "CREATE TABLE swap_check (id INTEGER PRIMARY KEY, body TEXT NOT NULL)",
-            "INSERT INTO swap_check VALUES (1, 'dumped')",
             "ALTER DATABASE postgres SET statement_timeout = '5min'",
             "ALTER ROLE app IN DATABASE postgres SET lock_timeout = '30s'",
         )
         val dump = Files.createTempFile(home, "backup", ".dump")
         AppDatabase(postgres, server).dump(dump)
-        sql(server, "UPDATE swap_check SET body = 'changed'")
+        dsl(server) { it.update(SWAP_CHECK).set(SWAP_BODY, "changed").execute() }
         return dump
     }
 
@@ -287,8 +299,16 @@ class AppDatabaseTest {
                     }
                 }
 
+        /** jOOQ's DSL on a connection of its own to [database] on [server], for the test's own table. */
+        fun <T> dsl(
+            server: EmbeddedPostgres.Server,
+            database: String = EmbeddedPostgres.DATABASE,
+            work: (DSLContext) -> T,
+        ) = DriverManager.getConnection(server.url.replaceAfterLast('/', database), server.username, server.password)
+                .use { work(DSL.using(it, SQLDialect.POSTGRES)) }
+
         fun rows(server: EmbeddedPostgres.Server, database: String = EmbeddedPostgres.DATABASE) =
-            query(server, database, "SELECT body FROM swap_check ORDER BY id")
+            dsl(server, database) { it.select(SWAP_BODY).from(SWAP_CHECK).orderBy(SWAP_ID).fetch(SWAP_BODY) }
 
         /** Who owns the live database and the test's table. */
         fun owners(server: EmbeddedPostgres.Server) = query(
@@ -313,3 +333,12 @@ class AppDatabaseTest {
         )
     }
 }
+
+/** The test's own tables, which no migration creates, and the template a staging database is made from, named once. */
+private val SWAP_CHECK = table(name("swap_check"))
+private val SWAP_ID = field(name("id"), SQLDataType.INTEGER.notNull())
+private val SWAP_BODY = field(name("body"), SQLDataType.CLOB.notNull())
+private val HELD = table(name("held"))
+private val HELD_ID = field(name("id"), SQLDataType.INTEGER)
+private val TEMPLATE0 = name("template0")
+private val TEMPLATE0_AWAY = name("template0_away")

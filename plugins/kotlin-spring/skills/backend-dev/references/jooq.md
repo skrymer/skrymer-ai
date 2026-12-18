@@ -262,8 +262,8 @@ class ProductPersistence(private val dsl: DSLContext) : Products {
   own (the caller's connection is released only after its listeners run), or a `@Transactional`
   `RANDOM_PORT` test whose request runs on the server's thread. Do the work in the caller's
   transaction, hand follow-up work to an asynchronous listener (`@Async` on the
-  `@TransactionalEventListener`), which takes the connection once the caller has released it, and in
-  a test against the running server leave out `@Transactional` and delete what it wrote.
+  `@TransactionalEventListener`), which takes the connection once the caller has released it. No
+  test is `@Transactional` anyway: its rows are unique to it and commit (backend-dev's *Test data*).
 
 ## After a migration
 

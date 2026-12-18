@@ -95,6 +95,60 @@ ADR, or one naming no variant, the default holds. The rules below hold within an
 - Gradle commands, run in the stack root: `./gradlew build` (compile, Detekt and the fast
   suite), `detekt`, and the project's e2e and mutation tasks.
 
+### Test data: factories, owned rows, real commits
+
+A test on the real database creates the rows it needs and owns them (skrymer-ai ADR 0045). A whole
+fixtures file, an API test and an adapter test are in [references/test-data.md](references/test-data.md).
+
+- **Data comes from factory functions.** Each module's test sources hold a fixtures file
+  (`OrderFixtures.kt`) of functions with named parameters and valid, fixed defaults, which return
+  domain objects, so the domain's own `init` checks guard every row: `customer(email = nextEmail())`,
+  `order(customer = ann, placedOn = LocalDate.of(2026, 3, 1))`. A test passes only the arguments its
+  behaviour depends on, so its `// Given` reads as the precondition. Default arguments are Kotlin's
+  Test Data Builder: no builder class.
+- **Unique keys are a run's prefix and a counter; every other value is fixed.** The fixtures file
+  takes a prefix once, as the JVM starts: Gradle's `org.gradle.test.worker` id and the start time
+  in base 36, so neither a second run on the same database nor a fork beside this one repeats a key.
+  An `AtomicInteger` numbers the keys within the run: `customer-w2lq3x9k-7@example.com`. The prefix
+  only keeps keys apart; no assertion depends on its value, and no test orders by a key. Every
+  other default is a fixed literal. No `UUID.randomUUID()` or `Random` per value, no clock in a
+  value, no Instancio or kotlin-faker: values that change between runs kill a mutant on one run and
+  miss it on the next, and the survivors file is a contract (skrymer-ai ADR 0010). A second
+  module's fixtures that need keys move the prefix and counter to one `TestKeys.kt` in the test
+  sources' root package. Property-based tests are a separate tool, with a fixed seed.
+- **A named variant only once two tests need it.** An Object Mother is a domain-named function on
+  the factory, `overdueInvoice() = invoice(dueOn = …)`, added when a second test needs that variant.
+- **Service and API tests store rows through the repository port.** Inject the port and `save` the
+  factory's objects. Never arrange through MockMvc or the service under test: a `POST` that sets up
+  a `GET` test ties it to another endpoint's validation and status codes. A test of a
+  create-then-read flow is the exception, since the flow is its behaviour.
+- **A persistence adapter's own tests insert and read with jOOQ on the generated tables**:
+  `dsl.insertInto(CUSTOMER_ORDER).set(CUSTOMER_ORDER.REFERENCE, …)` arranges a find's test, and
+  `dsl.selectFrom(CUSTOMER_ORDER)` asserts a save's. Never through the adapter itself: a write and a
+  read that share a bug, two columns swapped both ways, pass a round trip, and the mutant survives.
+  The ban on SQL strings covers test helpers too. A table no class is generated for, such as a
+  test's own or Flyway's history, is named once with `DSL.table(DSL.name("…"))` and typed fields.
+- **No test is `@Transactional`: the work commits, as in production.** A test's transaction wraps
+  the code in one outer transaction, so a missing `@Transactional` on a two-write method passes, and
+  so do `REQUIRES_NEW` and after-commit listeners. It never reaches a server's thread
+  (`RANDOM_PORT`), the e2e image or a second context. No `@Rollback`, `TestTransaction` or
+  `@DirtiesContext` to reset data either. The test slices `@JooqTest`, `@JdbcTest` and
+  `@DataJpaTest` are transactional and roll back by default, so a test on the database is a
+  `@SpringBootTest`, or a slice with `@Transactional(propagation = Propagation.NOT_SUPPORTED)`.
+  The one exception is the template's `MigrationTest`, a `@JdbcTest` that only applies and
+  validates the migrations through Flyway and writes no rows of its own.
+- **Isolation comes from keys, not cleanup.** Each test makes a fresh owner (a customer, user or
+  tenant) or takes unique keys, and asserts on its own rows: "this customer's orders are exactly
+  these", never "the table has 2 rows". Nothing deletes rows after a test. A Testcontainers
+  database starts empty once per cached application context, but `build/test-data`, an IDE run and
+  Gradle's parallel forks on one SQLite file share rows across runs and processes, which the keys'
+  prefix keeps apart. A listing no owner scopes asserts its own rows are in it, not that it holds
+  only them; a test whose behaviour is an empty table deletes those rows itself in its `// Given`,
+  through jOOQ, and only on a database no other fork shares, such as a fork's own container.
+- **Reference data the schema needs goes in a versioned migration**, which tests may rely on.
+- **The dev seed and `@Sql` never back a test.** Tests run without the dev profile, and a shared SQL
+  fixture is a Mystery Guest: the data a test depends on sits outside it.
+
 ## Running it and reading its health
 
 Setup wrote the root's `Dockerfile` and the repo's compose files, `compose.yaml`,
@@ -269,8 +323,8 @@ unless the test reports it skipped that check (no `origin/main`, other locations
   `desktop:desktop-dev` has the rest.
 - **A test database that outlives the run is shared state.** An assertion on "the first"
   row depends on what ran before. Key it by table or name, and ablate a fix on a fresh
-  build directory. A test that cannot be `@Transactional` cleans up its own rows in
-  `finally`; run the suite twice on one database before committing it.
+  build directory. No test is `@Transactional`, and each test's rows are unique to it
+  (*Test data* above); run the suite twice on one database before committing it.
 - **Pin the time zone in the test run** (`TZ=Etc/UTC ./gradlew build`) when any rule reads
   a calendar day. Otherwise the suite flakes in the window where the host's day and UTC's
   day disagree.

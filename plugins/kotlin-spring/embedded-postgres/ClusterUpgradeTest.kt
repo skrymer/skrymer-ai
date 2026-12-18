@@ -12,6 +12,9 @@ import kotlin.io.path.name
 import kotlin.io.path.readText
 import org.assertj.core.api.Assertions.assertThat
 import org.flywaydb.core.Flyway
+import org.jooq.SQLDialect
+import org.jooq.impl.DSL
+import org.jooq.impl.SQLDataType
 import org.junit.jupiter.api.AfterEach
 import org.junit.jupiter.api.BeforeAll
 import org.junit.jupiter.api.Test
@@ -277,7 +280,9 @@ class ClusterUpgradeTest {
         olderCluster()
         val previous = EmbeddedPostgres(PREVIOUS_BINARIES, home).start()
         DriverManager.getConnection(previous.url, previous.username, previous.password).use {
-            it.createStatement().execute("CREATE ROLE reporter; GRANT SELECT ON upgrade_check TO reporter")
+            it.createStatement().execute("CREATE ROLE reporter")
+            DSL.using(it, SQLDialect.POSTGRES).grant(DSL.privilege("select")).on(UPGRADE_CHECK).to(DSL.role(REPORTER))
+                .execute()
         }
         previous.stop()
 
@@ -299,7 +304,8 @@ class ClusterUpgradeTest {
         val losing = postgres(checkpoint = { stage, server ->
             if (stage == UpgradeStage.RESTORED) {
                 DriverManager.getConnection(server!!.url, server.username, server.password).use {
-                    it.createStatement().execute("DELETE FROM upgrade_check WHERE id = 1")
+                    DSL.using(it, SQLDialect.POSTGRES).deleteFrom(UPGRADE_CHECK).where(UPGRADE_CHECK_ID.eq(1L))
+                        .execute()
                 }
             }
         })
@@ -491,3 +497,12 @@ class ClusterUpgradeTest {
             }
     }
 }
+
+/**
+ * The prepared cluster's own table, named once for the tests that change it, and a role of its own. The
+ * cluster is made by a script and compared text for text as the server prints it, so that SQL stays a
+ * string, as does making a role, which jOOQ's DSL doesn't express.
+ */
+private val UPGRADE_CHECK = DSL.table(DSL.name("upgrade_check"))
+private val UPGRADE_CHECK_ID = DSL.field(DSL.name("id"), SQLDataType.BIGINT)
+private val REPORTER = DSL.name("reporter")
