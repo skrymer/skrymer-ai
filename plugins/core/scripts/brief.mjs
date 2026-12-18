@@ -18,13 +18,14 @@
  *
  * It prints the brief, exactly as it is to be sent, and saves it in the repo's git dir under
  * `skrymer-ai/sign-off/briefs/<agent>[-<label>].txt`, where the transcript report checks it, and
- * logs a `brief` event naming it to the issue's workflow event log (events.mjs). A blind
+ * logs a `brief` event naming it, with its hash, to the issue's workflow event log (events.mjs). A blind
  * arbiter and a mutant triager always take a label: each settles its own split, or its own
  * stack's survivors file. The base is the merge base with origin's default branch, or with
  * `--base <ref>` in a repo that has no origin.
  */
 
 import { spawnSync } from 'node:child_process'
+import { createHash } from 'node:crypto'
 import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { dirname, join, relative, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -92,8 +93,15 @@ async function main(argv, projectDir) {
   writeFileSync(saved, brief)
   process.stdout.write(brief)
   process.stderr.write(`saved: ${saved}\n`)
-  logEvent('brief', { agent, name }, { by: 'brief', cwd: projectDir })
+  logEvent('brief', { agent, name, sha256: briefHash(brief) }, { by: 'brief', cwd: projectDir })
 }
+
+/**
+ * The SHA-256 of [brief] less its final newlines, which the Bash tool strips from the brief the
+ * conductor reads and sends: what a brief event records, so the brief an agent was sent can be
+ * matched to its render after a later render saved over the file.
+ */
+export const briefHash = (brief) => createHash('sha256').update(brief.replace(/\n+$/, '')).digest('hex')
 
 /** The playbooks the files [commit] changed follow, from the project's file rules, or "none". Core's skills are process, not playbooks. */
 async function playbooks(projectDir, { top, base, git }, commit) {

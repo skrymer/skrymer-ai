@@ -1,0 +1,343 @@
+/**
+ * The mechanical half of the conformance check: whether each step of an issue's workflow instance
+ * did what its own skill or agent text says, where a script can tell (ADR 0046). `transcript.mjs
+ * conform --issue <n>` (or `conform --instance`) prints it. The conformance auditor judges the
+ * rest, from its output and the transcript reports.
+ *
+ * It reads the instance as the instance summary does (`discover`: every session the ledger
+ * records, its lines on the issue's branch, the subagents it launched there), with the issue's
+ * workflow event log, and checks four rules:
+ *
+ *   1. Order and presence. Once the sign-off started: its preflight and its plan ran, every gate
+ *      the plan selected and every step of the fixed core ran, and each ran no earlier than a step
+ *      core orders before it, by first occurrence, so a gate's re-run after the fixes is no
+ *      deviation. The judging message's agents share one place in the order. The retro runs after
+ *      this check, so a retro not yet run is pending, not missing.
+ *   2. Briefs and agent types. Every subagent launched as a core judge (one with a brief template)
+ *      was sent a brief the renderer printed for that agent, matched by the hash its brief event
+ *      records or by the brief it saved; no fork ran in the sign-off; and no agent of another type
+ *      was sent a judge's rendered brief.
+ *   3. Required artifacts. The ledger; the verify results, through `verify-result.mjs check`
+ *      (`--explore` once charters were registered or a break-it tester ran), whenever a walk-through
+ *      stamped them or verify was selected; the resolutions pack through `pack-lint.mjs`, given
+ *      `--pack`; and the retro miner's report, once it ran.
+ *   4. Skills before edits. Each Write and Edit of a TDD-gated file was judged by the TDD gate, and
+ *      of a file the project's skill rules cover by the skill gate, by a gate event for that file
+ *      just after the call; and no Bash command wrote a gated file around them (a redirect, `tee`,
+ *      an in-place edit, a heredoc, a copy), unless the gated-write guard refused it.
+ *
+ * Each deviation is printed with its evidence: the transcript, tool call or event it rests on. It
+ * reports, and never blocks: a deviation is the auditor's and the retro's to route.
+ */
+
+import { spawnSync } from 'node:child_process'
+import { existsSync, readdirSync, readFileSync } from 'node:fs'
+import { dirname, join, resolve } from 'node:path'
+import { fileURLToPath } from 'node:url'
+import { briefHash } from './brief.mjs'
+import { inside, isTddGated, loadConfig, loadConfigFor, requiredSkills } from './config.mjs'
+import { eventsFile, readEvents } from './events.mjs'
+import { offendingPaths } from './gated-write-guard.mjs'
+import { bare, discover, HANDBACK, signOffStart, toolResults, toolUses } from './transcript.mjs'
+
+const HERE = dirname(fileURLToPath(import.meta.url))
+const PLUGIN_ROOT = join(HERE, '..')
+const TEMPLATES = join(PLUGIN_ROOT, 'skills', 'feature-sign-off', 'briefs')
+const VERIFY = join(HERE, 'verify-result.mjs')
+const PACK_LINT = join(HERE, 'pack-lint.mjs')
+
+/** Each sign-off step's place in core's order; steps sharing a place may run in any order. */
+const RANK = {
+  preflight: 0,
+  plan: 1,
+  simplify: 2,
+  mutation: 3,
+  'code-review': 4,
+  'design-review': 4,
+  security: 4,
+  'check-adrs': 4,
+  language: 4,
+  diagrams: 4,
+  adversary: 4,
+  'acceptance-ledger': 4,
+  resolutions: 5,
+  verify: 6,
+  retro: 8,
+}
+
+/** The step each core agent's launch is. A blind arbiter settles a split whenever one arises, so it has no place. */
+const AGENT_STEP = {
+  'mutant-triager': 'mutation',
+  'code-reviewer': 'code-review',
+  'design-reviewer': 'design-review',
+  'security-reviewer': 'security',
+  'check-adrs': 'check-adrs',
+  'language-judge': 'language',
+  'diagram-auditor': 'diagrams',
+  adversary: 'adversary',
+  'acceptance-ledger': 'acceptance-ledger',
+  resolutions: 'resolutions',
+  'break-it-tester': 'verify',
+  'verdict-auditor': 'verify',
+  'retro-miner': 'retro',
+}
+
+/** The step a Skill call is, by the skill's name less its plugin. */
+const SKILL_STEP = { simplify: 'simplify', 'mutation-test': 'mutation', verify: 'verify' }
+
+/** What runs in every sign-off whatever the project selects. */
+const FIXED = ['adversary', 'acceptance-ledger', 'resolutions', 'retro']
+
+/** Steps that run after this check, so one not yet run is pending. */
+const AFTER = ['retro']
+
+/** How long after a Write or Edit its gates' decision may be logged: the TDD gate's hook timeout, with room. */
+const GATE_WINDOW_MS = [-5_000, 300_000]
+
+const GATES = ['tdd-gate', 'skill-gate']
+
+/**
+ * The conformance report of [issue]'s instance in the repo at [projectDir], as text, checking the
+ * resolutions pack at [pack] when given.
+ */
+export async function conform(projectDir, issue, { pack } = {}) {
+  const head = `--- conformance: issue ${issue}\n`
+  const { common, file, sessions } = discover(projectDir, issue)
+  if (!sessions) return `${head}unavailable: no session ledger at ${file}. Core's SessionStart and Stop hook records a session there only on a branch whose name starts with the issue's number.\n`
+  const read = sessions.filter(({ entries }) => entries)
+  const log = eventsFile(common, issue)
+  const events = readEvents(log)
+  const start = signOffStart(projectDir, sessions)
+  const gates = events.filter(({ type }) => type === 'sign-off-plan').at(-1)?.gates ?? null
+  const agents = read.flatMap((session) => session.agents.map((agent) => ({ ...agent, at: firstTime(agent.entries), brief: briefOf(agent.entries) })))
+  const conductor = read.flatMap(({ kept }) => kept)
+  const ctx = { projectDir, issue, common, log, events, start, gates, agents, conductor, pack }
+
+  const order = orderAndPresence(ctx)
+  const briefs = briefsAndTypes(ctx)
+  const artifacts = requiredArtifacts(ctx)
+  const edits = await skillsBeforeEdits(ctx)
+  const deviations = [...order.deviations, ...briefs.deviations, ...artifacts.deviations, ...edits.deviations]
+  return (
+    head +
+    `ledger: ${file}\n` +
+    `sessions: ${read.length} read, ${sessions.length - read.length} unavailable\n` +
+    (start === null ? 'sign-off: not started\n' : `sign-off: started ${iso(start)}, gates selected: ${gates ? gates.join(', ') || 'none' : 'unknown (no plan)'}\n`) +
+    '--- checked\n' +
+    [order.line, briefs.line, artifacts.line, edits.line].join('') +
+    (deviations.length
+      ? `--- deviations: ${deviations.length}\n${deviations.map(({ rule, text, evidence }, i) => `${i + 1}. ${rule}: ${text}\n${evidence.map((line) => `   evidence: ${line}\n`).join('')}`).join('')}`
+      : '--- deviations: none\n')
+  )
+}
+
+/** Rule 1: the sign-off's steps ran, each no earlier than a step core orders before it. */
+function orderAndPresence({ events, start, gates, agents, conductor, log }) {
+  if (start === null) return { line: 'order and presence: not checked, since the sign-off never started\n', deviations: [] }
+  const seen = []
+  for (const event of events) {
+    const at = Date.parse(event.at)
+    if (!(at >= start)) continue
+    if (event.type === 'preflight' && event.mode === 'sign-off') seen.push({ step: 'preflight', at, evidence: `the preflight event at ${iso(at)} in ${log}` })
+    if (event.type === 'sign-off-plan') seen.push({ step: 'plan', at, evidence: `the sign-off-plan event at ${iso(at)} in ${log}` })
+  }
+  for (const entry of conductor) {
+    const at = Date.parse(entry.timestamp)
+    if (!(at >= start)) continue
+    for (const block of toolUses(entry)) {
+      const step = block.name === 'Skill' && SKILL_STEP[bare(String(block.input?.skill ?? ''))]
+      if (step) seen.push({ step, at, evidence: `Skill ${block.input.skill} (tool call ${block.id}) in ${entry.path}` })
+    }
+  }
+  for (const agent of agents) {
+    const step = AGENT_STEP[core(agent.type)]
+    if (step && agent.at >= start) seen.push({ step, at: agent.at, evidence: agent.path })
+  }
+  const first = new Map()
+  for (const occurrence of seen.sort((a, b) => a.at - b.at)) if (!first.has(occurrence.step)) first.set(occurrence.step, occurrence)
+  const present = [...first.values()]
+  const deviations = []
+  for (const late of present) {
+    for (const early of present.filter((step) => RANK[step.step] < RANK[late.step] && step.at > late.at)) {
+      deviations.push({ rule: 'order', text: `${late.step} ran at ${iso(late.at)}, before ${early.step} at ${iso(early.at)}, which core runs first`, evidence: [late.evidence, early.evidence] })
+    }
+  }
+  deviations.sort((a, b) => present.findIndex(({ evidence }) => evidence === a.evidence[0]) - present.findIndex(({ evidence }) => evidence === b.evidence[0]))
+  const expected = [...new Set(['preflight', 'plan', ...(gates ?? []), ...FIXED])]
+  const pending = []
+  for (const step of expected.filter((step) => !first.has(step))) {
+    if (AFTER.includes(step)) pending.push(step)
+    else deviations.push(missing(step, { gates, start, log }))
+  }
+  return {
+    line: `order and presence: ${present.map(({ step }) => step).join(', ') || 'no step ran'}${deviations.some(({ rule }) => rule === 'order') ? '' : ", in core's order"}\n${pending.length ? `  pending: ${pending.join(', ')}, which runs after this check\n` : ''}`,
+    deviations,
+  }
+}
+
+/** The deviation for [step], expected in the sign-off begun at [start], never having run. */
+function missing(step, { gates, start, log }) {
+  const since = `nothing in the instance or ${log} since the sign-off started at ${iso(start)}`
+  if (step === 'preflight') return { rule: 'presence', text: "the sign-off's preflight never ran (preflight.mjs --sign-off)", evidence: [since] }
+  if (step === 'plan') return { rule: 'presence', text: "the sign-off's plan never ran (sign-off.mjs), so the gates it selected are unknown", evidence: [since] }
+  if (FIXED.includes(step)) return { rule: 'presence', text: `${step} runs in every sign-off, and never ran`, evidence: [since] }
+  return { rule: 'presence', text: `${step} was selected, and never ran`, evidence: [`the plan selected ${gates.join(', ')}; ${since}`] }
+}
+
+/** Rule 2: each core judge was sent a brief rendered for it, no fork judged, and no other type took a judge's brief. */
+function briefsAndTypes({ projectDir, events, start, agents }) {
+  const templates = readdirSync(TEMPLATES).filter((file) => file.endsWith('.txt') && !file.startsWith('_')).map((file) => file.slice(0, -4))
+  const rendered = new Map(templates.map((agent) => [agent, new Set()]))
+  for (const { type, agent, sha256 } of events) if (type === 'brief' && rendered.has(agent) && sha256) rendered.get(agent).add(sha256)
+  for (const [name, text] of savedBriefs(projectDir)) {
+    const agent = templates.filter((each) => name === each || name.startsWith(`${each}-`)).sort((a, b) => b.length - a.length)[0]
+    if (agent) rendered.get(agent).add(briefHash(text))
+  }
+  const deviations = []
+  let judges = 0
+  for (const agent of agents) {
+    const hash = briefHash(agent.brief)
+    const name = core(agent.type)
+    if (name && rendered.has(name)) {
+      judges++
+      if (!rendered.get(name).has(hash)) deviations.push({ rule: 'brief', text: `${agent.type} was sent a brief that matches no brief rendered for ${name}`, evidence: [`${agent.path}, sent "${opening(agent.brief)}"`] })
+      continue
+    }
+    if (agent.type === 'fork' && start !== null && agent.at >= start) {
+      deviations.push({ rule: 'brief', text: 'a fork ran in the sign-off, which judges only through fresh agents launched as their definitions', evidence: [`${agent.path}, sent "${opening(agent.brief)}"`] })
+      continue
+    }
+    const owner = templates.find((each) => rendered.get(each).has(hash))
+    if (owner) deviations.push({ rule: 'brief', text: `an agent launched as ${agent.type} was sent the brief rendered for ${owner}, not launched as core:${owner}`, evidence: [agent.path] })
+  }
+  return { line: `briefs and agent types: ${plural(judges, 'judge')}${deviations.length ? '' : judges ? ', each launched as its definition with its rendered brief' : ''}\n`, deviations }
+}
+
+/** Rule 3: the ledger, the verify results, the pack and the retro's report exist and validate. */
+function requiredArtifacts({ projectDir, issue, gates, start, agents, pack }) {
+  const parts = ['the ledger']
+  const deviations = []
+  const verify = gitPath(projectDir, `skrymer-ai/verify/${issue}`)
+  if (verify && existsSync(join(verify, 'head'))) {
+    const explore = existsSync(join(verify, 'charters.tsv')) || agents.some(({ type }) => core(type) === 'break-it-tester')
+    const args = ['check', issue, ...(explore ? ['--explore'] : [])]
+    const run = spawnSync('node', [VERIFY, ...args], { cwd: projectDir, encoding: 'utf8' })
+    const lines = run.stdout.split('\n').filter(Boolean)
+    if (run.status === 0) parts.push(`the verify results (${lines.filter((line) => /every one with a result\.$/.test(line)).join(' ')})`)
+    else if (lines[0]?.startsWith('STOP: ')) parts.push(`the verify results not checked (${lines[0].slice(6)})`)
+    else {
+      parts.push('the verify results incomplete')
+      deviations.push({
+        rule: 'artifact',
+        text: `the verify results of issue ${issue} are incomplete (verify-result.mjs ${args.join(' ')})`,
+        evidence: lines.filter((line) => /MISSING|INCOMPLETE|^rows that match|^\s/.test(line)),
+      })
+    }
+  } else if (start !== null && gates?.includes('verify')) {
+    parts.push('no verify results')
+    deviations.push({ rule: 'artifact', text: `verify was selected, and no walk-through stamped results for issue ${issue}`, evidence: [`no head in ${verify}`] })
+  } else parts.push('no verify results, as verify did not run')
+  if (pack) {
+    const run = spawnSync('node', [PACK_LINT, pack], { cwd: projectDir, encoding: 'utf8' })
+    if (run.status === 0) parts.push('the pack, lint clean')
+    else {
+      parts.push('the pack failing its lint')
+      deviations.push({ rule: 'artifact', text: `the resolutions pack fails its lint (pack-lint.mjs ${pack})`, evidence: run.stdout.split('\n').filter(Boolean) })
+    }
+  } else parts.push('the pack not checked (no --pack given)')
+  const retros = agents.filter(({ type }) => core(type) === 'retro-miner')
+  if (!retros.length) parts.push('the retro pending')
+  else {
+    const silent = retros.filter(({ entries }) => !entries.some((entry) => toolUses(entry).some((block) => block.name === HANDBACK)))
+    for (const { path } of silent) deviations.push({ rule: 'artifact', text: `the retro miner never handed back its report through ${HANDBACK}`, evidence: [path] })
+    parts.push(silent.length ? 'the retro without its report' : "the retro's report")
+  }
+  return { line: `required artifacts: ${parts.join('; ')}\n`, deviations }
+}
+
+/** Rule 4: every Write and Edit of a gated file was judged by its gates, and no Bash command wrote one around them. */
+async function skillsBeforeEdits({ projectDir, events, agents, conductor }) {
+  const { config, errors } = await loadConfig(projectDir, PLUGIN_ROOT)
+  if (errors) return { line: `skills before edits: not checked, since the project config has errors: ${errors[0]}\n`, deviations: [] }
+  if (!config) return { line: 'skills before edits: not checked, since the project has no skrymer-ai config\n', deviations: [] }
+  const entries = [...conductor, ...agents.flatMap(({ entries }) => entries)]
+  const results = new Map(entries.flatMap(toolResults).map((block) => [block.tool_use_id, block]))
+  const decisions = events.filter(({ type, gate }) => type === 'gate' && GATES.includes(gate)).map((event) => ({ ...event, ms: Date.parse(event.at) })).sort((a, b) => a.ms - b.ms)
+  const used = new Set()
+  const configs = new Map()
+  const found = []
+  let writes = 0
+  let commands = 0
+  let bypassing = 0
+  const calls = entries.flatMap((entry) => toolUses(entry).map((block) => ({ block, entry, at: Date.parse(entry.timestamp) }))).sort((a, b) => a.at - b.at)
+  for (const { block, entry, at } of calls) {
+    const where = `${block.name} (tool call ${block.id}) at ${iso(at)} in ${entry.path}`
+    if (block.name === 'Write' || block.name === 'Edit') {
+      const file = block.input?.file_path
+      if (typeof file !== 'string') continue
+      if (!configs.has(file)) configs.set(file, await loadConfigFor(projectDir, file, PLUGIN_ROOT))
+      const { dir, config: own } = configs.get(file)
+      if (!own) continue
+      const relative = inside(dir, file)
+      const needed = [
+        ...(isTddGated(dir, file, own.tdd.files, own.tdd.ignore) ? ['tdd-gate'] : []),
+        ...(relative !== null && requiredSkills(own.skills.files, [relative]).length ? ['skill-gate'] : []),
+      ]
+      if (!needed.length) continue
+      writes++
+      for (const gate of needed) {
+        const decision = decisions.find((event) => !used.has(event) && event.gate === gate && event.file === file && event.ms - at >= GATE_WINDOW_MS[0] && event.ms - at <= GATE_WINDOW_MS[1])
+        if (decision) used.add(decision)
+        else found.push({ rule: 'gate', text: `${gate} never judged the ${block.name} of ${relative ?? file}`, evidence: [where] })
+      }
+    }
+    if (block.name === 'Bash' && typeof block.input?.command === 'string') {
+      commands++
+      const cwd = entry.cwd ?? projectDir
+      const paths = offendingPaths(block.input.command, { cwd, gated: (path) => isTddGated(projectDir, path, config.tdd.files, config.tdd.ignore) })
+      const refused = results.get(block.id)?.is_error && /TDD-gated/.test(text(results.get(block.id).content))
+      if (!paths.length || refused) continue
+      bypassing++
+      found.push({ rule: 'bypass', text: `Bash wrote ${paths.join(', ')}, which ${paths.length === 1 ? 'is' : 'are'} TDD-gated, around the gates`, evidence: [`${where}: ${block.input.command.split('\n')[0]}`] })
+    }
+  }
+  const unjudged = found.filter(({ rule }) => rule === 'gate').length
+  return {
+    line: `skills before edits: ${plural(writes, 'write')} to gated files, ${unjudged ? `${unjudged} gate decision${unjudged === 1 ? '' : 's'} missing` : 'each judged by its gates'}; ${plural(commands, 'Bash command')}, ${bypassing ? `${bypassing} writing a gated file` : 'none writing a gated file'}\n`,
+    deviations: found,
+  }
+}
+
+/** Each brief the renderer saved in the repo's git dir, by its name, or none outside a repo. */
+function savedBriefs(projectDir) {
+  const dir = gitPath(projectDir, 'skrymer-ai/sign-off/briefs')
+  if (!dir || !existsSync(dir)) return []
+  return readdirSync(dir).filter((file) => file.endsWith('.txt')).map((file) => [file.slice(0, -4), readFileSync(join(dir, file), 'utf8')])
+}
+
+/** [path] under the git dir of the repo holding [projectDir], absolute, or null outside a repo. */
+function gitPath(projectDir, path) {
+  const top = spawnSync('git', ['rev-parse', '--show-toplevel'], { cwd: projectDir, encoding: 'utf8' })
+  if (top.status !== 0) return null
+  const out = spawnSync('git', ['rev-parse', '--git-path', path], { cwd: top.stdout.trim(), encoding: 'utf8' })
+  return out.status === 0 ? resolve(top.stdout.trim(), out.stdout.trim()) : null
+}
+
+/** The core agent [type] names (`core:adversary` is `adversary`), or null for any other type. */
+const core = (type) => (type?.startsWith('core:') ? type.slice(5) : null)
+
+/** The brief a subagent's [entries] open with: its first user message's text. */
+function briefOf(entries) {
+  const content = entries.find((entry) => entry.type === 'user')?.message?.content
+  return typeof content === 'string' ? content : text(content)
+}
+
+/** The text blocks of [content], joined, or [content] when it is a string. */
+const text = (content) => (typeof content === 'string' ? content : Array.isArray(content) ? content.filter((block) => block.type === 'text').map((block) => block.text).join('') : '')
+
+/** The first line of [brief], cut to a length a report can quote. */
+const opening = (brief) => brief.split('\n')[0].slice(0, 160)
+
+const firstTime = (entries) => Date.parse(entries.find((entry) => !Number.isNaN(Date.parse(entry.timestamp)))?.timestamp)
+const iso = (ms) => new Date(ms).toISOString().replace(/\.\d{3}Z$/, 'Z')
+const plural = (n, noun) => `${n} ${noun}${n === 1 ? '' : 's'}`

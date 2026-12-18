@@ -99,7 +99,12 @@ function scriptWrites(command, path, scope) {
   })
 }
 
-function offendingPaths(command, scope) {
+/**
+ * The paths [command], run in [scope]'s `cwd`, writes through the shell that [scope]'s `gated`
+ * holds TDD-gated: a redirect, `tee`, an in-place edit, a copy or move onto one, or an inline
+ * script that writes one. The conformance check reads a transcript's commands through it.
+ */
+export function offendingPaths(command, scope) {
   const offending = new Set()
   for (const segment of commandsOf(command)) {
     for (const path of pathsIn(segment.text)) {
@@ -157,8 +162,10 @@ async function main() {
   )
 }
 
-try {
-  await main()
-} catch {
-  // Fail open: a gate that cannot read its input must not block a command.
+if (process.argv[1] === fileURLToPath(import.meta.url)) {
+  try {
+    await main()
+  } catch {
+    // Fail open: a gate that cannot read its input must not block a command.
+  }
 }

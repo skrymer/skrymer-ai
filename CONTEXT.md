@@ -82,3 +82,7 @@ _Avoid_: committing it; recording a session on the default branch.
 **Workflow event log**:
 The per-issue record of what core's hooks and scripts did, `skrymer-ai/events/<issue>.jsonl` in the repo's common git dir: one JSON line per event (a session start, a gate's decision with its reason and duration, the skills injected, the sign-off's plan, each check's exit, each brief, each judging agent's start and end, each verify command), each with its time, session, issue, branch, emitter and type. Written through `events.mjs`'s `logEvent`, which drops an event it can't write. The schema is ADR 0043's.
 _Avoid_: a hook whose answer depends on the log being written; logging a prompt's text.
+
+**Conformance deviation**:
+A step of a **workflow instance** that did not do what its own skill or agent text says: ran out of core's order or not at all, sent a judge a brief other than the one rendered for it, left a required artifact missing or invalid, wrote a gated file around the gates, or skipped a numbered step or a must of its text. `transcript.mjs conform` finds the mechanical ones, each with its evidence, and the conformance auditor judges the rest. Each is tagged *run-fault* (the run broke the rule: a lesson, with the project's home) or *rule-misfit* (the rule does not fit: an upstream workflow issue). It never blocks a push that passed its gates (ADR 0046).
+_Avoid_: a second spec of the workflow beside the skills' text; a deviation without the transcript line or event that shows it.

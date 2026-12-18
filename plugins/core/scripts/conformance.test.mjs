@@ -1,0 +1,359 @@
+import { test } from 'node:test'
+import assert from 'node:assert/strict'
+import { chmodSync, mkdirSync, realpathSync, writeFileSync } from 'node:fs'
+import { createHash } from 'node:crypto'
+import { delimiter, dirname, join } from 'node:path'
+import { fileURLToPath } from 'node:url'
+import { git, runScript, writeFiles } from './git-fixture.mjs'
+import { tempDir } from './temp-dir.mjs'
+
+const HERE = dirname(fileURLToPath(import.meta.url))
+const SCRIPT = join(HERE, 'transcript.mjs')
+const VERIFY = join(HERE, 'verify-result.mjs')
+
+const SESSION = '5e551011-0000-4000-8000-000000000031'
+const BRANCH = '42-cart-total'
+const ISSUE = '## Acceptance criteria\n\n- [ ] The cart total starts at 1\n- [ ] An empty cart says so\n'
+/** The judges the sign-off launched, each by its brief's name and agent, at its time. */
+const JUDGES = [
+  { name: 'code-reviewer', agent: 'code-reviewer', time: '10:05:10' },
+  { name: 'adversary', agent: 'adversary', time: '10:05:11' },
+  { name: 'acceptance-ledger', agent: 'acceptance-ledger', time: '10:05:12' },
+  { name: 'resolutions', agent: 'resolutions', time: '10:20:10' },
+]
+
+const brief = (agent) => `Repo: /work/acme (the main checkout; stay in it).\nBrief for ${agent}: the cart total starts at 1.\n`
+const sha = (text) => createHash('sha256').update(text.replace(/\n+$/, '')).digest('hex')
+const at = (time) => `2026-12-17T${time}.000Z`
+
+/** A line of the conductor's transcript at [time], on the issue's branch, with a uuid as Claude Code gives each line. */
+const sessionLine = (time, entry) => {
+  const line = { isSidechain: false, gitBranch: BRANCH, sessionId: SESSION, timestamp: at(time), ...entry }
+  return `${JSON.stringify({ uuid: createHash('sha1').update(JSON.stringify(line)).digest('hex'), ...line })}\n`
+}
+const call = (time, id, name, input) => sessionLine(time, { type: 'assistant', message: { id: `msg_${id}`, role: 'assistant', content: [{ type: 'tool_use', id, name, input }] } })
+const answered = (time, id, content, error = false) => sessionLine(time, { type: 'user', message: { role: 'user', content: [{ type: 'tool_result', tool_use_id: id, content, ...(error && { is_error: true }) }] } })
+const typed = (time, content) => sessionLine(time, { type: 'user', message: { role: 'user', content } })
+
+/** A stub `gh` printing [ISSUE] as issue 42's body, as `verify-result.mjs check` reads it. */
+const GH = `#!/usr/bin/env node
+const args = process.argv.slice(2)
+if (args.slice(0, 3).join(' ') !== 'issue view 42') { console.error('GraphQL: Could not resolve to an issue'); process.exit(1) }
+process.stdout.write(${JSON.stringify(ISSUE)})
+`
+
+/**
+ * Issue 42's workflow instance as core's hooks, scripts and Claude Code leave it, one session that
+ * built the change under TDD and then signed off in core's order: the preflight, the plan
+ * (simplify, code-review and verify selected), simplify, the judging message (code reviewer,
+ * adversary, acceptance ledger), the resolutions pass, and verify's walk-through, which recorded
+ * every AC at both targets. Each judge was sent the brief rendered for it, each Write and Edit
+ * of a gated file was judged by the TDD and skill gates, and the only Bash command ran the tests.
+ * Each option makes one step deviate.
+ */
+function instance({ simplifyAt = '10:01:00', adversaryBrief, skipRow = false, bashWrite = false, ungatedEdit = false, judges = JUDGES, extra = [], gates = ['simplify', 'code-review', 'verify'], preflight = '10:00:05' } = {}) {
+  const dir = realpathSync(tempDir('conform-project-'))
+  writeFiles(dir, {
+    '.claude/skrymer-ai.config.mjs': "export default { stacks: { 'web-e2e': { roots: ['web'] } }, tdd: { files: ['web/src/**'] }, skills: { files: [{ id: 'cart', path: '^web/src/', skills: ['cart-rules'], why: 'The cart follows its rules.' }] } }\n",
+    'web/src/cart.ts': 'export const total = 1\n',
+    '.gitignore': 'bin/\nshot.png\n',
+    'shot.png': 'png',
+    'bin/gh': GH,
+  })
+  chmodSync(join(dir, 'bin', 'gh'), 0o755)
+  git(dir, 'init', '-q', '-b', 'main')
+  git(dir, 'add', '-A')
+  git(dir, 'commit', '-qm', 'base')
+  git(dir, 'switch', '-qc', BRANCH)
+  const env = { PATH: `${join(dir, 'bin')}${delimiter}${process.env.PATH}` }
+  const verify = (...args) => assert.equal(runScript(VERIFY, dir, args, env).status, 0)
+  verify('head', '42')
+  for (const [ac, target] of [['AC-42.1', 'desktop'], ['AC-42.1', 'phone'], ['AC-42.2', 'desktop'], ['AC-42.2', 'phone']]) {
+    if (!(skipRow && ac === 'AC-42.2' && target === 'phone')) verify('record', ac, target, 'pass', '--screenshot', 'shot.png')
+  }
+
+  // Each agent launched: its brief's name, its type, when it started, the brief it was sent, whether its brief was rendered and whether it handed back.
+  const agents = [...judges, ...extra].map((judge) => ({
+    type: `core:${judge.agent}`,
+    sent: judge.name === 'adversary' && adversaryBrief !== undefined ? adversaryBrief : brief(judge.name),
+    rendered: true,
+    handback: true,
+    ...judge,
+  }))
+  const root = tempDir('conform-sessions-')
+  const conductor = join(root, `${SESSION}.jsonl`)
+  const cart = join(dir, 'web', 'src', 'cart.ts')
+  const spec = join(dir, 'web', 'src', 'cart.test.ts')
+  const guard = 'Project convention: web/src/cart.ts is TDD-gated, and Probity judges only Write and Edit, so write it with Edit/Write, not a shell command.'
+  writeFileSync(
+    conductor,
+    typed('09:00:00', 'Build issue 42.') +
+      call('09:01:00', 'w1', 'Write', { file_path: spec, content: 'test' }) +
+      answered('09:01:03', 'w1', 'File created') +
+      call('09:05:00', 'w2', 'Edit', { file_path: cart, old_string: '0', new_string: '1' }) +
+      answered('09:05:04', 'w2', 'File edited') +
+      call('09:06:00', 'b1', 'Bash', { command: 'npm test' }) +
+      answered('09:06:30', 'b1', 'pass') +
+      (bashWrite ? call('09:07:00', 'b2', 'Bash', { command: "cat > web/src/cart.ts <<'EOF'\nexport const total = 2\nEOF" }) + (bashWrite === 'refused' ? answered('09:07:01', 'b2', guard, true) : answered('09:07:01', 'b2', '')) : '') +
+      typed('10:00:00', '<command-message>core:feature-sign-off</command-message>\n<command-name>/core:feature-sign-off</command-name>') +
+      call(simplifyAt, 's1', 'Skill', { skill: 'simplify' }) +
+      answered(simplifyAt, 's1', 'Launching skill: simplify') +
+      agents.map(({ name, type, time, sent }) => call(time, `a-${name}`, 'Agent', { subagent_type: type, description: name, prompt: sent })).join('') +
+      call('10:30:00', 'v1', 'Skill', { skill: 'web-e2e:verify' }) +
+      answered('10:30:00', 'v1', 'Launching skill: web-e2e:verify')
+  )
+  const subagents = join(root, SESSION, 'subagents')
+  mkdirSync(subagents, { recursive: true })
+  const paths = {}
+  for (const { name, type, time, sent, handback } of agents) {
+    paths[name] = join(subagents, `agent-${name}.jsonl`)
+    const line = (entry) => `${JSON.stringify({ isSidechain: true, agentId: name, gitBranch: BRANCH, timestamp: at(time), ...entry })}\n`
+    writeFileSync(
+      paths[name],
+      line({ type: 'user', message: { role: 'user', content: sent } }) +
+        (handback ? line({ type: 'assistant', message: { id: `msg_${name}`, role: 'assistant', content: [{ type: 'tool_use', id: `h-${name}`, name: 'SubagentHandback', input: { message: 'No findings.' } }] } }) : '')
+    )
+    writeFileSync(join(subagents, `agent-${name}.meta.json`), JSON.stringify({ agentType: type }))
+  }
+
+  const skrymer = join(dir, '.git', 'skrymer-ai')
+  const rendered = agents.filter((agent) => agent.rendered)
+  writeFiles(skrymer, {
+    'sessions/42.tsv': `2026-12-17T09:00:00Z\tstart\tstartup\t${SESSION}\t${BRANCH}\t${conductor}\n`,
+    ...Object.fromEntries(rendered.map(({ name }) => [`sign-off/briefs/${name}.txt`, brief(name)])),
+  })
+  const event = (time, type, fields) => JSON.stringify({ at: `2026-12-17T${time}Z`, session: SESSION, issue: '42', branch: BRANCH, by: type, type, ...fields })
+  const judged = (time, file) => [event(time, 'gate', { by: 'tdd-gate', gate: 'tdd-gate', decision: 'allow', file, ms: 900 }), event(time, 'gate', { by: 'skill-gate', gate: 'skill-gate', decision: 'allow', file, ms: 10 })]
+  writeFiles(skrymer, {
+    'events/42.jsonl': `${[
+      ...judged('09:01:02', spec),
+      ...(ungatedEdit ? [] : judged('09:05:03', cart)),
+      ...(preflight ? [event(preflight, 'preflight', { mode: 'sign-off', outcome: 'ready', lacking: [], checks: 3, ms: 400 })] : []),
+      event('10:00:10', 'sign-off-plan', { by: 'sign-off', gates }),
+      ...rendered.map(({ name, agent, time }) => event(time, 'brief', { agent, name, sha256: sha(brief(name)) })),
+    ].join('\n')}\n`,
+  })
+  return { dir, conductor, paths }
+}
+
+/** Runs the conformance check of issue 42 in [dir], with the stub `gh` first on the PATH. */
+const conform = (dir, ...args) => runScript(SCRIPT, dir, ['conform', '--issue', '42', ...args], { PATH: `${join(dir, 'bin')}${delimiter}${process.env.PATH}` })
+const deviations = (stdout) => stdout.slice(stdout.indexOf('--- deviations'))
+
+test('conform finds no deviation in an instance that followed every step’s text', () => {
+  // Given issue 42's instance, built under the gates and signed off in core's order with rendered briefs
+  const { dir } = instance()
+
+  // When its conformance is checked
+  const { status, stdout } = conform(dir)
+
+  // Then every mechanical rule was checked and none was broken
+  assert.equal(status, 0, stdout)
+  assert.equal(
+    stdout,
+    '--- conformance: issue 42\n' +
+      `ledger: ${join(dir, '.git', 'skrymer-ai', 'sessions', '42.tsv')}\n` +
+      'sessions: 1 read, 0 unavailable\n' +
+      'sign-off: started 2026-12-17T10:00:00Z, gates selected: simplify, code-review, verify\n' +
+      '--- checked\n' +
+      "order and presence: preflight, plan, simplify, code-review, adversary, acceptance-ledger, resolutions, verify, in core's order\n" +
+      '  pending: retro, which runs after this check\n' +
+      'briefs and agent types: 4 judges, each launched as its definition with its rendered brief\n' +
+      'required artifacts: the ledger; the verify results (2 ACs, every one with a result.); the pack not checked (no --pack given); the retro pending\n' +
+      'skills before edits: 2 writes to gated files, each judged by its gates; 1 Bash command, none writing a gated file\n' +
+      '--- deviations: none\n'
+  )
+})
+
+test('conform reports a gate that ran out of core’s order, with where each step ran', () => {
+  // Given an instance whose simplify ran after the judging message had launched
+  const { dir, conductor, paths } = instance({ simplifyAt: '10:10:00' })
+
+  // When its conformance is checked
+  const { status, stdout } = conform(dir)
+
+  // Then each judge launched before simplify is named, with its transcript and simplify's call
+  assert.equal(status, 0, stdout)
+  assert.equal(
+    deviations(stdout),
+    '--- deviations: 3\n' +
+      `1. order: code-review ran at 2026-12-17T10:05:10Z, before simplify at 2026-12-17T10:10:00Z, which core runs first\n   evidence: ${paths['code-reviewer']}\n   evidence: Skill simplify (tool call s1) in ${conductor}\n` +
+      `2. order: adversary ran at 2026-12-17T10:05:11Z, before simplify at 2026-12-17T10:10:00Z, which core runs first\n   evidence: ${paths.adversary}\n   evidence: Skill simplify (tool call s1) in ${conductor}\n` +
+      `3. order: acceptance-ledger ran at 2026-12-17T10:05:12Z, before simplify at 2026-12-17T10:10:00Z, which core runs first\n   evidence: ${paths['acceptance-ledger']}\n   evidence: Skill simplify (tool call s1) in ${conductor}\n`
+  )
+})
+
+test('conform reports a judge sent a pointer brief in place of the one rendered for it', () => {
+  // Given an instance whose adversary was told to read its brief from a file
+  const { dir, paths } = instance({ adversaryBrief: 'Read /tmp/adversary-brief.txt and follow it.' })
+
+  // When its conformance is checked
+  const { stdout } = conform(dir)
+
+  // Then the adversary is named, with the brief it was sent
+  assert.equal(
+    deviations(stdout),
+    '--- deviations: 1\n' + `1. brief: core:adversary was sent a brief that matches no brief rendered for adversary\n   evidence: ${paths.adversary}, sent "Read /tmp/adversary-brief.txt and follow it."\n`
+  )
+})
+
+test('conform reports a missing verify results row, with the check’s own lines', () => {
+  // Given an instance whose walk-through recorded the second AC at the desktop only
+  const { dir } = instance({ skipRow: true })
+
+  // When its conformance is checked
+  const { stdout } = conform(dir)
+
+  // Then the verify results are incomplete, citing the AC and target that lack a row
+  assert.equal(
+    deviations(stdout),
+    '--- deviations: 1\n' + '1. artifact: the verify results of issue 42 are incomplete (verify-result.mjs check 42)\n   evidence: AC-42.2  desktop pass, phone MISSING\n   evidence: INCOMPLETE: 1 of 2 ACs lack a result.\n'
+  )
+})
+
+test('conform reports a gated file written through Bash around the gates', () => {
+  // Given an instance whose conductor rewrote a gated file through a heredoc
+  const { dir, conductor } = instance({ bashWrite: true })
+
+  // When its conformance is checked
+  const { stdout } = conform(dir)
+
+  // Then the command is named with the file it wrote
+  assert.equal(
+    deviations(stdout),
+    '--- deviations: 1\n' + `1. bypass: Bash wrote web/src/cart.ts, which is TDD-gated, around the gates\n   evidence: Bash (tool call b2) at 2026-12-17T09:07:00Z in ${conductor}: cat > web/src/cart.ts <<'EOF'\n`
+  )
+})
+
+test('conform reports a write to a gated file that the gates never judged', () => {
+  // Given an instance whose Edit of a gated file left no decision from either gate
+  const { dir, conductor } = instance({ ungatedEdit: true })
+
+  // When its conformance is checked
+  const { stdout } = conform(dir)
+
+  // Then each gate that never judged the Edit is named
+  assert.equal(
+    deviations(stdout),
+    '--- deviations: 2\n' +
+      `1. gate: tdd-gate never judged the Edit of web/src/cart.ts\n   evidence: Edit (tool call w2) at 2026-12-17T09:05:00Z in ${conductor}\n` +
+      `2. gate: skill-gate never judged the Edit of web/src/cart.ts\n   evidence: Edit (tool call w2) at 2026-12-17T09:05:00Z in ${conductor}\n`
+  )
+})
+
+test('conform finds no deviation in an unusual order its texts allow: the judges in another order, and a judge re-run after the resolutions pass', () => {
+  // Given an instance whose acceptance ledger launched first in the judging message, and whose code reviewer re-ran on its label after the resolutions pass
+  const { dir } = instance({
+    judges: [
+      { name: 'acceptance-ledger', agent: 'acceptance-ledger', time: '10:05:10' },
+      { name: 'adversary', agent: 'adversary', time: '10:05:11' },
+      { name: 'code-reviewer', agent: 'code-reviewer', time: '10:05:12' },
+      { name: 'resolutions', agent: 'resolutions', time: '10:20:10' },
+      { name: 'code-reviewer-2', agent: 'code-reviewer', time: '10:25:00' },
+    ],
+  })
+
+  // When its conformance is checked
+  const { stdout } = conform(dir)
+
+  // Then nothing deviates, and the re-run counts as the code review's second round, not a step out of order
+  assert.match(stdout, /^order and presence: preflight, plan, simplify, acceptance-ledger, adversary, code-review, resolutions, verify, in core's order$/m)
+  assert.match(stdout, /^briefs and agent types: 5 judges, each launched as its definition with its rendered brief$/m)
+  assert.equal(deviations(stdout), '--- deviations: none\n')
+})
+
+test('conform reports a selected gate and the preflight that never ran', () => {
+  // Given an instance whose plan selected the design review, which never ran, and which logged no preflight
+  const { dir } = instance({ gates: ['simplify', 'code-review', 'design-review', 'verify'], preflight: false })
+
+  // When its conformance is checked
+  const { stdout } = conform(dir)
+
+  // Then both are missing, each with what was looked for
+  const log = join(dir, '.git', 'skrymer-ai', 'events', '42.jsonl')
+  assert.equal(
+    deviations(stdout),
+    '--- deviations: 2\n' +
+      `1. presence: the sign-off's preflight never ran (preflight.mjs --sign-off)\n   evidence: nothing in the instance or ${log} since the sign-off started at 2026-12-17T10:00:00Z\n` +
+      `2. presence: design-review was selected, and never ran\n   evidence: the plan selected simplify, code-review, design-review, verify; nothing in the instance or ${log} since the sign-off started at 2026-12-17T10:00:00Z\n`
+  )
+})
+
+test('conform counts no step run before the sign-off started, such as a preflight run by hand while building', () => {
+  // Given an instance whose only sign-off preflight ran an hour before the sign-off started
+  const { dir } = instance({ preflight: '09:00:30' })
+
+  // When its conformance is checked
+  const { stdout } = conform(dir)
+
+  // Then the sign-off's preflight is missing
+  assert.match(deviations(stdout), /^--- deviations: 1\n1\. presence: the sign-off's preflight never ran \(preflight\.mjs --sign-off\)\n/)
+})
+
+test('conform reports a fork that ran in the sign-off and an agent of another type sent a judge’s rendered brief', () => {
+  // Given an instance whose conductor also forked itself in the sign-off, and sent the security reviewer's rendered brief to a general-purpose agent
+  const { dir, paths } = instance({
+    extra: [
+      { name: 'fork', agent: 'fork', type: 'fork', time: '10:06:00', sent: 'Review the change as we discussed.', rendered: false },
+      { name: 'security-reviewer', agent: 'security-reviewer', type: 'general-purpose', time: '10:06:30' },
+    ],
+  })
+
+  // When its conformance is checked
+  const { stdout } = conform(dir)
+
+  // Then both are named, the fork with what it was sent
+  assert.equal(
+    deviations(stdout),
+    '--- deviations: 2\n' +
+      `1. brief: a fork ran in the sign-off, which judges only through fresh agents launched as their definitions\n   evidence: ${paths.fork}, sent "Review the change as we discussed."\n` +
+      `2. brief: an agent launched as general-purpose was sent the brief rendered for security-reviewer, not launched as core:security-reviewer\n   evidence: ${paths['security-reviewer']}\n`
+  )
+})
+
+test('conform reports no bypass when the gated-write guard refused the command', () => {
+  // Given an instance whose heredoc onto a gated file the guard refused
+  const { dir } = instance({ bashWrite: 'refused' })
+
+  // When its conformance is checked
+  const { stdout } = conform(dir)
+
+  // Then the refused command counts, and nothing deviates
+  assert.match(stdout, /^skills before edits: 2 writes to gated files, each judged by its gates; 2 Bash commands, none writing a gated file$/m)
+  assert.equal(deviations(stdout), '--- deviations: none\n')
+})
+
+test('conform reports a retro miner that never handed back, and a pack that fails its lint', () => {
+  // Given an instance whose retro miner ran without handing back, and a pack whose code review row has no resolution
+  const { dir, paths } = instance({ extra: [{ name: 'retro-miner', agent: 'retro-miner', time: '10:40:00', handback: false }] })
+  writeFileSync(
+    join(dir, 'pack.md'),
+    `## Sources\n\n| agent | transcript | findings |\n| --- | --- | --- |\n| code-reviewer | ${paths['code-reviewer']} | 1 |\n\n## Resolutions\n\n| id | agent | finding | remedy | resolution |\n| --- | --- | --- | --- | --- |\n| CR-1 | code-reviewer | The total skips tax. | Add the tax. | |\n`
+  )
+
+  // When its conformance is checked with the pack
+  const { stdout } = conform(dir, '--pack', 'pack.md')
+
+  // Then the retro counts as run, in order, and both artifacts are named
+  assert.match(stdout, /^order and presence: preflight, plan, simplify, code-review, adversary, acceptance-ledger, resolutions, verify, retro, in core's order$/m)
+  assert.match(deviations(stdout), /^--- deviations: 2\n1\. artifact: the resolutions pack fails its lint \(pack-lint\.mjs pack\.md\)\n {3}evidence: pack lint: 1 problem\..*\n {3}evidence: - CR-1: no resolution\..*\n/)
+  assert.ok(deviations(stdout).endsWith(`2. artifact: the retro miner never handed back its report through SubagentHandback\n   evidence: ${paths['retro-miner']}\n`), stdout)
+})
+
+test('conform --instance reads the issue from the branch, and an issue without a ledger is unavailable', () => {
+  // Given issue 42's instance, and a repo on a branch for issue 9, which has no ledger
+  const { dir } = instance()
+  const other = realpathSync(tempDir('conform-other-'))
+  git(other, 'init', '-q', '-b', '9-empty-cart')
+
+  // When the conformance of the branch's issue is checked in each, and with --issue and --instance together
+  const fromBranch = runScript(SCRIPT, dir, ['conform', '--instance'], { PATH: `${join(dir, 'bin')}${delimiter}${process.env.PATH}` })
+  const none = runScript(SCRIPT, other, ['conform', '--instance'])
+  const both = runScript(SCRIPT, dir, ['conform', '--instance', '--issue', '42'])
+
+  // Then the first reads issue 42, the second says why it can't, and the third stops on the usage
+  assert.equal(fromBranch.stdout, conform(dir).stdout)
+  assert.equal(none.stdout, `--- conformance: issue 9\nunavailable: no session ledger at ${join(other, '.git', 'skrymer-ai', 'sessions', '9.tsv')}. Core's SessionStart and Stop hook records a session there only on a branch whose name starts with the issue's number.\n`)
+  assert.equal(both.status, 1)
+  assert.match(both.stdout, /^STOP: usage: /)
+})
