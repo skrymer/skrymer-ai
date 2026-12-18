@@ -4575,6 +4575,52 @@ test('a pack may give its check job more minutes than the default 30, for a chec
   assert.match(workflow, /^ {2}kotlin-spring-backend:\n(?: {4}.*\n)*? {4}timeout-minutes: 30$/m)
 })
 
+/** The react pack's stack starter at [path], under create/stack/. */
+const stackStarter = (path) => readFileSync(join(dirname(SETUP), '..', '..', 'react', 'create', 'stack', path), 'utf8')
+
+/** The minutes [text] gives the limit [pattern] captures, written as `<n> * 60_000`. */
+const minutesIn = (text, pattern) => {
+  const found = pattern.exec(text)
+  assert.ok(found, `no ${pattern} in the stack starter`)
+  return Number(found[1])
+}
+
+/**
+ * The most a web-e2e job spends before Playwright starts and after it stops: the checkout, mise, the
+ * install, the browsers with their system packages, and the report's upload.
+ */
+const AROUND_PLAYWRIGHT_MINUTES = 10
+
+test('a frontend running the stack gives its web-e2e job the minutes for the stack\'s own limits to fire first, and one without keeps 30', () => {
+  // Given a frontend holding the react pack's stack project, and one with Playwright alone
+  const stacked = gitRepo({
+    'web/package.json': JSON.stringify({ dependencies: { react: '^19.0.0' } }),
+    'web/pnpm-lock.yaml': "lockfileVersion: '9.0'\n",
+    'web/playwright.config.ts': stackStarter('playwright.config.ts'),
+    'web/e2e/stack/stack.setup.ts': stackStarter('e2e/stack/stack.setup.ts'),
+    'web/e2e/stack/stack.teardown.ts': stackStarter('e2e/stack/stack.teardown.ts'),
+  })
+  const mocked = gitRepo({
+    'web/package.json': JSON.stringify({ dependencies: { react: '^19.0.0' } }),
+    'web/pnpm-lock.yaml': "lockfileVersion: '9.0'\n",
+    'web/playwright.config.ts': 'export default {}\n',
+  })
+
+  // When setup plans each
+  const [withStack, without] = [stacked, mocked].map((repo) => changeTo(JSON.parse(runInGit(repo, 'plan', '--json').stdout), WORKFLOW).after)
+
+  // Then the stack's setup and teardown fit inside Playwright's global timeout, which skips the teardown projects when it fires
+  const global = minutesIn(stackStarter('playwright.config.ts'), /globalTimeout: (\d+) \* 60_000/)
+  const setup = minutesIn(stackStarter('e2e/stack/stack.setup.ts'), /setup\.setTimeout\((\d+) \* 60_000\)/)
+  const teardown = minutesIn(stackStarter('e2e/stack/stack.teardown.ts'), /teardown\.setTimeout\((\d+) \* 60_000\)/)
+  assert.ok(setup + teardown < global, `setup ${setup} + teardown ${teardown} must fit inside the global timeout ${global}`)
+  // And the stack frontend's job outlasts the global timeout and the steps around Playwright, so GitHub never cancels it first
+  const minutes = Number(/^ {2}web-e2e-web:\n(?: {4}.*\n)*? {4}timeout-minutes: (\d+)$/m.exec(withStack)?.[1])
+  assert.ok(minutes >= global + AROUND_PLAYWRIGHT_MINUTES, `the job's ${minutes} minutes must cover the global timeout ${global} and ${AROUND_PLAYWRIGHT_MINUTES} around it`)
+  // And a frontend without the stack keeps the default 30
+  assert.match(without, /^ {2}web-e2e-web:\n(?: {4}.*\n)*? {4}timeout-minutes: 30$/m)
+})
+
 /** A react root at web/ generating its client and its MSW handlers from the backend's document, its ESLint config [eslint]. */
 const generatingApp = (eslint) => ({
   'api/build.gradle.kts': SPRING_BUILD,

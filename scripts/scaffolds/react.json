@@ -1,1 +1,1 @@
-{ "answers": { "name": "shop", "stacks": ["react"] }, "checks": ["react", "web-e2e"] }
+{ "answers": { "name": "shop", "stacks": ["react"] }, "checks": ["react", "web-e2e"], "formatted": ["pnpm", "exec", "prettier", "--check"] }

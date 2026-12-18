@@ -199,6 +199,12 @@ export default {
   get openapiClient() {
     return { regenerate: ['pnpm', GENERATE_SCRIPT], output: (read) => clientOutput(read) }
   },
+  // The files the wizard writes from the starters under create/, by their path in the root, whichever
+  // variant it wrote: what the scaffold check holds to the frontend's own Prettier config, so a starter
+  // never comes off the format the format-on-edit hook rewrites it to. A getter, as for openapiClient.
+  get starters() {
+    return [...new Set(apiStarterFiles(fileURLToPath(new URL('create/', import.meta.url))).map((path) => path.replace(/^(?:api|stack)\//, '')))]
+  },
   // After the check the client is compared with the commit. The pack's check has regenerated it; one
   // the project names may not, so then CI regenerates it first, and that check is guarded too.
   ciAfter: (root, read, { committed, ownCheck } = {}) =>
