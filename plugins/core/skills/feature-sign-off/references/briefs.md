@@ -20,7 +20,7 @@ The base is the merge base with origin's default branch; a repo with no origin n
 `--base <ref>`.
 
 The renderer fills from the branch: the repo, whether it is a worktree, the base, the commit, and
-the gate's diff, saved without lockfiles. For the design reviewer it also fills the principles
+the gate's diff, saved without lockfiles. For the conformance auditor it fills core's scripts folder, whose `transcript.mjs` reads a session. For the design reviewer it also fills the principles
 doc's path and the playbooks the commit's changed files follow, from the project's skill rules. Fill every other slot. A slot with nothing to say takes
 "none", and one left out stops the render. `--slot` takes its value literally; `--slot-file`
 reads one from a file, for output too long to quote, such as the scope script's.
@@ -42,6 +42,8 @@ reads one from a file, for output too long to quote, such as the scope script's.
 | `memory` | The memory index's path, or none (retro miner) |
 | `usage` | `transcript.mjs run --pack <pack> <every transcript>`'s output, whole: rounds per gate, each agent's usage and timing, and the conductor's usage, or unavailable (retro miner) |
 | `instance` | `transcript.mjs run --instance`'s output, whole: every session of the issue, its tokens and time, its phases, its biggest costs and its workflow events, or unavailable with why (retro miner) |
+| `conformance` | `transcript.mjs conform --instance --pack <pack>`'s output, whole: what it checked and each deviation with its evidence (conformance auditor) |
+| `sessions` | Each session transcript the conformance output lists under `sessions:`, one per line, or none (conformance auditor) |
 | `docs` | The docs the plan names for the diagram auditor, from `signOff.diagrams` |
 | `language` | `language.mjs`'s output, whole (language judge) |
 | `epic` | How to read the epic: its file, `gh issue view <n>`, or none |

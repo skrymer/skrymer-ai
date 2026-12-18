@@ -1,6 +1,6 @@
 ---
 name: feature-sign-off
-description: The sign-off a functionally complete change passes before it is committed and pushed. Runs the gates the project config selects (simplify, mutation, code-review, design-review, security, check-adrs, language, verify, with a break-it tester after the walk-through) in core's fixed order, with an adversary, an acceptance ledger, a resolutions pass and a retro in every run, each judgement in a fresh read-only agent. Fixes or justifies everything they find, then commits, pushes and routes the lessons. Use when a change is done and the user says "sign off", "ready to commit", "ready to push", "wrap up this feature", "run the gates", or before opening a PR.
+description: The sign-off a functionally complete change passes before it is committed and pushed. Runs the gates the project config selects (simplify, mutation, code-review, design-review, security, check-adrs, language, verify, with a break-it tester after the walk-through) in core's fixed order, with an adversary, an acceptance ledger, a resolutions pass, a conformance check and a retro in every run, each judgement in a fresh read-only agent. Fixes or justifies everything they find, then commits, pushes and routes the lessons. Use when a change is done and the user says "sign off", "ready to commit", "ready to push", "wrap up this feature", "run the gates", or before opening a PR.
 ---
 
 # Feature sign-off
@@ -18,7 +18,7 @@ picks which gates run. Without it, every gate whose engine an enabled pack provi
 **Verify is the exception**: with a web stack, it runs in every sign-off whether it is listed or
 not, since a web app's acceptance criteria are walked in a browser (ADR 0016). The plan marks
 it fixed. The **fixed core** runs in every sign-off whatever is selected: the adversary, the acceptance ledger,
-the resolutions pass and the retro. A gate not selected is reported as not selected, never as
+the resolutions pass, the conformance check and the retro. A gate not selected is reported as not selected, never as
 passed.
 
 **Every judgement runs in a fresh, read-only agent**, spawned by its core definition
@@ -239,7 +239,20 @@ isn't done.
    later sign-off's retro can see a finding recur.
 3. **Commit and push** on the feature branch, grouped by concern. Open the PR if the user wants
    one, noting the gates that ran.
-4. **Retro.** Save two summaries:
+4. **Conformance.** Check each step of the issue's workflow instance against its own skill or
+   agent text (ADR 0046). Run `transcript.mjs conform --instance --pack <pack>` and save its
+   output: the sign-off's order and presence, every judge's brief and type, the required
+   artifacts, and the gates on every write, each deviation with its evidence. Then spawn the
+   **conformance auditor** (`core:conformance-auditor`) with that output
+   (`--slot-file conformance=…`), the session transcripts it lists under `sessions:`, every
+   transcript report, the pack and the issue, which its brief names. It judges what the script
+   can't, whether each step did its own numbered steps, musts and outputs, and tags each
+   deviation, the script's and its own, `run-fault` or `rule-misfit`, with its home. Route each
+   as the retro's lessons are routed below: a run-fault is a local lesson in the project home it
+   names, and a rule-misfit whose text is in a skrymer-ai plugin is an upstream issue, filed by
+   the same steps on the user's yes. A deviation never blocks or undoes the push. It runs in every
+   sign-off, before the summaries, so its cost is in the instance summary the retro judges.
+5. **Retro.** Save two summaries:
    - the run summary, `transcript.mjs run --pack <pack> <every transcript>`: each gate's rounds,
      each agent's usage and timing, and your own usage, read from the session transcript the
      subagents sit under, or "unavailable";
@@ -271,7 +284,7 @@ isn't done.
 
 Emit the summary in [references/report-template.md](references/report-template.md): one line per
 gate in core's order (a gate not selected says so), the agents under the step that launched them,
-the check, the push, and the retro.
+the check, the push, the conformance check, and the retro.
 
 ## Rules
 

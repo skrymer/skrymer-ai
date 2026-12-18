@@ -25,6 +25,7 @@ verify         ✅ desktop + phone: qty 0 ✅ · qty 999 ✅ · AC-3 probe "Ün�
 resolutions′   not re-run (verify changed no code)
 
 check green again. Committed and pushed to <branch>.
+conformance    ⚠️ 2 deviations: 1 run-fault (code-reviewer-2 sent a retyped brief) → CLAUDE.md · 1 rule-misfit (simplify's step 3 has no tests to run in a docs-only change) → filed skrymer/skrymer-ai#141
 retro          cost 1.9M tokens, 2h10m active over 3 sessions · top: build test runs 41%, verify walk 22%, code-reviewer 9%
                cuts: 2 (−310k tokens, −25m) · 1 project, 1 workflow
                3 lessons → react engine notes (Stryker skips type-only files), 1 memory entry
@@ -36,6 +37,10 @@ summary, its three biggest costs by share, and the cuts the retro proposed with 
 expected saving and how many are the project's and the workflow's. A cost that bought quality
 keeps its place in the top three; it just has no cut. When the instance is unavailable, the line
 says so and gives the sign-off's own cost from the run summary.
+
+The conformance line counts the deviations the script and the auditor found, each with its tag and
+where it went, or reads `conformance  ✅ no deviations`. Its auditor's cost is in the retro's cost
+line, since the auditor runs before the instance summary is taken.
 
 Each upstream lesson gets a line under the retro: filed with its link, handed over to file by
 hand, or dropped by the user. A gate not selected reads `<gate>  not selected`. A SKIPPED ledger reads

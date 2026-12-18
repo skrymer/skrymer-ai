@@ -42,7 +42,7 @@ const PLUGIN_ROOT = join(dirname(SCRIPT), '..')
 const TEMPLATES = join(PLUGIN_ROOT, 'skills', 'feature-sign-off', 'briefs')
 const PRINCIPLES = join(PLUGIN_ROOT, 'reference', 'design-principles.md')
 const OPENING = '_opening'
-const FROM_BRANCH = ['repo', 'checkout', 'base', 'commit', 'diff', 'principles', 'playbooks', 'qualities', 'findings']
+const FROM_BRANCH = ['repo', 'checkout', 'base', 'commit', 'diff', 'principles', 'playbooks', 'qualities', 'findings', 'scripts']
 
 /** The lockfiles a gate's diff leaves out: they change with every dependency and judge nothing. */
 const LOCKFILES = ['package-lock.json', 'pnpm-lock.yaml', 'yarn.lock', 'bun.lockb', 'gradle.lockfile', 'Cargo.lock', 'poetry.lock']
@@ -79,6 +79,7 @@ async function main(argv, projectDir) {
     commit,
   }
   if (wanted.includes('principles')) filled.principles = PRINCIPLES
+  if (wanted.includes('scripts')) filled.scripts = dirname(SCRIPT)
   if (wanted.includes('playbooks')) filled.playbooks = await playbooks(projectDir, branch, commit)
   if (wanted.includes('qualities')) filled.qualities = qualities(projectDir, branch, commit)
   if (wanted.includes('findings')) filled.findings = existsSync(join(branch.top, LOGS)) ? join(branch.top, LOGS) : 'none'

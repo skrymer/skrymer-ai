@@ -36,6 +36,11 @@ them does, which is why a project can't turn it off.
 - **The resolutions pass** reads the half of each finding the author settled alone: what it means,
   whether the fix holds, and whether a dismissal is true. Without it, the fixes are the
   least-reviewed code in the diff, written last and under the most pressure.
+- **The conformance check** asks whether each step did what its own text says, across the whole
+  instance. The gates judge the change; nothing else judges the run, so a step that skipped part
+  of its contract passes unseen unless a later gate trips over it. A script checks the mechanical
+  rules first and a fresh auditor the rest (ADR 0046). It runs after the push and never blocks it:
+  a deviation is a lesson or an upstream issue, not a reason to hold back a change that passed.
 - **The retro** keeps the run's lessons. Left in the conversation, they die with it.
 
 ## Fresh context, not a different model

@@ -8,7 +8,8 @@ import { readEvents } from './events.mjs'
 import { git, gitProject, runScript } from './git-fixture.mjs'
 import { tempDir } from './temp-dir.mjs'
 
-const SCRIPT = join(dirname(fileURLToPath(import.meta.url)), 'brief.mjs')
+const HERE = dirname(fileURLToPath(import.meta.url))
+const SCRIPT = join(HERE, 'brief.mjs')
 
 /** A project on a feature branch whose committed change edits a source file and its lockfile. */
 function project() {
@@ -86,7 +87,7 @@ test('a slot left unfilled, a slot the template lacks, and an agent with no temp
   assert.deepEqual([missing.status, missing.stdout], [1, 'STOP: the adversary brief needs every slot filled ("none" when it has nothing): issue, parent, files.\n'])
   assert.deepEqual([extra.status, extra.stdout], [1, 'STOP: the blind-arbiter brief has no slot "what". Its slots: question, position1, position2.\n'])
   assert.equal(unknown.status, 1)
-  assert.match(unknown.stdout, /^STOP: there is no brief template for "devils-advocate"\. Templates: acceptance-ledger, adversary, blind-arbiter, break-it-tester, check-adrs, code-reviewer, design-reviewer, diagram-auditor, language-judge, mutant-triager, resolutions, retro-miner, security-reviewer, verdict-auditor\.\n$/)
+  assert.match(unknown.stdout, /^STOP: there is no brief template for "devils-advocate"\. Templates: acceptance-ledger, adversary, blind-arbiter, break-it-tester, check-adrs, code-reviewer, conformance-auditor, design-reviewer, diagram-auditor, language-judge, mutant-triager, resolutions, retro-miner, security-reviewer, verdict-auditor\.\n$/)
   assert.equal(existsSync(signOffDir(dir, 'briefs')), false)
 })
 
@@ -446,4 +447,21 @@ test('each brief event carries the hash of the brief as printed, so a brief sent
     readEvents(join(dir, '.git', 'skrymer-ai', 'events', '12.jsonl')).map(({ sha256 }) => sha256),
     [sha(first.stdout), sha(second.stdout)]
   )
+})
+
+test('the conformance auditor’s brief carries the conformance output whole, and the script that reads the sessions it lists', () => {
+  // Given a branch and the conformance output transcript.mjs printed
+  const dir = project()
+  writeFileSync(join(dir, 'conform.txt'), '--- conformance: issue 42\nsessions: 1 read, 0 unavailable\n  5e55: /s.jsonl\n--- deviations: none\n')
+  const slots = ['--slot', 'issue=gh issue view 42 --comments', '--slot', 'sessions=/s.jsonl', '--slot', 'transcripts=report-adversary.txt', '--slot', 'pack=pack.md']
+
+  // When the auditor's brief is rendered with the output, and without it
+  const rendered = runScript(SCRIPT, dir, ['conformance-auditor', ...slots, '--slot-file', 'conformance=conform.txt'])
+  const without = runScript(SCRIPT, dir, ['conformance-auditor', ...slots])
+
+  // Then the brief carries the output whole and names core's transcript script by its path, and leaving the output out stops the render
+  assert.equal(rendered.status, 0, rendered.stderr)
+  assert.match(rendered.stdout, /\nThe conformance script's output, whole, which is settled:\n--- conformance: issue 42\nsessions: 1 read, 0 unavailable\n {2}5e55: \/s\.jsonl\n--- deviations: none\n/)
+  assert.ok(rendered.stdout.includes(`The instance's session transcripts, each read with node ${join(HERE, 'transcript.mjs')} <transcript>: /s.jsonl\n`), rendered.stdout)
+  assert.match(without.stdout, /^STOP: the conformance-auditor brief needs every slot filled \("none" when it has nothing\): conformance\.\n$/)
 })

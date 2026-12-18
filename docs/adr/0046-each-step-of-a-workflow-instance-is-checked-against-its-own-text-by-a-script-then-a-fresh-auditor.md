@@ -24,7 +24,7 @@ Options weighed for rule 1:
 
 ### The auditor: `core:conformance-auditor`
 
-A plugin agent definition, read-only, with its own brief template rendered by `brief.mjs`, as every judge is ([ADR 0013](0013-core-orders-the-sign-off-and-fresh-read-only-agents-judge-it.md), [ADR 0014](0014-scripts-do-the-sign-offs-bookkeeping-and-agents-its-judging.md)). It judges what the script can't: whether each step did its own numbered steps, musts and outputs, from the step's text and the transcript reports (`transcript.mjs <transcript>`), never the raw JSONL. It takes the script's output as settled, and reports each further deviation with the transcript evidence and the step of the text it broke, or none.
+A plugin agent definition, read-only, with its own brief template rendered by `brief.mjs`, as every judge is ([ADR 0013](0013-core-orders-the-sign-off-and-fresh-read-only-agents-judge-it.md), [ADR 0014](0014-scripts-do-the-sign-offs-bookkeeping-and-agents-its-judging.md)). It judges what the script can't: whether each step did its own numbered steps, musts and outputs, from the step's text and the transcript reports (`transcript.mjs <transcript>`), never the raw JSONL. It takes the script's output as settled, and reports each further deviation with the transcript evidence and the step of the text it broke, or none. The renderer fills its brief's path to core's scripts, since an agent can't know where its plugin is installed, and the script lists each session's transcript for it.
 
 LLM-as-judge practice shapes it:
 

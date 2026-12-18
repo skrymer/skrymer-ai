@@ -1,0 +1,7 @@
+Repo: {repo} ({checkout}; stay in it).
+The issue: {issue}
+The conformance script's output, whole, which is settled:
+{conformance}
+The instance's session transcripts, each read with node {scripts}/transcript.mjs <transcript>: {sessions}
+Transcript reports: {transcripts}
+The resolutions pack: {pack}
