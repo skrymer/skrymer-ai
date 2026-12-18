@@ -45,12 +45,11 @@ import { MISE_CONFIGS, JUSTFILES, PARALLEL_JUST, devCommand, devLoopRule, justfi
 import { ADR_DIR, NOT_RECORDED, RECORDED, adrFiles, chosenVariants, existingArchitectureAdr, nextArchitectureAdr, unrecorded } from './architecture-adr.mjs'
 import { CONFIG_PATH, STAGED, availablePacks, escapeRegex, loadConfig, loadPack, mergeConfig, packDir, readIn } from './config.mjs'
 import { committed } from './regeneration.mjs'
+import { ANSWERS_PATH, MARKETPLACE, RELEASE, StarterError, recordedRelease, releaseCheckout, releaseNumbers, releaseStarters, releasedBefore, starterChanges } from './starters.mjs'
 
 const PLUGIN_ROOT = join(dirname(fileURLToPath(import.meta.url)), '..')
-const MARKETPLACE = 'skrymer-ai'
 const CORE_VERSION = JSON.parse(readFileSync(join(PLUGIN_ROOT, '.claude-plugin', 'plugin.json'), 'utf8')).version
-// The marketplace at the release this core ships in, so every refresh stays on what was released (#218).
-const RELEASE = `v${CORE_VERSION}`
+// The marketplace at the release this core ships in (RELEASE), so every refresh stays on what was released (#218).
 const MARKETPLACE_SOURCE = { source: 'github', repo: 'skrymer/skrymer-ai', ref: RELEASE }
 const SETTINGS_PATH = join('.claude', 'settings.json')
 
@@ -1105,9 +1104,6 @@ function settings(stacks, packs, before) {
   return JSON.stringify(merged) === JSON.stringify(current) ? before : `${JSON.stringify(merged, null, 2)}\n`
 }
 
-/** The three numbers of release tag [ref], or null when it is no release tag. */
-const releaseNumbers = (ref) => /^v(\d+)\.(\d+)\.(\d+)$/.exec(ref ?? '')?.slice(1).map(Number) ?? null
-
 /**
  * The marketplace entry for the project's [entry]: pinned to this core's release, unless the
  * project is already on a newer one, which an older cached core must not move it back from. An
@@ -1517,6 +1513,81 @@ function misplaced(projectDir) {
   return left
 }
 
+/** What a project's file holds by hand for each way a release changed one of the wizard's starters, by the change and how the project holds the file. */
+const STARTER_TODOS = {
+  changed: {
+    untouched: (since) => `the wizard wrote it from ${since}'s starter, which ${RELEASE} changed, and the project hasn't changed it: replace it with ${RELEASE}'s, as the starter diff shows.`,
+    edited: (since) => `the wizard wrote it from ${since}'s starter, which ${RELEASE} changed, and the project has changed it since: apply the starter diff by hand, keeping the project's own changes.`,
+    missing: (since) => `the wizard wrote it from ${since}'s starter, which ${RELEASE} changed, and the project has deleted it: bring it back only if the starter diff fixes something the project still needs.`,
+  },
+  added: {
+    missing: (since) => `${RELEASE}'s wizard writes this starter, which ${since}'s didn't: add it as the starter diff shows, unless the project has no use for it.`,
+    edited: (since) => `${RELEASE}'s wizard writes this starter, which ${since}'s didn't, and the project has a file of its own here: compare it with the starter diff.`,
+  },
+  removed: {
+    untouched: (since) => `${RELEASE}'s wizard no longer writes this ${since} starter, which moved or went: delete it, unless the project still uses it.`,
+    edited: (since) => `${RELEASE}'s wizard no longer writes this ${since} starter, which moved or went, and the project has changed it since: keep it only if the project still uses it.`,
+  },
+}
+
+/**
+ * The starter files the wizard wrote into [projectDir] that this release changed since the release its
+ * answers record (ADR 0047), each named in [hand] with how the project holds it, and the target that
+ * moves the answers' release to this one once they are named. The starters of both releases come from
+ * each release's own wizard plan for the recorded answers, the older one cloned from the marketplace the
+ * settings declare. Nothing for a project the wizard didn't make, or one at this release or a newer one.
+ */
+async function starterUpdates(projectDir, hand) {
+  const none = { starters: null, targets: {} }
+  let answers
+  try {
+    const text = read(projectDir, ANSWERS_PATH)
+    if (text === null) return none
+    answers = JSON.parse(text)
+    if (answers === null || typeof answers !== 'object' || Array.isArray(answers)) throw new SyntaxError('it holds no JSON object')
+  } catch (error) {
+    if (!(error instanceof Unreadable) && !(error instanceof SyntaxError)) throw error
+    hand.push({ path: ANSWERS_PATH, todo: `setup can't read it (${error instanceof Unreadable ? error.code : error.message}), so it can't name the starter files a release changed.` })
+    return none
+  }
+  const since = recordedRelease(projectDir, answers)
+  if (!releaseNumbers(since)) {
+    const why = since === null ? "records no release, and git can't tell which made the project" : `records "${since}", which is no release tag`
+    hand.push({ path: ANSWERS_PATH, todo: `${why}, so setup can't name the starter files changed since: add "release" with the tag the wizard ran at, such as "v0.4.0", then run /core:setup again.` })
+    return none
+  }
+  const record = { [ANSWERS_PATH]: (before) => `${JSON.stringify({ ...JSON.parse(before), release: RELEASE }, null, 2)}\n` }
+  // A project on a newer release keeps it, as its marketplace pin does: an older core must not move it back.
+  if (!releasedBefore(since, RELEASE)) return { starters: null, targets: since === RELEASE && answers.release !== RELEASE ? record : {} }
+  let files
+  try {
+    let source
+    try {
+      source = JSON.parse(read(projectDir, SETTINGS_PATH) ?? '{}').extraKnownMarketplaces?.[MARKETPLACE]?.source
+    } catch {}
+    const before = await releaseStarters(releaseCheckout(projectDir, source ?? MARKETPLACE_SOURCE, since), answers)
+    const after = await releaseStarters(PLUGIN_ROOT, answers)
+    files = starterChanges(before, after, (path) => {
+      try {
+        return read(projectDir, path)
+      } catch (error) {
+        // A file setup can't read is none it can call untouched or missing.
+        if (error instanceof Unreadable) return undefined
+        throw error
+      }
+    })
+  } catch (error) {
+    if (!(error instanceof StarterError)) throw error
+    const todo = error.refused
+      ? `${RELEASE}'s wizard refuses the recorded answers (${error.message}): add or fix that answer as the project was built, then run /core:setup again.`
+      : `setup can't name the starter files changed since ${since}: ${error.message}. Run /core:setup again once it can.`
+    hand.push({ path: ANSWERS_PATH, todo })
+    return none
+  }
+  hand.push(...files.map(({ path, change, state }) => ({ path, todo: STARTER_TODOS[change][state](since) })))
+  return { starters: { since, files }, targets: record }
+}
+
 /** [path]'s content in [projectDir], or null when it does not exist. */
 function read(projectDir, path) {
   const file = join(projectDir, path)
@@ -1608,6 +1679,7 @@ async function plan(projectDir) {
   const migrationFiles = migrationScaffolds(projectDir, files, listed, packs, hand)
   packHand(projectDir, files, listed, packs, config, hand)
   const copies = packCopies(projectDir, files, listed, packs, hand)
+  const { starters, targets: recorded } = await starterUpdates(projectDir, hand)
   // Each containerised root's CI job builds its image after its check, so a broken Dockerfile fails
   // the build before a deploy finds it; it pushes none. BuildKit, which the Dockerfiles' cache mounts
   // need, is Docker Engine's default builder (https://docs.docker.com/build/buildkit/).
@@ -1645,6 +1717,8 @@ async function plan(projectDir) {
     // A copy of a pack's file is setup's own, kept at the release's.
     ...Object.fromEntries(Object.entries(copies).map(([path, content]) => [path, () => content])),
     ...Object.fromEntries(Object.entries(containerFiles).map(([path, content]) => [path, (before) => before ?? content])),
+    // The answers move to this release once its starter changes are named, so the next run names only a later release's.
+    ...recorded,
     ...loop.targets,
     [place.hook]: (before) => hook(before, lint, place),
     [place.workflow]: (before) => (github ? workflow(before, jobs.map(withImage), defaultBranch(projectDir), hand, place) : before),
@@ -1676,7 +1750,7 @@ async function plan(projectDir) {
   const notes = await unlistedRoots(projectDir, stacks)
   const installs = await upstreamInstalls(projectDir, packs, stacks)
   const machine = missingCommands([...machineNeeds(enabledFragments(stacks, packs), projectDir, { mise: loop.mise }), ...(containerless && loop.just ? [PARALLEL_JUST] : [])])
-  return { stacks: stacks.map(({ pack, roots }) => ({ pack, roots })), machine, architecture: adr ? { path: adr.path, adr: 'planned' } : notChosen ? { path: existing.path, adr: 'not chosen' } : null, notes, unreadable, changes, git, installs, hand, suggested, skipped }
+  return { stacks: stacks.map(({ pack, roots }) => ({ pack, roots })), machine, architecture: adr ? { path: adr.path, adr: 'planned' } : notChosen ? { path: existing.path, adr: 'not chosen' } : null, notes, unreadable, changes, git, installs, hand, suggested, skipped, starters }
 }
 
 /** The stacks the [config] lists, which a detection miss can't drop, else the [detected] ones. */
@@ -1732,7 +1806,7 @@ async function architecture(projectDir) {
 const diff = ({ path, before, after }) => unifiedDiff({ from: `a/${path}`, before, to: `b/${path}`, after })
 
 /** The plan as a person reads it: the stacks found, what the machine lacks, the architecture choice it leaves open, what to add to the config, and a diff of each change. */
-function render({ stacks, machine, architecture: open, notes, unreadable, changes, git, installs, hand, suggested = [], skipped }) {
+function render({ stacks, machine, architecture: open, notes, unreadable, changes, git, installs, hand, suggested = [], skipped, starters }) {
   const lines = ['Stacks found:', ...(stacks.length ? stacks.map(({ pack, roots }) => `- ${pack}: ${roots.join(', ')}`) : ['- none']), '']
   // What the machine lacks is short and comes first, so a reader shown only the plan's start still sees it.
   if (machine.length) lines.push(MACHINE_HEADING, ...machine.map((line) => `- ${line}`), '')
@@ -1748,8 +1822,12 @@ function render({ stacks, machine, architecture: open, notes, unreadable, change
   if (git.length) lines.push('Git config:', ...git.map(({ key, before, after }) => `- ${key}: ${before ?? 'unset'} → ${after}`), '')
   if (installs.length) lines.push('Skills to install:', ...installs.map(({ source, skill, command }) => `- ${skill} from ${source}: ${words(command)}`), '')
   const head = `${lines.join('\n')}\n`
-  if (changes.length) return `${head}${changes.map(diff).join('\n')}`
-  return git.length || installs.length ? head : `${head}Nothing to change: the project is set up.\n`
+  // The starter diffs come last: the steps by hand name each file, and these show what to take.
+  const tail = starters?.files.length
+    ? `\nStarter changes since ${starters.since}, from the wizard's plan for this project's answers at ${starters.since} and at ${RELEASE}:\n${starters.files.map(diff).join('\n')}`
+    : ''
+  if (changes.length) return `${head}${changes.map(diff).join('\n')}${tail}`
+  return git.length || installs.length ? `${head}${tail}` : `${head}Nothing to change: the project is set up.\n`
 }
 
 function apply(projectDir, { changes, git, installs }) {

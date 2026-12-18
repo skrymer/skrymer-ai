@@ -10,6 +10,8 @@ import { Cancelled, NewError, apply, askAnswers, buildable, command, creators, g
 import { pathWith } from './server-stubs.mjs'
 
 const emptyDir = () => tempDir('skrymer-new-')
+/** The release this core ships in, which the wizard records beside the answers, for setup to name the starters a later release changes. */
+const RELEASE = `v${JSON.parse(readFileSync(new URL('../.claude-plugin/plugin.json', import.meta.url), 'utf8')).version}`
 /** A stand-in pack that builds the stack `web` from two steps. */
 const fake = { web: { title: 'Web', steps: ({ name }) => [{ name: 'Scaffold', run: ['true', name] }] } }
 /** A stand-in pack that asks which database, as Spring will. */
@@ -54,7 +56,7 @@ test('an answers file naming React plans its scaffold, then setup, the settings 
   // Then shadcn scaffolds first, and the workflow is set up, its settings written, its plugins installed, the answers recorded and the result committed last
   assert.ok(steps[0].run.some((arg) => arg.startsWith('shadcn@')))
   assert.deepEqual(steps.slice(-8).map(({ name }) => name), ['Make the git repository', 'Set up the workflow', 'Write .claude/settings.json', 'Install the plugins the settings enable', 'Record the answers', 'Stage the project', 'Commit', 'Name the branch main'])
-  assert.deepEqual(JSON.parse(steps.at(-4).content()), { name: 'shop', stacks: ['react'], github: 'no' })
+  assert.deepEqual(JSON.parse(steps.at(-4).content()), { name: 'shop', stacks: ['react'], github: 'no', release: RELEASE })
   assert.match(steps.at(-2).run.join(' '), /Start shop on the skrymer-ai workflow/)
   assert.deepEqual(steps.at(-1).run, ['git', 'branch', '--move', '--force', 'main'])
 })
