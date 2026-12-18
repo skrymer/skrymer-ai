@@ -199,6 +199,20 @@ export default {
   get openapiClient() {
     return { regenerate: ['pnpm', GENERATE_SCRIPT], output: (read) => clientOutput(read) }
   },
+  // The files the wizard writes from the starters under create/, by their path in the root, whichever
+  // variant it wrote, and the check form of the format group's commands below: the scaffold check runs
+  // each on the starters a fresh root holds, so none comes off what the format-on-edit hook would
+  // rewrite it to on an agent's first edit. A getter, as for openapiClient.
+  get starters() {
+    return {
+      files: [...new Set([...CREATE_FILES, ...API_STARTERS, ...STACK_STARTERS])],
+      check: [
+        ['pnpm', 'exec', 'prettier', '--check'],
+        // No warning either: --fix applies a fixable one, and the configs it doesn't cover, such as JSON, are ignored.
+        ['pnpm', 'exec', 'eslint', '--max-warnings', '0', '--no-warn-ignored'],
+      ],
+    }
+  },
   // After the check the client is compared with the commit. The pack's check has regenerated it; one
   // the project names may not, so then CI regenerates it first, and that check is guarded too.
   ciAfter: (root, read, { committed, ownCheck } = {}) =>

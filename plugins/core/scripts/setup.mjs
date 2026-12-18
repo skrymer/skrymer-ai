@@ -19,7 +19,8 @@
  * beside it that it can't run (`unsupportedVariants`), which an architecture ADR choosing one is
  * told by hand. Any pack may give its `dev` further `recipes`, each `{ name, doc, run }`, which the
  * justfile names after the root's recipe and `up` leaves out, and the runner its root's CI job runs
- * on (`ciRunsOn`), else ubuntu-latest, and its minutes (`ciTimeoutMinutes`), else 30.
+ * on (`ciRunsOn`), else ubuntu-latest, and its minutes (`ciTimeoutMinutes`, a number or a function
+ * of the root's read giving one or undefined), else 30.
  *
  * A pack may give a `release`, `{ runsOn, version, steps, artifacts }`: its root's build job in
  * `.github/workflows/skrymer-ai.release.yml`, which a `v*` tag (for a project in a folder, the
@@ -1434,7 +1435,7 @@ const jobId = ({ pack, root }) => (root ? `${pack}-${root.replace(/[^A-Za-z0-9_-
 
 /**
  * A root's CI job, on the runner its pack names (`ciRunsOn`, such as a desktop shell's pinned
- * Ubuntu), else ubuntu-latest, with the minutes it names (`ciTimeoutMinutes`), else 30: checkout
+ * Ubuntu), else ubuntu-latest, with the minutes it names for the root (`ciTimeoutMinutes`), else 30: checkout
  * (with what its pack adds to it), its pack's setup steps, its check, each command a step run in
  * the root, then its pack's steps after the check.
  */
@@ -1578,7 +1579,7 @@ async function plan(projectDir) {
       after: own(fragment?.ciAfter?.(root, read, { committed, ownCheck: Boolean(stack.own) })),
       checkout: fragment?.ciCheckout?.(read) ?? {},
       runsOn: fragment?.ciRunsOn,
-      timeout: fragment?.ciTimeoutMinutes,
+      timeout: typeof fragment?.ciTimeoutMinutes === 'function' ? fragment.ciTimeoutMinutes(read) : fragment?.ciTimeoutMinutes,
       release: release && { ...release, steps: [...uncached, ...install(chain?.ci({ cache: false }) ?? []), ...versionCheck(release.version, place.tagPrefix), ...own(release.steps)] },
     }
   })

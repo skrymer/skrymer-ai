@@ -9,7 +9,8 @@
  * `check` runs the whole Playwright suite, in the sign-off and in CI, so a change that breaks an
  * existing flow outside the issue's criteria is caught (ADR 0016); CI installs the browsers
  * first and keeps the HTML report of a failed run. Its commands are written for pnpm, and the
- * `node` toolchain runs them through the root's own package manager.
+ * `node` toolchain runs them through the root's own package manager. A root holding the react pack's
+ * `stack` project, which builds and runs the compose app, gets a longer job (`ciTimeoutMinutes`).
  */
 import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -17,10 +18,24 @@ import { fileURLToPath } from 'node:url'
 /** The walk-through's readiness probes, run from the root. */
 const READY = join(dirname(fileURLToPath(import.meta.url)), 'scripts', 'ready.mjs')
 
+/**
+ * The minutes of a job whose Playwright run brings up the react pack's `stack` project. Its run may
+ * take the config's 30-minute globalTimeout, and the checkout, the install and the browsers come
+ * before it, so 30 would let GitHub cancel the job first, which runs no `if: failure()` step and
+ * keeps no report (https://docs.github.com/en/actions/reference/workflows-and-actions/workflow-syntax#jobsjob_idtimeout-minutes).
+ * 45 leaves the steps around Playwright 15 minutes, as the desktop shell's job has 45.
+ */
+const STACK_JOB_MINUTES = 45
+
+/** The setup project of the react pack's `stack` Playwright project, which a root running the stack holds. */
+const STACK_SETUP = 'e2e/stack/stack.setup.ts'
+
 export default {
   detect: { files: ['playwright.config.ts', 'playwright.config.js', 'playwright.config.mjs'] },
   toolchain: 'node',
   check: [['pnpm', 'exec', 'playwright', 'test']],
+  // A root running the stack gets the minutes its limits need to fire before GitHub's; any other, the default 30.
+  ciTimeoutMinutes: (read) => (read(STACK_SETUP) === null ? undefined : STACK_JOB_MINUTES),
   ci: () => [
     // Browsers downloaded once per lockfile; the install then only adds the system packages.
     { uses: 'actions/cache', with: { path: '~/.cache/ms-playwright', key: "playwright-${{ runner.os }}-${{ hashFiles('**/pnpm-lock.yaml', '**/package-lock.json', '**/yarn.lock', '**/bun.lock*') }}" } },
