@@ -58,6 +58,8 @@ skrymer-ai ships in tagged releases, `v<version>`, with every plugin at that ver
 
 To move a project to a newer release, set that tag as the `ref` in `.claude/settings.json` and commit it. Claude Code re-fetches a declared marketplace whose source changed ([plugin loading](https://code.claude.com/docs/en/plugins/loading#plugins-and-marketplaces-that-arent-on-disk-at-session-start)), and the plugins update since their version differs (`claude plugin update core@skrymer-ai` does it at once). Then run `/core:setup`, which plans what the new release changes; a re-run after it plans nothing.
 
+The starter files the wizard wrote (template tests, specs, fixtures) are the project's, so setup never writes them. For a project the wizard made, setup instead names each starter file the new release changed, added or dropped since the release `.claude/skrymer-ai.answers.json` records, with the starter diff and whether the project has changed the file since. It plans the wizard's steps for the recorded answers at both releases, the older one cloned once from the marketplace's repository into the git dir. Applying moves the answers to the new release, as copier's update moves its `_commit`, so the next run names only a later release's changes; setting `release` back shows them again. A project the wizard made before it recorded the release is compared with the release its first commit pinned ([ADR 0047](docs/adr/0047-setup-names-the-starter-files-a-release-changed-from-the-wizards-plan-at-both-releases.md)).
+
 ## Project config
 
 ```js

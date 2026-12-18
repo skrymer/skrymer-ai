@@ -4779,3 +4779,146 @@ test('a frontend whose MSW handlers are no longer generated, holding the copy se
   assert.ok(checked.stdout.split('\n').includes(`- web/eslint/msw-bans.mjs: ${steps[0].todo}`), checked.stdout)
   assert.equal(changeTo(plan, 'web/eslint/msw-bans.mjs'), undefined)
 })
+
+/** A stand-in pack the wizard builds `tiny` from, whose starters are this release's. */
+const TINY_PACK = `export default {
+  detect: { files: ['tiny.txt'] },
+  create: {
+    title: 'Tiny',
+    steps: ({ name }) => [
+      { name: 'Write notes.txt', write: 'notes.txt', content: () => 'new for ' + name + '\\n' },
+      { name: 'Write edited.txt', write: 'edited.txt', content: () => 'new\\n' },
+      { name: 'Write same.txt', write: 'same.txt', content: () => 'same\\n' },
+      { name: 'Write added.txt', write: 'added.txt', content: () => 'added\\n' },
+    ],
+  },
+}
+`
+
+/** The marketplace's repository at the older release [tag], whose stand-in wizard writes the tiny stack's starters as they were. */
+function olderRelease(tag) {
+  const repo = tempDir('setup-release-')
+  const wizard = `export async function creators() { return { tiny: {} } }
+export function readAnswers(text) { return JSON.parse(text) }
+export function plan(dir, { name }) {
+  return [['notes.txt', 'old for ' + name + '\\n'], ['edited.txt', 'old\\n'], ['same.txt', 'same\\n'], ['dropped.txt', 'dropped\\n']].map(([path, content]) => ({ name: 'Write ' + path, write: path, content: () => content }))
+}
+`
+  mkdirSync(join(repo, 'plugins', 'core', 'scripts'), { recursive: true })
+  writeFileSync(join(repo, 'plugins', 'core', 'scripts', 'new.mjs'), wizard)
+  git(repo, 'init', '-q', '-b', 'main')
+  git(repo, 'add', '-A')
+  git(repo, 'commit', '-qm', 'Release')
+  git(repo, 'tag', tag)
+  return repo
+}
+
+/**
+ * A project the wizard made for the tiny stack, its [answers] recorded, its marketplace at [url]
+ * pinned to [ref] when given, holding [files], all in the wizard's one commit.
+ */
+function wizardProject(answers, url, files = {}, ref) {
+  const repo = fixtureRepo({
+    '.claude/skrymer-ai.answers.json': `${JSON.stringify({ name: 'shop', stacks: ['tiny'], github: 'no', ...answers }, null, 2)}\n`,
+    '.claude/settings.json': `${JSON.stringify({ extraKnownMarketplaces: { 'skrymer-ai': { source: { source: 'git', url, ...(ref && { ref }) } } } }, null, 2)}\n`,
+    ...files,
+  })
+  git(repo, 'init', '-q', '-b', 'main')
+  git(repo, 'add', '-A')
+  git(repo, 'commit', '-qm', 'Start shop on the skrymer-ai workflow')
+  return repo
+}
+
+/** The files the older release's wizard wrote, as a project holds them: notes.txt untouched, edited.txt and same.txt edited, dropped.txt kept. */
+const OLDER_STARTERS = { 'notes.txt': 'old for shop\n', 'edited.txt': 'old, and mine\n', 'same.txt': 'same, and mine\n', 'dropped.txt': 'dropped\n' }
+
+/** Runs the planner at [script] in [repo] with [args], on the tests' machine. */
+const runWith = (script, repo, ...args) => spawnSync('node', [script, ...args], { cwd: repo, encoding: 'utf8', env: { ...process.env, PATH: WITH_TOOLS } })
+
+test('a project the wizard made at an older release is told each starter file this release changed, with the starter diff, and its answers move to this release', () => {
+  // Given a project made at v0.0.1, the marketplace's repository holding that release
+  const script = setupWith({ tiny: TINY_PACK })
+  const repo = wizardProject({ release: 'v0.0.1' }, olderRelease('v0.0.1'), OLDER_STARTERS)
+
+  // When the planner plans, as JSON and for a person, and checks
+  const plan = planWith(script, repo)
+  const shown = runWith(script, repo, 'plan').stdout
+  const checked = runWith(script, repo, 'check')
+
+  // Then each starter the release changed, added or dropped is a step by hand saying how the project holds it, and the one it left alone is not
+  const todo = (path) => plan.hand.find((step) => step.path === path)?.todo
+  assert.equal(todo('notes.txt'), `the wizard wrote it from v0.0.1's starter, which ${RELEASE} changed, and the project hasn't changed it: replace it with ${RELEASE}'s, as the starter diff shows.`)
+  assert.equal(todo('edited.txt'), `the wizard wrote it from v0.0.1's starter, which ${RELEASE} changed, and the project has changed it since: apply the starter diff by hand, keeping the project's own changes.`)
+  assert.equal(todo('added.txt'), `${RELEASE}'s wizard writes this starter, which v0.0.1's didn't: add it as the starter diff shows, unless the project has no use for it.`)
+  assert.equal(todo('dropped.txt'), `${RELEASE}'s wizard no longer writes this v0.0.1 starter, which moved or went: delete it, unless the project still uses it.`)
+  assert.equal(todo('same.txt'), undefined)
+  // Then the plan carries both releases' content, and shows the starter diffs after the file changes
+  assert.equal(plan.starters.since, 'v0.0.1')
+  assert.deepEqual(plan.starters.files.find(({ path }) => path === 'notes.txt'), { path: 'notes.txt', change: 'changed', state: 'untouched', before: 'old for shop\n', after: 'new for shop\n' })
+  assert.ok(shown.includes(`Starter changes since v0.0.1, from the wizard's plan for this project's answers at v0.0.1 and at ${RELEASE}:\n`), shown)
+  assert.match(shown, /--- a\/notes\.txt\n\+\+\+ b\/notes\.txt\n@@ [^\n]+\n-old for shop\n\+new for shop\n/)
+  // Then the answers record this release, so the next run names only what a later release changes
+  assert.equal(JSON.parse(changeTo(plan, '.claude/skrymer-ai.answers.json').after).release, RELEASE)
+  // Then check reports each as drift
+  assert.equal(checked.status, 1)
+  assert.ok(checked.stdout.split('\n').includes(`- notes.txt: ${todo('notes.txt')}`), checked.stdout)
+})
+
+test("a project the wizard made before it recorded its release is told the starters changed since the release its first commit's settings pinned", () => {
+  // Given a project whose answers record no release, its wizard commit pinning v0.0.1
+  const script = setupWith({ tiny: TINY_PACK })
+  const url = olderRelease('v0.0.1')
+  const repo = wizardProject({}, url, OLDER_STARTERS, 'v0.0.1')
+
+  // When the planner plans
+  const plan = planWith(script, repo)
+
+  // Then the starters are compared with v0.0.1's, and the answers start recording the release
+  assert.equal(plan.starters.since, 'v0.0.1')
+  assert.ok(plan.hand.some(({ path }) => path === 'notes.txt'), JSON.stringify(plan.hand))
+  assert.equal(JSON.parse(changeTo(plan, '.claude/skrymer-ai.answers.json').after).release, RELEASE)
+})
+
+test('a project the wizard made at this release is told no starter changes, and its answers stay as they are', () => {
+  // Given a project made at this release, whose marketplace can't be reached
+  const script = setupWith({ tiny: TINY_PACK })
+  const repo = wizardProject({ release: RELEASE }, join(tempDir('setup-nowhere-'), 'missing'))
+
+  // When the planner plans
+  const plan = planWith(script, repo)
+
+  // Then nothing is fetched or compared, and the answers file is not touched
+  assert.equal(plan.starters, null)
+  assert.equal(changeTo(plan, '.claude/skrymer-ai.answers.json'), undefined)
+  assert.ok(!plan.hand.some(({ path }) => path === '.claude/skrymer-ai.answers.json'), JSON.stringify(plan.hand))
+})
+
+test("an older release setup can't fetch is named by hand with why, and the answers keep their release for the next run", () => {
+  // Given a project made at v0.0.1 whose marketplace's repository lacks that tag
+  const script = setupWith({ tiny: TINY_PACK })
+  const url = olderRelease('v0.0.2')
+  const repo = wizardProject({ release: 'v0.0.1' }, url, OLDER_STARTERS)
+
+  // When the planner plans
+  const plan = planWith(script, repo)
+
+  // Then a step by hand at the answers says why no starter is named, and the release stays
+  const step = plan.hand.find(({ path }) => path === '.claude/skrymer-ai.answers.json')
+  assert.ok(step?.todo.startsWith(`setup can't name the starter files changed since v0.0.1: can't fetch v0.0.1 from ${url} (`), step?.todo)
+  assert.ok(step.todo.endsWith('). Run /core:setup again once it can.'), step.todo)
+  assert.equal(changeTo(plan, '.claude/skrymer-ai.answers.json'), undefined)
+})
+
+test('answers that record no release, in a project git knows no release of, are named by hand to record the one the wizard ran at', () => {
+  // Given a project whose answers record no release and whose first commit pinned none
+  const script = setupWith({ tiny: TINY_PACK })
+  const repo = wizardProject({}, olderRelease('v0.0.1'), OLDER_STARTERS)
+
+  // When the planner plans
+  const plan = planWith(script, repo)
+
+  // Then a step by hand asks for the release, and the answers are left as they are
+  const step = plan.hand.find(({ path }) => path === '.claude/skrymer-ai.answers.json')
+  assert.equal(step?.todo, `records no release, and git can't tell which made the project, so setup can't name the starter files changed since: add "release" with the tag the wizard ran at, such as "v0.4.0", then run /core:setup again.`)
+  assert.equal(changeTo(plan, '.claude/skrymer-ai.answers.json'), undefined)
+})
