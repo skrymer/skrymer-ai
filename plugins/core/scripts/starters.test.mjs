@@ -182,19 +182,54 @@ test('recordedRelease infers nothing in a shallow clone, whose oldest commit may
   assert.deepEqual(release, { release: null, why: 'shallow' })
 })
 
-test("recordedRelease infers no release equal to setup's own, which a squashed history or a pin bumped with the answers shows", () => {
-  // Given a project whose only commit adds the answers with the settings pinned to this release
+/** A project whose only commit adds answers that record no release, with the settings pinned to [ref]. */
+function squashedProject(ref) {
   const dir = tempDir('starters-squashed-')
-  writeFiles(dir, { '.claude/settings.json': pinned(RELEASE), [ANSWERS_PATH]: '{ "name": "shop" }\n' })
+  writeFiles(dir, { '.claude/settings.json': pinned(ref), [ANSWERS_PATH]: '{ "name": "shop" }\n' })
   git(dir, 'init', '-q', '-b', 'main')
   git(dir, 'add', '-A')
   git(dir, 'commit', '-qm', 'Start shop')
+  return dir
+}
+
+test("recordedRelease infers no release equal to setup's own, which a squashed history or a pin bumped with the answers shows", () => {
+  // Given a project whose only commit adds the answers with the settings pinned to this release
+  const dir = squashedProject(RELEASE)
 
   // When the recorded release is read from answers that record none
   const release = recordedRelease(dir, { name: 'shop' })
 
   // Then there is none, for the pin at this release
-  assert.deepEqual(release, { release: null, why: 'current' })
+  assert.deepEqual(release, { release: null, why: 'pinned', pin: RELEASE })
+})
+
+test('recordedRelease infers no release whose wizard records it, as every one from v0.6.0 does, older or newer than setup', () => {
+  // Given projects whose only commit pins v0.6.0, the first wizard to record its release, or a release newer than setup's
+  const [first, newer] = ['v0.6.0', 'v99.0.0'].map(squashedProject)
+
+  // When the recorded release is read from answers that record none
+  const releases = [first, newer].map((dir) => recordedRelease(dir, { name: 'shop' }))
+
+  // Then there is none, for a pin no wizard commit of these answers could hold
+  assert.deepEqual(releases, [
+    { release: null, why: 'pinned', pin: 'v0.6.0' },
+    { release: null, why: 'pinned', pin: 'v99.0.0' },
+  ])
+})
+
+test('recordedRelease in a shallow clone whose answers were never committed says git knows none, not the shallow clone', () => {
+  // Given a shallow clone holding an answers file no commit added
+  const origin = legacyProject('v0.4.0')
+  git(origin, 'rm', '-q', '--cached', ANSWERS_PATH)
+  git(origin, 'commit', '-qm', 'Untrack the answers')
+  const clone = shallowClone(origin)
+  writeFiles(clone, { [ANSWERS_PATH]: '{ "name": "shop" }\n' })
+
+  // When the recorded release is read from answers that record none
+  const release = recordedRelease(clone, { name: 'shop' })
+
+  // Then there is none, and fetching the whole history is no fix to offer
+  assert.deepEqual(release, { release: null })
 })
 
 test('recordedRelease is null when neither the answers nor git name a release', () => {
