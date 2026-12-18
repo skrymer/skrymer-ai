@@ -40,6 +40,10 @@ and never write the results file or a verdict table in place of `record` and `ch
    [references/driving.md](references/driving.md) says: one session per target, by ref, shims
    labelled, and the evidence read before you navigate away.
 6. **Seed over the API** (`verify.mjs api`), not through the UI, unless the setup is the AC.
+   Where the project's real-stack specs have fixture factories (such as the `stack` project's
+   `e2e/stack/support/`), build each `--data` body as those factories build it, typed by the
+   generated client's types, with keys unique to the walk. Never seed through a test-only
+   endpoint or straight into the database (ADR 0045).
 7. **Walk each visible AC at every target.** Per AC and target:
    - Drive the golden path, then **probe the inputs, then the states**
      ([references/probing.md](references/probing.md)). A probe that breaks fails the AC.

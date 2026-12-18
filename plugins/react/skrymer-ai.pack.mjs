@@ -41,6 +41,15 @@
  * its tests answering through the generated MSW handlers (`create/api/`). A root generating those
  * handlers gets web-e2e's MSW lint preset, `copies` naming the file setup copies in, and its ESLint
  * config spreads it with `generatedHandlers: true`: the wizard writes that, setup names it (ADR 0044).
+ * Beside a backend compose runs (a document with no host of its own), the wizard also writes the
+ * `stack` Playwright project (`create/stack/`): setup and teardown projects bring the compose app
+ * up under its production overlay on fresh volumes, on a loopback port and a compose project of the
+ * checkout's own, one run at a time, and take it down with them, keeping its logs; its specs, a smoke
+ * test and a journey through the generated client, seed through the public API with `request`
+ * fixtures typed by the generated types (ADR 0045). The mocked project ignores their folder, and the
+ * stack projects run only in CI, the sign-off (SKRYMER_AI_SIGN_OFF) and `pnpm test:e2e:stack`.
+ * Every scaffolded root's ESLint config lets the fixtures under `e2e/` call Playwright's `use()`,
+ * which React's hooks rule would take for React's.
  */
 import { readFileSync, readdirSync } from 'node:fs'
 import { join, posix, relative } from 'node:path'
@@ -601,6 +610,25 @@ export function withMswBans(text) {
   return crlf ? wired.replace(/\n/g, '\r\n') : wired
 }
 
+/** The flat-config entry that turns React's rules of hooks off for the Playwright specs, whose fixtures hand their value to `use()`, which the rule takes for React's hook. */
+const E2E_HOOKS_OFF = "{ files: ['e2e/**'], rules: { 'react-hooks/rules-of-hooks': 'off' } }"
+
+/**
+ * [text], shadcn's eslint.config.js, with E2E_HOOKS_OFF as its array's last entry, so a fixture
+ * written as Playwright's docs write it (`async ({ request }, use) => { await use(...) }`) lints.
+ * The MSW preset, spread later, stays last.
+ */
+export function withE2eHooksOff(text) {
+  if (text.includes(E2E_HOOKS_OFF)) return text
+  const bare = withoutStrings(withoutComments(text))
+  const close = bare.lastIndexOf(']')
+  if (!/^\s*export default\b/m.test(bare) || close < 0 || !/^\s*\)?\s*;?\s*$/.test(bare.slice(close + 1))) {
+    throw new Error(`eslint.config.js's default export ends in no array to add ${E2E_HOOKS_OFF} to`)
+  }
+  const cut = bare.slice(0, close).trimEnd().length
+  return `${text.slice(0, cut)}${/[,[]$/.test(bare.slice(0, cut)) ? '' : ','}\n  ${E2E_HOOKS_OFF},${text.slice(cut)}`
+}
+
 /** The check's step regenerating the API client at [path] with [regenerate], compared as any regeneration is (ADR 0040), by core's [regenerationStep]. */
 const clientRegenerated = (regenerationStep, path, regenerate) =>
   regenerationStep({
@@ -906,11 +934,30 @@ export const apiStarterFiles = (dir) =>
  */
 const API_STARTERS = apiStarterFiles(fileURLToPath(new URL('create/api/', import.meta.url)))
 
-/** The starter file at [path] for a frontend given [api]: the API variant beside a backend's document, the base one otherwise. */
-const starterFor = (path, api) => starter(api?.document && API_STARTERS.includes(path) ? `api/${path}` : path)
+/**
+ * The starter files a frontend beside a backend that compose runs gets on top of the API ones: every
+ * file under `create/stack/`, each in place of the starter at the same path. They add Playwright's
+ * `stack` project beside the mocked one, for happy paths and smoke tests against the real backend: a
+ * setup project that builds the roots' images and brings the app up under the production overlay, in
+ * a compose project of the checkout's own whose volumes the teardown project removes after keeping
+ * its logs, so each run starts on a fresh database; fixtures that reach the API through `request`, typed by the generated types; and a
+ * smoke test and a journey through the starter screen. A backend given its own host, as a desktop
+ * app's is, runs in no compose stack, so its frontend gets none of them.
+ */
+const STACK_STARTERS = apiStarterFiles(fileURLToPath(new URL('create/stack/', import.meta.url)))
+
+/** Whether a frontend given [api] sits beside a backend compose runs, which commits its document: one given no host of its own. */
+const besideStack = (api) => Boolean(api?.document && !api.host)
+
+/** The starter file at [path] for a frontend given [api]: the stack variant beside a backend compose runs, else the API variant beside a backend's document, else the base one. */
+const starterFor = (path, api) =>
+  starter(besideStack(api) && STACK_STARTERS.includes(path) ? `stack/${path}` : api?.document && API_STARTERS.includes(path) ? `api/${path}` : path)
 
 /** The API starters with no base starter at their path, written besides. */
 const apiOnlyFiles = () => API_STARTERS.filter((path) => !CREATE_FILES.includes(path))
+
+/** The stack starters with no base or API starter at their path, written besides. */
+const stackOnlyFiles = () => STACK_STARTERS.filter((path) => !CREATE_FILES.includes(path) && !API_STARTERS.includes(path))
 
 /** [text], shadcn's App.tsx, showing the starter screen's greeting under the heading, imported from the feature's index. */
 export function withStarterScreen(text) {
@@ -957,11 +1004,14 @@ function createSteps(name, api) {
     },
     { name: 'Install Playwright’s browser', run: ['pnpm', 'exec', 'playwright', 'install', 'chromium'] },
     ...CREATE_FILES.map((path) => ({ name: `Write ${path}`, write: path, content: () => (path === 'vite.config.ts' && api ? withApiProxy(starter(path), api) : starterFor(path, api)) })),
-    ...(api?.document ? apiOnlyFiles().map((path) => ({ name: `Write ${path}`, write: path, content: () => starter(`api/${path}`) })) : []),
+    ...(api?.document ? apiOnlyFiles().map((path) => ({ name: `Write ${path}`, write: path, content: () => starterFor(path, api) })) : []),
+    ...(besideStack(api) ? stackOnlyFiles().map((path) => ({ name: `Write ${path}`, write: path, content: () => starter(`stack/${path}`) })) : []),
     { name: 'Give the app’s tests their types', edit: 'tsconfig.app.json', change: withTestTypes },
     { name: 'Typecheck the tests in the build', edit: 'tsconfig.json', change: withTestProject },
     { name: 'Add the test scripts', edit: 'package.json', change: withTestScripts },
+    ...(besideStack(api) ? [{ name: 'Add the script that runs the stack specs', edit: 'package.json', change: withStackScript }] : []),
     { name: 'Ignore the test reports', edit: '.gitignore', change: (text) => `${text.trimEnd()}\n${CREATE_IGNORED.join('\n')}\n` },
+    { name: 'Let the Playwright fixtures under e2e/ call use()', edit: 'eslint.config.js', change: withE2eHooksOff },
     { name: 'Pause theme transitions through a class the CSP allows', edit: 'src/components/theme-provider.tsx', change: withThemeSwitchingClass },
     { name: 'Style the class that pauses theme transitions', edit: 'src/index.css', change: withThemeSwitchingRule },
     ...(api?.document ? apiClientCreateSteps(api.document) : []),
@@ -1241,6 +1291,13 @@ export function withTestProject(text) {
   const config = JSON.parse(text)
   config.references = [...(config.references ?? []), { path: './tsconfig.test.json' }]
   return `${JSON.stringify(config, null, 2)}\n`
+}
+
+/** [text], package.json, with `test:e2e:stack`, which runs the stack project and its setup and teardown alone; the config leaves them out of a run without STACK, CI or the sign-off. */
+export function withStackScript(text) {
+  const pkg = JSON.parse(text)
+  pkg.scripts = { ...pkg.scripts, 'test:e2e:stack': 'STACK=1 playwright test --project=stack' }
+  return `${JSON.stringify(pkg, null, 2)}\n`
 }
 
 /** [text], package.json, with the `test` script the pack's check runs and `test:e2e`. */
