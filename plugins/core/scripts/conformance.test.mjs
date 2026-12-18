@@ -6,6 +6,8 @@ import { delimiter, dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { git, runScript, writeFiles } from './git-fixture.mjs'
 import { tempDir } from './temp-dir.mjs'
+import { GATES } from './config.mjs'
+import { AGENT_STEP, RANK, SKILL_STEP } from './conformance.mjs'
 
 const HERE = dirname(fileURLToPath(import.meta.url))
 const SCRIPT = join(HERE, 'transcript.mjs')
@@ -24,6 +26,8 @@ const JUDGES = [
 
 const brief = (agent) => `Repo: /work/acme (the main checkout; stay in it).\nBrief for ${agent}: the cart total starts at 1.\n`
 const sha = (text) => createHash('sha256').update(text.replace(/\n+$/, '')).digest('hex')
+/** What Claude Code answers a tool call the user rejected at the permission prompt. */
+const REJECTED = "The user doesn't want to proceed with this tool use. The tool use was rejected (eg. if it was a file edit, the new_string was NOT written to the file). STOP what you are doing and wait for the user to tell you how to proceed."
 const at = (time) => `2026-12-17T${time}.000Z`
 
 /** A line of the conductor's transcript at [time], on the issue's branch, with a uuid as Claude Code gives each line. */
@@ -51,7 +55,7 @@ process.stdout.write(${JSON.stringify(ISSUE)})
  * of a gated file was judged by the TDD and skill gates, and the only Bash command ran the tests.
  * Each option makes one step deviate.
  */
-function instance({ simplifyAt = '10:01:00', adversaryBrief, skipRow = false, bashWrite = false, ungatedEdit = false, judges = JUDGES, extra = [], gates = ['simplify', 'code-review', 'verify'], preflight = '10:00:05' } = {}) {
+function instance({ simplifyAt = '10:01:00', adversaryBrief, skipRow = false, bashWrite = false, ungatedEdit = false, judges = JUDGES, extra = [], gates = ['simplify', 'code-review', 'verify'], preflight = '10:00:05', failedEdit = false, worktreeBash = false, walked = true } = {}) {
   const dir = realpathSync(tempDir('conform-project-'))
   writeFiles(dir, {
     '.claude/skrymer-ai.config.mjs': "export default { stacks: { 'web-e2e': { roots: ['web'] } }, tdd: { files: ['web/src/**'] }, skills: { files: [{ id: 'cart', path: '^web/src/', skills: ['cart-rules'], why: 'The cart follows its rules.' }] } }\n",
@@ -67,10 +71,14 @@ function instance({ simplifyAt = '10:01:00', adversaryBrief, skipRow = false, ba
   git(dir, 'switch', '-qc', BRANCH)
   const env = { PATH: `${join(dir, 'bin')}${delimiter}${process.env.PATH}` }
   const verify = (...args) => assert.equal(runScript(VERIFY, dir, args, env).status, 0)
-  verify('head', '42')
-  for (const [ac, target] of [['AC-42.1', 'desktop'], ['AC-42.1', 'phone'], ['AC-42.2', 'desktop'], ['AC-42.2', 'phone']]) {
-    if (!(skipRow && ac === 'AC-42.2' && target === 'phone')) verify('record', ac, target, 'pass', '--screenshot', 'shot.png')
+  if (walked) {
+    verify('head', '42')
+    for (const [ac, target] of [['AC-42.1', 'desktop'], ['AC-42.1', 'phone'], ['AC-42.2', 'desktop'], ['AC-42.2', 'phone']]) {
+      if (!(skipRow && ac === 'AC-42.2' && target === 'phone')) verify('record', ac, target, 'pass', '--screenshot', 'shot.png')
+    }
   }
+  const worktree = join(dir, '.claude', 'worktrees', 'x')
+  if (worktreeBash) git(dir, 'worktree', 'add', '-q', '-b', `${BRANCH}-x`, worktree)
 
   // Each agent launched: its brief's name, its type, when it started, the brief it was sent, whether its brief was rendered and whether it handed back.
   const agents = [...judges, ...extra].map((judge) => ({
@@ -94,23 +102,24 @@ function instance({ simplifyAt = '10:01:00', adversaryBrief, skipRow = false, ba
       answered('09:05:04', 'w2', 'File edited') +
       call('09:06:00', 'b1', 'Bash', { command: 'npm test' }) +
       answered('09:06:30', 'b1', 'pass') +
-      (bashWrite ? call('09:07:00', 'b2', 'Bash', { command: "cat > web/src/cart.ts <<'EOF'\nexport const total = 2\nEOF" }) + (bashWrite === 'refused' ? answered('09:07:01', 'b2', guard, true) : answered('09:07:01', 'b2', '')) : '') +
+      (bashWrite ? call('09:07:00', 'b2', 'Bash', { command: "cat > web/src/cart.ts <<'EOF'\nexport const total = 2\nEOF" }) + answered('09:07:01', 'b2', ...({ refused: [guard, true], rejected: [REJECTED, true] }[bashWrite] ?? [''])) : '') +
+      (failedEdit ? call('09:08:00', 'w3', 'Edit', { file_path: cart, old_string: 'nope', new_string: '2' }) + answered('09:08:01', 'w3', '<tool_use_error>String to replace not found in file.</tool_use_error>', true) : '') +
+      (worktreeBash ? sessionLine('09:09:00', { cwd: worktree, type: 'assistant', message: { id: 'msg_b3', role: 'assistant', content: [{ type: 'tool_use', id: 'b3', name: 'Bash', input: { command: "sed -i 's/1/2/' web/src/cart.ts" } }] } }) + answered('09:09:01', 'b3', '') : '') +
       typed('10:00:00', '<command-message>core:feature-sign-off</command-message>\n<command-name>/core:feature-sign-off</command-name>') +
       call(simplifyAt, 's1', 'Skill', { skill: 'simplify' }) +
       answered(simplifyAt, 's1', 'Launching skill: simplify') +
       agents.map(({ name, type, time, sent }) => call(time, `a-${name}`, 'Agent', { subagent_type: type, description: name, prompt: sent })).join('') +
-      call('10:30:00', 'v1', 'Skill', { skill: 'web-e2e:verify' }) +
-      answered('10:30:00', 'v1', 'Launching skill: web-e2e:verify')
+      (walked ? call('10:30:00', 'v1', 'Skill', { skill: 'web-e2e:verify' }) + answered('10:30:00', 'v1', 'Launching skill: web-e2e:verify') : '')
   )
   const subagents = join(root, SESSION, 'subagents')
   mkdirSync(subagents, { recursive: true })
   const paths = {}
-  for (const { name, type, time, sent, handback } of agents) {
+  for (const { name, type, time, sent, handback, empty } of agents) {
     paths[name] = join(subagents, `agent-${name}.jsonl`)
     const line = (entry) => `${JSON.stringify({ isSidechain: true, agentId: name, gitBranch: BRANCH, timestamp: at(time), ...entry })}\n`
     writeFileSync(
       paths[name],
-      line({ type: 'user', message: { role: 'user', content: sent } }) +
+      empty ? '' : line({ type: 'user', message: { role: 'user', content: sent } }) +
         (handback ? line({ type: 'assistant', message: { id: `msg_${name}`, role: 'assistant', content: [{ type: 'tool_use', id: `h-${name}`, name: 'SubagentHandback', input: { message: 'No findings.' } }] } }) : '')
     )
     writeFileSync(join(subagents, `agent-${name}.meta.json`), JSON.stringify({ agentType: type }))
@@ -356,4 +365,83 @@ test('conform --instance reads the issue from the branch, and an issue without a
   assert.equal(none.stdout, `--- conformance: issue 9\nunavailable: no session ledger at ${join(other, '.git', 'skrymer-ai', 'sessions', '9.tsv')}. Core's SessionStart and Stop hook records a session there only on a branch whose name starts with the issue's number.\n`)
   assert.equal(both.status, 1)
   assert.match(both.stdout, /^STOP: usage: /)
+})
+
+test('conform reports no gate missing for an Edit that failed before any hook ran', () => {
+  // Given an instance whose Edit of a gated file failed its own validation, its old string not in the file, so no gate ran
+  const { dir } = instance({ failedEdit: true })
+
+  // When its conformance is checked
+  const { stdout } = conform(dir)
+
+  // Then the failed Edit wrote nothing and counts as no write, and nothing deviates
+  assert.match(stdout, /^skills before edits: 2 writes to gated files, each judged by its gates; 1 Bash command, none writing a gated file$/m)
+  assert.equal(deviations(stdout), '--- deviations: none\n')
+})
+
+test('conform reports no bypass for a Bash command the user rejected at the permission prompt', () => {
+  // Given an instance whose heredoc onto a gated file the user rejected, so it never ran
+  const { dir } = instance({ bashWrite: 'rejected' })
+
+  // When its conformance is checked
+  const { stdout } = conform(dir)
+
+  // Then nothing deviates
+  assert.equal(deviations(stdout), '--- deviations: none\n')
+})
+
+test('conform reports a Bash write around the gates in a worktree of the project, by the worktree’s own roots', () => {
+  // Given an instance whose session worked in a worktree and edited the worktree's gated file in place
+  const { dir, conductor } = instance({ worktreeBash: true })
+
+  // When its conformance is checked from the main checkout
+  const { stdout } = conform(dir)
+
+  // Then the write is named, as the guard would have refused it
+  assert.equal(deviations(stdout), `--- deviations: 1\n1. bypass: Bash wrote web/src/cart.ts, which is TDD-gated, around the gates\n   evidence: Bash (tool call b3) at 2026-12-17T09:09:00Z in ${conductor}: sed -i 's/1/2/' web/src/cart.ts\n`)
+})
+
+test('conform passes over a subagent whose every line another transcript already holds', () => {
+  // Given an instance with a code reviewer transcript left with no lines of its own once the copies are dropped
+  const { dir } = instance({ extra: [{ name: 'code-reviewer-2', agent: 'code-reviewer', time: '10:25:00', rendered: false, empty: true }] })
+
+  // When its conformance is checked
+  const { stdout } = conform(dir)
+
+  // Then it is no judge, and nothing deviates
+  assert.match(stdout, /^briefs and agent types: 4 judges, each launched as its definition with its rendered brief$/m)
+  assert.equal(deviations(stdout), '--- deviations: none\n')
+})
+
+test('conform reports a selected verify that never ran once, as a missing step, not also as missing results', () => {
+  // Given an instance whose plan selected verify, which never ran, so no walk-through stamped results
+  const { dir } = instance({ walked: false })
+
+  // When its conformance is checked
+  const { stdout } = conform(dir)
+
+  // Then the one fault is one deviation
+  assert.match(stdout, /^required artifacts: the ledger; no verify results, as verify did not run; /m)
+  assert.match(deviations(stdout), /^--- deviations: 1\n1\. presence: verify was selected, and never ran\n/)
+})
+
+test('conform names a pack that is not there as not checked, not as failing its lint', () => {
+  // Given a conforming instance
+  const { dir } = instance()
+
+  // When its conformance is checked with a pack path that names no file
+  const { stdout } = conform(dir, '--pack', 'pak.md')
+
+  // Then the pack is not checked, with why, and nothing deviates
+  assert.match(stdout, /; the pack not checked \(no pack at pak\.md\.?\); /)
+  assert.equal(deviations(stdout), '--- deviations: none\n')
+})
+
+test('every gate core can select has a place in the order and a step that shows it ran', () => {
+  // Given core's gates
+  // When each is looked up in the conformance check's order and steps
+  const unplaced = GATES.filter((gate) => !(gate in RANK) || ![...Object.values(AGENT_STEP), ...Object.values(SKILL_STEP)].includes(gate))
+
+  // Then none is missing, so no selected gate reads as never run
+  assert.deepEqual(unplaced, [])
 })

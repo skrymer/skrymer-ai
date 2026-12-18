@@ -1,6 +1,6 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { mkdirSync, writeFileSync } from 'node:fs'
+import { mkdirSync, symlinkSync, writeFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { spawnSync } from 'node:child_process'
@@ -435,4 +435,21 @@ test('a shell write to a gated file inside a worktree of the project is denied',
 
   // Then each is denied
   assert.deepEqual([fromWorktree, throughCd, byPath], [true, true, true])
+})
+
+test('the guard still refuses when the plugin is reached through a symlinked path', () => {
+  // Given a project gating a Kotlin file, and the guard's scripts folder reached through a symlink
+  const project = acmeProject()
+  const link = join(tempDir('gated-write-guard-link-'), 'scripts')
+  symlinkSync(dirname(HOOK), link)
+
+  // When the hook runs from the symlinked path on an in-place edit of the gated file
+  const result = spawnSync('node', [join(link, 'gated-write-guard.mjs')], {
+    input: JSON.stringify({ hook_event_name: 'PreToolUse', tool_name: 'Bash', tool_input: { command: "sed -i '1d' acme-api/src/main/kotlin/Invoice.kt" }, cwd: project }),
+    env: { ...process.env, CLAUDE_PROJECT_DIR: project },
+    encoding: 'utf8',
+  })
+
+  // Then it refuses as it does from the real path
+  assert.match(result.stdout, /"permissionDecision":"deny"/)
 })

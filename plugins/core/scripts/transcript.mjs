@@ -157,10 +157,10 @@ function branchInstance(projectDir) {
 
 /**
  * Every session [issue]'s ledger records in the repo at [projectDir], in ledger order, each read
- * from its own transcripts: `entries`, every line of them; `kept`, the lines on the issue's branch
- * less any another transcript already holds; and `agents`, the subagents it launched while on the
- * issue, each with its type and its own lines less copies. `missing` names each transcript that is
- * gone, and a session with every one gone has no `entries`. `sessions` is null when the issue has
+ * from its own transcripts: `kept`, the lines on the issue's branch less any another transcript
+ * already holds; and `agents`, the subagents it launched while on the issue, each with its type
+ * and its own lines less copies. `missing` names each transcript that is gone, and a session with
+ * every one gone has neither `kept` nor `agents`. `sessions` is null when the issue has
  * no ledger. The instance summary and the conformance check both read an instance through it.
  */
 export function discover(projectDir, issue) {
@@ -195,7 +195,7 @@ export function discover(projectDir, issue) {
         return !branch || onIssue(branch)
       })
       .map(({ path, entries: lines }) => ({ path, type: agentTypeOf(path) ?? 'unknown (no meta file)', entries: fresh(lines) }))
-    return { ...session, entries, kept, agents }
+    return { ...session, kept, agents }
   })
   return { common, file, sessions }
 }
@@ -218,7 +218,7 @@ function instance(projectDir, issue) {
   const lines = []
   for (const session of sessions) {
     const { missing, kept } = session
-    if (!session.entries) {
+    if (!session.kept) {
       lines.push(`${session.id}: unavailable: no transcript at ${missing.join(', ')}${GONE}\n`)
       continue
     }
@@ -488,7 +488,7 @@ function subagentsOf(path) {
   return existsSync(dir) ? readdirSync(dir).filter((file) => file.endsWith('.jsonl')).sort().map((file) => join(dir, file)) : []
 }
 
-const firstTime = (entries) => Date.parse(entries.find((entry) => !Number.isNaN(Date.parse(entry.timestamp)))?.timestamp)
+export const firstTime = (entries) => Date.parse(entries.find((entry) => !Number.isNaN(Date.parse(entry.timestamp)))?.timestamp)
 
 /** The span from the first to the last timed user or assistant line of [entries]. */
 function spanOf(entries) {
@@ -497,7 +497,7 @@ function spanOf(entries) {
 }
 
 const total = (usage) => TOKEN_FIELDS.reduce((n, field) => n + (usage[field] ?? 0), 0)
-const iso = (ms) => new Date(ms).toISOString().replace(/\.\d{3}Z$/, 'Z')
+export const iso = (ms) => new Date(ms).toISOString().replace(/\.\d{3}Z$/, 'Z')
 
 /** [type] less its plugin prefix (`core:code-reviewer` is `code-reviewer`). */
 export const bare = (type) => type?.replace(/^[\w-]+:/, '')
@@ -513,12 +513,18 @@ function roundOf(name) {
   return labelled ? { gate: labelled[1], n: Number(labelled[2]) } : { gate: name, n: 1 }
 }
 
-/** The name each brief the renderer saved in the repo's git dir goes by, keyed by its text, or none outside a repo. */
-function briefNames(projectDir) {
+/** [path] under the git dir of the repo holding [projectDir], absolute, or null outside a repo. */
+export function gitPath(projectDir, path) {
   const top = spawnSync('git', ['rev-parse', '--show-toplevel'], { cwd: projectDir, encoding: 'utf8' })
-  const out = top.status === 0 && spawnSync('git', ['rev-parse', '--git-path', 'skrymer-ai/sign-off'], { cwd: top.stdout.trim(), encoding: 'utf8' })
-  if (!out || out.status !== 0) return new Map()
-  const dir = join(resolve(top.stdout.trim(), out.stdout.trim()), 'briefs')
+  const out = top.status === 0 && spawnSync('git', ['rev-parse', '--git-path', path], { cwd: top.stdout.trim(), encoding: 'utf8' })
+  return out && out.status === 0 ? resolve(top.stdout.trim(), out.stdout.trim()) : null
+}
+
+/** The name each brief the renderer saved in the repo's git dir goes by, keyed by its text less its final newlines, or none outside a repo. */
+export function briefNames(projectDir) {
+  const sign = gitPath(projectDir, 'skrymer-ai/sign-off')
+  if (!sign) return new Map()
+  const dir = join(sign, 'briefs')
   if (!existsSync(dir)) return new Map()
   return new Map(readdirSync(dir).filter((file) => file.endsWith('.txt')).map((file) => [readFileSync(join(dir, file), 'utf8').replace(/\n+$/, ''), file.replace(/\.txt$/, '')]))
 }
@@ -575,12 +581,16 @@ function readTranscript(path) {
   if (!existsSync(path)) throw new Stop(`no transcript at ${path}.`)
   const real = realpathSync(path)
   const entries = readEntries(real)
-  const first = entries.find((entry) => entry.type === 'user')
-  const content = first?.message?.content
-  const brief = typeof content === 'string' ? content : (content ?? []).filter((block) => block.type === 'text').map((block) => block.text).join('')
+  const brief = briefOf(entries)
   const uses = entries.flatMap(toolUses)
   const handbacks = uses.filter((block) => block.name === HANDBACK)
   return { path: real, agentType: agentTypeOf(real), brief, handbacks: handbacks.map((block) => block.input?.message ?? ''), calls: uses.map(callLine), entries }
+}
+
+/** The brief a subagent's [entries] open with: its first user message's text. */
+export function briefOf(entries) {
+  const content = entries.find((entry) => entry.type === 'user')?.message?.content
+  return typeof content === 'string' ? content : (content ?? []).filter((block) => block.type === 'text').map((block) => block.text).join('')
 }
 
 /** Every line of the session JSONL at [path] that parses. */

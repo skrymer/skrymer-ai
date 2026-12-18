@@ -31,14 +31,14 @@
  */
 
 import { spawnSync } from 'node:child_process'
-import { existsSync, readdirSync, readFileSync } from 'node:fs'
-import { dirname, join, resolve } from 'node:path'
+import { existsSync, readdirSync } from 'node:fs'
+import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { briefHash } from './brief.mjs'
 import { inside, isTddGated, loadConfig, loadConfigFor, requiredSkills } from './config.mjs'
 import { eventsFile, readEvents } from './events.mjs'
-import { offendingPaths } from './gated-write-guard.mjs'
-import { bare, discover, HANDBACK, signOffStart, toolResults, toolUses } from './transcript.mjs'
+import { gatedFor, offendingPaths } from './gated-write-guard.mjs'
+import { bare, briefNames, briefOf, discover, firstTime, gitPath, HANDBACK, iso, signOffStart, toolResults, toolUses } from './transcript.mjs'
 
 const HERE = dirname(fileURLToPath(import.meta.url))
 const PLUGIN_ROOT = join(HERE, '..')
@@ -46,8 +46,11 @@ const TEMPLATES = join(PLUGIN_ROOT, 'skills', 'feature-sign-off', 'briefs')
 const VERIFY = join(HERE, 'verify-result.mjs')
 const PACK_LINT = join(HERE, 'pack-lint.mjs')
 
-/** Each sign-off step's place in core's order; steps sharing a place may run in any order. */
-const RANK = {
+/**
+ * Each sign-off step's place in core's order; steps sharing a place may run in any order. Every
+ * gate in config's `GATES` has one, and a step below that shows it ran (a test holds them so).
+ */
+export const RANK = {
   preflight: 0,
   plan: 1,
   simplify: 2,
@@ -66,7 +69,7 @@ const RANK = {
 }
 
 /** The step each core agent's launch is. A blind arbiter settles a split whenever one arises, so it has no place. */
-const AGENT_STEP = {
+export const AGENT_STEP = {
   'mutant-triager': 'mutation',
   'code-reviewer': 'code-review',
   'design-reviewer': 'design-review',
@@ -83,7 +86,7 @@ const AGENT_STEP = {
 }
 
 /** The step a Skill call is, by the skill's name less its plugin. */
-const SKILL_STEP = { simplify: 'simplify', 'mutation-test': 'mutation', verify: 'verify' }
+export const SKILL_STEP = { simplify: 'simplify', 'mutation-test': 'mutation', verify: 'verify' }
 
 /** What runs in every sign-off whatever the project selects. */
 const FIXED = ['adversary', 'acceptance-ledger', 'resolutions', 'retro']
@@ -96,6 +99,9 @@ const GATE_WINDOW_MS = [-5_000, 300_000]
 
 const GATES = ['tdd-gate', 'skill-gate']
 
+/** A tool result saying the call never ran: refused by the gated-write guard, or rejected by the user at the permission prompt. */
+const NOT_RUN = /TDD-gated|doesn't want to proceed|tool use was rejected/
+
 /**
  * The conformance report of [issue]'s instance in the repo at [projectDir], as text, checking the
  * resolutions pack at [pack] when given.
@@ -104,18 +110,19 @@ export async function conform(projectDir, issue, { pack } = {}) {
   const head = `--- conformance: issue ${issue}\n`
   const { common, file, sessions } = discover(projectDir, issue)
   if (!sessions) return `${head}unavailable: no session ledger at ${file}. Core's SessionStart and Stop hook records a session there only on a branch whose name starts with the issue's number.\n`
-  const read = sessions.filter(({ entries }) => entries)
+  const read = sessions.filter(({ kept }) => kept)
   const log = eventsFile(common, issue)
   const events = readEvents(log)
   const start = signOffStart(projectDir, sessions)
   const gates = events.filter(({ type }) => type === 'sign-off-plan').at(-1)?.gates ?? null
-  const agents = read.flatMap((session) => session.agents.map((agent) => ({ ...agent, at: firstTime(agent.entries), brief: briefOf(agent.entries) })))
+  // A subagent left with no lines once another transcript's copies are dropped is that transcript's, and read there.
+  const agents = read.flatMap((session) => session.agents.filter(({ entries }) => entries.length).map((agent) => ({ ...agent, at: firstTime(agent.entries), brief: briefOf(agent.entries) })))
   const conductor = read.flatMap(({ kept }) => kept)
   const ctx = { projectDir, issue, common, log, events, start, gates, agents, conductor, pack }
 
   const order = orderAndPresence(ctx)
   const briefs = briefsAndTypes(ctx)
-  const artifacts = requiredArtifacts(ctx)
+  const artifacts = requiredArtifacts({ ...ctx, ran: order.ran })
   const edits = await skillsBeforeEdits(ctx)
   const deviations = [...order.deviations, ...briefs.deviations, ...artifacts.deviations, ...edits.deviations]
   return (
@@ -133,7 +140,7 @@ export async function conform(projectDir, issue, { pack } = {}) {
 
 /** Rule 1: the sign-off's steps ran, each no earlier than a step core orders before it. */
 function orderAndPresence({ events, start, gates, agents, conductor, log }) {
-  if (start === null) return { line: 'order and presence: not checked, since the sign-off never started\n', deviations: [] }
+  if (start === null) return { line: 'order and presence: not checked, since the sign-off never started\n', deviations: [], ran: new Set() }
   const seen = []
   for (const event of events) {
     const at = Date.parse(event.at)
@@ -164,14 +171,19 @@ function orderAndPresence({ events, start, gates, agents, conductor, log }) {
   }
   deviations.sort((a, b) => present.findIndex(({ evidence }) => evidence === a.evidence[0]) - present.findIndex(({ evidence }) => evidence === b.evidence[0]))
   const expected = [...new Set(['preflight', 'plan', ...(gates ?? []), ...FIXED])]
+  const unknown = expected.filter((step) => !(step in RANK))
   const pending = []
-  for (const step of expected.filter((step) => !first.has(step))) {
+  for (const step of expected.filter((step) => step in RANK && !first.has(step))) {
     if (AFTER.includes(step)) pending.push(step)
     else deviations.push(missing(step, { gates, start, log }))
   }
   return {
-    line: `order and presence: ${present.map(({ step }) => step).join(', ') || 'no step ran'}${deviations.some(({ rule }) => rule === 'order') ? '' : ", in core's order"}\n${pending.length ? `  pending: ${pending.join(', ')}, which runs after this check\n` : ''}`,
+    line:
+      `order and presence: ${present.map(({ step }) => step).join(', ') || 'no step ran'}${deviations.some(({ rule }) => rule === 'order') ? '' : ", in core's order"}\n` +
+      (pending.length ? `  pending: ${pending.join(', ')}, which runs after this check\n` : '') +
+      (unknown.length ? `  not checked: ${unknown.join(', ')}, which this check knows no step for\n` : ''),
     deviations,
+    ran: new Set(first.keys()),
   }
 }
 
@@ -189,7 +201,7 @@ function briefsAndTypes({ projectDir, events, start, agents }) {
   const templates = readdirSync(TEMPLATES).filter((file) => file.endsWith('.txt') && !file.startsWith('_')).map((file) => file.slice(0, -4))
   const rendered = new Map(templates.map((agent) => [agent, new Set()]))
   for (const { type, agent, sha256 } of events) if (type === 'brief' && rendered.has(agent) && sha256) rendered.get(agent).add(sha256)
-  for (const [name, text] of savedBriefs(projectDir)) {
+  for (const [text, name] of briefNames(projectDir)) {
     const agent = templates.filter((each) => name === each || name.startsWith(`${each}-`)).sort((a, b) => b.length - a.length)[0]
     if (agent) rendered.get(agent).add(briefHash(text))
   }
@@ -214,7 +226,7 @@ function briefsAndTypes({ projectDir, events, start, agents }) {
 }
 
 /** Rule 3: the ledger, the verify results, the pack and the retro's report exist and validate. */
-function requiredArtifacts({ projectDir, issue, gates, start, agents, pack }) {
+function requiredArtifacts({ projectDir, issue, gates, ran, agents, pack }) {
   const parts = ['the ledger']
   const deviations = []
   const verify = gitPath(projectDir, `skrymer-ai/verify/${issue}`)
@@ -223,26 +235,28 @@ function requiredArtifacts({ projectDir, issue, gates, start, agents, pack }) {
     const args = ['check', issue, ...(explore ? ['--explore'] : [])]
     const run = spawnSync('node', [VERIFY, ...args], { cwd: projectDir, encoding: 'utf8' })
     const lines = run.stdout.split('\n').filter(Boolean)
+    const evidence = lines.filter((line) => /MISSING|INCOMPLETE|^rows that match|^\s/.test(line))
     if (run.status === 0) parts.push(`the verify results (${lines.filter((line) => /every one with a result\.$/.test(line)).join(' ')})`)
     else if (lines[0]?.startsWith('STOP: ')) parts.push(`the verify results not checked (${lines[0].slice(6)})`)
+    else if (!evidence.length) parts.push(`the verify results not checked (verify-result.mjs ${args.join(' ')} failed: ${failure(run)})`)
     else {
       parts.push('the verify results incomplete')
-      deviations.push({
-        rule: 'artifact',
-        text: `the verify results of issue ${issue} are incomplete (verify-result.mjs ${args.join(' ')})`,
-        evidence: lines.filter((line) => /MISSING|INCOMPLETE|^rows that match|^\s/.test(line)),
-      })
+      deviations.push({ rule: 'artifact', text: `the verify results of issue ${issue} are incomplete (verify-result.mjs ${args.join(' ')})`, evidence })
     }
-  } else if (start !== null && gates?.includes('verify')) {
+  } else if (ran.has('verify')) {
+    // Verify selected but never run is the order and presence rule's deviation, so it is reported once.
     parts.push('no verify results')
     deviations.push({ rule: 'artifact', text: `verify was selected, and no walk-through stamped results for issue ${issue}`, evidence: [`no head in ${verify}`] })
   } else parts.push('no verify results, as verify did not run')
   if (pack) {
     const run = spawnSync('node', [PACK_LINT, pack], { cwd: projectDir, encoding: 'utf8' })
+    const lines = run.stdout.split('\n').filter(Boolean)
     if (run.status === 0) parts.push('the pack, lint clean')
+    else if (lines[0]?.startsWith('STOP: ')) parts.push(`the pack not checked (${lines[0].slice(6)})`)
+    else if (!lines.length) parts.push(`the pack not checked (pack-lint.mjs ${pack} failed: ${failure(run)})`)
     else {
       parts.push('the pack failing its lint')
-      deviations.push({ rule: 'artifact', text: `the resolutions pack fails its lint (pack-lint.mjs ${pack})`, evidence: run.stdout.split('\n').filter(Boolean) })
+      deviations.push({ rule: 'artifact', text: `the resolutions pack fails its lint (pack-lint.mjs ${pack})`, evidence: lines })
     }
   } else parts.push('the pack not checked (no --pack given)')
   const retros = agents.filter(({ type }) => core(type) === 'retro-miner')
@@ -261,7 +275,7 @@ async function skillsBeforeEdits({ projectDir, events, agents, conductor }) {
   if (errors) return { line: `skills before edits: not checked, since the project config has errors: ${errors[0]}\n`, deviations: [] }
   if (!config) return { line: 'skills before edits: not checked, since the project has no skrymer-ai config\n', deviations: [] }
   const entries = [...conductor, ...agents.flatMap(({ entries }) => entries)]
-  const results = new Map(entries.flatMap(toolResults).map((block) => [block.tool_use_id, block]))
+  const results = new Map(entries.flatMap((entry) => toolResults(entry).map((block) => [block.tool_use_id, { ...block, at: Date.parse(entry.timestamp) }])))
   const decisions = events.filter(({ type, gate }) => type === 'gate' && GATES.includes(gate)).map((event) => ({ ...event, ms: Date.parse(event.at) })).sort((a, b) => a.ms - b.ms)
   const used = new Set()
   const configs = new Map()
@@ -284,6 +298,15 @@ async function skillsBeforeEdits({ projectDir, events, agents, conductor }) {
         ...(relative !== null && requiredSkills(own.skills.files, [relative]).length ? ['skill-gate'] : []),
       ]
       if (!needed.length) continue
+      const result = results.get(block.id)
+      if (result?.is_error) {
+        // A call that failed wrote nothing: before the hooks ran (its own validation), with no decision, or refused by a gate, whose decision is its.
+        for (const gate of needed) {
+          const decision = decisions.find((event) => !used.has(event) && event.gate === gate && event.file === file && event.ms - at >= GATE_WINDOW_MS[0] && event.ms <= result.at)
+          if (decision) used.add(decision)
+        }
+        continue
+      }
       writes++
       for (const gate of needed) {
         const decision = decisions.find((event) => !used.has(event) && event.gate === gate && event.file === file && event.ms - at >= GATE_WINDOW_MS[0] && event.ms - at <= GATE_WINDOW_MS[1])
@@ -293,12 +316,17 @@ async function skillsBeforeEdits({ projectDir, events, agents, conductor }) {
     }
     if (block.name === 'Bash' && typeof block.input?.command === 'string') {
       commands++
+      const command = block.input.command
       const cwd = entry.cwd ?? projectDir
-      const paths = offendingPaths(block.input.command, { cwd, gated: (path) => isTddGated(projectDir, path, config.tdd.files, config.tdd.ignore) })
-      const refused = results.get(block.id)?.is_error && /TDD-gated/.test(text(results.get(block.id).content))
-      if (!paths.length || refused) continue
+      const result = results.get(block.id)
+      if (result?.is_error && NOT_RUN.test(text(result.content))) continue
+      // Only a command that writes some file is worth the guard's per-checkout config.
+      if (!offendingPaths(command, { cwd, gated: () => true }).length) continue
+      const { gated } = await gatedFor(projectDir, command, cwd, PLUGIN_ROOT)
+      const paths = gated ? offendingPaths(command, { cwd, gated }) : []
+      if (!paths.length) continue
       bypassing++
-      found.push({ rule: 'bypass', text: `Bash wrote ${paths.join(', ')}, which ${paths.length === 1 ? 'is' : 'are'} TDD-gated, around the gates`, evidence: [`${where}: ${block.input.command.split('\n')[0]}`] })
+      found.push({ rule: 'bypass', text: `Bash wrote ${paths.join(', ')}, which ${paths.length === 1 ? 'is' : 'are'} TDD-gated, around the gates`, evidence: [`${where}: ${command.split('\n')[0]}`] })
     }
   }
   const unjudged = found.filter(({ rule }) => rule === 'gate').length
@@ -308,29 +336,8 @@ async function skillsBeforeEdits({ projectDir, events, agents, conductor }) {
   }
 }
 
-/** Each brief the renderer saved in the repo's git dir, by its name, or none outside a repo. */
-function savedBriefs(projectDir) {
-  const dir = gitPath(projectDir, 'skrymer-ai/sign-off/briefs')
-  if (!dir || !existsSync(dir)) return []
-  return readdirSync(dir).filter((file) => file.endsWith('.txt')).map((file) => [file.slice(0, -4), readFileSync(join(dir, file), 'utf8')])
-}
-
-/** [path] under the git dir of the repo holding [projectDir], absolute, or null outside a repo. */
-function gitPath(projectDir, path) {
-  const top = spawnSync('git', ['rev-parse', '--show-toplevel'], { cwd: projectDir, encoding: 'utf8' })
-  if (top.status !== 0) return null
-  const out = spawnSync('git', ['rev-parse', '--git-path', path], { cwd: top.stdout.trim(), encoding: 'utf8' })
-  return out.status === 0 ? resolve(top.stdout.trim(), out.stdout.trim()) : null
-}
-
 /** The core agent [type] names (`core:adversary` is `adversary`), or null for any other type. */
 const core = (type) => (type?.startsWith('core:') ? type.slice(5) : null)
-
-/** The brief a subagent's [entries] open with: its first user message's text. */
-function briefOf(entries) {
-  const content = entries.find((entry) => entry.type === 'user')?.message?.content
-  return typeof content === 'string' ? content : text(content)
-}
 
 /** The text blocks of [content], joined, or [content] when it is a string. */
 const text = (content) => (typeof content === 'string' ? content : Array.isArray(content) ? content.filter((block) => block.type === 'text').map((block) => block.text).join('') : '')
@@ -338,6 +345,6 @@ const text = (content) => (typeof content === 'string' ? content : Array.isArray
 /** The first line of [brief], cut to a length a report can quote. */
 const opening = (brief) => brief.split('\n')[0].slice(0, 160)
 
-const firstTime = (entries) => Date.parse(entries.find((entry) => !Number.isNaN(Date.parse(entry.timestamp)))?.timestamp)
-const iso = (ms) => new Date(ms).toISOString().replace(/\.\d{3}Z$/, 'Z')
+/** Why a check script [run] failed: its first line of error output, or its exit. */
+const failure = (run) => run.stderr?.split('\n').find(Boolean) ?? `exit ${run.status}`
 const plural = (n, noun) => `${n} ${noun}${n === 1 ? '' : 's'}`
