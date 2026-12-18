@@ -1436,7 +1436,7 @@ const LOCAL_API_SOURCES = ['LocalApiProperties.kt', 'LocalRequestFilter.kt', 'Ca
 const LOCAL_API_TESTS = ['LocalCaller.kt', 'LocalApiSecurityTest.kt', 'LocalApiEnvironmentTest.kt']
 
 /** MCP's guards' and sessions' tests, and the client every tool's test connects through, beside the local API's tests: written with the MCP server, so it goes as one. */
-const MCP_TESTS = ['LocalMcpClient.kt', 'McpEndpointGuardsTest.kt', 'McpSessionsTest.kt']
+const MCP_TESTS = ['LocalMcpClient.kt', 'McpEndpointGuardsTest.kt', 'McpSessionsTest.kt', 'OpenSessionsTest.kt']
 
 /** The test classpath's file of the local API's tokens, imported beside the tests' data directory. */
 const TEST_TOKENS = 'test-local-api.properties'

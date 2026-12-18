@@ -1362,6 +1362,9 @@ test('a local API asked to serve MCP serves it beside REST at /mcp, behind the A
   // And real MCP clients check its guards and its sessions, through a helper beside localCaller
   assert.match(files[`${tests}/localapi/McpEndpointGuardsTest.kt`], /^package dev\.skrymer\.myshop\.localapi\n/)
   assert.match(files[`${tests}/localapi/McpSessionsTest.kt`], /^package dev\.skrymer\.myshop\.localapi\n/)
+  // And it keeps its sessions in OpenSessions, which a test of its own checks
+  assert.match(files[`${main}/localapi/McpTransport.kt`], /\bOpenSessions\(\)/)
+  assert.match(files[`${tests}/localapi/OpenSessionsTest.kt`], /^package dev\.skrymer\.myshop\.localapi\n/)
   assert.match(files[`${tests}/localapi/LocalMcpClient.kt`], /^fun localMcpClient\(/m)
   // And the example puts a pure domain and its service under the REST controller and the MCP tool, the two inbound adapters side by side
   assert.doesNotMatch(files[`${main}/greeting/domain/Greeting.kt`], /^import /m)
@@ -1522,7 +1525,7 @@ test('a desktop backend on SQLite keeps backup and restore, with the local API\'
 test('the local API\'s Kotlin, the backup\'s, the MCP example\'s and the embedded PostgreSQL\'s keep to detekt\'s line length, since the commit hook runs detekt on it', () => {
   // Given each local API template
   const dir = join(dirname(fileURLToPath(import.meta.url)), 'local-api')
-  const files = ['LocalApiSecurity.kt', 'LocalRequestFilter.kt', 'LocalCredentials.kt', 'Caller.kt', 'ApiKeys.kt', 'ApiKeyController.kt', 'LocalApiProperties.kt', 'LocalApiSecurityTest.kt', 'LocalApiEnvironmentTest.kt', 'LocalCaller.kt', 'LocalMcpClient.kt', 'McpEndpointGuardsTest.kt', 'McpSessionsTest.kt', 'McpTransport.kt']
+  const files = ['LocalApiSecurity.kt', 'LocalRequestFilter.kt', 'LocalCredentials.kt', 'Caller.kt', 'ApiKeys.kt', 'ApiKeyController.kt', 'LocalApiProperties.kt', 'LocalApiSecurityTest.kt', 'LocalApiEnvironmentTest.kt', 'LocalCaller.kt', 'LocalMcpClient.kt', 'McpEndpointGuardsTest.kt', 'McpSessionsTest.kt', 'OpenSessionsTest.kt', 'McpTransport.kt']
     .map((file) => join(dir, file))
     // Every backup template, either database's, so a new one is never missed.
     .concat(readdirSync(join(dir, '..', 'backup')).filter((file) => file.endsWith('.kt')).map((file) => join(dir, '..', 'backup', file)))
