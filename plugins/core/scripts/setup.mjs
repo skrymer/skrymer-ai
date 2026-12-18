@@ -1550,15 +1550,19 @@ async function starterUpdates(projectDir, hand) {
     hand.push({ path: ANSWERS_PATH, todo: `setup can't read it (${error instanceof Unreadable ? error.code : error.message}), so it can't name the starter files a release changed.` })
     return none
   }
-  const since = recordedRelease(projectDir, answers)
+  const { release: since, why } = recordedRelease(projectDir, answers)
   if (!releaseNumbers(since)) {
-    const why = since === null ? "records no release, and git can't tell which made the project" : `records "${since}", which is no release tag`
-    hand.push({ path: ANSWERS_PATH, todo: `${why}, so setup can't name the starter files changed since: add "release" with the tag the wizard ran at, such as "v0.4.0", then run /core:setup again.` })
+    const add = 'add "release": "v<x.y.z>" with the tag the wizard ran at, such as "v0.4.0"'
+    const todo = {
+      shallow: `records no release, and this is a shallow clone, whose history can't tell which release made the project, so setup can't name the starter files changed since: ${add}, or fetch the whole history with \`git fetch --unshallow\`, then run /core:setup again.`,
+      current: `records no release, and the commit that added it already pins ${RELEASE}, setup's own, as a squashed history or a pin bumped in that commit does, so setup can't tell which release made the project or name the starter files changed since: ${add}, then run /core:setup again.`,
+    }[why] ?? `${since === null ? "records no release, and git can't tell which made the project" : `records "${since}", which is no release tag`}, so setup can't name the starter files changed since: ${add}, then run /core:setup again.`
+    hand.push({ path: ANSWERS_PATH, todo })
     return none
   }
+  // A project at this release or a newer one keeps its record, as its marketplace pin does: an older core must not move it back.
+  if (!releasedBefore(since, RELEASE)) return none
   const record = { [ANSWERS_PATH]: (before) => `${JSON.stringify({ ...JSON.parse(before), release: RELEASE }, null, 2)}\n` }
-  // A project on a newer release keeps it, as its marketplace pin does: an older core must not move it back.
-  if (!releasedBefore(since, RELEASE)) return { starters: null, targets: since === RELEASE && answers.release !== RELEASE ? record : {} }
   let files
   try {
     let source

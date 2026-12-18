@@ -4879,6 +4879,61 @@ test("a project the wizard made before it recorded its release is told the start
   assert.equal(JSON.parse(changeTo(plan, '.claude/skrymer-ai.answers.json').after).release, RELEASE)
 })
 
+/** The step by hand at the answers when the commit that added them pins this release. */
+const PINNED_AT_RELEASE = `records no release, and the commit that added it already pins ${RELEASE}, setup's own, as a squashed history or a pin bumped in that commit does, so setup can't tell which release made the project or name the starter files changed since: add "release": "v<x.y.z>" with the tag the wizard ran at, such as "v0.4.0", then run /core:setup again.`
+
+/** Asserts that [repo], planned and checked by [script], names [todo] at the answers and writes no release. */
+function assertNoInferredRelease(script, repo, todo) {
+  const plan = planWith(script, repo)
+  const checked = runWith(script, repo, 'check')
+  assert.equal(plan.hand.find(({ path }) => path === '.claude/skrymer-ai.answers.json')?.todo, todo)
+  assert.equal(plan.starters, null)
+  assert.equal(changeTo(plan, '.claude/skrymer-ai.answers.json'), undefined)
+  assert.equal(checked.status, 1)
+  assert.ok(checked.stdout.split('\n').includes(`- .claude/skrymer-ai.answers.json: ${todo}`), checked.stdout)
+}
+
+test("a squashed project whose one commit pins this release, its answers recording none, is asked for its release, not taken to be current", () => {
+  // Given a project squashed to one commit, its answers recording no release and its settings pinning this one
+  const script = setupWith({ tiny: TINY_PACK })
+  const repo = wizardProject({}, olderRelease('v0.0.1'), OLDER_STARTERS, RELEASE)
+
+  // When the planner plans and checks
+  // Then a step by hand asks for the release, and no release is written
+  assertNoInferredRelease(script, repo, PINNED_AT_RELEASE)
+})
+
+test('a project whose answers were committed with the bump to this release, recording none, is asked for its release', () => {
+  // Given a project made at v0.0.1 whose answers file was first committed with the pin bumped to this release
+  const script = setupWith({ tiny: TINY_PACK })
+  const url = olderRelease('v0.0.1')
+  const repo = wizardProject({}, url, OLDER_STARTERS, 'v0.0.1')
+  git(repo, 'rm', '-q', '--cached', '.claude/skrymer-ai.answers.json')
+  git(repo, 'commit', '--amend', '-qm', 'Start shop without its answers')
+  writeFileSync(join(repo, '.claude/settings.json'), `${JSON.stringify({ extraKnownMarketplaces: { 'skrymer-ai': { source: { source: 'git', url, ref: RELEASE } } } }, null, 2)}\n`)
+  git(repo, 'add', '-A')
+  git(repo, 'commit', '-qm', `Move to ${RELEASE}, with the answers`)
+
+  // When the planner plans and checks
+  // Then a step by hand asks for the release, and no release is written
+  assertNoInferredRelease(script, repo, PINNED_AT_RELEASE)
+})
+
+test('a shallow clone of a project whose answers record no release infers none, and is asked for its release', () => {
+  // Given a project made at v0.0.1 and bumped to this release, cloned with only its last commit
+  const script = setupWith({ tiny: TINY_PACK })
+  const url = olderRelease('v0.0.1')
+  const origin = wizardProject({}, url, OLDER_STARTERS, 'v0.0.1')
+  writeFileSync(join(origin, '.claude/settings.json'), `${JSON.stringify({ extraKnownMarketplaces: { 'skrymer-ai': { source: { source: 'git', url, ref: RELEASE } } } }, null, 2)}\n`)
+  git(origin, 'commit', '-qam', `Move to ${RELEASE}`)
+  const repo = join(tempDir('setup-shallow-'), 'shop')
+  git(origin, 'clone', '-q', '--depth', '1', `file://${origin}`, repo)
+
+  // When the planner plans and checks
+  // Then a step by hand names the shallow clone, and no release is written
+  assertNoInferredRelease(script, repo, `records no release, and this is a shallow clone, whose history can't tell which release made the project, so setup can't name the starter files changed since: add "release": "v<x.y.z>" with the tag the wizard ran at, such as "v0.4.0", or fetch the whole history with \`git fetch --unshallow\`, then run /core:setup again.`)
+})
+
 test('a project the wizard made at this release is told no starter changes, and its answers stay as they are', () => {
   // Given a project made at this release, whose marketplace can't be reached
   const script = setupWith({ tiny: TINY_PACK })
@@ -4919,7 +4974,7 @@ test('answers that record no release, in a project git knows no release of, are 
 
   // Then a step by hand asks for the release, and the answers are left as they are
   const step = plan.hand.find(({ path }) => path === '.claude/skrymer-ai.answers.json')
-  assert.equal(step?.todo, `records no release, and git can't tell which made the project, so setup can't name the starter files changed since: add "release" with the tag the wizard ran at, such as "v0.4.0", then run /core:setup again.`)
+  assert.equal(step?.todo, `records no release, and git can't tell which made the project, so setup can't name the starter files changed since: add "release": "v<x.y.z>" with the tag the wizard ran at, such as "v0.4.0", then run /core:setup again.`)
   assert.equal(changeTo(plan, '.claude/skrymer-ai.answers.json'), undefined)
 })
 

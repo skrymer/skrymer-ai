@@ -101,20 +101,26 @@ export function starterChanges(before, after, read) {
 }
 
 /**
- * The release the project in [projectDir] took its starters at: the one its [answers] record, else,
- * for a project made before the wizard recorded it, the tag the settings pinned in the commit that
- * added the answers file (the wizard's own commit); null when neither names a release.
+ * The release the project in [projectDir] took its starters at, as `{ release }`: the one its
+ * [answers] record, else, for a project made before the wizard recorded it, the tag the settings
+ * pinned in the commit that added the answers file (the wizard's own commit). The release is null
+ * when neither names one, and `why` says when git's answer can't be trusted: `shallow`, a shallow
+ * clone, whose oldest commit may be no wizard commit; `current`, a pin at this release, which a
+ * squashed history or a pin bumped in that commit gives as well, and which would hide every change.
  */
 export function recordedRelease(projectDir, answers) {
-  if (typeof answers?.release === 'string') return answers.release
+  if (typeof answers?.release === 'string') return { release: answers.release }
+  if (gitIn(projectDir, ['rev-parse', '--is-shallow-repository']) === 'true') return { release: null, why: 'shallow' }
   const added = gitIn(projectDir, ['log', '--diff-filter=A', '--format=%H', '--', ANSWERS_PATH])?.split('\n').filter(Boolean).at(-1)
-  if (!added) return null
+  if (!added) return { release: null }
+  let ref
   try {
-    const ref = JSON.parse(gitIn(projectDir, ['show', `${added}:./.claude/settings.json`]) ?? '').extraKnownMarketplaces?.[MARKETPLACE]?.source?.ref
-    return releaseNumbers(ref) ? ref : null
+    ref = JSON.parse(gitIn(projectDir, ['show', `${added}:./.claude/settings.json`]) ?? '').extraKnownMarketplaces?.[MARKETPLACE]?.source?.ref
   } catch {
-    return null
+    return { release: null }
   }
+  if (ref === RELEASE) return { release: null, why: 'current' }
+  return { release: releaseNumbers(ref) ? ref : null }
 }
 
 /**

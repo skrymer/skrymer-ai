@@ -6,7 +6,7 @@ import { spawnSync } from 'node:child_process'
 import { tmpdir } from 'node:os'
 import { git, writeFiles } from './git-fixture.mjs'
 import { tempDir } from './temp-dir.mjs'
-import { ANSWERS_PATH, StarterError, recordedRelease, releaseCheckout, releaseStarters, starterChanges, starterFiles } from './starters.mjs'
+import { ANSWERS_PATH, RELEASE, StarterError, recordedRelease, releaseCheckout, releaseStarters, starterChanges, starterFiles } from './starters.mjs'
 
 /** A write step, as a pack's `create.steps` gives one, in [root] when given. */
 const write = (path, content, root) => ({ name: `Write ${path}`, write: path, content: () => content, ...(root && { root }) })
@@ -116,6 +116,28 @@ test('starterChanges skips a dropped starter the project no longer holds', () =>
   assert.deepEqual(changes, [])
 })
 
+/** Settings pinning the skrymer-ai marketplace to [ref]. */
+const pinned = (ref) => `${JSON.stringify({ extraKnownMarketplaces: { 'skrymer-ai': { source: { source: 'github', repo: 'skrymer/skrymer-ai', ref } } } })}\n`
+
+/** A project whose wizard commit pinned v0.2.0, later moved on to [bumped]. */
+function legacyProject(bumped) {
+  const dir = tempDir('starters-legacy-')
+  writeFiles(dir, { '.claude/settings.json': pinned('v0.2.0'), [ANSWERS_PATH]: '{ "name": "shop" }\n' })
+  git(dir, 'init', '-q', '-b', 'main')
+  git(dir, 'add', '-A')
+  git(dir, 'commit', '-qm', 'Start shop')
+  writeFiles(dir, { '.claude/settings.json': pinned(bumped) })
+  git(dir, 'commit', '-qam', 'Upgrade')
+  return dir
+}
+
+/** A clone of [dir] holding only its last commit, as CI's default checkout does. */
+function shallowClone(dir) {
+  const clone = join(tempDir('starters-shallow-'), 'clone')
+  git(dir, 'clone', '-q', '--depth', '1', `file://${dir}`, clone)
+  return clone
+}
+
 test('recordedRelease takes the release the answers record', () => {
   // Given answers that record the release the wizard ran at
   const dir = tempDir('starters-answers-')
@@ -124,25 +146,55 @@ test('recordedRelease takes the release the answers record', () => {
   const release = recordedRelease(dir, { name: 'shop', release: 'v0.6.0' })
 
   // Then it is the recorded one
-  assert.equal(release, 'v0.6.0')
+  assert.deepEqual(release, { release: 'v0.6.0' })
+})
+
+test('recordedRelease takes the release the answers record in a shallow clone too', () => {
+  // Given a shallow clone of a project, and answers that record the release
+  const clone = shallowClone(legacyProject('v0.4.0'))
+
+  // When the recorded release is read
+  const release = recordedRelease(clone, { name: 'shop', release: 'v0.2.0' })
+
+  // Then it is the recorded one
+  assert.deepEqual(release, { release: 'v0.2.0' })
 })
 
 test("recordedRelease takes an older project's release from the settings the wizard committed with its answers", () => {
   // Given a project whose wizard commit pinned v0.2.0, later moved on to v0.4.0
-  const dir = tempDir('starters-legacy-')
-  const pinned = (ref) => `${JSON.stringify({ extraKnownMarketplaces: { 'skrymer-ai': { source: { source: 'github', repo: 'skrymer/skrymer-ai', ref } } } })}\n`
-  writeFiles(dir, { '.claude/settings.json': pinned('v0.2.0'), [ANSWERS_PATH]: '{ "name": "shop" }\n' })
-  git(dir, 'init', '-q', '-b', 'main')
-  git(dir, 'add', '-A')
-  git(dir, 'commit', '-qm', 'Start shop')
-  writeFiles(dir, { '.claude/settings.json': pinned('v0.4.0') })
-  git(dir, 'commit', '-qam', 'Upgrade')
+  const dir = legacyProject('v0.4.0')
 
   // When the recorded release is read from answers that record none
   const release = recordedRelease(dir, { name: 'shop' })
 
   // Then it is the release the wizard pinned
-  assert.equal(release, 'v0.2.0')
+  assert.deepEqual(release, { release: 'v0.2.0' })
+})
+
+test('recordedRelease infers nothing in a shallow clone, whose oldest commit may be no wizard commit', () => {
+  // Given a shallow clone of a project whose wizard commit is cut off
+  const clone = shallowClone(legacyProject('v0.4.0'))
+
+  // When the recorded release is read from answers that record none
+  const release = recordedRelease(clone, { name: 'shop' })
+
+  // Then there is none, for the shallow clone
+  assert.deepEqual(release, { release: null, why: 'shallow' })
+})
+
+test("recordedRelease infers no release equal to setup's own, which a squashed history or a pin bumped with the answers shows", () => {
+  // Given a project whose only commit adds the answers with the settings pinned to this release
+  const dir = tempDir('starters-squashed-')
+  writeFiles(dir, { '.claude/settings.json': pinned(RELEASE), [ANSWERS_PATH]: '{ "name": "shop" }\n' })
+  git(dir, 'init', '-q', '-b', 'main')
+  git(dir, 'add', '-A')
+  git(dir, 'commit', '-qm', 'Start shop')
+
+  // When the recorded release is read from answers that record none
+  const release = recordedRelease(dir, { name: 'shop' })
+
+  // Then there is none, for the pin at this release
+  assert.deepEqual(release, { release: null, why: 'current' })
 })
 
 test('recordedRelease is null when neither the answers nor git name a release', () => {
@@ -153,7 +205,7 @@ test('recordedRelease is null when neither the answers nor git name a release', 
   const release = recordedRelease(dir, { name: 'shop' })
 
   // Then there is none
-  assert.equal(release, null)
+  assert.deepEqual(release, { release: null })
 })
 
 /** A git repository holding [files] at the tag [tag], standing in for skrymer-ai's. */
