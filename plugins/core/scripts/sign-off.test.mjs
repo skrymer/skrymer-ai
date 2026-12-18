@@ -83,7 +83,7 @@ test('the plan names the fixed core, which runs whatever gates are selected', ()
 
   // Then the adversary, acceptance ledger, resolutions pass and retro are still named
   assert.equal(status, 0, out)
-  assert.match(out, /^fixed core, in every sign-off: adversary, acceptance ledger, resolutions pass, retro$/m)
+  assert.match(out, /^fixed core, in every sign-off: adversary, acceptance ledger, resolutions pass, conformance check, retro$/m)
 })
 
 test('the plan names each engine gate’s stacks, from the enabled packs that provide its engine', () => {

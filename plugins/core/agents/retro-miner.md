@@ -21,7 +21,13 @@ Your brief gives you:
 - the memory index, if the project keeps one;
 - the design findings logs, one per branch, holding every design finding a sign-off logged, if there are any;
 - the sign-off's run summary;
-- the instance summary.
+- the instance summary;
+- the conformance auditor's report: each conformance deviation of the instance, tagged
+  `run-fault` or `rule-misfit`, with where it went.
+
+The conformance step ran before you, and the author has routed its deviations already. Never
+propose one of them again as a lesson, a cut or an upstream issue, nor a near copy: a finding of
+yours that one covers is that deviation, so leave it out, or say what it adds and point to it.
 
 The change as committed is `git log --stat <base>..HEAD` and `git diff <base>..HEAD`. Read anything else you want, including the project's skills, hooks, ADRs and glossaries.
 

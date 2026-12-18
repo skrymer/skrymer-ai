@@ -36,7 +36,7 @@ import { logEvent } from './events.mjs'
 
 const SCRIPT = fileURLToPath(import.meta.url)
 const PLUGIN_ROOT = join(dirname(SCRIPT), '..')
-const FIXED_CORE = ['adversary', 'acceptance ledger', 'resolutions pass', 'retro']
+const FIXED_CORE = ['adversary', 'acceptance ledger', 'resolutions pass', 'conformance check', 'retro']
 const TAIL_LINES = 20
 
 class Stop extends Error {}

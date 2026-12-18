@@ -65,6 +65,7 @@ export const RANK = {
   'acceptance-ledger': 4,
   resolutions: 5,
   verify: 6,
+  conformance: 7,
   retro: 8,
 }
 
@@ -82,6 +83,7 @@ export const AGENT_STEP = {
   resolutions: 'resolutions',
   'break-it-tester': 'verify',
   'verdict-auditor': 'verify',
+  'conformance-auditor': 'conformance',
   'retro-miner': 'retro',
 }
 
@@ -89,10 +91,10 @@ export const AGENT_STEP = {
 export const SKILL_STEP = { simplify: 'simplify', 'mutation-test': 'mutation', verify: 'verify' }
 
 /** What runs in every sign-off whatever the project selects. */
-const FIXED = ['adversary', 'acceptance-ledger', 'resolutions', 'retro']
+const FIXED = ['adversary', 'acceptance-ledger', 'resolutions', 'conformance', 'retro']
 
 /** Steps that run after this check, so one not yet run is pending. */
-const AFTER = ['retro']
+const AFTER = ['conformance', 'retro']
 
 /** How long after a Write or Edit its gates' decision may be logged: the TDD gate's hook timeout, with room. */
 const GATE_WINDOW_MS = [-5_000, 300_000]
@@ -129,6 +131,7 @@ export async function conform(projectDir, issue, { pack } = {}) {
     head +
     `ledger: ${file}\n` +
     `sessions: ${read.length} read, ${sessions.length - read.length} unavailable\n` +
+    sessions.map(({ id, transcripts, missing }) => `  ${id}: ${transcripts.map((path) => (missing.includes(path) ? `${path} (gone)` : path)).join(', ')}\n`).join('') +
     (start === null ? 'sign-off: not started\n' : `sign-off: started ${iso(start)}, gates selected: ${gates ? gates.join(', ') || 'none' : 'unknown (no plan)'}\n`) +
     '--- checked\n' +
     [order.line, briefs.line, artifacts.line, edits.line].join('') +
@@ -174,13 +177,14 @@ function orderAndPresence({ events, start, gates, agents, conductor, log }) {
   const unknown = expected.filter((step) => !(step in RANK))
   const pending = []
   for (const step of expected.filter((step) => step in RANK && !first.has(step))) {
-    if (AFTER.includes(step)) pending.push(step)
+    // A step that runs after this check is pending, until a step core runs after it has run.
+    if (AFTER.includes(step) && !present.some((other) => RANK[other.step] > RANK[step])) pending.push(step)
     else deviations.push(missing(step, { gates, start, log }))
   }
   return {
     line:
       `order and presence: ${present.map(({ step }) => step).join(', ') || 'no step ran'}${deviations.some(({ rule }) => rule === 'order') ? '' : ", in core's order"}\n` +
-      (pending.length ? `  pending: ${pending.join(', ')}, which runs after this check\n` : '') +
+      (pending.length ? `  pending: ${pending.join(', ')}, which ${pending.length === 1 ? 'runs' : 'run'} after this check\n` : '') +
       (unknown.length ? `  not checked: ${unknown.join(', ')}, which this check knows no step for\n` : ''),
     deviations,
     ran: new Set(first.keys()),

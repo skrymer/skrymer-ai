@@ -151,22 +151,23 @@ const deviations = (stdout) => stdout.slice(stdout.indexOf('--- deviations'))
 
 test('conform finds no deviation in an instance that followed every step’s text', () => {
   // Given issue 42's instance, built under the gates and signed off in core's order with rendered briefs
-  const { dir } = instance()
+  const { dir, conductor } = instance()
 
   // When its conformance is checked
   const { status, stdout } = conform(dir)
 
-  // Then every mechanical rule was checked and none was broken
+  // Then every mechanical rule was checked and none was broken, with each session's transcript named for the auditor to read
   assert.equal(status, 0, stdout)
   assert.equal(
     stdout,
     '--- conformance: issue 42\n' +
       `ledger: ${join(dir, '.git', 'skrymer-ai', 'sessions', '42.tsv')}\n` +
       'sessions: 1 read, 0 unavailable\n' +
+      `  ${SESSION}: ${conductor}\n` +
       'sign-off: started 2026-12-17T10:00:00Z, gates selected: simplify, code-review, verify\n' +
       '--- checked\n' +
       "order and presence: preflight, plan, simplify, code-review, adversary, acceptance-ledger, resolutions, verify, in core's order\n" +
-      '  pending: retro, which runs after this check\n' +
+      '  pending: conformance, retro, which run after this check\n' +
       'briefs and agent types: 4 judges, each launched as its definition with its rendered brief\n' +
       'required artifacts: the ledger; the verify results (2 ACs, every one with a result.); the pack not checked (no --pack given); the retro pending\n' +
       'skills before edits: 2 writes to gated files, each judged by its gates; 1 Bash command, none writing a gated file\n' +
@@ -334,7 +335,12 @@ test('conform reports no bypass when the gated-write guard refused the command',
 
 test('conform reports a retro miner that never handed back, and a pack that fails its lint', () => {
   // Given an instance whose retro miner ran without handing back, and a pack whose code review row has no resolution
-  const { dir, paths } = instance({ extra: [{ name: 'retro-miner', agent: 'retro-miner', time: '10:40:00', handback: false }] })
+  const { dir, paths } = instance({
+    extra: [
+      { name: 'conformance-auditor', agent: 'conformance-auditor', time: '10:35:00' },
+      { name: 'retro-miner', agent: 'retro-miner', time: '10:40:00', handback: false },
+    ],
+  })
   writeFileSync(
     join(dir, 'pack.md'),
     `## Sources\n\n| agent | transcript | findings |\n| --- | --- | --- |\n| code-reviewer | ${paths['code-reviewer']} | 1 |\n\n## Resolutions\n\n| id | agent | finding | remedy | resolution |\n| --- | --- | --- | --- | --- |\n| CR-1 | code-reviewer | The total skips tax. | Add the tax. | |\n`
@@ -344,7 +350,7 @@ test('conform reports a retro miner that never handed back, and a pack that fail
   const { stdout } = conform(dir, '--pack', 'pack.md')
 
   // Then the retro counts as run, in order, and both artifacts are named
-  assert.match(stdout, /^order and presence: preflight, plan, simplify, code-review, adversary, acceptance-ledger, resolutions, verify, retro, in core's order$/m)
+  assert.match(stdout, /^order and presence: preflight, plan, simplify, code-review, adversary, acceptance-ledger, resolutions, verify, conformance, retro, in core's order$/m)
   assert.match(deviations(stdout), /^--- deviations: 2\n1\. artifact: the resolutions pack fails its lint \(pack-lint\.mjs pack\.md\)\n {3}evidence: pack lint: 1 problem\..*\n {3}evidence: - CR-1: no resolution\..*\n/)
   assert.ok(deviations(stdout).endsWith(`2. artifact: the retro miner never handed back its report through SubagentHandback\n   evidence: ${paths['retro-miner']}\n`), stdout)
 })
@@ -444,4 +450,27 @@ test('every gate core can select has a place in the order and a step that shows 
 
   // Then none is missing, so no selected gate reads as never run
   assert.deepEqual(unplaced, [])
+})
+
+test('conform reports a conformance auditor that ran after the retro miner, and one that never ran before a retro', () => {
+  // Given one instance whose conformance auditor launched after its retro miner, and one whose retro miner ran with no auditor before it
+  const late = instance({
+    extra: [
+      { name: 'retro-miner', agent: 'retro-miner', time: '10:40:00' },
+      { name: 'conformance-auditor', agent: 'conformance-auditor', time: '10:45:00' },
+    ],
+  })
+  const none = instance({ extra: [{ name: 'retro-miner', agent: 'retro-miner', time: '10:40:00' }] })
+
+  // When the conformance of each is checked
+  const lateOut = conform(late.dir).stdout
+  const noneOut = conform(none.dir).stdout
+
+  // Then the first ran out of order, and the second's auditor is missing, not pending, since the retro it comes before has run
+  assert.equal(
+    deviations(lateOut),
+    `--- deviations: 1\n1. order: retro ran at 2026-12-17T10:40:00Z, before conformance at 2026-12-17T10:45:00Z, which core runs first\n   evidence: ${late.paths['retro-miner']}\n   evidence: ${late.paths['conformance-auditor']}\n`
+  )
+  assert.doesNotMatch(noneOut, /pending/)
+  assert.match(deviations(noneOut), /^--- deviations: 1\n1\. presence: conformance runs in every sign-off, and never ran\n/)
 })

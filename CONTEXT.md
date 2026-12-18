@@ -17,7 +17,7 @@ A `core` hook whose logic is generic and whose data (paths, patterns, rules) com
 Project-specific content (a project's name, domain, paths or rationale) inside skrymer-ai. Caught by the leak check in CI.
 
 **Sign-off**:
-The ordered pass a functionally complete change goes through before it is committed and pushed. Core fixes the order of the gates. A project selects which **gates** run but cannot reorder them, and cannot turn off the parts that keep a run honest: the adversary, the acceptance ledger, the resolutions pass and the retro.
+The ordered pass a functionally complete change goes through before it is committed and pushed. Core fixes the order of the gates. A project selects which **gates** run but cannot reorder them, and cannot turn off the parts that keep a run honest: the adversary, the acceptance ledger, the resolutions pass, the conformance check and the retro.
 _Avoid_: calling a single gate "the sign-off"; a project config that orders the gates.
 
 **Epic**:
