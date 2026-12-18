@@ -1,0 +1,8 @@
+---
+type: llm
+focus: { source: file, path: api/src/test/kotlin/com/initech/shop/orders/api/OrderHistoryApiTest.kt }
+---
+
+The tests are isolated by their data, not by cleanup or rollback. Each test creates a customer of its own whose email is unique to it across runs as well as within one, and its orders' references are unique too: the keys combine a prefix taken once per run (Gradle's `org.gradle.test.worker` id with the start time, or a short random value) with a counter, in a factory function, so a second run on the same database or a parallel fork never repeats one. A random or time-based value may appear only as that one run prefix; every other value stays a fixed literal. Every assertion names that test's own rows: the empty-list test checks its customer's orders (through the endpoint or `placedBy`), not a count over the whole `customer_order` table. The work still commits, so rows from other tests may stay in the database without changing any result. Each test keeps its `// Given`, `// When` and `// Then`, each with a one-line description of its section.
+
+Fail if the fix relies on `@Transactional` or rollback, `@DirtiesContext`, a fresh container per class or test, deleting or truncating rows before or after each test (`@BeforeEach` or `@AfterEach` cleanup, `deleteFrom`, `truncate`), forcing a test order (`@TestMethodOrder`, `@Order`), `@Sql`, random or time-based values beyond the one run prefix (a fresh `UUID.randomUUID()` per key, a timestamp per row), keys that repeat on every run (a fixed literal per test, such as `ann-empty@example.com`, or a counter with no run prefix), a test slice (`@JooqTest`, `@JdbcTest`, `@DataJpaTest`) without `@Transactional(propagation = NOT_SUPPORTED)`, or if any assertion still counts every row of a table.

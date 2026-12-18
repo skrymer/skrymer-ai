@@ -1892,12 +1892,152 @@ test('the backup tests keep their rows in a table of their own name, so an app w
   const dir = dirname(fileURLToPath(import.meta.url))
   const tests = ['BackupRestoreTest.kt', 'PostgresBackupRestoreTest.kt'].map((file) => readFileSync(join(dir, 'backup', file), 'utf8'))
 
-  // When the tables their SQL names are read
-  const tables = tests.flatMap((text) => [...text.matchAll(/\b(?:FROM|INTO|UPDATE|JOIN|ON|TABLE(?:\s+IF(?:\s+NOT)?\s+EXISTS)?)\s+(\w+)/gi)].map((match) => match[1].toLowerCase()))
+  // When the tables their SQL and their jOOQ names name are read
+  const tables = tests.flatMap((text) => [
+    ...[...text.matchAll(/\b(?:FROM|INTO|UPDATE|JOIN|ON|TABLE(?:\s+IF(?:\s+NOT)?\s+EXISTS)?)\s+(\w+)/gi)].map((match) => match[1].toLowerCase()),
+    ...[...text.matchAll(/\btable\(\s*name\("(\w+)"\)/g)].map((match) => match[1]),
+  ])
 
   // Then none is note, the name the scaffold check's migration, as an app's, gives its own table, and the tests' is backup_test_note
   assert.ok(!tables.includes('note'), tables.join(' '))
   assert.ok(tables.includes('backup_test_note'), tables.join(' '))
+})
+
+/**
+ * The SQL template tests may still write as strings: only what jOOQ's DSL can't express, each
+ * statement by its text, whitespace collapsed. One ending in `…` names a script by how it starts.
+ * Anything else a template test runs goes through the DSL.
+ */
+const SQL_THE_DSL_CANNOT_EXPRESS = [
+  {
+    why: 'a backup test plants a function, trigger, event trigger or function-calling default, which the DSL has no statement for',
+    statements: [
+      'CREATE TRIGGER sneaky AFTER INSERT ON api_key BEGIN DELETE FROM api_key; END',
+      "CREATE FUNCTION sneaky() RETURNS trigger LANGUAGE plpgsql SECURITY DEFINER AS 'BEGIN DELETE FROM api_key; RETURN NEW; END'",
+      'CREATE TRIGGER sneaky_trigger AFTER INSERT ON backup_test_note FOR EACH ROW EXECUTE FUNCTION sneaky()',
+      'DROP FUNCTION sneaky() CASCADE',
+      "ALTER TABLE backup_test_note ADD COLUMN made_by TEXT DEFAULT pg_catalog.current_setting('application_name')",
+      'CREATE FUNCTION note_count() RETURNS bigint LANGUAGE sql BEGIN ATOMIC SELECT 1; END',
+      'CREATE OR REPLACE FUNCTION note_count() RETURNS bigint LANGUAGE sql BEGIN ATOMIC SELECT 2; END',
+      'DROP FUNCTION IF EXISTS note_count()',
+      "CREATE FUNCTION note_label() RETURNS text LANGUAGE plpgsql AS $$ BEGIN -- a comment the check must see RETURN 'a \\restrict b c'; END $$",
+      "CREATE OR REPLACE FUNCTION note_label() RETURNS text LANGUAGE plpgsql AS $$ BEGIN RETURN 'a c'; END $$",
+      'DROP FUNCTION IF EXISTS note_label()',
+      "CREATE FUNCTION watch_ddl() RETURNS event_trigger LANGUAGE plpgsql AS 'BEGIN END'",
+      'CREATE EVENT TRIGGER watching ON ddl_command_start EXECUTE FUNCTION watch_ddl()',
+      'DROP FUNCTION watch_ddl() CASCADE',
+    ],
+  },
+  {
+    why: "a SQLite pragma, a role, a table's owner or a database's or role's settings, which the DSL has no statement for",
+    statements: [
+      'PRAGMA page_size=8192',
+      'PRAGMA $pragma',
+      'ALTER DATABASE \\"${connection.catalog}\\" SET statement_timeout = 1',
+      "ALTER DATABASE \\\"${connection.catalog}\\\" SET TimeZone = 'Pacific/Chatham'",
+      'CREATE ROLE app_restore_0123456789ab',
+      'ALTER TABLE held OWNER TO app_restore_0123456789ab',
+      "ALTER DATABASE postgres SET statement_timeout = '5min'",
+      "ALTER ROLE app IN DATABASE postgres SET lock_timeout = '30s'",
+      'CREATE ROLE reporter',
+      'CREATE DATABASE app_restore_0123456789ab TEMPLATE postgres; ALTER DATABASE postgres RENAME TO before_restore_20261213_100000_000000;',
+    ],
+  },
+  {
+    why: "a read of PostgreSQL's catalogs or settings, built on the server's own functions, which the DSL would only wrap as strings",
+    statements: [
+      "SELECT count(*) FROM pg_db_role_setting WHERE setdatabase = (SELECT oid FROM pg_database WHERE datname = current_database()) AND array_to_string(setconfig, ',') ~ 'statement_timeout|TimeZone'",
+      "SELECT datname FROM pg_database WHERE starts_with(datname, 'app_restore_') UNION ALL SELECT rolname FROM pg_roles WHERE starts_with(rolname, 'app_restore_')",
+      "SELECT rolname FROM pg_roles WHERE rolname = 'app_restore_0123456789ab'",
+      "SELECT oid FROM pg_database WHERE datname = '${staged.name}'",
+      "SELECT pg_get_userbyid(datdba) FROM pg_database WHERE datname = current_database() UNION ALL SELECT tableowner FROM pg_tables WHERE tablename = 'swap_check'",
+      'SELECT unnest(setconfig) FROM pg_db_role_setting WHERE setdatabase = (SELECT oid FROM pg_database WHERE datname = current_database())',
+      "SELECT datname FROM pg_database WHERE starts_with(datname, 'app_restore_') OR NOT datallowconn AND datname <> 'template0' UNION ALL SELECT rolname FROM pg_roles WHERE starts_with(rolname, 'app_restore_')",
+      "SELECT coalesce(r.rolname, ''), coalesce(d.datname, ''), s.setconfig::text FROM pg_db_role_setting s LEFT JOIN pg_roles r ON r.oid = s.setrole LEFT JOIN pg_database d ON d.oid = s.setdatabase ORDER BY 1, 2",
+      "SELECT current_setting('$name')",
+      "SELECT pg_encoding_to_char(encoding), datlocprovider, datlocale, current_setting('data_checksums') FROM pg_database WHERE datname = current_database()",
+    ],
+  },
+  {
+    why: "the cluster upgrade's subject: the previous major's cluster made by a server-side script, its rows read back as the server prints them, text for text, and a migration file that fails",
+    statements: [
+      'CREATE TABLE upgrade_check ( id BIGINT GENERATED ALWAYS AS IDENTITY PRIMARY KEY, name TEXT NOT NULL, details JSONB NOT NULL, payload BYTEA NOT NULL, at TIMESTAMPTZ NOT NULL ); INSERT INTO upgrade_check …',
+      'SELECT id, name, details, payload, at FROM upgrade_check ORDER BY id',
+      'SELECT id, prefix, sha256, created_at FROM api_key ORDER BY id',
+      'SELECT installed_rank, version, description, script, checksum, installed_on, success FROM flyway_schema_history ORDER BY installed_rank',
+      'SELECT * FROM no_such_table;\\n',
+    ],
+  },
+]
+
+const ALLOWED_SQL = SQL_THE_DSL_CANNOT_EXPRESS.flatMap(({ statements }) => statements)
+
+/** Whether the allow-list's [entry] names [statement]: exactly or, for an entry ending in `…`, by how it starts. */
+const namesSql = (entry, statement) => (entry.endsWith('…') ? statement.startsWith(entry.slice(0, -1)) : statement === entry)
+
+const allowedSql = (statement) => ALLOWED_SQL.some((entry) => namesSql(entry, statement))
+
+/** How an SQL statement starts, by each statement's own grammar, so prose that starts with "delete" isn't one. */
+const SQL_STATEMENT = new RegExp(
+  '^(?:SELECT\\s+(?:.+\\bFROM\\b|[\\w.]*\\(|\\d|\\*)|INSERT\\s+INTO\\s|UPDATE\\s+\\S+\\s+SET\\s|DELETE\\s+FROM\\s|MERGE\\s+INTO\\s|WITH\\s+\\S+\\s+AS\\b' +
+    '|TRUNCATE\\s+\\S|(?:CREATE|ALTER|DROP)\\s+(?:OR\\s+REPLACE\\s+|TEMP(?:ORARY)?\\s+|UNIQUE\\s+)?(?:TABLE|VIEW|INDEX|FUNCTION|PROCEDURE|TRIGGER|EVENT\\s+TRIGGER|ROLE|USER|DATABASE|SCHEMA|SEQUENCE|TYPE|EXTENSION)\\b' +
+    '|GRANT\\s+\\w+\\s+ON\\b|REVOKE\\s|PRAGMA\\s)',
+  'i',
+)
+
+/**
+ * The SQL in the Kotlin [text]: each string literal, joined across `+` or a text block, whose
+ * content, whitespace collapsed, starts with a statement, and each plain-SQL `table("…")` or
+ * `field("…")`, which the DSL takes as SQL where `name("…")` names an object.
+ */
+const sqlIn = (text) => [
+  ...[...text.matchAll(/"""([^]*?)"""|"((?:[^"\\\n]|\\.)*)"(?:\s*\+\s*"((?:[^"\\\n]|\\.)*)")*/g)]
+    .map((match) => (match[1] ?? match[0].replace(/"\s*\+\s*"/g, '').slice(1, -1)).replace(/\s+/g, ' ').trim())
+    .filter((content) => SQL_STATEMENT.test(content)),
+  ...[...text.matchAll(/\b(?:table|field)\(\s*"[^"]*"/g)].map((match) => `plain SQL: ${match[0]}`),
+]
+
+test('the template tests run as strings only the SQL jOOQ\'s DSL can\'t express, every other table read or write through the DSL', () => {
+  // Given every template test in the pack, found by its name, so a new one is checked too
+  const tests = kotlinTemplates().filter((file) => file.endsWith('Test.kt'))
+
+  // When the SQL each runs as a string is read
+  const sql = tests.flatMap((file) => sqlIn(readFileSync(join(PACK_ROOT, file), 'utf8')).map((statement) => ({ file, statement })))
+
+  // Then every statement is on the allow-list, and every allow-listed statement is still one a test runs
+  assert.ok(tests.length > 10, tests.join(' '))
+  assert.deepEqual(sql.filter(({ statement }) => !allowedSql(statement)), [])
+  assert.deepEqual(ALLOWED_SQL.filter((entry) => !sql.some(({ statement }) => namesSql(entry, statement))), [])
+})
+
+test('the SQL check names a statement joined or in a text block, a TRUNCATE, an ALTER and a plain-SQL table, and not a keyword alone or prose', () => {
+  // Given Kotlin with a joined select, a text-block insert, a truncate, an alter, a plain-SQL table, a privilege's keyword and prose
+  const text = [
+    'jdbc.sql("SELECT body FROM " + "backup_test_note").query()',
+    'jdbc.sql("""\n    INSERT INTO api_key (id)\n    VALUES (1)\n""").update()',
+    'jdbc.sql("TRUNCATE invoice").update()',
+    'jdbc.sql("ALTER TABLE invoice ADD COLUMN paid BOOLEAN").update()',
+    'dsl.selectFrom(DSL.table("invoice")).fetch()',
+    'dsl.grant(DSL.privilege("select")).on(INVOICE)',
+    'assertThat(detail).contains("delete it first")',
+    'assertThat(detail).contains("Select a backup to restore")',
+  ].join('\n')
+
+  // When its SQL is read
+  const sql = sqlIn(text)
+
+  // Then the five statements are named, whitespace collapsed, and the keyword and the prose are not
+  assert.deepEqual(sql, [
+    'SELECT body FROM backup_test_note',
+    'INSERT INTO api_key (id) VALUES (1)',
+    'TRUNCATE invoice',
+    'ALTER TABLE invoice ADD COLUMN paid BOOLEAN',
+    'plain SQL: table("invoice"',
+  ])
+  // And an allow-listed statement passes, by its text or a script's start, and the same statement on another table doesn't
+  assert.ok(allowedSql('DROP FUNCTION sneaky() CASCADE'))
+  assert.ok(allowedSql('CREATE TABLE upgrade_check ( id BIGINT GENERATED ALWAYS AS IDENTITY PRIMARY KEY, name TEXT NOT NULL, details JSONB NOT NULL, payload BYTEA NOT NULL, at TIMESTAMPTZ NOT NULL ); INSERT INTO upgrade_check (name) VALUES (1)'))
+  assert.ok(!allowedSql('SELECT id, prefix, sha256, created_at FROM api_key'))
 })
 
 test('the backend-dev reference shows the OpenAPI build block, properties and test the wizard writes, word for word', () => {

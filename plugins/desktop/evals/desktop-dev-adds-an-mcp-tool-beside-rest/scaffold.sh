@@ -974,16 +974,17 @@ SCAFFOLD_EOF
 cat > backend/src/test/kotlin/com/initech/desk/localapi/LocalApiSecurityTest.kt <<'SCAFFOLD_EOF'
 package com.initech.desk.localapi
 
+import com.initech.desk.jooq.tables.references.API_KEY
 import java.security.MessageDigest
 import java.util.HexFormat
 import org.assertj.core.api.Assertions.assertThat
+import org.jooq.DSLContext
 import org.junit.jupiter.api.Test
 import org.springframework.beans.factory.annotation.Autowired
 import org.springframework.boot.test.context.SpringBootTest
 import org.springframework.boot.webmvc.test.autoconfigure.AutoConfigureMockMvc
 import org.springframework.http.HttpHeaders
 import org.springframework.http.HttpMethod
-import org.springframework.jdbc.core.simple.JdbcClient
 import org.springframework.test.web.servlet.assertj.MockMvcTester
 import org.springframework.test.web.servlet.assertj.MvcTestResult
 import tools.jackson.databind.json.JsonMapper
@@ -1000,7 +1001,7 @@ class LocalApiSecurityTest {
     lateinit var mvc: MockMvcTester
 
     @Autowired
-    lateinit var jdbc: JdbcClient
+    lateinit var dsl: DSLContext
 
     @Autowired
     lateinit var keys: ApiKeys
@@ -1095,7 +1096,7 @@ class LocalApiSecurityTest {
     @Test
     fun `no API key exists until the user generates one`() {
         // Given no key generated yet
-        jdbc.sql("DELETE FROM api_key").update()
+        dsl.deleteFrom(API_KEY).execute()
 
         // When the shell asks whether one exists
         val result = apiKey(HttpMethod.GET, TEST_SHELL_TOKEN)
@@ -1140,13 +1141,13 @@ class LocalApiSecurityTest {
         val key = generate()
 
         // When the stored row is read
-        val row = jdbc.sql("SELECT * FROM api_key").query().singleRow()
+        val row = dsl.selectFrom(API_KEY).fetchSingle()
 
         // Then it holds the key's hash and its first characters, and the key nowhere
         val sha256 = MessageDigest.getInstance("SHA-256").digest(key.toByteArray())
-        assertThat(row["sha256"]).isEqualTo(HexFormat.of().formatHex(sha256))
-        assertThat(row["prefix"]).isEqualTo(key.take(PREFIX_LENGTH))
-        assertThat(row.values.map { it.toString() }).noneMatch { it.contains(key) }
+        assertThat(row.sha256).isEqualTo(HexFormat.of().formatHex(sha256))
+        assertThat(row.prefix).isEqualTo(key.take(PREFIX_LENGTH))
+        assertThat(row.intoList().map { it.toString() }).noneMatch { it.contains(key) }
         assertThat(key).matches("api_[A-Za-z0-9_-]{43}")
     }
 
@@ -1195,7 +1196,7 @@ class LocalApiSecurityTest {
     fun `the key is checked against its hash in memory, which regenerating replaces, not the database's`() {
         // Given a key generated, then its row deleted behind the app's back
         val old = generate()
-        jdbc.sql("DELETE FROM api_key").update()
+        dsl.deleteFrom(API_KEY).execute()
 
         // When a script calls with the key, and the key is then regenerated
         val cached = health(old)
@@ -1220,7 +1221,7 @@ class LocalApiSecurityTest {
 
     /** The API key's endpoint, called with [method] and [token]. */
     private fun apiKey(method: HttpMethod, token: String) =
-        mvc.method(method).uri(API_KEY).with(localCaller(token)).exchange()
+        mvc.method(method).uri(API_KEY_PATH).with(localCaller(token)).exchange()
 
     /** A new API key, generated as the shell asks for one, with its own token. */
     private fun generate(): String {
@@ -1232,7 +1233,7 @@ class LocalApiSecurityTest {
 
 private const val LOOPBACK = "127.0.0.1:$TEST_PORT"
 private const val HEALTH = "/api/actuator/health"
-private const val API_KEY = "/api/auth/api-key"
+private const val API_KEY_PATH = "/api/auth/api-key"
 private const val PREFIX_LENGTH = 12
 private const val MISDIRECTED = 421
 private const val FORBIDDEN = 403

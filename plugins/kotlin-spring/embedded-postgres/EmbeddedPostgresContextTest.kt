@@ -4,6 +4,8 @@ import {{package}}.Application
 import com.zaxxer.hikari.HikariDataSource
 import java.util.UUID
 import org.assertj.core.api.Assertions.assertThat
+import org.jooq.SQLDialect
+import org.jooq.impl.DSL
 import org.junit.jupiter.api.Test
 import org.springframework.beans.factory.SmartInitializingSingleton
 import org.springframework.boot.builder.SpringApplicationBuilder
@@ -24,7 +26,7 @@ class EmbeddedPostgresContextTest {
         val app = SpringApplicationBuilder(Application::class.java).run("--server.port=0", "--app.data-dir=$dataDir")
         val server = app.getBean(Lease::class.java).server
         val dataSource = app.getBean(HikariDataSource::class.java)
-        val answered = dataSource.connection.use { it.createStatement().executeQuery("SELECT 1").next() }
+        val answered = dataSource.connection.use { DSL.using(it, SQLDialect.POSTGRES).selectOne().fetch().isNotEmpty }
         app.close()
 
         // Then the data source was the server's, which stopped once the data source had closed
@@ -78,7 +80,7 @@ class EmbeddedPostgresContextTest {
         @Bean
         fun warm(dataSource: HikariDataSource) = SmartInitializingSingleton {
             warmed = runCatching {
-                dataSource.connection.use { it.createStatement().executeQuery("SELECT 1").next() }
+                dataSource.connection.use { DSL.using(it, SQLDialect.POSTGRES).selectOne().fetch().isNotEmpty }
             }.getOrDefault(false)
         }
     }
