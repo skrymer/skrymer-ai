@@ -1478,29 +1478,30 @@ import org.springframework.context.SmartLifecycle
 import org.springframework.context.annotation.Primary
 import org.springframework.context.event.EventListener
 import org.springframework.stereotype.Component
+import org.slf4j.LoggerFactory
 import reactor.core.publisher.Mono
+import reactor.core.scheduler.Schedulers
 
 /**
  * MCP's transport, Spring AI's streamable HTTP one serving `/mcp`, with the sessions agents open on
  * it closed when they must be (skrymer-ai ADR 0036):
  * - when the API key is regenerated ([ApiKeyRegenerated]): an agent's next request with the old key
- *   is refused, as every request with it is, and its open stream ends now rather than whenever it
- *   next writes;
+ *   is refused, as every request with it is, and its open stream's close starts now rather than
+ *   waiting for it to next write;
  * - as the app stops, before the web server's graceful shutdown waits for the requests still open.
  *   Spring AI gives the STREAMABLE transport no lifecycle, so an agent's open stream would hold the
  *   app's quit for the whole shutdown phase. The default phase stops before the graceful shutdown's.
  *
  * The MCP server runs on this, the primary transport, and so hands it the factory that starts each
- * session, which it wraps to keep the sessions it starts; Spring AI's provider still serves `/mcp`.
- * The sessions are held weakly, so one the provider drops on its own, deleted by its agent, is let go.
+ * session, which it wraps to keep the sessions it starts ([OpenSessions]); Spring AI's provider still
+ * serves `/mcp`.
  */
 @Component
 @Primary
 class McpTransport(private val provider: WebMvcStreamableServerTransportProvider) :
     McpStreamableServerTransportProvider by provider,
     SmartLifecycle {
-    private val sessions: MutableSet<McpStreamableServerSession> =
-        Collections.synchronizedSet(Collections.newSetFromMap(WeakHashMap()))
+    private val sessions = OpenSessions()
 
     @Volatile
     private var running = false
@@ -1510,10 +1511,7 @@ class McpTransport(private val provider: WebMvcStreamableServerTransportProvider
 
     /** Closes every session open now, ending its streams; the agents behind them reconnect with the new key. */
     @EventListener(ApiKeyRegenerated::class)
-    fun closeSessions() {
-        val open = synchronized(sessions) { sessions.toList().also { sessions.clear() } }
-        open.forEach { it.closeGracefully().onErrorComplete().block() }
-    }
+    fun closeSessions() = sessions.closeAll()
 
     override fun closeGracefully(): Mono<Void> = provider.closeGracefully().doOnSuccess { sessions.clear() }
 
@@ -1535,6 +1533,58 @@ class McpTransport(private val provider: WebMvcStreamableServerTransportProvider
 
     /** Skipped when a context is paused, as the tests' cached ones are: a closed transport never reopens. */
     override fun isPauseable() = false
+}
+
+/**
+ * The sessions [McpTransport] has started, held weakly, so one the provider drops on its own, deleted
+ * by its agent, is let go. The garbage collector may clear one at any moment, even between counting
+ * the sessions and walking them: a WeakHashMap "may behave as though an unknown thread is silently
+ * removing entries" (https://docs.oracle.com/en/java/javase/25/docs/api/java.base/java/util/WeakHashMap.html).
+ */
+internal class OpenSessions {
+    private val held: MutableSet<McpStreamableServerSession> =
+        Collections.synchronizedSet(Collections.newSetFromMap(WeakHashMap()))
+
+    fun add(session: McpStreamableServerSession) {
+        held.add(session)
+    }
+
+    /** How many sessions WeakHashMap counts now, which includes one the collector cleared but hasn't queued yet. */
+    fun counted(): Int = held.size
+
+    /**
+     * Every session still held, each let go. Copied by a loop, which asks `hasNext()` before each
+     * `next()`, and WeakHashMap's `hasNext()` holds the key it found. Kotlin's `toList()` takes a lone
+     * session with `iterator().next()` once `size` says 1, but `size` still counts an entry the
+     * collector cleared and hasn't queued yet, so `next()` threw NoSuchElementException (skrymer-ai #341).
+     */
+    fun takeAll(): List<McpStreamableServerSession> = synchronized(held) {
+        buildList { for (session in held) add(session) }.also { held.clear() }
+    }
+
+    /**
+     * Starts closing every session still held, each on a boundedElastic worker, and doesn't await the
+     * closes, as Spring AI's provider closes a session it evicts. Until a session's close runs, its
+     * old stream can still carry what the server pushes, though every new request needs the new key.
+     * The SDK closes a session's stream under the lock its writes hold, so awaiting would let one
+     * stuck writing to an agent that stopped reading hold the caller, the request that regenerated the
+     * key, and every session after it. Such a close holds its worker until the write gives up, one
+     * worker per stuck session, which is accepted: no timeout would free it, since the SDK's lock isn't
+     * interruptible. A close that fails is logged.
+     */
+    fun closeAll() {
+        for (session in takeAll()) {
+            Mono.defer { session.closeGracefully() }
+                .subscribeOn(Schedulers.boundedElastic())
+                .subscribe({}, { failure -> log.warn("MCP session {} didn't close", session.id, failure) })
+        }
+    }
+
+    fun clear() = held.clear()
+
+    private companion object {
+        val log = LoggerFactory.getLogger(OpenSessions::class.java)
+    }
 }
 SCAFFOLD_EOF
 cat > backend/src/test/kotlin/com/initech/desk/localapi/McpSessionsTest.kt <<'SCAFFOLD_EOF'
@@ -1596,7 +1646,7 @@ class McpSessionsTest {
     fun `quitting with an agent's stream open stops the app in seconds, not the shutdown phase`() {
         // Given the app running on its own, and an agent's session on it with its stream open
         val app = SpringApplicationBuilder(Application::class.java)
-            .run("--server.port=0", "--app.data-dir=build/test-data/mcp-${UUID.randomUUID()}")
+            .run("--app.data-dir=build/test-data/mcp-${UUID.randomUUID()}")
         val port = app.environment.getRequiredProperty("local.server.port", Int::class.java)
         val session = McpSession.open(port, app.getBean(ApiKeys::class.java).generate().key)
         val stream = session.listen(app.getBean(McpSyncServer::class.java))
@@ -1684,6 +1734,147 @@ private const val EVENT_STREAM = "text/event-stream"
 private const val OK = 200
 private const val ACCEPTED = 202
 private const val UNAUTHORIZED = 401
+SCAFFOLD_EOF
+cat > backend/src/test/kotlin/com/initech/desk/localapi/OpenSessionsTest.kt <<'SCAFFOLD_EOF'
+package com.initech.desk.localapi
+
+import io.modelcontextprotocol.spec.McpSchema
+import io.modelcontextprotocol.spec.McpStreamableServerSession
+import java.lang.ref.Reference
+import java.lang.ref.WeakReference
+import java.time.Duration
+import java.util.UUID
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
+import kotlin.time.Duration.Companion.seconds
+import kotlin.time.TimeSource
+import org.assertj.core.api.Assertions.assertThat
+import org.junit.jupiter.api.Assumptions.assumeTrue
+import org.junit.jupiter.api.Test
+import org.junit.jupiter.api.Timeout
+import reactor.core.publisher.Mono
+
+/**
+ * The sessions MCP's transport holds weakly, which the garbage collector may clear at any moment:
+ * closing them, as a new API key does, takes whatever is left, never failing on one cleared midway,
+ * and starts each close without awaiting it, so one that blocks or fails never holds the caller.
+ */
+class OpenSessionsTest {
+    @Test
+    fun `taking the sessions just after the collector clears the only one is never an error`() {
+        // Given sessions held, each round only one, which nothing else holds, as one its agent deleted
+        val sessions = OpenSessions()
+
+        // When the collector clears it, and the sessions are taken at once, before it has tidied up after it
+        val rounds = List(ROUNDS) {
+            collect(addUnheld(sessions))
+            // Still counted though cleared: the window in which toList() reached for an element that wasn't there
+            val inWindow = sessions.counted() == 1
+            inWindow to runCatching { sessions.takeAll() }
+        }
+
+        // Then every take succeeded, with nothing left to hand over
+        val taken = rounds.map { (_, take) -> take }
+        assertThat(taken.mapNotNull { it.exceptionOrNull() }).isEmpty()
+        assertThat(taken.map { it.getOrNull() }).containsOnly(emptyList())
+        // And at least one take came in that window, else this run proved nothing about it: skipped, not passed
+        assumeTrue(rounds.any { (inWindow, _) -> inWindow }) {
+            "no round took the sessions while a cleared one was still counted, so the race was never reached"
+        }
+    }
+
+    @Test
+    fun `a session still held is handed over, once, beside one the collector cleared`() {
+        // Given a session held, as one its agent keeps open, and another that nothing holds, since cleared
+        val sessions = OpenSessions()
+        val open = session()
+        sessions.add(open)
+        collect(addUnheld(sessions))
+
+        // When the sessions are taken twice
+        val first = sessions.takeAll()
+        val second = sessions.takeAll()
+
+        // Then the first take hands over the held one alone, and the second has nothing left
+        assertThat(first).containsExactly(open)
+        assertThat(second).isEmpty()
+    }
+
+    @Test
+    @Timeout(value = 10, unit = TimeUnit.SECONDS)
+    fun `closing the sessions holds the caller on none, though one's close blocks and another's throws`() {
+        // Given a session whose close blocks its thread, as the SDK's waits on a write stuck under its lock,
+        // one whose close throws, and another
+        val sessions = OpenSessions()
+        val release = CountDownLatch(1)
+        val closed = CountDownLatch(1)
+        val stuck = session { Mono.fromRunnable { release.await() } }
+        val failing = session { error("the session's close failed") }
+        val other = session { Mono.fromRunnable { closed.countDown() } }
+        listOf(stuck, failing, other).forEach(sessions::add)
+
+        try {
+            // When they are closed
+            sessions.closeAll()
+
+            // Then closing returned, and the other closes
+            assertThat(closed.await(CLOSED_WITHIN.inWholeMilliseconds, TimeUnit.MILLISECONDS)).isTrue()
+        } finally {
+            release.countDown()
+        }
+        // Each was held throughout, so the collector never took one from the sessions
+        Reference.reachabilityFence(listOf(stuck, failing, other))
+    }
+
+    /** A session the server might start, closing as [closes] says, else as the SDK does. */
+    private fun session(closes: (() -> Mono<Void>)? = null) = object : McpStreamableServerSession(
+        UUID.randomUUID().toString(),
+        McpSchema.ClientCapabilities.builder().build(),
+        McpSchema.Implementation.builder("agent", "1").build(),
+        Duration.ofSeconds(1),
+        emptyMap(),
+        emptyMap(),
+    ) {
+        override fun closeGracefully(): Mono<Void> = closes?.invoke() ?: super.closeGracefully()
+    }
+
+    /**
+     * Adds a session that nothing else holds once this returns, and a reference that tells when the
+     * collector has cleared it: made here, so no local of the test's own holds it.
+     */
+    private fun addUnheld(sessions: OpenSessions): WeakReference<*> {
+        val session = session()
+        sessions.add(session)
+        return WeakReference(session)
+    }
+
+    /**
+     * Allocates until the collector has cleared [cleared]: a young collection, cheaper than a full one.
+     * Should the session have reached the old generation, which a young collection leaves alone, it
+     * asks for full collections once allocating has gone on a while: the one place a test needs them.
+     */
+    @Suppress("ExplicitGarbageCollectionCall")
+    private fun collect(cleared: WeakReference<*>) {
+        val started = TimeSource.Monotonic.markNow()
+        while (cleared.get() != null) {
+            check(started.elapsedNow() < COLLECTED_WITHIN) { "the collector never cleared the session" }
+            if (started.elapsedNow() < YOUNG_FOR) garbage = ByteArray(GARBAGE_BYTES) else System.gc()
+        }
+    }
+
+    private companion object {
+        /** Where each allocation goes, so the compiler can't drop it as unused. */
+        @Volatile
+        var garbage = ByteArray(0)
+    }
+}
+
+// toList() threw in about half the rounds (43 to 61 in 100, measured): all 20 missing it is about one run in 100,000.
+private const val ROUNDS = 20
+private const val GARBAGE_BYTES = 1 shl 16
+private val YOUNG_FOR = 1.seconds
+private val COLLECTED_WITHIN = 10.seconds
+private val CLOSED_WITHIN = 5.seconds
 SCAFFOLD_EOF
 cat > backend/src/main/kotlin/com/initech/desk/greeting/domain/Greeting.kt <<'SCAFFOLD_EOF'
 package com.initech.desk.greeting.domain
@@ -1903,6 +2094,12 @@ cat > backend/src/test/resources/test-local-api.properties <<'SCAFFOLD_EOF'
 # imports it, and LocalCaller.kt's localCaller() sends them (skrymer-ai ADR 0034).
 app.local-api.ui-token=test-ui-token
 app.local-api.shell-token=test-shell-token
+# A free port for every app the tests start, not application.properties' fixed one, which the running
+# app holds. An imported file outranks the file importing it, though not classpath:/config/ or a
+# profile's file, so neither may set server.port; SpringApplicationBuilder's properties() would not
+# do: it sets default properties, which every file outranks
+# (https://docs.spring.io/spring-boot/reference/features/external-config.html).
+server.port=0
 SCAFFOLD_EOF
 cat > backend/src/main/resources/db/migration/V1__api_key.sql <<'SCAFFOLD_EOF'
 -- The API key scripts and other external callers use (skrymer-ai ADR 0034). There is at most one:
