@@ -6,6 +6,7 @@ import { GIT_ENV, git, writeFiles } from '../../core/scripts/git-fixture.mjs'
 import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { tempDir } from '../../core/scripts/temp-dir.mjs'
+import { coreDir, coreScript } from './core.mjs'
 
 const SCRIPT = join(dirname(fileURLToPath(import.meta.url)), 'verify.mjs')
 
@@ -78,4 +79,51 @@ test('the core locator is the same file in every pack with a verify, as it canno
   // When they are compared
   // Then they are byte for byte the same
   assert.equal(readFileSync(here, 'utf8'), readFileSync(webE2e, 'utf8'))
+})
+
+/** A core in the plugin cache under [cache] at [version], with each module the locator asks for, whose verify-common is [verifyCommon]. */
+function cachedCore(cache, version, verifyCommon) {
+  const modules = ['playwright-cli.mjs', 'layout-check.js', 'verify-result.mjs', 'verify-stack.mjs', 'verify-api.mjs', 'brief.mjs', 'events.mjs', 'session-ledger.mjs']
+  writeFiles(join(cache, 'core', version), {
+    ...Object.fromEntries(modules.map((module) => [join('scripts', module), ''])),
+    'scripts/verify-common.mjs': verifyCommon,
+    'skills/feature-sign-off/briefs/break-it-tester.txt': '',
+  })
+  return join(cache, 'core', version)
+}
+
+test('the core locator passes over a cached core whose verify-common lacks an export the pack calls', () => {
+  // Given a pack in the plugin cache, a core at its version from before writeFileAtomic, and an older-numbered core that has it
+  const cache = tempDir('desktop-core-cache-')
+  writeFiles(cache, { 'desktop/1.2.0/.keep': '' })
+  cachedCore(cache, '1.2.0', 'export function startTimeOf() {}\n')
+  const current = cachedCore(cache, '1.1.0', 'export function startTimeOf() {}\nexport function writeFileAtomic(path, data) {}\nexport function removeAtomicTemps(path) {}\n')
+
+  // When the pack looks for core
+  const found = coreDir(join(cache, 'desktop', '1.2.0'))
+
+  // Then it takes the core that has every export it calls
+  assert.equal(found, current)
+})
+
+test('the core locator takes a core whose verify-common exports what the pack calls from an export list', () => {
+  // Given a pack in the plugin cache and a core at its version that exports through an export list
+  const cache = tempDir('desktop-core-list-')
+  writeFiles(cache, { 'desktop/1.2.0/.keep': '' })
+  const core = cachedCore(cache, '1.2.0', 'function writeFileAtomic() {}\nconst removeAtomicTemps = () => {}\nexport {\n  writeFileAtomic,\n  removeAtomicTemps as removeAtomicTemps,\n}\n')
+
+  // When the pack looks for core
+  // Then it takes it
+  assert.equal(coreDir(join(cache, 'desktop', '1.2.0')), core)
+})
+
+test('a pack beside only a core older than it needs says to update core, not to install it', () => {
+  // Given a pack in the plugin cache and only a core at 1.1.0, from before writeFileAtomic
+  const cache = tempDir('desktop-core-stale-')
+  writeFiles(cache, { 'desktop/1.2.0/.keep': '' })
+  cachedCore(cache, '1.1.0', 'export function startTimeOf() {}\n')
+
+  // When the pack asks for a core script
+  // Then it stops, naming the installed core's version and the fix
+  assert.throws(() => coreScript('verify-common.mjs', join(cache, 'desktop', '1.2.0')), /core 1\.1\.0 is installed but older than desktop needs: update the core plugin/)
 })

@@ -5,8 +5,8 @@
 
 import { spawnSync } from 'node:child_process'
 import { randomBytes } from 'node:crypto'
-import { appendFileSync, readFileSync } from 'node:fs'
-import { dirname, join, resolve } from 'node:path'
+import { appendFileSync, closeSync, fchmodSync, lstatSync, openSync, readdirSync, readFileSync, readlinkSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs'
+import { basename, dirname, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { loadConfig } from './config.mjs'
 import { logEvent } from './events.mjs'
@@ -155,6 +155,123 @@ export async function stopGroup(pid, graceMs = 10_000, { leaderFirst = false } =
   signal('SIGKILL')
   // A kill lands a moment later, on a stopped process too; it is waited for, so the caller sees it gone.
   for (const killed = Date.now() + 2_000; startTimeOf(pid, { args: false }) !== null && Date.now() < killed; ) await new Promise((resolve) => setTimeout(resolve, 20))
+}
+
+/**
+ * Writes [data] to [path] so that a process reading it at the same moment sees the old contents or
+ * the new, never a partial file: a write in place truncates first. It writes a temporary file
+ * beside [path], on the same filesystem, then renames it over [path]; rename(2) replaces the
+ * target atomically, so another process opening [path] finds the old file or the new one
+ * (https://pubs.opengroup.org/onlinepubs/9799919799/functions/rename.html,
+ * https://nodejs.org/api/fs.html#fsrenamesyncoldpath-newpath). It doesn't fsync: that guards
+ * against a crash of the machine, and these states don't outlive a reboot. As a write in place
+ * would, it follows a symlink, a dangling one too, creating the file it names, and keeps the mode
+ * of the file it replaces. For a state file one process writes while another reads it, as the
+ * desktop holder's pids file; a writer killed mid-write leaves a temporary file, which
+ * removeAtomicTemps clears. Two writers each write whole, the last one winning: a
+ * read-modify-write by two processes needs withLock as well.
+ */
+export function writeFileAtomic(path, data) {
+  const target = followLinks(path)
+  let mode = null
+  try {
+    mode = statSync(target).mode & 0o7777
+  } catch {}
+  const temp = join(dirname(target), `.${basename(target)}.${process.pid}.${randomBytes(4).toString('hex')}.tmp`)
+  let created = false
+  try {
+    const fd = openSync(temp, 'wx')
+    created = true
+    try {
+      writeFileSync(fd, data)
+      if (mode !== null) fchmodSync(fd, mode)
+    } finally {
+      closeSync(fd)
+    }
+    renameSync(temp, target)
+  } catch (error) {
+    if (created) rmSync(temp, { force: true })
+    throw error
+  }
+}
+
+/**
+ * Removes the temporary files writeFileAtomic left beside [path] when a writer was killed before
+ * its rename. One whose writer, the pid in its name, still runs is being written, and stays.
+ */
+export function removeAtomicTemps(path) {
+  const target = followLinks(path)
+  const temp = new RegExp(`^\\.${basename(target).replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}\\.(\\d+)\\.[0-9a-f]{8}\\.tmp$`)
+  let entries = []
+  try {
+    entries = readdirSync(dirname(target))
+  } catch {}
+  for (const entry of entries) {
+    const writer = temp.exec(entry)?.[1]
+    if (writer && !alive(Number(writer))) rmSync(join(dirname(target), entry), { force: true })
+  }
+}
+
+/**
+ * Runs [fn] holding the lock on [path], a `<path>.lock` created exclusively (O_EXCL) and naming
+ * its holder's pid, so a read-modify-write of [path] by two processes loses neither's change. A
+ * lock whose holder has died is taken over; one held past [timeoutMs] stops with a reason.
+ */
+export function withLock(path, fn, { timeoutMs = 30_000 } = {}) {
+  const lock = `${path}.lock`
+  for (const deadline = Date.now() + timeoutMs; ; ) {
+    try {
+      writeFileSync(lock, `${process.pid}\n`, { flag: 'wx' })
+      break
+    } catch (error) {
+      if (error.code !== 'EEXIST') throw error
+    }
+    let holder = ''
+    try {
+      holder = readFileSync(lock, 'utf8')
+    } catch {
+      continue
+    }
+    // A lock just created may not name its holder yet; one naming a dead holder is stale.
+    if (holder && !alive(Number(holder))) {
+      // Read again, so a lock another process took over meanwhile isn't removed.
+      try {
+        if (readFileSync(lock, 'utf8') === holder) rmSync(lock, { force: true })
+      } catch {}
+      continue
+    }
+    if (Date.now() > deadline) throw new Stop(`${lock} has been held by pid ${holder.trim() || '?'} for ${timeoutMs / 1000}s. If no verify is running, remove it.`)
+    Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 10)
+  }
+  try {
+    return fn()
+  } finally {
+    rmSync(lock, { force: true })
+  }
+}
+
+/** Whether a process [pid] runs. */
+function alive(pid) {
+  try {
+    process.kill(pid, 0)
+    return true
+  } catch (error) {
+    return error.code === 'EPERM'
+  }
+}
+
+/** [path] with each symlink at its end followed, a dangling one's too, relative to the link's folder. */
+function followLinks(path) {
+  let target = path
+  for (let hops = 0; hops < 40; hops++) {
+    try {
+      if (!lstatSync(target).isSymbolicLink()) return target
+    } catch {
+      return target
+    }
+    target = resolve(dirname(target), readlinkSync(target))
+  }
+  throw new Error(`${path}: too many levels of symbolic links`)
 }
 
 function ps(pid, field) {

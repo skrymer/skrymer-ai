@@ -3,7 +3,7 @@ import assert from 'node:assert/strict'
 import { chmodSync, existsSync, mkdirSync, readFileSync, statSync, utimesSync, writeFileSync } from 'node:fs'
 import { delimiter, dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
-import { spawnSync } from 'node:child_process'
+import { spawn, spawnSync } from 'node:child_process'
 import { readEvents } from './events.mjs'
 import { GIT_ENV, git } from './git-fixture.mjs'
 import { tempDir } from './temp-dir.mjs'
@@ -78,6 +78,32 @@ function recordAll(dir) {
   }
   assert.equal(result(dir, 'record', 'AC-8.3', '-', 'not-visible', '--note', 'a backend-only rule').status, 0)
 }
+
+/** Runs the results script as [result] does, without waiting; resolves to its exit status and output. */
+function resultAsync(dir, ...args) {
+  const child = spawn('node', [SCRIPT, ...args], { cwd: dir, env: { ...process.env, ...GIT_ENV, PATH: `${join(dir, 'bin')}${delimiter}${process.env.PATH}` } })
+  let out = ''
+  child.stdout.on('data', (chunk) => (out += chunk))
+  child.stderr.on('data', (chunk) => (out += chunk))
+  return new Promise((resolve, reject) => {
+    child.on('close', (status) => resolve({ status, out }))
+    child.on('error', reject)
+  })
+}
+
+test('rows recorded at the same moment, as two walks recording at once, are all kept', async () => {
+  // Given a head stamped for issue 8 and many AC keys
+  const dir = project()
+  assert.equal(result(dir, 'head', '8').status, 0)
+  const keys = Array.from({ length: 12 }, (_, i) => `AC-8.${i + 1}`)
+
+  // When a row for each is recorded at once, at both targets
+  const runs = await Promise.all(keys.flatMap((ac) => ['desktop', 'phone'].map((target) => resultAsync(dir, 'record', ac, target, 'blocked', '--note', 'the stack is down'))))
+
+  // Then every run succeeded and every row is in the results
+  for (const run of runs) assert.equal(run.status, 0, run.out)
+  assert.equal(rows(dir).trim().split('\n').length, keys.length * 2, rows(dir))
+})
 
 test('head stamps the commit and the uncommitted diff the walk-through runs on', () => {
   // Given a project with an uncommitted change and a new file

@@ -21,12 +21,12 @@
  * repo's git dir, and last as long as the stack.
  */
 
-import { appendFileSync, existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
+import { appendFileSync, existsSync, mkdirSync, readFileSync } from 'node:fs'
 import { createHash } from 'node:crypto'
 import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { parseArgs } from 'node:util'
-import { freshEmails, mint, runAsScript, Stop, verifyConfig, verifyDir } from './verify-common.mjs'
+import { freshEmails, mint, runAsScript, Stop, verifyConfig, verifyDir, writeFileAtomic } from './verify-common.mjs'
 
 const SCRIPT = fileURLToPath(import.meta.url)
 const SAFE = ['GET', 'HEAD', 'OPTIONS']
@@ -96,7 +96,7 @@ async function request(stack, state, dir, [method, path], { as, data, expect }) 
       if (expired) delete jar[name]
       else jar[name] = pair.slice(pair.indexOf('=') + 1).trim()
     }
-    writeFileSync(jarPath, JSON.stringify(jar))
+    writeFileAtomic(jarPath, JSON.stringify(jar))
     return response
   }
   if (stack.api.csrf && !SAFE.includes(verb) && jar[stack.api.csrf.cookie] === undefined) await send('GET', stack.api.csrf.prime || '')

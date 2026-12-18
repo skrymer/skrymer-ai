@@ -39,7 +39,7 @@ import { parseArgs } from 'node:util'
 import { playwrightCli, verifyCommon } from './core.mjs'
 import { copyCommand, LAUNCH } from './launch-contract.mjs'
 
-const { groupAlive, runAsScript, startTimeOf, Stop, stopGroup, verifyConfig, verifyDir } = await verifyCommon()
+const { groupAlive, removeAtomicTemps, runAsScript, startTimeOf, Stop, stopGroup, verifyConfig, verifyDir, writeFileAtomic } = await verifyCommon()
 const { cli, driveCommand, lastLine, layout: layoutChecks } = await playwrightCli()
 const SCRIPT = fileURLToPath(import.meta.url)
 const HOLDER = process.env.SKRYMER_AI_DESKTOP_HOLDER || join(dirname(SCRIPT), 'app-holder.mjs')
@@ -138,6 +138,7 @@ async function open(projectDir, values) {
   const x11 = wrap.length > 0
   const pids = join(dir, 'pids.json')
   rmSync(pids, { force: true })
+  removeAtomicTemps(pids)
   writeFileSync(holderConfig, `${JSON.stringify({ spec, dataDir, userDataDir: join(dataDir, 'user-data'), port: await freePort(), socket, pidsFile: pids, x11, shutdownMs }, null, 2)}\n`)
   const log = openSync(join(dir, 'holder.log'), 'w')
   const [command, ...args] = [...wrap, process.execPath, HOLDER, holderConfig]
@@ -301,6 +302,9 @@ async function close(projectDir, { quiet = false } = {}) {
   const running = backends.filter(isOurs)
   rmSync(state.socket, { force: true })
   rmSync(join(verifyDir(projectDir, 'app'), STATE), { force: true })
+  // A holder or walk killed mid-write leaves a temporary file beside the file it was writing.
+  if (state.pids) removeAtomicTemps(state.pids)
+  removeAtomicTemps(join(verifyDir(projectDir, 'app'), STATE))
   if (running.length) {
     throw new Stop(`the app's backend (pid ${running.map(({ pid }) => pid).join(', ')}) would not stop, so its data is left in ${state.dataDir}. Stop it, then remove that folder.`)
   }
@@ -313,7 +317,7 @@ const load = (projectDir) => {
   return existsSync(file) ? JSON.parse(readFileSync(file, 'utf8')) : null
 }
 
-const save = (projectDir, state) => writeFileSync(join(verifyDir(projectDir, 'app'), STATE), `${JSON.stringify(state, null, 2)}\n`)
+const save = (projectDir, state) => writeFileAtomic(join(verifyDir(projectDir, 'app'), STATE), `${JSON.stringify(state, null, 2)}\n`)
 
 /** A TCP port free on loopback now, for the backend the app spawns. */
 const freePort = () =>
