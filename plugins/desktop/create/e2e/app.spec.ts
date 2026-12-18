@@ -29,6 +29,16 @@ import {
   test,
   windowAt,
 } from "./support/app.ts"
+// <mcp>
+import {
+  generatedKey,
+  INITIALIZE,
+  MCP_URL,
+  mcp,
+  mcpHeaders,
+  openedSession,
+} from "./support/mcp.ts"
+// </mcp>
 
 /**
  * The tests that need a loopback port something else holds: `heldPort`, a server's, listening for
@@ -147,14 +157,9 @@ test("the app starts its backend behind a splash, talks to it through app://, an
   const firstUrl = splash.url()
   const page = await mainWindow(app)
 
-  // Then the splash came first, and the SPA renders from app://, its starter screen showing the greeting the backend answers through the generated client
+  // Then the splash came first, and the SPA renders from app:// into its root (what the screen shows is the app's own, which its features' specs cover)
   expect(firstUrl).toMatch(/^data:text\/html/)
-  await expect(
-    page.getByRole("heading", { name: "Project ready!" })
-  ).toBeVisible()
-  await expect(
-    page.getByRole("status").filter({ hasText: "Hello, world!" })
-  ).toBeVisible()
+  await expect(page.locator("#root")).not.toBeEmpty()
   // And nothing the windows did on the way violated the shell's Content Security Policy
   expect(violations).toEqual([])
 
@@ -239,15 +244,15 @@ test("seed answers what the API answers from the newest app the test launched, w
   const port = await freePort()
   await launch({ env: { DESKTOP_BACKEND_PORT: String(port) } })
 
-  // When a call the UI token may make is sent through seed
-  const greeting = await seed<{ message: string }>(
-    "/api/greetings?name=Ada",
+  // When a call the UI token may make is sent through seed: the health check, which every app keeps
+  const answer = await seed<{ status: string }>(
+    "/api/actuator/health",
     undefined,
     "GET"
   )
 
   // Then the backend on that port answers it, with no credential in the test
-  expect(JSON.stringify(greeting)).toContain("Ada")
+  expect(answer.status).toBe("UP")
   const pid = String(backendPid(dirs.dataDir))
   expect(
     execFileSync("ps", ["-o", "args=", "-p", pid], { encoding: "utf8" })
@@ -513,69 +518,7 @@ test("Settings ▸ API key… shows a key once, scripts call the API with it alo
 })
 
 // <mcp>
-/** The MCP endpoint, beside REST on the backend's loopback port, as an agent such as Claude Code calls it. */
-const MCP_URL = HEALTH_URL.replace("/api/actuator/health", "/mcp")
-
-/** An MCP session: its id, and the revision initialize agreed on, which each later request names. */
-type McpSession = { id: string; version: string }
-
-/** The headers of a request with [key] in [session], if any. */
-const mcpHeaders = (key?: string, session?: McpSession) => ({
-  ...(key ? { Authorization: `Bearer ${key}` } : {}),
-  ...(session
-    ? { "Mcp-Session-Id": session.id, "MCP-Protocol-Version": session.version }
-    : {}),
-})
-
-/**
- * Sends the JSON-RPC [message] to the MCP endpoint over streamable HTTP, with [key] and the
- * [session] initialize opened, if any: the status, the session id the answer opens, and the
- * JSON-RPC answer, which comes as an event stream's data or as JSON.
- */
-async function mcp(message: object, key?: string, session?: McpSession) {
-  const response = await fetch(MCP_URL, {
-    method: "POST",
-    headers: {
-      "Content-Type": "application/json",
-      Accept: "application/json, text/event-stream",
-      ...mcpHeaders(key, session),
-    },
-    body: JSON.stringify({ jsonrpc: "2.0", ...message }),
-  })
-  const text = await response.text()
-  // An event's data may span several data: lines; the answer is the last event that has any.
-  const data = response.headers.get("content-type")?.includes("event-stream")
-    ? text
-        .split(/\r?\n\r?\n/)
-        .map((event) =>
-          event
-            .split(/\r?\n/)
-            .filter((line) => line.startsWith("data:"))
-            .map((line) => line.slice("data:".length).replace(/^ /, ""))
-            .join("\n")
-        )
-        .filter(Boolean)
-        .at(-1)
-    : text
-  return {
-    status: response.status,
-    session: response.headers.get("mcp-session-id") ?? undefined,
-    answer: data ? JSON.parse(data) : undefined,
-  }
-}
-
-/** MCP's opening request, as an agent sends it, asking for the 2025-11-25 revision, streamable HTTP's (skrymer-ai ADR 0036). */
-const INITIALIZE = {
-  id: 1,
-  method: "initialize",
-  params: {
-    protocolVersion: "2025-11-25",
-    capabilities: {},
-    clientInfo: { name: "e2e", version: "1" },
-  },
-}
-
-test("an agent with the API key lists the app's MCP tools and calls one, getting what the REST endpoint answers, one without the key is refused, and its open stream doesn't hold up quitting", async ({
+test("an agent with the API key opens an MCP session and lists the app's tools, one without the key is refused, and its open stream doesn't hold up quitting", async ({
   dirs,
   app,
 }) => {
@@ -583,56 +526,15 @@ test("an agent with the API key lists the app's MCP tools and calls one, getting
   const page = await mainWindow(app)
   expect((await health(page)).status).toBe("UP")
   const pid = backendPid(dirs.dataDir)
-  await app.evaluate(({ Menu }) =>
-    Menu.getApplicationMenu()?.getMenuItemById("api-key")?.click()
-  )
-  const keys = await windowAt(app, "app://api-key/")
-  await keys.getByRole("button", { name: "Generate" }).click()
-  await expect(keys.locator("#key")).toHaveText(/^api_[\w-]{43}$/)
-  const key = (await keys.locator("#key").textContent())!
+  const key = await generatedKey(app)
 
-  // When an agent connects to /mcp with the key, as `claude mcp add --transport http` sets it up
-  const opened = await mcp(INITIALIZE, key)
-
-  // Then the handshake opens a session, at a revision the server names
-  expect(opened.status).toBe(200)
-  expect(opened.session).toBeTruthy()
-  expect(opened.answer.result.protocolVersion).toBeTruthy()
-  const session: McpSession = {
-    id: opened.session!,
-    version: opened.answer.result.protocolVersion,
-  }
-
-  // When it acknowledges the handshake, lists the tools and calls greet, in the session at its revision
-  const initialized = await mcp(
-    { method: "notifications/initialized" },
-    key,
-    session
-  )
+  // When an agent connects to /mcp with the key, as `claude mcp add --transport http` sets it up, and lists the tools in its session
+  const session = await openedSession(key)
   const listed = await mcp({ id: 2, method: "tools/list" }, key, session)
-  const called = await mcp(
-    {
-      id: 3,
-      method: "tools/call",
-      params: { name: "greet", arguments: { name: "Ada" } },
-    },
-    key,
-    session
-  )
 
-  // Then the acknowledgement is accepted, greet is listed, and its answer is the REST endpoint's for the same name
-  expect(initialized.status).toBe(202)
-  expect(
-    listed.answer.result.tools.map(({ name }: { name: string }) => name)
-  ).toContain("greet")
-  expect(called.answer.result.isError).toBeFalsy()
-  const rest = await fetch(
-    HEALTH_URL.replace("/api/actuator/health", "/api/greetings?name=Ada"),
-    { headers: { Authorization: `Bearer ${key}` } }
-  )
-  expect(JSON.parse(called.answer.result.content[0].text)).toEqual(
-    await rest.json()
-  )
+  // Then the session opened at a revision the server names, and the tools are listed (which tools is the app's own, which its features' specs cover)
+  expect(listed.status).toBe(200)
+  expect(Array.isArray(listed.answer.result.tools)).toBe(true)
 
   // And an agent without the key is refused
   expect((await mcp(INITIALIZE)).status).toBe(401)

@@ -9,8 +9,8 @@ mkdir -p desktop/e2e/support desktop/scripts desktop/src/main frontend/src/api/g
   backend/src/main/kotlin/com/initech/desk/notes/domain backend/src/main/resources/db/migration
 cat > desktop/package.json <<'SCAFFOLD_EOF'
 {
-  "name": "initech-desktop",
-  "productName": "initech",
+  "name": "desk-desktop",
+  "productName": "desk",
   "version": "0.1.0",
   "private": true,
   "type": "module",
@@ -380,7 +380,6 @@ import {
   test,
   windowAt,
 } from "./support/app.ts"
-
 /**
  * The tests that need a loopback port something else holds: `heldPort`, a server's, listening for
  * the test and closed after it, passed or failed.
@@ -494,14 +493,9 @@ test("the app starts its backend behind a splash, talks to it through app://, an
   const firstUrl = splash.url()
   const page = await mainWindow(app)
 
-  // Then the splash came first, and the SPA renders from app://, its starter screen showing the greeting the backend answers through the generated client
+  // Then the splash came first, and the SPA renders from app:// into its root (what the screen shows is the app's own, which its features' specs cover)
   expect(firstUrl).toMatch(/^data:text\/html/)
-  await expect(
-    page.getByRole("heading", { name: "Project ready!" })
-  ).toBeVisible()
-  await expect(
-    page.getByRole("status").filter({ hasText: "Hello, world!" })
-  ).toBeVisible()
+  await expect(page.locator("#root")).not.toBeEmpty()
   // And nothing the windows did on the way violated the shell's Content Security Policy
   expect(violations).toEqual([])
 
@@ -579,15 +573,15 @@ test("seed answers what the API answers from the newest app the test launched, w
   const port = await freePort()
   await launch({ env: { DESKTOP_BACKEND_PORT: String(port) } })
 
-  // When a call the UI token may make is sent through seed
-  const greeting = await seed<{ message: string }>(
-    "/api/greetings?name=Ada",
+  // When a call the UI token may make is sent through seed: the health check, which every app keeps
+  const answer = await seed<{ status: string }>(
+    "/api/actuator/health",
     undefined,
     "GET"
   )
 
   // Then the backend on that port answers it, with no credential in the test
-  expect(JSON.stringify(greeting)).toContain("Ada")
+  expect(answer.status).toBe("UP")
   const pid = String(backendPid(dirs.dataDir))
   expect(
     execFileSync("ps", ["-o", "args=", "-p", pid], { encoding: "utf8" })

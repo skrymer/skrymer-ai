@@ -105,7 +105,7 @@ export const denyAs = (hook, reason) => ({
 export const contextPartOf = (error) => ['tracker', 'domain'].find((part) => error.startsWith(`${part}.`)) ?? null
 
 /** The output of git with [args] in [dir], trimmed, or null when it fails. */
-function gitIn(dir, args) {
+export function gitIn(dir, args) {
   const run = spawnSync('git', ['-C', dir, ...args], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] })
   return run.status === 0 ? run.stdout.trim() : null
 }
