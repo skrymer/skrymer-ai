@@ -1,5 +1,8 @@
 import { test as base, expect } from "@playwright/test"
-import type { GreetData, GreetResponse } from "../../../src/api/generated/types.gen"
+import type {
+  GreetData,
+  GreetResponse,
+} from "../../../src/api/generated/types.gen"
 
 // Every stack spec imports this test. Its fixtures reach the real backend through the `request`
 // fixture, which shares the project's baseURL and shows each call in the trace, never through the

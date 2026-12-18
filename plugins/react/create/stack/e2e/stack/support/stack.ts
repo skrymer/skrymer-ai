@@ -1,6 +1,12 @@
 import { spawn } from "node:child_process"
 import { createHash } from "node:crypto"
-import { closeSync, openSync, readFileSync, rmSync, writeFileSync } from "node:fs"
+import {
+  closeSync,
+  openSync,
+  readFileSync,
+  rmSync,
+  writeFileSync,
+} from "node:fs"
 import { createServer, type AddressInfo } from "node:net"
 import { tmpdir } from "node:os"
 import { basename, join, resolve } from "node:path"
@@ -53,7 +59,8 @@ function freePort() {
  */
 function environment() {
   const overlay = readFileSync(resolve(REPO, "compose.prod.yaml"), "utf8")
-  const names = (pattern: RegExp) => [...overlay.matchAll(pattern)].map(([, name]) => name)
+  const names = (pattern: RegExp) =>
+    [...overlay.matchAll(pattern)].map(([, name]) => name)
   const image = (name: string) =>
     `${PROJECT}-${name.slice(0, -"_IMAGE".length).toLowerCase().replaceAll("_", "-")}`
   const required = names(/\$\{([A-Z][A-Z0-9_]*):\?/g).map((name) => [
@@ -72,16 +79,25 @@ function compose(files: string[], args: string[], log?: string) {
   const named = files.flatMap((file) => ["--file", file])
   const output = log === undefined ? "inherit" : openSync(log, "w")
   return new Promise<void>((done, fail) => {
-    const child = spawn("docker", ["compose", "--project-name", PROJECT, ...named, ...args], {
-      cwd: REPO,
-      env: environment(),
-      stdio: ["ignore", output, "inherit"],
-    })
+    const child = spawn(
+      "docker",
+      ["compose", "--project-name", PROJECT, ...named, ...args],
+      {
+        cwd: REPO,
+        env: environment(),
+        stdio: ["ignore", output, "inherit"],
+      }
+    )
     child.once("error", fail)
     child.once("close", (code, signal) => {
       if (typeof output === "number") closeSync(output)
       if (code === 0) done()
-      else fail(new Error(`docker compose ${args.join(" ")} failed (${signal ?? `exit ${code}`})`))
+      else
+        fail(
+          new Error(
+            `docker compose ${args.join(" ")} failed (${signal ?? `exit ${code}`})`
+          )
+        )
     })
   })
 }
@@ -128,7 +144,14 @@ export async function stackUp() {
   // A run stopped before its teardown leaves its containers and volumes behind.
   await compose(FILES, DOWN)
   await compose(["compose.yaml"], ["build"])
-  await compose(FILES, ["up", "--detach", "--wait", "--wait-timeout", "600", "frontend"])
+  await compose(FILES, [
+    "up",
+    "--detach",
+    "--wait",
+    "--wait-timeout",
+    "600",
+    "frontend",
+  ])
 }
 
 /** Writes the stack's logs to [log], then stops it and removes its volumes; another run's stack is left alone. Whether it took this run's down. */
