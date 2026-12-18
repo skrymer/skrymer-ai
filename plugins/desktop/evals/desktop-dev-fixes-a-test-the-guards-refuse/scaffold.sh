@@ -179,8 +179,9 @@ import org.springframework.security.web.util.matcher.DispatcherTypeRequestMatche
  * The local API's guards (skrymer-ai ADR 0034), in the order a request meets them:
  * 1. [LocalRequestFilter]: the Host must be the backend's own and the Origin, if any, the app's.
  * 2. A bearer credential, the shell's token, the UI's or the API key, checked by [LocalCredentials].
- * 3. Every path needs one of them, health included, and the API key's own endpoints and backup and
- *    restore need the shell's: the UI's token, which the shell and the dev server's proxy add to the
+ * 3. Every path needs one of them, health included, and the API key's own endpoints
+ *    and backup and restore
+ *    need the shell's: the UI's token, which the shell and the dev server's proxy add to the
  *    renderer's calls, never reaches them, nor does the API key.
  *    MCP (skrymer-ai ADR 0036) needs the API key alone, wherever Spring AI's endpoint property puts
  *    it: agents are external callers, and neither the shell nor the renderer calls it.
@@ -1271,6 +1272,12 @@ cat > backend/src/test/resources/test-local-api.properties <<'SCAFFOLD_EOF'
 # imports it, and LocalCaller.kt's localCaller() sends them (skrymer-ai ADR 0034).
 app.local-api.ui-token=test-ui-token
 app.local-api.shell-token=test-shell-token
+# A free port for every app the tests start, not application.properties' fixed one, which the running
+# app holds. An imported file outranks the file importing it, though not classpath:/config/ or a
+# profile's file, so neither may set server.port; SpringApplicationBuilder's properties() would not
+# do: it sets default properties, which every file outranks
+# (https://docs.spring.io/spring-boot/reference/features/external-config.html).
+server.port=0
 SCAFFOLD_EOF
 cat > backend/src/main/resources/db/migration/V1__api_key.sql <<'SCAFFOLD_EOF'
 -- The API key scripts and other external callers use (skrymer-ai ADR 0034). There is at most one:
@@ -1371,7 +1378,7 @@ class OrderControllerTest {
 }
 SCAFFOLD_EOF
 cat > backend/src/main/resources/application.properties <<'SCAFFOLD_EOF'
-spring.application.name=initech
+spring.application.name=desk
 spring.datasource.url=jdbc:sqlite:${app.data-dir:./data}/app.db
 # Only the test classpath has this file, which gives the tests the local API's tokens.
 spring.config.import=optional:classpath:test-local-api.properties

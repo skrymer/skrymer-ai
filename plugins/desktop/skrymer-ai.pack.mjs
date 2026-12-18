@@ -171,6 +171,7 @@ const CREATE_FILES = [
   'electron-builder.yml',
   'e2e/support/app.ts',
   'e2e/app.spec.ts',
+  'e2e/greeting.spec.ts',
   'README.md',
 ]
 

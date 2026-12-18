@@ -183,8 +183,9 @@ import org.springframework.security.web.util.matcher.DispatcherTypeRequestMatche
  * The local API's guards (skrymer-ai ADR 0034), in the order a request meets them:
  * 1. [LocalRequestFilter]: the Host must be the backend's own and the Origin, if any, the app's.
  * 2. A bearer credential, the shell's token, the UI's or the API key, checked by [LocalCredentials].
- * 3. Every path needs one of them, health included, and the API key's own endpoints and backup and
- *    restore need the shell's: the UI's token, which the shell and the dev server's proxy add to the
+ * 3. Every path needs one of them, health included, and the API key's own endpoints
+ *    and backup and restore
+ *    need the shell's: the UI's token, which the shell and the dev server's proxy add to the
  *    renderer's calls, never reaches them, nor does the API key.
  *    MCP (skrymer-ai ADR 0036) needs the API key alone, wherever Spring AI's endpoint property puts
  *    it: agents are external callers, and neither the shell nor the renderer calls it.
@@ -1994,7 +1995,7 @@ import org.springframework.boot.test.context.SpringBootTest
 import org.springframework.boot.webmvc.test.autoconfigure.AutoConfigureMockMvc
 import org.springframework.test.web.servlet.assertj.MockMvcTester
 
-/** The example endpoint, `GET /api/greetings`, which the UI and scripts call (skrymer-ai ADR 0036). */
+/** The example endpoint, `GET /api/greetings`, which the UI calls through the client generated from openapi.json. */
 @SpringBootTest
 @AutoConfigureMockMvc
 class GreetingControllerTest {
@@ -2204,7 +2205,7 @@ dependencyManagement {
 }
 SCAFFOLD_EOF
 cat > backend/src/main/resources/application.properties <<'SCAFFOLD_EOF'
-spring.application.name=initech
+spring.application.name=desk
 spring.datasource.url=jdbc:sqlite:${app.data-dir:./data}/app.db
 # Only the test classpath has this file, which gives the tests the local API's tokens.
 spring.config.import=optional:classpath:test-local-api.properties

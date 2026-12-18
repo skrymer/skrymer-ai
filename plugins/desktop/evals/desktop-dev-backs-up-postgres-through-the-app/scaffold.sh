@@ -2996,6 +2996,12 @@ cat > backend/src/test/resources/test-local-api.properties <<'SCAFFOLD_EOF'
 # imports it, and LocalCaller.kt's localCaller() sends them (skrymer-ai ADR 0034).
 app.local-api.ui-token=test-ui-token
 app.local-api.shell-token=test-shell-token
+# A free port for every app the tests start, not application.properties' fixed one, which the running
+# app holds. An imported file outranks the file importing it, though not classpath:/config/ or a
+# profile's file, so neither may set server.port; SpringApplicationBuilder's properties() would not
+# do: it sets default properties, which every file outranks
+# (https://docs.spring.io/spring-boot/reference/features/external-config.html).
+server.port=0
 SCAFFOLD_EOF
 cat > backend/src/test/kotlin/com/initech/desk/greeting/api/GreetingControllerTest.kt <<'SCAFFOLD_EOF'
 package com.initech.desk.greeting.api
@@ -3008,7 +3014,7 @@ import org.springframework.boot.test.context.SpringBootTest
 import org.springframework.boot.webmvc.test.autoconfigure.AutoConfigureMockMvc
 import org.springframework.test.web.servlet.assertj.MockMvcTester
 
-/** The example endpoint, `GET /api/greetings`, which the UI and scripts call (skrymer-ai ADR 0036). */
+/** The example endpoint, `GET /api/greetings`, which the UI calls through the client generated from openapi.json. */
 @SpringBootTest
 @AutoConfigureMockMvc
 class GreetingControllerTest {

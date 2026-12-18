@@ -2935,7 +2935,7 @@ export function ExportSettings() {
 }
 SCAFFOLD_EOF
 cat > backend/src/main/resources/application.properties <<'SCAFFOLD_EOF'
-spring.application.name=initech
+spring.application.name=desk
 spring.datasource.url=jdbc:sqlite:${app.data-dir:./data}/app.db
 server.address=127.0.0.1
 server.port=47321

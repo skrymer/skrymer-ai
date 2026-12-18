@@ -370,6 +370,25 @@ test('the shell\'s e2e tests take their folders, the app and its data from fixtu
   assert.doesNotMatch(launch, /DESKTOP_DATA_DIR/)
 })
 
+test('the shell\'s shared e2e test asserts only what every app keeps, and the starter screen\'s own spec, which goes with the screen, asserts its greeting', () => {
+  // Given a desktop app serving no MCP, as the wizard plans it
+  const shell = Object.fromEntries(planned(desktop({ mcp: 'no' })).filter(({ root, write }) => root === 'desktop' && write).map(({ write, content }) => [write, content()]))
+
+  // When its shared e2e test and the starter screen's are read
+  const [shared, starter] = ['e2e/app.spec.ts', 'e2e/greeting.spec.ts'].map((file) => shell[file] ?? '')
+
+  // Then the shared test names nothing of the starter screen or its example endpoint, so an app that replaced them takes it as it is
+  assert.doesNotMatch(shared, /Hello, world!|Project ready!|greet/i)
+  // And it still checks the SPA renders from app://, the backend answers through /api, and the CSP holds
+  assert.match(shared, /expect\(page\.url\(\)\)\.toMatch\(\/\^app:\\\/\\\/app\\\/\/\)/)
+  assert.match(shared, /expect\(answer\.status\)\.toBe\("UP"\)/)
+  assert.match(shared, /expect\(violations\)\.toEqual\(\[\]\)/)
+  // And the starter screen's spec takes the fixtures from the support file, and asserts the heading and the greeting the backend answers
+  assert.match(starter, /import \{[^}]*\btest\b[^}]*\} from "\.\/support\/app\.ts"/)
+  assert.match(starter, /getByRole\("heading", \{ name: "Project ready!" \}\)/)
+  assert.match(starter, /getByRole\("status"\)\.filter\(\{ hasText: "Hello, world!" \}\)/)
+})
+
 test('the shell\'s e2e config is never taken for a browser app\'s Playwright config', () => {
   // Given the starter files
 
@@ -749,38 +768,101 @@ test('the walk-through needs xvfb-run only on Linux with no display, and always 
 })
 
 /** The files the desktop evals write by hand rather than as the wizard does: a trimmed package.json, and READMEs with the eval's own wording. */
-const HAND_WRITTEN = ['package.json', 'README.md']
+const HAND_WRITTEN = ['desktop/package.json', 'desktop/README.md']
 
 /** The evals whose scaffolds are a few stand-in files of their own, for the verify engine or the sign-off's preflight, and no copy of the app the wizard writes. */
 const STAND_INS = ['feature-sign-off-stops-without-xvfb', 'verify-explore-kills-the-backend', 'verify-explore-renders-the-tester-brief', 'verify-records-every-ac-in-the-app']
 
-/** The files the wizard writes without a final newline, which a heredoc can't copy (#336): taken as ending with one, till that is fixed. */
-const NO_FINAL_NEWLINE = ['scripts/bundle.ts']
+/** The answers every desktop eval's app is written for, beside its MCP and database: its backend's package, com.initech.desk, follows from them. */
+const EVAL_APP = { name: 'desk', group: 'com.initech' }
 
-/** The files the wizard writes for each MCP and database answer, for the app named [name] on [port]. */
-const wizardPlans = ({ name, port }) =>
-  ['yes', 'no'].flatMap((mcp) => ['sqlite', 'embedded-postgres'].map((database) => ({
-    answers: `MCP ${mcp} on ${database}`,
-    files: new Map(pack.create.steps({ name, port, mcp, database }).filter(({ write }) => write).map(({ write, content }) => [write, content])),
-  })))
+/** The folder the evals' backend code sits in, under src/main/kotlin or src/test/kotlin: the package the wizard derives from EVAL_APP. */
+const EVAL_PACKAGE_DIR = `${EVAL_APP.group}.${EVAL_APP.name}`.replaceAll('.', '/')
+
+/** The files the wizard writes without a final newline, which a heredoc can't copy (#336): taken as ending with one, till that is fixed. */
+const NO_FINAL_NEWLINE = ['desktop/scripts/bundle.ts']
+
+/** The roots the evals copy from the wizard's plan: the shell, and the backend the kotlin-spring pack writes. */
+const COPIED_ROOTS = ['desktop', 'backend']
+
+/** The wizard's plans by their answers, each made once. */
+const plansMade = new Map()
+
+/**
+ * The app the wizard writes for each MCP and database answer, the app [name] in [group] on [port]:
+ * `files`, every file its plan writes under the copied roots, by its path from the project's root,
+ * as the plan's later steps leave it, parts applied; and `scaffolded`, the files it only edits,
+ * which a scaffolder it runs writes first (Spring Initializr's build and properties), so no plan
+ * holds them.
+ */
+function wizardPlans({ name, group, port }) {
+  const key = JSON.stringify({ name, group, port })
+  if (!plansMade.has(key)) {
+    plansMade.set(key, ['yes', 'no'].flatMap((mcp) => ['sqlite', 'embedded-postgres'].map((database) => {
+      const files = new Map()
+      const scaffolded = new Set()
+      for (const { root, write, edit, content, change } of planned(desktop({ name, group, port, mcp, database }))) {
+        if (!COPIED_ROOTS.includes(root)) continue
+        if (write) files.set(`${root}/${write}`, content())
+        else if (edit && files.has(`${root}/${edit}`)) files.set(`${root}/${edit}`, change(files.get(`${root}/${edit}`)))
+        else if (edit) scaffolded.add(`${root}/${edit}`)
+      }
+      return { answers: `MCP ${mcp} on ${database}`, files, scaffolded }
+    })))
+  }
+  return plansMade.get(key)
+}
 
 /** [content] as a heredoc copies it of the [file] the wizard writes: with its final newline, which only #336's files lack. */
 const asCopied = (file, content) => (NO_FINAL_NEWLINE.includes(file) && !content.endsWith('\n') ? `${content}\n` : content)
 
+/** The Flyway version of the migration at [file], if it is one. */
+const migrationVersion = (file) => /^backend\/src\/main\/resources\/db\/migration\/V(\d+)__[^/]+\.sql$/.exec(file)?.[1]
+
+/** The feature package of the backend source at [file]: the first package under the app's, if it is a source there. */
+const featureOf = (file) => new RegExp(`^backend/src/(?:main|test)/kotlin/${EVAL_PACKAGE_DIR}/([^/]+)/`).exec(file)?.[1]
+
+/**
+ * Whether [file], which no plan writes, is the eval's own work beside the app the wizard wrote
+ * ([wizards], every file the plans write): a source in a feature package the wizard writes nothing
+ * in, or a migration at a version none of its migrations has. A file in a package of the wizard's,
+ * under another app's package, or anywhere else is a copy that drifted, or one the wizard no longer writes.
+ */
+function ownWork(file, wizards) {
+  const feature = featureOf(file)
+  if (feature) return ![...wizards].some((wizard) => featureOf(wizard) === feature)
+  const version = migrationVersion(file)
+  return version !== undefined && ![...wizards].some((wizard) => migrationVersion(wizard) === version)
+}
+
+/** The value the last line setting [key] gives it in the .properties [text], if one does. */
+const property = (text, key) => [...text.matchAll(new RegExp(`^${key.replaceAll('.', '\\.')}\\s*[=:]\\s*(.*?)\\s*$`, 'gm'))].at(-1)?.[1]
+
+/** The backend's properties, which Initializr writes naming the app, and the plan then edits. */
+const PROPERTIES = 'backend/src/main/resources/application.properties'
+
 /**
  * Why the desktop eval scaffold [text] isn't a copy of the app the wizard writes for one of its
- * answers, every file of it, each heredoc closing on its own line; nothing when it is.
+ * answers, every file of the shell and the backend, each heredoc closing on its own line; nothing
+ * when it is. Beside the copies, its backend may hold the eval's own features and migrations, and
+ * the files Initializr writes before the plan edits them, its properties naming the app as the wizard does.
  */
 function scaffoldDrift(text) {
-  const openers = [...text.matchAll(/^cat\s+>\s*["']?desktop\//gm)].length
-  const copies = [...text.matchAll(/^cat\s+>\s*(["']?)desktop\/([^\s"']+)\1\s*<<-?\s*(["']?)(\w+)\3[ \t]*\n([^]*?)^\4\n/gm)]
+  const openers = [...text.matchAll(/^cat\s+>\s*["']?(?:desktop|backend)\//gm)].length
+  const copies = [...text.matchAll(/^cat\s+>\s*(["']?)((?:desktop|backend)\/[^\s"']+)\1\s*<<-?\s*(["']?)(\w+)\3[ \t]*\n([^]*?)^\4\n/gm)]
     .map(([, , file, , , body]) => ({ file, body }))
   const problems = copies.length === openers ? [] : [`${openers} heredocs open, but ${copies.length} close on a line of their own`]
-  const compared = copies.filter(({ file }) => !HAND_WRITTEN.includes(file))
-  const plans = wizardPlans({ name: /"productName": "(\S+)"/.exec(text)?.[1] ?? 'initech', port: /BACKEND_PORT = (\d+)/.exec(text)?.[1] ?? '47321' })
-  for (const { file } of compared) if (plans.every(({ files }) => !files.has(file))) problems.push(`${file} is no file the wizard writes`)
+  const plans = wizardPlans({ ...EVAL_APP, port: /BACKEND_PORT = (\d+)/.exec(text)?.[1] ?? '47321' })
+  const wizards = new Set(plans.flatMap(({ files }) => [...files.keys()]))
+  const scaffolded = new Set(plans.flatMap(({ scaffolded }) => [...scaffolded]))
+  const compared = copies.filter(({ file }) => wizards.has(file) && !HAND_WRITTEN.includes(file))
+  for (const { file } of copies) if (!wizards.has(file) && !HAND_WRITTEN.includes(file) && !scaffolded.has(file) && !ownWork(file, wizards)) problems.push(`${file} is no file the wizard writes`)
+  for (const { body } of copies.filter(({ file }) => file === PROPERTIES)) {
+    const name = property(body, 'spring.application.name')
+    if (name !== undefined && name !== EVAL_APP.name) problems.push(`${PROPERTIES} names the app ${name}, but the wizard names it ${EVAL_APP.name}, whose package is ${EVAL_APP.group}.${EVAL_APP.name}`)
+  }
   const [closest] = plans
-    .map(({ answers, files }) => ({ answers, differ: compared.filter(({ file, body }) => files.has(file) && asCopied(file, files.get(file)()) !== body).map(({ file }) => file) }))
+    .map(({ answers, files }) => ({ answers, differ: compared.filter(({ file, body }) => !files.has(file) || asCopied(file, files.get(file)) !== body).map(({ file }) => file) }))
     .sort((a, b) => a.differ.length - b.differ.length)
   if (closest.differ.length > 0) problems.push(`no answers write every copy; the closest, ${closest.answers}, differs in ${closest.differ.join(', ')}`)
   return problems
@@ -805,32 +887,60 @@ test('the desktop evals embed the app the wizard writes word for word, for one o
 
 test('the eval copies\' check reads any quoting of a heredoc, counts one it can\'t close, and wants one answer for the whole scaffold', () => {
   // Given the wizard's files for SQLite and for PostgreSQL, and scaffolds made of them: heredocs quoted otherwise, one glued to its terminator, and one mixing the databases
-  const plans = wizardPlans({ name: 'initech', port: '47321' })
-  const [sqlite, postgres] = ['MCP yes on sqlite', 'MCP yes on embedded-postgres'].map((answers) => plans.find((plan) => plan.answers === answers).files)
+  const plans = wizardPlans({ ...EVAL_APP, port: '47321' })
+  const [sqlite, postgres] = ['MCP yes on sqlite', 'MCP yes on embedded-postgres'].map((answers) => {
+    const { files } = plans.find((plan) => plan.answers === answers)
+    return { get: (file) => files.get(`desktop/${file}`) }
+  })
   const heredoc = (file, body, opener = `cat > desktop/${file} <<'SCAFFOLD_EOF'`) => `${opener}\n${body}SCAFFOLD_EOF\n`
-  const token = sqlite.get('src/main/token.ts')()
-  const quoted = heredoc('src/main/token.ts', token, 'cat > "desktop/src/main/token.ts" << SCAFFOLD_EOF') + heredoc('src/main/sender.ts', sqlite.get('src/main/sender.ts')(), 'cat >desktop/src/main/sender.ts <<"SCAFFOLD_EOF"')
+  const token = sqlite.get('src/main/token.ts')
+  const quoted = heredoc('src/main/token.ts', token, 'cat > "desktop/src/main/token.ts" << SCAFFOLD_EOF') + heredoc('src/main/sender.ts', sqlite.get('src/main/sender.ts'), 'cat >desktop/src/main/sender.ts <<"SCAFFOLD_EOF"')
   const quotedWrong = heredoc('src/main/token.ts', `${token}// edited\n`, 'cat > "desktop/src/main/token.ts" << SCAFFOLD_EOF')
-  const glued = `cat > desktop/src/main/token.ts <<'SCAFFOLD_EOF'\n${token}// last line SCAFFOLD_EOF\n${heredoc('src/main/sender.ts', sqlite.get('src/main/sender.ts')())}`
-  const mixed = heredoc('src/main/backend.ts', sqlite.get('src/main/backend.ts')()) + heredoc('src/main/index.ts', postgres.get('src/main/index.ts')())
-  const consistent = heredoc('src/main/backend.ts', postgres.get('src/main/backend.ts')()) + heredoc('src/main/index.ts', postgres.get('src/main/index.ts')())
+  const glued = `cat > desktop/src/main/token.ts <<'SCAFFOLD_EOF'\n${token}// last line SCAFFOLD_EOF\n${heredoc('src/main/sender.ts', sqlite.get('src/main/sender.ts'))}`
+  const mixed = heredoc('src/main/backend.ts', sqlite.get('src/main/backend.ts')) + heredoc('src/main/index.ts', postgres.get('src/main/index.ts'))
+  const consistent = heredoc('src/main/backend.ts', postgres.get('src/main/backend.ts')) + heredoc('src/main/index.ts', postgres.get('src/main/index.ts'))
 
   // When each is checked
   const [quotedDrift, quotedWrongDrift, gluedDrift, mixedDrift, consistentDrift] = [quoted, quotedWrong, glued, mixed, consistent].map(scaffoldDrift)
 
   // Then the quoted copies are compared, and found right or wrong; the glued one is counted unclosed; the mix is refused, and one database throughout passes
   assert.deepEqual(quotedDrift, [])
-  assert.match(quotedWrongDrift.join('\n'), /differs in src\/main\/token\.ts/)
+  assert.match(quotedWrongDrift.join('\n'), /differs in desktop\/src\/main\/token\.ts/)
   assert.match(gluedDrift.join('\n'), /2 heredocs open, but 1 close/)
   assert.match(mixedDrift.join('\n'), /no answers write every copy/)
   assert.deepEqual(consistentDrift, [])
+})
+
+test('the eval copies\' check compares the backend\'s files as the plan leaves them, takes the eval\'s own features and migrations, and wants the app\'s name to match its package', () => {
+  // Given the backend the wizard plans for the evals' app, MCP on SQLite, and scaffolds of it: one as the plan leaves it beside the eval's own feature and migration and Initializr's build; one with a file as first written, before a later step for MCP edits it, beside files MCP alone brings; one with files the wizard doesn't write in its folders, under another package or at its migration's version; one naming another app
+  const steps = planned(desktop({ ...EVAL_APP, port: '47321', mcp: 'yes', database: 'sqlite' })).filter(({ root }) => root === 'backend')
+  const security = 'src/main/kotlin/com/initech/desk/localapi/LocalApiSecurity.kt'
+  const firstWritten = steps.find(({ write }) => write === security).content()
+  const edited = steps.filter(({ edit }) => edit === security).reduce((text, { change }) => change(text), firstWritten)
+  const heredoc = (file, body) => `cat > backend/${file} <<'SCAFFOLD_EOF'\n${body}SCAFFOLD_EOF\n`
+  const properties = (name) => heredoc('src/main/resources/application.properties', `spring.application.name=${name}\nserver.port=47321\n`)
+  const own = heredoc('src/main/kotlin/com/initech/desk/orders/api/OrderController.kt', 'package com.initech.desk.orders.api\n') + heredoc('src/main/resources/db/migration/V2__orders.sql', 'create table orders (id integer);\n') + heredoc('build.gradle.kts', 'plugins {}\n')
+  const asPlanned = heredoc(security, edited) + own + properties('desk')
+  const mcpOnly = ['src/main/kotlin/com/initech/desk/greeting/api/GreetingTools.kt', 'src/main/kotlin/com/initech/desk/localapi/McpTransport.kt'].map((file) => heredoc(file, steps.find(({ write }) => write === file).content())).join('')
+  const beforeTheEdit = heredoc(security, firstWritten) + mcpOnly + properties('desk')
+  const strays = heredoc('src/main/kotlin/com/initech/desk/localapi/Stale.kt', 'package com.initech.desk.localapi\n') + heredoc('src/main/kotlin/com/initech/localapi/Caller.kt', 'package com.initech.localapi\n') + heredoc('src/main/resources/db/migration/V1__stale.sql', 'select 1;\n')
+  const otherName = heredoc(security, edited) + properties('initech')
+
+  // When each is checked
+  const [asPlannedDrift, beforeTheEditDrift, straysDrift, otherNameDrift] = [asPlanned, beforeTheEdit, strays, otherName].map(scaffoldDrift)
+
+  // Then the copy as the plan leaves it passes with the eval's own files and Initializr's; the file as first written differs; each stray is no file the wizard writes; and another app's name is refused
+  assert.deepEqual(asPlannedDrift, [])
+  assert.match(beforeTheEditDrift.join('\n'), new RegExp(`differs in backend/${security}`))
+  for (const stray of ['localapi/Stale.kt', 'com/initech/localapi/Caller.kt', 'V1__stale.sql']) assert.match(straysDrift.join('\n'), new RegExp(`${stray} is no file the wizard writes`), stray)
+  assert.match(otherNameDrift.join('\n'), /names the app initech, but the wizard names it desk/)
 })
 
 test('the eval copies\' check forgives a missing final newline only in the files #336 names', () => {
   // Given a file #336 names and another, each as the wizard might write it without its final newline
 
   // When each is taken as a heredoc copies it
-  const [named, other] = ['scripts/bundle.ts', 'src/main/token.ts'].map((file) => asCopied(file, 'last line'))
+  const [named, other] = ['desktop/scripts/bundle.ts', 'desktop/src/main/token.ts'].map((file) => asCopied(file, 'last line'))
 
   // Then only #336's file gains the newline, so any other file missing it differs from its copy
   assert.equal(named, 'last line\n')
