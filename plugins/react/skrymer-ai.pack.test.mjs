@@ -3,14 +3,14 @@ import assert from 'node:assert/strict'
 import { execFileSync, spawnSync } from 'node:child_process'
 import { chmodSync, existsSync, mkdirSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
-import { fileURLToPath } from 'node:url'
+import { fileURLToPath, pathToFileURL } from 'node:url'
 import { PNPM_MAJOR as CORE_PNPM_MAJOR } from '../core/scripts/toolchains.mjs'
 import { isTddGated } from '../core/scripts/config.mjs'
 import { tempDir } from '../core/scripts/temp-dir.mjs'
 import { ESLINT } from '../web-e2e/lint/eslint-pin.mjs'
 import { committed, regenerationStep } from '../core/scripts/regeneration.mjs'
 import kotlinSpring from '../kotlin-spring/skrymer-ai.pack.mjs'
-import pack, { API_CLIENT, HEY_API_VERSIONS, MSW_PRESET, withMswBans, apiStarterFiles, PNPM_MAJOR, openApiTsConfig, withApiProxy, withClientFormatIgnored, withClientLintIgnored, withGenerateScript, withPmOnFail, withPnpmPin, withReleaseAge, withTestProject, withQueryClient, withStarterScreen, withTestScripts, withTestTypes, withThemeSwitchingClass, withThemeSwitchingRule } from './skrymer-ai.pack.mjs'
+import pack, { API_CLIENT, HEY_API_VERSIONS, MSW_PRESET, withE2eHooksOff, withMswBans, apiStarterFiles, PNPM_MAJOR, openApiTsConfig, withApiProxy, withClientFormatIgnored, withClientLintIgnored, withGenerateScript, withPmOnFail, withPnpmPin, withReleaseAge, withTestProject, withQueryClient, withStarterScreen, withTestScripts, withTestTypes, withThemeSwitchingClass, withThemeSwitchingRule } from './skrymer-ai.pack.mjs'
 
 /** A backend as the wizard tells a frontend of it: its port, and its OpenAPI document from the frontend's folder. */
 const BACKEND = { port: 8080, document: '../backend/openapi.json' }
@@ -1300,6 +1300,171 @@ test('beside a document, the scaffold writes every file under create/api/, in pl
   }
 })
 
+/** A desktop app's backend as its shell tells the frontend of it: on a host of its own, behind the UI token, with no compose beside it. */
+const DESKTOP_BACKEND = { host: '127.0.0.1', port: 8080, headers: { Authorization: 'Bearer dev' }, document: '../backend/openapi.json' }
+
+test('beside a backend compose runs, the Playwright config gains stack projects that only CI, the sign-off and test:e2e:stack run', () => {
+  // Given a frontend told the backend's document, the pairing the wizard builds for compose
+
+  // When the wizard plans it over shadcn's files
+  const config = scaffolded(BACKEND)['playwright.config.ts']
+
+  // Then the stack projects join a run only in CI, the sign-off or with STACK set, under a global timeout
+  assert.match(config, /^const STACK = Boolean\(\s*process\.env\.CI \|\| process\.env\.STACK \|\| process\.env\.SKRYMER_AI_SIGN_OFF\s*\)$/m)
+  assert.match(config, /\.\.\.\(STACK && \{ globalTimeout: \d+ \* 60_000 \}\)/)
+  assert.match(config, /\.\.\.\(STACK\s*\?\s*\[/)
+  // And the mocked project skips the stack folder by its absolute path, and the stack projects look only in it
+  assert.match(config, /name: "chromium",\n\s+testIgnore: STACK_FILES,/)
+  assert.equal(config.match(/testDir: "\.\/e2e\/stack",/g)?.length, 3)
+  // And the setup project brings the stack up once, unretried, the specs running at its URL after it
+  assert.match(config, /name: "stack-up",\n\s+testDir: "\.\/e2e\/stack",\n\s+testMatch: "stack\.setup\.ts",\n\s+retries: 0,\n\s+teardown: "stack-down",/)
+  assert.match(config, /name: "stack-down",\n\s+testDir: "\.\/e2e\/stack",\n\s+testMatch: "stack\.teardown\.ts",\n\s+retries: 0,/)
+  assert.match(config, /name: "stack",\n\s+testDir: "\.\/e2e\/stack",\n\s+dependencies: \["stack-up"\],\n\s+use: \{ \.\.\.devices\["Desktop Chrome"\], baseURL: STACK_URL \}/)
+})
+
+test('beside a backend compose runs, package.json gains test:e2e:stack, which runs the stack projects alone', () => {
+  // Given the wizard's steps for a frontend beside a backend compose runs, and for one alone
+  const scripts = (api) => {
+    let pkg = '{ "scripts": {} }'
+    for (const step of pack.create.steps({ name: 'shop', api })) if (step.edit === 'package.json') pkg = step.change(pkg)
+    return JSON.parse(pkg).scripts
+  }
+
+  // When their package.json edits are applied
+  const beside = scripts(BACKEND)
+  const alone = scripts(undefined)
+
+  // Then only the frontend beside the stack has the script, setting STACK for the stack project and its setup
+  assert.equal(beside['test:e2e:stack'], 'STACK=1 playwright test --project=stack')
+  assert.equal(alone['test:e2e:stack'], undefined)
+})
+
+/** The stack starter's helper, copied under [checkout]/frontend, and imported. */
+async function stackHelper(checkout) {
+  const frontend = join(checkout, 'frontend')
+  const helper = join(frontend, 'e2e', 'stack', 'support', 'stack.ts')
+  mkdirSync(dirname(helper), { recursive: true })
+  writeFileSync(join(frontend, 'package.json'), '{ "type": "module" }\n')
+  writeFileSync(helper, readFileSync(join(dirname(fileURLToPath(import.meta.url)), 'create', 'stack', 'e2e', 'stack', 'support', 'stack.ts'), 'utf8'))
+  return { frontend, ...(await import(pathToFileURL(helper).href)) }
+}
+
+test('the stack helper anchors the stack folder, names a compose project per checkout, and lets one run at a time hold it', async () => {
+  // Given two checkouts of the same app under folders named stack, one of them with a space and capitals
+  const temp = tempDir('stack-helper-')
+  try {
+    const one = await stackHelper(join(temp, 'stack', 'Shop App'))
+    const two = await stackHelper(join(temp, 'other', 'stack', 'Shop App'))
+
+    // When their stack files, compose projects and URLs are read
+    // Then the mocked specs stay out of the stack folder however the checkout's path is named
+    assert.ok(one.STACK_FILES.test(join(one.frontend, 'e2e', 'stack', 'smoke.spec.ts')))
+    assert.ok(!one.STACK_FILES.test(join(one.frontend, 'e2e', 'home.spec.ts')))
+    assert.ok(!two.STACK_FILES.test(join(one.frontend, 'e2e', 'stack', 'smoke.spec.ts')))
+    // And each checkout gets its own project, named as compose allows
+    for (const { PROJECT } of [one, two]) assert.match(PROJECT, /^[a-z0-9][a-z0-9_-]*$/)
+    assert.notEqual(one.PROJECT, two.PROJECT)
+    // And the stack is published on loopback only
+    assert.match(one.STACK_URL, /^http:\/\/127\.0\.0\.1:\d+$/)
+
+    // When another live run holds the first checkout's stack
+    writeFileSync(one.LOCK, String(process.ppid))
+    // Then this run can't claim it, and leaves it to that run
+    assert.throws(() => one.claim(), new RegExp(`pid ${process.ppid}`))
+    assert.equal(one.claimed(), false)
+
+    // When the run holding it is gone
+    const gone = spawnSync('true').pid
+    writeFileSync(one.LOCK, String(gone))
+    // Then this run claims it
+    one.claim()
+    assert.equal(one.claimed(), true)
+    rmSync(one.LOCK, { force: true })
+  } finally {
+    rmSync(temp, { recursive: true, force: true })
+  }
+})
+
+test('the stack comes up from the roots\' images under the production overlay, and the teardown keeps its logs before removing its volumes', () => {
+  // Given a frontend scaffolded beside a backend compose runs
+  const files = scaffolded(BACKEND)
+
+  // When its stack helper, setup and teardown are read
+  const stack = files['e2e/stack/support/stack.ts']
+
+  // Then compose runs without blocking the worker, so Playwright's timeouts hold
+  assert.match(stack, /spawn\("docker"/)
+  assert.doesNotMatch(stack, /execFileSync|spawnSync/)
+  // And it builds from compose.yaml, comes up under compose.prod.yaml and waits, clearing a stopped run's volumes first
+  assert.match(stack, /const FILES = \["compose\.yaml", "compose\.prod\.yaml"\]/)
+  assert.match(stack, /compose\(\["compose\.yaml"\], \["build"\]\)/)
+  assert.match(stack, /"up", "--detach", "--wait"/)
+  assert.match(stack, /export async function stackUp\(\) \{\n\s+claim\(\)\n(?:\s*\/\/[^\n]*\n)*\s+await compose\(FILES, DOWN\)/)
+  assert.match(stack, /const DOWN = \["down", "--volumes", "--remove-orphans"\]/)
+  // And the teardown writes the stack's logs before it goes, attaching them to the report
+  assert.match(stack, /\["logs", "--no-color"\], log\)/)
+  assert.match(files['e2e/stack/stack.setup.ts'], /await stackUp\(\)/)
+  assert.match(files['e2e/stack/stack.teardown.ts'], /await stackDown\(log\)/)
+  assert.match(files['e2e/stack/stack.teardown.ts'], /attach\("compose\.log"/)
+})
+
+test('the stack specs smoke-test the app and walk a journey to the literal greeting, beside a request fixture typed by the generated types', () => {
+  // Given a frontend scaffolded beside a backend compose runs
+  const files = scaffolded(BACKEND)
+
+  // When its stack fixtures and specs are read
+  const fixtures = files['e2e/stack/support/fixtures.ts']
+  const specs = Object.entries(files).filter(([path]) => /^e2e\/stack\/.+\.spec\.ts$/.test(path))
+
+  // Then the fixture reaches the API through `request`, typed by types.gen, and hands out keys unique to the test and its retry
+  assert.match(fixtures, /^import type \{ GreetData, GreetResponse \} from "\.\.\/\.\.\/\.\.\/src\/api\/generated\/types\.gen"$/m)
+  assert.match(fixtures, /async \(\{ request \}, use\) =>/)
+  assert.match(fixtures, /testId/)
+  assert.match(fixtures, /\bretry\b/)
+  assert.doesNotMatch(fixtures, /msw|page\.route|\/api\/test\//)
+  // And a smoke test and a journey import that test, each marking Given, When and Then
+  assert.deepEqual(specs.map(([path]) => path).sort(), ['e2e/stack/greeting.spec.ts', 'e2e/stack/smoke.spec.ts'])
+  for (const [path, spec] of specs) {
+    assert.match(spec, /^import \{ expect, test \} from "\.\/support\/fixtures"$/m, path)
+    for (const marker of ['Given', 'When', 'Then']) assert.match(spec, new RegExp(`// (?:.*, )?${marker} \\S`), `${path} ${marker}`)
+  }
+  // And the journey asserts the greeting's words, not what the API answers
+  assert.match(files['e2e/stack/greeting.spec.ts'], /toHaveText\(\s*"Hello, Ada!"\s*\)/)
+  assert.doesNotMatch(files['e2e/stack/greeting.spec.ts'], /greetings\.greet/)
+})
+
+test('the stack-journey eval embeds the stack starters word for word, but for the unique helper it leaves out', () => {
+  // Given the adds-a-stack-journey scaffold, a copy of what the wizard writes beside a backend compose runs
+  const here = dirname(fileURLToPath(import.meta.url))
+  const scaffold = readFileSync(join(here, '../web-e2e/evals/playwright-best-practices-adds-a-stack-journey/scaffold.sh'), 'utf8')
+
+  // When its heredocs of files under create/stack/ are cut out
+  const copies = Object.fromEntries([...scaffold.matchAll(/^cat > (\S+) <<'SCAFFOLD_EOF'\n([^]*?)^SCAFFOLD_EOF\n/gm)].filter(([, path]) => existsSync(join(here, 'create', 'stack', path))).map(([, path, body]) => [path, body]))
+
+  // Then every stack starter is there as create/stack/ holds it now, the fixtures without the unique helper
+  const fixtures = 'e2e/stack/support/fixtures.ts'
+  const starters = apiStarterFiles(join(here, 'create', 'stack'))
+  assert.deepEqual(Object.keys(copies).sort(), [...starters].sort())
+  for (const path of starters) {
+    const starter = readFileSync(join(here, 'create', 'stack', path), 'utf8')
+    const expected = path === fixtures ? starter.replace(/\n\nlet sequence = 0\n[^]*$/, '\n') : starter
+    if (path === fixtures) assert.notEqual(expected, starter, 'the starter fixtures lost their unique helper')
+    assert.equal(copies[path], expected, `${path} drifted from create/stack/${path}`)
+  }
+})
+
+test('a frontend alone, or a desktop app\'s, gets no stack project', () => {
+  // Given a frontend alone, one told only a port, and a desktop app's beside its backend
+  for (const api of [undefined, { port: 8080 }, DESKTOP_BACKEND]) {
+    // When the wizard plans it over shadcn's files
+    const files = scaffolded(api)
+
+    // Then no stack file is written, and the Playwright config is the base starter's
+    assert.deepEqual(Object.keys(files).filter((path) => path.includes('stack')), [], JSON.stringify(api))
+    assert.equal(files['playwright.config.ts'], readFileSync(join(dirname(fileURLToPath(import.meta.url)), 'create', 'playwright.config.ts'), 'utf8'))
+  }
+})
+
 const TESTED = { 'package.json': JSON.stringify({ scripts: { test: 'vitest run' } }) }
 /** The CSP each case of a root is under, as the provider step says it. */
 const UNDER = {
@@ -1440,6 +1605,24 @@ export default defineConfig([
   },
 ])
 `
+
+test('the wizard turns React\'s rules of hooks off under e2e/, where a Playwright fixture hands its value to use(), once', () => {
+  // Given shadcn's ESLint config, and the wizard's steps for a frontend alone
+  const config = SHADCN_ESLINT
+  const steps = pack.create.steps({ name: 'shop' })
+
+  // When the rule is turned off for the specs, twice
+  const changed = withE2eHooksOff(config)
+
+  // Then an entry for e2e/ turns the rule off after shadcn's own, and a second pass changes nothing
+  assert.match(changed, /  },\n  \{ files: \['e2e\/\*\*'\], rules: \{ 'react-hooks\/rules-of-hooks': 'off' \} \},\n\]\)\n$/)
+  assert.equal(withE2eHooksOff(changed), changed)
+  // And every frontend gets it, before the MSW preset is spread last
+  assert.ok(steps.some(({ edit, change }) => edit === 'eslint.config.js' && change === withE2eHooksOff))
+  assert.match(withMswBans(changed), /'off' \} \},\n  \.\.\.mswBans\(\{ generatedHandlers: true \}\),\n\]\)\n$/)
+  // And a config the edit can't place the entry in is refused, naming the file
+  assert.throws(() => withE2eHooksOff('module.exports = {}\n'), /eslint\.config\.js/)
+})
 
 test('the wizard spreads the MSW lint preset last in shadcn\'s ESLint config, with the ban on hand-written handlers on, once', () => {
   // Given shadcn's ESLint config
