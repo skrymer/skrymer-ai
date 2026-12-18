@@ -169,6 +169,7 @@ const CREATE_FILES = [
   'scripts/startup.ts',
   'scripts/smoke.ts',
   'electron-builder.yml',
+  'e2e/support/app.ts',
   'e2e/app.spec.ts',
   'README.md',
 ]

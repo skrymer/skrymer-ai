@@ -1,6 +1,6 @@
 ---
 name: desktop-dev
-description: The playbook for an Electron desktop app's shell in a project the desktop pack scaffolded (frontend/, backend/, desktop/). Use when changing ANYTHING in desktop/ (main process, preload, windows, the app:// protocol, the backend's child process, its logs or failure window, packaging, bundled JRE, AOT cache), when giving the SPA a native capability (a file dialog, a menu, a notification, the clipboard, a tray), when wiring the renderer to the backend or to Electron, when letting a script, a program or an AI agent (an MCP tool, Claude Code) call the app, or when backing up, restoring, exporting or importing its data. Sets the security rules (preload bridge, validated IPC, hardened windows, CSP), the /api rule, the local API's guards (Host and Origin, tokens, API key, tests behind them), MCP beside REST, the browser fallback, data folder, SQLite or embedded PostgreSQL, port, backup, packaged runtime and dev loop, and routes backend work to `kotlin-spring:backend-dev` and frontend work to `react:frontend-dev`.
+description: The playbook for an Electron desktop app's shell in a project the desktop pack scaffolded (frontend/, backend/, desktop/). Use when changing ANYTHING in desktop/ (main process, preload, windows, app://, backend child process, logs, failure window, packaging, bundled JRE, AOT cache), when giving the SPA a native capability (file dialog, menu, notification, clipboard, tray), when wiring the renderer to the backend or to Electron, when letting a script or an AI agent (MCP, Claude Code) call the app, when backing up, restoring, exporting or importing its data, or when an e2e test of the app needs data. Sets the security rules (preload bridge, validated IPC, hardened windows, CSP), the /api rule, the local API's guards (Host, Origin, tokens, API key, tests behind them), MCP beside REST, e2e fixtures and seeding, browser fallback, data folder, SQLite or embedded PostgreSQL, port, backup, packaged runtime and dev loop, and routes backend work to `kotlin-spring:backend-dev` and frontend work to `react:frontend-dev`.
 ---
 
 # Desktop dev (Electron shell)
@@ -68,6 +68,31 @@ the SPA reaches through the bridge. The worked example, a folder chooser, is in
 4. **Tests at each seam.** The handler's logic gets a Vitest test in `desktop/`, the SPA's
    fallback a component test in `frontend/`, and a flow worth proving end to end a Playwright test
    in `desktop/e2e/`.
+   - **An e2e test takes its app and data from the fixtures** in `desktop/e2e/support/app.ts`
+     (skrymer-ai ADR 0045). Import `test` and `expect` from there, never from `@playwright/test`.
+     `dirs` is a fresh data folder, log folder and Electron user data of the test's own, removed
+     after it, failed or passed. `app` is the app launched on them through `launchSpec`. Use
+     `launch` instead to start it yourself: after setting up its folder, with more environment,
+     again, or on a second `dirsIn(...)` inside `dirs.root`. Write no `mkdtemp`,
+     `DESKTOP_DATA_DIR` or `try`/`finally` of your own.
+   - **Rows come from `seed`,** which posts to the app's own `/api` from the main window, as the
+     SPA does: `await seed("/api/notes", newNote({ title: "Groceries" }))`, which answers the
+     response's JSON and fails the test on any status but 2xx. It reaches the newest app still
+     running: ask for `app` beside it, or `launch` first. Seed one row at a time, each awaited,
+     so rows land in a known order. The `app://` handler adds the UI token, so the test holds no credential and
+     passes the guards a click does. Build each body with a factory named for the domain, whose
+     return type is the frontend's generated client type, so a contract change breaks the seed
+     at compile time. Give each test's rows values of its own, and assert on those rows, never
+     on a count of everything.
+   - **Never seed another way.** These paths are rejected:
+     - a test-only IPC channel or `app.evaluate` call into the main process, which ships in the
+       packaged app as surface against the narrow-IPC rule;
+     - the API key, which doesn't exist until a user generates one in Settings ▸ API key…;
+     - a prepared data file (an SQLite file or a cluster) copied into the data folder, which
+       skips the migrations and ages with every schema change.
+
+     A data file is right only when the file is the test's subject: an upgrade, a backup or a
+     restore. A precondition the API can't reach is tested in the backend instead.
 
 ## The renderer calls the backend at `/api`
 
