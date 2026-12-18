@@ -1874,6 +1874,37 @@ test('setup names the missing document for a root that writes it, and nothing on
   assert.deepEqual(fifth, [])
 })
 
+test('a REST root that commits its OpenAPI document and compares a test against it is told only the form differs, and how to convert', () => {
+  // Given a REST root with springdoc whose contract test compares against the committed openapi.json and whose task updates it, and the same root with no document committed
+  const springdoc = WEB_BUILD.replace('dependencies {\n', 'dependencies {\n\ttestImplementation("org.springdoc:springdoc-openapi-starter-webmvc-api:3.3.0")\n')
+  const build = `${springdoc}\ntasks.register<Test>("updateOpenApi") {\n\tsystemProperty("openapi.update", "true")\n}\n`
+  const root = {
+    'build.gradle.kts': build,
+    'src/main/kotlin/acme/notes/NoteController.kt': CONTROLLER,
+    'src/test/kotlin/acme/OpenApiContractTest.kt': 'assertThat(served).isEqualTo(File("openapi.json").readText())\n',
+  }
+
+  // When setup asks what is left by hand in each
+  const [compared, bare] = [{ ...root, 'openapi.json': NOTES }, root].map((files) => handFor(files).filter(({ path, todo }) => path === 'openapi.json' || /OpenAPI/.test(todo)))
+
+  // Then the one committing the document gets one step at its build saying the document is there and only the form differs: the tests write it rather than compare against it
+  assert.deepEqual(compared.map(({ path }) => path), ['build.gradle.kts'])
+  const [step] = compared
+  assert.match(step.todo, /openapi\.json is committed already/)
+  assert.match(step.todo, /different form/)
+  assert.match(step.todo, /write[^.]*rather than[^.]*compar/)
+  assert.doesNotMatch(step.todo, /describe the REST API/)
+  // And it names the steps for converting: what the build lacks, dropping the comparing test and the updating task, regenerating, and the reference with the block and the test
+  assert.match(step.todo, /openapi\.document property/)
+  assert.match(step.todo, /the test that writes the document/)
+  assert.match(step.todo, /drop the test that compares against openapi\.json and any task that updates it/)
+  assert.match(step.todo, /\.\/gradlew test and commit/)
+  assert.match(step.todo, /skills\/backend-dev\/references\/openapi\.md/)
+  // And the root with no document is still told to describe its API
+  assert.equal(bare.length, 1)
+  assert.match(bare[0].todo, /describe the REST API/)
+})
+
 test('the wizard gives the Gradle daemon the metaspace a day of builds takes, as its default runs out after jOOQ\'s generation and the test runs', () => {
   // Given answers for a backend on PostgreSQL
   const steps = pack.create.steps({ name: 'shop', database: 'postgres', group: 'dev.skrymer' })

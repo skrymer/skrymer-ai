@@ -896,8 +896,9 @@ function migrationScaffold({ read, files, project }) {
  * codegen counts, the official plugin's or another, so a project's own choice is no drift. The
  * reference's block is Kotlin DSL, so a Groovy build is told to translate it. The second, for a
  * root generating with the wizard's plugin, is drift in the committed sources: the schema version
- * jOOQ stamps on each generated class behind the newest versioned migration, or none generated
- * while migrations exist.
+ * jOOQ stamps on each generated class behind the newest versioned migration, none generated while
+ * migrations exist, or classes generated without the stamp, as jOOQ's own option turning the
+ * configuration hash off leaves them.
  */
 function jooqSteps(build, files, read, database) {
   const pkg = appClass(files, read)?.pkg || '<app package>'
@@ -913,12 +914,25 @@ function jooqSteps(build, files, read, database) {
   const missing = wanted.filter(([marker]) => !marker.test(build)).map(([, part]) => part)
   return [
     ...(missing.length ? [{ path: file, todo: `add jOOQ, so database code is written against classes generated from the migrations: ${missing.join(', and ')}.${groovy}` }] : []),
-    ...(generatesJooq(build) ? jooqDrift(files, read) : []),
+    ...(generatesJooq(build) ? jooqDrift(build, files, read) : []),
   ]
 }
 
-/** The step by hand when the jOOQ sources committed under JOOQ_SOURCES among [files] were generated at another schema version than the newest migration's. */
-function jooqDrift(files, read) {
+/**
+ * jOOQ's own option turning its configuration hash off, in a [build]'s generator config:
+ * `withGeneratedAnnotationConfigurationHash(false)` or `isGeneratedAnnotationConfigurationHash = false`
+ * (https://www.jooq.org/doc/latest/manual/code-generation/codegen-advanced/codegen-config-generate/codegen-generate-annotations/).
+ */
+const HASH_OFF = /\b(?:with|is)GeneratedAnnotationConfigurationHash\s*(?:\(\s*false\s*\)|=\s*false\b)/
+
+/**
+ * The step by hand when the jOOQ sources committed under JOOQ_SOURCES among [files] were generated at
+ * another schema version than the newest migration's, or carry no schema version at all. jOOQ records
+ * a schema's version only while the configuration hash is on (JavaGenerator.generate(SchemaDefinition)
+ * at 3.21.9), so a [build] turning the hash off with jOOQ's option generates every class unstamped,
+ * and is told to strip the hash after each run as the reference does instead.
+ */
+function jooqDrift(build, files, read) {
   const parts = (version) => version.split('.').map(BigInt)
   const newer = (a, b) => {
     const [x, y] = [parts(a), parts(b)]
@@ -930,13 +944,18 @@ function jooqDrift(files, read) {
     .map((file) => ({ file, version: MIGRATION_VERSION(file.split('/').at(-1)) }))
     .filter(({ version }) => version)
     .reduce((top, each) => (!top || newer(each.version, top.version) ? each : top), null)
-  const stamped = files
-    .filter((file) => file.startsWith(`${JOOQ_SOURCES}/`))
-    .map((file) => /"schema version:([^"]*)"/.exec(read(file) ?? '')?.[1])
-    .find((version) => version !== undefined)
+  const generated = files.filter((file) => file.startsWith(`${JOOQ_SOURCES}/`)).map((file) => read(file) ?? '')
+  const stamped = generated.map((text) => /"schema version:([^"]*)"/.exec(text)?.[1]).find((version) => version !== undefined)
   const regenerate = `Run ./gradlew generateJooqClasses, then commit what changes in ${JOOQ_SOURCES}.`
   if (!newest) return []
   const name = newest.file.split('/').at(-1).replace(/__.*$/, '')
+  if (stamped === undefined && generated.some((text) => text.includes('"https://www.jooq.org"'))) {
+    const option = HASH_OFF.exec(build)?.[0]
+    const why = option
+      ? `the build turns jOOQ's configuration hash off with jOOQ's own option, ${option}, and jOOQ records the schema version only while the hash is on. Drop that option, and strip the hash after each run with the doLast step in kotlin-spring's skills/backend-dev/references/jooq.md instead.`
+      : "jOOQ records the schema version only while its configuration hash is on: keep the hash on, and strip it after each run with the doLast step in kotlin-spring's skills/backend-dev/references/jooq.md."
+    return [{ path: JOOQ_SOURCES, todo: `holds generated classes with no schema version stamp, so setup can't tell whether they match the migrations, which reach ${name}: ${why} ${regenerate}` }]
+  }
   if (stamped === undefined) return [{ path: JOOQ_SOURCES, todo: `holds no generated classes, but the migrations reach ${name}. ${regenerate}` }]
   const same = !newer(stamped, newest.version) && !newer(newest.version, stamped)
   return same ? [] : [{ path: JOOQ_SOURCES, todo: `was generated at schema version ${stamped}, but the migrations reach ${name}. ${regenerate}` }]
@@ -2137,6 +2156,14 @@ function openApiSteps(files, read) {
   if (lacks.length) {
     const file = buildFile(files)
     const groovy = file === 'build.gradle' ? ' The block is Kotlin DSL: translate it to Groovy for this build.gradle.' : ''
+    if (files.includes(OPENAPI_DOCUMENT)) {
+      return [
+        {
+          path: file,
+          todo: `the OpenAPI document ${OPENAPI_DOCUMENT} is committed already, in a different form from the workflow's: here every test run writes the document from the controllers, rather than a test comparing against it and a task updating it, so the check and CI regenerate it and fail on a difference. To convert: ${lacks.join('; ')}; drop the test that compares against ${OPENAPI_DOCUMENT} and any task that updates it; then run ${regenerate} and commit what changes in ${OPENAPI_DOCUMENT} (kotlin-spring's skills/backend-dev/references/openapi.md has the block and the test). Setup judges a single-module build, whose own src/main holds the controllers.${groovy}`,
+        },
+      ]
+    }
     return [
       {
         path: file,
