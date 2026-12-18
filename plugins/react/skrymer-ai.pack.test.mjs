@@ -1393,12 +1393,12 @@ test('the stack comes up from the roots\' images under the production overlay, a
   const stack = files['e2e/stack/support/stack.ts']
 
   // Then compose runs without blocking the worker, so Playwright's timeouts hold
-  assert.match(stack, /spawn\("docker"/)
+  assert.match(stack, /spawn\(\s*"docker"/)
   assert.doesNotMatch(stack, /execFileSync|spawnSync/)
   // And it builds from compose.yaml, comes up under compose.prod.yaml and waits, clearing a stopped run's volumes first
   assert.match(stack, /const FILES = \["compose\.yaml", "compose\.prod\.yaml"\]/)
   assert.match(stack, /compose\(\["compose\.yaml"\], \["build"\]\)/)
-  assert.match(stack, /"up", "--detach", "--wait"/)
+  assert.match(stack, /"up",\s+"--detach",\s+"--wait"/)
   assert.match(stack, /export async function stackUp\(\) \{\n\s+claim\(\)\n(?:\s*\/\/[^\n]*\n)*\s+await compose\(FILES, DOWN\)/)
   assert.match(stack, /const DOWN = \["down", "--volumes", "--remove-orphans"\]/)
   // And the teardown writes the stack's logs before it goes, attaching them to the report
@@ -1417,7 +1417,7 @@ test('the stack specs smoke-test the app and walk a journey to the literal greet
   const specs = Object.entries(files).filter(([path]) => /^e2e\/stack\/.+\.spec\.ts$/.test(path))
 
   // Then the fixture reaches the API through `request`, typed by types.gen, and hands out keys unique to the test and its retry
-  assert.match(fixtures, /^import type \{ GreetData, GreetResponse \} from "\.\.\/\.\.\/\.\.\/src\/api\/generated\/types\.gen"$/m)
+  assert.match(fixtures, /^import type \{\s*GreetData,\s*GreetResponse,?\s*\} from "\.\.\/\.\.\/\.\.\/src\/api\/generated\/types\.gen"$/m)
   assert.match(fixtures, /async \(\{ request \}, use\) =>/)
   assert.match(fixtures, /testId/)
   assert.match(fixtures, /\bretry\b/)

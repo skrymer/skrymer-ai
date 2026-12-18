@@ -47,7 +47,8 @@
  * the move would break). After the stacks' steps, the planner makes the git repository if no step did,
  * runs setup's own planner, writes the settings file setup leaves (ADR 0009 keeps Claude from
  * writing it, not a program the user runs), records the answers in `.claude/skrymer-ai.answers.json`
- * so the run can be repeated, and commits.
+ * so the run can be repeated, with the release it ran at, from which setup names the starter files a
+ * later release changes (ADR 0047), and commits.
  *
  * Unlike setup, the wizard installs and scaffolds: it acts only in an empty folder, on the project
  * it creates (ADR 0021).
@@ -61,6 +62,7 @@ import { fileURLToPath } from 'node:url'
 import { availablePacks, loadPack, packDir } from './config.mjs'
 import { isReady, onPath } from './machine.mjs'
 import { withPart } from './parts.mjs'
+import { ANSWERS_PATH, RELEASE } from './starters.mjs'
 
 const PLUGIN_ROOT = join(dirname(fileURLToPath(import.meta.url)), '..')
 const SETUP = join(dirname(fileURLToPath(import.meta.url)), 'setup.mjs')
@@ -581,7 +583,8 @@ export function plan(projectDir, answers, creators, file = '', machine = {}, con
       // Its commands come from the settings written the step before, so the plan names their shape.
       shows: 'claude plugin marketplace add <each marketplace they need that claude lacks>; claude plugin install <each plugin they enable> --scope project',
     },
-    { name: 'Record the answers', write: '.claude/skrymer-ai.answers.json', content: () => `${JSON.stringify(answers, null, 2)}\n` },
+    // With the release, so a later setup names the starters each newer release changed (ADR 0047).
+    { name: 'Record the answers', write: ANSWERS_PATH, content: () => `${JSON.stringify({ ...answers, release: RELEASE }, null, 2)}\n` },
     // Each pack's steps that need the workflow set up, such as a test run that loads the files setup writes.
     ...stackSteps(answers, creators, tools, { ...context, withPart, settled: true }).map((step) => ({ ...step, settled: true })),
     // The answers file, when it sits in the folder, is the wizard's input, not the app's.

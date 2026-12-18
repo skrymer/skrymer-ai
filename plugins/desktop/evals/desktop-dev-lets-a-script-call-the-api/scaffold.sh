@@ -178,8 +178,9 @@ import org.springframework.security.web.util.matcher.DispatcherTypeRequestMatche
  * The local API's guards (skrymer-ai ADR 0034), in the order a request meets them:
  * 1. [LocalRequestFilter]: the Host must be the backend's own and the Origin, if any, the app's.
  * 2. A bearer credential, the shell's token, the UI's or the API key, checked by [LocalCredentials].
- * 3. Every path needs one of them, health included, and the API key's own endpoints and backup and
- *    restore need the shell's: the UI's token, which the shell and the dev server's proxy add to the
+ * 3. Every path needs one of them, health included, and the API key's own endpoints
+ *    and backup and restore
+ *    need the shell's: the UI's token, which the shell and the dev server's proxy add to the
  *    renderer's calls, never reaches them, nor does the API key.
  *    MCP (skrymer-ai ADR 0036) needs the API key alone, wherever Spring AI's endpoint property puts
  *    it: agents are external callers, and neither the shell nor the renderer calls it.
@@ -1270,6 +1271,12 @@ cat > backend/src/test/resources/test-local-api.properties <<'SCAFFOLD_EOF'
 # imports it, and LocalCaller.kt's localCaller() sends them (skrymer-ai ADR 0034).
 app.local-api.ui-token=test-ui-token
 app.local-api.shell-token=test-shell-token
+# A free port for every app the tests start, not application.properties' fixed one, which the running
+# app holds. An imported file outranks the file importing it, though not classpath:/config/ or a
+# profile's file, so neither may set server.port; SpringApplicationBuilder's properties() would not
+# do: it sets default properties, which every file outranks
+# (https://docs.spring.io/spring-boot/reference/features/external-config.html).
+server.port=0
 SCAFFOLD_EOF
 cat > backend/src/main/resources/db/migration/V1__api_key.sql <<'SCAFFOLD_EOF'
 -- The API key scripts and other external callers use (skrymer-ai ADR 0034). There is at most one:
@@ -1329,10 +1336,28 @@ class OrderController(private val orders: Orders) {
 }
 SCAFFOLD_EOF
 cat > backend/src/main/resources/application.properties <<'SCAFFOLD_EOF'
-spring.application.name=initech
+spring.application.name=desk
+
+# The app's data is one SQLite file in app.data-dir: the folder the desktop shell passes, else ./data
+# under bootRun. SqliteDataDirectory makes the folder when it is missing.
 spring.datasource.url=jdbc:sqlite:${app.data-dir:./data}/app.db
-# Only the test classpath has this file, which gives the tests the local API's tokens.
-spring.config.import=optional:classpath:test-local-api.properties
+# Only the test classpath has this file, which points app.data-dir under build/ for every runner of
+# the tests: Gradle, the IDE, the mutation sweep.
+# test-local-api.properties, only on the test classpath too, gives the tests the local API's tokens and a free
+# port: imported, it outranks the fixed server.port here, though not classpath:/config/ or a profile's file.
+spring.config.import=optional:classpath:test-data.properties,optional:classpath:test-local-api.properties
+# SQLite takes one writer at a time, and a transaction that reads then writes can fail at once on
+# another connection's write, whatever the timeout, so one pooled connection serialises them
+# (https://www.sqlite.org/lang_transaction.html, https://www.sqlite.org/c3ref/busy_handler.html).
+spring.datasource.hikari.maximum-pool-size=1
+# Code asking for a second connection while the one is held, such as REQUIRES_NEW, waits for it: it
+# fails after five seconds rather than the pool's default thirty (skrymer-ai ADR 0030).
+spring.datasource.hikari.connection-timeout=5000
+# Set on each connection: foreign keys enforced, which SQLite leaves off; the write-ahead log, so a
+# reader never blocks the writer; and a wait for a lock another process holds, such as a backup.
+spring.datasource.hikari.data-source-properties.foreign_keys=true
+spring.datasource.hikari.data-source-properties.journal_mode=WAL
+spring.datasource.hikari.data-source-properties.busy_timeout=5000
 # The local API (skrymer-ai ADR 0034). The desktop shell passes its per-launch tokens in environment
 # variables, APP_LOCALAPI_UITOKEN for the renderer's calls and APP_LOCALAPI_SHELLTOKEN for its own,
 # which ps doesn't show and which outrank every properties file, the dev profile's too. No file here
@@ -1345,11 +1370,17 @@ management.endpoint.health.show-components=never
 # MCP for AI agents, beside REST (skrymer-ai ADR 0036): streamable HTTP at /mcp, which the guards
 # above cover and only the API key reaches. Stateful, so a tool can still stream progress or ask the
 # user back; clients of the newest revision fall back to it. Never over stdio: a second backend
-# would open the same SQLite file.
+# would open the same data.
 spring.ai.mcp.server.protocol=STREAMABLE
 spring.ai.mcp.server.streamable-http.mcp-endpoint=/mcp
 spring.ai.mcp.server.name=${spring.application.name}
+# A ping down each agent's open stream every 30s, the SDK's own default, which the client must answer
+# (https://modelcontextprotocol.io/specification/2025-11-25/basic/utilities/ping): a write to a dead
+# connection fails, so a socket an agent left without closing isn't held for good.
 spring.ai.mcp.server.streamable-http.keep-alive-interval=30s
+# The OpenAPI document the tests generate, committed as openapi.json (skrymer-ai ADR 0040), says the responses
+# are JSON rather than */*. springdoc is on the tests' classpath alone, so the running app serves no document.
+springdoc.default-produces-media-type=application/json
 server.address=127.0.0.1
 server.port=47321
 management.endpoints.web.base-path=/api/actuator

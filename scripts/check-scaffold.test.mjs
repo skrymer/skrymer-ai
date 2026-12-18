@@ -191,6 +191,53 @@ test('under CI, a pack\'s run steps after its check run once its checks pass, th
 /** A setup.mjs whose check finds nothing, for a project the wizard set up: the fakes here aren't. */
 const SETUP_CLEAN = 'process.exitCode = 0\n'
 
+/**
+ * A folder holding a pnpm standing in for the starters' Prettier and ESLint checks: it logs each call,
+ * fails on a file holding OFF, as a formatter does, and on a file it is given that isn't there.
+ */
+function formatterBin() {
+  const bin = tempDir('check-scaffold-bin-')
+  const log = join(bin, 'calls')
+  const script = `#!/bin/sh\necho "$*" >> ${JSON.stringify(log)}\nfor a; do\n  case "$a" in */*|*.ts|*.json) [ -e "$a" ] || exit 2; if grep -q OFF "$a"; then echo "$a"; exit 1; fi;; esac\ndone\n`
+  writeFileSync(join(bin, 'pnpm'), script)
+  chmodSync(join(bin, 'pnpm'), 0o755)
+  return { bin, calls: () => (existsSync(log) ? readFileSync(log, 'utf8').trim().split('\n') : []) }
+}
+
+/** A wizard leaving a React root in web whose checks pass, with [files], each path and its content. */
+const reactWizard = (files) => {
+  const config = `export default { stacks: { react: { roots: ['web'], check: [['true']] } } }`
+  const writes = Object.entries(files).map(([path, content]) => `mkdir -p "web/$(dirname ${path})" && echo '${content}' > web/${path}`)
+  return [`mkdir -p .claude web && echo '{"name":"shop"}' > web/package.json && echo "${config}" > .claude/skrymer-ai.config.mjs`, ...writes].join(' && ')
+}
+
+test('a starter the wizard writes off the frontend\'s format fails the job, naming the root, before its checks run', () => {
+  // Given a wizard writing the stack's helper off the format, and a formatter that finds it
+  const wizard = reactWizard({ 'e2e/stack/support/stack.ts': 'OFF' })
+  const { bin } = formatterBin()
+
+  // When React is checked
+  const result = checkWith(['react'], wizard, [], { bin })
+
+  // Then the job fails at the starters' format, naming the root, the command and the file
+  assert.equal(result.status, 1)
+  assert.match(result.stdout, /^::error title=react: react in web, its starters' format::pnpm exec prettier --check failed on the starter files$/m)
+  assert.match(result.stdout, /^e2e\/stack\/support\/stack\.ts$/m)
+})
+
+test('the starters\' checks are Prettier\'s and ESLint\'s, on only the starters the wizard wrote: a file of the scaffolder\'s own, and a starter the variant lacks, are left out', () => {
+  // Given a wizard writing two formatted starters, a file of its own off the format, and none of the stack's starters
+  const wizard = reactWizard({ 'e2e/home.spec.ts': 'formatted', 'vite.config.ts': 'formatted', 'src/index.css': 'OFF' })
+  const { bin, calls } = formatterBin()
+
+  // When React is checked
+  const result = checkWith(['react'], wizard, [], { setup: SETUP_CLEAN, bin })
+
+  // Then it passes, Prettier then ESLint, warnings included, each checking just the two starters
+  assert.equal(result.status, 0, result.stdout)
+  assert.deepEqual(calls(), ['exec prettier --check vite.config.ts e2e/home.spec.ts', 'exec eslint --max-warnings 0 --no-warn-ignored vite.config.ts e2e/home.spec.ts'])
+})
+
 /** The scaffold file's migration: one table, generated with the jOOQ task into its committed folder. */
 const MIGRATION = { sql: 'create table note (id bigint primary key)', generate: ['./gradlew', 'generateJooqClasses'], generated: 'src/generated/jooq' }
 
