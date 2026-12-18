@@ -47,7 +47,7 @@ Options weighed:
   | `skills-injected` | skill-injector | `skills`, `ms`. The prompt is never logged |
   | `sign-off-plan` | sign-off | `gates`, the selected gates in core's order |
   | `check` | sign-off | `stack`, `command`, `exit`, `ms` |
-  | `brief` | brief | `agent`, `name` (`<agent>[-<label>]`, the round) |
+  | `brief` | brief | `agent`, `name` (`<agent>[-<label>]`, the round), `sha256` (of the brief as printed, less its final newlines, which the conformance check matches a sent brief by, [ADR 0046](0046-each-step-of-a-workflow-instance-is-checked-against-its-own-text-by-a-script-then-a-fresh-auditor.md)) |
   | `verify` | verify-result, verify-stack, verify-api, verify-browser, verify-app | `command`, `outcome` (ok when the command ends with exit code 0, stop, or failed: a crash or a non-zero `process.exitCode` such as an INCOMPLETE check's), `exit`, `why` (a stop's first line, 300 characters), `ms`. Never the arguments, which can carry a token, a password or a request body, nor a crash's message |
   | `preflight` | preflight, session-preflight | `mode` (sign-off or session), `outcome` (a sign-off's ready or stop, a session's ready or warn), `lacking` (each check that wasn't ready: a sign-off check's label, such as `desktop (desktop), verify`, or a session line's command, plugin or `core`), and for a sign-off `checks` (how many ran) and `ms`. Never a line's text, which can carry a path or a host |
 

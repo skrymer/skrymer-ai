@@ -8,7 +8,7 @@
  * Fails open on any error: a gate that cannot read its input never blocks.
  */
 
-import { readFileSync } from 'node:fs'
+import { readFileSync, realpathSync } from 'node:fs'
 import { basename, dirname, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { denyAs, escapeRegex, isTddGated, loadConfigFor, projectFor } from './config.mjs'
@@ -99,7 +99,12 @@ function scriptWrites(command, path, scope) {
   })
 }
 
-function offendingPaths(command, scope) {
+/**
+ * The paths [command], run in [scope]'s `cwd`, writes through the shell that [scope]'s `gated`
+ * holds TDD-gated: a redirect, `tee`, an in-place edit, a copy or move onto one, or an inline
+ * script that writes one. The conformance check reads a transcript's commands through it.
+ */
+export function offendingPaths(command, scope) {
   const offending = new Set()
   for (const segment of commandsOf(command)) {
     for (const path of pathsIn(segment.text)) {
@@ -115,26 +120,22 @@ function offendingPaths(command, scope) {
   return [...offending]
 }
 
-async function main() {
-  const payload = JSON.parse(readFileSync(0, 'utf8'))
-  const command = payload?.tool_input?.command
-  if (typeof command !== 'string') return
-  const projectDir = process.env.CLAUDE_PROJECT_DIR
-  const cwd = payload.cwd ?? projectDir
-  const { dir: home, config, errors } = await loadConfigFor(projectDir, join(cwd, '_'), PLUGIN_ROOT)
-  if (errors) {
-    const message = `skrymer-ai: the gated-write guard is off until the project config is fixed:\n${errors.join('\n')}`
-    process.stdout.write(JSON.stringify({ systemMessage: message }))
-    return
-  }
-  if (!config) return
-  // Any path the command names may sit in a worktree of the project, with the roots taken there.
+/**
+ * `{ gated }`, whether a file is TDD-gated in the checkout holding it, for [command] run in [cwd]
+ * of the project at [projectDir]: any path the command names may sit in a worktree of the
+ * project, with the roots taken there. `{ errors }` when the config is broken, `{}` with no
+ * config. The conformance check judges a transcript's commands through it, as this guard does.
+ */
+export async function gatedFor(projectDir, command, cwd, pluginRoot = PLUGIN_ROOT) {
+  const { dir: home, config, errors } = await loadConfigFor(projectDir, join(cwd, '_'), pluginRoot)
+  if (errors) return { errors }
+  if (!config) return {}
   const checkouts = new Map([[home, config.tdd]])
   const named = dirsOf(command, cwd).flatMap((dir) => [join(dir, '_'), ...command.split(/[\s'"=<>|;&()]+/).filter((word) => word.includes('/')).map((word) => resolve(dir, word))])
   for (const file of named) {
     const checkout = projectFor(projectDir, file)
     if (checkouts.has(checkout)) continue
-    const { config: own } = await loadConfigFor(projectDir, file, PLUGIN_ROOT)
+    const { config: own } = await loadConfigFor(projectDir, file, pluginRoot)
     checkouts.set(checkout, own?.tdd ?? null)
   }
   const gated = (file) => {
@@ -142,6 +143,22 @@ async function main() {
     const tdd = checkouts.get(checkout)
     return tdd ? isTddGated(checkout, file, tdd.files, tdd.ignore) : isTddGated(home, file, config.tdd.files, config.tdd.ignore)
   }
+  return { gated }
+}
+
+async function main() {
+  const payload = JSON.parse(readFileSync(0, 'utf8'))
+  const command = payload?.tool_input?.command
+  if (typeof command !== 'string') return
+  const projectDir = process.env.CLAUDE_PROJECT_DIR
+  const cwd = payload.cwd ?? projectDir
+  const { gated, errors } = await gatedFor(projectDir, command, cwd)
+  if (errors) {
+    const message = `skrymer-ai: the gated-write guard is off until the project config is fixed:\n${errors.join('\n')}`
+    process.stdout.write(JSON.stringify({ systemMessage: message }))
+    return
+  }
+  if (!gated) return
   const offending = offendingPaths(command, { cwd, gated })
   if (offending.length === 0) return
   process.stdout.write(
@@ -157,8 +174,11 @@ async function main() {
   )
 }
 
-try {
-  await main()
-} catch {
-  // Fail open: a gate that cannot read its input must not block a command.
+// Run as the hook, the path it was started by real-pathed as Node real-paths the module's own.
+if (process.argv[1] && realpathSync(process.argv[1]) === fileURLToPath(import.meta.url)) {
+  try {
+    await main()
+  } catch {
+    // Fail open: a gate that cannot read its input must not block a command.
+  }
 }

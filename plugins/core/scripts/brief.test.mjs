@@ -1,4 +1,5 @@
 import { test } from 'node:test'
+import { createHash } from 'node:crypto'
 import assert from 'node:assert/strict'
 import { existsSync, mkdirSync, readFileSync, realpathSync, writeFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
@@ -426,5 +427,23 @@ test('each rendered brief is logged to the issue’s event log, naming the agent
       ['brief', 'brief', 'adversary', 'adversary'],
       ['brief', 'brief', 'adversary', 'adversary-2'],
     ]
+  )
+})
+
+test('each brief event carries the hash of the brief as printed, so a brief sent long ago can still be checked once its file is rendered over', () => {
+  // Given a committed change on the branch for issue 12
+  const dir = project()
+  git(dir, 'switch', '-qc', '12-cart-total')
+  const slots = ['--slot', 'issue=gh issue view 12 --comments', '--slot', 'parent=none', '--slot', 'files=web/app/cart.ts']
+
+  // When the adversary's brief is rendered twice, the second time over the first
+  const first = runScript(SCRIPT, dir, ['adversary', '--slot', 'what=The cart total starts at 1.', ...slots])
+  const second = runScript(SCRIPT, dir, ['adversary', '--slot', 'what=The cart total starts at 2.', ...slots])
+
+  // Then each event holds the SHA-256 of its own printed brief, less any final newline
+  const sha = (text) => createHash('sha256').update(text.replace(/\n+$/, '')).digest('hex')
+  assert.deepEqual(
+    readEvents(join(dir, '.git', 'skrymer-ai', 'events', '12.jsonl')).map(({ sha256 }) => sha256),
+    [sha(first.stdout), sha(second.stdout)]
   )
 })

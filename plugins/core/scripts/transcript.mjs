@@ -31,6 +31,11 @@
  *       costs by agent and by tool call, then the issue's workflow event log (events.mjs). A
  *       ledger, a transcript or an event log that is not there is "unavailable", with why, and a
  *       session's missing transcript makes the totals partial, which the summary says.
+ *   node transcript.mjs conform (--issue <n> | --instance) [--pack <pack>]
+ *       checks each step of the instance against the mechanical rules of its own skill or agent
+ *       text, and prints each deviation with its evidence (conformance.mjs, ADR 0046): the
+ *       sign-off's order and presence, every judge's brief and type, the required artifacts, and
+ *       the gates on every write. It reports and never fails on a deviation.
  *   node transcript.mjs check <transcript> <agent> [--label <name>]
  *       fails unless the transcript exists, the agent ran as `core:<agent>` (not a fork, not a
  *       general-purpose subagent), it handed back, and the brief it was sent is, byte for byte,
@@ -56,17 +61,19 @@ import { Stop as PackStop, tableUnder } from './pack-lint.mjs'
 import { eventsFile, readEventLog } from './events.mjs'
 import { issueAt, issuesOfBranch, ledgerFile, readLedger } from './session-ledger.mjs'
 import { unifiedDiff } from './unified-diff.mjs'
+import { conform } from './conformance.mjs'
 
 const SCRIPT = fileURLToPath(import.meta.url)
-const HANDBACK = 'SubagentHandback'
+export const HANDBACK = 'SubagentHandback'
 const TOP_RESULTS = 5
-const USAGE = 'usage: transcript.mjs <transcript> | check <transcript> <agent> [--label <name>] | run [--pack <pack>] <transcript>… | run --issue <n> | run --instance'
+const USAGE = 'usage: transcript.mjs <transcript> | check <transcript> <agent> [--label <name>] | run [--pack <pack>] <transcript>… | run --issue <n> | run --instance | conform (--issue <n> | --instance) [--pack <pack>]'
 
 class Stop extends Error {}
 class Rejected extends Error {}
 
-function main(argv, projectDir) {
+async function main(argv, projectDir) {
   const { positionals, values } = parseArgs({ args: argv, allowPositionals: true, options: { label: { type: 'string' }, pack: { type: 'string' }, issue: { type: 'string' }, instance: { type: 'boolean' } } })
+  if (positionals.length === 1 && positionals[0] === 'conform') return process.stdout.write(await conformance(projectDir, values))
   const alone = positionals.length === 1 && positionals[0] === 'run' && !values.pack
   if (values.instance && values.issue === undefined && alone) return process.stdout.write(branchInstance(projectDir))
   if (values.issue !== undefined && !values.instance && alone) return process.stdout.write(instance(projectDir, values.issue.replace(/^0+(?=\d)/, '')))
@@ -117,6 +124,7 @@ function run(projectDir, paths, pack) {
 }
 
 const SIGN_OFF = 'feature-sign-off'
+const NO_ISSUE = "the branch names no issue. Its last path segment starts with the issue's number after `issue-` or `gh-`, or before a word (`issue-42`, `42-cart-total`), and the default branch names none."
 const NO_SKILL = '(no skill)'
 const [BEFORE, SIGNING, LEFT, REENTERED] = ['before', 'signing', 'left', 're-entered']
 const SOURCES = ['startup', 'resume', 'clear', 'compact', 'fork']
@@ -124,15 +132,72 @@ const GONE = '; Claude Code may have removed it (cleanupPeriodDays), or the sess
 const TOKEN_FIELDS = ['input_tokens', 'output_tokens', 'cache_read_input_tokens', 'cache_creation_input_tokens']
 
 /**
+ * The conformance report of the instance of `--issue <n>`, or with `--instance` of the issue the
+ * branch names, checking the resolutions pack `--pack` names when given.
+ */
+async function conformance(projectDir, { issue, instance: fromBranch, pack, label }) {
+  if ((issue === undefined) === !fromBranch || label !== undefined) throw new Stop(USAGE)
+  if (issue !== undefined) return conform(projectDir, issue.replace(/^0+(?=\d)/, ''), { pack })
+  const at = issueAt(projectDir)
+  if (!at) return `--- conformance\nunavailable: ${NO_ISSUE}\n`
+  return conform(projectDir, at.issues[0], { pack })
+}
+
+/**
  * The instance summary of the issue the branch in [projectDir] names, by the session ledger's
  * own rule, or "unavailable" when it names none.
  */
 function branchInstance(projectDir) {
   const at = issueAt(projectDir)
-  if (!at) return '--- instance\nunavailable: the branch names no issue. Its last path segment starts with the issue\'s number after `issue-` or `gh-`, or before a word (`issue-42`, `42-cart-total`), and the default branch names none.\n'
+  if (!at) return `--- instance\nunavailable: ${NO_ISSUE}\n`
   const [first, ...others] = at.issues
   // Every issue a branch names has the same sessions, so one summary covers them all.
   return instance(projectDir, first) + (others.length ? `--- also\nthe branch also names ${others.map((issue) => `issue ${issue}`).join(', ')}; its ledger and event log hold the same sessions and events.\n` : '')
+}
+
+/**
+ * Every session [issue]'s ledger records in the repo at [projectDir], in ledger order, each read
+ * from its own transcripts: `kept`, the lines on the issue's branch less any another transcript
+ * already holds; and `agents`, the subagents it launched while on the issue, each with its type
+ * and its own lines less copies. `missing` names each transcript that is gone, and a session with
+ * every one gone has neither `kept` nor `agents`. `sessions` is null when the issue has
+ * no ledger. The instance summary and the conformance check both read an instance through it.
+ */
+export function discover(projectDir, issue) {
+  const common = resolve(projectDir, git(projectDir, 'rev-parse', '--git-common-dir'))
+  const file = ledgerFile(common, issue)
+  if (!existsSync(file)) return { common, file, sessions: null }
+  const rows = readLedger(file)
+  // A resumed or forked transcript, or a fork subagent's, repeats lines another transcript already holds, under the same uuid.
+  const copied = new Set()
+  const fresh = (entries) => {
+    const unseen = entries.filter((entry) => !entry.uuid || !copied.has(entry.uuid))
+    for (const entry of unseen) if (entry.uuid) copied.add(entry.uuid)
+    return unseen
+  }
+  const onIssue = (branch) => issuesOfBranch(branch).includes(issue)
+  const sessions = [...new Set(rows.map(({ session }) => session))].map((id) => {
+    const own = rows.filter(({ session }) => session === id)
+    const transcripts = [...new Set(own.map(({ transcript }) => transcript))]
+    const missing = transcripts.filter((path) => !existsSync(path))
+    const session = { id, sources: own.filter(({ event }) => event === 'start').map(({ source }) => source), transcripts, missing }
+    if (missing.length === transcripts.length) return session
+    const entries = transcripts.filter((path) => existsSync(path)).flatMap((path) => readEntries(path).map((entry) => ({ ...entry, path })))
+    const kept = fresh(entries.filter((entry) => !entry.gitBranch || onIssue(entry.gitBranch)))
+    // What the conductor was doing when a subagent launched: its line just before, on any branch.
+    const timeline = entries.map((entry) => ({ at: Date.parse(entry.timestamp), entry })).filter(({ at }) => !Number.isNaN(at)).sort((a, b) => a.at - b.at)
+    const agents = transcripts
+      .flatMap((path) => subagentsOf(path))
+      .map((path) => ({ path, entries: readEntries(path).map((entry) => ({ ...entry, path })) }))
+      .filter(({ entries: lines }) => {
+        // A subagent works on the issue when its own lines say it ran on the issue's branch, or, when they name none, the conductor was on it as it launched.
+        const branch = lines.find((entry) => entry.gitBranch)?.gitBranch ?? timeline.findLast(({ at }) => at <= firstTime(lines))?.entry.gitBranch
+        return !branch || onIssue(branch)
+      })
+      .map(({ path, entries: lines }) => ({ path, type: agentTypeOf(path) ?? 'unknown (no meta file)', entries: fresh(lines) }))
+    return { ...session, kept, agents }
+  })
+  return { common, file, sessions }
 }
 
 /**
@@ -144,35 +209,19 @@ function branchInstance(projectDir) {
  */
 function instance(projectDir, issue) {
   const head = `--- instance: issue ${issue}\n`
-  const common = resolve(projectDir, git(projectDir, 'rev-parse', '--git-common-dir'))
-  const file = ledgerFile(common, issue)
-  if (!existsSync(file)) return `${head}unavailable: no session ledger at ${file}. Core's SessionStart and Stop hook records a session there only on a branch whose name starts with the issue's number.\n${eventsSummary(common, issue)}`
-  const rows = readLedger(file)
-  const sessions = [...new Set(rows.map(({ session }) => session))].map((id) => {
-    const own = rows.filter(({ session }) => session === id)
-    return { id, sources: own.filter(({ event }) => event === 'start').map(({ source }) => source), transcripts: [...new Set(own.map(({ transcript }) => transcript))] }
-  })
+  const { common, file, sessions } = discover(projectDir, issue)
+  if (!sessions) return `${head}unavailable: no session ledger at ${file}. Core's SessionStart and Stop hook records a session there only on a branch whose name starts with the issue's number.\n${eventsSummary(common, issue)}`
   const seen = new Set()
-  // A resumed or forked transcript, or a fork subagent's, repeats lines another transcript already holds, under the same uuid.
-  const copied = new Set()
-  const fresh = (entries) => {
-    const unseen = entries.filter((entry) => !entry.uuid || !copied.has(entry.uuid))
-    for (const entry of unseen) if (entry.uuid) copied.add(entry.uuid)
-    return unseen
-  }
-  const onIssue = (branch) => issuesOfBranch(branch).includes(issue)
   const isSkill = skillCheck(projectDir)
-  const state = { phase: BEFORE, failed: false, checks: new Set(), from: new Map() }
+  const state = newPhases()
   const units = []
   const lines = []
   for (const session of sessions) {
-    const missing = session.transcripts.filter((path) => !existsSync(path))
-    if (missing.length === session.transcripts.length) {
+    const { missing, kept } = session
+    if (!session.kept) {
       lines.push(`${session.id}: unavailable: no transcript at ${missing.join(', ')}${GONE}\n`)
       continue
     }
-    const entries = session.transcripts.filter((path) => existsSync(path)).flatMap((path) => readEntries(path).map((entry) => ({ ...entry, path })))
-    const kept = fresh(entries.filter((entry) => !entry.gitBranch || onIssue(entry.gitBranch)))
     const labels = walk(kept, isSkill, state)
     // Only the session's own lines time it: a response another session already logged (a fork's
     // copied history) keeps its old time, and a bookkeeping line (a queue operation, a PR link, a
@@ -181,23 +230,11 @@ function instance(projectDir, issue) {
     const conductor = { kind: 'conductor', session: session.id, ...measure(kept, { seen, labelAt: (i) => labels[i] }), active: activeOf(kept, labels) }
     const times = own.map(({ timestamp }) => Date.parse(timestamp)).filter((at) => !Number.isNaN(at))
     const window = times.length ? [Math.min(...times), Math.max(...times)] : null
-    // What the conductor was doing when a subagent launched: its line just before, on any branch.
-    const byTime = (a, b) => a.at - b.at
-    const timeline = entries.map((entry) => ({ at: Date.parse(entry.timestamp), entry })).filter(({ at }) => !Number.isNaN(at)).sort(byTime)
-    const labelled = kept.map((entry, i) => ({ at: Date.parse(entry.timestamp), label: labels[i] })).filter(({ at }) => !Number.isNaN(at)).sort(byTime)
-    const agents = session.transcripts
-      .flatMap((path) => subagentsOf(path))
-      .map((path) => ({ path, entries: readEntries(path).map((entry) => ({ ...entry, path })) }))
-      .filter(({ entries: own }) => {
-        // A subagent works on the issue when its own lines say it ran on the issue's branch, or, when they name none, the conductor was on it as it launched.
-        const branch = own.find((entry) => entry.gitBranch)?.gitBranch ?? timeline.findLast(({ at }) => at <= firstTime(own))?.entry.gitBranch
-        return !branch || onIssue(branch)
-      })
-      .map(({ path, entries }) => {
-        const own = fresh(entries)
-        const label = labelled.findLast(({ at }) => at <= firstTime(own))?.label ?? { skill: NO_SKILL, phase: BEFORE }
-        return { kind: 'agent', session: session.id, type: agentTypeOf(path) ?? 'unknown (no meta file)', path, span: spanOf(own), ...measure(own, { seen, labelAt: () => label }) }
-      })
+    const labelled = kept.map((entry, i) => ({ at: Date.parse(entry.timestamp), label: labels[i] })).filter(({ at }) => !Number.isNaN(at)).sort((a, b) => a.at - b.at)
+    const agents = session.agents.map(({ path, type, entries: lines }) => {
+      const label = labelled.findLast(({ at }) => at <= firstTime(lines))?.label ?? { skill: NO_SKILL, phase: BEFORE }
+      return { kind: 'agent', session: session.id, type, path, span: spanOf(lines), ...measure(lines, { seen, labelAt: () => label }) }
+    })
     units.push(conductor, ...agents)
     const compactions = kept.filter((entry) => entry.type === 'system' && entry.subtype === 'compact_boundary').length
     const tokens = [conductor, ...agents].reduce((sum, unit) => sum + total(unit.tokens), 0)
@@ -421,6 +458,17 @@ function walk(entries, isSkill, state) {
   })
 }
 
+/** The phase state `walk` carries across an instance's sessions, before the sign-off. */
+const newPhases = () => ({ phase: BEFORE, failed: false, checks: new Set(), from: new Map() })
+
+/** When the sign-off first started across the [sessions] `discover` read in [projectDir], or null when it never did. */
+export function signOffStart(projectDir, sessions) {
+  const isSkill = skillCheck(projectDir)
+  const state = newPhases()
+  for (const { kept } of sessions) if (kept) walk(kept, isSkill, state)
+  return state.from.get(SIGNING) ?? null
+}
+
 /** Moves [state] into [phase] at [at], noting when the phase was first entered. */
 function enter(state, phase, at) {
   state.phase = phase
@@ -440,7 +488,7 @@ function subagentsOf(path) {
   return existsSync(dir) ? readdirSync(dir).filter((file) => file.endsWith('.jsonl')).sort().map((file) => join(dir, file)) : []
 }
 
-const firstTime = (entries) => Date.parse(entries.find((entry) => !Number.isNaN(Date.parse(entry.timestamp)))?.timestamp)
+export const firstTime = (entries) => Date.parse(entries.find((entry) => !Number.isNaN(Date.parse(entry.timestamp)))?.timestamp)
 
 /** The span from the first to the last timed user or assistant line of [entries]. */
 function spanOf(entries) {
@@ -449,10 +497,10 @@ function spanOf(entries) {
 }
 
 const total = (usage) => TOKEN_FIELDS.reduce((n, field) => n + (usage[field] ?? 0), 0)
-const iso = (ms) => new Date(ms).toISOString().replace(/\.\d{3}Z$/, 'Z')
+export const iso = (ms) => new Date(ms).toISOString().replace(/\.\d{3}Z$/, 'Z')
 
 /** [type] less its plugin prefix (`core:code-reviewer` is `code-reviewer`). */
-const bare = (type) => type?.replace(/^[\w-]+:/, '')
+export const bare = (type) => type?.replace(/^[\w-]+:/, '')
 
 /**
  * The gate a round's name belongs to and its number: `code-reviewer-2` is round 2, a bare name round 1.
@@ -465,12 +513,18 @@ function roundOf(name) {
   return labelled ? { gate: labelled[1], n: Number(labelled[2]) } : { gate: name, n: 1 }
 }
 
-/** The name each brief the renderer saved in the repo's git dir goes by, keyed by its text, or none outside a repo. */
-function briefNames(projectDir) {
+/** [path] under the git dir of the repo holding [projectDir], absolute, or null outside a repo. */
+export function gitPath(projectDir, path) {
   const top = spawnSync('git', ['rev-parse', '--show-toplevel'], { cwd: projectDir, encoding: 'utf8' })
-  const out = top.status === 0 && spawnSync('git', ['rev-parse', '--git-path', 'skrymer-ai/sign-off'], { cwd: top.stdout.trim(), encoding: 'utf8' })
-  if (!out || out.status !== 0) return new Map()
-  const dir = join(resolve(top.stdout.trim(), out.stdout.trim()), 'briefs')
+  const out = top.status === 0 && spawnSync('git', ['rev-parse', '--git-path', path], { cwd: top.stdout.trim(), encoding: 'utf8' })
+  return out && out.status === 0 ? resolve(top.stdout.trim(), out.stdout.trim()) : null
+}
+
+/** The name each brief the renderer saved in the repo's git dir goes by, keyed by its text less its final newlines, or none outside a repo. */
+export function briefNames(projectDir) {
+  const sign = gitPath(projectDir, 'skrymer-ai/sign-off')
+  if (!sign) return new Map()
+  const dir = join(sign, 'briefs')
   if (!existsSync(dir)) return new Map()
   return new Map(readdirSync(dir).filter((file) => file.endsWith('.txt')).map((file) => [readFileSync(join(dir, file), 'utf8').replace(/\n+$/, ''), file.replace(/\.txt$/, '')]))
 }
@@ -527,12 +581,16 @@ function readTranscript(path) {
   if (!existsSync(path)) throw new Stop(`no transcript at ${path}.`)
   const real = realpathSync(path)
   const entries = readEntries(real)
-  const first = entries.find((entry) => entry.type === 'user')
-  const content = first?.message?.content
-  const brief = typeof content === 'string' ? content : (content ?? []).filter((block) => block.type === 'text').map((block) => block.text).join('')
+  const brief = briefOf(entries)
   const uses = entries.flatMap(toolUses)
   const handbacks = uses.filter((block) => block.name === HANDBACK)
   return { path: real, agentType: agentTypeOf(real), brief, handbacks: handbacks.map((block) => block.input?.message ?? ''), calls: uses.map(callLine), entries }
+}
+
+/** The brief a subagent's [entries] open with: its first user message's text. */
+export function briefOf(entries) {
+  const content = entries.find((entry) => entry.type === 'user')?.message?.content
+  return typeof content === 'string' ? content : (content ?? []).filter((block) => block.type === 'text').map((block) => block.text).join('')
 }
 
 /** Every line of the session JSONL at [path] that parses. */
@@ -556,10 +614,10 @@ function agentTypeOf(path) {
 }
 
 /** The tool_use blocks of an assistant [entry]. */
-const toolUses = (entry) => (entry.type === 'assistant' && Array.isArray(entry.message?.content) ? entry.message.content.filter((block) => block.type === 'tool_use') : [])
+export const toolUses = (entry) => (entry.type === 'assistant' && Array.isArray(entry.message?.content) ? entry.message.content.filter((block) => block.type === 'tool_use') : [])
 
 /** The tool_result blocks of a user [entry]. */
-const toolResults = (entry) => (entry.type === 'user' && Array.isArray(entry.message?.content) ? entry.message.content.filter((block) => block.type === 'tool_result') : [])
+export const toolResults = (entry) => (entry.type === 'user' && Array.isArray(entry.message?.content) ? entry.message.content.filter((block) => block.type === 'tool_result') : [])
 
 /**
  * The usage section of a session's [entries]: tokens summed once per API response, turns, the
@@ -641,7 +699,7 @@ function git(cwd, ...args) {
 
 if (process.argv[1] === SCRIPT) {
   try {
-    main(process.argv.slice(2), process.cwd())
+    await main(process.argv.slice(2), process.cwd())
   } catch (error) {
     if (error instanceof Rejected) process.stdout.write(`REJECTED: ${error.message}\n`)
     else process.stdout.write(error instanceof Stop ? `STOP: ${error.message}\n` : `transcript failed: ${error.stack}\n`)
