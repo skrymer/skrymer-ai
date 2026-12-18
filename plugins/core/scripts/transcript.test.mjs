@@ -574,7 +574,7 @@ test('run --issue splits the instance by phase and ranks its biggest costs by ag
       'by tool call, the results landing in context:\n' +
       '  Bash: npm test: 3 calls, 120,000 chars\n' +
       '  Read: /work/src/cart.ts: 1 call, 30,000 chars\n' +
-      '  Skill: 1 call, 25 chars\n'
+      '  Skill: core:tdd: 1 call, 25 chars\n'
   )
 })
 
@@ -873,4 +873,72 @@ test('an agent’s usage in a sign-off run and in the instance summary agree, bo
   assert.match(run, /^ {2}30,000 chars {2}Read: \/work\/src\/cart\.ts$/m)
   assert.ok(whole.includes(`core:code-reviewer, session ${SESSIONS[2]}: tokens ${sum.toLocaleString('en-US')} (61%), turns 2,`), whole)
   assert.match(whole, /^ {2}Read: \/work\/src\/cart\.ts: 1 call, 30,000 chars$/m)
+})
+
+test('the report names the skill a Skill call ran', () => {
+  // Given a transcript whose agent ran the code-review skill
+  const path = transcript()
+  writeFileSync(path, readFileSync(path, 'utf8') + line({ type: 'assistant', message: { role: 'assistant', content: [{ type: 'tool_use', id: 't8', name: 'Skill', input: { skill: 'code-review', args: 'medium' } }] } }))
+
+  // When it is reported
+  const { stdout } = runScript(SCRIPT, project(), [path])
+
+  // Then the call names the skill, not a bare Skill
+  assert.match(stdout, /\nSubagentHandback\nSkill: code-review\n$/)
+})
+
+test('session prints a session’s steps on the issue: its typed prompts, slash commands and tool calls, and the agents it launched there', () => {
+  // Given issue 42's instance, whose first session began on main and whose second repeats a response of the first
+  const { dir, paths, agent } = issueInstance()
+
+  // When each read session is reported
+  const first = runScript(SCRIPT, dir, ['session', '--issue', '42', SESSIONS[0]])
+  const second = runScript(SCRIPT, dir, ['session', '--issue', '42', SESSIONS[1]])
+  const signOff = runScript(SCRIPT, dir, ['session', '--issue', '42', SESSIONS[2]])
+
+  // Then each prints only its own lines on the issue's branch, in order, with the skill each Skill call ran, and the sign-off its slash command and its agent
+  assert.equal(first.status, 0, first.stdout)
+  assert.equal(first.stdout, `session: ${SESSIONS[0]}\ntranscripts: ${paths[0]}\n--- steps\nprompt: Build issue 42.\nSkill: core:tdd\nBash: npm test\nBash: npm test\n--- agents\n(none)\n`)
+  assert.equal(second.stdout, `session: ${SESSIONS[1]}\ntranscripts: ${paths[1]}\n--- steps\nprompt: Carry on with issue 42.\nBash: npm test\nprompt: continue\n--- agents\n(none)\n`)
+  assert.equal(signOff.stdout, `session: ${SESSIONS[2]}\ntranscripts: ${paths[2]}\n--- steps\n/core:feature-sign-off\nAgent: core:code-reviewer (Review the change)\n--- agents\ncore:code-reviewer: ${agent}\n`)
+})
+
+test('session says a session whose transcripts are gone is unavailable, and stops on one the ledger does not name', () => {
+  // Given issue 42's instance, whose fourth session's transcript is gone
+  const { dir, paths } = issueInstance()
+
+  // When the gone session and an unknown one are reported
+  const gone = runScript(SCRIPT, dir, ['session', '--issue', '42', SESSIONS[3]])
+  const unknown = runScript(SCRIPT, dir, ['session', '--issue', '42', 'no-such-session'])
+
+  // Then the gone one is unavailable with why, and the unknown one stops
+  assert.equal(gone.status, 0, gone.stdout)
+  assert.equal(gone.stdout, `session: ${SESSIONS[3]}\ntranscripts: ${paths[3]} (gone)\nunavailable: every transcript of the session is gone\n`)
+  assert.equal(unknown.status, 1)
+  assert.equal(unknown.stdout, "STOP: issue 42's session ledger names no session no-such-session.\n")
+})
+
+test('session --instance reads the issue from the branch', () => {
+  // Given issue 42's instance, on its branch
+  const { dir } = issueInstance()
+  git(dir, 'checkout', '-q', '-b', '42-cart-total')
+
+  // When a session is reported by the branch's issue
+  const { status, stdout } = runScript(SCRIPT, dir, ['session', '--instance', SESSIONS[2]])
+
+  // Then it is the issue's session
+  assert.equal(status, 0, stdout)
+  assert.match(stdout, /^--- steps\n\/core:feature-sign-off\n/m)
+})
+
+test('the report of a session’s own transcript prints its steps and agents, not an agent with no meta file', () => {
+  // Given issue 42's sign-off session transcript
+  const { dir, paths, agent } = issueInstance()
+
+  // When it is reported directly
+  const { status, stdout } = runScript(SCRIPT, dir, [paths[2]])
+
+  // Then it reads as a session, with its slash command, its calls and its agents
+  assert.equal(status, 0, stdout)
+  assert.equal(stdout, `session: ${SESSIONS[2]}\ntranscripts: ${paths[2]}\n--- steps\n/core:feature-sign-off\nAgent: core:code-reviewer (Review the change)\n--- agents\ncore:code-reviewer: ${agent}\n`)
 })

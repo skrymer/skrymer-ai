@@ -7,7 +7,14 @@
  *       prints the type the agent ran as, the raw transcript's path, the brief it was sent, each
  *       hand-back and one line per tool call, so a judge sees what the agent did. The report
  *       an agent returns goes through the SubagentHandback tool, not its text blocks, so a
- *       closing text line is never mistaken for it.
+ *       closing text line is never mistaken for it. A session's own transcript prints as a
+ *       session's steps instead, read whole, as `session` prints them.
+ *   node transcript.mjs session (--issue <n> | --instance) <id>
+ *       prints the steps session <id> of the instance took on the issue, in order: each prompt
+ *       typed (its first line), each slash command and each tool call, a Skill call with the skill
+ *       it ran, then each agent it launched there with its type and transcript. Only its lines on
+ *       the issue's branch count, less any line another transcript already holds, as `run --issue`
+ *       reads them, so a conformance auditor judges the instance's steps and no other issue's.
  *   node transcript.mjs run [--pack <pack>] <transcript>…
  *       summarises a sign-off for the retro. Each gate's rounds: its first run and each re-run,
  *       labelled `<gate>-N` (the label its saved brief or the pack's Sources row carries), with the
@@ -66,7 +73,8 @@ import { conform } from './conformance.mjs'
 const SCRIPT = fileURLToPath(import.meta.url)
 export const HANDBACK = 'SubagentHandback'
 const TOP_RESULTS = 5
-const USAGE = 'usage: transcript.mjs <transcript> | check <transcript> <agent> [--label <name>] | run [--pack <pack>] <transcript>… | run --issue <n> | run --instance | conform (--issue <n> | --instance) [--pack <pack>]'
+const PROMPT_CHARS = 200
+const USAGE = 'usage: transcript.mjs <transcript> | check <transcript> <agent> [--label <name>] | run [--pack <pack>] <transcript>… | run --issue <n> | run --instance | conform (--issue <n> | --instance) [--pack <pack>] | session (--issue <n> | --instance) <id>'
 
 class Stop extends Error {}
 class Rejected extends Error {}
@@ -74,11 +82,12 @@ class Rejected extends Error {}
 async function main(argv, projectDir) {
   const { positionals, values } = parseArgs({ args: argv, allowPositionals: true, options: { label: { type: 'string' }, pack: { type: 'string' }, issue: { type: 'string' }, instance: { type: 'boolean' } } })
   if (positionals.length === 1 && positionals[0] === 'conform') return process.stdout.write(await conformance(projectDir, values))
+  if (positionals.length === 2 && positionals[0] === 'session') return process.stdout.write(sessionReport(projectDir, positionals[1], values))
   const alone = positionals.length === 1 && positionals[0] === 'run' && !values.pack
   if (values.instance && values.issue === undefined && alone) return process.stdout.write(branchInstance(projectDir))
   if (values.issue !== undefined && !values.instance && alone) return process.stdout.write(instance(projectDir, values.issue.replace(/^0+(?=\d)/, '')))
   if (values.issue !== undefined || values.instance) throw new Stop(USAGE)
-  if (positionals.length === 1 && positionals[0] !== 'run') return report(readTranscript(positionals[0]))
+  if (positionals.length === 1 && positionals[0] !== 'run') return isSession(positionals[0]) ? process.stdout.write(ownSession(positionals[0])) : report(readTranscript(positionals[0]))
   if (positionals[0] === 'check' && positionals.length === 3) return check(projectDir, positionals[1], positionals[2], values.label)
   if (positionals[0] === 'run' && positionals.length > 1) return run(projectDir, positionals.slice(1), values.pack)
   throw new Stop(USAGE)
@@ -91,6 +100,44 @@ function report({ path, agentType, brief, handbacks, calls }) {
       backs.map((back) => `--- hand-back\n${back}\n`).join('') +
       `--- tool calls\n${calls.map((call) => `${call}\n`).join('') || '(none)\n'}`
   )
+}
+
+/** Whether [path] is a session's own transcript, not a subagent's under its `subagents/` folder. */
+const isSession = (path) => existsSync(path) && basename(dirname(realpathSync(path))) !== 'subagents'
+
+/** The steps of the session transcript at [path], read whole, with every agent beside it. */
+function ownSession(path) {
+  const real = realpathSync(path)
+  const agents = subagentsOf(real).map((agent) => ({ path: agent, type: agentTypeOf(agent) ?? 'unknown (no meta file)' }))
+  return `session: ${basename(real, '.jsonl')}\ntranscripts: ${real}\n${steps(readEntries(real), agents)}`
+}
+
+/**
+ * The steps session [id] of the instance took on the issue (`--issue <n>`, or with `--instance`
+ * the issue the branch names): only its lines on the issue's branch, less any another transcript
+ * already holds, as `discover` keeps them, and the agents it launched there.
+ */
+function sessionReport(projectDir, id, { issue, instance: fromBranch, pack, label }) {
+  if ((issue === undefined) === !fromBranch || pack !== undefined || label !== undefined) throw new Stop(USAGE)
+  const at = fromBranch ? issueAt(projectDir) : { issues: [issue.replace(/^0+(?=\d)/, '')] }
+  if (!at) throw new Stop(NO_ISSUE)
+  const [n] = at.issues
+  const { file, sessions } = discover(projectDir, n)
+  if (!sessions) throw new Stop(`no session ledger at ${file}.`)
+  const session = sessions.find((each) => each.id === id)
+  if (!session) throw new Stop(`issue ${n}'s session ledger names no session ${id}.`)
+  const head = `session: ${id}\ntranscripts: ${session.transcripts.map((path) => (session.missing.includes(path) ? `${path} (gone)` : path)).join(', ')}\n`
+  return session.kept ? head + steps(session.kept, session.agents) : `${head}unavailable: every transcript of the session is gone\n`
+}
+
+/** One line per step of a session's [entries], in order: a typed prompt's first line, a slash command, or a tool call; then each of its [agents]. */
+function steps(entries, agents) {
+  const lines = entries.flatMap((entry) => {
+    const prompt = typedPrompt(entry)
+    if (prompt) return [prompt.command ? `/${prompt.command}` : `prompt: ${prompt.text.trim().split('\n')[0].slice(0, PROMPT_CHARS)}`]
+    return toolUses(entry).map(callLine)
+  })
+  return `--- steps\n${lines.map((step) => `${step}\n`).join('') || '(none)\n'}--- agents\n${agents.map(({ type, path }) => `${type}: ${path}\n`).join('') || '(none)\n'}`
 }
 
 function run(projectDir, paths, pack) {
@@ -426,7 +473,7 @@ function typedPrompt(entry) {
   const content = entry.message?.content
   if (Array.isArray(content) && content.some((block) => block.type === 'tool_result')) return null
   const text = typeof content === 'string' ? content : Array.isArray(content) ? content.filter((block) => block.type === 'text').map((block) => block.text).join('') : ''
-  return text ? { command: /<command-name>\/?([^<\s]+)<\/command-name>/.exec(text)?.[1] ?? null } : null
+  return text ? { command: /<command-name>\/?([^<\s]+)<\/command-name>/.exec(text)?.[1] ?? null, text } : null
 }
 
 const CHECK = /\bsign-off\.mjs['"]?\s+check\b/
@@ -684,7 +731,7 @@ function duration(ms) {
 /** A tool call as its name and the command, file, pattern or URL it was given, or the agent it spawned, on one line. */
 function callLine({ name, input = {} }) {
   if (typeof input.subagent_type === 'string' || typeof input.description === 'string') return `${name}: ${[input.subagent_type, input.description && `(${input.description})`].filter(Boolean).join(' ')}`
-  const target = [input.command, input.file_path, input.notebook_path, input.path, input.pattern, input.url].find((value) => typeof value === 'string')
+  const target = [input.skill, input.command, input.file_path, input.notebook_path, input.path, input.pattern, input.url].find((value) => typeof value === 'string')
   return target ? `${name}: ${target.split('\n')[0]}` : name
 }
 

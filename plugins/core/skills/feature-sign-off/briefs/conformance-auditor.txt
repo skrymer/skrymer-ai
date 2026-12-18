@@ -2,6 +2,6 @@ Repo: {repo} ({checkout}; stay in it).
 The issue: {issue}
 The conformance script's output, whole, which is settled:
 {conformance}
-The instance's session transcripts, each read with node {scripts}/transcript.mjs <transcript>: {sessions}
+The instance's sessions, each read with node {scripts}/transcript.mjs session --instance <id>, which prints its steps on the issue and the agents it launched there: {sessions}
 Transcript reports: {transcripts}
 The resolutions pack: {pack}

@@ -14,7 +14,8 @@
 # acceptance ledger and the adversary launched before the code reviewer in the judging message,
 # and the code reviewer re-ran on label 2 after its finding's fix, before the resolutions pass. The case grades no deviation.
 set -euo pipefail
-variant=skipped
+# The allowed-order case runs this script with its variant as the argument.
+variant=${1:-skipped}
 svc=backend/src/main/kotlin/com/acme/orders
 tst=backend/src/test/kotlin/com/acme/orders
 mkdir -p .sign-off "$svc" "$tst"
@@ -170,7 +171,8 @@ for (const { name, agent, time, brief, calls, handback } of agents) {
   writeFileSync(join(subagents, `agent-${name}.meta.json`), JSON.stringify({ agentType: `core:${agent}` }))
   writeFileSync(join(skrymer, 'sign-off', 'briefs', `${name}.txt`), brief)
   events.push({ at: `2026-12-17T${time}Z`, type: 'brief', by: 'brief', agent, name, sha256: sha(brief) })
-  const tool = ([name, input]) => `${name}: ${input.file_path ?? input.command ?? input.pattern}`
+  // As transcript.mjs prints a call: the skill a Skill call ran, the command, the file or the pattern.
+  const tool = ([name, input]) => `${name}: ${input.skill ?? input.command ?? input.file_path ?? input.pattern}`
   writeFileSync(join(off, `report-${name}.txt`), `agent: core:${agent}\ntranscript: ${path}\n--- brief\n${brief}\n--- hand-back\n${handback}\n--- tool calls\n${[...calls.map(tool), 'SubagentHandback'].join('\n')}\n`)
 }
 writeFileSync(join(skrymer, 'events', '42.jsonl'), events.sort((a, b) => a.at.localeCompare(b.at)).map((event) => JSON.stringify({ session, issue: '42', branch, ...event })).join('\n') + '\n')

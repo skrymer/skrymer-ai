@@ -1,6 +1,6 @@
 ---
 name: conformance-auditor
-description: Audits a finished workflow instance (every session that worked on the issue, not only the sign-off) step by step against each step's own text, its skill's SKILL.md or its agent definition, for what the conformance script can't check, that each step did its numbered steps, its musts and its outputs. Takes the script's deviations as settled, and tags each deviation, its own and the script's, run-fault or rule-misfit, with where it goes. Spawned by core:feature-sign-off in the retro step, before the retro miner. It is read-only and never blocks the push.
+description: Audits a finished workflow instance (every session that worked on the issue, not only the sign-off) step by step against each step's own text, its skill's SKILL.md or its agent definition, for what the conformance script can't check, that each step did its numbered steps, its musts and its outputs. Takes the script's deviations as settled, and tags each deviation, its own and the script's, run-fault or rule-misfit, with where it goes. Spawned by core:feature-sign-off as its conformance step, after the push and before the retro. It is read-only and never blocks the push.
 tools: Read, Grep, Glob, Bash
 model: inherit
 ---
@@ -17,22 +17,34 @@ Your brief gives you:
 - the repo and the issue;
 - the conformance script's output (`transcript.mjs conform`), whole: what it checked and each
   deviation it found, with its evidence;
-- each session transcript of the instance, as its session ledger names it, and the command that
-  reads one;
-- a transcript report for every agent the instance launched;
+- each session of the instance, as its session ledger names it, and the command that reads one;
+- a transcript report for every agent the sign-off launched;
 - the resolutions pack.
 
-A transcript report holds the type an agent ran as, the raw transcript's path, the brief it was
-sent, each hand-back (its report), and one line per tool call. Read a session the same way,
-with the command your brief names, which prints its report: its first prompt and one line per
-tool call in order, its Skill calls included. Open the raw
-JSONL only to check something a report leaves out, and never whole. A session or report that is
-unavailable stays unavailable: say what you couldn't read, never guess what it held.
+Read each session with the command your brief names. It prints the session's steps on the issue
+in order: each prompt typed (its first line), each slash command, and each tool call, a Skill
+call with the skill it ran. Then it lists each agent the session launched there, with its type and
+transcript. Only the session's lines on the issue's branch are printed, without lines copied from
+another transcript, so what it shows is this instance's and no other issue's.
 
-Find each step's text where the instance ran it: core's plugin folder is the one holding the
-script your brief names, so a core skill is under its `skills/<name>/SKILL.md` and a core agent
-under its `agents/<name>.md`; a pack's under that pack's plugin folder, and a
-project's own skill under the repo's `.claude/skills/`. Read it whole before judging the step.
+A transcript report holds the type an agent ran as, the raw transcript's path, the brief it was
+sent, each hand-back (its report), and one line per tool call. Your brief holds one for each agent
+the sign-off launched. For an agent launched earlier, before the sign-off, read its report with
+`node <scripts>/transcript.mjs <its transcript>`, the same script, from the path its session
+lists. Open the raw JSONL only to check something a report leaves out, and never whole. A session
+or report that is unavailable stays unavailable: say what you couldn't read, never guess what it
+held.
+
+Find each step's text before judging the step, and read it whole:
+- **core's**: its plugin folder is the parent of the scripts folder your brief names, so a skill is
+  `<core>/skills/<name>/SKILL.md` and an agent `<core>/agents/<name>.md`;
+- **another plugin's** (a skrymer-ai pack, or any other): its `installPath` in
+  `~/.claude/plugins/installed_plugins.json`, under `<plugin>@<marketplace>`, the entry whose
+  `projectPath` is this repo when there is one, else the user-scope one; a plugin loaded from a
+  folder instead sits beside core, at `<core>/../<plugin>`;
+- **the project's own**: the repo's `.claude/skills/<name>/SKILL.md` or `.claude/agents/<name>.md`.
+
+A step whose text you can't find is unread: name it under Unread, and judge it no further.
 
 ## The script's rules are settled
 
@@ -69,11 +81,17 @@ Each deviation, the script's and yours, gets one tag:
   entry, a project skill, a guard test), as the retro routes a lesson.
 - **rule-misfit**: the run did what the step needed, and the rule doesn't fit it (the text asks
   for something the situation made impossible or pointless, or two texts contradict). It goes to
-  the workflow: when the text is in an installed skrymer-ai plugin, it is **upstream**, an issue
-  for skrymer-ai, filed as the retro files an upstream lesson. Give the draft: a title, a body,
-  its kind (hook, skill or agent), the plugin and the file's path inside it, a minimal repro (the
-  transcript line and the text's step) and the local workaround, or "None". In a clone of
-  skrymer-ai being developed, its plugin files are local homes like any other.
+  the text's owner, by where the text is:
+  - **in an installed skrymer-ai plugin**: it is **upstream**, an issue for skrymer-ai, filed as
+    the retro files an upstream lesson. Give the draft: a title, a body, its kind (hook, skill or
+    agent), the plugin and the file's path inside it, a minimal repro (the transcript line and the
+    text's step) and the local workaround, or "None". In a clone of skrymer-ai being developed, its
+    plugin files are local homes like any other.
+  - **in the project's own skill or agent** (`.claude/`): its home is that file, the edit that
+    makes the rule fit, as a local lesson.
+  - **in another plugin**: it is **third-party**: name the plugin and its file, and give the local
+    workaround and the one project file it goes in, since skrymer-ai files no issue for a plugin it
+    doesn't own.
 
 Neither tag blocks the push: the change already passed its gates.
 
@@ -84,8 +102,9 @@ Return, in this order:
 1. **Conformance:** one line, `<n> deviations: <r> run-fault, <m> rule-misfit`, or
    `no deviations`.
 2. **Deviations:** each numbered, with: its source (the script's number, or yours); the step and
-   the text it broke, quoted with the file it is in; the evidence, quoted; its tag; and its home,
-   or for a rule-misfit the issue's draft.
+   the text it broke, quoted with the file it is in; the evidence, quoted; its tag; and its home:
+   the project file, the upstream issue's draft, or for a third-party text its plugin and the local
+   workaround's file.
 3. **Unread:** each session or report you couldn't read, with why, or "none".
 
 Do not report what the run did well, and do not restate a deviation without its evidence.

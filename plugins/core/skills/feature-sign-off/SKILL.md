@@ -244,13 +244,14 @@ isn't done.
    output: the sign-off's order and presence, every judge's brief and type, the required
    artifacts, and the gates on every write, each deviation with its evidence. Then spawn the
    **conformance auditor** (`core:conformance-auditor`) with that output
-   (`--slot-file conformance=…`), the session transcripts it lists under `sessions:`, every
-   transcript report, the pack and the issue, which its brief names. It judges what the script
+   (`--slot-file conformance=…`), the session ids it lists under `sessions:`, every
+   transcript report, the pack and the issue, which its brief names, and save its report. It judges what the script
    can't, whether each step did its own numbered steps, musts and outputs, and tags each
    deviation, the script's and its own, `run-fault` or `rule-misfit`, with its home. Route each
    as the retro's lessons are routed below: a run-fault is a local lesson in the project home it
-   names, and a rule-misfit whose text is in a skrymer-ai plugin is an upstream issue, filed by
-   the same steps on the user's yes. A deviation never blocks or undoes the push. It runs in every
+   names; a rule-misfit whose text is in a skrymer-ai plugin is an upstream issue, filed by the
+   same steps on the user's yes, one in the project's own skill or agent is a local edit of that
+   file, and one in another plugin is a local workaround in the project file it names. A deviation never blocks or undoes the push. It runs in every
    sign-off, before the summaries, so its cost is in the instance summary the retro judges.
 5. **Retro.** Save two summaries:
    - the run summary, `transcript.mjs run --pack <pack> <every transcript>`: each gate's rounds,
@@ -264,8 +265,9 @@ isn't done.
      with why.
 
    Spawn the **retro miner** (`core:retro-miner`) with every transcript report, the pack, the
-   base, the design findings logs and both summaries (`--slot-file usage=…`,
-   `--slot-file instance=…`), which its brief names. It reports the instance's three biggest
+   base, the design findings logs, both summaries (`--slot-file usage=…`,
+   `--slot-file instance=…`) and the conformance auditor's report (`--slot-file audit=…`), which
+   its brief names, so it proposes none of the routed deviations again. It reports the instance's three biggest
    costs in tokens and time, each with a cut or why it bought quality, and proposes lessons, each
    with evidence and the one file it belongs in, a design finding that recurs as a lint or
    architecture-test rule, and cuts in tokens or time, each tagged `project` or `workflow`, with
