@@ -11,17 +11,16 @@ const SCRIPT = fileURLToPath(new URL('./check-scaffold.mjs', import.meta.url))
 
 /**
  * Runs the script on answers naming [stacks], expecting [checks], with [wizard], a shell script
- * standing in for skrymer-ai, under CI when [ci], adding [migration] and [endpoint] when given, checking
- * the starters' format with [formatted] when given, with [setup],
+ * standing in for skrymer-ai, under CI when [ci], adding [migration] and [endpoint] when given, with [setup],
  * a module standing in for setup.mjs, when given, and [bin], a folder of stand-in commands, first on the PATH
  * when given; the result carries the project's folder.
  */
-function checkWith(stacks, wizard, checks = [], { ci = false, migration, endpoint, formatted, setup, bin } = {}) {
+function checkWith(stacks, wizard, checks = [], { ci = false, migration, endpoint, setup, bin } = {}) {
   const dir = tempDir('check-scaffold-')
   const fake = join(dir, 'wizard')
   writeFileSync(fake, `#!/bin/sh\n${wizard}\n`)
   chmodSync(fake, 0o755)
-  writeFileSync(join(dir, 'a.json'), JSON.stringify({ answers: { name: 'shop', stacks }, checks, ...(migration && { migration }), ...(endpoint && { endpoint }), ...(formatted && { formatted }) }))
+  writeFileSync(join(dir, 'a.json'), JSON.stringify({ answers: { name: 'shop', stacks }, checks, ...(migration && { migration }), ...(endpoint && { endpoint }) }))
   const project = join(dir, 'project')
   spawnSync('mkdir', [project])
   // No global or system git config, as on a runner that set no identity.
@@ -192,8 +191,18 @@ test('under CI, a pack\'s run steps after its check run once its checks pass, th
 /** A setup.mjs whose check finds nothing, for a project the wizard set up: the fakes here aren't. */
 const SETUP_CLEAN = 'process.exitCode = 0\n'
 
-/** A formatter standing in for `prettier --check`: it fails on a file holding OFF, or on a path that isn't there, as Prettier does. */
-const FORMAT_CHECK = ['sh', '-c', 'for f; do test -e "$f" || exit 2; if grep -q OFF "$f"; then echo "$f"; exit 1; fi; done', 'format-check']
+/**
+ * A folder holding a pnpm standing in for the starters' Prettier and ESLint checks: it logs each call,
+ * fails on a file holding OFF, as a formatter does, and on a file it is given that isn't there.
+ */
+function formatterBin() {
+  const bin = tempDir('check-scaffold-bin-')
+  const log = join(bin, 'calls')
+  const script = `#!/bin/sh\necho "$*" >> ${JSON.stringify(log)}\nfor a; do\n  case "$a" in */*|*.ts|*.json) [ -e "$a" ] || exit 2; if grep -q OFF "$a"; then echo "$a"; exit 1; fi;; esac\ndone\n`
+  writeFileSync(join(bin, 'pnpm'), script)
+  chmodSync(join(bin, 'pnpm'), 0o755)
+  return { bin, calls: () => (existsSync(log) ? readFileSync(log, 'utf8').trim().split('\n') : []) }
+}
 
 /** A wizard leaving a React root in web whose checks pass, with [files], each path and its content. */
 const reactWizard = (files) => {
@@ -203,30 +212,30 @@ const reactWizard = (files) => {
 }
 
 test('a starter the wizard writes off the frontend\'s format fails the job, naming the root, before its checks run', () => {
-  // Given a wizard writing the stack's helper off the format, and a scaffold file that checks the starters' format
+  // Given a wizard writing the stack's helper off the format, and a formatter that finds it
   const wizard = reactWizard({ 'e2e/stack/support/stack.ts': 'OFF' })
+  const { bin } = formatterBin()
 
   // When React is checked
-  const result = checkWith(['react'], wizard, [], { formatted: FORMAT_CHECK })
+  const result = checkWith(['react'], wizard, [], { bin })
 
-  // Then the job fails at the starters' format, naming the root and the file
+  // Then the job fails at the starters' format, naming the root, the command and the file
   assert.equal(result.status, 1)
-  assert.match(result.stdout, /^::error title=react: react in web, its starters' format::sh -c .+ format-check failed on the starter files$/m)
+  assert.match(result.stdout, /^::error title=react: react in web, its starters' format::pnpm exec prettier --check failed on the starter files$/m)
   assert.match(result.stdout, /^e2e\/stack\/support\/stack\.ts$/m)
 })
 
-test('the starters\' format check reads only the starters the wizard wrote: a file of the scaffolder\'s own, and a starter the variant lacks, are left out', () => {
-  // Given a wizard writing a formatted starter, a file of its own off the format, and none of the stack's starters
-  const wizard = reactWizard({ 'e2e/home.spec.ts': 'formatted', 'src/index.css': 'OFF' })
+test('the starters\' checks are Prettier\'s and ESLint\'s, on only the starters the wizard wrote: a file of the scaffolder\'s own, and a starter the variant lacks, are left out', () => {
+  // Given a wizard writing two formatted starters, a file of its own off the format, and none of the stack's starters
+  const wizard = reactWizard({ 'e2e/home.spec.ts': 'formatted', 'vite.config.ts': 'formatted', 'src/index.css': 'OFF' })
+  const { bin, calls } = formatterBin()
 
-  // When React is checked with the starters' format, and without it
-  const [checked, unchecked] = [FORMAT_CHECK, undefined].map((formatted) => checkWith(['react'], wizard, [], { formatted, setup: SETUP_CLEAN }))
+  // When React is checked
+  const result = checkWith(['react'], wizard, [], { setup: SETUP_CLEAN, bin })
 
-  // Then both pass, and only the check given one ran the format check
-  assert.equal(checked.status, 0, checked.stdout)
-  assert.equal(unchecked.status, 0, unchecked.stdout)
-  assert.match(checked.stdout, /▶ react in web: sh -c .+ format-check .*e2e\/home\.spec\.ts/)
-  assert.doesNotMatch(unchecked.stdout, /format-check/)
+  // Then it passes, Prettier then ESLint, warnings included, each checking just the two starters
+  assert.equal(result.status, 0, result.stdout)
+  assert.deepEqual(calls(), ['exec prettier --check vite.config.ts e2e/home.spec.ts', 'exec eslint --max-warnings 0 --no-warn-ignored vite.config.ts e2e/home.spec.ts'])
 })
 
 /** The scaffold file's migration: one table, generated with the jOOQ task into its committed folder. */

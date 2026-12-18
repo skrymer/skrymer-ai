@@ -37,11 +37,11 @@
  * fails on any Content Security Policy violation since launch, records the issue's one AC as a pass
  * and checks the results against a stand-in gh, then closes the app.
  *
- * A scaffold file's `formatted` (`["pnpm", "exec", "prettier", "--check"]`) runs, in each root whose
- * pack names the files the wizard writes from its starters (`starters`), that command on those of them
- * the root holds, before the root's checks: a starter off the format the project's own formatter
- * config gives fails the job, as the format-on-edit hook would rewrite the whole file on an agent's
- * first edit of it. Files the scaffolders write, such as shadcn's, are theirs and left out.
+ * Before the checks, each root whose pack names the files the wizard writes from its starters
+ * (`starters`, `{ files, check }`) runs each of its `check` commands, as the root's toolchain runs
+ * them, on those files the root holds: a starter off the format the project's own formatter and
+ * linter configs give fails the job, as the format-on-edit hook would rewrite the whole file on an
+ * agent's first edit of it. Files the scaffolders write, such as shadcn's, are theirs and left out.
  *
  * Under CI (`CI` set), each pack's own CI `run` steps go first in its root, through the root's
  * toolchain as setup's workflow runs them, such as Playwright's browser install with its system
@@ -476,17 +476,23 @@ export async function walkApp(walk, projectDir, stacks) {
 }
 
 /**
- * Runs [formatted], a format check, in each root of [config]'s checks whose pack names its starters,
- * on those the root holds, in [projectDir]. The annotations of what failed.
+ * Runs, in each root of [config]'s checks whose pack names its starters, each of the starters'
+ * `check` commands, through the root's toolchain, on the starter files the root holds, in
+ * [projectDir]. The annotations of what failed.
  */
-async function checkStarters(formatted, config, projectDir, stacks) {
+async function checkStarters(config, projectDir, stacks) {
   for (const { pack, root } of config.check) {
-    const { starters = [] } = await loadPack(packDir(PLUGIN_ROOT, pack))
-    const held = starters.filter((path) => existsSync(join(projectDir, root, path)))
+    const fragment = await loadPack(packDir(PLUGIN_ROOT, pack))
+    if (!fragment.starters) continue
+    const { files, check } = fragment.starters
+    const held = files.filter((path) => existsSync(join(projectDir, root, path)))
     if (!held.length) continue
+    const chain = TOOLCHAINS[fragment.toolchain]?.at(root, join(projectDir, root), projectDir)
     const where = `${pack} in ${root || '.'}`
-    process.stdout.write(`\n▶ ${where}: ${[...formatted, ...held].join(' ')}\n`)
-    if ((await run([...formatted, ...held], join(projectDir, root))).status !== 0) return [annotation(stacks, `${where}, its starters' format`, `${formatted.join(' ')} failed on the starter files`)]
+    for (const command of check.map((words) => (chain ? chain.command(words) : words))) {
+      process.stdout.write(`\n▶ ${where}: ${[...command, ...held].join(' ')}\n`)
+      if ((await run([...command, ...held], join(projectDir, root))).status !== 0) return [annotation(stacks, `${where}, its starters' format`, `${command.join(' ')} failed on the starter files`)]
+    }
   }
   return []
 }
@@ -500,7 +506,7 @@ async function setupCheck(projectDir, stacks) {
 
 /** Scaffolds what [scaffoldFile] describes in [projectDir] and checks it; returns the annotations of what failed, empty when all passed. */
 export async function checkScaffold(scaffoldFile, projectDir) {
-  const { answers, checks = [], migration, endpoint, walk, formatted } = JSON.parse(readFileSync(scaffoldFile, 'utf8'))
+  const { answers, checks = [], migration, endpoint, walk } = JSON.parse(readFileSync(scaffoldFile, 'utf8'))
   const { stacks } = answers
   const scratch = mkdtempSync(join(tmpdir(), 'skrymer-ai-scaffold-'))
   const answersFile = join(scratch, 'answers.json')
@@ -519,10 +525,8 @@ export async function checkScaffold(scaffoldFile, projectDir) {
   const ran = new Set(config.check.map(({ pack }) => pack))
   const missing = checks.filter((pack) => !ran.has(pack))
   if (missing.length) return [annotation(stacks, 'the config', `no check runs for ${missing.join(', ')}`)]
-  if (formatted) {
-    const failures = await checkStarters(formatted, config, projectDir, stacks)
-    if (failures.length) return failures
-  }
+  const unformatted = await checkStarters(config, projectDir, stacks)
+  if (unformatted.length) return unformatted
   for (const { pack, root, run: commands, own } of config.check) {
     const where = `${pack} in ${root || '.'}`
     const { before, after } = await stepsFor(pack, root, projectDir, { ownCheck: Boolean(own) })
