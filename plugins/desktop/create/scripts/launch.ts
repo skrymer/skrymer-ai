@@ -34,6 +34,8 @@ const SHUTDOWN_MS = SHUTDOWN_GRACE_MS + 20_000
  * built app on Electron at [electron], spawning the backend's jar, every part built first. Packaged,
  * it is the app `pnpm package --dir` packs into dist/, packed first, or DESKTOP_E2E_EXECUTABLE's in
  * [env], as it is; on Linux alone, where the app is packaged. [machine] says whether Chromium's sandbox can start.
+ * It names no data folder: the caller owns the data folder, and brings a fresh one of its own, as
+ * the e2e fixtures in e2e/support/app.ts and the verify engine's `app open` do.
  */
 export function launchSpec({
   root,

@@ -337,6 +337,39 @@ test('the starter files the ranges cover match the versions installed', () => {
   for (const [range, installed] of majors) assert.equal(range, installed)
 })
 
+test('the shell\'s e2e tests take their folders, the app and its data from fixtures, and the launch leaves the data folder to its caller', () => {
+  // Given a desktop app as the wizard plans it
+  const steps = planned(desktop())
+
+  // When its e2e support, spec and launch are read
+  const shell = Object.fromEntries(steps.filter(({ root, write }) => root === 'desktop' && write).map(({ write, content }) => [write, content()]))
+  const [support, spec, launch] = ['e2e/support/app.ts', 'e2e/app.spec.ts', 'scripts/launch.ts'].map((file) => shell[file] ?? '')
+
+  // Then the support file extends Playwright's test with the fixtures, and launches the app with Electron's user data in the test's folder
+  assert.match(support, /base\.extend</)
+  for (const fixture of ['dirs', 'running', 'launch', 'app', 'seed']) assert.match(support, new RegExp(`^\\s*${fixture}:\\s*async\\s*\\(`, 'm'), fixture)
+  assert.match(support, /args:\s*\[\s*`--user-data-dir=\$\{dirs\.userDataDir\}`/)
+  // And the launch's teardown quits each app still running, killing the group of one whose close fails or hangs, and forgets an app whose process exits
+  assert.match(support, /for\s*\(\s*const app of [^\n]*\brunning\b[^\n]*\)\s*await quit\(app\)/)
+  assert.match(support, /async function quit\([^]*?app\.close\(\)[^]*?catch\s*\{\s*killGroup\(app\.process\(\)\.pid\)/)
+  assert.match(support, /function killGroup\([^]*?process\.kill\(-pid, "SIGKILL"\)/)
+  assert.match(support, /app\.process\(\)\.once\("exit", \(\) => running\.delete\(app\)\)/)
+  // And the folders go only once nothing runs on them: their processes' groups killed and waited for, then removed with retries
+  assert.match(support, /await use\(dirsIn\(root\)\)\s*await release\(root\)/)
+  assert.match(support, /export async function release\([^]*?process\.kill\([^]*?\.toEqual\(\[\]\)[^]*?rmSync\(root,[^)]*maxRetries/)
+  // And seed posts from the main window of the newest app still running, and fails on any status but 2xx, with no credential
+  assert.match(support, /\[\.\.\.running\]\.at\(-1\)[^]*?mainWindow\(app\)[^]*?fetch\(path/)
+  assert.match(support, /if\s*\(\s*!response\.ok\s*\)\s*throw/)
+  assert.doesNotMatch(support, /Authorization|ipcRenderer|ipcMain|copyFileSync/)
+  // And the spec's tests take their fixtures from it, never Playwright's own test, with no folders of their own and no try/finally
+  assert.match(spec, /import \{[^}]*\btest\b[^}]*\} from "\.\/support\/app\.ts"/)
+  assert.doesNotMatch(spec, /^import \{[^}]*\b(?:test|expect)\b[^}]*\} from "@playwright\/test"/m)
+  assert.doesNotMatch(spec, /function folders\(|mkdtempSync|\bfinally\b/)
+  // And the launch says its caller owns the data folder, and names none itself
+  assert.match(launch, /the caller owns the data folder/i)
+  assert.doesNotMatch(launch, /DESKTOP_DATA_DIR/)
+})
+
 test('the shell\'s e2e config is never taken for a browser app\'s Playwright config', () => {
   // Given the starter files
 

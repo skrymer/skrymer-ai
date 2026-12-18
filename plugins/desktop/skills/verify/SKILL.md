@@ -47,8 +47,12 @@ no `stack up` and no dev server: the app spawns its own backend, as it does for 
 5. **Read `verify.mjs app csp` once the main window shows.** A violation on startup fails every
    AC it touches, and is a finding either way: the shell's policy blocked something the app
    needed.
-6. **Seed through the app's own windows or the main process**, not by writing its data folder,
-   unless the setup is the AC.
+6. **Seed through the app's own API from the main window, else its windows; the main process
+   only for what a page can't reach.** With the main window selected, `eval "fetch('/api/notes',
+   { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({
+   title: 'x' }) }).then((r) => r.status)"` goes through the `app://` handler, which adds the UI token, as the e2e tests'
+   `seed` fixture does (skrymer-ai ADR 0045). Never write the data folder, add an IPC channel
+   or generate the API key to seed, unless that setup is the AC.
 7. **Walk each visible AC at every target.** Per AC and target:
    - Drive the golden path, then **probe the inputs, then the states**
      ([references/probing.md](references/probing.md)). A probe that breaks fails the AC.
