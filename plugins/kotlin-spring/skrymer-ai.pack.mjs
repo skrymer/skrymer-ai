@@ -919,18 +919,23 @@ function jooqSteps(build, files, read, database) {
 }
 
 /**
- * jOOQ's own option turning its configuration hash off, in a [build]'s generator config:
- * `withGeneratedAnnotationConfigurationHash(false)` or `isGeneratedAnnotationConfigurationHash = false`
+ * jOOQ's own option turning its configuration hash off, in a build's generator config:
+ * `withGeneratedAnnotationConfigurationHash(false)`, `setGeneratedAnnotationConfigurationHash(false)`,
+ * `isGeneratedAnnotationConfigurationHash = false` or Groovy's `generatedAnnotationConfigurationHash = false`
  * (https://www.jooq.org/doc/latest/manual/code-generation/codegen-advanced/codegen-config-generate/codegen-generate-annotations/).
  */
-const HASH_OFF = /\b(?:with|is)GeneratedAnnotationConfigurationHash\s*(?:\(\s*false\s*\)|=\s*false\b)/
+const HASH_OFF = /\b(?:(?:with|set|is)G|g)eneratedAnnotationConfigurationHash\s*(?:\(\s*false\s*\)|=\s*false\b)/
+
+/** [build] without its comments, so an option commented out isn't taken as set. */
+const uncommented = (build) => build.replace(/\/\*[^]*?\*\//g, '').replace(/\/\/.*$/gm, '')
 
 /**
  * The step by hand when the jOOQ sources committed under JOOQ_SOURCES among [files] were generated at
- * another schema version than the newest migration's, or carry no schema version at all. jOOQ records
- * a schema's version only while the configuration hash is on (JavaGenerator.generate(SchemaDefinition)
- * at 3.21.9), so a [build] turning the hash off with jOOQ's option generates every class unstamped,
- * and is told to strip the hash after each run as the reference does instead.
+ * another schema version than the newest migration's, or carry no schema version at all. jOOQ writes
+ * a schema's version into each class's @Generated annotation only while the configuration hash is on
+ * (JavaGenerator.generate(SchemaDefinition) at 3.21.9), so a [build] turning the hash off with jOOQ's
+ * option generates every class unstamped, and is told to strip the hash after each run as the
+ * reference does instead. Any Kotlin or Java source in the directory counts as generated.
  */
 function jooqDrift(build, files, read) {
   const parts = (version) => version.split('.').map(BigInt)
@@ -944,16 +949,16 @@ function jooqDrift(build, files, read) {
     .map((file) => ({ file, version: MIGRATION_VERSION(file.split('/').at(-1)) }))
     .filter(({ version }) => version)
     .reduce((top, each) => (!top || newer(each.version, top.version) ? each : top), null)
-  const generated = files.filter((file) => file.startsWith(`${JOOQ_SOURCES}/`)).map((file) => read(file) ?? '')
-  const stamped = generated.map((text) => /"schema version:([^"]*)"/.exec(text)?.[1]).find((version) => version !== undefined)
-  const regenerate = `Run ./gradlew generateJooqClasses, then commit what changes in ${JOOQ_SOURCES}.`
   if (!newest) return []
+  const generated = files.filter((file) => file.startsWith(`${JOOQ_SOURCES}/`) && /\.(?:kt|java)$/.test(file))
+  const stamped = generated.map((file) => /"schema version:([^"]*)"/.exec(read(file) ?? '')?.[1]).find((version) => version !== undefined)
+  const regenerate = `Run ./gradlew generateJooqClasses, then commit what changes in ${JOOQ_SOURCES}.`
   const name = newest.file.split('/').at(-1).replace(/__.*$/, '')
-  if (stamped === undefined && generated.some((text) => text.includes('"https://www.jooq.org"'))) {
-    const option = HASH_OFF.exec(build)?.[0]
+  if (stamped === undefined && generated.length) {
+    const option = HASH_OFF.exec(uncommented(build))?.[0]
     const why = option
       ? `the build turns jOOQ's configuration hash off with jOOQ's own option, ${option}, and jOOQ records the schema version only while the hash is on. Drop that option, and strip the hash after each run with the doLast step in kotlin-spring's skills/backend-dev/references/jooq.md instead.`
-      : "jOOQ records the schema version only while its configuration hash is on: keep the hash on, and strip it after each run with the doLast step in kotlin-spring's skills/backend-dev/references/jooq.md."
+      : "jOOQ writes the schema version into each class's @Generated annotation only while that annotation and its configuration hash are on and the codegen has a schema version provider, as the wizard's plugin sets from the migrations: keep all three, and strip the hash after each run with the doLast step in kotlin-spring's skills/backend-dev/references/jooq.md, which leaves the schema version in place."
     return [{ path: JOOQ_SOURCES, todo: `holds generated classes with no schema version stamp, so setup can't tell whether they match the migrations, which reach ${name}: ${why} ${regenerate}` }]
   }
   if (stamped === undefined) return [{ path: JOOQ_SOURCES, todo: `holds no generated classes, but the migrations reach ${name}. ${regenerate}` }]
@@ -2148,28 +2153,22 @@ function openApiSteps(files, read) {
   if (!declares('main', /@RestController\b/)) return []
   const build = rootBuildText(read)
   const regenerate = OPENAPI_REGENERATE.join(' ')
+  const written = declares('test', /\bopenapi\.document\b/)
   const lacks = [
     ...(SPRINGDOC_MARKER.test(build) ? [] : [addingSpringdoc(bootMajor(build, read('gradle/libs.versions.toml')))]),
     ...(documentsApi(build) ? [] : ["add the test task's openapi.document property and output"]),
-    ...(declares('test', /\bopenapi\.document\b/) ? [] : ['add the test that writes the document']),
+    ...(written ? [] : ['add the test that writes the document']),
   ]
   if (lacks.length) {
     const file = buildFile(files)
     const groovy = file === 'build.gradle' ? ' The block is Kotlin DSL: translate it to Groovy for this build.gradle.' : ''
-    if (files.includes(OPENAPI_DOCUMENT)) {
-      return [
-        {
-          path: file,
-          todo: `the OpenAPI document ${OPENAPI_DOCUMENT} is committed already, in a different form from the workflow's: here every test run writes the document from the controllers, rather than a test comparing against it and a task updating it, so the check and CI regenerate it and fail on a difference. To convert: ${lacks.join('; ')}; drop the test that compares against ${OPENAPI_DOCUMENT} and any task that updates it; then run ${regenerate} and commit what changes in ${OPENAPI_DOCUMENT} (kotlin-spring's skills/backend-dev/references/openapi.md has the block and the test). Setup judges a single-module build, whose own src/main holds the controllers.${groovy}`,
-        },
-      ]
-    }
-    return [
-      {
-        path: file,
-        todo: `describe the REST API in an OpenAPI document generated from the controllers and committed: ${lacks.join('; ')}; then run ${regenerate} and commit ${OPENAPI_DOCUMENT} (kotlin-spring's skills/backend-dev/references/openapi.md has the block and the test). Setup judges a single-module build, whose own src/main holds the controllers.${groovy}`,
-      },
-    ]
+    const tail = `then run ${regenerate} and commit ${OPENAPI_DOCUMENT} (kotlin-spring's skills/backend-dev/references/openapi.md has the block and the test). Setup judges a single-module build, whose own src/main holds the controllers.${groovy}`
+    // A document committed while no test writes it is the API described in another form: a test comparing against it, a task updating it.
+    const todo =
+      files.includes(OPENAPI_DOCUMENT) && !written
+        ? `the OpenAPI document ${OPENAPI_DOCUMENT} is committed already, in a different form from the workflow's: here every test run writes the document from the controllers, rather than a test comparing against it and a task updating it, so the check and CI regenerate it and fail on a difference. To convert: ${lacks.join('; ')}; drop the test that compares against ${OPENAPI_DOCUMENT} and any task that updates it; ${tail}`
+        : `describe the REST API in an OpenAPI document generated from the controllers and committed: ${lacks.join('; ')}; ${tail}`
+    return [{ path: file, todo }]
   }
   return files.includes(OPENAPI_DOCUMENT) ? [] : [{ path: OPENAPI_DOCUMENT, todo: `is missing, though the build and its test write it: run ${regenerate}, which writes it from the controllers, and commit it.` }]
 }

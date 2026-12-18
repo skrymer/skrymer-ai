@@ -1905,6 +1905,24 @@ test('a REST root that commits its OpenAPI document and compares a test against 
   assert.match(bare[0].todo, /describe the REST API/)
 })
 
+test('a REST root on the workflow\'s own form with its document committed is not told the form differs when only springdoc goes unseen', () => {
+  // Given a root whose build has the property and whose test writes the committed document, naming springdoc in a way setup doesn't read
+  const workflow = {
+    'build.gradle.kts': DOCUMENTED_BUILD().replace(/testImplementation\("org\.springdoc:[^"]*"\)/, 'testImplementation(libs.openapi.webmvc)'),
+    'src/main/kotlin/acme/notes/NoteController.kt': CONTROLLER,
+    'src/test/kotlin/acme/OpenApiDocumentTest.kt': 'File(System.getProperty("openapi.document")).writeText(text)\n',
+    'openapi.json': NOTES,
+  }
+
+  // When setup asks what is left by hand
+  const steps = handFor(workflow).filter(({ todo }) => /OpenAPI/.test(todo))
+
+  // Then it is told only to add springdoc, never that the form differs or to drop a test
+  assert.equal(steps.length, 1)
+  assert.match(steps[0].todo, /add springdoc/)
+  assert.doesNotMatch(steps[0].todo, /different form|drop the test/)
+})
+
 test('the wizard gives the Gradle daemon the metaspace a day of builds takes, as its default runs out after jOOQ\'s generation and the test runs', () => {
   // Given answers for a backend on PostgreSQL
   const steps = pack.create.steps({ name: 'shop', database: 'postgres', group: 'dev.skrymer' })

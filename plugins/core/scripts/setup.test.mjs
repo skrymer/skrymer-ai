@@ -1820,6 +1820,31 @@ test('committed jOOQ classes without the schema version stamp are named as unsta
   assert.ok(checked.stdout.includes(`- api/src/generated/jooq: ${steps[0][0].todo}\n`), checked.stdout)
 })
 
+test('unstamped jOOQ classes are named however the build spells jOOQ\'s option, never for a commented-out one, and without the annotation too', () => {
+  // Given roots generating jOOQ with migrations to V2 and unstamped classes: the option in Groovy's property spelling and as a setter, the option commented out, and classes generated without the annotation
+  const build = (line) => `${springBuildWith(MARKERS.postgres, ...FLYWAY_POSTGRES)}\ntasks.generateJooqClasses {\n    usingJavaConfig {\n        ${line}\n    }\n}\n`
+  const migrations = { 'api/src/main/resources/db/migration/V1__product.sql': 'select 1;\n', 'api/src/main/resources/db/migration/V2__stock.sql': 'select 1;\n' }
+  const classes = (text) => ({ 'api/src/generated/jooq/acme/shop/jooq/DefaultCatalog.kt': text })
+  const [groovy, setter, commented, bare] = [
+    ['generate.generatedAnnotationConfigurationHash = false', UNSTAMPED],
+    ['generate.setGeneratedAnnotationConfigurationHash(false)', UNSTAMPED],
+    ['// generate.withGeneratedAnnotationConfigurationHash(false)', UNSTAMPED],
+    ['generate.withGeneratedAnnotation(false)', 'package acme.shop.jooq\n\nopen class DefaultCatalog\n'],
+  ].map(([line, text]) => planOf(fixtureRepo({ 'api/build.gradle.kts': build(line), ...migrations, ...classes(text) }))).map((plan) => jooqTodos(plan)[0])
+
+  // When each plans / Then each is named as unstamped, never as holding no classes
+  for (const step of [groovy, setter, commented, bare]) {
+    assert.equal(step.path, 'api/src/generated/jooq')
+    assert.match(step.todo, /no schema version stamp/)
+  }
+  // And the option is quoted where the build runs it, in either spelling, and not where it is commented out
+  assert.match(groovy.todo, /generatedAnnotationConfigurationHash = false[^]*Drop that option/)
+  assert.match(setter.todo, /setGeneratedAnnotationConfigurationHash\(false\)[^]*Drop that option/)
+  for (const step of [commented, bare]) assert.doesNotMatch(step.todo, /Drop that option/)
+  // And where the build names no option, the step lists what leaves the stamp out: the annotation, the hash, its strip step, and the schema version provider
+  assert.match(bare.todo, /@Generated annotation[^]*configuration hash[^]*schema version provider/)
+})
+
 test('a root on Liquibase gets no migration directory or Flyway step, and Boot’s Flyway module counts as the starter', () => {
   // Given a root on PostgreSQL migrating with Liquibase, and one naming Boot's Flyway module in place of the starter
   const liquibase = fixtureRepo({ 'api/build.gradle.kts': springBuildWith(MARKERS.postgres, 'implementation("org.springframework.boot:spring-boot-starter-liquibase")') })
