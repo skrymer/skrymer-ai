@@ -32,10 +32,11 @@ export function branchOf(dir, { timeout, from } = {}) {
  * changed since its merge base, committed or not, untracked and deleted ones included,
  * relative to [projectDir] and sorted. Fetches origin first, because an unfetched origin
  * anchors the merge base wherever this clone last looked; a fetch that fails is passed to
- * [warn] and the measure goes on. An unresolved base throws, with git's reason.
+ * [warn] and the measure goes on; with [fetch] false it measures from the refs it has, fetching nothing.
+ * An unresolved base throws, with git's reason.
  */
-export function changedOnBranch(projectDir, warn) {
-  const fetch = spawnSync('git', ['fetch', '-q', 'origin'], { cwd: projectDir, encoding: 'utf8', timeout: FETCH_TIMEOUT_MS })
+export function changedOnBranch(projectDir, warn, { fetch: fetching = true } = {}) {
+  const fetch = fetching ? spawnSync('git', ['fetch', '-q', 'origin'], { cwd: projectDir, encoding: 'utf8', timeout: FETCH_TIMEOUT_MS }) : { status: 0 }
   if (fetch.status !== 0) warn(`could not fetch origin (${fetch.error?.message ?? fetch.stderr.trim().split('\n').at(-1)}); the base is where this clone last looked.`)
   const branch = branchOf(projectDir)
   const { top, base, git, untracked } = branch

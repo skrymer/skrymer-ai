@@ -11,6 +11,12 @@
  * first and keeps the HTML report of a failed run. Its commands are written for pnpm, and the
  * `node` toolchain runs them through the root's own package manager.
  */
+import { dirname, join } from 'node:path'
+import { fileURLToPath } from 'node:url'
+
+/** The walk-through's readiness probes, run from the root. */
+const READY = join(dirname(fileURLToPath(import.meta.url)), 'scripts', 'ready.mjs')
+
 export default {
   detect: { files: ['playwright.config.ts', 'playwright.config.js', 'playwright.config.mjs'] },
   toolchain: 'node',
@@ -31,6 +37,20 @@ export default {
   lsp: [{ plugin: 'typescript-lsp@claude-plugins-official', command: 'typescript-language-server', install: 'npm install -g typescript-language-server typescript' }],
   versions: { msw: '^3', '@msw/playwright': '^0.7', '@playwright/test': '^1' },
   verify: { targets: { desktop: [1440, 900], phone: [390, 844] } },
+  // What the walk-through needs before the sign-off spends anything (skrymer-ai ADR 0042): the Chromium
+  // build Playwright bundles, which verify pins playwright-cli to, at the revision the pinned cli installs.
+  // Its install is that cli's, as core's playwright-cli.mjs runs it (a test holds them equal). Core checks
+  // the verify dev port itself, for every pack.
+  ready: [
+    {
+      gate: 'verify',
+      command: 'node',
+      args: [READY],
+      why: "the walk-through's browser can't start",
+      install: 'npx -y @playwright/cli@0.1.22 install-browser chromium',
+      timeout: 60_000,
+    },
+  ],
   tdd: {
     testCommands: [/\bplaywright\s+test\b|\b(?:pnpm|npm|yarn|bun)\s+(?:run\s+)?(?:test:)?e2e\b/],
   },

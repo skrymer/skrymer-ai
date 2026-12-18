@@ -1,6 +1,11 @@
 import { readFileSync } from 'node:fs'
+import { dirname, join } from 'node:path'
+import { fileURLToPath } from 'node:url'
 
 /** The Konsist the architecture tests are written against. */
+/** The build step's readiness probe: the Docker host Testcontainers would use answers (skrymer-ai ADR 0042). */
+const DOCKER_READY = join(dirname(fileURLToPath(import.meta.url)), 'scripts', 'docker-ready.mjs')
+
 const KONSIST_VERSION = '0.18.1'
 
 /** The Java version the wizard asks Initializr for, which its build then gives its toolchain. */
@@ -333,6 +338,21 @@ export default {
   // declared, and Gradle fails a run executing both (https://docs.gradle.org/current/userguide/validation_problems.html#implicit_dependency).
   // A root documenting its REST API then builds, the test run regenerating the document, compared the same way (ADR 0040).
   check: (read, { regenerationStep } = {}) => [...(rootGeneratesJooq(read) ? [jooqRegenerated(regenerationStep)] : []), rootDocumentsApi(read) ? openApiBuilt(regenerationStep) : ['./gradlew', 'build']],
+  // What the check needs before the sign-off spends anything (skrymer-ai ADR 0042): a root whose tests run
+  // in Testcontainers needs the Docker host Testcontainers finds to answer, or the build fails inside the
+  // check. The probe finds it as Testcontainers does, DOCKER_HOST, a Podman socket and Testcontainers Cloud
+  // included, and needs no docker CLI, as Testcontainers needs none.
+  ready: [
+    {
+      gate: 'check',
+      command: 'node',
+      args: [DOCKER_READY],
+      why: 'the tests run their containers in Testcontainers, which needs a Docker host that answers',
+      install: 'start the Docker daemon (or Docker Desktop, Podman or Testcontainers Cloud), and point DOCKER_HOST or ~/.testcontainers.properties at it if it isn\'t on a default socket (https://java.testcontainers.org/supported_docker_environment/); install Docker from https://docs.docker.com/engine/install/ if it is missing',
+      when: ({ read }) => usesTestcontainers(read),
+      timeout: 10_000,
+    },
+  ],
   lint: [['./gradlew', 'detekt']],
   // The job's mise step installs the JDK the mise config pins; setup-gradle installs none, and caches Gradle's.
   // The job then runs the check, whose regeneration compares with the tree it found, here the commit, so
@@ -1626,6 +1646,9 @@ const generatesJooq = (build) => /\bdev\.monosoul\.jooq-docker\b|\bgenerateJooqC
 
 /** The text of the root [read] reads' own Gradle build files, together: what its root-dependent parts judge it on. */
 const rootBuildText = (read) => BUILD_FILES.map((file) => read(file) ?? '').join('\n')
+
+/** Whether the root's build or its version catalog names Testcontainers, whose tests need Docker. */
+const usesTestcontainers = (read) => /testcontainers/i.test(`${rootBuildText(read)}\n${read('gradle/libs.versions.toml') ?? ''}`)
 
 /** Whether the root [read] reads generates jOOQ, judged on its own Gradle files, as its Testcontainers are. */
 const rootGeneratesJooq = (read) => generatesJooq(rootBuildText(read))

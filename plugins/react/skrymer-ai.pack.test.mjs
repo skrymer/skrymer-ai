@@ -1257,6 +1257,18 @@ test('the wizard edits the theme provider and the stylesheet after shadcn writes
   assert.ok(edits.includes('Style the class that pauses theme transitions: src/index.css'), edits.join('\n'))
 })
 
+test('the mutation sweep needs Stryker resolvable in the root', () => {
+  // Given the fragment's readiness checks
+  const checks = pack.ready
+
+  // When they are read
+  const [stryker] = checks
+
+  // Then one check, for the mutation gate, asks the root's pnpm for Stryker's version
+  assert.equal(checks.length, 1)
+  assert.deepEqual([stryker.gate, stryker.command, stryker.args], ['mutation', 'pnpm', ['exec', 'stryker', '--version']])
+})
+
 test('the starter files beside a document are every file under the folder given, at any depth', () => {
   // Given an API starter folder holding a file that overrides a base starter and a new one nested deeper
   const dir = tempDir('react-api-starters-')

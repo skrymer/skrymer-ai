@@ -70,10 +70,10 @@ const DOC = /(?:^|\/)(?:docs|\.claude)\/|\.md$/
  * touches them all, since any of them may build on it. So does such a file at the top of the
  * repo, for a project in a folder of it: a monorepo's lockfile or workspace config.
  */
-function measure(projectDir, stacks) {
+export function measure(projectDir, stacks, warn = (warning) => process.stdout.write(`warning: ${warning}\n`), options = {}) {
   let branch
   try {
-    branch = changedOnBranch(projectDir, (warning) => process.stdout.write(`warning: ${warning}\n`))
+    branch = changedOnBranch(projectDir, warn, options)
   } catch (error) {
     throw new Stop(`the base is unresolved: ${error.message}`)
   }

@@ -49,7 +49,7 @@ Options weighed:
   | `check` | sign-off | `stack`, `command`, `exit`, `ms` |
   | `brief` | brief | `agent`, `name` (`<agent>[-<label>]`, the round) |
   | `verify` | verify-result, verify-stack, verify-api, verify-browser, verify-app | `command`, `outcome` (ok when the command ends with exit code 0, stop, or failed: a crash or a non-zero `process.exitCode` such as an INCOMPLETE check's), `exit`, `why` (a stop's first line, 300 characters), `ms`. Never the arguments, which can carry a token, a password or a request body, nor a crash's message |
-  | `preflight` | preflight | the preflight's result (#330) |
+  | `preflight` | preflight, session-preflight | `mode` (sign-off or session), `outcome` (a sign-off's ready or stop, a session's ready or warn), `lacking` (each check that wasn't ready: a sign-off check's label, such as `desktop (desktop), verify`, or a session line's command, plugin or `core`), and for a sign-off `checks` (how many ran) and `ms`. Never a line's text, which can carry a path or a host |
 
   A reader skips a line that doesn't parse, and counts any other type under "other events", so a new emitter needs no reader change to show up.
 - **The sign-off's steps are read from what they already run**, never from extra commands the conductor would have to send: the plan starts the sign-off, each brief starts a judging step and names its round, each judging agent's start and end come from SubagentStart and SubagentStop, and each check and verify command is its own event. So the record costs no tokens.

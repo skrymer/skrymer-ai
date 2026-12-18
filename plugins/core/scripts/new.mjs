@@ -59,7 +59,7 @@ import { existsSync, mkdirSync, readdirSync, readFileSync, renameSync, rmdirSync
 import { basename, dirname, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { availablePacks, loadPack, packDir } from './config.mjs'
-import { onPath } from './machine.mjs'
+import { isReady, onPath } from './machine.mjs'
 import { withPart } from './parts.mjs'
 
 const PLUGIN_ROOT = join(dirname(fileURLToPath(import.meta.url)), '..')
@@ -429,11 +429,11 @@ const byMise = (need, { has = onPath, readVersion = versionOf } = {}) =>
  * skipping gum when nothing is [asking], and a need mise supplies, which the plan installs instead.
  * Git with no identity can't make the first commit, so that counts too.
  */
-export function lacking(needs, { asking = true, has = onPath, gitEmail = identity, gumVersion = () => spawnSync('gum', ['--version'], { encoding: 'utf8' }).stdout ?? '', readVersion = versionOf, isReady = (command, args) => spawnSync(command, args, { stdio: 'ignore' }).status === 0 } = {}) {
+export async function lacking(needs, { asking = true, has = onPath, gitEmail = identity, gumVersion = () => spawnSync('gum', ['--version'], { encoding: 'utf8' }).stdout ?? '', readVersion = versionOf, isReady: answers = isReady } = {}) {
   const checked = needs.filter((need) => !byMise(need, { has, readVersion }))
   const missing = checked.filter((need) => (asking || !need.asking) && !has(need.command)).map(({ command, install }) => `${command}: ${install}`)
   for (const { command, ready } of checked) {
-    if (ready && has(command) && !isReady(command, ready.args)) missing.push(`${command}: ${ready.todo}`)
+    if (ready && has(command) && !(await answers(command, ready.args))) missing.push(`${command}: ${ready.todo}`)
   }
   for (const { command, install, version } of checked) {
     if (!version || !has(command)) continue
@@ -458,9 +458,9 @@ function atLeast(found, minimum) {
 }
 
 /** Throws naming each thing the machine lacks for [needs]. */
-function requireAll(needs, options) {
+async function requireAll(needs, options) {
   // Two packs may need one command, each with its own check; each check is kept, each line said once.
-  const missing = [...new Set(lacking(needs, options))]
+  const missing = [...new Set(await lacking(needs, options))]
   if (missing.length) throw new NewError(`this machine lacks what the wizard needs:\n${missing.map((line) => `  - ${line}`).join('\n')}`)
 }
 
@@ -849,8 +849,8 @@ export function missingOnMachine(projectDir, env = process.env) {
 }
 
 /** Throws when the machine lacks what the stack in [answers] needs, or what their GitHub repository needs. */
-function requireMachine(packs, answers, asking) {
-  requireAll([...needsOf(answers, packs), ...(wantsRepo(answers) ? GITHUB_NEEDS : [])], { asking })
+async function requireMachine(packs, answers, asking) {
+  await requireAll([...needsOf(answers, packs), ...(wantsRepo(answers) ? GITHUB_NEEDS : [])], { asking })
   requireFreeRepo(answers)
 }
 
@@ -871,13 +871,13 @@ async function wizard(projectDir, file, yes) {
   if (!file && !terminal) throw new NewError('no terminal to ask in; pass --answers <file> and --yes.')
   if (file && !yes && !terminal) throw new NewError('no terminal to ask in; pass --yes to take the plan.')
   const asking = !file || !yes
-  requireAll(CORE_NEEDS, { asking })
+  await requireAll(CORE_NEEDS, { asking })
   const packs = await creators()
   if (!file) requireEmpty(projectDir, '')
   // One lookup of the GitHub login, shared by the questions' defaults and the steps.
   const login = once(githubLogin)
   const answers = file ? answersIn(file, packs) : await askAnswers(projectDir, packs, gum, { login })
-  requireMachine(packs, answers, asking)
+  await requireMachine(packs, answers, asking)
   const steps = plan(projectDir, answers, packs, file ?? '', {}, { login: wantsRepo(answers) ? await login() : '' })
   if (!yes) {
     showSummary(steps, answers, packs, projectDir)
@@ -925,8 +925,8 @@ async function main([command, ...args], projectDir) {
   const answers = answersIn(file, packs)
   const steps = plan(projectDir, answers, packs, file, {}, { login: wantsRepo(answers) ? await githubLogin() : '' })
   if (command === 'plan') return process.stdout.write(args.includes('--json') ? `${JSON.stringify(toJson(steps), null, 2)}\n` : render(steps))
-  requireAll(CORE_NEEDS, { asking: false })
-  requireMachine(packs, answers, false)
+  await requireAll(CORE_NEEDS, { asking: false })
+  await requireMachine(packs, answers, false)
   apply(projectDir, steps)
 }
 

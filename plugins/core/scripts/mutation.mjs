@@ -46,12 +46,13 @@ async function main([command, pack, root], projectDir) {
 
 /**
  * The branch as `changedOnBranch` measures it, plus each stack's scope among the changed files
- * still on disk, leaving out tests and what the TDD gate [ignore]s.
+ * still on disk, leaving out tests and what the TDD gate [ignore]s. The sign-off's preflight reads
+ * the same scope, with [options] passed to `changedOnBranch`.
  */
-function measure(projectDir, ignore) {
+export function measure(projectDir, ignore, warn = (warning) => process.stdout.write(`warning: ${warning}\n`), options = {}) {
   let branch
   try {
-    branch = changedOnBranch(projectDir, (warning) => process.stdout.write(`warning: ${warning}\n`))
+    branch = changedOnBranch(projectDir, warn, options)
   } catch (error) {
     throw new Stop(`the base is unresolved: ${error.message}`)
   }

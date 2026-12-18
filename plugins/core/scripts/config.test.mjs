@@ -1332,6 +1332,90 @@ test('a stack test command without {test} is an error showing the shape', async 
   })
 })
 
+/** A core with one pack, acme, beside it whose fragment is [fragment], as module source. */
+function pluginsWithPack(fragment) {
+  const plugins = tempDir('config-ready-plugins-')
+  mkdirSync(join(plugins, 'core'))
+  writeFileSync(join(plugins, 'core', 'skrymer-ai.pack.mjs'), 'export default {}\n')
+  mkdirSync(join(plugins, 'acme'))
+  writeFileSync(join(plugins, 'acme', 'skrymer-ai.pack.mjs'), `export default ${fragment}\n`)
+  return join(plugins, 'core')
+}
+
+test('a pack’s readiness checks are merged per root, each with its gate, command, args, why, install and timeout', async () => {
+  // Given a pack declaring a check for its build step, one for verify that applies only without a display, and one whose args read the root
+  const core = pluginsWithPack(`{
+    verify: { targets: { window: [800, 600] } },
+    ready: [
+      { gate: 'check', command: 'docker', args: ['info'], why: 'the tests need Docker', install: 'start Docker', timeout: 9000 },
+      { gate: 'verify', command: 'xvfb-run', why: 'no display', install: 'apt install xvfb', when: ({ env, verify }) => !env.ACME_DISPLAY && Boolean(verify) },
+      { gate: 'verify', command: 'node', args: ({ read }) => ['-e', read('port.txt')], why: 'the port is taken', install: 'free it' },
+    ],
+  }`)
+  const project = fixtureProject(configOf(`{ stacks: { acme: { roots: ['acme-app'] } } }`), ['acme-app'])
+  writeFileSync(join(project, 'acme-app', 'port.txt'), '5173')
+
+  // When the config is loaded
+  const { config, errors } = await loadConfig(project, core)
+
+  // Then each check is there for the root, its args worked out from the root's files and the default timeout filled in
+  assert.equal(errors, undefined)
+  assert.deepEqual(config.ready, [
+    { pack: 'acme', root: 'acme-app', gate: 'check', command: 'docker', args: ['info'], why: 'the tests need Docker', install: 'start Docker', timeout: 9000 },
+    { pack: 'acme', root: 'acme-app', gate: 'verify', command: 'xvfb-run', args: [], why: 'no display', install: 'apt install xvfb', timeout: 5000 },
+    { pack: 'acme', root: 'acme-app', gate: 'verify', command: 'node', args: ['-e', '5173'], why: 'the port is taken', install: 'free it', timeout: 5000 },
+  ])
+})
+
+test('a readiness check whose when is false is left out', async () => {
+  // Given a pack whose check applies only when the root names Testcontainers, and a root that doesn't
+  const core = pluginsWithPack(`{ ready: [{ gate: 'check', command: 'docker', args: ['info'], why: 'w', install: 'i', when: ({ read }) => /testcontainers/.test(read('build.gradle.kts') ?? '') }] }`)
+  const project = fixtureProject(configOf(`{ stacks: { acme: { roots: ['acme-api'] } } }`), ['acme-api'])
+  writeFileSync(join(project, 'acme-api', 'build.gradle.kts'), 'plugins { kotlin("jvm") }\n')
+
+  // When the config is loaded
+  const { config } = await loadConfig(project, core)
+
+  // Then the root has no readiness check
+  assert.deepEqual(config.ready, [])
+})
+
+test('a pack’s malformed readiness checks are config errors naming the pack, the check and the field', async () => {
+  // Given a pack whose checks name an unknown gate, no command, args that are no words, no why, a when that is no function and a timeout that is no duration
+  const core = pluginsWithPack(`{ ready: [
+    { gate: 'deploy', command: 'kubectl', why: 'w', install: 'i' },
+    { gate: 'verify', args: [1], install: 'i', when: true, timeout: -1 },
+  ] }`)
+  const project = fixtureProject(configOf(`{ stacks: { acme: { roots: ['acme-app'] } } }`), ['acme-app'])
+
+  // When the config is loaded
+  const result = await loadConfig(project, core)
+
+  // Then every bad field is named, under the pack's check
+  assert.deepEqual(result, {
+    errors: [
+      `the acme pack's ready[0].gate: expected one of check, simplify, mutation, code-review, design-review, security, check-adrs, language, verify, not "deploy".`,
+      `the acme pack's ready[1].command: expected the command the check runs, such as 'docker'.`,
+      `the acme pack's ready[1].args: expected a list of words, or a function of the root giving one.`,
+      `the acme pack's ready[1].why: expected what fails without it, in a few words.`,
+      `the acme pack's ready[1].when: expected a function of the root saying whether the check applies.`,
+      `the acme pack's ready[1].timeout: expected milliseconds from 1 to 60000.`,
+    ],
+  })
+})
+
+test('a pack whose ready is no list is a config error', async () => {
+  // Given a pack whose ready is an object
+  const core = pluginsWithPack(`{ ready: { gate: 'check' } }`)
+  const project = fixtureProject(configOf(`{ stacks: { acme: { roots: ['acme-app'] } } }`), ['acme-app'])
+
+  // When the config is loaded
+  const result = await loadConfig(project, core)
+
+  // Then the error shows the shape
+  assert.deepEqual(result, { errors: ["the acme pack's ready: expected a list of checks, each { gate, command, args?, why, install, when?, timeout? }."] })
+})
+
 test('a relative path is inside its root unless it climbs out of it or is absolute', () => {
   // Given paths that stay in the root, the root itself among them, and paths leaving it
   const inside = ['src/api', '.', 'src/../api', '..a/b']

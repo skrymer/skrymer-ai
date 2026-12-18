@@ -16,6 +16,16 @@
             "statusMessage": "Recording the session against its issue"
           }
         ]
+      },
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "node \"${CLAUDE_PLUGIN_ROOT}/scripts/session-preflight.mjs\"",
+            "timeout": 5,
+            "statusMessage": "Checking this machine has the workflow’s tools"
+          }
+        ]
       }
     ],
     "Stop": [

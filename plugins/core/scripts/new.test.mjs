@@ -231,14 +231,14 @@ test('an answers file must answer the stack’s own questions', () => {
   assert.throws(reading, (error) => error instanceof NewError && /"database" must be one of postgres, mysql/.test(error.message))
 })
 
-test('what the machine lacks is named with how to install it, gum only when asking', () => {
+test('what the machine lacks is named with how to install it, gum only when asking', async () => {
   // Given a machine with git but no gum, and no git identity
   const options = { has: (command) => command === 'git', gitEmail: () => '' }
   const needs = [{ command: 'git', install: 'apt install git' }, { command: 'gum', install: 'brew install gum', asking: true }, { command: 'pnpm', install: 'mise use -g pnpm@12' }]
 
   // When it is checked, asking and then not
-  const asked = lacking(needs, options)
-  const answered = lacking(needs, { ...options, asking: false })
+  const asked = await lacking(needs, options)
+  const answered = await lacking(needs, { ...options, asking: false })
 
   // Then gum is named only when the wizard would ask, pnpm and the missing identity always
   assert.deepEqual(asked, ['gum: brew install gum', 'pnpm: mise use -g pnpm@12', 'git has no user.email to commit with: git config --global user.email you@example.com'])
@@ -280,14 +280,14 @@ test('git can commit with an identity from the environment, as git reads it', ()
   assert.deepEqual(found, ['a@x', 'e@x'])
 })
 
-test('a gum older than the one the wizard was walked with is named, to upgrade', () => {
+test('a gum older than the one the wizard was walked with is named, to upgrade', async () => {
   // Given gum on the PATH at an old version, then at the walked one
   const options = { has: () => true, gitEmail: () => 'a@x' }
   const needs = [{ command: 'gum', install: 'brew install gum', asking: true }]
 
   // When the machine is checked
-  const old = lacking(needs, { ...options, gumVersion: () => 'gum version v0.14.5' })
-  const current = lacking(needs, { ...options, gumVersion: () => 'gum version v2.0.2 (879f048)' })
+  const old = await lacking(needs, { ...options, gumVersion: () => 'gum version v0.14.5' })
+  const current = await lacking(needs, { ...options, gumVersion: () => 'gum version v2.0.2 (879f048)' })
 
   // Then only the old one is named
   assert.deepEqual(old, ['gum 2.0 or newer: upgrade it (brew upgrade gum, or your package manager)'])
@@ -333,13 +333,13 @@ test('the confirmation lists the steps by name, starter files folded into one li
   assert.equal(shown, '  • Scaffold\n  • Write 3 starter files\n  • Record the answers')
 })
 
-test('a command older than a stack needs is named, with the version found', () => {
+test('a command older than a stack needs is named, with the version found', async () => {
   // Given a machine whose java is 21, then 25
   const needs = [{ command: 'java', install: 'install a JDK 25', version: { args: ['-version'], pattern: /version "(\d+)/, minimum: 25 } }]
   const at = (major) => lacking(needs, { has: () => true, gitEmail: () => 'a@x', readVersion: () => `openjdk version "${major}.0.1" 2025-10-21` })
 
   // When the machine is checked
-  const [old, current] = [at(21), at(25)]
+  const [old, current] = await Promise.all([at(21), at(25)])
 
   // Then only the old one is named
   assert.deepEqual(old, ['java 25 or newer (found 21): install a JDK 25'])
@@ -389,12 +389,12 @@ test('picking a GitHub repository plans it after the commit; picking no plans no
   assert.equal(none.name, 'Name the branch main')
 })
 
-test('gh is needed signed in, and named with how to sign in when it is not', () => {
+test('gh is needed signed in, and named with how to sign in when it is not', async () => {
   // Given gh on the PATH but signed out
   const needs = [{ command: 'gh', install: 'install gh', ready: { args: ['auth', 'status'], todo: 'sign in with gh auth login' } }]
 
   // When the machine is checked
-  const missing = lacking(needs, { has: () => true, gitEmail: () => 'a@x', isReady: () => false })
+  const missing = await lacking(needs, { has: () => true, gitEmail: () => 'a@x', isReady: () => false })
 
   // Then the sign-in is named
   assert.deepEqual(missing, ['gh: sign in with gh auth login'])
@@ -644,27 +644,27 @@ test('a key two paired packs both ask is asked once, as the first asks it', asyn
   assert.equal(answers.database, 'sqlite')
 })
 
-test('two packs needing one command keep both checks, each line said once', () => {
+test('two packs needing one command keep both checks, each line said once', async () => {
   // Given java needed by two packs, one checking the version
   const needs = [{ command: 'java', install: 'get a JDK' }, { command: 'java', install: 'get a JDK', version: { args: [], pattern: /(\d+)/, minimum: 25 } }]
 
   // When the machine has java 21
-  const missing = lacking(needs, { has: () => true, gitEmail: () => 'a@x', readVersion: () => '21' })
+  const missing = await lacking(needs, { has: () => true, gitEmail: () => 'a@x', readVersion: () => '21' })
 
   // Then the version check is not dropped
   assert.deepEqual(missing, ['java 25 or newer (found 21): get a JDK'])
 })
 
-test('a minimum with a minor version is checked part by part', () => {
+test('a minimum with a minor version is checked part by part', async () => {
   // Given pnpm needed at 10.16 or newer
   const needs = [{ command: 'pnpm', install: 'upgrade pnpm', version: { args: [], pattern: /^(\d+)\.(\d+)/, minimum: '10.16' } }]
   const found = (version) => lacking(needs, { has: () => true, gitEmail: () => 'a@x', readVersion: () => version })
 
   // When the machine has 10.9, 10.30 and 11.0
   // Then only 10.9 falls short
-  assert.deepEqual(found('10.9.1'), ['pnpm 10.16 or newer (found 10.9): upgrade pnpm'])
-  assert.deepEqual(found('10.30.3'), [])
-  assert.deepEqual(found('11.0.0'), [])
+  assert.deepEqual(await found('10.9.1'), ['pnpm 10.16 or newer (found 10.9): upgrade pnpm'])
+  assert.deepEqual(await found('10.30.3'), [])
+  assert.deepEqual(await found('11.0.0'), [])
 })
 
 test('a step built in a folder looks for its skip marker there, and an edit may start from a file not yet written', () => {
@@ -868,8 +868,8 @@ test('a java other than 25 is one mise supplies; without mise it is refused, say
   const machine = (major, options) => ({ ...javaAt(major, options), gitEmail: () => 'a@x' })
 
   // When the machine's java is 21 or 26, with mise and without
-  const withMise = [21, 26].map((major) => lacking(needs, machine(major)))
-  const without = [21, 26].map((major) => lacking(needs, machine(major, { mise: false })))
+  const withMise = await Promise.all([21, 26].map((major) => lacking(needs, machine(major))))
+  const without = await Promise.all([21, 26].map((major) => lacking(needs, machine(major, { mise: false }))))
 
   // Then mise supplies both, and without it each is refused, the toolchain's 25 named exactly, then mise, sdkman or any JDK 25
   assert.deepEqual(withMise, [[], []])

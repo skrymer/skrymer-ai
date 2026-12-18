@@ -698,11 +698,28 @@ test('the desktop app\'s UI generates its API client from the OpenAPI document i
   assert.ok(names.indexOf('frontend: Generate the API client from the OpenAPI document') < names.indexOf('Stage the project'), names.join('\n'))
 })
 
+test('the walk-through needs xvfb-run only on Linux with no display, and always a launch contract', () => {
+  // Given the fragment's readiness checks
+  const [xvfb, launch] = imported.ready
+
+  // When xvfb-run's check is asked on a headless Linux box, a Linux desktop, a Wayland session and a Mac
+  const applies = [
+    xvfb.when({ platform: 'linux', env: {} }),
+    xvfb.when({ platform: 'linux', env: { DISPLAY: ':0' } }),
+    xvfb.when({ platform: 'linux', env: { WAYLAND_DISPLAY: 'wayland-0' } }),
+    xvfb.when({ platform: 'darwin', env: {} }),
+  ]
+
+  // Then only the headless Linux box needs it, and the launch contract runs for verify everywhere
+  assert.deepEqual(applies, [true, false, false, false])
+  assert.deepEqual([xvfb.gate, launch.gate, launch.command, launch.args, launch.when], ['verify', 'verify', 'node', ['scripts/launch.ts'], undefined])
+})
+
 /** The files the desktop evals write by hand rather than as the wizard does: a trimmed package.json, and READMEs with the eval's own wording. */
 const HAND_WRITTEN = ['package.json', 'README.md']
 
-/** The evals whose scaffolds are a few stand-in files of their own, for the verify engine, and no copy of the app the wizard writes. */
-const STAND_INS = ['verify-explore-kills-the-backend', 'verify-explore-renders-the-tester-brief', 'verify-records-every-ac-in-the-app']
+/** The evals whose scaffolds are a few stand-in files of their own, for the verify engine or the sign-off's preflight, and no copy of the app the wizard writes. */
+const STAND_INS = ['feature-sign-off-stops-without-xvfb', 'verify-explore-kills-the-backend', 'verify-explore-renders-the-tester-brief', 'verify-records-every-ac-in-the-app']
 
 /** The files the wizard writes without a final newline, which a heredoc can't copy (#336): taken as ending with one, till that is fixed. */
 const NO_FINAL_NEWLINE = ['scripts/bundle.ts']
