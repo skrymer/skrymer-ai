@@ -28,7 +28,7 @@ import { fileURLToPath } from 'node:url'
 import { parseArgs } from 'node:util'
 import { playwrightCli, verifyCommon } from './core.mjs'
 
-const { runAsScript, Stop, verifyConfig, verifyDir } = await verifyCommon()
+const { removeAtomicTemps, runAsScript, Stop, verifyConfig, verifyDir } = await verifyCommon()
 const { BROWSER, cli, driveCommand, lastLine, layout: layoutChecks, saveSessions: save, sessionsFile, sessionsOf } = await playwrightCli()
 const SCRIPT = fileURLToPath(import.meta.url)
 
@@ -82,6 +82,7 @@ function close(projectDir, { quiet = false } = {}) {
   const sessions = Object.entries(sessionsOf(dir))
   for (const [, session] of sessions) cli(projectDir, [`-s=${session}`, 'close'])
   rmSync(sessionsFile(dir), { force: true })
+  removeAtomicTemps(sessionsFile(dir))
   if (quiet) return
   process.stdout.write(sessions.length ? `closed ${sessions.map(([target]) => target).join(', ')}\n` : 'no browser is open\n')
 }

@@ -34,13 +34,13 @@
  */
 
 import { spawnSync } from 'node:child_process'
-import { appendFileSync, copyFileSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync } from 'node:fs'
 import { createHash } from 'node:crypto'
 import { tmpdir } from 'node:os'
-import { extname, join, resolve } from 'node:path'
+import { dirname, extname, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { parseArgs } from 'node:util'
-import { git, runAsScript, Stop, verifyConfig, verifyDir } from './verify-common.mjs'
+import { git, runAsScript, Stop, verifyConfig, verifyDir, withLock, writeFileAtomic } from './verify-common.mjs'
 
 const SCRIPT = fileURLToPath(import.meta.url)
 const STATUSES = ['pass', 'fail', 'blocked', 'not-visible']
@@ -59,11 +59,24 @@ async function main(argv, projectDir) {
   const targets = (issue) => targetsOf(config, walksOf(verifyDir(projectDir, issue)))
   // This walk's own targets, the only ones it records at.
   const own = pack ? Object.keys(config.targets) : targetsOf(config, walkingPacks(config))
-  if (command === 'head' && args.length === 1) return head(projectDir, issueOf(args[0]), pack ? [pack] : walkingPacks(config))
-  if (command === 'charter' && args.length === 2) return charter(projectDir, issueOf(args[0]), args[1])
-  if (command === 'record' && args.length === 3) return record(projectDir, own, args, values)
+  if (command === 'head' && args.length === 1) return locked(projectDir, issueOf(args[0]), () => head(projectDir, args[0], pack ? [pack] : walkingPacks(config)))
+  if (command === 'charter' && args.length === 2) return locked(projectDir, issueOf(args[0]), () => charter(projectDir, args[0], args[1]))
+  if (command === 'record' && args.length === 3) return locked(projectDir, /^(?:AC|EX)-(\d+)\./.exec(args[0])?.[1], () => record(projectDir, own, args, values))
   if (command === 'check' && args.length === 1) return check(projectDir, targets(issueOf(args[0])), issueOf(args[0]), config.tracker, values)
   throw new Stop('usage: verify-result.mjs head <issue> | charter <issue> <charter> | record <AC|EX> <target> <status> [--screenshot <file>] [--note <text>] | check <issue> [--explore]')
+}
+
+/**
+ * Runs [fn] holding [issue]'s lock, so two walks recording at once, a desktop and a browser walk
+ * or a walk and its break-it tester, don't lose each other's rows in a read-modify-write. The lock
+ * sits beside the issue's folder, which a head on changed code empties. No issue, no lock: the
+ * command stops on its key.
+ */
+function locked(projectDir, issue, fn) {
+  if (!issue) return fn()
+  const dir = verifyDir(projectDir, issue)
+  mkdirSync(dirname(dir), { recursive: true })
+  return withLock(dir, fn)
 }
 
 function issueOf(arg) {
@@ -91,8 +104,8 @@ function head(projectDir, issue, packs) {
     if (dropped) lines.push(`dropped ${count(dropped, 'row')} walked on the old code`)
   }
   mkdirSync(dir, { recursive: true })
-  writeFileSync(join(dir, HEAD), stamp)
-  writeFileSync(join(dir, WALKS), [...new Set([...walksOf(dir), ...packs])].map((pack) => `${pack}\n`).join(''))
+  writeFileAtomic(join(dir, HEAD), stamp)
+  writeFileAtomic(join(dir, WALKS), [...new Set([...walksOf(dir), ...packs])].map((pack) => `${pack}\n`).join(''))
   lines.push(`head for issue ${issue}: ${stamp.trim().replace('\n', ', ')}`)
   process.stdout.write(`${lines.join('\n')}\n`)
 }
@@ -132,7 +145,7 @@ function charter(projectDir, issue, text) {
   const dir = verifyDir(projectDir, issue)
   requireHead(projectDir, dir, issue)
   const key = `EX-${issue}.${chartersOf(dir).length + 1}`
-  appendFileSync(join(dir, CHARTERS), `${key}\t${text.trim()}\n`)
+  writeFileAtomic(join(dir, CHARTERS), `${chartersOf(dir).map((c) => `${c.key}\t${c.text}\n`).join('')}${key}\t${text.trim()}\n`)
   process.stdout.write(`${key}  ${text.trim()}\n`)
 }
 
@@ -173,7 +186,7 @@ function record(projectDir, targets, [ac, target, status], { screenshot, note = 
     if (row.screenshot !== '-' && row.screenshot !== shot) rmSync(join(dir, row.screenshot), { force: true })
   }
   const rows = [...kept, ...added]
-  writeFileSync(join(dir, RESULTS), rows.map((row) => `${[row.ac, row.target, row.status, row.screenshot, row.note].join('\t')}\n`).join(''))
+  writeFileAtomic(join(dir, RESULTS), rows.map((row) => `${[row.ac, row.target, row.status, row.screenshot, row.note].join('\t')}\n`).join(''))
   process.stdout.write(`recorded ${ac} ${target} ${status}\n`)
 }
 

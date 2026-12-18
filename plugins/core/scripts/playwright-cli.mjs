@@ -8,10 +8,10 @@
  */
 
 import { spawnSync } from 'node:child_process'
-import { existsSync, readFileSync, writeFileSync } from 'node:fs'
+import { existsSync, readFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
-import { Stop } from './verify-common.mjs'
+import { Stop, writeFileAtomic } from './verify-common.mjs'
 
 const CLI = ['npx', '-y', '@playwright/cli@0.1.22']
 const QUIET = { NO_UPDATE_NOTIFIER: '1' }
@@ -46,7 +46,7 @@ export const lastLine = (run) => (run.stderr || run.stdout || `exit ${run.status
 /** The sessions a walk opened, by target, kept in [dir]. */
 export const sessionsOf = (dir) => (existsSync(join(dir, SESSIONS)) ? JSON.parse(readFileSync(join(dir, SESSIONS), 'utf8')) : {})
 
-export const saveSessions = (dir, sessions) => writeFileSync(join(dir, SESSIONS), `${JSON.stringify(sessions)}\n`)
+export const saveSessions = (dir, sessions) => writeFileAtomic(join(dir, SESSIONS), `${JSON.stringify(sessions)}\n`)
 
 export const sessionsFile = (dir) => join(dir, SESSIONS)
 

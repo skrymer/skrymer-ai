@@ -18,7 +18,7 @@
  */
 
 import { execFile, spawn } from 'node:child_process'
-import { existsSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { existsSync, readFileSync, rmSync } from 'node:fs'
 import { createServer } from 'node:http'
 import { createRequire } from 'node:module'
 import { join } from 'node:path'
@@ -27,7 +27,7 @@ import { verifyCommon } from './core.mjs'
 
 const config = JSON.parse(readFileSync(process.argv[2], 'utf8'))
 const { spec, dataDir, userDataDir, port, socket, pidsFile, x11, shutdownMs } = config
-const { startTimeOf, stopGroup } = await verifyCommon()
+const { startTimeOf, stopGroup, writeFileAtomic } = await verifyCommon()
 const SETTLE_MS = Number(process.env.SKRYMER_AI_DESKTOP_READY_MS) || 240_000
 const SECOND_MS = Number(process.env.SKRYMER_AI_DESKTOP_SECOND_MS) || 30_000
 const { _electron } = createRequire(join(process.cwd(), 'package.json'))('@playwright/test')
@@ -52,11 +52,11 @@ let exited = null
 const violations = []
 const pids = { apps: [], backends: [] }
 
-/** Notes [pid] under [kind] in the pids file, once, with when it started. */
+/** Notes [pid] under [kind] in the pids file, once, with when it started; whole, as verify-app may read it at any moment. */
 function note(kind, pid) {
   if (!pid || pids[kind].some((seen) => seen.pid === pid)) return
   pids[kind].push({ pid, started: startTimeOf(pid, { args: false }) })
-  writeFileSync(pidsFile, `${JSON.stringify(pids, null, 2)}\n`)
+  writeFileAtomic(pidsFile, `${JSON.stringify(pids, null, 2)}\n`)
 }
 
 /**

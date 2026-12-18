@@ -34,7 +34,7 @@ import { appendFileSync, closeSync, existsSync, mkdirSync, openSync, readdirSync
 import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { parseArgs } from 'node:util'
-import { freshEmails, groupAlive, mint, runAsScript, startTimeOf, Stop, stopGroup, verifyConfig, verifyDir } from './verify-common.mjs'
+import { freshEmails, groupAlive, mint, removeAtomicTemps, runAsScript, startTimeOf, Stop, stopGroup, verifyConfig, verifyDir, writeFileAtomic } from './verify-common.mjs'
 
 const SCRIPT = fileURLToPath(import.meta.url)
 const STOP_GRACE_MS = 10_000
@@ -77,7 +77,7 @@ async function up(projectDir, options) {
   const log = join(dir, 'stack.log')
   writeFileSync(log, '')
   const state = { root: stack.root, env, started: [], undo: [], files: [] }
-  const save = () => writeFileSync(statePath, `${JSON.stringify(state, null, 2)}\n`)
+  const save = () => writeFileAtomic(statePath, `${JSON.stringify(state, null, 2)}\n`)
   save()
   try {
     // The undo is recorded before the step runs, so a step that fails partway, having started some of what it starts, is undone
@@ -201,6 +201,7 @@ async function down(projectDir) {
   }
   const lines = await undo(JSON.parse(readFileSync(statePath, 'utf8')))
   rmSync(statePath)
+  removeAtomicTemps(statePath)
   rmSync(verifyDir(projectDir, PROBE), { recursive: true, force: true })
   process.stdout.write(`verify stack down:\n${lines.map((line) => `  ${line}`).join('\n') || '  nothing was up'}\n`)
 }
