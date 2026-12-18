@@ -4922,3 +4922,31 @@ test('answers that record no release, in a project git knows no release of, are 
   assert.equal(step?.todo, `records no release, and git can't tell which made the project, so setup can't name the starter files changed since: add "release" with the tag the wizard ran at, such as "v0.4.0", then run /core:setup again.`)
   assert.equal(changeTo(plan, '.claude/skrymer-ai.answers.json'), undefined)
 })
+
+test('answers that are no JSON object are named by hand, not a crash', () => {
+  // Given a project whose answers file holds JSON null
+  const script = setupWith({ tiny: TINY_PACK })
+  const repo = fixtureRepo({ '.claude/skrymer-ai.answers.json': 'null\n' })
+
+  // When the planner plans
+  const plan = planWith(script, repo)
+
+  // Then a step by hand at the answers says setup can't read them
+  const step = plan.hand.find(({ path }) => path === '.claude/skrymer-ai.answers.json')
+  assert.equal(step?.todo, "setup can't read it (it holds no JSON object), so it can't name the starter files a release changed.")
+})
+
+test("answers this release's wizard refuses, such as one lacking a question a later release added, are named by hand with the answer to add", () => {
+  // Given a tiny pack whose wizard now asks a question the project's older answers don't answer
+  const asking = TINY_PACK.replace("title: 'Tiny',", "title: 'Tiny',\n    questions: [{ key: 'flavour', header: 'Which flavour?', options: [{ label: 'Plain', value: 'plain' }] }],")
+  const script = setupWith({ tiny: asking })
+  const repo = wizardProject({ release: 'v0.0.1' }, olderRelease('v0.0.1'), OLDER_STARTERS)
+
+  // When the planner plans
+  const plan = planWith(script, repo)
+
+  // Then a step by hand names the refusal once, with no doubled stop, and the release stays
+  const step = plan.hand.find(({ path }) => path === '.claude/skrymer-ai.answers.json')
+  assert.equal(step?.todo, `${RELEASE}'s wizard refuses the recorded answers (.claude/skrymer-ai.answers.json: "flavour" must be one of plain): add or fix that answer as the project was built, then run /core:setup again.`)
+  assert.equal(changeTo(plan, '.claude/skrymer-ai.answers.json'), undefined)
+})

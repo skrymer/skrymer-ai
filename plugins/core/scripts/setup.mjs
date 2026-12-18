@@ -45,13 +45,11 @@ import { MISE_CONFIGS, JUSTFILES, PARALLEL_JUST, devCommand, devLoopRule, justfi
 import { ADR_DIR, NOT_RECORDED, RECORDED, adrFiles, chosenVariants, existingArchitectureAdr, nextArchitectureAdr, unrecorded } from './architecture-adr.mjs'
 import { CONFIG_PATH, STAGED, availablePacks, escapeRegex, loadConfig, loadPack, mergeConfig, packDir, readIn } from './config.mjs'
 import { committed } from './regeneration.mjs'
-import { ANSWERS_PATH, StarterError, recordedRelease, releaseCheckout, releaseNumbers, releaseStarters, releasedBefore, starterChanges } from './starters.mjs'
+import { ANSWERS_PATH, MARKETPLACE, RELEASE, StarterError, recordedRelease, releaseCheckout, releaseNumbers, releaseStarters, releasedBefore, starterChanges } from './starters.mjs'
 
 const PLUGIN_ROOT = join(dirname(fileURLToPath(import.meta.url)), '..')
-const MARKETPLACE = 'skrymer-ai'
 const CORE_VERSION = JSON.parse(readFileSync(join(PLUGIN_ROOT, '.claude-plugin', 'plugin.json'), 'utf8')).version
-// The marketplace at the release this core ships in, so every refresh stays on what was released (#218).
-const RELEASE = `v${CORE_VERSION}`
+// The marketplace at the release this core ships in (RELEASE), so every refresh stays on what was released (#218).
 const MARKETPLACE_SOURCE = { source: 'github', repo: 'skrymer/skrymer-ai', ref: RELEASE }
 const SETTINGS_PATH = join('.claude', 'settings.json')
 
@@ -1546,6 +1544,7 @@ async function starterUpdates(projectDir, hand) {
     const text = read(projectDir, ANSWERS_PATH)
     if (text === null) return none
     answers = JSON.parse(text)
+    if (answers === null || typeof answers !== 'object' || Array.isArray(answers)) throw new SyntaxError('it holds no JSON object')
   } catch (error) {
     if (!(error instanceof Unreadable) && !(error instanceof SyntaxError)) throw error
     hand.push({ path: ANSWERS_PATH, todo: `setup can't read it (${error instanceof Unreadable ? error.code : error.message}), so it can't name the starter files a release changed.` })
@@ -1579,7 +1578,10 @@ async function starterUpdates(projectDir, hand) {
     })
   } catch (error) {
     if (!(error instanceof StarterError)) throw error
-    hand.push({ path: ANSWERS_PATH, todo: `setup can't name the starter files changed since ${since}: ${error.message}. Run /core:setup again once it can.` })
+    const todo = error.refused
+      ? `${RELEASE}'s wizard refuses the recorded answers (${error.message}): add or fix that answer as the project was built, then run /core:setup again.`
+      : `setup can't name the starter files changed since ${since}: ${error.message}. Run /core:setup again once it can.`
+    hand.push({ path: ANSWERS_PATH, todo })
     return none
   }
   hand.push(...files.map(({ path, change, state }) => ({ path, todo: STARTER_TODOS[change][state](since) })))
@@ -1825,7 +1827,7 @@ function render({ stacks, machine, architecture: open, notes, unreadable, change
     ? `\nStarter changes since ${starters.since}, from the wizard's plan for this project's answers at ${starters.since} and at ${RELEASE}:\n${starters.files.map(diff).join('\n')}`
     : ''
   if (changes.length) return `${head}${changes.map(diff).join('\n')}${tail}`
-  return git.length || installs.length || tail ? `${head}${tail}` : `${head}Nothing to change: the project is set up.\n`
+  return git.length || installs.length ? `${head}${tail}` : `${head}Nothing to change: the project is set up.\n`
 }
 
 function apply(projectDir, { changes, git, installs }) {

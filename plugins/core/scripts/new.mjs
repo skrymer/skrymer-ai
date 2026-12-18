@@ -62,12 +62,10 @@ import { fileURLToPath } from 'node:url'
 import { availablePacks, loadPack, packDir } from './config.mjs'
 import { isReady, onPath } from './machine.mjs'
 import { withPart } from './parts.mjs'
-import { ANSWERS_PATH } from './starters.mjs'
+import { ANSWERS_PATH, RELEASE } from './starters.mjs'
 
 const PLUGIN_ROOT = join(dirname(fileURLToPath(import.meta.url)), '..')
 const SETUP = join(dirname(fileURLToPath(import.meta.url)), 'setup.mjs')
-/** The release this wizard ships in, its core's version as a tag. */
-const RELEASE = `v${JSON.parse(readFileSync(join(PLUGIN_ROOT, '.claude-plugin', 'plugin.json'), 'utf8')).version}`
 /** An app name npm and the scaffolders accept: lowercase, starting with a letter or digit. */
 const NAME = /^[a-z0-9][a-z0-9-]{0,63}$/
 

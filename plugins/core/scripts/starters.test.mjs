@@ -2,6 +2,8 @@ import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { existsSync, mkdirSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
+import { spawnSync } from 'node:child_process'
+import { tmpdir } from 'node:os'
 import { git, writeFiles } from './git-fixture.mjs'
 import { tempDir } from './temp-dir.mjs'
 import { ANSWERS_PATH, StarterError, recordedRelease, releaseCheckout, releaseStarters, starterChanges, starterFiles } from './starters.mjs'
@@ -33,6 +35,17 @@ test('starterFiles leaves out a file only a scaffolder wrote, though a step edit
 
   // Then only the written file is a starter
   assert.deepEqual([...files.keys()], ['gradle.properties'])
+})
+
+test('starterFiles takes a file an edit makes from its `absent` text when no step wrote it', () => {
+  // Given an edit that starts from empty text when the scaffolder left no such file
+  const steps = [{ name: 'Wait a day for a new release', edit: 'pnpm-workspace.yaml', absent: '', change: (text) => `${text}minimumReleaseAge: 1440\n` }]
+
+  // When the starter files are taken from the steps
+  const files = starterFiles(steps)
+
+  // Then the file is a starter, as the edit makes it from nothing
+  assert.deepEqual(Object.fromEntries(files), { 'pnpm-workspace.yaml': 'minimumReleaseAge: 1440\n' })
 })
 
 test('starterFiles moves what a hoist moves up, leaving out what it drops', () => {
@@ -196,6 +209,22 @@ test("releaseCheckout names the release it can't fetch, and where from", () => {
   assert.ok(!existsSync(join(dir, '.git', 'skrymer-ai', 'releases', 'v0.0.9')))
 })
 
+test('releaseCheckout outside a repository clones into a temp dir removed as the process exits', () => {
+  // Given the marketplace's repository at v0.1.0, and a project in no repository
+  const repo = releaseRepo('v0.1.0', OLD_CORE([]))
+  const dir = tempDir('starters-loose-')
+  const script = `import { releaseCheckout } from ${JSON.stringify(new URL('./starters.mjs', import.meta.url).href)}\nconsole.log(releaseCheckout(process.argv[1], { source: 'git', url: process.argv[2] }, 'v0.1.0'))`
+
+  // When a process checks the release out and exits
+  const run = spawnSync(process.execPath, ['--input-type=module', '-e', script, dir, repo], { encoding: 'utf8' })
+
+  // Then it cloned outside the project, and left nothing behind
+  assert.equal(run.status, 0, run.stderr)
+  const core = run.stdout.trim()
+  assert.ok(core.startsWith(tmpdir()) && !core.startsWith(dir))
+  assert.ok(!existsSync(core))
+})
+
 test("releaseStarters runs the release's own wizard plan on the answers", async () => {
   // Given a release whose wizard writes one file from the answers
   const root = join(releaseRepo('v0.1.0', OLD_CORE([['notes.txt', 'note for ']])), 'plugins', 'core')
@@ -214,6 +243,6 @@ test('releaseStarters names why the release refuses the answers', async () => {
   writeFileSync(join(root, 'scripts', 'new.mjs'), 'export async function creators() { return {} }\nexport function readAnswers() { throw new Error(\'"database" must be one of postgres, sqlite.\') }\n')
 
   // When its starters are taken
-  // Then it throws, with the release's reason
-  await assert.rejects(releaseStarters(root, { name: 'shop' }), (error) => error instanceof StarterError && error.message === '"database" must be one of postgres, sqlite.')
+  // Then it throws, marked refused, with the release's reason and no stop of its own
+  await assert.rejects(releaseStarters(root, { name: 'shop' }), (error) => error instanceof StarterError && error.refused && error.message === '"database" must be one of postgres, sqlite')
 })
