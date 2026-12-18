@@ -6,7 +6,7 @@ Electron around the React SPA in `../frontend`, with the Spring Boot backend in 
 
 - `just up` runs the SPA's Vite dev server, the backend under bootRun, and this shell attached to both.
 - `just desktop-built` builds and packages every part, then runs the packaged app as it ships: the shell spawns the backend on the bundled runtime and stops it on quit.
-- `pnpm test` runs the unit tests; `pnpm test:e2e` packages the app and drives it with Playwright, under `xvfb-run` on a Linux machine with no display. Each test runs the app on a data folder, log folder and Electron user data of its own, which the fixtures in `e2e/support/app.ts` make and remove after it, failed or passed, and creates the data it needs through the app's own `/api` from the main window, with their `seed`.
+- `pnpm test` runs the unit tests; `pnpm test:e2e` packages the app and drives it with Playwright, under `xvfb-run` on a Linux machine with no display. Each test runs the app on a data folder, log folder and Electron user data of its own, which the fixtures in `e2e/support/app.ts` make and remove after it, failed or passed, and creates the data it needs through the app's own `/api` from the main window, with their `seed`. `e2e/app.spec.ts` tests what every app keeps, whatever its screens and endpoints: the shell, the backend it runs, the API key, backup and restore. `e2e/greeting.spec.ts` is the starter example's own test, of its screen and the greeting behind it, and goes when the example is replaced, the new feature's tests in its place.
 - `DESKTOP_E2E_EXECUTABLE=<executable> pnpm test:e2e` drives another packaged app, such as an installed one, as it is: nothing is built, a link to the executable is followed to find its resources, and no test changes the app's files, so a read-only install works. The crash test runs on a copy of the backend in its own temporary folder.
 - `pnpm package` packages the app into `dist/linux-unpacked`, then builds the AppImage and the deb from it in `dist/` (see below). `--dir` stops at the packed app; `--prepackaged` builds the installers alone, from the app `pnpm test:e2e` packed.
 - `pnpm smoke` drives the end-to-end tests against the AppImage, extracted, and the deb: installed on CI, where sudo asks no password, else extracted. Its arguments go to Playwright, such as `--grep`.
@@ -118,7 +118,7 @@ claude mcp remove <name>
 claude mcp add --transport http <name> http://127.0.0.1:<port>/mcp --header "Authorization: Bearer <new key>"
 ```
 
-The example tool, `greet`, calls the same service as `GET /api/greetings` (`backend/src/main/kotlin/<package>/greeting/`). A new tool is an `@McpTool` method on a component beside the REST controllers, calling the same service, never a second way into the domain. There is no stdio server: an agent would start a second backend, and two backends would open the same data.
+The example tool, `greet`, calls the same service as `GET /api/greetings` (`backend/src/main/kotlin/<package>/greeting/`); `e2e/greeting.spec.ts` calls it as an agent does, with the MCP client in `e2e/support/mcp.ts`, while `e2e/app.spec.ts` checks only what any app's MCP keeps: the key opens a session and lists the tools. A new tool is an `@McpTool` method on a component beside the REST controllers, calling the same service, never a second way into the domain. There is no stdio server: an agent would start a second backend, and two backends would open the same data.
 <!-- </mcp> -->
 
 ## Backing up and restoring

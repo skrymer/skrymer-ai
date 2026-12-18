@@ -443,6 +443,8 @@ spring.application.name=desk
 # (skrymer-ai ADR 0037).
 # Only the test classpath has this file, which points app.data-dir under build/ for every runner of
 # the tests: Gradle, the IDE, the mutation sweep.
+# test-local-api.properties, only on the test classpath too, gives the tests the local API's tokens and a free
+# port: imported, it outranks the fixed server.port here, though not classpath:/config/ or a profile's file.
 spring.config.import=optional:classpath:test-data.properties,optional:classpath:test-local-api.properties
 # The local API (skrymer-ai ADR 0034). The desktop shell passes its per-launch tokens in environment
 # variables, APP_LOCALAPI_UITOKEN for the renderer's calls and APP_LOCALAPI_SHELLTOKEN for its own,
@@ -453,6 +455,11 @@ app.local-api.allowed-origins=app://app
 # Health answers UP or DOWN and nothing more, to the shell and to callers with the key alike.
 management.endpoint.health.show-details=never
 management.endpoint.health.show-components=never
+# A restore swaps the restored database in for the live one by renaming them, which PostgreSQL refuses
+# while anyone is connected, so it suspends the pool meanwhile: a request then waits for a connection,
+# with no timeout, rather than failing; HikariCP refuses to suspend unless this is set
+# (https://github.com/brettwooldridge/HikariCP, allowPoolSuspension; skrymer-ai ADR 0039).
+spring.datasource.hikari.allow-pool-suspension=true
 # MCP for AI agents, beside REST (skrymer-ai ADR 0036): streamable HTTP at /mcp, which the guards
 # above cover and only the API key reaches. Stateful, so a tool can still stream progress or ask the
 # user back; clients of the newest revision fall back to it. Never over stdio: a second backend
@@ -464,6 +471,9 @@ spring.ai.mcp.server.name=${spring.application.name}
 # (https://modelcontextprotocol.io/specification/2025-11-25/basic/utilities/ping): a write to a dead
 # connection fails, so a socket an agent left without closing isn't held for good.
 spring.ai.mcp.server.streamable-http.keep-alive-interval=30s
+# The OpenAPI document the tests generate, committed as openapi.json (skrymer-ai ADR 0040), says the responses
+# are JSON rather than */*. springdoc is on the tests' classpath alone, so the running app serves no document.
+springdoc.default-produces-media-type=application/json
 server.address=127.0.0.1
 server.port=47321
 management.endpoints.web.base-path=/api/actuator

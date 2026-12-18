@@ -170,9 +170,14 @@ const CREATE_FILES = [
   'scripts/smoke.ts',
   'electron-builder.yml',
   'e2e/support/app.ts',
+  'e2e/support/mcp.ts',
   'e2e/app.spec.ts',
+  'e2e/greeting.spec.ts',
   'README.md',
 ]
+
+/** The starter files only an app serving MCP gets: the e2e tests' MCP client, which the shared spec and the starter example's use. */
+const MCP_ONLY = ['e2e/support/mcp.ts']
 
 const starter = (path) => readFileSync(new URL(`create/${path}`, import.meta.url), 'utf8')
 
@@ -266,7 +271,7 @@ function createSteps({ name, port, github, mcp, database }, { login = '', withPa
     at({ name: 'Write .prettierignore', write: '.prettierignore', content: () => starter('prettierignore') }),
     at({ name: 'Write src/main/port.ts', write: 'src/main/port.ts', content: () => portModule(port) }),
     // The parts about MCP go with it: its README section, its e2e test, the forwarding test naming it; the database's likewise.
-    ...CREATE_FILES.map((path) =>
+    ...CREATE_FILES.filter((path) => mcp === 'yes' || !MCP_ONLY.includes(path)).map((path) =>
       at({ name: `Write ${path}`, write: path, content: () => withParts(starter(path), { mcp, database }, withPart) }),
     ),
     at({ name: 'Install the shell’s tooling', run: ['pnpm', 'install'] }),
