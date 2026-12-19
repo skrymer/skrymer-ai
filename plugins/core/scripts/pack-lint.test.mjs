@@ -139,10 +139,10 @@ test("a clean lint on an issue's branch logs each finding's agent, class, step a
         'pack-lint',
         [
           { id: 'CR-1', agent: 'code-reviewer-2', class: 'logic', step: 'test', outcome: 'fixed' },
-          { id: 'CR-2', agent: 'code-reviewer-2', class: 'design', step: 'own-review', outcome: 'dismissed' },
+          { id: 'CR-2', agent: 'code-reviewer-2', class: 'design', step: 'own-review', outcome: 'other' },
           { id: 'DR-1', agent: 'design-reviewer', class: 'design', step: 'lint', outcome: 'refactored' },
           { id: 'MT-1', agent: 'mutant-triager (react web)', class: 'test-gap', step: 'tdd-red', outcome: 'fixed' },
-          { id: 'MT-2', agent: 'mutant-triager (react web)', class: 'test-gap', step: 'judge-only', outcome: 'dismissed' },
+          { id: 'MT-2', agent: 'mutant-triager (react web)', class: 'test-gap', step: 'judge-only', outcome: 'other' },
         ],
       ],
     ]
