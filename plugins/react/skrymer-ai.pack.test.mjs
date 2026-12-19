@@ -987,7 +987,7 @@ test('CI compares the client with the commit after the check, regenerating it fi
   assert.deepEqual(none, [])
 })
 
-const handOf = (files, documents = [], root = '') => pack.hand({ read: rootOf(files), files: Object.keys(files).filter((file) => !file.includes('/')), check: [], mutation: null, documents, root })
+const handOf = (files, documents = [], root = 'web') => pack.hand({ read: rootOf(files), files: Object.keys(files).filter((file) => !file.includes('/')), check: [], mutation: null, documents, root })
 
 test('setup reports a root beside a REST backend\'s OpenAPI document that generates no client from it, naming the document', () => {
   // Given a react root beside a backend's committed document, with no Hey API config
@@ -1852,6 +1852,50 @@ test('the ban counts only when the preset\'s own call turns generatedHandlers on
     assert.deepEqual(steps.map(({ path }) => path), ['eslint.config.js'], name)
     assert.match(steps[0].todo, /without generatedHandlers: true/, name)
   }
+})
+
+/** A react root on Prettier, with its test script and Stryker config, so it is asked for nothing else by hand. */
+const ON_PRETTIER = { 'package.json': JSON.stringify({ scripts: { test: 'vitest run' }, dependencies: { react: '^19.0.0' }, devDependencies: { prettier: '3.10.1' } }) }
+
+/** The step a root at the project's top on Prettier gets while its ignores leave out [lines], some of the workflow's own files. */
+const workflowIgnoreStep = (lines) => ({
+  path: '.prettierignore',
+  todo: `leaves out ${lines.join(', ')}, which setup keeps as it writes them: add ${lines.length === 1 ? 'it' : 'them'}, each a line, so the format-on-edit hook's Prettier never reformats setup's CLAUDE.md block, its CI workflows or what it keeps under .claude/ into drift that /core:setup --check reports.`,
+})
+
+test('a root at the project\'s top on Prettier is asked to leave the workflow\'s own files out of it, as the wizard does', () => {
+  // Given a root at the project's top on Prettier with shadcn's .prettierignore, one with no .prettierignore, and one ignoring CLAUDE.md alone
+  const shadcn = { ...ON_PRETTIER, '.prettierignore': 'node_modules/\ncoverage/\n' }
+  const bare = ON_PRETTIER
+  const partly = { ...ON_PRETTIER, '.prettierignore': 'CLAUDE.md\n' }
+
+  // When each one's steps by hand are read, at the top as setup names it from detection ('') and from the config ('.')
+  const [unignored, noFile, missing, fromConfig] = [handOf(shadcn, [], ''), handOf(bare, [], ''), handOf(partly, [], ''), handOf(shadcn, [], '.')]
+
+  // Then each is asked for the lines it leaves out, the wizard's own, in its order
+  const all = ['.claude/', 'CLAUDE.md', '.github/workflows/skrymer-ai*.yml']
+  assert.deepEqual(unignored, [workflowIgnoreStep(all)])
+  assert.deepEqual(noFile, [workflowIgnoreStep(all)])
+  assert.deepEqual(missing, [workflowIgnoreStep(['.claude/', '.github/workflows/skrymer-ai*.yml'])])
+  assert.deepEqual(fromConfig, [workflowIgnoreStep(all)])
+})
+
+test('the workflow\'s files count as left out of Prettier by the wizard\'s lines, any pattern Prettier honours, or .gitignore, and only a root at the top on Prettier is asked', () => {
+  // Given roots at the top on Prettier ignoring the workflow's files by the wizard's lines, by other patterns, by .gitignore, and one re-including CLAUDE.md
+  const wizard = { ...ON_PRETTIER, '.prettierignore': withWorkflowFormatIgnored('node_modules/\n') }
+  const patterns = { ...ON_PRETTIER, '.prettierignore': '/.claude/**\n/CLAUDE.md\n.github/workflows/*.yml\n' }
+  const gitignored = { ...ON_PRETTIER, '.gitignore': '.claude/\nCLAUDE.md\n', '.prettierignore': '.github/\n' }
+  const reIncluded = { ...ON_PRETTIER, '.prettierignore': `${withWorkflowFormatIgnored('')}!CLAUDE.md\n` }
+  // And a frontend in a folder beside a backend on Prettier, and a root at the top without Prettier
+  const beside = { ...ON_PRETTIER, '.prettierignore': 'node_modules/\n' }
+  const noPrettier = { 'package.json': JSON.stringify({ scripts: { test: 'vitest run' }, dependencies: { react: '^19.0.0' } }) }
+
+  // When each one's steps by hand are read
+  const [byWizard, byPatterns, byGit, reInc, inFolder, without] = [handOf(wizard, [], ''), handOf(patterns, [], ''), handOf(gitignored, [], ''), handOf(reIncluded, [], ''), handOf(beside, [], 'frontend'), handOf(noPrettier, [], '')]
+
+  // Then the ignoring ones and the ones that hold no workflow file under Prettier are asked for nothing, and the re-included one for CLAUDE.md
+  assert.deepEqual([byWizard, byPatterns, byGit, inFolder, without], [[], [], [], [], []])
+  assert.deepEqual(reInc, [workflowIgnoreStep(['CLAUDE.md'])])
 })
 
 test('the copy counts as left to setup when .prettierignore ignores it by any pattern Prettier honours, and Prettier is found in a workspace\'s top too', () => {

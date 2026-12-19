@@ -4694,6 +4694,27 @@ const generatingApp = (eslint) => ({
   'web/eslint.config.js': eslint,
 })
 
+test('a React root at the project\'s top on Prettier is asked to leave setup\'s CLAUDE.md, workflows and .claude/ out of it, until its ignores do, and check reports it', () => {
+  // Given a React app at the project's top on Prettier, adopted with setup alone, and the same app once its .prettierignore holds the wizard's lines
+  const app = { 'package.json': JSON.stringify({ scripts: { build: 'vite build', test: 'vitest run' }, dependencies: { react: '^19.0.0' }, devDependencies: { prettier: '3.10.1' } }), 'stryker.config.json': STRYKER_VITEST, 'playwright.config.ts': '' }
+  const adopted = fixtureRepo(app)
+  const ignoring = fixtureRepo({ ...app, '.prettierignore': 'node_modules/\n\n# The skrymer-ai workflow keeps these as it writes them.\n.claude/\nCLAUDE.md\n.github/workflows/skrymer-ai*.yml\n' })
+  // And a frontend on Prettier in a folder beside a backend, with no .prettierignore
+  const beside = fixtureRepo({ 'api/build.gradle.kts': SPRING_BUILD, ...Object.fromEntries(Object.entries(app).map(([path, content]) => [`web/${path}`, content])) })
+
+  // When each is planned, and the adopted one checked
+  const [unignored, ignored, inFolder] = [adopted, ignoring, beside].map((repo) => planOf(repo).hand.filter(({ path }) => path.endsWith('.prettierignore')))
+  const checked = runSetup(adopted, 'check')
+
+  // Then the adopted one is named the three lines by hand, and check reports it; the ignoring one and the one in a folder are asked for nothing
+  assert.deepEqual(unignored.map(({ path }) => path), ['.prettierignore'])
+  assert.match(unignored[0].todo, /^leaves out \.claude\/, CLAUDE\.md, \.github\/workflows\/skrymer-ai\*\.yml, which setup keeps as it writes them/)
+  assert.equal(checked.status, 1)
+  assert.ok(checked.stdout.split('\n').includes(`- .prettierignore: ${unignored[0].todo}`), checked.stdout)
+  assert.deepEqual(ignored, [])
+  assert.deepEqual(inFolder, [])
+})
+
 /** The web-e2e pack's MSW lint preset, which setup copies into a frontend generating its handlers. */
 const MSW_PRESET_SOURCE = readFileSync(join(PLUGINS, 'web-e2e', 'lint', 'eslint-msw.mjs'), 'utf8')
 

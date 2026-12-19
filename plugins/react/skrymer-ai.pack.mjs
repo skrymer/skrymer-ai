@@ -156,14 +156,16 @@ export default {
   // root has it, and only while they run the command that needs it; the API client a root beside
   // a backend's OpenAPI document ([documents], each from the root) generates from it, with the MSW
   // lint preset's wiring where it generates the handlers too, read up to the project's top from
-  // [root]; and a theme provider still pausing transitions through the <style> element a strict CSP
-  // blocks, which the create step's class form replaces in a new app only. Setup reports these,
-  // never edits them (ADR 0021).
+  // [root]; a theme provider still pausing transitions through the <style> element a strict CSP
+  // blocks, which the create step's class form replaces in a new app only; and, in a root at the
+  // project's top on Prettier, the workflow's own files its ignores leave out, as the wizard ignores
+  // them. Setup reports these, never edits them (ADR 0021).
   hand: ({ read, files, check, mutation, documents = [], root = '' }) => [
     ...(check.some(runsTestScript) ? testScriptSteps(read) : []),
     ...(mutation?.engine === 'stryker' && !namesStrykerConfig(mutation.run) ? strykerSteps(read, files) : []),
     ...apiClientSteps(read, documents, root),
     ...themeSwitchingSteps(read),
+    ...workflowIgnoreSteps(read, root),
   ],
   // A root whose Hey API config generates the MSW handlers gets web-e2e's MSW lint preset, which
   // setup copies in and keeps at the release's (ADR 0044); `hand` asks for it in the ESLint config.
@@ -545,6 +547,9 @@ const globSource = (glob) =>
     .map((part) => ({ '**/': '(?:.*/)?', '/**': '/.*', '**': '.*', '*': '[^/]*', '?': '[^/]' })[part] ?? escapeRegex(part))
     .join('')
 
+/** Whether [manifest], a package.json or null, declares Prettier. */
+const declaresPrettier = (manifest) => typeof (manifest?.devDependencies?.prettier ?? manifest?.dependencies?.prettier) === 'string'
+
 /**
  * Whether [text], an ignore file in .gitignore's syntax, as Prettier reads .prettierignore
  * (https://prettier.io/docs/ignore), ignores [path], from the file's folder: a pattern matching the
@@ -598,8 +603,7 @@ function mswPresetSteps(read, pkg, root, { file, output }) {
             : null
   // Each folder from the root up to the project's top, as the root reads it, with the copy's path from there.
   const folders = (root ? root.split('/') : []).reduceRight((above, name) => [...above, { up: `${above.at(-1).up}../`, path: `${name}/${above.at(-1).path}` }], [{ up: '', path: MSW_PRESET }])
-  const declares = (manifest) => typeof (manifest?.devDependencies?.prettier ?? manifest?.dependencies?.prettier) === 'string'
-  const prettier = declares(pkg) || folders.slice(1).some(({ up }) => declares(packageJson((name) => read(`${up}${name}`))))
+  const prettier = declaresPrettier(pkg) || folders.slice(1).some(({ up }) => declaresPrettier(packageJson((name) => read(`${up}${name}`))))
   const unignored = prettier && !folders.some(({ up, path }) => ignoresPath(read(`${up}.prettierignore`) ?? '', path))
   return [
     ...(lint ? [lint] : []),
@@ -1238,6 +1242,37 @@ export function withClientLintIgnored(text) {
  * and keeps under .claude/, CLAUDE.md and the CI workflows, whose blocks setup keeps as it writes them.
  */
 const WORKFLOW_FILES = ['.claude/', 'CLAUDE.md', '.github/workflows/skrymer-ai*.yml']
+
+/** For each of the [WORKFLOW_FILES] lines, the files setup writes that it stands for, each of which Prettier must leave alone. */
+const WORKFLOW_FILE_PATHS = {
+  '.claude/': ['.claude/skrymer-ai.config.mjs', '.claude/settings.json', '.claude/skrymer-ai.answers.json', '.claude/skills/shadcn/SKILL.md'],
+  'CLAUDE.md': ['CLAUDE.md'],
+  '.github/workflows/skrymer-ai*.yml': ['.github/workflows/skrymer-ai.yml', '.github/workflows/skrymer-ai.release.yml'],
+}
+
+/**
+ * The step by hand for a root at the project's top, [root] '' or '.', that [read] reads, whose
+ * package.json declares Prettier, while its ignores leave out some of the [WORKFLOW_FILES]: there the
+ * format-on-edit hook's Prettier reaches CLAUDE.md, the CI workflows and .claude/, and reformats
+ * setup's CLAUDE.md block (it pads the markers with blank lines, and rewraps the lines under
+ * `proseWrap: "always"`) into drift that `--check` reports. Prettier reads ./.gitignore and
+ * ./.prettierignore, from the folder it runs in (https://prettier.io/docs/cli#--ignore-path). Either
+ * one ignoring a file is enough, and a `!` line in one doesn't re-include what the other ignores, as
+ * Prettier 3.10.1 shows. A frontend in a folder beside a
+ * backend holds none of them, as the wizard's own lines are for a root at the top alone.
+ */
+function workflowIgnoreSteps(read, root) {
+  if ((root && root !== '.') || !declaresPrettier(packageJson(read))) return []
+  const ignored = (path) => ['.gitignore', '.prettierignore'].some((file) => ignoresPath(read(file) ?? '', path))
+  const missing = WORKFLOW_FILES.filter((line) => !WORKFLOW_FILE_PATHS[line].every(ignored))
+  if (!missing.length) return []
+  return [
+    {
+      path: '.prettierignore',
+      todo: `leaves out ${missing.join(', ')}, which setup keeps as it writes them: add ${missing.length === 1 ? 'it' : 'them'}, each a line, so the format-on-edit hook's Prettier never reformats setup's CLAUDE.md block, its CI workflows or what it keeps under .claude/ into drift that /core:setup --check reports.`,
+    },
+  ]
+}
 
 /**
  * [text], .prettierignore, with the workflow's own files, so neither the wizard's closing format step
