@@ -10,6 +10,8 @@ core looks arbitrary and you are tempted to change it.
 - **Simplify before mutation.** Mutate the shipping code, not a draft.
 - **Mutation before review.** The tests it adds are part of what the review reads. A review that
   ran alongside it would miss a vacuous assertion the sweep just wrote.
+- **The test weakening check after mutation, before the judges.** Simplify edits tests too, so the
+  check reads the tests as the judges will, and its rows are in the pack before any judge returns.
 - **Review, design review and check-adrs side by side.** None edits anything, so running them back
   to back spends the shorter ones' wall-clock for nothing. The cost is that all judge pre-fix
   code, which the re-check on the fixed files pays for.
@@ -28,6 +30,11 @@ within it, design review holds its structure to the principles and the recorded 
 check-adrs holds it to the recorded decisions. The fixed core asks the questions none of
 them does, which is why a project can't turn it off.
 
+- **The test weakening check** asks whether the branch made its own tests easier to pass. The TDD
+  gate judges each test write as it happens, but a deleted test, a skip or a loosened assertion
+  passes every gate and makes the change look delivered, and capable agents do this more often,
+  not less (ADR 0048). A script lists each before the judges, so no judge has to spot it in the
+  diff, and it runs again after the fixes, so a fix can't do it either.
 - **The adversary** asks whether the change should exist at all. Scoped to the premise and the
   choice of fix, it doesn't duplicate the code review.
 - **The acceptance ledger** asks whether it is enough. A change can be sound, clean, well tested

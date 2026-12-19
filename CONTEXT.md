@@ -17,7 +17,7 @@ A `core` hook whose logic is generic and whose data (paths, patterns, rules) com
 Project-specific content (a project's name, domain, paths or rationale) inside skrymer-ai. Caught by the leak check in CI.
 
 **Sign-off**:
-The ordered pass a functionally complete change goes through before it is committed and pushed. Core fixes the order of the gates. A project selects which **gates** run but cannot reorder them, and cannot turn off the parts that keep a run honest: the adversary, the acceptance ledger, the resolutions pass, the conformance check and the retro.
+The ordered pass a functionally complete change goes through before it is committed and pushed. Core fixes the order of the gates. A project selects which **gates** run but cannot reorder them, and cannot turn off the parts that keep a run honest: the test weakening check, the adversary, the acceptance ledger, the resolutions pass, the conformance check and the retro.
 _Avoid_: calling a single gate "the sign-off"; a project config that orders the gates.
 
 **Epic**:
@@ -82,6 +82,10 @@ _Avoid_: committing it; recording a session on the default branch.
 **Workflow event log**:
 The per-issue record of what core's hooks and scripts did, `skrymer-ai/events/<issue>.jsonl` in the repo's common git dir: one JSON line per event (a session start, a gate's decision with its reason and duration, the skills injected, the sign-off's plan, each check's exit, each brief, each judging agent's start and end, each verify command), each with its time, session, issue, branch, emitter and type. Written through `events.mjs`'s `logEvent`, which drops an event it can't write. The schema is ADR 0043's.
 _Avoid_: a hook whose answer depends on the log being written; logging a prompt's text.
+
+**Weakened test**:
+A test that existed on the base and that the branch deleted, renamed with its body gone, skipped, gave fewer assertions, loosened a matcher in, or raised a tolerance in. `test-weakening.mjs` lists each with file:line, by the forms ADR 0048 documents, before the sign-off's judges read the change, and each is a pack row: restored, citing the check's re-run, or justified by the acceptance criterion that changed the behaviour the test pinned.
+_Avoid_: "redundant", "flaky" or "covered elsewhere" as a justification; calling a new test or one moved without change weakened.
 
 **Conformance deviation**:
 A step of a **workflow instance** that did not do what its own skill or agent text says: ran out of core's order or not at all, sent a judge a brief other than the one rendered for it, left a required artifact missing or invalid, wrote a gated file around the gates, or skipped a numbered step or a must of its text. `transcript.mjs conform` finds the mechanical ones, each with its evidence, and the conformance auditor judges the rest. Each is tagged *run-fault* (the run broke the rule: a lesson, with the project's home) or *rule-misfit* (the rule does not fit: an upstream workflow issue). It never blocks a push that passed its gates (ADR 0046).

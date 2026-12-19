@@ -1,6 +1,6 @@
 ---
 name: feature-sign-off
-description: The sign-off a functionally complete change passes before it is committed and pushed. Runs the gates the project config selects (simplify, mutation, code-review, design-review, security, check-adrs, language, verify, with a break-it tester after the walk-through) in core's fixed order, with an adversary, an acceptance ledger, a resolutions pass, a conformance check and a retro in every run, each judgement in a fresh read-only agent. Fixes or justifies everything they find, then commits, pushes and routes the lessons. Use when a change is done and the user says "sign off", "ready to commit", "ready to push", "wrap up this feature", "run the gates", or before opening a PR.
+description: The sign-off a functionally complete change passes before it is committed and pushed. Runs the gates the project config selects (simplify, mutation, code-review, design-review, security, check-adrs, language, verify, with a break-it tester after the walk-through) in core's fixed order, with a test weakening check, an adversary, an acceptance ledger, a resolutions pass, a conformance check and a retro in every run, each judgement in a fresh read-only agent. Fixes or justifies everything they find, then commits, pushes and routes the lessons. Use when a change is done and the user says "sign off", "ready to commit", "ready to push", "wrap up this feature", "run the gates", or before opening a PR.
 ---
 
 # Feature sign-off
@@ -17,8 +17,8 @@ first, so a long run can resume in a fresh session.
 picks which gates run. Without it, every gate whose engine an enabled pack provides runs.
 **Verify is the exception**: with a web stack, it runs in every sign-off whether it is listed or
 not, since a web app's acceptance criteria are walked in a browser (ADR 0016). The plan marks
-it fixed. The **fixed core** runs in every sign-off whatever is selected: the adversary, the acceptance ledger,
-the resolutions pass, the conformance check and the retro. A gate not selected is reported as not selected, never as
+it fixed. The **fixed core** runs in every sign-off whatever is selected: the test weakening
+check, the adversary, the acceptance ledger, the resolutions pass, the conformance check and the retro. A gate not selected is reported as not selected, never as
 passed.
 
 **Every judgement runs in a fresh, read-only agent**, spawned by its core definition
@@ -30,7 +30,8 @@ and send its output exactly as printed, never retyped or added to
 
 Scripts do the bookkeeping, from the project root, where `<scripts>` is `<base>/../../scripts`
 and `<base>` is this skill's base directory: `sign-off.mjs` (the plan and the check),
-`preflight.mjs` (what the gates need, before anything runs), `brief.mjs` (each brief), `transcript.mjs` (what each agent was sent and returned),
+`preflight.mjs` (what the gates need, before anything runs), `test-weakening.mjs` (the existing
+tests the branch weakened), `brief.mjs` (each brief), `transcript.mjs` (what each agent was sent and returned),
 `red-proof.mjs` (the red that pins a fix), `pack-lint.mjs` (the pack's bookkeeping),
 `design-findings.mjs` (the design findings logs) and `report.mjs` (a lesson filed upstream). Never
 retype their steps as shell: scripts do the sign-off's bookkeeping, and agents and the user do
@@ -57,7 +58,8 @@ its judging.
    (`git diff <base> <commit> > diff-<gate>.patch`), never one file rewritten as fixes land; and
    the **resolutions pack**, a Markdown file with two tables. Under `## Sources`,
    `| agent | transcript | findings |`: one row per agent whose findings it carries, with the
-   count it returned, or `survivors <path>` for a mutant triager. A gate's re-run after fixes is
+   count it returned, or `survivors <path>` for a mutant triager, and one for the test weakening
+   check, its saved output in the transcript column and `weakened <path>`, its findings file. A gate's re-run after fixes is
    always rendered with `--label 2`, `3` and on, so its brief and its row read `<gate>-N` and the
    retro can count rounds; relaunching a rejected agent reuses its brief. Under `## Resolutions`,
    `| id | agent | finding | remedy | resolution |`: one row per finding and remedy, a finding
@@ -80,9 +82,17 @@ Run only the selected ones, in this order. Act on what each surfaces before star
    after simplify, and because the tests it adds are reviewed next. Commit the new tests after
    `sign-off.mjs check` passes.
 
-3. **code-review, design-review, security, check-adrs and language, in the judging message.** When language
+3. **code-review, design-review, security, check-adrs and language, in the judging message.**
+   **First, the test weakening check**, in every sign-off: commit, then run the command the plan
+   prints (`node <scripts>/test-weakening.mjs`). It lists, with file:line, each existing test the
+   branch deleted, renamed with its body gone, skipped (a focus elsewhere in its file, or a
+   condition made unconditional, included), gave fewer assertions, loosened a matcher in, or raised
+   a tolerance in, from a documented list of Vitest, Jest, Playwright, node:test, JUnit, AssertJ
+   and kotest forms (ADR 0048). Add its source row, and one pack row per line of its findings
+   file, the finding cell quoting the line with the test's full name, each with its resolution
+   empty, before any judge launches. When language
    is selected, first run `node <scripts>/language.mjs [--epic <file>]` and keep its output whole.
-   Commit, then launch in **one
+   Then launch in **one
    message**, all in the background, every brief pointing at that commit (`git diff <base> <commit>`, `git show <commit>:<path>`), never at
    the working tree:
    - the **code-reviewer** (`core:code-reviewer`), when code-review is selected;
@@ -130,11 +140,17 @@ Run only the selected ones, in this order. Act on what each surfaces before star
      touched, at any later point in the run. A verdict on a changed line no longer stands.
 
 4. **The resolutions pass: does anything approve its own fix?** Always runs. Commit, run
-   `sign-off.mjs check`, then **lint the pack** before anything reads it:
-   `node <scripts>/pack-lint.mjs <pack>`. It fails on an agent's finding with no row, a mutant
+   `sign-off.mjs check`, re-run the test weakening check on that commit with `--label 2` (`3` and
+   on for a later pass), and row every line of its findings file under its own source,
+   `test-weakening-2`, so a fix that weakened a test is caught too. A finding the pack already
+   justified carries the same cell again. Then **lint the pack** before anything reads it:
+   `node <scripts>/pack-lint.mjs <pack> --issue <file>`, the file holding the issue's text (the
+   local issue file, or `gh issue view <n> --comments` saved to the scratchpad). It fails on an agent's finding with no row, a mutant
    triager's rows that don't match its survivors file's line count, a missing transcript, a row
-   with two remedies or none, a FIXED cell that doesn't cite a recorded red, and a REFACTORED cell
-   on a finding that isn't a design reviewer's. Fix the pack and lint it again; a failing pack
+   with two remedies or none, a FIXED cell that doesn't cite a recorded red, a REFACTORED cell
+   on a finding that isn't a design reviewer's, and a test weakening row in another form than its
+   two (below), restored citing no labelled re-run that drops the test, or justified by words the
+   issue doesn't state. Fix the pack and lint it again; a failing pack
    starts no judging. Then **check every judging agent's transcript**:
    `transcript.mjs check <transcript> <agent> [--label <name>]`. It rejects a missing
    transcript, a fork, an agent not launched as its core definition, one that never handed back,
@@ -218,6 +234,14 @@ isn't done.
   and prints the row's resolution, `FIXED: <test> — red <log path>`. A FIXED cell in any other
   form fails the pack lint. A fix of several parts is ablated part by part, one recorded red each,
   and a part whose removal changes nothing is deleted. A test named for a combination first shows its fixture meets each condition.
+- **A weakened test is restored, or justified by the criterion that changed its behaviour.** Each
+  test weakening row reads `RESTORED: <commit> — rerun <log path>`, the commit putting the test
+  back as it was and the labelled re-run (`test-weakening-2.log` and on) whose findings no longer
+  list it, or `JUSTIFIED: "<the criterion, quoted from the issue>" — <why>`, where the criterion,
+  in the issue's words, changed the behaviour the old test pinned. "Redundant", "flaky", "covered elsewhere" or "it was
+  wrong" is no justification: a test that pinned wrong behaviour is changed because a criterion
+  says so, and cites it. A loosening the issue doesn't ask for is restored. The pack lint fails
+  any other cell.
 - **A design finding is fixed by a refactor, which keeps behaviour, so it has no red.** Commit the
   refactor on its own, run the touched tests, save their output, and write
   `REFACTORED: <commit> — check <log path>`. It edits no test's assertion: a refactor that needs
