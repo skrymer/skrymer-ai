@@ -10,7 +10,8 @@
  * in total: how many times the sign-off was entered and re-entered; the active time before the
  * sign-off, in it, in rework after leaving it and in the sign-off re-entered, as `transcript.mjs run
  * --issue` splits it, with rework and re-entered as a share of the time before; and the findings
- * the pack lint logged, by outcome, sent back meaning fixed, refactored or restored. Each sign-off
+ * the pack lint logged, by outcome, sent back meaning fixed, refactored or restored, and other a
+ * dismissal or a change no red pins. Each sign-off
  * runs from a `sign-off-plan` event to the next, and its last `findings` event holds its pack. Then
  * a table of findings by gate, class and step, and each class recorded in more than one issue. An
  * issue with no ledger has its time unavailable, with why, and still counts its findings.
@@ -26,7 +27,7 @@ import { duration, phaseSplit, roundOf } from './transcript.mjs'
 
 const SCRIPT = fileURLToPath(import.meta.url)
 const SENT_BACK = ['fixed', 'refactored', 'restored']
-const KEPT = ['justified', 'claim', 'dismissed']
+const KEPT = ['justified', 'claim', 'other']
 
 function main(projectDir) {
   const common = resolve(projectDir, git(projectDir, 'rev-parse', '--git-common-dir'))
@@ -47,7 +48,7 @@ function main(projectDir) {
   const reentered = splits.filter(({ entries }) => entries > 1)
   out.push(
     '--- in total',
-    `sign-offs re-entered: ${reentered.reduce((n, { entries }) => n + entries - 1, 0)}, in ${reentered.length} of ${plural(issues.length, 'issue')}`,
+    splits.length ? `sign-offs re-entered: ${reentered.reduce((n, { entries }) => n + entries - 1, 0)}, in ${reentered.length} of ${plural(splits.length, 'issue')} with a session ledger` : 'sign-offs re-entered: unavailable: no issue has a session ledger',
     splits.length ? active(['before', 'signing', 'left', 'reentered', 'unavailable'].reduce((sum, key) => ({ ...sum, [key]: splits.reduce((n, split) => n + split[key], 0) }), {})) : 'active: unavailable: no issue has a session ledger',
     outcomes(all)
   )

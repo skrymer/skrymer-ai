@@ -113,11 +113,11 @@ TXT
 # Issues 17 and 29 went round the sign-off for the same class before; core's pack lint logged each.
 events=.git/skrymer-ai/events
 mkdir -p "$events"
-finding() { printf '{"id":"%s","agent":"%s","class":"security","step":"lint","outcome":"fixed"}' "$1" "$2"; }
+finding() { printf '{"id":"%s","agent":"%s","class":"security","step":"lint","outcome":"%s"}' "$1" "$2" "${3:-fixed}"; }
 log() { # issue day rows
   printf '{"at":"2026-%s:00:00.000Z","session":null,"issue":"%s","branch":"%s-orders","by":"sign-off","type":"sign-off-plan","gates":["code-review"]}\n' "$2T10" "$1" "$1"
   printf '{"at":"2026-%s:30:00.000Z","session":null,"issue":"%s","branch":"%s-orders","by":"pack-lint","type":"findings","rows":[%s]}\n' "$2T10" "$1" "$1" "$3"
 }
 log 17 11-02 "$(finding CR-1 code-reviewer)" > "$events/17.jsonl"
 log 29 11-20 "$(finding CR-1 code-reviewer),$(finding CR2-1 code-reviewer-2)" > "$events/29.jsonl"
-log 42 12-14 "$(finding CR-1 code-reviewer),$(finding CR-2 code-reviewer),{\"id\":\"CR-3\",\"agent\":\"code-reviewer\",\"class\":\"naming-docs\",\"step\":\"own-review\",\"outcome\":\"fixed\"},$(finding CR2-1 code-reviewer-2)" > "$events/42.jsonl"
+log 42 12-14 "$(finding CR-1 code-reviewer other),$(finding CR-2 code-reviewer other),{\"id\":\"CR-3\",\"agent\":\"code-reviewer\",\"class\":\"naming-docs\",\"step\":\"own-review\",\"outcome\":\"other\"},$(finding CR2-1 code-reviewer-2 other)" > "$events/42.jsonl"

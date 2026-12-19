@@ -53,7 +53,7 @@ const ONCE = {
   ],
   events: [
     ['10:00:30', 'sign-off-plan', { gates: ['code-review'] }],
-    ['10:04:00', 'findings', { rows: [row('CR-1', 'code-reviewer', 'edge-case', 'test', 'fixed'), row('CR-2', 'code-reviewer', 'design', 'own-review', 'dismissed')] }],
+    ['10:04:00', 'findings', { rows: [row('CR-1', 'code-reviewer', 'edge-case', 'test', 'fixed'), row('CR-2', 'code-reviewer', 'design', 'own-review', 'other')] }],
   ],
 }
 
@@ -109,7 +109,7 @@ test('an issue signed off once reports no re-entry, its time before and in the s
     '--- issue 12\n' +
       'sign-off: entered once, re-entered 0 times\n' +
       'active: before the sign-off 10m 0s, the sign-off 5m 0s, rework 0s, re-entered 0s; rework and re-entered 0% of before\n' +
-      'findings: 2, sent back 1 (fixed 1), dismissed 1\n'
+      'findings: 2, sent back 1 (fixed 1), other 1\n'
   )
 })
 
@@ -148,9 +148,9 @@ test('across issues the report totals the rework, tables findings by gate, class
   assert.equal(
     section(stdout, 'in total'),
     '--- in total\n' +
-      'sign-offs re-entered: 1, in 1 of 2 issues\n' +
+      'sign-offs re-entered: 1, in 1 of 2 issues with a session ledger\n' +
       'active: before the sign-off 30m 0s, the sign-off 9m 0s, rework 6m 0s, re-entered 3m 0s; rework and re-entered 30% of before\n' +
-      'findings: 5, sent back 4 (fixed 4), dismissed 1\n'
+      'findings: 5, sent back 4 (fixed 4), other 1\n'
   )
   assert.equal(
     section(stdout, 'findings by gate, class and step'),
@@ -165,7 +165,7 @@ test('across issues the report totals the rework, tables findings by gate, class
   assert.equal(section(stdout, 'recurring across issues'), '--- recurring across issues\nedge-case: 2 findings in issues 12, 42; by code-reviewer 2; catchable at test 2\n')
 })
 
-test('an issue with no session ledger still reports its findings, and its time as unavailable with why, and a project with no record says so', () => {
+test('an issue with no session ledger still reports its findings, its time and re-entries as unavailable with why, and a project with no record says so', () => {
   // Given one project whose issue logged findings but kept no ledger, and one with nothing recorded
   const dir = gitProject({ 'README.md': 'cart\n' })
   mkdirSync(join(dir, '.git', 'skrymer-ai', 'events'), { recursive: true })
@@ -184,6 +184,10 @@ test('an issue with no session ledger still reports its findings, and its time a
       'sign-off: unavailable: no session ledger\n' +
       `active: unavailable: no session ledger at ${join(dir, '.git', 'skrymer-ai', 'sessions', '7.tsv')}\n` +
       'findings: 1, sent back 0, justified 1\n'
+  )
+  assert.equal(
+    section(partial.stdout, 'in total'),
+    '--- in total\nsign-offs re-entered: unavailable: no issue has a session ledger\nactive: unavailable: no issue has a session ledger\nfindings: 1, sent back 0, justified 1\n'
   )
   assert.equal(section(partial.stdout, 'recurring across issues'), '--- recurring across issues\nnone: no finding class was recorded in more than one issue\n')
   assert.deepEqual([none.status, none.stdout], [0, `--- rework across 0 issues\nnothing recorded: no session ledger or event log under ${join(empty, '.git', 'skrymer-ai')}. Core's hooks record an issue only on a branch whose name starts with its number.\n`])

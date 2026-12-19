@@ -18,17 +18,26 @@ This ADR settles how each finding is recorded and classed. Changing the build's 
 - **The pack lint records the findings.** It already runs on every resolutions pass, so recording costs the conductor no command (0043's rule). On a clean lint it logs a `findings` event: each row's `id`, `agent` (with its round label, `code-reviewer-2`), `class`, `step` and `outcome`. The outcome comes from the resolution's first word: fixed, refactored, restored, justified or claim. Any other cell is `other`, a dismissal or a change no red pins, such as a doc comment corrected, since the cell's free text can't tell the two apart. It never logs a finding's text, as the test weakening event never does. A re-lint logs the pack again, and a reader takes the last `findings` event of a sign-off. A failing lint logs nothing.
 - **The brief renderer no longer imports the pack lint.** It took only the design findings logs' path from `design-findings.mjs`, which imports `pack-lint.mjs`. So every change to the pack's bookkeeping changed the calibrated judges' fingerprint ([0050](0050-the-judging-agents-are-calibrated-on-seeded-defects-and-clean-changes-with-catch-and-clean-pass-rates-apart.md)) without changing anything a judge is sent. The path now has its own module.
 
+- **A report reads them across issues.** `rework.mjs` reads every issue with a session ledger or an event log in the repo's common git dir. It prints, per issue and in total:
+  - the sign-off's entries and re-entries;
+  - the active time before the sign-off, in it, in rework and in the sign-off re-entered, split as `transcript.mjs run --issue` splits it, through the same `phaseSplit`, with rework and re-entered as a share of the time before;
+  - the findings by outcome, where sent back means fixed, refactored or restored, and each gate's highest round.
+
+  Then it prints a table of findings by gate × class × step and each class recorded in more than one issue. Each sign-off runs from one `sign-off-plan` event to the next, and its last `findings` event is its pack. An issue with no ledger still counts its findings, with its time unavailable. It is a sibling script rather than a `transcript.mjs` mode, since it reads every issue's records where `transcript.mjs` reads one instance, and it imports the phase split rather than repeating it.
+- **The retro miner reads the report.** The sign-off's retro step saves it and sends it as the brief's `rework` slot. A lesson or cut the miner proposes about rework cites its counts across issues, and a class recorded in one issue stays that run's finding, never a rule.
+
 ## Options weighed
 
 - **The judges class their own findings,** in their report format. Every judge's text would change. The three calibrated judges would need a suite rerun, and their catch rates could move for a reason unrelated to catching. The judge also doesn't know the fix, and ODC classes by the fix.
 - **The retro miner classes them afterwards.** It is read-only, so its classes would live only in its report. Counts across issues would then need its prose parsed, and two retros could class the same finding differently.
 - **Derive the step from the class with a fixed map.** That is deterministic, but it adds nothing the class doesn't already say, and it can't express one class escaping from two steps.
 - **The resolutions agent records them, or a SubagentStop hook parses a judge's saved report.** Neither has the class: the report holds findings, not what the fix changed. A hook would also tie the record to each judge's report format.
+- **A `transcript.mjs run --rework` mode.** `transcript.mjs` already holds seven modes in 750 lines, each about one transcript, one run or one instance. A report across every issue is a different reader, and a sibling script keeps each file to one job.
 - **A coarser list of about six classes, or ODC's types verbatim.** Six classes would merge a logic error with a missing criterion, which are caught at different steps. ODC verbatim would hide the evolvability findings that make up most of a review's output, and has no class for the tests the gates find.
 
 ## Consequences
 
 - The class and step are the author's judgement and could be biased towards the step it skipped least. They are counts for spotting patterns, not verdicts, so the retro miner can challenge them from the evidence, and the resolutions agent is told not to judge them.
 - Findings are recorded only from the release that adds the columns, and only on a branch that names an issue (0043). Earlier sign-offs read as unrecorded.
-- `transcript.mjs` counts a `findings` event under "other events" until a reader for it lands. The report across issues reads it.
+- `transcript.mjs`'s instance summary counts a `findings` event under "other events". `rework.mjs` is its reader.
 - The class list grows by addition only. A class split later keeps its old word for the old rows.
