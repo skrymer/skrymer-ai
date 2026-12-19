@@ -44,6 +44,9 @@
  * them. Each root whose pack gives a `formatCheck` then runs it in the root, so every file there, the
  * scaffolders' and setup's too, is as the project's own formatter config gives it: one off it fails
  * the job, as the format-on-edit hook would rewrite the whole file on an agent's first edit of it.
+ * A scaffold file's `variants` (`[{ "mcp": "no" }]`) name other answers, each changing some of its
+ * own: the starters the plan writes for each are checked in the same roots the same way, in a folder
+ * of their own removed after, so an answer CI never scaffolds can't leave a starter off the format.
  *
  * Under CI (`CI` set), each pack's own CI `run` steps go first in its root, through the root's
  * toolchain as setup's workflow runs them, such as Playwright's browser install with its system
@@ -483,9 +486,12 @@ export async function walkApp(walk, projectDir, stacks) {
  * or its `formatCheck`: each starter the root holds must be as the wizard's plan for [answers] writes
  * it, so no later step, such as the closing format step, rewrote it and setup reads it as untouched
  * (ADR 0047); the starters' `check` commands run on those, and the `formatCheck` commands in the
- * root, each through the root's toolchain. The annotations of what failed.
+ * root, each through the root's toolchain. Then, for each of [variants], answers that change some of
+ * [answers], the starters the plan writes in the root for those answers are written into a folder of
+ * their own there, VARIANT_DIR, so the root's configs apply, and checked the same way, the
+ * `formatCheck` given that folder for `.`, the folder removed after. The annotations of what failed.
  */
-async function checkFormat(config, projectDir, answers) {
+async function checkFormat(config, projectDir, answers, variants = []) {
   const { stacks } = answers
   let planned
   for (const { pack, root } of config.check) {
@@ -517,8 +523,52 @@ async function checkFormat(config, projectDir, answers) {
       process.stdout.write(`\n▶ ${where}: ${command.join(' ')}\n`)
       if ((await run(command, join(projectDir, root))).status !== 0) return [annotation(stacks, `${where}, its format`, `${command.join(' ')} failed`)]
     }
+    for (const variant of files.length ? variants : []) {
+      const failed = await checkVariant({ fragment, root, where, toolchain, projectDir, answers: { ...answers, ...variant }, label: JSON.stringify(variant) })
+      if (failed) return [annotation(stacks, `${where}, its starters for ${JSON.stringify(variant)}`, failed)]
+    }
   }
   return []
+}
+
+/** The folder in a root that another answer's starters are written into to be checked, removed after. */
+const VARIANT_DIR = 'skrymer-ai-variant'
+
+/**
+ * Checks the starters the wizard's plan writes in [root] for [answers], another answer than the
+ * scaffold's, as [fragment]'s `starters.check` and `formatCheck` check a fresh root's: written into
+ * VARIANT_DIR in the root in [projectDir], so the root's own configs and tools apply, then removed.
+ * An answer CI never scaffolds can't drift off the format unseen, as a part it leaves out may leave a
+ * starter that is formatted as stored unformatted (#373). Why it failed, or undefined when it passed.
+ */
+async function checkVariant({ fragment, root, where, toolchain, projectDir, answers, label }) {
+  let planned
+  try {
+    planned = await releaseStarters(PLUGIN_ROOT, answers)
+  } catch (error) {
+    if (!(error instanceof StarterError)) throw error
+    return `the wizard's plan for those answers failed: ${error.message}`
+  }
+  const dir = join(projectDir, root, VARIANT_DIR)
+  const written = fragment.starters.files.filter((path) => planned.has(posix.join(root, path))).map((path) => posix.join(VARIANT_DIR, path))
+  if (!written.length) return `the wizard's plan for those answers writes none of the starters in ${root || '.'}`
+  try {
+    for (const path of written) {
+      mkdirSync(dirname(join(projectDir, root, path)), { recursive: true })
+      writeFileSync(join(projectDir, root, path), planned.get(posix.join(root, path.slice(VARIANT_DIR.length + 1))))
+    }
+    for (const command of (fragment.starters.check ?? []).map(toolchain)) {
+      process.stdout.write(`\n▶ ${where}, for ${label}: ${[...command, ...written].join(' ')}\n`)
+      if ((await run([...command, ...written], join(projectDir, root))).status !== 0) return `${command.join(' ')} failed on the starter files`
+    }
+    for (const command of (fragment.formatCheck ?? []).map((words) => toolchain(words.map((word) => (word === '.' ? VARIANT_DIR : word))))) {
+      process.stdout.write(`\n▶ ${where}, for ${label}: ${command.join(' ')}\n`)
+      if ((await run(command, join(projectDir, root))).status !== 0) return `${command.join(' ')} failed on the starter files`
+    }
+    return undefined
+  } finally {
+    rmSync(dir, { recursive: true, force: true })
+  }
 }
 
 /** setup's check in [projectDir]: the annotations of what it reports beyond what the wizard leaves to do. */
@@ -530,7 +580,7 @@ async function setupCheck(projectDir, stacks) {
 
 /** Scaffolds what [scaffoldFile] describes in [projectDir] and checks it; returns the annotations of what failed, empty when all passed. */
 export async function checkScaffold(scaffoldFile, projectDir) {
-  const { answers, checks = [], migration, endpoint, walk } = JSON.parse(readFileSync(scaffoldFile, 'utf8'))
+  const { answers, checks = [], migration, endpoint, walk, variants = [] } = JSON.parse(readFileSync(scaffoldFile, 'utf8'))
   const { stacks } = answers
   const scratch = mkdtempSync(join(tmpdir(), 'skrymer-ai-scaffold-'))
   const answersFile = join(scratch, 'answers.json')
@@ -549,7 +599,7 @@ export async function checkScaffold(scaffoldFile, projectDir) {
   const ran = new Set(config.check.map(({ pack }) => pack))
   const missing = checks.filter((pack) => !ran.has(pack))
   if (missing.length) return [annotation(stacks, 'the config', `no check runs for ${missing.join(', ')}`)]
-  const unformatted = await checkFormat(config, projectDir, answers)
+  const unformatted = await checkFormat(config, projectDir, answers, variants)
   if (unformatted.length) return unformatted
   for (const { pack, root, run: commands, own } of config.check) {
     const where = `${pack} in ${root || '.'}`

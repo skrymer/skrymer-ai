@@ -102,6 +102,7 @@ protocol.registerSchemesAsPrivileged([
 
 /** How many of the backend's last log lines the failure page shows. */
 const TAIL_LINES = 60
+
 /** The splash, main and failure windows, and the API key window, which closes with the main one. */
 const windows = new Windows<BrowserWindow>()
 /** The key the API key window showed, which Copy copies and closing the window forgets. */
@@ -1435,6 +1436,7 @@ afterEach(() => {
 describe("the backend's process", () => {
   it("runs the jar on the port and the loopback address, its data in the folder given", () => {
     // Given a jar, a port and a data folder
+
     // When the Java arguments are worked out
     const args = javaArgs({
       jar: "/opt/app.jar",
@@ -2785,13 +2787,7 @@ export const jlinkArgs = (modules: string[], output: string) => [
 SCAFFOLD_EOF
 cat > desktop/scripts/bundle.ts <<'SCAFFOLD_EOF'
 import { spawnSync } from "node:child_process"
-import {
-  copyFileSync,
-  cpSync,
-  mkdirSync,
-  readdirSync,
-  rmSync,
-} from "node:fs"
+import { copyFileSync, cpSync, mkdirSync, readdirSync, rmSync } from "node:fs"
 import { join } from "node:path"
 import { bootJarIn } from "../src/main/settings.ts"
 import { run } from "./run.ts"
@@ -3391,6 +3387,7 @@ extraResources:
       - runtime/**
       - backend/**
       - frontend/**
+
 # Trains the backend's AOT cache inside the packed app, on the bundled runtime, and checks it.
 afterPack: ./scripts/after-pack.ts
 

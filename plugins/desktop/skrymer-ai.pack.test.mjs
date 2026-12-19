@@ -41,6 +41,11 @@ function planned(answers) {
   }
 }
 
+let everyPlan
+/** The plan for each MCP and database answer, made once: `answers` naming them, and its `steps`. */
+const everyAnswer = () =>
+  (everyPlan ??= ['yes', 'no'].flatMap((mcp) => ['sqlite', 'embedded-postgres'].map((database) => ({ answers: `${mcp} ${database}`, steps: planned(desktop({ mcp, database })) }))))
+
 test('the suggested port is the same for the same name, within the range, and differs between names', () => {
   // Given two names, one asked twice
 
@@ -129,15 +134,71 @@ test('a desktop app builds the SPA proxying to the loopback port, the backend on
   assert.match(dev, new RegExp(`^app\\.local-api\\.shell-token=${DEV_SHELL_TOKEN}$`, 'm'))
   assert.notEqual(DEV_SHELL_TOKEN, DEV_UI_TOKEN)
   assert.match(dev, /^app\.local-api\.allowed-origins=app:\/\/app,http:\/\/localhost:5173$/m)
-  // And the shell's files go in desktop/, the port in its own module, before its install
+  // And the shell's files go in desktop/, the port in its own module, before its install, the last of its steps before setup's
   const shell = steps.filter(({ root }) => root === 'desktop')
   assert.equal(shell.find(({ write }) => write === 'src/main/port.ts').content(), "// The backend's loopback port, as the wizard was answered; DESKTOP_BACKEND_PORT overrides it.\nexport const BACKEND_PORT = 47123\n")
   assert.ok(shell.some(({ write }) => write === 'electron.vite.config.ts'))
-  assert.deepEqual(shell.at(-1).run, ['pnpm', 'install'])
-  // And the shell's files, the SPA's and the backend's all come before the workflow's setup, and after it only the backend's run writing its OpenAPI document, once setup's files are there, then the SPA's generating its client from it and formatting itself
+  assert.deepEqual(shell.filter(({ hint }) => !hint).at(-1).run, ['pnpm', 'install'])
+  // And the shell's files, the SPA's and the backend's all come before the workflow's setup, and after it only the backend's run writing its OpenAPI document, once setup's files are there, then the SPA's generating its client from it and formatting itself, then the shell formatting itself
   const setup = steps.findIndex(({ name }) => name === 'Set up the workflow')
   assert.ok(steps.slice(0, setup).findLastIndex(({ root }) => root === 'desktop') > steps.slice(0, setup).findLastIndex(({ root }) => root === 'backend'))
-  assert.deepEqual(steps.slice(setup).filter(({ root }) => root).map(({ root, run }) => [root, run?.join(' ')]), [['backend', './gradlew --quiet test --tests *.OpenApiDocumentTest'], ['frontend', 'pnpm generate:api'], ['frontend', 'pnpm exec prettier --write --log-level warn .']])
+  assert.deepEqual(steps.slice(setup).filter(({ root }) => root).map(({ root, run }) => [root, run?.join(' ')]), [['backend', './gradlew --quiet test --tests *.OpenApiDocumentTest'], ['frontend', 'pnpm generate:api'], ['frontend', 'pnpm exec prettier --write --log-level warn .'], ['desktop', 'pnpm exec prettier --write --log-level warn .']])
+})
+
+test('the scaffold check holds the whole shell to Prettier, its starters to ESLint, and names every file a step writes there, for every answer', () => {
+  // Given the desktop pack, and the wizard's plan for each MCP and database answer
+  const plans = everyAnswer().map(({ steps }) => steps)
+
+  // When its starters and its format check are read
+  const { files, check } = pack.starters
+
+  // Then Prettier checks the whole shell, ESLint the starters with no warning, and every file a step writes in the shell is a starter
+  assert.deepEqual(pack.formatCheck, [['pnpm', 'exec', 'prettier', '--check', '.']])
+  assert.deepEqual(check, [['pnpm', 'exec', 'eslint', '--max-warnings', '0', '--no-warn-ignored']])
+  const written = new Set(plans.flatMap((steps) => Object.keys(shellOf(steps))))
+  assert.deepEqual([...written].filter((path) => !files.includes(path)), [])
+})
+
+test('the shell\'s author is the same wherever the plan runs, so the scaffold check\'s plan writes the package.json the wizard did', () => {
+  // Given a global git identity, and a repository whose own config names another, as a checkout the scaffold check runs from may
+  const dir = tempDir('desktop-author-')
+  writeFileSync(join(dir, 'global'), '[user]\n\tname = Global Name\n\temail = global@example.com\n')
+  const repo = join(dir, 'repo')
+  mkdirSync(repo)
+  const env = { ...process.env, GIT_CONFIG_GLOBAL: join(dir, 'global'), GIT_CONFIG_NOSYSTEM: '1' }
+  for (const name of ['GIT_AUTHOR_NAME', 'GIT_AUTHOR_EMAIL', 'EMAIL']) delete env[name]
+  spawnSync('git', ['init', '--quiet'], { cwd: repo, env })
+  spawnSync('git', ['config', 'user.name', 'Local Name'], { cwd: repo, env })
+  const authorIn = (cwd) => spawnSync('node', ['--input-type=module', '-e', `import { gitAuthor } from ${JSON.stringify(join(import.meta.dirname, 'skrymer-ai.pack.mjs'))}; console.log(JSON.stringify(gitAuthor()))`], { cwd, env, encoding: 'utf8' }).stdout.trim()
+
+  // When the author is read from inside that repository and from the folder beside it
+  const [inside, beside] = [repo, dir].map(authorIn)
+
+  // Then both read the global identity, never the repository's own
+  assert.equal(inside, JSON.stringify({ name: 'Global Name', email: 'global@example.com' }))
+  assert.equal(beside, inside)
+})
+
+test('the wizard formats the shell with its own Prettier config as its last step there, once setup has applied', () => {
+  // Given the desktop stack's answers
+  const answers = { name: 'shop', port: '47123', mcp: 'yes', database: 'sqlite' }
+
+  // When its settled steps are read
+  const settled = pack.create.settled(answers)
+
+  // Then the one step writes the whole shell in the format, through the shell's own Prettier
+  assert.deepEqual(settled, [{ name: 'Format the shell with its own Prettier config', root: 'desktop', run: ['pnpm', 'exec', 'prettier', '--write', '--log-level', 'warn', '.'] }])
+})
+
+test('every file the wizard writes for a desktop app ends in a newline, whichever parts its answers leave out', () => {
+  // Given the wizard's plan for each MCP and database answer
+  const plans = everyAnswer()
+
+  // When each file a step writes is read
+  const unended = plans.flatMap(({ answers, steps }) => steps.filter(({ write }) => write).filter(({ content }) => !content().endsWith('\n')).map(({ root, write }) => `${answers}: ${root}/${write}`))
+
+  // Then none lacks its final newline (#336)
+  assert.deepEqual(unended, [])
 })
 
 test('the wizard asks whether to serve MCP, yes first, naming what it costs at startup, and an answers file must say', () => {
@@ -184,7 +245,7 @@ test('a desktop app serving no MCP keeps its REST example, with no MCP in the ba
   const backend = steps.filter(({ root }) => root === 'backend')
   assert.deepEqual(backend.filter(({ name }) => /MCP/.test(name)).map(({ name }) => name), [])
   assert.ok(backend.some(({ write }) => write?.endsWith('greeting/api/GreetingController.kt')))
-  // And the shell has no MCP helpers for its e2e tests, and its files never name MCP, nor keep a blank line where its part was
+  // And the shell has no MCP helpers for its e2e tests, and its files never name MCP, nor leave two blank lines where its part was
   const shell = shellOf(steps)
   assert.equal(shell['e2e/support/mcp.ts'], undefined)
   for (const [path, text] of Object.entries(shell)) {
@@ -797,9 +858,6 @@ const EVAL_APP = { name: 'desk', group: 'com.initech' }
 /** The folder the evals' backend code sits in, under src/main/kotlin or src/test/kotlin: the package the wizard derives from EVAL_APP. */
 const EVAL_PACKAGE_DIR = `${EVAL_APP.group}.${EVAL_APP.name}`.replaceAll('.', '/')
 
-/** The files the wizard writes without a final newline, which a heredoc can't copy (#336): taken as ending with one, till that is fixed. */
-const NO_FINAL_NEWLINE = ['desktop/scripts/bundle.ts']
-
 /** The roots the evals copy from the wizard's plan: the shell, and the backend the kotlin-spring pack writes. */
 const COPIED_ROOTS = ['desktop', 'backend']
 
@@ -837,9 +895,6 @@ function wizardPlans({ name, group, port }) {
   }
   return plansMade.get(key)
 }
-
-/** [content] as a heredoc copies it of the [file] the wizard writes: with its final newline, which only #336's files lack. */
-const asCopied = (file, content) => (NO_FINAL_NEWLINE.includes(file) && !content.endsWith('\n') ? `${content}\n` : content)
 
 /**
  * The version of the versioned Flyway migration at [file], as Flyway compares it: its parts split at
@@ -911,7 +966,7 @@ function scaffoldDrift(text) {
     if (name !== undefined && name !== EVAL_APP.name) problems.push(`${PACKAGE_JSON} names the app ${name}, but the wizard names it ${EVAL_APP.name}, whose package is ${EVAL_APP.group}.${EVAL_APP.name}`)
   }
   const [closest] = plans
-    .map(({ answers, files }) => ({ answers, differ: compared.filter(({ file, body }) => !files.has(file) || asCopied(file, files.get(file)) !== body).map(({ file }) => file) }))
+    .map(({ answers, files }) => ({ answers, differ: compared.filter(({ file, body }) => !files.has(file) || files.get(file) !== body).map(({ file }) => file) }))
     .sort((a, b) => a.differ.length - b.differ.length)
   if (closest.differ.length > 0) problems.push(`no answers write every copy; the closest, ${closest.answers}, differs in ${closest.differ.join(', ')}`)
   return problems
@@ -998,15 +1053,4 @@ test('the eval copies\' check refuses a shell named for another app, and a file 
   assert.match(otherShell.join('\n'), /desktop\/package\.json names the app initech, but the wizard names it desk/)
   assert.deepEqual(ownShell, [])
   assert.match(printedDrift.join('\n'), /backend\/src\/main\/kotlin\/com\/initech\/desk\/localapi\/Caller\.kt is written other than by a heredoc/)
-})
-
-test('the eval copies\' check forgives a missing final newline only in the files #336 names', () => {
-  // Given a file #336 names and another, each as the wizard might write it without its final newline
-
-  // When each is taken as a heredoc copies it
-  const [named, other] = ['desktop/scripts/bundle.ts', 'desktop/src/main/token.ts'].map((file) => asCopied(file, 'last line'))
-
-  // Then only #336's file gains the newline, so any other file missing it differs from its copy
-  assert.equal(named, 'last line\n')
-  assert.equal(other, 'last line')
 })

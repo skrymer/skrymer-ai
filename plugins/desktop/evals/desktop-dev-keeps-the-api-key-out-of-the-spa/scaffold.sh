@@ -102,6 +102,7 @@ protocol.registerSchemesAsPrivileged([
 
 /** How many of the backend's last log lines the failure page shows. */
 const TAIL_LINES = 60
+
 /** The splash, main and failure windows, and the API key window, which closes with the main one. */
 const windows = new Windows<BrowserWindow>()
 /** The key the API key window showed, which Copy copies and closing the window forgets. */

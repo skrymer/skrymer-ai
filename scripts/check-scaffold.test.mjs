@@ -14,17 +14,17 @@ const PLUGIN_ROOT = fileURLToPath(new URL('../plugins/core', import.meta.url))
 /**
  * Runs the script on answers naming [stacks], expecting [checks], with [wizard], a shell script
  * standing in for skrymer-ai, under CI when [ci], adding [migration] and [endpoint] when given, with [setup],
- * a module standing in for setup.mjs, when given, and [bin], a folder of stand-in commands, first on the PATH
+ * a module standing in for setup.mjs, when given, [variants], the other answers whose starters are checked too, when given, and [bin], a folder of stand-in commands, first on the PATH
  * when given, else one whose pnpm passes Prettier's and ESLint's checks, which the fake roots have no
  * install to run; the answers carry what each stack's questions ask, as the plan the check compares the
  * starters with needs them, unless [asked] gives others. The result carries the project's folder.
  */
-function checkWith(stacks, wizard, checks = [], { ci = false, migration, endpoint, setup, bin, asked = Object.assign({}, ...stacks.map((stack) => ASKED[stack])) } = {}) {
+function checkWith(stacks, wizard, checks = [], { ci = false, migration, endpoint, variants, setup, bin, asked = Object.assign({}, ...stacks.map((stack) => ASKED[stack])) } = {}) {
   const dir = tempDir('check-scaffold-')
   const fake = join(dir, 'wizard')
   writeFileSync(fake, `#!/bin/sh\n${wizard}\n`)
   chmodSync(fake, 0o755)
-  writeFileSync(join(dir, 'a.json'), JSON.stringify({ answers: { name: 'shop', stacks, ...asked }, checks, ...(migration && { migration }), ...(endpoint && { endpoint }) }))
+  writeFileSync(join(dir, 'a.json'), JSON.stringify({ answers: { name: 'shop', stacks, ...asked }, checks, ...(migration && { migration }), ...(endpoint && { endpoint }), ...(variants && { variants }) }))
   const project = join(dir, 'project')
   spawnSync('mkdir', [project])
   // No global or system git config, as on a runner that set no identity.
@@ -189,9 +189,9 @@ test('the image builds are the ones the project’s workflow runs, each in its j
 })
 
 test('under CI, a pack\'s run steps after its check run once its checks pass, the annotation naming the one that failed', () => {
-  // Given a wizard leaving a desktop shell whose checks pass, though it has no script to build the installers its steps after the check run
+  // Given a wizard leaving a desktop shell whose checks pass, though it has no script to build the installers its steps after the check run, nor any starter to compare with the plan
   const config = `export default { stacks: { desktop: { roots: ['app'], check: [['true']] } } }`
-  const wizard = `mkdir -p .claude app && echo '{"name":"shop"}' > app/package.json && echo "${config}" > .claude/skrymer-ai.config.mjs`
+  const wizard = `mkdir -p .claude app && touch app/pnpm-lock.yaml && echo "${config}" > .claude/skrymer-ai.config.mjs`
 
   // When the desktop stack is checked under CI, and without
   const [ci, local] = [true, false].map((under) => checkWith(['desktop'], wizard, [], { ci: under }))
@@ -207,18 +207,21 @@ const SETUP_CLEAN = 'process.exitCode = 0\n'
 
 /**
  * A folder holding a pnpm standing in for Prettier and ESLint: it logs each call, fails on a file it
- * is given that holds OFF, as a formatter does, or isn't there, and, given `.`, on any file under the
- * folder it runs in holding OFF, printing each.
+ * is given that holds [off], OFF unless given, as a formatter does, or isn't there, and, given `.` or
+ * another folder, on any file under it holding [off], printing each.
  */
-function formatterBin() {
+function formatterBin(off = 'OFF') {
   const bin = tempDir('check-scaffold-bin-')
   const log = join(bin, 'calls')
+  const marker = `'${off.replaceAll("'", "'\\''")}'`
   const script = `#!/bin/sh
 echo "$*" >> ${JSON.stringify(log)}
 for a; do
   case "$a" in
-    .) found=$(grep -rl --exclude-dir=.claude OFF . | sed 's|^\\./||'); [ -z "$found" ] || { echo "$found"; exit 1; };;
-    */*|*.ts|*.json) [ -e "$a" ] || exit 2; if grep -q OFF "$a"; then echo "$a"; exit 1; fi;;
+    .) found=$(grep -rlF --exclude-dir=.claude -- ${marker} . | sed 's|^\\./||'); [ -z "$found" ] || { echo "$found"; exit 1; };;
+    */*|*.ts|*.json) [ -e "$a" ] || exit 2; if grep -qF -- ${marker} "$a"; then echo "$a"; exit 1; fi;;
+    -*|exec|prettier|eslint|0) ;;
+    *) if [ -d "$a" ]; then found=$(grep -rlF -- ${marker} "$a"); [ -z "$found" ] || { echo "$found"; exit 1; }; fi;;
   esac
 done
 `
@@ -324,6 +327,52 @@ test('starters as the plan writes them pass, ESLint checking just them and Prett
   // Then it passes, ESLint with no warning on the two starters, then Prettier on the whole root
   assert.equal(result.status, 0, result.stdout)
   assert.deepEqual(calls(), ['exec eslint --max-warnings 0 --no-warn-ignored vite.config.ts e2e/home.spec.ts', 'exec prettier --check .'])
+})
+
+/** A wizard leaving a desktop shell in desktop/ that holds no starter, so only its whole-root format and its other answers' starters are checked. */
+const desktopWizard = () => {
+  const config = `export default { stacks: { desktop: { roots: ['desktop'], check: [['true']] } } }`
+  return `mkdir -p .claude desktop && touch desktop/pnpm-lock.yaml && echo "${config}" > .claude/skrymer-ai.config.mjs`
+}
+
+test('the starters of the answers a scaffold names besides its own are held to the root\'s ESLint and Prettier too, so an answer CI never builds can\'t drift', async () => {
+  // Given a desktop scaffold on SQLite that names the answer on PostgreSQL too, and a linter finding a line only the shell on PostgreSQL holds
+  const [sqlite, postgres] = await Promise.all(['sqlite', 'embedded-postgres'].map((database) => releaseStarters(PLUGIN_ROOT, { name: 'shop', stacks: ['desktop'], ...ASKED.desktop, database })))
+  const only = postgres.get('desktop/scripts/bundle.ts').split('\n').find((line) => line.trim().length > 8 && !sqlite.get('desktop/scripts/bundle.ts').includes(line))
+  assert.ok(only, 'no line only the shell on PostgreSQL holds')
+  const { bin, calls } = formatterBin(only)
+
+  // When the scaffold is checked
+  const result = checkWith(['desktop'], desktopWizard(), [], { setup: SETUP_CLEAN, bin, variants: [{ database: 'embedded-postgres' }] })
+
+  // Then the job fails at that answer's starters, naming the answer, the command and a file holding that line, after the shell's own format passed
+  assert.equal(result.status, 1, result.stdout)
+  assert.match(result.stdout, /^::error title=desktop: desktop in desktop, its starters for \{"database":"embedded-postgres"\}::pnpm exec eslint --max-warnings 0 --no-warn-ignored failed on the starter files$/m)
+  assert.match(result.stdout, /^skrymer-ai-variant\/scripts\/[\w-]+\.ts$/m)
+  assert.equal(calls()[0], 'exec prettier --check .')
+  assert.ok(!existsSync(join(result.project, 'desktop', 'skrymer-ai-variant')))
+})
+
+test('the other answers\' starters that pass leave nothing behind in the root, and a scaffold naming none checks only its own', () => {
+  // Given a desktop scaffold naming the answer without MCP, and one naming none
+  const named = formatterBin()
+  const none = formatterBin()
+
+  // When each is checked
+  const [namedResult, noneResult] = [
+    checkWith(['desktop'], desktopWizard(), [], { setup: SETUP_CLEAN, bin: named.bin, variants: [{ mcp: 'no' }] }),
+    checkWith(['desktop'], desktopWizard(), [], { setup: SETUP_CLEAN, bin: none.bin }),
+  ]
+
+  // Then the named answer's starters are linted, then formatted, in a folder of their own, removed after; the other scaffold runs only the root's own format check
+  assert.equal(namedResult.status, 0, namedResult.stdout)
+  assert.equal(noneResult.status, 0, noneResult.stdout)
+  const calls = named.calls()
+  assert.deepEqual(calls.map((call) => call.split(' ').slice(0, 2).join(' ')), ['exec prettier', 'exec eslint', 'exec prettier'])
+  assert.match(calls[1], / skrymer-ai-variant\/src\/main\/index\.ts /)
+  assert.equal(calls[2], 'exec prettier --check skrymer-ai-variant')
+  assert.ok(!existsSync(join(namedResult.project, 'desktop', 'skrymer-ai-variant')))
+  assert.deepEqual(none.calls(), ['exec prettier --check .'])
 })
 
 /** The scaffold file's migration: one table, generated with the jOOQ task into its committed folder. */
