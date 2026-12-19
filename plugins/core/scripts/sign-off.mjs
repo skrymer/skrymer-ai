@@ -3,8 +3,9 @@
  * The sign-off's bookkeeping, scripted so the conductor reads its plan rather than working it out.
  *
  *   node sign-off.mjs          the plan: the selected gates in core's order, the stacks each
- *                              engine gate runs over, the docs the diagram auditor checks, and
- *                              the check each touched stack runs
+ *                              engine gate runs over, the fixed core with the test weakening
+ *                              check's command, the docs the diagram auditor checks, and the
+ *                              check each touched stack runs
  *   node sign-off.mjs check    each touched stack's check commands, run in its root
  *
  * Core fixes the order of the gates; the project config's `signOff.gates` selects among them
@@ -36,7 +37,7 @@ import { logEvent } from './events.mjs'
 
 const SCRIPT = fileURLToPath(import.meta.url)
 const PLUGIN_ROOT = join(dirname(SCRIPT), '..')
-const FIXED_CORE = ['adversary', 'acceptance ledger', 'resolutions pass', 'conformance check', 'retro']
+const FIXED_CORE = ['test weakening', 'adversary', 'acceptance ledger', 'resolutions pass', 'conformance check', 'retro']
 const TAIL_LINES = 20
 
 class Stop extends Error {}
@@ -99,6 +100,7 @@ function plan({ signOff, mutation, verify, check: stacks }, { base, changed, tou
   const unselected = GATES.filter((gate) => !signOff.gates.includes(gate))
   if (unselected.length) lines.push(`  not selected: ${unselected.join(', ')}`)
   lines.push(`fixed core, in every sign-off: ${FIXED_CORE.join(', ')}`)
+  lines.push(`test weakening, before the judging message: node ${join(dirname(SCRIPT), 'test-weakening.mjs')}`)
   lines.push(signOff.diagrams.length ? `diagram auditor, in the judging message: ${signOff.diagrams.join(', ')}` : 'diagram auditor: off (signOff.diagrams names no doc)')
   lines.push('check, before any agent:')
   if (!stacks.length) lines.push('  no enabled stack has a check command')

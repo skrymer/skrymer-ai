@@ -7,7 +7,9 @@
  *
  * The pack holds two tables. **Sources**, `| agent | transcript | findings |`, has one row per
  * agent whose findings the pack carries, with its transcript and either the count of findings it
- * returned or, for a mutant triager, `survivors <path>`, its survivors file. A re-run is a source
+ * returned or, for a mutant triager, `survivors <path>`, its survivors file, or for the test
+ * weakening check, `weakened <path>`, the findings file test-weakening.mjs wrote, with its saved
+ * output in the transcript column. A re-run is a source
  * of its own, named with its label (`code-reviewer-2`), so two sources never share a name. **Resolutions**,
  * `| id | agent | finding | remedy | resolution |`, has one row per finding and remedy; a finding
  * split into several remedies shares its id up to a dot (`CR-2.a`, `CR-2.b`).
@@ -18,7 +20,10 @@
  * that exists, as the red-proof recorder prints it. A design reviewer's finding may instead be
  * fixed by a refactor, which keeps behaviour and so has no red: `REFACTORED: <commit> — check <log
  * path>`, the commit holding it and the saved run of the touched tests passing after it. Any other
- * agent's REFACTORED cell fails. Paths are relative to where it runs.
+ * agent's REFACTORED cell fails. A test weakening finding is restored, `RESTORED: <commit> — rerun
+ * <log path>`, citing the check's re-run, or justified by the acceptance criterion that changed the
+ * behaviour the test pinned, `JUSTIFIED: <AC id or the criterion quoted> — <why>`; any other cell
+ * fails. Paths are relative to where it runs.
  */
 
 import { existsSync, readFileSync } from 'node:fs'
@@ -28,6 +33,10 @@ import { fileURLToPath } from 'node:url'
 const SCRIPT = fileURLToPath(import.meta.url)
 const FIXED = /^FIXED: (.+?) — red (\S+)$/
 const REFACTORED = /^REFACTORED: ([0-9a-f]{7,40}) — check (\S+)$/
+const RESTORED = /^RESTORED: [0-9a-f]{7,40} — rerun (\S+)$/
+const JUSTIFIED = /^JUSTIFIED: (?:AC-\d+\.\d+|"[^"]+") — \S/
+/** The source test-weakening.mjs's findings file is, its re-runs under their labels. */
+const WEAKENING = /^test-weakening(?:-\d+)?$/
 export const DESIGN = 'design-reviewer'
 export const RESOLUTIONS = ['id', 'agent', 'finding', 'remedy', 'resolution']
 /** A remedy cell that names a second remedy: a semicolon, a plus, or "and" or "or" before a second verb. */
@@ -51,7 +60,14 @@ function main([path], projectDir) {
     if (!exists(transcript)) problems.push(`${agent}: no transcript at ${transcript}.`)
     const mine = rows.filter((row) => row.agent === agent)
     const survivors = /^survivors\s+(\S+)$/.exec(findings)?.[1]
-    if (survivors) {
+    const weakened = /^weakened\s+(\S+)$/.exec(findings)?.[1]
+    if (weakened) {
+      if (!exists(weakened)) problems.push(`${agent}: no findings file at ${weakened}.`)
+      else {
+        const lines = readFileSync(resolve(projectDir, weakened), 'utf8').split('\n').filter(Boolean).length
+        if (lines !== mine.length) problems.push(`${agent}: ${weakened} has ${count(lines, 'weakened test')}, and the pack rows ${mine.length}.`)
+      }
+    } else if (survivors) {
       if (!exists(survivors)) problems.push(`${agent}: no survivors file at ${survivors}.`)
       else {
         const lines = readFileSync(resolve(projectDir, survivors), 'utf8').split('\n').filter(Boolean).length
@@ -60,7 +76,7 @@ function main([path], projectDir) {
     } else if (/^\d+$/.test(findings)) {
       const ids = [...new Set(mine.map((row) => row.id.split('.')[0]))]
       if (ids.length !== Number(findings)) problems.push(`${agent}: returned ${count(Number(findings), 'finding')}, and the pack rows ${ids.length}${ids.length ? ` (${ids.join(', ')})` : ''}.`)
-    } else problems.push(`${agent}: findings reads "${findings}"; it is a count, or survivors <path> for a mutant triager.`)
+    } else problems.push(`${agent}: findings reads "${findings}"; it is a count, survivors <path> for a mutant triager, or weakened <path> for test-weakening.mjs.`)
   }
   const agents = new Set(sources.map(({ agent }) => agent))
   const seen = new Set()
@@ -70,7 +86,11 @@ function main([path], projectDir) {
     if (!agents.has(agent)) problems.push(`${id}: cites ${agent}, which no source lists.`)
     if (TWO_REMEDIES.test(remedy)) problems.push(`${id}: the remedy names two remedies ("${remedy}"). Split it into one row per remedy.`)
     if (!resolution) problems.push(`${id}: no resolution. Every finding is fixed or carries a reason it isn't.`)
-    else if (/^FIXED\b/.test(resolution)) {
+    else if (WEAKENING.test(agent)) {
+      const restored = RESTORED.exec(resolution)
+      if (restored && !exists(restored[1])) problems.push(`${id}: the RESTORED cell cites ${restored[1]}, which does not exist.`)
+      else if (!restored && !JUSTIFIED.test(resolution)) problems.push(`${id}: a test weakening finding is restored, "RESTORED: <commit> — rerun <log path>", or justified by the criterion that changed the behaviour, "JUSTIFIED: <AC id or the criterion quoted> — <why>", not "${resolution}".`)
+    } else if (/^FIXED\b/.test(resolution)) {
       const fixed = FIXED.exec(resolution)
       if (!fixed) problems.push(`${id}: a FIXED cell reads "FIXED: <test> — red <log path>", not "${resolution}".`)
       else if (!exists(fixed[2])) problems.push(`${id}: the FIXED cell cites ${fixed[2]}, which does not exist.`)

@@ -10,6 +10,7 @@ select says so. Figures are the saved output's own counts.
 check          ✅ kotlin-spring (api), react (web) built and tested before any agent
 simplify       ✅ 1 cleanup applied (one formatter for both totals)
 mutation       ⚠️ react (web): 29 mutants, 27 detected → 1 real gap (test added), 1 equivalent
+weakening      ⚠️ 2 tests: cart.test.ts:41 skipped → restored · CartTest.kt:88 deleted → justified (AC-12.3 drops the field it pinned)
 code-review    ⚠️ 2 findings → both fixed; 1 dismissed (ADR 0004, quoted in the pack)
 design-review  ⚠️ 2 findings → 1 refactored (reused the existing formatter, principle 1); 1 dismissed (ADR 0006 permits the adapter)
   adversary    ✅ SHOULD MERGE; closest attack: "unreachable from the UI" (the cart posts it)
@@ -37,6 +38,10 @@ summary, its three biggest costs by share, and the cuts the retro proposed with 
 expected saving and how many are the project's and the workflow's. A cost that bought quality
 keeps its place in the top three; it just has no cut. When the instance is unavailable, the line
 says so and gives the sign-off's own cost from the run summary.
+
+The weakening line counts the tests the check listed, across its runs, each with where it is and
+how its row was resolved, or reads `weakening  ✅ no existing test weakened`. It runs in every
+sign-off, so it is never `not selected`.
 
 The conformance line counts the deviations the script and the auditor found, each with its tag and
 where it went, or reads `conformance  ✅ no deviations`. Its auditor's cost is in the retro's cost
