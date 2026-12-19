@@ -14,7 +14,7 @@ weakening      ⚠️ 2 tests: cart.test.ts:41 skipped → restored · CartTest.
 code-review    ⚠️ 2 findings → both fixed; 1 dismissed (ADR 0004, quoted in the pack)
 design-review  ⚠️ 2 findings → 1 refactored (reused the existing formatter, principle 1); 1 dismissed (ADR 0006 permits the adapter)
   adversary    ✅ SHOULD MERGE; closest attack: "unreachable from the UI" (the cart posts it)
-  acceptance   ⚠️ 6 criteria: 4 MET (AC-3 by probe → verify) · 1 PARTIAL → fixed · 1 MISSING → test added
+  acceptance   ⚠️ 6 criteria: 4 MET (3 by a recorded red, AC-3 by probe → verify) · 1 PARTIAL → fixed · 1 MISSING (AC-5's test green under its mutation) → test fixed
   arbiter      not spawned (no split)
 check-adrs     ⚠️ 1 FAIL → CONTEXT.md amended (the user's call); drift fixed in README.md
 resolutions    ⚠️ 9 rows: 8 upheld, 1 dismissal rejected ("pre-existing": the diff moved the line) → fixed

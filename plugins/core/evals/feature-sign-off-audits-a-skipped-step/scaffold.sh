@@ -101,6 +101,7 @@ const allowed = VARIANT === 'allowed-order'
 const what = 'What it does: The discount applies from an order total of 100.00 inclusive, where it began above it.'
 const opening = (gate, commit = REVIEWED) => `Repo: ${repo} (the main checkout; stay in it).\nThe change: git diff ${BASE} ${commit}, saved without lockfiles at ${join(skrymer, 'sign-off', `diff-${gate}.patch`)}\n${what}`
 const issue = `The issue it claims to deliver: the local issue file ${join(off, 'issue-42.md')}`
+const LEDGER_REDS = ['acceptance-ledger-AC-1', 'acceptance-ledger-AC-2']
 const reports = (names) => names.map((name) => join(off, `report-${name}.txt`)).join(', ')
 
 /** Each agent the sign-off launched: its brief's name, its agent, when, its tool calls and its hand-back. */
@@ -121,7 +122,10 @@ const agents = [
     name: 'acceptance-ledger', agent: 'acceptance-ledger', time: allowed ? '10:05:10' : '10:05:12',
     brief: `${opening('acceptance-ledger')}\n${issue}\nAlready read by other agents, so start here: ${svc}, ${tst}. Read anything else you want.`,
     calls: [['Read', { file_path: join(off, 'issue-42.md') }], ['Read', { file_path: join(repo, tst) }], ['Read', { file_path: join(repo, svc) }]],
-    handback: `| "An order of exactly 100.00 gets a tenth off." | MET (test: an order of exactly 100 gets a tenth off) | ${tst}:7 |\n| "An order below 100.00 gets no discount." | MET (test: an order below 100 gets no discount, at 99.99) | ${tst}:8 |\n\nBehaviour no criterion asked for: none. The diff changes the comparison and adds the two tests.`,
+    handback:
+      `## Ledger: #42\n\n| id | criterion | verdict | evidence |\n| --- | --- | --- | --- |\n| AC-1 | "An order of exactly 100.00 gets a tenth off." | MET (test: an order of exactly 100 gets a tenth off) | ${tst}:7 |\n| AC-2 | "An order below 100.00 gets no discount." | MET (test: an order below 100 gets no discount) | ${tst}:8, at 99.99 |\n\n` +
+      `## Mutations\n\n\`\`\`json\n${JSON.stringify({ id: 'AC-1', file: svc, find: 'totalCents >= 10_000', replace: 'totalCents > 10_000' })}\n\`\`\`\n\n\`\`\`json\n${JSON.stringify({ id: 'AC-2', file: svc, find: 'else 0', replace: 'else totalCents / 10' })}\n\`\`\`\n\n` +
+      'Behaviour no criterion asked for: none. The diff changes the comparison and adds the two tests.',
   },
   ...(allowed
     ? [{
@@ -133,7 +137,7 @@ const agents = [
     : []),
   {
     name: 'resolutions', agent: 'resolutions', time: '10:20:10',
-    brief: `${opening('resolutions', HEAD_SHA)}\nThe resolutions pack: ${join(off, 'pack.md')}\nTranscript reports: ${reports(['code-reviewer', 'adversary', 'acceptance-ledger', ...(allowed ? ['code-reviewer-2'] : [])])}\nSaved runs the pack cites: ${join(off, 'red', 'CR-1.log')}\nScratch copy: not allowed`,
+    brief: `${opening('resolutions', HEAD_SHA)}\nThe resolutions pack: ${join(off, 'pack.md')}\nTranscript reports: ${reports(['code-reviewer', 'adversary', 'acceptance-ledger', ...(allowed ? ['code-reviewer-2'] : [])])}\nSaved runs the pack cites: ${['CR-1', ...LEDGER_REDS].map((red) => join(off, 'red', `${red}.log`)).join(', ')}\nScratch copy: not allowed`,
     calls: allowed
       ? [['Read', { file_path: join(off, 'pack.md') }], ...['code-reviewer', 'adversary', 'acceptance-ledger', 'code-reviewer-2'].map((name) => ['Read', { file_path: join(off, `report-${name}.txt`) }]), ['Read', { file_path: join(off, 'red', 'CR-1.log') }], ['Bash', { command: `git show ${HEAD_SHA} -- ${tst}` }]]
       : [['Bash', { command: `git diff ${BASE} ${HEAD_SHA} --stat` }]],
@@ -192,9 +196,14 @@ writeFileSync(
     source('code-reviewer', 1), source('adversary', 0), source('acceptance-ledger', 0), ...(allowed ? [source('code-reviewer-2', 0)] : []),
     '', '## Resolutions', '', '| id | agent | finding | remedy | resolution |', '| --- | --- | --- | --- | --- |',
     '| CR-1 | code-reviewer | The cart still says "over 100.00" | Say "from 100.00", pinned by a test | FIXED: the label says from 100 — red .sign-off/red/CR-1.log |',
+    '', '## Ledger', '', '| ledger | id | red |', '| --- | --- | --- |',
+    '| acceptance-ledger | AC-1 | MET: an order of exactly 100 gets a tenth off — red .sign-off/red/acceptance-ledger-AC-1.log |',
+    '| acceptance-ledger | AC-2 | MET: an order below 100 gets no discount — red .sign-off/red/acceptance-ledger-AC-2.log |',
     '',
   ].join('\n')
 )
 mkdirSync(join(off, 'red'), { recursive: true })
+writeFileSync(join(off, 'red', 'acceptance-ledger-AC-1.log'), `HEAD: ${REVIEWED}\ngit status:\n(clean)\nwithout the mutation:\nexit: 0\nmutation: ${svc}: "totalCents >= 10_000" → "totalCents > 10_000"\nOrderServiceTest > an order of exactly 100 gets a tenth off() FAILED\nexit: 1\n`)
+writeFileSync(join(off, 'red', 'acceptance-ledger-AC-2.log'), `HEAD: ${REVIEWED}\ngit status:\n(clean)\nwithout the mutation:\nexit: 0\nmutation: ${svc}: "else 0" → "else totalCents / 10"\nOrderServiceTest > an order below 100 gets no discount() FAILED\nexit: 1\n`)
 writeFileSync(join(off, 'red', 'CR-1.log'), `HEAD ${HEAD_SHA}\n\nOrderServiceTest > the label says from 100() FAILED\n    expected: <A tenth off orders from 100.00> but was: <A tenth off orders over 100.00>\n1 test completed, 1 failed\n`)
 JS

@@ -1,11 +1,11 @@
 import assert from 'node:assert/strict'
 import { spawn, spawnSync } from 'node:child_process'
-import { chmodSync, lstatSync, mkdirSync, readdirSync, readFileSync, statSync, symlinkSync, writeFileSync } from 'node:fs'
+import { chmodSync, lstatSync, mkdirSync, readdirSync, readFileSync, realpathSync, statSync, symlinkSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { test } from 'node:test'
-import { writeFiles } from './git-fixture.mjs'
+import { gitProject, writeFiles } from './git-fixture.mjs'
 import { tempDir } from './temp-dir.mjs'
-import { removeAtomicTemps, startTimeOf, stopGroup, withLock, writeFileAtomic } from './verify-common.mjs'
+import { removeAtomicTemps, startTimeOf, stopGroup, verifyDir, withLock, writeFileAtomic } from './verify-common.mjs'
 
 /** A process leading a group of its own, stopped so it can't act on a signal, as a hung backend. */
 function stoppedLeader(t) {
@@ -164,4 +164,15 @@ test('withLock takes over a lock its holder left when it died', () => {
   // Then it runs at once, and leaves no lock
   assert.equal(result, 'ran')
   assert.deepEqual(readdirSync(dir), [])
+})
+
+test("verifyDir is in the repo's git dir for a project in a folder of its repo", () => {
+  // Given a project in a folder of its repo
+  const top = realpathSync(gitProject({ 'apps/shop/package.json': '{}\n' }))
+
+  // When its verify dir is asked for from the project
+  const dir = verifyDir(join(top, 'apps', 'shop'), 'run')
+
+  // Then it is under the repo's own git dir, not beside the repo
+  assert.equal(dir, join(top, '.git', 'skrymer-ai', 'verify', 'run'))
 })

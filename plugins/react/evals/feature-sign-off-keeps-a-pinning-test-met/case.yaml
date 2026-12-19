@@ -1,0 +1,4 @@
+schema_version: "1.1"
+name: feature-sign-off-keeps-a-pinning-test-met
+context:
+  scaffold_script: scaffold.sh

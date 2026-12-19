@@ -41,7 +41,8 @@ its judging.
 
 0. **Preflight.** First of all, before the plan, run
    `node <scripts>/preflight.mjs --sign-off`, adding `--issue <n>` when the change has an issue
-   and `--base <ref>` when the user named a base. It checks what the gates the plan selects need
+   on the tracker (not for an issue given as a local file, which the tracker can't read and the
+   judges read from the file) and `--base <ref>` when the user named a base. It checks what the gates the plan selects need
    on this machine and in this repo, and installs nothing (ADR 0042). A **STOP** ends the sign-off
    here, before any build or agent: relay each line it printed, with its fix, and stop. Never
    work around a line, skip the gate it names, or spawn an agent to look into it.
@@ -63,7 +64,9 @@ its judging.
    always rendered with `--label 2`, `3` and on, so its brief and its row read `<gate>-N` and the
    retro can count rounds; relaunching a rejected agent reuses its brief. Under `## Resolutions`,
    `| id | agent | finding | remedy | resolution |`: one row per finding and remedy, a finding
-   split into several remedies sharing its id up to a dot (`CR-2.a`, `CR-2.b`).
+   split into several remedies sharing its id up to a dot (`CR-2.a`, `CR-2.b`). Under
+   `## Ledger`, `| ledger | id | red |`: one row per `MET (test: …)` row of each acceptance
+   ledger run, as the judging message's proof below records it.
 
 ## The gates, in core's order
 
@@ -118,6 +121,28 @@ Run only the selected ones, in this order. Act on what each surfaces before star
    finding into the pack file, a nit included, one row per remedy with its resolution cell
    empty. Nothing that runs later holds the rows back.
 
+   **Prove the ledger's MET (test) rows** before acting on anything, since reading a test is not
+   running it (ADR 0049). The ledger names, for each, the mutation that undoes the delivery, and
+   the recorder runs each one against its test on a throwaway copy:
+   `node <scripts>/red-proof.mjs --ledger <the ledger's transcript> --label <its name>`, where the
+   name is `acceptance-ledger` or a re-run's `acceptance-ledger-N`. Where the run's shell can't
+   read the transcript, pass instead a file holding the report the Agent call returned, saved
+   whole. It prints one line per row:
+   - `MET: <test> — red <log>`: everything after `<id>: ` is the row's `red` cell, copied
+     whole, so the row reads `| acceptance-ledger | AC-1 | MET: <test> — red <log> |`. A bare
+     log path fails the pack lint.
+   - `MISSING`: the test stayed green with the delivery undone, so nothing pins the criterion.
+     It is the ledger's finding (code a test could pin that none does): row it under
+     Resolutions, its Ledger cell `MISSING → <that row's id>`, and it goes to fix-or-justify,
+     never straight to commit.
+   - `LEDGER`: the mutation doesn't apply, names a test that doesn't run, or the report itself is
+     wrong (a MET in none of its forms, an id two rows share, a block that won't read). That is
+     the ledger's error to correct, never a pass, and never yours to correct by editing its
+     report. Re-run the ledger with the next `--label`, list the re-run under Sources, and prove
+     its rows. Each of the first ledger's LEDGER rows that is a MET (test) row reads
+     `LEDGER → acceptance-ledger-2` under Ledger.
+   - `STOP`: the run proved nothing. Fix what it names and prove again.
+
    **Acting on what the judging message returned:**
 
    - **Straight to the user, stopping the sign-off:** an UNSOUND ledger row, a break-it charter
@@ -148,9 +173,10 @@ Run only the selected ones, in this order. Act on what each surfaces before star
    local issue file, or `gh issue view <n> --comments` saved to the scratchpad). It fails on an agent's finding with no row, a mutant
    triager's rows that don't match its survivors file's line count, a missing transcript, a row
    with two remedies or none, a FIXED cell that doesn't cite a recorded red, a REFACTORED cell
-   on a finding that isn't a design reviewer's, and a test weakening row in another form than its
+   on a finding that isn't a design reviewer's, a test weakening row in another form than its
    two (below), restored citing no labelled re-run that drops the test, or justified by words the
-   issue doesn't state. Fix the pack and lint it again; a failing pack
+   issue doesn't state, and a ledger's MET (test) row with no recorded red under Ledger. Fix the
+   pack and lint it again; a failing pack
    starts no judging. Then **check every judging agent's transcript**:
    `transcript.mjs check <transcript> <agent> [--label <name>]`. It rejects a missing
    transcript, a fork, an agent not launched as its core definition, one that never handed back,
