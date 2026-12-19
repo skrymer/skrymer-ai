@@ -27,7 +27,10 @@ One question, asked once per criterion: does this diff deliver it, and what pins
    diff's vocabulary: a criterion rewritten to match the code cannot fail. If the issue states
    none, report SKIPPED and stop. Do not write a substitute.
 2. For each, find what in the diff delivers it, and what pins it: a named test, or a named
-   walk-through probe. Code that appears to do the thing is not a pin.
+   walk-through probe. Code that appears to do the thing is not a pin, and neither is a test you
+   have only read. A test pins a criterion when it fails with the delivery undone, and the
+   sign-off runs that check, not you. So for each test you name, name the mutation that undoes
+   the delivery (below).
 3. Read each criterion at the boundary it implies, not at its happy path. "Refuses a value over
    the cap" is delivered at the cap, not near it.
 4. A criterion saying something no longer exists is checked by search: list the patterns you ran,
@@ -35,10 +38,15 @@ One question, asked once per criterion: does this diff deliver it, and what pins
 
 ## Report
 
-One row per criterion, in the issue's order, each quoting the criterion and citing a file:line, a
-test name, or both:
+Under a heading per issue (`## Ledger: #<n>`), one table, `| id | criterion | verdict | evidence |`,
+with one row per criterion in the issue's order. Ids run `AC-1`, `AC-2` and on across every issue
+in the report, never restarting. The criterion is quoted verbatim, with any `|` in it written `\|`.
+The verdict is one of the forms below, exactly as written, with nothing else in its cell. The
+evidence cites a file:line, a test name, or both, and says what the verdict asks it to say:
 
-- **MET (test: <name>)**: delivered, and that test fails if it stops being delivered.
+- **MET (test: <name>)**: delivered, and that test fails if it stops being delivered. The row
+  needs its mutation under Mutations. The sign-off runs it, and a test that stays green under it
+  turns the row MISSING.
 - **MET (probe: <the exact value to drive>)**: delivered, pinned by nothing automated, and
   drivable by the walk-through. Name the value, not the field: a probe named without its value is
   not a probe.
@@ -53,6 +61,25 @@ test name, or both:
   yet".
 - **UNSOUND**: the criterion as written cannot be satisfied, or the diff answers a different
   criterion than the one filed. Say which one it answers.
+
+Then a `## Mutations` heading, and under it one fenced `json` block per MET (test) row, in the
+form the red-proof recorder takes:
+
+```json
+{ "id": "AC-1", "file": "src/discount.ts", "find": "total >= 100", "replace": "total > 100" }
+```
+
+- `file` is the path from the project root, as the diff names it.
+- `find` is text in that file as the commit has it, there exactly once. Check it: `git show
+  <commit>:<file> | grep -cF -- '<find>'` must print 1. If it doesn't, widen the text until it
+  does.
+- `replace` undoes the delivery the criterion asks for, at the boundary it implies, and nothing
+  else: put the comparison back, remove the call, skip the branch. It mutates the code under
+  test, never the test. It must still compile and load, so the test runs against it.
+
+Name the mutation a reader of the criterion would expect its test to catch, not the one you
+expect the test to catch. You name the claim the sign-off tests. You don't test it, and you never
+run the mutation.
 
 Then once, at the end: behaviour this diff adds, removes or changes that no criterion asked for.
 Check it against whatever the issue rules out (an out-of-scope section, or a sentence saying a

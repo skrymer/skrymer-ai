@@ -1,6 +1,6 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { existsSync, readFileSync, realpathSync } from 'node:fs'
+import { existsSync, readFileSync, realpathSync, writeFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { git, gitProject, runScript } from './git-fixture.mjs'
@@ -280,4 +280,112 @@ test('in a project in a folder of its repo, the test runs in its stack root ther
 
   // Then the red is recorded
   assert.equal(status, 0, stdout)
+})
+
+/** A subagent transcript in [dir]'s git dir whose hand-back, through SubagentHandback, is [report]; or none when [report] is null. */
+function transcript(dir, report, name = 'agent-ledger') {
+  const path = join(dir, '.git', `${name}.jsonl`)
+  const line = (entry) => `${JSON.stringify(entry)}\n`
+  const brief = line({ type: 'user', message: { role: 'user', content: 'Repo: …' } })
+  const handback = report === null ? '' : line({ type: 'assistant', message: { role: 'assistant', content: [{ type: 'tool_use', id: 'h', name: 'SubagentHandback', input: { message: report } }] } })
+  writeFileSync(path, brief + handback)
+  return path
+}
+
+/** An acceptance ledger's report: its [rows] as `[id, verdict]`, then each of [mutations] as a JSON block under "Mutations". */
+const ledger = (rows, mutations) =>
+  `## Ledger: #12\n\n| id | criterion | verdict | evidence |\n| --- | --- | --- | --- |\n${rows.map(([id, verdict]) => `| ${id} | "A criterion \\| with a pipe." | ${verdict} | web/cart.mjs:1 |`).join('\n')}\n\n` +
+  `Behaviour no criterion asked for: none.\n\n## Mutations\n\n${mutations.map((mutation) => `\`\`\`json\n${JSON.stringify(mutation)}\n\`\`\``).join('\n\n')}\n`
+
+test("each of the ledger's MET (test) rows is proved by its mutation, and a pinning test's red is the row's cell", () => {
+  // Given a ledger whose one MET (test) row names the mutation that undoes the sum, beside a probe row
+  const dir = project()
+  const path = transcript(dir, ledger([['AC-1', 'MET (test: a cart adds two prices)'], ['AC-2', 'MET (probe: a cart of 0 and 0)']], [{ id: 'AC-1', file: 'web/cart.mjs', find: 'a + b', replace: 'a - b' }]))
+
+  // When the ledger's rows are proved
+  const { status, stdout } = runScript(SCRIPT, dir, ['--ledger', path])
+
+  // Then the MET row's cell cites its red, the probe row is not run, and the source is unchanged
+  assert.equal(status, 0, stdout)
+  assert.equal(stdout, `AC-1: MET: a cart adds two prices — red ${log(dir, 'acceptance-ledger-AC-1')}\n`)
+  assert.match(readFileSync(log(dir, 'acceptance-ledger-AC-1'), 'utf8'), /\nmutation: web\/cart\.mjs: "a \+ b" → "a - b"\n/)
+  assert.equal(readFileSync(join(dir, 'web', 'cart.mjs'), 'utf8'), CART)
+})
+
+test('a MET (test) row whose test passes under its mutation is MISSING, and the run fails', () => {
+  // Given a pinning row and a row whose test can't see its mutation
+  const dir = project()
+  const path = transcript(
+    dir,
+    ledger(
+      [['AC-1', 'MET (test: a cart adds two prices)'], ['AC-2', 'MET (test: a cart adds two prices)']],
+      [{ id: 'AC-1', file: 'web/cart.mjs', find: 'a + b', replace: 'a - b' }, { id: 'AC-2', file: 'web/cart.mjs', find: '(a, b)', replace: '(a, b, c)' }]
+    )
+  )
+
+  // When the ledger's rows are proved
+  const { status, stdout } = runScript(SCRIPT, dir, ['--ledger', path])
+
+  // Then the pinning row is MET, the other MISSING with its log, and the run says where it goes
+  assert.equal(status, 1)
+  assert.deepEqual(stdout.trimEnd().split('\n'), [
+    `AC-1: MET: a cart adds two prices — red ${log(dir, 'acceptance-ledger-AC-1')}`,
+    `AC-2: MISSING: "a cart adds two prices" passes with the mutation applied, so it doesn't pin the criterion. Log: ${log(dir, 'acceptance-ledger-AC-2')}`,
+    'A MISSING row is a finding for fix-or-justify, never a MET.',
+  ])
+})
+
+test("a mutation that doesn't apply, a row with none, and a test that doesn't exist are the ledger's to correct, never a pass", () => {
+  // Given rows whose mutation text is absent, which name no mutation, or whose test is no test
+  const dir = project()
+  const path = transcript(
+    dir,
+    ledger(
+      [['AC-1', 'MET (test: a cart adds two prices)'], ['AC-2', 'MET (test: a cart adds two prices)'], ['AC-3', 'MET (test: a cart adds three prices)']],
+      [{ id: 'AC-1', file: 'web/cart.mjs', find: 'a * b', replace: 'a / b' }, { id: 'AC-3', file: 'web/cart.mjs', find: 'a + b', replace: 'a - b' }]
+    )
+  )
+
+  // When the ledger's rows are proved
+  const { status, stdout } = runScript(SCRIPT, dir, ['--ledger', path])
+
+  // Then each is the ledger's error, and the run says it goes back to the ledger
+  assert.equal(status, 1)
+  assert.deepEqual(stdout.trimEnd().split('\n'), [
+    'AC-1: LEDGER: "a * b" is in web/cart.mjs 0 times; a mutation replaces text that is there exactly once.',
+    'AC-2: LEDGER: the row names no mutation under the report\'s "Mutations" heading.',
+    `AC-3: LEDGER: "a cart adds three prices" didn't run without the mutation: no test by that name is in the report. Log: ${log(dir, 'acceptance-ledger-AC-3')}`,
+    "A LEDGER row is the ledger's error to correct: re-run the ledger with the next --label, and prove its rows again.",
+  ])
+})
+
+test("a re-run ledger's reds are named with its label, and a ledger that never handed back stops", () => {
+  // Given a re-run's report, and a transcript with no hand-back
+  const dir = project()
+  const rerun = transcript(dir, ledger([['AC-1', 'MET (test: a cart adds two prices)']], [{ id: 'AC-1', file: 'web/cart.mjs', find: 'a + b', replace: 'a - b' }]))
+
+  // When each is proved, the re-run under its label
+  const proved = runScript(SCRIPT, dir, ['--ledger', rerun, '--label', 'acceptance-ledger-2'])
+  const silent = runScript(SCRIPT, dir, ['--ledger', transcript(dir, null, 'agent-silent')])
+
+  // Then the re-run's red is under its label, and the silent one stops
+  assert.equal(proved.stdout, `AC-1: MET: a cart adds two prices — red ${log(dir, 'acceptance-ledger-2-AC-1')}\n`)
+  assert.equal(silent.status, 1)
+  assert.match(silent.stdout, /^STOP: \S+agent-silent\.jsonl holds no hand-back through SubagentHandback, so there is no ledger report to prove\.\n$/)
+})
+
+test("where the transcript can't be read, the ledger's report saved whole is proved the same, and a missing file stops", () => {
+  // Given the ledger's report saved as text, as the Agent call returned it
+  const dir = project()
+  const saved = join(dir, '.git', 'report-acceptance-ledger.txt')
+  writeFileSync(saved, ledger([['AC-1', 'MET (test: a cart adds two prices)']], [{ id: 'AC-1', file: 'web/cart.mjs', find: 'a + b', replace: 'a - b' }]))
+
+  // When it is proved, and a path holding nothing
+  const proved = runScript(SCRIPT, dir, ['--ledger', saved])
+  const missing = runScript(SCRIPT, dir, ['--ledger', join(dir, 'gone.jsonl')])
+
+  // Then its row is MET with its red, and the missing file stops
+  assert.equal(proved.stdout, `AC-1: MET: a cart adds two prices — red ${log(dir, 'acceptance-ledger-AC-1')}\n`)
+  assert.equal(missing.status, 1)
+  assert.match(missing.stdout, /^STOP: there is no transcript or saved report at \S+gone\.jsonl\.\n$/)
 })

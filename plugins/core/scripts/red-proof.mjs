@@ -23,6 +23,16 @@
  * `testReports` (Gradle's `build/test-results/test`). The named test must run and pass without the
  * mutation, and run and fail with it. A command with neither can't confirm it, and says so.
  *
+ * With `--ledger <transcript>`, it proves the acceptance ledger's `MET (test: <name>)` rows
+ * instead, each by the mutation the ledger's report names for it (ledger-report.mjs, ADR 0048).
+ * Where the shell can't read the transcript, a file holding the report saved whole stands for it.
+ * It prints one line per row: `<id>: MET: <name> — red <log>`, the cell the pack's Ledger table
+ * cites; `MISSING` when the test passed against the mutant, so nothing pins the criterion;
+ * `LEDGER` when the mutation doesn't apply or its test doesn't run, the ledger's error to correct;
+ * or `STOP` when the run proved nothing. Each log is named `<label>-<id>`, the label being the
+ * ledger's name (`acceptance-ledger` by default, `acceptance-ledger-2` for a re-run). It fails
+ * unless every row is MET.
+ *
  * The copy holds what git tracks and what it would track, and links each `node_modules` in the
  * project root and the stack root, so a JavaScript stack's tests can run without a reinstall.
  */
@@ -34,31 +44,101 @@ import { dirname, join, relative, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { parseArgs } from 'node:util'
 import { escapeRegex, loadConfig } from './config.mjs'
+import { ledgerReport, mutationsOf, testRows } from './ledger-report.mjs'
 
 const SCRIPT = fileURLToPath(import.meta.url)
 const PLUGIN_ROOT = join(dirname(SCRIPT), '..')
 
-class Stop extends Error {}
+/**
+ * Why a proof stopped short of a red: `green` when the named test passed against the mutant, so it
+ * doesn't pin what the mutation undoes; `mutation` when the mutation or the test it names is at
+ * fault (text not there exactly once, no test by that name, a mutant that doesn't load); `run`
+ * for anything else, such as a runner that can't start or a test failing without the mutation.
+ */
+class Stop extends Error {
+  constructor(message, kind = 'run') {
+    super(message)
+    this.kind = kind
+  }
+}
+
+const USAGE = 'usage: red-proof.mjs <label> --file <path> --find <text> --replace <text> --test <name>\n       red-proof.mjs --ledger <transcript> [--label <name>]'
+/** What each kind of stop makes of a ledger's MET (test) row, and the line that says where such rows go. */
+const LEDGER_OUTCOMES = {
+  green: { cell: 'MISSING', next: 'A MISSING row is a finding for fix-or-justify, never a MET.' },
+  mutation: { cell: 'LEDGER', next: "A LEDGER row is the ledger's error to correct: re-run the ledger with the next --label, and prove its rows again." },
+  run: { cell: 'STOP', next: 'A STOP row proved nothing: fix what it names, and prove the ledger again.' },
+}
 
 async function main(argv, projectDir) {
   const { positionals, values } = parseArgs({
     args: argv,
     allowPositionals: true,
-    options: { file: { type: 'string' }, find: { type: 'string' }, replace: { type: 'string' }, test: { type: 'string' } },
+    options: { file: { type: 'string' }, find: { type: 'string' }, replace: { type: 'string' }, test: { type: 'string' }, ledger: { type: 'string' }, label: { type: 'string' } },
   })
-  const { file, find, replace, test } = values
-  if (positionals.length !== 1 || [file, find, replace, test].includes(undefined)) {
-    throw new Stop('usage: red-proof.mjs <label> --file <path> --find <text> --replace <text> --test <name>')
+  const { file, find, replace, test, ledger, label: ledgerLabel = 'acceptance-ledger' } = values
+  if (ledger !== undefined) {
+    if (positionals.length || [file, find, replace, test].some((value) => value !== undefined)) throw new Stop(USAGE)
+    return proveLedger(ledger, ledgerLabel, projectDir)
   }
+  if (positionals.length !== 1 || [file, find, replace, test].includes(undefined) || values.label !== undefined) throw new Stop(USAGE)
   const [label] = positionals
+  const config = await projectConfig(label, projectDir)
+  const { logPath } = await prove(config, projectDir, { label, file, find, replace, test })
+  process.stdout.write(`FIXED: ${test} — red ${logPath}\n`)
+}
+
+/**
+ * Proves each MET (test) row of the acceptance ledger whose transcript is at [path] by the
+ * mutation the row names, and prints one line per row: `<id>: MET: <test> — red <log>`, the cell
+ * the pack cites, or MISSING, LEDGER or STOP with why. Logs are named `<label>-<id>`.
+ */
+async function proveLedger(path, label, projectDir) {
+  const report = ledgerReport(path)
+  if (report === undefined) throw new Stop(`there is no transcript or saved report at ${path}.`)
+  if (report === null) throw new Stop(`${path} holds no hand-back through SubagentHandback, so there is no ledger report to prove.`)
+  const rows = testRows(report)
+  const { mutations, problems } = mutationsOf(report)
+  if (problems.length) throw new Stop(`the ledger's Mutations can't be read, so it goes back to the ledger:\n${problems.map((problem) => `  ${problem}`).join('\n')}`)
+  const config = rows.length ? await projectConfig(label, projectDir) : null
+  const kinds = new Set()
+  for (const { id, test } of rows) {
+    const mutation = mutations.get(id)
+    try {
+      if (!/^[\w.-]+$/.test(id)) throw new Stop(`"${id}" is no row id: use letters, digits, dots and dashes, such as AC-1.`, 'mutation')
+      if (!mutation) throw new Stop('the row names no mutation under the report\'s "Mutations" heading.', 'mutation')
+      const { logPath, note } = await prove(config, projectDir, { label: `${label}-${id}`, ...mutation, test, pinned: 'the criterion', quiet: true })
+      process.stdout.write(`${note && `${id}: ${note}`}${id}: MET: ${test} — red ${logPath}\n`)
+    } catch (error) {
+      if (!(error instanceof Stop)) throw error
+      kinds.add(error.kind)
+      process.stdout.write(`${id}: ${LEDGER_OUTCOMES[error.kind].cell}: ${error.message}\n`)
+    }
+  }
+  if (!rows.length) process.stdout.write('The ledger has no MET (test) rows to prove.\n')
+  for (const kind of Object.keys(LEDGER_OUTCOMES)) if (kinds.has(kind)) process.stdout.write(`${LEDGER_OUTCOMES[kind].next}\n`)
+  if (kinds.size) process.exitCode = 1
+}
+
+/** The project config, after checking the [label] a log is named by. */
+async function projectConfig(label, projectDir) {
   if (!/^[\w.-]+$/.test(label)) throw new Stop(`"${label}" is not a label: use letters, digits, dots and dashes, such as CR-1.`)
   const { config, errors } = await loadConfig(projectDir, PLUGIN_ROOT)
   if (errors) throw new Stop(`the project config has errors:\n${errors.map((error) => `  ${error}`).join('\n')}`)
+  return config
+}
+
+/**
+ * Applies the mutation to a throwaway copy, runs [test] there without it and with it, and returns
+ * the red's log path, or throws a Stop of the kind that says why there is no red.
+ */
+async function prove(config, projectDir, { label, file, find, replace, test, pinned = 'the fix', quiet = false }) {
   const stack = (config?.test ?? []).filter(({ root }) => !root || file.startsWith(`${root}/`)).sort((a, b) => b.root.length - a.root.length)[0]
   if (!stack) throw new Stop(`no stack whose root holds ${file} has a test command. A pack's \`test\`, or a stack's own, names one.`)
+  if (!existsSync(resolve(projectDir, file))) throw new Stop(`${file} is not in the project.`, 'mutation')
   const source = readFileSync(resolve(projectDir, file), 'utf8')
   const times = source.split(find).length - 1
-  if (times !== 1) throw new Stop(`"${find}" is in ${file} ${times} times; a mutation replaces text that is there exactly once.`)
+  if (times !== 1) throw new Stop(`"${find}" is in ${file} ${times} times; a mutation replaces text that is there exactly once.`, 'mutation')
 
   const top = git(projectDir, 'rev-parse', '--show-toplevel')
   // The stack root as the repo's top sees it, for a project in a folder of its repo.
@@ -82,7 +162,7 @@ async function main(argv, projectDir) {
     // One pass with a replacer, so a placeholder or a $ inside the name or the mutation is written as given.
     const fill = { '{testPattern}': `^${escapeRegex(test)}$`, '{test}': test, '{report}': reportFile }
     const words = stack.run.map((word) => word.replace(/\{testPattern\}|\{test\}|\{report\}/g, (placeholder) => fill[placeholder]))
-    const out = resolve(top, git(projectDir, 'rev-parse', '--git-path', 'skrymer-ai/red'))
+    const out = resolve(projectDir, git(projectDir, 'rev-parse', '--git-path', 'skrymer-ai/red'))
     mkdirSync(out, { recursive: true })
     const logPath = join(out, `${label}.log`)
     const log = openSync(logPath, 'w')
@@ -106,19 +186,20 @@ async function main(argv, projectDir) {
       if (green.signal) throw new Stop(`the run without the mutation was killed by ${green.signal}. Log: ${logPath}`)
       if (green.status !== 0) throw new Stop(`"${test}" fails without the mutation, so its failure with it proves nothing. Log: ${logPath}`)
       if (reported && !green.files.length) throw new Stop(`${noReport}, so it can't say which tests ran. Check the command's report option. Log: ${logPath}`)
-      if (green.cases?.length === 0) throw new Stop(`"${test}" didn't run without the mutation: no test by that name is in the report. Log: ${logPath}`)
+      if (green.cases?.length === 0) throw new Stop(`"${test}" didn't run without the mutation: no test by that name is in the report. Log: ${logPath}`, 'mutation')
       writeFileSync(join(copy, inTop), source.replace(find, () => replace))
       writeSync(log, `mutation: ${file}: "${find}" → "${replace}"\n`)
       const red = runTest()
       if (red.error) throw new Stop(`the run against the mutant could not start (${red.error.message}), so it proves nothing. Log: ${logPath}`)
       if (red.signal) throw new Stop(`the run against the mutant was killed by ${red.signal}, so it proves nothing. Log: ${logPath}`)
-      if (red.status === 0) throw new Stop(`"${test}" passes with the mutation applied, so it doesn't pin the fix. Log: ${logPath}`)
+      if (red.status === 0) throw new Stop(`"${test}" passes with the mutation applied, so it doesn't pin ${pinned}. Log: ${logPath}`, 'green')
       if (red.cases?.length === 0) {
-        throw new Stop(`"${test}" never ran against the mutant: the run failed before it (a compile error or a test file that didn't load), so it proves nothing. Log: ${logPath}`)
+        throw new Stop(`"${test}" never ran against the mutant: the run failed before it (a compile error or a test file that didn't load), so it proves nothing. Log: ${logPath}`, 'mutation')
       }
-      if (red.cases && !red.cases.some(({ failed }) => failed)) throw new Stop(`"${test}" passed against the mutant, though the run failed for another reason, so it proves nothing. Log: ${logPath}`)
+      if (red.cases && !red.cases.some(({ failed }) => failed)) throw new Stop(`"${test}" passed against the mutant, though the run failed for another reason, so it doesn't pin ${pinned}. Log: ${logPath}`, 'green')
       const note = reported ? '' : `note: the test command writes no JUnit report, so this red can't be confirmed as "${test}" failing rather than the run failing before it.\n`
-      process.stdout.write(`${note}red: "${test}" fails against the mutant.\nFIXED: ${test} — red ${logPath}\n`)
+      if (!quiet) process.stdout.write(`${note}red: "${test}" fails against the mutant.\n`)
+      return { logPath, note }
     } finally {
       closeSync(log)
     }

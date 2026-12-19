@@ -1,6 +1,6 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { mkdirSync, writeFileSync } from 'node:fs'
+import { mkdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { runScript } from './git-fixture.mjs'
@@ -95,6 +95,70 @@ test('a design finding fixed by a refactor cites its commit and the passing chec
     '- DR-3: the REFACTORED cell cites gone.log, which does not exist.',
     '- CR-1: only a design finding is fixed by a refactor; a code-reviewer finding is FIXED with a recorded red.',
   ])
+})
+
+/** A ledger transcript in [dir] handing back [rows], each `[id, verdict]`, as the acceptance ledger reports them. */
+function ledgerTranscript(dir, name, rows) {
+  const report = `| id | criterion | verdict | evidence |\n| --- | --- | --- | --- |\n${rows.map(([id, verdict]) => `| ${id} | "A criterion." | ${verdict} | src/cart.ts:3 |`).join('\n')}\n\n## Mutations\n\n\`\`\`json\n[]\n\`\`\`\n`
+  writeFileSync(join(dir, name), `${JSON.stringify({ type: 'assistant', message: { role: 'assistant', content: [{ type: 'tool_use', id: 'h', name: 'SubagentHandback', input: { message: report } }] } })}\n`)
+}
+
+/** [dir]'s pack with a Ledger table of [rows], each `[ledger, id, red]`, added. */
+function withLedger(dir, rows) {
+  const lines = rows.map((cells) => `| ${cells.join(' | ')} |`).join('\n')
+  writeFileSync(join(dir, 'pack.md'), `${readFileSync(join(dir, 'pack.md'), 'utf8')}\n## Ledger\n\n| ledger | id | red |\n| --- | --- | --- |\n${lines}\n`)
+}
+
+test("every MET (test) row of the ledger cites its recorded red, or the finding it became, and the lint is clean", () => {
+  // Given a ledger with a pinned row, a row whose test stayed green under its mutation, and a probe row
+  const dir = run([['acceptance-ledger', 'ledger.jsonl', '0']], [['AL-1', 'acceptance-ledger', 'AC-2: the test passes under its mutation', 'test the boundary', 'FIXED: a total of 2.005 rounds to 2.01 — red red/CR-1.log']])
+  ledgerTranscript(dir, 'ledger.jsonl', [['AC-1', 'MET (test: a total of 2.005 rounds to 2.01)'], ['AC-2', 'MET (test: a total of 0 is 0)'], ['AC-3', 'MET (probe: qty 0)']])
+  withLedger(dir, [['acceptance-ledger', 'AC-1', 'MET: a total of 2.005 rounds to 2.01 — red red/CR-1.log'], ['acceptance-ledger', 'AC-2', 'MISSING → AL-1']])
+
+  // When it is linted
+  const { status, stdout } = runScript(SCRIPT, dir, ['pack.md'])
+
+  // Then it is clean, the demoted row counted as the ledger's finding
+  assert.deepEqual([status, stdout], [0, 'pack lint: 1 row from 1 source, clean.\n'])
+})
+
+test('the lint refuses a MET (test) row with no recorded red, a red naming another test or no log, and a MISSING citing no finding', () => {
+  // Given a re-run ledger's four MET (test) rows, one with no Ledger row, and a Ledger row for a probe
+  const dir = run([['acceptance-ledger-2', 'ledger.jsonl', '0']], [])
+  ledgerTranscript(dir, 'ledger.jsonl', [['AC-1', 'MET (test: adds two prices)'], ['AC-2', 'MET (test: adds (2) prices)'], ['AC-3', 'MET (test: adds three)'], ['AC-4', 'MET (test: adds four)'], ['AC-5', 'MET (probe: qty 0)']])
+  withLedger(dir, [
+    ['acceptance-ledger-2', 'AC-2', 'MET: adds three — red red/CR-1.log'],
+    ['acceptance-ledger-2', 'AC-3', 'MET: adds three — red red/gone.log'],
+    ['acceptance-ledger-2', 'AC-4', 'MISSING → AL-9'],
+    ['acceptance-ledger-2', 'AC-5', 'MET by reading'],
+  ])
+
+  // When it is linted
+  const { status, stdout } = runScript(SCRIPT, dir, ['pack.md'])
+
+  // Then each is named, and it fails
+  assert.equal(status, 1)
+  assert.deepEqual(stdout.trimEnd().split('\n'), [
+    'pack lint: 6 problems. Fix the pack before the resolutions pass reads it.',
+    '- acceptance-ledger-2: returned 0 findings and 1 MET (test) row its red-proof turned MISSING, and the pack rows 0.',
+    '- acceptance-ledger-2 AC-1: a MET (test) row with no recorded red. Prove it with red-proof.mjs --ledger, and row what it prints under Ledger.',
+    '- acceptance-ledger-2 AC-2: the red names "adds three", and the row\'s test is "adds (2) prices".',
+    '- acceptance-ledger-2 AC-3: the red cites red/gone.log, which does not exist.',
+    '- acceptance-ledger-2 AC-4: MISSING → AL-9 cites no Resolutions row of acceptance-ledger-2.',
+    '- acceptance-ledger-2 AC-5: the ledger has no MET (test) row by this id; a Ledger cell is "MET: <test> — red <log path>" or "MISSING → <resolutions id>", for a MET (test) row only.',
+  ])
+})
+
+test('a ledger whose transcript holds no report fails, since its rows cannot be checked', () => {
+  // Given a ledger source whose transcript never handed back
+  const dir = run([['acceptance-ledger', 'reviewer.jsonl', '0']], [])
+
+  // When it is linted
+  const { status, stdout } = runScript(SCRIPT, dir, ['pack.md'])
+
+  // Then it is named
+  assert.equal(status, 1)
+  assert.match(stdout, /\n- acceptance-ledger: reviewer\.jsonl holds no hand-back, so its MET \(test\) rows can't be held to their reds\.\n/)
 })
 
 test('a re-run is a source of its own under its label, so two sources naming one agent fail', () => {

@@ -61,7 +61,9 @@ its judging.
    always rendered with `--label 2`, `3` and on, so its brief and its row read `<gate>-N` and the
    retro can count rounds; relaunching a rejected agent reuses its brief. Under `## Resolutions`,
    `| id | agent | finding | remedy | resolution |`: one row per finding and remedy, a finding
-   split into several remedies sharing its id up to a dot (`CR-2.a`, `CR-2.b`).
+   split into several remedies sharing its id up to a dot (`CR-2.a`, `CR-2.b`). Under
+   `## Ledger`, `| ledger | id | red |`: one row per `MET (test: …)` row of each acceptance
+   ledger run, as the judging message's proof below records it.
 
 ## The gates, in core's order
 
@@ -108,6 +110,23 @@ Run only the selected ones, in this order. Act on what each surfaces before star
    finding into the pack file, a nit included, one row per remedy with its resolution cell
    empty. Nothing that runs later holds the rows back.
 
+   **Prove the ledger's MET (test) rows** before acting on anything, since reading a test is not
+   running it (ADR 0048). The ledger names, for each, the mutation that undoes the delivery, and
+   the recorder runs each one against its test on a throwaway copy:
+   `node <scripts>/red-proof.mjs --ledger <the ledger's transcript> --label <its name>`, where the
+   name is `acceptance-ledger` or a re-run's `acceptance-ledger-N`. Where the run's shell can't
+   read the transcript, pass instead a file holding the report the Agent call returned, saved
+   whole. It prints one line per row:
+   - `MET: <test> — red <log>`: that cell goes under Ledger as the row's `red`.
+   - `MISSING`: the test stayed green with the delivery undone, so nothing pins the criterion.
+     It is the ledger's finding (code a test could pin that none does): row it under
+     Resolutions, its Ledger cell `MISSING → <that row's id>`, and it goes to fix-or-justify,
+     never straight to commit.
+   - `LEDGER`: the mutation doesn't apply, or names a test that doesn't run. That is the ledger's
+     error to correct, never a pass. Re-run the ledger with the next `--label` and prove its rows
+     again.
+   - `STOP`: the run proved nothing. Fix what it names and prove again.
+
    **Acting on what the judging message returned:**
 
    - **Straight to the user, stopping the sign-off:** an UNSOUND ledger row, a break-it charter
@@ -133,8 +152,9 @@ Run only the selected ones, in this order. Act on what each surfaces before star
    `sign-off.mjs check`, then **lint the pack** before anything reads it:
    `node <scripts>/pack-lint.mjs <pack>`. It fails on an agent's finding with no row, a mutant
    triager's rows that don't match its survivors file's line count, a missing transcript, a row
-   with two remedies or none, a FIXED cell that doesn't cite a recorded red, and a REFACTORED cell
-   on a finding that isn't a design reviewer's. Fix the pack and lint it again; a failing pack
+   with two remedies or none, a FIXED cell that doesn't cite a recorded red, a REFACTORED cell
+   on a finding that isn't a design reviewer's, and a ledger's MET (test) row with no recorded
+   red under Ledger. Fix the pack and lint it again; a failing pack
    starts no judging. Then **check every judging agent's transcript**:
    `transcript.mjs check <transcript> <agent> [--label <name>]`. It rejects a missing
    transcript, a fork, an agent not launched as its core definition, one that never handed back,

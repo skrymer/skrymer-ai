@@ -54,10 +54,17 @@ check is what the per-run slots say: that is yours.
    for, and carry no other agent's conclusion. Check for
    absence: the adversary and the acceptance ledger have transcripts in every sign-off (a SKIPPED
    ledger is a transcript), and so does the blind arbiter wherever two agents split on one question.
+5. **Does each ledger red prove its criterion?** The pack's Ledger table cites, for each
+   `MET (test: …)` row, the red the recorder ran with the mutation the ledger named. The lint has
+   checked that each log exists. Check that the log's `mutation:` line is the one the ledger's
+   report names for that row, and that it undoes what the criterion asks, at its boundary. A
+   mutation that breaks something else, which any test would catch, proves nothing about the
+   criterion, and the row is REJECTED back to the ledger. A row turned `MISSING` is a finding
+   like any other: its resolution is judged by question 1 or 2.
 
 ## Report
 
 One row per pack row: `| id | UPHELD or REJECTED | why, citing the transcript line, the source, or
-the saved run |`. Then the pack's faithfulness: each finding missing or altered, each brief that
+the saved run |`. A Ledger row's id is its ledger and row, such as `acceptance-ledger AC-2`. Then the pack's faithfulness: each finding missing or altered, each brief that
 breaks the contract, each mandatory transcript that is absent. A rejection goes back to the gate
 that owns it; say which.
