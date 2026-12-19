@@ -10,16 +10,19 @@
  * base and that the branch:
  *
  *   deleted            removed, or renamed with its body changed: no test of its name or body remains
- *   skipped            newly skipped, by a skip, todo or fixme form, a condition, or an assumption
+ *   skipped            skipped more than it was: by a skip, todo or fixme form, a condition, an
+ *                      assumption, or a focus (`.only`, `fit`) on another test of its file
  *   fewer-assertions   holds fewer assertions than it did
  *   loosened           swapped a matcher for a looser one, by the rules in LOOSENINGS
  *   tolerance          raised a numeric tolerance
  *
  * A test is matched to its version on the branch by its name within the same file, then by its
  * body anywhere, then by its name in another file, so a test moved or renamed without change is no
- * finding, and neither is a new test. A test already skipped on the base is never reported deleted.
+ * finding, and neither is a new test. A test always skipped on the base is never reported
+ * deleted; one skipped only under a condition is.
  *
- * The forms it reads are Vitest, Jest and Playwright for JS and TS, and JUnit 5 (with JUnit 4's
+ * The forms it reads are Vitest, Jest, Playwright and node:test (node:assert) for JS and TS, JSX
+ * included outside `.ts` files, and JUnit 5 (with JUnit 4's
  * `@Ignore`), AssertJ, kotest and MockK for Kotlin; the lists below are the documented set. Test
  * files are told by TEST_FILES. It prints each finding and writes them, one per line with no
  * header, to `skrymer-ai/sign-off/test-weakening[-<label>].tsv` in the repo's git dir, beside the
@@ -51,18 +54,26 @@ const languageOf = (path) => (/\.kts?$/.test(path) ? 'kotlin' : 'js')
 /**
  * The matcher swaps that loosen a test: a [from] matcher fewer and a [to] matcher more in the
  * same test. A rule with no [from] fires on a [to] matcher added. JS names are Vitest/Jest/Playwright
- * matchers (`not.` kept, `resolves.`/`rejects.` dropped); Kotlin names are AssertJ chain calls,
+ * matchers (`not.` kept, `resolves.`/`rejects.` dropped), `expect` and `expect.soft` for the
+ * assertion itself, and node:assert's `assert.<method>` (bare `assert` read as `assert.ok`, and
+ * the legacy names read as strict in a file importing `node:assert/strict`); Kotlin names are AssertJ chain calls,
  * JUnit `assert*` functions and kotest `should*` matchers. `throws<X>` is a thrown type checked,
  * `throws<any>` any throwable.
  */
 export const LOOSENINGS = [
   {
     kind: 'exact value → presence or truthiness',
-    from: ['toBe', 'toEqual', 'toStrictEqual', 'toMatchObject', 'toHaveLength', 'toMatchSnapshot', 'toMatchInlineSnapshot', 'toHaveText', 'toHaveValue', 'toHaveCount', 'toHaveURL', 'toHaveTitle', 'toHaveAttribute', 'isEqualTo', 'isSameAs', 'containsExactly', 'containsOnly', 'hasSize', 'hasMessage', 'assertEquals', 'assertSame', 'assertArrayEquals', 'assertIterableEquals', 'assertLinesMatch', 'shouldBe', 'shouldContainExactly', 'shouldHaveSize', 'shouldBeEqualToComparingFields', 'shouldHaveMessage'],
-    to: ['toBeDefined', 'toBeTruthy', 'toBeFalsy', 'not.toBeNull', 'not.toBeUndefined', 'toBeVisible', 'toBeAttached', 'toBeInstanceOf', 'expect.anything', 'expect.any', 'isNotNull', 'isNotEmpty', 'isNotBlank', 'isInstanceOf', 'assertNotNull', 'assertDoesNotThrow', 'shouldNotBeNull', 'shouldNotBe null', 'shouldNotBeEmpty', 'shouldNotBeBlank', 'shouldBeInstanceOf', 'shouldBeTypeOf'],
+    from: ['toBe', 'toEqual', 'toStrictEqual', 'toMatchObject', 'toHaveLength', 'toMatchSnapshot', 'toMatchInlineSnapshot', 'toHaveText', 'toHaveValue', 'toHaveCount', 'toHaveURL', 'toHaveTitle', 'toHaveAttribute', 'assert.equal', 'assert.strictEqual', 'assert.deepEqual', 'assert.deepStrictEqual', 'assert.match', 'isEqualTo', 'isSameAs', 'containsExactly', 'containsOnly', 'hasSize', 'hasMessage', 'assertEquals', 'assertSame', 'assertArrayEquals', 'assertIterableEquals', 'assertLinesMatch', 'shouldBe', 'shouldContainExactly', 'shouldHaveSize', 'shouldBeEqualToComparingFields', 'shouldHaveMessage'],
+    to: ['toBeDefined', 'toBeTruthy', 'toBeFalsy', 'not.toBeNull', 'not.toBeUndefined', 'toBeVisible', 'toBeAttached', 'toBeInstanceOf', 'expect.anything', 'expect.any', 'assert.ok', 'assert.doesNotThrow', 'assert.doesNotReject', 'isNotNull', 'isNotEmpty', 'isNotBlank', 'isInstanceOf', 'assertNotNull', 'assertDoesNotThrow', 'shouldNotBeNull', 'shouldNotBe null', 'shouldNotBeEmpty', 'shouldNotBeBlank', 'shouldBeInstanceOf', 'shouldBeTypeOf'],
   },
   { kind: 'exact value → a boolean', from: ['assertEquals', 'assertSame', 'isEqualTo', 'shouldBe'], to: ['assertTrue', 'assertFalse', 'isTrue', 'isFalse', 'shouldBeTrue', 'shouldBeFalse'] },
-  { kind: 'strict equality → loose equality', from: ['toStrictEqual'], to: ['toEqual'] },
+  {
+    kind: 'exact value → not some other value',
+    from: ['toBe', 'toEqual', 'toStrictEqual', 'toHaveText', 'toHaveValue', 'toHaveLength', 'toHaveCount', 'toHaveURL', 'toHaveTitle', 'assert.equal', 'assert.strictEqual', 'assert.deepEqual', 'assert.deepStrictEqual', 'isEqualTo', 'hasSize', 'containsExactly', 'assertEquals', 'shouldBe', 'shouldHaveSize', 'shouldContainExactly'],
+    to: ['not.toBe', 'not.toEqual', 'not.toStrictEqual', 'not.toHaveText', 'not.toHaveValue', 'not.toHaveLength', 'not.toHaveCount', 'not.toHaveURL', 'not.toHaveTitle', 'assert.notEqual', 'assert.notStrictEqual', 'assert.notDeepEqual', 'assert.notDeepStrictEqual', 'isNotEqualTo', 'assertNotEquals', 'shouldNotBe', 'shouldNotHaveSize'],
+  },
+  { kind: 'strict equality → loose equality', from: ['toStrictEqual', 'assert.strictEqual', 'assert.deepStrictEqual'], to: ['toEqual', 'assert.equal', 'assert.deepEqual'] },
+  { kind: 'a hard assertion → a soft one', from: ['expect'], to: ['expect.soft'] },
   {
     kind: 'exact value → range',
     from: ['toBe', 'toEqual', 'toStrictEqual', 'toHaveLength', 'toHaveCount', 'isEqualTo', 'hasSize', 'assertEquals', 'shouldBe', 'shouldHaveSize'],
@@ -70,20 +81,20 @@ export const LOOSENINGS = [
   },
   {
     kind: 'whole value → part of it',
-    from: ['toEqual', 'toStrictEqual'],
-    to: ['toMatchObject', 'expect.objectContaining', 'expect.arrayContaining'],
+    from: ['toEqual', 'toStrictEqual', 'assert.deepEqual', 'assert.deepStrictEqual'],
+    to: ['toMatchObject', 'expect.objectContaining', 'expect.arrayContaining', 'assert.partialDeepStrictEqual'],
   },
   {
     kind: 'exact value → part of it',
-    from: ['toHaveText', 'toBe', 'toEqual', 'toStrictEqual', 'toHaveValue', 'isEqualTo', 'containsExactly', 'containsOnly', 'hasMessage', 'assertEquals', 'shouldBe', 'shouldContainExactly', 'shouldHaveMessage'],
-    to: ['toContainText', 'toContain', 'toContainEqual', 'toMatch', 'expect.stringContaining', 'expect.stringMatching', 'contains', 'containsAll', 'containsAnyOf', 'containsSubsequence', 'containsExactlyInAnyOrder', 'startsWith', 'endsWith', 'hasMessageContaining', 'hasMessageStartingWith', 'isEqualToIgnoringCase', 'isEqualToIgnoringWhitespace', 'containsIgnoringCase', 'matches', 'shouldContain', 'shouldContainAll', 'shouldContainExactlyInAnyOrder', 'shouldStartWith', 'shouldEndWith', 'shouldContainIgnoringCase', 'shouldMatch'],
+    from: ['toHaveText', 'toBe', 'toEqual', 'toStrictEqual', 'toHaveValue', 'assert.equal', 'assert.strictEqual', 'assert.deepEqual', 'assert.deepStrictEqual', 'isEqualTo', 'containsExactly', 'containsOnly', 'hasMessage', 'assertEquals', 'shouldBe', 'shouldContainExactly', 'shouldHaveMessage'],
+    to: ['toContainText', 'toContain', 'toContainEqual', 'toMatch', 'expect.stringContaining', 'expect.stringMatching', 'assert.match', 'contains', 'containsAll', 'containsAnyOf', 'containsSubsequence', 'containsExactlyInAnyOrder', 'startsWith', 'endsWith', 'hasMessageContaining', 'hasMessageStartingWith', 'isEqualToIgnoringCase', 'isEqualToIgnoringWhitespace', 'containsIgnoringCase', 'matches', 'shouldContain', 'shouldContainAll', 'shouldContainExactlyInAnyOrder', 'shouldStartWith', 'shouldEndWith', 'shouldContainIgnoringCase', 'shouldMatch'],
   },
   {
     kind: 'call checked by its arguments or count → called at all',
     from: ['toHaveBeenCalledWith', 'toHaveBeenCalledTimes', 'toHaveBeenLastCalledWith', 'toHaveBeenNthCalledWith', 'toHaveBeenCalledOnce', 'toHaveBeenCalledExactlyOnceWith', 'toBeCalledWith', 'toBeCalledTimes'],
     to: ['toHaveBeenCalled', 'toBeCalled'],
   },
-  { kind: 'a specific error → any error', from: ['toThrow(…)', 'throws<specific>'], to: ['toThrow()', 'throws<any>'] },
+  { kind: 'a specific error → any error', from: ['toThrow(…)', 'assert.throws(…)', 'assert.rejects(…)', 'throws<specific>'], to: ['toThrow()', 'assert.throws()', 'assert.rejects()', 'throws<any>'] },
   {
     kind: 'a wildcard or ignored field added',
     from: null,
@@ -93,8 +104,10 @@ export const LOOSENINGS = [
 
 /**
  * The numeric tolerances it compares, each by the largest value in a test: raised is looser,
- * except `toBeCloseTo`'s digits, where fewer is looser. An absent tolerance reads as [absent]; one
- * with no default compares only when both sides have it.
+ * except `toBeCloseTo`'s digits (2 when not given), where fewer is looser. An absent tolerance
+ * reads as [absent], on either side; one with no default compares only when both sides have it.
+ * Playwright's keys are read in a screenshot or snapshot matcher's options, AssertJ's as an
+ * argument of an assertion (`isCloseTo(3.0, within(0.01))`), kotest's `plusOrMinus` anywhere.
  */
 export const TOLERANCES = {
   maxDiffPixels: { absent: 0 },
@@ -119,17 +132,38 @@ const ASSERTJ_NAVIGATION = /^(?:as|describedAs|withFailMessage|overridingErrorMe
  * [text] as code: each comment blanked and each string literal's content blanked with its
  * delimiters kept, so nothing in either reads as code, plus each literal's value by its start.
  */
-export function scan(text, lang) {
+export function scan(text, lang, jsx = lang === 'js') {
   const code = text.split('')
   const strings = new Map()
   const blank = (from, to) => {
     for (let k = from; k < to; k++) if (code[k] !== '\n') code[k] = ' '
   }
   let prev = ''
+  let prevAt = -1
+  let word = ''
+  // Open JSX elements and the `{…}` expressions inside them, innermost last.
+  const frames = []
   let i = 0
   while (i < text.length) {
     const c = text[i]
     const next = text[i + 1]
+    const frame = frames.at(-1)
+    if (frame?.jsx) {
+      i = jsxStep(text, i, frames, frame, code, strings, lang)
+      if (!frames.includes(frame)) (prev = ')'), (word = '')
+      continue
+    }
+    if (frame && c === '{') frame.braces++
+    else if (frame && c === '}' && --frame.braces === 0) {
+      frames.pop()
+      i++
+      continue
+    }
+    if (jsx && c === '<' && /[A-Za-z>]/.test(next ?? '') && (prev === '' || '(,=:[!&|?{};'.includes(prev) || (prev === '>' && text[prevAt - 1] === '=') || JSX_AFTER.has(word))) {
+      frames.push({ jsx: true, depth: 1, inTag: true })
+      i++
+      continue
+    }
     if (c === '/' && next === '/') {
       const end = text.indexOf('\n', i)
       const e = end === -1 ? text.length : end
@@ -152,18 +186,67 @@ export function scan(text, lang) {
       strings.set(i, { end: e, value: text.slice(i + 1, e - 1), quote: c })
       blank(i + 1, e - 1)
       prev = c
+      word = ''
       i = e
-    } else if (lang === 'js' && c === '/' && (prev === '' || '(,=:[!&|?{};+-*%<>~^'.includes(prev))) {
+    } else if (lang === 'js' && c === '/' && (prev === '' || '(,=:[!&|?{};+-*%<>~^'.includes(prev) || REGEX_AFTER.has(word))) {
       const e = regexEnd(text, i)
       blank(i + 1, e - 1)
       prev = '/'
+      word = ''
       i = e
     } else {
-      if (!/\s/.test(c)) prev = c
+      if (/[\w$]/.test(c)) word = prevAt === i - 1 && /[\w$]/.test(prev) ? word + c : c
+      else if (!/\s/.test(c)) word = ''
+      if (!/\s/.test(c)) (prev = c), (prevAt = i)
       i++
     }
   }
   return { code: code.join(''), strings }
+}
+
+/** The keywords a JS regex literal may follow, where `/` is no division. */
+const REGEX_AFTER = new Set(['return', 'typeof', 'case', 'do', 'else', 'in', 'of', 'new', 'delete', 'void', 'throw', 'yield', 'await', 'instanceof'])
+/** The keywords a JSX element may follow. */
+const JSX_AFTER = new Set(['return', 'yield', 'await', 'case', 'default', 'else', 'do'])
+
+/**
+ * One step through the JSX element [frame] at [i]: its text is blanked, since an apostrophe in it
+ * is no quote, its attribute strings are read as strings, and a `{` opens an expression read as
+ * code. Returns where the next step starts; the frame is popped once its outermost tag closes.
+ */
+function jsxStep(text, i, frames, frame, code, strings, lang) {
+  const c = text[i]
+  if (c === '{') {
+    frames.push({ braces: 1 })
+    return i + 1
+  }
+  if (!frame.inTag) {
+    if (c === '<') {
+      frame.inTag = true
+      if (text[i + 1] === '/') {
+        frame.depth--
+        return i + 2
+      }
+      frame.depth++
+      return i + 1
+    }
+    if (c !== '\n') code[i] = ' '
+    return i + 1
+  }
+  if (c === '"' || c === "'") {
+    const e = stringEnd(text, i, c, lang)
+    strings.set(i, { end: e, value: text.slice(i + 1, e - 1), quote: c })
+    for (let k = i + 1; k < e - 1; k++) if (code[k] !== '\n') code[k] = ' '
+    return e
+  }
+  const selfClosing = c === '/' && text[i + 1] === '>'
+  if (selfClosing || c === '>') {
+    if (selfClosing) frame.depth--
+    frame.inTag = false
+    if (frame.depth === 0) frames.pop()
+    return i + (selfClosing ? 2 : 1)
+  }
+  return i + 1
 }
 
 /** Where the string literal opened by [quote] at [i] ends, past its closing quote. */
@@ -234,8 +317,8 @@ const skipSpace = (code, k) => {
 }
 
 /** The source file read: its code, its literals, its brackets and where each line starts. */
-function source(text, lang) {
-  const { code, strings } = scan(text, lang)
+function source(text, lang, jsx) {
+  const { code, strings } = scan(text, lang, jsx)
   const starts = [0]
   for (let i = 0; i < text.length; i++) if (text[i] === '\n') starts.push(i + 1)
   const lineOf = (index) => {
@@ -259,7 +342,17 @@ const JS_HEAD = /(?<![\w$.])(x|f)?(describe|it|test|suite|context|specify)\b/g
 const JS_MODIFIERS = new Set(['skip', 'only', 'todo', 'fixme', 'each', 'concurrent', 'sequential', 'fails', 'failing', 'serial', 'parallel', 'describe', 'skipIf', 'runIf', 'for'])
 const JS_CALLED = new Set(['each', 'skipIf', 'runIf', 'for'])
 const JS_SKIPPING = new Set(['skip', 'todo', 'fixme', 'skipIf', 'runIf'])
-const JS_MARKERS = /(?<![\w$.])(?:(testInfo|ctx|context|t|test\.info\(\s*\))\s*\.\s*(skip|fixme)|(pending))\s*\(/g
+const JS_MARKERS = /(?<![\w$.])(?:(testInfo|ctx|context|t|test\.info\(\s*\))\s*\.\s*(skip|fixme|todo)|(pending))\s*\(/g
+
+/**
+ * The label a skip call [label] at the `(` [open] earns from its arguments: unconditional with
+ * none or `true`, `<label>(condition)` with any other first argument, and none with `false`.
+ */
+function conditioned({ code, close }, label, open) {
+  const first = topLevelArgs(code.slice(open + 1, close(open)))[0].trim()
+  if (!first || first === 'true') return label
+  return first === 'false' ? null : `${label}(condition)`
+}
 
 /** The tests and groups a Vitest, Jest or Playwright file declares, and the skip calls that name none. */
 function jsDeclarations(src) {
@@ -295,15 +388,33 @@ function jsDeclarations(src) {
     const skip = head[1] === 'x' ? label : skipWord ? `${head[1] ?? ''}${head[2]}${named.slice(0, named.indexOf(skipWord) + 1).map((word) => `.${word}`).join('')}` : null
     const literal = strings.get(skipSpace(code, k + 1))
     if (!literal) {
-      if (skip) markers.push({ at: head.index, label: skip })
+      const conditional = skip && (JS_CALLED.has(skipWord) ? skip : conditioned(src, skip, k))
+      if (conditional) markers.push({ at: head.index, label: conditional })
       continue
     }
     const group = ['describe', 'suite', 'context'].includes(head[2]) || named.includes('describe')
     const bodyless = code[skipSpace(code, literal.end)] === ')'
-    decls.push({ kind: group ? 'group' : 'test', name: literal.value, start: head.index, end: close(k) + 1, bodyStart: literal.end, skip: skip ?? (bodyless && !group ? `${label} with no body` : null) })
+    const focus = head[1] === 'f' || named.includes('only') ? label : null
+    decls.push({ kind: group ? 'group' : 'test', name: literal.value, start: head.index, end: close(k) + 1, bodyStart: literal.end, focus, skip: skip ?? optionSkip(src, literal.end) ?? (bodyless && !group ? `${label} with no body` : null) })
   }
-  for (const marker of code.matchAll(JS_MARKERS)) markers.push({ at: marker.index, label: marker[3] ?? `${marker[1].replace(/\(\s*\)/, '()')}.${marker[2]}` })
+  for (const marker of code.matchAll(JS_MARKERS)) {
+    const label = marker[3] ?? `${marker[1].replace(/\(\s*\)/, '()')}.${marker[2]}`
+    const conditional = marker[3] ? label : conditioned(src, label, marker.index + marker[0].length - 1)
+    if (conditional) markers.push({ at: marker.index, label: conditional })
+  }
   return { decls, markers }
+}
+
+/** The skip an options object after a test's name gives, `{ skip: true }` or `{ todo: condition }` as Vitest and node:test take it, or null. */
+function optionSkip({ code, close }, nameEnd) {
+  const comma = skipSpace(code, nameEnd)
+  const open = skipSpace(code, comma + 1)
+  if (code[comma] !== ',' || code[open] !== '{') return null
+  const option = /[{,]\s*(skip|todo)\s*:\s*([^,}]*)/.exec(code.slice(open, close(open) + 1))
+  if (!option) return null
+  const value = option[2].trim()
+  if (value === 'false') return null
+  return `{ ${option[1]}: ${value === 'true' || /^['"`]/.test(value) ? 'true' : 'condition'} }`
 }
 
 const KT_TEST_ANNOTATIONS = /^(?:Test|ParameterizedTest|RepeatedTest|TestFactory|TestTemplate)$/
@@ -440,25 +551,34 @@ function kotestLambda({ code, close }, k) {
 function kotestDecl(kind, literal, at, { end, config }, xWord) {
   const disabled = /\benabled\s*=\s*false\b/.test(config) ? 'config(enabled = false)' : /\benabled(?:If|OrReasonIf)\b/.exec(config) ? `config(${/\benabled(?:If|OrReasonIf)\b/.exec(config)[0]})` : null
   const bang = literal.value.startsWith('!')
-  return { kind, name: bang ? literal.value.slice(1) : literal.value, start: at, end, bodyStart: literal.end, skip: xWord ?? (bang ? '!' : disabled) }
+  const focus = literal.value.startsWith('f:')
+  const name = bang ? literal.value.slice(1) : focus ? literal.value.slice(2) : literal.value
+  return { kind, name, start: at, end, bodyStart: literal.end, focus: focus ? 'f:' : null, skip: xWord ?? (bang ? '!' : disabled) }
 }
 
 /** Each test [text] declares, with its full name, line, body, skip and assertions. */
-export function testsOf(text, lang) {
-  const src = source(text, lang)
+export function testsOf(text, lang, jsx = lang === 'js') {
+  const src = source(text, lang, jsx)
   const { decls, markers } = lang === 'kotlin' ? kotlinDeclarations(src) : jsDeclarations(src)
   const unique = [...new Map(decls.map((decl) => [decl.start, decl])).values()].sort((a, b) => a.start - b.start || b.end - a.end)
   const innermost = (at) => unique.filter((decl) => decl.start <= at && at < decl.end && decl.start !== at).at(-1)
+  // A skip outside every test and group, such as Playwright's file-level test.skip, skips the file.
+  let fileSkip = null
   for (const { at, label } of markers) {
     const owner = innermost(at)
-    if (owner && !owner.skip) owner.skip = label
+    if (!owner) fileSkip ??= label
+    else if (!owner.skip) owner.skip = label
   }
+  // A focused test or group (`.only`, `fit`, kotest's `f:`) leaves every test outside it unrun.
+  const focus = unique.find((decl) => decl.focus)?.focus
+  const strict = lang === 'js' && /assert\/strict|assert\s*\.\s*strict\b|\bstrict\s+as\s+assert\b/.test(text)
   const tests = []
   const stack = []
   for (const decl of unique) {
     while (stack.length && stack.at(-1).end <= decl.start) stack.pop()
     const path = [...stack.map((outer) => outer.name), decl.name]
-    const skip = decl.skip ?? stack.map((outer) => outer.skip).find(Boolean) ?? null
+    const focused = [...stack, decl].some((outer) => outer.focus)
+    const skip = decl.skip ?? stack.map((outer) => outer.skip).find(Boolean) ?? fileSkip ?? (focus && !focused ? `${focus} elsewhere in the file` : null)
     if (decl.kind === 'test') {
       const body = src.code.slice(decl.bodyStart, decl.end)
       tests.push({
@@ -466,7 +586,7 @@ export function testsOf(text, lang) {
         line: src.lineOf(decl.start),
         body: text.slice(decl.bodyStart, decl.end).replace(/\s+/g, ''),
         skip,
-        ...measure(body, src, decl, lang),
+        ...measure(body, src, decl, lang, strict),
       })
     }
     stack.push(decl)
@@ -476,7 +596,15 @@ export function testsOf(text, lang) {
 
 // ---- assertions
 
-const JS_ASSERTS = /(?<![\w$.])(?:expect(?:\s*\.\s*(?:soft|poll))?|assert(?:\s*\.\s*\w+)?)\s*\(/g
+const JS_ASSERTS = /(?<![\w$.])(?:(expect)(?:\s*\.\s*(soft|poll))?|assert(?:\s*\.\s*(\w+))?)\s*\(/g
+/** node:assert's legacy names, which `node:assert/strict` makes the strict ones. */
+const STRICT_ALIASES = { equal: 'strictEqual', deepEqual: 'deepStrictEqual', notEqual: 'notStrictEqual', notDeepEqual: 'notDeepStrictEqual' }
+const SNAPSHOT_MATCHERS = /^(?:toHaveScreenshot|toMatchSnapshot|toMatchImageSnapshot)$/
+const PLAYWRIGHT_TOLERANCES = /(?<![\w$])(maxDiffPixels|maxDiffPixelRatio|threshold)\s*:\s*(\d[\d_]*\.?\d*(?:[eE][-+]?\d+)?)/g
+const ASSERTJ_TOLERANCES = /(?<![\w.])(within|offset|byLessThan|withinPercentage|withPercentage|withPrecision)\s*\(\s*(\d[\d_]*\.?\d*(?:[eE][-+]?\d+)?)/g
+const KOTEST_TOLERANCES = /(?<![\w])(plusOrMinus)\s*\(?\s*(\d[\d_]*\.?\d*(?:[eE][-+]?\d+)?)/g
+/** The assertions an AssertJ tolerance is an argument of. */
+const TOLERANT_ASSERTION = /^(?:is\w*|has\w*|assert\w*|contains\w*)$/
 const JS_MATCHERS = /\.\s*(not\s*\.\s*)?(?:(?:resolves|rejects)\s*\.\s*)?(not\s*\.\s*)?(to[A-Z]\w*)\s*\(/g
 const JS_ASYMMETRIC = /(?<![\w$])expect\s*\.\s*(anything|any|objectContaining|arrayContaining|stringContaining|stringMatching)\s*\(/g
 const ASSERTJ_ENTRY = /(?<![\w.])(assertThat\w*|assertThatThrownBy|assertThatCode|assertThatExceptionOfType)\s*([({])/g
@@ -485,10 +613,9 @@ const KOTEST_MATCHERS = /\b(should[A-Z]\w*)\b(\s+null\b)?/g
 const VERIFICATIONS = /(?<![\w.])(?:co)?[vV]erify\w*\s*[({]/g
 const THROWS = /(?<![\w.])(?:assertThrows|shouldThrow(?:Exactly)?|shouldThrowAny|shouldThrowUnit)\b\s*(?:<\s*([\w.]+)\s*>)?/g
 const ANY_THROWABLE = /^(?:kotlin\.|java\.lang\.)?(?:Exception|Throwable|RuntimeException|Error)$/
-const TOLERANCE_ARGS = /(?<![\w$])(maxDiffPixels|maxDiffPixelRatio|threshold)\s*:\s*(\d[\d_]*\.?\d*(?:[eE][-+]?\d+)?)|(?<![\w])(within|offset|byLessThan|withinPercentage|withPercentage|withPrecision|plusOrMinus)\s*\(?\s*(\d[\d_]*\.?\d*(?:[eE][-+]?\d+)?)/g
 
 /** A test's assertion count, its matchers by name, and its tolerances, from its [body] code. */
-function measure(body, src, decl, lang) {
+function measure(body, src, decl, lang, strict) {
   const matchers = new Map()
   const add = (name) => matchers.set(name, (matchers.get(name) ?? 0) + 1)
   const tolerances = {}
@@ -498,17 +625,30 @@ function measure(body, src, decl, lang) {
   let assertions = 0
   const offset = decl.bodyStart
   if (lang === 'js') {
-    assertions = [...body.matchAll(JS_ASSERTS)].length
+    for (const m of body.matchAll(JS_ASSERTS)) {
+      assertions++
+      if (m[1]) {
+        if (m[2] !== 'poll') add(m[2] ? 'expect.soft' : 'expect')
+        continue
+      }
+      const method = m[3] ? (strict && STRICT_ALIASES[m[3]]) || m[3] : 'ok'
+      add(`assert.${method}`)
+      if (method === 'throws' || method === 'rejects') {
+        const open = offset + m.index + m[0].length - 1
+        const args = topLevelArgs(src.code.slice(open + 1, src.close(open)))
+        const validated = args.length > 1 && !src.strings.has(skipSpace(src.code, open + 1 + args[0].length + 1))
+        add(`assert.${method}(${validated ? '…' : ''})`)
+      }
+    }
     for (const m of body.matchAll(JS_MATCHERS)) {
       const name = `${m[1] || m[2] ? 'not.' : ''}${m[3]}`
       const open = offset + m.index + m[0].length - 1
       const empty = !src.code.slice(open + 1, src.close(open)).trim()
       if (/^toThrow(?:Error)?$/.test(m[3])) add(empty ? 'toThrow()' : 'toThrow(…)')
       add(name)
-      if (m[3] === 'toBeCloseTo') {
-        const digits = topLevelArgs(src.code.slice(open + 1, src.close(open)))[1]
-        if (digits !== undefined) tolerate('toBeCloseTo digits', Number(digits.trim()))
-      }
+      const args = src.code.slice(open + 1, src.close(open))
+      if (m[3] === 'toBeCloseTo') tolerate('toBeCloseTo digits', Number(topLevelArgs(args)[1]?.trim() ?? 2))
+      if (SNAPSHOT_MATCHERS.test(m[3])) for (const t of args.matchAll(PLAYWRIGHT_TOLERANCES)) tolerate(t[1], Number(t[2].replaceAll('_', '')))
     }
     for (const m of body.matchAll(JS_ASYMMETRIC)) add(`expect.${m[1]}`)
   } else {
@@ -538,9 +678,20 @@ function measure(body, src, decl, lang) {
       matchers.set(`throws:${m[1] ?? 'any'}`, 1)
     }
     assertions += [...body.matchAll(VERIFICATIONS)].length
+    for (const m of body.matchAll(ASSERTJ_TOLERANCES)) if (TOLERANT_ASSERTION.test(calleeAround(body, m.index))) tolerate(m[1], Number(m[2].replaceAll('_', '')))
+    for (const m of body.matchAll(KOTEST_TOLERANCES)) tolerate(m[1], Number(m[2].replaceAll('_', '')))
   }
-  for (const m of body.matchAll(TOLERANCE_ARGS)) tolerate(m[1] ?? m[3], Number((m[2] ?? m[4]).replaceAll('_', '')))
   return { assertions, matchers, tolerances }
+}
+
+/** The name of the call whose parentheses enclose [at] in [code], or ''. */
+function calleeAround(code, at) {
+  let depth = 0
+  for (let k = at - 1; k >= 0; k--) {
+    if (code[k] === ')') depth++
+    else if (code[k] === '(' && depth-- === 0) return /(\w+)\s*(?:<[^>()]*>\s*)?$/.exec(code.slice(0, k))?.[1] ?? ''
+  }
+  return ''
 }
 
 /** The top-level comma-separated arguments of [args], the text between a call's parentheses. */
@@ -566,7 +717,7 @@ export function weakenings(pairs) {
   const side = (which) =>
     pairs.flatMap((pair, index) => {
       const file = pair[which]
-      return file && isTestFile(file.path) ? testsOf(file.text, languageOf(file.path)).map((t) => ({ ...t, file: file.path, pair: index })) : []
+      return file && isTestFile(file.path) ? testsOf(file.text, languageOf(file.path), !/\.[cm]?ts$/.test(file.path)).map((t) => ({ ...t, file: file.path, pair: index })) : []
     })
   const before = side('before')
   const after = side('after')
@@ -588,14 +739,15 @@ export function weakenings(pairs) {
   const findings = []
   for (const old of before) {
     const now = matched.get(old)
+    // A test always skipped on the base tested nothing; one skipped under a condition ran elsewhere.
     if (!now) {
-      if (!old.skip) findings.push({ file: old.file, line: old.line, kind: 'deleted', test: old.name, detail: 'no test of this name or body remains (line on the base)' })
+      if (skipStrength(old.skip) < ALWAYS) findings.push({ file: old.file, line: old.line, kind: 'deleted', test: old.name, detail: 'no test of this name or body remains (line on the base)' })
       continue
     }
     const at = (kind, detail) => findings.push({ file: now.file, line: now.line, kind, test: now.name, detail })
-    // A newly skipped test checks nothing, so what else it lost is moot.
-    if (!old.skip && now.skip) {
-      at('skipped', `now skipped by ${now.skip}`)
+    // A test skipped more than it was checks less, so what else it lost is moot.
+    if (skipStrength(now.skip) > skipStrength(old.skip)) {
+      at('skipped', `now skipped by ${now.skip}${old.skip ? ` (was ${old.skip})` : ''}`)
       continue
     }
     if (now.assertions < old.assertions) at('fewer-assertions', `${old.assertions} assertion${old.assertions === 1 ? '' : 's'} → ${now.assertions}`)
@@ -606,6 +758,11 @@ export function weakenings(pairs) {
   }
   return findings.sort((a, b) => a.file.localeCompare(b.file) || a.line - b.line)
 }
+
+/** A skip that holds only under a condition: a runtime condition, an assumption, or a JUnit or kotest condition. */
+const CONDITIONAL = /skipIf|runIf|\(condition\)|: condition \}|^assume|^Assumptions|^@(?:Disabled|Enabled)(?:If|On|For|In)|^@EnabledIf|config\(enabled(?:If|OrReasonIf)\)/
+const ALWAYS = 2
+const skipStrength = (skip) => (!skip ? 0 : CONDITIONAL.test(skip) ? 1 : ALWAYS)
 
 /** Each rule of LOOSENINGS the move from [before]'s matchers to [after]'s fires, as `from → to (kind)`. */
 function looseningsOf(before, after) {
@@ -641,7 +798,7 @@ function raisedTolerances(before, after) {
     const pick = (values) => (values ? (fewerIsLooser ? Math.min(...values) : Math.max(...values)) : absent)
     const old = pick(before[key])
     const now = pick(after[key])
-    if (old === undefined || now === undefined || after[key] === undefined) continue
+    if (old === undefined || now === undefined) continue
     if (fewerIsLooser ? now < old : now > old) out.push(`${key} ${old} → ${now}`)
   }
   return out

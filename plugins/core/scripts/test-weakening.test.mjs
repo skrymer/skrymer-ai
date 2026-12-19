@@ -141,6 +141,10 @@ const JS_SKIPS = [
   ['a call with no body', () => "import { describe, expect, it } from 'vitest'\n\ndescribe('cart', () => {\n  it('adds the items')\n})\n", 'it with no body'],
   ['ctx.skip() in the body', () => vitest('    ctx.skip()\n    expect(total(cart)).toBe(3)'), 'ctx.skip'],
   ['pending() in the body', () => vitest('    pending()\n    expect(total(cart)).toBe(3)'), 'pending'],
+  ['{ skip: true }', () => vitest('    expect(total(cart)).toBe(3)').replace("it('adds the items', ", "it('adds the items', { skip: true }, "), '{ skip: true }'],
+  ['{ todo: a reason }', () => vitest('    expect(total(cart)).toBe(3)').replace("it('adds the items', ", "it('adds the items', { todo: 'later' }, "), '{ todo: true }'],
+  ['{ skip: a condition }', () => vitest('    expect(total(cart)).toBe(3)').replace("it('adds the items', ", "it('adds the items', { skip: process.env.CI }, "), '{ skip: condition }'],
+  ['t.todo() in the body', () => vitest('    t.todo()\n    expect(total(cart)).toBe(3)'), 't.todo'],
 ]
 
 for (const [form, after, marker] of JS_SKIPS) {
@@ -161,7 +165,7 @@ const PLAYWRIGHT_SKIPS = [
   ['test.fixme', () => playwright("    await expect(page.getByTestId('total')).toHaveText('3')", { call: 'test.fixme' }), 'test.fixme'],
   ['test.describe.skip', () => playwright("    await expect(page.getByTestId('total')).toHaveText('3')", { group: 'test.describe.skip' }), 'test.describe.skip'],
   ['test.describe.fixme', () => playwright("    await expect(page.getByTestId('total')).toHaveText('3')", { group: 'test.describe.fixme' }), 'test.describe.fixme'],
-  ['test.skip(condition) in the body', () => playwright("    test.skip(browserName === 'webkit', 'flaky')\n    await expect(page.getByTestId('total')).toHaveText('3')"), 'test.skip'],
+  ['test.skip(condition) in the body', () => playwright("    test.skip(browserName === 'webkit', 'flaky')\n    await expect(page.getByTestId('total')).toHaveText('3')"), 'test.skip(condition)'],
   ['testInfo.skip() in the body', () => playwright("    testInfo.skip()\n    await expect(page.getByTestId('total')).toHaveText('3')"), 'testInfo.skip'],
   ['test.skip() in the describe', () => playwright("    await expect(page.getByTestId('total')).toHaveText('3')").replace("test.describe('checkout', () => {\n", "test.describe('checkout', () => {\n  test.skip()\n"), 'test.skip'],
 ]
@@ -274,6 +278,17 @@ const JS_LOOSENED = [
   [E2E, "await expect(page.getByTestId('total')).toHaveText('Total: 3')", "await expect(page.getByTestId('total')).toContainText('Total')", 'loosened', 'toHaveText → toContainText (exact value → part of it)'],
   [E2E, "await expect(page.getByTestId('total')).toHaveText('Total: 3')", "await expect(page.getByTestId('total')).toBeVisible()", 'loosened', 'toHaveText → toBeVisible (exact value → presence or truthiness)'],
   [E2E, 'await expect(page).toHaveScreenshot({ maxDiffPixels: 10 })', 'await expect(page).toHaveScreenshot({ maxDiffPixels: 500 })', 'tolerance', 'maxDiffPixels 10 → 500'],
+  [E2E, 'await expect(page).toHaveScreenshot({ threshold: 0.05 })', 'await expect(page).toHaveScreenshot()', 'tolerance', 'threshold 0.05 → 0.2'],
+  [JS, 'expect(total(cart)).toBeCloseTo(3.14159, 5)', 'expect(total(cart)).toBeCloseTo(3.14159)', 'tolerance', 'toBeCloseTo digits 5 → 2'],
+  [JS, 'expect(page.offset(10)).toBe(1)', 'expect(page.offset(20)).toBe(1)', null, null],
+  [JS, 'expect(run({ threshold: 5 })).toBe(1)', 'expect(run({ threshold: 9 })).toBe(1)', null, null],
+  [JS, 'expect(cart).toEqual([3])', 'expect(cart).not.toEqual([2])', 'loosened', 'toEqual → not.toEqual (exact value → not some other value)'],
+  [E2E, "await expect(page.getByTestId('total')).toHaveText('3')", "await expect.soft(page.getByTestId('total')).toHaveText('3')", 'loosened', 'expect → expect.soft (a hard assertion → a soft one)'],
+  [JS, 'assert.deepStrictEqual(cart, [3])', 'assert.ok(cart)', 'loosened', 'assert.deepStrictEqual → assert.ok (exact value → presence or truthiness)'],
+  [JS, 'assert.strictEqual(total(cart), 3)', 'assert.equal(total(cart), 3)', 'loosened', 'assert.strictEqual → assert.equal (strict equality → loose equality)'],
+  [JS, 'assert.deepStrictEqual(cart, [3])', 'assert.notDeepStrictEqual(cart, [2])', 'loosened', 'assert.deepStrictEqual → assert.notDeepStrictEqual (exact value → not some other value)'],
+  [JS, 'assert.throws(() => add(cart, -1), RangeError)', 'assert.throws(() => add(cart, -1))', 'loosened', 'assert.throws(…) → assert.throws() (a specific error → any error)'],
+  [JS, "assert.equal(label(cart), 'Total: 3')", 'assert.match(label(cart), /Total/)', 'loosened', 'assert.equal → assert.match (exact value → part of it)'],
 ]
 
 for (const [path, from, to, kind, detail] of JS_LOOSENED) {
@@ -309,6 +324,8 @@ const KOTLIN_LOOSENED = [
   [KT, 'cart.total shouldBe (3.0 plusOrMinus 0.01)', 'cart.total shouldBe (3.0 plusOrMinus 0.5)', 'tolerance', 'plusOrMinus 0.01 → 0.5'],
   [KT, 'cart.total shouldBe 3.0', 'cart.total shouldBe (3.0 plusOrMinus 0.5)', 'tolerance', 'plusOrMinus 0 → 0.5'],
   [KT, 'assertThat(cart.total).isNotNull()', 'assertThat(cart.total).isEqualTo(3)', null, null],
+  [KT, 'assertThat(page.offset(10)).isEqualTo(1)', 'assertThat(page.offset(20)).isEqualTo(1)', null, null],
+  [KT, 'assertThat(cart.total).isEqualTo(3)', 'assertThat(cart.total).isNotEqualTo(2)', 'loosened', 'isEqualTo → isNotEqualTo (exact value → not some other value)'],
 ]
 
 for (const [path, from, to, kind, detail] of KOTLIN_LOOSENED) {
@@ -326,7 +343,110 @@ for (const [path, from, to, kind, detail] of KOTLIN_LOOSENED) {
   })
 }
 
+test('node:assert/strict makes equal strict, so swapping strictEqual for it is not reported', () => {
+  // Given a node:test file importing the strict assert, whose strictEqual the branch spells equal
+  const file = (line) => `import { test } from 'node:test'\nimport assert from 'node:assert/strict'\n\ntest('adds the items', () => {\n  ${line}\n})\n`
+
+  // When the branch is checked
+  const findings = found('test/cart.test.mjs', file('assert.strictEqual(total([3]), 3)'), file('assert.equal(total([3]), 3)'))
+
+  // Then nothing is reported, the two being the same assertion
+  assert.deepEqual(findings, [])
+})
+
+// ---- conditional skips and focus
+
+const CONDITIONAL = [
+  ['it.runIf', JS, (call) => vitest('    expect(total(cart)).toBe(3)', { call }), 'it.runIf(process.env.CI)', 'cart > adds the items'],
+  ['a conditional test.skip in the body', E2E, (skip) => playwright(`    ${skip}\n    await expect(page.getByTestId('total')).toHaveText('3')`), "test.skip(browserName === 'webkit', 'flaky')", 'checkout > shows the total'],
+  ['an assumption', KT, (assume) => junit(`        ${assume}\n        assertThat(cart.total).isEqualTo(3)`), 'assumeTrue(isLinux)', 'CartTest > adds the items'],
+  ['@EnabledOnOs', KT, (annotation) => junit('        assertThat(cart.total).isEqualTo(3)', { annotations: `${annotation}\n    ` }), '@EnabledOnOs(OS.LINUX)', 'CartTest > adds the items'],
+]
+
+for (const [form, path, make, condition, name] of CONDITIONAL) {
+  test(`a test skipped only under a condition (${form}) and deleted by the branch is reported`, () => {
+    // Given a test that runs unless its condition holds, and a file without it, renamed so neither name nor body matches
+    const before = make(condition)
+    const after = make('').replace(/adds the items|shows the total/, 'something else').replace(/toHaveText\('3'\)|isEqualTo\(3\)|toBe\(3\)/, 'toBeNull()')
+
+    // When the branch is checked
+    const findings = found(path, before, after)
+
+    // Then the old test is reported as deleted, since it ran on the base
+    assert.deepEqual(findings.map((f) => f.replace(/^\S+ /, '')), [`deleted ${name}: no test of this name or body remains (line on the base)`])
+  })
+}
+
+test('a conditional skip made unconditional is reported, naming what it was', () => {
+  // Given a test skipped on CI only, which the branch skips always
+  const before = vitest('    expect(total(cart)).toBe(3)', { call: 'it.skipIf(process.env.CI)' })
+  const after = vitest('    expect(total(cart)).toBe(3)', { call: 'it.skip' })
+
+  // When the branch is checked
+  const findings = found(JS, before, after)
+
+  // Then it is reported as skipped, with the condition it had
+  assert.deepEqual(findings, [`${JS}:4 skipped cart > adds the items: now skipped by it.skip (was it.skipIf)`])
+})
+
+test('a test focused by .only or fit skips its siblings, which are reported', () => {
+  // Given two tests, the first of which the branch focuses, once with .only and once with fit
+  const file = (first) => `import { expect, it } from 'vitest'\n\n${first}('starts empty', () => {\n  expect(total([])).toBe(0)\n})\n\nit('adds the items', () => {\n  expect(total([3])).toBe(3)\n})\n`
+
+  // When the branch is checked
+  const findings = ['it.only', 'fit'].map((focus) => found(JS, file('it'), file(focus)))
+
+  // Then the sibling no longer running is reported as skipped by the focus
+  assert.deepEqual(findings, [
+    [`${JS}:7 skipped adds the items: now skipped by it.only elsewhere in the file`],
+    [`${JS}:7 skipped adds the items: now skipped by fit elsewhere in the file`],
+  ])
+})
+
+test('a skip at the top of a file skips every test in it', () => {
+  // Given a Playwright spec that gains a test.skip(true) outside any test or describe
+  const before = playwright("    await expect(page.getByTestId('total')).toHaveText('3')")
+  const after = before.replace("\n\ntest.describe(", "\n\ntest.skip(true, 'later')\n\ntest.describe(")
+
+  // When the branch is checked
+  const findings = found(E2E, before, after)
+
+  // Then its test is reported as skipped
+  assert.deepEqual(findings, [`${E2E}:6 skipped checkout > shows the total: now skipped by test.skip`])
+})
+
 // ---- what is not code
+
+test('JSX text, a closing tag and a regex after return are read as JSX and regex, not as strings or code', () => {
+  // Given a React test file whose JSX holds an apostrophe and a closing tag, a helper returning a regex holding a quote, and its last test deleted
+  const tests = [
+    "it('a', () => render(<p>Don't panic</p>))",
+    'it(\'b\', () => render(<a href="/x">go</a>))',
+    'function quote() {\n  return /"/\n}',
+    "it('c', () => {\n  expect(y).toBe(2)\n})",
+  ]
+  const before = `import { expect, it } from 'vitest'\n\n${tests.join('\n\n')}\n`
+  const after = `import { expect, it } from 'vitest'\n\n${tests.slice(0, 3).join('\n\n')}\n`
+
+  // When the branch is checked
+  const findings = found('web/src/cart.test.tsx', before, after)
+
+  // Then the deleted test is named on its own, outside the tests before it
+  assert.deepEqual(findings, ['web/src/cart.test.tsx:11 deleted c: no test of this name or body remains (line on the base)'])
+})
+
+test('a TypeScript angle-bracket type assertion is not read as JSX', () => {
+  // Given a .ts test using <number> as a type assertion, whose second test the branch deletes
+  const before = "import { expect, it } from 'vitest'\n\nit('a', () => {\n  const n = <number>total([])\n  expect(n).toBe(0)\n})\n\nit('b', () => {\n  expect(1).toBe(1)\n})\n"
+  const after = "import { expect, it } from 'vitest'\n\nit('a', () => {\n  const n = <number>total([])\n  expect(n).toBe(0)\n})\n"
+
+  // When the branch is checked
+  const findings = found(JS, before, after)
+
+  // Then the second test is named on its own
+  assert.deepEqual(findings, [`${JS}:8 deleted b: no test of this name or body remains (line on the base)`])
+})
+
 
 test('a skip or matcher inside a string or a comment is not read as one', () => {
   // Given a test gaining a comment and a string that name a skip and a loose matcher

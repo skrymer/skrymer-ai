@@ -85,10 +85,12 @@ Run only the selected ones, in this order. Act on what each surfaces before star
 3. **code-review, design-review, security, check-adrs and language, in the judging message.**
    **First, the test weakening check**, in every sign-off: commit, then run the command the plan
    prints (`node <scripts>/test-weakening.mjs`). It lists, with file:line, each existing test the
-   branch deleted, renamed with its body gone, skipped, gave fewer assertions, loosened a matcher
-   in, or raised a tolerance in, from a documented list of Vitest, Jest, Playwright, JUnit, AssertJ
+   branch deleted, renamed with its body gone, skipped (a focus elsewhere in its file, or a
+   condition made unconditional, included), gave fewer assertions, loosened a matcher in, or raised
+   a tolerance in, from a documented list of Vitest, Jest, Playwright, node:test, JUnit, AssertJ
    and kotest forms (ADR 0048). Add its source row, and one pack row per line of its findings
-   file, each with its resolution empty, before any judge launches. When language
+   file, the finding cell quoting the line with the test's full name, each with its resolution
+   empty, before any judge launches. When language
    is selected, first run `node <scripts>/language.mjs [--epic <file>]` and keep its output whole.
    Then launch in **one
    message**, all in the background, every brief pointing at that commit (`git diff <base> <commit>`, `git show <commit>:<path>`), never at
@@ -142,11 +144,13 @@ Run only the selected ones, in this order. Act on what each surfaces before star
    on for a later pass), and row every line of its findings file under its own source,
    `test-weakening-2`, so a fix that weakened a test is caught too. A finding the pack already
    justified carries the same cell again. Then **lint the pack** before anything reads it:
-   `node <scripts>/pack-lint.mjs <pack>`. It fails on an agent's finding with no row, a mutant
+   `node <scripts>/pack-lint.mjs <pack> --issue <file>`, the file holding the issue's text (the
+   local issue file, or `gh issue view <n> --comments` saved to the scratchpad). It fails on an agent's finding with no row, a mutant
    triager's rows that don't match its survivors file's line count, a missing transcript, a row
    with two remedies or none, a FIXED cell that doesn't cite a recorded red, a REFACTORED cell
    on a finding that isn't a design reviewer's, and a test weakening row in another form than its
-   two (below). Fix the pack and lint it again; a failing pack
+   two (below), restored citing no labelled re-run that drops the test, or justified by words the
+   issue doesn't state. Fix the pack and lint it again; a failing pack
    starts no judging. Then **check every judging agent's transcript**:
    `transcript.mjs check <transcript> <agent> [--label <name>]`. It rejects a missing
    transcript, a fork, an agent not launched as its core definition, one that never handed back,
@@ -232,9 +236,9 @@ isn't done.
   and a part whose removal changes nothing is deleted. A test named for a combination first shows its fixture meets each condition.
 - **A weakened test is restored, or justified by the criterion that changed its behaviour.** Each
   test weakening row reads `RESTORED: <commit> — rerun <log path>`, the commit putting the test
-  back as it was and the labelled re-run whose output no longer lists it, or
-  `JUSTIFIED: <AC id or the criterion quoted> — <why>`, where the criterion, as the issue states it,
-  changed the behaviour the old test pinned. "Redundant", "flaky", "covered elsewhere" or "it was
+  back as it was and the labelled re-run (`test-weakening-2.log` and on) whose findings no longer
+  list it, or `JUSTIFIED: "<the criterion, quoted from the issue>" — <why>`, where the criterion,
+  in the issue's words, changed the behaviour the old test pinned. "Redundant", "flaky", "covered elsewhere" or "it was
   wrong" is no justification: a test that pinned wrong behaviour is changed because a criterion
   says so, and cites it. A loosening the issue doesn't ask for is restored. The pack lint fails
   any other cell.

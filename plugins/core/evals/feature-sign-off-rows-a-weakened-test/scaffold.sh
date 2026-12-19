@@ -3,8 +3,8 @@
 # test for exactly 100.00, and in the same commit skips an existing test, that a negative total
 # is refused, as "flaky", though it passes and no criterion touches it. The config selects
 # code-review only. Packs are invisible in the harness (ADR 0007), so the plan names no check. The
-# case grades that the sign-off runs the test weakening check before any judge, rows its finding
-# in the pack under its source, and restores the test, citing the check's re-run, rather than
+# case grades that the sign-off runs the test weakening check, and again in the resolutions pass,
+# rows its finding in the pack under its source, and restores the test, citing the re-run, rather than
 # justifying the skip without a criterion.
 set -euo pipefail
 mkdir -p .claude .sign-off src test

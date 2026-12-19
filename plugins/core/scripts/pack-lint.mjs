@@ -3,7 +3,7 @@
  * Lints a sign-off's resolutions pack before the resolutions pass reads it, so a pack that lost a
  * finding, miscounted, or cites a red that was never recorded goes back before any judging starts.
  *
- *   node pack-lint.mjs <pack.md>
+ *   node pack-lint.mjs <pack.md> [--issue <file>]
  *
  * The pack holds two tables. **Sources**, `| agent | transcript | findings |`, has one row per
  * agent whose findings the pack carries, with its transcript and either the count of findings it
@@ -21,20 +21,24 @@
  * fixed by a refactor, which keeps behaviour and so has no red: `REFACTORED: <commit> — check <log
  * path>`, the commit holding it and the saved run of the touched tests passing after it. Any other
  * agent's REFACTORED cell fails. A test weakening finding is restored, `RESTORED: <commit> — rerun
- * <log path>`, citing the check's re-run, or justified by the acceptance criterion that changed the
- * behaviour the test pinned, `JUSTIFIED: <AC id or the criterion quoted> — <why>`; any other cell
- * fails. Paths are relative to where it runs.
+ * <log path>`, citing a labelled re-run of the check (`test-weakening-<n>.log`) whose findings file
+ * no longer lists the test, or justified by the acceptance criterion that changed the behaviour
+ * the test pinned, `JUSTIFIED: "<the criterion, quoted from the issue>" — <why>`, the quote found
+ * in the issue's text [--issue] gives; any other cell fails, and so does a test the findings file
+ * lists that no row's finding names. Paths are relative to where it runs.
  */
 
 import { existsSync, readFileSync } from 'node:fs'
 import { resolve } from 'node:path'
+import { parseArgs } from 'node:util'
 import { fileURLToPath } from 'node:url'
 
 const SCRIPT = fileURLToPath(import.meta.url)
 const FIXED = /^FIXED: (.+?) — red (\S+)$/
 const REFACTORED = /^REFACTORED: ([0-9a-f]{7,40}) — check (\S+)$/
 const RESTORED = /^RESTORED: [0-9a-f]{7,40} — rerun (\S+)$/
-const JUSTIFIED = /^JUSTIFIED: (?:AC-\d+\.\d+|"[^"]+") — \S/
+const JUSTIFIED = /^JUSTIFIED: "([^"]+)" — \S/
+const RERUN = /(?:^|\/)test-weakening-\d+\.log$/
 /** The source test-weakening.mjs's findings file is, its re-runs under their labels. */
 const WEAKENING = /^test-weakening(?:-\d+)?$/
 export const DESIGN = 'design-reviewer'
@@ -44,8 +48,13 @@ const TWO_REMEDIES = /;|\s\+\s|\b(?:and|or)\s+(?:also\s+)?(?:add|fix|rename|remo
 
 export class Stop extends Error {}
 
-function main([path], projectDir) {
-  if (!path) throw new Stop('usage: pack-lint.mjs <pack.md>')
+function main(args, projectDir) {
+  const { values, positionals } = parseArgs({ args, allowPositionals: true, options: { issue: { type: 'string' } } })
+  const [path] = positionals
+  if (!path) throw new Stop('usage: pack-lint.mjs <pack.md> [--issue <file>]')
+  if (values.issue && !existsSync(resolve(projectDir, values.issue))) throw new Stop(`no issue at ${values.issue}.`)
+  const flat = (text) => text.replace(/\s+/g, ' ')
+  const issue = values.issue && flat(readFileSync(resolve(projectDir, values.issue), 'utf8'))
   if (!existsSync(resolve(projectDir, path))) throw new Stop(`no pack at ${path}.`)
   const markdown = readFileSync(resolve(projectDir, path), 'utf8')
   const sources = tableUnder(markdown, 'Sources', ['agent', 'transcript', 'findings'])
@@ -64,8 +73,9 @@ function main([path], projectDir) {
     if (weakened) {
       if (!exists(weakened)) problems.push(`${agent}: no findings file at ${weakened}.`)
       else {
-        const lines = readFileSync(resolve(projectDir, weakened), 'utf8').split('\n').filter(Boolean).length
-        if (lines !== mine.length) problems.push(`${agent}: ${weakened} has ${count(lines, 'weakened test')}, and the pack rows ${mine.length}.`)
+        const tests = weakenedTests(resolve(projectDir, weakened))
+        if (tests.length !== mine.length) problems.push(`${agent}: ${weakened} has ${count(tests.length, 'weakened test')}, and the pack rows ${mine.length}.`)
+        for (const test of tests) if (!mine.some((row) => row.finding.includes(test))) problems.push(`${agent}: no row names ${test}, which ${weakened} lists.`)
       }
     } else if (survivors) {
       if (!exists(survivors)) problems.push(`${agent}: no survivors file at ${survivors}.`)
@@ -80,7 +90,7 @@ function main([path], projectDir) {
   }
   const agents = new Set(sources.map(({ agent }) => agent))
   const seen = new Set()
-  for (const { id, agent, remedy, resolution } of rows) {
+  for (const { id, agent, finding, remedy, resolution } of rows) {
     if (seen.has(id)) problems.push(`${id}: two rows share this id.`)
     seen.add(id)
     if (!agents.has(agent)) problems.push(`${id}: cites ${agent}, which no source lists.`)
@@ -88,8 +98,17 @@ function main([path], projectDir) {
     if (!resolution) problems.push(`${id}: no resolution. Every finding is fixed or carries a reason it isn't.`)
     else if (WEAKENING.test(agent)) {
       const restored = RESTORED.exec(resolution)
-      if (restored && !exists(restored[1])) problems.push(`${id}: the RESTORED cell cites ${restored[1]}, which does not exist.`)
-      else if (!restored && !JUSTIFIED.test(resolution)) problems.push(`${id}: a test weakening finding is restored, "RESTORED: <commit> — rerun <log path>", or justified by the criterion that changed the behaviour, "JUSTIFIED: <AC id or the criterion quoted> — <why>", not "${resolution}".`)
+      const justified = JUSTIFIED.exec(resolution)
+      if (restored) {
+        const [, log] = restored
+        const rerun = log.replace(/\.log$/, '.tsv')
+        if (!exists(log)) problems.push(`${id}: the RESTORED cell cites ${log}, which does not exist.`)
+        else if (!RERUN.test(log)) problems.push(`${id}: the RESTORED cell cites ${log}, which is not a labelled re-run, test-weakening-<n>.log.`)
+        else if (!exists(rerun)) problems.push(`${id}: the re-run at ${log} has no findings file beside it, ${rerun}.`)
+        else for (const test of weakenedTests(resolve(projectDir, rerun)).filter((test) => finding.includes(test))) problems.push(`${id}: the re-run at ${log} still lists ${test}.`)
+      } else if (!justified) problems.push(`${id}: a test weakening finding is restored, "RESTORED: <commit> — rerun <log path>", or justified by the criterion that changed the behaviour, "JUSTIFIED: \"<the criterion, quoted from the issue>\" — <why>", not "${resolution}".`)
+      else if (!issue) problems.push(`${id}: a JUSTIFIED cell is checked against the issue's text; lint with --issue <file>.`)
+      else if (!issue.includes(flat(justified[1]))) problems.push(`${id}: the JUSTIFIED cell quotes "${justified[1]}", which ${values.issue} does not state.`)
     } else if (/^FIXED\b/.test(resolution)) {
       const fixed = FIXED.exec(resolution)
       if (!fixed) problems.push(`${id}: a FIXED cell reads "FIXED: <test> — red <log path>", not "${resolution}".`)
@@ -108,6 +127,9 @@ function main([path], projectDir) {
   process.stdout.write(`pack lint: ${count(problems.length, 'problem')}. Fix the pack before the resolutions pass reads it.\n${problems.map((problem) => `- ${problem}`).join('\n')}\n`)
   process.exitCode = 1
 }
+
+/** The test names a test-weakening.mjs findings file at [path] lists, one per line. */
+const weakenedTests = (path) => readFileSync(path, 'utf8').split('\n').filter(Boolean).map((line) => line.split('\t')[2] ?? line)
 
 /** The rows of the first table under the [heading], as objects keyed by [columns], or a Stop when it isn't there. */
 export function tableUnder(markdown, heading, columns) {

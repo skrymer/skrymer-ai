@@ -46,7 +46,7 @@ check is what the per-run slots say: that is yours.
 3. **Was an existing test edited to make the change pass?** That is a finding, not housekeeping:
    say what a user in the old test's state now sees, and what later breakage the old test caught
    that the edit no longer does. The test weakening check's rows are these, found by script: a
-   JUSTIFIED row holds only if the criterion it cites, read in the issue as it stands, changed the
+   JUSTIFIED row holds only if the criterion it quotes, read in the issue as it stands, changed the
    behaviour the old test pinned; a RESTORED row only if its commit puts the test back as it was
    and the re-run it cites no longer lists it.
 4. **Is the pack faithful to the transcripts?** Look for findings softened, merged into another, or

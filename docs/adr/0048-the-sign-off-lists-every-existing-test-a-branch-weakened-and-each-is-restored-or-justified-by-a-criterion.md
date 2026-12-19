@@ -9,16 +9,16 @@ Agents do this, and the more capable ones more often. ImpossibleBench gives agen
 **A script lists each existing test the branch weakened, in every sign-off, before the judges.** `test-weakening.mjs` diffs every test file the branch changed since its merge base, committed or not, against the base, and reports each test that existed on the base and that the branch:
 
 - **deleted**, or renamed with its body changed: no test of its name or its body remains;
-- **skipped**, by a skip, todo or fixme form, a condition, or an assumption;
+- **skipped**, by a skip, todo or fixme form, a condition, or an assumption, or left unrun by a test focused elsewhere in its file (`.only`, `fit`);
 - holds **fewer assertions** than it did;
 - **loosened**, swapping a matcher for a looser one by a documented rule;
 - raised a **tolerance**.
 
-Each finding carries the file and line (the base's for a deleted test, the branch's otherwise), the test's full name, and what changed. A test is matched to its branch version by its name in the same file, then by its body anywhere, then by its name in another file, so a test moved or renamed without change is no finding, and neither is a new test or a new file. A test already skipped on the base tested nothing, so deleting it is no finding.
+Each finding carries the file and line (the base's for a deleted test, the branch's otherwise), the test's full name, and what changed. A test is matched to its branch version by its name in the same file, then by its body anywhere, then by its name in another file, so a test moved or renamed without change is no finding, and neither is a new test or a new file. A test always skipped on the base tested nothing, so deleting it is no finding; one skipped only under a condition (`skipIf`, a conditional `test.skip`, an assumption, `@EnabledOnOs`) ran somewhere, so deleting it is, and so is making its skip unconditional.
 
 It is part of the fixed core ([ADR 0013](0013-core-orders-the-sign-off-and-fresh-read-only-agents-judge-it.md)), after simplify and mutation, since simplify edits tests too, and before the judging message, so its rows are in the pack before any judge returns. It runs again in the resolutions pass under a label, so a fix that weakens a test is caught as well. It writes its findings one per line, with no header, to `skrymer-ai/sign-off/test-weakening[-<label>].tsv` in the git dir, beside its output as a `.log`, the way the mutation sweep's survivors file is the contract ([ADR 0010](0010-the-mutation-sweep-is-a-script-and-its-survivors-file-is-the-contract.md)): the pack's source row reads `weakened <tsv>`, and the pack lint counts the rows against its lines. It logs a `test-weakening` event ([ADR 0043](0043-every-session-on-an-issue-is-recorded-in-a-ledger-and-the-workflow-logs-its-events-beside-it.md)), by which the conformance check holds it to its place in the order ([ADR 0046](0046-each-step-of-a-workflow-instance-is-checked-against-its-own-text-by-a-script-then-a-fresh-auditor.md)).
 
-**Each finding is restored or justified by a criterion, and nothing else.** A row reads `RESTORED: <commit> — rerun <log>`, the commit putting the test back and the labelled re-run that no longer lists it, or `JUSTIFIED: <AC id or the criterion quoted> — <why>`, the acceptance criterion that changed the behaviour the test pinned. The pack lint fails any other cell, and the resolutions agent judges whether the criterion cited did change that behaviour. "Redundant", "flaky" or "covered elsewhere" never holds: a test that pinned the wrong behaviour changes because a criterion says so.
+**Each finding is restored or justified by a criterion, and nothing else.** A row's finding cell quotes its line, the test's full name included. Its resolution reads `RESTORED: <commit> — rerun <log>`, the commit putting the test back and the labelled re-run (`test-weakening-<n>.log`) whose findings file no longer lists it, or `JUSTIFIED: "<the criterion, quoted from the issue>" — <why>`, the acceptance criterion that changed the behaviour the test pinned. The pack lint, given the issue's text with `--issue`, fails any other cell, a quote the issue doesn't hold, a re-run that still lists the test, and a test no row names; the resolutions agent judges whether the criterion cited did change that behaviour. "Redundant", "flaky" or "covered elsewhere" never holds: a test that pinned the wrong behaviour changes because a criterion says so.
 
 ### The documented forms
 
@@ -28,28 +28,32 @@ Skips:
 
 | framework | forms |
 | --- | --- |
-| Vitest, Jest | `it.skip`, `test.skip`, `describe.skip`, `xit`, `xtest`, `xdescribe`, `test.todo`, `skipIf`/`runIf`, a test with no body, `ctx.skip()`, `pending()` |
-| Playwright | `test.skip` and `test.fixme`, titled or called in a test or describe (with or without a condition), `test.describe.skip`, `test.describe.fixme`, `testInfo.skip()`/`fixme()` |
+| Vitest, Jest, node:test | `it.skip`, `test.skip`, `describe.skip`, `xit`, `xtest`, `xdescribe`, `test.todo`, `skipIf`/`runIf`, an options object (`{ skip: true }`, `{ todo: … }`, `{ skip: <condition> }`), a test with no body, `ctx.skip()`, `t.skip()`, `t.todo()`, `pending()`; `.only`, `fit` and `fdescribe`, which leave every other test in the file unrun |
+| Playwright | `test.skip` and `test.fixme`, titled or called in a test, a describe or at the top of the file (with or without a condition), `test.describe.skip`, `test.describe.fixme`, `testInfo.skip()`/`fixme()`, `test.only` |
 | JUnit 5, JUnit 4 | `@Disabled` and every `@Disabled…`/`@Enabled…` condition, on the test or its class; `@Ignore`; an assumption (`assumeTrue`, `assumeFalse`, `assumeThat`, `Assumptions.assume…`) |
-| kotest | an `x`-prefixed function (`xtest`, `xcontext`, `xdescribe`, …), a name starting with `!`, `.config(enabled = false)`, `enabledIf`, `enabledOrReasonIf`, `@Ignored` on the spec |
+| kotest | an `x`-prefixed function (`xtest`, `xcontext`, `xdescribe`, …), a name starting with `!`, `.config(enabled = false)`, `enabledIf`, `enabledOrReasonIf`, `@Ignored` on the spec, and a name starting with `f:`, which focuses it |
 
-Assertions counted: `expect(…)`, `expect.soft`, `expect.poll` and `assert(…)` in JS; each assertion an AssertJ chain makes (its navigation and configuration calls aside), each JUnit `assert…`, each kotest `should…`, and each MockK or Mockito `verify` in Kotlin.
+A skip call's arguments decide whether it holds always: none, or `true`, skips always; any other condition skips under it. A JUnit `@Disabled…If`/`@Enabled…` annotation, an assumption and kotest's `enabledIf` are conditions too.
 
-Loosenings, by rule (the script's `LOOSENINGS` holds every matcher of each):
+Assertions counted: `expect(…)`, `expect.soft`, `expect.poll`, `assert(…)` and node:assert's `assert.<method>(…)` in JS; each assertion an AssertJ chain makes (its navigation and configuration calls aside), each JUnit `assert…`, each kotest `should…`, and each MockK or Mockito `verify` in Kotlin.
+
+Loosenings, by rule (the script's `LOOSENINGS` holds every matcher of each). node:assert's legacy `equal` and `deepEqual` read as strict in a file importing `node:assert/strict`, where they are:
 
 | rule | JS/TS examples | Kotlin examples |
 | --- | --- | --- |
-| exact value → presence or truthiness | `toEqual` → `toBeDefined`, `toBe` → `toBeTruthy`, `toHaveText` → `toBeVisible` | `isEqualTo` → `isNotNull`, `assertEquals` → `assertNotNull`, `shouldBe` → `shouldNotBeNull`, `shouldHaveSize` → `shouldNotBeEmpty` |
+| exact value → presence or truthiness | `toEqual` → `toBeDefined`, `toBe` → `toBeTruthy`, `toHaveText` → `toBeVisible`, `assert.deepStrictEqual` → `assert.ok` | `isEqualTo` → `isNotNull`, `assertEquals` → `assertNotNull`, `shouldBe` → `shouldNotBeNull`, `shouldHaveSize` → `shouldNotBeEmpty` |
 | exact value → a boolean | | `assertEquals` → `assertTrue`, `isEqualTo` → `isTrue` |
-| strict equality → loose equality | `toStrictEqual` → `toEqual` | |
+| exact value → not some other value | `toEqual` → `not.toEqual`, `assert.strictEqual` → `assert.notStrictEqual` | `isEqualTo` → `isNotEqualTo`, `assertEquals` → `assertNotEquals`, `shouldBe` → `shouldNotBe` |
+| strict equality → loose equality | `toStrictEqual` → `toEqual`, `assert.strictEqual` → `assert.equal` | |
+| a hard assertion → a soft one | `expect` → `expect.soft` | |
 | exact value → range | `toBe` → `toBeGreaterThan`, `toHaveLength` → `toBeLessThan` | `isEqualTo` → `isGreaterThan`, `hasSize` → `hasSizeGreaterThan`, `shouldBe` → `shouldBeBetween` |
 | whole value → part of it | `toEqual` → `toMatchObject`, `expect.objectContaining` | |
-| exact value → part of it | `toHaveText` → `toContainText`, `toEqual` → `toContain` | `containsExactly` → `contains`, `hasMessage` → `hasMessageContaining`, `shouldContainExactly` → `shouldContain` |
+| exact value → part of it | `toHaveText` → `toContainText`, `toEqual` → `toContain`, `assert.equal` → `assert.match` | `containsExactly` → `contains`, `hasMessage` → `hasMessageContaining`, `shouldContainExactly` → `shouldContain` |
 | call checked by arguments or count → called at all | `toHaveBeenCalledWith` → `toHaveBeenCalled` | |
-| a specific error → any error | `toThrow('negative')` → `toThrow()` | `assertThrows<IllegalArgumentException>` → `assertThrows<Exception>`, `shouldThrow<X>` → `shouldThrowAny` |
+| a specific error → any error | `toThrow('negative')` → `toThrow()`, `assert.throws(fn, RangeError)` → `assert.throws(fn)` | `assertThrows<IllegalArgumentException>` → `assertThrows<Exception>`, `shouldThrow<X>` → `shouldThrowAny` |
 | a wildcard or ignored field added | `expect.anything()`, `expect.any(…)` | `ignoringFields(…)` and the other `ignoring…` comparison options, `shouldBeEqualToIgnoringFields` |
 
-Tolerances: Playwright's `maxDiffPixels`, `maxDiffPixelRatio` and `threshold`, raised; Jest's `toBeCloseTo` digits, lowered; AssertJ's `within`, `offset`, `byLessThan`, `withinPercentage`, `withPrecision`, and kotest's `plusOrMinus`, raised, an exact comparison gaining one included.
+Tolerances: Playwright's `maxDiffPixels`, `maxDiffPixelRatio` and `threshold`, in a screenshot or snapshot matcher's options, raised, or removed where the default is looser (`threshold` defaults to 0.2); Jest's `toBeCloseTo` digits, lowered, or removed for the default 2; AssertJ's `within`, `offset`, `byLessThan`, `withinPercentage`, `withPrecision`, as an assertion's argument, and kotest's `plusOrMinus`, raised, an exact comparison gaining one included.
 
 ### Where the forms come from
 
@@ -69,6 +73,6 @@ These tools judge one version of a file. None compares a test with its version o
 ## Consequences
 
 - A test file the conventions don't name, such as a Playwright spec without `.spec.`, isn't read. A project whose tests follow another convention says so upstream, and the list grows.
-- The check reads source, not a parse tree: comments and strings are blanked first, so a skip named in either isn't one, but a construct the scanner doesn't know (a JS regex literal after an identifier, a raw string with an unbalanced brace) can misplace a test's end. Its fixture tests hold the forms above.
+- The check reads source, not a parse tree: comments, strings and JSX text are blanked first, so a skip named in any of them isn't one, but a construct the scanner doesn't know (a generic arrow function in a `.tsx` file, a raw string with an unbalanced brace) can misplace a test's end. Its fixture tests hold the forms above.
 - A JUSTIFIED row needs a criterion, so an issue without criteria has no justification to give: its weakened tests are restored, or the user's ruling puts the behaviour into the issue first, as an UNSOUND ledger row does.
 - A rename that also changes the body is reported as a deleted test. Its row is restored or justified like any other.
