@@ -8,6 +8,7 @@ import { git, runScript, writeFiles } from './git-fixture.mjs'
 import { tempDir } from './temp-dir.mjs'
 import { GATES } from './config.mjs'
 import { AGENT_STEP, RANK, SKILL_STEP } from './conformance.mjs'
+import { eventsFile, readEvents } from './events.mjs'
 
 const HERE = dirname(fileURLToPath(import.meta.url))
 const SCRIPT = join(HERE, 'transcript.mjs')
@@ -453,6 +454,23 @@ test('conform reports a selected verify that never ran once, as a missing step, 
   // Then the one fault is one deviation
   assert.match(stdout, /^required artifacts: the ledger; no verify results, as verify did not run; /m)
   assert.match(deviations(stdout), /^--- deviations: 1\n1\. presence: verify was selected, and never ran\n/)
+})
+
+test('conform lints a clean pack without logging its findings again, since the sign-off logged them', () => {
+  // Given an instance on issue 42's branch and a pack whose one row is dismissed
+  const { dir, paths } = instance()
+  writeFileSync(
+    join(dir, 'pack.md'),
+    `## Sources\n\n| agent | transcript | findings |\n| --- | --- | --- |\n| code-reviewer | ${paths['code-reviewer']} | 1 |\n\n## Resolutions\n\n| id | agent | finding | remedy | resolution | class | step |\n| --- | --- | --- | --- | --- | --- | --- |\n| CR-1 | code-reviewer | The total skips tax. | Add the tax. | Dismissed: the issue rules tax out | missing-behaviour | test |\n`
+  )
+  const before = readEvents(eventsFile(join(dir, '.git'), '42')).filter(({ type }) => type === 'findings').length
+
+  // When its conformance is checked with the pack
+  const { stdout } = conform(dir, '--pack', 'pack.md')
+
+  // Then the pack reads lint clean, and the event log holds no findings event it did not hold before
+  assert.match(stdout, /; the pack, lint clean; /)
+  assert.equal(readEvents(eventsFile(join(dir, '.git'), '42')).filter(({ type }) => type === 'findings').length, before)
 })
 
 test('conform names a pack that is not there as not checked, not as failing its lint', () => {

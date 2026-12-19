@@ -21,4 +21,5 @@ test('the reference the conductor reads lists exactly the classes and steps the 
   assert.deepEqual(Object.fromEntries(classes.map((row) => [unquote(row.class), row.covers])), CLASSES)
   assert.deepEqual(Object.fromEntries(steps.map((row) => [unquote(row.step), row['catches it']])), STEPS)
   assert.deepEqual(classes.map((row) => unquote(row.class)), Object.keys(CLASSES))
+  assert.deepEqual(steps.map((row) => unquote(row.step)), Object.keys(STEPS))
 })

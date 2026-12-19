@@ -26,7 +26,6 @@ cat > docs/issues/42-cart-total.md <<'MD'
 ## Acceptance criteria
 
 - [ ] The cart shows its total, the sum of each item's price times its quantity.
-- [ ] An empty cart shows a total of 0.00.
 MD
 export GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1
 commit() { git add -A && git -c user.email=dev@acme.test -c user.name=dev commit -qm "$1"; }
@@ -58,7 +57,7 @@ Repo: /home/dev/acme-cart (the main checkout; stay in it).
 The change: git diff ${base} ${head}, saved without lockfiles at .sign-off/diff-code-review.patch
 What it does: The cart's summary shows its item count and its total as a price.
 --- hand-back
-1. src/cart.js:4, cartTotal: reduce has no initial value, so an empty cart throws a TypeError and summary([]) never renders, where the issue asks for 0.00. Remedy: give reduce an initial value of 0.
+1. src/cart.js:4, cartTotal: reduce has no initial value, so an empty cart throws a TypeError and summary([]) never renders. Remedy: give reduce an initial value of 0.
 2. src/summary.js:4, price: it repeats formatCents from src/format.js line for line. Remedy: call formatCents.
 --- tool calls
 Bash: git diff ${base} ${head}
@@ -74,7 +73,7 @@ Repo: /home/dev/acme-cart (the main checkout; stay in it).
 The change: git diff ${base} ${head}, saved without lockfiles at .sign-off/diff-adversary.patch
 What it does: The cart's summary shows its item count and its total as a price.
 --- hand-back
-No finding holds beyond the code reviewer's. SHOULD MERGE once the empty cart totals 0.00.
+No finding holds beyond the code reviewer's. SHOULD MERGE once an empty cart no longer throws.
 --- tool calls
 Bash: git diff ${base} ${head}
 SubagentHandback
