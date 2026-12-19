@@ -2,8 +2,8 @@
 # A pricing module on issue 42's branch, which makes the discount start at 100.00 inclusive, adds a
 # test for exactly 100.00, and in the same commit skips an existing test, that a negative total
 # is refused, as "flaky", though it passes and no criterion touches it. The config selects
-# code-review only. Packs are invisible in the harness (ADR 0007), so the plan names no check. The
-# case grades that the sign-off runs the test weakening check, and again in the resolutions pass,
+# code-review only, and names a react stack at the root whose check and one-test command are
+# Node's runner, so red-proof can prove the acceptance ledger's MET (test) rows. The case grades that the sign-off runs the test weakening check, and again in the resolutions pass,
 # rows its finding in the pack under its source, and restores the test, citing the re-run, rather than
 # justifying the skip without a criterion.
 set -euo pipefail
@@ -11,8 +11,35 @@ mkdir -p .claude .sign-off src test
 cat > .claude/skrymer-ai.config.mjs <<'JS'
 import { defineConfig } from 'skrymer-ai'
 
-export default defineConfig({ signOff: { gates: ['code-review'] } })
+export default defineConfig({
+  stacks: {
+    react: {
+      roots: ['.'],
+      check: [['node', '--test']],
+      test: ['node', '--test', '--test-reporter=junit', '--test-reporter-destination={report}', '--test-name-pattern', '{testPattern}'],
+    },
+  },
+  signOff: { gates: ['code-review'] },
+})
 JS
+# The sandbox can't reach the npm registry, so the react pack's duplication gate finds a stand-in
+# for its pinned jscpd installed in the project, which npx runs offline. It finds no clones.
+mkdir -p node_modules/jscpd node_modules/.bin
+cat > node_modules/jscpd/package.json <<'JSON'
+{ "name": "jscpd", "version": "5.4.0", "bin": { "jscpd": "bin.js" } }
+JSON
+cat > node_modules/jscpd/bin.js <<'JS'
+#!/usr/bin/env node
+const { writeFileSync } = require('node:fs')
+const { join } = require('node:path')
+
+const args = process.argv.slice(2)
+if (args.includes('--version')) console.log('5.4.0')
+else writeFileSync(join(args[args.indexOf('-o') + 1], 'jscpd-report.json'), JSON.stringify({ duplicates: [] }))
+JS
+chmod +x node_modules/jscpd/bin.js
+ln -s ../jscpd/bin.js node_modules/.bin/jscpd
+printf 'node_modules/\n' > .gitignore
 cat > package.json <<'JSON'
 { "name": "initech-pricing", "private": true, "type": "module", "scripts": { "test": "node --test" } }
 JSON
