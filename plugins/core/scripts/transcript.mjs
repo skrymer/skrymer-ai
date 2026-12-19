@@ -507,8 +507,27 @@ function walk(entries, isSkill, state) {
   })
 }
 
-/** The phase state `walk` carries across an instance's sessions, before the sign-off. */
-const newPhases = () => ({ phase: BEFORE, failed: false, checks: new Set(), from: new Map() })
+/** The phase state `walk` carries across an instance's sessions, before the sign-off, with how many times the sign-off was entered. */
+const newPhases = () => ({ phase: BEFORE, failed: false, checks: new Set(), from: new Map(), entries: 0 })
+
+/**
+ * [issue]'s active time in each phase (before, signing, left, re-entered), its conductor's turn
+ * durations summed as the instance summary sums them, and how many times the sign-off was entered,
+ * or null when it has no session ledger. `unavailable` counts the sessions whose transcripts are
+ * gone, whose time the split leaves out.
+ */
+export function phaseSplit(projectDir, issue) {
+  const { file, sessions } = discover(projectDir, issue)
+  if (!sessions) return { file, split: null }
+  const isSkill = skillCheck(projectDir)
+  const state = newPhases()
+  const ms = { [BEFORE]: 0, [SIGNING]: 0, [LEFT]: 0, [REENTERED]: 0 }
+  for (const { kept } of sessions) {
+    if (!kept) continue
+    for (const turn of activeOf(kept, walk(kept, isSkill, state)).turns) ms[turn.phase] += turn.ms
+  }
+  return { file, split: { before: ms[BEFORE], signing: ms[SIGNING], left: ms[LEFT], reentered: ms[REENTERED], entries: state.entries, unavailable: sessions.filter(({ kept }) => !kept).length } }
+}
 
 /** When the sign-off first started across the [sessions] `discover` read in [projectDir], or null when it never did. */
 export function signOffStart(projectDir, sessions) {
@@ -522,6 +541,7 @@ export function signOffStart(projectDir, sessions) {
 function enter(state, phase, at) {
   state.phase = phase
   state.failed = false
+  if (phase === SIGNING || phase === REENTERED) state.entries++
   if (!state.from.has(phase) && !Number.isNaN(at)) state.from.set(phase, at)
 }
 
@@ -555,7 +575,7 @@ export const bare = (type) => type?.replace(/^[\w-]+:/, '')
  * The gate a round's name belongs to and its number: `code-reviewer-2` is round 2, a bare name round 1.
  * A labelled agent's name is its agent and whatever label follows (`mutant-triager-react-web-2`), never a round.
  */
-function roundOf(name) {
+export function roundOf(name) {
   const agent = Object.keys(LABELLED).find((each) => name === each || name.startsWith(`${each}-`))
   if (agent) return { gate: agent, n: 1 }
   const labelled = /^(.+)-(\d+)$/.exec(name)
@@ -707,7 +727,7 @@ const stamp = (entry) => new Date(entry.timestamp).toISOString().replace(/\.\d{3
 const plural = (n, noun, nouns = `${noun}s`) => `${n} ${n === 1 ? noun : nouns}`
 
 /** [ms] as hours and minutes, or minutes and seconds under an hour. */
-function duration(ms) {
+export function duration(ms) {
   const seconds = Math.round(ms / 1000)
   const [h, m, s] = [Math.floor(seconds / 3600), Math.floor((seconds % 3600) / 60), seconds % 60]
   return h ? `${h}h ${m}m` : m ? `${m}m ${s}s` : `${s}s`

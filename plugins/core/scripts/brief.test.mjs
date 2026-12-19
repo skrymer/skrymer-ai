@@ -225,7 +225,7 @@ test('the design reviewer’s brief takes a quality attributes section marked no
 test('the retro miner’s brief names the design findings logs, or none when the project has none yet', () => {
   // Given a branch with no design findings log
   const dir = project()
-  const slots = ['--slot', 'transcripts=report-adversary.txt', '--slot', 'pack=pack.md', '--slot', 'memory=none', '--slot', 'usage=unavailable', '--slot', 'instance=unavailable', '--slot', 'audit=none']
+  const slots = ['--slot', 'transcripts=report-adversary.txt', '--slot', 'pack=pack.md', '--slot', 'memory=none', '--slot', 'usage=unavailable', '--slot', 'instance=unavailable', '--slot', 'audit=none', '--slot', 'rework=none']
 
   // When the retro miner's brief is rendered, before and after a branch's log is written
   const before = runScript(SCRIPT, dir, ['retro-miner', ...slots])
@@ -244,7 +244,7 @@ test('the retro miner’s brief carries the run’s rounds and the conductor’s
   // Given a branch and the run summary transcript.mjs printed
   const dir = project()
   writeFileSync(join(dir, 'run.txt'), '--- rounds per gate\ncode-reviewer: 2 rounds (findings 3, 2)\n--- conductor usage\nunavailable: no session transcript at /s.jsonl\n')
-  const slots = ['--slot', 'transcripts=report-adversary.txt', '--slot', 'pack=pack.md', '--slot', 'memory=none', '--slot', 'instance=unavailable', '--slot', 'audit=none']
+  const slots = ['--slot', 'transcripts=report-adversary.txt', '--slot', 'pack=pack.md', '--slot', 'memory=none', '--slot', 'instance=unavailable', '--slot', 'audit=none', '--slot', 'rework=none']
 
   // When the retro miner's brief is rendered with the summary, and without it
   const rendered = runScript(SCRIPT, dir, ['retro-miner', ...slots, '--slot-file', 'usage=run.txt'])
@@ -395,17 +395,19 @@ test('a slot read from a file keeps the backticks, quotes and dollar signs a STO
   assert.ok(stdout.includes(`The app: ${stop}. Targets: x\n`), stdout)
 })
 
-test('the retro miner’s brief carries the whole instance’s summary, every session of the issue, and the conformance auditor’s report', () => {
-  // Given a branch and the instance summary transcript.mjs run --issue printed
+test('the retro miner’s brief carries the whole instance’s summary, every session of the issue, the rework report across issues, and the conformance auditor’s report', () => {
+  // Given a branch, the instance summary transcript.mjs run --issue printed, and the report rework.mjs printed
   const dir = project()
   writeFileSync(join(dir, 'instance.txt'), '--- instance: issue 12\nsessions: 3 recorded, 0 unavailable\n--- phases\nbefore the sign-off: tokens 900,000 (75%), active 2h 0m\n')
-  const slots = ['--slot', 'transcripts=report-adversary.txt', '--slot', 'pack=pack.md', '--slot', 'memory=none', '--slot', 'usage=unavailable', '--slot', 'audit=Conformance: no deviations']
+  writeFileSync(join(dir, 'rework.txt'), '--- rework across 2 issues: 12, 42\n--- recurring across issues\nedge-case: 2 findings in issues 12, 42; by code-reviewer 2; catchable at test 2\n')
+  const slots = ['--slot', 'transcripts=report-adversary.txt', '--slot', 'pack=pack.md', '--slot', 'memory=none', '--slot', 'usage=unavailable', '--slot', 'audit=Conformance: no deviations', '--slot-file', 'rework=rework.txt']
 
   // When the retro miner's brief is rendered with the instance summary, and without it
   const rendered = runScript(SCRIPT, dir, ['retro-miner', ...slots, '--slot-file', 'instance=instance.txt'])
   const without = runScript(SCRIPT, dir, ['retro-miner', ...slots])
 
-  // Then the brief carries the summary whole and the auditor's report, and leaving the summary out stops the render
+  // Then the brief carries the summary and the rework report whole and the auditor's report, and leaving the summary out stops the render
+  assert.ok(rendered.stdout.includes("\nThe project's rework across every recorded issue: sign-off re-entries, rework time, findings by gate, class and step, and each class recurring across issues:\n--- rework across 2 issues: 12, 42\n--- recurring across issues\nedge-case: 2 findings in issues 12, 42; by code-reviewer 2; catchable at test 2\n"), rendered.stdout)
   assert.equal(rendered.status, 0, rendered.stderr)
   assert.ok(rendered.stdout.includes("\nThe conformance auditor's report, each deviation in it already tagged and routed:\nConformance: no deviations\n"), rendered.stdout)
   assert.match(rendered.stdout, /\nThe whole workflow instance, every session that worked on the issue, its phases, biggest costs and workflow events:\n--- instance: issue 12\nsessions: 3 recorded, 0 unavailable\n--- phases\nbefore the sign-off: tokens 900,000 \(75%\), active 2h 0m\n/)

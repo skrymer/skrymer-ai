@@ -8,5 +8,7 @@ The run's rounds per gate, each agent's usage and the conductor's usage:
 {usage}
 The whole workflow instance, every session that worked on the issue, its phases, biggest costs and workflow events:
 {instance}
+The project's rework across every recorded issue: sign-off re-entries, rework time, findings by gate, class and step, and each class recurring across issues:
+{rework}
 The conformance auditor's report, each deviation in it already tagged and routed:
 {audit}

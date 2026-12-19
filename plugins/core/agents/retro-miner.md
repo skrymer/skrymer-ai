@@ -22,6 +22,11 @@ Your brief gives you:
 - the design findings logs, one per branch, holding every design finding a sign-off logged, if there are any;
 - the sign-off's run summary;
 - the instance summary;
+- the rework report: across every issue the project recorded, each one's sign-off entries and
+  re-entries, its time in rework and in re-entered sign-offs against the time before, its findings
+  by outcome, then every finding by gate, class and the earliest step that could have caught it,
+  and each class recurring across issues. The class and step are the author's labels from the
+  sign-off's fixed lists;
 - the conformance auditor's report: each conformance deviation of the instance, tagged
   `run-fault` or `rule-misfit`, with where it went.
 
@@ -84,11 +89,21 @@ Look across the whole instance, before the sign-off as much as in it: most of an
   script call could; context rebuilt after a compaction or a resume that a handoff would carry.
 - Time lost, timestamps or counts as evidence: a gate needing more than one review/fix round,
   with the finding class an earlier step (the author's own review, a lint rule, a skill rule, a
-  test) could have caught first; idle, such as waiting on a job that had already finished or a
+  test) could have caught first, citing the rework report (below); idle, such as waiting on a job that had already finished or a
   hand-back long after the last tool result; independent steps run one after another, or
   parallel runs contending for one resource; a slow step that buys nothing the gates use (a full
   rebuild where an incremental one answers, a check re-run on an unchanged commit, a repeated
   download); cleanup or tooling that broke something outside the run.
+
+**Rework is measured across issues.** A lesson or cut about rework (a re-entered sign-off, a
+gate's extra round, a finding an earlier step could have caught) cites the rework report's counts:
+the class, its findings, the issues it was recorded in, and the step most of them were catchable
+at, quoted from its table or its recurring line. A class recorded in one issue is that run's
+finding, not a pattern: report it as such, never as a rule. Where the report shows a class and step
+recurring that this run's rework also hit, that is the cut to propose first. A label that the
+evidence contradicts (a finding classed `judge-only` that a lint rule plainly catches) is a lesson
+of its own, citing the pack row. When the report records nothing, say the rework is measured from
+this run alone.
 
 A cut keeps the quality. It never removes, skips or narrows a gate or a judge, never shares a
 judge's context with the conductor or another judge, never trims the evidence a judge is sent or

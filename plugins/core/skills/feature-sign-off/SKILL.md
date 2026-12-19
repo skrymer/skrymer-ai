@@ -33,7 +33,8 @@ and `<base>` is this skill's base directory: `sign-off.mjs` (the plan and the ch
 `preflight.mjs` (what the gates need, before anything runs), `test-weakening.mjs` (the existing
 tests the branch weakened), `brief.mjs` (each brief), `transcript.mjs` (what each agent was sent and returned),
 `red-proof.mjs` (the red that pins a fix), `pack-lint.mjs` (the pack's bookkeeping),
-`design-findings.mjs` (the design findings logs) and `report.mjs` (a lesson filed upstream). Never
+`design-findings.mjs` (the design findings logs), `rework.mjs` (rework across issues) and
+`report.mjs` (a lesson filed upstream). Never
 retype their steps as shell: scripts do the sign-off's bookkeeping, and agents and the user do
 its judging.
 
@@ -308,7 +309,7 @@ isn't done.
    same steps on the user's yes, one in the project's own skill or agent is a local edit of that
    file, and one in another plugin is a local workaround in the project file it names. A deviation never blocks or undoes the push. It runs in every
    sign-off, before the summaries, so its cost is in the instance summary the retro judges.
-5. **Retro.** Save two summaries:
+5. **Retro.** Save two summaries and the rework report:
    - the run summary, `transcript.mjs run --pack <pack> <every transcript>`: each gate's rounds,
      each agent's usage and timing, and your own usage, read from the session transcript the
      subagents sit under, or "unavailable";
@@ -317,11 +318,14 @@ isn't done.
      recorded them in its session ledger, with the tokens, time, compactions, resumes and
      subagents across them, the split by phase, the biggest costs, and the workflow event log's
      summary. A missing ledger or transcript, or a branch naming no issue, reads "unavailable",
-     with why.
+     with why;
+   - the rework report, `rework.mjs`: across every issue the repo's hooks recorded, the sign-off's
+     entries and re-entries, the time in rework against the time before the first sign-off, the
+     findings the pack lint logged by gate, class and step, and each class recurring across issues.
 
    Spawn the **retro miner** (`core:retro-miner`) with every transcript report, the pack, the
    base, the design findings logs, both summaries (`--slot-file usage=…`,
-   `--slot-file instance=…`) and the conformance auditor's report (`--slot-file audit=…`), which
+   `--slot-file instance=…`), the rework report (`--slot-file rework=…`) and the conformance auditor's report (`--slot-file audit=…`), which
    its brief names, so it proposes none of the routed deviations again. It reports the instance's three biggest
    costs in tokens and time, each with a cut or why it bought quality, and proposes lessons, each
    with evidence and the one file it belongs in, a design finding that recurs as a lint or
