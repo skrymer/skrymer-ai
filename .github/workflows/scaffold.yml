@@ -2,8 +2,8 @@ name: Scaffold
 
 # The new-project wizard builds each stack from an answers file, and the result must build, pass
 # its tests (Playwright included) and leave setup's check reporting only the architecture to choose
-# and its diagrams to draw. A React frontend's starter files must already match its own Prettier
-# config, which the format-on-edit hook would otherwise rewrite on an agent's first edit. A stack
+# and its diagrams to draw. A React frontend must already match its own Prettier config, every file
+# in it, which the format-on-edit hook would otherwise rewrite on an agent's first edit. A stack
 # with a database then gets a first migration, generates jOOQ from it and commits, and a fresh
 # clone's drift steps must pass.
 # It runs when a change touches what scaffolds, on main once that change merges (which refreshes

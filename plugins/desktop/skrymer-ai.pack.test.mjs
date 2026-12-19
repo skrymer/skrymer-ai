@@ -134,10 +134,10 @@ test('a desktop app builds the SPA proxying to the loopback port, the backend on
   assert.equal(shell.find(({ write }) => write === 'src/main/port.ts').content(), "// The backend's loopback port, as the wizard was answered; DESKTOP_BACKEND_PORT overrides it.\nexport const BACKEND_PORT = 47123\n")
   assert.ok(shell.some(({ write }) => write === 'electron.vite.config.ts'))
   assert.deepEqual(shell.at(-1).run, ['pnpm', 'install'])
-  // And the shell's files, the SPA's and the backend's all come before the workflow's setup, and after it only the backend's run writing its OpenAPI document, once setup's files are there, then the SPA's generating its client from it
+  // And the shell's files, the SPA's and the backend's all come before the workflow's setup, and after it only the backend's run writing its OpenAPI document, once setup's files are there, then the SPA's generating its client from it and formatting itself
   const setup = steps.findIndex(({ name }) => name === 'Set up the workflow')
   assert.ok(steps.slice(0, setup).findLastIndex(({ root }) => root === 'desktop') > steps.slice(0, setup).findLastIndex(({ root }) => root === 'backend'))
-  assert.deepEqual(steps.slice(setup).filter(({ root }) => root).map(({ root, run }) => [root, run?.join(' ')]), [['backend', './gradlew --quiet test --tests *.OpenApiDocumentTest'], ['frontend', 'pnpm generate:api']])
+  assert.deepEqual(steps.slice(setup).filter(({ root }) => root).map(({ root, run }) => [root, run?.join(' ')]), [['backend', './gradlew --quiet test --tests *.OpenApiDocumentTest'], ['frontend', 'pnpm generate:api'], ['frontend', 'pnpm exec prettier --write --log-level warn .']])
 })
 
 test('the wizard asks whether to serve MCP, yes first, naming what it costs at startup, and an answers file must say', () => {

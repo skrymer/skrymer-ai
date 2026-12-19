@@ -2,30 +2,34 @@ import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { spawnSync } from 'node:child_process'
 import { chmodSync, existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from 'node:fs'
-import { join } from 'node:path'
+import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
+import { releaseStarters } from '../plugins/core/scripts/starters.mjs'
 import { tempDir } from '../plugins/core/scripts/temp-dir.mjs'
 import { annotation, buttonRef, failedStep, generationSteps, imageBuilds, migrationDir, nextMigration, setupProblems, tabIndex, walkApp } from './check-scaffold.mjs'
 
 const SCRIPT = fileURLToPath(new URL('./check-scaffold.mjs', import.meta.url))
+const PLUGIN_ROOT = fileURLToPath(new URL('../plugins/core', import.meta.url))
 
 /**
  * Runs the script on answers naming [stacks], expecting [checks], with [wizard], a shell script
  * standing in for skrymer-ai, under CI when [ci], adding [migration] and [endpoint] when given, with [setup],
  * a module standing in for setup.mjs, when given, and [bin], a folder of stand-in commands, first on the PATH
- * when given; the result carries the project's folder.
+ * when given, else one whose pnpm passes Prettier's and ESLint's checks, which the fake roots have no
+ * install to run; the answers carry what each stack's questions ask, as the plan the check compares the
+ * starters with needs them, unless [asked] gives others. The result carries the project's folder.
  */
-function checkWith(stacks, wizard, checks = [], { ci = false, migration, endpoint, setup, bin } = {}) {
+function checkWith(stacks, wizard, checks = [], { ci = false, migration, endpoint, setup, bin, asked = Object.assign({}, ...stacks.map((stack) => ASKED[stack])) } = {}) {
   const dir = tempDir('check-scaffold-')
   const fake = join(dir, 'wizard')
   writeFileSync(fake, `#!/bin/sh\n${wizard}\n`)
   chmodSync(fake, 0o755)
-  writeFileSync(join(dir, 'a.json'), JSON.stringify({ answers: { name: 'shop', stacks }, checks, ...(migration && { migration }), ...(endpoint && { endpoint }) }))
+  writeFileSync(join(dir, 'a.json'), JSON.stringify({ answers: { name: 'shop', stacks, ...asked }, checks, ...(migration && { migration }), ...(endpoint && { endpoint }) }))
   const project = join(dir, 'project')
   spawnSync('mkdir', [project])
   // No global or system git config, as on a runner that set no identity.
   writeFileSync(join(dir, 'gitconfig'), '')
-  const env = { ...process.env, SKRYMER_AI_WIZARD: fake, GIT_CONFIG_GLOBAL: join(dir, 'gitconfig'), GIT_CONFIG_NOSYSTEM: '1', ...(bin && { PATH: `${bin}:${process.env.PATH}` }) }
+  const env = { ...process.env, SKRYMER_AI_WIZARD: fake, GIT_CONFIG_GLOBAL: join(dir, 'gitconfig'), GIT_CONFIG_NOSYSTEM: '1', PATH: `${bin ?? passingFormatter()}:${process.env.PATH}` }
   delete env.CI
   if (ci) env.CI = 'true'
   if (setup) {
@@ -33,6 +37,16 @@ function checkWith(stacks, wizard, checks = [], { ci = false, migration, endpoin
     env.SKRYMER_AI_SETUP = join(dir, 'setup.mjs')
   }
   return { ...spawnSync('node', [SCRIPT, join(dir, 'a.json'), project], { encoding: 'utf8', env }), project }
+}
+
+/** What each stack's questions ask, answered as the scaffold files answer them. */
+const ASKED = { 'kotlin-spring': { group: 'dev.skrymer', database: 'postgres' }, desktop: { group: 'dev.skrymer', database: 'sqlite', port: '47321', mcp: 'yes' } }
+
+/** A folder holding a pnpm that passes Prettier's and ESLint's checks and runs the real pnpm for anything else. */
+function passingFormatter() {
+  const bin = tempDir('check-scaffold-pnpm-')
+  writeFileSync(join(bin, 'pnpm'), `#!/bin/sh\ncase "$1 $2" in "exec prettier"|"exec eslint") exit 0;; esac\nPATH=${JSON.stringify(process.env.PATH)} exec pnpm "$@"\n`, { mode: 0o755 })
+  return bin
 }
 
 test('a scaffold step that fails fails the job, the annotation naming the stacks and the wizard\'s step', () => {
@@ -192,28 +206,45 @@ test('under CI, a pack\'s run steps after its check run once its checks pass, th
 const SETUP_CLEAN = 'process.exitCode = 0\n'
 
 /**
- * A folder holding a pnpm standing in for the starters' Prettier and ESLint checks: it logs each call,
- * fails on a file holding OFF, as a formatter does, and on a file it is given that isn't there.
+ * A folder holding a pnpm standing in for Prettier and ESLint: it logs each call, fails on a file it
+ * is given that holds OFF, as a formatter does, or isn't there, and, given `.`, on any file under the
+ * folder it runs in holding OFF, printing each.
  */
 function formatterBin() {
   const bin = tempDir('check-scaffold-bin-')
   const log = join(bin, 'calls')
-  const script = `#!/bin/sh\necho "$*" >> ${JSON.stringify(log)}\nfor a; do\n  case "$a" in */*|*.ts|*.json) [ -e "$a" ] || exit 2; if grep -q OFF "$a"; then echo "$a"; exit 1; fi;; esac\ndone\n`
+  const script = `#!/bin/sh
+echo "$*" >> ${JSON.stringify(log)}
+for a; do
+  case "$a" in
+    .) found=$(grep -rl --exclude-dir=.claude OFF . | sed 's|^\\./||'); [ -z "$found" ] || { echo "$found"; exit 1; };;
+    */*|*.ts|*.json) [ -e "$a" ] || exit 2; if grep -q OFF "$a"; then echo "$a"; exit 1; fi;;
+  esac
+done
+`
   writeFileSync(join(bin, 'pnpm'), script)
   chmodSync(join(bin, 'pnpm'), 0o755)
   return { bin, calls: () => (existsSync(log) ? readFileSync(log, 'utf8').trim().split('\n') : []) }
 }
 
-/** A wizard leaving a React root in web whose checks pass, with [files], each path and its content. */
-const reactWizard = (files) => {
-  const config = `export default { stacks: { react: { roots: ['web'], check: [['true']] } } }`
-  const writes = Object.entries(files).map(([path, content]) => `mkdir -p "web/$(dirname ${path})" && echo '${content}' > web/${path}`)
-  return [`mkdir -p .claude web && echo '{"name":"shop"}' > web/package.json && echo "${config}" > .claude/skrymer-ai.config.mjs`, ...writes].join(' && ')
+/** A wizard leaving a React root in [root] whose checks pass, with [files], each path and its content, copied from a folder of them. */
+const reactWizard = (files, root = 'web') => {
+  const source = tempDir('check-scaffold-files-')
+  for (const [path, content] of Object.entries(files)) {
+    mkdirSync(join(source, dirname(path)), { recursive: true })
+    writeFileSync(join(source, path), content)
+  }
+  const config = `export default { stacks: { react: { roots: ['${root}'], check: [['true']] } } }`
+  return `mkdir -p .claude ${root} && cp -R ${JSON.stringify(source)}/. ${root}/ && echo '{"name":"shop"}' > ${root}/package.json && echo "${config}" > .claude/skrymer-ai.config.mjs`
 }
 
-test('a starter the wizard writes off the frontend\'s format fails the job, naming the root, before its checks run', () => {
-  // Given a wizard writing the stack's helper off the format, and a formatter that finds it
-  const wizard = reactWizard({ 'e2e/stack/support/stack.ts': 'OFF' })
+/** The starters the wizard's plan writes for a React app alone, by path, as the check compares them. */
+const plannedStarters = () => releaseStarters(PLUGIN_ROOT, { name: 'shop', stacks: ['react'] })
+
+test('a starter off ESLint\'s rules fails the job, naming the root, before its checks run', async () => {
+  // Given a wizard writing a starter as the plan writes it and the stack's helper off the rules, which the plan for a React app alone doesn't write, and a linter that finds it
+  const planned = await plannedStarters()
+  const wizard = reactWizard({ 'vite.config.ts': planned.get('vite.config.ts'), 'e2e/stack/support/stack.ts': 'OFF' }, '.')
   const { bin } = formatterBin()
 
   // When React is checked
@@ -221,21 +252,78 @@ test('a starter the wizard writes off the frontend\'s format fails the job, nami
 
   // Then the job fails at the starters' format, naming the root, the command and the file
   assert.equal(result.status, 1)
-  assert.match(result.stdout, /^::error title=react: react in web, its starters' format::pnpm exec prettier --check failed on the starter files$/m)
+  assert.match(result.stdout, /^::error title=react: react in \., its starters' format::pnpm exec eslint --max-warnings 0 --no-warn-ignored failed on the starter files$/m)
   assert.match(result.stdout, /^e2e\/stack\/support\/stack\.ts$/m)
 })
 
-test('the starters\' checks are Prettier\'s and ESLint\'s, on only the starters the wizard wrote: a file of the scaffolder\'s own, and a starter the variant lacks, are left out', () => {
-  // Given a wizard writing two formatted starters, a file of its own off the format, and none of the stack's starters
-  const wizard = reactWizard({ 'e2e/home.spec.ts': 'formatted', 'vite.config.ts': 'formatted', 'src/index.css': 'OFF' })
+test('a file of the scaffolder\'s own off the frontend\'s Prettier config fails the job, as the whole root is held to it', async () => {
+  // Given a wizard leaving shadcn's stylesheet off the format, its starters as the plan writes them
+  const planned = await plannedStarters()
+  const wizard = reactWizard({ 'vite.config.ts': planned.get('vite.config.ts'), 'src/index.css': 'OFF' }, '.')
+  const { bin } = formatterBin()
+
+  // When React is checked
+  const result = checkWith(['react'], wizard, [], { setup: SETUP_CLEAN, bin })
+
+  // Then the job fails at the root's format, naming the command and the file
+  assert.equal(result.status, 1)
+  assert.match(result.stdout, /^::error title=react: react in \., its format::pnpm exec prettier --check \. failed$/m)
+  assert.match(result.stdout, /^src\/index\.css$/m)
+})
+
+test('a starter a later step rewrote fails the job, as setup would read it as edited rather than as the wizard wrote it', async () => {
+  // Given a wizard leaving one starter as the plan writes it and another reformatted after it was written
+  const planned = await plannedStarters()
+  const wizard = reactWizard({ 'e2e/home.spec.ts': planned.get('e2e/home.spec.ts'), 'vite.config.ts': `${planned.get('vite.config.ts')}\n` }, '.')
   const { bin, calls } = formatterBin()
 
   // When React is checked
   const result = checkWith(['react'], wizard, [], { setup: SETUP_CLEAN, bin })
 
-  // Then it passes, Prettier then ESLint, warnings included, each checking just the two starters
+  // Then the job fails at the starters, naming only the rewritten one, before any check runs
+  assert.equal(result.status, 1)
+  assert.match(result.stdout, /^::error title=react: react in \., its starters::vite\.config\.ts differ from what the wizard's plan writes: a step after the plan's, .*ADR 0047.*$/m)
+  assert.deepEqual(calls(), [])
+})
+
+test('a root holding starters the plan writes none of fails the job, as the plan places that root elsewhere and nothing would be compared', () => {
+  // Given a wizard leaving the React app's starters in web, where the plan for a React app alone writes them at the top
+  const wizard = reactWizard({ 'vite.config.ts': 'formatted', 'e2e/home.spec.ts': 'formatted' })
+  const { bin, calls } = formatterBin()
+
+  // When React is checked
+  const result = checkWith(['react'], wizard, [], { setup: SETUP_CLEAN, bin })
+
+  // Then the job fails at the starters, naming the root and what it holds, before any check runs
+  assert.equal(result.status, 1)
+  assert.match(result.stdout, /^::error title=react: react in web, its starters::the wizard's plan writes none of the starters web holds \(vite\.config\.ts, e2e\/home\.spec\.ts\), so none could be compared with it: .*$/m)
+  assert.deepEqual(calls(), [])
+})
+
+test('answers the wizard\'s plan refuses fail the job at the starters, naming why, rather than crash it', () => {
+  // Given a frontend beside a Spring backend, its answers lacking the backend's group, and a wizard leaving a starter in the frontend
+  const wizard = reactWizard({ 'vite.config.ts': 'formatted' })
+
+  // When they are checked
+  const result = checkWith(['react', 'kotlin-spring'], wizard, [], { asked: {} })
+
+  // Then the job fails at the starters with the plan's reason
+  assert.equal(result.status, 1)
+  assert.match(result.stdout, /^::error title=react \+ kotlin-spring: react in web, its starters::the wizard's plan, which the starters are compared with, failed: .*"group".*$/m)
+})
+
+test('starters as the plan writes them pass, ESLint checking just them and Prettier the whole root', async () => {
+  // Given a wizard leaving two starters as the plan writes them, and a formatted file of the scaffolder's own
+  const planned = await plannedStarters()
+  const wizard = reactWizard({ 'e2e/home.spec.ts': planned.get('e2e/home.spec.ts'), 'vite.config.ts': planned.get('vite.config.ts'), 'src/index.css': 'formatted' }, '.')
+  const { bin, calls } = formatterBin()
+
+  // When React is checked
+  const result = checkWith(['react'], wizard, [], { setup: SETUP_CLEAN, bin })
+
+  // Then it passes, ESLint with no warning on the two starters, then Prettier on the whole root
   assert.equal(result.status, 0, result.stdout)
-  assert.deepEqual(calls(), ['exec prettier --check vite.config.ts e2e/home.spec.ts', 'exec eslint --max-warnings 0 --no-warn-ignored vite.config.ts e2e/home.spec.ts'])
+  assert.deepEqual(calls(), ['exec eslint --max-warnings 0 --no-warn-ignored vite.config.ts e2e/home.spec.ts', 'exec prettier --check .'])
 })
 
 /** The scaffold file's migration: one table, generated with the jOOQ task into its committed folder. */
@@ -504,7 +592,7 @@ const clientWizard = ({ output = 'src/api/generated' } = {}) => {
   const config = `export default { stacks: { 'kotlin-spring': { roots: ['api'] }, react: { roots: ['web'], check: [['sh', '-c', 'cmp src/api/generated/client.gen.ts ../api/openapi.json']] } } }`
   const web = [
     `mkdir -p web`,
-    `printf '%s\\n' 'export default { input: "../api/openapi.json", output: "${output}" }' > web/openapi-ts.config.ts`,
+    `printf '%s\\n' 'export default { input: "../api/openapi.json", output: "${output}" }' > web/openapi-ts.config.mjs`,
     `printf '%s\\n' '{ "packageManager": "pnpm@11.0.0", "scripts": { "generate:api": "openapi-ts" }, "dependencies": { "react": "^19.0.0" } }' > web/package.json`,
     `(cd web && pnpm generate:api)`,
   ]
