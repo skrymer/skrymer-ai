@@ -3,7 +3,7 @@
  * Lints a sign-off's resolutions pack before the resolutions pass reads it, so a pack that lost a
  * finding, miscounted, or cites a red that was never recorded goes back before any judging starts.
  *
- *   node pack-lint.mjs <pack.md> [--issue <file>]
+ *   node pack-lint.mjs <pack.md> [--issue <file>] [--no-log]
  *
  * The pack holds two tables. **Sources**, `| agent | transcript | findings |`, has one row per
  * agent whose findings the pack carries, with its transcript and either the count of findings it
@@ -45,6 +45,7 @@
  * id, agent, class, step and outcome (fixed, refactored, restored, justified, claim, or other for any
  * other cell: a dismissal, or a change no red pins),
  * never its text, so rework is counted across issues from what the sign-off already runs.
+ * `--no-log` lints without logging, as the conformance check does, since the sign-off logged them.
  */
 
 import { existsSync, readFileSync } from 'node:fs'
@@ -82,16 +83,17 @@ const TWO_REMEDIES = /;|\s\+\s|\b(?:and|or)\s+(?:also\s+)?(?:add|fix|rename|remo
 export class Stop extends Error {}
 
 function main(args, projectDir) {
-  const { values, positionals } = parseArgs({ args, allowPositionals: true, options: { issue: { type: 'string' } } })
+  const { values, positionals } = parseArgs({ args, allowPositionals: true, options: { issue: { type: 'string' }, 'no-log': { type: 'boolean' } } })
   const [path] = positionals
-  if (!path) throw new Stop('usage: pack-lint.mjs <pack.md> [--issue <file>]')
+  if (!path) throw new Stop('usage: pack-lint.mjs <pack.md> [--issue <file>] [--no-log]')
   if (values.issue && !existsSync(resolve(projectDir, values.issue))) throw new Stop(`no issue at ${values.issue}.`)
   const flat = (text) => text.replace(/\s+/g, ' ')
   const issue = values.issue && flat(readFileSync(resolve(projectDir, values.issue), 'utf8'))
   if (!existsSync(resolve(projectDir, path))) throw new Stop(`no pack at ${path}.`)
   const markdown = readFileSync(resolve(projectDir, path), 'utf8')
   const sources = tableUnder(markdown, 'Sources', ['agent', 'transcript', 'findings'])
-  const rows = tableUnder(markdown, 'Resolutions', RESOLUTIONS)
+  // A class or step copied from the reference keeps its backticks; the word is what counts.
+  const rows = tableUnder(markdown, 'Resolutions', RESOLUTIONS).map((row) => ({ ...row, class: unquote(row.class), step: unquote(row.step) }))
   const ledgerRows = /^#{1,6}\s+Ledger\s*$/im.test(markdown) ? tableUnder(markdown, 'Ledger', ['ledger', 'id', 'red']) : []
   const exists = (file) => existsSync(resolve(projectDir, file))
   const problems = []
@@ -170,8 +172,10 @@ function main(args, projectDir) {
     }
   }
   if (!problems.length) {
-    const outcome = (resolution) => OUTCOMES[/^[A-Z]+\b/.exec(resolution)?.[0]] ?? 'other'
-    logEvent('findings', { rows: rows.map(({ id, agent, resolution, class: kind, step }) => ({ id, agent, class: kind, step, outcome: outcome(resolution) })) }, { by: 'pack-lint', cwd: projectDir })
+    if (!values['no-log']) {
+      const outcome = (resolution) => OUTCOMES[/^[A-Z]+\b/.exec(resolution)?.[0]] ?? 'other'
+      logEvent('findings', { rows: rows.map(({ id, agent, resolution, class: kind, step }) => ({ id, agent, class: kind, step, outcome: outcome(resolution) })) }, { by: 'pack-lint', cwd: projectDir })
+    }
     process.stdout.write(`pack lint: ${count(rows.length, 'row')} from ${count(sources.length, 'source')}, clean.\n`)
     return
   }
@@ -238,6 +242,8 @@ export function tableUnder(markdown, heading, columns) {
   }
   return table.slice(2).map((line) => Object.fromEntries(columns.map((column, i) => [column, cells(line)[i] ?? ''])))
 }
+
+const unquote = (cell) => cell.replace(/^`(.*)`$/, '$1')
 
 const count = (n, noun) => `${n} ${noun}${n === 1 ? '' : 's'}`
 

@@ -108,8 +108,8 @@ test("the lint fails on a class or a step that isn't on its fixed list, or left 
   ])
 })
 
-test("a clean lint on an issue's branch logs each finding's agent, class, step and outcome, never its text, and a failing one logs nothing", () => {
-  // Given a pack on issue 42's branch holding a fixed finding, a dismissal, a refactor and a mutant triager's re-run row
+test("a clean lint on an issue's branch logs each finding's agent, class, step and outcome, never its text, and a failing or --no-log one logs nothing", () => {
+  // Given a pack on issue 42's branch holding a fixed finding, a dismissal, a refactor and a mutant triager's re-run row, one row's class and step in backticks as the reference shows them
   const dir = gitProject({ 'README.md': 'cart\n' })
   git(dir, 'switch', '-qc', '42-cart')
   run(
@@ -119,18 +119,19 @@ test("a clean lint on an issue's branch logs each finding's agent, class, step a
       ['CR-2', 'code-reviewer-2', 'the helper duplicates format()', 'call format()', 'Dismissed: format() pads to 8', 'design', 'own-review'],
       ['DR-1', 'design-reviewer', 'invoiceSummary formats cents by hand', 'call formatCents', 'REFACTORED: 1a2b3c4 — check red/CR-1.log', 'design', 'lint'],
       ['MT-1', 'mutant-triager (react web)', 'src/cart.ts:3 real gap', 'test the boundary', 'FIXED: a total of 2.005 rounds to 2.01 — red red/CR-1.log', 'test-gap', 'tdd-red'],
-      ['MT-2', 'mutant-triager (react web)', 'src/cart.ts:9 equivalent', 'none', 'Equivalent: reduce from 0 returns 0', 'test-gap', 'judge-only'],
+      ['MT-2', 'mutant-triager (react web)', 'src/cart.ts:9 equivalent', 'none', 'Equivalent: reduce from 0 returns 0', '`test-gap`', '`judge-only`'],
     ],
     dir
   )
 
-  // When it is linted clean, then once more after a row loses its class
+  // When it is linted clean, again with --no-log as the conformance check lints it, then once more after a row loses its class
   const clean = runScript(SCRIPT, dir, ['pack.md'])
+  const unlogged = runScript(SCRIPT, dir, ['--no-log', 'pack.md'])
   writeFileSync(join(dir, 'pack.md'), readFileSync(join(dir, 'pack.md'), 'utf8').replace('| logic | test |', '|  | test |'))
   const failing = runScript(SCRIPT, dir, ['pack.md'])
 
-  // Then the clean run logged one findings event, each row with its outcome and none of its text, and the failing run none
-  assert.deepEqual([clean.status, failing.status], [0, 1], clean.stdout)
+  // Then the first clean run logged one findings event, each row with its outcome and bare class and none of its text, and the others none
+  assert.deepEqual([clean.status, unlogged.status, failing.status], [0, 0, 1], clean.stdout)
   const events = readEvents(join(dir, '.git', 'skrymer-ai', 'events', '42.jsonl')).filter(({ type }) => type === 'findings')
   assert.deepEqual(
     events.map(({ by, rows }) => [by, rows]),
