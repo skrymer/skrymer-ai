@@ -9,7 +9,11 @@ export default defineConfig({
     // A non-2xx rejects a direct SDK call too; the generated query and mutation options throw on their own.
     { name: "@hey-api/client-fetch", throwOnError: true },
     "@hey-api/sdk",
-    { name: "@tanstack/react-query", queryOptions: true, mutationOptions: true },
+    {
+      name: "@tanstack/react-query",
+      queryOptions: true,
+      mutationOptions: true,
+    },
     // The tests answer with the MSW handlers it generates in msw.gen.ts, each typed by the document.
     "msw",
   ],
