@@ -117,7 +117,9 @@ Run only the selected ones, in this order. Act on what each surfaces before star
    name is `acceptance-ledger` or a re-run's `acceptance-ledger-N`. Where the run's shell can't
    read the transcript, pass instead a file holding the report the Agent call returned, saved
    whole. It prints one line per row:
-   - `MET: <test> — red <log>`: that cell goes under Ledger as the row's `red`.
+   - `MET: <test> — red <log>`: everything after `<id>: ` is the row's `red` cell, copied
+     whole, so the row reads `| acceptance-ledger | AC-1 | MET: <test> — red <log> |`. A bare
+     log path fails the pack lint.
    - `MISSING`: the test stayed green with the delivery undone, so nothing pins the criterion.
      It is the ledger's finding (code a test could pin that none does): row it under
      Resolutions, its Ledger cell `MISSING → <that row's id>`, and it goes to fix-or-justify,

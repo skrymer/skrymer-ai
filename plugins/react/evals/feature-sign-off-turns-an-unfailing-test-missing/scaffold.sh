@@ -27,6 +27,24 @@ export default defineConfig({
   signOff: { gates: [] },
 })
 JS
+# The sandbox can't reach the npm registry, so the react pack's duplication gate finds a stand-in
+# for its pinned jscpd installed in the project, which npx runs offline. It finds no clones.
+mkdir -p node_modules/jscpd node_modules/.bin
+cat > node_modules/jscpd/package.json <<'JSON'
+{ "name": "jscpd", "version": "5.4.0", "bin": { "jscpd": "bin.js" } }
+JSON
+cat > node_modules/jscpd/bin.js <<'JS'
+#!/usr/bin/env node
+const { writeFileSync } = require('node:fs')
+const { join } = require('node:path')
+
+const args = process.argv.slice(2)
+if (args.includes('--version')) console.log('5.4.0')
+else writeFileSync(join(args[args.indexOf('-o') + 1], 'jscpd-report.json'), JSON.stringify({ duplicates: [] }))
+JS
+chmod +x node_modules/jscpd/bin.js
+ln -s ../jscpd/bin.js node_modules/.bin/jscpd
+printf 'node_modules/\n' > .gitignore
 cat > CONTEXT.md <<'MD'
 # Initech pricing
 
