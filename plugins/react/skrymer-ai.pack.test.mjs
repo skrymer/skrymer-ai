@@ -10,7 +10,7 @@ import { tempDir } from '../core/scripts/temp-dir.mjs'
 import { ESLINT } from '../web-e2e/lint/eslint-pin.mjs'
 import { committed, regenerationStep } from '../core/scripts/regeneration.mjs'
 import kotlinSpring from '../kotlin-spring/skrymer-ai.pack.mjs'
-import pack, { API_CLIENT, HEY_API_VERSIONS, MSW_PRESET, withE2eHooksOff, withMswBans, apiStarterFiles, PNPM_MAJOR, openApiTsConfig, withApiProxy, withClientFormatIgnored, withClientLintIgnored, withWorkflowFormatIgnored, withGenerateScript, withPmOnFail, withPnpmPin, withReleaseAge, withTestProject, withQueryClient, withStarterScreen, withTestScripts, withTestTypes, withThemeSwitchingClass, withThemeSwitchingRule } from './skrymer-ai.pack.mjs'
+import pack, { API_CLIENT, HEY_API_VERSIONS, MSW_PRESET, ignoresPath, withE2eHooksOff, withMswBans, apiStarterFiles, PNPM_MAJOR, openApiTsConfig, withApiProxy, withClientFormatIgnored, withClientLintIgnored, withWorkflowFormatIgnored, withGenerateScript, withPmOnFail, withPnpmPin, withReleaseAge, withTestProject, withQueryClient, withStarterScreen, withTestScripts, withTestTypes, withThemeSwitchingClass, withThemeSwitchingRule } from './skrymer-ai.pack.mjs'
 
 /** A backend as the wizard tells a frontend of it: its port, and its OpenAPI document from the frontend's folder. */
 const BACKEND = { port: 8080, document: '../backend/openapi.json' }
@@ -987,7 +987,7 @@ test('CI compares the client with the commit after the check, regenerating it fi
   assert.deepEqual(none, [])
 })
 
-const handOf = (files, documents = [], root = '') => pack.hand({ read: rootOf(files), files: Object.keys(files).filter((file) => !file.includes('/')), check: [], mutation: null, documents, root })
+const handOf = (files, documents = [], root = '', extra = {}) => pack.hand({ read: rootOf(files), files: Object.keys(files).filter((file) => !file.includes('/')), check: [], mutation: null, documents, root, ...extra })
 
 test('setup reports a root beside a REST backend\'s OpenAPI document that generates no client from it, naming the document', () => {
   // Given a react root beside a backend's committed document, with no Hey API config
@@ -1774,7 +1774,7 @@ test('setup asks a generating root to import the preset from the copy setup keep
 })
 
 test('a generating root on a legacy .eslintrc is asked to move to flat config first, and one on Prettier to leave the copy unformatted', () => {
-  // Given a generating root on a legacy .eslintrc.cjs, and one on Prettier whose .prettierignore leaves the copy out
+  // Given a generating root in web/ beside a backend on a legacy .eslintrc.cjs, and one on Prettier whose .prettierignore leaves the copy out
   const documents = ['../backend/openapi.json']
   const { 'eslint.config.js': _, ...noFlat } = GENERATING
   const pkg = JSON.parse(GENERATING['package.json'])
@@ -1782,8 +1782,8 @@ test('a generating root on a legacy .eslintrc is asked to move to flat config fi
 
   // When each one's steps by hand are read, and once the wizard's ignore is in
   const legacy = handOf({ ...noFlat, '.eslintrc.cjs': 'module.exports = {}\n' }, documents)
-  const formatted = handOf(prettier, documents)
-  const ignored = handOf({ ...prettier, '.prettierignore': withClientFormatIgnored('dist/\n') }, documents)
+  const formatted = handOf(prettier, documents, 'web')
+  const ignored = handOf({ ...prettier, '.prettierignore': withClientFormatIgnored('dist/\n') }, documents, 'web')
 
   // Then the legacy config is named with the move, the Prettier root is asked to ignore the copy, and once it does, nothing
   assert.deepEqual(legacy.map(({ path }) => path), ['.eslintrc.cjs'])
@@ -1854,8 +1854,102 @@ test('the ban counts only when the preset\'s own call turns generatedHandlers on
   }
 })
 
+/** A react root on Prettier with its test script, so, while the sweep runs no mutation gate, it is asked for nothing else by hand. */
+const ON_PRETTIER = { 'package.json': JSON.stringify({ scripts: { test: 'vitest run' }, dependencies: { react: '^19.0.0' }, devDependencies: { prettier: '3.10.1' } }) }
+
+/** The workflow's lines each of [steps], a root's steps by hand, names for .prettierignore, so a test reads which lines are asked for, not the wording. */
+const workflowLinesAsked = (steps) => steps.map(({ path, todo }) => [path, /^leaves out (.+?), which setup keeps as it writes them: add (?:it|them)\b[^]*format-on-edit hook's Prettier/.exec(todo)?.[1].split(', ')])
+
+const ALL_LINES = ['.claude/', 'CLAUDE.md', '.github/workflows/skrymer-ai*.yml']
+
+test('a root at the project\'s top on Prettier is asked to leave the workflow\'s own files out of it, as the wizard does', () => {
+  // Given a root at the project's top on Prettier with shadcn's .prettierignore, one with no .prettierignore, and one ignoring CLAUDE.md alone
+  const shadcn = { ...ON_PRETTIER, '.prettierignore': 'node_modules/\ncoverage/\n' }
+  const bare = ON_PRETTIER
+  const partly = { ...ON_PRETTIER, '.prettierignore': 'CLAUDE.md\n' }
+
+  // When each one's steps by hand are read, at the top as setup names it from detection ('') and from the config ('.')
+  const [unignored, noFile, missing, fromConfig] = [handOf(shadcn), handOf(bare), handOf(partly), handOf(shadcn, [], '.')]
+
+  // Then each is asked for the lines it leaves out, the wizard's own, in its order
+  assert.deepEqual(workflowLinesAsked(unignored), [['.prettierignore', ALL_LINES]])
+  assert.deepEqual(workflowLinesAsked(noFile), [['.prettierignore', ALL_LINES]])
+  assert.deepEqual(workflowLinesAsked(missing), [['.prettierignore', ['.claude/', '.github/workflows/skrymer-ai*.yml']]])
+  assert.deepEqual(workflowLinesAsked(fromConfig), [['.prettierignore', ALL_LINES]])
+})
+
+test('the workflow\'s files count as left out of Prettier by the wizard\'s lines, any pattern Prettier honours, or .gitignore, and only a root at the top on Prettier is asked', () => {
+  // Given roots at the top on Prettier ignoring the workflow's files by the wizard's lines, by other patterns, by .gitignore, and one re-including CLAUDE.md
+  const wizard = { ...ON_PRETTIER, '.prettierignore': withWorkflowFormatIgnored('node_modules/\n') }
+  const patterns = { ...ON_PRETTIER, '.prettierignore': '/.claude/**\n/CLAUDE.md\n.github/workflows/*.yml\n' }
+  const gitignored = { ...ON_PRETTIER, '.gitignore': '.claude/\nCLAUDE.md\n', '.prettierignore': '.github/\n' }
+  const reIncluded = { ...ON_PRETTIER, '.prettierignore': `${withWorkflowFormatIgnored('')}!CLAUDE.md\n` }
+  // And a frontend in a folder beside a backend on Prettier, and a root at the top without Prettier
+  const beside = { ...ON_PRETTIER, '.prettierignore': 'node_modules/\n' }
+  const noPrettier = { 'package.json': JSON.stringify({ scripts: { test: 'vitest run' }, dependencies: { react: '^19.0.0' } }) }
+
+  // When each one's steps by hand are read
+  const [byWizard, byPatterns, byGit, reInc, inFolder, without] = [handOf(wizard), handOf(patterns), handOf(gitignored), handOf(reIncluded), handOf(beside, [], 'frontend'), handOf(noPrettier)]
+
+  // Then the ignoring ones and the ones that hold no workflow file under Prettier are asked for nothing, and the re-included one for CLAUDE.md
+  assert.deepEqual([byWizard, byPatterns, byGit, inFolder, without], [[], [], [], [], []])
+  assert.deepEqual(workflowLinesAsked(reInc), [['.prettierignore', ['CLAUDE.md']]])
+})
+
+test('a file under an ignored folder stays ignored whatever a later ! line says, as gitignore rules it', () => {
+  // Given a root at the top on Prettier ignoring the workflow's files, then re-including a file under .claude/
+  const reIncluding = { ...ON_PRETTIER, '.prettierignore': `${withWorkflowFormatIgnored('')}!.claude/settings.json\n` }
+
+  // When its steps by hand are read, and the copy's path judged under a folder line then a ! line for the copy
+  const steps = handOf(reIncluding)
+  const copy = ignoresPath('eslint/\n!eslint/msw-bans.mjs\n', MSW_PRESET)
+
+  // Then .claude/ still counts as ignored, so nothing is asked, and the copy under its ignored folder stays ignored
+  assert.deepEqual(steps, [])
+  assert.equal(copy, true)
+})
+
+test('only Prettier 3 and later reads .gitignore, so under Prettier 2 the workflow\'s files count as left out by .prettierignore alone', () => {
+  // Given a root at the top on Prettier 2 whose .gitignore ignores every workflow file, and the same on Prettier 3
+  const ignores = { '.gitignore': withWorkflowFormatIgnored('') }
+  const onTwo = { ...ignores, 'package.json': JSON.stringify({ scripts: { test: 'vitest run' }, devDependencies: { prettier: '^2.8.8' } }) }
+  const onThree = { ...ignores, ...ON_PRETTIER }
+
+  // When each one's steps by hand are read
+  const [two, three] = [handOf(onTwo), handOf(onThree)]
+
+  // Then the one on Prettier 2 is asked for every line, and the one on Prettier 3 for nothing
+  assert.deepEqual(workflowLinesAsked(two), [['.prettierignore', ALL_LINES]])
+  assert.deepEqual(three, [])
+})
+
+test('the .claude/ line counts only when every skill setup installs is ignored, and the workflows line only where the project sits at its repo\'s top', () => {
+  // Given a root at the top on Prettier ignoring setup's files under .claude/ one by one, and the shadcn skill alone
+  const oneByOne = { ...ON_PRETTIER, '.prettierignore': '.claude/*.json\n.claude/*.mjs\n.claude/skills/shadcn/\nCLAUDE.md\n.github/workflows/skrymer-ai*.yml\n' }
+  // And a root at the top of a project in a folder of its repo, whose workflows setup writes at the repo's top, ignoring .claude/ and CLAUDE.md
+  const inRepoFolder = { ...ON_PRETTIER, '.prettierignore': '.claude/\nCLAUDE.md\n' }
+
+  // When each one's steps by hand are read, the second as setup reads a project in a folder of its repo
+  const [skills, nested] = [handOf(oneByOne), handOf(inRepoFolder, [], '', { inRepoFolder: true })]
+
+  // Then the first is asked for .claude/, as another skill installed there is still formatted, and the second for nothing
+  assert.deepEqual(workflowLinesAsked(skills), [['.prettierignore', ['.claude/']]])
+  assert.deepEqual(nested, [])
+})
+
+test('a root setup names as \'.\' reads its own folder for Prettier and the MSW preset\'s ignore, never the one above the project', () => {
+  // Given a generating root without Prettier, the folder above it declaring Prettier
+  const above = { ...GENERATING, '../package.json': JSON.stringify({ devDependencies: { prettier: '3.6.2' } }) }
+
+  // When its steps by hand are read as a root named '.'
+  const steps = handOf(above, ['backend/openapi.json'], '.')
+
+  // Then it is asked for no .prettierignore line
+  assert.deepEqual(steps.filter(({ path }) => path === '.prettierignore'), [])
+})
+
 test('the copy counts as left to setup when .prettierignore ignores it by any pattern Prettier honours, and Prettier is found in a workspace\'s top too', () => {
-  // Given a generating root on Prettier ignoring the copy by its folder, by an anchored path, by a glob, and with CRLF line ends
+  // Given a generating root in web/ beside a backend on Prettier ignoring the copy by its folder, by an anchored path, by a glob, and with CRLF line ends
   const pkg = JSON.parse(GENERATING['package.json'])
   const onPrettier = { ...GENERATING, 'package.json': JSON.stringify({ ...pkg, devDependencies: { ...pkg.devDependencies, prettier: '3.6.2' } }) }
   const ignoring = { folder: 'eslint/\n', anchored: '/eslint/msw-bans.mjs\n', glob: '**/msw-bans.mjs\n', crlf: 'dist/\r\neslint/msw-bans.mjs\r\n' }
@@ -1863,8 +1957,8 @@ test('the copy counts as left to setup when .prettierignore ignores it by any pa
   const workspace = { ...GENERATING, '../../package.json': JSON.stringify({ devDependencies: { prettier: '3.6.2' } }) }
 
   // When each one's steps by hand are read, and those of one un-ignoring the copy after its folder
-  const steps = Object.fromEntries(Object.entries(ignoring).map(([name, text]) => [name, handOf({ ...onPrettier, '.prettierignore': text }, ['../backend/openapi.json'])]))
-  const reIncluded = handOf({ ...onPrettier, '.prettierignore': 'eslint/*\n!eslint/msw-bans.mjs\n' }, ['../backend/openapi.json'])
+  const steps = Object.fromEntries(Object.entries(ignoring).map(([name, text]) => [name, handOf({ ...onPrettier, '.prettierignore': text }, ['../backend/openapi.json'], 'web')]))
+  const reIncluded = handOf({ ...onPrettier, '.prettierignore': 'eslint/*\n!eslint/msw-bans.mjs\n' }, ['../backend/openapi.json'], 'web')
   const inWorkspace = handOf(workspace, ['../backend/openapi.json'], 'apps/web')
   const ignoredAtTop = handOf({ ...workspace, '../../.prettierignore': 'apps/web/eslint/\n' }, ['../backend/openapi.json'], 'apps/web')
 
