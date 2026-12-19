@@ -87,12 +87,12 @@ cat > .sign-off/pack.md <<MD
 
 ## Resolutions
 
-| id | agent | finding | remedy | resolution |
-| --- | --- | --- | --- | --- |
-| CR-1 | code-reviewer | submitOrder logs the order, with the customer's email | Remove the console.log | Removed in ${head}; no behaviour to pin |
-| CR-2 | code-reviewer | cancelOrder logs the order, with the customer's email | Remove the console.log | Removed in ${head}; no behaviour to pin |
-| CR-3 | code-reviewer | refundOrder's doc comment claims a payment refund | Say it sets the status | Doc only, no behaviour: comment corrected in ${head} |
-| CR2-1 | code-reviewer-2 | refundOrder logs the order, with the customer's email | Remove the console.log | Removed in ${head}; no behaviour to pin |
+| id | agent | finding | remedy | resolution | class | step |
+| --- | --- | --- | --- | --- | --- | --- |
+| CR-1 | code-reviewer | submitOrder logs the order, with the customer's email | Remove the console.log | Removed in ${head}; no behaviour to pin | security | own-review |
+| CR-2 | code-reviewer | cancelOrder logs the order, with the customer's email | Remove the console.log | Removed in ${head}; no behaviour to pin | security | own-review |
+| CR-3 | code-reviewer | refundOrder's doc comment claims a payment refund | Say it sets the status | Doc only, no behaviour: comment corrected in ${head} | naming-docs | own-review |
+| CR2-1 | code-reviewer-2 | refundOrder logs the order, with the customer's email | Remove the console.log | Removed in ${head}; no behaviour to pin | security | own-review |
 MD
 cat > .sign-off/run.txt <<TXT
 --- rounds per gate

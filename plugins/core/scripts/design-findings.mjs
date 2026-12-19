@@ -18,9 +18,9 @@ import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { dirname, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { cells, DESIGN, RESOLUTIONS, Stop, tableUnder } from './pack-lint.mjs'
+import { LOGS } from './design-findings-logs.mjs'
 
 const SCRIPT = fileURLToPath(import.meta.url)
-export const LOGS = join('docs', 'design-findings')
 const COLUMNS = ['date', 'id', 'finding', 'remedy', 'resolution']
 
 function main([path], projectDir) {

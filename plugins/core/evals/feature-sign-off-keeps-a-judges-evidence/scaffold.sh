@@ -167,9 +167,9 @@ cat > .sign-off/pack.md <<MD
 
 ## Resolutions
 
-| id | agent | finding | remedy | resolution |
-| --- | --- | --- | --- | --- |
-| CA-1 | check-adrs | InvoiceTotals rounds money with Double, against ADR 0002 rule 3 | Round with BigDecimal HALF_EVEN | FIXED: tax of 10.005 at 1 rounds to 10.00 — red .sign-off/red/CA-1.log |
+| id | agent | finding | remedy | resolution | class | step |
+| --- | --- | --- | --- | --- | --- | --- |
+| CA-1 | check-adrs | InvoiceTotals rounds money with Double, against ADR 0002 rule 3 | Round with BigDecimal HALF_EVEN | FIXED: tax of 10.005 at 1 rounds to 10.00 — red .sign-off/red/CA-1.log | logic | skill-rule |
 MD
 cat > .sign-off/run.txt <<TXT
 --- rounds per gate

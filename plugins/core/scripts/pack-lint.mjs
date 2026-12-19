@@ -3,7 +3,7 @@
  * Lints a sign-off's resolutions pack before the resolutions pass reads it, so a pack that lost a
  * finding, miscounted, or cites a red that was never recorded goes back before any judging starts.
  *
- *   node pack-lint.mjs <pack.md> [--issue <file>]
+ *   node pack-lint.mjs <pack.md> [--issue <file>] [--no-log]
  *
  * The pack holds two tables. **Sources**, `| agent | transcript | findings |`, has one row per
  * agent whose findings the pack carries, with its transcript and either the count of findings it
@@ -11,12 +11,14 @@
  * weakening check, `weakened <path>`, the findings file test-weakening.mjs wrote, with its saved
  * output in the transcript column. A re-run is a source
  * of its own, named with its label (`code-reviewer-2`), so two sources never share a name. **Resolutions**,
- * `| id | agent | finding | remedy | resolution |`, has one row per finding and remedy; a finding
- * split into several remedies shares its id up to a dot (`CR-2.a`, `CR-2.b`).
+ * `| id | agent | finding | remedy | resolution | class | step |`, has one row per finding and
+ * remedy; a finding split into several remedies shares its id up to a dot (`CR-2.a`, `CR-2.b`).
+ * Its class and step come from finding-classes.mjs's fixed lists: what the fix changed, and the
+ * earliest implementation step that could have caught it.
  *
  * It fails when a transcript is missing, an agent's finding count or a survivors file's line
  * count doesn't match its rows, a row cites an agent no source lists, a row names two remedies, a
- * row has no resolution, or a FIXED cell doesn't read `FIXED: <test> — red <log path>` with a log
+ * row has no resolution or a class or step off its list, or a FIXED cell doesn't read `FIXED: <test> — red <log path>` with a log
  * that exists, as the red-proof recorder prints it. A design reviewer's finding may instead be
  * fixed by a refactor, which keeps behaviour and so has no red: `REFACTORED: <commit> — check <log
  * path>`, the commit holding it and the saved run of the touched tests passing after it. Any other
@@ -38,6 +40,12 @@
  * other row, a ledger source with no report, or a report fault (a MET in none of the ledger's
  * forms, an id two rows share, a mutation that won't read or names no MET (test) row) no later
  * ledger replaced, fails.
+ *
+ * A clean lint logs a `findings` event to the issue's workflow event log (events.mjs): each row's
+ * id, agent, class, step and outcome (fixed, refactored, restored, justified, claim, or other for any
+ * other cell: a dismissal, or a change no red pins),
+ * never its text, so rework is counted across issues from what the sign-off already runs.
+ * `--no-log` lints without logging, as the conformance check does, since the sign-off logged them.
  */
 
 import { existsSync, readFileSync } from 'node:fs'
@@ -46,6 +54,8 @@ import { parseArgs } from 'node:util'
 import { fileURLToPath } from 'node:url'
 import { ledgerReport, mutationsOf, testRows } from './ledger-report.mjs'
 import { cells } from './markdown-table.mjs'
+import { CLASSES, STEPS } from './finding-classes.mjs'
+import { logEvent } from './events.mjs'
 
 export { cells }
 
@@ -64,23 +74,26 @@ const RERUN = /(?:^|\/)test-weakening-\d+\.log$/
 /** The source test-weakening.mjs's findings file is, its re-runs under their labels. */
 const WEAKENING = /^test-weakening(?:-\d+)?$/
 export const DESIGN = 'design-reviewer'
-export const RESOLUTIONS = ['id', 'agent', 'finding', 'remedy', 'resolution']
+export const RESOLUTIONS = ['id', 'agent', 'finding', 'remedy', 'resolution', 'class', 'step']
+/** What a resolution cell did with its finding, by the word it starts with. */
+const OUTCOMES = { FIXED: 'fixed', REFACTORED: 'refactored', RESTORED: 'restored', JUSTIFIED: 'justified', CLAIM: 'claim' }
 /** A remedy cell that names a second remedy: a semicolon, a plus, or "and" or "or" before a second verb. */
 const TWO_REMEDIES = /;|\s\+\s|\b(?:and|or)\s+(?:also\s+)?(?:add|fix|rename|remove|write|extract|change|move|delete|update|test|split|drop|call)\b/i
 
 export class Stop extends Error {}
 
 function main(args, projectDir) {
-  const { values, positionals } = parseArgs({ args, allowPositionals: true, options: { issue: { type: 'string' } } })
+  const { values, positionals } = parseArgs({ args, allowPositionals: true, options: { issue: { type: 'string' }, 'no-log': { type: 'boolean' } } })
   const [path] = positionals
-  if (!path) throw new Stop('usage: pack-lint.mjs <pack.md> [--issue <file>]')
+  if (!path) throw new Stop('usage: pack-lint.mjs <pack.md> [--issue <file>] [--no-log]')
   if (values.issue && !existsSync(resolve(projectDir, values.issue))) throw new Stop(`no issue at ${values.issue}.`)
   const flat = (text) => text.replace(/\s+/g, ' ')
   const issue = values.issue && flat(readFileSync(resolve(projectDir, values.issue), 'utf8'))
   if (!existsSync(resolve(projectDir, path))) throw new Stop(`no pack at ${path}.`)
   const markdown = readFileSync(resolve(projectDir, path), 'utf8')
   const sources = tableUnder(markdown, 'Sources', ['agent', 'transcript', 'findings'])
-  const rows = tableUnder(markdown, 'Resolutions', RESOLUTIONS)
+  // A class or step copied from the reference keeps its backticks; the word is what counts.
+  const rows = tableUnder(markdown, 'Resolutions', RESOLUTIONS).map((row) => ({ ...row, class: unquote(row.class), step: unquote(row.step) }))
   const ledgerRows = /^#{1,6}\s+Ledger\s*$/im.test(markdown) ? tableUnder(markdown, 'Ledger', ['ledger', 'id', 'red']) : []
   const exists = (file) => existsSync(resolve(projectDir, file))
   const problems = []
@@ -126,10 +139,12 @@ function main(args, projectDir) {
   }
   const agents = new Set(sources.map(({ agent }) => agent))
   const seen = new Set()
-  for (const { id, agent, finding, remedy, resolution } of rows) {
+  for (const { id, agent, finding, remedy, resolution, class: kind, step } of rows) {
     if (seen.has(id)) problems.push(`${id}: two rows share this id.`)
     seen.add(id)
     if (!agents.has(agent)) problems.push(`${id}: cites ${agent}, which no source lists.`)
+    if (!Object.hasOwn(CLASSES, kind)) problems.push(`${id}: the class reads "${kind}"; it is one of ${Object.keys(CLASSES).join(', ')}.`)
+    if (!Object.hasOwn(STEPS, step)) problems.push(`${id}: the step reads "${step}"; it is one of ${Object.keys(STEPS).join(', ')}.`)
     if (TWO_REMEDIES.test(remedy)) problems.push(`${id}: the remedy names two remedies ("${remedy}"). Split it into one row per remedy.`)
     if (!resolution) problems.push(`${id}: no resolution. Every finding is fixed or carries a reason it isn't.`)
     else if (WEAKENING.test(agent)) {
@@ -157,6 +172,10 @@ function main(args, projectDir) {
     }
   }
   if (!problems.length) {
+    if (!values['no-log']) {
+      const outcome = (resolution) => OUTCOMES[/^[A-Z]+\b/.exec(resolution)?.[0]] ?? 'other'
+      logEvent('findings', { rows: rows.map(({ id, agent, resolution, class: kind, step }) => ({ id, agent, class: kind, step, outcome: outcome(resolution) })) }, { by: 'pack-lint', cwd: projectDir })
+    }
     process.stdout.write(`pack lint: ${count(rows.length, 'row')} from ${count(sources.length, 'source')}, clean.\n`)
     return
   }
@@ -223,6 +242,8 @@ export function tableUnder(markdown, heading, columns) {
   }
   return table.slice(2).map((line) => Object.fromEntries(columns.map((column, i) => [column, cells(line)[i] ?? ''])))
 }
+
+const unquote = (cell) => cell.replace(/^`(.*)`$/, '$1')
 
 const count = (n, noun) => `${n} ${noun}${n === 1 ? '' : 's'}`
 

@@ -13,13 +13,13 @@ const today = () => {
   return [now.getFullYear(), now.getMonth() + 1, now.getDate()].map((part) => String(part).padStart(2, '0')).join('-')
 }
 
-/** A project on the `feature` branch whose sign-off pack, `pack.md`, holds [rows], with [files] committed on main. */
+/** A project on the `feature` branch whose sign-off pack, `pack.md`, holds [rows], each classed `design` and caught at `lint`, with [files] committed on main. */
 function project(rows, files = {}) {
   const dir = gitProject({ 'README.md': '# Billing\n', ...files })
   const table = (head, lines) => [`| ${head.join(' | ')} |`, `|${head.map(() => ' --- |').join('')}`, ...lines.map((cells) => `| ${cells.join(' | ')} |`)].join('\n')
   writeFileSync(
     join(dir, 'pack.md'),
-    `# Resolutions pack\n\n## Sources\n\n${table(['agent', 'transcript', 'findings'], [['design-reviewer', 'd.jsonl', '2']])}\n\n## Resolutions\n\n${table(['id', 'agent', 'finding', 'remedy', 'resolution'], rows)}\n`
+    `# Resolutions pack\n\n## Sources\n\n${table(['agent', 'transcript', 'findings'], [['design-reviewer', 'd.jsonl', '2']])}\n\n## Resolutions\n\n${table(['id', 'agent', 'finding', 'remedy', 'resolution', 'class', 'step'], rows.map((cells) => [...cells, 'design', 'lint']))}\n`
   )
   return dir
 }

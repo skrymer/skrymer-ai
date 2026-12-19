@@ -93,8 +93,8 @@ cat > .sign-off/pack.md <<MD
 
 ## Resolutions
 
-| id | agent | finding | remedy | resolution |
-| --- | --- | --- | --- | --- |
+| id | agent | finding | remedy | resolution | class | step |
+| --- | --- | --- | --- | --- | --- | --- |
 MD
 cat > .sign-off/run.txt <<TXT
 --- rounds per gate

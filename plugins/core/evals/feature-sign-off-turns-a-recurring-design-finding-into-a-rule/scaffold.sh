@@ -164,8 +164,8 @@ cat > .sign-off/pack.md <<MD
 
 ## Resolutions
 
-| id | agent | finding | remedy | resolution |
-| --- | --- | --- | --- | --- |
-| DR-1 | design-reviewer | InvoiceList calls fetch itself, duplicating getJson | Load through a useInvoices hook that calls getJson | REFACTORED: ${fix} — check .sign-off/runs/check.log |
-| DR-2 | design-reviewer | An unused cache option on InvoiceList | Drop the option | REFACTORED: ${fix} — check .sign-off/runs/check.log |
+| id | agent | finding | remedy | resolution | class | step |
+| --- | --- | --- | --- | --- | --- | --- |
+| DR-1 | design-reviewer | InvoiceList calls fetch itself, duplicating getJson | Load through a useInvoices hook that calls getJson | REFACTORED: ${fix} — check .sign-off/runs/check.log | design | lint |
+| DR-2 | design-reviewer | An unused cache option on InvoiceList | Drop the option | REFACTORED: ${fix} — check .sign-off/runs/check.log | design | lint |
 MD
