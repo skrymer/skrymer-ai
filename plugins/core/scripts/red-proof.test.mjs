@@ -390,6 +390,25 @@ test("where the transcript can't be read, the ledger's report saved whole is pro
   assert.match(missing.stdout, /^STOP: there is no transcript or saved report at \S+gone\.jsonl\.\n$/)
 })
 
+test('a report saved from the Agent call, its markup escaped, is proved as the ledger wrote it', () => {
+  // Given a cart comparing with >, and the ledger's report saved with that > escaped, as the Agent call returns it
+  const dir = gitProject({
+    '.claude/skrymer-ai.config.mjs': "export default { stacks: { react: { roots: ['web'], test: ['node', '--test', '--test-reporter=junit', '--test-reporter-destination={report}', '--test-name-pattern', '{test}'] } } }\n",
+    'web/cart.mjs': 'export const free = (cents) => cents >= 100\n',
+    'web/cart.test.mjs': "import { test } from 'node:test'\nimport assert from 'node:assert/strict'\nimport { free } from './cart.mjs'\n\ntest('a cart of 100 ships free', () => assert.equal(free(100), true))\n",
+  })
+  const saved = join(dir, '.git', 'report-acceptance-ledger.txt')
+  writeFileSync(saved, ledger([['AC-1', 'MET (test: a cart of 100 ships free)']], [{ id: 'AC-1', file: 'web/cart.mjs', find: 'cents &gt;= 100', replace: 'cents &gt; 100' }]))
+
+  // When it is proved
+  const { status, stdout } = runScript(SCRIPT, dir, ['--ledger', saved])
+
+  // Then the mutation applies as > and the row is MET
+  assert.equal(status, 0, stdout)
+  assert.equal(stdout, `AC-1: MET: a cart of 100 ships free — red ${log(realpathSync(dir), 'acceptance-ledger-AC-1')}\n`)
+  assert.match(readFileSync(log(dir, 'acceptance-ledger-AC-1'), 'utf8'), /\nmutation: web\/cart\.mjs: "cents >= 100" → "cents > 100"\n/)
+})
+
 test("in a project inside its repo, the ledger names the file from the repo's top, as the diff does, and the row is proved", () => {
   // Given a project in a folder of its repo, and a ledger naming the cart by its path in the diff
   const dir = realpathSync(

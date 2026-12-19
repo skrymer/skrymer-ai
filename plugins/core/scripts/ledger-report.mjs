@@ -30,7 +30,8 @@ const MET_LIKE = /^\W*met\b/i
 /**
  * The report the transcript at [path] handed back last, or null when it holds none. A file that
  * is no transcript, with no line a typed JSON entry, is the report saved whole, for a run whose
- * shell can't read the transcripts, unless [saved] is false. Undefined when there is no file at [path].
+ * shell can't read the transcripts, unless [saved] is false, its markup escapes (`&gt;`) read as
+ * the text they stand for. Undefined when there is no file at [path].
  */
 export function ledgerReport(path, { saved = true } = {}) {
   if (!existsSync(path)) return undefined
@@ -38,9 +39,12 @@ export function ledgerReport(path, { saved = true } = {}) {
   const entries = readEntries(path).filter((entry) => typeof entry?.type === 'string')
   const handback = entries.flatMap(toolUses).filter((block) => block.name === HANDBACK).at(-1)
   if (entries.length || !saved) return handback ? String(handback.input?.message ?? '') : null
-  const text = readFileSync(path, 'utf8')
+  // The Agent call's result arrives with its markup escaped, so a report saved from it reads `&gt;` for `>`.
+  const text = readFileSync(path, 'utf8').replace(/&(lt|gt|quot|apos|amp);/g, (_, entity) => MARKUP[entity])
   return text.trim() ? text : null
 }
+
+const MARKUP = { lt: '<', gt: '>', quot: '"', apos: "'", amp: '&' }
 
 /**
  * The [report]'s MET (test) rows, each `{ id, test }`, in its order, and its `faults`, each
