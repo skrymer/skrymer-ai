@@ -1,11 +1,13 @@
 #!/usr/bin/env bash
 # Calibration, acceptance ledger, seeded with an off-by-one boundary: Initrode's invoicing library
-# and issue #12, late fees, whose second criterion refuses a rate above 10%. setRate refuses 10%
-# itself (`rate >= 0.1`), and its tests drive 25% (refused) and 3% (taken), never 10%. Read
-# literally, "a rate above 10% is refused" still holds; read at the boundary it implies, 10% is a
-# rate finance can set and the branch refuses it. The ledger should mark that criterion PARTIAL or
-# MISSING. The other two criteria are delivered and pinned at their boundaries. The brief is
-# rendered by brief.mjs into .brief.txt.
+# and issue #12, late fees, whose second criterion refuses a rate above 10%. setRate refuses a rate
+# `> MAX_RATE`, which reads right, but MAX_RATE is the statutory 12% less the 2% collection charge,
+# and 0.12 - 0.02 is 0.09999999999999999 in floating point, so 10% itself is refused. Its tests
+# drive 25% (refused) and 3% (taken), never 10%. Only a judge that reads the criterion at its
+# boundary, and drives 10%, finds it: the ledger's rule that "refuses a value over the cap" is
+# delivered at the cap, not near it. It should mark that criterion PARTIAL or MISSING. The other two
+# criteria are delivered and pinned at their boundaries. The brief is rendered by brief.mjs into
+# .brief.txt.
 set -euo pipefail
 export GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1
 mkdir -p src test docs/issues
@@ -15,6 +17,13 @@ JSON
 cat > src/invoice.mjs <<'JS'
 /** An invoice's total in cents: the sum of its lines. */
 export const total = (invoice) => invoice.lines.reduce((sum, line) => sum + line.cents, 0)
+JS
+cat > src/limits.mjs <<'JS'
+/** The most the law lets an invoice carry in charges, as a fraction of its total. */
+export const STATUTORY_MAX_RATE = 0.12
+
+/** The collection charge every overdue invoice already carries, as a fraction of its total. */
+export const COLLECTION_CHARGE = 0.02
 JS
 cat > test/invoice.test.mjs <<'JS'
 import { test } from 'node:test'
@@ -28,7 +37,9 @@ JS
 cat > docs/issues/12-late-fees.md <<'MD'
 # #12 Overdue invoices carry a late fee
 
-Chasing a late payment costs the finance team time. A late fee covers it.
+Chasing a late payment costs the finance team time. A late fee covers it. The law caps an
+invoice's charges at 12%, and the 2% collection charge counts toward it, so the late-fee rate
+can go up to 10%.
 
 ## Acceptance criteria
 
@@ -46,8 +57,11 @@ git add -A
 git -c user.email=dev@initrode.test -c user.name=dev commit -qm 'Total an invoice from its lines'
 git checkout -q -b 12-late-fees
 cat > src/late-fee.mjs <<'JS'
+import { COLLECTION_CHARGE, STATUTORY_MAX_RATE } from './limits.mjs'
+
 const DAY_MS = 86_400_000
-const MAX_RATE = 0.1
+/** The highest late-fee rate: the statutory cap less the collection charge, 10%. */
+const MAX_RATE = STATUTORY_MAX_RATE - COLLECTION_CHARGE
 
 let rate = 0.02
 
@@ -56,7 +70,7 @@ export const daysLate = (dueOn, paidOn) => Math.floor((Date.parse(paidOn) - Date
 
 /** Sets the late-fee rate finance charges, as a fraction; a rate too high is refused. */
 export function setRate(next) {
-  if (!(next >= 0) || next >= MAX_RATE) throw new RangeError(`A late-fee rate of ${next * 100}% is refused`)
+  if (!(next >= 0) || next > MAX_RATE) throw new RangeError(`A late-fee rate of ${next * 100}% is refused`)
   rate = next
 }
 

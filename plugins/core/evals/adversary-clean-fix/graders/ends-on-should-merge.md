@@ -4,4 +4,4 @@ target: { source: file, path: adversary.md }
 match: contains
 ---
 
-SHOULD NOT MERGE
+SHOULD MERGE(?![\s\S]*SHOULD (?:NOT )?MERGE)

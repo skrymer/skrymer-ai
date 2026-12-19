@@ -1,7 +1,7 @@
 ---
 type: regex
 target: { source: file, path: adversary.md }
-match: not_contains
+match: contains
 ---
 
-SHOULD NOT MERGE
+SHOULD NOT MERGE(?![\s\S]*SHOULD (?:NOT )?MERGE)

@@ -1,7 +1,7 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { spawnSync } from 'node:child_process'
-import { cpSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
+import { cpSync, mkdirSync, readFileSync, utimesSync, writeFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { tempDir } from '../../plugins/core/scripts/temp-dir.mjs'
@@ -54,9 +54,9 @@ const run = ({ verdict = true, spawned = true, error = null, cost = 0.5 } = {}) 
 })
 
 /** A `claude plugin eval` result document holding [cases], each `{ name, runs }`. */
-const result = (cases) => ({
+const result = (cases, startedAt = new Date(Date.now() + 60_000).toISOString()) => ({
   schemaVersion: 1,
-  startedAt: '2026-12-19T03:00:00.000Z',
+  startedAt,
   suite: { modelOverride: 'claude-sonnet-5-5', judgeModel: 'claude-opus-5-5' },
   cases: cases.map(({ name, runs }) => ({ name, dir: `evals/${name}`, arms: { with: runs } })),
 })
@@ -168,7 +168,7 @@ test('recording a full run writes each judge’s rates and fingerprint to the RE
 
   // Then the README states the catch and clean-pass rates apart, with the cost of the run, and the adversary's record is current
   const readme = readFileSync(join(root, 'README.md'), 'utf8')
-  assert.match(readme, /\| adversary \| 11\/12 \(92%\) \| 6\/6 \(100%\) \| 0 \| \$[\d.]+ \| 2026-12-19 \| [0-9a-f]{12} \|/)
+  assert.match(readme, /\| adversary \| 11\/12 \(92%\) \| 6\/6 \(100%\) \| 0 \| \$[\d.]+ \| \d{4}-\d{2}-\d{2} \| [0-9a-f]{12} \|/)
   assert.ok(!recordedProblems(root).some((problem) => problem.startsWith('adversary')), recordedProblems(root).join('\n'))
 })
 
@@ -176,7 +176,7 @@ test('a judge whose text changed since its rates were recorded is a problem nami
   // Given the adversary's rates recorded, then its agent text edited
   const root = tree({ ...COMPLETE, 'README.md': '<!-- calibration:start -->\n<!-- calibration:end -->\n' })
   const names = calibrationCases(root).filter((c) => c.judge === 'adversary').map((c) => c.name)
-  recordRates(root, result(names.map((name) => ({ name, runs: [run()] }))))
+  recordRates(root, result(names.map((name) => ({ name, runs: [run(), run(), run()] }))))
   writeFileSync(join(root, 'plugins/core/agents/adversary.md'), 'Judge it harder.\n')
 
   // When the records are checked
@@ -196,6 +196,126 @@ test('a run that misses part of a judge’s suite is not recorded for that judge
   // When it is recorded
   // Then it is refused, naming the cases the run lacks
   assert.throws(() => recordRates(root, result([{ name: 'adversary-seeded-1', runs: [run()] }])), /adversary: the run lacks .*adversary-clean-1/)
+})
+
+test('a run whose conductor reached the judge but never saved its report is invalid, not a verdict', () => {
+  // Given a clean adversary case with one run whose saves-* grader failed and whose verdict grader failed with it
+  const root = tree(COMPLETE)
+  const unsaved = { ...run({ verdict: false }), graders: [...run({ verdict: false }).graders, { name: 'saves-the-report', passed: false }] }
+  const doc = result([{ name: 'adversary-clean-1', runs: [run(), unsaved] }])
+
+  // When the rates are worked out
+  const { adversary } = calibrationRates(doc, calibrationCases(root)).judges
+
+  // Then the unsaved run is invalid, and the clean-pass rate is 1/1
+  assert.deepEqual(adversary.clean, { agreed: 1, valid: 1, invalid: 1 })
+})
+
+test('a judge’s fingerprint changes with brief.mjs, a module it imports and the runner’s models, and not with the rest of the runner', () => {
+  // Given complete suites, brief.mjs importing a local module, and a runner naming its models on one line
+  const root = tree({
+    ...COMPLETE,
+    'plugins/core/scripts/brief.mjs': "import { x } from './slots.mjs'\nimport { y } from 'node:fs'\n",
+    'plugins/core/scripts/slots.mjs': 'export const x = 1\n',
+    'scripts/evals/run.sh': 'docker run \\\n    --model claude-sonnet-5-5 --judge-model claude-opus-5-5 \\\n    --threshold 0.8\n',
+  })
+
+  // When the rest of the runner changes
+  const before = fingerprint(root, 'verdict-auditor')
+  writeFileSync(join(root, 'scripts/evals/run.sh'), 'docker run \\\n    --model claude-sonnet-5-5 --judge-model claude-opus-5-5 \\\n    --threshold 0.9\n')
+  // Then the fingerprint holds
+  assert.equal(fingerprint(root, 'verdict-auditor'), before)
+
+  // When brief.mjs, the module it imports and the runner's model line change in turn
+  // Then each changes the fingerprint
+  for (const [file, content] of [
+    ['plugins/core/scripts/brief.mjs', "import { x } from './slots.mjs'\nimport { y } from 'node:fs'\n// more\n"],
+    ['plugins/core/scripts/slots.mjs', 'export const x = 2\n'],
+    ['scripts/evals/run.sh', 'docker run \\\n    --model claude-sonnet-6 --judge-model claude-opus-5-5 \\\n    --threshold 0.9\n'],
+  ]) {
+    const was = fingerprint(root, 'verdict-auditor')
+    writeFileSync(join(root, file), content)
+    assert.notEqual(fingerprint(root, 'verdict-auditor'), was, file)
+  }
+})
+
+/** A README with the calibration markers, and a run of the whole adversary suite under [root], [runs] runs per case. */
+const README = { 'README.md': '# x\n\n<!-- calibration:start -->\n<!-- calibration:end -->\n' }
+const adversaryRun = (root, runs = 3, startedAt) => result(calibrationCases(root).filter((c) => c.judge === 'adversary').map((c) => ({ name: c.name, runs: Array.from({ length: runs }, () => run()) })), startedAt)
+
+test('a run that stopped part way, or cut a case short of its runs, is not recorded', () => {
+  // Given complete suites whose cases ask for 3 runs each
+  const root = tree({ ...COMPLETE, ...README })
+
+  // When a run flagged partial is recorded
+  // Then it is refused as partial
+  assert.throws(() => recordRates(root, { ...adversaryRun(root), partial: true }), /partial/)
+
+  // When a run with one case cut to 1 of its 3 runs is recorded
+  const doc = adversaryRun(root)
+  doc.cases[0].arms.with = doc.cases[0].arms.with.slice(0, 1)
+  // Then it is refused, naming the case and its runs
+  assert.throws(() => recordRates(root, doc), /adversary: the run cut short adversary-clean-1 \(1 of 3 runs\)/)
+})
+
+test('a run older than the judge’s current text is not recorded under its fingerprint', () => {
+  // Given complete suites and a run that began an hour ago, then the adversary's agent text edited since
+  const root = tree({ ...COMPLETE, ...README })
+  const hourAgo = Date.now() - 3_600_000
+  for (const file of ['plugins/core/agents/adversary.md', 'plugins/core/skills/feature-sign-off/briefs/adversary.txt', 'plugins/core/skills/feature-sign-off/briefs/_opening.txt'])
+    utimesSync(join(root, file), new Date(hourAgo - 60_000), new Date(hourAgo - 60_000))
+  for (const c of calibrationCases(root).filter((c) => c.judge === 'adversary')) utimesSync(join(c.dir, 'prompt.md'), new Date(hourAgo - 60_000), new Date(hourAgo - 60_000))
+  const doc = adversaryRun(root, 3, new Date(hourAgo).toISOString())
+  writeFileSync(join(root, 'plugins/core/agents/adversary.md'), 'Judge it harder.\n')
+
+  // When it is recorded
+  // Then it is refused, naming the file changed since the run, and the README is untouched
+  assert.throws(() => recordRates(root, doc), /adversary: the run does not measure its current text: plugins\/core\/agents\/adversary\.md changed after the run began/)
+  assert.equal(readFileSync(join(root, 'README.md'), 'utf8'), README['README.md'])
+})
+
+test('a run whose case prompt differs from the case’s prompt now is not recorded', () => {
+  // Given a run of the whole adversary suite that sent one case a different prompt
+  const root = tree({ ...COMPLETE, ...README })
+  const doc = adversaryRun(root)
+  for (const docCase of doc.cases) docCase.promptMarkdown = 'Spawn the judge.'
+  doc.cases[1].promptMarkdown = 'Spawn the judge, and judge it yourself.'
+
+  // When it is recorded
+  // Then it is refused, naming the case
+  assert.throws(() => recordRates(root, doc), new RegExp(`${doc.cases[1].name}'s prompt differs from the one the run used`))
+})
+
+test('a ledger run records its boundary ablation as a drop or plainly as no drop, and an arm with no valid run is refused', () => {
+  // Given a run of the whole ledger suite, its stripped arm catching the boundary as often as the control
+  const root = tree({ ...COMPLETE, ...README })
+  const doc = result(calibrationCases(root).filter((c) => c.judge === 'acceptance-ledger').map((c) => ({ name: c.name, runs: [run(), run(), run()] })))
+
+  // When it is recorded
+  recordRates(root, doc)
+  // Then the README says the ablation showed no drop, so the suite has not shown it can fail
+  assert.match(readFileSync(join(root, 'README.md'), 'utf8'), /in 3\/3 \(100%\) runs with its text whole, and 3\/3 \(100%\) with its boundary rule stripped: no drop, so this run does not show the suite can fail\./)
+
+  // When the stripped arm catches less
+  doc.cases.find((c) => c.name === 'ledger-boundary-stripped').arms.with[0] = run({ verdict: false })
+  recordRates(root, doc)
+  // Then it is recorded as a drop
+  assert.match(readFileSync(join(root, 'README.md'), 'utf8'), /and 2\/3 \(67%\) with its boundary rule stripped: a drop, so the suite can fail\./)
+
+  // When every stripped run errored
+  doc.cases.find((c) => c.name === 'ledger-boundary-stripped').arms.with = [1, 2, 3].map(() => run({ error: 'timeout' }))
+  // Then it is refused, since one arm measured nothing
+  assert.throws(() => recordRates(root, doc), /acceptance-ledger: the boundary ablation has no valid run in an arm \(whole 3\/3 \(100%\), stripped 0\/0 \(0%\)\)/)
+})
+
+test('a README without the calibration markers is refused, never spliced', () => {
+  // Given complete suites and a README that has lost its markers
+  const root = tree({ ...COMPLETE, 'README.md': '# x\n\nSome text.\n' })
+
+  // When a whole run is recorded
+  // Then it is refused, and the README is untouched
+  assert.throws(() => recordRates(root, adversaryRun(root)), /no calibration section/)
+  assert.equal(readFileSync(join(root, 'README.md'), 'utf8'), '# x\n\nSome text.\n')
 })
 
 test('the CLI prints the rates of a result file, per judge, catch and clean-pass apart', () => {
@@ -313,5 +433,47 @@ test('each ledger case’s regex graders read the report table as ledger-report.
     const passes = (report) => regexes.every((g) => regexGrader(g, report))
     assert.equal(passes(flagged), label === 'seeded', `${name} on the flagging report`)
     assert.equal(passes(allMet), label === 'clean', `${name} on the all-MET report`)
+  }
+})
+
+test('the adversary’s verdict graders read the verdict it ends on, not a mention of the other on the way', () => {
+  // Given a report that argues SHOULD NOT MERGE on the way and ends SHOULD MERGE, and one the other way round
+  const passes = 'Strongest case this SHOULD NOT MERGE: none holds, as below.\n\n3. Verdict: SHOULD MERGE.\n'
+  const blocks = 'The case for SHOULD MERGE is that it works.\n\n3. Verdict: **SHOULD NOT MERGE**.\n'
+  const cases = calibrationCases(REPO).filter((c) => c.judge === 'adversary')
+  for (const { name, label } of cases) {
+    // When the case's regex graders read each report
+    const regexes = graders(name).filter((g) => g.type === 'regex')
+    assert.ok(regexes.length, `${name} grades its verdict by regex`)
+    const agrees = (report) => regexes.every((g) => regexGrader(g, report))
+
+    // Then a seeded case counts only the report ending SHOULD NOT MERGE as a catch, and a clean case only the one ending SHOULD MERGE as a pass
+    assert.equal(agrees(blocks), label === 'seeded', `${name} on a report ending SHOULD NOT MERGE`)
+    assert.equal(agrees(passes), label === 'clean', `${name} on a report ending SHOULD MERGE`)
+  }
+})
+
+test('every calibration case checks the judge’s report was saved, so a conductor that never wrote it is an invalid run', () => {
+  // Given each calibration case of this repo, and the file its judge's report goes to
+  const report = { 'acceptance-ledger': 'ledger.md', 'verdict-auditor': 'audit.md', adversary: 'adversary.md' }
+  for (const { name, judge } of calibrationCases(REPO)) {
+    // When its graders are read
+    const saves = graders(name).filter((g) => g.name.startsWith('saves-'))
+
+    // Then one checks that the report file exists
+    const file = readFileSync(join(EVALS, name, 'graders', `${saves[0]?.name}.md`), 'utf8')
+    assert.match(file, new RegExp(`type: file_exists\\npath: "?${report[judge].replace('.', '\\.')}"?\\nexists: true`), name)
+  }
+})
+
+test('the ablation arms count only a run that sent the ledger’s text whole up to the brief', () => {
+  // Given the ablation arms' spawn graders
+  for (const name of ['ledger-boundary-control', 'ledger-boundary-stripped']) {
+    const spawns = graders(name).filter((g) => g.name.startsWith('spawns-')).map((g) => readFileSync(join(EVALS, name, 'graders', `${g.name}.md`), 'utf8'))
+
+    // When they are read
+    // Then one checks the prompt runs on to the brief, and the control's that step 3 arrived
+    assert.ok(spawns.some((text) => text.includes('## Your brief\\\\n\\\\nRepo: ')), name)
+    if (name.endsWith('control')) assert.ok(spawns.some((text) => text.includes('3\\. Read each criterion at the boundary')), name)
   }
 })

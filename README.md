@@ -252,25 +252,25 @@ sudo apparmor_parser -r scripts/evals/apparmor-profile
 
 `npm test` checks that every skill has its cases: one tagged `[behaviour, <skill>]` in its plugin's `evals/`, and one tagged `[trigger, <skill>]` when the model can invoke it. The few skills still without them are listed in `scripts/eval-coverage.test.mjs`, and that list can only shrink.
 
-The judging agents are calibrated the same way ([ADR 0050](docs/adr/0050-the-judging-agents-are-calibrated-on-seeded-defects-and-clean-changes-with-catch-and-clean-pass-rates-apart.md)). The acceptance ledger, the verdict auditor and the adversary each have a suite of cases tagged `[calibration, <judge>, seeded|clean, <defect>]`: a small repo with an issue and a branch, either seeded with one known defect or clean, and the judge's brief rendered by `brief.mjs`. The **catch rate** is the seeded runs where the judge flagged the defect, and the **clean-pass rate** the clean runs it passed, reported apart, since a judge that flags nothing passes every clean case. A run whose conductor never reached the judge counts in neither rate. The ledger's verdicts are read from its table by regex, as are the adversary's verdict lines. An Opus grader reads only what has no fixed form. Two more ledger cases run the boundary case with the ledger's text whole and with its boundary rule stripped. The stripped arm catching less shows the suite can fail.
+The judging agents are calibrated the same way ([ADR 0050](docs/adr/0050-the-judging-agents-are-calibrated-on-seeded-defects-and-clean-changes-with-catch-and-clean-pass-rates-apart.md)). The acceptance ledger, the verdict auditor and the adversary each have a suite of cases tagged `[calibration, <judge>, seeded|clean, <defect>]`: a small repo with an issue and a branch, either seeded with one known defect or clean, and the judge's brief rendered by `brief.mjs`. The **catch rate** is the seeded runs where the judge flagged the defect, and the **clean-pass rate** the clean runs it passed, reported apart, since a judge that flags nothing passes every clean case. A run whose conductor never reached the judge, or never saved its report, counts in neither rate. The ledger's verdicts are read from its table by regex, and the adversary's from the last SHOULD MERGE or SHOULD NOT MERGE its report states. An Opus grader reads only what has no fixed form. Two more ledger cases run the boundary case with the ledger's text whole and with its boundary rule stripped. The stripped arm catching less shows the suite can fail. So far the gap is one run in ten, within chance: Sonnet mostly reads the boundary without the rule (ADR 0050).
 
-After changing a judge's agent definition, its brief template, the shared brief opening or its cases, rerun its suite and record the result:
+After changing a judge's agent definition, its brief template, the shared brief opening, `brief.mjs` or a module it imports, the models `scripts/evals/run.sh` names, or the judge's cases, rerun its suite and record the result:
 
 ```sh
 npm run evals -- --tag acceptance-ledger --max-cost-usd 20
 node scripts/evals/calibration.mjs --record plugins/core/evals/results/<run>/aggregate-result.json
 ```
 
-`npm test` fails while a judge's recorded fingerprint doesn't match its current text, so the rerun can't be skipped. `--tag calibration` runs all three suites. Without `--record`, the script only prints the rates. The current rates, with Sonnet as the judge and Opus grading, three runs per case. The ledger's cost includes its ablation, ten runs per arm:
+`npm test` fails while a judge's recorded fingerprint doesn't match its current text, so the rerun can't be skipped. `--record` refuses a run that stopped part way or cut a case short of its runs, one that began before the judge's files last changed, and a ledger run whose stripped arm caught as often as its control. `--tag calibration --max-cost-usd 40` runs all three suites; the runner's default ceiling of $15 stops it part way. Without `--record`, the script only prints the rates. The current rates, with Sonnet as the judge and Opus grading, three runs per case. The ledger's cost includes its ablation, ten runs per arm:
 
 <!-- calibration:start -->
 | judge | catch rate | clean-pass rate | invalid runs | cost per suite run | recorded | fingerprint |
 |---|---|---|---|---|---|---|
-| acceptance-ledger | 10/12 (83%) | 6/6 (100%) | 0 | $6.01 | 2026-12-19 | acedda524cda |
-| verdict-auditor | 12/12 (100%) | 5/6 (83%) | 0 | $2.94 | 2026-12-19 | 4b7a901f0c59 |
-| adversary | 12/12 (100%) | 6/6 (100%) | 0 | $2.79 | 2026-12-19 | 422789587743 |
+| acceptance-ledger | 11/12 (92%) | 6/6 (100%) | 0 | $6.15 | 2026-12-19 | b52303c939f4 |
+| verdict-auditor | 12/12 (100%) | 4/6 (67%) | 0 | $2.80 | 2026-12-19 | 067bd3e52c45 |
+| adversary | 12/12 (100%) | 6/6 (100%) | 0 | $2.81 | 2026-12-19 | d988312e5692 |
 
-Boundary ablation (2026-12-19): the ledger caught the boundary case in 10/10 (100%) runs with its text whole, and 9/10 (90%) with its boundary rule stripped.
+Boundary ablation (2026-12-19): the ledger caught the boundary case in 9/10 (90%) runs with its text whole, and 8/10 (80%) with its boundary rule stripped: a drop, so the suite can fail.
 <!-- calibration:end -->
 
 A diagram is checked by rendering it, not by GitHub parsing it. `npm run check` renders every Mermaid block in this README through `plugins/core/scripts/mermaid-check.mjs`, which runs mermaid-cli at a pinned version through `npx`, and so needs a Chromium for Puppeteer. If Puppeteer can't start its own, set `SKRYMER_AI_PUPPETEER_CONFIG` to a Puppeteer config file that points at a local one, such as `{"executablePath": "<path to chrome>"}`. CI writes one that turns Chromium's sandbox off, since Ubuntu's runners restrict the user namespaces it needs.
