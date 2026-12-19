@@ -241,9 +241,10 @@ const reactWizard = (files, root = 'web') => {
 /** The starters the wizard's plan writes for a React app alone, by path, as the check compares them. */
 const plannedStarters = () => releaseStarters(PLUGIN_ROOT, { name: 'shop', stacks: ['react'] })
 
-test('a starter off ESLint\'s rules fails the job, naming the root, before its checks run', () => {
-  // Given a wizard writing the stack's helper off the rules, where the plan for a React app alone writes no stack starter, and a linter that finds it
-  const wizard = reactWizard({ 'e2e/stack/support/stack.ts': 'OFF' })
+test('a starter off ESLint\'s rules fails the job, naming the root, before its checks run', async () => {
+  // Given a wizard writing a starter as the plan writes it and the stack's helper off the rules, which the plan for a React app alone doesn't write, and a linter that finds it
+  const planned = await plannedStarters()
+  const wizard = reactWizard({ 'vite.config.ts': planned.get('vite.config.ts'), 'e2e/stack/support/stack.ts': 'OFF' }, '.')
   const { bin } = formatterBin()
 
   // When React is checked
@@ -251,7 +252,7 @@ test('a starter off ESLint\'s rules fails the job, naming the root, before its c
 
   // Then the job fails at the starters' format, naming the root, the command and the file
   assert.equal(result.status, 1)
-  assert.match(result.stdout, /^::error title=react: react in web, its starters' format::pnpm exec eslint --max-warnings 0 --no-warn-ignored failed on the starter files$/m)
+  assert.match(result.stdout, /^::error title=react: react in \., its starters' format::pnpm exec eslint --max-warnings 0 --no-warn-ignored failed on the starter files$/m)
   assert.match(result.stdout, /^e2e\/stack\/support\/stack\.ts$/m)
 })
 
@@ -281,7 +282,21 @@ test('a starter a later step rewrote fails the job, as setup would read it as ed
 
   // Then the job fails at the starters, naming only the rewritten one, before any check runs
   assert.equal(result.status, 1)
-  assert.match(result.stdout, /^::error title=react: react in \., its starters::vite\.config\.ts differ from what the wizard's plan writes: .*ADR 0047.*$/m)
+  assert.match(result.stdout, /^::error title=react: react in \., its starters::vite\.config\.ts differ from what the wizard's plan writes: a step after the plan's, .*ADR 0047.*$/m)
+  assert.deepEqual(calls(), [])
+})
+
+test('a root holding starters the plan writes none of fails the job, as the plan places that root elsewhere and nothing would be compared', () => {
+  // Given a wizard leaving the React app's starters in web, where the plan for a React app alone writes them at the top
+  const wizard = reactWizard({ 'vite.config.ts': 'formatted', 'e2e/home.spec.ts': 'formatted' })
+  const { bin, calls } = formatterBin()
+
+  // When React is checked
+  const result = checkWith(['react'], wizard, [], { setup: SETUP_CLEAN, bin })
+
+  // Then the job fails at the starters, naming the root and what it holds, before any check runs
+  assert.equal(result.status, 1)
+  assert.match(result.stdout, /^::error title=react: react in web, its starters::the wizard's plan writes none of the starters web holds \(vite\.config\.ts, e2e\/home\.spec\.ts\), so none could be compared with it: .*$/m)
   assert.deepEqual(calls(), [])
 })
 
@@ -577,7 +592,7 @@ const clientWizard = ({ output = 'src/api/generated' } = {}) => {
   const config = `export default { stacks: { 'kotlin-spring': { roots: ['api'] }, react: { roots: ['web'], check: [['sh', '-c', 'cmp src/api/generated/client.gen.ts ../api/openapi.json']] } } }`
   const web = [
     `mkdir -p web`,
-    `printf '%s\\n' 'export default { input: "../api/openapi.json", output: "${output}" }' > web/openapi-ts.config.ts`,
+    `printf '%s\\n' 'export default { input: "../api/openapi.json", output: "${output}" }' > web/openapi-ts.config.mjs`,
     `printf '%s\\n' '{ "packageManager": "pnpm@11.0.0", "scripts": { "generate:api": "openapi-ts" }, "dependencies": { "react": "^19.0.0" } }' > web/package.json`,
     `(cd web && pnpm generate:api)`,
   ]

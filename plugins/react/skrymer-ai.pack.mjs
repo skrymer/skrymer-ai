@@ -1038,7 +1038,8 @@ function createSteps(name, api) {
     { name: 'Let the Playwright fixtures under e2e/ call use()', edit: 'eslint.config.js', change: withE2eHooksOff },
     { name: 'Pause theme transitions through a class the CSP allows', edit: 'src/components/theme-provider.tsx', change: withThemeSwitchingClass },
     { name: 'Style the class that pauses theme transitions', edit: 'src/index.css', change: withThemeSwitchingRule },
-    { name: 'Leave the workflow’s own files out of Prettier', edit: '.prettierignore', change: withWorkflowFormatIgnored, absent: '' },
+    // Only a root at the project's top holds them: a frontend beside a backend sits in a folder of its own.
+    ...(api ? [] : [{ name: 'Leave the workflow’s own files out of Prettier', edit: '.prettierignore', change: withWorkflowFormatIgnored, absent: '' }]),
     ...(api?.document ? apiClientCreateSteps(api.document) : []),
   ]
 }
@@ -1232,13 +1233,16 @@ export function withClientLintIgnored(text) {
   return text.replace(ignores, (_, names) => `globalIgnores([${names.trim() ? `${names.trim()}, ` : ''}'${API_CLIENT}'])`)
 }
 
-/** What a frontend's Prettier leaves to the workflow, in a root at the project's top: what setup writes and keeps under .claude/, and CLAUDE.md, whose block setup keeps as it writes it. */
-const WORKFLOW_FILES = ['.claude/', 'CLAUDE.md']
+/**
+ * What a frontend's Prettier leaves to the workflow, in a root at the project's top: what setup writes
+ * and keeps under .claude/, CLAUDE.md and the CI workflows, whose blocks setup keeps as it writes them.
+ */
+const WORKFLOW_FILES = ['.claude/', 'CLAUDE.md', '.github/workflows/skrymer-ai*.yml']
 
 /**
  * [text], .prettierignore, with the workflow's own files, so neither the wizard's closing format step
- * nor the format-on-edit hook reformats them: setup would report the CLAUDE.md block it keeps as drift,
- * and .claude/ holds its config and the skills installed as their sources ship them.
+ * nor the format-on-edit hook reformats them: setup would report the CLAUDE.md block and the workflow
+ * it keeps as drift, and .claude/ holds its config and the skills installed as their sources ship them.
  */
 export function withWorkflowFormatIgnored(text) {
   const lines = text.split('\n')

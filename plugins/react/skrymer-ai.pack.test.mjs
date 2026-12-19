@@ -476,19 +476,20 @@ test('the wizard formats each frontend with its own Prettier config as its last 
   assert.deepEqual(settled.map((steps) => steps.length), [1, 2, 2])
 })
 
-test('the scaffold leaves the workflow\'s own files out of the frontend\'s Prettier, as setup keeps them as it writes them', () => {
-  // Given each frontend's steps, and shadcn's .prettierignore
-  const steps = [pack.create.steps({ name: 'shop' }), pack.create.steps({ name: 'shop', api: BACKEND })]
+test('a frontend at the project\'s top leaves the workflow\'s own files out of its Prettier, as setup keeps them as it writes them', () => {
+  // Given a frontend alone, one in a folder beside a backend, and shadcn's .prettierignore
+  const [alone, beside] = [pack.create.steps({ name: 'shop' }), pack.create.steps({ name: 'shop', api: BACKEND })]
   const shadcn = 'node_modules/\ncoverage/\n'
 
   // When the workflow's files are ignored, twice
   const once = withWorkflowFormatIgnored(shadcn)
 
-  // Then every frontend ignores .claude/ and CLAUDE.md, starting from nothing where shadcn wrote no ignore file, and once only
-  for (const each of steps) assert.ok(each.some(({ edit, change, absent }) => edit === '.prettierignore' && change === withWorkflowFormatIgnored && absent === ''))
-  assert.match(once, /^node_modules\/\ncoverage\/\n\n# [^\n]+\n\.claude\/\nCLAUDE\.md\n$/)
+  // Then the one alone ignores .claude/, CLAUDE.md and setup's workflows, starting from nothing where shadcn wrote no ignore file, and once only; the one in a folder, which holds none of them, adds nothing
+  assert.ok(alone.some(({ edit, change, absent }) => edit === '.prettierignore' && change === withWorkflowFormatIgnored && absent === ''))
+  assert.ok(!beside.some(({ change }) => change === withWorkflowFormatIgnored))
+  assert.match(once, /^node_modules\/\ncoverage\/\n\n# [^\n]+\n\.claude\/\nCLAUDE\.md\n\.github\/workflows\/skrymer-ai\*\.yml\n$/)
   assert.equal(withWorkflowFormatIgnored(once), once)
-  assert.match(withWorkflowFormatIgnored(''), /^# [^\n]+\n\.claude\/\nCLAUDE\.md\n$/)
+  assert.match(withWorkflowFormatIgnored(''), /^# [^\n]+\n\.claude\/\nCLAUDE\.md\n\.github\/workflows\/skrymer-ai\*\.yml\n$/)
 })
 
 test('the scaffold check holds the whole root to Prettier, the starters to ESLint, and names every file a step writes from a starter', () => {

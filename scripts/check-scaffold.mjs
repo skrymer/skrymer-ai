@@ -502,9 +502,12 @@ async function checkFormat(config, projectDir, answers) {
         if (!(error instanceof StarterError)) throw error
         return [annotation(stacks, `${where}, its starters`, `the wizard's plan, which the starters are compared with, failed: ${error.message}`)]
       }
-      // A starter the plan writes at no such path, such as one a scaffold file's fake wizard made, has nothing to compare.
-      const rewritten = held.filter((path) => planned.has(posix.join(root, path)) && planned.get(posix.join(root, path)) !== readFileSync(join(projectDir, root, path), 'utf8'))
-      if (rewritten.length) return [annotation(stacks, `${where}, its starters`, `${rewritten.join(', ')} differ from what the wizard's plan writes: a later step rewrote them, so setup reads them as edited (ADR 0047). Write each starter in the format already.`)]
+      // A starter of another variant than the plan's, such as the stack's in a frontend alone, has nothing to compare; but a root
+      // whose starters the plan writes none of is one the plan places elsewhere, where a comparison would check nothing.
+      const compared = held.filter((path) => planned.has(posix.join(root, path)))
+      if (!compared.length) return [annotation(stacks, `${where}, its starters`, `the wizard's plan writes none of the starters ${root || '.'} holds (${held.join(', ')}), so none could be compared with it: the plan places this root's files elsewhere.`)]
+      const rewritten = compared.filter((path) => planned.get(posix.join(root, path)) !== readFileSync(join(projectDir, root, path), 'utf8'))
+      if (rewritten.length) return [annotation(stacks, `${where}, its starters`, `${rewritten.join(', ')} differ from what the wizard's plan writes: a step after the plan's, such as the closing format step or setup, changed them, so setup reads them as edited (ADR 0047). Write each starter as that step leaves it, in the format if the format step changed it, or keep the step off it.`)]
       for (const command of check.map(toolchain)) {
         process.stdout.write(`\n▶ ${where}: ${[...command, ...held].join(' ')}\n`)
         if ((await run([...command, ...held], join(projectDir, root))).status !== 0) return [annotation(stacks, `${where}, its starters' format`, `${command.join(' ')} failed on the starter files`)]
