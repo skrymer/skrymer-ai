@@ -42,7 +42,8 @@
  * ledger replaced, fails.
  *
  * A clean lint logs a `findings` event to the issue's workflow event log (events.mjs): each row's
- * id, agent, class, step and outcome (fixed, refactored, restored, justified, claim or dismissed),
+ * id, agent, class, step and outcome (fixed, refactored, restored, justified, claim, or other for any
+ * other cell: a dismissal, or a change no red pins),
  * never its text, so rework is counted across issues from what the sign-off already runs.
  */
 
@@ -169,7 +170,7 @@ function main(args, projectDir) {
     }
   }
   if (!problems.length) {
-    const outcome = (resolution) => OUTCOMES[/^[A-Z]+\b/.exec(resolution)?.[0]] ?? 'dismissed'
+    const outcome = (resolution) => OUTCOMES[/^[A-Z]+\b/.exec(resolution)?.[0]] ?? 'other'
     logEvent('findings', { rows: rows.map(({ id, agent, resolution, class: kind, step }) => ({ id, agent, class: kind, step, outcome: outcome(resolution) })) }, { by: 'pack-lint', cwd: projectDir })
     process.stdout.write(`pack lint: ${count(rows.length, 'row')} from ${count(sources.length, 'source')}, clean.\n`)
     return
