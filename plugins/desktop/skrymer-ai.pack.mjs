@@ -26,6 +26,7 @@
 
 import { createServer } from 'node:net'
 import { readFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
 import { posix } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { spawnSync } from 'node:child_process'
@@ -179,8 +180,20 @@ const CREATE_FILES = [
 /** The starter files only an app serving MCP gets: the e2e tests' MCP client, which the shared spec and the starter example's use. */
 const MCP_ONLY = ['e2e/support/mcp.ts']
 
-/** The files the wizard writes in the shell besides CREATE_FILES: built from the answers, or from a starter stored under another name. */
-const SHELL_FILES = ['package.json', 'pnpm-workspace.yaml', '.gitignore', '.prettierignore', 'src/main/port.ts']
+/**
+ * The files the wizard writes in the shell besides CREATE_FILES, by their path, each with its content:
+ * built from the answers [name], [port] and [github] and the wizard's [login], or from a starter stored
+ * under another name. The pack's `starters` take their paths from it too, so the two never part.
+ */
+function shellFiles({ name, port, github } = {}, login = '') {
+  return {
+    'package.json': () => packageJson(name, gitAuthor(), repositoryUrl(name, github, login)),
+    'pnpm-workspace.yaml': () => WORKSPACE,
+    '.gitignore': () => starter('gitignore'),
+    '.prettierignore': () => starter('prettierignore'),
+    'src/main/port.ts': () => portModule(port),
+  }
+}
 
 const starter = (path) => readFileSync(new URL(`create/${path}`, import.meta.url), 'utf8')
 
@@ -241,13 +254,18 @@ allowBuilds:
 /** desktop/src/main/port.ts: the backend's port, as the wizard was answered. */
 export const portModule = (port) => `// The backend's loopback port, as the wizard was answered; DESKTOP_BACKEND_PORT overrides it.\nexport const BACKEND_PORT = ${Number(port)}\n`
 
-/** What [command] prints, trimmed, or '' when it fails or can't run. */
-const output = ([command, ...args]) => spawnSync(command, args, { encoding: 'utf8', timeout: 5000 }).stdout?.trim() ?? ''
+/** What [command] prints, run in [cwd], trimmed, or '' when it fails or can't run. */
+const output = ([command, ...args], cwd) => spawnSync(command, args, { encoding: 'utf8', timeout: 5000, cwd }).stdout?.trim() ?? ''
 
-/** The author git commits as, from its environment, else its config, as the wizard's own commit is made. */
-const gitAuthor = (env = process.env) => ({
-  name: env.GIT_AUTHOR_NAME || output(['git', 'config', 'user.name']),
-  email: env.GIT_AUTHOR_EMAIL || env.EMAIL || output(['git', 'config', 'user.email']),
+/**
+ * The author git commits as, from its environment, else its config, as the wizard's own commit in
+ * the new repository is made: the config read outside any repository, so a repository the process
+ * runs in, such as the checkout the scaffold check plans from, lends it no identity of its own and
+ * every plan writes the same package.json.
+ */
+export const gitAuthor = (env = process.env) => ({
+  name: env.GIT_AUTHOR_NAME || output(['git', 'config', 'user.name'], tmpdir()),
+  email: env.GIT_AUTHOR_EMAIL || env.EMAIL || output(['git', 'config', 'user.email'], tmpdir()),
 })
 
 /** The GitHub repository the wizard creates for [name] under [login] when [github] asks for one, else undefined. */
@@ -268,11 +286,7 @@ const withParts = (text, { mcp, database }, withPart) =>
 function createSteps({ name, port, github, mcp, database }, { login = '', withPart } = {}) {
   const at = (step) => ({ ...step, root: 'desktop' })
   return [
-    at({ name: 'Write package.json', write: 'package.json', content: () => packageJson(name, gitAuthor(), repositoryUrl(name, github, login)) }),
-    at({ name: 'Write pnpm-workspace.yaml', write: 'pnpm-workspace.yaml', content: () => WORKSPACE }),
-    at({ name: 'Write .gitignore', write: '.gitignore', content: () => starter('gitignore') }),
-    at({ name: 'Write .prettierignore', write: '.prettierignore', content: () => starter('prettierignore') }),
-    at({ name: 'Write src/main/port.ts', write: 'src/main/port.ts', content: () => portModule(port) }),
+    ...Object.entries(shellFiles({ name, port, github }, login)).map(([path, content]) => at({ name: `Write ${path}`, write: path, content })),
     // The parts about MCP go with it: its README section, its e2e test, the forwarding test naming it; the database's likewise.
     ...CREATE_FILES.filter((path) => mcp === 'yes' || !MCP_ONLY.includes(path)).map((path) =>
       at({ name: `Write ${path}`, write: path, content: () => withParts(starter(path), { mcp, database }, withPart) }),
@@ -517,7 +531,7 @@ export default {
   // holds to what the wizard's plan writes, so the closing format step changed none, and runs ESLint
   // on them, so none comes off what the format-on-edit hook's `eslint --fix` would rewrite it to.
   starters: {
-    files: [...SHELL_FILES, ...CREATE_FILES],
+    files: [...Object.keys(shellFiles()), ...CREATE_FILES],
     // No warning either: --fix applies a fixable one, and the files it doesn't cover, such as JSON, are ignored.
     check: [['pnpm', 'exec', 'eslint', '--max-warnings', '0', '--no-warn-ignored']],
   },

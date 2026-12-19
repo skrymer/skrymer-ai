@@ -1,7 +1,16 @@
 import { spawnSync } from "node:child_process"
+// <sqlite>
 import { copyFileSync, cpSync, mkdirSync, readdirSync, rmSync } from "node:fs"
+// </sqlite>
 // <postgres>
-import { existsSync } from "node:fs"
+import {
+  copyFileSync,
+  cpSync,
+  existsSync,
+  mkdirSync,
+  readdirSync,
+  rmSync,
+} from "node:fs"
 // </postgres>
 import { join } from "node:path"
 import { bootJarIn } from "../src/main/settings.ts"

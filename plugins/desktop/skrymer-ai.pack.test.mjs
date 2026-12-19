@@ -41,6 +41,11 @@ function planned(answers) {
   }
 }
 
+let everyPlan
+/** The plan for each MCP and database answer, made once: `answers` naming them, and its `steps`. */
+const everyAnswer = () =>
+  (everyPlan ??= ['yes', 'no'].flatMap((mcp) => ['sqlite', 'embedded-postgres'].map((database) => ({ answers: `${mcp} ${database}`, steps: planned(desktop({ mcp, database })) }))))
+
 test('the suggested port is the same for the same name, within the range, and differs between names', () => {
   // Given two names, one asked twice
 
@@ -142,7 +147,7 @@ test('a desktop app builds the SPA proxying to the loopback port, the backend on
 
 test('the scaffold check holds the whole shell to Prettier, its starters to ESLint, and names every file a step writes there, for every answer', () => {
   // Given the desktop pack, and the wizard's plan for each MCP and database answer
-  const plans = ['yes', 'no'].flatMap((mcp) => ['sqlite', 'embedded-postgres'].map((database) => planned(desktop({ mcp, database }))))
+  const plans = everyAnswer().map(({ steps }) => steps)
 
   // When its starters and its format check are read
   const { files, check } = pack.starters
@@ -152,6 +157,26 @@ test('the scaffold check holds the whole shell to Prettier, its starters to ESLi
   assert.deepEqual(check, [['pnpm', 'exec', 'eslint', '--max-warnings', '0', '--no-warn-ignored']])
   const written = new Set(plans.flatMap((steps) => Object.keys(shellOf(steps))))
   assert.deepEqual([...written].filter((path) => !files.includes(path)), [])
+})
+
+test('the shell\'s author is the same wherever the plan runs, so the scaffold check\'s plan writes the package.json the wizard did', () => {
+  // Given a global git identity, and a repository whose own config names another, as a checkout the scaffold check runs from may
+  const dir = tempDir('desktop-author-')
+  writeFileSync(join(dir, 'global'), '[user]\n\tname = Global Name\n\temail = global@example.com\n')
+  const repo = join(dir, 'repo')
+  mkdirSync(repo)
+  const env = { ...process.env, GIT_CONFIG_GLOBAL: join(dir, 'global'), GIT_CONFIG_NOSYSTEM: '1' }
+  for (const name of ['GIT_AUTHOR_NAME', 'GIT_AUTHOR_EMAIL', 'EMAIL']) delete env[name]
+  spawnSync('git', ['init', '--quiet'], { cwd: repo, env })
+  spawnSync('git', ['config', 'user.name', 'Local Name'], { cwd: repo, env })
+  const authorIn = (cwd) => spawnSync('node', ['--input-type=module', '-e', `import { gitAuthor } from ${JSON.stringify(join(import.meta.dirname, 'skrymer-ai.pack.mjs'))}; console.log(JSON.stringify(gitAuthor()))`], { cwd, env, encoding: 'utf8' }).stdout.trim()
+
+  // When the author is read from inside that repository and from the folder beside it
+  const [inside, beside] = [repo, dir].map(authorIn)
+
+  // Then both read the global identity, never the repository's own
+  assert.equal(inside, JSON.stringify({ name: 'Global Name', email: 'global@example.com' }))
+  assert.equal(beside, inside)
 })
 
 test('the wizard formats the shell with its own Prettier config as its last step there, once setup has applied', () => {
@@ -167,7 +192,7 @@ test('the wizard formats the shell with its own Prettier config as its last step
 
 test('every file the wizard writes for a desktop app ends in a newline, whichever parts its answers leave out', () => {
   // Given the wizard's plan for each MCP and database answer
-  const plans = ['yes', 'no'].flatMap((mcp) => ['sqlite', 'embedded-postgres'].map((database) => ({ answers: `${mcp} ${database}`, steps: planned(desktop({ mcp, database })) })))
+  const plans = everyAnswer()
 
   // When each file a step writes is read
   const unended = plans.flatMap(({ answers, steps }) => steps.filter(({ write }) => write).filter(({ content }) => !content().endsWith('\n')).map(({ root, write }) => `${answers}: ${root}/${write}`))
@@ -220,7 +245,7 @@ test('a desktop app serving no MCP keeps its REST example, with no MCP in the ba
   const backend = steps.filter(({ root }) => root === 'backend')
   assert.deepEqual(backend.filter(({ name }) => /MCP/.test(name)).map(({ name }) => name), [])
   assert.ok(backend.some(({ write }) => write?.endsWith('greeting/api/GreetingController.kt')))
-  // And the shell has no MCP helpers for its e2e tests, and its files never name MCP, nor keep a blank line where its part was
+  // And the shell has no MCP helpers for its e2e tests, and its files never name MCP, nor leave two blank lines where its part was
   const shell = shellOf(steps)
   assert.equal(shell['e2e/support/mcp.ts'], undefined)
   for (const [path, text] of Object.entries(shell)) {
