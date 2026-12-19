@@ -173,7 +173,9 @@ function run(projectDir, paths, pack) {
 }
 
 const SIGN_OFF = 'feature-sign-off'
-const NO_ISSUE = "the branch names no issue. Its last path segment starts with the issue's number after `issue-` or `gh-`, or before a word (`issue-42`, `42-cart-total`), and the default branch names none."
+/** Which branches name an issue, as issuesOfBranch reads them. */
+export const BRANCH_RULE = "Its last path segment starts with the issue's number after `issue-` or `gh-`, or before a word (`issue-42`, `42-cart-total`), and the default branch names none."
+const NO_ISSUE = `the branch names no issue. ${BRANCH_RULE}`
 const NO_SKILL = '(no skill)'
 const [BEFORE, SIGNING, LEFT, REENTERED] = ['before', 'signing', 'left', 're-entered']
 const SOURCES = ['startup', 'resume', 'clear', 'compact', 'fork']
@@ -212,8 +214,7 @@ function branchInstance(projectDir) {
  * every one gone has neither `kept` nor `agents`. `sessions` is null when the issue has
  * no ledger. The instance summary and the conformance check both read an instance through it.
  */
-export function discover(projectDir, issue) {
-  const common = resolve(projectDir, git(projectDir, 'rev-parse', '--git-common-dir'))
+export function discover(projectDir, issue, { common = resolve(projectDir, git(projectDir, 'rev-parse', '--git-common-dir')), agents: withAgents = true } = {}) {
   const file = ledgerFile(common, issue)
   if (!existsSync(file)) return { common, file, sessions: null }
   const rows = readLedger(file)
@@ -235,7 +236,7 @@ export function discover(projectDir, issue) {
     const kept = fresh(entries.filter((entry) => !entry.gitBranch || onIssue(entry.gitBranch)))
     // What the conductor was doing when a subagent launched: its line just before, on any branch.
     const timeline = entries.map((entry) => ({ at: Date.parse(entry.timestamp), entry })).filter(({ at }) => !Number.isNaN(at)).sort((a, b) => a.at - b.at)
-    const agents = transcripts
+    const agents = (withAgents ? transcripts : [])
       .flatMap((path) => subagentsOf(path))
       .map((path) => ({ path, entries: readEntries(path).map((entry) => ({ ...entry, path })) }))
       .filter(({ entries: lines }) => {
@@ -261,8 +262,7 @@ function instance(projectDir, issue) {
   const { common, file, sessions } = discover(projectDir, issue)
   if (!sessions) return `${head}unavailable: no session ledger at ${file}. Core's SessionStart and Stop hook records a session there only on a branch whose name starts with the issue's number.\n${eventsSummary(common, issue)}`
   const seen = new Set()
-  const isSkill = skillCheck(projectDir)
-  const state = newPhases()
+  const { state, walked } = phasesOf(sessions, skillCheck(projectDir))
   const units = []
   const lines = []
   for (const session of sessions) {
@@ -271,12 +271,12 @@ function instance(projectDir, issue) {
       lines.push(`${session.id}: unavailable: no transcript at ${missing.join(', ')}${GONE}\n`)
       continue
     }
-    const labels = walk(kept, isSkill, state)
+    const { labels, active } = walked.get(session)
     // Only the session's own lines time it: a response another session already logged (a fork's
     // copied history) keeps its old time, and a bookkeeping line (a queue operation, a PR link, a
     // file-history delta) has no uuid to tell a copy by, so it never times one.
     const own = kept.filter((entry) => entry.uuid && !(entry.type === 'assistant' && seen.has(entry.message?.id)))
-    const conductor = { kind: 'conductor', session: session.id, ...measure(kept, { seen, labelAt: (i) => labels[i] }), active: activeOf(kept, labels) }
+    const conductor = { kind: 'conductor', session: session.id, ...measure(kept, { seen, labelAt: (i) => labels[i] }), active }
     const times = own.map(({ timestamp }) => Date.parse(timestamp)).filter((at) => !Number.isNaN(at))
     const window = times.length ? [Math.min(...times), Math.max(...times)] : null
     const labelled = kept.map((entry, i) => ({ at: Date.parse(entry.timestamp), label: labels[i] })).filter(({ at }) => !Number.isNaN(at)).sort((a, b) => a.at - b.at)
@@ -459,7 +459,7 @@ export function measure(entries, { seen = new Set(), labelAt = () => ({}) } = {}
  * and a user or project skill has its SKILL.md under `~/.claude/skills` (or
  * `$CLAUDE_CONFIG_DIR/skills`) or the project's `.claude/skills`.
  */
-function skillCheck(projectDir) {
+export function skillCheck(projectDir) {
   const dirs = [join(projectDir, '.claude', 'skills'), join(process.env.CLAUDE_CONFIG_DIR || join(homedir(), '.claude'), 'skills')]
   const known = new Map()
   return (name) => {
@@ -507,41 +507,65 @@ function walk(entries, isSkill, state) {
   })
 }
 
-/** The phase state `walk` carries across an instance's sessions, before the sign-off, with how many times the sign-off was entered. */
-const newPhases = () => ({ phase: BEFORE, failed: false, checks: new Set(), from: new Map(), entries: 0 })
+/** The phase state `walk` carries across an instance's sessions, before the sign-off, with when each entry into the sign-off began. */
+const newPhases = () => ({ phase: BEFORE, failed: false, checks: new Set(), from: new Map(), starts: [] })
+
+/**
+ * Walks each of [sessions] `discover` read, in order, carrying the phase across them: the phase
+ * state, and each read session's line labels and timed turns. The instance summary, the phase
+ * split and the sign-off's start all read an instance's phases through it.
+ */
+function phasesOf(sessions, isSkill) {
+  const state = newPhases()
+  const walked = new Map()
+  for (const session of sessions) {
+    if (!session.kept) continue
+    const labels = walk(session.kept, isSkill, state)
+    walked.set(session, { labels, active: activeOf(session.kept, labels) })
+  }
+  return { state, walked }
+}
 
 /**
  * [issue]'s active time in each phase (before, signing, left, re-entered), its conductor's turn
- * durations summed as the instance summary sums them, and how many times the sign-off was entered,
- * or null when it has no session ledger. `unavailable` counts the sessions whose transcripts are
- * gone, whose time the split leaves out.
+ * durations summed as the instance summary sums them, when each entry into the sign-off began, and
+ * its sessions' ids, or null when it has no session ledger. `unavailable` counts the sessions whose
+ * transcripts are all gone, whose time the split leaves out, and `partial` those with only some
+ * gone, whose time it counts in part. It reads no subagent: [common] and [isSkill] are shared by a
+ * caller splitting many issues.
  */
-export function phaseSplit(projectDir, issue) {
-  const { file, sessions } = discover(projectDir, issue)
+export function phaseSplit(projectDir, issue, { common, isSkill = skillCheck(projectDir) } = {}) {
+  const { file, sessions } = discover(projectDir, issue, { common, agents: false })
   if (!sessions) return { file, split: null }
-  const isSkill = skillCheck(projectDir)
-  const state = newPhases()
+  const { state, walked } = phasesOf(sessions, isSkill)
   const ms = { [BEFORE]: 0, [SIGNING]: 0, [LEFT]: 0, [REENTERED]: 0 }
-  for (const { kept } of sessions) {
-    if (!kept) continue
-    for (const turn of activeOf(kept, walk(kept, isSkill, state)).turns) ms[turn.phase] += turn.ms
+  for (const { active } of walked.values()) for (const turn of active.turns) ms[turn.phase] += turn.ms
+  return {
+    file,
+    split: {
+      before: ms[BEFORE],
+      signing: ms[SIGNING],
+      left: ms[LEFT],
+      reentered: ms[REENTERED],
+      entries: state.starts.length,
+      starts: state.starts,
+      sessions: sessions.map(({ id }) => id),
+      unavailable: sessions.filter(({ kept }) => !kept).length,
+      partial: sessions.filter(({ kept, missing }) => kept && missing.length).length,
+    },
   }
-  return { file, split: { before: ms[BEFORE], signing: ms[SIGNING], left: ms[LEFT], reentered: ms[REENTERED], entries: state.entries, unavailable: sessions.filter(({ kept }) => !kept).length } }
 }
 
 /** When the sign-off first started across the [sessions] `discover` read in [projectDir], or null when it never did. */
 export function signOffStart(projectDir, sessions) {
-  const isSkill = skillCheck(projectDir)
-  const state = newPhases()
-  for (const { kept } of sessions) if (kept) walk(kept, isSkill, state)
-  return state.from.get(SIGNING) ?? null
+  return phasesOf(sessions, skillCheck(projectDir)).state.from.get(SIGNING) ?? null
 }
 
 /** Moves [state] into [phase] at [at], noting when the phase was first entered. */
 function enter(state, phase, at) {
   state.phase = phase
   state.failed = false
-  if (phase === SIGNING || phase === REENTERED) state.entries++
+  if (phase === SIGNING || phase === REENTERED) state.starts.push(at)
   if (!state.from.has(phase) && !Number.isNaN(at)) state.from.set(phase, at)
 }
 
@@ -724,7 +748,7 @@ const resultSize = (content) =>
 
 const number = (n) => n.toLocaleString('en-US')
 const stamp = (entry) => new Date(entry.timestamp).toISOString().replace(/\.\d{3}Z$/, 'Z')
-const plural = (n, noun, nouns = `${noun}s`) => `${n} ${n === 1 ? noun : nouns}`
+export const plural = (n, noun, nouns = `${noun}s`) => `${n} ${n === 1 ? noun : nouns}`
 
 /** [ms] as hours and minutes, or minutes and seconds under an hour. */
 export function duration(ms) {
@@ -743,7 +767,7 @@ function callLine({ name, input = {} }) {
 /** [after] against [before] as a unified diff of the two briefs. */
 const diff = (before, after) => unifiedDiff({ from: 'a/rendered', before, to: 'b/sent', after })
 
-function git(cwd, ...args) {
+export function git(cwd, ...args) {
   const run = spawnSync('git', args, { cwd, encoding: 'utf8' })
   if (run.status !== 0) throw new Stop(`git ${args[0]}: ${run.stderr.trim().split('\n').at(-1)}`)
   return run.stdout.trim()

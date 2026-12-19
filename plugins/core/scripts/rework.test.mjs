@@ -1,7 +1,7 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { createHash } from 'node:crypto'
-import { appendFileSync, mkdirSync, writeFileSync } from 'node:fs'
+import { appendFileSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { gitProject, runScript } from './git-fixture.mjs'
@@ -121,7 +121,7 @@ test('an issue that went round the sign-off counts its re-entries, its rework ag
   // When the report runs
   const { status, stdout } = runScript(SCRIPT, dir)
 
-  // Then the re-entry, the rework's share of the build, the code reviewer's second round and each finding once are reported
+  // Then the re-entry, the rework's share of the build, the code reviewer's second round in the first sign-off and each finding once are reported
   assert.equal(status, 0, stdout)
   assert.equal(
     section(stdout, 'issue 42'),
@@ -129,7 +129,7 @@ test('an issue that went round the sign-off counts its re-entries, its rework ag
       'sign-off: entered 2 times, re-entered 1 time\n' +
       'active: before the sign-off 20m 0s, the sign-off 4m 0s, rework 6m 0s, re-entered 3m 0s; rework and re-entered 45% of before\n' +
       'findings: 3, sent back 3 (fixed 3)\n' +
-      'rounds: code-reviewer 2\n'
+      'rounds: code-reviewer 2 in sign-off 1\n'
   )
 })
 
@@ -190,7 +190,7 @@ test('an issue with no session ledger still reports its findings, its time and r
     '--- in total\nsign-offs re-entered: unavailable: no issue has a session ledger\nactive: unavailable: no issue has a session ledger\nfindings: 1, sent back 0, justified 1\n'
   )
   assert.equal(section(partial.stdout, 'recurring across issues'), '--- recurring across issues\nnone: no finding class was recorded in more than one issue\n')
-  assert.deepEqual([none.status, none.stdout], [0, `--- rework across 0 issues\nnothing recorded: no session ledger or event log under ${join(empty, '.git', 'skrymer-ai')}. Core's hooks record an issue only on a branch whose name starts with its number.\n`])
+  assert.deepEqual([none.status, none.stdout], [0, `--- rework across 0 issues\nnothing recorded: no session ledger or event log under ${join(empty, '.git', 'skrymer-ai')}. Core's hooks record an issue only on a branch that names it. Its last path segment starts with the issue's number after \`issue-\` or \`gh-\`, or before a word (\`issue-42\`, \`42-cart-total\`), and the default branch names none.\n`])
 })
 
 test("an issue a session of which has lost its transcript says its time leaves that session out", () => {
@@ -205,4 +205,76 @@ test("an issue a session of which has lost its transcript says its time leaves t
   // Then its time is the session it could read, and says the other is left out
   assert.equal(status, 0, stdout)
   assert.equal(section(stdout, 'issue 12').split('\n')[2], 'active: before the sign-off 10m 0s, the sign-off 5m 0s, rework 0s, re-entered 0s; rework and re-entered 0% of before (1 session with no transcript left out)')
+})
+
+test('a sign-off whose plan was run again before its pack was linted again counts each finding once', () => {
+  // Given issue 42's first sign-off logging a second plan, as a resumed sign-off does, and its pack linted again after it
+  const dir = gitProject({ 'README.md': 'cart\n' })
+  const events = [...ROUNDS.events]
+  events.splice(2, 0, ['10:03:10', 'sign-off-plan', { gates: ['code-review'] }])
+  issue(dir, { ...ROUNDS, events })
+
+  // When the report runs
+  const { status, stdout } = runScript(SCRIPT, dir)
+
+  // Then the transcript's two entries split the findings, so the first sign-off's pack counts once
+  assert.equal(status, 0, stdout)
+  assert.equal(section(stdout, 'issue 42').split('\n').slice(1, 4).join('\n'), 'sign-off: entered 2 times, re-entered 1 time\nactive: before the sign-off 20m 0s, the sign-off 4m 0s, rework 6m 0s, re-entered 3m 0s; rework and re-entered 45% of before\nfindings: 3, sent back 3 (fixed 3)')
+})
+
+test('a branch naming two issues counts its sign-off once in the totals and never as a class recurring across issues', () => {
+  // Given issues 328 and 329 holding the same session and the same logged findings, as a branch naming both records them
+  const dir = gitProject({ 'README.md': 'cart\n' })
+  const both = { ...ROUNDS, branch: '328-329-cart' }
+  issue(dir, { ...both, issue: '328' })
+  for (const kind of ['sessions', 'events']) {
+    const extension = kind === 'sessions' ? 'tsv' : 'jsonl'
+    writeFileSync(join(dir, '.git', 'skrymer-ai', kind, `329.${extension}`), readFileSync(join(dir, '.git', 'skrymer-ai', kind, `328.${extension}`), 'utf8'))
+  }
+
+  // When the report runs
+  const { status, stdout } = runScript(SCRIPT, dir)
+
+  // Then each issue reads its own run, and the totals, the table and the recurring classes count the one run once, under both issues
+  assert.equal(status, 0, stdout)
+  assert.equal(section(stdout, 'issue 329').split('\n')[3], 'findings: 3, sent back 3 (fixed 3)')
+  assert.equal(
+    section(stdout, 'in total'),
+    '--- in total\n' +
+      'sign-offs re-entered: 1, in 1 of 1 issue with a session ledger (328 and 329 share their sessions, counted once)\n' +
+      'active: before the sign-off 20m 0s, the sign-off 4m 0s, rework 6m 0s, re-entered 3m 0s; rework and re-entered 45% of before\n' +
+      'findings: 3, sent back 3 (fixed 3)\n'
+  )
+  assert.match(section(stdout, 'findings by gate, class and step'), /\| code-reviewer \| edge-case \| test \| 1 \| 1 \| 328\+329 \|\n/)
+  assert.equal(section(stdout, 'recurring across issues'), '--- recurring across issues\nnone: no finding class was recorded in more than one issue\n')
+})
+
+test('an issue a session of which lost one of its transcripts says its time counts that session in part', () => {
+  // Given issue 12 signed off once, its session resumed into a second transcript that is gone
+  const dir = gitProject({ 'README.md': 'cart\n' })
+  issue(dir, ONCE)
+  appendFileSync(join(dir, '.git', 'skrymer-ai', 'sessions', '12.tsv'), `2026-12-15T11:00:00.000Z\tstart\tresume\t5e551011-0000-4000-8000-000000000012\t12-empty-cart\t${join(tempDir('rework-gone-'), 'gone.jsonl')}\n`)
+
+  // When the report runs
+  const { status, stdout } = runScript(SCRIPT, dir)
+
+  // Then its time says the session counts only in part
+  assert.equal(status, 0, stdout)
+  assert.equal(section(stdout, 'issue 12').split('\n')[2], 'active: before the sign-off 10m 0s, the sign-off 5m 0s, rework 0s, re-entered 0s; rework and re-entered 0% of before (1 session with a transcript gone counted in part)')
+})
+
+test('a findings row with no class, step or agent, or no row at all, reads as unrecorded rather than failing the report', () => {
+  // Given two issues whose logs hold a row missing its step and agent, a null row and a row missing its class
+  const dir = gitProject({ 'README.md': 'cart\n' })
+  const events = join(dir, '.git', 'skrymer-ai', 'events')
+  mkdirSync(events, { recursive: true })
+  writeFileSync(join(events, '7.jsonl'), `${JSON.stringify({ at: '2026-12-14T10:00:00.000Z', type: 'findings', rows: [{ id: 'CR-1', class: 'logic', outcome: 'fixed' }, null, row('CR-2', 'code-reviewer', 'logic', 'test', 'fixed')] })}\n`)
+  writeFileSync(join(events, '8.jsonl'), `${JSON.stringify({ at: '2026-12-15T10:00:00.000Z', type: 'findings', rows: [{ id: 'CR-1', agent: 'code-reviewer', step: 'lint', outcome: 'fixed' }, row('CR-2', 'code-reviewer', 'logic', 'lint', 'fixed')] })}\n`)
+
+  // When the report runs
+  const { status, stdout } = runScript(SCRIPT, dir)
+
+  // Then the missing cells read unrecorded, the null row is skipped, and the recurring logic class tallies them
+  assert.equal(status, 0, stdout)
+  assert.equal(section(stdout, 'recurring across issues'), '--- recurring across issues\nlogic: 3 findings in issues 7, 8; by code-reviewer 2, unrecorded 1; catchable at lint 1, test 1, unrecorded 1\n')
 })
