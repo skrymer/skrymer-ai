@@ -24,7 +24,7 @@
  * mutation, and run and fail with it. A command with neither can't confirm it, and says so.
  *
  * With `--ledger <transcript>`, it proves the acceptance ledger's `MET (test: <name>)` rows
- * instead, each by the mutation the ledger's report names for it (ledger-report.mjs, ADR 0048).
+ * instead, each by the mutation the ledger's report names for it (ledger-report.mjs, ADR 0049).
  * Where the shell can't read the transcript, a file holding the report saved whole stands for it.
  * It prints one line per row: `<id>: MET: <name> — red <log>`, the cell the pack's Ledger table
  * cites; `MISSING` when the test passed against the mutant, so nothing pins the criterion;

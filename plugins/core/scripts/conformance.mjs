@@ -9,7 +9,8 @@
  * workflow event log, and checks four rules:
  *
  *   1. Order and presence. Once the sign-off started: its preflight and its plan ran, every gate
- *      the plan selected and every step of the fixed core ran, and each ran no earlier than a step
+ *      the plan selected and every step of the fixed core ran (the test weakening check by its
+ *      event), and each ran no earlier than a step
  *      core orders before it, by first occurrence, so a gate's re-run after the fixes is no
  *      deviation. The judging message's agents share one place in the order. The retro runs after
  *      this check, so a retro not yet run is pending, not missing.
@@ -55,18 +56,19 @@ export const RANK = {
   plan: 1,
   simplify: 2,
   mutation: 3,
-  'code-review': 4,
-  'design-review': 4,
-  security: 4,
-  'check-adrs': 4,
-  language: 4,
-  diagrams: 4,
-  adversary: 4,
-  'acceptance-ledger': 4,
-  resolutions: 5,
-  verify: 6,
-  conformance: 7,
-  retro: 8,
+  'test-weakening': 4,
+  'code-review': 5,
+  'design-review': 5,
+  security: 5,
+  'check-adrs': 5,
+  language: 5,
+  diagrams: 5,
+  adversary: 5,
+  'acceptance-ledger': 5,
+  resolutions: 6,
+  verify: 7,
+  conformance: 8,
+  retro: 9,
 }
 
 /** The step each core agent's launch is. A blind arbiter settles a split whenever one arises, so it has no place. */
@@ -91,7 +93,7 @@ export const AGENT_STEP = {
 export const SKILL_STEP = { simplify: 'simplify', 'mutation-test': 'mutation', verify: 'verify' }
 
 /** What runs in every sign-off whatever the project selects. */
-const FIXED = ['adversary', 'acceptance-ledger', 'resolutions', 'conformance', 'retro']
+const FIXED = ['test-weakening', 'adversary', 'acceptance-ledger', 'resolutions', 'conformance', 'retro']
 
 /** Steps that run after this check, so one not yet run is pending. */
 const AFTER = ['conformance', 'retro']
@@ -150,6 +152,7 @@ function orderAndPresence({ events, start, gates, agents, conductor, log }) {
     if (!(at >= start)) continue
     if (event.type === 'preflight' && event.mode === 'sign-off') seen.push({ step: 'preflight', at, evidence: `the preflight event at ${iso(at)} in ${log}` })
     if (event.type === 'sign-off-plan') seen.push({ step: 'plan', at, evidence: `the sign-off-plan event at ${iso(at)} in ${log}` })
+    if (event.type === 'test-weakening') seen.push({ step: 'test-weakening', at, evidence: `the test-weakening event at ${iso(at)} in ${log}` })
   }
   for (const entry of conductor) {
     const at = Date.parse(entry.timestamp)

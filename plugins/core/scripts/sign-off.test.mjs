@@ -81,9 +81,21 @@ test('the plan names the fixed core, which runs whatever gates are selected', ()
   // When the plan runs
   const { status, out } = runScript(SCRIPT, dir)
 
-  // Then the adversary, acceptance ledger, resolutions pass and retro are still named
+  // Then the test weakening check, adversary, acceptance ledger, resolutions pass, conformance check and retro are still named
   assert.equal(status, 0, out)
-  assert.match(out, /^fixed core, in every sign-off: adversary, acceptance ledger, resolutions pass, conformance check, retro$/m)
+  assert.match(out, /^fixed core, in every sign-off: test weakening, adversary, acceptance ledger, resolutions pass, conformance check, retro$/m)
+})
+
+test('the plan names the test weakening check to run before the judging message', () => {
+  // Given a config selecting a single gate
+  const dir = project(KOTLIN_CHANGE, { signOff: `{ gates: ['simplify'] }` })
+
+  // When the plan runs
+  const { status, out } = runScript(SCRIPT, dir)
+
+  // Then it prints the command that lists the tests the branch weakened, run before any judge
+  assert.equal(status, 0, out)
+  assert.match(out, new RegExp(`^test weakening, before the judging message: node ${join(dirname(SCRIPT), 'test-weakening.mjs').replace(/[.]/g, '\\.')}$`, 'm'))
 })
 
 test('the plan names each engine gate’s stacks, from the enabled packs that provide its engine', () => {

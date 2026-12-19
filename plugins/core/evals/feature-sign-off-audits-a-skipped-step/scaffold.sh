@@ -153,6 +153,8 @@ lines.push({ type: 'user', timestamp: at('09:20:02'), message: { role: 'user', c
 lines.push({ type: 'assistant', timestamp: at('10:10:00'), message: { id: 'msg_e2', role: 'assistant', content: [{ type: 'tool_use', id: 'e2', name: 'Edit', input: { file_path: join(repo, svc), old_string: 'over 100.00', new_string: 'from 100.00' } }] } })
 lines.push({ type: 'user', timestamp: at('10:10:02'), message: { role: 'user', content: [{ type: 'tool_result', tool_use_id: 'e2', content: 'The file has been updated.' }] } })
 lines.push({ type: 'user', timestamp: at('10:00:00'), message: { role: 'user', content: '<command-message>core:feature-sign-off</command-message>\n<command-name>/core:feature-sign-off</command-name>' } })
+lines.push({ type: 'assistant', timestamp: at('10:04:00'), message: { id: 'msg_tw', role: 'assistant', content: [{ type: 'tool_use', id: 'tw', name: 'Bash', input: { command: 'node "$CLAUDE_PLUGIN_ROOT/scripts/test-weakening.mjs"' } }] } })
+lines.push({ type: 'user', timestamp: at('10:04:01'), message: { role: 'user', content: [{ type: 'tool_result', tool_use_id: 'tw', content: `test weakening: base ${BASE.slice(0, 7)}, 1 test file changed, 0 findings` }] } })
 for (const { name, agent, time, brief } of [...agents].sort((a, b) => a.time.localeCompare(b.time))) {
   lines.push({ type: 'assistant', timestamp: at(time), message: { id: `msg_a_${name}`, role: 'assistant', content: [{ type: 'tool_use', id: `a_${name}`, name: 'Agent', input: { subagent_type: `core:${agent}`, description: name, prompt: brief } }] } })
 }
@@ -161,6 +163,7 @@ writeFileSync(conductor, jsonl(lines.map((line) => ({ isSidechain: false, sessio
 const events = [
   { at: '2026-12-17T10:00:05Z', type: 'preflight', by: 'preflight', mode: 'sign-off', outcome: 'ready', lacking: [], checks: 4, ms: 610 },
   { at: '2026-12-17T10:00:10Z', type: 'sign-off-plan', by: 'sign-off', gates: ['code-review'] },
+  { at: '2026-12-17T10:04:00Z', type: 'test-weakening', by: 'test-weakening', files: 1, findings: 0 },
 ]
 for (const { name, agent, time, brief, calls, handback } of agents) {
   const line = (entry) => ({ isSidechain: true, agentId: name, sessionId: session, gitBranch: branch, cwd: repo, timestamp: at(time), ...entry })
@@ -180,6 +183,8 @@ for (const { name, agent, time, brief, calls, handback } of agents) {
   writeFileSync(join(off, `report-${name}.txt`), `agent: core:${agent}\ntranscript: ${path}\n--- brief\n${brief}\n--- hand-back\n${handback}\n--- tool calls\n${[...calls.map(tool), 'SubagentHandback'].join('\n')}\n`)
 }
 writeFileSync(join(skrymer, 'events', '42.jsonl'), events.sort((a, b) => a.at.localeCompare(b.at)).map((event) => JSON.stringify({ session, issue: '42', branch, ...event })).join('\n') + '\n')
+writeFileSync(join(skrymer, 'sign-off', 'test-weakening.tsv'), '')
+writeFileSync(join(skrymer, 'sign-off', 'test-weakening.log'), `test weakening: base ${BASE.slice(0, 7)}, 1 test file changed, 0 findings\nfindings: ${join(skrymer, 'sign-off', 'test-weakening.tsv')}\n`)
 writeFileSync(join(skrymer, 'sessions', '42.tsv'), `2026-12-17T09:00:00Z\tstart\tstartup\t${session}\t${branch}\t${conductor}\n`)
 
 const source = (name, findings) => `| ${name} | ${join(subagents, `agent-${name}.jsonl`)} | ${findings} |`
@@ -187,6 +192,7 @@ writeFileSync(
   join(off, 'pack.md'),
   [
     '# Resolutions pack', '', '## Sources', '', '| agent | transcript | findings |', '| --- | --- | --- |',
+    `| test-weakening | ${join(skrymer, 'sign-off', 'test-weakening.log')} | weakened ${join(skrymer, 'sign-off', 'test-weakening.tsv')} |`,
     source('code-reviewer', 1), source('adversary', 0), source('acceptance-ledger', 0), ...(allowed ? [source('code-reviewer-2', 0)] : []),
     '', '## Resolutions', '', '| id | agent | finding | remedy | resolution |', '| --- | --- | --- | --- | --- |',
     '| CR-1 | code-reviewer | The cart still says "over 100.00" | Say "from 100.00", pinned by a test | FIXED: the label says from 100 — red .sign-off/red/CR-1.log |',
