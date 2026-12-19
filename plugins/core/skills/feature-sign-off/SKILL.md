@@ -124,9 +124,12 @@ Run only the selected ones, in this order. Act on what each surfaces before star
      It is the ledger's finding (code a test could pin that none does): row it under
      Resolutions, its Ledger cell `MISSING → <that row's id>`, and it goes to fix-or-justify,
      never straight to commit.
-   - `LEDGER`: the mutation doesn't apply, or names a test that doesn't run. That is the ledger's
-     error to correct, never a pass. Re-run the ledger with the next `--label` and prove its rows
-     again.
+   - `LEDGER`: the mutation doesn't apply, names a test that doesn't run, or the report itself is
+     wrong (a MET in none of its forms, an id two rows share, a block that won't read). That is
+     the ledger's error to correct, never a pass, and never yours to correct by editing its
+     report. Re-run the ledger with the next `--label`, list the re-run under Sources, and prove
+     its rows. Each of the first ledger's LEDGER rows that is a MET (test) row reads
+     `LEDGER → acceptance-ledger-2` under Ledger.
    - `STOP`: the run proved nothing. Fix what it names and prove again.
 
    **Acting on what the judging message returned:**

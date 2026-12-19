@@ -29,9 +29,11 @@
  * It prints one line per row: `<id>: MET: <name> — red <log>`, the cell the pack's Ledger table
  * cites; `MISSING` when the test passed against the mutant, so nothing pins the criterion;
  * `LEDGER` when the mutation doesn't apply or its test doesn't run, the ledger's error to correct;
- * or `STOP` when the run proved nothing. Each log is named `<label>-<id>`, the label being the
- * ledger's name (`acceptance-ledger` by default, `acceptance-ledger-2` for a re-run). It fails
- * unless every row is MET.
+ * or `STOP` when the run proved nothing. A report fault is a LEDGER line too: a MET in none of the
+ * ledger's forms, an id two rows share, or a mutation that won't read or names no MET (test) row.
+ * The ledger names each file from the repo's top, as the diff does, and its find text is on one
+ * line. Each log is named `<label>-<id>`, the label being the ledger's name (`acceptance-ledger` by
+ * default, `acceptance-ledger-2` for a re-run). It fails unless every row is MET.
  *
  * The copy holds what git tracks and what it would track, and links each `node_modules` in the
  * project root and the stack root, so a JavaScript stack's tests can run without a reinstall.
@@ -40,7 +42,7 @@
 import { spawnSync } from 'node:child_process'
 import { closeSync, copyFileSync, existsSync, mkdirSync, mkdtempSync, openSync, readdirSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync, writeSync } from 'node:fs'
 import { tmpdir } from 'node:os'
-import { dirname, join, relative, resolve } from 'node:path'
+import { dirname, isAbsolute, join, relative, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { parseArgs } from 'node:util'
 import { escapeRegex, loadConfig } from './config.mjs'
@@ -91,31 +93,43 @@ async function main(argv, projectDir) {
 /**
  * Proves each MET (test) row of the acceptance ledger whose transcript is at [path] by the
  * mutation the row names, and prints one line per row: `<id>: MET: <test> — red <log>`, the cell
- * the pack cites, or MISSING, LEDGER or STOP with why. Logs are named `<label>-<id>`.
+ * the pack cites, or MISSING, LEDGER or STOP with why. What the report gets wrong comes first, a
+ * LEDGER line each: a Mutations block that won't read (as `Mutations:`), a MET in none of the
+ * ledger's forms, an id two rows share, a mutation for no MET (test) row. Logs are named `<label>-<id>`.
  */
 async function proveLedger(path, label, projectDir) {
   const report = ledgerReport(path)
   if (report === undefined) throw new Stop(`there is no transcript or saved report at ${path}.`)
   if (report === null) throw new Stop(`${path} holds no hand-back through SubagentHandback, so there is no ledger report to prove.`)
-  const rows = testRows(report)
+  const { rows, faults } = testRows(report)
   const { mutations, problems } = mutationsOf(report)
-  if (problems.length) throw new Stop(`the ledger's Mutations can't be read, so it goes back to the ledger:\n${problems.map((problem) => `  ${problem}`).join('\n')}`)
-  const config = rows.length ? await projectConfig(label, projectDir) : null
   const kinds = new Set()
+  const outcome = (id, kind, message) => {
+    kinds.add(kind)
+    process.stdout.write(`${id}: ${LEDGER_OUTCOMES[kind].cell}: ${message}\n`)
+  }
+  for (const problem of problems) outcome('Mutations', 'mutation', problem)
+  for (const { id, message } of faults) outcome(id, 'mutation', message)
+  const named = new Set([...rows, ...faults].map(({ id }) => id))
+  for (const id of mutations.keys()) if (!named.has(id)) outcome(id, 'mutation', `a mutation names ${id}, which is no MET (test) row.`)
+  const config = rows.length ? await projectConfig(label, projectDir) : null
+  const top = rows.length ? realpathSync(git(projectDir, 'rev-parse', '--show-toplevel')) : null
   for (const { id, test } of rows) {
     const mutation = mutations.get(id)
     try {
       if (!/^[\w.-]+$/.test(id)) throw new Stop(`"${id}" is no row id: use letters, digits, dots and dashes, such as AC-1.`, 'mutation')
       if (!mutation) throw new Stop('the row names no mutation under the report\'s "Mutations" heading.', 'mutation')
-      const { logPath, note } = await prove(config, projectDir, { label: `${label}-${id}`, ...mutation, test, pinned: 'the criterion', quiet: true })
+      if (mutation.find.includes('\n')) throw new Stop('the mutation\'s find text spans lines; it is text on one line, so `grep -oF` counts it as red-proof does.', 'mutation')
+      // The ledger names the file from the repo's top, as the diff and `git show` do; the proof takes it from the project.
+      const file = relative(realpathSync(projectDir), resolve(top, mutation.file))
+      const { logPath, note } = await prove(config, projectDir, { label: `${label}-${id}`, ...mutation, file, test, pinned: 'the criterion', quiet: true })
       process.stdout.write(`${note && `${id}: ${note}`}${id}: MET: ${test} — red ${logPath}\n`)
     } catch (error) {
       if (!(error instanceof Stop)) throw error
-      kinds.add(error.kind)
-      process.stdout.write(`${id}: ${LEDGER_OUTCOMES[error.kind].cell}: ${error.message}\n`)
+      outcome(id, error.kind, error.message)
     }
   }
-  if (!rows.length) process.stdout.write('The ledger has no MET (test) rows to prove.\n')
+  if (!rows.length && !kinds.size) process.stdout.write('The ledger has no MET (test) rows to prove.\n')
   for (const kind of Object.keys(LEDGER_OUTCOMES)) if (kinds.has(kind)) process.stdout.write(`${LEDGER_OUTCOMES[kind].next}\n`)
   if (kinds.size) process.exitCode = 1
 }
@@ -133,6 +147,8 @@ async function projectConfig(label, projectDir) {
  * the red's log path, or throws a Stop of the kind that says why there is no red.
  */
 async function prove(config, projectDir, { label, file, find, replace, test, pinned = 'the fix', quiet = false }) {
+  const inProject = relative(projectDir, resolve(projectDir, file))
+  if (!inProject || inProject.startsWith('..') || isAbsolute(inProject)) throw new Stop(`${file} is outside the project, and a mutation changes a file in it.`, 'mutation')
   const stack = (config?.test ?? []).filter(({ root }) => !root || file.startsWith(`${root}/`)).sort((a, b) => b.root.length - a.root.length)[0]
   if (!stack) throw new Stop(`no stack whose root holds ${file} has a test command. A pack's \`test\`, or a stack's own, names one.`)
   if (!existsSync(resolve(projectDir, file))) throw new Stop(`${file} is not in the project.`, 'mutation')
@@ -141,6 +157,9 @@ async function prove(config, projectDir, { label, file, find, replace, test, pin
   if (times !== 1) throw new Stop(`"${find}" is in ${file} ${times} times; a mutation replaces text that is there exactly once.`, 'mutation')
 
   const top = git(projectDir, 'rev-parse', '--show-toplevel')
+  const inTop = relative(realpathSync(top), realpathSync(resolve(projectDir, file)))
+  // A link inside the project can still lead out of the repo, where the copy can't hold it.
+  if (inTop.startsWith('..') || isAbsolute(inTop)) throw new Stop(`${file} leads outside the repo, and a mutation changes a file in it.`, 'mutation')
   // The stack root as the repo's top sees it, for a project in a folder of its repo.
   const rootFromTop = join(relative(realpathSync(top), realpathSync(projectDir)), stack.root)
   const copy = mkdtempSync(join(tmpdir(), 'red-proof-'))
@@ -154,7 +173,6 @@ async function prove(config, projectDir, { label, file, find, replace, test, pin
       const modules = join(top, dir, 'node_modules')
       if (existsSync(modules) && !existsSync(join(copy, dir, 'node_modules'))) symlinkSync(modules, join(copy, dir, 'node_modules'), 'dir')
     }
-    const inTop = relative(realpathSync(top), realpathSync(resolve(projectDir, file)))
     const reportFile = join(copy, '.red-proof-junit.xml')
     const reportsIn = stack.reports && join(copy, rootFromTop)
     const writesReport = stack.run.some((word) => word.includes('{report}'))

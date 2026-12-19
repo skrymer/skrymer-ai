@@ -46,8 +46,8 @@ export function git(cwd, args, env) {
 
 /** `skrymer-ai/verify/[parts]` in the git dir of the repo [projectDir] is in, which keeps it out of commits and apart per worktree. */
 export function verifyDir(projectDir, ...parts) {
-  const top = git(projectDir, ['rev-parse', '--show-toplevel']).trim()
-  return join(resolve(top, git(projectDir, ['rev-parse', '--git-path', 'skrymer-ai/verify']).trim()), ...parts)
+  // Git prints the path from where it runs, so it resolves from there, not from the repo's top.
+  return join(resolve(projectDir, git(projectDir, ['rev-parse', '--git-path', 'skrymer-ai/verify']).trim()), ...parts)
 }
 
 /** [n] emails no earlier run has used, `verify-<run>-<i>@example.invalid`, so each mint is a fresh user. */

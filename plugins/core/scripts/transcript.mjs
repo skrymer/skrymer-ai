@@ -69,9 +69,11 @@ import { eventsFile, readEventLog } from './events.mjs'
 import { issueAt, issuesOfBranch, ledgerFile, readLedger } from './session-ledger.mjs'
 import { unifiedDiff } from './unified-diff.mjs'
 import { conform } from './conformance.mjs'
+import { HANDBACK, readEntries, toolUses } from './transcript-entries.mjs'
+
+export { HANDBACK, readEntries, toolUses }
 
 const SCRIPT = fileURLToPath(import.meta.url)
-export const HANDBACK = 'SubagentHandback'
 const TOP_RESULTS = 5
 const PROMPT_CHARS = 200
 const USAGE = 'usage: transcript.mjs <transcript> | check <transcript> <agent> [--label <name>] | run [--pack <pack>] <transcript>… | run --issue <n> | run --instance | conform (--issue <n> | --instance) [--pack <pack>] | session (--issue <n> | --instance) <id>'
@@ -640,28 +642,11 @@ export function briefOf(entries) {
   return typeof content === 'string' ? content : (content ?? []).filter((block) => block.type === 'text').map((block) => block.text).join('')
 }
 
-/** Every line of the session JSONL at [path] that parses. */
-export function readEntries(path) {
-  return readFileSync(path, 'utf8')
-    .split('\n')
-    .filter(Boolean)
-    .flatMap((text) => {
-      try {
-        return [JSON.parse(text)]
-      } catch {
-        return []
-      }
-    })
-}
-
 /** The agent type in the meta file beside the transcript at [path], or null. */
 function agentTypeOf(path) {
   const meta = path.replace(/\.jsonl$/, '.meta.json')
   return existsSync(meta) ? (JSON.parse(readFileSync(meta, 'utf8')).agentType ?? null) : null
 }
-
-/** The tool_use blocks of an assistant [entry]. */
-export const toolUses = (entry) => (entry.type === 'assistant' && Array.isArray(entry.message?.content) ? entry.message.content.filter((block) => block.type === 'tool_use') : [])
 
 /** The tool_result blocks of a user [entry]. */
 export const toolResults = (entry) => (entry.type === 'user' && Array.isArray(entry.message?.content) ? entry.message.content.filter((block) => block.type === 'tool_result') : [])

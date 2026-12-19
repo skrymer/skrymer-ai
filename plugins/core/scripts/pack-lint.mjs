@@ -25,21 +25,31 @@
  * `acceptance-ledger-2`), the lint reads the report from its transcript, and every row it marks
  * `MET (test: <name>)` needs one Ledger row: `MET: <name> — red <log path>` as `red-proof.mjs
  * --ledger` prints it, with a log that exists, or `MISSING → <id>` when its test stayed green under
- * its mutation, citing the Resolutions row of that ledger the row became. Such a row counts among
- * the ledger's findings. A Ledger row for any other row, or a ledger source with no report, fails.
+ * its mutation, citing the Resolutions row of that ledger the row became, or `LEDGER → <ledger>` when
+ * red-proof found the row the ledger's error and a later ledger the Sources list re-ran it. Each
+ * Resolutions row a MISSING row became counts among the ledger's findings. A Ledger row for any
+ * other row, a ledger source with no report, or a report fault (a MET in none of the ledger's
+ * forms, an id two rows share, a mutation that won't read or names no MET (test) row) no later
+ * ledger replaced, fails.
  */
 
 import { existsSync, readFileSync } from 'node:fs'
 import { resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
-import { ledgerReport, testRows } from './ledger-report.mjs'
+import { ledgerReport, mutationsOf, testRows } from './ledger-report.mjs'
+import { cells } from './markdown-table.mjs'
+
+export { cells }
 
 const SCRIPT = fileURLToPath(import.meta.url)
 const FIXED = /^FIXED: (.+?) — red (\S+)$/
 const REFACTORED = /^REFACTORED: ([0-9a-f]{7,40}) — check (\S+)$/
 const MET = /^MET: (.+?) — red (\S+)$/
 const DEMOTED = /^MISSING → (\S+)$/
+const SUPERSEDED = /^LEDGER → (\S+)$/
 const LEDGER = 'acceptance-ledger'
+/** Which run of the acceptance ledger [agent] is: 1 for the first, 2 for `acceptance-ledger-2`, NaN for any other agent. */
+const ledgerRun = (agent) => (agent === LEDGER ? 1 : Number(new RegExp(`^${LEDGER}-(\\d+)$`).exec(agent)?.[1] ?? Number.NaN))
 export const DESIGN = 'design-reviewer'
 export const RESOLUTIONS = ['id', 'agent', 'finding', 'remedy', 'resolution']
 /** A remedy cell that names a second remedy: a semicolon, a plus, or "and" or "or" before a second verb. */
@@ -56,6 +66,8 @@ function main([path], projectDir) {
   const ledgerRows = /^#{1,6}\s+Ledger\s*$/im.test(markdown) ? tableUnder(markdown, 'Ledger', ['ledger', 'id', 'red']) : []
   const exists = (file) => existsSync(resolve(projectDir, file))
   const problems = []
+  // Each ledger's report, read once: the findings count and the Ledger table both need it.
+  const reports = new Map(sources.filter(({ agent, transcript }) => agent.startsWith(LEDGER) && exists(transcript)).map(({ agent, transcript }) => [agent, ledgerReport(resolve(projectDir, transcript), { saved: false })]))
 
   const named = new Set()
   for (const { agent, transcript, findings } of sources) {
@@ -73,13 +85,18 @@ function main([path], projectDir) {
     } else if (/^\d+$/.test(findings)) {
       const ids = [...new Set(mine.map((row) => row.id.split('.')[0]))]
       // A MET (test) row its red-proof turned MISSING is the ledger's finding too.
-      const demoted = agent.startsWith(LEDGER) ? ledgerRows.filter((row) => row.ledger === agent && DEMOTED.test(row.red)).length : 0
+      // Counted by the Resolutions rows they became, so two rows resolved as one count once.
+      const report = reports.get(agent)
+      const testIds = new Set(report ? testRows(report).rows.map(({ id }) => id) : [])
+      const demoted = new Set(ledgerRows.filter((row) => row.ledger === agent && testIds.has(row.id)).flatMap((row) => DEMOTED.exec(row.red)?.[1] ?? [])).size
       const returned = `${count(Number(findings), 'finding')}${demoted ? ` and ${count(demoted, 'MET (test) row')} its red-proof turned MISSING` : ''}`
       if (ids.length !== Number(findings) + demoted) problems.push(`${agent}: returned ${returned}, and the pack rows ${ids.length}${ids.length ? ` (${ids.join(', ')})` : ''}.`)
     } else problems.push(`${agent}: findings reads "${findings}"; it is a count, or survivors <path> for a mutant triager.`)
   }
-  for (const { agent, transcript } of sources.filter(({ agent }) => agent.startsWith(LEDGER))) {
-    if (exists(transcript)) problems.push(...ledgerProblems(agent, transcript, ledgerReport(resolve(projectDir, transcript), { saved: false }), ledgerRows, rows, exists))
+  for (const [agent, report] of reports) {
+    const transcript = sources.find((source) => source.agent === agent).transcript
+    const later = sources.map((source) => source.agent).filter((other) => ledgerRun(other) > ledgerRun(agent))
+    problems.push(...ledgerProblems(agent, transcript, report, { ledgerRows, rows, exists, later }))
   }
   const agents = new Set(sources.map(({ agent }) => agent))
   const seen = new Set()
@@ -110,13 +127,25 @@ function main([path], projectDir) {
 
 /**
  * What is wrong with how the pack's Ledger table holds the [agent]'s MET (test) rows, read from
- * its [report]: each row needs one Ledger row, citing the red red-proof recorded for it or the
- * Resolutions row it became when its test stayed green under its mutation.
+ * its [report]: each row needs one Ledger row, citing the red red-proof recorded for it, the
+ * Resolutions row it became when its test stayed green under its mutation, or the [later] ledger
+ * re-run because red-proof found the row the ledger's error. What the report gets wrong, a MET in
+ * none of its forms, an id two rows share, a mutation that won't read, is a problem until a later
+ * ledger replaces it.
  */
-function ledgerProblems(agent, transcript, report, ledgerRows, rows, exists) {
+function ledgerProblems(agent, transcript, report, { ledgerRows, rows, exists, later }) {
   if (report === null) return [`${agent}: ${transcript} holds no hand-back, so its MET (test) rows can't be held to their reds.`]
   const problems = []
-  const tests = new Map(testRows(report).map(({ id, test }) => [id, test]))
+  const { rows: testList, faults } = testRows(report)
+  const { mutations, problems: unread } = mutationsOf(report)
+  const tests = new Map(testList.map(({ id, test }) => [id, test]))
+  if (!later.length) {
+    const rerun = `Re-run the ledger as ${LEDGER}-${ledgerRun(agent) + 1}.`
+    for (const { id, message } of faults) problems.push(`${agent} ${id}: ${message} ${rerun}`)
+    for (const message of unread) problems.push(`${agent}: ${message} ${rerun}`)
+    for (const id of mutations.keys()) if (!tests.has(id) && !faults.some((fault) => fault.id === id)) problems.push(`${agent} ${id}: a mutation for no MET (test) row. ${rerun}`)
+  }
+  const cellForms = '"MET: <test> — red <log path>", "MISSING → <resolutions id>" or "LEDGER → <the re-run ledger>"'
   const mine = ledgerRows.filter((row) => row.ledger === agent)
   for (const [id, test] of tests) {
     const row = mine.find((each) => each.id === id)
@@ -124,14 +153,15 @@ function ledgerProblems(agent, transcript, report, ledgerRows, rows, exists) {
       problems.push(`${agent} ${id}: a MET (test) row with no recorded red. Prove it with red-proof.mjs --ledger, and row what it prints under Ledger.`)
       continue
     }
-    const [met, demoted] = [MET.exec(row.red), DEMOTED.exec(row.red)]
+    const [met, demoted, superseded] = [MET.exec(row.red), DEMOTED.exec(row.red), SUPERSEDED.exec(row.red)]
     if (met && met[1] !== test) problems.push(`${agent} ${id}: the red names "${met[1]}", and the row's test is "${test}".`)
     else if (met && !exists(met[2])) problems.push(`${agent} ${id}: the red cites ${met[2]}, which does not exist.`)
     else if (demoted && !rows.some((each) => each.id.split('.')[0] === demoted[1] && each.agent === agent)) problems.push(`${agent} ${id}: MISSING → ${demoted[1]} cites no Resolutions row of ${agent}.`)
-    else if (!met && !demoted) problems.push(`${agent} ${id}: a Ledger cell reads "MET: <test> — red <log path>" or "MISSING → <resolutions id>", not "${row.red}".`)
+    else if (superseded && !later.includes(superseded[1])) problems.push(`${agent} ${id}: LEDGER → ${superseded[1]} names no later ledger the Sources list.`)
+    else if (!met && !demoted && !superseded) problems.push(`${agent} ${id}: a Ledger cell reads ${cellForms}, not "${row.red}".`)
   }
   for (const { id } of mine.filter((row) => !tests.has(row.id))) {
-    problems.push(`${agent} ${id}: the ledger has no MET (test) row by this id; a Ledger cell is "MET: <test> — red <log path>" or "MISSING → <resolutions id>", for a MET (test) row only.`)
+    problems.push(`${agent} ${id}: the ledger has no MET (test) row by this id; a Ledger cell is ${cellForms}, for a MET (test) row only.`)
   }
   return problems
 }
@@ -151,9 +181,6 @@ export function tableUnder(markdown, heading, columns) {
   }
   return table.slice(2).map((line) => Object.fromEntries(columns.map((column, i) => [column, cells(line)[i] ?? ''])))
 }
-
-/** The cells of the Markdown table row [line], trimmed, split at every pipe not escaped as `\|`. */
-export const cells = (line) => line.trim().replace(/^\||\|$/g, '').split(/(?<!\\)\|/).map((cell) => cell.trim())
 
 const count = (n, noun) => `${n} ${noun}${n === 1 ? '' : 's'}`
 

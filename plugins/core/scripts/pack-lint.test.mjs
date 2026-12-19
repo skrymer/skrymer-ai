@@ -145,7 +145,7 @@ test('the lint refuses a MET (test) row with no recorded red, a red naming anoth
     '- acceptance-ledger-2 AC-2: the red names "adds three", and the row\'s test is "adds (2) prices".',
     '- acceptance-ledger-2 AC-3: the red cites red/gone.log, which does not exist.',
     '- acceptance-ledger-2 AC-4: MISSING → AL-9 cites no Resolutions row of acceptance-ledger-2.',
-    '- acceptance-ledger-2 AC-5: the ledger has no MET (test) row by this id; a Ledger cell is "MET: <test> — red <log path>" or "MISSING → <resolutions id>", for a MET (test) row only.',
+    '- acceptance-ledger-2 AC-5: the ledger has no MET (test) row by this id; a Ledger cell is "MET: <test> — red <log path>", "MISSING → <resolutions id>" or "LEDGER → <the re-run ledger>", for a MET (test) row only.',
   ])
 })
 
@@ -159,6 +159,62 @@ test('a ledger whose transcript holds no report fails, since its rows cannot be 
   // Then it is named
   assert.equal(status, 1)
   assert.match(stdout, /\n- acceptance-ledger: reviewer\.jsonl holds no hand-back, so its MET \(test\) rows can't be held to their reds\.\n/)
+})
+
+test("a row red-proof found the ledger's error cites the re-run that replaced it, and only a re-run the Sources list", () => {
+  // Given a ledger whose AC-1 came back LEDGER and was re-run as acceptance-ledger-2, which proved it, and an AC-2 citing a re-run no source lists
+  const dir = run([['acceptance-ledger', 'ledger.jsonl', '0'], ['acceptance-ledger-2', 'ledger-2.jsonl', '0']], [])
+  ledgerTranscript(dir, 'ledger.jsonl', [['AC-1', 'MET (test: adds two prices)'], ['AC-2', 'MET (test: adds three)']])
+  ledgerTranscript(dir, 'ledger-2.jsonl', [['AC-1', 'MET (test: adds two prices)'], ['AC-2', 'MET (test: adds three)']])
+  withLedger(dir, [
+    ['acceptance-ledger', 'AC-1', 'LEDGER → acceptance-ledger-2'],
+    ['acceptance-ledger', 'AC-2', 'LEDGER → acceptance-ledger-3'],
+    ['acceptance-ledger-2', 'AC-1', 'MET: adds two prices — red red/CR-1.log'],
+    ['acceptance-ledger-2', 'AC-2', 'MET: adds three — red red/CR-1.log'],
+  ])
+
+  // When it is linted
+  const { status, stdout } = runScript(SCRIPT, dir, ['pack.md'])
+
+  // Then only the cell naming no listed re-run fails
+  assert.equal(status, 1)
+  assert.deepEqual(stdout.trimEnd().split('\n').slice(1), ['- acceptance-ledger AC-2: LEDGER → acceptance-ledger-3 names no later ledger the Sources list.'])
+})
+
+test("a MET in none of the ledger's forms, or an id two rows share, fails until a re-run replaces the ledger", () => {
+  // Given a ledger whose AC-1 verdict has words after its test, and whose AC-2 restarts in a second issue's table
+  const dir = run([['acceptance-ledger', 'ledger.jsonl', '0']], [])
+  ledgerTranscript(dir, 'ledger.jsonl', [['AC-1', 'MET (test: adds two prices) at the cap'], ['AC-2', 'MET (probe: qty 0)'], ['AC-2', 'MET (test: adds three)']])
+
+  // When it is linted alone, and again beside a re-run that proved its rows
+  const alone = runScript(SCRIPT, dir, ['pack.md'])
+  const rerun = run([['acceptance-ledger', 'ledger.jsonl', '0'], ['acceptance-ledger-2', 'ledger-2.jsonl', '0']], [])
+  ledgerTranscript(rerun, 'ledger.jsonl', [['AC-1', 'MET (test: adds two prices) at the cap'], ['AC-2', 'MET (probe: qty 0)'], ['AC-2', 'MET (test: adds three)']])
+  ledgerTranscript(rerun, 'ledger-2.jsonl', [['AC-1', 'MET (test: adds two prices)']])
+  withLedger(rerun, [['acceptance-ledger-2', 'AC-1', 'MET: adds two prices — red red/CR-1.log']])
+  const replaced = runScript(SCRIPT, rerun, ['pack.md'])
+
+  // Then each fault is named with the re-run that fixes it, and the replaced ledger's faults no longer count
+  assert.equal(alone.status, 1)
+  assert.deepEqual(alone.stdout.trimEnd().split('\n').slice(1), [
+    `- acceptance-ledger AC-1: the verdict "MET (test: adds two prices) at the cap" is none of the ledger's forms, MET (test: <name>), MET (probe: <value>) or MET (unpinned: <file:line>). Re-run the ledger as acceptance-ledger-2.`,
+    '- acceptance-ledger AC-2: 2 rows share the id AC-2; ids run on across every issue, never restarting. Re-run the ledger as acceptance-ledger-2.',
+    '- acceptance-ledger AC-2: 2 rows share the id AC-2; ids run on across every issue, never restarting. Re-run the ledger as acceptance-ledger-2.',
+  ])
+  assert.deepEqual([replaced.status, replaced.stdout], [0, 'pack lint: 0 rows from 2 sources, clean.\n'])
+})
+
+test('two MET (test) rows its red-proof turned MISSING and resolved as one finding count once', () => {
+  // Given two rows sharing a weak test, both resolved under AL-1
+  const dir = run([['acceptance-ledger', 'ledger.jsonl', '0']], [['AL-1', 'acceptance-ledger', 'AC-1 and AC-2: the test passes under each mutation', 'test the boundary', 'FIXED: a total of 2.005 rounds to 2.01 — red red/CR-1.log']])
+  ledgerTranscript(dir, 'ledger.jsonl', [['AC-1', 'MET (test: adds two prices)'], ['AC-2', 'MET (test: adds two prices)']])
+  withLedger(dir, [['acceptance-ledger', 'AC-1', 'MISSING → AL-1'], ['acceptance-ledger', 'AC-2', 'MISSING → AL-1']])
+
+  // When it is linted
+  const { status, stdout } = runScript(SCRIPT, dir, ['pack.md'])
+
+  // Then the one finding row matches the one finding they became
+  assert.deepEqual([status, stdout], [0, 'pack lint: 1 row from 1 source, clean.\n'])
 })
 
 test('a re-run is a source of its own under its label, so two sources naming one agent fail', () => {

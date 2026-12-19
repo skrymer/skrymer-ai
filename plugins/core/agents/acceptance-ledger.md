@@ -69,10 +69,10 @@ form the red-proof recorder takes:
 { "id": "AC-1", "file": "src/discount.ts", "find": "total >= 100", "replace": "total > 100" }
 ```
 
-- `file` is the path from the project root, as the diff names it.
-- `find` is text in that file as the commit has it, there exactly once. Check it: `git show
-  <commit>:<file> | grep -cF -- '<find>'` must print 1. If it doesn't, widen the text until it
-  does.
+- `file` is the path from the repo's top, exactly as the diff names it.
+- `find` is text on one line of that file as the commit has it, there exactly once. Check it:
+  `git show <commit>:<file> | grep -oF -- '<find>' | wc -l` must print 1. If it doesn't, widen the
+  text along its line until it does.
 - `replace` undoes the delivery the criterion asks for, at the boundary it implies, and nothing
   else: put the comparison back, remove the call, skip the branch. It mutates the code under
   test, never the test. It must still compile and load, so the test runs against it.
