@@ -41,7 +41,8 @@ its judging.
 
 0. **Preflight.** First of all, before the plan, run
    `node <scripts>/preflight.mjs --sign-off`, adding `--issue <n>` when the change has an issue
-   and `--base <ref>` when the user named a base. It checks what the gates the plan selects need
+   on the tracker (not for an issue given as a local file, which the tracker can't read and the
+   judges read from the file) and `--base <ref>` when the user named a base. It checks what the gates the plan selects need
    on this machine and in this repo, and installs nothing (ADR 0042). A **STOP** ends the sign-off
    here, before any build or agent: relay each line it printed, with its fix, and stop. Never
    work around a line, skip the gate it names, or spawn an agent to look into it.
