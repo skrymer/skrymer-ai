@@ -329,9 +329,11 @@ const rooted = (root, steps = []) => steps.map(({ path, todo }) => ({ path: join
  * project's own commands make moot isn't asked for. It gets `documents` too: the OpenAPI documents
  * other roots commit, where their pack's `openapi` says, each a path from the root, for a frontend
  * that generates its client from one (ADR 0040), and `root`, the root's path from the project's top,
- * so it can read the folders above it up to there. A file the pack can't parse stops the run, named.
+ * so it can read the folders above it up to there, and `inRepoFolder`, whether the project sits in a
+ * folder of its repo, where setup writes the hook and workflows at the repo's top. A file the pack
+ * can't parse stops the run, named.
  */
-function packHand(projectDir, files, stacks, packs, config, hand) {
+function packHand(projectDir, files, stacks, packs, config, hand, inRepoFolder = false) {
   const mutates = config?.signOff.gates.includes('mutation')
   const committed = stacks.flatMap(({ pack, roots }) => {
     const document = packs.find(({ name }) => name === pack)?.fragment.openapi?.document
@@ -347,7 +349,7 @@ function packHand(projectDir, files, stacks, packs, config, hand) {
       const mutation = (mutates && at(config?.mutation)) || null
       try {
         const documents = committed.filter((other) => other.root !== root).map(({ path }) => relative(root || '.', path))
-        hand.push(...rooted(root, steps({ read: readIn(join(projectDir, root)), files: names, check, mutation, documents, root })))
+        hand.push(...rooted(root, steps({ read: readIn(join(projectDir, root)), files: names, check, mutation, documents, root, inRepoFolder })))
       } catch (error) {
         if (error instanceof SyntaxError) throw new SetupError(`${join(root, error.message)} Fix it, then run setup again.`)
         throw error
@@ -1682,7 +1684,7 @@ async function plan(projectDir) {
   const archTests = chosen ? architectureTests(projectDir, files, listed, packs, existing, chosen, unreadable) : { tests: [], hand: [] }
   hand.push(...archTests.hand)
   const migrationFiles = migrationScaffolds(projectDir, files, listed, packs, hand)
-  packHand(projectDir, files, listed, packs, config, hand)
+  packHand(projectDir, files, listed, packs, config, hand, Boolean(place.offset))
   const copies = packCopies(projectDir, files, listed, packs, hand)
   const { starters, targets: recorded } = await starterUpdates(projectDir, hand)
   // Each containerised root's CI job builds its image after its check, so a broken Dockerfile fails

@@ -4715,6 +4715,18 @@ test('a React root at the project\'s top on Prettier is asked to leave setup\'s 
   assert.deepEqual(inFolder, [])
 })
 
+test('a React root at the top of a project in a folder of its repo is asked for no workflows line, as setup writes the workflows at the repo\'s top', () => {
+  // Given a repo whose project, a React app on Prettier at its own top, sits in apps/site, its .prettierignore holding .claude/ and CLAUDE.md
+  const app = { 'package.json': JSON.stringify({ scripts: { build: 'vite build', test: 'vitest run' }, dependencies: { react: '^19.0.0' }, devDependencies: { prettier: '3.10.1' } }), 'stryker.config.json': STRYKER_VITEST, 'playwright.config.ts': '', '.prettierignore': '.claude/\nCLAUDE.md\n' }
+  const repo = gitRepo({ ...Object.fromEntries(Object.entries(app).map(([path, content]) => [`apps/site/${path}`, content])), 'README.md': 'Mono\n' })
+
+  // When setup plans in the project
+  const plan = JSON.parse(runInGit(join(repo, 'apps', 'site'), 'plan', '--json').stdout)
+
+  // Then no step names its .prettierignore
+  assert.deepEqual(plan.hand.filter(({ path }) => path.endsWith('.prettierignore')), [])
+})
+
 /** The web-e2e pack's MSW lint preset, which setup copies into a frontend generating its handlers. */
 const MSW_PRESET_SOURCE = readFileSync(join(PLUGINS, 'web-e2e', 'lint', 'eslint-msw.mjs'), 'utf8')
 
