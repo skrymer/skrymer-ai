@@ -189,9 +189,9 @@ test('the image builds are the ones the project’s workflow runs, each in its j
 })
 
 test('under CI, a pack\'s run steps after its check run once its checks pass, the annotation naming the one that failed', () => {
-  // Given a wizard leaving a desktop shell whose checks pass, though it has no script to build the installers its steps after the check run
+  // Given a wizard leaving a desktop shell whose checks pass, though it has no script to build the installers its steps after the check run, nor any starter to compare with the plan
   const config = `export default { stacks: { desktop: { roots: ['app'], check: [['true']] } } }`
-  const wizard = `mkdir -p .claude app && echo '{"name":"shop"}' > app/package.json && echo "${config}" > .claude/skrymer-ai.config.mjs`
+  const wizard = `mkdir -p .claude app && touch app/pnpm-lock.yaml && echo "${config}" > .claude/skrymer-ai.config.mjs`
 
   // When the desktop stack is checked under CI, and without
   const [ci, local] = [true, false].map((under) => checkWith(['desktop'], wizard, [], { ci: under }))

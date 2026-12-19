@@ -35,6 +35,23 @@ const javaAt = (major, { mise = true } = {}) => ({ has: (command) => mise || com
 /** What a step whose root mise supplies Java to runs with: the JDK mise installed, as JAVA_HOME. */
 const miseJava = [{ tool: 'java@temurin-25', home: 'JAVA_HOME' }]
 
+test('every file the wizard writes ends in a newline, for each stack the scaffold check builds', async () => {
+  // Given the installed packs and the scaffold check's answers, one file per stack and variant
+  const packs = await creators()
+  const scaffolds = join(import.meta.dirname, '..', '..', '..', 'scripts', 'scaffolds')
+  const answers = readdirSync(scaffolds).map((file) => [file, JSON.parse(readFileSync(join(scaffolds, file), 'utf8')).answers])
+
+  // When the wizard plans each, and each file a step writes is read
+  const unended = answers.flatMap(([file, given]) => {
+    const steps = plan(emptyDir(), readAnswers(JSON.stringify(given), file, packs), packs, '', javaAt(25))
+    return steps.filter(({ write }) => write).filter(({ content }) => !content().endsWith('\n')).map(({ root, write }) => `${file}: ${[root, write].filter(Boolean).join('/')}`)
+  })
+
+  // Then none lacks its final newline, which formatters add and a heredoc copy can't keep (#336)
+  assert.ok(answers.length >= 5, `only ${answers.length} scaffolds`)
+  assert.deepEqual(unended, [])
+})
+
 test('the installed packs offer React as a stack to build', async () => {
   // Given the plugins beside core
 

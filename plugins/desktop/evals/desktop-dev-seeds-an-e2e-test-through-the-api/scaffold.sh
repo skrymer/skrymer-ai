@@ -380,6 +380,7 @@ import {
   test,
   windowAt,
 } from "./support/app.ts"
+
 /**
  * The tests that need a loopback port something else holds: `heldPort`, a server's, listening for
  * the test and closed after it, passed or failed.
@@ -426,6 +427,7 @@ const alive = (pid: number) => {
 
 const onlyPackaged = (why: string) =>
   test.skip(!subject.packaged || process.platform !== "linux", why)
+
 /** The packaged app's resources, in a test only a packaged app runs. */
 function resources(): string {
   if (!subject.packaged) throw new Error("the app under test isn't packaged")
@@ -655,9 +657,11 @@ test("a backend that crashes shows the failure window with its log, and Restart 
   })
   await mainWindow(app)
   const crashed = backendPid(dirs.dataDir)!
+
   // When the backend is killed
   process.kill(crashed, "SIGKILL")
   const page = await failureWindow(app)
+
   // Then the failure window says it stopped, with its last log lines and the log's path
   await expect(page.locator("#reason")).toContainText(
     "The backend stopped unexpectedly"
@@ -838,6 +842,7 @@ test("Settings ▸ API key… shows a key once, scripts call the API with it alo
 
 /** What a backup of the app's database is: its file's extension, and the bytes the file starts with. */
 const BACKUP = { extension: "db", magic: "SQLite format 3\0" }
+
 /**
  * Stubs the native dialogs in [app]'s main process: the save and open dialogs answer [file], each
  * message box [response] (0 being Restore on the confirmation), and the boxes' options are recorded

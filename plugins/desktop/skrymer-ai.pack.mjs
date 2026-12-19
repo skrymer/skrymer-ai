@@ -179,6 +179,9 @@ const CREATE_FILES = [
 /** The starter files only an app serving MCP gets: the e2e tests' MCP client, which the shared spec and the starter example's use. */
 const MCP_ONLY = ['e2e/support/mcp.ts']
 
+/** The files the wizard writes in the shell besides CREATE_FILES: built from the answers, or from a starter stored under another name. */
+const SHELL_FILES = ['package.json', 'pnpm-workspace.yaml', '.gitignore', '.prettierignore', 'src/main/port.ts']
+
 const starter = (path) => readFileSync(new URL(`create/${path}`, import.meta.url), 'utf8')
 
 /** The email the author's placeholder has, which `apt show` would list until it is set. */
@@ -497,12 +500,30 @@ export default {
     // SQLite or a PostgreSQL the backend runs itself, the databases needing no container (ADR 0037).
     answers: { database: ['sqlite', 'embedded-postgres'] },
     steps: createSteps,
+    // Last, the whole shell is formatted with its own Prettier config, as the react pack's frontend is
+    // and as Nx's generators end with formatFiles (https://nx.dev/docs/reference/devkit/formatFiles), so
+    // an agent's first edit to any file is a diff of its change alone (#373). Every file in the shell is
+    // a starter, written formatted already for each answer's parts, so the step changes none of them
+    // and setup's comparison with the wizard's plan holds (ADR 0047); the scaffold check holds both.
+    settled: () => [{ name: 'Format the shell with its own Prettier config', root: 'desktop', run: [...prettier, '.'] }],
     // Every exact version the scaffold installs, by registry, for the weekly check for new majors (#46).
     get pins() {
       return { npm: { ...CREATE_VERSIONS } }
     },
   },
   detect: { files: ['electron.vite.config.ts', 'electron.vite.config.mts'] },
+  // The files the wizard writes in the shell, by their path in it, whichever answers it was given, and
+  // the check form of the format group's ESLint below: the scaffold check holds each one a fresh shell
+  // holds to what the wizard's plan writes, so the closing format step changed none, and runs ESLint
+  // on them, so none comes off what the format-on-edit hook's `eslint --fix` would rewrite it to.
+  starters: {
+    files: [...SHELL_FILES, ...CREATE_FILES],
+    // No warning either: --fix applies a fixable one, and the files it doesn't cover, such as JSON, are ignored.
+    check: [['pnpm', 'exec', 'eslint', '--max-warnings', '0', '--no-warn-ignored']],
+  },
+  // The check form of the wizard's closing format step: the scaffold check runs it in a fresh shell, so
+  // every file in it is as the format-on-edit hook's Prettier leaves it (#373).
+  formatCheck: [['pnpm', 'exec', 'prettier', '--check', '.']],
   containerless: true,
   // The walk-through drives the Electron app itself, built from source with the shell spawning its
   // backend, its main window sized to each target; it supersedes a web-e2e walk of the SPA in a browser,

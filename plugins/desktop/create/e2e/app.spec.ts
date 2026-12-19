@@ -873,9 +873,7 @@ test("an update that brings a new major version of PostgreSQL upgrades the data 
   await expect
     .poll(() => readdirSync(home).filter((name) => name.startsWith("data.pg")))
     .toEqual([])
-  await expect
-    .poll(() => readdirSync(join(home, "runtime")))
-    .toEqual([bundled])
+  await expect.poll(() => readdirSync(join(home, "runtime"))).toEqual([bundled])
   expect(await scriptStatus(key)).toBe(200)
 })
 // </postgres>
