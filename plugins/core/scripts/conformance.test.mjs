@@ -367,7 +367,7 @@ test('conform reports a retro miner that never handed back, and a pack that fail
   })
   writeFileSync(
     join(dir, 'pack.md'),
-    `## Sources\n\n| agent | transcript | findings |\n| --- | --- | --- |\n| code-reviewer | ${paths['code-reviewer']} | 1 |\n\n## Resolutions\n\n| id | agent | finding | remedy | resolution |\n| --- | --- | --- | --- | --- |\n| CR-1 | code-reviewer | The total skips tax. | Add the tax. | |\n`
+    `## Sources\n\n| agent | transcript | findings |\n| --- | --- | --- |\n| code-reviewer | ${paths['code-reviewer']} | 1 |\n\n## Resolutions\n\n| id | agent | finding | remedy | resolution | class | step |\n| --- | --- | --- | --- | --- | --- | --- |\n| CR-1 | code-reviewer | The total skips tax. | Add the tax. | | missing-behaviour | test |\n`
   )
 
   // When its conformance is checked with the pack

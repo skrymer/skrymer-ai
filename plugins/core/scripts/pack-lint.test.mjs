@@ -3,14 +3,18 @@ import assert from 'node:assert/strict'
 import { mkdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
-import { runScript } from './git-fixture.mjs'
+import { git, gitProject, runScript } from './git-fixture.mjs'
+import { readEvents } from './events.mjs'
 import { tempDir } from './temp-dir.mjs'
 
 const SCRIPT = join(dirname(fileURLToPath(import.meta.url)), 'pack-lint.mjs')
 
-/** A run dir holding two transcripts, a survivors file with two lines, a red log, and the pack given as its [sources] and [rows]. */
-function run(sources, rows) {
-  const dir = tempDir('pack-lint-')
+/**
+ * A run dir holding two transcripts, a survivors file with two lines, a red log, and the pack given
+ * as its [sources] and [rows], in [dir] when given. A row of five cells is classed `logic`, caught
+ * at `own-review`, so a test about the other columns needn't spell them.
+ */
+function run(sources, rows, dir = tempDir('pack-lint-')) {
   mkdirSync(join(dir, 'red'))
   writeFileSync(join(dir, 'reviewer.jsonl'), '{}\n')
   writeFileSync(join(dir, 'triager.jsonl'), '{}\n')
@@ -26,7 +30,7 @@ function run(sources, rows) {
   const table = (head, lines) => [`| ${head.join(' | ')} |`, `|${head.map(() => ' --- |').join('')}`, ...lines.map((cells) => `| ${cells.join(' | ')} |`)].join('\n')
   writeFileSync(
     join(dir, 'pack.md'),
-    `# Resolutions pack\n\n## Sources\n\n${table(['agent', 'transcript', 'findings'], sources)}\n\n## Resolutions\n\n${table(['id', 'agent', 'finding', 'remedy', 'resolution'], rows)}\n`
+    `# Resolutions pack\n\n## Sources\n\n${table(['agent', 'transcript', 'findings'], sources)}\n\n## Resolutions\n\n${table(['id', 'agent', 'finding', 'remedy', 'resolution', 'class', 'step'], rows.map((cells) => (cells.length === 5 ? [...cells, 'logic', 'own-review'] : cells)))}\n`
   )
   return dir
 }
@@ -77,6 +81,72 @@ test('the lint fails on a missing finding row, a miscount against the survivors 
     '- MT-1: a FIXED cell reads "FIXED: <test> — red <log path>", not "FIXED by the boundary test".',
     '- GH-1: the FIXED cell cites red/GH-1.log, which does not exist.',
   ])
+})
+
+test("the lint fails on a class or a step that isn't on its fixed list, or left empty", () => {
+  // Given rows with an unknown class, an empty class, and an unknown step
+  const dir = run(
+    [['code-reviewer', 'reviewer.jsonl', '3']],
+    [
+      ['CR-1', 'code-reviewer', 'the total rounds half down', 'round half up', 'FIXED: a total of 2.005 rounds to 2.01 — red red/CR-1.log', 'rounding', 'test'],
+      ['CR-2', 'code-reviewer', 'an empty cart throws', 'return 0', 'FIXED: an empty cart totals 0 — red red/CR-1.log', '', 'test'],
+      ['CR-3', 'code-reviewer', 'the helper duplicates format()', 'call format()', 'Dismissed: format() pads to 8', 'design', 'code review'],
+    ]
+  )
+
+  // When it is linted
+  const { status, stdout } = runScript(SCRIPT, dir, ['pack.md'])
+
+  // Then each is named with the list it must come from
+  assert.equal(status, 1)
+  const classes = 'missing-behaviour, logic, edge-case, interface, concurrency, security, test-gap, test-weakened, design, naming-docs, build-config'
+  assert.deepEqual(stdout.trimEnd().split('\n'), [
+    'pack lint: 3 problems. Fix the pack before the resolutions pass reads it.',
+    `- CR-1: the class reads "rounding"; it is one of ${classes}.`,
+    `- CR-2: the class reads ""; it is one of ${classes}.`,
+    '- CR-3: the step reads "code review"; it is one of own-review, lint, skill-rule, test, tdd-red, judge-only.',
+  ])
+})
+
+test("a clean lint on an issue's branch logs each finding's agent, class, step and outcome, never its text, and a failing one logs nothing", () => {
+  // Given a pack on issue 42's branch holding a fixed finding, a dismissal, a refactor and a mutant triager's re-run row
+  const dir = gitProject({ 'README.md': 'cart\n' })
+  git(dir, 'switch', '-qc', '42-cart')
+  run(
+    [['code-reviewer-2', 'reviewer.jsonl', '2'], ['design-reviewer', 'reviewer.jsonl', '1'], ['mutant-triager (react web)', 'triager.jsonl', 'survivors react-web.survivors']],
+    [
+      ['CR-1', 'code-reviewer-2', 'the total rounds half down', 'round half up', 'FIXED: a total of 2.005 rounds to 2.01 — red red/CR-1.log', 'logic', 'test'],
+      ['CR-2', 'code-reviewer-2', 'the helper duplicates format()', 'call format()', 'Dismissed: format() pads to 8', 'design', 'own-review'],
+      ['DR-1', 'design-reviewer', 'invoiceSummary formats cents by hand', 'call formatCents', 'REFACTORED: 1a2b3c4 — check red/CR-1.log', 'design', 'lint'],
+      ['MT-1', 'mutant-triager (react web)', 'src/cart.ts:3 real gap', 'test the boundary', 'FIXED: a total of 2.005 rounds to 2.01 — red red/CR-1.log', 'test-gap', 'tdd-red'],
+      ['MT-2', 'mutant-triager (react web)', 'src/cart.ts:9 equivalent', 'none', 'Equivalent: reduce from 0 returns 0', 'test-gap', 'judge-only'],
+    ],
+    dir
+  )
+
+  // When it is linted clean, then once more after a row loses its class
+  const clean = runScript(SCRIPT, dir, ['pack.md'])
+  writeFileSync(join(dir, 'pack.md'), readFileSync(join(dir, 'pack.md'), 'utf8').replace('| logic | test |', '|  | test |'))
+  const failing = runScript(SCRIPT, dir, ['pack.md'])
+
+  // Then the clean run logged one findings event, each row with its outcome and none of its text, and the failing run none
+  assert.deepEqual([clean.status, failing.status], [0, 1], clean.stdout)
+  const events = readEvents(join(dir, '.git', 'skrymer-ai', 'events', '42.jsonl')).filter(({ type }) => type === 'findings')
+  assert.deepEqual(
+    events.map(({ by, rows }) => [by, rows]),
+    [
+      [
+        'pack-lint',
+        [
+          { id: 'CR-1', agent: 'code-reviewer-2', class: 'logic', step: 'test', outcome: 'fixed' },
+          { id: 'CR-2', agent: 'code-reviewer-2', class: 'design', step: 'own-review', outcome: 'dismissed' },
+          { id: 'DR-1', agent: 'design-reviewer', class: 'design', step: 'lint', outcome: 'refactored' },
+          { id: 'MT-1', agent: 'mutant-triager (react web)', class: 'test-gap', step: 'tdd-red', outcome: 'fixed' },
+          { id: 'MT-2', agent: 'mutant-triager (react web)', class: 'test-gap', step: 'judge-only', outcome: 'dismissed' },
+        ],
+      ],
+    ]
+  )
 })
 
 test('a design finding fixed by a refactor cites its commit and the passing check, and only a design finding may', () => {

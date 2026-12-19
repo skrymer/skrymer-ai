@@ -63,8 +63,13 @@ its judging.
    check, its saved output in the transcript column and `weakened <path>`, its findings file. A gate's re-run after fixes is
    always rendered with `--label 2`, `3` and on, so its brief and its row read `<gate>-N` and the
    retro can count rounds; relaunching a rejected agent reuses its brief. Under `## Resolutions`,
-   `| id | agent | finding | remedy | resolution |`: one row per finding and remedy, a finding
-   split into several remedies sharing its id up to a dot (`CR-2.a`, `CR-2.b`). Under
+   `| id | agent | finding | remedy | resolution | class | step |`: one row per finding and
+   remedy, a finding split into several remedies sharing its id up to a dot (`CR-2.a`, `CR-2.b`).
+   The class is what the fix changes and the step is the earliest implementation step that could
+   have caught the finding, each one word from its fixed list
+   ([references/finding-classes.md](references/finding-classes.md)), picked as you row the
+   finding and corrected if the fix shows otherwise. The pack lint logs them, so rework is
+   counted across issues. Under
    `## Ledger`, `| ledger | id | red |`: one row per `MET (test: …)` row of each acceptance
    ledger run, as the judging message's proof below records it.
 
@@ -175,7 +180,7 @@ Run only the selected ones, in this order. Act on what each surfaces before star
    with two remedies or none, a FIXED cell that doesn't cite a recorded red, a REFACTORED cell
    on a finding that isn't a design reviewer's, a test weakening row in another form than its
    two (below), restored citing no labelled re-run that drops the test, or justified by words the
-   issue doesn't state, and a ledger's MET (test) row with no recorded red under Ledger. Fix the
+   issue doesn't state, a class or step off its list, and a ledger's MET (test) row with no recorded red under Ledger. Fix the
    pack and lint it again; a failing pack
    starts no judging. Then **check every judging agent's transcript**:
    `transcript.mjs check <transcript> <agent> [--label <name>]`. It rejects a missing

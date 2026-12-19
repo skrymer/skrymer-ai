@@ -244,7 +244,7 @@ test('the run summary counts each gate’s rounds with the pack’s findings per
   const dir = project()
   writeFileSync(
     join(dir, 'pack.md'),
-    '# Pack\n\n## Sources\n\n| agent | transcript | findings |\n| --- | --- | --- |\n| code-reviewer | a1.jsonl | 3 |\n| adversary | a2.jsonl | 0 |\n| code-reviewer-2 | a3.jsonl | 2 |\n\n## Resolutions\n\n| id | agent | finding | remedy | resolution |\n| --- | --- | --- | --- | --- |\n'
+    '# Pack\n\n## Sources\n\n| agent | transcript | findings |\n| --- | --- | --- |\n| code-reviewer | a1.jsonl | 3 |\n| adversary | a2.jsonl | 0 |\n| code-reviewer-2 | a3.jsonl | 2 |\n\n## Resolutions\n\n| id | agent | finding | remedy | resolution | class | step |\n| --- | --- | --- | --- | --- | --- | --- |\n'
   )
 
   // When the run is summarised

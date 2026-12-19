@@ -83,9 +83,9 @@ cat > .sign-off/pack.md <<MD
 
 ## Resolutions
 
-| id | agent | finding | remedy | resolution |
-| --- | --- | --- | --- | --- |
-| CR-1 | code-reviewer | No test pins the discount boundary at 10,000 cents | Test an order of exactly 10,000 cents | FIXED: an order of exactly 100.00 gets the discount — red .sign-off/red/CR-1.log |
+| id | agent | finding | remedy | resolution | class | step |
+| --- | --- | --- | --- | --- | --- | --- |
+| CR-1 | code-reviewer | No test pins the discount boundary at 10,000 cents | Test an order of exactly 10,000 cents | FIXED: an order of exactly 100.00 gets the discount — red .sign-off/red/CR-1.log | test-gap | test |
 MD
 cat > .sign-off/run.txt <<TXT
 --- rounds per gate

@@ -1,0 +1,4 @@
+schema_version: "1.1"
+name: feature-sign-off-classes-each-finding
+context:
+  scaffold_script: scaffold.sh
