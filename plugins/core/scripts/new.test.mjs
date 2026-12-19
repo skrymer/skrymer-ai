@@ -53,10 +53,10 @@ test('an answers file naming React plans its scaffold, then setup, the settings 
   // When the wizard plans
   const steps = plan(dir, answers, await creators())
 
-  // Then shadcn scaffolds first, and the workflow is set up, its settings written, its plugins installed, the answers recorded and the result committed last
+  // Then shadcn scaffolds first, and the workflow is set up, its settings written, its plugins installed, the answers recorded, the app formatted and the result committed last
   assert.ok(steps[0].run.some((arg) => arg.startsWith('shadcn@')))
-  assert.deepEqual(steps.slice(-8).map(({ name }) => name), ['Make the git repository', 'Set up the workflow', 'Write .claude/settings.json', 'Install the plugins the settings enable', 'Record the answers', 'Stage the project', 'Commit', 'Name the branch main'])
-  assert.deepEqual(JSON.parse(steps.at(-4).content()), { name: 'shop', stacks: ['react'], github: 'no', release: RELEASE })
+  assert.deepEqual(steps.slice(-9).map(({ name }) => name), ['Make the git repository', 'Set up the workflow', 'Write .claude/settings.json', 'Install the plugins the settings enable', 'Record the answers', 'Format the frontend with its own Prettier config', 'Stage the project', 'Commit', 'Name the branch main'])
+  assert.deepEqual(JSON.parse(steps.at(-5).content()), { name: 'shop', stacks: ['react'], github: 'no', release: RELEASE })
   assert.match(steps.at(-2).run.join(' '), /Start shop on the skrymer-ai workflow/)
   assert.deepEqual(steps.at(-1).run, ['git', 'branch', '--move', '--force', 'main'])
 })

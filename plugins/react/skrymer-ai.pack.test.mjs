@@ -10,7 +10,7 @@ import { tempDir } from '../core/scripts/temp-dir.mjs'
 import { ESLINT } from '../web-e2e/lint/eslint-pin.mjs'
 import { committed, regenerationStep } from '../core/scripts/regeneration.mjs'
 import kotlinSpring from '../kotlin-spring/skrymer-ai.pack.mjs'
-import pack, { API_CLIENT, HEY_API_VERSIONS, MSW_PRESET, withE2eHooksOff, withMswBans, apiStarterFiles, PNPM_MAJOR, openApiTsConfig, withApiProxy, withClientFormatIgnored, withClientLintIgnored, withGenerateScript, withPmOnFail, withPnpmPin, withReleaseAge, withTestProject, withQueryClient, withStarterScreen, withTestScripts, withTestTypes, withThemeSwitchingClass, withThemeSwitchingRule } from './skrymer-ai.pack.mjs'
+import pack, { API_CLIENT, HEY_API_VERSIONS, MSW_PRESET, withE2eHooksOff, withMswBans, apiStarterFiles, PNPM_MAJOR, openApiTsConfig, withApiProxy, withClientFormatIgnored, withClientLintIgnored, withWorkflowFormatIgnored, withGenerateScript, withPmOnFail, withPnpmPin, withReleaseAge, withTestProject, withQueryClient, withStarterScreen, withTestScripts, withTestTypes, withThemeSwitchingClass, withThemeSwitchingRule } from './skrymer-ai.pack.mjs'
 
 /** A backend as the wizard tells a frontend of it: its port, and its OpenAPI document from the frontend's folder. */
 const BACKEND = { port: 8080, document: '../backend/openapi.json' }
@@ -313,8 +313,8 @@ test('beside a backend that commits an OpenAPI document, the scaffold installs H
   const tsconfig = steps.filter(({ edit }) => edit === 'tsconfig.app.json').reduce((text, { change }) => change(text), '{\n  "compilerOptions": {\n    "types": ["vite/client"]\n  },\n  "include": ["src"]\n}\n')
   assert.doesNotMatch(tsconfig, /msw\.gen\.ts|"exclude"/)
   // And once setup has applied, the client is generated from the document; a frontend without one gets none of it
-  assert.deepEqual(pack.create.settled({ name: 'shop', api }), [{ name: 'Generate the API client from the OpenAPI document', run: ['pnpm', 'generate:api'] }])
-  assert.deepEqual(pack.create.settled({ name: 'shop', api: { port: 8080 } }), [])
+  assert.deepEqual(pack.create.settled({ name: 'shop', api })[0], { name: 'Generate the API client from the OpenAPI document', run: ['pnpm', 'generate:api'] })
+  assert.ok(!pack.create.settled({ name: 'shop', api: { port: 8080 } }).some(({ run }) => run.includes('generate:api')))
   assert.ok(!bare.some(({ write, run }) => write === 'openapi-ts.config.ts' || run?.some((word) => word.startsWith('@hey-api/'))))
   // And the frontend that generates its MSW handlers lints with the MSW preset's ban on hand-written ones, the frontend without a document without it
   assert.ok(!bare.some(({ change }) => change === withMswBans))
@@ -462,6 +462,45 @@ test('the frontend-dev reference\'s problem helper and client base URL are the o
   assert.equal(helper, files['test/mocks/problem.ts'])
   const baseUrl = reference.match(/```ts\n(import \{ client \}[^]*?)```/)?.[1]
   assert.ok(baseUrl && files['test/setup.ts'].includes(baseUrl.split('\n\n')[1]), baseUrl)
+})
+
+test('the wizard formats each frontend with its own Prettier config as its last step, once setup has copied its files in and the client is generated', () => {
+  // Given a frontend alone, one beside a backend's document, and one built into a desktop app
+  const answers = [{ name: 'shop' }, { name: 'shop', api: BACKEND }, { name: 'shop', api: { host: '127.0.0.1', port: 47321, document: '../backend/openapi.json' } }]
+
+  // When their settled steps are read
+  const settled = answers.map((given) => pack.create.settled(given))
+
+  // Then each ends by writing the whole root in the format, through the root's own Prettier, after anything else it settles
+  for (const steps of settled) assert.deepEqual(steps.at(-1), { name: 'Format the frontend with its own Prettier config', run: ['pnpm', 'exec', 'prettier', '--write', '--log-level', 'warn', '.'] })
+  assert.deepEqual(settled.map((steps) => steps.length), [1, 2, 2])
+})
+
+test('the scaffold leaves the workflow\'s own files out of the frontend\'s Prettier, as setup keeps them as it writes them', () => {
+  // Given each frontend's steps, and shadcn's .prettierignore
+  const steps = [pack.create.steps({ name: 'shop' }), pack.create.steps({ name: 'shop', api: BACKEND })]
+  const shadcn = 'node_modules/\ncoverage/\n'
+
+  // When the workflow's files are ignored, twice
+  const once = withWorkflowFormatIgnored(shadcn)
+
+  // Then every frontend ignores .claude/ and CLAUDE.md, starting from nothing where shadcn wrote no ignore file, and once only
+  for (const each of steps) assert.ok(each.some(({ edit, change, absent }) => edit === '.prettierignore' && change === withWorkflowFormatIgnored && absent === ''))
+  assert.match(once, /^node_modules\/\ncoverage\/\n\n# [^\n]+\n\.claude\/\nCLAUDE\.md\n$/)
+  assert.equal(withWorkflowFormatIgnored(once), once)
+  assert.match(withWorkflowFormatIgnored(''), /^# [^\n]+\n\.claude\/\nCLAUDE\.md\n$/)
+})
+
+test('the scaffold check holds the whole root to Prettier, the starters to ESLint, and names every file a step writes from a starter', () => {
+  // Given the react pack
+  // When its starters and its format check are read
+  const { files, check } = pack.starters
+
+  // Then Prettier checks the whole root, ESLint the starters with no warning, and every file a step writes is a starter, the Hey API config included
+  assert.deepEqual(pack.formatCheck, [['pnpm', 'exec', 'prettier', '--check', '.']])
+  assert.deepEqual(check, [['pnpm', 'exec', 'eslint', '--max-warnings', '0', '--no-warn-ignored']])
+  const written = [pack.create.steps({ name: 'shop' }), pack.create.steps({ name: 'shop', api: BACKEND })].flat().filter(({ write }) => write).map(({ write }) => write)
+  assert.deepEqual([...new Set(written)].filter((path) => !files.includes(path)), [])
 })
 
 test('the scaffold\'s generated client is left to its generator by ESLint and Prettier, and its script runs openapi-ts', () => {
@@ -798,7 +837,7 @@ test('the Hey API config reads the backend\'s committed document and generates t
   // And it generates the bundled fetch client, rejecting on a non-2xx, the SDK, the query and mutation options, and the MSW handlers the tests answer with
   assert.match(config, /\{ name: "@hey-api\/client-fetch", throwOnError: true \}/)
   assert.match(config, /"@hey-api\/sdk"/)
-  assert.match(config, /\{ name: "@tanstack\/react-query", queryOptions: true, mutationOptions: true \}/)
+  assert.match(config, /\{\n\s*name: "@tanstack\/react-query",\n\s*queryOptions: true,\n\s*mutationOptions: true,\n\s*\}/)
   assert.match(config, /^\s*"msw",$/m)
 })
 

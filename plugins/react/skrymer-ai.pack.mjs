@@ -93,7 +93,13 @@ export default {
     steps: ({ name, api }) => createSteps(name, api),
     // Beside a backend that commits an OpenAPI document, the client generates once setup has applied,
     // when the backend's own settled step has written the document (ADR 0040).
-    settled: ({ api }) => (api?.document ? [{ name: 'Generate the API client from the OpenAPI document', run: ['pnpm', GENERATE_SCRIPT] }] : []),
+    // Last, the whole root is formatted with its own Prettier config, as Nx's generators end with
+    // formatFiles (https://nx.dev/docs/reference/devkit/formatFiles): what the scaffolders wrote, the
+    // files the steps edited and the ones setup copied in, so an agent's first edit to any of them is
+    // a diff of its change alone, whatever shape a later Vite or shadcn gives its files (#369). The
+    // starters are written formatted already and come through unchanged, as setup's comparison of them
+    // with the wizard's plan needs (ADR 0047); the scaffold check holds both.
+    settled: ({ api }) => [...(api?.document ? [{ name: 'Generate the API client from the OpenAPI document', run: ['pnpm', GENERATE_SCRIPT] }] : []), { name: 'Format the frontend with its own Prettier config', run: [...prettier, '.'] }],
     // Every exact version the scaffold installs, by registry, for the weekly check for new majors (#46).
     get pins() {
       return { npm: { shadcn: SHADCN_VERSION, ...CREATE_VERSIONS, ...HEY_API_VERSIONS, typescript: TYPESCRIPT_VERSION } }
@@ -199,20 +205,21 @@ export default {
   get openapiClient() {
     return { regenerate: ['pnpm', GENERATE_SCRIPT], output: (read) => clientOutput(read) }
   },
-  // The files the wizard writes from the starters under create/, by their path in the root, whichever
-  // variant it wrote, and the check form of the format group's commands below: the scaffold check runs
-  // each on the starters a fresh root holds, so none comes off what the format-on-edit hook would
-  // rewrite it to on an agent's first edit. A getter, as for openapiClient.
+  // The files the wizard writes from the starters, by their path in the root, whichever variant it
+  // wrote, and the check form of the format group's ESLint below: the scaffold check holds each starter
+  // a fresh root holds to what the wizard's plan writes, so the closing format step changed none, and
+  // runs ESLint on them, so none comes off what the format-on-edit hook's `eslint --fix` would rewrite
+  // it to on an agent's first edit. A getter, as for openapiClient.
   get starters() {
     return {
-      files: [...new Set([...CREATE_FILES, ...API_STARTERS, ...STACK_STARTERS])],
-      check: [
-        ['pnpm', 'exec', 'prettier', '--check'],
-        // No warning either: --fix applies a fixable one, and the configs it doesn't cover, such as JSON, are ignored.
-        ['pnpm', 'exec', 'eslint', '--max-warnings', '0', '--no-warn-ignored'],
-      ],
+      files: [...new Set([...CREATE_FILES, ...API_STARTERS, ...STACK_STARTERS, HEY_API_CONFIG])],
+      // No warning either: --fix applies a fixable one, and the configs it doesn't cover, such as JSON, are ignored.
+      check: [['pnpm', 'exec', 'eslint', '--max-warnings', '0', '--no-warn-ignored']],
     }
   },
+  // The check form of the wizard's closing format step: the scaffold check runs it in a fresh root, so
+  // every file in it, whoever wrote it, is as the format-on-edit hook's Prettier leaves it (#369).
+  formatCheck: [['pnpm', 'exec', 'prettier', '--check', '.']],
   // After the check the client is compared with the commit. The pack's check has regenerated it; one
   // the project names may not, so then CI regenerates it first, and that check is guarded too.
   ciAfter: (root, read, { committed, ownCheck } = {}) =>
@@ -420,6 +427,9 @@ function regeneratesClient(read, files) {
   }
 }
 
+/** Where the wizard writes the starter Hey API config, from the root. */
+const HEY_API_CONFIG = 'openapi-ts.config.ts'
+
 /** The starter Hey API config, reading the OpenAPI document at [input], from the root. */
 export const openApiTsConfig = (input) => readFileSync(new URL('openapi/openapi-ts.config.ts', import.meta.url), 'utf8').replace('{{input}}', input)
 
@@ -437,7 +447,7 @@ function apiClientSteps(read, documents, root = '') {
     const pins = Object.entries(HEY_API_VERSIONS).map(([name, version]) => `${name} ${version}`).join(' and ')
     return [
       {
-        path: 'openapi-ts.config.ts',
+        path: HEY_API_CONFIG,
         todo: `generate the API client from the backend's OpenAPI document, ${document}, rather than writing fetch calls by hand: install ${pins}, each exactly, and msw ${CREATE_VERSIONS.msw} as a dev dependency; add this config reading ${document}, with the "msw" plugin that generates the tests' handlers, a "${GENERATE_SCRIPT}" script running openapi-ts, and ${API_CLIENT} to ESLint's and Prettier's ignores; while the document has no operations, exclude ${API_CLIENT}/msw.gen.ts in tsconfig.app.json; wrap the app in QueryClientProvider and point the tests' client at jsdom's page; then run pnpm ${GENERATE_SCRIPT} and commit ${API_CLIENT} (react's skills/frontend-dev/references/openapi-client.md has each).`,
       },
     ]
@@ -1028,6 +1038,7 @@ function createSteps(name, api) {
     { name: 'Let the Playwright fixtures under e2e/ call use()', edit: 'eslint.config.js', change: withE2eHooksOff },
     { name: 'Pause theme transitions through a class the CSP allows', edit: 'src/components/theme-provider.tsx', change: withThemeSwitchingClass },
     { name: 'Style the class that pauses theme transitions', edit: 'src/index.css', change: withThemeSwitchingRule },
+    { name: 'Leave the workflow’s own files out of Prettier', edit: '.prettierignore', change: withWorkflowFormatIgnored, absent: '' },
     ...(api?.document ? apiClientCreateSteps(api.document) : []),
   ]
 }
@@ -1195,7 +1206,7 @@ function apiClientCreateSteps(document) {
     { name: 'Install TanStack Query, which the generated options feed', run: ['pnpm', 'add', '--save-exact', exact('@tanstack/react-query')] },
     // shadcn's template writes TypeScript ~6.0.2, below 7 only until a range is widened; the exact pin, listed with the others, keeps it there.
     { name: 'Install Hey API, which generates the API client, and the TypeScript 6 it runs on', run: ['pnpm', 'add', '--save-dev', '--save-exact', exact('@hey-api/openapi-ts'), `typescript@${TYPESCRIPT_VERSION}`] },
-    { name: 'Write openapi-ts.config.ts', write: 'openapi-ts.config.ts', content: () => openApiTsConfig(document) },
+    { name: `Write ${HEY_API_CONFIG}`, write: HEY_API_CONFIG, content: () => openApiTsConfig(document) },
     { name: 'Add the script that generates the API client', edit: 'package.json', change: withGenerateScript },
     { name: 'Leave the generated API client out of ESLint', edit: 'eslint.config.js', change: withClientLintIgnored },
     // Setup's planner, which runs after these steps, copies the preset in (ADR 0044).
@@ -1219,6 +1230,22 @@ export function withClientLintIgnored(text) {
   const ignores = /globalIgnores\(\[([^\]]*)\]\)/
   if (!ignores.test(text)) throw new Error('eslint.config.js has no globalIgnores([...]) to add the generated API client to')
   return text.replace(ignores, (_, names) => `globalIgnores([${names.trim() ? `${names.trim()}, ` : ''}'${API_CLIENT}'])`)
+}
+
+/** What a frontend's Prettier leaves to the workflow, in a root at the project's top: what setup writes and keeps under .claude/, and CLAUDE.md, whose block setup keeps as it writes it. */
+const WORKFLOW_FILES = ['.claude/', 'CLAUDE.md']
+
+/**
+ * [text], .prettierignore, with the workflow's own files, so neither the wizard's closing format step
+ * nor the format-on-edit hook reformats them: setup would report the CLAUDE.md block it keeps as drift,
+ * and .claude/ holds its config and the skills installed as their sources ship them.
+ */
+export function withWorkflowFormatIgnored(text) {
+  const lines = text.split('\n')
+  const missing = WORKFLOW_FILES.filter((line) => !lines.includes(line))
+  if (!missing.length) return text
+  const block = ['# The skrymer-ai workflow keeps these as it writes them.', ...missing].join('\n')
+  return `${text.trimEnd() ? `${text.trimEnd()}\n\n` : ''}${block}\n`
 }
 
 /**

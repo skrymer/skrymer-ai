@@ -38,10 +38,12 @@
  * and checks the results against a stand-in gh, then closes the app.
  *
  * Before the checks, each root whose pack names the files the wizard writes from its starters
- * (`starters`, `{ files, check }`) runs each of its `check` commands, as the root's toolchain runs
- * them, on those files the root holds: a starter off the format the project's own formatter and
- * linter configs give fails the job, as the format-on-edit hook would rewrite the whole file on an
- * agent's first edit of it. Files the scaffolders write, such as shadcn's, are theirs and left out.
+ * (`starters`, `{ files, check }`) holds each the root holds to what the wizard's plan for the answers
+ * writes, so no later step, such as the wizard's closing format step, rewrote it and setup reads it as
+ * untouched (ADR 0047), then runs each of its `check` commands on them, as the root's toolchain runs
+ * them. Each root whose pack gives a `formatCheck` then runs it in the root, so every file there, the
+ * scaffolders' and setup's too, is as the project's own formatter config gives it: one off it fails
+ * the job, as the format-on-edit hook would rewrite the whole file on an agent's first edit of it.
  *
  * Under CI (`CI` set), each pack's own CI `run` steps go first in its root, through the root's
  * toolchain as setup's workflow runs them, such as Playwright's browser install with its system
@@ -60,6 +62,7 @@ import { DIAGRAMS_DOC } from '../plugins/core/scripts/architecture-doc.mjs'
 import { insideRoot, loadConfig, loadPack, packDir, readIn } from '../plugins/core/scripts/config.mjs'
 import { MACHINE_HEADING } from '../plugins/core/scripts/machine.mjs'
 import { committed } from '../plugins/core/scripts/regeneration.mjs'
+import { StarterError, releaseStarters } from '../plugins/core/scripts/starters.mjs'
 import { TOOLCHAINS } from '../plugins/core/scripts/toolchains.mjs'
 
 const REPO = join(dirname(fileURLToPath(import.meta.url)), '..')
@@ -476,22 +479,40 @@ export async function walkApp(walk, projectDir, stacks) {
 }
 
 /**
- * Runs, in each root of [config]'s checks whose pack names its starters, each of the starters'
- * `check` commands, through the root's toolchain, on the starter files the root holds, in
- * [projectDir]. The annotations of what failed.
+ * Checks the format of each root of [config]'s checks, in [projectDir], whose pack names its starters
+ * or its `formatCheck`: each starter the root holds must be as the wizard's plan for [answers] writes
+ * it, so no later step, such as the closing format step, rewrote it and setup reads it as untouched
+ * (ADR 0047); the starters' `check` commands run on those, and the `formatCheck` commands in the
+ * root, each through the root's toolchain. The annotations of what failed.
  */
-async function checkStarters(config, projectDir, stacks) {
+async function checkFormat(config, projectDir, answers) {
+  const { stacks } = answers
+  let planned
   for (const { pack, root } of config.check) {
     const fragment = await loadPack(packDir(PLUGIN_ROOT, pack))
-    if (!fragment.starters) continue
-    const { files, check } = fragment.starters
+    const { files = [], check = [] } = fragment.starters ?? {}
     const held = files.filter((path) => existsSync(join(projectDir, root, path)))
-    if (!held.length) continue
     const chain = TOOLCHAINS[fragment.toolchain]?.at(root, join(projectDir, root), projectDir)
+    const toolchain = (words) => (chain ? chain.command(words) : words)
     const where = `${pack} in ${root || '.'}`
-    for (const command of check.map((words) => (chain ? chain.command(words) : words))) {
-      process.stdout.write(`\n▶ ${where}: ${[...command, ...held].join(' ')}\n`)
-      if ((await run([...command, ...held], join(projectDir, root))).status !== 0) return [annotation(stacks, `${where}, its starters' format`, `${command.join(' ')} failed on the starter files`)]
+    if (held.length) {
+      try {
+        planned ??= await releaseStarters(PLUGIN_ROOT, answers)
+      } catch (error) {
+        if (!(error instanceof StarterError)) throw error
+        return [annotation(stacks, `${where}, its starters`, `the wizard's plan, which the starters are compared with, failed: ${error.message}`)]
+      }
+      // A starter the plan writes at no such path, such as one a scaffold file's fake wizard made, has nothing to compare.
+      const rewritten = held.filter((path) => planned.has(posix.join(root, path)) && planned.get(posix.join(root, path)) !== readFileSync(join(projectDir, root, path), 'utf8'))
+      if (rewritten.length) return [annotation(stacks, `${where}, its starters`, `${rewritten.join(', ')} differ from what the wizard's plan writes: a later step rewrote them, so setup reads them as edited (ADR 0047). Write each starter in the format already.`)]
+      for (const command of check.map(toolchain)) {
+        process.stdout.write(`\n▶ ${where}: ${[...command, ...held].join(' ')}\n`)
+        if ((await run([...command, ...held], join(projectDir, root))).status !== 0) return [annotation(stacks, `${where}, its starters' format`, `${command.join(' ')} failed on the starter files`)]
+      }
+    }
+    for (const command of (fragment.formatCheck ?? []).map(toolchain)) {
+      process.stdout.write(`\n▶ ${where}: ${command.join(' ')}\n`)
+      if ((await run(command, join(projectDir, root))).status !== 0) return [annotation(stacks, `${where}, its format`, `${command.join(' ')} failed`)]
     }
   }
   return []
@@ -525,7 +546,7 @@ export async function checkScaffold(scaffoldFile, projectDir) {
   const ran = new Set(config.check.map(({ pack }) => pack))
   const missing = checks.filter((pack) => !ran.has(pack))
   if (missing.length) return [annotation(stacks, 'the config', `no check runs for ${missing.join(', ')}`)]
-  const unformatted = await checkStarters(config, projectDir, stacks)
+  const unformatted = await checkFormat(config, projectDir, answers)
   if (unformatted.length) return unformatted
   for (const { pack, root, run: commands, own } of config.check) {
     const where = `${pack} in ${root || '.'}`
