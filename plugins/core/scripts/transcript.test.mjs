@@ -823,6 +823,29 @@ test('run --issue ends the sign-off when the conductor leaves it after a failed 
   )
 })
 
+test('run --issue keeps the sign-off going when, after a failed check, it invokes its own judging phase', () => {
+  // Given issue 42's instance whose sign-off check failed, after which the conductor invoked core:sign-off-judging
+  const { dir, paths } = issueInstance()
+  const failed = (time, id, content) => sessionLine('17', time, { type: 'user', message: { role: 'user', content: [{ type: 'tool_result', tool_use_id: id, content, is_error: true }] } })
+  writeFileSync(
+    paths[2],
+    said('17', '10:00:00', '<command-message>core:feature-sign-off</command-message>\n<command-name>/core:feature-sign-off</command-name>') +
+      reply('17', '10:06:00', 'msg_c2', [1, 10, 100, 0], bash('k1', 'node /p/skills/feature-sign-off/sign-off.mjs check --plan /tmp/plan.json')) +
+      took('17', '10:06:30', 60000) +
+      failed('10:07:00', 'k1', 'pnpm test exited 1') +
+      reply('17', '10:08:00', 'msg_c3', [1, 20, 200, 0], [{ type: 'tool_use', id: 's1', name: 'Skill', input: { skill: 'core:sign-off-judging' } }]) +
+      took('17', '10:08:10', 30000)
+  )
+
+  // When the instance is summarised
+  const { stdout } = runScript(SCRIPT, dir, ['run', '--issue', '42'])
+
+  // Then no rework is counted: the judging phase is the sign-off still running
+  const phases = stdout.slice(stdout.indexOf('--- phases'), stdout.indexOf('by skill:'))
+  assert.match(phases, /^the sign-off: .*from 2026-12-17T10:00:00Z$/m)
+  assert.ok(!phases.includes('rework') && !phases.includes('re-entered'), phases)
+})
+
 test('run --issue ignores a copied transcript’s bookkeeping lines, which carry no uuid, for its time', () => {
   // Given issue 42's instance, summarised, and then the resumed session's transcript copying the first session's queue operation, PR link and file-history delta, none with a uuid
   const { dir, paths } = issueInstance()
