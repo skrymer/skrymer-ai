@@ -39,6 +39,9 @@ export function isTddGated(projectDir, file, globs, ignore = []) {
   return globs.some((glob) => matchesGlob(inProject, glob)) && !ignores(inProject, ignore)
 }
 
+/** The `config.test` entry whose root holds [file], a path from the project, the innermost under nested roots, or undefined. */
+export const stackHolding = (config, file) => (config?.test ?? []).filter(({ root }) => !root || file.startsWith(`${root}/`)).sort((a, b) => b.root.length - a.root.length)[0]
+
 /** Whether [path], a POSIX path relative to a root, stays in that root, the root itself included: it neither climbs out nor is absolute. */
 export function insideRoot(path) {
   const normal = posix.normalize(path)

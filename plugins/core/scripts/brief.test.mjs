@@ -215,6 +215,23 @@ test('the acceptance ledger’s brief says the config has errors rather than tha
   assert.match(stdout, /^How each stack the change touches names a test, for a MET \(test\) row: unknown: the project's config has errors \(stacks\.react\.test: /m)
 })
 
+test('the acceptance ledger’s brief says a touched root names no form, beside one that does', () => {
+  // Given kotlin-spring with its pack's command, and react with its own command and no form, both touched
+  const configOf = `import { defineConfig } from 'skrymer-ai'\n\nexport default defineConfig({ stacks: { 'kotlin-spring': { roots: ['api'] }, react: { roots: ['web'], test: ['npm', 'test', '--', '-t', '{test}'] } } })\n`
+  const dir = gitProject(
+    { '.claude/skrymer-ai.config.mjs': configOf, 'api/build.gradle.kts': '', 'api/Order.kt': 'class Order\n', 'web/package.json': '{}\n', 'web/a.ts': 'a\n' },
+    { 'api/Order.kt': 'class Order(val id: Int)\n', 'web/a.ts': 'b\n' }
+  )
+  git(dir, 'commit', '-qam', 'Change both')
+
+  // When the ledger's brief is rendered
+  const { status, stdout, stderr } = runScript(SCRIPT, dir, ['acceptance-ledger', '--slot', 'what=Both change.', '--slot', 'issue=gh issue view 12', '--slot', 'files=none'])
+
+  // Then the backend's form is named, and the frontend is said to name none
+  assert.equal(status, 0, stderr)
+  assert.match(stdout, /row: api \(kotlin-spring\): the test class's fully qualified name[^\n]*; web \(react\): no form declared, so name it as the stack's test command selects one$/m)
+})
+
 test('the acceptance ledger’s brief leaves out the name forms line when no stack the change touches names its form', () => {
   // Given a committed change in a project with no stacks, and one under a stack with its own command and no form
   const bare = project()

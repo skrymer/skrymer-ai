@@ -33,7 +33,7 @@ import { dirname, join, relative, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { parseArgs } from 'node:util'
 import { branchOf, NoBaseline } from './branch.mjs'
-import { loadConfig, requiredSkills } from './config.mjs'
+import { loadConfig, requiredSkills, stackHolding } from './config.mjs'
 import { LOGS } from './design-findings-logs.mjs'
 import { LABELLED, labelNeeded } from './labelled-agents.mjs'
 import { logEvent } from './events.mjs'
@@ -92,9 +92,9 @@ async function main(argv, projectDir) {
     const excluded = LOCKFILES.map((file) => `:(exclude,glob)**/${file}`)
     writeFileSync(filled.diff, rawDiff(branch.top, branch.base, commit, excluded))
   }
-  // A slot the branch fills with null has nothing to say, and its line is left out whole.
-  const silent = (line) => [...line.matchAll(/\{(\w+)\}/g)].some(([, slot]) => filled[slot] === null)
-  const brief = template.replace(/^.*\{\w+\}.*\n/gm, (line) => (silent(line) ? '' : line)).replace(/\{(\w+)\}/g, (_, slot) => filled[slot])
+  // The ledger's test-name line is left out whole when no touched root names its form.
+  const shown = filled.testNames === null ? template.replace(/^.*\{testNames\}.*(?:\n|$)/m, '') : template
+  const brief = shown.replace(/\{(\w+)\}/g, (_, slot) => filled[slot])
   const saved = join(out, 'briefs', `${name}.txt`)
   writeFileSync(saved, brief)
   process.stdout.write(brief)
@@ -125,17 +125,17 @@ async function playbooks(projectDir, branch, commit) {
 /**
  * How the test command of the stack root each file [commit] changed falls under names one test,
  * `<root> (<pack>): <form>` joined by "; ", so the acceptance ledger names a MET (test) row's test
- * as red-proof runs it. A file under nested roots takes the innermost, as red-proof does, and a
- * config with errors says so. With no touched root naming its form it is null, and the brief
- * leaves the line out: a "none" beside "MET (test)" reads as though no test could pin a row.
+ * as red-proof runs it. A file under nested roots takes the innermost, as red-proof does, a root
+ * with no form says so beside one with a form, and a config with errors says so. With no touched
+ * root naming its form it is null, and the brief leaves the line out: a "none" beside "MET (test)"
+ * reads as though no test could pin a row.
  */
 async function testNames(projectDir, branch, commit) {
   const { config, errors } = await loadConfig(projectDir, PLUGIN_ROOT)
   if (errors) return `unknown: the project's config has errors (${errors.join(' ')})`
-  const holding = (file) => (config?.test ?? []).filter(({ root }) => !root || file.startsWith(`${root}/`)).sort((a, b) => b.root.length - a.root.length)[0]
-  const touched = new Set(changedFiles(projectDir, branch, commit).map(holding).filter(Boolean))
-  const named = [...touched].filter(({ name }) => name).map(({ pack, root, name }) => `${root || '.'} (${pack}): ${name.form}`)
-  return named.join('; ') || null
+  const touched = [...new Set(changedFiles(projectDir, branch, commit).map((file) => stackHolding(config, file)).filter(Boolean))]
+  if (!touched.some(({ name }) => name)) return null
+  return touched.map(({ pack, root, name }) => `${root || '.'} (${pack}): ${name?.form ?? "no form declared, so name it as the stack's test command selects one"}`).join('; ')
 }
 
 /**

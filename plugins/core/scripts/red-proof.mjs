@@ -52,7 +52,7 @@ import { tmpdir } from 'node:os'
 import { dirname, isAbsolute, join, relative, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { parseArgs } from 'node:util'
-import { escapeRegex, loadConfig } from './config.mjs'
+import { escapeRegex, loadConfig, stackHolding } from './config.mjs'
 import { ledgerReport, mutationsOf, testRows } from './ledger-report.mjs'
 
 const SCRIPT = fileURLToPath(import.meta.url)
@@ -156,7 +156,7 @@ async function projectConfig(label, projectDir) {
 async function prove(config, projectDir, { label, file, find, replace, test, pinned = 'the fix', quiet = false }) {
   const inProject = relative(projectDir, resolve(projectDir, file))
   if (!inProject || inProject.startsWith('..') || isAbsolute(inProject)) throw new Stop(`${file} is outside the project, and a mutation changes a file in it.`, 'mutation')
-  const stack = (config?.test ?? []).filter(({ root }) => !root || file.startsWith(`${root}/`)).sort((a, b) => b.root.length - a.root.length)[0]
+  const stack = stackHolding(config, file)
   if (!stack) throw new Stop(`no stack whose root holds ${file} has a test command. A pack's \`test\`, or a stack's own, names one.`)
   if (!existsSync(resolve(projectDir, file))) throw new Stop(`${file} is not in the project.`, 'mutation')
   const source = readFileSync(resolve(projectDir, file), 'utf8')
