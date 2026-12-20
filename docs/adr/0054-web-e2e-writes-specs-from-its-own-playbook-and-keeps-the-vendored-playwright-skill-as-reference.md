@@ -1,0 +1,28 @@
+# web-e2e writes specs from its own playbook, and keeps the vendored Playwright skill as reference
+
+The web-e2e pack's Playwright guidance was a copy of currents.dev's MIT `playwright-best-practices` skill (about 60 reference files). The workflow's own practices were notes added at its top: MSW over `page.route` for the app's API, and seeding a real-stack spec through the public API ([0045](0045-each-test-creates-the-data-it-needs-through-one-named-path-per-layer-and-owns-it.md)). Each note said it took precedence, but the reference files' examples still showed the other pattern, so the model had to reconcile a note against example code. Specs written this way pinned presentation rather than features: computed-colour assertions written to kill a badge-variant mutation survivor, an element's width compared to a design pixel value, and e2e specs repeating component tests step for step against the same mocks (#407). Nothing in the skill said how thin a spec is when component tests already pin a criterion's states, and its assertions reference shows `toHaveCSS` and `toHaveClass` as plain examples.
+
+## What the practice says
+
+- **Test user-visible behaviour.** Playwright: "Automated tests should verify that the application code works for the end users, and avoid relying on implementation details … or the CSS class of some element", and locators should prioritise "user-facing attributes and explicit contracts" ([Playwright best practices](https://playwright.dev/docs/best-practices)). Testing Library: "The more your tests resemble the way your software is used, the more confidence they can give you" ([guiding principles](https://testing-library.com/docs/guiding-principles)).
+- **Avoid duplication across layers.** "Push your tests as far down the test pyramid as you can", and where a lower layer already covers a condition, "there's no need to keep a higher-level test"; end-to-end tests cover the high-value journeys, since "you have lots of lower levels in your test pyramid where you already tested all sorts of edge cases" ([Fowler, *The Practical Test Pyramid*](https://martinfowler.com/articles/practical-test-pyramid.html)).
+- **A skill can be reference-only.** A skill whose frontmatter sets `disable-model-invocation: true` is never loaded by the model on its own, and its description stays out of context; the files in its directory are still there to read ([Claude Code skills](https://code.claude.com/docs/en/skills), *Control who invokes a skill*).
+
+## Decision
+
+- **web-e2e gets its own playbook skill, `e2e-testing`.** It is the skill the pack's prompt and file rules require for an e2e spec and for support code under `e2e/`, and the one the model triggers on when writing, fixing or reviewing a spec. It states the workflow's rules, each cited: one journey per acceptance criterion, with component tests owning the states; role and accessible-name locators and web-first assertions; no `toHaveCSS` or `toHaveClass` unless a criterion, a domain rule or the design doc gives the style a meaning, and then the meaning is pinned, never the value; layout asserted only for a layout criterion, as relations with at least 1px of tolerance; MSW for the app's API; and the real-stack seeding rules of 0045, moved over from the old notes. Where the vendored reference differs, the playbook wins, and it links into the reference for the mechanics.
+- **The vendored skill goes back to an unedited upstream copy.** Its notes are removed. Two changes stay, both documented in the pack's `THIRD-PARTY-NOTICES.md`: the seven corrected links between its reference files, and `disable-model-invocation: true` in its frontmatter, so its broad description no longer competes with the playbook as the trigger. A user can still invoke it by name. Copying a later upstream release in means re-applying only those two changes.
+- **The evals follow the trigger.** The seeding and stack-journey behaviour evals and the trigger and near-miss evals move to the playbook. The vendored skill keeps one behaviour eval (fixing a flaky spec, invoked by name), as every skill must.
+
+## Options weighed
+
+- **Keep the vendored skill as the trigger and add a note per new rule.** It is the cheapest change, but each note fights the reference's own examples, which is how #407's tests were written, and the notes grow with every practice the workflow adds.
+- **Fork the vendored skill and edit its reference files to the workflow's practices.** Every example would agree, but about 60 files would drift from upstream, and taking a later release would mean re-applying a diff across all of them. Most of the reference (auth, CI, browser APIs) doesn't conflict with anything.
+- **Write the whole Playwright guidance ourselves.** It would encode only the workflow's practices, but it would duplicate a large, maintained reference for no gain in the areas where the workflow has no opinion.
+- **Move the vendored files inside the playbook's directory as references.** It would need no frontmatter change, but a nested `SKILL.md` is not a documented layout for plugin skills, and renaming it would be an edit of its own.
+
+## Consequences
+
+- An e2e spec, or support code under `e2e/`, is gated on `web-e2e:e2e-testing` (with `web-e2e:msw` and `core:tdd` for a spec), no longer on `web-e2e:playwright-best-practices`.
+- The playbook's rules on styling meet the mutation gate's: a styling-only survivor that no criterion, domain rule or design doc gives meaning is not pinned by a browser test here, and the triager's verdict for it is settled separately (#409).
+- The react frontend-dev playbook's test-layer table names `web-e2e:e2e-testing` for both Playwright layers.

@@ -324,7 +324,7 @@ export default defineConfig({
 })
 `
 
-test('a Playwright spec under a web-e2e root is denied until the Playwright, MSW and TDD skills are loaded', () => {
+test('a Playwright spec under a web-e2e root is denied until the e2e playbook, MSW and TDD skills are loaded', () => {
   // Given a project with a web-e2e root at acme-web/
   const project = fixtureProject(e2eConfig, ['acme-web'])
 
@@ -333,7 +333,7 @@ test('a Playwright spec under a web-e2e root is denied until the Playwright, MSW
 
   // Then the denial names all three skills
   const reason = JSON.parse(stdout).hookSpecificOutput.permissionDecisionReason
-  assert.match(reason, /\/web-e2e:playwright-best-practices and \/web-e2e:msw and \/core:tdd/)
+  assert.match(reason, /\/web-e2e:e2e-testing and \/web-e2e:msw and \/core:tdd/)
 })
 
 test('a mock handler under a web-e2e root is denied until web-e2e:msw is loaded, and allowed once it is', () => {
@@ -350,12 +350,12 @@ test('a mock handler under a web-e2e root is denied until web-e2e:msw is loaded,
   assert.equal(allowed.stdout, '')
 })
 
-test('e2e support code under a web-e2e root needs only the Playwright practices', () => {
+test('e2e support code under a web-e2e root needs only the e2e playbook', () => {
   // Given
   const project = fixtureProject(e2eConfig, ['acme-web'])
 
   // When
-  const { stdout } = runHook(project, 'acme-web/e2e/support/fixtures.ts', transcript(skillCall('web-e2e:playwright-best-practices')))
+  const { stdout } = runHook(project, 'acme-web/e2e/support/fixtures.ts', transcript(skillCall('web-e2e:e2e-testing')))
 
   // Then
   assert.equal(stdout, '')
