@@ -1,0 +1,4 @@
+schema_version: "1.1"
+name: tdd-pins-wording-in-the-owning-unit
+context:
+  scaffold_script: scaffold.sh
