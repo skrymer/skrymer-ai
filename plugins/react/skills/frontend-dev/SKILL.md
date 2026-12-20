@@ -249,7 +249,10 @@ write a second compose file, Dockerfile or server config. They are the project's
 - **jsdom lays nothing out and computes no stylesheet.** A colour, an opacity, a size, a
   scroll position or a reveal delay is measured in the mocked e2e, not in Vitest. Poll colours
   (`expect.poll`), since a control with a colour transition reads an in-between value right
-  after a click.
+  after a click. Pin a colour only when an acceptance criterion, a domain rule or the design doc
+  gives it meaning, and then pin the distinction, the variant or token the element takes, in a
+  component test where it can be read, and a computed colour only where it can't. A styling-only
+  mutation survivor that nothing gives meaning is presentation only, and gets no test.
 - **Measure layout only for a layout criterion, and as a relation.** When a criterion is about
   layout (stays on screen, never covers the list, sits beside the form), assert the relation the
   user would see: `toBeInViewport({ ratio: 1 })` for wholly on screen (with no ratio, a sliver

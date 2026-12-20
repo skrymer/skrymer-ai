@@ -360,7 +360,7 @@ test('check passes a mutant triager and a break-it tester sent the brief the ren
   // Given a committed change, and the brief the renderer printed for a triager of the react sweep and for a break-it tester
   const dir = gitProject({ 'web/cart.ts': 'export const total = 0\n' }, { 'web/cart.ts': 'export const total = 1\n' })
   git(dir, 'commit', '-qam', 'Change the total')
-  const triager = runScript(BRIEF_SCRIPT, dir, ['mutant-triager', '--label', 'react-web', ...slotArgs('survivors=s.tsv', 'report=r.json', 'log=s.log', 'notes=n.md', 'standing=none')])
+  const triager = runScript(BRIEF_SCRIPT, dir, ['mutant-triager', '--label', 'react-web', ...slotArgs('survivors=s.tsv', 'report=r.json', 'log=s.log', 'notes=n.md', 'standing=none', 'issue=none')])
   const tester = runScript(BRIEF_SCRIPT, dir, ['break-it-tester', ...slotArgs('what=w', 'issue=none', 'stack=s', 'verify=v', 'app=a', 'targets=t', 'driving=d', 'heuristics=h', 'inputs=i', 'claims=none')])
   assert.equal(triager.status, 0, triager.stdout)
   assert.equal(tester.status, 0, tester.stdout)

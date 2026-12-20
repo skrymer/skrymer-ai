@@ -10,6 +10,8 @@ The sweep runs in the stack root inside a `systemd-run --user --scope` capped at
 
 Every mutant no test detected (pitest's `detected='false'`, Stryker's Survived and NoCoverage) becomes one line of the **survivors file**: `file:line<TAB>mutator → replacement<TAB>status`, project-relative, with no header. The sign-off's pack lint (#9) checks that the triage rows sum to its line count, so the format is a contract between the two. The survivors file and the log sit in the repo's git dir under `skrymer-ai/mutation/`, named for the stack. That keeps them out of commits, separate for each worktree, and there after the engine's next run overwrites its report. The report is deleted before each run, so a stale one is never read as fresh.
 
+Each line gets one verdict from a fresh mutant triager. A styling-only survivor is a real gap only when an acceptance criterion, a domain rule or the design doc gives it meaning; otherwise it is *presentation only* and gets no test ([0054](0054-a-styling-only-survivor-is-a-real-gap-only-when-a-criterion-a-domain-rule-or-the-design-doc-gives-it-meaning.md)).
+
 ## Considered options
 
 - **Keep the shell recipes, with more warnings.** The failure was silent at exit 0, so a warning in prose is exactly what didn't help.
