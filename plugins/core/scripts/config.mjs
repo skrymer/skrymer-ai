@@ -233,7 +233,9 @@ export async function mergeConfig(projectDir, pluginRoot, project, { missingRoot
     const linted = stack.lint === undefined ? fragment.lint : validLint(stack.lint, `stacks.${pack}.lint`, errors)
     const one = stack.test === undefined ? fragment.test : validTest(stack.test, `stacks.${pack}.test`, errors)
     // How the command names one test: the pack's for its own command, the stack's for one it names.
-    const testName = stack.testName === undefined ? (stack.test === undefined ? fragment.testName : undefined) : validTestName(stack.testName, `stacks.${pack}.testName`, errors)
+    // A stack rewording the pack's form for the pack's command keeps the pack's unknown text.
+    const ownName = stack.testName === undefined ? undefined : validTestName(stack.testName, `stacks.${pack}.testName`, errors)
+    const testName = stack.test === undefined && fragment.testName ? { ...fragment.testName, ...ownName } : ownName
     if (stack.testReports !== undefined && !isStrings([stack.testReports])) errors.push(`stacks.${pack}.testReports: expected the folder, relative to the root, a test command writes its JUnit reports to, such as 'build/test-results/test'.`)
     const groups = stack.format === undefined ? fragment.format : validFormat(stack.format, `stacks.${pack}.format`, errors)
     const readiness = validReady(fragment.ready, pack, errors)
@@ -499,7 +501,7 @@ function validTest(command, label, errors) {
  * then rather than passing with nothing run.
  */
 function validTestName(name, label, errors) {
-  if (isObject(name) && typeof name.form === 'string' && name.form.trim() && (name.unknown === undefined || (typeof name.unknown === 'string' && name.unknown))) return name
+  if (isObject(name) && typeof name.form === 'string' && /: \S/.test(name.form) && (name.unknown === undefined || (typeof name.unknown === 'string' && name.unknown.trim()))) return name
   errors.push(`${label}: expected { form, unknown }: form says how the stack's test command names one test, with an example, such as 'the describe blocks and the test joined by " > ": cart > adds an item', and unknown, if given, is text the runner prints when no test has that name.`)
   return undefined
 }

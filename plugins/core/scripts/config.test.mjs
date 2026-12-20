@@ -1338,6 +1338,21 @@ test('a stack naming its own test command names how that command names a test, a
   })
 })
 
+test("a stack rewording the pack's name form keeps the pack's unknown text, and a blank one or a form with no example is refused", async () => {
+  // Given a kotlin-spring stack rewording the form for the pack's own command, and two malformed name forms
+  const reworded = fixtureProject(configOf(`{ stacks: { 'kotlin-spring': { roots: ['acme-api'], testName: { form: 'class and method: acme.CartTest.adds' } } } }`), ['acme-api'])
+  const blank = fixtureProject(configOf(`{ stacks: { react: { roots: ['acme-web'], test: ['npm', 'test', '--', '-t', '{test}'], testName: { form: 'the test: cart adds', unknown: ' ' } } } }`), ['acme-web'])
+  const bare = fixtureProject(configOf(`{ stacks: { react: { roots: ['acme-web'], test: ['npm', 'test', '--', '-t', '{test}'], testName: { form: 'the test as Jest names it' } } } }`), ['acme-web'])
+
+  // When each is loaded
+  const { config } = await loadConfig(reworded, PLUGIN_ROOT)
+  const results = await Promise.all([blank, bare].map((dir) => loadConfig(dir, PLUGIN_ROOT)))
+
+  // Then the reworded form keeps Gradle's unknown text, and both malformed ones are refused
+  assert.deepEqual(config.test[0].name, { form: 'class and method: acme.CartTest.adds', unknown: 'No tests found for given includes' })
+  for (const result of results) assert.match(result.errors?.[0] ?? '', /^stacks\.react\.testName: expected \{ form, unknown \}/)
+})
+
 test('every pack with a command for one named test says how that command names a test', async () => {
   // Given every pack beside core
   const packs = availablePacks(PLUGIN_ROOT)

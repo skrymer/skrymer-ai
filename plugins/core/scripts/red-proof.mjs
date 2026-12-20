@@ -185,7 +185,10 @@ async function prove(config, projectDir, { label, file, find, replace, test, pin
     const writesReport = stack.run.some((word) => word.includes('{report}'))
     const reported = writesReport || Boolean(reportsIn)
     // One pass with a replacer, so a placeholder or a $ inside the name or the mutation is written as given.
-    const fill = { '{testPattern}': `^${escapeRegex(test)}$`, '{test}': test, '{report}': reportFile }
+    // A " > " between names matches a space too: Vitest 5 joins a describe block and its test with
+    // " > ", Node and Vitest before 5 with a space.
+    const pattern = test.split(' > ').map(escapeRegex).join('(?: > | )')
+    const fill = { '{testPattern}': `^${pattern}$`, '{test}': test, '{report}': reportFile }
     const words = stack.run.map((word) => word.replace(/\{testPattern\}|\{test\}|\{report\}/g, (placeholder) => fill[placeholder]))
     const out = resolve(projectDir, git(projectDir, 'rev-parse', '--git-path', 'skrymer-ai/red'))
     mkdirSync(out, { recursive: true })
@@ -213,8 +216,9 @@ async function prove(config, projectDir, { label, file, find, replace, test, pin
       if (green.signal) throw new Stop(`the run without the mutation was killed by ${green.signal}. Log: ${logPath}`)
       // How the stack names a test, so a LEDGER row for an unfound name says what the ledger should have written.
       const form = stack.name ? ` This stack names a test as ${stack.name.form}.` : ''
-      // A runner that fails when no test has the name (Gradle's --tests) failed for the ledger's name, not the code.
-      if (green.status !== 0 && stack.name?.unknown && readFileSync(logPath, 'utf8').includes(stack.name.unknown)) {
+      // A runner that fails when no test has the name (Gradle's --tests) failed for the ledger's name, not the
+      // code, unless the report holds the test: a module of a multi-module build without it fails the same way.
+      if (green.status !== 0 && stack.name?.unknown && !green.cases?.length && readFileSync(logPath, 'utf8').includes(stack.name.unknown)) {
         throw new Stop(`"${test}" didn't run without the mutation: the runner found no test by that name.${form} Log: ${logPath}`, 'mutation')
       }
       if (green.status !== 0) throw new Stop(`"${test}" fails without the mutation, so its failure with it proves nothing. A dependency the branch added that the project hasn't installed fails it too. Log: ${logPath}`)

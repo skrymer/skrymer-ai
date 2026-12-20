@@ -184,6 +184,37 @@ test('the acceptance ledger’s brief says how each stack the change touches nam
   assert.doesNotMatch(names, /web \(react\)/)
 })
 
+test('the acceptance ledger’s brief names, for a file under nested roots, only the innermost root’s form, as red-proof runs it', () => {
+  // Given kotlin-spring at the top and react nested in web/, where the change edits only the frontend
+  const configOf = `import { defineConfig } from 'skrymer-ai'\n\nexport default defineConfig({ stacks: { 'kotlin-spring': { roots: ['.'] }, react: { roots: ['web'] } } })\n`
+  const dir = gitProject(
+    { '.claude/skrymer-ai.config.mjs': configOf, 'build.gradle.kts': '', 'web/package.json': '{}\n', 'web/src/cart.ts': 'export const total = 0\n' },
+    { 'web/src/cart.ts': 'export const total = 1\n' }
+  )
+  git(dir, 'commit', '-qam', 'Start the total at 1')
+
+  // When the ledger's brief is rendered
+  const { status, stdout, stderr } = runScript(SCRIPT, dir, ['acceptance-ledger', '--slot', 'what=The total starts at 1.', '--slot', 'issue=gh issue view 12', '--slot', 'files=none'])
+
+  // Then it names react's form alone
+  assert.equal(status, 0, stderr)
+  assert.match(stdout, /^How each stack the change touches names a test, for a MET \(test\) row: web \(react\): the names of its enclosing describe blocks[^;\n]*$/m)
+})
+
+test('the acceptance ledger’s brief says the config has errors rather than that no stack has a test command', () => {
+  // Given a project whose config has an error
+  const configOf = `import { defineConfig } from 'skrymer-ai'\n\nexport default defineConfig({ stacks: { react: { roots: ['web'], test: ['pnpm', 'test'] } } })\n`
+  const dir = gitProject({ '.claude/skrymer-ai.config.mjs': configOf, 'web/package.json': '{}\n', 'web/a.ts': 'a\n' }, { 'web/a.ts': 'b\n' })
+  git(dir, 'commit', '-qam', 'Change a')
+
+  // When the ledger's brief is rendered
+  const { status, stdout, stderr } = runScript(SCRIPT, dir, ['acceptance-ledger', '--slot', 'what=A changes.', '--slot', 'issue=gh issue view 12', '--slot', 'files=none'])
+
+  // Then the name forms say the config couldn't be read
+  assert.equal(status, 0, stderr)
+  assert.match(stdout, /^How each stack the change touches names a test, for a MET \(test\) row: unknown: the project's config has errors \(stacks\.react\.test: /m)
+})
+
 test('the acceptance ledger’s brief says none when the change touches no stack with a test command', () => {
   // Given a committed change in a project with no stacks
   const dir = project()

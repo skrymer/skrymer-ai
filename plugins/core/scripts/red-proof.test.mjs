@@ -108,6 +108,26 @@ test('{testPattern} stands for the name as a regex matching it exactly', () => {
   assert.doesNotMatch(recorded, /with tax/)
 })
 
+test('{testPattern} lets a " > " between a describe block and its test match a runner that joins them with a space', () => {
+  // Given a runner that joins a describe block and its test with a space, as Node and older Vitest do
+  const dir = realpathSync(
+    gitProject({
+      '.claude/skrymer-ai.config.mjs': "export default { stacks: { react: { roots: ['web'], test: ['node', '--test', '--test-reporter=junit', '--test-reporter-destination={report}', '--test-name-pattern', '{testPattern}'] } } }\n",
+      'web/cart.mjs': CART,
+      'web/cart.test.mjs':
+        "import { describe, test } from 'node:test'\nimport assert from 'node:assert/strict'\nimport { total } from './cart.mjs'\n\n" +
+        "describe('a cart', () => { test('adds two prices', () => assert.equal(total(1, 2), 3)) })\n",
+    })
+  )
+
+  // When the test is named as Vitest 5 names it, its describe block and the test joined by " > "
+  const { status, stdout } = runScript(SCRIPT, dir, ['CR-41', '--file', 'web/cart.mjs', '--find', 'a + b', '--replace', 'a - b', '--test', 'a cart > adds two prices'])
+
+  // Then the pattern runs it, and its red is recorded
+  assert.equal(status, 0, stdout)
+  assert.match(stdout, /^FIXED: a cart > adds two prices — red /m)
+})
+
 test('a replacement holding $ patterns is written as given, not expanded', () => {
   // Given a cart whose test doesn't reach a defaulted third argument
   const dir = project()
@@ -442,6 +462,25 @@ test("a name the runner finds no test by is the ledger's to correct on a runner 
     `AC-1: LEDGER: "CartTest.kt "adds two prices"" didn't run without the mutation: the runner found no test by that name. This stack names a test as ${GRADLE_FORM}. Log: ${log(dir, 'acceptance-ledger-AC-1')}`,
     "A LEDGER row is the ledger's error to correct: re-run the ledger with the next --label, and prove its rows again.",
   ])
+})
+
+test('a run that fails while its report holds the named test stops, though the runner found no test elsewhere', () => {
+  // Given a Gradle-like build whose module holding the test runs it, while another module's filter matches nothing and fails
+  const dir = unknownNameProject()
+  writeFileSync(join(dir, 'api/gradle.mjs'), `import { mkdirSync, writeFileSync } from 'node:fs'
+mkdirSync('build/test-results/test', { recursive: true })
+writeFileSync('build/test-results/test/TEST-CartTest.xml', '<testsuite name="acme.CartTest"><testcase name="adds two prices" classname="acme.CartTest"/></testsuite>')
+console.error('Execution failed for task ":web:test".\\n> No tests found for given includes: [' + process.argv[2] + '](--tests filter)')
+process.exit(1)
+`)
+  git(dir, 'commit', '-qam', 'Another module')
+
+  // When a proof names the test as the runner takes it
+  const { status, stdout } = runScript(SCRIPT, dir, ['CR-42', '--file', 'api/src/Cart.kt', '--find', 'a + b', '--replace', 'a - b', '--test', 'acme.CartTest.adds two prices'])
+
+  // Then it stops on the failing run, never blaming the name
+  assert.equal(status, 1)
+  assert.match(stdout, /^STOP: "acme\.CartTest\.adds two prices" fails without the mutation/)
 })
 
 test('a name no report holds says how the stack names a test, where the stack declares it', () => {

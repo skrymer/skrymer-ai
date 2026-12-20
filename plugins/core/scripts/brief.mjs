@@ -106,27 +106,32 @@ async function main(argv, projectDir) {
  */
 export const briefHash = (brief) => createHash('sha256').update(brief.replace(/\n+$/, '')).digest('hex')
 
-/** The playbooks the files [commit] changed follow, from the project's file rules, or "none". Core's skills are process, not playbooks. */
-async function playbooks(projectDir, { top, base, git }, commit) {
-  const { config } = await loadConfig(projectDir, PLUGIN_ROOT)
+/** The files [commit] changed and doesn't delete, from [projectDir]. */
+function changedFiles(projectDir, { top, base, git }, commit) {
   const changed = git('-c', 'core.quotePath=false', 'diff', '--name-only', '--diff-filter=d', base, commit).split('\n').filter(Boolean)
-  const files = changed.map((file) => relative(projectDir, join(top, file)))
-  const skills = requiredSkills(config?.skills.files ?? [], files).filter((skill) => !skill.startsWith('core:'))
+  return changed.map((file) => relative(projectDir, join(top, file)))
+}
+
+/** The playbooks the files [commit] changed follow, from the project's file rules, or "none". Core's skills are process, not playbooks. */
+async function playbooks(projectDir, branch, commit) {
+  const { config } = await loadConfig(projectDir, PLUGIN_ROOT)
+  const skills = requiredSkills(config?.skills.files ?? [], changedFiles(projectDir, branch, commit)).filter((skill) => !skill.startsWith('core:'))
   return skills.join(', ') || 'none'
 }
 
 /**
- * How the test command of each stack root the files [commit] changed fall under names one test,
+ * How the test command of the stack root each file [commit] changed falls under names one test,
  * `<root> (<pack>): <form>` joined by "; ", so the acceptance ledger names a MET (test) row's test
- * as red-proof runs it. A root whose command declares no form says so, and a change under no root
- * with a test command reads "none".
+ * as red-proof runs it. A file under nested roots takes the innermost, as red-proof does. A root
+ * whose command declares no form says so, a change under no root with a test command reads
+ * "none", and a config with errors says so.
  */
-async function testNames(projectDir, { top, base, git }, commit) {
-  const { config } = await loadConfig(projectDir, PLUGIN_ROOT)
-  const changed = git('-c', 'core.quotePath=false', 'diff', '--name-only', base, commit).split('\n').filter(Boolean)
-  const files = changed.map((file) => relative(projectDir, join(top, file)))
-  const touched = (config?.test ?? []).filter(({ root }) => files.some((file) => !root || file.startsWith(`${root}/`)))
-  const named = touched.map(({ pack, root, name }) => `${root || '.'} (${pack}): ${name?.form ?? "no form declared, so name it as the stack's test command takes it"}`)
+async function testNames(projectDir, branch, commit) {
+  const { config, errors } = await loadConfig(projectDir, PLUGIN_ROOT)
+  if (errors) return `unknown: the project's config has errors (${errors.join(' ')})`
+  const holding = (file) => (config?.test ?? []).filter(({ root }) => !root || file.startsWith(`${root}/`)).sort((a, b) => b.root.length - a.root.length)[0]
+  const touched = new Set(changedFiles(projectDir, branch, commit).map(holding).filter(Boolean))
+  const named = [...touched].map(({ pack, root, name }) => `${root || '.'} (${pack}): ${name?.form ?? "no form declared, so name it as the stack's test command takes it"}`)
   return named.join('; ') || 'none: the change touches no stack with a command for one named test'
 }
 

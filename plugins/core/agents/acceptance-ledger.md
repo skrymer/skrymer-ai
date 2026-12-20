@@ -46,8 +46,8 @@ evidence cites a file:line, a test name, or both, and says what the verdict asks
 
 - **MET (test: <name>)**: delivered, and that test fails if it stops being delivered. `<name>` is
   the test in the form your brief says its stack names one, on one line, with no file name and no
-  quotes: the sign-off runs the test by it. The row needs its mutation under Mutations. The sign-off runs it, and a test that stays green under it
-  turns the row MISSING.
+  quotes. The row needs its mutation under Mutations. The sign-off runs the test by that name
+  against it, and a test that stays green under it turns the row MISSING.
 - **MET (probe: <the exact value to drive>)**: delivered, pinned by nothing automated, and
   drivable by the walk-through. Name the value, not the field: a probe named without its value is
   not a probe.
