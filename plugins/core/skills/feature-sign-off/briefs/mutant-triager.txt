@@ -3,3 +3,4 @@ The change: cd {repo} && git diff {base}, and the untracked files git status lis
 Survivors file: {survivors}. Engine report: {report}. Sweep log: {log}.
 Engine notes: {notes}
 Standing verdicts: {standing}
+The issue: {issue}

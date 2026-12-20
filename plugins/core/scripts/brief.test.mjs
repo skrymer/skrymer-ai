@@ -328,7 +328,7 @@ test('a branch that cannot be measured for another reason stops with that reason
   for (const { stdout } of results) assert.doesNotMatch(stdout, /Without an origin/)
 })
 
-test('the mutant triager’s brief carries the sweep’s files under its stack’s label, never a verdict', () => {
+test('the mutant triager’s brief carries the sweep’s files and the issue under its stack’s label, never a verdict', () => {
   // Given a committed change whose react sweep has run
   const dir = project()
   const base = git(dir, 'merge-base', 'HEAD', 'origin/main')
@@ -339,12 +339,13 @@ test('the mutant triager’s brief carries the sweep’s files under its stack�
     '--slot', 'log=.git/skrymer-ai/mutation/react-web.log',
     '--slot', 'notes=/plugins/react/skills/frontend-dev/references/stryker.md',
     '--slot', 'standing=none',
+    '--slot', 'issue=gh issue view 42 --comments',
   ]
 
   // When its brief is rendered for the react sweep
   const { status, stdout, stderr } = runScript(SCRIPT, dir, ['mutant-triager', '--label', 'react-web', ...slots])
 
-  // Then it holds the repo, the change from its base, the sweep's commit and each file, and is saved under the stack's label
+  // Then it holds the repo, the change from its base, the sweep's commit, each file and the issue whose criteria a styling survivor is judged by, and is saved under the stack's label
   assert.equal(status, 0, stderr)
   assert.equal(
     stdout,
@@ -353,6 +354,7 @@ The change: cd ${dir} && git diff ${base}, and the untracked files git status li
 Survivors file: .git/skrymer-ai/mutation/react-web.survivors.tsv. Engine report: web/reports/mutation/mutation.json. Sweep log: .git/skrymer-ai/mutation/react-web.log.
 Engine notes: /plugins/react/skills/frontend-dev/references/stryker.md
 Standing verdicts: none
+The issue: gh issue view 42 --comments
 `
   )
   assert.equal(readFileSync(signOffDir(dir, 'briefs', 'mutant-triager-react-web.txt'), 'utf8'), stdout)
@@ -363,7 +365,7 @@ test('a mutant triager’s brief needs a label, so one stack’s brief never ove
   const dir = project()
 
   // When a mutant triager is rendered without a label
-  const { status, stdout } = runScript(SCRIPT, dir, ['mutant-triager', '--slot', 'survivors=s', '--slot', 'report=r', '--slot', 'log=l', '--slot', 'notes=n', '--slot', 'standing=none'])
+  const { status, stdout } = runScript(SCRIPT, dir, ['mutant-triager', '--slot', 'survivors=s', '--slot', 'report=r', '--slot', 'log=l', '--slot', 'notes=n', '--slot', 'standing=none', '--slot', 'issue=none'])
 
   // Then it stops, asking for the stack's label
   assert.deepEqual([status, stdout], [1, 'STOP: each mutant triager settles one survivors file, so its brief takes a --label naming it (its stack, as the survivors file is named: react-web for react-web.survivors.tsv).\n'])

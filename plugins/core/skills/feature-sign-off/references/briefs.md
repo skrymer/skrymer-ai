@@ -50,7 +50,7 @@ reads one from a file, for output too long to quote, such as the scope script's.
 | `docs` | The docs the plan names for the diagram auditor, from `signOff.diagrams` |
 | `language` | `language.mjs`'s output, whole (language judge) |
 | `epic` | How to read the epic: its file, `gh issue view <n>`, or none |
-| `survivors`, `report`, `log`, `notes`, `standing` | The sweep's survivors file, engine report and log, the engine notes, and the project's standing verdicts or none (mutant triager) |
+| `survivors`, `report`, `log`, `notes`, `standing` | The sweep's survivors file, engine report and log, the engine notes, and the project's standing verdicts or none (mutant triager, which takes `issue` too: a styling survivor is judged by its criteria) |
 | `stack`, `verify`, `app`, `targets` | The project config's stack entry, the verify entrypoint, the URL or drive command the verify `open` printed (or its STOP), and each target with its size (break-it tester) |
 | `driving`, `heuristics`, `inputs`, `claims` | The pack's driving, heuristics and probing references by absolute path, and each CLAIM row as a claim to test, or none (break-it tester) |
 
