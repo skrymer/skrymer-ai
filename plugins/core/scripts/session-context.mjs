@@ -14,7 +14,8 @@ import { readFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { CONFIG_PATH, contextPartOf, loadConfig } from './config.mjs'
-import { forgottenSkills, isLoaded } from './loaded-skills.mjs'
+import { logEvent } from './events.mjs'
+import { forgottenSkills, loadedAs } from './loaded-skills.mjs'
 
 const PLUGIN_ROOT = join(dirname(fileURLToPath(import.meta.url)), '..')
 
@@ -46,21 +47,22 @@ function render({ tracker, domain }, withheld) {
 
 /**
  * The line naming the skills the gate requires somewhere in the project that the session loaded
- * before the compaction behind [payload], or null when it is no compaction or names none. Null too
- * when the transcript can't be read: the context is given without it.
+ * before the compaction behind [payload], each as it was loaded, or null when it is no compaction
+ * or names none. Null too on any error, such as an unreadable transcript: the context is given
+ * without it.
  */
 function reloadLine(payload, rules) {
   if (payload.source !== 'compact') return null
-  let forgotten
   try {
-    forgotten = forgottenSkills(readFileSync(payload.transcript_path, 'utf8'))
+    const forgotten = forgottenSkills(readFileSync(payload.transcript_path, 'utf8'))
+    const skills = [...new Set(rules.flatMap((rule) => rule.skills).map((skill) => loadedAs(skill, forgotten)).filter(Boolean))]
+    if (skills.length === 0) return null
+    logEvent('skills-injected', { skills }, { by: 'session-context', cwd: payload.cwd ?? process.env.CLAUDE_PROJECT_DIR, session: payload.session_id })
+    const [them, they] = skills.length === 1 ? ['it', 'it gates'] : ['them', 'they gate']
+    return `- After the compaction the skill gate no longer counts ${skills.map((skill) => `/${skill}`).join(' and ')}. Reload ${them} with the Skill tool before editing a file ${they}.`
   } catch {
     return null
   }
-  const skills = [...new Set(rules.flatMap((rule) => rule.skills))].filter((skill) => isLoaded(skill, forgotten))
-  if (skills.length === 0) return null
-  const [them, they] = skills.length === 1 ? ['it', 'it gates'] : ['them', 'they gate']
-  return `- After the compaction the skill gate no longer counts ${skills.map((skill) => `/${skill}`).join(' and ')}. Reload ${them} with the Skill tool before editing a file ${they}.`
 }
 
 async function main() {

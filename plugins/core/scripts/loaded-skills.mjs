@@ -6,7 +6,8 @@
 
 /**
  * The skills each stretch of the transcript between compactions loaded, through the Skill tool
- * or a typed slash command, oldest first, with whether the stretch holds an assistant turn.
+ * or a typed slash command, oldest first, with whether the stretch holds a turn: a user or
+ * assistant entry other than the compaction's summary.
  */
 function stretches(transcriptText) {
   const all = [{ loaded: new Set(), active: false }]
@@ -22,7 +23,7 @@ function stretches(transcriptText) {
       continue
     }
     const stretch = all.at(-1)
-    if (entry?.type === 'assistant') stretch.active = true
+    if (entry?.type === 'user' || entry?.type === 'assistant') stretch.active = true
     const content = entry?.message?.content
     if (typeof content === 'string') {
       const typed = content.match(/<command-name>\/([^<\s]+)<\/command-name>/)
@@ -49,8 +50,8 @@ export function loadedSkills(transcriptText) {
 }
 
 /**
- * The skills the latest compaction made the session forget: those of the last stretch with an
- * assistant turn. The compaction's own boundary may or may not be in the transcript yet when a
+ * The skills the latest compaction made the session forget: those of the last stretch with a
+ * turn, since a compaction is followed only by its summary and attachments. Its own boundary may or may not be in the transcript yet when a
  * SessionStart hook reads it, and this holds either way.
  */
 export function forgottenSkills(transcriptText) {
@@ -62,6 +63,11 @@ export function forgottenSkills(transcriptText) {
  * counts as a worktree-scoped copy (`<path>:name`), whose scope is a path, unlike a plugin's.
  */
 export function isLoaded(skill, loaded) {
-  if (skill.includes(':')) return loaded.has(skill)
-  return [...loaded].some((name) => name === skill || (name.endsWith(`:${skill}`) && name.includes('/')))
+  return loadedAs(skill, loaded) !== undefined
+}
+
+/** The name [skill] was loaded under, by [isLoaded]'s rule, or undefined. */
+export function loadedAs(skill, loaded) {
+  if (skill.includes(':')) return loaded.has(skill) ? skill : undefined
+  return [...loaded].find((name) => name === skill || (name.endsWith(`:${skill}`) && name.includes('/')))
 }

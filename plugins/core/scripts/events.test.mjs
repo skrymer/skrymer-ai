@@ -146,6 +146,23 @@ test('the skill injector logs the skills it injected for a prompt, without the p
   assert.doesNotMatch(readFileSync(log(dir, 42), 'utf8'), /Acme/)
 })
 
+test('the session context logs the skills it names for reloading after a compaction', () => {
+  // Given a kotlin-spring project on issue 42 whose session loaded the gated playbook, then compacted
+  const dir = projectOn('42-cart-total')
+  const transcript = join(tempDir('events-session-'), 'session.jsonl')
+  const lines = [{ type: 'assistant', message: { content: [{ type: 'tool_use', name: 'Skill', input: { skill: 'kotlin-spring:backend-dev' } }] } }, { type: 'system', subtype: 'compact_boundary' }]
+  writeFileSync(transcript, `${lines.map((line) => JSON.stringify(line)).join('\n')}\n`)
+
+  // When the session starts again from the compaction
+  runHook('session-context.mjs', dir, { hook_event_name: 'SessionStart', source: 'compact', transcript_path: transcript })
+
+  // Then one event, by the session context, names the skill
+  assert.deepEqual(
+    readEvents(log(dir, 42)).map(({ type, by, skills }) => [type, by, skills]),
+    [['skills-injected', 'session-context', ['kotlin-spring:backend-dev']]]
+  )
+})
+
 test('the session hook logs each start with its source, and each subagent’s start and end', () => {
   // Given a project on issue 42
   const dir = projectOn('42-cart-total')

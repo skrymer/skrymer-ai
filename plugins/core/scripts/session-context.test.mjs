@@ -221,3 +221,40 @@ test('a compaction whose transcript cannot be read still starts the session with
   assert.match(context, /^- Issue tracker: GitHub Issues/m)
   assert.doesNotMatch(context, RELOAD)
 })
+
+test('a gate rule with malformed skills still starts a compacted session with its context', () => {
+  // Given a project rule whose skills are not a list of names
+  const project = fixtureProject(configOf(`{ skills: { files: [{ id: 'invoicing', path: /invoicing\\//, skills: [1], why: 'x' }] } }`))
+
+  // When the session starts again from a compaction
+  const { status, stdout } = startFrom(project, 'compact', [skillCall('invoicing-rules'), ...compaction])
+
+  // Then the tracker context is still given
+  assert.equal(status, 0)
+  assert.match(JSON.parse(stdout).hookSpecificOutput.additionalContext, /^- Issue tracker: GitHub Issues/m)
+})
+
+test('a skill typed straight after a compaction, with no assistant turn yet, is named at the next', () => {
+  // Given a session that compacted, then had a gated skill typed before any assistant turn
+  const project = fixtureProject(kotlinConfig, ['acme-api'])
+  const typed = JSON.stringify({ type: 'user', message: { role: 'user', content: '<command-name>/kotlin-spring:backend-dev</command-name>' } })
+  const lines = [skillCall('frontend-design'), ...compaction, JSON.stringify({ type: 'attachment', attachment: { type: 'date' } }), typed]
+
+  // When the hook runs for the next compaction before its boundary is written
+  const context = JSON.parse(startFrom(project, 'compact', lines).stdout).hookSpecificOutput.additionalContext
+
+  // Then the typed skill is named
+  assert.match(context, /no longer counts \/kotlin-spring:backend-dev\. Reload it/)
+})
+
+test('a project skill loaded as a worktree-scoped copy is named as it was loaded', () => {
+  // Given a project rule gating a project skill the session loaded as a worktree-scoped copy, then compacted
+  const project = fixtureProject(configOf(`{ skills: { files: [{ id: 'invoicing', path: /invoicing\\//, skills: ['invoicing-rules'], why: 'x' }] } }`))
+  const lines = [skillCall('.claude/worktrees/acme-slice:invoicing-rules'), ...compaction]
+
+  // When the session starts again from the compaction
+  const context = JSON.parse(startFrom(project, 'compact', lines).stdout).hookSpecificOutput.additionalContext
+
+  // Then the line names the copy the session loaded
+  assert.match(context, /no longer counts \/\.claude\/worktrees\/acme-slice:invoicing-rules\. Reload it/)
+})
