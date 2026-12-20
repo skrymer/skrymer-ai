@@ -565,6 +565,21 @@ test('a method named by its simple class, or a nested class by a dot, is proved 
   for (const { status, stdout } of runs) assert.equal(status, 0, stdout)
 })
 
+test("a parameterised case whose display name differs against the mutant is still the method's red, and a whole nested class named by a dot is found", () => {
+  // Given a parameterised method whose argument displays with an identity hash that differs between runs, and a nested class Gradle reports as Outer$Inner
+  const hashed = displayNameProject({ method: 'acme.CartTest.totals', cases: ['[1] acme.Cart@1b2c3d'], redCases: ['[1] acme.Cart@7f8e9a'], failing: ['[1] acme.Cart@7f8e9a'] })
+  const nested = displayNameProject({ method: 'acme.CartTest.Empty', cases: ['has no total'], classname: 'acme.CartTest$Empty' })
+
+  // When each is proved by the name its filter took
+  const runs = [
+    [hashed, 'acme.CartTest.totals'],
+    [nested, 'acme.CartTest.Empty'],
+  ].map(([dir, name]) => runScript(SCRIPT, dir, ['CR-48', '--file', 'api/src/Cart.kt', '--find', 'a + b', '--replace', 'a - b', '--test', name]))
+
+  // Then both reds are recorded
+  for (const { status, stdout } of runs) assert.equal(status, 0, stdout)
+})
+
 test('a class that fails to start under the mutant is no red for a method found by its class', () => {
   // Given a display-named test whose class fails to initialise under the mutation, so the report holds only the class's own failure
   const dir = displayNameProject({ redCases: ['initializationError'], failing: ['initializationError'] })

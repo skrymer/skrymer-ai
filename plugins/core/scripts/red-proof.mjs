@@ -235,12 +235,6 @@ async function prove(config, projectDir, { label, file, find, replace, test, pin
       if (red.error) throw new Stop(`the run against the mutant could not start (${red.error.message}), so it proves nothing. Log: ${logPath}`)
       if (red.signal) throw new Stop(`the run against the mutant was killed by ${red.signal}, so it proves nothing. Log: ${logPath}`)
       if (red.status === 0) throw new Stop(`"${test}" passes with the mutation applied, so it doesn't pin ${pinned}. Log: ${logPath}`, 'green')
-      // A test found by its class is only a case that ran without the mutation too, so a class that
-      // fails to start under the mutant (Gradle's `initializationError`) is never the method's red.
-      if (stack.name?.byClass && red.cases) {
-        const ran = new Set(green.cases.map(({ name }) => name))
-        red.cases = red.cases.filter(({ name }) => ran.has(name))
-      }
       if (red.cases?.length === 0) {
         throw new Stop(`"${test}" never ran against the mutant: the run failed before it (a compile error or a test file that didn't load), so it proves nothing. Log: ${logPath}`, 'mutation')
       }
@@ -279,6 +273,9 @@ const unescapeXml = (text) => [1, 2].reduce((out) => out.replace(/&(amp|lt|gt|qu
 /** A start or end tag; a quoted attribute may hold `>`. */
 const TAG = /<(\/?)(testsuite|testcase|failure|error|skipped)\b((?:[^>"']|"[^"]*"|'[^']*')*?)(\/?)>/g
 
+/** The case names Gradle reports for a class whose set-up failed rather than for one of its tests. */
+const CLASS_FAILURES = new Set(['initializationError', 'classMethod', 'executionError'])
+
 /**
  * The test cases in the JUnit [files] that [test] names (see `casesIn`): by its name, its class,
  * its class and name together, or its enclosing suites and name, as `--tests CartTest`, a full
@@ -290,7 +287,10 @@ const TAG = /<(\/?)(testsuite|testcase|failure|error|skipped)\b((?:[^>"']|"[^"]*
  * as JUnit displays it, so a @DisplayName or a parameterised method's cases (`[1] 1`) never carry the
  * method, and Gradle 9.1's XML holds it nowhere else. The filter ran that method alone and each run
  * starts from no report, so every case of its class is that method's. The class may be named by its
- * simple name, as the filter takes it, and a nested class by a dot where the report has its `$`.
+ * simple name, as the filter takes it, and a nested class by a dot where the report has its `$`; a
+ * whole nested class named so is its own class's cases. A case standing for the class failing to
+ * start (see `CLASS_FAILURES`) is no case of the method, so a mutant that breaks the class never
+ * stands in for the method's red.
  */
 function casesNamed(test, files, { byClass = false } = {}) {
   const wanted = loose(test)
@@ -299,10 +299,10 @@ function casesNamed(test, files, { byClass = false } = {}) {
   const all = casesIn(files)
   const named = all.filter(({ name, classname, suites }) => [name, classname, `${classname}.${name}`, `${classname} ${name}`, loose([...suites, name].join(' ')), loose([...suites.slice(1), name].join(' '))].some(names))
   if (named.length || !byClass || matcher || !wanted.includes('.')) return named
-  const owner = wanted.slice(0, wanted.lastIndexOf('.')).replaceAll('$', '.')
-  return all.filter(({ classname }) => {
+  const classes = [wanted, wanted.slice(0, wanted.lastIndexOf('.'))].map((name) => name.replaceAll('$', '.'))
+  return all.filter(({ name, classname }) => {
     const dotted = classname.replaceAll('$', '.')
-    return dotted === owner || dotted.endsWith(`.${owner}`)
+    return !CLASS_FAILURES.has(name) && classes.some((owner) => dotted === owner || dotted.endsWith(`.${owner}`))
   })
 }
 
