@@ -177,6 +177,60 @@ test('a skill loaded before the last compaction no longer counts', () => {
   assert.equal(JSON.parse(stdout).hookSpecificOutput.permissionDecision, 'deny')
 })
 
+/** An invocation of [skill] with the Skill tool, and the text Claude Code loaded for it. */
+const invocation = (skill, text, id = `toolu_${skill}`) => [
+  JSON.stringify({ type: 'assistant', message: { role: 'assistant', content: [{ type: 'tool_use', id, name: 'Skill', input: { skill } }] } }),
+  JSON.stringify({ type: 'user', message: { role: 'user', content: [{ type: 'tool_result', tool_use_id: id, content: `Launching skill: ${skill}` }] } }),
+  JSON.stringify({ type: 'user', isMeta: true, sourceToolUseID: id, message: { role: 'user', content: [{ type: 'text', text }] } }),
+]
+
+/** A compaction whose summary is followed by Claude Code re-attaching each of [skills], `{ name, content }`. */
+const compactedWith = (skills) => [
+  JSON.stringify({ type: 'system', subtype: 'compact_boundary' }),
+  JSON.stringify({ type: 'user', isCompactSummary: true, message: { role: 'user', content: 'Summary' } }),
+  JSON.stringify({ type: 'attachment', attachment: { type: 'invoked_skills', skills: skills.map(({ name, content }) => ({ name, path: `plugin:${name}`, content })) } }),
+]
+
+const PLAYBOOK = 'Base directory for this skill: /plugins/kotlin-spring/skills/backend-dev\n\n# Backend\n\nThe five test layers.\n'
+
+test('a skill Claude Code re-attached whole after a compaction still counts', () => {
+  // Given a session that loaded the playbook, then compacted, with the playbook re-attached word for word
+  const project = fixtureProject(kotlinConfig('acme-api'), ['acme-api'])
+  const lines = [...invocation('kotlin-spring:backend-dev', PLAYBOOK), ...compactedWith([{ name: 'kotlin-spring:backend-dev', content: PLAYBOOK }])]
+
+  // When it writes a gated file
+  const result = runHook(project, 'acme-api/src/test/kotlin/com/acme/InvoiceTest.kt', transcript(...lines))
+
+  // Then the write passes silently
+  assert.deepEqual(result, { status: 0, stdout: '' })
+})
+
+test('a skill re-attached cut short, or not re-attached, no longer counts', () => {
+  // Given one session whose re-attached playbook was truncated, and one whose compaction re-attached another skill only
+  const project = fixtureProject(kotlinConfig('acme-api'), ['acme-api'])
+  const truncated = [...invocation('kotlin-spring:backend-dev', PLAYBOOK), ...compactedWith([{ name: 'kotlin-spring:backend-dev', content: `${PLAYBOOK.slice(0, 40)}\n\n[... skill content truncated for compaction]` }])]
+  const dropped = [...invocation('kotlin-spring:backend-dev', PLAYBOOK), ...invocation('core:tdd', 'TDD'), ...compactedWith([{ name: 'core:tdd', content: 'TDD' }])]
+
+  // When each writes a gated file
+  const outputs = [truncated, dropped].map((lines) => runHook(project, 'acme-api/src/test/kotlin/com/acme/InvoiceTest.kt', transcript(...lines)).stdout)
+
+  // Then both are denied
+  for (const stdout of outputs) assert.equal(JSON.parse(stdout).hookSpecificOutput.permissionDecision, 'deny')
+})
+
+test('a skill re-attached whole at two compactions in a row still counts after the second', () => {
+  // Given a session that loaded the playbook and compacted twice, each time re-attaching it whole
+  const project = fixtureProject(kotlinConfig('acme-api'), ['acme-api'])
+  const reattached = compactedWith([{ name: 'kotlin-spring:backend-dev', content: PLAYBOOK }])
+  const lines = [...invocation('kotlin-spring:backend-dev', PLAYBOOK), ...reattached, JSON.stringify({ type: 'assistant', message: { role: 'assistant', content: 'ok' } }), ...reattached]
+
+  // When it writes a gated file
+  const result = runHook(project, 'acme-api/src/test/kotlin/com/acme/InvoiceTest.kt', transcript(...lines))
+
+  // Then the write passes silently
+  assert.deepEqual(result, { status: 0, stdout: '' })
+})
+
 test("a subagent's write is judged by the skills the subagent loaded, not its parent's", () => {
   // Given
   const project = fixtureProject(kotlinConfig('acme-api'), ['acme-api'])

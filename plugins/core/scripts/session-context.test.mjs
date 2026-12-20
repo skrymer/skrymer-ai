@@ -147,7 +147,7 @@ function startFrom(project, source, lines) {
   return runHook(project, JSON.stringify({ hook_event_name: 'SessionStart', source, transcript_path: transcriptPath }))
 }
 
-const RELOAD = /^- After the compaction the skill gate no longer counts .*$/m
+const RELOAD = /^- After the compaction the skill gate counts .*$/m
 
 test('after a compaction, the context names the gated skills loaded before it, and no skill the gate does not require', () => {
   // Given a kotlin-spring project whose session loaded a gated skill, a skill the pack names only for prompts, and an unrelated one, then compacted
@@ -160,7 +160,7 @@ test('after a compaction, the context names the gated skills loaded before it, a
   // Then one line names the gated skill to reload, and neither of the others
   assert.equal(status, 0)
   const context = JSON.parse(stdout).hookSpecificOutput.additionalContext
-  assert.match(context, /^- After the compaction the skill gate no longer counts \/kotlin-spring:backend-dev\. Reload it with the Skill tool before editing a file it gates\.$/m)
+  assert.match(context, /^- After the compaction the skill gate counts \/kotlin-spring:backend-dev only if Claude Code re-attached it whole\. Before editing a file it gates, reload it with the Skill tool if it is missing after the summary or marked truncated\.$/m)
   assert.doesNotMatch(context, /frontend-design|core:tdd/)
 })
 
@@ -176,7 +176,7 @@ test('a compaction whose boundary is not yet in the transcript names the skills 
   const context = JSON.parse(startFrom(project, 'compact', lines).stdout).hookSpecificOutput.additionalContext
 
   // Then both gated skills are named
-  assert.match(context, /no longer counts \/kotlin-spring:backend-dev and \/invoicing-rules\. Reload them with the Skill tool before editing a file they gate\.$/m)
+  assert.match(context, /counts \/kotlin-spring:backend-dev and \/invoicing-rules only where Claude Code re-attached them whole\. Before editing a file they gate, reload with the Skill tool any that is missing after the summary or marked truncated\.$/m)
 })
 
 test('a gated skill loaded only before an earlier compaction is not named', () => {
@@ -244,7 +244,7 @@ test('a skill typed straight after a compaction, with no assistant turn yet, is 
   const context = JSON.parse(startFrom(project, 'compact', lines).stdout).hookSpecificOutput.additionalContext
 
   // Then the typed skill is named
-  assert.match(context, /no longer counts \/kotlin-spring:backend-dev\. Reload it/)
+  assert.match(context, /counts \/kotlin-spring:backend-dev only if/)
 })
 
 test('a project skill loaded as a worktree-scoped copy is named as it was loaded', () => {
@@ -256,5 +256,5 @@ test('a project skill loaded as a worktree-scoped copy is named as it was loaded
   const context = JSON.parse(startFrom(project, 'compact', lines).stdout).hookSpecificOutput.additionalContext
 
   // Then the line names the copy the session loaded
-  assert.match(context, /no longer counts \/\.claude\/worktrees\/acme-slice:invoicing-rules\. Reload it/)
+  assert.match(context, /counts \/\.claude\/worktrees\/acme-slice:invoicing-rules only if/)
 })
