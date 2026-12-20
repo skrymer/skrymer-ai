@@ -62,23 +62,40 @@ Show counts and a one-line summary per issue. Let the maintainer pick.
 
 1. **Gather context.** Read the full issue (body, comments, labels, reporter, dates). Parse any prior triage notes so you don't re-ask resolved questions. Explore the codebase using the project's domain glossaries (`CONTEXT.md` in each listed domain context), respecting ADRs in the area. Read `.out-of-scope/*.md` and surface any prior rejection that resembles this issue.
 
-2. **Recommend.** Tell the maintainer your category and state recommendation with reasoning, plus a brief codebase summary relevant to the issue. Wait for direction.
+2. **Look for a duplicate.** Search the tracker's open and recently closed issues for the same problem, the tracker's way (its reference's search convention), once for each symptom word and each piece of code the report names: a report in other words is still the same problem. What a match means depends on where it stands:
+   - **Open:** a duplicate. Skip to step 6 and recommend closing it as one, carrying anything new it adds (a version, a narrower repro, a second occurrence) onto the original as a comment, so nothing it brought is lost.
+   - **Fixed** (closed as completed, or its fix already in the history on a tracker that records no delivery): a regression, not a duplicate. Triage it as a new issue that links the original.
+   - **Rejected** (`wontfix`, or in `.out-of-scope/`): surface the earlier decision, and take the wontfix path unless the report brings something that changes it.
 
-3. **Reproduce (bugs only).** Before any grilling, attempt reproduction: read the reporter's steps, trace the relevant code, run tests or commands. Report what happened — successful repro with code path, failed repro, or insufficient detail (a strong `needs-info` signal). A confirmed repro makes a much stronger agent brief.
+3. **Verify the claim.** For a bug, attempt reproduction: read the reporter's steps, trace the relevant code, run tests or commands, and report what happened — a successful repro with its code path, a failed repro, or insufficient detail (a strong `needs-info` signal). A confirmed repro makes a much stronger agent brief. For an enhancement, check that the status quo it describes is what the code does. A claim the code contradicts is said so, with the code that contradicts it.
 
-4. **Grill (if needed).** If the issue needs fleshing out, run a `/core:grill-with-docs` session.
+4. **Vet the proposed fix.** A reporter's proposal is input, not the answer. Before taking any of it, ask:
+   - Does a mechanism already exist that the fix should extend, rather than a new one beside it?
+   - Does it fit the ADRs in the area and the project's principles? A proposal that contradicts an ADR needs a new ADR, not a quiet exception.
+   - Does it weaken a gate, a check or a guarantee to make the symptom go away?
+   - Does it treat the cause, or the symptom?
+   - Does it hold for every case the project supports (each platform, configuration or variant), or only the reporter's?
 
-5. **Apply the outcome:**
+   Take, change or reject each part of the proposal, and say why. A rejected part goes in the brief's out of scope, with its reason.
+
+5. **Research the fix.** Before recommending a fix, find the current best practice for it and cite it: the official docs of the tool, library or platform first, then a standard or a recognised authority. A source that contradicts the proposal is reason to change the fix, not to drop the source. Where a fix is purely internal to the project and no outside practice applies, say so plainly, never cite for show.
+
+6. **Recommend.** Tell the maintainer your category and state recommendation with reasoning, a brief codebase summary relevant to the issue, what you take, change and reject from the proposal, and the sources. Wait for direction.
+
+7. **Grill (if needed).** If the issue needs fleshing out, run a `/core:grill-with-docs` session.
+
+8. **Apply the outcome:**
    - `ready-for-agent` — post an agent brief comment ([AGENT-BRIEF.md](AGENT-BRIEF.md)).
    - `ready-for-human` — same structure as an agent brief, but note why it can't be delegated (judgment calls, external access, design decisions, manual testing).
    - `needs-info` — post triage notes (template below).
    - `wontfix` (bug) — polite explanation, then close.
    - `wontfix` (enhancement) — write to `.out-of-scope/`, link to it from a comment, then close ([OUT-OF-SCOPE.md](OUT-OF-SCOPE.md)).
+   - `wontfix` (duplicate) — a comment linking the original, the new details carried to it, then close.
    - `needs-triage` — apply the role. Optional comment if there's partial progress.
 
 ## Quick state override
 
-If the maintainer says "move #42 to ready-for-agent", trust them and apply the role directly. Confirm what you're about to do (role changes, comment, close), then act. Skip grilling. If moving to `ready-for-agent` without a grilling session, ask whether they want to write an agent brief.
+If the maintainer says "move #42 to ready-for-agent", trust them and apply the role directly. Confirm what you're about to do (role changes, comment, close), then act. Skip grilling. If moving to `ready-for-agent` without a grilling session, ask whether they want to write an agent brief. A brief written here still vets the proposed fix and cites its practice first (steps 4 and 5): the override skips the grilling, not the checks.
 
 ## Needs-info template
 

@@ -32,7 +32,11 @@ The agent needs to know when it's done. Every agent brief must have concrete, te
 
 ### Explicit scope boundaries
 
-State what is out of scope. This prevents the agent from gold-plating or making assumptions about adjacent features.
+State what is out of scope. This prevents the agent from gold-plating or making assumptions about adjacent features. A part of the reporter's proposal that triage rejected goes here with its reason, so the agent doesn't build it from the issue body.
+
+### Cited practice
+
+Name the sources the desired behavior follows (official docs first), so the agent builds the practice triage checked rather than one it remembers. When the fix is internal to the project and no outside practice applies, say that instead.
 
 ## Template
 
@@ -63,6 +67,11 @@ Be specific about edge cases and error conditions.
 **Out of scope:**
 - Thing that should NOT be changed or addressed in this issue
 - Adjacent feature that might seem related but is separate
+- A rejected part of the reporter's proposal, and why
+
+**Sources:**
+- [Official doc or standard](https://example.com) — what it says the fix should do
+- Or: internal to the project, no outside practice applies
 ```
 
 ## Examples
@@ -100,6 +109,9 @@ and append "..." to indicate truncation.
 **Out of scope:**
 - Changing the 1024 char limit itself
 - Multi-line description support
+
+**Sources:**
+- Internal to the skill loader, no outside practice applies
 ```
 
 ### Good agent brief (enhancement)
@@ -141,6 +153,9 @@ checked for matches.
 - Automated matching (human confirms the match)
 - Reopening previously rejected features
 - Bug reports (only enhancement rejections go to `.out-of-scope/`)
+
+**Sources:**
+- Internal to the triage workflow, no outside practice applies
 ```
 
 ### Bad agent brief
