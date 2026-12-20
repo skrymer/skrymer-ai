@@ -75,10 +75,18 @@ import {
   forwardUrl,
   isApiCall,
   isShellCall,
+  withStyleNonce,
 } from "./protocol.ts"
 import { COPY, GENERATE, STATUS } from "../preload/apikey-page.ts"
 import { QUIT, RESTART } from "../preload/buttons.ts"
-import { cspFor, guardContents, webPreferences } from "./security.ts"
+import {
+  cspFor,
+  guardContents,
+  spaCsp,
+  styleNonce,
+  webPreferences,
+  withPolicy,
+} from "./security.ts"
 import {
   logDirFrom,
   resolveAotCache,
@@ -152,7 +160,11 @@ function settings(): Settings {
   return resolveAotCache(resolveJar(read, disk), disk)
 }
 
-/** No permission is ever granted, and every response carries its policy. */
+/**
+ * No permission is ever granted, and every response carries one policy: an app:// page keeps the one
+ * serveApp gave it, with its nonce, since webRequest sees protocol.handle's responses too
+ * (https://www.electronjs.org/docs/latest/api/protocol#protocolhandlescheme-handler).
+ */
 function harden(ses: Session) {
   ses.setPermissionRequestHandler((_contents, _permission, callback) =>
     callback(false)
@@ -160,12 +172,11 @@ function harden(ses: Session) {
   ses.setPermissionCheckHandler(() => false)
   ses.webRequest.onHeadersReceived((details, callback) => {
     callback({
-      responseHeaders: {
-        ...details.responseHeaders,
-        "Content-Security-Policy": [
-          cspFor(details.url, current?.devUrl ?? null),
-        ],
-      },
+      responseHeaders: withPolicy(
+        details.responseHeaders,
+        details.url,
+        current?.devUrl ?? null
+      ),
     })
   })
 }
@@ -211,9 +222,21 @@ function serveApp() {
     const file = assetPath(current.frontendDir, request.url, existsSync)
     if (!file) return new Response("Forbidden", { status: 403 })
     try {
-      return new Response(await readFile(file), {
+      const body = await readFile(file)
+      const type = contentType(file)
+      // The SPA's page names a fresh style nonce, which its own policy allows (skrymer-ai ADR 0052).
+      if (type.startsWith("text/html")) {
+        const nonce = styleNonce()
+        return new Response(withStyleNonce(body.toString("utf8"), nonce), {
+          headers: {
+            "Content-Type": type,
+            "Content-Security-Policy": spaCsp(nonce),
+          },
+        })
+      }
+      return new Response(body, {
         headers: {
-          "Content-Type": contentType(file),
+          "Content-Type": type,
           "Content-Security-Policy": cspFor(request.url, null),
         },
       })
@@ -608,10 +631,11 @@ if (!app.requestSingleInstanceLock()) {
 SCAFFOLD_EOF
 cat > desktop/src/main/security.ts <<'SCAFFOLD_EOF'
 import type { WebPreferences } from "electron"
+import { randomBytes } from "node:crypto"
 import { API_KEY_URL } from "./apikey.ts"
 import { FAILURE_URL } from "./failure.ts"
 import { PAGE_CSP } from "./page.ts"
-import { APP_ORIGIN } from "./protocol.ts"
+import { APP_ORIGIN, SCHEME, isApiCall } from "./protocol.ts"
 
 /**
  * The built app's Content Security Policy: its own origin only, for scripts, styles and API calls
@@ -619,6 +643,21 @@ import { APP_ORIGIN } from "./protocol.ts"
  */
 export const CSP =
   "default-src 'self'; connect-src 'self'; img-src 'self' data:; object-src 'none'; base-uri 'none'; frame-ancestors 'none'"
+
+/**
+ * The policy of the SPA's page in the built app, served with [nonce]: the built app's, plus styles
+ * from its own origin and the style elements that carry the page's nonce. Libraries that inject a
+ * style element, Radix among them, read the nonce through get-nonce. Still no inline script, and no
+ * inline style without the nonce (skrymer-ai ADR 0052).
+ */
+export const spaCsp = (nonce: string) =>
+  `${CSP}; style-src 'self' 'nonce-${nonce}'`
+
+/**
+ * A fresh nonce for one served page: 128 random bits in base64, as CSP Level 3 asks
+ * (https://www.w3.org/TR/CSP3/#security-nonces).
+ */
+export const styleNonce = () => randomBytes(16).toString("base64")
 
 /**
  * The policy in dev, for the SPA from Vite's dev server: React's refresh preamble is an inline
@@ -634,6 +673,28 @@ export function cspFor(url: string, devUrl: string | null): string {
   if (url.startsWith(FAILURE_URL) || url.startsWith(API_KEY_URL))
     return PAGE_CSP
   return devUrl ? devCsp(devUrl) : CSP
+}
+
+/**
+ * The [headers] of a response from [url] as it leaves, with exactly one policy. An app:// page or
+ * file keeps the one the protocol handler gave it, which carries the SPA page's nonce. Every other
+ * response gets cspFor's for [devUrl]. Any other policy is dropped, whatever case it was sent in,
+ * since a browser enforces every policy it is given.
+ */
+export function withPolicy(
+  headers: Record<string, string[]> | undefined,
+  url: string,
+  devUrl: string | null
+): Record<string, string[]> {
+  const isPolicy = (name: string) =>
+    name.toLowerCase() === "content-security-policy"
+  const entries = Object.entries(headers ?? {})
+  const served = entries.find(([name]) => isPolicy(name))?.[1]
+  const own = url.startsWith(`${SCHEME}:`) && !isApiCall(url) && served
+  return {
+    ...Object.fromEntries(entries.filter(([name]) => !isPolicy(name))),
+    "Content-Security-Policy": own || [cspFor(url, devUrl)],
+  }
 }
 
 /**
@@ -746,6 +807,22 @@ export function assetPath(
   if (file !== base && !file.startsWith(`${base}${sep}`)) return null
   if (!exists(file) && !extname(file)) return resolve(base, "index.html")
   return file
+}
+
+/**
+ * [html], the SPA's page, with its style [nonce] in a meta element at the top of its head, or after
+ * its doctype when it has no head. It uses the form Vite reads
+ * (https://vite.dev/guide/features.html#content-security-policy-csp). The renderer hands the nonce
+ * to get-nonce, which the libraries that inject a style element read. No script or style element
+ * gets the nonce, so nothing in the page runs by it (skrymer-ai ADR 0052).
+ */
+export function withStyleNonce(html: string, nonce: string): string {
+  const meta = `<meta property="csp-nonce" nonce="${nonce}">`
+  const head = /<head\b[^>]*>/i.exec(html)
+  const at = head
+    ? head.index + head[0].length
+    : (/^\s*<!doctype[^>]*>/i.exec(html)?.[0].length ?? 0)
+  return `${html.slice(0, at)}${meta}${html.slice(at)}`
 }
 
 /** Whether [url], an app:// URL, is an API call the backend answers. */
@@ -1656,7 +1733,10 @@ import {
   devCsp,
   fromApp,
   guardContents,
+  spaCsp,
+  styleNonce,
   webPreferences,
+  withPolicy,
 } from "./security.ts"
 
 describe("the windows", () => {
@@ -1716,6 +1796,32 @@ describe("the content security policy", () => {
   })
 })
 
+describe("the built app's page", () => {
+  it("allows style elements by its own nonce alone, and still no inline script", () => {
+    // Given the policy of a page served with a nonce
+
+    // When it is worked out
+    const policy = spaCsp("bm9uY2U=")
+
+    // Then it is the built app's, with styles from its origin and by the nonce, and nothing unsafe
+    expect(policy.startsWith(`${CSP}; `)).toBe(true)
+    expect(policy).toMatch(/; style-src 'self' 'nonce-bm9uY2U='$/)
+    expect(policy).not.toMatch(/unsafe|script-src/)
+  })
+
+  it("gets a fresh nonce each time, of 128 random bits in base64", () => {
+    // Given two nonces
+
+    // When each is made
+    const [first, second] = [styleNonce(), styleNonce()]
+
+    // Then each is 16 bytes in base64, and they differ
+    expect(Buffer.from(first, "base64")).toHaveLength(16)
+    expect(first).toMatch(/^[A-Za-z0-9+/]{22}==$/)
+    expect(second).not.toBe(first)
+  })
+})
+
 describe("the policy each response carries", () => {
   it("is the failure page's and the API key page's own for each, else dev's in dev, else the built app's", () => {
     // Given the failure page, the API key page in dev, and an SPA page in a built app and in dev
@@ -1734,6 +1840,51 @@ describe("the policy each response carries", () => {
       PAGE_CSP,
       CSP,
       devCsp("http://localhost:5173"),
+    ])
+  })
+})
+
+describe("the headers each response leaves with", () => {
+  it("keep the policy the protocol handler gave an app:// page, its nonce with it, under one name", () => {
+    // Given the SPA's page as the protocol handler served it, with its nonce
+    const served = {
+      "content-type": ["text/html; charset=utf-8"],
+      "content-security-policy": [spaCsp("bm9uY2U=")],
+    }
+
+    // When its headers leave
+    const headers = withPolicy(served, "app://app/", null)
+
+    // Then they carry that one policy, and the rest as they were
+    expect(headers).toEqual({
+      "content-type": ["text/html; charset=utf-8"],
+      "Content-Security-Policy": [spaCsp("bm9uY2U=")],
+    })
+  })
+
+  it("replace any other policy with the one cspFor gives, whatever case it was sent in", () => {
+    // Given an API answer with a policy of its own, the dev server's page with one, and an app:// file with none
+
+    // When each one's headers leave
+    const headers = [
+      withPolicy(
+        { "Content-Security-Policy": ["default-src *"] },
+        "app://app/api/notes",
+        null
+      ),
+      withPolicy(
+        { "CONTENT-SECURITY-POLICY": ["default-src *"] },
+        "http://localhost:5173/",
+        "http://localhost:5173"
+      ),
+      withPolicy({}, "app://app/missing.js", null),
+    ]
+
+    // Then each carries the policy cspFor gives it, and only that one
+    expect(headers).toEqual([
+      { "Content-Security-Policy": [CSP] },
+      { "Content-Security-Policy": [devCsp("http://localhost:5173")] },
+      { "Content-Security-Policy": [CSP] },
     ])
   })
 })
@@ -2048,7 +2199,7 @@ The failure page runs no script. Its preload wires the two buttons to two IPC me
 
 ## The sandbox
 
-Every window is sandboxed, context-isolated, without Node, under a Content Security Policy of its own origin only. On a Linux machine where AppArmor restricts unprivileged user namespaces (Ubuntu 23.10 on) and Electron's `chrome-sandbox` isn't setuid root, Chromium's sandbox can't start, so the scripts pass `--no-sandbox` there, never on CI, whose job lifts the restriction instead.
+Every window is sandboxed, context-isolated, without Node, under a Content Security Policy of its own origin only. The SPA's page also allows a style element carrying the fresh nonce the shell names in it, which `src/main.tsx` hands to get-nonce for Radix and the like to read. On a Linux machine where AppArmor restricts unprivileged user namespaces (Ubuntu 23.10 on) and Electron's `chrome-sandbox` isn't setuid root, Chromium's sandbox can't start, so the scripts pass `--no-sandbox` there, never on CI, whose job lifts the restriction instead.
 SCAFFOLD_EOF
 cat > desktop/src/main/port.ts <<'SCAFFOLD_EOF'
 // The backend's loopback port, as the wizard was answered; DESKTOP_BACKEND_PORT overrides it.

@@ -584,12 +584,13 @@ const SHELL = {
   'desktop/scripts/launch.ts': readFileSync(new URL('./create/scripts/launch.ts', import.meta.url), 'utf8'),
   'frontend/package.json': JSON.stringify({ dependencies: { react: '^19.0.0' } }),
   'frontend/vite.config.ts': 'export default defineConfig({\n  server: { proxy: { "/api/": "http://127.0.0.1:47123" } },\n})\n',
+  'frontend/src/main.tsx': 'import { applyStyleNonce } from "./style-nonce.ts"\nimport App from "./App.tsx"\n\napplyStyleNonce()\n\ncreateRoot(document.getElementById("root")!).render(<App />)\n',
   'backend/build.gradle.kts': 'plugins {\n    id("org.springframework.boot") version "4.0.0"\n}\n',
   'backend/src/main/resources/application.properties': 'spring.application.name=shop\nserver.address=127.0.0.1\nserver.port=47123\nmanagement.endpoints.web.base-path=/api/actuator\n',
 }
 
 /** The files setup's desktop checks speak of. */
-const CHECKED = /^(?:desktop\/|frontend\/vite\.config\.ts$|backend\/src\/main\/resources\/application\.properties$)/
+const CHECKED = /^(?:desktop\/|frontend\/vite\.config\.ts$|frontend\/src\/main\.tsx$|backend\/src\/main\/resources\/application\.properties$)/
 
 /** The desktop steps by hand setup's plan names for a desktop app of [files], each "path: todo", and whether check fails on each. */
 function desktopDrift(files) {
@@ -764,6 +765,53 @@ test('a window\'s hardening weakened, or the CSP letting the renderer call elsew
     "desktop/src/main/index.ts: weakens the windows' hardening: it sets nodeIntegration: true. Restore it: the renderer reaches Electron only through the preload, and the backend only through /api (https://www.electronjs.org/docs/latest/tutorial/security).",
   ])
   assert.ok(reported)
+})
+
+test('an unsafe source in the built app\'s policy or its page\'s is a step by hand, and dev\'s inline allowances are not', () => {
+  // Given 'unsafe-inline' in the built app's script sources, and 'unsafe-eval' in its page's style sources, dev's policy as scaffolded
+  const files = {
+    ...SHELL,
+    'desktop/src/main/security.ts': SHELL['desktop/src/main/security.ts']
+      .replace("connect-src 'self'; img-src", "connect-src 'self'; script-src 'self' 'unsafe-inline'; img-src")
+      .replace("style-src 'self' 'nonce-${nonce}'", "style-src 'self' 'unsafe-eval' 'nonce-${nonce}'"),
+  }
+
+  // When setup plans it, and the shell as scaffolded
+  const [weakened, scaffolded] = [desktopDrift(files), desktopDrift(SHELL)]
+
+  // Then security.ts is named for each unsafe source, and the scaffolded shell, dev's 'unsafe-inline' and all, for none
+  assert.deepEqual(weakened.hand, [
+    "desktop/src/main/security.ts: weakens the windows' hardening: it sets 'unsafe-inline' in the CSP and 'unsafe-eval' in the page's CSP. Restore it: the renderer reaches Electron only through the preload, and the backend only through /api (https://www.electronjs.org/docs/latest/tutorial/security).",
+  ])
+  assert.ok(weakened.reported)
+  assert.deepEqual(scaffolded.hand, [])
+})
+
+test('a frontend that never hands the page\'s style nonce to get-nonce is a step by hand naming the fix', () => {
+  // Given the frontend's main.tsx rendering without applying the nonce
+  const files = { ...SHELL, 'frontend/src/main.tsx': 'import App from "./App.tsx"\n\ncreateRoot(document.getElementById("root")!).render(<App />)\n' }
+
+  // When setup plans it
+  const { hand, reported } = desktopDrift(files)
+
+  // Then main.tsx is named, with what breaks and how to apply the nonce
+  assert.equal(hand.length, 1)
+  assert.match(hand[0], /^frontend\/src\/main\.tsx: never hands the page's style nonce to get-nonce/)
+  assert.match(hand[0], /pnpm add --save-exact get-nonce@1\.0\.1/)
+  assert.match(hand[0], /applyStyleNonce\(\) before createRoot/)
+  assert.match(hand[0], /ADR 0052/)
+  assert.ok(reported)
+})
+
+test('a desktop app\'s frontend is built to hand the page\'s style nonce to get-nonce', () => {
+  // Given the desktop stack's use of the react pack
+  const react = pack.create.uses.find(({ pack: name }) => name === 'react')
+
+  // When the answers it builds the frontend with are worked out
+  const answers = react.with({ port: '47123' })
+
+  // Then they ask for the style nonce
+  assert.equal(answers.styleNonce, true)
 })
 
 test('every starter file under create/ is written into the shell', () => {

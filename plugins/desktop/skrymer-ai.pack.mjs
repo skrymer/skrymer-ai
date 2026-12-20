@@ -362,23 +362,52 @@ const HARDENING = [
 /** What turns the hardening off, wherever the main process sets it. */
 const WEAKENING = [/\bcontextIsolation:\s*false\b/, /\bsandbox:\s*false\b/, /\bnodeIntegration(?:InWorker|InSubFrames)?:\s*true\b/, /\bwebSecurity:\s*false\b/, /\ballowRunningInsecureContent:\s*true\b/, /\bwebviewTag:\s*true\b/]
 
+/**
+ * The built app's policies in security.ts, by what a step calls each, and how each is read: the
+ * app's own and its page's, which allows style elements by the page's nonce (skrymer-ai ADR 0052).
+ * Dev's is left out, whose inline allowances are Vite's.
+ */
+const POLICIES = [
+  ['the CSP', /export const CSP =\s*(["`])([^"`]*)\1/],
+  ["the page's CSP", /export const spaCsp =[^`]*(`)([^`]*)`/],
+]
+
+/** Each unsafe source a built app's policy in security.ts [text] allows, as "'unsafe-inline' in the CSP". */
+const unsafeSources = (text) => POLICIES.flatMap(([name, policy]) => [...new Set((policy.exec(text)?.[2] ?? '').match(/'unsafe-[a-z-]+'/g) ?? [])].map((source) => `${source} in ${name}`))
+
 const listed = (items) => (items.length > 1 ? `${items.slice(0, -1).join(', ')} and ${items.at(-1)}` : items[0])
 
 /**
  * A step by hand for each of the shell's main-process files that weakens the windows' hardening:
- * security.ts lacking a setting the checklist asks for, or either file turning one off. The
- * scaffold's own tests check the same, but a test is edited as easily as the code it checks.
+ * security.ts lacking a setting the checklist asks for or letting a built app's policy allow an
+ * unsafe source, or either file turning one off. The scaffold's own tests check the same, but a test
+ * is edited as easily as the code it checks.
  */
 function hardeningSteps(read) {
   return ['src/main/security.ts', 'src/main/index.ts'].flatMap((path) => {
     const text = read(path)
     if (text === null) return []
     const lacks = path.endsWith('security.ts') ? HARDENING.filter(([, kept]) => !kept.test(text)).map(([name]) => name) : []
-    const sets = WEAKENING.map((weak) => weak.exec(text)?.[0].replace(/:\s*/, ': ')).filter(Boolean)
+    const sets = [...WEAKENING.map((weak) => weak.exec(text)?.[0].replace(/:\s*/, ': ')).filter(Boolean), ...(path.endsWith('security.ts') ? unsafeSources(text) : [])]
     if (!lacks.length && !sets.length) return []
     const what = [lacks.length ? `lacks ${listed(lacks)}` : '', sets.length ? `sets ${listed(sets)}` : ''].filter(Boolean).join(', and ')
     return [{ path, todo: `weakens the windows' hardening: it ${what}. Restore it: the renderer reaches Electron only through the preload, and the backend only through /api (https://www.electronjs.org/docs/latest/tutorial/security).` }]
   })
+}
+
+/** The SPA's entry, from the shell's root, and the get-nonce the react pack installs beside it. */
+const SPA_ENTRY = '../frontend/src/main.tsx'
+const GET_NONCE = 'get-nonce@1.0.1'
+
+/**
+ * A step by hand for an SPA whose entry never hands the page's style nonce to get-nonce. The shell's
+ * policy allows an injected style element only with that nonce (skrymer-ai ADR 0052), so the styles
+ * Radix and the like inject are blocked in the built app, though never in dev.
+ */
+function styleNonceSteps(read) {
+  const entry = read(SPA_ENTRY)
+  if (entry === null || /\b(?:applyStyleNonce|setNonce)\(/.test(entry)) return []
+  return [{ path: SPA_ENTRY, todo: `never hands the page's style nonce to get-nonce, so the built app blocks every style element Radix and the like inject: the shell's policy allows one only with the nonce it names in the page (skrymer-ai ADR 0052). Run \`pnpm add --save-exact ${GET_NONCE}\` in the frontend, add the react pack's create/src/style-nonce.ts and its test, and call applyStyleNonce() before createRoot.` }]
 }
 
 /** The installed pack's create/ folder, whose starter files an existing shell may take. */
@@ -499,8 +528,9 @@ export default {
     ],
     uses: [
       // Its proxy adds the dev token, and names the backend's own host, which the backend checks. Its API
-      // client generates from the OpenAPI document the backend commits beside it (ADR 0040).
-      { pack: 'react', dir: 'frontend', with: ({ port }) => ({ api: { host: '127.0.0.1', port: Number(port), headers: { Authorization: `Bearer ${DEV_UI_TOKEN}` }, document: BACKEND_DOCUMENT } }) },
+      // client generates from the OpenAPI document the backend commits beside it (ADR 0040). It hands the
+      // page's style nonce, which the shell names, to get-nonce before it renders (ADR 0052).
+      { pack: 'react', dir: 'frontend', with: ({ port }) => ({ api: { host: '127.0.0.1', port: Number(port), headers: { Authorization: `Bearer ${DEV_UI_TOKEN}` }, document: BACKEND_DOCUMENT }, styleNonce: true }) },
       {
         pack: 'kotlin-spring',
         dir: 'backend',
@@ -566,7 +596,7 @@ export default {
   // What drifts silently in a desktop app, named by hand and reported by check: the port the three
   // roots must share, the backend's loopback binding and health path, the windows' hardening, and the
   // launch contract verify starts the app through.
-  hand: ({ read }) => [...portSteps(read), ...backendSteps(read), ...hardeningSteps(read), ...launchSteps(read)],
+  hand: ({ read }) => [...portSteps(read), ...backendSteps(read), ...hardeningSteps(read), ...styleNonceSteps(read), ...launchSteps(read)],
   lsp: [{ plugin: 'typescript-lsp@claude-plugins-official', command: 'typescript-language-server', install: 'npm install -g typescript-language-server typescript' }],
   toolchain: 'node',
   // The shell links its bundled runtime from Temurin 25, and runs the backend's jar on it unpackaged.

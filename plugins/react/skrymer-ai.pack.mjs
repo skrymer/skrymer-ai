@@ -90,7 +90,7 @@ export default {
     withBackend: 'the app calls the backend at /api/, proxied by Vite in dev and nginx in compose',
     // 11 is the first pnpm to switch itself to a devEngines pin (https://pnpm.io/settings/cli), so any 11 or newer runs the scaffold on the pinned major.
     needs: [{ command: 'pnpm', install: `mise use -g pnpm@${PNPM_MAJOR}, or see https://pnpm.io/installation`, version: { args: ['--version'], pattern: /^(\d+)\.(\d+)/, minimum: '11.0' } }],
-    steps: ({ name, api }) => createSteps(name, api),
+    steps: ({ name, api, styleNonce }) => createSteps(name, api, styleNonce),
     // Beside a backend that commits an OpenAPI document, the client generates once setup has applied,
     // when the backend's own settled step has written the document (ADR 0040).
     // Last, the whole root is formatted with its own Prettier config, as Nx's generators end with
@@ -102,7 +102,7 @@ export default {
     settled: ({ api }) => [...(api?.document ? [{ name: 'Generate the API client from the OpenAPI document', run: ['pnpm', GENERATE_SCRIPT] }] : []), { name: 'Format the frontend with its own Prettier config', run: [...prettier, '.'] }],
     // Every exact version the scaffold installs, by registry, for the weekly check for new majors (#46).
     get pins() {
-      return { npm: { shadcn: SHADCN_VERSION, ...CREATE_VERSIONS, ...HEY_API_VERSIONS, typescript: TYPESCRIPT_VERSION } }
+      return { npm: { shadcn: SHADCN_VERSION, ...CREATE_VERSIONS, ...HEY_API_VERSIONS, typescript: TYPESCRIPT_VERSION, 'get-nonce': GET_NONCE_VERSION } }
     },
   },
   container: {
@@ -219,7 +219,7 @@ export default {
   // it to on an agent's first edit. A getter, as for openapiClient.
   get starters() {
     return {
-      files: [...new Set([...CREATE_FILES, ...API_STARTERS, ...STACK_STARTERS, HEY_API_CONFIG])],
+      files: [...new Set([...CREATE_FILES, ...API_STARTERS, ...STACK_STARTERS, HEY_API_CONFIG, ...STYLE_NONCE_FILES])],
       // No warning either: --fix applies a fixable one, and the configs it doesn't cover, such as JSON, are ignored.
       check: [['pnpm', 'exec', 'eslint', '--max-warnings', '0', '--no-warn-ignored']],
     }
@@ -1029,12 +1029,20 @@ export function withQueryClient(text) {
 
 const pinned = (...names) => names.map((name) => `${name}@${CREATE_VERSIONS[name]}`)
 
+/** get-nonce, which Radix's react-style-singleton reads the nonce of the style elements it injects from. */
+const GET_NONCE_VERSION = '1.0.1'
+
+/** The starter module that hands the page's style nonce to get-nonce, and its test. */
+const STYLE_NONCE_FILES = ['src/style-nonce.ts', 'src/style-nonce.test.ts']
+
 /**
  * The steps that scaffold the React SPA [name] in an empty root, its dev server proxying `/api/`
  * to [api] (`{ host?, port, document? }`), the backend run locally, when it is built beside one,
  * and Hey API set up to generate the client from the backend's OpenAPI `document` when it commits one.
+ * With [styleNonce], as a desktop shell serves it, the app hands the page's style nonce to get-nonce
+ * before it renders (skrymer-ai ADR 0052).
  */
-function createSteps(name, api) {
+function createSteps(name, api, styleNonce = false) {
   return [
     {
       name: 'Scaffold the app with shadcn',
@@ -1066,7 +1074,28 @@ function createSteps(name, api) {
     // Only a root at the project's top holds them: a frontend beside a backend sits in a folder of its own.
     ...(api ? [] : [{ name: 'Leave the workflow’s own files out of Prettier', edit: '.prettierignore', change: withWorkflowFormatIgnored, absent: '' }]),
     ...(api?.document ? apiClientCreateSteps(api.document) : []),
+    ...(styleNonce ? styleNonceCreateSteps() : []),
   ]
+}
+
+/** The steps that hand the page's style nonce to get-nonce before the app renders: the package, the module and its test, and the call in main.tsx. */
+function styleNonceCreateSteps() {
+  return [
+    { name: 'Install get-nonce, which Radix reads its style elements’ nonce from', run: ['pnpm', 'add', '--save-exact', `get-nonce@${GET_NONCE_VERSION}`] },
+    ...STYLE_NONCE_FILES.map((path) => ({ name: `Write ${path}`, write: path, content: () => starter(path) })),
+    { name: 'Hand the page’s style nonce to get-nonce before the app renders', edit: 'src/main.tsx', change: withStyleNonceApplied },
+  ]
+}
+
+/**
+ * [text], shadcn's main.tsx, calling applyStyleNonce before createRoot, so the style elements Radix
+ * injects from the first render carry the nonce the desktop shell's policy allows (skrymer-ai ADR 0052).
+ */
+export function withStyleNonceApplied(text) {
+  if (text.includes('applyStyleNonce()')) return text
+  const render = /^createRoot\(/m
+  if (!render.test(text)) throw new Error('src/main.tsx does not render through createRoot, to hand the page\'s style nonce to get-nonce before it; shadcn reshaped its main.tsx')
+  return `import { applyStyleNonce } from "./style-nonce.ts"\n${text}`.replace(render, 'applyStyleNonce()\n\n$&')
 }
 
 /** The class on <html> that turns transitions off while the theme changes. */

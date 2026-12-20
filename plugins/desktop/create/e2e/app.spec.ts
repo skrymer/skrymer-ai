@@ -135,6 +135,31 @@ function cspViolations(app: ElectronApplication): string[] {
   return seen
 }
 
+/**
+ * What the SPA's page in [page] does with two injected style elements, as Radix and other libraries
+ * inject one: the page's nonce, and whether the element carrying it applied and the bare one did.
+ */
+const injectedStyles = (page: Page) =>
+  page.evaluate(() => {
+    const nonce =
+      document.querySelector<HTMLMetaElement>('meta[property="csp-nonce"]')
+        ?.nonce ?? ""
+    const inject = (rule: string, withNonce: boolean) => {
+      const style = document.createElement("style")
+      if (withNonce) style.setAttribute("nonce", nonce)
+      style.textContent = rule
+      document.head.append(style)
+    }
+    inject("#root { --with-nonce: applied }", true)
+    inject("#root { --bare: applied }", false)
+    const root = getComputedStyle(document.getElementById("root")!)
+    return {
+      nonce,
+      withNonce: root.getPropertyValue("--with-nonce").trim(),
+      bare: root.getPropertyValue("--bare").trim(),
+    }
+  })
+
 /** The failure window, once it shows. */
 const failureWindow = (app: ElectronApplication) =>
   windowAt(app, "app://failure/")
@@ -208,6 +233,34 @@ test("the app starts its backend behind a splash, talks to it through app://, an
 
   // Then no Java process is left running
   await expect.poll(() => alive(pid!), { timeout: 20_000 }).toBe(false)
+})
+
+test("the SPA's page lets an injected style element carrying its nonce apply, and no other, with a fresh nonce each load", async ({
+  app,
+}) => {
+  // Given the app launched, its main window showing the SPA
+  const violations = cspViolations(app)
+  const page = await mainWindow(app)
+  await expect(page.locator("#root")).not.toBeEmpty()
+
+  // When a style element carrying the page's nonce is injected, as Radix injects its own, and a bare one
+  const first = await injectedStyles(page)
+
+  // Then the page names a nonce, the element carrying it applies, and the bare one is blocked, the one violation
+  expect(first.nonce).toMatch(/^[A-Za-z0-9+/]{22}==$/)
+  expect(first.withNonce).toBe("applied")
+  expect(first.bare).toBe("")
+  await expect.poll(() => violations.length).toBe(1)
+  expect(violations[0]).toMatch(/style-src 'self' 'nonce-/)
+
+  // When the page loads again
+  await page.reload()
+  await expect(page.locator("#root")).not.toBeEmpty()
+  const second = await injectedStyles(page)
+
+  // Then it names another nonce, which its policy allows in turn
+  expect(second.nonce).not.toBe(first.nonce)
+  expect(second.withNonce).toBe("applied")
 })
 
 withHeldPort(

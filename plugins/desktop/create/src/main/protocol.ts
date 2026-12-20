@@ -30,6 +30,22 @@ export function assetPath(
   return file
 }
 
+/**
+ * [html], the SPA's page, with its style [nonce] in a meta element at the top of its head, or after
+ * its doctype when it has no head. It uses the form Vite reads
+ * (https://vite.dev/guide/features.html#content-security-policy-csp). The renderer hands the nonce
+ * to get-nonce, which the libraries that inject a style element read. No script or style element
+ * gets the nonce, so nothing in the page runs by it (skrymer-ai ADR 0052).
+ */
+export function withStyleNonce(html: string, nonce: string): string {
+  const meta = `<meta property="csp-nonce" nonce="${nonce}">`
+  const head = /<head\b[^>]*>/i.exec(html)
+  const at = head
+    ? head.index + head[0].length
+    : (/^\s*<!doctype[^>]*>/i.exec(html)?.[0].length ?? 0)
+  return `${html.slice(0, at)}${meta}${html.slice(at)}`
+}
+
 /** Whether [url], an app:// URL, is an API call the backend answers. */
 export const isApiCall = (url: string) =>
   /^\/api(?:\/|$)/.test(new URL(url).pathname)

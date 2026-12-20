@@ -6,6 +6,7 @@ import {
   forwardUrl,
   isApiCall,
   isShellCall,
+  withStyleNonce,
 } from "./protocol.ts"
 
 const files = new Set(["/app/dist/index.html", "/app/dist/assets/index-abc.js"])
@@ -151,5 +152,37 @@ describe("a forwarded API call", () => {
       false,
       false,
     ])
+  })
+})
+
+describe("the SPA's page", () => {
+  it("names its nonce in a meta element at the top of the head, where the renderer reads it", () => {
+    // Given the SPA's built index, its head with attributes
+
+    // When it is served with a nonce
+    const html = withStyleNonce(
+      '<!doctype html>\n<html lang="en">\n  <head data-x="1">\n    <meta charset="UTF-8" />\n  </head>\n</html>\n',
+      "bm9uY2U="
+    )
+
+    // Then the meta is the head's first child, and nothing else changed
+    expect(html).toBe(
+      '<!doctype html>\n<html lang="en">\n  <head data-x="1"><meta property="csp-nonce" nonce="bm9uY2U=">\n    <meta charset="UTF-8" />\n  </head>\n</html>\n'
+    )
+  })
+
+  it("gets it after the doctype when it has no head, and never gives it to a script or style element", () => {
+    // Given an index with no head, with a script and a style
+
+    // When it is served with a nonce
+    const html = withStyleNonce(
+      "<!DOCTYPE html><script src=/a.js></script><style>p{}</style>",
+      "bm9uY2U="
+    )
+
+    // Then the meta follows the doctype, and the script and style get no nonce
+    expect(html).toBe(
+      '<!DOCTYPE html><meta property="csp-nonce" nonce="bm9uY2U="><script src=/a.js></script><style>p{}</style>'
+    )
   })
 })
