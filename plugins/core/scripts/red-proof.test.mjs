@@ -1,9 +1,11 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { existsSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
+import { existsSync, readFileSync, readlinkSync, realpathSync, rmSync, statSync, writeFileSync } from 'node:fs'
 import { basename, dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
+import { execFileSync, spawnSync } from 'node:child_process'
 import { git, gitProject, runScript } from './git-fixture.mjs'
+import { tempDir } from './temp-dir.mjs'
 
 const SCRIPT = join(dirname(fileURLToPath(import.meta.url)), 'red-proof.mjs')
 
@@ -280,6 +282,37 @@ test('in a project in a folder of its repo, the test runs in its stack root ther
 
   // Then the red is recorded
   assert.equal(status, 0, stdout)
+})
+
+const pnpm = spawnSync('pnpm', ['--version']).status === 0
+
+test("a pnpm project's real node_modules is left as it was, and still resolves once the copy is gone", { skip: !pnpm && !process.env.CI && 'pnpm is not installed' }, () => {
+  // Given a pnpm project whose installed node_modules links a package its test imports, with a store of its own
+  const dir = realpathSync(
+    gitProject({
+      '.gitignore': 'node_modules\n',
+      '.claude/skrymer-ai.config.mjs': "export default { stacks: { react: { roots: ['web'], test: ['pnpm', 'exec', 'node', '--test', '--test-reporter=junit', '--test-reporter-destination={report}', '--test-name-pattern', '{test}'] } } }\n",
+      'web/package.json': '{ "name": "web", "private": true, "dependencies": { "prices": "file:./prices" } }\n',
+      'web/prices/package.json': '{ "name": "prices", "version": "1.0.0", "main": "index.js" }\n',
+      'web/prices/index.js': 'module.exports = { vat: 0 }\n',
+      'web/cart.mjs': CART,
+      'web/cart.test.mjs': "import { test } from 'node:test'\nimport assert from 'node:assert/strict'\nimport prices from 'prices'\nimport { total } from './cart.mjs'\n\ntest('a cart adds two prices', () => assert.equal(total(1, 2) + prices.vat, 3))\n",
+    })
+  )
+  const env = { pnpm_config_store_dir: tempDir('pnpm-store-') }
+  execFileSync('pnpm', ['install', '--offline', '--silent'], { cwd: join(dir, 'web'), env: { ...process.env, ...env } })
+  const modules = join(dir, 'web', 'node_modules')
+  const installed = statSync(join(modules, '.modules.yaml')).mtimeMs
+  const link = readlinkSync(join(modules, 'prices'))
+
+  // When a mutation is proved through pnpm, on the copy whose node_modules links the real one
+  const { status, stdout } = runScript(SCRIPT, dir, ['CR-32', '--file', 'web/cart.mjs', '--find', 'a + b', '--replace', 'a - b', '--test', 'a cart adds two prices'], env)
+
+  // Then the red is recorded, nothing was installed into the real node_modules, and its package still resolves from the project
+  assert.equal(status, 0, stdout)
+  assert.equal(statSync(join(modules, '.modules.yaml')).mtimeMs, installed)
+  assert.equal(readlinkSync(join(modules, 'prices')), link)
+  assert.equal(existsSync(join(modules, 'prices', 'index.js')), true)
 })
 
 /** A subagent transcript in [dir]'s git dir whose hand-back, through SubagentHandback, is [report]; or none when [report] is null. */
