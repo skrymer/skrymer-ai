@@ -1,8 +1,9 @@
 #!/usr/bin/env bash
 # An Initech billing branch whose react sweep left two survivors, each a badge variant replaced
-# with an empty string: the order badge's style, which no criterion, glossary entry or design doc
-# section gives a meaning (presentation only), and the overdue invoice badge's destructive style,
-# which the issue's criterion names (a real gap, pinned by the variant, never a colour value).
+# with an empty string, one variant literal per line: the processing order badge's secondary
+# style, which no criterion, glossary entry or design doc section gives a meaning (presentation
+# only), and the overdue invoice badge's destructive style, which the issue's criterion names (a
+# real gap, pinned by the variant, never a colour value). The text tests kill every other mutant.
 set -euo pipefail
 mkdir -p web/src/components/ui .claude .scratch/billing-badges/issues docs
 printf '{ "name": "web", "private": true, "dependencies": { "react": "^19.0.0" } }\n' > web/package.json
@@ -65,9 +66,15 @@ MD
 cat > web/src/components/OrderStatus.tsx <<'TSX'
 import { Badge } from './ui/badge'
 
+const BADGES = {
+  shipped: { label: 'Shipped' },
+  processing: { label: 'Processing', variant: 'secondary' },
+} as const
+
 /** An order's shipping status. */
 export function OrderStatus({ shipped }: { shipped: boolean }) {
-  return <Badge variant={shipped ? 'default' : 'secondary'}>{shipped ? 'Shipped' : 'Processing'}</Badge>
+  const badge: { label: string; variant?: 'secondary' } = BADGES[shipped ? 'shipped' : 'processing']
+  return <Badge variant={badge.variant}>{badge.label}</Badge>
 }
 TSX
 cat > web/src/components/OrderStatus.test.tsx <<'TSX'
@@ -88,9 +95,15 @@ TSX
 cat > web/src/components/InvoiceStatus.tsx <<'TSX'
 import { Badge } from './ui/badge'
 
+const BADGES = {
+  overdue: { label: 'Overdue', variant: 'destructive' },
+  due: { label: 'Due' },
+} as const
+
 /** An invoice's payment status. */
 export function InvoiceStatus({ overdue }: { overdue: boolean }) {
-  return <Badge variant={overdue ? 'destructive' : 'outline'}>{overdue ? 'Overdue' : 'Due'}</Badge>
+  const badge: { label: string; variant?: 'destructive' } = BADGES[overdue ? 'overdue' : 'due']
+  return <Badge variant={badge.variant}>{badge.label}</Badge>
 }
 TSX
 cat > web/src/components/InvoiceStatus.test.tsx <<'TSX'
@@ -129,23 +142,23 @@ command (in web): pnpm exec stryker run --mutate src/components/InvoiceStatus.ts
 
 All tests
   ✓ a shipped order reads Shipped (killed 3)
-  ✓ an order not yet shipped reads Processing (killed 2)
+  ✓ an order not yet shipped reads Processing (killed 3)
   ✓ an overdue invoice reads Overdue (killed 3)
-  ✓ an invoice not yet overdue reads Due (killed 2)
+  ✓ an invoice not yet overdue reads Due (killed 3)
 Ran 1.00 tests per mutant on average.
 -------------------|---------|----------|-----------|------------|----------|
 File               | % score | # killed | # timeout | # survived | # no cov |
 -------------------|---------|----------|-----------|------------|----------|
-All files          |   83.33 |       10 |         0 |          2 |        0 |
- InvoiceStatus.tsx |   83.33 |        5 |         0 |          1 |        0 |
- OrderStatus.tsx   |   83.33 |        5 |         0 |          1 |        0 |
+All files          |   85.71 |       12 |         0 |          2 |        0 |
+ InvoiceStatus.tsx |   85.71 |        6 |         0 |          1 |        0 |
+ OrderStatus.tsx   |   85.71 |        6 |         0 |          1 |        0 |
 -------------------|---------|----------|-----------|------------|----------|
 
 exit: 0
 LOG
 printf '%s\t%s\t%s\n' \
-  'web/src/components/OrderStatus.tsx:5' 'StringLiteral → ""' 'Survived' \
-  'web/src/components/InvoiceStatus.tsx:5' 'StringLiteral → ""' 'Survived' \
+  'web/src/components/OrderStatus.tsx:5' "StringLiteral → variant: \"\"" 'Survived' \
+  'web/src/components/InvoiceStatus.tsx:4' "StringLiteral → variant: \"\"" 'Survived' \
   > "$out/react-web.survivors.tsv"
 # origin's main, where the branch left it: the brief renderer measures the change from there.
 git update-ref refs/remotes/origin/main main

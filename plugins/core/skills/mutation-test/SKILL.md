@@ -61,7 +61,7 @@ process structure.
    node <base>/../../scripts/brief.mjs mutant-triager --label <stack> --commit <the HEAD its log records> \
      --slot survivors=<path> --slot report=<path> --slot log=<path> --slot notes=<path> \
      --slot standing=<the project's known-survivors file | none> \
-     --slot issue=<how to read the issue: gh issue view <n> --comments, the local issue file, or none>
+     --slot "issue=<gh issue view N --comments | the local issue file | none>"
    ```
 
    The label is the stack as its survivors file is named (`react-web` for
@@ -72,8 +72,10 @@ process structure.
 
    One triager per stack, each with its own survivors file. A stack with no survivors needs
    none. The five verdicts, their rules of evidence and the row format are in its definition. The
-   issue is what a styling survivor is judged by: its acceptance criteria, with the domain rules
-   and the design doc, decide whether the styling means anything.
+   issue is the one the change delivers, as the sign-off or the user names it or the branch name
+   carries it. It takes `none` only when there is no issue at all, because its acceptance
+   criteria, with the domain rules and the design doc, decide whether a styling survivor means
+   anything.
 
    Done when: every triager has returned, with one row per line of its survivors file. A missing
    or extra row, or an UNSURE, goes back to it with what to settle.

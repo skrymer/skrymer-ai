@@ -42,9 +42,13 @@ one verdict:
 - **Presentation only.** The mutant's only effect is visual styling (a class, a variant, a
   colour, a size or spacing token), with nothing else changed: no text, accessible name, role,
   state, order or behaviour. And nothing gives that styling meaning: no acceptance criterion of
-  the issue, no domain rule (the glossary in `CONTEXT.md`, an ADR) and no section of the
-  project's design doc names what it shows. Cite each place you looked, the issue included, and
-  quote what it says about the element or that it says nothing. The verdict needs that search:
+  the issue, no domain rule and no section of the project's design doc names what it shows. The
+  domain rules are the `CONTEXT.md` glossary and the `docs/adr/` of each context the file belongs
+  to, and the root's (`CONTEXT-MAP.md` names the contexts when there are several). Find the
+  design doc wherever the project keeps it (a `DESIGN.md`, a design or style-guide doc under
+  `docs/`, the doc the frontend playbook's theme mirrors), and say where you searched if there is
+  none. Cite each place you looked, the issue included, and quote what it says about the element
+  or that it says nothing. The verdict needs that search:
   "it's only a colour" is not evidence. Where any of them gives the styling a meaning (an overdue
   invoice marked as destructive, a status the design doc colours by role), it is a real gap. Say
   what the missing test pins: the distinction, the design role the element takes in each state
