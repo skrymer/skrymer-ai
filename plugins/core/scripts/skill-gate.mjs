@@ -13,49 +13,9 @@ import { basename, dirname, isAbsolute, join, relative } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { denyAs, loadConfigFor, requiredSkills } from './config.mjs'
 import { gated, hookInput } from './events.mjs'
+import { isLoaded, loadedSkills } from './loaded-skills.mjs'
 
 const PLUGIN_ROOT = join(dirname(fileURLToPath(import.meta.url)), '..')
-
-/** The skills the session has loaded since its last compaction, through the Skill tool or a typed slash command. */
-function loadedSkills(transcriptText) {
-  const loaded = new Set()
-  for (const line of transcriptText.split('\n')) {
-    let entry
-    try {
-      entry = JSON.parse(line)
-    } catch {
-      continue
-    }
-    if (isCompaction(entry)) loaded.clear()
-    const content = entry?.message?.content
-    if (typeof content === 'string') {
-      const typed = content.match(/<command-name>\/([^<\s]+)<\/command-name>/)
-      if (typed) loaded.add(typed[1])
-    }
-    if (!Array.isArray(content)) continue
-    for (const part of content) {
-      if (part?.type === 'tool_use' && part.name === 'Skill' && typeof part.input?.skill === 'string') {
-        loaded.add(part.input.skill)
-      }
-    }
-  }
-  return loaded
-}
-
-/** A compaction clears the loaded skills, because its summary does not carry a skill's text forward. */
-function isCompaction(entry) {
-  return entry?.isCompactSummary === true || (entry?.type === 'system' && entry?.subtype === 'compact_boundary')
-}
-
-/**
- * A plugin skill (`plugin:name`) counts only under its own namespace; a project skill also
- * counts as a worktree-scoped copy (`<path>:name`), whose scope is a path, unlike a plugin's.
- */
-function isLoaded(skill, loaded) {
-  if (skill.includes(':')) return loaded.has(skill)
-  return [...loaded].some((name) => name === skill || (name.endsWith(`:${skill}`) && name.includes('/')))
-}
-
 
 /**
  * The transcript of whoever is writing. A subagent's hook is handed its parent's
