@@ -1,4 +1,0 @@
-schema_version: "1.1"
-name: desktop-dev-seeds-an-e2e-test-through-the-api
-context:
-  scaffold_script: scaffold.sh

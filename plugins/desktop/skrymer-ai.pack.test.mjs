@@ -1113,3 +1113,66 @@ test('the eval copies\' check refuses a shell named for another app, and a file 
   assert.deepEqual(ownShell, [])
   assert.match(printedDrift.join('\n'), /backend\/src\/main\/kotlin\/com\/initech\/desk\/localapi\/Caller\.kt is written other than by a heredoc/)
 })
+
+/** The skills the fragment's file rules require for [path] under a desktop root at desktop/, anchored there as the config anchors them. */
+const skillsFor = (path) => [...new Set(imported.skills.files.filter((rule) => new RegExp(`^desktop/(?:${rule.path.source})`).test(`desktop/${path}`)).flatMap((rule) => rule.skills))].sort()
+
+/** Whether a prompt rule asking for [skill] fires on [words]. */
+const asks = (skill, words) => imported.skills.prompts.some((rule) => rule.skills.includes(skill) && rule.pattern.test(words))
+
+test('a shell file requires only the desktop skills whose rules govern it', () => {
+  // Given the shell's files: plain main-process and preload code, a packaging script, an e2e test and its fixtures, and the files the local API's and the data's rules govern
+  const files = {
+    'src/main/windows.ts': ['desktop:desktop-dev'],
+    'src/preload/desktop.ts': ['desktop:desktop-dev'],
+    'e2e/notes.spec.ts': ['desktop:desktop-e2e'],
+    'e2e/support/app.ts': ['desktop:desktop-e2e'],
+    'scripts/runtime.ts': ['desktop:desktop-dev'],
+    'src/main/apikey.ts': ['desktop:desktop-dev', 'desktop:desktop-local-api'],
+    'src/main/protocol.test.ts': ['desktop:desktop-dev', 'desktop:desktop-local-api'],
+    'src/preload/apikey-page.ts': ['desktop:desktop-dev', 'desktop:desktop-local-api'],
+    'e2e/support/mcp.ts': ['desktop:desktop-e2e', 'desktop:desktop-local-api'],
+    'src/main/backup.ts': ['desktop:desktop-data', 'desktop:desktop-dev'],
+    'src/main/backend.ts': ['desktop:desktop-data', 'desktop:desktop-dev', 'desktop:desktop-local-api'],
+  }
+
+  // When the rules are read for each
+  const required = Object.fromEntries(Object.keys(files).map((path) => [path, skillsFor(path)]))
+
+  // Then each requires exactly its skills, and the root's config and README none
+  assert.deepEqual(required, files)
+  assert.deepEqual(skillsFor('electron.vite.config.ts'), [])
+  assert.deepEqual(skillsFor('README.md'), [])
+})
+
+test('a prompt about the local API asks for desktop-local-api, and one about a native dialog does not', () => {
+  // Given prompts about a script calling the app, an MCP tool, a refused test and the shell's token, and one about a dialog
+  // When the prompt rules are matched
+  // Then only the local API's fire
+  assert.ok(asks('desktop:desktop-local-api', 'let a script call the API with an API key'))
+  assert.ok(asks('desktop:desktop-local-api', 'add an MCP tool that lists the orders'))
+  assert.ok(asks('desktop:desktop-local-api', 'my controller test gets a 421'))
+  assert.ok(asks('desktop:desktop-local-api', 'should Vite add the shell token?'))
+  assert.ok(!asks('desktop:desktop-local-api', 'add a native dialog to choose the export folder'))
+})
+
+test('a prompt about backups or the embedded PostgreSQL asks for desktop-data, and one about restoring a layout does not', () => {
+  // Given prompts about a backup, a restore, pg_dump and the PostgreSQL version, and one using "restore" of no data
+  // When the prompt rules are matched
+  // Then the data ones fire, and the layout one doesn't
+  assert.ok(asks('desktop:desktop-data', 'back up the data every night'))
+  assert.ok(asks('desktop:desktop-data', 'restore the database from yesterday'))
+  assert.ok(asks('desktop:desktop-data', 'run pg_dump before the migration'))
+  assert.ok(asks('desktop:desktop-data', 'bump PostgreSQL to 19'))
+  assert.ok(!asks('desktop:desktop-data', 'restore the window to its last size'))
+})
+
+test('a prompt about an e2e test or seeding one asks for desktop-e2e, and one about seeding the dev database does not', () => {
+  // Given prompts about a Playwright test, an end-to-end flow and a test's seeded rows, and one about the dev seed
+  // When the prompt rules are matched
+  // Then the test ones fire, and the dev seed doesn't
+  assert.ok(asks('desktop:desktop-e2e', 'write a Playwright test of the notes window'))
+  assert.ok(asks('desktop:desktop-e2e', 'prove the export flow end to end'))
+  assert.ok(asks('desktop:desktop-e2e', 'the test needs three notes seeded before the window opens'))
+  assert.ok(!asks('desktop:desktop-e2e', 'add sample notes to the dev seed'))
+})

@@ -397,3 +397,68 @@ test('an e2e prompt in a web-e2e project is reminded of the e2e playbook', () =>
   // Then
   assert.match(context, /^- \/web-e2e:e2e-testing — /m)
 })
+
+/** A desktop app's project, its stacks in the order the wizard checks them: the SPA, its e2e pack, the backend, the shell. */
+const desktopProject = () =>
+  fixtureProject(
+    configOf(`{ stacks: { react: { roots: ['frontend'] }, 'web-e2e': { roots: ['frontend'] }, 'kotlin-spring': { roots: ['backend'] }, desktop: { roots: ['desktop'] } } }`),
+    ['frontend', 'backend', 'desktop']
+  )
+
+test('a backup prompt in a desktop project reaches the desktop data skill', () => {
+  // Given a desktop app's project
+  const project = desktopProject()
+
+  // When a prompt asks for a nightly backup
+  const context = injected(project, 'Back up the Acme notes every night before the cleanup job runs')
+
+  // Then the data skill is suggested
+  assert.match(context, /^- \/desktop:desktop-data — /m)
+})
+
+test('a prompt letting a script call a desktop app reaches the local API skill', () => {
+  // Given a desktop app's project
+  const project = desktopProject()
+
+  // When a prompt asks for a script on the same PC to call the backend
+  const context = injected(project, 'Let a Python script on the same PC list the Acme orders with an API key')
+
+  // Then the local API skill is suggested
+  assert.match(context, /^- \/desktop:desktop-local-api — /m)
+})
+
+test('a desktop e2e prompt that needs seeded rows reaches the desktop e2e skill beside the e2e playbook', () => {
+  // Given a desktop app's project
+  const project = desktopProject()
+
+  // When a prompt asks for a Playwright test starting with notes
+  const context = injected(project, 'The Acme Playwright test needs three notes seeded before the main window opens')
+
+  // Then the desktop e2e skill is suggested, within the cap beside web-e2e's playbook
+  assert.match(context, /^- \/desktop:desktop-e2e — /m)
+  assert.match(context, /^- \/web-e2e:e2e-testing — /m)
+})
+
+test('an MCP tool prompt with a backend test keeps the local API skill within the reminder cap', () => {
+  // Given a desktop app's project, whose backend rules come before the shell's
+  const project = desktopProject()
+
+  // When a prompt asks for an MCP tool and its MockMvc test
+  const context = injected(project, 'Add an MCP tool for the Acme orders, with a MockMvc test')
+
+  // Then the backend playbook, core:tdd and the local API skill are all suggested
+  assert.match(context, /^- \/kotlin-spring:backend-dev — /m)
+  assert.match(context, /^- \/core:tdd — /m)
+  assert.match(context, /^- \/desktop:desktop-local-api — /m)
+})
+
+test('a date-format prompt in a desktop project suggests none of the desktop skills', () => {
+  // Given a desktop app's project
+  const project = desktopProject()
+
+  // When a prompt asks only how a date is shown
+  const context = injected(project, 'Show the Acme invoice dates as "11 Dec 2026" in the invoice row')
+
+  // Then no desktop skill is suggested
+  assert.doesNotMatch(context, /\/desktop:/)
+})

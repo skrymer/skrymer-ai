@@ -190,7 +190,7 @@ exclusions and an example adapter are in [references/jooq.md](references/jooq.md
   the wizard: `spring-ai-starter-mcp-server-webmvc` in the build), its tools are inbound adapters
   beside the controllers, `@McpTool` methods calling the controller's service, tested through
   `localMcpClient`; never over stdio, and its endpoint takes the API key alone.
-  `desktop:desktop-dev` has the rest.
+  `desktop:desktop-data` has the rest of the database's rules, and `desktop:desktop-local-api` the local API's and MCP's.
 - **Detekt's `ReturnCount` allows 2.** A guard plus a match flattens to one elvis
   `?: return null` and a `return when (val x = …)`, not a nested `?.let`.
 - The test gotchas are `kotlin-spring:backend-testing`'s, and the migration ones `kotlin-spring:backend-migrations`'.
