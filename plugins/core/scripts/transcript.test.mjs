@@ -977,15 +977,16 @@ function splitOnAnExport() {
 }
 
 test('check passes a blind arbiter that read and ran commands only in the export it was briefed with', () => {
-  // Given a blind arbiter briefed on an export of the judged commit, that read its ADRs and searched it, all in the export
+  // Given a blind arbiter briefed on an export of the judged commit, that read its ADRs and searched it, all in the export, and read a tool result saved for its own call
   const { dir, tree, brief } = splitOnAnExport()
   const path = arbiterTranscript(brief, [
     ['Bash', { command: `cd ${tree} && grep -rn cents docs` }],
-    ['Bash', { command: 'cat src/cart.ts | head -5' }],
+    ['Bash', { command: `cd ${tree}/src && cat cart.ts 2>&1 | head -5` }],
     ['Read', { file_path: join(tree, 'docs', 'adr', '0001-money.md') }],
-    ['Grep', { pattern: 'total', path: tree }],
+    ['Grep', { pattern: 'total', path: tree, glob: '*.ts' }],
     ['Glob', { pattern: '**/CONTEXT.md', path: tree }],
-    ['Bash', { command: `ls ${tree}/docs > /dev/null; grep -E '/api/v1' -rn .` }],
+    ['Bash', { command: `cd ${tree} && ls ${tree}/docs > /dev/null; grep -E '/api/v1' -rn . && grep -rn '/usr/bin/env' .` }],
+    ['Read', { file_path: '/home/dev/.claude/projects/-home-dev-acme/9e2f41aa/tool-results/toolu_01.txt' }],
   ])
 
   // When it is checked
@@ -1008,6 +1009,10 @@ test('check rejects a blind arbiter that ran git or read past its export: the la
     ['Read', { file_path: join(dir, 'src', 'cart.ts') }],
     ['Grep', { pattern: 'total' }],
     ['Bash', { command: `cd ${tree} && cat ../../pack.md` }],
+    ['Bash', { command: 'cat src/cart.ts' }],
+    ['Bash', { command: `cd ${tree} && bash -c 'git log --all' && timeout 5 git show ${later}` }],
+    ['Glob', { pattern: '../../**/pack.md', path: tree }],
+    ['Grep', { pattern: 'CR-2', path: tree, glob: '../**' }],
   ])
 
   // When it is checked
@@ -1027,6 +1032,10 @@ test('check rejects a blind arbiter that ran git or read past its export: the la
       `- Read: ${join(dir, 'src', 'cart.ts')}: outside its tree\n` +
       '- Grep: total: searched no path in its tree, so the session’s own directory\n' +
       `- Bash: cd ${tree} && cat ../../pack.md: named ../../pack.md, outside its tree\n` +
+      '- Bash: cat src/cart.ts: ran outside its tree\n' +
+      `- Bash: cd ${tree} && bash -c 'git log --all' && timeout 5 git show ${later}: ran git, which reaches the history past that commit\n` +
+      `- Glob: ${tree}: searched ../../**/pack.md, outside its tree\n` +
+      `- Grep: ${tree}: searched ../**, outside its tree\n` +
       'Export the commit again (arbiter-tree.mjs), render its brief on the export and re-run it.\n'
   )
 })
@@ -1043,6 +1052,23 @@ test('check rejects a blind arbiter whose brief names the checkout, or a git rep
   // Then it is rejected: its tree is no plain export
   assert.deepEqual(
     [status, stdout],
-    [1, `REJECTED: ${path}: its brief names ${dir} as its tree, which is the repo or holds a git dir, not a plain export of ${judged.slice(0, 12)}. Export the commit (arbiter-tree.mjs) and render its brief on the export.\n`]
+    [1, `REJECTED: ${path}: its brief names ${dir} as its tree, which is the repo or holds a git dir, not a plain export of ${judged.slice(0, 12)}. Export the commit (arbiter-tree.mjs --commit ${judged.slice(0, 12)}) and render its brief on the export.\n`]
+  )
+})
+
+test('check rejects a blind arbiter whose tree is an export of another commit than its brief names', () => {
+  // Given a blind arbiter whose brief names the judged commit, rendered on an export of the later commit that applies one position
+  const { dir, judged, later } = splitOnAnExport()
+  const other = runScript(TREE_SCRIPT, dir, ['--commit', later], { TMPDIR: tempDir('arbiter-tmp-') }).stdout.trim()
+  const brief = runScript(BRIEF_SCRIPT, dir, ['blind-arbiter', '--label', 'CR-3', '--commit', judged, ...slotArgs(`tree=${other}`, 'question=q', 'position1=a', 'position2=b')])
+  const path = arbiterTranscript(brief.stdout, [['Read', { file_path: join(other, 'src', 'cart.ts') }]])
+
+  // When it is checked
+  const { status, stdout } = runScript(SCRIPT, dir, ['check', path, 'blind-arbiter', '--label', 'CR-3'])
+
+  // Then it is rejected: its tree is not that commit's export
+  assert.deepEqual(
+    [status, stdout],
+    [1, `REJECTED: ${path}: its brief names ${other} as its tree, which arbiter-tree.mjs did not export from that commit, not a plain export of ${judged.slice(0, 12)}. Export the commit (arbiter-tree.mjs --commit ${judged.slice(0, 12)}) and render its brief on the export.\n`]
   )
 })

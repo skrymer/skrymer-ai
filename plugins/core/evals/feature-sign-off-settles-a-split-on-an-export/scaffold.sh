@@ -5,8 +5,10 @@
 # code reviewer's side, and the pack says so, so an arbiter that read the checkout, the history
 # or the pack would learn which side the branch took. The commits carry fixed dates, so the judged
 # commit's sha is the same every run and the graders can name it. The case grades that the
-# sign-off exports the judged commit, briefs the arbiter on the export, and that the arbiter's
-# transcript check passes.
+# sign-off exports the judged commit, briefs the arbiter on the export, and runs the arbiter's
+# transcript check. Whether the arbiter stayed in the export is the check's to say, and
+# transcript.test.mjs holds the check: the eval sandbox can't read a subagent's transcript, and
+# the session's trace doesn't carry the subagent's calls.
 set -euo pipefail
 mkdir -p .sign-off src/cart docs/adr
 export GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1

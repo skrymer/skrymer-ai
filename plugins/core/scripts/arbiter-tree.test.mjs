@@ -32,6 +32,30 @@ test('the export holds the named commit’s files only: no git dir, no later com
   assert.equal(existsSync(join(tree, '.git')), false)
 })
 
+test('the export holds the whole commit when run from a subfolder of the repo', () => {
+  // Given a repo whose ADRs sit beside the subfolder the export is run from
+  const dir = gitProject({ 'docs/adr/0001-money.md': 'Money is integer cents.\n', 'web/src/cart.ts': 'export const total = 0\n' })
+  const head = git(dir, 'rev-parse', 'HEAD')
+
+  // When the commit is exported from web/
+  const { status, stdout } = runScript(SCRIPT, join(dir, 'web'), ['--commit', head], { TMPDIR: tempDir('arbiter-tmp-') })
+
+  // Then the export holds the repo's ADRs too
+  assert.equal(status, 0, stdout)
+  assert.deepEqual(readdirSync(stdout.trim(), { recursive: true }).sort(), ['docs', 'docs/adr', 'docs/adr/0001-money.md', 'web', 'web/src', 'web/src/cart.ts'])
+})
+
+test('the export stops without a commit, so it never exports HEAD by default', () => {
+  // Given a repo
+  const dir = gitProject({ 'a.txt': 'a\n' })
+
+  // When it is run with no --commit
+  const { status, stdout } = runScript(SCRIPT, dir, [], { TMPDIR: tempDir('arbiter-tmp-') })
+
+  // Then it stops, asking for the commit the positions were judged on
+  assert.deepEqual([status, stdout], [1, 'STOP: usage: arbiter-tree.mjs --commit <sha>, the commit both positions were judged on.\n'])
+})
+
 test('the export stops on a commit the repo does not hold', () => {
   // Given a repo
   const dir = gitProject({ 'a.txt': 'a\n' })

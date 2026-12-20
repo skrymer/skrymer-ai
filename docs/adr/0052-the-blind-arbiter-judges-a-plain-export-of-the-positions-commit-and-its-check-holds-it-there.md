@@ -15,13 +15,13 @@ When two judges split on one question, the sign-off spawns the blind arbiter wit
   `Tree: <dir>, a plain export of commit <sha>, with no history. Work only there: begin every Bash command with `cd <dir> && `, and give it as the path of every Read, Grep and Glob.`
   The renderer is unchanged: `tree` is a slot the conductor fills, and `commit` was already filled from `--commit`. So the calibrated judges' fingerprint ([0050](0050-the-judging-agents-are-calibrated-on-seeded-defects-and-clean-changes-with-catch-and-clean-pass-rates-apart.md)), which covers the renderer's imports, doesn't move. The repo's ADRs and every `CONTEXT.md`, the arbiter's precedents, are in the export as the commit holds them.
 - **`transcript.mjs check … blind-arbiter` holds it there.** After the brief's byte-for-byte match, it reads the tree and commit from the brief and rejects:
-  - a tree that is the repo, lies in it, holds it, or holds a git dir;
-  - any git command, since the export has none and git could only reach the repo's history;
-  - a Bash command run while its working directory is outside the tree. The directory carries over between calls and starts in the session's directory, which is outside;
-  - a path outside the tree named in a Bash command: an absolute path whose top directory exists on the machine, a home path, or a relative path that climbs out with `..`;
-  - a Read, Grep or Glob outside the tree, or a Grep or Glob with no path, which searches the session's directory.
+  - a tree that is the repo, lies in it, holds it, or holds a git dir, or that isn't the directory `arbiter-tree.mjs` names after the brief's commit. The script takes `--commit` always, never defaulting to HEAD, which may already apply one position;
+  - any git command, since the export has none and git could only reach the repo's history. Commands are split as the Bash guards split them (`shell.mjs`), so git run through `bash -c` or a wrapper such as `timeout` counts;
+  - a Bash command run while its working directory is outside the tree. A subagent's working directory is reset to the session's before each Bash call, so only a `cd` earlier in the same call counts;
+  - a path outside the tree named in a Bash command: an absolute path whose top directory exists on the machine and isn't a system directory (`/usr`, `/etc` and the like, which hold no repo, pack or session file), a home path, or a relative path that climbs out with `..`;
+  - a Read, Grep or Glob outside the tree, a Grep or Glob with no path, which searches the session's directory, or a pattern or glob that climbs out with `..`. A Read of a tool result Claude Code saved for one of the arbiter's own calls is its own output, and passes.
 
-  It names each breaching call and why, and the arbiter is re-run on a fresh export.
+  It names each breaching call and why, and the arbiter is re-run on a fresh export. Each export is removed once its arbiter has run, whatever the check says.
 
 ## Options weighed
 
@@ -34,4 +34,4 @@ When two judges split on one question, the sign-off spawns the blind arbiter wit
 
 - The check sees what the transcript records. A command that hides a path, such as one built from a variable, isn't caught. The rule is for an honest judge drifting out of its tree, not for one written to escape it.
 - An export the commit's `export-ignore` attributes trimmed can lack a file the arbiter would have read. That is the project's own choice of what an archive holds.
-- Each export stays in the temp dir until the conductor removes it once the arbiter's check passes.
+- An honest search for a home path as text, such as `grep -rn '/home/'`, reads as naming a path outside the tree and fails the check. A judge has little reason to write one, and a false rejection costs a re-run, where a missed peek costs the blinding.

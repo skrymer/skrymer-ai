@@ -234,7 +234,7 @@ The fan-out buys a fresh context, not an independent position, unless the brief 
   then render its brief with that `--commit` and `--slot tree=<the directory it printed>`. Check
   its transcript (`transcript.mjs check <transcript> blind-arbiter --label <row id>`), which rejects
   any git command and any call outside the tree, and re-run a rejected arbiter on a fresh export.
-  Remove the export once its check passes. Test any harm its "strongest case against"
+  Remove each export once its arbiter has run, whatever the check says. Test any harm its "strongest case against"
   names before its pick lands. An override of its pick is its own pack row. A split that one
   reproducible run decides (does this rule refuse that line, does this test go red) is settled by
   the run instead: save the output, cite it in the pack, and record why no arbiter was spawned.
