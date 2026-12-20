@@ -36,7 +36,10 @@
  * default, `acceptance-ledger-2` for a re-run). It fails unless every row is MET.
  *
  * The copy holds what git tracks and what it would track, and links each `node_modules` in the
- * project root and the stack root, so a JavaScript stack's tests can run without a reinstall.
+ * project root and the stack root, so a JavaScript stack's tests can run without a reinstall. The
+ * test runs with `pnpm_config_verify_deps_before_run=false`: the copy's dependencies are the
+ * project's own, and pnpm's check before a run would install through the links, leaving the
+ * project's packages pointing into the copy once it is deleted. Other runners ignore it.
  */
 
 import { spawnSync } from 'node:child_process'
@@ -184,8 +187,10 @@ async function prove(config, projectDir, { label, file, find, replace, test, pin
     mkdirSync(out, { recursive: true })
     const logPath = join(out, `${label}.log`)
     const log = openSync(logPath, 'w')
-    // A runner started inside another, as this script's tests start it, would skip its files.
-    const { NODE_TEST_CONTEXT, ...env } = process.env
+    // A runner started inside another, as this script's tests start it, would skip its files, and
+    // pnpm's check before a run would install through the linked node_modules.
+    const { NODE_TEST_CONTEXT, ...rest } = process.env
+    const env = { ...rest, pnpm_config_verify_deps_before_run: 'false' }
     const reportFiles = () => [...(writesReport && existsSync(reportFile) ? [reportFile] : []), ...(reportsIn ? reportsUnder(reportsIn, stack.reports) : [])]
     const runTest = () => {
       rmSync(reportFile, { force: true })
@@ -202,7 +207,7 @@ async function prove(config, projectDir, { label, file, find, replace, test, pin
       const green = runTest()
       if (green.error) throw new Stop(`the test command could not start (${green.error.message}). Log: ${logPath}`)
       if (green.signal) throw new Stop(`the run without the mutation was killed by ${green.signal}. Log: ${logPath}`)
-      if (green.status !== 0) throw new Stop(`"${test}" fails without the mutation, so its failure with it proves nothing. Log: ${logPath}`)
+      if (green.status !== 0) throw new Stop(`"${test}" fails without the mutation, so its failure with it proves nothing. A dependency the branch added that the project hasn't installed fails it too. Log: ${logPath}`)
       if (reported && !green.files.length) throw new Stop(`${noReport}, so it can't say which tests ran. Check the command's report option. Log: ${logPath}`)
       if (green.cases?.length === 0) throw new Stop(`"${test}" didn't run without the mutation: no test by that name is in the report. Log: ${logPath}`, 'mutation')
       writeFileSync(join(copy, inTop), source.replace(find, () => replace))
