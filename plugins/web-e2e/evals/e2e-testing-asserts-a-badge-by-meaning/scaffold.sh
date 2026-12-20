@@ -38,6 +38,7 @@ cat > index.html <<'HTML'
 HTML
 cat > src/main.tsx <<'TSX'
 import { createRoot } from 'react-dom/client'
+import './index.css'
 import { InvoiceList } from './InvoiceList'
 
 const invoices = [

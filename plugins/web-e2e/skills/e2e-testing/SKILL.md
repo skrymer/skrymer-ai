@@ -1,14 +1,15 @@
 ---
 name: e2e-testing
-description: The project's way of writing Playwright end-to-end tests, and the one to follow over general Playwright knowledge. Use when writing, editing, reviewing or fixing a Playwright spec, fixture, page object or setup under e2e/ (a flaky or timing-out spec, fixed waits, CSS selectors); when deciding what an e2e spec covers that component tests don't; when a spec would assert a colour, a class, a size or a position; or when a spec against the real backend needs data seeded and cleaned up. Covers one journey per acceptance criterion, role and name locators, web-first assertions, styling and layout only where a criterion gives them meaning, MSW for the app's API, and seeding through the public API. Not for Vitest component tests, Selenium or WebDriver suites, or backend integration tests.
+description: The project's way of writing Playwright end-to-end tests, and the one to follow over general Playwright knowledge. Use when writing, editing, reviewing or fixing a Playwright spec, fixture, page object or setup under e2e/ (a flaky or timing-out spec, fixed waits, CSS selectors); when deciding what an e2e spec covers that component tests don't; when a spec would assert a colour, a class, a size or a position; when a spec against the real backend needs data seeded and cleaned up; or for any other Playwright test question (auth, Electron apps, browser extensions, visual regression, performance budgets, CI), whose mechanics it links in the vendored Playwright reference. Covers one journey per acceptance criterion, role and name locators, web-first assertions, styling and layout only where a criterion gives them meaning, MSW for the app's API, and seeding through the public API. Not for Vitest component tests, Selenium or WebDriver suites, or backend integration tests.
 ---
 
 # E2E testing
 
 Playwright specs for a web app: the mocked layer (`e2e/*.spec.ts`, the app's API answered by
-MSW) and the real-stack layer (the scaffold's `stack` project, or `e2e/smoke/`). Every web app
-has both, and an acceptance criterion is done once a spec drives it and the sign-off's verify
-has walked it (ADR 0016). This playbook holds the workflow's rules. For the mechanics (fixtures,
+MSW) and the real-stack layer (the scaffold's `stack` project, `e2e/stack/`, which drives the
+real backend). Every web app has both, and an acceptance criterion is done once a spec drives
+it and the sign-off's verify has walked it (skrymer-ai ADR 0016). The ADRs cited here are the
+workflow's own, not the project's. This playbook holds the workflow's rules. For the mechanics (fixtures,
 auth, projects, CI, debugging, browser APIs), read the vendored reference, starting at its
 [activity guide](../playwright-best-practices/SKILL.md). Where the two differ, this playbook
 wins.
@@ -33,6 +34,11 @@ the user's outcome alone.
   same mocks. "Push your tests as far down the test pyramid as you can", and where a lower
   layer covers a condition, "there's no need to keep a higher-level test"
   ([Fowler, *The Practical Test Pyramid*](https://martinfowler.com/articles/practical-test-pyramid.html), *Avoid Test Duplication*).
+- **Within the e2e layers, states go to the mocked specs, never the stack.** An error, empty or
+  edge state that needs a browser is cheap and deterministic in a mocked spec, answered by an
+  MSW override; the stack specs drive happy paths and smoke tests. That is the split the
+  scaffold's Playwright config describes, and it never brings back a state a component test
+  already pins.
 - **An e2e spec adds what jsdom can't show:** navigation between routes, a request and its
   answer reaching the screen, focus and keyboard behaviour in a real browser, the mobile
   viewport. A state the component test can't reach (one needing real layout or a real
@@ -79,13 +85,13 @@ the user's outcome alone.
 
 The app's own API is mocked with the shared MSW handlers, not `page.route`, as the
 `web-e2e:msw` skill describes, and the pack's lint preset refuses `page.route` on it.
-`page.route` stays right for third-party hosts such as a CDN or analytics. Error, empty and
-edge states answer through the MSW handlers' per-test overrides.
+`page.route` stays right for third-party hosts such as a CDN or analytics. A state a mocked
+spec does cover answers through the MSW handlers' per-test overrides.
 
 ## Real-stack specs seed through the public API
 
 A spec that drives the real backend, such as one in the scaffold's `stack` project, creates the
-data it needs through the app's public API, in Playwright fixtures (ADR 0045). Where the
+data it needs through the app's public API, in Playwright fixtures (skrymer-ai ADR 0045). Where the
 vendored reference's `core/test-data.md`, `core/fixtures-hooks.md` or
 `core/projects-dependencies.md` say otherwise, this section wins.
 
@@ -94,7 +100,7 @@ vendored reference's `core/test-data.md`, `core/fixtures-hooks.md` or
   ([Fixtures](https://playwright.dev/docs/test-fixtures)), and `request` shares the project's
   `baseURL` and shows each call in the trace ([API testing](https://playwright.dev/docs/api-testing),
   *Establishing preconditions*). Type each body and answer with the client's generated types
-  (`types.gen.ts`, ADR 0040), and build bodies with the same domain-named factories the MSW
+  (`types.gen.ts`, skrymer-ai ADR 0040), and build bodies with the same domain-named factories the MSW
   handlers use, so a contract change breaks the seed at compile time.
 - **An owner per worker, keys per test.** A worker-scoped fixture creates one owner (a user or
   tenant) keyed by `workerInfo.parallelIndex`, not `workerIndex`: a restarted worker keeps its

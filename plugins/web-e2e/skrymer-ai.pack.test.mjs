@@ -30,7 +30,7 @@ test('writing a unit, component or e2e test requires the MSW skill', () => {
   // When the rules are read for each
   const required = tests.map(skillsFor)
 
-  // Then each needs web-e2e:msw, and the spec keeps the Playwright skill
+  // Then each needs web-e2e:msw, and the spec keeps the e2e playbook
   for (const skills of required) assert.ok(skills.includes('web-e2e:msw'))
   assert.ok(required[2].includes('web-e2e:e2e-testing'))
 })

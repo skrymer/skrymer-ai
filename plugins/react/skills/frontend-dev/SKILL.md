@@ -179,7 +179,7 @@ above.
 | Pure presentation helpers   | Vitest · plain                                     | `src/utils/*.test.ts`   | `core:tdd`                |
 | Components, hooks and pages | Vitest · jsdom + Testing Library                   | co-located `*.test.tsx` | `react:component-testing` |
 | Rendered behaviour (mocked) | Playwright · desktop and mobile, the API mocked    | `e2e/*.spec.ts`         | `web-e2e:e2e-testing`     |
-| Real-stack behaviour        | Playwright smokes against the real backend         | `e2e/smoke/`            | `web-e2e:e2e-testing`     |
+| Real-stack behaviour        | Playwright against the real backend (`stack`)      | `e2e/stack/`            | `web-e2e:e2e-testing`     |
 
 Every layer is part of every web app. The e2e layers are not optional (ADR 0016): an acceptance
 criterion is done once a spec drives it and the sign-off's verify has walked it in a browser.
