@@ -13,7 +13,9 @@
  */
 function stretches(transcriptText) {
   const all = [{ loaded: new Set(), active: false }]
-  const invoked = new Map()
+  // A Skill call's text comes in a meta entry naming its tool use, a typed command's in one whose
+  // parent is the command; each is taken once, so a later meta entry can't replace it.
+  const pending = new Map()
   const texts = new Map()
   for (const line of transcriptText.split('\n')) {
     let entry
@@ -28,8 +30,8 @@ function stretches(transcriptText) {
     }
     const stretch = all.at(-1)
     if (entry?.attachment?.type === 'invoked_skills' && Array.isArray(entry.attachment.skills)) {
-      for (const { name, content } of entry.attachment.skills) {
-        if (typeof content === 'string' && texts.get(name) === content) stretch.loaded.add(name)
+      for (const skill of entry.attachment.skills) {
+        if (typeof skill?.content === 'string' && texts.get(skill.name) === skill.content) stretch.loaded.add(skill.name)
       }
       continue
     }
@@ -37,16 +39,21 @@ function stretches(transcriptText) {
     const content = entry?.message?.content
     if (typeof content === 'string') {
       const typed = content.match(/<command-name>\/([^<\s]+)<\/command-name>/)
-      if (typed) stretch.loaded.add(typed[1])
+      if (typed) {
+        stretch.loaded.add(typed[1])
+        if (entry.uuid) pending.set(entry.uuid, typed[1])
+      }
     }
     if (!Array.isArray(content)) continue
-    if (entry.isMeta && invoked.has(entry.sourceToolUseID)) {
-      texts.set(invoked.get(entry.sourceToolUseID), content.map((part) => (part?.type === 'text' ? part.text : '')).join(''))
+    const key = entry.isMeta && [entry.sourceToolUseID, entry.parentUuid].find((id) => pending.has(id))
+    if (key) {
+      texts.set(pending.get(key), content.map((part) => (part?.type === 'text' ? part.text : '')).join(''))
+      pending.delete(key)
     }
     for (const part of content) {
       if (part?.type === 'tool_use' && part.name === 'Skill' && typeof part.input?.skill === 'string') {
         stretch.loaded.add(part.input.skill)
-        invoked.set(part.id, part.input.skill)
+        pending.set(part.id, part.input.skill)
       }
     }
   }

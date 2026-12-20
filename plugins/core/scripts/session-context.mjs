@@ -58,10 +58,8 @@ function reloadLine(payload, rules) {
     const skills = [...new Set(rules.flatMap((rule) => rule.skills).map((skill) => loadedAs(skill, forgotten)).filter(Boolean))]
     if (skills.length === 0) return null
     logEvent('skills-injected', { skills }, { by: 'session-context', cwd: payload.cwd ?? process.env.CLAUDE_PROJECT_DIR, session: payload.session_id })
-    const named = skills.map((skill) => `/${skill}`).join(' and ')
-    return skills.length === 1
-      ? `- After the compaction the skill gate counts ${named} only if Claude Code re-attached it whole. Before editing a file it gates, reload it with the Skill tool if it is missing after the summary or marked truncated.`
-      : `- After the compaction the skill gate counts ${named} only where Claude Code re-attached them whole. Before editing a file they gate, reload with the Skill tool any that is missing after the summary or marked truncated.`
+    const [them, it, gates] = skills.length === 1 ? ['it', 'it', 'it gates'] : ['them', 'any', 'they gate']
+    return `- After the compaction the skill gate counts ${skills.map((skill) => `/${skill}`).join(' and ')} only where Claude Code re-attached ${them} whole. Before editing a file ${gates}, reload ${it} with the Skill tool where missing after the summary or marked truncated.`
   } catch {
     return null
   }

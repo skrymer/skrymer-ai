@@ -218,6 +218,48 @@ test('a skill re-attached cut short, or not re-attached, no longer counts', () =
   for (const stdout of outputs) assert.equal(JSON.parse(stdout).hookSpecificOutput.permissionDecision, 'deny')
 })
 
+test('a skill the user typed, then Claude Code re-attached whole, still counts', () => {
+  // Given a session where the user typed the playbook's command, then compacted with it re-attached word for word
+  const project = fixtureProject(kotlinConfig('acme-api'), ['acme-api'])
+  const typed = [
+    JSON.stringify({ type: 'user', uuid: 'u1', message: { role: 'user', content: '<command-name>/kotlin-spring:backend-dev</command-name>' } }),
+    JSON.stringify({ type: 'user', uuid: 'u2', parentUuid: 'u1', isMeta: true, message: { role: 'user', content: [{ type: 'text', text: PLAYBOOK }] } }),
+  ]
+  const lines = [...typed, JSON.stringify({ type: 'assistant', message: { role: 'assistant', content: 'ok' } }), ...compactedWith([{ name: 'kotlin-spring:backend-dev', content: PLAYBOOK }])]
+
+  // When it writes a gated file
+  const result = runHook(project, 'acme-api/src/test/kotlin/com/acme/InvoiceTest.kt', transcript(...lines))
+
+  // Then the write passes silently
+  assert.deepEqual(result, { status: 0, stdout: '' })
+})
+
+test('a later meta entry on the same tool use does not replace the text the invocation loaded', () => {
+  // Given an invocation whose loaded text is followed by a reminder on the same tool use, then a whole re-attachment
+  const project = fixtureProject(kotlinConfig('acme-api'), ['acme-api'])
+  const reminder = JSON.stringify({ type: 'user', isMeta: true, sourceToolUseID: 'toolu_kotlin-spring:backend-dev', message: { role: 'user', content: [{ type: 'text', text: 'a reminder' }] } })
+  const lines = [...invocation('kotlin-spring:backend-dev', PLAYBOOK), reminder, ...compactedWith([{ name: 'kotlin-spring:backend-dev', content: PLAYBOOK }])]
+
+  // When it writes a gated file
+  const result = runHook(project, 'acme-api/src/test/kotlin/com/acme/InvoiceTest.kt', transcript(...lines))
+
+  // Then the write passes silently
+  assert.deepEqual(result, { status: 0, stdout: '' })
+})
+
+test('a malformed re-attachment is skipped, so the gate still judges the write', () => {
+  // Given a compaction whose re-attachment holds a null and a skill without text
+  const project = fixtureProject(kotlinConfig('acme-api'), ['acme-api'])
+  const broken = JSON.stringify({ type: 'attachment', attachment: { type: 'invoked_skills', skills: [null, { name: 'kotlin-spring:backend-dev' }] } })
+  const lines = [...invocation('kotlin-spring:backend-dev', PLAYBOOK), JSON.stringify({ type: 'system', subtype: 'compact_boundary' }), broken]
+
+  // When it writes a gated file
+  const { stdout } = runHook(project, 'acme-api/src/test/kotlin/com/acme/InvoiceTest.kt', transcript(...lines))
+
+  // Then it is denied rather than let through
+  assert.equal(JSON.parse(stdout).hookSpecificOutput.permissionDecision, 'deny')
+})
+
 test('a skill re-attached whole at two compactions in a row still counts after the second', () => {
   // Given a session that loaded the playbook and compacted twice, each time re-attaching it whole
   const project = fixtureProject(kotlinConfig('acme-api'), ['acme-api'])
