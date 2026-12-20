@@ -72,7 +72,7 @@ jobs:
       - if: matrix.stack != 'react'
         uses: gradle/actions/setup-gradle@8da46b539cd8fe6ab27ca75128919a18d757604c # v6.4.1
         with:
-          cache-write-only: ${{ github.event_name == 'schedule' }}
+          cache-write-only: true
       # What the cache lacks (its first run, the weekly run, a bumped dependency) still downloads, and
       # Gradle retries a 429 only 3 times over about 3s. 6 tries from 2s, doubling, wait out about a
       # minute (ErrorHandlingModuleComponentRepository and NetworkingIssueVerifier, at
