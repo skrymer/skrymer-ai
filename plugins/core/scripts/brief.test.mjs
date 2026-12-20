@@ -85,7 +85,7 @@ test('a slot left unfilled, a slot the template lacks, and an agent with no temp
 
   // Then each names the problem, and no brief is saved
   assert.deepEqual([missing.status, missing.stdout], [1, 'STOP: the adversary brief needs every slot filled ("none" when it has nothing): issue, parent, files.\n'])
-  assert.deepEqual([extra.status, extra.stdout], [1, 'STOP: the blind-arbiter brief has no slot "what". Its slots: question, position1, position2.\n'])
+  assert.deepEqual([extra.status, extra.stdout], [1, 'STOP: the blind-arbiter brief has no slot "what". Its slots: tree, question, position1, position2.\n'])
   assert.equal(unknown.status, 1)
   assert.match(unknown.stdout, /^STOP: there is no brief template for "devils-advocate"\. Templates: acceptance-ledger, adversary, blind-arbiter, break-it-tester, check-adrs, code-reviewer, conformance-auditor, design-reviewer, diagram-auditor, language-judge, mutant-triager, resolutions, retro-miner, security-reviewer, verdict-auditor\.\n$/)
   assert.equal(existsSync(signOffDir(dir, 'briefs')), false)

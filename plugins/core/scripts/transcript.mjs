@@ -47,7 +47,10 @@
  *       fails unless the transcript exists, the agent ran as `core:<agent>` (not a fork, not a
  *       general-purpose subagent), it handed back, and the brief it was sent is, byte for byte,
  *       the one `brief.mjs` rendered and saved for it in the repo's git dir. Only a final newline
- *       may differ: the Bash tool strips it from the brief the conductor reads and sends.
+ *       may differ: the Bash tool strips it from the brief the conductor reads and sends. A blind
+ *       arbiter also fails unless its brief's tree is a plain export of the positions' commit
+ *       (arbiter-tree.mjs) and it ran no git and touched no path outside that tree
+ *       (arbiter-bounds.mjs).
  *
  * The agent's type is in the `.meta.json` file Claude Code writes beside each transcript. A
  * subagent's transcript is `<session>/subagents/agent-<id>.jsonl`, beside its session's own,
@@ -70,6 +73,7 @@ import { issueAt, issuesOfBranch, ledgerFile, readLedger } from './session-ledge
 import { unifiedDiff } from './unified-diff.mjs'
 import { conform } from './conformance.mjs'
 import { HANDBACK, readEntries, toolUses } from './transcript-entries.mjs'
+import { breaches, notAnExport, treeOf } from './arbiter-bounds.mjs'
 
 export { HANDBACK, readEntries, toolUses }
 
@@ -663,7 +667,23 @@ function check(projectDir, path, agent, label) {
   if (!existsSync(saved)) throw new Rejected(`${path}: no brief was rendered for ${name}, so the one it was sent can't be checked. Render it with brief.mjs ${agent}.`)
   const rendered = readFileSync(saved, 'utf8')
   if (brief.replace(/\n+$/, '') !== rendered.replace(/\n+$/, '')) throw new Rejected(`${path}: the brief it was sent differs from the one rendered for ${name}.\n${diff(rendered, brief)}`)
+  if (agent === 'blind-arbiter') boundToItsTree(top, path, rendered)
   process.stdout.write(`ok: ${path} ran as ${want} with its rendered brief.\n`)
+}
+
+/**
+ * Rejects the blind arbiter at [path], briefed with [brief] in the repo at [top], unless its brief
+ * names a plain export of the positions' commit as its tree and it ran git nowhere and touched no
+ * path outside that tree (arbiter-bounds.mjs).
+ */
+function boundToItsTree(top, path, brief) {
+  const bound = treeOf(brief)
+  if (!bound) throw new Rejected(`${path}: its brief names no exported tree. Export the commit (arbiter-tree.mjs) and render its brief on the export.`)
+  const { tree, commit } = bound
+  const common = resolve(top, git(top, 'rev-parse', '--git-common-dir'))
+  if (notAnExport(tree, { top, common })) throw new Rejected(`${path}: its brief names ${tree} as its tree, which is the repo or holds a git dir, not a plain export of ${commit.slice(0, 12)}. Export the commit (arbiter-tree.mjs) and render its brief on the export.`)
+  const found = breaches(readEntries(realpathSync(path)).flatMap(toolUses), tree)
+  if (found.length) throw new Rejected(`${path}: the blind arbiter reached past its tree, ${tree}, the export of ${commit.slice(0, 12)}:\n${found.map(({ use, why }) => `- ${callLine(use)}: ${why}`).join('\n')}\nExport the commit again (arbiter-tree.mjs), render its brief on the export and re-run it.`)
 }
 
 /**

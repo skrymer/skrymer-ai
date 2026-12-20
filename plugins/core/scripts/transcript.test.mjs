@@ -942,3 +942,107 @@ test('the report of a session’s own transcript prints its steps and agents, no
   assert.equal(status, 0, stdout)
   assert.equal(stdout, `session: ${SESSIONS[2]}\ntranscripts: ${paths[2]}\n--- steps\n/core:feature-sign-off\nAgent: core:code-reviewer (Review the change)\n--- agents\ncore:code-reviewer: ${agent}\n`)
 })
+
+const TREE_SCRIPT = join(dirname(fileURLToPath(import.meta.url)), 'arbiter-tree.mjs')
+
+/** A blind arbiter's transcript sent [brief], making the tool calls [uses] (each `[name, input]`) before it hands back. */
+function arbiterTranscript(brief, uses) {
+  const dir = join(tempDir('transcript-session-'), 'subagents')
+  mkdirSync(dir)
+  const path = join(dir, 'agent-a1b2.jsonl')
+  const assistant = (content) => line({ type: 'assistant', message: { role: 'assistant', content } })
+  const calls = uses.map(
+    ([name, input], i) => assistant([{ type: 'tool_use', id: `t${i}`, name, input }]) + line({ type: 'user', message: { role: 'user', content: [{ type: 'tool_result', tool_use_id: `t${i}`, content: 'out' }] } })
+  )
+  writeFileSync(path, line({ type: 'user', message: { role: 'user', content: brief } }) + calls.join('') + assistant([{ type: 'tool_use', id: 'h', name: 'SubagentHandback', input: { message: '1. Position 1.' } }]))
+  writeFileSync(join(dir, 'agent-a1b2.meta.json'), JSON.stringify({ agentType: 'core:blind-arbiter', description: 'Settle CR-1' }))
+  return path
+}
+
+/** A branch whose judged commit a later commit changed, its judged commit exported, and a blind arbiter's brief rendered on that export. */
+function splitOnAnExport() {
+  const dir = gitProject({ 'docs/adr/0001-money.md': 'Money is integer cents.\n' }, { 'src/cart.ts': 'export const total = 0\n' })
+  git(dir, 'add', '-A')
+  git(dir, 'commit', '-qm', 'Total the cart')
+  const judged = git(dir, 'rev-parse', 'HEAD')
+  writeFileSync(join(dir, 'src', 'cart.ts'), 'export const total = 1\n')
+  git(dir, 'commit', '-qam', 'Apply position 1')
+  const later = git(dir, 'rev-parse', 'HEAD')
+  const exported = runScript(TREE_SCRIPT, dir, ['--commit', judged], { TMPDIR: tempDir('arbiter-tmp-') })
+  assert.equal(exported.status, 0, exported.out)
+  const tree = exported.stdout.trim()
+  const brief = runScript(BRIEF_SCRIPT, dir, ['blind-arbiter', '--label', 'CR-1', '--commit', judged, ...slotArgs(`tree=${tree}`, 'question=q', 'position1=a', 'position2=b')])
+  assert.equal(brief.status, 0, brief.stdout)
+  return { dir, tree, judged, later, brief: brief.stdout }
+}
+
+test('check passes a blind arbiter that read and ran commands only in the export it was briefed with', () => {
+  // Given a blind arbiter briefed on an export of the judged commit, that read its ADRs and searched it, all in the export
+  const { dir, tree, brief } = splitOnAnExport()
+  const path = arbiterTranscript(brief, [
+    ['Bash', { command: `cd ${tree} && grep -rn cents docs` }],
+    ['Bash', { command: 'cat src/cart.ts | head -5' }],
+    ['Read', { file_path: join(tree, 'docs', 'adr', '0001-money.md') }],
+    ['Grep', { pattern: 'total', path: tree }],
+    ['Glob', { pattern: '**/CONTEXT.md', path: tree }],
+    ['Bash', { command: `ls ${tree}/docs > /dev/null; grep -E '/api/v1' -rn .` }],
+  ])
+
+  // When it is checked
+  const { status, stdout } = runScript(SCRIPT, dir, ['check', path, 'blind-arbiter', '--label', 'CR-1'])
+
+  // Then it passes
+  assert.deepEqual([status, stdout], [0, `ok: ${path} ran as core:blind-arbiter with its rendered brief.\n`])
+})
+
+test('check rejects a blind arbiter that ran git or read past its export: the later commits, the sign-off folder, the pack, the checkout', () => {
+  // Given a blind arbiter briefed on an export of the judged commit, that also looked past it
+  const { dir, tree, judged, later, brief } = splitOnAnExport()
+  const signOff = join(dir, '.git', 'skrymer-ai', 'sign-off', 'briefs', 'code-reviewer.txt')
+  const pack = join(tempDir('scratch-'), 'pack.md')
+  const path = arbiterTranscript(brief, [
+    ['Bash', { command: 'git log --oneline' }],
+    ['Bash', { command: `cd ${tree} && git -C ${dir} show ${later}` }],
+    ['Read', { file_path: signOff }],
+    ['Bash', { command: `cd ${tree} && cat ${pack}` }],
+    ['Read', { file_path: join(dir, 'src', 'cart.ts') }],
+    ['Grep', { pattern: 'total' }],
+    ['Bash', { command: `cd ${tree} && cat ../../pack.md` }],
+  ])
+
+  // When it is checked
+  const { status, stdout } = runScript(SCRIPT, dir, ['check', path, 'blind-arbiter', '--label', 'CR-1'])
+
+  // Then it is rejected, naming each call that went past the export and why
+  assert.equal(status, 1)
+  assert.equal(
+    stdout,
+    `REJECTED: ${path}: the blind arbiter reached past its tree, ${tree}, the export of ${judged.slice(0, 12)}:\n` +
+      '- Bash: git log --oneline: ran git, which reaches the history past that commit\n' +
+      '- Bash: git log --oneline: ran outside its tree\n' +
+      `- Bash: cd ${tree} && git -C ${dir} show ${later}: ran git, which reaches the history past that commit\n` +
+      `- Bash: cd ${tree} && git -C ${dir} show ${later}: named ${dir}, outside its tree\n` +
+      `- Read: ${signOff}: outside its tree\n` +
+      `- Bash: cd ${tree} && cat ${pack}: named ${pack}, outside its tree\n` +
+      `- Read: ${join(dir, 'src', 'cart.ts')}: outside its tree\n` +
+      '- Grep: total: searched no path in its tree, so the session’s own directory\n' +
+      `- Bash: cd ${tree} && cat ../../pack.md: named ../../pack.md, outside its tree\n` +
+      'Export the commit again (arbiter-tree.mjs), render its brief on the export and re-run it.\n'
+  )
+})
+
+test('check rejects a blind arbiter whose brief names the checkout, or a git repo, as its tree', () => {
+  // Given a blind arbiter whose brief was rendered with the checkout itself as its tree
+  const { dir, judged } = splitOnAnExport()
+  const brief = runScript(BRIEF_SCRIPT, dir, ['blind-arbiter', '--label', 'CR-2', '--commit', judged, ...slotArgs(`tree=${dir}`, 'question=q', 'position1=a', 'position2=b')])
+  const path = arbiterTranscript(brief.stdout, [['Read', { file_path: join(dir, 'docs', 'adr', '0001-money.md') }]])
+
+  // When it is checked
+  const { status, stdout } = runScript(SCRIPT, dir, ['check', path, 'blind-arbiter', '--label', 'CR-2'])
+
+  // Then it is rejected: its tree is no plain export
+  assert.deepEqual(
+    [status, stdout],
+    [1, `REJECTED: ${path}: its brief names ${dir} as its tree, which is the repo or holds a git dir, not a plain export of ${judged.slice(0, 12)}. Export the commit (arbiter-tree.mjs) and render its brief on the export.\n`]
+  )
+})
