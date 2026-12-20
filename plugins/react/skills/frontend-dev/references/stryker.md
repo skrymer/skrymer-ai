@@ -51,8 +51,11 @@ many minutes, so always go through the scope.
 ## Gotchas
 
 - **JSX mutates as code.** A conditional render (`{open && <Panel />}`) and a string literal
-  in JSX are mutated, but markup and attributes mostly are not. A wrong class or a missing
-  `aria-*` needs a component or e2e test.
+  in JSX are mutated, but markup and attributes mostly are not. A missing `aria-*` needs a
+  component or e2e test. A wrong class or variant whose only effect is styling needs one only
+  when an acceptance criterion, a domain rule or the design doc gives that styling meaning. The
+  test then pins the distinction, the variant or token the element takes in each state, never a
+  computed colour. With nothing giving it meaning, the triager rules it presentation only.
 - **A Timeout is a kill**, usually an infinite loop or an effect that re-renders forever, and
   the sweep counts it as detected.
 - **A dependency array survives as an equivalent mutant more often than not.** `[]` versus
