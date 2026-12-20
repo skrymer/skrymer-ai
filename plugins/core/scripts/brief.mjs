@@ -12,7 +12,8 @@
  * the design reviewer `principles`, core's design principles doc, `playbooks`, the skills the
  * project's file rules require for the files the commit changed, less core's process skills, and
  * `qualities`, where the architecture ADR records the quality attributes, or "none recorded"; for
- * the acceptance ledger `testNames`, how each stack root the change touches names a test; and
+ * the acceptance ledger `testNames`, how each stack root the change touches names a test, a line
+ * left out when none names its form; and
  * for the retro miner `findings`, the directory of every branch's design findings log, or "none". It takes
  * every other slot from `--slot`, taken literally, or `--slot-file`, read from a file. A slot left
  * unfilled stops the render: "none" is a value, an absent slot is not.
@@ -91,7 +92,9 @@ async function main(argv, projectDir) {
     const excluded = LOCKFILES.map((file) => `:(exclude,glob)**/${file}`)
     writeFileSync(filled.diff, rawDiff(branch.top, branch.base, commit, excluded))
   }
-  const brief = template.replace(/\{(\w+)\}/g, (_, slot) => filled[slot])
+  // A slot the branch fills with null has nothing to say, and its line is left out whole.
+  const silent = (line) => [...line.matchAll(/\{(\w+)\}/g)].some(([, slot]) => filled[slot] === null)
+  const brief = template.replace(/^.*\{\w+\}.*\n/gm, (line) => (silent(line) ? '' : line)).replace(/\{(\w+)\}/g, (_, slot) => filled[slot])
   const saved = join(out, 'briefs', `${name}.txt`)
   writeFileSync(saved, brief)
   process.stdout.write(brief)
@@ -122,17 +125,17 @@ async function playbooks(projectDir, branch, commit) {
 /**
  * How the test command of the stack root each file [commit] changed falls under names one test,
  * `<root> (<pack>): <form>` joined by "; ", so the acceptance ledger names a MET (test) row's test
- * as red-proof runs it. A file under nested roots takes the innermost, as red-proof does. A root
- * whose command declares no form says so, a change under no root with a test command reads
- * "none", and a config with errors says so.
+ * as red-proof runs it. A file under nested roots takes the innermost, as red-proof does, and a
+ * config with errors says so. With no touched root naming its form it is null, and the brief
+ * leaves the line out: a "none" beside "MET (test)" reads as though no test could pin a row.
  */
 async function testNames(projectDir, branch, commit) {
   const { config, errors } = await loadConfig(projectDir, PLUGIN_ROOT)
   if (errors) return `unknown: the project's config has errors (${errors.join(' ')})`
   const holding = (file) => (config?.test ?? []).filter(({ root }) => !root || file.startsWith(`${root}/`)).sort((a, b) => b.root.length - a.root.length)[0]
   const touched = new Set(changedFiles(projectDir, branch, commit).map(holding).filter(Boolean))
-  const named = [...touched].map(({ pack, root, name }) => `${root || '.'} (${pack}): ${name?.form ?? "no form declared, so name it as the stack's test command takes it"}`)
-  return named.join('; ') || 'none: the change touches no stack with a command for one named test'
+  const named = [...touched].filter(({ name }) => name).map(({ pack, root, name }) => `${root || '.'} (${pack}): ${name.form}`)
+  return named.join('; ') || null
 }
 
 /**

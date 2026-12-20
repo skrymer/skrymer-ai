@@ -215,16 +215,23 @@ test('the acceptance ledger’s brief says the config has errors rather than tha
   assert.match(stdout, /^How each stack the change touches names a test, for a MET \(test\) row: unknown: the project's config has errors \(stacks\.react\.test: /m)
 })
 
-test('the acceptance ledger’s brief says none when the change touches no stack with a test command', () => {
-  // Given a committed change in a project with no stacks
-  const dir = project()
+test('the acceptance ledger’s brief leaves out the name forms line when no stack the change touches names its form', () => {
+  // Given a committed change in a project with no stacks, and one under a stack with its own command and no form
+  const bare = project()
+  const configOf = `import { defineConfig } from 'skrymer-ai'\n\nexport default defineConfig({ stacks: { react: { roots: ['web'], test: ['npm', 'test', '--', '-t', '{test}'] } } })\n`
+  const formless = gitProject({ '.claude/skrymer-ai.config.mjs': configOf, 'web/package.json': '{}\n', 'web/a.ts': 'a\n' }, { 'web/a.ts': 'b\n' })
+  git(formless, 'commit', '-qam', 'Change a')
+  const slots = ['--slot', 'what=The cart total starts at 1.', '--slot', 'issue=gh issue view 12', '--slot', 'files=none']
 
-  // When the ledger's brief is rendered
-  const { status, stdout, stderr } = runScript(SCRIPT, dir, ['acceptance-ledger', '--slot', 'what=The cart total starts at 1.', '--slot', 'issue=gh issue view 12', '--slot', 'files=none'])
+  // When each ledger's brief is rendered
+  const renders = [bare, formless].map((dir) => runScript(SCRIPT, dir, ['acceptance-ledger', ...slots]))
 
-  // Then the name forms read none
-  assert.equal(status, 0, stderr)
-  assert.match(stdout, /^How each stack the change touches names a test, for a MET \(test\) row: none: the change touches no stack with a command for one named test$/m)
+  // Then neither has the line, and each ends with the files already read
+  for (const { status, stdout, stderr } of renders) {
+    assert.equal(status, 0, stderr)
+    assert.doesNotMatch(stdout, /names a test/)
+    assert.match(stdout, /Already read by other agents, so start here: none\. Read anything else you want\.\n$/)
+  }
 })
 
 test('the design reviewer’s brief names the quality attributes the architecture ADR records, or none when it records no targets', () => {
