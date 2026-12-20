@@ -14,7 +14,11 @@
  * acceptance ledger is briefed with, and a line for an unfound name repeats it. A runner that fails
  * when no test has the name, rather than running none, names what it prints then as
  * `testName.unknown` (Gradle's "No tests found for given includes"), so that failure is the
- * ledger's to correct too. The test must pass on the copy first, so a runner that is
+ * ledger's to correct too. A filter that selects by class and method while its report names a case
+ * as JUnit displays it says so as `testName.byClass`: Gradle 9.1 with JUnit 5.13 writes a
+ * @DisplayName test as `<testcase name="adds an item" classname="acme.CartTest">` and a parameterised
+ * method's cases as `[1] 1`, the method in no attribute, so the method's cases are those of its class
+ * (JUnit, Display Names: https://docs.junit.org/6.1.3/writing-tests/display-names.html). The test must pass on the copy first, so a runner that is
  * missing or a test that fails anyway can't stand in for the red. A run with the mutation
  * where the test fails is the red: its log, with the HEAD and `git status` it ran on, goes to
  * `skrymer-ai/red/<label>.log` in the repo's git dir, and the script prints the FIXED cell that
@@ -206,7 +210,7 @@ async function prove(config, projectDir, { label, file, find, replace, test, pin
       const result = spawnSync(words[0], words.slice(1), { cwd: join(copy, rootFromTop), env, stdio: ['ignore', log, log] })
       writeSync(log, `exit: ${result.error?.message ?? result.status ?? result.signal}\n`)
       const files = reported ? reportFiles() : []
-      return { ...result, files, cases: reported ? casesNamed(test, files) : null }
+      return { ...result, files, cases: reported ? casesNamed(test, files, { byClass: stack.name?.byClass === true }) : null }
     }
     const noReport = `the runner wrote no JUnit report${writesReport ? ` to ${reportFile}` : ''}${reportsIn ? ` under ${stack.reports}` : ''}`
     try {
@@ -273,11 +277,25 @@ const TAG = /<(\/?)(testsuite|testcase|failure|error|skipped)\b((?:[^>"']|"[^"]*
  * its class and name together, or its enclosing suites and name, as `--tests CartTest`, a full
  * Vitest name or a Node describe block gives it; a `*` in [test] matches any run of characters.
  * A skipped case didn't run, so it isn't one.
+ *
+ * With [byClass], for a stack whose filter selects one method by class and method (Gradle's
+ * `--tests`), a name no case spells takes every case of its class instead: the report names a case
+ * as JUnit displays it, so a @DisplayName or a parameterised method's cases (`[1] 1`) never carry the
+ * method, and Gradle 9.1's XML holds it nowhere else. The filter ran that method alone and each run
+ * starts from no report, so every case of its class is that method's.
  */
-function casesNamed(test, files) {
+function casesNamed(test, files, { byClass = false } = {}) {
   const wanted = loose(test)
   const matcher = wanted.includes('*') ? new RegExp(`(?:^|\\.)${wanted.split('*').map(escapeRegex).join('.*')}$`) : null
   const names = (spelling) => (matcher ? matcher.test(spelling) : spelling === wanted || spelling.endsWith(`.${wanted}`))
+  const named = casesWhere(files, (name, classname, suites) => [name, classname, `${classname}.${name}`, `${classname} ${name}`, loose([...suites, name].join(' ')), loose([...suites.slice(1), name].join(' '))].some(names))
+  if (named.length || !byClass || matcher || !wanted.includes('.')) return named
+  const owner = wanted.slice(0, wanted.lastIndexOf('.'))
+  return casesWhere(files, (_, classname) => classname === owner)
+}
+
+/** The test cases in the JUnit [files] that [picks] by `(name, classname, suites)`, each `{ failed }`; a skipped case didn't run, so it isn't one. */
+function casesWhere(files, picks) {
   const cases = []
   for (const file of files) {
     const suites = []
@@ -293,8 +311,7 @@ function casesNamed(test, files) {
           current = null
           continue
         }
-        const [name, classname] = [loose(attr('name')), attr('classname')]
-        const named = [name, classname, `${classname}.${name}`, `${classname} ${name}`, loose([...suites, name].join(' ')), loose([...suites.slice(1), name].join(' '))].some(names)
+        const named = picks(loose(attr('name')), attr('classname'), suites)
         current = { named, failed: false, skipped: false }
         if (selfClosing) {
           if (named) cases.push({ failed: false })

@@ -483,6 +483,87 @@ process.exit(1)
   assert.match(stdout, /^STOP: "acme\.CartTest\.adds two prices" fails without the mutation/)
 })
 
+/**
+ * A Gradle-like stack whose filter selects one method, and whose report names each case only as JUnit
+ * displays it, as Gradle 9.1's does for a @DisplayName or a parameterised test: [cases] the report's
+ * testcases when the filter is [method], each failing once the mutation is in, unless [failing] says which.
+ */
+function displayNameProject({ method = 'acme.CartTest.addsItem', cases = ['adds an item'], failing = cases, classname = 'acme.CartTest', byClass = true } = {}) {
+  const testcase = (name, mutated) => `<testcase name="${name}" classname="${classname}">${mutated && failing.includes(name) ? '<failure message="expected 3"/>' : ''}</testcase>`
+  const runner = `import { mkdirSync, readFileSync, writeFileSync } from 'node:fs'
+if (process.argv[2] !== ${JSON.stringify(method)}) {
+  console.error('Execution failed for task ":test".\\n> No tests found for given includes: [' + process.argv[2] + '](--tests filter)')
+  process.exit(1)
+}
+const mutated = readFileSync('src/Cart.kt', 'utf8').includes('a - b')
+mkdirSync('build/test-results/test', { recursive: true })
+writeFileSync('build/test-results/test/TEST-${classname}.xml', '<testsuite name="${classname}">' + (mutated ? ${JSON.stringify(cases.map((name) => testcase(name, true)).join(''))} : ${JSON.stringify(cases.map((name) => testcase(name, false)).join(''))}) + '</testsuite>')
+process.exit(mutated && ${JSON.stringify(failing.length > 0)} ? 1 : 0)
+`
+  const testName = { form: GRADLE_FORM, unknown: 'No tests found for given includes', ...(byClass && { byClass: true }) }
+  return realpathSync(
+    gitProject({
+      '.claude/skrymer-ai.config.mjs': `export default { stacks: { 'kotlin-spring': { roots: ['api'], test: ['node', 'gradle.mjs', '{test}'], testReports: 'build/test-results/test', testName: ${JSON.stringify(testName)} } } }\n`,
+      'api/build.gradle.kts': '',
+      'api/src/Cart.kt': 'fun total(a: Int, b: Int) = a + b\n',
+      'api/gradle.mjs': runner,
+    })
+  )
+}
+
+test("a test the report names by its display name is proved by its method, on a stack whose filter selects one method", () => {
+  // Given a Gradle-like stack whose report names the test only by its @DisplayName
+  const dir = displayNameProject()
+  const path = transcript(dir, ledger([['AC-1', 'MET (test: acme.CartTest.addsItem)']], [{ id: 'AC-1', file: 'api/src/Cart.kt', find: 'a + b', replace: 'a - b' }]))
+
+  // When the ledger's row, naming the test by class and method, is proved
+  const { status, stdout } = runScript(SCRIPT, dir, ['--ledger', path])
+
+  // Then its red is recorded
+  assert.equal(status, 0, stdout)
+  assert.equal(stdout, `AC-1: MET: acme.CartTest.addsItem — red ${log(dir, 'acceptance-ledger-AC-1')}\n`)
+})
+
+test('a display-named test that passes against the mutant is MISSING, not a name the ledger got wrong', () => {
+  // Given the same stack, whose test stays green under the mutation
+  const dir = displayNameProject({ failing: [] })
+  const path = transcript(dir, ledger([['AC-1', 'MET (test: acme.CartTest.addsItem)']], [{ id: 'AC-1', file: 'api/src/Cart.kt', find: 'a + b', replace: 'a - b' }]))
+
+  // When the ledger's row is proved
+  const { status, stdout } = runScript(SCRIPT, dir, ['--ledger', path])
+
+  // Then the row is MISSING, since the test ran and stayed green
+  assert.equal(status, 1)
+  assert.match(stdout, /^AC-1: MISSING: "acme\.CartTest\.addsItem" passes with the mutation applied/)
+})
+
+test("a parameterised method's cases under its class count as its own, and any one failing is its red", () => {
+  // Given a parameterised method whose report holds one case per argument, only the second failing under the mutation
+  const dir = displayNameProject({ method: 'acme.CartTest.countsItems', cases: ['[1] 1', '[2] 2'], failing: ['[2] 2'] })
+
+  // When it is proved by its method
+  const { status, stdout } = runScript(SCRIPT, dir, ['CR-43', '--file', 'api/src/Cart.kt', '--find', 'a + b', '--replace', 'a - b', '--test', 'acme.CartTest.countsItems'])
+
+  // Then its red is recorded
+  assert.equal(status, 0, stdout)
+  assert.match(stdout, /red: "acme\.CartTest\.countsItems" fails against the mutant\./)
+})
+
+test("a name whose class the report doesn't hold is still the ledger's to correct, and a stack without the flag still needs the name", () => {
+  // Given a run that passes the filter but reports only another class, and a stack whose report names the test by display name but which doesn't declare its filter selects by class
+  const elsewhere = displayNameProject({ classname: 'acme.OtherTest' })
+  const unflagged = displayNameProject({ byClass: false })
+
+  // When each is proved by class and method
+  const runs = [elsewhere, unflagged].map((dir) => [dir, runScript(SCRIPT, dir, ['CR-44', '--file', 'api/src/Cart.kt', '--find', 'a + b', '--replace', 'a - b', '--test', 'acme.CartTest.addsItem'])])
+
+  // Then both stop, the report holding no test by that name
+  for (const [dir, { status, stdout }] of runs) {
+    assert.equal(status, 1)
+    assert.equal(stdout, `STOP: "acme.CartTest.addsItem" didn't run without the mutation: no test by that name is in the report. This stack names a test as ${GRADLE_FORM}. Log: ${log(dir, 'CR-44')}\n`)
+  }
+})
+
 test('a name no report holds says how the stack names a test, where the stack declares it', () => {
   // Given a stack whose runner passes with no test run, which names its name form
   const dir = realpathSync(

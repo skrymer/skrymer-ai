@@ -1319,6 +1319,7 @@ test('each stack root gets its pack’s command for one named test, unless the s
   ])
   assert.match(config.test[0].name.form, /fully qualified name/)
   assert.equal(config.test[0].name.unknown, 'No tests found for given includes')
+  assert.equal(config.test[0].name.byClass, true)
   assert.equal(config.test[1].name, undefined)
 })
 
@@ -1338,7 +1339,7 @@ test('a stack naming its own test command names how that command names a test, a
   })
 })
 
-test("a stack rewording the pack's name form keeps the pack's unknown text, and a blank one or a form with no example is refused", async () => {
+test("a stack rewording the pack's name form keeps the pack's unknown text and filter, and a blank one or a form with no example is refused", async () => {
   // Given a kotlin-spring stack rewording the form for the pack's own command, and two malformed name forms
   const reworded = fixtureProject(configOf(`{ stacks: { 'kotlin-spring': { roots: ['acme-api'], testName: { form: 'class and method: acme.CartTest.adds' } } } }`), ['acme-api'])
   const blank = fixtureProject(configOf(`{ stacks: { react: { roots: ['acme-web'], test: ['npm', 'test', '--', '-t', '{test}'], testName: { form: 'the test: cart adds', unknown: ' ' } } } }`), ['acme-web'])
@@ -1348,8 +1349,8 @@ test("a stack rewording the pack's name form keeps the pack's unknown text, and 
   const { config } = await loadConfig(reworded, PLUGIN_ROOT)
   const results = await Promise.all([blank, bare].map((dir) => loadConfig(dir, PLUGIN_ROOT)))
 
-  // Then the reworded form keeps Gradle's unknown text, and both malformed ones are refused
-  assert.deepEqual(config.test[0].name, { form: 'class and method: acme.CartTest.adds', unknown: 'No tests found for given includes' })
+  // Then the reworded form keeps Gradle's unknown text and its filter by class, and both malformed ones are refused
+  assert.deepEqual(config.test[0].name, { form: 'class and method: acme.CartTest.adds', unknown: 'No tests found for given includes', byClass: true })
   for (const result of results) assert.match(result.errors?.[0] ?? '', /^stacks\.react\.testName: expected \{ form, unknown \}/)
 })
 
