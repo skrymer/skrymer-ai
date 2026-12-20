@@ -36,6 +36,7 @@ reads one from a file, for output too long to quote, such as the scope script's.
 | `transcripts` | One transcript report per agent the run spawned (`transcript.mjs <transcript>`, saved), each with its agent |
 | `runs` | Each saved run the pack cites, with the HEAD and `git status` it was stamped with, or none |
 | `scratch` | `you may copy the repo into <dir> and run tests there`, or `not allowed` |
+| `tree` | The directory `arbiter-tree.mjs --commit <sha>` printed: a plain export of the commit the positions were judged on, the same `--commit` the brief is rendered with (blind arbiter) |
 | `question`, `position1`, `position2` | The blind arbiter's one question, and each position with the evidence its agent cited, quoted from its transcript |
 | `results`, `head` | The verify results file and the commit its head file names (verdict auditor) |
 | `probes` | Each `MET (probe: …)` row the acceptance ledger returned, quoted, or none |
@@ -53,6 +54,8 @@ reads one from a file, for output too long to quote, such as the scope script's.
 | `stack`, `verify`, `app`, `targets` | The project config's stack entry, the verify entrypoint, the URL or drive command the verify `open` printed (or its STOP), and each target with its size (break-it tester) |
 | `driving`, `heuristics`, `inputs`, `claims` | The pack's driving, heuristics and probing references by absolute path, and each CLAIM row as a claim to test, or none (break-it tester) |
 
-The blind arbiter's brief has no diff, by design: the working tree is not evidence for either
-position. A position carries what its agent cited, never your resolution row, and never a "for
+The blind arbiter's brief has no diff, by design: the code's state is not evidence for either
+position. Nor does it name the repo: it names the export as its tree, so nothing past the
+positions' commit, a later commit, the sign-off folder or the pack, can tell it which position the
+branch took (ADR 0052). A position carries what its agent cited, never your resolution row, and never a "for
 example" that is one position's framing.

@@ -229,7 +229,12 @@ The fan-out buys a fresh context, not an independent position, unless the brief 
   example from the change comes back as the agent's first finding.
 - **Splits are settled blind.** When two agents reach opposing conclusions on one question, spawn
   the **blind arbiter** (`core:blind-arbiter`, rendered with `--label <row id>`) with the question and both positions, each quoted
-  from its transcript, unattributed, and no diff. Test any harm its "strongest case against"
+  from its transcript, unattributed, and no diff. It judges an export of the commit the two
+  positions were judged on, never the checkout: run `node <scripts>/arbiter-tree.mjs --commit <sha>`,
+  then render its brief with that `--commit` and `--slot tree=<the directory it printed>`. Check
+  its transcript (`transcript.mjs check <transcript> blind-arbiter --label <row id>`), which rejects
+  any git command and any call outside the tree, and re-run a rejected arbiter on a fresh export.
+  Remove each export once its arbiter has run, whatever the check says. Test any harm its "strongest case against"
   names before its pick lands. An override of its pick is its own pack row. A split that one
   reproducible run decides (does this rule refuse that line, does this test go red) is settled by
   the run instead: save the output, cite it in the pack, and record why no arbiter was spawned.
