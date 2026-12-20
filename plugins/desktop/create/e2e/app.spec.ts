@@ -213,6 +213,27 @@ test("the app starts its backend behind a splash, talks to it through app://, an
   const pid = backendPid(dirs.dataDir)
   expect(pid).toBeDefined()
 
+  // When a style element carrying the page's nonce is injected, as Radix injects its own, and a bare one, then again after a reload
+  const loaded = await injectedStyles(page)
+  await page.reload()
+  await expect(page.locator("#root")).not.toBeEmpty()
+  const reloaded = await injectedStyles(page)
+
+  // Then each load names a fresh nonce, the element carrying it applies, and the bare one is blocked by the page's style-src, one violation each
+  expect(loaded.nonce).toMatch(/^[A-Za-z0-9+/]{22}==$/)
+  expect(reloaded.nonce).toMatch(/^[A-Za-z0-9+/]{22}==$/)
+  expect(reloaded.nonce).not.toBe(loaded.nonce)
+  expect(
+    [loaded, reloaded].map(({ withNonce, bare }) => [withNonce, bare])
+  ).toEqual([
+    ["applied", ""],
+    ["applied", ""],
+  ])
+  await expect.poll(() => violations.length).toBeGreaterThanOrEqual(2)
+  expect(violations).toHaveLength(2)
+  for (const violation of violations)
+    expect(violation).toMatch(/style-src 'self' 'nonce-/)
+
   // When the app is launched a second time, as the same user
   const again = await command(dirs)
   const second = spawn(again.executable, again.args, {
@@ -233,34 +254,6 @@ test("the app starts its backend behind a splash, talks to it through app://, an
 
   // Then no Java process is left running
   await expect.poll(() => alive(pid!), { timeout: 20_000 }).toBe(false)
-})
-
-test("the SPA's page lets an injected style element carrying its nonce apply, and no other, with a fresh nonce each load", async ({
-  app,
-}) => {
-  // Given the app launched, its main window showing the SPA
-  const violations = cspViolations(app)
-  const page = await mainWindow(app)
-  await expect(page.locator("#root")).not.toBeEmpty()
-
-  // When a style element carrying the page's nonce is injected, as Radix injects its own, and a bare one
-  const first = await injectedStyles(page)
-
-  // Then the page names a nonce, the element carrying it applies, and the bare one is blocked, the one violation
-  expect(first.nonce).toMatch(/^[A-Za-z0-9+/]{22}==$/)
-  expect(first.withNonce).toBe("applied")
-  expect(first.bare).toBe("")
-  await expect.poll(() => violations.length).toBe(1)
-  expect(violations[0]).toMatch(/style-src 'self' 'nonce-/)
-
-  // When the page loads again
-  await page.reload()
-  await expect(page.locator("#root")).not.toBeEmpty()
-  const second = await injectedStyles(page)
-
-  // Then it names another nonce, which its policy allows in turn
-  expect(second.nonce).not.toBe(first.nonce)
-  expect(second.withNonce).toBe("applied")
 })
 
 withHeldPort(

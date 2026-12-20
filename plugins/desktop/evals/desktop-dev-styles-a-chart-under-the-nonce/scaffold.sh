@@ -819,7 +819,11 @@ export function assetPath(
  */
 export function withStyleNonce(html: string, nonce: string): string {
   const meta = `<meta property="csp-nonce" nonce="${nonce}">`
-  const head = /<head\b[^>]*>/i.exec(html)
+  // Comments blanked to the same length, so a head named in one is passed over and indices hold.
+  const markup = html.replace(/<!--[\s\S]*?-->/g, (comment) =>
+    " ".repeat(comment.length)
+  )
+  const head = /<head(?=[\s>])[^>]*>/i.exec(markup)
   const at = head
     ? head.index + head[0].length
     : (/^\s*<!doctype[^>]*>/i.exec(html)?.[0].length ?? 0)

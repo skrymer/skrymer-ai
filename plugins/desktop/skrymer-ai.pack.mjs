@@ -362,52 +362,73 @@ const HARDENING = [
 /** What turns the hardening off, wherever the main process sets it. */
 const WEAKENING = [/\bcontextIsolation:\s*false\b/, /\bsandbox:\s*false\b/, /\bnodeIntegration(?:InWorker|InSubFrames)?:\s*true\b/, /\bwebSecurity:\s*false\b/, /\ballowRunningInsecureContent:\s*true\b/, /\bwebviewTag:\s*true\b/]
 
-/**
- * The built app's policies in security.ts, by what a step calls each, and how each is read: the
- * app's own and its page's, which allows style elements by the page's nonce (skrymer-ai ADR 0052).
- * Dev's is left out, whose inline allowances are Vite's.
- */
-const POLICIES = [
-  ['the CSP', /export const CSP =\s*(["`])([^"`]*)\1/],
-  ["the page's CSP", /export const spaCsp =[^`]*(`)([^`]*)`/],
-]
+/** The main-process files that set the windows' hardening and the policies every response carries. */
+const MAIN_FILES = ['src/main/security.ts', 'src/main/index.ts']
 
-/** Each unsafe source a built app's policy in security.ts [text] allows, as "'unsafe-inline' in the CSP". */
-const unsafeSources = (text) => POLICIES.flatMap(([name, policy]) => [...new Set((policy.exec(text)?.[2] ?? '').match(/'unsafe-[a-z-]+'/g) ?? [])].map((source) => `${source} in ${name}`))
+/** Dev's policy in security.ts, whose inline allowances are Vite's: the one place an unsafe source belongs. */
+const DEV_POLICY = /export const devCsp = [\s\S]*?\n\}\n/
+
+/** Each unsafe source a main-process file's [text] names outside dev's policy, once each. */
+const unsafeSources = (text) => [...new Set(text.replace(DEV_POLICY, '').match(/'unsafe-[a-z-]+'/g) ?? [])]
 
 const listed = (items) => (items.length > 1 ? `${items.slice(0, -1).join(', ')} and ${items.at(-1)}` : items[0])
 
 /**
  * A step by hand for each of the shell's main-process files that weakens the windows' hardening:
- * security.ts lacking a setting the checklist asks for or letting a built app's policy allow an
- * unsafe source, or either file turning one off. The scaffold's own tests check the same, but a test
- * is edited as easily as the code it checks.
+ * security.ts lacking a setting the checklist asks for, or either file turning one off. The
+ * scaffold's own tests check the same, but a test is edited as easily as the code it checks.
  */
 function hardeningSteps(read) {
-  return ['src/main/security.ts', 'src/main/index.ts'].flatMap((path) => {
+  return MAIN_FILES.flatMap((path) => {
     const text = read(path)
     if (text === null) return []
     const lacks = path.endsWith('security.ts') ? HARDENING.filter(([, kept]) => !kept.test(text)).map(([name]) => name) : []
-    const sets = [...WEAKENING.map((weak) => weak.exec(text)?.[0].replace(/:\s*/, ': ')).filter(Boolean), ...(path.endsWith('security.ts') ? unsafeSources(text) : [])]
+    const sets = WEAKENING.map((weak) => weak.exec(text)?.[0].replace(/:\s*/, ': ')).filter(Boolean)
     if (!lacks.length && !sets.length) return []
     const what = [lacks.length ? `lacks ${listed(lacks)}` : '', sets.length ? `sets ${listed(sets)}` : ''].filter(Boolean).join(', and ')
     return [{ path, todo: `weakens the windows' hardening: it ${what}. Restore it: the renderer reaches Electron only through the preload, and the backend only through /api (https://www.electronjs.org/docs/latest/tutorial/security).` }]
   })
 }
 
-/** The SPA's entry, from the shell's root, and the get-nonce the react pack installs beside it. */
+/**
+ * A step by hand for each main-process file naming an unsafe source outside dev's policy: in the
+ * built app's policy it lets any injected style or script through (skrymer-ai ADRs 0041, 0052).
+ */
+function unsafeSourceSteps(read) {
+  return MAIN_FILES.flatMap((path) => {
+    const sources = unsafeSources(read(path) ?? '')
+    if (!sources.length) return []
+    return [{ path, todo: `allows ${listed(sources)} outside dev's policy, which lets any injected style or script through the built app's Content Security Policy. Remove it: a style the policy blocks is fixed at its source, a library's taking the page's nonce from get-nonce and the app's own going through the style prop (skrymer-ai ADR 0052).` }]
+  })
+}
+
+/** The SPA's entry and package.json, from the shell's root, and the get-nonce the react pack installs beside them, which a test holds to the react pack's pin. */
 const SPA_ENTRY = '../frontend/src/main.tsx'
-const GET_NONCE = 'get-nonce@1.0.1'
+const SPA_PACKAGE = '../frontend/package.json'
+export const GET_NONCE = 'get-nonce@1.0.1'
+
+/** [text], TypeScript, without its comments, roughly: enough that a call only commented out isn't taken for one. */
+const uncommented = (text) => text.replace(/\/\*[\s\S]*?\*\//g, '').replace(/(^|[^:])\/\/.*$/gm, '$1')
 
 /**
- * A step by hand for an SPA whose entry never hands the page's style nonce to get-nonce. The shell's
- * policy allows an injected style element only with that nonce (skrymer-ai ADR 0052), so the styles
- * Radix and the like inject are blocked in the built app, though never in dev.
+ * A step by hand for an SPA that never hands the page's style nonce to get-nonce: its entry calls
+ * neither applyStyleNonce nor setNonce, or its package.json lacks get-nonce. The shell's policy
+ * allows an injected style element only with that nonce (skrymer-ai ADR 0052), so the styles Radix
+ * and the like inject are blocked in the built app, though never in dev.
  */
 function styleNonceSteps(read) {
   const entry = read(SPA_ENTRY)
-  if (entry === null || /\b(?:applyStyleNonce|setNonce)\(/.test(entry)) return []
-  return [{ path: SPA_ENTRY, todo: `never hands the page's style nonce to get-nonce, so the built app blocks every style element Radix and the like inject: the shell's policy allows one only with the nonce it names in the page (skrymer-ai ADR 0052). Run \`pnpm add --save-exact ${GET_NONCE}\` in the frontend, add the react pack's create/src/style-nonce.ts and its test, and call applyStyleNonce() before createRoot.` }]
+  if (entry === null) return []
+  let pkg = null
+  try {
+    pkg = JSON.parse(read(SPA_PACKAGE) ?? 'null')
+  } catch {
+    // A package.json that doesn't parse is the react pack's to report.
+  }
+  const calls = /\b(?:applyStyleNonce|setNonce)\(/.test(uncommented(entry))
+  const installed = Boolean(pkg?.dependencies?.['get-nonce'])
+  if (calls && installed) return []
+  return [{ path: SPA_ENTRY, todo: `never hands the page's style nonce to get-nonce${calls ? ': the frontend lacks get-nonce in its dependencies' : ''}, so the built app blocks every style element Radix and the like inject: the shell's policy allows one only with the nonce it names in the page (skrymer-ai ADR 0052). Run \`pnpm add --save-exact ${GET_NONCE}\` in the frontend, add the react pack's create/src/style-nonce.ts and its test, and call applyStyleNonce() before createRoot.` }]
 }
 
 /** The installed pack's create/ folder, whose starter files an existing shell may take. */
@@ -596,7 +617,7 @@ export default {
   // What drifts silently in a desktop app, named by hand and reported by check: the port the three
   // roots must share, the backend's loopback binding and health path, the windows' hardening, and the
   // launch contract verify starts the app through.
-  hand: ({ read }) => [...portSteps(read), ...backendSteps(read), ...hardeningSteps(read), ...styleNonceSteps(read), ...launchSteps(read)],
+  hand: ({ read }) => [...portSteps(read), ...backendSteps(read), ...hardeningSteps(read), ...unsafeSourceSteps(read), ...styleNonceSteps(read), ...launchSteps(read)],
   lsp: [{ plugin: 'typescript-lsp@claude-plugins-official', command: 'typescript-language-server', install: 'npm install -g typescript-language-server typescript' }],
   toolchain: 'node',
   // The shell links its bundled runtime from Temurin 25, and runs the backend's jar on it unpackaged.

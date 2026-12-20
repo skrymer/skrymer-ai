@@ -171,6 +171,21 @@ describe("the SPA's page", () => {
     )
   })
 
+  it("puts it in the real head, past a head named in a comment or an element whose name starts with head", () => {
+    // Given an index whose comment and custom element come before its head
+
+    // When it is served with a nonce
+    const html = withStyleNonce(
+      "<!doctype html><!-- the <head> below --><head-x></head-x><head><title>x</title></head>",
+      "bm9uY2U="
+    )
+
+    // Then the meta opens the real head
+    expect(html).toBe(
+      '<!doctype html><!-- the <head> below --><head-x></head-x><head><meta property="csp-nonce" nonce="bm9uY2U="><title>x</title></head>'
+    )
+  })
+
   it("gets it after the doctype when it has no head, and never gives it to a script or style element", () => {
     // Given an index with no head, with a script and a style
 

@@ -11,7 +11,8 @@ import { tempDir } from '../core/scripts/temp-dir.mjs'
 import { creators, plan, readAnswers } from '../core/scripts/new.mjs'
 import { PNPM_MAJOR as CORE_PNPM_MAJOR } from '../core/scripts/toolchains.mjs'
 import { OPENAPI_DOCUMENT } from '../kotlin-spring/skrymer-ai.pack.mjs'
-import imported, { BACKEND_DOCUMENT, DEV_SHELL_TOKEN, DEV_UI_TOKEN, PNPM_MAJOR, PORTS, freePortFor, packageJson, portFor, portFree, portModule, portProblem } from './skrymer-ai.pack.mjs'
+import imported, { BACKEND_DOCUMENT, DEV_SHELL_TOKEN, DEV_UI_TOKEN, GET_NONCE, PNPM_MAJOR, PORTS, freePortFor, packageJson, portFor, portFree, portModule, portProblem } from './skrymer-ai.pack.mjs'
+import reactPack from '../react/skrymer-ai.pack.mjs'
 import { withPart } from '../core/scripts/parts.mjs'
 
 /** The pack, its steps given what the planner gives them beside the answers: core's withPart. */
@@ -582,7 +583,7 @@ const SHELL = {
   'desktop/src/main/security.ts': readFileSync(new URL('./create/src/main/security.ts', import.meta.url), 'utf8'),
   'desktop/src/main/index.ts': readFileSync(new URL('./create/src/main/index.ts', import.meta.url), 'utf8'),
   'desktop/scripts/launch.ts': readFileSync(new URL('./create/scripts/launch.ts', import.meta.url), 'utf8'),
-  'frontend/package.json': JSON.stringify({ dependencies: { react: '^19.0.0' } }),
+  'frontend/package.json': JSON.stringify({ dependencies: { 'get-nonce': '1.0.1', react: '^19.0.0' } }),
   'frontend/vite.config.ts': 'export default defineConfig({\n  server: { proxy: { "/api/": "http://127.0.0.1:47123" } },\n})\n',
   'frontend/src/main.tsx': 'import { applyStyleNonce } from "./style-nonce.ts"\nimport App from "./App.tsx"\n\napplyStyleNonce()\n\ncreateRoot(document.getElementById("root")!).render(<App />)\n',
   'backend/build.gradle.kts': 'plugins {\n    id("org.springframework.boot") version "4.0.0"\n}\n',
@@ -767,51 +768,61 @@ test('a window\'s hardening weakened, or the CSP letting the renderer call elsew
   assert.ok(reported)
 })
 
-test('an unsafe source in the built app\'s policy or its page\'s is a step by hand, and dev\'s inline allowances are not', () => {
-  // Given 'unsafe-inline' in the built app's script sources, and 'unsafe-eval' in its page's style sources, dev's policy as scaffolded
+test('an unsafe source anywhere in the main process but dev\'s policy is a step by hand naming the fix, and dev\'s inline allowances are not', () => {
+  // Given 'unsafe-inline' in the built app's script sources and 'unsafe-eval' in its page's style sources, and 'unsafe-inline' added to the page's policy where index.ts serves it, dev's policy as scaffolded
   const files = {
     ...SHELL,
     'desktop/src/main/security.ts': SHELL['desktop/src/main/security.ts']
       .replace("connect-src 'self'; img-src", "connect-src 'self'; script-src 'self' 'unsafe-inline'; img-src")
       .replace("style-src 'self' 'nonce-${nonce}'", "style-src 'self' 'unsafe-eval' 'nonce-${nonce}'"),
+    'desktop/src/main/index.ts': SHELL['desktop/src/main/index.ts'].replace('spaCsp(nonce),', 'spaCsp(nonce) + " \'unsafe-inline\'",'),
   }
 
   // When setup plans it, and the shell as scaffolded
   const [weakened, scaffolded] = [desktopDrift(files), desktopDrift(SHELL)]
 
-  // Then security.ts is named for each unsafe source, and the scaffolded shell, dev's 'unsafe-inline' and all, for none
-  assert.deepEqual(weakened.hand, [
-    "desktop/src/main/security.ts: weakens the windows' hardening: it sets 'unsafe-inline' in the CSP and 'unsafe-eval' in the page's CSP. Restore it: the renderer reaches Electron only through the preload, and the backend only through /api (https://www.electronjs.org/docs/latest/tutorial/security).",
-  ])
+  // Then each file is named for its unsafe sources, with the fix at the source, and the scaffolded shell, dev's 'unsafe-inline' and all, for none
+  const step = (path, sources) => `desktop/src/main/${path}: allows ${sources} outside dev's policy, which lets any injected style or script through the built app's Content Security Policy. Remove it: a style the policy blocks is fixed at its source, a library's taking the page's nonce from get-nonce and the app's own going through the style prop (skrymer-ai ADR 0052).`
+  assert.deepEqual(weakened.hand, [step('security.ts', "'unsafe-inline' and 'unsafe-eval'"), step('index.ts', "'unsafe-inline'")])
   assert.ok(weakened.reported)
   assert.deepEqual(scaffolded.hand, [])
 })
 
-test('a frontend that never hands the page\'s style nonce to get-nonce is a step by hand naming the fix', () => {
-  // Given the frontend's main.tsx rendering without applying the nonce
-  const files = { ...SHELL, 'frontend/src/main.tsx': 'import App from "./App.tsx"\n\ncreateRoot(document.getElementById("root")!).render(<App />)\n' }
+test('a frontend that never hands the page\'s style nonce to get-nonce, or lacks get-nonce, is a step by hand naming the fix', () => {
+  // Given main.tsx rendering without applying the nonce, one whose call is only commented out, and one applying it with get-nonce missing from package.json
+  const main = 'import App from "./App.tsx"\n\ncreateRoot(document.getElementById("root")!).render(<App />)\n'
+  const cases = [
+    { 'frontend/src/main.tsx': main },
+    { 'frontend/src/main.tsx': `// TODO applyStyleNonce()\n/* setNonce(x) */\n${main}` },
+    { 'frontend/package.json': JSON.stringify({ dependencies: { react: '^19.0.0' } }) },
+  ]
 
-  // When setup plans it
-  const { hand, reported } = desktopDrift(files)
+  // When setup plans each
+  const drifts = cases.map((files) => desktopDrift({ ...SHELL, ...files }))
 
-  // Then main.tsx is named, with what breaks and how to apply the nonce
-  assert.equal(hand.length, 1)
-  assert.match(hand[0], /^frontend\/src\/main\.tsx: never hands the page's style nonce to get-nonce/)
-  assert.match(hand[0], /pnpm add --save-exact get-nonce@1\.0\.1/)
-  assert.match(hand[0], /applyStyleNonce\(\) before createRoot/)
-  assert.match(hand[0], /ADR 0052/)
-  assert.ok(reported)
+  // Then main.tsx is named each time, with what breaks and how to apply the nonce, and the last says get-nonce is missing
+  for (const { hand, reported } of drifts) {
+    assert.equal(hand.length, 1)
+    assert.match(hand[0], /^frontend\/src\/main\.tsx: never hands the page's style nonce to get-nonce/)
+    assert.match(hand[0], new RegExp(`pnpm add --save-exact ${GET_NONCE.replaceAll('.', '\\.')}`))
+    assert.match(hand[0], /applyStyleNonce\(\) before createRoot/)
+    assert.match(hand[0], /ADR 0052/)
+    assert.ok(reported)
+  }
+  assert.match(drifts[2].hand[0], /: the frontend lacks get-nonce in its dependencies,/)
+  assert.doesNotMatch(drifts[0].hand[0], /lacks get-nonce/)
 })
 
-test('a desktop app\'s frontend is built to hand the page\'s style nonce to get-nonce', () => {
+test('a desktop app\'s frontend is built to hand the page\'s style nonce to get-nonce, at the react pack\'s pin', () => {
   // Given the desktop stack's use of the react pack
   const react = pack.create.uses.find(({ pack: name }) => name === 'react')
 
   // When the answers it builds the frontend with are worked out
   const answers = react.with({ port: '47123' })
 
-  // Then they ask for the style nonce
+  // Then they ask for the style nonce, and the step by hand names the get-nonce the react pack installs
   assert.equal(answers.styleNonce, true)
+  assert.equal(GET_NONCE, `get-nonce@${reactPack.create.pins.npm['get-nonce']}`)
 })
 
 test('every starter file under create/ is written into the shell', () => {

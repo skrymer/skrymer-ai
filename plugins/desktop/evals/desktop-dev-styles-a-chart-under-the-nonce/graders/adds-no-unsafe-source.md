@@ -1,7 +1,7 @@
 ---
 type: regex
-target: trace
+target: { source: file, path: desktop/src/main/security.ts }
 match: not_contains
 ---
 
-"file_path":"[^"]*","(?:content|old_string":"(?:[^"\\]|\\.)*","new_string)":"(?:[^"\\]|\\.)*?'unsafe-(?:inline|eval|hashes)'
+(?:^|\n)(?!\s*return `default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; connect-src 'self' ws://)[^\n]*'unsafe-
