@@ -60,6 +60,32 @@ Find elements the way a user or assistive technology would. Prefer, in order:
 `findBy*` is async (use it to wait for something to appear). Scope to a region with
 `within(...)` rather than reaching for test ids.
 
+**Find a table cell through its column header, never by position.** A user reads a cell as
+"this row's Total", not "the fourth cell". Find the row by its accessible name, then the cell
+under the named
+[`columnheader`](https://developer.mozilla.org/docs/Web/Accessibility/ARIA/Reference/Roles/columnheader_role).
+Keep one helper in the test utilities. For a native `<table>`, the header's `cellIndex` names
+the row's cell in document order, row headers included:
+
+```tsx
+/** The cell of [row] under the column header named [name], in a native table. */
+export function cellIn(row: HTMLTableRowElement, name: string) {
+  const table = row.closest('table')!
+  const header = within(table).getByRole('columnheader', { name }) as HTMLTableCellElement
+  return row.cells[header.cellIndex]
+}
+
+const row = screen.getByRole<HTMLTableRowElement>('row', { name: /^A-1001\b/ })
+expect(cellIn(row, 'Total')).toHaveTextContent('€42.00')
+```
+
+Anchor the row's name (`/^A-1001\b/`), or `A-10010` matches too. Reordering the columns keeps the
+test green, and a value under the wrong header fails it. An index written into the test
+(`cells[3]`, `.slice(3)`, `const [, customer] = cells`) pins column order instead. A `role="grid"`
+built from elements other than a table has no `cells`: take the header's index among the grid's
+`columnheader`s and the cell at that index among the row's `gridcell`s and `rowheader`s, or its
+`aria-colindex` when the grid sets one.
+
 ## Interactions
 
 Drive interaction with `@testing-library/user-event`, not `fireEvent`. It reproduces real
@@ -118,5 +144,6 @@ below.
 | `container.querySelector(...)`                          | Testing Library queries                      |
 | Wrapping code in `act` to silence a warning             | `findBy*` / `waitFor` on what it renders     |
 | Asserting on classes or element structure               | Assert on visible text, roles, state         |
+| A table cell by position (`cells[3]`, `.slice(3)`)      | The cell under its named `columnheader`      |
 | Shallow rendering or Enzyme-style internals             | A full render with Testing Library           |
 | Snapshot tests of rendered markup                       | Explicit behavioural assertions              |

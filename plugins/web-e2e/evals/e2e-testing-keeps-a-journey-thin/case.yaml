@@ -1,0 +1,4 @@
+schema_version: "1.1"
+name: e2e-testing-keeps-a-journey-thin
+context:
+  scaffold_script: scaffold.sh

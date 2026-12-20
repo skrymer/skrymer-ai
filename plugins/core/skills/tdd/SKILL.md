@@ -95,6 +95,7 @@ Rules:
 - Only enough code to pass current test
 - Don't anticipate future tests
 - Keep tests focused on observable behavior
+- Exact user-facing wording is pinned once, in the test of the unit that composes it. A test of any other layer (a handler, a component that shows it, an end-to-end spec) asserts the kind of outcome: the status, the code, the field, never the words, so a rewording changes one test ([tests.md](tests.md))
 - A boundary is pinned from both sides: the last value with one result and the first with the other (a password of at least 12 characters: tests at 11 and at 12). The side the code gets wrong goes red before the comparison exists; the other side may pass on its first run, since it records which side the line falls on. Together they make the choice between `>` and `>=`, not the code. A bug on a comparison is reproduced by the value on the line
 
 ### 4. Refactor
@@ -116,6 +117,7 @@ After all tests pass, look for [refactor candidates](refactoring.md). Each smell
 [ ] Test uses public interface only
 [ ] Test marks its parts with // Given, // When, // Then
 [ ] Test would survive internal refactor
+[ ] Message text compared only in the owning unit's test
 [ ] Code is minimal for this test
 [ ] No speculative features added
 ```

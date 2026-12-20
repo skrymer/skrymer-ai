@@ -28,7 +28,7 @@
     {
       "name": "web-e2e",
       "source": "./plugins/web-e2e",
-      "description": "Browser end-to-end pack: Playwright best practices and the default rule fragments for e2e specs and their support code."
+      "description": "Browser end-to-end pack: the e2e playbook over vendored Playwright best practices, and the default rule fragments for e2e specs and their support code."
     }
   ]
 }

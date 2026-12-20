@@ -51,8 +51,8 @@ Setup per runtime, typing and GraphQL: [REFERENCE.md](REFERENCE.md), [graphql.md
 1. **Mock at the network, never the client.** No `vi.mock` / `vi.doMock` of `fetch`,
    `$fetch`, `ofetch`, axios, a GraphQL client or the project's own API module. No
    `page.route` for the app's API. `page.route` is only for third-party hosts MSW doesn't
-   serve, such as a CDN or analytics. Where the Playwright skill reaches for `page.route`,
-   this rule wins. The project's lint preset refuses both. Where Hey API generates the
+   serve, such as a CDN or analytics. Where the vendored Playwright reference reaches for
+   `page.route`, this rule wins, as the `web-e2e:e2e-testing` playbook says. The project's lint preset refuses both. Where Hey API generates the
    handlers, `/core:setup` copies the preset in as `eslint/msw-bans.mjs`: never write, copy
    or edit that file yourself; wire it into the ESLint config and leave the file to setup
    ([REFERENCE.md](REFERENCE.md), Lint preset).

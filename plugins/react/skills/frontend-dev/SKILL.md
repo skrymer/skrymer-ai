@@ -178,8 +178,8 @@ above.
 | --------------------------- | -------------------------------------------------- | ----------------------- | ------------------------- |
 | Pure presentation helpers   | Vitest · plain                                     | `src/utils/*.test.ts`   | `core:tdd`                |
 | Components, hooks and pages | Vitest · jsdom + Testing Library                   | co-located `*.test.tsx` | `react:component-testing` |
-| Rendered behaviour (mocked) | Playwright · desktop and mobile, the API mocked    | `e2e/*.spec.ts`         | `web-e2e:playwright-best-practices` |
-| Real-stack behaviour        | Playwright smokes against the real backend         | `e2e/smoke/`            | `web-e2e:playwright-best-practices` |
+| Rendered behaviour (mocked) | Playwright · desktop and mobile, the API mocked    | `e2e/*.spec.ts`         | `web-e2e:e2e-testing`     |
+| Real-stack behaviour        | Playwright against the real backend (`stack`)      | `e2e/stack/`            | `web-e2e:e2e-testing`     |
 
 Every layer is part of every web app. The e2e layers are not optional (ADR 0016): an acceptance
 criterion is done once a spec drives it and the sign-off's verify has walked it in a browser.
@@ -253,6 +253,16 @@ write a second compose file, Dockerfile or server config. They are the project's
   gives it meaning, and then pin the distinction, the variant or token the element takes, in a
   component test where it can be read, and a computed colour only where it can't. A styling-only
   mutation survivor that nothing gives meaning is presentation only, and gets no test.
+- **Measure layout only for a layout criterion, and as a relation.** When a criterion is about
+  layout (stays on screen, never covers the list, sits beside the form), assert the relation the
+  user would see: `toBeInViewport({ ratio: 1 })` for wholly on screen (with no ratio, a sliver
+  in view passes), or two `boundingBox()` results compared (one ends before
+  the other begins) with at least 1px of tolerance, since boxes are fractional and round
+  differently by browser and device pixel ratio. Never assert a design's pixel value
+  (`width` 240) or a computed size through `toHaveCSS`: it flakes on sub-pixel rounding and
+  passes the overlap it was meant to catch. Without a layout criterion, measure nothing
+  ([`toBeInViewport`](https://playwright.dev/docs/api/class-locatorassertions#locator-assertions-to-be-in-viewport),
+  [test user-visible behaviour](https://playwright.dev/docs/best-practices#test-user-visible-behavior)).
 - **Keyboard and focus bugs inside a headless UI library may need Playwright.** A handler that
   awaits a microtask before checking `event.defaultPrevented` behaves differently in a browser
   than in jsdom, so a component test can pass code a browser breaks. Reproduce it in `e2e/`.

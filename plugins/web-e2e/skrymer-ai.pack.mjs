@@ -74,8 +74,8 @@ export default {
       {
         id: 'playwright',
         pattern: /\bplaywright\b|\be2e\b|\bend[- ]to[- ]end\b|\baria snapshots?\b|\bsmoke tests?\b/i,
-        skills: ['web-e2e:playwright-best-practices'],
-        why: 'an e2e spec uses web-first assertions and role-based locators, never fixed waits.',
+        skills: ['web-e2e:e2e-testing'],
+        why: 'an e2e spec drives one journey per criterion with role-based locators and web-first assertions, never fixed waits or styling no criterion asks for.',
       },
       {
         id: 'msw',
@@ -88,14 +88,14 @@ export default {
       {
         id: 'playwright-spec',
         path: /e2e\/.+\.spec\.[cm]?[jt]s$/,
-        skills: ['web-e2e:playwright-best-practices', 'web-e2e:msw', 'core:tdd'],
-        why: 'An e2e spec follows the Playwright practices, one red-green cycle at a time.',
+        skills: ['web-e2e:e2e-testing', 'web-e2e:msw', 'core:tdd'],
+        why: 'An e2e spec follows the e2e playbook, one red-green cycle at a time.',
       },
       {
         id: 'e2e-support',
         path: /e2e\//,
-        skills: ['web-e2e:playwright-best-practices'],
-        why: 'Fixtures, page objects and setup under e2e/ follow the Playwright practices.',
+        skills: ['web-e2e:e2e-testing'],
+        why: 'Fixtures, page objects and setup under e2e/ follow the e2e playbook.',
       },
       {
         id: 'msw-handler',
