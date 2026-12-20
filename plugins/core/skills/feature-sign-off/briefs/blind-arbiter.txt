@@ -1,4 +1,4 @@
-Repo: {repo} ({checkout}; stay in it).
+Tree: {tree}, a plain export of commit {commit}, with no history. Work only there: begin every Bash command with `cd {tree} && `, and give it as the path of every Read, Grep and Glob.
 The question: {question}
 Position 1: {position1}
 Position 2: {position2}
