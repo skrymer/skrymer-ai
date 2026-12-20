@@ -18,7 +18,7 @@ COPY . .
 RUN --mount=type=cache,target=/root/.gradle \
     --mount=type=bind,from=gradle-ro-cache,target=/gradle-ro-cache/modules-2 \
     if [ -d /gradle-ro-cache/modules-2/files-2.1 ]; then export GRADLE_RO_DEP_CACHE=/gradle-ro-cache; fi \
-    && ./gradlew bootJar --no-daemon --info -Dorg.gradle.internal.repository.max.tentatives=6 -Dorg.gradle.internal.repository.initial.backoff=2000 \
+    && ./gradlew bootJar --no-daemon -Dorg.gradle.internal.repository.max.tentatives=6 -Dorg.gradle.internal.repository.initial.backoff=2000 \
     && cp "$(find build/libs -name '*.jar' ! -name '*-plain.jar' | head -n 1)" application.jar
 
 # Extract the jar into its layers, so a code change rebuilds and pulls only the application layer.
