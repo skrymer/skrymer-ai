@@ -250,6 +250,15 @@ write a second compose file, Dockerfile or server config. They are the project's
   scroll position or a reveal delay is measured in the mocked e2e, not in Vitest. Poll colours
   (`expect.poll`), since a control with a colour transition reads an in-between value right
   after a click.
+- **Measure layout only for a layout criterion, and as a relation.** When a criterion is about
+  layout (stays on screen, never covers the list, sits beside the form), assert the relation the
+  user would see: `toBeInViewport()`, or two `boundingBox()` results compared (one ends before
+  the other begins) with at least 1px of tolerance, since boxes are fractional and round
+  differently by browser and device pixel ratio. Never assert a design's pixel value
+  (`width` 240) or a computed size through `toHaveCSS`: it flakes on sub-pixel rounding and
+  passes the overlap it was meant to catch. Without a layout criterion, measure nothing
+  ([`toBeInViewport`](https://playwright.dev/docs/api/class-locatorassertions#locator-assertions-to-be-in-viewport),
+  [test user-visible behaviour](https://playwright.dev/docs/best-practices#test-user-visible-behavior)).
 - **Keyboard and focus bugs inside a headless UI library may need Playwright.** A handler that
   awaits a microtask before checking `event.defaultPrevented` behaves differently in a browser
   than in jsdom, so a component test can pass code a browser breaks. Reproduce it in `e2e/`.

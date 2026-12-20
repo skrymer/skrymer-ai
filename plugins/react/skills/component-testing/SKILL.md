@@ -60,6 +60,28 @@ Find elements the way a user or assistive technology would. Prefer, in order:
 `findBy*` is async (use it to wait for something to appear). Scope to a region with
 `within(...)` rather than reaching for test ids.
 
+**Find a table cell through its column header, never by position.** A user reads a cell as
+"this row's Total", not "the fourth cell". Find the row by its accessible name, then the cell
+under the named
+[`columnheader`](https://developer.mozilla.org/docs/Web/Accessibility/ARIA/Reference/Roles/columnheader_role).
+Keep one helper in the test utilities:
+
+```tsx
+/** The cell of [row] under the column header named [name]; a row header, if any, comes first. */
+export function cellIn(row: HTMLElement, name: string) {
+  const table = row.closest('table')!
+  const headers = within(table).getAllByRole('columnheader')
+  const column = headers.indexOf(within(table).getByRole('columnheader', { name }))
+  return [...within(row).queryAllByRole('rowheader'), ...within(row).getAllByRole('cell')][column]
+}
+
+const row = screen.getByRole('row', { name: /A-1001/ })
+expect(cellIn(row, 'Total')).toHaveTextContent('€42.00')
+```
+
+Reordering the columns keeps the test green, and a value under the wrong header fails it. An
+index written into the test (`cells[3]`, `.slice(3)`) pins column order instead.
+
 ## Interactions
 
 Drive interaction with `@testing-library/user-event`, not `fireEvent`. It reproduces real
@@ -118,5 +140,6 @@ below.
 | `container.querySelector(...)`                          | Testing Library queries                      |
 | Wrapping code in `act` to silence a warning             | `findBy*` / `waitFor` on what it renders     |
 | Asserting on classes or element structure               | Assert on visible text, roles, state         |
+| A table cell by position (`cells[3]`, `.slice(3)`)      | The cell under its named `columnheader`      |
 | Shallow rendering or Enzyme-style internals             | A full render with Testing Library           |
 | Snapshot tests of rendered markup                       | Explicit behavioural assertions              |
