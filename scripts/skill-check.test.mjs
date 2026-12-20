@@ -31,6 +31,18 @@ test('a SKILL.md whose description is longer than 1024 characters is a problem, 
   assert.deepEqual(problems, ['plugins/acme/skills/billing/SKILL.md: description is 1025 characters; the most is 1024'])
 })
 
+test('a SKILL.md body of 500 lines or more is a problem, one of 499 is not, and its frontmatter does not count', () => {
+  // Given a skill whose body is 500 lines, and one whose body is 499 under a long frontmatter
+  const skill = (dir, frontmatter, body) => ({ path: `plugins/acme/skills/${dir}/SKILL.md`, content: `---\nname: ${dir}\n${frontmatter}---\n${'x\n'.repeat(body)}` })
+  const files = [skill('billing', '', 500), skill('invoicing', 'note: y\n'.repeat(20), 499)]
+
+  // When they are checked
+  const problems = findSkillProblems(files)
+
+  // Then only the 500-line body is a problem, naming its length
+  assert.deepEqual(problems, ['plugins/acme/skills/billing/SKILL.md: body is 500 lines; keep it under 500 and move detail to reference files'])
+})
+
 test('the name is read from the frontmatter only, with its quotes stripped', () => {
   // Given
   const files = [{ path: 'plugins/acme/skills/billing/SKILL.md', content: '---\nname: "billing"\n---\nname: invoicing\n' }]

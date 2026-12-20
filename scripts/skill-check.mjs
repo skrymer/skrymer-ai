@@ -3,9 +3,12 @@ import { posix } from 'node:path'
 /** The longest description a skill may have (https://agentskills.io/specification#description-field). */
 const DESCRIPTION_MAX = 1024
 
+/** The line count a SKILL.md body stays under (https://platform.claude.com/docs/en/agents-and-tools/agent-skills/best-practices#token-budgets). */
+const BODY_LINES_MAX = 500
+
 /**
  * A skill's `name` must match its directory, its `description` be at most DESCRIPTION_MAX
- * characters, and every relative link in a skill or reference file must reach a file.
+ * characters, its body after the frontmatter under BODY_LINES_MAX lines, and every relative link in a skill or reference file must reach a file.
  */
 export function findSkillProblems(files) {
   const paths = new Set(files.map((f) => f.path))
@@ -19,6 +22,9 @@ export function findSkillProblems(files) {
       if (name !== dir) problems.push(`${path}: name "${name}" should be "${dir}"`)
       const description = frontmatter.match(/^description:\s*(.+)$/m)?.[1].trim() ?? ''
       if (description.length > DESCRIPTION_MAX) problems.push(`${path}: description is ${description.length} characters; the most is ${DESCRIPTION_MAX}`)
+      const body = content.replace(/^---\n[\s\S]*?\n---\n/, '')
+      const lines = body.split('\n').length - (body.endsWith('\n') ? 1 : 0)
+      if (lines >= BODY_LINES_MAX) problems.push(`${path}: body is ${lines} lines; keep it under ${BODY_LINES_MAX} and move detail to reference files`)
     }
     if (!/^plugins\/[^/]+\/(skills|reference)\/.+\.md$/.test(path)) continue
     let fence = null
