@@ -3,7 +3,9 @@
  * SessionStart hook: tells the session which issue tracker the project uses, its label for
  * each triage role, and where its domain docs live, or nudges toward `/core:setup` when the
  * project has no config. The process skills read this block; the conventions for each
- * tracker, and for reading domain docs, are core's reference files.
+ * tracker, and for reading domain docs, are core's reference files. After a compaction it also
+ * names the gated skills the skill gate stopped counting, so the session reloads them before its
+ * first gated edit rather than after a denial.
  *
  * Fails open on any error: a session always starts.
  */
@@ -12,6 +14,7 @@ import { readFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { CONFIG_PATH, contextPartOf, loadConfig } from './config.mjs'
+import { forgottenSkills, isLoaded } from './loaded-skills.mjs'
 
 const PLUGIN_ROOT = join(dirname(fileURLToPath(import.meta.url)), '..')
 
@@ -41,8 +44,27 @@ function render({ tracker, domain }, withheld) {
   ].join('\n')
 }
 
+/**
+ * The line naming the skills the gate requires somewhere in the project that the session loaded
+ * before the compaction behind [payload], or null when it is no compaction or names none. Null too
+ * when the transcript can't be read: the context is given without it.
+ */
+function reloadLine(payload, rules) {
+  if (payload.source !== 'compact') return null
+  let forgotten
+  try {
+    forgotten = forgottenSkills(readFileSync(payload.transcript_path, 'utf8'))
+  } catch {
+    return null
+  }
+  const skills = [...new Set(rules.flatMap((rule) => rule.skills))].filter((skill) => isLoaded(skill, forgotten))
+  if (skills.length === 0) return null
+  const [them, they] = skills.length === 1 ? ['it', 'it gates'] : ['them', 'they gate']
+  return `- After the compaction the skill gate no longer counts ${skills.map((skill) => `/${skill}`).join(' and ')}. Reload ${them} with the Skill tool before editing a file ${they}.`
+}
+
 async function main() {
-  JSON.parse(readFileSync(0, 'utf8'))
+  const payload = JSON.parse(readFileSync(0, 'utf8'))
   const { config, errors } = await loadConfig(process.env.CLAUDE_PROJECT_DIR, PLUGIN_ROOT)
   if (errors) {
     const message = 'skrymer-ai: the project config has errors, so skills get no tracker or domain context until it is fixed:\n' + errors.join('\n')
@@ -60,7 +82,7 @@ async function main() {
   const systemMessage = config.contextErrors.length
     ? `skrymer-ai: the project config has errors${lost ? `, so skills get ${lost} until it is fixed` : ''}:\n${config.contextErrors.join('\n')}`
     : undefined
-  const block = render(config, withheld)
+  const block = [render(config, withheld), reloadLine(payload, config.skills.files)].filter(Boolean).join('\n') || null
   const context = block ? { hookSpecificOutput: { hookEventName: 'SessionStart', additionalContext: block } } : {}
   process.stdout.write(JSON.stringify({ ...(systemMessage && { systemMessage }), ...context }))
 }

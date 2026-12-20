@@ -131,3 +131,93 @@ test('a bad tracker block withholds the tracker context only, and a bad domain b
   assert.match(domain.hookSpecificOutput.additionalContext, /^- Domain contexts: withheld until the project config's domain block is fixed\.$/m)
   assert.match(domain.systemMessage, /no domain context until/)
 })
+
+const kotlinConfig = configOf(`{ stacks: { 'kotlin-spring': { roots: ['acme-api'] } } }`)
+
+/** One transcript line: an assistant turn invoking [skill] with the Skill tool. */
+const skillCall = (skill) => JSON.stringify({ type: 'assistant', message: { role: 'assistant', content: [{ type: 'tool_use', name: 'Skill', input: { skill } }] } })
+
+/** The two lines a compaction writes: its boundary and its summary. */
+const compaction = [JSON.stringify({ type: 'system', subtype: 'compact_boundary' }), JSON.stringify({ type: 'user', isCompactSummary: true, message: { role: 'user', content: 'Summary' } })]
+
+/** Runs the hook for a session started from [source] whose transcript is [lines]. */
+function startFrom(project, source, lines) {
+  const transcriptPath = join(tempDir('session-context-session-'), 'session.jsonl')
+  writeFileSync(transcriptPath, lines.join('\n') + '\n')
+  return runHook(project, JSON.stringify({ hook_event_name: 'SessionStart', source, transcript_path: transcriptPath }))
+}
+
+const RELOAD = /^- After the compaction the skill gate no longer counts .*$/m
+
+test('after a compaction, the context names the gated skills loaded before it, and no skill the gate does not require', () => {
+  // Given a kotlin-spring project whose session loaded a gated skill, a skill the pack names only for prompts, and an unrelated one, then compacted
+  const project = fixtureProject(kotlinConfig, ['acme-api'])
+  const lines = [skillCall('kotlin-spring:backend-dev'), skillCall('core:tdd'), skillCall('frontend-design'), ...compaction]
+
+  // When the session starts again from the compaction
+  const { status, stdout } = startFrom(project, 'compact', lines)
+
+  // Then one line names the gated skill to reload, and neither of the others
+  assert.equal(status, 0)
+  const context = JSON.parse(stdout).hookSpecificOutput.additionalContext
+  assert.match(context, /^- After the compaction the skill gate no longer counts \/kotlin-spring:backend-dev\. Reload it with the Skill tool before editing a file it gates\.$/m)
+  assert.doesNotMatch(context, /frontend-design|core:tdd/)
+})
+
+test('a compaction whose boundary is not yet in the transcript names the skills loaded since the one before', () => {
+  // Given a project rule gating a skill of its own, and a session that loaded a skill, compacted, then loaded two gated skills
+  const project = fixtureProject(
+    configOf(`{ stacks: { 'kotlin-spring': { roots: ['acme-api'] } }, skills: { files: [{ id: 'invoicing', path: /invoicing\\//, skills: ['invoicing-rules'], why: 'x' }] } }`),
+    ['acme-api']
+  )
+  const lines = [skillCall('frontend-design'), ...compaction, skillCall('kotlin-spring:backend-dev'), skillCall('invoicing-rules')]
+
+  // When the hook runs for the next compaction before its boundary is written
+  const context = JSON.parse(startFrom(project, 'compact', lines).stdout).hookSpecificOutput.additionalContext
+
+  // Then both gated skills are named
+  assert.match(context, /no longer counts \/kotlin-spring:backend-dev and \/invoicing-rules\. Reload them with the Skill tool before editing a file they gate\.$/m)
+})
+
+test('a gated skill loaded only before an earlier compaction is not named', () => {
+  // Given a session that loaded a gated skill, then compacted twice
+  const project = fixtureProject(kotlinConfig, ['acme-api'])
+  const lines = [skillCall('kotlin-spring:backend-dev'), ...compaction, JSON.stringify({ type: 'assistant', message: { role: 'assistant', content: 'ok' } }), ...compaction]
+
+  // When the session starts again from the latest compaction
+  const context = JSON.parse(startFrom(project, 'compact', lines).stdout).hookSpecificOutput.additionalContext
+
+  // Then no reload line is added
+  assert.doesNotMatch(context, RELOAD)
+})
+
+test('a session started or resumed, or compacted with no gated skill loaded, gets no reload line', () => {
+  // Given a kotlin-spring project
+  const project = fixtureProject(kotlinConfig, ['acme-api'])
+  const loaded = [skillCall('kotlin-spring:backend-dev'), ...compaction]
+
+  // When sessions start from startup, resume, and a compaction that loaded no gated skill
+  const contexts = [startFrom(project, 'startup', loaded), startFrom(project, 'resume', loaded), startFrom(project, 'compact', [skillCall('frontend-design'), ...compaction])].map(
+    ({ stdout }) => JSON.parse(stdout).hookSpecificOutput.additionalContext
+  )
+
+  // Then none has the line, and each still has its tracker context
+  for (const context of contexts) {
+    assert.doesNotMatch(context, RELOAD)
+    assert.match(context, /^- Issue tracker: GitHub Issues/m)
+  }
+})
+
+test('a compaction whose transcript cannot be read still starts the session with its context', () => {
+  // Given a kotlin-spring project
+  const project = fixtureProject(kotlinConfig, ['acme-api'])
+
+  // When the session starts from a compaction whose transcript does not exist
+  const { status, stdout } = runHook(project, JSON.stringify({ hook_event_name: 'SessionStart', source: 'compact', transcript_path: join(project, 'missing.jsonl') }))
+
+  // Then the context is given without a reload line
+  assert.equal(status, 0)
+  const context = JSON.parse(stdout).hookSpecificOutput.additionalContext
+  assert.match(context, /^- Issue tracker: GitHub Issues/m)
+  assert.doesNotMatch(context, RELOAD)
+})
