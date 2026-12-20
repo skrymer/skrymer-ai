@@ -207,7 +207,7 @@ async function prove(config, projectDir, { label, file, find, replace, test, pin
       const green = runTest()
       if (green.error) throw new Stop(`the test command could not start (${green.error.message}). Log: ${logPath}`)
       if (green.signal) throw new Stop(`the run without the mutation was killed by ${green.signal}. Log: ${logPath}`)
-      if (green.status !== 0) throw new Stop(`"${test}" fails without the mutation, so its failure with it proves nothing. Log: ${logPath}`)
+      if (green.status !== 0) throw new Stop(`"${test}" fails without the mutation, so its failure with it proves nothing. A dependency the branch added that the project hasn't installed fails it too. Log: ${logPath}`)
       if (reported && !green.files.length) throw new Stop(`${noReport}, so it can't say which tests ran. Check the command's report option. Log: ${logPath}`)
       if (green.cases?.length === 0) throw new Stop(`"${test}" didn't run without the mutation: no test by that name is in the report. Log: ${logPath}`, 'mutation')
       writeFileSync(join(copy, inTop), source.replace(find, () => replace))

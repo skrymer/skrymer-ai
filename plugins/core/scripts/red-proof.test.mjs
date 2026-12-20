@@ -1,11 +1,12 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { existsSync, readFileSync, readlinkSync, realpathSync, rmSync, statSync, writeFileSync } from 'node:fs'
-import { basename, dirname, join } from 'node:path'
+import { basename, delimiter, dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
-import { execFileSync, spawnSync } from 'node:child_process'
+import { spawnSync } from 'node:child_process'
 import { git, gitProject, runScript } from './git-fixture.mjs'
 import { tempDir } from './temp-dir.mjs'
+import { PNPM_MAJOR } from './toolchains.mjs'
 
 const SCRIPT = join(dirname(fileURLToPath(import.meta.url)), 'red-proof.mjs')
 
@@ -81,7 +82,7 @@ test('a test command that fails before the mutation is no red, as when the runne
 
   // Then it stops before the mutation, saying the test must pass first, and the log shows the failing run
   assert.equal(status, 1)
-  assert.equal(stdout, `STOP: "a cart adds two prices" fails without the mutation, so its failure with it proves nothing. Log: ${log(dir, 'CR-4')}\n`)
+  assert.equal(stdout, `STOP: "a cart adds two prices" fails without the mutation, so its failure with it proves nothing. A dependency the branch added that the project hasn't installed fails it too. Log: ${log(dir, 'CR-4')}\n`)
   assert.doesNotMatch(readFileSync(log(dir, 'CR-4'), 'utf8'), /\nmutation: /)
 })
 
@@ -284,7 +285,19 @@ test('in a project in a folder of its repo, the test runs in its stack root ther
   assert.equal(status, 0, stdout)
 })
 
-const pnpm = spawnSync('pnpm', ['--version']).status === 0
+// Looked up on the PATH rather than run, so loading this file never starts pnpm.
+const pnpm = (process.env.PATH ?? '').split(delimiter).some((dir) => dir && existsSync(join(dir, 'pnpm')))
+
+test("CI's check job installs the pnpm major core installs, so the pnpm project below runs on it", () => {
+  // Given this repo's CI workflow
+  const ci = readFileSync(join(dirname(SCRIPT), '..', '..', '..', '.github', 'workflows', 'ci.yml'), 'utf8')
+
+  // When its pnpm setup is read
+  const version = ci.match(/pnpm\/action-setup@\S+.*\n\s+with:\n\s+version: (\d+)/)?.[1]
+
+  // Then it is core's major
+  assert.equal(version, String(PNPM_MAJOR))
+})
 
 test("a pnpm project's real node_modules is left as it was, and still resolves once the copy is gone", { skip: !pnpm && !process.env.CI && 'pnpm is not installed' }, () => {
   // Given a pnpm project whose installed node_modules links a package its test imports, with a store of its own
@@ -299,8 +312,9 @@ test("a pnpm project's real node_modules is left as it was, and still resolves o
       'web/cart.test.mjs': "import { test } from 'node:test'\nimport assert from 'node:assert/strict'\nimport prices from 'prices'\nimport { total } from './cart.mjs'\n\ntest('a cart adds two prices', () => assert.equal(total(1, 2) + prices.vat, 3))\n",
     })
   )
-  const env = { pnpm_config_store_dir: tempDir('pnpm-store-') }
-  execFileSync('pnpm', ['install', '--offline', '--silent'], { cwd: join(dir, 'web'), env: { ...process.env, ...env } })
+  const env = { pnpm_config_store_dir: tempDir('pnpm-store-'), pnpm_config_cache_dir: tempDir('pnpm-cache-'), pnpm_config_state_dir: tempDir('pnpm-state-') }
+  const install = spawnSync('pnpm', ['install', '--offline'], { cwd: join(dir, 'web'), env: { ...process.env, ...env }, encoding: 'utf8' })
+  assert.equal(install.status, 0, install.stdout + install.stderr)
   const modules = join(dir, 'web', 'node_modules')
   const installed = statSync(join(modules, '.modules.yaml')).mtimeMs
   const link = readlinkSync(join(modules, 'prices'))
