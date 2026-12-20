@@ -486,9 +486,10 @@ process.exit(1)
 /**
  * A Gradle-like stack whose filter selects one method, and whose report names each case only as JUnit
  * displays it, as Gradle 9.1's does for a @DisplayName or a parameterised test: [cases] the report's
- * testcases when the filter is [method], each failing once the mutation is in, unless [failing] says which.
+ * testcases when the filter is [method], each failing once the mutation is in, unless [failing] says
+ * which, and [redCases] those the mutant's report holds instead.
  */
-function displayNameProject({ method = 'acme.CartTest.addsItem', cases = ['adds an item'], failing = cases, classname = 'acme.CartTest', byClass = true } = {}) {
+function displayNameProject({ method = 'acme.CartTest.addsItem', cases = ['adds an item'], failing = cases, redCases = cases, classname = 'acme.CartTest', byClass = true } = {}) {
   const testcase = (name, mutated) => `<testcase name="${name}" classname="${classname}">${mutated && failing.includes(name) ? '<failure message="expected 3"/>' : ''}</testcase>`
   const runner = `import { mkdirSync, readFileSync, writeFileSync } from 'node:fs'
 if (process.argv[2] !== ${JSON.stringify(method)}) {
@@ -497,7 +498,7 @@ if (process.argv[2] !== ${JSON.stringify(method)}) {
 }
 const mutated = readFileSync('src/Cart.kt', 'utf8').includes('a - b')
 mkdirSync('build/test-results/test', { recursive: true })
-writeFileSync('build/test-results/test/TEST-${classname}.xml', '<testsuite name="${classname}">' + (mutated ? ${JSON.stringify(cases.map((name) => testcase(name, true)).join(''))} : ${JSON.stringify(cases.map((name) => testcase(name, false)).join(''))}) + '</testsuite>')
+writeFileSync('build/test-results/test/TEST-${classname}.xml', '<testsuite name="${classname}">' + (mutated ? ${JSON.stringify(redCases.map((name) => testcase(name, true)).join(''))} : ${JSON.stringify(cases.map((name) => testcase(name, false)).join(''))}) + '</testsuite>')
 process.exit(mutated && ${JSON.stringify(failing.length > 0)} ? 1 : 0)
 `
   const testName = { form: GRADLE_FORM, unknown: 'No tests found for given includes', ...(byClass && { byClass: true }) }
@@ -547,6 +548,51 @@ test("a parameterised method's cases under its class count as its own, and any o
   // Then its red is recorded
   assert.equal(status, 0, stdout)
   assert.match(stdout, /red: "acme\.CartTest\.countsItems" fails against the mutant\./)
+})
+
+test('a method named by its simple class, or a nested class by a dot, is proved by the cases of its class', () => {
+  // Given a display-named test the filter finds by its simple class name, and one in a nested class Gradle reports as Outer$Inner
+  const simple = displayNameProject({ method: 'CartTest.addsItem' })
+  const nested = displayNameProject({ method: 'acme.CartTest.Empty.noTotal', cases: ['has no total'], classname: 'acme.CartTest$Empty' })
+
+  // When each is proved by the name its filter took
+  const runs = [
+    [simple, 'CartTest.addsItem'],
+    [nested, 'acme.CartTest.Empty.noTotal'],
+  ].map(([dir, name]) => runScript(SCRIPT, dir, ['CR-45', '--file', 'api/src/Cart.kt', '--find', 'a + b', '--replace', 'a - b', '--test', name]))
+
+  // Then both reds are recorded
+  for (const { status, stdout } of runs) assert.equal(status, 0, stdout)
+})
+
+test('a class that fails to start under the mutant is no red for a method found by its class', () => {
+  // Given a display-named test whose class fails to initialise under the mutation, so the report holds only the class's own failure
+  const dir = displayNameProject({ redCases: ['initializationError'], failing: ['initializationError'] })
+
+  // When it is proved by its method
+  const { status, stdout } = runScript(SCRIPT, dir, ['CR-46', '--file', 'api/src/Cart.kt', '--find', 'a + b', '--replace', 'a - b', '--test', 'acme.CartTest.addsItem'])
+
+  // Then it stops, the test never having run against the mutant
+  assert.equal(status, 1)
+  assert.match(stdout, /^STOP: "acme\.CartTest\.addsItem" never ran against the mutant/)
+})
+
+test('a wildcard or a name with no class is never widened to a class\'s cases', () => {
+  // Given stacks that filter by class, whose filters take a wildcard and a bare method, and whose reports hold display-named cases
+  const wildcard = displayNameProject({ method: 'acme.CartTest.addsI*' })
+  const bare = displayNameProject({ method: 'addsItem' })
+
+  // When each is proved by that name
+  const runs = [
+    [wildcard, 'acme.CartTest.addsI*'],
+    [bare, 'addsItem'],
+  ].map(([dir, name]) => [name, runScript(SCRIPT, dir, ['CR-47', '--file', 'api/src/Cart.kt', '--find', 'a + b', '--replace', 'a - b', '--test', name])])
+
+  // Then each stops, no case carrying the name
+  for (const [name, { status, stdout }] of runs) {
+    assert.equal(status, 1)
+    assert.ok(stdout.startsWith(`STOP: "${name}" didn't run without the mutation: no test by that name is in the report.`), stdout)
+  }
 })
 
 test("a name whose class the report doesn't hold is still the ledger's to correct, and a stack without the flag still needs the name", () => {

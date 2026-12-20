@@ -18,8 +18,9 @@
  * as JUnit displays it says so as `testName.byClass`: Gradle 9.1 with JUnit 5.13 writes a
  * @DisplayName test as `<testcase name="adds an item" classname="acme.CartTest">` and a parameterised
  * method's cases as `[1] 1`, the method in no attribute, so the method's cases are those of its class
- * (JUnit, Display Names: https://docs.junit.org/6.1.3/writing-tests/display-names.html). The test must pass on the copy first, so a runner that is
- * missing or a test that fails anyway can't stand in for the red. A run with the mutation
+ * (JUnit, Display Names: https://docs.junit.org/6.1.3/writing-tests/display-names.html). The test
+ * must pass on the copy first, so a runner that is missing or a test that fails anyway can't stand
+ * in for the red. A run with the mutation
  * where the test fails is the red: its log, with the HEAD and `git status` it ran on, goes to
  * `skrymer-ai/red/<label>.log` in the repo's git dir, and the script prints the FIXED cell that
  * cites it. A test that passes with the mutation applied doesn't pin the fix, and the run fails.
@@ -234,6 +235,12 @@ async function prove(config, projectDir, { label, file, find, replace, test, pin
       if (red.error) throw new Stop(`the run against the mutant could not start (${red.error.message}), so it proves nothing. Log: ${logPath}`)
       if (red.signal) throw new Stop(`the run against the mutant was killed by ${red.signal}, so it proves nothing. Log: ${logPath}`)
       if (red.status === 0) throw new Stop(`"${test}" passes with the mutation applied, so it doesn't pin ${pinned}. Log: ${logPath}`, 'green')
+      // A test found by its class is only a case that ran without the mutation too, so a class that
+      // fails to start under the mutant (Gradle's `initializationError`) is never the method's red.
+      if (stack.name?.byClass && red.cases) {
+        const ran = new Set(green.cases.map(({ name }) => name))
+        red.cases = red.cases.filter(({ name }) => ran.has(name))
+      }
       if (red.cases?.length === 0) {
         throw new Stop(`"${test}" never ran against the mutant: the run failed before it (a compile error or a test file that didn't load), so it proves nothing. Log: ${logPath}`, 'mutation')
       }
@@ -273,7 +280,7 @@ const unescapeXml = (text) => [1, 2].reduce((out) => out.replace(/&(amp|lt|gt|qu
 const TAG = /<(\/?)(testsuite|testcase|failure|error|skipped)\b((?:[^>"']|"[^"]*"|'[^']*')*?)(\/?)>/g
 
 /**
- * The test cases in the JUnit [files] that [test] names, each `{ failed }`: by its name, its class,
+ * The test cases in the JUnit [files] that [test] names (see `casesIn`): by its name, its class,
  * its class and name together, or its enclosing suites and name, as `--tests CartTest`, a full
  * Vitest name or a Node describe block gives it; a `*` in [test] matches any run of characters.
  * A skipped case didn't run, so it isn't one.
@@ -282,20 +289,25 @@ const TAG = /<(\/?)(testsuite|testcase|failure|error|skipped)\b((?:[^>"']|"[^"]*
  * `--tests`), a name no case spells takes every case of its class instead: the report names a case
  * as JUnit displays it, so a @DisplayName or a parameterised method's cases (`[1] 1`) never carry the
  * method, and Gradle 9.1's XML holds it nowhere else. The filter ran that method alone and each run
- * starts from no report, so every case of its class is that method's.
+ * starts from no report, so every case of its class is that method's. The class may be named by its
+ * simple name, as the filter takes it, and a nested class by a dot where the report has its `$`.
  */
 function casesNamed(test, files, { byClass = false } = {}) {
   const wanted = loose(test)
   const matcher = wanted.includes('*') ? new RegExp(`(?:^|\\.)${wanted.split('*').map(escapeRegex).join('.*')}$`) : null
   const names = (spelling) => (matcher ? matcher.test(spelling) : spelling === wanted || spelling.endsWith(`.${wanted}`))
-  const named = casesWhere(files, (name, classname, suites) => [name, classname, `${classname}.${name}`, `${classname} ${name}`, loose([...suites, name].join(' ')), loose([...suites.slice(1), name].join(' '))].some(names))
+  const all = casesIn(files)
+  const named = all.filter(({ name, classname, suites }) => [name, classname, `${classname}.${name}`, `${classname} ${name}`, loose([...suites, name].join(' ')), loose([...suites.slice(1), name].join(' '))].some(names))
   if (named.length || !byClass || matcher || !wanted.includes('.')) return named
-  const owner = wanted.slice(0, wanted.lastIndexOf('.'))
-  return casesWhere(files, (_, classname) => classname === owner)
+  const owner = wanted.slice(0, wanted.lastIndexOf('.')).replaceAll('$', '.')
+  return all.filter(({ classname }) => {
+    const dotted = classname.replaceAll('$', '.')
+    return dotted === owner || dotted.endsWith(`.${owner}`)
+  })
 }
 
-/** The test cases in the JUnit [files] that [picks] by `(name, classname, suites)`, each `{ failed }`; a skipped case didn't run, so it isn't one. */
-function casesWhere(files, picks) {
+/** The test cases that ran in the JUnit [files], each `{ name, classname, suites, failed }`; a skipped case didn't run, so it isn't one. */
+function casesIn(files) {
   const cases = []
   for (const file of files) {
     const suites = []
@@ -307,14 +319,15 @@ function casesWhere(files, picks) {
         else if (!selfClosing) suites.push(attr('name'))
       } else if (tag === 'testcase') {
         if (closing) {
-          if (current?.named && !current.skipped) cases.push({ failed: current.failed })
+          const { skipped, ...ran } = current ?? { skipped: true }
+          if (!skipped) cases.push(ran)
           current = null
           continue
         }
-        const named = picks(loose(attr('name')), attr('classname'), suites)
-        current = { named, failed: false, skipped: false }
+        current = { name: loose(attr('name')), classname: attr('classname'), suites: [...suites], failed: false, skipped: false }
         if (selfClosing) {
-          if (named) cases.push({ failed: false })
+          const { skipped, ...ran } = current
+          cases.push(ran)
           current = null
         }
       } else if (current && !closing) {
