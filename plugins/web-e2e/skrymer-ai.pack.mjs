@@ -10,7 +10,8 @@
  * existing flow outside the issue's criteria is caught (ADR 0016); CI installs the browsers
  * first and keeps the HTML report of a failed run. Its commands are written for pnpm, and the
  * `node` toolchain runs them through the root's own package manager. A root holding the react pack's
- * `stack` project, which builds and runs the compose app, gets a longer job (`ciTimeoutMinutes`).
+ * `stack` project, which builds and runs the compose app, gets a longer job (`ciTimeoutMinutes`), and
+ * the Gradle cache a backend's job saved, which its image builds read.
  */
 import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -30,16 +31,30 @@ const STACK_JOB_MINUTES = 45
 /** The setup project of the react pack's `stack` Playwright project, which a root running the stack holds. */
 const STACK_SETUP = 'e2e/stack/stack.setup.ts'
 
+/**
+ * The steps that give the stack's image builds the Gradle module cache a backend's job saved: a job with
+ * no cache entry of its own gets the most recent one for the runner's OS, and saves none here
+ * (https://github.com/gradle/actions/blob/main/docs/setup-gradle.md). Compose then passes the folder
+ * GRADLE_RO_CACHE names to a backend's Dockerfile as its read-only cache; the folder is made when
+ * nothing was restored, so compose finds it and the Dockerfile reads it as empty.
+ */
+const STACK_GRADLE_CACHE = [
+  { uses: 'gradle/actions/setup-gradle', with: { 'cache-read-only': true } },
+  { name: "Name the Gradle module cache for the stack's image builds", run: 'mkdir -p "$HOME/.gradle/caches/modules-2"\necho "GRADLE_RO_CACHE=$HOME/.gradle/caches/modules-2" >> "$GITHUB_ENV"' },
+]
+
 export default {
   detect: { files: ['playwright.config.ts', 'playwright.config.js', 'playwright.config.mjs'] },
   toolchain: 'node',
   check: [['pnpm', 'exec', 'playwright', 'test']],
   // A root running the stack gets the minutes its limits need to fire before GitHub's; any other, the default 30.
   ciTimeoutMinutes: (read) => (read(STACK_SETUP) === null ? undefined : STACK_JOB_MINUTES),
-  ci: () => [
+  ci: (root, read) => [
     // Browsers downloaded once per lockfile; the install then only adds the system packages.
     { uses: 'actions/cache', with: { path: '~/.cache/ms-playwright', key: "playwright-${{ runner.os }}-${{ hashFiles('**/pnpm-lock.yaml', '**/package-lock.json', '**/yarn.lock', '**/bun.lock*') }}" } },
     { run: ['pnpm', 'exec', 'playwright', 'install', '--with-deps'] },
+    // A root running the stack builds its images, a backend's from the Gradle cache.
+    ...(read(STACK_SETUP) === null ? [] : STACK_GRADLE_CACHE),
   ],
   // Steps after the check: a failed run's HTML report and its traces in test-results/.
   ciAfter: (root) => [
