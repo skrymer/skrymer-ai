@@ -141,14 +141,16 @@ test('every skill shipped in this repo passes the skill check: its name, descrip
   assert.deepEqual(problems, [])
 })
 
+/** Each plugin with a pack file, with its pack's fragment. */
+async function packFragments() {
+  const plugins = readdirSync(join(REPO, 'plugins')).filter((plugin) => existsSync(join(REPO, 'plugins', plugin, 'skrymer-ai.pack.mjs')))
+  return Object.fromEntries(await Promise.all(plugins.map(async (plugin) => [plugin, (await import(pathToFileURL(join(REPO, 'plugins', plugin, 'skrymer-ai.pack.mjs')).href)).default])))
+}
+
 test('every skill a core or pack rule names has a SKILL.md in its own plugin, and only project rules are worktree-scoped', async () => {
   // Given
-  const plugins = readdirSync(join(REPO, 'plugins')).filter((plugin) => existsSync(join(REPO, 'plugins', plugin, 'skrymer-ai.pack.mjs')))
-  const rules = []
-  for (const plugin of plugins) {
-    const fragment = (await import(pathToFileURL(join(REPO, 'plugins', plugin, 'skrymer-ai.pack.mjs')).href)).default
-    for (const rule of [...(fragment.skills?.files ?? []), ...(fragment.skills?.prompts ?? [])]) rules.push({ plugin, rule })
-  }
+  const fragments = await packFragments()
+  const rules = Object.entries(fragments).flatMap(([plugin, fragment]) => [...(fragment.skills?.files ?? []), ...(fragment.skills?.prompts ?? [])].map((rule) => ({ plugin, rule })))
 
   // When
   const problems = rules.flatMap(({ plugin, rule }) => [
@@ -162,7 +164,7 @@ test('every skill a core or pack rule names has a SKILL.md in its own plugin, an
   ])
 
   // Then
-  assert.ok(plugins.includes('core') && rules.length > 0)
+  assert.ok('core' in fragments && rules.length > 0)
   assert.deepEqual(problems, [])
 })
 
@@ -170,14 +172,14 @@ const agent = (frontmatter) => ({ path: 'plugins/core/agents/adversary.md', cont
 
 test('every skill a file rule gates is named by a prompt rule, so the injector suggests it before the gate refuses a write', async () => {
   // Given every pack's rules, with core's prompt rules applying in every project
-  const plugins = readdirSync(join(REPO, 'plugins')).filter((plugin) => existsSync(join(REPO, 'plugins', plugin, 'skrymer-ai.pack.mjs')))
-  const fragments = Object.fromEntries(await Promise.all(plugins.map(async (plugin) => [plugin, (await import(pathToFileURL(join(REPO, 'plugins', plugin, 'skrymer-ai.pack.mjs')).href)).default])))
-  const prompted = (plugin) => new Set([plugin, 'core'].flatMap((owner) => (fragments[owner]?.skills?.prompts ?? []).flatMap((rule) => rule.skills)))
+  const fragments = await packFragments()
+  const named = (owner) => (fragments[owner]?.skills?.prompts ?? []).flatMap((rule) => rule.skills)
 
   // When each gated skill is looked up among the prompt rules of its pack and core
-  const problems = plugins.flatMap((plugin) =>
-    (fragments[plugin].skills?.files ?? []).flatMap((rule) => rule.skills.filter((skill) => !prompted(plugin).has(skill)).map((skill) => `${plugin} rule "${rule.id}" gates ${skill}, which no prompt rule names`))
-  )
+  const problems = Object.entries(fragments).flatMap(([plugin, fragment]) => {
+    const prompted = new Set([...named(plugin), ...named('core')])
+    return (fragment.skills?.files ?? []).flatMap((rule) => rule.skills.filter((skill) => !prompted.has(skill)).map((skill) => `${plugin} rule "${rule.id}" gates ${skill}, which no prompt rule names`))
+  })
 
   // Then none is gated without a prompt rule to suggest it
   assert.deepEqual([...new Set(problems)], [])

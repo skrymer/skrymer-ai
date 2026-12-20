@@ -172,16 +172,42 @@ test('a frontend feature prompt in a react project reaches the frontend playbook
   assert.match(context, /^- \/react:frontend-dev — /m)
 })
 
-test('a react test prompt keeps core:tdd within the reminder cap when the frontend playbook also matches', () => {
+test('a broad rule fills the reminder cap only after the specific rules of every pack', () => {
+  // Given a project with a react root and a web-e2e root, the default React setup
+  const project = fixtureProject(configOf(`{ stacks: { react: { roots: ['acme-web'] }, 'web-e2e': { roots: ['acme-web'] } } }`), ['acme-web'])
+
+  // When a component-test prompt also asks to mock the API, and an e2e prompt names a React page
+  const unit = injected(project, 'Add a Vitest test for the Acme invoice form React component and mock the API')
+  const e2e = injected(project, 'Write a Playwright test for the Acme React login page that mocks the API response')
+
+  // Then the specific skills keep their places and the broad frontend playbook is left out
+  for (const skill of ['react:component-testing', 'core:tdd', 'web-e2e:msw']) assert.match(unit, new RegExp(`^- /${skill} — `, 'm'))
+  for (const skill of ['web-e2e:e2e-testing', 'web-e2e:msw']) assert.match(e2e, new RegExp(`^- /${skill} — `, 'm'))
+  assert.doesNotMatch(unit + e2e, /react:frontend-dev/)
+})
+
+test('the frontend playbook is not suggested for react the verb or for backend components', () => {
   // Given a project with a react root
   const project = fixtureProject(configOf(`{ stacks: { react: { roots: ['acme-web'] } } }`), ['acme-web'])
 
-  // When a prompt asks for a component test of a React component
-  const context = injected(project, 'Add a Vitest test for the Acme invoice list React component')
+  // When prompts use react as a verb, or name a Spring component
+  const verb = runHook(project, submit('How should we react when the Acme payment webhook fails?')).stdout
+  const spring = runHook(project, submit('Add a Spring component that backs the Acme invoice list endpoint')).stdout
 
-  // Then the testing playbook and core:tdd are both suggested
-  assert.match(context, /^- \/react:component-testing — /m)
-  assert.match(context, /^- \/core:tdd — /m)
+  // Then neither suggests the frontend playbook
+  assert.doesNotMatch(verb + spring, /react:frontend-dev/)
+})
+
+test('a hook or a screen prompt in a react project reaches the frontend playbook', () => {
+  // Given a project with a react root
+  const project = fixtureProject(configOf(`{ stacks: { react: { roots: ['acme-web'] } } }`), ['acme-web'])
+
+  // When prompts ask for a hook and for a screen
+  const hook = injected(project, 'Add a useInvoices hook that fetches the Acme invoices')
+  const screen = injected(project, 'Add a settings screen with a form for the Acme profile')
+
+  // Then each suggests the frontend playbook
+  for (const context of [hook, screen]) assert.match(context, /^- \/react:frontend-dev — /m)
 })
 
 test('core’s own rules apply in any configured project: a planning prompt is sent to grill-with-docs, not plan mode', () => {

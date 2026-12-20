@@ -15,13 +15,17 @@ import { logEvent } from './events.mjs'
 
 const PLUGIN_ROOT = join(dirname(fileURLToPath(import.meta.url)), '..')
 
-/** How many reminders one prompt may produce. Rules come packs first and core last, so the cap drops core's general ones first. */
+/**
+ * How many reminders one prompt may produce. Rules come packs first and core last, and a rule
+ * marked `broad` (a playbook matching most prompts of its stack) after every other, so the cap
+ * drops the broad ones first, then core's general ones.
+ */
 const MAX_REMINDERS = 3
 
 /** The skills [prompt] should be reminded of, each with the reasons of every rule naming it. */
 function selectSkills(rules, prompt) {
   const bySkill = new Map()
-  for (const rule of rules) {
+  for (const rule of [...rules.filter((rule) => !rule.broad), ...rules.filter((rule) => rule.broad)]) {
     if (!rule.pattern.test(prompt)) continue
     for (const skill of rule.skills) {
       if (alreadyInvoked(prompt, skill)) continue

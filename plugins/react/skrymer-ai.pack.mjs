@@ -312,7 +312,9 @@ export default {
       },
       {
         id: 'react-source',
-        pattern: /\breact\b|\.tsx\b|\btanstack\b|\btailwind\b|\bshadcn\b|\b(?:frontend|ui) (?:components?|features?|pages?|screens?)\b|\bcomponents?\b.*\b(?:page|screen|form|list|dialog)\b/i,
+        // A playbook rule matches most prompts of the stack, so it fills the reminder cap last.
+        broad: true,
+        pattern: /\b(?:react|frontend|ui)\s+(?:components?|hooks?|apps?|pages?|screens?|forms?|features?|views?)\b|\.tsx\b|\btanstack\b|\btailwind\b|\bshadcn\b|\buse[A-Z]\w*\b|\b(?:hooks?|screens?|pages?)\b.*\b(?:form|fetch\w*|button|filter|list|render\w*)\b/i,
         skills: ['react:frontend-dev'],
         why: 'components, hooks and utils follow the playbook’s architecture, styling and data-fetching rules.',
       },
