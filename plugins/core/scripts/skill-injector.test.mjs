@@ -200,7 +200,7 @@ test('unreadable input fails open instead of blocking the prompt', () => {
   assert.equal(stdout, '')
 })
 
-test('an e2e prompt in a web-e2e project is reminded of the Playwright practices', () => {
+test('an e2e prompt in a web-e2e project is reminded of the e2e playbook', () => {
   // Given
   const project = fixtureProject(configOf(`{ stacks: { 'web-e2e': { roots: ['acme-web'] } } }`), ['acme-web'])
 
@@ -208,5 +208,5 @@ test('an e2e prompt in a web-e2e project is reminded of the Playwright practices
   const context = injected(project, 'Write a Playwright check that the Acme invoice list loads')
 
   // Then
-  assert.match(context, /^- \/web-e2e:playwright-best-practices — /m)
+  assert.match(context, /^- \/web-e2e:e2e-testing — /m)
 })

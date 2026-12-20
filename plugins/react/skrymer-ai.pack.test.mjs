@@ -1506,7 +1506,7 @@ test('the stack specs smoke-test the app and walk a journey to the literal greet
 test('the stack-journey eval embeds the stack starters word for word, but for the unique helper it leaves out', () => {
   // Given the adds-a-stack-journey scaffold, a copy of what the wizard writes beside a backend compose runs
   const here = dirname(fileURLToPath(import.meta.url))
-  const scaffold = readFileSync(join(here, '../web-e2e/evals/playwright-best-practices-adds-a-stack-journey/scaffold.sh'), 'utf8')
+  const scaffold = readFileSync(join(here, '../web-e2e/evals/e2e-testing-adds-a-stack-journey/scaffold.sh'), 'utf8')
 
   // When its heredocs of files under create/stack/ are cut out
   const copies = Object.fromEntries([...scaffold.matchAll(/^cat > (\S+) <<'SCAFFOLD_EOF'\n([^]*?)^SCAFFOLD_EOF\n/gm)].filter(([, path]) => existsSync(join(here, 'create', 'stack', path))).map(([, path, body]) => [path, body]))
