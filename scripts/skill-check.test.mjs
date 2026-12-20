@@ -31,6 +31,29 @@ test('a SKILL.md whose description is longer than 1024 characters is a problem, 
   assert.deepEqual(problems, ['plugins/acme/skills/billing/SKILL.md: description is 1025 characters; the most is 1024'])
 })
 
+test('a SKILL.md body of 500 lines or more is a problem, one of 499 is not, and its frontmatter does not count', () => {
+  // Given a skill whose body is 500 lines, and one whose body is 499 under a long frontmatter
+  const skill = (dir, frontmatter, body) => ({ path: `plugins/acme/skills/${dir}/SKILL.md`, content: `---\nname: ${dir}\n${frontmatter}---\n${'x\n'.repeat(body)}` })
+  const files = [skill('billing', '', 500), skill('invoicing', 'note: y\n'.repeat(20), 499)]
+
+  // When they are checked
+  const problems = findSkillProblems(files)
+
+  // Then only the 500-line body is a problem, naming its length
+  assert.deepEqual(problems, ['plugins/acme/skills/billing/SKILL.md: body is 500 lines; keep it under 500 and move detail to reference files'])
+})
+
+test('a frontmatter closed with trailing spaces is not counted as body', () => {
+  // Given a skill whose closing delimiter has a trailing space, a long frontmatter and a 495-line body
+  const files = [{ path: 'plugins/acme/skills/billing/SKILL.md', content: `---\nname: billing\n${'note: y\n'.repeat(10)}--- \n${'x\n'.repeat(495)}` }]
+
+  // When it is checked
+  const problems = findSkillProblems(files)
+
+  // Then it is no problem
+  assert.deepEqual(problems, [])
+})
+
 test('the name is read from the frontmatter only, with its quotes stripped', () => {
   // Given
   const files = [{ path: 'plugins/acme/skills/billing/SKILL.md', content: '---\nname: "billing"\n---\nname: invoicing\n' }]
@@ -104,7 +127,7 @@ test('links in a plugin reference file are checked too, and a root-absolute link
   assert.deepEqual(problems, ['plugins/acme/reference/tracker.md:1: link "LABELS.md" points at no file'])
 })
 
-test('every skill shipped in this repo is named for its directory and links only to files that exist', () => {
+test('every skill shipped in this repo passes the skill check: its name, description, body length and links', () => {
   // Given
   const files = execFileSync('git', ['ls-files', '--cached', '--others', '--exclude-standard', 'plugins'], { cwd: REPO, encoding: 'utf8' })
     .split('\n')
