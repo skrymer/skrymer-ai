@@ -1,6 +1,6 @@
 # React gotchas
 
-Why each of [`frontend-dev`](../SKILL.md)'s gotchas holds, with examples.
+The explanation and examples behind the gotchas [`frontend-dev`](../SKILL.md) heads.
 
 - **`react-hooks/exhaustive-deps` is a correctness rule, not a style one.** Never silence it.
   A dependency you don't want is a sign the effect does too much: derive the value, move the

@@ -85,13 +85,8 @@ is the project's to change, and wins where the two differ. The rules below hold 
 ## Styling: the app's own tokens, by name
 
 An app defines its own styling, and its tokens live in its theme: the stylesheet Tailwind reads
-(the `tailwind.css` that `components.json` names, `src/index.css` in a Vite app). On shadcn/ui
-that is shadcn's colour variables under `:root` and `.dark`, exposed to Tailwind in `@theme
-inline` ([shadcn: theming](https://ui.shadcn.com/docs/theming)), and Tailwind v4's theme
-variables in `@theme`, each of which makes a utility: `--text-*`, `--font-weight-*`,
-`--radius-*`, `--spacing` ([Tailwind: theme variables](https://tailwindcss.com/docs/theme)).
-Without Tailwind, the theme is the stylesheet's custom properties under `:root`, used through
-`var(--…)`. Read the theme before styling a feature. Where the project keeps a design doc, it is
+(the `tailwind.css` that `components.json` names, `src/index.css` in a Vite app), or without
+Tailwind its custom properties under `:root` ([what it holds](references/theme-tokens.md#what-the-theme-holds)). Read the theme before styling a feature. Where the project keeps a design doc, it is
 authoritative and the theme mirrors it: read its type scale, shape and colour sections, and its
 rendered style guide page if it has one. The values live in the theme and the doc only. This
 skill names the rule and never copies them.
@@ -115,15 +110,18 @@ skill names the rule and never copies them.
   restates a value the theme should name.
 
 **A value the theme lacks becomes the app's token first.** Add it to the theme before its first
-use, each step named for its role, then use it. With a design doc the value comes from it, and a
-step the doc lacks is added there in the same change; without one, choose the values and carry
-on. Never stall asking for a doc, or fall back to a stock class or a raw value meanwhile.
+use, each step named for its role, then use it. A literal value goes in `@theme`. A token that
+points at another variable goes in `@theme inline`. A new colour is defined under `:root` and
+`.dark` and mapped in `@theme inline` (`--color-warning: var(--warning)`). With a design doc, the
+value comes from it, and a step the doc lacks is added there in the same change. Without one,
+choose the values and carry on. Don't stall asking for a doc, and don't fall back to a stock
+class or a raw value in the meantime.
 
-- **Name a weight apart from the font families**: `--font-weight-strong`, never a
-  `--font-weight-heading` that `font-heading`'s family overrides.
+- **Name a weight apart from the font families**: `--font-weight-strong`, or the weight on the
+  `--text-*` step, never `--font-weight-heading` (`font-heading` is the family).
 - **Register each new type and weight token with the class merger** (`cn`) in the same change.
 
-Placement, snippets, and why the merger misreads a new token:
+Snippets, and why `cn` misreads a new token:
 [references/theme-tokens.md](references/theme-tokens.md).
 
 Where the project has guard tests for its tokens, a red guard means the change broke the
@@ -191,9 +189,11 @@ write a second compose file, Dockerfile or server config. They are the project's
   in a *later* Edit becomes `const` first (`prefer-const`), and an import used only by a
   later Edit can be dropped. Write a `let` and its reassignment, or an import and its first
   use, in one Edit.
-- **jsdom lays nothing out and computes no stylesheet.** A colour, opacity, size, scroll position
-  or reveal delay is measured in the mocked e2e, never in Vitest. Pin a colour only where a
-  criterion, domain rule or design doc gives it meaning.
+- **jsdom lays nothing out and computes no stylesheet.** An opacity, a size, a scroll position
+  or a reveal delay is measured in the mocked e2e, not in Vitest. Pin a colour only where a
+  criterion, domain rule or design doc gives it meaning: the variant or token the element takes
+  in a component test, and a computed colour in e2e only where nothing else can be read, polled
+  with `expect.poll`, since a colour transition reads in-between right after a click.
 - **Measure layout only for a layout criterion, and as a relation.** When a criterion is about
   layout (stays on screen, never covers the list, sits beside the form), assert the relation the
   user would see: `toBeInViewport({ ratio: 1 })` for wholly on screen (with no ratio, a sliver
@@ -210,15 +210,16 @@ write a second compose file, Dockerfile or server config. They are the project's
 - **A stale closure reads old state.** Use the functional updater or a ref.
 - **An object or function created in render is new every render.** Hoist, derive, or memoise it
   where a profile shows it matters.
-- **Attributes on a custom component go nowhere unless it forwards them.** Before adopting a
-  component-library piece the app has not used, read its source; assert accessible names, never
-  the attribute.
-- **Keyboard and focus bugs inside a headless UI library may need Playwright.**
-- **Prove a client sends its *local* day in the mocked e2e**, in a fixed non-UTC zone.
+- **Attributes on a custom component go nowhere unless it forwards them.** Read the source of a
+  library piece the app has not used before adopting it; assert accessible names, not attributes.
+- **Keyboard and focus bugs inside a headless UI library may need Playwright.** A handler that
+  awaits a microtask before checking `defaultPrevented` passes in jsdom: reproduce it in `e2e/`.
+- **Prove a client sends its *local* day in the mocked e2e**, in a fixed non-UTC zone, with the
+  clock started where the local and UTC days differ.
 - **A failed refetch can drop what the screen showed.** Keep the last good value where it
   matters.
-- **Extract Component moves a lifetime, not just code.** Compare moved state against the
-  parent before and after.
+- **Extract Component moves a lifetime, not just code.** Compare the moved state, parent
+  and child, before and after.
 - **A fix that holds a control on another read creates a new stall.** Give that read a timeout
   that releases the control.
 - **Per-project aria snapshots**: regenerate after an intended markup change, `git diff` the
@@ -236,10 +237,11 @@ with an `eslint-disable`. The commit names the move.
 - **Large Class → Extract Component**, never a single-consumer hook moved to `src/hooks/`.
 - **Long Function → Extract Function**; a hook splits by concern.
 - **Long Parameter List on a component**: split it, or pass children, before grouping props.
-- **A dialog owns the mutation it issues.**
+- **A dialog owns the mutation it issues.** A page running its dialogs' mutations is Feature Envy,
+  a callback only passed on is a Middle Man: move the work where it is used, or use context for
+  what truly is shared.
 
-The rule-to-smell table and each move in React:
-[references/refactor-moves.md](references/refactor-moves.md).
+The rule-to-smell table and the moves: [references/refactor-moves.md](references/refactor-moves.md).
 
 ## Exit
 
