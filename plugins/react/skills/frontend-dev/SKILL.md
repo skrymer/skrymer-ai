@@ -85,13 +85,8 @@ is the project's to change, and wins where the two differ. The rules below hold 
 ## Styling: the app's own tokens, by name
 
 An app defines its own styling, and its tokens live in its theme: the stylesheet Tailwind reads
-(the `tailwind.css` that `components.json` names, `src/index.css` in a Vite app). On shadcn/ui
-that is shadcn's colour variables under `:root` and `.dark`, exposed to Tailwind in `@theme
-inline` ([shadcn: theming](https://ui.shadcn.com/docs/theming)), and Tailwind v4's theme
-variables in `@theme`, each of which makes a utility: `--text-*`, `--font-weight-*`,
-`--radius-*`, `--spacing` ([Tailwind: theme variables](https://tailwindcss.com/docs/theme)).
-Without Tailwind, the theme is the stylesheet's custom properties under `:root`, used through
-`var(--…)`. Read the theme before styling a feature. Where the project keeps a design doc, it is
+(the `tailwind.css` that `components.json` names, `src/index.css` in a Vite app), or without
+Tailwind its custom properties under `:root` ([what it holds](references/theme-tokens.md#what-the-theme-holds)). Read the theme before styling a feature. Where the project keeps a design doc, it is
 authoritative and the theme mirrors it: read its type scale, shape and colour sections, and its
 rendered style guide page if it has one. The values live in the theme and the doc only. This
 skill names the rule and never copies them.
@@ -114,55 +109,20 @@ skill names the rule and never copies them.
 - **No arbitrary values.** A class like `text-[15px]`, `rounded-[6px]` or `bg-[#1f2328]`
   restates a value the theme should name.
 
-**A value the theme lacks becomes the app's token first.** A fresh shadcn scaffold has colours
-and a radius but no type scale of its own. When the UI needs one, or any step the theme lacks,
-add it to the theme before its first use, each step named for its role, then use it. The
-snippet shows the shape only: the values are the app's to choose, from its design doc or for
-its screens, never these placeholders.
+**A value the theme lacks becomes the app's token first.** Add it to the theme before its first
+use, each step named for its role, then use it. A literal value goes in `@theme`. A token that
+points at another variable goes in `@theme inline`. A new colour is defined under `:root` and
+`.dark` and mapped in `@theme inline` (`--color-warning: var(--warning)`). With a design doc, the
+value comes from it, and a step the doc lacks is added there in the same change. Without one,
+choose the values and carry on. Don't stall asking for a doc, and don't fall back to a stock
+class or a raw value in the meantime.
 
-```css
-@theme {
-  --text-title: <size>;
-  --text-title--line-height: <line-height>;
-  --text-title--font-weight: <weight>;
-  --font-weight-strong: <weight>;
-}
-```
+- **Name a weight apart from the font families**: `--font-weight-strong`, or the weight on the
+  `--text-*` step, never `--font-weight-heading` (`font-heading` is the family).
+- **Register each new type and weight token with the class merger** (`cn`) in the same change.
 
-A literal value goes in `@theme`. A token that points at another variable goes in `@theme
-inline`. A new colour is defined under `:root` and `.dark` and mapped in `@theme inline`
-(`--color-warning: var(--warning)`). With a design doc, the value comes from it, and a step the
-doc lacks is added there in the same change. Without one, choose the values and carry on. Don't
-stall asking for a doc, and don't fall back to a stock class or a raw value in the meantime.
-
-Name a weight apart from the font families. `font-*` makes both family and weight utilities,
-and the family wins. shadcn's preset defines `--font-heading` and `--font-sans`, so
-`font-heading` sets the family and a `--font-weight-heading` is never applied. Name it
-`--font-weight-strong`, or put the weight on the `--text-*` step.
-
-**Register each new type and weight token with the class merger** in the same change.
-shadcn's `cn` (`src/lib/utils.ts`) merges with tailwind-merge's rules, which read an unknown
-`text-title` as a text colour and an unknown `font-strong` as a family. So
-`cn('text-primary-foreground', 'text-title')` drops the colour, and `font-strong` drops
-`font-sans` while keeping `font-medium` beside it. Extend the merger with the app's tokens
-([cn: custom themes](https://github.com/shadcn-ui/cn#custom-themes)):
-
-```ts
-import { createCn } from "cn/config"
-
-export const cn = createCn({
-  extend: {
-    classGroups: {
-      "font-size": [{ text: ["title", "body"] }],
-      "font-weight": [{ font: ["strong"] }],
-    },
-  },
-})
-```
-
-On tailwind-merge itself, the same `extend` goes to `extendTailwindMerge`. The radius steps
-shadcn derives (`rounded-sm` to `rounded-4xl`) and a new colour (`bg-warning`) already merge
-right, so they need no entry.
+Snippets, and why `cn` misreads a new token:
+[references/theme-tokens.md](references/theme-tokens.md).
 
 Where the project has guard tests for its tokens, a red guard means the change broke the
 rule. Go back to the token; don't loosen the guard.
@@ -229,30 +189,11 @@ write a second compose file, Dockerfile or server config. They are the project's
   in a *later* Edit becomes `const` first (`prefer-const`), and an import used only by a
   later Edit can be dropped. Write a `let` and its reassignment, or an import and its first
   use, in one Edit.
-- **`react-hooks/exhaustive-deps` is a correctness rule, not a style one.** Never silence it.
-  A dependency you don't want is a sign the effect does too much: derive the value, move the
-  function inside the effect, or reach for an event handler instead.
-- **A `key` resets a subtree.** A `key` built from an index re-uses the wrong row's state on
-  reorder, and a `key` that changes every render remounts the subtree and loses focus and
-  input. Key by the item's identity.
-- **A stale closure reads old state.** A callback created in one render sees that render's
-  state, so a timer or a subscription set up once reads its first value forever. Use the
-  functional updater (`setCount((c) => c + 1)`) or a ref for the latest value.
-- **An object or function created in render is new every render.** Passed into a dependency
-  list it re-runs the effect each render, and passed to a memoised child it defeats the memo.
-  Hoist it, derive it, or memoise it where a profile shows it matters, not by reflex.
-- **Attributes on a custom component go nowhere unless it forwards them.** An `aria-label` on
-  a component that doesn't spread its props onto the element is inert. Before adopting a
-  component library piece the app has not used, read its source for the roles and aria
-  attributes it sets, and assert names with `toHaveAccessibleName` or an aria snapshot, never
-  the attribute.
-- **jsdom lays nothing out and computes no stylesheet.** A colour, an opacity, a size, a
-  scroll position or a reveal delay is measured in the mocked e2e, not in Vitest. Poll colours
-  (`expect.poll`), since a control with a colour transition reads an in-between value right
-  after a click. Pin a colour only when an acceptance criterion, a domain rule or the design doc
-  gives it meaning, and then pin the distinction, the variant or token the element takes, in a
-  component test where it can be read, and a computed colour only where it can't. A styling-only
-  mutation survivor that nothing gives meaning is presentation only, and gets no test.
+- **jsdom lays nothing out and computes no stylesheet.** An opacity, a size, a scroll position
+  or a reveal delay is measured in the mocked e2e, not in Vitest. Pin a colour only where a
+  criterion, domain rule or design doc gives it meaning: the variant or token the element takes
+  in a component test, and a computed colour in e2e only where nothing else can be read, polled
+  with `expect.poll`, since a colour transition reads in-between right after a click.
 - **Measure layout only for a layout criterion, and as a relation.** When a criterion is about
   layout (stays on screen, never covers the list, sits beside the form), assert the relation the
   user would see: `toBeInViewport({ ratio: 1 })` for wholly on screen (with no ratio, a sliver
@@ -263,24 +204,28 @@ write a second compose file, Dockerfile or server config. They are the project's
   passes the overlap it was meant to catch. Without a layout criterion, measure nothing
   ([`toBeInViewport`](https://playwright.dev/docs/api/class-locatorassertions#locator-assertions-to-be-in-viewport),
   [test user-visible behaviour](https://playwright.dev/docs/best-practices#test-user-visible-behavior)).
+- **`react-hooks/exhaustive-deps` is a correctness rule.** Never silence it; derive the value,
+  move the function inside the effect, or use an event handler.
+- **Key by the item's identity**, never an index or a value that changes every render.
+- **A stale closure reads old state.** Use the functional updater or a ref.
+- **An object or function created in render is new every render.** Hoist, derive, or memoise it
+  where a profile shows it matters.
+- **Attributes on a custom component go nowhere unless it forwards them.** Read the source of a
+  library piece the app has not used before adopting it; assert accessible names, not attributes.
 - **Keyboard and focus bugs inside a headless UI library may need Playwright.** A handler that
-  awaits a microtask before checking `event.defaultPrevented` behaves differently in a browser
-  than in jsdom, so a component test can pass code a browser breaks. Reproduce it in `e2e/`.
-- **Proving a client sends its *local* day belongs in the mocked e2e.** Vitest runs in the
-  host's zone and CI in UTC, so an assertion there passes code that sends the UTC date. Run
-  the mocked browser in a fixed non-UTC zone, start the clock where the two days differ, and
-  assert the product on screen.
-- **A failed refetch can drop what the screen showed.** Check what the data layer hands back
-  on error, and keep the last good value where losing it costs something.
-- **Extract Component moves a lifetime, not just code.** State the moved code owns now lives
-  and dies with the child's conditional render or `key`. Compare each piece against the parent
-  before and after.
+  awaits a microtask before checking `defaultPrevented` passes in jsdom: reproduce it in `e2e/`.
+- **Prove a client sends its *local* day in the mocked e2e**, in a fixed non-UTC zone, with the
+  clock started where the local and UTC days differ.
+- **A failed refetch can drop what the screen showed.** Keep the last good value where it
+  matters.
+- **Extract Component moves a lifetime, not just code.** Compare the moved state, parent
+  and child, before and after.
 - **A fix that holds a control on another read creates a new stall.** Give that read a timeout
-  and treat a timeout as a failed read that releases the control.
-- **Per-project aria snapshots** (desktop and mobile): after an intended markup change,
-  regenerate them and `git diff` the baselines to confirm only the intended tree moved.
-  `toMatchAriaSnapshot` is a partial match, so open each baseline with
-  `- /children: deep-equal` to say what is absent.
+  that releases the control.
+- **Per-project aria snapshots**: regenerate after an intended markup change, `git diff` the
+  baselines, and open each with `- /children: deep-equal`.
+
+Why, with examples: [references/gotchas.md](references/gotchas.md).
 
 ## Refactor step: the lint names the smell
 
@@ -289,28 +234,14 @@ exempt), each hit is a smell. Fix it with the catalog move that `core:tdd`'s ref
 names for that smell, chosen to make the code read better. Never fix it by shaving lines or
 with an `eslint-disable`. The commit names the move.
 
-| Rule | Smell |
-| --- | --- |
-| `max-lines-per-function` | Long Function |
-| `sonarjs/cognitive-complexity`, `max-depth`, `max-nested-callbacks`, `no-nested-ternary` | Nested conditionals |
-| `max-params`, `react/jsx-max-depth` | Long Parameter List, deep nesting |
-| `max-lines` | Large Class |
-| `no-else-return`, `no-lonely-if`, `sonarjs/no-collapsible-if`, `sonarjs/prefer-single-boolean-return` | Nested conditionals (small) |
-| `no-param-reassign` | Mutable Data |
-| `no-useless-return`, `react/no-unused-prop-types`, `@typescript-eslint/no-unused-vars` | Dead Code |
+- **Large Class → Extract Component**, never a single-consumer hook moved to `src/hooks/`.
+- **Long Function → Extract Function**; a hook splits by concern.
+- **Long Parameter List on a component**: split it, or pass children, before grouping props.
+- **A dialog owns the mutation it issues.** A page running its dialogs' mutations is Feature Envy,
+  a callback only passed on is a Middle Man: move the work where it is used, or use context for
+  what truly is shared.
 
-How the moves land in React:
-
-- **Large Class → Extract Component**, never a single-consumer hook moved to `src/hooks/` to
-  save lines. Each hook goes with the one child that uses it and stays beside it.
-- **Long Function → Extract Function.** A long component becomes smaller components and
-  hooks, and a pure step becomes a module-level function. A hook's inner functions count
-  toward its length, so a hook splits by concern.
-- **Long Parameter List on a component** is a prop list that mixes concerns. Split the
-  component, or pass children, before grouping props into an object.
-- **A dialog owns the mutation it issues.** A page running every mutation for its dialogs is
-  Feature Envy, and a callback threaded down through components that only pass it on is a
-  Middle Man; move the work to where it is used, or use context for what truly is shared.
+The rule-to-smell table and the moves: [references/refactor-moves.md](references/refactor-moves.md).
 
 ## Exit
 
