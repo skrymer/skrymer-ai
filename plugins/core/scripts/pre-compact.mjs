@@ -5,7 +5,8 @@
  * workflow continues through the compaction rather than stopping for a handoff and a `/clear`.
  *
  * Never blocks: blocking a compaction at the context limit fails the request. It prints the
- * instructions even when its input can't be read, and nothing only when its own reference can't.
+ * instructions whatever its input, reading the issue from the project dir when the input has no
+ * cwd, and leaves out only the list when its own reference can't be read.
  */
 
 import { readFileSync } from 'node:fs'
@@ -25,20 +26,34 @@ function issueLine(cwd) {
   }
 }
 
-function main() {
-  let payload = {}
+/** The input as an object, or an empty one when it isn't JSON or isn't an object. */
+function payloadOf(text) {
   try {
-    payload = JSON.parse(readFileSync(0, 'utf8'))
+    const payload = JSON.parse(text)
+    return payload && typeof payload === 'object' ? payload : {}
   } catch {
-    // An unreadable payload still gets the instructions, without the issue line.
+    return {}
   }
-  const items = readFileSync(CONTENTS, 'utf8').split('\n').filter((line) => line.startsWith('- '))
+}
+
+/** The lines introducing the reference's items, from its first bullet on with any wrapped lines, or none when it can't be read. */
+function items() {
+  try {
+    const text = readFileSync(CONTENTS, 'utf8')
+    return ['', 'It carries:', text.slice(text.indexOf('\n- ') + 1).trimEnd()]
+  } catch {
+    return []
+  }
+}
+
+function main() {
+  const payload = payloadOf(readFileSync(0, 'utf8'))
+  const custom = typeof payload.custom_instructions === 'string' && payload.custom_instructions.trim()
   const lines = [
-    'Write this summary as a handoff for the session that continues after the compaction. Leave out tool output, file contents and finished detours; keep what the next session needs to carry on.',
-    issueLine(payload.cwd ?? process.env.CLAUDE_PROJECT_DIR),
-    '',
-    'It carries:',
-    ...items,
+    'Write this summary as a handoff for the session that continues after the compaction. Drop stale tool output and finished detours, but keep the code, error text and test output the work in progress depends on.',
+    custom ? "Where the user's own instructions for this compaction differ from this, follow theirs." : null,
+    issueLine(typeof payload.cwd === 'string' ? payload.cwd : process.env.CLAUDE_PROJECT_DIR),
+    ...items(),
   ]
   process.stdout.write(`${lines.filter((line) => line !== null).join('\n')}\n`)
 }
