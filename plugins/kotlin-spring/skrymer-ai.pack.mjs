@@ -367,10 +367,13 @@ export default {
   ciCheckout: (read) => (flywayDatabase(rootBuildText(read)) ? { 'fetch-depth': 0 } : undefined),
   test: ['./gradlew', 'test', '--tests', '{test}'],
   // How `--tests` names one test, which the acceptance ledger is briefed with, and what Gradle prints
-  // when the filter matches nothing, which fails the build rather than running no test.
+  // when the filter matches nothing, which fails the build rather than running no test. The filter
+  // selects by class and method while the report names a case as JUnit displays it (a @DisplayName,
+  // a parameterised case's `[1] 1`), so red-proof takes the method's cases by their class (byClass).
   testName: {
     form: "the test class's fully qualified name, a dot, and the test method's name as declared, a Kotlin backtick name without its backticks and never a @DisplayName, on one line, as Gradle's --tests filter takes it: com.acme.cart.CartTest.adds an item",
     unknown: 'No tests found for given includes',
+    byClass: true,
   },
   // Where a root commits its OpenAPI document and what writes it, for the frontend that generates its client from it (ADR 0040).
   openapi: { document: OPENAPI_DOCUMENT, regenerate: OPENAPI_REGENERATE },
