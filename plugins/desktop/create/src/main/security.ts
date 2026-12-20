@@ -1,8 +1,9 @@
 import type { WebPreferences } from "electron"
+import { randomBytes } from "node:crypto"
 import { API_KEY_URL } from "./apikey.ts"
 import { FAILURE_URL } from "./failure.ts"
 import { PAGE_CSP } from "./page.ts"
-import { APP_ORIGIN } from "./protocol.ts"
+import { APP_ORIGIN, SCHEME, isApiCall } from "./protocol.ts"
 
 /**
  * The built app's Content Security Policy: its own origin only, for scripts, styles and API calls
@@ -10,6 +11,21 @@ import { APP_ORIGIN } from "./protocol.ts"
  */
 export const CSP =
   "default-src 'self'; connect-src 'self'; img-src 'self' data:; object-src 'none'; base-uri 'none'; frame-ancestors 'none'"
+
+/**
+ * The policy of the SPA's page in the built app, served with [nonce]: the built app's, plus styles
+ * from its own origin and the style elements that carry the page's nonce. Libraries that inject a
+ * style element, Radix among them, read the nonce through get-nonce. Still no inline script, and no
+ * inline style without the nonce (skrymer-ai ADR 0053).
+ */
+export const spaCsp = (nonce: string) =>
+  `${CSP}; style-src 'self' 'nonce-${nonce}'`
+
+/**
+ * A fresh nonce for one served page: 128 random bits in base64, as CSP Level 3 asks
+ * (https://www.w3.org/TR/CSP3/#security-nonces).
+ */
+export const styleNonce = () => randomBytes(16).toString("base64")
 
 /**
  * The policy in dev, for the SPA from Vite's dev server: React's refresh preamble is an inline
@@ -25,6 +41,28 @@ export function cspFor(url: string, devUrl: string | null): string {
   if (url.startsWith(FAILURE_URL) || url.startsWith(API_KEY_URL))
     return PAGE_CSP
   return devUrl ? devCsp(devUrl) : CSP
+}
+
+/**
+ * The [headers] of a response from [url] as it leaves, with exactly one policy. An app:// page or
+ * file keeps the one the protocol handler gave it, which carries the SPA page's nonce. Every other
+ * response gets cspFor's for [devUrl]. Any other policy is dropped, whatever case it was sent in,
+ * since a browser enforces every policy it is given.
+ */
+export function withPolicy(
+  headers: Record<string, string[]> | undefined,
+  url: string,
+  devUrl: string | null
+): Record<string, string[]> {
+  const isPolicy = (name: string) =>
+    name.toLowerCase() === "content-security-policy"
+  const entries = Object.entries(headers ?? {})
+  const served = entries.find(([name]) => isPolicy(name))?.[1]
+  const own = url.startsWith(`${SCHEME}:`) && !isApiCall(url) && served
+  return {
+    ...Object.fromEntries(entries.filter(([name]) => !isPolicy(name))),
+    "Content-Security-Policy": own || [cspFor(url, devUrl)],
+  }
 }
 
 /**

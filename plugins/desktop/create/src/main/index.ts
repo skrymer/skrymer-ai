@@ -74,10 +74,18 @@ import {
   forwardUrl,
   isApiCall,
   isShellCall,
+  withStyleNonce,
 } from "./protocol.ts"
 import { COPY, GENERATE, STATUS } from "../preload/apikey-page.ts"
 import { QUIT, RESTART } from "../preload/buttons.ts"
-import { cspFor, guardContents, webPreferences } from "./security.ts"
+import {
+  cspFor,
+  guardContents,
+  spaCsp,
+  styleNonce,
+  webPreferences,
+  withPolicy,
+} from "./security.ts"
 import {
   logDirFrom,
   resolveAotCache,
@@ -156,7 +164,11 @@ function settings(): Settings {
   return resolveAotCache(resolveJar(read, disk), disk)
 }
 
-/** No permission is ever granted, and every response carries its policy. */
+/**
+ * No permission is ever granted, and every response carries one policy: an app:// page keeps the one
+ * serveApp gave it, with its nonce, since webRequest sees protocol.handle's responses too
+ * (https://www.electronjs.org/docs/latest/api/protocol#protocolhandlescheme-handler).
+ */
 function harden(ses: Session) {
   ses.setPermissionRequestHandler((_contents, _permission, callback) =>
     callback(false)
@@ -164,12 +176,11 @@ function harden(ses: Session) {
   ses.setPermissionCheckHandler(() => false)
   ses.webRequest.onHeadersReceived((details, callback) => {
     callback({
-      responseHeaders: {
-        ...details.responseHeaders,
-        "Content-Security-Policy": [
-          cspFor(details.url, current?.devUrl ?? null),
-        ],
-      },
+      responseHeaders: withPolicy(
+        details.responseHeaders,
+        details.url,
+        current?.devUrl ?? null
+      ),
     })
   })
 }
@@ -215,9 +226,21 @@ function serveApp() {
     const file = assetPath(current.frontendDir, request.url, existsSync)
     if (!file) return new Response("Forbidden", { status: 403 })
     try {
-      return new Response(await readFile(file), {
+      const body = await readFile(file)
+      const type = contentType(file)
+      // The SPA's page names a fresh style nonce, which its own policy allows (skrymer-ai ADR 0053).
+      if (type.startsWith("text/html")) {
+        const nonce = styleNonce()
+        return new Response(withStyleNonce(body.toString("utf8"), nonce), {
+          headers: {
+            "Content-Type": type,
+            "Content-Security-Policy": spaCsp(nonce),
+          },
+        })
+      }
+      return new Response(body, {
         headers: {
-          "Content-Type": contentType(file),
+          "Content-Type": type,
           "Content-Security-Policy": cspFor(request.url, null),
         },
       })

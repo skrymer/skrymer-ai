@@ -10,7 +10,7 @@ import { tempDir } from '../core/scripts/temp-dir.mjs'
 import { ESLINT } from '../web-e2e/lint/eslint-pin.mjs'
 import { committed, regenerationStep } from '../core/scripts/regeneration.mjs'
 import kotlinSpring from '../kotlin-spring/skrymer-ai.pack.mjs'
-import pack, { API_CLIENT, HEY_API_VERSIONS, MSW_PRESET, ignoresPath, withE2eHooksOff, withMswBans, apiStarterFiles, PNPM_MAJOR, openApiTsConfig, withApiProxy, withClientFormatIgnored, withClientLintIgnored, withWorkflowFormatIgnored, withGenerateScript, withPmOnFail, withPnpmPin, withReleaseAge, withTestProject, withQueryClient, withStarterScreen, withTestScripts, withTestTypes, withThemeSwitchingClass, withThemeSwitchingRule } from './skrymer-ai.pack.mjs'
+import pack, { API_CLIENT, HEY_API_VERSIONS, MSW_PRESET, ignoresPath, withE2eHooksOff, withMswBans, apiStarterFiles, PNPM_MAJOR, openApiTsConfig, withApiProxy, withClientFormatIgnored, withClientLintIgnored, withWorkflowFormatIgnored, withGenerateScript, withPmOnFail, withPnpmPin, withReleaseAge, withTestProject, withQueryClient, withStyleNonceApplied, withStarterScreen, withTestScripts, withTestTypes, withThemeSwitchingClass, withThemeSwitchingRule } from './skrymer-ai.pack.mjs'
 
 /** A backend as the wizard tells a frontend of it: its port, and its OpenAPI document from the frontend's folder. */
 const BACKEND = { port: 8080, document: '../backend/openapi.json' }
@@ -365,9 +365,9 @@ export default App
 `
 
 /** What the wizard writes and edits for [api], over shadcn's main.tsx, App.tsx and tsconfig.app.json: each file's text by path. */
-function scaffolded(api) {
+function scaffolded(api, answers = {}) {
   const files = { 'src/main.tsx': SHADCN_MAIN, 'src/App.tsx': SHADCN_APP, 'tsconfig.app.json': TSCONFIG_APP }
-  for (const step of pack.create.steps({ name: 'shop', api })) {
+  for (const step of pack.create.steps({ name: 'shop', api, ...answers })) {
     if (step.write) files[step.write] = step.content()
     if (step.edit && step.edit in files) files[step.edit] = step.change(files[step.edit])
   }
@@ -438,6 +438,36 @@ test('a frontend without a backend\'s document keeps shadcn\'s screen, with no g
   }
 })
 
+test('served under a style nonce, the frontend hands the page\'s nonce to get-nonce before it renders, from a starter module its test covers', () => {
+  // Given a frontend a desktop shell serves under a style nonce, and one served under none
+  const [served, plain] = [scaffolded(BACKEND, { styleNonce: true }), scaffolded(BACKEND)]
+  const runs = pack.create.steps({ name: 'shop', api: BACKEND, styleNonce: true }).flatMap(({ run }) => (run ? [run.join(' ')] : []))
+
+  // When the wizard plans each over shadcn's files
+
+  // Then the served one installs get-nonce at its pin, writes the module and its test as create/ holds them, and main.tsx applies the nonce once, before createRoot and after the query client
+  assert.ok(runs.includes(`pnpm add --save-exact get-nonce@${pack.create.pins.npm['get-nonce']}`), runs.join('\n'))
+  for (const path of ['src/style-nonce.ts', 'src/style-nonce.test.ts']) assert.equal(served[path], readFileSync(join(dirname(fileURLToPath(import.meta.url)), 'create', path), 'utf8'), path)
+  assert.match(served['src/main.tsx'], /^import \{ applyStyleNonce \} from "\.\/style-nonce\.ts"$/m)
+  assert.match(served['src/main.tsx'], /const queryClient = new QueryClient\(\)\n\napplyStyleNonce\(\)\n\ncreateRoot\(/)
+  assert.equal(served['src/main.tsx'].match(/applyStyleNonce\(\)/g).length, 1)
+  // And the one served under none gets none of it
+  assert.doesNotMatch(plain['src/main.tsx'], /style-nonce|applyStyleNonce/)
+  assert.deepEqual(Object.keys(plain).filter((path) => path.includes('style-nonce')), [])
+  // And the starter module reads Vite's csp-nonce meta and hands its nonce to get-nonce
+  assert.match(served['src/style-nonce.ts'], /meta\[property="csp-nonce"\]/)
+  assert.match(served['src/style-nonce.ts'], /setNonce\(nonce\)/)
+})
+
+test('main.tsx in another shape stops the style nonce\'s edit, naming the file, and the edit made twice changes nothing more', () => {
+  // Given main.tsx rendering through something other than createRoot, and shadcn's own
+
+  // When the nonce is applied to each
+  // Then the first refuses, naming its file, and the second is applied once however often it is made
+  assert.throws(() => withStyleNonceApplied(SHADCN_MAIN.replace('createRoot(', 'hydrateRoot(')), /src\/main\.tsx/)
+  assert.equal(withStyleNonceApplied(withStyleNonceApplied(SHADCN_MAIN)), withStyleNonceApplied(SHADCN_MAIN))
+})
+
 test('main.tsx and App.tsx in another shape stop the wizard, naming the file, rather than leave the starter screen unwired', () => {
   // Given a main.tsx rendering the app twice, and an App.tsx without shadcn's heading
 
@@ -500,7 +530,7 @@ test('the scaffold check holds the whole root to Prettier, the starters to ESLin
   // Then Prettier checks the whole root, ESLint the starters with no warning, and every file a step writes is a starter, the Hey API config included
   assert.deepEqual(pack.formatCheck, [['pnpm', 'exec', 'prettier', '--check', '.']])
   assert.deepEqual(check, [['pnpm', 'exec', 'eslint', '--max-warnings', '0', '--no-warn-ignored']])
-  const written = [pack.create.steps({ name: 'shop' }), pack.create.steps({ name: 'shop', api: BACKEND })].flat().filter(({ write }) => write).map(({ write }) => write)
+  const written = [pack.create.steps({ name: 'shop' }), pack.create.steps({ name: 'shop', api: BACKEND, styleNonce: true })].flat().filter(({ write }) => write).map(({ write }) => write)
   assert.deepEqual([...new Set(written)].filter((path) => !files.includes(path)), [])
 })
 
@@ -528,7 +558,7 @@ test('the scaffold\'s generated client is left to its generator by ESLint and Pr
 
 test('every version the scaffold installs is listed in its pins, for the weekly check for new majors', () => {
   // Given the create steps' commands
-  const words = pack.create.steps({ name: 'shop', api: BACKEND }).flatMap(({ run }) => run ?? [])
+  const words = pack.create.steps({ name: 'shop', api: BACKEND, styleNonce: true }).flatMap(({ run }) => run ?? [])
 
   // When the pins are read
   const { npm } = pack.create.pins

@@ -135,6 +135,31 @@ function cspViolations(app: ElectronApplication): string[] {
   return seen
 }
 
+/**
+ * What the SPA's page in [page] does with two injected style elements, as Radix and other libraries
+ * inject one: the page's nonce, and whether the element carrying it applied and the bare one did.
+ */
+const injectedStyles = (page: Page) =>
+  page.evaluate(() => {
+    const nonce =
+      document.querySelector<HTMLMetaElement>('meta[property="csp-nonce"]')
+        ?.nonce ?? ""
+    const inject = (rule: string, withNonce: boolean) => {
+      const style = document.createElement("style")
+      if (withNonce) style.setAttribute("nonce", nonce)
+      style.textContent = rule
+      document.head.append(style)
+    }
+    inject("#root { --with-nonce: applied }", true)
+    inject("#root { --bare: applied }", false)
+    const root = getComputedStyle(document.getElementById("root")!)
+    return {
+      nonce,
+      withNonce: root.getPropertyValue("--with-nonce").trim(),
+      bare: root.getPropertyValue("--bare").trim(),
+    }
+  })
+
 /** The failure window, once it shows. */
 const failureWindow = (app: ElectronApplication) =>
   windowAt(app, "app://failure/")
@@ -187,6 +212,27 @@ test("the app starts its backend behind a splash, talks to it through app://, an
   )
   const pid = backendPid(dirs.dataDir)
   expect(pid).toBeDefined()
+
+  // When a style element carrying the page's nonce is injected, as Radix injects its own, and a bare one, then again after a reload
+  const loaded = await injectedStyles(page)
+  await page.reload()
+  await expect(page.locator("#root")).not.toBeEmpty()
+  const reloaded = await injectedStyles(page)
+
+  // Then each load names a fresh nonce, the element carrying it applies, and the bare one is blocked by the page's style-src, one violation each
+  expect(loaded.nonce).toMatch(/^[A-Za-z0-9+/]{22}==$/)
+  expect(reloaded.nonce).toMatch(/^[A-Za-z0-9+/]{22}==$/)
+  expect(reloaded.nonce).not.toBe(loaded.nonce)
+  expect(
+    [loaded, reloaded].map(({ withNonce, bare }) => [withNonce, bare])
+  ).toEqual([
+    ["applied", ""],
+    ["applied", ""],
+  ])
+  await expect.poll(() => violations.length).toBeGreaterThanOrEqual(2)
+  expect(violations).toHaveLength(2)
+  for (const violation of violations)
+    expect(violation).toMatch(/style-src 'self' 'nonce-/)
 
   // When the app is launched a second time, as the same user
   const again = await command(dirs)
