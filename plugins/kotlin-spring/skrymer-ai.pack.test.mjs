@@ -158,7 +158,7 @@ test('the image’s Gradle step reads a module cache CI passes in, read-only, an
   assert.match(step, /bootJar --no-daemon -Dorg\.gradle\.internal\.repository\.max\.tentatives=6 -Dorg\.gradle\.internal\.repository\.initial\.backoff=2000/)
   // And the service passes the stage the runner's module cache, in CI and from compose's variable
   const context = service.buildContexts['gradle-ro-cache']
-  assert.deepEqual([context.ci, context.env], ['$HOME/.gradle/caches/modules-2', 'GRADLE_RO_CACHE'])
+  assert.deepEqual([context.ci, context.env], ['${GRADLE_USER_HOME:-$HOME/.gradle}/caches/modules-2', 'GRADLE_RO_CACHE'])
   assert.match(context.todo, /gradle-ro-cache/)
 })
 

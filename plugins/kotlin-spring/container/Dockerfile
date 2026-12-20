@@ -3,7 +3,7 @@
 # https://docs.spring.io/spring-boot/reference/packaging/container-images/dockerfiles.html
 # /core:setup writes this file when it is absent, and never rewrites it: it is the project's to edit.
 
-# The runner's Gradle module cache, which CI passes in its place (--build-context gradle-ro-cache=~/.gradle/caches/modules-2,
+# The runner's Gradle module cache, which CI passes in its place (--build-context gradle-ro-cache="$HOME/.gradle/caches/modules-2",
 # https://docs.docker.com/reference/cli/docker/buildx/build/#build-context). Built without one, as locally, it is empty.
 FROM scratch AS gradle-ro-cache
 

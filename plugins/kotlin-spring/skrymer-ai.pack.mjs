@@ -229,7 +229,7 @@ export default {
       // A Dockerfile of the project's own that runs Gradle without the stage gets the `todo`; one copying a jar built elsewhere, none.
       buildContexts: {
         'gradle-ro-cache': {
-          ci: '$HOME/.gradle/caches/modules-2',
+          ci: '${GRADLE_USER_HOME:-$HOME/.gradle}/caches/modules-2',
           env: 'GRADLE_RO_CACHE',
           used: /\bgradlew\b|^\s*(?:RUN\s+)?gradle\s/m,
           todo: "add setup's empty gradle-ro-cache stage and its read-only mount in the Gradle step, with GRADLE_RO_DEP_CACHE and the retry properties, as the kotlin-spring pack's Dockerfile has them, so CI's image build reads the runner's Gradle cache instead of downloading every dependency from Maven Central again.",

@@ -2747,8 +2747,10 @@ jobs:
           working_directory: api
       - uses: gradle/actions/setup-gradle@<pin>
       - run: ./gradlew build
+      - name: Make the folder of each build context the image reads
+        run: "mkdir -p \\"\${GRADLE_USER_HOME:-$HOME/.gradle}/caches/modules-2\\""
       - name: Build the image
-        run: "docker build --build-arg GIT_COMMIT=\\"$GITHUB_SHA\\" --build-context gradle-ro-cache=\\"$HOME/.gradle/caches/modules-2\\" --file Dockerfile ."
+        run: "docker build --build-arg GIT_COMMIT=\\"$GITHUB_SHA\\" --build-context gradle-ro-cache=\\"\${GRADLE_USER_HOME:-$HOME/.gradle}/caches/modules-2\\" --file Dockerfile ."
   # skrymer-ai:end
 `
   )
@@ -2783,7 +2785,7 @@ test('a Dockerfile of the project’s own building with Gradle but without its c
   assert.deepEqual(stepped(copying), [])
   // And the third's both pass the runner's module cache as the stage, and it gets no step
   const [workflow, service] = contexted(declaring)
-  assert.match(workflow, /--build-context gradle-ro-cache=\\"\$HOME\/\.gradle\/caches\/modules-2\\"/)
+  assert.match(workflow, /--build-context gradle-ro-cache=\\"\$\{GRADLE_USER_HOME:-\$HOME\/\.gradle\}\/caches\/modules-2\\"/)
   assert.match(service, /additional_contexts:\n {8}gradle-ro-cache: "\$\{GRADLE_RO_CACHE:-\}"\n/)
   assert.deepEqual(declaring.hand.filter(({ todo }) => todo.includes('gradle-ro-cache')), [])
 })
@@ -2805,6 +2807,37 @@ test('a project’s own compose file building a Gradle image without its cache c
   assert.deepEqual(b.hand.filter(({ todo }) => todo.includes('additional_contexts')), [])
 })
 
+test('the compose step is judged per service: the context on one root’s service doesn’t cover another’s, in any form compose takes', () => {
+  // Given two Spring Boot roots, and own compose files naming the context in the one-line or list form for api only, under services of their own names
+  const files = { 'api/build.gradle.kts': SPRING_BUILD, 'billing/build.gradle.kts': SPRING_BUILD }
+  const forms = [
+    'services:\n  app:\n    build:\n      context: ./api\n      additional_contexts: { gradle-ro-cache: "${GRADLE_RO_CACHE:-}" }\n  pay:\n    build: { context: billing }\n',
+    'services:\n  app:\n    build:\n      context: api\n      additional_contexts:\n        - "gradle-ro-cache=${GRADLE_RO_CACHE:-}"\n  pay:\n    build: billing\n',
+  ]
+
+  // When each plans
+  const plans = forms.map((compose) => planOf(fixtureRepo({ ...files, 'compose.yaml': compose })))
+
+  // Then only billing's service, named as the file names it, gets the step
+  for (const plan of plans)
+    assert.deepEqual(
+      plan.hand.filter(({ todo }) => todo.includes('additional_contexts')).map(({ todo }) => /to the (\S+) service's build/.exec(todo)?.[1]),
+      ['pay']
+    )
+})
+
+test('a Dockerfile of the project’s own declaring the cache stage with a platform flag gets the context and no step', () => {
+  // Given a Spring Boot root whose own Dockerfile declares the stage on the build platform
+  const dockerfile = 'FROM --platform=$BUILDPLATFORM scratch AS gradle-ro-cache\nFROM eclipse-temurin:25-jdk AS build\nRUN ./gradlew bootJar\n'
+
+  // When it plans
+  const plan = planOf(fixtureRepo({ 'api/build.gradle.kts': SPRING_BUILD, 'api/Dockerfile': dockerfile }))
+
+  // Then CI passes the context, and nothing asks for the stage
+  assert.match(changeTo(plan, WORKFLOW).after, /--build-context gradle-ro-cache=/)
+  assert.deepEqual(plan.hand.filter(({ todo }) => todo.includes('gradle-ro-cache stage')), [])
+})
+
 test('each kotlin-spring and react root’s CI job builds its image after the check, pushing none, and a root with no image builds none', () => {
   // Given a Spring Boot root and a React root sharing the top, a React root at web/ with its own Dockerfile, and a web-e2e root
   const repo = fixtureRepo({
@@ -2820,7 +2853,7 @@ test('each kotlin-spring and react root’s CI job builds its image after the ch
   const job = (id) => workflow.replace(/\n {2}# skrymer-ai:end\n$/, '\n').split(/\n(?=  [\w-]+:\n)/).find((part) => part.startsWith(`  ${id}:`)) ?? ''
 
   // Then each containerised root's job ends with its image build, from its own Dockerfile, and none pushes
-  assert.match(job('kotlin-spring'), /- run: \.\/gradlew build\n      - name: Build the image\n        run: "docker build --build-arg GIT_COMMIT=\\"\$GITHUB_SHA\\" --build-context gradle-ro-cache=\\"\$HOME\/\.gradle\/caches\/modules-2\\" --file Dockerfile \."\n?$/)
+  assert.match(job('kotlin-spring'), /- run: \.\/gradlew build\n      - name: Make the folder of each build context the image reads\n        run: "mkdir -p \\"\$\{GRADLE_USER_HOME:-\$HOME\/\.gradle\}\/caches\/modules-2\\""\n      - name: Build the image\n        run: "docker build --build-arg GIT_COMMIT=\\"\$GITHUB_SHA\\" --build-context gradle-ro-cache=\\"\$\{GRADLE_USER_HOME:-\$HOME\/\.gradle\}\/caches\/modules-2\\" --file Dockerfile \."\n?$/)
   assert.match(job('react'), /- name: Build the image\n        run: docker build --file Dockerfile\.frontend \.\n?$/)
   assert.match(job('react-web'), /- name: Build the image\n        run: docker build --file Dockerfile \.\n?$/)
   assert.doesNotMatch(job('web-e2e-e2e'), /docker build/)
