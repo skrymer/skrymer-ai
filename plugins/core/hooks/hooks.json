@@ -163,6 +163,18 @@
           }
         ]
       }
+    ],
+    "PreCompact": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "node \"${CLAUDE_PLUGIN_ROOT}/scripts/pre-compact.mjs\"",
+            "timeout": 5,
+            "statusMessage": "Asking the summary to carry a handoff"
+          }
+        ]
+      }
     ]
   }
 }
