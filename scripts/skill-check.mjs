@@ -8,7 +8,8 @@ const BODY_LINES_MAX = 500
 
 /**
  * A skill's `name` must match its directory, its `description` be at most DESCRIPTION_MAX
- * characters, its body after the frontmatter under BODY_LINES_MAX lines, and every relative link in a skill or reference file must reach a file.
+ * characters, its body after the frontmatter under BODY_LINES_MAX lines, and every relative
+ * link in a skill or reference file must reach a file.
  */
 export function findSkillProblems(files) {
   const paths = new Set(files.map((f) => f.path))
@@ -17,13 +18,14 @@ export function findSkillProblems(files) {
   for (const { path, content } of files) {
     const dir = path.match(/\/skills\/([^/]+)\/SKILL\.md$/)?.[1]
     if (dir) {
-      const frontmatter = content.match(/^---\n([\s\S]*?)\n---/)?.[1] ?? ''
+      const block = content.match(/^---\n([\s\S]*?)\n---[ \t\r]*(?:\n|$)/)
+      const frontmatter = block?.[1] ?? ''
       const name = frontmatter.match(/^name:\s*(.+)$/m)?.[1].trim().replace(/^(['"])(.*)\1$/, '$2')
       if (name !== dir) problems.push(`${path}: name "${name}" should be "${dir}"`)
       const description = frontmatter.match(/^description:\s*(.+)$/m)?.[1].trim() ?? ''
       if (description.length > DESCRIPTION_MAX) problems.push(`${path}: description is ${description.length} characters; the most is ${DESCRIPTION_MAX}`)
-      const body = content.replace(/^---\n[\s\S]*?\n---\n/, '')
-      const lines = body.split('\n').length - (body.endsWith('\n') ? 1 : 0)
+      const body = content.slice(block?.[0].length ?? 0)
+      const lines = body ? body.split('\n').length - (body.endsWith('\n') ? 1 : 0) : 0
       if (lines >= BODY_LINES_MAX) problems.push(`${path}: body is ${lines} lines; keep it under ${BODY_LINES_MAX} and move detail to reference files`)
     }
     if (!/^plugins\/[^/]+\/(skills|reference)\/.+\.md$/.test(path)) continue
