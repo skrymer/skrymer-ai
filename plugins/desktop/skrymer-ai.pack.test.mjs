@@ -782,7 +782,7 @@ test('an unsafe source anywhere in the main process but dev\'s policy is a step 
   const [weakened, scaffolded] = [desktopDrift(files), desktopDrift(SHELL)]
 
   // Then each file is named for its unsafe sources, with the fix at the source, and the scaffolded shell, dev's 'unsafe-inline' and all, for none
-  const step = (path, sources) => `desktop/src/main/${path}: allows ${sources} outside dev's policy, which lets any injected style or script through the built app's Content Security Policy. Remove it: a style the policy blocks is fixed at its source, a library's taking the page's nonce from get-nonce and the app's own going through the style prop (skrymer-ai ADR 0052).`
+  const step = (path, sources) => `desktop/src/main/${path}: allows ${sources} outside dev's policy, which lets any injected style or script through the built app's Content Security Policy. Remove it: a style the policy blocks is fixed at its source, a library's taking the page's nonce from get-nonce and the app's own going through the style prop (skrymer-ai ADR 0053).`
   assert.deepEqual(weakened.hand, [step('security.ts', "'unsafe-inline' and 'unsafe-eval'"), step('index.ts', "'unsafe-inline'")])
   assert.ok(weakened.reported)
   assert.deepEqual(scaffolded.hand, [])
@@ -806,7 +806,7 @@ test('a frontend that never hands the page\'s style nonce to get-nonce, or lacks
     assert.match(hand[0], /^frontend\/src\/main\.tsx: never hands the page's style nonce to get-nonce/)
     assert.match(hand[0], new RegExp(`pnpm add --save-exact ${GET_NONCE.replaceAll('.', '\\.')}`))
     assert.match(hand[0], /applyStyleNonce\(\) before createRoot/)
-    assert.match(hand[0], /ADR 0052/)
+    assert.match(hand[0], /ADR 0053/)
     assert.ok(reported)
   }
   assert.match(drifts[2].hand[0], /: the frontend lacks get-nonce in its dependencies,/)

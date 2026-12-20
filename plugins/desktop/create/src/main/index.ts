@@ -228,7 +228,7 @@ function serveApp() {
     try {
       const body = await readFile(file)
       const type = contentType(file)
-      // The SPA's page names a fresh style nonce, which its own policy allows (skrymer-ai ADR 0052).
+      // The SPA's page names a fresh style nonce, which its own policy allows (skrymer-ai ADR 0053).
       if (type.startsWith("text/html")) {
         const nonce = styleNonce()
         return new Response(withStyleNonce(body.toString("utf8"), nonce), {

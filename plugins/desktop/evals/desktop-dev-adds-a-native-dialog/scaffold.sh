@@ -224,7 +224,7 @@ function serveApp() {
     try {
       const body = await readFile(file)
       const type = contentType(file)
-      // The SPA's page names a fresh style nonce, which its own policy allows (skrymer-ai ADR 0052).
+      // The SPA's page names a fresh style nonce, which its own policy allows (skrymer-ai ADR 0053).
       if (type.startsWith("text/html")) {
         const nonce = styleNonce()
         return new Response(withStyleNonce(body.toString("utf8"), nonce), {
@@ -648,7 +648,7 @@ export const CSP =
  * The policy of the SPA's page in the built app, served with [nonce]: the built app's, plus styles
  * from its own origin and the style elements that carry the page's nonce. Libraries that inject a
  * style element, Radix among them, read the nonce through get-nonce. Still no inline script, and no
- * inline style without the nonce (skrymer-ai ADR 0052).
+ * inline style without the nonce (skrymer-ai ADR 0053).
  */
 export const spaCsp = (nonce: string) =>
   `${CSP}; style-src 'self' 'nonce-${nonce}'`
@@ -814,7 +814,7 @@ export function assetPath(
  * its doctype when it has no head. It uses the form Vite reads
  * (https://vite.dev/guide/features.html#content-security-policy-csp). The renderer hands the nonce
  * to get-nonce, which the libraries that inject a style element read. No script or style element
- * gets the nonce, so nothing in the page runs by it (skrymer-ai ADR 0052).
+ * gets the nonce, so nothing in the page runs by it (skrymer-ai ADR 0053).
  */
 export function withStyleNonce(html: string, nonce: string): string {
   const meta = `<meta property="csp-nonce" nonce="${nonce}">`

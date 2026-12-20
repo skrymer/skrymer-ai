@@ -392,13 +392,13 @@ function hardeningSteps(read) {
 
 /**
  * A step by hand for each main-process file naming an unsafe source outside dev's policy: in the
- * built app's policy it lets any injected style or script through (skrymer-ai ADRs 0041, 0052).
+ * built app's policy it lets any injected style or script through (skrymer-ai ADRs 0041, 0053).
  */
 function unsafeSourceSteps(read) {
   return MAIN_FILES.flatMap((path) => {
     const sources = unsafeSources(read(path) ?? '')
     if (!sources.length) return []
-    return [{ path, todo: `allows ${listed(sources)} outside dev's policy, which lets any injected style or script through the built app's Content Security Policy. Remove it: a style the policy blocks is fixed at its source, a library's taking the page's nonce from get-nonce and the app's own going through the style prop (skrymer-ai ADR 0052).` }]
+    return [{ path, todo: `allows ${listed(sources)} outside dev's policy, which lets any injected style or script through the built app's Content Security Policy. Remove it: a style the policy blocks is fixed at its source, a library's taking the page's nonce from get-nonce and the app's own going through the style prop (skrymer-ai ADR 0053).` }]
   })
 }
 
@@ -413,7 +413,7 @@ const uncommented = (text) => text.replace(/\/\*[\s\S]*?\*\//g, '').replace(/(^|
 /**
  * A step by hand for an SPA that never hands the page's style nonce to get-nonce: its entry calls
  * neither applyStyleNonce nor setNonce, or its package.json lacks get-nonce. The shell's policy
- * allows an injected style element only with that nonce (skrymer-ai ADR 0052), so the styles Radix
+ * allows an injected style element only with that nonce (skrymer-ai ADR 0053), so the styles Radix
  * and the like inject are blocked in the built app, though never in dev.
  */
 function styleNonceSteps(read) {
@@ -428,7 +428,7 @@ function styleNonceSteps(read) {
   const calls = /\b(?:applyStyleNonce|setNonce)\(/.test(uncommented(entry))
   const installed = Boolean(pkg?.dependencies?.['get-nonce'])
   if (calls && installed) return []
-  return [{ path: SPA_ENTRY, todo: `never hands the page's style nonce to get-nonce${calls ? ': the frontend lacks get-nonce in its dependencies' : ''}, so the built app blocks every style element Radix and the like inject: the shell's policy allows one only with the nonce it names in the page (skrymer-ai ADR 0052). Run \`pnpm add --save-exact ${GET_NONCE}\` in the frontend, add the react pack's create/src/style-nonce.ts and its test, and call applyStyleNonce() before createRoot.` }]
+  return [{ path: SPA_ENTRY, todo: `never hands the page's style nonce to get-nonce${calls ? ': the frontend lacks get-nonce in its dependencies' : ''}, so the built app blocks every style element Radix and the like inject: the shell's policy allows one only with the nonce it names in the page (skrymer-ai ADR 0053). Run \`pnpm add --save-exact ${GET_NONCE}\` in the frontend, add the react pack's create/src/style-nonce.ts and its test, and call applyStyleNonce() before createRoot.` }]
 }
 
 /** The installed pack's create/ folder, whose starter files an existing shell may take. */
@@ -550,7 +550,7 @@ export default {
     uses: [
       // Its proxy adds the dev token, and names the backend's own host, which the backend checks. Its API
       // client generates from the OpenAPI document the backend commits beside it (ADR 0040). It hands the
-      // page's style nonce, which the shell names, to get-nonce before it renders (ADR 0052).
+      // page's style nonce, which the shell names, to get-nonce before it renders (ADR 0053).
       { pack: 'react', dir: 'frontend', with: ({ port }) => ({ api: { host: '127.0.0.1', port: Number(port), headers: { Authorization: `Bearer ${DEV_UI_TOKEN}` }, document: BACKEND_DOCUMENT }, styleNonce: true }) },
       {
         pack: 'kotlin-spring',

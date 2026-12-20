@@ -1040,7 +1040,7 @@ const STYLE_NONCE_FILES = ['src/style-nonce.ts', 'src/style-nonce.test.ts']
  * to [api] (`{ host?, port, document? }`), the backend run locally, when it is built beside one,
  * and Hey API set up to generate the client from the backend's OpenAPI `document` when it commits one.
  * With [styleNonce], as a desktop shell serves it, the app hands the page's style nonce to get-nonce
- * before it renders (skrymer-ai ADR 0052).
+ * before it renders (skrymer-ai ADR 0053).
  */
 function createSteps(name, api, styleNonce = false) {
   return [
@@ -1089,7 +1089,7 @@ function styleNonceCreateSteps() {
 
 /**
  * [text], shadcn's main.tsx, calling applyStyleNonce before createRoot, so the style elements Radix
- * injects from the first render carry the nonce the desktop shell's policy allows (skrymer-ai ADR 0052).
+ * injects from the first render carry the nonce the desktop shell's policy allows (skrymer-ai ADR 0053).
  */
 export function withStyleNonceApplied(text) {
   if (text.includes('applyStyleNonce()')) return text

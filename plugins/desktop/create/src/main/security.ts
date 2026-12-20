@@ -16,7 +16,7 @@ export const CSP =
  * The policy of the SPA's page in the built app, served with [nonce]: the built app's, plus styles
  * from its own origin and the style elements that carry the page's nonce. Libraries that inject a
  * style element, Radix among them, read the nonce through get-nonce. Still no inline script, and no
- * inline style without the nonce (skrymer-ai ADR 0052).
+ * inline style without the nonce (skrymer-ai ADR 0053).
  */
 export const spaCsp = (nonce: string) =>
   `${CSP}; style-src 'self' 'nonce-${nonce}'`

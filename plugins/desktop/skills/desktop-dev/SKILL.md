@@ -30,7 +30,7 @@ These are the rules a change most easily breaks. Setup's `--check` reports the f
 - **Never loosen the CSP.** The built app's policy is `default-src 'self'; connect-src 'self'`.
   Its page also allows `style-src 'self' 'nonce-…'`: the shell names a fresh nonce in each page it
   serves, and `src/main.tsx` hands it to get-nonce, where Radix reads it for the style elements it
-  injects (skrymer-ai ADR 0052). Add no host, and no `'unsafe-inline'` or `'unsafe-eval'` to any
+  injects (skrymer-ai ADR 0053). Add no host, and no `'unsafe-inline'` or `'unsafe-eval'` to any
   directive. A style blocked only in the built app is the policy's gap, not one component's: read
   `verify.mjs app csp` on every screen you touched, and fix it at its source. A library that
   injects a `<style>` takes the nonce from get-nonce. The app's own code sets custom properties
