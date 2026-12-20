@@ -1,9 +1,12 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { existsSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
-import { basename, dirname, join } from 'node:path'
+import { existsSync, readFileSync, readlinkSync, realpathSync, rmSync, statSync, writeFileSync } from 'node:fs'
+import { basename, delimiter, dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
+import { spawnSync } from 'node:child_process'
 import { git, gitProject, runScript } from './git-fixture.mjs'
+import { tempDir } from './temp-dir.mjs'
+import { PNPM_MAJOR } from './toolchains.mjs'
 
 const SCRIPT = join(dirname(fileURLToPath(import.meta.url)), 'red-proof.mjs')
 
@@ -79,7 +82,7 @@ test('a test command that fails before the mutation is no red, as when the runne
 
   // Then it stops before the mutation, saying the test must pass first, and the log shows the failing run
   assert.equal(status, 1)
-  assert.equal(stdout, `STOP: "a cart adds two prices" fails without the mutation, so its failure with it proves nothing. Log: ${log(dir, 'CR-4')}\n`)
+  assert.equal(stdout, `STOP: "a cart adds two prices" fails without the mutation, so its failure with it proves nothing. A dependency the branch added that the project hasn't installed fails it too. Log: ${log(dir, 'CR-4')}\n`)
   assert.doesNotMatch(readFileSync(log(dir, 'CR-4'), 'utf8'), /\nmutation: /)
 })
 
@@ -280,6 +283,50 @@ test('in a project in a folder of its repo, the test runs in its stack root ther
 
   // Then the red is recorded
   assert.equal(status, 0, stdout)
+})
+
+// Looked up on the PATH rather than run, so loading this file never starts pnpm.
+const pnpm = (process.env.PATH ?? '').split(delimiter).some((dir) => dir && existsSync(join(dir, 'pnpm')))
+
+test("CI's check job installs the pnpm major core installs, so the pnpm project below runs on it", () => {
+  // Given this repo's CI workflow
+  const ci = readFileSync(join(dirname(SCRIPT), '..', '..', '..', '.github', 'workflows', 'ci.yml'), 'utf8')
+
+  // When its pnpm setup is read
+  const version = ci.match(/pnpm\/action-setup@\S+.*\n\s+with:\n\s+version: (\d+)/)?.[1]
+
+  // Then it is core's major
+  assert.equal(version, String(PNPM_MAJOR))
+})
+
+test("a pnpm project's real node_modules is left as it was, and still resolves once the copy is gone", { skip: !pnpm && !process.env.CI && 'pnpm is not installed' }, () => {
+  // Given a pnpm project whose installed node_modules links a package its test imports, with a store of its own
+  const dir = realpathSync(
+    gitProject({
+      '.gitignore': 'node_modules\n',
+      '.claude/skrymer-ai.config.mjs': "export default { stacks: { react: { roots: ['web'], test: ['pnpm', 'exec', 'node', '--test', '--test-reporter=junit', '--test-reporter-destination={report}', '--test-name-pattern', '{test}'] } } }\n",
+      'web/package.json': '{ "name": "web", "private": true, "dependencies": { "prices": "file:./prices" } }\n',
+      'web/prices/package.json': '{ "name": "prices", "version": "1.0.0", "main": "index.js" }\n',
+      'web/prices/index.js': 'module.exports = { vat: 0 }\n',
+      'web/cart.mjs': CART,
+      'web/cart.test.mjs': "import { test } from 'node:test'\nimport assert from 'node:assert/strict'\nimport prices from 'prices'\nimport { total } from './cart.mjs'\n\ntest('a cart adds two prices', () => assert.equal(total(1, 2) + prices.vat, 3))\n",
+    })
+  )
+  const env = { pnpm_config_store_dir: tempDir('pnpm-store-'), pnpm_config_cache_dir: tempDir('pnpm-cache-'), pnpm_config_state_dir: tempDir('pnpm-state-') }
+  const install = spawnSync('pnpm', ['install', '--offline'], { cwd: join(dir, 'web'), env: { ...process.env, ...env }, encoding: 'utf8' })
+  assert.equal(install.status, 0, install.stdout + install.stderr)
+  const modules = join(dir, 'web', 'node_modules')
+  const installed = statSync(join(modules, '.modules.yaml')).mtimeMs
+  const link = readlinkSync(join(modules, 'prices'))
+
+  // When a mutation is proved through pnpm, on the copy whose node_modules links the real one
+  const { status, stdout } = runScript(SCRIPT, dir, ['CR-32', '--file', 'web/cart.mjs', '--find', 'a + b', '--replace', 'a - b', '--test', 'a cart adds two prices'], env)
+
+  // Then the red is recorded, nothing was installed into the real node_modules, and its package still resolves from the project
+  assert.equal(status, 0, stdout)
+  assert.equal(statSync(join(modules, '.modules.yaml')).mtimeMs, installed)
+  assert.equal(readlinkSync(join(modules, 'prices')), link)
+  assert.equal(existsSync(join(modules, 'prices', 'index.js')), true)
 })
 
 /** A subagent transcript in [dir]'s git dir whose hand-back, through SubagentHandback, is [report]; or none when [report] is null. */
