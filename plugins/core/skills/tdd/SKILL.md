@@ -57,7 +57,7 @@ Before writing any code:
 
 Ask: "What should the public interface look like? Which behaviors are most important to test?"
 
-**You can't test everything.** Confirm with the user exactly which behaviors matter most. Focus testing effort on critical paths and complex logic, not every possible edge case.
+**You can't test everything.** Confirm with the user exactly which behaviors matter most. Focus testing effort on critical paths and complex logic, not every possible edge case. What matters is what the issue's acceptance criteria, the domain rules (`CONTEXT.md`, ADRs) and the design doc name: styling none of them gives meaning is presentation, not a behavior to pin.
 
 ### 2. Tracer Bullet
 

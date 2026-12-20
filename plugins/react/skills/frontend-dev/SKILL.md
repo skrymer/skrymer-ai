@@ -249,7 +249,10 @@ write a second compose file, Dockerfile or server config. They are the project's
 - **jsdom lays nothing out and computes no stylesheet.** A colour, an opacity, a size, a
   scroll position or a reveal delay is measured in the mocked e2e, not in Vitest. Poll colours
   (`expect.poll`), since a control with a colour transition reads an in-between value right
-  after a click.
+  after a click. Pin a colour only when an acceptance criterion, a domain rule or the design doc
+  gives it meaning, and then pin the distinction, the variant or token the element takes, in a
+  component test where it can be read, and a computed colour only where it can't. A styling-only
+  mutation survivor that nothing gives meaning is presentation only, and gets no test.
 - **Keyboard and focus bugs inside a headless UI library may need Playwright.** A handler that
   awaits a microtask before checking `event.defaultPrevented` behaves differently in a browser
   than in jsdom, so a component test can pass code a browser breaks. Reproduce it in `e2e/`.

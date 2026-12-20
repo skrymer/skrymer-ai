@@ -60,7 +60,8 @@ process structure.
    ```
    node <base>/../../scripts/brief.mjs mutant-triager --label <stack> --commit <the HEAD its log records> \
      --slot survivors=<path> --slot report=<path> --slot log=<path> --slot notes=<path> \
-     --slot standing=<the project's known-survivors file | none>
+     --slot standing=<the project's known-survivors file | none> \
+     --slot issue=<how to read the issue: gh issue view <n> --comments, the local issue file, or none>
    ```
 
    The label is the stack as its survivors file is named (`react-web` for
@@ -70,7 +71,9 @@ process structure.
    <stack>`) compares the brief the triager was sent with the one rendered, byte for byte.
 
    One triager per stack, each with its own survivors file. A stack with no survivors needs
-   none. The four verdicts, their rules of evidence and the row format are in its definition.
+   none. The five verdicts, their rules of evidence and the row format are in its definition. The
+   issue is what a styling survivor is judged by: its acceptance criteria, with the domain rules
+   and the design doc, decide whether the styling means anything.
 
    Done when: every triager has returned, with one row per line of its survivors file. A missing
    or extra row, or an UNSURE, goes back to it with what to settle.
@@ -79,9 +82,13 @@ process structure.
    under the TDD gate. Show the red on a **mutant copy**, because the source is already correct
    and the gate refuses an in-place mutant. Check which test kills the mutant: a kill by an
    unrelated test can come from state leaked between tests. Never raise a threshold or narrow
-   the scope to make a survivor go away.
+   the scope to make a survivor go away. A **presentation-only** row gets no test: its evidence
+   is the search that found nothing giving the styling meaning, and a test pinning a class or a
+   colour value to kill it would pin presentation, not a feature. A row whose search you doubt
+   goes back to the triager, not into a test.
 
-   Done when: each real gap has a test that kills its mutant.
+   Done when: each real gap has a test that kills its mutant, and each presentation-only row
+   cites where its triager looked.
 
 5. **Re-sweep after a fix.** A later fix on lines the sweep covered re-runs the sweep over the
    files the fix touched, and its new survivors go to a fresh triager in the same way, its brief
