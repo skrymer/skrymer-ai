@@ -164,6 +164,38 @@ test('the design reviewer’s brief says none when no skill rule covers the comm
   assert.match(stdout, /^The playbooks the changed files follow: none$/m)
 })
 
+test('the acceptance ledger’s brief says how each stack the change touches names a test, and only those', () => {
+  // Given kotlin-spring and react roots, where the committed change edits only the backend
+  const configOf = `import { defineConfig } from 'skrymer-ai'\n\nexport default defineConfig({ stacks: { 'kotlin-spring': { roots: ['api'] }, react: { roots: ['web'] } } })\n`
+  const dir = gitProject(
+    { '.claude/skrymer-ai.config.mjs': configOf, 'api/build.gradle.kts': '', 'api/src/main/kotlin/acme/Order.kt': 'class Order\n', 'web/package.json': '{}\n' },
+    { 'api/src/main/kotlin/acme/Order.kt': 'class Order(val id: Int)\n' }
+  )
+  git(dir, 'commit', '-qam', 'Give an order its id')
+  const slots = ['--slot', 'what=An order has an id.', '--slot', 'issue=gh issue view 12', '--slot', 'files=none']
+
+  // When the ledger's brief is rendered
+  const { status, stdout, stderr } = runScript(SCRIPT, dir, ['acceptance-ledger', ...slots])
+
+  // Then it names the backend root's name form, from its pack, and not the untouched frontend's
+  assert.equal(status, 0, stderr)
+  const [, names] = stdout.match(/^How each stack the change touches names a test, for a MET \(test\) row: (.+)$/m) ?? []
+  assert.match(names ?? '', /^api \(kotlin-spring\): the test class's fully qualified name/, stdout)
+  assert.doesNotMatch(names, /web \(react\)/)
+})
+
+test('the acceptance ledger’s brief says none when the change touches no stack with a test command', () => {
+  // Given a committed change in a project with no stacks
+  const dir = project()
+
+  // When the ledger's brief is rendered
+  const { status, stdout, stderr } = runScript(SCRIPT, dir, ['acceptance-ledger', '--slot', 'what=The cart total starts at 1.', '--slot', 'issue=gh issue view 12', '--slot', 'files=none'])
+
+  // Then the name forms read none
+  assert.equal(status, 0, stderr)
+  assert.match(stdout, /^How each stack the change touches names a test, for a MET \(test\) row: none: the change touches no stack with a command for one named test$/m)
+})
+
 test('the design reviewer’s brief names the quality attributes the architecture ADR records, or none when it records no targets', () => {
   // Given a change whose committed architecture ADR records quality attributes, one whose ADR marks them not recorded, and one with no ADR
   const recorded = project()

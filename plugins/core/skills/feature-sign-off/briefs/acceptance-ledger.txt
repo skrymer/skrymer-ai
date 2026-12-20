@@ -1,3 +1,4 @@
 {opening}
 The issue it claims to deliver: {issue}
 Already read by other agents, so start here: {files}. Read anything else you want.
+How each stack the change touches names a test, for a MET (test) row: {testNames}

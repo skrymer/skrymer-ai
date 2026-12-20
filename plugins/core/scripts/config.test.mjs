@@ -3,7 +3,7 @@ import assert from 'node:assert/strict'
 import { mkdirSync, writeFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
-import { insideRoot, isTddGated, loadConfig, PROTOTYPE } from './config.mjs'
+import { availablePacks, insideRoot, isTddGated, loadConfig, loadPack, packDir, PROTOTYPE } from './config.mjs'
 import { ENGINES } from './engines.mjs'
 import { MARKETPLACE_PACKS } from './marketplace-packs.mjs'
 import { tempDir } from './temp-dir.mjs'
@@ -1312,11 +1312,47 @@ test('each stack root gets its pack’s command for one named test, unless the s
   // When the config is loaded
   const { config } = await loadConfig(project, PLUGIN_ROOT)
 
-  // Then each root carries the command the red-proof recorder runs one test with
-  assert.deepEqual(config.test, [
+  // Then each root carries the command the red-proof recorder runs one test with, and the pack's own command its name form
+  assert.deepEqual(config.test.map(({ name, ...entry }) => entry), [
     { pack: 'kotlin-spring', root: 'acme-api', run: ['./gradlew', 'test', '--tests', '{test}'], reports: 'build/test-results/test' },
     { pack: 'react', root: 'acme-web', run: ['npm', 'test', '--', '-t', '{test}'] },
   ])
+  assert.match(config.test[0].name.form, /fully qualified name/)
+  assert.equal(config.test[0].name.unknown, 'No tests found for given includes')
+  assert.equal(config.test[1].name, undefined)
+})
+
+test('a stack naming its own test command names how that command names a test, and a malformed one is an error', async () => {
+  // Given a react stack with its own command and name form, and one whose name form has no form
+  const named = fixtureProject(configOf(`{ stacks: { react: { roots: ['acme-web'], test: ['npm', 'test', '--', '-t', '{test}'], testName: { form: 'the test as Jest names it: cart adds', unknown: 'No tests found' } } } }`), ['acme-web'])
+  const malformed = fixtureProject(configOf(`{ stacks: { react: { roots: ['acme-web'], test: ['npm', 'test', '--', '-t', '{test}'], testName: { unknown: 'No tests found' } } } }`), ['acme-web'])
+
+  // When each is loaded
+  const { config } = await loadConfig(named, PLUGIN_ROOT)
+  const result = await loadConfig(malformed, PLUGIN_ROOT)
+
+  // Then the first root carries its own name form, and the second is refused with the shape
+  assert.deepEqual(config.test[0].name, { form: 'the test as Jest names it: cart adds', unknown: 'No tests found' })
+  assert.deepEqual(result, {
+    errors: ["stacks.react.testName: expected { form, unknown }: form says how the stack's test command names one test, with an example, such as 'the describe blocks and the test joined by \" > \": cart > adds an item', and unknown, if given, is text the runner prints when no test has that name."],
+  })
+})
+
+test('every pack with a command for one named test says how that command names a test', async () => {
+  // Given every pack beside core
+  const packs = availablePacks(PLUGIN_ROOT)
+
+  // When each pack's fragment is read
+  const fragments = await Promise.all(packs.map(async (pack) => [pack, await loadPack(packDir(PLUGIN_ROOT, pack))]))
+
+  // Then each with a test command names its name form with an example, and its unknown marker, if any, as text
+  const testing = fragments.filter(([, fragment]) => fragment.test)
+  assert.ok(testing.length >= 3, testing.map(([pack]) => pack).join(', '))
+  for (const [pack, { testName }] of testing) {
+    assert.equal(typeof testName?.form, 'string', `${pack} declares no testName.form`)
+    assert.match(testName.form, /: \S/, `${pack}'s testName.form gives no example`)
+    if (testName.unknown !== undefined) assert.equal(typeof testName.unknown, 'string', pack)
+  }
 })
 
 test('a stack test command without {test} is an error showing the shape', async () => {

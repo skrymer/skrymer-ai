@@ -9,8 +9,12 @@
  * The mutation replaces text that is in the file exactly once. The test runs through the `test`
  * command of the stack whose root holds the file, with `{test}` standing for the name and
  * `{testPattern}` for a regex matching that name exactly, for a runner that reads the name as a
- * pattern. Vitest and Jest match it against the full name, describe blocks and all, so a test
- * inside one is named in full (`cart total handles zero`). The test must pass on the copy first, so a runner that is
+ * pattern. Each pack names the form its runner takes as `testName.form` (Gradle's FQ class and
+ * method, `acme.CartTest.adds an item`; Vitest's full name, `cart > total > handles zero`), which the
+ * acceptance ledger is briefed with, and a line for an unfound name repeats it. A runner that fails
+ * when no test has the name, rather than running none, names what it prints then as
+ * `testName.unknown` (Gradle's "No tests found for given includes"), so that failure is the
+ * ledger's to correct too. The test must pass on the copy first, so a runner that is
  * missing or a test that fails anyway can't stand in for the red. A run with the mutation
  * where the test fails is the red: its log, with the HEAD and `git status` it ran on, goes to
  * `skrymer-ai/red/<label>.log` in the repo's git dir, and the script prints the FIXED cell that
@@ -207,9 +211,15 @@ async function prove(config, projectDir, { label, file, find, replace, test, pin
       const green = runTest()
       if (green.error) throw new Stop(`the test command could not start (${green.error.message}). Log: ${logPath}`)
       if (green.signal) throw new Stop(`the run without the mutation was killed by ${green.signal}. Log: ${logPath}`)
+      // How the stack names a test, so a LEDGER row for an unfound name says what the ledger should have written.
+      const form = stack.name ? ` This stack names a test as ${stack.name.form}.` : ''
+      // A runner that fails when no test has the name (Gradle's --tests) failed for the ledger's name, not the code.
+      if (green.status !== 0 && stack.name?.unknown && readFileSync(logPath, 'utf8').includes(stack.name.unknown)) {
+        throw new Stop(`"${test}" didn't run without the mutation: the runner found no test by that name.${form} Log: ${logPath}`, 'mutation')
+      }
       if (green.status !== 0) throw new Stop(`"${test}" fails without the mutation, so its failure with it proves nothing. A dependency the branch added that the project hasn't installed fails it too. Log: ${logPath}`)
       if (reported && !green.files.length) throw new Stop(`${noReport}, so it can't say which tests ran. Check the command's report option. Log: ${logPath}`)
-      if (green.cases?.length === 0) throw new Stop(`"${test}" didn't run without the mutation: no test by that name is in the report. Log: ${logPath}`, 'mutation')
+      if (green.cases?.length === 0) throw new Stop(`"${test}" didn't run without the mutation: no test by that name is in the report.${form} Log: ${logPath}`, 'mutation')
       writeFileSync(join(copy, inTop), source.replace(find, () => replace))
       writeSync(log, `mutation: ${file}: "${find}" → "${replace}"\n`)
       const red = runTest()

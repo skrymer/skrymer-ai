@@ -627,6 +627,8 @@ export default {
     'kotlin-spring': { 'event-driven': 'it needs Kafka, and a desktop app runs no containers' },
   },
   test: ['pnpm', 'exec', 'vitest', 'run', '-t', '{testPattern}', '--reporter=default', '--reporter=junit', '--outputFile.junit={report}'],
+  // How `-t` names one test, which the acceptance ledger is briefed with, as the react pack's.
+  testName: { form: 'the names of its enclosing describe blocks and the test\'s own name, joined by " > ", on one line, with no file name, as Vitest\'s -t matches a full name: shell > window > opens at its saved size' },
   check: [
     ['pnpm', 'typecheck'],
     ['pnpm', 'lint'],
