@@ -164,6 +164,93 @@ test('the design reviewer’s brief says none when no skill rule covers the comm
   assert.match(stdout, /^The playbooks the changed files follow: none$/m)
 })
 
+test('the acceptance ledger’s brief says how each stack the change touches names a test, and only those', () => {
+  // Given kotlin-spring and react roots, where the committed change edits only the backend
+  const configOf = `import { defineConfig } from 'skrymer-ai'\n\nexport default defineConfig({ stacks: { 'kotlin-spring': { roots: ['api'] }, react: { roots: ['web'] } } })\n`
+  const dir = gitProject(
+    { '.claude/skrymer-ai.config.mjs': configOf, 'api/build.gradle.kts': '', 'api/src/main/kotlin/acme/Order.kt': 'class Order\n', 'web/package.json': '{}\n' },
+    { 'api/src/main/kotlin/acme/Order.kt': 'class Order(val id: Int)\n' }
+  )
+  git(dir, 'commit', '-qam', 'Give an order its id')
+  const slots = ['--slot', 'what=An order has an id.', '--slot', 'issue=gh issue view 12', '--slot', 'files=none']
+
+  // When the ledger's brief is rendered
+  const { status, stdout, stderr } = runScript(SCRIPT, dir, ['acceptance-ledger', ...slots])
+
+  // Then it names the backend root's name form, from its pack, and not the untouched frontend's
+  assert.equal(status, 0, stderr)
+  const [, names] = stdout.match(/^How each stack the change touches names a test, for a MET \(test\) row: (.+)$/m) ?? []
+  assert.match(names ?? '', /^api \(kotlin-spring\): the test class's fully qualified name/, stdout)
+  assert.doesNotMatch(names, /web \(react\)/)
+})
+
+test('the acceptance ledger’s brief names, for a file under nested roots, only the innermost root’s form, as red-proof runs it', () => {
+  // Given kotlin-spring at the top and react nested in web/, where the change edits only the frontend
+  const configOf = `import { defineConfig } from 'skrymer-ai'\n\nexport default defineConfig({ stacks: { 'kotlin-spring': { roots: ['.'] }, react: { roots: ['web'] } } })\n`
+  const dir = gitProject(
+    { '.claude/skrymer-ai.config.mjs': configOf, 'build.gradle.kts': '', 'web/package.json': '{}\n', 'web/src/cart.ts': 'export const total = 0\n' },
+    { 'web/src/cart.ts': 'export const total = 1\n' }
+  )
+  git(dir, 'commit', '-qam', 'Start the total at 1')
+
+  // When the ledger's brief is rendered
+  const { status, stdout, stderr } = runScript(SCRIPT, dir, ['acceptance-ledger', '--slot', 'what=The total starts at 1.', '--slot', 'issue=gh issue view 12', '--slot', 'files=none'])
+
+  // Then it names react's form alone
+  assert.equal(status, 0, stderr)
+  assert.match(stdout, /^How each stack the change touches names a test, for a MET \(test\) row: web \(react\): the names of its enclosing describe blocks[^;\n]*$/m)
+})
+
+test('the acceptance ledger’s brief says the config has errors rather than that no stack has a test command', () => {
+  // Given a project whose config has an error
+  const configOf = `import { defineConfig } from 'skrymer-ai'\n\nexport default defineConfig({ stacks: { react: { roots: ['web'], test: ['pnpm', 'test'] } } })\n`
+  const dir = gitProject({ '.claude/skrymer-ai.config.mjs': configOf, 'web/package.json': '{}\n', 'web/a.ts': 'a\n' }, { 'web/a.ts': 'b\n' })
+  git(dir, 'commit', '-qam', 'Change a')
+
+  // When the ledger's brief is rendered
+  const { status, stdout, stderr } = runScript(SCRIPT, dir, ['acceptance-ledger', '--slot', 'what=A changes.', '--slot', 'issue=gh issue view 12', '--slot', 'files=none'])
+
+  // Then the name forms say the config couldn't be read
+  assert.equal(status, 0, stderr)
+  assert.match(stdout, /^How each stack the change touches names a test, for a MET \(test\) row: unknown: the project's config has errors \(stacks\.react\.test: /m)
+})
+
+test('the acceptance ledger’s brief says a touched root names no form, beside one that does', () => {
+  // Given kotlin-spring with its pack's command, and react with its own command and no form, both touched
+  const configOf = `import { defineConfig } from 'skrymer-ai'\n\nexport default defineConfig({ stacks: { 'kotlin-spring': { roots: ['api'] }, react: { roots: ['web'], test: ['npm', 'test', '--', '-t', '{test}'] } } })\n`
+  const dir = gitProject(
+    { '.claude/skrymer-ai.config.mjs': configOf, 'api/build.gradle.kts': '', 'api/Order.kt': 'class Order\n', 'web/package.json': '{}\n', 'web/a.ts': 'a\n' },
+    { 'api/Order.kt': 'class Order(val id: Int)\n', 'web/a.ts': 'b\n' }
+  )
+  git(dir, 'commit', '-qam', 'Change both')
+
+  // When the ledger's brief is rendered
+  const { status, stdout, stderr } = runScript(SCRIPT, dir, ['acceptance-ledger', '--slot', 'what=Both change.', '--slot', 'issue=gh issue view 12', '--slot', 'files=none'])
+
+  // Then the backend's form is named, and the frontend is said to name none
+  assert.equal(status, 0, stderr)
+  assert.match(stdout, /row: api \(kotlin-spring\): the test class's fully qualified name[^\n]*; web \(react\): no form declared, so name it as the stack's test command selects one$/m)
+})
+
+test('the acceptance ledger’s brief leaves out the name forms line when no stack the change touches names its form', () => {
+  // Given a committed change in a project with no stacks, and one under a stack with its own command and no form
+  const bare = project()
+  const configOf = `import { defineConfig } from 'skrymer-ai'\n\nexport default defineConfig({ stacks: { react: { roots: ['web'], test: ['npm', 'test', '--', '-t', '{test}'] } } })\n`
+  const formless = gitProject({ '.claude/skrymer-ai.config.mjs': configOf, 'web/package.json': '{}\n', 'web/a.ts': 'a\n' }, { 'web/a.ts': 'b\n' })
+  git(formless, 'commit', '-qam', 'Change a')
+  const slots = ['--slot', 'what=The cart total starts at 1.', '--slot', 'issue=gh issue view 12', '--slot', 'files=none']
+
+  // When each ledger's brief is rendered
+  const renders = [bare, formless].map((dir) => runScript(SCRIPT, dir, ['acceptance-ledger', ...slots]))
+
+  // Then neither has the line, and each ends with the files already read
+  for (const { status, stdout, stderr } of renders) {
+    assert.equal(status, 0, stderr)
+    assert.doesNotMatch(stdout, /names a test/)
+    assert.match(stdout, /Already read by other agents, so start here: none\. Read anything else you want\.\n$/)
+  }
+})
+
 test('the design reviewer’s brief names the quality attributes the architecture ADR records, or none when it records no targets', () => {
   // Given a change whose committed architecture ADR records quality attributes, one whose ADR marks them not recorded, and one with no ADR
   const recorded = project()

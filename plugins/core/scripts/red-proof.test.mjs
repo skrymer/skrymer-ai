@@ -108,6 +108,26 @@ test('{testPattern} stands for the name as a regex matching it exactly', () => {
   assert.doesNotMatch(recorded, /with tax/)
 })
 
+test('{testPattern} lets a " > " between a describe block and its test match a runner that joins them with a space', () => {
+  // Given a runner that joins a describe block and its test with a space, as Node and older Vitest do
+  const dir = realpathSync(
+    gitProject({
+      '.claude/skrymer-ai.config.mjs': "export default { stacks: { react: { roots: ['web'], test: ['node', '--test', '--test-reporter=junit', '--test-reporter-destination={report}', '--test-name-pattern', '{testPattern}'] } } }\n",
+      'web/cart.mjs': CART,
+      'web/cart.test.mjs':
+        "import { describe, test } from 'node:test'\nimport assert from 'node:assert/strict'\nimport { total } from './cart.mjs'\n\n" +
+        "describe('a cart', () => { test('adds two prices', () => assert.equal(total(1, 2), 3)) })\n",
+    })
+  )
+
+  // When the test is named as Vitest 5 names it, its describe block and the test joined by " > "
+  const { status, stdout } = runScript(SCRIPT, dir, ['CR-41', '--file', 'web/cart.mjs', '--find', 'a + b', '--replace', 'a - b', '--test', 'a cart > adds two prices'])
+
+  // Then the pattern runs it, and its red is recorded
+  assert.equal(status, 0, stdout)
+  assert.match(stdout, /^FIXED: a cart > adds two prices — red /m)
+})
+
 test('a replacement holding $ patterns is written as given, not expanded', () => {
   // Given a cart whose test doesn't reach a defaulted third argument
   const dir = project()
@@ -404,6 +424,81 @@ test("a mutation that doesn't apply, a row with none, and a test that doesn't ex
     `AC-3: LEDGER: "a cart adds three prices" didn't run without the mutation: no test by that name is in the report. Log: ${log(dir, 'acceptance-ledger-AC-3')}`,
     "A LEDGER row is the ledger's error to correct: re-run the ledger with the next --label, and prove its rows again.",
   ])
+})
+
+const GRADLE_FORM = "the test class's fully qualified name, a dot, and the method's name: acme.CartTest.adds two prices"
+
+/** A Gradle-like stack whose runner, like Gradle's `--tests`, fails the build when no test has the name it was given, and names its name form. */
+function unknownNameProject() {
+  const runner = `import { mkdirSync, writeFileSync } from 'node:fs'
+if (process.argv[2] !== 'acme.CartTest.adds two prices') {
+  console.error('Execution failed for task ":test".\\n> No tests found for given includes: [' + process.argv[2] + '](--tests filter)')
+  process.exit(1)
+}
+mkdirSync('build/test-results/test', { recursive: true })
+writeFileSync('build/test-results/test/TEST-CartTest.xml', '<testsuite name="acme.CartTest"><testcase name="adds two prices" classname="acme.CartTest"/></testsuite>')
+`
+  return realpathSync(
+    gitProject({
+      '.claude/skrymer-ai.config.mjs': `export default { stacks: { 'kotlin-spring': { roots: ['api'], test: ['node', 'gradle.mjs', '{test}'], testReports: 'build/test-results/test', testName: { form: ${JSON.stringify(GRADLE_FORM)}, unknown: 'No tests found for given includes' } } } }\n`,
+      'api/build.gradle.kts': '',
+      'api/src/Cart.kt': 'fun total(a: Int, b: Int) = a + b\n',
+      'api/gradle.mjs': runner,
+    })
+  )
+}
+
+test("a name the runner finds no test by is the ledger's to correct on a runner that fails for it, and says how the stack names a test", () => {
+  // Given a ledger row naming its test by file and quoted title, on a runner that fails the run when no test has the name
+  const dir = unknownNameProject()
+  const path = transcript(dir, ledger([['AC-1', 'MET (test: CartTest.kt "adds two prices")']], [{ id: 'AC-1', file: 'api/src/Cart.kt', find: 'a + b', replace: 'a - b' }]))
+
+  // When the ledger's rows are proved
+  const { status, stdout } = runScript(SCRIPT, dir, ['--ledger', path])
+
+  // Then the row is LEDGER, never STOP, and the line names the form the stack's runner takes
+  assert.equal(status, 1)
+  assert.deepEqual(stdout.trimEnd().split('\n'), [
+    `AC-1: LEDGER: "CartTest.kt "adds two prices"" didn't run without the mutation: the runner found no test by that name. This stack names a test as ${GRADLE_FORM}. Log: ${log(dir, 'acceptance-ledger-AC-1')}`,
+    "A LEDGER row is the ledger's error to correct: re-run the ledger with the next --label, and prove its rows again.",
+  ])
+})
+
+test('a run that fails while its report holds the named test stops, though the runner found no test elsewhere', () => {
+  // Given a Gradle-like build whose module holding the test runs it, while another module's filter matches nothing and fails
+  const dir = unknownNameProject()
+  writeFileSync(join(dir, 'api/gradle.mjs'), `import { mkdirSync, writeFileSync } from 'node:fs'
+mkdirSync('build/test-results/test', { recursive: true })
+writeFileSync('build/test-results/test/TEST-CartTest.xml', '<testsuite name="acme.CartTest"><testcase name="adds two prices" classname="acme.CartTest"/></testsuite>')
+console.error('Execution failed for task ":web:test".\\n> No tests found for given includes: [' + process.argv[2] + '](--tests filter)')
+process.exit(1)
+`)
+  git(dir, 'commit', '-qam', 'Another module')
+
+  // When a proof names the test as the runner takes it
+  const { status, stdout } = runScript(SCRIPT, dir, ['CR-42', '--file', 'api/src/Cart.kt', '--find', 'a + b', '--replace', 'a - b', '--test', 'acme.CartTest.adds two prices'])
+
+  // Then it stops on the failing run, never blaming the name
+  assert.equal(status, 1)
+  assert.match(stdout, /^STOP: "acme\.CartTest\.adds two prices" fails without the mutation/)
+})
+
+test('a name no report holds says how the stack names a test, where the stack declares it', () => {
+  // Given a stack whose runner passes with no test run, which names its name form
+  const dir = realpathSync(
+    gitProject({
+      '.claude/skrymer-ai.config.mjs': "export default { stacks: { react: { roots: ['web'], test: ['node', '--test', '--test-reporter=junit', '--test-reporter-destination={report}', '--test-name-pattern', '{test}'], testName: { form: 'the test as Node names it: a cart adds two prices' } } } }\n",
+      'web/cart.mjs': CART,
+      'web/cart.test.mjs': "import { test } from 'node:test'\nimport assert from 'node:assert/strict'\nimport { total } from './cart.mjs'\n\ntest('a cart adds two prices', () => assert.equal(total(1, 2), 3))\n",
+    })
+  )
+
+  // When a proof names a test that isn't there
+  const { status, stdout } = runScript(SCRIPT, dir, ['CR-40', '--file', 'web/cart.mjs', '--find', 'a + b', '--replace', 'a - b', '--test', 'cart.test.mjs a cart adds two prices'])
+
+  // Then it stops, saying no report holds the name and how this stack names a test
+  assert.equal(status, 1)
+  assert.equal(stdout, `STOP: "cart.test.mjs a cart adds two prices" didn't run without the mutation: no test by that name is in the report. This stack names a test as the test as Node names it: a cart adds two prices. Log: ${log(dir, 'CR-40')}\n`)
 })
 
 test("a re-run ledger's reds are named with its label, and a ledger that never handed back stops", () => {

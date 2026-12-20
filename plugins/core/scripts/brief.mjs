@@ -11,7 +11,9 @@
  * `diff`, the gate's diff saved without lockfiles, which no judge reads as the change), and for
  * the design reviewer `principles`, core's design principles doc, `playbooks`, the skills the
  * project's file rules require for the files the commit changed, less core's process skills, and
- * `qualities`, where the architecture ADR records the quality attributes, or "none recorded"; and
+ * `qualities`, where the architecture ADR records the quality attributes, or "none recorded"; for
+ * the acceptance ledger `testNames`, how each stack root the change touches names a test, a line
+ * left out when none names its form; and
  * for the retro miner `findings`, the directory of every branch's design findings log, or "none". It takes
  * every other slot from `--slot`, taken literally, or `--slot-file`, read from a file. A slot left
  * unfilled stops the render: "none" is a value, an absent slot is not.
@@ -31,7 +33,7 @@ import { dirname, join, relative, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { parseArgs } from 'node:util'
 import { branchOf, NoBaseline } from './branch.mjs'
-import { loadConfig, requiredSkills } from './config.mjs'
+import { loadConfig, requiredSkills, stackHolding } from './config.mjs'
 import { LOGS } from './design-findings-logs.mjs'
 import { LABELLED, labelNeeded } from './labelled-agents.mjs'
 import { logEvent } from './events.mjs'
@@ -42,7 +44,7 @@ const PLUGIN_ROOT = join(dirname(SCRIPT), '..')
 const TEMPLATES = join(PLUGIN_ROOT, 'skills', 'feature-sign-off', 'briefs')
 const PRINCIPLES = join(PLUGIN_ROOT, 'reference', 'design-principles.md')
 const OPENING = '_opening'
-const FROM_BRANCH = ['repo', 'checkout', 'base', 'commit', 'diff', 'principles', 'playbooks', 'qualities', 'findings', 'scripts']
+const FROM_BRANCH = ['repo', 'checkout', 'base', 'commit', 'diff', 'principles', 'playbooks', 'qualities', 'testNames', 'findings', 'scripts']
 
 /** The lockfiles a gate's diff leaves out: they change with every dependency and judge nothing. */
 const LOCKFILES = ['package-lock.json', 'pnpm-lock.yaml', 'yarn.lock', 'bun.lockb', 'gradle.lockfile', 'Cargo.lock', 'poetry.lock']
@@ -81,6 +83,7 @@ async function main(argv, projectDir) {
   if (wanted.includes('principles')) filled.principles = PRINCIPLES
   if (wanted.includes('scripts')) filled.scripts = dirname(SCRIPT)
   if (wanted.includes('playbooks')) filled.playbooks = await playbooks(projectDir, branch, commit)
+  if (wanted.includes('testNames')) filled.testNames = await testNames(projectDir, branch, commit)
   if (wanted.includes('qualities')) filled.qualities = qualities(projectDir, branch, commit)
   if (wanted.includes('findings')) filled.findings = existsSync(join(branch.top, LOGS)) ? join(branch.top, LOGS) : 'none'
   mkdirSync(join(out, 'briefs'), { recursive: true })
@@ -89,7 +92,9 @@ async function main(argv, projectDir) {
     const excluded = LOCKFILES.map((file) => `:(exclude,glob)**/${file}`)
     writeFileSync(filled.diff, rawDiff(branch.top, branch.base, commit, excluded))
   }
-  const brief = template.replace(/\{(\w+)\}/g, (_, slot) => filled[slot])
+  // The ledger's test-name line is left out whole when no touched root names its form.
+  const shown = filled.testNames === null ? template.replace(/^.*\{testNames\}.*(?:\n|$)/m, '') : template
+  const brief = shown.replace(/\{(\w+)\}/g, (_, slot) => filled[slot])
   const saved = join(out, 'briefs', `${name}.txt`)
   writeFileSync(saved, brief)
   process.stdout.write(brief)
@@ -104,13 +109,33 @@ async function main(argv, projectDir) {
  */
 export const briefHash = (brief) => createHash('sha256').update(brief.replace(/\n+$/, '')).digest('hex')
 
-/** The playbooks the files [commit] changed follow, from the project's file rules, or "none". Core's skills are process, not playbooks. */
-async function playbooks(projectDir, { top, base, git }, commit) {
-  const { config } = await loadConfig(projectDir, PLUGIN_ROOT)
+/** The files [commit] changed and doesn't delete, from [projectDir]. */
+function changedFiles(projectDir, { top, base, git }, commit) {
   const changed = git('-c', 'core.quotePath=false', 'diff', '--name-only', '--diff-filter=d', base, commit).split('\n').filter(Boolean)
-  const files = changed.map((file) => relative(projectDir, join(top, file)))
-  const skills = requiredSkills(config?.skills.files ?? [], files).filter((skill) => !skill.startsWith('core:'))
+  return changed.map((file) => relative(projectDir, join(top, file)))
+}
+
+/** The playbooks the files [commit] changed follow, from the project's file rules, or "none". Core's skills are process, not playbooks. */
+async function playbooks(projectDir, branch, commit) {
+  const { config } = await loadConfig(projectDir, PLUGIN_ROOT)
+  const skills = requiredSkills(config?.skills.files ?? [], changedFiles(projectDir, branch, commit)).filter((skill) => !skill.startsWith('core:'))
   return skills.join(', ') || 'none'
+}
+
+/**
+ * How the test command of the stack root each file [commit] changed falls under names one test,
+ * `<root> (<pack>): <form>` joined by "; ", so the acceptance ledger names a MET (test) row's test
+ * as red-proof runs it. A file under nested roots takes the innermost, as red-proof does, a root
+ * with no form says so beside one with a form, and a config with errors says so. With no touched
+ * root naming its form it is null, and the brief leaves the line out: a "none" beside "MET (test)"
+ * reads as though no test could pin a row.
+ */
+async function testNames(projectDir, branch, commit) {
+  const { config, errors } = await loadConfig(projectDir, PLUGIN_ROOT)
+  if (errors) return `unknown: the project's config has errors (${errors.join(' ')})`
+  const touched = [...new Set(changedFiles(projectDir, branch, commit).map((file) => stackHolding(config, file)).filter(Boolean))]
+  if (!touched.some(({ name }) => name)) return null
+  return touched.map(({ pack, root, name }) => `${root || '.'} (${pack}): ${name?.form ?? "no form declared, so name it as the stack's test command selects one"}`).join('; ')
 }
 
 /**

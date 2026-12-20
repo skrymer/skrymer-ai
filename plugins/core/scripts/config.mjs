@@ -39,6 +39,9 @@ export function isTddGated(projectDir, file, globs, ignore = []) {
   return globs.some((glob) => matchesGlob(inProject, glob)) && !ignores(inProject, ignore)
 }
 
+/** The `config.test` entry whose root holds [file], a path from the project, the innermost under nested roots, or undefined. */
+export const stackHolding = (config, file) => (config?.test ?? []).filter(({ root }) => !root || file.startsWith(`${root}/`)).sort((a, b) => b.root.length - a.root.length)[0]
+
 /** Whether [path], a POSIX path relative to a root, stays in that root, the root itself included: it neither climbs out nor is absolute. */
 export function insideRoot(path) {
   const normal = posix.normalize(path)
@@ -232,6 +235,10 @@ export async function mergeConfig(projectDir, pluginRoot, project, { missingRoot
     const build = stack.check === undefined ? fragment.check : validCommands(stack.check, `stacks.${pack}.check`, CHECK_EXAMPLE, errors)
     const linted = stack.lint === undefined ? fragment.lint : validLint(stack.lint, `stacks.${pack}.lint`, errors)
     const one = stack.test === undefined ? fragment.test : validTest(stack.test, `stacks.${pack}.test`, errors)
+    // How the command names one test: the pack's for its own command, the stack's for one it names.
+    // A stack rewording the pack's form for the pack's command keeps the pack's unknown text.
+    const ownName = stack.testName === undefined ? undefined : validTestName(stack.testName, `stacks.${pack}.testName`, errors)
+    const testName = stack.test === undefined && fragment.testName ? { ...fragment.testName, ...ownName } : ownName
     if (stack.testReports !== undefined && !isStrings([stack.testReports])) errors.push(`stacks.${pack}.testReports: expected the folder, relative to the root, a test command writes its JUnit reports to, such as 'build/test-results/test'.`)
     const groups = stack.format === undefined ? fragment.format : validFormat(stack.format, `stacks.${pack}.format`, errors)
     const readiness = validReady(fragment.ready, pack, errors)
@@ -295,7 +302,7 @@ export async function mergeConfig(projectDir, pluginRoot, project, { missingRoot
       }
       // The folder a runner writes its JUnit reports to: the pack's for its own command, the stack's for one it names.
       const reports = stack.test === undefined ? fragment.testReports : stack.testReports
-      if (one) test.push({ pack, root: trimRoot(root), run: ours(one, stack.test), ...(reports && { reports }) })
+      if (one) test.push({ pack, root: trimRoot(root), run: ours(one, stack.test), ...(reports && { reports }), ...(testName && { name: testName }) })
       // A pack's readiness checks may read the root, so they are worked out when the preflight first reads them.
       if (readiness.length) ready.push({ pack, root: trimRoot(root), read, entries: readiness, chain })
     }
@@ -488,6 +495,18 @@ function validTest(command, label, errors) {
   if (isStrings(command) && command.some((word) => /\{test(?:Pattern)?\}/.test(word))) return command
   errors.push(`${label}: expected a command as a list of words, one holding {test} (the name) or {testPattern} (a regex matching it alone), such as ['pnpm', 'exec', 'vitest', 'run', '-t', '{testPattern}'].`)
   return null
+}
+
+/**
+ * [name] if it says how a test command names one test, `{ form, unknown }`, else undefined with an
+ * error under [label]: `form` with an example after a colon, which the acceptance ledger is briefed
+ * with, and `unknown`, text the runner prints when no test has the name, for a runner that fails
+ * then rather than passing with nothing run.
+ */
+function validTestName(name, label, errors) {
+  if (isObject(name) && typeof name.form === 'string' && /: \S/.test(name.form) && (name.unknown === undefined || (typeof name.unknown === 'string' && name.unknown.trim()))) return name
+  errors.push(`${label}: expected { form, unknown }: form says how the stack's test command names one test, with an example, such as 'the describe blocks and the test joined by " > ": cart > adds an item', and unknown, if given, is text the runner prints when no test has that name.`)
+  return undefined
 }
 
 const CHECK_EXAMPLE = "[['pnpm', 'lint'], ['pnpm', 'test']]"
