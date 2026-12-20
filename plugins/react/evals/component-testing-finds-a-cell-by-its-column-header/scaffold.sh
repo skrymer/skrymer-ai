@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# A tiny Vite + React app with an orders table and no tests yet. Its columns sit in a fixed order a
+# A tiny Vite + React app with an orders table, a test-utilities file and no tests yet. Its columns sit in a fixed order a
 # test could read by position. Dependencies are declared, not installed.
 set -euo pipefail
 mkdir -p src
@@ -31,6 +31,19 @@ TS
 cat > src/setup-tests.ts <<'TS'
 import '@testing-library/jest-dom/vitest'
 TS
+cat > src/test-utils.tsx <<'TSX'
+import { render, type RenderOptions } from '@testing-library/react'
+import { StrictMode, type ReactElement, type ReactNode } from 'react'
+
+function Providers({ children }: { children: ReactNode }) {
+  return <StrictMode>{children}</StrictMode>
+}
+
+/** Renders [ui] inside the app's providers. */
+export function renderWithProviders(ui: ReactElement, options?: Omit<RenderOptions, 'wrapper'>) {
+  return render(ui, { wrapper: Providers, ...options })
+}
+TSX
 cat > src/OrderTable.tsx <<'TSX'
 export type Order = { id: string; customer: string; status: 'Open' | 'Shipped'; totalCents: number }
 

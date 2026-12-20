@@ -252,7 +252,8 @@ write a second compose file, Dockerfile or server config. They are the project's
   after a click.
 - **Measure layout only for a layout criterion, and as a relation.** When a criterion is about
   layout (stays on screen, never covers the list, sits beside the form), assert the relation the
-  user would see: `toBeInViewport()`, or two `boundingBox()` results compared (one ends before
+  user would see: `toBeInViewport({ ratio: 1 })` for wholly on screen (with no ratio, a sliver
+  in view passes), or two `boundingBox()` results compared (one ends before
   the other begins) with at least 1px of tolerance, since boxes are fractional and round
   differently by browser and device pixel ratio. Never assert a design's pixel value
   (`width` 240) or a computed size through `toHaveCSS`: it flakes on sub-pixel rounding and

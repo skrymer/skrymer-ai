@@ -37,10 +37,13 @@ shown. Then a rewording changes one test, and a wrong outcome still fails everyw
 ```typescript
 // GOOD: the validator owns the wording, so its test pins it
 test("a negative amount is refused with its reason", () => {
-  // When
-  const result = validateTransfer({ amount: -5 });
+  // Given a transfer of a negative amount
+  const transfer = { amount: -5 };
 
-  // Then
+  // When it is validated
+  const result = validateTransfer(transfer);
+
+  // Then it is refused, naming the field, with the reason the user reads
   expect(result).toEqual({
     ok: false,
     field: "amount",
@@ -50,10 +53,13 @@ test("a negative amount is refused with its reason", () => {
 
 // GOOD: the handler asserts the kind and the field, not the words
 test("a refused transfer answers 400 naming the field", async () => {
-  // When
-  const response = await handleTransfer({ amount: -5 });
+  // Given a transfer the validator refuses
+  const transfer = { amount: -5 };
 
-  // Then
+  // When it is posted
+  const response = await handleTransfer(transfer);
+
+  // Then the answer is a 400 naming the refused field
   expect(response.status).toBe(400);
   expect(response.body.field).toBe("amount");
 });
