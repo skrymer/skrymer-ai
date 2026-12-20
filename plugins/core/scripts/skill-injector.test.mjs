@@ -161,6 +161,29 @@ test('a backend test prompt in a kotlin-spring project reaches both the playbook
   assert.match(context, /^- \/core:tdd — /m)
 })
 
+test('a frontend feature prompt in a react project reaches the frontend playbook', () => {
+  // Given a project with a react root
+  const project = fixtureProject(configOf(`{ stacks: { react: { roots: ['acme-web'] } } }`), ['acme-web'])
+
+  // When a prompt asks for a component
+  const context = injected(project, 'Build the Acme invoice list component with TanStack Query')
+
+  // Then the frontend playbook is suggested
+  assert.match(context, /^- \/react:frontend-dev — /m)
+})
+
+test('a react test prompt keeps core:tdd within the reminder cap when the frontend playbook also matches', () => {
+  // Given a project with a react root
+  const project = fixtureProject(configOf(`{ stacks: { react: { roots: ['acme-web'] } } }`), ['acme-web'])
+
+  // When a prompt asks for a component test of a React component
+  const context = injected(project, 'Add a Vitest test for the Acme invoice list React component')
+
+  // Then the testing playbook and core:tdd are both suggested
+  assert.match(context, /^- \/react:component-testing — /m)
+  assert.match(context, /^- \/core:tdd — /m)
+})
+
 test('core’s own rules apply in any configured project: a planning prompt is sent to grill-with-docs, not plan mode', () => {
   // Given
   const project = fixtureProject(configOf(`{}`))

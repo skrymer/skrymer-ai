@@ -310,6 +310,12 @@ export default {
         skills: ['react:component-testing', 'core:tdd'],
         why: 'a component test queries and drives the UI the way a user does, one red-green cycle at a time.',
       },
+      {
+        id: 'react-source',
+        pattern: /\breact\b|\.tsx\b|\btanstack\b|\btailwind\b|\bshadcn\b|\b(?:frontend|ui) (?:components?|features?|pages?|screens?)\b|\bcomponents?\b.*\b(?:page|screen|form|list|dialog)\b/i,
+        skills: ['react:frontend-dev'],
+        why: 'components, hooks and utils follow the playbook’s architecture, styling and data-fetching rules.',
+      },
     ],
     files: [
       {

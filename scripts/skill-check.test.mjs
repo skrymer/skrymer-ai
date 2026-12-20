@@ -168,6 +168,21 @@ test('every skill a core or pack rule names has a SKILL.md in its own plugin, an
 
 const agent = (frontmatter) => ({ path: 'plugins/core/agents/adversary.md', content: `---\n${frontmatter}\n---\n\nYou argue.\n` })
 
+test('every skill a file rule gates is named by a prompt rule, so the injector suggests it before the gate refuses a write', async () => {
+  // Given every pack's rules, with core's prompt rules applying in every project
+  const plugins = readdirSync(join(REPO, 'plugins')).filter((plugin) => existsSync(join(REPO, 'plugins', plugin, 'skrymer-ai.pack.mjs')))
+  const fragments = Object.fromEntries(await Promise.all(plugins.map(async (plugin) => [plugin, (await import(pathToFileURL(join(REPO, 'plugins', plugin, 'skrymer-ai.pack.mjs')).href)).default])))
+  const prompted = (plugin) => new Set([plugin, 'core'].flatMap((owner) => (fragments[owner]?.skills?.prompts ?? []).flatMap((rule) => rule.skills)))
+
+  // When each gated skill is looked up among the prompt rules of its pack and core
+  const problems = plugins.flatMap((plugin) =>
+    (fragments[plugin].skills?.files ?? []).flatMap((rule) => rule.skills.filter((skill) => !prompted(plugin).has(skill)).map((skill) => `${plugin} rule "${rule.id}" gates ${skill}, which no prompt rule names`))
+  )
+
+  // Then none is gated without a prompt rule to suggest it
+  assert.deepEqual([...new Set(problems)], [])
+})
+
 test('a judging agent that can write, or that inherits every tool, is a problem', () => {
   // Given one agent listing Edit, one listing no tools at all, and one with memory, which turns on writing
   const files = [
