@@ -4,8 +4,8 @@
  * each triage role, and where its domain docs live, or nudges toward `/core:setup` when the
  * project has no config. The process skills read this block; the conventions for each
  * tracker, and for reading domain docs, are core's reference files. After a compaction it also
- * names the gated skills the skill gate stopped counting, so the session reloads them before its
- * first gated edit rather than after a denial.
+ * names the gated skills the session loaded before it, so it reloads any Claude Code didn't
+ * re-attach whole before its first gated edit rather than after a denial.
  *
  * Fails open on any error: a session always starts.
  */
@@ -58,8 +58,8 @@ function reloadLine(payload, rules) {
     const skills = [...new Set(rules.flatMap((rule) => rule.skills).map((skill) => loadedAs(skill, forgotten)).filter(Boolean))]
     if (skills.length === 0) return null
     logEvent('skills-injected', { skills }, { by: 'session-context', cwd: payload.cwd ?? process.env.CLAUDE_PROJECT_DIR, session: payload.session_id })
-    const [them, they] = skills.length === 1 ? ['it', 'it gates'] : ['them', 'they gate']
-    return `- After the compaction the skill gate no longer counts ${skills.map((skill) => `/${skill}`).join(' and ')}. Reload ${them} with the Skill tool before editing a file ${they}.`
+    const [them, it, gates] = skills.length === 1 ? ['it', 'it', 'it gates'] : ['them', 'any', 'they gate']
+    return `- After the compaction the skill gate counts ${skills.map((skill) => `/${skill}`).join(' and ')} only where Claude Code re-attached ${them} whole. Before editing a file ${gates}, reload ${it} with the Skill tool where missing after the summary or marked truncated.`
   } catch {
     return null
   }
