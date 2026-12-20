@@ -114,55 +114,17 @@ skill names the rule and never copies them.
 - **No arbitrary values.** A class like `text-[15px]`, `rounded-[6px]` or `bg-[#1f2328]`
   restates a value the theme should name.
 
-**A value the theme lacks becomes the app's token first.** A fresh shadcn scaffold has colours
-and a radius but no type scale of its own. When the UI needs one, or any step the theme lacks,
-add it to the theme before its first use, each step named for its role, then use it. The
-snippet shows the shape only: the values are the app's to choose, from its design doc or for
-its screens, never these placeholders.
+**A value the theme lacks becomes the app's token first.** Add it to the theme before its first
+use, each step named for its role, then use it. With a design doc the value comes from it, and a
+step the doc lacks is added there in the same change; without one, choose the values and carry
+on. Never stall asking for a doc, or fall back to a stock class or a raw value meanwhile.
 
-```css
-@theme {
-  --text-title: <size>;
-  --text-title--line-height: <line-height>;
-  --text-title--font-weight: <weight>;
-  --font-weight-strong: <weight>;
-}
-```
+- **Name a weight apart from the font families**: `--font-weight-strong`, never a
+  `--font-weight-heading` that `font-heading`'s family overrides.
+- **Register each new type and weight token with the class merger** (`cn`) in the same change.
 
-A literal value goes in `@theme`. A token that points at another variable goes in `@theme
-inline`. A new colour is defined under `:root` and `.dark` and mapped in `@theme inline`
-(`--color-warning: var(--warning)`). With a design doc, the value comes from it, and a step the
-doc lacks is added there in the same change. Without one, choose the values and carry on. Don't
-stall asking for a doc, and don't fall back to a stock class or a raw value in the meantime.
-
-Name a weight apart from the font families. `font-*` makes both family and weight utilities,
-and the family wins. shadcn's preset defines `--font-heading` and `--font-sans`, so
-`font-heading` sets the family and a `--font-weight-heading` is never applied. Name it
-`--font-weight-strong`, or put the weight on the `--text-*` step.
-
-**Register each new type and weight token with the class merger** in the same change.
-shadcn's `cn` (`src/lib/utils.ts`) merges with tailwind-merge's rules, which read an unknown
-`text-title` as a text colour and an unknown `font-strong` as a family. So
-`cn('text-primary-foreground', 'text-title')` drops the colour, and `font-strong` drops
-`font-sans` while keeping `font-medium` beside it. Extend the merger with the app's tokens
-([cn: custom themes](https://github.com/shadcn-ui/cn#custom-themes)):
-
-```ts
-import { createCn } from "cn/config"
-
-export const cn = createCn({
-  extend: {
-    classGroups: {
-      "font-size": [{ text: ["title", "body"] }],
-      "font-weight": [{ font: ["strong"] }],
-    },
-  },
-})
-```
-
-On tailwind-merge itself, the same `extend` goes to `extendTailwindMerge`. The radius steps
-shadcn derives (`rounded-sm` to `rounded-4xl`) and a new colour (`bg-warning`) already merge
-right, so they need no entry.
+Placement, snippets, and why the merger misreads a new token:
+[references/theme-tokens.md](references/theme-tokens.md).
 
 Where the project has guard tests for its tokens, a red guard means the change broke the
 rule. Go back to the token; don't loosen the guard.
@@ -229,6 +191,9 @@ write a second compose file, Dockerfile or server config. They are the project's
   in a *later* Edit becomes `const` first (`prefer-const`), and an import used only by a
   later Edit can be dropped. Write a `let` and its reassignment, or an import and its first
   use, in one Edit.
+- **jsdom lays nothing out and computes no stylesheet.** A colour, opacity, size, scroll position
+  or reveal delay is measured in the mocked e2e, never in Vitest. Pin a colour only where a
+  criterion, domain rule or design doc gives it meaning.
 - **Measure layout only for a layout criterion, and as a relation.** When a criterion is about
   layout (stays on screen, never covers the list, sits beside the form), assert the relation the
   user would see: `toBeInViewport({ ratio: 1 })` for wholly on screen (with no ratio, a sliver
@@ -239,16 +204,42 @@ write a second compose file, Dockerfile or server config. They are the project's
   passes the overlap it was meant to catch. Without a layout criterion, measure nothing
   ([`toBeInViewport`](https://playwright.dev/docs/api/class-locatorassertions#locator-assertions-to-be-in-viewport),
   [test user-visible behaviour](https://playwright.dev/docs/best-practices#test-user-visible-behavior)).
-- **The rest are in [references/gotchas.md](references/gotchas.md).** Read it before writing an
-  effect, a `key`, a callback or a component's props, a test of colour, focus or the local day,
-  a refetch, an Extract Component, a timeout, or an aria snapshot.
+- **`react-hooks/exhaustive-deps` is a correctness rule.** Never silence it; derive the value,
+  move the function inside the effect, or use an event handler.
+- **Key by the item's identity**, never an index or a value that changes every render.
+- **A stale closure reads old state.** Use the functional updater or a ref.
+- **An object or function created in render is new every render.** Hoist, derive, or memoise it
+  where a profile shows it matters.
+- **Attributes on a custom component go nowhere unless it forwards them.** Before adopting a
+  component-library piece the app has not used, read its source; assert accessible names, never
+  the attribute.
+- **Keyboard and focus bugs inside a headless UI library may need Playwright.**
+- **Prove a client sends its *local* day in the mocked e2e**, in a fixed non-UTC zone.
+- **A failed refetch can drop what the screen showed.** Keep the last good value where it
+  matters.
+- **Extract Component moves a lifetime, not just code.** Compare moved state against the
+  parent before and after.
+- **A fix that holds a control on another read creates a new stall.** Give that read a timeout
+  that releases the control.
+- **Per-project aria snapshots**: regenerate after an intended markup change, `git diff` the
+  baselines, and open each with `- /children: deep-equal`.
+
+Why, with examples: [references/gotchas.md](references/gotchas.md).
 
 ## Refactor step: the lint names the smell
 
 When the project's ESLint config fails the build on size and complexity in `src/` (tests
-exempt), read [references/refactor-moves.md](references/refactor-moves.md) for the smell each rule
-names and how its catalog move lands in React. Never fix it by shaving lines or with an
-`eslint-disable`.
+exempt), each hit is a smell. Fix it with the catalog move that `core:tdd`'s refactoring guide
+names for that smell, chosen to make the code read better. Never fix it by shaving lines or
+with an `eslint-disable`. The commit names the move.
+
+- **Large Class → Extract Component**, never a single-consumer hook moved to `src/hooks/`.
+- **Long Function → Extract Function**; a hook splits by concern.
+- **Long Parameter List on a component**: split it, or pass children, before grouping props.
+- **A dialog owns the mutation it issues.**
+
+The rule-to-smell table and each move in React:
+[references/refactor-moves.md](references/refactor-moves.md).
 
 ## Exit
 

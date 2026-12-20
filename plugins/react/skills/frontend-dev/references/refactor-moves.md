@@ -1,11 +1,6 @@
 # Refactor step: the lint names the smell
 
-The refactor moves [`frontend-dev`](../SKILL.md) points to.
-
-When the project's ESLint config fails the build on size and complexity in `src/` (tests
-exempt), each hit is a smell. Fix it with the catalog move that `core:tdd`'s refactoring guide
-names for that smell, chosen to make the code read better. Never fix it by shaving lines or
-with an `eslint-disable`. The commit names the move.
+The smell each lint rule names, and how [`frontend-dev`](../SKILL.md)'s refactor moves land in React.
 
 | Rule | Smell |
 | --- | --- |
@@ -29,4 +24,3 @@ How the moves land in React:
 - **A dialog owns the mutation it issues.** A page running every mutation for its dialogs is
   Feature Envy, and a callback threaded down through components that only pass it on is a
   Middle Man; move the work to where it is used, or use context for what truly is shared.
-

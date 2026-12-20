@@ -1,7 +1,6 @@
 # React gotchas
 
-The gotchas [`frontend-dev`](../SKILL.md) points to, beside the two it keeps (the formatter
-rewriting between Edits, and measuring layout as a relation).
+Why each of [`frontend-dev`](../SKILL.md)'s gotchas holds, with examples.
 
 - **`react-hooks/exhaustive-deps` is a correctness rule, not a style one.** Never silence it.
   A dependency you don't want is a sign the effect does too much: derive the value, move the
