@@ -224,6 +224,17 @@ export default {
       limits: { cpus: '1.0', memory: '1g' },
       // The build arguments its image takes, by what each carries: the commit it is built from.
       buildArgs: { GIT_COMMIT: 'commit' },
+      // The build contexts its image takes, by the Dockerfile stage each stands in for: the runner's Gradle module cache,
+      // as the generated CI step passes it, and as compose passes the one GRADLE_RO_CACHE names, which the stack's job sets.
+      // A Dockerfile of the project's own that runs Gradle without the stage gets the `todo`; one copying a jar built elsewhere, none.
+      buildContexts: {
+        'gradle-ro-cache': {
+          ci: '$HOME/.gradle/caches/modules-2',
+          env: 'GRADLE_RO_CACHE',
+          used: /\bgradlew\b|^\s*(?:RUN\s+)?gradle\s/m,
+          todo: "add setup's empty gradle-ro-cache stage and its read-only mount in the Gradle step, with GRADLE_RO_DEP_CACHE and the retry properties, as the kotlin-spring pack's Dockerfile has them, so CI's image build reads the runner's Gradle cache instead of downloading every dependency from Maven Central again.",
+        },
+      },
       // Where Prometheus scrapes the app, and the Grafana dashboards written for what it emits.
       metrics: {
         port: MANAGEMENT_PORT,

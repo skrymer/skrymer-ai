@@ -139,6 +139,29 @@ test('the pack declares its Dockerfile template, its .dockerignore and its app s
   assert.deepEqual([service.name, service.port, service.healthcheck.test[0]], ['backend', 8080, 'CMD-SHELL'])
 })
 
+test('the image’s Gradle step reads a module cache CI passes in, read-only, and retries a download through a rate limit', () => {
+  // Given the pack's container declaration
+  const { dockerfile, service } = pack.container
+
+  // When the Dockerfile is rendered
+  const text = dockerfile(() => null, [])
+  const step = /^RUN (?:.*\\\n)*?.*bootJar.*$/m.exec(text)?.[0] ?? ''
+
+  // Then an empty stage stands in for the cache, so a build given none runs as before
+  assert.match(text, /^FROM scratch AS gradle-ro-cache$/m)
+  assert.ok(text.indexOf('AS gradle-ro-cache') < text.indexOf('AS build'))
+  // And the Gradle step mounts it where Gradle's read-only cache looks, using it only when it holds a cache
+  assert.match(step, /--mount=type=bind,from=gradle-ro-cache,target=\/gradle-ro-cache\/modules-2 \\/)
+  assert.doesNotMatch(step, /from=gradle-ro-cache[^\\]*\brw\b/)
+  assert.match(step, /if \[ -d \/gradle-ro-cache\/modules-2\/files-2\.1 \]; then export GRADLE_RO_DEP_CACHE=\/gradle-ro-cache; fi/)
+  // And the build retries a refused download as the runner's does
+  assert.match(step, /bootJar --no-daemon -Dorg\.gradle\.internal\.repository\.max\.tentatives=6 -Dorg\.gradle\.internal\.repository\.initial\.backoff=2000/)
+  // And the service passes the stage the runner's module cache, in CI and from compose's variable
+  const context = service.buildContexts['gradle-ro-cache']
+  assert.deepEqual([context.ci, context.env], ['$HOME/.gradle/caches/modules-2', 'GRADLE_RO_CACHE'])
+  assert.match(context.todo, /gradle-ro-cache/)
+})
+
 test('each dependency service declares its marker, pinned image, health check, volume and connection settings', () => {
   // Given the pack's dependency services
   const { dependencies } = pack.container

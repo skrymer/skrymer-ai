@@ -515,6 +515,12 @@ const COMPOSE_OVERRIDES = ['compose.override.yaml', 'compose.override.yml', 'doc
  */
 const BUILD_ARGS = { commit: { compose: (name) => `\${${name}:-unknown}`, ci: '$GITHUB_SHA' } }
 
+/**
+ * The value compose passes a build context a pack declares: the path its [env] variable names, which
+ * a CI job sets, else none, so the Dockerfile's own stage stands in, empty, as in a plain local build.
+ */
+const contextFrom = (env) => `\${${env}:-}`
+
 /** What every compose file setup writes says, so a later run knows it as setup's. */
 const COMPOSE_OWNED = '/core:setup writes this file when it is absent'
 
@@ -650,7 +656,11 @@ function containers(projectDir, stacks, packs, place, { hand, suggested }, chain
       // A build argument goes only to a Dockerfile that takes it: setup's, or the project's own with its ARG.
       const text = read(dockerfile) ?? files[join(root, dockerfile)]
       app.buildArgs = Object.entries(app.service.buildArgs ?? {}).filter(([name]) => new RegExp(`^ARG\\s+${name}\\b`, 'm').test(text))
-      images.push({ pack, root: fromTop(place.offset, root), dockerfile, buildArgs: app.buildArgs })
+      // A build context goes only to a Dockerfile with the stage it stands in for; the project's own without one, building as the context's `used` says, is told to add it.
+      const staged = ([stage]) => new RegExp(`^FROM\\s+\\S+\\s+AS\\s+${stage}\\s*$`, 'im').test(text)
+      app.buildContexts = Object.entries(app.service.buildContexts ?? {}).filter(staged)
+      for (const [, { todo, used }] of Object.entries(app.service.buildContexts ?? {}).filter((context) => !staged(context))) if (used.test(text)) hand.push({ path: join(root, dockerfile), todo })
+      images.push({ pack, root: fromTop(place.offset, root), dockerfile, buildArgs: app.buildArgs, buildContexts: app.buildContexts })
     }
     const fromRoot = (containerless ? [] : compose).map((file) => relative(join(projectDir, root), file).split(sep).join('/'))
     const apis = upstreams(app).map(({ name, port }) => ({ name, port }))
@@ -686,6 +696,7 @@ function containers(projectDir, stacks, packs, place, { hand, suggested }, chain
     hand.push(...unrun(own, relative(projectDir, own), running, local))
     hand.push(...unprofiled(own, running, projectDir))
     hand.push(...untooled(own, local, projectDir))
+    hand.push(...uncontexted(own, relative(projectDir, own), running, projectDir))
     return { files, images, tools: local }
   }
   const some = (entries) => Object.fromEntries(entries.filter(([, value]) => Object.keys(value).length))
@@ -693,7 +704,7 @@ function containers(projectDir, stacks, packs, place, { hand, suggested }, chain
   const overrides = {}
   const volumes = {}
   for (const app of running) {
-    const { name, context, port, host, needs, service, dockerfile, buildArgs } = app
+    const { name, context, port, host, needs, service, dockerfile, buildArgs, buildContexts } = app
     const environment = Object.assign({}, service.environment, ...needs.map((need) => need.connection))
     const healthy = Object.fromEntries([
       ...needs.map((need) => [need.name, { condition: 'service_healthy' }]),
@@ -704,6 +715,7 @@ function containers(projectDir, stacks, packs, place, { hand, suggested }, chain
         context,
         ...(dockerfile !== 'Dockerfile' && { dockerfile }),
         ...(buildArgs.length && { args: Object.fromEntries(buildArgs.map(([name, kind]) => [name, BUILD_ARGS[kind].compose(name)])) }),
+        ...(buildContexts.length && { additional_contexts: Object.fromEntries(buildContexts.map(([stage, { env }]) => [stage, contextFrom(env)])) }),
       },
       ...some([['environment', environment], ['depends_on', healthy], ['healthcheck', service.healthcheck ?? {}]]),
       ...(service.stopGracePeriod && { stop_grace_period: service.stopGracePeriod }),
@@ -983,6 +995,29 @@ function unrun(file, path, apps, tools = []) {
       const who = root || 'the project root'
       return { path, todo: `${who}'s build names ${name}, which this file doesn't run. Add a ${name} service (image ${image}), with a health check and a named volume, and the settings that connect ${who} to it.` }
     })
+  )
+}
+
+/**
+ * A step by hand for each build context an app's image takes that the project's [own] compose file at
+ * [path] builds the app's root without naming, since setup doesn't write that file for it, so a compose
+ * build in CI gets it too. A file that builds no service from the root, or runs it from an image, gets none.
+ */
+function uncontexted(own, path, apps, projectDir) {
+  let text
+  try {
+    text = readFileSync(own, 'utf8')
+  } catch {
+    return []
+  }
+  const builds = (root) => {
+    const context = (relative(dirname(own), join(projectDir, root)).split(sep).join('/') || '.').replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
+    return new RegExp(`^\\s+(?:build|context):\\s*["']?(?:\\./)?${context}/?["']?\\s*$`, 'm').test(text)
+  }
+  return apps.flatMap(({ name, root, buildContexts = [] }) =>
+    (builds(root) ? buildContexts : [])
+      .filter(([stage]) => !new RegExp(`^\\s+["']?${stage}["']?\\s*:`, 'm').test(text))
+      .map(([stage, { env }]) => ({ path, todo: `add \`additional_contexts: { ${stage}: "${contextFrom(env)}" }\` to the ${name} service's build, so a compose build in CI reads the module cache ${env} names, as the generated workflow's image step does.` }))
   )
 }
 
@@ -1699,7 +1734,10 @@ async function plan(projectDir) {
   const loop = devLoop(projectDir, files, listed, packs, config, place, containerFiles, hand, chainAt, profileAt, tools, containerless)
   const withImage = (job) => {
     const image = images.find(({ pack, root }) => pack === job.pack && root === job.root)
-    const args = (image?.buildArgs ?? []).map(([name, kind]) => `--build-arg ${name}="${BUILD_ARGS[kind].ci}" `).join('')
+    const args = [
+      ...(image?.buildArgs ?? []).map(([name, kind]) => `--build-arg ${name}="${BUILD_ARGS[kind].ci}" `),
+      ...(image?.buildContexts ?? []).map(([stage, { ci }]) => `--build-context ${stage}="${ci}" `),
+    ].join('')
     return image ? { ...job, after: [...job.after, { name: 'Build the image', run: `docker build ${args}--file ${image.dockerfile} .` }] } : job
   }
   const targets = {

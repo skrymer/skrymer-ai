@@ -1090,7 +1090,7 @@ const composeBase = (...services) =>
   '# /core:setup writes this file when it is absent, and never rewrites it.\n' +
   'services:\n' +
   services
-    .map(([name, context]) => `  ${name}:\n    build:\n      context: ${context}\n      args:\n        GIT_COMMIT: "\${GIT_COMMIT:-unknown}"\n${APP_ENVIRONMENT}${APP_HEALTHCHECK}    stop_grace_period: 30s\n`)
+    .map(([name, context]) => `  ${name}:\n    build:\n      context: ${context}\n      args:\n        GIT_COMMIT: "\${GIT_COMMIT:-unknown}"\n      additional_contexts:\n        gradle-ro-cache: "\${GRADLE_RO_CACHE:-}"\n${APP_ENVIRONMENT}${APP_HEALTHCHECK}    stop_grace_period: 30s\n`)
     .join('') +
   MONITORING_BASE
 
@@ -2748,7 +2748,7 @@ jobs:
       - uses: gradle/actions/setup-gradle@<pin>
       - run: ./gradlew build
       - name: Build the image
-        run: "docker build --build-arg GIT_COMMIT=\\"$GITHUB_SHA\\" --file Dockerfile ."
+        run: "docker build --build-arg GIT_COMMIT=\\"$GITHUB_SHA\\" --build-context gradle-ro-cache=\\"$HOME/.gradle/caches/modules-2\\" --file Dockerfile ."
   # skrymer-ai:end
 `
   )
@@ -2766,6 +2766,45 @@ test('a Dockerfile of the project’s own that takes no commit argument gets non
   assert.doesNotMatch(serviceIn(changeTo(plan, 'compose.yaml').after, 'api'), /GIT_COMMIT/)
 })
 
+test('a Dockerfile of the project’s own building with Gradle but without its cache stage gets no runner cache passed, and a step by hand naming the stage', () => {
+  // Given Spring Boot roots with Dockerfiles of their own: one running Gradle without the gradle-ro-cache stage, one copying a jar built elsewhere, and one declaring the stage
+  const build = 'FROM eclipse-temurin:25-jdk AS build\nCOPY . .\nRUN ./gradlew bootJar --no-daemon\n'
+  const [lacking, copying, declaring] = [build, 'FROM eclipse-temurin:25-jre\nCOPY build/libs/app.jar .\n', `# syntax=docker/dockerfile:1\nFROM scratch AS gradle-ro-cache\n${build}`].map((dockerfile) =>
+    planOf(fixtureRepo({ 'api/build.gradle.kts': SPRING_BUILD, 'api/Dockerfile': dockerfile }))
+  )
+
+  // When each plans
+  const contexted = (plan) => [changeTo(plan, WORKFLOW).after, serviceIn(changeTo(plan, 'compose.yaml').after, 'api')]
+  const stepped = (plan) => plan.hand.filter(({ todo }) => todo.includes('gradle-ro-cache')).map(({ path }) => path)
+
+  // Then neither the first's nor the second's CI step and compose service pass a context, and only the first gets the step, on its Dockerfile
+  for (const text of [...contexted(lacking), ...contexted(copying)]) assert.doesNotMatch(text, /gradle-ro-cache/)
+  assert.deepEqual(stepped(lacking), ['api/Dockerfile'])
+  assert.deepEqual(stepped(copying), [])
+  // And the third's both pass the runner's module cache as the stage, and it gets no step
+  const [workflow, service] = contexted(declaring)
+  assert.match(workflow, /--build-context gradle-ro-cache=\\"\$HOME\/\.gradle\/caches\/modules-2\\"/)
+  assert.match(service, /additional_contexts:\n {8}gradle-ro-cache: "\$\{GRADLE_RO_CACHE:-\}"\n/)
+  assert.deepEqual(declaring.hand.filter(({ todo }) => todo.includes('gradle-ro-cache')), [])
+})
+
+test('a project’s own compose file building a Gradle image without its cache context gets a step by hand, until the build names it', () => {
+  // Given a Spring Boot root whose compose file is the project's own, one building it without the context and one with it
+  const files = { 'api/build.gradle.kts': SPRING_BUILD }
+  const without = fixtureRepo({ ...files, 'compose.yaml': 'services:\n  api:\n    build: api\n' })
+  const withContext = fixtureRepo({ ...files, 'compose.yaml': 'services:\n  api:\n    build:\n      context: api\n      additional_contexts:\n        gradle-ro-cache: ${GRADLE_RO_CACHE:-}\n' })
+
+  // When each plans
+  const [a, b] = [without, withContext].map(planOf)
+
+  // Then only the first gets the step, on its compose file, naming the context and its variable
+  assert.deepEqual(
+    a.hand.filter(({ todo }) => todo.includes('additional_contexts')),
+    [{ path: 'compose.yaml', todo: 'add `additional_contexts: { gradle-ro-cache: "${GRADLE_RO_CACHE:-}" }` to the api service\'s build, so a compose build in CI reads the module cache GRADLE_RO_CACHE names, as the generated workflow\'s image step does.' }]
+  )
+  assert.deepEqual(b.hand.filter(({ todo }) => todo.includes('additional_contexts')), [])
+})
+
 test('each kotlin-spring and react root’s CI job builds its image after the check, pushing none, and a root with no image builds none', () => {
   // Given a Spring Boot root and a React root sharing the top, a React root at web/ with its own Dockerfile, and a web-e2e root
   const repo = fixtureRepo({
@@ -2781,7 +2820,7 @@ test('each kotlin-spring and react root’s CI job builds its image after the ch
   const job = (id) => workflow.replace(/\n {2}# skrymer-ai:end\n$/, '\n').split(/\n(?=  [\w-]+:\n)/).find((part) => part.startsWith(`  ${id}:`)) ?? ''
 
   // Then each containerised root's job ends with its image build, from its own Dockerfile, and none pushes
-  assert.match(job('kotlin-spring'), /- run: \.\/gradlew build\n      - name: Build the image\n        run: "docker build --build-arg GIT_COMMIT=\\"\$GITHUB_SHA\\" --file Dockerfile \."\n?$/)
+  assert.match(job('kotlin-spring'), /- run: \.\/gradlew build\n      - name: Build the image\n        run: "docker build --build-arg GIT_COMMIT=\\"\$GITHUB_SHA\\" --build-context gradle-ro-cache=\\"\$HOME\/\.gradle\/caches\/modules-2\\" --file Dockerfile \."\n?$/)
   assert.match(job('react'), /- name: Build the image\n        run: docker build --file Dockerfile\.frontend \.\n?$/)
   assert.match(job('react-web'), /- name: Build the image\n        run: docker build --file Dockerfile \.\n?$/)
   assert.doesNotMatch(job('web-e2e-e2e'), /docker build/)
@@ -4680,6 +4719,24 @@ test('a frontend running the stack gives its web-e2e job the minutes for the sta
   assert.ok(minutes >= global + AROUND_PLAYWRIGHT_MINUTES, `the job's ${minutes} minutes must cover the global timeout ${global} and ${AROUND_PLAYWRIGHT_MINUTES} around it`)
   // And a frontend without the stack keeps the default 30
   assert.match(without, /^ {2}web-e2e-web:\n(?: {4}.*\n)*? {4}timeout-minutes: 30$/m)
+})
+
+test('a frontend running the stack restores the Gradle cache read-only and names its module cache, which the stack’s image builds read', () => {
+  // Given a frontend holding the react pack's stack project, and one with Playwright alone
+  const app = { 'web/package.json': JSON.stringify({ dependencies: { react: '^19.0.0' } }), 'web/pnpm-lock.yaml': "lockfileVersion: '9.0'\n" }
+  const stacked = gitRepo({ ...app, 'web/playwright.config.ts': stackStarter('playwright.config.ts'), 'web/e2e/stack/stack.setup.ts': stackStarter('e2e/stack/stack.setup.ts') })
+  const mocked = gitRepo({ ...app, 'web/playwright.config.ts': 'export default {}\n' })
+
+  // When setup plans each
+  const [withStack, without] = [stacked, mocked].map((repo) => unpinned(changeTo(JSON.parse(runInGit(repo, 'plan', '--json').stdout), WORKFLOW).after))
+
+  // Then the stack's job restores the Gradle cache without saving one, and names its module cache for compose before Playwright runs
+  assert.match(
+    withStack,
+    /- uses: gradle\/actions\/setup-gradle@<pin>\n {8}with:\n {10}cache-read-only: true\n {6}- name: "Name the Gradle module cache for the stack's image builds"\n {8}run: "mkdir -p \\"\$HOME\/\.gradle\/caches\/modules-2\\"\\necho \\"GRADLE_RO_CACHE=\$HOME\/\.gradle\/caches\/modules-2\\" >> \\"\$GITHUB_ENV\\""\n(?: {6}.*\n)*? {6}- run: pnpm exec playwright test\n/
+  )
+  // And a frontend without the stack gets neither
+  assert.doesNotMatch(without, /setup-gradle|GRADLE_RO_CACHE/)
 })
 
 /** A react root at web/ generating its client and its MSW handlers from the backend's document, its ESLint config [eslint]. */

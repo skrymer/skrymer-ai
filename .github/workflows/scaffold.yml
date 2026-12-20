@@ -85,6 +85,13 @@ jobs:
             echo 'systemProp.org.gradle.internal.repository.max.tentatives=6'
             echo 'systemProp.org.gradle.internal.repository.initial.backoff=2000'
           } >> ~/.gradle/gradle.properties
+      # The stack project's compose builds pass the module cache this names to the backend's image, read-only,
+      # as the generated workflow's image step passes it with --build-context (the made folder reads as empty).
+      - name: Name the Gradle module cache for the image builds
+        if: matrix.stack != 'react'
+        run: |
+          mkdir -p ~/.gradle/caches/modules-2
+          echo "GRADLE_RO_CACHE=$HOME/.gradle/caches/modules-2" >> "$GITHUB_ENV"
       - run: npm install -g @anthropic-ai/claude-code@2.1.280 # zizmor: ignore[adhoc-packages] the CLI is pinned and not a project dependency
       # The plugins install from this checkout, so the scaffold is checked against the change, not main.
       - name: Make this checkout the skrymer-ai marketplace
