@@ -10,7 +10,8 @@
  *
  *   1. Order and presence. Once the sign-off started: its preflight and its plan ran, every gate
  *      the plan selected and every step of the fixed core ran (the test weakening check by its
- *      event), and each ran no earlier than a step
+ *      event, and each of the sign-off's two phase skills by its Skill call, before the steps it
+ *      holds), and each ran no earlier than a step
  *      core orders before it, by first occurrence, so a gate's re-run after the fixes is no
  *      deviation. The judging message's agents share one place in the order. The retro runs after
  *      this check, so a retro not yet run is pending, not missing.
@@ -56,19 +57,21 @@ export const RANK = {
   plan: 1,
   simplify: 2,
   mutation: 3,
-  'test-weakening': 4,
-  'code-review': 5,
-  'design-review': 5,
-  security: 5,
-  'check-adrs': 5,
-  language: 5,
-  diagrams: 5,
-  adversary: 5,
-  'acceptance-ledger': 5,
-  resolutions: 6,
-  verify: 7,
-  conformance: 8,
-  retro: 9,
+  'sign-off-judging': 4,
+  'test-weakening': 5,
+  'code-review': 6,
+  'design-review': 6,
+  security: 6,
+  'check-adrs': 6,
+  language: 6,
+  diagrams: 6,
+  adversary: 6,
+  'acceptance-ledger': 6,
+  resolutions: 7,
+  verify: 8,
+  'sign-off-close': 9,
+  conformance: 10,
+  retro: 11,
 }
 
 /** The step each core agent's launch is. A blind arbiter settles a split whenever one arises, so it has no place. */
@@ -89,11 +92,14 @@ export const AGENT_STEP = {
   'retro-miner': 'retro',
 }
 
-/** The step a Skill call is, by the skill's name less its plugin. */
-export const SKILL_STEP = { simplify: 'simplify', 'mutation-test': 'mutation', verify: 'verify' }
+/**
+ * The step a Skill call is, by the skill's name less its plugin. The sign-off's two phase skills
+ * are steps of their own, each loaded before the steps it holds, so a run that skips one deviates.
+ */
+export const SKILL_STEP = { simplify: 'simplify', 'mutation-test': 'mutation', verify: 'verify', 'sign-off-judging': 'sign-off-judging', 'sign-off-close': 'sign-off-close' }
 
 /** What runs in every sign-off whatever the project selects. */
-const FIXED = ['test-weakening', 'adversary', 'acceptance-ledger', 'resolutions', 'conformance', 'retro']
+const FIXED = ['sign-off-judging', 'test-weakening', 'adversary', 'acceptance-ledger', 'resolutions', 'sign-off-close', 'conformance', 'retro']
 
 /** Steps that run after this check, so one not yet run is pending. */
 const AFTER = ['conformance', 'retro']

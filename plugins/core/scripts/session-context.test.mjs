@@ -258,3 +258,59 @@ test('a project skill loaded as a worktree-scoped copy is named as it was loaded
   // Then the line names the copy the session loaded
   assert.match(context, /counts \/\.claude\/worktrees\/acme-slice:invoicing-rules only where/)
 })
+
+/** A typed slash command for [skill]. */
+const typedCommand = (skill) => JSON.stringify({ type: 'user', message: { role: 'user', content: `<command-message>${skill}</command-message>\n<command-name>/${skill}</command-name>` } })
+
+/** The Agent launch of [type] as call [id], and its result. */
+const agentRun = (id, type) => [
+  JSON.stringify({ type: 'assistant', message: { role: 'assistant', content: [{ type: 'tool_use', id, name: 'Agent', input: { subagent_type: type } }] } }),
+  JSON.stringify({ type: 'user', message: { role: 'user', content: [{ type: 'tool_result', tool_use_id: id, content: 'report' }] } }),
+]
+
+const SIGN_OFF_LINE = /^- A sign-off is running\..*$/m
+
+test('after a compaction in a running sign-off, the context names the sign-off and each phase skill it invoked, less one re-attached whole', () => {
+  // Given a session that ran an earlier skill, started the sign-off, invoked its judging phase, then compacted, after which Claude Code re-attached the judging phase whole
+  const project = fixtureProject(kotlinConfig, ['acme-api'])
+  const judging = 'core:sign-off-judging'
+  const loadedText = (id, text) => JSON.stringify({ type: 'user', isMeta: true, sourceToolUseID: id, message: { role: 'user', content: [{ type: 'text', text }] } })
+  const call = (id, skill) => JSON.stringify({ type: 'assistant', message: { role: 'assistant', content: [{ type: 'tool_use', id, name: 'Skill', input: { skill } }] } })
+  const reattached = (name, content) => JSON.stringify({ type: 'attachment', attachment: { type: 'invoked_skills', skills: [{ name, content }] } })
+  const before = [skillCall('core:tdd'), typedCommand('core:feature-sign-off'), call('j1', judging), loadedText('j1', 'the judging rules')]
+
+  // When the session starts again from the compaction, once without and once with the judging phase re-attached whole
+  const cut = JSON.parse(startFrom(project, 'compact', [...before, ...compaction]).stdout).hookSpecificOutput.additionalContext
+  const whole = JSON.parse(startFrom(project, 'compact', [...before, ...compaction, reattached(judging, 'the judging rules')]).stdout).hookSpecificOutput.additionalContext
+
+  // Then the line names the sign-off and its judging phase, and drops the phase Claude Code re-attached whole, never the earlier skill
+  assert.equal(cut.match(SIGN_OFF_LINE)?.[0], '- A sign-off is running. Before its next step, reload /core:feature-sign-off and /core:sign-off-judging with the Skill tool, each where missing after the summary or marked truncated: its rules hold only while loaded whole.')
+  assert.equal(whole.match(SIGN_OFF_LINE)?.[0], '- A sign-off is running. Before its next step, reload /core:feature-sign-off with the Skill tool, it where missing after the summary or marked truncated: its rules hold only while loaded whole.')
+  assert.doesNotMatch(cut, /core:tdd/)
+})
+
+test('after a compaction once the sign-off is over, the context names none of its skills', () => {
+  // Given one session whose sign-off ran its close phase and retro, after which the user typed a new prompt, and another that left the sign-off for another skill, each then compacted
+  const project = fixtureProject(kotlinConfig, ['acme-api'])
+  const started = [typedCommand('core:feature-sign-off'), skillCall('core:sign-off-judging'), skillCall('core:sign-off-close')]
+  const finished = [...started, ...agentRun('r1', 'core:retro-miner'), JSON.stringify({ type: 'user', message: { role: 'user', content: 'Thanks, now the next issue.' } }), ...compaction]
+  const left = [...started, typedCommand('core:diagnose'), ...compaction]
+
+  // When each session starts again from its compaction
+  const contexts = [finished, left].map((lines) => JSON.parse(startFrom(project, 'compact', lines).stdout).hookSpecificOutput?.additionalContext ?? '')
+
+  // Then neither names the sign-off's skills
+  for (const context of contexts) assert.doesNotMatch(context, SIGN_OFF_LINE)
+})
+
+test('a prompt typed during a running sign-off, before its retro, leaves it running', () => {
+  // Given a session in its sign-off whose user answered a question mid-run, then compacted
+  const project = fixtureProject(kotlinConfig, ['acme-api'])
+  const lines = [typedCommand('core:feature-sign-off'), skillCall('core:sign-off-judging'), JSON.stringify({ type: 'user', message: { role: 'user', content: 'Defer it to #15.' } }), ...compaction]
+
+  // When the session starts again from the compaction
+  const context = JSON.parse(startFrom(project, 'compact', lines).stdout).hookSpecificOutput.additionalContext
+
+  // Then the sign-off's skills are still named
+  assert.match(context, /reload \/core:feature-sign-off and \/core:sign-off-judging with the Skill tool/)
+})

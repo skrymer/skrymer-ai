@@ -5,7 +5,8 @@
  * project has no config. The process skills read this block; the conventions for each
  * tracker, and for reading domain docs, are core's reference files. After a compaction it also
  * names the gated skills the session loaded before it, so it reloads any Claude Code didn't
- * re-attach whole before its first gated edit rather than after a denial.
+ * re-attach whole before its first gated edit rather than after a denial, and, while a sign-off is
+ * running, the sign-off's skills it must reload to go on.
  *
  * Fails open on any error: a session always starts.
  */
@@ -15,7 +16,7 @@ import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { CONFIG_PATH, contextPartOf, loadConfig } from './config.mjs'
 import { logEvent } from './events.mjs'
-import { forgottenSkills, loadedAs } from './loaded-skills.mjs'
+import { forgottenSkills, loadedAs, signOffToReload } from './loaded-skills.mjs'
 
 const PLUGIN_ROOT = join(dirname(fileURLToPath(import.meta.url)), '..')
 
@@ -65,6 +66,25 @@ function reloadLine(payload, rules) {
   }
 }
 
+/**
+ * The line naming the sign-off's skills a running sign-off loaded before the compaction behind
+ * [payload] and Claude Code didn't re-attach whole: its own and each phase skill it invoked. No gate
+ * refuses a step without them, so this line is what brings them back. Null when it is no
+ * compaction, no sign-off is running, or on any error.
+ */
+function signOffLine(payload) {
+  if (payload.source !== 'compact') return null
+  try {
+    const skills = signOffToReload(readFileSync(payload.transcript_path, 'utf8'))
+    if (skills.length === 0) return null
+    logEvent('skills-injected', { skills }, { by: 'session-context', cwd: payload.cwd ?? process.env.CLAUDE_PROJECT_DIR, session: payload.session_id })
+    const it = skills.length === 1 ? 'it' : 'each'
+    return `- A sign-off is running. Before its next step, reload ${skills.map((skill) => `/${skill}`).join(' and ')} with the Skill tool, ${it} where missing after the summary or marked truncated: its rules hold only while loaded whole.`
+  } catch {
+    return null
+  }
+}
+
 async function main() {
   const payload = JSON.parse(readFileSync(0, 'utf8'))
   const { config, errors } = await loadConfig(process.env.CLAUDE_PROJECT_DIR, PLUGIN_ROOT)
@@ -84,7 +104,7 @@ async function main() {
   const systemMessage = config.contextErrors.length
     ? `skrymer-ai: the project config has errors${lost ? `, so skills get ${lost} until it is fixed` : ''}:\n${config.contextErrors.join('\n')}`
     : undefined
-  const block = [render(config, withheld), reloadLine(payload, config.skills.files)].filter(Boolean).join('\n') || null
+  const block = [render(config, withheld), reloadLine(payload, config.skills.files), signOffLine(payload)].filter(Boolean).join('\n') || null
   const context = block ? { hookSpecificOutput: { hookEventName: 'SessionStart', additionalContext: block } } : {}
   process.stdout.write(JSON.stringify({ ...(systemMessage && { systemMessage }), ...context }))
 }

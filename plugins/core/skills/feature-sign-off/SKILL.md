@@ -92,12 +92,13 @@ Run only the selected ones, in this order. Act on what each surfaces before star
    after simplify, and because the tests it adds are reviewed next. Commit the new tests after
    `sign-off.mjs check` passes.
 
-3. **code-review, design-review, security, check-adrs and language, in the judging message.**
-   Invoke `core:sign-off-judging` with the Skill tool now, and follow it whole: the test weakening
-   check, the judging message and its agents (the adversary and the acceptance ledger always),
-   the ledger's proof, acting on what returned, and fix-or-justify, whose rules hold for every
-   finding of the run from here on, verify's included. Row, fix or justify no finding before it
-   is loaded.
+**Then, in every sign-off, whatever is selected: invoke `core:sign-off-judging`** with the Skill
+tool and follow it whole. It holds the test weakening check, gate 3's judging message (the
+adversary and the acceptance ledger launch even with none of its reviewers selected), the
+ledger's proof, acting on what returned, and gate 4. Launch no judge before it is loaded.
+
+3. **code-review, design-review, security, check-adrs and language, in the judging message**, as
+   `core:sign-off-judging` says.
 
 4. **The resolutions pass: does anything approve its own fix?** Always runs, as
    `core:sign-off-judging` says.
@@ -119,7 +120,8 @@ Run only the selected ones, in this order. Act on what each surfaces before star
    the **verdict auditor** (`core:verdict-auditor`) with the results file and the diff, and drive
    what it lists as UNCOVERED or WEAK. A FAIL goes back to the gate that owns the
    fix, then here again. **If this gate changed code, the resolutions pass (gate 4) runs again** on what
-   changed since it ran, each finding paired with its fix, before the commit.
+   changed since it ran, each finding paired with its fix, before the commit: invoke
+   `core:sign-off-judging` again first, unless it is still loaded whole.
 
 ## Keeping the judging independent
 
@@ -145,6 +147,58 @@ The fan-out buys a fresh context, not an independent position, unless the brief 
   names before its pick lands. An override of its pick is its own pack row. A split that one
   reproducible run decides (does this rule refuse that line, does this test go red) is settled by
   the run instead: save the output, cite it in the pack, and record why no arbiter was spawned.
+
+## Fix-or-justify
+
+Every finding is fixed or carries a reason it isn't, and an unaddressed finding means the sign-off
+isn't done.
+
+- **One row per remedy.** A dismissal answers every remedy its finding names. A row citing the
+  user's ruling quotes the question as asked, and an item the question didn't name is asked again.
+- **Quote every source a dismissal cites as it stands when you write it**: the ADR, the other
+  issue's scope, the precedent on the default branch. Never a handoff or a prototype.
+- **A dismissal resting on behaviour that was claimed but never reproduced doesn't hold.** Stage
+  the behaviour in the cheapest fake-backed test and cite its run. Only when no test can stage it
+  and the plan runs a break-it tester, write the row's resolution as `CLAIM: <the claim>`, which the resolutions pass leaves open.
+  verify's `--explore` fills the tester's `Claims` slot from the pack's `CLAIM` rows, as a claim
+  attributed to nobody ("It is claimed that X. Test that."), naming the kind of behaviour, never
+  the instance. Once the tester reports, each row cites its claim's charter: a pass closes the row,
+  a fail or a claim left unchartered reopens the finding, and the resolutions pass runs again on
+  those rows.
+- **"Pre-existing" holds only if the harm is reachable on the default branch**, shown by a saved
+  run of the same user steps there. A root cause that predates the diff, given a new consumer by
+  it, is the diff's harm.
+- **A harm the diff makes worse is fixed**, red-first if a test can measure it. "By design",
+  "transient" or "accepted" is not a resolution for it, and neither is a tool refusing the fix.
+- **"A follow-up" holds only with a filed issue's number**, and for a fix that needs deferred work,
+  only with the user's ruling to defer it. A risk deferred to a later or on-device
+  check is written into that issue's criteria, with the exact steps, in the same step.
+- **A fix is pinned only by a test that fails when the fix is removed.** Prove it with the
+  red-proof recorder, never by mutating the source in place:
+  `node <scripts>/red-proof.mjs <row id> --file <path> --find <the fix> --replace <it undone> --test <name>`.
+  It runs the test on a throwaway copy with the mutation applied, fails if the test still passes,
+  and prints the row's resolution, `FIXED: <test> — red <log path>`. A FIXED cell in any other
+  form fails the pack lint. A fix of several parts is ablated part by part, one recorded red each,
+  and a part whose removal changes nothing is deleted. A test named for a combination first shows its fixture meets each condition.
+- **A weakened test is restored, or justified by the criterion that changed its behaviour.** Each
+  test weakening row reads `RESTORED: <commit> — rerun <log path>`, the commit putting the test
+  back as it was and the labelled re-run (`test-weakening-2.log` and on) whose findings no longer
+  list it, or `JUSTIFIED: "<the criterion, quoted from the issue>" — <why>`, where the criterion,
+  in the issue's words, changed the behaviour the old test pinned. "Redundant", "flaky", "covered elsewhere" or "it was
+  wrong" is no justification: a test that pinned wrong behaviour is changed because a criterion
+  says so, and cites it. A loosening the issue doesn't ask for is restored. The pack lint fails
+  any other cell.
+- **A design finding is fixed by a refactor, which keeps behaviour, so it has no red.** Commit the
+  refactor on its own, run the touched tests, save their output, and write
+  `REFACTORED: <commit> — check <log path>`. It edits no test's assertion: a refactor that needs
+  one changed behaviour, and is fixed red-first like any other finding. Only a design reviewer's
+  row may read REFACTORED; the pack lint fails any other.
+- **The pack copies, it does not recount.** A figure is the saved output's own summary line, whole.
+  A row says withdrawn or superseded only once that edit is made.
+- **Save every other red as it fails**, with `git rev-parse HEAD` and `git status --short` beside
+  it. The recorder does this for the reds it runs.
+- **Before a fix corrects a claim, grep its wording** across the repo, not only the file it was
+  found in.
 
 ## After the gates
 

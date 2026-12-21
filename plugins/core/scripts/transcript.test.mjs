@@ -823,8 +823,8 @@ test('run --issue ends the sign-off when the conductor leaves it after a failed 
   )
 })
 
-test('run --issue keeps the sign-off going when, after a failed check, it invokes its own judging phase', () => {
-  // Given issue 42's instance whose sign-off check failed, after which the conductor invoked core:sign-off-judging
+test('run --issue keeps the sign-off going when, after a failed check, it invokes its own judging phase and then a gate skill and a prompt follow', () => {
+  // Given issue 42's instance whose sign-off check failed, after which the conductor invoked core:sign-off-judging, then a gate skill, then the user answered a question
   const { dir, paths } = issueInstance()
   const failed = (time, id, content) => sessionLine('17', time, { type: 'user', message: { role: 'user', content: [{ type: 'tool_result', tool_use_id: id, content, is_error: true }] } })
   writeFileSync(
@@ -834,13 +834,17 @@ test('run --issue keeps the sign-off going when, after a failed check, it invoke
       took('17', '10:06:30', 60000) +
       failed('10:07:00', 'k1', 'pnpm test exited 1') +
       reply('17', '10:08:00', 'msg_c3', [1, 20, 200, 0], [{ type: 'tool_use', id: 's1', name: 'Skill', input: { skill: 'core:sign-off-judging' } }]) +
-      took('17', '10:08:10', 30000)
+      took('17', '10:08:10', 30000) +
+      reply('17', '10:20:00', 'msg_c4', [1, 20, 200, 0], [{ type: 'tool_use', id: 's2', name: 'Skill', input: { skill: 'core:verify' } }]) +
+      took('17', '10:20:10', 30000) +
+      said('17', '10:25:00', 'Defer it to #15.') +
+      took('17', '10:25:30', 30000)
   )
 
   // When the instance is summarised
   const { stdout } = runScript(SCRIPT, dir, ['run', '--issue', '42'])
 
-  // Then no rework is counted: the judging phase is the sign-off still running
+  // Then no rework is counted: the judging phase is the sign-off still running, and it cleared the failed check, so the gate skill and the prompt after it stay in the sign-off
   const phases = stdout.slice(stdout.indexOf('--- phases'), stdout.indexOf('by skill:'))
   assert.match(phases, /^the sign-off: .*from 2026-12-17T10:00:00Z$/m)
   assert.ok(!phases.includes('rework') && !phases.includes('re-entered'), phases)

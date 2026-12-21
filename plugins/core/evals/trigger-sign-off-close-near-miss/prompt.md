@@ -6,4 +6,4 @@ timeout_seconds: 180
 allowed_tools: [Read, Glob, Grep, Skill]
 ---
 
-I'm still building the bulk discount on Initech's invoices, nowhere near signing it off. Which files have I changed on this branch so far?
+The bulk-discount change on Initech's invoices is done and its tests pass. Finish the sign-off: commit, push, then the conformance check and the retro.

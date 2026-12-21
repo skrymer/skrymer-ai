@@ -4,6 +4,12 @@
  * the ones a compaction made it forget.
  */
 
+/** The sign-off's skill, which conducts it. */
+export const SIGN_OFF = 'core:feature-sign-off'
+
+/** The skills the sign-off invokes as its own phases; each is part of the sign-off, not a gate. */
+export const SIGN_OFF_PHASES = ['core:sign-off-judging', 'core:sign-off-close']
+
 /**
  * The skills each stretch of the transcript between compactions loaded, through the Skill tool
  * or a typed slash command, oldest first. A stretch after a compaction also holds each skill
@@ -91,4 +97,53 @@ export function isLoaded(skill, loaded) {
 export function loadedAs(skill, loaded) {
   if (skill.includes(':')) return loaded.has(skill) ? skill : undefined
   return [...loaded].find((name) => name === skill || (name.endsWith(`:${skill}`) && name.includes('/')))
+}
+
+/**
+ * The sign-off's skills the latest compaction made a running sign-off forget, oldest first: the
+ * sign-off's own skill and each phase skill it invoked since it last started, less any Claude Code
+ * re-attached whole after the compaction. None once the sign-off is over: the user typed a slash
+ * command for another skill, or a prompt after its retro miner returned.
+ */
+export function signOffToReload(transcriptText) {
+  let invoked = null
+  let retroCall = null
+  let retroDone = false
+  for (const line of transcriptText.split('\n')) {
+    let entry
+    try {
+      entry = JSON.parse(line)
+    } catch {
+      continue
+    }
+    const content = entry?.message?.content
+    const typed = entry?.type === 'user' && !entry.isMeta && !entry.isCompactSummary && typedText(content)
+    if (typed !== null && typed !== false) {
+      const command = typed.match(/<command-name>\/([^<\s]+)<\/command-name>/)?.[1]
+      if (command === SIGN_OFF) [invoked, retroCall, retroDone] = [new Set([SIGN_OFF]), null, false]
+      else if (invoked && (command || retroDone)) invoked = null
+      continue
+    }
+    if (!Array.isArray(content)) continue
+    for (const part of content) {
+      if (part?.type === 'tool_use' && part.name === 'Skill' && typeof part.input?.skill === 'string') {
+        if (part.input.skill === SIGN_OFF) [invoked, retroCall, retroDone] = [new Set([SIGN_OFF]), null, false]
+        else if (invoked && SIGN_OFF_PHASES.includes(part.input.skill)) invoked.add(part.input.skill)
+      }
+      if (invoked && part?.type === 'tool_use' && part.name === 'Agent' && part.input?.subagent_type === 'core:retro-miner') retroCall = part.id
+      if (invoked && part?.type === 'tool_result' && retroCall && part.tool_use_id === retroCall) retroDone = true
+    }
+  }
+  if (!invoked) return []
+  // Only a stretch with no turn yet is the one after the compaction, holding what was re-attached.
+  const last = stretches(transcriptText).at(-1)
+  return [...invoked].filter((skill) => last.active || !last.loaded.has(skill))
+}
+
+/** The text the user typed in [content], or null when it is none (a tool result, or no text). */
+function typedText(content) {
+  if (typeof content === 'string') return content
+  if (!Array.isArray(content) || content.some((part) => part?.type === 'tool_result')) return null
+  const text = content.filter((part) => part?.type === 'text').map((part) => part.text).join('')
+  return text || null
 }

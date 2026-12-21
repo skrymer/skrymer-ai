@@ -7,13 +7,17 @@ user-invocable: false
 # Sign-off close
 
 The closing phase of [`/core:feature-sign-off`](../feature-sign-off/SKILL.md), which invokes this
-skill once every gate has passed and keeps every rule it states. Its run log, its scripts
-(`<scripts>` is `<base>/../../scripts`, where `<base>` is this skill's base directory) and its
-brief rules hold here too. When the retro is done, the sign-off emits its report.
+skill once every gate has passed and keeps every rule it states, its run log included. Run the
+scripts from the project root, where `<scripts>` is `<base>/../../scripts`, core's scripts
+directory, and `<base>` is this skill's base directory. **Render every brief** with
+`node <scripts>/brief.mjs` and send its output exactly as printed, never retyped as shell or added
+to ([../feature-sign-off/references/briefs.md](../feature-sign-off/references/briefs.md)). When
+the retro is done, the sign-off emits its report
+([../feature-sign-off/references/report-template.md](../feature-sign-off/references/report-template.md)).
 
 ## After the gates
 
-1. If any gate changed code, run `sign-off.mjs check` once more. It must pass before the commit.
+1. If any gate changed code, run `node <scripts>/sign-off.mjs check` once more. It must pass before the commit.
 2. **Log the design findings**, whether or not any gate changed code:
    `node <scripts>/design-findings.mjs <pack>` adds the pack's design findings, fixed or
    justified, to the branch's log under `docs/design-findings/`. The log goes in the commit, so a
@@ -21,7 +25,7 @@ brief rules hold here too. When the retro is done, the sign-off emits its report
 3. **Commit and push** on the feature branch, grouped by concern. Open the PR if the user wants
    one, noting the gates that ran.
 4. **Conformance.** Check each step of the issue's workflow instance against its own skill or
-   agent text (ADR 0046). Run `transcript.mjs conform --instance --pack <pack>` and save its
+   agent text (ADR 0046). Run `node <scripts>/transcript.mjs conform --instance --pack <pack>` and save its
    output: the sign-off's order and presence, every judge's brief and type, the required
    artifacts, and the gates on every write, each deviation with its evidence. Then spawn the
    **conformance auditor** (`core:conformance-auditor`) with that output
@@ -35,16 +39,16 @@ brief rules hold here too. When the retro is done, the sign-off emits its report
    file, and one in another plugin is a local workaround in the project file it names. A deviation never blocks or undoes the push. It runs in every
    sign-off, before the summaries, so its cost is in the instance summary the retro judges.
 5. **Retro.** Save two summaries and the rework report:
-   - the run summary, `transcript.mjs run --pack <pack> <every transcript>`: each gate's rounds,
+   - the run summary, `node <scripts>/transcript.mjs run --pack <pack> <every transcript>`: each gate's rounds,
      each agent's usage and timing, and your own usage, read from the session transcript the
      subagents sit under, or "unavailable";
-   - the instance summary, `transcript.mjs run --instance`, for the issue the branch names, read
+   - the instance summary, `node <scripts>/transcript.mjs run --instance`, for the issue the branch names, read
      from the branch by the script itself: every session that worked on the issue, as core's hooks
      recorded them in its session ledger, with the tokens, time, compactions, resumes and
      subagents across them, the split by phase, the biggest costs, and the workflow event log's
      summary. A missing ledger or transcript, or a branch naming no issue, reads "unavailable",
      with why;
-   - the rework report, `rework.mjs`: across every issue the repo's hooks recorded, the sign-off's
+   - the rework report, `node <scripts>/rework.mjs`: across every issue the repo's hooks recorded, the sign-off's
      entries and re-entries, the time in rework against the time before the first sign-off, the
      findings the pack lint logged by gate, class and step, and each class recurring across issues.
 
@@ -63,5 +67,5 @@ brief rules hold here too. When the retro is done, the sign-off emits its report
    An **upstream** lesson, whose home is a skrymer-ai plugin's cached copy, is never edited there.
    It goes to skrymer-ai as an issue, one at a time (skrymer-ai ADR 0017), the miner's draft
    filed by the steps in [/core:report's "File it"](../report/SKILL.md#file-it): scrubbed through
-   `report.mjs draft`, shown to the user exactly as printed, and filed with `report.mjs file` only
+   `node <scripts>/report.mjs draft`, shown to the user exactly as printed, and filed with `node <scripts>/report.mjs file` only
    on their yes. A dropped draft is not filed.

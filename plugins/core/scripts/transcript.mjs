@@ -74,6 +74,7 @@ import { unifiedDiff } from './unified-diff.mjs'
 import { conform } from './conformance.mjs'
 import { HANDBACK, readEntries, toolUses } from './transcript-entries.mjs'
 import { breaches, notAnExport, treeOf } from './arbiter-bounds.mjs'
+import { SIGN_OFF_PHASES } from './loaded-skills.mjs'
 
 export { HANDBACK, readEntries, toolUses }
 
@@ -176,8 +177,9 @@ function run(projectDir, paths, pack) {
   )
 }
 
-/** The sign-off's skill, and the skills it invokes as its own phases, which run inside it. */
-const SIGN_OFF = new Set(['feature-sign-off', 'sign-off-judging', 'sign-off-close'])
+const SIGN_OFF = 'feature-sign-off'
+/** The sign-off's phase skills, by name less their plugin. */
+const PHASES = SIGN_OFF_PHASES.map((skill) => skill.split(':').pop())
 /** Which branches name an issue, as issuesOfBranch reads them. */
 export const BRANCH_RULE = "Its last path segment starts with the issue's number after `issue-` or `gh-`, or before a word (`issue-42`, `42-cart-total`), and the default branch names none."
 const NO_ISSUE = `the branch names no issue. ${BRANCH_RULE}`
@@ -492,8 +494,9 @@ const CHECK = /\bsign-off\.mjs['"]?\s+check\b/
  * sign-off starts at its first Skill call or command. The conductor leaves it for rework when the
  * user starts another skill, or, after a failed `sign-off.mjs check`, at the next prompt the user
  * types or the next skill it starts; a Skill call inside the sign-off otherwise is one of its own
- * gates. A skill the sign-off invokes as its own phase is the sign-off. Starting the sign-off again
- * after leaving is its re-entry.
+ * gates. The sign-off's own phase skills (`SIGN_OFF_PHASES`) are part of it, not gates: starting one
+ * never leaves it, and, like a passing check, clears a failed one. Starting the sign-off again after
+ * leaving is its re-entry.
  */
 function walk(entries, isSkill, state) {
   let skill = null
@@ -504,11 +507,12 @@ function walk(entries, isSkill, state) {
     const started = prompt ? (prompt.command && isSkill(prompt.command) ? prompt.command : null) : called
     if (prompt || started) skill = started
     const signing = state.phase === SIGNING || state.phase === REENTERED
-    if (started && SIGN_OFF.has(bare(started))) {
+    if (started && bare(started) === SIGN_OFF) {
       if (!signing) enter(state, state.phase === BEFORE ? SIGNING : REENTERED, at)
-    } else if (signing && ((started && (prompt || state.failed)) || (prompt && state.failed))) enter(state, LEFT, at)
+    } else if (signing && started && PHASES.includes(bare(started))) state.failed = false
+    else if (signing && ((started && (prompt || state.failed)) || (prompt && state.failed))) enter(state, LEFT, at)
     for (const block of toolUses(entry)) if (block.name === 'Bash' && CHECK.test(String(block.input?.command ?? ''))) state.checks.add(block.id)
-    for (const block of toolResults(entry)) if (block.is_error && state.checks.has(block.tool_use_id)) state.failed = true
+    for (const block of toolResults(entry)) if (state.checks.has(block.tool_use_id)) state.failed = block.is_error === true
     return { skill: skill ?? NO_SKILL, phase: state.phase }
   })
 }
