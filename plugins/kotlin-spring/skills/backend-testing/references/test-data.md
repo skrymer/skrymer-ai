@@ -1,6 +1,6 @@
 # Test data: a fixtures file and the tests that use it
 
-backend-dev's *Test data* section states the rules (skrymer-ai ADR 0045). This page shows them on one
+backend-testing's *Test data* section states the rules (skrymer-ai ADR 0045). This page shows them on one
 module, `billing`, whose invoices belong to a customer. The domain types, the `Customers` and
 `Invoices` ports and their jOOQ adapters are the module's own.
 

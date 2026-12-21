@@ -263,7 +263,7 @@ class ProductPersistence(private val dsl: DSLContext) : Products {
   `RANDOM_PORT` test whose request runs on the server's thread. Do the work in the caller's
   transaction, hand follow-up work to an asynchronous listener (`@Async` on the
   `@TransactionalEventListener`), which takes the connection once the caller has released it. No
-  test is `@Transactional` anyway: its rows are unique to it and commit (backend-dev's *Test data*).
+  test is `@Transactional` anyway: its rows are unique to it and commit (backend-testing's *Test data*).
 
 ## After a migration
 

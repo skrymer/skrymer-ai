@@ -1,4 +1,4 @@
 schema_version: "1.1"
-name: backend-dev-isolates-without-rollback
+name: backend-testing-isolates-without-rollback
 context:
   scaffold_script: scaffold.sh

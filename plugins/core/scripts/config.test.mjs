@@ -271,7 +271,7 @@ test('prompt rules merge pack first, then the project, then core’s own', async
   // Then
   assert.deepEqual(
     config.skills.prompts.map((rule) => rule.id),
-    ['kotlin-test-layer', 'invoicing', 'tdd', 'grill-with-docs', 'write-a-skill', 'handoff']
+    ['kotlin-test-layer', 'kotlin-migration', 'kotlin-source', 'invoicing', 'tdd', 'grill-with-docs', 'write-a-skill', 'handoff']
   )
 })
 

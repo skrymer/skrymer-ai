@@ -11,7 +11,7 @@ desktop. A desktop app is three roots, each with its own playbook:
 | Root | What it is | Playbook |
 | --- | --- | --- |
 | `frontend/` | The React SPA, unchanged from a web app's | `react:frontend-dev` |
-| `backend/` | The Kotlin/Spring backend, on SQLite or an embedded PostgreSQL it runs itself, the shell's child process | `kotlin-spring:backend-dev` |
+| `backend/` | The Kotlin/Spring backend, on SQLite or an embedded PostgreSQL it runs itself, the shell's child process | `kotlin-spring:backend-dev`, `backend-testing`, `backend-migrations` |
 | `desktop/` | The Electron shell: main process, preloads, windows | this skill |
 
 Read the project's ADRs first: the scaffold's design is skrymer-ai ADR 0031, and `desktop/README.md`
@@ -355,5 +355,5 @@ see under xvfb. The backend's output goes to `backend.log`, and the shell's even
 - In `desktop/`, `pnpm test` runs the unit tests, and `pnpm test:e2e` packages the app and drives
   it with Playwright's `_electron`, under `xvfb-run` on a Linux machine with no display. The app
   ships for Linux only: off it, both run the unpackaged built app on the machine's JDK, and say so.
-- A backend change follows `kotlin-spring:backend-dev`, and an SPA change `react:frontend-dev`. A
+- A backend change follows `kotlin-spring:backend-dev` (its tests `backend-testing`, its migrations `backend-migrations`), and an SPA change `react:frontend-dev`. A
   feature that spans both is still two changes, each test-first in its own root.

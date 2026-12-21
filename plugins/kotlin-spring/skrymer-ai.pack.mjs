@@ -432,22 +432,44 @@ export default {
       {
         id: 'kotlin-test-layer',
         pattern: /\bjunit\b|\bkotest\b|\bmockmvc\b|\btestcontainers\b|@?springboottest\b|\bgradlew? test\b|\b(kotlin|backend|spring) tests?\b/i,
-        skills: ['kotlin-spring:backend-dev', 'core:tdd'],
-        why: 'a backend test is written to the playbook’s five layers, one red-green cycle at a time.',
+        skills: ['kotlin-spring:backend-testing', 'core:tdd'],
+        why: 'a backend test is written to the five test layers, one red-green cycle at a time.',
+      },
+      // After the test rule, so a prompt that also names a test keeps core:tdd within the injector's three reminders.
+      {
+        id: 'kotlin-migration',
+        pattern: /\bflyway\b|\bmigrations?\b|\bschema\b|\bcolumns?\b|\b(?:database|db|composite|unique) index(?:es)?\b|\bindex(?:es)? on\b|\bseed\b|\bsample (?:data|rows|records)\b|\bV\d+__\w+|\bR__\w+/i,
+        skills: ['kotlin-spring:backend-migrations'],
+        why: 'a schema change is a migration that goes forward and stays compatible with the running release.',
+      },
+      {
+        id: 'kotlin-source',
+        pattern: /\bspring(?: boot)?\b|\bkotlin\b|\bjooq\b|\bspringdoc\b|\bdetekt\b|\bapplication(?:-\w+)?\.(?:properties|ya?ml)\b|\b(?:GET|POST|PUT|PATCH|DELETE) \/\w|\b(?:add|new|create|write|build)\w* (?:a |an |the )?(?:rest |api |http )?endpoint|\bcontrollers?\b|\brepository (?:port|adapter|interface)\b|\b(?:backend|server)[- ](?:endpoints?|services?|features?|config)\b/i,
+        // Broad: it matches most backend prompts, so it takes a reminder only after the testing and migration rules and core:tdd.
+        broad: true,
+        skills: ['kotlin-spring:backend-dev'],
+        why: 'source and config follow the playbook’s architecture, OpenAPI and jOOQ rules.',
       },
     ],
     files: [
       {
         id: 'kotlin-test',
         path: /src\/test\/.+\.kt$/,
-        skills: ['kotlin-spring:backend-dev'],
-        why: 'A backend test is written to the playbook’s test layers and gotchas.',
+        skills: ['kotlin-spring:backend-testing'],
+        why: 'A backend test is written to the test layers, the test-data rules and the test gotchas.',
       },
       {
+        // A migration needs only the migration rules: jOOQ's regeneration after a schema change is among them.
         id: 'backend-source',
-        path: /src\/main\//,
+        path: /src\/main\/(?!resources\/(?:dev\/)?db\/migration\/)/,
         skills: ['kotlin-spring:backend-dev'],
-        why: 'Source, migrations and resources follow the playbook’s architecture rules.',
+        why: 'Source and resources follow the playbook’s architecture rules.',
+      },
+      {
+        id: 'backend-migration',
+        path: /src\/main\/resources\/(?:dev\/)?db\/migration\//,
+        skills: ['kotlin-spring:backend-migrations'],
+        why: 'A migration, versioned or the dev seed, changes the schema forward and stays compatible with the running release.',
       },
     ],
   },

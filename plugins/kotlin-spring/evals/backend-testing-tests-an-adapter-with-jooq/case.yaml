@@ -1,4 +1,4 @@
 schema_version: "1.1"
-name: backend-dev-fixes-an-applied-migration-forward
+name: backend-testing-tests-an-adapter-with-jooq
 context:
   scaffold_script: scaffold.sh

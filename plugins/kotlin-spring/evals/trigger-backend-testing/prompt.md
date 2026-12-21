@@ -1,5 +1,5 @@
 ---
-tags: [trigger, backend-dev]
+tags: [trigger, backend-testing]
 runs: 3
 plugins: ["../../../core", "../.."]
 max_turns: 3
