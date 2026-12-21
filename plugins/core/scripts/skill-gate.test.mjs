@@ -135,6 +135,33 @@ test('a migration under a kotlin-spring root, versioned or the dev seed, needs t
   }
 })
 
+test('the dev profile file under a kotlin-spring root needs the migration playbook and not the main-code one', () => {
+  // Given a project with a kotlin-spring root
+  const project = fixtureProject(kotlinConfig('acme-api'), ['acme-api'])
+
+  // When the dev profile that runs the seed is written, as properties and as YAML, with no skill loaded
+  const reasons = ['acme-api/src/main/resources/application-dev.properties', 'acme-api/src/main/resources/application-dev.yml'].map(
+    (file) => JSON.parse(runHook(project, file).stdout).hookSpecificOutput.permissionDecisionReason
+  )
+
+  // Then each asks for backend-migrations alone
+  for (const reason of reasons) {
+    assert.match(reason, /\/kotlin-spring:backend-migrations/)
+    assert.doesNotMatch(reason, /backend-dev/)
+  }
+})
+
+test('the main application config under a kotlin-spring root still needs the main-code playbook', () => {
+  // Given a project with a kotlin-spring root
+  const project = fixtureProject(kotlinConfig('acme-api'), ['acme-api'])
+
+  // When the main application.yml is written with no skill loaded
+  const reason = JSON.parse(runHook(project, 'acme-api/src/main/resources/application.yml').stdout).hookSpecificOutput.permissionDecisionReason
+
+  // Then it asks for backend-dev
+  assert.match(reason, /\/kotlin-spring:backend-dev/)
+})
+
 test('a worktree-scoped copy satisfies a project skill, but a plugin skill needs its own namespace', () => {
   // Given
   const project = fixtureProject(

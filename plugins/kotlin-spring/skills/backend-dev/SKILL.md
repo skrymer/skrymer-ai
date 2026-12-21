@@ -154,6 +154,13 @@ exclusions and an example adapter are in [references/jooq.md](references/jooq.md
   uses the DSL.
 - **A build without codegen gets it first.** Add the block from the reference, for the root's
   database, before writing the query; `/core:setup --check` names it too.
+- **A schema change is a migration, then regeneration, committed together.** Add the `V<next>__`
+  migration, run `./gradlew generateJooqClasses`, and commit what changes in `src/generated/jooq`
+  with the migration. `just check` fails when the classes aren't what the migrations generate, and
+  warns about generated classes not yet committed; the sign-off and CI fail on those too. Never
+  write or edit a file under `src/generated/jooq` by hand. Where Docker can't run, write against
+  the field jOOQ will generate, `PRODUCT.DISCONTINUED` for a `discontinued` column, never a
+  string, and say the classes still have to be regenerated and committed.
 - **jOOQ stays in the persistence adapter.** It injects the `DSLContext`, implements the
   repository interface the service or domain declares, and maps each record to a domain type
   there. `domain` imports no jOOQ type, `org.jooq` or the generated package.

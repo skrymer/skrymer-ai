@@ -5,8 +5,11 @@ description: The Flyway migration playbook for a Kotlin / Spring Boot backend. U
 
 # Backend migrations (Kotlin / Spring Boot, Flyway)
 
-How a `kotlin-spring` stack root changes its database schema. The code that reads the schema
-follows **`kotlin-spring:backend-dev`**, and its tests **`kotlin-spring:backend-testing`**.
+How a `kotlin-spring` stack root changes its database schema. Build it test-first under
+**`core:tdd`**, at the persistence + migrations test layer (`@SpringBootTest` against the real
+database, as `kotlin-spring:backend-testing` sets out), and run **`feature-sign-off`** with its
+mutation gate before committing (*Exit* below). The code that reads the schema follows
+**`kotlin-spring:backend-dev`**.
 
 ## Database migrations
 
@@ -75,3 +78,10 @@ unless the test reports it skipped that check (no `origin/main`, other locations
   migration in the same change, and confirm with the database's query plan.
 - **Widening a constraint can mean rebuilding the table.** Ask whether everything that
   references the table can be rebuilt alongside it.
+
+## Exit
+
+When the change works and is tested, and the config it touched validates (or you've said Spring Tools wasn't there to validate it), run **`feature-sign-off`** before committing. Its
+mutation gate is **`core:mutation-test`**, which scopes pitest to the classes the change touched,
+and every survivor gets a verdict. pitest's build contract and blind spots are in
+[backend-dev's pitest reference](../backend-dev/references/pitest.md).

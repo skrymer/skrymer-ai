@@ -5,9 +5,10 @@ description: The test playbook for a Kotlin / Spring Boot backend. Use when writ
 
 # Backend testing (Kotlin / Spring Boot)
 
-How a `kotlin-spring` stack root's tests are written, test-first under **`core:tdd`**. The code
-under test follows **`kotlin-spring:backend-dev`**, which also holds the Detekt refactor moves
-and the hand-off to `feature-sign-off`.
+How a `kotlin-spring` stack root's tests are written: build test-first under **`core:tdd`**, one
+test at a time, RED first, and run **`feature-sign-off`** with its mutation gate before
+committing (*Exit* below). The code under test follows **`kotlin-spring:backend-dev`**, whose
+rules that also govern tests are copied at the end.
 
 ## Test strategy: five layers, test-first
 
@@ -138,4 +139,76 @@ fixtures file, an API test and an adapter test are in [references/test-data.md](
   PostgreSQL (a `postgresqlBinaries` task in `build.gradle.kts` and a `database` package), never
   give its tests Testcontainers, Docker or H2: they and jOOQ's codegen run on the shipped binaries,
   which the Gradle test task downloads and names in `APP_POSTGRES_BINARIES`, each context on a
-  cluster under `build/test-data`. `kotlin-spring:backend-dev` has the rest of a desktop backend's rules.
+  cluster under `build/test-data`. Its SQL is
+  PostgreSQL's (jOOQ's `POSTGRES` dialect). When it serves MCP (ADR 0036, chosen in
+  the wizard: `spring-ai-starter-mcp-server-webmvc` in the build), its tools are inbound adapters
+  beside the controllers, `@McpTool` methods calling the controller's service, tested through
+  `localMcpClient`; never over stdio, and its endpoint takes the API key alone.
+  `kotlin-spring:backend-dev` has the rest of a desktop backend's rules.
+
+## Rules the main-code playbook shares with tests
+
+These are `kotlin-spring:backend-dev`'s rules that also govern a test file, copied whole.
+
+- **The architecture test enforces the layout.** Setup writes the chosen variant's starter
+  Konsist test into the test tree as `src/test/kotlin/ArchitectureTest.kt`, and `./gradlew build`
+  runs it. Each failure says what is forbidden and what to do instead. Fix it in the code, or
+  amend the architecture ADR and the test together. Never weaken a rule, narrow its scope or
+  delete it to make a change pass.
+- **An API change is not done until the document is regenerated and committed with it.** A new
+  or changed endpoint, DTO or status: after the last edit to the code, run the whole `./gradlew
+  test` (a `--tests` run skips the document's test), review what changed in `openapi.json`, and
+  commit it with the controller. Run it even when Java or Docker looks missing, since the wrapper
+  or a toolchain may supply them; only when the run itself fails, say the document still has to be
+  regenerated. `just check` fails when the document isn't what the
+  controllers describe, and warns while it is uncommitted; the sign-off and CI fail on both.
+- **A build without it gets it first.** A REST backend lacking springdoc or the test writing
+  the document adds the block from [backend-dev's openapi reference](../backend-dev/references/openapi.md) before the endpoint; `/core:setup --check`
+  names it too.
+
+## Refactor step: Detekt names the smell
+
+The project's `detekt.yml` fails `./gradlew build`. Run the type-resolving `detektMain` /
+`detektTest`, because plain `detekt` misses the type-resolution rules. Each hit is a smell.
+Fix it with the catalog move that `core:tdd`'s refactoring guide names for that smell,
+chosen to make the code read better. Never fix it by shaving lines, with `@Suppress`, or
+with a baseline. The commit names the move. The Smell column uses that guide's smell
+names; where no smell fits, it names the move itself.
+
+| Rule | Smell |
+| --- | --- |
+| `LongMethod` (tests exempt) | Long Function |
+| `CognitiveComplexMethod`, `NestedBlockDepth`, `ComplexCondition`, `NestedScopeFunctions`, `ReturnCount` (guard clauses exempt) | Nested conditionals |
+| `LongParameterList` | Long Parameter List; on a constructor, a class with more than one job (Large Class) |
+| `LargeClass` (tests exempt), `TooManyFunctions` | Large Class |
+| `StringLiteralDuplication` | Duplicated Code |
+| `DataClassShouldBeImmutable`, `VarCouldBeVal` | Mutable Data |
+| `UnusedImports`, `UnusedPrivate*` | Dead Code |
+| `UnnecessaryAbstractClass` | Shallow module: Replace Superclass with Delegate |
+| `UnsafeCallOnNullableType` (`!!`), `UseRequireNotNull` | Make null impossible in the type, else Introduce Assertion. Detekt cannot see the same smell in a list index, `first()` or `last { }` that only a comment keeps safe, so build the value so it exists by construction |
+| `UnnecessaryLet`, `UseOrEmpty` | Inline Function / Substitute Algorithm (the idiom) |
+
+How the moves land:
+
+- **A bean's collaborators → Extract Class.** Move the assembly into a service, so a
+  controller reads HTTP → domain → HTTP. Keep each endpoint on its controller, because the
+  spec's tags and operation ids come from it. **A controller's `@Transactional` must still
+  cover every read left in the controller.** Pin it by recording the transaction each
+  statement runs in and asserting there is one, keyed on the resources bound to it, never
+  on its name.
+- **Move a private class out to a public domain type, and it owes its own test in the same
+  change.** The service tests that drove it while it was private are not its spec.
+- **Introduce Parameter Object onto the domain value the group already is.** A fixture
+  parameter no caller varies is Change Function Declaration, not an object.
+- **A flat wire DTO** that no split can shorten is built by its own secondary constructor
+  from the value it presents. Don't nest it, because nesting moves the wire.
+- **Pin a refusal's wording in its API test before moving the code that renders it.**
+- **A signature change under the TDD gate: callers first.** Update the test call sites, let
+  the build go red on the compile, then change the declaration.
+
+## Exit
+
+When the change works and is tested, and the config it touched validates (or you've said Spring Tools wasn't there to validate it), run **`feature-sign-off`** before committing. Its
+mutation gate is **`core:mutation-test`**, which scopes pitest to the classes the change touched,
+and every survivor gets a verdict. pitest's build contract and blind spots are in
+[backend-dev's pitest reference](../backend-dev/references/pitest.md).

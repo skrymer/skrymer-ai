@@ -438,13 +438,18 @@ export default {
       // After the test rule, so a prompt that also names a test keeps core:tdd within the injector's three reminders.
       {
         id: 'kotlin-migration',
-        pattern: /\bflyway\b|\bmigrations?\b|\bschema\b|\bcolumns?\b|\b(?:database|db|composite|unique) index(?:es)?\b|\bindex(?:es)? on\b|\bseed\b|\bsample (?:data|rows|records)\b|\bV\d+__\w+|\bR__\w+/i,
+        // Only with database context: a bare "migration", "schema", "column" or "seed" is as often a guide, a zod schema, a UI table or a test's seed.
+        pattern:
+          /\bflyway\b|\b(?:database|db|schema|sql) migrations?\b|\bmigration (?:files?|scripts?)\b|\bV\d+__\w+|\bR__\w+|\b(?:database|db|sql) (?:schema|tables?)\b|\b(?:create|add|drop|alter|rename)\w* (?:a |an |the )?(?:new )?[\w.]+ tables?\b|\bcolumns? (?:on|to|in) (?:the |a |an )?(?:\w+ ){0,3}tables?\b|\b\w+_\w+ columns?\b|\brenam\w* (?:the |a )?[\w.]+ columns?\b|\bforeign keys?\b|\b(?:database|db|composite|unique) index(?:es)?\b|\bindex(?:es)? (?:on|to) \w|\bnot[- ]null\b|\b(?:unique|check) constraints?\b|\bconstraints? (?:on|to) \w|\bdev seed\b|\bseed\w* (?:the )?(?:dev |local )?(?:database|db)\b|\bsample (?:data|rows|records)\b/i,
         skills: ['kotlin-spring:backend-migrations'],
         why: 'a schema change is a migration that goes forward and stays compatible with the running release.',
       },
       {
         id: 'kotlin-source',
-        pattern: /\bspring(?: boot)?\b|\bkotlin\b|\bjooq\b|\bspringdoc\b|\bdetekt\b|\bapplication(?:-\w+)?\.(?:properties|ya?ml)\b|\b(?:GET|POST|PUT|PATCH|DELETE) \/\w|\b(?:add|new|create|write|build)\w* (?:a |an |the )?(?:rest |api |http )?endpoint|\bcontrollers?\b|\brepository (?:port|adapter|interface)\b|\b(?:backend|server)[- ](?:endpoints?|services?|features?|config)\b/i,
+        // Backend context only: a bare "spring" or "controller" is as often an animation or a react-hook-form Controller.
+        // The HTTP verb and the domain type a flag goes on are matched case-sensitively, so "delete /tmp" is no route.
+        pattern:
+          /\bspring boot\b|\bspring (?:endpoints?|services?|beans?|controllers?|config(?:uration)?|security|data|context|app(?:lication)?|api|backend|properties|profiles?|transactions?)\b|\brest controllers?\b|\bkotlin\b|\bjooq\b|\bspringdoc\b|\bdetekt\b|\bapplication(?:-\w+)?\.(?:properties|ya?ml)\b|(?-i:\b(?:GET|POST|PUT|PATCH|DELETE) \/\w)|\b(?:add|new|create|write|build)\w* (?:a |an |the )?(?:rest |api |http )?endpoint|\b(?:rest|backend|http) (?:api|endpoints?)\b|\b(?:add|new|create|write|build)\w* (?:a |an |the )?(?:\w+ )?(?:domain )?(?:services?|use[- ]cases?) (?:that|which|to|for)\b|\bdomain (?:model|types?|events?|rules?|logic|services?|aggregates?)\b|\baggregate roots?\b|\brepository (?:ports?|adapters?|interfaces?)\b|\b(?:persistence|inbound|outbound) adapters?\b|\b(?:backend|server)[- ](?:endpoints?|services?|features?|config|code|logic)\b|\b(?:add|new)\w* (?:a |an )?\w+ (?:flag|field|property|attribute) (?:to|on) (?-i:[A-Z][a-z]+(?:[A-Z][a-z]+)*)\b/i,
         // Broad: it matches most backend prompts, so it takes a reminder only after the testing and migration rules and core:tdd.
         broad: true,
         skills: ['kotlin-spring:backend-dev'],
@@ -459,17 +464,17 @@ export default {
         why: 'A backend test is written to the test layers, the test-data rules and the test gotchas.',
       },
       {
-        // A migration needs only the migration rules: jOOQ's regeneration after a schema change is among them.
+        // A migration and the dev profile turning the seed on need only the migration rules: jOOQ's regeneration after a schema change is among them.
         id: 'backend-source',
-        path: /src\/main\/(?!resources\/(?:dev\/)?db\/migration\/)/,
+        path: /src\/main\/(?!resources\/(?:(?:dev\/)?db\/migration\/|application-dev\.(?:properties|ya?ml)$))/,
         skills: ['kotlin-spring:backend-dev'],
         why: 'Source and resources follow the playbook’s architecture rules.',
       },
       {
         id: 'backend-migration',
-        path: /src\/main\/resources\/(?:dev\/)?db\/migration\//,
+        path: /src\/main\/resources\/(?:(?:dev\/)?db\/migration\/|application-dev\.(?:properties|ya?ml)$)/,
         skills: ['kotlin-spring:backend-migrations'],
-        why: 'A migration, versioned or the dev seed, changes the schema forward and stays compatible with the running release.',
+        why: 'A migration, versioned or the dev seed, and the dev profile that runs the seed, change the schema forward and stay compatible with the running release.',
       },
     ],
   },
