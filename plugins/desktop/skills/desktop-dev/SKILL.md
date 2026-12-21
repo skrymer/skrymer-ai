@@ -21,10 +21,14 @@ Three sibling skills hold the rest of the desktop rules, each whole: `desktop:de
 the backend's local API (Host and Origin checks, tokens, the API key, MCP); `desktop:desktop-data`,
 the database (SQLite or embedded PostgreSQL) and backup and restore; and `desktop:desktop-e2e`, an
 e2e test's app, folders and seeded rows. Load each when its work comes up. The skill gate asks for
-it before a write to the files the scaffold keeps its rules' code in: the shell's tokens, API key
-window, bridge, menu, backup and PostgreSQL scripts, `e2e/`, and the backend's `localapi/`, MCP
-tools (`*Tools.kt`), `database/` and `backup/`. Code of their rules anywhere else, such as a cache
-listening for `DataRestored`, is reached only by loading the skill.
+it only before a write to a file given to its concern alone: the shell's tokens, API key window and
+pages, `backend.ts`, `backup.ts` and PostgreSQL scripts, `e2e/`, and the backend's `localapi/`, its
+`api/*Tools.kt` MCP tools, `database/`, `backup/` and `build.gradle.kts`. The mixed shell files are
+gated on this skill alone, so load the sibling yourself before touching its concern there:
+`index.ts`'s `/api` forwarding with the UI token, the API key window, the upgrade watch and the
+backup dialogs; `menu.ts`'s Back up, Restore and API key items; `protocol.ts`'s refusal of the key's
+and backup's endpoints; `settings.ts`'s PostgreSQL folder; and a bridged channel in the preloads.
+The same goes for their code anywhere else, such as a cache listening for `DataRestored`.
 
 ## The security rules
 

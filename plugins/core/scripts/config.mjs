@@ -230,6 +230,7 @@ export async function mergeConfig(projectDir, pluginRoot, project, { missingRoot
     const fragment = await loadPack(dir)
     const toolchain = TOOLCHAINS[fragment.toolchain]
     testCommands.push(...(fragment.tdd?.testCommands ?? []), ...(toolchain?.testCommands ?? []))
+    const fileRules = validBesides(fragment.skills?.files ?? [], pack, availablePacks(pluginRoot), errors)
     prompts.push(...(fragment.skills?.prompts ?? []))
     const engine = fragment.mutation && { ...ENGINES[fragment.mutation.engine], ...fragment.mutation, ...validMutation(stack.mutation, `stacks.${pack}.mutation`, errors) }
     const checks = fragment.verify && { ...fragment.verify, ...validVerify(stack.verify, `stacks.${pack}.verify`, errors) }
@@ -254,10 +255,10 @@ export async function mergeConfig(projectDir, pluginRoot, project, { missingRoot
       // A pack's own commands go through its toolchain; a stack's own run as the project wrote them.
       const chain = toolchain?.at(trimRoot(root), join(projectDir, root), projectDir)
       const ours = (command, own) => (chain && own === undefined && command ? chain.command(command) : command)
-      for (const { beside, ...rule } of fragment.skills?.files ?? []) {
+      for (const { beside, ...rule } of fileRules) {
         // A rule beside another stack gates that stack's root, relative to this one's, as a desktop app's
         // local API rules gate its backend's guards: only where that stack is, so another backend is left alone.
-        if (beside) besides.push({ pack: beside.pack, root: trimRoot(posix.join(trimRoot(root) || '.', beside.root)), rule })
+        if (beside) besides.push({ pack: beside.pack, root: normalRoot(posix.join(trimRoot(root) || '.', beside.root)), rule })
         else files.push({ ...rule, path: new RegExp(`^${rootPrefix(root)}(?:${rule.path.source})`) })
       }
       tdd.push(...under(fragment.tdd?.files))
@@ -312,7 +313,7 @@ export async function mergeConfig(projectDir, pluginRoot, project, { missingRoot
     }
   }
   for (const { pack, root, rule } of besides) {
-    if (stacks.some((stack) => stack.pack === pack && stack.root === root)) files.push({ ...rule, path: new RegExp(`^${rootPrefix(root)}(?:${rule.path.source})`) })
+    if (stacks.some((stack) => stack.pack === pack && normalRoot(stack.root) === root)) files.push({ ...rule, path: new RegExp(`^${rootPrefix(root)}(?:${rule.path.source})`) })
   }
   // A pack whose verify drives the same app another pack's walks in a lesser way supersedes it, as a
   // desktop app's walk in the Electron app supersedes its SPA's in a browser (ADR 0041): one walk, at
@@ -764,6 +765,30 @@ const isPack = (dir) => existsSync(join(dir, PACK_FILE))
 
 /** A root as a project-relative directory: `api` for `./api/`, nothing for `.`. */
 export const trimRoot = (root) => root.replace(/^\.\/+/, '').replace(/\/+$/, '').replace(/^\.$/, '')
+
+/** [root] as one spelling, so 'backend/.', 'apps/../backend' and 'backend/' are all 'backend'. */
+const normalRoot = (root) => trimRoot(posix.normalize(root || '.'))
+
+/**
+ * A pack's file rules, less any whose `beside` is no `{ pack, root }` naming an installed pack and a
+ * root: each such shape is an error naming the pack and the rule, as the pack's, not the project's.
+ */
+function validBesides(rules, pack, installed, errors) {
+  return rules.filter((rule) => {
+    if (rule.beside === undefined) return true
+    const label = `${pack} skills.files "${rule.id}": beside`
+    const { pack: other, root } = rule.beside ?? {}
+    if (typeof rule.beside !== 'object' || rule.beside === null || typeof root !== 'string' || typeof other !== 'string') {
+      errors.push(`${label} must be { pack, root }, the pack of a stack and its root relative to this one's.`)
+      return false
+    }
+    if (!installed.includes(other)) {
+      errors.push(`${label} names "${other}", which is no installed pack.`)
+      return false
+    }
+    return true
+  })
+}
 
 /** A root as the start of a project-relative path regex. */
 const rootPrefix = (root) => (trimRoot(root) ? `${escapeRegex(trimRoot(root))}/` : '')

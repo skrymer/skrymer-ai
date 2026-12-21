@@ -5,8 +5,9 @@ A pack's file rules are anchored to its own stack's roots, so a rule can gate on
 ## Decision
 
 - **A pack's file rule may name a stack beside its own:** `beside: { pack, root }`, the root relative to the rule's own stack's root, as a verify block's `supersedes` names the SPA it walks (ADR 0041). The config anchors that rule to the named stack's root, `desktop/../backend` being `backend/`, and to nothing else.
-- **Only where that stack is.** The rule applies when the project has a stack of that pack at that root. A second backend elsewhere in the project, or a backend at another path, is not gated by it.
-- **The rule still names its own pack's skills.** The desktop pack's rules beside the backend gate `desktop:desktop-local-api` on its `localapi/` package and its MCP tools (`*Tools.kt`), and `desktop:desktop-data` on its `database/` and `backup/` packages, as the kotlin-spring pack scaffolds them for a desktop app. The kotlin-spring pack knows nothing of the desktop.
+- **Only where that stack is.** The rule applies when the project has a stack of that pack at that root, both sides normalised, so `backend/.` is `backend`. A second backend elsewhere in the project, or a backend at another path, is not gated by it.
+- **The rule still names its own pack's skills.** The desktop pack's rules beside the backend gate `desktop:desktop-local-api` on its `localapi/` package and the MCP tools in a feature's `api/` package (`*Tools.kt`), and `desktop:desktop-data` on its `database/` and `backup/` packages and its `build.gradle.kts`, which downloads PostgreSQL and gives the tests no container, as the kotlin-spring pack scaffolds them for a desktop app. The kotlin-spring pack knows nothing of the desktop.
+- **A bad `beside` is the pack's error.** One that is no `{ pack, root }`, or names a pack that isn't installed, is a config error naming the pack and the rule, never a throw blamed on the project's config.
 
 ## Options weighed
 

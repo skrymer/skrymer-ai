@@ -150,8 +150,8 @@ fixtures file, an API test and an adapter test are in [references/test-data.md](
   service, tested through `localMcpClient`; never over stdio, and its endpoint takes the API key
   alone.
 <!-- end copied -->
-- **A desktop backend's other rules are `kotlin-spring:backend-dev`'s:** its backups, a cluster's
-  upgrade and `pg_dump`.
+- **A desktop backend's other rules are `desktop:desktop-data`'s:** its backups, a cluster's
+  upgrade and `pg_dump`. The rest of its local API's and MCP's are `desktop:desktop-local-api`'s.
 
 ## Rules the main-code playbook shares with tests
 

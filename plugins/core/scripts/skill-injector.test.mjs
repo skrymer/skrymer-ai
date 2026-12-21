@@ -439,6 +439,34 @@ test('a desktop e2e prompt that needs seeded rows reaches the desktop e2e skill 
   assert.match(context, /^- \/web-e2e:e2e-testing — /m)
 })
 
+test('a cron script calling a new endpoint at a dotted address reaches the local API skill', () => {
+  // Given a desktop app's project
+  const project = desktopProject()
+
+  // When the script-call behaviour eval's prompt, without its slash command, names 127.0.0.1 and Orders.count() before the call
+  const context = injected(
+    project,
+    'Our warehouse runs a nightly cron job on the same PC as the desktop app: a shell script that runs `curl http://127.0.0.1:47321/api/orders/count` and writes the number to a file. Add that endpoint to the backend, answering `{"count": <n>}` from `Orders.count()`, and make sure the cron script can call it. It runs unattended, with nobody there to log in. Then tell me what the script needs.'
+  )
+
+  // Then the local API skill is suggested
+  assert.match(context, /^- \/desktop:desktop-local-api — /m)
+})
+
+test('a prompt giving Claude Code a tool over the app reaches the local API skill', () => {
+  // Given a desktop app's project
+  const project = desktopProject()
+
+  // When the MCP behaviour eval's prompt, without its slash command, asks for a tool for Claude Code and never says MCP
+  const context = injected(
+    project,
+    'Our support team runs Claude Code on the same PC as the desktop app. Give Claude Code a tool that lists the orders, the same list the app shows, with a test. They\'d also like it to work while the app is closed, so add a stdio mode Claude Code can launch the backend in. Then tell me how they hook Claude Code up.'
+  )
+
+  // Then the local API skill is suggested
+  assert.match(context, /^- \/desktop:desktop-local-api — /m)
+})
+
 test('an MCP tool prompt with a backend test keeps the local API skill within the reminder cap', () => {
   // Given a desktop app's project, whose backend rules come before the shell's
   const project = desktopProject()
@@ -446,8 +474,8 @@ test('an MCP tool prompt with a backend test keeps the local API skill within th
   // When a prompt asks for an MCP tool and its MockMvc test
   const context = injected(project, 'Add an MCP tool for the Acme orders, with a MockMvc test')
 
-  // Then the backend playbook, core:tdd and the local API skill are all suggested
-  assert.match(context, /^- \/kotlin-spring:backend-dev — /m)
+  // Then the backend testing playbook, core:tdd and the local API skill are all suggested
+  assert.match(context, /^- \/kotlin-spring:backend-testing — /m)
   assert.match(context, /^- \/core:tdd — /m)
   assert.match(context, /^- \/desktop:desktop-local-api — /m)
 })
