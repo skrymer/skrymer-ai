@@ -694,6 +694,8 @@ export default {
         pattern: /\belectron\b|\bpreload\b|\bcontextbridge\b|\bipc(?:main|renderer)?\b|\bwindow\.desktop\b|\bnative (?:dialog|menu|notification)s?\b/i,
         skills: ['desktop:desktop-dev'],
         why: 'the renderer reaches Electron only through the preload bridge, over validated IPC, with the windows kept hardened.',
+        // Most of a desktop app's prompts name Electron, so the shell's playbook gives way to the narrower skills under the cap.
+        broad: true,
       },
       {
         id: 'desktop-local-api',

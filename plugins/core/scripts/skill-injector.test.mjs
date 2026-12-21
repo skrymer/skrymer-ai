@@ -452,6 +452,19 @@ test('an MCP tool prompt with a backend test keeps the local API skill within th
   assert.match(context, /^- \/desktop:desktop-local-api — /m)
 })
 
+test('the shell playbook gives way under the cap to the data and e2e skills a desktop prompt also names', () => {
+  // Given a desktop app's project
+  const project = desktopProject()
+
+  // When a prompt names Electron, a backup and an e2e test at once
+  const context = injected(project, 'Back up the Acme Electron app’s notes every night, and prove it with an e2e test')
+
+  // Then the narrower data and e2e skills are suggested, and the broad shell playbook is what the cap drops
+  assert.match(context, /^- \/desktop:desktop-data — /m)
+  assert.match(context, /^- \/desktop:desktop-e2e — /m)
+  assert.doesNotMatch(context, /^- \/desktop:desktop-dev — /m)
+})
+
 test('a date-format prompt in a desktop project suggests none of the desktop skills', () => {
   // Given a desktop app's project
   const project = desktopProject()
