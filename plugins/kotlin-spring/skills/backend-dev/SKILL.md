@@ -1,6 +1,6 @@
 ---
 name: backend-dev
-description: The build playbook for a Kotlin / Spring Boot backend's main code. Use when building or changing ANY backend functionality (a domain type, service, repository, controller, its config), running the app, or upgrading Spring. Sets the architecture rules, the OpenAPI and jOOQ rules, how to run the app and read its health, what Spring Tools is used for, the Detekt refactor moves and the known gotchas. Its tests follow `backend-testing` and its migrations `backend-migrations`; it routes to `core:tdd` and the mutation-test and feature-sign-off skills.
+description: The build playbook for a Kotlin / Spring Boot backend's main code. Use when building or changing ANY backend functionality (a domain type, service, repository, controller, its config), running the app, or upgrading Spring. Sets the architecture rules, the OpenAPI and jOOQ rules, how to run the app and read its health, what Spring Tools is used for, the Detekt refactor moves and the known gotchas. Its tests follow `kotlin-spring:backend-testing` and its migrations `kotlin-spring:backend-migrations`; it routes to `core:tdd` and the mutation-test and feature-sign-off skills.
 ---
 
 # Backend dev (Kotlin / Spring Boot)
@@ -193,7 +193,7 @@ exclusions and an example adapter are in [references/jooq.md](references/jooq.md
   `desktop:desktop-dev` has the rest.
 - **Detekt's `ReturnCount` allows 2.** A guard plus a match flattens to one elvis
   `?: return null` and a `return when (val x = …)`, not a nested `?.let`.
-- The test gotchas are `backend-testing`'s, and the migration ones `backend-migrations`'.
+- The test gotchas are `kotlin-spring:backend-testing`'s, and the migration ones `kotlin-spring:backend-migrations`'.
 
 ## Refactor step: Detekt names the smell
 

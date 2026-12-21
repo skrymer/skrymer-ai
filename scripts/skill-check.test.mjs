@@ -185,6 +185,23 @@ test('every skill a file rule gates is named by a prompt rule, so the injector s
   assert.deepEqual([...new Set(problems)], [])
 })
 
+test('every pack rule\'s regex compiles on Node 22: no v flag and no inline modifier group', async () => {
+  // Given every pack's prompt and file rules, whose regexes an adopter's Node compiles when the pack loads
+  const fragments = await packFragments()
+  const regexes = Object.entries(fragments).flatMap(([plugin, fragment]) =>
+    [...(fragment.skills?.prompts ?? []).map((rule) => [rule.id, rule.pattern]), ...(fragment.skills?.files ?? []).map((rule) => [rule.id, rule.path])].map(([id, regex]) => ({ plugin, id, regex }))
+  )
+
+  // When each is checked for the syntax Node 22's V8 rejects: the v flag, and (?i:…) or (?-i:…) modifier groups
+  const problems = regexes
+    .filter(({ regex }) => regex instanceof RegExp && (regex.flags.includes('v') || /\(\?[a-z]*-?[a-z]+:/.test(regex.source)))
+    .map(({ plugin, id }) => `${plugin} rule "${id}" uses syntax Node 22 cannot compile`)
+
+  // Then none does
+  assert.ok(regexes.length > 0)
+  assert.deepEqual(problems, [])
+})
+
 test('a judging agent that can write, or that inherits every tool, is a problem', () => {
   // Given one agent listing Edit, one listing no tools at all, and one with memory, which turns on writing
   const files = [

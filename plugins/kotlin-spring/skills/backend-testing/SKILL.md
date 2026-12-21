@@ -109,11 +109,13 @@ fixtures file, an API test and an adapter test are in [references/test-data.md](
 - **Pin the time zone in the test run** (`TZ=Etc/UTC ./gradlew build`) when any rule reads
   a calendar day. Otherwise the suite flakes in the window where the host's day and UTC's
   day disagree.
+<!-- copied from kotlin-spring:backend-dev -->
 - **A green `./gradlew build` can be a cached one.** After a config or Spring-context
   change, re-run with `--rerun-tasks` before trusting it, because CI won't have the cache.
 - **`src/test/resources/application.yml` shadows main entirely** in `@SpringBootTest`. It
   does not merge, so a new main-only key must be restated there or every context fails to
   load.
+<!-- end copied -->
 - **`SpringApplicationBuilder.properties(…)` sets default properties, which every config file
   outranks**, so `.properties("server.port=0")` loses to `application.properties`' port. A test's
   override goes in as an argument (`.run("--server.port=0")`) or a file the test classpath imports:
@@ -132,29 +134,51 @@ fixtures file, an API test and an adapter test are in [references/test-data.md](
   message as well as the status.
 - **An `ORDER BY` on a name a user typed sorts case-insensitively** (`lower(name)`). A
   test of "alphabetical" seeds a lowercase-initial name, or byte order passes it.
+<!-- copied from kotlin-spring:backend-dev -->
 - **A desktop app's backend guards every request** (a `localapi` package, skrymer-ai ADR 0034).
   Its MockMvc tests send each request `.with(localCaller())`, which gives the loopback Host and the
   tests' token; a test answered `421` or `401` lacks it. Never make one pass by loosening the guards
-  (`permitAll`, a profile that drops them, `@WithMockUser`, a mocked filter). On an embedded
-  PostgreSQL (a `postgresqlBinaries` task in `build.gradle.kts` and a `database` package), never
-  give its tests Testcontainers, Docker or H2: they and jOOQ's codegen run on the shipped binaries,
-  which the Gradle test task downloads and names in `APP_POSTGRES_BINARIES`, each context on a
-  cluster under `build/test-data`. Its SQL is
-  PostgreSQL's (jOOQ's `POSTGRES` dialect). When it serves MCP (ADR 0036, chosen in
-  the wizard: `spring-ai-starter-mcp-server-webmvc` in the build), its tools are inbound adapters
-  beside the controllers, `@McpTool` methods calling the controller's service, tested through
-  `localMcpClient`; never over stdio, and its endpoint takes the API key alone.
-  `kotlin-spring:backend-dev` has the rest of a desktop backend's rules.
+  (`permitAll`, a profile that drops them, `@WithMockUser`, a mocked filter). Its database is SQLite
+  or an embedded PostgreSQL (ADR 0037): a `postgresqlBinaries` task in `build.gradle.kts` and a
+  `database` package mean the latter, which the app starts itself as a child process from the
+  binaries it ships; never start it with `pg_ctl` or point it at a server of the machine's, and
+  never give its tests Testcontainers, Docker or H2: they and jOOQ's codegen run on the shipped
+  binaries, which the Gradle test task downloads and names in `APP_POSTGRES_BINARIES`, each context
+  on a cluster under `build/test-data`. Its SQL is PostgreSQL's (jOOQ's `POSTGRES` dialect). When it
+  serves MCP (ADR 0036, chosen in the wizard: `spring-ai-starter-mcp-server-webmvc` in the build),
+  its tools are inbound adapters beside the controllers, `@McpTool` methods calling the controller's
+  service, tested through `localMcpClient`; never over stdio, and its endpoint takes the API key
+  alone.
+<!-- end copied -->
+- **A desktop backend's other rules are `kotlin-spring:backend-dev`'s:** its backups, a cluster's
+  upgrade and `pg_dump`.
 
 ## Rules the main-code playbook shares with tests
 
-These are `kotlin-spring:backend-dev`'s rules that also govern a test file, copied whole.
+These are `kotlin-spring:backend-dev`'s rules that also govern a test file, copied whole, so
+"the reference" in them is backend-dev's: [openapi.md](../backend-dev/references/openapi.md)
+for the OpenAPI block, [jooq.md](../backend-dev/references/jooq.md) for codegen.
 
+<!-- copied from kotlin-spring:backend-dev -->
 - **The architecture test enforces the layout.** Setup writes the chosen variant's starter
   Konsist test into the test tree as `src/test/kotlin/ArchitectureTest.kt`, and `./gradlew build`
   runs it. Each failure says what is forbidden and what to do instead. Fix it in the code, or
   amend the architecture ADR and the test together. Never weaken a rule, narrow its scope or
   delete it to make a change pass.
+- **Query through the generated classes.** `PRODUCT` from `<app package>.jooq.tables.references`,
+  its fields (`PRODUCT.SKU`) and its `ProductRecord`, so a wrong column or type is a compile error
+  at the TDD gate. Never JPA, Hibernate or Spring Data, and no SQL strings: not through `JdbcClient`
+  or `JdbcTemplate`, and not through jOOQ's plain SQL (`DSL.table("product")`, `DSL.field("sku")`,
+  `dsl.fetch("select …")`). An older adapter written with SQL strings is no precedent: new code
+  uses the DSL.
+- **Validate the config you change.** After editing any `application*.properties` or
+  `application*.yml`, run Spring Tools' `getProjectDiagnostics` and fix every `PROP_` or `YAML_`
+  diagnostic in the files you changed: an unknown key (it suggests the right one), a value of the
+  wrong type, a duplicate key. The build catches none of these.
+- **When its tools aren't in the session,** because the plugin isn't installed or its language
+  server hasn't started, say so in the hand-back, never count the config as validated, and name
+  the install: `claude plugin install spring-tools@spring-tools-marketplace --scope project`.
+  Then carry on to the sign-off: the gap is reported, not a blocker.
 - **An API change is not done until the document is regenerated and committed with it.** A new
   or changed endpoint, DTO or status: after the last edit to the code, run the whole `./gradlew
   test` (a `--tests` run skips the document's test), review what changed in `openapi.json`, and
@@ -163,9 +187,11 @@ These are `kotlin-spring:backend-dev`'s rules that also govern a test file, copi
   regenerated. `just check` fails when the document isn't what the
   controllers describe, and warns while it is uncommitted; the sign-off and CI fail on both.
 - **A build without it gets it first.** A REST backend lacking springdoc or the test writing
-  the document adds the block from [backend-dev's openapi reference](../backend-dev/references/openapi.md) before the endpoint; `/core:setup --check`
+  the document adds the block from the reference before the endpoint; `/core:setup --check`
   names it too.
+<!-- end copied -->
 
+<!-- copied from kotlin-spring:backend-dev -->
 ## Refactor step: Detekt names the smell
 
 The project's `detekt.yml` fails `./gradlew build`. Run the type-resolving `detektMain` /
@@ -211,4 +237,5 @@ How the moves land:
 When the change works and is tested, and the config it touched validates (or you've said Spring Tools wasn't there to validate it), run **`feature-sign-off`** before committing. Its
 mutation gate is **`core:mutation-test`**, which scopes pitest to the classes the change touched,
 and every survivor gets a verdict. pitest's build contract and blind spots are in
-[backend-dev's pitest reference](../backend-dev/references/pitest.md).
+[references/pitest.md](../backend-dev/references/pitest.md).
+<!-- end copied -->

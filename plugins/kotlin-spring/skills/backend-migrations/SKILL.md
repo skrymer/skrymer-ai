@@ -57,6 +57,7 @@ unless the test reports it skipped that check (no `origin/main`, other locations
   every other error too), or guards it with `WHERE NOT EXISTS`. Schema changes stay in `V<version>__`
   migrations ([Repeatable migrations](https://documentation.red-gate.com/fd/repeatable-migrations-273973335.html)).
 
+<!-- copied from kotlin-spring:backend-dev -->
 - **A schema change is a migration, then regeneration, committed together.** Add the `V<next>__`
   migration, run `./gradlew generateJooqClasses`, and commit what changes in `src/generated/jooq`
   with the migration. `just check` fails when the classes aren't what the migrations generate, and
@@ -64,7 +65,10 @@ unless the test reports it skipped that check (no `origin/main`, other locations
   write or edit a file under `src/generated/jooq` by hand. Where Docker can't run, write against
   the field jOOQ will generate, `PRODUCT.DISCONTINUED` for a `discontinued` column, never a
   string, and say the classes still have to be regenerated and committed.
+<!-- end copied -->
+<!-- copied from kotlin-spring:backend-testing -->
 - **Reference data the schema needs goes in a versioned migration**, which tests may rely on.
+<!-- end copied -->
 
 ## Gotchas
 
@@ -79,9 +83,25 @@ unless the test reports it skipped that check (no `origin/main`, other locations
 - **Widening a constraint can mean rebuilding the table.** Ask whether everything that
   references the table can be rebuilt alongside it.
 
+## Config and exit
+
+The dev seed's profile file is config like any other. These are `kotlin-spring:backend-dev`'s
+config and exit rules, copied whole.
+
+<!-- copied from kotlin-spring:backend-dev -->
+- **Validate the config you change.** After editing any `application*.properties` or
+  `application*.yml`, run Spring Tools' `getProjectDiagnostics` and fix every `PROP_` or `YAML_`
+  diagnostic in the files you changed: an unknown key (it suggests the right one), a value of the
+  wrong type, a duplicate key. The build catches none of these.
+- **When its tools aren't in the session,** because the plugin isn't installed or its language
+  server hasn't started, say so in the hand-back, never count the config as validated, and name
+  the install: `claude plugin install spring-tools@spring-tools-marketplace --scope project`.
+  Then carry on to the sign-off: the gap is reported, not a blocker.
+
 ## Exit
 
 When the change works and is tested, and the config it touched validates (or you've said Spring Tools wasn't there to validate it), run **`feature-sign-off`** before committing. Its
 mutation gate is **`core:mutation-test`**, which scopes pitest to the classes the change touched,
 and every survivor gets a verdict. pitest's build contract and blind spots are in
-[backend-dev's pitest reference](../backend-dev/references/pitest.md).
+[references/pitest.md](../backend-dev/references/pitest.md).
+<!-- end copied -->

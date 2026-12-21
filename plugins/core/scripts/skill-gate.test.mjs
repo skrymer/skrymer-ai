@@ -135,7 +135,7 @@ test('a migration under a kotlin-spring root, versioned or the dev seed, needs t
   }
 })
 
-test('the dev profile file under a kotlin-spring root needs the migration playbook and not the main-code one', () => {
+test('the dev profile file under a kotlin-spring root needs both the migration playbook and the main-code one', () => {
   // Given a project with a kotlin-spring root
   const project = fixtureProject(kotlinConfig('acme-api'), ['acme-api'])
 
@@ -144,10 +144,10 @@ test('the dev profile file under a kotlin-spring root needs the migration playbo
     (file) => JSON.parse(runHook(project, file).stdout).hookSpecificOutput.permissionDecisionReason
   )
 
-  // Then each asks for backend-migrations alone
+  // Then each asks for backend-migrations, for the seed it runs, and backend-dev, for the config it holds
   for (const reason of reasons) {
     assert.match(reason, /\/kotlin-spring:backend-migrations/)
-    assert.doesNotMatch(reason, /backend-dev/)
+    assert.match(reason, /\/kotlin-spring:backend-dev/)
   }
 })
 
