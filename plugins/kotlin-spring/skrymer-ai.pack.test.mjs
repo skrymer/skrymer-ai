@@ -2170,3 +2170,26 @@ test('the check needs a Docker daemon only at a root whose build names Testconta
   assert.deepEqual(applies, [true, true, false])
   assert.deepEqual([docker.gate, docker.command, docker.args.map((arg) => arg.split('/').slice(-2).join('/'))], ['check', 'node', ['scripts/docker-ready.mjs']])
 })
+
+test('each block a kotlin-spring skill marks as copied is in its source skill, sentence for sentence', () => {
+  // Given the pack's skills, whose copies of another skill's rules sit between <!-- copied from <plugin>:<skill> --> and <!-- end copied -->
+  const plugins = join(dirname(fileURLToPath(import.meta.url)), '..')
+  const body = (plugin, skill) => readFileSync(join(plugins, plugin, 'skills', skill, 'SKILL.md'), 'utf8')
+  // A link's target differs from the copy's directory, its text does not; wrapping differs too.
+  const flat = (text) => text.replace(/\[([^\]]*)\]\([^)]*\)/g, '$1').replace(/\s+/g, ' ')
+  const skills = readdirSync(join(plugins, 'kotlin-spring', 'skills')).filter((skill) => existsSync(join(plugins, 'kotlin-spring', 'skills', skill, 'SKILL.md')))
+
+  // When every sentence of every copied block is looked up in its source
+  const copies = skills.flatMap((skill) => [...body('kotlin-spring', skill).matchAll(/<!-- copied from ([\w-]+):([\w-]+) -->\n([\s\S]*?)\n<!-- end copied -->/g)].map(([, plugin, source, block]) => ({ skill, plugin, source, block })))
+  const problems = copies.flatMap(({ skill, plugin, source, block }) => {
+    const original = flat(body(plugin, source))
+    return flat(block)
+      .split(/(?<=\.) /)
+      .filter((sentence) => !original.includes(sentence.trim()))
+      .map((sentence) => `${skill}: "${sentence.trim().slice(0, 80)}" is not in ${plugin}:${source}`)
+  })
+
+  // Then each is there word for word
+  assert.ok(copies.length >= 6)
+  assert.deepEqual(problems, [])
+})

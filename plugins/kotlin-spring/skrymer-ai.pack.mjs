@@ -432,22 +432,51 @@ export default {
       {
         id: 'kotlin-test-layer',
         pattern: /\bjunit\b|\bkotest\b|\bmockmvc\b|\btestcontainers\b|@?springboottest\b|\bgradlew? test\b|\b(kotlin|backend|spring) tests?\b/i,
-        skills: ['kotlin-spring:backend-dev', 'core:tdd'],
-        why: 'a backend test is written to the playbook’s five layers, one red-green cycle at a time.',
+        skills: ['kotlin-spring:backend-testing', 'core:tdd'],
+        why: 'a backend test is written to the five test layers, one red-green cycle at a time.',
+      },
+      // After the test rule, so a prompt that also names a test keeps core:tdd within the injector's three reminders.
+      {
+        id: 'kotlin-migration',
+        // A schema change in any common phrasing, but not a framework's migration guide, a zod or JSON schema,
+        // a tab or z-index, a not-null assertion, or any prompt naming a .tsx/.jsx file, React, a component or a page.
+        pattern:
+          /^(?![\s\S]*(?:\.[jt]sx\b|\breact\b|\bcomponents?\b|\bpages?\b))[\s\S]*?(?:\bflyway\b|(?<!\b(?:boot|spring|kotlin|java|jdk|gradle|framework|version|\d) )\bmigrations?\b(?! guides?\b| to\b)|\bmigrat\w* (?:the |a |an )?[\w.]+ (?:columns?|tables?)\b|\bV\d+__\w+|\bR__\w+|(?<!\b(?:zod|json|graphql|openapi|yup|joi|valibot|avro|protobuf)[ -])\bschemas?\b|\b(?:create|add|drop|remove|alter|rename)\w* (?:a |an |the )?(?:new )?(?!(?:sortable|data|html|pivot|responsive|virtual)\b)[\w.]+ (?:tables?|columns?)\b|\bcolumns? (?:on|to|in|from) (?:the |a |an )?(?:\w+ ){0,3}?tables?\b|\b\w+_\w+ columns?\b|\b(?:foreign|primary) keys?\b|\b(?:database|db|composite|unique|partial) index(?:es)?\b|(?<!\b(?:tab|z)[- ]?)\bindex(?:es)? (?:on|to) \w|\bnot[- ]null (?:constraints?|columns?)\b|\b(?:unique|check) constraints?\b|\bconstraints? (?:on|to) \w|\bdev seed\b|\bseed\w* (?:the )?(?:dev |local )?(?:database|db)\b|\bsample (?:data|rows|records)\b)/i,
+        skills: ['kotlin-spring:backend-migrations'],
+        why: 'a schema change is a migration that goes forward and stays compatible with the running release.',
+      },
+      {
+        id: 'kotlin-source',
+        // Backend context only: a bare "spring" or "controller" is as often an animation or a react-hook-form Controller,
+        // a route needs /api or the word endpoint so "delete /tmp" is none, and a service in frontend context is the frontend's.
+        pattern:
+          /\bspring boot\b|\bspring (?:endpoints?|services?|beans?|controllers?|config(?:uration)?|security|data|context|app(?:lication)?|api|backend|properties|profiles?|transactions?|jobs?|schedul\w*|logging)\b|\b(?:configure|set up|upgrade)\w* spring\b|@(?:Scheduled|Transactional|RestController|Service|Repository|Configuration|Bean|EventListener|ConfigurationProperties)\b|\brest controllers?\b|\b(?:add|new|create|write|build)\w* (?:a |an |the )?(?:\w+ )?controllers? (?:that|which|to|for) (?:list|return|create|update|delete|cancel|expose|handle|serve|accept|fetch|find|get)\w*|\bkotlin\b|\bjooq\b|\bspringdoc\b|\bdetekt\b|\bapplication(?:-\w+)?\.(?:properties|ya?ml)\b|\b(?:get|post|put|patch|delete) \/(?:api\/[\w{}\/-]*|[\w{}\/-]+ endpoints?\b)|\b(?:add|new|create|write|build)\w* (?:a |an |the )?(?:rest |api |http )?endpoint|\b(?:rest|backend|http) (?:api|endpoints?)\b|^(?![\s\S]*(?:\.[jt]sx\b|\breact\b|\bfrontend\b|\bfetch\b|\bhooks?\b|\bbrowser\b))[\s\S]*?\b(?:add|new|create|write|build)\w* (?:a |an |the )?(?:\w+ )?(?:domain )?(?:services?|use[- ]cases?) (?:that|which|to|for)\b|\bdomain (?:model|types?|events?|rules?|logic|services?|aggregates?)\b|\baggregate roots?\b|\brepository (?:ports?|adapters?|interfaces?)\b|\b(?:persistence|inbound|outbound) adapters?\b|\b(?:backend|server)[- ](?:endpoints?|services?|features?|config|code|logic)\b/i,
+        // Broad: it matches most backend prompts, so it takes a reminder only after the testing and migration rules and core:tdd.
+        broad: true,
+        skills: ['kotlin-spring:backend-dev'],
+        why: 'source and config follow the playbook’s architecture, OpenAPI and jOOQ rules.',
       },
     ],
     files: [
       {
         id: 'kotlin-test',
         path: /src\/test\/.+\.kt$/,
-        skills: ['kotlin-spring:backend-dev'],
-        why: 'A backend test is written to the playbook’s test layers and gotchas.',
+        skills: ['kotlin-spring:backend-testing'],
+        why: 'A backend test is written to the test layers, the test-data rules and the test gotchas.',
       },
       {
+        // A migration needs only the migration rules: jOOQ's regeneration after a schema change is among them.
+        // The dev profile is general config too, so it needs both this and the migration rules.
         id: 'backend-source',
-        path: /src\/main\//,
+        path: /src\/main\/(?!resources\/(?:dev\/)?db\/migration\/)/,
         skills: ['kotlin-spring:backend-dev'],
-        why: 'Source, migrations and resources follow the playbook’s architecture rules.',
+        why: 'Source and resources follow the playbook’s architecture rules.',
+      },
+      {
+        id: 'backend-migration',
+        path: /src\/main\/resources\/(?:(?:dev\/)?db\/migration\/|application-dev\.(?:properties|ya?ml)$)/,
+        skills: ['kotlin-spring:backend-migrations'],
+        why: 'A migration, versioned or the dev seed, changes the schema forward and stays compatible with the running release; the dev profile runs the seed.',
       },
     ],
   },

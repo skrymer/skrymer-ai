@@ -53,7 +53,7 @@ function runHook(project, file, text = transcript()) {
   return { status: result.status, stdout: result.stdout }
 }
 
-test('a Kotlin test under a kotlin-spring root is denied until kotlin-spring:backend-dev is loaded', () => {
+test('a Kotlin test under a kotlin-spring root is denied until kotlin-spring:backend-testing is loaded', () => {
   // Given
   const project = fixtureProject(kotlinConfig('acme-api'), ['acme-api'])
 
@@ -65,7 +65,7 @@ test('a Kotlin test under a kotlin-spring root is denied until kotlin-spring:bac
   const out = JSON.parse(stdout).hookSpecificOutput
   assert.equal(out.hookEventName, 'PreToolUse')
   assert.equal(out.permissionDecision, 'deny')
-  assert.match(out.permissionDecisionReason, /\/kotlin-spring:backend-dev/)
+  assert.match(out.permissionDecisionReason, /\/kotlin-spring:backend-testing/)
   assert.match(out.permissionDecisionReason, /InvoiceTest\.kt/)
   assert.match(out.permissionDecisionReason, /\n\nIf this refusal from core's skill-gate is wrong, the user can run \/core:report to send it to skrymer-ai as an issue\.$/)
 })
@@ -97,13 +97,13 @@ export default defineConfig({
   const { stdout } = runHook(
     project,
     'acme-api/src/test/kotlin/com/acme/invoicing/InvoiceTest.kt',
-    transcript(skillCall('kotlin-spring:backend-dev'))
+    transcript(skillCall('kotlin-spring:backend-testing'))
   )
 
   // Then
   const reason = JSON.parse(stdout).hookSpecificOutput.permissionDecisionReason
   assert.match(reason, /\/invoicing-rules/)
-  assert.doesNotMatch(reason, /backend-dev/)
+  assert.doesNotMatch(reason, /backend-testing/)
 })
 
 test('Kotlin main source under a kotlin-spring root needs the playbook too, and the root anchors the path', () => {
@@ -117,6 +117,49 @@ test('Kotlin main source under a kotlin-spring root needs the playbook too, and 
   // Then
   assert.match(JSON.parse(source.stdout).hookSpecificOutput.permissionDecisionReason, /\/kotlin-spring:backend-dev/)
   assert.deepEqual(outsideRoots, { status: 0, stdout: '' })
+})
+
+test('a migration under a kotlin-spring root, versioned or the dev seed, needs the migration playbook and not the main-code one', () => {
+  // Given a project with a kotlin-spring root
+  const project = fixtureProject(kotlinConfig('acme-api'), ['acme-api'])
+
+  // When a versioned migration and the dev seed are written with no skill loaded
+  const reasons = ['acme-api/src/main/resources/db/migration/V3__add_invoice_due_on.sql', 'acme-api/src/main/resources/dev/db/migration/R__dev_seed.sql'].map(
+    (file) => JSON.parse(runHook(project, file).stdout).hookSpecificOutput.permissionDecisionReason
+  )
+
+  // Then each asks for backend-migrations alone
+  for (const reason of reasons) {
+    assert.match(reason, /\/kotlin-spring:backend-migrations/)
+    assert.doesNotMatch(reason, /backend-dev/)
+  }
+})
+
+test('the dev profile file under a kotlin-spring root needs both the migration playbook and the main-code one', () => {
+  // Given a project with a kotlin-spring root
+  const project = fixtureProject(kotlinConfig('acme-api'), ['acme-api'])
+
+  // When the dev profile that runs the seed is written, as properties and as YAML, with no skill loaded
+  const reasons = ['acme-api/src/main/resources/application-dev.properties', 'acme-api/src/main/resources/application-dev.yml'].map(
+    (file) => JSON.parse(runHook(project, file).stdout).hookSpecificOutput.permissionDecisionReason
+  )
+
+  // Then each asks for backend-migrations, for the seed it runs, and backend-dev, for the config it holds
+  for (const reason of reasons) {
+    assert.match(reason, /\/kotlin-spring:backend-migrations/)
+    assert.match(reason, /\/kotlin-spring:backend-dev/)
+  }
+})
+
+test('the main application config under a kotlin-spring root still needs the main-code playbook', () => {
+  // Given a project with a kotlin-spring root
+  const project = fixtureProject(kotlinConfig('acme-api'), ['acme-api'])
+
+  // When the main application.yml is written with no skill loaded
+  const reason = JSON.parse(runHook(project, 'acme-api/src/main/resources/application.yml').stdout).hookSpecificOutput.permissionDecisionReason
+
+  // Then it asks for backend-dev
+  assert.match(reason, /\/kotlin-spring:backend-dev/)
 })
 
 test('a worktree-scoped copy satisfies a project skill, but a plugin skill needs its own namespace', () => {
@@ -154,7 +197,7 @@ test('a write whose skills are all loaded passes silently', () => {
   const result = runHook(
     project,
     'acme-api/src/test/kotlin/com/acme/InvoiceTest.kt',
-    transcript(skillCall('kotlin-spring:backend-dev'))
+    transcript(skillCall('kotlin-spring:backend-testing'))
   )
 
   // Then
@@ -170,7 +213,7 @@ test('a skill loaded before the last compaction no longer counts', () => {
   const { stdout } = runHook(
     project,
     'acme-api/src/test/kotlin/com/acme/InvoiceTest.kt',
-    transcript(skillCall('kotlin-spring:backend-dev'), compaction, '{not json')
+    transcript(skillCall('kotlin-spring:backend-testing'), compaction, '{not json')
   )
 
   // Then
@@ -191,12 +234,12 @@ const compactedWith = (skills) => [
   JSON.stringify({ type: 'attachment', attachment: { type: 'invoked_skills', skills: skills.map(({ name, content }) => ({ name, path: `plugin:${name}`, content })) } }),
 ]
 
-const PLAYBOOK = 'Base directory for this skill: /plugins/kotlin-spring/skills/backend-dev\n\n# Backend\n\nThe five test layers.\n'
+const PLAYBOOK = 'Base directory for this skill: /plugins/kotlin-spring/skills/backend-testing\n\n# Backend\n\nThe five test layers.\n'
 
 test('a skill Claude Code re-attached whole after a compaction still counts', () => {
   // Given a session that loaded the playbook, then compacted, with the playbook re-attached word for word
   const project = fixtureProject(kotlinConfig('acme-api'), ['acme-api'])
-  const lines = [...invocation('kotlin-spring:backend-dev', PLAYBOOK), ...compactedWith([{ name: 'kotlin-spring:backend-dev', content: PLAYBOOK }])]
+  const lines = [...invocation('kotlin-spring:backend-testing', PLAYBOOK), ...compactedWith([{ name: 'kotlin-spring:backend-testing', content: PLAYBOOK }])]
 
   // When it writes a gated file
   const result = runHook(project, 'acme-api/src/test/kotlin/com/acme/InvoiceTest.kt', transcript(...lines))
@@ -208,8 +251,8 @@ test('a skill Claude Code re-attached whole after a compaction still counts', ()
 test('a skill re-attached cut short, or not re-attached, no longer counts', () => {
   // Given one session whose re-attached playbook was truncated, and one whose compaction re-attached another skill only
   const project = fixtureProject(kotlinConfig('acme-api'), ['acme-api'])
-  const truncated = [...invocation('kotlin-spring:backend-dev', PLAYBOOK), ...compactedWith([{ name: 'kotlin-spring:backend-dev', content: `${PLAYBOOK.slice(0, 40)}\n\n[... skill content truncated for compaction]` }])]
-  const dropped = [...invocation('kotlin-spring:backend-dev', PLAYBOOK), ...invocation('core:tdd', 'TDD'), ...compactedWith([{ name: 'core:tdd', content: 'TDD' }])]
+  const truncated = [...invocation('kotlin-spring:backend-testing', PLAYBOOK), ...compactedWith([{ name: 'kotlin-spring:backend-testing', content: `${PLAYBOOK.slice(0, 40)}\n\n[... skill content truncated for compaction]` }])]
+  const dropped = [...invocation('kotlin-spring:backend-testing', PLAYBOOK), ...invocation('core:tdd', 'TDD'), ...compactedWith([{ name: 'core:tdd', content: 'TDD' }])]
 
   // When each writes a gated file
   const outputs = [truncated, dropped].map((lines) => runHook(project, 'acme-api/src/test/kotlin/com/acme/InvoiceTest.kt', transcript(...lines)).stdout)
@@ -222,10 +265,10 @@ test('a skill the user typed, then Claude Code re-attached whole, still counts',
   // Given a session where the user typed the playbook's command, then compacted with it re-attached word for word
   const project = fixtureProject(kotlinConfig('acme-api'), ['acme-api'])
   const typed = [
-    JSON.stringify({ type: 'user', uuid: 'u1', message: { role: 'user', content: '<command-name>/kotlin-spring:backend-dev</command-name>' } }),
+    JSON.stringify({ type: 'user', uuid: 'u1', message: { role: 'user', content: '<command-name>/kotlin-spring:backend-testing</command-name>' } }),
     JSON.stringify({ type: 'user', uuid: 'u2', parentUuid: 'u1', isMeta: true, message: { role: 'user', content: [{ type: 'text', text: PLAYBOOK }] } }),
   ]
-  const lines = [...typed, JSON.stringify({ type: 'assistant', message: { role: 'assistant', content: 'ok' } }), ...compactedWith([{ name: 'kotlin-spring:backend-dev', content: PLAYBOOK }])]
+  const lines = [...typed, JSON.stringify({ type: 'assistant', message: { role: 'assistant', content: 'ok' } }), ...compactedWith([{ name: 'kotlin-spring:backend-testing', content: PLAYBOOK }])]
 
   // When it writes a gated file
   const result = runHook(project, 'acme-api/src/test/kotlin/com/acme/InvoiceTest.kt', transcript(...lines))
@@ -237,8 +280,8 @@ test('a skill the user typed, then Claude Code re-attached whole, still counts',
 test('a later meta entry on the same tool use does not replace the text the invocation loaded', () => {
   // Given an invocation whose loaded text is followed by a reminder on the same tool use, then a whole re-attachment
   const project = fixtureProject(kotlinConfig('acme-api'), ['acme-api'])
-  const reminder = JSON.stringify({ type: 'user', isMeta: true, sourceToolUseID: 'toolu_kotlin-spring:backend-dev', message: { role: 'user', content: [{ type: 'text', text: 'a reminder' }] } })
-  const lines = [...invocation('kotlin-spring:backend-dev', PLAYBOOK), reminder, ...compactedWith([{ name: 'kotlin-spring:backend-dev', content: PLAYBOOK }])]
+  const reminder = JSON.stringify({ type: 'user', isMeta: true, sourceToolUseID: 'toolu_kotlin-spring:backend-testing', message: { role: 'user', content: [{ type: 'text', text: 'a reminder' }] } })
+  const lines = [...invocation('kotlin-spring:backend-testing', PLAYBOOK), reminder, ...compactedWith([{ name: 'kotlin-spring:backend-testing', content: PLAYBOOK }])]
 
   // When it writes a gated file
   const result = runHook(project, 'acme-api/src/test/kotlin/com/acme/InvoiceTest.kt', transcript(...lines))
@@ -250,8 +293,8 @@ test('a later meta entry on the same tool use does not replace the text the invo
 test('a malformed re-attachment is skipped, so the gate still judges the write', () => {
   // Given a compaction whose re-attachment holds a null and a skill without text
   const project = fixtureProject(kotlinConfig('acme-api'), ['acme-api'])
-  const broken = JSON.stringify({ type: 'attachment', attachment: { type: 'invoked_skills', skills: [null, { name: 'kotlin-spring:backend-dev' }] } })
-  const lines = [...invocation('kotlin-spring:backend-dev', PLAYBOOK), JSON.stringify({ type: 'system', subtype: 'compact_boundary' }), broken]
+  const broken = JSON.stringify({ type: 'attachment', attachment: { type: 'invoked_skills', skills: [null, { name: 'kotlin-spring:backend-testing' }] } })
+  const lines = [...invocation('kotlin-spring:backend-testing', PLAYBOOK), JSON.stringify({ type: 'system', subtype: 'compact_boundary' }), broken]
 
   // When it writes a gated file
   const { stdout } = runHook(project, 'acme-api/src/test/kotlin/com/acme/InvoiceTest.kt', transcript(...lines))
@@ -263,8 +306,8 @@ test('a malformed re-attachment is skipped, so the gate still judges the write',
 test('a skill re-attached whole at two compactions in a row still counts after the second', () => {
   // Given a session that loaded the playbook and compacted twice, each time re-attaching it whole
   const project = fixtureProject(kotlinConfig('acme-api'), ['acme-api'])
-  const reattached = compactedWith([{ name: 'kotlin-spring:backend-dev', content: PLAYBOOK }])
-  const lines = [...invocation('kotlin-spring:backend-dev', PLAYBOOK), ...reattached, JSON.stringify({ type: 'assistant', message: { role: 'assistant', content: 'ok' } }), ...reattached]
+  const reattached = compactedWith([{ name: 'kotlin-spring:backend-testing', content: PLAYBOOK }])
+  const lines = [...invocation('kotlin-spring:backend-testing', PLAYBOOK), ...reattached, JSON.stringify({ type: 'assistant', message: { role: 'assistant', content: 'ok' } }), ...reattached]
 
   // When it writes a gated file
   const result = runHook(project, 'acme-api/src/test/kotlin/com/acme/InvoiceTest.kt', transcript(...lines))
@@ -280,7 +323,7 @@ test("a subagent's write is judged by the skills the subagent loaded, not its pa
   const parent = join(session, 'session.jsonl')
   writeFileSync(parent, transcript())
   mkdirSync(join(session, 'session', 'subagents'), { recursive: true })
-  writeFileSync(join(session, 'session', 'subagents', 'agent-a1b2.jsonl'), transcript(skillCall('kotlin-spring:backend-dev')))
+  writeFileSync(join(session, 'session', 'subagents', 'agent-a1b2.jsonl'), transcript(skillCall('kotlin-spring:backend-testing')))
   const hook = (agentId) =>
     spawnSync('node', [HOOK], {
       input: JSON.stringify({
@@ -355,7 +398,7 @@ test('a skill the user loaded by typing its slash command counts as loaded', () 
     type: 'user',
     message: {
       role: 'user',
-      content: '<command-message>kotlin-spring:backend-dev</command-message>\n<command-name>/kotlin-spring:backend-dev</command-name>',
+      content: '<command-message>kotlin-spring:backend-testing</command-message>\n<command-name>/kotlin-spring:backend-testing</command-name>',
     },
   })
 

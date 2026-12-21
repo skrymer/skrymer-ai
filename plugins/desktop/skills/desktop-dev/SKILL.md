@@ -1,6 +1,6 @@
 ---
 name: desktop-dev
-description: The playbook for an Electron desktop app's shell in a project the desktop pack scaffolded (frontend/, backend/, desktop/). Use when changing ANYTHING in desktop/ (main process, preload, windows, app://, backend child process, logs, failure window, packaging, bundled JRE, AOT cache), when giving the SPA a native capability (file dialog, menu, notification, clipboard, tray), when wiring the renderer to the backend or to Electron, when letting a script or an AI agent (MCP, Claude Code) call the app, when backing up, restoring, exporting or importing its data, or when an e2e test of the app needs data. Sets the security rules (preload bridge, validated IPC, hardened windows, CSP), the /api rule, the local API's guards (Host, Origin, tokens, API key, tests behind them), MCP beside REST, e2e fixtures and seeding, browser fallback, data folder, SQLite or embedded PostgreSQL, port, backup, packaged runtime and dev loop, and routes backend work to `kotlin-spring:backend-dev` and frontend work to `react:frontend-dev`.
+description: The playbook for an Electron desktop app's shell in a project the desktop pack scaffolded (frontend/, backend/, desktop/). Use when changing ANYTHING in desktop/ (main process, preload, windows, app://, backend child process, logs, failure window, packaging, bundled JRE, AOT cache), when giving the SPA a native capability (file dialog, menu, notification, clipboard, tray), when wiring the renderer to the backend or to Electron, when letting a script or an AI agent (MCP, Claude Code) call the app, when backing up, restoring, exporting or importing its data, or when an e2e test of the app needs data. Sets the security rules (preload bridge, validated IPC, hardened windows, CSP), the /api rule, the local API's guards (Host, Origin, tokens, API key, tests behind them), MCP beside REST, e2e fixtures and seeding, browser fallback, data folder, SQLite or embedded PostgreSQL, port, backup, packaged runtime and dev loop; routes backend work to `kotlin-spring`'s backend skills, frontend work to `react:frontend-dev`.
 ---
 
 # Desktop dev (Electron shell)
@@ -11,7 +11,7 @@ desktop. A desktop app is three roots, each with its own playbook:
 | Root | What it is | Playbook |
 | --- | --- | --- |
 | `frontend/` | The React SPA, unchanged from a web app's | `react:frontend-dev` |
-| `backend/` | The Kotlin/Spring backend, on SQLite or an embedded PostgreSQL it runs itself, the shell's child process | `kotlin-spring:backend-dev` |
+| `backend/` | The Kotlin/Spring backend, on SQLite or an embedded PostgreSQL it runs itself, the shell's child process | `kotlin-spring:backend-dev`, `kotlin-spring:backend-testing`, `kotlin-spring:backend-migrations` |
 | `desktop/` | The Electron shell: main process, preloads, windows | this skill |
 
 Read the project's ADRs first: the scaffold's design is skrymer-ai ADR 0031, and `desktop/README.md`
@@ -355,5 +355,5 @@ see under xvfb. The backend's output goes to `backend.log`, and the shell's even
 - In `desktop/`, `pnpm test` runs the unit tests, and `pnpm test:e2e` packages the app and drives
   it with Playwright's `_electron`, under `xvfb-run` on a Linux machine with no display. The app
   ships for Linux only: off it, both run the unpackaged built app on the machine's JDK, and say so.
-- A backend change follows `kotlin-spring:backend-dev`, and an SPA change `react:frontend-dev`. A
+- A backend change follows `kotlin-spring:backend-dev` (its tests `kotlin-spring:backend-testing`, its migrations `kotlin-spring:backend-migrations`), and an SPA change `react:frontend-dev`. A
   feature that spans both is still two changes, each test-first in its own root.

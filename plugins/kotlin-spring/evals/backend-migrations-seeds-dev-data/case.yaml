@@ -1,4 +1,4 @@
 schema_version: "1.1"
-name: backend-dev-arranges-with-factories
+name: backend-migrations-seeds-dev-data
 context:
   scaffold_script: scaffold.sh

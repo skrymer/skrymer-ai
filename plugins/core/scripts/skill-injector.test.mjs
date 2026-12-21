@@ -149,7 +149,7 @@ test('a bad tracker block leaves the reminders on', () => {
   assert.match(context, /^- \/invoicing-rules — /m)
 })
 
-test('a backend test prompt in a kotlin-spring project reaches both the playbook and core:tdd', () => {
+test('a backend test prompt in a kotlin-spring project reaches both the testing playbook and core:tdd', () => {
   // Given
   const project = fixtureProject(configOf(`{ stacks: { 'kotlin-spring': { roots: ['acme-api'] } } }`), ['acme-api'])
 
@@ -157,7 +157,7 @@ test('a backend test prompt in a kotlin-spring project reaches both the playbook
   const context = injected(project, 'Add a MockMvc case for the Acme refund endpoint')
 
   // Then
-  assert.match(context, /^- \/kotlin-spring:backend-dev — /m)
+  assert.match(context, /^- \/kotlin-spring:backend-testing — /m)
   assert.match(context, /^- \/core:tdd — /m)
 })
 
@@ -208,6 +208,144 @@ test('a hook or a screen prompt in a react project reaches the frontend playbook
 
   // Then each suggests the frontend playbook
   for (const context of [hook, screen]) assert.match(context, /^- \/react:frontend-dev — /m)
+})
+
+test('a schema change prompt in a kotlin-spring project reaches the migration playbook', () => {
+  // Given a project with a kotlin-spring root
+  const project = fixtureProject(configOf(`{ stacks: { 'kotlin-spring': { roots: ['acme-api'] } } }`), ['acme-api'])
+
+  // When a prompt asks for a new column
+  const context = injected(project, 'Add a due_on column to the Acme invoice table')
+
+  // Then the migration playbook is suggested
+  assert.match(context, /^- \/kotlin-spring:backend-migrations — /m)
+})
+
+test('a schema change in any common phrasing in a kotlin-spring project reaches the migration playbook', () => {
+  // Given a project with a kotlin-spring root
+  const project = fixtureProject(configOf(`{ stacks: { 'kotlin-spring': { roots: ['acme-api'] } } }`), ['acme-api'])
+
+  // When prompts ask for a table, key, index, constraint, rename, column or migration, with and without the word
+  const contexts = [
+    'Create an invoices table with a sku and a price',
+    'Add a foreign key from invoice to customer',
+    'Add an index to products.sku',
+    'Add a not-null constraint to invoice.due_on',
+    'Rename the customer table to client',
+    'Add a migration that adds a discontinued column to products',
+    'Add a discontinued column to products',
+    'Drop the price column',
+    'Write a migration for the refunds table',
+    'Add a new migration',
+    'Change the schema so invoices have a due date',
+    'Migrate the price column to numeric',
+  ].map((prompt) => injected(project, prompt))
+
+  // Then each suggests the migration playbook
+  for (const context of contexts) assert.match(context, /^- \/kotlin-spring:backend-migrations — /m)
+})
+
+test('a UI table, a non-database schema or index, a test seed or a framework migration suggests no migration playbook', () => {
+  // Given a project with a kotlin-spring root
+  const project = fixtureProject(configOf(`{ stacks: { 'kotlin-spring': { roots: ['acme-api'] } } }`), ['acme-api'])
+
+  // When prompts name a frontend table or column, a zod or JSON schema, a tab or z-index, a not-null assertion, a test's seed and a framework migration
+  const contexts = [
+    'The Acme React invoice table in src/InvoiceTable.tsx needs a "Due on" column after the total',
+    'Add a Status column to the orders table in OrdersTable.tsx',
+    'Add a sortable table to the invoices page',
+    'Create a data table for the invoices page',
+    'Add a zod schema for the invoice form',
+    'Add a JSON schema for the webhook payload',
+    'Add a tab index to the close button',
+    'Raise the z-index on the dropdown',
+    'Remove the not-null assertion on the invoice total',
+    'Write a property-based test with a fixed seed',
+    'Upgrade to Spring Boot 4 following the migration guide',
+    'Plan the Spring Boot migration',
+    'Migrate to Kotlin 2',
+  ].map((prompt) => injected(project, prompt))
+
+  // Then none suggests the migration playbook
+  for (const context of contexts) assert.doesNotMatch(context, /kotlin-spring:backend-migrations/)
+})
+
+test('a backend feature prompt in a kotlin-spring project reaches the main-code playbook', () => {
+  // Given a project with a kotlin-spring root
+  const project = fixtureProject(configOf(`{ stacks: { 'kotlin-spring': { roots: ['acme-api'] } } }`), ['acme-api'])
+
+  // When prompts ask for an endpoint by name and by its route in either case, a service, a controller, Spring config and a scheduled job
+  const contexts = [
+    'Add a REST endpoint that cancels an Acme invoice',
+    'Add a GET /invoices endpoint',
+    'add a get /invoices endpoint',
+    'Add a service that computes the invoice total',
+    'Add a controller that lists invoices',
+    'Configure Spring to log SQL',
+    'Add a Spring @Scheduled job that closes overdue invoices nightly',
+  ].map((prompt) => injected(project, prompt))
+
+  // Then each suggests the main-code playbook
+  for (const context of contexts) assert.match(context, /^- \/kotlin-spring:backend-dev — /m)
+})
+
+test('a spring animation, a form Controller, a lowercase delete, a field on a component or a frontend service suggests no main-code playbook', () => {
+  // Given a project with a kotlin-spring root
+  const project = fixtureProject(configOf(`{ stacks: { 'kotlin-spring': { roots: ['acme-api'] } } }`), ['acme-api'])
+
+  // When prompts use "spring", "Controller", "delete /", a flag or field on a PascalCase name, and "service" in the frontend
+  const contexts = [
+    'Use a spring animation on the drawer',
+    'Wrap the select in a react-hook-form Controller',
+    'delete /tmp files',
+    'Add an email field to SignupForm',
+    'Add a disabled flag to Button',
+    'Add a loading property to SubmitButton',
+    'Add a dark-mode attribute to Theme',
+    'Add a debounce field to SearchInput',
+    'Add a new-checkout flag to LaunchDarkly',
+    'Add a service that wraps fetch for the invoices API in the frontend',
+    'Add a service to the React app that loads the invoices',
+  ].map((prompt) => injected(project, prompt))
+
+  // Then none suggests the main-code playbook
+  for (const context of contexts) assert.doesNotMatch(context, /kotlin-spring:backend-dev/)
+})
+
+test('a migration-plus-test prompt in a kotlin-spring project keeps core:tdd within the reminder cap', () => {
+  // Given a project with a kotlin-spring root
+  const project = fixtureProject(configOf(`{ stacks: { 'kotlin-spring': { roots: ['acme-api'] } } }`), ['acme-api'])
+
+  // When a prompt names a migration, a Spring endpoint and its tests
+  const context = injected(project, 'Write a Flyway migration for the Acme refunds table, the Spring endpoint and its backend tests')
+
+  // Then the testing playbook, core:tdd and the migration playbook fill the three reminders
+  assert.match(context, /^- \/kotlin-spring:backend-testing — /m)
+  assert.match(context, /^- \/core:tdd — /m)
+  assert.match(context, /^- \/kotlin-spring:backend-migrations — /m)
+})
+
+test('the broad main-code rule gives up its reminder to a core skill, never the other way round', () => {
+  // Given a project with a kotlin-spring root
+  const project = fixtureProject(configOf(`{ stacks: { 'kotlin-spring': { roots: ['acme-api'] } } }`), ['acme-api'])
+
+  // When a prompt names a backend test, the Spring Boot endpoint it covers and a handoff, four skills for three reminders
+  const context = injected(project, 'Add a MockMvc test for the Spring Boot invoice endpoint, then write a handoff for the next session')
+
+  // Then the testing playbook, core:tdd and core:handoff keep their places and the broad main-code playbook is left out
+  for (const skill of ['kotlin-spring:backend-testing', 'core:tdd', 'core:handoff']) assert.match(context, new RegExp(`^- /${skill} — `, 'm'))
+  assert.doesNotMatch(context, /kotlin-spring:backend-dev/)
+})
+
+test('a frontend copy prompt in a kotlin-spring project suggests no backend playbook', () => {
+  // Given a project with a kotlin-spring root
+  const project = fixtureProject(configOf(`{ stacks: { 'kotlin-spring': { roots: ['acme-api'] } } }`), ['acme-api'])
+
+  // When prompts ask for a wording change on a page and for a page to call an endpoint
+  const contexts = ['Change the Acme invoice page heading to say Invoices due', 'Call the invoices endpoint from the Acme React page'].map((prompt) => injected(project, prompt))
+
+  // Then nothing from the kotlin-spring pack is suggested
+  for (const context of contexts) assert.doesNotMatch(context, /kotlin-spring:/)
 })
 
 test('core’s own rules apply in any configured project: a planning prompt is sent to grill-with-docs, not plan mode', () => {
