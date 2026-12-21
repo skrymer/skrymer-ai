@@ -294,6 +294,18 @@ test('a migration-plus-test prompt in a kotlin-spring project keeps core:tdd wit
   assert.match(context, /^- \/kotlin-spring:backend-migrations — /m)
 })
 
+test('the broad main-code rule gives up its reminder to a core skill, never the other way round', () => {
+  // Given a project with a kotlin-spring root
+  const project = fixtureProject(configOf(`{ stacks: { 'kotlin-spring': { roots: ['acme-api'] } } }`), ['acme-api'])
+
+  // When a prompt names a backend test, the Spring Boot endpoint it covers and a handoff, four skills for three reminders
+  const context = injected(project, 'Add a MockMvc test for the Spring Boot invoice endpoint, then write a handoff for the next session')
+
+  // Then the testing playbook, core:tdd and core:handoff keep their places and the broad main-code playbook is left out
+  for (const skill of ['kotlin-spring:backend-testing', 'core:tdd', 'core:handoff']) assert.match(context, new RegExp(`^- /${skill} — `, 'm'))
+  assert.doesNotMatch(context, /kotlin-spring:backend-dev/)
+})
+
 test('a frontend copy prompt in a kotlin-spring project suggests no backend playbook', () => {
   // Given a project with a kotlin-spring root
   const project = fixtureProject(configOf(`{ stacks: { 'kotlin-spring': { roots: ['acme-api'] } } }`), ['acme-api'])
