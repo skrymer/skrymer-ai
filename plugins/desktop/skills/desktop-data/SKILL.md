@@ -8,7 +8,7 @@ description: The data rules for a desktop app the desktop pack scaffolded (front
 The rules for a desktop app's data, in a project the desktop pack scaffolded: which database it
 runs, the embedded PostgreSQL the backend runs itself, and backup and restore. The shell's own
 rules are `desktop:desktop-dev`'s, and the backend's code follows `kotlin-spring:backend-dev`. Read
-the project's ADRs first. Build test-first (`core:tdd`) and hand off to `feature-sign-off`.
+the project's ADRs first. Build test-first (`core:tdd`) and hand off to `core:feature-sign-off`.
 
 ## The database: SQLite or embedded PostgreSQL
 

@@ -456,13 +456,36 @@ test('the shell playbook gives way under the cap to the data and e2e skills a de
   // Given a desktop app's project
   const project = desktopProject()
 
-  // When a prompt names Electron, a backup and an e2e test at once
-  const context = injected(project, 'Back up the Acme Electron app’s notes every night, and prove it with an e2e test')
+  // When a prompt names Electron, a backup and an e2e test of a menu at once
+  const context = injected(project, 'Back up the Acme Electron app’s notes every night from the File menu, and prove it with an e2e test')
 
   // Then the narrower data and e2e skills are suggested, and the broad shell playbook is what the cap drops
   assert.match(context, /^- \/desktop:desktop-data — /m)
   assert.match(context, /^- \/desktop:desktop-e2e — /m)
   assert.doesNotMatch(context, /^- \/desktop:desktop-dev — /m)
+})
+
+test('an Electron bump that breaks an e2e test keeps the shell playbook within the cap', () => {
+  // Given a desktop app's project
+  const project = desktopProject()
+
+  // When a prompt bumps Electron and fixes the e2e test it broke
+  const context = injected(project, 'Bump electron to 39 and fix the failing e2e test')
+
+  // Then the shell playbook is suggested, and the desktop e2e skill, which a bare e2e doesn't ask for, isn't
+  assert.match(context, /^- \/desktop:desktop-dev — /m)
+  assert.doesNotMatch(context, /^- \/desktop:desktop-e2e — /m)
+})
+
+test('a prompt adding a Playwright MCP server to Claude Code suggests none of the desktop skills', () => {
+  // Given a desktop app's project
+  const project = desktopProject()
+
+  // When a prompt sets up an MCP server for Claude Code itself
+  const context = injected(project, 'Add the playwright MCP server to my Claude Code setup')
+
+  // Then neither the local API skill nor the desktop e2e skill is suggested
+  assert.doesNotMatch(context, /\/desktop:/)
 })
 
 test('a date-format prompt in a desktop project suggests none of the desktop skills', () => {

@@ -1115,25 +1115,42 @@ test('the eval copies\' check refuses a shell named for another app, and a file 
 })
 
 /** The skills the fragment's file rules require for [path] under a desktop root at desktop/, anchored there as the config anchors them. */
-const skillsFor = (path) => [...new Set(imported.skills.files.filter((rule) => new RegExp(`^desktop/(?:${rule.path.source})`).test(`desktop/${path}`)).flatMap((rule) => rule.skills))].sort()
+const skillsFor = (path) => [...new Set(imported.skills.files.filter((rule) => !rule.beside && new RegExp(`^desktop/(?:${rule.path.source})`).test(`desktop/${path}`)).flatMap((rule) => rule.skills))].sort()
+
+/** The skills the fragment's rules beside the kotlin-spring stack require for [path] under its root, the scaffold's backend/ beside desktop/. */
+const backendSkillsFor = (path) =>
+  [...new Set(imported.skills.files.filter((rule) => rule.beside?.pack === 'kotlin-spring' && rule.beside.root === '../backend' && new RegExp(`^backend/(?:${rule.path.source})`).test(`backend/${path}`)).flatMap((rule) => rule.skills))].sort()
 
 /** Whether a prompt rule asking for [skill] fires on [words]. */
 const asks = (skill, words) => imported.skills.prompts.some((rule) => rule.skills.includes(skill) && rule.pattern.test(words))
 
 test('a shell file requires only the desktop skills whose rules govern it', () => {
-  // Given the shell's files: plain main-process and preload code, a packaging script, an e2e test and its fixtures, and the files the local API's and the data's rules govern
+  // Given the shell's files: plain main-process code, a packaging script, an e2e spec and its fixtures, and the files the local API's and the data's rules govern
+  const dev = 'desktop:desktop-dev'
+  const api = 'desktop:desktop-local-api'
+  const data = 'desktop:desktop-data'
+  const e2e = 'desktop:desktop-e2e'
   const files = {
-    'src/main/windows.ts': ['desktop:desktop-dev'],
-    'src/preload/desktop.ts': ['desktop:desktop-dev'],
-    'e2e/notes.spec.ts': ['desktop:desktop-e2e'],
-    'e2e/support/app.ts': ['desktop:desktop-e2e'],
-    'scripts/runtime.ts': ['desktop:desktop-dev'],
-    'src/main/apikey.ts': ['desktop:desktop-dev', 'desktop:desktop-local-api'],
-    'src/main/protocol.test.ts': ['desktop:desktop-dev', 'desktop:desktop-local-api'],
-    'src/preload/apikey-page.ts': ['desktop:desktop-dev', 'desktop:desktop-local-api'],
-    'e2e/support/mcp.ts': ['desktop:desktop-e2e', 'desktop:desktop-local-api'],
-    'src/main/backup.ts': ['desktop:desktop-data', 'desktop:desktop-dev'],
-    'src/main/backend.ts': ['desktop:desktop-data', 'desktop:desktop-dev', 'desktop:desktop-local-api'],
+    'src/main/windows.ts': [dev],
+    'src/main/log.ts': [dev],
+    'scripts/runtime.ts': [dev],
+    'e2e/notes.spec.ts': ['core:tdd', e2e],
+    'e2e/support/app.ts': [e2e],
+    'src/main/apikey.ts': [dev, api],
+    'src/main/token.test.ts': [dev, api],
+    'src/preload/apikey-page.ts': [dev, api],
+    'e2e/support/mcp.ts': [e2e, api],
+    'src/main/backup.ts': [data, dev],
+    'src/main/settings.ts': [data, dev],
+    'scripts/bundle.ts': [data, dev],
+    'scripts/e2e.ts': [data, dev],
+    'src/main/index.ts': [data, dev, api],
+    'src/main/menu.ts': [data, dev, api],
+    'src/main/protocol.test.ts': [data, dev, api],
+    'src/main/backend.ts': [data, dev, api],
+    'src/preload/desktop.ts': [data, dev, api],
+    'src/preload/index.ts': [data, dev, api],
+    'scripts/startup.ts': [data, dev, api],
   }
 
   // When the rules are read for each
@@ -1145,34 +1162,80 @@ test('a shell file requires only the desktop skills whose rules govern it', () =
   assert.deepEqual(skillsFor('README.md'), [])
 })
 
-test('a prompt about the local API asks for desktop-local-api, and one about a native dialog does not', () => {
-  // Given prompts about a script calling the app, an MCP tool, a refused test and the shell's token, and one about a dialog
+test('the backend beside the shell requires the local API’s skill for its guards and tools, and the data’s for its database and backups', () => {
+  // Given the scaffold's backend files: the guards, an MCP tool and its test, the database, backup and restore, the restore test's migration, and a plain feature
+  const api = 'desktop:desktop-local-api'
+  const data = 'desktop:desktop-data'
+  const pkg = 'src/main/kotlin/com/initech/desk'
+  const tests = 'src/test/kotlin/com/initech/desk'
+  const files = {
+    [`${pkg}/localapi/LocalApiSecurity.kt`]: [api],
+    [`${pkg}/localapi/McpTransport.kt`]: [api],
+    [`${tests}/localapi/LocalCaller.kt`]: [api],
+    [`${pkg}/greeting/api/GreetingTools.kt`]: [api],
+    [`${tests}/greeting/api/GreetingToolsTest.kt`]: [api],
+    [`${pkg}/database/EmbeddedPostgres.kt`]: [data],
+    [`${pkg}/backup/Backups.kt`]: [data],
+    [`${tests}/backup/BackupRestoreTest.kt`]: [data],
+    [`${pkg}/SqliteDataDirectory.kt`]: [data],
+    'src/test/resources/backup-test/migration/V9999__backup_test.sql': [data],
+    [`${pkg}/greeting/api/GreetingController.kt`]: [],
+    [`${pkg}/orders/domain/Order.kt`]: [],
+    'build.gradle.kts': [],
+  }
+
+  // When the rules beside the backend are read for each
+  const required = Object.fromEntries(Object.keys(files).map((path) => [path, backendSkillsFor(path)]))
+
+  // Then each requires exactly its skills, and the plain feature, the controller and the build none
+  assert.deepEqual(required, files)
+})
+
+test('a prompt about the local API asks for desktop-local-api, and one about a dialog, an issue number, design tokens or a Claude Code MCP server does not', () => {
+  // Given prompts about a script or CLI calling the backend, an MCP tool, refused requests and the shell's token, and near misses
   // When the prompt rules are matched
   // Then only the local API's fire
   assert.ok(asks('desktop:desktop-local-api', 'let a script call the API with an API key'))
+  assert.ok(asks('desktop:desktop-local-api', 'Let a cron script on the same PC call the backend endpoint'))
+  assert.ok(asks('desktop:desktop-local-api', 'Add an endpoint a CLI can call'))
+  assert.ok(asks('desktop:desktop-local-api', 'The support team wants a Python script on the same PC to list the orders. How should the script call the backend?'))
   assert.ok(asks('desktop:desktop-local-api', 'add an MCP tool that lists the orders'))
   assert.ok(asks('desktop:desktop-local-api', 'my controller test gets a 421'))
+  assert.ok(asks('desktop:desktop-local-api', 'OrderControllerTest gets 403 Forbidden'))
+  assert.ok(asks('desktop:desktop-local-api', 'the request returns 401 Unauthorized'))
   assert.ok(asks('desktop:desktop-local-api', 'should Vite add the shell token?'))
   assert.ok(!asks('desktop:desktop-local-api', 'add a native dialog to choose the export folder'))
+  assert.ok(!asks('desktop:desktop-local-api', 'Pick up issue #421'))
+  assert.ok(!asks('desktop:desktop-local-api', 'Implement issue 421: add a tray icon with a Quit item'))
+  assert.ok(!asks('desktop:desktop-local-api', 'Add the spacing UI tokens to the theme for the notes page'))
+  assert.ok(!asks('desktop:desktop-local-api', 'Add the playwright MCP server to my Claude Code setup'))
+  assert.ok(!asks('desktop:desktop-local-api', 'Add a script that builds the backend jar'))
 })
 
-test('a prompt about backups or the embedded PostgreSQL asks for desktop-data, and one about restoring a layout does not', () => {
-  // Given prompts about a backup, a restore, pg_dump and the PostgreSQL version, and one using "restore" of no data
+test('a prompt about backups or the embedded PostgreSQL asks for desktop-data, and one about restoring a layout or something coming back up does not', () => {
+  // Given prompts about a backup, a restore, pg_dump and the PostgreSQL version, and ones using "restore" or "back up" of no data
   // When the prompt rules are matched
-  // Then the data ones fire, and the layout one doesn't
+  // Then the data ones fire, and the others don't
   assert.ok(asks('desktop:desktop-data', 'back up the data every night'))
+  assert.ok(asks('desktop:desktop-data', 'Back up the Acme notes before the cleanup job runs'))
+  assert.ok(asks('desktop:desktop-data', 'add a backup to the support endpoint'))
   assert.ok(asks('desktop:desktop-data', 'restore the database from yesterday'))
   assert.ok(asks('desktop:desktop-data', 'run pg_dump before the migration'))
   assert.ok(asks('desktop:desktop-data', 'bump PostgreSQL to 19'))
   assert.ok(!asks('desktop:desktop-data', 'restore the window to its last size'))
+  assert.ok(!asks('desktop:desktop-data', 'Scroll the notes list back up to the top when a filter changes'))
+  assert.ok(!asks('desktop:desktop-data', 'Make sure the backend comes back up after a crash; add an e2e test'))
 })
 
-test('a prompt about an e2e test or seeding one asks for desktop-e2e, and one about seeding the dev database does not', () => {
-  // Given prompts about a Playwright test, an end-to-end flow and a test's seeded rows, and one about the dev seed
+test('a prompt about a desktop e2e test or seeding one asks for desktop-e2e, and a bare e2e, an Electron bump or the dev seed does not', () => {
+  // Given prompts about a Playwright test of a window, a menu flow and a test's seeded rows, and near misses web-e2e or the shell's playbook answers
   // When the prompt rules are matched
-  // Then the test ones fire, and the dev seed doesn't
+  // Then the desktop test ones fire, and the others don't
   assert.ok(asks('desktop:desktop-e2e', 'write a Playwright test of the notes window'))
-  assert.ok(asks('desktop:desktop-e2e', 'prove the export flow end to end'))
+  assert.ok(asks('desktop:desktop-e2e', 'prove the File menu’s export end to end'))
   assert.ok(asks('desktop:desktop-e2e', 'the test needs three notes seeded before the window opens'))
+  assert.ok(!asks('desktop:desktop-e2e', 'prove the export flow end to end'))
+  assert.ok(!asks('desktop:desktop-e2e', 'Bump electron to 39 and fix the failing e2e test'))
+  assert.ok(!asks('desktop:desktop-e2e', 'Add the playwright MCP server to my Claude Code setup'))
   assert.ok(!asks('desktop:desktop-e2e', 'add sample notes to the dev seed'))
 })

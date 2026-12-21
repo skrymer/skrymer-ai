@@ -213,6 +213,7 @@ export async function mergeConfig(projectDir, pluginRoot, project, { missingRoot
   const test = []
   const stacks = []
   const ready = []
+  const besides = []
   for (const [pack, stack] of Object.entries(project.stacks ?? {})) {
     const roots = stack?.roots
     if (!listOf(roots, (root) => typeof root === 'string')) {
@@ -253,8 +254,11 @@ export async function mergeConfig(projectDir, pluginRoot, project, { missingRoot
       // A pack's own commands go through its toolchain; a stack's own run as the project wrote them.
       const chain = toolchain?.at(trimRoot(root), join(projectDir, root), projectDir)
       const ours = (command, own) => (chain && own === undefined && command ? chain.command(command) : command)
-      for (const rule of fragment.skills?.files ?? []) {
-        files.push({ ...rule, path: new RegExp(`^${rootPrefix(root)}(?:${rule.path.source})`) })
+      for (const { beside, ...rule } of fragment.skills?.files ?? []) {
+        // A rule beside another stack gates that stack's root, relative to this one's, as a desktop app's
+        // local API rules gate its backend's guards: only where that stack is, so another backend is left alone.
+        if (beside) besides.push({ pack: beside.pack, root: trimRoot(posix.join(trimRoot(root) || '.', beside.root)), rule })
+        else files.push({ ...rule, path: new RegExp(`^${rootPrefix(root)}(?:${rule.path.source})`) })
       }
       tdd.push(...under(fragment.tdd?.files))
       // What a pack's root-dependent parts read: the root's own files, and its entries, listed when first asked for.
@@ -306,6 +310,9 @@ export async function mergeConfig(projectDir, pluginRoot, project, { missingRoot
       // A pack's readiness checks may read the root, so they are worked out when the preflight first reads them.
       if (readiness.length) ready.push({ pack, root: trimRoot(root), read, entries: readiness, chain })
     }
+  }
+  for (const { pack, root, rule } of besides) {
+    if (stacks.some((stack) => stack.pack === pack && stack.root === root)) files.push({ ...rule, path: new RegExp(`^${rootPrefix(root)}(?:${rule.path.source})`) })
   }
   // A pack whose verify drives the same app another pack's walks in a lesser way supersedes it, as a
   // desktop app's walk in the Electron app supersedes its SPA's in a browser (ADR 0041): one walk, at

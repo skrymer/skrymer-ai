@@ -9,7 +9,7 @@ The rules for the backend's local API in a desktop app the desktop pack scaffold
 every request, how a script or an AI agent calls it, and MCP beside REST. The shell's own rules,
 the renderer's `/api` calls among them, are `desktop:desktop-dev`'s, and the backend's code follows
 `kotlin-spring:backend-dev`. Read the project's ADRs first. Build test-first (`core:tdd`) and hand
-off to `feature-sign-off`.
+off to `core:feature-sign-off`.
 
 ## The local API's guards
 

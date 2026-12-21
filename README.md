@@ -79,7 +79,7 @@ export default defineConfig({
 })
 ```
 
-`'skrymer-ai'` resolves to the plugin when a hook loads the file, so the project installs nothing. Each pack adds its stack's rules under every root it is given. Rule paths are matched against the file's path relative to the project root, and a file needs every skill whose rule it matches. If the config is invalid, the gates let writes through and tell you why.
+`'skrymer-ai'` resolves to the plugin when a hook loads the file, so the project installs nothing. Each pack adds its stack's rules under every root it is given; a pack's rule marked `beside` goes under the root of another stack beside its own instead, as the desktop pack's local API and data rules gate the backend's guards, database and backup ([ADR 0058](docs/adr/0058-a-packs-file-rule-can-gate-the-stack-beside-its-own.md)). Rule paths are matched against the file's path relative to the project root, and a file needs every skill whose rule it matches. If the config is invalid, the gates let writes through and tell you why.
 
 `/core:report` files a problem with skrymer-ai itself, such as a gate that refused a harmless change, as an issue on skrymer-ai: it drafts the issue from the session, scrubs it, shows it to you, and files it only on your yes. Every gate's refusal ends with a line naming the gate and `/core:report`. `report.redact` lists extra terms to take out of such a report, such as a client's brand. The report script already takes out the project's directory, remote, package and Gradle names, stack roots and paths ([ADR 0017](docs/adr/0017-problems-found-in-a-project-go-upstream-as-scrubbed-approved-issues.md)).
 

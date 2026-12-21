@@ -15,13 +15,16 @@ desktop. A desktop app is three roots, each with its own playbook:
 | `desktop/` | The Electron shell: main process, preloads, windows | this skill |
 
 Read the project's ADRs first: the scaffold's design is skrymer-ai ADR 0031, and `desktop/README.md`
-lists the shell's settings. Build test-first (`core:tdd`) and hand off to `feature-sign-off`.
+lists the shell's settings. Build test-first (`core:tdd`) and hand off to `core:feature-sign-off`.
 
 Three sibling skills hold the rest of the desktop rules, each whole: `desktop:desktop-local-api`,
 the backend's local API (Host and Origin checks, tokens, the API key, MCP); `desktop:desktop-data`,
 the database (SQLite or embedded PostgreSQL) and backup and restore; and `desktop:desktop-e2e`, an
-e2e test's app, folders and seeded rows. Load each when its work comes up; the skill gate asks for
-it before a write to a file its rules govern.
+e2e test's app, folders and seeded rows. Load each when its work comes up. The skill gate asks for
+it before a write to the files the scaffold keeps its rules' code in: the shell's tokens, API key
+window, bridge, menu, backup and PostgreSQL scripts, `e2e/`, and the backend's `localapi/`, MCP
+tools (`*Tools.kt`), `database/` and `backup/`. Code of their rules anywhere else, such as a cache
+listening for `DataRestored`, is reached only by loading the skill.
 
 ## The security rules
 

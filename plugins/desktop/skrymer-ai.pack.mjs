@@ -699,19 +699,26 @@ export default {
       },
       {
         id: 'desktop-local-api',
-        pattern: /\bapi[- ]keys?\b|\bmcp\b|\blocalcaller\b|\bpermitall\b|\bcors\b|\b(?:ui|shell(?:'s|’s)?) tokens?\b|\b(?:421|401)\b/i,
+        // HTTP statuses only in an HTTP phrase, so an issue number is no status; MCP only as the backend's tools or endpoint, not a server set up in Claude Code.
+        pattern:
+          /\bapi[- ]keys?\b|\bmcp (?:tools?|endpoints?|transport|sessions?)\b|\/mcp\b|@?mcptool\b|\blocal(?:caller|mcpclient)\b|\bpermitall\b|\bcors\b|\b(?:shell(?:'s|’s)?|bearer) tokens?\b|\b(?:gets?|got|getting|returns?|returned|returning|answers?|answered|responds? with|status(?: code)?|http)\s+(?:an?\s+)?(?:401|403|421)\b|\b(?:401|403|421)\s+(?:unauthorized|forbidden|misdirected)\b|\b(?:scripts?|clis?|cron|command[- ]line tools?)\b[^.?!]*\bcall(?:s|ed|ing)?\b[^.?!]*\b(?:backend|api|endpoints?)\b|\b(?:backend|api|endpoints?)\b[^.?!]*\b(?:scripts?|clis?|cron)\b[^.?!]*\bcall/i,
         skills: ['desktop:desktop-local-api'],
         why: 'every request passes the Host and Origin checks and a token or the API key, and MCP sits beside REST behind the key.',
       },
       {
         id: 'desktop-data',
-        pattern: /\bbackups?\b|\bback(?:s|ed|ing)? up\b|\brestor(?:e|es|ed|ing)\b[^.?!]*\b(?:backups?|data|database)\b|\bpg_(?:dump|restore|ctl|ctlcluster|upgrade)\b|\bpsql\b|\bpostgres(?:ql)?\b|\bsqlite\b|\bdatarestored\b/i,
+        // "Back up" only with what is backed up, so a scrolled list or a backend coming back up is no backup.
+        pattern:
+          /\bbackups?\b|\bback-ups?\b|\bback(?:s|ed|ing)? up (?:(?:the|its|their|our|my|your|all|every|each|this|that)\s+)?(?:[\w’']+\s+){0,3}?(?:data|database|db|cluster|notes|files|app|everything)\b|\brestor(?:e|es|ed|ing)\b[^.?!]*\b(?:backups?|data|database)\b|\bpg_(?:dump|restore|ctl|ctlcluster|upgrade)\b|\bpsql\b|\bpostgres(?:ql)?\b|\bsqlite\b|\bdatarestored\b/i,
         skills: ['desktop:desktop-data'],
         why: 'the data is backed up and restored through the app, and the embedded PostgreSQL is run, tested and upgraded only by the backend.',
       },
       {
         id: 'desktop-e2e',
-        pattern: /\be2e\b|\bend[- ]to[- ]end\b|\bplaywright\b|\bseed(?:s|ed|ing)?\b[^.?!]*\b(?:tests?|specs?)\b|\b(?:tests?|specs?)\b[^.?!]*\bseed(?:s|ed|ing)?\b/i,
+        // web-e2e's rule takes a bare e2e or Playwright; this one wants a window, menu or the desktop in the prompt too, or a seeded test.
+        // Electron alone is no such word: a bump of it is the shell's playbook's work, which keeps its slot.
+        pattern:
+          /\b(?:e2e|end[- ]to[- ]end|playwright)\b[\s\S]*\b(?:desktop|windows?|menus?|tray|dialogs?|splash|packaged)\b|\b(?:desktop|windows?|menus?|tray|dialogs?|splash|packaged)\b[\s\S]*\b(?:e2e|end[- ]to[- ]end|playwright)\b|\bseed(?:s|ed|ing)?\b[^.?!]*\b(?:tests?|specs?)\b|\b(?:tests?|specs?)\b[^.?!]*\bseed(?:s|ed|ing)?\b/i,
         skills: ['desktop:desktop-e2e'],
         why: 'an e2e test takes its app and folders from the fixtures and seeds its rows through the app’s own /api, never IPC, app.evaluate, the key or a data file.',
       },
@@ -730,16 +737,40 @@ export default {
         why: 'An e2e test takes its app and folders from the fixtures and its rows from seed, through the app’s own /api.',
       },
       {
+        id: 'desktop-e2e-spec',
+        path: /e2e\/.+\.spec\.[cm]?[jt]s$/,
+        skills: ['core:tdd'],
+        why: 'An e2e spec is written one red-green cycle at a time.',
+      },
+      {
         id: 'desktop-local-api-shell',
-        path: /src\/main\/(?:apikey|backend|protocol|token)(?:\.test)?\.ts$|src\/preload\/(?:api-key|apikey-page)(?:\.test)?\.ts$|e2e\/support\/mcp\.ts$/,
+        // Each shell file that mints, sends or forwards a token, opens the API key window or bridges the SPA.
+        path: /src\/main\/(?:apikey|backend|index|menu|protocol|token)(?:\.test)?\.ts$|src\/preload\/(?:api-key|apikey-page|desktop|index)(?:\.test)?\.ts$|scripts\/startup(?:\.test)?\.ts$|e2e\/support\/mcp\.ts$/,
         skills: ['desktop:desktop-local-api'],
-        why: 'The shell’s side of the local API, its tokens, the API key window and the forwarded /api calls, keeps to its guards.',
+        why: 'The shell’s side of the local API, its tokens, the API key window, the forwarded /api calls and the bridge keep to its guards.',
+      },
+      {
+        id: 'desktop-local-api-backend',
+        // The backend beside the shell, as the scaffold lays it out: its guards, its MCP tools and their tests.
+        path: /src\/(?:main|test)\/kotlin\/(?:.+\/)?(?:localapi\/|[^/]+Tools(?:Test)?\.kt$)/,
+        skills: ['desktop:desktop-local-api'],
+        why: 'The backend’s guards, its API key and its MCP tools keep to the local API’s rules.',
+        beside: { pack: 'kotlin-spring', root: '../backend' },
       },
       {
         id: 'desktop-data-shell',
-        path: /src\/main\/(?:backend|backup)(?:\.test)?\.ts$/,
+        // Each shell file that backs up, restores, stops the backend, explains a database failure or ships PostgreSQL.
+        path: /src\/main\/(?:backend|backup|index|menu|protocol|settings)(?:\.test)?\.ts$|src\/preload\/(?:desktop|index)(?:\.test)?\.ts$|scripts\/(?:after-pack|build-all|bundle|e2e|startup)(?:\.test)?\.ts$/,
         skills: ['desktop:desktop-data'],
-        why: 'Backup and restore, stopping the backend and its database failures keep to the data rules.',
+        why: 'Backup and restore, stopping the backend, its database failures and the PostgreSQL it ships keep to the data rules.',
+      },
+      {
+        id: 'desktop-data-backend',
+        // The backend beside the shell, as the scaffold lays it out: its database, backup and restore, and their tests.
+        path: /src\/(?:main|test)\/kotlin\/(?:.+\/)?(?:backup\/|database\/|SqliteDataDirectory\.kt$)|src\/test\/resources\/backup-test\//,
+        skills: ['desktop:desktop-data'],
+        why: 'The backend’s database, its backup and restore and their tests keep to the data rules.',
+        beside: { pack: 'kotlin-spring', root: '../backend' },
       },
     ],
   },

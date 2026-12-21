@@ -9,7 +9,7 @@ The rules for a Playwright test in `desktop/e2e/` of a desktop app the desktop p
 which drives the packaged app through Playwright's `_electron`: where its app, its folders and its
 rows come from. The shell's own rules, how `pnpm test:e2e` runs them among them, are
 `desktop:desktop-dev`'s. Read the project's ADRs first. Build test-first (`core:tdd`) and hand off
-to `feature-sign-off`.
+to `core:feature-sign-off`.
 
 ## The app, its folders and its data
 
