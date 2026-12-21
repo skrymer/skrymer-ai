@@ -310,6 +310,14 @@ export default {
         skills: ['react:component-testing', 'core:tdd'],
         why: 'a component test queries and drives the UI the way a user does, one red-green cycle at a time.',
       },
+      {
+        id: 'react-source',
+        // A playbook rule matches most prompts of the stack, so it fills the reminder cap last.
+        broad: true,
+        pattern: /\b(?:react|frontend|ui)\s+(?:components?|hooks?|apps?|pages?|screens?|forms?|features?|views?)\b|\.tsx\b|\btanstack\b|\btailwind\b|\bshadcn\b|\buse[A-Z]\w*\b|\b(?:hooks?|screens?|pages?)\b.*\b(?:form|fetch\w*|button|filter|list|render\w*)\b/i,
+        skills: ['react:frontend-dev'],
+        why: 'components, hooks and utils follow the playbook’s architecture, styling and data-fetching rules.',
+      },
     ],
     files: [
       {
