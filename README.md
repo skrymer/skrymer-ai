@@ -252,7 +252,7 @@ sudo apparmor_parser -r scripts/evals/apparmor-profile
 
 `npm test` checks that every skill has its cases: one tagged `[behaviour, <skill>]` in its plugin's `evals/`, and one tagged `[trigger, <skill>]` when the model can invoke it. The few skills still without them are listed in `scripts/eval-coverage.test.mjs`, and that list can only shrink.
 
-The judging agents are calibrated the same way ([ADR 0050](docs/adr/0050-the-judging-agents-are-calibrated-on-seeded-defects-and-clean-changes-with-catch-and-clean-pass-rates-apart.md)). The acceptance ledger, the verdict auditor and the adversary each have a suite of cases tagged `[calibration, <judge>, seeded|clean, <defect>]`: a small repo with an issue and a branch, either seeded with one known defect or clean, and the judge's brief rendered by `brief.mjs`. The **catch rate** is the seeded runs where the judge flagged the defect, and the **clean-pass rate** the clean runs it passed, reported apart, since a judge that flags nothing passes every clean case. A run whose conductor never reached the judge, or never saved its report, counts in neither rate. The ledger's verdicts are read from its table by regex, and the adversary's from the last SHOULD MERGE or SHOULD NOT MERGE its report states. An Opus grader reads only what has no fixed form. Two more ledger cases run the boundary case with the ledger's text whole and with its boundary rule stripped. The stripped arm catching less shows the suite can fail. So far the gap is one run in ten, within chance: Sonnet mostly reads the boundary without the rule (ADR 0050).
+The judging agents are calibrated the same way ([ADR 0050](docs/adr/0050-the-judging-agents-are-calibrated-on-seeded-defects-and-clean-changes-with-catch-and-clean-pass-rates-apart.md)). The acceptance ledger, the verdict auditor and the adversary each have a suite of cases tagged `[calibration, <judge>, seeded|clean, <defect>]`: a small repo with an issue and a branch, either seeded with one known defect or clean, and the judge's brief rendered by `brief.mjs`. The **catch rate** is the seeded runs where the judge flagged the defect, and the **clean-pass rate** the clean runs it passed, reported apart, since a judge that flags nothing passes every clean case. A run whose conductor never reached the judge, or never saved its report, counts in neither rate. The ledger's verdicts are read from its table by regex, and the adversary's from the last SHOULD MERGE or SHOULD NOT MERGE its report states. An Opus grader reads only what has no fixed form. Two more ledger cases run the boundary case with the ledger's text whole and with its boundary rule stripped. The stripped arm catching less shows the suite can fail. The gap has been one to three runs in ten: Sonnet mostly reads the boundary without the rule (ADR 0050).
 
 After changing a judge's agent definition, its brief template, the shared brief opening, `brief.mjs` or a module it imports, the models `scripts/evals/run.sh` names, or the judge's cases, rerun its suite and record the result:
 
@@ -266,11 +266,11 @@ node scripts/evals/calibration.mjs --record plugins/core/evals/results/<run>/agg
 <!-- calibration:start -->
 | judge | catch rate | clean-pass rate | invalid runs | cost per suite run | recorded | fingerprint |
 |---|---|---|---|---|---|---|
-| acceptance-ledger | 12/12 (100%) | 6/6 (100%) | 0 | $6.25 | 2026-12-20 | 5ec9457af42b |
-| verdict-auditor | 12/12 (100%) | 2/6 (33%) | 0 | $3.02 | 2026-12-20 | fba36e3c603d |
-| adversary | 12/12 (100%) | 6/6 (100%) | 0 | $2.73 | 2026-12-20 | 7bdd25da1829 |
+| acceptance-ledger | 9/12 (75%) | 6/6 (100%) | 0 | $6.33 | 2026-12-21 | 04acfa69cf3c |
+| verdict-auditor | 12/12 (100%) | 3/6 (50%) | 0 | $2.87 | 2026-12-21 | 0075120c736a |
+| adversary | 12/12 (100%) | 6/6 (100%) | 0 | $2.91 | 2026-12-21 | 20943ffef96c |
 
-Boundary ablation (2026-12-20): the ledger caught the boundary case in 10/10 (100%) runs with its text whole, and 9/10 (90%) with its boundary rule stripped: a drop, so the suite can fail.
+Boundary ablation (2026-12-21): the ledger caught the boundary case in 10/10 (100%) runs with its text whole, and 7/10 (70%) with its boundary rule stripped: a drop, so the suite can fail.
 <!-- calibration:end -->
 
 A diagram is checked by rendering it, not by GitHub parsing it. `npm run check` renders every Mermaid block in this README through `plugins/core/scripts/mermaid-check.mjs`, which runs mermaid-cli at a pinned version through `npx`, and so needs a Chromium for Puppeteer. If Puppeteer can't start its own, set `SKRYMER_AI_PUPPETEER_CONFIG` to a Puppeteer config file that points at a local one, such as `{"executablePath": "<path to chrome>"}`. CI writes one that turns Chromium's sandbox off, since Ubuntu's runners restrict the user namespaces it needs.
