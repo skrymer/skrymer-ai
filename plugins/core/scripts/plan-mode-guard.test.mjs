@@ -27,26 +27,29 @@ function refusal(entries) {
 }
 
 test('plan mode is refused during a grill, its answers included', () => {
-  // Given a grill the user typed and answered, and an architecture grill the agent loaded
+  // Given a grill the user typed and answered, an architecture grill the agent loaded, one named bare, and one in which a built-in skill was loaded
   const grills = [
     [slash('core:grill-with-docs'), typed('orders are placed by a customer')],
     [typed('settle the architecture'), call('Skill', { skill: 'core:architecture' }, 's')],
+    [call('Skill', { skill: 'grill-with-docs' }, 's'), typed("don't use plan mode")],
+    [slash('core:grill-with-docs'), call('Skill', { skill: 'dataviz' }, 's')],
   ]
 
   // When plan mode is entered in each
   const reasons = grills.map(refusal)
 
-  // Then both are refused, saying why and how to go on
+  // Then each is refused, saying why and how to go on
   assert.match(reasons[0], /^core:grill-with-docs is running, and plan mode blocks the writes to CONTEXT\.md and the ADRs it exists to make\. Go on with it in the conversation\. If it is over, or the user wants plan mode, enter plan mode again: it goes through\./)
   assert.match(reasons[1], /^core:architecture is running, /)
+  for (const reason of reasons.slice(2)) assert.match(reason, /^core:grill-with-docs is running, /)
 })
 
-test('plan mode goes through without a grill, after another skill, when the user asks for it, and when entered again', () => {
-  // Given a session with no grill, one that moved on to another skill, one whose user asked for plan mode, and one refused once already
+test('plan mode goes through without a grill, after another skill, another plugin’s own architecture skill included, and when entered again', () => {
+  // Given a session with no grill, one that moved on to another skill, one running another plugin's skill of the same name, and one refused once already
   const sessions = [
     [typed('add a discount')],
     [slash('core:grill-with-docs'), call('Skill', { skill: 'core:to-epic' }, 's')],
-    [slash('core:grill-with-docs'), typed('use plan mode for the next part')],
+    [slash('acme:architecture')],
     [slash('core:grill-with-docs'), call('EnterPlanMode', {}, 'earlier')],
   ]
 

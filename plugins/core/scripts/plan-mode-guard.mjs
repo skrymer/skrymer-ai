@@ -3,30 +3,38 @@
  * PreToolUse hook (EnterPlanMode): refuses plan mode while a grill (`core:grill-with-docs`,
  * `core:architecture`) is the session's current skill, since plan mode blocks the glossary and ADR
  * writes the grill exists to make. A grill is a conversation, so the prompts after it don't tell
- * when it ended: a prompt asking for plan mode lets it through, and so does entering it again, so a
- * grill that is over costs one refusal.
+ * when it ended. It is refused once, then: entering plan mode again goes through, so a grill that is
+ * over, or a user who wants plan mode, costs one refusal.
  *
  * Fails open on any error: a gate that cannot read its input never blocks.
  */
 
 import { readFileSync } from 'node:fs'
 import { denyAs } from './config.mjs'
+import { asCore } from './sign-off-phases.mjs'
 import { readEntries, skillCheck, toolUses, typedPrompt } from './transcript-entries.mjs'
 
 const GRILLS = ['core:grill-with-docs', 'core:architecture']
-const ASKS = /\bplan(?:ning)?[\s-]mode\b/i
 
-/** The grill current in the session's [entries], or null: none, one another skill followed, one the user asked for plan mode in, or one plan mode was already refused in, but for the [call] being judged. */
+/** [name] as the grill it is, whether named with core's namespace or bare, or null. */
+const grillOf = (name) => (GRILLS.includes(asCore(name)) && [asCore(name), asCore(name).slice('core:'.length)].includes(name) ? asCore(name) : null)
+
+/**
+ * The grill current in the session's [entries], or null: none, one that another plugin or user skill
+ * followed, or one plan mode was already refused in, but for the [call] being judged.
+ */
 function currentGrill(entries, isSkill, call) {
   let grill = null
+  const start = (name) => {
+    if (grillOf(name) || isSkill(name)) grill = grillOf(name)
+  }
   for (const entry of entries) {
-    const prompt = typedPrompt(entry, isSkill)
+    const typed = typedPrompt(entry, (name) => grillOf(name) !== null || isSkill(name))?.skill
+    if (typed) start(typed)
     for (const block of toolUses(entry)) {
-      if (block.name === 'Skill' && typeof block.input?.skill === 'string') grill = GRILLS.find((name) => name === block.input.skill) ?? null
+      if (block.name === 'Skill' && typeof block.input?.skill === 'string') start(block.input.skill)
       else if (block.name === 'EnterPlanMode' && block.id !== call) grill = null
     }
-    if (prompt?.skill) grill = GRILLS.find((name) => name === prompt.skill) ?? null
-    else if (prompt && ASKS.test(prompt.text)) grill = null
   }
   return grill
 }

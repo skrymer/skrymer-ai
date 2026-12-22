@@ -40,20 +40,48 @@ function refusal(entries, command, { dir = gitProject({ 'a.txt': 'a\n' }), cwd =
 }
 
 test('a push while the sign-off runs and its close is not loaded is refused, however it is written', () => {
-  // Given a sign-off with only its judging loaded, and pushes written plainly, after a commit, with options, from another folder and from a worktree
+  // Given a sign-off with only its judging loaded, and pushes written plainly, after a commit, behind other words, from other folders of the repo, and from ones only the shell knows
   const dir = gitProject({ 'web/a.txt': 'a\n' })
   const worktree = join(tempDir('push-guard-worktree-'), 'w')
   git(dir, 'worktree', 'add', '-q', worktree)
-  const commands = ['git push', 'git commit -qm "Fix it" && git push -u origin HEAD', 'GIT_TRACE=1 git -c push.default=current push', `cd ${join(dir, 'web')} && git push`, `git -C "${worktree}" push`]
+  const commands = [
+    'git push',
+    'git commit -qm "Fix it" && git push -u origin HEAD',
+    'git commit -m "Fix\n\nBody" && git push',
+    `git commit -m "$(cat <<'EOF'\nFix the "total"\n\nIt's right now.\nEOF\n)" && git push`,
+    'GIT_TRACE=1 git -c push.default=current push',
+    'GIT_SSH_COMMAND="ssh -i k" git push',
+    'timeout 60 git push',
+    'if ! git push; then echo failed; fi',
+    '/usr/bin/git push',
+    'bash -c "git push"',
+    'git \\\n  push',
+    `cd ${join(dir, 'web')} 2>/dev/null && git push`,
+    '(cd /tmp && ls); git push',
+    `git -C "${worktree}" push`,
+    'cd "$(git rev-parse --show-toplevel)" && git push',
+    'git -C "$CLAUDE_PROJECT_DIR" push',
+  ]
 
   // When each is judged
   const reasons = commands.map((command) => refusal(SIGNING, command, { dir }))
 
   // Then every one is refused, saying why, what to do and how a work-in-progress push goes through
-  for (const [i, reason] of reasons.entries()) assert.match(reason ?? '', /^A sign-off is running and its close has not begun, .* load core:sign-off-close .* For a work-in-progress push, ask the user: /, commands[i])
+  for (const [i, reason] of reasons.entries()) assert.match(reason ?? '', /^A sign-off is running and its close is not loaded, .* load core:sign-off-close .* Only when the user asked for a work-in-progress push, say so in the command: WIP_PUSH=1 git push\./, commands[i])
 })
 
-test('a push goes through with no sign-off running, or once the close has begun', () => {
+test('a push the command says is the user’s work in progress goes through, that one alone', () => {
+  // Given a running sign-off, a marked push, one after a commit, and a marked push followed by a plain one
+  const commands = ['WIP_PUSH=1 git push', 'git commit -qm "WIP" && WIP_PUSH=1 git push -u origin HEAD', 'WIP_PUSH=1 git push; git push origin main']
+
+  // When each is judged
+  const reasons = commands.map((command) => refusal(SIGNING, command))
+
+  // Then only the plain one is refused
+  assert.deepEqual(reasons.map((reason) => reason === null), [true, true, false])
+})
+
+test('a push goes through with no sign-off running, or once the close is loaded', () => {
   // Given a session with none, one whose close is loaded, one that finished with its report, and one whose check failed and was left for rework
   const sessions = [
     [typed('fix the cart')],
@@ -69,24 +97,38 @@ test('a push goes through with no sign-off running, or once the close has begun'
   assert.deepEqual(reasons, [null, null, null, null])
 })
 
-test('a push the user asked for since the sign-off began goes through, and one asked for before it, or told to wait, does not', () => {
-  // Given a sign-off whose user asked for a push midway, one started by a prompt asking for its push, and one told not to push yet
-  const midway = [...SIGNING, typed('push what you have, I want to see it on the PR')]
-  const before = [typed('sign this off and push it'), ...skill('core:feature-sign-off')]
-  const wait = [...SIGNING, typed("fix the nit too, but don't push yet")]
+test('a push is refused in a sign-off taken up in a new session, after a report, and when the close failed to load', () => {
+  // Given a session that starts at the judging, one that filed a report midway, and one whose close call errored
+  const sessions = [
+    [typed('go on with the sign-off from the handoff'), ...skill('core:sign-off-judging')],
+    [...SIGNING, slash('core:report')],
+    [...SIGNING, ...tool('Skill', { skill: 'core:sign-off-close' }, true)],
+  ]
 
   // When a push is judged in each
-  const reasons = [midway, before, wait].map((entries) => refusal(entries, 'git push'))
+  const reasons = sessions.map((entries) => refusal(entries, 'git push'))
 
-  // Then only the first goes through
-  assert.deepEqual(reasons.map((reason) => reason === null), [true, false, false])
+  // Then each is refused
+  assert.deepEqual(reasons.map((reason) => reason === null), [false, false, false])
 })
 
 test('a command that pushes nothing of this repo passes while the sign-off runs', () => {
-  // Given a running sign-off, and a commit, a dry run, a stash, text naming a push, and a push of another repo
+  // Given a running sign-off, and commits whose messages name a push, a dry run, a stash, text, and pushes of another repo
   const dir = gitProject({ 'a.txt': 'a\n' })
   const other = gitProject({ 'b.txt': 'b\n' })
-  const commands = ['git commit -qm "Before the git push"', 'git push --dry-run', 'git push -n origin HEAD', 'git stash push -m wip', "echo 'git push'", `git -C ${other} push`, `cd ${other} && git push`]
+  const commands = [
+    'git commit -qm "Before the git push"',
+    'git commit -m "Fix\n\ngit push is now refused"',
+    "git commit -F - <<'EOF'\nFix\n\ngit push is now refused\nEOF",
+    'git push --dry-run',
+    'git push -n origin HEAD',
+    'git stash push -m wip',
+    'git log --oneline push-guard',
+    "echo 'git push'",
+    `git -C ${other} push`,
+    `git -c push.default=current -C ${other} push`,
+    `cd ${other} 2>/dev/null && git push`,
+  ]
 
   // When each is judged
   const reasons = commands.map((command) => refusal(SIGNING, command, { dir }))
