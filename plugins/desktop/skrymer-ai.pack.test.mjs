@@ -12,7 +12,7 @@ import { tempDir } from '../core/scripts/temp-dir.mjs'
 import { creators, plan, readAnswers } from '../core/scripts/new.mjs'
 import { PNPM_MAJOR as CORE_PNPM_MAJOR } from '../core/scripts/toolchains.mjs'
 import { OPENAPI_DOCUMENT } from '../kotlin-spring/skrymer-ai.pack.mjs'
-import imported, { BACKEND_DOCUMENT, DEV_SHELL_TOKEN, DEV_UI_TOKEN, GET_NONCE, PNPM_MAJOR, PORTS, freePortFor, packageJson, portFor, portFree, portModule, portProblem } from './skrymer-ai.pack.mjs'
+import imported, { BACKEND_DOCUMENT, DEV_SHELL_TOKEN, DEV_UI_TOKEN, GET_NONCE, PNPM_MAJOR, PORTS, PRESETS, freePortFor, packageJson, portFor, portFree, portModule, portProblem, withSpaRules, withSpaRulesFormatIgnored } from './skrymer-ai.pack.mjs'
 import reactPack from '../react/skrymer-ai.pack.mjs'
 import { withPart } from '../core/scripts/parts.mjs'
 
@@ -620,6 +620,23 @@ function desktopDrift(files) {
   return { hand, checked, reported: hand.every((step) => checked.includes(`- ${step}`)) }
 }
 
+/** What setup plans for the lint presets of a desktop app of [files]: the copies it writes, by path, and its steps by hand on the presets, their configs and the Prettier ignores. */
+function presetPlan(files) {
+  const repo = tempDir('desktop-presets-')
+  for (const [path, content] of Object.entries(files)) {
+    mkdirSync(dirname(join(repo, path)), { recursive: true })
+    writeFileSync(join(repo, path), content)
+  }
+  const planned = spawnSync('node', [join(import.meta.dirname, '..', 'core', 'scripts', 'setup.mjs'), 'plan', '--json'], { cwd: repo, encoding: 'utf8' })
+  assert.equal(planned.status, 0, planned.stderr)
+  const { hand, changes: writes } = JSON.parse(planned.stdout)
+  const isPreset = (path) => /^(?:desktop|frontend)\/eslint\/(?:shell|desktop)-rules\.mjs$/.test(path)
+  return {
+    copies: Object.fromEntries(writes.filter(({ path }) => isPreset(path)).map(({ path, after }) => [path, after])),
+    hand: hand.filter(({ path, todo }) => isPreset(path) || (/^(?:desktop|frontend)\/(?:eslint\.config\.js|\.prettierignore)$/.test(path) && /(?:shell|desktop)-rules/.test(todo))),
+  }
+}
+
 /** The installed desktop pack's create/ folder, which setup's step names by its absolute path. */
 const CREATE = fileURLToPath(new URL('./create/', import.meta.url))
 
@@ -835,6 +852,63 @@ test('a desktop app\'s frontend is built to hand the page\'s style nonce to get-
   // Then they ask for the style nonce, and the step by hand names the get-nonce the react pack installs
   assert.equal(answers.styleNonce, true)
   assert.equal(GET_NONCE, `get-nonce@${reactPack.create.pins.npm['get-nonce']}`)
+})
+
+test('the wizard spreads the SPA preset last in the frontend\'s ESLint config, once, and keeps its copy out of Prettier', () => {
+  // Given the ESLint config the react pack leaves in the frontend, and the plan's steps for it
+  const steps = planned(desktop()).filter(({ root }) => root === 'frontend')
+  const config = 'import js from "@eslint/js"\nimport {\n  defineConfig,\n} from "eslint/config"\n\nexport default defineConfig([\n  { files: ["**/*.ts"] },\n])\n'
+
+  // When the preset is wired in, twice
+  const wired = withSpaRules(config)
+
+  // Then it is imported after the other imports and spread last, once, its copy ignored, and both are steps of the plan
+  assert.equal(wired, config.replace('"eslint/config"\n', '"eslint/config"\nimport { spaRules } from "./eslint/desktop-rules.mjs"\n').replace('},\n])', '},\n  ...spaRules(),\n])'))
+  assert.equal(withSpaRules(wired), wired)
+  assert.equal(withSpaRulesFormatIgnored(withSpaRulesFormatIgnored('dist\n')), 'dist\neslint/desktop-rules.mjs\n')
+  for (const change of [withSpaRules, withSpaRulesFormatIgnored]) assert.ok(steps.some((step) => step.change === change))
+  // And a config it can't place the spread in is refused, naming the edit
+  assert.throws(() => withSpaRules('module.exports = []\n'), /spaRules/)
+})
+
+test('setup copies both lint presets into a desktop app that lints, and asks for the edits that spread them', () => {
+  // Given the app wired as the wizard wires it, one spreading neither on Prettier, one importing the shell's from elsewhere, and one without ESLint
+  const starterConfig = readFileSync(join(CREATE, 'eslint.config.js'), 'utf8')
+  const spaConfig = 'export default defineConfig([\n  { files: ["**/*.ts"] },\n])\n'
+  const wired = { ...SHELL, 'desktop/eslint.config.js': starterConfig, 'frontend/eslint.config.js': withSpaRules(spaConfig) }
+  const bare = {
+    ...wired,
+    'desktop/package.json': '{ "devDependencies": { "prettier": "3.10.2" } }',
+    'desktop/eslint.config.js': 'export default [] // ...shellRules()\n',
+    'frontend/eslint.config.js': spaConfig,
+  }
+  const elsewhere = { ...wired, 'desktop/eslint.config.js': starterConfig.replace('./eslint/shell-rules.mjs', './lint/mine.mjs') }
+
+  // When setup plans each
+  const [asWizard, unwired, moved, without] = [wired, bare, elsewhere, SHELL].map(presetPlan)
+
+  // Then a linting app gets both copies as the pack ships them, and one without ESLint gets none
+  const shipped = Object.fromEntries(PRESETS.map(({ dir, path, from }) => [join('desktop', dir, path), readFileSync(join(import.meta.dirname, from), 'utf8')]))
+  for (const { copies } of [asWizard, unwired, moved]) assert.deepEqual(copies, shipped)
+  assert.deepEqual([without.copies, without.hand], [{}, []])
+  // And only what each lacks is asked for: the spreads and the Prettier ignore, or the import from the copy
+  assert.deepEqual(asWizard.hand, [])
+  assert.deepEqual(unwired.hand.map(({ path }) => path).sort(), ['desktop/.prettierignore', 'desktop/eslint.config.js', 'frontend/eslint.config.js'])
+  assert.match(unwired.hand.find(({ path }) => path === 'frontend/eslint.config.js').todo, /import \{ spaRules \} from "\.\/eslint\/desktop-rules\.mjs"/)
+  assert.deepEqual(moved.hand.map(({ path }) => path), ['desktop/eslint.config.js'])
+  assert.match(moved.hand[0].todo, /another file/)
+})
+
+test('a preset copy left after its ESLint config went is named for deleting', () => {
+  // Given a shell with the copy and no ESLint config
+  const files = { ...SHELL, 'desktop/eslint/shell-rules.mjs': '// the preset\n' }
+
+  // When setup plans it
+  const { hand, copies } = presetPlan(files)
+
+  // Then it is named by hand, and not written
+  assert.deepEqual(copies, {})
+  assert.match(hand.find(({ path }) => path === 'desktop/eslint/shell-rules.mjs').todo, /no flat ESLint config[^]*delete it/)
 })
 
 test('every starter file under create/ is written into the shell', () => {
