@@ -9,11 +9,11 @@ import { toolResults, toolUses, typedPrompt } from './transcript-entries.mjs'
 /** The sign-off's skill, which conducts it. */
 export const SIGN_OFF = 'core:feature-sign-off'
 
-/** The skills the sign-off invokes as its own phases, in order; each is part of the sign-off, not a gate. */
-export const SIGN_OFF_PHASES = ['core:sign-off-judging', 'core:sign-off-close']
+/** The phase the sign-off ends in, with its push and its report. */
+export const SIGN_OFF_CLOSE = 'core:sign-off-close'
 
-/** The phase the sign-off ends in, with its report. */
-const CLOSE = 'core:sign-off-close'
+/** The skills the sign-off invokes as its own phases, in order; each is part of the sign-off, not a gate. */
+export const SIGN_OFF_PHASES = ['core:sign-off-judging', SIGN_OFF_CLOSE]
 
 /** A skill a running sign-off may start without leaving it, besides its phases: a mid-run handoff. */
 const HANDOFF = 'core:handoff'
@@ -91,7 +91,7 @@ export function walk(entries, isSkill, state) {
       if (kind === 'check') state.failed = block.is_error === true
       if (kind === 'halt') state.halted = block.is_error === true
     }
-    if (isRunning(state) && state.invoked.has(CLOSE) && reports(entry)) state.over = true
+    if (isRunning(state) && state.invoked.has(SIGN_OFF_CLOSE) && reports(entry)) state.over = true
     return { skill: skill ?? NO_SKILL, phase: state.phase }
   })
 }

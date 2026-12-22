@@ -204,7 +204,7 @@ isn't done.
 
 Invoke `core:sign-off-close` with the Skill tool now, and follow it whole: the last check, the
 design findings log, the commit and push, the conformance check and the retro, in that order.
-Commit, push, audit or mine nothing before it is loaded.
+Audit or mine nothing before it is loaded; a push is refused until it is.
 
 ## Report
 
