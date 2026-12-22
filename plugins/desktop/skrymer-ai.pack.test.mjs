@@ -7,6 +7,7 @@ import { createServer } from 'node:net'
 import { spawnSync } from 'node:child_process'
 import { fileURLToPath } from 'node:url'
 import { pathWith } from '../core/scripts/server-stubs.mjs'
+import { GRADLE_RETRIES } from '../core/scripts/gradle-retries.mjs'
 import { tempDir } from '../core/scripts/temp-dir.mjs'
 import { creators, plan, readAnswers } from '../core/scripts/new.mjs'
 import { PNPM_MAJOR as CORE_PNPM_MAJOR } from '../core/scripts/toolchains.mjs'
@@ -525,7 +526,7 @@ test('the CI job caches the Electron and electron-builder downloads packaging ne
   // Given the shell in desktop/, and at the project's top
 
   // When its CI steps are worked out for each
-  const [nested, top] = ['desktop', ''].map((root) => pack.ci(root, () => null).find(({ uses }) => uses === 'actions/cache'))
+  const [nested, top] = ['desktop', ''].map((root) => pack.ci(root, () => null, { gradleRetries: GRADLE_RETRIES }).find(({ uses }) => uses === 'actions/cache'))
 
   // Then each caches both downloads, keyed on its own lockfile
   assert.equal(nested.with.path, '~/.cache/electron\n~/.cache/electron-builder')
@@ -533,9 +534,20 @@ test('the CI job caches the Electron and electron-builder downloads packaging ne
   assert.equal(top.with.key, "electron-${{ runner.os }}-${{ hashFiles('pnpm-lock.yaml') }}")
 })
 
+test('the CI job and the release leave the retries out when an older core hands no step', () => {
+  // Given a core from before the step, which calls the pack with the root and its reader alone
+
+  // When the CI job's and the release's steps are read
+  const [ci, release] = [pack.ci('desktop', () => null), pack.release('desktop', () => null).steps]
+
+  // Then each goes from setup-gradle straight to its next step, with no empty step between
+  assert.deepEqual(ci.slice(0, 2).map(({ uses }) => uses), ['gradle/actions/setup-gradle', 'actions/cache'])
+  assert.deepEqual(release.slice(1), [{ run: ['pnpm', 'package'] }])
+})
+
 test('the shell releases its AppImage and deb, packaged on Ubuntu 24.04 with no cache, its version read from package.json', () => {
   // Given the shell in desktop/, and a package.json at version 1.2.3
-  const release = pack.release('desktop', () => null)
+  const release = pack.release('desktop', () => null, { gradleRetries: GRADLE_RETRIES })
   const dir = tempDir('desktop-version-')
   writeFileSync(join(dir, 'package.json'), JSON.stringify({ version: '1.2.3', type: 'module' }))
 
@@ -543,10 +555,10 @@ test('the shell releases its AppImage and deb, packaged on Ubuntu 24.04 with no 
   const [command, ...args] = release.version
   const printed = spawnSync(command, args, { cwd: dir, encoding: 'utf8' }).stdout.trim()
 
-  // Then it prints 1.2.3, Gradle reads no cache, pnpm package builds the installers, and both are the artifacts
+  // Then it prints 1.2.3, Gradle reads no cache and waits out a rate limit, pnpm package builds the installers, and both are the artifacts
   assert.equal(printed, '1.2.3')
   assert.equal(release.runsOn, 'ubuntu-24.04')
-  assert.deepEqual(release.steps, [{ uses: 'gradle/actions/setup-gradle', with: { 'cache-disabled': true } }, { run: ['pnpm', 'package'] }])
+  assert.deepEqual(release.steps, [{ uses: 'gradle/actions/setup-gradle', with: { 'cache-disabled': true } }, GRADLE_RETRIES, { run: ['pnpm', 'package'] }])
   assert.deepEqual(release.artifacts, ['dist/*.AppImage', 'dist/*.deb'])
 })
 

@@ -368,7 +368,9 @@ export default {
   // The job's mise step installs the JDK the mise config pins; setup-gradle installs none, and caches Gradle's.
   // The job then runs the check, whose regeneration compares with the tree it found, here the commit, so
   // it fails on drift from what is committed with no Gradle run of CI's own before it (ADR 0030, ADR 0040).
-  ci: () => [{ uses: 'gradle/actions/setup-gradle' }],
+  // Core's step has Gradle retry Maven Central's rate limit for longer, for what that cache lacks (ADR
+  // 0056); a core older than the step hands none.
+  ci: (root, read, { gradleRetries } = {}) => [{ uses: 'gradle/actions/setup-gradle' }, ...(gradleRetries ? [gradleRetries] : [])],
   // After the check, what it regenerated is compared with the commit again, with core's comparison. The
   // pack's check has regenerated both; one a project names may regenerate nothing, so then jOOQ's task
   // runs first, while the document is written by any check running the tests.

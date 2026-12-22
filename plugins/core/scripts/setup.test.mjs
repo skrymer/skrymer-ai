@@ -2707,7 +2707,7 @@ test('a Spring Boot repo gets a CI workflow with a job that installs the tools t
   // When the planner plans
   const workflow = changeTo(planOf(repo), WORKFLOW)
 
-  // Then it creates the workflow, with one job in api installing only the JDK, from the mise config mise resolves in api, then running the pack's setup steps and its check
+  // Then it creates the workflow, with one job in api installing only the JDK, from the mise config mise resolves in api, then running the pack's setup steps, Gradle's retries among them, and its check
   assert.equal(workflow.action, 'create')
   assert.equal(
     unpinned(workflow.after),
@@ -2746,6 +2746,8 @@ jobs:
           install_args: java
           working_directory: api
       - uses: gradle/actions/setup-gradle@<pin>
+      - name: Let Gradle wait out a rate limit
+        run: "mkdir -p \\"\${GRADLE_USER_HOME:-$HOME/.gradle}\\"\\nprintf '%s\\\\n' '' 'systemProp.org.gradle.internal.repository.max.tentatives=6' 'systemProp.org.gradle.internal.repository.initial.backoff=2000' >> \\"\${GRADLE_USER_HOME:-$HOME/.gradle}/gradle.properties\\""
       - run: ./gradlew build
       - name: Make the folder of each build context the image reads
         run: "mkdir -p \\"\${GRADLE_USER_HOME:-$HOME/.gradle}/caches/modules-2\\""
@@ -4522,7 +4524,7 @@ const RELEASE_WORKFLOW = '.github/workflows/skrymer-ai.release.yml'
 
 /** A stand-in desktop pack whose shell releases installers: its version read from package.json, packaged by pnpm, uncached. */
 const RELEASING_PACK = `export default { detect: { files: ['electron.vite.config.ts'] }, containerless: true, toolchain: 'node', check: [['pnpm', 'test']],
-  release: (root) => ({ runsOn: 'ubuntu-24.04', version: ['node', '-p', 'require("./package.json").version'], steps: [{ uses: 'gradle/actions/setup-gradle', with: { 'cache-disabled': true } }, { run: ['pnpm', 'package'] }], artifacts: ['dist/*.AppImage', 'dist/*.deb'] }) }\n`
+  release: (root, read, { gradleRetries }) => ({ runsOn: 'ubuntu-24.04', version: ['node', '-p', 'require("./package.json").version'], steps: [{ uses: 'gradle/actions/setup-gradle', with: { 'cache-disabled': true } }, gradleRetries, { run: ['pnpm', 'package'] }], artifacts: ['dist/*.AppImage', 'dist/*.deb'] }) }\n`
 
 /** A desktop app whose shell pins pnpm and has a lockfile. */
 const RELEASED_APP = { ...DESKTOP_APP, 'desktop/package.json': JSON.stringify({ version: '1.2.3', devEngines: { packageManager: { name: 'pnpm', version: '^12', onFail: 'ignore' } } }), 'desktop/pnpm-lock.yaml': "lockfileVersion: '9.0'\n" }
@@ -4535,7 +4537,7 @@ test('a pack\'s release becomes a release workflow: a v tag builds, checks the v
   // When the planner plans
   const release = changeTo(planWith(script, repo), RELEASE_WORKFLOW)
 
-  // Then it creates the release workflow: tag and dispatch triggers, a read-only token, an uncached build checking the version against the tag and uploading the installers, and a publish job on tag pushes alone that may write
+  // Then it creates the release workflow: tag and dispatch triggers, a read-only token, an uncached build checking the version against the tag, letting Gradle wait out a rate limit and uploading the installers, and a publish job on tag pushes alone that may write
   assert.equal(release.action, 'create')
   assert.equal(
     unpinned(release.after),
@@ -4583,6 +4585,8 @@ jobs:
       - uses: gradle/actions/setup-gradle@<pin>
         with:
           cache-disabled: true
+      - name: Let Gradle wait out a rate limit
+        run: "mkdir -p \\"\${GRADLE_USER_HOME:-$HOME/.gradle}\\"\\nprintf '%s\\\\n' '' 'systemProp.org.gradle.internal.repository.max.tentatives=6' 'systemProp.org.gradle.internal.repository.initial.backoff=2000' >> \\"\${GRADLE_USER_HOME:-$HOME/.gradle}/gradle.properties\\""
       - run: pnpm package
       - uses: actions/upload-artifact@<pin>
         with:
@@ -4609,6 +4613,24 @@ jobs:
   # skrymer-ai:end
 `
   )
+})
+
+test('every job of the shipped packs that runs Gradle on the runner lets it wait out a rate limit first, in CI and in the release', () => {
+  // Given a Spring Boot root beside a desktop shell, both on the shipped packs
+  const repo = fixtureRepo({ ...RELEASED_APP, 'api/build.gradle.kts': SPRING_BUILD })
+
+  // When the planner plans
+  const plan = planOf(repo)
+  const [ci, release] = [WORKFLOW, RELEASE_WORKFLOW].map((path) => unpinned(changeTo(plan, path).after))
+
+  // Then every setup-gradle step, one in each backend's and shell's CI job and one in the release's build, is followed at once by the retries
+  const setUp = (workflow) => workflow.match(/- uses: gradle\/actions\/setup-gradle@<pin>\n/g)?.length
+  const retried = (workflow) => workflow.match(/- uses: gradle\/actions\/setup-gradle@<pin>\n(?: {8}.*\n)* {6}- name: Let Gradle wait out a rate limit\n {8}run: .*max\.tentatives=6.*initial\.backoff=2000/g)?.length
+  for (const job of ['kotlin-spring-api', 'desktop-desktop']) assert.match(ci, new RegExp(`^  ${job}:$`, 'm'))
+  assert.equal(retried(ci), setUp(ci))
+  assert.ok(setUp(ci) >= 2, ci)
+  assert.equal(setUp(release), 1)
+  assert.equal(retried(release), 1)
 })
 
 test('a project none of whose packs releases gets no release workflow', () => {
