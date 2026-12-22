@@ -23,7 +23,7 @@
  *   apiOrigin   the origin the app calls its API on, when it names one, as `http://localhost:8080`
  *   files       the test globs it judges
  *   handlerFiles  the shared handlers' globs it judges
- *   supportFiles  the globs of what the tests share, such as setup files and fixtures: judged as the tests are, apart from the ban on hand-written handlers
+ *   supportFiles  the globs of what the tests share, such as setup files and fixtures: judged as the tests are, apart from the ban on hand-written handlers; a test file is judged through [files] alone
  */
 
 /** HTTP and GraphQL client modules a test must never mock. */
@@ -64,11 +64,11 @@ const quoted = (value) => JSON.stringify(String(value))
 /** The `no-restricted-syntax` entries refusing HTTP mocks, for a project merging them into its own list. */
 export function mswRestrictedSyntax({ clients = [], apiModules = [], generatedHandlers = false, apiOrigin } = {}, { catchAll = false } = {}) {
   const modules = [...DEFAULT_CLIENTS, ...clients, ...apiModules]
-  // The module as vi.mock takes it, a string or an import(): a client or a subpath of it, the API module, or the client Hey API generates.
+  // The module as vi.mock takes it, a string or an import(): a client or a subpath of it, the API module, or any module Hey API generates but the MSW handlers.
   const names = [
     ...modules.map((name) => `=${quoted(name)}`),
     ...[...DEFAULT_CLIENTS, ...clients].map((name) => `=/^${regexPart(name)}\\x2f/`),
-    ...(generatedHandlers ? ['=/(?:^|\\x2f)(?:sdk|client)\\.gen(?:\\.[jt]s)?$/'] : []),
+    ...(generatedHandlers ? ['=/(?:^|\\x2f)(?!msw\\.)[\\w-]+\\.gen(?:\\.[jt]sx?)?$/', '=/(?:^|\\x2f)api\\x2fgenerated(?:\\x2findex(?:\\.[jt]s)?)?\\x2f?$/'] : []),
   ]
   const mocked = names.flatMap((name) => [`[arguments.0.value${name}]`, `[arguments.0.source.value${name}]`]).join(', ')
   // esquery's regex literals can't hold a slash, so the API test is a word and the catch-all `.*`.
@@ -98,10 +98,6 @@ export function mswRestrictedSyntax({ clients = [], apiModules = [], generatedHa
       selector: `${route}:not([arguments.0.type='Literal'])`,
       message: 'Pass route() a string or regex literal, so the API-mock ban can read it.',
     },
-    {
-      selector: 'Property[key.name=/^onUnhandled(?:Frame|Request)$/][value.value=/^(?:bypass|warn)$/]',
-      message: "Set it to 'error': a request no handler answers must fail the test, not reach the network or pass with a warning; see the web-e2e:msw skill.",
-    },
     ...(generatedHandlers ? handlerBans(apiOrigin, catchAll) : []),
   ]
 }
@@ -127,11 +123,25 @@ function handlerBans(apiOrigin, catchAll) {
   ]
 }
 
+const UNHANDLED = "Start it with onUnhandledFrame: 'error' (msw 2 calls it onUnhandledRequest, which msw 3 ignores): a request no handler answers must fail the test, not reach the network with a warning; see the web-e2e:msw skill."
+
+/**
+ * The entries refusing a test server or Playwright fixture that lets a request no handler answers
+ * through. Only [mswBans] adds them, to the tests' own files: the app's dev mocking lets requests through on purpose.
+ */
+const LETS_THROUGH = [
+  {
+    selector: ":matches(CallExpression[callee.object.name='server'][callee.property.name='listen'], CallExpression[callee.name='defineNetworkFixture']) > ObjectExpression > Property:matches([key.name=/^onUnhandled(?:Frame|Request)$/], [key.value=/^onUnhandled(?:Frame|Request)$/])[value.value=/^(?:bypass|warn)$/]",
+    message: UNHANDLED,
+  },
+  { selector: "CallExpression[callee.object.name='server'][callee.property.name='listen'][arguments.length=0]", message: UNHANDLED },
+]
+
 /** The flat-config objects that refuse HTTP mocks in [files], in what the tests share, [supportFiles], and in the shared handlers, [handlerFiles], where the baseline's catch-all passes. Each later object's rule replaces an earlier one's for a file both match. */
 export function mswBans({ files = DEFAULT_FILES, handlerFiles = DEFAULT_HANDLER_FILES, supportFiles = DEFAULT_SUPPORT_FILES, ...options } = {}) {
   return [
-    { name: 'skrymer-ai/web-e2e/msw-bans/support', files: supportFiles, rules: { 'no-restricted-syntax': ['error', ...mswRestrictedSyntax(options).filter(({ selector }) => !selector.startsWith(HTTP_HANDLER))] } },
-    { name: 'skrymer-ai/web-e2e/msw-bans', files, rules: { 'no-restricted-syntax': ['error', ...mswRestrictedSyntax(options)] } },
+    { name: 'skrymer-ai/web-e2e/msw-bans/support', files: supportFiles, ignores: DEFAULT_FILES, rules: { 'no-restricted-syntax': ['error', ...mswRestrictedSyntax(options).filter(({ selector }) => !selector.startsWith(HTTP_HANDLER)), ...LETS_THROUGH] } },
+    { name: 'skrymer-ai/web-e2e/msw-bans', files, rules: { 'no-restricted-syntax': ['error', ...mswRestrictedSyntax(options), ...LETS_THROUGH] } },
     { name: 'skrymer-ai/web-e2e/msw-bans/handlers', files: handlerFiles, ignores: files, rules: { 'no-restricted-syntax': ['error', ...mswRestrictedSyntax(options, { catchAll: true })] } },
   ]
 }

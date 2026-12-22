@@ -643,7 +643,9 @@ function mswPresetSteps(read, pkg, root, generated = null) {
           ? { path: eslint, todo: `spreads the MSW lint preset without generatedHandlers: true: pass it to mswBans (or mswRestrictedSyntax), as ${why}.` }
           : !banned
             ? { path: eslint, todo: `spreads the MSW lint preset before another no-restricted-syntax, which replaces it rather than merging: spread ${bans} last, or add ...mswRestrictedSyntax(${generated ? '{ generatedHandlers: true }' : ''}) to that rule's own list, as ${why}.` }
-            : null
+            : !generated && !apiClient(read) && keepsTheBan(code, bare) !== null
+              ? { path: eslint, todo: `spreads the MSW lint preset with generatedHandlers: true, but nothing here generates the MSW handlers: drop the option, or lint refuses each handler the tests need and points at a handle<Operation> that isn't there (${MSW_PRESET_DOC}).` }
+              : null
   return [...(lint ? [lint] : []), ...unformattedCopySteps(read, pkg, root, MSW_PRESET, 'the MSW lint preset')]
 }
 

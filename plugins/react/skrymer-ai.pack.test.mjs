@@ -1774,18 +1774,20 @@ test('a root with Vitest and a flat ESLint config gets the test preset copied in
 })
 
 test('a root with msw whose handlers nothing generates gets the MSW preset too, and is asked to spread it without the ban on hand-written ones', () => {
-  // Given a root in web/ with msw and shadcn's ESLint config, the same wired by the wizard, and one whose later no-restricted-syntax replaces the preset
+  // Given a root in web/ with msw and shadcn's ESLint config, the same wired by the wizard, one whose later no-restricted-syntax replaces the preset, and one with the ban on hand-written handlers left on
   const bare = { 'package.json': JSON.stringify({ devDependencies: { msw: '3.0.10' } }), 'eslint.config.js': SHADCN_ESLINT }
   const wired = { ...bare, 'eslint.config.js': withPlainMswBans(SHADCN_ESLINT) }
   const overridden = { ...bare, 'eslint.config.js': `import { mswBans } from "./${MSW_PRESET}"\nexport default [...mswBans(), { rules: { 'no-restricted-syntax': ['error', 'WithStatement'] } }]\n` }
 
   // When its copies and each one's steps by hand are read
   const copies = pack.copies({ read: rootOf(bare), files: Object.keys(bare) })
-  const steps = [bare, wired, overridden].map((files) => handOf(files, [], 'web'))
+  const steps = [bare, wired, overridden, { ...bare, 'eslint.config.js': withMswBans(SHADCN_ESLINT) }].map((files) => handOf(files, [], 'web'))
 
   // Then it gets the copy, is asked for the plain spread until it is there, and to spread it last
   assert.deepEqual(copies, [{ path: MSW_PRESET, from: { pack: 'web-e2e', path: 'lint/eslint-msw.mjs' } }])
-  assert.deepEqual(steps.map((each) => each.map(({ path }) => path)), [['eslint.config.js'], [], ['eslint.config.js']])
+  assert.deepEqual(steps.map((each) => each.map(({ path }) => path)), [['eslint.config.js'], [], ['eslint.config.js'], ['eslint.config.js']])
+  // And one still banning hand-written handlers, though nothing generates them, is asked to drop the option
+  assert.match(steps[3][0].todo, /drop the option/)
   assert.ok(steps[0][0].todo.includes('...mswBans()'), steps[0][0].todo)
   assert.match(steps[2][0].todo, /no-restricted-syntax[^]*last/)
   // And the wizard wires it into a frontend without a document alone

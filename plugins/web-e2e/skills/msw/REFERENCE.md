@@ -109,7 +109,9 @@ The web-e2e pack ships `lint/eslint-msw.mjs`, built from core ESLint rules alone
 and in what they share under `test/` and `e2e/`, it refuses `vi.mock` of an HTTP client or the
 project's API module, a stubbed or replaced `fetch`, a `page.route` / `context.route` on the
 app's API, on every request, or on a pattern it can't read, and unhandled requests let through.
-In a frontend that has msw and a flat ESLint config, or whose handlers Hey API generates, `/core:setup` copies it in as `eslint/msw-bans.mjs` and keeps it at the release's. There, never
+With the react pack, in a frontend that has msw and a flat ESLint config, or whose handlers Hey
+API generates, `/core:setup` copies it in as `eslint/msw-bans.mjs` and keeps it at the release's.
+There, never
 write, copy or edit that file by hand, even when it is missing: a copy that differs from the
 release's is drift `setup --check` reports, and setup rewrites it. Where it is missing, wire the
 config below and tell the user to run `/core:setup`, which writes it. The ESLint config imports
@@ -128,7 +130,9 @@ on, the spread last when a later `no-restricted-syntax` follows without `mswRest
 its own list, the move to flat config from a legacy `.eslintrc`, and the `.prettierignore` line.
 Once msw goes, it names deleting the copy.
 
-A frontend whose handlers aren't generated spreads `mswBans(options)` without `generatedHandlers`. With `generatedHandlers: true`, an msw `http` handler on the
+A frontend whose handlers aren't generated spreads `mswBans(options)` without `generatedHandlers`.
+Without the react pack, setup copies nothing: copy the pack's file in yourself as
+`lint/eslint-msw.mjs`, never as `eslint/msw-bans.mjs`, which setup owns. With `generatedHandlers: true`, an msw `http` handler on the
 app's own API is refused too, pointing at the generated `handle<Operation>`: a relative `/api` path, one behind
 a `*` wildcard, or one on the origin `apiOrigin` names, when the app calls its API on one. So is one
 whose URL the ban can't read: pass a string or regex literal, or a template beginning with its URL.

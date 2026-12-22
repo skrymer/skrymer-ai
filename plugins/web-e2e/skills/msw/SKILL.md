@@ -53,7 +53,8 @@ Setup per runtime, typing and GraphQL: [REFERENCE.md](REFERENCE.md), [graphql.md
    `page.route` for the app's API. `page.route` is only for third-party hosts MSW doesn't
    serve, such as a CDN or analytics. Where the vendored Playwright reference reaches for
    `page.route`, this rule wins, as the `web-e2e:e2e-testing` playbook says. The project's lint preset refuses both.
-   `/core:setup` copies the preset in as `eslint/msw-bans.mjs`: never write, copy
+   In a React
+   frontend, `/core:setup` copies the preset in as `eslint/msw-bans.mjs`: never write, copy
    or edit that file yourself; wire it into the ESLint config and leave the file to setup
    ([REFERENCE.md](REFERENCE.md), Lint preset).
 2. **Unhandled is a failure.** Start the server with `onUnhandledFrame: 'error'` (msw 2
