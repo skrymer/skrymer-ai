@@ -114,7 +114,7 @@ test('each rule of each variant’s starter architecture test fails with a messa
 
     // When its rules and their messages are counted
     const rules = text.match(/@Test\b/g) ?? []
-    const messages = [...text.matchAll(/\.assertFalse\(additionalMessage = ([A-Z_]+)\)/g)].map(([, name]) => name)
+    const messages = [...text.matchAll(/\.assertFalse\(additionalMessage = ([A-Z_]+)\)|assertTrue\(.*\) \{ "\$([A-Z_]+) /g)].map(([, name, other]) => name ?? other)
     const definition = (name) => text.split(/\n\s*(?:const )?val /).find((part) => part.startsWith(`${name} =`)) ?? ''
 
     // Then there are rules, each asserts with its own message, and each message says what to do instead

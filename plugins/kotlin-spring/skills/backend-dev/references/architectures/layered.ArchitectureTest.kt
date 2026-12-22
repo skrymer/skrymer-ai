@@ -2,6 +2,7 @@ import com.lemonappdev.konsist.api.Konsist
 import com.lemonappdev.konsist.api.declaration.KoFileDeclaration
 import com.lemonappdev.konsist.api.declaration.KoImportDeclaration
 import com.lemonappdev.konsist.api.verify.assertFalse
+import org.junit.jupiter.api.Assertions.assertTrue
 import org.junit.jupiter.api.Test
 
 /**
@@ -41,6 +42,16 @@ class ArchitectureTest {
     }
 
     @Test
+    fun `the domains depend on each other in one direction only`() {
+        val uses = files().flatMap { file ->
+            val own = place(file.packagee?.name.orEmpty())?.domain ?: return@flatMap emptyList()
+            file.internalImports().map { it.domain }.filter { it != own }.map { own to it }
+        }.groupBy({ it.first }, { it.second })
+        val cycle = cycleIn(uses)
+        assertTrue(cycle == null) { "$DOMAIN_CYCLE ${cycle?.joinToString(" -> ")}" }
+    }
+
+    @Test
     fun `shared depends on no domain`() {
         files().filter { it.packagee?.name.orEmpty().split('.').contains(SHARED) }
             .assertFalse(additionalMessage = DOMAIN_IN_SHARED) { file -> file.internalImports().isNotEmpty() }
@@ -70,6 +81,17 @@ class ArchitectureTest {
             packages.filter { import.name.startsWith("$it.") }.maxByOrNull { it.length }?.let(::place)
         }
 
+    /** A cycle in [uses], each domain to the domains it imports, as the domains along it back to the first, or null. */
+    private fun cycleIn(uses: Map<String, List<String>>): List<String>? {
+        val done = mutableSetOf<String>()
+        fun visit(domain: String, path: List<String>): List<String>? {
+            if (domain in path) return path.dropWhile { it != domain } + domain
+            if (!done.add(domain)) return null
+            return uses[domain].orEmpty().firstNotNullOfOrNull { visit(it, path + domain) }
+        }
+        return uses.keys.firstNotNullOfOrNull { visit(it, emptyList()) }
+    }
+
     /** Whether the import is jOOQ's: its own API, or a class it generates into the app's `jooq` package. */
     private fun KoImportDeclaration.isJooq() = ".$name.".contains(".jooq.")
 
@@ -97,6 +119,10 @@ class ArchitectureTest {
         const val ACROSS_DOMAINS =
             "A domain reaches another only through its service, never its web or persistence. Call the other " +
                 "domain's service instead."
+        const val DOMAIN_CYCLE =
+            "Two domains depend on each other, directly or through others, so neither can change alone. " +
+                "Move what both need into the one the other depends on, or into shared, " +
+                "or invert one call with an event. The cycle:"
         const val DOMAIN_IN_SHARED =
             "shared depends on no domain. Move the type that needs a domain into that domain, " +
                 "or what it needs into shared."

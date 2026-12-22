@@ -2,6 +2,7 @@ import com.lemonappdev.konsist.api.Konsist
 import com.lemonappdev.konsist.api.declaration.KoFileDeclaration
 import com.lemonappdev.konsist.api.declaration.KoImportDeclaration
 import com.lemonappdev.konsist.api.verify.assertFalse
+import org.junit.jupiter.api.Assertions.assertTrue
 import org.junit.jupiter.api.Test
 
 /**
@@ -21,7 +22,7 @@ class ArchitectureTest {
     @Test
     fun `the domain depends on no other layer`() {
         files(DOMAIN).assertFalse(additionalMessage = LAYER_IN_DOMAIN) { file ->
-            file.internalImports().any { it.layer != DOMAIN }
+            file.internalImports().any { it.layer != DOMAIN } || file.importsAppWide()
         }
     }
 
@@ -55,6 +56,25 @@ class ArchitectureTest {
     }
 
     @Test
+    fun `the domains depend on each other in one direction only`() {
+        val uses = files().flatMap { file ->
+            val own = place(file.packagee?.name.orEmpty())?.domain ?: return@flatMap emptyList()
+            file.internalImports().map { it.domain }.filter { it != own }.map { own to it }
+        }.groupBy({ it.first }, { it.second })
+        val cycle = cycleIn(uses)
+        assertTrue(cycle == null) { "$DOMAIN_CYCLE ${cycle?.joinToString(" -> ")}" }
+    }
+
+    @Test
+    fun `a package outside every domain is framework code`() {
+        val outside = scope.files.filter { file -> appWide(file.packagee?.name.orEmpty()) }
+        outside.groupBy { it.packagee?.name.orEmpty() }.values
+            .filter { files -> files.none { file -> file.imports.any { it.isFramework() } } }
+            .flatten()
+            .assertFalse(additionalMessage = PURE_OUTSIDE_DOMAIN) { true }
+    }
+
+    @Test
     fun `shared depends on no domain`() {
         files().filter { it.packagee?.name.orEmpty().split('.').contains(SHARED) }
             .assertFalse(additionalMessage = DOMAIN_IN_SHARED) { file -> file.internalImports().isNotEmpty() }
@@ -84,6 +104,29 @@ class ArchitectureTest {
             packages.filter { import.name.startsWith("$it.") }.maxByOrNull { it.length }?.let(::place)
         }
 
+    /** A cycle in [uses], each domain to the domains it imports, as the domains along it back to the first, or null. */
+    private fun cycleIn(uses: Map<String, List<String>>): List<String>? {
+        val done = mutableSetOf<String>()
+        fun visit(domain: String, path: List<String>): List<String>? {
+            if (domain in path) return path.dropWhile { it != domain } + domain
+            if (!done.add(domain)) return null
+            return uses[domain].orEmpty().firstNotNullOfOrNull { visit(it, path + domain) }
+        }
+        return uses.keys.firstNotNullOfOrNull { visit(it, emptyList()) }
+    }
+
+    /** Whether [pkg] is app-wide: in no domain's layers, and not `shared`. */
+    private fun appWide(pkg: String) = place(pkg) == null && SHARED !in pkg.split('.')
+
+    /** Whether the file imports a project package that is app-wide. */
+    private fun KoFileDeclaration.importsAppWide() =
+        imports.any { import ->
+            packages.filter { import.name.startsWith("$it.") }.maxByOrNull { it.length }?.let(::appWide) == true
+        }
+
+    /** Whether the import is a framework's, jOOQ's included. */
+    private fun KoImportDeclaration.isFramework() = isJooq() || FRAMEWORKS.any { name.startsWith(it) }
+
     /** Whether the import is jOOQ's: its own API, or a class it generates into the app's `jooq` package. */
     private fun KoImportDeclaration.isJooq() = ".$name.".contains(".jooq.")
 
@@ -102,15 +145,16 @@ class ArchitectureTest {
 
         val FRAMEWORKS = listOf(
             "org.springframework.", "jakarta.persistence.", "javax.persistence.", "org.hibernate.",
-            "com.fasterxml.jackson.", "jakarta.servlet.", "javax.servlet.",
+            "com.fasterxml.jackson.", "tools.jackson.", "jakarta.servlet.", "javax.servlet.", "java.sql.", "javax.sql.",
         )
 
         const val FRAMEWORK_IN_DOMAIN =
             "The domain is plain Kotlin and imports no Spring, persistence (jOOQ's generated classes included), " +
-                "Jackson or servlet type. Move the framework code to service, api or persistence, and map to domain " +
-                "types at that boundary."
+                "Jackson, JDBC or servlet type. Move the framework code to service, api or persistence, " +
+                "and map to domain types at that boundary."
         const val LAYER_IN_DOMAIN =
-            "The domain depends on no service, api or persistence code. Move the rule that needs it into the " +
+            "The domain depends on no service, api or persistence code, nor app-wide code outside every domain. " +
+                "Move the rule that needs it into the " +
                 "service that calls the domain, or the type it needs into the domain."
         const val EDGE_IN_SERVICE =
             "A service depends on neither api nor persistence. Take HTTP types in api and pass domain types in; " +
@@ -123,6 +167,13 @@ class ArchitectureTest {
         const val ACROSS_DOMAINS =
             "A domain reaches another only through its service or its published domain types, never its api or " +
                 "persistence. Call the other domain's service instead."
+        const val DOMAIN_CYCLE =
+            "Two domains depend on each other, directly or through others, so neither can change alone. " +
+                "Move what both need into the one the other depends on, or into shared, " +
+                "or invert one call with an event. The cycle:"
+        const val PURE_OUTSIDE_DOMAIN =
+            "A package outside every domain is app-wide framework code, such as configuration or security. " +
+                "Plain Kotlin there escapes the domain's rules. Move it into a domain's domain package, or shared."
         const val DOMAIN_IN_SHARED =
             "shared depends on no domain. Move the type that needs a domain into that domain, " +
                 "or what it needs into shared."
