@@ -38,6 +38,7 @@ _Avoid_: Client, buyer, account
 
 ## Rules
 
+- **Write each term as above**, `**Term**:` alone on its line: the language gate reads no other form, and the sign-off and CI refuse one.
 - **Be opinionated.** When multiple words exist for the same concept, pick the best one and list the others as aliases to avoid.
 - **Flag conflicts explicitly.** If a term is used ambiguously, call it out in "Flagged ambiguities" with a clear resolution.
 - **Keep definitions tight.** One sentence max. Define what it IS, not what it does.

@@ -64,7 +64,7 @@ Grill in the conversation, never in plan mode: the session ends by writing the A
    sources. Then ask the developer to confirm or overrule. Their choice is final, even against
    your recommendation; record what they chose and that they overruled it.
 6. **Write the ADR.** Amend the architecture ADR in place, or write it at the path the script
-   named. Never add a second architecture ADR. It holds these sections, in this order:
+   named. It holds these sections, in this order:
    - `## App profile`: the answers, one bullet each.
    - `## Quality attributes`: one bullet per attribute, its target or "not a concern".
    - `## Chosen variants`: one line per stack, `- <pack>: \`<variant>\`, forced by <the input>.`,

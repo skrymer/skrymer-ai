@@ -12,7 +12,8 @@
  * `OrderService` minus `Order`) is left out. Each identifier, and with `--epic` each term the epic
  * puts in bold, is matched by its words against the glossary's terms (`**Term**:`) and their
  * `_Avoid_:` lists. A MISMATCH line is either a name using a term the glossary avoids or a name no
- * term covers; the language judge rules each one a missing term or a misnamed concept.
+ * term covers; the language judge rules each one a missing term or a misnamed concept. A GLOSSARY line is a
+ * term it couldn't read, a term defined twice, or one another term avoids (branch-check.mjs).
  *
  * The branch is measured as the other sign-off scripts measure it: every file changed since the
  * merge base with origin's default branch, committed or not. A project with no config is one
@@ -23,6 +24,7 @@ import { existsSync, readFileSync } from 'node:fs'
 import { dirname, extname, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { parseArgs } from 'node:util'
+import { glossaryOf, glossaryProblems } from './branch-check.mjs'
 import { changedOnBranch } from './branch.mjs'
 import { loadConfig, trimRoot } from './config.mjs'
 
@@ -62,10 +64,13 @@ async function main(argv, projectDir) {
   const glossaries = []
   for (const context of touched) {
     const doc = join(context, 'CONTEXT.md')
-    const glossary = existsSync(join(projectDir, doc)) ? glossaryOf(readFileSync(join(projectDir, doc), 'utf8')) : null
+    const text = existsSync(join(projectDir, doc)) ? readFileSync(join(projectDir, doc), 'utf8') : null
+    const glossary = text === null ? null : glossaryOf(text)
     if (glossary) glossaries.push(...glossary)
     const mine = identifiers.filter(({ file }) => contextOf(file) === context)
     lines.push(`context ${context || '.'} (${glossary ? doc : 'no CONTEXT.md'}):`)
+    // A term it can't read is no term here, so a name it covers shows as a mismatch.
+    if (text !== null) lines.push(...glossaryProblems(text).map(({ lines: [line], problem }) => `  GLOSSARY ${doc}:${line}  ${problem}`))
     if (!mine.length) lines.push('  no new identifiers')
     mismatches += judge(mine.map(({ name, file, line }) => ({ name, where: `${file}:${line}` })), glossary, lines)
   }
@@ -123,23 +128,6 @@ function addedLines(git, base, projectDir, file) {
   if (!tracked) return text.map((line, i) => ({ line: i + 1, text: line }))
   const hunks = [...git('diff', '-U0', '--no-color', base, '--', resolve(projectDir, file)).matchAll(/^@@ -\S+ \+(\d+)(?:,(\d+))? @@/gm)]
   return hunks.flatMap(([, start, length = '1']) => Array.from({ length: Number(length) }, (_, i) => ({ line: Number(start) + i, text: text[Number(start) + i - 1] ?? '' })))
-}
-
-/** The terms of a CONTEXT.md, each `{ term, avoid }`, its _Avoid_ list kept to the short phrases a name could use. */
-function glossaryOf(markdown) {
-  const terms = []
-  for (const line of markdown.split('\n')) {
-    const term = /^\*\*([^*]+)\*\*:\s*$/.exec(line.trim())
-    if (term) terms.push({ term: term[1].trim(), avoid: [] })
-    const avoid = /^_Avoid_:\s*(.+)$/.exec(line.trim())
-    if (avoid && terms.length) {
-      terms.at(-1).avoid = avoid[1]
-        .split(/[;,]/)
-        .map((phrase) => phrase.trim().replace(/^["“'`]|["”'`.]$/g, '').replace(/^(?:a|an|the)\s+/i, ''))
-        .filter((phrase) => /^[A-Za-z][A-Za-z -]*$/.test(phrase) && phrase.split(/\s+/).length <= 3)
-    }
-  }
-  return terms
 }
 
 /** The words of a name or phrase, lowercased and singular: `CartRows` and "cart row" both give cart, row. */

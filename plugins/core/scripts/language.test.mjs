@@ -76,3 +76,16 @@ test('a context the branch touches that has no glossary makes every new identifi
   // Then the billing context says it has no glossary, and its type is a mismatch
   assert.match(out, /\ncontext billing \(no CONTEXT\.md\):\n {2}MISMATCH LedgerEntry {2}billing\/Ledger\.kt:3 {2}the context has no glossary\n/)
 })
+
+test('a glossary line the gate can’t read is named, since the names it covers read as mismatches', () => {
+  // Given a glossary with a term whose definition is on its own line, and a branch declaring a type named for it
+  const dir = project({ 'web/app/tax.ts': 'export class TaxBand {}\n' }, { 'CONTEXT.md': `${GLOSSARY}\n**Tax Band**: A rate and the totals it applies to.\n` })
+
+  // When the language is extracted
+  const { out } = runScript(SCRIPT, dir)
+
+  // Then the line is named above the mismatch it causes
+  const lines = out.trimEnd().split('\n')
+  assert.match(lines[2], /^ {2}GLOSSARY CONTEXT\.md:12 {2}the language gate can't read the term in "\*\*Tax Band\*\*: A rate/)
+  assert.equal(lines[3], '  MISMATCH TaxBand  web/app/tax.ts:1  names no term in the glossary')
+})

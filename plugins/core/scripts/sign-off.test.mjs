@@ -403,3 +403,18 @@ test('the plan and each check command are logged to the issue’s event log, the
   assert.ok(Array.isArray(events[0].gates))
   assert.ok(events.slice(1).every(({ command, ms }) => command.startsWith('node -e ') && Number.isInteger(ms)))
 })
+
+test('the plan and the check stop on what the branch check finds, before any build or judge', () => {
+  // Given a branch that adds a second ADR of one number and leaves a tagged debug log
+  const dir = project({ 'docs/adr/0001-b.md': '# B\n', 'web/src/utils/cart.ts': `console.log('[DEBUG${'-'}a4f2]')\n` }, { base: { 'docs/adr/0001-a.md': '# A\n' } })
+
+  // When each runs
+  const results = [[], ['check']].map((args) => runScript(SCRIPT, dir, args))
+
+  // Then both stop, naming the two, and no check command ran
+  for (const { status, out } of results) {
+    assert.equal(status, 1)
+    assert.match(out, /^STOP: the branch check fails, .*\n {2}- docs\/adr\/0001-b\.md: ADR 0001 is already 0001-a\.md, .*\n {2}- web\/src\/utils\/cart\.ts:1: \[DEBUG-a4f2\] tags a temporary debug log/m)
+  }
+  assert.equal(existsSync(join(dir, 'web/web-lint.ran')), false)
+})

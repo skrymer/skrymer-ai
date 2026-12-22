@@ -31,7 +31,8 @@ import { spawnSync } from 'node:child_process'
 import { closeSync, existsSync, mkdirSync, openSync, readFileSync, writeSync } from 'node:fs'
 import { dirname, join, relative, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
-import { changedOnBranch } from './branch.mjs'
+import { branchProblems } from './branch-check.mjs'
+import { changedOnBranch, defaultBranch, NoBaseline } from './branch.mjs'
 import { FIXED_WITH_ENGINE, GATES, ignores, loadConfig } from './config.mjs'
 import { logEvent } from './events.mjs'
 
@@ -53,6 +54,8 @@ async function main([command], projectDir) {
     // A file deleted but not yet staged is still in the index, and is gone.
     .filter((file) => file && ignores(file, config.tdd.prototypes) && existsSync(join(projectDir, file)))
   if (prototypes.length) throw new Stop(`the branch still holds prototype code: ${prototypes.join(', ')}. Delete it, or rewrite what it settled under TDD, before signing off.`)
+  const problems = branchProblems(projectDir, defaultBranchOr(projectDir, branch.base))
+  if (problems.length) throw new Stop(`the branch check fails, and a judge would only find the same. Fix each, then run this again:\n${problems.map((each) => `  - ${each}`).join('\n')}`)
   if (command === undefined) {
     logEvent('sign-off-plan', { gates: config.signOff.gates }, { by: 'sign-off', cwd: projectDir })
     return plan(config, branch)
@@ -63,6 +66,16 @@ async function main([command], projectDir) {
 
 /** A file that is read, not built: Markdown, the docs folder, and the workflow's own `.claude/`. */
 const DOC = /(?:^|\/)(?:docs|\.claude)\/|\.md$/
+
+/** origin's default branch, or [base] in a repo without one. */
+function defaultBranchOr(projectDir, base) {
+  try {
+    return defaultBranch(projectDir)
+  } catch (error) {
+    if (error instanceof NoBaseline) return base
+    throw error
+  }
+}
 
 /**
  * The branch as `changedOnBranch` measures it, plus whether it touched a stack root, or a file its
