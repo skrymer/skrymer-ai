@@ -44,6 +44,7 @@ import { MACHINE_HEADING, machineNeeds, missingCommands } from './machine.mjs'
 import { MISE_CONFIGS, JUSTFILES, PARALLEL_JUST, devCommand, devLoopRule, justfile, justfileIn, miseToml, recipeName, rootDisagreements, rootMiseToml } from './dev-loop.mjs'
 import { ADR_DIR, NOT_RECORDED, RECORDED, adrFiles, chosenVariants, existingArchitectureAdr, nextArchitectureAdr, unrecorded } from './architecture-adr.mjs'
 import { CONFIG_PATH, STAGED, availablePacks, escapeRegex, loadConfig, loadPack, mergeConfig, packDir, readIn } from './config.mjs'
+import { GRADLE_RETRIES } from './gradle-retries.mjs'
 import { committed } from './regeneration.mjs'
 import { ANSWERS_PATH, MARKETPLACE, RELEASE, StarterError, recordedRelease, releaseCheckout, releaseNumbers, releaseStarters, releasedBefore, starterChanges } from './starters.mjs'
 
@@ -1694,12 +1695,12 @@ async function plan(projectDir) {
     const tools = [...new Set(rootTools(projectDir, place, fragment, stack.root, chain).map(({ name }) => name))]
     const mise = tools.length ? [{ uses: 'jdx/mise-action', with: { install_args: tools.join(' '), ...(root && { working_directory: root }) } }] : []
     // A release build reads no cache, which a pull request's run could have poisoned (https://docs.zizmor.sh/audits/#cache-poisoning).
-    const release = fragment?.release?.(root, read)
+    const release = fragment?.release?.(root, read, { gradleRetries: GRADLE_RETRIES })
     const uncached = mise.map((step) => ({ ...step, with: { ...step.with, cache: false } }))
     return {
       ...stack,
       root,
-      steps: [...mise, ...install(chain?.ci() ?? []), ...own(fragment?.ci?.(root, read))],
+      steps: [...mise, ...install(chain?.ci() ?? []), ...own(fragment?.ci?.(root, read, { gradleRetries: GRADLE_RETRIES }))],
       // A pack's steps after the check get core's comparison with the commit, and whether the project names its own check.
       after: own(fragment?.ciAfter?.(root, read, { committed, ownCheck: Boolean(stack.own) })),
       checkout: fragment?.ciCheckout?.(read) ?? {},

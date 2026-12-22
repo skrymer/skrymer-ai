@@ -729,8 +729,9 @@ export default {
   // It packs the app, builds both installers and drives the e2e tests three times: about 8 minutes on
   // GitHub's runner, which 45 leaves room for (ADR 0033).
   ciTimeoutMinutes: 45,
-  ci: (root) => [
+  ci: (root, read, { gradleRetries } = {}) => [
     { uses: 'gradle/actions/setup-gradle' },
+    ...(gradleRetries ? [gradleRetries] : []),
     // Packaging downloads Electron's build and electron-builder's tools; both are kept between runs.
     {
       uses: 'actions/cache',
@@ -753,11 +754,12 @@ export default {
     },
   ],
   // A v tag's release: the AppImage and the deb, packaged on the runner the AOT cache is trained
-  // for, with Gradle's cache off as the release reads none (skrymer-ai ADR 0033).
-  release: () => ({
+  // for, with Gradle's cache off as the release reads none (skrymer-ai ADR 0033), so every download is one Maven Central can
+  // rate-limit, which core's step retries for longer; a core older than the step hands none.
+  release: (root, read, { gradleRetries } = {}) => ({
     runsOn: 'ubuntu-24.04',
     version: ['node', '-p', 'require("./package.json").version'],
-    steps: [{ uses: 'gradle/actions/setup-gradle', with: { 'cache-disabled': true } }, { run: ['pnpm', 'package'] }],
+    steps: [{ uses: 'gradle/actions/setup-gradle', with: { 'cache-disabled': true } }, ...(gradleRetries ? [gradleRetries] : []), { run: ['pnpm', 'package'] }],
     artifacts: ['dist/*.AppImage', 'dist/*.deb'],
   }),
   lint: [['pnpm', 'exec', 'eslint', '--no-warn-ignored', '{staged}']],

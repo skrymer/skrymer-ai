@@ -9,6 +9,7 @@ import { escapeRegex, isTddGated } from '../core/scripts/config.mjs'
 import { lacking, needsOf, readAnswers } from '../core/scripts/new.mjs'
 import imported, { INITIALIZR_DEPENDENCIES, OPENAPI_PROPERTIES, POSTGRESQL_BINARIES, PREVIOUS_POSTGRESQL_BINARIES, initializrUrl, jooqBuild, openApiBuild, withContextComment, withDefaults, withPinnedImage, withWorkflowBuild } from './skrymer-ai.pack.mjs'
 import { withPart } from '../core/scripts/parts.mjs'
+import { GRADLE_RETRIES } from '../core/scripts/gradle-retries.mjs'
 import { committed as committedStep, regenerationStep } from '../core/scripts/regeneration.mjs'
 
 /** The pack, its steps given what the planner gives them beside the answers: core's withPart. */
@@ -450,18 +451,28 @@ const CHECKED = { regenerationStep }
 /** What core hands CI's steps after the check: the one comparison with the commit, and whether the project names its own check. */
 const AFTER = { committed: committedStep, ownCheck: false }
 
+test('CI sets up Gradle without the retries when an older core hands no step', () => {
+  // Given a core from before the step, which calls the pack with the root and its reader alone
+
+  // When the root's CI steps are read
+  const steps = pack.ci('api', rootWith({}))
+
+  // Then they are the ones that core rendered before
+  assert.deepEqual(steps, [{ uses: 'gradle/actions/setup-gradle' }])
+})
+
 test('CI sets up Gradle, runs the check, then compares what it generated with the commit, regenerating jOOQ first only where the project names its own check', () => {
   // Given a root whose build applies the codegen plugin and writes the OpenAPI document, and one whose build does neither
   const generating = rootWith({ 'build.gradle.kts': DOCUMENTED_BUILD() })
   const plain = rootWith({ 'build.gradle.kts': INITIALIZR_BUILD })
 
   // When each root's CI steps, before and after the check, are read, under the pack's check and under one the project names
-  const [before, none] = [generating, plain].map((read) => pack.ci('api', read))
+  const [before, none] = [generating, plain].map((read) => pack.ci('api', read, { gradleRetries: GRADLE_RETRIES }))
   const [after, named, nothingAfter] = [pack.ciAfter('api', generating, AFTER), pack.ciAfter('api', generating, { ...AFTER, ownCheck: true }), pack.ciAfter('api', plain, { ...AFTER, ownCheck: true })]
 
-  // Then neither runs Gradle before the check
-  assert.deepEqual(before, [{ uses: 'gradle/actions/setup-gradle' }])
-  assert.deepEqual(none, [{ uses: 'gradle/actions/setup-gradle' }])
+  // Then neither runs Gradle before the check, and both let it wait out a rate limit
+  assert.deepEqual(before, [{ uses: 'gradle/actions/setup-gradle' }, GRADLE_RETRIES])
+  assert.deepEqual(none, [{ uses: 'gradle/actions/setup-gradle' }, GRADLE_RETRIES])
   // And after the pack's check, which regenerated both, the generating root only fails on a changed, deleted or new file under either output
   const compare = (path) => ['sh', '-c', 'git diff --exit-code -- "$0" && test -z "$(git status --porcelain -- "$0")"', path]
   assert.deepEqual(after.map(({ run }) => run), [compare('src/generated/jooq'), compare('openapi.json')])
