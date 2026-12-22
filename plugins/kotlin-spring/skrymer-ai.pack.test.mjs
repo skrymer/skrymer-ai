@@ -114,7 +114,7 @@ test('each rule of each variant’s starter architecture test fails with a messa
 
     // When its rules and their messages are counted
     const rules = text.match(/@Test\b/g) ?? []
-    const messages = [...text.matchAll(/\.assertFalse\(additionalMessage = ([A-Z_]+)\)|assertTrue\(.*\) \{ "\$([A-Z_]+) /g)].map(([, name, other]) => name ?? other)
+    const messages = [...text.matchAll(/\.assertFalse\(additionalMessage = ([A-Z_]+)\)|\bfail\("\$([A-Z_]+) /g)].map(([, name, other]) => name ?? other)
     const definition = (name) => text.split(/\n\s*(?:const )?val /).find((part) => part.startsWith(`${name} =`)) ?? ''
 
     // Then there are rules, each asserts with its own message, and each message says what to do instead
@@ -762,7 +762,8 @@ test('the domain imports no jOOQ type, the generated package included, and layer
     const body = text.match(rule)?.[0] ?? ''
 
     // Then it refuses any import with a jooq package segment, org.jooq's and the app's generated one alike
-    assert.match(body, /\.isJooq\(\)/, name)
+    assert.match(body, /\.(?:isJooq|isFramework)\(\)/, name)
+    if (body.includes('.isFramework()')) assert.match(text, /private fun KoImportDeclaration\.isFramework\(\) = isJooq\(\) \|\|/, name)
     assert.match(text, /private fun KoImportDeclaration\.isJooq\(\) = "\.\$name\."\.contains\("\.jooq\."\)/, name)
     assert.doesNotMatch(text, /"org\.jooq\."/, name)
   }

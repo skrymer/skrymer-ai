@@ -2,8 +2,8 @@ import com.lemonappdev.konsist.api.Konsist
 import com.lemonappdev.konsist.api.declaration.KoFileDeclaration
 import com.lemonappdev.konsist.api.declaration.KoImportDeclaration
 import com.lemonappdev.konsist.api.verify.assertFalse
-import org.junit.jupiter.api.Assertions.assertTrue
 import org.junit.jupiter.api.Test
+import org.junit.jupiter.api.fail
 
 /**
  * The project's recorded architecture, as tests: event-driven, with separate read and write models
@@ -16,7 +16,7 @@ class ArchitectureTest {
     @Test
     fun `the domain imports no framework type`() {
         files(DOMAIN).assertFalse(additionalMessage = FRAMEWORK_IN_DOMAIN) { file ->
-            file.imports.any { import -> import.isJooq() || FRAMEWORKS.any { import.name.startsWith(it) } }
+            file.imports.any { it.isFramework() }
         }
     }
 
@@ -65,16 +65,15 @@ class ArchitectureTest {
             file.internalImports().map { it.domain }.filter { it != own }.map { own to it }
         }.groupBy({ it.first }, { it.second })
         val cycle = cycleIn(uses)
-        assertTrue(cycle == null) { "$DOMAIN_CYCLE ${cycle?.joinToString(" -> ")}" }
+        if (cycle != null) fail("$DOMAIN_CYCLE ${cycle.joinToString(" -> ")}")
     }
 
     @Test
     fun `a package outside every domain is framework code`() {
-        val outside = scope.files.filter { file -> appWide(file.packagee?.name.orEmpty()) }
-        outside.groupBy { it.packagee?.name.orEmpty() }.values
-            .filter { files -> files.none { file -> file.imports.any { it.isFramework() } } }
-            .flatten()
-            .assertFalse(additionalMessage = PURE_OUTSIDE_DOMAIN) { true }
+        val outside = files().filter { appWide(it.packagee?.name.orEmpty()) }
+        val plain = outside.groupBy { it.packagee?.name.orEmpty() }
+            .filterValues { files -> files.all { file -> file.imports.all { it.isPlain() } } }.keys
+        outside.assertFalse(additionalMessage = PURE_OUTSIDE_DOMAIN) { it.packagee?.name.orEmpty() in plain }
     }
 
     @Test
@@ -85,16 +84,17 @@ class ArchitectureTest {
 
     /**
      * Where a package sits: the domain it belongs to and its layer, or null outside every domain's
-     * layers, as in `shared` whatever its subpackages. The last layer segment counts, so a base
-     * package such as `com.acme.api` is not taken for a layer.
+     * layers, as in `shared` whatever its subpackages. The app's base package, the one holding its
+     * `@SpringBootApplication` class, is skipped, so a base package such as `com.acme.api` is no layer.
      */
     private data class Place(val domain: String, val layer: String)
 
     private fun place(pkg: String): Place? {
         val segments = pkg.split('.')
         if (SHARED in segments) return null
+        val from = if (base.isNotEmpty() && (pkg == base || pkg.startsWith("$base."))) base.split('.').size else 0
         val at = segments.indexOfLast { it in LAYERS }
-        return if (at < 1) null else Place(segments.subList(0, at).joinToString("."), segments[at])
+        return if (at < from + 1) null else Place(segments.subList(0, at).joinToString("."), segments[at])
     }
 
     /** The production files, or those in [layer]. */
@@ -103,8 +103,15 @@ class ArchitectureTest {
 
     /** Where each of the file's imports of another project package sits, for imports inside a domain's layers. */
     private fun KoFileDeclaration.internalImports(): List<Place> =
-        imports.mapNotNull { import ->
-            packages.filter { import.name.startsWith("$it.") }.maxByOrNull { it.length }?.let(::place)
+        imports.mapNotNull { it.projectPackage()?.let(::place) }
+
+    /**
+     * The project package the import is from, or null for a library's, though it sit under the app's
+     * namespace: what follows the package is a class or function in it, or a class nested in one.
+     */
+    private fun KoImportDeclaration.projectPackage(): String? =
+        packages.filter { name.startsWith("$it.") }.maxByOrNull { it.length }?.takeIf { pkg ->
+            name.removePrefix("$pkg.").split('.').let { rest -> rest.size == 1 || rest.first().first().isUpperCase() }
         }
 
     /** A cycle in [uses], each domain to the domains it imports, as the domains along it back to the first, or null. */
@@ -118,14 +125,20 @@ class ArchitectureTest {
         return uses.keys.firstNotNullOfOrNull { visit(it, emptyList()) }
     }
 
-    /** Whether [pkg] is app-wide: in no domain's layers, and not `shared`. */
-    private fun appWide(pkg: String) = place(pkg) == null && SHARED !in pkg.split('.')
+    /** The domains, each a package holding a layer. */
+    private val domains by lazy { packages.mapNotNull { place(it)?.domain }.toSet() }
+
+    /** Whether [pkg] is app-wide: in no domain, its root and own subpackages included, and not `shared`. */
+    private fun appWide(pkg: String) =
+        SHARED !in pkg.split('.') && domains.none { pkg == it || pkg.startsWith("$it.") }
 
     /** Whether the file imports a project package that is app-wide. */
-    private fun KoFileDeclaration.importsAppWide() =
-        imports.any { import ->
-            packages.filter { import.name.startsWith("$it.") }.maxByOrNull { it.length }?.let(::appWide) == true
-        }
+    private fun KoFileDeclaration.importsAppWide() = imports.any { it.projectPackage()?.let(::appWide) == true }
+
+    /** Whether the import is plain Kotlin: the Kotlin or Java standard library, JDBC aside, or the project's own. */
+    private fun KoImportDeclaration.isPlain() =
+        name.startsWith("kotlin.") || (name.startsWith("java.") && !name.startsWith("java.sql.")) ||
+            projectPackage() != null
 
     /** Whether the import is a framework's, jOOQ's included. */
     private fun KoImportDeclaration.isFramework() = isJooq() || FRAMEWORKS.any { name.startsWith(it) }
@@ -137,6 +150,9 @@ class ArchitectureTest {
         // jOOQ's generated classes are committed under src/generated, and no rule judges generated code.
         val scope = Konsist.scopeFromProduction().slice { GENERATED !in it.path }
         val packages = scope.files.mapNotNull { it.packagee?.name }.toSet()
+        val base = scope.files
+            .firstOrNull { file -> file.classes().any { it.hasAnnotationWithName("SpringBootApplication") } }
+            ?.packagee?.name.orEmpty()
 
         const val DOMAIN = "domain"
         const val COMMAND = "command"
@@ -183,11 +199,11 @@ class ArchitectureTest {
                 "which externalizes it from the registry."
         const val DOMAIN_CYCLE =
             "Two domains depend on each other, directly or through others, so neither can change alone. " +
-                "Move what both need into the one the other depends on, or into shared, " +
-                "or invert one call with an event. The cycle:"
+                "Move the events or read models both need into shared. The cycle:"
         const val PURE_OUTSIDE_DOMAIN =
-            "A package outside every domain is app-wide framework code, such as configuration or security. " +
-                "Plain Kotlin there escapes the domain's rules. Move it into a domain's domain package, or shared."
+            "A package outside every domain is app-wide wiring on a framework or library, such as configuration " +
+                "or security. Plain Kotlin there escapes the domain's rules. Move it into a domain's domain package, " +
+                "or into shared when several domains use it."
         const val DOMAIN_IN_SHARED =
             "shared depends on no domain. Move the type that needs a domain into that domain, " +
                 "or what it needs into shared."

@@ -14,19 +14,19 @@ domain that knows nothing of Spring, the database or HTTP.
   shared/          the few types every domain uses (money, ids, the current-owner bean)
 ```
 
-- **The domain is pure.** `domain` imports no Spring, JPA, jOOQ, Jackson, JDBC or servlet type,
-  and nothing from `service`, `api`, `persistence` or the app-wide code outside every domain. Invariants live in the domain types, in an
-  `init` block or a factory.
+- **The domain is pure.** `domain` imports no Spring, JPA, jOOQ, Jackson, JDBC or servlet type, and
+  nothing from `service`, `api`, `persistence` or the app-wide code outside every domain.
+  Invariants live in the domain types, in an `init` block or a factory.
 - **Dependencies point inward.** `api` and `persistence` depend on `service` and `domain`;
-  `service` depends on `domain`; nothing depends on `api`. A repository's interface sits
-  where the service that calls it can see it, and its implementation in `persistence`.
-- **Domains talk through their services.** One domain calls another's `service` layer or reads
-  its published domain types, never its `persistence` or `api`, and never
-  writes another domain's tables. The domains depend on each other in one direction only: two
-  that need each other share a type in `shared`, or one reacts to the other's event.
-- **Outside the domains is framework code only.** A package outside every domain and `shared`,
-  such as configuration or security, is app-wide wiring. Plain Kotlin, such as a pure engine,
-  goes in a domain's `domain`, where its purity is checked.
+  `service` depends on `domain`; nothing depends on `api`. A repository's interface sits where the
+  service that calls it can see it, and its implementation in `persistence`.
+- **Domains talk through their services.** One domain calls another's `service` layer or reads its
+  published domain types, never its `persistence` or `api`, and never writes another domain's
+  tables. The domains depend on each other in one direction only: two that need each other share a
+  type in `shared`, or one reacts to the other's event.
+- **Outside the domains is framework code only.** A package outside every domain and `shared`, such
+  as configuration or security, is app-wide wiring. Plain Kotlin, such as a pure engine, goes in a
+  domain's `domain`, where its purity is checked, or in `shared` when several domains use it.
 - **Controllers and repositories hold no rules.** A controller translates HTTP to a service call
   and back. A repository maps records to domain objects at the boundary. A rule found in either
   moves into the domain.

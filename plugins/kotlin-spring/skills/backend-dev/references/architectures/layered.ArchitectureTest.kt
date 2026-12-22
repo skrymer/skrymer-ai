@@ -2,8 +2,8 @@ import com.lemonappdev.konsist.api.Konsist
 import com.lemonappdev.konsist.api.declaration.KoFileDeclaration
 import com.lemonappdev.konsist.api.declaration.KoImportDeclaration
 import com.lemonappdev.konsist.api.verify.assertFalse
-import org.junit.jupiter.api.Assertions.assertTrue
 import org.junit.jupiter.api.Test
+import org.junit.jupiter.api.fail
 
 /**
  * The project's recorded architecture, as tests: layered per domain (see the architecture ADR).
@@ -48,7 +48,7 @@ class ArchitectureTest {
             file.internalImports().map { it.domain }.filter { it != own }.map { own to it }
         }.groupBy({ it.first }, { it.second })
         val cycle = cycleIn(uses)
-        assertTrue(cycle == null) { "$DOMAIN_CYCLE ${cycle?.joinToString(" -> ")}" }
+        if (cycle != null) fail("$DOMAIN_CYCLE ${cycle.joinToString(" -> ")}")
     }
 
     @Test
@@ -59,16 +59,17 @@ class ArchitectureTest {
 
     /**
      * Where a package sits: the domain it belongs to and its layer, or null outside every domain's
-     * layers, as in `shared` whatever its subpackages. The last layer segment counts, so a base
-     * package such as `com.acme.web` is not taken for a layer.
+     * layers, as in `shared` whatever its subpackages. The app's base package, the one holding its
+     * `@SpringBootApplication` class, is skipped, so a base package such as `com.acme.api` is no layer.
      */
     private data class Place(val domain: String, val layer: String)
 
     private fun place(pkg: String): Place? {
         val segments = pkg.split('.')
         if (SHARED in segments) return null
+        val from = if (base.isNotEmpty() && (pkg == base || pkg.startsWith("$base."))) base.split('.').size else 0
         val at = segments.indexOfLast { it in LAYERS }
-        return if (at < 1) null else Place(segments.subList(0, at).joinToString("."), segments[at])
+        return if (at < from + 1) null else Place(segments.subList(0, at).joinToString("."), segments[at])
     }
 
     /** The production files, or those in [layer]. */
@@ -77,8 +78,15 @@ class ArchitectureTest {
 
     /** Where each of the file's imports of another project package sits, for imports inside a domain's layers. */
     private fun KoFileDeclaration.internalImports(): List<Place> =
-        imports.mapNotNull { import ->
-            packages.filter { import.name.startsWith("$it.") }.maxByOrNull { it.length }?.let(::place)
+        imports.mapNotNull { it.projectPackage()?.let(::place) }
+
+    /**
+     * The project package the import is from, or null for a library's, though it sit under the app's
+     * namespace: what follows the package is a class or function in it, or a class nested in one.
+     */
+    private fun KoImportDeclaration.projectPackage(): String? =
+        packages.filter { name.startsWith("$it.") }.maxByOrNull { it.length }?.takeIf { pkg ->
+            name.removePrefix("$pkg.").split('.').let { rest -> rest.size == 1 || rest.first().first().isUpperCase() }
         }
 
     /** A cycle in [uses], each domain to the domains it imports, as the domains along it back to the first, or null. */
@@ -99,6 +107,9 @@ class ArchitectureTest {
         // jOOQ's generated classes are committed under src/generated, and no rule judges generated code.
         val scope = Konsist.scopeFromProduction().slice { GENERATED !in it.path }
         val packages = scope.files.mapNotNull { it.packagee?.name }.toSet()
+        val base = scope.files
+            .firstOrNull { file -> file.classes().any { it.hasAnnotationWithName("SpringBootApplication") } }
+            ?.packagee?.name.orEmpty()
 
         const val WEB = "web"
         const val SERVICE = "service"
@@ -121,8 +132,8 @@ class ArchitectureTest {
                 "domain's service instead."
         const val DOMAIN_CYCLE =
             "Two domains depend on each other, directly or through others, so neither can change alone. " +
-                "Move what both need into the one the other depends on, or into shared, " +
-                "or invert one call with an event. The cycle:"
+                "Move what both need into shared, or have one listen for the other's event instead of calling it. " +
+                "The cycle:"
         const val DOMAIN_IN_SHARED =
             "shared depends on no domain. Move the type that needs a domain into that domain, " +
                 "or what it needs into shared."
