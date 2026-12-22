@@ -1892,18 +1892,27 @@ test('a root on a relational database with Flyway and its test dependencies gets
 const COMPATIBILITY_TEST = 'api/src/test/kotlin/MigrationCompatibilityTest.kt'
 
 test('a root gets the migration compatibility test beside its migration test, its own or setup\'s, until a test source holds it', () => {
-  // Given a root with neither test, one whose own migration test predates it, one that moved the compatibility test, and one lacking a test dependency
+  // Given a root with neither test, one whose own migration test predates it, one that moved the compatibility test, one holding both in one file, one lacking a test dependency, and one whose own test's dependencies only another root's build names
   const build = { 'api/build.gradle.kts': springBuildWith(MARKERS.postgres, ...FLYWAY_POSTGRES) }
   const neither = fixtureRepo(build)
   const older = fixtureRepo({ ...build, [MIGRATION_TEST]: 'import org.flywaydb.core.Flyway\n\nclass MigrationTest\n' })
   const moved = fixtureRepo({ ...build, 'api/app/src/test/kotlin/acme/Compatibility.kt': 'import org.flywaydb.core.Flyway\n\nclass MigrationCompatibilityTest\n' })
   const lacking = fixtureRepo({ 'api/build.gradle.kts': springBuildWith(MARKERS.postgres, ...FLYWAY_POSTGRES.filter((line) => !line.includes('testcontainers-postgresql'))) })
 
-  // When each plans
-  const planned = [neither, older, moved, lacking].map((repo) => planOf(repo).changes.map(({ path }) => path).filter((path) => [MIGRATION_TEST, COMPATIBILITY_TEST].includes(path)).sort())
+  const both = fixtureRepo({ ...build, 'api/src/test/kotlin/Migrations.kt': 'import org.flywaydb.core.Flyway\n\nclass MigrationTest\n\nclass MigrationCompatibilityTest\n' })
+  const elsewhere = fixtureRepo({
+    'api/build.gradle.kts': springBuildWith(MARKERS.postgres, ...FLYWAY_POSTGRES.filter((line) => !/test/i.test(line))),
+    'other/build.gradle.kts': springBuildWith(MARKERS.postgres, ...FLYWAY_POSTGRES),
+    [MIGRATION_TEST]: 'import org.flywaydb.core.Flyway\n\nclass MigrationTest\n',
+  })
 
-  // Then the first gets both, the second the new one alone, the third only the migration test it lacks, and the last neither, which couldn't compile
-  assert.deepEqual(planned, [[COMPATIBILITY_TEST, MIGRATION_TEST], [COMPATIBILITY_TEST], [MIGRATION_TEST], []])
+  // When each plans
+  const planned = [neither, older, moved, both, lacking, elsewhere].map((repo) => planOf(repo).changes.map(({ path }) => path).filter((path) => [MIGRATION_TEST, COMPATIBILITY_TEST].includes(path)).sort())
+
+  // Then the first gets both, the second the new one alone, the third only the migration test it lacks, and the rest none: one has both, and two couldn't compile it
+  assert.deepEqual(planned, [[COMPATIBILITY_TEST, MIGRATION_TEST], [COMPATIBILITY_TEST], [MIGRATION_TEST], [], [], []])
+  // And the last is told what its own build lacks, rather than going without it silently
+  assert.ok(planOf(elsewhere).hand.some(({ path, todo }) => path === 'api/build.gradle.kts' && /to write the migration tests it lacks/.test(todo)))
   // And it runs on the database the build names, over the migrations and the dev seed, with nothing left to fill in
   const written = changeTo(planOf(neither), COMPATIBILITY_TEST).after
   assert.match(written, /PostgreSQLContainer\("postgres:18"\)/)

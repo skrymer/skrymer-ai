@@ -925,7 +925,8 @@ function migrationScaffold({ read, files, project }) {
   // Any test source naming Flyway, in any module under the root, is its migration test, wherever it was moved and however edited.
   const sources = files.filter((file) => TEST_SOURCES.test(file)).map((file) => read(file) ?? '')
   const compatible = sources.some((text) => COMPATIBILITY_CLASS.test(text))
-  const tested = sources.some((text) => /\borg\.flywaydb\b/.test(text) && !COMPATIBILITY_CLASS.test(text))
+  // One file may hold both, so a source with the compatibility test counts when it declares another test class.
+  const tested = sources.some((text) => /\borg\.flywaydb\b/.test(text) && (!COMPATIBILITY_CLASS.test(text) || /\bclass\s+(?!MigrationCompatibilityTest\b)\w+Test\b/.test(text)))
   // A dependency named only elsewhere in the project, such as another root's build, isn't on this root's test classpath.
   const own = /\bflyway[-.]test\b/i.test(build) && (!testcontainers || /\btestcontainers\b/i.test(build))
   const dev = devProfileFiles(read, files, database)
@@ -941,9 +942,9 @@ function migrationScaffold({ read, files, project }) {
     hand: [
       ...(missing.length
         ? [{ path: buildFile(files), todo: `add what the database migrations and their test need: ${missing.join(', ')}.` }]
-        : tested || own
+        : (tested && compatible) || own
           ? []
-          : [{ path: buildFile(files), todo: "add the migration test's dependencies to this root's own build, as testImplementation lines, then run /core:setup again to write the migration test." }]),
+          : [{ path: buildFile(files), todo: "add the migration test's dependencies to this root's own build, as testImplementation lines, then run /core:setup again to write the migration tests it lacks." }]),
       ...jooqSteps(build, files, read, database),
       ...dev.hand,
     ],

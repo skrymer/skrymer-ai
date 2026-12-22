@@ -39,8 +39,8 @@ instead. Fix the migration or the seed, never the test.
   tested backup instead ([Undo migrations](https://documentation.red-gate.com/fd/undo-migrations-273973334.html)).
 - **Every migration is backward-compatible with the release that's running**, since old and
   new instances share one database during a deploy, and a rollback runs the old code on the new
-  schema. No rename or drop in the release that stops using a column, and a new column is
-  nullable or has a default.
+  schema. No rename or drop in the release that stops using a column. A new column is nullable or
+  has a default, and one becomes required only once the running release always writes it.
 - **Split a breaking change across releases: expand, then contract**
   ([Parallel Change](https://martinfowler.com/bliki/ParallelChange.html)). Add the new shape
   beside the old, move the code to it and backfill, and drop the old only in a later release,

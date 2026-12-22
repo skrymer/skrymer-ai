@@ -2,7 +2,7 @@
  * Holds the migrations to three rules MigrationTest can't, on {{target}}:
  *
  * - The release that is running keeps working on the new schema: no table or column it uses is
- *   dropped or renamed, and none it doesn't write is added as required. The migrations this branch
+ *   dropped or renamed, and none becomes required. The migrations this branch
  *   started from are applied first, then the branch's own, one at a time, and the schemas compared.
  * - A migration on the default branch is never deleted. Flyway reads the newest one's absence as an
  *   older release running on a newer schema, and says nothing.
@@ -27,10 +27,15 @@ import org.junit.jupiter.api.Assumptions.assumeTrue
 import org.junit.jupiter.api.Test
 import org.junit.jupiter.api.fail
 import org.springframework.beans.factory.annotation.Autowired
+import org.springframework.boot.context.config.ConfigDataEnvironmentPostProcessor
+import org.springframework.boot.context.properties.bind.Bindable
+import org.springframework.boot.context.properties.bind.Binder
 import org.springframework.boot.flyway.autoconfigure.FlywayMigrationStrategy
 import org.springframework.boot.jdbc.test.autoconfigure.AutoConfigureTestDatabase
 import org.springframework.boot.jdbc.test.autoconfigure.JdbcTest
 import org.springframework.boot.SpringBootConfiguration
+import org.springframework.core.env.StandardEnvironment
+import org.springframework.core.io.DefaultResourceLoader
 import org.springframework.transaction.annotation.Propagation
 import org.springframework.transaction.annotation.Transactional
 {{imports}}
@@ -60,16 +65,18 @@ class MigrationCompatibilityTest {
         assumeTrue(seeds.isNotEmpty(), "no R__ seed in $SEEDS")
         val ignoring = seeds.filter { INSERT_IGNORE.containsMatchIn(withoutComments(Files.readString(it))) }
         assertThat(ignoring).withFailMessage { "$IGNORING ${ignoring.joinToString()}" }.isEmpty()
+        val changing = seeds.filter { DDL.containsMatchIn(withoutComments(Files.readString(it))) }
+        assertThat(changing).withFailMessage { "$SEED_CHANGES_SCHEMA In: ${changing.joinToString()}" }.isEmpty()
 
         val locations = flyway.configuration.locations.map { it.toString() } + "classpath:dev/db/migration"
         val seeding = Flyway.configure().configuration(flyway.configuration)
-            .locations(*locations.toTypedArray()).load()
+            .locations(*locations.toTypedArray()).placeholders(devPlaceholders()).load()
         val unseeded = schema(flyway)
         seeding.migrate()
         assertThat(schema(flyway)).withFailMessage(SEED_CHANGES_SCHEMA).isEqualTo(unseeded)
 
         val once = rowCounts()
-        forget(seeds.map { it.fileName.toString() })
+        forget(seeds.map { Path.of(SEEDS).relativize(it).toString() })
         try {
             seeding.migrate()
         } catch (refused: FlywayException) {
@@ -81,13 +88,22 @@ class MigrationCompatibilityTest {
             .isEmpty()
     }
 
+    /** The placeholders the app fills a migration with under the dev profile, which alone runs the seed. */
+    private fun devPlaceholders(): Map<String, String> {
+        val dev = StandardEnvironment()
+        ConfigDataEnvironmentPostProcessor.applyTo(dev, DefaultResourceLoader(), null, "dev")
+        return Binder.get(dev)
+            .bind("spring.flyway.placeholders", Bindable.mapOf(String::class.java, String::class.java))
+            .orElseGet { emptyMap() }
+    }
+
     /** Each table's number of rows, Flyway's history aside. */
-    private fun rowCounts(): Map<String, Long> =
+    private fun rowCounts(): Map<Table, Long> =
         flyway.configuration.dataSource.connection.use { connection ->
             val quote = connection.metaData.identifierQuoteString
             schema(flyway).keys.associate { table ->
                 val name = table.path.joinToString(".") { "$quote$it$quote" }
-                table.toString() to connection.createStatement().use { statement ->
+                table to connection.createStatement().use { statement ->
                     statement.executeQuery("SELECT count(*) FROM $name").use { it.next(); it.getLong(1) }
                 }
             }
@@ -97,12 +113,12 @@ class MigrationCompatibilityTest {
     private fun forget(scripts: List<String>) {
         flyway.configuration.dataSource.connection.use { connection ->
             val quote = connection.metaData.identifierQuoteString
-            connection.prepareStatement(
-                "DELETE FROM $quote${flyway.configuration.table}$quote WHERE ${quote}script$quote = ?",
-            ).use { statement ->
+            val schema = flyway.configuration.run { defaultSchema ?: schemas.firstOrNull() }
+            val history = listOfNotNull(schema, flyway.configuration.table).joinToString(".") { "$quote$it$quote" }
+            connection.prepareStatement("DELETE FROM $history WHERE ${quote}script$quote = ?").use { statement ->
                 for (script in scripts) {
                     statement.setString(1, script)
-                    statement.executeUpdate()
+                    check(statement.executeUpdate() > 0) { "Flyway's history has no $script, so it can't run again" }
                 }
             }
             if (!connection.autoCommit) connection.commit()
@@ -138,7 +154,13 @@ class MigrationCompatibilityTest {
         const val SEEDS = "{{seeds}}"
         val INSERT_IGNORE = Regex("""\bINSERT\s+(?:OR\s+)?IGNORE\b""", RegexOption.IGNORE_CASE)
         val COMMENT = Regex("""--[^\n]*|/\*.*?\*/""", RegexOption.DOT_MATCHES_ALL)
-        val CONTRACT = Regex("""^\s*--\s*contract:\s*\S""", RegexOption.MULTILINE)
+        val DDL = Regex(
+            """(?:^|;)\s*(?:CREATE\s+(?!(?:GLOBAL\s+|LOCAL\s+)?TEMP)|ALTER\s|DROP\s)""",
+            RegexOption.IGNORE_CASE,
+        )
+
+        /** The marker with the release it names on its own line. */
+        val CONTRACT = Regex("""^[ \t]*--[ \t]*contract:[ \t]*\S""", RegexOption.MULTILINE)
         val VERSIONED = Regex("""^([VB])([0-9][0-9._]*)__.*\.sql$""")
 
         const val DELETED =
@@ -148,9 +170,9 @@ class MigrationCompatibilityTest {
         const val BREAKING =
             "The release that is running shares this database during a deploy, and a rollback runs it on the new " +
                 "schema, so each of these breaks it. Split the change over two releases: add the new shape beside " +
-                "the old (a column nullable or with a default), and drop the old once no running release uses it. " +
-                "Where that release is already out, say so in the migration: " +
-                "-- contract: <the release that stopped using it>"
+                "the old (a column nullable or with a default), and drop the old, or require the new, once the " +
+                "running release allows it. Where that release is already out, name it in the migration: " +
+                "-- contract: <the release that stopped using it, or always writes it>"
         const val IGNORING =
             "INSERT IGNORE hides every other error too, such as a value cut short. Skip only the collision: " +
                 "ON CONFLICT (<unique key>) DO NOTHING, or ON DUPLICATE KEY UPDATE on MySQL and MariaDB. In:"
@@ -194,6 +216,10 @@ class MigrationCompatibilityTest {
                 ?.split('\u0000')?.filter { it.isNotEmpty() } ?: skip("git could not list $MIGRATIONS on $branch")
             deleted = deletedOf(applied)
             if (deleted.isNotEmpty()) return
+            val here = namesHere()
+            if (applied.map { it.substringAfterLast('/') }.any { versionOf(it) != null && it !in here }) {
+                skip("a baseline migration replaces ones this branch deletes, which no longer run beside it")
+            }
             applyFrom(start, applied, flyway)
             breaches = breachesOf(flyway)
         }
@@ -202,13 +228,15 @@ class MigrationCompatibilityTest {
 
         /** The versioned ones of [applied] no longer here, but for those a baseline migration (`B9__…`) covers. */
         private fun deletedOf(applied: List<String>): List<String> {
-            val here = sqlFiles(Path.of(MIGRATIONS)).map { it.fileName.toString() }
+            val here = namesHere()
             val baseline = here.filter { it.startsWith("B") }.mapNotNull(::versionOf).maxOrNull()
             return applied.map { it.substringAfterLast('/') }.filter { name ->
                 val version = versionOf(name)
                 version != null && name !in here && (baseline == null || version > baseline)
             }
         }
+
+        private fun namesHere() = sqlFiles(Path.of(MIGRATIONS)).map { it.fileName.toString() }
 
         private fun versionOf(file: String): MigrationVersion? =
             VERSIONED.find(file)?.let { MigrationVersion.fromVersion(it.groupValues[2].replace('_', '.')) }
@@ -229,13 +257,16 @@ class MigrationCompatibilityTest {
 
         /**
          * Applies the pending migrations one at a time, and says what each breaks of the schema before
-         * them all, unless it is marked as a contract.
+         * them all, unless it is marked as a contract. A target holds back no repeatable migration, and
+         * one may need a later version, so these steps don't see them: the app's own migrate runs them last.
          */
         private fun breachesOf(flyway: Flyway): List<String> {
             val running = schema(flyway)
             var before = running
+            val versioned = Flyway.configure().configuration(flyway.configuration)
+                .repeatableSqlMigrationPrefix("left-out").validateOnMigrate(false)
             return flyway.info().pending().filter { it.version != null }.flatMap { migration ->
-                Flyway.configure().configuration(flyway.configuration).target(migration.version).load().migrate()
+                versioned.target(migration.version).load().migrate()
                 val after = schema(flyway)
                 val broken = broken(running, before, after)
                 before = after
@@ -256,8 +287,8 @@ class MigrationCompatibilityTest {
             val old = before[table] ?: return@flatMap emptyList()
             val new = after[table] ?: return@flatMap listOf("drops or renames the table $table")
             columns.keys.filter { it in old && it !in new }.map { "drops or renames $table.$it" } +
-                new.filter { (column, required) -> required && column !in columns && old[column] != true }
-                    .keys.map { "makes $table.$it required, which the running release doesn't write" }
+                new.filter { (column, required) -> required && columns[column] != true && old[column] != true }
+                    .keys.map { "makes $table.$it required, which the running release may leave out" }
         }
 
         private fun textOf(migration: MigrationInfo): String =
