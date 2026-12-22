@@ -72,7 +72,7 @@ its judging.
    finding and corrected if the fix shows otherwise. The pack lint logs them, so rework is
    counted across issues. Under
    `## Ledger`, `| ledger | id | red |`: one row per `MET (test: …)` row of each acceptance
-   ledger run, as the judging message's proof below records it.
+   ledger run, as the judging message's proof in `core:sign-off-judging` records it.
 
 ## The gates, in core's order
 
@@ -92,111 +92,16 @@ Run only the selected ones, in this order. Act on what each surfaces before star
    after simplify, and because the tests it adds are reviewed next. Commit the new tests after
    `sign-off.mjs check` passes.
 
-3. **code-review, design-review, security, check-adrs and language, in the judging message.**
-   **First, the test weakening check**, in every sign-off: commit, then run the command the plan
-   prints (`node <scripts>/test-weakening.mjs`). It lists, with file:line, each existing test the
-   branch deleted, renamed with its body gone, skipped (a focus elsewhere in its file, or a
-   condition made unconditional, included), gave fewer assertions, loosened a matcher in, or raised
-   a tolerance in, from a documented list of Vitest, Jest, Playwright, node:test, JUnit, AssertJ
-   and kotest forms (ADR 0048). Add its source row, and one pack row per line of its findings
-   file, the finding cell quoting the line with the test's full name, each with its resolution
-   empty, before any judge launches. When language
-   is selected, first run `node <scripts>/language.mjs [--epic <file>]` and keep its output whole.
-   Then launch in **one
-   message**, all in the background, every brief pointing at that commit (`git diff <base> <commit>`, `git show <commit>:<path>`), never at
-   the working tree:
-   - the **code-reviewer** (`core:code-reviewer`), when code-review is selected;
-   - the **design reviewer** (`core:design-reviewer`), when design-review is selected. The
-     renderer fills in core's design principles and the playbooks the changed files follow. Each
-     finding quotes the principle, playbook rule or ADR it rests on;
-   - the **security reviewer** (`core:security-reviewer`), when security is selected. Its
-     findings are advisory and go through fix-or-justify like any other;
-   - the **check-adrs** agent (`core:check-adrs`), when check-adrs is selected, briefed from
-     `/core:check-adrs`'s scope script as that skill says;
-   - the **language judge** (`core:language-judge`), when language is selected, with the
-     language script's output. Each MISMATCH gets one ruling: a MISSING TERM goes into the
-     glossary through `/core:grill-with-docs`, and a MISNAMED name is renamed to its term;
-   - the **diagram auditor** (`core:diagram-auditor`), when the plan names docs for it
-     (`signOff.diagrams`), with those docs;
-   - the **adversary** (`core:adversary`), always;
-   - the **acceptance ledger** (`core:acceptance-ledger`), always, including a change with no
-     issue or an issue with no criteria, which comes back SKIPPED. A SKIPPED ledger is a result.
-     Writing criteria yourself never is.
+**Then, in every sign-off, whatever is selected: invoke `core:sign-off-judging`** with the Skill
+tool and follow it whole. It holds the test weakening check, gate 3's judging message (the
+adversary and the acceptance ledger launch even with none of its reviewers selected), the
+ledger's proof, acting on what returned, and gate 4. Launch no judge before it is loaded.
 
-   They are all read-and-report, so they run side by side. **Edit nothing until every one has
-   returned**, so each judged the code it was pointed at. Then, before any fix, write every
-   finding into the pack file, a nit included, one row per remedy with its resolution cell
-   empty. Nothing that runs later holds the rows back.
+3. **code-review, design-review, security, check-adrs and language, in the judging message**, as
+   `core:sign-off-judging` says.
 
-   **Prove the ledger's MET (test) rows** before acting on anything, since reading a test is not
-   running it (ADR 0049). The ledger names, for each, the mutation that undoes the delivery, and
-   the recorder runs each one against its test on a throwaway copy:
-   `node <scripts>/red-proof.mjs --ledger <the ledger's transcript> --label <its name>`, where the
-   name is `acceptance-ledger` or a re-run's `acceptance-ledger-N`. Where the run's shell can't
-   read the transcript, pass instead a file holding the report the Agent call returned, saved
-   whole. It prints one line per row:
-   - `MET: <test> — red <log>`: everything after `<id>: ` is the row's `red` cell, copied
-     whole, so the row reads `| acceptance-ledger | AC-1 | MET: <test> — red <log> |`. A bare
-     log path fails the pack lint.
-   - `MISSING`: the test stayed green with the delivery undone, so nothing pins the criterion.
-     It is the ledger's finding (code a test could pin that none does): row it under
-     Resolutions, its Ledger cell `MISSING → <that row's id>`, and it goes to fix-or-justify,
-     never straight to commit.
-   - `LEDGER`: the mutation doesn't apply, names a test that doesn't run (a name not in the form
-     the ledger's brief gave for its stack, on a runner that passes with no test run or one that
-     fails for it, as Gradle's `--tests` does), or the report itself is
-     wrong (a MET in none of its forms, an id two rows share, a block that won't read). That is
-     the ledger's error to correct, never a pass, and never yours to correct by editing its
-     report. Re-run the ledger with the next `--label`, list the re-run under Sources, and prove
-     its rows. Each of the first ledger's LEDGER rows that is a MET (test) row reads
-     `LEDGER → acceptance-ledger-2` under Ledger.
-   - `STOP`: the run proved nothing. Fix what it names and prove again.
-
-   **Acting on what the judging message returned:**
-
-   - **Straight to the user, stopping the sign-off:** an UNSOUND ledger row, a break-it charter
-     failure no AC defines (gate 5), an adversary attack
-     the repo's recorded decisions can't answer, a check-adrs FAIL (offer both the code fix and
-     the same-change doc amendment), a fix that needs work the PRD's Out of Scope defers or that
-     a later issue owns (the user rules whether it's done now or deferred, and only that ruling
-     lets the row cite the other issue's scope or the follow-up), and anything an agent marks as the user's call. Each is a
-     product decision, and no agent owns it.
-   - **Everything else is fix-or-justify** (below), the diagram auditor's STALE and MISSING rows
-     included. A diagram fix passes the render check before it lands:
-     `node <scripts>/mermaid-check.mjs <doc>`. Batch a gate's fixes, then run the touched
-     tests once.
-   - **Re-check after the fixes land**, only where they touched: the constraints check-adrs cited,
-     and each ledger row against the criterion's own words. A fix that now answers a different
-     criterion than the one filed is UNSOUND and goes to the user. A user ruling that adds
-     behaviour or settles how a criterion is met goes into the issue in the user's words, then the
-     adversary and the ledger re-run on that commit.
-   - **A fix on a line the mutation gate swept re-runs its sweep** over the files the fix
-     touched, at any later point in the run. A verdict on a changed line no longer stands.
-
-4. **The resolutions pass: does anything approve its own fix?** Always runs. Commit, run
-   `sign-off.mjs check`, re-run the test weakening check on that commit with `--label 2` (`3` and
-   on for a later pass), and row every line of its findings file under its own source,
-   `test-weakening-2`, so a fix that weakened a test is caught too. A finding the pack already
-   justified carries the same cell again. Then **lint the pack** before anything reads it:
-   `node <scripts>/pack-lint.mjs <pack> --issue <file>`, the file holding the issue's text (the
-   local issue file, or `gh issue view <n> --comments` saved to the scratchpad). It fails on an agent's finding with no row, a mutant
-   triager's rows that don't match its survivors file's line count, a missing transcript, a row
-   with two remedies or none, a FIXED cell that doesn't cite a recorded red, a REFACTORED cell
-   on a finding that isn't a design reviewer's, a test weakening row in another form than its
-   two (below), restored citing no labelled re-run that drops the test, or justified by words the
-   issue doesn't state, a class or step off its list, and a ledger's MET (test) row with no recorded red under Ledger. Fix the
-   pack and lint it again; a failing pack
-   starts no judging. Then **check every judging agent's transcript**:
-   `transcript.mjs check <transcript> <agent> [--label <name>]`. It rejects a missing
-   transcript, a fork, an agent not launched as its core definition, one that never handed back,
-   and a brief that differs from the one rendered for it, showing the diff. Re-run each rejected
-   agent, rendered and launched as its definition, and act on what it returns before going on.
-   Then save each agent's report (`transcript.mjs <transcript> > <scratch>/report-<agent>[-<label>].txt`)
-   and spawn the **resolutions** agent (`core:resolutions`) with the pack, the commit as it
-   ships, every report, and the saved output of every run the pack cites.
-   It judges each fix and each dismissal against the transcripts, checks the pack is faithful, and
-   checks the mandatory agents ran. A rejected row goes back to the gate that owns it, and that
-   gate's re-run closes it. It is not a second code review: it hunts nothing.
+4. **The resolutions pass: does anything approve its own fix?** Always runs, as
+   `core:sign-off-judging` says.
 
 5. **verify: does the shipping code work?** Run the verify skill of each stack the plan names
    (`/web-e2e:verify` walks a web app in a browser; `/desktop:verify` walks a desktop app in
@@ -214,8 +119,9 @@ Run only the selected ones, in this order. Act on what each surfaces before star
    their words, the route an UNSOUND ledger row takes, before the sign-off continues. Then spawn
    the **verdict auditor** (`core:verdict-auditor`) with the results file and the diff, and drive
    what it lists as UNCOVERED or WEAK. A FAIL goes back to the gate that owns the
-   fix, then here again. **If this gate changed code, the resolutions pass runs again** on what
-   changed since it ran, each finding paired with its fix, before the commit.
+   fix, then here again. **If this gate changed code, the resolutions pass (gate 4) runs again** on what
+   changed since it ran, each finding paired with its fix, before the commit: invoke
+   `core:sign-off-judging` again first, unless it is still loaded whole.
 
 ## Keeping the judging independent
 
@@ -296,58 +202,9 @@ isn't done.
 
 ## After the gates
 
-1. If any gate changed code, run `sign-off.mjs check` once more. It must pass before the commit.
-2. **Log the design findings**, whether or not any gate changed code:
-   `node <scripts>/design-findings.mjs <pack>` adds the pack's design findings, fixed or
-   justified, to the branch's log under `docs/design-findings/`. The log goes in the commit, so a
-   later sign-off's retro can see a finding recur.
-3. **Commit and push** on the feature branch, grouped by concern. Open the PR if the user wants
-   one, noting the gates that ran.
-4. **Conformance.** Check each step of the issue's workflow instance against its own skill or
-   agent text (ADR 0046). Run `transcript.mjs conform --instance --pack <pack>` and save its
-   output: the sign-off's order and presence, every judge's brief and type, the required
-   artifacts, and the gates on every write, each deviation with its evidence. Then spawn the
-   **conformance auditor** (`core:conformance-auditor`) with that output
-   (`--slot-file conformance=…`), the session ids it lists under `sessions:`, every
-   transcript report, the pack and the issue, which its brief names, and save its report. It judges what the script
-   can't, whether each step did its own numbered steps, musts and outputs, and tags each
-   deviation, the script's and its own, `run-fault` or `rule-misfit`, with its home. Route each
-   as the retro's lessons are routed below: a run-fault is a local lesson in the project home it
-   names; a rule-misfit whose text is in a skrymer-ai plugin is an upstream issue, filed by the
-   same steps on the user's yes, one in the project's own skill or agent is a local edit of that
-   file, and one in another plugin is a local workaround in the project file it names. A deviation never blocks or undoes the push. It runs in every
-   sign-off, before the summaries, so its cost is in the instance summary the retro judges.
-5. **Retro.** Save two summaries and the rework report:
-   - the run summary, `transcript.mjs run --pack <pack> <every transcript>`: each gate's rounds,
-     each agent's usage and timing, and your own usage, read from the session transcript the
-     subagents sit under, or "unavailable";
-   - the instance summary, `transcript.mjs run --instance`, for the issue the branch names, read
-     from the branch by the script itself: every session that worked on the issue, as core's hooks
-     recorded them in its session ledger, with the tokens, time, compactions, resumes and
-     subagents across them, the split by phase, the biggest costs, and the workflow event log's
-     summary. A missing ledger or transcript, or a branch naming no issue, reads "unavailable",
-     with why;
-   - the rework report, `rework.mjs`: across every issue the repo's hooks recorded, the sign-off's
-     entries and re-entries, the time in rework against the time before the first sign-off, the
-     findings the pack lint logged by gate, class and step, and each class recurring across issues.
-
-   Spawn the **retro miner** (`core:retro-miner`) with every transcript report, the pack, the
-   base, the design findings logs, both summaries (`--slot-file usage=…`,
-   `--slot-file instance=…`), the rework report (`--slot-file rework=…`) and the conformance auditor's report (`--slot-file audit=…`), which
-   its brief names, so it proposes none of the routed deviations again. It reports the instance's three biggest
-   costs in tokens and time, each with a cut or why it bought quality, and proposes lessons, each
-   with evidence and the one file it belongs in, a design finding that recurs as a lint or
-   architecture-test rule, and cuts in tokens or time, each tagged `project` or `workflow`, with
-   its expected saving. You apply the local ones: a skill, hook, lint or architecture-test
-   edit goes on its own branch and PR, never onto the feature branch, and a memory entry is
-   written directly. A cut that edits a skill, agent or brief lands only with that skill's
-   behaviour evals passing at the same score before and after. "Nothing worth recording" is a
-   result.
-   An **upstream** lesson, whose home is a skrymer-ai plugin's cached copy, is never edited there.
-   It goes to skrymer-ai as an issue, one at a time (skrymer-ai ADR 0017), the miner's draft
-   filed by the steps in [/core:report's "File it"](../report/SKILL.md#file-it): scrubbed through
-   `report.mjs draft`, shown to the user exactly as printed, and filed with `report.mjs file` only
-   on their yes. A dropped draft is not filed.
+Invoke `core:sign-off-close` with the Skill tool now, and follow it whole: the last check, the
+design findings log, the commit and push, the conformance check and the retro, in that order.
+Commit, push, audit or mine nothing before it is loaded.
 
 ## Report
 

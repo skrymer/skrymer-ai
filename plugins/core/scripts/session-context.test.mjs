@@ -258,3 +258,127 @@ test('a project skill loaded as a worktree-scoped copy is named as it was loaded
   // Then the line names the copy the session loaded
   assert.match(context, /counts \/\.claude\/worktrees\/acme-slice:invoicing-rules only where/)
 })
+
+/** A typed slash command for [skill]. */
+const typedCommand = (skill) => JSON.stringify({ type: 'user', message: { role: 'user', content: `<command-message>${skill}</command-message>\n<command-name>/${skill}</command-name>` } })
+
+/** The Agent launch of [type] as call [id], and its result. */
+const agentRun = (id, type) => [
+  JSON.stringify({ type: 'assistant', message: { role: 'assistant', content: [{ type: 'tool_use', id, name: 'Agent', input: { subagent_type: type } }] } }),
+  JSON.stringify({ type: 'user', message: { role: 'user', content: [{ type: 'tool_result', tool_use_id: id, content: 'report' }] } }),
+]
+
+const SIGN_OFF_LINE = /^- A sign-off is running\..*$/m
+
+test('after a compaction in a running sign-off, the context names the sign-off and each phase skill it invoked, less one re-attached whole', () => {
+  // Given a session that ran an earlier skill, started the sign-off, invoked its judging phase, then compacted, after which Claude Code re-attached the judging phase whole
+  const project = fixtureProject(kotlinConfig, ['acme-api'])
+  const judging = 'core:sign-off-judging'
+  const loadedText = (id, text) => JSON.stringify({ type: 'user', isMeta: true, sourceToolUseID: id, message: { role: 'user', content: [{ type: 'text', text }] } })
+  const call = (id, skill) => JSON.stringify({ type: 'assistant', message: { role: 'assistant', content: [{ type: 'tool_use', id, name: 'Skill', input: { skill } }] } })
+  const reattached = (name, content) => JSON.stringify({ type: 'attachment', attachment: { type: 'invoked_skills', skills: [{ name, content }] } })
+  const before = [skillCall('core:tdd'), typedCommand('core:feature-sign-off'), call('j1', judging), loadedText('j1', 'the judging rules')]
+
+  // When the session starts again from the compaction, once without and once with the judging phase re-attached whole
+  const cut = JSON.parse(startFrom(project, 'compact', [...before, ...compaction]).stdout).hookSpecificOutput.additionalContext
+  const whole = JSON.parse(startFrom(project, 'compact', [...before, ...compaction, reattached(judging, 'the judging rules')]).stdout).hookSpecificOutput.additionalContext
+
+  // Then the line names the sign-off and its judging phase, and drops the phase Claude Code re-attached whole, never the earlier skill
+  assert.equal(cut.match(SIGN_OFF_LINE)?.[0], '- A sign-off is running. Before its next step, reload /core:feature-sign-off and /core:sign-off-judging with the Skill tool, each where missing after the summary or marked truncated: their rules hold only while loaded whole.')
+  assert.equal(whole.match(SIGN_OFF_LINE)?.[0], '- A sign-off is running. Before its next step, reload /core:feature-sign-off with the Skill tool, it where missing after the summary or marked truncated: its rules hold only while loaded whole.')
+  assert.doesNotMatch(cut, /core:tdd/)
+})
+
+/** An assistant line saying [text]. */
+const assistantSays = (text) => JSON.stringify({ type: 'assistant', message: { role: 'assistant', content: [{ type: 'text', text }] } })
+
+/** A Bash call [id] running [command], and its result, failed when [failed]. */
+const bashRun = (id, command, failed) => [
+  JSON.stringify({ type: 'assistant', message: { role: 'assistant', content: [{ type: 'tool_use', id, name: 'Bash', input: { command } }] } }),
+  JSON.stringify({ type: 'user', message: { role: 'user', content: [{ type: 'tool_result', tool_use_id: id, content: failed ? 'STOP: no test command' : 'ok', is_error: failed } ] } }),
+]
+
+/** The sign-off line of the context a session of [lines] starts with after a compaction, or undefined. */
+const signOffLineOf = (lines) => (JSON.parse(startFrom(fixtureProject(kotlinConfig, ['acme-api']), 'compact', lines).stdout).hookSpecificOutput?.additionalContext ?? '').match(SIGN_OFF_LINE)?.[0]
+
+test('after a compaction once the sign-off is over, the context names none of its skills', () => {
+  // Given one session whose sign-off emitted its report after the close phase, one that left it for another skill, and one whose preflight stopped it before a plain prompt, each then compacted
+  const started = [typedCommand('core:feature-sign-off'), skillCall('core:sign-off-judging'), skillCall('core:sign-off-close')]
+  const finished = [...started, ...agentRun('r1', 'core:retro-miner'), assistantSays('## Feature sign-off — #42\n\nAll gates passed.'), ...compaction]
+  const left = [...started, typedCommand('core:diagnose'), ...compaction]
+  const stopped = [typedCommand('core:feature-sign-off'), ...bashRun('p1', 'node /p/scripts/preflight.mjs --sign-off', true), JSON.stringify({ type: 'user', message: { role: 'user', content: 'Fix the flaky test first.' } }), ...compaction]
+
+  // When each session starts again from its compaction
+  const lines = [finished, left, stopped].map(signOffLineOf)
+
+  // Then none names the sign-off's skills
+  assert.deepEqual(lines, [undefined, undefined, undefined])
+})
+
+test('a built-in command, the user’s yes to the upstream draft, or a background retro miner mid-sign-off leaves it running', () => {
+  // Given sign-offs in their close phase where the user typed /context or /compact, answered yes to the upstream draft once the miner returned, or the miner was launched in the background, each then compacted
+  const started = [typedCommand('core:feature-sign-off'), skillCall('core:sign-off-judging'), skillCall('core:sign-off-close')]
+  const builtIn = (name) => JSON.stringify({ type: 'user', message: { role: 'user', content: `<command-name>/${name}</command-name>\n<command-message>${name}</command-message>` } })
+  const sessions = [
+    [...started, builtIn('context'), ...compaction],
+    [...started, builtIn('compact'), ...compaction],
+    [...started, ...agentRun('r1', 'core:retro-miner'), JSON.stringify({ type: 'user', message: { role: 'user', content: 'yes' } }), ...compaction],
+    [...started, ...agentRun('r2', 'core:retro-miner'), ...compaction],
+  ]
+
+  // When each session starts again from its compaction
+  const lines = sessions.map(signOffLineOf)
+
+  // Then each names the sign-off and its close phase, the judging phase dropped once close began
+  for (const line of lines) assert.match(line ?? '', /reload \/core:feature-sign-off and \/core:sign-off-close with the Skill tool/)
+})
+
+test('a failed read of the sign-off script, or an interruption, leaves a running sign-off running', () => {
+  // Given sign-offs in their judging phase whose conductor grepped sign-off.mjs and found nothing, or whose user interrupted a tool call after a failed check, then answered, each then compacted
+  const started = [typedCommand('core:feature-sign-off'), skillCall('core:sign-off-judging')]
+  const interrupted = JSON.stringify({ type: 'user', message: { role: 'user', content: [{ type: 'text', text: '[Request interrupted by user for tool use]' }] } })
+  const sessions = [
+    [...started, ...bashRun('g1', 'grep -n FIXED_CORE /p/scripts/sign-off.mjs', true), JSON.stringify({ type: 'user', message: { role: 'user', content: 'yes, go on' } }), ...compaction],
+    [...started, ...bashRun('c1', 'node /p/scripts/sign-off.mjs check --plan /tmp/plan.json', true), interrupted, ...compaction],
+  ]
+
+  // When each session starts again from its compaction
+  const lines = sessions.map(signOffLineOf)
+
+  // Then each still names the sign-off and its judging phase
+  for (const line of lines) assert.match(line ?? '', /reload \/core:feature-sign-off and \/core:sign-off-judging with the Skill tool/)
+})
+
+test('a sign-off started again after its preflight stopped it is running, with none of the stopped run’s phases', () => {
+  // Given a sign-off whose preflight stopped it, after which the user fixed the machine and started it again, then compacted
+  const lines = [typedCommand('core:feature-sign-off'), ...bashRun('p1', 'node /p/scripts/preflight.mjs --sign-off', true), JSON.stringify({ type: 'user', message: { role: 'user', content: 'Installed xvfb.' } }), typedCommand('core:feature-sign-off'), ...compaction]
+
+  // When the session starts again from the compaction
+  const line = signOffLineOf(lines)
+
+  // Then only the sign-off itself is named
+  assert.match(line ?? '', /reload \/core:feature-sign-off with the Skill tool, it where/)
+})
+
+test('reloading the sign-off after a compaction keeps the phases it invoked for the next compaction', () => {
+  // Given a sign-off in its judging phase that compacted, reloaded core:feature-sign-off as the line asks, and compacted again
+  const lines = [typedCommand('core:feature-sign-off'), skillCall('core:sign-off-judging'), ...compaction, skillCall('core:feature-sign-off'), ...compaction]
+
+  // When the session starts again from the second compaction
+  const line = signOffLineOf(lines)
+
+  // Then the judging phase is still named
+  assert.match(line ?? '', /reload \/core:feature-sign-off and \/core:sign-off-judging with the Skill tool/)
+})
+
+test('a prompt typed during a running sign-off, before its retro, leaves it running', () => {
+  // Given a session in its sign-off whose user answered a question mid-run, then compacted
+  const project = fixtureProject(kotlinConfig, ['acme-api'])
+  const lines = [typedCommand('core:feature-sign-off'), skillCall('core:sign-off-judging'), JSON.stringify({ type: 'user', message: { role: 'user', content: 'Defer it to #15.' } }), ...compaction]
+
+  // When the session starts again from the compaction
+  const context = JSON.parse(startFrom(project, 'compact', lines).stdout).hookSpecificOutput.additionalContext
+
+  // Then the sign-off's skills are still named
+  assert.match(context, /reload \/core:feature-sign-off and \/core:sign-off-judging with the Skill tool/)
+})

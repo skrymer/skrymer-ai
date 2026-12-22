@@ -4,6 +4,19 @@
  * the ones a compaction made it forget.
  */
 
+import { SIGN_OFF, SIGN_OFF_PHASES, isRunning, newPhases, walk } from './sign-off-phases.mjs'
+
+/** The transcript's entries, each line parsed; a line that isn't JSON is skipped. */
+function parse(transcriptText) {
+  return transcriptText.split('\n').flatMap((line) => {
+    try {
+      return [JSON.parse(line)]
+    } catch {
+      return []
+    }
+  })
+}
+
 /**
  * The skills each stretch of the transcript between compactions loaded, through the Skill tool
  * or a typed slash command, oldest first. A stretch after a compaction also holds each skill
@@ -11,19 +24,13 @@
  * one cut short, or not re-attached, needs loading again. Each stretch also says whether it holds
  * a turn: a user or assistant entry other than the compaction's summary.
  */
-function stretches(transcriptText) {
+function stretches(entries) {
   const all = [{ loaded: new Set(), active: false }]
   // A Skill call's text comes in a meta entry naming its tool use, a typed command's in one whose
   // parent is the command; each is taken once, so a later meta entry can't replace it.
   const pending = new Map()
   const texts = new Map()
-  for (const line of transcriptText.split('\n')) {
-    let entry
-    try {
-      entry = JSON.parse(line)
-    } catch {
-      continue
-    }
+  for (const entry of entries) {
     if (isCompaction(entry)) {
       all.push({ loaded: new Set(), active: false })
       continue
@@ -67,7 +74,7 @@ function isCompaction(entry) {
 
 /** The skills the session has loaded since its last compaction. */
 export function loadedSkills(transcriptText) {
-  return stretches(transcriptText).at(-1).loaded
+  return stretches(parse(transcriptText)).at(-1).loaded
 }
 
 /**
@@ -76,7 +83,38 @@ export function loadedSkills(transcriptText) {
  * SessionStart hook reads it, and this holds either way.
  */
 export function forgottenSkills(transcriptText) {
-  return stretches(transcriptText).findLast((stretch) => stretch.active)?.loaded ?? new Set()
+  return lastActive(stretches(parse(transcriptText)))
+}
+
+/** The skills of the last stretch of [all] with a turn. */
+const lastActive = (all) => all.findLast((stretch) => stretch.active)?.loaded ?? new Set()
+
+/**
+ * What the latest compaction made the session forget, from one read of [transcriptText]: the
+ * skills it had loaded (`forgottenSkills`), and the sign-off's skills a running sign-off needs
+ * reloaded (`signOff`), oldest first. The latter are the sign-off's own skill and each phase skill
+ * invoked since it was last entered, the judging phase dropped once the close phase began, less any
+ * Claude Code re-attached whole after the compaction; none unless the sign-off is running as the
+ * instance summary's phases read it ([isSkill] names the skills that count), so a sign-off left
+ * for rework, stopped, or finished with its report needs none.
+ */
+export function afterCompaction(transcriptText, isSkill) {
+  const entries = parse(transcriptText)
+  const all = stretches(entries)
+  const forgotten = lastActive(all)
+  const state = newPhases()
+  try {
+    walk(entries.filter((entry) => entry && typeof entry === 'object'), isSkill, state)
+  } catch {
+    // A line the walk can't read costs only the sign-off line, never the gated skills' one.
+    return { forgotten, signOff: [] }
+  }
+  if (!isRunning(state)) return { forgotten, signOff: [] }
+  const [judging, close] = SIGN_OFF_PHASES
+  const needed = [SIGN_OFF, ...SIGN_OFF_PHASES.filter((phase) => state.invoked.has(phase) && !(phase === judging && state.invoked.has(close)))]
+  // Only a stretch with no turn yet is the one after the compaction, holding what was re-attached.
+  const last = all.at(-1)
+  return { forgotten, signOff: needed.filter((skill) => last.active || !last.loaded.has(skill)) }
 }
 
 /**

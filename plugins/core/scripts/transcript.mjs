@@ -63,7 +63,6 @@
 import { spawnSync } from 'node:child_process'
 import { existsSync, readdirSync, readFileSync, realpathSync } from 'node:fs'
 import { basename, dirname, join, resolve } from 'node:path'
-import { homedir } from 'node:os'
 import { fileURLToPath } from 'node:url'
 import { parseArgs } from 'node:util'
 import { LABELLED, labelNeeded } from './labelled-agents.mjs'
@@ -72,10 +71,11 @@ import { eventsFile, readEventLog } from './events.mjs'
 import { issueAt, issuesOfBranch, ledgerFile, readLedger } from './session-ledger.mjs'
 import { unifiedDiff } from './unified-diff.mjs'
 import { conform } from './conformance.mjs'
-import { HANDBACK, readEntries, toolUses } from './transcript-entries.mjs'
+import { HANDBACK, readEntries, skillCheck, toolResults, toolUses, typedPrompt } from './transcript-entries.mjs'
 import { breaches, notAnExport, treeOf } from './arbiter-bounds.mjs'
+import { BEFORE, LEFT, NO_SKILL, REENTERED, SIGNING, newPhases, walk } from './sign-off-phases.mjs'
 
-export { HANDBACK, readEntries, toolUses }
+export { HANDBACK, readEntries, skillCheck, toolResults, toolUses }
 
 const SCRIPT = fileURLToPath(import.meta.url)
 const TOP_RESULTS = 5
@@ -139,8 +139,8 @@ function sessionReport(projectDir, id, { issue, instance: fromBranch, pack, labe
 /** One line per step of a session's [entries], in order: a typed prompt's first line, a slash command, or a tool call; then each of its [agents]. */
 function steps(entries, agents) {
   const lines = entries.flatMap((entry) => {
-    const prompt = typedPrompt(entry)
-    if (prompt) return [prompt.command ? `/${prompt.command}` : `prompt: ${prompt.text.trim().split('\n')[0].slice(0, PROMPT_CHARS)}`]
+    const prompt = typedPrompt(entry, () => true)
+    if (prompt) return [prompt.skill ? `/${prompt.skill}` : `prompt: ${prompt.text.trim().split('\n')[0].slice(0, PROMPT_CHARS)}`]
     return toolUses(entry).map(callLine)
   })
   return `--- steps\n${lines.map((step) => `${step}\n`).join('') || '(none)\n'}--- agents\n${agents.map(({ type, path }) => `${type}: ${path}\n`).join('') || '(none)\n'}`
@@ -176,12 +176,9 @@ function run(projectDir, paths, pack) {
   )
 }
 
-const SIGN_OFF = 'feature-sign-off'
 /** Which branches name an issue, as issuesOfBranch reads them. */
 export const BRANCH_RULE = "Its last path segment starts with the issue's number after `issue-` or `gh-`, or before a word (`issue-42`, `42-cart-total`), and the default branch names none."
 const NO_ISSUE = `the branch names no issue. ${BRANCH_RULE}`
-const NO_SKILL = '(no skill)'
-const [BEFORE, SIGNING, LEFT, REENTERED] = ['before', 'signing', 'left', 're-entered']
 const SOURCES = ['startup', 'resume', 'clear', 'compact', 'fork']
 const GONE = '; Claude Code may have removed it (cleanupPeriodDays), or the session ran on another machine'
 const TOKEN_FIELDS = ['input_tokens', 'output_tokens', 'cache_read_input_tokens', 'cache_creation_input_tokens']
@@ -458,63 +455,6 @@ export function measure(entries, { seen = new Set(), labelAt = () => ({}) } = {}
 }
 
 /**
- * Whether [name] is a plugin or user skill rather than one of Claude Code's built-in commands or
- * skills (`/clear`, `/model`, `/loop`, `code-review`): a plugin's names its plugin (`core:tdd`),
- * and a user or project skill has its SKILL.md under `~/.claude/skills` (or
- * `$CLAUDE_CONFIG_DIR/skills`) or the project's `.claude/skills`.
- */
-export function skillCheck(projectDir) {
-  const dirs = [join(projectDir, '.claude', 'skills'), join(process.env.CLAUDE_CONFIG_DIR || join(homedir(), '.claude'), 'skills')]
-  const known = new Map()
-  return (name) => {
-    if (name.includes(':')) return true
-    if (!known.has(name)) known.set(name, dirs.some((dir) => existsSync(join(dir, name, 'SKILL.md'))))
-    return known.get(name)
-  }
-}
-
-/** A prompt the user typed, with the command it runs if any, or null for any other line. */
-function typedPrompt(entry) {
-  if (entry.type !== 'user' || entry.isMeta || entry.isCompactSummary) return null
-  const content = entry.message?.content
-  if (Array.isArray(content) && content.some((block) => block.type === 'tool_result')) return null
-  const text = typeof content === 'string' ? content : Array.isArray(content) ? content.filter((block) => block.type === 'text').map((block) => block.text).join('') : ''
-  return text ? { command: /<command-name>\/?([^<\s]+)<\/command-name>/.exec(text)?.[1] ?? null, text } : null
-}
-
-const CHECK = /\bsign-off\.mjs['"]?\s+check\b/
-
-/**
- * Labels each of a conductor's [entries] with the skill running and the phase, carrying the phase
- * across sessions in [state]. A skill runs from its Skill call or slash command until the next
- * prompt the user types or the next skill; only plugin and user skills count, by [isSkill]. The
- * sign-off starts at its first Skill call or command. The conductor leaves it for rework when the
- * user starts another skill, or, after a failed `sign-off.mjs check`, at the next prompt the user
- * types or the next skill it starts; a Skill call inside the sign-off otherwise is one of its own
- * gates. Starting the sign-off again after leaving is its re-entry.
- */
-function walk(entries, isSkill, state) {
-  let skill = null
-  return entries.map((entry) => {
-    const at = Date.parse(entry.timestamp)
-    const prompt = typedPrompt(entry)
-    const called = toolUses(entry).filter((block) => block.name === 'Skill' && typeof block.input?.skill === 'string' && isSkill(block.input.skill)).at(-1)?.input.skill ?? null
-    const started = prompt ? (prompt.command && isSkill(prompt.command) ? prompt.command : null) : called
-    if (prompt || started) skill = started
-    const signing = state.phase === SIGNING || state.phase === REENTERED
-    if (started && bare(started) === SIGN_OFF) {
-      if (!signing) enter(state, state.phase === BEFORE ? SIGNING : REENTERED, at)
-    } else if (signing && ((started && (prompt || state.failed)) || (prompt && state.failed))) enter(state, LEFT, at)
-    for (const block of toolUses(entry)) if (block.name === 'Bash' && CHECK.test(String(block.input?.command ?? ''))) state.checks.add(block.id)
-    for (const block of toolResults(entry)) if (block.is_error && state.checks.has(block.tool_use_id)) state.failed = true
-    return { skill: skill ?? NO_SKILL, phase: state.phase }
-  })
-}
-
-/** The phase state `walk` carries across an instance's sessions, before the sign-off, with when each entry into the sign-off began. */
-const newPhases = () => ({ phase: BEFORE, failed: false, checks: new Set(), from: new Map(), starts: [] })
-
-/**
  * Walks each of [sessions] `discover` read, in order, carrying the phase across them: the phase
  * state, and each read session's line labels and timed turns. The instance summary, the phase
  * split and the sign-off's start all read an instance's phases through it.
@@ -563,14 +503,6 @@ export function phaseSplit(projectDir, issue, { common, isSkill = skillCheck(pro
 /** When the sign-off first started across the [sessions] `discover` read in [projectDir], or null when it never did. */
 export function signOffStart(projectDir, sessions) {
   return phasesOf(sessions, skillCheck(projectDir)).state.from.get(SIGNING) ?? null
-}
-
-/** Moves [state] into [phase] at [at], noting when the phase was first entered. */
-function enter(state, phase, at) {
-  state.phase = phase
-  state.failed = false
-  if (phase === SIGNING || phase === REENTERED) state.starts.push(at)
-  if (!state.from.has(phase) && !Number.isNaN(at)) state.from.set(phase, at)
 }
 
 /** The turns Claude Code timed in [entries], each with its time and its line's [labels], and their sum. */
@@ -712,9 +644,6 @@ function agentTypeOf(path) {
   const meta = path.replace(/\.jsonl$/, '.meta.json')
   return existsSync(meta) ? (JSON.parse(readFileSync(meta, 'utf8')).agentType ?? null) : null
 }
-
-/** The tool_result blocks of a user [entry]. */
-export const toolResults = (entry) => (entry.type === 'user' && Array.isArray(entry.message?.content) ? entry.message.content.filter((block) => block.type === 'tool_result') : [])
 
 /**
  * The usage section of a session's [entries]: tokens summed once per API response, turns, the

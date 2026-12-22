@@ -50,13 +50,13 @@ process.stdout.write(${JSON.stringify(ISSUE)})
 /**
  * Issue 42's workflow instance as core's hooks, scripts and Claude Code leave it, one session that
  * built the change under TDD and then signed off in core's order: the preflight, the plan
- * (simplify, code-review and verify selected), simplify, the test weakening check, the judging message (code reviewer,
- * adversary, acceptance ledger), the resolutions pass, and verify's walk-through, which recorded
- * every AC at both targets. Each judge was sent the brief rendered for it, each Write and Edit
+ * (simplify, code-review and verify selected), simplify, the judging phase skill, the test weakening check, the judging message (code reviewer,
+ * adversary, acceptance ledger), the resolutions pass, verify's walk-through, which recorded
+ * every AC at both targets, and the close phase skill. Each judge was sent the brief rendered for it, each Write and Edit
  * of a gated file was judged by the TDD and skill gates, and the only Bash command ran the tests.
  * Each option makes one step deviate.
  */
-function instance({ simplifyAt = '10:01:00', adversaryBrief, skipRow = false, bashWrite = false, ungatedEdit = false, judges = JUDGES, extra = [], gates = ['simplify', 'code-review', 'verify'], preflight = '10:00:05', weakening = '10:04:00', failedEdit = false, worktreeBash = false, walked = true } = {}) {
+function instance({ simplifyAt = '10:01:00', adversaryBrief, skipRow = false, bashWrite = false, ungatedEdit = false, judges = JUDGES, extra = [], gates = ['simplify', 'code-review', 'verify'], preflight = '10:00:05', weakening = '10:04:00', failedEdit = false, worktreeBash = false, walked = true, judgingAt = '10:03:00', closeAt = '10:32:00' } = {}) {
   const dir = realpathSync(tempDir('conform-project-'))
   writeFiles(dir, {
     '.claude/skrymer-ai.config.mjs': "export default { stacks: { 'web-e2e': { roots: ['web'] } }, tdd: { files: ['web/src/**'] }, skills: { files: [{ id: 'cart', path: '^web/src/', skills: ['cart-rules'], why: 'The cart follows its rules.' }] } }\n",
@@ -109,8 +109,10 @@ function instance({ simplifyAt = '10:01:00', adversaryBrief, skipRow = false, ba
       typed('10:00:00', '<command-message>core:feature-sign-off</command-message>\n<command-name>/core:feature-sign-off</command-name>') +
       call(simplifyAt, 's1', 'Skill', { skill: 'simplify' }) +
       answered(simplifyAt, 's1', 'Launching skill: simplify') +
+      (judgingAt ? call(judgingAt, 'p1', 'Skill', { skill: 'core:sign-off-judging' }) + answered(judgingAt, 'p1', 'Launching skill: core:sign-off-judging') : '') +
       agents.map(({ name, type, time, sent }) => call(time, `a-${name}`, 'Agent', { subagent_type: type, description: name, prompt: sent })).join('') +
-      (walked ? call('10:30:00', 'v1', 'Skill', { skill: 'web-e2e:verify' }) + answered('10:30:00', 'v1', 'Launching skill: web-e2e:verify') : '')
+      (walked ? call('10:30:00', 'v1', 'Skill', { skill: 'web-e2e:verify' }) + answered('10:30:00', 'v1', 'Launching skill: web-e2e:verify') : '') +
+      (closeAt ? call(closeAt, 'p2', 'Skill', { skill: 'core:sign-off-close' }) + answered(closeAt, 'p2', 'Launching skill: core:sign-off-close') : '')
   )
   const subagents = join(root, SESSION, 'subagents')
   mkdirSync(subagents, { recursive: true })
@@ -168,7 +170,7 @@ test('conform finds no deviation in an instance that followed every step’s tex
       `  ${SESSION}: ${conductor}\n` +
       'sign-off: started 2026-12-17T10:00:00Z, gates selected: simplify, code-review, verify\n' +
       '--- checked\n' +
-      "order and presence: preflight, plan, simplify, test-weakening, code-review, adversary, acceptance-ledger, resolutions, verify, in core's order\n" +
+      "order and presence: preflight, plan, simplify, sign-off-judging, test-weakening, code-review, adversary, acceptance-ledger, resolutions, verify, sign-off-close, in core's order\n" +
       '  pending: conformance, retro, which run after this check\n' +
       'briefs and agent types: 4 judges, each launched as its definition with its rendered brief\n' +
       'required artifacts: the ledger; the verify results (2 ACs, every one with a result.); the pack not checked (no --pack given); the retro pending\n' +
@@ -184,16 +186,17 @@ test('conform reports a gate that ran out of core’s order, with where each ste
   // When its conformance is checked
   const { status, stdout } = conform(dir)
 
-  // Then the test weakening check and each judge launched before simplify are named, with their evidence and simplify's call
+  // Then the judging phase, the test weakening check and each judge launched before simplify are named, with their evidence and simplify's call
   assert.equal(status, 0, stdout)
   const log = join(dir, '.git', 'skrymer-ai', 'events', '42.jsonl')
   assert.equal(
     deviations(stdout),
-    '--- deviations: 4\n' +
-      `1. order: test-weakening ran at 2026-12-17T10:04:00Z, before simplify at 2026-12-17T10:10:00Z, which core runs first\n   evidence: the test-weakening event at 2026-12-17T10:04:00Z in ${log}\n   evidence: Skill simplify (tool call s1) in ${conductor}\n` +
-      `2. order: code-review ran at 2026-12-17T10:05:10Z, before simplify at 2026-12-17T10:10:00Z, which core runs first\n   evidence: ${paths['code-reviewer']}\n   evidence: Skill simplify (tool call s1) in ${conductor}\n` +
-      `3. order: adversary ran at 2026-12-17T10:05:11Z, before simplify at 2026-12-17T10:10:00Z, which core runs first\n   evidence: ${paths.adversary}\n   evidence: Skill simplify (tool call s1) in ${conductor}\n` +
-      `4. order: acceptance-ledger ran at 2026-12-17T10:05:12Z, before simplify at 2026-12-17T10:10:00Z, which core runs first\n   evidence: ${paths['acceptance-ledger']}\n   evidence: Skill simplify (tool call s1) in ${conductor}\n`
+    '--- deviations: 5\n' +
+      `1. order: sign-off-judging ran at 2026-12-17T10:03:00Z, before simplify at 2026-12-17T10:10:00Z, which core runs first\n   evidence: Skill core:sign-off-judging (tool call p1) in ${conductor}\n   evidence: Skill simplify (tool call s1) in ${conductor}\n` +
+      `2. order: test-weakening ran at 2026-12-17T10:04:00Z, before simplify at 2026-12-17T10:10:00Z, which core runs first\n   evidence: the test-weakening event at 2026-12-17T10:04:00Z in ${log}\n   evidence: Skill simplify (tool call s1) in ${conductor}\n` +
+      `3. order: code-review ran at 2026-12-17T10:05:10Z, before simplify at 2026-12-17T10:10:00Z, which core runs first\n   evidence: ${paths['code-reviewer']}\n   evidence: Skill simplify (tool call s1) in ${conductor}\n` +
+      `4. order: adversary ran at 2026-12-17T10:05:11Z, before simplify at 2026-12-17T10:10:00Z, which core runs first\n   evidence: ${paths.adversary}\n   evidence: Skill simplify (tool call s1) in ${conductor}\n` +
+      `5. order: acceptance-ledger ran at 2026-12-17T10:05:12Z, before simplify at 2026-12-17T10:10:00Z, which core runs first\n   evidence: ${paths['acceptance-ledger']}\n   evidence: Skill simplify (tool call s1) in ${conductor}\n`
   )
 })
 
@@ -215,6 +218,25 @@ test('conform reports a sign-off whose test weakening check never ran, or ran af
       `1. order: code-review ran at 2026-12-17T10:05:10Z, before test-weakening at 2026-12-17T10:06:00Z, which core runs first\n   evidence: ${late.paths['code-reviewer']}\n   evidence: the test-weakening event at 2026-12-17T10:06:00Z in ${log}\n` +
       `2. order: adversary ran at 2026-12-17T10:05:11Z, before test-weakening at 2026-12-17T10:06:00Z, which core runs first\n   evidence: ${late.paths.adversary}\n   evidence: the test-weakening event at 2026-12-17T10:06:00Z in ${log}\n` +
       `3. order: acceptance-ledger ran at 2026-12-17T10:05:12Z, before test-weakening at 2026-12-17T10:06:00Z, which core runs first\n   evidence: ${late.paths['acceptance-ledger']}\n   evidence: the test-weakening event at 2026-12-17T10:06:00Z in ${log}\n`
+  )
+})
+
+test('conform reports a sign-off that skipped a phase skill, or loaded the judging phase after a step it holds', () => {
+  // Given one instance that never invoked either phase skill, and one that invoked the judging phase after the test weakening check
+  const skipped = instance({ judgingAt: null, closeAt: null })
+  const late = instance({ judgingAt: '10:04:30' })
+
+  // When each one's conformance is checked
+  const never = conform(skipped.dir).stdout
+  const after = conform(late.dir).stdout
+
+  // Then the first names both phases as never run, and the second names the test weakening check as run before the phase that holds it
+  assert.match(deviations(never), /^--- deviations: 2\n1\. presence: sign-off-judging runs in every sign-off, and never ran\n.*\n2\. presence: sign-off-close runs in every sign-off, and never ran\n/)
+  const log = join(late.dir, '.git', 'skrymer-ai', 'events', '42.jsonl')
+  assert.equal(
+    deviations(after),
+    '--- deviations: 1\n' +
+      `1. order: test-weakening ran at 2026-12-17T10:04:00Z, before sign-off-judging at 2026-12-17T10:04:30Z, which core runs first\n   evidence: the test-weakening event at 2026-12-17T10:04:00Z in ${log}\n   evidence: Skill core:sign-off-judging (tool call p1) in ${late.conductor}\n`
   )
 })
 
@@ -292,7 +314,7 @@ test('conform finds no deviation in an unusual order its texts allow: the judges
   const { stdout } = conform(dir)
 
   // Then nothing deviates, and the re-run counts as the code review's second round, not a step out of order
-  assert.match(stdout, /^order and presence: preflight, plan, simplify, test-weakening, acceptance-ledger, adversary, code-review, resolutions, verify, in core's order$/m)
+  assert.match(stdout, /^order and presence: preflight, plan, simplify, sign-off-judging, test-weakening, acceptance-ledger, adversary, code-review, resolutions, verify, sign-off-close, in core's order$/m)
   assert.match(stdout, /^briefs and agent types: 5 judges, each launched as its definition with its rendered brief$/m)
   assert.equal(deviations(stdout), '--- deviations: none\n')
 })
@@ -375,7 +397,7 @@ test('conform reports a retro miner that never handed back, and a pack that fail
   const { stdout } = conform(dir, '--pack', 'pack.md')
 
   // Then the retro counts as run, in order, and both artifacts are named
-  assert.match(stdout, /^order and presence: preflight, plan, simplify, test-weakening, code-review, adversary, acceptance-ledger, resolutions, verify, conformance, retro, in core's order$/m)
+  assert.match(stdout, /^order and presence: preflight, plan, simplify, sign-off-judging, test-weakening, code-review, adversary, acceptance-ledger, resolutions, verify, sign-off-close, conformance, retro, in core's order$/m)
   assert.match(deviations(stdout), /^--- deviations: 2\n1\. artifact: the resolutions pack fails its lint \(pack-lint\.mjs pack\.md\)\n {3}evidence: pack lint: 1 problem\..*\n {3}evidence: - CR-1: no resolution\..*\n/)
   assert.ok(deviations(stdout).endsWith(`2. artifact: the retro miner never handed back its report through SubagentHandback\n   evidence: ${paths['retro-miner']}\n`), stdout)
 })
