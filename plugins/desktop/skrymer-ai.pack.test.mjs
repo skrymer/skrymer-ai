@@ -1225,6 +1225,17 @@ test('a prompt about the local API asks for desktop-local-api, and one about a d
   assert.ok(!asks('desktop:desktop-local-api', 'Install the sentry MCP and use its tools'))
   assert.ok(!asks('desktop:desktop-local-api', 'Add the Bash tool to Claude’s allowed tools in settings.json'))
   assert.ok(!asks('desktop:desktop-local-api', 'Add a UI token for the accent colour'))
+  assert.ok(asks('desktop:desktop-local-api', 'Add a search_notes tool to the app’s MCP'))
+  assert.ok(asks('desktop:desktop-local-api', 'Add a notes tool to MCP'))
+  assert.ok(asks('desktop:desktop-local-api', 'The MCP returns no tools'))
+  assert.ok(asks('desktop:desktop-local-api', 'Add a tool that Claude can call through MCP'))
+  assert.ok(asks('desktop:desktop-local-api', 'Claude can’t see the new tools over MCP'))
+  assert.ok(asks('desktop:desktop-local-api', 'Add a tool to Claude Desktop that searches notes'))
+  assert.ok(asks('desktop:desktop-local-api', 'Add a tool to Claude that lists notes'))
+  assert.ok(asks('desktop:desktop-local-api', 'Add a tool for Claude’s MCP client to call'))
+  assert.ok(asks('desktop:desktop-local-api', 'Pass the UI token through to the theme provider'))
+  assert.ok(asks('desktop:desktop-local-api', 'Add a UI token check to the colour picker endpoint'))
+  assert.ok(asks('desktop:desktop-local-api', 'The UI token rotates when the theme changes'))
 })
 
 test('a prompt about backups, restores, export and import or the embedded PostgreSQL asks for desktop-data, and one restoring a window or note or coming back up does not', () => {
@@ -1254,15 +1265,29 @@ test('a prompt about backups, restores, export and import or the embedded Postgr
   assert.ok(!asks('desktop:desktop-data', 'Refocus the search box after a restore of the minimised window'))
   assert.ok(!asks('desktop:desktop-data', 'Restore the data table column widths'))
   assert.ok(!asks('desktop:desktop-data', 'Restore the deleted data-grid component'))
+  assert.ok(asks('desktop:desktop-data', 'Export the notes to a file and add a test'))
+  assert.ok(asks('desktop:desktop-data', 'Export the notes, including their types, to a CSV file'))
+  assert.ok(asks('desktop:desktop-data', 'Import notes from a JSON file and show them in a new component'))
+  assert.ok(asks('desktop:desktop-data', 'Export all notes into a single file'))
+  assert.ok(asks('desktop:desktop-data', 'Export the user’s notes to a new file in their documents folder'))
+  assert.ok(asks('desktop:desktop-data', 'After a restore, focus the window'))
+  assert.ok(asks('desktop:desktop-data', 'Before each restore, close the notes window'))
+  assert.ok(asks('desktop:desktop-data', 'After a restore on Windows, the notes cache is stale'))
+  assert.ok(asks('desktop:desktop-data', 'Restore the database tables from the dump'))
+  assert.ok(asks('desktop:desktop-data', 'Restore the dropped database columns'))
 })
 
 test('a prompt rule takes no more than a moment on a long pasted build log', () => {
-  // Given a 110KB Gradle and pnpm failure log, all dotted names and no sentence end
-  const log = Array.from({ length: 800 }, (_, i) => `> Task :backend:test at com.initech.orders.api.OrderControllerTest.lists(OrderControllerTest.kt:${i}) desktop scripts/e2e.ts exited`).join('\n')
+  // Given 380KB Gradle and pnpm failure logs, all dotted names and no sentence end, one with the desktop in it and one with e2e and Playwright but no desktop word, each as lines and as one line
+  const lines = (line) => Array.from({ length: 3000 }, (_, i) => line(i))
+  const logs = [
+    lines((i) => `> Task :backend:test at com.initech.orders.api.OrderControllerTest.lists(OrderControllerTest.kt:${i}) desktop scripts/e2e.ts exited`),
+    lines((i) => `> Task :web:e2e at com.initech.orders.api.OrderControllerTest.lists(OrderControllerTest.kt:${i}) playwright e2e failed`),
+  ].flatMap((log) => [log.join('\n'), log.join(' ')])
 
-  // When every prompt rule is matched against it
+  // When every prompt rule is matched against each
   const started = performance.now()
-  for (const rule of imported.skills.prompts) rule.pattern.test(log)
+  for (const log of logs) for (const rule of imported.skills.prompts) rule.pattern.test(log)
 
   // Then they finish well inside the hook's budget
   assert.ok(performance.now() - started < 500, `${Math.round(performance.now() - started)}ms`)
@@ -1289,4 +1314,9 @@ test('a prompt about a desktop e2e test or seeding one asks for desktop-e2e, and
   assert.ok(!asks('desktop:desktop-e2e', 'Seed the dev database so the main window shows sample notes on first launch'))
   assert.ok(!asks('desktop:desktop-e2e', 'Add sample notes to the dev seed so the notes window is not empty'))
   assert.ok(asks('desktop:desktop-e2e', 'the e2e test closes all windows before the next spec'))
+  assert.ok(!asks('desktop:desktop-e2e', 'Fix the Windows e2e failures'))
+  assert.ok(!asks('desktop:desktop-e2e', 'Make the Windows Playwright tests pass'))
+  assert.ok(!asks('desktop:desktop-e2e', 'The e2e tests fail in the Windows container'))
+  assert.ok(!asks('desktop:desktop-e2e', 'The e2e run on GitHub fails for the Windows matrix entry'))
+  assert.ok(asks('desktop:desktop-e2e', 'The e2e test opens new windows'))
 })

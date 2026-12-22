@@ -113,10 +113,13 @@ async function main() {
   const systemMessage = config.contextErrors.length
     ? `skrymer-ai: the project config has errors${lost ? `, so skills get ${lost} until it is fixed` : ''}:\n${config.contextErrors.join('\n')}`
     : undefined
+  // A pack's own error is the pack's to fix, so it is named apart from the project's.
+  const packErrors = config.packErrors?.length ? `skrymer-ai: an installed pack has errors, so the rules named below are skipped; update the pack or report it upstream:\n${config.packErrors.join('\n')}` : undefined
+  const messages = [systemMessage, packErrors].filter(Boolean).join('\n') || undefined
   const after = forgotten(payload)
   const block = [render(config, withheld), after && reloadLine(payload, after, config.skills.files), after && signOffLine(payload, after)].filter(Boolean).join('\n') || null
   const context = block ? { hookSpecificOutput: { hookEventName: 'SessionStart', additionalContext: block } } : {}
-  process.stdout.write(JSON.stringify({ ...(systemMessage && { systemMessage }), ...context }))
+  process.stdout.write(JSON.stringify({ ...(messages && { systemMessage: messages }), ...context }))
 }
 
 try {

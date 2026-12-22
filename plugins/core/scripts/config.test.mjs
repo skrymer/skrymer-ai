@@ -1553,10 +1553,11 @@ test('a pack’s file rule whose beside is malformed, or names a pack not instal
   // When the config is loaded
   const result = await loadConfig(project, join(plugins, 'core'))
 
-  // Then the config loads with none of the three rules, each bad shape a context error on the pack's rule, and a pack not installed no error at all
+  // Then the config loads with none of the three rules, each bad shape a pack error on the pack's rule, and a pack not installed no error at all
   assert.equal(result.errors, undefined)
   assert.deepEqual(result.config.skills.files.filter((rule) => rule.skills.some((skill) => skill.startsWith('acme:'))), [])
-  assert.deepEqual(result.config.contextErrors, [
+  assert.deepEqual(result.config.contextErrors, [])
+  assert.deepEqual(result.config.packErrors, [
     'acme skills.files "data": beside must be { pack, root }, the pack of a stack and its root relative to this one\'s.',
     'acme skills.files "tools": beside must be { pack, root }, the pack of a stack and its root relative to this one\'s.',
   ])
