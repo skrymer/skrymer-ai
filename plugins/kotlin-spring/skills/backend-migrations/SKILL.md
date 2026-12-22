@@ -16,13 +16,16 @@ mutation gate before committing (*Exit* below). The code that reads the schema f
 Flyway applies `src/main/resources/db/migration/V<version>__<description>.sql` at start, in
 version order. Setup's starter `MigrationTest` runs them all against the real database in
 `./gradlew build`, after the default branch's, so an edited applied migration fails there,
-unless the test reports it skipped that check (no `origin/main`, other locations).
+unless the test reports it skipped that check (no `origin/main`, other locations). Setup's
+`MigrationCompatibilityTest` runs beside it: it fails on a migration that breaks the running
+release, a deleted migration, and a dev seed that can't run twice, each message saying what to do
+instead. Fix the migration or the seed, never the test.
 
 - **A migration on the default branch is applied: change the schema forward.** Add a new
   migration at the next version; never edit, rename or delete the applied one, nor reuse its
   version. Some database already ran it, so an edit changes its checksum and Flyway refuses to
   start, or leaves that database different from a fresh one. core's migration gate refuses a
-  Write or Edit to it; it doesn't see the shell, so don't `rm`, `mv` or `sed` one either. A
+  Write or Edit to it, and the tests a change made any other way. A
   migration still only on the branch is yours to edit.
 - **A migration that failed everywhere is the exception.** On PostgreSQL a failed migration's
   DDL rolls back and no database records it, so it is fixed in place: Flyway would rerun it
@@ -36,13 +39,14 @@ unless the test reports it skipped that check (no `origin/main`, other locations
   tested backup instead ([Undo migrations](https://documentation.red-gate.com/fd/undo-migrations-273973334.html)).
 - **Every migration is backward-compatible with the release that's running**, since old and
   new instances share one database during a deploy, and a rollback runs the old code on the new
-  schema. No rename or drop in the release that stops using a column: the running release
-  still reads it. A new column the running release doesn't write is nullable or has a default,
-  or its inserts fail.
+  schema. No rename or drop in the release that stops using a column, and a new column is
+  nullable or has a default.
 - **Split a breaking change across releases: expand, then contract**
   ([Parallel Change](https://martinfowler.com/bliki/ParallelChange.html)). Add the new shape
   beside the old, move the code to it and backfill, and drop the old only in a later release,
   once nothing reads it. A rename is a new column, a dual write and a backfill, then a drop.
+  The drop says which release stopped using it, `-- contract: 1.4 stopped reading note`, and the
+  test lets it through. Write that only when the release is out: ask the user if you can't tell.
 - **A repeatable `R__` migration (a view, a function) is edited in place.** Flyway reruns it
   whenever its checksum changes. The edit stays compatible with the running release: a view
   keeps every column the old code selects.
@@ -53,9 +57,8 @@ unless the test reports it skipped that check (no `origin/main`, other locations
   whenever it changes. So every statement in it is idempotent: each insert names a unique key its
   rows collide on (a natural key such as a SKU or an email, never a generated id) and skips the
   collision, with `INSERT … ON CONFLICT (sku) DO NOTHING` on PostgreSQL or
-  `INSERT … ON DUPLICATE KEY UPDATE sku = sku` on MySQL and MariaDB (`INSERT IGNORE` would hide
-  every other error too), or guards it with `WHERE NOT EXISTS`. Schema changes stay in `V<version>__`
-  migrations ([Repeatable migrations](https://documentation.red-gate.com/fd/repeatable-migrations-273973335.html)).
+  `INSERT … ON DUPLICATE KEY UPDATE sku = sku` on MySQL and MariaDB, or guards it with
+  `WHERE NOT EXISTS`. Schema changes stay in `V<version>__` migrations ([Repeatable migrations](https://documentation.red-gate.com/fd/repeatable-migrations-273973335.html)).
 
 <!-- copied from kotlin-spring:backend-dev -->
 - **A schema change is a migration, then regeneration, committed together.** Add the `V<next>__`

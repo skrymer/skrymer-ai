@@ -28,6 +28,13 @@
  * the steps either picks once, so the clone's Gradle runs aren't repeated; a failure still names
  * whose it is. setup's check runs again after both.
  *
+ * A scaffold file's `refused` (`[{ "pack": "kotlin-spring", "what": "a dropped column", "files":
+ * { "src/…/V3__drop.sql": "alter table note drop column body;" }, "run": ["./gradlew", "test"], "expect":
+ * ["the release that is running"] }]`) proves the project's own checks refuse what they are for, as a
+ * passing scaffold can't. In each root of the pack, with the default branch at the commit the changes
+ * above left, it writes the files (null deletes one), runs the command, fails unless that fails with
+ * every text `expect` names in its output, and puts the files back.
+ *
  * A scaffold file's `walk` (`{ "issue": 1, "sees": [{ "window": "app://app/", "text": "Hello, world!" }],
  * "menu": "api-key", "window": "app://api-key/", "clicks": ["Generate", "Regenerate"] }`) walks the
  * desktop app last, as `/desktop:verify` does (ADR 0041): it opens the real app through the desktop
@@ -578,9 +585,50 @@ async function setupCheck(projectDir, stacks) {
   return setupProblems(check.status, check.output).map((problem) => annotation(stacks, 'setup check', problem))
 }
 
+/**
+ * Whether each of [refused], a breach a project's own check is for, fails that check in each root of
+ * its pack in [config], of the project in [dir]. The annotations of those let through.
+ */
+async function checkRefused(refused, config, dir, stacks) {
+  // What a check compares the branch with: a scaffold has no remote, so its commit stands in for one.
+  const pinned = await run(['git', 'update-ref', 'refs/remotes/origin/main', 'HEAD'], dir)
+  if (pinned.status !== 0) return [annotation(stacks, 'the refused changes', 'git update-ref failed')]
+  try {
+    for (const { pack, what, files, run: command, expect } of refused) {
+      const roots = config.check.filter((each) => each.pack === pack)
+      if (!roots.length) return [annotation(stacks, what, `no ${pack} root to try it in`)]
+      for (const { root } of roots) {
+        const where = `${pack} in ${root || '.'}, given ${what}`
+        const paths = Object.keys(files).map((file) => join(dir, root, file))
+        const held = paths.map((path) => (existsSync(path) ? readFileSync(path) : null))
+        try {
+          Object.values(files).forEach((content, i) => put(paths[i], content))
+          process.stdout.write(`\n▶ ${where}: ${command.join(' ')}\n`)
+          const { status, output } = await capture(command, join(dir, root))
+          if (status === 0) return [annotation(stacks, where, `${command.join(' ')} passed, so nothing refuses it`)]
+          const unsaid = expect.filter((text) => !output.includes(text))
+          if (unsaid.length) return [annotation(stacks, where, `${command.join(' ')} failed without naming ${unsaid.join(', ')}`)]
+        } finally {
+          held.forEach((content, i) => put(paths[i], content))
+        }
+      }
+    }
+  } finally {
+    await run(['git', 'update-ref', '-d', 'refs/remotes/origin/main'], dir)
+  }
+  return []
+}
+
+/** Writes [content] at [path], or deletes the file when it is null. */
+function put(path, content) {
+  if (content === null) return rmSync(path, { force: true })
+  mkdirSync(dirname(path), { recursive: true })
+  writeFileSync(path, content)
+}
+
 /** Scaffolds what [scaffoldFile] describes in [projectDir] and checks it; returns the annotations of what failed, empty when all passed. */
 export async function checkScaffold(scaffoldFile, projectDir) {
-  const { answers, checks = [], migration, endpoint, walk, variants = [] } = JSON.parse(readFileSync(scaffoldFile, 'utf8'))
+  const { answers, checks = [], migration, endpoint, refused = [], walk, variants = [] } = JSON.parse(readFileSync(scaffoldFile, 'utf8'))
   const { stacks } = answers
   const scratch = mkdtempSync(join(tmpdir(), 'skrymer-ai-scaffold-'))
   const answersFile = join(scratch, 'answers.json')
@@ -624,6 +672,8 @@ export async function checkScaffold(scaffoldFile, projectDir) {
     const after = failures.length ? failures : await setupCheck(projectDir, stacks)
     if (after.length) return after
   }
+  const letThrough = refused.length ? await checkRefused(refused, config, projectDir, stacks) : []
+  if (letThrough.length) return letThrough
   // The walk goes last, on the app as everything before left it.
   return walk ? walkApp(walk, projectDir, stacks) : []
 }

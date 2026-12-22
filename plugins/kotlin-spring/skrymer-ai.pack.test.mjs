@@ -1994,6 +1994,10 @@ test('the backup tests keep their rows in a table of their own name, so an app w
  */
 const SQL_THE_DSL_CANNOT_EXPRESS = [
   {
+    why: "the compatibility test counts the rows of whatever tables the migrations made, which no class names, and edits Flyway's own history, in a root that may not have jOOQ",
+    statements: ['SELECT count(*) FROM $name', 'DELETE FROM $quote${flyway.configuration.table}$quote WHERE ${quote}script$quote = ?'],
+  },
+  {
     why: 'a backup test plants a function, trigger, event trigger or function-calling default, which the DSL has no statement for',
     statements: [
       'CREATE TRIGGER sneaky AFTER INSERT ON api_key BEGIN DELETE FROM api_key; END',
