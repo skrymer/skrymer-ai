@@ -29,9 +29,10 @@ domain that knows nothing of Spring, the database or HTTP.
   domain's `domain`, where its purity is checked, or in `shared` when several domains use it.
 - **A domain's code sits in its layers.** Every package inside a domain is under `domain`,
   `service`, `api` or `persistence`, so each rule reaches it; a domain's configuration goes in the
-  layer whose rules fit it. The test takes each package holding a `@SpringBootApplication` or
-  `@SpringBootConfiguration` class as a base package, so a module with neither adds its base
-  package to the test's `bases`.
+  layer whose rules fit it. Layer names are the domains' own: app-wide code names no package after
+  a layer (`config.jooq`, not `config.persistence`), or its parent is taken for a domain. The test
+  takes each package holding a `@SpringBootApplication` or `@SpringBootConfiguration` class as a
+  base package, so a module with neither adds its base package to the test's `bases`.
 - **Controllers and repositories hold no rules.** A controller translates HTTP to a service call
   and back. A repository maps records to domain objects at the boundary. A rule found in either
   moves into the domain.

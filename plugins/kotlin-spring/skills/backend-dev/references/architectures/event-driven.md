@@ -39,9 +39,11 @@ CQRS adds real complexity, so this variant is for the load or the events that ne
   it.
 - **A domain's code sits in its layers.** Every package inside a domain is under `domain`,
   `command`, `query`, `api`, `persistence` or `messaging`, so each rule reaches it; a domain's
-  configuration goes in the layer whose rules fit it. The test takes each package holding a
-  `@SpringBootApplication` or `@SpringBootConfiguration` class as a base package, so a module with
-  neither adds its base package to the test's `bases`.
+  configuration goes in the layer whose rules fit it. Layer names are the domains' own: app-wide
+  code names no package after a layer (`config.jooq`, not `config.persistence`), or its parent is
+  taken for a domain. The test takes each package holding a `@SpringBootApplication` or
+  `@SpringBootConfiguration` class as a base package, so a module with neither adds its base
+  package to the test's `bases`.
 - **Listeners are idempotent.** An event is delivered at least once, so a listener or projection
   that sees it twice leaves the same state.
 - **The broker stays at the edge.** Within a domain, only `messaging` imports a broker client, and

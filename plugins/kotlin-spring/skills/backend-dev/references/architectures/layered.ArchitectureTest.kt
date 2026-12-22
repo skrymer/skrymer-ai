@@ -4,6 +4,7 @@ import com.lemonappdev.konsist.api.declaration.KoImportDeclaration
 import com.lemonappdev.konsist.api.verify.assertFalse
 import org.junit.jupiter.api.Test
 import org.junit.jupiter.api.fail
+import java.util.concurrent.ConcurrentHashMap
 
 /**
  * The project's recorded architecture, as tests: layered per domain (see the architecture ADR).
@@ -55,7 +56,7 @@ class ArchitectureTest {
     fun `a domain's code sits in its layers`() {
         files().assertFalse(additionalMessage = OUTSIDE_LAYERS) { file ->
             val pkg = file.packagee?.name.orEmpty()
-            place(pkg) == null && SHARED !in pkg.split('.') && domains.any { pkg == it || pkg.startsWith("$it.") }
+            place(pkg) == null && inDomain(pkg)
         }
     }
 
@@ -69,8 +70,7 @@ class ArchitectureTest {
      * Where a package sits: the domain it belongs to and its layer, or null outside every domain's
      * layers, as in `shared` whatever its subpackages. The app's base packages, each holding a
      * `@SpringBootApplication` or `@SpringBootConfiguration` class, are skipped, so a base package such
-     * as `com.acme.api` is no layer. A module with neither, whose base package ends in a layer's name,
-     * adds that package to `bases` by hand.
+     * as `com.acme.api` is no layer. A module with neither adds its base package to `bases` by hand.
      */
     private data class Place(val domain: String, val layer: String)
 
@@ -92,15 +92,15 @@ class ArchitectureTest {
 
     /**
      * The project package the import is from, or null for a library's. The longest project package
-     * holding it counts, so a class generated, or written in Java, into a subpackage of one is the
-     * project's. Under a base package alone, only a class or function in it is: a subpackage no file
-     * here declares is a library's under the app's namespace.
+     * holding it counts. Below a layer's package, a subpackage no file here declares is the project's,
+     * such as a class generated or written in Java into it; elsewhere it is a library's under the
+     * app's namespace.
      */
     private fun KoImportDeclaration.projectPackage(): String? =
         owners.getOrPut(target) {
             packages.filter { target.startsWith("$it.") }.maxByOrNull { it.length }?.takeUnless { pkg ->
                 val rest = target.removePrefix("$pkg.").split('.')
-                pkg in bases && rest.size > 1 && rest.first().first().isLowerCase()
+                place(pkg) == null && rest.size > 1 && rest.first().first().isLowerCase()
             }.orEmpty()
         }.ifEmpty { null }
 
@@ -121,6 +121,10 @@ class ArchitectureTest {
     /** The domains, each a package holding a layer. */
     private val domains by lazy { packages.mapNotNull { place(it)?.domain }.toSet() }
 
+    /** Whether [pkg] is in a domain, its root and own subpackages included, and not in `shared`. */
+    private fun inDomain(pkg: String) =
+        SHARED !in pkg.split('.') && domains.any { pkg == it || pkg.startsWith("$it.") }
+
     /** Whether the import is jOOQ's: its own API, or a class it generates into the app's `jooq` package. */
     private fun KoImportDeclaration.isJooq() = ".$name.".contains(".jooq.")
 
@@ -133,7 +137,7 @@ class ArchitectureTest {
         val bases = scope.files
             .filter { file -> file.classes().any { cls -> cls.annotations.any { it.name in BOOT_CLASSES } } }
             .mapNotNull { it.packagee?.name }.toSet()
-        val owners = mutableMapOf<String, String>()
+        val owners = ConcurrentHashMap<String, String>()
 
         const val WEB = "web"
         const val SERVICE = "service"
@@ -160,7 +164,8 @@ class ArchitectureTest {
                 "The cycle:"
         const val OUTSIDE_LAYERS =
             "A domain's code sits in one of its layers: web, service or persistence. " +
-                "Move it into the layer whose rules fit it."
+                "Move it into the layer whose rules fit it. App-wide code names no package after a layer " +
+                "(config.jooq, not config.persistence), or its parent is taken for a domain."
         const val DOMAIN_IN_SHARED =
             "shared depends on no domain. Move the type that needs a domain into that domain, " +
                 "or what it needs into shared."
