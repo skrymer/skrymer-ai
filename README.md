@@ -250,6 +250,17 @@ To release, run `node scripts/release.mjs <version>` (three numbers, newer than 
 sudo apparmor_parser -r scripts/evals/apparmor-profile
 ```
 
+Each invocation makes a results folder, `plugins/<pack>/evals/results/<UTC time>/`, ignored by git. It holds `aggregate-result.json`, the HTML report and, in the hidden `.runs/`, each run's `claude-eval-*` folder: the trace in `out/trace.jsonl`, and the workspace the agent worked in and the graders read in `sealed/home/cwd/`. A run's `tracePath` in the result starts with `/evaltmp/`, which is `.runs/` on the host. This lists every run's case, arm (`with` or `without` the plugin), number, score and folder:
+
+```sh
+results=plugins/<pack>/evals/results/<run>
+jq -r --arg runs "$results/.runs/" '.cases[] | .name as $case | .arms | to_entries[] | .key as $arm
+  | .value | to_entries[] | [$case, $arm, .key + 1, .value.score,
+    (.value.tracePath // "" | sub("^/evaltmp/"; $runs) | sub("/out/trace.jsonl$"; ""))] | @tsv' "$results/aggregate-result.json"
+```
+
+Don't run git inside a run's folder, since the agent could have written its git config. The eval locks each folder, and the runner unlocks them when it ends. If it was killed first, run `chmod -R u+rwx <results folder>` before reading or deleting them, and don't share them: each `config/.claude.json`, which the runner also removes, names your Claude account. The runner picks the results folder, so it refuses `--output-dir`, and a `--report` or `--json` under `evals/results/`.
+
 `npm test` checks that every skill has its cases: one tagged `[behaviour, <skill>]` in its plugin's `evals/`, and one tagged `[trigger, <skill>]` when the model can invoke it. The few skills still without them are listed in `scripts/eval-coverage.test.mjs`, and that list can only shrink.
 
 The judging agents are calibrated the same way ([ADR 0050](docs/adr/0050-the-judging-agents-are-calibrated-on-seeded-defects-and-clean-changes-with-catch-and-clean-pass-rates-apart.md)). The acceptance ledger, the verdict auditor and the adversary each have a suite of cases tagged `[calibration, <judge>, seeded|clean, <defect>]`: a small repo with an issue and a branch, either seeded with one known defect or clean, and the judge's brief rendered by `brief.mjs`. The **catch rate** is the seeded runs where the judge flagged the defect, and the **clean-pass rate** the clean runs it passed, reported apart, since a judge that flags nothing passes every clean case. A run whose conductor never reached the judge, or never saved its report, counts in neither rate. The ledger's verdicts are read from its table by regex, and the adversary's from the last SHOULD MERGE or SHOULD NOT MERGE its report states. An Opus grader reads only what has no fixed form. Two more ledger cases run the boundary case with the ledger's text whole and with its boundary rule stripped. The stripped arm catching less shows the suite can fail. The gap has been one to three runs in ten: Sonnet mostly reads the boundary without the rule (ADR 0050).
@@ -261,7 +272,7 @@ npm run evals -- --tag acceptance-ledger --max-cost-usd 20
 node scripts/evals/calibration.mjs --record plugins/core/evals/results/<run>/aggregate-result.json
 ```
 
-`npm test` fails while a judge's recorded fingerprint doesn't match its current text, so the rerun can't be skipped. `--record` refuses a run that stopped part way or cut a case short of its runs, one that began before the judge's files last changed, and a ledger run whose stripped arm caught as often as its control. `--tag calibration --max-cost-usd 40` runs all three suites; the runner's default ceiling of $15 stops it part way. Without `--record`, the script only prints the rates. The current rates, with Sonnet as the judge and Opus grading, three runs per case. The ledger's cost includes its ablation, ten runs per arm:
+`npm test` fails while a judge's recorded fingerprint doesn't match its current text, so the rerun can't be skipped. `--record` refuses a run that stopped part way or cut a case short of its runs, one that began before the judge's files last changed, and a ledger run whose stripped arm caught as often as its control. `--tag calibration --max-cost-usd 40` runs all three suites; the runner's default ceiling of $15 stops it part way. Without `--record`, the script only prints the rates. To read what a judge wrote in a run it missed, find that run's folder in the results as above. The current rates, with Sonnet as the judge and Opus grading, three runs per case. The ledger's cost includes its ablation, ten runs per arm:
 
 <!-- calibration:start -->
 | judge | catch rate | clean-pass rate | invalid runs | cost per suite run | recorded | fingerprint |
