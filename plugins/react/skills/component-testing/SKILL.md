@@ -27,8 +27,10 @@ import { OrderSummary } from './OrderSummary'
 
 describe('OrderSummary', () => {
   it('shows the items in the order against its limit', () => {
+    // When the summary of an order with 3 of its 10 items renders
     render(<OrderSummary summary={summary} />)
 
+    // Then the count is shown against the limit
     expect(screen.getByText('3 / 10 items')).toBeVisible()
   })
 })
@@ -80,8 +82,7 @@ expect(cellIn(row, 'Total')).toHaveTextContent('€42.00')
 ```
 
 Anchor the row's name (`/^A-1001\b/`), or `A-10010` matches too. Reordering the columns keeps the
-test green, and a value under the wrong header fails it. An index written into the test
-(`cells[3]`, `.slice(3)`, `const [, customer] = cells`) pins column order instead. A `role="grid"`
+test green, and a value under the wrong header fails it. A `role="grid"`
 built from elements other than a table has no `cells`: take the header's index among the grid's
 `columnheader`s and the cell at that index among the row's `gridcell`s and `rowheader`s, or its
 `aria-colindex` when the grid sets one.
@@ -100,12 +101,10 @@ below.
   wait for what it renders with `findBy*` or `waitFor`, never by wrapping more code in `act`.
 - `waitFor` retries one assertion until it passes. Put a single expectation in it, and no side
   effects, since it runs many times.
-- **Advance fake timers inside `act`**: `act(() => vi.advanceTimersByTime(3000))`. Outside it,
-  React has not committed the update when the next line asserts, so a correct component fails
-  and a "not yet" check passes whatever the code does.
-- **Under fake timers, assert synchronously.** `findBy*`, `waitFor` and user-event wait on
-  timers of their own, which Vitest's fake timers freeze, so they hang until the test times out.
-  Interact before faking the clock, or fire the one event with `fireEvent` inside `act`, then
+- **Advance fake timers inside `act`**: `act(() => vi.advanceTimersByTime(3000))`, or React has
+  not committed the update when the next line asserts.
+- **Under fake timers, assert synchronously**, as `findBy*`, `waitFor` and user-event hang on the
+  frozen clock. Interact before faking the clock, or fire the one event with `fireEvent` inside `act`, then
   advance and assert with `getBy*` / `queryBy*`.
 
 ## Conventions
@@ -135,6 +134,13 @@ below.
 - Never assert on CSS classes, DOM structure, component state or a hook's internals.
 - After writing tests, run the suite (`pnpm test`) and only proceed when it is green.
 
+## Lint preset
+
+`eslint/test-rules.mjs`, spread as `...testRules()` in the ESLint config, refuses a cell read by
+position, fake timers advanced outside `act`, a wait under fake timers, and a test without
+described When and Then markers. Its message names the fix: fix the test, never disable the rule.
+`/core:setup` copies the file in and keeps it at the release's, so never write or edit it by hand.
+
 ## Anti-patterns
 
 | Avoid                                                   | Use instead                                  |
@@ -144,6 +150,5 @@ below.
 | `container.querySelector(...)`                          | Testing Library queries                      |
 | Wrapping code in `act` to silence a warning             | `findBy*` / `waitFor` on what it renders     |
 | Asserting on classes or element structure               | Assert on visible text, roles, state         |
-| A table cell by position (`cells[3]`, `.slice(3)`)      | The cell under its named `columnheader`      |
 | Shallow rendering or Enzyme-style internals             | A full render with Testing Library           |
 | Snapshot tests of rendered markup                       | Explicit behavioural assertions              |

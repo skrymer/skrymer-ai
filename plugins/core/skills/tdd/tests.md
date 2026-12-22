@@ -7,14 +7,14 @@
 ```typescript
 // GOOD: Tests observable behavior
 test("user can checkout with valid cart", async () => {
-  // Given
+  // Given a cart holding one product
   const cart = createCart();
   cart.add(product);
 
-  // When
+  // When it is checked out
   const result = await checkout(cart, paymentMethod);
 
-  // Then
+  // Then the order is confirmed
   expect(result.status).toBe("confirmed");
 });
 ```
@@ -26,7 +26,7 @@ Characteristics:
 - Survives internal refactors
 - Describes WHAT, not HOW
 - One logical assertion per test
-- Marks its setup, its one action and its check with `// Given`, `// When` and `// Then` comments, so a reader sees what is arranged, what happens and what is expected
+- Marks its setup, its one action and its check with `// Given`, `// When` and `// Then` comments, each saying in one line what is arranged, what happens or what is expected; a test with nothing to arrange leaves out the Given
 
 **Pin exact user-facing wording once**, in the test of the unit that owns it: the one that
 composes the message. Every other layer (a handler, a component that shows it, an end-to-end

@@ -168,17 +168,21 @@ export default {
       ...(check.some(runsTestScript) ? testScriptSteps(read) : []),
       ...(mutation?.engine === 'stryker' && !namesStrykerConfig(mutation.run) ? strykerSteps(read, files) : []),
       ...apiClientSteps(read, documents, at),
+      ...testRulesSteps(read, at),
       ...themeSwitchingSteps(read),
       ...(at ? [] : workflowIgnoreSteps(read, inRepoFolder)),
     ]
   },
   // A root whose Hey API config generates the MSW handlers gets web-e2e's MSW lint preset, which
   // setup copies in and keeps at the release's (ADR 0044); `hand` asks for it in the ESLint config.
+  // One that tests with Vitest and lints with a flat ESLint config gets this pack's own test rules the same way.
   copies: ({ read, files }) => {
-    const preset = { path: MSW_PRESET, from: { pack: 'web-e2e', path: 'lint/eslint-msw.mjs' } }
-    if (packageJson(read) !== null && apiClient(read, files)?.handlers === true) return [preset]
-    // A copy setup made before the msw plugin went is retired: named for deleting, never deleted (ADR 0021).
-    return read(MSW_PRESET) !== null ? [{ ...preset, retired: "Hey API generates no MSW handlers here any more, which the copy's ban on hand-written ones is for" }] : []
+    // A copy setup made before its reason went is retired: named for deleting, never deleted (ADR 0021).
+    const copy = (path, from, wanted, retired) => (wanted ? [{ path, from }] : read(path) !== null ? [{ path, from, retired }] : [])
+    return [
+      ...copy(MSW_PRESET, { pack: 'web-e2e', path: 'lint/eslint-msw.mjs' }, packageJson(read) !== null && apiClient(read, files)?.handlers === true, "Hey API generates no MSW handlers here any more, which the copy's ban on hand-written ones is for"),
+      ...copy(TEST_RULES, { pack: 'react', path: 'lint/eslint-tests.mjs' }, lintsVitestTests(read), 'this root no longer has both Vitest and a flat ESLint config, which the copy is for'),
+    ]
   },
   // The skills' Hey API pages are written for its 0.99 line, which breaks below 1.0, TanStack Query v5,
   // and msw 3, whose server options the generated handlers' tests start with. Declared below the fragment, so read when asked.
@@ -504,8 +508,8 @@ const LEGACY_ESLINT_CONFIGS = ['.eslintrc', '.eslintrc.js', '.eslintrc.cjs', '.e
 
 const escapeRegex = (text) => text.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
 
-/** An import from the copy setup keeps, as the config's code spells it. */
-const IMPORTS_THE_COPY = new RegExp(`\\bfrom\\s*["']\\./${escapeRegex(MSW_PRESET)}["']`)
+/** An import from [copy], a preset setup keeps, as the config's code spells it. */
+const importsFrom = (copy) => new RegExp(`\\bfrom\\s*["']\\./${escapeRegex(copy)}["']`)
 
 /** [code], with each string's and template's contents blanked to spaces, its quotes and length kept, so a word or a bracket in one isn't read as code. */
 const withoutStrings = (code) => code.replace(/"(?:\\.|[^"\\\n])*"|'(?:\\.|[^'\\\n])*'|`(?:\\.|[^`\\])*`/g, (string) => `${string[0]}${string.slice(1, -1).replace(/[^\n]/g, ' ')}${string.at(-1)}`)
@@ -626,47 +630,91 @@ function mswPresetSteps(read, pkg, root, { file, output }) {
     ? { path: legacy, todo: `is ESLint's legacy config, and the MSW lint preset is a flat config: move to eslint.config.js (https://eslint.org/docs/latest/use/configure/migration-guide), then ${wire}: ${why}.` }
     : !/\b(?:mswBans|mswRestrictedSyntax)\s*\(/.test(bare)
       ? { path: eslint ?? 'eslint.config.js', todo: `${wire}: ${why}.` }
-      : !IMPORTS_THE_COPY.test(code)
+      : !importsFrom(MSW_PRESET).test(code)
         ? { path: eslint, todo: `imports the MSW lint preset from another file than "./${MSW_PRESET}", the copy setup keeps at the release's: import it from there and delete the other copy, so a release's change to the preset reaches the lint: ${why}.` }
         : banned === null
           ? { path: eslint, todo: `spreads the MSW lint preset without generatedHandlers: true: pass it to mswBans (or mswRestrictedSyntax), as ${why}.` }
           : !banned
             ? { path: eslint, todo: `spreads the MSW lint preset before another no-restricted-syntax, which replaces it rather than merging: spread ${MSW_BANS} last, or add ...mswRestrictedSyntax({ generatedHandlers: true }) to that rule's own list, as ${why}.` }
             : null
-  // Each folder from the root up to the project's top, as the root reads it, with the copy's path from there.
-  const folders = (root ? root.split('/') : []).reduceRight((above, name) => [...above, { up: `${above.at(-1).up}../`, path: `${name}/${above.at(-1).path}` }], [{ up: '', path: MSW_PRESET }])
-  const prettier = declaresPrettier(pkg) || folders.slice(1).some(({ up }) => declaresPrettier(packageJson((name) => read(`${up}${name}`))))
-  const unignored = prettier && !folders.some(({ up, path }) => ignoresPath(read(`${up}.prettierignore`) ?? '', path))
-  return [
-    ...(lint ? [lint] : []),
-    ...(unignored ? [{ path: '.prettierignore', todo: `leaves out ${MSW_PRESET}, the MSW lint preset setup copies in and keeps at the release's: add it, so Prettier never reformats the copy into drift.` }] : []),
-  ]
+  return [...(lint ? [lint] : []), ...unformattedCopySteps(read, pkg, root, MSW_PRESET, 'the MSW lint preset')]
 }
 
-/** The manual edit for a config whose default export [withMswBans] can't place the preset in. */
-const MSW_BANS_BY_HAND = `add import { mswBans } from "./${MSW_PRESET}" and spread ${MSW_BANS} last in the exported config by hand (${MSW_PRESET_DOC})`
+/**
+ * The step by hand for the root [read] reads, at [root] from the project's top, its package.json
+ * [pkg], where it or a package.json above it declares Prettier and no `.prettierignore` there leaves
+ * out [copy], [what] setup copies in, so formatting would make it drift.
+ */
+function unformattedCopySteps(read, pkg, root, copy, what) {
+  // Each folder from the root up to the project's top, as the root reads it, with the copy's path from there.
+  const folders = (root ? root.split('/') : []).reduceRight((above, name) => [...above, { up: `${above.at(-1).up}../`, path: `${name}/${above.at(-1).path}` }], [{ up: '', path: copy }])
+  const prettier = declaresPrettier(pkg) || folders.slice(1).some(({ up }) => declaresPrettier(packageJson((name) => read(`${up}${name}`))))
+  const unignored = prettier && !folders.some(({ up, path }) => ignoresPath(read(`${up}.prettierignore`) ?? '', path))
+  return unignored ? [{ path: '.prettierignore', todo: `leaves out ${copy}, ${what} setup copies in and keeps at the release's: add it, so Prettier never reformats the copy into drift.` }] : []
+}
+
+/** Where setup copies this pack's test lint preset, `lint/eslint-tests.mjs`, as the root's ESLint config imports it. */
+export const TEST_RULES = 'eslint/test-rules.mjs'
+
+/** The test preset's spread, as the wizard writes it. */
+const TEST_RULES_SPREAD = '...testRules()'
+
+/** Where the test preset is documented, for a step to point at. */
+const TEST_RULES_DOC = "react's skills/component-testing/SKILL.md, Lint preset"
+
+/** Whether the root [read] reads tests with Vitest and lints with a flat ESLint config, which the test preset is for. */
+function lintsVitestTests(read) {
+  const pkg = packageJson(read)
+  return typeof (pkg?.devDependencies?.vitest ?? pkg?.dependencies?.vitest) === 'string' && FLAT_CONFIGS.some((name) => read(name) !== null)
+}
+
+/**
+ * The steps by hand for the root [read] reads, at [root] from the project's top, while its ESLint
+ * config doesn't spread the test preset, or imports it from another file than the copy setup keeps,
+ * or Prettier would reformat the copy. Setup edits none of these (ADR 0021).
+ */
+function testRulesSteps(read, root) {
+  if (!lintsVitestTests(read)) return []
+  const eslint = FLAT_CONFIGS.find((name) => read(name) !== null)
+  const code = withoutComments(read(eslint))
+  const lint = !/\btestRules\s*\(/.test(withoutStrings(code))
+    ? `import { testRules } from "./${TEST_RULES}", the react pack's lint preset for tests setup copies in, and spread ${TEST_RULES_SPREAD} in the exported config, so lint refuses a test the testing skills' rules forbid (${TEST_RULES_DOC}).`
+    : !importsFrom(TEST_RULES).test(code)
+      ? `imports the test lint preset from another file than "./${TEST_RULES}", the copy setup keeps at the release's: import it from there and delete the other copy, so a release's change to the preset reaches the lint (${TEST_RULES_DOC}).`
+      : null
+  return [...(lint ? [{ path: eslint, todo: lint }] : []), ...unformattedCopySteps(read, packageJson(read), root, TEST_RULES, 'the test lint preset')]
+}
 
 /**
  * [text], shadcn's eslint.config.js, importing the MSW preset setup copies in and spreading it last
  * in the exported array with `generatedHandlers: true`: last, as a later `no-restricted-syntax`
- * replaces an earlier one rather than merging. It reads code, not comments or strings, and keeps
- * CRLF line ends.
+ * replaces an earlier one rather than merging.
  */
-export function withMswBans(text) {
+export const withMswBans = (text) => withPreset(text, { name: 'mswBans', copy: MSW_PRESET, spread: MSW_BANS, what: 'the MSW lint preset', doc: MSW_PRESET_DOC })
+
+/** [text], shadcn's eslint.config.js, importing the test preset setup copies in and spreading it last in the exported array. */
+export const withTestRules = (text) => withPreset(text, { name: 'testRules', copy: TEST_RULES, spread: TEST_RULES_SPREAD, what: 'the test lint preset', doc: TEST_RULES_DOC })
+
+/**
+ * [text], an ESLint flat config, importing [name] from [copy], [what] setup copies in, and adding
+ * [spread] as the exported array's last entry. A config calling [name] already is left as it is. It
+ * reads code, not comments or strings, and keeps CRLF line ends.
+ */
+function withPreset(text, { name, copy, spread, what, doc }) {
   const crlf = text.includes('\r\n')
   const lf = crlf ? text.replace(/\r\n/g, '\n') : text
   const bare = withoutStrings(withoutComments(lf))
-  if (/\bmswBans\s*\(/.test(bare)) return text
+  if (new RegExp(`\\b${name}\\s*\\(`).test(bare)) return text
   const close = bare.lastIndexOf(']')
   if (!/^\s*export default\b/m.test(bare) || close < 0 || !/^\s*\)?\s*;?\s*$/.test(bare.slice(close + 1))) {
-    throw new Error(`eslint.config.js's default export ends in no array setup can add the MSW lint preset to: ${MSW_BANS_BY_HAND}`)
+    throw new Error(`eslint.config.js's default export ends in no array setup can add ${what} to: add import { ${name} } from "./${copy}" and spread ${spread} last in the exported config by hand (${doc})`)
   }
   const cut = bare.slice(0, close).trimEnd().length
-  const spread = `${lf.slice(0, cut)}${/[,[]$/.test(bare.slice(0, cut)) ? '' : ','}\n  ${MSW_BANS},${lf.slice(cut)}`
+  const added = `${lf.slice(0, cut)}${/[,[]$/.test(bare.slice(0, cut)) ? '' : ','}\n  ${spread},${lf.slice(cut)}`
   // An import ends at its module's string, so one spanning lines is passed whole.
-  const imports = [...withoutStrings(withoutComments(spread)).matchAll(/^import\b[^"']*["'][^"'\n]+["'];?[ \t]*\n/gm)].at(-1)
+  const imports = [...withoutStrings(withoutComments(added)).matchAll(/^import\b[^"']*["'][^"'\n]+["'];?[ \t]*\n/gm)].at(-1)
   const at = imports ? imports.index + imports[0].length : 0
-  const wired = `${spread.slice(0, at)}import { mswBans } from "./${MSW_PRESET}"\n${spread.slice(at)}`
+  const wired = `${added.slice(0, at)}import { ${name} } from "./${copy}"\n${added.slice(at)}`
   return crlf ? wired.replace(/\n/g, '\r\n') : wired
 }
 
@@ -1080,6 +1128,9 @@ function createSteps(name, api, styleNonce = false) {
     ...(besideStack(api) ? [{ name: 'Add the script that runs the stack specs', edit: 'package.json', change: withStackScript }] : []),
     { name: 'Ignore the test reports', edit: '.gitignore', change: (text) => `${text.trimEnd()}\n${CREATE_IGNORED.join('\n')}\n` },
     { name: 'Let the Playwright fixtures under e2e/ call use()', edit: 'eslint.config.js', change: withE2eHooksOff },
+    // Setup's planner, which runs after these steps, copies the preset in (ADR 0044).
+    { name: 'Hold the tests to the testing skills’ rules', edit: 'eslint.config.js', change: withTestRules },
+    { name: 'Leave the test preset’s copy out of Prettier', edit: '.prettierignore', change: withTestRulesFormatIgnored, absent: '' },
     { name: 'Pause theme transitions through a class the CSP allows', edit: 'src/components/theme-provider.tsx', change: withThemeSwitchingClass },
     { name: 'Style the class that pauses theme transitions', edit: 'src/index.css', change: withThemeSwitchingRule },
     // Only a root at the project's top holds them: a frontend beside a backend sits in a folder of its own.
@@ -1361,9 +1412,15 @@ export function withWorkflowFormatIgnored(text) {
  * [text], .prettierignore, with the generated client and the MSW preset setup copies in, so Prettier
  * leaves the client as generated and the copy at the release's (ADR 0044).
  */
-export function withClientFormatIgnored(text) {
+export const withClientFormatIgnored = (text) => withIgnored(text, [`${API_CLIENT}/`, MSW_PRESET])
+
+/** [text], .prettierignore, with the test preset setup copies in, so Prettier leaves the copy at the release's (ADR 0044). */
+export const withTestRulesFormatIgnored = (text) => withIgnored(text, [TEST_RULES])
+
+/** [text], an ignore file, with each of [paths] it lacks added at its end. */
+function withIgnored(text, paths) {
   const lines = text.split('\n')
-  const missing = [`${API_CLIENT}/`, MSW_PRESET].filter((line) => !lines.includes(line))
+  const missing = paths.filter((line) => !lines.includes(line))
   return missing.length ? `${text.trimEnd() ? `${text.trimEnd()}\n` : ''}${missing.join('\n')}\n` : text
 }
 
