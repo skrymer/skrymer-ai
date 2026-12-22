@@ -135,10 +135,10 @@ class ArchitectureTest {
     /** A cycle in [uses], each domain to the domains it imports, as the domains along it back to the first, or null. */
     private fun cycleIn(uses: Map<String, List<String>>): List<String>? {
         val done = mutableSetOf<String>()
-        fun visit(domain: String, path: List<String>): List<String>? {
-            if (domain in path) return path.dropWhile { it != domain } + domain
-            if (!done.add(domain)) return null
-            return uses[domain].orEmpty().firstNotNullOfOrNull { visit(it, path + domain) }
+        fun visit(domain: String, path: List<String>): List<String>? = when {
+            domain in path -> path.dropWhile { it != domain } + domain
+            !done.add(domain) -> null
+            else -> uses[domain].orEmpty().firstNotNullOfOrNull { visit(it, path + domain) }
         }
         return uses.keys.firstNotNullOfOrNull { visit(it, emptyList()) }
     }
