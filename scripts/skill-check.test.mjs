@@ -43,6 +43,29 @@ test('a SKILL.md body of 500 lines or more is a problem, one of 499 is not, and 
   assert.deepEqual(problems, ['plugins/acme/skills/billing/SKILL.md: body is 500 lines; keep it under 500 and move detail to reference files'])
 })
 
+test('a SKILL.md body over 18,000 characters is a problem, one of 18,000 is not', () => {
+  // Given a skill whose body is 18,001 characters, and one whose body is 18,000
+  const skill = (dir, chars) => ({ path: `plugins/acme/skills/${dir}/SKILL.md`, content: `---\nname: ${dir}\n---\n${'x'.repeat(chars)}` })
+  const files = [skill('billing', 18001), skill('invoicing', 18000)]
+
+  // When they are checked
+  const problems = findSkillProblems(files)
+
+  // Then only the longer body is a problem, naming its length
+  assert.deepEqual(problems, ['plugins/acme/skills/billing/SKILL.md: body is 18001 characters; the most is 18000, so a compaction can re-attach it whole; split it by responsibility, or move examples and catalogues to reference files (ADR 0057)'])
+})
+
+test('a SKILL.md body is counted in UTF-16 code units, as Claude Code cuts it', () => {
+  // Given a skill of 18,000 code points whose last is outside the BMP, so 18,001 code units
+  const files = [{ path: 'plugins/acme/skills/billing/SKILL.md', content: `---\nname: billing\n---\n${'x'.repeat(17999)}\u{1F600}` }]
+
+  // When it is checked
+  const problems = findSkillProblems(files)
+
+  // Then its body counts as 18,001 characters
+  assert.match(problems.join('\n'), /body is 18001 characters/)
+})
+
 test('a frontmatter closed with trailing spaces is not counted as body', () => {
   // Given a skill whose closing delimiter has a trailing space, a long frontmatter and a 495-line body
   const files = [{ path: 'plugins/acme/skills/billing/SKILL.md', content: `---\nname: billing\n${'note: y\n'.repeat(10)}--- \n${'x\n'.repeat(495)}` }]
