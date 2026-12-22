@@ -18,14 +18,17 @@ const CLOSE = 'core:sign-off-close'
 /** A skill a running sign-off may start without leaving it, besides its phases: a mid-run handoff. */
 const HANDOFF = 'core:handoff'
 
-/** Before the sign-off, in it, in rework after leaving it, back in it, and after it finished with its report. */
-export const [BEFORE, SIGNING, LEFT, REENTERED, DONE] = ['before', 'signing', 'left', 're-entered', 'done']
+/** Before the sign-off, in it, in rework after leaving it, and back in it. */
+export const [BEFORE, SIGNING, LEFT, REENTERED] = ['before', 'signing', 'left', 're-entered']
 
 /** The label of a line no skill runs on. */
 export const NO_SKILL = '(no skill)'
 
-/** The sign-off's own commands whose failure stops it: its preflight, its plan and its check. */
-const STOPPING = /\bsign-off\.mjs\b|\bpreflight\.mjs\b[^\n;&|]*--sign-off\b/
+/** The sign-off's check, run with node: its failure leaves the sign-off for rework at the next step. */
+const CHECK = /\bnode\s+(?:\S*\/)?sign-off\.mjs['"]?\s+check\b/
+
+/** The sign-off's preflight and plan, run with node: a failure stops it before any gate, which ends that run without rework. */
+const HALTING = /\bnode\s+(?:\S*\/)?(?:sign-off\.mjs['"]?(?!\s+check\b)|preflight\.mjs\b[^\n;&|]*--sign-off\b)/
 
 /** The heading the sign-off's report opens with (references/report-template.md). */
 const REPORT = /^## Feature sign-off\b/m
@@ -33,26 +36,35 @@ const REPORT = /^## Feature sign-off\b/m
 /** [skill] under core's namespace, whether it was named with it or bare. */
 const asCore = (skill) => `core:${skill.split(':').pop()}`
 
-/** Whether the sign-off is running in [state]: entered or re-entered, and neither left nor finished. */
-export const isRunning = (state) => state.phase === SIGNING || state.phase === REENTERED
+/** Whether [state] is in the sign-off's phases for the rework split: entered or re-entered, and not left. */
+const signing = (state) => state.phase === SIGNING || state.phase === REENTERED
 
-/** The phase state `walk` carries across an instance's sessions, before the sign-off. */
-export const newPhases = () => ({ phase: BEFORE, failed: false, checks: new Set(), invoked: new Set(), from: new Map(), starts: [] })
+/** Whether the sign-off is running in [state], for the reload line: in its phases, and neither stopped nor finished with its report. */
+export const isRunning = (state) => signing(state) && !state.over
+
+/**
+ * The phase state `walk` carries across an instance's sessions, before the sign-off: its phase;
+ * whether its check failed, or its preflight or plan halted it, since the last passing run; the
+ * runs of those commands it awaits the result of; whether the current run is over; the phase skills
+ * that run invoked; and when each phase was first entered and each entry began.
+ */
+export const newPhases = () => ({ phase: BEFORE, failed: false, halted: false, checks: new Map(), over: false, invoked: new Set(), from: new Map(), starts: [] })
 
 /**
  * Labels each of a conductor's [entries] with the skill running and the phase, carrying the phase
  * across sessions in [state]. A skill runs from its Skill call or slash command until the next
  * prompt the user types or the next skill; only plugin and user skills count, by [isSkill], and a
- * built-in command (`/context`, `/compact`) is neither a skill nor a prompt. The sign-off starts at
- * its first Skill call or command, and invoking it again while it runs, as a reload after a
- * compaction does, changes nothing.
+ * built-in command (`/context`, `/compact`) or an interruption is neither a skill nor a prompt. The
+ * sign-off starts at its first Skill call or command, and invoking it again while it runs, as a
+ * reload after a compaction does, changes nothing.
  *
  * Its phase skills and a mid-run handoff run inside it, never as gates: starting one never leaves
- * it, and [state] notes each phase invoked since the sign-off was last entered. Any other skill the
- * user starts leaves it for rework. So does a stop: after its preflight, its plan or its check
- * fails, the next prompt typed or skill started leaves it, the phase skill's own call excepted; a
- * passing run of one of them clears the stop. It finishes when its report follows the close phase.
- * Starting it again after leaving or finishing is its re-entry.
+ * it, and [state] notes each phase invoked since the run began. Any other skill the user starts
+ * leaves it for rework, and so, after its `sign-off.mjs check` fails, does the next prompt typed or
+ * skill started, the phase skill's own call excepted, until a passing check clears the failure.
+ * A run is over, without rework, when its preflight or plan halted it before the next prompt or
+ * skill, or when its report follows the close phase; starting the sign-off then begins a new run,
+ * no re-entry. Starting it again after leaving is its re-entry.
  */
 export function walk(entries, isSkill, state) {
   let skill = null
@@ -62,23 +74,31 @@ export function walk(entries, isSkill, state) {
     const called = toolUses(entry).filter((block) => block.name === 'Skill' && typeof block.input?.skill === 'string' && isSkill(block.input.skill)).at(-1)?.input.skill ?? null
     const started = prompt ? prompt.skill : called
     if (prompt || started) skill = started
-    const running = isRunning(state)
     const core = started && asCore(started)
     if (core === SIGN_OFF) {
-      if (!running) enter(state, state.phase === BEFORE ? SIGNING : REENTERED, at)
-    } else if (running && (SIGN_OFF_PHASES.includes(core) || core === HANDOFF)) {
+      if (!signing(state)) enter(state, state.phase === BEFORE ? SIGNING : REENTERED, at)
+      else if (state.over || state.halted) restart(state)
+    } else if (signing(state) && !state.over && (SIGN_OFF_PHASES.includes(core) || core === HANDOFF)) {
       if (core !== HANDOFF) state.invoked.add(core)
-    } else if (running && ((started && (prompt || state.failed)) || (prompt && state.failed))) enter(state, LEFT, at)
-    for (const block of toolUses(entry)) if (block.name === 'Bash' && STOPPING.test(String(block.input?.command ?? ''))) state.checks.add(block.id)
-    for (const block of toolResults(entry)) if (state.checks.has(block.tool_use_id)) state.failed = block.is_error === true
-    if (isRunning(state) && state.invoked.has(CLOSE) && reports(entry)) enter(state, DONE, at)
+    } else if (signing(state) && state.halted && (prompt || started)) state.over = true
+    else if (signing(state) && ((started && (prompt || state.failed)) || (prompt && state.failed))) enter(state, LEFT, at)
+    for (const block of toolUses(entry)) {
+      const command = String(block.input?.command ?? '')
+      if (block.name === 'Bash') for (const [kind, pattern] of [['check', CHECK], ['halt', HALTING]]) if (pattern.test(command)) state.checks.set(block.id, kind)
+    }
+    for (const block of toolResults(entry)) {
+      const kind = state.checks.get(block.tool_use_id)
+      if (kind === 'check') state.failed = block.is_error === true
+      if (kind === 'halt') state.halted = block.is_error === true
+    }
+    if (isRunning(state) && state.invoked.has(CLOSE) && reports(entry)) state.over = true
     return { skill: skill ?? NO_SKILL, phase: state.phase }
   })
 }
 
 /** Whether the assistant [entry] emits the sign-off's report. */
 function reports(entry) {
-  return entry.type === 'assistant' && Array.isArray(entry.message?.content) && entry.message.content.some((block) => block.type === 'text' && REPORT.test(block.text ?? ''))
+  return entry.type === 'assistant' && Array.isArray(entry.message?.content) && entry.message.content.some((block) => block?.type === 'text' && REPORT.test(block.text ?? ''))
 }
 
 /** Moves [state] into [phase] at [at], noting when the phase was first entered. */
@@ -87,7 +107,12 @@ function enter(state, phase, at) {
   state.failed = false
   if (phase === SIGNING || phase === REENTERED) {
     state.starts.push(at)
-    state.invoked = new Set()
+    restart(state)
   }
   if (!state.from.has(phase) && !Number.isNaN(at)) state.from.set(phase, at)
+}
+
+/** Begins a new run of the sign-off in [state], its phase unchanged: a stopped or finished run started again is no re-entry. */
+function restart(state) {
+  Object.assign(state, { failed: false, halted: false, over: false, invoked: new Set() })
 }

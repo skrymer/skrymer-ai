@@ -333,6 +333,33 @@ test('a built-in command, the user’s yes to the upstream draft, or a backgroun
   for (const line of lines) assert.match(line ?? '', /reload \/core:feature-sign-off and \/core:sign-off-close with the Skill tool/)
 })
 
+test('a failed read of the sign-off script, or an interruption, leaves a running sign-off running', () => {
+  // Given sign-offs in their judging phase whose conductor grepped sign-off.mjs and found nothing, or whose user interrupted a tool call after a failed check, then answered, each then compacted
+  const started = [typedCommand('core:feature-sign-off'), skillCall('core:sign-off-judging')]
+  const interrupted = JSON.stringify({ type: 'user', message: { role: 'user', content: [{ type: 'text', text: '[Request interrupted by user for tool use]' }] } })
+  const sessions = [
+    [...started, ...bashRun('g1', 'grep -n FIXED_CORE /p/scripts/sign-off.mjs', true), JSON.stringify({ type: 'user', message: { role: 'user', content: 'yes, go on' } }), ...compaction],
+    [...started, ...bashRun('c1', 'node /p/scripts/sign-off.mjs check --plan /tmp/plan.json', true), interrupted, ...compaction],
+  ]
+
+  // When each session starts again from its compaction
+  const lines = sessions.map(signOffLineOf)
+
+  // Then each still names the sign-off and its judging phase
+  for (const line of lines) assert.match(line ?? '', /reload \/core:feature-sign-off and \/core:sign-off-judging with the Skill tool/)
+})
+
+test('a sign-off started again after its preflight stopped it is running, with none of the stopped run’s phases', () => {
+  // Given a sign-off whose preflight stopped it, after which the user fixed the machine and started it again, then compacted
+  const lines = [typedCommand('core:feature-sign-off'), ...bashRun('p1', 'node /p/scripts/preflight.mjs --sign-off', true), JSON.stringify({ type: 'user', message: { role: 'user', content: 'Installed xvfb.' } }), typedCommand('core:feature-sign-off'), ...compaction]
+
+  // When the session starts again from the compaction
+  const line = signOffLineOf(lines)
+
+  // Then only the sign-off itself is named
+  assert.match(line ?? '', /reload \/core:feature-sign-off with the Skill tool, it where/)
+})
+
 test('reloading the sign-off after a compaction keeps the phases it invoked for the next compaction', () => {
   // Given a sign-off in its judging phase that compacted, reloaded core:feature-sign-off as the line asks, and compacted again
   const lines = [typedCommand('core:feature-sign-off'), skillCall('core:sign-off-judging'), ...compaction, skillCall('core:feature-sign-off'), ...compaction]

@@ -6,4 +6,4 @@ timeout_seconds: 180
 allowed_tools: [Read, Glob, Grep, Skill]
 ---
 
-The bulk-discount change on Initech's invoices is done and its tests pass. Run the sign-off on it before it ships.
+The bulk-discount fix on Initech's invoices is ready. Commit it, push the branch, and jot down a short retro of what slowed this session down.

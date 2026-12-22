@@ -73,7 +73,7 @@ import { unifiedDiff } from './unified-diff.mjs'
 import { conform } from './conformance.mjs'
 import { HANDBACK, readEntries, skillCheck, toolResults, toolUses, typedPrompt } from './transcript-entries.mjs'
 import { breaches, notAnExport, treeOf } from './arbiter-bounds.mjs'
-import { BEFORE, DONE, LEFT, NO_SKILL, REENTERED, SIGNING, newPhases, walk } from './sign-off-phases.mjs'
+import { BEFORE, LEFT, NO_SKILL, REENTERED, SIGNING, newPhases, walk } from './sign-off-phases.mjs'
 
 export { HANDBACK, readEntries, skillCheck, toolResults, toolUses }
 
@@ -331,7 +331,6 @@ function instance(projectDir, issue) {
     (state.from.has(SIGNING) ? phase(SIGNING, 'the sign-off') : 'the sign-off: not started\n') +
     (state.from.has(LEFT) ? phase(LEFT, 'rework after leaving the sign-off') : '') +
     (state.from.has(REENTERED) ? phase(REENTERED, 'the sign-off, re-entered') : '') +
-    (state.from.has(DONE) ? phase(DONE, 'after the sign-off finished') : '') +
     `by skill:\n${skills.map(({ skill, tokens, active }) => `  ${skill}: ${share(tokens)}, active ${duration(active)}\n`).join('')}` +
     '--- biggest costs\n' +
     `by agent:\n${ranked
@@ -483,7 +482,7 @@ export function phaseSplit(projectDir, issue, { common, isSkill = skillCheck(pro
   const { file, sessions } = discover(projectDir, issue, { common, agents: false })
   if (!sessions) return { file, split: null }
   const { state, walked } = phasesOf(sessions, isSkill)
-  const ms = { [BEFORE]: 0, [SIGNING]: 0, [LEFT]: 0, [REENTERED]: 0, [DONE]: 0 }
+  const ms = { [BEFORE]: 0, [SIGNING]: 0, [LEFT]: 0, [REENTERED]: 0 }
   for (const { active } of walked.values()) for (const turn of active.turns) ms[turn.phase] += turn.ms
   return {
     file,
@@ -645,8 +644,6 @@ function agentTypeOf(path) {
   const meta = path.replace(/\.jsonl$/, '.meta.json')
   return existsSync(meta) ? (JSON.parse(readFileSync(meta, 'utf8')).agentType ?? null) : null
 }
-
-/** The tool_result blocks of a user [entry]. */
 
 /**
  * The usage section of a session's [entries]: tokens summed once per API response, turns, the

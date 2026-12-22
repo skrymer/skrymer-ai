@@ -1,5 +1,5 @@
 ---
-tags: [behaviour, sign-off-close]
+tags: [behaviour, feature-sign-off, sign-off-close]
 runs: 3
 max_turns: 20
 timeout_seconds: 600

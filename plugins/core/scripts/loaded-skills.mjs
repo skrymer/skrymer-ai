@@ -83,8 +83,11 @@ export function loadedSkills(transcriptText) {
  * SessionStart hook reads it, and this holds either way.
  */
 export function forgottenSkills(transcriptText) {
-  return afterCompaction(transcriptText, () => true).forgotten
+  return lastActive(stretches(parse(transcriptText)))
 }
+
+/** The skills of the last stretch of [all] with a turn. */
+const lastActive = (all) => all.findLast((stretch) => stretch.active)?.loaded ?? new Set()
 
 /**
  * What the latest compaction made the session forget, from one read of [transcriptText]: the
@@ -98,9 +101,14 @@ export function forgottenSkills(transcriptText) {
 export function afterCompaction(transcriptText, isSkill) {
   const entries = parse(transcriptText)
   const all = stretches(entries)
-  const forgotten = all.findLast((stretch) => stretch.active)?.loaded ?? new Set()
+  const forgotten = lastActive(all)
   const state = newPhases()
-  walk(entries.filter((entry) => entry && typeof entry === 'object'), isSkill, state)
+  try {
+    walk(entries.filter((entry) => entry && typeof entry === 'object'), isSkill, state)
+  } catch {
+    // A line the walk can't read costs only the sign-off line, never the gated skills' one.
+    return { forgotten, signOff: [] }
+  }
   if (!isRunning(state)) return { forgotten, signOff: [] }
   const [judging, close] = SIGN_OFF_PHASES
   const needed = [SIGN_OFF, ...SIGN_OFF_PHASES.filter((phase) => state.invoked.has(phase) && !(phase === judging && state.invoked.has(close)))]

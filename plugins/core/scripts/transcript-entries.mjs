@@ -25,10 +25,10 @@ export function readEntries(path) {
 }
 
 /** The tool_use blocks of an assistant [entry]. */
-export const toolUses = (entry) => (entry.type === 'assistant' && Array.isArray(entry.message?.content) ? entry.message.content.filter((block) => block.type === 'tool_use') : [])
+export const toolUses = (entry) => (entry.type === 'assistant' && Array.isArray(entry.message?.content) ? entry.message.content.filter((block) => block?.type === 'tool_use') : [])
 
 /** The tool_result blocks of a user [entry]. */
-export const toolResults = (entry) => (entry.type === 'user' && Array.isArray(entry.message?.content) ? entry.message.content.filter((block) => block.type === 'tool_result') : [])
+export const toolResults = (entry) => (entry.type === 'user' && Array.isArray(entry.message?.content) ? entry.message.content.filter((block) => block?.type === 'tool_result') : [])
 
 /**
  * Whether [name] is a plugin or user skill rather than one of Claude Code's built-in commands or
@@ -46,8 +46,8 @@ export function skillCheck(projectDir) {
   }
 }
 
-/** What Claude Code writes back as a user line after a built-in or `!` command: its output, never a prompt. */
-const COMMAND_OUTPUT = /^\s*<(?:local-command-(?:stdout|stderr|caveat)|bash-stdout|bash-stderr)>/
+/** What Claude Code writes as a user line itself: a built-in or `!` command's output, or an interruption, never a prompt. */
+const COMMAND_OUTPUT = /^\s*(?:<(?:local-command-(?:stdout|stderr|caveat)|bash-stdout|bash-stderr)>|\[Request interrupted by user\b)/
 
 /**
  * A prompt the user typed, with the skill it starts if any (one [isSkill] counts), or null for any
@@ -57,8 +57,8 @@ const COMMAND_OUTPUT = /^\s*<(?:local-command-(?:stdout|stderr|caveat)|bash-stdo
 export function typedPrompt(entry, isSkill) {
   if (entry.type !== 'user' || entry.isMeta || entry.isCompactSummary) return null
   const content = entry.message?.content
-  if (Array.isArray(content) && content.some((block) => block.type === 'tool_result')) return null
-  const text = typeof content === 'string' ? content : Array.isArray(content) ? content.filter((block) => block.type === 'text').map((block) => block.text).join('') : ''
+  if (Array.isArray(content) && content.some((block) => block?.type === 'tool_result')) return null
+  const text = typeof content === 'string' ? content : Array.isArray(content) ? content.filter((block) => block?.type === 'text').map((block) => block.text).join('') : ''
   if (!text || COMMAND_OUTPUT.test(text)) return null
   const command = /<command-name>\/?([^<\s]+)<\/command-name>/.exec(text)?.[1] ?? null
   if (command && !isSkill(command)) return null

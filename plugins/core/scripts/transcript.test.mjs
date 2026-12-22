@@ -824,7 +824,7 @@ test('run --issue ends the sign-off when the conductor leaves it after a failed 
 })
 
 /** Issue 42's instance whose sign-off check failed, then [between] lines, then the judging phase, a gate skill and a prompt the user typed. */
-function failedThenJudging(between = '') {
+function failedThenJudging(between = () => '') {
   const { dir, paths } = issueInstance()
   const result = (time, id, content, isError) => sessionLine('17', time, { type: 'user', message: { role: 'user', content: [{ type: 'tool_result', tool_use_id: id, content, is_error: isError }] } })
   writeFileSync(
@@ -864,6 +864,29 @@ test('run --issue keeps the sign-off going when a passing check follows the fail
   const { stdout } = runScript(SCRIPT, dir, ['run', '--issue', '42'])
 
   // Then no rework is counted: the passing check cleared the failure
+  const phases = stdout.slice(stdout.indexOf('--- phases'), stdout.indexOf('by skill:'))
+  assert.match(phases, /^the sign-off: .*from 2026-12-17T10:00:00Z$/m)
+  assert.ok(!phases.includes('rework') && !phases.includes('re-entered'), phases)
+})
+
+test('run --issue counts a sign-off its preflight stopped, started again, as one entry with no rework', () => {
+  // Given issue 42's instance whose sign-off preflight stopped it, after which the user fixed the machine and started the sign-off again
+  const { dir, paths } = issueInstance()
+  writeFileSync(
+    paths[2],
+    said('17', '10:00:00', '<command-message>core:feature-sign-off</command-message>\n<command-name>/core:feature-sign-off</command-name>') +
+      reply('17', '10:01:00', 'msg_p1', [1, 10, 100, 0], bash('p1', 'node /p/scripts/preflight.mjs --sign-off')) +
+      sessionLine('17', '10:01:30', { type: 'user', message: { role: 'user', content: [{ type: 'tool_result', tool_use_id: 'p1', content: 'STOP: xvfb is missing', is_error: true }] } }) +
+      took('17', '10:01:40', 30000) +
+      said('17', '10:20:00', 'Installed it.') +
+      said('17', '10:21:00', '<command-message>core:feature-sign-off</command-message>\n<command-name>/core:feature-sign-off</command-name>') +
+      took('17', '10:21:30', 30000)
+  )
+
+  // When the instance is summarised
+  const { stdout } = runScript(SCRIPT, dir, ['run', '--issue', '42'])
+
+  // Then the sign-off was entered once and no rework is counted
   const phases = stdout.slice(stdout.indexOf('--- phases'), stdout.indexOf('by skill:'))
   assert.match(phases, /^the sign-off: .*from 2026-12-17T10:00:00Z$/m)
   assert.ok(!phases.includes('rework') && !phases.includes('re-entered'), phases)
