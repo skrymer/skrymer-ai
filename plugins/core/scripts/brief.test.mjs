@@ -6,7 +6,7 @@ import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { readEvents } from './events.mjs'
 import { git, gitProject, runScript } from './git-fixture.mjs'
-import { saveCheck, treesNow } from './sign-off-state.mjs'
+import { codeNow, saveCheck } from './sign-off-state.mjs'
 import { tempDir } from './temp-dir.mjs'
 
 const HERE = dirname(fileURLToPath(import.meta.url))
@@ -23,9 +23,12 @@ function project() {
   return realpathSync(dir)
 }
 
+/** Records a passed build check on the code [dir] holds, its one stack in web. */
+const passCheck = (dir, passed = true) => saveCheck(dir, { passed, roots: ['web'], code: codeNow(dir, ['web']) })
+
 /** Renders a brief in [dir], whose build check passed on the code it holds. */
 function render(dir, args, env) {
-  saveCheck(dir, true, treesNow(dir))
+  passCheck(dir)
   return runScript(SCRIPT, dir, args, env)
 }
 
@@ -566,21 +569,24 @@ test('the conformance auditor’s brief carries the conformance output whole, an
 })
 
 test('a sign-off judge gets no brief until the build check passed, and a judge run on its own needs none', () => {
-  // Given a branch never checked, and one whose last check failed
+  // Given a branch never checked, one whose last check failed, and one whose check is still running
   const unchecked = project()
   const failed = project()
-  saveCheck(failed, false, treesNow(failed))
+  passCheck(failed, false)
+  const running = project()
+  passCheck(running, null)
   const slots = ['--slot', 'what=The total starts at 1.', '--slot', 'issue=gh issue view 12', '--slot', 'parent=none', '--slot', 'files=none']
 
   // When the adversary's brief is rendered in each, and check-adrs' in the first
-  const results = [unchecked, failed].map((dir) => runScript(SCRIPT, dir, ['adversary', ...slots]))
+  const results = [unchecked, failed, running].map((dir) => runScript(SCRIPT, dir, ['adversary', ...slots]))
   const alone = runScript(SCRIPT, unchecked, ['check-adrs', '--slot', 'what=The total starts at 1.', '--slot', 'scope=docs/adr', '--slot', 'issue=none'])
 
-  // Then both adversaries stop, saying what to run and saving no brief, and check-adrs renders
+  // Then every adversary stops, saying what to run and saving no brief, and check-adrs renders
   const run = `node ${join(HERE, 'sign-off.mjs')}`
-  assert.deepEqual(results.map(({ status }) => status), [1, 1])
+  assert.deepEqual(results.map(({ status }) => status), [1, 1, 1])
   assert.ok(results[0].out.includes(`no build check has run on this branch, and no judge starts before one passes. Run ${run} for the plan, then the check it names, and render again.`), results[0].out)
   assert.ok(results[1].out.includes(`the last build check failed, and a branch that doesn't build is not worth a judge. Fix it, run ${run} check until it passes, then render again.`), results[1].out)
+  assert.match(results[2].out, /the build check hasn't finished since the plan or its last start, and no judge starts before it passes\. Wait for the one running, or run node \S+sign-off\.mjs check, then render again\./)
   assert.equal(existsSync(signOffDir(unchecked, 'briefs', 'adversary.txt')), false)
   assert.equal(alone.status, 0, alone.stderr)
 })
@@ -597,17 +603,20 @@ test('the resolutions brief needs the check to have passed on the code it judges
   pack('open.md', '')
   const args = (file) => ['resolutions', '--slot', 'what=The cart total starts at 1.', '--slot', `pack=${file}`, '--slot', 'transcripts=none', '--slot', 'runs=none', '--slot', 'scratch=not allowed']
 
-  // When the brief is rendered with each pack, and again once more code is committed than was checked
+  // When the brief is rendered with each pack, again once more code is committed than was checked, and beside a file git doesn't track
   const clean = render(dir, args('pack.md'))
   const open = render(dir, args('open.md'))
   writeFileSync(join(dir, 'web/app/cart.ts'), 'export const total = 2\n')
   git(dir, 'commit', '-qam', 'Fix the total')
   const stale = runScript(SCRIPT, dir, args('pack.md'))
+  writeFileSync(join(dir, 'web/app/tax.ts'), 'export const tax = 0\n')
+  const beside = render(dir, args('pack.md'))
 
   // Then only the first renders, and each other says what is wrong and what to do
   assert.equal(clean.status, 0, clean.stdout + clean.stderr)
-  assert.deepEqual([open.status, stale.status], [1, 1])
+  assert.deepEqual([open.status, stale.status, beside.status], [1, 1, 1])
   assert.match(open.out, /a pack that fails its lint starts no judging\. Fix it, then render again, with --issue <file> where a cell quotes the issue\.\n/)
   assert.match(open.out, /- CR-1: no resolution\./)
   assert.match(stale.out, /the last build check passed on other code than [0-9a-f]{7} holds, so nothing shows that what ships builds\. Commit, run node \S+sign-off\.mjs check, then render again\./)
+  assert.match(beside.out, /It read files git doesn't track, which the commit may lack: web\/app\/tax\.ts\. Commit, ignore or delete them\./)
 })

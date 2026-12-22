@@ -47,7 +47,7 @@ its judging.
    on this machine and in this repo, and installs nothing (ADR 0042). A **STOP** ends the sign-off
    here, before any build or agent: relay each line it printed, with its fix, and stop. Never
    work around a line, skip the gate it names, or spawn an agent to look into it.
-1. **Plan.** Run `sign-off.mjs` and show its output: the selected gates in core's order, the
+1. **Plan.** Run `sign-off.mjs`, with preflight's `--base <ref>` if it took one, and show its output: the selected gates in core's order, the
    stacks each engine gate runs over, the fixed core, and the check each touched stack runs. A
    **STOP** (a config error, no change on the branch) ends the sign-off before it starts. Report
    it as printed.
@@ -162,8 +162,9 @@ isn't done.
   and the plan runs a break-it tester, write the row's resolution as `CLAIM: <the claim>`, which the resolutions pass leaves open.
   verify's `--explore` fills the tester's `Claims` slot from the pack's `CLAIM` rows, as a claim
   attributed to nobody ("It is claimed that X. Test that."), naming the kind of behaviour, never
-  the instance. Once the tester reports, each row reads `CLAIM: <the claim> — EX-<issue>.<n>`, its
-  claim's charter, which has to be recorded as a pass (the close's `--final` lint). A fail or a
+  the instance. Once the tester reports, each row reads
+  `CLAIM: <the claim> — EX-<issue>.<n>: <the charter>`, its claim's charter as verify registered
+  it, which has to be recorded as a pass (the close's `--final` lint). A fail or a
   claim left unchartered reopens the finding, and the resolutions pass runs again on those rows.
 - **"Pre-existing" holds only if the harm is reachable on the default branch**, shown by a saved
   run of the same user steps there. A root cause that predates the diff, given a new consumer by

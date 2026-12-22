@@ -35,7 +35,8 @@
  * judge of each gate the branch's plan selected (sign-off-state.mjs); an agent that found nothing is a source with 0. A
  * REFACTORED or RESTORED commit is one the branch holds, and a REFACTORED one rewrote no assertion
  * (assertion-edits.mjs). With `--final`, as the sign-off's close runs it, no claim is open: a CLAIM cell
- * reads `CLAIM: <the claim> — EX-<issue>.<n>`, a charter verify recorded as a pass everywhere it drove it.
+ * reads `CLAIM: <the claim> — EX-<issue>.<n>: <the charter>`, as verify registered it, passed
+ * everywhere it was driven, on the code that ships.
  *
  * A third table, **Ledger**, `| ledger | id | red |`, holds the acceptance ledger's MET (test) rows
  * (ADR 0049). For each source whose agent is an acceptance ledger (`acceptance-ledger`,
@@ -62,11 +63,13 @@ import { resolve } from 'node:path'
 import { parseArgs } from 'node:util'
 import { fileURLToPath } from 'node:url'
 import { assertionEdits } from './assertion-edits.mjs'
+import { branchOf } from './branch.mjs'
 import { ledgerReport, mutationsOf, testRows } from './ledger-report.mjs'
 import { cells } from './markdown-table.mjs'
 import { CLASSES, STEPS } from './finding-classes.mjs'
 import { logEvent } from './events.mjs'
-import { lastPlan } from './sign-off-state.mjs'
+import { codeNow, lastCheck, lastPlan, treeOf } from './sign-off-state.mjs'
+import { exploredCharters } from './verify-result.mjs'
 
 export { cells }
 
@@ -80,7 +83,7 @@ const LEDGER = 'acceptance-ledger'
 /** Which run of the acceptance ledger [agent] is: 1 for the first, 2 for `acceptance-ledger-2`, NaN for any other agent. */
 const ledgerRun = (agent) => (agent === LEDGER ? 1 : Number(new RegExp(`^${LEDGER}-(\\d+)$`).exec(agent)?.[1] ?? Number.NaN))
 const RESTORED = /^RESTORED: ([0-9a-f]{7,40}) — rerun (\S+)$/
-const CLAIM = /^CLAIM: .+ — EX-(\d+)\.(\d+)$/
+const CLAIM = /^CLAIM: .+ — EX-(\d+)\.(\d+): (explore .+)$/i
 const JUSTIFIED = /^JUSTIFIED: "([^"]+)" — \S/
 const RERUN = /(?:^|\/)test-weakening-\d+\.log$/
 /** The source test-weakening.mjs's findings file is, its re-runs under their labels. */
@@ -157,8 +160,9 @@ function main(args, projectDir) {
   const agents = new Set(sources.map(({ agent }) => agent))
   problems.push(...missingJudges(projectDir, agents))
   const inRepo = git(projectDir, 'rev-parse', '--git-dir').status === 0
+  const base = inRepo && baseOf(projectDir)
   /** What is wrong with the [sha] the [form] cell of [id] cites, or null; outside a repo there is nothing to look it up in. */
-  const lostCommit = (id, form, sha) => (!inRepo || onBranch(projectDir, sha) ? null : `${id}: the ${form} cell cites commit ${sha}, which this branch doesn't hold. Cite the commit that holds the change now, as a rebase or a squash gives it a new one.`)
+  const lostCommit = (id, form, sha) => (!inRepo || onBranch(projectDir, sha, base) ? null : `${id}: the ${form} cell cites commit ${sha}, which is not one this branch made. Cite the commit that holds the change now, as a rebase or a squash gives it a new one.`)
   const seen = new Set()
   for (const { id, agent, finding, remedy, resolution, class: kind, step } of rows) {
     if (seen.has(id)) problems.push(`${id}: two rows share this id.`)
@@ -272,23 +276,37 @@ function missingJudges(projectDir, agents) {
     .map(([judge, why]) => `${judge}: no source, and ${why}. Launch it if it never ran; one that found nothing is still a source, with 0 findings.`)
 }
 
-/** Why the claim in [resolution] is still open, or null once its charter's every recorded row is a pass. */
+/** Why the claim in [resolution] is still open, or null once the charter it names passed everywhere it was driven, on the code that ships. */
 function openClaim(projectDir, resolution) {
-  const cited = CLAIM.exec(resolution)
-  if (!cited) return `the claim is still open: "${resolution}" cites no charter. Once the break-it tester has driven it, the cell reads "CLAIM: <the claim> — EX-<issue>.<n>".`
-  const [, issue, n] = cited
+  const cited = CLAIM.exec(resolution.replaceAll('\\|', '|'))
+  if (!cited) return `the claim is still open: "${resolution}" cites no charter. Once the break-it tester has driven it, the cell reads "CLAIM: <the claim> — EX-<issue>.<n>: <the charter>", as verify registered it.`
+  const [, issue, n, text] = cited
   const key = `EX-${issue}.${n}`
-  const file = resolve(projectDir, git(projectDir, 'rev-parse', '--git-path', 'skrymer-ai/verify').stdout.trim(), issue, 'results.tsv')
-  const results = existsSync(file) ? readFileSync(file, 'utf8').split('\n').map((line) => line.split('\t')).filter(([row]) => row === key) : []
-  if (!results.length) return `the claim cites charter ${key}, which verify recorded no result for. Have the break-it tester drive it, or fix the finding.`
-  const failed = results.find(([, , status]) => status !== 'pass')
-  return failed ? `the claim cites charter ${key}, recorded as ${failed[2]} at ${failed[1]}, so it doesn't hold. The finding is open again: fix it.` : null
+  const roots = lastCheck(projectDir)?.roots ?? ['']
+  const { charters, current } = exploredCharters(projectDir, issue, (commit) => codeNow(projectDir, roots).trees.includes(treeOf(projectDir, commit, roots)))
+  const charter = charters.find((each) => each.key === key)
+  if (!charter?.rows.length) return `the claim cites charter ${key}, which verify recorded no result for. Have the break-it tester drive it, or fix the finding.`
+  if (charter.text !== text) return `the claim cites charter ${key} as "${text}", and verify registered "${charter.text}" under that number. Cite the charter that tested this claim, or have one driven.`
+  const failed = charter.rows.find(({ status }) => status !== 'pass')
+  if (failed) return `the claim cites charter ${key}, recorded as ${failed.status} at ${failed.target}, so it doesn't hold. The finding is open again: fix it.`
+  return current ? null : `the claim cites charter ${key}, driven on other code than ships now. Run verify's walk-through and exploration again on this code.`
 }
 
 const git = (cwd, ...args) => spawnSync('git', args, { cwd, encoding: 'utf8' })
 
-/** Whether the branch checked out at [projectDir] holds commit [sha]. */
-const onBranch = (projectDir, sha) => git(projectDir, 'merge-base', '--is-ancestor', `${sha}^{commit}`, 'HEAD').status === 0
+/** Whether the branch checked out at [projectDir] made commit [sha]: HEAD holds it, and the [base] the branch left the default branch at, if known, doesn't. */
+const onBranch = (projectDir, sha, base) => holds(projectDir, 'HEAD', sha) && !(base && holds(projectDir, base, sha))
+
+const holds = (projectDir, ref, sha) => git(projectDir, 'merge-base', '--is-ancestor', `${sha}^{commit}`, ref).status === 0
+
+/** Where the branch left origin's default branch, or null in a repo without one. */
+function baseOf(projectDir) {
+  try {
+    return branchOf(projectDir).base
+  } catch {
+    return null
+  }
+}
 
 /** The test names a test-weakening.mjs findings file at [path] lists, one per line. */
 const weakenedTests = (path) => readFileSync(path, 'utf8').split('\n').filter(Boolean).map((line) => line.split('\t')[2] ?? line)

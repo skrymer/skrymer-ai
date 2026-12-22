@@ -82,7 +82,7 @@ async function main(argv, projectDir) {
   const branch = branchFrom(projectDir, values.base)
   const out = resolve(branch.top, branch.git('rev-parse', '--git-path', 'skrymer-ai/sign-off'))
   const commit = values.commit ? branch.git('rev-parse', '--verify', `${values.commit}^{commit}`) : branch.git('rev-parse', 'HEAD')
-  if (JUDGES.has(agent)) mustBuild(agent, projectDir, commit)
+  if (JUDGES.has(agent)) mustBuild(agent, projectDir, commit, values.base)
   if (agent === RESOLUTIONS) mustLint(projectDir, given.pack, values.issue)
   const filled = {
     ...given,
@@ -118,12 +118,18 @@ async function main(argv, projectDir) {
  * not worth a judge. The resolutions pass judges what ships, so for it the check ran on the code
  * [commit] holds; docs may have changed since.
  */
-function mustBuild(agent, projectDir, commit) {
-  const run = `node ${join(dirname(SCRIPT), 'sign-off.mjs')}`
+function mustBuild(agent, projectDir, commit, base) {
+  const script = `node ${join(dirname(SCRIPT), 'sign-off.mjs')}`
+  const withBase = base === undefined ? '' : ` --base ${base}`
+  const run = `${script} check${withBase}`
   const check = lastCheck(projectDir)
-  if (!check) throw new Stop(`no build check has run on this branch, and no judge starts before one passes. Run ${run} for the plan, then the check it names, and render again.`)
-  if (!check.passed) throw new Stop(`the last build check failed, and a branch that doesn't build is not worth a judge. Fix it, run ${run} check until it passes, then render again.`)
-  if (agent === RESOLUTIONS && !check.trees.includes(treeOf(projectDir, commit))) throw new Stop(`the last build check passed on other code than ${commit.slice(0, 7)} holds, so nothing shows that what ships builds. Commit, run ${run} check, then render again.`)
+  if (!check) throw new Stop(`no build check has run on this branch, and no judge starts before one passes. Run ${script}${withBase} for the plan, then the check it names, and render again.`)
+  if (check.passed === null) throw new Stop(`the build check hasn't finished since the plan or its last start, and no judge starts before it passes. Wait for the one running, or run ${run}, then render again.`)
+  if (!check.passed) throw new Stop(`the last build check failed, and a branch that doesn't build is not worth a judge. Fix it, run ${run} until it passes, then render again.`)
+  if (agent !== RESOLUTIONS || check.code.trees.includes(treeOf(projectDir, commit, check.roots))) return
+  const { untracked } = check.code
+  const beside = untracked.length ? ` It read files git doesn't track, which the commit may lack: ${untracked.slice(0, 5).join(', ')}${untracked.length > 5 ? ` and ${untracked.length - 5} more` : ''}. Commit, ignore or delete them.` : ''
+  throw new Stop(`the last build check passed on other code than ${commit.slice(0, 7)} holds, so nothing shows that what ships builds.${beside} Commit, run ${run}, then render again.`)
 }
 
 /** Stops the resolutions brief on a [pack] that fails its lint, given the [issue] file its JUSTIFIED cells quote. */

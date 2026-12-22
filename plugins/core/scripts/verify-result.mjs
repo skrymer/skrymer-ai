@@ -132,6 +132,20 @@ function stampOf(projectDir) {
   }
 }
 
+/**
+ * The [issue]'s charters, `{ key, text, rows }` with the results of each, and whether they stand for the
+ * code as it is now: head is stamped on it, or on a clean commit whose code, by [codeOf], is still
+ * what the working tree holds, as after a commit of docs alone.
+ */
+export function exploredCharters(projectDir, issue, codeOf) {
+  const dir = verifyDir(projectDir, issue)
+  if (!existsSync(join(dir, HEAD))) return { charters: [], current: false }
+  const stamp = readFileSync(join(dir, HEAD), 'utf8')
+  const clean = /^commit (\S+)\ndiff clean\n$/.exec(stamp)
+  const rows = rowsOf(dir)
+  return { charters: chartersOf(dir).map((each) => ({ ...each, rows: rows.filter(({ ac }) => ac === each.key) })), current: stamp === stampOf(projectDir) || (clean !== null && codeOf(clean[1])) }
+}
+
 /** Stops unless head is stamped for [issue] on the code as it stands. */
 function requireHead(projectDir, dir, issue) {
   if (!existsSync(join(dir, HEAD))) throw new Stop(`no head for issue ${issue}. Stamp the code the walk-through runs on first: node ${SCRIPT} head ${issue}`)

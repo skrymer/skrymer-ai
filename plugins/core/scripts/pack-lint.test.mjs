@@ -123,6 +123,7 @@ test("a clean lint on an issue's branch logs each finding's agent, class, step a
   // Given a pack on issue 42's branch holding a fixed finding, a dismissal, a refactor and a mutant triager's re-run row, one row's class and step in backticks as the reference shows them
   const dir = gitProject({ 'README.md': 'cart\n' })
   git(dir, 'switch', '-qc', '42-cart')
+  git(dir, 'commit', '-q', '--allow-empty', '-m', 'Call formatCents')
   const sha = git(dir, 'rev-parse', '--short', 'HEAD')
   run(
     [['code-reviewer-2', 'reviewer.jsonl', '2'], ['design-reviewer', 'reviewer.jsonl', '1'], ['mutant-triager (react web)', 'triager.jsonl', 'survivors react-web.survivors']],
@@ -454,18 +455,20 @@ test('each gate the judging message holds names the judge conformance expects fo
 })
 
 test('a refactor keeps every assertion: a rewritten one fails, and a renamed subject or a commit the branch lacks is told apart', () => {
-  // Given a commit renaming what a test calls, one changing what it expects, and a sha the branch doesn't hold
+  // Given a commit renaming what a test calls, one changing what it expects, a sha the branch doesn't hold, and one from before it
   const dir = gitProject({ 'src/cart.ts': 'export const total = () => 3\n', 'src/cart.test.ts': "it('adds', () => {\n  expect(total(cart)).toBe(3)\n})\n" })
+  const old = git(dir, 'rev-parse', '--short', 'HEAD')
   const commit = (files) => (writeFiles(dir, files), git(dir, 'commit', '-qam', 'refactor'), git(dir, 'rev-parse', '--short', 'HEAD'))
   const renamed = commit({ 'src/cart.ts': 'export const sum = () => 3\n', 'src/cart.test.ts': "it('adds', () => {\n  expect(sum(cart)).toBe(3)\n})\n" })
   const rewritten = commit({ 'src/cart.test.ts': "it('adds', () => {\n  expect(sum(cart)).toBe(4)\n})\n" })
   run(
-    [['design-reviewer', 'reviewer.jsonl', '3'], ['test-weakening', 'test-weakening-3.log', 'weakened test-weakening-3.tsv']],
+    [['design-reviewer', 'reviewer.jsonl', '4'], ['test-weakening', 'test-weakening-3.log', 'weakened test-weakening-3.tsv']],
     [
       ['DR-1', 'design-reviewer', 'total hides a sum', 'rename it', `REFACTORED: ${renamed} — check red/CR-1.log`],
       ['DR-2', 'design-reviewer', 'the cart is a bag', 'inline it', `REFACTORED: ${rewritten} — check red/CR-1.log`],
       ['DR-3', 'design-reviewer', 'an option nothing sets', 'remove it', 'REFACTORED: 0123456 — check red/CR-1.log'],
       ['TW-1', 'test-weakening', 'web/src/cart.test.ts:4 skipped cart > adds', 'restore the test', 'RESTORED: 0123456 — rerun test-weakening-2.log'],
+      ['DR-4', 'design-reviewer', 'a helper nothing shares', 'inline it', `REFACTORED: ${old} — check red/CR-1.log`],
     ],
     dir
   )
@@ -475,32 +478,47 @@ test('a refactor keeps every assertion: a rewritten one fails, and a renamed sub
 
   // Then the rename passes, and the rewrite and the lost commits are named
   assert.equal(status, 1)
-  const lost = (form) => `the ${form} cell cites commit 0123456, which this branch doesn't hold. Cite the commit that holds the change now, as a rebase or a squash gives it a new one.`
+  const lost = (form, sha = '0123456') => `the ${form} cell cites commit ${sha}, which is not one this branch made. Cite the commit that holds the change now, as a rebase or a squash gives it a new one.`
   assert.deepEqual(stdout.trimEnd().split('\n').slice(1), [
     `- DR-2: the refactor ${rewritten} rewrites an assertion in src/cart.test.ts, from toBe(3) to toBe(4). A refactor keeps behaviour, so its tests expect what they did: put the assertion back, or fix the finding red-first and cite it as FIXED. An assertion that belongs to another change goes in a commit of its own.`,
     `- DR-3: ${lost('REFACTORED')}`,
     `- TW-1: ${lost('RESTORED')}`,
+    `- DR-4: ${lost('REFACTORED', old)}`,
   ])
 })
 
 test('a claim may stay open until the final lint, which needs its charter recorded as a pass', () => {
-  // Given a pack with a claim citing no charter, one whose charter failed, one never driven, and one that passed at both targets
+  // Given a pack with a claim citing no charter, one whose charter failed, one never driven, one citing another charter's number, and one that passed at both targets
   const dir = gitProject({ 'README.md': 'cart\n' })
   const rows = (cells) => cells.map((cell, i) => [`CR-${i + 1}`, 'code-reviewer', 'a double click posts twice', 'debounce it', cell])
   const claim = 'CLAIM: a double click posts once'
-  run([['code-reviewer', 'reviewer.jsonl', '4']], rows([claim, `${claim} — EX-12.1`, `${claim} — EX-12.9`, `${claim} — EX-12.2`]), dir)
-  writeFiles(dir, { '.git/skrymer-ai/verify/12/results.tsv': 'EX-12.1\tphone\tfail\ts.png\tposted twice\nEX-12.2\tphone\tpass\ts.png\tdouble click\nEX-12.2\tdesktop\tpass\ts.png\tdouble click\n' })
+  const [dates, clicks] = ['explore the form with odd dates to discover a crash', 'explore the pay button with a double click to discover a second post']
+  run([['code-reviewer', 'reviewer.jsonl', '5']], rows([claim, `${claim} — EX-12.1: ${dates}`, `${claim} — EX-12.9: ${clicks}`, `${claim} — EX-12.2: ${dates}`, `${claim} — EX-12.2: ${clicks}`]), dir)
+  git(dir, 'add', '-A')
+  git(dir, 'commit', '-qm', 'pack')
+  writeFiles(dir, {
+    '.git/skrymer-ai/verify/12/head': `commit ${git(dir, 'rev-parse', 'HEAD')}\ndiff clean\n`,
+    '.git/skrymer-ai/verify/12/charters.tsv': `EX-12.1\t${dates}\nEX-12.2\t${clicks}\n`,
+    '.git/skrymer-ai/verify/12/results.tsv': 'EX-12.1\tphone\tfail\ts.png\tposted twice\nEX-12.2\tphone\tpass\ts.png\tdouble click\nEX-12.2\tdesktop\tpass\ts.png\tdouble click\n',
+  })
 
-  // When it is linted before the walk-through's end, and at the close
+  // When it is linted before the walk-through's end, at the close, and again after a doc and after code changed
   const during = runScript(SCRIPT, dir, ['pack.md'])
   const final = runScript(SCRIPT, dir, ['pack.md', '--final'])
+  writeFiles(dir, { 'docs/design-findings/12.md': 'log\n' })
+  const documented = runScript(SCRIPT, dir, ['pack.md', '--final'])
+  writeFiles(dir, { 'src/cart.ts': 'export const total = 1\n' })
+  const changed = runScript(SCRIPT, dir, ['pack.md', '--final'])
 
   // Then the first is clean, and the second names each claim not shown to hold
   assert.equal(during.status, 0, during.stdout)
   assert.equal(final.status, 1)
   const lines = final.stdout.trimEnd().split('\n').slice(1)
-  assert.equal(lines.length, 3)
+  assert.equal(lines.length, 4, final.stdout)
+  assert.equal(documented.stdout, final.stdout)
+  assert.match(changed.stdout, /- CR-5: the claim cites charter EX-12\.2, driven on other code than ships now\./)
   assert.match(lines[0], /^- CR-1: the claim is still open: .* cites no charter\./)
   assert.match(lines[1], /^- CR-2: the claim cites charter EX-12\.1, recorded as fail at phone/)
   assert.match(lines[2], /^- CR-3: the claim cites charter EX-12\.9, which verify recorded no result for\./)
+  assert.match(lines[3], /^- CR-4: the claim cites charter EX-12\.2 as "explore the form .*", and verify registered "explore the pay button .*" under that number\./)
 })
