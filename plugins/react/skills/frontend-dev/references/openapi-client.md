@@ -194,32 +194,43 @@ export function problem(status: number, detail: string) {
 }
 ```
 
-Retries are off, so the query fails at once:
+`renderWithProviders` gives each render a query client of its own, with retries off, so a failed query
+fails at once. The tsconfig that covers `test/` needs `"jsx": "react-jsx"` for it. With it in place, pass `testRules({ providers: true })` in the ESLint config:
 
 ```tsx
+// test/utils.tsx
+import type { ReactElement } from "react"
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query"
-import { render, screen } from "@testing-library/react"
+import { render } from "@testing-library/react"
+
+/** Renders [ui] in the app's providers, with a query client of its own, so no cache carries across tests, and retries off, so a failed query fails at once. */
+export function renderWithProviders(ui: ReactElement) {
+  const queryClient = new QueryClient({
+    defaultOptions: { queries: { retry: false } },
+  })
+  return render(ui, {
+    wrapper: ({ children }) => (
+      <QueryClientProvider client={queryClient}>{children}</QueryClientProvider>
+    ),
+  })
+}
+```
+
+```tsx
+import { screen } from "@testing-library/react"
 import userEvent from "@testing-library/user-event"
 import { HttpResponse } from "msw"
 import { handleCreate, handleNotes } from "@/api/generated/msw.gen"
 import { server } from "../test/mocks/node"
 import { problem } from "../test/mocks/problem"
+import { renderWithProviders } from "../test/utils"
 import { Notes } from "./Notes"
-
-function renderNotes() {
-  const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } })
-  return render(
-    <QueryClientProvider client={queryClient}>
-      <Notes />
-    </QueryClientProvider>
-  )
-}
 
 it("shows the notes the API lists", async () => {
   // Given the API lists a note
   server.use(handleNotes({ body: [{ id: 1, body: "Hello" }] }))
   // When the notes render
-  renderNotes()
+  renderWithProviders(<Notes />)
   // Then the note is shown
   expect(await screen.findByRole("listitem")).toHaveTextContent("Hello")
 })
@@ -228,7 +239,7 @@ it("shows an error when the API refuses the notes", async () => {
   // Given the API answers the notes with a 4xx
   server.use(handleNotes(() => problem(403, "Not allowed")))
   // When the notes render
-  renderNotes()
+  renderWithProviders(<Notes />)
   // Then the query's error is shown
   expect(await screen.findByRole("alert")).toHaveTextContent("The notes couldn't be loaded.")
 })
@@ -244,7 +255,7 @@ it("adds a note, after which the list shows it", async () => {
       return HttpResponse.json({ id: 2, body }, { status: 201 })
     })
   )
-  renderNotes()
+  renderWithProviders(<Notes />)
   // When the user adds a note
   await userEvent.click(await screen.findByRole("button", { name: "Add a note" }))
   // Then the list, refetched by the generated key, shows it
@@ -257,7 +268,7 @@ it("shows an error when the API refuses a new note", async () => {
     handleNotes({ body: [] }),
     handleCreate(() => problem(400, "Body is blank"))
   )
-  renderNotes()
+  renderWithProviders(<Notes />)
   // When the user adds a note
   await userEvent.click(await screen.findByRole("button", { name: "Add a note" }))
   // Then the mutation's error is shown

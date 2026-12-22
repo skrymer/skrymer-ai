@@ -733,6 +733,7 @@ cat > tsconfig.test.json <<'SCAFFOLD_EOF'
     "lib": ["ES2023", "DOM"],
     "module": "esnext",
     "moduleResolution": "bundler",
+    "jsx": "react-jsx",
     "types": ["node", "vitest/globals", "@testing-library/jest-dom/vitest"],
     "skipLibCheck": true,
     "verbatimModuleSyntax": true,
@@ -758,8 +759,11 @@ it("greets the user", () => {
 SCAFFOLD_EOF
 cat > test/setup.ts <<'SCAFFOLD_EOF'
 import "@testing-library/jest-dom/vitest"
-import { cleanup } from "@testing-library/react"
+import { cleanup, configure } from "@testing-library/react"
 import { server } from "./mocks/node"
+
+// Every render runs under StrictMode, whose second effect run shows an effect that doesn't clean up after itself.
+configure({ reactStrictMode: true })
 
 beforeAll(() => server.listen({ onUnhandledFrame: "error" }))
 afterEach(() => {
