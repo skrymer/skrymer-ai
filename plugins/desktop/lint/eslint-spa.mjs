@@ -14,7 +14,8 @@
  *   files  the SPA's own globs, its tests left out
  */
 
-export const DEFAULT_FILES = ['src/**/*.{js,mjs,ts,mts,jsx,tsx}']
+// Only the extensions the scaffold's config gives a parser: naming another would make ESLint lint, and fail to parse, files it skipped.
+export const DEFAULT_FILES = ['src/**/*.{js,ts,tsx}']
 const TESTS = ['**/*.{test,spec}.{js,mjs,ts,mts,jsx,tsx}']
 
 /** The name of the property [node], a member, an object's property or an attribute, spells out, else null. */
@@ -62,6 +63,10 @@ const relativeApi = {
     },
   },
   create(context) {
+    const isUrl = (node) => {
+      const value = resolve(context, node)
+      return value.type === 'NewExpression' && value.callee.name === 'URL'
+    }
     /** Whether the URL [node] builds starts at the loopback address. */
     const isLoopback = (node) => {
       const value = resolve(context, node)
@@ -69,6 +74,9 @@ const relativeApi = {
       if (value.type === 'TemplateLiteral') return value.quasis[0].value.cooked ? LOOPBACK.test(value.quasis[0].value.cooked) : Boolean(value.expressions[0]) && isLoopback(value.expressions[0])
       if (value.type === 'BinaryExpression') return isLoopback(value.left)
       if (value.type === 'LogicalExpression') return isLoopback(value.left) || isLoopback(value.right)
+      // new URL(…).href, .origin or .toString()
+      if (value.type === 'MemberExpression') return /^(?:href|origin)$/.test(keyOf(value)) && isUrl(value.object) && isLoopback(value.object)
+      if (value.type === 'CallExpression') return value.callee.type === 'MemberExpression' && keyOf(value.callee) === 'toString' && isUrl(value.callee.object) && isLoopback(value.callee.object)
       if (value.type === 'NewExpression') return value.callee.name === 'URL' && value.arguments.some(isLoopback)
       return false
     }
@@ -76,13 +84,20 @@ const relativeApi = {
       // fetch(…), window.fetch(…), axios.get(…): the client, by its own name or its method's object.
       const { callee } = node
       const client = callee.type === 'MemberExpression' ? [keyOf(callee), callee.object.name] : [callee.name]
-      if (node.arguments[0] && client.some((name) => REQUESTS.has(name)) && isLoopback(node.arguments[0])) context.report({ node: node.arguments[0], messageId: 'absolute' })
+      if (!node.arguments[0] || !client.some((name) => REQUESTS.has(name))) return
+      const [target] = node.arguments
+      const options = resolve(context, target)
+      const url = options.type === 'ObjectExpression' ? options.properties.find((property) => property.type === 'Property' && keyOf(property) === 'url')?.value : target
+      if (url && isLoopback(url)) context.report({ node: url, messageId: 'absolute' })
     }
     return {
       CallExpression: request,
       NewExpression: request,
       Property(node) {
         if (/^base_?ur[li]$/i.test(keyOf(node) ?? '') && isLoopback(node.value)) context.report({ node, messageId: 'absolute' })
+      },
+      AssignmentExpression(node) {
+        if (node.left.type === 'MemberExpression' && /^base_?ur[li]$/i.test(keyOf(node.left) ?? '') && isLoopback(node.right)) context.report({ node, messageId: 'absolute' })
       },
     }
   },
@@ -107,6 +122,12 @@ const noCredentials = {
         const name = String(keyOf(node) ?? '')
         // In lower case it may be a field of the app's own data anywhere but in headers.
         if (name === 'Authorization' || (/^authorization$/i.test(name) && isHeaders(node.parent))) context.report({ node, messageId: 'header' })
+      },
+      AssignmentExpression(node) {
+        if (node.left.type !== 'MemberExpression') return
+        const name = String(keyOf(node.left) ?? '')
+        const onHeaders = /^(?:headers|common)$/.test(node.left.object.name ?? (node.left.object.type === 'MemberExpression' ? keyOf(node.left.object) : ''))
+        if (name === 'Authorization' || (/^authorization$/i.test(name) && onHeaders)) context.report({ node, messageId: 'header' })
       },
       CallExpression(node) {
         const method = node.callee.type === 'MemberExpression' ? keyOf(node.callee) : null

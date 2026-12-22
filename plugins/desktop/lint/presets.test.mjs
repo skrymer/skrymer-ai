@@ -13,7 +13,7 @@ before(() => execFileSync('npx', ['-y', ESLINT, '--version'], { stdio: 'ignore' 
 /** The lines each rule refuses in each of [files], a path to its lines of code, linted with the preset [file]'s [spread]; the lines of one rule when [rule] names it. */
 function refused(file, spread, rule, files) {
   const dir = tempDir('eslint-desktop-')
-  const config = `import { ${spread} } from ${JSON.stringify(pathToFileURL(join(import.meta.dirname, file)).href)}\n\nexport default [{ files: ['**/*.jsx'], languageOptions: { parserOptions: { ecmaFeatures: { jsx: true } } } }, ...${spread}()]\n`
+  const config = `import { ${spread} } from ${JSON.stringify(pathToFileURL(join(import.meta.dirname, file)).href)}\n\nexport default [{ files: ['**/*.tsx'], languageOptions: { parserOptions: { ecmaFeatures: { jsx: true } } } }, ...${spread}()]\n`
   for (const [path, lines] of Object.entries({ 'eslint.config.mjs': [config], ...files })) {
     mkdirSync(dirname(join(dir, path)), { recursive: true })
     writeFileSync(join(dir, path), lines.join('\n'))
@@ -39,6 +39,7 @@ test('a window without the shared preferences, or with one turned off anywhere i
       'const options = { width: 1 }',
       'new electron.BrowserWindow(options)',
       'new BrowserWindow({ ...(parent ? { parent } : {}), width: 1 })',
+      'new BrowserWindow({ webPreferences: dev ? { preload } : webPreferences({}) })',
     ],
     'src/main/preferences.js': ['export const preferences = { nodeIntegration: true }'],
   }
@@ -47,7 +48,7 @@ test('a window without the shared preferences, or with one turned off anywhere i
   const lines = shell('hardened-window', files)
 
   // Then each is refused, the weakened one for both its own preferences and the flag
-  assert.deepEqual(lines, { 'src/main/index.js': [1, 2, 3, 4, 4, 6, 7], 'src/main/preferences.js': [1] })
+  assert.deepEqual(lines, { 'src/main/index.js': [1, 2, 3, 4, 4, 6, 7, 8], 'src/main/preferences.js': [1] })
 })
 
 test('a window with the shared preferences passes, as do options this file can’t show and a unit test’s fake', () => {
@@ -72,7 +73,7 @@ test('a window with the shared preferences passes, as do options this file can�
 })
 
 test('an IPC handler that does anything before it checks its sender is refused', () => {
-  // Given handlers with no check, a late one, no event at all, only the sender's window read, and a named one
+  // Given handlers with no check, a late one, no event at all, only the sender's window read, a named one, answers ignored or only logged, work before a check in a try, and one on a window's own ipc
   const files = {
     'src/main/index.js': [
       "ipcMain.handle('a', (event, path) => readFile(path))",
@@ -81,6 +82,11 @@ test('an IPC handler that does anything before it checks its sender is refused',
       "ipcMain.handle('d', (event) => { const window = BrowserWindow.fromWebContents(event.sender); return choose(window) })",
       'function save(event, text) { write(text) }',
       "ipcMain.handle('e', save)",
+      "ipcMain.handle('f', (event, path) => { fromApp(event, url); return readFile(path) })",
+      "ipcMain.handle('g', (event, path) => { console.log(event.senderFrame.url); return readFile(path) })",
+      "ipcMain.handle('h', (event, path) => { try { const text = readFile(path); if (!fromApp(event, url)) throw new Error('no'); return text } catch { return null } })",
+      "ipcMain.handle('i', (event, path) => { if (!fromApp(event, url)) say('odd'); return readFile(path) })",
+      "window.webContents.ipc.handle('j', (event, path) => readFile(path))",
     ],
   }
 
@@ -88,7 +94,7 @@ test('an IPC handler that does anything before it checks its sender is refused',
   const lines = shell('checked-sender', files)
 
   // Then each is refused where its handler is given
-  assert.deepEqual(lines, { 'src/main/index.js': [1, 2, 3, 4, 6] })
+  assert.deepEqual(lines, { 'src/main/index.js': [1, 2, 3, 4, 6, 7, 8, 9, 10, 11] })
 })
 
 test('an IPC handler that checks its sender first passes, whichever way it checks, as does one this file can’t show', () => {
@@ -105,6 +111,13 @@ test('an IPC handler that checks its sender first passes, whichever way it check
       "ipcMain.handle('g', guarded(() => 1))",
       "ipcMain.on('h', () => {})",
       "ipcMain.removeHandler('a')",
+      "ipcMain.on('i', (event) => { const { senderFrame } = event; if (senderFrame?.origin !== ORIGIN) return; app.quit() })",
+      "ipcMain.on('j', ({ sender }) => { if (sender !== window.webContents) return; app.quit() })",
+      "ipcMain.on('k', (event) => { if (event.sender.id !== window.webContents.id) return; app.quit() })",
+      "ipcMain.on('l', (event) => { if (!isMainWindow(event.sender)) return; app.quit() })",
+      "ipcMain.handle('m', (event) => { try { assertFromApp(event); return 1 } catch { return null } })",
+      "ipcMain.on('n', (event) => { if (fromApp(event, url)) app.quit() })",
+      "function fromKeyPage(event, channel) { if (!sent(event)) throw new Error(channel) }",
     ],
   }
 
@@ -116,7 +129,7 @@ test('an IPC handler that checks its sender first passes, whichever way it check
 })
 
 test('a bridge that hands the page ipcRenderer, a channel of its choice or the raw event is refused', () => {
-  // Given preloads exposing ipcRenderer whole, a method of it, a generic send inline and by name, and listeners that pass the event on
+  // Given preloads exposing ipcRenderer whole, a method of it, a generic send inline, by name and through a helper, an alias, and listeners that pass on the event or its sender
   const files = {
     'src/preload/index.js': [
       "contextBridge.exposeInMainWorld('a', ipcRenderer)",
@@ -128,6 +141,14 @@ test('a bridge that hands the page ipcRenderer, a channel of its choice or the r
       "contextBridge.exposeInMainWorld('e', { onSaved: (callback) => ipcRenderer.on(SAVED, callback) })",
       "contextBridge.exposeInMainWorld('f', { onSaved: (callback) => { ipcRenderer.on(SAVED, (event, data) => callback(event, data)) } })",
       "contextBridge.exposeInMainWorld('g', { onSaved: (callback) => { ipcRenderer.on(SAVED, (...given) => callback(...given)) } })",
+      "contextBridge.exposeInMainWorld('h', { get: () => ipcRenderer })",
+      'const ipc = ipcRenderer',
+      "contextBridge.exposeInMainWorld('i', { ipc })",
+      'const call = (channel, ...given) => ipcRenderer.invoke(channel, ...given)',
+      "contextBridge.exposeInMainWorld('j', { send: (channel, data) => call(channel, data) })",
+      "contextBridge.exposeInMainWorld('k', { on: (cb) => { ipcRenderer.on(S, (event, data) => cb({ event, data })) } })",
+      "contextBridge.exposeInMainWorld('l', { on: (cb) => { ipcRenderer.on(S, (event) => { cb(event.sender) }) } })",
+      "contextBridge.exposeInMainWorld('m', { on: (cb) => { ipcRenderer.on(S, (event, data) => cb.call(null, event, data)) } })",
     ],
   }
 
@@ -135,7 +156,7 @@ test('a bridge that hands the page ipcRenderer, a channel of its choice or the r
   const lines = shell('narrow-bridge', files)
 
   // Then each is refused where the page's reach widens
-  assert.deepEqual(lines, { 'src/preload/index.js': [1, 2, 2, 2, 3, 4, 7, 8, 9] })
+  assert.deepEqual(lines, { 'src/preload/index.js': [1, 2, 2, 2, 3, 4, 7, 8, 9, 10, 12, 14, 15, 16, 17] })
 })
 
 test('a bridge of one function a channel passes, as does a preload that sends on a channel of its own code', () => {
@@ -155,6 +176,8 @@ test('a bridge of one function a channel passes, as does a preload that sends on
       '  },',
       '})',
       'wireButtons(document, (channel) => ipcRenderer.send(channel))',
+      "contextBridge.exposeInMainWorld('all', Object.fromEntries(['x', 'y'].map((name) => [name, (data) => ipcRenderer.invoke(name, data)])))",
+      "contextBridge.exposeInMainWorld('ports', { onPort: (cb) => { ipcRenderer.on(PORT, (event) => cb(event.ports.length)) } })",
     ],
   }
 
@@ -177,26 +200,44 @@ test('an error box is refused, and another dialog is not', () => {
 })
 
 test('a URL opened outside the app without a check is refused, and a fixed or a checked one is not', () => {
-  // Given a URL opened as given, one only tested for being there, one built on another host's name, and URLs fixed, compared or asked about first
-  const files = {
-    'src/main/links.js': [
+  // Given a URL opened as given, one only tested for being there or for being new, one checked without stopping, beside another https: string, and in a handler's argument
+  const unchecked = {
+    'src/main/open.js': [
       'const open = (url) => shell.openExternal(url)',
       'function maybe(url) { if (url) shell.openExternal(url) }',
-      'const near = (host) => shell.openExternal(`https://${host}`)',
+      'function once(url) { if (seen.has(url)) return; shell.openExternal(url) }',
+      "function noted(url) { if (new URL(url).protocol !== 'https:') log(url); shell.openExternal(url) }",
+      "function beside(url) { log('https://docs.example.com'); shell.openExternal(url) }",
+      'function parsed(text) { const url = new URL(text); shell.openExternal(url.href) }',
+    ],
+  }
+  // And URLs of a fixed scheme, however they are built, checked each usual way first, or from a constant this file can't show
+  const checked = {
+    'src/main/links.js': [
+      "import { DOCS } from './urls.js'",
+      "const BASE = 'https://example.com'",
+      "const ALLOWED = new Set(['https:', 'mailto:'])",
       "const docs = () => shell.openExternal('https://example.com/docs')",
+      'const page = (name) => shell.openExternal(`${BASE}/docs/${name}`)',
+      "const joined = (name) => shell.openExternal(BASE + '/' + name + '/x')",
       'const mail = (to) => shell.openExternal(`mailto:${to}`)',
-      "function checked(url) { if (new URL(url).protocol !== 'https:') throw new Error('no'); return shell.openExternal(url) }",
+      'const imported = () => shell.openExternal(DOCS)',
+      "function compared(url) { if (new URL(url).protocol !== 'https:') throw new Error('no'); return shell.openExternal(url) }",
+      "function listed(url) { if (!ALLOWED.has(new URL(url).protocol)) throw new Error('no'); return shell.openExternal(url) }",
+      "function derived(text) { const url = new URL(text); const { protocol } = url; if (protocol !== 'https:') return; void shell.openExternal(url.href) }",
       'function asked(url) { if (!isAllowed(url)) return; void shell.openExternal(url) }',
       'const short = (url) => isAllowed(url) && shell.openExternal(url)',
       'const pattern = (url) => { if (!/^https:/.test(url)) return; shell.openExternal(url) }',
+      "const starts = (url) => { if (url.startsWith('https://')) shell.openExternal(url) }",
+      'function asserted(url) { assertHttps(url); shell.openExternal(url) }',
     ],
   }
 
   // When they are linted
-  const lines = shell('checked-external-url', files)
+  const lines = shell('checked-external-url', { ...unchecked, ...checked })
 
   // Then only the unchecked ones are refused
-  assert.deepEqual(lines, { 'src/main/links.js': [1, 2, 3] })
+  assert.deepEqual(lines, { 'src/main/links.js': [], 'src/main/open.js': [1, 2, 3, 4, 5, 6] })
 })
 
 test('a spec importing the runner’s own test or expect is refused, and the support file is not', () => {
@@ -227,6 +268,9 @@ test('a request to the loopback address is refused, however its URL is built', (
       "new WebSocket('ws://localhost:47123/api/live')",
       "client.setConfig({ baseUrl: 'http://127.0.0.1:47123' })",
       "fetch(new URL('/api/notes', 'http://localhost:47123'))",
+      "fetch(new URL('/api/notes', 'http://localhost:47123').href)",
+      "axios({ url: 'http://localhost:47123/api/notes' })",
+      "axios.defaults.baseURL = 'http://localhost:47123'",
     ],
   }
 
@@ -234,21 +278,21 @@ test('a request to the loopback address is refused, however its URL is built', (
   const lines = spa('relative-api', files)
 
   // Then each is refused
-  assert.deepEqual(lines, { 'src/api.js': [1, 2, 4, 5, 6, 7, 8, 9] })
+  assert.deepEqual(lines, { 'src/api.js': [1, 2, 4, 5, 6, 7, 8, 9, 10, 11, 12] })
 })
 
 test('a relative URL passes, as does a loopback address that is only shown, another host, and a test', () => {
   // Given relative calls, an address in a placeholder, a host whose name begins like the loopback one, and a test's own URL
   const files = {
-    'src/Notes.jsx': ["fetch('/api/notes')", 'const field = <input placeholder="http://localhost:11434" />', "const help = 'http://localhost:11434 is the default'", "fetch('https://localhost.example/x')", "new URL('/api/x', 'http://localhost').pathname"],
-    'src/Notes.test.jsx': ["fetch('http://localhost:3000/api/notes')"],
+    'src/Notes.tsx': ["fetch('/api/notes')", 'const field = <input placeholder="http://localhost:11434" />', "const help = 'http://localhost:11434 is the default'", "fetch('https://localhost.example/x')", "new URL('/api/x', 'http://localhost').pathname"],
+    'src/Notes.test.tsx': ["fetch('http://localhost:3000/api/notes')"],
   }
 
   // When they are linted
   const lines = spa('relative-api', files)
 
   // Then none is refused
-  assert.deepEqual(lines, { 'src/Notes.jsx': [], 'src/Notes.test.jsx': [] })
+  assert.deepEqual(lines, { 'src/Notes.tsx': [], 'src/Notes.test.tsx': [] })
 })
 
 test('an Authorization header is refused, and a field of the app’s own data by that name is not', () => {
@@ -259,6 +303,9 @@ test('an Authorization header is refused, and a field of the app’s own data by
       "fetch(url, { headers: { 'authorization': token } })",
       "headers.set('Authorization', token)",
       'new Headers({ authorization: token })',
+      'config.headers.Authorization = token',
+      "axios.defaults.headers.common['authorization'] = token",
+      "order.authorization = 'settled'",
       "const order = { authorization: 'pending', total: 3 }",
       "if (headers.get('Authorization')) log()",
       'const { Authorization } = given',
@@ -268,14 +315,14 @@ test('an Authorization header is refused, and a field of the app’s own data by
   // When they are linted
   const lines = spa('no-credentials', files)
 
-  // Then only the four that send it are refused
-  assert.deepEqual(lines, { 'src/api.js': [1, 2, 3, 4] })
+  // Then only the six that send it are refused
+  assert.deepEqual(lines, { 'src/api.js': [1, 2, 3, 4, 5, 6] })
 })
 
 test('a style element without a nonce is refused, and the style prop or an element with the nonce is not', () => {
   // Given style elements rendered and created without a nonce, and then the style prop, a nonce in JSX and one set by hand
   const files = {
-    'src/Chart.jsx': [
+    'src/Chart.tsx': [
       'const theme = <style>{css}</style>',
       "const made = () => { const el = document.createElement('style'); document.head.append(el) }",
       "const chart = <div style={{ '--color-sales': colour }} />",
@@ -289,5 +336,16 @@ test('a style element without a nonce is refused, and the style prop or an eleme
   const lines = spa('no-style-element', files)
 
   // Then only the first two are refused
-  assert.deepEqual(lines, { 'src/Chart.jsx': [1, 2] })
+  assert.deepEqual(lines, { 'src/Chart.tsx': [1, 2] })
+})
+
+test('the presets add no file to what ESLint lints, beyond those the scaffolds give a parser', () => {
+  // Given TypeScript in extensions the scaffolds' configs give no parser
+  const odd = ['export const x: number = 1']
+
+  // When a shell and an SPA holding them are linted
+  const [main, page] = [shell('hardened-window', { 'src/main/a.mts': odd, 'src/main/b.js': ['run()'] }), spa('relative-api', { 'src/a.mts': odd, 'src/b.js': ['run()'] })]
+
+  // Then they are left out, as they were before
+  assert.deepEqual([main, page], [{ 'src/main/b.js': [] }, { 'src/b.js': [] }])
 })

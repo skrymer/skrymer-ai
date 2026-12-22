@@ -19,9 +19,10 @@
  *   specFiles     the end-to-end specs' globs
  */
 
-export const DEFAULT_MAIN_FILES = ['src/main/**/*.{js,mjs,cjs,ts,mts,cts}']
-export const DEFAULT_PRELOAD_FILES = ['src/preload/**/*.{js,mjs,cjs,ts,mts,cts}']
-export const DEFAULT_SPEC_FILES = ['e2e/**/*.{test,spec}.{js,mjs,cjs,ts,mts,cts}']
+// Only the extensions the scaffold's config gives a parser: naming another would make ESLint lint, and fail to parse, files it skipped.
+export const DEFAULT_MAIN_FILES = ['src/main/**/*.{js,ts}']
+export const DEFAULT_PRELOAD_FILES = ['src/preload/**/*.{js,ts}']
+export const DEFAULT_SPEC_FILES = ['e2e/**/*.{test,spec}.{js,ts}']
 /** Unit tests, whose fakes and fixtures the rules on the shell's own code don't judge. */
 const UNIT_TESTS = ['**/*.{test,spec}.{js,mjs,cjs,ts,mts,cts}']
 
@@ -75,8 +76,17 @@ function takenBy(context, node) {
   return definition?.type === 'Parameter' ? definition.node : null
 }
 
-/** The names the pattern [node], a parameter, binds. */
-const boundBy = (context, node) => new Set([...within(context, node)].filter(({ type }) => type === 'Identifier').map(({ name }) => name))
+/** The names of every identifier in [node], such as a parameter's pattern or a condition. */
+const namesIn = (context, node) => new Set([...within(context, node)].filter(({ type }) => type === 'Identifier').map(({ name }) => name))
+
+/** Whether [node] holds an identifier [bound] names. */
+const mentions = (context, node, bound) => [...namesIn(context, node)].some((name) => bound.has(name))
+
+/** Whether [statement] ends the function it is in: it returns or throws, itself or as its block's last. */
+function exits(statement) {
+  if (statement?.type === 'BlockStatement') return exits(statement.body.at(-1))
+  return statement?.type === 'ReturnStatement' || statement?.type === 'ThrowStatement'
+}
 
 /** What turns a window's hardening off, by the value that does. */
 const WEAKENED = { contextIsolation: false, sandbox: false, webSecurity: false, nodeIntegration: true, nodeIntegrationInWorker: true, nodeIntegrationInSubFrames: true, allowRunningInsecureContent: true, webviewTag: true }
@@ -99,8 +109,7 @@ const hardenedWindow = {
         const own = options?.properties.find((property) => property.type === 'Property' && keyOf(property) === 'webPreferences')
         // A spread of options built elsewhere may hold them.
         if (!own && options?.properties.some((property) => property.type !== 'Property' && !onlyKnown(context, property.argument))) return
-        const value = own && resolve(context, own.value)
-        if (value?.type === 'CallExpression' ? names(value.callee, 'webPreferences') : value && value.type !== 'ObjectExpression') return
+        if (own && !writesItsOwn(context, own.value)) return
         context.report({ node: own ?? node, messageId: 'preferences' })
       },
       Property(node) {
@@ -109,6 +118,14 @@ const hardenedWindow = {
       },
     }
   },
+}
+
+/** Whether [node], a window's webPreferences, is written out here, in any branch, or made by another function than the shared one. */
+function writesItsOwn(context, node) {
+  const value = resolve(context, node)
+  if (value.type === 'ConditionalExpression') return writesItsOwn(context, value.consequent) || writesItsOwn(context, value.alternate)
+  if (value.type === 'LogicalExpression') return writesItsOwn(context, value.left) || writesItsOwn(context, value.right)
+  return value.type === 'ObjectExpression' || (value.type === 'CallExpression' && !names(value.callee, 'webPreferences'))
 }
 
 /** Whether [node], a spread's argument, is written out here with no webPreferences in it, as `parent ? { parent } : {}` is. */
@@ -128,27 +145,52 @@ const checkedSender = {
     },
   },
   create(context) {
-    /** Whether [statement] checks the sender [event], the handler's first parameter, holds. */
-    const checks = (statement, event) => {
-      const bound = boundBy(context, event)
-      const holds = (node) => node?.type === 'Identifier' && bound.has(node.name)
-      return [...within(context, statement)].some((node) => {
-        // fromApp(event, …), or a check of the project's own named for the sender.
-        if (node.type === 'CallExpression') return /from|sender|trusted|origin/i.test(node.callee.name ?? keyOf(node.callee) ?? '') && node.arguments.some((argument) => event.type === 'Identifier' && holds(argument))
-        if (node.type === 'MemberExpression') return holds(node.object) && (keyOf(node) === 'senderFrame' || (keyOf(node) === 'sender' && node.parent.type === 'BinaryExpression'))
-        return event.type === 'ObjectPattern' && node.type === 'Identifier' && node.name === 'senderFrame' && bound.has('senderFrame')
-      })
+    /** Whether the condition [test] asks about the sender: a function given the event or a part of it, or a comparison with one. */
+    const asks = (test, bound) =>
+      [...within(context, test)].some(
+        (node) => (node.type === 'BinaryExpression' || (node.type === 'CallExpression' && !/^from(?:WebContents|Id)$/.test(keyOf(node.callee) ?? ''))) && mentions(context, node, bound)
+      )
+    /** Whether [expression] is a call of a guard that throws by itself, `assertFromApp(event)`: never one known to answer true or false. */
+    const guards = (expression, bound) => {
+      const call = expression.type === 'AwaitExpression' ? expression.argument : expression
+      if (call.type !== 'CallExpression' || !call.arguments.some((argument) => mentions(context, argument, bound))) return false
+      const name = call.callee.type === 'MemberExpression' ? keyOf(call.callee) : call.callee.name
+      if (!/from|sender|trusted|origin/i.test(name ?? '') || /^(?:fromApp|sentFrom|fromWebContents)$/.test(name)) return false
+      const own = resolve(context, call.callee)
+      return !isFunction(own) || [...within(context, own.body)].some(({ type }) => type === 'ThrowStatement')
+    }
+    const isGated = (expression, bound) =>
+      guards(expression, bound) || (expression.type === 'ConditionalExpression' && asks(expression.test, bound)) || (expression.type === 'LogicalExpression' && asks(expression.left, bound))
+    /** Whether [statements], a handler's, check the sender before anything else. */
+    const checksFirst = (statements, bound) => {
+      const [first, ...rest] = statements
+      if (!first) return true
+      if (first.type === 'TryStatement') return checksFirst(first.block.body, bound)
+      // A name for a part of the event, `const { senderFrame } = event`, does nothing yet.
+      if (first.type === 'VariableDeclaration' && first.declarations.every(({ init }) => init && mentions(context, init, bound) && ![...within(context, init)].some(({ type }) => /Call|New|Await/.test(type)))) {
+        return rest.length > 0 && checksFirst(rest, new Set([...bound, ...first.declarations.flatMap(({ id }) => [...namesIn(context, id)])]))
+      }
+      if (first.type === 'IfStatement') return asks(first.test, bound) && (exits(first.consequent) || !rest.length)
+      if (first.type === 'ExpressionStatement') return isGated(first.expression, bound)
+      return first.type === 'ReturnStatement' && Boolean(first.argument) && isGated(first.argument, bound)
+    }
+    /** Whether [call] registers a handler, on ipcMain or on a window's own `webContents.ipc`. */
+    const registers = (call) => {
+      if (/^(?:handle|handleOnce|on|once)$/.test(methodOn(call, 'ipcMain') ?? '')) return true
+      const owner = call.callee.type === 'MemberExpression' ? call.callee.object : null
+      return /^(?:handle|handleOnce|on|once)$/.test(methodOn(call, 'ipc') ?? '') && owner.type === 'MemberExpression' && /contents$|frame$/i.test(owner.object.name ?? keyOf(owner.object) ?? '')
     }
     return {
       CallExpression(node) {
-        if (!/^(?:handle|handleOnce|on|once)$/.test(methodOn(node, 'ipcMain') ?? '') || !node.arguments[1]) return
+        if (node.callee.type !== 'MemberExpression' || !node.arguments[1] || !registers(node)) return
         const handler = resolve(context, node.arguments[1])
         if (!isFunction(handler)) return
         const event = handler.params[0]
-        // Its parameters are read from the function, so a rest parameter, whose event has no name, isn't judged.
+        // A rest parameter's event has no name to follow.
         if (event?.type === 'RestElement') return
-        const first = handler.body.type === 'BlockStatement' ? handler.body.body[0] : handler.body
-        if (first && !(event && checks(first, event))) context.report({ node: node.arguments[1], messageId: 'unchecked' })
+        const bound = event ? namesIn(context, event) : new Set()
+        const checked = handler.body.type === 'BlockStatement' ? checksFirst(handler.body.body, bound) : isGated(handler.body, bound)
+        if (!checked) context.report({ node: node.arguments[1], messageId: 'unchecked' })
       },
     }
   },
@@ -176,20 +218,48 @@ const narrowBridge = {
         if (handed?.type === 'Identifier' && resolve(context, handed) !== handed) yield* exposed(handed, seen)
       }
     }
-    /** Whether the [listener] passes the event on to a callback the page gave. */
+    /** Whether [node] is ipcRenderer, by its name or a const's, or a method of it not called. */
+    const isWhole = (node) => {
+      const value = resolve(context, node)
+      if (names(value, 'ipcRenderer')) return true
+      if (value.type === 'MemberExpression') return names(resolve(context, value.object), 'ipcRenderer')
+      return value.type === 'CallExpression' && value.callee.type === 'MemberExpression' && keyOf(value.callee) === 'bind' && isWhole(value.callee.object)
+    }
+    /** The method [call] calls on ipcRenderer, else null. */
+    const ipcMethod = (call) => (call.callee.type === 'MemberExpression' && names(resolve(context, call.callee.object), 'ipcRenderer') ? keyOf(call.callee) : null)
+    /** Whether the page calls the function [fn] itself: it isn't one handed to a call made here, such as a `map`'s or a listener. */
+    const isPages = (fn) => isFunction(fn) && !(fn.parent.type === 'CallExpression' && fn.parent.arguments.includes(fn))
+    /** Whether [node] holds a value the page gave: a parameter of a function it calls. */
+    const holdsPages = (node) => [...within(context, node)].some((part) => isPages(takenBy(context, part)))
+    /** Whether the function [fn] sends on a channel its parameter at [index] makes, itself or through a function of this file. */
+    const sendsOn = (fn, index, seen = new Set()) => {
+      const parameter = fn.params[index]
+      if (!parameter || seen.has(fn)) return false
+      const bound = namesIn(context, parameter)
+      return [...within(context, fn.body)].some((call) => {
+        if (call.type !== 'CallExpression') return false
+        if (ipcMethod(call)) return Boolean(call.arguments[0]) && mentions(context, call.arguments[0], bound)
+        const next = call.callee.type === 'Identifier' ? resolve(context, call.callee) : null
+        return isFunction(next) && call.arguments.some((argument, at) => mentions(context, argument, bound) && sendsOn(next, at, new Set([...seen, fn])))
+      })
+    }
+    /** Whether the [listener] passes the event, or its sender, on to a callback the page gave. */
     const leaksEvent = (listener) => {
-      if (takenBy(context, listener)) return true
+      if (isPages(takenBy(context, listener))) return true
       const own = resolve(context, listener)
       if (!isFunction(own) || !own.params[0]) return false
       const event = own.params[0].type === 'RestElement' ? own.params[0].argument : own.params[0]
       if (event.type !== 'Identifier') return false
-      return [...within(context, own.body)].some(
-        (node) =>
-          node.type === 'CallExpression' &&
-          node.callee.type === 'Identifier' &&
-          ![null, own].includes(takenBy(context, node.callee)) &&
-          node.arguments.some((argument) => (argument.type === 'SpreadElement' ? argument.argument : argument).name === event.name)
-      )
+      const isEvent = (node) => {
+        if (node.type !== 'Identifier' || node.name !== event.name) return false
+        if (node.parent.type === 'MemberExpression' && node.parent.object === node) return keyOf(node.parent) === 'sender'
+        return !(node.parent.type === 'Property' && node.parent.value !== node && !node.parent.shorthand) && !(node.parent.type === 'MemberExpression' && !node.parent.computed)
+      }
+      return [...within(context, own.body)].some((node) => {
+        if (node.type !== 'CallExpression') return false
+        const callee = node.callee.type === 'MemberExpression' && /^(?:call|apply)$/.test(keyOf(node.callee)) ? node.callee.object : node.callee
+        return isPages(takenBy(context, callee)) && node.arguments.some((argument) => [...within(context, argument)].some(isEvent))
+      })
     }
     return {
       CallExpression(node) {
@@ -199,17 +269,20 @@ const narrowBridge = {
           if (!reported.has(at)) context.report({ node: at, messageId })
           reported.add(at)
         }
-        if (names(node.arguments[1], 'ipcRenderer')) return report(node.arguments[1], 'whole')
+        if (isWhole(node.arguments[1])) return report(node.arguments[1], 'whole')
         for (const each of exposed(node.arguments[1])) {
-          if (each.type === 'Property' || each.type === 'SpreadElement' || each.type === 'ReturnStatement') {
-            const handed = each.type === 'Property' ? each.value : each.argument
-            const method = handed?.type === 'MemberExpression' && names(handed.object, 'ipcRenderer')
-            const bound = handed?.type === 'CallExpression' && keyOf(handed.callee) === 'bind' && handed.callee.object?.type === 'MemberExpression' && names(handed.callee.object.object, 'ipcRenderer')
-            if (handed && (names(handed, 'ipcRenderer') || method || bound)) report(handed, 'whole')
+          const handed = each.type === 'Property' ? each.value : each.type === 'SpreadElement' || each.type === 'ReturnStatement' ? each.argument : each.type === 'ArrowFunctionExpression' && each.body.type !== 'BlockStatement' ? each.body : null
+          if (handed && isWhole(handed)) report(handed, 'whole')
+          if (each.type !== 'CallExpression') continue
+          const method = ipcMethod(each)
+          if (method) {
+            if (each.arguments[0] && holdsPages(each.arguments[0])) report(each.arguments[0], 'channel')
+            if (/^(?:on|once|addListener)$/.test(method) && each.arguments[1] && leaksEvent(each.arguments[1])) report(each.arguments[1], 'event')
+          } else if (each.callee.type === 'Identifier') {
+            const helper = resolve(context, each.callee)
+            const given = isFunction(helper) ? each.arguments.find((argument, at) => holdsPages(argument) && sendsOn(helper, at)) : null
+            if (given) report(given, 'channel')
           }
-          if (each.type !== 'CallExpression' || !methodOn(each, 'ipcRenderer') || !each.arguments.length) continue
-          if ([...within(context, each.arguments[0])].some((part) => takenBy(context, part))) report(each.arguments[0], 'channel')
-          if (/^(?:on|once|addListener)$/.test(methodOn(each, 'ipcRenderer')) && each.arguments[1] && leaksEvent(each.arguments[1])) report(each.arguments[1], 'event')
         }
       },
     }
@@ -233,6 +306,11 @@ const noErrorBox = {
   },
 }
 
+/** The start of a URL whose scheme is safe to open. */
+const FIXED = /^(?:https:\/\/|mailto:)/
+/** The name of a function or a list that says which URLs may open. */
+const CHECK = /allow|safe|trust|valid|permit|https|check|assert|external/i
+
 const checkedExternalUrl = {
   meta: {
     type: 'problem',
@@ -245,24 +323,50 @@ const checkedExternalUrl = {
     /** Whether [node] begins with an https: or mailto: URL written out here. */
     const isFixed = (node) => {
       const value = resolve(context, node)
-      const text = value.type === 'TemplateLiteral' ? value.quasis[0].value.cooked : value.type === 'BinaryExpression' ? value.left.value : value.value
-      return typeof text === 'string' && /^(?:https:\/\/[^/]+\/|mailto:)|^https:\/\/[^/]+$/.test(text)
+      if (value.type === 'TemplateLiteral') return value.quasis[0].value.cooked ? FIXED.test(value.quasis[0].value.cooked) : Boolean(value.expressions[0]) && isFixed(value.expressions[0])
+      if (value.type === 'BinaryExpression') return isFixed(value.left)
+      return typeof value.value === 'string' && FIXED.test(value.value)
     }
+    /** The names in [fn] that hold the URL [opened], or a part of it: what it is made from, and what is made from that. */
+    const namesOfUrl = (fn, opened) => {
+      const local = (node) => [...within(context, node)].filter((part) => part.type === 'Identifier' && variableOf(context, part)?.defs.some(({ type }) => type === 'Parameter' || type === 'Variable')).map(({ name }) => name)
+      const made = [...within(context, fn)].flatMap((node) => (node.type === 'VariableDeclarator' && node.init ? [[node.id, node.init]] : node.type === 'AssignmentExpression' ? [[node.left, node.right]] : []))
+      const held = new Set(local(opened))
+      for (let size = -1; size !== held.size; ) {
+        size = held.size
+        for (const [to, from] of made) if (mentions(context, to, held) || local(from).some((name) => held.has(name))) for (const name of [...local(to), ...local(from)]) held.add(name)
+      }
+      return held
+    }
+    /** Whether the condition [test] judges the URL [held] names: its scheme, a pattern, an allowlist, or a function named for the check. */
+    const judges = (test, held) =>
+      [...within(context, test)].some((node) => {
+        if (!/^(?:Binary|Call)Expression$/.test(node.type) || !mentions(context, node, held)) return false
+        const parts = [...within(context, node)]
+        const byScheme = parts.some((part) => (part.type === 'Identifier' && /^(?:protocol|origin|host|hostname)$/.test(part.name)) || (part.type === 'Literal' && /^\^?https:/.test(part.regex?.pattern ?? part.value ?? '')))
+        if (node.type === 'BinaryExpression' || byScheme) return byScheme
+        const { callee } = node
+        return CHECK.test(callee.name ?? keyOf(callee) ?? '') || (callee.type === 'MemberExpression' && CHECK.test(callee.object.name ?? keyOf(callee.object) ?? ''))
+      })
     return {
       CallExpression(node) {
         if (methodOn(node, 'shell') !== 'openExternal' || !node.arguments[0] || isFixed(node.arguments[0])) return
-        const used = new Set([...within(context, node.arguments[0])].filter(({ type }) => type === 'Identifier').map(({ name }) => name))
-        const functions = [...ancestors(node)].filter(isFunction)
-        const checked = functions.some((fn) =>
-          [...within(context, fn)].some((part) => {
-            if (part.range[0] >= node.range[0]) return false
-            // The scheme compared with, or a condition asking a function about the URL.
-            if (part.type === 'Literal') return /^\^?https:/.test(part.regex?.pattern ?? part.value ?? '')
-            const test = part.type === 'IfStatement' || part.type === 'ConditionalExpression' ? part.test : part.type === 'LogicalExpression' ? part.left : null
-            return Boolean(test) && [...within(context, test)].some((call) => call.type === 'CallExpression' && call.arguments.some((argument) => argument.type === 'Identifier' && used.has(argument.name)))
-          })
-        )
-        if (!checked) context.report({ node, messageId: 'url' })
+        const above = [...ancestors(node)]
+        const functions = above.filter(isFunction)
+        if (!functions.length) return
+        const held = namesOfUrl(functions.at(-1), node.arguments[0])
+        // Only a URL the function was handed is one to check here: a constant from another module, or what a function answers, isn't shown.
+        const given = functions.some((fn) => fn.params.some((parameter) => mentions(context, parameter, held)))
+        const checked = [...within(context, functions.at(-1))].some((part) => {
+          if (part.range[0] >= node.range[0] && !above.includes(part)) return part === node.arguments[0] && part.type === 'CallExpression' && CHECK.test(part.callee.name ?? '')
+          if (part.type === 'IfStatement') return judges(part.test, held) && (above.includes(part) || exits(part.consequent))
+          if (part.type === 'ConditionalExpression') return above.includes(part) && judges(part.test, held)
+          if (part.type === 'LogicalExpression') return above.includes(part) && judges(part.left, held)
+          // assertHttps(url), which throws by itself, or a URL a schema parsed.
+          const call = part.type === 'ExpressionStatement' ? part.expression : part.type === 'VariableDeclarator' ? part.init : null
+          return call?.type === 'CallExpression' && call.arguments.some((argument) => mentions(context, argument, held)) && /^(?:assert|check|ensure|require|validate|parse)/i.test(call.callee.name ?? keyOf(call.callee) ?? '')
+        })
+        if (given && !checked) context.report({ node, messageId: 'url' })
       },
     }
   },

@@ -2,7 +2,7 @@ import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
-import { dirname, join } from 'node:path'
+import { dirname, join, posix } from 'node:path'
 import { createServer } from 'node:net'
 import { spawnSync } from 'node:child_process'
 import { fileURLToPath } from 'node:url'
@@ -897,6 +897,44 @@ test('setup copies both lint presets into a desktop app that lints, and asks for
   assert.match(unwired.hand.find(({ path }) => path === 'frontend/eslint.config.js').todo, /import \{ spaRules \} from "\.\/eslint\/desktop-rules\.mjs"/)
   assert.deepEqual(moved.hand.map(({ path }) => path), ['desktop/eslint.config.js'])
   assert.match(moved.hand[0].todo, /another file/)
+})
+
+test('a preset wired between globs, or ignored through a glob above it, is no step by hand', () => {
+  // Given a shell in apps/shell spreading its preset between two file globs, its copy ignored by a pattern in apps/
+  const files = {
+    'package.json': '{ "devDependencies": { "prettier": "3.10.2" } }',
+    'apps/.prettierignore': '# kept as setup writes them\nshell/eslint/*.mjs\n',
+    'apps/shell/eslint.config.js': 'import { shellRules } from "./eslint/shell-rules.mjs"\nexport default [{ files: ["**/*.{ts,js}"] }, ...shellRules(), { files: ["scripts/**/*.ts"], rules: {} }]\n',
+  }
+  const read = (path) => files[posix.join('apps/shell', path)] ?? null
+
+  // When its steps on the presets are read, and again once nothing ignores the copy
+  const stepsOf = () => pack.hand({ read, root: 'apps/shell' }).filter(({ todo }) => todo.includes('shell-rules'))
+  const wired = stepsOf()
+  delete files['apps/.prettierignore']
+
+  // Then there is none, until the copy is Prettier's to rewrite
+  assert.deepEqual(wired, [])
+  assert.deepEqual(stepsOf().map(({ path }) => path), ['.prettierignore'])
+})
+
+test('a shell at the top of its repository gets its own preset, and nothing is written outside the project', () => {
+  // Given a shell at a repository's top, beside an unrelated frontend folder that lints
+  const top = tempDir('desktop-top-')
+  const files = { 'app/package.json': '{}', 'app/electron.vite.config.ts': '', 'app/eslint.config.js': 'export default []\n', 'frontend/eslint.config.js': 'export default []\n' }
+  for (const [path, content] of Object.entries(files)) {
+    mkdirSync(dirname(join(top, path)), { recursive: true })
+    writeFileSync(join(top, path), content)
+  }
+
+  // When setup plans it
+  const planned = spawnSync('node', [join(import.meta.dirname, '..', 'core', 'scripts', 'setup.mjs'), 'plan', '--json'], { cwd: join(top, 'app'), encoding: 'utf8' })
+  const { changes, hand } = JSON.parse(planned.stdout)
+
+  // Then the shell's preset is planned, and no change or preset step names the folder beside the project
+  assert.ok(changes.some(({ path }) => path === 'eslint/shell-rules.mjs'))
+  assert.deepEqual(changes.filter(({ path }) => path.startsWith('..')), [])
+  assert.deepEqual(hand.filter(({ todo }) => todo.includes('desktop-rules')), [])
 })
 
 test('a preset copy left after its ESLint config went is named for deleting', () => {
