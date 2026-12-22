@@ -370,7 +370,7 @@ export async function mergeConfig(projectDir, pluginRoot, project, { missingRoot
     report.redact = []
   }
   const signOff = validSignOff(project.signOff, { mutation, verify }, projectDir, errors, contextErrors)
-  if (errors.length) return { errors }
+  if (errors.length) return { errors, ...(packErrors.length && { packErrors }) }
   // Two packs on one toolchain bring the same pattern; one copy of each is enough.
   const uniqueCommands = testCommands.filter((pattern, i) => testCommands.findIndex((other) => String(other) === String(pattern)) === i)
   // Each root's check is worked out once, when first read.

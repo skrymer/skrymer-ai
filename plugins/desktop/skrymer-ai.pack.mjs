@@ -536,34 +536,35 @@ const anyOf = (...alternatives) => new RegExp(alternatives.join('|'), 'i')
 
 /**
  * A window of the app, not the OS: "the window", "a window", "the notes window", "main window", and
- * windows only counted, as "its windows" or "new windows". "The Windows runner" is the OS, so a bare
- * "the" never makes "windows" the app's.
+ * windows only as opened, new or child windows. Matching ignores case, so "the", "both" or "all"
+ * Windows is as likely the OS, and never counts.
  */
-const APP_WINDOW = String.raw`(?:\b(?:the|a|an|its|main|each|every|new|second)\s+(?:[\w’']+\s+)?window\b|\b(?:its|all|both|new|other|open|several|multiple|two|three)\s+(?:[\w’']+\s+)?windows\b)`
+const APP_WINDOW = String.raw`(?:\b(?:the|a|an|its|main|each|every|new|second)\s+(?:[\w’']+\s+)?window\b|\b(?:opens?|opened|new|child)\s+windows\b)`
 
 /** What makes an e2e prompt the desktop's: the app's windows, menus, tray, dialogs, splash, a packaged app or the desktop. */
 const DESKTOP_CONTEXT = String.raw`(?:${APP_WINDOW}|\b(?:desktop|menus?|tray|dialogs?|splash|packaged)\b)`
 
 /**
  * The local API's prompts: the API key, MCP with what exposes or calls it (never an MCP server set up
- * in Claude Code, its .mcp.json or its tools), an MCP tool, a tool for Claude, localCaller, permitAll,
+ * in Claude Code), a tool on the app's own MCP, a tool for Claude, localCaller, permitAll,
  * CORS, the shell's or bearer token, a UI token that is no design token, a
  * 401, 403 or 421 only in an HTTP phrase (so an issue number is no status), and a script, CLI or cron
  * job calling the backend.
  */
-const DESIGN_WORDS = String.raw`colou?rs?|spacing|fonts?|themes?|palettes?|radius|radii|typography|shadows?|design|accent`
-/** Claude Code's own setup: its .mcp.json, settings, allowed tools, or an MCP installed or set up in it. */
-const CLAUDE_CODE_SETUP = String.raw`^(?![\s\S]*(?:\.mcp\.json|settings(?:\.local)?\.json|\ballowed\s+tools\b|\b(?:install|set\s+up|setup|configure|add)\s+the\s+[\w-]+\s+mcp\b(?!\s+tools?\b)|\bclaude\s+code\b[^.?!\n]{0,40}\bmcp\b|\bmcp\b[^.?!\n]{0,40}\bclaude\s+code\b))[\s\S]*?`
+const DESIGN_WORDS = String.raw`colou?rs?|spacing|palettes?|radius|radii|typography|shadows?|design|accent|figma|css|storybook`
+/** MCP that is the app's own: "MCP" bare or "the app's", "our" or "its", never a named server such as "the github MCP". */
+const OWN_MCP = String.raw`(?:(?:the\s+)?app['’]s\s+|our\s+|its\s+)?mcp\b(?!\s+servers?\b)`
 const LOCAL_API_PROMPT = anyOf(
   String.raw`\bapi[- ]keys?\b`,
-  String.raw`${CLAUDE_CODE_SETUP}\bmcp\b(?!\s+servers?\b)${SENTENCE}\b(?:expose[sd]?|exposing|tools?|backend|endpoints?|transport|sessions?)\b`,
-  String.raw`${CLAUDE_CODE_SETUP}\b(?:expose[sd]?|exposing|tools?|backend|endpoints?)\b${SENTENCE}\bmcp\b(?!\s+servers?\b)`,
+  String.raw`\bmcp\b(?!\s+servers?\b)${SENTENCE}\b(?:expose[sd]?|exposing|backend|endpoints?|transport|sessions?)\b`,
+  String.raw`\b(?:expose[sd]?|exposing|backend|endpoints?)\b${SENTENCE}\bmcp\b(?!\s+servers?\b)`,
+  String.raw`\b(?:tools?\s+(?:to|in|on|over|through|via)|(?:over|through|via))\s+${OWN_MCP}|\b(?:app['’]s|our|an?|new)\s+mcp\s+tools?\b`,
   String.raw`\/mcp\b(?!\.json)|@?mcptool\b|\blocal(?:caller|mcpclient)\b`,
   String.raw`\bgive\s+claude(?:\s+code|\s+desktop)?\s+an?\s+(?:[\w’']+\s+)?tools?\b`,
-  String.raw`${CLAUDE_CODE_SETUP}\btools?\s+(?:for|to)\s+claude\b`,
+  String.raw`\btools?\s+(?:for|to)\s+claude(?:\s+desktop)?\b(?!['’]s|\s+code\b)`,
   String.raw`\bpermitall\b|\bcors\b`,
   String.raw`\b(?:shell(?:'s|’s)?|bearer) tokens?\b`,
-  String.raw`(?<!\b(?:${DESIGN_WORDS})\s)\bui tokens?\b(?!\s+(?:for|of)\s+(?:the\s+|an?\s+)?(?:[\w’']+\s+)?(?:${DESIGN_WORDS})\b)`,
+  String.raw`\bui tokens?\b(?<!\b(?:${DESIGN_WORDS})\b${SENTENCE}ui tokens?)(?!${SENTENCE}\b(?:${DESIGN_WORDS})\b)`,
   String.raw`\b(?:gets?|got|getting|returns?|returned|returning|answers?|answered|responds? with|status(?: code)?|http)\s+(?:an?\s+)?[\x60"'“]?(?:401|403|421)s?\b`,
   String.raw`\b(?:401|403|421)s?[\x60"'”]?\s+(?:unauthorized|forbidden|misdirected)\b`,
   String.raw`\b(?:scripts?|clis?|cron|command[- ]line tools?)\b${SENTENCE}\bcall(?:s|ed|ing)?\b${SENTENCE}\b(?:backend|api|endpoints?)\b`,
@@ -574,18 +575,20 @@ const LOCAL_API_PROMPT = anyOf(
  * The data's prompts: a backup, "back up" only with what is backed up, restoring data or a database
  * itself, anything after a restore, exporting or importing data to or from a file, pg_dump and its
  * kin, psql, PostgreSQL, SQLite and DataRestored. A restored window, note or data table is none of
- * them, nor a module's import or export, nor a restore of a minimised window.
+ * them, nor a module's import or export, nor a restore in a sentence about a window. Each rule
+ * favours precision: a missed prompt costs one refusal by the skill gate, which names the skill.
  */
+const WINDOWED = String.raw`windows?|minimi[sz]ed?|maximi[sz]ed?|tray|dock|taskbar|bounds`
 const UI_WORDS = String.raw`tables?|grids?|views?|panels?|columns?|components?|widths?|filters?`
-const CODE_WORDS = String.raw`constants?|components?|functions?|modules?|hooks?|helpers?|utils?|class(?:es)?|interfaces?|enums?`
-const CODE_FILES = String.raw`shared|separate|barrel|index|common`
+const CODE_WORDS = String.raw`constants?|components?|functions?|modules?|hooks?|helpers?|utils?|class(?:es)?|interfaces?|enums?|types?|props|schemas?|styles?|icons?|fixtures?|tests?|mocks?`
+const CODE_FILES = String.raw`shared|separate|barrel|index|common|new|different|another|single|own`
 /** Up to 200 characters of a sentence with no code word in them: what an export or import moves. */
 const DATA_MOVED = String.raw`(?:(?!\b(?:${CODE_WORDS})\b)(?:[^.?!\n]|[.?!](?=\S))){0,200}?`
 const DATA_PROMPT = anyOf(
   String.raw`\bbackups?\b|\bback-ups?\b`,
   String.raw`\bback(?:s|ed|ing)? up (?:(?:the|its|their|our|my|your|all|every|each|this|that)\s+)?(?:[\w’']+\s+){0,3}?(?:data|database|db|cluster|notes|files|app|everything)\b`,
   String.raw`\brestor(?:e|es|ed|ing)\s+(?:(?:the|a|an|its|their|our|my|your|this|from|yesterday's|yesterday’s|last)\s+)*(?:[\w’']+\s+)?(?:database|data\b(?![-\s]+(?:${UI_WORDS})\b)|db|cluster|backups?|archive|dump)\b`,
-  String.raw`\b(?:after|before|during|on|from)\s+(?:a|the|each|every)\s+restore\b(?!\s+(?:from|of)\s+(?:the\s+|a\s+)?(?:[\w’']+\s+)?(?:minimi[sz]ed|maximi[sz]ed|windows?|tray|dock|taskbar)\b)`,
+  String.raw`\b(?:after|before|during|on|from)\s+(?:a|the|each|every)\s+restore\b(?<!\b(?:${WINDOWED})\b${SENTENCE}restore)(?!${SENTENCE}\b(?:${WINDOWED})\b)`,
   String.raw`\b(?:export|import)(?:s|ed|ing)?\b${DATA_MOVED}\b(?:to|from|into)\s+(?:a|an)\s+(?!(?:${CODE_FILES})\b)(?:[\w’']+\s+)?file\b`,
   String.raw`\bpg_(?:dump|restore|ctl|ctlcluster|upgrade)\b|\bpsql\b|\bpostgres(?:ql)?\b|\bsqlite\b|\bdatarestored\b`
 )

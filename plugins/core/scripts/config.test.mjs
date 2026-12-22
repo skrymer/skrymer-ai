@@ -1563,6 +1563,24 @@ test('a pack’s file rule whose beside is malformed, or names a pack not instal
   ])
 })
 
+test('a pack’s malformed beside is still named when the project config has errors of its own', async () => {
+  // Given an acme pack with a malformed beside, in a project whose config also names a pack that doesn't exist
+  const plugins = tempDir('config-beside-plugins-')
+  mkdirSync(join(plugins, 'core'))
+  writeFileSync(join(plugins, 'core', 'skrymer-ai.pack.mjs'), 'export default {}\n')
+  mkdirSync(join(plugins, 'acme'))
+  writeFileSync(join(plugins, 'acme', 'skrymer-ai.pack.mjs'), `export default { skills: { files: [{ id: 'tools', path: /tools\\//, skills: ['acme:tools'], why: 'w', beside: '../api' }] } }\n`)
+  const project = fixtureProject(configOf(`{ stacks: { acme: { roots: ['acme-app'] }, initech: { roots: ['api'] } } }`), ['acme-app', 'api'])
+
+  // When the config is loaded
+  const result = await loadConfig(project, join(plugins, 'core'))
+
+  // Then the project's error and the pack's are each named, apart
+  assert.equal(result.errors.length, 1)
+  assert.match(result.errors[0], /there is no pack "initech"/)
+  assert.deepEqual(result.packErrors, ['acme skills.files "tools": beside must be { pack, root }, the pack of a stack and its root relative to this one\'s.'])
+})
+
 test('a pack’s file rule beside a stack the project lacks gates nothing', async () => {
   // Given an acme pack whose rule sits beside a globex stack at ../globex-api, with globex installed, in a project with no globex stack
   const plugins = tempDir('config-beside-plugins-')
