@@ -10,7 +10,7 @@ import { tempDir } from '../core/scripts/temp-dir.mjs'
 import { ESLINT } from '../web-e2e/lint/eslint-pin.mjs'
 import { committed, regenerationStep } from '../core/scripts/regeneration.mjs'
 import kotlinSpring from '../kotlin-spring/skrymer-ai.pack.mjs'
-import pack, { API_CLIENT, HEY_API_VERSIONS, MSW_PRESET, ignoresPath, withE2eHooksOff, withMswBans, apiStarterFiles, PNPM_MAJOR, openApiTsConfig, withApiProxy, withClientFormatIgnored, withClientLintIgnored, withWorkflowFormatIgnored, withGenerateScript, withPmOnFail, withPnpmPin, withReleaseAge, withTestProject, withQueryClient, withStyleNonceApplied, withStarterScreen, withTestScripts, withTestTypes, withThemeSwitchingClass, withThemeSwitchingRule } from './skrymer-ai.pack.mjs'
+import pack, { API_CLIENT, HEY_API_VERSIONS, MSW_PRESET, TEST_RULES, withTestRules, withTestRulesFormatIgnored, ignoresPath, withE2eHooksOff, withMswBans, apiStarterFiles, PNPM_MAJOR, openApiTsConfig, withApiProxy, withClientFormatIgnored, withClientLintIgnored, withWorkflowFormatIgnored, withGenerateScript, withPmOnFail, withPnpmPin, withReleaseAge, withTestProject, withQueryClient, withStyleNonceApplied, withStarterScreen, withTestScripts, withTestTypes, withThemeSwitchingClass, withThemeSwitchingRule } from './skrymer-ai.pack.mjs'
 
 /** A backend as the wizard tells a frontend of it: its port, and its OpenAPI document from the frontend's folder. */
 const BACKEND = { port: 8080, document: '../backend/openapi.json' }
@@ -724,7 +724,7 @@ test('setup reports a generating root whose config generates no MSW handlers, or
   // Given a generating root whose config leaves the msw plugin out, one naming it only in a comment, one without msw installed, and one with both
   const without = GENERATING['openapi-ts.config.ts'].replace(/^\s*"msw",\n/m, '')
   const commented = without.replace('"@hey-api/sdk",', '"@hey-api/sdk", // "msw" later')
-  const manifest = JSON.stringify({ scripts: { 'generate:api': 'openapi-ts' }, devDependencies: { vitest: '5.1.2' } })
+  const manifest = JSON.stringify({ scripts: { 'generate:api': 'openapi-ts' }, devDependencies: { vite: '8.0.0' } })
   const documents = ['../backend/openapi.json']
 
   // When each one's steps by hand are read
@@ -1743,6 +1743,48 @@ test('setup reports a root generating its MSW handlers whose ESLint config lacks
     assert.match(each[0].todo, /generatedHandlers: true[^]*handle<Operation>/)
   }
   assert.deepEqual(steps.banned, [])
+})
+
+test('a root with Vitest and a flat ESLint config gets the test preset copied in, and is asked to spread it until it does', () => {
+  // Given a root in web/ with Vitest and shadcn's ESLint config, the same wired by the wizard, one importing the preset from elsewhere, one on Prettier, and two roots lacking Vitest or a flat config
+  const vitest = JSON.stringify({ devDependencies: { vitest: '5.1.2' } })
+  const bare = { 'package.json': vitest, 'eslint.config.js': SHADCN_ESLINT }
+  const wired = { ...bare, 'eslint.config.js': withTestRules(SHADCN_ESLINT) }
+  const elsewhere = { ...wired, 'eslint.config.js': wired['eslint.config.js'].replace(TEST_RULES, 'lint/tests.mjs') }
+  const formatted = { ...wired, 'package.json': JSON.stringify({ devDependencies: { vitest: '5.1.2', prettier: '3.6.2' } }) }
+  const noVitest = { ...bare, 'package.json': '{}' }
+  const legacy = { 'package.json': vitest, '.eslintrc.cjs': 'module.exports = {}\n' }
+
+  // When each one's copies and steps by hand are read
+  const copies = [bare, noVitest, legacy].map((files) => pack.copies({ read: rootOf(files), files: Object.keys(files) }))
+  const [retired] = pack.copies({ read: rootOf({ ...noVitest, [TEST_RULES]: '// the preset\n' }), files: [] })
+  const steps = [bare, wired, elsewhere, formatted, { ...formatted, '.prettierignore': withTestRulesFormatIgnored('') }, noVitest, legacy].map((files) => handOf(files, [], 'web'))
+
+  // Then only the first kind of root gets the copy, from this pack, and a copy whose reason went is named for deleting
+  assert.deepEqual(copies, [[{ path: TEST_RULES, from: { pack: 'react', path: 'lint/eslint-tests.mjs' } }], [], []])
+  assert.match(retired.retired, /Vitest/)
+  // And each root is asked for what it lacks alone: the spread, the copy's import, the Prettier ignore
+  assert.deepEqual(steps.map((each) => each.map(({ path }) => path)), [['eslint.config.js'], [], ['eslint.config.js'], ['.prettierignore'], [], [], []])
+  assert.ok(steps[0][0].todo.includes(`import { testRules } from "./${TEST_RULES}"`) && steps[0][0].todo.includes('...testRules()'), steps[0][0].todo)
+  assert.match(steps[2][0].todo, /another file/)
+  // And a CommonJS config that requires the copy is asked for nothing
+  const { 'eslint.config.js': _, ...manifest } = bare
+  assert.deepEqual(handOf({ ...manifest, 'eslint.config.cjs': `const { testRules } = require('./${TEST_RULES}')\nmodule.exports = [...testRules()]\n` }, [], 'web'), [])
+  assert.ok(steps[3][0].todo.includes(TEST_RULES))
+})
+
+test('the wizard spreads the test preset in every frontend, once, with the MSW preset still last', () => {
+  // Given shadcn's ESLint config, and the wizard's steps for a frontend alone
+  const steps = pack.create.steps({ name: 'shop' })
+
+  // When the test preset is wired in, twice, and then the MSW one
+  const wired = withTestRules(SHADCN_ESLINT)
+
+  // Then it is spread once, before the MSW preset, and its copy left out of Prettier
+  assert.equal(withTestRules(wired), wired)
+  assert.match(withMswBans(wired), /  \.\.\.testRules\(\),\n  \.\.\.mswBans\(\{ generatedHandlers: true \}\),\n\]\)\n$/)
+  for (const change of [withTestRules, withTestRulesFormatIgnored]) assert.ok(steps.some((step) => step.change === change))
+  assert.equal(withTestRulesFormatIgnored('dist/\n'), `dist/\n${TEST_RULES}\n`)
 })
 
 test('a generating root with no ESLint config is asked for the preset in eslint.config.js, and a root generating no MSW handlers is not', () => {

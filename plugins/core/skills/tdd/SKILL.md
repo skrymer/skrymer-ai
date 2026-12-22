@@ -115,7 +115,7 @@ After all tests pass, look for [refactor candidates](refactoring.md). Each smell
 ```
 [ ] Test describes behavior, not implementation
 [ ] Test uses public interface only
-[ ] Test marks its parts with // Given, // When, // Then
+[ ] Test marks its parts with // Given, // When, // Then, each described in one line
 [ ] Test would survive internal refactor
 [ ] Message text compared only in the owning unit's test
 [ ] Code is minimal for this test

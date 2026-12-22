@@ -1,0 +1,301 @@
+/**
+ * The react pack's ESLint preset for tests: the rules of react:component-testing and core:tdd that
+ * the finished test shows (ADR 0059). It is a plugin of its own rules, so it needs no package, and no
+ * `no-restricted-syntax` of the project's replaces it.
+ *
+ *   import { testRules } from '<this file>'
+ *   export default [...yourConfig, ...testRules()]
+ *
+ * A React root testing with Vitest and linting with ESLint gets this file as `eslint/test-rules.mjs`:
+ * `/core:setup` copies it in and rewrites it to its release's, and its check reports a copy that
+ * differs (ADR 0044). Change this file, not a project's copy.
+ *
+ * Options:
+ *   files     the Vitest tests' globs
+ *   e2eFiles  the Playwright specs' globs, which only the marker rule judges
+ *   clockAdvances  true where the Vitest config's `fakeTimers` or the setup file makes the fake clock
+ *             advance by itself, so a wait under fake timers returns and isn't refused
+ */
+
+export const DEFAULT_FILES = ['**/*.{test,spec}.{js,mjs,cjs,ts,mts,cts,jsx,tsx}']
+export const DEFAULT_E2E_FILES = ['**/e2e/**/*.{test,spec}.{js,mjs,cjs,ts,mts,cts}']
+
+const FUNCTIONS = new Set(['ArrowFunctionExpression', 'FunctionExpression', 'FunctionDeclaration'])
+const HOOKS = new Set(['beforeEach', 'beforeAll', 'afterEach', 'afterAll'])
+/** What `it` and `test` chain and still declare a test: `it.only(…)`, `it.each(rows)(…)`; not `test.describe` or `test.step`. */
+const TEST_MODIFIERS = new Set(['only', 'skip', 'each', 'for', 'concurrent', 'sequential', 'fails', 'fixme', 'skipIf', 'runIf', 'extend'])
+
+const isFunction = (node) => FUNCTIONS.has(node?.type)
+
+/** The name a call goes by: `act` for `act(…)` and `React.act(…)`. */
+const calledName = ({ callee }) => (callee.type === 'Identifier' ? callee.name : callee.type === 'MemberExpression' && !callee.computed ? callee.property.name : null)
+
+/** Whether [callee] declares a test: `it`, `test`, a modifier of either, or the call `each` returns. */
+function declaresTest(callee) {
+  if (callee.type === 'Identifier') return callee.name === 'it' || callee.name === 'test'
+  if (callee.type === 'MemberExpression') return !callee.computed && TEST_MODIFIERS.has(callee.property.name) && declaresTest(callee.object)
+  if (callee.type === 'CallExpression') return callee.callee.type === 'MemberExpression' && declaresTest(callee.callee)
+  return callee.type === 'TaggedTemplateExpression' && callee.tag.type === 'MemberExpression' && declaresTest(callee.tag)
+}
+
+/** What gives a function to declare tests with, and declares none itself: `test.extend(…)`, `it.each(rows)`. */
+const TEST_MAKERS = new Set(['each', 'for', 'extend', 'skipIf', 'runIf'])
+
+/** Whether [call] declares a test, and not a fixture, or Playwright's `test.skip(condition, reason)`. */
+const isTest = (call) => declaresTest(call.callee) && !(call.callee.type === 'MemberExpression' && TEST_MAKERS.has(call.callee.property.name)) && !isFunction(call.arguments[0])
+
+function* ancestors(node) {
+  for (let at = node.parent; at; at = at.parent) yield at
+}
+
+/** The call [fn] is an argument of, or null. */
+const callTaking = (fn) => (fn.parent?.type === 'CallExpression' && fn.parent.arguments.includes(fn) ? fn.parent : null)
+
+/** Whether [node] calls `vi.<name>` for a name [names] matches. */
+const isVi = (node, names) => node.callee.type === 'MemberExpression' && node.callee.object.name === 'vi' && names.test(calledName(node) ?? '')
+
+/** Whether the file tests a component: JSX, or an import from Testing Library's React package. */
+const testsComponent = (context) =>
+  /\.[jt]sx$/.test(context.filename) || context.sourceCode.ast.body.some((node) => node.type === 'ImportDeclaration' && node.source.value === '@testing-library/react')
+
+/** The variable [node], an identifier, names where it stands, or null. */
+function variableOf(context, node) {
+  for (let scope = context.sourceCode.getScope(node); scope; scope = scope.upper) if (scope.set.has(node.name)) return scope.set.get(node.name)
+  return null
+}
+
+/** What [node] was set to, when it names a const, without an `await` or a type assertion around it. */
+function resolve(context, node) {
+  if (node.type === 'AwaitExpression') return resolve(context, node.argument)
+  if (/^TS(?:As|NonNull|Satisfies)Expression$/.test(node.type)) return resolve(context, node.expression)
+  const definition = node.type === 'Identifier' && variableOf(context, node)?.defs[0]
+  const isConst = definition && definition.type === 'Variable' && definition.parent.kind === 'const' && definition.node.id.type === 'Identifier' && definition.node.init
+  return isConst ? resolve(context, definition.node.init) : node
+}
+
+/** A number written out, `3` or `-1`. */
+const isNumber = (node) => typeof node?.value === 'number' || (node?.type === 'UnaryExpression' && typeof node.argument.value === 'number')
+
+const cellByHeader = {
+  meta: {
+    type: 'problem',
+    schema: [],
+    messages: {
+      position:
+        "Don't read a table cell by its position: a reordered column breaks the test, and a value under the wrong header passes it. Find the cell under its named columnheader, through one helper in the test utilities: cellIn(row, 'Total') (react:component-testing).",
+    },
+  },
+  create(context) {
+    const resolved = (node) => resolve(context, node)
+    /** Whether [node] is Testing Library's list of every element of a role [roles] matches. One picked by name is no list by position. */
+    const isAllByRole = (node, roles) =>
+      node.type === 'CallExpression' && /^(?:get|query|find)AllByRole$/.test(calledName(node) ?? '') && roles.test(node.arguments[0]?.value ?? '') && !(node.arguments[1] && !(node.arguments[1].type === 'ObjectExpression' && node.arguments[1].properties.every((property) => property.key && property.key.name !== 'name')))
+    /** Whether [node] is a table's row: found by its role, or named as one. Another object's `cells` is data. */
+    const isRow = (node) => {
+      const value = resolved(node)
+      if (value.type === 'CallExpression') return /^(?:get|query|find)ByRole$/.test(calledName(value) ?? '') && value.arguments[0]?.value === 'row'
+      if (value.type === 'MemberExpression' && value.computed) return isAllByRole(resolved(value.object), /^row$/) || value.object.property?.name === 'rows'
+      return value.type === 'Identifier' && /row$/i.test(value.name)
+    }
+    /** Whether [node] is a row's cells: Testing Library's by role, or a native row's `cells`. */
+    const isCells = (node) => {
+      const value = resolved(node)
+      return isAllByRole(value, /^(?:grid)?cell$/) || (value.type === 'MemberExpression' && !value.computed && value.property.name === 'cells' && testsComponent(context) && isRow(value.object))
+    }
+    const report = (node) => context.report({ node, messageId: 'position' })
+    return {
+      MemberExpression(node) {
+        if (node.computed && isNumber(node.property) && isCells(node.object)) report(node)
+      },
+      CallExpression(node) {
+        if (node.callee.type === 'MemberExpression' && /^(?:slice|at|item)$/.test(calledName(node) ?? '') && isNumber(node.arguments[0]) && isCells(node.callee.object)) report(node)
+      },
+      VariableDeclarator(node) {
+        if (node.id.type === 'ArrayPattern' && node.init && node.id.elements.some((element) => element?.type !== 'RestElement') && isCells(node.init)) report(node)
+      },
+    }
+  },
+}
+
+const ADVANCES = /^(?:advanceTimers|runAllTimers|runOnlyPendingTimers)/
+
+const timersInAct = {
+  meta: {
+    type: 'problem',
+    schema: [],
+    messages: {
+      act:
+        'Advance fake timers inside act: act(() => vi.{{name}}(…)), awaited for an async one. Outside it React has not committed the update when the next line asserts, so a correct component fails and a "not yet" check passes whatever the code does (react:component-testing).',
+    },
+  },
+  create(context) {
+    if (!testsComponent(context)) return {}
+    /** Whether React commits what [node] advances before the next assertion: in `act`, or in a helper only ever used there. */
+    const committed = (node, seen = new Set()) => {
+      for (const above of ancestors(node)) {
+        if (above.type === 'CallExpression' && calledName(above) === 'act') return true
+        // user-event's own clock, and a clean-up nothing asserts after.
+        if (above.type === 'Property' && above.key.name === 'advanceTimers') return true
+        if (above.type === 'CallExpression' && /^after(?:Each|All)$/.test(calledName(above) ?? '')) return true
+        const named = above.type === 'FunctionDeclaration' ? above : isFunction(above) && above.parent.type === 'VariableDeclarator' ? above.parent : null
+        if (!named || seen.has(named)) continue
+        const uses = context.sourceCode.getDeclaredVariables(named).filter(({ name }) => name === named.id?.name).flatMap(({ references }) => references.filter(({ init }) => !init))
+        return uses.length > 0 && uses.every(({ identifier }) => committed(identifier, new Set([...seen, named])))
+      }
+      return false
+    }
+    return {
+      CallExpression(node) {
+        if (isVi(node, ADVANCES) && !committed(node)) context.report({ node, messageId: 'act', data: { name: calledName(node) } })
+      },
+    }
+  },
+}
+
+const WAITS = /^(?:find(?:All)?By\w+|waitFor|waitForElementToBeRemoved)$/
+const USER_ACTIONS = /^(?:click|dblClick|tripleClick|hover|unhover|tab|keyboard|pointer|type|clear|selectOptions|deselectOptions|upload|copy|cut|paste)$/
+
+/**
+ * Whether [node], a `vi.useFakeTimers` call, is known to freeze the timers a wait needs. They run on
+ * when the clock advances by itself, or when `setTimeout` and `setInterval` stay real; options that
+ * can't be read here count as leaving them running.
+ */
+function freezesWaits(context, node) {
+  if (!node.arguments.length) return true
+  const options = resolve(context, node.arguments[0])
+  if (options.type !== 'ObjectExpression' || options.properties.some(({ type }) => type !== 'Property')) return false
+  const option = (name) => options.properties.find((property) => property.key.name === name)?.value
+  /** The names a list option holds, null when it isn't given, undefined when it can't be read. */
+  const names = (name) => {
+    const given = option(name)
+    if (!given) return null
+    const list = resolve(context, given)
+    return list.type === 'ArrayExpression' && list.elements.every((element) => typeof element?.value === 'string') ? list.elements.map(({ value }) => value) : undefined
+  }
+  const [faked, kept] = [names('toFake'), names('toNotFake')]
+  if (faked === undefined || kept === undefined) return false
+  const advances = option('shouldAdvanceTime')
+  if (advances && advances.value !== false) return false
+  const isFaked = (timer) => (faked === null || faked.includes(timer)) && !kept?.includes(timer)
+  return isFaked('setTimeout') || isFaked('setInterval')
+}
+
+const noWaitUnderFakeTimers = {
+  meta: {
+    type: 'problem',
+    schema: [],
+    messages: {
+      wait:
+        "{{name}} waits on timers of its own, which the fake timers freeze, so it hangs until the test times out. Interact before faking the clock, or fire the one event with fireEvent inside act, then advance inside act and assert with getBy* or queryBy*. Where the project's fake clock advances by itself, pass clockAdvances: true to testRules (react:component-testing).",
+    },
+  },
+  create(context) {
+    if (!testsComponent(context)) return {}
+    const events = []
+    /** The test or hook callback [node] runs in, with the call that takes it; null outside both. */
+    const home = (node) => {
+      for (const above of ancestors(node)) {
+        const call = isFunction(above) && callTaking(above)
+        if (call && (isTest(call) || HOOKS.has(calledName(call)))) return { fn: above, call, hook: isTest(call) ? null : calledName(call) }
+      }
+      return null
+    }
+    /** The describe callback or file [node] is declared in. */
+    const block = (node) => [...ancestors(node)].find((above) => isFunction(above) || above.type === 'Program')
+    /** When a hook's [call] runs: `beforeAll` before `beforeEach`, an outer block's before a nested one's, then in source order. */
+    const turn = (call) => [calledName(call) === 'beforeAll' ? 0 : 1, [...ancestors(call)].length, call.range[0]]
+    const inTurn = (one, other) => {
+      const [a, b] = [turn(one), turn(other)]
+      const at = a.findIndex((part, index) => part !== b[index])
+      return at < 0 ? 0 : a[at] - b[at]
+    }
+    return {
+      CallExpression(node) {
+        const name = calledName(node)
+        const type = isVi(node, /^useFakeTimers$/)
+          ? freezesWaits(context, node) ? 'fake' : 'real'
+          : isVi(node, /^useRealTimers$/) ? 'real'
+            // Vitest's own vi.waitFor advances the fake clock on each poll.
+            : WAITS.test(name ?? '') && node.callee.object?.name !== 'vi' ? 'wait'
+              : USER_ACTIONS.test(name ?? '') && /^user(?:Event)?$/.test(node.callee.object?.name ?? '') ? 'wait' : null
+        if (type) events.push({ type, node, name, home: home(node) })
+      },
+      'Program:exit'() {
+        const clocks = events.filter(({ type }) => type !== 'wait')
+        for (const wait of events) {
+          if (wait.type !== 'wait' || !wait.home || /^after/.test(wait.home.hook ?? '')) continue
+          const { call, fn, hook } = wait.home
+          const around = [...ancestors(call)]
+          // What sets the clock before the wait, in the order it runs: as the file is collected, in the hooks, in the same callback.
+          const before = [
+            ...clocks.filter((clock) => !clock.home && around.includes(block(clock.node))),
+            ...clocks
+              .filter((clock) => /^before/.test(clock.home?.hook ?? '') && clock.home.fn !== fn && around.includes(block(clock.home.call)) && (!hook || inTurn(clock.home.call, call) < 0))
+              .sort((one, other) => inTurn(one.home.call, other.home.call)),
+            ...clocks.filter((clock) => clock.home?.fn === fn && clock.node.range[0] < wait.node.range[0]),
+          ]
+          if (before.at(-1)?.type === 'fake') context.report({ node: wait.node, messageId: 'wait', data: { name: wait.name } })
+        }
+      },
+    }
+  },
+}
+
+const describedMarkers = {
+  meta: {
+    type: 'suggestion',
+    schema: [],
+    messages: {
+      bare: 'Say what this section does, in one line: `// {{marker}} an order with no delivery address`, not a bare `// {{marker}}` (core:tdd).',
+      missing: 'Mark the parts of this test: it has no `// {{marker}} …` line. Each of Given, When and Then carries a one-line description of its section, and a test with nothing to arrange leaves out the Given (core:tdd).',
+    },
+  },
+  create(context) {
+    return {
+      CallExpression(node) {
+        if (!isTest(node)) return
+        const body = node.arguments.find(isFunction)?.body
+        if (body?.type !== 'BlockStatement' || !body.body.length) return
+        const comments = context.sourceCode.getCommentsInside(body)
+        const bare = comments.map((comment) => ({ comment, marker: /^\W*(Given|When|Then)\W*$/i.exec(comment.value)?.[1] })).filter(({ marker }) => marker)
+        for (const { comment, marker } of bare) context.report({ loc: comment.loc, messageId: 'bare', data: { marker } })
+        for (const marker of ['When', 'Then']) {
+          const marked = comments.some(({ value }) => new RegExp(`\\b${marker}\\b`).test(value)) || bare.some((one) => one.marker.toLowerCase() === marker.toLowerCase())
+          if (!marked) context.report({ node: node.callee, messageId: 'missing', data: { marker } })
+        }
+      },
+    }
+  },
+}
+
+/** The preset's rules, as an ESLint plugin. */
+export const plugin = {
+  meta: { name: 'skrymer-ai-tests' },
+  rules: {
+    'cell-by-header': cellByHeader,
+    'timers-in-act': timersInAct,
+    'no-wait-under-fake-timers': noWaitUnderFakeTimers,
+    'described-markers': describedMarkers,
+  },
+}
+
+/** The flat-config objects that hold the Vitest tests in [files] to every rule, and the Playwright specs in [e2eFiles] to the marker rule. */
+export function testRules({ files = DEFAULT_FILES, e2eFiles = DEFAULT_E2E_FILES, clockAdvances = false } = {}) {
+  const plugins = { 'skrymer-ai-tests': plugin }
+  const markers = { 'skrymer-ai-tests/described-markers': 'error' }
+  return [
+    {
+      name: 'skrymer-ai/react/test-rules',
+      files,
+      ignores: e2eFiles,
+      plugins,
+      rules: {
+        'skrymer-ai-tests/cell-by-header': 'error',
+        'skrymer-ai-tests/timers-in-act': 'error',
+        'skrymer-ai-tests/no-wait-under-fake-timers': clockAdvances ? 'off' : 'error',
+        ...markers,
+      },
+    },
+    { name: 'skrymer-ai/react/test-rules/e2e', files: e2eFiles, plugins, rules: markers },
+  ]
+}
