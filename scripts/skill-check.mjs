@@ -17,8 +17,7 @@ const BODY_CHARS_MAX = 18000
 /**
  * A skill's `name` must match its directory, its `description` be at most DESCRIPTION_MAX
  * characters, its body after the frontmatter under BODY_LINES_MAX lines and at most
- * BODY_CHARS_MAX characters, and every relative
- * link in a skill or reference file must reach a file.
+ * BODY_CHARS_MAX characters, and every relative link in a skill or reference file must reach a file.
  */
 export function findSkillProblems(files) {
   const paths = new Set(files.map((f) => f.path))
@@ -36,7 +35,7 @@ export function findSkillProblems(files) {
       const body = content.slice(block?.[0].length ?? 0)
       const lines = body ? body.split('\n').length - (body.endsWith('\n') ? 1 : 0) : 0
       if (lines >= BODY_LINES_MAX) problems.push(`${path}: body is ${lines} lines; keep it under ${BODY_LINES_MAX} and move detail to reference files`)
-      if (body.length > BODY_CHARS_MAX) problems.push(`${path}: body is ${body.length} characters; the most is ${BODY_CHARS_MAX}, so a compaction can re-attach it whole; move detail to reference files`)
+      if (body.length > BODY_CHARS_MAX) problems.push(`${path}: body is ${body.length} characters; the most is ${BODY_CHARS_MAX}, so a compaction can re-attach it whole; split it into skills of one responsibility each (ADR 0057)`)
     }
     if (!/^plugins\/[^/]+\/(skills|reference)\/.+\.md$/.test(path)) continue
     let fence = null

@@ -52,7 +52,7 @@ test('a SKILL.md body over 18,000 characters is a problem, one of 18,000 is not'
   const problems = findSkillProblems(files)
 
   // Then only the longer body is a problem, naming its length
-  assert.deepEqual(problems, ['plugins/acme/skills/billing/SKILL.md: body is 18001 characters; the most is 18000, so a compaction can re-attach it whole; move detail to reference files'])
+  assert.deepEqual(problems, ['plugins/acme/skills/billing/SKILL.md: body is 18001 characters; the most is 18000, so a compaction can re-attach it whole; split it into skills of one responsibility each (ADR 0057)'])
 })
 
 test('a frontmatter closed with trailing spaces is not counted as body', () => {
