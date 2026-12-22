@@ -23,6 +23,11 @@ since the rules are too few to earn a separate domain model.
   or `persistence`, and never writes another domain's tables. The domains depend on each other in
   one direction only: two that need each other share a type in `shared`, or one publishes an
   event the other listens for.
+- **A domain's code sits in its layers.** Every package inside a domain is under `web`, `service`
+  or `persistence`, so each rule reaches it; a domain's configuration goes in the layer whose rules
+  fit it. The test takes each package holding a `@SpringBootApplication` or
+  `@SpringBootConfiguration` class as a base package, so a module with neither adds its base
+  package to the test's `bases`.
 - **The rules live in the service.** A controller translates HTTP and a repository queries; a
   rule found in either moves into the service. When a domain's rules grow past a handful of
   checks, it outgrows this variant: amend the architecture ADR to domain modules.

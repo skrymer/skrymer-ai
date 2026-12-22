@@ -52,6 +52,14 @@ class ArchitectureTest {
     }
 
     @Test
+    fun `a domain's code sits in its layers`() {
+        files().assertFalse(additionalMessage = OUTSIDE_LAYERS) { file ->
+            val pkg = file.packagee?.name.orEmpty()
+            place(pkg) == null && SHARED !in pkg.split('.') && domains.any { pkg == it || pkg.startsWith("$it.") }
+        }
+    }
+
+    @Test
     fun `shared depends on no domain`() {
         files().filter { it.packagee?.name.orEmpty().split('.').contains(SHARED) }
             .assertFalse(additionalMessage = DOMAIN_IN_SHARED) { file -> file.internalImports().isNotEmpty() }
@@ -59,15 +67,17 @@ class ArchitectureTest {
 
     /**
      * Where a package sits: the domain it belongs to and its layer, or null outside every domain's
-     * layers, as in `shared` whatever its subpackages. The app's base package, the one holding its
-     * `@SpringBootApplication` class, is skipped, so a base package such as `com.acme.api` is no layer.
+     * layers, as in `shared` whatever its subpackages. The app's base packages, each holding a
+     * `@SpringBootApplication` or `@SpringBootConfiguration` class, are skipped, so a base package such
+     * as `com.acme.api` is no layer. A module with neither, whose base package ends in a layer's name,
+     * adds that package to `bases` by hand.
      */
     private data class Place(val domain: String, val layer: String)
 
     private fun place(pkg: String): Place? {
         val segments = pkg.split('.')
         if (SHARED in segments) return null
-        val from = if (base.isNotEmpty() && (pkg == base || pkg.startsWith("$base."))) base.split('.').size else 0
+        val from = bases.filter { pkg == it || pkg.startsWith("$it.") }.maxOfOrNull { it.split('.').size } ?: 0
         val at = segments.indexOfLast { it in LAYERS }
         return if (at < from + 1) null else Place(segments.subList(0, at).joinToString("."), segments[at])
     }
@@ -81,13 +91,21 @@ class ArchitectureTest {
         imports.mapNotNull { it.projectPackage()?.let(::place) }
 
     /**
-     * The project package the import is from, or null for a library's, though it sit under the app's
-     * namespace: what follows the package is a class or function in it, or a class nested in one.
+     * The project package the import is from, or null for a library's. The longest project package
+     * holding it counts, so a class generated, or written in Java, into a subpackage of one is the
+     * project's. Under a base package alone, only a class or function in it is: a subpackage no file
+     * here declares is a library's under the app's namespace.
      */
     private fun KoImportDeclaration.projectPackage(): String? =
-        packages.filter { name.startsWith("$it.") }.maxByOrNull { it.length }?.takeIf { pkg ->
-            name.removePrefix("$pkg.").split('.').let { rest -> rest.size == 1 || rest.first().first().isUpperCase() }
-        }
+        owners.getOrPut(target) {
+            packages.filter { target.startsWith("$it.") }.maxByOrNull { it.length }?.takeUnless { pkg ->
+                val rest = target.removePrefix("$pkg.").split('.')
+                pkg in bases && rest.size > 1 && rest.first().first().isLowerCase()
+            }.orEmpty()
+        }.ifEmpty { null }
+
+    /** The import's name, a wildcard's as its package and a dot, so a prefix such as `jakarta.persistence.` matches. */
+    private val KoImportDeclaration.target get() = if (isWildcard) "$name." else name
 
     /** A cycle in [uses], each domain to the domains it imports, as the domains along it back to the first, or null. */
     private fun cycleIn(uses: Map<String, List<String>>): List<String>? {
@@ -100,6 +118,9 @@ class ArchitectureTest {
         return uses.keys.firstNotNullOfOrNull { visit(it, emptyList()) }
     }
 
+    /** The domains, each a package holding a layer. */
+    private val domains by lazy { packages.mapNotNull { place(it)?.domain }.toSet() }
+
     /** Whether the import is jOOQ's: its own API, or a class it generates into the app's `jooq` package. */
     private fun KoImportDeclaration.isJooq() = ".$name.".contains(".jooq.")
 
@@ -107,9 +128,12 @@ class ArchitectureTest {
         // jOOQ's generated classes are committed under src/generated, and no rule judges generated code.
         val scope = Konsist.scopeFromProduction().slice { GENERATED !in it.path }
         val packages = scope.files.mapNotNull { it.packagee?.name }.toSet()
-        val base = scope.files
-            .firstOrNull { file -> file.classes().any { it.hasAnnotationWithName("SpringBootApplication") } }
-            ?.packagee?.name.orEmpty()
+        // Declared first: a companion's vals are set in order.
+        val BOOT_CLASSES = setOf("SpringBootApplication", "SpringBootConfiguration")
+        val bases = scope.files
+            .filter { file -> file.classes().any { cls -> cls.annotations.any { it.name in BOOT_CLASSES } } }
+            .mapNotNull { it.packagee?.name }.toSet()
+        val owners = mutableMapOf<String, String>()
 
         const val WEB = "web"
         const val SERVICE = "service"
@@ -134,6 +158,9 @@ class ArchitectureTest {
             "Two domains depend on each other, directly or through others, so neither can change alone. " +
                 "Move what both need into shared, or have one listen for the other's event instead of calling it. " +
                 "The cycle:"
+        const val OUTSIDE_LAYERS =
+            "A domain's code sits in one of its layers: web, service or persistence. " +
+                "Move it into the layer whose rules fit it."
         const val DOMAIN_IN_SHARED =
             "shared depends on no domain. Move the type that needs a domain into that domain, " +
                 "or what it needs into shared."
