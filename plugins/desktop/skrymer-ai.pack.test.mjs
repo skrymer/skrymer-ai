@@ -1219,6 +1219,12 @@ test('a prompt about the local API asks for desktop-local-api, and one about a d
   assert.ok(!asks('desktop:desktop-local-api', 'Add the spacing UI tokens to the theme for the notes page'))
   assert.ok(!asks('desktop:desktop-local-api', 'Add the playwright MCP server to my Claude Code setup'))
   assert.ok(!asks('desktop:desktop-local-api', 'Add a script that builds the backend jar'))
+  assert.ok(asks('desktop:desktop-local-api', 'Rotate the UI tokens on every launch'))
+  assert.ok(!asks('desktop:desktop-local-api', 'Set up the GitHub MCP for Claude Code'))
+  assert.ok(!asks('desktop:desktop-local-api', 'Add the playwright entry to .mcp.json so Claude can use it'))
+  assert.ok(!asks('desktop:desktop-local-api', 'Install the sentry MCP and use its tools'))
+  assert.ok(!asks('desktop:desktop-local-api', 'Add the Bash tool to Claude’s allowed tools in settings.json'))
+  assert.ok(!asks('desktop:desktop-local-api', 'Add a UI token for the accent colour'))
 })
 
 test('a prompt about backups, restores, export and import or the embedded PostgreSQL asks for desktop-data, and one restoring a window or note or coming back up does not', () => {
@@ -1241,6 +1247,25 @@ test('a prompt about backups, restores, export and import or the embedded Postgr
   assert.ok(!asks('desktop:desktop-data', 'import the date helper from the utils module'))
   assert.ok(!asks('desktop:desktop-data', 'Scroll the notes list back up to the top when a filter changes'))
   assert.ok(!asks('desktop:desktop-data', 'Make sure the backend comes back up after a crash; add an e2e test'))
+  assert.ok(!asks('desktop:desktop-data', 'Import the constants from a shared file'))
+  assert.ok(!asks('desktop:desktop-data', 'Export the types to a separate file'))
+  assert.ok(!asks('desktop:desktop-data', 'Export the Button component from a new file and add a Vitest test'))
+  assert.ok(!asks('desktop:desktop-data', 'Save the window bounds after each restore from minimised'))
+  assert.ok(!asks('desktop:desktop-data', 'Refocus the search box after a restore of the minimised window'))
+  assert.ok(!asks('desktop:desktop-data', 'Restore the data table column widths'))
+  assert.ok(!asks('desktop:desktop-data', 'Restore the deleted data-grid component'))
+})
+
+test('a prompt rule takes no more than a moment on a long pasted build log', () => {
+  // Given a 110KB Gradle and pnpm failure log, all dotted names and no sentence end
+  const log = Array.from({ length: 800 }, (_, i) => `> Task :backend:test at com.initech.orders.api.OrderControllerTest.lists(OrderControllerTest.kt:${i}) desktop scripts/e2e.ts exited`).join('\n')
+
+  // When every prompt rule is matched against it
+  const started = performance.now()
+  for (const rule of imported.skills.prompts) rule.pattern.test(log)
+
+  // Then they finish well inside the hook's budget
+  assert.ok(performance.now() - started < 500, `${Math.round(performance.now() - started)}ms`)
 })
 
 test('a prompt about a desktop e2e test or seeding one asks for desktop-e2e, and a bare e2e, the OS, an Electron bump or a seed of no e2e test does not', () => {
@@ -1258,4 +1283,10 @@ test('a prompt about a desktop e2e test or seeding one asks for desktop-e2e, and
   assert.ok(!asks('desktop:desktop-e2e', 'Seed the repository test with three notes before it runs'))
   assert.ok(!asks('desktop:desktop-e2e', 'Add test data seeding to the backend integration tests'))
   assert.ok(!asks('desktop:desktop-e2e', 'The e2e test fails on Windows'))
+  assert.ok(!asks('desktop:desktop-e2e', 'Fix the e2e test that fails on the Windows runner'))
+  assert.ok(!asks('desktop:desktop-e2e', 'The e2e test fails on a Windows runner'))
+  assert.ok(!asks('desktop:desktop-e2e', 'Playwright fails on the Windows build'))
+  assert.ok(!asks('desktop:desktop-e2e', 'Seed the dev database so the main window shows sample notes on first launch'))
+  assert.ok(!asks('desktop:desktop-e2e', 'Add sample notes to the dev seed so the notes window is not empty'))
+  assert.ok(asks('desktop:desktop-e2e', 'the e2e test closes all windows before the next spec'))
 })

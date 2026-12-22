@@ -525,34 +525,42 @@ const prettier = ['pnpm', 'exec', 'prettier', '--write', '--log-level', 'warn']
 export const BACKEND_DOCUMENT = '../backend/openapi.json'
 
 /**
- * The rest of a sentence: a full stop, question or exclamation mark ends it only before a space or
- * the end, so 127.0.0.1 or Orders.count() is inside one.
+ * The rest of a sentence, up to 200 characters: a line break ends it, and a full stop, question or
+ * exclamation mark only before a space or the end, so 127.0.0.1 or Orders.count() is inside one. The
+ * bound keeps two spans in a row from taking seconds on a pasted log.
  */
-const SENTENCE = String.raw`(?:[^.?!]|[.?!](?=\S))*`
+const SENTENCE = String.raw`(?:[^.?!\n]|[.?!](?=\S)){0,200}`
 
 /** A prompt rule's pattern from its alternatives, each a regex source, matched case-insensitively. */
 const anyOf = (...alternatives) => new RegExp(alternatives.join('|'), 'i')
 
-/** A window of the app, not the OS: "the window", "a window", "the notes window", "main window". */
-const APP_WINDOW = String.raw`\b(?:the|a|an|its|main|each|every|new|second)\s+(?:[\w’']+\s+)?windows?\b`
+/**
+ * A window of the app, not the OS: "the window", "a window", "the notes window", "main window", "its
+ * windows". "The Windows runner", "a Windows build" and "on the Windows" are the OS.
+ */
+const OS_WORDS = String.raw`runners?|builds?|machines?|ci|vms?|hosts?|os|servers?|agents?|laptops?|users?|installers?|versions?|paths?`
+const APP_WINDOW = String.raw`(?:\b(?:the|a|an|its|main|each|every|new|second)\s+(?:[\w’']+\s+)?window\b|(?<!\bon\s)\b(?:the|its|all|both)\s+(?:[\w’']+\s+)?windows\b(?!\s+(?:${OS_WORDS})\b))`
 
 /** What makes an e2e prompt the desktop's: the app's windows, menus, tray, dialogs, splash, a packaged app or the desktop. */
 const DESKTOP_CONTEXT = String.raw`(?:${APP_WINDOW}|\b(?:desktop|menus?|tray|dialogs?|splash|packaged)\b)`
 
 /**
  * The local API's prompts: the API key, MCP with what exposes or calls it (never an MCP server set up
- * in Claude Code), a tool for Claude, localCaller, permitAll, CORS, the shell's, UI or bearer token, a
+ * in Claude Code, its .mcp.json or its tools), an MCP tool, a tool for Claude, localCaller, permitAll,
+ * CORS, the shell's or bearer token, a UI token that is no design token, a
  * 401, 403 or 421 only in an HTTP phrase (so an issue number is no status), and a script, CLI or cron
  * job calling the backend.
  */
+const DESIGN_WORDS = String.raw`colou?rs?|spacing|fonts?|themes?|palettes?|radius|radii|typography|shadows?|design`
 const LOCAL_API_PROMPT = anyOf(
   String.raw`\bapi[- ]keys?\b`,
-  String.raw`\bmcp\b(?!\s+servers?\b)${SENTENCE}\b(?:expose[sd]?|exposing|tools?|claude|backend|endpoints?|transport|sessions?)\b`,
-  String.raw`\b(?:expose[sd]?|exposing|tools?|backend|endpoints?)\b${SENTENCE}\bmcp\b(?!\s+servers?\b)`,
-  String.raw`\/mcp\b|@?mcptool\b|\blocal(?:caller|mcpclient)\b`,
-  String.raw`\bgive\s+claude(?:\s+code|\s+desktop)?\s+an?\s+(?:[\w’']+\s+)?tools?\b|\btools?\s+(?:for|to)\s+claude\b`,
+  String.raw`\bmcp\b(?!\s+servers?\b)${SENTENCE}\b(?:expose[sd]?|exposing|backend|endpoints?|transport|sessions?)\b`,
+  String.raw`\b(?:expose[sd]?|exposing|backend|endpoints?)\b${SENTENCE}\bmcp\b(?!\s+servers?\b)`,
+  String.raw`\bmcp\s+tools?\b|\/mcp\b(?!\.json)|@?mcptool\b|\blocal(?:caller|mcpclient)\b`,
+  String.raw`\bgive\s+claude(?:\s+code|\s+desktop)?\s+an?\s+(?:[\w’']+\s+)?tools?\b|\btools?\s+for\s+claude\b(?!['’]s)`,
   String.raw`\bpermitall\b|\bcors\b`,
-  String.raw`\b(?:shell(?:'s|’s)?|bearer) tokens?\b|\bui token\b`,
+  String.raw`\b(?:shell(?:'s|’s)?|bearer) tokens?\b`,
+  String.raw`(?<!\b(?:${DESIGN_WORDS})\s)\bui tokens?\b(?!${SENTENCE}\b(?:${DESIGN_WORDS})\b)`,
   String.raw`\b(?:gets?|got|getting|returns?|returned|returning|answers?|answered|responds? with|status(?: code)?|http)\s+(?:an?\s+)?[\x60"'“]?(?:401|403|421)s?\b`,
   String.raw`\b(?:401|403|421)s?[\x60"'”]?\s+(?:unauthorized|forbidden|misdirected)\b`,
   String.raw`\b(?:scripts?|clis?|cron|command[- ]line tools?)\b${SENTENCE}\bcall(?:s|ed|ing)?\b${SENTENCE}\b(?:backend|api|endpoints?)\b`,
@@ -561,21 +569,26 @@ const LOCAL_API_PROMPT = anyOf(
 
 /**
  * The data's prompts: a backup, "back up" only with what is backed up, restoring data or a database
- * itself, anything after a restore, exporting or importing to or from a file, pg_dump and its kin,
- * psql, PostgreSQL, SQLite and DataRestored. A restored window or note is none of them.
+ * itself, anything after a restore, exporting or importing data to or from a file, pg_dump and its
+ * kin, psql, PostgreSQL, SQLite and DataRestored. A restored window, note or data table is none of
+ * them, nor a module's import or export, nor a restore of a minimised window.
  */
+const UI_WORDS = String.raw`tables?|grids?|views?|panels?|columns?|components?|widths?|filters?`
+const CODE_WORDS = String.raw`constants?|types?|components?|functions?|modules?|hooks?|helpers?|utils?|class(?:es)?|interfaces?|enums?|styles?|tests?|vitest`
+const CODE_FILES = String.raw`shared|separate|new|different|another|single|barrel|index|common`
 const DATA_PROMPT = anyOf(
   String.raw`\bbackups?\b|\bback-ups?\b`,
   String.raw`\bback(?:s|ed|ing)? up (?:(?:the|its|their|our|my|your|all|every|each|this|that)\s+)?(?:[\w’']+\s+){0,3}?(?:data|database|db|cluster|notes|files|app|everything)\b`,
-  String.raw`\brestor(?:e|es|ed|ing)\s+(?:(?:the|a|an|its|their|our|my|your|this|from|yesterday's|yesterday’s|last)\s+)*(?:[\w’']+\s+)?(?:data(?:base)?|db|cluster|backups?|archive|dump)\b`,
-  String.raw`\b(?:after|before|during|on|from)\s+(?:a|the|each|every)\s+restore\b`,
-  String.raw`\b(?:export|import)(?:s|ed|ing)?\b${SENTENCE}\b(?:to|from|into)\s+(?:a|an)\s+(?:[\w’']+\s+)?file\b`,
+  String.raw`\brestor(?:e|es|ed|ing)\s+(?:(?:the|a|an|its|their|our|my|your|this|from|yesterday's|yesterday’s|last)\s+)*(?:[\w’']+\s+)?(?:data(?:base)?|db|cluster|backups?|archive|dump)\b(?![-\s]+(?:${UI_WORDS})\b)`,
+  String.raw`^(?![\s\S]*\b(?:windows?|minimi[sz]ed?|maximi[sz]ed?)\b)[\s\S]*\b(?:after|before|during|on|from)\s+(?:a|the|each|every)\s+restore\b`,
+  String.raw`\b(?:export|import)(?:s|ed|ing)?\b(?!${SENTENCE}\b(?:${CODE_WORDS})\b)${SENTENCE}\b(?:to|from|into)\s+(?:a|an)\s+(?!(?:${CODE_FILES})\b)(?:[\w’']+\s+)?file\b`,
   String.raw`\bpg_(?:dump|restore|ctl|ctlcluster|upgrade)\b|\bpsql\b|\bpostgres(?:ql)?\b|\bsqlite\b|\bdatarestored\b`
 )
 
 /**
  * The desktop e2e prompts: e2e, end to end or Playwright with the desktop in the prompt, or seeding
- * in one sentence with e2e, Playwright or a window of the app. A bare e2e is web-e2e's, and Electron
+ * in one sentence with e2e, Playwright, or a window of the app in a prompt about a test, so a dev seed
+ * that fills a window is none. A bare e2e is web-e2e's, and Electron
  * alone is no such word: a bump of it is the shell's playbook's work, which keeps its slot.
  */
 const E2E = String.raw`\b(?:e2e|end[- ]to[- ]end|playwright)\b`
@@ -583,8 +596,8 @@ const SEEDED = String.raw`\bseed(?:s|ed|ing)?\b`
 const E2E_PROMPT = anyOf(
   String.raw`${E2E}[\s\S]*${DESKTOP_CONTEXT}`,
   String.raw`${DESKTOP_CONTEXT}[\s\S]*${E2E}`,
-  String.raw`${SEEDED}${SENTENCE}(?:${E2E}|${APP_WINDOW})`,
-  String.raw`(?:${E2E}|${APP_WINDOW})${SENTENCE}${SEEDED}`
+  String.raw`${SEEDED}${SENTENCE}${E2E}|${E2E}${SENTENCE}${SEEDED}`,
+  String.raw`^(?=[\s\S]*\b(?:tests?|specs?)\b)[\s\S]*?(?:${SEEDED}${SENTENCE}${APP_WINDOW}|${APP_WINDOW}${SENTENCE}${SEEDED})`
 )
 
 export default {
@@ -827,10 +840,11 @@ export default {
       {
         id: 'desktop-data-backend',
         // The backend beside the shell, as the scaffold lays it out: its database, backup and restore, their
-        // tests, and the build that downloads PostgreSQL and gives the tests no container.
+        // tests, and the build, which picks the database's driver, and on PostgreSQL downloads the server
+        // and gives the tests no container.
         path: /src\/(?:main|test)\/kotlin\/(?:.+\/)?(?:backup\/|database\/|SqliteDataDirectory\.kt$)|src\/test\/resources\/backup-test\/|build\.gradle\.kts$/,
         skills: ['desktop:desktop-data'],
-        why: 'The backend’s database, its backup and restore, their tests and the build’s PostgreSQL keep to the data rules.',
+        why: 'The backend’s database, its backup and restore, their tests and the build’s database dependencies keep to the data rules.',
         beside: { pack: 'kotlin-spring', root: '../backend' },
       },
     ],

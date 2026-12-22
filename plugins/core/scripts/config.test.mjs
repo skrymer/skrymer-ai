@@ -1509,15 +1509,15 @@ test('a pack’s file rule beside another stack gates that stack’s root, relat
   assert.ok(config.skills.files.every((rule) => !('beside' in rule)))
 })
 
-test('a pack’s file rule beside a stack matches however the project spells that stack’s root', async () => {
-  // Given an acme pack whose rule sits beside the globex stack at ../globex-api, and projects naming that root 'globex-api/.' and 'apps/../globex-api'
+test('a stack’s own rules, and a pack’s file rule beside it, match however the project spells that stack’s root', async () => {
+  // Given an acme pack whose rule sits beside the globex stack at ../globex-api, a globex pack with a rule of its own, and projects naming that root 'globex-api/.' and 'apps/../globex-api'
   const plugins = tempDir('config-beside-plugins-')
   mkdirSync(join(plugins, 'core'))
   writeFileSync(join(plugins, 'core', 'skrymer-ai.pack.mjs'), 'export default {}\n')
   mkdirSync(join(plugins, 'acme'))
   writeFileSync(join(plugins, 'acme', 'skrymer-ai.pack.mjs'), `export default { skills: { files: [{ id: 'guards', path: /guards\\//, skills: ['acme:guards'], why: 'w', beside: { pack: 'globex', root: '../globex-api/' } }] } }\n`)
   mkdirSync(join(plugins, 'globex'))
-  writeFileSync(join(plugins, 'globex', 'skrymer-ai.pack.mjs'), 'export default {}\n')
+  writeFileSync(join(plugins, 'globex', 'skrymer-ai.pack.mjs'), `export default { skills: { files: [{ id: 'api', path: /api\\//, skills: ['globex:api'], why: 'w' }] } }\n`)
   const projects = ['globex-api/.', 'apps/../globex-api'].map((spelling) =>
     fixtureProject(configOf(`{ stacks: { acme: { roots: ['./acme-app/'] }, globex: { roots: ['${spelling}'] } } }`), ['acme-app', 'globex-api', 'apps'])
   )
@@ -1525,14 +1525,16 @@ test('a pack’s file rule beside a stack matches however the project spells tha
   // When each config is loaded
   const configs = await Promise.all(projects.map((project) => loadConfig(project, join(plugins, 'core'))))
 
-  // Then in each the rule gates the globex root by its plain path
+  // Then in each both rules gate the globex root by its plain path, and the stack is that path
   for (const { config, errors } of configs) {
     assert.equal(errors, undefined)
     assert.deepEqual(config.skills.files.filter((rule) => rule.path.test('globex-api/guards/Host.kt')).flatMap((rule) => rule.skills), ['acme:guards'])
+    assert.deepEqual(config.skills.files.filter((rule) => rule.path.test('globex-api/api/Orders.kt')).flatMap((rule) => rule.skills), ['globex:api'])
+    assert.ok(config.stacks.some((stack) => stack.pack === 'globex' && stack.root === 'globex-api'))
   }
 })
 
-test('a pack’s file rule whose beside is no { pack, root } naming an installed pack is an error naming the pack and the rule', async () => {
+test('a pack’s file rule whose beside is malformed, or names a pack not installed, is dropped alone, and the gates stay on', async () => {
   // Given an acme pack with rules beside a pack that isn't installed, beside a root that is no string, and beside nothing an object
   const plugins = tempDir('config-beside-plugins-')
   mkdirSync(join(plugins, 'core'))
@@ -1551,9 +1553,10 @@ test('a pack’s file rule whose beside is no { pack, root } naming an installed
   // When the config is loaded
   const result = await loadConfig(project, join(plugins, 'core'))
 
-  // Then each bad shape is an error on the pack's rule, and nothing throws
-  assert.deepEqual(result.errors, [
-    'acme skills.files "guards": beside names "initech", which is no installed pack.',
+  // Then the config loads with none of the three rules, each bad shape a context error on the pack's rule, and a pack not installed no error at all
+  assert.equal(result.errors, undefined)
+  assert.deepEqual(result.config.skills.files.filter((rule) => rule.skills.some((skill) => skill.startsWith('acme:'))), [])
+  assert.deepEqual(result.config.contextErrors, [
     'acme skills.files "data": beside must be { pack, root }, the pack of a stack and its root relative to this one\'s.',
     'acme skills.files "tools": beside must be { pack, root }, the pack of a stack and its root relative to this one\'s.',
   ])

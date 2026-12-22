@@ -21,13 +21,15 @@ Three sibling skills hold the rest of the desktop rules, each whole: `desktop:de
 the backend's local API (Host and Origin checks, tokens, the API key, MCP); `desktop:desktop-data`,
 the database (SQLite or embedded PostgreSQL) and backup and restore; and `desktop:desktop-e2e`, an
 e2e test's app, folders and seeded rows. Load each when its work comes up. The skill gate asks for
-it only before a write to a file given to its concern alone: the shell's tokens, API key window and
-pages, `backend.ts`, `backup.ts` and PostgreSQL scripts, `e2e/`, and the backend's `localapi/`, its
-`api/*Tools.kt` MCP tools, `database/`, `backup/` and `build.gradle.kts`. The mixed shell files are
-gated on this skill alone, so load the sibling yourself before touching its concern there:
-`index.ts`'s `/api` forwarding with the UI token, the API key window, the upgrade watch and the
-backup dialogs; `menu.ts`'s Back up, Restore and API key items; `protocol.ts`'s refusal of the key's
-and backup's endpoints; `settings.ts`'s PostgreSQL folder; and a bridged channel in the preloads.
+a sibling only before a write to a file that holds its concern: the shell's tokens, API key window
+and pages, `backend.ts`, `backup.ts` and the PostgreSQL scripts, `e2e/`, and the backend's
+`localapi/`, its `api/*Tools.kt` MCP tools, `database/`, `backup/` and `build.gradle.kts`. The
+mixed shell files are gated on this skill alone, so load the sibling yourself before touching its
+concern there: `index.ts`'s `/api` forwarding with the UI token, the API key window, the upgrade
+watch, the backup dialogs, stopping the backend and the window for a database failure;
+`protocol.ts`'s `forwardHeaders` and its refusal of the key's and backup's endpoints; `menu.ts`'s
+Back up, Restore and API key items; `settings.ts`'s PostgreSQL folder; and a bridged channel in the
+preloads.
 The same goes for their code anywhere else, such as a cache listening for `DataRestored`.
 
 ## The security rules

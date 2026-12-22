@@ -214,6 +214,7 @@ export async function mergeConfig(projectDir, pluginRoot, project, { missingRoot
   const stacks = []
   const ready = []
   const besides = []
+  const packErrors = []
   for (const [pack, stack] of Object.entries(project.stacks ?? {})) {
     const roots = stack?.roots
     if (!listOf(roots, (root) => typeof root === 'string')) {
@@ -230,7 +231,7 @@ export async function mergeConfig(projectDir, pluginRoot, project, { missingRoot
     const fragment = await loadPack(dir)
     const toolchain = TOOLCHAINS[fragment.toolchain]
     testCommands.push(...(fragment.tdd?.testCommands ?? []), ...(toolchain?.testCommands ?? []))
-    const fileRules = validBesides(fragment.skills?.files ?? [], pack, availablePacks(pluginRoot), errors)
+    const fileRules = validBesides(fragment.skills?.files ?? [], pack, availablePacks(pluginRoot), packErrors)
     prompts.push(...(fragment.skills?.prompts ?? []))
     const engine = fragment.mutation && { ...ENGINES[fragment.mutation.engine], ...fragment.mutation, ...validMutation(stack.mutation, `stacks.${pack}.mutation`, errors) }
     const checks = fragment.verify && { ...fragment.verify, ...validVerify(stack.verify, `stacks.${pack}.verify`, errors) }
@@ -258,7 +259,7 @@ export async function mergeConfig(projectDir, pluginRoot, project, { missingRoot
       for (const { beside, ...rule } of fileRules) {
         // A rule beside another stack gates that stack's root, relative to this one's, as a desktop app's
         // local API rules gate its backend's guards: only where that stack is, so another backend is left alone.
-        if (beside) besides.push({ pack: beside.pack, root: normalRoot(posix.join(trimRoot(root) || '.', beside.root)), rule })
+        if (beside) besides.push({ pack: beside.pack, root: trimRoot(posix.join(trimRoot(root) || '.', beside.root)), rule })
         else files.push({ ...rule, path: new RegExp(`^${rootPrefix(root)}(?:${rule.path.source})`) })
       }
       tdd.push(...under(fragment.tdd?.files))
@@ -313,7 +314,7 @@ export async function mergeConfig(projectDir, pluginRoot, project, { missingRoot
     }
   }
   for (const { pack, root, rule } of besides) {
-    if (stacks.some((stack) => stack.pack === pack && normalRoot(stack.root) === root)) files.push({ ...rule, path: new RegExp(`^${rootPrefix(root)}(?:${rule.path.source})`) })
+    if (stacks.some((stack) => stack.pack === pack && trimRoot(stack.root) === root)) files.push({ ...rule, path: new RegExp(`^${rootPrefix(root)}(?:${rule.path.source})`) })
   }
   // A pack whose verify drives the same app another pack's walks in a lesser way supersedes it, as a
   // desktop app's walk in the Electron app supersedes its SPA's in a browser (ADR 0041): one walk, at
@@ -343,7 +344,7 @@ export async function mergeConfig(projectDir, pluginRoot, project, { missingRoot
     if (pattern && skills) prompts.push({ ...rule, pattern })
   }
   prompts.push(...((await loadPack(pluginRoot)).skills?.prompts ?? []))
-  const contextErrors = []
+  const contextErrors = [...packErrors]
   const tracker = { kind: project.tracker?.kind ?? 'github', labels: { ...DEFAULT_LABELS, ...project.tracker?.labels } }
   if (!TRACKERS.includes(tracker.kind)) contextErrors.push(`tracker.kind: expected "github" or "local", not "${String(tracker.kind)}".`)
   for (const [role, label] of Object.entries(project.tracker?.labels ?? {})) {
@@ -763,15 +764,14 @@ const inPlace = (pluginRoot) => basename(pluginRoot) === 'core'
 const isDirectory = (path) => existsSync(path) && statSync(path).isDirectory()
 const isPack = (dir) => existsSync(join(dir, PACK_FILE))
 
-/** A root as a project-relative directory: `api` for `./api/`, nothing for `.`. */
-export const trimRoot = (root) => root.replace(/^\.\/+/, '').replace(/\/+$/, '').replace(/^\.$/, '')
-
-/** [root] as one spelling, so 'backend/.', 'apps/../backend' and 'backend/' are all 'backend'. */
-const normalRoot = (root) => trimRoot(posix.normalize(root || '.'))
+/** A root as one project-relative spelling: `api` for `./api/`, `api/.` or `web/../api`, nothing for `.`. */
+export const trimRoot = (root) => posix.normalize(root || '.').replace(/^\.\/+/, '').replace(/\/+$/, '').replace(/^\.$/, '')
 
 /**
- * A pack's file rules, less any whose `beside` is no `{ pack, root }` naming an installed pack and a
- * root: each such shape is an error naming the pack and the rule, as the pack's, not the project's.
+ * A pack's file rules, less any whose `beside` names a pack that isn't installed, whose stack can't
+ * be in the project, or isn't a `{ pack, root }` at all. A bad shape is the pack's bug, not the
+ * project's, so it drops only that rule and lands in [errors], the sign-off's context errors,
+ * never turning the gates off.
  */
 function validBesides(rules, pack, installed, errors) {
   return rules.filter((rule) => {
@@ -782,11 +782,7 @@ function validBesides(rules, pack, installed, errors) {
       errors.push(`${label} must be { pack, root }, the pack of a stack and its root relative to this one's.`)
       return false
     }
-    if (!installed.includes(other)) {
-      errors.push(`${label} names "${other}", which is no installed pack.`)
-      return false
-    }
-    return true
+    return installed.includes(other)
   })
 }
 
