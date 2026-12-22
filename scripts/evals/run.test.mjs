@@ -1,7 +1,7 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { spawnSync } from 'node:child_process'
-import { chmodSync, copyFileSync, globSync, mkdirSync, readdirSync, readFileSync, statSync, writeFileSync } from 'node:fs'
+import { chmodSync, copyFileSync, existsSync, globSync, mkdirSync, readdirSync, readFileSync, statSync, writeFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { tempDir } from '../../plugins/core/scripts/temp-dir.mjs'
@@ -11,7 +11,8 @@ const SCRIPT = join(dirname(fileURLToPath(import.meta.url)), 'run.sh')
 /**
  * Runs a copy of run.sh with [args], in a repo of its own with stub `claude` and `docker`, so the
  * results folder it makes isn't this repo's. The [earlier] packs already have a results folder.
- * The stub leaves a locked run folder, as the eval does, and exits with [status]. Returns the repo and the arguments `docker run` got.
+ * The stub leaves a locked run folder, as the eval does, and exits with [status]. Returns the repo, what
+ * the script said on stderr, and the arguments `docker run` got, none when it never ran.
  */
 function runEvals(args, { earlier = [], status = 0 } = {}) {
   const dir = tempDir('evals-run-')
@@ -35,7 +36,8 @@ exit ${status}
   chmodSync(join(dir, 'docker'), 0o755)
   const run = spawnSync('bash', [script, ...args], { encoding: 'utf8', env: { ...process.env, PATH: `${dir}:${process.env.PATH}`, CLAUDE_CONFIG_DIR: dir } })
   assert.equal(run.status, status, run.stderr)
-  return { repo: dir, lines: readFileSync(join(dir, 'run.args'), 'utf8').trimEnd().split('\n') }
+  const ran = join(dir, 'run.args')
+  return { repo: dir, stderr: run.stderr, lines: existsSync(ran) ? readFileSync(ran, 'utf8').trimEnd().split('\n') : [] }
 }
 
 /** The `claude plugin eval` arguments the container got from run.sh with [args]. */
@@ -133,11 +135,11 @@ for (const args of [['--output-dir', 'out'], ['--report', 'plugins/core/evals/re
   test(`${args.join(' ')} is refused before anything runs, since what it writes would be lost with the container`, () => {
     // Given an option that sends output where the container's folders are empty mounts, or moves the result
     // When the evals are started with it
-    const run = spawnSync('bash', [SCRIPT, ...args], { encoding: 'utf8' })
+    const { stderr, lines } = runEvals(args, { status: 1 })
 
-    // Then the script stops and says where to write instead
-    assert.equal(run.status, 1)
-    assert.match(run.stderr, /outside evals\/results/)
+    // Then the script stops before the container starts, and says where to write instead
+    assert.deepEqual(lines, [])
+    assert.match(stderr, /outside evals\/results/)
   })
 }
 
