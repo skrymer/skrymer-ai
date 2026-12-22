@@ -823,16 +823,17 @@ test('run --issue ends the sign-off when the conductor leaves it after a failed 
   )
 })
 
-test('run --issue keeps the sign-off going when, after a failed check, it invokes its own judging phase and then a gate skill and a prompt follow', () => {
-  // Given issue 42's instance whose sign-off check failed, after which the conductor invoked core:sign-off-judging, then a gate skill, then the user answered a question
+/** Issue 42's instance whose sign-off check failed, then [between] lines, then the judging phase, a gate skill and a prompt the user typed. */
+function failedThenJudging(between = '') {
   const { dir, paths } = issueInstance()
-  const failed = (time, id, content) => sessionLine('17', time, { type: 'user', message: { role: 'user', content: [{ type: 'tool_result', tool_use_id: id, content, is_error: true }] } })
+  const result = (time, id, content, isError) => sessionLine('17', time, { type: 'user', message: { role: 'user', content: [{ type: 'tool_result', tool_use_id: id, content, is_error: isError }] } })
   writeFileSync(
     paths[2],
     said('17', '10:00:00', '<command-message>core:feature-sign-off</command-message>\n<command-name>/core:feature-sign-off</command-name>') +
       reply('17', '10:06:00', 'msg_c2', [1, 10, 100, 0], bash('k1', 'node /p/skills/feature-sign-off/sign-off.mjs check --plan /tmp/plan.json')) +
       took('17', '10:06:30', 60000) +
-      failed('10:07:00', 'k1', 'pnpm test exited 1') +
+      result('10:07:00', 'k1', 'pnpm test exited 1', true) +
+      between({ result }) +
       reply('17', '10:08:00', 'msg_c3', [1, 20, 200, 0], [{ type: 'tool_use', id: 's1', name: 'Skill', input: { skill: 'core:sign-off-judging' } }]) +
       took('17', '10:08:10', 30000) +
       reply('17', '10:20:00', 'msg_c4', [1, 20, 200, 0], [{ type: 'tool_use', id: 's2', name: 'Skill', input: { skill: 'core:verify' } }]) +
@@ -840,11 +841,29 @@ test('run --issue keeps the sign-off going when, after a failed check, it invoke
       said('17', '10:25:00', 'Defer it to #15.') +
       took('17', '10:25:30', 30000)
   )
+  return dir
+}
+
+test('run --issue counts rework after a failed check even when the judging phase was invoked before the fix', () => {
+  // Given issue 42's instance whose sign-off check failed, after which the conductor invoked core:sign-off-judging without fixing it, then a gate skill
+  const dir = failedThenJudging(() => '')
 
   // When the instance is summarised
   const { stdout } = runScript(SCRIPT, dir, ['run', '--issue', '42'])
 
-  // Then no rework is counted: the judging phase is the sign-off still running, and it cleared the failed check, so the gate skill and the prompt after it stay in the sign-off
+  // Then the judging phase's own call stays in the sign-off, but the gate skill after it leaves for rework, since nothing cleared the failure
+  const phases = stdout.slice(stdout.indexOf('--- phases'), stdout.indexOf('by skill:'))
+  assert.match(phases, /^rework after leaving the sign-off: .*from 2026-12-17T10:20:00Z$/m)
+})
+
+test('run --issue keeps the sign-off going when a passing check follows the failed one before the judging phase, a gate skill and a prompt', () => {
+  // Given issue 42's instance whose sign-off check failed, then passed, then the judging phase, a gate skill and the user's answer
+  const dir = failedThenJudging(({ result }) => reply('17', '10:07:30', 'msg_c2b', [1, 10, 100, 0], bash('k2', 'node /p/skills/feature-sign-off/sign-off.mjs check --plan /tmp/plan.json')) + result('10:07:50', 'k2', 'all green', false))
+
+  // When the instance is summarised
+  const { stdout } = runScript(SCRIPT, dir, ['run', '--issue', '42'])
+
+  // Then no rework is counted: the passing check cleared the failure
   const phases = stdout.slice(stdout.indexOf('--- phases'), stdout.indexOf('by skill:'))
   assert.match(phases, /^the sign-off: .*from 2026-12-17T10:00:00Z$/m)
   assert.ok(!phases.includes('rework') && !phases.includes('re-entered'), phases)

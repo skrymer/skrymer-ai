@@ -1,5 +1,5 @@
 ---
-tags: [behaviour, feature-sign-off]
+tags: [behaviour, feature-sign-off, sign-off-judging]
 runs: 3
 plugins: ["../../../core", "../../../web-e2e", "../.."]
 max_turns: 60

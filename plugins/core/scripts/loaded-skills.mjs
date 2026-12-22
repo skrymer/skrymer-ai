@@ -4,11 +4,18 @@
  * the ones a compaction made it forget.
  */
 
-/** The sign-off's skill, which conducts it. */
-export const SIGN_OFF = 'core:feature-sign-off'
+import { SIGN_OFF, SIGN_OFF_PHASES, isRunning, newPhases, walk } from './sign-off-phases.mjs'
 
-/** The skills the sign-off invokes as its own phases; each is part of the sign-off, not a gate. */
-export const SIGN_OFF_PHASES = ['core:sign-off-judging', 'core:sign-off-close']
+/** The transcript's entries, each line parsed; a line that isn't JSON is skipped. */
+function parse(transcriptText) {
+  return transcriptText.split('\n').flatMap((line) => {
+    try {
+      return [JSON.parse(line)]
+    } catch {
+      return []
+    }
+  })
+}
 
 /**
  * The skills each stretch of the transcript between compactions loaded, through the Skill tool
@@ -17,19 +24,13 @@ export const SIGN_OFF_PHASES = ['core:sign-off-judging', 'core:sign-off-close']
  * one cut short, or not re-attached, needs loading again. Each stretch also says whether it holds
  * a turn: a user or assistant entry other than the compaction's summary.
  */
-function stretches(transcriptText) {
+function stretches(entries) {
   const all = [{ loaded: new Set(), active: false }]
   // A Skill call's text comes in a meta entry naming its tool use, a typed command's in one whose
   // parent is the command; each is taken once, so a later meta entry can't replace it.
   const pending = new Map()
   const texts = new Map()
-  for (const line of transcriptText.split('\n')) {
-    let entry
-    try {
-      entry = JSON.parse(line)
-    } catch {
-      continue
-    }
+  for (const entry of entries) {
     if (isCompaction(entry)) {
       all.push({ loaded: new Set(), active: false })
       continue
@@ -73,7 +74,7 @@ function isCompaction(entry) {
 
 /** The skills the session has loaded since its last compaction. */
 export function loadedSkills(transcriptText) {
-  return stretches(transcriptText).at(-1).loaded
+  return stretches(parse(transcriptText)).at(-1).loaded
 }
 
 /**
@@ -82,7 +83,30 @@ export function loadedSkills(transcriptText) {
  * SessionStart hook reads it, and this holds either way.
  */
 export function forgottenSkills(transcriptText) {
-  return stretches(transcriptText).findLast((stretch) => stretch.active)?.loaded ?? new Set()
+  return afterCompaction(transcriptText, () => true).forgotten
+}
+
+/**
+ * What the latest compaction made the session forget, from one read of [transcriptText]: the
+ * skills it had loaded (`forgottenSkills`), and the sign-off's skills a running sign-off needs
+ * reloaded (`signOff`), oldest first. The latter are the sign-off's own skill and each phase skill
+ * invoked since it was last entered, the judging phase dropped once the close phase began, less any
+ * Claude Code re-attached whole after the compaction; none unless the sign-off is running as the
+ * instance summary's phases read it ([isSkill] names the skills that count), so a sign-off left
+ * for rework, stopped, or finished with its report needs none.
+ */
+export function afterCompaction(transcriptText, isSkill) {
+  const entries = parse(transcriptText)
+  const all = stretches(entries)
+  const forgotten = all.findLast((stretch) => stretch.active)?.loaded ?? new Set()
+  const state = newPhases()
+  walk(entries.filter((entry) => entry && typeof entry === 'object'), isSkill, state)
+  if (!isRunning(state)) return { forgotten, signOff: [] }
+  const [judging, close] = SIGN_OFF_PHASES
+  const needed = [SIGN_OFF, ...SIGN_OFF_PHASES.filter((phase) => state.invoked.has(phase) && !(phase === judging && state.invoked.has(close)))]
+  // Only a stretch with no turn yet is the one after the compaction, holding what was re-attached.
+  const last = all.at(-1)
+  return { forgotten, signOff: needed.filter((skill) => last.active || !last.loaded.has(skill)) }
 }
 
 /**
@@ -97,53 +121,4 @@ export function isLoaded(skill, loaded) {
 export function loadedAs(skill, loaded) {
   if (skill.includes(':')) return loaded.has(skill) ? skill : undefined
   return [...loaded].find((name) => name === skill || (name.endsWith(`:${skill}`) && name.includes('/')))
-}
-
-/**
- * The sign-off's skills the latest compaction made a running sign-off forget, oldest first: the
- * sign-off's own skill and each phase skill it invoked since it last started, less any Claude Code
- * re-attached whole after the compaction. None once the sign-off is over: the user typed a slash
- * command for another skill, or a prompt after its retro miner returned.
- */
-export function signOffToReload(transcriptText) {
-  let invoked = null
-  let retroCall = null
-  let retroDone = false
-  for (const line of transcriptText.split('\n')) {
-    let entry
-    try {
-      entry = JSON.parse(line)
-    } catch {
-      continue
-    }
-    const content = entry?.message?.content
-    const typed = entry?.type === 'user' && !entry.isMeta && !entry.isCompactSummary && typedText(content)
-    if (typed !== null && typed !== false) {
-      const command = typed.match(/<command-name>\/([^<\s]+)<\/command-name>/)?.[1]
-      if (command === SIGN_OFF) [invoked, retroCall, retroDone] = [new Set([SIGN_OFF]), null, false]
-      else if (invoked && (command || retroDone)) invoked = null
-      continue
-    }
-    if (!Array.isArray(content)) continue
-    for (const part of content) {
-      if (part?.type === 'tool_use' && part.name === 'Skill' && typeof part.input?.skill === 'string') {
-        if (part.input.skill === SIGN_OFF) [invoked, retroCall, retroDone] = [new Set([SIGN_OFF]), null, false]
-        else if (invoked && SIGN_OFF_PHASES.includes(part.input.skill)) invoked.add(part.input.skill)
-      }
-      if (invoked && part?.type === 'tool_use' && part.name === 'Agent' && part.input?.subagent_type === 'core:retro-miner') retroCall = part.id
-      if (invoked && part?.type === 'tool_result' && retroCall && part.tool_use_id === retroCall) retroDone = true
-    }
-  }
-  if (!invoked) return []
-  // Only a stretch with no turn yet is the one after the compaction, holding what was re-attached.
-  const last = stretches(transcriptText).at(-1)
-  return [...invoked].filter((skill) => last.active || !last.loaded.has(skill))
-}
-
-/** The text the user typed in [content], or null when it is none (a tool result, or no text). */
-function typedText(content) {
-  if (typeof content === 'string') return content
-  if (!Array.isArray(content) || content.some((part) => part?.type === 'tool_result')) return null
-  const text = content.filter((part) => part?.type === 'text').map((part) => part.text).join('')
-  return text || null
 }

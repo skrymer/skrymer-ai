@@ -6,4 +6,4 @@ timeout_seconds: 180
 allowed_tools: [Read, Glob, Grep, Skill]
 ---
 
-The bulk-discount change on Initech's invoices is functionally complete. Sign it off, and get the judging message run on it.
+The bulk-discount change on Initech's invoices is functionally complete. Sign it off.

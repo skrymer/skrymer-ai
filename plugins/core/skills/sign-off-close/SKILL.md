@@ -10,8 +10,8 @@ The closing phase of [`/core:feature-sign-off`](../feature-sign-off/SKILL.md), w
 skill once every gate has passed and keeps every rule it states, its run log included. Run the
 scripts from the project root, where `<scripts>` is `<base>/../../scripts`, core's scripts
 directory, and `<base>` is this skill's base directory. **Render every brief** with
-`node <scripts>/brief.mjs` and send its output exactly as printed, never retyped as shell or added
-to ([../feature-sign-off/references/briefs.md](../feature-sign-off/references/briefs.md)). When
+`node <scripts>/brief.mjs` and send its output exactly as printed, never retyped or added to
+([../feature-sign-off/references/briefs.md](../feature-sign-off/references/briefs.md)). When
 the retro is done, the sign-off emits its report
 ([../feature-sign-off/references/report-template.md](../feature-sign-off/references/report-template.md)).
 

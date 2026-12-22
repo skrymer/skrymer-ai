@@ -11,7 +11,7 @@ skill in every sign-off once its mutation gate is done and keeps every rule it s
 log and its fix-or-justify included. Run the scripts from the project root, where `<scripts>` is
 `<base>/../../scripts`, core's scripts directory, and `<base>` is this skill's base directory.
 **Render every brief** with `node <scripts>/brief.mjs` and send its output exactly as printed,
-never retyped as shell or added to
+never retyped or added to
 ([../feature-sign-off/references/briefs.md](../feature-sign-off/references/briefs.md)).
 
 ## The gates
