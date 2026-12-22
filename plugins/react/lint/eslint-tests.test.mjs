@@ -12,10 +12,10 @@ const PRESET = join(dirname(fileURLToPath(import.meta.url)), 'eslint-tests.mjs')
 // The tests run the real ESLint through npx, so its first download happens before them.
 before(() => execFileSync('npx', ['-y', ESLINT, '--version'], { stdio: 'ignore' }))
 
-/** The lines [rule] refuses in each of [files], a path to its lines of code, linted with the preset. */
-function refused(rule, files) {
+/** The lines [rule] refuses in each of [files], a path to its lines of code, linted with the preset given [options]. */
+function refused(rule, files, options = '') {
   const dir = tempDir('eslint-tests-')
-  const config = `import { testRules } from ${JSON.stringify(pathToFileURL(PRESET).href)}\n\nexport default [{ files: ['**/*.jsx'], languageOptions: { parserOptions: { ecmaFeatures: { jsx: true } } } }, ...testRules()]\n`
+  const config = `import { testRules } from ${JSON.stringify(pathToFileURL(PRESET).href)}\n\nexport default [{ files: ['**/*.jsx'], languageOptions: { parserOptions: { ecmaFeatures: { jsx: true } } } }, ...testRules(${options})]\n`
   for (const [path, lines] of Object.entries({ 'eslint.config.mjs': [config], ...files })) {
     mkdirSync(dirname(join(dir, path)), { recursive: true })
     writeFileSync(join(dir, path), lines.join('\n'))
@@ -39,6 +39,8 @@ test('a table cell read by its position is refused, however the position is writ
       "const cells = within(row).getAllByRole('cell')",
       'expect(cells[0]).toBeVisible()',
       "expect((await within(row).findAllByRole('cell'))[2]).toBeVisible()",
+      "expect(screen.getByRole('row', { name: /A-1/ }).cells[2]).toBeVisible()",
+      'expect(table.rows[1].cells[2]).toBeVisible()',
     ],
   }
 
@@ -46,7 +48,7 @@ test('a table cell read by its position is refused, however the position is writ
   const lines = refused('cell-by-header', files)
 
   // Then each read by position is refused, and the list of cells itself is not
-  assert.deepEqual(lines, { 'src/OrderTable.test.jsx': [1, 2, 3, 4, 5, 7, 8] })
+  assert.deepEqual(lines, { 'src/OrderTable.test.jsx': [1, 2, 3, 4, 5, 7, 8, 9, 10] })
 })
 
 test('a cell found under its header passes, as do rows by position and a cells list that is no table’s', () => {
@@ -59,6 +61,9 @@ test('a cell found under its header passes, as do rows by position and a cells l
       "const [, ...rows] = screen.getAllByRole('row')",
       "const first = screen.getAllByRole('row')[1]",
       "const [...all] = within(row).getAllByRole('cell')",
+      "const fifteenth = screen.getAllByRole('gridcell', { name: '15' })[0]",
+      'expect(onSave.mock.calls[0][0].cells[0]).toBe(1)',
+      'expect(notebook.cells[1]).toBe(2)',
     ],
     'src/board.test.js': ['expect(board.cells[0]).toBe(empty)'],
   }
@@ -76,13 +81,14 @@ test('fake timers advanced outside act are refused in a component test alone', (
     'src/Toast.test.jsx': ['vi.advanceTimersByTime(3000)', 'await vi.runAllTimersAsync()', 'vi.runOnlyPendingTimers()'],
     'src/useDelay.test.js': ["import { renderHook } from '@testing-library/react'", 'vi.advanceTimersByTime(3000)'],
     'src/debounce.test.js': ['vi.advanceTimersByTime(3000)'],
+    'src/Helper.test.jsx': ['function advance() { vi.advanceTimersByTime(3) }', 'act(advance)', 'advance()'],
   }
 
   // When they are linted
   const lines = refused('timers-in-act', files)
 
   // Then the two that render are refused, and the plain one is not
-  assert.deepEqual(lines, { 'src/Toast.test.jsx': [1, 2, 3], 'src/useDelay.test.js': [2], 'src/debounce.test.js': [] })
+  assert.deepEqual(lines, { 'src/Toast.test.jsx': [1, 2, 3], 'src/useDelay.test.js': [2], 'src/debounce.test.js': [], 'src/Helper.test.jsx': [1] })
 })
 
 test('fake timers advanced inside act pass, as do user-event’s clock and a clean-up', () => {
@@ -94,6 +100,9 @@ test('fake timers advanced inside act pass, as do user-event’s clock and a cle
       'React.act(() => { vi.runAllTimers() })',
       'const user = userEvent.setup({ advanceTimers: (ms) => vi.advanceTimersByTime(ms) })',
       'afterEach(() => { vi.runOnlyPendingTimers(); vi.useRealTimers() })',
+      'const advance = () => vi.advanceTimersByTime(3)',
+      'act(() => advance())',
+      'act(advance)',
     ],
   }
 
@@ -132,8 +141,25 @@ test('a wait or a user action after the clock is faked is refused, whether the t
   assert.deepEqual(lines, { 'src/Toast.test.jsx': [3, 4, 5], 'src/Banner.test.jsx': [3], 'src/Menu.test.jsx': [3] })
 })
 
+test('a wait is judged by the clock as it runs: set as the file is collected, by hooks from the outside in, or in the hook that waits', () => {
+  // Given clocks faked in a describe, by a nested hook written above a file-level one that restores it, in the waiting hook, and beside user-event's own clock
+  const files = {
+    'src/Collected.test.jsx': ["describe('d', () => {", '  vi.useFakeTimers()', "  it('x', async () => { await screen.findByText('x') })", '})', "it('y', async () => { await screen.findByText('y') })"],
+    'src/Nested.test.jsx': ["describe('d', () => {", '  beforeEach(() => { vi.useFakeTimers() })', "  it('x', async () => { await screen.findByText('x') })", '})', 'beforeEach(() => { vi.useRealTimers() })'],
+    'src/Restored.test.jsx': ["describe('d', () => {", '  beforeEach(() => { vi.useRealTimers() })', "  it('x', async () => { await screen.findByText('x') })", '})', 'beforeEach(() => { vi.useFakeTimers() })'],
+    'src/Hook.test.jsx': ['beforeEach(async () => {', "  await screen.findByText('before')", '  vi.useFakeTimers()', "  await screen.findByText('after')", '})'],
+    'src/Clocked.test.jsx': ['const user = userEvent.setup({ advanceTimers: vi.advanceTimersByTime })', "it('clicks', async () => { vi.useFakeTimers(); await user.click(button) })"],
+  }
+
+  // When they are linted
+  const lines = refused('no-wait-under-fake-timers', files)
+
+  // Then only the waits that run on a frozen clock are refused; Testing Library waits on a timer after each user action, whatever clock user-event has
+  assert.deepEqual(lines, { 'src/Clocked.test.jsx': [2], 'src/Collected.test.jsx': [3], 'src/Hook.test.jsx': [4], 'src/Nested.test.jsx': [3], 'src/Restored.test.jsx': [] })
+})
+
 test('a wait the fake clock does not freeze passes', () => {
-  // Given waits before faking, after going back to real timers, under a clock that advances itself or fakes only Date, and in a neighbouring test
+  // Given waits before faking, after going back to real timers, under a clock that advances itself or leaves the timers real, through Vitest's own wait, and in a neighbouring test
   const files = {
     'src/Toast.test.jsx': [
       "it('before', async () => { await user.click(button); vi.useFakeTimers(); act(() => vi.advanceTimersByTime(3000)) })",
@@ -141,18 +167,22 @@ test('a wait the fake clock does not freeze passes', () => {
       "it('advancing', async () => { vi.useFakeTimers({ shouldAdvanceTime: true }); await screen.findByRole('status') })",
       "it('date', async () => { vi.useFakeTimers({ toFake: ['Date'] }); await user.click(button) })",
       "it('neighbour', async () => { await screen.findByRole('status') })",
-    ],
-    'src/Clocked.test.jsx': [
-      'const user = userEvent.setup({ advanceTimers: vi.advanceTimersByTime })',
-      "it('clicks', async () => { vi.useFakeTimers(); await user.click(button) })",
+      "it('kept', async () => { vi.useFakeTimers({ toNotFake: ['setTimeout', 'clearTimeout', 'setInterval', 'clearInterval'] }); await screen.findByRole('status') })",
+      "const DATE_ONLY = { toFake: ['Date'] }",
+      "it('named', async () => { vi.useFakeTimers(DATE_ONLY); await screen.findByRole('status') })",
+      "it('imported', async () => { vi.useFakeTimers(clockOptions); await screen.findByRole('status') })",
+      "it('polls', async () => { vi.useFakeTimers(); await vi.waitFor(() => expect(done).toBe(true)) })",
     ],
   }
+  const frozen = { 'src/Toast.test.jsx': ["it('x', async () => { vi.useFakeTimers(); await screen.findByRole('status') })"] }
 
-  // When they are linted
+  // When they are linted, and a frozen one in a project whose clock advances by itself
   const lines = refused('no-wait-under-fake-timers', files)
+  const advancing = refused('no-wait-under-fake-timers', frozen, '{ clockAdvances: true }')
 
   // Then none is refused
-  assert.deepEqual(lines, { 'src/Toast.test.jsx': [], 'src/Clocked.test.jsx': [] })
+  assert.deepEqual(lines, { 'src/Toast.test.jsx': [] })
+  assert.deepEqual(advancing, { 'src/Toast.test.jsx': [] })
 })
 
 test('a test with a bare marker, or without its When or Then, is refused, in Vitest and Playwright alike', () => {
@@ -185,8 +215,9 @@ test('described markers pass, with no Given needed, two on one line, and nothing
       '})',
       "it.todo('empties')",
       "describe('totals', () => { beforeEach(() => { reset() }) })",
+      "const withDb = test.extend('db', async ({}, { onCleanup }) => { onCleanup(close); return db })",
     ],
-    'e2e/cart.spec.js': ["test.skip(({ isMobile }) => !isMobile, 'Phones only')", 'test.beforeEach(async ({ page }) => { await page.goto("/") })', "test.describe('cart', () => { setup() })"],
+    'e2e/cart.spec.js': ["test.skip(({ isMobile }) => !isMobile, 'Phones only')", "test.skip(({ isMobile }) => { return isMobile }, 'Desktops only')", 'test.beforeEach(async ({ page }) => { await page.goto("/") })', "test.describe('cart', () => { setup() })"],
   }
 
   // When they are linted

@@ -509,7 +509,7 @@ const LEGACY_ESLINT_CONFIGS = ['.eslintrc', '.eslintrc.js', '.eslintrc.cjs', '.e
 const escapeRegex = (text) => text.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
 
 /** An import from [copy], a preset setup keeps, as the config's code spells it. */
-const importsFrom = (copy) => new RegExp(`\\bfrom\\s*["']\\./${escapeRegex(copy)}["']`)
+const importsFrom = (copy) => new RegExp(`(?:\\bfrom\\s*|\\b(?:require|import)\\s*\\(\\s*)["']\\./${escapeRegex(copy)}["']`)
 
 /** [code], with each string's and template's contents blanked to spaces, its quotes and length kept, so a word or a bracket in one isn't read as code. */
 const withoutStrings = (code) => code.replace(/"(?:\\.|[^"\\\n])*"|'(?:\\.|[^'\\\n])*'|`(?:\\.|[^`\\])*`/g, (string) => `${string[0]}${string.slice(1, -1).replace(/[^\n]/g, ' ')}${string.at(-1)}`)

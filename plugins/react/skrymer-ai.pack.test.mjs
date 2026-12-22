@@ -1767,6 +1767,9 @@ test('a root with Vitest and a flat ESLint config gets the test preset copied in
   assert.deepEqual(steps.map((each) => each.map(({ path }) => path)), [['eslint.config.js'], [], ['eslint.config.js'], ['.prettierignore'], [], [], []])
   assert.ok(steps[0][0].todo.includes(`import { testRules } from "./${TEST_RULES}"`) && steps[0][0].todo.includes('...testRules()'), steps[0][0].todo)
   assert.match(steps[2][0].todo, /another file/)
+  // And a CommonJS config that requires the copy is asked for nothing
+  const { 'eslint.config.js': _, ...manifest } = bare
+  assert.deepEqual(handOf({ ...manifest, 'eslint.config.cjs': `const { testRules } = require('./${TEST_RULES}')\nmodule.exports = [...testRules()]\n` }, [], 'web'), [])
   assert.ok(steps[3][0].todo.includes(TEST_RULES))
 })
 
