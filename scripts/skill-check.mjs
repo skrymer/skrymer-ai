@@ -8,9 +8,9 @@ const BODY_LINES_MAX = 500
 
 /**
  * The most characters a SKILL.md body may have. After a compaction Claude Code re-attaches the
- * start of each invoked skill, cut at 20,000 characters with its base-directory line, and the
- * skill gate counts only a skill re-attached whole
- * (https://code.claude.com/docs/en/skills#skill-content-lifecycle).
+ * start of each invoked skill, with its base-directory line and arguments, cut at 20,000 UTF-16
+ * code units in real transcripts (ADR 0057), and the skill gate counts only a skill re-attached
+ * whole. Counted as `.length`, the same unit.
  */
 const BODY_CHARS_MAX = 18000
 
@@ -35,7 +35,7 @@ export function findSkillProblems(files) {
       const body = content.slice(block?.[0].length ?? 0)
       const lines = body ? body.split('\n').length - (body.endsWith('\n') ? 1 : 0) : 0
       if (lines >= BODY_LINES_MAX) problems.push(`${path}: body is ${lines} lines; keep it under ${BODY_LINES_MAX} and move detail to reference files`)
-      if (body.length > BODY_CHARS_MAX) problems.push(`${path}: body is ${body.length} characters; the most is ${BODY_CHARS_MAX}, so a compaction can re-attach it whole; split it into skills of one responsibility each (ADR 0057)`)
+      if (body.length > BODY_CHARS_MAX) problems.push(`${path}: body is ${body.length} characters; the most is ${BODY_CHARS_MAX}, so a compaction can re-attach it whole; split it by responsibility, or move examples and catalogues to reference files (ADR 0057)`)
     }
     if (!/^plugins\/[^/]+\/(skills|reference)\/.+\.md$/.test(path)) continue
     let fence = null
