@@ -14,12 +14,14 @@ repo=$(cd "$(dirname "$0")/../.." && pwd)
 version=$(claude --version | cut -d' ' -f1)
 image=skrymer-ai-evals:$version
 target=(plugins/core)
+evals=plugins/core/evals
 if [[ $# -gt 0 && $1 != -* ]]; then
   if [[ ! -d $repo/plugins/$1/evals ]]; then
     echo "evals: plugins/$1 has no evals/ directory." >&2
     exit 1
   fi
-  target=(/work --eval-dir "plugins/$1/evals")
+  evals=plugins/$1/evals
+  target=(/work --eval-dir "$evals")
   shift
 fi
 # npm passes a second `--` through, and `claude plugin eval` would end its options there, read
@@ -28,6 +30,11 @@ fi
 args=()
 for arg in "$@"; do
   [[ $arg == -- ]] || args+=("$arg")
+  # The container's results folders are empty mounts, so a file written there would be lost with it.
+  if [[ $arg == --output-dir* || $arg == *evals/results* ]]; then
+    echo "evals: $arg: the runner picks the results folder. Write a --report or --json outside evals/results/." >&2
+    exit 1
+  fi
 done
 credentials=${CLAUDE_CONFIG_DIR:-$HOME/.claude}/.credentials.json
 
@@ -38,17 +45,43 @@ fi
 
 docker build --quiet --build-arg CLAUDE_CODE_VERSION="$version" -t "$image" "$repo/scripts/evals" >/dev/null
 
+# Each run's workspace and trace stay on the host, beside the result. `npm test` globs skip a dot
+# folder, so a test an agent wrote in a workspace never runs. Made here, as Docker would make it as root.
+results=$evals/results/$(date -u +%Y-%m-%dT%H-%M-%SZ)
+mkdir -p "$repo/$evals/results"
+mkdir "$repo/$results" "$repo/$results/.runs"
+# A kept run holds a symlink that dangles outside its own container, and the eval refuses a case when
+# one is under the eval dir. So the container sees every results folder empty, and writes this one's
+# result through a mount of its own.
+hidden=()
+for dir in "$repo"/plugins/*/evals/results; do
+  hidden+=(--tmpfs "/work${dir#"$repo"}")
+done
+
+# The eval locks each run's folder, and `claude plugin install` from this checkout copies the plugin
+# whole and stops at a locked one. Its .claude.json names the operator's account, and nothing reads it again.
+unlock() {
+  chmod -R u+rwx "$repo/$results/.runs"
+  rm -f "$repo/$results"/.runs/*/config/.claude.json
+}
+trap unlock EXIT
+
 # As the operator, so results are theirs and the sandbox's nested user namespace never maps
-# root, which needs CAP_SETFCAP.
-exec docker run --rm \
+# root, which needs CAP_SETFCAP. The sandbox stops an agent reading the other runs under /evaltmp, but
+# not at a second path, so /evalresults/.runs is empty too.
+docker run --rm \
   --user "$(id -u):$(id -g)" \
   --security-opt seccomp=unconfined --security-opt apparmor=skrymer-ai-evals --security-opt systempaths=unconfined \
   -v "$repo:/work" \
+  "${hidden[@]}" \
+  -v "$repo/$results:/evalresults" --tmpfs /evalresults/.runs \
+  -v "$repo/$results/.runs:/evaltmp" \
   -v "$credentials:/home/eval/.claude/.credentials.json" \
   "$image" \
   claude plugin eval "${target[@]}" \
     --ablation none --no-publish --trust-plugin --scaffold \
     --allow-tools Write Edit Bash \
     --model claude-sonnet-5-5 --judge-model claude-opus-5-5 \
+    --keep-temp --output-dir /evalresults \
     --threshold 0.8 --max-cost-usd 15 --concurrency 3 \
     "${args[@]}"
