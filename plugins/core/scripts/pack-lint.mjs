@@ -3,7 +3,7 @@
  * Lints a sign-off's resolutions pack before the resolutions pass reads it, so a pack that lost a
  * finding, miscounted, or cites a red that was never recorded goes back before any judging starts.
  *
- *   node pack-lint.mjs <pack.md> [--issue <file>] [--no-log]
+ *   node pack-lint.mjs <pack.md> [--issue <file>] [--final] [--no-log]
  *
  * The pack holds two tables. **Sources**, `| agent | transcript | findings |`, has one row per
  * agent whose findings the pack carries, with its transcript and either the count of findings it
@@ -29,6 +29,14 @@
  * in the issue's text [--issue] gives; any other cell fails, and so does a test the findings file
  * lists that no row's finding names. Paths are relative to where it runs.
  *
+ * Evidence has to prove something, not only exist. A FIXED or MET cell's log ends with the line
+ * red-proof writes for a red alone, `red: <test>`, naming the cell's own test. The Sources hold the
+ * test weakening check, the adversary and the acceptance ledger, which every sign-off runs, and the
+ * judge of each gate the branch's plan selected (sign-off-state.mjs); an agent that found nothing is a source with 0. A
+ * REFACTORED or RESTORED commit is one the branch holds, and a REFACTORED one rewrote no assertion
+ * (assertion-edits.mjs). With `--final`, as the sign-off's close runs it, no claim is open: a CLAIM cell
+ * reads `CLAIM: <the claim> — EX-<issue>.<n>`, a charter verify recorded as a pass everywhere it drove it.
+ *
  * A third table, **Ledger**, `| ledger | id | red |`, holds the acceptance ledger's MET (test) rows
  * (ADR 0049). For each source whose agent is an acceptance ledger (`acceptance-ledger`,
  * `acceptance-ledger-2`), the lint reads the report from its transcript, and every row it marks
@@ -48,14 +56,17 @@
  * `--no-log` lints without logging, as the conformance check does, since the sign-off logged them.
  */
 
+import { spawnSync } from 'node:child_process'
 import { existsSync, readFileSync } from 'node:fs'
 import { resolve } from 'node:path'
 import { parseArgs } from 'node:util'
 import { fileURLToPath } from 'node:url'
+import { assertionEdits } from './assertion-edits.mjs'
 import { ledgerReport, mutationsOf, testRows } from './ledger-report.mjs'
 import { cells } from './markdown-table.mjs'
 import { CLASSES, STEPS } from './finding-classes.mjs'
 import { logEvent } from './events.mjs'
+import { lastPlan } from './sign-off-state.mjs'
 
 export { cells }
 
@@ -68,12 +79,17 @@ const SUPERSEDED = /^LEDGER → (\S+)$/
 const LEDGER = 'acceptance-ledger'
 /** Which run of the acceptance ledger [agent] is: 1 for the first, 2 for `acceptance-ledger-2`, NaN for any other agent. */
 const ledgerRun = (agent) => (agent === LEDGER ? 1 : Number(new RegExp(`^${LEDGER}-(\\d+)$`).exec(agent)?.[1] ?? Number.NaN))
-const RESTORED = /^RESTORED: [0-9a-f]{7,40} — rerun (\S+)$/
+const RESTORED = /^RESTORED: ([0-9a-f]{7,40}) — rerun (\S+)$/
+const CLAIM = /^CLAIM: .+ — EX-(\d+)\.(\d+)$/
 const JUSTIFIED = /^JUSTIFIED: "([^"]+)" — \S/
 const RERUN = /(?:^|\/)test-weakening-\d+\.log$/
 /** The source test-weakening.mjs's findings file is, its re-runs under their labels. */
 const WEAKENING = /^test-weakening(?:-\d+)?$/
 export const DESIGN = 'design-reviewer'
+/** The sources every sign-off's pack holds, whatever gates it selects. */
+const ALWAYS = ['test-weakening', 'adversary', LEDGER]
+/** The judge each gate of the judging message launches, whose source the pack holds when the plan selected the gate. */
+export const GATE_JUDGES = { 'code-review': 'code-reviewer', 'design-review': DESIGN, security: 'security-reviewer', 'check-adrs': 'check-adrs', language: 'language-judge' }
 export const RESOLUTIONS = ['id', 'agent', 'finding', 'remedy', 'resolution', 'class', 'step']
 /** What a resolution cell did with its finding, by the word it starts with. */
 const OUTCOMES = { FIXED: 'fixed', REFACTORED: 'refactored', RESTORED: 'restored', JUSTIFIED: 'justified', CLAIM: 'claim' }
@@ -83,9 +99,9 @@ const TWO_REMEDIES = /;|\s\+\s|\b(?:and|or)\s+(?:also\s+)?(?:add|fix|rename|remo
 export class Stop extends Error {}
 
 function main(args, projectDir) {
-  const { values, positionals } = parseArgs({ args, allowPositionals: true, options: { issue: { type: 'string' }, 'no-log': { type: 'boolean' } } })
+  const { values, positionals } = parseArgs({ args, allowPositionals: true, options: { issue: { type: 'string' }, final: { type: 'boolean' }, 'no-log': { type: 'boolean' } } })
   const [path] = positionals
-  if (!path) throw new Stop('usage: pack-lint.mjs <pack.md> [--issue <file>] [--no-log]')
+  if (!path) throw new Stop('usage: pack-lint.mjs <pack.md> [--issue <file>] [--final] [--no-log]')
   if (values.issue && !existsSync(resolve(projectDir, values.issue))) throw new Stop(`no issue at ${values.issue}.`)
   const flat = (text) => text.replace(/\s+/g, ' ')
   const issue = values.issue && flat(readFileSync(resolve(projectDir, values.issue), 'utf8'))
@@ -96,6 +112,7 @@ function main(args, projectDir) {
   const rows = tableUnder(markdown, 'Resolutions', RESOLUTIONS).map((row) => ({ ...row, class: unquote(row.class), step: unquote(row.step) }))
   const ledgerRows = /^#{1,6}\s+Ledger\s*$/im.test(markdown) ? tableUnder(markdown, 'Ledger', ['ledger', 'id', 'red']) : []
   const exists = (file) => existsSync(resolve(projectDir, file))
+  const provesRed = (log, test) => readFileSync(resolve(projectDir, log), 'utf8').trimEnd().split('\n').at(-1) === `red: ${test.replaceAll('\\|', '|')}`
   const problems = []
   // Each ledger's report, read once: the findings count and the Ledger table both need it.
   const reports = new Map(sources.filter(({ agent, transcript }) => agent.startsWith(LEDGER) && exists(transcript)).map(({ agent, transcript }) => [agent, ledgerReport(resolve(projectDir, transcript), { saved: false })]))
@@ -135,9 +152,13 @@ function main(args, projectDir) {
   for (const [agent, report] of reports) {
     const transcript = sources.find((source) => source.agent === agent).transcript
     const later = sources.map((source) => source.agent).filter((other) => ledgerRun(other) > ledgerRun(agent))
-    problems.push(...ledgerProblems(agent, transcript, report, { ledgerRows, rows, exists, later }))
+    problems.push(...ledgerProblems(agent, transcript, report, { ledgerRows, rows, exists, provesRed, later }))
   }
   const agents = new Set(sources.map(({ agent }) => agent))
+  problems.push(...missingJudges(projectDir, agents))
+  const inRepo = git(projectDir, 'rev-parse', '--git-dir').status === 0
+  /** What is wrong with the [sha] the [form] cell of [id] cites, or null; outside a repo there is nothing to look it up in. */
+  const lostCommit = (id, form, sha) => (!inRepo || onBranch(projectDir, sha) ? null : `${id}: the ${form} cell cites commit ${sha}, which this branch doesn't hold. Cite the commit that holds the change now, as a rebase or a squash gives it a new one.`)
   const seen = new Set()
   for (const { id, agent, finding, remedy, resolution, class: kind, step } of rows) {
     if (seen.has(id)) problems.push(`${id}: two rows share this id.`)
@@ -151,7 +172,9 @@ function main(args, projectDir) {
       const restored = RESTORED.exec(resolution)
       const justified = JUSTIFIED.exec(resolution)
       if (restored) {
-        const [, log] = restored
+        const [, sha, log] = restored
+        const lost = lostCommit(id, 'RESTORED', sha)
+        if (lost) problems.push(lost)
         const rerun = log.replace(/\.log$/, '.tsv')
         if (!exists(log)) problems.push(`${id}: the RESTORED cell cites ${log}, which does not exist.`)
         else if (!RERUN.test(log)) problems.push(`${id}: the RESTORED cell cites ${log}, which is not a labelled re-run, test-weakening-<n>.log.`)
@@ -164,11 +187,21 @@ function main(args, projectDir) {
       const fixed = FIXED.exec(resolution)
       if (!fixed) problems.push(`${id}: a FIXED cell reads "FIXED: <test> — red <log path>", not "${resolution}".`)
       else if (!exists(fixed[2])) problems.push(`${id}: the FIXED cell cites ${fixed[2]}, which does not exist.`)
+      else if (!provesRed(fixed[2], fixed[1])) problems.push(`${id}: the FIXED cell cites ${fixed[2]}, ${NO_RED(fixed[1])}`)
     } else if (/^REFACTORED\b/.test(resolution)) {
       const refactored = REFACTORED.exec(resolution)
       if (!agent.startsWith(DESIGN)) problems.push(`${id}: only a design finding is fixed by a refactor; a ${agent} finding is FIXED with a recorded red.`)
       else if (!refactored) problems.push(`${id}: a REFACTORED cell reads "REFACTORED: <commit> — check <log path>", not "${resolution}".`)
-      else if (!exists(refactored[2])) problems.push(`${id}: the REFACTORED cell cites ${refactored[2]}, which does not exist.`)
+      else {
+        const [, sha, log] = refactored
+        if (!exists(log)) problems.push(`${id}: the REFACTORED cell cites ${log}, which does not exist.`)
+        const lost = lostCommit(id, 'REFACTORED', sha)
+        if (lost) problems.push(lost)
+        else if (inRepo) for (const { file, before, after } of assertionEdits(projectDir, sha)) problems.push(`${id}: the refactor ${sha} rewrites an assertion in ${file}, from ${before} to ${after}. A refactor keeps behaviour, so its tests expect what they did: put the assertion back, or fix the finding red-first and cite it as FIXED. An assertion that belongs to another change goes in a commit of its own.`)
+      }
+    } else if (values.final && /^CLAIM\b/.test(resolution)) {
+      const open = openClaim(projectDir, resolution)
+      if (open) problems.push(`${id}: ${open}`)
     }
   }
   if (!problems.length) {
@@ -191,7 +224,7 @@ function main(args, projectDir) {
  * none of its forms, an id two rows share, a mutation that won't read, is a problem until a later
  * ledger replaces it.
  */
-function ledgerProblems(agent, transcript, report, { ledgerRows, rows, exists, later }) {
+function ledgerProblems(agent, transcript, report, { ledgerRows, rows, exists, provesRed, later }) {
   if (report === null) return [`${agent}: ${transcript} holds no hand-back, so its MET (test) rows can't be held to their reds.`]
   const problems = []
   const { rows: testList, faults } = testRows(report)
@@ -214,6 +247,7 @@ function ledgerProblems(agent, transcript, report, { ledgerRows, rows, exists, l
     const [met, demoted, superseded] = [MET.exec(row.red), DEMOTED.exec(row.red), SUPERSEDED.exec(row.red)]
     if (met && met[1] !== test) problems.push(`${agent} ${id}: the red names "${met[1]}", and the row's test is "${test}".`)
     else if (met && !exists(met[2])) problems.push(`${agent} ${id}: the red cites ${met[2]}, which does not exist.`)
+    else if (met && !provesRed(met[2], test)) problems.push(`${agent} ${id}: the red cites ${met[2]}, ${NO_RED(test)}`)
     else if (demoted && !rows.some((each) => each.id.split('.')[0] === demoted[1] && each.agent === agent)) problems.push(`${agent} ${id}: MISSING → ${demoted[1]} cites no Resolutions row of ${agent}.`)
     else if (superseded && !later.includes(superseded[1])) problems.push(`${agent} ${id}: LEDGER → ${superseded[1]} names no later ledger the Sources list.`)
     else if (!met && !demoted && !superseded) problems.push(`${agent} ${id}: a Ledger cell reads ${cellForms}, not "${row.red}".`)
@@ -223,6 +257,38 @@ function ledgerProblems(agent, transcript, report, { ledgerRows, rows, exists, l
   }
   return problems
 }
+
+/** Why a log that doesn't end with red-proof's line for [test] is no evidence, after the log's name. */
+const NO_RED = (test) => `which doesn't end "red: ${test}", so it records no red of that test: the proof stopped, or was another test's. Prove it with red-proof.mjs, and cite the log it prints.`
+
+/** The judges missing from [agents], the pack's sources: those every sign-off runs, and those the branch's plan selected. A re-run or a stack's own counts as its agent. */
+function missingJudges(projectDir, agents) {
+  const has = (judge) => [...agents].some((agent) => agent === judge || new RegExp(`^${judge}(?:-\\d+$|\\s*\\()`).test(agent))
+  const plan = lastPlan(projectDir)
+  const selected = Object.entries(GATE_JUDGES).filter(([gate]) => plan?.gates?.includes(gate)).map(([gate, judge]) => [judge, `the plan selected ${gate}`])
+  if (plan?.diagrams) selected.push(['diagram-auditor', "the plan names docs for it"])
+  return [...ALWAYS.map((judge) => [judge, 'every sign-off runs it']), ...selected]
+    .filter(([judge]) => !has(judge))
+    .map(([judge, why]) => `${judge}: no source, and ${why}. Launch it if it never ran; one that found nothing is still a source, with 0 findings.`)
+}
+
+/** Why the claim in [resolution] is still open, or null once its charter's every recorded row is a pass. */
+function openClaim(projectDir, resolution) {
+  const cited = CLAIM.exec(resolution)
+  if (!cited) return `the claim is still open: "${resolution}" cites no charter. Once the break-it tester has driven it, the cell reads "CLAIM: <the claim> — EX-<issue>.<n>".`
+  const [, issue, n] = cited
+  const key = `EX-${issue}.${n}`
+  const file = resolve(projectDir, git(projectDir, 'rev-parse', '--git-path', 'skrymer-ai/verify').stdout.trim(), issue, 'results.tsv')
+  const results = existsSync(file) ? readFileSync(file, 'utf8').split('\n').map((line) => line.split('\t')).filter(([row]) => row === key) : []
+  if (!results.length) return `the claim cites charter ${key}, which verify recorded no result for. Have the break-it tester drive it, or fix the finding.`
+  const failed = results.find(([, , status]) => status !== 'pass')
+  return failed ? `the claim cites charter ${key}, recorded as ${failed[2]} at ${failed[1]}, so it doesn't hold. The finding is open again: fix it.` : null
+}
+
+const git = (cwd, ...args) => spawnSync('git', args, { cwd, encoding: 'utf8' })
+
+/** Whether the branch checked out at [projectDir] holds commit [sha]. */
+const onBranch = (projectDir, sha) => git(projectDir, 'merge-base', '--is-ancestor', `${sha}^{commit}`, 'HEAD').status === 0
 
 /** The test names a test-weakening.mjs findings file at [path] lists, one per line. */
 const weakenedTests = (path) => readFileSync(path, 'utf8').split('\n').filter(Boolean).map((line) => line.split('\t')[2] ?? line)

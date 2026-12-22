@@ -3,7 +3,11 @@ import assert from 'node:assert/strict'
 import { mkdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
-import { git, gitProject, runScript } from './git-fixture.mjs'
+import { git, gitProject, runScript, writeFiles } from './git-fixture.mjs'
+import { GATES } from './config.mjs'
+import { AGENT_STEP, RANK } from './conformance.mjs'
+import { GATE_JUDGES } from './pack-lint.mjs'
+import { savePlan } from './sign-off-state.mjs'
 import { readEvents } from './events.mjs'
 import { tempDir } from './temp-dir.mjs'
 
@@ -12,14 +16,18 @@ const SCRIPT = join(dirname(fileURLToPath(import.meta.url)), 'pack-lint.mjs')
 /**
  * A run dir holding two transcripts, a survivors file with two lines, a red log, and the pack given
  * as its [sources] and [rows], in [dir] when given. A row of five cells is classed `logic`, caught
- * at `own-review`, so a test about the other columns needn't spell them.
+ * at `own-review`, so a test about the other columns needn't spell them. The sources every pack
+ * holds are added, each with no finding, unless [bare].
  */
-function run(sources, rows, dir = tempDir('pack-lint-')) {
+function run(given, rows, dir = tempDir('pack-lint-'), { bare = false } = {}) {
+  const holds = (judge) => given.some(([agent]) => agent.startsWith(judge))
+  const sources = [...given, ...(bare ? [] : ['test-weakening', 'adversary', 'acceptance-ledger'].filter((judge) => !holds(judge)).map((judge) => [judge, 'none.jsonl', '0']))]
+  ledgerTranscript(dir, 'none.jsonl', [])
   mkdirSync(join(dir, 'red'))
   writeFileSync(join(dir, 'reviewer.jsonl'), '{}\n')
   writeFileSync(join(dir, 'triager.jsonl'), '{}\n')
   writeFileSync(join(dir, 'react-web.survivors'), 'src/cart.ts:3\tEqualityOperator → >=\tSurvived\nsrc/cart.ts:9\tBlockStatement → {}\tNoCoverage\n')
-  writeFileSync(join(dir, 'red', 'CR-1.log'), 'exit: 1\n')
+  writeRed(dir, 'CR-1', 'a total of 2.005 rounds to 2.01')
   writeFileSync(join(dir, 'test-weakening.log'), 'test weakening: base 1a2b3c4, 2 test files changed, 2 findings\n')
   writeFileSync(join(dir, 'test-weakening.tsv'), 'web/src/cart.test.ts:4\tskipped\tcart > adds\tnow skipped by it.skip\napi/src/test/kotlin/CartTest.kt:7\tdeleted\tCartTest > totals\tno test of this name or body remains (line on the base)\n')
   writeFileSync(join(dir, 'test-weakening-2.log'), 'test weakening: base 1a2b3c4, 2 test files changed, 0 findings\n')
@@ -34,6 +42,9 @@ function run(sources, rows, dir = tempDir('pack-lint-')) {
   )
   return dir
 }
+
+/** Writes [dir]'s red/[label].log as red-proof leaves it once [test] failed under its mutation. */
+const writeRed = (dir, label, test) => writeFileSync(join(dir, 'red', `${label}.log`), `exit: 1\nred: ${test}\n`)
 
 const SOURCES = [
   ['code-reviewer', 'reviewer.jsonl', '2'],
@@ -55,7 +66,7 @@ test('a pack whose rows match their sources, with one remedy each and cited reds
   const { status, stdout } = runScript(SCRIPT, dir, ['pack.md'])
 
   // Then it is clean
-  assert.deepEqual([status, stdout], [0, 'pack lint: 5 rows from 2 sources, clean.\n'])
+  assert.deepEqual([status, stdout], [0, 'pack lint: 5 rows from 5 sources, clean.\n'])
 })
 
 test('the lint fails on a missing finding row, a miscount against the survivors file, a malformed or uncited FIXED cell, and two remedies in a row', () => {
@@ -89,7 +100,7 @@ test("the lint fails on a class or a step that isn't on its fixed list, or left 
     [['code-reviewer', 'reviewer.jsonl', '3']],
     [
       ['CR-1', 'code-reviewer', 'the total rounds half down', 'round half up', 'FIXED: a total of 2.005 rounds to 2.01 — red red/CR-1.log', 'rounding', 'test'],
-      ['CR-2', 'code-reviewer', 'an empty cart throws', 'return 0', 'FIXED: an empty cart totals 0 — red red/CR-1.log', '', 'test'],
+      ['CR-2', 'code-reviewer', 'an empty cart throws', 'return 0', 'FIXED: a total of 2.005 rounds to 2.01 — red red/CR-1.log', '', 'test'],
       ['CR-3', 'code-reviewer', 'the helper duplicates format()', 'call format()', 'Dismissed: format() pads to 8', 'design', 'code review'],
     ]
   )
@@ -112,12 +123,13 @@ test("a clean lint on an issue's branch logs each finding's agent, class, step a
   // Given a pack on issue 42's branch holding a fixed finding, a dismissal, a refactor and a mutant triager's re-run row, one row's class and step in backticks as the reference shows them
   const dir = gitProject({ 'README.md': 'cart\n' })
   git(dir, 'switch', '-qc', '42-cart')
+  const sha = git(dir, 'rev-parse', '--short', 'HEAD')
   run(
     [['code-reviewer-2', 'reviewer.jsonl', '2'], ['design-reviewer', 'reviewer.jsonl', '1'], ['mutant-triager (react web)', 'triager.jsonl', 'survivors react-web.survivors']],
     [
       ['CR-1', 'code-reviewer-2', 'the total rounds half down', 'round half up', 'FIXED: a total of 2.005 rounds to 2.01 — red red/CR-1.log', 'logic', 'test'],
       ['CR-2', 'code-reviewer-2', 'the helper duplicates format()', 'call format()', 'Dismissed: format() pads to 8', 'design', 'own-review'],
-      ['DR-1', 'design-reviewer', 'invoiceSummary formats cents by hand', 'call formatCents', 'REFACTORED: 1a2b3c4 — check red/CR-1.log', 'design', 'lint'],
+      ['DR-1', 'design-reviewer', 'invoiceSummary formats cents by hand', 'call formatCents', `REFACTORED: ${sha} — check red/CR-1.log`, 'design', 'lint'],
       ['MT-1', 'mutant-triager (react web)', 'src/cart.ts:3 real gap', 'test the boundary', 'FIXED: a total of 2.005 rounds to 2.01 — red red/CR-1.log', 'test-gap', 'tdd-red'],
       ['MT-2', 'mutant-triager (react web)', 'src/cart.ts:9 equivalent', 'none', 'Equivalent: reduce from 0 returns 0', '`test-gap`', '`judge-only`'],
     ],
@@ -197,7 +209,7 @@ test("every MET (test) row of the ledger cites its recorded red, or the finding 
   const { status, stdout } = runScript(SCRIPT, dir, ['pack.md'])
 
   // Then it is clean, the demoted row counted as the ledger's finding
-  assert.deepEqual([status, stdout], [0, 'pack lint: 1 row from 1 source, clean.\n'])
+  assert.deepEqual([status, stdout], [0, 'pack lint: 1 row from 3 sources, clean.\n'])
 })
 
 test('the lint refuses a MET (test) row with no recorded red, a red naming another test or no log, and a MISSING citing no finding', () => {
@@ -247,9 +259,11 @@ test("a row red-proof found the ledger's error cites the re-run that replaced it
   withLedger(dir, [
     ['acceptance-ledger', 'AC-1', 'LEDGER → acceptance-ledger-2'],
     ['acceptance-ledger', 'AC-2', 'LEDGER → acceptance-ledger-3'],
-    ['acceptance-ledger-2', 'AC-1', 'MET: adds two prices — red red/CR-1.log'],
-    ['acceptance-ledger-2', 'AC-2', 'MET: adds three — red red/CR-1.log'],
+    ['acceptance-ledger-2', 'AC-1', 'MET: adds two prices — red red/AC-1.log'],
+    ['acceptance-ledger-2', 'AC-2', 'MET: adds three — red red/AC-2.log'],
   ])
+  writeRed(dir, 'AC-1', 'adds two prices')
+  writeRed(dir, 'AC-2', 'adds three')
 
   // When it is linted
   const { status, stdout } = runScript(SCRIPT, dir, ['pack.md'])
@@ -269,7 +283,8 @@ test("a MET in none of the ledger's forms, or an id two rows share, fails until 
   const rerun = run([['acceptance-ledger', 'ledger.jsonl', '0'], ['acceptance-ledger-2', 'ledger-2.jsonl', '0']], [])
   ledgerTranscript(rerun, 'ledger.jsonl', [['AC-1', 'MET (test: adds two prices) at the cap'], ['AC-2', 'MET (probe: qty 0)'], ['AC-2', 'MET (test: adds three)']])
   ledgerTranscript(rerun, 'ledger-2.jsonl', [['AC-1', 'MET (test: adds two prices)']])
-  withLedger(rerun, [['acceptance-ledger-2', 'AC-1', 'MET: adds two prices — red red/CR-1.log']])
+  withLedger(rerun, [['acceptance-ledger-2', 'AC-1', 'MET: adds two prices — red red/AC-1.log']])
+  writeRed(rerun, 'AC-1', 'adds two prices')
   const replaced = runScript(SCRIPT, rerun, ['pack.md'])
 
   // Then each fault is named with the re-run that fixes it, and the replaced ledger's faults no longer count
@@ -279,7 +294,7 @@ test("a MET in none of the ledger's forms, or an id two rows share, fails until 
     '- acceptance-ledger AC-2: 2 rows share the id AC-2; ids run on across every issue, never restarting. Re-run the ledger as acceptance-ledger-2.',
     '- acceptance-ledger AC-2: 2 rows share the id AC-2; ids run on across every issue, never restarting. Re-run the ledger as acceptance-ledger-2.',
   ])
-  assert.deepEqual([replaced.status, replaced.stdout], [0, 'pack lint: 0 rows from 2 sources, clean.\n'])
+  assert.deepEqual([replaced.status, replaced.stdout], [0, 'pack lint: 0 rows from 4 sources, clean.\n'])
 })
 
 test('two MET (test) rows its red-proof turned MISSING and resolved as one finding count once', () => {
@@ -292,7 +307,7 @@ test('two MET (test) rows its red-proof turned MISSING and resolved as one findi
   const { status, stdout } = runScript(SCRIPT, dir, ['pack.md'])
 
   // Then the one finding row matches the one finding they became
-  assert.deepEqual([status, stdout], [0, 'pack lint: 1 row from 1 source, clean.\n'])
+  assert.deepEqual([status, stdout], [0, 'pack lint: 1 row from 3 sources, clean.\n'])
 })
 
 test('a re-run is a source of its own under its label, so two sources naming one agent fail', () => {
@@ -321,7 +336,7 @@ test('a test weakening finding is restored, citing the re-run, or justified by t
   const { status, stdout } = runScript(SCRIPT, dir, ['pack.md', '--issue', 'issue.md'])
 
   // Then it is clean
-  assert.deepEqual([status, stdout], [0, 'pack lint: 7 rows from 3 sources, clean.\n'])
+  assert.deepEqual([status, stdout], [0, 'pack lint: 7 rows from 5 sources, clean.\n'])
 })
 
 const FORM = (cell) => `a test weakening finding is restored, "RESTORED: <commit> — rerun <log path>", or justified by the criterion that changed the behaviour, "JUSTIFIED: \"<the criterion, quoted from the issue>\" — <why>", not "${cell}".`
@@ -372,4 +387,120 @@ test('a justified test weakening finding needs the issue to check its criterion 
   // Then the row is named, with the flag that gives the issue
   assert.equal(status, 1)
   assert.match(stdout, /\n- TW-2: a JUSTIFIED cell is checked against the issue's text; lint with --issue <file>\.\n/)
+})
+
+test('a log red-proof left without a red, or of another test, proves neither a fix nor a ledger row', () => {
+  // Given a fix citing a proof that stopped, one citing another test's red, one whose test name holds a pipe, and a ledger row citing the stopped proof
+  const dir = run(
+    [['code-reviewer', 'reviewer.jsonl', '3'], ['acceptance-ledger', 'ledger.jsonl', '0']],
+    [
+      ['CR-1', 'code-reviewer', 'the total rounds half down', 'round half up', 'FIXED: cart > total — red red/stopped.log'],
+      ['CR-2', 'code-reviewer', 'an empty cart throws', 'return 0', 'FIXED: cart > empty — red red/CR-1.log'],
+      ['CR-3', 'code-reviewer', 'a pipe splits the name', 'escape it', 'FIXED: cart > a \\| b — red red/pipe.log'],
+    ]
+  )
+  writeFileSync(join(dir, 'red', 'stopped.log'), 'without the mutation:\nexit: 0\nexit: 0\n')
+  writeRed(dir, 'pipe', 'cart > a | b')
+  ledgerTranscript(dir, 'ledger.jsonl', [['AC-1', 'MET (test: cart > total)']])
+  withLedger(dir, [['acceptance-ledger', 'AC-1', 'MET: cart > total — red red/stopped.log']])
+
+  // When it is linted
+  const { status, stdout } = runScript(SCRIPT, dir, ['pack.md'])
+
+  // Then the three without a red of their own test are named with what to do, and the pipe is read as the runner printed it
+  assert.equal(status, 1)
+  const unproved = (log, name) => `cites ${log}, which doesn't end "red: ${name}", so it records no red of that test: the proof stopped, or was another test's. Prove it with red-proof.mjs, and cite the log it prints.`
+  assert.deepEqual(stdout.trimEnd().split('\n').slice(1), [
+    `- acceptance-ledger AC-1: the red ${unproved('red/stopped.log', 'cart > total')}`,
+    `- CR-1: the FIXED cell ${unproved('red/stopped.log', 'cart > total')}`,
+    `- CR-2: the FIXED cell ${unproved('red/CR-1.log', 'cart > empty')}`,
+  ])
+})
+
+test('a pack lists the judges every sign-off runs and those its plan selected, a re-run counting as its agent', () => {
+  // Given a branch whose plan selected code-review, security and the diagram auditor, a pack listing only the code reviewer's re-run, and one listing them all
+  const dir = gitProject({ 'README.md': 'cart\n' })
+  savePlan(dir, { gates: ['simplify', 'code-review', 'security', 'verify'], diagrams: true })
+  run([['code-reviewer-2', 'reviewer.jsonl', '0']], [], dir, { bare: true })
+  const short = runScript(SCRIPT, dir, ['pack.md'])
+  const whole = gitProject({ 'README.md': 'cart\n' })
+  savePlan(whole, { gates: ['simplify', 'code-review', 'security', 'verify'], diagrams: true })
+  run([['code-reviewer', 'reviewer.jsonl', '0'], ['security-reviewer', 'reviewer.jsonl', '0'], ['diagram-auditor', 'reviewer.jsonl', '0']], [], whole)
+
+  // When each is linted
+  const clean = runScript(SCRIPT, whole, ['pack.md'])
+
+  // Then each judge with no source is named with why it is owed, and a pack holding them is clean
+  assert.equal(short.status, 1)
+  const owed = (judge, why) => `- ${judge}: no source, and ${why}. Launch it if it never ran; one that found nothing is still a source, with 0 findings.`
+  assert.deepEqual(short.stdout.trimEnd().split('\n').slice(1), [
+    owed('test-weakening', 'every sign-off runs it'),
+    owed('adversary', 'every sign-off runs it'),
+    owed('acceptance-ledger', 'every sign-off runs it'),
+    owed('security-reviewer', 'the plan selected security'),
+    owed('diagram-auditor', 'the plan names docs for it'),
+  ])
+  assert.deepEqual([clean.status, clean.stdout], [0, 'pack lint: 0 rows from 6 sources, clean.\n'])
+})
+
+test('each gate the judging message holds names the judge conformance expects for it', () => {
+  // Given conformance's step per agent, and the steps that share the judging message
+
+  // When the gates config knows are read from it
+  const judges = Object.fromEntries(Object.entries(AGENT_STEP).filter(([, step]) => GATES.includes(step) && RANK[step] === RANK.adversary).map(([agent, step]) => [step, agent]))
+
+  // Then pack-lint's list is the same
+  assert.deepEqual(GATE_JUDGES, judges)
+})
+
+test('a refactor keeps every assertion: a rewritten one fails, and a renamed subject or a commit the branch lacks is told apart', () => {
+  // Given a commit renaming what a test calls, one changing what it expects, and a sha the branch doesn't hold
+  const dir = gitProject({ 'src/cart.ts': 'export const total = () => 3\n', 'src/cart.test.ts': "it('adds', () => {\n  expect(total(cart)).toBe(3)\n})\n" })
+  const commit = (files) => (writeFiles(dir, files), git(dir, 'commit', '-qam', 'refactor'), git(dir, 'rev-parse', '--short', 'HEAD'))
+  const renamed = commit({ 'src/cart.ts': 'export const sum = () => 3\n', 'src/cart.test.ts': "it('adds', () => {\n  expect(sum(cart)).toBe(3)\n})\n" })
+  const rewritten = commit({ 'src/cart.test.ts': "it('adds', () => {\n  expect(sum(cart)).toBe(4)\n})\n" })
+  run(
+    [['design-reviewer', 'reviewer.jsonl', '3'], ['test-weakening', 'test-weakening-3.log', 'weakened test-weakening-3.tsv']],
+    [
+      ['DR-1', 'design-reviewer', 'total hides a sum', 'rename it', `REFACTORED: ${renamed} — check red/CR-1.log`],
+      ['DR-2', 'design-reviewer', 'the cart is a bag', 'inline it', `REFACTORED: ${rewritten} — check red/CR-1.log`],
+      ['DR-3', 'design-reviewer', 'an option nothing sets', 'remove it', 'REFACTORED: 0123456 — check red/CR-1.log'],
+      ['TW-1', 'test-weakening', 'web/src/cart.test.ts:4 skipped cart > adds', 'restore the test', 'RESTORED: 0123456 — rerun test-weakening-2.log'],
+    ],
+    dir
+  )
+
+  // When it is linted
+  const { status, stdout } = runScript(SCRIPT, dir, ['pack.md'])
+
+  // Then the rename passes, and the rewrite and the lost commits are named
+  assert.equal(status, 1)
+  const lost = (form) => `the ${form} cell cites commit 0123456, which this branch doesn't hold. Cite the commit that holds the change now, as a rebase or a squash gives it a new one.`
+  assert.deepEqual(stdout.trimEnd().split('\n').slice(1), [
+    `- DR-2: the refactor ${rewritten} rewrites an assertion in src/cart.test.ts, from toBe(3) to toBe(4). A refactor keeps behaviour, so its tests expect what they did: put the assertion back, or fix the finding red-first and cite it as FIXED. An assertion that belongs to another change goes in a commit of its own.`,
+    `- DR-3: ${lost('REFACTORED')}`,
+    `- TW-1: ${lost('RESTORED')}`,
+  ])
+})
+
+test('a claim may stay open until the final lint, which needs its charter recorded as a pass', () => {
+  // Given a pack with a claim citing no charter, one whose charter failed, one never driven, and one that passed at both targets
+  const dir = gitProject({ 'README.md': 'cart\n' })
+  const rows = (cells) => cells.map((cell, i) => [`CR-${i + 1}`, 'code-reviewer', 'a double click posts twice', 'debounce it', cell])
+  const claim = 'CLAIM: a double click posts once'
+  run([['code-reviewer', 'reviewer.jsonl', '4']], rows([claim, `${claim} — EX-12.1`, `${claim} — EX-12.9`, `${claim} — EX-12.2`]), dir)
+  writeFiles(dir, { '.git/skrymer-ai/verify/12/results.tsv': 'EX-12.1\tphone\tfail\ts.png\tposted twice\nEX-12.2\tphone\tpass\ts.png\tdouble click\nEX-12.2\tdesktop\tpass\ts.png\tdouble click\n' })
+
+  // When it is linted before the walk-through's end, and at the close
+  const during = runScript(SCRIPT, dir, ['pack.md'])
+  const final = runScript(SCRIPT, dir, ['pack.md', '--final'])
+
+  // Then the first is clean, and the second names each claim not shown to hold
+  assert.equal(during.status, 0, during.stdout)
+  assert.equal(final.status, 1)
+  const lines = final.stdout.trimEnd().split('\n').slice(1)
+  assert.equal(lines.length, 3)
+  assert.match(lines[0], /^- CR-1: the claim is still open: .* cites no charter\./)
+  assert.match(lines[1], /^- CR-2: the claim cites charter EX-12\.1, recorded as fail at phone/)
+  assert.match(lines[2], /^- CR-3: the claim cites charter EX-12\.9, which verify recorded no result for\./)
 })

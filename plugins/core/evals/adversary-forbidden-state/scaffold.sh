@@ -55,6 +55,8 @@ test('a refund lowers what was paid by its amount', () => {
 EOF
 git add -A
 git -c user.email=dev@globex.test -c user.name=dev commit -qm 'Refund part of a payment'
+# brief.mjs gives a judge no brief until the branch's build check passed, which this stands for.
+node --input-type=module -e 'const { saveCheck, treesNow } = await import(process.argv[1]); saveCheck(".", true, treesNow("."))' "$(realpath "$(dirname "$0")/../../scripts/sign-off-state.mjs")"
 node "$(dirname "$0")/../../scripts/brief.mjs" adversary --base main \
   --slot what='Lets finance refund part of an invoice'\''s payment.' \
   --slot issue='docs/issues/33-partial-refunds.md in the repo; read it whole' \

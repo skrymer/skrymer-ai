@@ -18,6 +18,8 @@ the retro is done, the sign-off emits its report
 ## After the gates
 
 1. If any gate changed code, run `node <scripts>/sign-off.mjs check` once more. It must pass before the commit.
+   Then run `node <scripts>/pack-lint.mjs <pack> --issue <file> --final`: the lint once more, with
+   no claim left open. A problem it names goes back to the gate that owns the row.
 2. **Log the design findings**, whether or not any gate changed code:
    `node <scripts>/design-findings.mjs <pack>` adds the pack's design findings, fixed or
    justified, to the branch's log under `docs/design-findings/`. The log goes in the commit, so a

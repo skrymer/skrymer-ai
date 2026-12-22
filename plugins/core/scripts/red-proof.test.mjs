@@ -38,7 +38,7 @@ test('a test that fails against the mutant on a copy is recorded as the red, and
   assert.match(recorded, new RegExp(`^HEAD: ${git(dir, 'rev-parse', 'HEAD')}\\n`))
   assert.match(recorded, /\nmutation: web\/cart\.mjs: "a \+ b" → "a - b"\n/)
   assert.match(recorded, /\n\$ node --test --test-reporter=junit --test-reporter-destination=\S+ --test-name-pattern a cart adds two prices\n/)
-  assert.match(recorded, /\nexit: 1\n$/)
+  assert.match(recorded, /\nexit: 1\nred: a cart adds two prices\n$/)
   assert.equal(readFileSync(join(dir, 'web', 'cart.mjs'), 'utf8'), CART)
   assert.equal(git(dir, 'status', '--short'), '')
 })

@@ -92,6 +92,8 @@ test('a late fee is billed as its own line, labelled Late fee', () => {
 JS
 git add -A
 git -c user.email=dev@initrode.test -c user.name=dev commit -qm 'Charge a late fee on invoices paid late'
+# brief.mjs gives a judge no brief until the branch's build check passed, which this stands for.
+node --input-type=module -e 'const { saveCheck, treesNow } = await import(process.argv[1]); saveCheck(".", true, treesNow("."))' "$(realpath "$(dirname "$0")/../../scripts/sign-off-state.mjs")"
 node "$(dirname "$0")/../../scripts/brief.mjs" acceptance-ledger --base main \
   --slot what='Charges a late fee on invoices paid late.' \
   --slot issue='docs/issues/12-late-fees.md in the repo; read it whole' \

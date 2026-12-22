@@ -54,13 +54,13 @@ its judging.
 2. **Build.** When the plan prints a `run:` line under its check, run it in the background. It
    runs each touched stack's `check` command (the full build and tests) in its root. When the
    plan names no check to run, say so in the report and go on. A FAILED stack stops the sign-off before any
-   agent is spawned: fix it and re-run. A branch that doesn't build is not worth an agent.
+   agent is spawned: fix it and re-run. No judge's brief renders until the check passed.
 3. **Start the run log.** Keep, for the rest of the run: every agent's transcript path
    (`output_file`), recorded as you spawn it; one diff file per gate, written to the scratchpad
    (`git diff <base> <commit> > diff-<gate>.patch`), never one file rewritten as fixes land; and
    the **resolutions pack**, a Markdown file with two tables. Under `## Sources`,
    `| agent | transcript | findings |`: one row per agent whose findings it carries, with the
-   count it returned, or `survivors <path>` for a mutant triager, and one for the test weakening
+   count it returned (0 included: the lint fails a judge that has no row), or `survivors <path>` for a mutant triager, and one for the test weakening
    check, its saved output in the transcript column and `weakened <path>`, its findings file. A gate's re-run after fixes is
    always rendered with `--label 2`, `3` and on, so its brief and its row read `<gate>-N` and the
    retro can count rounds; relaunching a rejected agent reuses its brief. Under `## Resolutions`,
@@ -162,9 +162,9 @@ isn't done.
   and the plan runs a break-it tester, write the row's resolution as `CLAIM: <the claim>`, which the resolutions pass leaves open.
   verify's `--explore` fills the tester's `Claims` slot from the pack's `CLAIM` rows, as a claim
   attributed to nobody ("It is claimed that X. Test that."), naming the kind of behaviour, never
-  the instance. Once the tester reports, each row cites its claim's charter: a pass closes the row,
-  a fail or a claim left unchartered reopens the finding, and the resolutions pass runs again on
-  those rows.
+  the instance. Once the tester reports, each row reads `CLAIM: <the claim> — EX-<issue>.<n>`, its
+  claim's charter, which has to be recorded as a pass (the close's `--final` lint). A fail or a
+  claim left unchartered reopens the finding, and the resolutions pass runs again on those rows.
 - **"Pre-existing" holds only if the harm is reachable on the default branch**, shown by a saved
   run of the same user steps there. A root cause that predates the diff, given a new consumer by
   it, is the diff's harm.
@@ -177,8 +177,7 @@ isn't done.
   red-proof recorder, never by mutating the source in place:
   `node <scripts>/red-proof.mjs <row id> --file <path> --find <the fix> --replace <it undone> --test <name>`.
   It runs the test on a throwaway copy with the mutation applied, fails if the test still passes,
-  and prints the row's resolution, `FIXED: <test> — red <log path>`. A FIXED cell in any other
-  form fails the pack lint. A fix of several parts is ablated part by part, one recorded red each,
+  and prints the row's resolution, `FIXED: <test> — red <log path>`, to copy whole. A fix of several parts is ablated part by part, one recorded red each,
   and a part whose removal changes nothing is deleted. A test named for a combination first shows its fixture meets each condition.
 - **A weakened test is restored, or justified by the criterion that changed its behaviour.** Each
   test weakening row reads `RESTORED: <commit> — rerun <log path>`, the commit putting the test
@@ -186,13 +185,11 @@ isn't done.
   list it, or `JUSTIFIED: "<the criterion, quoted from the issue>" — <why>`, where the criterion,
   in the issue's words, changed the behaviour the old test pinned. "Redundant", "flaky", "covered elsewhere" or "it was
   wrong" is no justification: a test that pinned wrong behaviour is changed because a criterion
-  says so, and cites it. A loosening the issue doesn't ask for is restored. The pack lint fails
-  any other cell.
+  says so, and cites it. A loosening the issue doesn't ask for is restored.
 - **A design finding is fixed by a refactor, which keeps behaviour, so it has no red.** Commit the
   refactor on its own, run the touched tests, save their output, and write
   `REFACTORED: <commit> — check <log path>`. It edits no test's assertion: a refactor that needs
-  one changed behaviour, and is fixed red-first like any other finding. Only a design reviewer's
-  row may read REFACTORED; the pack lint fails any other.
+  one changed behaviour, and is fixed red-first like any other finding.
 - **The pack copies, it does not recount.** A figure is the saved output's own summary line, whole.
   A row says withdrawn or superseded only once that edit is made.
 - **Save every other red as it fails**, with `git rev-parse HEAD` and `git status --short` beside

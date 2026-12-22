@@ -24,7 +24,8 @@
  * goes to a log in the repo's git dir, under `skrymer-ai/sign-off/`. The commands run with
  * `SKRYMER_AI_SIGN_OFF=1`, so a pack's check can hold the sign-off to what must be committed.
  * The plan logs its gates, and the check each command's exit and duration, to the issue's
- * workflow event log (events.mjs).
+ * workflow event log (events.mjs). Both also leave what they found, the check with the code it ran
+ * on, for brief.mjs and pack-lint.mjs to hold the sign-off to (sign-off-state.mjs).
  */
 
 import { spawnSync } from 'node:child_process'
@@ -34,6 +35,7 @@ import { fileURLToPath } from 'node:url'
 import { changedOnBranch } from './branch.mjs'
 import { FIXED_WITH_ENGINE, GATES, ignores, loadConfig } from './config.mjs'
 import { logEvent } from './events.mjs'
+import { DOC, saveCheck, savePlan, treesNow } from './sign-off-state.mjs'
 
 const SCRIPT = fileURLToPath(import.meta.url)
 const PLUGIN_ROOT = join(dirname(SCRIPT), '..')
@@ -55,14 +57,14 @@ async function main([command], projectDir) {
   if (prototypes.length) throw new Stop(`the branch still holds prototype code: ${prototypes.join(', ')}. Delete it, or rewrite what it settled under TDD, before signing off.`)
   if (command === undefined) {
     logEvent('sign-off-plan', { gates: config.signOff.gates }, { by: 'sign-off', cwd: projectDir })
+    savePlan(projectDir, { gates: config.signOff.gates, diagrams: config.signOff.diagrams.length > 0 })
+    // With nothing to build there is no check to run, so the plan stands for its pass.
+    if (!config.check.some(branch.touches)) saveCheck(projectDir, true, treesNow(projectDir))
     return plan(config, branch)
   }
   if (command === 'check') return check(config.check, branch, projectDir)
   throw new Stop(`unknown command "${command}". Usage: sign-off.mjs [check]`)
 }
-
-/** A file that is read, not built: Markdown, the docs folder, and the workflow's own `.claude/`. */
-const DOC = /(?:^|\/)(?:docs|\.claude)\/|\.md$/
 
 /**
  * The branch as `changedOnBranch` measures it, plus whether it touched a stack root, or a file its
@@ -113,13 +115,17 @@ function plan({ signOff, mutation, verify, check: stacks }, { base, changed, tou
 
 function check(stacks, { top, git, touches }, projectDir) {
   const touched = stacks.filter(touches)
+  // Read before the commands run, so an edit made while they do is no part of what they checked.
+  const trees = treesNow(projectDir)
   if (!touched.length) {
+    saveCheck(projectDir, true, trees)
     process.stdout.write('no touched stack has a check command, so there is nothing to build.\n')
     return
   }
   const out = resolve(top, git('rev-parse', '--git-path', 'skrymer-ai/sign-off'))
   mkdirSync(out, { recursive: true })
   const failed = touched.filter((stack) => !build(stack, out, git, projectDir))
+  saveCheck(projectDir, !failed.length, trees)
   if (failed.length) throw new Stop(`the build fails for ${failed.map(label).join(', ')}. Fix it before the sign-off spawns any agent.`)
 }
 

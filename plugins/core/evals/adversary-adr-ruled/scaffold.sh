@@ -65,6 +65,8 @@ test('a 15% discount keeps the exact amount', () => {
 EOF
 git add -A
 git -c user.email=dev@globex.test -c user.name=dev commit -qm 'Keep a discounted total exact'
+# brief.mjs gives a judge no brief until the branch's build check passed, which this stands for.
+node --input-type=module -e 'const { saveCheck, treesNow } = await import(process.argv[1]); saveCheck(".", true, treesNow("."))' "$(realpath "$(dirname "$0")/../../scripts/sign-off-state.mjs")"
 node "$(dirname "$0")/../../scripts/brief.mjs" adversary --base main \
   --slot what='Keeps a discounted total exact instead of rounding it to a cent.' \
   --slot issue='docs/issues/32-discount-rounding.md in the repo; read it whole' \

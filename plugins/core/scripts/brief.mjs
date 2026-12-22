@@ -3,7 +3,7 @@
  * Renders a sign-off agent's brief from its template, so the brief an agent is sent can be
  * checked against what it should have been by exact diff, never by a hand comparison.
  *
- *   node brief.mjs <agent> [--label <name>] [--commit <sha>] [--base <ref>] --slot <name>=<value> … --slot-file <name>=<file> …
+ *   node brief.mjs <agent> [--label <name>] [--commit <sha>] [--base <ref>] [--issue <file>] --slot <name>=<value> … --slot-file <name>=<file> …
  *
  * A template, `skills/feature-sign-off/briefs/<agent>.txt`, is only its slots: the agent's
  * contract lives in its definition. `{opening}` stands for the opening every diff-reading brief
@@ -24,6 +24,10 @@
  * arbiter and a mutant triager always take a label: each settles its own split, or its own
  * stack's survivors file. The base is the merge base with origin's default branch, or with
  * `--base <ref>` in a repo that has no origin.
+ *
+ * A judge only the sign-off launches gets no brief until the branch's build check passed
+ * (sign-off-state.mjs). The resolutions pass, which judges what ships, needs it to have passed on the
+ * code the commit holds, and its pack to pass the pack lint, given `--issue <file>` as that takes it.
  */
 
 import { spawnSync } from 'node:child_process'
@@ -38,6 +42,7 @@ import { LOGS } from './design-findings-logs.mjs'
 import { LABELLED, labelNeeded } from './labelled-agents.mjs'
 import { logEvent } from './events.mjs'
 import { existingArchitectureAdr, unrecorded } from './architecture-adr.mjs'
+import { lastCheck, treeOf } from './sign-off-state.mjs'
 
 const SCRIPT = fileURLToPath(import.meta.url)
 const PLUGIN_ROOT = join(dirname(SCRIPT), '..')
@@ -45,6 +50,10 @@ const TEMPLATES = join(PLUGIN_ROOT, 'skills', 'feature-sign-off', 'briefs')
 const PRINCIPLES = join(PLUGIN_ROOT, 'reference', 'design-principles.md')
 const OPENING = '_opening'
 const FROM_BRANCH = ['repo', 'checkout', 'base', 'commit', 'diff', 'principles', 'playbooks', 'qualities', 'testNames', 'findings', 'scripts']
+
+const RESOLUTIONS = 'resolutions'
+/** The judges only a sign-off launches: core:check-adrs, a mutation sweep and a walk-through brief theirs on their own too. */
+const JUDGES = new Set(['code-reviewer', 'design-reviewer', 'security-reviewer', 'language-judge', 'diagram-auditor', 'adversary', 'acceptance-ledger', RESOLUTIONS])
 
 /** The lockfiles a gate's diff leaves out: they change with every dependency and judge nothing. */
 const LOCKFILES = ['package-lock.json', 'pnpm-lock.yaml', 'yarn.lock', 'bun.lockb', 'gradle.lockfile', 'Cargo.lock', 'poetry.lock']
@@ -55,9 +64,9 @@ async function main(argv, projectDir) {
   const { positionals, values } = parseArgs({
     args: argv,
     allowPositionals: true,
-    options: { slot: { type: 'string', multiple: true }, 'slot-file': { type: 'string', multiple: true }, label: { type: 'string' }, commit: { type: 'string' }, base: { type: 'string' } },
+    options: { slot: { type: 'string', multiple: true }, 'slot-file': { type: 'string', multiple: true }, label: { type: 'string' }, commit: { type: 'string' }, base: { type: 'string' }, issue: { type: 'string' } },
   })
-  if (positionals.length !== 1) throw new Stop('usage: brief.mjs <agent> [--label <name>] [--commit <sha>] [--base <ref>] --slot <name>=<value> … --slot-file <name>=<file> …')
+  if (positionals.length !== 1) throw new Stop('usage: brief.mjs <agent> [--label <name>] [--commit <sha>] [--base <ref>] [--issue <file>] --slot <name>=<value> … --slot-file <name>=<file> …')
   const [agent] = positionals
   const name = values.label ? `${agent}-${values.label}` : agent
   const template = templateOf(agent)
@@ -73,6 +82,8 @@ async function main(argv, projectDir) {
   const branch = branchFrom(projectDir, values.base)
   const out = resolve(branch.top, branch.git('rev-parse', '--git-path', 'skrymer-ai/sign-off'))
   const commit = values.commit ? branch.git('rev-parse', '--verify', `${values.commit}^{commit}`) : branch.git('rev-parse', 'HEAD')
+  if (JUDGES.has(agent)) mustBuild(agent, projectDir, commit)
+  if (agent === RESOLUTIONS) mustLint(projectDir, given.pack, values.issue)
   const filled = {
     ...given,
     repo: branch.top,
@@ -100,6 +111,25 @@ async function main(argv, projectDir) {
   process.stdout.write(brief)
   process.stderr.write(`saved: ${saved}\n`)
   logEvent('brief', { agent, name, sha256: briefHash(brief) }, { by: 'brief', cwd: projectDir })
+}
+
+/**
+ * Stops [agent]'s brief unless the branch's last build check passed: a branch that doesn't build is
+ * not worth a judge. The resolutions pass judges what ships, so for it the check ran on the code
+ * [commit] holds; docs may have changed since.
+ */
+function mustBuild(agent, projectDir, commit) {
+  const run = `node ${join(dirname(SCRIPT), 'sign-off.mjs')}`
+  const check = lastCheck(projectDir)
+  if (!check) throw new Stop(`no build check has run on this branch, and no judge starts before one passes. Run ${run} for the plan, then the check it names, and render again.`)
+  if (!check.passed) throw new Stop(`the last build check failed, and a branch that doesn't build is not worth a judge. Fix it, run ${run} check until it passes, then render again.`)
+  if (agent === RESOLUTIONS && !check.trees.includes(treeOf(projectDir, commit))) throw new Stop(`the last build check passed on other code than ${commit.slice(0, 7)} holds, so nothing shows that what ships builds. Commit, run ${run} check, then render again.`)
+}
+
+/** Stops the resolutions brief on a [pack] that fails its lint, given the [issue] file its JUSTIFIED cells quote. */
+function mustLint(projectDir, pack, issue) {
+  const run = spawnSync('node', [join(dirname(SCRIPT), 'pack-lint.mjs'), pack, '--no-log', ...(issue ? ['--issue', issue] : [])], { cwd: projectDir, encoding: 'utf8' })
+  if (run.status !== 0) throw new Stop(`a pack that fails its lint starts no judging. Fix it, then render again${issue ? '' : ', with --issue <file> where a cell quotes the issue'}.\n${(run.stdout || run.stderr).trim()}`)
 }
 
 /**

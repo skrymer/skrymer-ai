@@ -103,21 +103,19 @@ never retyped or added to
    `test-weakening-2`, so a fix that weakened a test is caught too. A finding the pack already
    justified carries the same cell again. Then **lint the pack** before anything reads it:
    `node <scripts>/pack-lint.mjs <pack> --issue <file>`, the file holding the issue's text (the
-   local issue file, or `gh issue view <n> --comments` saved to the scratchpad). It fails on an agent's finding with no row, a mutant
-   triager's rows that don't match its survivors file's line count, a missing transcript, a row
-   with two remedies or none, a FIXED cell that doesn't cite a recorded red, a REFACTORED cell
-   on a finding that isn't a design reviewer's, a test weakening row in another form than its
-   two (fix-or-justify's), restored citing no labelled re-run that drops the test, or justified by words the
-   issue doesn't state, a class or step off its list, and a ledger's MET (test) row with no recorded red under Ledger. Fix the
-   pack and lint it again; a failing pack
-   starts no judging. Then **check every judging agent's transcript**:
+   local issue file, or `gh issue view <n> --comments` saved to the scratchpad). It checks the
+   pack's bookkeeping and that each cell's evidence exists and proves what the cell says, and
+   names each problem with what to do. Fix the pack, never the evidence, and lint it again.
+   Then **check every judging agent's transcript**:
    `node <scripts>/transcript.mjs check <transcript> <agent> [--label <name>]`. It rejects a missing
    transcript, a fork, an agent not launched as its core definition, one that never handed back,
    and a brief that differs from the one rendered for it, showing the diff. Re-run each rejected
    agent, rendered and launched as its definition, and act on what it returns before going on.
    Then save each agent's report (`node <scripts>/transcript.mjs <transcript> > <scratch>/report-<agent>[-<label>].txt`)
    and spawn the **resolutions** agent (`core:resolutions`) with the pack, the commit as it
-   ships, every report, and the saved output of every run the pack cites.
+   ships, every report, and the saved output of every run the pack cites. Its brief renders only
+   on a pack that lints clean, so pass `brief.mjs` the same `--issue <file>`, and only when the
+   check passed on the code of that commit.
    It judges each fix and each dismissal against the transcripts, checks the pack is faithful, and
    checks the mandatory agents ran. A rejected row goes back to the gate that owns it, and that
    gate's re-run closes it. It is not a second code review: it hunts nothing.
