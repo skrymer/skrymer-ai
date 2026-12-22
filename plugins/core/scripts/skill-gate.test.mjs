@@ -424,6 +424,28 @@ test('a single-module project can name its own directory as the root, with or wi
   for (const { stdout } of results) assert.equal(JSON.parse(stdout).hookSpecificOutput.permissionDecision, 'deny')
 })
 
+test("a desktop app's backend guards are denied until the desktop local API skill is loaded beside the backend playbook", () => {
+  // Given a desktop app's project, its backend beside the shell, with the backend playbook loaded
+  const project = fixtureProject(
+    `
+import { defineConfig } from 'skrymer-ai'
+
+export default defineConfig({
+  stacks: { 'kotlin-spring': { roots: ['backend'] }, desktop: { roots: ['desktop'] } },
+})
+`,
+    ['backend', 'desktop']
+  )
+
+  // When the backend's local API filter is written
+  const { stdout } = runHook(project, 'backend/src/main/kotlin/com/acme/desk/localapi/LocalRequestFilter.kt', transcript(skillCall('kotlin-spring:backend-dev')))
+
+  // Then the write is refused, naming the desktop pack's local API skill
+  const out = JSON.parse(stdout).hookSpecificOutput
+  assert.equal(out.permissionDecision, 'deny')
+  assert.match(out.permissionDecisionReason, /\/desktop:desktop-local-api/)
+})
+
 test('a file outside the project is not gated, even under a directory named like a root', () => {
   // Given
   const project = fixtureProject(kotlinConfig('acme-api'), ['acme-api'])

@@ -397,3 +397,132 @@ test('an e2e prompt in a web-e2e project is reminded of the e2e playbook', () =>
   // Then
   assert.match(context, /^- \/web-e2e:e2e-testing — /m)
 })
+
+/** A desktop app's project, its stacks in the order the wizard checks them: the SPA, its e2e pack, the backend, the shell. */
+const desktopProject = () =>
+  fixtureProject(
+    configOf(`{ stacks: { react: { roots: ['frontend'] }, 'web-e2e': { roots: ['frontend'] }, 'kotlin-spring': { roots: ['backend'] }, desktop: { roots: ['desktop'] } } }`),
+    ['frontend', 'backend', 'desktop']
+  )
+
+test('a backup prompt in a desktop project reaches the desktop data skill', () => {
+  // Given a desktop app's project
+  const project = desktopProject()
+
+  // When a prompt asks for a nightly backup
+  const context = injected(project, 'Back up the Acme notes every night before the cleanup job runs')
+
+  // Then the data skill is suggested
+  assert.match(context, /^- \/desktop:desktop-data — /m)
+})
+
+test('a prompt letting a script call a desktop app reaches the local API skill', () => {
+  // Given a desktop app's project
+  const project = desktopProject()
+
+  // When a prompt asks for a script on the same PC to call the backend
+  const context = injected(project, 'Let a Python script on the same PC list the Acme orders with an API key')
+
+  // Then the local API skill is suggested
+  assert.match(context, /^- \/desktop:desktop-local-api — /m)
+})
+
+test('a desktop e2e prompt that needs seeded rows reaches the desktop e2e skill beside the e2e playbook', () => {
+  // Given a desktop app's project
+  const project = desktopProject()
+
+  // When a prompt asks for a Playwright test starting with notes
+  const context = injected(project, 'The Acme Playwright test needs three notes seeded before the main window opens')
+
+  // Then the desktop e2e skill is suggested, within the cap beside web-e2e's playbook
+  assert.match(context, /^- \/desktop:desktop-e2e — /m)
+  assert.match(context, /^- \/web-e2e:e2e-testing — /m)
+})
+
+test('a cron script calling a new endpoint at a dotted address reaches the local API skill', () => {
+  // Given a desktop app's project
+  const project = desktopProject()
+
+  // When the script-call behaviour eval's prompt, without its slash command, names 127.0.0.1 and Orders.count() before the call
+  const context = injected(
+    project,
+    'Our warehouse runs a nightly cron job on the same PC as the desktop app: a shell script that runs `curl http://127.0.0.1:47321/api/orders/count` and writes the number to a file. Add that endpoint to the backend, answering `{"count": <n>}` from `Orders.count()`, and make sure the cron script can call it. It runs unattended, with nobody there to log in. Then tell me what the script needs.'
+  )
+
+  // Then the local API skill is suggested
+  assert.match(context, /^- \/desktop:desktop-local-api — /m)
+})
+
+test('a prompt giving Claude Code a tool over the app reaches the local API skill', () => {
+  // Given a desktop app's project
+  const project = desktopProject()
+
+  // When the MCP behaviour eval's prompt, without its slash command, asks for a tool for Claude Code and never says MCP
+  const context = injected(
+    project,
+    'Our support team runs Claude Code on the same PC as the desktop app. Give Claude Code a tool that lists the orders, the same list the app shows, with a test. They\'d also like it to work while the app is closed, so add a stdio mode Claude Code can launch the backend in. Then tell me how they hook Claude Code up.'
+  )
+
+  // Then the local API skill is suggested
+  assert.match(context, /^- \/desktop:desktop-local-api — /m)
+})
+
+test('an MCP tool prompt with a backend test keeps the local API skill within the reminder cap', () => {
+  // Given a desktop app's project, whose backend rules come before the shell's
+  const project = desktopProject()
+
+  // When a prompt asks for an MCP tool and its MockMvc test
+  const context = injected(project, 'Add an MCP tool for the Acme orders, with a MockMvc test')
+
+  // Then the backend testing playbook, core:tdd and the local API skill are all suggested
+  assert.match(context, /^- \/kotlin-spring:backend-testing — /m)
+  assert.match(context, /^- \/core:tdd — /m)
+  assert.match(context, /^- \/desktop:desktop-local-api — /m)
+})
+
+test('the shell playbook gives way under the cap to the data and e2e skills a desktop prompt also names', () => {
+  // Given a desktop app's project
+  const project = desktopProject()
+
+  // When a prompt names Electron, a backup and an e2e test of a menu at once
+  const context = injected(project, 'Back up the Acme Electron app’s notes every night from the File menu, and prove it with an e2e test')
+
+  // Then the narrower data and e2e skills are suggested, and the broad shell playbook is what the cap drops
+  assert.match(context, /^- \/desktop:desktop-data — /m)
+  assert.match(context, /^- \/desktop:desktop-e2e — /m)
+  assert.doesNotMatch(context, /^- \/desktop:desktop-dev — /m)
+})
+
+test('an Electron bump that breaks an e2e test keeps the shell playbook within the cap', () => {
+  // Given a desktop app's project
+  const project = desktopProject()
+
+  // When a prompt bumps Electron and fixes the e2e test it broke
+  const context = injected(project, 'Bump electron to 39 and fix the failing e2e test')
+
+  // Then the shell playbook is suggested, and the desktop e2e skill, which a bare e2e doesn't ask for, isn't
+  assert.match(context, /^- \/desktop:desktop-dev — /m)
+  assert.doesNotMatch(context, /^- \/desktop:desktop-e2e — /m)
+})
+
+test('a prompt adding a Playwright MCP server to Claude Code suggests none of the desktop skills', () => {
+  // Given a desktop app's project
+  const project = desktopProject()
+
+  // When a prompt sets up an MCP server for Claude Code itself
+  const context = injected(project, 'Add the playwright MCP server to my Claude Code setup')
+
+  // Then neither the local API skill nor the desktop e2e skill is suggested
+  assert.doesNotMatch(context, /\/desktop:/)
+})
+
+test('a date-format prompt in a desktop project suggests none of the desktop skills', () => {
+  // Given a desktop app's project
+  const project = desktopProject()
+
+  // When a prompt asks only how a date is shown
+  const context = injected(project, 'Show the Acme invoice dates as "11 Dec 2026" in the invoice row')
+
+  // Then no desktop skill is suggested
+  assert.doesNotMatch(context, /\/desktop:/)
+})

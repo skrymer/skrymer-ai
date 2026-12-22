@@ -165,7 +165,8 @@ export async function loadConfigFor(projectDir, file, pluginRoot) {
  * `{ errors }` naming each problem in words a person can act on. A bad `tracker` or `domain`
  * block only describes the project to the session, and a `signOff.diagrams` doc that doesn't
  * exist matters only to the sign-off, so each lands in `config.contextErrors` instead and leaves
- * every gate and rule in force.
+ * every gate and rule in force. A pack's file rule with a malformed `beside` is the pack's bug, which
+ * the project can't fix, so it is dropped alone and named in `config.packErrors`.
  */
 export async function loadConfig(projectDir, pluginRoot, configDir = projectDir) {
   const borrowed = configDir !== projectDir
@@ -213,6 +214,8 @@ export async function mergeConfig(projectDir, pluginRoot, project, { missingRoot
   const test = []
   const stacks = []
   const ready = []
+  const besides = []
+  const packErrors = []
   for (const [pack, stack] of Object.entries(project.stacks ?? {})) {
     const roots = stack?.roots
     if (!listOf(roots, (root) => typeof root === 'string')) {
@@ -229,6 +232,7 @@ export async function mergeConfig(projectDir, pluginRoot, project, { missingRoot
     const fragment = await loadPack(dir)
     const toolchain = TOOLCHAINS[fragment.toolchain]
     testCommands.push(...(fragment.tdd?.testCommands ?? []), ...(toolchain?.testCommands ?? []))
+    const fileRules = validBesides(fragment.skills?.files ?? [], pack, availablePacks(pluginRoot), packErrors)
     prompts.push(...(fragment.skills?.prompts ?? []))
     const engine = fragment.mutation && { ...ENGINES[fragment.mutation.engine], ...fragment.mutation, ...validMutation(stack.mutation, `stacks.${pack}.mutation`, errors) }
     const checks = fragment.verify && { ...fragment.verify, ...validVerify(stack.verify, `stacks.${pack}.verify`, errors) }
@@ -248,13 +252,17 @@ export async function mergeConfig(projectDir, pluginRoot, project, { missingRoot
         errors.push(`stacks.${pack}.roots: "${root}" does not exist in the project.`)
         continue
       }
-      stacks.push({ pack, root: trimRoot(root) })
+      const rel = trimRoot(root)
+      stacks.push({ pack, root: rel })
       const under = (globs = []) => globs.map((glob) => `${globPrefix(root)}${glob}`)
       // A pack's own commands go through its toolchain; a stack's own run as the project wrote them.
-      const chain = toolchain?.at(trimRoot(root), join(projectDir, root), projectDir)
+      const chain = toolchain?.at(rel, join(projectDir, root), projectDir)
       const ours = (command, own) => (chain && own === undefined && command ? chain.command(command) : command)
-      for (const rule of fragment.skills?.files ?? []) {
-        files.push({ ...rule, path: new RegExp(`^${rootPrefix(root)}(?:${rule.path.source})`) })
+      for (const { beside, ...rule } of fileRules) {
+        // A rule beside another stack gates that stack's root, relative to this one's, as a desktop app's
+        // local API rules gate its backend's guards: only where that stack is, so another backend is left alone.
+        if (beside) besides.push({ pack: beside.pack, root: trimRoot(posix.join(rel || '.', beside.root)), rule })
+        else files.push({ ...rule, path: new RegExp(`^${rootPrefix(root)}(?:${rule.path.source})`) })
       }
       tdd.push(...under(fragment.tdd?.files))
       // What a pack's root-dependent parts read: the root's own files, and its entries, listed when first asked for.
@@ -265,22 +273,22 @@ export async function mergeConfig(projectDir, pluginRoot, project, { missingRoot
       tddIgnore.push(typeof ignore === 'function' ? () => under(ignore(read, at)) : under(ignore))
       if (groups?.length) {
         const run = (group) => ({ ...group, run: group.run.map((command) => ours(command, stack.format)) })
-        format.push({ root: trimRoot(root), tests: fragment.duplication?.tests ?? [], groups: groups.map(run) })
+        format.push({ root: rel, tests: fragment.duplication?.tests ?? [], groups: groups.map(run) })
       }
       if (Array.isArray(fragment.duplication?.tests)) {
         const { tests, ...rest } = fragment.duplication
-        duplication.push({ ...rest, pack, root: trimRoot(root), tests: under(tests) })
+        duplication.push({ ...rest, pack, root: rel, tests: under(tests) })
       }
       if (Array.isArray(fragment.migrations?.files)) {
         // The scaffold is setup's, so the gate's config leaves it out.
         const { files: globs, scaffold, ...rest } = fragment.migrations
-        migrations.push({ ...rest, pack, root: trimRoot(root), files: under(globs) })
+        migrations.push({ ...rest, pack, root: rel, files: under(globs) })
       }
       if (engine) {
         const notes = engine.notes && join(dir, engine.notes)
-        mutation.push({ ...engine, run: ours(engine.run, stack.mutation?.run), pack, root: trimRoot(root), notes, source: under(engine.source), tests: under(fragment.duplication?.tests) })
+        mutation.push({ ...engine, run: ours(engine.run, stack.mutation?.run), pack, root: rel, notes, source: under(engine.source), tests: under(fragment.duplication?.tests) })
       }
-      if (checks) verify.push({ pack, root: trimRoot(root), ...checks })
+      if (checks) verify.push({ pack, root: rel, ...checks })
       // A pack's check may depend on the root, such as kotlin-spring's regenerating jOOQ where the build
       // generates it. It is worked out when first read, so the hooks loading the config read no build file.
       // It gets the root's toolchain too, for a command it runs inside a shell step, which the toolchain can't see.
@@ -290,22 +298,25 @@ export async function mergeConfig(projectDir, pluginRoot, project, { missingRoot
       // project names is marked its own, so CI regenerates what a pack's check would before comparing it.
       check.push(() => {
         const commands = typeof build === 'function' ? build(read, { command: (command) => ours(command), regenerationStep, get files() { return at.files } }) : build
-        const reads = (fragment.checkReads?.(read) ?? []).map((path) => posix.normalize(posix.join(trimRoot(root) || '.', path))).filter(insideRoot)
-        return commands?.length ? [{ pack, root: trimRoot(root), run: commands.map((command) => ours(command, stack.check)), ...(reads.length && { reads }), ...(stack.check !== undefined && { own: true }) }] : []
+        const reads = (fragment.checkReads?.(read) ?? []).map((path) => posix.normalize(posix.join(rel || '.', path))).filter(insideRoot)
+        return commands?.length ? [{ pack, root: rel, run: commands.map((command) => ours(command, stack.check)), ...(reads.length && { reads }), ...(stack.check !== undefined && { own: true }) }] : []
       })
       const hook = typeof linted === 'function' ? linted(read) : linted
       if (hook?.length) {
         // Only the pre-commit hook reads a root's lint, so whether it runs lint-staged is looked up then.
         const run = chain && stack.lint === undefined ? () => chain.lint(hook) : () => hook
         const isolates = () => Boolean(chain && stack.lint === undefined && chain.lintsStaged())
-        lint.push({ pack, root: trimRoot(root), get run() { return run() }, get isolates() { return isolates() } })
+        lint.push({ pack, root: rel, get run() { return run() }, get isolates() { return isolates() } })
       }
       // The folder a runner writes its JUnit reports to: the pack's for its own command, the stack's for one it names.
       const reports = stack.test === undefined ? fragment.testReports : stack.testReports
-      if (one) test.push({ pack, root: trimRoot(root), run: ours(one, stack.test), ...(reports && { reports }), ...(testName && { name: testName }) })
+      if (one) test.push({ pack, root: rel, run: ours(one, stack.test), ...(reports && { reports }), ...(testName && { name: testName }) })
       // A pack's readiness checks may read the root, so they are worked out when the preflight first reads them.
-      if (readiness.length) ready.push({ pack, root: trimRoot(root), read, entries: readiness, chain })
+      if (readiness.length) ready.push({ pack, root: rel, read, entries: readiness, chain })
     }
+  }
+  for (const { pack, root, rule } of besides) {
+    if (stacks.some((stack) => stack.pack === pack && stack.root === root)) files.push({ ...rule, path: new RegExp(`^${rootPrefix(root)}(?:${rule.path.source})`) })
   }
   // A pack whose verify drives the same app another pack's walks in a lesser way supersedes it, as a
   // desktop app's walk in the Electron app supersedes its SPA's in a browser (ADR 0041): one walk, at
@@ -313,7 +324,7 @@ export async function mergeConfig(projectDir, pluginRoot, project, { missingRoot
   // stack's, so a separate web app beside the shell keeps its own walk. Each superseded stack is named,
   // and whether the project wrote it a verify block of its own, which then does nothing.
   const superseding = new Map(verify.flatMap((stack) => (stack.supersedes ?? []).map(({ pack, root }) => [`${pack}:${trimRoot(posix.join(stack.root || '.', root))}`, stack.pack])))
-  const supersededBy = ({ pack, root }) => superseding.get(`${pack}:${trimRoot(posix.normalize(root || '.'))}`)
+  const supersededBy = ({ pack, root }) => superseding.get(`${pack}:${trimRoot(root)}`)
   // A stack's verify block does nothing only when every root of the stack is superseded.
   const wholly = (pack) => verify.filter((stack) => stack.pack === pack).every(supersededBy)
   const superseded = verify.filter(supersededBy).map((stack) => ({ pack: stack.pack, root: stack.root, by: supersededBy(stack), own: project.stacks[stack.pack]?.verify !== undefined && wholly(stack.pack) }))
@@ -359,13 +370,13 @@ export async function mergeConfig(projectDir, pluginRoot, project, { missingRoot
     report.redact = []
   }
   const signOff = validSignOff(project.signOff, { mutation, verify }, projectDir, errors, contextErrors)
-  if (errors.length) return { errors }
+  if (errors.length) return { errors, ...(packErrors.length && { packErrors }) }
   // Two packs on one toolchain bring the same pattern; one copy of each is enough.
   const uniqueCommands = testCommands.filter((pattern, i) => testCommands.findIndex((other) => String(other) === String(pattern)) === i)
   // Each root's check is worked out once, when first read.
   let checks
   let ignored
-  const config = { stacks, skills: { files, prompts }, tdd: { files: tdd, get ignore() { return (ignored ??= tddIgnore.flatMap((part) => (typeof part === 'function' ? part() : part))) }, prototypes, testCommands: uniqueCommands }, format, duplication, migrations, mutation, verify, superseded, lint, test, signOff, tracker, domain, report, contextErrors }
+  const config = { stacks, skills: { files, prompts }, tdd: { files: tdd, get ignore() { return (ignored ??= tddIgnore.flatMap((part) => (typeof part === 'function' ? part() : part))) }, prototypes, testCommands: uniqueCommands }, format, duplication, migrations, mutation, verify, superseded, lint, test, signOff, tracker, domain, report, contextErrors, packErrors }
   Object.defineProperty(config, 'check', { enumerable: true, get: () => (checks ??= check.flatMap((root) => root())) })
   let readied
   Object.defineProperty(config, 'ready', { enumerable: true, get: () => (readied ??= ready.flatMap((root) => readyAt(root, { verify, mutation }))) })
@@ -755,8 +766,27 @@ const inPlace = (pluginRoot) => basename(pluginRoot) === 'core'
 const isDirectory = (path) => existsSync(path) && statSync(path).isDirectory()
 const isPack = (dir) => existsSync(join(dir, PACK_FILE))
 
-/** A root as a project-relative directory: `api` for `./api/`, nothing for `.`. */
-export const trimRoot = (root) => root.replace(/^\.\/+/, '').replace(/\/+$/, '').replace(/^\.$/, '')
+/** A root as one project-relative spelling: `api` for `./api/`, `api/.` or `web/../api`, nothing for `.`. */
+export const trimRoot = (root) => posix.normalize(root || '.').replace(/^\.\/+/, '').replace(/\/+$/, '').replace(/^\.$/, '')
+
+/**
+ * A pack's file rules, less any whose `beside` names a pack that isn't installed, so its stack can't
+ * be in the project, or isn't a `{ pack, root }` at all. A bad shape is the pack's bug, not the
+ * project's, so it drops only that rule and is named in [errors], the pack errors, never turning
+ * the gates off.
+ */
+function validBesides(rules, pack, installed, errors) {
+  return rules.filter((rule) => {
+    if (rule.beside === undefined) return true
+    const label = `${pack} skills.files "${rule.id}": beside`
+    const { pack: other, root } = rule.beside ?? {}
+    if (typeof rule.beside !== 'object' || rule.beside === null || typeof root !== 'string' || typeof other !== 'string') {
+      errors.push(`${label} must be { pack, root }, the pack of a stack and its root relative to this one's.`)
+      return false
+    }
+    return installed.includes(other)
+  })
+}
 
 /** A root as the start of a project-relative path regex. */
 const rootPrefix = (root) => (trimRoot(root) ? `${escapeRegex(trimRoot(root))}/` : '')

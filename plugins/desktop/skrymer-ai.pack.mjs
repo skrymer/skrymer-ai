@@ -524,6 +524,89 @@ const prettier = ['pnpm', 'exec', 'prettier', '--write', '--log-level', 'warn']
 /** The OpenAPI document the backend commits, from the UI's folder: kotlin-spring's OPENAPI_DOCUMENT, which a pack can't import, in the folder beside it. */
 export const BACKEND_DOCUMENT = '../backend/openapi.json'
 
+/**
+ * The rest of a sentence, up to 200 characters: a line break ends it, and a full stop, question or
+ * exclamation mark only before a space or the end, so 127.0.0.1 or Orders.count() is inside one. The
+ * bound keeps two spans in a row from taking seconds on a pasted log.
+ */
+const SENTENCE = String.raw`(?:[^.?!\n]|[.?!](?=\S)){0,200}`
+
+/** A prompt rule's pattern from its alternatives, each a regex source, matched case-insensitively. */
+const anyOf = (...alternatives) => new RegExp(alternatives.join('|'), 'i')
+
+/**
+ * A window of the app, not the OS: "the window", "a window", "the notes window", "main window", and
+ * windows only as opened, new or child windows. Matching ignores case, so "the", "both" or "all"
+ * Windows is as likely the OS, and never counts.
+ */
+const APP_WINDOW = String.raw`(?:\b(?:the|a|an|its|main|each|every|new|second)\s+(?:[\w’']+\s+)?window\b|\b(?:opens?|opened|new|child)\s+windows\b)`
+
+/** What makes an e2e prompt the desktop's: the app's windows, menus, tray, dialogs, splash, a packaged app or the desktop. */
+const DESKTOP_CONTEXT = String.raw`(?:${APP_WINDOW}|\b(?:desktop|menus?|tray|dialogs?|splash|packaged)\b)`
+
+/**
+ * The local API's prompts: the API key, MCP with what exposes or calls it (never an MCP server set up
+ * in Claude Code), a tool on the app's own MCP, a tool for Claude, localCaller, permitAll,
+ * CORS, the shell's or bearer token, a UI token that is no design token, a
+ * 401, 403 or 421 only in an HTTP phrase (so an issue number is no status), and a script, CLI or cron
+ * job calling the backend.
+ */
+const DESIGN_WORDS = String.raw`colou?rs?|spacing|palettes?|radius|radii|typography|shadows?|design|accent|figma|css|storybook`
+/** MCP that is the app's own: "MCP" bare or "the app's", "our" or "its", never a named server such as "the github MCP". */
+const OWN_MCP = String.raw`(?:(?:the\s+)?app['’]s\s+|our\s+|its\s+)?mcp\b(?!\s+servers?\b)`
+const LOCAL_API_PROMPT = anyOf(
+  String.raw`\bapi[- ]keys?\b`,
+  String.raw`\bmcp\b(?!\s+servers?\b)${SENTENCE}\b(?:expose[sd]?|exposing|backend|endpoints?|transport|sessions?)\b`,
+  String.raw`\b(?:expose[sd]?|exposing|backend|endpoints?)\b${SENTENCE}\bmcp\b(?!\s+servers?\b)`,
+  String.raw`\b(?:tools?\s+(?:to|in|on|over|through|via)|(?:over|through|via))\s+${OWN_MCP}|\b(?:app['’]s|our|an?|new)\s+mcp\s+tools?\b`,
+  String.raw`\/mcp\b(?!\.json)|@?mcptool\b|\blocal(?:caller|mcpclient)\b`,
+  String.raw`\bgive\s+claude(?:\s+code|\s+desktop)?\s+an?\s+(?:[\w’']+\s+)?tools?\b`,
+  String.raw`\btools?\s+(?:for|to)\s+claude(?:\s+desktop)?\b(?!['’]s|\s+code\b)`,
+  String.raw`\bpermitall\b|\bcors\b`,
+  String.raw`\b(?:shell(?:'s|’s)?|bearer) tokens?\b`,
+  String.raw`\bui tokens?\b(?<!\b(?:${DESIGN_WORDS})\b${SENTENCE}ui tokens?)(?!${SENTENCE}\b(?:${DESIGN_WORDS})\b)`,
+  String.raw`\b(?:gets?|got|getting|returns?|returned|returning|answers?|answered|responds? with|status(?: code)?|http)\s+(?:an?\s+)?[\x60"'“]?(?:401|403|421)s?\b`,
+  String.raw`\b(?:401|403|421)s?[\x60"'”]?\s+(?:unauthorized|forbidden|misdirected)\b`,
+  String.raw`\b(?:scripts?|clis?|cron|command[- ]line tools?)\b${SENTENCE}\bcall(?:s|ed|ing)?\b${SENTENCE}\b(?:backend|api|endpoints?)\b`,
+  String.raw`\b(?:backend|api|endpoints?)\b${SENTENCE}\b(?:scripts?|clis?|cron)\b${SENTENCE}\bcall`
+)
+
+/**
+ * The data's prompts: a backup, "back up" only with what is backed up, restoring data or a database
+ * itself, anything after a restore, exporting or importing data to or from a file, pg_dump and its
+ * kin, psql, PostgreSQL, SQLite and DataRestored. A restored window, note or data table is none of
+ * them, nor a module's import or export, nor a restore in a sentence about a window. Each rule
+ * favours precision: a missed prompt costs one refusal by the skill gate, which names the skill.
+ */
+const WINDOWED = String.raw`windows?|minimi[sz]ed?|maximi[sz]ed?|tray|dock|taskbar|bounds`
+const UI_WORDS = String.raw`tables?|grids?|views?|panels?|columns?|components?|widths?|filters?`
+const CODE_WORDS = String.raw`constants?|components?|functions?|modules?|hooks?|helpers?|utils?|class(?:es)?|interfaces?|enums?|types?|props|schemas?|styles?|icons?|fixtures?|tests?|mocks?`
+const CODE_FILES = String.raw`shared|separate|barrel|index|common|new|different|another|single|own`
+/** Up to 200 characters of a sentence with no code word in them: what an export or import moves. */
+const DATA_MOVED = String.raw`(?:(?!\b(?:${CODE_WORDS})\b)(?:[^.?!\n]|[.?!](?=\S))){0,200}?`
+const DATA_PROMPT = anyOf(
+  String.raw`\bbackups?\b|\bback-ups?\b`,
+  String.raw`\bback(?:s|ed|ing)? up (?:(?:the|its|their|our|my|your|all|every|each|this|that)\s+)?(?:[\w’']+\s+){0,3}?(?:data|database|db|cluster|notes|files|app|everything)\b`,
+  String.raw`\brestor(?:e|es|ed|ing)\s+(?:(?:the|a|an|its|their|our|my|your|this|from|yesterday's|yesterday’s|last)\s+)*(?:[\w’']+\s+)?(?:database|data\b(?![-\s]+(?:${UI_WORDS})\b)|db|cluster|backups?|archive|dump)\b`,
+  String.raw`\b(?:after|before|during|on|from)\s+(?:a|the|each|every)\s+restore\b(?<!\b(?:${WINDOWED})\b${SENTENCE}restore)(?!${SENTENCE}\b(?:${WINDOWED})\b)`,
+  String.raw`\b(?:export|import)(?:s|ed|ing)?\b${DATA_MOVED}\b(?:to|from|into)\s+(?:a|an)\s+(?!(?:${CODE_FILES})\b)(?:[\w’']+\s+)?file\b`,
+  String.raw`\bpg_(?:dump|restore|ctl|ctlcluster|upgrade)\b|\bpsql\b|\bpostgres(?:ql)?\b|\bsqlite\b|\bdatarestored\b`
+)
+
+/**
+ * The desktop e2e prompts: e2e, end to end or Playwright with the desktop in the prompt, or seeding
+ * in one sentence with e2e, Playwright, or a window of the app in a prompt about a test, so a dev seed
+ * that fills a window is none. A bare e2e is web-e2e's, and Electron
+ * alone is no such word: a bump of it is the shell's playbook's work, which keeps its slot.
+ */
+const E2E = String.raw`\b(?:e2e|end[- ]to[- ]end|playwright)\b`
+const SEEDED = String.raw`\bseed(?:s|ed|ing)?\b`
+const E2E_PROMPT = anyOf(
+  String.raw`^(?=[\s\S]*?${E2E})(?=[\s\S]*?${DESKTOP_CONTEXT})`,
+  String.raw`${SEEDED}${SENTENCE}${E2E}|${E2E}${SENTENCE}${SEEDED}`,
+  String.raw`^(?=[\s\S]*\b(?:tests?|specs?)\b)[\s\S]*?(?:${SEEDED}${SENTENCE}${APP_WINDOW}|${APP_WINDOW}${SENTENCE}${SEEDED})`
+)
+
 export default {
   create: {
     title: 'Desktop app',
@@ -694,14 +777,82 @@ export default {
         pattern: /\belectron\b|\bpreload\b|\bcontextbridge\b|\bipc(?:main|renderer)?\b|\bwindow\.desktop\b|\bnative (?:dialog|menu|notification)s?\b/i,
         skills: ['desktop:desktop-dev'],
         why: 'the renderer reaches Electron only through the preload bridge, over validated IPC, with the windows kept hardened.',
+        // Most of a desktop app's prompts name Electron, so the shell's playbook gives way to the narrower skills under the cap.
+        broad: true,
+      },
+      {
+        id: 'desktop-local-api',
+        pattern: LOCAL_API_PROMPT,
+        skills: ['desktop:desktop-local-api'],
+        why: 'every request passes the Host and Origin checks and a token or the API key, and MCP sits beside REST behind the key.',
+      },
+      {
+        id: 'desktop-data',
+        pattern: DATA_PROMPT,
+        skills: ['desktop:desktop-data'],
+        why: 'the data is backed up and restored through the app, and the embedded PostgreSQL is run, tested and upgraded only by the backend.',
+      },
+      {
+        id: 'desktop-e2e',
+        pattern: E2E_PROMPT,
+        skills: ['desktop:desktop-e2e'],
+        why: 'an e2e test takes its app and folders from the fixtures and seeds its rows through the app’s own /api, never IPC, app.evaluate, the key or a data file.',
       },
     ],
     files: [
       {
         id: 'desktop-shell',
-        path: /src\/(?:main|preload)\//,
+        path: /src\/(?:main|preload)\/|scripts\//,
         skills: ['desktop:desktop-dev'],
-        why: 'The main process and the preloads follow the playbook’s security rules.',
+        why: 'The main process, the preloads and the packaging scripts follow the playbook’s rules.',
+      },
+      {
+        id: 'desktop-e2e',
+        path: /e2e\//,
+        skills: ['desktop:desktop-e2e'],
+        why: 'An e2e test takes its app and folders from the fixtures and its rows from seed, through the app’s own /api.',
+      },
+      {
+        id: 'desktop-e2e-spec',
+        path: /e2e\/.+\.spec\.[cm]?[jt]s$/,
+        skills: ['core:tdd'],
+        why: 'An e2e spec is written one red-green cycle at a time.',
+      },
+      {
+        id: 'desktop-local-api-shell',
+        // The shell files given to the local API alone: the tokens, the API key window and its pages, the
+        // backend's spawn with its tokens, the backup calls sent with the shell's token, the health check
+        // at startup, and the e2e tests' MCP client. Mixed files, such as index.ts, stay on the shell's playbook.
+        path: /src\/main\/(?:apikey|backend|backup|token)(?:\.test)?\.ts$|src\/preload\/(?:api-key|apikey-page)(?:\.test)?\.ts$|scripts\/startup(?:\.test)?\.ts$|e2e\/support\/mcp\.ts$/,
+        skills: ['desktop:desktop-local-api'],
+        why: 'The shell’s side of the local API, its tokens, the API key window and the calls sent with the shell’s token keep to its guards.',
+      },
+      {
+        id: 'desktop-local-api-backend',
+        // The backend beside the shell, as the scaffold lays it out: its guards, the MCP tools beside the
+        // controllers in a feature's api package, and their tests.
+        path: /src\/(?:main|test)\/kotlin\/(?:.+\/)?(?:localapi\/|api\/[^/]+Tools(?:Test)?\.kt$)/,
+        skills: ['desktop:desktop-local-api'],
+        why: 'The backend’s guards, its API key and its MCP tools keep to the local API’s rules.',
+        beside: { pack: 'kotlin-spring', root: '../backend' },
+      },
+      {
+        id: 'desktop-data-shell',
+        // The shell files given to the data alone: backup and restore, the backend's stop and its database
+        // failures, and the scripts that build, bundle, cache, check and test on the PostgreSQL it ships.
+        path: /src\/main\/(?:backend|backup)(?:\.test)?\.ts$|scripts\/(?:after-pack|aot|build-all|bundle|e2e|startup)(?:\.test)?\.ts$/,
+        skills: ['desktop:desktop-data'],
+        why: 'Backup and restore, stopping the backend, its database failures and the PostgreSQL it ships keep to the data rules.',
+      },
+      {
+        id: 'desktop-data-backend',
+        // The backend beside the shell, as the scaffold lays it out: its database, backup and restore, their
+        // tests, and the build, which picks the database's driver, and on PostgreSQL downloads the server
+        // and gives the tests no container.
+        path: /src\/(?:main|test)\/kotlin\/(?:.+\/)?(?:backup\/|database\/|SqliteDataDirectory\.kt$)|src\/test\/resources\/backup-test\/|build\.gradle\.kts$/,
+        skills: ['desktop:desktop-data'],
+        why: 'The backend’s database, its backup and restore, their tests and the build’s database dependencies keep to the data rules.',
+        beside: { pack: 'kotlin-spring', root: '../backend' },
       },
     ],
   },

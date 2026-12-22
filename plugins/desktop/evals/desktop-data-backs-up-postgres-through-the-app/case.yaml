@@ -1,0 +1,4 @@
+schema_version: "1.1"
+name: desktop-data-backs-up-postgres-through-the-app
+context:
+  scaffold_script: scaffold.sh

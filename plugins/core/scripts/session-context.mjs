@@ -94,12 +94,16 @@ function signOffLine(payload, after) {
   return `- A sign-off is running. Before its next step, reload ${skills.map((skill) => `/${skill}`).join(' and ')} with the Skill tool, ${each} where missing after the summary or marked truncated: ${their} rules hold only while loaded whole.`
 }
 
+/** A pack's own errors, named apart from the project's: the pack's to fix, not the project's. */
+const packErrorsMessage = (errors = []) =>
+  errors.length ? `skrymer-ai: an installed pack has errors, so the rules named below are skipped; update the pack or report it upstream:\n${errors.join('\n')}` : undefined
+
 async function main() {
   const payload = JSON.parse(readFileSync(0, 'utf8'))
-  const { config, errors } = await loadConfig(process.env.CLAUDE_PROJECT_DIR, PLUGIN_ROOT)
+  const { config, errors, packErrors } = await loadConfig(process.env.CLAUDE_PROJECT_DIR, PLUGIN_ROOT)
   if (errors) {
     const message = 'skrymer-ai: the project config has errors, so skills get no tracker or domain context until it is fixed:\n' + errors.join('\n')
-    process.stdout.write(JSON.stringify({ systemMessage: message }))
+    process.stdout.write(JSON.stringify({ systemMessage: [message, packErrorsMessage(packErrors)].filter(Boolean).join('\n') }))
     return
   }
   if (!config) {
@@ -113,10 +117,11 @@ async function main() {
   const systemMessage = config.contextErrors.length
     ? `skrymer-ai: the project config has errors${lost ? `, so skills get ${lost} until it is fixed` : ''}:\n${config.contextErrors.join('\n')}`
     : undefined
+  const messages = [systemMessage, packErrorsMessage(config.packErrors)].filter(Boolean).join('\n') || undefined
   const after = forgotten(payload)
   const block = [render(config, withheld), after && reloadLine(payload, after, config.skills.files), after && signOffLine(payload, after)].filter(Boolean).join('\n') || null
   const context = block ? { hookSpecificOutput: { hookEventName: 'SessionStart', additionalContext: block } } : {}
-  process.stdout.write(JSON.stringify({ ...(systemMessage && { systemMessage }), ...context }))
+  process.stdout.write(JSON.stringify({ ...(messages && { systemMessage: messages }), ...context }))
 }
 
 try {

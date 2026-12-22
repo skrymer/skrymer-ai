@@ -1113,3 +1113,229 @@ test('the eval copies\' check refuses a shell named for another app, and a file 
   assert.deepEqual(ownShell, [])
   assert.match(printedDrift.join('\n'), /backend\/src\/main\/kotlin\/com\/initech\/desk\/localapi\/Caller\.kt is written other than by a heredoc/)
 })
+
+/** The skills the fragment's file rules require for [path] under a desktop root at desktop/, anchored there as the config anchors them. */
+const skillsFor = (path) => [...new Set(imported.skills.files.filter((rule) => !rule.beside && new RegExp(`^desktop/(?:${rule.path.source})`).test(`desktop/${path}`)).flatMap((rule) => rule.skills))].sort()
+
+/** The skills the fragment's rules beside the kotlin-spring stack require for [path] under its root, the scaffold's backend/ beside desktop/. */
+const backendSkillsFor = (path) =>
+  [...new Set(imported.skills.files.filter((rule) => rule.beside?.pack === 'kotlin-spring' && rule.beside.root === '../backend' && new RegExp(`^backend/(?:${rule.path.source})`).test(`backend/${path}`)).flatMap((rule) => rule.skills))].sort()
+
+/** Whether a prompt rule asking for [skill] fires on [words]. */
+const asks = (skill, words) => imported.skills.prompts.some((rule) => rule.skills.includes(skill) && rule.pattern.test(words))
+
+test('a shell file requires only the desktop skills whose rules govern it', () => {
+  // Given the shell's files: plain and mixed main-process and preload code, packaging scripts, an e2e spec and its fixtures, and the files given to the local API or the data alone
+  const dev = 'desktop:desktop-dev'
+  const api = 'desktop:desktop-local-api'
+  const data = 'desktop:desktop-data'
+  const e2e = 'desktop:desktop-e2e'
+  const files = {
+    'src/main/windows.ts': [dev],
+    'src/main/log.ts': [dev],
+    'src/main/index.ts': [dev],
+    'src/main/menu.ts': [dev],
+    'src/main/protocol.test.ts': [dev],
+    'src/main/settings.ts': [dev],
+    'src/preload/desktop.ts': [dev],
+    'src/preload/index.ts': [dev],
+    'scripts/runtime.ts': [dev],
+    'e2e/notes.spec.ts': ['core:tdd', e2e],
+    'e2e/support/app.ts': [e2e],
+    'src/main/apikey.ts': [dev, api],
+    'src/main/token.test.ts': [dev, api],
+    'src/preload/apikey-page.ts': [dev, api],
+    'e2e/support/mcp.ts': [e2e, api],
+    'scripts/aot.ts': [data, dev],
+    'scripts/bundle.ts': [data, dev],
+    'scripts/e2e.ts': [data, dev],
+    'src/main/backup.ts': [data, dev, api],
+    'src/main/backend.ts': [data, dev, api],
+    'scripts/startup.ts': [data, dev, api],
+  }
+
+  // When the rules are read for each
+  const required = Object.fromEntries(Object.keys(files).map((path) => [path, skillsFor(path)]))
+
+  // Then each requires exactly its skills, the mixed files the shell's playbook alone, and the root's config and README none
+  assert.deepEqual(required, files)
+  assert.deepEqual(skillsFor('electron.vite.config.ts'), [])
+  assert.deepEqual(skillsFor('README.md'), [])
+})
+
+test('the backend beside the shell requires the local API’s skill for its guards and tools, and the data’s for its database, backups and build', () => {
+  // Given the scaffold's backend files: the guards, an MCP tool and its test, the database, backup and restore, the restore test's migration, the build, and plain code
+  const api = 'desktop:desktop-local-api'
+  const data = 'desktop:desktop-data'
+  const pkg = 'src/main/kotlin/com/initech/desk'
+  const tests = 'src/test/kotlin/com/initech/desk'
+  const files = {
+    [`${pkg}/localapi/LocalApiSecurity.kt`]: [api],
+    [`${pkg}/localapi/McpTransport.kt`]: [api],
+    [`${tests}/localapi/LocalCaller.kt`]: [api],
+    [`${pkg}/greeting/api/GreetingTools.kt`]: [api],
+    [`${tests}/greeting/api/GreetingToolsTest.kt`]: [api],
+    [`${pkg}/database/EmbeddedPostgres.kt`]: [data],
+    [`${pkg}/backup/Backups.kt`]: [data],
+    [`${tests}/backup/BackupRestoreTest.kt`]: [data],
+    [`${pkg}/SqliteDataDirectory.kt`]: [data],
+    'src/test/resources/backup-test/migration/V9999__backup_test.sql': [data],
+    'build.gradle.kts': [data],
+    [`${pkg}/greeting/api/GreetingController.kt`]: [],
+    [`${pkg}/shared/DateTools.kt`]: [],
+    [`${pkg}/orders/domain/Order.kt`]: [],
+  }
+
+  // When the rules beside the backend are read for each
+  const required = Object.fromEntries(Object.keys(files).map((path) => [path, backendSkillsFor(path)]))
+
+  // Then each requires exactly its skills, and the controller, a Tools class outside an api package and the domain none
+  assert.deepEqual(required, files)
+})
+
+test('a prompt about the local API asks for desktop-local-api, and one about a dialog, an issue number, design tokens or a Claude Code MCP server does not', () => {
+  // Given prompts about a script, CLI or cron job calling the backend (dotted names and all), an MCP tool or a tool for Claude, refused requests and the shell's or UI token, and near misses
+  // When the prompt rules are matched
+  // Then only the local API's fire
+  assert.ok(asks('desktop:desktop-local-api', 'let a script call the API with an API key'))
+  assert.ok(asks('desktop:desktop-local-api', 'Let a cron script on the same PC call the backend endpoint'))
+  assert.ok(asks('desktop:desktop-local-api', 'Add an endpoint a CLI can call'))
+  assert.ok(asks('desktop:desktop-local-api', 'The support team wants a Python script on the same PC to list the orders. How should the script call the backend?'))
+  assert.ok(asks('desktop:desktop-local-api', 'add an MCP tool that lists the orders'))
+  assert.ok(asks('desktop:desktop-local-api', 'my controller test gets a 421'))
+  assert.ok(asks('desktop:desktop-local-api', 'OrderControllerTest gets 403 Forbidden'))
+  assert.ok(asks('desktop:desktop-local-api', 'the request returns 401 Unauthorized'))
+  assert.ok(asks('desktop:desktop-local-api', 'should Vite add the shell token?'))
+  assert.ok(asks('desktop:desktop-local-api', 'A shell script runs `curl http://127.0.0.1:47321/api/orders/count`. Add that endpoint to the backend, answering from `Orders.count()`, and make sure the cron script can call it.'))
+  assert.ok(asks('desktop:desktop-local-api', 'Give Claude Code a tool that lists the orders, with a test'))
+  assert.ok(asks('desktop:desktop-local-api', 'add a tool for Claude that lists the orders'))
+  assert.ok(asks('desktop:desktop-local-api', 'Expose the orders over MCP'))
+  assert.ok(asks('desktop:desktop-local-api', 'it expects 200 but gets `421 Misdirected Request`'))
+  assert.ok(asks('desktop:desktop-local-api', 'my controller tests get 401s'))
+  assert.ok(asks('desktop:desktop-local-api', 'Rotate the UI token on every launch'))
+  assert.ok(!asks('desktop:desktop-local-api', 'add a native dialog to choose the export folder'))
+  assert.ok(!asks('desktop:desktop-local-api', 'Pick up issue #421'))
+  assert.ok(!asks('desktop:desktop-local-api', 'Implement issue 421: add a tray icon with a Quit item'))
+  assert.ok(!asks('desktop:desktop-local-api', 'Add the spacing UI tokens to the theme for the notes page'))
+  assert.ok(!asks('desktop:desktop-local-api', 'Add the playwright MCP server to my Claude Code setup'))
+  assert.ok(!asks('desktop:desktop-local-api', 'Add a script that builds the backend jar'))
+  assert.ok(asks('desktop:desktop-local-api', 'Rotate the UI tokens on every launch'))
+  assert.ok(!asks('desktop:desktop-local-api', 'Set up the GitHub MCP for Claude Code'))
+  assert.ok(!asks('desktop:desktop-local-api', 'Add the playwright entry to .mcp.json so Claude can use it'))
+  assert.ok(!asks('desktop:desktop-local-api', 'Install the sentry MCP and use its tools'))
+  assert.ok(!asks('desktop:desktop-local-api', 'Add the Bash tool to Claude’s allowed tools in settings.json'))
+  assert.ok(!asks('desktop:desktop-local-api', 'Add a UI token for the accent colour'))
+  assert.ok(asks('desktop:desktop-local-api', 'Expose notes over MCP so Claude Code can call it'))
+  assert.ok(asks('desktop:desktop-local-api', 'Add a tool that Claude Code can call through MCP'))
+  assert.ok(asks('desktop:desktop-local-api', 'Claude Code can’t see the new tools over MCP'))
+  assert.ok(asks('desktop:desktop-local-api', 'Add the search tool to our MCP'))
+  assert.ok(!asks('desktop:desktop-local-api', 'Use the chrome-devtools MCP to inspect the network tab and its tools'))
+  assert.ok(!asks('desktop:desktop-local-api', 'Use the github mcp to open a PR, then run the tool'))
+  assert.ok(!asks('desktop:desktop-local-api', 'Use the playwright MCP tools to screenshot the page'))
+  assert.ok(!asks('desktop:desktop-local-api', 'Rename the UI tokens in our design system'))
+  assert.ok(!asks('desktop:desktop-local-api', 'Move the UI tokens into tokens.css with the colors'))
+  assert.ok(!asks('desktop:desktop-local-api', 'Update the UI tokens file for spacing'))
+  assert.ok(!asks('desktop:desktop-local-api', 'The ui tokens and colour palette should match Figma'))
+  assert.ok(!asks('desktop:desktop-local-api', 'Add the gh tool to Claude Code permissions'))
+  assert.ok(!asks('desktop:desktop-local-api', 'Explain which tools to Claude Code are allowed'))
+  assert.ok(asks('desktop:desktop-local-api', 'Add a notes tool to MCP'))
+  assert.ok(asks('desktop:desktop-local-api', 'Add a tool that Claude can call through MCP'))
+  assert.ok(asks('desktop:desktop-local-api', 'Claude can’t see the new tools over MCP'))
+  assert.ok(asks('desktop:desktop-local-api', 'Add a tool to Claude Desktop that searches notes'))
+  assert.ok(asks('desktop:desktop-local-api', 'Add a tool to Claude that lists notes'))
+  assert.ok(asks('desktop:desktop-local-api', 'Pass the UI token through to the theme provider'))
+  assert.ok(asks('desktop:desktop-local-api', 'The UI token rotates when the theme changes'))
+})
+
+test('a prompt about backups, restores, export and import or the embedded PostgreSQL asks for desktop-data, and one restoring a window or note or coming back up does not', () => {
+  // Given prompts about a backup, a restore and what follows it, an export or import through a file, pg_dump and the PostgreSQL version, and ones using "restore", "import" or "back up" of no data
+  // When the prompt rules are matched
+  // Then the data ones fire, and the others don't
+  assert.ok(asks('desktop:desktop-data', 'back up the data every night'))
+  assert.ok(asks('desktop:desktop-data', 'Back up the Acme notes before the cleanup job runs'))
+  assert.ok(asks('desktop:desktop-data', 'add a backup to the support endpoint'))
+  assert.ok(asks('desktop:desktop-data', 'restore the database from yesterday'))
+  assert.ok(asks('desktop:desktop-data', 'run pg_dump before the migration'))
+  assert.ok(asks('desktop:desktop-data', 'bump PostgreSQL to 19'))
+  assert.ok(asks('desktop:desktop-data', 'restore from the backup'))
+  assert.ok(asks('desktop:desktop-data', 'Cache the exchange rates in the backend and reload after a restore'))
+  assert.ok(asks('desktop:desktop-data', 'Export the notes to a file the user can import later'))
+  assert.ok(asks('desktop:desktop-data', 'Import notes from a file'))
+  assert.ok(!asks('desktop:desktop-data', 'restore the window to its last size'))
+  assert.ok(!asks('desktop:desktop-data', 'Restore the window size and position from the saved settings data on launch'))
+  assert.ok(!asks('desktop:desktop-data', 'Restore the last opened note from the data folder'))
+  assert.ok(!asks('desktop:desktop-data', 'import the date helper from the utils module'))
+  assert.ok(!asks('desktop:desktop-data', 'Scroll the notes list back up to the top when a filter changes'))
+  assert.ok(!asks('desktop:desktop-data', 'Make sure the backend comes back up after a crash; add an e2e test'))
+  assert.ok(!asks('desktop:desktop-data', 'Import the constants from a shared file'))
+  assert.ok(!asks('desktop:desktop-data', 'Export the types to a separate file'))
+  assert.ok(!asks('desktop:desktop-data', 'Export the Button component from a new file and add a Vitest test'))
+  assert.ok(!asks('desktop:desktop-data', 'Save the window bounds after each restore from minimised'))
+  assert.ok(!asks('desktop:desktop-data', 'Refocus the search box after a restore of the minimised window'))
+  assert.ok(!asks('desktop:desktop-data', 'Restore the data table column widths'))
+  assert.ok(!asks('desktop:desktop-data', 'Restore the deleted data-grid component'))
+  assert.ok(!asks('desktop:desktop-data', 'Export the types to a new file'))
+  assert.ok(!asks('desktop:desktop-data', 'Move and export the Zod schemas into a new file'))
+  assert.ok(!asks('desktop:desktop-data', 'Export the props type from a different file'))
+  assert.ok(!asks('desktop:desktop-data', 'Import the styles from a new file'))
+  assert.ok(!asks('desktop:desktop-data', 'Re-export the test fixtures from a single file'))
+  assert.ok(!asks('desktop:desktop-data', 'Import the icons from a new file'))
+  assert.ok(!asks('desktop:desktop-data', 'The window flickers after a restore'))
+  assert.ok(!asks('desktop:desktop-data', 'Electron loses the window bounds after a restore'))
+  assert.ok(!asks('desktop:desktop-data', 'After the restore the window should keep its size'))
+  assert.ok(asks('desktop:desktop-data', 'Export the notes to a file and add a test'))
+  assert.ok(asks('desktop:desktop-data', 'Import notes from a JSON file and show them in a new component'))
+  
+  
+  assert.ok(asks('desktop:desktop-data', 'Restore the database tables from the dump'))
+  assert.ok(asks('desktop:desktop-data', 'Restore the dropped database columns'))
+})
+
+test('a prompt rule takes no more than a moment on a long pasted build log', () => {
+  // Given 380KB Gradle and pnpm failure logs, all dotted names and no sentence end, one with the desktop in it and one with e2e and Playwright but no desktop word, each as lines and as one line
+  const lines = (line) => Array.from({ length: 3000 }, (_, i) => line(i))
+  const logs = [
+    lines((i) => `> Task :backend:test at com.initech.orders.api.OrderControllerTest.lists(OrderControllerTest.kt:${i}) desktop scripts/e2e.ts exited`),
+    lines((i) => `> Task :web:e2e at com.initech.orders.api.OrderControllerTest.lists(OrderControllerTest.kt:${i}) playwright e2e failed`),
+  ].flatMap((log) => [log.join('\n'), log.join(' ')])
+
+  // When every prompt rule is matched against each
+  const started = performance.now()
+  for (const log of logs) for (const rule of imported.skills.prompts) rule.pattern.test(log)
+
+  // Then they finish well inside the hook's budget
+  assert.ok(performance.now() - started < 500, `${Math.round(performance.now() - started)}ms`)
+})
+
+test('a prompt about a desktop e2e test or seeding one asks for desktop-e2e, and a bare e2e, the OS, an Electron bump or a seed of no e2e test does not', () => {
+  // Given prompts about a Playwright test of a window, a menu flow and an e2e test's seeded rows, and near misses web-e2e, the backend's tests or the shell's playbook answers
+  // When the prompt rules are matched
+  // Then the desktop test ones fire, and the others don't
+  assert.ok(asks('desktop:desktop-e2e', 'write a Playwright test of the notes window'))
+  assert.ok(asks('desktop:desktop-e2e', 'prove the File menu’s export end to end'))
+  assert.ok(asks('desktop:desktop-e2e', 'the test needs three notes seeded before the window opens'))
+  assert.ok(asks('desktop:desktop-e2e', 'seed two notes for the e2e test'))
+  assert.ok(!asks('desktop:desktop-e2e', 'prove the export flow end to end'))
+  assert.ok(!asks('desktop:desktop-e2e', 'Bump electron to 39 and fix the failing e2e test'))
+  assert.ok(!asks('desktop:desktop-e2e', 'Add the playwright MCP server to my Claude Code setup'))
+  assert.ok(!asks('desktop:desktop-e2e', 'add sample notes to the dev seed'))
+  assert.ok(!asks('desktop:desktop-e2e', 'Seed the repository test with three notes before it runs'))
+  assert.ok(!asks('desktop:desktop-e2e', 'Add test data seeding to the backend integration tests'))
+  assert.ok(!asks('desktop:desktop-e2e', 'The e2e test fails on Windows'))
+  assert.ok(!asks('desktop:desktop-e2e', 'Fix the e2e test that fails on the Windows runner'))
+  assert.ok(!asks('desktop:desktop-e2e', 'The e2e test fails on a Windows runner'))
+  assert.ok(!asks('desktop:desktop-e2e', 'Playwright fails on the Windows build'))
+  assert.ok(!asks('desktop:desktop-e2e', 'Seed the dev database so the main window shows sample notes on first launch'))
+  assert.ok(!asks('desktop:desktop-e2e', 'Add sample notes to the dev seed so the notes window is not empty'))
+  assert.ok(asks('desktop:desktop-e2e', 'the e2e test closes the child windows before the next spec'))
+  assert.ok(!asks('desktop:desktop-e2e', 'Fix the Windows e2e failures'))
+  assert.ok(!asks('desktop:desktop-e2e', 'Make the Windows Playwright tests pass'))
+  assert.ok(!asks('desktop:desktop-e2e', 'The e2e tests fail in the Windows container'))
+  assert.ok(!asks('desktop:desktop-e2e', 'The e2e run on GitHub fails for the Windows matrix entry'))
+  assert.ok(asks('desktop:desktop-e2e', 'The e2e test opens new windows'))
+  assert.ok(!asks('desktop:desktop-e2e', 'Run the Playwright e2e tests on both Windows and Linux in CI'))
+  assert.ok(!asks('desktop:desktop-e2e', 'Run the e2e suite on multiple Windows versions'))
+  assert.ok(!asks('desktop:desktop-e2e', 'Make the e2e tests pass on other Windows machines'))
+  assert.ok(!asks('desktop:desktop-e2e', 'Fix e2e on its Windows build'))
+  assert.ok(!asks('desktop:desktop-e2e', 'e2e on all Windows runners'))
+})

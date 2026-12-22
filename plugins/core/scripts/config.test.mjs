@@ -1478,3 +1478,123 @@ test('a relative path is inside its root unless it climbs out of it or is absolu
   assert.deepEqual(inside.map(insideRoot), [true, true, true, true])
   assert.deepEqual(outside.map(insideRoot), [false, false, false, false])
 })
+
+test('a pack’s file rule beside another stack gates that stack’s root, relative to its own, and no other', async () => {
+  // Given an acme pack whose second rule sits beside the globex stack at ../globex-api, and a project with a second globex root elsewhere
+  const plugins = tempDir('config-beside-plugins-')
+  mkdirSync(join(plugins, 'core'))
+  writeFileSync(join(plugins, 'core', 'skrymer-ai.pack.mjs'), 'export default {}\n')
+  mkdirSync(join(plugins, 'acme'))
+  writeFileSync(
+    join(plugins, 'acme', 'skrymer-ai.pack.mjs'),
+    `export default { skills: { files: [
+      { id: 'shell', path: /src\\//, skills: ['acme:shell'], why: 'w' },
+      { id: 'guards', path: /guards\\//, skills: ['acme:guards'], why: 'w', beside: { pack: 'globex', root: '../globex-api' } },
+    ] } }\n`,
+  )
+  mkdirSync(join(plugins, 'globex'))
+  writeFileSync(join(plugins, 'globex', 'skrymer-ai.pack.mjs'), 'export default {}\n')
+  const project = fixtureProject(configOf(`{ stacks: { acme: { roots: ['acme-app'] }, globex: { roots: ['globex-api', 'billing-api'] } } }`), ['acme-app', 'globex-api', 'billing-api'])
+
+  // When the config is loaded
+  const { config, errors } = await loadConfig(project, join(plugins, 'core'))
+
+  // Then the rule gates the globex root beside the acme one, not the acme root nor the other globex root, and carries no beside
+  assert.equal(errors, undefined)
+  const gates = (path) => config.skills.files.filter((rule) => rule.path.test(path)).flatMap((rule) => rule.skills)
+  assert.deepEqual(
+    ['acme-app/src/main.ts', 'globex-api/guards/Host.kt', 'acme-app/guards/Host.kt', 'billing-api/guards/Host.kt'].map(gates),
+    [['acme:shell'], ['acme:guards'], [], []],
+  )
+  assert.ok(config.skills.files.every((rule) => !('beside' in rule)))
+})
+
+test('a stack’s own rules, and a pack’s file rule beside it, match however the project spells that stack’s root', async () => {
+  // Given an acme pack whose rule sits beside the globex stack at ../globex-api, a globex pack with a rule of its own, and projects naming that root 'globex-api/.' and 'apps/../globex-api'
+  const plugins = tempDir('config-beside-plugins-')
+  mkdirSync(join(plugins, 'core'))
+  writeFileSync(join(plugins, 'core', 'skrymer-ai.pack.mjs'), 'export default {}\n')
+  mkdirSync(join(plugins, 'acme'))
+  writeFileSync(join(plugins, 'acme', 'skrymer-ai.pack.mjs'), `export default { skills: { files: [{ id: 'guards', path: /guards\\//, skills: ['acme:guards'], why: 'w', beside: { pack: 'globex', root: '../globex-api/' } }] } }\n`)
+  mkdirSync(join(plugins, 'globex'))
+  writeFileSync(join(plugins, 'globex', 'skrymer-ai.pack.mjs'), `export default { skills: { files: [{ id: 'api', path: /api\\//, skills: ['globex:api'], why: 'w' }] } }\n`)
+  const projects = ['globex-api/.', 'apps/../globex-api'].map((spelling) =>
+    fixtureProject(configOf(`{ stacks: { acme: { roots: ['./acme-app/'] }, globex: { roots: ['${spelling}'] } } }`), ['acme-app', 'globex-api', 'apps'])
+  )
+
+  // When each config is loaded
+  const configs = await Promise.all(projects.map((project) => loadConfig(project, join(plugins, 'core'))))
+
+  // Then in each both rules gate the globex root by its plain path, and the stack is that path
+  for (const { config, errors } of configs) {
+    assert.equal(errors, undefined)
+    assert.deepEqual(config.skills.files.filter((rule) => rule.path.test('globex-api/guards/Host.kt')).flatMap((rule) => rule.skills), ['acme:guards'])
+    assert.deepEqual(config.skills.files.filter((rule) => rule.path.test('globex-api/api/Orders.kt')).flatMap((rule) => rule.skills), ['globex:api'])
+    assert.ok(config.stacks.some((stack) => stack.pack === 'globex' && stack.root === 'globex-api'))
+  }
+})
+
+test('a pack’s file rule whose beside is malformed, or names a pack not installed, is dropped alone, and the gates stay on', async () => {
+  // Given an acme pack with rules beside a pack that isn't installed, beside a root that is no string, and beside nothing an object
+  const plugins = tempDir('config-beside-plugins-')
+  mkdirSync(join(plugins, 'core'))
+  writeFileSync(join(plugins, 'core', 'skrymer-ai.pack.mjs'), 'export default {}\n')
+  mkdirSync(join(plugins, 'acme'))
+  writeFileSync(
+    join(plugins, 'acme', 'skrymer-ai.pack.mjs'),
+    `export default { skills: { files: [
+      { id: 'guards', path: /guards\\//, skills: ['acme:guards'], why: 'w', beside: { pack: 'initech', root: '../api' } },
+      { id: 'data', path: /data\\//, skills: ['acme:data'], why: 'w', beside: { pack: 'acme', root: 5 } },
+      { id: 'tools', path: /tools\\//, skills: ['acme:tools'], why: 'w', beside: '../api' },
+    ] } }\n`,
+  )
+  const project = fixtureProject(configOf(`{ stacks: { acme: { roots: ['acme-app'] } } }`), ['acme-app'])
+
+  // When the config is loaded
+  const result = await loadConfig(project, join(plugins, 'core'))
+
+  // Then the config loads with none of the three rules, each bad shape a pack error on the pack's rule, and a pack not installed no error at all
+  assert.equal(result.errors, undefined)
+  assert.deepEqual(result.config.skills.files.filter((rule) => rule.skills.some((skill) => skill.startsWith('acme:'))), [])
+  assert.deepEqual(result.config.contextErrors, [])
+  assert.deepEqual(result.config.packErrors, [
+    'acme skills.files "data": beside must be { pack, root }, the pack of a stack and its root relative to this one\'s.',
+    'acme skills.files "tools": beside must be { pack, root }, the pack of a stack and its root relative to this one\'s.',
+  ])
+})
+
+test('a pack’s malformed beside is still named when the project config has errors of its own', async () => {
+  // Given an acme pack with a malformed beside, in a project whose config also names a pack that doesn't exist
+  const plugins = tempDir('config-beside-plugins-')
+  mkdirSync(join(plugins, 'core'))
+  writeFileSync(join(plugins, 'core', 'skrymer-ai.pack.mjs'), 'export default {}\n')
+  mkdirSync(join(plugins, 'acme'))
+  writeFileSync(join(plugins, 'acme', 'skrymer-ai.pack.mjs'), `export default { skills: { files: [{ id: 'tools', path: /tools\\//, skills: ['acme:tools'], why: 'w', beside: '../api' }] } }\n`)
+  const project = fixtureProject(configOf(`{ stacks: { acme: { roots: ['acme-app'] }, initech: { roots: ['api'] } } }`), ['acme-app', 'api'])
+
+  // When the config is loaded
+  const result = await loadConfig(project, join(plugins, 'core'))
+
+  // Then the project's error and the pack's are each named, apart
+  assert.equal(result.errors.length, 1)
+  assert.match(result.errors[0], /there is no pack "initech"/)
+  assert.deepEqual(result.packErrors, ['acme skills.files "tools": beside must be { pack, root }, the pack of a stack and its root relative to this one\'s.'])
+})
+
+test('a pack’s file rule beside a stack the project lacks gates nothing', async () => {
+  // Given an acme pack whose rule sits beside a globex stack at ../globex-api, with globex installed, in a project with no globex stack
+  const plugins = tempDir('config-beside-plugins-')
+  mkdirSync(join(plugins, 'core'))
+  writeFileSync(join(plugins, 'core', 'skrymer-ai.pack.mjs'), 'export default {}\n')
+  mkdirSync(join(plugins, 'acme'))
+  writeFileSync(join(plugins, 'acme', 'skrymer-ai.pack.mjs'), `export default { skills: { files: [{ id: 'guards', path: /guards\\//, skills: ['acme:guards'], why: 'w', beside: { pack: 'globex', root: '../globex-api' } }] } }\n`)
+  mkdirSync(join(plugins, 'globex'))
+  writeFileSync(join(plugins, 'globex', 'skrymer-ai.pack.mjs'), 'export default {}\n')
+  const project = fixtureProject(configOf(`{ stacks: { acme: { roots: ['acme-app'] } } }`), ['acme-app', 'globex-api'])
+
+  // When the config is loaded
+  const { config } = await loadConfig(project, join(plugins, 'core'))
+
+  // Then no rule gates the folder beside it
+  assert.deepEqual(config.skills.files, [])
+})
