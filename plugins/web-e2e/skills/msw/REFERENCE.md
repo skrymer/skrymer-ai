@@ -58,7 +58,8 @@ every request of the browser context through `context.route`, not a service work
 
 - `skipAssetRequests` (on by default) lets JS, CSS and HTML through to the dev server.
 - End the handler list with the same terminal fall-through handler as in Vitest, and fail
-  the test at the fixture's teardown, listing each request it caught (`GET /api/invoices`).
+  the test at the fixture's teardown, listing each request it caught (`GET /api/invoices`). The
+  starter marks that handler's response with an `x-no-handler` header for the fixture to find.
 - `page.route` beats `context.route`, so a spec's own route still wins. That's how a
   third-party route (a CDN abort) keeps working, and why the lint preset refuses a
   `page.route` on the app's API.
@@ -104,11 +105,11 @@ Never turn it on in a build that ships.
 
 ## Lint preset
 
-The web-e2e pack ships `lint/eslint-msw.mjs`, built from core ESLint rules alone. In test files
-it refuses `vi.mock` of an HTTP client or the project's API module, a stubbed or replaced
-`fetch`, and a `page.route` / `context.route` on the app's API, on every
-request, or on a pattern it can't read. In a frontend whose handlers Hey API generates,
-`/core:setup` copies it in as `eslint/msw-bans.mjs` and keeps it at the release's. There, never
+The web-e2e pack ships `lint/eslint-msw.mjs`, built from core ESLint rules alone. In test files,
+and in what they share under `test/` and `e2e/`, it refuses `vi.mock` of an HTTP client or the
+project's API module, a stubbed or replaced `fetch`, a `page.route` / `context.route` on the
+app's API, on every request, or on a pattern it can't read, and unhandled requests let through.
+In a frontend that has msw and a flat ESLint config, or whose handlers Hey API generates, `/core:setup` copies it in as `eslint/msw-bans.mjs` and keeps it at the release's. There, never
 write, copy or edit that file by hand, even when it is missing: a copy that differs from the
 release's is drift `setup --check` reports, and setup rewrites it. Where it is missing, wire the
 config below and tell the user to run `/core:setup`, which writes it. The ESLint config imports
@@ -125,11 +126,9 @@ it: the import and the spread when the config has no preset, the import from the
 imports the preset from elsewhere, `generatedHandlers: true` when no call of the preset turns it
 on, the spread last when a later `no-restricted-syntax` follows without `mswRestrictedSyntax` in
 its own list, the move to flat config from a legacy `.eslintrc`, and the `.prettierignore` line.
-Once the msw plugin goes, it names deleting the copy.
+Once msw goes, it names deleting the copy.
 
-A frontend whose handlers aren't generated gets no copy from setup. Copy the pack's file in
-yourself as `lint/eslint-msw.mjs`, never as `eslint/msw-bans.mjs`, which setup owns, and spread
-`mswBans(options)` last without `generatedHandlers`. With `generatedHandlers: true`, an msw `http` handler on the
+A frontend whose handlers aren't generated spreads `mswBans(options)` without `generatedHandlers`. With `generatedHandlers: true`, an msw `http` handler on the
 app's own API is refused too, pointing at the generated `handle<Operation>`: a relative `/api` path, one behind
 a `*` wildcard, or one on the origin `apiOrigin` names, when the app calls its API on one. So is one
 whose URL the ban can't read: pass a string or regex literal, or a template beginning with its URL.
@@ -138,7 +137,8 @@ A third-party host passes, `/api` in its path or not. The preset judges the shar
 
 A later `no-restricted-syntax` replaces it rather than merging. A project with selectors of its
 own adds `...mswRestrictedSyntax(options)` to its own list instead. The ban reads the usual
-spellings, not a pattern built to slip past it.
+spellings, not a pattern built to slip past it, and it can't tell `vi.spyOn(api, 'listOrders')`
+from a spy on anything else: that one is yours to avoid.
 
 ## Traps
 

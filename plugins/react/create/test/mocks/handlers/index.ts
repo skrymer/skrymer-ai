@@ -8,7 +8,8 @@ export const handlers = [
       {
         message: `No handler for ${request.method} ${new URL(request.url).pathname}`,
       },
-      { status: 501 }
+      // The Playwright fixture (e2e/support/network.ts) fails a spec on a response carrying this.
+      { status: 501, headers: { "x-no-handler": "true" } }
     )
   ),
 ]

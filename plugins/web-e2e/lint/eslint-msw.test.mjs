@@ -212,3 +212,36 @@ test('the shared handlers folder is judged too, its baseline catch-all and third
   // Then only the hand-written handler on the app's API is refused
   assert.deepEqual(linesOf(problems), [3])
 })
+
+test('the API client mocked through an import, a subpath or its generated module is refused, and another module is not', () => {
+  // Given a component test mocking axios by import(), Apollo's React entry and the generated SDK, and then a module of its own
+  const dir = fixture(
+    { 'src/orders.test.js': ['vi.mock(import("axios"))', 'vi.mock("@apollo/client/react")', 'vi.mock("../src/api/generated/sdk.gen")', 'vi.mock(import("../api/generated/client.gen.ts"))', 'vi.mock("./clock")', 'vi.mock("axios-like")', ''].join('\n') },
+    '{ generatedHandlers: true }',
+  )
+
+  // When it is linted
+  const problems = lint(dir)['src/orders.test.js']
+
+  // Then the four mocks of the API client are refused alone
+  assert.deepEqual(linesOf(problems), [1, 2, 3, 4])
+})
+
+test('what the tests share is judged too: a routed API or a let-through request is refused, a third-party route and a handler factory are not', () => {
+  // Given a page object routing the API, a setup file letting unhandled requests through, and one that fails on them, routes a font host and builds a handler
+  const dir = fixture(
+    {
+      'e2e/support/orders-page.js': ["this.page.route('/api/orders', stub)", "page.route('https://fonts.example/**', stub)", ''].join('\n'),
+      'test/setup.js': ["server.listen({ onUnhandledFrame: 'bypass' })", "server.listen({ onUnhandledRequest: 'warn' })", "server.listen({ onUnhandledFrame: 'error' })", ''].join('\n'),
+      'test/mocks/failing.js': 'export const failing = (path) => http.get(path, () => HttpResponse.error())\n',
+      'src/dev.js': "worker.start({ onUnhandledRequest: 'bypass' })\n",
+    },
+    '{ generatedHandlers: true }',
+  )
+
+  // When it is linted
+  const problems = lint(dir)
+
+  // Then only the API route and the two let-throughs are refused, and the app's own dev mocking is left alone
+  assert.deepEqual(Object.fromEntries(Object.entries(problems).map(([file, found]) => [file, linesOf(found)])), { 'e2e/support/orders-page.js': [1], 'test/mocks/failing.js': [], 'test/setup.js': [1, 2], 'src/dev.js': [] })
+})
