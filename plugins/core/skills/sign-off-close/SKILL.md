@@ -19,7 +19,7 @@ and runs `node <scripts>/sign-off.mjs done`, its last command, on the branch it 
 ## After the gates
 
 1. If any gate changed code, run `node <scripts>/sign-off.mjs check` once more. It must pass before the commit.
-   With verify in the plan, its `result check <issue> --explore` must pass too: a verdict from before a
+   With verify in the plan, its `result check <issue> --explore` must pass too (with `--issue <file>` for a local issue): a verdict from before a
    code change is walked again, or carried and the carry judged by the verdict auditor, as the sign-off's
    gate 4 says, which the final pack lint also checks.
 2. **Publish the decisions** the sign-off took, if any

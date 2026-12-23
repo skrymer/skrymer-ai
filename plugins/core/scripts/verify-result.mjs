@@ -34,11 +34,12 @@
  *   node verify-result.mjs charters <issue>
  *       lists the charters for the tester that drives them, and fails while one has no row. It gives no
  *       result, of a charter or an AC, as the tester judges without them.
- *   node verify-result.mjs check <issue> [--explore]
- *       reads the issue's ACs through gh and fails unless every one has a row at every target
+ *   node verify-result.mjs check <issue> [--explore] [--issue <file>]
+ *       reads the issue's ACs through gh, or from the local tracker's issue file, and fails unless every one has a row at every target
  *       of the walks that stamped head, or a not-visible row, all on the code head stamped, docs aside. It
  *       names each stale row with the files changed since. With --explore it
- *       also fails unless at least one charter was registered and each has a row.
+ *       also fails unless at least one charter was registered and each has a row. It drops the results of an AC
+ *       whose text changed since the last check or that is gone, as they are of another criterion.
  *
  * The rows, screenshots and head sit in the repo's git dir under `skrymer-ai/verify/<issue>/`.
  */
@@ -57,6 +58,7 @@ const SCRIPT = fileURLToPath(import.meta.url)
 const STATUSES = ['pass', 'fail', 'blocked', 'not-visible']
 const RESULTS = 'results.tsv'
 const CHARTERS = 'charters.tsv'
+const CRITERIA = 'criteria.json'
 const CHARTER_FORM = /^explore\s+\S.*\swith\s+\S.*\sto discover\s+\S.*$/i
 const HEAD = 'head'
 const WALKS = 'walks'
@@ -99,7 +101,7 @@ function freshness(projectDir, roots) {
 const idOf = (stamp) => cleanCommit(stamp) ?? `dirty:${createHash('sha256').update(stamp).digest('hex')}`
 
 async function main(argv, projectDir) {
-  const { positionals, values } = parseArgs({ args: argv, allowPositionals: true, options: { screenshot: { type: 'string' }, note: { type: 'string' }, explore: { type: 'boolean' } } })
+  const { positionals, values } = parseArgs({ args: argv, allowPositionals: true, options: { screenshot: { type: 'string' }, note: { type: 'string' }, explore: { type: 'boolean' }, issue: { type: 'string' } } })
   const [command, ...args] = positionals
   const pack = process.env.SKRYMER_AI_VERIFY_PACK?.trim() || undefined
   const config = await verifyConfig(projectDir, pack)
@@ -112,8 +114,8 @@ async function main(argv, projectDir) {
   if (command === 'record' && args.length === 3) return locked(projectDir, /^(?:AC|EX)-(\d+)\./.exec(args[0])?.[1], () => record(projectDir, own, args, values))
   if (command === 'carry' && args.length === 1) return locked(projectDir, KEY.exec(args[0])?.[2], () => carry(projectDir, args[0], values, freshness(projectDir, rootsOf(config))))
   if (command === 'charters' && args.length === 1) return listCharters(projectDir, issueOf(args[0]), freshness(projectDir, rootsOf(config)))
-  if (command === 'check' && args.length === 1) return check(projectDir, targets(issueOf(args[0])), issueOf(args[0]), config.tracker, values, freshness(projectDir, rootsOf(config)))
-  throw new Stop('usage: verify-result.mjs head <issue> | charter <issue> <charter> | record <AC|EX> <target> <status> [--screenshot <file>] [--note <text>] | carry <AC|EX> --note <why> | charters <issue> | check <issue> [--explore]')
+  if (command === 'check' && args.length === 1) return locked(projectDir, issueOf(args[0]), () => check(projectDir, targets(args[0]), args[0], config.tracker, values, freshness(projectDir, rootsOf(config))))
+  throw new Stop('usage: verify-result.mjs head <issue> | charter <issue> <charter> | record <AC|EX> <target> <status> [--screenshot <file>] [--note <text>] | carry <AC|EX> --note <why> | charters <issue> | check <issue> [--explore] [--issue <file>]')
 }
 
 /**
@@ -152,7 +154,7 @@ function head(projectDir, issue, packs) {
     const rows = rowsOf(dir)
     const kept = rows.filter(({ at }) => !at.startsWith('dirty:'))
     const files = new Set(kept.map(({ screenshot }) => screenshot))
-    for (const file of readdirSync(dir)) if (!files.has(file) && !(kept.length && [CHARTERS, WALKS].includes(file))) rmSync(join(dir, file), { force: true })
+    for (const file of readdirSync(dir)) if (!files.has(file) && !(kept.length && [CHARTERS, WALKS, CRITERIA].includes(file))) rmSync(join(dir, file), { force: true })
     if (kept.length) writeRows(dir, kept)
     if (rows.length > kept.length) lines.push(`dropped ${count(rows.length - kept.length, 'row')} walked on uncommitted code`)
     if (kept.length) lines.push(`kept ${count(kept.length, 'row')} walked at an earlier commit: check names each that is stale`)
@@ -296,14 +298,14 @@ function staleness(projectDir, { status, at }) {
   return `STALE (${status} at ${at.slice(0, 7)}; ${count(files.length, 'file')} changed since: ${shown}${files.length > SHOWN_FILES ? ' …' : ''})`
 }
 
-function check(projectDir, targets, issue, tracker, { explore }, fresh) {
-  if (tracker.kind !== 'github') throw new Stop(`check reads an issue's ACs through gh, and this project's tracker is ${tracker.kind}.`)
-  const acs = acsOf(issue, projectDir)
+function check(projectDir, targets, issue, tracker, { explore, issue: file }, fresh) {
+  if (tracker.kind !== 'github' && file === undefined) throw new Stop(`check reads an issue's ACs through gh, and this project's tracker is ${tracker.kind}. Name the issue's file: --issue <file>.`)
+  const acs = acsOf(issue, projectDir, file)
   const dir = verifyDir(projectDir, issue)
   requireHead(projectDir, dir, issue)
+  const lines = dropOutdated(dir, issue, acs, targets, fresh)
   const all = rowsOf(dir)
   const rows = all.filter((row) => row.ac.startsWith('AC-'))
-  const lines = []
   let missing = 0
   let stale = 0
   const isStale = (row) => row && !fresh(row)
@@ -337,6 +339,29 @@ function check(projectDir, targets, issue, tracker, { explore }, fresh) {
   const unexplored = explore ? checkCharters(projectDir, issue, chartersOf(dir), all, lines, isStale) : false
   process.stdout.write(`${lines.join('\n')}\n`)
   if (missing || stale || strays.length || unexplored) process.exitCode = 1
+}
+
+/**
+ * Drops the rows in [dir] that are of another criterion than [acs] holds now: one whose text changed since the last
+ * check, one that is gone, and one at a target the config dropped, walked on earlier code. Returns a line saying so, if any.
+ */
+function dropOutdated(dir, issue, acs, targets, fresh) {
+  const now = acs.map((line) => line.replace(/^\s*[-*+]\s+\[[ xX]\]\s+/, '').trim())
+  const file = join(dir, CRITERIA)
+  const before = existsSync(file) ? JSON.parse(readFileSync(file, 'utf8')) : []
+  const outdated = (row) => {
+    const n = Number(/^AC-\d+\.(\d+)$/.exec(row.ac)?.[1]) - 1
+    if (Number.isNaN(n)) return false
+    return (before[n] !== undefined && before[n] !== now[n]) || ((now[n] === undefined || !targets.includes(row.target)) && !fresh(row))
+  }
+  const rows = rowsOf(dir)
+  const dropped = rows.filter(outdated)
+  if (dropped.length) {
+    writeRows(dir, rows.filter((row) => !dropped.includes(row)))
+    for (const { screenshot } of dropped) if (screenshot !== '-') rmSync(join(dir, screenshot), { force: true })
+  }
+  writeFileAtomic(file, JSON.stringify(now))
+  return dropped.length ? [`dropped ${count(dropped.length, 'row')} of a criterion or target that changed or is gone since: ${[...new Set(dropped.map(({ ac, target }) => `${ac} ${target}`))].join(', ')}`] : []
 }
 
 /** Adds a line per charter to [lines], and whether the exploration falls short: no charter at all, or one with no row. */
@@ -389,14 +414,20 @@ function chartersOf(dir) {
     })
 }
 
+/** The body of [issue], through gh. */
+function bodyOf(issue, projectDir) {
+  const gh = spawnSync('gh', ['issue', 'view', issue, '--json', 'body', '--jq', '.body'], { cwd: projectDir, encoding: 'utf8' })
+  if (gh.error || gh.status !== 0) throw new Stop(`gh could not read issue ${issue}: ${gh.error?.message ?? gh.stderr.trim().split('\n').at(-1)}`)
+  return gh.stdout
+}
+
 /**
  * The checklist items of [issue]'s acceptance criteria section, or of its whole body when it has
  * no such heading, in order. The nth is `AC-<issue>.<n>`.
  */
-function acsOf(issue, projectDir) {
-  const gh = spawnSync('gh', ['issue', 'view', issue, '--json', 'body', '--jq', '.body'], { cwd: projectDir, encoding: 'utf8' })
-  if (gh.error || gh.status !== 0) throw new Stop(`gh could not read issue ${issue}: ${gh.error?.message ?? gh.stderr.trim().split('\n').at(-1)}`)
-  const lines = gh.stdout.split('\n')
+function acsOf(issue, projectDir, file) {
+  if (file !== undefined && !existsSync(resolve(projectDir, file))) throw new Stop(`no issue at ${file}.`)
+  const lines = (file === undefined ? bodyOf(issue, projectDir) : readFileSync(resolve(projectDir, file), 'utf8')).split('\n')
   const start = lines.findIndex((line) => /^#{1,6}\s+acceptance criteria\b/i.test(line))
   let section = lines
   if (start >= 0) {

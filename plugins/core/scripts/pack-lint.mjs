@@ -344,14 +344,17 @@ function unprovenVerdicts(projectDir, issueText = '') {
   if (!lastPlan(projectDir)?.gates?.includes('verify')) return []
   const roots = lastCheck(projectDir)?.roots ?? ['']
   const unaudited = unauditedCarries(projectDir)
-  // An issue with no checklist has no criterion to walk.
-  const criteria = /^[ \t>]*[-*+][ \t]+\[[ xX]\][ \t]/m.test(issueText)
-  return (issueAt(projectDir)?.issues ?? []).flatMap((issue) => {
+  const issues = issueAt(projectDir)?.issues ?? []
+  // gh heads each issue's text with its number, so a file that holds several says which has a checklist; an issue with none has no criterion to walk.
+  const parts = issueText.split(/^(?=title:\t)/m)
+  const textOf = (issue) => parts.filter((part) => new RegExp(`^number:\\t${issue}$`, 'm').test(part)).join('') || (issues.length > 1 ? '' : issueText)
+  const checklist = (text) => /^[ \t>]*[-*+][ \t]+\[[ xX]\][ \t]/m.test(text)
+  return issues.flatMap((issue) => {
     const stale = staleKeys(projectDir, issue, roots)
     const { walked, carried } = walkedKeys(projectDir, issue)
     const unjudged = carried.filter((key) => unaudited.includes(key))
     return [
-      ...(walked.length || !criteria ? [] : [`issue ${issue}: the plan selected verify, and no result of a walk is recorded, so nothing shows the criteria hold. Walk them with the stack's verify skill.`]),
+      ...(walked.length || !checklist(textOf(issue)) ? [] : [`issue ${issue}: the plan selected verify, and no result of a walk is recorded, so nothing shows the criteria hold. Walk them with the stack's verify skill.`]),
       ...(stale.length ? [`${stale.join(', ')}: walked on code that changed since, so nothing shows they hold on the code that ships. Walk again what a change can reach and carry the rest: verify's \`result check ${issue} --explore\` names the files changed since each.`] : []),
       ...(unjudged.length ? [`${unjudged.join(', ')}: carried past a change, and no verdict auditor has judged the reason since. Spawn core:verdict-auditor with the results file and the diff, or walk them again.`] : []),
     ]
