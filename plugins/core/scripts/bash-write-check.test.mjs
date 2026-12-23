@@ -359,7 +359,7 @@ test('a gated file a command writes over or removes after another agent committe
   }
 })
 
-test('an Edit approved while a command runs is what its file is put back to, committed or not', () => {
+test('an Edit approved while a command runs, which the command then writes over, is named so it can be brought back', () => {
   for (const commit of [true, false]) {
     // Given a project
     const dir = project()
@@ -374,10 +374,68 @@ test('an Edit approved while a command runs is what its file is put back to, com
       writeFileSync(join(dir, 'web/src/cart.ts'), 'x\n')
     })
 
-    // Then it is named, and holds the second Edit
-    assert.match(JSON.parse(stdout).reason, /The command changed web\/src\/cart\.ts/)
-    assert.equal(read(dir, 'web/src/cart.ts'), 'export const total = 8\n')
+    // Then the file is back as committed or as before, and the second Edit's blob is named
+    const { reason } = JSON.parse(stdout)
+    assert.match(reason, /The command changed web\/src\/cart\.ts/)
+    assert.equal(read(dir, 'web/src/cart.ts'), `export const total = ${commit ? 7 : 0}\n`)
+    assert.equal(git(dir, 'cat-file', '-p', reason.match(/approved while it ran: git cat-file -p ([0-9a-f]{40})/)[1]), 'export const total = 8')
   }
+})
+
+test('work in progress a commit leaves out, and a file it only stops tracking, stay on disk', () => {
+  // Given a gated file with one change staged and another not
+  const dir = project()
+  writeFileSync(join(dir, 'web/src/cart.ts'), 'export const total = 1\n')
+  git(dir, 'add', '-A')
+  writeFileSync(join(dir, 'web/src/cart.ts'), 'export const total = 1\nexport const wip = 2\n')
+
+  // When a command commits what is staged, and another stops tracking the file
+  bash(dir, COMMIT.replace('-qam', '-qm'))
+  const partly = read(dir, 'web/src/cart.ts')
+  bash(dir, `git rm -q --cached web/src/cart.ts && ${COMMIT.replace('-qam', '-qm')}`)
+
+  // Then the file holds its work in progress after both
+  assert.equal(partly, 'export const total = 1\nexport const wip = 2\n')
+  assert.equal(read(dir, 'web/src/cart.ts'), partly)
+})
+
+test('other bytes staged over a commit made meanwhile leave the index only, and the work in progress stays', () => {
+  // Given a gated file with work in progress
+  const dir = project()
+  writeFileSync(join(dir, 'web/src/cart.ts'), 'export const total = 1\n')
+  git(dir, 'add', '-A')
+  writeFileSync(join(dir, 'web/src/cart.ts'), 'export const wip = 2\n')
+
+  // When the staged part is committed while a command stages bytes the file never held
+  const { stdout } = whileWaiting(dir, () => {
+    git(dir, 'commit', '-qm', 'the other session')
+    writeFileSync(join(dir, 'x'), 'x\n')
+    git(dir, 'update-index', '--cacheinfo', `100644,${git(dir, 'hash-object', '-w', 'x')},web/src/cart.ts`)
+  })
+
+  // Then the file is named, the index holds the commit's bytes, and the work in progress stands
+  assert.match(JSON.parse(stdout).reason, /The command changed web\/src\/cart\.ts/)
+  assert.equal(git(dir, 'diff', '--cached', '--name-only'), '')
+  assert.equal(read(dir, 'web/src/cart.ts'), 'export const wip = 2\n')
+})
+
+test('a commit of 1,000 gated files made while a command runs is checked in well under the hook’s ten seconds', () => {
+  // Given a project of 1,000 gated files
+  const names = Array.from({ length: 1000 }, (_, i) => `web/src/file${i}.ts`)
+  const dir = project(Object.fromEntries(names.map((name) => [name, 'export const a = 0\n'])))
+  const id = 'toolu_codemod'
+  hook(dir, 'PreToolUse', 'node codemod.mjs', id)
+
+  // When all of them are committed changed
+  names.forEach((name, i) => writeFileSync(join(dir, name), `export const a = ${i + 1}\n`))
+  git(dir, 'commit', '-qam', 'codemod')
+  const start = performance.now()
+  const { stdout } = hook(dir, 'PostToolUse', 'node codemod.mjs', id)
+  const elapsed = performance.now() - start
+
+  // Then they are named, in time
+  assert.match(JSON.parse(stdout).reason, /file999\.ts/)
+  assert.ok(elapsed < 3000, `took ${Math.round(elapsed)} ms`)
 })
 
 test('a file committed unapproved while a command runs, which the command then writes over, is put back as committed', () => {
@@ -656,12 +714,12 @@ test('a gated file written beside setup, or changed after it wrote it, is put ba
   const other = bash(beside, `${APPLY} && echo "val rate = 0" > backend/src/main/kotlin/Tax.kt`)
   const changed = bash(after, `${APPLY} && echo "// off" > ${RULES}`)
 
-  // Then the source file is removed and named alone, and the changed file is back as setup wrote it
+  // Then the source file is removed and named alone, and the changed file is removed
   assert.equal(existsSync(join(beside, 'backend/src/main/kotlin/Tax.kt')), false)
   assert.match(read(beside, RULES), /class CodeRulesTest/)
   const { reason } = JSON.parse(other.stdout)
   assert.match(reason, /Tax\.kt/)
   assert.doesNotMatch(reason, /CodeRulesTest/)
-  assert.equal(read(after, RULES), read(beside, RULES))
+  assert.equal(existsSync(join(after, RULES)), false)
   assert.match(JSON.parse(changed.stdout).reason, /CodeRulesTest/)
 })

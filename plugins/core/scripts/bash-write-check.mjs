@@ -143,20 +143,31 @@ export function recordWrite(projectDir, filePath) {
 /** What the ledger's entries for [path] end in, after the blob. */
 const forPath = (path) => `-${createHash('sha256').update(path).digest('hex').slice(0, 16)}`
 
-/** The writes approved for [path] since [at], as a Map from blob, raw or as committed, to its `{ at, blob }`. */
-function approvedSince(top, path, at) {
-  const ledger = join(stateDir(top), 'written')
-  const end = forPath(path)
-  const names = existsSync(ledger) ? readdirSync(ledger).filter((name) => name.endsWith(end)) : []
-  const writes = names.map((name) => {
-    try {
-      return [name.slice(0, -end.length), JSON.parse(readFileSync(join(ledger, name), 'utf8'))]
-    } catch {
-      // An entry another session is writing or pruning this moment.
-      return [name, { at: 0 }]
-    }
-  })
-  return new Map(writes.filter(([, write]) => write.at >= at))
+/** The ledger entry [name] as `{ at, blob }`, or null for one that is gone or that another session is writing this moment. */
+function readEntry(ledger, name) {
+  try {
+    return JSON.parse(readFileSync(join(ledger, name), 'utf8'))
+  } catch {
+    return null
+  }
+}
+
+/** The blob of the latest write approved for [path] since [at], or null. */
+function latestApproved(ledger, path, at) {
+  if (!existsSync(ledger)) return null
+  const entries = readdirSync(ledger).filter((name) => name.endsWith(forPath(path))).map((name) => readEntry(ledger, name))
+  return entries.filter((entry) => entry?.at >= at).sort((a, b) => b.at - a.at)[0]?.blob ?? null
+}
+
+/** The paths a commit on top of [from] changed, as a Map to the blobs they had and have, null for none. */
+function committedBlobs(top, from, to) {
+  const fields = git(top, ['diff', '--raw', '--no-abbrev', '--no-renames', '-z', from, to]).split('\0')
+  const blobs = new Map()
+  for (let i = 0; i + 1 < fields.length; i += 2) {
+    const [, , had, has] = fields[i].split(' ')
+    blobs.set(fields[i + 1], { had: /^0+$/.test(had) ? null : had, has: /^0+$/.test(has) ? null : has })
+  }
+  return blobs
 }
 
 /** The tool a command's [words] run: the first that isn't a runner, a flag or a variable, `prettier` in `pnpm exec prettier --write`. */
@@ -214,47 +225,59 @@ function snapshot(top, gated, file, checkout) {
 }
 
 /**
- * The gated files the command changed that it may not have, as `{ changed, committed, inCommit, now, after }`:
+ * The gated files the command changed that it may not have, as `{ changed, committed, inCommit, rewritten, now, after }`:
  * `changed` are to be put back, those of `inCommit`, which a commit on top of the recorded HEAD
- * changed, as it holds them. `committed` are those it holds with no approved write behind them.
+ * changed, as it holds them, and in the index alone unless `rewritten` has them. `committed` are
+ * those it holds with no approved write behind them.
  */
 function check(top, projectDir, config, gated, before, command) {
   const now = headOf(top)
   const parents = now && now !== before.head ? git(top, ['rev-list', '--parents', '-n1', now]).trim().split(' ').slice(1) : []
   // A commit made while the command ran, not one it checked out: HEAD's reflog says so.
   const onTop = before.head !== null && parents.length === 1 && parents[0] === before.head && git(top, ['reflog', '-n1', '--format=%gs', 'HEAD']).startsWith('commit')
-  const madeHere = onTop ? git(top, ['diff', '--name-only', '-z', before.head, now]).split('\0').filter((path) => path && gated(path)) : []
+  const blobs = onTop ? committedBlobs(top, before.head, now) : new Map()
+  const madeHere = [...blobs.keys()].filter(gated)
   const dirty = dirtyPaths(top).filter(gated)
   const candidates = [...new Set([...Object.keys(before.bytes), ...dirty, ...madeHere])]
   const after = hashes(top, candidates, true)
   const index = indexEntries(top, candidates)
   // What the work tree held before, as git stores it: HEAD's blob for a file the snapshot left out.
-  const held = (path) => (path in before.bytes ? before.clean[path] : blobAt(top, before.head, path))
-  const inCommit = madeHere.filter((path) => blobAt(top, now, path) !== held(path))
-  const committed = inCommit.filter((path) => !approvedSince(top, path, before.at).has(blobAt(top, now, path)))
+  const held = (path) => {
+    if (path in before.bytes) return before.clean[path]
+    return blobs.has(path) ? blobs.get(path).had : blobAt(top, before.head, path)
+  }
+  const ledger = join(stateDir(top), 'written')
+  const tests = config.duplication.flatMap((stack) => stack.tests)
+  const isTest = (path) => tests.some((glob) => matchesGlob(relative(projectDir, join(top, path)), glob))
+  const inCommit = madeHere.filter((path) => blobs.get(path).has !== held(path))
+  const committed = inCommit.filter((path) => !(readEntry(ledger, `${blobs.get(path).has}${forPath(path)}`)?.at >= before.at))
+  // Work in progress the commit left out differs from it too, and isn't the command's.
+  const left = inCommit.filter((path) => dirty.includes(path))
+  const clean = hashes(top, left, false)
+  const rewritten = left.filter((path) => (path in before.bytes ? before.bytes[path] !== after[path] : clean[path] !== held(path)))
+  // A test the next commit would remove, though its file is still there.
+  const unindexed = left.filter((path) => isTest(path) && index[path] === null && blobs.get(path).has !== null)
   const changed = candidates.filter((path) => {
-    if (inCommit.includes(path)) return dirty.includes(path)
+    if (inCommit.includes(path)) {
+      if (rewritten.includes(path) || unindexed.includes(path)) return true
+      return blobsOf(index[path]).some((blob) => blob !== blobs.get(path).has && blob !== held(path) && !blobsOf(before.index[path]).includes(blob))
+    }
     if (path in before.bytes ? before.bytes[path] !== after[path] : !madeHere.includes(path)) return true
     // Staged bytes the work tree never held.
     return blobsOf(index[path]).some((blob) => !blobsOf(before.index[path]).includes(blob) && blob !== held(path))
   })
-  if (!changed.length) return { changed, committed, inCommit, now, after }
-  const ledger = join(stateDir(top), 'written')
+  if (!changed.length) return { changed, committed, inCommit, rewritten, now, after }
   const formats = formatsRun(config, command)
-  const tests = config.duplication.flatMap((stack) => stack.tests)
   const unmerged = STOPPED.some((ref) => succeeds(top, ['rev-parse', '-q', '--verify', ref])) ? unmergedPaths(top) : new Set()
   const allowed = (path) => {
-    const isTest = tests.some((glob) => matchesGlob(relative(projectDir, join(top, path)), glob))
-    if (after[path] === null) return !isTest
-    // A test the next commit would remove, though its file is still there.
-    const wasOut = path in before.index && before.index[path] === null && !inCommit.includes(path)
-    if (isTest && index[path] === null && !wasOut && blobAt(top, now, path) !== null) return false
+    if (unindexed.includes(path)) return false
+    if (after[path] === null) return !isTest(path)
     if (existsSync(join(ledger, after[path]))) return true
     if (formats.some(({ root, files }) => files.some((glob) => matchesGlob(relative(join(projectDir, root), join(top, path)), glob)))) return true
     if (unmerged.has(path) || before.unmerged.includes(path)) return true
     return blobAt(top, now, path) !== null && succeeds(top, ['diff', '--quiet', 'HEAD', '--', path])
   }
-  return { changed: changed.filter((path) => !allowed(path)), committed, inCommit, now, after }
+  return { changed: changed.filter((path) => !allowed(path)), committed, inCommit, rewritten, now, after }
 }
 
 async function main() {
@@ -278,25 +301,30 @@ async function main() {
   const gated = (path) => isTddGated(dir, join(top, path), config.tdd.files, config.tdd.ignore)
   if (pre) return snapshot(top, gated, file, dir)
   try {
-    const { changed, committed, inCommit, now, after } = check(top, dir, config, gated, before, payload.tool_input?.command ?? '')
+    const { changed, committed, inCommit, rewritten, now, after } = check(top, dir, config, gated, before, payload.tool_input?.command ?? '')
     if (!changed.length && !committed.length) return
     const stuck = new Map()
     for (const path of changed) {
       try {
-        restore(top, path, inCommit.includes(path) ? { head: now, bytes: {} } : before)
-        // An Edit approved while the command ran is newer than either, unless an unapproved commit followed it.
-        const latest = !committed.includes(path) && [...approvedSince(top, path, before.at).values()].sort((a, b) => b.at - a.at)[0]
-        if (latest) writeBlob(top, latest.blob, join(top, path))
+        if (!inCommit.includes(path)) restore(top, path, before)
+        else if (rewritten.includes(path)) restore(top, path, { head: now, bytes: {} })
+        else git(top, ['reset', '-q', now, '--', path])
       } catch (error) {
         // Another agent's git may hold the index; the file is still named.
         stuck.set(path, String(error?.message ?? error).split('\n')[0])
       }
     }
     const back = changed.filter((path) => !stuck.has(path))
-    const kept = changed.map((path) => `${path} (the command's version: ${after[path] ? `git cat-file -p ${after[path]}` : 'deleted'})`)
+    // What it held that the file isn't put back to: only its author knows which version still counts.
+    const ledger = join(stateDir(top), 'written')
+    const kept = changed.map((path) => {
+      const others = { "the command's version": after[path], 'approved while it ran': latestApproved(ledger, path, before.at), 'before the command': inCommit.includes(path) ? before.bytes[path] : null }
+      const named = Object.entries(others).filter(([, blob], i) => i === 0 || (blob && blob !== after[path]))
+      return `${path} (${named.map(([name, blob]) => `${name}: ${blob ? `git cat-file -p ${blob}` : 'deleted'}`).join(', ')})`
+    })
     const reasons = []
     if (changed.length) reasons.push(`The command changed ${changed.join(', ')}, which is TDD-gated, and Probity judges only Edit and Write.`)
-    if (back.length) reasons.push(`${back.join(', ')} ${back.length === 1 ? 'is' : 'are'} put back as before the command, or as committed or approved since.`)
+    if (back.length) reasons.push(`${back.join(', ')} ${back.length === 1 ? 'is' : 'are'} put back as before the command, or as committed since.`)
     for (const [path, why] of stuck) reasons.push(`${path} could not be put back (${why}): put it back yourself.`)
     if (changed.length) reasons.push(`Redo the change with Edit/Write. Kept: ${kept.join('; ')}.`)
     if (committed.length) {
