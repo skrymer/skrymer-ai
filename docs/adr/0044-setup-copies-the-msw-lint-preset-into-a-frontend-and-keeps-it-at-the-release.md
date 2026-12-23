@@ -14,6 +14,8 @@ A project's `eslint.config.js` is committed code that runs wherever `pnpm lint` 
 - **Left unformatted.** Setup owns the copy byte for byte, so a formatter rewriting it would make drift setup undoes on every run. On Prettier, declared by the root or a package.json above it in the project, the wizard adds the copy to `.prettierignore`, beside the generated client, and setup names that line in an existing project. It reads `.prettierignore` as Prettier does, in .gitignore's syntax (https://prettier.io/docs/ignore), in the root or a folder above it, so an ignored folder or a glob counts.
 - **Retired, never deleted.** Where a root's Hey API config no longer runs the msw plugin but the copy is still there, setup names deleting it, and its import, by hand: it deletes nothing (ADR 0021).
 
+**Every root that uses msw gets the MSW preset** (#470). A root with msw and a flat ESLint config gets the copy whether or not its handlers are generated, and spreads `mswBans()`, or `mswBans({ generatedHandlers: true })` where they are. The bans on a mocked client and a routed API never depended on generated handlers.
+
 **The react pack's test preset travels the same way** ([ADR 0059](0059-a-rule-a-machine-can-hold-is-a-check-not-prose-in-a-skill.md)). `lint/eslint-tests.mjs` holds the rules of `react:component-testing` and `core:tdd` that a finished test shows, and setup copies it as `eslint/test-rules.mjs` into every root that has Vitest and a flat ESLint config. It is a plugin of its own rules rather than a `no-restricted-syntax` list, so where it is spread doesn't matter and it never replaces the MSW ban, and a project turns one rule off by its name. A legacy `.eslintrc` root gets no copy.
 
 ## Why a copy
@@ -30,3 +32,7 @@ skrymer-ai publishes nothing to npm (ADR 0021), so a package isn't on offer. Tha
 - **A git dependency on the repo at the release tag** (`github:skrymer/skrymer-ai#v<version>`, with a subdirectory). It is a package, as ESLint asks, but it fetches the whole marketplace for one file, the lint folder has no `package.json` of its own, and the install is the project's change to make, which setup may not (ADR 0021).
 - **Publishing the preset to npm as `@skrymer-ai/eslint-config-msw`.** The shape ESLint documents, but it starts a publishing pipeline and a second version line for one file, against ADR 0021's nothing-published-to-npm.
 - **A copy setup writes only when absent, as with dependency-cruiser's starter config.** That config is the project's to amend with its architecture ADR. The preset is not the project's to change, so a stale copy is drift to report, not a choice to respect.
+
+## The desktop pack's presets
+
+The desktop pack ships two presets the same way ([ADR 0059](0059-a-rule-a-machine-can-hold-is-a-check-not-prose-in-a-skill.md)): `lint/eslint-shell.mjs`, copied as `eslint/shell-rules.mjs` into the shell, and `lint/eslint-spa.mjs`, copied as `eslint/desktop-rules.mjs` into the frontend beside it. The shell's fragment names both, as only a frontend with a shell beside it has a loopback API and a policy the shell serves; the react pack knows nothing of them. Each goes where a flat ESLint config can spread it, and is a plugin of its own rules, so it never replaces the MSW ban's `no-restricted-syntax`. A rule reports only what the file shows: an options object or a handler from another module passes.

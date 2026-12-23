@@ -59,8 +59,7 @@ export type Desktop = {
 }
 ```
 
-`src/preload/index.ts` exposes it, each function wrapping its one channel. Never `ipcRenderer`
-itself, and never a `send(channel)` the page picks the channel of (checklist item 20):
+`src/preload/index.ts` exposes it, each function wrapping its one channel (checklist item 20):
 
 ```ts
 import { contextBridge, ipcRenderer } from "electron"
@@ -118,4 +117,4 @@ without it.
   `app.evaluate(({ dialog }) => { dialog.showOpenDialog = async () => ({ canceled: false, filePaths: ["/tmp/x"] }) })`.
 
 Never reach for `nodeIntegration`, `remote`, a disabled sandbox or an `ipcRenderer` exposed whole,
-even for a prototype: setup's `--check` reports a weakened window as drift.
+even for a prototype: lint refuses each but `remote`.
