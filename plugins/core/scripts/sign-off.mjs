@@ -31,15 +31,26 @@ import { spawnSync } from 'node:child_process'
 import { closeSync, existsSync, mkdirSync, openSync, readFileSync, writeSync } from 'node:fs'
 import { dirname, join, relative, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
-import { branchProblems } from './branch-check.mjs'
-import { changedOnBranch, defaultBranch, NoBaseline } from './branch.mjs'
+import { changedOnBranch } from './branch.mjs'
 import { FIXED_WITH_ENGINE, GATES, ignores, loadConfig } from './config.mjs'
+import { branchProblems } from './branch-check.mjs'
+import { defaultBranch, NoBaseline } from './branch.mjs'
 import { logEvent } from './events.mjs'
 
 const SCRIPT = fileURLToPath(import.meta.url)
 const PLUGIN_ROOT = join(dirname(SCRIPT), '..')
 const FIXED_CORE = ['test weakening', 'adversary', 'acceptance ledger', 'resolutions pass', 'conformance check', 'retro']
 const TAIL_LINES = 20
+
+/** origin's default branch, or [base] in a repo without one. */
+function defaultBranchOr(projectDir, base) {
+  try {
+    return defaultBranch(projectDir)
+  } catch (error) {
+    if (error instanceof NoBaseline) return base
+    throw error
+  }
+}
 
 class Stop extends Error {}
 
@@ -66,16 +77,6 @@ async function main([command], projectDir) {
 
 /** A file that is read, not built: Markdown, the docs folder, and the workflow's own `.claude/`. */
 const DOC = /(?:^|\/)(?:docs|\.claude)\/|\.md$/
-
-/** origin's default branch, or [base] in a repo without one. */
-function defaultBranchOr(projectDir, base) {
-  try {
-    return defaultBranch(projectDir)
-  } catch (error) {
-    if (error instanceof NoBaseline) return base
-    throw error
-  }
-}
 
 /**
  * The branch as `changedOnBranch` measures it, plus whether it touched a stack root, or a file its
