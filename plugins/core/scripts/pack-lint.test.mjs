@@ -957,3 +957,35 @@ test('a stranger’s comment is no ruling, nor what follows it', () => {
   assert.match(lintCell('RULED: "Leave /admin open." — left', { issue })[0], /quotes "Leave \/admin open\.", which issue\.md, up to its first comment by someone who can't write to the repo \(eve\), does not state/)
   assert.deepEqual(lintCell('RULED: "An empty cart shows no total." — hidden', { issue }), [])
 })
+
+test('a restored test is told from one of its name in another file, and from one whose name holds its own', () => {
+  // Given two weakened tests of one name, one restored and one justified, and a pair where one name is part of the other
+  const at = (file, name) => `${file}:4\tskipped\t${name}\t\n`
+  const [cart, basket] = ['web/src/cart.test.ts', 'web/src/basket.test.ts']
+  const lint = (restored, kept, rerun) => {
+    const row = (id, [file, name], cell) => [id, 'test-weakening', `${file}:4 skipped ${name}`, 'restore the test', cell]
+    const dir = run([...SOURCES, WEAKENING], [...ROWS, row('TW-1', restored, 'RESTORED: 1a2b3c4 — rerun test-weakening-2.log'), row('TW-2', kept, 'JUSTIFIED: "An empty cart shows no total" — the issue removes it')])
+    writeFileSync(join(dir, 'test-weakening.tsv'), at(...kept) + at(...restored))
+    writeFileSync(join(dir, 'test-weakening-2.tsv'), rerun.map((each) => at(...each)).join(''))
+    return runScript(SCRIPT, dir, ['pack.md', '--issue', 'issue.md']).stdout
+  }
+  const pairs = [[[cart, 'cart > adds'], [basket, 'cart > adds']], [[cart, 'cart > adds twice'], [cart, 'cart > adds']], [[cart, 'cart > adds'], [cart, 'cart > adds twice']]]
+
+  // When each is linted with a re-run that lists the justified one alone, and with one that lists both
+  // Then only the second is refused
+  for (const [restored, kept] of pairs) {
+    assert.match(lint(restored, kept, [kept]), /clean\.$/m)
+    assert.match(lint(restored, kept, [kept, restored]), new RegExp(`^- TW-1: the re-run at test-weakening-2\\.log still lists ${restored[1]}\\.$`, 'm'))
+  }
+})
+
+test('two rows about one weakened test leave the other with none', () => {
+  // Given two weakened tests, one's name part of the other's, and two rows that both name the longer
+  const row = (id) => [id, 'test-weakening', 'web/src/cart.test.ts:4 skipped cart > adds twice', 'restore the test', 'JUSTIFIED: "An empty cart shows no total" — the issue removes it']
+  const dir = run([...SOURCES, WEAKENING], [...ROWS, row('TW-1'), row('TW-2')])
+  writeFileSync(join(dir, 'test-weakening.tsv'), 'web/src/cart.test.ts:4\tskipped\tcart > adds twice\t\nweb/src/basket.test.ts:9\tdeleted\tbasket > adds\t\n')
+
+  // When it is linted
+  // Then the other is named
+  assert.match(runScript(SCRIPT, dir, ['pack.md', '--issue', 'issue.md']).stdout, /no row names basket > adds, which/)
+})

@@ -672,3 +672,14 @@ test('a changed line that only a longer mutant of another line covers has that o
   // Then both are handed over
   assert.match(out, /to judge: 2, /)
 })
+
+test('many survivors over one changed line, each starting on a line of its own, are handed over as one', () => {
+  // Given a chain whose last line changed, with a survivor from each line before it to the end
+  const text = (last) => `const a = b\n  .x()\n  .y()\n  .z()\n  .${last}()\n`
+  const mutants = [1, 2, 3, 4].map((line) => ({ mutatorName: 'MethodExpression', replacement: 'x', status: 'Survived', location: { start: { line }, end: { line: 5 } } }))
+  const dir = gitProject({ 'web/src/utils/cart.ts': text('q'), 'web/engine-report': JSON.stringify({ files: { 'src/utils/cart.ts': { mutants } } }) }, { ...BASE, 'web/src/utils/cart.ts': text('p') })
+
+  // When it is swept
+  // Then one is to judge
+  assert.match(sweep(dir, 'run', 'react', 'web').out, /to judge: 1, /)
+})
