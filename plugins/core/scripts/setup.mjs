@@ -93,7 +93,7 @@ const HOOK_LINE = `sh ${HOOK_PATH}`
 const WORKFLOW_PATH = join('.github', 'workflows', 'skrymer-ai.yml')
 // A release workflow's name ends in .release.yml, which no check workflow's can: a slug holds no dot.
 const RELEASE_PATH = join('.github', 'workflows', 'skrymer-ai.release.yml')
-// The copy of branch-check.mjs the workflow runs. With no extension, no linter or formatter of the project's reads it.
+// The copy of branch-check.mjs the workflow runs. With no extension and no shebang, no linter or formatter of the project's reads it.
 const BRANCH_CHECK_PATH = join('.github', 'skrymer-ai-branch-check')
 
 /**
@@ -1805,7 +1805,7 @@ async function plan(projectDir) {
     ...loop.targets,
     [place.hook]: (before) => hook(before, lint, place),
     [place.workflow]: (before) => (github ? workflow(before, jobs.map(withImage), defaultBranch(projectDir), hand, place) : before),
-    [place.branchCheck]: (before) => (github && jobs.length ? readFileSync(join(PLUGIN_ROOT, 'scripts', 'branch-check.mjs'), 'utf8') : before),
+    [place.branchCheck]: (before) => (github && jobs.length ? readFileSync(join(PLUGIN_ROOT, 'scripts', 'branch-check.mjs'), 'utf8').replace(/^#!.*\n/, '') : before),
     [place.release]: (before) => (github ? releaseWorkflow(before, jobs.filter(({ release }) => release), hand, place) : before),
   }
   for (const file of files) {

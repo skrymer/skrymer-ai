@@ -1,7 +1,7 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { spawnSync } from 'node:child_process'
-import { readFileSync } from 'node:fs'
+import { mkdirSync, readFileSync, symlinkSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { isArchitecture as asCoreReads } from './architecture-adr.mjs'
@@ -123,6 +123,22 @@ test('a well-formed glossary passes, bold in its prose, its other sections and i
   assert.deepEqual(problems, [])
 })
 
+test('a term named again outside the terms, and bold inside a definition, pass', () => {
+  // Given glossaries naming a term again under another section and in a fence, and definitions that open with a hyphenated term or list states
+  const bodies = [
+    '**Order**:\nA request.\n\n## Relationships\n\n**Order**:\n\n- has lines\n',
+    '**Order**:\nA request.\n\n```md\n**Order**:\nA request.\n```\n',
+    '**Order**:\nA request.\n\n**Discount**:\n**Order**-level money off.\n',
+    '**Order**:\nIt is one of:\n\n- **Draft**: not sent\n- **Placed**: sent\n',
+  ]
+
+  // When each is read
+  const problems = bodies.map((body) => glossaryProblems(glossary(body)))
+
+  // Then none has a problem
+  assert.deepEqual(problems, bodies.map(() => []))
+})
+
 test('only the lines a branch adds to a glossary are judged', () => {
   // Given a glossary with an unreadable term, to which a branch adds a good one, or another bad one
   const old = glossary('**Order**: A request\n')
@@ -163,6 +179,21 @@ test('an untagged log, a tag in Markdown and one that was there before pass', ()
 
   // Then it is clean
   assert.deepEqual([status, stdout], [0, 'branch check: clean\n'])
+})
+
+test('an untracked checkout or link to a folder in the project is passed over', () => {
+  // Given a project holding another git checkout and a link to a folder, neither ignored
+  const dir = gitProject({ 'skills/a.md': 'a\n' })
+  mkdirSync(join(dir, 'worktrees/w1'), { recursive: true })
+  git(join(dir, 'worktrees/w1'), 'init', '-q')
+  writeFiles(dir, { 'worktrees/w1/a.ts': DEBUG_LOG })
+  symlinkSync('skills', join(dir, 'link'))
+
+  // When the branch is checked
+  const problems = branchProblems(dir, 'origin/main')
+
+  // Then neither is read
+  assert.deepEqual(problems, [])
 })
 
 test('a copy of the script runs piped into node, away from the plugin, and a project in a folder is checked by itself', () => {

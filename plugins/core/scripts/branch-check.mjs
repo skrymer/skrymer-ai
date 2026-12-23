@@ -20,7 +20,7 @@
  */
 
 import { spawnSync } from 'node:child_process'
-import { existsSync, readFileSync, realpathSync } from 'node:fs'
+import { existsSync, lstatSync, readFileSync, realpathSync } from 'node:fs'
 import { basename, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { parseArgs } from 'node:util'
@@ -39,7 +39,8 @@ export function branchProblems(projectDir, ref) {
   const untracked = names(git(projectDir, 'ls-files', '--others', '--exclude-standard', '-z'))
   const changed = names(git(projectDir, 'diff', '--name-only', '--relative', '--diff-filter=d', '--no-renames', '-z', base))
   const added = (file) => addedLines(projectDir, base, file, untracked.includes(file))
-  const files = [...new Set([...changed, ...untracked])].filter((file) => existsSync(join(projectDir, file))).sort()
+  // git names an untracked checkout or a link to a folder too, which hold no lines of the branch's.
+  const files = [...new Set([...changed, ...untracked])].filter((file) => lstatSync(join(projectDir, file), { throwIfNoEntry: false })?.isFile()).sort()
   const isNew = new Set([...untracked, ...names(git(projectDir, 'diff', '--name-only', '--relative', '--diff-filter=A', '--no-renames', '-z', base))])
   return [
     ...adrProblems(projectDir, base, ref, files.filter((file) => isNew.has(file) && ADR.test(file)), untracked),
@@ -104,14 +105,20 @@ function newGlossaryProblems(projectDir, file, added) {
  */
 export function glossaryProblems(markdown) {
   const problems = []
-  for (const { line, text } of language(markdown)) {
+  const lines = language(markdown)
+  let defining = false
+  for (const { line, text } of lines) {
+    if (TERM.test(text) || text.startsWith('#')) defining = TERM.test(text)
+    // A bullet after a term is its definition's.
+    if (defining && /^[-*+]\s/.test(text)) continue
     // A bold start that a colon, a dash or nothing follows is meant as a term; one that prose follows is a definition's.
     const bold = /^(?:[-*+]\s+)?\*\*([^*]+)\*\*(.*)$/.exec(text)
-    if (!bold || TERM.test(text) || !(/:\s*$/.test(bold[1]) || /^\s*(?:$|[:—–-])|:\s*$/.test(bold[2]))) continue
+    if (!bold || TERM.test(text) || !(/:\s*$/.test(bold[1]) || /^\s*(?:$|[:—–])|^\s+-|:\s*$/.test(bold[2]))) continue
     const name = bold[1].replace(/:\s*$/, '').trim()
     problems.push({ lines: [line], problem: `the language gate can't read the term in "${text.length > 60 ? `${text.slice(0, 60)}…` : text}", so it judges no name by it. Write "**${name}**:" on a line of its own, and the definition on the next.` })
   }
-  const terms = glossaryOf(markdown)
+  const inside = new Set(lines.map(({ line }) => line))
+  const terms = glossaryOf(markdown).filter(({ line }) => inside.has(line))
   terms.forEach(({ term, line, avoid, avoidLine }, i) => {
     const first = terms.slice(0, i).find((other) => key(other.term) === key(term))
     if (first) problems.push({ lines: [line, first.line], problem: `**${term}** is defined on line ${first.line} already. Keep one definition, or name the two concepts apart.` })

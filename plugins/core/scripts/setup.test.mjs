@@ -3677,6 +3677,8 @@ test('the workflow’s branch check fails a pull request whose merge brings a se
   git(repo, 'switch', '-q', main)
   writeFileSync(join(repo, 'docs/adr/0002-a.md'), '# A decision\n')
   commit('main moves on')
+  // Prettier takes a file without an extension for JavaScript by its shebang, and would rewrite the copy into drift.
+  assert.doesNotMatch(readFileSync(join(repo, '.github/skrymer-ai-branch-check'), 'utf8'), /^#!/)
   const run = /^ {6}- run: (node .*skrymer-ai-branch-check)$/m.exec(readFileSync(join(repo, WORKFLOW), 'utf8'))[1]
 
   // When its command runs in a checkout of each merge, two commits deep
