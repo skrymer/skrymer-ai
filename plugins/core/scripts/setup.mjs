@@ -476,8 +476,11 @@ function architectureTests(projectDir, files, stacks, packs, adr, chosen, unread
       const inRoot = under(root)
       const candidates = inRoot.filter((file) => present.files.test(file))
       // The tests of the pack's other rules, each a file of its own, so a root with an architecture test already gets them too.
-      for (const rule of (named && rules?.(inRoot)) || []) {
-        if (anyContains(candidates.map((file) => join(root, file)), rule.present) === false) tests.push({ path: join(root, rule.path), content: rule.content })
+      const existing = present.contains && candidates.find((file) => anyContains([join(root, file)], present.contains))
+      for (const rule of (named && rules?.(inRoot, existing)) || []) {
+        if (anyContains(candidates.map((file) => join(root, file)), rule.present) !== false) continue
+        tests.push({ path: join(root, rule.path), content: rule.content })
+        if (existing && rule.todo) hand.push({ path: join(root, rule.path), todo: rule.todo })
       }
       const has = present.contains ? anyContains(candidates.map((file) => join(root, file)), present.contains) : candidates.length > 0
       if (has) {
@@ -1036,6 +1039,7 @@ function serviceBlocks(text) {
   const services = []
   let inServices = false
   for (const line of text.split('\n')) {
+    if (line.startsWith('#')) continue
     const service = /^ {2}([\w.-]+):(.*)$/.exec(line)
     if (/^\S/.test(line)) inServices = /^services:\s*(?:#.*)?$/.test(line)
     else if (inServices && service) services.push({ name: service[1], body: ` ${service[2]}\n` })
@@ -1044,7 +1048,10 @@ function serviceBlocks(text) {
   return services
 }
 
-/** The container ports a compose service's [body] publishes, in the short or the long form, each a string. */
+/**
+ * The container ports a compose service's [body] publishes, in the short or the long form, each a
+ * string: a variable's default for the variable, and each port of a range.
+ */
 function publishedPorts(body) {
   const lines = body.split('\n').map((line) => line.replace(/(^|\s)#.*$/, ''))
   const at = lines.findIndex((line) => /^\s*ports:/.test(line))
@@ -1054,23 +1061,27 @@ function publishedPorts(body) {
   // A list may sit at its key's own depth.
   const end = after.findIndex((line) => line.trim() && /^\s*/.exec(line)[0].length <= depth && !new RegExp(`^ {${depth}}- `).test(line))
   const text = [lines[at].replace(/^\s*ports:/, ''), ...(end < 0 ? after : after.slice(0, end))].join('\n')
-  const long = [...text.matchAll(/\btarget:\s*["']?(\d+)/g)].map(([, port]) => port)
-  const short = [...text.matchAll(/(?:^\s*-\s+|[[,]\s*)(["']?)([^\s"',\]]+)\1(?=\s*(?:[,\]]|$))/gm)].map(([, , entry]) => /(?:^|:)(\d+)(?:\/\w+)?$/.exec(entry)?.[1]).filter(Boolean)
+  const plain = text.replace(/\$\{\w+:?-(\d+)\}/g, '$1')
+  const long = [...plain.matchAll(/\btarget:\s*["']?(\d+)/g)].map(([, port]) => port)
+  const entries = [...plain.matchAll(/(?:^\s*-\s+|[[,]\s*)(?:"([^"\n]*)"|'([^'\n]*)'|([^\s"',\][]+))(?=\s*(?:[,\]]|$))/gm)].map(([, double, single, bare]) => double ?? single ?? bare)
+  const short = entries.flatMap((entry) => {
+    const [, from, to = from] = /(?:^|:)(\d+)(?:-(\d+))?(?:\/\w+)?$/.exec(entry) ?? []
+    return from ? Array.from({ length: Number(to) - Number(from) + 1 }, (_, i) => String(Number(from) + i)) : []
+  })
   return [...long, ...short]
 }
 
 /**
  * A step by hand for each compose file beside the project's [own] that publishes the management port of
  * one of [apps]: its actuator answers with no login, and compose's health check already reads it from
- * inside. A service counts by its name, or by setting that port in one of the files; another image
- * listening on the same number, such as a database's admin UI, is no app.
+ * inside. A service counts by setting that port as its management port in one of the files: another
+ * image listening on the same number, or an app serving its API there, publishes no actuator.
  */
 function publishedManagement(own, apps, projectDir) {
   const ports = new Set(apps.map(({ service }) => String(service.metrics.port)))
   const named = [...COMPOSE_BASES, ...COMPOSE_OVERRIDES, COMPOSE_PROD].map((name) => join(dirname(own), name)).filter((file) => existsSync(file))
   const services = named.flatMap((file) => serviceBlocks(readIn(dirname(file))(basename(file)) ?? '').map((service) => ({ ...service, file })))
   const manages = (name, port) =>
-    apps.some((app) => app.name === name && String(app.service.metrics.port) === port) ||
     services.some((service) => service.name === name && new RegExp(`\\bMANAGEMENT_SERVER_PORT["']?\\s*[:=]\\s*["']?${port}\\b`).test(service.body))
   return services.flatMap(({ name, body, file }) =>
     [...new Set(publishedPorts(body))]

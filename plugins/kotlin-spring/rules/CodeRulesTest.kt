@@ -15,20 +15,22 @@ import org.junit.jupiter.api.fail
 class CodeRulesTest {
     /**
      * Files written before this test, by their path from the root, such as
-     * `src/test/kotlin/com/acme/shop/OrderTest.kt`: no rule judges them. The list only shrinks: fix a
-     * file and take it off, and never add a new one.
+     * `src/test/kotlin/com/acme/shop/OrderTest.kt`: no rule judges them. List those that break a
+     * rule on the day this test is added; from then on the list only shrinks, as each is fixed.
      */
     private val older = setOf<String>()
 
     @Test
     fun `a test's data is the same on every run`() =
-        refuse(RANDOM_DATA, tests) { file ->
+        refuse(RANDOM_DATA, tests - migrationTests) { file ->
             RANDOM.containsMatchIn(file.code()) || file.importsAny(FAKERS)
         }
 
     @Test
     fun `no test runs in a transaction of its own`() =
-        refuse(TEST_TRANSACTION, tests) { file -> file.classes(includeNested = true).any { it.rollsBack() } }
+        refuse(TEST_TRANSACTION, tests - migrationTests) { file ->
+            file.classes(includeNested = true).any { it.rollsBack() }
+        }
 
     @Test
     fun `no test resets its data with Spring's test annotations`() =
@@ -36,17 +38,16 @@ class CodeRulesTest {
 
     @Test
     fun `the database is reached through jOOQ's generated classes`() {
-        assumeTrue(onClasspath("org.jooq.DSLContext"), "the build has no jOOQ")
-        refuse(SQL_STRING, production + tests) { file ->
-            file.importsAny(OTHER_DATABASE_ACCESS) || file.runsSqlStrings()
+        assumeTrue(jooq, "the build has no jOOQ")
+        refuse(SQL_STRING, production + tests - migrationTests) { file ->
+            file.importsAny(OTHER_DATABASE_ACCESS) || file.spellsSql()
         }
     }
 
     @Test
     fun `only a migration changes the schema`() =
         refuse(RUNTIME_SCHEMA, production) { file ->
-            val code = file.code()
-            DDL_STRING.containsMatchIn(code) || file.importsAny(listOf("org.jooq.")) && DDL_CALL.containsMatchIn(code)
+            file.importsAny(DATABASE_APIS) && listOf(DDL_STRING, DDL_CALL).any { it.containsMatchIn(file.code()) }
         }
 
     @Test
@@ -59,7 +60,8 @@ class CodeRulesTest {
     fun `nothing loosens a desktop app's local API`() {
         assumeTrue(desktop, NOT_DESKTOP)
         refuse(LOOSENED_GUARDS, production + tests, shell = true) { file ->
-            file.importsAny(LOOSENERS) || FILTERS_OFF.containsMatchIn(file.code())
+            val code = STRING.replace(file.code(), "").replace(ERROR_PAGE, "")
+            file.importsAny(LOOSENERS) || OPENED.containsMatchIn(code)
         }
     }
 
@@ -90,19 +92,33 @@ class CodeRulesTest {
     private fun KoFileDeclaration.code() =
         STRING_OR_COMMENT.replace(text) { match -> if (match.value.startsWith("/")) " " else match.value }
 
-    /** Whether an import, a wildcard's as its package and a dot, starts with one of [prefixes]. */
-    private fun KoFileDeclaration.importsAny(prefixes: Collection<String>) =
-        imports.any { import ->
-            val name = if (import.isWildcard) "${import.name}." else import.name
-            prefixes.any { name.startsWith(it) || import.isWildcard && it.startsWith(name) }
+    /**
+     * Whether the file imports one of [names]: a package, ending in a dot, with all below it, or a class,
+     * which a wildcard import of its package brings only when the code names it.
+     */
+    private fun KoFileDeclaration.importsAny(names: Collection<String>) =
+        names.any { wanted ->
+            val pkg = wanted.substringBeforeLast('.')
+            imports.any { import ->
+                when {
+                    wanted.endsWith(".") -> "${import.name}.".startsWith(wanted)
+                    import.isWildcard -> import.name == pkg && names(wanted.substringAfterLast('.'))
+                    else -> import.name == wanted
+                }
+            }
         }
 
-    /** Whether the class is a test, or a base or an annotation for one, whose work Spring rolls back. */
+    private fun KoFileDeclaration.names(simple: String) = Regex("""\b$simple\b""").containsMatchIn(code())
+
+    /**
+     * Whether the class is a test, or an abstract base or an annotation for one, whose work Spring rolls
+     * back. A subclass inherits its base's annotation.
+     */
     private fun KoClassDeclaration.rollsBack(): Boolean {
         val tests = functions(includeNested = false).filter { it.isTest() }
         val own = transaction(annotations)
         val slice = annotations.any { it.name in SLICES }
-        val isTest = slice || tests.isNotEmpty() || annotations.any { it.name in SPRING_TESTS }
+        val isTest = slice || hasAbstractModifier || tests.isNotEmpty() || annotations.any { it.name in SPRING_TESTS }
         return isTest && (if (own == null) slice else !own.commits()) ||
             tests.any { transaction(it.annotations)?.commits() == false }
     }
@@ -115,28 +131,31 @@ class CodeRulesTest {
     /** Whether the annotation opens no transaction around the test, so what the test calls commits. */
     private fun KoAnnotationDeclaration.commits() = "NOT_SUPPORTED" in text || "NEVER" in text
 
-    /** Whether the file runs a statement written as a string, or one of jOOQ's plain-SQL parts that binds no `{0}`. */
-    private fun KoFileDeclaration.runsSqlStrings(): Boolean {
+    /**
+     * Whether a file on a database API spells SQL in a string, but for a jOOQ template binding what it
+     * names as `{0}`.
+     */
+    private fun KoFileDeclaration.spellsSql(): Boolean {
+        if (!importsAny(DATABASE_APIS)) return false
         val code = code()
-        val calls = PLAIN_SQL.findAll(code).filter { "{0}" !in it.value }
-        return STATEMENT.containsMatchIn(code) ||
-            calls.any { it.value.startsWith("DSL.") || importsAny(listOf("org.jooq.impl.DSL.")) }
+        return STRING.findAll(code).any { SQL.containsMatchIn(it.value) && "{0}" !in it.value } ||
+            PLAIN_SQL.findAll(code).any { "{0}" !in it.value }
     }
-
-    private fun onClasspath(name: String) =
-        runCatching { Class.forName(name, false, javaClass.classLoader) }.isSuccess
 
     private companion object {
         const val GENERATED = "/src/generated/"
 
-        // No rule judges generated code, this file, which names what it refuses, or the migrations' own
-        // tests, which run Flyway on a schema no class is generated for. Setup takes a test naming Flyway's
-        // whole package for the migration test, so this names its start.
+        // No rule judges generated code, or this file, which names what it refuses.
         val production = Konsist.scopeFromProduction().files.filter { GENERATED !in it.path }
-        val tests = Konsist.scopeFromTest().files.filter { file ->
-            GENERATED !in file.path && file.name != "CodeRulesTest" &&
-                file.imports.none { it.name.startsWith("org.flyway") }
-        }
+        val tests = Konsist.scopeFromTest().files.filter { GENERATED !in it.path && it.name != "CodeRulesTest" }
+
+        // The migrations' own tests run Flyway, on a database they name and a schema no class is generated
+        // for, and write no rows. Setup takes a test naming Flyway's whole package for one, so this doesn't.
+        val migrationTests = tests.filter { file -> file.imports.any { it.name.startsWith("org.flyway") } }.toSet()
+
+        /** Whether the build has jOOQ, here or in the module whose code imports it. */
+        val jooq = runCatching { Class.forName("org.jooq.DSLContext") }.isSuccess ||
+            (production + tests).any { file -> file.imports.any { it.name.startsWith("org.jooq.") } }
 
         val BOOT_CLASSES = setOf("SpringBootApplication", "SpringBootConfiguration")
         val bases = production
@@ -148,14 +167,18 @@ class CodeRulesTest {
         val desktop = production.any { file -> bases.any { file.packagee?.name == "$it.localapi" } }
         const val NOT_DESKTOP = "not a desktop app: it has no localapi package"
 
-        /** A string, raw or not, or a comment: matching strings first keeps a `//` inside one. */
-        val STRING_OR_COMMENT = Regex(
-            """"{3}[\s\S]*?"{3}|"(?:[^"\\\n]|\\.)*"|'(?:[^'\\\n]|\\.)+'|//[^\n]*|/\*[\s\S]*?\*/""",
-        )
+        /** A string, raw or not. Possessive, so a long one can't overflow the stack. */
+        const val LITERAL = """(?:"{3}[\s\S]*?"{3}|"[^"\\\n]*+(?:\\.[^"\\\n]*+)*+")"""
+        val STRING = Regex(LITERAL)
 
-        /** A new value on each run; a `Random` with a literal seed gives the same ones. */
+        /** A string, a character or a comment: matching strings first keeps a `//` inside one. */
+        val STRING_OR_COMMENT = Regex("""$LITERAL|'(?:[^'\\\n]|\\.)[^'\n]{0,8}'|//[^\n]*+|/\*[\s\S]*?\*/""")
+
+        /** A new value on each run; a `Random` seeded with a literal or a constant gives the same ones. */
         val RANDOM = Regex(
-            """\b(?:UUID\.randomUUID\(|Uuid\.random\(|Random\.next|Random\(\)|ThreadLocalRandom\b|Math\.random\()""",
+            """\b(?:UUID\.randomUUID\(|Uuid\.random\(|Random\.(?:next|Default\b)|ThreadLocalRandom\b|""" +
+                """SecureRandom\(|Math\.random\(|Random\((?!\s*(?:-?\d\w*|[A-Z][A-Z\d_]*)\s*\)))|""" +
+                """\.(?:random|shuffled)\(\)""",
         )
         val FAKERS = listOf("org.instancio.", "io.github.serpro69.kfaker.", "net.datafaker.", "com.github.javafaker.")
 
@@ -167,6 +190,7 @@ class CodeRulesTest {
             "org.springframework.test.annotation.Rollback",
             "org.springframework.test.annotation.Commit",
             "org.springframework.test.context.jdbc.Sql",
+            "org.springframework.test.context.jdbc.SqlGroup",
             "org.springframework.test.context.transaction.TestTransaction",
         )
 
@@ -174,33 +198,52 @@ class CodeRulesTest {
             "org.springframework.jdbc.core.",
             "org.springframework.data.jpa.",
             "org.springframework.data.jdbc.",
+            "org.springframework.data.relational.",
+            "org.springframework.data.repository.",
             "jakarta.persistence.",
+            "org.hibernate.Session",
+            "org.hibernate.SessionFactory",
+            "org.hibernate.annotations.",
         )
-        val STATEMENT = Regex(
-            """\.(?:fetch\w*|execute\w*|query|resultQuery|prepareStatement)\(\s*"{1,3}\s*""" +
-                """(?:select|insert\s+into|update|delete\s+from|merge\s+into|with)\s""",
+
+        /** What runs SQL: only a file importing one is read for it, so plain English elsewhere is no statement. */
+        val DATABASE_APIS = listOf("org.jooq.", "java.sql.", "javax.sql.", "org.springframework.jdbc.")
+        val SQL = Regex(
+            """^"+\s*(?:select\s[\s\S]*\sfrom\s|insert\s+into\s|update\s+\S+\s+set\s|delete\s+from\s|""" +
+                """merge\s+into\s|with\s+\w+\s+as\s*\()""",
             RegexOption.IGNORE_CASE,
         )
-        val PLAIN_SQL = Regex("""\b(?<!\.)(?:DSL\.)?(?:table|field|condition)\(\s*"[^\n]*""")
+
+        /** jOOQ's methods that take a string as SQL, with the whole string, joined by `+` too. */
+        val PLAIN_SQL = Regex(
+            """(?:\b(?<!\.)(?:DSL\.)?(?:table|field|condition|sql)|""" +
+                """\.(?:from|join|where|and|or|having|groupBy|orderBy))""" +
+                """\(\s*$LITERAL(?:\s*\+\s*$LITERAL)*""",
+        )
 
         val DDL_STRING = Regex(
-            """"\s*(?:create|alter|drop)\s+(?:or\s+replace\s+)?(?:unique\s+)?""" +
-                """(?:table|view|index|trigger|function)\s""",
+            """"\s*(?:create|alter|drop)\s+(?:or\s+replace\s+)?(?:unique\s+|materialized\s+)?""" +
+                """(?:table|view|index|trigger|function|sequence|schema|type|domain)\s""",
             RegexOption.IGNORE_CASE,
         )
         val DDL_CALL = Regex(
-            """\.(?:create|alter|drop)(?:Table|View|(?:Unique)?Index|Trigger|Function)""" +
-                """(?:If(?:Not)?Exists)?\(""",
+            """\.(?:create|alter|drop)(?:Table|(?:Materialized)?View|(?:Unique)?Index|Trigger|Function|""" +
+                """Sequence|Schema|Type|Domain)(?:If(?:Not)?Exists)?\(""",
         )
 
         val TOOL = Regex(""""(?:[^"\n]*/)?(?:pg_dump|pg_dumpall|pg_restore|pg_ctl|psql|initdb)[" ]""")
         val LOOSENERS = listOf(
-            "org.springframework.security.test.context.support.With",
+            "org.springframework.security.test.context.support.WithMockUser",
+            "org.springframework.security.test.context.support.WithUserDetails",
+            "org.springframework.security.test.context.support.WithSecurityContext",
             "org.springframework.web.bind.annotation.CrossOrigin",
             "org.springframework.web.cors.",
             "org.springframework.web.servlet.config.annotation.CorsRegistry",
         )
-        val FILTERS_OFF = Regex("""\baddFilters\s*=\s*false\b""")
+
+        /** The one path open to all: the error page of a request already refused. */
+        const val ERROR_PAGE = "authorize(DispatcherTypeRequestMatcher(DispatcherType.ERROR), permitAll)"
+        val OPENED = Regex("""\baddFilters\s*=\s*false\b|\bpermitAll\b|\b\w+\.ignoring\(""")
 
         const val RANDOM_DATA =
             "A test's values are the same on every run: one that changes makes a failure, or a mutant, come and go. " +
@@ -228,7 +271,7 @@ class CodeRulesTest {
                 "ships, watch them and stop them with it. Call the backup package's Backups, or the database package."
         const val LOOSENED_GUARDS =
             "Nothing loosens the local API's guards, as any web page or program on the machine could then call it. " +
-                "Remove the CORS setting, @WithMockUser or addFilters = false: the UI reaches the API through the " +
-                "shell, and a test sends its request .with(localCaller())."
+                "Remove the permitAll, CORS setting, @WithMockUser or addFilters = false: the UI reaches the API " +
+                "through the shell, and a test sends its request .with(localCaller())."
     }
 }

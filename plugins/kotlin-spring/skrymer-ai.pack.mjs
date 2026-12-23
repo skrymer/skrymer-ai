@@ -759,13 +759,20 @@ const declares = (name) => new RegExp(`\\bclass\\s+${name}\\b`)
 /**
  * The tests holding the coding rules of a root with these [files], each `{ path, content, present }`,
  * `present` matching a test source that has it: the rules' own and, in a desktop app's backend, the
- * one asking every endpoint without a credential, beside the `localCaller` it calls.
+ * one asking every endpoint without a credential, beside the `localCaller` it calls. The rules' own goes
+ * in the source set of the [konsist] test the root already has, if any, where Konsist is on the
+ * classpath, and `todo` says how that older project starts with it.
  */
-function ruleTests(files) {
+function ruleTests(files, konsist) {
   const template = (path) => readFileSync(new URL(path, import.meta.url), 'utf8')
   const [, sources, pkg] = files.map((file) => /^(.*\bsrc\/test\/kotlin)\/(.+)\/localapi\/LocalCaller\.kt$/.exec(file)).find(Boolean) ?? []
   return [
-    { path: 'src/test/kotlin/CodeRulesTest.kt', content: template('rules/CodeRulesTest.kt'), present: declares('CodeRulesTest') },
+    {
+      path: `${/^(?:.*\/)?src\/[^/]+\//.exec(konsist ?? '')?.[0] ?? 'src/test/'}kotlin/CodeRulesTest.kt`,
+      content: template('rules/CodeRulesTest.kt'),
+      present: declares('CodeRulesTest'),
+      todo: 'judges the code this project already has: once it is written, run it, and fix each file it names or list it in its `older` set, which only shrinks from then on.',
+    },
     ...(pkg
       ? [{
           path: `${sources}/${pkg}/localapi/EndpointsNeedACredentialTest.kt`,

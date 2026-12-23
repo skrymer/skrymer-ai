@@ -32,7 +32,7 @@ ADR, or one naming no variant, the default holds. The rules below hold within an
   runs it. Each failure says what is forbidden and what to do instead. Fix it in the code, or
   amend the architecture ADR and the test together. Never weaken a rule, narrow its scope or
   delete it to make a change pass. `CodeRulesTest.kt` beside it holds the coding rules the same way:
-  its `older` list names files that predate it, and only shrinks.
+  its `older` list names files that broke a rule the day it was added, and only shrinks.
 
 - **Rules live where the variant puts them.** In `domain-modules` and `event-driven`, the domain
   model is rich: invariants live in the domain type, in an `init` block or a factory, behaviour
@@ -148,8 +148,8 @@ exclusions and an example adapter are in [references/jooq.md](references/jooq.md
 
 - **Query through the generated classes.** `PRODUCT` from `<app package>.jooq.tables.references`,
   its fields (`PRODUCT.SKU`) and its `ProductRecord`, so a wrong column or type is a compile error
-  at the TDD gate. `CodeRulesTest` refuses JPA, `JdbcClient`, `JdbcTemplate` and SQL in a string,
-  jOOQ's own `DSL.table("product")` included. An older adapter written with SQL strings is no
+  at the TDD gate. `CodeRulesTest` refuses JPA, Hibernate, Spring Data, `JdbcClient`,
+  `JdbcTemplate` and SQL in a string, `DSL.table("product")` included. An older adapter written with SQL strings is no
   precedent: new code uses the DSL.
 - **A build without codegen gets it first.** Add the block from the reference, for the root's
   database, before writing the query; `/core:setup --check` names it too.

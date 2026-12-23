@@ -22,7 +22,7 @@ key** (else `401`).
 - **A new endpoint is protected automatically.** Add a controller and nothing else: Spring
   Security's `anyRequest().authenticated()` already guards it. Never `permitAll` a path, not for a
   script, a health probe or a webhook: `EndpointsNeedACredentialTest` asks every mapped endpoint with
-  no credential, and `CodeRulesTest` refuses any CORS setting.
+  no credential, and `CodeRulesTest` refuses any `permitAll` or CORS setting.
 - **Tests go through `localCaller()`.** An endpoint's MockMvc test sends each request
   `.with(localCaller())`, from `src/test/.../localapi/LocalCaller.kt`: the loopback Host and the
   tests' UI token (`localCaller(key)` for a script's call, `localCaller(null)` for none). A test

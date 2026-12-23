@@ -922,10 +922,10 @@ test('an unedited starter test of another variant than the ADR chooses is named 
   const [a, b] = [stale, edited].map(planOf)
 
   // Then the stale starter is named with the variant to replace it with, and the edited one is not
-  assert.deepEqual(a.hand.filter(({ path }) => path.endsWith('.kt')), [
+  assert.deepEqual(a.hand.filter(({ path }) => path.endsWith('/ArchitectureTest.kt')), [
     { path: 'api/src/test/kotlin/ArchitectureTest.kt', todo: 'is the `domain-modules` starter test, but the architecture ADR chooses `layered`. Delete it and run /core:setup again to write the `layered` one.' },
   ])
-  assert.deepEqual(b.hand.filter(({ path }) => path.endsWith('.kt')), [])
+  assert.deepEqual(b.hand.filter(({ path }) => path.endsWith('/ArchitectureTest.kt')), [])
 })
 
 test('an architecture ADR setup cannot read leaves the architecture test unplanned', () => {
@@ -998,7 +998,13 @@ test('a root gets the coding rules\' test beside its architecture test, its own 
   // When each plans
   const planned = [older, moved, alone, without].map((repo) => planOf(repo).changes.map(({ path }) => path).filter((path) => path.endsWith('Test.kt')))
 
-  // Then the first gets the rules alone, the second nothing, the third the architecture test, which the rules don't stand in for, and the last neither, which couldn't compile
+  // And one whose Konsist test, and so Konsist, is in another source set plans
+  const elsewhere = planOf(fixtureRepo({ 'build.gradle.kts': SPRING_BUILD, 'src/integrationTest/kotlin/acme/LayersTest.kt': layers['src/test/kotlin/LayersTest.kt'] }))
+
+  // Then that one gets the rules where Konsist is, and is told to list the files that already break one
+  assert.ok(changeTo(elsewhere, 'src/integrationTest/kotlin/CodeRulesTest.kt'))
+  assert.ok(elsewhere.hand.some(({ path, todo }) => path === 'src/integrationTest/kotlin/CodeRulesTest.kt' && /`older`/.test(todo)))
+  // And the first gets the rules alone, the second nothing, the third the architecture test, which the rules don't stand in for, and the last neither, which couldn't compile
   assert.deepEqual(planned, [['src/test/kotlin/CodeRulesTest.kt'], [], ['src/test/kotlin/ArchitectureTest.kt'], []])
 })
 
@@ -2256,15 +2262,15 @@ test('a compose file publishing an app\'s management port is named, in every for
   }
 
   // When each is planned
-  const published = ['ports:\n      - "127.0.0.1:8080:8080"\n      - "127.0.0.1:8081:8081"', 'ports: ["9000:8081"]', 'ports:\n    - 8081', 'ports:\n      - target: 8081\n        published: 9000', 'ports:\n      - "${P:-8081}:8081/tcp" # health'].map((ports) => publish('api', ports))
-  const fine = [publish('api', 'ports:\n      - "127.0.0.1:8080:8080"'), publish('api', 'ports:\n      - "8081:8080"\n      # - "8081:8081"'), publish('mongo-express', 'ports:\n      - "127.0.0.1:8081:8081"'), publish('api', 'expose:\n      - "8081"')]
+  const published = ['ports:\n      - "127.0.0.1:8080:8080"\n      - "127.0.0.1:8081:8081"', 'ports: ["9000:8081"]', 'ports:\n    - 8081', 'ports:\n      - target: 8081\n        published: 9000', 'ports:\n      - "${P:-8081}:8081/tcp" # health', 'ports:\n      - "8080-8082:8080-8082"', 'ports:\n      - "9000:${MGMT:-8081}"', 'ports:\n      - "[::1]:9000:8081"', 'x: 1\n# a note at the margin\n    ports: ["8081:8081"]'].map((ports) => publish('api', ports))
+  const fine = [publish('api', 'ports:\n      - "127.0.0.1:8080:8080"'), publish('api', 'ports:\n      - "8081:8080"\n      # - "8081:8081"'), publish('mongo-express', 'ports:\n      - "127.0.0.1:8081:8081"'), publish('api', 'expose:\n      - "8081"'), publish('worker', 'ports: ["8081:8081"]\n    environment:\n      SERVER_PORT: "8081"')]
 
   // Then each publishing 8081 is named once, saying why and what shows the health instead, and the rest aren't
   for (const hand of published) {
     assert.deepEqual(hand.map(({ path }) => path), ['compose.override.yaml'])
     assert.match(hand[0].todo, /^publishes api's management port 8081, .* no login\. Remove it .*docker compose ps shows the app's health/)
   }
-  assert.deepEqual(fine, [[], [], [], []])
+  assert.deepEqual(fine, [[], [], [], [], []])
 })
 
 test('a project with a backend gets Prometheus scraping each backend’s management port and Grafana provisioned with it and the dashboard', async () => {

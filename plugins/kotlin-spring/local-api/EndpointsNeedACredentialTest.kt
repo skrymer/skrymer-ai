@@ -10,7 +10,10 @@ import org.springframework.http.HttpStatus
 import org.springframework.test.web.servlet.assertj.MockMvcTester
 import org.springframework.web.servlet.mvc.method.RequestMappingInfoHandlerMapping
 
-/** Every endpoint the app maps, a new one too, refuses a request with no credential (skrymer-ai ADR 0034). */
+/**
+ * Every endpoint a controller or the actuator maps, a new one too, refuses a request with no credential
+ * (skrymer-ai ADR 0034). A functional route isn't listed here; `CodeRulesTest` refuses any `permitAll`.
+ */
 @SpringBootTest
 @AutoConfigureMockMvc
 class EndpointsNeedACredentialTest {
@@ -22,9 +25,9 @@ class EndpointsNeedACredentialTest {
 
     @Test
     fun `every mapped endpoint refuses a request with no credential`() {
-        // Given every method and path the app's controllers and the actuator map, one with no method as a GET
+        // Given every method and path the app's controllers and the actuator map, one naming no method with each
         val endpoints = mappings.flatMap { it.handlerMethods.keys }.flatMap { mapping ->
-            val methods = mapping.methodsCondition.methods.map { it.asHttpMethod() }.ifEmpty { listOf(HttpMethod.GET) }
+            val methods = mapping.methodsCondition.methods.map { it.asHttpMethod() }.ifEmpty { EVERY_METHOD }
             methods.flatMap { method -> mapping.patternValues.map { method to it.replace(VARIABLE, "1") } }
         }
 
@@ -42,6 +45,9 @@ class EndpointsNeedACredentialTest {
     }
 
     private companion object {
+        /** TRACE aside, which Spring Security's firewall refuses before it asks for a credential. */
+        val EVERY_METHOD = HttpMethod.values().toList() - HttpMethod.TRACE
+
         /** A path's variable or wildcard, which any one segment fills. */
         val VARIABLE = Regex("\\{[^}]*}|\\*+")
     }
