@@ -24,16 +24,20 @@
  * goes to a log in the repo's git dir, under `skrymer-ai/sign-off/`. The commands run with
  * `SKRYMER_AI_SIGN_OFF=1`, so a pack's check can hold the sign-off to what must be committed.
  * The plan logs its gates, and the check each command's exit and duration, to the issue's
- * workflow event log (events.mjs).
+ * workflow event log (events.mjs). Both also leave what they found, the check with the code it ran
+ * on, for brief.mjs and pack-lint.mjs to hold the sign-off to (sign-off-state.mjs).
  */
 
 import { spawnSync } from 'node:child_process'
 import { closeSync, existsSync, mkdirSync, openSync, readFileSync, writeSync } from 'node:fs'
 import { dirname, join, relative, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
+import { parseArgs } from 'node:util'
 import { changedOnBranch } from './branch.mjs'
 import { FIXED_WITH_ENGINE, GATES, ignores, loadConfig } from './config.mjs'
 import { logEvent } from './events.mjs'
+import { sh } from './shell-quote.mjs'
+import { codeNow, DOC, saveCheck, savePlan } from './sign-off-state.mjs'
 
 const SCRIPT = fileURLToPath(import.meta.url)
 const PLUGIN_ROOT = join(dirname(SCRIPT), '..')
@@ -42,27 +46,29 @@ const TAIL_LINES = 20
 
 class Stop extends Error {}
 
-async function main([command], projectDir) {
+async function main(args, projectDir) {
+  const { values, positionals: [command] } = parseArgs({ args, allowPositionals: true, options: { base: { type: 'string' } } })
   const { config, errors } = await loadConfig(projectDir, PLUGIN_ROOT)
   if (errors) throw new Stop(`the project config has errors:\n${errors.map((error) => `  ${error}`).join('\n')}`)
   if (!config) throw new Stop('the project has no skrymer-ai config. /core:setup writes one.')
   const missingDoc = config.contextErrors.find((error) => error.startsWith('signOff.diagrams:'))
   if (missingDoc) throw new Stop(`${missingDoc} Fix the path or drop it from the config.`)
-  const branch = measure(projectDir, config.stacks)
+  const branch = measure(projectDir, config.stacks, undefined, { from: values.base })
+  const roots = config.stacks.map(({ root }) => root)
   const prototypes = branch.git('-C', projectDir, '-c', 'core.quotePath=false', 'ls-files', '--cached', '--others', '--exclude-standard', '--deduplicate').split('\n')
     // A file deleted but not yet staged is still in the index, and is gone.
     .filter((file) => file && ignores(file, config.tdd.prototypes) && existsSync(join(projectDir, file)))
   if (prototypes.length) throw new Stop(`the branch still holds prototype code: ${prototypes.join(', ')}. Delete it, or rewrite what it settled under TDD, before signing off.`)
   if (command === undefined) {
     logEvent('sign-off-plan', { gates: config.signOff.gates }, { by: 'sign-off', cwd: projectDir })
-    return plan(config, branch)
+    savePlan(projectDir, { gates: config.signOff.gates, diagrams: config.signOff.diagrams.length > 0 })
+    // A sign-off trusts no check from before it; with nothing to build, its plan stands for the pass.
+    saveCheck(projectDir, { passed: config.check.some(branch.touches) ? null : true, roots, code: codeNow(projectDir, roots) })
+    return plan(config, branch, values.base)
   }
-  if (command === 'check') return check(config.check, branch, projectDir)
-  throw new Stop(`unknown command "${command}". Usage: sign-off.mjs [check]`)
+  if (command === 'check') return check(config.check, branch, projectDir, roots)
+  throw new Stop(`unknown command "${command}". Usage: sign-off.mjs [check] [--base <ref>]`)
 }
-
-/** A file that is read, not built: Markdown, the docs folder, and the workflow's own `.claude/`. */
-const DOC = /(?:^|\/)(?:docs|\.claude)\/|\.md$/
 
 /**
  * The branch as `changedOnBranch` measures it, plus whether it touched a stack root, or a file its
@@ -88,7 +94,8 @@ export function measure(projectDir, stacks, warn = (warning) => process.stdout.w
   return { ...branch, changed: [...changed, ...atTop.map((file) => relative(projectDir, join(top, file)))], touches }
 }
 
-function plan({ signOff, mutation, verify, check: stacks }, { base, changed, touches }) {
+function plan({ signOff, mutation, verify, check: stacks }, { base, changed, touches }, from) {
+  const withBase = from === undefined ? '' : ` --base ${sh(from)}`
   const engines = { mutation, verify }
   const lines = [`base ${base.slice(0, 7)}: ${changed.length} file${changed.length === 1 ? '' : 's'} changed on the branch`, "gates, in core's order:"]
   signOff.gates.forEach((gate, i) => {
@@ -100,26 +107,33 @@ function plan({ signOff, mutation, verify, check: stacks }, { base, changed, tou
   const unselected = GATES.filter((gate) => !signOff.gates.includes(gate))
   if (unselected.length) lines.push(`  not selected: ${unselected.join(', ')}`)
   lines.push(`fixed core, in every sign-off: ${FIXED_CORE.join(', ')}`)
-  lines.push(`test weakening, before the judging message: node ${join(dirname(SCRIPT), 'test-weakening.mjs')}`)
+  lines.push(`test weakening, before the judging message: node ${join(dirname(SCRIPT), 'test-weakening.mjs')}${withBase}`)
   lines.push(signOff.diagrams.length ? `diagram auditor, in the judging message: ${signOff.diagrams.join(', ')}` : 'diagram auditor: off (signOff.diagrams names no doc)')
   lines.push('check, before any agent:')
   if (!stacks.length) lines.push('  no enabled stack has a check command')
   for (const stack of stacks) {
     lines.push(`  ${label(stack)}: ${touches(stack) ? stack.run.map((words) => words.join(' ')).join(' && ') : `SKIP — the branch changed nothing under ${stack.root}`}`)
   }
-  if (stacks.some(touches)) lines.push(`  run: node ${SCRIPT} check`)
+  if (stacks.some(touches)) lines.push(`  run: node ${SCRIPT} check${withBase}`)
   process.stdout.write(`${lines.join('\n')}\n`)
 }
 
-function check(stacks, { top, git, touches }, projectDir) {
+function check(stacks, { top, git, touches }, projectDir, roots) {
   const touched = stacks.filter(touches)
+  // Read before the commands run, so an edit made while they do is no part of what they checked.
+  const code = codeNow(projectDir, roots)
+  const save = (passed) => saveCheck(projectDir, { passed, roots, code })
+  // An earlier pass stands for nothing while this one runs, or if it is killed.
+  save(null)
   if (!touched.length) {
+    save(true)
     process.stdout.write('no touched stack has a check command, so there is nothing to build.\n')
     return
   }
   const out = resolve(top, git('rev-parse', '--git-path', 'skrymer-ai/sign-off'))
   mkdirSync(out, { recursive: true })
   const failed = touched.filter((stack) => !build(stack, out, git, projectDir))
+  save(!failed.length)
   if (failed.length) throw new Stop(`the build fails for ${failed.map(label).join(', ')}. Fix it before the sign-off spawns any agent.`)
 }
 

@@ -1,10 +1,11 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { existsSync, readFileSync } from 'node:fs'
+import { chmodSync, existsSync, readFileSync, rmSync, symlinkSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { readEvents } from './events.mjs'
-import { git, gitProject, runScript } from './git-fixture.mjs'
+import { git, gitProject, runScript, writeFiles } from './git-fixture.mjs'
+import { codeNow, lastCheck, lastPlan, savePlan, treeOf } from './sign-off-state.mjs'
 
 const SCRIPT = join(dirname(fileURLToPath(import.meta.url)), 'sign-off.mjs')
 
@@ -402,4 +403,100 @@ test('the plan and each check command are logged to the issue’s event log, the
   )
   assert.ok(Array.isArray(events[0].gates))
   assert.ok(events.slice(1).every(({ command, ms }) => command.startsWith('node -e ') && Number.isInteger(ms)))
+})
+
+test('the plan and the check leave what they found for the scripts after them, each on its own branch only', () => {
+  // Given a branch changing Kotlin whose build passes, one whose build fails, and one changing a doc alone
+  const passing = project(KOTLIN_CHANGE, { signOff: `{ gates: ['simplify', 'code-review'] }` })
+  const failing = project(KOTLIN_CHANGE, { api: [checkThat('api-build', 1)] })
+  const docs = project({ 'docs/notes.md': 'notes\n' })
+
+  // When each is planned, and the first two checked
+  for (const dir of [passing, failing, docs]) assert.equal(runScript(SCRIPT, dir).status, 0)
+  const unchecked = lastCheck(passing)
+  runScript(SCRIPT, passing, ['check'])
+  runScript(SCRIPT, failing, ['check'])
+
+  // Then the plan's gates are kept, only a branch with nothing to build passes without a check, and another branch sees none of it
+  assert.deepEqual(lastPlan(passing), { gates: ['simplify', 'code-review', 'verify'], diagrams: false })
+  assert.equal(unchecked.passed, null)
+  assert.deepEqual([passing, failing, docs].map((dir) => lastCheck(dir).passed), [true, false, true])
+  git(passing, 'switch', '-qc', 'another')
+  assert.deepEqual([lastPlan(passing), lastCheck(passing)], [null, null])
+})
+
+test('a new plan, or a check that never finished, leaves no earlier pass standing', () => {
+  // Given a branch whose check passed
+  const dir = project(KOTLIN_CHANGE)
+  runScript(SCRIPT, dir, ['check'])
+  const passed = lastCheck(dir).passed
+
+  // When the plan runs again, and when a check is killed halfway
+  runScript(SCRIPT, dir)
+  const planned = lastCheck(dir).passed
+  runScript(SCRIPT, dir, ['check'])
+  writeFiles(dir, { '.claude/skrymer-ai.config.mjs': configOf(`{ stacks: { 'kotlin-spring': { roots: ['api'], check: [['sh', '-c', 'kill -9 $PPID']] } } }`) })
+  runScript(SCRIPT, dir, ['check'])
+
+  // Then neither counts as passed any more
+  assert.deepEqual([passed, planned, lastCheck(dir).passed], [true, null, null])
+})
+
+test('--base measures a repo with no origin, and the plan passes it on', () => {
+  // Given a branch in a repo whose origin is gone
+  const dir = project(KOTLIN_CHANGE)
+  git(dir, 'remote', 'remove', 'origin')
+
+  // When the plan and the check run from main
+  const plan = runScript(SCRIPT, dir, ['--base', 'main'])
+  const check = runScript(SCRIPT, dir, ['check', '--base', 'main'])
+
+  // Then the plan's commands name the base, and the check runs
+  assert.match(plan.out, /test-weakening\.mjs --base main$/m)
+  assert.match(plan.out, /^ {2}run: node \S*sign-off\.mjs check --base main$/m)
+  assert.equal(check.status, 0, check.out)
+})
+
+test('two projects of one repo keep their plans and checks apart', () => {
+  // Given a repo holding an api project and a web project
+  const dir = gitProject({ 'api/a.kt': 'a\n', 'web/a.ts': 'a\n' })
+  savePlan(join(dir, 'api'), { gates: ['code-review'], diagrams: false })
+
+  // When the web project is planned after it
+  savePlan(join(dir, 'web'), { gates: ['security'], diagrams: false })
+
+  // Then each reads its own
+  assert.deepEqual([lastPlan(join(dir, 'api')).gates, lastPlan(join(dir, 'web')).gates], [['code-review'], ['security']])
+})
+
+test('the code a check ran on reads the same once committed, the project’s docs aside, and differs after any other edit', () => {
+  // Given a tree with an edit, a new file, a deleted one, a folder turned into a file, a link and a report outside the stack
+  const dir = gitProject({ 'web/a.ts': 'a\n', 'web/gone.ts': 'gone\n', 'web/folder/b.ts': 'b\n', 'README.md': 'cart\n' })
+  const roots = ['web']
+  writeFiles(dir, { 'web/a.ts': 'b\n', 'web/new file.ts': 'new\n' })
+  symlinkSync('a.ts', join(dir, 'web', 'link.ts'))
+  rmSync(join(dir, 'web', 'gone.ts'))
+  rmSync(join(dir, 'web', 'folder'), { recursive: true })
+  writeFiles(dir, { 'web/folder': 'a file\n' })
+  const before = codeNow(dir, roots)
+  git(dir, 'add', '-A')
+  git(dir, 'commit', '-qm', 'work')
+  writeFiles(dir, { 'report.txt': 'scratch\n' })
+  const committed = treeOf(dir, 'HEAD', roots)
+  const beside = codeNow(dir, roots)
+
+  // When a project doc, a page in a stack's docs folder, a mode and an untracked source file change in turn
+  const after = (change) => (change(), codeNow(dir, roots).trees.includes(committed))
+  const doc = after(() => writeFiles(dir, { 'README.md': 'the cart\n' }))
+  const page = after(() => writeFiles(dir, { 'web/docs/Page.tsx': 'page\n' }))
+  rmSync(join(dir, 'web', 'docs'), { recursive: true })
+  const mode = after(() => chmodSync(join(dir, 'web', 'a.ts'), 0o755))
+  chmodSync(join(dir, 'web', 'a.ts'), 0o644)
+  const untracked = after(() => writeFiles(dir, { 'web/util.ts': 'util\n' }))
+
+  // Then the commit holds the code read before it, a report or a project doc changes nothing, and each other change is seen
+  assert.ok(before.trees.includes(committed))
+  assert.deepEqual(before.untracked, ['web/folder', 'web/link.ts', 'web/new file.ts'])
+  assert.ok(beside.trees.includes(committed))
+  assert.deepEqual({ doc, page, mode, untracked }, { doc: true, page: false, mode: false, untracked: false })
 })

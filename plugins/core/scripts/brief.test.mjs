@@ -6,6 +6,7 @@ import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { readEvents } from './events.mjs'
 import { git, gitProject, runScript } from './git-fixture.mjs'
+import { codeNow, saveCheck } from './sign-off-state.mjs'
 import { tempDir } from './temp-dir.mjs'
 
 const HERE = dirname(fileURLToPath(import.meta.url))
@@ -22,6 +23,15 @@ function project() {
   return realpathSync(dir)
 }
 
+/** Records a passed build check on the code [dir] holds, its one stack in web. */
+const passCheck = (dir, passed = true) => saveCheck(dir, { passed, roots: ['web'], code: codeNow(dir, ['web']) })
+
+/** Renders a brief in [dir], whose build check passed on the code it holds. */
+function render(dir, args, env) {
+  passCheck(dir)
+  return runScript(SCRIPT, dir, args, env)
+}
+
 const signOffDir = (dir, ...parts) => join(dir, '.git', 'skrymer-ai', 'sign-off', ...parts)
 
 test('the renderer fills an agent’s brief from its template, the run’s slots and the branch, and saves it', () => {
@@ -31,7 +41,7 @@ test('the renderer fills an agent’s brief from its template, the run’s slots
   const commit = git(dir, 'rev-parse', 'HEAD')
 
   // When the adversary's brief is rendered with its per-run slots
-  const { status, stdout, stderr } = runScript(SCRIPT, dir, [
+  const { status, stdout, stderr } = render(dir, [
     'adversary',
     '--slot', 'what=The cart total starts at 1.',
     '--slot', 'issue=gh issue view 12 --comments',
@@ -65,7 +75,7 @@ test('a slot read from a file keeps every line, and a label saves a re-run’s b
   writeFileSync(join(dir, 'scope.txt'), 'docs in scope:\n  docs/adr/ (always)\n  CONTEXT.md (web/app/cart.ts)\n')
 
   // When check-adrs' brief is rendered for a second run, its scope read from the file
-  const { status, stdout, stderr } = runScript(SCRIPT, dir, ['check-adrs', '--label', '2', '--slot', 'what=The cart total starts at 1.', '--slot-file', 'scope=scope.txt', '--slot', 'issue=none'])
+  const { status, stdout, stderr } = render(dir, ['check-adrs', '--label', '2', '--slot', 'what=The cart total starts at 1.', '--slot-file', 'scope=scope.txt', '--slot', 'issue=none'])
 
   // Then the scope is there whole, and the brief is saved under its label
   assert.equal(status, 0, stderr)
@@ -79,9 +89,9 @@ test('a slot left unfilled, a slot the template lacks, and an agent with no temp
   const dir = project()
 
   // When the adversary is rendered without its slots, then with a slot it lacks, then a template that doesn't exist
-  const missing = runScript(SCRIPT, dir, ['adversary', '--slot', 'what=The cart total starts at 1.'])
-  const extra = runScript(SCRIPT, dir, ['blind-arbiter', '--label', 'CR-1', '--slot', 'question=q', '--slot', 'position1=a', '--slot', 'position2=b', '--slot', 'what=x'])
-  const unknown = runScript(SCRIPT, dir, ['devils-advocate'])
+  const missing = render(dir, ['adversary', '--slot', 'what=The cart total starts at 1.'])
+  const extra = render(dir, ['blind-arbiter', '--label', 'CR-1', '--slot', 'question=q', '--slot', 'position1=a', '--slot', 'position2=b', '--slot', 'what=x'])
+  const unknown = render(dir, ['devils-advocate'])
 
   // Then each names the problem, and no brief is saved
   assert.deepEqual([missing.status, missing.stdout], [1, 'STOP: the adversary brief needs every slot filled ("none" when it has nothing): issue, parent, files.\n'])
@@ -98,7 +108,7 @@ test('the saved diff is a unified patch that applies, whatever external diff too
   const slots = ['--slot', 'what=The cart total starts at 1.', '--slot', 'issue=none', '--slot', 'parent=none', '--slot', 'files=web/app/cart.ts']
 
   // When the adversary's brief is rendered
-  const { status, stderr } = runScript(SCRIPT, dir, ['adversary', ...slots], { GIT_EXTERNAL_DIFF: 'echo' })
+  const { status, stderr } = render(dir, ['adversary', ...slots], { GIT_EXTERNAL_DIFF: 'echo' })
 
   // Then the saved diff is git's own patch, whole, and reverses cleanly on the branch
   assert.equal(status, 0, stderr)
@@ -113,7 +123,7 @@ test('--slot takes its value literally, and --slot-file reads one from a file', 
   writeFileSync(join(dir, 'what.txt'), 'The cart total starts at 1.\n')
 
   // When the adversary is rendered with a value that starts with @ and another read from the file
-  const { status, stdout, stderr } = runScript(SCRIPT, dir, ['adversary', '--slot-file', 'what=what.txt', '--slot', 'issue=@acme/cart#12', '--slot', 'parent=none', '--slot', 'files=web/app/cart.ts'])
+  const { status, stdout, stderr } = render(dir, ['adversary', '--slot-file', 'what=what.txt', '--slot', 'issue=@acme/cart#12', '--slot', 'parent=none', '--slot', 'files=web/app/cart.ts'])
 
   // Then the @ value stands as typed and the file's text fills its slot
   assert.equal(status, 0, stderr)
@@ -125,7 +135,7 @@ test('a blind arbiter’s brief needs a label, so one split’s brief never over
   const dir = project()
 
   // When a blind arbiter is rendered without a label
-  const { status, stdout } = runScript(SCRIPT, dir, ['blind-arbiter', '--slot', 'question=q', '--slot', 'position1=a', '--slot', 'position2=b'])
+  const { status, stdout } = render(dir, ['blind-arbiter', '--slot', 'question=q', '--slot', 'position1=a', '--slot', 'position2=b'])
 
   // Then it stops, asking for the split's label
   assert.deepEqual([status, stdout], [1, 'STOP: each blind arbiter settles one split, so its brief takes a --label naming it (the pack row id).\n'])
@@ -143,7 +153,7 @@ test('the design reviewer’s brief carries core’s principles and the playbook
   const slots = ['--slot', 'what=An order has an id.', '--slot', 'files=api/src/main/kotlin/acme/Order.kt']
 
   // When the design reviewer's brief is rendered
-  const { status, stdout, stderr } = runScript(SCRIPT, dir, ['design-reviewer', ...slots])
+  const { status, stdout, stderr } = render(dir, ['design-reviewer', ...slots])
 
   // Then it names the principles doc, which exists, and the backend playbook alone, never a core process skill
   assert.equal(status, 0, stderr)
@@ -157,7 +167,7 @@ test('the design reviewer’s brief says none when no skill rule covers the comm
   const dir = project()
 
   // When the design reviewer's brief is rendered
-  const { status, stdout, stderr } = runScript(SCRIPT, dir, ['design-reviewer', '--slot', 'what=The cart total starts at 1.', '--slot', 'files=web/app/cart.ts'])
+  const { status, stdout, stderr } = render(dir, ['design-reviewer', '--slot', 'what=The cart total starts at 1.', '--slot', 'files=web/app/cart.ts'])
 
   // Then the playbooks read none
   assert.equal(status, 0, stderr)
@@ -175,7 +185,7 @@ test('the acceptance ledger’s brief says how each stack the change touches nam
   const slots = ['--slot', 'what=An order has an id.', '--slot', 'issue=gh issue view 12', '--slot', 'files=none']
 
   // When the ledger's brief is rendered
-  const { status, stdout, stderr } = runScript(SCRIPT, dir, ['acceptance-ledger', ...slots])
+  const { status, stdout, stderr } = render(dir, ['acceptance-ledger', ...slots])
 
   // Then it names the backend root's name form, from its pack, and not the untouched frontend's
   assert.equal(status, 0, stderr)
@@ -194,7 +204,7 @@ test('the acceptance ledger’s brief names, for a file under nested roots, only
   git(dir, 'commit', '-qam', 'Start the total at 1')
 
   // When the ledger's brief is rendered
-  const { status, stdout, stderr } = runScript(SCRIPT, dir, ['acceptance-ledger', '--slot', 'what=The total starts at 1.', '--slot', 'issue=gh issue view 12', '--slot', 'files=none'])
+  const { status, stdout, stderr } = render(dir, ['acceptance-ledger', '--slot', 'what=The total starts at 1.', '--slot', 'issue=gh issue view 12', '--slot', 'files=none'])
 
   // Then it names react's form alone
   assert.equal(status, 0, stderr)
@@ -208,7 +218,7 @@ test('the acceptance ledger’s brief says the config has errors rather than tha
   git(dir, 'commit', '-qam', 'Change a')
 
   // When the ledger's brief is rendered
-  const { status, stdout, stderr } = runScript(SCRIPT, dir, ['acceptance-ledger', '--slot', 'what=A changes.', '--slot', 'issue=gh issue view 12', '--slot', 'files=none'])
+  const { status, stdout, stderr } = render(dir, ['acceptance-ledger', '--slot', 'what=A changes.', '--slot', 'issue=gh issue view 12', '--slot', 'files=none'])
 
   // Then the name forms say the config couldn't be read
   assert.equal(status, 0, stderr)
@@ -225,7 +235,7 @@ test('the acceptance ledger’s brief says a touched root names no form, beside 
   git(dir, 'commit', '-qam', 'Change both')
 
   // When the ledger's brief is rendered
-  const { status, stdout, stderr } = runScript(SCRIPT, dir, ['acceptance-ledger', '--slot', 'what=Both change.', '--slot', 'issue=gh issue view 12', '--slot', 'files=none'])
+  const { status, stdout, stderr } = render(dir, ['acceptance-ledger', '--slot', 'what=Both change.', '--slot', 'issue=gh issue view 12', '--slot', 'files=none'])
 
   // Then the backend's form is named, and the frontend is said to name none
   assert.equal(status, 0, stderr)
@@ -241,7 +251,7 @@ test('the acceptance ledger’s brief leaves out the name forms line when no sta
   const slots = ['--slot', 'what=The cart total starts at 1.', '--slot', 'issue=gh issue view 12', '--slot', 'files=none']
 
   // When each ledger's brief is rendered
-  const renders = [bare, formless].map((dir) => runScript(SCRIPT, dir, ['acceptance-ledger', ...slots]))
+  const renders = [bare, formless].map((dir) => render(dir, ['acceptance-ledger', ...slots]))
 
   // Then neither has the line, and each ends with the files already read
   for (const { status, stdout, stderr } of renders) {
@@ -267,7 +277,7 @@ test('the design reviewer’s brief names the quality attributes the architectur
   const slots = ['--slot', 'what=The cart total starts at 1.', '--slot', 'files=web/app/cart.ts']
 
   // When the design reviewer's brief is rendered in each
-  const [a, b, c] = [recorded, unrecorded, none].map((dir) => runScript(SCRIPT, dir, ['design-reviewer', ...slots]))
+  const [a, b, c] = [recorded, unrecorded, none].map((dir) => render(dir, ['design-reviewer', ...slots]))
 
   // Then the first names the ADR's Quality attributes, by absolute path, as a lens, and the others say there are no targets to judge against
   assert.equal(a.status, 0, a.stderr)
@@ -287,7 +297,7 @@ test('the design reviewer’s brief reads the quality attributes the judged comm
   writeFileSync(join(dir, 'docs', 'adr', '0001-architecture.md'), '# Architecture\n\n## Quality attributes\n\n*Not recorded.*\n')
 
   // When the design reviewer's brief is rendered from web/
-  const { status, stdout, stderr } = runScript(SCRIPT, join(dir, 'web'), ['design-reviewer', '--slot', 'what=The cart total starts at 1.', '--slot', 'files=web/app/cart.ts'])
+  const { status, stdout, stderr } = render(join(dir, 'web'), ['design-reviewer', '--slot', 'what=The cart total starts at 1.', '--slot', 'files=web/app/cart.ts'])
 
   // Then it names the committed ADR's Quality attributes
   assert.equal(status, 0, stderr)
@@ -303,7 +313,7 @@ test('the design reviewer’s brief takes a quality attributes section marked no
   git(dir, 'commit', '-qm', 'Record the architecture')
 
   // When the design reviewer's brief is rendered
-  const { stdout } = runScript(SCRIPT, dir, ['design-reviewer', '--slot', 'what=The cart total starts at 1.', '--slot', 'files=web/app/cart.ts'])
+  const { stdout } = render(dir, ['design-reviewer', '--slot', 'what=The cart total starts at 1.', '--slot', 'files=web/app/cart.ts'])
 
   // Then there are no targets to judge against
   assert.match(stdout, /^The quality attributes \(NFRs\) to judge against: none recorded, so judge against no NFR target$/m)
@@ -315,10 +325,10 @@ test('the retro miner’s brief names the design findings logs, or none when the
   const slots = ['--slot', 'transcripts=report-adversary.txt', '--slot', 'pack=pack.md', '--slot', 'memory=none', '--slot', 'usage=unavailable', '--slot', 'instance=unavailable', '--slot', 'audit=none', '--slot', 'rework=none']
 
   // When the retro miner's brief is rendered, before and after a branch's log is written
-  const before = runScript(SCRIPT, dir, ['retro-miner', ...slots])
+  const before = render(dir, ['retro-miner', ...slots])
   mkdirSync(join(dir, 'docs', 'design-findings'), { recursive: true })
   writeFileSync(join(dir, 'docs', 'design-findings', 'order-table.md'), '# Design findings on order-table\n')
-  const after = runScript(SCRIPT, dir, ['retro-miner', ...slots])
+  const after = render(dir, ['retro-miner', ...slots])
 
   // Then the first reads none and the second the logs' directory at the repo's top
   assert.equal(before.status, 0, before.stderr)
@@ -334,8 +344,8 @@ test('the retro miner’s brief carries the run’s rounds and the conductor’s
   const slots = ['--slot', 'transcripts=report-adversary.txt', '--slot', 'pack=pack.md', '--slot', 'memory=none', '--slot', 'instance=unavailable', '--slot', 'audit=none', '--slot', 'rework=none']
 
   // When the retro miner's brief is rendered with the summary, and without it
-  const rendered = runScript(SCRIPT, dir, ['retro-miner', ...slots, '--slot-file', 'usage=run.txt'])
-  const without = runScript(SCRIPT, dir, ['retro-miner', ...slots])
+  const rendered = render(dir, ['retro-miner', ...slots, '--slot-file', 'usage=run.txt'])
+  const without = render(dir, ['retro-miner', ...slots])
 
   // Then the brief carries the summary whole, and leaving it out stops the render
   assert.equal(rendered.status, 0, rendered.stderr)
@@ -357,8 +367,8 @@ test('a repo with no origin renders from the base --base names, and stops withou
   const slots = ['--slot', 'what=w', '--slot', 'issue=none', '--slot', 'parent=none', '--slot', 'files=cart.ts']
 
   // When the adversary's brief is rendered with --base main, and without it
-  const named = runScript(SCRIPT, dir, ['adversary', '--base', 'main', ...slots])
-  const bare = runScript(SCRIPT, dir, ['adversary', ...slots])
+  const named = render(dir, ['adversary', '--base', 'main', ...slots])
+  const bare = render(dir, ['adversary', ...slots])
 
   // Then the first measures the change from main, and the second stops naming --base
   assert.equal(named.status, 0, named.stdout)
@@ -370,11 +380,11 @@ test('a repo with no origin renders from the base --base names, and stops withou
 test('a branch that cannot be measured for another reason stops with that reason, never the missing-origin hint', () => {
   // Given a directory outside any repo, and a repo with an origin whose --base names no ref
   const outside = realpathSync(tempDir('brief-outside-'))
-  const { dir } = gitProject({ 'cart.ts': 'export const total = 0\n' })
+  const dir = gitProject({ 'cart.ts': 'export const total = 0\n' })
   const slots = ['--slot', 'what=w', '--slot', 'issue=none', '--slot', 'parent=none', '--slot', 'files=cart.ts']
 
   // When the adversary's brief is rendered in each
-  const results = [runScript(SCRIPT, outside, ['adversary', ...slots]), runScript(SCRIPT, dir, ['adversary', '--base', 'no-such-ref', ...slots])]
+  const results = [runScript(SCRIPT, outside, ['adversary', ...slots]), render(dir, ['adversary', '--base', 'no-such-ref', ...slots])]
 
   // Then each stops on git's own reason, without telling the user to name a base
   assert.deepEqual(results.map(({ status }) => status), [1, 1])
@@ -398,7 +408,7 @@ test('the mutant triager’s brief carries the sweep’s files and the issue und
   ]
 
   // When its brief is rendered for the react sweep
-  const { status, stdout, stderr } = runScript(SCRIPT, dir, ['mutant-triager', '--label', 'react-web', ...slots])
+  const { status, stdout, stderr } = render(dir, ['mutant-triager', '--label', 'react-web', ...slots])
 
   // Then it holds the repo, the change from its base, the sweep's commit, each file and the issue whose criteria a styling survivor is judged by, and is saved under the stack's label
   assert.equal(status, 0, stderr)
@@ -420,7 +430,7 @@ test('a mutant triager’s brief needs a label, so one stack’s brief never ove
   const dir = project()
 
   // When a mutant triager is rendered without a label
-  const { status, stdout } = runScript(SCRIPT, dir, ['mutant-triager', '--slot', 'survivors=s', '--slot', 'report=r', '--slot', 'log=l', '--slot', 'notes=n', '--slot', 'standing=none', '--slot', 'issue=none'])
+  const { status, stdout } = render(dir, ['mutant-triager', '--slot', 'survivors=s', '--slot', 'report=r', '--slot', 'log=l', '--slot', 'notes=n', '--slot', 'standing=none', '--slot', 'issue=none'])
 
   // Then it stops, asking for the stack's label
   assert.deepEqual([status, stdout], [1, 'STOP: each mutant triager settles one survivors file, so its brief takes a --label naming it (its stack, as the survivors file is named: react-web for react-web.survivors.tsv).\n'])
@@ -433,7 +443,7 @@ test('the break-it tester’s brief carries the change, the issue and how to dri
   const commit = git(dir, 'rev-parse', 'HEAD')
 
   // When the tester's brief is rendered with its per-run slots
-  const { status, stdout, stderr } = runScript(SCRIPT, dir, [
+  const { status, stdout, stderr } = render(dir, [
     'break-it-tester',
     '--slot', 'what=The cart total starts at 1.',
     '--slot', 'issue=gh issue view 12 --comments',
@@ -477,7 +487,7 @@ test('a slot read from a file keeps the backticks, quotes and dollar signs a STO
   const slots = ['what', 'issue', 'stack', 'verify', 'targets', 'driving', 'heuristics', 'inputs', 'claims'].flatMap((slot) => ['--slot', `${slot}=x`])
 
   // When the tester's brief is rendered with the app slot from that file
-  const { status, stdout, stderr } = runScript(SCRIPT, dir, ['break-it-tester', ...slots, '--slot-file', `app=${file}`])
+  const { status, stdout, stderr } = render(dir, ['break-it-tester', ...slots, '--slot-file', `app=${file}`])
 
   // Then the STOP stands in the brief character for character
   assert.equal(status, 0, stderr)
@@ -492,8 +502,8 @@ test('the retro miner’s brief carries the whole instance’s summary, every se
   const slots = ['--slot', 'transcripts=report-adversary.txt', '--slot', 'pack=pack.md', '--slot', 'memory=none', '--slot', 'usage=unavailable', '--slot', 'audit=Conformance: no deviations', '--slot-file', 'rework=rework.txt']
 
   // When the retro miner's brief is rendered with the instance summary, and without it
-  const rendered = runScript(SCRIPT, dir, ['retro-miner', ...slots, '--slot-file', 'instance=instance.txt'])
-  const without = runScript(SCRIPT, dir, ['retro-miner', ...slots])
+  const rendered = render(dir, ['retro-miner', ...slots, '--slot-file', 'instance=instance.txt'])
+  const without = render(dir, ['retro-miner', ...slots])
 
   // Then the brief carries the summary and the rework report whole and the auditor's report, and leaving the summary out stops the render
   assert.ok(rendered.stdout.includes("\nThe project's rework across every recorded issue: sign-off re-entries, rework time, findings by gate, class and step, and each class recurring across issues:\n--- rework across 2 issues: 12, 42\n--- recurring across issues\nedge-case: 2 findings in issues 12, 42; by code-reviewer 2; catchable at test 2\n"), rendered.stdout)
@@ -510,8 +520,8 @@ test('each rendered brief is logged to the issue’s event log, naming the agent
   const slots = ['--slot', 'what=The cart total starts at 1.', '--slot', 'issue=gh issue view 12 --comments', '--slot', 'parent=none', '--slot', 'files=web/app/cart.ts']
 
   // When the adversary's brief is rendered, then its re-run's
-  runScript(SCRIPT, dir, ['adversary', ...slots])
-  runScript(SCRIPT, dir, ['adversary', '--label', '2', ...slots])
+  render(dir, ['adversary', ...slots])
+  render(dir, ['adversary', '--label', '2', ...slots])
 
   // Then each render is an event naming the agent and the brief's name
   assert.deepEqual(
@@ -530,8 +540,8 @@ test('each brief event carries the hash of the brief as printed, so a brief sent
   const slots = ['--slot', 'issue=gh issue view 12 --comments', '--slot', 'parent=none', '--slot', 'files=web/app/cart.ts']
 
   // When the adversary's brief is rendered twice, the second time over the first
-  const first = runScript(SCRIPT, dir, ['adversary', '--slot', 'what=The cart total starts at 1.', ...slots])
-  const second = runScript(SCRIPT, dir, ['adversary', '--slot', 'what=The cart total starts at 2.', ...slots])
+  const first = render(dir, ['adversary', '--slot', 'what=The cart total starts at 1.', ...slots])
+  const second = render(dir, ['adversary', '--slot', 'what=The cart total starts at 2.', ...slots])
 
   // Then each event holds the SHA-256 of its own printed brief, less any final newline
   const sha = (text) => createHash('sha256').update(text.replace(/\n+$/, '')).digest('hex')
@@ -548,12 +558,65 @@ test('the conformance auditor’s brief carries the conformance output whole, an
   const slots = ['--slot', 'issue=gh issue view 42 --comments', '--slot', 'sessions=5e55', '--slot', 'transcripts=report-adversary.txt', '--slot', 'pack=pack.md']
 
   // When the auditor's brief is rendered with the output, and without it
-  const rendered = runScript(SCRIPT, dir, ['conformance-auditor', ...slots, '--slot-file', 'conformance=conform.txt'])
-  const without = runScript(SCRIPT, dir, ['conformance-auditor', ...slots])
+  const rendered = render(dir, ['conformance-auditor', ...slots, '--slot-file', 'conformance=conform.txt'])
+  const without = render(dir, ['conformance-auditor', ...slots])
 
   // Then the brief carries the output whole and names core's transcript script by its path, and leaving the output out stops the render
   assert.equal(rendered.status, 0, rendered.stderr)
   assert.match(rendered.stdout, /\nThe conformance script's output, whole, which is settled:\n--- conformance: issue 42\nsessions: 1 read, 0 unavailable\n {2}5e55: \/s\.jsonl\n--- deviations: none\n/)
   assert.ok(rendered.stdout.includes(`The instance's sessions, each read with node ${join(HERE, 'transcript.mjs')} session --instance <id>, which prints its steps on the issue and the agents it launched there: 5e55\n`), rendered.stdout)
   assert.match(without.stdout, /^STOP: the conformance-auditor brief needs every slot filled \("none" when it has nothing\): conformance\.\n$/)
+})
+
+test('a sign-off judge gets no brief until the build check passed, and a judge run on its own needs none', () => {
+  // Given a branch never checked, one whose last check failed, and one whose check is still running
+  const unchecked = project()
+  const failed = project()
+  passCheck(failed, false)
+  const running = project()
+  passCheck(running, null)
+  const slots = ['--slot', 'what=The total starts at 1.', '--slot', 'issue=gh issue view 12', '--slot', 'parent=none', '--slot', 'files=none']
+
+  // When the adversary's brief is rendered in each, and check-adrs' in the first
+  const results = [unchecked, failed, running].map((dir) => runScript(SCRIPT, dir, ['adversary', ...slots]))
+  const alone = runScript(SCRIPT, unchecked, ['check-adrs', '--slot', 'what=The total starts at 1.', '--slot', 'scope=docs/adr', '--slot', 'issue=none'])
+
+  // Then every adversary stops, saying what to run and saving no brief, and check-adrs renders
+  const run = `node ${join(HERE, 'sign-off.mjs')}`
+  assert.deepEqual(results.map(({ status }) => status), [1, 1, 1])
+  assert.ok(results[0].out.includes(`no build check has run on this branch, and no judge starts before one passes. Run ${run} for the plan, then the check it names, and render again.`), results[0].out)
+  assert.ok(results[1].out.includes(`the last build check failed, and a branch that doesn't build is not worth a judge. Fix it, run ${run} check until it passes, then render again.`), results[1].out)
+  assert.match(results[2].out, /the build check hasn't finished since the plan or its last start, and no judge starts before it passes\. Wait for the one running, or run node \S+sign-off\.mjs check, then render again\./)
+  assert.equal(existsSync(signOffDir(unchecked, 'briefs', 'adversary.txt')), false)
+  assert.equal(alone.status, 0, alone.stderr)
+})
+
+test('the resolutions brief needs the check to have passed on the code it judges, and a pack that lints clean', () => {
+  // Given a checked branch whose pack holds every source, one whose finding has no resolution, and slots for each
+  const dir = project()
+  const SOURCES = ['test-weakening', 'adversary', 'acceptance-ledger'].map((agent) => `| ${agent} | log.txt | 0 |\n`).join('')
+  const pack = (file, resolution) =>
+    writeFileSync(join(dir, file), `## Sources\n\n| agent | transcript | findings |\n| --- | --- | --- |\n${SOURCES}| code-reviewer | log.txt | 1 |\n\n## Resolutions\n\n| id | agent | finding | remedy | resolution | class | step |\n| --- | --- | --- | --- | --- | --- | --- |\n| CR-1 | code-reviewer | A nit. | Fix it. | ${resolution} | naming-docs | own-review |\n`)
+  const handback = { type: 'assistant', message: { role: 'assistant', content: [{ type: 'tool_use', id: 'h', name: 'SubagentHandback', input: { message: '| id | criterion | verdict | evidence |\n| --- | --- | --- | --- |\n\n## Mutations\n\n```json\n[]\n```\n' } }] } }
+  writeFileSync(join(dir, 'log.txt'), `${JSON.stringify(handback)}\n`)
+  pack('pack.md', 'Dismissed: the ADR names it so')
+  pack('open.md', '')
+  const args = (file) => ['resolutions', '--slot', 'what=The cart total starts at 1.', '--slot', `pack=${file}`, '--slot', 'transcripts=none', '--slot', 'runs=none', '--slot', 'scratch=not allowed']
+
+  // When the brief is rendered with each pack, again once more code is committed than was checked, and beside a file git doesn't track
+  const clean = render(dir, args('pack.md'))
+  const open = render(dir, args('open.md'))
+  writeFileSync(join(dir, 'web/app/cart.ts'), 'export const total = 2\n')
+  git(dir, 'commit', '-qam', 'Fix the total')
+  const stale = runScript(SCRIPT, dir, args('pack.md'))
+  writeFileSync(join(dir, 'web/app/tax.ts'), 'export const tax = 0\n')
+  const beside = render(dir, args('pack.md'))
+
+  // Then only the first renders, and each other says what is wrong and what to do
+  assert.equal(clean.status, 0, clean.stdout + clean.stderr)
+  assert.deepEqual([open.status, stale.status, beside.status], [1, 1, 1])
+  assert.match(open.out, /a pack that fails its lint starts no judging\. Fix it, then render again, with --issue <file> where a cell quotes the issue\.\n/)
+  assert.match(open.out, /- CR-1: no resolution\./)
+  assert.match(stale.out, /the last build check passed on other code than [0-9a-f]{7} holds, so nothing shows that what ships builds\. Commit, run node \S+sign-off\.mjs check, then render again\./)
+  assert.match(beside.out, /It read files git doesn't track, which the commit may lack: web\/app\/tax\.ts\. Commit, ignore or delete them\./)
 })

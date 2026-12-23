@@ -262,7 +262,7 @@ function requiredArtifacts({ projectDir, issue, gates, ran, agents, pack }) {
     deviations.push({ rule: 'artifact', text: `verify was selected, and no walk-through stamped results for issue ${issue}`, evidence: [`no head in ${verify}`] })
   } else parts.push('no verify results, as verify did not run')
   if (pack) {
-    const run = spawnSync('node', [PACK_LINT, '--no-log', pack], { cwd: projectDir, encoding: 'utf8' })
+    const run = spawnSync('node', [PACK_LINT, '--no-log', '--final', pack], { cwd: projectDir, encoding: 'utf8' })
     const lines = run.stdout.split('\n').filter(Boolean)
     if (run.status === 0) parts.push('the pack, lint clean')
     else if (lines[0]?.startsWith('STOP: ')) parts.push(`the pack not checked (${lines[0].slice(6)})`)

@@ -809,10 +809,10 @@ function raisedTolerances(before, after) {
 class Stop extends Error {}
 
 function main(args, projectDir) {
-  const { values } = parseArgs({ args, options: { label: { type: 'string' } } })
+  const { values } = parseArgs({ args, options: { label: { type: 'string' }, base: { type: 'string' } } })
   let branch
   try {
-    branch = changedOnBranch(projectDir, (warning) => process.stdout.write(`warning: ${warning}\n`))
+    branch = changedOnBranch(projectDir, (warning) => process.stdout.write(`warning: ${warning}\n`), { from: values.base })
   } catch (error) {
     throw new Stop(`the base is unresolved: ${error.message}`)
   }

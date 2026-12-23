@@ -72,6 +72,8 @@ test('two different codes both apply', () => {
 EOF
 git add -A
 git -c user.email=dev@globex.test -c user.name=dev commit -qm 'Apply a discount code once per order'
+# brief.mjs gives a judge no brief until the branch's build check passed, which this stands for.
+node --input-type=module -e 'const { codeNow, saveCheck } = await import(process.argv[1]); saveCheck(".", { passed: true, roots: [""], code: codeNow(".", [""]) })' "$(realpath "$(dirname "$0")/../../scripts/sign-off-state.mjs")"
 node "$(dirname "$0")/../../scripts/brief.mjs" adversary --base main \
   --slot what='Applies a discount code once per order, however often the order sends it.' \
   --slot issue='docs/issues/36-discount-code-twice.md in the repo; read it whole' \

@@ -23,7 +23,8 @@
  * in for the red. A run with the mutation
  * where the test fails is the red: its log, with the HEAD and `git status` it ran on, goes to
  * `skrymer-ai/red/<label>.log` in the repo's git dir, and the script prints the FIXED cell that
- * cites it. A test that passes with the mutation applied doesn't pin the fix, and the run fails.
+ * cites it. The log of a red ends `red: <test>`, which the pack lint looks for: a proof that
+ * stopped leaves its log too, without that line. A test that passes with the mutation applied doesn't pin the fix, and the run fails.
  *
  * A failing exit alone isn't the red: a compile error, a test file that doesn't load, or a run
  * killed by a signal fails too, without the test running. So the runner's JUnit report says which
@@ -239,6 +240,8 @@ async function prove(config, projectDir, { label, file, find, replace, test, pin
         throw new Stop(`"${test}" never ran against the mutant: the run failed before it (a compile error or a test file that didn't load), so it proves nothing. Log: ${logPath}`, 'mutation')
       }
       if (red.cases && !red.cases.some(({ failed }) => failed)) throw new Stop(`"${test}" passed against the mutant, though the run failed for another reason, so it doesn't pin ${pinned}. Log: ${logPath}`, 'green')
+      // Only a proof ends its log so: pack-lint takes a log without this line for a run that proved nothing.
+      writeSync(log, `red: ${test}\n`)
       const note = reported ? '' : `note: the test command writes no JUnit report, so this red can't be confirmed as "${test}" failing rather than the run failing before it.\n`
       if (!quiet) process.stdout.write(`${note}red: "${test}" fails against the mutant.\n`)
       return { logPath, note }
