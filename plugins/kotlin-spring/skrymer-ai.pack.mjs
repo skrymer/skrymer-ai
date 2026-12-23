@@ -845,12 +845,18 @@ function devProfileFiles(read, files, database) {
 /** Where setup writes the starter migration test, under the root. */
 const MIGRATION_TEST = 'src/test/kotlin/MigrationTest.kt'
 
+/** Where setup writes the test of what MigrationTest can't see: a breaking change, a deleted migration, a seed that can't run twice. */
+const COMPATIBILITY_TEST = 'src/test/kotlin/MigrationCompatibilityTest.kt'
+
+/** The compatibility test by its class, wherever it was moved. */
+const COMPATIBILITY_CLASS = /\bclass\s+MigrationCompatibilityTest\b/
+
 /**
- * The starter migration test for [database], from the pack's template: on a container of the image
+ * The starter migration test [template] for [database], from the pack's: on a container of the image
  * compose pins, wired by @ServiceConnection, or on the connection the database's own `flyway.test`
  * gives, as one that runs in the app does.
  */
-const migrationTest = ({ image, flyway }) => {
+const migrationTest = ({ image, flyway }, template = 'MigrationTest.kt') => {
   const { target, imports, connection } = flyway.test ?? {
     target: `a real ${flyway.title} in a container`,
     imports: ['org.springframework.boot.testcontainers.service.connection.ServiceConnection', 'org.springframework.context.annotation.Bean', flyway.container],
@@ -858,11 +864,12 @@ const migrationTest = ({ image, flyway }) => {
         @ServiceConnection
         fun container() = ${flyway.container.split('.').at(-1)}("${image}")`,
   }
-  return readFileSync(new URL('./migrations/MigrationTest.kt', import.meta.url), 'utf8')
+  return readFileSync(new URL(`./migrations/${template}`, import.meta.url), 'utf8')
     .replace('{{target}}', target)
     .replace('{{imports}}', imports.map((each) => `import ${each}`).join('\n'))
     .replace('{{connection}}', connection)
     .replaceAll('{{migrations}}', MIGRATION_DIR)
+    .replaceAll('{{seeds}}', DEV_MIGRATION_DIR)
 }
 
 /** The note setup leaves in a fresh migration directory. */
@@ -890,7 +897,8 @@ Flyway applies the migrations in this directory when the app starts, in version 
  * migration test runs on: Flyway's test starter, Spring Boot's Testcontainers support and the
  * database's Testcontainers module, which a Testcontainers 1 name counts for. Versions come from
  * Spring Boot's dependency management. Setup never edits a build. Once the build names them all,
- * the starter migration test, unless a test source already names Flyway. And the dev profile that
+ * the starter migration test, unless a test source already names Flyway, and the compatibility test,
+ * unless one holds its class. And the dev profile that
  * seeds the database (see `devProfile`), and jOOQ generated from the migrations (see `jooqSteps`).
  */
 function migrationScaffold({ read, files, project }) {
@@ -915,7 +923,10 @@ function migrationScaffold({ read, files, project }) {
   ]
   const missing = wanted.filter(([marker]) => !marker.test(named)).map(([, line]) => line)
   // Any test source naming Flyway, in any module under the root, is its migration test, wherever it was moved and however edited.
-  const tested = files.some((file) => TEST_SOURCES.test(file) && /\borg\.flywaydb\b/.test(read(file) ?? ''))
+  const sources = files.filter((file) => TEST_SOURCES.test(file)).map((file) => read(file) ?? '')
+  const compatible = sources.some((text) => COMPATIBILITY_CLASS.test(text))
+  // One file may hold both, so a source with the compatibility test counts when it declares another test class.
+  const tested = sources.some((text) => /\borg\.flywaydb\b/.test(text) && (!COMPATIBILITY_CLASS.test(text) || /\bclass\s+(?!MigrationCompatibilityTest\b)\w+Test\b/.test(text)))
   // A dependency named only elsewhere in the project, such as another root's build, isn't on this root's test classpath.
   const own = /\bflyway[-.]test\b/i.test(build) && (!testcontainers || /\btestcontainers\b/i.test(build))
   const dev = devProfileFiles(read, files, database)
@@ -925,13 +936,15 @@ function migrationScaffold({ read, files, project }) {
       ...dev.files,
       // A test that can't compile breaks every other, so it waits for its dependencies.
       ...(missing.length || tested || !own ? {} : { [MIGRATION_TEST]: migrationTest(database) }),
+      // Its own file, so a root whose migration test predates it gets it too.
+      ...(missing.length || compatible || !own ? {} : { [COMPATIBILITY_TEST]: migrationTest(database, 'MigrationCompatibilityTest.kt') }),
     },
     hand: [
       ...(missing.length
         ? [{ path: buildFile(files), todo: `add what the database migrations and their test need: ${missing.join(', ')}.` }]
-        : tested || own
+        : (tested && compatible) || own
           ? []
-          : [{ path: buildFile(files), todo: "add the migration test's dependencies to this root's own build, as testImplementation lines, then run /core:setup again to write the migration test." }]),
+          : [{ path: buildFile(files), todo: "add the migration test's dependencies to this root's own build, as testImplementation lines, then run /core:setup again to write the migration tests it lacks." }]),
       ...jooqSteps(build, files, read, database),
       ...dev.hand,
     ],
