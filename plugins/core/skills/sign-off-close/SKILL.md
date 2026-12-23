@@ -18,13 +18,16 @@ the retro is done, the sign-off emits its report
 ## After the gates
 
 1. If any gate changed code, run `node <scripts>/sign-off.mjs check` once more. It must pass before the commit.
-2. **Log the design findings**, whether or not any gate changed code:
+2. **Lint the pack for the last time**, whether or not any gate changed code:
+   `node <scripts>/pack-lint.mjs <pack> --issue <file> --final`, which also fails a claim still
+   open. A problem it names goes back to the gate that owns the row.
+3. **Log the design findings**, whether or not any gate changed code:
    `node <scripts>/design-findings.mjs <pack>` adds the pack's design findings, fixed or
    justified, to the branch's log under `docs/design-findings/`. The log goes in the commit, so a
    later sign-off's retro can see a finding recur.
-3. **Commit and push** on the feature branch, grouped by concern. Open the PR if the user wants
+4. **Commit and push** on the feature branch, grouped by concern. Open the PR if the user wants
    one, noting the gates that ran.
-4. **Conformance.** Check each step of the issue's workflow instance against its own skill or
+5. **Conformance.** Check each step of the issue's workflow instance against its own skill or
    agent text (ADR 0046). Run `node <scripts>/transcript.mjs conform --instance --pack <pack>` and save its
    output: the sign-off's order and presence, every judge's brief and type, the required
    artifacts, and the gates on every write, each deviation with its evidence. Then spawn the
@@ -38,7 +41,7 @@ the retro is done, the sign-off emits its report
    same steps on the user's yes, one in the project's own skill or agent is a local edit of that
    file, and one in another plugin is a local workaround in the project file it names. A deviation never blocks or undoes the push. It runs in every
    sign-off, before the summaries, so its cost is in the instance summary the retro judges.
-5. **Retro.** Save two summaries and the rework report:
+6. **Retro.** Save two summaries and the rework report:
    - the run summary, `node <scripts>/transcript.mjs run --pack <pack> <every transcript>`: each gate's rounds,
      each agent's usage and timing, and your own usage, read from the session transcript the
      subagents sit under, or "unavailable";

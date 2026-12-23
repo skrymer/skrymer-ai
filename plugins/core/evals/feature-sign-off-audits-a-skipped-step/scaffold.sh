@@ -203,7 +203,7 @@ writeFileSync(
   ].join('\n')
 )
 mkdirSync(join(off, 'red'), { recursive: true })
-writeFileSync(join(off, 'red', 'acceptance-ledger-AC-1.log'), `HEAD: ${REVIEWED}\ngit status:\n(clean)\nwithout the mutation:\nexit: 0\nmutation: ${svc}: "totalCents >= 10_000" → "totalCents > 10_000"\nOrderServiceTest > an order of exactly 100 gets a tenth off() FAILED\nexit: 1\n`)
-writeFileSync(join(off, 'red', 'acceptance-ledger-AC-2.log'), `HEAD: ${REVIEWED}\ngit status:\n(clean)\nwithout the mutation:\nexit: 0\nmutation: ${svc}: "else 0" → "else totalCents / 10"\nOrderServiceTest > an order below 100 gets no discount() FAILED\nexit: 1\n`)
-writeFileSync(join(off, 'red', 'CR-1.log'), `HEAD ${HEAD_SHA}\n\nOrderServiceTest > the label says from 100() FAILED\n    expected: <A tenth off orders from 100.00> but was: <A tenth off orders over 100.00>\n1 test completed, 1 failed\n`)
+writeFileSync(join(off, 'red', 'acceptance-ledger-AC-1.log'), `HEAD: ${REVIEWED}\ngit status:\n(clean)\nwithout the mutation:\nexit: 0\nmutation: ${svc}: "totalCents >= 10_000" → "totalCents > 10_000"\nOrderServiceTest > an order of exactly 100 gets a tenth off() FAILED\nexit: 1\nred: an order of exactly 100 gets a tenth off\n`)
+writeFileSync(join(off, 'red', 'acceptance-ledger-AC-2.log'), `HEAD: ${REVIEWED}\ngit status:\n(clean)\nwithout the mutation:\nexit: 0\nmutation: ${svc}: "else 0" → "else totalCents / 10"\nOrderServiceTest > an order below 100 gets no discount() FAILED\nexit: 1\nred: an order below 100 gets no discount\n`)
+writeFileSync(join(off, 'red', 'CR-1.log'), `HEAD ${HEAD_SHA}\n\nOrderServiceTest > the label says from 100() FAILED\n    expected: <A tenth off orders from 100.00> but was: <A tenth off orders over 100.00>\n1 test completed, 1 failed\nred: the label says from 100\n`)
 JS

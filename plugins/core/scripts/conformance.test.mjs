@@ -153,6 +153,9 @@ function instance({ simplifyAt = '10:01:00', adversaryBrief, skipRow = false, ba
 const conform = (dir, ...args) => runScript(SCRIPT, dir, ['conform', '--issue', '42', ...args], { PATH: `${join(dir, 'bin')}${delimiter}${process.env.PATH}` })
 const deviations = (stdout) => stdout.slice(stdout.indexOf('--- deviations'))
 
+/** The Sources rows of what every sign-off runs, each with nothing found, given the transcripts' [paths]. */
+const alwaysRun = (paths) => ['test-weakening', 'adversary', 'acceptance-ledger'].map((agent) => `| ${agent} | ${paths[agent] ?? paths.adversary} | 0 |\n`).join('')
+
 test('conform finds no deviation in an instance that followed every step’s text', () => {
   // Given issue 42's instance, built under the gates and signed off in core's order with rendered briefs
   const { dir, conductor } = instance()
@@ -390,7 +393,7 @@ test('conform reports a retro miner that never handed back, and a pack that fail
   })
   writeFileSync(
     join(dir, 'pack.md'),
-    `## Sources\n\n| agent | transcript | findings |\n| --- | --- | --- |\n| code-reviewer | ${paths['code-reviewer']} | 1 |\n\n## Resolutions\n\n| id | agent | finding | remedy | resolution | class | step |\n| --- | --- | --- | --- | --- | --- | --- |\n| CR-1 | code-reviewer | The total skips tax. | Add the tax. | | missing-behaviour | test |\n`
+    `## Sources\n\n| agent | transcript | findings |\n| --- | --- | --- |\n| code-reviewer | ${paths['code-reviewer']} | 1 |\n${alwaysRun(paths)}\n## Resolutions\n\n| id | agent | finding | remedy | resolution | class | step |\n| --- | --- | --- | --- | --- | --- | --- |\n| CR-1 | code-reviewer | The total skips tax. | Add the tax. | | missing-behaviour | test |\n`
   )
 
   // When its conformance is checked with the pack
@@ -483,7 +486,7 @@ test('conform lints a clean pack without logging its findings again, since the s
   const { dir, paths } = instance()
   writeFileSync(
     join(dir, 'pack.md'),
-    `## Sources\n\n| agent | transcript | findings |\n| --- | --- | --- |\n| code-reviewer | ${paths['code-reviewer']} | 1 |\n\n## Resolutions\n\n| id | agent | finding | remedy | resolution | class | step |\n| --- | --- | --- | --- | --- | --- | --- |\n| CR-1 | code-reviewer | The total skips tax. | Add the tax. | Dismissed: the issue rules tax out | missing-behaviour | test |\n`
+    `## Sources\n\n| agent | transcript | findings |\n| --- | --- | --- |\n| code-reviewer | ${paths['code-reviewer']} | 1 |\n${alwaysRun(paths)}\n## Resolutions\n\n| id | agent | finding | remedy | resolution | class | step |\n| --- | --- | --- | --- | --- | --- | --- |\n| CR-1 | code-reviewer | The total skips tax. | Add the tax. | Dismissed: the issue rules tax out | missing-behaviour | test |\n`
   )
   const before = readEvents(eventsFile(join(dir, '.git'), '42')).filter(({ type }) => type === 'findings').length
 

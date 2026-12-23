@@ -120,6 +120,8 @@ describe('discount label', () => {
 TS
 git add -A
 git -c user.email=dev@initech.test -c user.name=dev commit -qm 'A tenth off from 100.00, not above it'
+# brief.mjs gives a judge no brief until the branch's build check passed, which this stands for.
+node --input-type=module -e 'const { codeNow, saveCheck } = await import(process.argv[1]); saveCheck(".", { passed: true, roots: [""], code: codeNow(".", [""]) })' "$(realpath "$(dirname "$0")/../../scripts/sign-off-state.mjs")"
 node "$(dirname "$0")/../../scripts/brief.mjs" acceptance-ledger --base main \
   --slot what='Gives a tenth off from an order of 100.00, where it began above it, and says so in the cart.' \
   --slot issue='docs/issues/7-a-tenth-off-from-100.md in the repo; read it whole' \

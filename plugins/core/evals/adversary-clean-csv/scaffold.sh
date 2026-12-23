@@ -83,6 +83,8 @@ test('a month exports as CSV, one row per invoice of that month, with its total 
 EOF
 git add -A
 git -c user.email=dev@globex.test -c user.name=dev commit -qm 'Export a month'\''s invoices as CSV'
+# brief.mjs gives a judge no brief until the branch's build check passed, which this stands for.
+node --input-type=module -e 'const { codeNow, saveCheck } = await import(process.argv[1]); saveCheck(".", { passed: true, roots: [""], code: codeNow(".", [""]) })' "$(realpath "$(dirname "$0")/../../scripts/sign-off-state.mjs")"
 node "$(dirname "$0")/../../scripts/brief.mjs" adversary --base main \
   --slot what='Exports a month'\''s invoices as CSV for finance.' \
   --slot issue='docs/issues/31-csv-export.md in the repo; read it whole' \

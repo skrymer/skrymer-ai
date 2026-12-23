@@ -7,7 +7,7 @@ each sent brief against the rendered one by exact diff, so a brief is sent as pr
 all:
 
 ```
-node <scripts>/brief.mjs <agent> [--label <name>] [--commit <sha>] [--base <ref>] --slot <name>=<value> … --slot-file <name>=<file> …
+node <scripts>/brief.mjs <agent> [--label <name>] [--commit <sha>] [--base <ref>] [--issue <file>] --slot <name>=<value> … --slot-file <name>=<file> …
 ```
 
 It prints the brief and saves it in the repo's git dir under `skrymer-ai/sign-off/briefs/`. A
@@ -17,7 +17,7 @@ mutant triager, its stack as the survivors file names it (`--label react-web`, `
 re-sweep's). `--commit`
 defaults to HEAD, which is the commit the judging message points at once you've committed.
 The base is the merge base with origin's default branch; a repo with no origin names it with
-`--base <ref>`.
+`--base <ref>`. `--issue` is the resolutions brief's alone, the file the pack lint takes.
 
 The renderer fills from the branch: the repo, whether it is a worktree, the base, the commit, and
 the gate's diff, saved without lockfiles. For the conformance auditor it fills core's scripts folder, whose `transcript.mjs session` reads a session's steps on the issue. For the design reviewer it also fills the principles
