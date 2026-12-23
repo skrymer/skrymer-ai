@@ -81,7 +81,8 @@ import { CLASSES, STEPS } from './finding-classes.mjs'
 import { logEvent } from './events.mjs'
 import { lastCheck, lastPlan, unauditedCarries } from './sign-off-state.mjs'
 import { issueAt } from './session-ledger.mjs'
-import { criteriaIn, exploredCharters, staleKeys, walkedKeys } from './verify-result.mjs'
+import { exploredCharters, staleKeys, walkedKeys } from './verify-result.mjs'
+import { byIssue, criteriaIn, trusted } from './issue-text.mjs'
 
 export { cells }
 
@@ -129,8 +130,11 @@ function main(args, projectDir) {
   if (values.issue && !existsSync(resolve(projectDir, values.issue))) throw new Stop(`no issue at ${values.issue}.`)
   const flat = (text) => straight(text.replaceAll(/^[ \t]*>[ \t]?/gm, '')).replace(/\s+/g, ' ')
   const issueText = values.issue && readFileSync(resolve(projectDir, values.issue), 'utf8').replaceAll('\r\n', '\n')
-  const issue = issueText && flat(issueText)
-  const agentsOwn = agentsOwnIn(issueText ?? '', flat)
+  // Words are quoted from what someone who can write to the repo wrote.
+  const { text: ownText, stranger } = trusted(issueText ?? '')
+  const issue = issueText && flat(ownText)
+  const unquoted = stranger ? `${values.issue}, up to its first comment by someone who can't write to the repo (${stranger}),` : values.issue
+  const agentsOwn = agentsOwnIn(ownText, flat)
   if (!existsSync(resolve(projectDir, path))) throw new Stop(`no pack at ${path}.`)
   const markdown = readFileSync(resolve(projectDir, path), 'utf8')
   const sources = tableUnder(markdown, 'Sources', ['agent', 'transcript', 'findings'])
@@ -237,7 +241,7 @@ function main(args, projectDir) {
       } else if (!justified) problems.push(`${id}: a test weakening finding is restored, "RESTORED: <commit> — rerun <log path>", or justified by the criterion that changed the behaviour, "JUSTIFIED: \"<the criterion, quoted from the issue>\" — <why>", not "${resolution}".`)
       else if (!issue) problems.push(`${id}: a JUSTIFIED cell is checked against the issue's text; lint with --issue <file>.`)
       else if (agentsOwn(justified[1])) problems.push(`${id}: the JUSTIFIED cell quotes a criterion the agent wrote itself, and the author never eases its own tests. Restore the test, or have the user give the criterion.`)
-      else if (!issue.includes(flat(justified[1]))) problems.push(`${id}: the JUSTIFIED cell quotes "${justified[1]}", which ${values.issue} does not state.`)
+      else if (!issue.includes(flat(justified[1]))) problems.push(`${id}: the JUSTIFIED cell quotes "${justified[1]}", which ${unquoted} does not state.`)
     } else if (/^FIXED\b/.test(resolution)) {
       const fixed = FIXED.exec(resolution)
       if (!fixed) problems.push(`${id}: a FIXED cell reads "FIXED: <test> — red <log path>", not "${resolution}".`)
@@ -260,7 +264,7 @@ function main(args, projectDir) {
       if (!ruled) problems.push(`${id}: a RULED cell reads "RULED: \"<the user's words>\" — <what was done>", not "${resolution}". What the sign-off decided itself is DECIDED, ending " — D-<n>".`)
       else if (!issue) problems.push(`${id}: a RULED cell is checked against the issue's text; lint with --issue <file>.`)
       else if (agentsOwn(ruled[1])) problems.push(`${id}: the RULED cell quotes a criterion the agent wrote itself, which is no ruling of the user's. Log it as a decision.`)
-      else if (!issue.includes(flat(ruled[1]))) problems.push(`${id}: the RULED cell quotes "${ruled[1]}", which ${values.issue} does not state. Record the user's words on the issue, or, if they gave none, log it as a decision.`)
+      else if (!issue.includes(flat(ruled[1]))) problems.push(`${id}: the RULED cell quotes "${ruled[1]}", which ${unquoted} does not state. Record the user's words on the issue, or, if they gave none, log it as a decision.`)
     } else if (/^DECIDED\b/.test(resolution)) {
       if (!/^DECIDED: \S/.test(resolution) || !(logged || stands)) problems.push(`${id}: a DECIDED cell reads "DECIDED: <the option> — D-<n>", or ends with the standing answer that settled it, " — standing \"<the user's words>\"", not "${cell}".`)
     } else if (values.final && /^CLAIM\b/.test(resolution)) {
@@ -269,7 +273,7 @@ function main(args, projectDir) {
     }
   }
   for (const { id } of decisions) if (!cited.has(id) && !(published[id] && (since === null || Date.parse(published[id].at) < since))) problems.push(`${id}: ${logPath} logs this decision, and no row of the pack cites it. End the cell of the finding it settled with " — ${id}".`)
-  if (values.final) problems.push(...unprovenVerdicts(projectDir, issueText))
+  if (values.final) problems.push(...unprovenVerdicts(projectDir, rows, issueText))
   if (values.final && (decisions.length || applied.length) && !publishedAt(logPath)) problems.push(`${logPath}: not published as it stands, so the user can't review it. Run decisions.mjs publish, and link the issue from the PR.`)
   if (!problems.length) {
     if (!values['no-log']) {
@@ -342,27 +346,33 @@ function missingJudges(projectDir, agents) {
 
 /**
  * What keeps the branch's walk-through results from standing for what ships, a problem each (ADR 0060): none
- * recorded, one recorded before the code last changed, and one carried past a change that no verdict auditor judged.
+ * recorded, one recorded before the code last changed, one carried past a change that no verdict auditor judged,
+ * and a fail or a block that none of the pack's [rows] cites.
  */
-function unprovenVerdicts(projectDir, issueText = '') {
+function unprovenVerdicts(projectDir, rows, issueText = '') {
   if (!lastPlan(projectDir)?.gates?.includes('verify')) return []
   const roots = lastCheck(projectDir)?.roots ?? ['']
   const unaudited = unauditedCarries(projectDir)
   const unread = issueText ? [] : ['--final needs --issue <file>: the plan selected verify, and only the issue says which criteria a walk owes a result.']
-  // gh heads each issue's text with its number, so a file that holds several says which has a checklist; an issue with none has no criterion to walk.
-  const parts = issueText.split(/^(?=title:\t)/m).map((text) => ({ text, issue: /^number:\t(\d+)$/m.exec(text)?.[1] }))
   // A branch that names no issue is held by the issues the text is of.
-  const issues = [...new Set([...(issueAt(projectDir)?.issues ?? []).map(String), ...parts.flatMap(({ issue }) => issue ?? [])])]
-  const textOf = (issue) => parts.find((part) => part.issue === issue)?.text ?? (issues.length > 1 ? '' : issueText)
+  const parts = byIssue(issueText)
+  const issues = [...new Set([...(issueAt(projectDir)?.issues ?? []).map(String), ...parts.keys()])]
+  // One issue's text needs no number; of several, each has to say whose it is. An issue with no checklist has no criterion to walk.
+  const textOf = (issue) => parts.get(issue) ?? (issues.length === 1 ? issueText : '')
+  const unnamed = !issueText ? [] : issues.length > 1 ? issues.filter((issue) => !parts.has(issue)) : issues.length || !criteriaIn(issueText).length ? [] : ['this branch signs off']
+  if (unnamed.length) unread.push(`the --issue file doesn't say which text is of ${issues.length ? `issue ${unnamed.join(' and ')}` : 'which issue'}, so nothing shows what its walk owes. Save the text of each issue the branch names, each with a line "number:<tab><n>" above its body, as gh prints it.`)
   return unread.concat(issues.flatMap((issue) => {
     const stale = staleKeys(projectDir, issue, roots)
-    const { walked, carried } = walkedKeys(projectDir, issue)
+    const { walked, carried, failed } = walkedKeys(projectDir, issue)
     const missing = criteriaIn(textOf(issue)).map((_, i) => `AC-${issue}.${i + 1}`).filter((key) => !walked.includes(key))
     const unjudged = carried.filter((key) => unaudited.includes(key))
+    const cites = (key) => rows.some((row) => new RegExp(`${key.replace('.', '\\.')}(?!\\d)`).test(Object.values(row).join(' ')))
+    const unrowed = failed.filter((key) => !cites(key))
     return [
       ...(missing.length ? [`issue ${issue}: the plan selected verify, and no result of a walk is recorded for ${missing.join(', ')}, so nothing shows ${missing.length === 1 ? 'it holds' : 'they hold'}. Walk ${missing.length === 1 ? 'it' : 'them'} with the stack's verify skill.`] : []),
       ...(stale.length ? [`${stale.join(', ')}: walked on code that changed since, so nothing shows they hold on the code that ships. Walk again what a change can reach and carry the rest: verify's \`result check ${issue} --explore\` names the files changed since each.`] : []),
       ...(unjudged.length ? [`${unjudged.join(', ')}: carried past a change, and no verdict auditor has judged the reason since. Spawn core:verdict-auditor with the results file and the diff, or walk them again.`] : []),
+      ...(unrowed.length ? [`${unrowed.join(', ')}: recorded as failed or blocked, and no row of the pack cites ${unrowed.length === 1 ? 'it' : 'them'}. Row each under the source verify and resolve it, or walk it again once it is fixed.`] : []),
     ]
   }))
 }

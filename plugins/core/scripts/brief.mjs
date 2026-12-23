@@ -49,6 +49,7 @@ import { LOGS } from './design-findings-logs.mjs'
 import { LABELLED, labelNeeded } from './labelled-agents.mjs'
 import { logEvent } from './events.mjs'
 import { existingArchitectureAdr, unrecorded } from './architecture-adr.mjs'
+import { trusted } from './issue-text.mjs'
 import { lastCheck, roundsOf, runningPlan, saveRound, treeOf } from './sign-off-state.mjs'
 
 const SCRIPT = fileURLToPath(import.meta.url)
@@ -165,20 +166,12 @@ function mustHaveRound(agent, rounds, tree) {
   throw new Stop(`${why} (${commits.map((each) => each.slice(0, 7)).join(', ')}). Decide what is still open and log it for the user's review, as the sign-off's references/decisions.md says. An agent whose transcript was rejected is rendered again under the label it had. If a new sign-off starts here, end the last one first: node ${join(dirname(SCRIPT), 'sign-off.mjs')} done.`)
 }
 
-/**
- * The [issue] text up to its first comment by someone who can't write to the repo, as gh prints a comment's author.
- * Anyone may comment on a public repo, and a stranger's "ruling" would silence every judge. What follows such a
- * comment is left out too, since its text could hold a header that looks like the owner's.
- */
-function trusted(issue) {
-  const stranger = [...issue.matchAll(/^author:\t.*\nassociation:\t(.*)$/gm)].find(([, association]) => !['owner', 'member', 'collaborator'].includes(association.trim().toLowerCase()))
-  return stranger ? issue.slice(0, stranger.index) : issue
-}
-
 /** What a judge is told beside its slots: the user's rulings in the [issue] file, and in a second round the commits made since the [earlier] one. */
 function settled(projectDir, { git, base }, commit, earlier, issue) {
   if (issue && !existsSync(resolve(projectDir, issue))) throw new Stop(`no issue at ${issue}.`)
-  const rulings = issue ? [...trusted(readFileSync(resolve(projectDir, issue), 'utf8')).matchAll(RULING)].map((match) => `- ${match[1].trim()}\n`) : []
+  const { text, stranger } = trusted(issue ? readFileSync(resolve(projectDir, issue), 'utf8') : '')
+  if (stranger) process.stderr.write(`${issue}: read up to the comment by ${stranger}, who can't write to the repo. A ruling after it reaches no judge: put it in the issue's body.\n`)
+  const rulings = [...text.matchAll(RULING)].map((match) => `- ${match[1].trim()}\n`)
   const since = earlier.at(-1)
   // Less what the default branch holds, which a rebase puts after the first round's commit.
   return [
