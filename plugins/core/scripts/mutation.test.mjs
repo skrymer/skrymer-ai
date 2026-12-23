@@ -3,6 +3,7 @@ import assert from 'node:assert/strict'
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
+import { eventsFile, readEvents } from './events.mjs'
 import { gitProject as fixture, git, runScript } from './git-fixture.mjs'
 
 const SCRIPT = join(dirname(fileURLToPath(import.meta.url)), 'mutation.mjs')
@@ -151,6 +152,20 @@ test('a sweep writes one survivors line per undetected mutant, stamped with HEAD
   assert.match(log, / M api\/src\/main\/kotlin\/acme\/shop\/Order\.kt/)
   assert.match(log, /engine ran/)
   assert.match(out, /3 mutants, 1 detected, 2 undetected/)
+})
+
+test('a sweep on an issue’s branch logs its stack, kind and the engine’s exit', () => {
+  // Given a change on a branch of issue 42
+  const dir = gitProject({ 'web/src/utils/cart.ts': 'export const total = 1\n', 'web/engine-report': JSON.stringify({ files: { 'src/utils/cart.ts': { mutants: [{ mutatorName: 'BooleanLiteral', status: 'Killed', location: { start: { line: 1 } } }] } } }) })
+  git(dir, 'switch', '-qc', '42-cart-total')
+
+  // When react's sweep runs
+  const { status, out } = sweep(dir, 'run', 'react', 'web')
+
+  // Then the issue's event log holds it
+  assert.equal(status, 0, out)
+  const [{ type, stack, kind, exit, ms }] = readEvents(eventsFile(join(dir, '.git'), '42'))
+  assert.deepEqual({ type, stack, kind, exit, timed: ms > 0 }, { type: 'mutation', stack: 'react (web)', kind: 'full', exit: 0, timed: true })
 })
 
 test('a sweep with nothing undetected writes an empty survivors file', () => {

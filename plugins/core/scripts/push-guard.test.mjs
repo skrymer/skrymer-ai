@@ -94,13 +94,15 @@ test('a push the command says is the user’s work in progress goes through, tha
 })
 
 test('a push goes through with no sign-off running, or once the close is loaded', () => {
-  // Given a session with none, one whose close is loaded, by its full or bare name, one that loaded the sign-off again after its close, one that finished with its report, one left for another plugin's report, and one whose check failed and was left for rework
+  // Given a session with none, one whose close is loaded, by its full or bare name, one that loaded the sign-off again after its close, one that finished with its report, one given up, one left for another plugin's report, and one whose check failed and was left for rework
   const sessions = [
     [typed('fix the cart')],
     [...SIGNING, ...skill('core:sign-off-close')],
     [...SIGNING, ...skill('sign-off-close')],
     [...SIGNING, ...skill('core:sign-off-close'), ...skill('core:feature-sign-off'), ...skill('core:sign-off-close')],
     [...SIGNING, slash('acme:report')],
+    [...SIGNING, ...tool('Bash', { command: 'node /p/scripts/sign-off.mjs done' })],
+    [...SIGNING, ...tool('Bash', { command: 'cd /p && X=1 node "/p/scripts/sign-off.mjs" done' })],
     [...SIGNING, ...skill('core:sign-off-close'), { type: 'assistant', message: { role: 'assistant', content: [{ type: 'text', text: '## Feature sign-off\n' }] } }, typed('thanks')],
     [...SIGNING, ...tool('Bash', { command: 'node /p/scripts/sign-off.mjs check' }, true), typed('fix the build first')],
   ]
@@ -113,11 +115,15 @@ test('a push goes through with no sign-off running, or once the close is loaded'
 })
 
 test('a push is refused in a sign-off taken up in a new session, after a report, and when the close failed to load', () => {
-  // Given sessions that start at the judging, after another skill or not, one that filed a report midway, one whose close call errored, one back from rework, one started by its bare name, and a second sign-off after a close that never reported
+  // Given sessions that start at the judging, after another skill or not, one that filed a report midway, one paused, one whose done failed, one that only quoted done, one whose pause failed, one whose close call errored, one back from rework, one started by its bare name, and a second sign-off after a close that never reported
   const sessions = [
     [typed('go on with the sign-off from the handoff'), ...skill('core:sign-off-judging')],
     [slash('core:tdd'), typed('now the sign-off again'), ...skill('core:sign-off-judging')],
     [...SIGNING, slash('core:report')],
+    [...SIGNING, ...tool('Bash', { command: 'node /p/scripts/sign-off.mjs pause "why"' }), typed('go on')],
+    [...SIGNING, ...tool('Bash', { command: 'node /p/scripts/sign-off.mjs done' }, true), typed('go on')],
+    [...SIGNING, ...tool('Bash', { command: 'git commit -m "run node /p/scripts/sign-off.mjs done at the end"' })],
+    [...SIGNING, ...tool('Bash', { command: 'node /p/scripts/sign-off.mjs pause ""' }, true), typed('go on')],
     [slash('core:feature-sign-off'), ...tool('Bash', { command: 'node /p/scripts/sign-off.mjs check' }, true), typed('go on'), ...skill('core:sign-off-judging')],
     [...skill('feature-sign-off')],
     [...SIGNING, ...skill('core:sign-off-close'), typed('skip the retro, also fix the total'), slash('core:feature-sign-off')],

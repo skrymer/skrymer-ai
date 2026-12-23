@@ -38,6 +38,7 @@ import { fileURLToPath } from 'node:url'
 import { parseArgs } from 'node:util'
 import { changedOnBranch } from './branch.mjs'
 import { ignores, loadConfig, trimRoot } from './config.mjs'
+import { logEvent } from './events.mjs'
 
 const SCRIPT = fileURLToPath(import.meta.url)
 const PLUGIN_ROOT = join(dirname(SCRIPT), '..')
@@ -208,10 +209,12 @@ function sweep(stack, stacks, branch, again, projectDir) {
       '',
     ].join('\n')
   )
+  const began = performance.now()
   const run = spawnSync(argv[0], argv.slice(1), { cwd: rootDir, stdio: ['ignore', log, log] })
   const exit = run.error?.message ?? run.status ?? run.signal
   writeSync(log, `\nexit: ${exit}\n`)
   closeSync(log)
+  logEvent('mutation', { stack: label(stack), kind: again ? 're-sweep' : 'full', exit, ms: Math.round(performance.now() - began) }, { by: 'mutation', cwd: projectDir })
 
   const ended = `(exit: ${exit}). Its output is in ${logPath}.`
   if (run.error || run.signal || run.status > 128) throw new Stop(`${label(stack)}: the engine was stopped before it finished ${ended} Nothing it covered counts; sweep again.`)

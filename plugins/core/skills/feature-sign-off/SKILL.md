@@ -38,6 +38,11 @@ tests the branch weakened), `brief.mjs` (each brief), `transcript.mjs` (what eac
 retype their steps as shell: scripts do the sign-off's bookkeeping, and agents and the user do
 its judging.
 
+**A turn never ends between two steps with nothing running.** After a gate, or a detour the user
+asked for, go on with the next step without asking. A hook refuses a turn that would leave the
+sign-off idle, and its message says how to pause when the user said to or only they can unblock it,
+and how to record a sign-off that was given up.
+
 ## Before any agent
 
 0. **Preflight.** First of all, before the plan, run
