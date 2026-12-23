@@ -82,7 +82,7 @@ import { logEvent } from './events.mjs'
 import { lastCheck, lastPlan, unauditedCarries } from './sign-off-state.mjs'
 import { issueAt } from './session-ledger.mjs'
 import { exploredCharters, staleKeys, walkedKeys } from './verify-result.mjs'
-import { byIssue, criteriaIn, trusted } from './issue-text.mjs'
+import { byIssue, criteriaIn, forged, trusted } from './issue-text.mjs'
 
 export { cells }
 
@@ -356,7 +356,10 @@ function unprovenVerdicts(projectDir, rows, issueText = '') {
   const unread = issueText ? [] : ['--final needs --issue <file>: the plan selected verify, and only the issue says which criteria a walk owes a result.']
   // A branch that names no issue is held by the issues the text is of.
   const parts = byIssue(issueText)
-  const issues = [...new Set([...(issueAt(projectDir)?.issues ?? []).map(String), ...parts.keys()])]
+  const named = (issueAt(projectDir)?.issues ?? []).map(String)
+  const issues = named.length ? named : [...parts.keys()]
+  const twice = forged(issueText, 'the --issue file')
+  if (twice) return [twice]
   // One issue's text needs no number; of several, each has to say whose it is. An issue with no checklist has no criterion to walk.
   const textOf = (issue) => parts.get(issue) ?? (issues.length === 1 ? issueText : '')
   const unnamed = !issueText ? [] : issues.length > 1 ? issues.filter((issue) => !parts.has(issue)) : issues.length || !criteriaIn(issueText).length ? [] : ['this branch signs off']

@@ -43,6 +43,9 @@ if [[ ! -f $credentials ]]; then
   exit 1
 fi
 
+# The runs are kept on the repo's own disk: a run of nine cases takes some 20 MB, and the image a few GB once.
+node "$repo/scripts/free-space.mjs" "$repo" 5000 20000 || { echo "evals: not started, for want of room." >&2; exit 1; }
+
 docker build --quiet --build-arg CLAUDE_CODE_VERSION="$version" -t "$image" "$repo/scripts/evals" >/dev/null
 
 # Each run's workspace and trace stay on the host, beside the result. `npm test` globs skip a dot

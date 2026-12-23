@@ -240,7 +240,7 @@ function sweep(stack, stacks, branch, again, projectDir) {
     file: existsSync(join(rootDir, survivor.file)) ? relative(projectDir, join(rootDir, survivor.file)) : survivor.file,
   }))
   const onChanged = undetected.filter(({ file, line, end = line }) => !changedLines[file] || [...changedLines[file]].some((changed) => changed >= line && changed <= end))
-  const survivors = onePerLine(onChanged)
+  const survivors = toJudge(onChanged, changedLines)
   writeFileSync(survivorsPath, survivors.map(({ file, line, mutator, replacement, status }) => `${file}:${line}\t${mutator} → ${replacement}\t${status}\n`).join(''))
   writeFileSync(join(out, `${nameOf(stack)}.swept.json`), JSON.stringify({ branch: branchRef(git), head, files: { ...swept, ...covered }, texts: { ...earlierTexts(branch, stack), ...texts } }))
   const lines = [
@@ -255,6 +255,22 @@ function sweep(stack, stacks, branch, again, projectDir) {
   if (run.status !== 0) lines.push(`  the engine exited ${exit}; the report was read all the same`)
   if (cap.startsWith('unbounded')) lines.push(`  warning: ${cap}`)
   process.stdout.write(`${lines.join('\n')}\n`)
+}
+
+/**
+ * Those of the undetected mutants [onChanged] to judge: one a line, less those of a whole body or literal that starts on an
+ * earlier line, and then, the shortest first, each that covers a changed line none of these does, as a line in a template string has none of its own.
+ */
+function toJudge(onChanged, changedLines) {
+  const isWide = ({ file, line, whole }) => whole && changedLines[file] && !changedLines[file].has(line)
+  const kept = onePerLine(onChanged.filter((each) => !isWide(each)))
+  const covers = ({ line, end = line }, at) => at >= line && at <= end
+  const span = ({ line, end = line }) => end - line
+  for (const wide of onChanged.filter((each) => changedLines[each.file] && !kept.includes(each)).sort((a, b) => span(a) - span(b))) {
+    const beside = kept.filter(({ file }) => file === wide.file)
+    if ([...changedLines[wide.file]].some((at) => covers(wide, at) && !beside.some((each) => covers(each, at)))) kept.push(wide)
+  }
+  return kept
 }
 
 /** A mutant that only blanks a literal, which says less about a line than one that changes what it does. */

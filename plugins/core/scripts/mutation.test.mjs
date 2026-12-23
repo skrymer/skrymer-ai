@@ -209,7 +209,7 @@ test('a re-sweep reads the changed lines of a file whose name git quotes', () =>
   assert.equal(readFileSync(outFile(dir, 'react-web-2.survivors.tsv'), 'utf8'), 'web/src/utils/sø"x.ts:2\tBooleanLiteral → x\tSurvived\n')
 })
 
-test('a mutant of a condition over several lines counts when any of them changed, and one of a whole function by its first alone', () => {
+test('a mutant of a condition over several lines counts when any of them changed, and one of a whole function only where nothing else covers the line', () => {
   // Given a branch that changes the last line of a condition inside a function
   const text = (limit) => `export const open = (a, b) => {\n  return (\n    a &&\n    b > ${limit}\n  )\n}\n`
   const spans = [['LogicalOperator', 3, 4], ['BlockStatement', 1, 6], ['ConditionalExpression', 2, 3]]
@@ -629,4 +629,46 @@ test('a sweep that fails on another branch takes the first branch’s record wit
 
   // Then its sweep is due in full, as its results are gone
   assert.match(out, /react \(web\): no sweep of this stack finished on this branch/)
+})
+
+test('a mutant of a whole body or literal is judged for a changed line no other mutant covers, the shortest one', () => {
+  // Given a line added inside a function in a template string, with two wide mutants over it, and one changed line that has its own
+  const text = (body) => `export const page = () => {\n  const a = 1\n  return \`\n    ${body}\n  \`\n}\n`
+  const mutant = (mutatorName, line, end = line) => ({ mutatorName, replacement: 'x', status: 'Survived', location: { start: { line }, end: { line: end } } })
+  const mutants = [mutant('BlockStatement', 1, 6), mutant('StringLiteral', 3, 5), mutant('NumericLiteral', 2)]
+  const dir = gitProject({ 'web/src/utils/page.ts': text('new').replace('a = 1', 'a = 2'), 'web/engine-report': JSON.stringify({ files: { 'src/utils/page.ts': { mutants } } }) }, { ...BASE, 'web/src/utils/page.ts': text('old') })
+
+  // When it is swept
+  const { status, out } = sweep(dir, 'run', 'react', 'web')
+
+  // Then the string stands for its line, and the function, whose lines are covered, for none
+  assert.equal(status, 0, out)
+  assert.equal(readFileSync(outFile(dir, 'react-web.survivors.tsv'), 'utf8'), 'web/src/utils/page.ts:2\tNumericLiteral → x\tSurvived\nweb/src/utils/page.ts:3\tStringLiteral → x\tSurvived\n')
+  assert.match(out, /held back: 0 on lines the branch didn't change, 1 on a line that already has one/)
+})
+
+test('of two mutants on a line the one that changes logic is judged, though a literal’s comes first by name', () => {
+  // Given a line with an emptied array and a flipped condition
+  const mutants = ['ArrayDeclaration', 'ConditionalExpression'].map((mutatorName) => ({ mutatorName, replacement: 'x', status: 'Survived', location: { start: { line: 1 } } }))
+  const dir = gitProject({ 'web/src/utils/cart.ts': 'x\n', 'web/engine-report': JSON.stringify({ files: { 'src/utils/cart.ts': { mutants } } }) }, BASE)
+
+  // When it is swept
+  sweep(dir, 'run', 'react', 'web')
+
+  // Then the condition is
+  assert.match(readFileSync(outFile(dir, 'react-web.survivors.tsv'), 'utf8'), /^web\/src\/utils\/cart\.ts:1\tConditionalExpression/)
+})
+
+test('a changed line that only a longer mutant of another line covers has that one judged too', () => {
+  // Given a chain over five lines whose first and fourth changed, with a survivor of the whole and one of its first line
+  const text = (first, fourth) => `const a = ${first}\n  .x()\n  .y()\n  .${fourth}()\n  .z()\n`
+  const mutant = (mutatorName, end) => ({ mutatorName, replacement: 'x', status: 'Survived', location: { start: { line: 1 }, end: { line: end } } })
+  const mutants = [mutant('MethodExpression', 5), mutant('ArithmeticOperator', 1)]
+  const dir = gitProject({ 'web/src/utils/cart.ts': text('b', 'q'), 'web/engine-report': JSON.stringify({ files: { 'src/utils/cart.ts': { mutants } } }) }, { ...BASE, 'web/src/utils/cart.ts': text('a', 'p') })
+
+  // When it is swept
+  const { out } = sweep(dir, 'run', 'react', 'web')
+
+  // Then both are handed over
+  assert.match(out, /to judge: 2, /)
 })

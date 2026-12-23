@@ -51,7 +51,7 @@ import { tmpdir } from 'node:os'
 import { dirname, extname, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { parseArgs } from 'node:util'
-import { byIssue, criteriaIn } from './issue-text.mjs'
+import { byIssue, criteriaIn, forged } from './issue-text.mjs'
 import { codeNow, saveCarry, treeOf } from './sign-off-state.mjs'
 import { git, runAsScript, Stop, verifyConfig, verifyDir, withLock, writeFileAtomic } from './verify-common.mjs'
 
@@ -441,6 +441,8 @@ function acsOf(issue, projectDir, file) {
   if (file !== undefined && !existsSync(resolve(projectDir, file))) throw new Stop(`no issue at ${file}.`)
   const text = file === undefined ? bodyOf(issue, projectDir) : readFileSync(resolve(projectDir, file), 'utf8')
   const parts = file === undefined ? new Map() : byIssue(text)
+  const twice = file !== undefined && forged(text, file)
+  if (twice) throw new Stop(twice)
   if (parts.size && !parts.has(issue)) throw new Stop(`${file} is the text of issue ${[...parts.keys()].join(' and ')}, not ${issue}.`)
   const acs = criteriaIn(parts.get(issue) ?? text)
   if (!acs.length) throw new Stop(`issue ${issue} has no acceptance criteria checklist, so there is nothing to check results against.`)

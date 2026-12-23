@@ -17,7 +17,7 @@ first, so a long run can resume in a fresh session.
 picks which gates run. Without it, every gate whose engine an enabled pack provides runs.
 **Verify is the exception**: with a web stack, it runs in every sign-off whether it is listed or
 not, since a web app's acceptance criteria are walked in a browser (ADR 0016). The plan marks
-it fixed. The **fixed core** runs in every sign-off whatever is selected: the test weakening
+it fixed. The **fixed core** runs whatever is selected: the test weakening
 check, the adversary, the acceptance ledger, the resolutions pass and the conformance check. Its
 auditor and the retro run in the first full sign-off after a project takes a new skrymer-ai release,
 and when the user asks (`sign-off.mjs --audit`); the plan says whether they are due. A gate not selected is reported as not selected, never as
@@ -136,7 +136,7 @@ ledger's proof, the fixes and the second round, and gate 5. Launch no judge befo
    UNCOVERED or WEAK, and walk each carry it refuses. A FAIL is fixed and walked again. The
    resolutions pass runs after this, so these fixes are in its pack too.
 
-5. **The resolutions pass: does anything approve its own fix?** Always runs, as
+5. **The resolutions pass: does anything approve its own fix?** Runs whatever is selected, as
    `core:sign-off-judging` says.
 
 ## Keeping the judging independent

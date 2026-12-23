@@ -48,7 +48,7 @@ import { logEvent } from './events.mjs'
 import { issueAt } from './session-ledger.mjs'
 import { sh } from './shell-quote.mjs'
 import { SMALL_GATES, SMALL_SKIPS, sizeOf } from './change-size.mjs'
-import { auditedAt, codeNow, DOC, endSignOff, roundsOf, runningPlan, saveAudited, saveCheck, savePlan } from './sign-off-state.mjs'
+import { auditedAt, codeNow, DOC, endSignOff, roundsOf, runningPlan, saveAsked, saveAudited, saveCheck, savePlan, wasAsked } from './sign-off-state.mjs'
 
 const SCRIPT = fileURLToPath(import.meta.url)
 const PLUGIN_ROOT = join(dirname(SCRIPT), '..')
@@ -110,14 +110,16 @@ async function main(args, projectDir) {
   const problems = branchProblems(projectDir, defaultBranchOr(projectDir, branch.base))
   if (problems.length) throw new Stop(`the branch check fails, and a judge would only find the same. Fix each, then run this again:\n${problems.map((each) => `  - ${each}`).join('\n')}`)
   if (command === undefined) {
-    const { size, reasons, lines } = sizeNow(projectDir, branch, config, values.full)
+    if (values.full && !wasAsked(projectDir)) saveAsked(projectDir)
+    const { size, reasons, lines } = sizeNow(projectDir, branch, config)
     const gates = gatesOf(config, size)
     const audited = auditedAt(projectDir)
     // A plan run again in the sign-off that audits keeps it, though the retro has recorded the release by then. A small one is no sample of the workflow.
     const audit = Boolean(values.audit) || (size === 'full' && audited !== RELEASE) || runningPlan(projectDir)?.audit === true
     const briefed = Object.entries(roundsOf(projectDir)).map(([judge, rounds]) => `${judge} at ${rounds.map(({ commit }) => commit.slice(0, 7)).join(', ')}`)
     if (briefed.length) process.stdout.write(`a sign-off of this branch is still open, with rounds used: ${briefed.join('; ')}. If this is a new one, end that first, or its judges start in their second round: node ${SCRIPT} done, then plan again.\n`)
-    logEvent('sign-off-plan', { gates, size, audit, ends: true }, { by: 'sign-off', cwd: projectDir })
+    const grew = size === 'full' && runningPlan(projectDir)?.size === 'small'
+    logEvent('sign-off-plan', { gates, size, audit, ends: true, ...(grew && { grown: true }) }, { by: 'sign-off', cwd: projectDir })
     savePlan(projectDir, { gates, size, diagrams: size === 'full' && config.signOff.diagrams.length > 0, audit })
     // A sign-off trusts no check from before it; with nothing to build, its plan stands for the pass.
     saveCheck(projectDir, { passed: config.check.some(branch.touches) ? null : true, roots, code: codeNow(projectDir, roots) })
@@ -129,13 +131,13 @@ async function main(args, projectDir) {
 }
 
 /**
- * The change's size now, `{ size, lines, reasons }`. It is full when the user [asked] for that, and stays
- * full for the rest of a sign-off that was, so a fix that shrinks it drops no gate.
+ * The change's size now, `{ size, lines, reasons }`. It is full when the user asked for that, and stays
+ * full for the rest of a sign-off that was, so a fix that shrinks it drops no gate. What the user asked for holds for the branch.
  */
-function sizeNow(projectDir, branch, config, asked) {
+function sizeNow(projectDir, branch, config) {
   const now = sizeOf(projectDir, branch, config)
   if (now.size === 'full') return now
-  if (asked) return { ...now, size: 'full', reasons: ['the full sign-off was asked for'] }
+  if (wasAsked(projectDir)) return { ...now, size: 'full', reasons: ['the full sign-off was asked for'] }
   return runningPlan(projectDir)?.size === 'full' ? { ...now, size: 'full', reasons: ['this sign-off was full before'] } : now
 }
 
@@ -152,8 +154,8 @@ function grown(projectDir, branch, config) {
   const audit = before.audit || auditedAt(projectDir) !== RELEASE
   logEvent('sign-off-plan', { gates, size, audit, ends: true, grown: true }, { by: 'sign-off', cwd: projectDir })
   savePlan(projectDir, { gates, size, diagrams: config.signOff.diagrams.length > 0, audit })
-  const added = [...gates.filter((gate) => !before.gates.includes(gate)), ...SMALL_SKIPS, 'resolutions pass', ...(config.signOff.diagrams.length ? ['diagram auditor'] : [])]
-  process.stdout.write(`the change is no longer small, so the sign-off is full from here: ${reasons.join('; ')}. Now also due: ${added.join(', ')}. Say so in the report, and run them in core's order now, simplify first, on a commit of their own; the judges that ran get their second round after. \`node ${SCRIPT}\` prints the whole plan.\n`)
+  const added = [...gates.filter((gate) => !before.gates.includes(gate)), ...SMALL_SKIPS.filter((step) => step === 'adversary' || gates.includes('verify')), 'resolutions pass', ...(config.signOff.diagrams.length ? ['diagram auditor'] : []), ...(audit ? ['conformance auditor and retro, once the change is pushed'] : [])]
+  process.stdout.write(`the change is no longer small, so the sign-off is full from here: ${reasons.join('; ')}. Now also due: ${added.join(', ')}. Say so in the report, and run them now: ${gates.includes('simplify') ? 'simplify first, on a commit of its own, then the rest' : 'all'} beside the second round of the judges that ran. \`node ${SCRIPT}\` prints the whole plan.\n`)
 }
 
 /**
@@ -192,7 +194,7 @@ function plan({ signOff, mutation, verify, check: stacks }, { base, changed, tou
   })
   const unselected = GATES.filter((gate) => !signOff.gates.includes(gate))
   if (unselected.length) lines.push(`  not selected: ${unselected.join(', ')}`)
-  const skipped = size === 'small' ? [...signOff.gates.filter((gate) => !gates.includes(gate)), ...SMALL_SKIPS, ...(signOff.diagrams.length ? ['diagram auditor'] : [])] : []
+  const skipped = size === 'small' ? [...signOff.gates.filter((gate) => !gates.includes(gate)), ...SMALL_SKIPS.filter((step) => step === 'adversary' || gates.includes('verify')), ...(signOff.diagrams.length ? ['diagram auditor'] : [])] : []
   if (skipped.length) lines.push(`  not run, since the change is small: ${skipped.join(', ')}`)
   lines.push(size === 'small' ? 'fixed core of a small sign-off: test weakening, acceptance ledger, conformance check, and the resolutions pass once a finding was fixed, decided or dismissed' : `fixed core, in every sign-off: ${FIXED_CORE.join(', ')}`)
   lines.push(audit ? 'conformance auditor and retro: due, once the change is pushed' : `conformance auditor and retro: not due, ${size === 'small' ? 'as the change is small' : `this project was audited at skrymer-ai ${RELEASE}`} (--audit runs them anyway)`)

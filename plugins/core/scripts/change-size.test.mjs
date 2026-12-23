@@ -1,11 +1,13 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
+import { spawnSync } from 'node:child_process'
 import { readFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { changedOnBranch } from './branch.mjs'
 import { sizeOf } from './change-size.mjs'
 import { loadConfig } from './config.mjs'
+import { readEvents } from './events.mjs'
 import { git, gitProject, runScript, writeFiles } from './git-fixture.mjs'
 import { auditedAt, lastPlan, saveRound } from './sign-off-state.mjs'
 
@@ -90,6 +92,18 @@ test('one line on the risk list makes a change full, and says which', async () =
     'e2e/payments/pay.spec.ts': [/is on the project's risk list/],
     'web/src/rates/eu.ts': [/is on the project's risk list/],
     'tools/x.ts': [/is in no stack/],
+    'api/src/main/resources/db/changelog-master.xml': [/is a migration/],
+    'web/prisma/schema.prisma': [/is a migration/],
+    'web/npm-shrinkwrap.json': [/is a dependency list/],
+    'web/.nvmrc': [/is a build, deploy or release file/],
+    'web/public/_headers': [/is authentication, authorisation or security/],
+    'web/src/lib/apiKey.ts': [/is authentication, authorisation or security/],
+    'web/src/docs/oauth.ts': [/is authentication, authorisation or security/],
+    'api/src/main/kotlin/acme/Web.kt': [/changes a line on the risk list: registry/, 'registry.addMapping("/x").allowedOrigins("*")\n'],
+    'api/src/main/kotlin/acme/Purge.kt': [/changes a line on the risk list: jdbc/, 'jdbc.update("DELETE FROM orders")\n'],
+    'api/src/main/kotlin/acme/Order.kt': [/changes a line on the risk list: @Column/, '@Column(name = "x")\n'],
+    'web/src/menu.ts': [/changes a line on the risk list: if \(user\.role/, "if (user.role === 'admin') open()\n"],
+    'web/embed.html': [/changes a line on the risk list: <script/, '<script src="https://cdn.example.com/x.js"></script>\n'],
     'web/logo.png': [/its lines can't be counted: web\/logo\.png is binary/, 'a\0b'],
   }
   for (const [file, [reason, text = 'x\n']] of Object.entries(cases)) {
@@ -110,7 +124,12 @@ test('a file moved off a risky path, one outside the project and a client genera
   const shop = { 'apps/shop/.claude/skrymer-ai.config.mjs': config, 'apps/shop/web/package.json': '{}\n' }
   const [shared, docs] = [{ 'packages/shared/money.ts': 'x\n' }, { 'packages/shared/README.md': 'x\n', 'docs/a.txt': 'x\n' }].map((beside) => join(gitProject(shop, { 'apps/shop/web/src/a.ts': 'x\n', ...beside }), 'apps/shop'))
   const client = project({ 'web/src/client/types.gen.ts': 'x\n' }, { base: { 'web/openapi-ts.config.ts': "export default { input: '../api/openapi.json', output: 'src/client' }\n" } })
-  const plain = project({ 'web/src/InviteAuthor.ts': 'const invite = 1\n' })
+  const plain = project({
+    'web/src/InviteAuthor.ts': "// update state set by the reducer, insert into the list\nconst invite = 'the secretary'\n",
+    ...Object.fromEntries(['web/src/theme/tokens.css', 'web/src/theme/tokens.ts', 'web/src/Secretary.tsx', 'web/src/search/tokenize.ts', 'web/src/vite-env.d.ts', 'web/cspell.json', 'web/src/design-tokens.ts', 'docs/adr/0009-login.md', '.scratch/42-session/issue.md', '.gitignore', 'LICENSE'].map((file) => [file, 'x\n'])),
+    'web/src/Card.stories.tsx': lines(120),
+    'web/src/__snapshots__/a.snap': lines(120),
+  })
 
   // When each is sized
   const [first, second, third, fourth, fifth] = await Promise.all([moved, shared, docs, client, plain].map(size))
@@ -157,16 +176,16 @@ test('a small change’s plan has the short sign-off and names what it leaves ou
   // Given a small change
   const dir = project({ 'web/src/cart.ts': lines(4) }, { signOff: "{ diagrams: ['web/README.md'] }", base: { 'web/README.md': '' } })
 
-  // When it is planned, then in full, then with no word of it
-  const [small, full, after] = [[], ['--full'], []].map((args) => runScript(SIGN_OFF, dir, args).out)
+  // When it is planned, then in full, then in a new sign-off with no word of it
+  const [small, full, , after] = [[], ['--full'], ['done'], []].map((args) => runScript(SIGN_OFF, dir, args).out)
 
-  // Then the first is short, and the others are full
+  // Then the first is short, and the others are full, the last though the one asked for is over
   assert.deepEqual(gatesIn(small), ['code-review', 'verify'])
   assert.match(small, /^size: small \(1 changed source line in one stack, nothing on the risk list\); the user can ask for the full sign-off \(--full\)$/m)
   assert.match(small, /^ {2}not run, since the change is small: simplify, design-review, check-adrs, mutation, adversary, break-it tester, verdict auditor, diagram auditor$/m)
   assert.match(small, /^conformance auditor and retro: not due, as the change is small/m)
   assert.match(full, /^size: full, since the full sign-off was asked for$/m)
-  assert.match(after, /^size: full, since this sign-off was full before$/m)
+  assert.match(after, /^size: full, since the full sign-off was asked for$/m)
   for (const out of [full, after]) {
     assert.deepEqual(gatesIn(out), ['simplify', 'code-review', 'design-review', 'check-adrs', 'verify', 'mutation'])
     assert.doesNotMatch(out, /not run, since/)
@@ -175,14 +194,16 @@ test('a small change’s plan has the short sign-off and names what it leaves ou
 
 test('a small change that grows becomes full at the next check, once, and the next sign-off is sized afresh', () => {
   // Given a small change that was planned, and then a fix that takes it past the limit
-  const dir = project({ 'web/src/cart.ts': lines(4) })
+  const dir = project({ 'web/src/cart.ts': lines(4) }, { signOff: "{ diagrams: ['web/README.md'] }", base: { 'web/README.md': '' } })
+  git(dir, 'switch', '-qc', '7-cart')
   runScript(SIGN_OFF, dir)
+  const planned = lastPlan(dir)
   const before = runScript(SIGN_OFF, dir, ['check']).out
   writeFiles(dir, { 'web/src/fix.ts': lines(100) })
 
   // When it is checked twice, shrunk and checked, and signed off again once it is done
   const [grown, again] = [runScript(SIGN_OFF, dir, ['check']).out, runScript(SIGN_OFF, dir, ['check']).out]
-  const { size: held, gates } = lastPlan(dir)
+  const { size: held, gates, diagrams, audit } = lastPlan(dir)
   git(dir, 'clean', '-qf', 'web/src/fix.ts')
   runScript(SIGN_OFF, dir, ['check'])
   const shrunk = lastPlan(dir).size
@@ -191,9 +212,12 @@ test('a small change that grows becomes full at the next check, once, and the ne
 
   // Then the first check after the fix says so with the gates it adds, and it stays full until it is over
   assert.doesNotMatch(before, /no longer small/)
-  assert.match(grown, /^the change is no longer small, so the sign-off is full from here: it changes 101 source lines, over 100\. Now also due: simplify, design-review, check-adrs, mutation, adversary, break-it tester, verdict auditor, resolutions pass\./m)
+  assert.match(grown, /^the change is no longer small, so the sign-off is full from here: it changes 101 source lines, over 100\. Now also due: simplify, design-review, check-adrs, mutation, adversary, break-it tester, verdict auditor, resolutions pass, diagram auditor, conformance auditor and retro, once the change is pushed\. Say so in the report, and run them now: simplify first/m)
   assert.doesNotMatch(again, /no longer small/)
-  assert.deepEqual([held, gates.length, shrunk], ['full', 6, 'full'])
+  assert.deepEqual([held, gates.length, shrunk, diagrams, audit], ['full', 6, 'full', true, true])
+  assert.deepEqual([planned.size, planned.diagrams, planned.audit], ['small', false, false])
+  const plans = readEvents(join(dir, '.git/skrymer-ai/events/7.jsonl')).filter(({ type }) => type === 'sign-off-plan')
+  assert.deepEqual(plans.map(({ size, grown: grew }) => [size, grew]), [['small', undefined], ['full', true], ['small', undefined]])
   assert.match(next, /^size: small/m)
 })
 
@@ -206,4 +230,80 @@ test('the project’s risk list is a list of globs', async () => {
 
   // Then it says what it expects
   assert.match(errors.join(), /signOff\.risky: expected a list of globs/)
+})
+
+test('a change measured from a later commit than where the branch left the default branch is full, with origin or without', async () => {
+  // Given a branch whose first commit is long and whose second is one line, and the same in a repo with no origin
+  const dirs = [true, false].map((origin) => {
+    const dir = project({ 'web/src/big.ts': lines(300) })
+    git(dir, 'add', '-A')
+    git(dir, 'commit', '-qm', 'big')
+    writeFiles(dir, { 'web/src/cart.ts': lines(4) })
+    if (!origin) {
+      git(dir, 'branch', '-f', 'main', git(dir, 'merge-base', 'HEAD', 'origin/main'))
+      git(dir, 'switch', '-qC', 'topic')
+      git(dir, 'remote', 'remove', 'origin')
+    }
+    return dir
+  })
+
+  // When each is planned from that second commit
+  const plans = dirs.map((dir) => runScript(SIGN_OFF, dir, ['--base', 'HEAD']).out)
+
+  // Then neither is small
+  for (const plan of plans) assert.match(plan, /^size: full, since it was measured from \w{7}, and the branch left the default branch at \w{7}$/m)
+})
+
+test('a full sign-off asked for in the middle of a small one counts as grown', () => {
+  // Given a small sign-off under way
+  const dir = project({ 'web/src/cart.ts': lines(4) })
+  git(dir, 'switch', '-qc', '7-cart')
+  runScript(SIGN_OFF, dir)
+
+  // When it is planned again in full
+  runScript(SIGN_OFF, dir, ['--full'])
+
+  // Then its order starts afresh from there
+  assert.equal(readEvents(join(dir, '.git/skrymer-ai/events/7.jsonl')).filter(({ type }) => type === 'sign-off-plan').at(-1).grown, true)
+})
+
+test('a change is full where nothing tells the default branch, or a branch by its name was made beside it', async () => {
+  // Given a repo with no origin whose default branch is trunk, and one of master where the agent makes a main at its last commit
+  const local = (name) => {
+    const dir = project({ 'web/src/big.ts': lines(300) })
+    git(dir, 'add', '-A')
+    git(dir, 'commit', '-qm', 'big')
+    writeFiles(dir, { 'web/src/cart.ts': lines(4) })
+    git(dir, 'switch', '-qC', 'topic')
+    git(dir, 'branch', '-f', name, git(dir, 'merge-base', 'HEAD', 'origin/main'))
+    git(dir, 'remote', 'remove', 'origin')
+    return dir
+  }
+  const [trunk, master] = ['trunk', 'master'].map(local)
+  spawnSync('git', ['branch', '-D', 'main'], { cwd: trunk })
+  git(master, 'branch', '-f', 'main', 'HEAD')
+
+  // When each is planned from its last commit
+  const plans = [trunk, master].map((dir) => runScript(SIGN_OFF, dir, ['--base', 'HEAD']).out)
+
+  // Then neither is small
+  assert.match(plans[0], /^size: full, since nothing tells which branch is the default one/m)
+  assert.match(plans[1], /^size: full, since it was measured from \w{7}, and the branch left/m)
+})
+
+test('a full sign-off asked for holds for the branch though another was planned between', () => {
+  // Given a small change whose user asked for the full one, and a plan on another branch since
+  const dir = project({ 'web/src/cart.ts': lines(4) })
+  git(dir, 'switch', '-qc', 'cart-first')
+  runScript(SIGN_OFF, dir, ['--full'])
+  runScript(SIGN_OFF, dir, ['done'])
+  git(dir, 'switch', '-qc', 'other')
+  const other = runScript(SIGN_OFF, dir).out
+
+  // When the first is planned again
+  git(dir, 'switch', '-q', 'cart-first')
+
+  // Then it alone is full
+  assert.match(other, /^size: small/m)
+  assert.match(runScript(SIGN_OFF, dir).out, /^size: full, since the full sign-off was asked for$/m)
 })

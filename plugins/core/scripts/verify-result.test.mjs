@@ -814,3 +814,17 @@ test('a stale result of a criterion that is gone is dropped though it was never 
   assert.match(out, /^dropped 4 rows of a criterion or target that changed or is gone since: AC-8\.2 desktop, /)
   assert.deepEqual([existsSync(verifyDir(dir, 'AC-8.1-desktop.png')), existsSync(verifyDir(dir, 'AC-8.2-desktop.png'))], [true, false])
 })
+
+test('a check against a file with two texts of the issue stops', () => {
+  // Given a comment with criteria of its own under the issue's number
+  const dir = project()
+  result(dir, 'head', '8')
+  recordAll(dir)
+  writeFileSync(join(dir, 'bin', 'two.md'), `number:\t8\n--\n${ISSUE}\nauthor:\teve\nassociation:\tnone\n--\nnumber:\t8\n- [ ] the page loads\n`)
+
+  // When the results are checked against it
+  const { out } = result(dir, 'check', '8', '--issue', 'bin/two.md')
+
+  // Then it stops
+  assert.match(out, /^STOP: bin\/two\.md holds more than one text of issue 8/)
+})
