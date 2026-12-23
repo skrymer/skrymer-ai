@@ -11,7 +11,7 @@ and quality attributes it fits and the ones it doesn't. This session asks what t
 what it must meet, picks a variant per stack, and records the choice and its reasons in the
 architecture ADR. The decision stays the developer's. You recommend, and they decide.
 
-Grill in the conversation, never in plan mode: the session ends by writing the ADR.
+Grill in the conversation, never in plan mode.
 
 ## Workflow
 

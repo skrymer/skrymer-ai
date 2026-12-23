@@ -39,9 +39,7 @@ describe('OrderSummary', () => {
 - Run Vitest with `environment: 'jsdom'` (or `happy-dom`) and register the `jest-dom`
   matchers (`toBeVisible`, `toHaveTextContent`, `toBeDisabled`, …) once, in the setup file,
   with `import '@testing-library/jest-dom/vitest'`.
-- Turn on Vitest's `globals`. Testing Library registers its `cleanup` and React's act
-  environment through the global `afterEach` and `beforeAll`; without them rendered trees leak
-  into the next test and React never warns about an update outside `act`.
+- Keep Vitest's `globals` and Testing Library's `reactStrictMode` on, in the config and the setup file.
 - **Render through the app's providers.** A component that reads a router, a query client, a
   theme or a store needs them. Give the project one `renderWithProviders` (a custom `render`
   with a `wrapper`) and use it everywhere, never a provider tree rebuilt per test. Make a fresh
@@ -109,7 +107,7 @@ below.
 
 ## Conventions
 
-- Co-locate: `Foo.tsx` → `Foo.test.tsx` in the same directory.
+- A test sits beside what it tests: `Foo.test.tsx` next to `Foo.tsx`.
 - One behaviour per test, and the test name reads as a capability.
 - Assert on what the user perceives: visible text, roles, accessible state.
 - **For mutually exclusive states, also assert the alternatives are absent** (`queryBy*` +
@@ -126,8 +124,6 @@ below.
 - **`rerender(<Foo … />)` keeps state**, since it is the same component instance. To test a
   fresh mount with other props, `unmount()` and `render` again, or put the state under test
   into the first render.
-- **StrictMode runs effects twice in development.** Render under `<StrictMode>` in the shared
-  wrapper, so a test catches an effect that doesn't clean up after itself.
 - Fake the network at the network (MSW or the project's equivalent), never with `vi.mock` of
   the API client or `fetch`. Mock a module only for something the test can't drive, such as a
   browser API jsdom lacks.
@@ -137,9 +133,12 @@ below.
 ## Lint preset
 
 `eslint/test-rules.mjs`, spread as `...testRules()` in the ESLint config, refuses a cell read by
-position, fake timers advanced outside `act`, a wait under fake timers, and a test without
-described When and Then markers. Its message names the fix: fix the test, never disable the rule.
-`/core:setup` copies the file in and keeps it at the release's, so never write or edit it by hand.
+position, fake timers advanced outside `act`, a wait under fake timers, a component's test in
+another folder, and a test without described When and Then markers. In a project that has
+`renderWithProviders`, pass `testRules({ providers: true })`, and it refuses a plain `render` too.
+Its message names the fix: fix the test, never disable the rule. `/core:setup` copies the file in
+and keeps it at the release's, so never write or edit it by hand. `setup --check` names a Vitest
+config without `globals` and tests without StrictMode.
 
 ## Anti-patterns
 

@@ -733,6 +733,7 @@ cat > tsconfig.test.json <<'SCAFFOLD_EOF'
     "lib": ["ES2023", "DOM"],
     "module": "esnext",
     "moduleResolution": "bundler",
+    "jsx": "react-jsx",
     "types": ["node", "vitest/globals", "@testing-library/jest-dom/vitest"],
     "skipLibCheck": true,
     "verbatimModuleSyntax": true,
@@ -758,8 +759,11 @@ it("greets the user", () => {
 SCAFFOLD_EOF
 cat > test/setup.ts <<'SCAFFOLD_EOF'
 import "@testing-library/jest-dom/vitest"
-import { cleanup } from "@testing-library/react"
+import { cleanup, configure } from "@testing-library/react"
 import { server } from "./mocks/node"
+
+// Every render runs under StrictMode, whose second effect run shows an effect that doesn't clean up after itself.
+configure({ reactStrictMode: true })
 
 beforeAll(() => server.listen({ onUnhandledFrame: "error" }))
 afterEach(() => {
@@ -785,7 +789,8 @@ export const handlers = [
       {
         message: `No handler for ${request.method} ${new URL(request.url).pathname}`,
       },
-      { status: 501 }
+      // The Playwright fixture (e2e/support/network.ts) fails a spec on a response carrying this.
+      { status: 501, headers: { "x-no-handler": "true" } }
     )
   ),
 ]
@@ -808,24 +813,31 @@ export default defineConfig({
 })
 SCAFFOLD_EOF
 cat > e2e/support/network.ts <<'SCAFFOLD_EOF'
-import { test as base } from "@playwright/test"
+import { expect, test as base } from "@playwright/test"
 import { defineNetworkFixture, type NetworkFixture } from "@msw/playwright"
 import { handlers } from "../../test/mocks/handlers"
 
 // Every mocked spec imports this test, so the browser's API calls are answered by the same
-// handlers Vitest uses.
+// handlers Vitest uses. A request none of them answers fails the spec, naming it.
 export const test = base.extend<{ network: NetworkFixture }>({
   network: [
     async ({ context }, use) => {
       const network = defineNetworkFixture({ context, handlers })
+      const unanswered: string[] = []
+      context.on("response", (response) => {
+        if (response.headers()["x-no-handler"] === undefined) return
+        const { pathname } = new URL(response.url())
+        unanswered.push(`${response.request().method()} ${pathname}`)
+      })
       await network.enable()
       await use(network)
       await network.disable()
+      expect(unanswered, "API requests no MSW handler answers").toEqual([])
     },
     { auto: true },
   ],
 })
-export { expect } from "@playwright/test"
+export { expect }
 SCAFFOLD_EOF
 cat > e2e/home.spec.ts <<'SCAFFOLD_EOF'
 import { expect, test } from "./support/network"

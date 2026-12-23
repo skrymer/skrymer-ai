@@ -14,7 +14,7 @@ to `core:feature-sign-off`.
 ## The app, its folders and its data
 
 - **An e2e test takes its app and data from the fixtures** in `desktop/e2e/support/app.ts`
-  (skrymer-ai ADR 0045). Import `test` and `expect` from there, never from `@playwright/test`.
+  (skrymer-ai ADR 0045). Import `test` and `expect` from there, as lint asks.
   `dirs` is a fresh data folder, log folder and Electron user data of the test's own, removed
   after it, failed or passed. `app` is the app launched on them through `launchSpec`. Use
   `launch` instead to start it yourself: after setting up its folder, with more environment,

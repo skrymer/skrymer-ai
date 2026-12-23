@@ -168,19 +168,21 @@ export default {
       ...(check.some(runsTestScript) ? testScriptSteps(read) : []),
       ...(mutation?.engine === 'stryker' && !namesStrykerConfig(mutation.run) ? strykerSteps(read, files) : []),
       ...apiClientSteps(read, documents, at),
+      ...(apiClient(read)?.handlers !== true && lintsMswTests(read) ? mswPresetSteps(read, packageJson(read), at) : []),
       ...testRulesSteps(read, at),
+      ...testSetupSteps(read),
       ...themeSwitchingSteps(read),
       ...(at ? [] : workflowIgnoreSteps(read, inRepoFolder)),
     ]
   },
-  // A root whose Hey API config generates the MSW handlers gets web-e2e's MSW lint preset, which
+  // A root whose Hey API config generates the MSW handlers, or that has msw and a flat ESLint config, gets web-e2e's MSW lint preset, which
   // setup copies in and keeps at the release's (ADR 0044); `hand` asks for it in the ESLint config.
   // One that tests with Vitest and lints with a flat ESLint config gets this pack's own test rules the same way.
   copies: ({ read, files }) => {
     // A copy setup made before its reason went is retired: named for deleting, never deleted (ADR 0021).
     const copy = (path, from, wanted, retired) => (wanted ? [{ path, from }] : read(path) !== null ? [{ path, from, retired }] : [])
     return [
-      ...copy(MSW_PRESET, { pack: 'web-e2e', path: 'lint/eslint-msw.mjs' }, packageJson(read) !== null && apiClient(read, files)?.handlers === true, "Hey API generates no MSW handlers here any more, which the copy's ban on hand-written ones is for"),
+      ...copy(MSW_PRESET, { pack: 'web-e2e', path: 'lint/eslint-msw.mjs' }, (packageJson(read) !== null && apiClient(read, files)?.handlers === true) || lintsMswTests(read), 'this root has no msw and flat ESLint config any more, which the copy is for'),
       ...copy(TEST_RULES, { pack: 'react', path: 'lint/eslint-tests.mjs' }, lintsVitestTests(read), 'this root no longer has both Vitest and a flat ESLint config, which the copy is for'),
     ]
   },
@@ -500,6 +502,9 @@ export const MSW_PRESET = 'eslint/msw-bans.mjs'
 /** The MSW preset's spread that bans a hand-written handler for the app's own API, as the wizard writes it. */
 const MSW_BANS = '...mswBans({ generatedHandlers: true })'
 
+/** The preset's spread where nothing generates the handlers. */
+const PLAIN_MSW_BANS = '...mswBans()'
+
 /** Where the preset is documented, for a step to point at. */
 const MSW_PRESET_DOC = "web-e2e's skills/msw/REFERENCE.md, Lint preset"
 
@@ -541,13 +546,14 @@ function bansGenerated(options, code) {
  * Whether [code], an ESLint flat config with its comments blanked, and [bare], the same with its strings
  * blanked too, keeps the MSW preset's ban on hand-written handlers: by `mswBans` with it on, spread
  * after any other `no-restricted-syntax`, which replaces the preset's rather than merging, or by that
- * later rule's own list adding `mswRestrictedSyntax` with it on. Null when no call turns it on.
+ * later rule's own list adding `mswRestrictedSyntax` with it on. Null when no call turns it on. Where
+ * the handlers aren't [generated], any call of the preset counts.
  */
-function keepsTheBan(code, bare) {
+function keepsTheBan(code, bare, generated = true) {
   const calls = [...bare.matchAll(/\b(mswBans|mswRestrictedSyntax)\s*\(/g)].map((match) => {
     const open = match.index + match[0].length - 1
     const end = closing(bare, open)
-    return { name: match[1], start: match.index, end, banning: bansGenerated(bare.slice(open + 1, end), bare) }
+    return { name: match[1], start: match.index, end, banning: !generated || bansGenerated(bare.slice(open + 1, end), bare) }
   })
   const banning = calls.filter((call) => call.banning)
   if (!banning.length) return null
@@ -611,21 +617,23 @@ export function ignoresPath(text, path) {
 
 /**
  * The steps by hand for the root [read] reads, at [root] from the project's top, its package.json
- * [pkg], whose Hey API [config] generates the MSW handlers, while a hand-written msw `http` handler
- * for the app's own API would still pass lint: its ESLint config is a legacy one, spreads no MSW
+ * [pkg], whose Hey API config, [generated], generates the MSW handlers, or that has msw without one,
+ * while a mock the MSW preset refuses would still pass lint: its ESLint config is a legacy one, spreads no MSW
  * preset, imports it from another file than the copy setup keeps, turns `generatedHandlers` on in no
  * call of it, or has a later `no-restricted-syntax` replace it. And, where the root or a package.json
  * above it in the project declares Prettier, no `.prettierignore` there leaving the copy out, so
  * formatting would make it drift. Setup edits none of these (ADR 0021); it names the edit.
  */
-function mswPresetSteps(read, pkg, root, { file, output }) {
-  const why = `${file} generates the MSW handlers, so a hand-written msw http handler for the app's own API must fail lint, as the generated handle<Operation> in ${output}/msw.gen.ts answers it instead (${MSW_PRESET_DOC})`
-  const wire = `import { mswBans } from "./${MSW_PRESET}", the web-e2e pack's MSW lint preset setup copies in, and spread ${MSW_BANS} last in the exported config`
+function mswPresetSteps(read, pkg, root, generated = null) {
+  const { file, output } = generated ?? {}
+  const bans = generated ? MSW_BANS : PLAIN_MSW_BANS
+  const why = !generated ? `the tests fake the API with msw, so a mocked HTTP client, a stubbed fetch or a routed API must fail lint (${MSW_PRESET_DOC})` : `${file} generates the MSW handlers, so a hand-written msw http handler for the app's own API must fail lint, as the generated handle<Operation> in ${output}/msw.gen.ts answers it instead (${MSW_PRESET_DOC})`
+  const wire = `import { mswBans } from "./${MSW_PRESET}", the web-e2e pack's MSW lint preset setup copies in, and spread ${bans} last in the exported config`
   const eslint = FLAT_CONFIGS.find((name) => read(name) !== null)
   const legacy = !eslint && LEGACY_ESLINT_CONFIGS.find((name) => read(name) !== null)
   const code = eslint ? withoutComments(read(eslint)) : ''
   const bare = withoutStrings(code)
-  const banned = keepsTheBan(code, bare)
+  const banned = keepsTheBan(code, bare, generated !== null)
   const lint = legacy
     ? { path: legacy, todo: `is ESLint's legacy config, and the MSW lint preset is a flat config: move to eslint.config.js (https://eslint.org/docs/latest/use/configure/migration-guide), then ${wire}: ${why}.` }
     : !/\b(?:mswBans|mswRestrictedSyntax)\s*\(/.test(bare)
@@ -635,8 +643,10 @@ function mswPresetSteps(read, pkg, root, { file, output }) {
         : banned === null
           ? { path: eslint, todo: `spreads the MSW lint preset without generatedHandlers: true: pass it to mswBans (or mswRestrictedSyntax), as ${why}.` }
           : !banned
-            ? { path: eslint, todo: `spreads the MSW lint preset before another no-restricted-syntax, which replaces it rather than merging: spread ${MSW_BANS} last, or add ...mswRestrictedSyntax({ generatedHandlers: true }) to that rule's own list, as ${why}.` }
-            : null
+            ? { path: eslint, todo: `spreads the MSW lint preset before another no-restricted-syntax, which replaces it rather than merging: spread ${bans} last, or add ...mswRestrictedSyntax(${generated ? '{ generatedHandlers: true }' : ''}) to that rule's own list, as ${why}.` }
+            : !generated && !apiClient(read) && keepsTheBan(code, bare) !== null
+              ? { path: eslint, todo: `spreads the MSW lint preset with generatedHandlers: true, but nothing here generates the MSW handlers: drop the option, or lint refuses each handler the tests need and points at a handle<Operation> that isn't there (${MSW_PRESET_DOC}).` }
+              : null
   return [...(lint ? [lint] : []), ...unformattedCopySteps(read, pkg, root, MSW_PRESET, 'the MSW lint preset')]
 }
 
@@ -651,6 +661,63 @@ function unformattedCopySteps(read, pkg, root, copy, what) {
   const prettier = declaresPrettier(pkg) || folders.slice(1).some(({ up }) => declaresPrettier(packageJson((name) => read(`${up}${name}`))))
   const unignored = prettier && !folders.some(({ up, path }) => ignoresPath(read(`${up}.prettierignore`) ?? '', path))
   return unignored ? [{ path: '.prettierignore', todo: `leaves out ${copy}, ${what} setup copies in and keeps at the release's: add it, so Prettier never reformats the copy into drift.` }] : []
+}
+
+/** Whether the root [read] reads has msw and a flat ESLint config, which the MSW preset is for whoever writes the handlers. */
+function lintsMswTests(read) {
+  const pkg = packageJson(read)
+  return typeof (pkg?.devDependencies?.msw ?? pkg?.dependencies?.msw) === 'string' && FLAT_CONFIGS.some((name) => read(name) !== null)
+}
+
+/** The configs Vitest reads, its own before Vite's (https://vitest.dev/config/). */
+const VITEST_CONFIGS = ['vitest', 'vite'].flatMap((name) => ['ts', 'mts', 'cts', 'js', 'mjs', 'cjs'].map((extension) => `${name}.config.${extension}`))
+
+/**
+ * The steps by hand for a root testing React components with Vitest whose config leaves `globals`
+ * off, or whose setup files leave StrictMode off: Testing Library then neither unmounts between tests
+ * nor turns React's act warnings on, and no test catches an effect that doesn't clean up. A config
+ * or setup file that can't be read from here, such as one merged from another module, is left alone.
+ */
+function testSetupSteps(read) {
+  const pkg = packageJson(read)
+  const has = (name) => typeof (pkg?.devDependencies?.[name] ?? pkg?.dependencies?.[name]) === 'string'
+  if (!has('vitest') || !has('@testing-library/react')) return []
+  const scripts = Object.values(pkg.scripts ?? {})
+  const config = VITEST_CONFIGS.find((name) => read(name) !== null)
+  // A config named on the command line, or a workspace file, decides in its place.
+  if (!config || scripts.some((script) => /\bvitest\b.*\s(?:--config|-c)\b/.test(script)) || ['ts', 'js', 'mts', 'mjs', 'json'].some((extension) => read(`vitest.workspace.${extension}`) !== null)) return []
+  const code = withoutComments(read(config))
+  const bare = withoutStrings(code)
+  const at = bare.search(/\btest\s*:\s*\{/)
+  if (at < 0 || /\bmergeConfig\b|\bprojects\s*:|\bextends\s*:/.test(bare)) return []
+  const open = bare.indexOf('{', at)
+  const end = closing(bare, open)
+  const block = bare.slice(open, end)
+  if (/\.\.\./.test(block)) return []
+  const source = (path) => (read(path) === null ? null : withoutComments(read(path)))
+  const listed = /\bsetupFiles\s*:\s*(\[[^\]]*\]|["'][^"']+["'])/.exec(code.slice(open, end))?.[1]
+  // Built in code, such as resolve(…), it names no file to read here.
+  if (listed === undefined && /\bsetupFiles\b/.test(block)) return []
+  // A bare name is a package, such as jest-dom's own setup, and sets neither.
+  const setups = [...(listed ?? '').matchAll(/["']([^"']+)["']/g)].map(([, path]) => path).filter((path) => /^\.{0,2}\//.test(path) || source(path) !== null).map((path) => ({ path: posix.normalize(path.replace(/^\//, '')), text: source(posix.normalize(path.replace(/^\//, ''))) }))
+  // What a setup file imports from beside it may do the setting up, one file down.
+  const texts = setups.flatMap(({ path, text }) => [
+    text,
+    ...[...(text ?? '').matchAll(/(?:\bfrom\s*|\bimport\s*\(?\s*)["'](\.{1,2}\/[^"']+)["']/g)].map(([, name]) => {
+      const target = posix.join(posix.dirname(path), name)
+      return ['', '.ts', '.tsx', '.js', '.jsx', '/index.ts', '/index.tsx', '/index.js'].map((extension) => source(`${target}${extension}`)).find((found) => found !== null) ?? null
+    }),
+  ])
+  const unread = texts.includes(null)
+  const byHand = texts.some((text) => /\bcleanup\b/.test(text ?? '')) && texts.some((text) => /\bIS_REACT_ACT_ENVIRONMENT\b/.test(text ?? ''))
+  const off = !byHand && !unread && (/\bglobals\s*:\s*false\b/.test(block) || !/\bglobals\b/.test(block)) && !scripts.some((script) => /--globals\b/.test(script))
+  // The one render helper may hold StrictMode instead, under any of its usual names.
+  const helpers = ['test', 'src/test', 'tests', 'src/tests', 'src', 'src/testing'].flatMap((folder) => ['utils', 'test-utils', 'render'].flatMap((name) => ['tsx', 'jsx', 'ts', 'js'].map((extension) => source(`${folder}/${name}.${extension}`))))
+  const strict = unread || [...texts, ...helpers].some((text) => /\breactStrictMode\s*:(?!\s*false\b)|<(?:React\.)?StrictMode\b/.test(text ?? ''))
+  return [
+    ...(off ? [{ path: config, todo: "turn on Vitest's globals (test: { globals: true }): Testing Library unmounts after each test and turns React's act warnings on through the global afterEach and beforeAll, so without them a rendered tree leaks into the next test (https://testing-library.com/docs/react-testing-library/setup/)." }] : []),
+    ...(strict ? [] : [{ path: setups[0]?.path ?? config, todo: "render every test under StrictMode in Vitest's setup file, so one catches an effect that doesn't clean up after itself: import { configure } from '@testing-library/react' and call configure({ reactStrictMode: true })." }]),
+  ]
 }
 
 /** Where setup copies this pack's test lint preset, `lint/eslint-tests.mjs`, as the root's ESLint config imports it. */
@@ -691,6 +758,12 @@ function testRulesSteps(read, root) {
  * replaces an earlier one rather than merging.
  */
 export const withMswBans = (text) => withPreset(text, { name: 'mswBans', copy: MSW_PRESET, spread: MSW_BANS, what: 'the MSW lint preset', doc: MSW_PRESET_DOC })
+
+/** The same for a frontend that generates no handlers: the preset without the ban on hand-written ones. */
+export const withPlainMswBans = (text) => withPreset(text, { name: 'mswBans', copy: MSW_PRESET, spread: PLAIN_MSW_BANS, what: 'the MSW lint preset', doc: MSW_PRESET_DOC })
+
+/** The same for a frontend whose starter has renderWithProviders, which its tests render through. */
+export const withProviderTestRules = (text) => withPreset(text, { name: 'testRules', copy: TEST_RULES, spread: '...testRules({ providers: true })', what: 'the test lint preset', doc: TEST_RULES_DOC })
 
 /** [text], shadcn's eslint.config.js, importing the test preset setup copies in and spreading it last in the exported array. */
 export const withTestRules = (text) => withPreset(text, { name: 'testRules', copy: TEST_RULES, spread: TEST_RULES_SPREAD, what: 'the test lint preset', doc: TEST_RULES_DOC })
@@ -1129,8 +1202,9 @@ function createSteps(name, api, styleNonce = false) {
     { name: 'Ignore the test reports', edit: '.gitignore', change: (text) => `${text.trimEnd()}\n${CREATE_IGNORED.join('\n')}\n` },
     { name: 'Let the Playwright fixtures under e2e/ call use()', edit: 'eslint.config.js', change: withE2eHooksOff },
     // Setup's planner, which runs after these steps, copies the preset in (ADR 0044).
-    { name: 'Hold the tests to the testing skills’ rules', edit: 'eslint.config.js', change: withTestRules },
-    { name: 'Leave the test preset’s copy out of Prettier', edit: '.prettierignore', change: withTestRulesFormatIgnored, absent: '' },
+    { name: 'Hold the tests to the testing skills’ rules', edit: 'eslint.config.js', change: api?.document ? withProviderTestRules : withTestRules },
+    ...(api?.document ? [] : [{ name: 'Refuse a mocked HTTP client or a routed API in the tests', edit: 'eslint.config.js', change: withPlainMswBans }]),
+    { name: 'Leave the lint presets’ copies out of Prettier', edit: '.prettierignore', change: withPresetsFormatIgnored, absent: '' },
     { name: 'Pause theme transitions through a class the CSP allows', edit: 'src/components/theme-provider.tsx', change: withThemeSwitchingClass },
     { name: 'Style the class that pauses theme transitions', edit: 'src/index.css', change: withThemeSwitchingRule },
     // Only a root at the project's top holds them: a frontend beside a backend sits in a folder of its own.
@@ -1414,8 +1488,8 @@ export function withWorkflowFormatIgnored(text) {
  */
 export const withClientFormatIgnored = (text) => withIgnored(text, [`${API_CLIENT}/`, MSW_PRESET])
 
-/** [text], .prettierignore, with the test preset setup copies in, so Prettier leaves the copy at the release's (ADR 0044). */
-export const withTestRulesFormatIgnored = (text) => withIgnored(text, [TEST_RULES])
+/** [text], .prettierignore, with the lint presets setup copies in, so Prettier leaves the copies at the release's (ADR 0044). */
+export const withPresetsFormatIgnored = (text) => withIgnored(text, [TEST_RULES, MSW_PRESET])
 
 /** [text], an ignore file, with each of [paths] it lacks added at its end. */
 function withIgnored(text, paths) {

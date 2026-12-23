@@ -226,3 +226,68 @@ test('described markers pass, with no Given needed, two on one line, and nothing
   // Then none is refused
   assert.deepEqual(lines, { 'src/Cart.test.jsx': [], 'e2e/cart.spec.js': [] })
 })
+
+test('a component’s test in another folder than its component is refused, and one beside it, or named for no component, is not', () => {
+  // Given a component tested from a __tests__ folder, ones tested beside themselves through an alias, one a folder, and tests of data and of a behaviour across two components
+  const files = {
+    'src/OrderTable.jsx': ['export const OrderTable = () => null'],
+    'src/__tests__/OrderTable.test.jsx': ["import { OrderTable } from '../OrderTable'"],
+    'src/orders/Cart.jsx': ['export const Cart = () => null'],
+    'src/orders/Cart.test.jsx': ["import { Cart } from '@/orders/Cart'"],
+    'src/Tabs/index.jsx': ['export const Tabs = () => null'],
+    'src/Tabs.test.jsx': ["import { Tabs } from '@/Tabs'"],
+    'src/orders/orders.test.jsx': ["import { orders } from '../../test/mocks/handlers/orders'"],
+    'src/__tests__/order-table.test.jsx': ["import { OrderTable } from '../order-table'"],
+    'src/orders/Missing.test.jsx': ["import { Missing } from './Missing'"],
+    'src/orders/checkout.test.jsx': ["import { Cart } from './Cart'", "import { OrderTable } from '../OrderTable'"],
+  }
+
+  // When they are linted
+  const lines = refused('beside-its-component', files)
+
+  // Then only the two in __tests__ are refused, at their import
+  assert.deepEqual(Object.entries(lines).filter(([, found]) => found.length), [['src/__tests__/OrderTable.test.jsx', [1]], ['src/__tests__/order-table.test.jsx', [1]]])
+})
+
+test('where the project has renderWithProviders, a test that renders by itself is refused, the helper is not, and elsewhere neither is', () => {
+  // Given a test importing render, one going through the helper with a client of its own, and the helper itself
+  const files = {
+    'src/A.test.jsx': ["import { render, screen } from '@testing-library/react'"],
+    'src/B.test.jsx': ["import { renderHook, screen } from '@testing-library/react'", "import { renderWithProviders } from '../test/utils'", 'const queryClient = new QueryClient()'],
+    'test/utils.jsx': ["import { render } from '@testing-library/react'", 'export const queryClient = new QueryClient()'],
+  }
+
+  // When they are linted with the option on, and without it
+  const [on, off] = ['{ providers: true }', ''].map((options) => refused('renders-with-providers', files, options))
+
+  // Then only the first test is refused, and only with the option
+  assert.deepEqual(on, { 'src/A.test.jsx': [1], 'src/B.test.jsx': [], 'test/utils.jsx': [] })
+  assert.deepEqual(off, { 'src/A.test.jsx': [], 'src/B.test.jsx': [], 'test/utils.jsx': [] })
+})
+
+test('a spec or its support that reaches the database or a test-only endpoint is refused, and seeding through the public API is not', () => {
+  // Given a spec and a fixture each going behind the API, a spec seeding through it, and a backend script outside e2e/
+  const files = {
+    'e2e/orders.spec.js': ["import { Client } from 'pg'", "await request.post('/api/test/reset')", 'await request.post(`${origin}/api/test/reset`)', 'await request.post(`http://localhost:${port}/api/test/reset`)', "await request.post('api/test')"],
+    'e2e/support/db.js': ["const { PrismaClient } = require('@prisma/client')", "const db = await import('drizzle-orm/node-postgres')", "export { Client } from 'pg'", "import { PrismaClient as Db } from '@prisma/client'"],
+    'e2e/cart.spec.js': ["await request.post('/api/orders', { data: anOrder() })", "await request.get('/api/tests/1')", "import page from 'pg-page'", "import { OrderStatus } from '@prisma/client'", 'const row = `${name} api/test`'],
+    'scripts/seed.js': ["import { Client } from 'pg'"],
+  }
+
+  // When they are linted
+  const lines = refused('seeds-through-the-api', files)
+
+  // Then only what goes behind the API under e2e/ is refused
+  assert.deepEqual(lines, { 'e2e/cart.spec.js': [], 'e2e/orders.spec.js': [1, 2, 3, 4, 5], 'e2e/support/db.js': [1, 2, 3, 4], 'scripts/seed.js': [] })
+})
+
+test('a fixture keyed by workerIndex is refused, and one keyed by parallelIndex is not', () => {
+  // Given fixtures naming their owner by workerIndex, as a member, destructured and from the environment, a port and an annotation using it, and one by parallelIndex
+  const files = { 'e2e/support/owner.js': ['const a = `owner-${workerInfo.workerIndex}`', 'const { workerIndex } = workerInfo', 'const c = `owner-${workerIndex}`', 'const d = `owner-${process.env.TEST_WORKER_INDEX}`', 'const port = 9000 + workerInfo.workerIndex', "testInfo.annotations.push({ type: 'worker', description: String(testInfo.workerIndex) })", 'const b = `owner-${workerInfo.parallelIndex}`'] }
+
+  // When they are linted
+  const lines = refused('parallel-index', files)
+
+  // Then the owners named by workerIndex are refused, and a port and an annotation are not
+  assert.deepEqual(lines, { 'e2e/support/owner.js': [1, 2, 4] })
+})

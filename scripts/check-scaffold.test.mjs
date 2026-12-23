@@ -14,17 +14,17 @@ const PLUGIN_ROOT = fileURLToPath(new URL('../plugins/core', import.meta.url))
 /**
  * Runs the script on answers naming [stacks], expecting [checks], with [wizard], a shell script
  * standing in for skrymer-ai, under CI when [ci], adding [migration] and [endpoint] when given, with [setup],
- * a module standing in for setup.mjs, when given, [variants], the other answers whose starters are checked too, when given, and [bin], a folder of stand-in commands, first on the PATH
+ * a module standing in for setup.mjs, when given, [refused], the breaches the project must refuse, when given, [variants], the other answers whose starters are checked too, when given, and [bin], a folder of stand-in commands, first on the PATH
  * when given, else one whose pnpm passes Prettier's and ESLint's checks, which the fake roots have no
  * install to run; the answers carry what each stack's questions ask, as the plan the check compares the
  * starters with needs them, unless [asked] gives others. The result carries the project's folder.
  */
-function checkWith(stacks, wizard, checks = [], { ci = false, migration, endpoint, variants, setup, bin, asked = Object.assign({}, ...stacks.map((stack) => ASKED[stack])) } = {}) {
+function checkWith(stacks, wizard, checks = [], { ci = false, migration, endpoint, refused, variants, setup, bin, asked = Object.assign({}, ...stacks.map((stack) => ASKED[stack])) } = {}) {
   const dir = tempDir('check-scaffold-')
   const fake = join(dir, 'wizard')
   writeFileSync(fake, `#!/bin/sh\n${wizard}\n`)
   chmodSync(fake, 0o755)
-  writeFileSync(join(dir, 'a.json'), JSON.stringify({ answers: { name: 'shop', stacks, ...asked }, checks, ...(migration && { migration }), ...(endpoint && { endpoint }), ...(variants && { variants }) }))
+  writeFileSync(join(dir, 'a.json'), JSON.stringify({ answers: { name: 'shop', stacks, ...asked }, checks, ...(migration && { migration }), ...(endpoint && { endpoint }), ...(refused && { refused }), ...(variants && { variants }) }))
   const project = join(dir, 'project')
   spawnSync('mkdir', [project])
   // No global or system git config, as on a runner that set no identity.
@@ -375,6 +375,22 @@ test('the other answers\' starters that pass leave nothing behind in the root, a
   assert.deepEqual(none.calls(), ['exec prettier --check .'])
 })
 
+test('another answer\'s starters are linted by the root\'s own ESLint config, which their identical copy would shadow away from the presets beside it', async () => {
+  // Given a desktop scaffold whose root holds the ESLint config the wizard writes
+  const planned = await releaseStarters(PLUGIN_ROOT, { name: 'shop', stacks: ['desktop'], ...ASKED.desktop, mcp: 'no' })
+  const { bin, calls } = formatterBin()
+  const wizard = `${desktopWizard()} && cat > desktop/eslint.config.js <<'CONFIG'\n${planned.get('desktop/eslint.config.js').trimEnd()}\nCONFIG`
+
+  // When the scaffold is checked for another answer
+  const result = checkWith(['desktop'], wizard, [], { setup: SETUP_CLEAN, bin, variants: [{ mcp: 'no' }] })
+
+  // Then its starters are linted without a config of their own
+  assert.equal(result.status, 0, result.stdout)
+  const lint = calls().find((call) => call.startsWith('exec eslint') && call.includes('skrymer-ai-variant'))
+  assert.match(lint, / skrymer-ai-variant\/src\/main\/index\.ts /)
+  assert.doesNotMatch(lint, /eslint\.config\.js/)
+})
+
 /** The scaffold file's migration: one table, generated with the jOOQ task into its committed folder. */
 const MIGRATION = { sql: 'create table note (id bigint primary key)', generate: ['./gradlew', 'generateJooqClasses'], generated: 'src/generated/jooq' }
 
@@ -499,6 +515,24 @@ test('a root whose steps generate nothing gets no migration: kotlin-spring on Mo
     assert.doesNotMatch(result.stdout, new RegExp(`▶ kotlin-spring in ${root}(?:, cloned)?: .*generateJooqClasses`))
     assert.deepEqual(readdirSync(join(result.project, root, 'src/main/resources/db/migration')), [])
   }
+})
+
+test('a breach the project\'s own check refuses passes the job and is taken back, and one it lets through, or refuses for another reason, fails it', () => {
+  // Given a root whose check refuses a breach.txt, naming the rule, with a file of its own, and a wizard-made commit
+  const wizard = `${jooqWizard('stable')}\ncat > api/check <<'EOF'\n#!/bin/sh\n[ -n "$(git rev-parse origin/main)" ] && [ -f kept.txt ] && [ ! -f breach.txt ] || { echo 'the rule'; exit 1; }\nEOF\nchmod +x api/check\necho mine > api/kept.txt`
+  const breach = { pack: 'kotlin-spring', what: 'a breach', files: { 'breach.txt': 'x' }, run: ['./check'], expect: ['the rule'] }
+  const cases = [[breach, { ...breach, files: { 'kept.txt': null } }], [{ ...breach, files: { 'fine.txt': 'x' } }], [{ ...breach, expect: ['another rule'] }], [{ ...breach, pack: 'react' }]]
+
+  // When each is checked
+  const [refused, passed, other, noRoot] = cases.map((each) => checkWith(['kotlin-spring'], wizard, [], { refused: each, setup: SETUP_CLEAN }))
+
+  // Then the refused ones pass, leaving the root as it was, and the rest fail the job, each saying why
+  assert.equal(refused.status, 0, refused.stdout + refused.stderr)
+  assert.ok(!existsSync(join(refused.project, 'api/breach.txt')))
+  assert.equal(readFileSync(join(refused.project, 'api/kept.txt'), 'utf8'), 'mine\n')
+  assert.match(passed.stdout, /^::error .*given a breach::\.\/check passed, so nothing refuses it$/m)
+  assert.match(other.stdout, /^::error .*given a breach::\.\/check failed without naming another rule$/m)
+  assert.match(noRoot.stdout, /^::error .*::no react root to try it in$/m)
 })
 
 test('setup\'s check runs on the scaffold as the wizard left it, before the migration is added', () => {
