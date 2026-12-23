@@ -49,13 +49,14 @@ check is what the per-run slots say: that is yours.
    JUSTIFIED row holds only if the criterion it quotes, read in the issue as it stands, changed the
    behaviour the old test pinned; a RESTORED row only if its commit puts the test back as it was
    and the re-run it cites no longer lists it.
-4. **Does each decision hold?** A cell ending `— D-<n>` is a decision the author took itself, logged in
-   `decisions.md` beside the pack for the user to review. Read its entry against the judge's report:
+4. **Does each decision hold?** A cell ending `— D-<n>` is a decision the author took itself, logged for
+   the user to review in `$(git rev-parse --git-common-dir)/skrymer-ai/decisions/<issue or branch>.md`. Read its entry against the judge's report:
    its finding says what the judge said, as strongly, its other options are real ones, and what it
    decided is what its commit does. Reject one that drops or changes an acceptance criterion, weakens
    an existing test, weakens security or privacy, or contradicts a recorded decision: those are the
    user's. A cell ending `— standing "…"` holds only if those words cover this case, and a `RULED`
-   one only if the user's words on the issue answer this question.
+   one only if the user's words on the issue answer this question. A row dismissed because someone else should decide or fix it, with
+   no entry, hides a decision: reject it.
 5. **Is the pack faithful to the transcripts?** Look for findings softened, merged into another, or
    dropped on the way in, every finding including a "harmless" nit, and for a figure that is not
    the saved output's own summary line. Check each agent's tool calls: a read-only agent that

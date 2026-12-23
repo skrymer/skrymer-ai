@@ -1,7 +1,7 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { createHash } from 'node:crypto'
-import { mkdirSync, readFileSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { git, gitProject, runScript, writeFiles } from './git-fixture.mjs'
@@ -9,7 +9,7 @@ import { GATES } from './config.mjs'
 import { AGENT_STEP, RANK } from './conformance.mjs'
 import { GATE_JUDGES } from './pack-lint.mjs'
 import { savePlan } from './sign-off-state.mjs'
-import { readEvents } from './events.mjs'
+import { eventsFile, readEvents } from './events.mjs'
 import { tempDir } from './temp-dir.mjs'
 
 const SCRIPT = join(dirname(fileURLToPath(import.meta.url)), 'pack-lint.mjs')
@@ -531,14 +531,15 @@ const decision = (id, commit = 'none') => `## ${id}: Half up?\n\n- **Finding:** 
 function lintCell(cell, { decisions, args = ['--issue', 'issue.md'], row = ['CR-1', 'code-reviewer', 'the total rounds half down', 'round half up', cell], standing, issue, dir } = {}) {
   const sources = row[1] === 'test-weakening' ? [['test-weakening', 'test-weakening.log', 'weakened test-weakening.tsv']] : [['code-reviewer', 'reviewer.jsonl', '1']]
   const at = run(sources, row[1] === 'test-weakening' ? [row, ['TW-2', 'test-weakening', 'CartTest > totals', 'restore it', 'JUSTIFIED: "An empty cart shows no total." — it went']] : [row], dir)
-  if (decisions) writeFileSync(join(at, 'decisions.md'), decisions)
+  // In a repo they are the feature's own; the fixture's branch names no issue.
+  if (decisions) writeFiles(at, { [existsSync(join(at, '.git')) ? '.git/skrymer-ai/decisions/feature.md' : 'decisions.md']: decisions })
   if (standing) writeFiles(at, { 'docs/standing-answers.md': standing })
   if (issue) writeFileSync(join(at, 'issue.md'), issue)
   const { status, stdout } = runScript(SCRIPT, at, ['pack.md', ...args])
   return status === 0 ? [] : stdout.trimEnd().split('\n').slice(1)
 }
 
-test('a decision the sign-off took is logged in the file beside the pack, whole and cited', () => {
+test('a decision the sign-off took is logged in the decisions file, whole and cited', () => {
   // Given a finding dismissed or fixed by a logged decision, and ones whose decision isn't there, isn't cited, lacks a field, or says it changed nothing though it was fixed
   const fixed = 'FIXED: a total of 2.005 rounds to 2.01 — red red/CR-1.log — D-1'
 
@@ -546,8 +547,8 @@ test('a decision the sign-off took is logged in the file beside the pack, whole 
   // Then the logged ones are clean, and each other names what to do
   assert.deepEqual(lintCell('DECIDED: leave it — D-1', { decisions: decision('D-1') }), [])
   assert.deepEqual(lintCell(fixed, { decisions: decision('D-1', '1a2b3c4') }), [])
-  assert.match(lintCell('DECIDED: leave it — D-1')[0], /^- CR-1: cites D-1, which decisions\.md beside the pack doesn't hold/)
-  assert.match(lintCell('DECIDED: leave it — D-1', { decisions: decision('D-1') + decision('D-2') })[0], /^- D-2: decisions\.md logs this decision, and no row of the pack cites it/)
+  assert.match(lintCell('DECIDED: leave it — D-1')[0], /^- CR-1: cites D-1, which \S+decisions\.md doesn't hold/)
+  assert.match(lintCell('DECIDED: leave it — D-1', { decisions: decision('D-1') + decision('D-2') })[0], /^- D-2: \S+decisions\.md logs this decision, and no row of the pack cites it/)
   assert.match(lintCell('DECIDED: leave it — D-1', { decisions: decision('D-1').replace(/- \*\*Undo.*/, '') })[0], /^- D-1: the decision has no Undo/)
   assert.match(lintCell(fixed, { decisions: decision('D-1') })[0], /^- CR-1: D-1 says it changed nothing, and the cell says it was fixed/)
   assert.match(lintCell('DECIDED: leave it')[0], /^- CR-1: a DECIDED cell reads "DECIDED: <the option> — D-<n>"/)
@@ -591,7 +592,7 @@ test('the last lint needs the decisions published as they stand', () => {
   const after = runScript(SCRIPT, dir, ['pack.md', '--final'])
 
   // Then only the first is refused
-  assert.match(before[0], /^- decisions\.md: not published as it stands/)
+  assert.match(before[0], /^- \S+decisions\.md: not published as it stands/)
   assert.equal(after.status, 0, after.stdout)
 })
 
@@ -605,7 +606,7 @@ test('a ruling is the user’s words, found on the issue', () => {
   assert.match(lintCell('RULED: "An empty cart shows no total." — hidden', { args: [] })[0], /; lint with --issue <file>\.$/)
 })
 
-test('a standing answer counts only as the default branch holds it', () => {
+test('a standing answer counts only as the default branch holds it, and is listed for the user', () => {
   // Given a project whose default branch holds one answer, and whose branch added another
   const project = () => {
     const dir = gitProject({ 'docs/standing-answers.md': '- 2026-12-01: "always round half up"\n' }, { 'a.md': 'a\n' })
@@ -615,9 +616,19 @@ test('a standing answer counts only as the default branch holds it', () => {
   }
 
   // When rows cite each
-  // Then the branch's own is refused
-  assert.deepEqual(lintCell('DECIDED: half up — standing "always round half up"', { dir: project() }), [])
-  assert.match(lintCell('DECIDED: left — standing "never round"', { dir: project() })[0], /^- CR-1: cites a standing answer "never round", which docs\/standing-answers\.md doesn't hold on the default branch/)
+  // Then the branch's own is refused, as is its change to the list, and one that isn't listed
+  const listed = (dir, answer = 'always round half up') => writeFiles(dir, { '.git/skrymer-ai/decisions/feature.md': `## Settled by your standing answers\n\n- CR-1: "${answer}" — half up\n` })
+  const clean = (files = {}) => gitProject({ 'docs/standing-answers.md': '- 2026-12-01: "always round half up"\n' }, { 'a.md': 'a\n', ...files })
+  const [one, two] = [clean(), clean()]
+  assert.match(lintCell('DECIDED: half up — standing "always round half up"', { dir: clean() })[0], /^- CR-1: settled by a standing answer that the decisions file doesn't list/)
+  for (const dir of [one, two]) listed(dir)
+  assert.deepEqual(lintCell('DECIDED: half up — standing "always round half up"', { dir: one }), [])
+  assert.match(lintCell('DECIDED: half up — standing "always round half up"', { dir: two, args: ['--final'] })[0], /feature\.md: not published as it stands/)
+  const fresh = gitProject({ 'a.md': 'a\n' }, { 'docs/standing-answers.md': '- 2026-12-01: "never round"\n' })
+  assert.match(lintCell('RULED: "An empty cart shows no total." — hidden', { dir: fresh })[0], /^- docs\/standing-answers\.md: this branch changes it/)
+  const own = lintCell('DECIDED: left — standing "never round"', { dir: project() })
+  assert.match(own[0], /^- docs\/standing-answers\.md: this branch changes it, and a merge would make that the user's standing answer/)
+  assert.match(own[1], /^- CR-1: cites a standing answer "never round", which docs\/standing-answers\.md doesn't hold on the default branch/)
 })
 
 test('the author never eases its own tests: a weakened test is no decision, and its own criterion justifies none', () => {
@@ -631,4 +642,84 @@ test('the author never eases its own tests: a weakened test is no decision, and 
   assert.match(lintCell('', { row: row('JUSTIFIED: "An empty cart shows no total." — it went — standing "skip it"'), standing: '- 2026-12-01: "skip it"\n' })[0], /^- TW-1: a weakened test is no decision/)
   assert.match(lintCell('', { row: row('JUSTIFIED: "A cart may skip adding" — it went'), issue: own })[0], /^- TW-1: the JUSTIFIED cell quotes a criterion the agent wrote itself/)
   assert.deepEqual(lintCell('', { row: row('JUSTIFIED: "An empty cart shows no total." — it went'), issue: own }), [])
+})
+
+test('a repo with no origin holds a standing answer to where the branch left main', () => {
+  // Given a repo with no origin, whose branch wrote an answer and committed it
+  const dir = gitProject({ 'a.md': 'a\n' })
+  git(dir, 'remote', 'remove', 'origin')
+  writeFiles(dir, { 'docs/standing-answers.md': '- 2026-12-23: "never round"\n' })
+  git(dir, 'add', '-A')
+  git(dir, 'commit', '-qm', 'Add an answer')
+
+  // When a row cites it
+  // Then it is refused
+  assert.match(lintCell('DECIDED: left — standing "never round"', { dir })[0], /^- CR-1: cites a standing answer "never round"/)
+})
+
+test('a criterion is the agent’s own only where its marker is, however the issue lists it', () => {
+  // Given issues that state a user's criterion and the agent's in lists, tables and paragraphs
+  const row = (words) => ['TW-1', 'test-weakening', 'cart > adds', 'restore it', `JUSTIFIED: "${words}" — it went`]
+  const rest = '\nAn empty cart shows no total.\n'
+  const own = '(decided by the agent, D-1)'
+  const agents = [
+    `1. A cart may skip adding ${own}\n`,
+    `| A cart may skip adding ${own} |\n`,
+    `- A cart may skip adding\n  - ${own}\n`,
+    `- A cart may skip adding\n\n  ${own}\n`,
+    '- A cart may skip adding (decided by the agent)\n',
+  ]
+  const users = [
+    `1. A cart may skip adding\n2. It shouts ${own}\n`,
+    `| A cart may skip adding |\n| It shouts ${own} |\n`,
+    `- A cart may skip adding\n  - It shouts ${own}\n`,
+    `- A cart may\n  - skip adding\n- It shouts ${own}\n`,
+    `A cart may skip adding.\n\nIt shouts ${own}\n`,
+    `- A cart may skip adding ${own}\n\nA comment: A cart may skip adding, please.\n`,
+  ]
+
+  // When a weakened test is justified by it
+  // Then only the agent's is refused, and in a ruling too
+  for (const issue of agents) assert.match(lintCell('', { row: row('A cart may skip adding'), issue: issue + rest })[0] ?? '', /^- TW-1: the JUSTIFIED cell quotes a criterion the agent wrote itself/, issue)
+  for (const issue of users) assert.deepEqual(lintCell('', { row: row(issue.includes('may\n') ? 'A cart may - skip adding' : 'A cart may skip adding'), issue: issue + rest }), [], issue)
+  assert.match(lintCell('RULED: "A cart may skip adding" — done', { issue: agents[0] })[0], /^- CR-1: the RULED cell quotes a criterion the agent wrote itself/)
+})
+
+test('a ruling is found in other typography, and is no decision of the sign-off’s', () => {
+  // Given the user's words in a wrapped quote with curly marks and bold, and a cell that has them and a decision
+  const issue = '> Don’t **round** the\n> total.\n'
+
+  // When each is linted
+  // Then the words are found, and the double claim is refused
+  assert.deepEqual(lintCell('RULED: "Don\'t round the total." — left', { issue }), [])
+  assert.match(lintCell('RULED: "Don’t round the total." — left — D-1', { issue, decisions: decision('D-1') })[0], /^- CR-1: a ruling is the user's, and D-1 is a decision of the sign-off's/)
+})
+
+test('a decision published before needs no row in a later round’s pack', () => {
+  // Given two decisions, one published in an earlier round
+  const dir = tempDir('pack-lint-')
+  writeFileSync(join(dir, 'decisions.published.json'), JSON.stringify({ link: 'https://example.com/50', hash: '', ids: ['D-1'] }))
+
+  // When a pack that cites neither is linted
+  const problems = lintCell('RULED: "An empty cart shows no total." — hidden', { dir, decisions: decision('D-1') + decision('D-2') })
+
+  // Then only the new one is named
+  assert.equal(problems.length, 1)
+  assert.match(problems[0], /^- D-2: /)
+})
+
+test('a clean pack’s event says what was ruled and what was decided', () => {
+  // Given a project on an issue's branch, with a ruling
+  for (const [cell, outcome] of [['RULED: "An empty cart shows no total." — hidden', 'ruled'], ['DECIDED: leave it — D-1', 'decided']]) {
+    const dir = gitProject({ 'a.md': 'a\n' })
+    git(dir, 'switch', '-qc', '12-cart')
+    writeFiles(dir, { '.git/skrymer-ai/decisions/12.md': outcome === 'decided' ? decision('D-1') : '' })
+
+    // When its pack is linted
+    assert.deepEqual(lintCell(cell, { dir }), [])
+
+    // Then the event has the outcome
+    const [event] = readEvents(eventsFile(join(dir, '.git'), '12'))
+    assert.deepEqual(event.rows.map((each) => each.outcome), [outcome])
+  }
 })
