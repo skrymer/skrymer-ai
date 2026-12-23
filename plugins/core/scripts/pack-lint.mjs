@@ -100,8 +100,11 @@ const RULED = /^RULED: "([^"]+)" — \S/
 /** How a cell the sign-off decided itself ends: with its entry in the decisions file, or a standing answer. */
 const LOGGED = / — (D-\d+)$/
 const STANDS = / — standing "([^"]+)"$/
-/** What marks a criterion in the issue as the agent's own, not the user's. */
-const AGENTS_OWN = /\bdecided by (?:the )?agent\b|\bagent(?:'s)? decision,? D-\d+|[([]D-\d+[)\]]/i
+/**
+ * What marks a criterion in the issue as the agent's own, not the user's: the words in brackets, or ending the
+ * line after a dash. A sentence that only speaks of a decision may be the user's ruling on it.
+ */
+const AGENTS_OWN = /[([](?:decided by (?:the )?agent|agent(?:'s)? decision)\b[^)\]]*[)\]]|[—–-]\s*(?:decided by (?:the )?agent|agent(?:'s)? decision),?\s*D-\d+\W*$/i
 const RERUN = /(?:^|\/)test-weakening-\d+\.log$/
 /** The source test-weakening.mjs's findings file is, its re-runs under their labels. */
 const WEAKENING = /^test-weakening(?:-\d+)?$/
@@ -370,7 +373,7 @@ function agentsOwnIn(issueText, flat) {
     if (!words) continue
     const own = AGENTS_OWN.test(words)
     const above = items.at(-1)
-    if (own && above && /^[-*+\s]*\([^)]*\)\W*$/.test(words)) above.own = true
+    if (own && above && /^[-*+\s]*[([][^)\]]*[)\]]\W*$/.test(words)) above.own = true
     const from = text ? text.length + 1 : 0
     text += `${text ? ' ' : ''}${words}`
     items.push({ from, to: text.length, own })

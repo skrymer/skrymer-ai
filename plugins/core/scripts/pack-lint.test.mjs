@@ -670,7 +670,6 @@ test('a criterion is the agent’s own only where its marker is, however the iss
     '- A cart may skip adding (decided by the agent)\n',
     '- A cart may skip adding [decided by agent, D-1]\n',
     '- A cart may skip adding — agent decision, D-1\n',
-    '- A cart may skip adding (D-1)\n',
   ]
   const users = [
     `1. A cart may skip adding\n2. It shouts ${own}\n`,
@@ -686,6 +685,15 @@ test('a criterion is the agent’s own only where its marker is, however the iss
   for (const issue of agents) assert.match(lintCell('', { row: row('A cart may skip adding'), issue: issue + rest })[0] ?? '', /^- TW-1: the JUSTIFIED cell quotes a criterion the agent wrote itself/, issue)
   for (const issue of users) assert.deepEqual(lintCell('', { row: row(issue.includes('may\n') ? 'A cart may - skip adding' : 'A cart may skip adding'), issue: issue + rest }), [], issue)
   assert.match(lintCell('RULED: "A cart may skip adding" — done', { issue: agents[0] })[0], /^- CR-1: the RULED cell quotes a criterion the agent wrote itself/)
+})
+
+test('the user’s ruling on a decision may name it', () => {
+  // Given comments of the user's that overturn a decision by its id
+  const comments = ['Overturn the 999 limit (D-2): allow any quantity', 'D-2 was decided by the agent, I disagree: allow any quantity', 'Allow any quantity [D-2]']
+
+  // When a row cites each
+  // Then it is a ruling
+  for (const words of comments) assert.deepEqual(lintCell(`RULED: "${words}" — lifted`, { issue: `- [ ] A cart\n\n${words}\n` }), [], words)
 })
 
 test('a ruling is found in other typography, and is no decision of the sign-off’s', () => {

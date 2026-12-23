@@ -143,7 +143,7 @@ export function decisionProblems(entries, published = {}, since = null) {
     if (missing.length) problems.push(`${id}: the decision has no ${missing.join(', ')}, and the user can't review it without. The entry gives each on a line of its own, "- **Undo:** …".`)
     const before = published[id]
     if (fields[ANSWER] && !before) problems.push(`${id}: holds an answer of the user's, and was never published for them to see. Drop it, publish, and add their words once they have looked.`)
-    else if (fields[ANSWER] && !before.answer && since !== null && Date.parse(before.at) >= since) problems.push(`${id}: holds an answer of the user's, and the sign-off that decided it still runs. They review it once that is over. If they settled the question meanwhile, write their words on the issue and make the cell RULED.`)
+    else if (fields[ANSWER] && !before.answer && since !== null && Date.parse(before.at) >= since) problems.push(`${id}: holds an answer of the user's, and the sign-off that decided it still runs. They review it once that is over: one given up is ended with sign-off.mjs done. If they settled the question meanwhile, write their words on the issue and make the cell RULED.`)
     else if (before?.answer && fields[ANSWER] === before.answer && fields.Decided !== before.decided) problems.push(`${id}: what was decided changed under the user's answer, "${before.answer}", which was to "${before.decided}". Put it back, or log the change as a decision of its own.`)
     const commit = fields.Commit
     if (!commit || commit === 'none') continue
@@ -200,6 +200,7 @@ async function publish(path, { title: feature, to, recreate }, projectDir) {
   const entries = readDecisions(path)
   if (!entries) throw new Stop(`no decisions at ${path}.`)
   if (!entries.length && !appliedAnswers(path).length) throw new Stop(`${path} holds no decision. An entry starts with a heading, "## D-1: <the question>". With nothing decided there is nothing to publish.`)
+  const title = `${TITLE}${feature}`
   const before = publishedState(path)
   const { config, errors } = await loadConfig(projectDir, PLUGIN_ROOT)
   // A config that can't be read could name a local tracker, whose findings no public one should hold.
@@ -207,11 +208,10 @@ async function publish(path, { title: feature, to, recreate }, projectDir) {
   if (unread?.length) throw new Stop(`the project config has errors, so the tracker isn't known:\n${unread.map((each) => `- ${each}`).join('\n')}`)
   const local = config?.tracker.kind === 'local'
   const at = recreate ? undefined : (to ?? before.link)
-  const known = !local && at && at !== before.link ? decisionsIssue(projectDir, at) : {}
+  const known = !local && at && at !== before.link ? decisionsIssue(projectDir, at, title) : {}
   const published = { ...known, ...before.entries }
   const problems = [...misnamed(path).map((line) => `"${line}": an entry's heading reads "## D-<n>: <the question>".`), ...decisionProblems(entries, published, runningSince(projectDir))]
   if (problems.length) throw new Stop(`the decisions can't be reviewed as they stand:\n${problems.map((each) => `- ${each}`).join('\n')}`)
-  const title = `${TITLE}${feature}`
   const body = `${INTRO}\n${fromFirstSection(readFileSync(path, 'utf8'))}`
   const link = local ? inFile(projectDir, { title, body, at }) : onGitHub(projectDir, { title, body, before: at })
   const now = new Date().toISOString()
@@ -241,12 +241,13 @@ function runGh(projectDir, args, input) {
 }
 
 /** The entries the decisions issue at [link] holds, as published, or a Stop when it is another issue, whose text would be lost. */
-function decisionsIssue(projectDir, link) {
+function decisionsIssue(projectDir, link, wanted) {
   if (!LINK.test(link)) throw new Stop(`on GitHub the decisions are an issue: --to is the link of the one created before, not "${link}".`)
   const run = runGh(projectDir, ['view', link, '--json', 'title,body,createdAt'])
   if (run.status !== 0) throw new Stop(`gh couldn't read ${link}: ${(run.stderr || run.error?.message || 'no output').trim()}`)
   const { title, body, createdAt } = JSON.parse(run.stdout)
   if (!title.startsWith(TITLE)) throw new Stop(`${link} is "${title}", not a decisions issue, and publishing would overwrite it. Leave --to out to create one.`)
+  if (title !== wanted) throw new Stop(`${link} is "${title}", and this feature's would be "${wanted}". Publishing would overwrite another feature's decisions: give the --title that issue has if it is this one's, or leave --to out.`)
   return Object.fromEntries(entriesOf(withoutCode(body)).map(({ id, fields }) => [id, { at: createdAt, decided: fields.Decided, answer: fields[ANSWER] }]))
 }
 
