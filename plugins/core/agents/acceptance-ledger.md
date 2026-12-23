@@ -48,9 +48,10 @@ evidence cites a file:line, a test name, or both, and says what the verdict asks
   the test in the form your brief says its stack names one, or, where it says none, as the
   project's test runner selects one, on one line, with no file name and no quotes. The row needs its mutation under Mutations. The sign-off runs the test by that name
   against it, and a test that stays green under it turns the row MISSING.
-- **MET (probe: <the exact value to drive>)**: delivered, pinned by nothing automated, and
-  drivable by the walk-through. Name the value, not the field: a probe named without its value is
-  not a probe.
+- **MET (probe: <the exact value to drive>)**: delivered, out of reach of every kind of test the
+  project has, and drivable by the walk-through. Name the value, not the field: a probe named
+  without its value is not a probe. When a test could pin it and none does, a probe is no
+  substitute: the walk-through runs once, and the row is MISSING.
 - **MET (unpinned: <file:line>)**: delivered, and nothing can pin it: no test reaches it and
   there is nothing to drive. A criterion met by a document, an ADR, a comment or a config line
   lives here. Say plainly that a regression would be silent.

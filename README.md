@@ -280,7 +280,7 @@ node scripts/evals/calibration.mjs --record plugins/core/evals/results/<run>/agg
 <!-- calibration:start -->
 | judge | catch rate | clean-pass rate | invalid runs | cost per suite run | recorded | fingerprint |
 |---|---|---|---|---|---|---|
-| acceptance-ledger | 11/12 (92%) | 6/6 (100%) | 0 | $6.48 | 2026-12-23 | 686007b6d8b9 |
+| acceptance-ledger | 15/15 (100%) | 6/6 (100%) | 0 | $6.89 | 2026-12-23 | 6df98e12592a |
 | verdict-auditor | 11/11 (100%) | 3/6 (50%) | 1 | $3.02 | 2026-12-23 | 05c96a5193fe |
 | adversary | 12/12 (100%) | 6/6 (100%) | 0 | $2.74 | 2026-12-23 | e183fe31b27c |
 

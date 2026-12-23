@@ -1,7 +1,7 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { spawnSync } from 'node:child_process'
-import { cpSync, mkdirSync, readFileSync, utimesSync, writeFileSync } from 'node:fs'
+import { cpSync, mkdirSync, readdirSync, readFileSync, utimesSync, writeFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { tempDir } from '../../plugins/core/scripts/temp-dir.mjs'
@@ -417,7 +417,10 @@ test('each ledger case’s regex graders read the report table as ledger-report.
   // Given each seeded and clean ledger case with regex label graders, and its issue's criteria
   const cases = calibrationCases(REPO).filter((c) => c.judge === 'acceptance-ledger' && (c.label === 'seeded' || c.label === 'clean'))
   for (const { name, label } of cases) {
-    const issue = readFileSync(join(scaffolded(name), 'docs/issues/12-late-fees.md'), 'utf8')
+    const issues = join(scaffolded(name), 'docs/issues')
+    const [file, ...others] = readdirSync(issues)
+    assert.deepEqual(others, [], `${name} has one issue`)
+    const issue = readFileSync(join(issues, file), 'utf8')
     const criteria = [...issue.split('## Acceptance criteria')[1].matchAll(/^- \[ \] (.+)$/gm)].map((m) => m[1])
     const regexes = graders(name).filter((g) => g.type === 'regex')
     if (!regexes.length) continue
