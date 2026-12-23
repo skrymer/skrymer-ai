@@ -28,7 +28,7 @@
 
 import { spawnSync } from 'node:child_process'
 import { existsSync, mkdirSync, readdirSync, readFileSync, realpathSync, rmSync, statSync, writeFileSync } from 'node:fs'
-import { basename, dirname, join, matchesGlob, relative } from 'node:path'
+import { basename, dirname, join, matchesGlob, relative, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { isTddGated, loadConfigFor, withReportHint } from './config.mjs'
 import { commandsOf } from './shell.mjs'
@@ -107,8 +107,8 @@ function prune(dir) {
   }
 }
 
-/** This check's own directory in [top]'s git dir. */
-const stateDir = (top) => join(top, git(top, ['rev-parse', '--git-path', 'skrymer-ai/bash-write-check']).trim())
+/** This check's own directory in [top]'s git dir, which git names from [top], or absolutely in a worktree. */
+const stateDir = (top) => resolve(top, git(top, ['rev-parse', '--git-path', 'skrymer-ai/bash-write-check']).trim())
 
 /**
  * Records the bytes an approved Edit or Write, or setup's `apply`, left in [filePath], so a Bash call under way at the
@@ -223,9 +223,8 @@ function check(top, projectDir, config, gated, before, command) {
 async function main() {
   const payload = JSON.parse(readFileSync(0, 'utf8'))
   const id = payload?.tool_use_id?.replace(/[^\w-]/g, '_')
-  if (!id || !process.env.CLAUDE_PROJECT_DIR) return
-  // By their real paths, as git names the checkout, or no file under a symlink would count as gated.
-  const projectDir = realpathSync(process.env.CLAUDE_PROJECT_DIR)
+  const projectDir = process.env.CLAUDE_PROJECT_DIR
+  if (!id || !projectDir) return
   // Snapshots live in the project's own git dir, so the check finds one whatever directory the command left the shell in.
   const snapshots = join(stateDir(git(projectDir, ['rev-parse', '--show-toplevel']).trim()), 'snapshots')
   const file = join(snapshots, `${id}.json`)
@@ -234,8 +233,10 @@ async function main() {
   const before = pre ? null : JSON.parse(readFileSync(file, 'utf8'))
   if (!pre) rmSync(file)
   // The checkout the command runs in: the project, or a worktree of it.
-  const { dir, config } = await loadConfigFor(projectDir, join(pre ? realpathSync(payload.cwd ?? projectDir) : before.dir, '_'), PLUGIN_ROOT)
+  const { dir: checkout, config } = await loadConfigFor(projectDir, join(pre ? (payload.cwd ?? projectDir) : before.dir, '_'), PLUGIN_ROOT)
   if (!config) return
+  // By its real path, as git names the checkout's top.
+  const dir = realpathSync(checkout)
   const top = git(dir, ['rev-parse', '--show-toplevel']).trim()
   const gated = (path) => isTddGated(dir, join(top, path), config.tdd.files, config.tdd.ignore)
   if (pre) return snapshot(top, gated, file, dir)
@@ -256,7 +257,8 @@ async function main() {
   }
 }
 
-if (process.argv[1] === SCRIPT) {
+// Run as the hook, the path it was started by real-pathed as Node real-paths the module's own.
+if (existsSync(process.argv[1] ?? '') && realpathSync(process.argv[1]) === SCRIPT) {
   try {
     await main()
   } catch {

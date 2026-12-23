@@ -1,7 +1,7 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { execSync, spawnSync } from 'node:child_process'
-import { existsSync, readFileSync, symlinkSync, writeFileSync } from 'node:fs'
+import { existsSync, readFileSync, readdirSync, symlinkSync, writeFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { GIT_ENV, git, writeFiles } from './git-fixture.mjs'
@@ -392,6 +392,48 @@ const unsetUp = () =>
     'backend/src/main/kotlin/Shop.kt': 'package shop\n',
     'backend/src/test/kotlin/ShopTest.kt': 'package shop\nimport com.lemonappdev.konsist.api.Konsist\n',
   })
+
+test('setup applied in a worktree keeps its gated file and leaves nothing of the check in the checkout', () => {
+  // Given a worktree of a project setup has a gated test file to write in
+  const worktree = join(tempDir('bash-write-check-worktree-'), 'w1')
+  git(unsetUp(), 'worktree', 'add', '-q', '-b', 'w1', worktree)
+
+  // When setup applies its plan there
+  const { stdout } = bash(worktree, APPLY)
+
+  // Then its file stands, and the ledger is in the git directory, not a tree of its own in the checkout
+  assert.equal(stdout, '')
+  assert.match(read(worktree, RULES), /class CodeRulesTest/)
+  assert.deepEqual(readdirSync(worktree, { recursive: true }).filter((path) => /bash-write-check/.test(path)), [])
+})
+
+test('a gated file is put back when the shell stands in a folder that is gone, or the plugin is reached through a symlink', () => {
+  // Given a project, a folder of it that no longer exists, and the hook's scripts behind a symlink
+  const dir = project()
+  const scripts = join(tempDir('bash-write-check-plugin-'), 'scripts')
+  symlinkSync(SCRIPTS, scripts)
+  const run = (script, cwd, id) => {
+    const at = (event) =>
+      spawnSync('node', [script], {
+        input: JSON.stringify({ hook_event_name: event, tool_use_id: id, tool_name: 'Bash', tool_input: { command: 'dd' }, cwd }),
+        encoding: 'utf8',
+        env: { ...process.env, ...GIT_ENV, CLAUDE_PROJECT_DIR: dir },
+      }).stdout
+    at('PreToolUse')
+    writeFileSync(join(dir, 'web/src/cart.ts'), 'x\n')
+    const stdout = at('PostToolUse')
+    return { stdout, source: read(dir, 'web/src/cart.ts') }
+  }
+
+  // When a command overwrites a gated file in each case
+  const runs = [run(HOOK, join(dir, 'gone'), 'toolu_gone'), run(join(scripts, 'bash-write-check.mjs'), dir, 'toolu_linked')]
+
+  // Then it is put back and named each time
+  for (const { stdout, source } of runs) {
+    assert.equal(source, 'export const total = 0\n')
+    assert.match(stdout, /web\/src\/cart\.ts/)
+  }
+})
 
 const RULES = 'backend/src/test/kotlin/CodeRulesTest.kt'
 const APPLY = `node "${join(SCRIPTS, 'setup.mjs')}" apply`

@@ -246,6 +246,19 @@ test('a worktree reached through a symlink is judged, and one missing a root sti
   assert.equal(judged(runHookOn(project, join(inside, 'acme-api/src/main/kotlin/Invoice.kt'))), true)
 })
 
+test('a gated write named by its real path is judged in a project opened through a symlink, in a folder not made yet', () => {
+  // Given a project opened through a symlink
+  const project = acmeProject()
+  const link = join(tempDir('tdd-gate-link-'), 'project')
+  symlinkSync(project, link)
+
+  // When a gated file and one that isn't are written by their real paths
+  const [gated, open] = ['acme-api/src/main/kotlin/billing/Invoice.kt', 'README.md'].map((file) => judged(runHookOn(link, join(project, file))))
+
+  // Then only the gated one is judged
+  assert.deepEqual([gated, open], [true, false])
+})
+
 /** A stand-in for Probity that prints [out] and exits with [code]. */
 function probityPrinting(out, code) {
   const script = join(tempDir('tdd-gate-probity-'), 'probity.mjs')

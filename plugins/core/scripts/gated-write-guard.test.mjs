@@ -26,8 +26,8 @@ export default defineConfig({
   return dir
 }
 
-/** Runs the hook on a Bash call of [command] run from [cwd], a directory in [project]. */
-function runHook(project, command, cwd = '.') {
+/** Runs the hook on a Bash call of [command] run from [cwd], a directory in [project], which the session opened as [opened]. */
+function runHook(project, command, cwd = '.', opened = project) {
   const result = spawnSync('node', [HOOK], {
     input: JSON.stringify({
       hook_event_name: 'PreToolUse',
@@ -35,7 +35,7 @@ function runHook(project, command, cwd = '.') {
       tool_input: { command },
       cwd: join(project, cwd),
     }),
-    env: { ...process.env, CLAUDE_PROJECT_DIR: project },
+    env: { ...process.env, CLAUDE_PROJECT_DIR: opened },
     encoding: 'utf8',
   })
   return { status: result.status, stdout: result.stdout }
@@ -452,4 +452,17 @@ test('the guard still refuses when the plugin is reached through a symlinked pat
 
   // Then it refuses as it does from the real path
   assert.match(result.stdout, /"permissionDecision":"deny"/)
+})
+
+test('a gated file is refused in a project opened through a symlink, when the shell stands at its real path', () => {
+  // Given a project opened through a symlink
+  const project = acmeProject()
+  const link = join(tempDir('gated-write-guard-link-'), 'acme')
+  symlinkSync(project, link)
+
+  // When commands run from its real path write a gated file, and one that isn't
+  const [source, readme] = ['echo x > acme-api/src/main/kotlin/Order.kt', 'echo x > README.md'].map((command) => runHook(project, command, '.', link).stdout.includes('"deny"'))
+
+  // Then only the gated file is refused
+  assert.deepEqual([source, readme], [true, false])
 })
