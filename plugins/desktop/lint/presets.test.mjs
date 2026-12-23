@@ -339,6 +339,54 @@ test('a style element without a nonce is refused, and the style prop or an eleme
   assert.deepEqual(lines, { 'src/Chart.tsx': [1, 2] })
 })
 
+test("a Radix viewport that injects a style element is refused without a nonce, whichever way it is imported, and another component's viewport is not", () => {
+  // Given Select's and ScrollArea's viewports from each package and by name, then ones with a nonce, one whose props may hold it, and other viewports
+  const files = {
+    'src/ui.tsx': [
+      'import { Select as SelectPrimitive, ScrollArea, NavigationMenu } from "radix-ui"',
+      'import * as Area from "@radix-ui/react-scroll-area"',
+      'import { SelectViewport, Viewport as Items } from "@radix-ui/react-select"',
+      'import { Viewport } from "./viewport"',
+      'export const refused = [',
+      '  <SelectPrimitive.Viewport className="p-1" />,',
+      '  <ScrollArea.Viewport />,',
+      '  <Area.Viewport />,',
+      '  <SelectViewport />,',
+      '  <Items />,',
+      ']',
+      'export const passed = [',
+      '  <SelectPrimitive.Viewport nonce={getNonce()} />,',
+      '  <Area.ScrollAreaViewport {...props} />,',
+      '  <NavigationMenu.Viewport />,',
+      '  <SelectPrimitive.Trigger />,',
+      '  <Viewport />,',
+      ']',
+    ],
+    'src/namespace.tsx': ['import * as Radix from "radix-ui"', 'export const a = <Radix.Select.Viewport />', 'export const b = <Radix.Select.Viewport nonce={nonce} />'],
+  }
+
+  // When they are linted
+  const lines = spa('nonce-to-viewport', files)
+
+  // Then each without a nonce is refused
+  assert.deepEqual(lines, { 'src/ui.tsx': [6, 7, 8, 9, 10], 'src/namespace.tsx': [2] })
+})
+
+test("sonner's Toaster is refused without sonner's stylesheet, and a file that only raises toasts is not", () => {
+  // Given a Toaster alone, one beside the stylesheet, and a file that imports toast
+  const files = {
+    'src/bare.tsx': ['import { Toaster as Sonner } from "sonner"'],
+    'src/styled.tsx': ['import { Toaster } from "sonner"', 'import "sonner/dist/styles.css"'],
+    'src/save.tsx': ['import { toast } from "sonner"'],
+  }
+
+  // When they are linted
+  const lines = spa('sonner-stylesheet', files)
+
+  // Then only the first is refused
+  assert.deepEqual(lines, { 'src/bare.tsx': [1], 'src/styled.tsx': [], 'src/save.tsx': [] })
+})
+
 test('the presets add no file to what ESLint lints, beyond those the scaffolds give a parser', () => {
   // Given TypeScript in extensions the scaffolds' configs give no parser
   const odd = ['export const x: number = 1']

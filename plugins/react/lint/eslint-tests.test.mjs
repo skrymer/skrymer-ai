@@ -158,6 +158,26 @@ test('a wait is judged by the clock as it runs: set as the file is collected, by
   assert.deepEqual(lines, { 'src/Clocked.test.jsx': [2], 'src/Collected.test.jsx': [3], 'src/Hook.test.jsx': [4], 'src/Nested.test.jsx': [3], 'src/Restored.test.jsx': [] })
 })
 
+test("a waitFor on a mock's calls is refused while setInterval alone is faked, since no DOM change makes it look again, and one on the DOM is not", () => {
+  // Given waits on a mock under a faked setInterval, on the DOM, with the timers real again, and on a mock with only the date faked
+  const files = {
+    'src/Save.test.jsx': [
+      "const POLL = { toFake: ['Date', 'setInterval', 'clearInterval'] }",
+      "it('mock', async () => { vi.useFakeTimers(POLL); await waitFor(() => expect(onSave).toHaveBeenCalledWith(1)) })",
+      "it('block', async () => { vi.useFakeTimers(POLL); await waitFor(() => { expect(onSave).not.toHaveBeenCalled() }) })",
+      "it('dom', async () => { vi.useFakeTimers(POLL); await waitFor(() => expect(screen.getByRole('status')).toBeVisible()) })",
+      "it('real', async () => { vi.useFakeTimers(POLL); vi.useRealTimers(); await waitFor(() => expect(onSave).toHaveBeenCalled()) })",
+      "it('date', async () => { vi.useFakeTimers({ toFake: ['Date'] }); await waitFor(() => expect(onSave).toHaveBeenCalled()) })",
+    ],
+  }
+
+  // When they are linted
+  const lines = refused('no-wait-under-fake-timers', files)
+
+  // Then only the two on a mock with the interval faked are refused
+  assert.deepEqual(lines, { 'src/Save.test.jsx': [2, 3] })
+})
+
 test('a wait the fake clock does not freeze passes', () => {
   // Given waits before faking, after going back to real timers, under a clock that advances itself or leaves the timers real, through Vitest's own wait, and in a neighbouring test
   const files = {
@@ -171,18 +191,21 @@ test('a wait the fake clock does not freeze passes', () => {
       "const DATE_ONLY = { toFake: ['Date'] }",
       "it('named', async () => { vi.useFakeTimers(DATE_ONLY); await screen.findByRole('status') })",
       "it('imported', async () => { vi.useFakeTimers(clockOptions); await screen.findByRole('status') })",
+      "it('interval', async () => { vi.useFakeTimers({ toFake: ['Date', 'setInterval', 'clearInterval'] }); await screen.findByRole('status') })",
       "it('polls', async () => { vi.useFakeTimers(); await vi.waitFor(() => expect(done).toBe(true)) })",
     ],
   }
   const frozen = { 'src/Toast.test.jsx': ["it('x', async () => { vi.useFakeTimers(); await screen.findByRole('status') })"] }
+  const timeout = { 'src/Toast.test.jsx': ["it('x', async () => { vi.useFakeTimers({ toFake: ['setTimeout'] }); await screen.findByRole('status') })"] }
 
   // When they are linted, and a frozen one in a project whose clock advances by itself
   const lines = refused('no-wait-under-fake-timers', files)
   const advancing = refused('no-wait-under-fake-timers', frozen, '{ clockAdvances: true }')
 
-  // Then none is refused
+  // Then none is refused, though one with setTimeout alone faked is
   assert.deepEqual(lines, { 'src/Toast.test.jsx': [] })
   assert.deepEqual(advancing, { 'src/Toast.test.jsx': [] })
+  assert.deepEqual(refused('no-wait-under-fake-timers', timeout), { 'src/Toast.test.jsx': [1] })
 })
 
 test('a test with a bare marker, or without its When or Then, is refused, in Vitest and Playwright alike', () => {
