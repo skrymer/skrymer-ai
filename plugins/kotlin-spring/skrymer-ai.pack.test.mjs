@@ -33,6 +33,17 @@ const sources = {
 }
 const read = (file) => sources[file]
 
+test('a type annotated on its own line of code is a pitest target', () => {
+  // Given a value class and a component, each with its annotation in front of it
+  const text = 'package acme.shop\n\n@JvmInline value class Money(val cents: Long)\n\n@Component("till") internal class Till\n'
+
+  // When the file's targets are worked out
+  const found = targets(['src/main/kotlin/acme/shop/Money.kt'], () => text)
+
+  // Then both types are named
+  assert.deepEqual(found, ['acme.shop.Money', 'acme.shop.Money$*', 'acme.shop.MoneyKt', 'acme.shop.Till', 'acme.shop.Till$*'])
+})
+
 test('a pitest report counts its mutants, and one cut short by a killed run is refused', () => {
   // Given a whole report of two mutants, an empty one, and one that ends halfway
   const whole = report(mutation({ line: 12 }), mutation({ line: 13 }))

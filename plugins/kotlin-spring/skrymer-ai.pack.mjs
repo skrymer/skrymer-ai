@@ -1335,7 +1335,7 @@ function pitestTargets(files, read) {
   const targets = files.flatMap((file) => {
     const text = read(file)
     const pkg = packageOf(text)
-    const types = [...text.matchAll(/^(?:[a-z]+\s+)*(?:class|object|interface)\s+(\w+)/gm)].map((match) => match[1])
+    const types = [...text.matchAll(/^(?:(?:[a-z]+|@[\w.:]+(?:\([^)\n]*\))?)\s+)*(?:class|object|interface)\s+(\w+)/gm)].map((match) => match[1])
     const facade = `${file.split('/').at(-1).replace(/\.kt$/, '')}Kt`
     return [...types.flatMap((type) => [qualify(pkg, type), qualify(pkg, `${type}$*`)]), qualify(pkg, facade)]
   })

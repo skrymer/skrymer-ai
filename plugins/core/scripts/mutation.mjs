@@ -73,7 +73,14 @@ function parsed(args) {
 const outDir = ({ top, git }) => resolve(top, git('rev-parse', '--git-path', 'skrymer-ai/mutation'))
 const nameOf = (stack) => [stack.pack, stack.root.replaceAll('/', '-')].filter(Boolean).join('-')
 
-const branchName = (git) => git('rev-parse', '--abbrev-ref', 'HEAD')
+/** The ref of the branch checked out, or null on a detached HEAD. */
+function branchRef(git) {
+  try {
+    return git('symbolic-ref', '-q', 'HEAD')
+  } catch {
+    return null
+  }
+}
 const contentOf = (projectDir, file) => createHash('sha256').update(readFileSync(join(projectDir, file))).digest('hex')
 
 /** What the finished sweeps of [stack] on this branch covered, each file with its content's hash, or null for none. */
@@ -89,10 +96,10 @@ function sweptOf(branch, stack) {
   return isThisBranch(branch.git, swept) ? swept.files : null
 }
 
-/** Whether a sweep at [head] on [name] was on the branch checked out now, not a detached HEAD or an earlier branch of that name: its reflog, which goes with it, holds the commit. */
-function isThisBranch(git, { branch: name, head }) {
-  if (name === 'HEAD' || name !== branchName(git)) return false
-  return git('reflog', 'show', '--format=%H', `refs/heads/${name}`, '--').split('\n').includes(head)
+/** Whether a sweep at [head] on [ref] was on the branch checked out now, not a detached HEAD or an earlier branch of that name: its reflog, which goes with it, holds the commit. */
+function isThisBranch(git, { branch: ref, head }) {
+  if (!ref || ref !== branchRef(git)) return false
+  return git('reflog', 'show', '--format=%H', ref, '--').split('\n').includes(head)
 }
 
 /** The files of [scope] whose content no sweep covered. */
@@ -226,11 +233,11 @@ function sweep(stack, stacks, branch, again, projectDir) {
     file: existsSync(join(rootDir, survivor.file)) ? relative(projectDir, join(rootDir, survivor.file)) : survivor.file,
   }))
   writeFileSync(survivorsPath, survivors.map(({ file, line, mutator, replacement, status }) => `${file}:${line}\t${mutator} → ${replacement}\t${status}\n`).join(''))
-  writeFileSync(join(out, `${nameOf(stack)}.swept.json`), JSON.stringify({ branch: branchName(git), head, files: { ...swept, ...covered } }))
+  writeFileSync(join(out, `${nameOf(stack)}.swept.json`), JSON.stringify({ branch: branchRef(git), head, files: { ...swept, ...covered } }))
   const lines = [
     `${label(stack)}: ${count(total, 'mutant')}, ${total - survivors.length} detected, ${survivors.length} undetected`,
     ...(again ? [`  a re-sweep of ${count(scope.length, 'file')} out of ${inFull}, beside the earlier sweeps and not in place of them`] : []),
-    ...(total ? [] : ['  the changed files hold nothing to mutate']),
+    ...(total ? [] : [`  NOT MEASURED: no mutant ran in ${scope.join(', ')}. Read each: if it holds logic, the engine missed it, so test it by hand. This is not a pass.`]),
     `  survivors: ${survivorsPath}`,
     ...(isEmpty ? [] : [`  report: ${reportName}`]),
     `  log: ${logPath}`,

@@ -296,8 +296,9 @@ const write = (dir, path, text) => writeFileSync(join(dir, path), text)
 const engineArgs = (dir, root = 'web') => JSON.parse(readFileSync(join(dir, root, 'engine-args.json'), 'utf8'))
 
 test('a re-sweep mutates only the files changed since the last sweep, committed or not, and keeps the earlier results', () => {
-  // Given two files swept in full, then committed, and a fix to one
+  // Given two files swept in full on a branch that shares its name with a tag, then committed, and a fix to one
   const dir = swept()
+  git(dir, 'tag', 'feature')
   const full = readFileSync(outFile(dir, 'react-web.survivors.tsv'), 'utf8')
   commit(dir)
   write(dir, 'web/src/utils/tax.ts', 'export const rate = 2\n')
@@ -376,19 +377,19 @@ test('a re-sweep with only a test changed is no sweep, and says when the full on
   assert.match(out, /STOP: react \(web\): every file in scope .*nothing to sweep again.*removed or weakened a test.*without --re-sweep/)
 })
 
-test('a re-sweep of a file with nothing to mutate finishes, and the file is not swept again', () => {
+test('a re-sweep that finds nothing to measure finishes, and names the file as not measured', () => {
   // Given a full sweep, then a fix that leaves a file of types alone
   const dir = swept()
   write(dir, 'web/src/utils/tax.ts', 'export type Rate = number\n')
-  write(dir, 'web/engine-report', strykerReport())
+  write(dir, 'web/engine-report', strykerReport('Ignored', 'CompileError'))
 
   // When it is swept again, and planned once more
   const { status, out } = sweep(dir, 'run', 'react', 'web', '--re-sweep')
   const plan = sweep(dir, '--re-sweep')
 
-  // Then the sweep says there was nothing to mutate, and nothing is left to sweep
+  // Then the sweep names the file, not as a pass, and nothing is left to sweep
   assert.equal(status, 0, out)
-  assert.match(out, /0 mutants, 0 detected, 0 undetected[^]*the changed files hold nothing to mutate/)
+  assert.match(out, /0 mutants, 0 detected, 0 undetected[^]*NOT MEASURED: no mutant ran in web\/src\/utils\/tax\.ts.*This is not a pass/)
   assert.match(plan.out, /react \(web\): SKIP/)
 })
 
@@ -440,7 +441,7 @@ test('a re-sweep never takes the name of another stack', () => {
 test('a re-sweep that measured nothing, or whose engine died, covers no file, and the next one takes it again', () => {
   // Given ways a sweep of a fix can end without measuring it
   const endings = {
-    'every mutant failed to run': [{ 'web/engine-report': strykerReport('RuntimeError', 'CompileError') }, /none of the 2 mutants the engine made ran against the tests/],
+    'every mutant failed to run': [{ 'web/engine-report': strykerReport('RuntimeError', 'RuntimeError') }, /none of the 2 mutants the engine made ran against the tests/],
     'the engine was killed after it wrote a report': [{ 'web/engine.mjs': DYING_ENGINE }, /the engine was stopped before it finished/],
     'the report is cut short': [{ 'web/engine-report': strykerReport('Killed').slice(0, -20) }, /the report at web\/out\/mutation\.json can't be read/],
   }
@@ -472,9 +473,9 @@ test('a Kotlin fix with nothing to mutate finishes its re-sweep, though pitest w
   const again = sweep(dir, 'run', 'kotlin-spring', '--re-sweep')
   const full = sweep(dir, 'run', 'kotlin-spring')
 
-  // Then the re-sweep finishes with nothing to mutate, and the full sweep doesn't
+  // Then the re-sweep finishes and names the file, and the full sweep doesn't finish
   assert.equal(again.status, 0, again.out)
-  assert.match(again.out, /the changed files hold nothing to mutate/)
+  assert.match(again.out, /NOT MEASURED: no mutant ran in api\/src\/main\/kotlin\/acme\/shop\/Order\.kt/)
   assert.equal(full.status, 1)
   assert.match(full.out, /the engine wrote no report/)
 })

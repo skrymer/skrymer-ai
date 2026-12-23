@@ -278,8 +278,8 @@ export default {
     source: SOURCE,
     run: ['pnpm', 'exec', 'stryker', 'run', '--mutate', '{targets}', '--reporters', 'json,clear-text'],
     report: 'reports/mutation/mutation.json',
-    // Mutants Stryker made but never ran against the tests: with no others, the sweep measured nothing.
-    unmeasured: (json) => json.match(/"status":\s*"(?:CompileError|RuntimeError|Ignored)"/g)?.length ?? 0,
+    // Mutants that broke the run rather than a test: with no others, the sweep measured nothing.
+    unmeasured: (json) => json.match(/"status":\s*"RuntimeError"/g)?.length ?? 0,
     memory: '10G',
     notes: 'skills/frontend-dev/references/stryker.md',
   },
