@@ -161,16 +161,19 @@ const timersInAct = {
 const WAITS = /^(?:find(?:All)?By\w+|waitFor|waitForElementToBeRemoved)$/
 const USER_ACTIONS = /^(?:click|dblClick|tripleClick|hover|unhover|tab|keyboard|pointer|type|clear|selectOptions|deselectOptions|upload|copy|cut|paste)$/
 
+/** A matcher of a mock's calls, which change no DOM. */
+const ON_A_MOCK = /\.(?:toHaveBeen\w*Called\w*|toHaveReturned\w*|toHave(?:Last|Nth)Returned\w*|toHaveResolved\w*|toHave(?:Last|Nth)Resolved\w*|toBeCalled\w*)\(/
+
 /**
- * Whether [node], a `vi.useFakeTimers` call, is known to freeze the timers a wait needs. They run on
- * when the clock advances by itself, or when `setTimeout` stays real: a wait also looks again on each
- * change of the DOM, and gives up on a `setTimeout`, so a faked `setInterval` alone never hangs it.
- * Options that can't be read here count as leaving it running.
+ * What [node], a `vi.useFakeTimers` call, is known to freeze: `fake`, every wait; `interval`, only a
+ * wait on what changes no DOM; or `real`, none. Waits run on when the clock advances by itself, or
+ * when `setTimeout` stays real: they look again on each change of the DOM as well as on a
+ * `setInterval`, and give up on a `setTimeout`. Options that can't be read here count as freezing none.
  */
-function freezesWaits(context, node) {
-  if (!node.arguments.length) return true
+function frozenBy(context, node) {
+  if (!node.arguments.length) return 'fake'
   const options = resolve(context, node.arguments[0])
-  if (options.type !== 'ObjectExpression' || options.properties.some(({ type }) => type !== 'Property')) return false
+  if (options.type !== 'ObjectExpression' || options.properties.some(({ type }) => type !== 'Property')) return 'real'
   const option = (name) => options.properties.find((property) => property.key.name === name)?.value
   /** The names a list option holds, null when it isn't given, undefined when it can't be read. */
   const names = (name) => {
@@ -180,11 +183,11 @@ function freezesWaits(context, node) {
     return list.type === 'ArrayExpression' && list.elements.every((element) => typeof element?.value === 'string') ? list.elements.map(({ value }) => value) : undefined
   }
   const [faked, kept] = [names('toFake'), names('toNotFake')]
-  if (faked === undefined || kept === undefined) return false
+  if (faked === undefined || kept === undefined) return 'real'
   const advances = option('shouldAdvanceTime')
-  if (advances && advances.value !== false) return false
+  if (advances && advances.value !== false) return 'real'
   const isFaked = (timer) => (faked === null || faked.includes(timer)) && !kept?.includes(timer)
-  return isFaked('setTimeout')
+  return isFaked('setTimeout') ? 'fake' : isFaked('setInterval') ? 'interval' : 'real'
 }
 
 const noWaitUnderFakeTimers = {
@@ -194,6 +197,8 @@ const noWaitUnderFakeTimers = {
     messages: {
       wait:
         "{{name}} waits on timers of its own, which the fake timers freeze, so it hangs until the test times out. Interact before faking the clock, or fire the one event with fireEvent inside act, then advance inside act and assert with getBy* or queryBy*. Where the project's fake clock advances by itself, pass clockAdvances: true to testRules (react:component-testing).",
+      mock:
+        "waitFor looks again on a setInterval, which the fake timers freeze, or when the DOM changes, and a mock's call changes no DOM: it can time out though the mock was called. Leave setInterval real, or wait for what the user sees, then assert the call (react:component-testing).",
     },
   },
   create(context) {
@@ -220,7 +225,7 @@ const noWaitUnderFakeTimers = {
       CallExpression(node) {
         const name = calledName(node)
         const type = isVi(node, /^useFakeTimers$/)
-          ? freezesWaits(context, node) ? 'fake' : 'real'
+          ? frozenBy(context, node)
           : isVi(node, /^useRealTimers$/) ? 'real'
             // Vitest's own vi.waitFor advances the fake clock on each poll.
             : WAITS.test(name ?? '') && node.callee.object?.name !== 'vi' ? 'wait'
@@ -241,7 +246,9 @@ const noWaitUnderFakeTimers = {
               .sort((one, other) => inTurn(one.home.call, other.home.call)),
             ...clocks.filter((clock) => clock.home?.fn === fn && clock.node.range[0] < wait.node.range[0]),
           ]
-          if (before.at(-1)?.type === 'fake') context.report({ node: wait.node, messageId: 'wait', data: { name: wait.name } })
+          const clock = before.at(-1)?.type
+          if (clock === 'fake') context.report({ node: wait.node, messageId: 'wait', data: { name: wait.name } })
+          if (clock === 'interval' && wait.name === 'waitFor' && ON_A_MOCK.test(context.sourceCode.getText(wait.node.arguments[0]))) context.report({ node: wait.node, messageId: 'mock' })
         }
       },
     }

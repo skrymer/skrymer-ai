@@ -36,8 +36,8 @@ ADR 0041 stands: `'unsafe-inline'` stays out of every directive. This ADR adds t
 
 ## Amendment: Select, ScrollArea and sonner need more than get-nonce (#494)
 
-Rehearsing a release on a real app showed that one `setNonce` doesn't reach every injected style. Radix's `Select.Viewport` and `ScrollArea.Viewport` render a `<style>` themselves, with the nonce of their own `nonce` prop, and never read get-nonce. sonner injects its stylesheet as it is imported and takes no nonce.
+Rehearsing a release on a real app showed that one `setNonce` doesn't reach every injected style. Radix's `Select.Viewport` and `ScrollArea.Viewport` render a `<style>` themselves, with the nonce of their own `nonce` prop, and never read get-nonce. sonner and vaul, shadcn's Drawer, inject their stylesheets as they are imported and take no nonce.
 
-- **Each is fixed at its source.** The two viewports get `nonce={getNonce()}`. The app imports the stylesheet sonner ships, and a small Vite transform takes sonner's own injection out of the bundle, so no violation is reported. The playbook's `references/injected-styles.md` shows both.
+- **Each is fixed at its source.** The two viewports get `nonce={getNonce()}`. The app imports the stylesheet sonner or vaul ships, and a small Vite transform takes the library's own injection out of the bundle, so no violation is reported. The playbook's `references/injected-styles.md` shows each.
 - **The SPA lint preset refuses the ones we know** (ADR 0059): either viewport without a nonce, and a `Toaster` import without the stylesheet. It can't see whether the Vite transform is there, so the app's e2e and `verify.mjs app csp` report that one.
 - **`document.createElement` is not patched to put the nonce on every style element.** It would cover every library in one place, and it passed the same app's e2e. It also lets any script's style through, and the shell's own e2e checks that a bare one is blocked.

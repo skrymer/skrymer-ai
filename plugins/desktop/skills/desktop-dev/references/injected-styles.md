@@ -27,24 +27,37 @@ import 'sonner/dist/styles.css'
 ```
 
 Its own injection is still tried and reported as a violation, which fails `verify.mjs app csp`. Take it
-out of the bundle in `vite.config.ts`:
+out of the bundle in `vite.config.ts`, as for vaul below:
 
 ```ts
-/** sonner injects its styles as it is imported, and takes no nonce: the app loads its stylesheet instead. */
-const sonnerWithoutInjection = {
-  name: 'sonner-without-injection',
+/** Each injects its styles as it is imported, and takes no nonce: the app loads its stylesheet instead. */
+const withoutInjection = {
+  name: 'without-injected-styles',
   transform(code: string, id: string) {
-    if (!/[\\/]sonner[\\/]dist[\\/]index\.mjs/.test(id)) return
+    if (!/[\\/](?:sonner|vaul)[\\/]dist[\\/]index\.mjs/.test(id)) return
     return code.replace(/^__insertCSS\(.*\);?$/m, '')
   },
 }
 
-export default defineConfig({ plugins: [sonnerWithoutInjection, react(), tailwindcss()] })
+export default defineConfig({ plugins: [withoutInjection, react(), tailwindcss()] })
+```
+
+## vaul, shadcn's Drawer
+
+vaul injects its styles the same way, and the transform above covers it. Its `package.json` doesn't
+export the stylesheet it ships, so give it a name in `vite.config.ts`, then import `vaul/style.css` in
+`ui/drawer.tsx`:
+
+```ts
+resolve: {
+  alias: { 'vaul/style.css': resolve(import.meta.dirname, './node_modules/vaul/style.css') },
+}
 ```
 
 ## Another library
 
-Read `verify.mjs app csp` on the screen that uses it, then look in the library for `nonce`. If it
-takes one, pass `getNonce()`. If it takes none, load the stylesheet it ships. Never add
-`'unsafe-inline'`, and never patch `document.createElement` to put the nonce on every style: that
-allows any script's style, which the nonce is there to refuse.
+Read `verify.mjs app csp` on the screen that uses it, then look in the library for `nonce`. If it takes
+one, pass `getNonce()`. If it takes none, load the stylesheet it ships, and take its own injection out
+of the bundle, or it is still reported. Never add `'unsafe-inline'`, and never patch
+`document.createElement` to put the nonce on every style: that allows any script's style, which the
+nonce is there to refuse.
