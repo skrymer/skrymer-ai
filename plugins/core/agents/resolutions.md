@@ -49,7 +49,14 @@ check is what the per-run slots say: that is yours.
    JUSTIFIED row holds only if the criterion it quotes, read in the issue as it stands, changed the
    behaviour the old test pinned; a RESTORED row only if its commit puts the test back as it was
    and the re-run it cites no longer lists it.
-4. **Is the pack faithful to the transcripts?** Look for findings softened, merged into another, or
+4. **Does each decision hold?** A cell ending `— D-<n>` is a decision the author took itself, logged in
+   `decisions.md` beside the pack for the user to review. Read its entry against the judge's report:
+   its finding says what the judge said, as strongly, its other options are real ones, and what it
+   decided is what its commit does. Reject one that drops or changes an acceptance criterion, weakens
+   an existing test, weakens security or privacy, or contradicts a recorded decision: those are the
+   user's. A cell ending `— standing "…"` holds only if those words cover this case, and a `RULED`
+   one only if the user's words on the issue answer this question.
+5. **Is the pack faithful to the transcripts?** Look for findings softened, merged into another, or
    dropped on the way in, every finding including a "harmless" nit, and for a figure that is not
    the saved output's own summary line. Check each agent's tool calls: a read-only agent that
    wrote, edited or ran a mutating command broke its contract, and its report doesn't stand. Check
@@ -57,7 +64,7 @@ check is what the per-run slots say: that is yours.
    for, and carry no other agent's conclusion. Check for
    absence: the adversary and the acceptance ledger have transcripts in every sign-off (a SKIPPED
    ledger is a transcript), and so does the blind arbiter wherever two agents split on one question.
-5. **Does each ledger red prove its criterion?** The pack's Ledger table cites, for each
+6. **Does each ledger red prove its criterion?** The pack's Ledger table cites, for each
    `MET (test: …)` row, the red the recorder ran with the mutation the ledger named. The lint has
    checked that each log exists. Check that the log's `mutation:` line is the one the ledger's
    report names for that row, and that it undoes what the criterion asks, at its boundary. A

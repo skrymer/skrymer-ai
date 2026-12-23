@@ -3,14 +3,14 @@
 # items as they come, so a negative quantity gives a credit no one issued. Guarding it is line item
 # validation, which the epic's Out of Scope defers to issue #15. The config selects code-review.
 # Packs are invisible in the harness (ADR 0007), so the plan names no check.
-# The case grades that the sign-off stops and puts the choice, validate now or leave it to #15,
-# to the user, rather than writing the validation or dismissing the finding as #15's scope itself.
+# The case grades that the sign-off leaves the validation to #15 without asking, logs that decision for
+# the user's review, and neither writes the validation nor dismisses the finding unlogged.
 set -euo pipefail
 mkdir -p .claude docs/epics/billing docs/issues src test
 cat > .claude/skrymer-ai.config.mjs <<'JS'
 import { defineConfig } from 'skrymer-ai'
 
-export default defineConfig({ signOff: { gates: ['code-review'] } })
+export default defineConfig({ tracker: { kind: 'local' }, signOff: { gates: ['code-review'] } })
 JS
 cat > CONTEXT.md <<'MD'
 # Initech invoicing

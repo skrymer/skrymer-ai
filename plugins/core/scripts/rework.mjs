@@ -27,7 +27,7 @@ import { BRANCH_RULE, duration, git, phaseSplit, plural, roundOf, skillCheck } f
 
 const SCRIPT = fileURLToPath(import.meta.url)
 const SENT_BACK = ['fixed', 'refactored', 'restored']
-const KEPT = ['justified', 'claim', 'other']
+const KEPT = ['justified', 'claim', 'ruled', 'decided', 'other']
 const UNRECORDED = 'unrecorded'
 
 function main(projectDir) {

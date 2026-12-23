@@ -17,15 +17,16 @@ design-review  ⚠️ 2 findings → 1 refactored (reused the existing formatter
   adversary    ✅ SHOULD MERGE; closest attack: "unreachable from the UI" (the cart posts it)
   acceptance   ⚠️ 6 criteria: 4 MET (3 by a recorded red, AC-3 by probe → verify) · 1 PARTIAL → fixed · 1 MISSING (AC-5's test green under its mutation) → test fixed
   arbiter      not spawned (no split)
-check-adrs     ⚠️ 1 FAIL → CONTEXT.md amended (the user's call); drift fixed in README.md
+check-adrs     ⚠️ 1 FAIL → code fixed to the ADR (D-1); drift fixed in README.md
 resolutions    ⚠️ 9 rows: 8 upheld, 1 dismissal rejected ("pre-existing": the diff moved the line) → fixed
                pack faithful to 5 transcripts; briefs clean
 verify         ✅ desktop + phone: qty 0 ✅ · qty 999 ✅ · AC-3 probe "Ünïcode name" ✅
   break-it     ⚠️ 4 charters: 3 pass · EX-12.2 fail (double-click on Place order: 2 orders) → fixed red-first
-               EX-12.4 fail (cart edited in two tabs: last save wins silently) → the user's call, now AC-7
+               EX-12.4 fail (cart edited in two tabs: last save wins silently) → decided: warned before saving, now AC-7 (D-2)
   verdict      ⚠️ 1 UNCOVERED (empty cart) → driven ✅
 resolutions′   not re-run (verify changed no code)
 
+decisions      2 wait for your review: <link to the decisions issue>
 check green again. Committed and pushed to <branch>.
 conformance    ⚠️ 2 deviations: 1 run-fault (code-reviewer-2 sent a retyped brief) → CLAUDE.md · 1 rule-misfit (simplify's step 3 has no tests to run in a docs-only change) → filed skrymer/skrymer-ai#141
 retro          cost 1.9M tokens, 2h10m active over 3 sessions · top: build test runs 41%, verify walk 22%, code-reviewer 9%

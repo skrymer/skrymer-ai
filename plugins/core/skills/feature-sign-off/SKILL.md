@@ -33,7 +33,7 @@ and `<base>` is this skill's base directory: `sign-off.mjs` (the plan and the ch
 `preflight.mjs` (what the gates need, before anything runs), `test-weakening.mjs` (the existing
 tests the branch weakened), `brief.mjs` (each brief), `transcript.mjs` (what each agent was sent and returned),
 `red-proof.mjs` (the red that pins a fix), `pack-lint.mjs` (the pack's bookkeeping),
-`design-findings.mjs` (the design findings logs), `rework.mjs` (rework across issues) and
+`decisions.mjs` (the decisions issue), `design-findings.mjs` (the design findings logs), `rework.mjs` (rework across issues) and
 `report.mjs` (a lesson filed upstream). Never
 retype their steps as shell: scripts do the sign-off's bookkeeping, and agents and the user do
 its judging.
@@ -116,9 +116,9 @@ ledger's proof, acting on what returned, and gate 4. Launch no judge before it i
    pass checked the other transcripts, so check its own before reading its charters:
    `transcript.mjs check <transcript> break-it-tester [--label <n>]`, and re-run a rejected
    tester, briefed as rendered. Rule each charter `fail` one of
-   two ways. A bug in the diff is fixed red-first, like any finding. Behaviour no AC defines goes
-   to the user, stopping the sign-off, and their decision is written into the issue as an AC in
-   their words, the route an UNSOUND ledger row takes, before the sign-off continues. Then spawn
+   two ways. A bug in the diff is fixed red-first, like any finding. Behaviour no AC defines
+   is a decision: take it, write it into the issue as an AC marked as yours, and log it
+   ([references/decisions.md](references/decisions.md)). Then spawn
    the **verdict auditor** (`core:verdict-auditor`) with the results file and the diff, and drive
    what it lists as UNCOVERED or WEAK. A FAIL goes back to the gate that owns the
    fix, then here again. **If this gate changed code, the resolutions pass (gate 4) runs again** on what
@@ -152,11 +152,15 @@ The fan-out buys a fresh context, not an independent position, unless the brief 
 
 ## Fix-or-justify
 
-Every finding is fixed or carries a reason it isn't, and an unaddressed finding means the sign-off
-isn't done.
+Every finding is fixed, or carries a reason it isn't, a ruling of the user or a logged decision. An
+unaddressed finding means the sign-off isn't done.
+
+- **A finding that needs a decision doesn't wait for the user.** Take the option you recommend, log it
+  for their review and go on, by [references/decisions.md](references/decisions.md), which also names
+  the few questions that do stop the sign-off.
 
 - **One row per remedy.** A dismissal answers every remedy its finding names. A row citing the
-  user's ruling quotes the question as asked, and an item the question didn't name is asked again.
+  user's ruling quotes their words from the issue, and an item they didn't name is a decision of its own.
 - **Quote every source a dismissal cites as it stands when you write it**: the ADR, the other
   issue's scope, the precedent on the default branch. Never a handoff or a prototype.
 - **A dismissal resting on behaviour that was claimed but never reproduced doesn't hold.** Stage
@@ -174,7 +178,7 @@ isn't done.
 - **A harm the diff makes worse is fixed**, red-first if a test can measure it. "By design",
   "transient" or "accepted" is not a resolution for it, and neither is a tool refusing the fix.
 - **"A follow-up" holds only with a filed issue's number**, and for a fix that needs deferred work,
-  only with the user's ruling to defer it. A risk deferred to a later or on-device
+  only with the user's ruling to defer it or a logged decision. A risk deferred to a later or on-device
   check is written into that issue's criteria, with the exact steps, in the same step.
 - **A fix is pinned only by a test that fails when the fix is removed.** Prove it with the
   red-proof recorder, never by mutating the source in place:

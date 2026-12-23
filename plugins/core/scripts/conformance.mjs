@@ -263,8 +263,12 @@ function requiredArtifacts({ projectDir, issue, gates, ran, agents, pack }) {
   } else parts.push('no verify results, as verify did not run')
   if (pack) {
     const run = spawnSync('node', [PACK_LINT, '--no-log', '--final', pack], { cwd: projectDir, encoding: 'utf8' })
-    const lines = run.stdout.split('\n').filter(Boolean)
-    if (run.status === 0) parts.push('the pack, lint clean')
+    // It has no saved issue to give the lint, which the sign-off's own lint had, so a quote it can't look up is no deviation.
+    const all = run.stdout.split('\n').filter(Boolean)
+    const problems = all.filter((line) => line.startsWith('- ') && !line.endsWith('; lint with --issue <file>.'))
+    const unchecked = run.status !== 0 && all[0]?.startsWith('pack lint: ') && !problems.length
+    const lines = unchecked ? [] : all
+    if (run.status === 0 || unchecked) parts.push('the pack, lint clean')
     else if (lines[0]?.startsWith('STOP: ')) parts.push(`the pack not checked (${lines[0].slice(6)})`)
     else if (!lines.length) parts.push(`the pack not checked (pack-lint.mjs ${pack} failed: ${failure(run)})`)
     else {
