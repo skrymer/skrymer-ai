@@ -171,6 +171,7 @@ export function decisionProblems(entries, published = {}, since = null) {
     const before = published[id]
     if (fields[ANSWER] && !before) problems.push(`${id}: holds an answer of the user's, and was never published for them to see. Drop it, publish, and add their words once they have looked.`)
     else if (fields[ANSWER] && !before.answer && since !== null && Date.parse(before.at) >= since) problems.push(`${id}: holds an answer of the user's, and the sign-off that decided it still runs. They review it once that is over: one given up is ended with sign-off.mjs done. If they settled the question meanwhile, write their words on the issue and make the cell RULED.`)
+    else if (before?.answer && !fields[ANSWER]) problems.push(`${id}: the user answered it, ${before.answer}, and the entry here lacks their words. Put them back as "- **${ANSWER}:** ${before.answer}", beside what was decided then, "${before.decided}".`)
     else if (before?.answer && fields[ANSWER] === before.answer && fields.Decided !== before.decided) problems.push(`${id}: what was decided changed under the user's answer, "${before.answer}", which was to "${before.decided}". Put it back, or log the change as a decision of its own.`)
     const commit = fields.Commit
     if (!commit || commit === 'none') continue
@@ -239,7 +240,9 @@ async function publish(path, { title: given, to, recreate, of }, projectDir) {
   const at = recreate ? undefined : (to ?? before.link)
   const known = !local && at && at !== before.link ? decisionsIssue(projectDir, at, title) : {}
   const published = { ...known, ...before.entries }
-  const problems = [...misnamed(path).map((line) => `"${line}": an entry's heading reads "## D-<n>: <the question>".`), ...decisionProblems(entries, published, of ? runningOf(projectDir, path) : runningSince(projectDir))]
+  // An answer the issue holds and this clone never published is another clone's to have written.
+  const overwritten = entries.filter(({ id, fields }) => !before.entries[id] && known[id]?.answer && fields[ANSWER] && fields[ANSWER] !== known[id].answer)
+  const problems = [...overwritten.map(({ id }) => `${id}: the issue holds another answer of the user's, ${known[id].answer}, which publishing would write over. Ask them which one stands.`), ...misnamed(path).map((line) => `"${line}": an entry's heading reads "## D-<n>: <the question>".`), ...decisionProblems(entries, published, of ? runningOf(projectDir, path) : runningSince(projectDir))]
   if (problems.length) throw new Stop(`the decisions can't be reviewed as they stand:\n${problems.map((each) => `- ${each}`).join('\n')}`)
   const body = `${INTRO}\n<!-- feature: ${basename(path, '.md')} -->\n\n${fromFirstSection(readFileSync(path, 'utf8'))}`
   const link = local ? inFile(projectDir, { title, body, at }) : onGitHub(projectDir, { title, body, before: at })
@@ -252,7 +255,7 @@ async function publish(path, { title: given, to, recreate, of }, projectDir) {
 
 const TITLE = 'Decisions to review: '
 /** The feature a published text is of, which names its file in every clone. */
-const FEATURE = /^<!-- feature: ([\w.-]+) -->\r?$/m
+const FEATURE = /^<!-- feature: ([\w.-]+) -->\s*$/m
 
 async function isLocal(projectDir) {
   const { config, errors } = await loadConfig(projectDir, PLUGIN_ROOT)
@@ -374,7 +377,7 @@ function fromFirstSection(text) {
     if (/^\s{0,3}(?:```|~~~)/.test(line)) fenced = !fenced
     return !fenced && /^##\s/.test(line)
   })
-  return lines.slice(first).join('\n')
+  return first < 0 ? '' : lines.slice(first).join('\n')
 }
 
 /** Runs gh with [args] in [projectDir], [input] on its stdin. */

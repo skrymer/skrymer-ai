@@ -25,7 +25,7 @@ export function shortOf(dir, { megabytes, files }, stat) {
 
 if (process.argv[1] === fileURLToPath(import.meta.url)) {
   const [dir, megabytes, files] = process.argv.slice(2)
-  if (![megabytes, files].every((each) => Number(each) >= 0)) {
+  if (![megabytes, files].every((each) => /^\d+(?:e\d+)?$/.test(each ?? ''))) {
     console.error('usage: node scripts/free-space.mjs <dir> <MB> <files>')
     process.exit(1)
   }

@@ -575,3 +575,46 @@ test('an answer to a file the record doesn’t know was in step is published at 
   assert.equal(said.length, 1)
   assert.equal(status, 0, stdout)
 })
+
+test('an answer the user gave is never dropped, nor written over from a clone that didn’t know it', () => {
+  // Given an answered and published decision, and clones whose own entry has no answer, or another
+  const { dir, file, publish, stub, calls } = project([entry('D-1')])
+  publish()
+  answer(file, 'D-1', 'fine')
+  publish()
+  const sent = calls().length
+  const from = (fields) => {
+    const { clone, run } = cloneOf(dir, stub)
+    git(clone, 'switch', '-qC', '12-cart-limits')
+    writeFileSync(run('path').stdout.trim(), entry('D-1', fields))
+    return run('publish', '--title', 'Cart limits', '--to', ISSUE)
+  }
+
+  // When each clone publishes to the issue, and the first drops the answer
+  const [none, other] = [from({ Decided: 'accept it' }), from({ 'Your answer': '"no"' })]
+  writeFileSync(file, entry('D-1'))
+  const dropped = publish()
+
+  // Then each stops with their words, and nothing was sent
+  for (const { status, stdout } of [none, dropped]) {
+    assert.equal(status, 1)
+    assert.match(stdout, /D-1: the user answered it, "fine", and the entry here lacks their words/)
+  }
+  assert.match(other.stdout, /D-1: the issue holds another answer of the user's, "fine"/)
+  assert.ok(calls().slice(sent).every(({ args }) => args[1] === 'view'))
+})
+
+test('an emptied issue gives a new clone no decision, and a padded one keeps its feature’s name', () => {
+  // Given an issue someone emptied, and one with space added to each line
+  const dir = gitProject({ 'a.md': 'a\n' })
+  const pathOf = (body) => withIssues(dir, [{ title: 'Decisions to review: Cart', body }], 'path', '--of', ISSUE).stdout.trim()
+
+  // When each one's file is asked for
+  const padded = pathOf(`<!-- feature: 12 -->  \r\n\r\n${entry('D-1')}`)
+  rmSync(dirname(padded), { recursive: true })
+  const emptied = pathOf('gone')
+
+  // Then the names hold, and the emptied one's file is empty
+  assert.ok(padded.endsWith('/12.md'), padded)
+  assert.equal(readFileSync(emptied, 'utf8'), '')
+})

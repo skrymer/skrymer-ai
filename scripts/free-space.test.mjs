@@ -38,12 +38,12 @@ test('a missing folder and numbers that are none are refused, and never read as 
   const script = join(import.meta.dirname, 'free-space.mjs')
 
   // When each is asked about
-  const [gone, typo, none] = [['/nonexistent-x', '1', '1'], [tmpdir(), '5oo', '1'], [tmpdir()]].map((args) => runScript(script, tmpdir(), args))
+  const [gone, typo, none, empty] = [['/nonexistent-x', '1', '1'], [tmpdir(), '5oo', '1'], [tmpdir()], [tmpdir(), '', '']].map((args) => runScript(script, tmpdir(), args))
 
   // Then each fails with why
-  assert.deepEqual([gone.status, typo.status, none.status], [1, 1, 1])
+  assert.deepEqual([gone.status, typo.status, none.status, empty.status], [1, 1, 1, 1])
   assert.match(gone.out, /^\/nonexistent-x doesn't exist/)
-  for (const { out } of [typo, none]) assert.match(out, /^usage: /)
+  for (const { out } of [typo, none, empty]) assert.match(out, /^usage: /)
 })
 
 test('the test runner asks after the room in its own temp folder, and one inside another run doesn’t', () => {
