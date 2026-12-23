@@ -28,7 +28,7 @@ _Avoid_: PRD.
 One selectable check in the sign-off (verify, simplify, mutation, code-review, design-review, check-adrs, security, language). An engine gate (mutation, verify) runs once per stack root whose pack provides that engine. Selecting it with no such pack is a config error.
 
 **Survivors file**:
-What a mutation sweep leaves for triage: one line per mutant no test detected, `file:line<TAB>mutator → replacement<TAB>status`, with no header, so its line count is the survivor count. One per stack, in the repo's git dir under `skrymer-ai/mutation/`, beside the sweep's log. The sign-off's pack lint counts verdict rows against it.
+What a mutation sweep leaves for triage: of the mutants no test detected, one for each line the branch changed, `file:line<TAB>mutator → replacement<TAB>status`, with no header, so its line count is the count to judge. The sweep prints how many it held back. One per stack, in the repo's git dir under `skrymer-ai/mutation/`, beside the sweep's log. The sign-off's pack lint counts verdict rows against it.
 _Avoid_: copying survivors into a log by hand; a score in place of a verdict per line.
 
 **Verify results file**:

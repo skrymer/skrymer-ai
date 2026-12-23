@@ -1,13 +1,13 @@
 ---
 name: sign-off-judging
-description: Gates 3 to 5 of core:feature-sign-off, which invokes it in every sign-off once mutation is done: the test weakening check, the one batch that judges one commit (code-review, design-review, security, check-adrs, language, the diagram auditor, the adversary, the acceptance ledger, verify's walk and the break-it tester), the ledger's proof, the fixes, the second round, and the resolutions pass. Use only inside a running sign-off, when it reaches the batch or the resolutions pass; never for a standalone code review.
+description: Gates 2 to 5 of core:feature-sign-off, which invokes it in every sign-off once simplify is done: the test weakening check, the one batch that judges one commit (code-review, design-review, security, check-adrs, language, the diagram auditor, the adversary, the acceptance ledger, verify's walk and the break-it tester), the ledger's proof, the fixes, when the mutation gate runs, the second round, and the resolutions pass. Use only inside a running sign-off, when it reaches the batch or the resolutions pass; never for a standalone code review.
 user-invocable: false
 ---
 
 # Sign-off judging
 
-Gates 3 to 5 of [`/core:feature-sign-off`](../feature-sign-off/SKILL.md), which invokes this
-skill in every sign-off once its mutation gate is done and keeps every rule it states, its run
+Gates 2 to 5 of [`/core:feature-sign-off`](../feature-sign-off/SKILL.md), which invokes this
+skill in every sign-off once its simplify gate is done and keeps every rule it states, its run
 log and its fix-or-justify included. Run the scripts from the project root, where `<scripts>` is
 `<base>/../../scripts`, core's scripts directory, and `<base>` is this skill's base directory.
 **Render every brief** with `node <scripts>/brief.mjs` and send its output exactly as printed,
@@ -16,7 +16,7 @@ never retyped or added to
 
 ## The gates
 
-3. **One batch judges one commit: code-review, design-review, security, check-adrs, language and verify.**
+2. **One batch judges one commit: code-review, design-review, security, check-adrs, language and verify.**
    **First, the test weakening check**, in every sign-off: commit, then run the command the plan
    prints (`node <scripts>/test-weakening.mjs`). It lists, with file:line, each existing test the
    branch deleted, renamed with its body gone, skipped (a focus elsewhere in its file, or a
@@ -95,20 +95,25 @@ never retyped or added to
      included. A diagram fix passes the render check before it lands:
      `node <scripts>/mermaid-check.mjs <doc>`. Batch a gate's fixes, then run the touched
      tests once.
-   - **Then the second round, and there is no third.** Commit the fixes, run
+   - **Then mutation, once**, when the plan has it, as the sign-off's gate 3 says: after the batch's
+     fixes, so its tests are reviewed with them.
+   - **Then the second round, and there is no third.** Commit, run
      `node <scripts>/sign-off.mjs check`, and re-run with `--label 2` each judge whose findings led
-     to a fix or whose subject a fix touched: a code change for the code reviewer, a constraint
-     check-adrs cited, a criterion the ledger judged. Its brief names the commits since the first round,
-     and it may read everything. What it finds is fixed red-first, justified or decided and logged, and
+     to a fix or whose subject a fix touched: a code change or a new test for the code reviewer, a constraint
+     check-adrs cited, a criterion the ledger judged. The round's resolutions pass (gate 4) reads the
+     same commit and edits nothing either, so launch it in the same message. Each brief names the
+     commits since the first round, and its judge may read everything. What the round finds is fixed
+     red-first, justified or decided and logged, and
      isn't judged again except by the resolutions pass: `brief.mjs` refuses a third round. The adversary
      isn't re-run. A decision that settles how a criterion is met goes into the issue as
      [../feature-sign-off/references/decisions.md](../feature-sign-off/references/decisions.md) says.
-   - **Walk again what the fixes reach**, on the commit as it ships, as gate 5 says. It isn't a round.
-   - **A fix on a line the mutation gate swept re-runs its sweep** over the files the fix
-     touched (`core:mutation-test`, step 5), at any later point in the run. A verdict on a changed line no longer stands.
+     A first round that changed nothing needs no second.
+   - **After the last fix, walk again what the fixes reach**, on the commit as it ships, as gate 5 says. It isn't a round.
+   - **A fix to code the mutation gate swept is swept again**, for the lines the fix
+     changed (`core:mutation-test`, step 5), at any later point in the run. A verdict on a changed line no longer stands.
 
 4. **The resolutions pass: does anything approve its own fix?** Always runs, after each round's
-   fixes, so at most twice, the last time after the last decision. Commit, run
+   fixes, so at most twice, the second time after the last decision and the last walk, and not when nothing changed since the first. Commit, run
    `node <scripts>/sign-off.mjs check`, re-run the test weakening check on that commit with `--label 2` (`3` and
    on for a later pass), and row every line of its findings file under its own source,
    `test-weakening-2`, so a fix that weakened a test is caught too. A finding the pack already

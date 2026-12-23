@@ -985,7 +985,7 @@ test('with no signOff, every gate whose engine an enabled pack provides is selec
   const { config } = await loadConfig(project, PLUGIN_ROOT)
 
   // Then every gate is selected except verify, which no enabled pack provides
-  assert.deepEqual(config.signOff.gates, ['simplify', 'mutation', 'code-review', 'design-review', 'check-adrs'])
+  assert.deepEqual(config.signOff.gates, ['simplify', 'code-review', 'design-review', 'check-adrs', 'mutation'])
 })
 
 test('an unknown sign-off gate is an error listing the gates there are', async () => {
@@ -997,7 +997,7 @@ test('an unknown sign-off gate is an error listing the gates there are', async (
 
   // Then the error names the gate and lists the valid ones
   assert.deepEqual(result, {
-    errors: ['signOff.gates: there is no gate "lint". Gates: simplify, mutation, code-review, design-review, security, check-adrs, language, verify.'],
+    errors: ['signOff.gates: there is no gate "lint". Gates: simplify, code-review, design-review, security, check-adrs, language, verify, mutation.'],
   })
 })
 
@@ -1446,7 +1446,7 @@ test('a pack’s malformed readiness checks are config errors naming the pack, t
   // Then every bad field is named, under the pack's check
   assert.deepEqual(result, {
     errors: [
-      `the acme pack's ready[0].gate: expected one of check, simplify, mutation, code-review, design-review, security, check-adrs, language, verify, not "deploy".`,
+      `the acme pack's ready[0].gate: expected one of check, simplify, code-review, design-review, security, check-adrs, language, verify, mutation, not "deploy".`,
       `the acme pack's ready[1].command: expected the command the check runs, such as 'docker'.`,
       `the acme pack's ready[1].args: expected a list of words, or a function of the root giving one.`,
       `the acme pack's ready[1].why: expected what fails without it, in a few words.`,

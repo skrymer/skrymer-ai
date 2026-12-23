@@ -207,9 +207,7 @@ flowchart TD
   plan["sign-off.mjs<br/>the selected gates in core's order"] --> check["sign-off.mjs check<br/>each touched stack's check command"]
   check -- fails --> stop(["STOP before any agent"])
   check --> simplify["simplify<br/>/simplify"]:::gate
-  simplify --> mutation["mutation<br/>/core:mutation-test, per stack with an engine"]:::gate
-  mutation --> triager["mutant triager<br/>core:mutant-triager, a verdict per survivor"]
-  triager --> judging
+  simplify --> judging
   subgraph judging ["one batch, on one commit, before any fix"]
     review["code-review<br/>core:code-reviewer"]:::gate
     design["design-review<br/>core:design-reviewer"]:::gate
@@ -228,7 +226,10 @@ flowchart TD
   judging -- "two agents split" --> arbiter["blind arbiter<br/>core:blind-arbiter"]
   judging --> fixes["fix or justify"]
   arbiter --> fixes
-  fixes -- "a fix on swept lines" --> mutation
+  fixes -- "after round one, once; then only<br/>for a fix on swept lines" --> mutation["mutation<br/>/core:mutation-test, per stack with an engine"]:::gate
+  mutation --> triager["mutant triager<br/>core:mutant-triager, one survivor per changed line"]
+  triager -- "a missing test" --> fixes
+  triager --> judging
   fixes --> rewalk["walk again what a fix reaches<br/>core:verdict-auditor judges the rest"]
   rewalk --> resolutions["resolutions pass<br/>core:resolutions"]:::fixed
   resolutions -- "a row rejected" --> fixes

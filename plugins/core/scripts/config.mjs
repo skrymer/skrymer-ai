@@ -453,7 +453,7 @@ export function requiredSkills(rules, files) {
 }
 
 /** The sign-off's gates in the order core runs them. A project selects among them and cannot reorder them. */
-export const GATES = ['simplify', 'mutation', 'code-review', 'design-review', 'security', 'check-adrs', 'language', 'verify']
+export const GATES = ['simplify', 'code-review', 'design-review', 'security', 'check-adrs', 'language', 'verify', 'mutation']
 
 /** The gates that run only when `signOff.gates` names them, never by default. */
 const OPT_IN = ['security', 'language']

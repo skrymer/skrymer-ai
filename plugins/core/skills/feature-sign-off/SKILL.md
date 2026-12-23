@@ -95,25 +95,24 @@ Run only the selected ones, in this order. Act on what each surfaces before star
    signature says. Re-read a cross-reference moved to a new target: the link resolves while the
    claim goes false. Re-run the touched tests, then commit.
 
-2. **mutation: do the tests catch bugs?** Run `/core:mutation-test`, naming the issue the change
-   delivers, which sweeps each stack the plan names, scoped to what the branch changed as of
-   simplify's commit, and hands every survivor to a fresh mutant triager (`core:mutant-triager`)
-   for its verdict, judged against the issue's criteria. It runs here because the code is final
-   after simplify, and because the tests it adds are reviewed next. Commit the new tests after
-   `sign-off.mjs check` passes.
-
 **Then, in every sign-off, whatever is selected: invoke `core:sign-off-judging`** with the Skill
-tool and follow it whole. It holds the test weakening check, gate 3's batch (the
+tool and follow it whole. It holds the test weakening check, gate 2's batch (the
 adversary and the acceptance ledger launch even with none of its reviewers selected), the
 ledger's proof, the fixes and the second round, and gate 4. Launch no judge before it is loaded.
 
-3. **code-review, design-review, security, check-adrs, language and verify, in one batch on one
+2. **code-review, design-review, security, check-adrs, language and verify, in one batch on one
    commit**, as `core:sign-off-judging` says.
+
+3. **mutation: do the tests catch bugs?** Once, after the batch's findings are fixed, so its new tests
+   are in the second round. Run `/core:mutation-test`, naming the issue the change
+   delivers, which sweeps each stack the plan names and hands one survivor for each changed line to a
+   fresh mutant triager (`core:mutant-triager`) for its verdict, judged against the issue's criteria.
+   Commit the new tests after `sign-off.mjs check` passes.
 
 4. **The resolutions pass: does anything approve its own fix?** Always runs, as
    `core:sign-off-judging` says.
 
-5. **verify: does the shipping code work?** Runs inside gate 3's batch, on the commit the judges have.
+5. **verify: does the shipping code work?** Runs inside gate 2's batch, on the commit the judges have.
    Run the verify skill of each stack the plan names
    (`/web-e2e:verify` walks a web app in a browser; `/desktop:verify` walks a desktop app in
    Electron, and replaces the browser walk of its SPA). When the walk-through's results are

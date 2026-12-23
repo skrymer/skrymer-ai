@@ -45,7 +45,7 @@ test('the plan lists the gates a config selects in core’s order, whatever orde
   assert.equal(status, 0, out)
   const gates = [...out.matchAll(/^ {2}\d\. (\S+)/gm)].map((match) => match[1])
   assert.deepEqual(gates, ['simplify', 'check-adrs', 'verify'])
-  assert.match(out, /^ {2}not selected: mutation, code-review, design-review, security, language$/m)
+  assert.match(out, /^ {2}not selected: code-review, design-review, security, language, mutation$/m)
 })
 
 test('the plan runs verify over each web-e2e stack even when the gates leave it out, and says it is fixed', () => {
@@ -130,8 +130,8 @@ test('the plan names each engine gate’s stacks, from the enabled packs that pr
 
   // Then mutation runs per stack with a mutation engine, and verify per stack with a verify engine
   assert.equal(status, 0, out)
-  assert.match(out, /^ {2}2\. mutation {6}kotlin-spring \(api\), react \(web\)$/m)
-  assert.match(out, /^ {2}6\. verify {8}web-e2e \(e2e\) by \/web-e2e:verify — fixed/m)
+  assert.match(out, /^ {2}6\. mutation {6}kotlin-spring \(api\), react \(web\)$/m)
+  assert.match(out, /^ {2}5\. verify {8}web-e2e \(e2e\) by \/web-e2e:verify — fixed/m)
 })
 
 test('the plan names the check each touched stack runs before any agent, and the untouched ones it skips', () => {
@@ -200,7 +200,7 @@ test('a config with errors stops the plan, naming each error', () => {
 
   // Then it stops with the config's error naming the valid gates
   assert.equal(status, 1)
-  assert.match(out, /^ {2}signOff\.gates: there is no gate "lint"\. Gates: simplify, mutation, code-review, design-review, security, check-adrs, language, verify\.$/m)
+  assert.match(out, /^ {2}signOff\.gates: there is no gate "lint"\. Gates: simplify, code-review, design-review, security, check-adrs, language, verify, mutation\.$/m)
 })
 
 test('an engine gate no enabled pack provides stops the plan, naming the fix', () => {

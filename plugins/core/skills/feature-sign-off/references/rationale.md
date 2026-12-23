@@ -7,10 +7,11 @@ core looks arbitrary and you are tempted to change it.
 
 - **The build first, before any agent.** An agent spent on code that doesn't build is wasted, and
   `check` is minutes where the agents are tens of minutes.
-- **Simplify before mutation.** Mutate the shipping code, not a draft.
-- **Mutation before review.** The tests it adds are part of what the review reads. A review that
-  ran alongside it would miss a vacuous assertion the sweep just wrote.
-- **The test weakening check after mutation, before the judges.** Simplify edits tests too, so the
+- **Simplify first.** Judge the shipping code, not a draft.
+- **Mutation once, after the batch's fixes.** Swept before the review, the code changed under it and each
+  fix swept again: two thirds of one measured sign-off's agent time (ADR 0060). Swept after the first
+  round, it measures code that has settled, and the second round reads the tests it adds.
+- **The test weakening check before the judges.** Simplify edits tests too, so the
   check reads the tests as the judges will, and its rows are in the pack before any judge returns.
 - **The reviewers side by side.** None edits anything, so running them back
   to back spends the shorter ones' wall-clock for nothing. The cost is that all judge pre-fix
