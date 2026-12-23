@@ -92,13 +92,13 @@ process structure.
    Done when: each real gap has a test that kills its mutant, and each presentation-only row
    cites where its triager looked.
 
-5. **Re-sweep after a fix.** A later fix on lines the sweep covered re-runs the plan with
-   `--since <the HEAD the last sweep's log records>`, and the `run:` lines it prints, which sweep
-   only the files changed since. The log and survivors file are numbered beside the full sweep's
-   (`react-web-2`, `-3`), and its survivors go to a fresh triager in the same way, its brief
-   rendered with that name as its `--label`. A verdict on a changed line no longer stands. Sweep in
-   full again, without `--since`, when a fix removed or weakened a test: it may have stopped killing
-   mutants in files the fix never touched.
+5. **Re-sweep after a fix.** A later fix on lines a sweep covered re-runs the plan with
+   `--re-sweep`, and the `run:` lines it prints, which sweep only the files changed since the last
+   sweep. When a fix removed or weakened a test, sweep in full instead, without `--re-sweep`: the
+   test may have stopped killing mutants in files the fix never touched. Either way the log and
+   survivors file get a name of their own (`react-web-2`, `-3`). The survivors go to a fresh
+   triager in the same way, its brief rendered with that name as its `--label`. A verdict on a
+   changed line no longer stands.
 
 6. **Report** per stack: killed against total (not just a percentage), the survivors file's
    path, and the triager's rows as it returned them:
