@@ -809,3 +809,38 @@ test('a decision of the second issue’s own branch is no decision of the first'
   assert.equal(lineOf(stdout, 'issue 328', 'decisions: '), 'decisions: none logged')
   assert.equal(lineOf(stdout, 'issue 329', 'decisions: '), 'decisions: 1 logged, 0 answered, 0 overturned')
 })
+
+test('the total speed counts a shared sign-off once though the issue signed off a branch of its own first', () => {
+  // Given issue 30, signed off for ten minutes on its own branch and then half an hour on one it shares with issue 31
+  const dir = gitProject({ 'README.md': 'cart\n' })
+  const run = (from, to, id) => [[from, 'said', SIGN_OFF], [to, 'done', id], [to, 'returned', id]]
+  const second = run('10:00:00', '10:30:00', 'd2')
+  issue(dir, { ...ONCE, issue: '30', branch: '30-31-x', entries: [...run('08:00:00', '08:10:00', 'd1'), ...second], events: [] })
+  issue(dir, { ...ONCE, issue: '31', branch: '30-31-x', entries: second, events: [] })
+  const shared = planned('10:00:30', { branch: '30-31-x', size: 'full', lines: 300 })
+  logged(dir, 30, [planned('08:00:30', { branch: '30-y', size: 'full', lines: 200 }), shared])
+  logged(dir, 31, [shared])
+
+  // When the report runs
+  const { stdout } = runScript(SCRIPT, dir)
+
+  // Then the total is issue 30's forty minutes, which hold issue 31's
+  assert.equal(lineOf(stdout, 'issue 30', 'speed: '), 'speed: 1h 20m active per 1,000 changed source lines, over 500')
+  assert.equal(lineOf(stdout, 'issue 31', 'speed: '), 'speed: 1h 40m active per 1,000 changed source lines, over 300')
+  assert.equal(lineOf(stdout, 'in total', 'speed: '), 'speed: 1h 20m active per 1,000 changed source lines, over 500, in 2 of 2 issues')
+})
+
+test('an older release’s plan runs to the next one on its own branch', () => {
+  // Given plans with no recorded end on two branches of one issue, and no transcript that shows a start
+  const dir = gitProject({ 'README.md': 'cart\n' })
+  issue(dir, { ...ONCE, entries: [['10:00:00', 'said', 'Carry on.'], ['11:00:00', 'wrote', 'Reviewed.']], events: [] })
+  const old = (time, branch) => [time, 'sign-off-plan', { branch, gates: ['code-review'] }]
+  logged(dir, 12, [old('10:00:00', '12-b'), old('10:10:00', '12-c'), old('10:40:00', '12-b')])
+
+  // When the report runs
+  const { stdout } = runScript(SCRIPT, dir)
+
+  // Then the first runs past the other branch's plan
+  assert.match(stdout, /^sign-off 1: 40m 0s from its plan to its next plan;/m)
+  assert.match(stdout, /^sign-off 2: 50m 0s from its plan to its last line, with no end recorded;/m)
+})

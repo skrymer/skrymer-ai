@@ -202,6 +202,9 @@ export function decisionProblems(entries, published = {}, since = null) {
 const flat = (text = '') => straight(text).replaceAll(/\s+/g, ' ').trim()
 /** The user's words in [text], less the quotes round them. */
 const words = (text) => flat(text).replace(/^"(.*)"$/, '$1')
+/** What was published of one entry, by the issue it goes to, [theirs], and this clone's record, [own], whose answer another's outcome says nothing of. */
+const bothOf = (theirs, own) => (own?.answer && !sameWords(theirs?.answer, own.answer) ? own : { ...theirs, ...own })
+
 const sameWords = (one, other) => Boolean(one) && words(one) === words(other)
 
 /** What the [entries] lose of the answers [published], by id: words of the user's that an entry no longer holds, or what was decided when they gave them and what they made of it. */
@@ -274,7 +277,7 @@ async function publish(path, { title: given, to, recreate, of }, projectDir) {
   const title = `${TITLE}${feature}`
   const at = recreate ? undefined : (to ?? before.link)
   const known = !at || at === before.link ? {} : local ? inPublished(fromFile(projectDir, at)) : decisionsIssue(projectDir, at, title)
-  const published = Object.fromEntries(Object.keys({ ...known, ...before.entries }).map((id) => [id, { ...known[id], ...before.entries[id] }]))
+  const published = Object.fromEntries(Object.keys({ ...known, ...before.entries }).map((id) => [id, bothOf(known[id], before.entries[id])]))
   // What the issue holds counts beside this clone's own record, which may not know of it.
   const problems = [...lostAnswers(entries, known), ...misnamed(path).map((line) => `"${line}": an entry's heading reads "## D-<n>: <the question>".`), ...decisionProblems(entries, published, of ? runningOf(projectDir, path) : runningSince(projectDir))]
   if (problems.length) throw new Stop(`the decisions can't be reviewed as they stand:\n${[...new Set(problems)].map((each) => `- ${each}`).join('\n')}`)

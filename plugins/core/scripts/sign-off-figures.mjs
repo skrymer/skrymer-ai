@@ -58,7 +58,7 @@ const linesOf = ({ lines }) => (lines === undefined ? 'changed source lines unav
 
 /**
  * An issue's speed from its [signOffs], each with its `time` and `size`, and its [events]: `{ ms, atLeast, branches }`,
- * the active time by sign-off, whether a lost transcript makes it the least it can be, and the lines of the last plan
+ * the active time by the start of each run of a sign-off, whether a lost transcript makes it the least it can be, and the lines of the last plan
  * on each branch, since an issue can take several. `{ why }` where a figure would be missing or mislead.
  */
 export function speedOf(signOffs, events) {
@@ -68,7 +68,9 @@ export function speedOf(signOffs, events) {
   if (unknown.length || !branches.size) return { why: `unavailable: no lines were logged${unknown.length ? ` for ${unknown.join(', ')}` : ''}` }
   if (signOffs.some(({ time }) => !time)) return { why: 'unavailable: a sign-off has no time, as its session ledger or its transcripts are gone' }
   if (!sum(branches.values())) return { why: 'none: no source line changed' }
-  return { ms: new Map(signOffs.map(({ key, time }) => [key, time.elapsed - time.idle])), atLeast: signOffs.some(({ time }) => time.partial), branches }
+  const ms = new Map()
+  for (const [run, time] of signOffs.flatMap((signOff) => [...signOff.time.active])) ms.set(run, (ms.get(run) ?? 0) + time)
+  return { ms, atLeast: signOffs.some(({ time }) => time.partial), branches }
 }
 
 /** What the report says of a [speed]. */
@@ -79,8 +81,8 @@ export function speedLine({ why, ms, atLeast, branches }) {
 }
 
 /**
- * The [speeds] of all issues in one, a sign-off and a branch two of them share counted once. One of the two may also
- * have run that sign-off on a branch of its own, so the longer time holds both.
+ * The [speeds] of all issues in one, a run and a branch two of them share counted once. One of the two may have gone on
+ * in that run on a branch of its own, so the longer time holds both.
  */
 export function speedOfAll(speeds) {
   const known = speeds.filter(({ why }) => !why)

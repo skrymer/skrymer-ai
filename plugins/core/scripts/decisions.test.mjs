@@ -797,3 +797,20 @@ test('an answer an older release published to another issue owes no outcome here
   // Then it is taken
   assert.equal(status, 0, stdout)
 })
+
+test('an outcome another issue holds for another answer is not taken for this one', () => {
+  // Given an answer this clone published with no outcome, as an older release did, and an issue that holds an earlier answer as kept
+  const newer = { 'Your answer': '"no"', 'Earlier answer': '"fine"', Outcome: null }
+  const { file, publish } = project([entry('D-1')], { gh: VIEWED('Decisions to review: Cart limits', entry('D-1', { 'Your answer': '"fine"', Outcome: 'kept' })) })
+  publish()
+  const at = file.replace('.md', '.published.json')
+  const state = JSON.parse(readFileSync(at, 'utf8'))
+  writeFileSync(at, JSON.stringify({ ...state, entries: { 'D-1': { ...state.entries['D-1'], answer: '"no"', earlier: '"fine"' } } }))
+  writeFileSync(file, `# Ours\n\n${entry('D-1', newer)}`)
+
+  // When it is published to that issue
+  const { status, stdout } = publish('--to', 'https://github.com/acme/shop/issues/99')
+
+  // Then the older outcome isn't asked back
+  assert.equal(status, 0, stdout)
+})

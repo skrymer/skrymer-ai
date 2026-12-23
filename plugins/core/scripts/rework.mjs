@@ -139,19 +139,18 @@ const COUNTS = ['runs', 'ms', 'rounds', 'rows', 'findings', 'fixes']
 
 /**
  * An issue's sign-offs, from its workflow [events] and its phase [split]: each entry the transcript shows, or with
- * none each plan `startingPlans` gives, to its recorded end or its branch's next, or to any next one for a release
- * that recorded no end. Each has its number and a `key` it shares under every issue the branch
+ * none each plan `startingPlans` gives, to its recorded end or its branch's next. Each has its number and a `key` it shares under every issue the branch
  * names; its `time`, when a session ledger gives one; its `findings`, from its last `findings` event, since each lint
  * logs the whole pack, or null when it has none; and its `gates`.
  */
 function signOffsOf(events, split) {
   const timed = (type) => events.filter((event) => event.type === type).map((event) => ({ ...event, ms: Date.parse(event.at) }))
   const shown = split?.starts.length > 0
-  const planned = shown ? [] : startingPlans(events).map(({ at, branch, ends }) => ({ ms: Date.parse(at), branch, ends }))
+  const planned = shown ? [] : startingPlans(events).map(({ at, branch }) => ({ ms: Date.parse(at), branch }))
   const starts = shown ? split.starts : planned.map(({ ms }) => ms)
   // Two branches of one issue can each be in a sign-off at once, and only a plan says which it is of.
   const entryOf = ({ ms, branch }) => Math.max((shown ? starts.findLastIndex((start) => start <= ms) : planned.findLastIndex((plan) => plan.ms <= ms && plan.branch === branch)) + 1, 1)
-  const nextOf = (i) => (shown || !planned[i].ends ? starts[i + 1] : planned.slice(i + 1).find(({ branch }) => branch === planned[i].branch)?.ms)
+  const nextOf = (i) => (shown ? starts[i + 1] : planned.slice(i + 1).find(({ branch }) => branch === planned[i].branch)?.ms)
   const partial = split !== null && split.unavailable + split.partial > 0
   const logged = timed('findings').filter(({ rows }) => Array.isArray(rows))
   const waits = split && waitsOf([...split.questions, { asked: timed('sign-off-pause').map(({ ms }) => ms), answered: [] }])
@@ -173,12 +172,21 @@ function signOffsOf(events, split) {
     return {
       n,
       key: starts.length ? String(starts[i]) : `${last.at}\0${last.branch}`,
-      time: windows && { ...idleIn(windows, split.ran, waits), partial, from: split.starts.length ? 'start' : 'its plan', to: runs.at(-1).to !== null ? 'close' : runs.at(-1).next ? 'its next plan' : 'its last line, with no end recorded' },
+      time: windows && { ...idleIn(windows, split.ran, waits), active: activeByRun(runs, windows, split.ran), partial, from: split.starts.length ? 'start' : 'its plan', to: runs.at(-1).to !== null ? 'close' : runs.at(-1).next ? 'its next plan' : 'its last line, with no end recorded' },
       size: sizeIn(events.filter((event) => within({ ms: Date.parse(event.at), branch: event.branch }))),
       findings,
       gates: gatesOf({ agents: windows && split.unavailable < split.sessions.length ? split.agents.filter(({ at }) => windows.some(([from, to]) => at >= from && at <= to)) : null, briefs, rows, findings, partial }),
     }
   })
+}
+
+/**
+ * How long something [ran] in each of a sign-off's [runs], by the run's start, which is the same under every issue that
+ * shares the run. The [windows] are the runs' own, merged, so where two overlap the time is the earlier one's.
+ */
+function activeByRun(runs, windows, ran) {
+  const starts = [...new Set(runs.map(({ from }) => from))].sort((a, b) => a - b)
+  return new Map(starts.map((from, i) => [from, lengthOf(overlap(overlap(ran, windows), [[from, starts[i + 1] ?? Infinity]]))]))
 }
 
 /** How long [windows] are, how much of them nothing [ran], and how much of that is in [waits], the spans a question waited. */
