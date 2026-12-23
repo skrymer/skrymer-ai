@@ -47,7 +47,7 @@ test('the same sign-off is ready once xvfb-run is on the PATH', { skip: process.
   const { status, stdout } = runScript(SCRIPT, project, ['--sign-off'], headless(['xvfb-run']))
 
   // Then every check passes
-  assert.equal(stdout, 'preflight: ready for the sign-off (gates: simplify, code-review, design-review, check-adrs, verify; 4 checks).\n')
+  assert.equal(stdout, 'preflight: ready for the sign-off (gates: code-review, verify; 4 checks).\n')
   assert.equal(status, 0)
 })
 
@@ -658,4 +658,21 @@ test('an issue kept as a file is read from it on any tracker, never through gh; 
   assert.deepEqual([file.status, file.askedAuth, folder.status, folder.askedAuth], [0, true, 0, true], file.out + folder.out)
   assert.doesNotMatch(file.stdout, /warning/)
   assert.match(folder.stdout, /warning: the issue "12\.d" could not be read/)
+})
+
+test('a small change is asked only for what its short sign-off runs, unless the full one is asked for', () => {
+  // Given a change of one line in a React app without Stryker
+  const dir = gitProject(
+    { '.claude/skrymer-ai.config.mjs': `export default { stacks: { react: { roots: ['web'], check: [['true']] } }, signOff: { gates: ['code-review', 'mutation'] }, tracker: { kind: 'local' } }\n`, 'web/package.json': '{ "name": "acme-web", "dependencies": { "react": "^19.0.0" } }\n', 'web/src/app.ts': 'export const a = 1\n' },
+    { 'web/src/app.ts': 'export const a = 2\n' }
+  )
+  const preflight = (...args) => runScript(SCRIPT, dir, ['--sign-off', ...args]).out
+
+  // When the preflight runs for each
+  const [small, full] = [preflight(), preflight('--full')]
+
+  // Then only the full one asks for the engine
+  assert.match(small, /\(gates: code-review[;)]/)
+  assert.doesNotMatch(small, /mutation/)
+  assert.match(full, /react \(web\), mutation: /)
 })

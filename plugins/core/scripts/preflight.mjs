@@ -7,7 +7,7 @@
  *                                          servers and plugins, mise, the packs' tools, and whether
  *                                          the loaded core is the release the project pins. Report
  *                                          only, as setup is (ADR 0021): it always exits 0.
- *   node preflight.mjs --sign-off [--base <ref>] [--issue <n>]... [--ci]
+ *   node preflight.mjs --sign-off [--base <ref>] [--issue <n>]... [--ci] [--full]
  *                                          what the sign-off needs: core's own checks (a base for the
  *                                          briefs, a tree git can commit on, gh signed in when the
  *                                          issue is on GitHub, jscpd for the duplication gate) and
@@ -31,12 +31,14 @@ import { homedir } from 'node:os'
 import { basename, dirname, isAbsolute, join, relative, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { parseArgs } from 'node:util'
-import { defaultBranch } from './branch.mjs'
+import { changedOnBranch, defaultBranch } from './branch.mjs'
 import { loadConfig, loadPack, packDir } from './config.mjs'
 import { logEvent } from './events.mjs'
 import { statesOf } from './issue-states.mjs'
 import { JSCPD, machineNeeds, missingCommands, onPath, readiness } from './machine.mjs'
 import { measure as measureMutation } from './mutation.mjs'
+import { SMALL_GATES, sizeOf } from './change-size.mjs'
+import { lastPlan, runningPlan } from './sign-off-state.mjs'
 import { measure } from './sign-off.mjs'
 import { listeners, processName } from './verify-stack.mjs'
 
@@ -254,18 +256,18 @@ const portChecks = (stacks) =>
  * branch touched, as the sign-off runs them; another selected gate wherever it runs, an engine gate
  * only at a root whose pack provides the engine there.
  */
-export function signOffChecks(config, projectDir, { base, issues = [], ci = false, env = process.env } = {}) {
+export function signOffChecks(config, projectDir, { base, issues = [], ci = false, env = process.env, gates = config.signOff.gates } = {}) {
   const engines = { mutation: config.mutation, verify: config.verify }
   const touches = touchedBy(config, projectDir)
   const mutates = mutatedBy(config, projectDir)
   const at = (list, { pack, root }) => list.find((stack) => stack.pack === pack && stack.root === root)
   const selected = (entry) => {
     if (entry.gate === 'check') return Boolean(at(config.check, entry)) && touches(at(config.check, entry))
-    if (!config.signOff.gates.includes(entry.gate)) return false
+    if (!gates.includes(entry.gate)) return false
     if (engines[entry.gate] && !at(engines[entry.gate], entry)) return false
     return entry.gate !== 'mutation' || mutates(at(config.mutation, entry))
   }
-  const verifying = config.signOff.gates.includes('verify') ? portChecks(config.verify) : []
+  const verifying = gates.includes('verify') ? portChecks(config.verify) : []
   const tracked = config.tracker.kind === 'github' ? issues.filter((issue) => !isLocal(projectDir, issue, 'github')) : []
   const core = [
     { label: 'core, briefs', test: () => baseProblem(projectDir, base) },
@@ -373,8 +375,20 @@ export async function runChecks(checks, { has = onPath, run = readiness } = {}) 
   return lines.flat()
 }
 
+/** The gates the sign-off's plan will run, fewer for a small change. */
+function gatesDue(config, projectDir, { base, full }) {
+  const { gates } = config.signOff
+  if (full || lastPlan(projectDir)?.asked || runningPlan(projectDir)?.size === 'full') return gates
+  try {
+    return sizeOf(projectDir, changedOnBranch(projectDir, () => {}, { fetch: false, from: base }), config).size === 'small' ? gates.filter((gate) => SMALL_GATES.includes(gate)) : gates
+  } catch {
+    // What keeps it from being measured is a check's to name.
+    return gates
+  }
+}
+
 async function main(argv, projectDir) {
-  const { values } = parseArgs({ args: argv, options: { 'sign-off': { type: 'boolean' }, base: { type: 'string' }, issue: { type: 'string', multiple: true }, ci: { type: 'boolean' } } })
+  const { values } = parseArgs({ args: argv, options: { 'sign-off': { type: 'boolean' }, base: { type: 'string' }, issue: { type: 'string', multiple: true }, ci: { type: 'boolean' }, full: { type: 'boolean' } } })
   const { config, errors } = await loadConfig(projectDir, PLUGIN_ROOT)
   if (errors) throw new Stop(`the project config has errors:\n${errors.map((error) => `  ${error}`).join('\n')}`)
   if (!config) throw new Stop('the project has no skrymer-ai config. /core:setup writes one.')
@@ -386,11 +400,12 @@ async function main(argv, projectDir) {
   const issues = [...new Set((values.issue ?? []).map((issue) => issue.replace(/^#/, '')))]
   const ci = Boolean(values.ci) || !['', 'false', '0'].includes(process.env.CI?.trim() ?? '')
   const started = performance.now()
-  const checks = signOffChecks(config, projectDir, { base: values.base, issues, ci })
+  const due = gatesDue(config, projectDir, values)
+  const checks = signOffChecks(config, projectDir, { base: values.base, issues, ci, gates: due })
   const problems = await runChecks(checks)
   const outcome = problems.length ? 'stop' : 'ready'
   logEvent('preflight', { mode: 'sign-off', outcome, lacking: problems.map((line) => line.split(': ')[0]), checks: checks.length, ms: Math.round(performance.now() - started) }, { by: 'preflight', cwd: projectDir })
-  const gates = config.signOff.gates.join(', ') || 'none'
+  const gates = due.join(', ') || 'none'
   if (!problems.length) {
     process.stdout.write(`preflight: ready for the sign-off (gates: ${gates}; ${checks.length} checks).\n`)
     for (const line of await unpublishable(config, projectDir, checks)) process.stdout.write(`warning: ${line} A project with no issues on GitHub sets tracker.kind to "local".\n`)

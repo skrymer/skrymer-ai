@@ -56,7 +56,7 @@ process.stdout.write(${JSON.stringify(ISSUE)})
  * of a gated file was judged by the TDD and skill gates, and the only Bash command ran the tests.
  * Each option makes one step deviate.
  */
-function instance({ simplifyAt = '10:01:00', adversaryBrief, skipRow = false, bashWrite = false, ungatedEdit = false, without = [], judges = JUDGES.filter(({ name }) => !without.includes(name)), size, fixed, grown, extra = [], gates = ['simplify', 'code-review', 'verify'], preflight = '10:00:05', weakening = '10:04:00', failedEdit = false, worktreeBash = false, walked = true, audit, judgingAt = '10:03:00', closeAt = '10:32:00' } = {}) {
+function instance({ simplifyAt = '10:01:00', adversaryBrief, skipRow = false, bashWrite = false, ungatedEdit = false, without = [], judges = JUDGES.filter(({ name }) => !without.includes(name)), size, fixed, fixedAt = '10:20:00', grown, extra = [], gates = ['simplify', 'code-review', 'verify'], preflight = '10:00:05', weakening = '10:04:00', failedEdit = false, worktreeBash = false, walked = true, audit, judgingAt = '10:03:00', closeAt = '10:32:00' } = {}) {
   const dir = realpathSync(tempDir('conform-project-'))
   writeFiles(dir, {
     '.claude/skrymer-ai.config.mjs': "export default { stacks: { 'web-e2e': { roots: ['web'] } }, tdd: { files: ['web/src/**'] }, skills: { files: [{ id: 'cart', path: '^web/src/', skills: ['cart-rules'], why: 'The cart follows its rules.' }] } }\n",
@@ -143,7 +143,7 @@ function instance({ simplifyAt = '10:01:00', adversaryBrief, skipRow = false, ba
       ...(preflight ? [event(preflight, 'preflight', { mode: 'sign-off', outcome: 'ready', lacking: [], checks: 3, ms: 400 })] : []),
       event('10:00:10', 'sign-off-plan', { by: 'sign-off', gates, audit, ...(size && { size }) }),
       ...(grown ? [event(grown, 'sign-off-plan', { by: 'sign-off', gates, audit, size: 'full', grown: true })] : []),
-      ...(fixed ? [event('10:20:00', 'findings', { rows: [{ id: 'CR-1', agent: 'code-reviewer', outcome: fixed }] })] : []),
+      ...(fixed ? [event(fixedAt, 'findings', { rows: [{ id: 'CR-1', agent: 'code-reviewer', outcome: fixed }] })] : []),
       ...(weakening ? [event(weakening, 'test-weakening', { files: 1, findings: 0 })] : []),
       ...rendered.map(({ name, agent, time }) => event(time, 'brief', { agent, name, sha256: sha(brief(name)) })),
     ].join('\n')}\n`,
@@ -601,4 +601,24 @@ test('the steps a grown sign-off adds are held to core’s order among themselve
   assert.match(never, /before simplify at /)
   assert.doesNotMatch(between, /before simplify at /)
   assert.match(before, /before simplify at /)
+})
+
+test('mutation and the resolutions pass come after every judge, in that order', () => {
+  // Given core's order
+  // When the judges' places are read
+  const judges = ['code-review', 'design-review', 'security', 'check-adrs', 'language', 'diagrams', 'adversary', 'acceptance-ledger', 'verify'].map((step) => RANK[step])
+
+  // Then they share one, before mutation's, which is before the resolutions pass's
+  assert.equal(new Set(judges).size, 1)
+  assert.ok(judges[0] < RANK.mutation && RANK.mutation < RANK.resolutions)
+})
+
+test('a claim alone, or a finding fixed before the sign-off began, makes a small one owe no resolutions pass', () => {
+  // Given small changes with only a claim, and with only a fix logged before the plan
+  const claimed = instance({ size: 'small', without: ['adversary', 'resolutions'], fixed: 'claim' })
+  const earlier = instance({ size: 'small', without: ['adversary', 'resolutions'], fixed: 'fixed', fixedAt: '09:30:00' })
+
+  // When each is checked
+  // Then neither lacks the pass
+  for (const { dir } of [claimed, earlier]) assert.doesNotMatch(deviations(conform(dir).stdout), /resolutions/)
 })

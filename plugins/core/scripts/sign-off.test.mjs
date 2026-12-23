@@ -473,7 +473,7 @@ test('the plan and the check leave what they found for the scripts after them, e
   runScript(SCRIPT, failing, ['check'])
 
   // Then the plan's gates are kept, only a branch with nothing to build passes without a check, and another branch sees none of it
-  assert.deepEqual(lastPlan(passing), { gates: ['simplify', 'code-review', 'verify'], size: 'full', diagrams: false, audit: true })
+  assert.deepEqual(lastPlan(passing), { gates: ['simplify', 'code-review', 'verify'], size: 'full', diagrams: false, audit: true, asked: true })
   assert.equal(unchecked.passed, null)
   assert.deepEqual([passing, failing, docs].map((dir) => lastCheck(dir).passed), [true, false, true])
   git(passing, 'switch', '-qc', 'another')
