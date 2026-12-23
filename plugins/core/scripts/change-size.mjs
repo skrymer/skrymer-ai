@@ -29,8 +29,8 @@ export const SMALL_SKIPS = ['adversary', 'break-it tester', 'verdict auditor']
 /** What a path may be that makes any change to it risky, whatever the stack. */
 const RISKY_PATHS = [
   { what: 'a migration', path: /(?:^|\/)(?:migrations?|changelogs?)\/|(?:^|\/)[^/]*changelog[^/]*\.(?:xml|ya?ml|json)$|\.sql$|\.prisma$/i },
-  { what: 'authentication, authorisation or security', path: /^(?!.*\.(?:css|scss|svg)$).*(?:^|\/)(?:[^/]*(?:auth(?!or(?!i[sz]))|security|csp(?!ell)|cors|csrf|login|session|passw|credential|secret(?!ar)|rbac|middleware|(?<!design-)(?<!themes?\/(?=tokens?\.))token(?!i[sz])|permission|crypto|jwt|api-?key)[^/]*(?:\/|$)|_headers$)/i },
-  { what: 'authentication, authorisation or security', path: /(?:Acl|Sso|ACL|SSO)(?![a-z])[^/]*$|(?:^|[^a-zA-Z])(?:acl|sso)(?![a-z])/ },
+  { what: 'authentication, authorisation or security', path: /^(?!.*\.(?:css|scss|svg)$).*(?:^|\/)(?:[^/]*(?:auth(?!or(?!i[sz]))|security|csp(?!ell)|cors|csrf|login|session|passw|credential|secret(?!ar)|rbac|middleware|(?<!design-)(?<!themes?\/(?=tokens?[./-]))token(?!i[sz])|permission|crypto|jwt|api-?key)[^/]*(?:\/|$)|_headers$)/i },
+  { what: 'authentication, authorisation or security', path: /(?:Acl|Sso)(?![a-z])|(?<![A-Z])(?:ACL|SSO)(?![A-Z](?![a-z]))|(?:^|[^a-zA-Z])(?:acl|sso)(?![a-z])/ },
   { what: "an API's contract", path: /(?:^|\/)[^/]*(?:openapi|swagger)[^/]*\.(?:json|ya?ml|[cm]?[jt]s)$|\.(?:proto|graphqls?|avsc)$/i },
   // Those a test folder holds too, such as an e2e package's own dependencies.
   { what: 'a dependency list', tests: true, path: /(?:^|\/)(?:package\.json|package-lock\.json|npm-shrinkwrap\.json|deno\.(?:jsonc?|lock)|pnpm-(?:lock|workspace)\.yaml|yarn\.lock|bun\.lockb?|[^/]*\.gradle(?:\.kts)?|gradle\.lockfile|[^/]*\.versions\.toml|pom\.xml|requirements[^/]*\.txt|pyproject\.toml|Cargo\.(?:toml|lock)|go\.(?:mod|sum)|Gemfile(?:\.lock)?|\.npmrc|\.yarnrc[^/]*)$/ },
@@ -39,7 +39,7 @@ const RISKY_PATHS = [
 ]
 
 /** What a changed line may hold that makes it risky, wherever it is, as part of a longer name too. */
-const RISKY_LINES = /Content-Security-Policy|Access-Control-|Strict-Transport|X-Frame-Options|allowedOrigins?|<script\b[^>]*\bsrc=|passw(?:or)?d|secret(?!ar)|credential|api[-_]?key|\brole\s*[!=]==?|\b(?:DELETE\s+FROM|INSERT\s+INTO\s+[\w."`]+\s*(?:\(|VALUES\b|SELECT\b|DEFAULT\b|$)|UPDATE\s+[\w."`]+(?:\s+(?:AS\s+)?\w+)?\s+SET\s*(?:[\w."`]+\s*=|\(|$)|TRUNCATE\s+TABLE\s)|authenticat|authori[sz]|\bis_?admin\b|\b(?:roles?|permissions?)\??\.(?:includes|has|some|indexOf)\b|jwt|\b(?:ALTER|DROP|CREATE)\s+(?:TABLE|INDEX|COLUMN)\b/i
+const RISKY_LINES = /Content-Security-Policy|Access-Control-|Strict-Transport|X-Frame-Options|allowedOrigins?|<script\b[^>]*\bsrc=|passw(?:or)?d|secret(?!ar)|credential|api[-_]?key|\brole\s*[!=]==?|\b(?:DELETE\s+FROM|INSERT\s+INTO\s+[\w."`]+\s*(?:\(|VALUES\b|SELECT\b|DEFAULT\b|$)|UPDATE\s+[\w."`]+\s+SET\s*$|UPDATE\s+[\w."`]+(?:\s+(?:AS\s+)?\w+)?\s+SET\b\s*(?:[\w."`]+\s*=|\()|TRUNCATE\s+(?:TABLE\s|[\w.]+\s*;))|\b(?:exec|query|update|sql)\w*\(\s*["'`]\s*TRUNCATE\b|authenticat|authori[sz]|\bis_?admin\b|\b(?:roles?|permissions?)\??\.(?:includes|has|some|indexOf)\b|jwt|\b(?:ALTER|DROP|CREATE)\s+(?:TABLE|INDEX|COLUMN)\b/i
 
 /** In capitals alone: `truncate` is a class name too. */
 const TRUNCATE = /\bTRUNCATE\s+[\w"`]/

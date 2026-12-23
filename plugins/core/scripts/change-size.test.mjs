@@ -113,6 +113,8 @@ test('one line on the risk list makes a change full, and says which', async () =
     'api/src/main/kotlin/acme/Wipe.kt': [/changes a line on the risk list: jdbc/, 'jdbc.execute("TRUNCATE users")\n'],
     'web/src/rateLimitMiddleware.ts': [/is authentication/],
     'web/src/userAcl.ts': [/is authentication/],
+    'web/src/Acl/rules.ts': [/is authentication/],
+    'web/src/ACLRules.ts': [/is authentication/],
     'web/src/SsoCallback.tsx': [/is authentication/],
     'web/src/theme/tokenRefresh.ts': [/is authentication/],
     'web/logo.png': [/its lines can't be counted: web\/logo\.png is binary/, 'a\0b'],
@@ -137,7 +139,7 @@ test('a file moved off a risky path, one outside the project and a client genera
   const client = project({ 'web/src/client/types.gen.ts': 'x\n' }, { base: { 'web/openapi-ts.config.ts': "export default { input: '../api/openapi.json', output: 'src/client' }\n" } })
   const plain = project({
     'web/src/InviteAuthor.ts': "// update state set by the reducer, insert into the list\nconst invite = 'the secretary'\n",
-    ...Object.fromEntries(['web/src/theme/tokens.css', 'web/src/theme/tokens.ts', 'web/src/Secretary.tsx', 'web/src/search/tokenize.ts', 'web/src/vite-env.d.ts', 'web/cspell.json', 'web/src/design-tokens.ts', 'docs/adr/0009-login.md', '.scratch/42-session/issue.md', '.gitignore', 'LICENSE'].map((file) => [file, 'x\n'])),
+    ...Object.fromEntries(['web/src/theme/tokens.css', 'web/src/theme/tokens.ts', 'web/src/Secretary.tsx', 'web/src/theme/tokens/colors.ts', 'web/src/ASSOC.ts', 'web/src/search/tokenize.ts', 'web/src/vite-env.d.ts', 'web/cspell.json', 'web/src/design-tokens.ts', 'docs/adr/0009-login.md', '.scratch/42-session/issue.md', '.gitignore', 'LICENSE'].map((file) => [file, 'x\n'])),
     'web/src/Card.stories.tsx': lines(120),
     'web/src/__snapshots__/a.snap': lines(120),
   })
@@ -347,8 +349,8 @@ test('a full sign-off asked for follows its branch to a new name and another wor
 
 test('SQL that writes is risky however it is written, and prose or a class name that reads like it is not', async () => {
   // Given a line of each
-  const write = ['INSERT INTO users VALUES (1)', 'INSERT INTO app.users (id) VALUES (1)', 'INSERT INTO "users" (id)', 'insert into users select * from staging', 'INSERT INTO users', 'UPDATE users SET "name" = 1', 'UPDATE users u SET u.name = 1', 'UPDATE users SET (a, b) = (1, 2)', 'TRUNCATE TABLE users CASCADE', 'TRUNCATE users, orders', 'truncate table users']
-  const plain = ['// insert into the list (sorted)', '// update state set by the reducer', '// we update the set of x = 1', '<p className="truncate italic">']
+  const write = ['INSERT INTO users VALUES (1)', 'INSERT INTO app.users (id) VALUES (1)', 'INSERT INTO "users" (id)', 'insert into users select * from staging', 'INSERT INTO users', 'UPDATE users SET "name" = 1', 'UPDATE users u SET u.name = 1', 'UPDATE users SET (a, b) = (1, 2)', 'TRUNCATE TABLE users CASCADE', 'TRUNCATE users, orders', 'truncate table users', "db.exec('truncate users;')", 'jdbc.execute("truncate users")']
+  const plain = ['// insert into the list (sorted)', '// update state set by the reducer', '// we update the set of x = 1', '<p className="truncate italic">', '// update the data set', '/* update profile settings = true */']
   const sizeOfLine = async (line) => (await size(project({ 'web/src/a.tsx': `${line}\n` }))).size
 
   // When each is sized
