@@ -209,9 +209,9 @@ test('a wait the fake clock does not freeze passes', () => {
 })
 
 test('a test with a bare marker, or without its When or Then, is refused, in Vitest and Playwright alike', () => {
-  // Given a component test with bare markers, one with none, and a spec missing its Then
+  // Given a component test with bare markers, one with none, one joining two bare ones, and a spec missing its Then
   const files = {
-    'src/Cart.test.jsx': ["it('adds', () => {", '  // Given', '  // When:', '  add()', '  // Then the cart holds it', '})', "it('clears', () => {", '  clear()', '})'],
+    'src/Cart.test.jsx': ["it('adds', () => {", '  // Given', '  // When:', '  add()', '  // Then the cart holds it', '})', "it('clears', () => {", '  clear()', '})', "it('totals', () => {", '  // When / Then', '  total()', '})'],
     'e2e/cart.spec.js': ["test('checks out', async ({ page }) => {", '  // When the user checks out', "  await page.goto('/')", '})'],
   }
 
@@ -219,7 +219,7 @@ test('a test with a bare marker, or without its When or Then, is refused, in Vit
   const lines = refused('described-markers', files)
 
   // Then each bare marker is refused on its line, and each missing one on its test
-  assert.deepEqual(lines, { 'src/Cart.test.jsx': [2, 3, 7, 7], 'e2e/cart.spec.js': [1] })
+  assert.deepEqual(lines, { 'src/Cart.test.jsx': [2, 3, 7, 7, 11], 'e2e/cart.spec.js': [1] })
 })
 
 test('described markers pass, with no Given needed, two on one line, and nothing asked of what is no test', () => {

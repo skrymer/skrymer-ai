@@ -47,6 +47,10 @@ rules that also govern tests are copied at the end.
 A test on the real database creates the rows it needs and owns them (skrymer-ai ADR 0045). A whole
 fixtures file, an API test and an adapter test are in [references/test-data.md](references/test-data.md).
 
+- **Each test marks its parts**, a line each, saying what the section does: `// Given a customer with
+  two orders`, `// When she lists them`, `// Then the newest comes first`. Never a bare marker or
+  `// When / Then` (`CodeRulesTest` refuses both, a test that asserts nothing, and a sleep: wait with
+  Awaitility).
 - **Data comes from factory functions.** Each module's test sources hold a fixtures file
   (`OrderFixtures.kt`) of functions with named parameters and valid, fixed defaults, which return
   domain objects, so the domain's own `init` checks guard every row: `customer(email = nextEmail())`,
