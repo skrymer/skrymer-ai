@@ -1,16 +1,22 @@
 /**
  * The react pack's ESLint preset for tests: the rules of react:component-testing, core:tdd and
- * web-e2e:e2e-testing that the finished test shows (ADR 0059). It is a plugin of its own rules, so it needs no package, and no
- * `no-restricted-syntax` of the project's replaces it.
+ * web-e2e:e2e-testing that the finished test shows (ADR 0059). Its own rules are a plugin, so no
+ * `no-restricted-syntax` of the project's replaces them. What an established plugin already checks
+ * comes from that plugin, which the project installs and passes in: this file imports none, so a
+ * project without one still lints, with that plugin's rules off.
  *
+ *   import testingLibrary from 'eslint-plugin-testing-library'
+ *   import vitest from '@vitest/eslint-plugin'
+ *   import playwright from 'eslint-plugin-playwright'
  *   import { testRules } from '<this file>'
- *   export default [...yourConfig, ...testRules()]
+ *   export default [...yourConfig, ...testRules({ testingLibrary, vitest, playwright })]
  *
  * A React root testing with Vitest and linting with ESLint gets this file as `eslint/test-rules.mjs`:
  * `/core:setup` copies it in and rewrites it to its release's, and its check reports a copy that
  * differs (ADR 0044). Change this file, not a project's copy.
  *
  * Options:
+ *   testingLibrary, vitest, playwright  the plugins above, each holding its rules below where given
  *   files     the Vitest tests' globs
  *   e2eFiles  the Playwright specs' globs, which the marker rule judges
  *   e2eSupport  the globs of everything under e2e/, which the seeding and worker rules judge
@@ -190,66 +196,169 @@ function frozenBy(context, node) {
   return isFaked('setTimeout') ? 'fake' : isFaked('setInterval') ? 'interval' : 'real'
 }
 
+/**
+ * What the fake timers freeze as each part of a test file runs. Give [note] every call; once the file
+ * is read, [at] tells what `frozenBy` says of the clock where [node] runs, undefined where nothing set it.
+ */
+function clocksIn(context) {
+  const clocks = []
+  /** The test or hook callback [node] runs in, with the call that takes it; null outside both. */
+  const home = (node) => {
+    for (const above of ancestors(node)) {
+      const call = isFunction(above) && callTaking(above)
+      if (call && (isTest(call) || HOOKS.has(calledName(call)))) return { fn: above, call, hook: isTest(call) ? null : calledName(call) }
+    }
+    return null
+  }
+  /** The describe callback or file [node] is declared in. */
+  const block = (node) => [...ancestors(node)].find((above) => isFunction(above) || above.type === 'Program')
+  /** When a hook's [call] runs: `beforeAll` before `beforeEach`, an outer block's before a nested one's, then in source order. */
+  const turn = (call) => [calledName(call) === 'beforeAll' ? 0 : 1, [...ancestors(call)].length, call.range[0]]
+  const inTurn = (one, other) => {
+    const [a, b] = [turn(one), turn(other)]
+    const at = a.findIndex((part, index) => part !== b[index])
+    return at < 0 ? 0 : a[at] - b[at]
+  }
+  return {
+    home,
+    note(node) {
+      const type = isVi(node, /^useFakeTimers$/) ? frozenBy(context, node) : isVi(node, /^useRealTimers$/) ? 'real' : null
+      if (type) clocks.push({ type, node, home: home(node) })
+    },
+    at(node) {
+      const { call, fn, hook } = home(node)
+      const around = [...ancestors(call)]
+      // In the order it runs: as the file is collected, in the hooks, in the same callback.
+      return [
+        ...clocks.filter((clock) => !clock.home && around.includes(block(clock.node))),
+        ...clocks
+          .filter((clock) => /^before/.test(clock.home?.hook ?? '') && clock.home.fn !== fn && around.includes(block(clock.home.call)) && (!hook || inTurn(clock.home.call, call) < 0))
+          .sort((one, other) => inTurn(one.home.call, other.home.call)),
+        ...clocks.filter((clock) => clock.home?.fn === fn && clock.node.range[0] < node.range[0]),
+      ].at(-1)?.type
+    },
+    fakes: () => clocks.some(({ type }) => type === 'fake'),
+  }
+}
+
 const noWaitUnderFakeTimers = {
   meta: {
     type: 'problem',
     schema: [],
     messages: {
       wait:
-        "{{name}} waits on timers of its own, which the fake timers freeze, so it hangs until the test times out. Interact before faking the clock, or fire the one event with fireEvent inside act, then advance inside act and assert with getBy* or queryBy*. Where the project's fake clock advances by itself, pass clockAdvances: true to testRules (react:component-testing).",
+        "{{name}} waits on timers of its own, which the fake timers freeze, so it hangs until the test times out. Interact before faking the clock, or fire the one event with fireEvent, then advance inside act and assert with getBy* or queryBy*. Where the project's fake clock advances by itself, pass clockAdvances: true to testRules (react:component-testing).",
       mock:
         "waitFor looks again on a setInterval, which the fake timers freeze, or when the DOM changes, and a mock's call changes no DOM: it can time out though the mock was called. Leave setInterval real, or wait for what the user sees, then assert the call (react:component-testing).",
     },
   },
   create(context) {
     if (!testsComponent(context)) return {}
-    const events = []
-    /** The test or hook callback [node] runs in, with the call that takes it; null outside both. */
-    const home = (node) => {
-      for (const above of ancestors(node)) {
-        const call = isFunction(above) && callTaking(above)
-        if (call && (isTest(call) || HOOKS.has(calledName(call)))) return { fn: above, call, hook: isTest(call) ? null : calledName(call) }
-      }
-      return null
-    }
-    /** The describe callback or file [node] is declared in. */
-    const block = (node) => [...ancestors(node)].find((above) => isFunction(above) || above.type === 'Program')
-    /** When a hook's [call] runs: `beforeAll` before `beforeEach`, an outer block's before a nested one's, then in source order. */
-    const turn = (call) => [calledName(call) === 'beforeAll' ? 0 : 1, [...ancestors(call)].length, call.range[0]]
-    const inTurn = (one, other) => {
-      const [a, b] = [turn(one), turn(other)]
-      const at = a.findIndex((part, index) => part !== b[index])
-      return at < 0 ? 0 : a[at] - b[at]
-    }
+    const clocks = clocksIn(context)
+    const waits = []
     return {
       CallExpression(node) {
-        const name = calledName(node)
-        const type = isVi(node, /^useFakeTimers$/)
-          ? frozenBy(context, node)
-          : isVi(node, /^useRealTimers$/) ? 'real'
-            // Vitest's own vi.waitFor advances the fake clock on each poll.
-            : WAITS.test(name ?? '') && node.callee.object?.name !== 'vi' ? 'wait'
-              : USER_ACTIONS.test(name ?? '') && /^user(?:Event)?$/.test(node.callee.object?.name ?? '') ? 'wait' : null
-        if (type) events.push({ type, node, name, home: home(node) })
+        clocks.note(node)
+        const name = calledName(node) ?? ''
+        // Vitest's own vi.waitFor advances the fake clock on each poll.
+        const waiting = WAITS.test(name) ? node.callee.object?.name !== 'vi' : USER_ACTIONS.test(name) && /^user(?:Event)?$/.test(node.callee.object?.name ?? '')
+        if (waiting) waits.push({ node, name })
       },
       'Program:exit'() {
-        const clocks = events.filter(({ type }) => type !== 'wait')
-        for (const wait of events) {
-          if (wait.type !== 'wait' || !wait.home || /^after/.test(wait.home.hook ?? '')) continue
-          const { call, fn, hook } = wait.home
-          const around = [...ancestors(call)]
-          // What sets the clock before the wait, in the order it runs: as the file is collected, in the hooks, in the same callback.
-          const before = [
-            ...clocks.filter((clock) => !clock.home && around.includes(block(clock.node))),
-            ...clocks
-              .filter((clock) => /^before/.test(clock.home?.hook ?? '') && clock.home.fn !== fn && around.includes(block(clock.home.call)) && (!hook || inTurn(clock.home.call, call) < 0))
-              .sort((one, other) => inTurn(one.home.call, other.home.call)),
-            ...clocks.filter((clock) => clock.home?.fn === fn && clock.node.range[0] < wait.node.range[0]),
-          ]
-          const clock = before.at(-1)?.type
-          if (clock === 'fake') context.report({ node: wait.node, messageId: 'wait', data: { name: wait.name } })
-          if (clock === 'interval' && wait.name === 'waitFor' && ON_A_MOCK.test(context.sourceCode.getText(wait.node.arguments[0]))) context.report({ node: wait.node, messageId: 'mock' })
+        for (const { node, name } of waits) {
+          const home = clocks.home(node)
+          if (!home || /^after/.test(home.hook ?? '')) continue
+          const clock = clocks.at(node)
+          if (clock === 'fake') context.report({ node, messageId: 'wait', data: { name } })
+          if (clock === 'interval' && name === 'waitFor' && ON_A_MOCK.test(context.sourceCode.getText(node.arguments[0]))) context.report({ node, messageId: 'mock' })
         }
+      },
+    }
+  },
+}
+
+/** The events of `fireEvent` a user causes with an action of user-event's. One it can't cause, such as a scroll, a submit or a drag, stays fireEvent's. */
+const USER_EVENTS = /^(?:click|dblClick|change|input|keyDown|keyPress|keyUp|mouseEnter|mouseLeave|mouseOver|mouseOut|paste)$/
+
+const userEventFirst = {
+  meta: {
+    type: 'problem',
+    schema: [],
+    messages: {
+      fire:
+        "Drive this with user-event, not fireEvent.{{name}}: one dispatched event skips the focus, the key presses and the checks a browser makes, so a disabled or covered control still reacts. const user = userEvent.setup(), then await user.click(…). fireEvent is for a test on fake timers, where user-event hangs, and for a slider, which user-event can't move (react:component-testing).",
+    },
+  },
+  create(context) {
+    const clocks = clocksIn(context)
+    const fired = []
+    return {
+      CallExpression(node) {
+        clocks.note(node)
+        const { callee } = node
+        if (callee.type !== 'MemberExpression' || callee.object.name !== 'fireEvent' || !USER_EVENTS.test(calledName(node) ?? '')) return
+        const target = node.arguments[0] && context.sourceCode.getText(resolve(context, node.arguments[0]))
+        if (!/slider/i.test(target ?? '')) fired.push(node)
+      },
+      'Program:exit'() {
+        for (const node of fired) {
+          // A helper outside any test may be called on a fake clock, where the file has one.
+          const frozen = clocks.home(node) ? clocks.at(node) === 'fake' : clocks.fakes()
+          if (!frozen) context.report({ node, messageId: 'fire', data: { name: calledName(node) } })
+        }
+      },
+    }
+  },
+}
+
+/** What runs a callback as part of the test around it. */
+const RUNS_WITHIN = new Set(['act', 'step', 'waitFor'])
+
+const noSleep = {
+  meta: {
+    type: 'problem',
+    schema: [],
+    messages: {
+      sleep:
+        "Don't sleep in a test: too short a wait flakes on a slow machine, and too long a one slows every run. Wait for what the user sees (findBy* or waitFor; in Playwright a web-first assertion), or fake the clock and advance it (core:tdd).",
+    },
+  },
+  create(context) {
+    /** What the only statement of [fn] returns or runs, or null. */
+    const only = (fn) => (fn.body.type !== 'BlockStatement' ? fn.body : fn.body.body.length === 1 ? (fn.body.body[0].argument ?? fn.body.body[0].expression ?? null) : null)
+    /** The function [callee] names in this file, or null. */
+    const declared = (callee) => {
+      const definition = callee.type === 'Identifier' && variableOf(context, callee)?.defs[0]
+      const fn = definition && (definition.type === 'FunctionName' ? definition.node : definition.type === 'Variable' ? definition.node.init : null)
+      return isFunction(fn) ? fn : null
+    }
+    /** Whether [node] is a promise that a timer alone settles, after more than no time. */
+    const isSleep = (node, deep = true) => {
+      if (node?.type === 'AwaitExpression') return isSleep(node.argument, deep)
+      if (node?.type === 'NewExpression') {
+        const timer = node.callee.name === 'Promise' && isFunction(node.arguments[0]) && only(node.arguments[0])
+        return timer?.type === 'CallExpression' && calledName(timer) === 'setTimeout' && timer.arguments.length > 1 && timer.arguments[1].value !== 0
+      }
+      if (node?.type !== 'CallExpression') return false
+      const imported = node.callee.type === 'Identifier' && variableOf(context, node.callee)?.defs[0]
+      if (imported && imported.type === 'ImportBinding') return /^(?:node:)?timers\/promises$/.test(imported.parent.source.value) && imported.node.imported?.name === 'setTimeout'
+      const fn = deep && declared(node.callee)
+      return Boolean(fn) && isSleep(only(fn), false)
+    }
+    /** Whether [node] runs as a step of a test or a hook, and not in what one hands on, such as a mock's slow answer. */
+    const inTest = (node) => {
+      for (const above of ancestors(node)) {
+        if (!isFunction(above)) continue
+        const call = callTaking(above)
+        if (!call) return false
+        if (isTest(call) || HOOKS.has(calledName(call))) return true
+        if (!RUNS_WITHIN.has(calledName(call))) return false
+      }
+      return false
+    }
+    return {
+      AwaitExpression(node) {
+        if (isSleep(node.argument) && inTest(node)) context.report({ node, messageId: 'sleep' })
       },
     }
   },
@@ -399,6 +508,8 @@ export const plugin = {
     'cell-by-header': cellByHeader,
     'timers-in-act': timersInAct,
     'no-wait-under-fake-timers': noWaitUnderFakeTimers,
+    'user-event-first': userEventFirst,
+    'no-sleep': noSleep,
     'described-markers': describedMarkers,
     'beside-its-component': besideItsComponent,
     'renders-with-providers': rendersWithProviders,
@@ -407,10 +518,73 @@ export const plugin = {
   },
 }
 
-/** The flat-config objects that hold the Vitest tests in [files] to the component and marker rules, the Playwright specs in [e2eFiles] to the marker rule, and everything in [e2eSupport] to the seeding and worker rules. */
-export function testRules({ files = DEFAULT_FILES, e2eFiles = DEFAULT_E2E_FILES, e2eSupport = DEFAULT_E2E_SUPPORT, clockAdvances = false, providers = false } = {}) {
+/** [names] of the plugin registered as [prefix], each an error. */
+const errors = (prefix, names) => Object.fromEntries(names.map((name) => [`${prefix}/${name}`, 'error']))
+
+/** eslint-plugin-testing-library's part of react:component-testing. `prefer-user-event` is left to `user-event-first`, which knows a frozen clock. */
+const TESTING_LIBRARY_RULES = errors('testing-library', [
+  'await-async-events',
+  'await-async-queries',
+  'await-async-utils',
+  'no-container',
+  'no-debugging-utils',
+  'no-node-access',
+  'no-test-id-queries',
+  'no-unnecessary-act',
+  'no-wait-for-snapshot',
+  'prefer-find-by',
+  'prefer-presence-queries',
+  'prefer-user-event-setup',
+])
+
+/**
+ * [rule] without its fix. eslint-plugin-testing-library 7.16.3 fixes what a `waitFor` callback holds
+ * by moving whole lines, so a callback on one line makes ESLint itself fail on overlapping fixes.
+ */
+const unfixed = (rule) => ({
+  ...rule,
+  meta: { ...rule.meta, fixable: undefined },
+  create: (context) => rule.create(Object.create(context, { report: { value: ({ fix: _, ...problem }) => context.report(problem) } })),
+})
+
+/** The plugin's two rules on what a `waitFor` holds, unfixed, under a name of their own, as a project may register the plugin itself. */
+const waitForRules = ({ rules }) => ({
+  meta: { name: 'skrymer-ai-wait-for' },
+  rules: { 'one-assertion': unfixed(rules['no-wait-for-multiple-assertions']), 'no-side-effects': unfixed(rules['no-wait-for-side-effects']) },
+})
+
+const CLASSES = "A class is how it looks, not what the user perceives, and a restyle breaks the test. Assert the visible text, the role or the accessible state, such as toBeDisabled() (react:component-testing)."
+const SNAPSHOT = 'A snapshot pins markup nobody chose, so any refactor fails it and it is updated unread. Assert the behaviour the test is named for (react:component-testing).'
+
+/** @vitest/eslint-plugin's part. A project's own assertion helper is named `expect…` or `assert…`. */
+const VITEST_RULES = {
+  ...errors('vitest', ['no-conditional-expect', 'no-conditional-in-test', 'no-disabled-tests', 'no-focused-tests', 'no-identical-title', 'valid-expect', 'valid-title']),
+  'vitest/expect-expect': ['error', { assertFunctionNames: ['expect*', 'assert*', '**.expect*', '**.assert*'] }],
+  'vitest/no-restricted-matchers': ['error', { toHaveClass: CLASSES, toMatchSnapshot: SNAPSHOT, toMatchInlineSnapshot: SNAPSHOT, toMatchFileSnapshot: SNAPSHOT }],
+}
+
+/** eslint-plugin-playwright's part that a page object or a fixture can break too. The page's own element has no role to find it by. */
+const PLAYWRIGHT_SUPPORT_RULES = {
+  ...errors('playwright', ['no-element-handle', 'no-eval', 'no-networkidle', 'no-page-pause', 'no-wait-for-navigation', 'no-wait-for-selector', 'no-wait-for-timeout', 'prefer-locator']),
+  'playwright/no-raw-locators': ['error', { allowed: ['html', 'body'] }],
+  'playwright/no-restricted-locators': ['error', [{ type: 'getByTestId', message: 'Find it as a user would: getByRole with a name, getByLabel or getByText. A test id is for an element with none of them, behind a disable comment that says so (web-e2e:e2e-testing).' }]],
+}
+
+/** eslint-plugin-playwright's part that a spec alone can break. */
+const PLAYWRIGHT_RULES = {
+  ...errors('playwright', ['missing-playwright-await', 'no-conditional-expect', 'no-focused-test', 'no-identical-title', 'prefer-web-first-assertions', 'valid-expect', 'valid-title']),
+  'playwright/no-skipped-test': ['error', { allowConditional: true }],
+  'playwright/expect-expect': ['error', { assertFunctionPatterns: ['(?:^|\\.)(?:expect|assert)'] }],
+}
+
+/**
+ * The flat-config objects that hold the Vitest tests in [files] to the component and marker rules, the
+ * Playwright specs in [e2eFiles] to the marker rule, and everything in [e2eSupport] to the seeding and
+ * worker rules, each with the rules of the plugins given: [testingLibrary], [vitest] and [playwright].
+ */
+export function testRules({ files = DEFAULT_FILES, e2eFiles = DEFAULT_E2E_FILES, e2eSupport = DEFAULT_E2E_SUPPORT, clockAdvances = false, providers = false, testingLibrary, vitest, playwright } = {}) {
   const plugins = { 'skrymer-ai-tests': plugin }
-  const markers = { 'skrymer-ai-tests/described-markers': 'error' }
+  const everyTest = { 'skrymer-ai-tests/described-markers': 'error' }
   return [
     {
       name: 'skrymer-ai/react/test-rules',
@@ -421,17 +595,37 @@ export function testRules({ files = DEFAULT_FILES, e2eFiles = DEFAULT_E2E_FILES,
         'skrymer-ai-tests/cell-by-header': 'error',
         'skrymer-ai-tests/timers-in-act': 'error',
         'skrymer-ai-tests/no-wait-under-fake-timers': clockAdvances ? 'off' : 'error',
+        'skrymer-ai-tests/user-event-first': 'error',
+        'skrymer-ai-tests/no-sleep': 'error',
         'skrymer-ai-tests/beside-its-component': 'error',
         'skrymer-ai-tests/renders-with-providers': providers ? 'error' : 'off',
-        ...markers,
+        ...everyTest,
       },
     },
-    { name: 'skrymer-ai/react/test-rules/e2e', files: e2eFiles, plugins, rules: markers },
+    ...(testingLibrary
+      ? [{
+          name: 'skrymer-ai/react/test-rules/testing-library',
+          files,
+          ignores: e2eFiles,
+          plugins: { 'testing-library': testingLibrary, 'skrymer-ai-wait-for': waitForRules(testingLibrary) },
+          // Only Testing Library's own queries: another function named findBy… is no query.
+          settings: { 'testing-library/custom-queries': 'off' },
+          rules: { ...TESTING_LIBRARY_RULES, ...errors('skrymer-ai-wait-for', ['one-assertion', 'no-side-effects']) },
+        }]
+      : []),
+    ...(vitest ? [{ name: 'skrymer-ai/react/test-rules/vitest', files, ignores: e2eFiles, plugins: { vitest }, rules: VITEST_RULES }] : []),
+    { name: 'skrymer-ai/react/test-rules/e2e', files: e2eFiles, plugins, rules: everyTest },
     {
       name: 'skrymer-ai/react/test-rules/e2e-support',
       files: e2eSupport,
       plugins,
-      rules: { 'skrymer-ai-tests/seeds-through-the-api': 'error', 'skrymer-ai-tests/parallel-index': 'error' },
+      rules: { 'skrymer-ai-tests/seeds-through-the-api': 'error', 'skrymer-ai-tests/parallel-index': 'error', 'skrymer-ai-tests/no-sleep': 'error' },
     },
+    ...(playwright
+      ? [
+          { name: 'skrymer-ai/react/test-rules/playwright-support', files: e2eSupport, plugins: { playwright }, rules: PLAYWRIGHT_SUPPORT_RULES },
+          { name: 'skrymer-ai/react/test-rules/playwright', files: e2eFiles, plugins: { playwright }, rules: PLAYWRIGHT_RULES },
+        ]
+      : []),
   ]
 }

@@ -195,7 +195,7 @@ export function problem(status: number, detail: string) {
 ```
 
 `renderWithProviders` gives each render a query client of its own, with retries off, so a failed query
-fails at once. The tsconfig that covers `test/` needs `"jsx": "react-jsx"` for it. With it in place, pass `testRules({ providers: true })` in the ESLint config:
+fails at once. The tsconfig that covers `test/` needs `"jsx": "react-jsx"` for it. With it in place, add `providers: true` to `testRules({ … })` in the ESLint config:
 
 ```tsx
 // test/utils.tsx

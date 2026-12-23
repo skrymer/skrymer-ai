@@ -723,8 +723,21 @@ function testSetupSteps(read) {
 /** Where setup copies this pack's test lint preset, `lint/eslint-tests.mjs`, as the root's ESLint config imports it. */
 export const TEST_RULES = 'eslint/test-rules.mjs'
 
-/** The test preset's spread, as the wizard writes it. */
-const TEST_RULES_SPREAD = '...testRules()'
+/** The ESLint plugins the test preset takes rules from: the option each is passed as, and the package whose tests it reads. */
+const TEST_LINTERS = [
+  { option: 'testingLibrary', plugin: 'eslint-plugin-testing-library', reads: '@testing-library/react' },
+  { option: 'vitest', plugin: '@vitest/eslint-plugin', reads: 'vitest' },
+  { option: 'playwright', plugin: 'eslint-plugin-playwright', reads: '@playwright/test' },
+]
+
+/** The test preset's spread with [linters] passed in, and [options] before them. */
+const testRulesSpread = (linters, options = []) => {
+  const given = [...options, ...linters.map(({ option }) => option)]
+  return `...testRules(${given.length ? `{ ${given.join(', ')} }` : ''})`
+}
+
+/** The imports of [linters] in an ESLint config, each by the name the test preset takes it as. */
+const linterImports = (linters) => linters.map(({ option, plugin }) => `import ${option} from "${plugin}"`)
 
 /** Where the test preset is documented, for a step to point at. */
 const TEST_RULES_DOC = "react's skills/component-testing/SKILL.md, Lint preset"
@@ -744,12 +757,25 @@ function testRulesSteps(read, root) {
   if (!lintsVitestTests(read)) return []
   const eslint = FLAT_CONFIGS.find((name) => read(name) !== null)
   const code = withoutComments(read(eslint))
-  const lint = !/\btestRules\s*\(/.test(withoutStrings(code))
-    ? `import { testRules } from "./${TEST_RULES}", the react pack's lint preset for tests setup copies in, and spread ${TEST_RULES_SPREAD} in the exported config, so lint refuses a test the testing skills' rules forbid (${TEST_RULES_DOC}).`
+  const bare = withoutStrings(code)
+  const pkg = packageJson(read)
+  const has = (name) => typeof (pkg.devDependencies?.[name] ?? pkg.dependencies?.[name]) === 'string'
+  const linters = TEST_LINTERS.filter(({ reads }) => has(reads))
+  const call = /\btestRules\s*\(/.exec(bare)
+  const given = call && bare.slice(call.index + call[0].length, closing(bare, call.index + call[0].length - 1))
+  // Options built elsewhere, a variable or a spread, can't be read here.
+  const missing = given === null ? linters : /^\s*(?:$|\{(?![^]*\.\.\.))/.test(given) ? linters.filter(({ option }) => !new RegExp(`\\b${option}\\b`).test(given)) : []
+  const uninstalled = missing.filter(({ plugin }) => !has(plugin))
+  const install = uninstalled.length ? `run pnpm add --save-dev --save-exact ${pinned(...uninstalled.map(({ plugin }) => plugin)).join(' ')}, then ` : ''
+  const importing = missing.length ? linterImports(missing).join(', ') : ''
+  const lint = !call
+    ? `${install}import { testRules } from "./${TEST_RULES}", the react pack's lint preset for tests setup copies in${importing && `, and the plugins it takes rules from (${importing})`}, and spread ${testRulesSpread(linters)} in the exported config, so lint refuses a test the testing skills' rules forbid (${TEST_RULES_DOC}).`
     : !importsFrom(TEST_RULES).test(code)
       ? `imports the test lint preset from another file than "./${TEST_RULES}", the copy setup keeps at the release's: import it from there and delete the other copy, so a release's change to the preset reaches the lint (${TEST_RULES_DOC}).`
-      : null
-  return [...(lint ? [{ path: eslint, todo: lint }] : []), ...unformattedCopySteps(read, packageJson(read), root, TEST_RULES, 'the test lint preset')]
+      : missing.length
+        ? `the test lint preset leaves out the rules of ${missing.map(({ plugin }) => plugin).join(' and ')}, such as no test ids, no CSS locators and no test without an assertion: ${install}add ${importing} and pass ${missing.map(({ option }) => option).join(', ')} to testRules({ … }) (${TEST_RULES_DOC}).`
+        : null
+  return [...(lint ? [{ path: eslint, todo: lint }] : []), ...unformattedCopySteps(read, pkg, root, TEST_RULES, 'the test lint preset')]
 }
 
 /**
@@ -763,31 +789,31 @@ export const withMswBans = (text) => withPreset(text, { name: 'mswBans', copy: M
 export const withPlainMswBans = (text) => withPreset(text, { name: 'mswBans', copy: MSW_PRESET, spread: PLAIN_MSW_BANS, what: 'the MSW lint preset', doc: MSW_PRESET_DOC })
 
 /** The same for a frontend whose starter has renderWithProviders, which its tests render through. */
-export const withProviderTestRules = (text) => withPreset(text, { name: 'testRules', copy: TEST_RULES, spread: '...testRules({ providers: true })', what: 'the test lint preset', doc: TEST_RULES_DOC })
+export const withProviderTestRules = (text) => withPreset(text, { name: 'testRules', copy: TEST_RULES, spread: testRulesSpread(TEST_LINTERS, ['providers: true']), imports: linterImports(TEST_LINTERS), what: 'the test lint preset', doc: TEST_RULES_DOC })
 
 /** [text], shadcn's eslint.config.js, importing the test preset setup copies in and spreading it last in the exported array. */
-export const withTestRules = (text) => withPreset(text, { name: 'testRules', copy: TEST_RULES, spread: TEST_RULES_SPREAD, what: 'the test lint preset', doc: TEST_RULES_DOC })
+export const withTestRules = (text) => withPreset(text, { name: 'testRules', copy: TEST_RULES, spread: testRulesSpread(TEST_LINTERS), imports: linterImports(TEST_LINTERS), what: 'the test lint preset', doc: TEST_RULES_DOC })
 
 /**
  * [text], an ESLint flat config, importing [name] from [copy], [what] setup copies in, and adding
- * [spread] as the exported array's last entry. A config calling [name] already is left as it is. It
+ * [spread] as the exported array's last entry, with [imports], the lines importing what it is passed. A config calling [name] already is left as it is. It
  * reads code, not comments or strings, and keeps CRLF line ends.
  */
-function withPreset(text, { name, copy, spread, what, doc }) {
+function withPreset(text, { name, copy, spread, imports: passed = [], what, doc }) {
   const crlf = text.includes('\r\n')
   const lf = crlf ? text.replace(/\r\n/g, '\n') : text
   const bare = withoutStrings(withoutComments(lf))
   if (new RegExp(`\\b${name}\\s*\\(`).test(bare)) return text
   const close = bare.lastIndexOf(']')
   if (!/^\s*export default\b/m.test(bare) || close < 0 || !/^\s*\)?\s*;?\s*$/.test(bare.slice(close + 1))) {
-    throw new Error(`eslint.config.js's default export ends in no array setup can add ${what} to: add import { ${name} } from "./${copy}" and spread ${spread} last in the exported config by hand (${doc})`)
+    throw new Error(`eslint.config.js's default export ends in no array setup can add ${what} to: add ${[...passed, `import { ${name} } from "./${copy}"`].join(', ')} and spread ${spread} last in the exported config by hand (${doc})`)
   }
   const cut = bare.slice(0, close).trimEnd().length
   const added = `${lf.slice(0, cut)}${/[,[]$/.test(bare.slice(0, cut)) ? '' : ','}\n  ${spread},${lf.slice(cut)}`
   // An import ends at its module's string, so one spanning lines is passed whole.
   const imports = [...withoutStrings(withoutComments(added)).matchAll(/^import\b[^"']*["'][^"'\n]+["'];?[ \t]*\n/gm)].at(-1)
   const at = imports ? imports.index + imports[0].length : 0
-  const wired = `${added.slice(0, at)}import { ${name} } from "./${copy}"\n${added.slice(at)}`
+  const wired = `${added.slice(0, at)}${[...passed, `import { ${name} } from "./${copy}"`].join('\n')}\n${added.slice(at)}`
   return crlf ? wired.replace(/\n/g, '\r\n') : wired
 }
 
@@ -1034,6 +1060,9 @@ const CREATE_VERSIONS = {
   '@playwright/test': '1.65.2',
   '@stryker-mutator/core': '10.1.1',
   '@stryker-mutator/vitest-runner': '10.1.1',
+  'eslint-plugin-testing-library': '7.16.3',
+  '@vitest/eslint-plugin': '1.6.28',
+  'eslint-plugin-playwright': '2.12.3',
 }
 
 /** The starter files under `create/`, written as they are. */

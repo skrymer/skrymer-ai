@@ -1,11 +1,11 @@
 import { before, test } from 'node:test'
 import assert from 'node:assert/strict'
 import { execFileSync, spawnSync } from 'node:child_process'
-import { mkdirSync, writeFileSync } from 'node:fs'
+import { mkdirSync, symlinkSync, writeFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 import { tempDir } from '../../core/scripts/temp-dir.mjs'
-import { ESLINT } from '../../web-e2e/lint/eslint-pin.mjs'
+import { ESLINT, TEST_LINTERS } from '../../web-e2e/lint/eslint-pin.mjs'
 
 const PRESET = join(dirname(fileURLToPath(import.meta.url)), 'eslint-tests.mjs')
 
@@ -313,4 +313,226 @@ test('a fixture keyed by workerIndex is refused, and one keyed by parallelIndex 
 
   // Then the owners named by workerIndex are refused, and a port and an annotation are not
   assert.deepEqual(lines, { 'e2e/support/owner.js': [1, 2, 4] })
+})
+
+/** Where npx keeps the plugins the preset takes rules from, installed on first use. */
+const linterModules = () => {
+  const path = execFileSync('npx', ['-y', ...[ESLINT, ...TEST_LINTERS].flatMap((name) => ['-p', name]), 'node', '-p', 'process.env.PATH'], { encoding: 'utf8' })
+  return dirname(path.split(':').find((folder) => /_npx\/[^/]+\/node_modules\/\.bin$/.test(folder)))
+}
+
+/** Each line of [files] that a rule of the plugins refuses, as `rule:line` by file, with the plugins passed in. */
+function refusedByPlugins(files) {
+  const dir = tempDir('eslint-test-plugins-')
+  symlinkSync(linterModules(), join(dir, 'node_modules'))
+  const config = `import testingLibrary from 'eslint-plugin-testing-library'
+import vitest from '@vitest/eslint-plugin'
+import playwright from 'eslint-plugin-playwright'
+import { testRules } from ${JSON.stringify(pathToFileURL(PRESET).href)}
+export default [{ files: ['**/*.jsx'], languageOptions: { parserOptions: { ecmaFeatures: { jsx: true } } } }, ...testRules({ testingLibrary, vitest, playwright })]
+`
+  for (const [path, lines] of Object.entries({ 'eslint.config.mjs': [config], ...files })) {
+    mkdirSync(dirname(join(dir, path)), { recursive: true })
+    writeFileSync(join(dir, path), lines.join('\n'))
+  }
+  const { stdout, stderr } = spawnSync('npx', ['-y', ESLINT, '--format', 'json', '.'], { cwd: dir, encoding: 'utf8' })
+  assert.ok(stdout, stderr)
+  const results = JSON.parse(stdout).filter(({ filePath }) => !filePath.endsWith('eslint.config.mjs'))
+  for (const { messages } of results) assert.deepEqual(messages.filter(({ fatal }) => fatal), [])
+  return Object.fromEntries(results.map(({ filePath, messages }) => [filePath.slice(dir.length + 1), messages.filter(({ ruleId }) => !ruleId.startsWith('skrymer-ai-tests/')).map(({ ruleId, line }) => `${ruleId}:${line}`)]))
+}
+
+test('fireEvent for what a user does is refused, and passes on a frozen clock, for a slider and for what user-event cannot do', () => {
+  // Given a test clicking and typing with fireEvent, one on fake timers, one back on real ones, and events user-event has no action for
+  const files = {
+    'src/Save.test.jsx': [
+      "it('saves', () => {",
+      "  fireEvent.click(screen.getByRole('button'))",
+      "  fireEvent.change(name, { target: { value: 'Ada' } })",
+      '  fireEvent.submit(form)',
+      "  fireEvent(window, new Event('storage'))",
+      "  fireEvent.change(screen.getByRole('slider'), { target: { value: 3 } })",
+      '})',
+      "it('closes late', () => {",
+      '  vi.useFakeTimers()',
+      '  fireEvent.click(close)',
+      '  vi.useRealTimers()',
+      '  fireEvent.click(close)',
+      '})',
+    ],
+    'src/Toast.test.jsx': ['beforeEach(() => vi.useFakeTimers())', "it('closes', () => {", '  fireEvent.click(close)', '})'],
+    'src/Menu.test.jsx': ['const open = () => fireEvent.click(menu)', "it('opens', () => {", '  open()', '})'],
+  }
+
+  // When they are linted
+  const lines = refused('user-event-first', files)
+
+  // Then only what user-event could do on a running clock is refused
+  assert.deepEqual(lines, { 'src/Save.test.jsx': [2, 3, 12], 'src/Toast.test.jsx': [], 'src/Menu.test.jsx': [1] })
+})
+
+test('a sleep in a test, a hook or a step is refused, however it is written, in Vitest and Playwright alike', () => {
+  // Given tests sleeping by a promise, a helper of the file and node's timers
+  const files = {
+    'src/sync.test.js': [
+      "import { setTimeout as pause } from 'node:timers/promises'",
+      'const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms))',
+      'function rest() { return new Promise((resolve) => { setTimeout(resolve, 50) }) }',
+      "it('syncs', async () => {",
+      '  await new Promise((resolve) => setTimeout(resolve, 100))',
+      '  await sleep(100)',
+      '  await rest()',
+      '  await pause(100)',
+      '  await act(async () => { await sleep(10) })',
+      '})',
+      'beforeEach(async () => { await sleep(5) })',
+    ],
+    'e2e/sync.spec.js': ["test('syncs', async ({ page }) => {", "  await test.step('waits', async () => { await new Promise((r) => setTimeout(r, 500)) })", '})'],
+  }
+
+  // When they are linted
+  const lines = refused('no-sleep', files)
+
+  // Then each sleep is refused
+  assert.deepEqual(lines, { 'src/sync.test.js': [5, 6, 7, 8, 9, 11], 'e2e/sync.spec.js': [2] })
+})
+
+test('a slow answer, a race against a timeout, a flush and a wait for something pass as no sleep', () => {
+  // Given a handler and a mock answering late, a timeout racing the work, a zero-length flush, and a wait on an event
+  const files = {
+    'src/sync.test.js': [
+      "it('shows it is loading', async () => {",
+      "  server.use(http.get('/api/orders', async () => { await new Promise((r) => setTimeout(r, 50)); return HttpResponse.json([]) }))",
+      '  const load = vi.fn(async () => { await new Promise((r) => setTimeout(r, 50)) })',
+      '  await Promise.race([work, new Promise((_, reject) => setTimeout(reject, 1000))])',
+      '  await new Promise((r) => setTimeout(r, 0))',
+      "  await new Promise((r) => { worker.on('ready', r); setTimeout(r, 1000) })",
+      '  await load()',
+      '})',
+    ],
+  }
+
+  // When they are linted
+  const lines = refused('no-sleep', files)
+
+  // Then none is refused
+  assert.deepEqual(lines, { 'src/sync.test.js': [] })
+})
+
+test('with the plugins passed in, a component test that queries, waits or asserts as no user would is refused', () => {
+  // Given a component test breaking each rule family on a line of its own
+  const files = {
+    'src/Save.test.jsx': [
+      "import { act, render, screen, waitFor } from '@testing-library/react'",
+      "import userEvent from '@testing-library/user-event'",
+      "it('saves', async () => {",
+      '  const { container } = render(<Save />)',
+      "  const save = screen.getByRole('button')",
+      "  screen.getByTestId('save')",
+      "  container.querySelector('.save')",
+      '  save.parentElement',
+      '  await userEvent.click(save)',
+      "  screen.findByText('Saved')",
+      '  act(() => { render(<Save />) })',
+      "  await waitFor(() => { userEvent.click(save); expect(save).toBeDisabled() })",
+      "  expect(screen.queryByText('Saved')).toBeInTheDocument()",
+      "  expect(save).toHaveClass('btn--disabled')",
+      '  expect(save).toMatchSnapshot()',
+      '  if (save) expect(save).toBeDisabled()',
+      '  expect(save)',
+      '})',
+      "it('asserts nothing', () => { render(<Save />) })",
+      "it.only('saves', () => { expect(1).toBe(1) })",
+      "it.skip('later', () => { expect(1).toBe(1) })",
+      "it('waits twice', async () => { await waitFor(() => { expect(save).toBeDisabled(); expect(save).toBeVisible() }) })",
+    ],
+  }
+
+  // When it is linted
+  const { 'src/Save.test.jsx': found } = refusedByPlugins(files)
+
+  // Then each line is refused by the rule that holds it
+  for (const expected of ['testing-library/no-test-id-queries:6', 'testing-library/no-container:7', 'testing-library/no-node-access:8', 'testing-library/prefer-user-event-setup:9', 'testing-library/await-async-queries:10', 'testing-library/no-unnecessary-act:11', 'skrymer-ai-wait-for/no-side-effects:12', 'testing-library/prefer-presence-queries:13', 'vitest/no-restricted-matchers:14', 'vitest/no-restricted-matchers:15', 'vitest/no-conditional-expect:16', 'vitest/valid-expect:17', 'vitest/expect-expect:19', 'vitest/no-focused-tests:20', 'vitest/no-identical-title:20', 'vitest/no-disabled-tests:21', 'skrymer-ai-wait-for/one-assertion:22']) assert.ok(found.includes(expected), `${expected} in ${found.join(' ')}`)
+})
+
+test('with the plugins passed in, tests written as the skills say pass, as does what only resembles a query', () => {
+  // Given a component test on user-event, a fake-timer test, an assertion helper, a unit test of a findBy… of the project's, and a spec
+  const files = {
+    'src/Save.test.jsx': [
+      "import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react'",
+      "import userEvent from '@testing-library/user-event'",
+      "it('saves', async () => {",
+      '  const user = userEvent.setup()',
+      '  render(<Save />)',
+      "  await user.click(screen.getByRole('button', { name: 'Save' }))",
+      "  expect(await screen.findByText('Saved')).toBeVisible()",
+      "  expect(screen.queryByRole('alert')).not.toBeInTheDocument()",
+      "  const row = screen.getByRole('row', { name: /^A-1/ })",
+      "  expect(cellIn(row, 'Total')).toHaveTextContent('42')",
+      "  const header = within(row).getByRole('columnheader', { name: 'Total' })",
+      '  expect(row.cells[header.cellIndex]).toBeVisible()',
+      '  await waitFor(() => expect(onSave).toHaveBeenCalled())',
+      '})',
+      "it('hides the toast after 3 seconds', () => {",
+      '  vi.useFakeTimers()',
+      '  render(<Save />)',
+      "  fireEvent.click(screen.getByRole('button'))",
+      '  act(() => vi.advanceTimersByTime(3000))',
+      "  expect(screen.queryByText('Saved')).not.toBeInTheDocument()",
+      '})',
+      "it('asserts through a helper', () => { render(<Save />); expectSaved() })",
+    ],
+    'src/repository.test.js': ["it('finds a customer', () => {", "  const customer = customers.findByEmail('ada@example.com')", "  expect(customer.name).toBe('Ada')", '})'],
+    'e2e/save.spec.js': [
+      "test('saves', async ({ page }) => {",
+      "  test.skip(process.env.CI === undefined, 'needs the stack')",
+      "  await page.goto('/')",
+      "  await page.getByRole('button', { name: 'Save' }).click()",
+      "  await expect(page.locator('html')).toHaveClass(/dark/)",
+      "  await expect(page.getByText('Saved')).toBeVisible()",
+      '})',
+      "test('greets', async ({ page }) => { await home(page).expectGreeting() })",
+    ],
+  }
+
+  // When they are linted
+  const found = refusedByPlugins(files)
+
+  // Then nothing is refused
+  assert.deepEqual(found, { 'src/Save.test.jsx': [], 'src/repository.test.js': [], 'e2e/save.spec.js': [] })
+})
+
+test('with the plugins passed in, a spec or a page object that locates by structure or waits a fixed time is refused', () => {
+  // Given a page object and a spec breaking each rule family on a line of its own
+  const files = {
+    'e2e/support/orders.js': [
+      'export async function open(page) {',
+      "  await page.locator('.orders > li').click()",
+      "  await page.getByTestId('orders').click()",
+      '  await page.waitForTimeout(500)',
+      "  await page.waitForSelector('ul')",
+      "  await page.waitForLoadState('networkidle')",
+      "  await page.$('ul')",
+      '}',
+    ],
+    'e2e/orders.spec.js': [
+      "test('opens an order', async ({ page }) => {",
+      "  expect(await page.getByRole('heading').isVisible()).toBe(true)",
+      "  expect(page.getByRole('heading')).toBeVisible()",
+      '})',
+      "test('asserts nothing', async ({ page }) => { await page.goto('/') })",
+      "test.only('alone', async ({ page }) => { await expect(page).toHaveTitle('Orders') })",
+      "test.skip('later', async ({ page }) => { await expect(page).toHaveTitle('Orders') })",
+    ],
+  }
+
+  // When they are linted
+  const found = refusedByPlugins(files)
+
+  // Then each line is refused by the rule that holds it
+  const expected = {
+    'e2e/support/orders.js': ['playwright/no-raw-locators:2', 'playwright/no-restricted-locators:3', 'playwright/no-wait-for-timeout:4', 'playwright/no-wait-for-selector:5', 'playwright/no-networkidle:6', 'playwright/no-element-handle:7'],
+    'e2e/orders.spec.js': ['playwright/prefer-web-first-assertions:2', 'playwright/missing-playwright-await:3', 'playwright/expect-expect:5', 'playwright/no-focused-test:6', 'playwright/no-skipped-test:7'],
+  }
+  for (const [file, rules] of Object.entries(expected)) for (const rule of rules) assert.ok(found[file].includes(rule), `${rule} in ${found[file].join(' ')}`)
 })
