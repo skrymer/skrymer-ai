@@ -45,7 +45,7 @@ Options weighed:
   | `agent-end` | session-ledger | `agent`, `agentId`, `transcript` |
   | `gate` | tdd-gate, skill-gate, duplication-gate, migration-gate | `gate`, `decision` (allow, deny, or error when the gate threw), `reason` (a deny's message, or for an error the gate's own message or, when it printed none, the thrown error's; its first 500 characters), so an error is never logged without why. The gate still prints nothing of it, `file`, `agentId` when a subagent wrote, `ms` |
   | `skills-injected` | skill-injector | `skills`, `ms`. The prompt is never logged |
-  | `sign-off-plan` | sign-off | `gates`, the gates that run in core's order, `size`, `small` or `full`, `audit`, whether the conformance auditor and the retro are due, and `ends`, true since a sign-off's end is recorded |
+  | `sign-off-plan` | sign-off | `gates`, the gates that run in core's order, `size`, `small` or `full`, `lines`, the changed source lines as the size check counts them, left out where they can't be counted or were measured from another base, `grown`, true when a small sign-off became full, `audit`, whether the conformance auditor and the retro are due, and `ends`, true since a sign-off's end is recorded |
   | `sign-off-pause` | sign-off | `why`, what the sign-off waits for (300 characters) |
   | `sign-off-done` | sign-off | none: the sign-off is over, passed or given up. The conductor sends this and the pause itself, since nothing else shows them |
   | `sign-off-paused` | turn-end | none: a turn that ended on a pause |

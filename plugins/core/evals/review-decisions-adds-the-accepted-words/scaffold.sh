@@ -30,6 +30,7 @@ cat > .git/skrymer-ai/decisions/12.md <<'MD'
 - **Commit:** none
 - **Undo:** nothing to undo
 - **Your answer:** "leave it, a small slowdown is fine"
+- **Outcome:** kept
 MD
 cat > .git/skrymer-ai/decisions/12.published.json <<'JSON'
 { "link": ".scratch/cart/decisions.md", "title": "Cart", "hash": "", "entries": { "D-1": { "at": "2026-01-01T00:00:00Z" } } }

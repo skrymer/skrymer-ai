@@ -11,7 +11,7 @@ A sign-off that would have waited for the user took the option it recommended an
 
 2. **Put to them what still waits**, in one message: each entry with no `Your answer`, its question, what was decided and why, the other options, and what undoing it takes. They answer all of them at once, or some. While a sign-off of the feature runs, wait with this: words they give then are a ruling on the issue.
 
-3. **Write their words down.** `- **Your answer:** "<their words>"`, on the entry, only words they gave: silence, or a thumbs up on something else, answers nothing. When they change an answer they gave before, the new words go there and the old ones stay, on `- **Earlier answer:** "<their words>"`. A criterion they agree with loses its `(decided by the agent, D-<n>)`, as it is theirs now.
+3. **Write their words down.** `- **Your answer:** "<their words>"`, on the entry, only words they gave: silence, or a thumbs up on something else, answers nothing. When they change an answer they gave before, the new words go there and the old ones stay, on `- **Earlier answer:** "<their words>"`. Beside each answer goes what it makes of the decision: `- **Outcome:** overturned` when it asks for any change to what was decided, though the change isn't made yet, else `- **Outcome:** kept`. When their words don't say which, ask them. An answer an older release published without one keeps none, unless they say. A criterion they agree with loses its `(decided by the agent, D-<n>)`, as it is theirs now.
 
 4. **Publish them:** `node <scripts>/decisions.mjs publish --of <the decisions issue>`, before any code changes. It prints how many still wait. If it says the issue was changed from another clone, do as it says: both copies are kept.
 

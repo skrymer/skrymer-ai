@@ -92,7 +92,7 @@ What a sign-off finding's fix changes, one word from a fixed list (`missing-beha
 _Avoid_: classing by the agent that found it or by severity; renaming a class, which breaks old counts.
 
 **Decisions issue**:
-A feature's one issue of the decisions its sign-offs took themselves, for the user to review when the feature is done: each with the finding, the option taken and why, the others, its commit and how to undo it. `decisions.mjs` publishes it from the feature's file in the repo's common git dir, and the PR links it.
+A feature's one issue of the decisions its sign-offs took themselves, for the user to review when the feature is done: each with the finding, the option taken and why, the others, its commit and how to undo it. Beside the user's answer stands its **outcome**: `overturned` when they asked for any change to what was decided, whether or not it is made yet, else `kept`. `decisions.mjs` publishes it from the feature's file in the repo's common git dir, and the PR links it.
 _Avoid_: calling a decision approved before the user has answered; a decision that changes a criterion, eases an existing test, or weakens security.
 
 **Standing answer**:
