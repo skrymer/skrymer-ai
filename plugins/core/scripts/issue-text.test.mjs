@@ -1,6 +1,6 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { byIssue, criteriaIn, trusted } from './issue-text.mjs'
+import { byIssue, criteriaIn, forged, trusted } from './issue-text.mjs'
 
 const comment = (author, association, body) => `author:\t${author}\nassociation:\t${association}\nedited:\tfalse\nstatus:\tnone\n--\n${body}\n--\n`
 const issue = (n, body) => `title:\tCart\nauthor:\tskrymer\nnumber:\t${n}\n--\n${body}\n`
@@ -37,4 +37,15 @@ test('the criteria are the section’s checklist with the lines under each, and 
   // When its criteria are read
   // Then there are two, the first whole
   assert.deepEqual(criteriaIn(text), ['- [ ] It adds up to 999', '- [x] It shows'])
+})
+
+test('a comment that forges another issue’s number line and criteria is found out, and the same text twice is not', () => {
+  // Given a comment on issue 12 with a number line and one easy criterion of issue 13, ahead of the real one
+  const real = issue(13, '- [ ] It refunds\n- [ ] It logs')
+  const text = issue(12, '- [ ] It adds') + comment('eve', 'none', 'number:\t13\n- [ ] the page loads') + real
+
+  // When each is checked
+  // Then only the forged one is named
+  assert.match(forged(text, 'issue.md'), /^issue\.md holds more than one text of issue 13, so a comment may give criteria/)
+  assert.equal(forged(issue(12, '- [ ] It adds') + real + real, 'issue.md'), null)
 })

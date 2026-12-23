@@ -258,14 +258,15 @@ function sweep(stack, stacks, branch, again, projectDir) {
 }
 
 /**
- * Those of the undetected mutants [onChanged] to judge: one a line, and one of a whole body or literal that starts on an
- * earlier line only for a changed line no other covers, the shortest first, as a line in a template string has none of its own.
+ * Those of the undetected mutants [onChanged] to judge: one a line, less those of a whole body or literal that starts on an
+ * earlier line, and then, the shortest first, each that covers a changed line none of these does, as a line in a template string has none of its own.
  */
 function toJudge(onChanged, changedLines) {
   const isWide = ({ file, line, whole }) => whole && changedLines[file] && !changedLines[file].has(line)
   const kept = onePerLine(onChanged.filter((each) => !isWide(each)))
   const covers = ({ line, end = line }, at) => at >= line && at <= end
-  for (const wide of onChanged.filter(isWide).sort((a, b) => a.end - a.line - (b.end - b.line))) {
+  const span = ({ line, end = line }) => end - line
+  for (const wide of onChanged.filter((each) => changedLines[each.file] && !kept.includes(each)).sort((a, b) => span(a) - span(b))) {
     const beside = kept.filter(({ file }) => file === wide.file)
     if ([...changedLines[wide.file]].some((at) => covers(wide, at) && !beside.some((each) => covers(each, at)))) kept.push(wide)
   }

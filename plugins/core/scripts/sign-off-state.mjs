@@ -26,7 +26,13 @@ const PROJECT_DOC = /^(?:(?:docs|\.claude|\.scratch)\/|[^/]+\.md$)/
  * Records the [gates] the plan selected, the [size] it gave the change, whether it names docs for the [diagrams] auditor, and whether
  * the conformance auditor and the retro are due, by [audit].
  */
-export const savePlan = (projectDir, { gates, size, diagrams, audit, asked }) => save(projectDir, PLAN, { gates, size, diagrams, audit, ...(asked && { asked }) })
+export const savePlan = (projectDir, { gates, size, diagrams, audit }) => save(projectDir, PLAN, { gates, size, diagrams, audit })
+
+/** Records that the user asked for the full sign-off, which holds for the branch, whatever is planned on another between. */
+export const saveAsked = (projectDir) => log(projectDir, { asked: true })
+
+/** Whether the user asked for the full sign-off on this branch, in this sign-off or an earlier one. */
+export const wasAsked = (projectDir) => loggedEver(projectDir).some(({ asked }) => asked)
 
 /**
  * Each brief a judge got in this sign-off, oldest first, `{ <judge>: [{ name, commit, tree }…] }`, one for

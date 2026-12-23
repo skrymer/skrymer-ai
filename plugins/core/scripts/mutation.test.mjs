@@ -658,3 +658,17 @@ test('of two mutants on a line the one that changes logic is judged, though a li
   // Then the condition is
   assert.match(readFileSync(outFile(dir, 'react-web.survivors.tsv'), 'utf8'), /^web\/src\/utils\/cart\.ts:1\tConditionalExpression/)
 })
+
+test('a changed line that only a longer mutant of another line covers has that one judged too', () => {
+  // Given a chain over five lines whose first and fourth changed, with a survivor of the whole and one of its first line
+  const text = (first, fourth) => `const a = ${first}\n  .x()\n  .y()\n  .${fourth}()\n  .z()\n`
+  const mutant = (mutatorName, end) => ({ mutatorName, replacement: 'x', status: 'Survived', location: { start: { line: 1 }, end: { line: end } } })
+  const mutants = [mutant('MethodExpression', 5), mutant('ArithmeticOperator', 1)]
+  const dir = gitProject({ 'web/src/utils/cart.ts': text('b', 'q'), 'web/engine-report': JSON.stringify({ files: { 'src/utils/cart.ts': { mutants } } }) }, { ...BASE, 'web/src/utils/cart.ts': text('a', 'p') })
+
+  // When it is swept
+  const { out } = sweep(dir, 'run', 'react', 'web')
+
+  // Then both are handed over
+  assert.match(out, /to judge: 2, /)
+})

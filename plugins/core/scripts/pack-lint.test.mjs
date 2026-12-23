@@ -913,7 +913,7 @@ test('the close refuses issue text that doesn’t say which of the branch’s is
     if (branch) git(dir, 'switch', '-qc', branch)
     savePlan(dir, { gates: ['verify'], diagrams: false })
     run([], [], dir)
-    writeFiles(dir, { 'local.md': '- [ ] It adds\n', 'twelve.md': 'number:\t12\n--\nA refactor.\n', 'both.md': 'number:\t12\n--\nA refactor.\nnumber:\t13\n--\nAnother.\n' })
+    writeFiles(dir, { 'local.md': '- [ ] It adds\n', 'twelve.md': 'number:\t12\n--\nA refactor.\n', 'both.md': 'number:\t12\n--\nA refactor.\nnumber:\t13\n--\nAnother.\n', 'phantom.md': 'number:\t12\n--\nA refactor.\nnumber:\t13\n--\nAnother.\nnumber:\t99\n- [ ] x\n', 'forged.md': 'number:\t12\n--\nA refactor.\nnumber:\t13\n- [ ] x\nnumber:\t13\n--\n- [ ] y\n' })
     return (issue) => runScript(SCRIPT, dir, ['pack.md', '--issue', issue, '--final']).stdout
   }
   const [two, none] = [at('12-13-cart'), at()]
@@ -922,7 +922,8 @@ test('the close refuses issue text that doesn’t say which of the branch’s is
   // Then each unnamed one is said, and a text that names both is enough
   assert.match(two('local.md'), /^- the --issue file doesn't say which text is of issue 12 and 13, so nothing shows what its walk owes/m)
   assert.match(two('twelve.md'), /doesn't say which text is of issue 13,/)
-  assert.doesNotMatch(two('both.md'), /which text|no result/)
+  for (const whole of ['both.md', 'phantom.md']) assert.doesNotMatch(two(whole), /which text|no result|99/)
+  assert.match(two('forged.md'), /^- the --issue file holds more than one text of issue 13/m)
   assert.match(none('local.md'), /doesn't say which text is of which issue/)
 })
 

@@ -29,7 +29,7 @@ export const SMALL_SKIPS = ['adversary', 'break-it tester', 'verdict auditor']
 /** What a path may be that makes any change to it risky, whatever the stack. */
 const RISKY_PATHS = [
   { what: 'a migration', path: /(?:^|\/)(?:migrations?|changelogs?)\/|(?:^|\/)[^/]*changelog[^/]*\.(?:xml|ya?ml|json)$|\.sql$|\.prisma$/i },
-  { what: 'authentication, authorisation or security', path: /^(?!.*\.(?:css|scss|svg)$).*(?:^|\/)(?:[^/]*(?:auth(?!or(?!i[sz]))|security|csp(?!ell)|cors|csrf|login|session|passw|credential|secret|(?<!design-)token(?!i[sz])|permission|crypto|jwt|api-?key)[^/]*(?:\/|$)|_headers$)/i },
+  { what: 'authentication, authorisation or security', path: /^(?!.*\.(?:css|scss|svg)$).*(?:^|\/)(?:[^/]*(?:auth(?!or(?!i[sz]))|security|csp(?!ell)|cors|csrf|login|session|passw|credential|secret(?!ar)|(?<!design-|theme\/|themes\/)token(?!i[sz])|permission|crypto|jwt|api-?key)[^/]*(?:\/|$)|_headers$)/i },
   { what: "an API's contract", path: /(?:^|\/)[^/]*(?:openapi|swagger)[^/]*\.(?:json|ya?ml|[cm]?[jt]s)$|\.(?:proto|graphqls?|avsc)$/i },
   // Those a test folder holds too, such as an e2e package's own dependencies.
   { what: 'a dependency list', tests: true, path: /(?:^|\/)(?:package\.json|package-lock\.json|npm-shrinkwrap\.json|deno\.(?:jsonc?|lock)|pnpm-(?:lock|workspace)\.yaml|yarn\.lock|bun\.lockb?|[^/]*\.gradle(?:\.kts)?|gradle\.lockfile|[^/]*\.versions\.toml|pom\.xml|requirements[^/]*\.txt|pyproject\.toml|Cargo\.(?:toml|lock)|go\.(?:mod|sum)|Gemfile(?:\.lock)?|\.npmrc|\.yarnrc[^/]*)$/ },
@@ -38,7 +38,7 @@ const RISKY_PATHS = [
 ]
 
 /** What a changed line may hold that makes it risky, wherever it is, as part of a longer name too. */
-const RISKY_LINES = /Content-Security-Policy|Access-Control-|Strict-Transport|X-Frame-Options|allowedOrigins?|<script\b[^>]*\bsrc=|passw(?:or)?d|secret(?!ar)|credential|api[-_]?key|\brole\s*[!=]==?|\b(?:DELETE\s+FROM|INSERT\s+INTO|UPDATE\s+\w+\s+SET)\b|authenticat|authori[sz]|jwt|\b(?:ALTER|DROP|CREATE)\s+(?:TABLE|INDEX|COLUMN)\b/i
+const RISKY_LINES = /Content-Security-Policy|Access-Control-|Strict-Transport|X-Frame-Options|allowedOrigins?|<script\b[^>]*\bsrc=|passw(?:or)?d|secret(?!ar)|credential|api[-_]?key|\brole\s*[!=]==?|\b(?:DELETE\s+FROM|INSERT\s+INTO(?=\s+\w+\s*\()|UPDATE\s+\w+\s+SET(?=\s+\w+\s*=))|authenticat|authori[sz]|jwt|\b(?:ALTER|DROP|CREATE)\s+(?:TABLE|INDEX|COLUMN)\b/i
 
 /** A test by its path, in any stack; each stack's own globs add to it. */
 const TEST = /(?:^|\/)(?:__tests__|e2e|src\/(?:test|integrationTest))\/|\.(?:test|spec|stories)\.[cm]?[jt]sx?$|\.snap$/
@@ -50,7 +50,9 @@ const TEST = /(?:^|\/)(?:__tests__|e2e|src\/(?:test|integrationTest))\/|\.(?:tes
 export function sizeOf(projectDir, branch, config) {
   const reasons = []
   const left = whereItLeft(projectDir, branch.git)
-  if (left && left !== branch.base) reasons.push(`it was measured from ${branch.base.slice(0, 7)}, and the branch left the default branch at ${left.slice(0, 7)}`)
+  const other = left.find((commit) => commit !== branch.base)
+  if (!left.length) reasons.push('nothing tells which branch is the default one, so neither how much of the change was measured')
+  if (other) reasons.push(`it was measured from ${branch.base.slice(0, 7)}, and the branch left the default branch at ${other.slice(0, 7)}`)
   const isTest = (file) => TEST.test(file) || config.duplication.some(({ tests }) => tests.some((glob) => matchesGlob(file, glob)))
   const changed = changedFiles(projectDir, branch)
   const outside = changed.find((file) => file.startsWith('../') && !DOC_AT_TOP.test(relative(branch.top, join(projectDir, file))))
@@ -80,19 +82,19 @@ export function sizeOf(projectDir, branch, config) {
   return { size: reasons.length ? 'full' : 'small', lines, reasons }
 }
 
-/** The commit where the branch left the default branch, in a repo with no origin main or master, or null where it can't be told. */
+/** The commit where the branch left the default branch, or in a repo with no origin where it left main and master, each there is; none where it can't be told. */
 function whereItLeft(projectDir, git) {
   const from = (ref) => {
     try {
-      return git('merge-base', 'HEAD', ref)
+      return [git('merge-base', 'HEAD', ref)]
     } catch {
-      return null
+      return []
     }
   }
   try {
     return from(defaultBranch(projectDir))
   } catch {
-    return from('main') ?? from('master')
+    return ['main', 'master'].flatMap(from)
   }
 }
 

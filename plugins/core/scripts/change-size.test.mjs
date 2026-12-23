@@ -1,5 +1,6 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
+import { spawnSync } from 'node:child_process'
 import { readFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -124,8 +125,8 @@ test('a file moved off a risky path, one outside the project and a client genera
   const [shared, docs] = [{ 'packages/shared/money.ts': 'x\n' }, { 'packages/shared/README.md': 'x\n', 'docs/a.txt': 'x\n' }].map((beside) => join(gitProject(shop, { 'apps/shop/web/src/a.ts': 'x\n', ...beside }), 'apps/shop'))
   const client = project({ 'web/src/client/types.gen.ts': 'x\n' }, { base: { 'web/openapi-ts.config.ts': "export default { input: '../api/openapi.json', output: 'src/client' }\n" } })
   const plain = project({
-    'web/src/InviteAuthor.ts': "const invite = 'the secretary'\n",
-    ...Object.fromEntries(['web/src/theme/tokens.css', 'web/src/search/tokenize.ts', 'web/src/vite-env.d.ts', 'web/cspell.json', 'web/src/design-tokens.ts', 'docs/adr/0009-login.md', '.scratch/42-session/issue.md', '.gitignore', 'LICENSE'].map((file) => [file, 'x\n'])),
+    'web/src/InviteAuthor.ts': "// update state set by the reducer, insert into the list\nconst invite = 'the secretary'\n",
+    ...Object.fromEntries(['web/src/theme/tokens.css', 'web/src/theme/tokens.ts', 'web/src/Secretary.tsx', 'web/src/search/tokenize.ts', 'web/src/vite-env.d.ts', 'web/cspell.json', 'web/src/design-tokens.ts', 'docs/adr/0009-login.md', '.scratch/42-session/issue.md', '.gitignore', 'LICENSE'].map((file) => [file, 'x\n'])),
     'web/src/Card.stories.tsx': lines(120),
     'web/src/__snapshots__/a.snap': lines(120),
   })
@@ -264,4 +265,45 @@ test('a full sign-off asked for in the middle of a small one counts as grown', (
 
   // Then its order starts afresh from there
   assert.equal(readEvents(join(dir, '.git/skrymer-ai/events/7.jsonl')).filter(({ type }) => type === 'sign-off-plan').at(-1).grown, true)
+})
+
+test('a change is full where nothing tells the default branch, or a branch by its name was made beside it', async () => {
+  // Given a repo with no origin whose default branch is trunk, and one of master where the agent makes a main at its last commit
+  const local = (name) => {
+    const dir = project({ 'web/src/big.ts': lines(300) })
+    git(dir, 'add', '-A')
+    git(dir, 'commit', '-qm', 'big')
+    writeFiles(dir, { 'web/src/cart.ts': lines(4) })
+    git(dir, 'switch', '-qC', 'topic')
+    git(dir, 'branch', '-f', name, git(dir, 'merge-base', 'HEAD', 'origin/main'))
+    git(dir, 'remote', 'remove', 'origin')
+    return dir
+  }
+  const [trunk, master] = ['trunk', 'master'].map(local)
+  spawnSync('git', ['branch', '-D', 'main'], { cwd: trunk })
+  git(master, 'branch', '-f', 'main', 'HEAD')
+
+  // When each is planned from its last commit
+  const plans = [trunk, master].map((dir) => runScript(SIGN_OFF, dir, ['--base', 'HEAD']).out)
+
+  // Then neither is small
+  assert.match(plans[0], /^size: full, since nothing tells which branch is the default one/m)
+  assert.match(plans[1], /^size: full, since it was measured from \w{7}, and the branch left/m)
+})
+
+test('a full sign-off asked for holds for the branch though another was planned between', () => {
+  // Given a small change whose user asked for the full one, and a plan on another branch since
+  const dir = project({ 'web/src/cart.ts': lines(4) })
+  git(dir, 'switch', '-qc', 'cart-first')
+  runScript(SIGN_OFF, dir, ['--full'])
+  runScript(SIGN_OFF, dir, ['done'])
+  git(dir, 'switch', '-qc', 'other')
+  const other = runScript(SIGN_OFF, dir).out
+
+  // When the first is planned again
+  git(dir, 'switch', '-q', 'cart-first')
+
+  // Then it alone is full
+  assert.match(other, /^size: small/m)
+  assert.match(runScript(SIGN_OFF, dir).out, /^size: full, since the full sign-off was asked for$/m)
 })

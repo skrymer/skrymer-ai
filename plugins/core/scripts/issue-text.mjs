@@ -17,10 +17,15 @@ export function trusted(issue) {
 }
 
 /** The part of [text] that is of each issue, by number: gh gives the number a line of its own, `number:<tab>12`. */
-export function byIssue(text) {
-  const parts = text.split(/^(?=number:\t\d+\s*$)/m).filter((part) => /^number:\t\d/.test(part)).map((part) => [/\d+/.exec(part)[0], part])
-  // The first, as a comment could hold such a line too.
-  return new Map(parts.reverse())
+export const byIssue = (text) => new Map(partsOf(text).reverse())
+
+const partsOf = (text) => text.split(/^(?=number:\t\d+\s*$)/m).filter((part) => /^number:\t\d/.test(part)).map((part) => [/\d+/.exec(part)[0], part])
+
+/** What is wrong with [file]'s [text] when it holds two texts of one issue that ask for different things: anyone's comment can hold such a line, and criteria of their own. */
+export function forged(text, file) {
+  const parts = partsOf(text)
+  const twice = [...new Set(parts.map(([issue]) => issue))].filter((issue) => new Set(parts.filter(([each]) => each === issue).map(([, part]) => criteriaIn(part).join('\n'))).size > 1)
+  return twice.length ? `${file} holds more than one text of issue ${twice.join(' and ')}, so a comment may give criteria that aren't the issue's. Save each issue's body alone, under a line "number:<tab><n>" of its own.` : null
 }
 
 /**

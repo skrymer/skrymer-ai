@@ -38,7 +38,7 @@ import { statesOf } from './issue-states.mjs'
 import { JSCPD, machineNeeds, missingCommands, onPath, readiness } from './machine.mjs'
 import { measure as measureMutation } from './mutation.mjs'
 import { SMALL_GATES, sizeOf } from './change-size.mjs'
-import { lastPlan, runningPlan } from './sign-off-state.mjs'
+import { runningPlan, wasAsked } from './sign-off-state.mjs'
 import { measure } from './sign-off.mjs'
 import { listeners, processName } from './verify-stack.mjs'
 
@@ -378,7 +378,7 @@ export async function runChecks(checks, { has = onPath, run = readiness } = {}) 
 /** The gates the sign-off's plan will run, fewer for a small change. */
 function gatesDue(config, projectDir, { base, full }) {
   const { gates } = config.signOff
-  if (full || lastPlan(projectDir)?.asked || runningPlan(projectDir)?.size === 'full') return gates
+  if (full || wasAsked(projectDir) || runningPlan(projectDir)?.size === 'full') return gates
   try {
     return sizeOf(projectDir, changedOnBranch(projectDir, () => {}, { fetch: false, from: base }), config).size === 'small' ? gates.filter((gate) => SMALL_GATES.includes(gate)) : gates
   } catch {
