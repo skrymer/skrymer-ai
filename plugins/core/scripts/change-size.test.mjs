@@ -111,6 +111,10 @@ test('one line on the risk list makes a change full, and says which', async () =
     'web/src/admin.ts': [/changes a line on the risk list: if \(user\.isAdmin/, 'if (user.isAdmin) open()\n'],
     'api/src/main/kotlin/acme/Open.kt': [/changes a line on the risk list: @PermitAll/, '@PermitAll\n'],
     'api/src/main/kotlin/acme/Wipe.kt': [/changes a line on the risk list: jdbc/, 'jdbc.execute("TRUNCATE users")\n'],
+    'web/src/rateLimitMiddleware.ts': [/is authentication/],
+    'web/src/userAcl.ts': [/is authentication/],
+    'web/src/SsoCallback.tsx': [/is authentication/],
+    'web/src/theme/tokenRefresh.ts': [/is authentication/],
     'web/logo.png': [/its lines can't be counted: web\/logo\.png is binary/, 'a\0b'],
   }
   for (const [file, [reason, text = 'x\n']] of Object.entries(cases)) {
@@ -339,4 +343,30 @@ test('a full sign-off asked for follows its branch to a new name and another wor
 
   // Then it is full until the branch is gone
   assert.deepEqual([renamed, elsewhere, sizeIn(dir)], ['size: full', 'size: full', 'size: small'])
+})
+
+test('SQL that writes is risky however it is written, and prose or a class name that reads like it is not', async () => {
+  // Given a line of each
+  const write = ['INSERT INTO users VALUES (1)', 'INSERT INTO app.users (id) VALUES (1)', 'INSERT INTO "users" (id)', 'insert into users select * from staging', 'INSERT INTO users', 'UPDATE users SET "name" = 1', 'UPDATE users u SET u.name = 1', 'UPDATE users SET (a, b) = (1, 2)', 'TRUNCATE TABLE users CASCADE', 'TRUNCATE users, orders', 'truncate table users']
+  const plain = ['// insert into the list (sorted)', '// update state set by the reducer', '// we update the set of x = 1', '<p className="truncate italic">']
+  const sizeOfLine = async (line) => (await size(project({ 'web/src/a.tsx': `${line}\n` }))).size
+
+  // When each is sized
+  // Then only what writes is full
+  for (const line of write) assert.equal(await sizeOfLine(line), 'full', line)
+  for (const line of plain) assert.equal(await sizeOfLine(line), 'small', line)
+})
+
+test('a full sign-off asked for holds when a tag takes the branch’s name', () => {
+  // Given a small change on a branch whose user asked for the full one
+  const dir = project({ 'web/src/cart.ts': lines(4) })
+  git(dir, 'switch', '-qc', 'cart-v1')
+  runScript(SIGN_OFF, dir, ['--full'])
+  runScript(SIGN_OFF, dir, ['done'])
+
+  // When a tag of that name is made
+  git(dir, 'tag', 'cart-v1')
+
+  // Then it is still full
+  assert.match(runScript(SIGN_OFF, dir).out, /^size: full, since the full sign-off was asked for$/m)
 })

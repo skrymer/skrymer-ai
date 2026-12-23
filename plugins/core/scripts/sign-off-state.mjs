@@ -244,7 +244,11 @@ function fileOf(projectDir, kind) {
 }
 
 /** The branch HEAD is on, or HEAD itself while it is detached. */
-const branchName = (projectDir) => git(projectDir, 'rev-parse', '--abbrev-ref', 'HEAD').trim()
+function branchName(projectDir) {
+  const run = spawnSync('git', ['symbolic-ref', '--quiet', 'HEAD'], { cwd: projectDir, encoding: 'utf8' })
+  // The short form of git's own reads `heads/<name>` once a tag has the name too.
+  return run.status === 0 ? run.stdout.trim().replace(/^refs\/heads\//, '') : 'HEAD'
+}
 
 function save(projectDir, kind, state) {
   const file = fileOf(projectDir, kind)
