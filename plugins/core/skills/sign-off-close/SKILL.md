@@ -61,7 +61,8 @@ and runs `node <scripts>/sign-off.mjs done`, its last command, on the branch it 
      summary. A missing ledger or transcript, or a branch naming no issue, reads "unavailable",
      with why;
    - the rework report, `node <scripts>/rework.mjs`: across every issue the repo's hooks recorded, the sign-off's
-     entries and re-entries, the time in rework against the time before the first sign-off, the
+     entries and re-entries, the time in rework against the time before the first sign-off, each sign-off's idle time and
+     waiting for the user, each gate's runs, agent time, rounds, findings and fixes, the
      findings the pack lint logged by gate, class and step, and each class recurring across issues.
 
    Spawn the **retro miner** (`core:retro-miner`) with every transcript report, the pack, the

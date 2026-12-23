@@ -21,7 +21,10 @@ This ADR settles how each finding is recorded and classed. Changing the build's 
 - **A report reads them across issues.** `rework.mjs` reads every issue with a session ledger or an event log in the repo's common git dir. It prints, per issue and in total:
   - the sign-off's entries and re-entries;
   - the active time before the sign-off, in it, in rework and in the sign-off re-entered, split as `transcript.mjs run --issue` splits it, through the same `phaseSplit`, with rework and re-entered as a share of the time before;
-  - the findings by outcome, where sent back means fixed, refactored or restored, and each gate's highest round.
+  - for each sign-off, the time from its start to its close, how much of it nothing ran in any session or agent, and how much of that waited for the user's answer (#520), read as [0043](0043-every-session-on-an-issue-is-recorded-in-a-ledger-and-the-workflow-logs-its-events-beside-it.md) says. One with no end recorded is measured to its last line, and says so;
+  - the findings by outcome, where sent back means fixed, refactored or restored. A sign-off with no `findings` event has them **unavailable**, never none.
+
+  Then it prints each gate's runs, agent time, rounds, rows, findings and fixes, by sign-off and in total (#520). A run is an agent launched. Agent time is each agent's own running time, side by side ones added up, and an agent another launched adds its time to that one's gate, and no run. Rounds are the names its briefs and rows go by, and for the mutant triager the most sweeps one stack had. Rows are the pack's. A finding is one for all its remedies, whose rows share an id up to its dot, and one for a survivor or a weakened test rowed again by a later run, whose rows share a `subject`. A mutant fixed a second time is a second finding, on code written since. Fixes are the rows sent back, so a finding with two remedies can have two.
 
   Then it prints a table of findings by gate × class × step and each class recorded in more than one issue. Each sign-off is an entry the transcript walk finds, and its last `findings` event is its pack, so a plan run again inside one sign-off doesn't count its pack twice. With no ledger, a sign-off runs from one `sign-off-plan` event to the next, and its time is unavailable. A branch naming two issues records its sessions and events under both, so the totals, the table and the recurring classes count that run once, under both issues, and never as a class recurring across them. It is a sibling script rather than a `transcript.mjs` mode, since it reads every issue's records where `transcript.mjs` reads one instance, and it imports the phase split rather than repeating it.
 - **The retro miner reads the report.** The sign-off's retro step saves it and sends it as the brief's `rework` slot. A lesson or cut the miner proposes about rework cites its counts across issues, and a class recorded in one issue stays that run's finding, never a rule.
@@ -38,6 +41,6 @@ This ADR settles how each finding is recorded and classed. Changing the build's 
 ## Consequences
 
 - The class and step are the author's judgement and could be biased towards the step it skipped least. They are counts for spotting patterns, not verdicts, so the retro miner can challenge them from the evidence, and the resolutions agent is told not to judge them.
-- Findings are recorded only from the release that adds the columns, and only on a branch that names an issue (0043). Earlier sign-offs read as unrecorded.
+- Findings are recorded only from the release that adds the columns, and only on a branch that names an issue (0043). Earlier sign-offs read as unavailable.
 - `transcript.mjs`'s instance summary counts a `findings` event under "other events". `rework.mjs` is its reader.
 - The class list grows by addition only. A class split later keeps its old word for the old rows.

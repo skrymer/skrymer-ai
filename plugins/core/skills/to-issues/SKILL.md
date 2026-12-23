@@ -31,7 +31,7 @@ Slices may be 'HITL' or 'AFK'. HITL slices require human interaction, such as an
 - Prefer many thin slices over few thick ones
 </vertical-slice-rules>
 
-For each slice that adds or changes what a screen, an endpoint or a job does, draft its states as [the states reference](../../reference/states.md) says.
+For each slice that adds or changes what a screen, an endpoint or a job does, draft its states as [the states reference](../../reference/states.md) says. Draft too the choices a slice raises that a user or a caller would notice, as that reference says, such as an existing test it changes. A refactor has none.
 
 ### 4. Quiz the user
 
@@ -42,6 +42,7 @@ Present the proposed breakdown as a numbered list. For each slice, show:
 - **Blocked by**: which other slices (if any) must complete first
 - **User stories covered**: which user stories this addresses (if the source material has them)
 - **States**: your proposed answer for each state the slice can be in, or "none"
+- **Choices**: each one the slice raises with your proposed answer, and any rule that already settles one; left out when it has none
 
 Ask the user:
 
@@ -49,7 +50,7 @@ Ask the user:
 - Are the dependency relationships correct?
 - Should any slices be merged or split further?
 - Are the correct slices marked as HITL and AFK?
-- Are the proposed states right?
+- Are the proposed states and choices right?
 
 Iterate until the user approves the breakdown.
 
@@ -79,6 +80,8 @@ Avoid specific file paths or code snippets — they go stale fast. Exception: if
 - [ ] Criterion 3
 
 **States:** <the states the criteria settle, and any that can't occur with the reason, or "none, no screen, endpoint or job changes.">
+
+**Choices:** <what the user settled that the criteria don't show: an existing test that changes, what is left out, the rule that settled one before. Leave the line out with none>
 
 ## Blocked by
 

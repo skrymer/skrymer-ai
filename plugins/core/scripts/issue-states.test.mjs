@@ -86,3 +86,16 @@ test('a quoted line, a code block or a sentence that begins with the word doesnâ
     '**States:** 3 of them: loading, empty, failed',
   ])
 })
+
+test('settled states whose choices nobody confirmed are proposed', () => {
+  // Given settled states, with a Choices line proposed, confirmed, or proposed and confirmed later
+  const states = '**States:** none, no screen, endpoint or job changes.\n'
+  const proposed = '**Choices:** AC-1 changes "it adds". Proposed, not yet confirmed.\n'
+
+  // When each is read
+  // Then only what nobody confirmed is proposed
+  assert.equal(statesOf(`${states}${proposed}`), 'proposed')
+  assert.equal(statesOf(`${states}\n${proposed}\n## Blocked by\n`), 'proposed')
+  assert.equal(statesOf(`${states}\n**Choices:** AC-1 changes "it adds".\n`), 'settled')
+  assert.equal(statesOf(`${states}\n${proposed}\nauthor:\tx\n--\n**Choices:** AC-1 changes "it adds".\n`), 'settled')
+})

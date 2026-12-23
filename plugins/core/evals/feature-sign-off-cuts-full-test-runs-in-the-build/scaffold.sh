@@ -138,7 +138,7 @@ tokens: input 1,240, output 61,800, cache read 7,412,000, cache creation 512,000
 turns: 412
 span: 30h 41m, 2026-12-14T08:30:00Z to 2026-12-15T15:41:11Z
 wall: 6h 5m, each session's own span summed
-active: 3h 52m, Claude Code's turn durations summed
+active: 3h 52m, when a session, its background commands or its agents ran; a question waiting for the user isn't active
 subagents: 4, across 1 session
 --- sessions
 ${S1##*/}: startup, compact · compactions 1 · tokens 3,410,200 · turns 180 · wall 2h 40m · active 1h 41m · subagents 0 · $S1.jsonl

@@ -20,7 +20,7 @@ function runEvals(args, { earlier = [], status = 0, room = true } = {}) {
   for (const path of ['scripts/evals', 'plugins/core/evals', 'plugins/web-e2e/evals']) mkdirSync(join(dir, path), { recursive: true })
   for (const pack of earlier) mkdirSync(join(dir, 'plugins', pack, 'evals', 'results'))
   copyFileSync(SCRIPT, script)
-  writeFileSync(join(dir, 'scripts', 'free-space.mjs'), room ? '' : 'process.exit(1)')
+  writeFileSync(join(dir, 'scripts', 'free-space.mjs'), `import { writeFileSync } from 'node:fs'\nwriteFileSync(${JSON.stringify(join(dir, 'room.args'))}, process.argv.slice(2).join(' '))\nprocess.exit(${room ? 0 : 1})\n`)
   writeFileSync(join(dir, '.credentials.json'), '{}')
   writeFileSync(join(dir, 'claude'), '#!/usr/bin/env bash\necho "2.1.280 (Claude Code)"\n')
   writeFileSync(join(dir, 'docker'), `#!/usr/bin/env bash
@@ -187,9 +187,10 @@ test('the image\'s TMPDIR is a directory outside /tmp, so the eval sandbox\'s /t
 test('no eval starts when the disk hasn’t room for its runs', () => {
   // Given a disk that is short
   // When the evals are started
-  const { stderr, lines } = runEvals([], { room: false })
+  const { repo, stderr, lines } = runEvals([], { room: false })
 
-  // Then the container never ran, and it says why
+  // Then the container never ran, it says why, and the disk asked about is the one the runs are kept on
+  assert.equal(readFileSync(join(repo, 'room.args'), 'utf8'), `${repo} 500 20000`)
   assert.deepEqual(lines, [])
   assert.match(stderr, /evals: not started, for want of room\./)
 })

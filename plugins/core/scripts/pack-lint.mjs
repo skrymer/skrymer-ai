@@ -62,12 +62,14 @@
  *
  * A clean lint logs a `findings` event to the issue's workflow event log (events.mjs): each row's
  * id, agent, class, step and outcome (fixed, refactored, restored, justified, claim, ruled, decided, or other for any
- * other cell: a dismissal, or a change no red pins),
+ * other cell: a dismissal, or a change no red pins), and for a survivor or a weakened test its
+ * subject, a digest every later run's row of the same one shares,
  * never its text, so rework is counted across issues from what the sign-off already runs.
  * `--no-log` lints without logging, as the conformance check does, since the sign-off logged them.
  */
 
 import { spawnSync } from 'node:child_process'
+import { createHash } from 'node:crypto'
 import { existsSync, readFileSync } from 'node:fs'
 import { basename, dirname, join, resolve } from 'node:path'
 import { parseArgs } from 'node:util'
@@ -283,13 +285,36 @@ function main(args, projectDir) {
   if (!problems.length) {
     if (!values['no-log']) {
       const outcome = (resolution) => OUTCOMES[/^[A-Z]+\b/.exec(resolution)?.[0]] ?? (LOGGED.test(resolution) ? 'decided' : 'other')
-      logEvent('findings', { rows: rows.map(({ id, agent, resolution, class: kind, step }) => ({ id, agent, class: kind, step, outcome: outcome(resolution) })) }, { by: 'pack-lint', cwd: projectDir })
+      const subjects = subjectsOf(sources, rows, (file) => resolve(projectDir, file))
+      logEvent('findings', { rows: rows.map(({ id, agent, resolution, class: kind, step }) => ({ id, agent, class: kind, step, outcome: outcome(resolution), ...(subjects.has(id) && { subject: subjects.get(id) }) })) }, { by: 'pack-lint', cwd: projectDir })
     }
     process.stdout.write(`pack lint: ${count(rows.length, 'row')} from ${count(sources.length, 'source')}, clean.\n`)
     return
   }
   process.stdout.write(`pack lint: ${count(problems.length, 'problem')}. Fix the pack before the resolutions pass reads it.\n${problems.map((problem) => `- ${problem}`).join('\n')}\n`)
   process.exitCode = 1
+}
+
+/**
+ * What each row of a mutant triager or of the weakening check is about, by its id: a digest that stays the same when
+ * a later sweep or run rows the same mutant or test again, so a reader counts it once. A weakened test is its file, how it was weakened and its name. A mutant is its file, mutator and
+ * replacement, without the line, which moves, and its place among the same ones in one sweep: once one of them is killed, those after it can't be told from it. A triager's rows are in its
+ * survivors file's order. Only a digest is logged, since a replacement holds code. [pathOf] finds a source's file.
+ */
+function subjectsOf(sources, rows, pathOf) {
+  const digest = (text) => createHash('sha256').update(text).digest('hex').slice(0, 12)
+  const subjects = new Map()
+  for (const { agent, findings } of sources) {
+    const [, kind, file] = /^(survivors|weakened)\s+(\S+)$/.exec(findings) ?? []
+    const mine = rows.filter((row) => row.agent === agent)
+    if (kind === 'weakened') {
+      for (const [test, id] of rowsAbout(weakenedTests(pathOf(file)), mine)) subjects.set(id, digest([test.file, test.kind, test.name].join('\t')))
+    }
+    if (kind !== 'survivors') continue
+    const mutants = readFileSync(pathOf(file), 'utf8').split('\n').filter(Boolean).map((line) => line.split('\t').slice(0, 2).join('\t').replace(/:\d+\t/, '\t'))
+    mutants.forEach((mutant, i) => subjects.set(mine[i].id, digest(`${mutant}\t${mutants.slice(0, i).filter((other) => other === mutant).length}`)))
+  }
+  return subjects
 }
 
 /**

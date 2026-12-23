@@ -31,7 +31,7 @@
  *       retro: every session its
  *       session ledger records (session-ledger.mjs), each read from its transcript, its turns on
  *       another branch left out, with the subagents it launched while on the issue. The totals
- *       (tokens, turns, span, wall time and the active time Claude Code logs per turn), the
+ *       (tokens, turns, span, wall time and the active time something ran, activity.mjs), the
  *       sessions with their starts and compactions, the phases (before the sign-off, the sign-off,
  *       rework after leaving it and the sign-off re-entered; the plugin or user skill running,
  *       each from its Skill call or slash command to the next typed prompt or skill), the biggest
@@ -73,6 +73,7 @@ import { unifiedDiff } from './unified-diff.mjs'
 import { conform } from './conformance.mjs'
 import { HANDBACK, readEntries, skillCheck, toolResults, toolUses, typedPrompt } from './transcript-entries.mjs'
 import { breaches, notAnExport, treeOf } from './arbiter-bounds.mjs'
+import { lengthOf, merged, overlap, questionsOf, ranIn, withSince } from './activity.mjs'
 import { BEFORE, LEFT, NO_SKILL, REENTERED, SIGNING, newPhases, walk } from './sign-off-phases.mjs'
 
 export { HANDBACK, readEntries, skillCheck, toolResults, toolUses }
@@ -210,12 +211,12 @@ function branchInstance(projectDir) {
 /**
  * Every session [issue]'s ledger records in the repo at [projectDir], in ledger order, each read
  * from its own transcripts: `kept`, the lines on the issue's branch less any another transcript
- * already holds; and `agents`, the subagents it launched while on the issue, each with its type
- * and its own lines less copies. `missing` names each transcript that is gone, and a session with
+ * already holds; and `agents`, the subagents it launched while on the issue, each with its type,
+ * its own lines less copies and the path of the agent that launched it, if one did. `missing` names each transcript that is gone, and a session with
  * every one gone has neither `kept` nor `agents`. `sessions` is null when the issue has
  * no ledger. The instance summary and the conformance check both read an instance through it.
  */
-export function discover(projectDir, issue, { common = resolve(projectDir, git(projectDir, 'rev-parse', '--git-common-dir')), agents: withAgents = true } = {}) {
+export function discover(projectDir, issue, { common = resolve(projectDir, git(projectDir, 'rev-parse', '--git-common-dir')) } = {}) {
   const file = ledgerFile(common, issue)
   if (!existsSync(file)) return { common, file, sessions: null }
   const rows = readLedger(file)
@@ -233,19 +234,22 @@ export function discover(projectDir, issue, { common = resolve(projectDir, git(p
     const missing = transcripts.filter((path) => !existsSync(path))
     const session = { id, sources: own.filter(({ event }) => event === 'start').map(({ source }) => source), transcripts, missing }
     if (missing.length === transcripts.length) return session
-    const entries = transcripts.filter((path) => existsSync(path)).flatMap((path) => readEntries(path).map((entry) => ({ ...entry, path })))
+    const entries = transcripts.filter((path) => existsSync(path)).flatMap((path) => withSince(readEntries(path)).map((entry) => ({ ...entry, path })))
     const kept = fresh(entries.filter((entry) => !entry.gitBranch || onIssue(entry.gitBranch)))
     // What the conductor was doing when a subagent launched: its line just before, on any branch.
     const timeline = entries.map((entry) => ({ at: Date.parse(entry.timestamp), entry })).filter(({ at }) => !Number.isNaN(at)).sort((a, b) => a.at - b.at)
-    const agents = (withAgents ? transcripts : [])
+    const agents = transcripts
       .flatMap((path) => subagentsOf(path))
-      .map((path) => ({ path, entries: readEntries(path).map((entry) => ({ ...entry, path })) }))
+      .map((path) => ({ path, entries: withSince(readEntries(path)).map((entry) => ({ ...entry, path })) }))
       .filter(({ entries: lines }) => {
         // A subagent works on the issue when its own lines say it ran on the issue's branch, or, when they name none, the conductor was on it as it launched.
         const branch = lines.find((entry) => entry.gitBranch)?.gitBranch ?? timeline.findLast(({ at }) => at <= firstTime(lines))?.entry.gitBranch
         return !branch || onIssue(branch)
       })
-      .map(({ path, entries: lines }) => ({ path, type: agentTypeOf(path) ?? 'unknown (no meta file)', entries: fresh(lines) }))
+      .map(({ path, entries: lines }) => {
+        const { agentType, parentAgentId } = metaOf(path)
+        return { path, type: agentType ?? 'unknown (no meta file)', parent: parentAgentId ? join(dirname(path), `agent-${parentAgentId}.jsonl`) : null, entries: fresh(lines) }
+      })
     return { ...session, kept, agents }
   })
   return { common, file, sessions }
@@ -277,7 +281,7 @@ function instance(projectDir, issue) {
     // copied history) keeps its old time, and a bookkeeping line (a queue operation, a PR link, a
     // file-history delta) has no uuid to tell a copy by, so it never times one.
     const own = kept.filter((entry) => entry.uuid && !(entry.type === 'assistant' && seen.has(entry.message?.id)))
-    const conductor = { kind: 'conductor', session: session.id, ...measure(kept, { seen, labelAt: (i) => labels[i] }), active }
+    const conductor = { kind: 'conductor', session: session.id, ...measure(kept, { seen, labelAt: (i) => labels[i] }), active, ran: lengthOf(ranIn(kept)) }
     const times = own.map(({ timestamp }) => Date.parse(timestamp)).filter((at) => !Number.isNaN(at))
     const window = times.length ? [Math.min(...times), Math.max(...times)] : null
     const labelled = kept.map((entry, i) => ({ at: Date.parse(entry.timestamp), label: labels[i] })).filter(({ at }) => !Number.isNaN(at)).sort((a, b) => a.at - b.at)
@@ -303,7 +307,7 @@ function instance(projectDir, issue) {
   const windows = read.map(({ read: { window } }) => window).filter(Boolean)
   const starts = SOURCES.map((source) => `${source} ${sessions.reduce((n, { sources }) => n + sources.filter((s) => s === source).length, 0)}`)
   const share = (tokens) => `tokens ${number(tokens)} (${grand ? Math.round((tokens / grand) * 100) : 0}%)`
-  const activeIn = (test) => units.filter(({ kind }) => kind === 'conductor').reduce((ms, { active }) => ms + active.turns.filter(test).reduce((n, turn) => n + turn.ms, 0), 0)
+  const activeIn = (test) => units.filter(({ kind }) => kind === 'conductor').reduce((ms, { active }) => ms + active.spans.filter(test).reduce((n, span) => n + span.ms, 0), 0)
   const tokensIn = (test) => all.filter(test).reduce((n, { usage }) => n + total(usage), 0)
   const phase = (name, label) => `${label}: ${share(tokensIn((r) => r.phase === name))}, active ${duration(activeIn((t) => t.phase === name))}${state.from.has(name) ? `, from ${iso(state.from.get(name))}` : ''}\n`
   const skills = [...new Set(all.map(({ skill }) => skill))].map((skill) => ({ skill, tokens: tokensIn((r) => r.skill === skill), active: activeIn((t) => t.skill === skill) })).sort((a, b) => b.tokens - a.tokens)
@@ -323,7 +327,7 @@ function instance(projectDir, issue) {
       ? `span: ${duration(Math.max(...windows.map(([, to]) => to)) - Math.min(...windows.map(([from]) => from)))}, ${iso(Math.min(...windows.map(([from]) => from)))} to ${iso(Math.max(...windows.map(([, to]) => to)))}\n`
       : 'span: unknown (no timestamps)\n') +
     `wall: ${duration(windows.reduce((ms, [from, to]) => ms + to - from, 0))}, each session's own span summed\n` +
-    `active: ${duration(activeIn(() => true))}, Claude Code's turn durations summed\n` +
+    `active: ${duration(activeIn(() => true))}, when a session, its background commands or its agents ran; a question waiting for the user isn't active\n` +
     `subagents: ${units.filter(({ kind }) => kind === 'agent').length}, across ${plural(read.filter(({ read: { agents } }) => agents).length, 'session')}\n` +
     `--- sessions\n${lines.join('')}` +
     '--- phases\n' +
@@ -338,7 +342,7 @@ function instance(projectDir, issue) {
       .map((unit) =>
         unit.kind === 'agent'
           ? `  ${unit.type}, session ${unit.session}: ${share(total(unit.tokens))}, turns ${unit.turns}, span ${unit.span}, ${unit.path}\n`
-          : `  conductor, session ${unit.session}: ${share(total(unit.tokens))}, turns ${unit.turns}, active ${duration(unit.active.ms)}\n`
+          : `  conductor, session ${unit.session}: ${share(total(unit.tokens))}, turns ${unit.turns}, active ${duration(unit.ran)}\n`
       )
       .join('')}` +
     `by tool call, the results landing in context:\n${
@@ -456,7 +460,7 @@ export function measure(entries, { seen = new Set(), labelAt = () => ({}) } = {}
 
 /**
  * Walks each of [sessions] `discover` read, in order, carrying the phase across them: the phase
- * state, and each read session's line labels and timed turns. The instance summary, the phase
+ * state, and each read session's line labels and active spans. The instance summary, the phase
  * split and the sign-off's start all read an instance's phases through it.
  */
 function phasesOf(sessions, isSkill) {
@@ -465,25 +469,31 @@ function phasesOf(sessions, isSkill) {
   for (const session of sessions) {
     if (!session.kept) continue
     const labels = walk(session.kept, isSkill, state)
-    walked.set(session, { labels, active: activeOf(session.kept, labels) })
+    walked.set(session, { labels, active: activeOf(session, labels) })
   }
   return { state, walked }
 }
 
 /**
- * [issue]'s active time in each phase (before, signing, left, re-entered), its conductor's turn
- * durations summed as the instance summary sums them, when each entry into the sign-off began, and
- * its sessions' ids, or null when it has no session ledger. `unavailable` counts the sessions whose
+ * [issue]'s active time in each phase (before, signing, left, re-entered), as the instance summary
+ * sums it, when each entry into the sign-off began, and its sessions' ids, or null when it has no
+ * session ledger. `runs` are the sign-off's runs, as the phase state holds them; `ran`, the spans anything ran in
+ * any session; `questions`, what each session asked and was answered; `last`, the last line's time; and
+ * `agents`, each agent's gate, launch, running time and whether another agent launched it, which gives it that
+ * agent's gate. `unavailable` counts the sessions whose
  * transcripts are all gone, whose time the split leaves out, and `partial` those with only some
- * gone, whose time it counts in part. It reads no subagent: [common] and [isSkill] are shared by a
- * caller splitting many issues.
+ * gone, whose time it counts in part. [common] and [isSkill] are shared by a caller splitting many issues.
  */
 export function phaseSplit(projectDir, issue, { common, isSkill = skillCheck(projectDir) } = {}) {
-  const { file, sessions } = discover(projectDir, issue, { common, agents: false })
-  if (!sessions) return { file, split: null }
+  const { file, sessions } = discover(projectDir, issue, { common })
+  // A ledger that names no session, as one cut short does, times nothing.
+  if (!sessions?.length) return { file, split: null }
   const { state, walked } = phasesOf(sessions, isSkill)
   const ms = { [BEFORE]: 0, [SIGNING]: 0, [LEFT]: 0, [REENTERED]: 0 }
-  for (const { active } of walked.values()) for (const turn of active.turns) ms[turn.phase] += turn.ms
+  for (const { active } of walked.values()) for (const span of active.spans) ms[span.phase] += span.ms
+  const read = [...walked.keys()]
+  const agents = new Map(read.flatMap((session) => session.agents.map((agent) => [agent.path, agent])))
+  const gateOf = (agent) => (agents.has(agent.parent) ? gateOf(agents.get(agent.parent)) : bare(agent.type))
   return {
     file,
     split: {
@@ -493,6 +503,11 @@ export function phaseSplit(projectDir, issue, { common, isSkill = skillCheck(pro
       reentered: ms[REENTERED],
       entries: state.starts.length,
       starts: state.starts,
+      runs: state.runs,
+      ran: merged([...walked.values()].flatMap(({ active }) => active.ran)),
+      questions: read.map(({ kept }) => questionsOf(kept, isSkill)),
+      last: read.flatMap(({ kept, agents }) => [kept.filter(({ uuid }) => uuid), ...agents.map(({ entries }) => entries)]).reduce((last, entries) => Math.max(last, lastTime(entries)), 0),
+      agents: [...agents.values()].map((agent) => ({ gate: gateOf(agent), at: firstTime(agent.entries), ms: lengthOf(ranIn(agent.entries)), nested: agents.has(agent.parent) })),
       sessions: sessions.map(({ id }) => id),
       unavailable: sessions.filter(({ kept }) => !kept).length,
       partial: sessions.filter(({ kept, missing }) => kept && missing.length).length,
@@ -505,10 +520,21 @@ export function signOffStart(projectDir, sessions) {
   return phasesOf(sessions, skillCheck(projectDir)).state.from.get(SIGNING) ?? null
 }
 
-/** The turns Claude Code timed in [entries], each with its time and its line's [labels], and their sum. */
-function activeOf(entries, labels) {
-  const turns = entries.flatMap((entry, i) => (entry.type === 'system' && entry.subtype === 'turn_duration' && Number.isFinite(entry.durationMs) ? [{ ms: entry.durationMs, at: Date.parse(entry.timestamp), ...labels[i] }] : []))
-  return { turns, ms: turns.reduce((n, { ms }) => n + ms, 0) }
+/**
+ * The spans something ran in a session's kept lines or in one of its agents (`ran`), side by side ones once, with
+ * their sum; and the same cut wherever the line [labels] change, each piece with its length and label (`spans`).
+ */
+function activeOf({ kept, agents }, labels) {
+  const ran = merged([kept, ...agents.map(({ entries }) => entries)].flatMap(ranIn))
+  const stretches = []
+  for (const { at, label } of kept.map((entry, i) => ({ at: Date.parse(entry.timestamp), label: labels[i] })).filter(({ at }) => !Number.isNaN(at)).sort((a, b) => a.at - b.at)) {
+    const last = stretches.at(-1)
+    if (last && last.label.phase === label.phase && last.label.skill === label.skill) continue
+    if (last) last.to = at
+    // What ran before the first line, a response another branch's line led to, counts under its label.
+    stretches.push({ from: last ? at : -Infinity, to: Infinity, label })
+  }
+  return { ran, ms: lengthOf(ran), spans: stretches.map(({ from, to, label }) => ({ ms: lengthOf(overlap(ran, [[from, to]])), ...label })) }
 }
 
 /** Every subagent transcript beside the session transcript at [path]. */
@@ -518,6 +544,7 @@ function subagentsOf(path) {
 }
 
 export const firstTime = (entries) => Date.parse(entries.find((entry) => !Number.isNaN(Date.parse(entry.timestamp)))?.timestamp)
+const lastTime = (entries) => entries.reduce((last, { timestamp }) => Math.max(last, Date.parse(timestamp) || 0), 0)
 
 /** The span from the first to the last timed user or assistant line of [entries]. */
 function spanOf(entries) {
@@ -639,11 +666,19 @@ export function briefOf(entries) {
   return typeof content === 'string' ? content : (content ?? []).filter((block) => block.type === 'text').map((block) => block.text).join('')
 }
 
-/** The agent type in the meta file beside the transcript at [path], or null. */
-function agentTypeOf(path) {
+/** The meta file Claude Code writes beside the transcript at [path], or nothing. */
+function metaOf(path) {
   const meta = path.replace(/\.jsonl$/, '.meta.json')
-  return existsSync(meta) ? (JSON.parse(readFileSync(meta, 'utf8')).agentType ?? null) : null
+  try {
+    return JSON.parse(readFileSync(meta, 'utf8')) ?? {}
+  } catch {
+    // None, or one a killed session left half written: the agent's type is unknown.
+    return {}
+  }
 }
+
+/** The agent type in the meta file beside the transcript at [path], or null. */
+const agentTypeOf = (path) => metaOf(path).agentType ?? null
 
 /**
  * The usage section of a session's [entries]: tokens summed once per API response, turns, the

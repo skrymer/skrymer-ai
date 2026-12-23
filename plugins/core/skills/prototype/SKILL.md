@@ -28,4 +28,6 @@ The two branches produce very different artifacts — getting this wrong wastes 
 
 ## When done
 
+**When a UI variant has won**, follow step 6 of [UI.md](UI.md) before you build anything: its states (loading, empty, failed, retry) and the choices it raises are settled with the user first, in one list.
+
 The _answer_ is the only thing worth keeping from a prototype. Capture it somewhere durable (commit message, ADR or issue) along with the question it was answering. If the user is around, that capture is a quick conversation; if not, leave a `NOTES.md` inside the prototype as a placeholder so they (or you, on the next pass) can fill in the verdict. The placeholder is part of the prototype: move the verdict to the ADR, issue or commit, then delete it with the rest, since the sign-off refuses a project still holding any prototype file.

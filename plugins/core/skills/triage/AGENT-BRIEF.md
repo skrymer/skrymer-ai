@@ -30,7 +30,7 @@ The agent needs to know when it's done. Every agent brief must have concrete, te
 - **Good:** "Running `gh issue list --label needs-triage` returns issues that have been through initial classification"
 - **Bad:** "Triage should work correctly"
 
-The criteria cover the states the change can be in, not only its happy path, and end with the `**States:**` line, both as [the states reference](../../reference/states.md) says.
+The criteria cover the states the change can be in, not only its happy path, and the choices it raises, and end with the `**States:**` line and any `**Choices:**` line, all as [the states reference](../../reference/states.md) says.
 
 ### Explicit scope boundaries
 
@@ -67,6 +67,8 @@ Be specific about edge cases and error conditions.
 - [ ] Specific, testable criterion 3
 
 **States:** <the states the criteria settle, and any that can't occur with the reason, or "none, no screen, endpoint or job changes.">
+
+**Choices:** <what the user settled that the criteria don't show: an existing test that changes, what is left out, the rule that settled one before. Leave the line out with none>
 
 **Out of scope:**
 - Thing that should NOT be changed or addressed in this issue

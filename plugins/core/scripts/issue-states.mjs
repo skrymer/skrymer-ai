@@ -6,6 +6,7 @@
 /** A line's quote, bullet, number and checkbox marks. */
 const MARKS = String.raw`[ \t>]{0,20}(?:(?:[-+*]|\d{1,3}[.)])[ \t]{1,8})?(?:\[[ xX]\][ \t]{1,4})?`
 const LABEL = new RegExp(String.raw`^${MARKS}([*_]{0,3})States([*_]{0,3}):([*_]{0,3})`, 'i')
+const CHOICES = new RegExp(String.raw`^${MARKS}(?:\*\*|__)Choices(?::(?:\*\*|__)|(?:\*\*|__):)`, 'i')
 const LISTED = /^[ \t>]{0,20}(?:[-+*]|\d{1,3}[.)])[ \t]/
 const CHECKBOX = /^[ \t>]{0,20}[-+*][ \t]+\[[ xX]\]/
 /** What ends the label's section: a heading, or another bold label. */
@@ -61,6 +62,7 @@ const said = (line) => {
  * checkboxes, which are the next criteria. An issue may hold several lines, and the last stands, filled in
  * or not, since the comments follow the body. One in a quote, or with no emphasis, counts only where no
  * other does, as a comment can quote the line or begin with the word; one in a code block never does.
+ * Settled states whose last `**Choices:**` line still holds the marker are `proposed` too.
  */
 export function statesOf(text) {
   const lines = withoutCode(text.split(/\r?\n/))
@@ -76,5 +78,7 @@ export function statesOf(text) {
   const first = label.rest.trim() || under[0]?.trim() || (LISTED.test(under[1] ?? '') && !CHECKBOX.test(under[1]) ? under[1] : '')
   if (!said(first)) return 'missing'
   const [states, ...later] = [label.rest, ...under].join('\n').trim().split(/\n[ \t]*\n/)
-  return isUnconfirmed(states) || later.some((each) => (LISTED.test(each) ? UNCONFIRMED[0] : PROPOSED).test(each)) ? 'proposed' : 'settled'
+  const choices = lines.findLastIndex((line) => CHOICES.test(line) && !/^\s*>/.test(line))
+  const chosen = choices < 0 ? '' : lines.slice(choices).join('\n').split(/\n[ \t]*\n/)[0]
+  return isUnconfirmed(states) || UNCONFIRMED[0].test(chosen) || later.some((each) => (LISTED.test(each) ? UNCONFIRMED[0] : PROPOSED).test(each)) ? 'proposed' : 'settled'
 }
