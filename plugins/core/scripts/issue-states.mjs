@@ -14,21 +14,33 @@ const NEXT = new RegExp(String.raw`^(?:#{1,6}[ \t]|${MARKS}(?:\*\*|__)[^*_\n]{1,
 /** A word that stands for an answer nobody gave: `TBD` whatever follows it, the others only alone. */
 const PLACEHOLDER = /^(?:(?:TB[DCA]|TODO)(?![\p{L}\p{N}])|(?:pending|to be (?:decided|confirmed))[\s.…!?*_)`"'\]]*$)/iu
 const VALUE = /^[`"'“(\[*_]{0,4}[\p{L}\p{N}\p{Extended_Pictographic}]/u
-/** The marker states.md puts on proposals, at the start of a clause, however it is worded; "an unconfirmed order" is no marker. */
-const UNCONFIRMED = /(?:^|[.;:,(–—-]\s{0,4})(?:proposed\b[\s,;:–—-]{0,4})?(?:but\s+)?(?:not\s+(?:yet\s+)?confirmed\b|unconfirmed[\s.)*_]{0,8}$)/im
-/** The marker as a paragraph after the states, where only its own words count: a comment may say that something else isn't confirmed. */
-const PROPOSED = /^[\s*_(]{0,8}proposed\b[\s,;:–—-]{0,4}(?:but\s+)?(?:not\s+(?:yet\s+)?confirmed|unconfirmed)\b/i
+const MARKER = String.raw`proposed\b[\s,;:–—-]{0,4}(?:(?:but|and)\s+)?(?:not\s+(?:yet\s+)?confirmed|unconfirmed)\b`
+/**
+ * The marker states.md puts on proposals, however it is worded. Without the word "proposed" it is a clause of
+ * its own, or ends the paragraph: a list of states can name one, as "not confirmed" or "an unconfirmed order".
+ */
+const UNCONFIRMED = [
+  new RegExp(String.raw`(?:^|[.;:,(–—-])[\s*_]{0,4}${MARKER}`, 'im'),
+  /(?:^|[.;(–—-])[\s*_]{0,4}not\s+(?:yet\s+)?confirmed\b/im,
+  /[:,][\s*_]{0,4}not\s+(?:yet\s+)?confirmed[\s.!)*_]{0,8}$/i,
+  /(?:^|[.;:,(–—-])[\s*_]{0,4}unconfirmed[\s.!)*_]{0,8}$/i,
+]
+/** The marker after the states, where only its full words count: a comment may say that something else isn't confirmed. */
+const PROPOSED = new RegExp(String.raw`^[\s*_(]{0,8}${MARKER}(?!\s{0,4}:)`, 'i')
+const isUnconfirmed = (states) => UNCONFIRMED.some((marker) => marker.test(states))
 
-/** [lines] with those of each fenced code block emptied. */
+/** [lines] with those of each fenced code block emptied. A fence nobody closed hides nothing, since a comment's would hide every one after it. */
 function withoutCode(lines) {
-  let fence = null
-  return lines.map((line) => {
-    const mark = /^[ \t]{0,3}(`{3,}|~{3,})/.exec(line)?.[1]
-    const inside = fence !== null
-    if (!inside && mark) fence = mark
-    else if (inside && mark?.startsWith(fence)) fence = null
-    return inside || mark ? '' : line
-  })
+  const kept = [...lines]
+  for (let at = 0; at < lines.length; at++) {
+    const fence = /^[ \t]{0,3}(`{3,}(?![^`]*`)|~{3,})/.exec(lines[at])?.[1]
+    if (!fence) continue
+    const close = lines.findIndex((line, i) => i > at && line.trim().startsWith(fence) && !line.trim().replaceAll(fence[0], ''))
+    if (close < 0) continue
+    kept.fill('', at, close + 1)
+    at = close
+  }
+  return kept
 }
 
 const said = (line) => {
@@ -57,5 +69,5 @@ export function statesOf(text) {
   const first = label.rest.trim() || under[0]?.trim() || (LISTED.test(under[1] ?? '') && !CHECKBOX.test(under[1]) ? under[1] : '')
   if (!said(first)) return 'missing'
   const [states, ...later] = [label.rest, ...under].join('\n').trim().split(/\n[ \t]*\n/)
-  return UNCONFIRMED.test(states) || later.some((each) => LISTED.test(each) ? UNCONFIRMED.test(each) : PROPOSED.test(each)) ? 'proposed' : 'settled'
+  return isUnconfirmed(states) || later.some((each) => (LISTED.test(each) ? UNCONFIRMED[0] : PROPOSED).test(each)) ? 'proposed' : 'settled'
 }
