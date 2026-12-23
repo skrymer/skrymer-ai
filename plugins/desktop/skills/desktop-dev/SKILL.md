@@ -46,14 +46,16 @@ never write or edit a copy by hand.
   need one goes through the preload instead.
 - **Never loosen the CSP.** The built app's policy is `default-src 'self'; connect-src 'self'`.
   Its page also allows `style-src 'self' 'nonce-…'`: the shell names a fresh nonce in each page it
-  serves, and `src/main.tsx` hands it to get-nonce, where Radix reads it for the style elements it
-  injects (skrymer-ai ADR 0053). Add no host, and no `'unsafe-inline'` or `'unsafe-eval'` to any
-  directive. A style blocked only in the built app is the policy's gap, not one component's: read
-  `verify.mjs app csp` on every screen you touched, and fix it at its source. A library that
-  injects a `<style>` takes the nonce from get-nonce. The app's own code sets custom properties
+  serves, and `src/main.tsx` hands it to get-nonce, where Radix's dialogs, popovers and menus read
+  it for the style elements they inject (skrymer-ai ADR 0053). Add no host, and no
+  `'unsafe-inline'` or `'unsafe-eval'` to any directive. A style blocked only in the built app is
+  the policy's gap, not one component's: read `verify.mjs app csp` on every screen you touched,
+  and fix it at its source. A library that injects a `<style>` takes the nonce from get-nonce, or
+  needs it by hand, as Radix's Select and ScrollArea viewports and sonner do
+  ([injected-styles.md](references/injected-styles.md)). The app's own code sets custom properties
   through the `style` prop, never a `<style>` element: shadcn's chart's `ChartStyle` included,
-  whose `--color-*` go on the chart container's `style`. Something the
-  renderer can't load under the policy belongs in the backend, which the renderer reaches through `/api`.
+  whose `--color-*` go on the chart container's `style`. Something the renderer can't load under
+  the policy belongs in the backend, which the renderer reaches through `/api`.
 - **The renderer reaches Electron only through the preload bridge.** The SPA never imports
   `electron` or a Node module, and never sees `ipcRenderer`. The preload exposes `window.desktop`
   with `contextBridge`: a small typed object of named functions, each wrapping **one fixed

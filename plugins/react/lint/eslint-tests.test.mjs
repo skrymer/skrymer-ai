@@ -171,18 +171,21 @@ test('a wait the fake clock does not freeze passes', () => {
       "const DATE_ONLY = { toFake: ['Date'] }",
       "it('named', async () => { vi.useFakeTimers(DATE_ONLY); await screen.findByRole('status') })",
       "it('imported', async () => { vi.useFakeTimers(clockOptions); await screen.findByRole('status') })",
+      "it('interval', async () => { vi.useFakeTimers({ toFake: ['Date', 'setInterval', 'clearInterval'] }); await screen.findByRole('status') })",
       "it('polls', async () => { vi.useFakeTimers(); await vi.waitFor(() => expect(done).toBe(true)) })",
     ],
   }
   const frozen = { 'src/Toast.test.jsx': ["it('x', async () => { vi.useFakeTimers(); await screen.findByRole('status') })"] }
+  const timeout = { 'src/Toast.test.jsx': ["it('x', async () => { vi.useFakeTimers({ toFake: ['setTimeout'] }); await screen.findByRole('status') })"] }
 
   // When they are linted, and a frozen one in a project whose clock advances by itself
   const lines = refused('no-wait-under-fake-timers', files)
   const advancing = refused('no-wait-under-fake-timers', frozen, '{ clockAdvances: true }')
 
-  // Then none is refused
+  // Then none is refused, though one with setTimeout alone faked is
   assert.deepEqual(lines, { 'src/Toast.test.jsx': [] })
   assert.deepEqual(advancing, { 'src/Toast.test.jsx': [] })
+  assert.deepEqual(refused('no-wait-under-fake-timers', timeout), { 'src/Toast.test.jsx': [1] })
 })
 
 test('a test with a bare marker, or without its When or Then, is refused, in Vitest and Playwright alike', () => {

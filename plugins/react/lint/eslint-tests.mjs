@@ -163,8 +163,9 @@ const USER_ACTIONS = /^(?:click|dblClick|tripleClick|hover|unhover|tab|keyboard|
 
 /**
  * Whether [node], a `vi.useFakeTimers` call, is known to freeze the timers a wait needs. They run on
- * when the clock advances by itself, or when `setTimeout` and `setInterval` stay real; options that
- * can't be read here count as leaving them running.
+ * when the clock advances by itself, or when `setTimeout` stays real: a wait also looks again on each
+ * change of the DOM, and gives up on a `setTimeout`, so a faked `setInterval` alone never hangs it.
+ * Options that can't be read here count as leaving it running.
  */
 function freezesWaits(context, node) {
   if (!node.arguments.length) return true
@@ -183,7 +184,7 @@ function freezesWaits(context, node) {
   const advances = option('shouldAdvanceTime')
   if (advances && advances.value !== false) return false
   const isFaked = (timer) => (faked === null || faked.includes(timer)) && !kept?.includes(timer)
-  return isFaked('setTimeout') || isFaked('setInterval')
+  return isFaked('setTimeout')
 }
 
 const noWaitUnderFakeTimers = {

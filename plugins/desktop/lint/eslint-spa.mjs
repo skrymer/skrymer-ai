@@ -165,10 +165,74 @@ const noStyleElement = {
   },
 }
 
+/** Radix's components whose viewport renders a `<style>` element, with the nonce of its own prop alone, each under its package. */
+const INJECTING = { Select: '@radix-ui/react-select', ScrollArea: '@radix-ui/react-scroll-area' }
+
+/** What the JSX name [node] stands for, as the module it is imported from and the names read from it, or null. */
+function imported(context, node) {
+  if (node.type === 'JSXMemberExpression') {
+    const object = imported(context, node.object)
+    return object && { ...object, path: [...object.path, node.property.name] }
+  }
+  if (node.type !== 'JSXIdentifier') return null
+  for (let scope = context.sourceCode.getScope(node); scope; scope = scope.upper) {
+    const definition = scope.set.get(node.name)?.defs[0]
+    if (!definition) continue
+    if (definition.type !== 'ImportBinding') return null
+    const { node: specifier, parent } = definition
+    const name = specifier.type === 'ImportSpecifier' ? [specifier.imported.name ?? specifier.imported.value] : []
+    return { from: parent.source.value, path: name }
+  }
+  return null
+}
+
+const nonceToViewport = {
+  meta: {
+    type: 'problem',
+    schema: [],
+    messages: {
+      viewport:
+        "Pass nonce={getNonce()}, from get-nonce, to {{component}}'s viewport: it renders a <style> element with the nonce of this prop alone, so without it the built app's Content Security Policy blocks the style, though dev shows it (desktop:desktop-dev).",
+    },
+  },
+  create(context) {
+    return {
+      JSXOpeningElement(node) {
+        const element = imported(context, node.name)
+        if (!element) return
+        const path = element.path.join('.')
+        const component = Object.keys(INJECTING).find((name) => (element.from === 'radix-ui' && path === `${name}.Viewport`) || (element.from === INJECTING[name] && (path === 'Viewport' || path === `${name}Viewport`)))
+        if (!component || node.attributes.some((attribute) => attribute.type === 'JSXSpreadAttribute' || attribute.name.name === 'nonce')) return
+        context.report({ node, messageId: 'viewport', data: { component } })
+      },
+    }
+  },
+}
+
+const sonnerStylesheet = {
+  meta: {
+    type: 'problem',
+    schema: [],
+    messages: {
+      stylesheet:
+        "Import 'sonner/dist/styles.css' beside sonner's Toaster: sonner injects its styles as it is imported and takes no nonce, so the built app's Content Security Policy blocks them and toasts show unstyled, though dev shows them styled (desktop:desktop-dev).",
+    },
+  },
+  create(context) {
+    return {
+      ImportDeclaration(node) {
+        const isToaster = node.source.value === 'sonner' && node.specifiers.some(({ imported: name }) => (name?.name ?? name?.value) === 'Toaster')
+        const styled = context.sourceCode.ast.body.some(({ type, source }) => type === 'ImportDeclaration' && source.value === 'sonner/dist/styles.css')
+        if (isToaster && !styled) context.report({ node, messageId: 'stylesheet' })
+      },
+    }
+  },
+}
+
 /** The preset's rules, as an ESLint plugin. */
 export const plugin = {
   meta: { name: 'skrymer-ai-desktop-spa' },
-  rules: { 'relative-api': relativeApi, 'no-credentials': noCredentials, 'no-style-element': noStyleElement },
+  rules: { 'relative-api': relativeApi, 'no-credentials': noCredentials, 'no-style-element': noStyleElement, 'nonce-to-viewport': nonceToViewport, 'sonner-stylesheet': sonnerStylesheet },
 }
 
 /** The flat-config object that holds the SPA's own code in [files] to every rule. */
@@ -183,6 +247,8 @@ export function spaRules({ files = DEFAULT_FILES } = {}) {
         'skrymer-ai-desktop-spa/relative-api': 'error',
         'skrymer-ai-desktop-spa/no-credentials': 'error',
         'skrymer-ai-desktop-spa/no-style-element': 'error',
+        'skrymer-ai-desktop-spa/nonce-to-viewport': 'error',
+        'skrymer-ai-desktop-spa/sonner-stylesheet': 'error',
       },
     },
   ]
