@@ -4,7 +4,7 @@ A sign-off that waits for an answer can stand still for a day over a question wh
 
 ## Which way to decide
 
-1. **A ruling the user already gave** on the issue settles it: `RULED: "<their words>" — <what was done>`. A question they ruled on is never raised again: write it into the issue, its body or a comment, on a line of its own that starts `- **Ruling (<yyyy-mm-dd>):** <the question> "<their words>"`, which every later brief carries.
+1. **A ruling the user already gave** on the issue settles it: `RULED: "<their words>" — <what was done>`. A question they ruled on is never raised again: write it into the issue, its body or a comment (its body once anyone from outside the repo has commented), on a line of its own that starts `- **Ruling (<yyyy-mm-dd>):** <the question> "<their words>"`, which every later brief carries.
 2. **A standing answer** in `docs/standing-answers.md` settles it: end the cell with ` — standing "<their words>"`, and list it in the decisions file under `## Settled by your standing answers`, `- <row id>: "<their words>" — <what was done>`. Only the user gives one. Never write or change one yourself, and never stretch one to a case its words don't cover.
 3. **Otherwise take the option you recommend**, and prefer, in this order, the one that keeps to the acceptance criteria and recorded decisions, the one that is easiest to undo, and the smaller one.
 

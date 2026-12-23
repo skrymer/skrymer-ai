@@ -5,7 +5,7 @@ import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { readEvents } from './events.mjs'
 import { git, gitProject, runScript, writeFiles } from './git-fixture.mjs'
-import { codeNow, lastCheck, lastPlan, saveAudited, savePlan, treeOf } from './sign-off-state.mjs'
+import { codeNow, lastCheck, lastPlan, saveAudited, savePlan, saveRound, treeOf } from './sign-off-state.mjs'
 
 const SCRIPT = join(dirname(fileURLToPath(import.meta.url)), 'sign-off.mjs')
 
@@ -114,10 +114,15 @@ test('a sign-off that ends without the audit its plan made due says so', () => {
   const dir = project(KOTLIN_CHANGE)
   runScript(SCRIPT, dir, ['--audit'])
 
-  // When it is ended with neither run, and then ended again with none planned
+  // When it is ended with neither run, and then ended again with none planned, and with both run
   const [first, second] = [runScript(SCRIPT, dir, ['done']).out, runScript(SCRIPT, dir, ['done']).out]
 
+  runScript(SCRIPT, dir, ['--audit'])
+  for (const judge of ['conformance-auditor', 'retro-miner']) saveRound(dir, judge, judge, git(dir, 'rev-parse', 'HEAD'))
+  const both = runScript(SCRIPT, dir, ['done']).out
+
   // Then only the first says the next one owes both
+  assert.doesNotMatch(both, /ran without/)
   assert.match(first, /the plan made the conformance auditor and the retro due, and this sign-off ran without/)
   assert.doesNotMatch(second, /ran without/)
 })

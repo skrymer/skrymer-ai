@@ -51,6 +51,7 @@ import { tmpdir } from 'node:os'
 import { dirname, extname, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { parseArgs } from 'node:util'
+import { byIssue, criteriaIn } from './issue-text.mjs'
 import { codeNow, saveCarry, treeOf } from './sign-off-state.mjs'
 import { git, runAsScript, Stop, verifyConfig, verifyDir, withLock, writeFileAtomic } from './verify-common.mjs'
 
@@ -259,6 +260,8 @@ function record(projectDir, targets, [ac, target, status], { screenshot, note = 
   }
   const rows = [...kept, ...added]
   writeRows(dir, rows)
+  const last = lastCriteria(dir)
+  if (last.texts.length) writeFileAtomic(join(dir, CRITERIA), JSON.stringify({ ...last, renewed: [...last.renewed, ...added.map((row) => `${row.ac} ${row.target}`)] }))
   process.stdout.write(`recorded ${ac} ${target} ${status}\n`)
 }
 
@@ -342,26 +345,38 @@ function check(projectDir, targets, issue, tracker, { explore, issue: file }, fr
 }
 
 /**
- * Drops the rows in [dir] that are of another criterion than [acs] holds now: one whose text changed since the last
- * check, one that is gone, and one at a target the config dropped, walked on earlier code. Returns a line saying so, if any.
+ * Drops the rows in [dir] that are of another criterion than [acs] holds now: one whose text changed since it was
+ * checked, one that is gone, and one at a target the config dropped, walked on earlier code. Returns a line saying so, if any.
  */
 function dropOutdated(dir, issue, acs, targets, fresh) {
-  const now = acs.map((line) => line.replace(/^\s*[-*+]\s+\[[ xX]\]\s+/, '').trim())
-  const file = join(dir, CRITERIA)
-  const before = existsSync(file) ? JSON.parse(readFileSync(file, 'utf8')) : []
+  const now = acs.map((line) => line.replace(/^\s*[-*+]\s+\[[ xX]\]\s+/, '').replace(/\s+/g, ' ').trim())
+  const { texts, renewed } = lastCriteria(dir)
   const outdated = (row) => {
     const n = Number(/^AC-\d+\.(\d+)$/.exec(row.ac)?.[1]) - 1
     if (Number.isNaN(n)) return false
-    return (before[n] !== undefined && before[n] !== now[n]) || ((now[n] === undefined || !targets.includes(row.target)) && !fresh(row))
+    const reworded = texts[n] !== undefined && texts[n] !== now[n] && !renewed.includes(`${row.ac} ${row.target}`)
+    return reworded || ((now[n] === undefined || !targets.includes(row.target)) && !fresh(row))
   }
   const rows = rowsOf(dir)
   const dropped = rows.filter(outdated)
+  if (dropped.length && texts.length > 1 && !texts.some((text) => now.includes(text))) {
+    throw new Stop(`none of the ${count(now.length, 'criterion', 'criteria')} read is one that was checked before, so this may be another issue's text, and ${count(dropped.length, 'result')} would be dropped. If issue ${issue} was reworded whole, record each AC again first.`)
+  }
   if (dropped.length) {
     writeRows(dir, rows.filter((row) => !dropped.includes(row)))
     for (const { screenshot } of dropped) if (screenshot !== '-') rmSync(join(dir, screenshot), { force: true })
   }
-  writeFileAtomic(file, JSON.stringify(now))
-  return dropped.length ? [`dropped ${count(dropped.length, 'row')} of a criterion or target that changed or is gone since: ${[...new Set(dropped.map(({ ac, target }) => `${ac} ${target}`))].join(', ')}`] : []
+  writeFileAtomic(join(dir, CRITERIA), JSON.stringify({ texts: now, renewed: [] }))
+  return dropped.length ? [`dropped ${count(dropped.length, 'row')} of a criterion or target that changed or is gone since: ${dropped.map(({ ac, target }) => `${ac} ${target}`).join(', ')}`] : []
+}
+
+/** The criteria's `texts` at the last check, and the rows `renewed` since, each `<AC> <target>`, which are of the text as it is now. */
+function lastCriteria(dir) {
+  try {
+    return { texts: [], renewed: [], ...JSON.parse(readFileSync(join(dir, CRITERIA), 'utf8')) }
+  } catch {
+    return { texts: [], renewed: [] }
+  }
 }
 
 /** Adds a line per charter to [lines], and whether the exploration falls short: no charter at all, or one with no row. */
@@ -424,25 +439,12 @@ function bodyOf(issue, projectDir) {
 /** The acceptance criteria of [issue], from its [file] or through gh; stops when it has none. */
 function acsOf(issue, projectDir, file) {
   if (file !== undefined && !existsSync(resolve(projectDir, file))) throw new Stop(`no issue at ${file}.`)
-  const acs = criteriaIn(file === undefined ? bodyOf(issue, projectDir) : readFileSync(resolve(projectDir, file), 'utf8'))
+  const text = file === undefined ? bodyOf(issue, projectDir) : readFileSync(resolve(projectDir, file), 'utf8')
+  const parts = file === undefined ? new Map() : byIssue(text)
+  if (parts.size && !parts.has(issue)) throw new Stop(`${file} is the text of issue ${[...parts.keys()].join(' and ')}, not ${issue}.`)
+  const acs = criteriaIn(parts.get(issue) ?? text)
   if (!acs.length) throw new Stop(`issue ${issue} has no acceptance criteria checklist, so there is nothing to check results against.`)
   return acs
-}
-
-/**
- * The checklist items of the acceptance criteria section in an issue's [text], or of the whole body when it has
- * no such heading, in order, less the comments gh prints after it. The nth is `AC-<issue>.<n>`.
- */
-export function criteriaIn(text) {
-  const lines = text.split(/^author:\t.*\nassociation:\t/m)[0].split('\n')
-  const start = lines.findIndex((line) => /^#{1,6}\s+acceptance criteria\b/i.test(line))
-  let section = lines
-  if (start >= 0) {
-    const level = lines[start].match(/^#+/)[0].length
-    const end = lines.findIndex((line, i) => i > start && /^(#+)\s/.test(line) && line.match(/^#+/)[0].length <= level)
-    section = lines.slice(start + 1, end < 0 ? undefined : end)
-  }
-  return section.filter((line) => /^\s*[-*+]\s+\[[ xX]\]\s/.test(line))
 }
 
 const STALE = 'STALE'
@@ -456,11 +458,11 @@ export function staleKeys(projectDir, issue, roots) {
   return [...new Set(rowsOf(dir).filter((row) => !fresh(row)).map(({ ac }) => ac))]
 }
 
-/** The keys of the [issue]'s results, and those of them that stand carried from earlier code. */
+/** The keys of the [issue]'s results, those of them that stand carried from earlier code, and those that `failed` or were blocked. */
 export function walkedKeys(projectDir, issue) {
   const rows = rowsOf(verifyDir(projectDir, issue))
   const keys = (list) => [...new Set(list.map(({ ac }) => ac))]
-  return { walked: keys(rows), carried: keys(rows.filter(({ note }) => CARRIED.test(note))) }
+  return { walked: keys(rows), carried: keys(rows.filter(({ note }) => CARRIED.test(note))), failed: keys(rows.filter(({ status }) => ['fail', 'blocked'].includes(status))) }
 }
 
 /** The rows in [dir]. One written before rows named their code was walked on the code head names. */
@@ -476,6 +478,6 @@ function rowsOf(dir) {
     })
 }
 
-const count = (n, noun) => `${n} ${noun}${n === 1 ? '' : 's'}`
+const count = (n, noun, nouns = `${noun}s`) => `${n} ${n === 1 ? noun : nouns}`
 
 runAsScript(SCRIPT, 'verify-result', main)
