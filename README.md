@@ -287,11 +287,11 @@ node scripts/evals/calibration.mjs --record plugins/core/evals/results/<run>/agg
 <!-- calibration:start -->
 | judge | catch rate | clean-pass rate | invalid runs | cost per suite run | recorded | fingerprint |
 |---|---|---|---|---|---|---|
-| acceptance-ledger | 15/15 (100%) | 6/6 (100%) | 0 | $6.84 | 2026-12-23 | 03fba2633432 |
-| verdict-auditor | 15/15 (100%) | 7/9 (78%) | 0 | $4.02 | 2026-12-23 | 0d203af7caa9 |
-| adversary | 12/12 (100%) | 6/6 (100%) | 0 | $2.89 | 2026-12-23 | bcc486dbb431 |
+| acceptance-ledger | 15/15 (100%) | 6/6 (100%) | 0 | $6.93 | 2026-12-23 | fde117f6cf39 |
+| verdict-auditor | 15/15 (100%) | 7/9 (78%) | 0 | $3.82 | 2026-12-23 | 003e44bfbf0d |
+| adversary | 12/12 (100%) | 6/6 (100%) | 0 | $2.95 | 2026-12-23 | 324382b06cb7 |
 
-Boundary ablation (2026-12-23): the ledger caught the boundary case in 10/10 (100%) runs with its text whole, and 8/10 (80%) with its boundary rule stripped: a drop, so the suite can fail.
+Boundary ablation (2026-12-23): the ledger caught the boundary case in 10/10 (100%) runs with its text whole, and 7/10 (70%) with its boundary rule stripped: a drop, so the suite can fail.
 <!-- calibration:end -->
 
 A diagram is checked by rendering it, not by GitHub parsing it. `npm run check` renders every Mermaid block in this README through `plugins/core/scripts/mermaid-check.mjs`, which runs mermaid-cli at a pinned version through `npx`, and so needs a Chromium for Puppeteer. If Puppeteer can't start its own, set `SKRYMER_AI_PUPPETEER_CONFIG` to a Puppeteer config file that points at a local one, such as `{"executablePath": "<path to chrome>"}`. CI writes one that turns Chromium's sandbox off, since Ubuntu's runners restrict the user namespaces it needs.

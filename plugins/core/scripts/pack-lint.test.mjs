@@ -1049,3 +1049,24 @@ test('two rows about one weakened test leave the other with none', () => {
   // Then the other is named
   assert.match(runScript(SCRIPT, dir, ['pack.md', '--issue', 'issue.md']).stdout, /no row names basket > adds, which/)
 })
+
+test('a restored test still weakened is found when its row names no folder, and when it moved into the other one’s file', () => {
+  // Given two weakened tests of one name in two files, the first restored and the second justified
+  const [cart, basket] = ['cart', 'basket'].map((name) => `web/src/${name}.test.ts:4\tskipped\tcart > adds\t\n`)
+  const lint = (rerun, shown) => {
+    const row = (id, file, cell) => [id, 'test-weakening', shown(file), 'restore the test', cell]
+    const dir = run([...SOURCES, WEAKENING], [...ROWS, row('TW-1', 'cart', 'RESTORED: 1a2b3c4 — rerun test-weakening-2.log'), row('TW-2', 'basket', 'JUSTIFIED: "An empty cart shows no total" — the issue removes it')])
+    writeFileSync(join(dir, 'test-weakening.tsv'), cart + basket)
+    writeFileSync(join(dir, 'test-weakening-2.tsv'), rerun)
+    return runScript(SCRIPT, dir, ['pack.md', '--issue', 'issue.md']).stdout
+  }
+  const short = (file) => `${file}.test.ts:4 skipped cart > adds`
+  const still = /^- TW-1: the re-run at test-weakening-2\.log still lists cart > adds\.$/m
+
+  // When each is linted
+  // Then the honest one is clean, the others name the test, and rows that don't tell the two apart are refused
+  assert.match(lint(basket, short), /clean\.$/m)
+  assert.match(lint(cart, short), still)
+  assert.match(lint(basket + basket.replace(':4', ':30'), short), still)
+  assert.match(lint(basket, () => 'cart > adds is skipped'), /no row names cart > adds of web\/src\/cart\.test\.ts, which/)
+})
