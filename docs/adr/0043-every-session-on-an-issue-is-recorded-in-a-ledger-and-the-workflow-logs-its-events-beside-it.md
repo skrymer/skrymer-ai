@@ -45,7 +45,10 @@ Options weighed:
   | `agent-end` | session-ledger | `agent`, `agentId`, `transcript` |
   | `gate` | tdd-gate, skill-gate, duplication-gate, migration-gate | `gate`, `decision` (allow, deny, or error when the gate threw), `reason` (a deny's message, or for an error the gate's own message or, when it printed none, the thrown error's; its first 500 characters), so an error is never logged without why. The gate still prints nothing of it, `file`, `agentId` when a subagent wrote, `ms` |
   | `skills-injected` | skill-injector | `skills`, `ms`. The prompt is never logged |
-  | `sign-off-plan` | sign-off | `gates`, the selected gates in core's order |
+  | `sign-off-plan` | sign-off | `gates`, the selected gates in core's order, and `ends`, true since a sign-off's end is recorded |
+  | `sign-off-pause` | sign-off | `why`, what the sign-off waits for (300 characters) |
+  | `sign-off-done` | sign-off | none: the sign-off is over, passed or given up. The conductor sends this and the pause itself, since nothing else shows them |
+  | `sign-off-paused`, `turn-refused` | turn-end | none: a turn that ended on a pause, and one it refused to end |
   | `check` | sign-off | `stack`, `command`, `exit`, `ms` |
   | `brief` | brief | `agent`, `name` (`<agent>[-<label>]`, the round), `sha256` (of the brief as printed, less its final newlines, which the conformance check matches a sent brief by, [ADR 0046](0046-each-step-of-a-workflow-instance-is-checked-against-its-own-text-by-a-script-then-a-fresh-auditor.md)) |
   | `verify` | verify-result, verify-stack, verify-api, verify-browser, verify-app | `command`, `outcome` (ok when the command ends with exit code 0, stop, or failed: a crash or a non-zero `process.exitCode` such as an INCOMPLETE check's), `exit`, `why` (a stop's first line, 300 characters), `ms`. Never the arguments, which can carry a token, a password or a request body, nor a crash's message |
@@ -54,7 +57,7 @@ Options weighed:
   | `preflight` | preflight, session-preflight | `mode` (sign-off or session), `outcome` (a sign-off's ready or stop, a session's ready or warn), `lacking` (each check that wasn't ready: a sign-off check's label, such as `desktop (desktop), verify`, or a session line's command, plugin or `core`), and for a sign-off `checks` (how many ran) and `ms`. Never a line's text, which can carry a path or a host |
 
   A reader skips a line that doesn't parse, and counts any other type under "other events", so a new emitter needs no reader change to show up.
-- **The sign-off's steps are read from what they already run**, never from extra commands the conductor would have to send: the plan starts the sign-off, each brief starts a judging step and names its round, each judging agent's start and end come from SubagentStart and SubagentStop, and each check and verify command is its own event. So the record costs no tokens.
+- **The sign-off's steps are read from what they already run**, never from extra commands the conductor would have to send, but for a pause and the sign-off's end: the plan starts the sign-off, each brief starts a judging step and names its round, each judging agent's start and end come from SubagentStart and SubagentStop, and each check and verify command is its own event. So the record costs no tokens.
 
 ## What reads them
 

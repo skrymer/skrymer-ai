@@ -23,20 +23,22 @@ export const eventsFile = (common, issue) => join(common, EVENTS_DIR, `${issue}.
 /**
  * Appends a [type] event with [fields] to the log of each issue the repo at [cwd] works on. [by]
  * names the emitter; [session] defaults to the session Claude Code names in a Bash command's
- * environment; [at] is an `issueAt` already resolved, to spare reading it again.
+ * environment; [at] is an `issueAt` already resolved, to spare reading it again. Gives whether it was logged.
  */
 export function logEvent(type, fields = {}, { by, cwd = process.cwd(), session = process.env.CLAUDE_CODE_SESSION_ID, at: resolved } = {}) {
   try {
     const at = resolved ?? issueAt(cwd)
-    if (!at) return
+    if (!at) return false
     mkdirSync(join(at.common, EVENTS_DIR), { recursive: true })
     const time = new Date().toISOString()
     for (const issue of at.issues) {
       const event = { at: time, session: session ?? null, issue, branch: at.branch, by: by ?? null, type, ...fields }
       appendFileSync(eventsFile(at.common, issue), `${JSON.stringify(event)}\n`)
     }
+    return true
   } catch {
     // Fail open: an event that can't be written is dropped.
+    return false
   }
 }
 
