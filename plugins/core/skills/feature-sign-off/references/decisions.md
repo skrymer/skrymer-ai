@@ -41,7 +41,7 @@ Carry the decision out in a commit of its own, a fix red-first like any other. E
 Quote the finding as the judge gave it, never softened: the resolutions pass checks that. `Commit` is `none` when nothing changed.
 
 Before the close, publish them as one issue, and link it from the PR:
-`node <scripts>/decisions.mjs publish --title "<the feature>"`, with `--to <path>`, a new file beside the feature's issue, on a local tracker. A published entry stays in the file, and what it decided stays as it was. It prints how many wait for review, which the report and the PR say. They are never called approved.
+`node <scripts>/decisions.mjs publish --title "<the feature>"`, with `--to <path>`, a new file beside the feature's issue, on a local tracker. A published entry stays in the file, what it decided stays as it was, and so do the user's words on it. It prints how many wait for review, which the report and the PR say. They are never called approved.
 
 ## When the user has looked
 

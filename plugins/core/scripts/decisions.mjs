@@ -70,6 +70,8 @@ export const STANDING = 'docs/standing-answers.md'
 /** What each entry says, in the order it is read. */
 export const FIELDS = ['Finding', 'Decided', 'Why', 'Other options', 'Commit', 'Undo']
 const ANSWER = 'Your answer'
+/** Words of theirs that a later answer replaced, each in quotes. */
+const EARLIER = 'Earlier answer'
 /** What came of proposing a standing answer from an entry: `declined: "<the wording>"`, or `added: "…"`. */
 const PROPOSED = 'Standing answer'
 
@@ -154,13 +156,13 @@ function runningOn(all, branch) {
 
 /**
  * What is wrong with [entries]: an id used twice, an empty question or field, a commit two of them share, one
- * that was [published], by its id, and is gone or changed under the user's answer, or an answer they can't have
+ * that was [published], by its id, and is gone, changed under the user's answer or lacks it, or an answer they can't have
  * given: to one not published, or first published in the sign-off running [since].
  */
 export function decisionProblems(entries, published = {}, since = null) {
-  const problems = Object.keys(published)
+  const problems = lostAnswers(entries, published).concat(Object.keys(published)
     .filter((id) => !entries.some((entry) => entry.id === id))
-    .map((id) => `${id}: was published for the user's review, and its entry is gone. Put it back: one they overturned keeps its entry, with their words.`)
+    .map((id) => `${id}: was published for the user's review, and its entry is gone. Put it back: one they overturned keeps its entry, with their words.`))
   const seen = new Set()
   const commits = new Map()
   for (const { id, question, fields } of entries) {
@@ -171,8 +173,6 @@ export function decisionProblems(entries, published = {}, since = null) {
     const before = published[id]
     if (fields[ANSWER] && !before) problems.push(`${id}: holds an answer of the user's, and was never published for them to see. Drop it, publish, and add their words once they have looked.`)
     else if (fields[ANSWER] && !before.answer && since !== null && Date.parse(before.at) >= since) problems.push(`${id}: holds an answer of the user's, and the sign-off that decided it still runs. They review it once that is over: one given up is ended with sign-off.mjs done. If they settled the question meanwhile, write their words on the issue and make the cell RULED.`)
-    else if (before?.answer && !fields[ANSWER]) problems.push(`${id}: the user answered it, ${before.answer}, and the entry here lacks their words. Put them back as "- **${ANSWER}:** ${before.answer}", beside what was decided then, "${before.decided}".`)
-    else if (before?.answer && fields[ANSWER] === before.answer && fields.Decided !== before.decided) problems.push(`${id}: what was decided changed under the user's answer, "${before.answer}", which was to "${before.decided}". Put it back, or log the change as a decision of its own.`)
     const commit = fields.Commit
     if (!commit || commit === 'none') continue
     if (!/^[0-9a-f]{7,40}$/.test(commit)) problems.push(`${id}: its Commit reads "${commit}"; it is the commit that holds the decision, or none when it changed nothing.`)
@@ -180,6 +180,20 @@ export function decisionProblems(entries, published = {}, since = null) {
     else commits.set(commit.slice(0, 7), id)
   }
   return problems
+}
+
+/** What the [entries] lose of the answers [published], by id: words of the user's that an entry no longer holds, or what was decided when they gave them. */
+function lostAnswers(entries, published) {
+  const flat = (text = '') => straight(text).replaceAll(/\s+/g, ' ').trim()
+  const words = (text) => flat(text).replace(/^"(.*)"$/, '$1')
+  return entries.flatMap(({ id, fields }) => {
+    const { answer, earlier, decided } = published[id] ?? {}
+    const given = [...(answer ? [words(answer)] : []), ...(flat(earlier).match(/"[^"]+"/g) ?? []).map(words)]
+    const lost = given.filter((each) => each !== words(fields[ANSWER]) && !flat(fields[EARLIER]).includes(`"${each}"`))
+    if (lost.length) return [`${id}: the user answered it, "${lost.join('", "')}", and the entry here lacks their words. Put them back as "- **${ANSWER}:** "${lost[0]}"", beside what was decided then, "${decided}". Where they have changed their mind since, keep both: the new words there, and the old on "- **${EARLIER}:** "${lost.join('", "')}"". If you can't tell which stands, ask them.`]
+    if (answer && fields.Decided !== decided) return [`${id}: what was decided changed under the user's answer, "${answer}", which was to "${decided}". Put it back, or log the change as a decision of its own.`]
+    return []
+  })
 }
 
 const hashOf = (path) => createHash('sha256').update(readFileSync(path)).digest('hex')
@@ -238,16 +252,15 @@ async function publish(path, { title: given, to, recreate, of }, projectDir) {
   if (!entries.length && !appliedAnswers(path).length) throw new Stop(`${path} holds no decision. An entry starts with a heading, "## D-1: <the question>". With nothing decided there is nothing to publish.`)
   const title = `${TITLE}${feature}`
   const at = recreate ? undefined : (to ?? before.link)
-  const known = !local && at && at !== before.link ? decisionsIssue(projectDir, at, title) : {}
+  const known = !at || at === before.link ? {} : local ? inPublished(fromFile(projectDir, at)) : decisionsIssue(projectDir, at, title)
   const published = { ...known, ...before.entries }
-  // An answer the issue holds and this clone never published is another clone's to have written.
-  const overwritten = entries.filter(({ id, fields }) => !before.entries[id] && known[id]?.answer && fields[ANSWER] && fields[ANSWER] !== known[id].answer)
-  const problems = [...overwritten.map(({ id }) => `${id}: the issue holds another answer of the user's, ${known[id].answer}, which publishing would write over. Ask them which one stands.`), ...misnamed(path).map((line) => `"${line}": an entry's heading reads "## D-<n>: <the question>".`), ...decisionProblems(entries, published, of ? runningOf(projectDir, path) : runningSince(projectDir))]
-  if (problems.length) throw new Stop(`the decisions can't be reviewed as they stand:\n${problems.map((each) => `- ${each}`).join('\n')}`)
+  // What the issue holds counts beside this clone's own record, which may not know of it.
+  const problems = [...lostAnswers(entries, known), ...misnamed(path).map((line) => `"${line}": an entry's heading reads "## D-<n>: <the question>".`), ...decisionProblems(entries, published, of ? runningOf(projectDir, path) : runningSince(projectDir))]
+  if (problems.length) throw new Stop(`the decisions can't be reviewed as they stand:\n${[...new Set(problems)].map((each) => `- ${each}`).join('\n')}`)
   const body = `${INTRO}\n<!-- feature: ${basename(path, '.md')} -->\n\n${fromFirstSection(readFileSync(path, 'utf8'))}`
   const link = local ? inFile(projectDir, { title, body, at }) : onGitHub(projectDir, { title, body, before: at })
   const now = new Date().toISOString()
-  const recorded = Object.fromEntries(entries.map(({ id, fields }) => [id, { at: published[id]?.at ?? now, decided: fields.Decided, answer: fields[ANSWER] }]))
+  const recorded = Object.fromEntries(entries.map(({ id, fields }) => [id, { at: published[id]?.at ?? now, decided: fields.Decided, answer: fields[ANSWER], earlier: fields[EARLIER] }]))
   record(path, { link, title: feature, said: [...(link === before.link ? (before.said ?? []) : []), saidBy(body)], entries: recorded })
   const waiting = entries.filter(({ fields }) => !fields[ANSWER]).length
   process.stdout.write(`${waiting} of ${entries.length} ${entries.length === 1 ? 'decision' : 'decisions'} ${waiting === 1 ? 'waits' : 'wait'} for the user's review: ${link}\n`)
@@ -403,7 +416,8 @@ function viewed(projectDir, link) {
 }
 
 /** The entries in a decisions issue's [body], by id, as published [at]. */
-const publishedEntries = (body, at) => Object.fromEntries(entriesOf(withoutCode(body)).map(({ id, fields }) => [id, { at, decided: fields.Decided, answer: fields[ANSWER] }]))
+const publishedEntries = (body, at) => Object.fromEntries(entriesOf(withoutCode(body)).map(({ id, fields }) => [id, { at, decided: fields.Decided, answer: fields[ANSWER], earlier: fields[EARLIER] }]))
+const inPublished = (there) => (there?.title.startsWith(TITLE) ? publishedEntries(there.body, there.createdAt) : {})
 
 /** Writes the issue as the file [at], and gives its path. */
 function inFile(projectDir, { title, body, at }) {

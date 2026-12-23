@@ -600,7 +600,7 @@ test('an answer the user gave is never dropped, nor written over from a clone th
     assert.equal(status, 1)
     assert.match(stdout, /D-1: the user answered it, "fine", and the entry here lacks their words/)
   }
-  assert.match(other.stdout, /D-1: the issue holds another answer of the user's, "fine"/)
+  assert.match(other.stdout, /D-1: the user answered it, "fine".*Where they have changed their mind since, keep both/)
   assert.ok(calls().slice(sent).every(({ args }) => args[1] === 'view'))
 })
 
@@ -617,4 +617,51 @@ test('an emptied issue gives a new clone no decision, and a padded one keeps its
   // Then the names hold, and the emptied one's file is empty
   assert.ok(padded.endsWith('/12.md'), padded)
   assert.equal(readFileSync(emptied, 'utf8'), '')
+})
+
+test('a clone that published the feature elsewhere can’t write over the answers of the issue it moves to, and the user may change their mind', () => {
+  // Given an answered issue, and a clone whose own record says it published the same decision to another
+  const { dir, file, publish, stub, calls } = project([entry('D-1')])
+  const { clone, run } = cloneOf(dir, stub)
+  git(clone, 'remote', 'set-head', 'origin', 'main')
+  git(clone, 'switch', '-qC', '12-cart-limits')
+  const own = run('path').stdout.trim()
+  writeFileSync(own, entry('D-1'))
+  run('publish', '--title', 'Cart limits')
+  const record = own.replace(/md$/, 'published.json')
+  writeFileSync(record, JSON.stringify({ ...JSON.parse(readFileSync(record, 'utf8')), link: `${ISSUE}1` }))
+  publish()
+  answer(file, 'D-1', 'fine')
+  publish()
+  const move = (fields) => {
+    writeFileSync(own, entry('D-1', fields))
+    return run('publish', '--to', ISSUE)
+  }
+
+  // When it moves there without their words, with others, with what was decided changed, and with both answers
+  const refused = [move({}), move({ 'Your answer': '"no"' }), move({ 'Your answer': '“fine”', Decided: 'accept it' })]
+  const both = move({ 'Your answer': '"no"', 'Earlier answer': '“fine”' })
+
+  // Then only the last is published, and the old words can't be dropped after it
+  assert.deepEqual(refused.map(({ status }) => status), [1, 1, 1])
+  assert.match(refused[2].stdout, /D-1: what was decided changed under the user's answer/)
+  assert.equal(both.status, 0, both.stdout)
+  assert.match(calls().filter(({ args }) => args[1] === 'edit').at(-1).body, /Your answer:\*\* "no"[^]*Earlier answer:\*\* “fine”/)
+  assert.match(move({ 'Your answer': '"no"' }).stdout, /D-1: the user answered it, "fine"/)
+})
+
+test('on a local tracker, publishing to a file another clone wrote keeps the answers in it', () => {
+  // Given a decisions file with an answer, and a clone whose own copy of the decision has none
+  const dir = gitProject({ '.claude/skrymer-ai.config.mjs': "export default { stacks: {}, tracker: { kind: 'local' } }\n", 'tickets/decisions.md': `# Decisions to review: Cart\n\n<!-- feature: 12 -->\n\n${entry('D-1', { 'Your answer': '"fine"' })}` })
+  git(dir, 'switch', '-qC', '12-cart')
+  const run = (...args) => runScript(SCRIPT, dir, args)
+  writeFileSync(run('path').stdout.trim(), entry('D-1'))
+
+  // When it is published there
+  const { status, stdout } = run('publish', '--title', 'Cart', '--to', 'tickets/decisions.md')
+
+  // Then it stops, and the file holds their words
+  assert.equal(status, 1)
+  assert.match(stdout, /D-1: the user answered it, "fine"/)
+  assert.match(readFileSync(join(dir, 'tickets/decisions.md'), 'utf8'), /"fine"/)
 })
