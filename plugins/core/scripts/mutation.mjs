@@ -22,7 +22,8 @@
  * `--re-sweep` narrows a stack's scope, after a fix, to the files whose content no sweep on this
  * branch has covered. Each finished sweep records what it covered in `<stack>.swept.json`, by
  * content rather than by commit, so a revert, uncommitted work or a config that widens the scope
- * can't leave a file out unseen. On one branch each sweep's log and survivors file have a name of
+ * can't leave a file out unseen. A sweep whose engine was killed, or measured nothing, covers no
+ * file. On one branch each sweep's log and survivors file have a name of
  * their own (`react-web`, then `react-web-2`), because the sign-off counts each against its triage;
  * the first sweep on another branch clears them.
  *
@@ -78,14 +79,27 @@ const contentOf = (projectDir, file) => createHash('sha256').update(readFileSync
 /** What the finished sweeps of [stack] on this branch covered, each file with its content's hash, or null for none. */
 function sweptOf(branch, stack) {
   const file = join(outDir(branch), `${nameOf(stack)}.swept.json`)
-  const swept = existsSync(file) ? JSON.parse(readFileSync(file, 'utf8')) : null
-  return swept?.branch === branchName(branch.git) ? swept.files : null
+  let swept
+  try {
+    swept = JSON.parse(readFileSync(file, 'utf8'))
+  } catch {
+    // None yet, or one cut short as it was written: the stack is due in full.
+    return null
+  }
+  return isThisBranch(branch.git, swept) ? swept.files : null
+}
+
+/** Whether a sweep at [head] on [name] was on the branch checked out now, not a detached HEAD or an earlier branch of that name: its reflog, which goes with it, holds the commit. */
+function isThisBranch(git, { branch: name, head }) {
+  if (name === 'HEAD' || name !== branchName(git)) return false
+  return git('reflog', 'show', '--format=%H', `refs/heads/${name}`, '--').split('\n').includes(head)
 }
 
 /** The files of [scope] whose content no sweep covered. */
 const unswept = (scope, swept, projectDir) => scope.filter((file) => swept[file] !== contentOf(projectDir, file))
 
-const UNCHANGED = 'every file in scope is as the last sweep covered it, so there is nothing to sweep again'
+const UNCHANGED =
+  'every file in scope is as the last sweep covered it, so there is nothing to sweep again. The earlier results stand, unless a fix removed or weakened a test: then sweep in full, without --re-sweep'
 
 /**
  * The branch as `changedOnBranch` measures it, plus each stack's scope among the changed files
@@ -121,7 +135,7 @@ function plan(stacks, branch, again, projectDir) {
     if (swept) {
       scope = unswept(scope, swept, projectDir)
       if (!scope.length) {
-        lines.push(`${label(stack)}: SKIP — ${UNCHANGED}`)
+        lines.push(`${label(stack)}: SKIP — ${UNCHANGED}.`)
         continue
       }
     }
@@ -150,8 +164,9 @@ function sweep(stack, stacks, branch, again, projectDir) {
   if (again) {
     if (!swept) throw new Stop(`${label(stack)}: no sweep of this stack finished on this branch, so there is nothing to build on. Sweep in full, without --re-sweep.`)
     scope = unswept(scope, swept, projectDir)
-    if (!scope.length) throw new Stop(`${label(stack)}: ${UNCHANGED}. The earlier results stand, unless a fix removed or weakened a test: then sweep in full, without --re-sweep.`)
+    if (!scope.length) throw new Stop(`${label(stack)}: ${UNCHANGED}.`)
   }
+  const head = git('rev-parse', 'HEAD')
   const covered = Object.fromEntries(scope.map((file) => [file, contentOf(projectDir, file)]))
   const rootDir = join(projectDir, stack.root)
   const files = scope.map((file) => relative(rootDir, join(projectDir, file)))
@@ -174,7 +189,7 @@ function sweep(stack, stacks, branch, again, projectDir) {
     log,
     [
       `${label(stack)} mutation sweep, ${new Date().toISOString()}`,
-      `HEAD: ${git('rev-parse', 'HEAD')}`,
+      `HEAD: ${head}`,
       `base: ${base}`,
       `kind: ${again ? `re-sweep of ${count(scope.length, 'file')} out of ${inFull}` : 'full'}`,
       'git status:',
@@ -191,22 +206,33 @@ function sweep(stack, stacks, branch, again, projectDir) {
   writeSync(log, `\nexit: ${exit}\n`)
   closeSync(log)
 
-  if (!existsSync(reportPath)) throw new Stop(`${label(stack)}: the engine wrote no report at ${reportName} (exit: ${exit}). Its output is in ${logPath}.`)
-  const report = readFileSync(reportPath, 'utf8')
-  const total = stack.mutants(report)
-  if (!total && !again) throw new Stop(`${label(stack)}: the engine made no mutants over ${count(files.length, 'file')}, so nothing was measured. Its output is in ${logPath}.`)
-  const survivors = stack.survivors(report, files, read).map((survivor) => ({
+  const ended = `(exit: ${exit}). Its output is in ${logPath}.`
+  if (run.error || run.signal || run.status > 128) throw new Stop(`${label(stack)}: the engine was stopped before it finished ${ended} Nothing it covered counts; sweep again.`)
+  // Only a re-sweep may find nothing: the full sweep showed that the engine does make mutants here.
+  const isEmpty = again && !existsSync(reportPath) && Boolean(stack.nothingToMutate?.test(readFileSync(logPath, 'utf8')))
+  if (!existsSync(reportPath) && !isEmpty) throw new Stop(`${label(stack)}: the engine wrote no report at ${reportName} ${ended}`)
+  const report = isEmpty ? null : readFileSync(reportPath, 'utf8')
+  let total
+  try {
+    total = isEmpty ? 0 : stack.mutants(report)
+  } catch (error) {
+    throw new Stop(`${label(stack)}: the report at ${reportName} can't be read, as when the engine was stopped before it finished: ${error.message} ${ended}`)
+  }
+  const unmeasured = isEmpty ? 0 : (stack.unmeasured?.(report) ?? 0)
+  if (!total && unmeasured) throw new Stop(`${label(stack)}: none of the ${count(unmeasured, 'mutant')} the engine made ran against the tests, so nothing was measured ${ended}`)
+  if (!total && !again) throw new Stop(`${label(stack)}: the engine made no mutants over ${count(files.length, 'file')}, so nothing was measured ${ended}`)
+  const survivors = (isEmpty ? [] : stack.survivors(report, files, read)).map((survivor) => ({
     ...survivor,
     file: existsSync(join(rootDir, survivor.file)) ? relative(projectDir, join(rootDir, survivor.file)) : survivor.file,
   }))
   writeFileSync(survivorsPath, survivors.map(({ file, line, mutator, replacement, status }) => `${file}:${line}\t${mutator} → ${replacement}\t${status}\n`).join(''))
-  writeFileSync(join(out, `${nameOf(stack)}.swept.json`), JSON.stringify({ branch: branchName(git), files: { ...swept, ...covered } }))
+  writeFileSync(join(out, `${nameOf(stack)}.swept.json`), JSON.stringify({ branch: branchName(git), head, files: { ...swept, ...covered } }))
   const lines = [
     `${label(stack)}: ${count(total, 'mutant')}, ${total - survivors.length} detected, ${survivors.length} undetected`,
     ...(again ? [`  a re-sweep of ${count(scope.length, 'file')} out of ${inFull}, beside the earlier sweeps and not in place of them`] : []),
     ...(total ? [] : ['  the changed files hold nothing to mutate']),
     `  survivors: ${survivorsPath}`,
-    `  report: ${reportName}`,
+    ...(isEmpty ? [] : [`  report: ${reportName}`]),
     `  log: ${logPath}`,
   ]
   if (run.status !== 0) lines.push(`  the engine exited ${exit}; the report was read all the same`)
@@ -239,7 +265,8 @@ function nextName(out, stack, stacks, going) {
   const numberOf = (name) => (name === first ? 1 : name.startsWith(`${first}-`) && !others.has(name) && /^\d+$/.test(name.slice(first.length + 1)) ? Number(name.slice(first.length + 1)) : 0)
   const own = readdirSync(out).filter((file) => /\.(?:log|survivors\.tsv)$/.test(file) && numberOf(file.replace(/\.(?:log|survivors\.tsv)$/, '')))
   if (!going) {
-    for (const file of own) rmSync(join(out, file), { force: true })
+    // The record goes with the results it stands for.
+    for (const file of [...own, `${first}.swept.json`]) rmSync(join(out, file), { force: true })
     return first
   }
   let next = Math.max(0, ...own.filter((file) => file.endsWith('.tsv')).map((file) => numberOf(file.replace('.survivors.tsv', '')))) + 1

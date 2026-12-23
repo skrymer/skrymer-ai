@@ -426,7 +426,13 @@ export default {
     targets: pitestTargets,
     run: ['./gradlew', 'mutationTest', '-PmutationTargets={targets}'],
     report: 'build/reports/pitest/mutations.xml',
-    mutants: (xml) => xml.match(/<mutation\b/g)?.length ?? 0,
+    // pitest writes its report as it goes, so one that was killed leaves the start of one.
+    mutants: (xml) => {
+      if (!/(?:<\/mutations>|<mutations[^>]*\/>)\s*$/.test(xml)) throw new Error('the report is cut short')
+      return xml.match(/<mutation\b/g)?.length ?? 0
+    },
+    // Classes with nothing to mutate, such as an interface, make pitest fail with no report.
+    nothingToMutate: /No mutations found/,
     survivors: pitestSurvivors,
     memory: '8G',
     notes: 'skills/backend-dev/references/pitest.md',

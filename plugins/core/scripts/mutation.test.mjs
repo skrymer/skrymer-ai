@@ -270,6 +270,9 @@ test('the plan leaves out what the TDD gate ignores: a pack’s stories and gene
   assert.doesNotMatch(out, /stories|routeTree|schema/)
 })
 
+/** An engine that writes its report, then dies as one killed for memory does. */
+const DYING_ENGINE = `${ENGINE}\nprocess.kill(process.pid, 'SIGKILL')\n`
+
 const strykerReport = (...statuses) =>
   JSON.stringify({ schemaVersion: '1.0', files: { 'src/utils/cart.ts': { mutants: statuses.map((status) => ({ mutatorName: 'BooleanLiteral', replacement: 'false', status, location: { start: { line: 1 } } })) } } })
 
@@ -367,8 +370,8 @@ test('a re-sweep with only a test changed is no sweep, and says when the full on
   const plan = sweep(dir, '--re-sweep')
   const { status, out } = sweep(dir, 'run', 'react', 'web', '--re-sweep')
 
-  // Then the plan skips the stack and the sweep stops, saying what a weakened test needs
-  assert.match(plan.out, /react \(web\): SKIP — every file in scope is as the last sweep covered it/)
+  // Then the plan skips the stack and the sweep stops, both saying what a weakened test needs
+  assert.match(plan.out, /react \(web\): SKIP — every file in scope is as the last sweep covered it.*removed or weakened a test.*without --re-sweep/)
   assert.equal(status, 1)
   assert.match(out, /STOP: react \(web\): every file in scope .*nothing to sweep again.*removed or weakened a test.*without --re-sweep/)
 })
@@ -432,4 +435,96 @@ test('a re-sweep never takes the name of another stack', () => {
   assert.equal(status, 0, out)
   assert.match(out, /react-web-3\.survivors\.tsv/)
   assert.equal(readFileSync(outFile(dir, 'react-web-2.log'), 'utf8'), other)
+})
+
+test('a re-sweep that measured nothing, or whose engine died, covers no file, and the next one takes it again', () => {
+  // Given ways a sweep of a fix can end without measuring it
+  const endings = {
+    'every mutant failed to run': [{ 'web/engine-report': strykerReport('RuntimeError', 'CompileError') }, /none of the 2 mutants the engine made ran against the tests/],
+    'the engine was killed after it wrote a report': [{ 'web/engine.mjs': DYING_ENGINE }, /the engine was stopped before it finished/],
+    'the report is cut short': [{ 'web/engine-report': strykerReport('Killed').slice(0, -20) }, /the report at web\/out\/mutation\.json can't be read/],
+  }
+  for (const [name, [files, reason]] of Object.entries(endings)) {
+    const dir = swept()
+    write(dir, 'web/src/utils/tax.ts', 'export const rate = 2\n')
+    for (const [path, text] of Object.entries(files)) write(dir, path, text)
+
+    // When it is swept again, and planned once more
+    const { status, out } = sweep(dir, 'run', 'react', 'web', '--re-sweep')
+    const plan = sweep(dir, '--re-sweep')
+
+    // Then the sweep stops with the reason, and the file is still due
+    assert.equal(status, 1, name)
+    assert.match(out, reason, name)
+    assert.match(plan.out, /react \(web\): 1 file, stryker\n {2}web\/src\/utils\/tax\.ts/, name)
+  }
+})
+
+test('a Kotlin fix with nothing to mutate finishes its re-sweep, though pitest writes no report, and a full sweep like it stops', () => {
+  // Given a Kotlin stack swept in full, a fix that leaves an interface, and pitest failing as it does over one
+  const order = 'api/src/main/kotlin/acme/shop/Order.kt'
+  const dir = gitProject({ [order]: 'package acme.shop\n\nclass Order(val id: Int)\n', 'api/engine-report': pitestReport(['true', 'KILLED', 3]) })
+  sweep(dir, 'run', 'kotlin-spring')
+  write(dir, order, 'package acme.shop\n\ninterface Order\n')
+  write(dir, 'api/engine.mjs', "console.error('org.pitest.help.PitHelpError: No mutations found. This probably means there is an issue')\nprocess.exitCode = 1\n")
+
+  // When it is swept again, and in full
+  const again = sweep(dir, 'run', 'kotlin-spring', '--re-sweep')
+  const full = sweep(dir, 'run', 'kotlin-spring')
+
+  // Then the re-sweep finishes with nothing to mutate, and the full sweep doesn't
+  assert.equal(again.status, 0, again.out)
+  assert.match(again.out, /the changed files hold nothing to mutate/)
+  assert.equal(full.status, 1)
+  assert.match(full.out, /the engine wrote no report/)
+})
+
+test('a sweep on a detached HEAD, on an earlier branch of the same name, or with a damaged record is not built on', () => {
+  // Given a full sweep whose record no longer stands for this branch
+  const undone = {
+    'a detached HEAD': (dir) => {
+      commit(dir)
+      git(dir, 'switch', '-q', '--detach')
+      sweep(dir, 'run', 'react', 'web')
+    },
+    'a branch made again': (dir) => {
+      commit(dir)
+      sweep(dir, 'run', 'react', 'web')
+      git(dir, 'switch', '-q', 'main')
+      git(dir, 'branch', '-qD', 'feature')
+      git(dir, 'switch', '-qc', 'feature')
+      write(dir, 'web/src/utils/cart.ts', 'export const total = 1\n')
+    },
+    'a damaged record': (dir) => write(dir, '.git/skrymer-ai/mutation/react-web.swept.json', ''),
+  }
+  for (const [name, undo] of Object.entries(undone)) {
+    const dir = swept()
+    undo(dir)
+
+    // When a re-sweep and a full sweep are run
+    const again = sweep(dir, 'run', 'react', 'web', '--re-sweep')
+    const full = sweep(dir, 'run', 'react', 'web')
+
+    // Then the re-sweep is refused, and the full sweep runs under the stack's own name
+    assert.match(again.out, /no sweep of this stack finished on this branch/, name)
+    assert.equal(full.status, 0, `${name}: ${full.out}`)
+    assert.match(full.out, /react-web\.survivors\.tsv/, name)
+  }
+})
+
+test('a sweep that fails on another branch takes the first branch’s record with its results', () => {
+  // Given a branch swept in full, and another whose sweep wrote no report
+  const dir = swept()
+  commit(dir)
+  git(dir, 'switch', '-qc', 'next')
+  write(dir, 'web/engine.mjs', '')
+  sweep(dir, 'run', 'react', 'web')
+
+  // When the first branch is planned again
+  git(dir, 'checkout', '-q', '--', '.')
+  git(dir, 'switch', '-q', 'feature')
+  const { out } = sweep(dir, '--re-sweep')
+
+  // Then its sweep is due in full, as its results are gone
+  assert.match(out, /react \(web\): no sweep of this stack finished on this branch/)
 })
