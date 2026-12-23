@@ -421,13 +421,20 @@ function bodyOf(issue, projectDir) {
   return gh.stdout
 }
 
-/**
- * The checklist items of [issue]'s acceptance criteria section, or of its whole body when it has
- * no such heading, in order. The nth is `AC-<issue>.<n>`.
- */
+/** The acceptance criteria of [issue], from its [file] or through gh; stops when it has none. */
 function acsOf(issue, projectDir, file) {
   if (file !== undefined && !existsSync(resolve(projectDir, file))) throw new Stop(`no issue at ${file}.`)
-  const lines = (file === undefined ? bodyOf(issue, projectDir) : readFileSync(resolve(projectDir, file), 'utf8')).split('\n')
+  const acs = criteriaIn(file === undefined ? bodyOf(issue, projectDir) : readFileSync(resolve(projectDir, file), 'utf8'))
+  if (!acs.length) throw new Stop(`issue ${issue} has no acceptance criteria checklist, so there is nothing to check results against.`)
+  return acs
+}
+
+/**
+ * The checklist items of the acceptance criteria section in an issue's [text], or of the whole body when it has
+ * no such heading, in order, less the comments gh prints after it. The nth is `AC-<issue>.<n>`.
+ */
+export function criteriaIn(text) {
+  const lines = text.split(/^author:\t.*\nassociation:\t/m)[0].split('\n')
   const start = lines.findIndex((line) => /^#{1,6}\s+acceptance criteria\b/i.test(line))
   let section = lines
   if (start >= 0) {
@@ -435,9 +442,7 @@ function acsOf(issue, projectDir, file) {
     const end = lines.findIndex((line, i) => i > start && /^(#+)\s/.test(line) && line.match(/^#+/)[0].length <= level)
     section = lines.slice(start + 1, end < 0 ? undefined : end)
   }
-  const acs = section.filter((line) => /^\s*[-*+]\s+\[[ xX]\]\s/.test(line))
-  if (!acs.length) throw new Stop(`issue ${issue} has no acceptance criteria checklist, so there is nothing to check results against.`)
-  return acs
+  return section.filter((line) => /^\s*[-*+]\s+\[[ xX]\]\s/.test(line))
 }
 
 const STALE = 'STALE'

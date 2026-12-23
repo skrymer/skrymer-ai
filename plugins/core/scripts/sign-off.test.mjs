@@ -109,6 +109,19 @@ test('the plan has the conformance auditor and the retro due once per skrymer-ai
   assert.equal(next, `not due, this project was audited at skrymer-ai ${version} (--audit runs them anyway)`)
 })
 
+test('a sign-off that ends without the audit its plan made due says so', () => {
+  // Given a planned sign-off that audits
+  const dir = project(KOTLIN_CHANGE)
+  runScript(SCRIPT, dir, ['--audit'])
+
+  // When it is ended with neither run, and then ended again with none planned
+  const [first, second] = [runScript(SCRIPT, dir, ['done']).out, runScript(SCRIPT, dir, ['done']).out]
+
+  // Then only the first says the next one owes both
+  assert.match(first, /the plan made the conformance auditor and the retro due, and this sign-off ran without/)
+  assert.doesNotMatch(second, /ran without/)
+})
+
 test('the plan names the test weakening check to run before the judging message', () => {
   // Given a config selecting a single gate
   const dir = project(KOTLIN_CHANGE, { signOff: `{ gates: ['simplify'] }` })

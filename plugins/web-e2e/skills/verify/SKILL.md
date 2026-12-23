@@ -15,7 +15,7 @@ Scripts do the deterministic parts, all through one entrypoint, `node <base>/../
 
 | Command | Does |
 | --- | --- |
-| `verify.mjs result head <issue>` / `charter <issue> "<charter>"` / `record …` / `carry <AC\|EX> --note "<why>"` / `check <issue> [--explore]` | The results file the coverage report reads, the charters an exploration registers, a verdict kept over a change that can't reach it, and the check that every AC and charter has a result for this code. |
+| `verify.mjs result head <issue>` / `charter <issue> "<charter>"` / `record …` / `carry <AC\|EX> --note "<why>"` / `check <issue> [--explore] [--issue <file>]` | The results file the coverage report reads, the charters an exploration registers, a verdict kept over a change that can't reach it, and the check that every AC and charter has a result for this code. |
 | `verify.mjs stack up [--disposable-db] [--env K=V …]` / `down` | Starts the stack, a fresh signed-in verify user and the dev server from the project config; prints `dev server: <url>`. `down` stops only what `up` started. |
 | `verify.mjs api users <n>` / `request <METHOD> <path> [--as <email>] [--data <json>] [--expect <status>]` | Seeds data and checks server rules through the dev proxy, with the cookie jar and CSRF pair handled. |
 | `verify.mjs browser open [--headed] <url>` / `layout <target>` / `close` | One headless `playwright-cli` session per target; prints the command that drives each and where screenshots go. `layout` runs the scripted layout checks. |
@@ -55,7 +55,7 @@ and never write the results file or a verdict table in place of `record` and `ch
 8. **Anything you couldn't walk is `blocked`, never skipped.** When the stack, the browser or
    the screen won't come up, record `verify.mjs result record AC-<issue>.<n> <target> blocked --note "<the
    STOP or error, as printed>"` for every visible AC at every target, then go on to `check`.
-9. **Check**: `verify.mjs result check <issue>`. It reads the ACs itself and fails on a missing
+9. **Check**: `verify.mjs result check <issue>`, with `--issue <file>` for a local issue. It reads the ACs itself and fails on a missing
    row. Fill what it names. If it stops (for example `gh` can't reach the tracker), say so as
    printed: the results are recorded but unchecked.
 10. **Clean up**: `verify.mjs browser close`, then `verify.mjs stack down`. `git status --short`

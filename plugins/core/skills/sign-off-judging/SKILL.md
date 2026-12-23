@@ -61,7 +61,9 @@ never retyped or added to
    **Edit nothing until every judge has returned, the walk is recorded and the tester is done**, so
    all of them judged one commit and every finding is in before the first fix. Then write every
    finding into the pack file, a nit, a walk's fail and a charter's fail included, one row per
-   remedy with its resolution cell empty. Nothing that runs later holds the rows back.
+   remedy with its resolution cell empty. A charter's fail is the `break-it-tester`'s, and a
+   walk's has the source `verify`, whose transcript is
+   `<git dir>/skrymer-ai/verify/<issue>/results.tsv` and whose count is its rows here. Nothing that runs later holds the rows back.
 
    **Prove the ledger's MET (test) rows** before acting on anything, since reading a test is not
    running it (ADR 0049). The ledger names, for each, the mutation that undoes the delivery, and
@@ -102,7 +104,7 @@ never retyped or added to
      `node <scripts>/mermaid-check.mjs <doc>`. Batch a gate's fixes, then run the touched
      tests once.
    - **Then the second round, and there is no third.** Commit the fixes, run
-     `node <scripts>/sign-off.mjs check`, and re-run with `--label 2` each judge whose findings led
+     `node <scripts>/sign-off.mjs check`, and re-run with `--label 2` (`3` for a ledger re-run before) each judge whose findings led
      to a fix or whose subject a fix touched: a code change for the code reviewer, a constraint
      check-adrs cited, a criterion the ledger judged. Its brief names the commits since the first round,
      and it may read everything. What it finds is fixed red-first, justified or decided and logged, and

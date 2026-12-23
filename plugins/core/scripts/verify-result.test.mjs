@@ -7,6 +7,7 @@ import { spawn, spawnSync } from 'node:child_process'
 import { readEvents } from './events.mjs'
 import { GIT_ENV, git } from './git-fixture.mjs'
 import { tempDir } from './temp-dir.mjs'
+import { unauditedCarries } from './sign-off-state.mjs'
 
 const SCRIPT = join(dirname(fileURLToPath(import.meta.url)), 'verify-result.mjs')
 
@@ -447,6 +448,47 @@ test('check fails on a row for an AC the issue does not have, or for a target th
   assert.match(out, /AC-8\.3: issue 8 has 2 ACs/)
 })
 
+test('check drops the results of a criterion that was reworded, renumbered or removed, and of a target that is gone', () => {
+  // Given every AC walked and checked, then the first reworded, the third removed, and the phone target dropped, on changed code
+  const dir = project()
+  result(dir, 'head', '8')
+  recordAll(dir)
+  assert.equal(result(dir, 'check', '8').status, 0)
+  writeFileSync(join(dir, 'bin', 'issue.md'), '## Acceptance criteria\n\n- [x] The order list shows the oldest order first\n- [x] An empty history says so\n')
+  writeFileSync(join(dir, '.claude', 'skrymer-ai.config.mjs'), `export default { stacks: { 'web-e2e': { roots: ['web'], verify: { targets: { desktop: [1440, 900] } } } } }\n`)
+  changePage(dir, 'export const page = 2\n')
+  result(dir, 'head', '8')
+
+  // When it is checked, and again once what it names is walked and carried
+  const first = result(dir, 'check', '8')
+  result(dir, 'record', 'AC-8.1', 'desktop', 'pass', '--screenshot', 'shot.png')
+  result(dir, 'carry', 'AC-8.2', '--note', 'only a constant changed')
+  const second = result(dir, 'check', '8')
+
+  // Then the old results are gone, a ticked box changed nothing, and the check can pass
+  assert.match(first.out, /^dropped 5 rows of a criterion or target that changed or is gone since: AC-8\.1 desktop, AC-8\.1 phone, AC-8\.2 phone, AC-8\.3 desktop, AC-8\.3 phone$/m)
+  assert.match(first.out, /^AC-8\.1 {2}MISSING$/m)
+  assert.match(first.out, /^AC-8\.2 {2}desktop STALE/m)
+  assert.deepEqual([second.status, second.out.includes('dropped')], [0, false], second.out)
+})
+
+test('check reads a local tracker’s criteria from the issue’s file', () => {
+  // Given every AC walked in a project with a local tracker
+  const dir = project()
+  writeFileSync(join(dir, '.claude', 'skrymer-ai.config.mjs'), `export default { tracker: { kind: 'local' }, stacks: { 'web-e2e': { roots: ['web'] } } }\n`)
+  writeFileSync(join(dir, 'bin', '08-orders.md'), ISSUE)
+  result(dir, 'head', '8')
+  recordAll(dir)
+
+  // When it is checked with the file, without it, and with one that isn't there
+  const [found, unnamed, lost] = [['--issue', 'bin/08-orders.md'], [], ['--issue', 'gone.md']].map((args) => result(dir, 'check', '8', ...args))
+
+  // Then only the first is read
+  assert.equal(found.status, 0, found.out)
+  assert.match(unnamed.out, /this project's tracker is local\. Name the issue's file: --issue <file>/)
+  assert.match(lost.out, /no issue at gone\.md/)
+})
+
 test('check fails closed when the code changed since head, or gh cannot read the issue, or the issue has no ACs', () => {
   // Given every AC recorded, then the code changed
   const dir = project()
@@ -709,4 +751,27 @@ test('each verify command is logged to the issue’s event log with its outcome'
   assert.deepEqual(events.map(({ exit }) => exit), [0, 0, 1, 1])
   assert.match(events[2].why, /fine/)
   assert.ok(events.every(({ ms }) => Number.isInteger(ms)))
+})
+
+test('check --explore fails on a charter driven before a code change, and a carry is held for the auditor', () => {
+  // Given every AC and a charter driven, then the page changed and the ACs carried
+  const dir = project()
+  result(dir, 'head', '8')
+  recordAll(dir)
+  result(dir, 'charter', '8', CHARTERS[0])
+  result(dir, 'record', 'EX-8.1', 'desktop', 'pass', '--screenshot', 'shot.png', '--note', 'double-clicked Place order')
+  changePage(dir, 'export const page = 2\n')
+  result(dir, 'head', '8')
+  for (const ac of ['AC-8.1', 'AC-8.2', 'AC-8.3']) result(dir, 'carry', ac, '--note', 'only a constant changed')
+
+  // When the exploration is checked, then again with the charter carried too
+  const stale = result(dir, 'check', '8', '--explore')
+  result(dir, 'carry', 'EX-8.1', '--note', 'only a constant changed')
+  const carried = result(dir, 'check', '8', '--explore')
+
+  // Then only the first fails, and each carry waits for a verdict auditor
+  assert.equal(stale.status, 1)
+  assert.match(stale.out, /^STALE: 1 of 1 charter was driven on code that changed since/m)
+  assert.equal(carried.status, 0, carried.out)
+  assert.deepEqual(unauditedCarries(dir), ['AC-8.1', 'AC-8.2', 'AC-8.3', 'EX-8.1'])
 })

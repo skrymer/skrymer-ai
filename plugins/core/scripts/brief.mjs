@@ -131,7 +131,7 @@ async function main(argv, projectDir) {
   if (counted || NOTED.includes(agent)) saveRound(projectDir, agent, name, commit)
   process.stdout.write(brief)
   process.stderr.write(`saved: ${saved}\n`)
-  if (relaunched && relaunched.commit !== branch.git('rev-parse', 'HEAD')) process.stderr.write(`a relaunch of ${name}, so it is briefed on ${commit.slice(0, 7)} as before. A second round takes a label of its own: --label 2.\n`)
+  if (relaunched && relaunched.commit !== branch.git('rev-parse', 'HEAD')) process.stderr.write(`a relaunch of ${name}, so it is briefed on ${commit.slice(0, 7)} as before. A later round takes a label it hasn't had.\n`)
   logEvent('brief', { agent, name, sha256: briefHash(brief) }, { by: 'brief', cwd: projectDir })
 }
 
@@ -176,13 +176,14 @@ function trusted(issue) {
 }
 
 /** What a judge is told beside its slots: the user's rulings in the [issue] file, and in a second round the commits made since the [earlier] one. */
-function settled(projectDir, { git }, commit, earlier, issue) {
+function settled(projectDir, { git, base }, commit, earlier, issue) {
   if (issue && !existsSync(resolve(projectDir, issue))) throw new Stop(`no issue at ${issue}.`)
   const rulings = issue ? [...trusted(readFileSync(resolve(projectDir, issue), 'utf8')).matchAll(RULING)].map((match) => `- ${match[1].trim()}\n`) : []
   const since = earlier.at(-1)
+  // Less what the default branch holds, which a rebase puts after the first round's commit.
   return [
     rulings.length ? `The user has ruled on these questions. Take each as settled, and don't raise it again:\n${rulings.join('')}` : '',
-    since ? `This is the second round. Start from the commits made since the first, at ${since.slice(0, 7)}, and read anything else you want:\n${git('log', '--reverse', '--format=- %h %s', `${since}..${commit}`)}\n` : '',
+    since ? `This is the second round. Start from the commits made since the first, at ${since.slice(0, 7)}, and read anything else you want:\n${git('log', '--reverse', '--format=- %h %s', `${since}..${commit}`, `^${base}`)}\n` : '',
   ].join('')
 }
 
