@@ -30,6 +30,12 @@ async function waitFor(file, ms = 5000) {
   }
 }
 
+/** Whether process [pid] is gone within [ms]: a killed orphan counts as alive until the system reaps it. */
+async function goneWithin(pid, ms = 5000) {
+  for (const started = Date.now(); alive(pid); await wait(20)) if (Date.now() - started > ms) return false
+  return true
+}
+
 test('the machine’s needs are the packs’ language servers, and mise where the project has a mise config', () => {
   // Given two packs sharing a language server, and a project with and without a mise config
   const server = { plugin: 'typescript-lsp@claude-plugins-official', command: 'typescript-language-server', install: 'npm i -g typescript-language-server' }
@@ -73,10 +79,9 @@ for (const signal of ['SIGTERM', 'SIGINT']) {
     const exited = new Promise((resolve) => parent.once('exit', (code, by) => resolve({ code, by })))
     parent.kill(signal)
     const { code, by } = await exited
-    await wait(100)
 
     // Then it ends as the signal asks, and the grandchild is gone with it
     assert.ok(code === 128 + (signal === 'SIGTERM' ? 15 : 2) || by === signal, `exited ${code} ${by}`)
-    assert.equal(alive(grandchild), false)
+    assert.ok(await goneWithin(grandchild), `the grandchild ${grandchild} outlived the preflight`)
   })
 }
