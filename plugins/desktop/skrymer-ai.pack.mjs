@@ -775,6 +775,12 @@ export default {
   // every file in it is as the format-on-edit hook's Prettier leaves it (#373).
   formatCheck: [['pnpm', 'exec', 'prettier', '--check', '.']],
   containerless: true,
+  // What sends a small change through the full sign-off (core's change-size.mjs), besides core's own list:
+  // what the renderer may reach, how the backend is started, and what is kept on the user's disk.
+  risky: {
+    files: ['src/preload/**', 'src/main/{token,apikey,sender,protocol,backend,backup,windows}.ts', 'electron-builder.*', 'electron.vite.config.*'],
+    lines: /\bwebPreferences\b|\b(?:contextIsolation|nodeIntegration|sandbox|webSecurity)\b|\bcontextBridge\b|\bipc(?:Main|Renderer)\b|\bopenExternal\b|setPermission(?:Request|Check)Handler|registerSchemesAsPrivileged/,
+  },
   // The walk-through drives the Electron app itself, built from source with the shell spawning its
   // backend, its main window sized to each target; it supersedes a web-e2e walk of the SPA in a browser,
   // which never sees the preload, app:// or the shell (skrymer-ai ADR 0041). The SPA is the one beside the shell.

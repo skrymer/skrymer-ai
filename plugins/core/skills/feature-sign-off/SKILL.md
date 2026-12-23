@@ -1,6 +1,6 @@
 ---
 name: feature-sign-off
-description: The sign-off a functionally complete change passes before it is committed and pushed. Runs the gates the project config selects (simplify, mutation, code-review, design-review, security, check-adrs, language, verify, with a break-it tester after the walk-through) in core's fixed order, with a test weakening check, an adversary, an acceptance ledger, a resolutions pass, a conformance check and a retro in every run, each judgement in a fresh read-only agent. Fixes or justifies everything they find, then commits, pushes and routes the lessons. Use when a change is done and the user says "sign off", "ready to commit", "ready to push", "wrap up this feature", "run the gates", or before opening a PR.
+description: The sign-off a functionally complete change passes before it is committed and pushed. Runs the gates the project config selects (simplify, mutation, code-review, design-review, security, check-adrs, language, verify, with a break-it tester after the walk-through) in core's fixed order, with a test weakening check, an adversary, an acceptance ledger, a resolutions pass and a conformance check in every run, and a retro once per skrymer-ai release, each judgement in a fresh read-only agent. Fixes or justifies everything they find, then commits, pushes and routes the lessons. Use when a change is done and the user says "sign off", "ready to commit", "ready to push", "wrap up this feature", "run the gates", or before opening a PR.
 ---
 
 # Feature sign-off
@@ -22,6 +22,9 @@ check, the adversary, the acceptance ledger, the resolutions pass and the confor
 auditor and the retro run in the first full sign-off after a project takes a new skrymer-ai release,
 and when the user asks (`sign-off.mjs --audit`); the plan says whether they are due. A gate not selected is reported as not selected, never as
 passed.
+
+**The plan sizes the change.** When it says `size: small`, follow
+[references/small-change.md](references/small-change.md) for what runs.
 
 **Every judgement runs in a fresh, read-only agent**, spawned by its core definition
 (`subagent_type: core:<name>`) with a brief that holds only that run's slots. Never judge through
@@ -48,7 +51,7 @@ and how to record a sign-off that was given up.
 ## Before any agent
 
 0. **Preflight.** First of all, before the plan, run
-   `node <scripts>/preflight.mjs --sign-off`, adding the change's issue, if it has one, and `--base <ref>` when the user named a base. An issue filed as
+   `node <scripts>/preflight.mjs --sign-off`, adding each issue the change delivers, and `--base <ref>` when the user named a base. An issue filed as
    a file in the repo is `--issue <path>`, also when it has a number; one on the tracker's site is
    `--issue <n>`. It checks what the gates the plan selects need
    on this machine and in this repo, and installs nothing (ADR 0042). A **STOP** ends the sign-off
@@ -72,7 +75,7 @@ and how to record a sign-off that was given up.
    count it returned (0 included: the lint fails a judge that has no row), or `survivors <path>` for a mutant triager, and one for the test weakening
    check, its saved output in the transcript column and `weakened <path>`, its findings file. A gate's re-run after fixes is
    always rendered with the next `--label`, so its brief and its row read `<gate>-N` and the
-   retro can count rounds; relaunching a rejected agent reuses its brief. A judge gets two rounds, a
+   retro can count rounds; a rejected agent is rendered again under the label it had, which is no new round. A judge gets two rounds, a
    round being a commit it is briefed on. Under `## Resolutions`,
    `| id | agent | finding | remedy | resolution | class | step |`: one row per finding and
    remedy, a finding split into several remedies sharing its id up to a dot (`CR-2.a`, `CR-2.b`).
@@ -86,7 +89,8 @@ and how to record a sign-off that was given up.
 
 ## The gates, in core's order
 
-Run only the selected ones, in this order. Act on what each surfaces before starting the next.
+Run only the selected ones, in this order. Act on what each surfaces before starting the next, except inside
+gate 2's batch, where nothing is acted on until every judge and the walk are done.
 
 1. **simplify: clean it up.** Run `/simplify` on the change. It edits the tree, so it runs before
    anything judges the code. Read each of its fixes against the issue's criteria first. Sweep the
@@ -98,7 +102,7 @@ Run only the selected ones, in this order. Act on what each surfaces before star
 **Then, in every sign-off, whatever is selected: invoke `core:sign-off-judging`** with the Skill
 tool and follow it whole. It holds the test weakening check, gate 2's batch (the
 adversary and the acceptance ledger launch even with none of its reviewers selected), the
-ledger's proof, the fixes and the second round, and gate 4. Launch no judge before it is loaded.
+ledger's proof, the fixes and the second round, and gate 5. Launch no judge before it is loaded.
 
 2. **code-review, design-review, security, check-adrs, language and verify, in one batch on one
    commit**, as `core:sign-off-judging` says.
@@ -109,10 +113,7 @@ ledger's proof, the fixes and the second round, and gate 4. Launch no judge befo
    fresh mutant triager (`core:mutant-triager`) for its verdict, judged against the issue's criteria.
    Commit the new tests after `sign-off.mjs check` passes.
 
-4. **The resolutions pass: does anything approve its own fix?** Always runs, as
-   `core:sign-off-judging` says.
-
-5. **verify: does the shipping code work?** Runs inside gate 2's batch, on the commit the judges have.
+4. **verify: does the shipping code work?** Runs inside gate 2's batch, on the commit the judges have.
    Run the verify skill of each stack the plan names
    (`/web-e2e:verify` walks a web app in a browser; `/desktop:verify` walks a desktop app in
    Electron, and replaces the browser walk of its SPA). When the walk-through's results are
@@ -134,6 +135,9 @@ ledger's proof, the fixes and the second round, and gate 4. Launch no judge befo
    it judges each carried reason, and names each input no walk reached. Drive what it lists as
    UNCOVERED or WEAK, and walk each carry it refuses. A FAIL is fixed and walked again. The
    resolutions pass runs after this, so these fixes are in its pack too.
+
+5. **The resolutions pass: does anything approve its own fix?** Always runs, as
+   `core:sign-off-judging` says.
 
 ## Keeping the judging independent
 

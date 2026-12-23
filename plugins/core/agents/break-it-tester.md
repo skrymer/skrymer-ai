@@ -54,7 +54,8 @@ any. A charter that restates an acceptance criterion is wasted, since the walk-t
    `<verify> result record EX-<issue>.<n> <target> pass|fail|blocked --screenshot <file> --note "<what you tried, with the values, and what happened>"`.
    A `fail` is anything a user would call broken. A charter you could not drive is `blocked`,
    with what stopped you, never skipped.
-5. Run `<verify> result check <issue> --explore` and fix anything it says is missing.
+5. Run `<verify> result charters <issue>` and drive any it lists as MISSING. It shows no result, of a
+   criterion or an earlier charter, and neither do you look one up: you judge without them.
 
 **A charter with no driven value is not a charter.** Every note names the exact values, steps
 and timings you drove: "clicked Place order twice within 100 ms", "opened /orders/41 signed in

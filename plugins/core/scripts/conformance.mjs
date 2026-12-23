@@ -103,7 +103,7 @@ export const SKILL_STEP = { simplify: 'simplify', 'mutation-test': 'mutation', v
 const FIXED = ['sign-off-judging', 'test-weakening', 'adversary', 'acceptance-ledger', 'resolutions', 'sign-off-close']
 
 /** The outcomes of a finding that changed code. */
-const FIXES = ['fixed', 'refactored', 'restored']
+const FIXES = ['fixed', 'refactored', 'restored', 'decided']
 
 /** Steps that run after this check, so one not yet run is pending. */
 const AFTER = ['conformance', 'retro']
@@ -190,7 +190,7 @@ function orderAndPresence({ events, start, gates, audit, small, agents, conducto
     }
   }
   deviations.sort((a, b) => present.findIndex(({ evidence }) => evidence === a.evidence[0]) - present.findIndex(({ evidence }) => evidence === b.evidence[0]))
-  // A small change gets no adversary, and the resolutions pass only once something was fixed (ADR 0060).
+  // A small change gets no adversary, and the resolutions pass only once something was fixed or decided (ADR 0060).
   const fixed = events.some(({ type, at, rows }) => type === 'findings' && Date.parse(at) >= start && rows?.some(({ outcome }) => FIXES.includes(outcome)))
   const skipped = small ? ['adversary', ...(fixed ? [] : ['resolutions'])] : []
   const expected = [...new Set(['preflight', 'plan', ...(gates ?? []), ...FIXED.filter((step) => !skipped.includes(step)), ...(audit ? AFTER : [])])]
@@ -208,7 +208,7 @@ function orderAndPresence({ events, start, gates, audit, small, agents, conducto
       `order and presence: ${present.map(({ step }) => step).join(', ') || 'no step ran'}${deviations.some(({ rule }) => rule === 'order') ? '' : ", in core's order"}\n` +
       (pending.length ? `  pending: ${pending.join(', ')}, which ${pending.length === 1 ? 'runs' : 'run'} after this check\n` : '') +
       (notDue.length ? `  not due: ${notDue.join(', ')}, which run in the first sign-off after a new skrymer-ai release, or when asked for\n` : '') +
-      (leftOut.length ? `  not due: ${leftOut.join(', ')}, since the change is small${leftOut.includes('resolutions') ? ' and nothing was fixed' : ''}\n` : '') +
+      (leftOut.length ? `  not due: ${leftOut.join(', ')}, since the change is small${leftOut.includes('resolutions') ? ' and nothing was fixed or decided' : ''}\n` : '') +
       (unknown.length ? `  not checked: ${unknown.join(', ')}, which this check knows no step for\n` : ''),
     deviations,
     ran: new Set(first.keys()),

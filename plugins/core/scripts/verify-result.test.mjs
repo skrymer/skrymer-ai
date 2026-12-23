@@ -295,6 +295,56 @@ test('check calls each row walked before a code change stale, naming the commit 
   assert.ok(rows(dir).includes(`AC-8.2\tphone\tpass\tAC-8.2-phone.png\t[carried from ${walked}: the page change only renames a constant]\n`), rows(dir))
 })
 
+test('a result carried twice still names the commit it was walked at, and one whose commit is gone is walked again', () => {
+  // Given a walked AC, carried over one change, and a second change
+  const dir = project()
+  result(dir, 'head', '8')
+  recordAll(dir)
+  const walked = git(dir, 'rev-parse', '--short=7', 'HEAD')
+  for (const [page, why] of [[4, 'first'], [5, 'second']]) {
+    changePage(dir, `export const page = ${page}\n`)
+    result(dir, 'head', '8')
+    assert.equal(result(dir, 'carry', 'AC-8.2', '--note', why).status, 0)
+  }
+
+  // When its row is read, and another row names a commit git no longer has
+  const kept = rows(dir)
+  writeFileSync(verifyDir(dir, 'results.tsv'), readFileSync(verifyDir(dir, 'results.tsv'), 'utf8').replaceAll(git(dir, 'rev-parse', 'HEAD~2'), 'f'.repeat(40)))
+  const { status, out } = result(dir, 'check', '8')
+
+  // Then the note goes back to the walk, and the check says to walk the other again
+  assert.ok(kept.includes(`[carried from ${walked}: first; then second]`), kept)
+  assert.equal(status, 1)
+  assert.match(out, /^AC-8\.1 {2}desktop STALE \(pass at fffffff, a commit that is gone, so walk it again\)/m)
+})
+
+test('the charters are listed for the tester without any result, and fail while one has no row', () => {
+  // Given two charters, one driven, on an issue whose ACs were walked
+  const dir = project()
+  result(dir, 'head', '8')
+  const none = result(dir, 'charters', '8')
+  recordAll(dir)
+  for (const area of ['orders', 'totals']) result(dir, 'charter', '8', `explore ${area} with a double click to discover duplicates`)
+  result(dir, 'record', 'EX-8.1', 'desktop', 'fail', '--screenshot', 'shot.png', '--note', 'two orders')
+  const some = result(dir, 'charters', '8')
+  result(dir, 'record', 'EX-8.2', 'desktop', 'pass', '--screenshot', 'shot.png', '--note', 'one total')
+
+  // When they are listed, and again after the code changed
+  const all = result(dir, 'charters', '8')
+  changePage(dir, 'export const page = 4\n')
+  result(dir, 'head', '8')
+  const later = result(dir, 'charters', '8')
+  const stale = result(dir, 'check', '8', '--explore')
+
+  // Then each line says only whether it was driven, and check alone calls a driven one stale
+  assert.deepEqual([none.status, some.status, all.status, later.status], [1, 1, 0, 0])
+  assert.equal(some.out, 'EX-8.1  explore orders with a double click to discover duplicates: driven\nEX-8.2  explore totals with a double click to discover duplicates: MISSING\nINCOMPLETE: 1 of 2 charters lacks a result.\n')
+  assert.doesNotMatch(later.out, /fail|two orders|AC-|STALE/)
+  assert.match(later.out, /driven on earlier code/)
+  assert.equal(stale.status, 1)
+  assert.match(stale.out, /^STALE: 2 of 2 charters were driven on code that changed since/m)
+})
+
 test('a commit of docs alone leaves every row standing', () => {
   // Given every AC walked, and a doc committed since
   const dir = project()
@@ -321,6 +371,7 @@ test('carry keeps only a stale pass or a not-visible AC, with its reason', () =>
   result(dir, 'record', 'AC-8.1', 'desktop', 'pass', '--screenshot', 'shot.png')
   result(dir, 'record', 'AC-8.2', 'desktop', 'pass', '--screenshot', 'shot.png')
   result(dir, 'record', 'AC-8.2', 'phone', 'fail', '--screenshot', 'shot.png', '--note', 'overflows')
+  result(dir, 'record', 'AC-8.3', 'phone', 'blocked', '--note', 'no seed')
   const fresh = result(dir, 'carry', 'AC-8.1', '--note', 'why')
   changePage(dir, 'export const page = 4\n')
   const unstamped = result(dir, 'carry', 'AC-8.1', '--note', 'why')
@@ -330,6 +381,7 @@ test('carry keeps only a stale pass or a not-visible AC, with its reason', () =>
   const refused = [['AC-8.2', '--note', 'why'], ['AC-8.1'], ['AC-8.1', '--note', 'two\nlines'], ['8.1', '--note', 'why']].map((args) => result(dir, 'carry', ...args))
 
   // Then each refusal says why, and no row changed
+  assert.match(result(dir, 'carry', 'AC-8.3', '--note', 'why').out, /AC-8\.3 is recorded as blocked at phone\. Only a pass is carried/)
   assert.match(fresh.out, /STOP: AC-8\.1 has no stale row to carry\./)
   assert.match(unstamped.out, /the code changed since head was stamped/)
   assert.match(refused[0].out, /STOP: AC-8\.2 is recorded as fail at phone\. Only a pass is carried: walk it again\./)

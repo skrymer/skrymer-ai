@@ -3,8 +3,9 @@ import assert from 'node:assert/strict'
 import { appendFileSync, existsSync, readFileSync, writeFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
-import { decisionProblems, publishedAt, readDecisions, standingAnswers } from './decisions.mjs'
-import { gitProject, runScript } from './git-fixture.mjs'
+import { appliedAnswers, decisionProblems, decisionsFile, publishedAt, readDecisions, standingAnswers } from './decisions.mjs'
+import { logEvent } from './events.mjs'
+import { git, gitProject, runScript, writeFiles } from './git-fixture.mjs'
 import { tempDir } from './temp-dir.mjs'
 
 const SCRIPT = join(dirname(fileURLToPath(import.meta.url)), 'decisions.mjs')
@@ -16,21 +17,28 @@ function entry(id, fields = {}) {
   return `## ${id}: May a quantity be negative?\n\n${lines.join('\n')}\n\n`
 }
 
-const problemsOf = (...entries) => {
+const fileOf = (text) => {
   const file = join(tempDir('decisions-'), 'decisions.md')
-  writeFileSync(file, `# Decisions\n\n${entries.join('')}`)
-  return decisionProblems(readDecisions(file))
+  writeFileSync(file, text)
+  return file
 }
+const problemsOf = (...entries) => decisionProblems(readDecisions(fileOf(`# Decisions\n\n${entries.join('')}`)))
 
-/** A project on a [kind] tracker holding `pack/decisions.md` with [entries], and a gh that logs what it was sent and answers as [gh] says. */
+/** A project on a [kind] tracker on a branch of issue 12 whose decisions file holds [entries], and a gh that logs what it was sent and answers as [gh] says. */
 function project(entries, { kind = 'github', gh = `process.stdout.write('https://github.com/acme/shop/issues/50\\n')` } = {}) {
-  const dir = gitProject({ '.claude/skrymer-ai.config.mjs': `export default { tracker: { kind: '${kind}' } }\n`, 'pack/decisions.md': `# Ours\n\n${entries.join('')}` })
+  const dir = gitProject({ '.claude/skrymer-ai.config.mjs': `export default { tracker: { kind: '${kind}' } }\n` })
+  git(dir, 'switch', '-qc', '12-cart-limits')
+  const file = join(dir, '.git/skrymer-ai/decisions/12.md')
+  writeFiles(dir, { '.git/skrymer-ai/decisions/12.md': `# Ours\n\n${entries.join('')}` })
   const stub = join(tempDir('decisions-gh-'), 'gh.mjs')
   writeFileSync(stub, `import { appendFileSync, readFileSync } from 'node:fs'\nappendFileSync(${JSON.stringify(`${stub}.log`)}, JSON.stringify({ args: process.argv.slice(2), body: readFileSync(0, 'utf8') }) + '\\n')\n${gh}\n`)
-  const publish = (...args) => runScript(SCRIPT, dir, ['publish', 'pack/decisions.md', '--title', 'Cart limits', ...args], { SKRYMER_AI_GH: `node ${stub}` })
+  const publish = (...args) => runScript(SCRIPT, dir, ['publish', '--title', 'Cart limits', ...args], { SKRYMER_AI_GH: `node ${stub}` })
   const calls = () => (existsSync(`${stub}.log`) ? readFileSync(`${stub}.log`, 'utf8').trim().split('\n').map((line) => JSON.parse(line)) : [])
-  return { dir, file: join(dir, 'pack/decisions.md'), publish, calls }
+  return { dir, file, publish, calls }
 }
+
+/** A gh whose `issue view` shows an issue of this [title] and [body], and whose other commands print a link. */
+const VIEWED = (title, body) => `process.stdout.write(process.argv[3] === 'view' ? ${JSON.stringify(JSON.stringify({ title, body, createdAt: '2026-01-01T00:00:00Z' }))} : 'https://github.com/acme/shop/issues/50\\n')`
 
 test('a decision with every field is whole, and each missing one is named', () => {
   // Given a whole entry, one lacking two fields, and one with an empty field
@@ -53,18 +61,18 @@ test('each decision has its own id and its own commit', () => {
 })
 
 test('publishing creates one issue, then updates it, and says how many decisions wait', () => {
-  // Given two decisions, one of them already answered
-  const { file, publish, calls } = project([entry('D-1'), entry('D-2', { 'Your answer': '"fine"' })])
+  // Given two decisions
+  const { file, publish, calls } = project([entry('D-1'), entry('D-2')])
 
-  // When they are published, changed and published again
+  // When they are published, one is answered and another added, and they are published again
   const first = publish()
   const published = publishedAt(file)
-  appendFileSync(file, entry('D-3'))
+  writeFileSync(file, `${readFileSync(file, 'utf8').trimEnd()}\n- **Your answer:** "fine"\n\n${entry('D-3')}`)
   const stale = publishedAt(file)
   const second = publish()
 
   // Then the issue is made once and edited once, whole, and a change unpublished is told from one published
-  assert.deepEqual([first.status, first.stdout], [0, "1 of 2 decisions waits for the user's review: https://github.com/acme/shop/issues/50\n"])
+  assert.deepEqual([first.status, first.stdout], [0, "2 of 2 decisions wait for the user's review: https://github.com/acme/shop/issues/50\n"])
   assert.deepEqual([second.status, second.stdout], [0, "2 of 3 decisions wait for the user's review: https://github.com/acme/shop/issues/50\n"])
   assert.deepEqual([published, stale, publishedAt(file)], ['https://github.com/acme/shop/issues/50', null, 'https://github.com/acme/shop/issues/50'])
   const [created, edited] = calls()
@@ -94,9 +102,11 @@ test('nothing is published that the user could not review, or that gh refused', 
   // Given an entry with no undo, a file with no entry, and a gh that fails or prints no link
   const cases = [
     [project([entry('D-1', { Undo: null })]), /^STOP: the decisions can't be reviewed as they stand:\n- D-1: the decision has no Undo/],
-    [project([]), /^STOP: pack\/decisions\.md holds no decision/],
+    [project([]), /^STOP: \S+12\.md holds no decision/],
     [project([entry('D-1')], { gh: `process.stderr.write('not signed in'); process.exitCode = 4` }), /^STOP: gh couldn't create the decisions issue: not signed in/],
     [project([entry('D-1')], { gh: '' }), /^STOP: gh created the decisions issue and printed no link/],
+    [project([entry('D-1')], { gh: `process.stdout.write('done!')` }), /^STOP: gh created the decisions issue and printed no link.* --to <its link>/],
+    [project([entry('D-1', { 'Your answer': '"fine"' })]), /D-1: holds an answer of the user's, and was never published for them to see/],
   ]
   for (const [{ file, publish }, message] of cases) {
     // When each is published
@@ -110,10 +120,186 @@ test('nothing is published that the user could not review, or that gh refused', 
 })
 
 test('a standing answer is a dated line in the user’s words', () => {
-  // Given a list with two answers, one undated line and a heading
-  const text = '# Standing answers\n\n- 2026-12-23: "always fix a regression"\n- "log a cosmetic finding"\n- 2026-12-24: "keep the API stable"  \n'
+  // Given a list with three answers, one in curly quotes, an undated line and a heading
+  const text = '# Standing answers\n\n- 2026-12-23: "always fix a regression"\n- "log a cosmetic finding"\n- 2026-12-24: "keep the API stable"  \n* 2026-12-25: “don’t rename a field”.\n'
 
   // When it is read
   // Then only the dated ones count
-  assert.deepEqual(standingAnswers(text), ['always fix a regression', 'keep the API stable'])
+  assert.deepEqual(standingAnswers(text), ['always fix a regression', 'keep the API stable', "don't rename a field"])
+})
+
+test('each feature has its own file and issue, which a later session, worktree or branch of it goes on with', () => {
+  // Given a published decision of issue 12, a second branch of it in a worktree, and a branch of issue 31 and one of none
+  const { dir, publish, calls } = project([entry('D-1')])
+  assert.equal(publish().status, 0)
+  const second = join(tempDir('worktree-'), 'w')
+  git(dir, 'worktree', 'add', '-qb', '12-part-two', second)
+
+  // When each one's file is asked for, and issue 31's decisions are published
+  const paths = [decisionsFile(second)]
+  for (const branch of ['31-rounding', 'tidy/names']) {
+    git(dir, 'switch', '-qc', branch)
+    paths.push(decisionsFile(dir))
+  }
+  git(dir, 'switch', '-q', '31-rounding')
+  const at = runScript(SCRIPT, dir, ['path']).stdout.trim()
+  writeFileSync(at, entry('D-1'))
+  publish()
+
+  // Then issue 12's is one file, and the other's a new issue
+  assert.deepEqual(paths.map((path) => path.split('/.git/')[1]), ['12', '31', 'tidy-names'].map((name) => `skrymer-ai/decisions/${name}.md`))
+  assert.equal(at, paths[1])
+  assert.deepEqual(calls().map(({ args }) => args[1]), ['create', 'create'])
+})
+
+test('a clone that lost the record goes on with the issue it is given, and an unreadable record is none', () => {
+  // Given decisions whose record is broken, one of them answered, and the issue that holds it
+  const { dir, file, publish, calls } = project([entry('D-1', { 'Your answer': '"fine"' })], { gh: VIEWED('Decisions to review: Cart limits', entry('D-1')) })
+  writeFiles(dir, { '.git/skrymer-ai/decisions/12.published.json': '{' })
+
+  // When they are published to something that is no link, and to an issue
+  const [wrong, right] = [publish('--to', 'docs/12.md'), publish('--to', 'https://github.com/acme/shop/issues/9')]
+
+  // Then only the link is used, for good
+  assert.match(wrong.stdout, /^STOP: on GitHub the decisions are an issue: --to is the link/)
+  assert.equal(right.status, 0, right.stdout)
+  assert.deepEqual(calls().map(({ args }) => args.slice(1, 3)), ['view', 'edit'].map((verb) => [verb, 'https://github.com/acme/shop/issues/9']))
+  assert.equal(publishedAt(file), 'https://github.com/acme/shop/issues/9')
+})
+
+test('on GitHub only a decisions issue is ever edited', () => {
+  // Given the feature's own issue
+  const { publish, calls } = project([entry('D-1')], { gh: VIEWED('Cart limits', '- [ ] An empty cart') })
+
+  // When the decisions are published to it
+  const { status, stdout } = publish('--to', 'https://github.com/acme/shop/issues/12')
+
+  // Then it stops, and nothing was sent but the look at it
+  assert.equal(status, 1)
+  assert.match(stdout, /^STOP: https:\/\/github\.com\/acme\/shop\/issues\/12 is "Cart limits", not a decisions issue/)
+  assert.deepEqual(calls().map(({ args }) => args[1]), ['view'])
+})
+
+test('an answer counts only once the sign-off that asked is over, and holds what it was given to', () => {
+  // Given a decision published in a running sign-off
+  const { dir, file, publish } = project([entry('D-1')])
+  const log = (type) => logEvent(type, { ends: true }, { by: 'test', cwd: dir, session: 's' })
+  const answered = (decided = 'refuse it') => writeFileSync(file, `# Ours\n\n${entry('D-1', { Decided: decided, 'Your answer': '"fine"' })}`)
+  log('sign-off-plan')
+  publish()
+
+  // When it is answered while that runs, once it is over, and then changed under the answer, in the next sign-off
+  answered()
+  const during = publish()
+  log('sign-off-done')
+  const after = publish()
+  log('sign-off-plan')
+  const next = publish()
+  answered('accept it')
+  const changed = publish()
+
+  // Then only the answer to what they saw, after it, is taken
+  assert.match(during.stdout, /D-1: holds an answer of the user's, and the sign-off that decided it still runs/)
+  assert.match(after.stdout, /^0 of 1 decision wait/)
+  assert.equal(next.status, 0, next.stdout)
+  assert.match(changed.stdout, /D-1: what was decided changed under the user's answer, "\\?"fine\\?"", which was to "refuse it"/)
+})
+
+test('a published decision can’t be dropped, and one with a mistyped heading isn’t folded into another', () => {
+  // Given two published decisions
+  const { file, publish } = project([entry('D-1'), entry('D-2')])
+  publish()
+
+  // When one is taken out, and when its heading changes
+  writeFileSync(file, `# Ours\n\n${entry('D-1')}`)
+  const dropped = publish()
+  writeFileSync(file, `# Ours\n\n${entry('D-1')}${entry('D-2').replace('## D-2:', '### D-2:')}`)
+  const mistyped = publish()
+
+  // Then each is refused
+  assert.match(dropped.stdout, /- D-2: was published for the user's review, and its entry is gone/)
+  assert.match(mistyped.stdout, /- "### D-2: May a quantity be negative\?": an entry's heading reads "## D-<n>: <the question>"/)
+})
+
+test('a deleted issue is made again, and keeps what was answered', () => {
+  // Given a published and answered decision, whose issue is gone
+  const { file, publish, calls } = project([entry('D-1')], { gh: `if (process.argv[3] === 'edit') { process.stderr.write('not found'); process.exit(1) }\nprocess.stdout.write('https://github.com/acme/shop/issues/50\\n')` })
+  publish()
+  writeFileSync(file, `# Ours\n\n${entry('D-1', { 'Your answer': '"fine"' })}`)
+
+  // When it is published again, as told
+  const [failed, made] = [publish(), publish('--recreate')]
+
+  // Then a new issue holds it, answer included
+  assert.match(failed.stdout, /If \S+ is gone, publish again with --recreate/)
+  assert.match(made.stdout, /^0 of 1 decision wait/)
+  assert.deepEqual(calls().map(({ args }) => args[1]), ['create', 'edit', 'create'])
+})
+
+test('decisions go to no tracker while the config can’t say which', () => {
+  // Given a local tracker beside an error, and a misspelt kind
+  for (const config of [`{ tracker: { kind: 'local' }, stacks: { gone: {} } }`, `{ tracker: { kind: 'locl' } }`]) {
+    const { dir, publish, calls } = project([entry('D-1')])
+    writeFiles(dir, { '.claude/skrymer-ai.config.mjs': `export default ${config}\n` })
+
+    // When they are published
+    const { status, stdout } = publish()
+
+    // Then it stops, and gh is sent nothing
+    assert.equal(status, 1)
+    assert.match(stdout, /^STOP: the project config has errors, so the tracker isn't known:\n- /)
+    assert.deepEqual(calls(), [])
+  }
+})
+
+test('an example ahead of the entries stays out of the issue', () => {
+  // Given a file that shows the form in a code block first
+  const { publish, calls } = project([`\`\`\`\n${entry('D-9')}\`\`\`\n\n`, entry('D-1')])
+
+  // When it is published
+  publish()
+
+  // Then the issue starts at the first entry
+  assert.doesNotMatch(calls()[0].body, /D-9|\`\`\`/)
+  assert.match(calls()[0].body, /## D-1/)
+})
+
+test('publishing to a local tracker never overwrites another file', () => {
+  // Given the feature's own issue at the path named
+  const { dir, publish } = project([entry('D-1')], { kind: 'local' })
+  writeFiles(dir, { 'docs/issues/12.md': '# Cart limits\n' })
+
+  // When the decisions are published there
+  const { status, stdout } = publish('--to', 'docs/issues/12.md')
+
+  // Then it stops, and the issue is as it was
+  assert.equal(status, 1)
+  assert.match(stdout, /^STOP: docs\/issues\/12\.md holds something else/)
+  assert.equal(readFileSync(join(dir, 'docs/issues/12.md'), 'utf8'), '# Cart limits\n')
+})
+
+test('entries are read whatever their line endings, bullets and bold, and an example in a code block is none', () => {
+  // Given an entry in another typography, after an example
+  const text = `\`\`\`\n${entry('D-9')}\`\`\`\n${entry('D-1')}`.replaceAll('- **', '* **').replaceAll(':** ', '**: ').replaceAll('\n', '\r\n')
+
+  // When it is read
+  const entries = readDecisions(fileOf(text))
+
+  // Then it alone is there, whole
+  assert.deepEqual(entries.map(({ id }) => id), ['D-1'])
+  assert.deepEqual(decisionProblems(entries), [])
+})
+
+test('what standing answers settled is published apart, and is no decision to review', () => {
+  // Given only findings a standing answer settled, with a line of another section after them
+  const { file, publish, calls } = project(['## Settled by your standing answers\n\n- CR-2: “keep the API stable” — left it\n\n## Notes\n\n- CR-3: "x" — y\n'])
+
+  // When they are read and published
+  const applied = appliedAnswers(file)
+  const { stdout } = publish()
+
+  // Then each has its row and answer, and nothing waits
+  assert.deepEqual(applied, [{ id: 'CR-2', answer: 'keep the API stable' }])
+  assert.match(stdout, /^0 of 0 decisions wait for/)
+  assert.match(calls()[0].body, /## Settled by your standing answers\n\n- CR-2/)
 })

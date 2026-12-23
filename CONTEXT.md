@@ -17,7 +17,7 @@ A `core` hook whose logic is generic and whose data (paths, patterns, rules) com
 Project-specific content (a project's name, domain, paths or rationale) inside skrymer-ai. Caught by the leak check in CI.
 
 **Sign-off**:
-The ordered pass a functionally complete change goes through before it is committed and pushed. Core fixes the order of the gates. A project selects which **gates** run but cannot reorder them, and cannot turn off the parts that keep a run honest: the test weakening check, the adversary, the acceptance ledger, the resolutions pass, the conformance check and the retro.
+The ordered pass a functionally complete change goes through before it is committed and pushed. Core fixes the order of the gates. A project selects which **gates** run but cannot reorder them, and cannot turn off the parts that keep a run honest: the test weakening check, the adversary, the acceptance ledger, the resolutions pass and the conformance check.
 _Avoid_: calling a single gate "the sign-off"; a project config that orders the gates.
 
 **Epic**:
@@ -32,7 +32,7 @@ What a mutation sweep leaves for triage: of the mutants no test detected, one fo
 _Avoid_: copying survivors into a log by hand; a score in place of a verdict per line.
 
 **Verify results file**:
-What a verify walk-through (`/web-e2e:verify`) leaves for the AC coverage report: one row per acceptance criterion and target (a viewport on the web), `AC-<issue>.<n><TAB>target<TAB>status<TAB>screenshot<TAB>note`, with no header. The status is `pass`, `fail`, `blocked` or `not-visible`, and every status except `pass` carries a note. An exploration adds a row per **charter** and target, keyed `EX-<issue>.<n>`, never `not-visible` and always with a note. It lives in the repo's git dir under `skrymer-ai/verify/<issue>/`, beside the screenshots, the registered charters and the `head` the walk-through ran on.
+What a verify walk-through (`/web-e2e:verify`) leaves for the AC coverage report: one row per acceptance criterion and target (a viewport on the web), `AC-<issue>.<n><TAB>target<TAB>status<TAB>screenshot<TAB>note<TAB>commit`, with no header. The commit is the one the result stands for: once code changed since, the row is stale until it is walked again, or carried with a note that says why no change reaches it. The status is `pass`, `fail`, `blocked` or `not-visible`, and every status except `pass` carries a note. An exploration adds a row per **charter** and target, keyed `EX-<issue>.<n>`, never `not-visible` and always with a note. It lives in the repo's git dir under `skrymer-ai/verify/<issue>/`, beside the screenshots, the registered charters and the `head` the walk-through ran on.
 _Avoid_: a prose verdict as the record; an AC with no row.
 
 **Charter**:
@@ -90,6 +90,14 @@ _Avoid_: "redundant", "flaky" or "covered elsewhere" as a justification; calling
 **Finding class**:
 What a sign-off finding's fix changes, one word from a fixed list (`missing-behaviour`, `logic`, `edge-case`, `interface`, `concurrency`, `security`, `test-gap`, `test-weakened`, `design`, `naming-docs`, `build-config`), after Orthogonal Defect Classification's defect types. Each pack row carries one, with its **catching step**: the earliest step of the build that could have caught the finding (`own-review`, `lint`, `skill-rule`, `test`, `tdd-red`, or `judge-only`). The conductor picks both as it rows the finding, and the pack lint logs them, so rework is counted across issues (ADR 0051).
 _Avoid_: classing by the agent that found it or by severity; renaming a class, which breaks old counts.
+
+**Decisions issue**:
+A feature's one issue of the decisions its sign-offs took themselves, for the user to review when the feature is done: each with the finding, the option taken and why, the others, its commit and how to undo it. `decisions.mjs` publishes it from the feature's file in the repo's common git dir, and the PR links it.
+_Avoid_: calling a decision approved before the user has answered; a decision that changes a criterion, eases an existing test, or weakens security.
+
+**Standing answer**:
+A dated line of the user's own words in `docs/standing-answers.md` that settles a kind of finding for every feature. A sign-off cites one only as the default branch holds it.
+_Avoid_: an agent writing one the user didn't ask for; stretching one to a case its words don't cover.
 
 **Conformance deviation**:
 A step of a **workflow instance** that did not do what its own skill or agent text says: ran out of core's order or not at all, sent a judge a brief other than the one rendered for it, left a required artifact missing or invalid, wrote a gated file around the gates, or skipped a numbered step or a must of its text. `transcript.mjs conform` finds the mechanical ones, each with its evidence, and the conformance auditor judges the rest. Each is tagged *run-fault* (the run broke the rule: a lesson, with the project's home) or *rule-misfit* (the rule does not fit: an upstream workflow issue). It never blocks a push that passed its gates (ADR 0046).

@@ -2,7 +2,7 @@ import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
-import { dirname, join, posix } from 'node:path'
+import { dirname, join, matchesGlob, posix } from 'node:path'
 import { createServer } from 'node:net'
 import { spawnSync } from 'node:child_process'
 import { fileURLToPath } from 'node:url'
@@ -1462,4 +1462,20 @@ test('a prompt about a desktop e2e test or seeding one asks for desktop-e2e, and
   assert.ok(!asks('desktop:desktop-e2e', 'Make the e2e tests pass on other Windows machines'))
   assert.ok(!asks('desktop:desktop-e2e', 'Fix e2e on its Windows build'))
   assert.ok(!asks('desktop:desktop-e2e', 'e2e on all Windows runners'))
+})
+
+test('what sends a small change of the shell through the full sign-off is in the starter, and plain shell code is not', () => {
+  // Given the starter's files
+  const files = Object.keys(shellFiles(desktop()))
+
+  // When the risky globs and lines are held against them
+  const { files: globs, lines } = imported.risky
+  const unmatched = globs.flatMap((glob) => glob.replace(/\{([^}]*)\}.*/, '').length === glob.length ? [glob] : /\{([^}]*)\}/.exec(glob)[1].split(',').map((name) => glob.replace(/\{[^}]*\}/, name))).filter((glob) => !files.some((file) => matchesGlob(file, glob)))
+
+  // Then each names a file there is, and a setting of the window's is risky where a menu label isn't
+  assert.deepEqual(unmatched, [])
+  assert.match('    webPreferences: { sandbox: true },', lines)
+  assert.match("  ipcMain.handle('save', save)", lines)
+  assert.doesNotMatch("    label: 'Open the log',", lines)
+  assert.ok(!globs.some((glob) => matchesGlob('src/main/menu.ts', glob)))
 })

@@ -1038,7 +1038,7 @@ test('a signOff field core does not know is an error listing the fields', async 
   const result = await loadConfig(project, PLUGIN_ROOT)
 
   // Then the error names the field and the ones there are
-  assert.deepEqual(result, { errors: ['signOff: there is no field "order". Fields: gates, docs, diagrams.'] })
+  assert.deepEqual(result, { errors: ['signOff: there is no field "order". Fields: gates, docs, diagrams, risky.'] })
 })
 
 test('the sign-off docs a config lists are kept for the doc-drift greps, and default to none', async () => {
@@ -1050,8 +1050,8 @@ test('the sign-off docs a config lists are kept for the doc-drift greps, and def
   const [a, b] = await Promise.all([loadConfig(listed, PLUGIN_ROOT), loadConfig(unlisted, PLUGIN_ROOT)])
 
   // Then the listed docs are kept, the unlisted are empty, and docs alone leave every available gate selected
-  assert.deepEqual(a.config.signOff, { gates: ['simplify', 'code-review', 'design-review', 'check-adrs'], docs: ['docs/**/*.md', 'DESIGN.md'], diagrams: [] })
-  assert.deepEqual(b.config.signOff, { gates: ['simplify'], docs: [], diagrams: [] })
+  assert.deepEqual(a.config.signOff, { gates: ['simplify', 'code-review', 'design-review', 'check-adrs'], docs: ['docs/**/*.md', 'DESIGN.md'], diagrams: [], risky: [] })
+  assert.deepEqual(b.config.signOff, { gates: ['simplify'], docs: [], diagrams: [], risky: [] })
 })
 
 test('each stack root gets its pack’s check commands, unless the stack names its own', async () => {

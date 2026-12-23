@@ -45,9 +45,10 @@ import { FIXED_WITH_ENGINE, GATES, ignores, loadConfig } from './config.mjs'
 import { branchProblems } from './branch-check.mjs'
 import { defaultBranch, NoBaseline } from './branch.mjs'
 import { logEvent } from './events.mjs'
+import { issueAt } from './session-ledger.mjs'
 import { sh } from './shell-quote.mjs'
 import { SMALL_GATES, SMALL_SKIPS, sizeOf } from './change-size.mjs'
-import { auditedAt, codeNow, DOC, endPlan, endRounds, lastPlan, saveCheck, savePlan } from './sign-off-state.mjs'
+import { auditedAt, codeNow, DOC, endSignOff, roundsOf, runningPlan, saveAudited, saveCheck, savePlan } from './sign-off-state.mjs'
 
 const SCRIPT = fileURLToPath(import.meta.url)
 const PLUGIN_ROOT = join(dirname(SCRIPT), '..')
@@ -76,16 +77,18 @@ function pause(why, projectDir) {
 
 /** Logs a [type] event with [fields], and says [recorded], or that nothing was. */
 function mark(type, fields, recorded, projectDir) {
-  const logged = logEvent(type, fields, { by: 'sign-off', cwd: projectDir })
-  process.stdout.write(`${logged ? recorded : "nothing was recorded: this checkout is on no branch that names an issue. If the sign-off ran on another branch, run this there."}\n`)
+  const at = issueAt(projectDir)
+  logEvent(type, fields, { by: 'sign-off', cwd: projectDir, at })
+  process.stdout.write(`${at ? recorded : "nothing was recorded: this checkout is on no branch that names an issue. If the sign-off ran on another branch, run this there."}\n`)
 }
 
 async function main(args, projectDir) {
   // Read before the options are, since why may start with a dash.
   if (args[0] === 'pause') return pause(args.slice(1).join(' ').trim(), projectDir)
   if (args[0] === 'done') {
-    endRounds(projectDir)
-    endPlan(projectDir)
+    const { 'conformance-auditor': audited, 'retro-miner': mined } = roundsOf(projectDir)
+    if (audited && mined) saveAudited(projectDir, RELEASE)
+    endSignOff(projectDir)
     return mark('sign-off-done', {}, 'the sign-off is recorded as over.', projectDir)
   }
   const { values, positionals: [command] } = parseArgs({ args, allowPositionals: true, options: { base: { type: 'string' }, audit: { type: 'boolean' }, full: { type: 'boolean' } } })
@@ -107,7 +110,9 @@ async function main(args, projectDir) {
     const gates = gatesOf(config, size)
     const audited = auditedAt(projectDir)
     // A plan run again in the sign-off that audits keeps it, though the retro has recorded the release by then. A small one is no sample of the workflow.
-    const audit = Boolean(values.audit) || (size === 'full' && audited !== RELEASE) || running(projectDir)?.audit === true
+    const audit = Boolean(values.audit) || (size === 'full' && audited !== RELEASE) || runningPlan(projectDir)?.audit === true
+    const briefed = Object.entries(roundsOf(projectDir)).map(([judge, rounds]) => `${judge} at ${rounds.map(({ commit }) => commit.slice(0, 7)).join(', ')}`)
+    if (briefed.length) process.stdout.write(`a sign-off of this branch is still open, with rounds used: ${briefed.join('; ')}. If this is a new one, end that first, or its judges start in their second round: node ${SCRIPT} done, then plan again.\n`)
     logEvent('sign-off-plan', { gates, size, audit, ends: true }, { by: 'sign-off', cwd: projectDir })
     savePlan(projectDir, { gates, size, diagrams: size === 'full' && config.signOff.diagrams.length > 0, audit })
     // A sign-off trusts no check from before it; with nothing to build, its plan stands for the pass.
@@ -119,12 +124,6 @@ async function main(args, projectDir) {
   throw new Stop(`unknown command "${command}". Usage: sign-off.mjs [check] [--base <ref>] [--full] [--audit], sign-off.mjs pause "<why>" or sign-off.mjs done`)
 }
 
-/** The plan of the branch's sign-off while it runs, or null. */
-function running(projectDir) {
-  const last = lastPlan(projectDir)
-  return last && !last.over ? last : null
-}
-
 /**
  * The change's size now, `{ size, lines, reasons }`. It is full when the user [asked] for that, and stays
  * full for the rest of a sign-off that was, so a fix that shrinks it drops no gate.
@@ -133,7 +132,7 @@ function sizeNow(projectDir, branch, config, asked) {
   const now = sizeOf(projectDir, branch, config)
   if (now.size === 'full') return now
   if (asked) return { ...now, size: 'full', reasons: ['the full sign-off was asked for'] }
-  return running(projectDir)?.size === 'full' ? { ...now, size: 'full', reasons: ['this sign-off was full before'] } : now
+  return runningPlan(projectDir)?.size === 'full' ? { ...now, size: 'full', reasons: ['this sign-off was full before'] } : now
 }
 
 /** The gates of a sign-off of [size]. */
@@ -141,7 +140,7 @@ const gatesOf = ({ signOff }, size) => (size === 'full' ? signOff.gates : signOf
 
 /** Makes a small sign-off whose change is no longer small full, and says which gates that adds. */
 function grown(projectDir, branch, config) {
-  const before = running(projectDir)
+  const before = runningPlan(projectDir)
   if (before?.size !== 'small') return
   const { size, reasons } = sizeNow(projectDir, branch, config)
   if (size === 'small') return
@@ -180,7 +179,7 @@ export function measure(projectDir, stacks, warn = (warning) => process.stdout.w
 function plan({ signOff, mutation, verify, check: stacks }, { base, changed, touches }, from, { audit, size, reasons, lines: changedLines, gates }) {
   const withBase = from === undefined ? '' : ` --base ${sh(from)}`
   const engines = { mutation, verify }
-  const lines = [`base ${base.slice(0, 7)}: ${changed.length} file${changed.length === 1 ? '' : 's'} changed on the branch`, size === 'full' ? `size: full, since ${reasons.join('; ')}` : `size: small (${changedLines} changed source line${changedLines === 1 ? '' : 's'} in one stack, nothing on the risk list); the user can ask for the full sign-off (--full)`, "gates, in core's order:"]
+  const lines = [`base ${base.slice(0, 7)}: ${changed.length} file${changed.length === 1 ? '' : 's'} changed on the branch`, size === 'full' ? `size: full, since ${reasons.join('; ')}` : `size: small (${changedLines} changed source line${changedLines === 1 ? '' : 's'} in one stack, nothing on the risk list); the user can ask for the full sign-off (--full)`, "gates, in core's order, those from code-review to verify side by side on one commit:"]
   gates.forEach((gate, i) => {
     // Each stack's verify is its pack's own skill, which drives that platform: a browser, or the Electron app.
     const over = engines[gate]?.map((stack) => (gate === 'verify' ? `${label(stack)} by /${stack.pack}:verify` : label(stack))).join(', ')
@@ -191,7 +190,7 @@ function plan({ signOff, mutation, verify, check: stacks }, { base, changed, tou
   if (unselected.length) lines.push(`  not selected: ${unselected.join(', ')}`)
   const skipped = size === 'small' ? [...signOff.gates.filter((gate) => !gates.includes(gate)), ...SMALL_SKIPS, ...(signOff.diagrams.length ? ['diagram auditor'] : [])] : []
   if (skipped.length) lines.push(`  not run, since the change is small: ${skipped.join(', ')}`)
-  lines.push(size === 'small' ? 'fixed core of a small sign-off: test weakening, acceptance ledger, conformance check, and the resolutions pass once anything was fixed' : `fixed core, in every sign-off: ${FIXED_CORE.join(', ')}`)
+  lines.push(size === 'small' ? 'fixed core of a small sign-off: test weakening, acceptance ledger, conformance check, and the resolutions pass once anything was fixed or decided' : `fixed core, in every sign-off: ${FIXED_CORE.join(', ')}`)
   lines.push(audit ? 'conformance auditor and retro: due, once the change is pushed' : `conformance auditor and retro: not due, ${size === 'small' ? 'as the change is small' : `this project was audited at skrymer-ai ${RELEASE}`} (--audit runs them anyway)`)
   lines.push(`test weakening, before the judging message: node ${join(dirname(SCRIPT), 'test-weakening.mjs')}${withBase}`)
   if (size === 'full') lines.push(signOff.diagrams.length ? `diagram auditor, in the judging message: ${signOff.diagrams.join(', ')}` : 'diagram auditor: off (signOff.diagrams names no doc)')

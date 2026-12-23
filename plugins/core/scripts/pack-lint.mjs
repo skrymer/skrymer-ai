@@ -40,9 +40,10 @@
  *
  * A decision the sign-off took itself (ADR 0060) ends its cell with the entry that logs it, ` — D-<n>`, or
  * with the standing answer that settled it, ` — standing "<the user's words>"`; what comes before is
- * a cell as above, or `DECIDED: <the option>` when nothing was fixed. The entry is in `decisions.md`
- * beside the pack, whole, with a commit this branch made (decisions.mjs), and a standing answer stands
- * in the default branch's list. With `--final` the file was published as it stands. `RULED: "<the
+ * a cell as above, or `DECIDED: <the option>` when nothing was fixed. The entry is in the feature's decisions
+ * file, whole, with a commit this branch made (decisions.mjs), and a standing answer stands
+ * in the default branch's list, which the branch itself leaves alone, and is listed in that file too. With
+ * `--final` the file was published as it stands. Outside a repo the file is `decisions.md` beside the pack. `RULED: "<the
  * user's words>" — <what was done>` is the user's alone, its quote found in the issue. The author never
  * eases its own tests: a weakened test takes neither ending, and no criterion marked `(decided by the
  * agent, D-<n>)` justifies it.
@@ -73,14 +74,14 @@ import { parseArgs } from 'node:util'
 import { fileURLToPath } from 'node:url'
 import { assertionEdits } from './assertion-edits.mjs'
 import { branchOf } from './branch.mjs'
-import { DECISIONS, decisionProblems, publishedAt, readDecisions, STANDING, standingAnswers } from './decisions.mjs'
+import { APPLIED, STANDING, appliedAnswers, decisionProblems, decisionsFile, misnamed, publishedAt, publishedState, readDecisions, runningSince, standingAnswers, straight } from './decisions.mjs'
 import { ledgerReport, mutationsOf, testRows } from './ledger-report.mjs'
 import { cells } from './markdown-table.mjs'
 import { CLASSES, STEPS } from './finding-classes.mjs'
 import { logEvent } from './events.mjs'
-import { lastCheck, lastPlan } from './sign-off-state.mjs'
+import { lastCheck, lastPlan, unauditedCarries } from './sign-off-state.mjs'
 import { issueAt } from './session-ledger.mjs'
-import { exploredCharters, staleKeys } from './verify-result.mjs'
+import { exploredCharters, staleKeys, walkedKeys } from './verify-result.mjs'
 
 export { cells }
 
@@ -101,7 +102,7 @@ const RULED = /^RULED: "([^"]+)" — \S/
 const LOGGED = / — (D-\d+)$/
 const STANDS = / — standing "([^"]+)"$/
 /** What marks a criterion in the issue as the agent's own, not the user's. */
-const AGENTS_OWN = /\(decided by the agent, D-\d+\)/i
+const AGENTS_OWN = /\bdecided by (?:the )?agent\b|\bagent(?:'s)? decision,? D-\d+|[([]D-\d+[)\]]/i
 const RERUN = /(?:^|\/)test-weakening-\d+\.log$/
 /** The source test-weakening.mjs's findings file is, its re-runs under their labels. */
 const WEAKENING = /^test-weakening(?:-\d+)?$/
@@ -123,11 +124,10 @@ function main(args, projectDir) {
   const [path] = positionals
   if (!path) throw new Stop('usage: pack-lint.mjs <pack.md> [--issue <file>] [--final] [--no-log]')
   if (values.issue && !existsSync(resolve(projectDir, values.issue))) throw new Stop(`no issue at ${values.issue}.`)
-  const flat = (text) => text.replace(/\s+/g, ' ')
-  const issueText = values.issue && readFileSync(resolve(projectDir, values.issue), 'utf8')
+  const flat = (text) => straight(text.replaceAll(/^[ \t]*>[ \t]?/gm, '')).replace(/\s+/g, ' ')
+  const issueText = values.issue && readFileSync(resolve(projectDir, values.issue), 'utf8').replaceAll('\r\n', '\n')
   const issue = issueText && flat(issueText)
-  // Each list item or paragraph of the issue on its own, so a criterion's marker is read with its words.
-  const issueItems = (issueText ?? '').split(/\n(?=\s*(?:[-*+]\s|\n))/).map(flat)
+  const agentsOwn = agentsOwnIn(issueText ?? '', flat)
   if (!existsSync(resolve(projectDir, path))) throw new Stop(`no pack at ${path}.`)
   const markdown = readFileSync(resolve(projectDir, path), 'utf8')
   const sources = tableUnder(markdown, 'Sources', ['agent', 'transcript', 'findings'])
@@ -183,13 +183,18 @@ function main(args, projectDir) {
   const base = inRepo && baseOf(projectDir)
   /** What is wrong with the [sha] the [form] cell of [id] cites, or null; outside a repo there is nothing to look it up in. */
   const lostCommit = (id, form, sha) => (!inRepo || onBranch(projectDir, sha, base) ? null : `${id}: the ${form} cell cites commit ${sha}, which is not one this branch made. Cite the commit that holds the change now, as a rebase or a squash gives it a new one.`)
-  const decisionsFile = join(dirname(resolve(projectDir, path)), DECISIONS)
-  const decisions = readDecisions(decisionsFile) ?? []
-  problems.push(...decisionProblems(decisions))
+  const logPath = decisionsFile(projectDir) ?? join(dirname(resolve(projectDir, path)), 'decisions.md')
+  const decisions = readDecisions(logPath) ?? []
+  const published = publishedState(logPath).entries
+  const since = inRepo ? runningSince(projectDir) : null
+  const applied = appliedAnswers(logPath)
+  problems.push(...misnamed(logPath).map((line) => `${logPath}: "${line}" is no entry's heading, which reads "## D-<n>: <the question>".`), ...decisionProblems(decisions, published, since))
+  if (base && changesStanding(projectDir, base)) problems.push(`${STANDING}: this branch changes it, and a merge would make that the user's standing answer. Take it out; a change to it goes in on its own, when the user asks for it.`)
   let standing
   const cited = new Set()
   const seen = new Set()
-  for (const { id, agent, finding, remedy, resolution: cell, class: kind, step } of rows) {
+  for (const { id, agent, finding, remedy, resolution: written, class: kind, step } of rows) {
+    const cell = STANDS.test(straight(written)) ? straight(written).replaceAll('\\|', '|') : written
     const logged = LOGGED.exec(cell)?.[1]
     const stands = STANDS.exec(cell)?.[1]
     const resolution = cell.replace(LOGGED, '').replace(STANDS, '')
@@ -198,14 +203,15 @@ function main(args, projectDir) {
       cited.add(logged)
       const entry = decisions.find((each) => each.id === logged)
       const commit = entry?.fields.Commit
-      if (!entry) problems.push(`${id}: cites ${logged}, which ${DECISIONS} beside the pack doesn't hold. Log the decision there, so the user can review it.`)
+      if (!entry) problems.push(`${id}: cites ${logged}, which ${logPath} doesn't hold. Log the decision there, so the user can review it.`)
       else if (commit === 'none' && /^(?:FIXED|REFACTORED)\b/.test(resolution)) problems.push(`${id}: ${logged} says it changed nothing, and the cell says it was fixed. Give the decision the commit that holds the fix.`)
       else if (/^[0-9a-f]{7,40}$/.test(commit)) {
         const lost = lostCommit(id, logged, commit)
         if (lost) problems.push(lost)
       }
     }
-    if (stands && !(standing ??= standingOf(projectDir, base)).includes(stands)) problems.push(`${id}: cites a standing answer "${stands}", which ${STANDING} doesn't hold on the default branch. Only the user gives one; log this as a decision instead, ending " — D-<n>".`)
+    if (stands && !(standing ??= standingOf(projectDir, base, inRepo)).includes(stands)) problems.push(`${id}: cites a standing answer "${stands}", which ${STANDING} doesn't hold on the default branch. Only the user gives one; log this as a decision instead, ending " — D-<n>".`)
+    else if (stands && !applied.some((each) => each.id === id && each.answer === stands)) problems.push(`${id}: settled by a standing answer that the decisions file doesn't list, so the user can't see where theirs was used. Add "- ${id}: \"${stands}\" — <what was done>" under "## ${APPLIED}" in ${logPath}.`)
     if (seen.has(id)) problems.push(`${id}: two rows share this id.`)
     seen.add(id)
     if (!agents.has(agent)) problems.push(`${id}: cites ${agent}, which no source lists.`)
@@ -215,7 +221,7 @@ function main(args, projectDir) {
     if (!resolution) problems.push(`${id}: no resolution. Every finding is fixed or carries a reason it isn't.`)
     else if (WEAKENING.test(agent)) {
       const restored = RESTORED.exec(resolution)
-      const justified = JUSTIFIED.exec(resolution)
+      const justified = JUSTIFIED.exec(straight(resolution).replaceAll('\\|', '|'))
       if (restored) {
         const [, sha, log] = restored
         const lost = lostCommit(id, 'RESTORED', sha)
@@ -227,7 +233,7 @@ function main(args, projectDir) {
         else for (const test of weakenedTests(resolve(projectDir, rerun)).filter((test) => finding.includes(test))) problems.push(`${id}: the re-run at ${log} still lists ${test}.`)
       } else if (!justified) problems.push(`${id}: a test weakening finding is restored, "RESTORED: <commit> — rerun <log path>", or justified by the criterion that changed the behaviour, "JUSTIFIED: \"<the criterion, quoted from the issue>\" — <why>", not "${resolution}".`)
       else if (!issue) problems.push(`${id}: a JUSTIFIED cell is checked against the issue's text; lint with --issue <file>.`)
-      else if (issue.includes(flat(justified[1])) && issueItems.filter((item) => item.includes(flat(justified[1]))).every((item) => AGENTS_OWN.test(item))) problems.push(`${id}: the JUSTIFIED cell quotes a criterion the agent wrote itself, and the author never eases its own tests. Restore the test, or have the user give the criterion.`)
+      else if (agentsOwn(justified[1])) problems.push(`${id}: the JUSTIFIED cell quotes a criterion the agent wrote itself, and the author never eases its own tests. Restore the test, or have the user give the criterion.`)
       else if (!issue.includes(flat(justified[1]))) problems.push(`${id}: the JUSTIFIED cell quotes "${justified[1]}", which ${values.issue} does not state.`)
     } else if (/^FIXED\b/.test(resolution)) {
       const fixed = FIXED.exec(resolution)
@@ -246,9 +252,11 @@ function main(args, projectDir) {
         else if (inRepo) for (const { file, before, after } of assertionEdits(projectDir, sha)) problems.push(`${id}: the refactor ${sha} rewrites an assertion in ${file}, from ${before} to ${after}. A refactor keeps behaviour, so its tests expect what they did: put the assertion back, or fix the finding red-first and cite it as FIXED. An assertion that belongs to another change goes in a commit of its own.`)
       }
     } else if (/^RULED\b/.test(resolution)) {
-      const ruled = RULED.exec(resolution)
+      const ruled = RULED.exec(straight(resolution).replaceAll('\\|', '|'))
+      if (logged) problems.push(`${id}: a ruling is the user's, and ${logged} is a decision of the sign-off's. Keep the one it is.`)
       if (!ruled) problems.push(`${id}: a RULED cell reads "RULED: \"<the user's words>\" — <what was done>", not "${resolution}". What the sign-off decided itself is DECIDED, ending " — D-<n>".`)
       else if (!issue) problems.push(`${id}: a RULED cell is checked against the issue's text; lint with --issue <file>.`)
+      else if (agentsOwn(ruled[1])) problems.push(`${id}: the RULED cell quotes a criterion the agent wrote itself, which is no ruling of the user's. Log it as a decision.`)
       else if (!issue.includes(flat(ruled[1]))) problems.push(`${id}: the RULED cell quotes "${ruled[1]}", which ${values.issue} does not state. Record the user's words on the issue, or, if they gave none, log it as a decision.`)
     } else if (/^DECIDED\b/.test(resolution)) {
       if (!/^DECIDED: \S/.test(resolution) || !(logged || stands)) problems.push(`${id}: a DECIDED cell reads "DECIDED: <the option> — D-<n>", or ends with the standing answer that settled it, " — standing \"<the user's words>\"", not "${cell}".`)
@@ -257,12 +265,12 @@ function main(args, projectDir) {
       if (open) problems.push(`${id}: ${open}`)
     }
   }
-  for (const { id } of decisions) if (!cited.has(id)) problems.push(`${id}: ${DECISIONS} logs this decision, and no row of the pack cites it. End the cell of the finding it settled with " — ${id}".`)
-  if (values.final) problems.push(...staleVerdicts(projectDir))
-  if (values.final && decisions.length && !publishedAt(decisionsFile)) problems.push(`${DECISIONS}: not published as it stands, so the user can't review it. Run decisions.mjs publish, and link the issue from the PR.`)
+  for (const { id } of decisions) if (!cited.has(id) && !(published[id] && (since === null || Date.parse(published[id].at) < since))) problems.push(`${id}: ${logPath} logs this decision, and no row of the pack cites it. End the cell of the finding it settled with " — ${id}".`)
+  if (values.final) problems.push(...unprovenVerdicts(projectDir, issueText))
+  if (values.final && (decisions.length || applied.length) && !publishedAt(logPath)) problems.push(`${logPath}: not published as it stands, so the user can't review it. Run decisions.mjs publish, and link the issue from the PR.`)
   if (!problems.length) {
     if (!values['no-log']) {
-      const outcome = (resolution) => OUTCOMES[/^[A-Z]+\b/.exec(resolution)?.[0]] ?? 'other'
+      const outcome = (resolution) => OUTCOMES[/^[A-Z]+\b/.exec(resolution)?.[0]] ?? (LOGGED.test(resolution) ? 'decided' : 'other')
       logEvent('findings', { rows: rows.map(({ id, agent, resolution, class: kind, step }) => ({ id, agent, class: kind, step, outcome: outcome(resolution) })) }, { by: 'pack-lint', cwd: projectDir })
     }
     process.stdout.write(`pack lint: ${count(rows.length, 'row')} from ${count(sources.length, 'source')}, clean.\n`)
@@ -329,13 +337,25 @@ function missingJudges(projectDir, agents) {
     .map(([judge, why]) => `${judge}: no source, and ${why}. Launch it if it never ran; one that found nothing is still a source, with 0 findings.`)
 }
 
-/** The branch's walk-through results recorded before the code last changed, one problem per issue: what ships was not walked (ADR 0060). */
-function staleVerdicts(projectDir) {
+/**
+ * What keeps the branch's walk-through results from standing for what ships, a problem each (ADR 0060): none
+ * recorded, one recorded before the code last changed, and one carried past a change that no verdict auditor judged.
+ */
+function unprovenVerdicts(projectDir, issueText = '') {
   if (!lastPlan(projectDir)?.gates?.includes('verify')) return []
   const roots = lastCheck(projectDir)?.roots ?? ['']
+  const unaudited = unauditedCarries(projectDir)
+  // An issue with no checklist has no criterion to walk.
+  const criteria = /^[ \t>]*[-*+][ \t]+\[[ xX]\][ \t]/m.test(issueText)
   return (issueAt(projectDir)?.issues ?? []).flatMap((issue) => {
-    const keys = staleKeys(projectDir, issue, roots)
-    return keys.length ? [`${keys.join(', ')}: walked on code that changed since, so nothing shows they hold on the code that ships. Walk again what a change can reach and carry the rest: verify's \`result check ${issue} --explore\` names the files changed since each.`] : []
+    const stale = staleKeys(projectDir, issue, roots)
+    const { walked, carried } = walkedKeys(projectDir, issue)
+    const unjudged = carried.filter((key) => unaudited.includes(key))
+    return [
+      ...(walked.length || !criteria ? [] : [`issue ${issue}: the plan selected verify, and no result of a walk is recorded, so nothing shows the criteria hold. Walk them with the stack's verify skill.`]),
+      ...(stale.length ? [`${stale.join(', ')}: walked on code that changed since, so nothing shows they hold on the code that ships. Walk again what a change can reach and carry the rest: verify's \`result check ${issue} --explore\` names the files changed since each.`] : []),
+      ...(unjudged.length ? [`${unjudged.join(', ')}: carried past a change, and no verdict auditor has judged the reason since. Spawn core:verdict-auditor with the results file and the diff, or walk them again.`] : []),
+    ]
   })
 }
 
@@ -361,11 +381,51 @@ const onBranch = (projectDir, sha, base) => holds(projectDir, 'HEAD', sha) && !(
 
 const holds = (projectDir, ref, sha) => git(projectDir, 'merge-base', '--is-ancestor', `${sha}^{commit}`, ref).status === 0
 
-/** The user's standing answers, as [base], where the branch left the default branch, holds them; the project's file as it is outside a repo. */
-function standingOf(projectDir, base) {
+/**
+ * Whether every place [issueText] states some words is a criterion the agent wrote, as a function of the
+ * words; [flat] is how both are read. A list item, numbered or not, a table row, a heading and a paragraph
+ * each stand alone, and a marker alone in the one after a criterion marks that criterion.
+ */
+function agentsOwnIn(issueText, flat) {
+  const items = []
+  let text = ''
+  for (const raw of issueText.split(/\n(?=[ \t>]*(?:[-*+][ \t]|\d+[.)][ \t]|\||#{1,6}[ \t]|\n))/)) {
+    const words = flat(raw).trim()
+    if (!words) continue
+    const own = AGENTS_OWN.test(words)
+    const above = items.at(-1)
+    if (own && above && /^[-*+\s]*\([^)]*\)\W*$/.test(words)) above.own = true
+    const from = text ? text.length + 1 : 0
+    text += `${text ? ' ' : ''}${words}`
+    items.push({ from, to: text.length, own })
+  }
+  return (quoted) => {
+    const words = flat(quoted).trim()
+    const places = []
+    for (let at = text.indexOf(words); words && at >= 0; at = text.indexOf(words, at + 1)) places.push(items.some(({ from, to, own }) => own && from < at + words.length && at < to))
+    return places.length > 0 && places.every(Boolean)
+  }
+}
+
+/** Whether the project's standing answers differ from those at [base], committed or not. */
+function changesStanding(projectDir, base) {
+  const file = resolve(projectDir, STANDING)
+  const { status, stdout } = git(projectDir, 'show', `${base}:./${STANDING}`)
+  return (status === 0 ? stdout : null) !== (existsSync(file) ? readFileSync(file, 'utf8') : null)
+}
+
+/**
+ * The user's standing answers: as origin's default branch holds them now, and as [base], where the branch left it,
+ * did. In a repo with no origin that is where it left main or master, or its last commit on one; outside a repo, the file as it is.
+ */
+function standingOf(projectDir, branchBase, inRepo) {
+  const base = branchBase ?? (inRepo ? (['main', 'master'].map((name) => git(projectDir, 'merge-base', 'HEAD', name)).find(({ status }) => status === 0)?.stdout.trim() ?? 'HEAD') : null)
   if (!base) return existsSync(resolve(projectDir, STANDING)) ? standingAnswers(readFileSync(resolve(projectDir, STANDING), 'utf8')) : []
-  const shown = git(projectDir, 'show', `${base}:./${STANDING}`)
-  return shown.status === 0 ? standingAnswers(shown.stdout) : []
+  const refs = branchBase ? [base, 'origin/HEAD', 'origin/main', 'origin/master'] : [base]
+  return refs.flatMap((ref) => {
+    const shown = git(projectDir, 'show', `${ref}:./${STANDING}`)
+    return shown.status === 0 ? standingAnswers(shown.stdout) : []
+  })
 }
 
 /** Where the branch left origin's default branch, or null in a repo without one. */
