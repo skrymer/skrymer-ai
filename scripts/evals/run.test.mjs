@@ -108,6 +108,16 @@ test('the container sees every pack\'s results folder empty, so a kept run\'s da
   assert.ok(statSync(join(repo, 'plugins', 'core', 'evals', 'results')).isDirectory())
 })
 
+test('a pack without results yet is hidden too, so its own eval, started while this one runs, never fails it', () => {
+  // Given a repo where no pack has run its evals
+  // When core's evals run
+  const { repo, lines } = runEvals([])
+
+  // Then web-e2e's results folder is made and hidden before it holds anything
+  assert.ok(lines.includes('/work/plugins/web-e2e/evals/results'), lines.join(' '))
+  assert.ok(statSync(join(repo, 'plugins', 'web-e2e', 'evals', 'results')).isDirectory())
+})
+
 test('an agent can\'t read the other runs through the results mount, which the eval sandbox does not deny', () => {
   // Given an eval run whose results mount holds the kept runs
   const { lines } = runEvals([])
