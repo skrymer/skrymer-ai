@@ -483,6 +483,23 @@ test('conform reports a selected verify that never ran once, as a missing step, 
   assert.match(deviations(stdout), /^--- deviations: 1\n1\. presence: verify was selected, and never ran\n/)
 })
 
+test('conform takes a quote it has no issue to look up as no deviation, and any other problem of the pack as one', () => {
+  // Given a pack whose one row is a ruling, whole and then without its source
+  const { dir, paths } = instance()
+  const pack = (agent) =>
+    `## Sources\n\n| agent | transcript | findings |\n| --- | --- | --- |\n| code-reviewer | ${paths['code-reviewer']} | 1 |\n${alwaysRun(paths)}\n## Resolutions\n\n| id | agent | finding | remedy | resolution | class | step |\n| --- | --- | --- | --- | --- | --- | --- |\n| CR-1 | ${agent} | The total skips tax. | Add the tax. | RULED: "no tax" — left | missing-behaviour | test |\n`
+
+  // When each is checked
+  const [whole, broken] = ['code-reviewer', 'nobody'].map((agent) => {
+    writeFileSync(join(dir, 'pack.md'), pack(agent))
+    return conform(dir, '--pack', 'pack.md').stdout
+  })
+
+  // Then only the second is a deviation
+  assert.match(whole, /; the pack, lint clean; /)
+  assert.doesNotMatch(broken, /; the pack, lint clean; /)
+})
+
 test('conform lints a clean pack without logging its findings again, since the sign-off logged them', () => {
   // Given an instance on issue 42's branch and a pack whose one row is dismissed
   const { dir, paths } = instance()

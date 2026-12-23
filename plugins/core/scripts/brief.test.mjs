@@ -1,12 +1,13 @@
 import { test } from 'node:test'
 import { createHash } from 'node:crypto'
 import assert from 'node:assert/strict'
+import { spawn } from 'node:child_process'
 import { existsSync, mkdirSync, readFileSync, realpathSync, writeFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { readEvents } from './events.mjs'
 import { git, gitProject, runScript } from './git-fixture.mjs'
-import { codeNow, saveCheck } from './sign-off-state.mjs'
+import { auditedAt, codeNow, lastPlan, roundsOf, saveCheck, savePlan } from './sign-off-state.mjs'
 import { tempDir } from './temp-dir.mjs'
 
 const HERE = dirname(fileURLToPath(import.meta.url))
@@ -602,14 +603,14 @@ const change = (dir, total) => {
 test('a judge gets two rounds and the adversary one, a round being a commit, until the sign-off is over', () => {
   // Given each judge briefed on a commit, twice
   const dir = project()
-  for (const agent of ['adversary', 'acceptance-ledger']) for (const label of [[], ['--label', '2']]) assert.equal(judge(dir, agent, ...label).status, 0, agent)
+  for (const agent of ['adversary', 'acceptance-ledger']) assert.equal(judge(dir, agent).status, 0, agent)
 
   // When they are briefed on a second and a third commit, and again once the sign-off is over
   const first = git(dir, 'rev-parse', '--short=7', 'HEAD')
   change(dir, 2)
-  const second = ['adversary', 'acceptance-ledger'].map((agent) => judge(dir, agent, '--label', '3'))
+  const second = ['adversary', 'acceptance-ledger'].map((agent) => judge(dir, agent, '--label', '2'))
   change(dir, 3)
-  const third = judge(dir, 'acceptance-ledger', '--label', '4')
+  const third = judge(dir, 'acceptance-ledger', '--label', '3')
   runScript(join(HERE, 'sign-off.mjs'), dir, ['done'])
   const next = judge(dir, 'adversary')
 
@@ -622,6 +623,97 @@ test('a judge gets two rounds and the adversary one, a round being a commit, unt
   assert.match(third.out, /STOP: the acceptance-ledger has run its 2 rounds, and there is no third/)
   assert.equal(next.status, 0, next.out)
   assert.doesNotMatch(next.stdout, /second round/)
+})
+
+/** The arguments that fill every slot of [agent]'s template with `none`. */
+const everySlot = (agent) => {
+  const template = (name) => readFileSync(join(HERE, '../skills/feature-sign-off/briefs', `${name}.txt`), 'utf8')
+  const branch = ['opening', 'repo', 'checkout', 'base', 'commit', 'diff', 'principles', 'playbooks', 'qualities', 'testNames', 'findings', 'scripts']
+  const text = template(agent).replace('{opening}', template('_opening'))
+  return [...new Set([...text.matchAll(/\{(\w+)\}/g)].map(([, slot]) => slot))].filter((slot) => !branch.includes(slot)).flatMap((slot) => ['--slot', `${slot}=none`])
+}
+const capped = (dir, agent, ...args) => render(dir, [agent, ...everySlot(agent), ...args])
+
+test('every judge of the batch is capped at two rounds and told the rulings, and the agents beside them are told too', () => {
+  // Given a sign-off that is running, and an issue with a ruling
+  const dir = project()
+  savePlan(dir, { gates: [], diagrams: false })
+  writeFileSync(join(dir, '.git/issue.md'), '- **Ruling (2026-10-02):** Half up? "half up"\n')
+  const judges = ['code-reviewer', 'design-reviewer', 'security-reviewer', 'check-adrs', 'language-judge', 'diagram-auditor', 'acceptance-ledger']
+  const issue = ['--issue', '.git/issue.md']
+
+  // When each is briefed on three commits, and the other agents on the last
+  const first = judges.map((agent) => capped(dir, agent, ...issue))
+  change(dir, 2)
+  const second = judges.map((agent) => capped(dir, agent, '--label', '2'))
+  change(dir, 3)
+  const third = judges.map((agent) => capped(dir, agent, '--label', '3'))
+  const beside = ['break-it-tester', 'verdict-auditor', 'mutant-triager'].map((agent) => capped(dir, agent, '--label', 'x', ...issue))
+
+  // Then the first is told the ruling, the second which commits are new, and the third is refused
+  judges.forEach((agent, i) => {
+    assert.match(first[i].stdout, /The user has ruled on these questions.*\n- Half up\? "half up"\n$/, `${agent}: ${first[i].out}`)
+    assert.match(second[i].stdout, /This is the second round\./, agent)
+    assert.match(third[i].out, /has run its 2 rounds/, agent)
+  })
+  for (const { stdout, out } of beside) assert.match(stdout, /- Half up\? "half up"\n$/, out)
+})
+
+test('briefs rendered side by side each keep their round', async () => {
+  // Given a batch of judges
+  const dir = project()
+  passCheck(dir)
+  const judges = ['code-reviewer', 'security-reviewer', 'design-reviewer', 'acceptance-ledger', 'adversary']
+
+  // When their briefs render at once
+  const rendered = await Promise.all(judges.map((agent) => new Promise((done) => {
+    const run = spawn('node', [SCRIPT, agent, ...everySlot(agent)], { cwd: dir, stdio: 'ignore' })
+    run.on('close', done)
+  })))
+
+  // Then every round is there
+  assert.deepEqual(rendered, judges.map(() => 0))
+  assert.deepEqual(Object.keys(roundsOf(dir)).sort(), judges.toSorted())
+})
+
+test('a judge rendered again under its label is a relaunch on its own commit, and one on the same files starts no round', () => {
+  // Given the adversary and the ledger briefed, then a fix committed
+  const dir = project()
+  const commit = git(dir, 'rev-parse', 'HEAD')
+  const [, sent] = [judge(dir, 'adversary'), judge(dir, 'acceptance-ledger')]
+  git(dir, 'commit', '-q', '--amend', '-m', 'Reworded')
+  const reworded = judge(dir, 'acceptance-ledger', '--label', '2')
+  change(dir, 2)
+
+  // When each is rendered again after its transcript was rejected
+  const [adversary, ledger] = [judge(dir, 'adversary'), judge(dir, 'acceptance-ledger')]
+
+  // Then each gets the commit and the brief it had, and the ledger still has a second round
+  assert.equal(adversary.status, 0, adversary.out)
+  assert.ok(adversary.stdout.includes(commit))
+  assert.equal(ledger.stdout, sent.stdout)
+  assert.match(ledger.out, /a relaunch of acceptance-ledger, so it is briefed on [0-9a-f]{7} as before\. A second round takes a label of its own: --label 2\./)
+  assert.doesNotMatch(reworded.stdout, /second round/)
+  assert.match(judge(dir, 'acceptance-ledger', '--label', '3').stdout, /This is the second round/)
+})
+
+test('a sign-off audits its release only once both the conformance auditor and the retro miner were briefed', () => {
+  // Given a sign-off that briefs only the miner, and one that briefs both
+  const dir = project()
+  const audits = (...agents) => {
+    savePlan(dir, { gates: [], diagrams: false, audit: true })
+    for (const agent of agents) assert.equal(capped(dir, agent).status, 0, agent)
+    assert.equal(runScript(join(HERE, 'sign-off.mjs'), dir, ['done']).status, 0)
+    return auditedAt(dir)
+  }
+
+  // When each is done
+  const [one, both] = [audits('retro-miner'), audits('conformance-auditor', 'retro-miner')]
+
+  // Then only the second marks the release, and its plan is over
+  assert.equal(one, null)
+  assert.match(both, /^\d+\.\d+\.\d+/)
+  assert.equal(lastPlan(dir).over, true)
 })
 
 test('a brief that did not render counts as no round', () => {

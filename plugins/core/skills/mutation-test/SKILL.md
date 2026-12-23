@@ -61,7 +61,7 @@ process structure.
    node <base>/../../scripts/brief.mjs mutant-triager --label <stack> --commit <the HEAD its log records> \
      --slot survivors=<path> --slot report=<path> --slot log=<path> --slot notes=<path> \
      --slot standing=<the project's known-survivors file | none> \
-     --slot "issue=<gh issue view N --comments | the local issue file | none>"
+     --slot "issue=<gh issue view N; gh issue view N --comments | the local issue file | none>"
    ```
 
    The label is the stack as its survivors file is named (`react-web` for

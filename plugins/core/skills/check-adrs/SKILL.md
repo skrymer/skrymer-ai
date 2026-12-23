@@ -29,7 +29,7 @@ read-only context, because the author of a change is the worst-placed reader of 
    - the repo path, and the one command that shows the change (`git diff <base>`, or `git diff
      <base> <commit>` when a sign-off has committed);
    - the scope script's output, pasted whole;
-   - the issue the change claims to deliver and how to read it (`gh issue view <n> --comments`, or
+   - the issue the change claims to deliver and how to read it (`gh issue view <n>; gh issue view <n> --comments`, or
      the local file), or "none";
    - one line describing what the change does, in the code's own terms.
 
@@ -42,7 +42,8 @@ read-only context, because the author of a change is the worst-placed reader of 
 ## Acting on a FAIL
 
 A FAIL, or an UNCERTAIN saying a doc overstates the code, has exactly two remedies: fix the code,
-or amend the doc in the same change. Offer both. Which one is the user's call. Never offer a third
+or amend the doc in the same change. Offer both. Which one is the user's
+call, and a sign-off that can't wait for it takes the code fix and logs that. Never offer a third
 resolution the cited doc rules out. When the doc changes, carry the user's ruling into it clause by
 clause, and diff the amended sentence against the ruling before committing. Fix every drift hit
 the agent listed in the same pass, not only the ADR.

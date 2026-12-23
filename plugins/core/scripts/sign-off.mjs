@@ -45,8 +45,9 @@ import { FIXED_WITH_ENGINE, GATES, ignores, loadConfig } from './config.mjs'
 import { branchProblems } from './branch-check.mjs'
 import { defaultBranch, NoBaseline } from './branch.mjs'
 import { logEvent } from './events.mjs'
+import { issueAt } from './session-ledger.mjs'
 import { sh } from './shell-quote.mjs'
-import { auditedAt, codeNow, DOC, endRounds, lastPlan, saveCheck, savePlan } from './sign-off-state.mjs'
+import { auditedAt, codeNow, DOC, endSignOff, roundsOf, runningPlan, saveAudited, saveCheck, savePlan } from './sign-off-state.mjs'
 
 const SCRIPT = fileURLToPath(import.meta.url)
 const PLUGIN_ROOT = join(dirname(SCRIPT), '..')
@@ -75,15 +76,18 @@ function pause(why, projectDir) {
 
 /** Logs a [type] event with [fields], and says [recorded], or that nothing was. */
 function mark(type, fields, recorded, projectDir) {
-  const logged = logEvent(type, fields, { by: 'sign-off', cwd: projectDir })
-  process.stdout.write(`${logged ? recorded : "nothing was recorded: this checkout is on no branch that names an issue. If the sign-off ran on another branch, run this there."}\n`)
+  const at = issueAt(projectDir)
+  logEvent(type, fields, { by: 'sign-off', cwd: projectDir, at })
+  process.stdout.write(`${at ? recorded : "nothing was recorded: this checkout is on no branch that names an issue. If the sign-off ran on another branch, run this there."}\n`)
 }
 
 async function main(args, projectDir) {
   // Read before the options are, since why may start with a dash.
   if (args[0] === 'pause') return pause(args.slice(1).join(' ').trim(), projectDir)
   if (args[0] === 'done') {
-    endRounds(projectDir)
+    const { 'conformance-auditor': audited, 'retro-miner': mined } = roundsOf(projectDir)
+    if (audited && mined) saveAudited(projectDir, RELEASE)
+    endSignOff(projectDir)
     return mark('sign-off-done', {}, 'the sign-off is recorded as over.', projectDir)
   }
   const { values, positionals: [command] } = parseArgs({ args, allowPositionals: true, options: { base: { type: 'string' }, audit: { type: 'boolean' } } })
@@ -103,7 +107,9 @@ async function main(args, projectDir) {
   if (command === undefined) {
     const audited = auditedAt(projectDir)
     // A plan run again in the sign-off that audits keeps it, though the retro has recorded the release by then.
-    const audit = Boolean(values.audit) || audited !== RELEASE || lastPlan(projectDir)?.audit === true
+    const audit = Boolean(values.audit) || audited !== RELEASE || runningPlan(projectDir)?.audit === true
+    const briefed = Object.entries(roundsOf(projectDir)).map(([judge, rounds]) => `${judge} at ${rounds.map(({ commit }) => commit.slice(0, 7)).join(', ')}`)
+    if (briefed.length) process.stdout.write(`a sign-off of this branch is still open, with rounds used: ${briefed.join('; ')}. If this is a new one, end that first, or its judges start in their second round: node ${SCRIPT} done, then plan again.\n`)
     logEvent('sign-off-plan', { gates: config.signOff.gates, audit, ends: true }, { by: 'sign-off', cwd: projectDir })
     savePlan(projectDir, { gates: config.signOff.gates, diagrams: config.signOff.diagrams.length > 0, audit })
     // A sign-off trusts no check from before it; with nothing to build, its plan stands for the pass.
@@ -141,7 +147,7 @@ export function measure(projectDir, stacks, warn = (warning) => process.stdout.w
 function plan({ signOff, mutation, verify, check: stacks }, { base, changed, touches }, from, audit) {
   const withBase = from === undefined ? '' : ` --base ${sh(from)}`
   const engines = { mutation, verify }
-  const lines = [`base ${base.slice(0, 7)}: ${changed.length} file${changed.length === 1 ? '' : 's'} changed on the branch`, "gates, in core's order:"]
+  const lines = [`base ${base.slice(0, 7)}: ${changed.length} file${changed.length === 1 ? '' : 's'} changed on the branch`, "gates, in core's order, those from code-review to verify side by side on one commit:"]
   signOff.gates.forEach((gate, i) => {
     // Each stack's verify is its pack's own skill, which drives that platform: a browser, or the Electron app.
     const over = engines[gate]?.map((stack) => (gate === 'verify' ? `${label(stack)} by /${stack.pack}:verify` : label(stack))).join(', ')

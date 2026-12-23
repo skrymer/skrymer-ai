@@ -27,7 +27,7 @@ passed. `verify.mjs` is the skill's one entrypoint, as in [SKILL.md](../SKILL.md
    | Slot | Its file holds |
    | --- | --- |
    | `what` | One or two sentences in the code's own terms: description, never assessment |
-   | `issue` | `gh issue view <n> --comments`, or the local issue file |
+   | `issue` | `gh issue view <n>; gh issue view <n> --comments`, or the local issue file |
    | `stack` | `the stacks entry for <root> in .claude/skrymer-ai.config.mjs` |
    | `verify` | `node <absolute path to verify.mjs>; run from the project root` |
    | `app` | The URL `stack up` printed |
