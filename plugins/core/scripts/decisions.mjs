@@ -4,21 +4,23 @@
  * feature, published as one issue on the project's tracker, which the user reviews once it is done.
  *
  *   node decisions.mjs path                                        the feature's file, its folder made
- *   node decisions.mjs publish --title "<the feature>" [--to <path or issue link>]
+ *   node decisions.mjs publish --title "<the feature>" [--to <path or issue link>] [--recreate]
  *
  * The file is the feature's own, `<git common dir>/skrymer-ai/decisions/<issue or branch>.md`, so a
  * later round, session or worktree adds to it and two features never share one. The resolutions pack's
  * rows cite its entries. An entry is
  * a heading, `## D-<n>: <the question>`, and one line for each of FIELDS, `- **Finding:** …`.
  * `Commit` is the commit that holds the decision, its own, or `none` when it changed nothing.
- * `Your answer` is added once the user has reviewed it, in their words, so never before it was published.
+ * `Your answer` is added once the user has reviewed it, in their words, so never before it was published, nor
+ * while the sign-off that first published it runs. A published entry stays, and one answered keeps what was decided.
  * What standing answers settled is listed apart, under APPLIED, a line for each row of the pack:
  * `- <row id>: "<the answer>" — <what was done>`.
  *
  * `publish` checks the entries, then creates the issue on GitHub, or updates the one it created before,
  * and prints its link with how many decisions still wait for review. On a local tracker it writes the
  * file at the path `--to` names; on GitHub `--to` is the link of an issue created before, for a clone that
- * doesn't know it. What it published is kept beside the file, in `<name>.published.json`, so
+ * doesn't know it, and only a decisions issue is ever edited. `--recreate` makes a new one where the old is gone.
+ * What it published is kept beside the file, in `<name>.published.json`, so
  * pack-lint.mjs can hold the close to it. `SKRYMER_AI_GH` names another command to run in place of gh.
  *
  * Standing answers are the user's own, for every feature: `docs/standing-answers.md`, one a line,
@@ -33,6 +35,7 @@ import { dirname, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { parseArgs } from 'node:util'
 import { gitIn, loadConfig } from './config.mjs'
+import { eventsFile, readEvents } from './events.mjs'
 import { issueAt } from './session-ledger.mjs'
 
 const SCRIPT = fileURLToPath(import.meta.url)
@@ -61,9 +64,12 @@ class Stop extends Error {}
 
 /** The entries of the decisions file at [path], each `{ id, question, fields }`, or null when there is none. */
 export function readDecisions(path) {
-  if (!existsSync(path)) return null
+  return existsSync(path) ? entriesOf(linesOf(path)) : null
+}
+
+function entriesOf(lines) {
   const entries = []
-  for (const line of linesOf(path)) {
+  for (const line of lines) {
     const heading = HEADING.exec(line)
     if (heading) entries.push({ id: heading[1], question: heading[2].trim(), fields: {} })
     const field = /^[-*]\s+\*\*([^*:]+)(?::\*\*|\*\*:)\s*(.*)$/.exec(line)
@@ -73,11 +79,18 @@ export function readDecisions(path) {
 }
 
 const HEADING = /^##\s+(D-\d+):?\s*(.*)$/
+/** A heading meant as an entry's that HEADING doesn't read, whose fields would fall to the entry above. */
+const ALMOST = /^#{1,6}\s+[*_]*D-?\s?\d+/i
+
+/** The headings of the file at [path] that name a decision in another form than an entry's. */
+export const misnamed = (path) => (existsSync(path) ? linesOf(path).filter((line) => ALMOST.test(line) && !HEADING.test(line)) : [])
 
 /** The lines of the file at [path], less those of a code block, whose entries are examples. */
-function linesOf(path) {
+const linesOf = (path) => withoutCode(readFileSync(path, 'utf8'))
+
+function withoutCode(text) {
   let inCode = false
-  return readFileSync(path, 'utf8')
+  return text
     .split(/\r?\n/)
     .filter((line) => {
       const fence = /^\s{0,3}(?:```|~~~)/.test(line)
@@ -103,12 +116,24 @@ export function appliedAnswers(path) {
 /** [text] with straight quotes and no emphasis, as two copies of the same words may differ in both. */
 export const straight = (text) => text.replaceAll(/[“”]/g, '"').replaceAll(/[‘’]/g, "'").replaceAll('**', '')
 
+/** When the sign-off running on the branch at [dir] was first planned, or null when none runs. */
+export function runningSince(dir) {
+  const at = issueAt(dir)
+  if (!at) return null
+  const events = readEvents(eventsFile(at.common, at.issues[0])).filter((event) => event?.branch === at.branch)
+  const plan = events.slice(events.findLastIndex(({ type }) => type === 'sign-off-done') + 1).find(({ type, ends }) => type === 'sign-off-plan' && ends)
+  return plan ? Date.parse(plan.at) : null
+}
+
 /**
- * What is wrong with [entries]: an id used twice, an empty question or field, a commit two of them share, or
- * an answer of the user's to one not yet [published], given as its id, that they can't have seen.
+ * What is wrong with [entries]: an id used twice, an empty question or field, a commit two of them share, one
+ * that was [published], by its id, and is gone or changed under the user's answer, or an answer they can't have
+ * given: to one not published, or first published in the sign-off running [since].
  */
-export function decisionProblems(entries, published = []) {
-  const problems = []
+export function decisionProblems(entries, published = {}, since = null) {
+  const problems = Object.keys(published)
+    .filter((id) => !entries.some((entry) => entry.id === id))
+    .map((id) => `${id}: was published for the user's review, and its entry is gone. Put it back: one they overturned keeps its entry, with their words.`)
   const seen = new Set()
   const commits = new Map()
   for (const { id, question, fields } of entries) {
@@ -116,7 +141,10 @@ export function decisionProblems(entries, published = []) {
     seen.add(id)
     const missing = [...(question ? [] : ['question']), ...FIELDS.filter((name) => !fields[name])]
     if (missing.length) problems.push(`${id}: the decision has no ${missing.join(', ')}, and the user can't review it without. The entry gives each on a line of its own, "- **Undo:** …".`)
-    if (fields[ANSWER] && !published.includes(id)) problems.push(`${id}: holds an answer of the user's, and was never published for them to see. Drop it, publish, and add their words once they have looked.`)
+    const before = published[id]
+    if (fields[ANSWER] && !before) problems.push(`${id}: holds an answer of the user's, and was never published for them to see. Drop it, publish, and add their words once they have looked.`)
+    else if (fields[ANSWER] && !before.answer && since !== null && Date.parse(before.at) >= since) problems.push(`${id}: holds an answer of the user's, and the sign-off that decided it still runs. They review it once that is over. If they settled the question meanwhile, write their words on the issue and make the cell RULED.`)
+    else if (before?.answer && fields[ANSWER] === before.answer && fields.Decided !== before.decided) problems.push(`${id}: what was decided changed under the user's answer, "${before.answer}", which was to "${before.decided}". Put it back, or log the change as a decision of its own.`)
     const commit = fields.Commit
     if (!commit || commit === 'none') continue
     if (!/^[0-9a-f]{7,40}$/.test(commit)) problems.push(`${id}: its Commit reads "${commit}"; it is the commit that holds the decision, or none when it changed nothing.`)
@@ -134,12 +162,15 @@ export function publishedAt(path) {
   return link && existsSync(path) && hash === hashOf(path) ? link : null
 }
 
-/** What was last published of the decisions at [path]: its `link`, the file's `hash` and the `ids` of its entries; empty when nothing was, or the record can't be read. */
+/**
+ * What was last published of the decisions at [path]: its `link`, the file's `hash` and its `entries`, by id, each
+ * with when it was first published, what was decided and the user's answer; empty when nothing was, or the record can't be read.
+ */
 export function publishedState(path) {
   try {
-    return { ids: [], ...JSON.parse(readFileSync(publishedFile(path), 'utf8')) }
+    return { entries: {}, ...JSON.parse(readFileSync(publishedFile(path), 'utf8')) }
   } catch {
-    return { ids: [] }
+    return { entries: {} }
   }
 }
 
@@ -151,11 +182,11 @@ const INTRO = `The sign-off took these decisions itself, so it didn't have to wa
 Each says what was decided, the other options, and how to undo it. To change one, say so in a session on this repo, or in a comment here: the change is made test-first, and your words go into its entry. Edits to this text are lost, as it is written anew each time.
 `
 
-const USAGE = 'usage: decisions.mjs path, or decisions.mjs publish --title "<the feature>" [--to <path or issue link>]'
+const USAGE = 'usage: decisions.mjs path, or decisions.mjs publish --title "<the feature>" [--to <path or issue link>] [--recreate]'
 const LINK = /^https?:\/\/\S+$/
 
 async function main(args, projectDir) {
-  const { values, positionals } = parseArgs({ args, allowPositionals: true, options: { title: { type: 'string' }, to: { type: 'string' } } })
+  const { values, positionals } = parseArgs({ args, allowPositionals: true, options: { title: { type: 'string' }, to: { type: 'string' }, recreate: { type: 'boolean' } } })
   if (positionals.length !== 1 || !['path', 'publish'].includes(positionals[0])) throw new Stop(USAGE)
   const path = decisionsFile(projectDir)
   if (!path) throw new Stop('this checkout is on no branch, and the decisions are kept for the one the feature is on. Switch to it.')
@@ -164,25 +195,60 @@ async function main(args, projectDir) {
   process.stdout.write(`${path}\n`)
 }
 
-async function publish(path, { title: feature, to }, projectDir) {
+async function publish(path, { title: feature, to, recreate }, projectDir) {
   if (!feature) throw new Stop(USAGE)
   const entries = readDecisions(path)
   if (!entries) throw new Stop(`no decisions at ${path}.`)
   if (!entries.length && !appliedAnswers(path).length) throw new Stop(`${path} holds no decision. An entry starts with a heading, "## D-1: <the question>". With nothing decided there is nothing to publish.`)
   const before = publishedState(path)
-  const problems = decisionProblems(entries, before.ids)
+  const { config, errors } = await loadConfig(projectDir, PLUGIN_ROOT)
+  // A config that can't be read could name a local tracker, whose findings no public one should hold.
+  const unread = errors ?? config?.contextErrors.filter((error) => error.startsWith('tracker.kind:'))
+  if (unread?.length) throw new Stop(`the project config has errors, so the tracker isn't known:\n${unread.map((each) => `- ${each}`).join('\n')}`)
+  const local = config?.tracker.kind === 'local'
+  const at = recreate ? undefined : (to ?? before.link)
+  const known = !local && at && at !== before.link ? decisionsIssue(projectDir, at) : {}
+  const published = { ...known, ...before.entries }
+  const problems = [...misnamed(path).map((line) => `"${line}": an entry's heading reads "## D-<n>: <the question>".`), ...decisionProblems(entries, published, runningSince(projectDir))]
   if (problems.length) throw new Stop(`the decisions can't be reviewed as they stand:\n${problems.map((each) => `- ${each}`).join('\n')}`)
-  const { config } = await loadConfig(projectDir, PLUGIN_ROOT)
   const title = `${TITLE}${feature}`
-  const text = readFileSync(path, 'utf8')
-  const body = `${INTRO}\n${text.slice(text.search(/^##\s/m))}`
-  const link = config?.tracker.kind === 'local' ? inFile(projectDir, { title, body, at: to ?? before.link }) : onGitHub(projectDir, { title, body, before: to ?? before.link })
-  writeFileSync(publishedFile(path), `${JSON.stringify({ link, hash: hashOf(path), ids: entries.map(({ id }) => id) })}\n`)
+  const body = `${INTRO}\n${fromFirstSection(readFileSync(path, 'utf8'))}`
+  const link = local ? inFile(projectDir, { title, body, at }) : onGitHub(projectDir, { title, body, before: at })
+  const now = new Date().toISOString()
+  const recorded = Object.fromEntries(entries.map(({ id, fields }) => [id, { at: published[id]?.at ?? now, decided: fields.Decided, answer: fields[ANSWER] }]))
+  writeFileSync(publishedFile(path), `${JSON.stringify({ link, hash: hashOf(path), entries: recorded })}\n`)
   const waiting = entries.filter(({ fields }) => !fields[ANSWER]).length
   process.stdout.write(`${waiting} of ${entries.length} ${entries.length === 1 ? 'decision' : 'decisions'} ${waiting === 1 ? 'waits' : 'wait'} for the user's review: ${link}\n`)
 }
 
 const TITLE = 'Decisions to review: '
+
+/** [text] from its first heading of level two that stands outside a code block. */
+function fromFirstSection(text) {
+  let fenced = false
+  const lines = text.split(/\r?\n/)
+  const first = lines.findIndex((line) => {
+    if (/^\s{0,3}(?:```|~~~)/.test(line)) fenced = !fenced
+    return !fenced && /^##\s/.test(line)
+  })
+  return lines.slice(first).join('\n')
+}
+
+/** Runs gh with [args] in [projectDir], [input] on its stdin. */
+function runGh(projectDir, args, input) {
+  const [gh, ...ghArgs] = (process.env.SKRYMER_AI_GH ?? 'gh').split(/\s+/).filter(Boolean)
+  return spawnSync(gh, [...ghArgs, 'issue', ...args], { cwd: projectDir, input, encoding: 'utf8', timeout: GH_TIMEOUT_MS })
+}
+
+/** The entries the decisions issue at [link] holds, as published, or a Stop when it is another issue, whose text would be lost. */
+function decisionsIssue(projectDir, link) {
+  if (!LINK.test(link)) throw new Stop(`on GitHub the decisions are an issue: --to is the link of the one created before, not "${link}".`)
+  const run = runGh(projectDir, ['view', link, '--json', 'title,body,createdAt'])
+  if (run.status !== 0) throw new Stop(`gh couldn't read ${link}: ${(run.stderr || run.error?.message || 'no output').trim()}`)
+  const { title, body, createdAt } = JSON.parse(run.stdout)
+  if (!title.startsWith(TITLE)) throw new Stop(`${link} is "${title}", not a decisions issue, and publishing would overwrite it. Leave --to out to create one.`)
+  return Object.fromEntries(entriesOf(withoutCode(body)).map(({ id, fields }) => [id, { at: createdAt, decided: fields.Decided, answer: fields[ANSWER] }]))
+}
 
 /** Writes the issue as the file [at], and gives its path. */
 function inFile(projectDir, { title, body, at }) {
@@ -196,11 +262,8 @@ function inFile(projectDir, { title, body, at }) {
 
 /** Creates the issue, or edits the one published [before], with [body] on gh's stdin, and gives its link. */
 function onGitHub(projectDir, { title, body, before }) {
-  if (before && !LINK.test(before)) throw new Stop(`on GitHub the decisions are an issue: --to is the link of the one created before, not "${before}".`)
-  const [gh, ...ghArgs] = (process.env.SKRYMER_AI_GH ?? 'gh').split(/\s+/).filter(Boolean)
-  const action = before ? ['edit', before] : ['create']
-  const run = spawnSync(gh, [...ghArgs, 'issue', ...action, '--title', title, '--body-file', '-'], { cwd: projectDir, input: body, encoding: 'utf8', timeout: GH_TIMEOUT_MS })
-  if (run.status !== 0) throw new Stop(`gh couldn't ${before ? 'update' : 'create'} the decisions issue: ${(run.stderr || run.error?.message || 'no output').trim()}${before ? `. If ${before} is gone, delete ${publishedFile(decisionsFile(projectDir))} and publish again` : ''}`)
+  const run = runGh(projectDir, [...(before ? ['edit', before] : ['create']), '--title', title, '--body-file', '-'], body)
+  if (run.status !== 0) throw new Stop(`gh couldn't ${before ? 'update' : 'create'} the decisions issue: ${(run.stderr || run.error?.message || 'no output').trim()}${before ? `. If ${before} is gone, publish again with --recreate` : ''}`)
   const link = before ?? run.stdout.trim().split('\n').at(-1)
   if (!LINK.test(link)) throw new Stop('gh created the decisions issue and printed no link. Find it on the tracker and publish again with --to <its link>.')
   return link

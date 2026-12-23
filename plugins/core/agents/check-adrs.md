@@ -50,7 +50,7 @@ one for you. Read anything else you want.
 - A line reworded to clear an _Avoid_ term is re-checked against every _Avoid_ list, not only the
   term removed.
 - Offer only resolutions the cited doc allows: the code fix, or amending the doc in the same
-  change. Never a third option the doc rules out. Which one is the user's call.
+  change. Never a third option the doc rules out. You don't pick between them.
 - Surface UNCERTAINs plainly. Never inflate one to PASS for a green board.
 
 ## Report

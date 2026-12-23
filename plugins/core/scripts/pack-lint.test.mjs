@@ -9,7 +9,7 @@ import { GATES } from './config.mjs'
 import { AGENT_STEP, RANK } from './conformance.mjs'
 import { GATE_JUDGES } from './pack-lint.mjs'
 import { saveCarry, savePlan, saveRound } from './sign-off-state.mjs'
-import { eventsFile, readEvents } from './events.mjs'
+import { eventsFile, logEvent, readEvents } from './events.mjs'
 import { tempDir } from './temp-dir.mjs'
 
 const SCRIPT = join(dirname(fileURLToPath(import.meta.url)), 'pack-lint.mjs')
@@ -718,6 +718,9 @@ test('a criterion is the agent’s own only where its marker is, however the iss
     `- A cart may skip adding\n  - ${own}\n`,
     `- A cart may skip adding\n\n  ${own}\n`,
     '- A cart may skip adding (decided by the agent)\n',
+    '- A cart may skip adding [decided by agent, D-1]\n',
+    '- A cart may skip adding — agent decision, D-1\n',
+    '- A cart may skip adding (D-1)\n',
   ]
   const users = [
     `1. A cart may skip adding\n2. It shouts ${own}\n`,
@@ -748,7 +751,7 @@ test('a ruling is found in other typography, and is no decision of the sign-off�
 test('a decision published before needs no row in a later round’s pack', () => {
   // Given two decisions, one published in an earlier round
   const dir = tempDir('pack-lint-')
-  writeFileSync(join(dir, 'decisions.published.json'), JSON.stringify({ link: 'https://example.com/50', hash: '', ids: ['D-1'] }))
+  writeFileSync(join(dir, 'decisions.published.json'), JSON.stringify({ link: 'https://example.com/50', hash: '', entries: { 'D-1': { at: '2026-01-01T00:00:00Z' } } }))
 
   // When a pack that cites neither is linted
   const problems = lintCell('RULED: "An empty cart shows no total." — hidden', { dir, decisions: decision('D-1') + decision('D-2') })
@@ -756,6 +759,69 @@ test('a decision published before needs no row in a later round’s pack', () =>
   // Then only the new one is named
   assert.equal(problems.length, 1)
   assert.match(problems[0], /^- D-2: /)
+})
+
+test('a decision published in the sign-off that runs still needs its row', () => {
+  // Given a decision published after the plan of the sign-off running now
+  const dir = gitProject({ 'a.md': 'a\n' })
+  git(dir, 'switch', '-qc', '12-cart')
+  logEvent('sign-off-plan', { ends: true }, { by: 'test', cwd: dir, session: 's' })
+  writeFiles(dir, { '.git/skrymer-ai/decisions/12.md': decision('D-1'), '.git/skrymer-ai/decisions/12.published.json': JSON.stringify({ link: 'https://example.com/50', hash: '', entries: { 'D-1': { at: new Date(Date.now() + 1000).toISOString() } } }) })
+
+  // When a pack that doesn't cite it is linted
+  // Then it is named
+  assert.match(lintCell('RULED: "An empty cart shows no total." — hidden', { dir })[0] ?? '', /^- D-1: \S+12\.md logs this decision, and no row of the pack cites it/)
+})
+
+test('the user’s words are found whatever line endings, pipes and quotes hold them', () => {
+  // Given an issue with CRLF line endings, a pipe and a criterion of the agent's above the user's words
+  const issue = '- [ ] Cap at 999 (decided by the agent, D-1)\r\n\r\nNo tax on exports.\r\n\r\nShow net | gross.\r\n'
+
+  // When rows quote them, and a standing answer with a curly apostrophe and a pipe
+  // Then each is found
+  for (const words of ['No tax on exports.', 'Show net \\| gross.']) assert.deepEqual(lintCell(`RULED: "${words}" — done`, { issue }), [], words)
+  const dir = gitProject({ 'docs/standing-answers.md': '- 2026-12-01: "don’t show net | gross"\n' }, { 'a.md': 'a\n' })
+  writeFiles(dir, { '.git/skrymer-ai/decisions/feature.md': '## Settled by your standing answers\n\n- CR-1: "don’t show net | gross" — left\n' })
+  assert.deepEqual(lintCell('DECIDED: left — standing “don’t show net \\| gross”', { dir }), [])
+})
+
+test('a standing answer added to the default branch since the branch left it counts, if it is listed for its row', () => {
+  // Given a branch, and an answer its default branch got later
+  const dir = gitProject({ 'a.md': 'a\n' }, { 'b.md': 'b\n' })
+  const branch = git(dir, 'symbolic-ref', '--short', 'HEAD')
+  git(dir, 'switch', '-qc', 'later', 'origin/main')
+  writeFiles(dir, { 'docs/standing-answers.md': '- 2026-12-01: "always half up"\n' })
+  git(dir, 'add', 'docs')
+  git(dir, 'commit', '-qm', 'Answer')
+  git(dir, 'push', '-q', 'origin', 'later:main')
+  git(dir, 'fetch', '-q', 'origin')
+  git(dir, 'switch', '-q', branch)
+  const list = (id) => writeFiles(dir, { '.git/skrymer-ai/decisions/feature.md': `## Settled by your standing answers\n\n- ${id}: "always half up" — done\n` })
+
+  // When a row cites it, listed under its own id and under another
+  list('CR-1')
+  const own = lintCell('DECIDED: half up — standing "always half up"', { dir })
+  list('CR-9')
+  const other = runScript(SCRIPT, dir, ['pack.md', '--issue', 'issue.md'])
+
+  // Then only the first is clean
+  assert.deepEqual(own, [])
+  assert.match(other.stdout, /CR-1: settled by a standing answer that the decisions file doesn't list/)
+})
+
+test('a dismissal logged as a decision counts as decided, and one that says it changed nothing fixes nothing', () => {
+  // Given a dismissal with an entry, and a refactor whose entry has no commit
+  const dir = gitProject({ 'a.md': 'a\n' })
+  git(dir, 'switch', '-qc', '12-cart')
+  writeFiles(dir, { '.git/skrymer-ai/decisions/12.md': decision('D-1') })
+
+  // When each is linted
+  assert.deepEqual(lintCell('Dismissed: left to issue #530 — D-1', { dir }), [])
+  const refactor = lintCell('REFACTORED: 1a2b3c4 — check red/CR-1.log — D-1', { decisions: decision('D-1') })
+
+  // Then the event says it was decided, and the refactor is refused
+  assert.deepEqual(readEvents(eventsFile(join(dir, '.git'), '12'))[0].rows.map(({ outcome }) => outcome), ['decided'])
+  assert.match(refactor.join('\n'), /CR-1: D-1 says it changed nothing, and the cell says it was fixed/)
 })
 
 test('a clean pack’s event says what was ruled and what was decided', () => {
