@@ -17,7 +17,7 @@ Scripts do the deterministic parts, all through one entrypoint, `node <base>/../
 
 | Command | Does |
 | --- | --- |
-| `verify.mjs result head <issue>` / `charter <issue> "<charter>"` / `record …` / `carry <AC\|EX> --note "<why>"` / `check <issue> [--explore]` | The results file the coverage report reads, the charters an exploration registers, a verdict kept over a change that can't reach it, and the check that every AC and charter has a result for this code. |
+| `verify.mjs result head <issue>` / `charter <issue> "<charter>"` / `record …` / `carry <AC\|EX> --note "<why>"` / `check <issue> [--explore] [--issue <file>]` | The results file the coverage report reads, the charters an exploration registers, a verdict kept over a change that can't reach it, and the check that every AC and charter has a result for this code. |
 | `verify.mjs app open [--packaged] [--headed] [--no-build] [--keep-data \| --data <dir>]` | Builds the app as the shell's `scripts/launch.ts` says, starts it off screen on fresh data (or a folder a walk kept) with a backend port of its own, attaches `playwright-cli` and sizes the main window to the first target. Prints the command that drives it. |
 | `verify.mjs app windows` / `target <name>` / `layout` / `csp` | The app's windows; the main window sized to another target; the scripted layout checks; every Content Security Policy violation since launch. |
 | `verify.mjs app main '<fn>'` / `menu <id>` / `dialog <method> '<json>'` | What a page can't reach: a function in the main process, a menu item clicked, the next native dialog answered. |
@@ -65,7 +65,7 @@ no `stack up` and no dev server: the app spawns its own backend, as it does for 
    expect it to fail: its STOP is the note. When the build, the app or the window won't come
    up, record `verify.mjs result record AC-<issue>.<n> <target> blocked --note "<the
    STOP or error, as printed>"` for every visible AC at every target, then go on to `check`.
-9. **Check**: `verify.mjs result check <issue>`. It reads the ACs itself and fails on a missing
+9. **Check**: `verify.mjs result check <issue>`, with `--issue <file>` for a local issue. It reads the ACs itself and fails on a missing
    row. Fill what it names. If it stops (for example `gh` can't reach the tracker), say so as
    printed: the results are recorded but unchecked.
 10. **Clean up**: `verify.mjs app close`. `git status --short` should show nothing the

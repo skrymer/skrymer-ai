@@ -48,9 +48,9 @@ export const saveRound = (projectDir, judge, name, commit) => log(projectDir, { 
 /** Records that the result of [key] was carried to code it wasn't walked on, for the verdict auditor to judge. */
 export const saveCarry = (projectDir, key) => log(projectDir, { carried: key })
 
-/** The keys carried in this sign-off since a verdict auditor was last briefed. */
+/** The keys carried on this branch since a verdict auditor was last briefed, whichever sign-off carried them, as the result outlives it. */
 export function unauditedCarries(projectDir) {
-  const lines = logged(projectDir)
+  const lines = loggedEver(projectDir)
   return [...new Set(lines.slice(lines.findLastIndex(({ judge }) => judge === 'verdict-auditor') + 1).flatMap(({ carried }) => carried ?? []))]
 }
 
@@ -69,6 +69,12 @@ export function runningPlan(projectDir) {
 
 /** What the branch's sign-off logged since the last one ended. */
 function logged(projectDir) {
+  const lines = loggedEver(projectDir)
+  return lines.slice(lines.findLastIndex(({ ended }) => ended) + 1)
+}
+
+/** What the branch's sign-offs logged, oldest first. */
+function loggedEver(projectDir) {
   let text
   try {
     text = readFileSync(fileOf(projectDir, ROUNDS), 'utf8')
@@ -76,8 +82,7 @@ function logged(projectDir) {
     return []
   }
   const branch = branchName(projectDir)
-  const lines = text.split('\n').filter(Boolean).map((line) => JSON.parse(line)).filter((line) => line.branch === branch)
-  return lines.slice(lines.findLastIndex(({ ended }) => ended) + 1)
+  return text.split('\n').filter(Boolean).map((line) => JSON.parse(line)).filter((line) => line.branch === branch)
 }
 
 function log(projectDir, line) {

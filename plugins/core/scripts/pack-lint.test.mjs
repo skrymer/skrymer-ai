@@ -8,7 +8,7 @@ import { git, gitProject, runScript, writeFiles } from './git-fixture.mjs'
 import { GATES } from './config.mjs'
 import { AGENT_STEP, RANK } from './conformance.mjs'
 import { GATE_JUDGES } from './pack-lint.mjs'
-import { saveCarry, savePlan, saveRound } from './sign-off-state.mjs'
+import { endSignOff, saveCarry, savePlan, saveRound } from './sign-off-state.mjs'
 import { eventsFile, logEvent, readEvents } from './events.mjs'
 import { tempDir } from './temp-dir.mjs'
 
@@ -562,6 +562,9 @@ test('the final lint needs a walk of an issue with criteria, and a verdict audit
   writeFiles(dir, { '.git/skrymer-ai/verify/12/results.tsv': `AC-12.1\tphone\tpass\ts.png\t[carried from 1a2b3c4: a rename]\t${head}\n`, '.git/skrymer-ai/verify/12/head': `commit ${head}\ndiff clean\n` })
   saveCarry(dir, 'AC-12.1')
   const carried = lines()
+  endSignOff(dir)
+  savePlan(dir, { gates: ['verify'], diagrams: false })
+  const nextSignOff = lines()
   saveRound(dir, 'verdict-auditor', 'verdict-auditor', head)
   const audited = lines()
   saveCarry(dir, 'AC-12.1')
@@ -571,7 +574,48 @@ test('the final lint needs a walk of an issue with criteria, and a verdict audit
   assert.match(unwalked.join(), /^- issue 12: the plan selected verify, and no result of a walk is recorded/)
   assert.match(carried.join(), /^- AC-12\.1: carried past a change, and no verdict auditor has judged the reason since/)
   assert.deepEqual([without, audited], [[], []])
-  assert.deepEqual(again, carried)
+  assert.deepEqual([again, nextSignOff], [carried, carried])
+})
+
+test('on a branch of several issues, only one whose own text has criteria needs a walk', () => {
+  // Given a branch of two issues, whose saved text has criteria for the first alone
+  const dir = gitProject({ 'src/cart.ts': 'export const total = 0\n' })
+  git(dir, 'switch', '-qc', '12-13-cart')
+  savePlan(dir, { gates: ['verify'], diagrams: false })
+  run([], [], dir)
+  const text = (n, body) => `title:\tCart\nnumber:\t${n}\n--\n${body}\n`
+  writeFiles(dir, { 'both.md': text(12, '- [ ] It adds') + text(13, 'A refactor.') })
+
+  // When it is linted at the close
+  const { stdout } = runScript(SCRIPT, dir, ['pack.md', '--issue', 'both.md', '--final'])
+
+  // Then the refactor isn't asked for one
+  assert.deepEqual(stdout.match(/^- issue \d+/gm), ['- issue 12'])
+})
+
+test('a branch that names no issue is held by the issue’s text, criterion by criterion, and the close needs that text', () => {
+  // Given a branch named after nothing, with one of issue 12's two criteria walked before a fix
+  const dir = gitProject({ 'src/cart.ts': 'export const total = 0\n' })
+  savePlan(dir, { gates: ['verify'], diagrams: false })
+  run([], [], dir)
+  git(dir, 'add', '-A')
+  git(dir, 'commit', '-qm', 'walked')
+  const walked = git(dir, 'rev-parse', 'HEAD')
+  writeFiles(dir, { 'src/cart.ts': 'export const total = 1\n' })
+  git(dir, 'commit', '-qam', 'fix')
+  writeFiles(dir, {
+    '.git/skrymer-ai/verify/12/results.tsv': `AC-12.1\tphone\tpass\ts.png\t\t${walked}\n`,
+    '.git/skrymer-ai/verify/12/head': `commit ${git(dir, 'rev-parse', 'HEAD')}\ndiff clean\n`,
+    'twelve.md': 'title:\tCart\nnumber:\t12\n--\n## Acceptance criteria\n- [ ] It adds\n- [ ] It shows\nauthor:\tx\nassociation:\towner\n--\n- [ ] a note\n',
+  })
+
+  // When it is linted at the close with the issue, and without
+  const [named, unnamed] = [['--issue', 'twelve.md'], []].map((args) => runScript(SCRIPT, dir, ['pack.md', '--final', ...args]).stdout)
+
+  // Then the stale criterion and the unwalked one are named, no comment's box is, and a missing issue is said
+  assert.match(named, /^- issue 12: .* is recorded for AC-12\.2, so nothing shows it holds/m)
+  assert.match(named, /^- AC-12\.1: walked on code that changed since/m)
+  assert.match(unnamed, /^- --final needs --issue <file>/m)
 })
 
 /** A decisions file's entry [id], its commit [commit]. */
@@ -720,7 +764,6 @@ test('a criterion is the agent’s own only where its marker is, however the iss
     '- A cart may skip adding (decided by the agent)\n',
     '- A cart may skip adding [decided by agent, D-1]\n',
     '- A cart may skip adding — agent decision, D-1\n',
-    '- A cart may skip adding (D-1)\n',
   ]
   const users = [
     `1. A cart may skip adding\n2. It shouts ${own}\n`,
@@ -736,6 +779,15 @@ test('a criterion is the agent’s own only where its marker is, however the iss
   for (const issue of agents) assert.match(lintCell('', { row: row('A cart may skip adding'), issue: issue + rest })[0] ?? '', /^- TW-1: the JUSTIFIED cell quotes a criterion the agent wrote itself/, issue)
   for (const issue of users) assert.deepEqual(lintCell('', { row: row(issue.includes('may\n') ? 'A cart may - skip adding' : 'A cart may skip adding'), issue: issue + rest }), [], issue)
   assert.match(lintCell('RULED: "A cart may skip adding" — done', { issue: agents[0] })[0], /^- CR-1: the RULED cell quotes a criterion the agent wrote itself/)
+})
+
+test('the user’s ruling on a decision may name it', () => {
+  // Given comments of the user's that overturn a decision by its id
+  const comments = ['Overturn the 999 limit (D-2): allow any quantity', 'D-2 was decided by the agent, I disagree: allow any quantity', 'Allow any quantity [D-2]']
+
+  // When a row cites each
+  // Then it is a ruling
+  for (const words of comments) assert.deepEqual(lintCell(`RULED: "${words}" — lifted`, { issue: `- [ ] A cart\n\n${words}\n` }), [], words)
 })
 
 test('a ruling is found in other typography, and is no decision of the sign-off’s', () => {

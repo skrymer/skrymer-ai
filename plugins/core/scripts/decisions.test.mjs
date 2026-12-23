@@ -180,6 +180,19 @@ test('on GitHub only a decisions issue is ever edited', () => {
   assert.deepEqual(calls().map(({ args }) => args[1]), ['view'])
 })
 
+test('another feature’s decisions issue isn’t overwritten', () => {
+  // Given a decisions issue of another feature
+  const { publish, calls } = project([entry('D-1')], { gh: VIEWED('Decisions to review: Refunds', entry('D-1')) })
+
+  // When this one's are published to it
+  const { status, stdout } = publish('--to', 'https://github.com/acme/shop/issues/99')
+
+  // Then it stops at the look
+  assert.equal(status, 1)
+  assert.match(stdout, /is "Decisions to review: Refunds", and this feature's would be "Decisions to review: Cart limits"/)
+  assert.deepEqual(calls().map(({ args }) => args[1]), ['view'])
+})
+
 test('an answer counts only once the sign-off that asked is over, and holds what it was given to', () => {
   // Given a decision published in a running sign-off
   const { dir, file, publish } = project([entry('D-1')])
@@ -238,7 +251,7 @@ test('a deleted issue is made again, and keeps what was answered', () => {
 
 test('decisions go to no tracker while the config can’t say which', () => {
   // Given a local tracker beside an error, and a misspelt kind
-  for (const config of [`{ tracker: { kind: 'local' }, stacks: { gone: {} } }`, `{ tracker: { kind: 'locl' } }`]) {
+  for (const config of [`{ tracker: { kind: 'local' }, stacks: { gone: {} } }`, `{ tracker: { kind: 'locl' } }`, `{ tracker: 'local' }`]) {
     const { dir, publish, calls } = project([entry('D-1')])
     writeFiles(dir, { '.claude/skrymer-ai.config.mjs': `export default ${config}\n` })
 

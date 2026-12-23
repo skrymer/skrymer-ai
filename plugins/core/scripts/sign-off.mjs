@@ -87,6 +87,8 @@ async function main(args, projectDir) {
   if (args[0] === 'done') {
     const { 'conformance-auditor': audited, 'retro-miner': mined } = roundsOf(projectDir)
     if (audited && mined) saveAudited(projectDir, RELEASE)
+    const due = runningPlan(projectDir)?.audit === true && !(audited && mined)
+    if (due) process.stdout.write(`the plan made the ${[audited ? [] : 'conformance auditor', mined ? [] : 'retro'].flat().join(' and the ')} due, and this sign-off ran without: the next one owes both. Say so in the report.\n`)
     endSignOff(projectDir)
     return mark('sign-off-done', {}, 'the sign-off is recorded as over.', projectDir)
   }
