@@ -31,7 +31,7 @@ Slices may be 'HITL' or 'AFK'. HITL slices require human interaction, such as an
 - Prefer many thin slices over few thick ones
 </vertical-slice-rules>
 
-For each slice that touches a screen, an endpoint or a job, draft its states as [the states reference](../../reference/states.md) says.
+For each slice that adds or changes what a screen, an endpoint or a job does, draft its states as [the states reference](../../reference/states.md) says.
 
 ### 4. Quiz the user
 

@@ -69,7 +69,7 @@ When domain relationships are being discussed, stress-test them with specific sc
 
 ### Settle the states
 
-When the plan touches a screen, an endpoint or a job, settle its states before you finish, as [the states reference](../../reference/states.md) says. The whole list with your proposed answers is one question: does the user accept it? The answers go into the issue's acceptance criteria, or into your closing summary when there is no issue yet.
+When the plan adds or changes what a screen, an endpoint or a job does, settle its states before you finish, unless the user already accepted them in this session, as [the states reference](../../reference/states.md) says. The whole list with your proposed answers is one question: does the user accept it? The answers go into the issue's acceptance criteria, or into your closing summary when there is no issue yet.
 
 ### Cross-reference with code
 

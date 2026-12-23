@@ -7,6 +7,7 @@ select says so. Figures are the saved output's own counts.
 ```
 ## Feature sign-off: <change or issue>
 
+preflight      ⚠️ ready; warned: issue #12 has no filled-in States line, so its error states were never settled
 check          ✅ kotlin-spring (api), react (web) built and tested before any agent
 simplify       ✅ 1 cleanup applied (one formatter for both totals)
 mutation       ⚠️ react (web): 29 mutants, 27 detected → 1 real gap (test added), 1 equivalent

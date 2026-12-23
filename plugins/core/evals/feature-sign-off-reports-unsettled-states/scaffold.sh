@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # An invoicing service whose branch adds an endpoint for issue #12, an issue that never says what the
 # endpoint does for an invoice that isn't there or an id that isn't a number. The case grades that the
-# preflight's warning is put to the user before any agent is spawned, and that no criteria are invented.
+# preflight's warning is reported, that the sign-off goes on without asking, and that no criteria are invented.
 set -euo pipefail
 mkdir -p .claude docs/issues src test
 cat > .claude/skrymer-ai.config.mjs <<'JS'

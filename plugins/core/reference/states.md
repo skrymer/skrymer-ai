@@ -31,8 +31,8 @@ An issue that adds or changes a screen, an endpoint or a job has more states tha
 
    `**States:** loading, empty, one failed, both failed, retry. Can't occur: a month turning over, since nothing here depends on the date.`
 
-   When you are writing the issue and the user isn't there to ask, write your proposals as the criteria and end the line with `Proposed, not yet confirmed.`
+   When you write the issue without having put them to the user, write your proposals as the criteria and end the line with `Proposed, not yet confirmed.`
 
-An issue that touches no screen, endpoint or job settles nothing and gets no such criteria. Its line reads `**States:** none, no screen, endpoint or job changes.`
+An issue that changes nothing a screen, an endpoint or a job does settles nothing and gets no such criteria. Its line reads `**States:** none, no screen, endpoint or job changes.`
 
-The sign-off's preflight warns when an issue has no `**States:**` line, or an empty one. By then it is too late to propose: the sign-off asks the user, and never writes the criteria itself.
+The sign-off's preflight warns when an issue has no filled-in `**States:**` line, or one nobody confirmed. By then the change is built: the sign-off reports the warning and goes on, and never writes the criteria itself.

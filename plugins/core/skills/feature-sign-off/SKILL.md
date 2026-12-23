@@ -41,15 +41,14 @@ its judging.
 ## Before any agent
 
 0. **Preflight.** First of all, before the plan, run
-   `node <scripts>/preflight.mjs --sign-off`, adding `--issue <n>` when the change has an issue
-   (`--issue <path>` for one kept as a local file) and `--base <ref>` when the user named a base. It checks what the gates the plan selects need
+   `node <scripts>/preflight.mjs --sign-off`, adding the change's issue, if it has one, and `--base <ref>` when the user named a base. An issue filed as
+   a file in the repo is `--issue <path>`, also when it has a number; one on the tracker's site is
+   `--issue <n>`. It checks what the gates the plan selects need
    on this machine and in this repo, and installs nothing (ADR 0042). A **STOP** ends the sign-off
    here, before any build or agent: relay each line it printed, with its fix, and stop. Never
    work around a line, skip the gate it names, or spawn an agent to look into it. A **warning**
-   stops nothing. When it says the issue has no States line, look at the branch: if it adds or
-   changes what a screen, an endpoint or a job does, show the user the warning and ask whether to
-   settle the states now or go on without, and wait. If it doesn't, or nobody is there to ask, say so
-   in the report and go on. Never write those criteria yourself.
+   stops nothing: show it, go on without asking, and put it in the report. Never write the criteria
+   it misses yourself.
 1. **Plan.** Run `sign-off.mjs`, with preflight's `--base <ref>` if it took one, and show its output: the selected gates in core's order, the
    stacks each engine gate runs over, the fixed core, and the check each touched stack runs. A
    **STOP** (a config error, no change on the branch) ends the sign-off before it starts. Report
