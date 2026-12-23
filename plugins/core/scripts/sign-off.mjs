@@ -87,8 +87,10 @@ async function main(args, projectDir) {
   if (args[0] === 'pause') return pause(args.slice(1).join(' ').trim(), projectDir)
   if (args[0] === 'done') {
     const { 'conformance-auditor': audited, 'retro-miner': mined } = roundsOf(projectDir)
-    if (audited && mined) saveAudited(projectDir, RELEASE)
-    const due = runningPlan(projectDir)?.audit === true && !(audited && mined)
+    const plan = runningPlan(projectDir)
+    // A small one is no sample of the workflow, so its audit isn't the release's.
+    if (audited && mined && plan?.size !== 'small') saveAudited(projectDir, RELEASE)
+    const due = plan?.audit === true && !(audited && mined)
     if (due) process.stdout.write(`the plan made the ${[audited ? [] : 'conformance auditor', mined ? [] : 'retro'].flat().join(' and the ')} due, and this sign-off ran without: the next one owes both. Say so in the report.\n`)
     endSignOff(projectDir)
     return mark('sign-off-done', {}, 'the sign-off is recorded as over.', projectDir)
@@ -148,10 +150,10 @@ function grown(projectDir, branch, config) {
   if (size === 'small') return
   const gates = gatesOf(config, size)
   const audit = before.audit || auditedAt(projectDir) !== RELEASE
-  logEvent('sign-off-plan', { gates, size, audit, ends: true }, { by: 'sign-off', cwd: projectDir })
+  logEvent('sign-off-plan', { gates, size, audit, ends: true, grown: true }, { by: 'sign-off', cwd: projectDir })
   savePlan(projectDir, { gates, size, diagrams: config.signOff.diagrams.length > 0, audit })
   const added = [...gates.filter((gate) => !before.gates.includes(gate)), ...SMALL_SKIPS, 'resolutions pass', ...(config.signOff.diagrams.length ? ['diagram auditor'] : [])]
-  process.stdout.write(`the change is no longer small, so the sign-off is full from here: ${reasons.join('; ')}. Now also due: ${added.join(', ')}. Say so in the report, and run each in core's order; \`node ${SCRIPT}\` prints the whole plan.\n`)
+  process.stdout.write(`the change is no longer small, so the sign-off is full from here: ${reasons.join('; ')}. Now also due: ${added.join(', ')}. Say so in the report, and run them in core's order now, simplify first, on a commit of their own; the judges that ran get their second round after. \`node ${SCRIPT}\` prints the whole plan.\n`)
 }
 
 /**
@@ -192,7 +194,7 @@ function plan({ signOff, mutation, verify, check: stacks }, { base, changed, tou
   if (unselected.length) lines.push(`  not selected: ${unselected.join(', ')}`)
   const skipped = size === 'small' ? [...signOff.gates.filter((gate) => !gates.includes(gate)), ...SMALL_SKIPS, ...(signOff.diagrams.length ? ['diagram auditor'] : [])] : []
   if (skipped.length) lines.push(`  not run, since the change is small: ${skipped.join(', ')}`)
-  lines.push(size === 'small' ? 'fixed core of a small sign-off: test weakening, acceptance ledger, conformance check, and the resolutions pass once anything was fixed or decided' : `fixed core, in every sign-off: ${FIXED_CORE.join(', ')}`)
+  lines.push(size === 'small' ? 'fixed core of a small sign-off: test weakening, acceptance ledger, conformance check, and the resolutions pass once a finding was fixed, decided or dismissed' : `fixed core, in every sign-off: ${FIXED_CORE.join(', ')}`)
   lines.push(audit ? 'conformance auditor and retro: due, once the change is pushed' : `conformance auditor and retro: not due, ${size === 'small' ? 'as the change is small' : `this project was audited at skrymer-ai ${RELEASE}`} (--audit runs them anyway)`)
   lines.push(`test weakening, before the judging message: node ${join(dirname(SCRIPT), 'test-weakening.mjs')}${withBase}`)
   if (size === 'full') lines.push(signOff.diagrams.length ? `diagram auditor, in the judging message: ${signOff.diagrams.join(', ')}` : 'diagram auditor: off (signOff.diagrams names no doc)')

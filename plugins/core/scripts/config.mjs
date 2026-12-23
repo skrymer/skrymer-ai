@@ -297,7 +297,11 @@ export async function mergeConfig(projectDir, pluginRoot, project, { missingRoot
         mutation.push({ ...engine, run: ours(engine.run, stack.mutation?.run), pack, root: rel, notes, source: under(engine.source), tests: under(fragment.duplication?.tests) })
       }
       if (checks) verify.push({ pack, root: rel, ...checks })
-      if (fragment.risky) risky.push({ pack, root: rel, files: under(fragment.risky.files), lines: fragment.risky.lines })
+      if (fragment.risky) {
+        // Files that depend on the root are worked out when the plan reads them.
+        const { files: globs, lines } = fragment.risky
+        risky.push({ pack, root: rel, lines, get files() { return under(typeof globs === 'function' ? globs(read, at) : globs) } })
+      }
       // A pack's check may depend on the root, such as kotlin-spring's regenerating jOOQ where the build
       // generates it. It is worked out when first read, so the hooks loading the config read no build file.
       // It gets the root's toolchain too, for a command it runs inside a shell step, which the toolchain can't see.
@@ -512,7 +516,7 @@ function validSignOff(block = {}, engines, projectDir, errors, contextErrors) {
     for (const doc of diagrams) if (!existsSync(join(projectDir, doc))) contextErrors.push(`signOff.diagrams: "${doc}" does not exist in the project.`)
   }
   const fixed = (gate) => FIXED_WITH_ENGINE.includes(gate) && available(gate)
-  return { gates: GATES.filter((gate) => fixed(gate) || (Array.isArray(gates) && gates.includes(gate))), docs, diagrams, risky }
+  return { gates: GATES.filter((gate) => fixed(gate) || (Array.isArray(gates) && gates.includes(gate))), docs, diagrams, risky: Array.isArray(risky) ? projectGlobs(risky, 'signOff.risky', errors) : [] }
 }
 
 /** [command] if it is a list of words with one holding `{test}`, the test to run, else null with an error under [label]. */

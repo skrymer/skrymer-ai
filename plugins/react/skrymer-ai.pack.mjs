@@ -275,9 +275,7 @@ export default {
   ],
   // What sends a small change through the full sign-off (core's change-size.mjs), besides core's own list.
   risky: {
-    get files() {
-      return [`${API_CLIENT}/**`]
-    },
+    files: (read, { files }) => [`${clientOutput(read, files)}/**`],
     lines: /dangerouslySetInnerHTML|\binnerHTML\b|document\.cookie|\b(?:local|session)Storage\b|\bcredentials:/,
   },
   mutation: {

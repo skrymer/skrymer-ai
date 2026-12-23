@@ -64,8 +64,8 @@ check is what the per-run slots say: that is yours.
    wrote, edited or ran a mutating command broke its contract, and its report doesn't stand. Check
    each sent brief's slot values: they describe and never defend, name no instance of what to look
    for, and carry no other agent's conclusion. Check for
-   absence: the adversary and the acceptance ledger have transcripts in every sign-off (a SKIPPED
-   ledger is a transcript), and so does the blind arbiter wherever two agents split on one question.
+   absence: the acceptance ledger has a transcript in every sign-off (a SKIPPED ledger is one), the
+   adversary in every one but a small change's, whose pack passes its lint without that source, and so does the blind arbiter wherever two agents split on one question.
 6. **Does each ledger red prove its criterion?** The pack's Ledger table cites, for each
    `MET (test: …)` row, the red the recorder ran with the mutation the ledger named. The lint has
    checked that each log exists. Check that the log's `mutation:` line is the one the ledger's

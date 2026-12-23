@@ -7,7 +7,7 @@ import { changedOnBranch } from './branch.mjs'
 import { sizeOf } from './change-size.mjs'
 import { loadConfig } from './config.mjs'
 import { git, gitProject, runScript, writeFiles } from './git-fixture.mjs'
-import { lastPlan } from './sign-off-state.mjs'
+import { auditedAt, lastPlan, saveRound } from './sign-off-state.mjs'
 
 const HERE = dirname(fileURLToPath(import.meta.url))
 const SIGN_OFF = join(HERE, 'sign-off.mjs')
@@ -76,17 +76,63 @@ test('one line on the risk list makes a change full, and says which', async () =
     'web/index.html': [/changes a line on the risk list: <meta http-equiv="Content-Security-Policy">/, '<meta http-equiv="Content-Security-Policy">\n'],
     'web/src/raw.tsx': [/changes a line on the risk list: dangerously/, 'dangerouslySetInnerHTML={{ __html }}\n'],
     'api/src/main/kotlin/acme/Cart.kt': [/changes a line on the risk list: @PreAuthorize/, '@PreAuthorize("x")\n'],
+    'web/src/invite/authors.ts': [/changes a line on the risk list: user\.passwordHash/, 'user.passwordHash = encode(newPassword)\n'],
+    'web/src/a.ts': [/changes a line on the risk list: const isAuth/, 'const isAuthenticated = true\n'],
+    'api/src/main/kotlin/acme/Line.kt': [/changes a line on the risk list: @field:JsonProperty/, '@field:JsonProperty("total")\n'],
+    'web/src/docs/Page.tsx': [/changes a line on the risk list: dangerously/, 'dangerouslySetInnerHTML={{ __html }}\n'],
+    'web/nginx.conf': [/is a build, deploy or release file/],
+    'vercel.json': [/is a build, deploy or release file/],
+    'api/buildSrc/src/main/kotlin/Rules.kt': [/is a build, deploy or release file/],
+    'web/.eslintrc': [/is the config of the project's checks/],
+    'web/.prettierrc.toml': [/is the config of the project's checks/],
+    'web/.eslintignore': [/is the config of the project's checks/],
+    'e2e/package.json': [/is a dependency list/],
+    'e2e/payments/pay.spec.ts': [/is on the project's risk list/],
+    'web/src/rates/eu.ts': [/is on the project's risk list/],
     'tools/x.ts': [/is in no stack/],
     'web/logo.png': [/its lines can't be counted: web\/logo\.png is binary/, 'a\0b'],
   }
   for (const [file, [reason, text = 'x\n']] of Object.entries(cases)) {
     // When each is sized
-    const found = await size(project({ [file]: text }, { signOff: "{ risky: ['web/src/billing/**'] }" }))
+    const found = await size(project({ [file]: text }, { signOff: "{ risky: ['./web/src/billing/**', 'web/src/rates', 'e2e/payments/**'] }" }))
 
     // Then it is full, for that reason
     assert.equal(found.size, 'full', file)
     assert.match(found.reasons.join('; '), reason)
   }
+})
+
+test('a file moved off a risky path, one outside the project and a client generated elsewhere are full, and names that only look risky are not', async () => {
+  // Given a guard moved out of the auth folder, a project in a folder of a repo whose shared package changed, and a client in a folder of its own
+  const moved = project({ 'web/src/auth/guard.ts': null, 'web/src/lib/guard.ts': lines(40) }, { base: { 'web/src/auth/guard.ts': lines(40) } })
+  git(moved, 'add', '-A')
+  const config = "export default { stacks: { react: { roots: ['web'], check: [['true']] } } }\n"
+  const shop = { 'apps/shop/.claude/skrymer-ai.config.mjs': config, 'apps/shop/web/package.json': '{}\n' }
+  const [shared, docs] = [{ 'packages/shared/money.ts': 'x\n' }, { 'packages/shared/README.md': 'x\n', 'docs/a.txt': 'x\n' }].map((beside) => join(gitProject(shop, { 'apps/shop/web/src/a.ts': 'x\n', ...beside }), 'apps/shop'))
+  const client = project({ 'web/src/client/types.gen.ts': 'x\n' }, { base: { 'web/openapi-ts.config.ts': "export default { input: '../api/openapi.json', output: 'src/client' }\n" } })
+  const plain = project({ 'web/src/InviteAuthor.ts': 'const invite = 1\n' })
+
+  // When each is sized
+  const [first, second, third, fourth, fifth] = await Promise.all([moved, shared, docs, client, plain].map(size))
+
+  // Then each is full for its own reason, and docs outside and a plain name are small
+  assert.match(first.reasons.join(), /web\/src\/auth\/guard\.ts is authentication/)
+  assert.match(second.reasons.join(), /packages\/shared\/money\.ts is outside the project/)
+  assert.match(fourth.reasons.join(), /types\.gen\.ts is on the react pack's risk list/)
+  assert.deepEqual([third.reasons, fifth.reasons], [[], []])
+})
+
+test('an audit asked for on a small change isn’t the release’s', () => {
+  // Given a small change planned with the audit, which ran
+  const dir = project({ 'web/src/cart.ts': lines(4) })
+  runScript(SIGN_OFF, dir, ['--audit'])
+  for (const judge of ['conformance-auditor', 'retro-miner']) saveRound(dir, judge, judge, git(dir, 'rev-parse', 'HEAD'))
+
+  // When it is done
+  runScript(SIGN_OFF, dir, ['done'])
+
+  // Then the next full one still owes it
+  assert.equal(auditedAt(dir), null)
 })
 
 test('a line removed counts, a pack’s pattern holds only in its stack, and two stacks are full', async () => {

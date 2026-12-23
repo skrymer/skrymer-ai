@@ -56,7 +56,7 @@ process.stdout.write(${JSON.stringify(ISSUE)})
  * of a gated file was judged by the TDD and skill gates, and the only Bash command ran the tests.
  * Each option makes one step deviate.
  */
-function instance({ simplifyAt = '10:01:00', adversaryBrief, skipRow = false, bashWrite = false, ungatedEdit = false, without = [], judges = JUDGES.filter(({ name }) => !without.includes(name)), size, fixed, extra = [], gates = ['simplify', 'code-review', 'verify'], preflight = '10:00:05', weakening = '10:04:00', failedEdit = false, worktreeBash = false, walked = true, audit, judgingAt = '10:03:00', closeAt = '10:32:00' } = {}) {
+function instance({ simplifyAt = '10:01:00', adversaryBrief, skipRow = false, bashWrite = false, ungatedEdit = false, without = [], judges = JUDGES.filter(({ name }) => !without.includes(name)), size, fixed, grown, extra = [], gates = ['simplify', 'code-review', 'verify'], preflight = '10:00:05', weakening = '10:04:00', failedEdit = false, worktreeBash = false, walked = true, audit, judgingAt = '10:03:00', closeAt = '10:32:00' } = {}) {
   const dir = realpathSync(tempDir('conform-project-'))
   writeFiles(dir, {
     '.claude/skrymer-ai.config.mjs': "export default { stacks: { 'web-e2e': { roots: ['web'] } }, tdd: { files: ['web/src/**'] }, skills: { files: [{ id: 'cart', path: '^web/src/', skills: ['cart-rules'], why: 'The cart follows its rules.' }] } }\n",
@@ -142,6 +142,7 @@ function instance({ simplifyAt = '10:01:00', adversaryBrief, skipRow = false, ba
       ...(ungatedEdit ? [] : judged('09:05:03', cart)),
       ...(preflight ? [event(preflight, 'preflight', { mode: 'sign-off', outcome: 'ready', lacking: [], checks: 3, ms: 400 })] : []),
       event('10:00:10', 'sign-off-plan', { by: 'sign-off', gates, audit, ...(size && { size }) }),
+      ...(grown ? [event(grown, 'sign-off-plan', { by: 'sign-off', gates, audit, size: 'full', grown: true })] : []),
       ...(fixed ? [event('10:20:00', 'findings', { rows: [{ id: 'CR-1', agent: 'code-reviewer', outcome: fixed }] })] : []),
       ...(weakening ? [event(weakening, 'test-weakening', { files: 1, findings: 0 })] : []),
       ...rendered.map(({ name, agent, time }) => event(time, 'brief', { agent, name, sha256: sha(brief(name)) })),
@@ -576,15 +577,28 @@ test('conform reports a conformance auditor that ran after the retro miner, and 
 })
 
 test('conform expects no adversary of a small change, and a resolutions pass only once something was fixed', () => {
-  // Given small changes that ran neither, with a finding dismissed and one fixed, and a full one that ran neither
+  // Given small changes that ran neither, with a finding justified, one fixed and one dismissed in words of its own, and a full one that ran neither
   const lean = { audit: false, without: ['adversary', 'resolutions'] }
-  const [dismissed, fixed, full] = [{ ...lean, size: 'small', fixed: 'other' }, { ...lean, size: 'small', fixed: 'fixed' }, { ...lean, size: 'full' }].map((options) => conform(instance(options).dir).stdout)
+  const [justified, fixed, other, full] = [{ ...lean, size: 'small', fixed: 'justified' }, { ...lean, size: 'small', fixed: 'fixed' }, { ...lean, size: 'small', fixed: 'other' }, { ...lean, size: 'full' }].map((options) => conform(instance(options).dir).stdout)
 
   // When the conformance of each is checked
-  // Then the first has no deviation, the second lacks the pass, and the third both
-  assert.equal(deviations(dismissed), '--- deviations: none\n')
-  assert.match(dismissed, /, a small change, gates selected: /)
-  assert.match(dismissed, /^ {2}not due: adversary, resolutions, since the change is small and nothing was fixed or decided$/m)
-  assert.match(deviations(fixed), /^--- deviations: 1\n1\. presence: resolutions runs in every sign-off/)
+  // Then the first has no deviation, the next two lack the pass, and the last both
+  assert.equal(deviations(justified), '--- deviations: none\n')
+  assert.match(justified, /, a small change, gates selected: /)
+  assert.match(justified, /^ {2}not due: adversary, resolutions, since the change is small and nothing was fixed, decided or dismissed$/m)
+  for (const each of [fixed, other]) assert.match(deviations(each), /^--- deviations: 1\n1\. presence: resolutions runs in every sign-off/)
   assert.match(deviations(full), /^--- deviations: 2\n/)
+})
+
+test('the steps a grown sign-off adds are held to core’s order among themselves, not to those that ran before it grew', () => {
+  // Given a sign-off whose simplify ran after its judges, one whose change had grown between them, and one that grew before both
+  const grownAt = (grown) => deviations(conform(instance({ simplifyAt: '10:20:00', grown }).dir).stdout)
+
+  // When the conformance of each is checked
+  const [never, between, before] = [grownAt(), grownAt('10:19:00'), grownAt('10:00:30')]
+
+  // Then only the one that grew between them is in order
+  assert.match(never, /before simplify at /)
+  assert.doesNotMatch(between, /before simplify at /)
+  assert.match(before, /before simplify at /)
 })

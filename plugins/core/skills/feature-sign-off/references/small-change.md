@@ -8,8 +8,8 @@ The plan sizes the change: **small** is at most 100 changed source lines, tests 
 
 - Verify's walk is checked with `result check <issue>`, without `--explore`. After a fix, walk again whatever is stale. Nothing is carried, since no auditor would judge it.
 - A finding that only a break-it charter could settle is no `CLAIM` here. Plan again with `--full`.
-- **The resolutions pass runs once anything was fixed or decided**, as in a full sign-off, and not when nothing was.
+- **The resolutions pass runs once a finding was fixed, decided or dismissed**, as in a full sign-off, and not when none was.
 
-**A change that grows** past the limit, or onto the risk list, while it is fixed becomes full: `sign-off.mjs check` says so and names what is now due. Run that before the close, on the commit as it is then, and say it in the report. A sign-off never goes back to small.
+**A change that grows** past the limit, or onto the risk list, while it is fixed becomes full: `sign-off.mjs check` says so and names what is now due: simplify first, then the rest beside the second round. Run that before the close, on the commit as it is then, and say it in the report. A sign-off never goes back to small.
 
 **The report** gives each step that didn't run its line, `mutation  not run, the change is small`, never as passed.

@@ -103,7 +103,7 @@ export const SKILL_STEP = { simplify: 'simplify', 'mutation-test': 'mutation', v
 const FIXED = ['sign-off-judging', 'test-weakening', 'adversary', 'acceptance-ledger', 'resolutions', 'sign-off-close']
 
 /** The outcomes of a finding that changed code. */
-const FIXES = ['fixed', 'refactored', 'restored', 'decided']
+const NO_FIX = ['justified', 'claim']
 
 /** Steps that run after this check, so one not yet run is pending. */
 const AFTER = ['conformance', 'retro']
@@ -184,14 +184,17 @@ function orderAndPresence({ events, start, gates, audit, small, agents, conducto
   for (const occurrence of seen.sort((a, b) => a.at - b.at)) if (!first.has(occurrence.step)) first.set(occurrence.step, occurrence)
   const present = [...first.values()]
   const deviations = []
+  // Once a small change grew, the steps that adds run after those that ran, so the two aren't in one order.
+  const grew = Date.parse(events.findLast(({ type, at, grown }) => type === 'sign-off-plan' && grown && Date.parse(at) >= start)?.at)
+  const apart = (early, late) => early.at >= grew && late.at < grew
   for (const late of present) {
-    for (const early of present.filter((step) => RANK[step.step] < RANK[late.step] && step.at > late.at)) {
+    for (const early of present.filter((step) => RANK[step.step] < RANK[late.step] && step.at > late.at && !apart(step, late))) {
       deviations.push({ rule: 'order', text: `${late.step} ran at ${iso(late.at)}, before ${early.step} at ${iso(early.at)}, which core runs first`, evidence: [late.evidence, early.evidence] })
     }
   }
   deviations.sort((a, b) => present.findIndex(({ evidence }) => evidence === a.evidence[0]) - present.findIndex(({ evidence }) => evidence === b.evidence[0]))
-  // A small change gets no adversary, and the resolutions pass only once something was fixed or decided (ADR 0060).
-  const fixed = events.some(({ type, at, rows }) => type === 'findings' && Date.parse(at) >= start && rows?.some(({ outcome }) => FIXES.includes(outcome)))
+  // A small change gets no adversary, and the resolutions pass only once a finding was fixed, decided or dismissed (ADR 0060).
+  const fixed = events.some(({ type, at, rows }) => type === 'findings' && Date.parse(at) >= start && rows?.some(({ outcome }) => !NO_FIX.includes(outcome)))
   const skipped = small ? ['adversary', ...(fixed ? [] : ['resolutions'])] : []
   const expected = [...new Set(['preflight', 'plan', ...(gates ?? []), ...FIXED.filter((step) => !skipped.includes(step)), ...(audit ? AFTER : [])])]
   const unknown = expected.filter((step) => !(step in RANK))
@@ -208,7 +211,7 @@ function orderAndPresence({ events, start, gates, audit, small, agents, conducto
       `order and presence: ${present.map(({ step }) => step).join(', ') || 'no step ran'}${deviations.some(({ rule }) => rule === 'order') ? '' : ", in core's order"}\n` +
       (pending.length ? `  pending: ${pending.join(', ')}, which ${pending.length === 1 ? 'runs' : 'run'} after this check\n` : '') +
       (notDue.length ? `  not due: ${notDue.join(', ')}, which run in the first sign-off after a new skrymer-ai release, or when asked for\n` : '') +
-      (leftOut.length ? `  not due: ${leftOut.join(', ')}, since the change is small${leftOut.includes('resolutions') ? ' and nothing was fixed or decided' : ''}\n` : '') +
+      (leftOut.length ? `  not due: ${leftOut.join(', ')}, since the change is small${leftOut.includes('resolutions') ? ' and nothing was fixed, decided or dismissed' : ''}\n` : '') +
       (unknown.length ? `  not checked: ${unknown.join(', ')}, which this check knows no step for\n` : ''),
     deviations,
     ran: new Set(first.keys()),
