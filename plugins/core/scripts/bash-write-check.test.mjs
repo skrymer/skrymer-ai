@@ -299,7 +299,7 @@ test('a write the command commits is named with the reset that undoes it, and co
   // Then the approved commit stands, and the written one is named with its reset
   assert.equal(work.stdout, '')
   const { reason } = JSON.parse(committed.stdout)
-  assert.match(reason, /It committed web\/src\/cart\.ts in [0-9a-f]{12}/)
+  assert.match(reason, /web\/src\/cart\.ts was committed in [0-9a-f]{12} while the command ran/)
   assert.match(reason, new RegExp(`git reset --soft ${git(dir, 'rev-parse', 'HEAD~1').slice(0, 12)}`))
   assert.notEqual(base, git(dir, 'rev-parse', 'HEAD~1'))
 })
@@ -312,7 +312,7 @@ function whileWaiting(dir, work, command = 'until [ -f x ]; do sleep 10; done') 
   return hook(dir, 'PostToolUse', command, id)
 }
 
-test('approved Edits another agent commits while a command runs stand, with converted line endings too', () => {
+test('an approved Edit another agent commits while a command runs stands, and the next Edit after it, with converted line endings too', () => {
   // Given a project, and one whose repo converts line endings
   const converting = project()
   git(converting, 'config', 'core.autocrlf', 'true')
@@ -322,6 +322,8 @@ test('approved Edits another agent commits while a command runs stand, with conv
       writeFileSync(join(dir, 'web/src/cart.ts'), text)
       edited(dir, 'web/src/cart.ts')
       git(dir, 'commit', '-qam', 'the other session')
+      writeFileSync(join(dir, 'web/src/cart.ts'), text.replace('7', '8'))
+      edited(dir, 'web/src/cart.ts')
     })
 
     // Then the waiting agent is told nothing
@@ -336,11 +338,7 @@ test('a gated file a command writes over or removes after another agent committe
   const breaches = {
     'writes over it': (dir) => writeFileSync(join(dir, file), 'x\n'),
     'removes it': (dir) => rmSync(join(dir, file)),
-    'stages other bytes': (dir) => {
-      writeFileSync(join(dir, file), 'x\n')
-      git(dir, 'add', file)
-      writeFileSync(join(dir, file), approved)
-    },
+    'takes it out of the index': (dir) => git(dir, 'rm', '-q', '--cached', file),
   }
   for (const [name, breach] of Object.entries(breaches)) {
     const dir = project()
@@ -354,29 +352,97 @@ test('a gated file a command writes over or removes after another agent committe
     })
 
     // Then the file is named and back as the commit holds it, in the index too, and the commit stands
-    assert.match(JSON.parse(stdout || '{}').reason ?? '', /the command changed web\/src\/cart\.test\.ts.*put back as committed in [0-9a-f]{12}/, name)
+    assert.match(JSON.parse(stdout || '{}').reason ?? '', /The command changed web\/src\/cart\.test\.ts.*web\/src\/cart\.test\.ts is put back/, name)
     assert.equal(read(dir, file), approved, name)
     assert.equal(git(dir, 'status', '--porcelain').trim(), '', name)
     assert.equal(git(dir, 'log', '-1', '--format=%s').trim(), 'the other session', name)
   }
 })
 
-test('an approved Edit made after the commit stands too', () => {
+test('an Edit approved while a command runs is what its file is put back to, committed or not', () => {
+  for (const commit of [true, false]) {
+    // Given a project
+    const dir = project()
+
+    // When a file is edited twice while a command runs, the first perhaps committed, and the command writes over it
+    const { stdout } = whileWaiting(dir, () => {
+      for (const total of [7, 8]) {
+        writeFileSync(join(dir, 'web/src/cart.ts'), `export const total = ${total}\n`)
+        edited(dir, 'web/src/cart.ts')
+        if (commit && total === 7) git(dir, 'commit', '-qam', 'the other session')
+      }
+      writeFileSync(join(dir, 'web/src/cart.ts'), 'x\n')
+    })
+
+    // Then it is named, and holds the second Edit
+    assert.match(JSON.parse(stdout).reason, /The command changed web\/src\/cart\.ts/)
+    assert.equal(read(dir, 'web/src/cart.ts'), 'export const total = 8\n')
+  }
+})
+
+test('a file committed unapproved while a command runs, which the command then writes over, is put back as committed', () => {
   // Given a project
   const dir = project()
 
-  // When a file is edited, committed and edited again while a command waits
+  // When the user commits a hand edit over an approved one, and the command overwrites it
   const { stdout } = whileWaiting(dir, () => {
-    for (const total of [7, 8]) {
-      writeFileSync(join(dir, 'web/src/cart.ts'), `export const total = ${total}\n`)
-      edited(dir, 'web/src/cart.ts')
-      if (total === 7) git(dir, 'commit', '-qam', 'the other session')
-    }
+    writeFileSync(join(dir, 'web/src/cart.ts'), 'export const total = 5\n')
+    edited(dir, 'web/src/cart.ts')
+    writeFileSync(join(dir, 'web/src/cart.ts'), 'export const total = 7\n')
+    git(dir, 'commit', '-qam', 'by hand')
+    writeFileSync(join(dir, 'web/src/cart.ts'), 'x\n')
   })
 
-  // Then nothing is said and the second Edit stands
-  assert.equal(stdout, '')
-  assert.equal(read(dir, 'web/src/cart.ts'), 'export const total = 8\n')
+  // Then both the command's write and the commit are named, and the commit's bytes are back
+  assert.match(JSON.parse(stdout).reason, /The command changed web\/src\/cart\.ts.*web\/src\/cart\.ts was committed/)
+  assert.equal(read(dir, 'web/src/cart.ts'), 'export const total = 7\n')
+})
+
+test('a conflict another agent’s merge leaves in a file it just committed, and a formatter’s rewrite of one, stand', () => {
+  // Given a project with a branch that changes a gated file, and one to format
+  const dir = project()
+  const formatted = project()
+  git(dir, 'checkout', '-qb', 'other')
+  writeFileSync(join(dir, 'web/src/cart.ts'), 'export const total = 1\n')
+  git(dir, 'commit', '-qam', 'theirs')
+  git(dir, 'checkout', '-q', 'main')
+  const commit = (at) => {
+    writeFileSync(join(at, 'web/src/cart.ts'), 'export const total = 7\n')
+    edited(at, 'web/src/cart.ts')
+    git(at, 'commit', '-qam', 'the other session')
+  }
+
+  // When the other agent commits an approved Edit, and then a merge stops, or this command's formatter rewrites the file
+  const merged = whileWaiting(dir, () => {
+    commit(dir)
+    spawnSync('git', ['-c', 'user.email=dev@acme.test', '-c', 'user.name=dev', 'merge', 'other'], { cwd: dir, env: { ...process.env, ...GIT_ENV } })
+  })
+  const rewritten = whileWaiting(formatted, () => {
+    commit(formatted)
+    writeFileSync(join(formatted, 'web/src/cart.ts'), 'export const total = 7;\n')
+  }, 'pnpm exec prettier --write web/src')
+
+  // Then neither is touched
+  assert.equal(merged.stdout, '')
+  assert.match(read(dir, 'web/src/cart.ts'), /<<<<<<<[\s\S]*>>>>>>>/)
+  assert.equal(rewritten.stdout, '')
+  assert.equal(read(formatted, 'web/src/cart.ts'), 'export const total = 7;\n')
+})
+
+test('a file that can’t be put back, as another git holds the index, is still named to the agent', () => {
+  // Given a project
+  const dir = project()
+
+  // When a command overwrites a gated file while another agent's git holds the index
+  const { stdout } = whileWaiting(dir, () => {
+    writeFileSync(join(dir, 'web/src/cart.ts'), 'x\n')
+    writeFileSync(join(dir, '.git/index.lock'), '')
+  })
+
+  // Then the refusal names the file, why it still holds the command's bytes, and their blob
+  const { decision, reason } = JSON.parse(stdout)
+  assert.equal(decision, 'block')
+  assert.match(reason, /web\/src\/cart\.ts could not be put back \(.*index\.lock.*git cat-file -p [0-9a-f]{40}/s)
 })
 
 test('bytes approved for another file, or before the command began, do not let it commit them', () => {
@@ -395,7 +461,7 @@ test('bytes approved for another file, or before the command began, do not let i
   const older = bash(dir, `git checkout -q HEAD~2 -- web/src/cart.ts && ${COMMIT}`)
 
   // Then each is named with the reset that undoes it
-  for (const [{ stdout }, file] of [[emptied, 'cart.test.ts'], [older, 'cart.ts']]) assert.match(JSON.parse(stdout || '{}').reason ?? '', new RegExp(`It committed web/src/${file.replaceAll('.', '\\.')} in [0-9a-f]{12}: undo that`), file)
+  for (const [{ stdout }, file] of [[emptied, 'cart.test.ts'], [older, 'cart.ts']]) assert.match(JSON.parse(stdout || '{}').reason ?? '', new RegExp(`web/src/${file.replaceAll('.', '\\.')} was committed in [0-9a-f]{12} .*undo it with`), file)
 })
 
 test('a commit made while a command runs that commits nothing itself is named without an order to reset it', () => {
@@ -415,24 +481,9 @@ test('a commit made while a command runs that commits nothing itself is named wi
   assert.equal(decision, 'block')
   assert.match(reason, /web\/src\/cart\.ts was committed in [0-9a-f]{12} while the command ran/)
   assert.doesNotMatch(reason, /tax\.ts/)
-  assert.match(reason, /If the command didn't make that commit, another agent or the user did: leave it as it is/)
-  assert.doesNotMatch(reason, /It committed|the command changed/)
+  assert.match(reason, /If the command made that commit, undo it with .*If it didn't, another agent or the user did: leave the commit as it is/)
+  assert.doesNotMatch(reason, /The command changed/)
   assert.equal(git(dir, 'log', '-1', '--format=%s').trim(), 'the other session')
-})
-
-test('a command that changes an approved file and commits it is still told to undo its commit, however it spells git commit', () => {
-  for (const commit of [COMMIT, `(${COMMIT})`, `GIT_EDITOR=true ${COMMIT}`, `git -C . ${COMMIT.slice(4)}`, `sh -c "${COMMIT}"`]) {
-    // Given approved work on a gated file
-    const dir = project()
-    writeFileSync(join(dir, 'web/src/cart.ts'), 'export const total = 7\n')
-    edited(dir, 'web/src/cart.ts')
-
-    // When a command writes over it and commits
-    const { stdout } = bash(dir, `printf "export const total = 9\\n" | dd of=web/src/cart.ts status=none && ${commit}`)
-
-    // Then it is told to reset its commit
-    assert.match(JSON.parse(stdout).reason, /It committed web\/src\/cart\.ts in [0-9a-f]{12}: undo that with `git reset --soft/, commit)
-  }
 })
 
 test('bytes a command writes and stages are taken out of the index too', () => {
@@ -605,12 +656,12 @@ test('a gated file written beside setup, or changed after it wrote it, is put ba
   const other = bash(beside, `${APPLY} && echo "val rate = 0" > backend/src/main/kotlin/Tax.kt`)
   const changed = bash(after, `${APPLY} && echo "// off" > ${RULES}`)
 
-  // Then the source file is removed and named alone, and the changed file is removed
+  // Then the source file is removed and named alone, and the changed file is back as setup wrote it
   assert.equal(existsSync(join(beside, 'backend/src/main/kotlin/Tax.kt')), false)
   assert.match(read(beside, RULES), /class CodeRulesTest/)
   const { reason } = JSON.parse(other.stdout)
   assert.match(reason, /Tax\.kt/)
   assert.doesNotMatch(reason, /CodeRulesTest/)
-  assert.equal(existsSync(join(after, RULES)), false)
+  assert.equal(read(after, RULES), read(beside, RULES))
   assert.match(JSON.parse(changed.stdout).reason, /CodeRulesTest/)
 })

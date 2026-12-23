@@ -9,10 +9,10 @@
  * left it unmerged, under the tool call's id. A file left out matched HEAD in the index and the
  * work tree. PostToolUse, or PostToolUseFailure when the command exited non-zero, compares the
  * gated files again and puts back each one the command changed, in the work tree and the index,
- * keeping the command's version as a blob it names. A change committed on top of HEAD can't be put
- * back without rewriting history, so it is named: with the reset that undoes it when the command
- * runs `git commit`, else as a commit another agent or the user may have made meanwhile, which only
- * the one who ran the command can tell.
+ * keeping the command's version as a blob it names. A change committed on top of HEAD meanwhile
+ * can't be put back without rewriting history, and may be another agent's or the user's, so it is
+ * named with the reset that undoes it for a command that made it. From there on the file is judged
+ * against that commit: what the command did to it after is put back as committed.
  * Claude is told to redo the change with Edit/Write, which Probity judges.
  *
  * What a command may change: a file to its bytes at a HEAD it checked out (a switch, a reset, a
@@ -21,8 +21,8 @@
  * test is put back, since a red test removed is a gate skipped. A file whose bytes an approved
  * Edit or Write left stands too, so an Edit that lands while the command runs isn't rolled back:
  * the formatter hook records them in a ledger before and after it formats. So do the bytes setup's
- * `apply` wrote, the release's own, which it records there itself. A commit another agent makes meanwhile stands
- * where it holds bytes approved for that very file since the command began. So does a file a pack's
+ * `apply` wrote, the release's own, which it records there itself. A commit stands where it holds bytes approved
+ * for that very file since the command began. So does a file a pack's
  * formatter covers, when every command run is that formatter.
  *
  * Writes by a command left running in the background land after the check and aren't seen. Fails
@@ -117,7 +117,8 @@ const stateDir = (top) => resolve(top, git(top, ['rev-parse', '--git-path', 'skr
 /**
  * Records the bytes an approved Edit or Write, or setup's `apply`, left in [filePath], so a Bash call under way at the
  * time doesn't take them for its own. Each version is a file of its own, named by its blob, so two
- * writes at once can't lose one another, and once more for its path, with the time. Best-effort: outside a git repo, or on any error, it
+ * writes at once can't lose one another. It is recorded once more for its path, with the time, as
+ * its bytes and as git would commit them. Best-effort: outside a git repo, or on any error, it
  * records nothing.
  */
 export function recordWrite(projectDir, filePath) {
@@ -132,21 +133,34 @@ export function recordWrite(projectDir, filePath) {
     prune(ledger)
     const blob = hashes(top, [path], true)[path]
     writeFileSync(join(ledger, blob), '')
-    writeFileSync(join(ledger, entryOf(blob, path)), String(Date.now()))
+    const entry = JSON.stringify({ at: Date.now(), blob })
+    for (const name of [blob, hashes(top, [path], false)[path]]) writeFileSync(join(ledger, `${name}${forPath(path)}`), entry)
   } catch {
     // Best-effort: a write the ledger misses is only put back if a Bash call overlaps it.
   }
 }
 
-/** The ledger's entry for [blob] written to [path], which holds the time of the latest such write. */
-const entryOf = (blob, path) => `${blob}-${createHash('sha256').update(path).digest('hex').slice(0, 16)}`
+/** What the ledger's entries for [path] end in, after the blob. */
+const forPath = (path) => `-${createHash('sha256').update(path).digest('hex').slice(0, 16)}`
+
+/** The writes approved for [path] since [at], as a Map from blob, raw or as committed, to its `{ at, blob }`. */
+function approvedSince(top, path, at) {
+  const ledger = join(stateDir(top), 'written')
+  const end = forPath(path)
+  const names = existsSync(ledger) ? readdirSync(ledger).filter((name) => name.endsWith(end)) : []
+  const writes = names.map((name) => {
+    try {
+      return [name.slice(0, -end.length), JSON.parse(readFileSync(join(ledger, name), 'utf8'))]
+    } catch {
+      // An entry another session is writing or pruning this moment.
+      return [name, { at: 0 }]
+    }
+  })
+  return new Map(writes.filter(([, write]) => write.at >= at))
+}
 
 /** The tool a command's [words] run: the first that isn't a runner, a flag or a variable, `prettier` in `pnpm exec prettier --write`. */
 const toolOf = (words) => words.find((word) => word && !RUNNERS.has(word) && !word.startsWith('-') && !/^\w+=/.test(word))
-
-/** A `git commit`, past an opening bracket, variables, a shell's `-c "` and git's own options. */
-const GIT_COMMIT = /^[\s({]*(?:\w+=\S*\s+)*(?:\w*sh(?:\s+-\w+)+\s+["'])?git(?:\s+(?:-[cC]\s+\S+|-\S+))*\s+commit\b/
-const commits = (command) => commandsOf(command).some(({ code }) => GIT_COMMIT.test(code))
 
 /** The format groups, each `{ root, files }`, of a Bash [command] whose every command is a pack's formatter. */
 function formatsRun(config, command) {
@@ -154,6 +168,12 @@ function formatsRun(config, command) {
   const groups = config.format.flatMap(({ root, groups }) => groups.map(({ files, run }) => ({ root, files, tools: run.map(toolOf) })))
   if (!tools.length || !tools.every((tool) => groups.some((group) => group.tools.includes(tool)))) return []
   return groups.filter((group) => group.tools.some((tool) => tools.includes(tool)))
+}
+
+/** Writes the bytes of [blob] to [file]. */
+function writeBlob(top, blob, file) {
+  mkdirSync(dirname(file), { recursive: true })
+  writeFileSync(file, spawnSync('git', ['cat-file', 'blob', blob], { cwd: top, maxBuffer: 64 * 1024 * 1024 }).stdout)
 }
 
 /**
@@ -171,10 +191,7 @@ function restore(top, path, before) {
   }
   const file = join(top, path)
   if (before.bytes[path] === null) rmSync(file, { force: true })
-  else {
-    mkdirSync(dirname(file), { recursive: true })
-    writeFileSync(file, spawnSync('git', ['cat-file', 'blob', before.bytes[path]], { cwd: top, maxBuffer: 64 * 1024 * 1024 }).stdout)
-  }
+  else writeBlob(top, before.bytes[path], file)
   if (indexEntries(top, [path])[path] === before.index[path]) return
   git(top, ['update-index', '--force-remove', '--', path])
   for (const line of before.index[path]?.split('\n') ?? []) {
@@ -197,9 +214,9 @@ function snapshot(top, gated, file, checkout) {
 }
 
 /**
- * The gated files the command changed that it may not have, as `{ changed, committed, now, after }`:
- * `committed` are those among them that a commit on top of the recorded HEAD holds with no approved
- * write behind them, and `overwritten` those it holds as approved, which the command changed after.
+ * The gated files the command changed that it may not have, as `{ changed, committed, inCommit, now, after }`:
+ * `changed` are to be put back, those of `inCommit`, which a commit on top of the recorded HEAD
+ * changed, as it holds them. `committed` are those it holds with no approved write behind them.
  */
 function check(top, projectDir, config, gated, before, command) {
   const now = headOf(top)
@@ -207,55 +224,37 @@ function check(top, projectDir, config, gated, before, command) {
   // A commit made while the command ran, not one it checked out: HEAD's reflog says so.
   const onTop = before.head !== null && parents.length === 1 && parents[0] === before.head && git(top, ['reflog', '-n1', '--format=%gs', 'HEAD']).startsWith('commit')
   const madeHere = onTop ? git(top, ['diff', '--name-only', '-z', before.head, now]).split('\0').filter((path) => path && gated(path)) : []
-  const candidates = [...new Set([...Object.keys(before.bytes), ...dirtyPaths(top).filter(gated), ...madeHere])]
+  const dirty = dirtyPaths(top).filter(gated)
+  const candidates = [...new Set([...Object.keys(before.bytes), ...dirty, ...madeHere])]
   const after = hashes(top, candidates, true)
   const index = indexEntries(top, candidates)
   // What the work tree held before, as git stores it: HEAD's blob for a file the snapshot left out.
   const held = (path) => (path in before.bytes ? before.clean[path] : blobAt(top, before.head, path))
-  const committed = madeHere.filter((path) => blobAt(top, now, path) !== held(path))
+  const inCommit = madeHere.filter((path) => blobAt(top, now, path) !== held(path))
+  const committed = inCommit.filter((path) => !approvedSince(top, path, before.at).has(blobAt(top, now, path)))
   const changed = candidates.filter((path) => {
-    if (committed.includes(path)) return true
+    if (inCommit.includes(path)) return dirty.includes(path)
     if (path in before.bytes ? before.bytes[path] !== after[path] : !madeHere.includes(path)) return true
     // Staged bytes the work tree never held.
     return blobsOf(index[path]).some((blob) => !blobsOf(before.index[path]).includes(blob) && blob !== held(path))
   })
-  if (!changed.length) return { changed }
+  if (!changed.length) return { changed, committed, inCommit, now, after }
   const ledger = join(stateDir(top), 'written')
   const formats = formatsRun(config, command)
   const tests = config.duplication.flatMap((stack) => stack.tests)
   const unmerged = STOPPED.some((ref) => succeeds(top, ['rev-parse', '-q', '--verify', ref])) ? unmergedPaths(top) : new Set()
-  const isWritten = (blob) => blob !== null && existsSync(join(ledger, blob))
-  /** Whether [blob] was approved for [path] since the command began. */
-  const isWrittenSince = (blob, path) => {
-    const entry = blob && join(ledger, entryOf(blob, path))
-    return Boolean(entry) && existsSync(entry) && Number(readFileSync(entry, 'utf8')) >= before.at
-  }
-  const clean = hashes(top, committed, false)
-  // An approved write's bytes, as the commit holds them or, where git converts line endings, as the work tree still does.
-  const isApproved = (path) => {
-    const blob = blobAt(top, now, path)
-    return isWrittenSince(blob, path) || (blob !== null && clean[path] === blob && isWrittenSince(after[path], path))
-  }
-  const approved = new Set(committed.filter(isApproved))
-  const isTest = (path) => tests.some((glob) => matchesGlob(relative(projectDir, join(top, path)), glob))
-  /** Whether the work tree and the index hold [path] as the commit does, or as a later approved write left it. */
-  const isAsCommitted = (path) => {
-    if (after[path] === null) return !isTest(path)
-    const blob = blobAt(top, now, path)
-    const stands = (held) => held === blob || isWrittenSince(held, path)
-    return (clean[path] === blob || isWrittenSince(after[path], path)) && blobsOf(index[path]).every(stands)
-  }
   const allowed = (path) => {
-    if (committed.includes(path)) return approved.has(path) && isAsCommitted(path)
-    if (after[path] === null) return !isTest(path)
-    if (isWritten(after[path])) return true
+    const isTest = tests.some((glob) => matchesGlob(relative(projectDir, join(top, path)), glob))
+    if (after[path] === null) return !isTest
+    // A test the next commit would remove, though its file is still there.
+    const wasOut = path in before.index && before.index[path] === null && !inCommit.includes(path)
+    if (isTest && index[path] === null && !wasOut && blobAt(top, now, path) !== null) return false
+    if (existsSync(join(ledger, after[path]))) return true
     if (formats.some(({ root, files }) => files.some((glob) => matchesGlob(relative(join(projectDir, root), join(top, path)), glob)))) return true
     if (unmerged.has(path) || before.unmerged.includes(path)) return true
     return blobAt(top, now, path) !== null && succeeds(top, ['diff', '--quiet', 'HEAD', '--', path])
   }
-  const refused = changed.filter((path) => !allowed(path))
-  const inCommit = refused.filter((path) => committed.includes(path))
-  return { changed: refused, committed: inCommit.filter((path) => !approved.has(path)), overwritten: inCommit.filter((path) => approved.has(path)), now, after }
+  return { changed: changed.filter((path) => !allowed(path)), committed, inCommit, now, after }
 }
 
 async function main() {
@@ -279,28 +278,33 @@ async function main() {
   const gated = (path) => isTddGated(dir, join(top, path), config.tdd.files, config.tdd.ignore)
   if (pre) return snapshot(top, gated, file, dir)
   try {
-    const command = payload.tool_input?.command ?? ''
-    const { changed, committed, overwritten, now, after } = check(top, dir, config, gated, before, command)
-    if (!changed.length) return
-    const restored = changed.filter((path) => !committed.includes(path) && !overwritten.includes(path))
-    for (const path of restored) restore(top, path, before)
-    for (const path of overwritten) git(top, ['checkout', now, '--', path])
-    const itsCommit = commits(command)
-    const itsOwn = itsCommit ? changed : [...restored, ...overwritten]
-    const kept = itsOwn.map((path) => `${path} (the command's version: ${after[path] ? `git cat-file -p ${after[path]}` : 'deleted'})`)
-    const undo = committed.length ? `\`git reset --soft ${before.head.slice(0, 12)}\`` : null
+    const { changed, committed, inCommit, now, after } = check(top, dir, config, gated, before, payload.tool_input?.command ?? '')
+    if (!changed.length && !committed.length) return
+    const stuck = new Map()
+    for (const path of changed) {
+      try {
+        restore(top, path, inCommit.includes(path) ? { head: now, bytes: {} } : before)
+        // An Edit approved while the command ran is newer than either, unless an unapproved commit followed it.
+        const latest = !committed.includes(path) && [...approvedSince(top, path, before.at).values()].sort((a, b) => b.at - a.at)[0]
+        if (latest) writeBlob(top, latest.blob, join(top, path))
+      } catch (error) {
+        // Another agent's git may hold the index; the file is still named.
+        stuck.set(path, String(error?.message ?? error).split('\n')[0])
+      }
+    }
+    const back = changed.filter((path) => !stuck.has(path))
+    const kept = changed.map((path) => `${path} (the command's version: ${after[path] ? `git cat-file -p ${after[path]}` : 'deleted'})`)
     const reasons = []
-    if (itsOwn.length) reasons.push(`skrymer-ai: the command changed ${itsOwn.join(', ')}, which is TDD-gated, and Probity judges only Edit and Write.`)
-    if (restored.length) reasons.push(`${restored.join(', ')} ${restored.length === 1 ? 'is' : 'are'} put back as before the command.`)
-    if (overwritten.length) reasons.push(`${overwritten.join(', ')} ${overwritten.length === 1 ? 'is' : 'are'} put back as committed in ${now.slice(0, 12)}.`)
-    if (undo && itsCommit) reasons.push(`It committed ${committed.join(', ')} in ${now.slice(0, 12)}: undo that with ${undo}, then put the files back.`)
-    if (itsOwn.length) reasons.push(`Redo the change with Edit/Write. Kept: ${kept.join('; ')}.`)
-    if (undo && !itsCommit) {
+    if (changed.length) reasons.push(`The command changed ${changed.join(', ')}, which is TDD-gated, and Probity judges only Edit and Write.`)
+    if (back.length) reasons.push(`${back.join(', ')} ${back.length === 1 ? 'is' : 'are'} put back as before the command, or as committed or approved since.`)
+    for (const [path, why] of stuck) reasons.push(`${path} could not be put back (${why}): put it back yourself.`)
+    if (changed.length) reasons.push(`Redo the change with Edit/Write. Kept: ${kept.join('; ')}.`)
+    if (committed.length) {
       reasons.push(
-        `${itsOwn.length ? '' : 'skrymer-ai: '}${committed.join(', ')} ${committed.length === 1 ? 'was' : 'were'} committed in ${now.slice(0, 12)} while the command ran, TDD-gated and with no approved Edit or Write behind ${committed.length === 1 ? 'it' : 'them'}. If the command didn't make that commit, another agent or the user did: leave it as it is, and tell the user. If it did, as a script can, undo it with ${undo}, put the files back, and redo the change with Edit/Write.`
+        `${committed.join(', ')} ${committed.length === 1 ? 'was' : 'were'} committed in ${now.slice(0, 12)} while the command ran, TDD-gated and with no approved Edit or Write behind ${committed.length === 1 ? 'it' : 'them'}. If the command made that commit, undo it with \`git reset --soft ${before.head.slice(0, 12)}\`, put the files back, and redo the change with Edit/Write. If it didn't, another agent or the user did: leave the commit as it is, and tell the user.`
       )
     }
-    process.stdout.write(JSON.stringify({ decision: 'block', reason: withReportHint(reasons.join(' '), 'bash-write-check') }))
+    process.stdout.write(JSON.stringify({ decision: 'block', reason: withReportHint(`skrymer-ai: ${reasons.join(' ')}`, 'bash-write-check') }))
   } catch (error) {
     const why = String(error?.message ?? error).split('\n')[0]
     process.stdout.write(JSON.stringify({ systemMessage: `skrymer-ai: the check for TDD-gated files the command changed did not finish (${why}). Some files may be partly put back; check \`git status\`.` }))
