@@ -467,7 +467,7 @@ const statesIn = (text, { kind = 'local', issue = 'issue.md' } = {}) => {
 
 test('an issue whose States line is missing, empty or left as the template wrote it is warned of, naming the issue and the reference', () => {
   // Given an issue with no line, one with an empty line, one with the template's, and one that only speaks of states
-  const texts = [ISSUE, `${ISSUE}\n**States:**\n\nMore.\n`, `${ISSUE}\n**States:** \n`, `${ISSUE}\n**States:** <the states the criteria settle>\n`, `${ISSUE}\n**States:** TBD\n`, `${ISSUE}\n**States:** ?\n`, `${ISSUE}\n**States:** -\n`, `${ISSUE}\n**States:**\n\n## Blocked by\n\n- none\n`, `${ISSUE}\nThe United States: a market.\n`]
+  const texts = [ISSUE, `${ISSUE}\n**States:**\n\nMore.\n`, `${ISSUE}\n**States:** \n`, `${ISSUE}\n**States:** <the states the criteria settle>\n`, `${ISSUE}\n**States:** TBD\n`, `${ISSUE}\n**States:** todo\n`, `${ISSUE}\n**States:** TBC\n`, `${ISSUE}\n**States:** To be decided.\n`, `${ISSUE}\n**States:** pending\n`, `${ISSUE}\n**States:** ?\n`, `${ISSUE}\n**States:** -\n`, `${ISSUE}\n**States:**\n\n## Blocked by\n\n- none\n`, `${ISSUE}\nThe United States: a market.\n`]
   for (const text of texts) {
     // When the preflight reads it
     const warning = statesIn(text)
@@ -479,7 +479,7 @@ test('an issue whose States line is missing, empty or left as the template wrote
 
 test('an issue whose States line is filled in, in any Markdown an issue writes it in, is not warned of', () => {
   // Given the line in each form, and one saying there are none
-  for (const line of ['**States:** loading, empty.', '**States**: loading', '__States:__ loading', 'States: loading', 'states: loading', '- **States:** empty.', '- [x] **States:** empty.', '- [X] **States:** empty.', '- [ ] **States:** empty.', '* **States:** empty.', '+ **States:** empty.', '\t**States:** empty.', '**States:**\tempty.', '**States__: empty', '**States:**\n- loading', '**States:**\n\n* loading', '> **States:** empty.', '  **States:** empty.', '**States:** none, no screen, endpoint or job changes.', '**States:** `loading`']) {
+  for (const line of ['**States:** loading, empty.', '**States**: loading', '__States:__ loading', 'States: loading', 'states: loading', '- **States:** empty.', '- [x] **States:** empty.', '- [X] **States:** empty.', '- [ ] **States:** empty.', '* **States:** empty.', '+ **States:** empty.', '\t**States:** empty.', '**States:**\tempty.', '**States__: empty', '**States:**\n- loading', '**States:**\n\n* loading', '> **States:** empty.', '  **States:** empty.', '**States:** none, no screen, endpoint or job changes.', '**States:** `loading`', '**States:** "none, no screen, endpoint or job changes."', '**States:** *none*', '**States:** **loading**, empty', '**States:** (none) nothing shows', '**States:** [loading](x)', '**States:** ✅ loading', '**States:**\n\n- **Loading:** a skeleton']) {
     // When the preflight reads the issue
     const warning = statesIn(`${ISSUE}\n${line}\r\n`)
 
@@ -519,13 +519,35 @@ test('an issue whose path can’t be looked up or read is said to be unchecked t
   }
 })
 
-test('states that were only proposed are warned of until the user confirms them', () => {
-  // Given an issue whose line says nobody confirmed its proposals
-  // When the preflight reads it
-  const warning = statesIn(`${ISSUE}\n**States:** loading, empty. Proposed, not yet confirmed.\n`)
+test('states that were only proposed are warned of, however the line words it', () => {
+  // Given an issue whose States line says nobody confirmed its proposals
+  for (const line of ['loading, empty. Proposed, not yet confirmed.', 'loading, empty. proposed, NOT confirmed yet', 'loading. Proposed, not\nyet confirmed.', 'loading (unconfirmed)']) {
+    // When the preflight reads it
+    const warning = statesIn(`${ISSUE}\n**States:** ${line}\n`)
 
-  // Then the user is asked to check them at review
-  assert.match(warning, /^the issue "issue\.md" has states that were proposed and that nobody confirmed/)
+    // Then the user is asked to check them at review, and told how to clear the warning
+    assert.match(warning ?? '', /^the issue "issue\.md" has states that were proposed and that nobody confirmed.*take "not yet confirmed" off its \*\*States:\*\* line/, line)
+  }
+})
+
+test('states the user confirmed are not warned of, though the issue says elsewhere that something is not confirmed', () => {
+  // Given a later comment whose line stands in for a proposed one, and an issue that has the words in another paragraph
+  const proposed = `${ISSUE}\n**States:** loading. Proposed, not yet confirmed.\n`
+  for (const text of [`${proposed}\n**States:** loading, empty.\n`, `${ISSUE}\nThe price is not yet confirmed.\n\n**States:** loading.\n\nThe name is unconfirmed.\n`]) {
+    // When the preflight reads it
+    // Then nothing is warned of
+    assert.equal(statesIn(text), null, text)
+  }
+})
+
+test('an issue with megabytes of comments is still read', () => {
+  // Given a gh that prints 2 MB, then the line
+  // When the preflight runs
+  const { status, stdout } = githubPreflight(`head -c 2000000 /dev/zero | tr '\\0' x; printf '\\n**States:** empty.\\n'`)
+
+  // Then the line is found
+  assert.equal(status, 0, stdout)
+  assert.doesNotMatch(stdout, /warning/)
 })
 
 test('a line of a hundred thousand signs is read at once', () => {

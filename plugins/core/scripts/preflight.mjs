@@ -285,12 +285,13 @@ export function signOffChecks(config, projectDir, { base, issue, ci = false, env
 /**
  * The `**States:**` line of `reference/states.md`, filled in: what the issue's criteria settle of its
  * screen's, endpoint's or job's states, or none, on the line or in a list right under it. A template's
- * unfilled `<...>`, a `TBD` and a lone sign say nothing.
+ * unfilled `<...>`, a `TBD` and a lone sign say nothing. An issue may hold several, and the last one
+ * stands, since the comments follow the body.
  */
-const STATES_LINE = /^[ \t>+*-]{0,20}(?:\[[ xX]\][ \t]{0,4})?[*_]{0,3}States[*_]{0,3}:[*_]{0,3}(?:[ \t]{0,8}|[ \t]*\r?\n(?:[ \t]*\r?\n)?[ \t]*[-+*][ \t]+)`?(?!TBD\b|TODO\b)[\p{L}\p{N}]/imu
+const STATES_LINE = /^[ \t>+*-]{0,20}(?:\[[ xX]\][ \t]{0,4})?[*_]{0,3}States[*_]{0,3}:[*_]{0,3}(?:[ \t]{0,8}|[ \t]*\r?\n(?:[ \t]*\r?\n)?[ \t]*[-+*][ \t]+)[`"'“(\[*_]{0,4}(?!TB[DC]\b|TODO\b|to be (?:decided|confirmed)\b|pending\b)[\p{L}\p{N}\p{Extended_Pictographic}]/gimu
 
-/** What `reference/states.md` ends the line with when nobody was there to confirm the proposals. */
-const UNCONFIRMED = /Proposed, not yet confirmed/i
+/** What `reference/states.md` ends the line with when nobody was there to confirm the proposals, however it is worded. */
+const UNCONFIRMED = /\bnot\s+(?:yet\s+)?confirmed\b|\bunconfirmed\b/i
 
 const ISSUE_NUMBER = /^\d+$/
 const ISSUE_BYTES = 20 * 1024 * 1024
@@ -332,7 +333,9 @@ export function statesWarning({ tracker }, projectDir, issue) {
   const text = issueText(projectDir, issue, tracker)
   const name = ISSUE_NUMBER.test(issue) ? `issue #${issue}` : `the issue "${issue}"`
   if (text === null) return `${name} could not be read, so whether it settles its states was not checked. Pass a GitHub issue's number, or the path of the file of a local one.`
-  if (STATES_LINE.test(text)) return UNCONFIRMED.test(text) ? `${name} has states that were proposed and that nobody confirmed, so the user should check those criteria when they review the change.` : null
+  const line = [...text.matchAll(STATES_LINE)].at(-1)
+  const settled = line && text.slice(line.index + line[0].length - 1).split(/\r?\n[ \t]*\r?\n/)[0]
+  if (line) return UNCONFIRMED.test(settled) ? `${name} has states that were proposed and that nobody confirmed, so the user should check those criteria when they review the change. Once they have, take "not yet confirmed" off its **States:** line.` : null
   return `${name} has no filled-in **States:** line, so nothing says its loading, empty, error and boundary behaviour was settled (${join(PLUGIN_ROOT, 'reference', 'states.md')}). What nobody settled comes up in the sign-off one finding at a time.`
 }
 
