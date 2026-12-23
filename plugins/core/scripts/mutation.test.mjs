@@ -269,3 +269,146 @@ test('the plan leaves out what the TDD gate ignores: a pack’s stories and gene
   assert.match(out, /react \(web\): 1 file/)
   assert.doesNotMatch(out, /stories|routeTree|schema/)
 })
+
+/** A project whose react stack has two files on the branch, both committed, swept in full. Returns the project and the commit swept. */
+function swept(branch = {}) {
+  const report = JSON.stringify({ schemaVersion: '1.0', files: { 'src/utils/cart.ts': { mutants: [{ mutatorName: 'BooleanLiteral', replacement: 'false', status: 'Survived', location: { start: { line: 1 } } }] } } })
+  const dir = gitProject({
+    'web/src/utils/cart.ts': 'export const total = 1\n',
+    'web/src/utils/tax.ts': 'export const rate = 1\n',
+    'web/engine-report': report,
+    ...branch,
+  })
+  commit(dir)
+  const { status, out } = sweep(dir, 'run', 'react', 'web')
+  assert.equal(status, 0, out)
+  return { dir, at: git(dir, 'rev-parse', 'HEAD') }
+}
+
+/** Writes [files] in [dir] and commits everything there. */
+function commit(dir, files = {}) {
+  for (const [path, text] of Object.entries(files)) writeFileSync(join(dir, path), text)
+  git(dir, 'add', '-A')
+  git(dir, 'commit', '-qm', 'change')
+}
+
+const engineArgs = (dir, root = 'web') => JSON.parse(readFileSync(join(dir, root, 'engine-args.json'), 'utf8'))
+
+test('a re-sweep since a commit mutates only the files changed after it, and keeps the full sweep’s files', () => {
+  // Given a branch of two files swept in full, and a fix to one of them
+  const { dir, at } = swept()
+  const full = readFileSync(outFile(dir, 'react-web.survivors.tsv'), 'utf8')
+  commit(dir, { 'web/src/utils/tax.ts': 'export const rate = 2\n' })
+
+  // When the plan and the sweep are narrowed to what changed since the swept commit
+  const plan = sweep(dir, '--since', at)
+  const { status, out } = sweep(dir, 'run', 'react', 'web', '--since', at)
+
+  // Then both take the fixed file alone, the log names the commit, and the results are numbered beside the full sweep's
+  assert.match(plan.out, /react \(web\): 1 file, stryker\n {2}web\/src\/utils\/tax\.ts\n/)
+  assert.match(plan.out, new RegExp(`run: node .* run react web --since ${at}`))
+  assert.equal(status, 0, out)
+  assert.deepEqual(engineArgs(dir), ['--mutate', 'src/utils/tax.ts'])
+  assert.match(out, new RegExp(`only what changed since ${at.slice(0, 7)}`))
+  assert.match(out, /react-web-2\.survivors\.tsv/)
+  assert.match(readFileSync(outFile(dir, 'react-web-2.log'), 'utf8'), new RegExp(`since: ${at}`))
+  assert.equal(readFileSync(outFile(dir, 'react-web.survivors.tsv'), 'utf8'), full)
+
+  // When another fix is swept since the re-sweep's commit, and then the branch in full again
+  const second = git(dir, 'rev-parse', 'HEAD')
+  commit(dir, { 'web/src/utils/cart.ts': 'export const total = 3\n' })
+  const third = sweep(dir, 'run', 'react', 'web', '--since', second)
+  sweep(dir, 'run', 'react', 'web')
+
+  // Then the third sweep had its own files, and the full one cleared both re-sweeps
+  assert.match(third.out, /react-web-3\.survivors\.tsv/)
+  assert.deepEqual(engineArgs(dir), ['--mutate', 'src/utils/cart.ts,src/utils/tax.ts'])
+  for (const name of ['react-web-2', 'react-web-3']) assert.equal(existsSync(outFile(dir, `${name}.survivors.tsv`)), false)
+})
+
+test('a re-sweep hands pitest the changed classes alone', () => {
+  // Given two Kotlin files on the branch, swept in full, and an uncommitted fix to one
+  const dir = gitProject({
+    'api/src/main/kotlin/acme/shop/Order.kt': 'package acme.shop\n\nclass Order(val id: Int)\n',
+    'api/src/main/kotlin/acme/shop/Tax.kt': 'package acme.shop\n\nclass Tax\n',
+    'api/engine-report': pitestReport(['true', 'KILLED', 3]),
+  })
+  commit(dir)
+  sweep(dir, 'run', 'kotlin-spring')
+  writeFileSync(join(dir, 'api/src/main/kotlin/acme/shop/Tax.kt'), 'package acme.shop\n\nclass Tax(val rate: Int)\n')
+
+  // When it is swept since the swept commit
+  const { status, out } = sweep(dir, 'run', 'kotlin-spring', '--since', 'HEAD')
+
+  // Then pitest got Tax and not Order
+  assert.equal(status, 0, out)
+  assert.deepEqual(engineArgs(dir, 'api'), ['-PmutationTargets=acme.shop.Tax,acme.shop.Tax$*,acme.shop.TaxKt'])
+})
+
+test('a file swept with uncommitted changes and then put back is swept again', () => {
+  // Given a full sweep over a file with uncommitted changes, which are then dropped
+  const { dir } = swept()
+  writeFileSync(join(dir, 'web/src/utils/tax.ts'), 'export const rate = 5\n')
+  sweep(dir, 'run', 'react', 'web')
+  git(dir, 'checkout', '--', 'web/src/utils/tax.ts')
+
+  // When it is swept since that commit
+  const { status, out } = sweep(dir, 'run', 'react', 'web', '--since', 'HEAD')
+
+  // Then the file is in scope, though git shows no change since
+  assert.equal(status, 0, out)
+  assert.deepEqual(engineArgs(dir), ['--mutate', 'src/utils/tax.ts'])
+})
+
+test('a re-sweep with only a test changed is no sweep, and says when the full one is due', () => {
+  // Given a full sweep, then a commit that changes a test alone
+  const { dir, at } = swept()
+  commit(dir, { 'web/src/utils/cart.test.ts': "import './cart'\n" })
+
+  // When the plan and the sweep are narrowed
+  const plan = sweep(dir, '--since', at)
+  const { status, out } = sweep(dir, 'run', 'react', 'web', '--since', at)
+
+  // Then the plan skips the stack and the sweep stops, both saying nothing was measured
+  assert.match(plan.out, /react \(web\): SKIP — no mutable source in the branch's scope changed since/)
+  assert.equal(status, 1)
+  assert.match(out, /STOP: react \(web\): no mutable source .*nothing was swept.*removed or weakened a test.*without --since/s)
+})
+
+test('a re-sweep that would leave a change unswept is refused, naming the full sweep', () => {
+  // Given a full sweep, two commits after it, and a commit on a side branch
+  const { dir, at } = swept()
+  commit(dir, { 'web/src/utils/tax.ts': 'export const rate = 2\n' })
+  const later = git(dir, 'rev-parse', 'HEAD')
+  git(dir, 'checkout', '-q', '-b', 'side', at)
+  commit(dir, { 'web/src/utils/cart.ts': 'export const total = 9\n' })
+  const side = git(dir, 'rev-parse', 'HEAD')
+  git(dir, 'checkout', '-q', '-')
+
+  // When it is narrowed since a commit never swept, one not in this branch, and one that doesn't exist
+  const runs = [later, side, 'nope'].map((since) => sweep(dir, 'run', 'react', 'web', '--since', since))
+
+  // Then each stops with its reason, and no engine ran again
+  const reasons = [new RegExp(`the last sweep was at ${at.slice(0, 7)}.*--since ${at.slice(0, 7)}`), /isn't in this branch's history.*without --since/, /"nope" is not a commit/]
+  runs.forEach(({ status, out }, i) => {
+    assert.equal(status, 1)
+    assert.match(out, reasons[i])
+  })
+  assert.deepEqual(engineArgs(dir), ['--mutate', 'src/utils/cart.ts,src/utils/tax.ts'])
+})
+
+test('a re-sweep with no finished full sweep before it is refused', () => {
+  // Given a branch whose full sweep failed: its engine wrote no report
+  const dir = gitProject({ 'web/src/utils/cart.ts': 'export const total = 1\n' })
+  commit(dir)
+  sweep(dir, 'run', 'react', 'web')
+
+  // When the plan and a re-sweep are narrowed
+  const plan = sweep(dir, '--since', 'HEAD~1')
+  const { status, out } = sweep(dir, 'run', 'react', 'web', '--since', 'HEAD~1')
+
+  // Then both ask for the full sweep
+  assert.match(plan.out, /react \(web\): no finished sweep[^]*\n {2}run: node .* run react web\n/)
+  assert.equal(status, 1)
+  assert.match(out, /no finished sweep of this stack to build on.*without --since/s)
+})

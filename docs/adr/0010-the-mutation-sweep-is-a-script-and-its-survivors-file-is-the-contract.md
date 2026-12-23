@@ -10,6 +10,8 @@ The sweep runs in the stack root inside a `systemd-run --user --scope` capped at
 
 Every mutant no test detected (pitest's `detected='false'`, Stryker's Survived and NoCoverage) becomes one line of the **survivors file**: `file:line<TAB>mutator → replacement<TAB>status`, project-relative, with no header. The sign-off's pack lint (#9) checks that the triage rows sum to its line count, so the format is a contract between the two. The survivors file and the log sit in the repo's git dir under `skrymer-ai/mutation/`, named for the stack. That keeps them out of commits, separate for each worktree, and there after the engine's next run overwrites its report. The report is deleted before each run, so a stale one is never read as fresh.
 
+A re-sweep after a fix takes `--since <commit>` and covers only the branch's files changed after it. It takes a commit, not a list of files, because a list can leave a changed file out unseen. The script records what each stack's last finished sweep covered (`<stack>.swept.json`) and refuses a commit later than that, one a rebase took out of the branch, or a stack never swept in full. A re-sweep's log and survivors file are numbered beside the full sweep's, which the pack lint still counts, and the next full sweep clears them. An empty narrowed scope is an error too: nothing was swept.
+
 Each line gets one verdict from a fresh mutant triager. A styling-only survivor is a real gap only when an acceptance criterion, a domain rule or the design doc gives it meaning; otherwise it is *presentation only* and gets no test ([0054](0054-a-styling-only-survivor-is-a-real-gap-only-when-a-criterion-a-domain-rule-or-the-design-doc-gives-it-meaning.md)).
 
 ## Considered options

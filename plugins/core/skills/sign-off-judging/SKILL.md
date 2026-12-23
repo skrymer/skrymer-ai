@@ -95,7 +95,7 @@ never retyped or added to
      behaviour or settles how a criterion is met goes into the issue in the user's words, then the
      adversary and the ledger re-run on that commit.
    - **A fix on a line the mutation gate swept re-runs its sweep** over the files the fix
-     touched, at any later point in the run. A verdict on a changed line no longer stands.
+     touched (`core:mutation-test`, step 5), at any later point in the run. A verdict on a changed line no longer stands.
 
 4. **The resolutions pass: does anything approve its own fix?** Always runs. Commit, run
    `node <scripts>/sign-off.mjs check`, re-run the test weakening check on that commit with `--label 2` (`3` and
