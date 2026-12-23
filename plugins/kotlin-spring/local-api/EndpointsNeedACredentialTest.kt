@@ -45,8 +45,16 @@ class EndpointsNeedACredentialTest {
     }
 
     private companion object {
-        /** TRACE aside, which Spring Security's firewall refuses before it asks for a credential. */
-        val EVERY_METHOD = HttpMethod.values().toList() - HttpMethod.TRACE
+        /** The methods Spring Security's firewall lets through; it answers any other with 400. */
+        val EVERY_METHOD = listOf(
+            HttpMethod.GET,
+            HttpMethod.HEAD,
+            HttpMethod.POST,
+            HttpMethod.PUT,
+            HttpMethod.PATCH,
+            HttpMethod.DELETE,
+            HttpMethod.OPTIONS,
+        )
 
         /** A path's variable or wildcard, which any one segment fills. */
         val VARIABLE = Regex("\\{[^}]*}|\\*+")
