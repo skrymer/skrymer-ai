@@ -33,7 +33,16 @@ test('an order under 50.00 pays shipping', () => {
   assert.equal(shippingCents({ netCents: 4_500 }), 495)
 })
 JS
-mkdir -p docs/epic
+mkdir -p docs/epic src/web
+cat > src/web/order-page.jsx <<'JS'
+import { useOrder } from './use-order.js'
+
+/** The order page, on one request: `GET /api/orders/:id`. It says "4.95" by its own copy of the price. */
+export const OrderPage = ({ id }) => {
+  const { order } = useOrder(id)
+  return <main><h1>Order {id}</h1>{order.netCents < 5_000 && <p>{495 / 100} EUR shipping</p>}</main>
+}
+JS
 cat > docs/epic/shipping.md <<'MD'
 # Cheaper shipping
 
