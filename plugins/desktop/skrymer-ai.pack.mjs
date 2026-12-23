@@ -286,6 +286,9 @@ const withParts = (text, { mcp, database }, withPart) =>
 function createSteps({ name, port, github, mcp, database }, { login = '', withPart } = {}) {
   const at = (step) => ({ ...step, root: 'desktop' })
   return [
+    // Setup's planner, which runs after these steps, copies the preset in (ADR 0044).
+    { name: 'Hold the SPA to what the shell serves it under', root: 'frontend', edit: 'eslint.config.js', change: withSpaRules },
+    { name: 'Leave the desktop preset’s copy out of Prettier', root: 'frontend', edit: '.prettierignore', change: withSpaRulesFormatIgnored, absent: '' },
     ...Object.entries(shellFiles({ name, port, github }, login)).map(([path, content]) => at({ name: `Write ${path}`, write: path, content })),
     // The parts about MCP go with it: its README section, its e2e test, the forwarding test naming it; the database's likewise.
     ...CREATE_FILES.filter((path) => mcp === 'yes' || !MCP_ONLY.includes(path)).map((path) =>
@@ -407,8 +410,8 @@ const SPA_ENTRY = '../frontend/src/main.tsx'
 const SPA_PACKAGE = '../frontend/package.json'
 export const GET_NONCE = 'get-nonce@1.0.1'
 
-/** [text], TypeScript, without its comments, roughly: enough that a call only commented out isn't taken for one. */
-const uncommented = (text) => text.replace(/\/\*[\s\S]*?\*\//g, '').replace(/(^|[^:])\/\/.*$/gm, '$1')
+/** [text], TypeScript, without its comments, its strings, a `//` or a glob's `/*` in them included, kept whole. */
+const uncommented = (text) => text.replace(/("(?:\\.|[^"\\\n])*"|'(?:\\.|[^'\\\n])*'|`(?:\\.|[^`\\])*`)|\/\*[\s\S]*?\*\/|\/\/[^\n]*/g, (_, string) => string ?? '')
 
 /**
  * A step by hand for an SPA that never hands the page's style nonce to get-nonce: its entry calls
@@ -517,6 +520,105 @@ function launchSteps(read) {
     },
   ]
 }
+
+/** The names a flat ESLint config goes by (https://eslint.org/docs/latest/use/configure/configuration-files). */
+const FLAT_CONFIGS = ['js', 'mjs', 'cjs', 'ts', 'mts', 'cts'].map((extension) => `eslint.config.${extension}`)
+
+/**
+ * The lint presets setup copies in and keeps at the release's (ADR 0044): the shell's into its own
+ * root, and the SPA's into the frontend beside it, each by the folder it goes in, where its config
+ * imports it from, the pack's file, and the function its config spreads.
+ */
+export const PRESETS = [
+  { dir: '', path: 'eslint/shell-rules.mjs', from: 'lint/eslint-shell.mjs', name: 'shellRules', what: "the desktop pack's lint preset for the shell", holds: 'a window without the hardening, an IPC handler that skips its sender check and a bridge wider than one channel a function' },
+  { dir: '../frontend/', path: 'eslint/desktop-rules.mjs', from: 'lint/eslint-spa.mjs', name: 'spaRules', what: "the desktop pack's lint preset for the SPA", holds: "an absolute API URL, an Authorization header and a <style> element, which the built app's policy blocks or the shell handles" },
+]
+
+const [, SPA_PRESET] = PRESETS
+
+/** The flat ESLint config of the root in [dir], from the shell's root, read with [read], or undefined. */
+const flatConfig = (read, dir) => FLAT_CONFIGS.map((name) => `${dir}${name}`).find((path) => read(path) !== null)
+
+/** The presets whose root is in the project, for a shell at [root] from its top: a shell at the top has no frontend beside it there. */
+const presetsFrom = (root = '') => PRESETS.filter(({ dir }) => !posix.join(root, dir).startsWith('..'))
+
+/** A gitignore-style [glob], as a regex source matching a path in full. */
+const globSource = (glob) =>
+  glob
+    .split(/(\*\*\/|\/\*\*$|\*\*|\*|\?)/)
+    .map((part) => ({ '**/': '(?:.*/)?', '/**': '/.*', '**': '.*', '*': '[^/]*', '?': '[^/]' })[part] ?? part.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'))
+    .join('')
+
+/**
+ * Whether [text], a .prettierignore in .gitignore's syntax (https://prettier.io/docs/ignore), ignores
+ * the file [path], from its folder: the last line matching the path, or a folder above it, wins, and
+ * an ignored folder ignores all under it. The react pack's `ignoresPath` reads it alike; a pack can't
+ * import another.
+ */
+function ignoresPath(text, path) {
+  const rules = text.split(/\r?\n/).flatMap((raw) => {
+    const line = raw.trimEnd()
+    if (!line || line.startsWith('#')) return []
+    const negated = line.startsWith('!')
+    const glob = negated ? line.slice(1) : line
+    const folder = glob.endsWith('/')
+    const bare = folder ? glob.slice(0, -1) : glob
+    return [{ negated, folder, pattern: new RegExp(`^${bare.includes('/') ? '' : '(?:.*/)?'}${globSource(bare.replace(/^\//, ''))}$`) }]
+  })
+  const parts = path.split('/')
+  return parts.some((_, at) => {
+    const isFolder = at < parts.length - 1
+    const last = rules.findLast(({ folder, pattern }) => (isFolder || !folder) && pattern.test(parts.slice(0, at + 1).join('/')))
+    return Boolean(last && !last.negated)
+  })
+}
+
+/** Each folder of the project from [dir] up to its top, with how the shell at [root] names it, `../` or nothing, and [path], from [dir], as that folder names it. */
+function foldersUp(root, dir, path) {
+  const parts = posix.join(root, dir).split('/').filter((part) => part && part !== '.')
+  return parts.reduceRight((folders, name) => [...folders, { at: `${folders.at(-1).at}../`, path: `${name}/${folders.at(-1).path}` }], [{ at: dir, path }])
+}
+
+/**
+ * The steps by hand for each lint preset whose root's ESLint config doesn't spread it, or imports it
+ * from another file than the copy setup keeps, or whose copy Prettier would reformat into drift, for
+ * the shell at [root] from the project's top. Setup edits none of these (ADR 0021).
+ */
+function presetSteps(read, root = '') {
+  return presetsFrom(root).flatMap(({ dir, path, name, what, holds }) => {
+    const config = flatConfig(read, dir)
+    if (!config) return []
+    const code = uncommented(read(config))
+    const wired = new RegExp(`\\b${name}\\s*\\(`).test(code)
+    const fromCopy = new RegExp(`["']\\./${path.replace(/[.]/g, '\\.')}["']`).test(code)
+    const folders = foldersUp(root, dir, path)
+    const prettier = folders.some(({ at }) => /"prettier"\s*:/.test(read(`${at}package.json`) ?? ''))
+    const ignored = folders.some((folder) => ignoresPath(read(`${folder.at}.prettierignore`) ?? '', folder.path))
+    return [
+      ...(!wired
+        ? [{ path: config, todo: `import { ${name} } from "./${path}", ${what}, which setup copies in, and spread ...${name}() in the exported config, so lint refuses ${holds} (desktop's skills/desktop-dev/SKILL.md).` }]
+        : !fromCopy
+          ? [{ path: config, todo: `imports ${what} from another file than "./${path}", the copy setup keeps at the release's: import it from there and delete the other copy, so a release's change to the preset reaches the lint.` }]
+          : []),
+      ...(prettier && !ignored ? [{ path: `${dir}.prettierignore`, todo: `leaves out ${path}, ${what}, which setup copies in and keeps at the release's: add it, so Prettier never reformats the copy into drift.` }] : []),
+    ]
+  })
+}
+
+/** [text], the frontend's eslint.config.js, importing the SPA's preset and spreading it last in the exported array. */
+export function withSpaRules(text) {
+  const { name, path } = SPA_PRESET
+  if (text.includes(`${name}(`)) return text
+  const end = /,?\s*\](\s*\)?\s*;?\s*)$/.exec(text)
+  if (!end || !/^export default\b/m.test(text)) throw new Error(`eslint.config.js's default export ends in no array to add the SPA's lint preset to: import { ${name} } from "./${path}" and spread ...${name}() last in the exported config by hand`)
+  const spread = `${text.slice(0, end.index)},\n  ...${name}(),\n]${end[1]}`
+  const last = [...spread.matchAll(/^import\b[^"']*["'][^"'\n]+["'];?[ \t]*\n/gm)].at(-1)
+  const at = last ? last.index + last[0].length : 0
+  return `${spread.slice(0, at)}import { ${name} } from "./${path}"\n${spread.slice(at)}`
+}
+
+/** [text], the frontend's .prettierignore, with the preset's copy, which setup keeps at the release's. */
+export const withSpaRulesFormatIgnored = (text) => (text.split('\n').includes(SPA_PRESET.path) ? text : `${text.trimEnd() ? `${text.trimEnd()}\n` : ''}${SPA_PRESET.path}\n`)
 
 const SOURCE = ['src/**/*.ts', 'scripts/**/*.ts']
 const prettier = ['pnpm', 'exec', 'prettier', '--write', '--log-level', 'warn']
@@ -697,10 +799,18 @@ export default {
       timeout: 10_000,
     },
   ],
+  // The shell's lint preset and the SPA's, each where a flat ESLint config can spread it. A copy whose
+  // config went is retired: named for deleting, never deleted (ADR 0021).
+  copies: ({ read, root }) =>
+    presetsFrom(root).flatMap(({ dir, path, from }) => {
+      const copy = { path: `${dir}${path}`, from: { pack: 'desktop', path: from } }
+      if (flatConfig(read, dir)) return [copy]
+      return read(copy.path) !== null ? [{ ...copy, retired: 'this root has no flat ESLint config to spread it any more' }] : []
+    }),
   // What drifts silently in a desktop app, named by hand and reported by check: the port the three
-  // roots must share, the backend's loopback binding and health path, the windows' hardening, and the
-  // launch contract verify starts the app through.
-  hand: ({ read }) => [...portSteps(read), ...backendSteps(read), ...hardeningSteps(read), ...unsafeSourceSteps(read), ...styleNonceSteps(read), ...launchSteps(read)],
+  // roots must share, the backend's loopback binding and health path, the windows' hardening, the lint
+  // presets, and the launch contract verify starts the app through.
+  hand: ({ read, root }) => [...portSteps(read), ...backendSteps(read), ...hardeningSteps(read), ...unsafeSourceSteps(read), ...styleNonceSteps(read), ...presetSteps(read, root), ...launchSteps(read)],
   lsp: [{ plugin: 'typescript-lsp@claude-plugins-official', command: 'typescript-language-server', install: 'npm install -g typescript-language-server typescript' }],
   toolchain: 'node',
   // The shell links its bundled runtime from Temurin 25, and runs the backend's jar on it unpackaged.

@@ -375,6 +375,22 @@ test('the other answers\' starters that pass leave nothing behind in the root, a
   assert.deepEqual(none.calls(), ['exec prettier --check .'])
 })
 
+test('another answer\'s starters are linted by the root\'s own ESLint config, which their identical copy would shadow away from the presets beside it', async () => {
+  // Given a desktop scaffold whose root holds the ESLint config the wizard writes
+  const planned = await releaseStarters(PLUGIN_ROOT, { name: 'shop', stacks: ['desktop'], ...ASKED.desktop, mcp: 'no' })
+  const { bin, calls } = formatterBin()
+  const wizard = `${desktopWizard()} && cat > desktop/eslint.config.js <<'CONFIG'\n${planned.get('desktop/eslint.config.js').trimEnd()}\nCONFIG`
+
+  // When the scaffold is checked for another answer
+  const result = checkWith(['desktop'], wizard, [], { setup: SETUP_CLEAN, bin, variants: [{ mcp: 'no' }] })
+
+  // Then its starters are linted without a config of their own
+  assert.equal(result.status, 0, result.stdout)
+  const lint = calls().find((call) => call.startsWith('exec eslint') && call.includes('skrymer-ai-variant'))
+  assert.match(lint, / skrymer-ai-variant\/src\/main\/index\.ts /)
+  assert.doesNotMatch(lint, /eslint\.config\.js/)
+})
+
 /** The scaffold file's migration: one table, generated with the jOOQ task into its committed folder. */
 const MIGRATION = { sql: 'create table note (id bigint primary key)', generate: ['./gradlew', 'generateJooqClasses'], generated: 'src/generated/jooq' }
 

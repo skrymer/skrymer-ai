@@ -4,3 +4,4 @@ dist
 pnpm-lock.yaml
 test-results
 playwright-report
+eslint/shell-rules.mjs

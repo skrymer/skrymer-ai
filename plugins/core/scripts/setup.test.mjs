@@ -4955,10 +4955,12 @@ test('a web-e2e at another version than core leaves the copy as it is and is nam
   assert.match(steps[0].todo, /update the plugins/)
 })
 
-test('a frontend whose MSW handlers are no longer generated, holding the copy setup made, is asked to delete it, which setup leaves to the user', () => {
-  // Given a frontend whose Hey API config dropped the msw plugin, still holding the copy
+test('a frontend that no longer uses msw, holding the copy setup made, is asked to delete it, which setup leaves to the user', () => {
+  // Given a frontend that dropped msw and its Hey API plugin, still holding the copy
   const app = generatingApp('export default []\n')
-  const repo = fixtureRepo({ ...app, 'web/openapi-ts.config.ts': app['web/openapi-ts.config.ts'].replace(', "msw"', ''), 'web/eslint/msw-bans.mjs': MSW_PRESET_SOURCE })
+  const { msw: _, ...devDependencies } = JSON.parse(app['web/package.json']).devDependencies
+  const manifest = JSON.stringify({ ...JSON.parse(app['web/package.json']), devDependencies })
+  const repo = fixtureRepo({ ...app, 'web/package.json': manifest, 'web/openapi-ts.config.ts': app['web/openapi-ts.config.ts'].replace(', "msw"', ''), 'web/eslint/msw-bans.mjs': MSW_PRESET_SOURCE })
 
   // When it is planned and checked
   const plan = planOf(repo)

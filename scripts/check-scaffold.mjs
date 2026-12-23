@@ -538,6 +538,8 @@ const VARIANT_DIR = 'skrymer-ai-variant'
  * Checks the starters the wizard's plan writes in [root] for [answers], another answer than the
  * scaffold's, as [fragment]'s `starters.check` and `formatCheck` check a fresh root's: written into
  * VARIANT_DIR in the root in [projectDir], so the root's own configs and tools apply, then removed.
+ * An ESLint config the same as the root's is left out: ESLint reads the one nearest a file, and the
+ * lint presets setup copies in, which it imports, sit beside the root's alone.
  * An answer CI never scaffolds can't drift off the format unseen, as a part it leaves out may leave a
  * starter that is formatted as stored unformatted (#373). Why it failed, or undefined when it passed.
  */
@@ -550,7 +552,8 @@ async function checkVariant({ fragment, root, where, toolchain, projectDir, answ
     return `the wizard's plan for those answers failed: ${error.message}`
   }
   const dir = join(projectDir, root, VARIANT_DIR)
-  const written = fragment.starters.files.filter((path) => planned.has(posix.join(root, path))).map((path) => posix.join(VARIANT_DIR, path))
+  const isRootsConfig = (path) => path === 'eslint.config.js' && readIn(join(projectDir, root))(path) === planned.get(posix.join(root, path))
+  const written = fragment.starters.files.filter((path) => planned.has(posix.join(root, path)) && !isRootsConfig(path)).map((path) => posix.join(VARIANT_DIR, path))
   if (!written.length) return `the wizard's plan for those answers writes none of the starters in ${root || '.'}`
   try {
     for (const path of written) {

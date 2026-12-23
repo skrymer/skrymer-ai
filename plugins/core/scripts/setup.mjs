@@ -377,8 +377,10 @@ function packCopies(projectDir, files, stacks, packs, hand) {
     const copies = packs.find(({ name }) => name === pack)?.fragment.copies
     if (!copies) continue
     for (const root of roots) {
-      for (const { path, from, retired } of copies({ read: readIn(join(projectDir, root)), files: namesIn(files, root) })) {
+      for (const { path, from, retired } of copies({ read: readIn(join(projectDir, root)), files: namesIn(files, root), root })) {
         const at = join(root, path)
+        // Setup writes in the project alone, whatever a pack asks for.
+        if (at.startsWith('..')) continue
         const source = packs.find(({ name }) => name === from.pack)
         const version = source && pluginVersion(source.dir)
         if (retired) {
