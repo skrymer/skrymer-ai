@@ -104,7 +104,7 @@ Surface the URL (and the `?variant=` keys). The user will flip through whenever 
 
 Once a variant has won, write down which one and why (commit message, ADR or issue; a `NOTES.md` inside the prototype holds it while you're running AFK and the user hasn't responded yet, and moves to one of those before the prototype is deleted).
 
-Then settle the winner's states with the user, as [the states reference](../../reference/states.md) says, and write them into the issue's acceptance criteria (or beside the verdict, when there is no issue) before anything is rebuilt. Not earlier: the losing variants' states would be settled for nothing. Then:
+Then settle the winner's states, and any choice it raises, with the user in one list, as [the states reference](../../reference/states.md) says, and write them into the issue's acceptance criteria (or beside the verdict, when there is no issue) before anything is rebuilt. Not earlier: the losing variants' states would be settled for nothing. Then:
 
 - **Sub-shape A** — rebuild the winner in the existing page under TDD, then delete the prototype route, the switcher and every variant.
 - **Sub-shape B** — rebuild the winner as a real route under TDD, then delete the throwaway route, the switcher and every variant.

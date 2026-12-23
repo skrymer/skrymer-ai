@@ -316,3 +316,86 @@ test('what standing answers settled is published apart, and is no decision to re
   assert.match(stdout, /^0 of 0 decisions wait for/)
   assert.match(calls()[0].body, /## Settled by your standing answers\n\n- CR-2/)
 })
+
+const ISSUE = 'https://github.com/acme/shop/issues/50'
+/** Runs decisions.mjs in [dir] with [args], against a gh that answers `list` and `view` with [issues]. */
+function withIssues(dir, issues, ...args) {
+  const stub = join(tempDir('decisions-gh-'), 'gh.mjs')
+  const all = issues.map(({ title, body, url = ISSUE }) => ({ title, body, url, createdAt: '2026-01-01T00:00:00Z' }))
+  writeFileSync(stub, `const issues = ${JSON.stringify(all)}\nconst [, command, at] = process.argv.slice(2)\nif (command === 'list' && !process.argv.join(' ').includes('--author @me')) process.exit(1)\nprocess.stdout.write(command === 'list' ? JSON.stringify(issues) : command === 'view' ? JSON.stringify(issues.find(({ url }) => url.endsWith('/' + at.split('/').at(-1)))) : at)\n`)
+  return runScript(SCRIPT, dir, args, { SKRYMER_AI_GH: `node ${stub}` })
+}
+
+test('a review after the merge finds the feature’s file by its decisions issue, from any branch, and publishes to it', () => {
+  // Given a feature's decisions published, and the checkout back on another branch
+  const { dir, file, publish } = project([entry('D-1')])
+  publish()
+  git(dir, 'switch', '-q', '-')
+  const env = [{ title: 'Decisions to review: Cart limits', body: '' }]
+
+  // When the file is asked for by link, by number, and by an issue of something else, and an answer is published by it
+  const [byLink, byNumber] = [ISSUE, '#50'].map((of) => withIssues(dir, env, 'path', '--of', of).stdout.trim())
+  const other = withIssues(dir, [{ title: 'Cart limits', body: '', url: `${ISSUE}1` }], 'path', '--of', `${ISSUE}1`)
+  appendFileSync(file, '- **Your answer:** "fine"\n')
+  const again = withIssues(dir, env, 'publish', '--of', ISSUE)
+
+  // Then both name the feature's file, the other is refused, and the answer is out with no title given again
+  assert.deepEqual([byLink, byNumber], [file, file])
+  assert.match(other.stdout, /is "Cart limits", not a decisions issue/)
+  assert.deepEqual([again.status, again.stdout], [0, `0 of 1 decision wait for the user's review: ${ISSUE}\n`])
+})
+
+test('a clone that never held the decisions gets the file from the issue, and can publish an answer', () => {
+  // Given a clone with no decisions file, and the issue another one published
+  const dir = gitProject({ 'a.md': 'a\n' })
+  const issues = [{ title: 'Decisions to review: Cart limits', body: `Read this first.\n\n${entry('D-1')}` }]
+
+  // When the file is asked for, answered and published
+  const file = withIssues(dir, issues, 'path', '--of', ISSUE).stdout.trim()
+  const text = readFileSync(file, 'utf8')
+  writeFileSync(file, `${text.trimEnd()}\n- **Your answer:** "fine"\n`)
+  const { status, stdout } = withIssues(dir, issues, 'publish', '--of', ISSUE)
+
+  // Then it holds the entry alone, and the answer is out
+  assert.ok(text.startsWith('## D-1: '), text)
+  assert.equal(status, 0, stdout)
+  assert.match(stdout, /^0 of 1 decision wait/)
+})
+
+test('the answered decisions of every feature are listed with what came of a proposal, and none nobody answered', () => {
+  // Given two features with an answered decision each, one of them declined as a standing answer, a third nobody answered, and a standing answer on the default branch
+  const dir = gitProject({ 'docs/standing-answers.md': '- 2026-12-01: "always half up"\n' }, { 'a.md': 'a\n' })
+  const feature = (name, n, fields) => ({ title: `Decisions to review: ${name}`, url: `${ISSUE}${n}`, body: entry('D-1', fields) })
+  const issues = [feature('Cart', 1, { 'Your answer': '"fine"', 'Standing answer': 'declined: "refuse it"' }), feature('Refunds', 2, { 'Your answer': '"yes"' }), feature('Tax', 3, {}), { title: 'Not one', url: ISSUE, body: entry('D-1', { 'Your answer': '"no"' }) }]
+
+  // When they are listed, and when one feature alone has one
+  const { stdout } = withIssues(dir, issues, 'answered')
+  const one = withIssues(dir, issues.slice(1), 'answered').stdout
+
+  // Then the two are there whole, the others not, and one alone says there is nothing to propose
+  assert.equal(
+    stdout,
+    `Cart (${ISSUE}1)\n  D-1: May a quantity be negative?\n    Decided: refuse it\n    Your answer: "fine"\n    Standing answer: declined: "refuse it"\nRefunds (${ISSUE}2)\n  D-1: May a quantity be negative?\n    Decided: refuse it\n    Your answer: "yes"\nStanding answers:\n  "always half up"\n`
+  )
+  assert.match(one, /^Only one feature has an answered decision, and a standing answer takes two: there is nothing to propose\.$/m)
+})
+
+test('on a local tracker the answered decisions are read from this repo’s own files', () => {
+  // Given two features published to files, one answered since
+  const { dir, file, publish } = project([entry('D-1')], { kind: 'local' })
+  publish('--to', '.scratch/cart/decisions.md')
+  appendFileSync(file, '- **Your answer:** "fine"\n')
+  publish()
+  git(dir, 'switch', '-qc', '13-refunds')
+  writeFiles(dir, { '.git/skrymer-ai/decisions/13.md': entry('D-1') })
+
+  // When they are listed, and the file asked for by its path
+  const listed = runScript(SCRIPT, dir, ['answered']).stdout
+  const path = runScript(SCRIPT, dir, ['path', '--of', '.scratch/cart/decisions.md']).stdout.trim()
+
+  // Then the answered one is there, with what is missing for a proposal
+  assert.match(listed, /^Cart limits \(\.scratch\/cart\/decisions\.md\)\n {2}D-1: /)
+  assert.match(listed, /^Only one feature has an answered decision/m)
+  assert.match(listed, /^No standing answers in docs\/standing-answers\.md\.$/m)
+  assert.equal(path, file)
+})

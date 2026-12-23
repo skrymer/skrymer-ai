@@ -30,7 +30,7 @@ The agent needs to know when it's done. Every agent brief must have concrete, te
 - **Good:** "Running `gh issue list --label needs-triage` returns issues that have been through initial classification"
 - **Bad:** "Triage should work correctly"
 
-The criteria cover the states the change can be in, not only its happy path, and end with the `**States:**` line, both as [the states reference](../../reference/states.md) says.
+The criteria cover the states the change can be in, not only its happy path, and the choices it raises, and end with the `**States:**` line and any `**Choices:**` line, all as [the states reference](../../reference/states.md) says.
 
 ### Explicit scope boundaries
 

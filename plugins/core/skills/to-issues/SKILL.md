@@ -31,7 +31,7 @@ Slices may be 'HITL' or 'AFK'. HITL slices require human interaction, such as an
 - Prefer many thin slices over few thick ones
 </vertical-slice-rules>
 
-For each slice that adds or changes what a screen, an endpoint or a job does, draft its states as [the states reference](../../reference/states.md) says.
+For each slice that adds or changes what a screen, an endpoint or a job does, draft its states as [the states reference](../../reference/states.md) says. For every slice, draft the choices it will raise, as that reference says too, such as an existing test it changes.
 
 ### 4. Quiz the user
 
@@ -42,6 +42,7 @@ Present the proposed breakdown as a numbered list. For each slice, show:
 - **Blocked by**: which other slices (if any) must complete first
 - **User stories covered**: which user stories this addresses (if the source material has them)
 - **States**: your proposed answer for each state the slice can be in, or "none"
+- **Choices**: each one the slice raises with your proposed answer, and any rule that already settles one; left out when it has none
 
 Ask the user:
 

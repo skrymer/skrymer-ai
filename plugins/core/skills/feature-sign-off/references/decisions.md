@@ -45,4 +45,4 @@ Before the close, publish them as one issue, and link it from the PR:
 
 ## When the user has looked
 
-Their answers come in a session or as comments on the decisions issue, once the sign-off is over: words they give while it runs are a ruling, written on the issue. Add only words they gave, and publish them before a new sign-off changes anything. An entry they agree with gets `- **Your answer:** "<their words>"`. One they overturn is changed test-first, its undo or their other option, in a commit of its own, and gets their words too. A criterion they agree with loses its `(decided by the agent, D-<n>)`, as it is theirs now. Then publish again. A decision they want for every feature becomes a line in `docs/standing-answers.md`, `- <yyyy-mm-dd>: "<their words>"`, in a change of its own to the default branch: a sign-off counts only what it finds there, and refuses a branch that changes it.
+`/core:review-decisions` takes their answers, once the sign-off is over: words they give while it runs are a ruling, written on the issue. Run it, for answers already given, before a new sign-off of the feature changes anything.
