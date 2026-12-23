@@ -16,6 +16,12 @@
  *   - for each sign-off, the time from its start to its close, how much of it nothing ran in any
  *     session or agent, and how much of that waited for the user: from a question, a turn that ends
  *     asking or a recorded pause to their next message;
+ *   - each sign-off's size as its plan logged it, small or full with the changed source lines, and what a small one
+ *     grew to;
+ *   - the active time of all its sign-offs per 1,000 changed source lines, those of the last plan on each branch. An
+ *     issue with only small ones has none, as their cost is mostly fixed;
+ *   - the decisions the sign-offs took, how many the user answered and how many they overturned, as this clone last
+ *     saw them;
  *   - the findings the pack lint logged, by outcome, sent back meaning fixed, refactored or
  *     restored, and other a dismissal or a change no red pins.
  *
@@ -26,7 +32,8 @@
  *     gate, and no run;
  *   - rounds, the names a brief was rendered or a finding rowed under;
  *   - the pack's rows, its findings, and its fixes: the rows sent back, so a finding with two
- *     remedies can have two.
+ *     remedies can have two;
+ *   - its fixes for each hour of its agent time, in the totals from the sign-offs that have both figures.
  *
  * Then a table of findings by gate, class and step, and each class recorded in more than one issue.
  *
@@ -35,7 +42,7 @@
  * and a survivor fixed twice is two.
  *
  * Each sign-off is an entry the transcript shows, or with none runs from a `sign-off-plan` event to
- * the next, and its last `findings` event holds its pack. One with no such event has its findings
+ * its recorded end, or to the next from a release that recorded none, and its last `findings` event holds its pack. One with no such event has its findings
  * unavailable: a release from before they were logged said nothing, not that there were none. A
  * branch naming several issues is counted once in the totals, under all of them. An issue with no
  * ledger has its time unavailable, with why, and still counts its findings. How a transcript's times
@@ -48,6 +55,7 @@ import { fileURLToPath } from 'node:url'
 import { lengthOf, merged, overlap, waitsOf } from './activity.mjs'
 import { eventsFile, EVENTS_DIR, readEvents } from './events.mjs'
 import { LEDGER_DIR } from './session-ledger.mjs'
+import { decisionsLine, decisionsOf, sizeIn, sizeLine, speedLine, speedOf, speedOfAll, startingPlans } from './sign-off-figures.mjs'
 import { BRANCH_RULE, duration, git, phaseSplit, plural, roundOf, skillCheck } from './transcript.mjs'
 
 const SCRIPT = fileURLToPath(import.meta.url)
@@ -64,14 +72,19 @@ function main(projectDir) {
   const isSkill = skillCheck(projectDir)
   const read = issues.map((issue) => {
     const { file, split } = phaseSplit(projectDir, issue, { common, isSkill })
-    return { issue, file, split, signOffs: signOffsOf(readEvents(eventsFile(common, issue)), split) }
+    const events = readEvents(eventsFile(common, issue))
+    const signOffs = signOffsOf(events, split)
+    return { issue, file, split, signOffs, speed: speedOf(signOffs, events), decisions: decisionsOf(common, issue, events) }
   })
   const out = [`--- rework across ${plural(issues.length, 'issue')}: ${issues.join(', ')}`, TIMES]
-  for (const { issue, file, split, signOffs } of read) {
+  for (const { issue, file, split, signOffs, speed, decisions } of read) {
     out.push(`--- issue ${issue}`)
     if (split) out.push(`sign-off: entered ${split.entries === 1 ? 'once' : plural(split.entries, 'time')}, re-entered ${plural(Math.max(split.entries - 1, 0), 'time')}${!split.entries && signOffs.length ? ', though its event log holds a plan: the transcript shows no start on this branch' : ''}`, active(split))
     else out.push('sign-off: unavailable: no session ledger', `active: unavailable: no session ledger at ${file}`)
     for (const { n, time } of signOffs) if (time) out.push(`sign-off ${n}: ${took(time)}`)
+    for (const { n, size } of signOffs) out.push(`size of sign-off ${n}: ${sizeLine(size)}`)
+    if (signOffs.length) out.push(`speed: ${speedLine(speed)}`)
+    if (signOffs.length || decisions.files.size) out.push(`decisions: ${decisionsLine([decisions])}`)
     out.push(outcomes(signOffs))
   }
   // A branch naming several issues records its sessions and events under each, so the totals count
@@ -94,10 +107,12 @@ function main(projectDir) {
     splits.length ? active(['before', 'signing', 'left', 'reentered', 'unavailable', 'partial'].reduce((sum, key) => ({ ...sum, [key]: splits.reduce((n, split) => n + split[key], 0) }), {})) : 'active: unavailable: no issue has a session ledger'
   )
   if (timed.length) out.push(`${plural(timed.length, 'sign-off')}: ${took({ ...Object.fromEntries(['elapsed', 'idle', 'waiting'].map((key) => [key, timed.reduce((ms, time) => ms + time[key], 0)])), partial: timed.some(({ partial }) => partial), over: 'together' })}`)
+  const signed = read.filter(({ signOffs, decisions }) => signOffs.length || decisions.files.size)
+  if (signed.length) out.push(`speed: ${speedOfAll(signed.map(({ speed }) => speed))}`, `decisions: ${decisionsLine(signed.map(({ decisions }) => decisions))}`)
   out.push(outcomes(signOffs))
-  out.push('--- gates by sign-off', '| sign-off | gate | runs | agent time | rounds | rows | findings | fixes |', '| --- | --- | --- | --- | --- | --- | --- | --- |')
+  out.push('--- gates by sign-off', '| sign-off | gate | runs | agent time | rounds | rows | findings | fixes | fixes an hour |', '| --- | --- | --- | --- | --- | --- | --- | --- | --- |')
   for (const { issue, n, gates } of signOffs) for (const gate of gates) out.push(gateRow(`${issue}.${n}`, gate))
-  const totals = groups(signOffs.flatMap(({ gates }) => gates), ({ gate }) => [gate]).map(([[gate], own]) => ({ gate, ...Object.fromEntries(COUNTS.map((key) => [key, own.map((each) => each[key]).reduce(added)])) }))
+  const totals = groups(signOffs.flatMap(({ gates }) => gates), ({ gate }) => [gate]).map(([[gate], own]) => ({ gate, ...Object.fromEntries(COUNTS.map((key) => [key, own.map((each) => each[key]).reduce(added)])), rate: rateOf(own.map(({ rate }) => rate)) }))
   for (const gate of totals.sort(costliest)) out.push(gateRow('all', gate))
   if (signOffs.some(({ findings }) => findings?.some(({ gate, subject }) => gate === TRIAGER && !subject))) out.push(`a ${TRIAGER} row logged by a release that named no subject counts again each time a sweep rowed its survivor again`)
   out.push('--- findings by gate, class and step', '| gate | class | step | findings | sent back | issues |', '| --- | --- | --- | --- | --- | --- |')
@@ -130,14 +145,16 @@ const COUNTS = ['runs', 'ms', 'rounds', 'rows', 'findings', 'fixes']
  */
 function signOffsOf(events, split) {
   const timed = (type) => events.filter((event) => event.type === type).map((event) => ({ ...event, ms: Date.parse(event.at) }))
-  const planned = timed('sign-off-plan').map(({ ms }) => ms)
-  const starts = split?.starts.length ? split.starts : planned
-  const entryOf = (at) => Math.max(starts.filter((start) => start <= at).length, 1)
+  const shown = split?.starts.length > 0
+  const planned = shown ? [] : startingPlans(events).map(({ at, branch }) => ({ ms: Date.parse(at), branch }))
+  const starts = shown ? split.starts : planned.map(({ ms }) => ms)
+  // Two branches of one issue can each be in a sign-off at once, and only a plan says which it is of.
+  const entryOf = ({ ms, branch }) => Math.max((shown ? starts.findLastIndex((start) => start <= ms) : planned.findLastIndex((plan) => plan.ms <= ms && plan.branch === branch)) + 1, 1)
   const logged = timed('findings').filter(({ rows }) => Array.isArray(rows))
   const waits = split && waitsOf([...split.questions, { asked: timed('sign-off-pause').map(({ ms }) => ms), answered: [] }])
   return Array.from({ length: starts.length || (logged.length ? 1 : 0) }, (_, i) => {
     const n = i + 1
-    const within = ({ ms }) => entryOf(ms) === n
+    const within = (event) => entryOf(event) === n
     const last = logged.filter(within).at(-1)
     const briefs = new Map(timed('brief').filter(within).map(({ name, agent }) => [name, agent]))
     const rows = last ? rowsOf(last.rows, briefs) : null
@@ -145,7 +162,7 @@ function signOffsOf(events, split) {
       ? null
       : split.starts.length
         ? split.runs.filter(({ entry }) => entry === n)
-        : [{ from: starts[i], to: timed('sign-off-done').find(({ ms }) => ms >= starts[i] && within({ ms }))?.ms ?? null, next: starts[n] }]
+        : [{ from: starts[i], to: timed('sign-off-done').find((event) => event.ms >= starts[i] && within(event))?.ms ?? null, next: starts[n] }]
     const spans = runs?.length ? merged(runs.map(({ from, to, next }) => [from, to ?? next ?? split.last])) : []
     // With no start or end that can be told, as when every transcript is gone, its time is unknown and not none.
     const windows = lengthOf(spans) ? spans : null
@@ -154,8 +171,9 @@ function signOffsOf(events, split) {
       n,
       key: starts.length ? String(starts[i]) : `${last.at}\0${last.branch}`,
       time: windows && { ...idleIn(windows, split.ran, waits), partial: split.unavailable + split.partial > 0, from: split.starts.length ? 'start' : 'its plan', to: runs.at(-1).to !== null ? 'close' : runs.at(-1).next ? 'its next plan' : 'its last line, with no end recorded' },
+      size: sizeIn(events.filter((event) => within({ ms: Date.parse(event.at), branch: event.branch }))),
       findings,
-      gates: gatesOf({ agents: windows && split.unavailable < split.sessions.length ? split.agents.filter(({ at }) => windows.some(([from, to]) => at >= from && at <= to)) : null, briefs, rows, findings }),
+      gates: gatesOf({ agents: windows && split.unavailable < split.sessions.length ? split.agents.filter(({ at }) => windows.some(([from, to]) => at >= from && at <= to)) : null, briefs, rows, findings, partial: split !== null && split.unavailable + split.partial > 0 }),
     }
   })
 }
@@ -203,23 +221,28 @@ function findingsIn(rows) {
 /**
  * Each gate of a sign-off, the costliest first: the [agents] launched in it, or null when no ledger names them, and its share of
  * the pack's [rows] and [findings], or null when none were logged. Its rounds are the names its [briefs] and rows
- * go by, and a triager's the most sweeps one stack had, none for an agent no brief was rendered for.
+ * go by, and a triager's the most sweeps one stack had, none for an agent no brief was rendered for. Its `rate` is
+ * what its fixes for each hour of agent time are counted from, null where one of the two is not known or, with a
+ * transcript gone, only [partial].
  */
-function gatesOf({ agents, briefs, rows, findings }) {
+function gatesOf({ agents, briefs, rows, findings, partial }) {
   const names = new Map([...briefs, ...(rows ?? []).map(({ name, gate }) => [name, gate])])
   return [...new Set([...(agents ?? []).map(({ gate }) => gate), ...names.values()])]
     .map((gate) => {
       const own = agents?.filter((agent) => agent.gate === gate)
       const labels = [...names].filter(([, of]) => of === gate).map(([name]) => name)
       const counted = (list) => list?.filter((each) => each.gate === gate) ?? null
+      const ms = own?.reduce((total, agent) => total + agent.ms, 0) ?? null
+      const fixes = counted(rows)?.filter(sentBack).length ?? null
       return {
         gate,
         runs: own?.filter(({ nested }) => !nested).length ?? null,
-        ms: own?.reduce((ms, agent) => ms + agent.ms, 0) ?? null,
+        ms,
         rounds: gate === TRIAGER ? Math.max(...groups(labels, (name) => [name.replace(/-\d+$/, '')]).map(([, sweeps]) => sweeps.length), 0) : labels.length,
         rows: counted(rows)?.length ?? null,
         findings: counted(findings)?.length ?? null,
-        fixes: counted(rows)?.filter(sentBack).length ?? null,
+        fixes,
+        rate: ms === null || fixes === null || partial ? null : { ms, fixes },
       }
     })
     .sort(costliest)
@@ -229,7 +252,17 @@ function gatesOf({ agents, briefs, rows, findings }) {
 const costliest = (a, b) => (b.ms ?? 0) - (a.ms ?? 0) || (b.rows ?? 0) - (a.rows ?? 0)
 
 /** The table row of a [gate]'s counts under [signOff], a count that isn't known reading unavailable and no round a dash. */
-const gateRow = (signOff, gate) => `| ${[signOff, gate.gate, ...COUNTS.map((key) => (gate[key] === null ? UNAVAILABLE : key === 'ms' ? duration(gate.ms) : key === 'rounds' ? gate.rounds || '-' : gate[key]))].join(' | ')} |`
+const gateRow = (signOff, gate) => `| ${[signOff, gate.gate, ...COUNTS.map((key) => (gate[key] === null ? UNAVAILABLE : key === 'ms' ? duration(gate.ms) : key === 'rounds' ? gate.rounds || '-' : gate[key])), hourly(gate.rate)].join(' | ')} |`
+
+/** [rates] in one, from those with agent time, or else none, or null where none is known. */
+function rateOf(rates) {
+  const known = rates.filter(Boolean)
+  const timed = known.filter(({ ms }) => ms)
+  return timed.length ? timed.reduce((sum, { ms, fixes }) => ({ ms: sum.ms + ms, fixes: sum.fixes + fixes })) : (known[0] ?? null)
+}
+
+/** Fixes for each hour of agent time by [rate], a dash with no agent time. */
+const hourly = (rate) => (rate === null ? UNAVAILABLE : rate.ms ? ((rate.fixes * 3_600_000) / rate.ms).toFixed(1) : '-')
 
 /** Two counts together, one that isn't known left out. */
 const added = (a, b) => (a === null ? b : b === null ? a : a + b)
