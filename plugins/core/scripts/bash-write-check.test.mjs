@@ -1,7 +1,7 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { execSync, spawnSync } from 'node:child_process'
-import { existsSync, readFileSync, readdirSync, symlinkSync, writeFileSync } from 'node:fs'
+import { existsSync, readFileSync, readdirSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { GIT_ENV, git, writeFiles } from './git-fixture.mjs'
@@ -327,6 +327,75 @@ test('approved Edits another agent commits while a command runs stand, with conv
     // Then the waiting agent is told nothing
     assert.equal(stdout, '')
   }
+})
+
+test('a gated file a command writes over or removes after another agent committed it is put back as committed', () => {
+  // Given what a command may do to a file whose approved version was committed while it ran
+  const file = 'web/src/cart.test.ts'
+  const approved = "import { total } from './cart'\n\n// approved\n"
+  const breaches = {
+    'writes over it': (dir) => writeFileSync(join(dir, file), 'x\n'),
+    'removes it': (dir) => rmSync(join(dir, file)),
+    'stages other bytes': (dir) => {
+      writeFileSync(join(dir, file), 'x\n')
+      git(dir, 'add', file)
+      writeFileSync(join(dir, file), approved)
+    },
+  }
+  for (const [name, breach] of Object.entries(breaches)) {
+    const dir = project()
+
+    // When the approved Edit is committed and the command then changes the file
+    const { stdout } = whileWaiting(dir, () => {
+      writeFileSync(join(dir, file), approved)
+      edited(dir, file)
+      git(dir, 'commit', '-qam', 'the other session')
+      breach(dir)
+    })
+
+    // Then the file is named and back as the commit holds it, in the index too, and the commit stands
+    assert.match(JSON.parse(stdout || '{}').reason ?? '', /the command changed web\/src\/cart\.test\.ts.*put back as committed in [0-9a-f]{12}/, name)
+    assert.equal(read(dir, file), approved, name)
+    assert.equal(git(dir, 'status', '--porcelain').trim(), '', name)
+    assert.equal(git(dir, 'log', '-1', '--format=%s').trim(), 'the other session', name)
+  }
+})
+
+test('an approved Edit made after the commit stands too', () => {
+  // Given a project
+  const dir = project()
+
+  // When a file is edited, committed and edited again while a command waits
+  const { stdout } = whileWaiting(dir, () => {
+    for (const total of [7, 8]) {
+      writeFileSync(join(dir, 'web/src/cart.ts'), `export const total = ${total}\n`)
+      edited(dir, 'web/src/cart.ts')
+      if (total === 7) git(dir, 'commit', '-qam', 'the other session')
+    }
+  })
+
+  // Then nothing is said and the second Edit stands
+  assert.equal(stdout, '')
+  assert.equal(read(dir, 'web/src/cart.ts'), 'export const total = 8\n')
+})
+
+test('bytes approved for another file, or before the command began, do not let it commit them', () => {
+  // Given an approved Write that left another file empty, and an approved version since replaced
+  const dir = project({ 'web/src/empty.ts': 'export {}\n' })
+  writeFileSync(join(dir, 'web/src/empty.ts'), '')
+  edited(dir, 'web/src/empty.ts')
+  for (const total of [7, 8]) {
+    writeFileSync(join(dir, 'web/src/cart.ts'), `export const total = ${total}\n`)
+    edited(dir, 'web/src/cart.ts')
+    git(dir, 'commit', '-qam', `total ${total}`)
+  }
+
+  // When one command commits an emptied test, and another the older version
+  const emptied = bash(dir, `: > web/src/cart.test.ts; ${COMMIT}`)
+  const older = bash(dir, `git checkout -q HEAD~2 -- web/src/cart.ts && ${COMMIT}`)
+
+  // Then each is named with the reset that undoes it
+  for (const [{ stdout }, file] of [[emptied, 'cart.test.ts'], [older, 'cart.ts']]) assert.match(JSON.parse(stdout || '{}').reason ?? '', new RegExp(`It committed web/src/${file.replaceAll('.', '\\.')} in [0-9a-f]{12}: undo that`), file)
 })
 
 test('a commit made while a command runs that commits nothing itself is named without an order to reset it', () => {
