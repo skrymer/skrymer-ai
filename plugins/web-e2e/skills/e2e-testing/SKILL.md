@@ -100,7 +100,7 @@ vendored reference's `core/test-data.md`, `core/fixtures-hooks.md` or
   them after `use()`.
 - **Never go behind the API**: no test-only endpoint, no database write from a spec or
   `globalSetup`, no transaction-rollback fixture, which a real server can't see. In a React root,
-  the test lint preset refuses a test-only endpoint and a database client under `e2e/`. Seed through the UI only when the setup is the acceptance
+  the test lint preset refuses a test-only endpoint, a database client, and random or clock-made data under `e2e/`. Seed through the UI only when the setup is the acceptance
   criterion. A precondition the public API can't reach is tested at the backend layer instead.
 - **The stack runs where it is worth its cost.** The scaffold's `stack` projects need Docker
   and rebuild the images, so its config adds them only in CI, in the sign-off
