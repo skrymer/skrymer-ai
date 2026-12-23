@@ -420,6 +420,12 @@ export default {
       'Add a new migration with the next version that changes the schema forward, such as ' +
       '`V<next>__<what changes>.sql`; never reuse a version. `flyway repair` is no remedy for an edited migration.',
   },
+  // What sends a small change through the full sign-off (core's change-size.mjs), besides core's own
+  // list: the app's settings, what its API takes and returns, and who may call it.
+  risky: {
+    files: ['src/main/resources/{application,bootstrap}*', '**/*Controller*.kt', '**/*{Request,Response,Dto,DTO}.kt'],
+    lines: /@(?:\w+Mapping|PreAuthorize|PostAuthorize|Secured|RolesAllowed|CrossOrigin|Transactional|Json\w+)\b|SecurityFilterChain|\b(?:csrf|cors|permitAll|has(?:Any)?(?:Role|Authority))\b/,
+  },
   mutation: {
     engine: 'pitest',
     source: ['src/main/kotlin/**/*.kt'],

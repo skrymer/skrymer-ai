@@ -655,3 +655,17 @@ test('the author never eases its own tests: a weakened test is no decision, and 
   assert.match(lintCell('', { row: row('JUSTIFIED: "A cart may skip adding" — it went'), issue: own })[0], /^- TW-1: the JUSTIFIED cell quotes a criterion the agent wrote itself/)
   assert.deepEqual(lintCell('', { row: row('JUSTIFIED: "An empty cart shows no total." — it went'), issue: own }), [])
 })
+
+test('a small change’s pack needs no adversary', () => {
+  // Given a pack with no source, on a branch planned as small
+  const dir = gitProject({ 'README.md': 'cart\n' })
+  savePlan(dir, { gates: ['code-review'], size: 'small', diagrams: false })
+  run([['code-reviewer', 'reviewer.jsonl', '0']], [], dir, { bare: true })
+
+  // When it is linted
+  const { stdout } = runScript(SCRIPT, dir, ['pack.md'])
+
+  // Then only the two judges every small sign-off runs are named
+  assert.deepEqual(stdout.trimEnd().split('\n').slice(1).map((line) => line.split(':')[0]), ['- test-weakening', '- acceptance-ledger'])
+  assert.match(stdout, /and every small sign-off runs it/)
+})

@@ -102,6 +102,9 @@ export const SKILL_STEP = { simplify: 'simplify', 'mutation-test': 'mutation', v
 /** What runs in every sign-off whatever the project selects. */
 const FIXED = ['sign-off-judging', 'test-weakening', 'adversary', 'acceptance-ledger', 'resolutions', 'sign-off-close']
 
+/** The outcomes of a finding that changed code. */
+const FIXES = ['fixed', 'refactored', 'restored']
+
 /** Steps that run after this check, so one not yet run is pending. */
 const AFTER = ['conformance', 'retro']
 
@@ -129,10 +132,11 @@ export async function conform(projectDir, issue, { pack } = {}) {
   const gates = plan?.gates ?? null
   // A plan from before the auditor and the retro had a schedule ran them every time.
   const audit = plan?.audit ?? true
+  const small = plan?.size === 'small'
   // A subagent left with no lines once another transcript's copies are dropped is that transcript's, and read there.
   const agents = read.flatMap((session) => session.agents.filter(({ entries }) => entries.length).map((agent) => ({ ...agent, at: firstTime(agent.entries), brief: briefOf(agent.entries) })))
   const conductor = read.flatMap(({ kept }) => kept)
-  const ctx = { projectDir, issue, common, log, events, start, gates, audit, agents, conductor, pack }
+  const ctx = { projectDir, issue, common, log, events, start, gates, audit, small, agents, conductor, pack }
 
   const order = orderAndPresence(ctx)
   const briefs = briefsAndTypes(ctx)
@@ -144,7 +148,7 @@ export async function conform(projectDir, issue, { pack } = {}) {
     `ledger: ${file}\n` +
     `sessions: ${read.length} read, ${sessions.length - read.length} unavailable\n` +
     sessions.map(({ id, transcripts, missing }) => `  ${id}: ${transcripts.map((path) => (missing.includes(path) ? `${path} (gone)` : path)).join(', ')}\n`).join('') +
-    (start === null ? 'sign-off: not started\n' : `sign-off: started ${iso(start)}, gates selected: ${gates ? gates.join(', ') || 'none' : 'unknown (no plan)'}\n`) +
+    (start === null ? 'sign-off: not started\n' : `sign-off: started ${iso(start)}, ${small ? 'a small change, ' : ''}gates selected: ${gates ? gates.join(', ') || 'none' : 'unknown (no plan)'}\n`) +
     '--- checked\n' +
     [order.line, briefs.line, artifacts.line, edits.line].join('') +
     (deviations.length
@@ -154,7 +158,7 @@ export async function conform(projectDir, issue, { pack } = {}) {
 }
 
 /** Rule 1: the sign-off's steps ran, each no earlier than a step core orders before it. */
-function orderAndPresence({ events, start, gates, audit, agents, conductor, log }) {
+function orderAndPresence({ events, start, gates, audit, small, agents, conductor, log }) {
   if (start === null) return { line: 'order and presence: not checked, since the sign-off never started\n', deviations: [], ran: new Set() }
   const seen = []
   for (const event of events) {
@@ -186,7 +190,10 @@ function orderAndPresence({ events, start, gates, audit, agents, conductor, log 
     }
   }
   deviations.sort((a, b) => present.findIndex(({ evidence }) => evidence === a.evidence[0]) - present.findIndex(({ evidence }) => evidence === b.evidence[0]))
-  const expected = [...new Set(['preflight', 'plan', ...(gates ?? []), ...FIXED, ...(audit ? AFTER : [])])]
+  // A small change gets no adversary, and the resolutions pass only once something was fixed (ADR 0060).
+  const fixed = events.some(({ type, at, rows }) => type === 'findings' && Date.parse(at) >= start && rows?.some(({ outcome }) => FIXES.includes(outcome)))
+  const skipped = small ? ['adversary', ...(fixed ? [] : ['resolutions'])] : []
+  const expected = [...new Set(['preflight', 'plan', ...(gates ?? []), ...FIXED.filter((step) => !skipped.includes(step)), ...(audit ? AFTER : [])])]
   const unknown = expected.filter((step) => !(step in RANK))
   const pending = []
   for (const step of expected.filter((step) => step in RANK && !first.has(step))) {
@@ -194,12 +201,14 @@ function orderAndPresence({ events, start, gates, audit, agents, conductor, log 
     if (AFTER.includes(step) && !present.some((other) => RANK[other.step] > RANK[step])) pending.push(step)
     else deviations.push(missing(step, { gates, start, log }))
   }
+  const leftOut = skipped.filter((step) => !first.has(step))
   const notDue = audit ? [] : AFTER.filter((step) => !first.has(step))
   return {
     line:
       `order and presence: ${present.map(({ step }) => step).join(', ') || 'no step ran'}${deviations.some(({ rule }) => rule === 'order') ? '' : ", in core's order"}\n` +
       (pending.length ? `  pending: ${pending.join(', ')}, which ${pending.length === 1 ? 'runs' : 'run'} after this check\n` : '') +
       (notDue.length ? `  not due: ${notDue.join(', ')}, which run in the first sign-off after a new skrymer-ai release, or when asked for\n` : '') +
+      (leftOut.length ? `  not due: ${leftOut.join(', ')}, since the change is small${leftOut.includes('resolutions') ? ' and nothing was fixed' : ''}\n` : '') +
       (unknown.length ? `  not checked: ${unknown.join(', ')}, which this check knows no step for\n` : ''),
     deviations,
     ran: new Set(first.keys()),

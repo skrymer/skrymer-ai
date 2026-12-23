@@ -323,7 +323,8 @@ function missingJudges(projectDir, agents) {
   const plan = lastPlan(projectDir)
   const selected = Object.entries(GATE_JUDGES).filter(([gate]) => plan?.gates?.includes(gate)).map(([gate, judge]) => [judge, `the plan selected ${gate}`])
   if (plan?.diagrams) selected.push(['diagram-auditor', "the plan names docs for it"])
-  return [...ALWAYS.map((judge) => [judge, 'every sign-off runs it']), ...selected]
+  const always = plan?.size === 'small' ? ALWAYS.filter((judge) => judge !== 'adversary') : ALWAYS
+  return [...always.map((judge) => [judge, `every ${plan?.size === 'small' ? 'small ' : ''}sign-off runs it`]), ...selected]
     .filter(([judge]) => !has(judge))
     .map(([judge, why]) => `${judge}: no source, and ${why}. Launch it if it never ran; one that found nothing is still a source, with 0 findings.`)
 }

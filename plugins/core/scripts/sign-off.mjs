@@ -46,7 +46,8 @@ import { branchProblems } from './branch-check.mjs'
 import { defaultBranch, NoBaseline } from './branch.mjs'
 import { logEvent } from './events.mjs'
 import { sh } from './shell-quote.mjs'
-import { auditedAt, codeNow, DOC, endRounds, lastPlan, saveCheck, savePlan } from './sign-off-state.mjs'
+import { SMALL_GATES, SMALL_SKIPS, sizeOf } from './change-size.mjs'
+import { auditedAt, codeNow, DOC, endPlan, endRounds, lastPlan, saveCheck, savePlan } from './sign-off-state.mjs'
 
 const SCRIPT = fileURLToPath(import.meta.url)
 const PLUGIN_ROOT = join(dirname(SCRIPT), '..')
@@ -84,9 +85,10 @@ async function main(args, projectDir) {
   if (args[0] === 'pause') return pause(args.slice(1).join(' ').trim(), projectDir)
   if (args[0] === 'done') {
     endRounds(projectDir)
+    endPlan(projectDir)
     return mark('sign-off-done', {}, 'the sign-off is recorded as over.', projectDir)
   }
-  const { values, positionals: [command] } = parseArgs({ args, allowPositionals: true, options: { base: { type: 'string' }, audit: { type: 'boolean' } } })
+  const { values, positionals: [command] } = parseArgs({ args, allowPositionals: true, options: { base: { type: 'string' }, audit: { type: 'boolean' }, full: { type: 'boolean' } } })
   const { config, errors } = await loadConfig(projectDir, PLUGIN_ROOT)
   if (errors) throw new Stop(`the project config has errors:\n${errors.map((error) => `  ${error}`).join('\n')}`)
   if (!config) throw new Stop('the project has no skrymer-ai config. /core:setup writes one.')
@@ -101,17 +103,54 @@ async function main(args, projectDir) {
   const problems = branchProblems(projectDir, defaultBranchOr(projectDir, branch.base))
   if (problems.length) throw new Stop(`the branch check fails, and a judge would only find the same. Fix each, then run this again:\n${problems.map((each) => `  - ${each}`).join('\n')}`)
   if (command === undefined) {
+    const { size, reasons, lines } = sizeNow(projectDir, branch, config, values.full)
+    const gates = gatesOf(config, size)
     const audited = auditedAt(projectDir)
-    // A plan run again in the sign-off that audits keeps it, though the retro has recorded the release by then.
-    const audit = Boolean(values.audit) || audited !== RELEASE || lastPlan(projectDir)?.audit === true
-    logEvent('sign-off-plan', { gates: config.signOff.gates, audit, ends: true }, { by: 'sign-off', cwd: projectDir })
-    savePlan(projectDir, { gates: config.signOff.gates, diagrams: config.signOff.diagrams.length > 0, audit })
+    // A plan run again in the sign-off that audits keeps it, though the retro has recorded the release by then. A small one is no sample of the workflow.
+    const audit = Boolean(values.audit) || (size === 'full' && audited !== RELEASE) || running(projectDir)?.audit === true
+    logEvent('sign-off-plan', { gates, size, audit, ends: true }, { by: 'sign-off', cwd: projectDir })
+    savePlan(projectDir, { gates, size, diagrams: size === 'full' && config.signOff.diagrams.length > 0, audit })
     // A sign-off trusts no check from before it; with nothing to build, its plan stands for the pass.
     saveCheck(projectDir, { passed: config.check.some(branch.touches) ? null : true, roots, code: codeNow(projectDir, roots) })
-    return plan(config, branch, values.base, audit)
+    return plan(config, branch, values.base, { audit, size, reasons, lines, gates })
   }
+  if (command === 'check') grown(projectDir, branch, config)
   if (command === 'check') return check(config.check, branch, projectDir, roots)
-  throw new Stop(`unknown command "${command}". Usage: sign-off.mjs [check] [--base <ref>] [--audit], sign-off.mjs pause "<why>" or sign-off.mjs done`)
+  throw new Stop(`unknown command "${command}". Usage: sign-off.mjs [check] [--base <ref>] [--full] [--audit], sign-off.mjs pause "<why>" or sign-off.mjs done`)
+}
+
+/** The plan of the branch's sign-off while it runs, or null. */
+function running(projectDir) {
+  const last = lastPlan(projectDir)
+  return last && !last.over ? last : null
+}
+
+/**
+ * The change's size now, `{ size, lines, reasons }`. It is full when the user [asked] for that, and stays
+ * full for the rest of a sign-off that was, so a fix that shrinks it drops no gate.
+ */
+function sizeNow(projectDir, branch, config, asked) {
+  const now = sizeOf(projectDir, branch, config)
+  if (now.size === 'full') return now
+  if (asked) return { ...now, size: 'full', reasons: ['the full sign-off was asked for'] }
+  return running(projectDir)?.size === 'full' ? { ...now, size: 'full', reasons: ['this sign-off was full before'] } : now
+}
+
+/** The gates of a sign-off of [size]. */
+const gatesOf = ({ signOff }, size) => (size === 'full' ? signOff.gates : signOff.gates.filter((gate) => SMALL_GATES.includes(gate)))
+
+/** Makes a small sign-off whose change is no longer small full, and says which gates that adds. */
+function grown(projectDir, branch, config) {
+  const before = running(projectDir)
+  if (before?.size !== 'small') return
+  const { size, reasons } = sizeNow(projectDir, branch, config)
+  if (size === 'small') return
+  const gates = gatesOf(config, size)
+  const audit = before.audit || auditedAt(projectDir) !== RELEASE
+  logEvent('sign-off-plan', { gates, size, audit, ends: true }, { by: 'sign-off', cwd: projectDir })
+  savePlan(projectDir, { gates, size, diagrams: config.signOff.diagrams.length > 0, audit })
+  const added = [...gates.filter((gate) => !before.gates.includes(gate)), ...SMALL_SKIPS, 'resolutions pass', ...(config.signOff.diagrams.length ? ['diagram auditor'] : [])]
+  process.stdout.write(`the change is no longer small, so the sign-off is full from here: ${reasons.join('; ')}. Now also due: ${added.join(', ')}. Say so in the report, and run each in core's order; \`node ${SCRIPT}\` prints the whole plan.\n`)
 }
 
 /**
@@ -138,11 +177,11 @@ export function measure(projectDir, stacks, warn = (warning) => process.stdout.w
   return { ...branch, changed: [...changed, ...atTop.map((file) => relative(projectDir, join(top, file)))], touches }
 }
 
-function plan({ signOff, mutation, verify, check: stacks }, { base, changed, touches }, from, audit) {
+function plan({ signOff, mutation, verify, check: stacks }, { base, changed, touches }, from, { audit, size, reasons, lines: changedLines, gates }) {
   const withBase = from === undefined ? '' : ` --base ${sh(from)}`
   const engines = { mutation, verify }
-  const lines = [`base ${base.slice(0, 7)}: ${changed.length} file${changed.length === 1 ? '' : 's'} changed on the branch`, "gates, in core's order:"]
-  signOff.gates.forEach((gate, i) => {
+  const lines = [`base ${base.slice(0, 7)}: ${changed.length} file${changed.length === 1 ? '' : 's'} changed on the branch`, size === 'full' ? `size: full, since ${reasons.join('; ')}` : `size: small (${changedLines} changed source line${changedLines === 1 ? '' : 's'} in one stack, nothing on the risk list); the user can ask for the full sign-off (--full)`, "gates, in core's order:"]
+  gates.forEach((gate, i) => {
     // Each stack's verify is its pack's own skill, which drives that platform: a browser, or the Electron app.
     const over = engines[gate]?.map((stack) => (gate === 'verify' ? `${label(stack)} by /${stack.pack}:verify` : label(stack))).join(', ')
     const fixed = FIXED_WITH_ENGINE.includes(gate) ? " — fixed: an app's acceptance criteria are walked in the running app" : ''
@@ -150,10 +189,12 @@ function plan({ signOff, mutation, verify, check: stacks }, { base, changed, tou
   })
   const unselected = GATES.filter((gate) => !signOff.gates.includes(gate))
   if (unselected.length) lines.push(`  not selected: ${unselected.join(', ')}`)
-  lines.push(`fixed core, in every sign-off: ${FIXED_CORE.join(', ')}`)
-  lines.push(audit ? 'conformance auditor and retro: due, once the change is pushed' : `conformance auditor and retro: not due, this project was audited at skrymer-ai ${RELEASE} (--audit runs them anyway)`)
+  const skipped = size === 'small' ? [...signOff.gates.filter((gate) => !gates.includes(gate)), ...SMALL_SKIPS, ...(signOff.diagrams.length ? ['diagram auditor'] : [])] : []
+  if (skipped.length) lines.push(`  not run, since the change is small: ${skipped.join(', ')}`)
+  lines.push(size === 'small' ? 'fixed core of a small sign-off: test weakening, acceptance ledger, conformance check, and the resolutions pass once anything was fixed' : `fixed core, in every sign-off: ${FIXED_CORE.join(', ')}`)
+  lines.push(audit ? 'conformance auditor and retro: due, once the change is pushed' : `conformance auditor and retro: not due, ${size === 'small' ? 'as the change is small' : `this project was audited at skrymer-ai ${RELEASE}`} (--audit runs them anyway)`)
   lines.push(`test weakening, before the judging message: node ${join(dirname(SCRIPT), 'test-weakening.mjs')}${withBase}`)
-  lines.push(signOff.diagrams.length ? `diagram auditor, in the judging message: ${signOff.diagrams.join(', ')}` : 'diagram auditor: off (signOff.diagrams names no doc)')
+  if (size === 'full') lines.push(signOff.diagrams.length ? `diagram auditor, in the judging message: ${signOff.diagrams.join(', ')}` : 'diagram auditor: off (signOff.diagrams names no doc)')
   lines.push('check, before any agent:')
   if (!stacks.length) lines.push('  no enabled stack has a check command')
   for (const stack of stacks) {

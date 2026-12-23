@@ -221,6 +221,7 @@ export async function mergeConfig(projectDir, pluginRoot, project, { missingRoot
   const test = []
   const stacks = []
   const ready = []
+  const risky = []
   const besides = []
   const packErrors = []
   for (const [pack, stack] of Object.entries(project.stacks ?? {})) {
@@ -296,6 +297,7 @@ export async function mergeConfig(projectDir, pluginRoot, project, { missingRoot
         mutation.push({ ...engine, run: ours(engine.run, stack.mutation?.run), pack, root: rel, notes, source: under(engine.source), tests: under(fragment.duplication?.tests) })
       }
       if (checks) verify.push({ pack, root: rel, ...checks })
+      if (fragment.risky) risky.push({ pack, root: rel, files: under(fragment.risky.files), lines: fragment.risky.lines })
       // A pack's check may depend on the root, such as kotlin-spring's regenerating jOOQ where the build
       // generates it. It is worked out when first read, so the hooks loading the config read no build file.
       // It gets the root's toolchain too, for a command it runs inside a shell step, which the toolchain can't see.
@@ -383,7 +385,7 @@ export async function mergeConfig(projectDir, pluginRoot, project, { missingRoot
   // Each root's check is worked out once, when first read.
   let checks
   let ignored
-  const config = { stacks, skills: { files, prompts }, tdd: { files: tdd, get ignore() { return (ignored ??= tddIgnore.flatMap((part) => (typeof part === 'function' ? part() : part))) }, prototypes, testCommands: uniqueCommands }, format, duplication, migrations, mutation, verify, superseded, lint, test, signOff, tracker, domain, report, contextErrors, packErrors }
+  const config = { stacks, skills: { files, prompts }, tdd: { files: tdd, get ignore() { return (ignored ??= tddIgnore.flatMap((part) => (typeof part === 'function' ? part() : part))) }, prototypes, testCommands: uniqueCommands }, format, duplication, migrations, mutation, verify, superseded, lint, test, risky, signOff, tracker, domain, report, contextErrors, packErrors }
   Object.defineProperty(config, 'check', { enumerable: true, get: () => (checks ??= check.flatMap((root) => root())) })
   let readied
   Object.defineProperty(config, 'ready', { enumerable: true, get: () => (readied ??= ready.flatMap((root) => readyAt(root, { verify, mutation }))) })
@@ -464,12 +466,13 @@ const ENGINE_GATES = ['mutation', 'verify']
 /** The engine gates that run in every sign-off once an enabled pack provides their engine: an app's ACs are walked in the running app, a web app's in a browser (ADR 0016) and a desktop app's in the Electron app (ADR 0041). */
 export const FIXED_WITH_ENGINE = ['verify']
 
-const SIGN_OFF_FIELDS = ['gates', 'docs', 'diagrams']
+const SIGN_OFF_FIELDS = ['gates', 'docs', 'diagrams', 'risky']
 
 /**
- * The sign-off a project selects, `{ gates, docs, diagrams }`: the gates in core's order, the
- * globs of the project's other living docs, which check-adrs greps for drift, and the docs whose
- * diagrams the diagram auditor checks still draw the code. With no `gates`, every gate whose
+ * The sign-off a project selects, `{ gates, docs, diagrams, risky }`: the gates in core's order, the
+ * globs of the project's other living docs, which check-adrs greps for drift, the docs whose
+ * diagrams the diagram auditor checks still draw the code, and the globs of the files whose every change
+ * gets the full sign-off, besides core's and the packs' own (change-size.mjs). With no `gates`, every gate whose
  * engine an enabled pack provides is selected, apart from the opt-in security and language gates;
  * [engines] holds the merged mutation and verify stacks. Verify is selected whenever its engine
  * is there, whatever `gates` lists. An unknown gate, or an engine gate no
@@ -485,7 +488,7 @@ function validSignOff(block = {}, engines, projectDir, errors, contextErrors) {
   for (const field of Object.keys(block)) {
     if (!SIGN_OFF_FIELDS.includes(field)) errors.push(`signOff: there is no field "${field}". Fields: ${SIGN_OFF_FIELDS.join(', ')}.`)
   }
-  const { gates = GATES.filter((gate) => available(gate) && !OPT_IN.includes(gate)), docs = [], diagrams = [] } = block
+  const { gates = GATES.filter((gate) => available(gate) && !OPT_IN.includes(gate)), docs = [], diagrams = [], risky = [] } = block
   if (!listOf(gates, (gate) => typeof gate === 'string')) {
     errors.push("signOff.gates: expected a list of gates, such as ['simplify', 'code-review'].")
   } else {
@@ -499,13 +502,16 @@ function validSignOff(block = {}, engines, projectDir, errors, contextErrors) {
   if (!listOf(docs, (glob) => typeof glob === 'string' && glob)) {
     errors.push("signOff.docs: expected a list of globs, such as ['docs/**/*.md'].")
   }
+  if (!listOf(risky, (glob) => typeof glob === 'string' && glob)) {
+    errors.push("signOff.risky: expected a list of globs, such as ['backend/src/main/kotlin/com/acme/billing/**'].")
+  }
   if (!listOf(diagrams, (doc) => typeof doc === 'string' && doc)) {
     errors.push("signOff.diagrams: expected a list of docs, such as ['docs/ARCHITECTURE.md'].")
   } else {
     for (const doc of diagrams) if (!existsSync(join(projectDir, doc))) contextErrors.push(`signOff.diagrams: "${doc}" does not exist in the project.`)
   }
   const fixed = (gate) => FIXED_WITH_ENGINE.includes(gate) && available(gate)
-  return { gates: GATES.filter((gate) => fixed(gate) || (Array.isArray(gates) && gates.includes(gate))), docs, diagrams }
+  return { gates: GATES.filter((gate) => fixed(gate) || (Array.isArray(gates) && gates.includes(gate))), docs, diagrams, risky }
 }
 
 /** [command] if it is a list of words with one holding `{test}`, the test to run, else null with an error under [label]. */

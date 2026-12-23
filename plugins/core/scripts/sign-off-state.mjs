@@ -23,10 +23,16 @@ export const DOC = /(?:^|\/)(?:docs|\.claude)\/|\.md$/
 const PROJECT_DOC = /^(?:(?:docs|\.claude)\/|[^/]+\.md$)/
 
 /**
- * Records the [gates] the plan selected, whether it names docs for the [diagrams] auditor, and whether
+ * Records the [gates] the plan selected, the [size] it gave the change, whether it names docs for the [diagrams] auditor, and whether
  * the conformance auditor and the retro are due, by [audit].
  */
-export const savePlan = (projectDir, { gates, diagrams, audit }) => save(projectDir, PLAN, { gates, diagrams, audit })
+export const savePlan = (projectDir, { gates, size, diagrams, audit }) => save(projectDir, PLAN, { gates, size, diagrams, audit })
+
+/** Marks the branch's plan as over with its sign-off, so the next one is sized afresh. */
+export function endPlan(projectDir) {
+  const plan = lastPlan(projectDir)
+  if (plan) save(projectDir, PLAN, { ...plan, over: true })
+}
 
 /**
  * The commits each judge was briefed on in this sign-off, oldest first, `{ <judge>: [<commit>…] }`:
@@ -66,7 +72,7 @@ function auditedFile(projectDir) {
   return join(common, 'skrymer-ai', `${[AUDITED, offset && encodeURIComponent(offset)].filter(Boolean).join('-')}.json`)
 }
 
-/** The branch's last plan, `{ gates, diagrams, audit }`, or null when it has none. */
+/** The branch's last plan, `{ gates, size, diagrams, audit, over }`, or null when it has none. */
 export const lastPlan = (projectDir) => load(projectDir, PLAN)
 
 /**
