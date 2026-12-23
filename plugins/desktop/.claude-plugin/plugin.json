@@ -1,6 +1,6 @@
 {
   "name": "desktop",
-  "version": "0.9.0",
+  "version": "0.10.0",
   "description": "Desktop app pack: an Electron shell around the React SPA, with the Spring Boot backend as a child process on SQLite, hardened, driven end to end by Playwright, and verified by walking the real Electron app.",
   "author": {
     "name": "skrymer"
