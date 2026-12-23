@@ -31,6 +31,9 @@
  *       keeps a stale pass, or a not-visible AC, for the code as it is now, with the reason and the
  *       commit it was walked at in its note, for the verdict auditor to judge. Anything but a pass is
  *       walked again.
+ *   node verify-result.mjs charters <issue>
+ *       lists the charters for the tester that drives them, and fails while one has no row. It gives no
+ *       result, of a charter or an AC, as the tester judges without them.
  *   node verify-result.mjs check <issue> [--explore]
  *       reads the issue's ACs through gh and fails unless every one has a row at every target
  *       of the walks that stamped head, or a not-visible row, all on the code head stamped, docs aside. It
@@ -47,7 +50,7 @@ import { tmpdir } from 'node:os'
 import { dirname, extname, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { parseArgs } from 'node:util'
-import { codeNow, treeOf } from './sign-off-state.mjs'
+import { codeNow, saveCarry, treeOf } from './sign-off-state.mjs'
 import { git, runAsScript, Stop, verifyConfig, verifyDir, withLock, writeFileAtomic } from './verify-common.mjs'
 
 const SCRIPT = fileURLToPath(import.meta.url)
@@ -74,12 +77,20 @@ function freshness(projectDir, roots) {
   let now
   let stamp
   const known = new Map()
+  const holdsNow = (at) => {
+    try {
+      return now.includes(treeOf(projectDir, at, roots))
+    } catch {
+      // A commit pruned since, as after an amend, shows nothing.
+      return false
+    }
+  }
   return ({ at }) => {
     stamp ??= stampOf(projectDir)
     if (at === idOf(stamp)) return true
     if (!/^[0-9a-f]{40,64}$/.test(at)) return false
     now ??= codeNow(projectDir, roots).trees
-    if (!known.has(at)) known.set(at, now.includes(treeOf(projectDir, at, roots)))
+    if (!known.has(at)) known.set(at, holdsNow(at))
     return known.get(at)
   }
 }
@@ -100,8 +111,9 @@ async function main(argv, projectDir) {
   if (command === 'charter' && args.length === 2) return locked(projectDir, issueOf(args[0]), () => charter(projectDir, args[0], args[1]))
   if (command === 'record' && args.length === 3) return locked(projectDir, /^(?:AC|EX)-(\d+)\./.exec(args[0])?.[1], () => record(projectDir, own, args, values))
   if (command === 'carry' && args.length === 1) return locked(projectDir, KEY.exec(args[0])?.[2], () => carry(projectDir, args[0], values, freshness(projectDir, rootsOf(config))))
+  if (command === 'charters' && args.length === 1) return listCharters(projectDir, issueOf(args[0]), freshness(projectDir, rootsOf(config)))
   if (command === 'check' && args.length === 1) return check(projectDir, targets(issueOf(args[0])), issueOf(args[0]), config.tracker, values, freshness(projectDir, rootsOf(config)))
-  throw new Stop('usage: verify-result.mjs head <issue> | charter <issue> <charter> | record <AC|EX> <target> <status> [--screenshot <file>] [--note <text>] | carry <AC|EX> --note <why> | check <issue> [--explore]')
+  throw new Stop('usage: verify-result.mjs head <issue> | charter <issue> <charter> | record <AC|EX> <target> <status> [--screenshot <file>] [--note <text>] | carry <AC|EX> --note <why> | charters <issue> | check <issue> [--explore]')
 }
 
 /**
@@ -263,12 +275,18 @@ function carry(projectDir, ac, { note = '' }, fresh) {
   const failed = stale.find(({ status }) => !['pass', 'not-visible'].includes(status))
   if (failed) throw new Stop(`${ac} is recorded as ${failed.status} at ${failed.target}. Only a pass is carried: walk it again.`)
   const at = idOf(readFileSync(join(dir, HEAD), 'utf8'))
-  writeRows(dir, rows.map((row) => (stale.includes(row) ? { ...row, at, note: `${row.note} [carried from ${row.at.slice(0, 7)}: ${note.trim()}]`.trim() } : row)))
+  writeRows(dir, rows.map((row) => (stale.includes(row) ? { ...row, at, note: carriedNote(row, note.trim()) } : row)))
+  saveCarry(projectDir, ac)
   process.stdout.write(`carried ${ac} at ${stale.map(({ target }) => target).join(', ')}\n`)
 }
 
+/** The note of [row] carried for [why]: it names the commit it was walked at, however often it was carried since. */
+const carriedNote = ({ note, at }, why) => (CARRIED.test(note) ? note.replace(/\]$/, `; then ${why}]`) : `${note} [carried from ${at.slice(0, 7)}: ${why}]`.trim())
+const CARRIED = / ?\[carried from [0-9a-f]{7}: .*\]$/
+
 /** How a stale [row] reads: the commit it was walked at, and the files changed since. */
 function staleness(projectDir, { status, at }) {
+  if (!git(projectDir, ['rev-parse', '--verify', '--quiet', `${at}^{commit}`]).trim()) return `STALE (${status} at ${at.slice(0, 7)}, a commit that is gone, so walk it again)`
   const files = git(projectDir, ['diff', '--name-only', at]).split('\n').filter(Boolean)
   const shown = files.slice(0, SHOWN_FILES).join(' ')
   return `STALE (${status} at ${at.slice(0, 7)}; ${count(files.length, 'file')} changed since: ${shown}${files.length > SHOWN_FILES ? ' …' : ''})`
@@ -339,6 +357,22 @@ function checkCharters(projectDir, issue, charters, rows, lines, isStale) {
   return missing > 0 || stale > 0
 }
 
+/** Lists [issue]'s charters with whether each was driven, and nothing of what it showed. */
+function listCharters(projectDir, issue, fresh) {
+  const dir = verifyDir(projectDir, issue)
+  const charters = chartersOf(dir)
+  const rows = rowsOf(dir)
+  const lines = charters.map(({ key, text }) => {
+    const mine = rows.filter((row) => row.ac === key)
+    return `${key}  ${text}: ${mine.length ? (mine.every(fresh) ? 'driven' : 'driven on earlier code') : 'MISSING'}`
+  })
+  const missing = lines.filter((line) => line.endsWith(': MISSING')).length
+  if (!charters.length) lines.push(`INCOMPLETE: no charter was explored. Each is registered with charter ${issue} "<charter>" and driven to a row.`)
+  else if (missing) lines.push(`INCOMPLETE: ${missing} of ${count(charters.length, 'charter')} ${missing === 1 ? 'lacks' : 'lack'} a result.`)
+  process.stdout.write(`${lines.join('\n')}\n`)
+  if (missing || !charters.length) process.exitCode = 1
+}
+
 /** The charters registered in [dir], each `{ key, text }`, in order. */
 function chartersOf(dir) {
   if (!existsSync(join(dir, CHARTERS))) return []
@@ -380,6 +414,13 @@ export function staleKeys(projectDir, issue, roots) {
   if (!existsSync(join(dir, HEAD))) return []
   const fresh = freshness(projectDir, roots)
   return [...new Set(rowsOf(dir).filter((row) => !fresh(row)).map(({ ac }) => ac))]
+}
+
+/** The keys of the [issue]'s results, and those of them that stand carried from earlier code. */
+export function walkedKeys(projectDir, issue) {
+  const rows = rowsOf(verifyDir(projectDir, issue))
+  const keys = (list) => [...new Set(list.map(({ ac }) => ac))]
+  return { walked: keys(rows), carried: keys(rows.filter(({ note }) => CARRIED.test(note))) }
 }
 
 /** The rows in [dir]. One written before rows named their code was walked on the code head names. */

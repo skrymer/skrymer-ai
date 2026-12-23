@@ -30,9 +30,10 @@
  * code the commit holds, and its pack to pass the pack lint, given `--issue <file>` as that takes it.
  *
  * A judge runs at most ROUNDS_MAX rounds in a sign-off, and the adversary one (ADR 0060). A round is a
- * commit it is briefed on, so an agent relaunched on the same commit starts no new one, and
- * `sign-off.mjs done` ends the count. A second round's brief names the commits made since the first.
- * `--issue <file>`, the saved text of the issue, also gives every judge the questions the user has
+ * commit it is briefed on. A brief rendered again under a label it had is a relaunch, as of an agent
+ * whose transcript was rejected: it gets the commit it had, and starts no new round, so a second round takes a
+ * label of its own. `sign-off.mjs done` ends the count. A second round's brief names the commits made since the first.
+ * `--issue <file>`, the saved text of the issue, also gives every judge, the mutant triager and verify's two agents included, the questions the user has
  * ruled on: its lines that read `- **Ruling:** <the question> "<the user's words>"`.
  */
 
@@ -48,7 +49,7 @@ import { LOGS } from './design-findings-logs.mjs'
 import { LABELLED, labelNeeded } from './labelled-agents.mjs'
 import { logEvent } from './events.mjs'
 import { existingArchitectureAdr, unrecorded } from './architecture-adr.mjs'
-import { lastCheck, roundsOf, saveAudited, saveRound, treeOf } from './sign-off-state.mjs'
+import { lastCheck, roundsOf, runningPlan, saveAudited, saveRound, treeOf } from './sign-off-state.mjs'
 
 const SCRIPT = fileURLToPath(import.meta.url)
 const PLUGIN_ROOT = join(dirname(SCRIPT), '..')
@@ -60,7 +61,9 @@ const FROM_BRANCH = ['repo', 'checkout', 'base', 'commit', 'diff', 'principles',
 const RESOLUTIONS = 'resolutions'
 const ROUNDS_MAX = 2
 /** The judges whose rounds are counted, each with its most; the resolutions pass follows the rounds, and rechecks a row it rejected. */
-const ROUNDS = { 'code-reviewer': ROUNDS_MAX, 'design-reviewer': ROUNDS_MAX, 'security-reviewer': ROUNDS_MAX, 'language-judge': ROUNDS_MAX, 'diagram-auditor': ROUNDS_MAX, 'acceptance-ledger': ROUNDS_MAX, adversary: 1 }
+const ROUNDS = { 'code-reviewer': ROUNDS_MAX, 'design-reviewer': ROUNDS_MAX, 'security-reviewer': ROUNDS_MAX, 'check-adrs': ROUNDS_MAX, 'language-judge': ROUNDS_MAX, 'diagram-auditor': ROUNDS_MAX, 'acceptance-ledger': ROUNDS_MAX, adversary: 1 }
+/** The agents told the user's rulings besides the judges with rounds. */
+const TOLD = ['break-it-tester', 'verdict-auditor', 'mutant-triager']
 const RULING = /^\s*[-*] \*\*Ruling[^*]*:?\*\*:?\s*(\S.*)$/gm
 /** The judges only a sign-off launches: core:check-adrs, a mutation sweep and a walk-through brief theirs on their own too. */
 const JUDGES = new Set(['code-reviewer', 'design-reviewer', 'security-reviewer', 'language-judge', 'diagram-auditor', 'adversary', 'acceptance-ledger', RESOLUTIONS])
@@ -93,10 +96,14 @@ async function main(argv, projectDir) {
 
   const branch = branchFrom(projectDir, values.base)
   const out = resolve(branch.top, branch.git('rev-parse', '--git-path', 'skrymer-ai/sign-off'))
-  const commit = values.commit ? branch.git('rev-parse', '--verify', `${values.commit}^{commit}`) : branch.git('rev-parse', 'HEAD')
+  // Outside a sign-off nothing counts rounds, as when check-adrs is asked for on its own.
+  const counted = Object.hasOwn(ROUNDS, agent) && (JUDGES.has(agent) || runningPlan(projectDir) !== null)
+  const rounds = counted ? (roundsOf(projectDir)[agent] ?? []) : []
+  const relaunched = values.commit ? undefined : rounds.find((round) => round.name === name)
+  const commit = branch.git('rev-parse', '--verify', `${values.commit ?? relaunched?.commit ?? 'HEAD'}^{commit}`)
   if (JUDGES.has(agent)) mustBuild(agent, projectDir, commit, values.base)
   if (agent === RESOLUTIONS) mustLint(projectDir, given.pack, values.issue)
-  const earlier = Object.hasOwn(ROUNDS, agent) ? mustHaveRound(projectDir, agent, commit) : []
+  const earlier = counted ? mustHaveRound(agent, rounds, branch.git('rev-parse', `${commit}^{tree}`)) : []
   const filled = {
     ...given,
     repo: branch.top,
@@ -118,13 +125,14 @@ async function main(argv, projectDir) {
   }
   // The ledger's test-name line is left out whole when no touched root names its form.
   const shown = filled.testNames === null ? template.replace(/^.*\{testNames\}.*(?:\n|$)/m, '') : template
-  const brief = shown.replace(/\{(\w+)\}/g, (_, slot) => filled[slot]) + (JUDGES.has(agent) && agent !== RESOLUTIONS ? settled(projectDir, branch, commit, earlier, values.issue) : '')
+  const brief = shown.replace(/\{(\w+)\}/g, (_, slot) => filled[slot]) + (Object.hasOwn(ROUNDS, agent) || TOLD.includes(agent) ? settled(projectDir, branch, commit, earlier, values.issue) : '')
   const saved = join(out, 'briefs', `${name}.txt`)
   writeFileSync(saved, brief)
-  if (Object.hasOwn(ROUNDS, agent)) saveRound(projectDir, agent, commit)
+  if (counted || agent === 'verdict-auditor') saveRound(projectDir, agent, name, commit)
   if (agent === 'retro-miner') saveAudited(projectDir, RELEASE)
   process.stdout.write(brief)
   process.stderr.write(`saved: ${saved}\n`)
+  if (relaunched && relaunched.commit !== branch.git('rev-parse', 'HEAD')) process.stderr.write(`a relaunch of ${name}, so it is briefed on ${commit.slice(0, 7)} as before. A second round takes a label of its own: --label 2.\n`)
   logEvent('brief', { agent, name, sha256: briefHash(brief) }, { by: 'brief', cwd: projectDir })
 }
 
@@ -147,14 +155,15 @@ function mustBuild(agent, projectDir, commit, base) {
   throw new Stop(`the last build check passed on other code than ${commit.slice(0, 7)} holds, so nothing shows that what ships builds.${beside} Commit, run ${run}, then render again.`)
 }
 
-/** The commits [agent] was briefed on before [commit] in this sign-off, or a Stop when a new round of it would be one too many. */
-function mustHaveRound(projectDir, agent, commit) {
-  const commits = roundsOf(projectDir)[agent] ?? []
+/** The commits of [agent]'s [rounds] before the one on [tree], or a Stop when that would be one round too many. */
+function mustHaveRound(agent, rounds, tree) {
+  const commits = rounds.map(({ commit }) => commit)
   const most = ROUNDS[agent]
-  if (commits.includes(commit)) return commits.slice(0, commits.indexOf(commit))
+  const at = rounds.findIndex((round) => round.tree === tree)
+  if (at >= 0) return commits.slice(0, at)
   if (commits.length < most) return commits
   const why = agent === 'adversary' ? 'the adversary runs once in a sign-off, in its first batch' : `the ${agent} has run its ${most} rounds, and there is no third`
-  throw new Stop(`${why} (${commits.map((each) => each.slice(0, 7)).join(', ')}). Decide what is still open and log it for the user's review, as the sign-off's references/decisions.md says. If a new sign-off starts here, end the last one first: node ${join(dirname(SCRIPT), 'sign-off.mjs')} done.`)
+  throw new Stop(`${why} (${commits.map((each) => each.slice(0, 7)).join(', ')}). Decide what is still open and log it for the user's review, as the sign-off's references/decisions.md says. An agent whose transcript was rejected is rendered again under the label it had. If a new sign-off starts here, end the last one first: node ${join(dirname(SCRIPT), 'sign-off.mjs')} done.`)
 }
 
 /** What a judge is told beside its slots: the user's rulings in the [issue] file, and in a second round the commits made since the [earlier] one. */

@@ -47,7 +47,7 @@ import { defaultBranch, NoBaseline } from './branch.mjs'
 import { logEvent } from './events.mjs'
 import { issueAt } from './session-ledger.mjs'
 import { sh } from './shell-quote.mjs'
-import { auditedAt, codeNow, DOC, endRounds, lastPlan, saveCheck, savePlan } from './sign-off-state.mjs'
+import { auditedAt, codeNow, DOC, endSignOff, roundsOf, runningPlan, saveCheck, savePlan } from './sign-off-state.mjs'
 
 const SCRIPT = fileURLToPath(import.meta.url)
 const PLUGIN_ROOT = join(dirname(SCRIPT), '..')
@@ -85,7 +85,7 @@ async function main(args, projectDir) {
   // Read before the options are, since why may start with a dash.
   if (args[0] === 'pause') return pause(args.slice(1).join(' ').trim(), projectDir)
   if (args[0] === 'done') {
-    endRounds(projectDir)
+    endSignOff(projectDir)
     return mark('sign-off-done', {}, 'the sign-off is recorded as over.', projectDir)
   }
   const { values, positionals: [command] } = parseArgs({ args, allowPositionals: true, options: { base: { type: 'string' }, audit: { type: 'boolean' } } })
@@ -105,7 +105,9 @@ async function main(args, projectDir) {
   if (command === undefined) {
     const audited = auditedAt(projectDir)
     // A plan run again in the sign-off that audits keeps it, though the retro has recorded the release by then.
-    const audit = Boolean(values.audit) || audited !== RELEASE || lastPlan(projectDir)?.audit === true
+    const audit = Boolean(values.audit) || audited !== RELEASE || runningPlan(projectDir)?.audit === true
+    const briefed = Object.entries(roundsOf(projectDir)).map(([judge, rounds]) => `${judge} at ${rounds.map(({ commit }) => commit.slice(0, 7)).join(', ')}`)
+    if (briefed.length) process.stdout.write(`a sign-off of this branch is still open, with rounds used: ${briefed.join('; ')}. If this is a new one, end that first, or its judges start in their second round: node ${SCRIPT} done, then plan again.\n`)
     logEvent('sign-off-plan', { gates: config.signOff.gates, audit, ends: true }, { by: 'sign-off', cwd: projectDir })
     savePlan(projectDir, { gates: config.signOff.gates, diagrams: config.signOff.diagrams.length > 0, audit })
     // A sign-off trusts no check from before it; with nothing to build, its plan stands for the pass.

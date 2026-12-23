@@ -78,9 +78,9 @@ import { ledgerReport, mutationsOf, testRows } from './ledger-report.mjs'
 import { cells } from './markdown-table.mjs'
 import { CLASSES, STEPS } from './finding-classes.mjs'
 import { logEvent } from './events.mjs'
-import { lastCheck, lastPlan } from './sign-off-state.mjs'
+import { lastCheck, lastPlan, unauditedCarries } from './sign-off-state.mjs'
 import { issueAt } from './session-ledger.mjs'
-import { exploredCharters, staleKeys } from './verify-result.mjs'
+import { exploredCharters, staleKeys, walkedKeys } from './verify-result.mjs'
 
 export { cells }
 
@@ -258,7 +258,7 @@ function main(args, projectDir) {
     }
   }
   for (const { id } of decisions) if (!cited.has(id)) problems.push(`${id}: ${DECISIONS} logs this decision, and no row of the pack cites it. End the cell of the finding it settled with " — ${id}".`)
-  if (values.final) problems.push(...staleVerdicts(projectDir))
+  if (values.final) problems.push(...unprovenVerdicts(projectDir))
   if (values.final && decisions.length && !publishedAt(decisionsFile)) problems.push(`${DECISIONS}: not published as it stands, so the user can't review it. Run decisions.mjs publish, and link the issue from the PR.`)
   if (!problems.length) {
     if (!values['no-log']) {
@@ -328,13 +328,23 @@ function missingJudges(projectDir, agents) {
     .map(([judge, why]) => `${judge}: no source, and ${why}. Launch it if it never ran; one that found nothing is still a source, with 0 findings.`)
 }
 
-/** The branch's walk-through results recorded before the code last changed, one problem per issue: what ships was not walked (ADR 0060). */
-function staleVerdicts(projectDir) {
+/**
+ * What keeps the branch's walk-through results from standing for what ships, a problem each (ADR 0060): none
+ * recorded, one recorded before the code last changed, and one carried past a change that no verdict auditor judged.
+ */
+function unprovenVerdicts(projectDir) {
   if (!lastPlan(projectDir)?.gates?.includes('verify')) return []
   const roots = lastCheck(projectDir)?.roots ?? ['']
+  const unaudited = unauditedCarries(projectDir)
   return (issueAt(projectDir)?.issues ?? []).flatMap((issue) => {
-    const keys = staleKeys(projectDir, issue, roots)
-    return keys.length ? [`${keys.join(', ')}: walked on code that changed since, so nothing shows they hold on the code that ships. Walk again what a change can reach and carry the rest: verify's \`result check ${issue} --explore\` names the files changed since each.`] : []
+    const stale = staleKeys(projectDir, issue, roots)
+    const { walked, carried } = walkedKeys(projectDir, issue)
+    const unjudged = carried.filter((key) => unaudited.includes(key))
+    return [
+      ...(walked.length ? [] : [`issue ${issue}: the plan selected verify, and no result of a walk is recorded, so nothing shows the criteria hold. Walk them with the stack's verify skill.`]),
+      ...(stale.length ? [`${stale.join(', ')}: walked on code that changed since, so nothing shows they hold on the code that ships. Walk again what a change can reach and carry the rest: verify's \`result check ${issue} --explore\` names the files changed since each.`] : []),
+      ...(unjudged.length ? [`${unjudged.join(', ')}: carried past a change, and no verdict auditor has judged the reason since. Spawn core:verdict-auditor with the results file and the diff, or walk them again.`] : []),
+    ]
   })
 }
 
