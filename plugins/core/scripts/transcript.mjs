@@ -668,7 +668,12 @@ export function briefOf(entries) {
 /** The meta file Claude Code writes beside the transcript at [path], or nothing. */
 function metaOf(path) {
   const meta = path.replace(/\.jsonl$/, '.meta.json')
-  return existsSync(meta) ? JSON.parse(readFileSync(meta, 'utf8')) : {}
+  try {
+    return JSON.parse(readFileSync(meta, 'utf8')) ?? {}
+  } catch {
+    // None, or one a killed session left half written: the agent's type is unknown.
+    return {}
+  }
 }
 
 /** The agent type in the meta file beside the transcript at [path], or null. */

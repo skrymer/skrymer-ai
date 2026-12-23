@@ -1,7 +1,7 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { createHash } from 'node:crypto'
-import { appendFileSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
+import { appendFileSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { gitProject, runScript } from './git-fixture.mjs'
@@ -172,7 +172,7 @@ test('across issues the report totals the rework, tables findings by gate, class
     '--- in total\n' +
       'sign-offs re-entered: 1, in 1 of 2 issues with a session ledger\n' +
       'active: before the sign-off 30m 0s, the sign-off 9m 0s, rework 6m 0s, re-entered 3m 0s; rework and re-entered 30% of before\n' +
-      "3 sign-offs: 13m 0s from start to close; nothing ran for 1m 0s, 0s of it waiting for the user's answer\n" +
+      "3 sign-offs: 13m 0s together; nothing ran for 1m 0s, 0s of it waiting for the user's answer\n" +
       'findings: 5, sent back 4 (fixed 4), other 1\n'
   )
   assert.equal(
@@ -268,7 +268,7 @@ test('a branch naming two issues counts its sign-off once in the totals and neve
     '--- in total\n' +
       'sign-offs re-entered: 1, in 1 of 1 issue with a session ledger (328 and 329 share their sessions, counted once)\n' +
       'active: before the sign-off 20m 0s, the sign-off 4m 0s, rework 6m 0s, re-entered 3m 0s; rework and re-entered 45% of before\n' +
-      "2 sign-offs: 8m 0s from start to close; nothing ran for 1m 0s, 0s of it waiting for the user's answer\n" +
+      "2 sign-offs: 8m 0s together; nothing ran for 1m 0s, 0s of it waiting for the user's answer\n" +
       'findings: 3, sent back 3 (fixed 3)\n'
   )
   assert.match(section(stdout, 'findings by gate, class and step'), /\| code-reviewer \| edge-case \| test \| 1 \| 1 \| 328\+329 \|\n/)
@@ -475,4 +475,48 @@ test('a sign-off closed and started again without leaving it is one, and the tim
     "sign-off 1: 2h 0m from start to close; nothing ran for 0s, 0s of it waiting for the user's answer",
   ])
   assert.match(section(stdout, 'gates by sign-off'), /^a mutant-triager row logged by a release that named no subject counts again/m)
+})
+
+test('a sign-off whose transcripts are all gone has no time and no runs, not none of them', () => {
+  // Given an issue signed off once, whose only transcript was deleted
+  const dir = gitProject({ 'README.md': 'cart\n' })
+  issue(dir, ONCE)
+  rmSync(readFileSync(join(dir, '.git/skrymer-ai/sessions/12.tsv'), 'utf8').trim().split('\t').at(-1))
+
+  // When the report runs
+  const { status, stdout } = runScript(SCRIPT, dir)
+
+  // Then no time is claimed, and its gate's runs and time read unavailable beside its findings
+  assert.equal(status, 0, stdout)
+  assert.doesNotMatch(stdout, /^sign-off 1: /m)
+  assert.match(stdout, /^\| 12\.1 \| code-reviewer \| unavailable \| unavailable \| 1 \| 2 \| 2 \| 1 \|$/m)
+})
+
+test('an agent whose meta file was cut short, and a transcript line that holds nothing, leave the report whole', () => {
+  // Given a sign-off with an agent whose meta file is empty, and a line of null in the session
+  const dir = gitProject({ 'README.md': 'cart\n' })
+  issue(dir, { ...ONCE, agents: [{ id: 'a1', type: 'core:adversary', entries: [['10:01:00', 'said', 'Judge.'], ['10:02:00', 'wrote', 'None.']] }] })
+  const path = readFileSync(join(dir, '.git/skrymer-ai/sessions/12.tsv'), 'utf8').trim().split('\t').at(-1)
+  writeFileSync(join(path.replace(/\.jsonl$/, ''), 'subagents', 'agent-a1.meta.json'), '')
+  appendFileSync(path, 'null\n')
+
+  // When the report runs
+  const { status, stdout } = runScript(SCRIPT, dir)
+
+  // Then the agent counts under no known gate
+  assert.equal(status, 0, stdout)
+  assert.match(stdout, /^\| 12\.1 \| unknown \(no meta file\) \| 1 \| 1m 0s /m)
+})
+
+test('a question put while an agent still ran waits only once the agent is done', () => {
+  // Given a question from 11:00 to 14:00, and an agent's test run until 13:00
+  const dir = gitProject({ 'README.md': 'cart\n' })
+  const agents = [{ id: 'a1', type: 'core:break-it-tester', entries: [['10:10:00', 'said', 'Break it.'], ['10:10:00', 'call', 't1'], ['13:00:00', 'returned', 't1']] }]
+  issue(dir, signedOff({ entries: [['11:00:00', 'ask', 'q1'], ['14:00:00', 'returned', 'q1']], agents }))
+
+  // When the report runs
+  const { stdout } = runScript(SCRIPT, dir)
+
+  // Then the hour after it alone is the user's
+  assert.match(stdout, /^sign-off 1: .* 1h 0m of it waiting for the user's answer$/m)
 })

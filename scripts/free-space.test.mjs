@@ -32,3 +32,28 @@ test('the script exits 1 where the disk is short, and 0 where it isn’t', () =>
   assert.deepEqual([short.status, enough.status], [1, 0])
   assert.match(short.out, /MB free, and it takes 1000000000000/)
 })
+
+test('a missing folder and numbers that are none are refused, and never read as room enough', () => {
+  // Given a folder that isn't there, and a typo for a number
+  const script = join(import.meta.dirname, 'free-space.mjs')
+
+  // When each is asked about
+  const [gone, typo, none] = [['/nonexistent-x', '1', '1'], [tmpdir(), '5oo', '1'], [tmpdir()]].map((args) => runScript(script, tmpdir(), args))
+
+  // Then each fails with why
+  assert.deepEqual([gone.status, typo.status, none.status], [1, 1, 1])
+  assert.match(gone.out, /^\/nonexistent-x doesn't exist/)
+  for (const { out } of [typo, none]) assert.match(out, /^usage: /)
+})
+
+test('the test runner asks after the room in its own temp folder, and one inside another run doesn’t', () => {
+  // Given a temp folder that isn't there
+  const start = (inside) => runScript(join(import.meta.dirname, 'run-tests.mjs'), tmpdir(), [], { TMPDIR: '/nonexistent-x', SKRYMER_AI_TEST_RUN: inside })
+
+  // When the runner starts there on its own, and inside another
+  const [own, nested] = [start(''), start('1')]
+
+  // Then only the first is stopped by the check
+  assert.deepEqual([own.status, own.out.startsWith("run-tests: /nonexistent-x doesn't exist")], [1, true])
+  assert.doesNotMatch(nested.out, /^run-tests: \/nonexistent-x doesn't exist/)
+})

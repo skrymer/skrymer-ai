@@ -89,10 +89,10 @@ export function questionsOf(entries, isSkill = () => true) {
 /** The text of the assistant [entry]. */
 const textOf = ({ message }) => (Array.isArray(message?.content) ? message.content.filter((block) => block?.type === 'text').map((block) => block.text).join('\n\n') : '')
 
-/** Whether [text], a turn's last message, ends asking the user something or says it waits for them; code is no question. */
+/** Whether [text], a turn's last message, ends asking the user something or says it waits for them; code, a heading and a table are no question. */
 export function asksUser(text) {
-  const close = text.replace(/```[\s\S]*?(?:```|$)/g, '').replace(/`[^`\n]*`/g, '').trim().split(/\n\s*\n/).slice(-CLOSING).join('\n\n')
-  return /\?["'”’)*_\]]*(?:\s|$)/.test(close) || /\bwaiting (?:for|on) you\b/i.test(close)
+  const close = text.replace(/```[\s\S]*?(?:```|$)/g, '').replace(/^\s*(?:#|\|).*$/gm, '').replace(/`[^`\n]*`/g, '').trim().split(/\n\s*\n/).slice(-CLOSING).join('\n\n')
+  return /\?["'”’)*_\]]*(?:\s|$)/.test(close) || /\bwaiting (?:for|on) you\b|\bwaiting (?:for|on) your\b|\bneed your (?:call|answer|decision)\b|\btell me which\b/i.test(close)
 }
 
 /** The spans the questions of [sessions], each as `questionsOf` gives them, waited: each until the user's next message in any session, or without end. */

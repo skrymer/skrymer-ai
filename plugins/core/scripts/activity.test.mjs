@@ -1,3 +1,4 @@
+import { newPhases, walk } from './sign-off-phases.mjs'
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { asksUser, lengthOf, merged, overlap, questionsOf, ranIn, waitsOf, withSince } from './activity.mjs'
@@ -110,6 +111,18 @@ test('a question put mid-turn, or answered in a prompt queued while the session 
   assert.deepEqual(clock(waits), ['09:03:00-09:10:00'])
 })
 
+test('a question whose response goes on to a tool call on a line of its own waits for no one', () => {
+  // Given one response written as two lines, as Claude Code does, the first asking and the second calling a tool
+  const lines = [entry('09:01:00', 'assistant', [{ type: 'text', text: 'Does it fail?' }]), entry('09:01:01', 'assistant', [{ type: 'tool_use', id: 't1', name: 'Bash', input: {} }])]
+  for (const line of lines) line.message.id = 'msg_1'
+
+  // When its questions are read
+  const { asked } = questionsOf([said('09:00:00', 'Go.'), ...lines, returned('09:02:00', 't1')])
+
+  // Then none was put to the user
+  assert.deepEqual(asked, [])
+})
+
 test("a question unanswered in its own session waits for the user's next message in another", () => {
   // Given one session that ends on an AskUserQuestion call no one answered, and a later one the user opened
   const first = questionsOf([said('09:00:00', 'Go.'), called('09:01:00', 'q1', 'AskUserQuestion')])
@@ -124,8 +137,8 @@ test("a question unanswered in its own session waits for the user's next message
 
 test('a turn ends asking when its close holds a question or says it waits for the user, and not for one it quotes in code or left far above', () => {
   // Given closes that ask, and closes that don't
-  const asking = ['All green. Shall I push?', 'Which one do you want?\n\n1. A\n2. B\n\nI recommend A.', '**Waiting for you:** type `/core:setup`.', 'Is that "right?"']
-  const telling = ['Next is gate 2, mutation.', 'See `a ? b : c`.', '```\nok?\n```\nPushed.', 'See https://example.test/?q=1.', 'What changed?\n\nOne.\n\nTwo.\n\nThree.']
+  const asking = ['All green. Shall I push?', 'Which one do you want?\n\n1. A\n2. B\n\nI recommend A.', '**Waiting for you:** type `/core:setup`.', 'Is that "right?"', 'I need your call on the two above.', "I'm waiting for your answer.", 'Tell me which you prefer.']
+  const telling = ['Next is gate 2, mutation.', 'See `a ? b : c`.', '```\nok?\n```\nPushed.', 'See https://example.test/?q=1.', 'What changed?\n\nOne.\n\nTwo.\n\nThree.', '## What changed?\n\nThe total.', '| case | ok? |\n| --- | --- |\n| a | yes |']
 
   // When each is read
   const read = [asking, telling].map((texts) => texts.map(asksUser))
@@ -144,4 +157,18 @@ test('spans side by side count once, and an overlap is only what both hold', () 
   // Then the shared ten minutes count once, and the window cuts each end
   assert.equal(lengthOf(spans), 40 * 60000)
   assert.deepEqual(clock(inWindow), ['09:15:00-09:30:00', '10:00:00-10:05:00'])
+})
+
+test('a session that ran beside the sign-off, read after it, ends no run before it began', () => {
+  // Given a run begun on one day, and a session of the day before in which the user started another skill
+  const state = newPhases()
+  const command = (at, name) => said(at, `<command-name>/${name}</command-name>`)
+  walk([command('10:00:00', 'core:feature-sign-off')], () => true, state)
+
+  // When that session is read after it
+  walk([command('09:00:00', 'core:tdd')], () => true, state)
+
+  // Then the run has no end
+  assert.equal(state.runs.length, 1)
+  assert.equal(state.runs[0].to, null)
 })

@@ -994,3 +994,25 @@ test('a stranger’s comment is no ruling, nor what follows it', () => {
   assert.match(lintCell('RULED: "Leave /admin open." — left', { issue })[0], /quotes "Leave \/admin open\.", which issue\.md, up to its first comment by someone who can't write to the repo \(eve\), does not state/)
   assert.deepEqual(lintCell('RULED: "An empty cart shows no total." — hidden', { issue }), [])
 })
+
+test('two weakened tests of one name in two files, or one whose name is part of the other’s, each keep a subject of their own', () => {
+  // Given a findings file of those, and a pack that rows them in another order
+  const given = 'JUSTIFIED: "An empty cart shows no total." — the test pinned the old total'
+  const rowed = (order) => {
+    const dir = gitProject({ 'README.md': 'cart\n' })
+    git(dir, 'switch', '-qc', '42-cart')
+    run([['test-weakening', 'test-weakening.log', 'weakened names.tsv']], order.map((test, i) => [`TW-${i + 1}`, 'test-weakening', `${test} is skipped`, 'none', given]), dir)
+    writeFileSync(join(dir, 'names.tsv'), 'a.test.ts:3\tskipped\tcart > adds\t-\na.test.ts:9\tskipped\tcart > adds twice\t-\nb.test.ts:3\tskipped\tcart > drops\t-\nc.test.ts:3\tdeleted\tcart > drops\t-\n')
+    assert.equal(runScript(SCRIPT, dir, ['pack.md', '--issue', 'issue.md']).status, 0)
+    return readEvents(join(dir, '.git', 'skrymer-ai', 'events', '42.jsonl')).filter(({ type }) => type === 'findings').at(-1).rows.map(({ subject }) => subject)
+  }
+
+  // When it is linted in both orders
+  const [adds, twice, ...drops] = rowed(['cart > adds', 'cart > adds twice', 'cart > drops', 'cart > drops'])
+  const swapped = rowed(['cart > adds twice', 'cart > adds', 'cart > drops', 'cart > drops'])
+
+  // Then each has its own, whatever its row
+  assert.equal(new Set([adds, twice, ...drops]).size, 4)
+  assert.ok([adds, twice, ...drops].every(Boolean))
+  assert.deepEqual(swapped.slice(0, 2), [twice, adds])
+})

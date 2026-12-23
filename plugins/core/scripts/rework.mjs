@@ -93,7 +93,7 @@ function main(projectDir) {
       : 'sign-offs re-entered: unavailable: no issue has a session ledger',
     splits.length ? active(['before', 'signing', 'left', 'reentered', 'unavailable', 'partial'].reduce((sum, key) => ({ ...sum, [key]: splits.reduce((n, split) => n + split[key], 0) }), {})) : 'active: unavailable: no issue has a session ledger'
   )
-  if (timed.length) out.push(`${plural(timed.length, 'sign-off')}: ${took({ ...Object.fromEntries(['elapsed', 'idle', 'waiting'].map((key) => [key, timed.reduce((ms, time) => ms + time[key], 0)])), partial: timed.some(({ partial }) => partial), from: 'start', to: 'close' })}`)
+  if (timed.length) out.push(`${plural(timed.length, 'sign-off')}: ${took({ ...Object.fromEntries(['elapsed', 'idle', 'waiting'].map((key) => [key, timed.reduce((ms, time) => ms + time[key], 0)])), partial: timed.some(({ partial }) => partial), over: 'together' })}`)
   out.push(outcomes(signOffs))
   out.push('--- gates by sign-off', '| sign-off | gate | runs | agent time | rounds | rows | findings | fixes |', '| --- | --- | --- | --- | --- | --- | --- | --- |')
   for (const { issue, n, gates } of signOffs) for (const gate of gates) out.push(gateRow(`${issue}.${n}`, gate))
@@ -146,14 +146,16 @@ function signOffsOf(events, split) {
       : split.starts.length
         ? split.runs.filter(({ entry }) => entry === n)
         : [{ from: starts[i], to: timed('sign-off-done').find(({ ms }) => ms >= starts[i] && within({ ms }))?.ms ?? null, next: starts[n] }]
-    const windows = runs?.length ? merged(runs.map(({ from, to, next }) => [from, to ?? next ?? split.last])) : null
+    const spans = runs?.length ? merged(runs.map(({ from, to, next }) => [from, to ?? next ?? split.last])) : []
+    // With no start or end that can be told, as when every transcript is gone, its time is unknown and not none.
+    const windows = lengthOf(spans) ? spans : null
     const findings = rows && findingsIn(rows)
     return {
       n,
       key: starts.length ? String(starts[i]) : `${last.at}\0${last.branch}`,
       time: windows && { ...idleIn(windows, split.ran, waits), partial: split.unavailable + split.partial > 0, from: split.starts.length ? 'start' : 'its plan', to: runs.at(-1).to !== null ? 'close' : runs.at(-1).next ? 'its next plan' : 'its last line, with no end recorded' },
       findings,
-      gates: gatesOf({ agents: windows && split.agents.filter(({ at }) => windows.some(([from, to]) => at >= from && at <= to)), briefs, rows, findings }),
+      gates: gatesOf({ agents: windows && split.unavailable < split.sessions.length ? split.agents.filter(({ at }) => windows.some(([from, to]) => at >= from && at <= to)) : null, briefs, rows, findings }),
     }
   })
 }
@@ -233,8 +235,8 @@ const gateRow = (signOff, gate) => `| ${[signOff, gate.gate, ...COUNTS.map((key)
 const added = (a, b) => (a === null ? b : b === null ? a : a + b)
 
 /** What a sign-off's [time] line says: how long it took, how much of it nothing ran and how much of that waited, the most each can be when a transcript is gone. */
-const took = ({ elapsed, idle, waiting, partial, from, to }) =>
-  `${duration(elapsed)} from ${from} to ${to}; nothing ran for ${partial ? 'at most ' : ''}${duration(idle)}, ${partial ? 'at most ' : ''}${duration(waiting)} of it waiting for the user's answer`
+const took = ({ elapsed, idle, waiting, partial, from, to, over = `from ${from} to ${to}` }) =>
+  `${duration(elapsed)} ${over}; nothing ran for ${partial ? 'at most ' : ''}${duration(idle)}, ${partial ? 'at most ' : ''}${duration(waiting)} of it waiting for the user's answer`
 
 /** The active-time line of a phase [split], with rework and re-entered as a share of the time before. */
 function active({ before, signing, left, reentered, unavailable, partial }) {

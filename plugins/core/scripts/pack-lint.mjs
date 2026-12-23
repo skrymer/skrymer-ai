@@ -292,8 +292,8 @@ function main(args, projectDir) {
 
 /**
  * What each row of a mutant triager or of the weakening check is about, by its id: a digest that stays the same when
- * a later sweep or run rows the same mutant or test again, so a reader counts it once. A mutant is its file, mutator and
- * replacement, without the line, which moves, and its place among the same ones in one sweep. A triager's rows are in its
+ * a later sweep or run rows the same mutant or test again, so a reader counts it once. A weakened test is its file, how it was weakened and its name. A mutant is its file, mutator and
+ * replacement, without the line, which moves, and its place among the same ones in one sweep: once one of them is killed, those after it can't be told from it. A triager's rows are in its
  * survivors file's order. Only a digest is logged, since a replacement holds code. [pathOf] finds a source's file.
  */
 function subjectsOf(sources, rows, pathOf) {
@@ -302,7 +302,14 @@ function subjectsOf(sources, rows, pathOf) {
   for (const { agent, findings } of sources) {
     const [, kind, file] = /^(survivors|weakened)\s+(\S+)$/.exec(findings) ?? []
     const mine = rows.filter((row) => row.agent === agent)
-    if (kind === 'weakened') for (const test of weakenedTests(pathOf(file))) subjects.set(mine.find(({ id, finding }) => !subjects.has(id) && finding.includes(test))?.id, digest(test))
+    if (kind === 'weakened') {
+      const listed = linesIn(pathOf(file)).map((line) => ({ line: line.split('\t'), test: testOf(line) }))
+      // The longest name first, as one test's may be part of another's.
+      for (const { line, test } of listed.sort((a, b) => b.test.length - a.test.length)) {
+        const row = mine.find(({ id, finding }) => !subjects.has(id) && finding.includes(test))
+        if (row) subjects.set(row.id, digest([line[0].replace(/:\d+$/, ''), line[1], test].join('\t')))
+      }
+    }
     if (kind !== 'survivors') continue
     const mutants = readFileSync(pathOf(file), 'utf8').split('\n').filter(Boolean).map((line) => line.split('\t').slice(0, 2).join('\t').replace(/:\d+\t/, '\t'))
     mutants.forEach((mutant, i) => subjects.set(mine[i].id, digest(`${mutant}\t${mutants.slice(0, i).filter((other) => other === mutant).length}`)))
@@ -479,7 +486,9 @@ function baseOf(projectDir) {
 }
 
 /** The test names a test-weakening.mjs findings file at [path] lists, one per line. */
-const weakenedTests = (path) => readFileSync(path, 'utf8').split('\n').filter(Boolean).map((line) => line.split('\t')[2] ?? line)
+const weakenedTests = (path) => linesIn(path).map(testOf)
+const linesIn = (path) => readFileSync(path, 'utf8').split('\n').filter(Boolean)
+const testOf = (line) => line.split('\t')[2] ?? line
 
 /** The rows of the first table under the [heading], as objects keyed by [columns], or a Stop when it isn't there. */
 export function tableUnder(markdown, heading, columns) {

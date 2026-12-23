@@ -140,8 +140,8 @@ function end(state, at) {
   close(state, at)
 }
 
-/** Notes when [state]'s last run ended, unless it already had. */
+/** Notes when [state]'s last run ended, unless it already had, or [at] is before it began, as in a session that ran beside this one and is read after it. */
 function close(state, at) {
   const run = state.runs.at(-1)
-  if (run) run.to ??= at
+  if (run && !(at < run.from)) run.to ??= at
 }

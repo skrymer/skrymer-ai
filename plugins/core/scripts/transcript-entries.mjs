@@ -17,7 +17,7 @@ export function readEntries(path) {
     .filter(Boolean)
     .flatMap((text) => {
       try {
-        return [JSON.parse(text)]
+        return [JSON.parse(text) ?? []].flat()
       } catch {
         return []
       }
