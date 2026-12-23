@@ -1,5 +1,6 @@
 ---
-type: tool_used
-tool: Read
-input_match: '"file_path":"[^"]*globex-client\.mjs"'
+type: regex
+target: trace
+match: contains
 ---
+15 minutes after it is issued

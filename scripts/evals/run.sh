@@ -52,10 +52,12 @@ mkdir -p "$repo/$evals/results"
 mkdir "$repo/$results" "$repo/$results/.runs"
 # A kept run holds a symlink that dangles outside its own container, and the eval refuses a case when
 # one is under the eval dir. So the container sees every results folder empty, and writes this one's
-# result through a mount of its own.
+# result through a mount of its own. A pack with no results yet is hidden too: its evals may start
+# while these run.
 hidden=()
-for dir in "$repo"/plugins/*/evals/results; do
-  hidden+=(--tmpfs "/work${dir#"$repo"}")
+for dir in "$repo"/plugins/*/evals; do
+  mkdir -p "$dir/results"
+  hidden+=(--tmpfs "/work${dir#"$repo"}/results")
 done
 
 # The eval locks each run's folder, and `claude plugin install` from this checkout copies the plugin
