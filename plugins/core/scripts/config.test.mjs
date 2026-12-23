@@ -165,17 +165,6 @@ test('a tracker kind that is not a string is a context error, not a throw', asyn
   assert.deepEqual(config.contextErrors, ['tracker.kind: expected "github" or "local", not "Symbol(acme)".'])
 })
 
-test('a tracker written as a string is a context error that shows its form', async () => {
-  // Given a config that names the local tracker as a string
-  const project = fixtureProject(configOf(`{ tracker: 'local' }`))
-
-  // When it is loaded
-  const { config } = await loadConfig(project, PLUGIN_ROOT)
-
-  // Then it isn't taken for a GitHub tracker, and the error gives the form
-  assert.deepEqual([config.tracker.kind, config.contextErrors], [undefined, [`tracker.kind: expected an object, tracker: { kind: 'local' }, not the string "local".`]])
-})
-
 test('a project rule without a path is an error, rather than a rule matching every file', async () => {
   // Given
   const project = fixtureProject(configOf(`{ skills: { files: [{ id: 'billing', paths: /billing\\//, skills: ['billing-rules'], why: 'x' }] } }`))

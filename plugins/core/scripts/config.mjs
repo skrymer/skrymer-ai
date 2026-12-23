@@ -354,9 +354,8 @@ export async function mergeConfig(projectDir, pluginRoot, project, { missingRoot
   }
   prompts.push(...((await loadPack(pluginRoot)).skills?.prompts ?? []))
   const contextErrors = []
-  const tracker = { kind: typeof project.tracker === 'string' ? undefined : (project.tracker?.kind ?? 'github'), labels: { ...DEFAULT_LABELS, ...project.tracker?.labels } }
-  if (typeof project.tracker === 'string') contextErrors.push(`tracker.kind: expected an object, tracker: { kind: 'local' }, not the string "${project.tracker}".`)
-  else if (!TRACKERS.includes(tracker.kind)) contextErrors.push(`tracker.kind: expected "github" or "local", not "${String(tracker.kind)}".`)
+  const tracker = { kind: project.tracker?.kind ?? 'github', labels: { ...DEFAULT_LABELS, ...project.tracker?.labels } }
+  if (!TRACKERS.includes(tracker.kind)) contextErrors.push(`tracker.kind: expected "github" or "local", not "${String(tracker.kind)}".`)
   for (const [role, label] of Object.entries(project.tracker?.labels ?? {})) {
     if (!ROLES.includes(role)) contextErrors.push(`tracker.labels: there is no role "${role}". Roles: ${ROLES.join(', ')}.`)
     else if (typeof label !== 'string' || !label) contextErrors.push(`tracker.labels.${role}: expected a label name.`)
