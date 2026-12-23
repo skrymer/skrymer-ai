@@ -67,6 +67,10 @@ When the user uses vague or overloaded terms, propose a precise canonical term. 
 
 When domain relationships are being discussed, stress-test them with specific scenarios. Invent scenarios that probe edge cases and force the user to be precise about the boundaries between concepts.
 
+### Settle the states
+
+When the plan adds or changes what a screen, an endpoint or a job does, settle its states before you finish, unless the user already accepted them in this session, as [the states reference](../../reference/states.md) says. The whole list with your proposed answers is one question: does the user accept it? The answers go into the issue's acceptance criteria, or into your closing summary when there is no issue yet.
+
 ### Cross-reference with code
 
 When the user states how something works, check whether the code agrees. If you find a contradiction, surface it: "Your code cancels entire Orders, but you just said partial cancellation is possible — which is right?"

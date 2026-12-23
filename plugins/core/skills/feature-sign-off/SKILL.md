@@ -46,12 +46,14 @@ and how to record a sign-off that was given up.
 ## Before any agent
 
 0. **Preflight.** First of all, before the plan, run
-   `node <scripts>/preflight.mjs --sign-off`, adding `--issue <n>` when the change has an issue
-   on the tracker (not for an issue given as a local file, which the tracker can't read and the
-   judges read from the file) and `--base <ref>` when the user named a base. It checks what the gates the plan selects need
+   `node <scripts>/preflight.mjs --sign-off`, adding each issue the change delivers, and `--base <ref>` when the user named a base. An issue filed as
+   a file in the repo is `--issue <path>`, also when it has a number; one on the tracker's site is
+   `--issue <n>`. It checks what the gates the plan selects need
    on this machine and in this repo, and installs nothing (ADR 0042). A **STOP** ends the sign-off
    here, before any build or agent: relay each line it printed, with its fix, and stop. Never
-   work around a line, skip the gate it names, or spawn an agent to look into it.
+   work around a line, skip the gate it names, or spawn an agent to look into it. A **warning**
+   stops nothing: show it, go on without asking, and put it in the report. Never write the criteria
+   it misses yourself.
 1. **Plan.** Run `sign-off.mjs`, with preflight's `--base <ref>` if it took one, and show its output: the selected gates in core's order, the
    stacks each engine gate runs over, the fixed core, and the check each touched stack runs. A
    **STOP** (a config error, no change on the branch) ends the sign-off before it starts. Report
