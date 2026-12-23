@@ -27,13 +27,9 @@ the user's outcome alone.
 
 ## One journey per criterion
 
-- **Component tests own the states; the e2e spec owns the journey.** When component tests
-  already pin a criterion's states (empty, error, validation messages, each badge or variant),
-  its e2e spec drives one journey through the real routing and wiring and asserts the outcome
-  the user sees at the end. It never repeats the component tests step for step against the
-  same mocks. "Push your tests as far down the test pyramid as you can", and where a lower
-  layer covers a condition, "there's no need to keep a higher-level test"
-  ([Fowler, *The Practical Test Pyramid*](https://martinfowler.com/articles/practical-test-pyramid.html), *Avoid Test Duplication*).
+- **Component tests own the states; the e2e spec owns the journey:** when component tests already
+  pin a criterion's states, its spec drives one journey through the real routing and wiring to the
+  outcome the user sees, and never repeats them.
 - **Within the e2e layers, states go to the mocked specs, never the stack.** An error, empty or
   edge state that needs a browser is cheap and deterministic in a mocked spec, answered by an
   MSW override; the stack specs drive happy paths and smoke tests. That is the split the
@@ -63,15 +59,10 @@ the user's outcome alone.
 
 ## Styling and layout only where they carry meaning
 
-- **No `toHaveCSS` or `toHaveClass`** unless an acceptance criterion, a domain rule or the
-  design doc gives that style a meaning. Then the spec pins the meaning, not the value: an
-  overdue invoice's badge is asserted by what it says or the state it exposes
-  (`getByRole('row', { name: /INV-1042/ }).getByText('Overdue')`, `aria-current`,
-  `aria-invalid`, `aria-pressed`), never by `rgb(220, 38, 38)` or `bg-destructive`. A
-  meaning carried by colour alone is an accessibility gap to raise, not a value to pin
-  ([WCAG 1.4.1 Use of Color](https://www.w3.org/WAI/WCAG22/Understanding/use-of-color.html)).
-  The vendored reference's `toHaveCSS` and `toHaveClass` examples show the API, not a
-  practice to follow.
+- **No `toHaveCSS` or `toHaveClass`** unless an acceptance criterion, a domain rule or the design
+  doc gives that style a meaning, and then the spec pins the meaning (what a badge says, the ARIA
+  state it exposes), never the value. A meaning carried by colour alone is an accessibility gap to
+  raise ([WCAG 1.4.1 Use of Color](https://www.w3.org/WAI/WCAG22/Understanding/use-of-color.html)).
 - **Layout is asserted as a relation, with tolerance,** and only for a layout criterion:
   inside the viewport (`toBeInViewport()`), not overlapping, aligned or ordered. Compare
   `boundingBox()` values with at least 1px of tolerance. Never assert an element's width or

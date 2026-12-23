@@ -123,13 +123,11 @@ controllers and their types (skrymer-ai ADR 0040). It is committed, and the fron
 client, query options and mocks from it. Every Gradle test run rewrites it, so the build, the test
 writing it and how to shape it are in [references/openapi.md](references/openapi.md).
 
-- **An API change is not done until the document is regenerated and committed with it.** A new
-  or changed endpoint, DTO or status: after the last edit to the code, run the whole `./gradlew
-  test` (a `--tests` run skips the document's test), review what changed in `openapi.json`, and
-  commit it with the controller. Run it even when Java or Docker looks missing, since the wrapper
-  or a toolchain may supply them; only when the run itself fails, say the document still has to be
-  regenerated. `just check` fails when the document isn't what the
-  controllers describe, and warns while it is uncommitted; the sign-off and CI fail on both.
+- **An API change is not done until the document is regenerated and committed with it.** After the
+  last edit to the code, run the whole `./gradlew test` (a `--tests` run skips the document's test)
+  and commit `openapi.json` with the controller. Run it even when Java or Docker looks missing, since
+  the wrapper or a toolchain may supply them; only when the run itself fails, say the document still
+  has to be regenerated.
 - **The code shapes the document.** Never edit `openapi.json` by hand or keep a second spec.
   Change the controller or its types; nullability comes from the Kotlin type, the operation id
   from the method name.

@@ -177,13 +177,11 @@ for the OpenAPI block, [jooq.md](../backend-dev/references/jooq.md) for codegen.
   server hasn't started, say so in the hand-back, never count the config as validated, and name
   the install: `claude plugin install spring-tools@spring-tools-marketplace --scope project`.
   Then carry on to the sign-off: the gap is reported, not a blocker.
-- **An API change is not done until the document is regenerated and committed with it.** A new
-  or changed endpoint, DTO or status: after the last edit to the code, run the whole `./gradlew
-  test` (a `--tests` run skips the document's test), review what changed in `openapi.json`, and
-  commit it with the controller. Run it even when Java or Docker looks missing, since the wrapper
-  or a toolchain may supply them; only when the run itself fails, say the document still has to be
-  regenerated. `just check` fails when the document isn't what the
-  controllers describe, and warns while it is uncommitted; the sign-off and CI fail on both.
+- **An API change is not done until the document is regenerated and committed with it.** After the
+  last edit to the code, run the whole `./gradlew test` (a `--tests` run skips the document's test)
+  and commit `openapi.json` with the controller. Run it even when Java or Docker looks missing, since
+  the wrapper or a toolchain may supply them; only when the run itself fails, say the document still
+  has to be regenerated.
 - **A build without it gets it first.** A REST backend lacking springdoc or the test writing
   the document adds the block from the reference before the endpoint; `/core:setup --check`
   names it too.
