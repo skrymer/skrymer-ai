@@ -311,7 +311,7 @@ function issueText(projectDir, issue, { kind }) {
     }
   }
   if (kind !== 'github') return null
-  const gh = spawnSync('gh', ['issue', 'view', issue, '--json', 'body,comments', '--jq', '.body, .comments[].body'], { cwd: projectDir, encoding: 'utf8', timeout: GH_TIMEOUT_MS, maxBuffer: ISSUE_BYTES })
+  const gh = spawnSync('gh', ['issue', 'view', issue, '--json', 'body,comments', '--jq', '[.body, .comments[].body] | join("\n\n")'], { cwd: projectDir, encoding: 'utf8', timeout: GH_TIMEOUT_MS, maxBuffer: ISSUE_BYTES })
   return gh.status === 0 ? gh.stdout : null
 }
 
