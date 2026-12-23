@@ -239,7 +239,7 @@ function sweep(stack, stacks, branch, again, projectDir) {
     ...survivor,
     file: existsSync(join(rootDir, survivor.file)) ? relative(projectDir, join(rootDir, survivor.file)) : survivor.file,
   }))
-  const onChanged = undetected.filter(({ file, line }) => changedLines[file]?.has(line) ?? true)
+  const onChanged = undetected.filter(({ file, line, end = line }) => !changedLines[file] || [...changedLines[file]].some((changed) => changed >= line && changed <= end))
   const survivors = onePerLine(onChanged)
   writeFileSync(survivorsPath, survivors.map(({ file, line, mutator, replacement, status }) => `${file}:${line}\t${mutator} → ${replacement}\t${status}\n`).join(''))
   writeFileSync(join(out, `${nameOf(stack)}.swept.json`), JSON.stringify({ branch: branchRef(git), head, files: { ...swept, ...covered }, texts: { ...earlierTexts(branch, stack), ...texts } }))
@@ -294,8 +294,11 @@ function linesChanged({ top, base, git, untracked }, projectDir, scope, earlier)
       const dir = mkdtempSync(join(tmpdir(), 'skrymer-ai-swept-'))
       try {
         writeFileSync(join(dir, 'before'), earlier[file])
-        const { stdout } = spawnSync('git', ['diff', '--no-index', '-U0', '--no-color', '--no-ext-diff', '--dst-prefix=b/', join(dir, 'before'), join(projectDir, file)], { encoding: 'utf8', maxBuffer: 64 * 1024 * 1024 })
-        const since = [...hunks(stdout).values()][0] ?? new Set()
+        const { stdout, status } = spawnSync('git', ['diff', '--no-index', '-U0', '--no-color', '--no-ext-diff', join(dir, 'before'), join(projectDir, file)], { encoding: 'utf8', maxBuffer: 64 * 1024 * 1024 })
+        // Its one file is known, so its header, which git quotes for some paths, isn't read. A diff with no hunk, as of a binary file, narrows nothing.
+        const at = stdout?.search(/^@@ /m) ?? -1
+        if (status !== 0 && at < 0) return [file, lines]
+        const since = at < 0 ? new Set() : hunks(`+++ b/file\n${stdout.slice(at)}`).get('file')
         return [file, lines ? new Set([...lines].filter((line) => since.has(line))) : since]
       } finally {
         rmSync(dir, { recursive: true, force: true })

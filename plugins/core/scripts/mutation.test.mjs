@@ -195,6 +195,35 @@ test('the lines beside a deletion count as changed, a moved line doesn’t, and 
   assert.deepEqual(lines.sort(), ['cart.ts:2', 'cart.ts:3', 'moved.ts:5', 'new.ts:1', 'new.ts:2', 'q"x.ts:1'])
 })
 
+test('a re-sweep reads the changed lines of a file whose name git quotes', () => {
+  // Given a swept file with a quote and an accent in its name, and a fix to its second line
+  const undetected = [1, 2].map((line) => ({ mutatorName: 'BooleanLiteral', replacement: 'x', status: 'Survived', location: { start: { line } } }))
+  const dir = swept({ 'web/src/utils/sø"x.ts': 'const a = 1\nconst b = 1\n', 'web/engine-report': JSON.stringify({ files: { 'src/utils/sø"x.ts': { mutants: undetected } } }) })
+  write(dir, 'web/src/utils/sø"x.ts', 'const a = 1\nconst b = 3\n')
+
+  // When it is swept again
+  const { status, out } = sweep(dir, 'run', 'react', 'web', '--re-sweep')
+
+  // Then the fixed line is handed over
+  assert.equal(status, 0, out)
+  assert.equal(readFileSync(outFile(dir, 'react-web-2.survivors.tsv'), 'utf8'), 'web/src/utils/sø"x.ts:2\tBooleanLiteral → x\tSurvived\n')
+})
+
+test('a mutant of a condition over several lines counts when any of them changed, and one of a whole function by its first alone', () => {
+  // Given a branch that changes the last line of a condition inside a function
+  const text = (limit) => `export const open = (a, b) => {\n  return (\n    a &&\n    b > ${limit}\n  )\n}\n`
+  const spans = [['LogicalOperator', 3, 4], ['BlockStatement', 1, 6], ['ConditionalExpression', 2, 3]]
+  const mutants = spans.map(([mutatorName, line, end]) => ({ mutatorName, replacement: 'x', status: 'Survived', location: { start: { line }, end: { line: end } } }))
+  const dir = gitProject({ 'web/src/utils/cart.ts': text(1), 'web/engine-report': JSON.stringify({ files: { 'src/utils/cart.ts': { mutants } } }) }, { ...BASE, 'web/src/utils/cart.ts': text(0) })
+
+  // When it is swept
+  const { status, out } = sweep(dir, 'run', 'react', 'web')
+
+  // Then the condition's mutant is handed over alone
+  assert.equal(status, 0, out)
+  assert.equal(readFileSync(outFile(dir, 'react-web.survivors.tsv'), 'utf8'), 'web/src/utils/cart.ts:3\tLogicalOperator → x\tSurvived\n')
+})
+
 test('a re-sweep hands over only the lines changed since the last sweep', () => {
   // Given a file swept with two changed lines, and a fix to the second of them
   const undetected = [1, 2].map((line) => ({ mutatorName: 'BooleanLiteral', replacement: 'x', status: 'Survived', location: { start: { line } } }))
