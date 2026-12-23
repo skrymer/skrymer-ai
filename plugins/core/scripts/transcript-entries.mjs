@@ -30,6 +30,12 @@ export const toolUses = (entry) => (entry.type === 'assistant' && Array.isArray(
 /** The tool_result blocks of a user [entry]. */
 export const toolResults = (entry) => (entry.type === 'user' && Array.isArray(entry.message?.content) ? entry.message.content.filter((block) => block?.type === 'tool_result') : [])
 
+/** [entries] less the Skill calls whose result is an error, which loaded nothing. */
+export function withoutFailedSkills(entries) {
+  const failed = new Set(entries.flatMap(toolResults).filter((block) => block.is_error === true).map((block) => block.tool_use_id))
+  return entries.filter((entry) => !toolUses(entry).some((block) => block.name === 'Skill' && failed.has(block.id)))
+}
+
 /**
  * Whether [name] is a plugin or user skill rather than one of Claude Code's built-in commands or
  * skills (`/clear`, `/model`, `/loop`, `code-review`): a plugin's names its plugin (`core:tdd`),

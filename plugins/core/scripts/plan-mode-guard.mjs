@@ -11,13 +11,10 @@
 
 import { readFileSync } from 'node:fs'
 import { denyAs } from './config.mjs'
-import { asCore } from './sign-off-phases.mjs'
-import { readEntries, skillCheck, toolUses, typedPrompt } from './transcript-entries.mjs'
+import { ASIDES, coreSkill } from './sign-off-phases.mjs'
+import { readEntries, skillCheck, toolUses, typedPrompt, withoutFailedSkills } from './transcript-entries.mjs'
 
 const GRILLS = ['core:grill-with-docs', 'core:architecture']
-
-/** [name] as the grill it is, whether named with core's namespace or bare, or null. */
-const grillOf = (name) => (GRILLS.includes(asCore(name)) && [asCore(name), asCore(name).slice('core:'.length)].includes(name) ? asCore(name) : null)
 
 /**
  * The grill current in the session's [entries], or null: none, one that another plugin or user skill
@@ -26,10 +23,12 @@ const grillOf = (name) => (GRILLS.includes(asCore(name)) && [asCore(name), asCor
 function currentGrill(entries, isSkill, call) {
   let grill = null
   const start = (name) => {
-    if (grillOf(name) || isSkill(name)) grill = grillOf(name)
+    const core = coreSkill(name, isSkill)
+    if (GRILLS.includes(core)) grill = core
+    else if (isSkill(name) && !ASIDES.includes(core)) grill = null
   }
-  for (const entry of entries) {
-    const typed = typedPrompt(entry, (name) => grillOf(name) !== null || isSkill(name))?.skill
+  for (const entry of withoutFailedSkills(entries)) {
+    const typed = typedPrompt(entry, (name) => isSkill(name) || GRILLS.includes(coreSkill(name, isSkill)))?.skill
     if (typed) start(typed)
     for (const block of toolUses(entry)) {
       if (block.name === 'Skill' && typeof block.input?.skill === 'string') start(block.input.skill)

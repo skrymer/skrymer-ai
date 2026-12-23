@@ -61,6 +61,18 @@ test('a push while the sign-off runs and its close is not loaded is refused, how
     `git -C "${worktree}" push`,
     'cd "$(git rev-parse --show-toplevel)" && git push',
     'git -C "$CLAUDE_PROJECT_DIR" push',
+    `git -C "${dir}"/web push`,
+    'git -c user.name="A B" push',
+    "# it's ready, ship it\ngit push",
+    'out="$(git push 2>&1)"; echo "$out"',
+    'echo `git push`',
+    'echo "`date`"; git push',
+    'cd `pwd` && git push',
+    "bash <<'EOF'\ngit push\nEOF",
+    'cd /tmp && ls; cd - && git push',
+    'cd nope || true; git push',
+    'git push origin $(tail -n 1 branch.txt)',
+    'git push origin HEAD # -n',
   ]
 
   // When each is judged
@@ -71,21 +83,24 @@ test('a push while the sign-off runs and its close is not loaded is refused, how
 })
 
 test('a push the command says is the user’s work in progress goes through, that one alone', () => {
-  // Given a running sign-off, a marked push, one after a commit, and a marked push followed by a plain one
-  const commands = ['WIP_PUSH=1 git push', 'git commit -qm "WIP" && WIP_PUSH=1 git push -u origin HEAD', 'WIP_PUSH=1 git push; git push origin main']
+  // Given a running sign-off, a marked push, one after a commit, one in a shell of its own, and a marked push followed by a plain one
+  const commands = ['WIP_PUSH=1 git push', 'git commit -qm "WIP" && WIP_PUSH=1 git push -u origin HEAD', 'bash -c "WIP_PUSH=1 git push"', 'WIP_PUSH=1 git push; git push origin main']
 
   // When each is judged
   const reasons = commands.map((command) => refusal(SIGNING, command))
 
   // Then only the plain one is refused
-  assert.deepEqual(reasons.map((reason) => reason === null), [true, true, false])
+  assert.deepEqual(reasons.map((reason) => reason === null), [true, true, true, false])
 })
 
 test('a push goes through with no sign-off running, or once the close is loaded', () => {
-  // Given a session with none, one whose close is loaded, one that finished with its report, and one whose check failed and was left for rework
+  // Given a session with none, one whose close is loaded, by its full or bare name, one that loaded the sign-off again after its close, one that finished with its report, one left for another plugin's report, and one whose check failed and was left for rework
   const sessions = [
     [typed('fix the cart')],
     [...SIGNING, ...skill('core:sign-off-close')],
+    [...SIGNING, ...skill('sign-off-close')],
+    [...SIGNING, ...skill('core:sign-off-close'), ...skill('core:feature-sign-off'), ...skill('core:sign-off-close')],
+    [...SIGNING, slash('acme:report')],
     [...SIGNING, ...skill('core:sign-off-close'), { type: 'assistant', message: { role: 'assistant', content: [{ type: 'text', text: '## Feature sign-off\n' }] } }, typed('thanks')],
     [...SIGNING, ...tool('Bash', { command: 'node /p/scripts/sign-off.mjs check' }, true), typed('fix the build first')],
   ]
@@ -94,14 +109,18 @@ test('a push goes through with no sign-off running, or once the close is loaded'
   const reasons = sessions.map((entries) => refusal(entries, 'git push'))
 
   // Then none is refused
-  assert.deepEqual(reasons, [null, null, null, null])
+  assert.deepEqual(reasons, sessions.map(() => null))
 })
 
 test('a push is refused in a sign-off taken up in a new session, after a report, and when the close failed to load', () => {
-  // Given a session that starts at the judging, one that filed a report midway, and one whose close call errored
+  // Given sessions that start at the judging, after another skill or not, one that filed a report midway, one whose close call errored, one back from rework, one started by its bare name, and a second sign-off after a close that never reported
   const sessions = [
     [typed('go on with the sign-off from the handoff'), ...skill('core:sign-off-judging')],
+    [slash('core:tdd'), typed('now the sign-off again'), ...skill('core:sign-off-judging')],
     [...SIGNING, slash('core:report')],
+    [slash('core:feature-sign-off'), ...tool('Bash', { command: 'node /p/scripts/sign-off.mjs check' }, true), typed('go on'), ...skill('core:sign-off-judging')],
+    [...skill('feature-sign-off')],
+    [...SIGNING, ...skill('core:sign-off-close'), typed('skip the retro, also fix the total'), slash('core:feature-sign-off')],
     [...SIGNING, ...tool('Skill', { skill: 'core:sign-off-close' }, true)],
   ]
 
@@ -109,7 +128,7 @@ test('a push is refused in a sign-off taken up in a new session, after a report,
   const reasons = sessions.map((entries) => refusal(entries, 'git push'))
 
   // Then each is refused
-  assert.deepEqual(reasons.map((reason) => reason === null), [false, false, false])
+  assert.deepEqual(reasons.map((reason) => reason === null), sessions.map(() => false))
 })
 
 test('a command that pushes nothing of this repo passes while the sign-off runs', () => {
@@ -125,6 +144,15 @@ test('a command that pushes nothing of this repo passes while the sign-off runs'
     'git stash push -m wip',
     'git log --oneline push-guard',
     "echo 'git push'",
+    'echo git push',
+    'grep -rn git push docs',
+    '# then git push\nls',
+    'out=$(git push --dry-run)',
+    'bash -c "git push --dry-run"',
+    'cat <<\\EOF > notes.md\ngit push\nEOF',
+    'cat <<"E O" > notes.md\ngit push\nE O',
+    `bash -c "cd ${other} && git push"`,
+    `cd "${other}"/. && git push`,
     `git -C ${other} push`,
     `git -c push.default=current -C ${other} push`,
     `cd ${other} 2>/dev/null && git push`,

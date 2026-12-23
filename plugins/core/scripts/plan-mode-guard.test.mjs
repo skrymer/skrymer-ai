@@ -11,6 +11,7 @@ const HOOK = join(dirname(fileURLToPath(import.meta.url)), 'plan-mode-guard.mjs'
 const typed = (text) => ({ type: 'user', message: { role: 'user', content: text } })
 const slash = (skill) => typed(`<command-name>/${skill}</command-name>`)
 const call = (name, input, id) => ({ type: 'assistant', message: { role: 'assistant', content: [{ type: 'tool_use', id, name, input }] } })
+const failed = (id) => ({ type: 'user', message: { role: 'user', content: [{ type: 'tool_result', tool_use_id: id, content: 'Unknown skill', is_error: true }] } })
 
 /** The reason the hook refuses plan mode with after [entries], whose own call, `now`, is already in the transcript, or null. */
 function refusal(entries) {
@@ -27,12 +28,14 @@ function refusal(entries) {
 }
 
 test('plan mode is refused during a grill, its answers included', () => {
-  // Given a grill the user typed and answered, an architecture grill the agent loaded, one named bare, and one in which a built-in skill was loaded
+  // Given a grill the user typed and answered, an architecture grill the agent loaded, one named bare, one in which a built-in skill was loaded, one that filed a report, and one in which another skill failed to load
   const grills = [
     [slash('core:grill-with-docs'), typed('orders are placed by a customer')],
     [typed('settle the architecture'), call('Skill', { skill: 'core:architecture' }, 's')],
     [call('Skill', { skill: 'grill-with-docs' }, 's'), typed("don't use plan mode")],
     [slash('core:grill-with-docs'), call('Skill', { skill: 'dataviz' }, 's')],
+    [slash('core:grill-with-docs'), slash('core:report')],
+    [slash('core:grill-with-docs'), call('Skill', { skill: 'core:nope' }, 's'), failed('s')],
   ]
 
   // When plan mode is entered in each
@@ -45,17 +48,18 @@ test('plan mode is refused during a grill, its answers included', () => {
 })
 
 test('plan mode goes through without a grill, after another skill, another plugin’s own architecture skill included, and when entered again', () => {
-  // Given a session with no grill, one that moved on to another skill, one running another plugin's skill of the same name, and one refused once already
+  // Given a session with no grill, one that moved on to another skill, one running another plugin's skill of the same name, and one refused once already, and one whose grill failed to load
   const sessions = [
     [typed('add a discount')],
     [slash('core:grill-with-docs'), call('Skill', { skill: 'core:to-epic' }, 's')],
     [slash('acme:architecture')],
     [slash('core:grill-with-docs'), call('EnterPlanMode', {}, 'earlier')],
+    [call('Skill', { skill: 'core:architecture' }, 's'), failed('s')],
   ]
 
   // When plan mode is entered in each
   const reasons = sessions.map(refusal)
 
   // Then none is refused
-  assert.deepEqual(reasons, [null, null, null, null])
+  assert.deepEqual(reasons, sessions.map(() => null))
 })

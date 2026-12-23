@@ -9,84 +9,110 @@
  * Fails open on any error: a gate that cannot read its input never blocks.
  */
 
-import { readFileSync, realpathSync } from 'node:fs'
+import { existsSync, readFileSync, realpathSync } from 'node:fs'
 import { homedir } from 'node:os'
 import { resolve } from 'node:path'
 import { denyAs, gitIn } from './config.mjs'
-import { isRunning, newPhases, SIGN_OFF, SIGN_OFF_CLOSE, SIGN_OFF_PHASES, walk } from './sign-off-phases.mjs'
-import { readEntries, skillCheck, toolResults, toolUses, typedPrompt } from './transcript-entries.mjs'
+import { isShell, stepsOf } from './shell-words.mjs'
+import { coreSkill, isRunning, newPhases, SIGN_OFF, SIGN_OFF_CLOSE, SIGN_OFF_JUDGING, walk } from './sign-off-phases.mjs'
+import { readEntries, skillCheck, toolUses, typedPrompt, withoutFailedSkills } from './transcript-entries.mjs'
 
-/** One word of a command, quoted or not. */
-const WORD = String.raw`(?:"[^"]*"|'[^']*'|[^\s"';&|()]+)`
-/** `git … push`, with the options before the subcommand captured; a path before `git`, and any word before it, are fine. */
-const PUSH = new RegExp(String.raw`(?<=^|[\s;&|({!"'\`/])git((?:\s+(?:-[Cc]\s+${WORD}|--(?:git-dir|work-tree|namespace)\s+${WORD}|-${WORD}))*)\s+push(?![\w.-])([^;&|\n]*)`, 'g')
-const DRY = /\s(?:--dry-run|-[a-zA-Z]*n[a-zA-Z]*)(?=\s|$)/
-const IN_DIR = new RegExp(String.raw`\s-C\s+(${WORD})`, 'g')
-const CD = new RegExp(String.raw`(?<=^|[;&|\n({])\s*cd\s+(?:(?:-[LPe]+|--)\s+)*(${WORD})(?=\s*(?:\d?>|[;&|\n)]|$))`, 'g')
-const WIP = /(?:^|\s)WIP_PUSH=1\s/
-/** Text before a quote that makes the quoted string a script a shell runs. */
-const RUNS_STRING = /(?:\b(?:sh|bash|zsh|dash|ksh)(?:\s+-\w+)*\s+-\w*c\w*|\beval)\s*$/
+/** Words a command may stand behind in a script. */
+const KEYWORDS = new Set(['if', 'then', 'elif', 'else', 'do', 'while', 'until', '!', '{', 'time'])
+/** Programs that run the command after their own options, and the options that take a value. */
+const WRAPPERS = { env: ['-u', '-C'], command: [], exec: ['-a'], nohup: [], sudo: ['-u', '-g'], nice: ['-n'], timeout: ['-k', '-s'], stdbuf: ['-i', '-o', '-e'], xargs: ['-n', '-I', '-P', '-L'] }
+const ASSIGNMENT = /^\w+=/
+/** Git's own options that take their value as the next word. */
+const GIT_VALUES = ['-C', '-c', '--git-dir', '--work-tree', '--namespace']
+/** git push's options that take their value as the next word. */
+const PUSH_VALUES = ['-o', '--push-option', '--repo', '--receive-pack', '--exec']
 
-/**
- * [command] as `{ text, code }`, the same length: heredoc bodies, escaped newlines and closed
- * subshells blanked in both, and in `code` the inside of each quoted string too, however many lines it
- * spans, unless a shell runs it. So `code` holds the command words, and `text` the paths.
- */
-function readable(command) {
-  const blank = (string) => string.replace(/[^\n]/g, ' ')
-  const text = command.replace(/\\\n/g, '  ').replace(/(<<-?\s*(['"]?)([\w.-]+)\2[^\n]*\n)([^]*?\n)?([ \t]*\3)(?=\n|\s*\)|$)/g, (_, opener, quote, word, body = '', end) => opener + blank(body) + blank(end))
-  let code = ''
-  for (let i = 0; i < text.length; i++) {
-    const quote = text[i]
-    if (quote === '\\') {
-      code += text.slice(i, i + 2)
-      i++
-    } else if (quote === "'" || quote === '"') {
-      let end = i + 1
-      while (end < text.length && text[end] !== quote) end += quote === '"' && text[end] === '\\' ? 2 : 1
-      const inside = text.slice(i + 1, end)
-      code += quote + (RUNS_STRING.test(code) ? inside : inside.replace(/[^]/g, ' ')) + (end < text.length ? quote : '')
-      i = Math.min(end, text.length)
-    } else code += quote
+/** The program [words] run and its arguments, and whether the command is marked as the user's work in progress. */
+function programOf(words) {
+  let at = 0
+  let marked = false
+  const assignments = () => {
+    while (at < words.length && ASSIGNMENT.test(words[at].value)) marked ||= words[at++].value === 'WIP_PUSH=1'
   }
-  return { text, code }
+  while (at < words.length && KEYWORDS.has(words[at].value)) at++
+  assignments()
+  for (let name; (name = words[at]?.value.split('/').at(-1)) !== undefined && Object.hasOwn(WRAPPERS, name); ) {
+    at++
+    while (words[at]?.value.startsWith('-')) at += WRAPPERS[name].includes(words[at].value) ? 2 : 1
+    if (name === 'timeout') at++
+    assignments()
+  }
+  return { words: words.slice(at), marked }
 }
 
 /**
- * The directories [command], run in [cwd], pushes from, null where only the shell knows. A push the
- * command marks as the user's work in progress is left out.
+ * The directories the script [steps], run in [cwd], pushes from, null where only the shell knows, less
+ * any push marked as the user's work in progress.
  */
-function pushesFrom(command, cwd) {
-  const { text, code } = readable(command)
-  const go = (dir, word) => {
-    if (dir === null || /[$`]/.test(word)) return null
-    return resolve(dir, word.replace(/^(["'])(.*)\1$/, '$2').replace(/^~(?=\/|$)/, homedir()))
+function pushesFrom(steps, cwd) {
+  const from = []
+  let dir = cwd
+  for (const { words = [], inner = [], subshell } of steps) {
+    // What a subshell or a substitution changes into is its own.
+    for (const script of subshell ? [subshell] : inner) from.push(...pushesFrom(script, dir))
+    const { words: [program, ...args], marked } = programOf(words)
+    const name = program?.value.split('/').at(-1)
+    if (name === 'cd') dir = into(dir, args.find((word) => !/^-(?:[LPe]+|-)$/.test(word.value)))
+    else if (name === 'eval') from.push(...pushesFrom(stepsOf(args.map(({ value }) => value).join(' ')), dir))
+    else if (isShell(program)) {
+      const at = args.findIndex(({ value }) => /^-\w*c\w*$/.test(value))
+      if (at >= 0 && args[at + 1]) from.push(...pushesFrom(stepsOf(args[at + 1].value), dir))
+    } else if (name === 'git' && !marked) from.push(...gitPush(args, dir))
   }
-  return [...code.matchAll(PUSH)].flatMap((push) => {
-    const [, options, rest] = push
-    // A `cd` in a subshell that closed before the push moved nothing.
-    let before = code.slice(0, push.index)
-    for (let inner = before; (inner = before.replace(/\([^()]*\)/g, (group) => ' '.repeat(group.length))) !== before; ) before = inner
-    if (DRY.test(rest) || WIP.test(before.slice(before.search(/[^;&|\n]*$/)))) return []
-    const written = ({ index, 0: whole, 1: word }, from = 0) => text.slice(from + index + whole.length - word.length, from + index + whole.length)
-    let dir = [...before.matchAll(CD)].reduce((at, cd) => go(at, written(cd)), cwd)
-    const start = push.index + 'git'.length
-    for (const option of options.matchAll(IN_DIR)) dir = go(dir, written(option, start))
-    return [dir]
-  })
+  return from
 }
 
-/** Whether a sign-off runs in the session's [entries] with its close not loaded. */
+/** The directory `git [args]`, run in [cwd], pushes from, as a list, empty when it doesn't push. */
+function gitPush(args, cwd) {
+  let dir = cwd
+  let at = 0
+  for (; args[at]?.value.startsWith('-'); at++) {
+    if (!GIT_VALUES.includes(args[at].value)) continue
+    if (args[at].value === '-C') dir = into(dir, args[at + 1])
+    at++
+  }
+  if (args[at]?.value !== 'push') return []
+  const options = args.slice(at + 1).filter(({ value }, i, all) => value.startsWith('-') && !PUSH_VALUES.includes(all[i - 1]?.value))
+  return options.some(({ value }) => value === '--dry-run' || /^-[a-zA-Z]*n/.test(value)) ? [] : [dir]
+}
+
+/** The directory `cd [word]` leaves a shell in [dir] in, or null when only the shell knows. */
+function into(dir, word) {
+  if (word === undefined) return homedir()
+  if (!word.known || word.value === '-') return null
+  const path = word.value.replace(/^~(?=\/|$)/, homedir())
+  const next = dir === null && !path.startsWith('/') ? null : resolve(dir ?? '/', path)
+  // A cd that fails leaves the shell where it was.
+  return next && existsSync(next) ? next : null
+}
+
+/**
+ * Whether a sign-off runs in the session's [entries] and has not come to its close. It runs as the phase split has it
+ * (`walk`), and from its judging on where that begins outside it: in a session that takes up a handed-off
+ * sign-off, or back from rework.
+ */
 function holdsPushes(entries, isSkill) {
-  const failed = new Set(entries.flatMap(toolResults).filter((block) => block.is_error === true).map((block) => block.tool_use_id))
-  // A Skill call that failed loaded nothing.
-  const loaded = entries.filter((entry) => !toolUses(entry).some((block) => block.name === 'Skill' && failed.has(block.id)))
-  const started = loaded.flatMap((entry) => [typedPrompt(entry, isSkill)?.skill, ...toolUses(entry).filter((block) => block.name === 'Skill').map((block) => block.input?.skill)]).find((skill) => [SIGN_OFF, ...SIGN_OFF_PHASES].includes(skill))
-  // A session that goes on with a handed-off sign-off starts at the phase it left.
-  const resumed = started && started !== SIGN_OFF ? [{ type: 'user', message: { content: `<command-name>/${SIGN_OFF}</command-name>` } }] : []
+  const knows = (name) => isSkill(name) || coreSkill(name, isSkill) !== null
+  const start = { type: 'user', message: { content: `<command-name>/${SIGN_OFF}</command-name>` } }
   const state = newPhases()
-  walk([...resumed, ...loaded], isSkill, state)
-  return isRunning(state) && !state.invoked.has(SIGN_OFF_CLOSE)
+  let held = false
+  for (const entry of withoutFailedSkills(entries)) {
+    const typed = typedPrompt(entry, knows)?.skill
+    const called = toolUses(entry).filter(({ name, input }) => name === 'Skill' && typeof input?.skill === 'string').map(({ input }) => input.skill)
+    const skills = [typed, ...called].flatMap((name) => (name ? [coreSkill(name, isSkill)] : []))
+    if (skills.includes(SIGN_OFF_JUDGING) && !isRunning(state)) walk([start], knows, state)
+    const ran = isRunning(state)
+    walk([entry], knows, state)
+    if (skills.includes(SIGN_OFF_CLOSE) || (ran && !isRunning(state))) held = false
+    // The agent loads the sign-off again after a compaction, its close included; the user typing it begins a new one.
+    else if (skills.includes(SIGN_OFF_JUDGING) || (isRunning(state) && (!ran || typed === SIGN_OFF))) held = true
+  }
+  return held
 }
 
 /** The git folder the checkout at [dir] shares with its worktrees, or null outside a repo. */
@@ -99,9 +125,9 @@ function main() {
   const payload = JSON.parse(readFileSync(0, 'utf8'))
   const command = payload?.tool_input?.command
   // A subagent's push is not the conductor's, whose transcript this is.
-  if (typeof command !== 'string' || !payload.transcript_path || payload.agent_id) return
+  if (typeof command !== 'string' || !/\bpush\b/.test(command) || !payload.transcript_path || payload.agent_id) return
   const projectDir = process.env.CLAUDE_PROJECT_DIR ?? payload.cwd
-  const from = pushesFrom(command, payload.cwd ?? projectDir)
+  const from = pushesFrom(stepsOf(command), payload.cwd ?? projectDir)
   if (!from.length) return
   const repo = repoOf(projectDir)
   if (!repo || !from.some((dir) => dir === null || repoOf(dir) === repo)) return

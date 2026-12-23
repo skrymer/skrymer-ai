@@ -9,14 +9,17 @@ import { toolResults, toolUses, typedPrompt } from './transcript-entries.mjs'
 /** The sign-off's skill, which conducts it. */
 export const SIGN_OFF = 'core:feature-sign-off'
 
+/** The phase holding the sign-off's judging message and its resolutions pass. */
+export const SIGN_OFF_JUDGING = 'core:sign-off-judging'
+
 /** The phase the sign-off ends in, with its push and its report. */
 export const SIGN_OFF_CLOSE = 'core:sign-off-close'
 
 /** The skills the sign-off invokes as its own phases, in order; each is part of the sign-off, not a gate. */
-export const SIGN_OFF_PHASES = ['core:sign-off-judging', SIGN_OFF_CLOSE]
+export const SIGN_OFF_PHASES = [SIGN_OFF_JUDGING, SIGN_OFF_CLOSE]
 
 /** The skills a running sign-off may start without leaving it, besides its phases: a mid-run handoff, and reporting a refusal. */
-const ASIDES = ['core:handoff', 'core:report']
+export const ASIDES = ['core:handoff', 'core:report']
 
 /** Before the sign-off, in it, in rework after leaving it, and back in it. */
 export const [BEFORE, SIGNING, LEFT, REENTERED] = ['before', 'signing', 'left', 're-entered']
@@ -34,7 +37,10 @@ const HALTING = /\bnode\s+(?:\S*\/)?(?:sign-off\.mjs['"]?(?!\s+check\b)|prefligh
 const REPORT = /^## Feature sign-off\b/m
 
 /** [skill] under core's namespace, whether it was named with it or bare. */
-export const asCore = (skill) => `core:${skill.split(':').pop()}`
+const asCore = (skill) => `core:${skill.split(':').pop()}`
+
+/** Core's skill that [name] loads, by its full name or a bare one no skill of the user's or the project's has, by [isSkill]; else null. */
+export const coreSkill = (name, isSkill) => (name.startsWith('core:') ? name : name.includes(':') || isSkill(name) ? null : `core:${name}`)
 
 /** Whether [state] is in the sign-off's phases for the rework split: entered or re-entered, and not left. */
 const signing = (state) => state.phase === SIGNING || state.phase === REENTERED
@@ -78,8 +84,8 @@ export function walk(entries, isSkill, state) {
     if (core === SIGN_OFF) {
       if (!signing(state)) enter(state, state.phase === BEFORE ? SIGNING : REENTERED, at)
       else if (state.over || state.halted) restart(state)
-    } else if (signing(state) && !state.over && (SIGN_OFF_PHASES.includes(core) || ASIDES.includes(core))) {
-      if (!ASIDES.includes(core)) state.invoked.add(core)
+    } else if (signing(state) && !state.over && (SIGN_OFF_PHASES.includes(core) || ASIDES.includes(started))) {
+      if (!ASIDES.includes(started)) state.invoked.add(core)
     } else if (signing(state) && state.halted && (prompt || started)) state.over = true
     else if (signing(state) && ((started && (prompt || state.failed)) || (prompt && state.failed))) enter(state, LEFT, at)
     for (const block of toolUses(entry)) {
