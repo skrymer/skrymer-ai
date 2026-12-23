@@ -1009,8 +1009,8 @@ test('two weakened tests of one name in two files, or one whose name is part of 
   }
 
   // When it is linted in both orders
-  const [adds, twice, ...drops] = rowed(['cart > adds', 'cart > adds twice', 'cart > drops', 'cart > drops'])
-  const swapped = rowed(['cart > adds twice', 'cart > adds', 'cart > drops', 'cart > drops'])
+  const [adds, twice, ...drops] = rowed(['cart > adds', 'cart > adds twice', 'b.test.ts cart > drops', 'c.test.ts cart > drops'])
+  const swapped = rowed(['cart > adds twice', 'cart > adds', 'b.test.ts cart > drops', 'c.test.ts cart > drops'])
 
   // Then each has its own, whatever its row
   assert.equal(new Set([adds, twice, ...drops]).size, 4)
