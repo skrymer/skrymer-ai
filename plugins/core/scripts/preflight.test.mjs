@@ -620,6 +620,23 @@ test('the warning follows a ready preflight, reads the issue and its comments fr
   assert.match(failed.stdout, /^preflight: ready[^\n]*\nwarning: issue #12 could not be read/)
 })
 
+test('a sign-off with no issue on GitHub is warned when gh can’t publish its decisions, and still runs', () => {
+  // Given a project on GitHub, one on a local tracker, and a gh that isn't signed in
+  const [github, local] = ['github', 'local'].map((kind) => {
+    const dir = gitProject({ '.claude/skrymer-ai.config.mjs': configOf(`{ tracker: { kind: '${kind}' }, signOff: { gates: ['code-review'] } }`) }, { 'a.md': 'a\n' })
+    const path = pathWith(['gh'], { isolated: true })
+    writeFileSync(join(path, 'gh'), '#!/bin/sh\nexit 1\n')
+    chmodSync(join(path, 'gh'), 0o755)
+    return runScript(SCRIPT, dir, ['--sign-off'], { PATH: path, CI: '' })
+  })
+
+  // When each preflight runs
+  // Then both are ready, and only the first is warned
+  assert.deepEqual([github.status, local.status], [0, 0], github.out + local.out)
+  assert.match(github.stdout, /^preflight: ready[^\n]*\nwarning: core, tracker: `gh auth status \S+ \S+` failed, so the sign-off can't publish a decision it takes[^\n]*sets tracker\.kind to "local"\.\n$/)
+  assert.doesNotMatch(local.stdout, /warning/)
+})
+
 test('a number is GitHub’s issue though a file has that name, and `#12` is 12', () => {
   // Given a GitHub-tracked project with a file named 12 that has the line, and an issue #12 without it
   for (const issue of ['12', '#12']) {
@@ -632,13 +649,13 @@ test('a number is GitHub’s issue though a file has that name, and `#12` is 12'
   }
 })
 
-test('an issue kept as a file is read from it on any tracker, asking gh nothing; a folder of that name is no issue', () => {
+test('an issue kept as a file is read from it on any tracker, never through gh; a folder of that name is no issue', () => {
   // Given a GitHub-tracked project whose issue file has the line, and a folder
   // When the preflight runs for the file, then for the folder
   const [file, folder] = ['issue.md', '12.d'].map((issue) => githubPreflight('exit 1', issue))
 
-  // Then the file is read and gh isn't asked, and the folder is asked of gh and said to be unchecked
-  assert.deepEqual([file.status, file.askedAuth, folder.status, folder.askedAuth], [0, false, 0, true], file.out + folder.out)
+  // Then the file is read, gh asked only whether it is signed in, to publish decisions, and the folder is asked of gh and said to be unchecked
+  assert.deepEqual([file.status, file.askedAuth, folder.status, folder.askedAuth], [0, true, 0, true], file.out + folder.out)
   assert.doesNotMatch(file.stdout, /warning/)
   assert.match(folder.stdout, /warning: the issue "12\.d" could not be read/)
 })

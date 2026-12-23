@@ -19,15 +19,18 @@ and runs `node <scripts>/sign-off.mjs done`, its last command, on the branch it 
 ## After the gates
 
 1. If any gate changed code, run `node <scripts>/sign-off.mjs check` once more. It must pass before the commit.
-2. **Lint the pack for the last time**, whether or not any gate changed code:
+2. **Publish the decisions** the sign-off took, if any
+   ([../feature-sign-off/references/decisions.md](../feature-sign-off/references/decisions.md)), then
+   **lint the pack for the last time**, whether or not any gate changed code:
    `node <scripts>/pack-lint.mjs <pack> --issue <file> --final`, which also fails a claim still
    open. A problem it names goes back to the gate that owns the row.
 3. **Log the design findings**, whether or not any gate changed code:
    `node <scripts>/design-findings.mjs <pack>` adds the pack's design findings, fixed or
    justified, to the branch's log under `docs/design-findings/`. The log goes in the commit, so a
    later sign-off's retro can see a finding recur.
-4. **Commit and push** on the feature branch, grouped by concern. Open the PR if the user wants
-   one, noting the gates that ran.
+4. **Commit and push** on the feature branch, grouped by concern, each logged decision still a commit
+   of its own. Open the PR if the user wants one, noting the gates that ran, and linking the decisions
+   issue with how many wait for review.
 5. **Conformance.** Check each step of the issue's workflow instance against its own skill or
    agent text (ADR 0046). Run `node <scripts>/transcript.mjs conform --instance --pack <pack>` and save its
    output: the sign-off's order and presence, every judge's brief and type, the required

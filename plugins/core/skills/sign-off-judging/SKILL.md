@@ -78,21 +78,23 @@ never retyped or added to
 
    **Acting on what the judging message returned:**
 
-   - **Straight to the user, stopping the sign-off:** an UNSOUND ledger row, a break-it charter
-     failure no AC defines (the sign-off's gate 5, verify), an adversary attack
-     the repo's recorded decisions can't answer, a check-adrs FAIL (offer both the code fix and
-     the same-change doc amendment), a fix that needs work the PRD's Out of Scope defers or that
-     a later issue owns (the user rules whether it's done now or deferred, and only that ruling
-     lets the row cite the other issue's scope or the follow-up), and anything an agent marks as the user's call. Each is a
-     product decision, and no agent owns it.
+   - **A decision, which you take, log and go on from**
+     ([../feature-sign-off/references/decisions.md](../feature-sign-off/references/decisions.md)): an
+     UNSOUND ledger row, a break-it charter failure no AC defines (the sign-off's gate 5, verify), an
+     adversary attack the repo's recorded decisions can't answer, a check-adrs FAIL (the code fix, since
+     only the user's words amend the doc), a fix that needs work the PRD's Out of Scope defers or that a
+     later issue owns (leave it to that issue, and cite it, unless the diff makes a harm worse), and
+     anything an agent marks as the user's call. That reference names the four kinds of question that
+     still stop the sign-off.
    - **Everything else is fix-or-justify** (in the sign-off's skill), the diagram auditor's STALE and MISSING rows
      included. A diagram fix passes the render check before it lands:
      `node <scripts>/mermaid-check.mjs <doc>`. Batch a gate's fixes, then run the touched
      tests once.
    - **Re-check after the fixes land**, only where they touched: the constraints check-adrs cited,
      and each ledger row against the criterion's own words. A fix that now answers a different
-     criterion than the one filed is UNSOUND and goes to the user. A user ruling that adds
-     behaviour or settles how a criterion is met goes into the issue in the user's words, then the
+     criterion than the one filed is UNSOUND, and is fixed to the criterion as filed. A user ruling that
+     adds behaviour or settles how a criterion is met goes into the issue in the user's words, and a
+     criterion you add is marked as your decision. Then the
      adversary and the ledger re-run on that commit.
    - **A fix on a line the mutation gate swept re-runs its sweep** over the files the fix
      touched (`core:mutation-test`, step 5), at any later point in the run. A verdict on a changed line no longer stands.
