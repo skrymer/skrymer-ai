@@ -58,7 +58,7 @@ process structure.
    the project root:
 
    ```
-   node <base>/../../scripts/brief.mjs mutant-triager --label <stack> --commit <the HEAD its log records> \
+   node <base>/../../scripts/brief.mjs mutant-triager --label <stack> --commit <the HEAD its log records> [--issue <the issue's saved text>] \
      --slot survivors=<path> --slot report=<path> --slot log=<path> --slot notes=<path> \
      --slot standing=<the project's known-survivors file | none> \
      --slot "issue=<gh issue view N; gh issue view N --comments | the local issue file | none>"

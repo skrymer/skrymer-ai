@@ -20,7 +20,7 @@ passed. `verify.mjs` is the skill's one entrypoint, as in [SKILL.md](../SKILL.md
    quotes:
 
    ```
-   verify.mjs brief break-it-tester --slot-file what='<file>' --slot-file issue='<file>' \
+   verify.mjs brief break-it-tester --issue '<issue file>' --slot-file what='<file>' --slot-file issue='<file>' \
      --slot-file stack='<file>' --slot-file verify='<file>' --slot-file app='<file>' \
      --slot-file targets='<file>' --slot-file driving='<file>' --slot-file heuristics='<file>' \
      --slot-file inputs='<file>' --slot-file claims='<file>'
@@ -37,6 +37,8 @@ passed. `verify.mjs` is the skill's one entrypoint, as in [SKILL.md](../SKILL.md
    | `driving`, `heuristics`, `inputs` | The absolute path to driving.md, heuristics.md and probing.md, beside this file |
    | `claims` | Each CLAIM row of the sign-off's pack file, as "It is claimed that X. Test that.", attributed to nobody; `none`, run standalone |
 
+   `--issue` is the issue's saved text itself (`gh issue view <n>; gh issue view <n> --comments`
+   written to a file, or the local issue file), from which it gives the tester the user's rulings.
    It fills the repo, the base, the commit and the diff from the branch; in a repo with no
    origin, add `--base <ref>`, the base the user names. Send its output as the tester's prompt
    **exactly as printed**: never retyped, trimmed or added to. The sign-off checks the tester's
@@ -51,7 +53,9 @@ passed. `verify.mjs` is the skill's one entrypoint, as in [SKILL.md](../SKILL.md
    Add nothing that says what passed or what the change is for. A claim names the kind of
    behaviour, never the instance the change holds.
 3. **Check**: `verify.mjs result check <issue> --explore`. It fails on a charter with no row
-   and on a run with no charter at all. When it fails, send the tester back to what it names.
+   and on a run with no charter at all. For a charter with no row,
+   send the tester back with what `verify.mjs result charters <issue>` lists as MISSING, never with
+   `check`'s own output, which holds results. A stale row is yours to walk again or carry.
 4. **Clean up**: `verify.mjs app close`.
 
 Report each charter's result as `check` printed it, then the tester's findings in its own words.
