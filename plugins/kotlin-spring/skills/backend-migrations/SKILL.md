@@ -23,16 +23,13 @@ instead. Fix the migration or the seed, never the test.
 
 - **A migration on the default branch is applied: change the schema forward.** Add a new
   migration at the next version; never edit, rename or delete the applied one, nor reuse its
-  version. Some database already ran it, so an edit changes its checksum and Flyway refuses to
-  start, or leaves that database different from a fresh one. core's migration gate refuses a
-  Write or Edit to it, and the tests a change made any other way. A
-  migration still only on the branch is yours to edit.
+  version. A migration still only on the branch is yours to edit.
 - **A migration that failed everywhere is the exception.** On PostgreSQL a failed migration's
   DDL rolls back and no database records it, so it is fixed in place: Flyway would rerun it
-  before any later one. The gate refuses that edit, so ask the user to make it. On MySQL and
-  MariaDB, whose DDL doesn't roll back, a migration that failed partway leaves its changes and a
-  failed row in the history: undo the partial changes by hand, `flyway repair` to remove the
-  row, then fix the migration.
+  before any later one. Core's migration gate refuses that edit, so ask the user to make it. On
+  MySQL and MariaDB, whose DDL doesn't roll back, a migration that failed partway leaves its
+  changes and a failed row in the history: undo the partial changes by hand, `flyway repair` to
+  remove the row, then fix the migration.
 - **Fix forward; there is no undo.** A bad migration is fixed by the next one. Flyway's undo
   is a Teams feature, and by Redgate's own account it can't bring back data a migration
   dropped, nor help a migration that half-applied; it points to backward compatibility and a
