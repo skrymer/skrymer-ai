@@ -23,7 +23,8 @@ instead. Fix the migration or the seed, never the test.
 
 - **A migration on the default branch is applied: change the schema forward.** Add a new
   migration at the next version; never edit, rename or delete the applied one, nor reuse its
-  version. A migration still only on the branch is yours to edit.
+  version. An edit changes its checksum, so Flyway refuses to start on a database that ran it. A
+  migration still only on the branch is yours to edit.
 - **A migration that failed everywhere is the exception.** On PostgreSQL a failed migration's
   DDL rolls back and no database records it, so it is fixed in place: Flyway would rerun it
   before any later one. Core's migration gate refuses that edit, so ask the user to make it. On

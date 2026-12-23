@@ -125,8 +125,9 @@ writing it and how to shape it are in [references/openapi.md](references/openapi
 
 - **An API change is not done until the document is regenerated and committed with it.** After the
   last edit to the code, run the whole `./gradlew test` (a `--tests` run skips the document's test)
-  and commit `openapi.json` with the controller. If the run fails, say the document still has to be
-  regenerated.
+  and commit `openapi.json` with the controller. Run it even when Java or Docker looks missing, since
+  the wrapper or a toolchain may supply them; only when the run itself fails, say the document still
+  has to be regenerated.
 - **The code shapes the document.** Never edit `openapi.json` by hand or keep a second spec.
   Change the controller or its types; nullability comes from the Kotlin type, the operation id
   from the method name.

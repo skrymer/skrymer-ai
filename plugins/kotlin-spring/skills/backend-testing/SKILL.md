@@ -179,8 +179,9 @@ for the OpenAPI block, [jooq.md](../backend-dev/references/jooq.md) for codegen.
   Then carry on to the sign-off: the gap is reported, not a blocker.
 - **An API change is not done until the document is regenerated and committed with it.** After the
   last edit to the code, run the whole `./gradlew test` (a `--tests` run skips the document's test)
-  and commit `openapi.json` with the controller. If the run fails, say the document still has to be
-  regenerated.
+  and commit `openapi.json` with the controller. Run it even when Java or Docker looks missing, since
+  the wrapper or a toolchain may supply them; only when the run itself fails, say the document still
+  has to be regenerated.
 - **A build without it gets it first.** A REST backend lacking springdoc or the test writing
   the document adds the block from the reference before the endpoint; `/core:setup --check`
   names it too.
