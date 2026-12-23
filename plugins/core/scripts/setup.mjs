@@ -457,7 +457,7 @@ function architectureTests(projectDir, files, stacks, packs, adr, chosen, unread
         if (pattern.test(read(projectDir, path) ?? '')) return true
       } catch (error) {
         if (!(error instanceof Unreadable)) throw error
-        unreadable.push({ path, code: error.code })
+        if (!unreadable.some((each) => each.path === path)) unreadable.push({ path, code: error.code })
         blind = true
       }
     }
@@ -469,7 +469,7 @@ function architectureTests(projectDir, files, stacks, packs, adr, chosen, unread
     const variants = fragment.architectures ?? []
     const variant = variantOf(packs, pack, chosen)
     if (!variant && !chosen[pack]) continue
-    const { path, present, dependency } = fragment.architectureTest
+    const { path, present, dependency, rules } = fragment.architectureTest
     const under = (root) => files.flatMap((file) => {
       const rel = relative(join(projectDir, root), join(projectDir, file))
       return rel.startsWith('..') ? [] : [rel]
@@ -480,6 +480,13 @@ function architectureTests(projectDir, files, stacks, packs, adr, chosen, unread
     for (const root of roots.filter((root) => !outer(root))) {
       const inRoot = under(root)
       const candidates = inRoot.filter((file) => present.files.test(file))
+      // The tests of the pack's other rules, each a file of its own, so a root with an architecture test already gets them too.
+      const existing = present.contains && candidates.find((file) => anyContains([join(root, file)], present.contains))
+      for (const rule of (named && rules?.(inRoot, existing)) || []) {
+        if (anyContains(candidates.map((file) => join(root, file)), rule.present) !== false) continue
+        tests.push({ path: join(root, rule.path), content: rule.content })
+        if (existing && rule.todo) hand.push({ path: join(root, rule.path), todo: rule.todo })
+      }
       const has = present.contains ? anyContains(candidates.map((file) => join(root, file)), present.contains) : candidates.length > 0
       if (has) {
         // An unedited starter of another variant than the ADR chooses was written before the choice.
@@ -703,6 +710,7 @@ function containers(projectDir, stacks, packs, place, { hand, suggested }, chain
     hand.push(...unprofiled(own, running, projectDir))
     hand.push(...untooled(own, local, projectDir))
     hand.push(...uncontexted(own, relative(projectDir, own), running, projectDir))
+    hand.push(...publishedManagement(own, observed, projectDir))
     return { files, images, tools: local }
   }
   const some = (entries) => Object.fromEntries(entries.filter(([, value]) => Object.keys(value).length))
@@ -1016,15 +1024,7 @@ function uncontexted(own, path, apps, projectDir) {
   } catch {
     return []
   }
-  // Each service's lines, by its name, from the file's services block.
-  const services = []
-  let inServices = false
-  for (const line of text.split('\n')) {
-    const service = /^ {2}([\w.-]+):(.*)$/.exec(line)
-    if (/^\S/.test(line)) inServices = /^services:\s*$/.test(line)
-    else if (inServices && service) services.push({ name: service[1], body: ` ${service[2]}\n` })
-    else if (inServices && services.length) services.at(-1).body += `${line}\n`
-  }
+  const services = serviceBlocks(text)
   const building = (root) => {
     const context = (relative(dirname(own), join(projectDir, root)).split(sep).join('/') || '.').replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
     const at = new RegExp(`(?:\\bbuild|\\bcontext):\\s*["']?(?:\\./)?${context}/?["']?\\s*(?:[,}]|$)`, 'm')
@@ -1037,6 +1037,65 @@ function uncontexted(own, path, apps, projectDir) {
       .filter(([stage]) => !new RegExp(`["'\\s{\\[]${stage}["']?\\s*[:=]`).test(service.body))
       .map(([stage, { env }]) => ({ path, todo: `add \`additional_contexts: { ${stage}: "${contextFrom(env)}" }\` to the ${service.name} service's build, so a compose build in CI reads the module cache ${env} names, as the generated workflow's image step does.` }))
   })
+}
+
+/** Each service of the compose file [text], `{ name, body }`, its body its own lines. */
+function serviceBlocks(text) {
+  const services = []
+  let inServices = false
+  for (const line of text.split('\n')) {
+    if (line.startsWith('#')) continue
+    const service = /^ {2}([\w.-]+):(.*)$/.exec(line)
+    if (/^\S/.test(line)) inServices = /^services:\s*(?:#.*)?$/.test(line)
+    else if (inServices && service) services.push({ name: service[1], body: ` ${service[2]}\n` })
+    else if (inServices && services.length) services.at(-1).body += `${line}\n`
+  }
+  return services
+}
+
+/**
+ * The container ports a compose service's [body] publishes, in the short or the long form, each a
+ * string: a variable's default for the variable, and each port of a range.
+ */
+function publishedPorts(body) {
+  const lines = body.split('\n').map((line) => line.replace(/(^|\s)#.*$/, ''))
+  const at = lines.findIndex((line) => /^\s*ports:/.test(line))
+  if (at < 0) return []
+  const depth = /^\s*/.exec(lines[at])[0].length
+  const after = lines.slice(at + 1)
+  // A list may sit at its key's own depth.
+  const end = after.findIndex((line) => line.trim() && /^\s*/.exec(line)[0].length <= depth && !new RegExp(`^ {${depth}}- `).test(line))
+  const text = [lines[at].replace(/^\s*ports:/, ''), ...(end < 0 ? after : after.slice(0, end))].join('\n')
+  const plain = text.replace(/\$\{\w+:?-(\d+)\}/g, '$1')
+  const long = [...plain.matchAll(/\btarget:\s*["']?(\d+)/g)].map(([, port]) => port)
+  const entries = [...plain.matchAll(/(?:^\s*-\s+|[[,]\s*)(?:"([^"\n]*)"|'([^'\n]*)'|([^\s"',\][]+))(?=\s*(?:[,\]]|$))/gm)].map(([, double, single, bare]) => double ?? single ?? bare)
+  const short = entries.flatMap((entry) => {
+    const [, from, to = from] = /(?:^|:)(\d+)(?:-(\d+))?(?:\/\w+)?$/.exec(entry) ?? []
+    return from ? Array.from({ length: Number(to) - Number(from) + 1 }, (_, i) => String(Number(from) + i)) : []
+  })
+  return [...long, ...short]
+}
+
+/**
+ * A step by hand for each compose file beside the project's [own] that publishes the management port of
+ * one of [apps]: its actuator answers with no login, and compose's health check already reads it from
+ * inside. A service counts by setting that port as its management port in one of the files: another
+ * image listening on the same number, or an app serving its API there, publishes no actuator.
+ */
+function publishedManagement(own, apps, projectDir) {
+  const ports = new Set(apps.map(({ service }) => String(service.metrics.port)))
+  const named = [...COMPOSE_BASES, ...COMPOSE_OVERRIDES, COMPOSE_PROD].map((name) => join(dirname(own), name)).filter((file) => existsSync(file))
+  const services = named.flatMap((file) => serviceBlocks(readIn(dirname(file))(basename(file)) ?? '').map((service) => ({ ...service, file })))
+  const manages = (name, port) =>
+    services.some((service) => service.name === name && new RegExp(`\\bMANAGEMENT_SERVER_PORT["']?\\s*[:=]\\s*["']?${port}\\b`).test(service.body))
+  return services.flatMap(({ name, body, file }) =>
+    [...new Set(publishedPorts(body))]
+      .filter((port) => ports.has(port) && manages(name, port))
+      .map((port) => ({
+        path: relative(projectDir, file),
+        todo: `publishes ${name}'s management port ${port}, whose actuator answers anyone who reaches it with no login. Remove it from ${name}'s ports: docker compose ps shows the app's health, and docker compose exec ${name} reaches the actuator from inside.`,
+      }))
+  )
 }
 
 /**

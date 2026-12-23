@@ -58,9 +58,9 @@ fixtures file, an API test and an adapter test are in [references/test-data.md](
   in base 36, so neither a second run on the same database nor a fork beside this one repeats a key.
   An `AtomicInteger` numbers the keys within the run: `customer-w2lq3x9k-7@example.com`. The prefix
   only keeps keys apart; no assertion depends on its value, and no test orders by a key. Every
-  other default is a fixed literal. No `UUID.randomUUID()` or `Random` per value, no clock in a
-  value, no Instancio or kotlin-faker: values that change between runs kill a mutant on one run and
-  miss it on the next, and the survivors file is a contract (skrymer-ai ADR 0010). A second
+  other default is a fixed literal, never random (`CodeRulesTest` refuses it) or the clock's: values
+  that change between runs kill a mutant on one run and miss it on the next, and the survivors file
+  is a contract (skrymer-ai ADR 0010). A second
   module's fixtures that need keys move the prefix and counter to one `TestKeys.kt` in the test
   sources' root package. Property-based tests are a separate tool, with a fixed seed.
 - **A named variant only once two tests need it.** An Object Mother is a domain-named function on
@@ -78,12 +78,10 @@ fixtures file, an API test and an adapter test are in [references/test-data.md](
 - **No test is `@Transactional`: the work commits, as in production.** A test's transaction wraps
   the code in one outer transaction, so a missing `@Transactional` on a two-write method passes, and
   so do `REQUIRES_NEW` and after-commit listeners. It never reaches a server's thread
-  (`RANDOM_PORT`), the e2e image or a second context. No `@Rollback`, `TestTransaction` or
-  `@DirtiesContext` to reset data either. The test slices `@JooqTest`, `@JdbcTest` and
-  `@DataJpaTest` are transactional and roll back by default, so a test on the database is a
-  `@SpringBootTest`, or a slice with `@Transactional(propagation = Propagation.NOT_SUPPORTED)`.
-  The one exception is the template's `MigrationTest`, a `@JdbcTest` that only applies and
-  validates the migrations through Flyway and writes no rows of its own.
+  (`RANDOM_PORT`), the e2e image or a second context. A test on the database is a `@SpringBootTest`,
+  or a slice with `@Transactional(propagation = Propagation.NOT_SUPPORTED)`, as slices roll back by
+  default. `CodeRulesTest` holds this, and refuses `@Rollback`, `TestTransaction`, `@DirtiesContext`
+  and `@Sql`; the migrations' own tests, which only run Flyway, are left out of it.
 - **Isolation comes from keys, not cleanup.** Each test makes a fresh owner (a customer, user or
   tenant) or takes unique keys, and asserts on its own rows: "this customer's orders are exactly
   these", never "the table has 2 rows". Nothing deletes rows after a test. A Testcontainers
@@ -93,8 +91,8 @@ fixtures file, an API test and an adapter test are in [references/test-data.md](
   only them; a test whose behaviour is an empty table deletes those rows itself in its `// Given`,
   through jOOQ, and only on a database no other fork shares, such as a fork's own container.
 - **Reference data the schema needs goes in a versioned migration**, which tests may rely on.
-- **The dev seed and `@Sql` never back a test.** Tests run without the dev profile, and a shared SQL
-  fixture is a Mystery Guest: the data a test depends on sits outside it.
+- **The dev seed never backs a test**, nor does a shared SQL script: tests run without the dev
+  profile, and either is a Mystery Guest, data the test depends on that sits outside it.
 
 ## Gotchas
 
@@ -164,13 +162,13 @@ for the OpenAPI block, [jooq.md](../backend-dev/references/jooq.md) for codegen.
   Konsist test into the test tree as `src/test/kotlin/ArchitectureTest.kt`, and `./gradlew build`
   runs it. Each failure says what is forbidden and what to do instead. Fix it in the code, or
   amend the architecture ADR and the test together. Never weaken a rule, narrow its scope or
-  delete it to make a change pass.
+  delete it to make a change pass. `CodeRulesTest.kt` beside it holds the coding rules the same way:
+  its `older` list names files that broke a rule the day it was added, and only shrinks.
 - **Query through the generated classes.** `PRODUCT` from `<app package>.jooq.tables.references`,
   its fields (`PRODUCT.SKU`) and its `ProductRecord`, so a wrong column or type is a compile error
-  at the TDD gate. Never JPA, Hibernate or Spring Data, and no SQL strings: not through `JdbcClient`
-  or `JdbcTemplate`, and not through jOOQ's plain SQL (`DSL.table("product")`, `DSL.field("sku")`,
-  `dsl.fetch("select …")`). An older adapter written with SQL strings is no precedent: new code
-  uses the DSL.
+  at the TDD gate. `CodeRulesTest` refuses JPA, Hibernate, Spring Data, `JdbcClient`,
+  `JdbcTemplate` and SQL in a string, `DSL.table("product")` included. An older adapter written with SQL strings is no
+  precedent: new code uses the DSL.
 - **Validate the config you change.** After editing any `application*.properties` or
   `application*.yml`, run Spring Tools' `getProjectDiagnostics` and fix every `PROP_` or `YAML_`
   diagnostic in the files you changed: an unknown key (it suggests the right one), a value of the

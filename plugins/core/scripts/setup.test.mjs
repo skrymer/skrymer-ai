@@ -233,7 +233,7 @@ test('applying the plan writes all but the settings, which Claude Code protects,
   assert.equal(applied.status, 0, applied.stderr)
   assert.equal(
     applied.stdout,
-    'Wrote .claude/skrymer-ai.config.mjs, CLAUDE.md, CONTEXT.md, docs/adr/0001-architecture.md, docs/architecture.md, api/src/test/kotlin/ArchitectureTest.kt, api/Dockerfile, api/.dockerignore, api/src/main/resources/skrymer-ai-defaults.properties, monitoring/prometheus.yml, monitoring/grafana/provisioning/datasources/prometheus.yaml, monitoring/grafana/provisioning/dashboards/dashboards.yaml, monitoring/grafana/dashboards/jvm-http.json, compose.yaml, compose.override.yaml, compose.prod.yaml, mise.toml, justfile, .githooks/pre-commit, .github/workflows/skrymer-ai.yml, .github/skrymer-ai-branch-check.\n' +
+    'Wrote .claude/skrymer-ai.config.mjs, CLAUDE.md, CONTEXT.md, docs/adr/0001-architecture.md, docs/architecture.md, api/src/test/kotlin/CodeRulesTest.kt, api/src/test/kotlin/ArchitectureTest.kt, api/Dockerfile, api/.dockerignore, api/src/main/resources/skrymer-ai-defaults.properties, monitoring/prometheus.yml, monitoring/grafana/provisioning/datasources/prometheus.yaml, monitoring/grafana/provisioning/dashboards/dashboards.yaml, monitoring/grafana/dashboards/jvm-http.json, compose.yaml, compose.override.yaml, compose.prod.yaml, mise.toml, justfile, .githooks/pre-commit, .github/workflows/skrymer-ai.yml, .github/skrymer-ai-branch-check.\n' +
       'Left .claude/settings.json: Claude Code protects it, so write it with the Write tool and the content `plan --json` gives.\n'
   )
   assert.deepEqual(planOf(repo).changes.map((change) => change.path), ['.claude/settings.json'])
@@ -922,10 +922,10 @@ test('an unedited starter test of another variant than the ADR chooses is named 
   const [a, b] = [stale, edited].map(planOf)
 
   // Then the stale starter is named with the variant to replace it with, and the edited one is not
-  assert.deepEqual(a.hand.filter(({ path }) => path.endsWith('.kt')), [
+  assert.deepEqual(a.hand.filter(({ path }) => path.endsWith('/ArchitectureTest.kt')), [
     { path: 'api/src/test/kotlin/ArchitectureTest.kt', todo: 'is the `domain-modules` starter test, but the architecture ADR chooses `layered`. Delete it and run /core:setup again to write the `layered` one.' },
   ])
-  assert.deepEqual(b.hand.filter(({ path }) => path.endsWith('.kt')), [])
+  assert.deepEqual(b.hand.filter(({ path }) => path.endsWith('/ArchitectureTest.kt')), [])
 })
 
 test('an architecture ADR setup cannot read leaves the architecture test unplanned', () => {
@@ -983,7 +983,44 @@ test('a root that already has an architecture test, moved to another source set 
   const plans = [sourceSet, module, replaced].map(planOf)
 
   // Then none gets a test planned
-  for (const plan of plans) assert.deepEqual(plan.changes.map((change) => change.path).filter((path) => path.endsWith('.kt')), [])
+  for (const plan of plans) assert.equal(changeTo(plan, 'src/test/kotlin/ArchitectureTest.kt'), undefined)
+})
+
+test('a root gets the coding rules\' test beside its architecture test, its own or setup\'s, once its build names Konsist and until a test source holds it', () => {
+  // Given a root with its own architecture test, one that moved the rules' test, one with that test alone, and one whose build lacks Konsist
+  const layers = { 'src/test/kotlin/LayersTest.kt': 'import com.lemonappdev.konsist.api.Konsist\n' }
+  const rules = 'import com.lemonappdev.konsist.api.Konsist\n\nclass CodeRulesTest\n'
+  const older = fixtureRepo({ 'build.gradle.kts': SPRING_BUILD, ...layers })
+  const moved = fixtureRepo({ 'build.gradle.kts': SPRING_BUILD, ...layers, 'app/src/test/kotlin/acme/Rules.kt': rules })
+  const alone = fixtureRepo({ 'build.gradle.kts': SPRING_BUILD, 'src/test/kotlin/CodeRulesTest.kt': rules })
+  const without = fixtureRepo({ 'build.gradle.kts': 'plugins { id("org.springframework.boot") version "4.0.0" }\n' })
+
+  // When each plans
+  const planned = [older, moved, alone, without].map((repo) => planOf(repo).changes.map(({ path }) => path).filter((path) => path.endsWith('Test.kt')))
+
+  // And one whose Konsist test, and so Konsist, is in another source set plans
+  const elsewhere = planOf(fixtureRepo({ 'build.gradle.kts': SPRING_BUILD, 'src/integrationTest/kotlin/acme/LayersTest.kt': layers['src/test/kotlin/LayersTest.kt'] }))
+
+  // Then that one gets the rules where Konsist is, and is told to list the files that already break one
+  assert.ok(changeTo(elsewhere, 'src/integrationTest/kotlin/CodeRulesTest.kt'))
+  assert.ok(elsewhere.hand.some(({ path, todo }) => path === 'src/integrationTest/kotlin/CodeRulesTest.kt' && /`older`/.test(todo)))
+  // And the first gets the rules alone, the second nothing, the third the architecture test, which the rules don't stand in for, and the last neither, which couldn't compile
+  assert.deepEqual(planned, [['src/test/kotlin/CodeRulesTest.kt'], [], ['src/test/kotlin/ArchitectureTest.kt'], []])
+})
+
+test('a desktop app\'s backend gets the test asking every endpoint without a credential, in the package of its localCaller', () => {
+  // Given a backend with the local API's test helper, and one that has the test elsewhere
+  const helper = { 'src/test/kotlin/com/acme/desk/localapi/LocalCaller.kt': 'package com.acme.desk.localapi\n' }
+  const backend = fixtureRepo({ 'build.gradle.kts': SPRING_BUILD, ...helper })
+  const has = fixtureRepo({ 'build.gradle.kts': SPRING_BUILD, ...helper, 'src/test/kotlin/Open.kt': 'class EndpointsNeedACredentialTest\n' })
+  const path = 'src/test/kotlin/com/acme/desk/localapi/EndpointsNeedACredentialTest.kt'
+
+  // When each plans
+  const [plan, other] = [backend, has].map(planOf)
+
+  // Then the first gets it beside the helper, in its package, and the second doesn't
+  assert.match(changeTo(plan, path)?.after ?? '', /^package com\.acme\.desk\.localapi\n/)
+  assert.equal(changeTo(other, path), undefined)
 })
 
 test('a kotlin-spring root holding another gets no starter test of its own, since each test scans the whole build', () => {
@@ -997,7 +1034,7 @@ test('a kotlin-spring root holding another gets no starter test of its own, sinc
   const plan = planOf(repo)
 
   // Then only the inner root gets the test
-  assert.deepEqual(plan.changes.map((change) => change.path).filter((path) => path.endsWith('.kt')), ['app/src/test/kotlin/ArchitectureTest.kt'])
+  assert.deepEqual(plan.changes.map((change) => change.path).filter((path) => path.endsWith('.kt')), ['app/src/test/kotlin/CodeRulesTest.kt', 'app/src/test/kotlin/ArchitectureTest.kt'])
 })
 
 test('a test file setup cannot read is reported, and no starter test is planned over it', () => {
@@ -2246,6 +2283,28 @@ test('a react root’s own Dockerfile, .dockerignore or nginx config is left alo
   for (const file of ['Dockerfile', '.dockerignore', 'nginx.conf']) assert.equal(changeTo(plan, `web/${file}`), undefined, file)
 })
 
+test('a compose file publishing an app\'s management port is named, in every form compose takes, and its own port or another image\'s 8081 is not', () => {
+  // Given a backend whose compose files setup wrote, and the ports each case gives a service there
+  const publish = (service, ports) => {
+    const repo = fixtureRepo({ 'api/build.gradle.kts': SPRING_BUILD, ...CHOSEN })
+    adopt(repo)
+    const file = join(repo, 'compose.override.yaml')
+    writeFileSync(file, `services:\n  ${service}:\n    ${ports}\n    environment:\n      X: "1"\n`)
+    return planOf(repo).hand.filter(({ todo }) => /management port 8081/.test(todo))
+  }
+
+  // When each is planned
+  const published = ['ports:\n      - "127.0.0.1:8080:8080"\n      - "127.0.0.1:8081:8081"', 'ports: ["9000:8081"]', 'ports:\n    - 8081', 'ports:\n      - target: 8081\n        published: 9000', 'ports:\n      - "${P:-8081}:8081/tcp" # health', 'ports:\n      - "8080-8082:8080-8082"', 'ports:\n      - "9000:${MGMT:-8081}"', 'ports:\n      - "[::1]:9000:8081"', 'x: 1\n# a note at the margin\n    ports: ["8081:8081"]'].map((ports) => publish('api', ports))
+  const fine = [publish('api', 'ports:\n      - "127.0.0.1:8080:8080"'), publish('api', 'ports:\n      - "8081:8080"\n      # - "8081:8081"'), publish('mongo-express', 'ports:\n      - "127.0.0.1:8081:8081"'), publish('api', 'expose:\n      - "8081"'), publish('worker', 'ports: ["8081:8081"]\n    environment:\n      SERVER_PORT: "8081"')]
+
+  // Then each publishing 8081 is named once, saying why and what shows the health instead, and the rest aren't
+  for (const hand of published) {
+    assert.deepEqual(hand.map(({ path }) => path), ['compose.override.yaml'])
+    assert.match(hand[0].todo, /^publishes api's management port 8081, .* no login\. Remove it .*docker compose ps shows the app's health/)
+  }
+  assert.deepEqual(fine, [[], [], [], [], []])
+})
+
 test('a project with a backend gets Prometheus scraping each backend’s management port and Grafana provisioned with it and the dashboard', async () => {
   // Given two Spring Boot roots
   const repo = fixtureRepo({ 'api/build.gradle.kts': SPRING_BUILD, 'worker/build.gradle.kts': SPRING_BUILD })
@@ -2603,7 +2662,7 @@ test('a file setup cannot read, such as settings a sandbox hides, is reported wh
   assert.deepEqual(plan.unreadable, [{ path: '.claude/settings.json', code: 'EACCES' }])
   assert.deepEqual(
     plan.changes.map((change) => change.path),
-    ['.claude/skrymer-ai.config.mjs', 'CLAUDE.md', 'CONTEXT.md', 'docs/adr/0001-architecture.md', 'docs/architecture.md', 'src/test/kotlin/ArchitectureTest.kt', 'Dockerfile', '.dockerignore', 'src/main/resources/skrymer-ai-defaults.properties', 'monitoring/prometheus.yml', 'monitoring/grafana/provisioning/datasources/prometheus.yaml', 'monitoring/grafana/provisioning/dashboards/dashboards.yaml', 'monitoring/grafana/dashboards/jvm-http.json', 'compose.yaml', 'compose.override.yaml', 'compose.prod.yaml', 'mise.toml', 'justfile', '.githooks/pre-commit', '.github/workflows/skrymer-ai.yml', '.github/skrymer-ai-branch-check']
+    ['.claude/skrymer-ai.config.mjs', 'CLAUDE.md', 'CONTEXT.md', 'docs/adr/0001-architecture.md', 'docs/architecture.md', 'src/test/kotlin/CodeRulesTest.kt', 'src/test/kotlin/ArchitectureTest.kt', 'Dockerfile', '.dockerignore', 'src/main/resources/skrymer-ai-defaults.properties', 'monitoring/prometheus.yml', 'monitoring/grafana/provisioning/datasources/prometheus.yaml', 'monitoring/grafana/provisioning/dashboards/dashboards.yaml', 'monitoring/grafana/dashboards/jvm-http.json', 'compose.yaml', 'compose.override.yaml', 'compose.prod.yaml', 'mise.toml', 'justfile', '.githooks/pre-commit', '.github/workflows/skrymer-ai.yml', '.github/skrymer-ai-branch-check']
   )
 })
 

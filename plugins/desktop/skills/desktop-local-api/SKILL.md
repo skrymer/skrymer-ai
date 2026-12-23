@@ -21,13 +21,14 @@ key** (else `401`).
 
 - **A new endpoint is protected automatically.** Add a controller and nothing else: Spring
   Security's `anyRequest().authenticated()` already guards it. Never `permitAll` a path, not for a
-  script, a health probe or a webhook, and never `@CrossOrigin` or a `CorsConfigurationSource`.
+  script, a health probe or a webhook: `EndpointsNeedACredentialTest` asks every mapped endpoint with
+  no credential, and `CodeRulesTest` refuses any `permitAll` or CORS setting.
 - **Tests go through `localCaller()`.** An endpoint's MockMvc test sends each request
   `.with(localCaller())`, from `src/test/.../localapi/LocalCaller.kt`: the loopback Host and the
   tests' UI token (`localCaller(key)` for a script's call, `localCaller(null)` for none). A test
   answered `421` or `401` is missing it. Never fix such a test by loosening the guards: no
-  `permitAll`, no test profile that turns them off, no `@WithMockUser`, no mocked-away filter, no
-  extra host.
+  test profile that turns them off, no mocked-away filter, no extra host. `CodeRulesTest` refuses
+  `@WithMockUser` and `addFilters = false`.
 - **External callers use the API key.** A script, a CLI or another program on the machine sends
   `Authorization: Bearer <key>`, the key the user generates once in **Settings ▸ API key…**. So "an
   endpoint a script can call" is an ordinary endpoint, plus the README's `curl` example. There's no
