@@ -3,16 +3,16 @@ import assert from 'node:assert/strict'
 import { appendFileSync, existsSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
-import { appliedAnswers, decisionProblems, decisionsFile, publishedAt, readDecisions, standingAnswers } from './decisions.mjs'
+import { appliedAnswers, decisionProblems, decisionsFile, publishedAt, publishedState, readDecisions, standingAnswers } from './decisions.mjs'
 import { logEvent } from './events.mjs'
 import { git, gitProject, runScript, writeFiles } from './git-fixture.mjs'
 import { tempDir } from './temp-dir.mjs'
 
 const SCRIPT = join(dirname(fileURLToPath(import.meta.url)), 'decisions.mjs')
 
-/** An entry [id] of a decisions file, with [fields] in place of its own; a field given as null is left out. */
+/** An entry [id] of a decisions file, with [fields] in place of its own, one answered kept as decided; a field given as null is left out. */
 function entry(id, fields = {}) {
-  const all = { Finding: 'CR-1, code-reviewer: "a negative quantity is accepted"', Decided: 'refuse it', Why: 'the lower limit does', 'Other options': 'accept it', Commit: 'none', Undo: 'nothing to undo', ...fields }
+  const all = { Finding: 'CR-1, code-reviewer: "a negative quantity is accepted"', Decided: 'refuse it', Why: 'the lower limit does', 'Other options': 'accept it', Commit: 'none', Undo: 'nothing to undo', ...(fields['Your answer'] && { Outcome: 'kept' }), ...fields }
   const lines = Object.entries(all).filter(([, value]) => value !== null).map(([name, value]) => `- **${name}:** ${value}`)
   return `## ${id}: May a quantity be negative?\n\n${lines.join('\n')}\n\n`
 }
@@ -72,7 +72,7 @@ test('publishing creates one issue, then updates it, and says how many decisions
   // When they are published, one is answered and another added, and they are published again
   const first = publish()
   const published = publishedAt(file)
-  writeFileSync(file, `${readFileSync(file, 'utf8').trimEnd()}\n- **Your answer:** "fine"\n\n${entry('D-3')}`)
+  writeFileSync(file, `${readFileSync(file, 'utf8').trimEnd()}\n- **Your answer:** "fine"\n- **Outcome:** kept\n\n${entry('D-3')}`)
   const stale = publishedAt(file)
   const second = publish()
 
@@ -341,7 +341,7 @@ test('a review after the merge finds the feature’s file by its decisions issue
   // When the file is asked for by link, by number, and by an issue of something else, and an answer is published by it
   const [byLink, byNumber] = [ISSUE, '#50'].map((of) => withIssues(dir, env, 'path', '--of', of).stdout.trim())
   const other = withIssues(dir, [{ title: 'Cart limits', body: '', url: `${ISSUE}1` }], 'path', '--of', `${ISSUE}1`)
-  appendFileSync(file, '- **Your answer:** "fine"\n')
+  appendFileSync(file, '- **Your answer:** "fine"\n- **Outcome:** kept\n')
   const again = withIssues(dir, env, 'publish', '--of', ISSUE)
 
   // Then both name the feature's file, the other is refused, and the answer is out with no title given again
@@ -358,7 +358,7 @@ test('a clone that never held the decisions gets the file from the issue, and ca
   // When the file is asked for, answered and published
   const file = withIssues(dir, issues, 'path', '--of', ISSUE).stdout.trim()
   const text = readFileSync(file, 'utf8')
-  writeFileSync(file, `${text.trimEnd()}\n- **Your answer:** "fine"\n`)
+  writeFileSync(file, `${text.trimEnd()}\n- **Your answer:** "fine"\n- **Outcome:** kept\n`)
   const { status, stdout } = withIssues(dir, issues, 'publish', '--of', ISSUE)
 
   // Then it holds the entry alone, and the answer is out
@@ -389,7 +389,7 @@ test('on a local tracker the answered decisions are read from this repo’s own 
   // Given two features published to files, one answered since
   const { dir, file, publish } = project([entry('D-1')], { kind: 'local' })
   publish('--to', '.scratch/cart/decisions.md')
-  appendFileSync(file, '- **Your answer:** "fine"\n')
+  appendFileSync(file, '- **Your answer:** "fine"\n- **Outcome:** kept\n')
   publish()
   git(dir, 'switch', '-qc', '13-refunds')
   writeFiles(dir, { '.git/skrymer-ai/decisions/13.md': entry('D-1') })
@@ -411,7 +411,7 @@ function cloneOf(dir, stub) {
   git(dir, 'clone', '-q', dir, clone)
   return { clone, run: (...args) => runScript(SCRIPT, clone, args, { SKRYMER_AI_GH: `node ${stub}` }) }
 }
-const answer = (file, id, words) => writeFileSync(file, readFileSync(file, 'utf8').replace(new RegExp(`(## ${id}:[\\s\\S]*?\\*\\*Undo:.*\\n)`), `$1- **Your answer:** "${words}"\n`))
+const answer = (file, id, words) => writeFileSync(file, readFileSync(file, 'utf8').replace(new RegExp(`(## ${id}:[\\s\\S]*?\\*\\*Undo:.*\\n)`), `$1- **Your answer:** "${words}"\n- **Outcome:** kept\n`))
 
 test('an answer published from one clone is never lost to another’s older copy', () => {
   // Given two decisions published, and the first answered from another clone, by a link to a comment
@@ -664,4 +664,67 @@ test('on a local tracker, publishing to a file another clone wrote keeps the ans
   assert.equal(status, 1)
   assert.match(stdout, /D-1: the user answered it, "fine"/)
   assert.match(readFileSync(join(dir, 'tickets/decisions.md'), 'utf8'), /"fine"/)
+})
+
+test('an answer says whether what was decided is kept or overturned, and nothing else does', () => {
+  // Given a published decision
+  const { file, publish } = project([entry('D-1')])
+  publish()
+  const given = (fields) => {
+    writeFileSync(file, `# Ours\n\n${entry('D-1', fields)}`)
+    return publish()
+  }
+
+  // When it is published answered with no outcome, with another word, kept beside the commit that overturned it, and with an outcome and no answer
+  const answer = { 'Your answer': '"no, accept it"' }
+  const refused = [given({ ...answer, Outcome: null }), given({ ...answer, Outcome: 'changed' }), given({ ...answer, 'Overturned by': '1a2b3c4' }), given({ Outcome: 'overturned' })]
+  const whole = given({ ...answer, Outcome: 'overturned' })
+
+  // Then each is refused with what to write, and one overturned with no commit yet is taken
+  assert.deepEqual(refused.map(({ status }) => status), [1, 1, 1, 1])
+  assert.match(refused[0].stdout, /^- D-1: the user answered it, and its entry doesn't say what became of the decision\. Add "- \*\*Outcome:\*\* overturned" when their answer asks for any change to it, else "- \*\*Outcome:\*\* kept"\. If their words don't say which, ask them\.$/m)
+  assert.match(refused[1].stdout, /D-1: its Outcome reads "changed"; it is kept or overturned\./)
+  assert.match(refused[2].stdout, /D-1: its Outcome reads kept, and it names a commit that overturned it\./)
+  assert.match(refused[3].stdout, /D-1: has an Outcome and no answer of the user's/)
+  assert.deepEqual([whole.status, publishedState(file).entries['D-1'].outcome], [0, 'overturned'])
+})
+
+test('an outcome holds as long as the answer it came from', () => {
+  // Given a decision the user overturned, published
+  const { file, publish } = project([entry('D-1')])
+  publish()
+  const given = (fields) => {
+    writeFileSync(file, `# Ours\n\n${entry('D-1', fields)}`)
+    return publish()
+  }
+  given({ 'Your answer': '"no, accept it"', Outcome: 'overturned' })
+
+  // When it is kept under the same answer, when the outcome is dropped, and when the user changed their mind
+  const [flipped, dropped] = [given({ 'Your answer': '"no, accept it"' }), given({ 'Your answer': '"no, accept it"', Outcome: null })]
+  const changed = given({ 'Your answer': '"refuse it after all"', 'Earlier answer': '"no, accept it"' })
+
+  // Then only the new answer brings a new outcome
+  for (const { stdout } of [flipped, dropped]) assert.match(stdout, /D-1: its Outcome was overturned under the user's answer, "no, accept it"\. Put it back/)
+  assert.equal(changed.status, 0, changed.stdout)
+})
+
+test('an answer published before outcomes were kept is not refused for having none', () => {
+  // Given a decision whose answer an older release published with no outcome, and a second one
+  const { file, publish } = project([entry('D-1'), entry('D-2')])
+  publish()
+  const old = entry('D-1', { 'Your answer': '"fine"', Outcome: null })
+  const state = JSON.parse(readFileSync(file.replace('.md', '.published.json'), 'utf8'))
+  state.entries['D-1'].answer = '"fine"'
+  writeFileSync(file.replace('.md', '.published.json'), JSON.stringify(state))
+
+  // When it is published beside a new answer with an outcome, and beside one without
+  writeFileSync(file, `# Ours\n\n${old}${entry('D-2', { 'Your answer': '"yes"', Outcome: null })}`)
+  const without = publish()
+  writeFileSync(file, `# Ours\n\n${old}${entry('D-2', { 'Your answer': '"yes"' })}`)
+  const whole = publish()
+
+  // Then only the new answer owes one
+  assert.doesNotMatch(without.stdout, /D-1/)
+  assert.match(without.stdout, /D-2: the user answered it, and its entry doesn't say what became of the decision/)
+  assert.equal(whole.status, 0, whole.stdout)
 })
