@@ -19,7 +19,7 @@
  *   testingLibrary, vitest, playwright  the plugins above, each holding its rules below where given
  *   files     the Vitest tests' globs
  *   e2eFiles  the Playwright specs' globs, which the marker rule judges
- *   e2eSupport  the globs of everything under e2e/, which the seeding and worker rules judge
+ *   e2eSupport  the globs of everything under e2e/, which the seeding, data and worker rules judge
  *   providers  true where the project has one renderWithProviders: a test then renders through it alone
  *   clockAdvances  true where the Vitest config's `fakeTimers` or the setup file makes the fake clock
  *             advance by itself, so a wait under fake timers returns and isn't refused
@@ -519,6 +519,117 @@ const parallelIndex = {
   },
 }
 
+/** The packages whose values are made up on each run. */
+const RANDOM_PACKAGES = /^(?:faker|@faker-js\/faker|@ngneat\/falso|chance|casual|uuid|nanoid|ulid|ulidx|cuid|@paralleldrive\/cuid2|short-uuid)(?:\/|$)/
+/** What `uuid` exports that gives the same answer each time. */
+const STEADY_UUID = new Set(['v3', 'v5', 'validate', 'version', 'parse', 'stringify', 'NIL', 'MAX'])
+/** What Node's and the browser's `crypto` make up. */
+const RANDOM_CRYPTO = new Set(['randomUUID', 'randomBytes', 'randomInt', 'getRandomValues'])
+const isCrypto = (source) => source === 'crypto' || source === 'node:crypto'
+
+/** The methods through which a clock's reading stays as fine as it was; any other, such as `getFullYear`, names a day at most. */
+const KEEPS_THE_TIME = new Set(['toISOString', 'toJSON', 'toString', 'getTime', 'valueOf', 'toFixed', 'slice', 'substring', 'substr', 'replace', 'replaceAll', 'padStart', 'padEnd'])
+
+/** The reading of the clock that [node]'s value carries to the second or finer, or null: none for a duration or a day. */
+function clockReading(context, node) {
+  const at = resolve(context, node)
+  const within = (nodes) => nodes.map((each) => clockReading(context, each)).find(Boolean) ?? null
+  if (at.type === 'NewExpression' && at.callee.name === 'Date') return at.arguments.length ? within(at.arguments.slice(0, 1)) : at
+  if (at.type === 'UnaryExpression') return within([at.argument])
+  // A difference is a duration, or a moment relative to now, which no key is made of.
+  if (at.type === 'BinaryExpression') return at.operator === '-' ? null : within([at.left, at.right])
+  if (at.type !== 'CallExpression') return null
+  const { callee } = at
+  if (callee.type === 'Identifier') return callee.name === 'Date' ? at : callee.name === 'String' || callee.name === 'Number' ? within(at.arguments) : null
+  if (callee.type !== 'MemberExpression') return null
+  if (callee.object.name === 'Date' && calledName(at) === 'now') return at
+  if (callee.object.name === 'Math') return within(at.arguments)
+  if (!KEEPS_THE_TIME.has(calledName(at))) return null
+  const [from, to] = at.arguments
+  const isDay = /^(?:slice|substring|substr)$/.test(calledName(at)) && from?.value === 0 && to?.value <= 10 && /\.to(?:ISOString|JSON)\(/.test(context.sourceCode.getText(resolve(context, callee.object)))
+  return isDay ? null : within([callee.object])
+}
+
+/** Whether [node] is a string being put together, not a sum. */
+const isText = (node) => node.type === 'TemplateLiteral' || typeof node.value === 'string' || (node.type === 'BinaryExpression' && node.operator === '+' && (isText(node.left) || isText(node.right)))
+
+/** Whether the text [node] tells a person of the run, or names a file of it, and so is no test data: a log, an error, an assertion or an attachment. */
+function isReport(node) {
+  for (const above of ancestors(node)) {
+    if (isFunction(above)) return false
+    if (above.type === 'ThrowStatement' || (above.type === 'NewExpression' && /Error$/.test(above.callee.name ?? ''))) return true
+    if (above.type === 'Property' && above.key.name === 'path') return true
+    if (above.type !== 'CallExpression') continue
+    if (/^(?:attach|outputPath|step)$/.test(calledName(above) ?? '')) return true
+    let root = above.callee
+    while (root.type === 'MemberExpression' || root.type === 'CallExpression') {
+      if (root.type === 'MemberExpression' && root.property.name === 'annotations') return true
+      root = root.object ?? root.callee
+    }
+    if (root.name === 'console' || root.name === 'expect') return true
+  }
+  return false
+}
+
+const steadyData = {
+  meta: {
+    type: 'problem',
+    schema: [],
+    messages: {
+      random: "Don't make test data up at random: a failure can't be run again on the same data, nor its trace compared with the next run's. Key a row by testInfo.testId, testInfo.retry and a counter, which no other test shares, and write every other value out. On a database that keeps its rows between runs, add a run id from the environment, which a rerun can repeat (web-e2e:e2e-testing).",
+      clock: "Don't key test data by the clock: it differs on every run, so a failure can't be run again on the same data, and two workers can read the same millisecond. Key a row by testInfo.testId, testInfo.retry and a counter. On a database that keeps its rows between runs, add a run id from the environment, which a rerun can repeat (web-e2e:e2e-testing).",
+    },
+  },
+  create(context) {
+    const reported = new Set()
+    const report = (node, messageId) => {
+      if (!reported.has(node)) context.report({ node, messageId })
+      reported.add(node)
+    }
+    const imported = (node) => {
+      const source = node.source?.value
+      const names = (node.specifiers ?? [])
+        .filter((specifier) => ![node.importKind, node.exportKind, specifier.importKind, specifier.exportKind].includes('type'))
+        .map((specifier) => (specifier.type === 'ImportSpecifier' ? specifier.imported.name : specifier.type === 'ExportSpecifier' ? specifier.local.name : null))
+      if (typeof source !== 'string' || (node.specifiers?.length && !names.length)) return
+      const isRandom = RANDOM_PACKAGES.test(source) ? !(source === 'uuid' && names.length && names.every((name) => STEADY_UUID.has(name))) : isCrypto(source) && names.some((name) => RANDOM_CRYPTO.has(name))
+      if (isRandom) report(node, 'random')
+    }
+    const loaded = (node, source) => {
+      if (typeof source?.value === 'string' && RANDOM_PACKAGES.test(source.value)) report(node, 'random')
+    }
+    /** The clock readings among [parts] of the text [node]. */
+    const keyed = (node, parts) => {
+      const readings = parts.map((part) => clockReading(context, part)).filter(Boolean)
+      if (readings.length && !isReport(node)) for (const reading of readings) report(reading, 'clock')
+    }
+    return {
+      ImportDeclaration: imported,
+      ExportNamedDeclaration: imported,
+      ImportExpression: (node) => loaded(node, node.source),
+      MemberExpression(node) {
+        const { object, property, parent } = node
+        // Math.random = () => 0.5 makes the app steady.
+        if (parent.type === 'AssignmentExpression' && parent.left === node) return
+        const owner = object.type === 'MemberExpression' ? object.property.name : object.name
+        if ((owner === 'Math' && property.name === 'random') || (/crypto$/i.test(owner ?? '') && RANDOM_CRYPTO.has(property.name))) report(node, 'random')
+      },
+      CallExpression(node) {
+        const { callee } = node
+        if (callee.name === 'require') return loaded(node, node.arguments[0])
+        // Imported, it is refused at its import.
+        if (callee.type === 'Identifier' && RANDOM_CRYPTO.has(callee.name) && variableOf(context, callee)?.defs[0]?.type !== 'ImportBinding') return report(node, 'random')
+        // A number of milliseconds made a string is a key; a date made one may be the date itself.
+        const [number] = callee.name === 'String' ? node.arguments : calledName(node) === 'toString' ? [callee.object] : []
+        const reading = number && clockReading(context, number)
+        if (reading?.type === 'CallExpression' || /\.(?:getTime|valueOf)\(/.test(reading ? context.sourceCode.getText(number) : '')) keyed(node, [number])
+      },
+      TemplateLiteral: (node) => keyed(node, node.expressions),
+      BinaryExpression: (node) => isText(node) && keyed(node, [node.left, node.right].filter((side) => !isText(side))),
+    }
+  },
+}
+
 /** The preset's rules, as an ESLint plugin. */
 export const plugin = {
   meta: { name: 'skrymer-ai-tests' },
@@ -533,6 +644,7 @@ export const plugin = {
     'renders-with-providers': rendersWithProviders,
     'seeds-through-the-api': seedsThroughTheApi,
     'parallel-index': parallelIndex,
+    'steady-data': steadyData,
   },
 }
 
@@ -607,8 +719,8 @@ const PLAYWRIGHT_RULES = {
 
 /**
  * The flat-config objects that hold the Vitest tests in [files] to the component and marker rules, the
- * Playwright specs in [e2eFiles] to the marker rule, and everything in [e2eSupport] to the seeding and
- * worker rules, each with the rules of the plugins given: [testingLibrary], [vitest] and [playwright].
+ * Playwright specs in [e2eFiles] to the marker rule, and everything in [e2eSupport] to the seeding, data
+ * and worker rules, each with the rules of the plugins given: [testingLibrary], [vitest] and [playwright].
  */
 export function testRules({ files = DEFAULT_FILES, e2eFiles = DEFAULT_E2E_FILES, e2eSupport = DEFAULT_E2E_SUPPORT, clockAdvances = false, providers = false, testingLibrary, vitest, playwright } = {}) {
   const plugins = { 'skrymer-ai-tests': plugin }
@@ -647,7 +759,7 @@ export function testRules({ files = DEFAULT_FILES, e2eFiles = DEFAULT_E2E_FILES,
       name: 'skrymer-ai/react/test-rules/e2e-support',
       files: e2eSupport,
       plugins,
-      rules: { 'skrymer-ai-tests/seeds-through-the-api': 'error', 'skrymer-ai-tests/parallel-index': 'error', 'skrymer-ai-tests/no-sleep': ['error', { helpers: true }] },
+      rules: { 'skrymer-ai-tests/seeds-through-the-api': 'error', 'skrymer-ai-tests/parallel-index': 'error', 'skrymer-ai-tests/steady-data': 'error', 'skrymer-ai-tests/no-sleep': ['error', { helpers: true }] },
     },
     ...(playwright
       ? [

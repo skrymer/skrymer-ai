@@ -304,6 +304,98 @@ test('a spec or its support that reaches the database or a test-only endpoint is
   assert.deepEqual(lines, { 'e2e/cart.spec.js': [], 'e2e/orders.spec.js': [1, 2, 3, 4, 5], 'e2e/support/db.js': [1, 2, 3, 4], 'scripts/seed.js': [] })
 })
 
+test('random data in a spec or its support is refused, however it is made', () => {
+  // Given specs and support making data with crypto, Math.random and the packages that make values up
+  const files = {
+    'e2e/support/keys.js': [
+      "import { randomUUID as id } from 'node:crypto'",
+      "import { faker } from '@faker-js/faker'",
+      "import { v4 } from 'uuid'",
+      "import { nanoid } from 'nanoid'",
+      "export { v7 } from 'uuid'",
+      "const chance = require('chance')",
+      "const lazy = await import('@faker-js/faker')",
+      "import * as nodeCrypto from 'node:crypto'",
+      'const bytes = nodeCrypto.randomBytes(8)',
+    ],
+    'e2e/orders.spec.js': [
+      'const a = crypto.randomUUID()',
+      'const b = globalThis.crypto.randomUUID()',
+      'const c = `order-${Math.random().toString(36).slice(2)}`',
+      'const { randomUUID } = crypto',
+      'const d = randomUUID()',
+      'const ids = Array.from({ length: 2 }, Math.random)',
+    ],
+  }
+
+  // When they are linted
+  const lines = refused('steady-data', files)
+
+  // Then each is refused
+  assert.deepEqual(lines, { 'e2e/support/keys.js': [1, 2, 3, 4, 5, 6, 7, 9], 'e2e/orders.spec.js': [1, 2, 3, 5, 6] })
+})
+
+test('data keyed by the clock is refused, directly or through a const', () => {
+  // Given a spec putting the time into strings: in a template, a sum, a conversion and through consts
+  const files = {
+    'e2e/orders.spec.js': [
+      'const a = `e2e-${Date.now()}@example.com`',
+      "const b = 'order-' + Date.now()",
+      'const c = `order-${new Date().toISOString()}`',
+      'const d = `order-${new Date().getTime()}`',
+      'const stamp = Date.now()',
+      'const e = `order-${stamp}`',
+      'const f = `order-${Math.floor(Date.now() / 1000)}`',
+      'const g = Date.now().toString(36)',
+      'const h = String(Date.now())',
+      'const i = `order-${+new Date()}`',
+      "const j = `order-${new Date().toISOString().replace(/:/g, '')}`",
+      'const k = `order-${Date.now().toString().slice(0, 8)}`',
+    ],
+  }
+
+  // When it is linted
+  const lines = refused('steady-data', files)
+
+  // Then each reading of the clock is refused once, where it is made
+  assert.deepEqual(lines, { 'e2e/orders.spec.js': [1, 2, 3, 4, 5, 7, 8, 9, 10, 11, 12] })
+})
+
+test('steady keys, elapsed time, a day, a fixed or stubbed source and the report’s own texts pass', () => {
+  // Given a spec doing each, and a unit test, which the rule doesn't judge
+  const files = {
+    'e2e/orders.spec.js': [
+      "import { createHash } from 'node:crypto'",
+      "import { v5 } from 'uuid'",
+      'const key = `${testInfo.testId}-${testInfo.retry}-${counter++}`',
+      'const kept = `${process.env.RUN_ID}-${testInfo.testId}`',
+      'const started = Date.now()',
+      'console.log(`took ${Date.now() - started}ms at ${new Date().toISOString()}`)',
+      'const took = `${Date.now() - started}ms`',
+      'const deadline = Date.now() + 5_000',
+      'while (Date.now() < deadline) await poll()',
+      "await page.clock.setFixedTime(new Date('2026-03-01T09:00:00Z'))",
+      "const fixed = `order-${new Date('2026-03-01').toISOString()}`",
+      'await page.clock.install({ time: new Date() })',
+      'const today = new Date().toISOString().slice(0, 10)',
+      "const booking = { startsAt: `${today}T09:00:00Z`, day: new Date().toISOString().split('T')[0] }",
+      'await expect(page.getByText(`© ${new Date().getFullYear()}`)).toBeVisible()',
+      "await page.getByText('Due ' + new Date().toLocaleDateString('en-GB')).click()",
+      'await page.addInitScript(() => { Math.random = () => 0.5 })',
+      'await page.screenshot({ path: `shots/${Date.now()}.png` })',
+      'if (late) throw new Error(`not ready at ${Date.now()}`)',
+      "testInfo.annotations.push({ type: 'at', description: `${Date.now()}` })",
+    ],
+    'src/id.test.js': ['const a = `x-${Date.now()}-${Math.random()}`'],
+  }
+
+  // When they are linted
+  const lines = refused('steady-data', files)
+
+  // Then none is refused
+  assert.deepEqual(lines, { 'e2e/orders.spec.js': [], 'src/id.test.js': [] })
+})
+
 test('a fixture keyed by workerIndex is refused, and one keyed by parallelIndex is not', () => {
   // Given fixtures naming their owner by workerIndex, as a member, destructured and from the environment, a port and an annotation using it, and one by parallelIndex
   const files = { 'e2e/support/owner.js': ['const a = `owner-${workerInfo.workerIndex}`', 'const { workerIndex } = workerInfo', 'const c = `owner-${workerIndex}`', 'const d = `owner-${process.env.TEST_WORKER_INDEX}`', 'const port = 9000 + workerInfo.workerIndex', "testInfo.annotations.push({ type: 'worker', description: String(testInfo.workerIndex) })", 'const b = `owner-${workerInfo.parallelIndex}`'] }
