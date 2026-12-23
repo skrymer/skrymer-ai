@@ -35,6 +35,7 @@ import { chmodSync, closeSync, existsSync, mkdirSync, mkdtempSync, openSync, rea
 import { tmpdir } from 'node:os'
 import { basename, dirname, isAbsolute, join, relative, sep } from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
+import { recordWrite } from './bash-write-check.mjs'
 import { TOOLCHAINS, nodeVersion } from './toolchains.mjs'
 import { versionIn } from './versions.mjs'
 import { unifiedDiff } from './unified-diff.mjs'
@@ -1982,6 +1983,8 @@ function apply(projectDir, { changes, git, installs }) {
     }
     mkdirSync(dirname(join(projectDir, path)), { recursive: true })
     writeFileSync(join(projectDir, path), after)
+    // The session runs apply through Bash, whose check puts back a gated file nothing recorded.
+    recordWrite(projectDir, join(projectDir, path))
     if (basename(path) === 'pre-commit') chmodSync(join(projectDir, path), 0o755)
   }
   const left = changes.filter(({ path }) => PROTECTED.has(path))
