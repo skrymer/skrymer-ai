@@ -1,6 +1,6 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { appendFileSync, existsSync, readFileSync, writeFileSync } from 'node:fs'
+import { appendFileSync, existsSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { appliedAnswers, decisionProblems, decisionsFile, publishedAt, readDecisions, standingAnswers } from './decisions.mjs'
@@ -24,17 +24,22 @@ const fileOf = (text) => {
 }
 const problemsOf = (...entries) => decisionProblems(readDecisions(fileOf(`# Decisions\n\n${entries.join('')}`)))
 
+/** A gh whose one issue, 50, holds what was last sent to it. */
+const KEEPS = `const sent = readFileSync(log, 'utf8').trim().split('\\n').map((line) => JSON.parse(line)).filter(({ args }) => args[1] !== 'view').at(-1)
+process.stdout.write(process.argv[3] === 'view' ? JSON.stringify({ title: sent.args[sent.args.indexOf('--title') + 1], body: sent.body, createdAt: '2026-01-01T00:00:00Z', url: 'https://github.com/acme/shop/issues/50' }) : 'https://github.com/acme/shop/issues/50\\n')`
+
 /** A project on a [kind] tracker on a branch of issue 12 whose decisions file holds [entries], and a gh that logs what it was sent and answers as [gh] says. */
-function project(entries, { kind = 'github', gh = `process.stdout.write('https://github.com/acme/shop/issues/50\\n')` } = {}) {
+function project(entries, { kind = 'github', gh = KEEPS } = {}) {
   const dir = gitProject({ '.claude/skrymer-ai.config.mjs': `export default { tracker: { kind: '${kind}' } }\n` })
   git(dir, 'switch', '-qc', '12-cart-limits')
   const file = join(dir, '.git/skrymer-ai/decisions/12.md')
   writeFiles(dir, { '.git/skrymer-ai/decisions/12.md': `# Ours\n\n${entries.join('')}` })
   const stub = join(tempDir('decisions-gh-'), 'gh.mjs')
-  writeFileSync(stub, `import { appendFileSync, readFileSync } from 'node:fs'\nappendFileSync(${JSON.stringify(`${stub}.log`)}, JSON.stringify({ args: process.argv.slice(2), body: readFileSync(0, 'utf8') }) + '\\n')\n${gh}\n`)
+  writeFileSync(stub, `import { appendFileSync, readFileSync } from 'node:fs'\nconst log = ${JSON.stringify(`${stub}.log`)}\nappendFileSync(log, JSON.stringify({ args: process.argv.slice(2), body: readFileSync(0, 'utf8') }) + '\\n')\n${gh}\n`)
   const publish = (...args) => runScript(SCRIPT, dir, ['publish', '--title', 'Cart limits', ...args], { SKRYMER_AI_GH: `node ${stub}` })
   const calls = () => (existsSync(`${stub}.log`) ? readFileSync(`${stub}.log`, 'utf8').trim().split('\n').map((line) => JSON.parse(line)) : [])
-  return { dir, file, publish, calls }
+  const run = (...args) => runScript(SCRIPT, dir, args, { SKRYMER_AI_GH: `node ${stub}` })
+  return { dir, file, publish, calls, run, stub }
 }
 
 /** A gh whose `issue view` shows an issue of this [title] and [body], and whose other commands print a link. */
@@ -75,7 +80,7 @@ test('publishing creates one issue, then updates it, and says how many decisions
   assert.deepEqual([first.status, first.stdout], [0, "2 of 2 decisions wait for the user's review: https://github.com/acme/shop/issues/50\n"])
   assert.deepEqual([second.status, second.stdout], [0, "2 of 3 decisions wait for the user's review: https://github.com/acme/shop/issues/50\n"])
   assert.deepEqual([published, stale, publishedAt(file)], ['https://github.com/acme/shop/issues/50', null, 'https://github.com/acme/shop/issues/50'])
-  const [created, edited] = calls()
+  const [created, , edited] = calls()
   assert.deepEqual(created.args, ['issue', 'create', '--title', 'Decisions to review: Cart limits', '--body-file', '-'])
   assert.deepEqual(edited.args.slice(0, 3), ['issue', 'edit', 'https://github.com/acme/shop/issues/50'])
   assert.match(created.body, /^The sign-off took these decisions itself.*None of them is approved until you have looked at it\.[\s\S]*## D-1: May a quantity/)
@@ -236,7 +241,7 @@ test('a published decision can’t be dropped, and one with a mistyped heading i
 
 test('a deleted issue is made again, and keeps what was answered', () => {
   // Given a published and answered decision, whose issue is gone
-  const { file, publish, calls } = project([entry('D-1')], { gh: `if (process.argv[3] === 'edit') { process.stderr.write('not found'); process.exit(1) }\nprocess.stdout.write('https://github.com/acme/shop/issues/50\\n')` })
+  const { file, publish, calls } = project([entry('D-1')], { gh: `if (process.argv[3] === 'view') { process.stderr.write('not found'); process.exit(1) }\nprocess.stdout.write('https://github.com/acme/shop/issues/50\\n')` })
   publish()
   writeFileSync(file, `# Ours\n\n${entry('D-1', { 'Your answer': '"fine"' })}`)
 
@@ -246,7 +251,7 @@ test('a deleted issue is made again, and keeps what was answered', () => {
   // Then a new issue holds it, answer included
   assert.match(failed.stdout, /If \S+ is gone, publish again with --recreate/)
   assert.match(made.stdout, /^0 of 1 decision wait/)
-  assert.deepEqual(calls().map(({ args }) => args[1]), ['create', 'edit', 'create'])
+  assert.deepEqual(calls().map(({ args }) => args[1]), ['create', 'view', 'create'])
 })
 
 test('decisions go to no tracker while the config can’t say which', () => {
@@ -331,7 +336,7 @@ test('a review after the merge finds the feature’s file by its decisions issue
   const { dir, file, publish } = project([entry('D-1')])
   publish()
   git(dir, 'switch', '-q', '-')
-  const env = [{ title: 'Decisions to review: Cart limits', body: '' }]
+  const env = [{ title: 'Decisions to review: Cart limits', body: entry('D-1') }]
 
   // When the file is asked for by link, by number, and by an issue of something else, and an answer is published by it
   const [byLink, byNumber] = [ISSUE, '#50'].map((of) => withIssues(dir, env, 'path', '--of', of).stdout.trim())
@@ -398,4 +403,132 @@ test('on a local tracker the answered decisions are read from this repo’s own 
   assert.match(listed, /^Only one feature has an answered decision/m)
   assert.match(listed, /^No standing answers in docs\/standing-answers\.md\.$/m)
   assert.equal(path, file)
+})
+
+/** A second clone of the project at [dir], whose gh is the same [stub]. */
+function cloneOf(dir, stub) {
+  const clone = join(tempDir('clone-'), 'c')
+  git(dir, 'clone', '-q', dir, clone)
+  return { clone, run: (...args) => runScript(SCRIPT, clone, args, { SKRYMER_AI_GH: `node ${stub}` }) }
+}
+const answer = (file, id, words) => writeFileSync(file, readFileSync(file, 'utf8').replace(new RegExp(`(## ${id}:[\\s\\S]*?\\*\\*Undo:.*\\n)`), `$1- **Your answer:** "${words}"\n`))
+
+test('an answer published from one clone is never lost to another’s older copy', () => {
+  // Given two decisions published, and the first answered from another clone, by a link to a comment
+  const { dir, file, publish, run, stub, calls } = project([entry('D-1'), entry('D-2')])
+  publish()
+  const other = cloneOf(dir, stub)
+  const theirs = other.run('path', '--of', `${ISSUE}#issuecomment-9`).stdout.trim()
+  answer(theirs, 'D-1', 'fine')
+  const first = other.run('publish', '--of', `${ISSUE}#issuecomment-9`)
+
+  // When the first clone answers the second in the file it is given
+  assert.equal(run('path', '--of', `${ISSUE}/`).stdout.trim(), file)
+  answer(file, 'D-2', 'yes')
+  const second = run('publish', '--of', '50')
+
+  // Then both answers are out, and the feature's file has one name in both clones
+  assert.match(first.stdout, /^1 of 2 decisions waits/)
+  assert.match(second.stdout, /^0 of 2 decisions wait/)
+  assert.match(calls().at(-1).body, /"fine"[\s\S]*"yes"/)
+  assert.ok(theirs.endsWith('/.git/skrymer-ai/decisions/12.md'), theirs)
+})
+
+test('a file changed here and published elsewhere since is put aside, with nothing sent', () => {
+  // Given a decision answered from another clone, and a new one logged in this
+  const { dir, file, publish, stub, calls } = project([entry('D-1')])
+  publish()
+  const other = cloneOf(dir, stub)
+  answer(other.run('path', '--of', ISSUE).stdout.trim(), 'D-1', 'fine')
+  other.run('publish', '--of', ISSUE)
+  appendFileSync(file, entry('D-2'))
+  const sent = calls().filter(({ args }) => args[1] === 'edit').length
+
+  // When this one publishes, and again once its own is put back
+  const { status, stdout } = publish()
+  const aside = /own copy is at (\S+\.txt)\./.exec(stdout)?.[1]
+  const between = [calls().filter(({ args }) => args[1] === 'edit').length, readFileSync(file, 'utf8').includes('"fine"'), readFileSync(aside, 'utf8').includes('## D-2')]
+  appendFileSync(file, `\n${entry('D-2')}`)
+  const again = publish()
+
+  // Then it stopped with both copies kept, and then holds both
+  assert.equal(status, 1)
+  assert.deepEqual(between, [sent, true, true])
+  assert.match(again.stdout, /^1 of 2 decisions waits/)
+  assert.match(calls().at(-1).body, /"fine"[\s\S]*## D-2/)
+})
+
+test('answers wait for the sign-off of the feature they are of, whatever branch they are published from', () => {
+  // Given a decision published in a running sign-off of issue 12, and the checkout on a branch of issue 31 whose own runs
+  const { dir, file, publish, run } = project([entry('D-1')])
+  const log = (type) => logEvent(type, { ends: true }, { by: 'test', cwd: dir, session: 's' })
+  log('sign-off-plan')
+  publish()
+  answer(file, 'D-1', 'fine')
+  git(dir, 'switch', '-qc', '31-rounding')
+  const during = run('publish', '--of', ISSUE)
+
+  // When 12's is over and 31's starts
+  git(dir, 'switch', '-q', '12-cart-limits')
+  log('sign-off-done')
+  git(dir, 'switch', '-q', '31-rounding')
+  log('sign-off-plan')
+  const after = run('publish', '--of', ISSUE)
+
+  // Then only the first is refused
+  assert.match(during.stdout, /the sign-off that decided it still runs/)
+  assert.match(after.stdout, /^0 of 1 decision wait/)
+})
+
+test('a link into another repo is no issue of this one', () => {
+  // Given a feature published at issue 50 here, and another repo's issue 50, of the same feature number
+  const { dir, publish } = project([entry('D-1')])
+  publish()
+  const url = 'https://github.com/other/fork/issues/50'
+
+  // When the other's is asked for
+  const { status, stdout } = withIssues(dir, [{ title: 'Decisions to review: Theirs', body: `<!-- feature: 12 -->\n\n${entry('D-1')}`, url }], 'path', '--of', url)
+
+  // Then this one's file isn't given for it, nor written over
+  assert.equal(status, 1)
+  assert.match(stdout, /12\.md holds decisions of the same feature, published at https:\/\/github\.com\/acme/)
+})
+
+test('decisions issues of more than a megabyte are listed', () => {
+  // Given two answered features whose issues are long
+  const dir = gitProject({ 'a.md': 'a\n' })
+  const issues = [1, 2].map((n) => ({ title: `Decisions to review: F${n}`, url: `${ISSUE}${n}`, body: `${entry('D-1', { 'Your answer': '"fine"' })}\n${'x'.repeat(800_000)}` }))
+
+  // When they are listed
+  const { status, stdout } = withIssues(dir, issues, 'answered')
+
+  // Then both are there
+  assert.equal(status, 0, stdout.slice(0, 200))
+  assert.match(stdout, /^F1 [\s\S]*^F2 /m)
+})
+
+test('on a local tracker another clone reviews from the committed file, and standing answers need no origin', () => {
+  // Given a published and committed decisions file with a standing answer on main, in a clone without a remote
+  const { dir, publish } = project([entry('D-1')], { kind: 'local' })
+  writeFiles(dir, { 'docs/standing-answers.md': '- 2026-12-01: "always half up"\n' })
+  publish('--to', 'docs/issues/12-decisions.md')
+  git(dir, 'add', '-A')
+  git(dir, 'commit', '-qm', 'decisions')
+  const { clone, run } = cloneOf(dir, 'none')
+  git(clone, 'switch', '-qC', 'main')
+  git(clone, 'remote', 'remove', 'origin')
+
+  // When it is answered there, and what is answered is listed with this clone's file and without
+  const file = run('path', '--of', './docs/issues/12-decisions.md').stdout.trim()
+  answer(file, 'D-1', 'fine')
+  const published = run('publish', '--of', 'docs/issues/12-decisions.md')
+  const own = run('answered').stdout
+  rmSync(dirname(file), { recursive: true })
+
+  // Then the answer is in the file, and both lists hold it once, with the standing answer
+  assert.match(published.stdout, /^0 of 1 decision wait/)
+  assert.match(readFileSync(join(clone, 'docs/issues/12-decisions.md'), 'utf8'), /"fine"/)
+  assert.equal(own.match(/Your answer/g).length, 1)
+  assert.match(own, /^Standing answers:\n {2}"always half up"$/m)
+  assert.equal(run('answered').stdout, own)
 })

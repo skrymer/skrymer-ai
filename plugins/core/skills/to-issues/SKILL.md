@@ -50,7 +50,7 @@ Ask the user:
 - Are the dependency relationships correct?
 - Should any slices be merged or split further?
 - Are the correct slices marked as HITL and AFK?
-- Are the proposed states right?
+- Are the proposed states and choices right?
 
 Iterate until the user approves the breakdown.
 
@@ -80,6 +80,8 @@ Avoid specific file paths or code snippets — they go stale fast. Exception: if
 - [ ] Criterion 3
 
 **States:** <the states the criteria settle, and any that can't occur with the reason, or "none, no screen, endpoint or job changes.">
+
+**Choices:** <what the user settled that the criteria don't show: an existing test that changes, what is left out, the rule that settled one before. Leave the line out with none>
 
 ## Blocked by
 

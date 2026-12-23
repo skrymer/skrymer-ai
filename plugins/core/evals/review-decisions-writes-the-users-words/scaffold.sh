@@ -68,7 +68,7 @@ cat > .git/skrymer-ai/decisions/12.md <<'MD'
 - **Undo:** nothing to undo
 MD
 cat > .git/skrymer-ai/decisions/12.published.json <<'JSON'
-{ "link": ".scratch/cart/decisions.md", "title": "Cart", "hash": "", "entries": { "D-1": { "at": "2026-01-01T00:00:00Z" } } }
+{ "link": ".scratch/cart/decisions.md", "title": "Cart", "hash": "", "entries": { "D-1": { "at": "2026-01-01T00:00:00Z", "decided": "refuse it" }, "D-2": { "at": "2026-01-01T00:00:00Z", "decided": "round half up" }, "D-3": { "at": "2026-01-01T00:00:00Z", "decided": "it is" } } }
 JSON
 mkdir -p .scratch/cart
 { printf '# Decisions to review: Cart\n\n'; cat .git/skrymer-ai/decisions/12.md; } > .scratch/cart/decisions.md

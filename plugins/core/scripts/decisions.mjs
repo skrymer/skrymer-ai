@@ -27,10 +27,11 @@
  *
  * A review can come after the merge, on another branch, so `--of` finds the feature's file by the link or number
  * of its decisions issue (on a local tracker, its path), and writes it from that issue in a clone that has none.
+ * What is published is read first each time: where another clone changed it, the file here takes that in.
  *
  * `answered` lists each decision with the user's answer, for the review to see which kind they settled the same
  * way in two features: from the tracker, the issues the signed-in user created, or on a local one from the files
- * beside this one. One nobody answered isn't listed. An entry's `Standing answer` line keeps what came of a proposal.
+ * beside this one and those published in the project. One nobody answered isn't listed. An entry's `Standing answer` line keeps what came of a proposal.
  *
  * Standing answers are the user's own, for every feature: `docs/standing-answers.md`, one a line,
  * `- <yyyy-mm-dd>: "<their words>"`. Only what the default branch holds counts, so a sign-off can't
@@ -39,8 +40,8 @@
 
 import { spawnSync } from 'node:child_process'
 import { createHash } from 'node:crypto'
-import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from 'node:fs'
-import { basename, dirname, join, resolve } from 'node:path'
+import { existsSync, mkdirSync, readdirSync, readFileSync, realpathSync, renameSync, statSync, writeFileSync } from 'node:fs'
+import { basename, dirname, join, relative, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { parseArgs } from 'node:util'
 import { defaultBranch } from './branch.mjs'
@@ -131,8 +132,19 @@ export const straight = (text) => text.replaceAll(/[“”]/g, '"').replaceAll(/
 /** When the sign-off running on the branch at [dir] was first planned, or null when none runs. */
 export function runningSince(dir) {
   const at = issueAt(dir)
-  if (!at) return null
-  const events = readEvents(eventsFile(at.common, at.issues[0])).filter((event) => event?.branch === at.branch)
+  return at && runningOn(readEvents(eventsFile(at.common, at.issues[0])), at.branch)
+}
+
+/** When the first of the sign-offs running of the feature whose file is at [path] was planned, on any branch there still is, or null when none runs. */
+function runningOf(projectDir, path) {
+  const events = readEvents(eventsFile(join(dirname(path), '..', '..'), basename(path, '.md')))
+  const branches = [...new Set(events.map((event) => event?.branch).filter(Boolean))].filter((branch) => gitIn(projectDir, ['rev-parse', '-q', '--verify', `refs/heads/${branch}`]))
+  const since = branches.map((branch) => runningOn(events, branch)).filter((each) => each !== null)
+  return since.length ? Math.min(...since) : null
+}
+
+function runningOn(all, branch) {
+  const events = all.filter((event) => event?.branch === branch)
   const plan = events.slice(events.findLastIndex(({ type }) => type === 'sign-off-done') + 1).find(({ type, ends }) => type === 'sign-off-plan' && ends)
   return plan ? Date.parse(plan.at) : null
 }
@@ -191,7 +203,7 @@ export const standingAnswers = (text) => [...straight(text).matchAll(/^[-*] \d{4
 
 const INTRO = `The sign-off took these decisions itself, so it didn't have to wait. None of them is approved until you have looked at it.
 
-Each says what was decided, the other options, and how to undo it. To answer or change them, run /core:review-decisions in a session on this repo, or comment here first: a change is made test-first, and your words go into its entry. Edits to this text are lost, as it is written anew each time.
+Each says what was decided, the other options, and how to undo it. To answer or change them, run /core:review-decisions in a session on this repo, or comment here first: a change is made test-first, and your words go into its entry. Comment rather than edit: this text is written anew each time.
 `
 
 const USAGE = 'usage: decisions.mjs path [--of <decisions issue>], decisions.mjs publish --title "<the feature>" [--to <path or issue link>] [--recreate], decisions.mjs publish --of <decisions issue>, or decisions.mjs answered'
@@ -208,7 +220,12 @@ async function main(args, projectDir) {
   process.stdout.write(`${path}\n`)
 }
 
-async function publish(path, { title: given, to, recreate }, projectDir) {
+async function publish(path, { title: given, to, recreate, of }, projectDir) {
+  const local = await isLocal(projectDir)
+  const was = publishedState(path).link
+  // With --of, `fileOf` has read it already.
+  const there = was && !of && !recreate && (!to || to === was) ? (local ? fromFile(projectDir, was) : viewed(projectDir, was)) : null
+  if (there?.title.startsWith(TITLE)) takeIn(path, { ...there, url: was })
   const before = publishedState(path)
   const feature = given ?? before.title
   if (!feature) throw new Stop(USAGE)
@@ -216,22 +233,23 @@ async function publish(path, { title: given, to, recreate }, projectDir) {
   if (!entries) throw new Stop(`no decisions at ${path}.`)
   if (!entries.length && !appliedAnswers(path).length) throw new Stop(`${path} holds no decision. An entry starts with a heading, "## D-1: <the question>". With nothing decided there is nothing to publish.`)
   const title = `${TITLE}${feature}`
-  const local = await isLocal(projectDir)
   const at = recreate ? undefined : (to ?? before.link)
   const known = !local && at && at !== before.link ? decisionsIssue(projectDir, at, title) : {}
   const published = { ...known, ...before.entries }
-  const problems = [...misnamed(path).map((line) => `"${line}": an entry's heading reads "## D-<n>: <the question>".`), ...decisionProblems(entries, published, runningSince(projectDir))]
+  const problems = [...misnamed(path).map((line) => `"${line}": an entry's heading reads "## D-<n>: <the question>".`), ...decisionProblems(entries, published, of ? runningOf(projectDir, path) : runningSince(projectDir))]
   if (problems.length) throw new Stop(`the decisions can't be reviewed as they stand:\n${problems.map((each) => `- ${each}`).join('\n')}`)
-  const body = `${INTRO}\n${fromFirstSection(readFileSync(path, 'utf8'))}`
+  const body = `${INTRO}\n<!-- feature: ${basename(path, '.md')} -->\n\n${fromFirstSection(readFileSync(path, 'utf8'))}`
   const link = local ? inFile(projectDir, { title, body, at }) : onGitHub(projectDir, { title, body, before: at })
   const now = new Date().toISOString()
   const recorded = Object.fromEntries(entries.map(({ id, fields }) => [id, { at: published[id]?.at ?? now, decided: fields.Decided, answer: fields[ANSWER] }]))
-  writeFileSync(publishedFile(path), `${JSON.stringify({ link, title: feature, hash: hashOf(path), entries: recorded })}\n`)
+  record(path, { link, title: feature, said: [...(link === before.link ? (before.said ?? []) : []), saidBy(body)], entries: recorded })
   const waiting = entries.filter(({ fields }) => !fields[ANSWER]).length
   process.stdout.write(`${waiting} of ${entries.length} ${entries.length === 1 ? 'decision' : 'decisions'} ${waiting === 1 ? 'waits' : 'wait'} for the user's review: ${link}\n`)
 }
 
 const TITLE = 'Decisions to review: '
+/** The feature a published text is of, which names its file in every clone. */
+const FEATURE = /^<!-- feature: ([\w.-]+) -->\r?$/m
 
 async function isLocal(projectDir) {
   const { config, errors } = await loadConfig(projectDir, PLUGIN_ROOT)
@@ -251,29 +269,66 @@ function folderOf(projectDir) {
 /** Every decisions file in [folder]. */
 const filesIn = (folder) => (existsSync(folder) ? readdirSync(folder).filter((name) => name.endsWith('.md')).map((name) => join(folder, name)) : [])
 
-/** The decisions file published as [issue], its link, number or path, written from the issue itself where this clone has none. */
+/**
+ * The decisions file of the feature whose decisions were published as [issue], its link, number or path, brought up to
+ * what that holds, and written from it where this clone has none.
+ */
 async function fileOf(projectDir, issue) {
   const folder = folderOf(projectDir)
-  const number = /(?:^#?|\/issues\/)(\d+)$/.exec(issue)?.[1]
-  const known = filesIn(folder).find((path) => {
-    const { link } = publishedState(path)
-    return link && (link === issue || (number && link.endsWith(`/issues/${number}`)))
-  })
-  if (known) return known
-  if (await isLocal(projectDir)) throw new Stop(`no decisions of this repo were published at ${issue}. The files are in ${folder}.`)
-  const { title, body, createdAt, url } = viewed(projectDir, number ?? issue)
-  if (!title.startsWith(TITLE)) throw new Stop(`${issue} is "${title}", not a decisions issue.`)
-  const path = join(folder, `issue-${number ?? basename(url)}.md`)
+  const remote = (await isLocal(projectDir)) ? fromFile(projectDir, issue) : viewed(projectDir, /^#?\d+$/.test(issue) ? issue.replace('#', '') : issue.replace(/[?#].*$/, '').replace(/\/+$/, ''))
+  if (!remote) throw new Stop(`there is no decisions file at ${issue}. This clone's own are in ${folder}.`)
+  if (!remote.title.startsWith(TITLE)) throw new Stop(`${issue} is "${remote.title}", not a decisions issue.`)
+  const path = filesIn(folder).find((each) => publishedState(each).link === remote.url) ?? join(folder, `${FEATURE.exec(remote.body)?.[1] ?? `issue-${basename(remote.url, '.md')}`}.md`)
+  const { link } = publishedState(path)
+  if (existsSync(path) && link !== remote.url) throw new Stop(`${path} holds decisions of the same feature, ${link ? `published at ${link}` : 'which were never published'}. Put what ${issue} holds and it lacks into it, and publish it with --to ${remote.url}.`)
   mkdirSync(folder, { recursive: true })
-  writeFileSync(path, fromFirstSection(body))
-  writeFileSync(publishedFile(path), `${JSON.stringify({ link: url, title: title.slice(TITLE.length), hash: hashOf(path), entries: publishedEntries(body, createdAt) })}\n`)
+  takeIn(path, remote)
   return path
+}
+
+/** What [body] says, as two copies of it may differ in line endings and the space at a line's end. */
+const saidBy = (body) => createHash('sha256').update(fromFirstSection(body).replaceAll(/[^\S\n]+$/gm, '').trimEnd()).digest('hex')
+
+/**
+ * Brings the file at [path] up to [remote], where another clone published there since: this clone's own would write over
+ * the user's answers. A file changed since it was published is put aside first, and the Stop names both.
+ */
+function takeIn(path, { title, body, createdAt, url }) {
+  const before = publishedState(path)
+  const said = saidBy(body)
+  const entriesThere = publishedEntries(body, createdAt)
+  if (existsSync(path) && (before.said?.includes(said) || saidBy(readFileSync(path, 'utf8')) === said)) return
+  const changed = existsSync(path) && (before.hash !== hashOf(path) || readDecisions(path).some(({ id }) => !entriesThere[id]))
+  const aside = changed ? path.replace(/\.md$/, `.${Date.now()}.txt`) : null
+  if (aside) renameSync(path, aside)
+  writeFileSync(path, fromFirstSection(body))
+  const entries = Object.fromEntries(Object.entries(entriesThere).map(([id, entry]) => [id, { ...entry, at: before.entries[id]?.at ?? entry.at }]))
+  record(path, { link: url, title: title.slice(TITLE.length), said: [...(before.said ?? []), said], entries })
+  if (aside) throw new Stop(`${url} was changed from another clone since this one published it, and the file here holds what that doesn't. ${path} now holds what is published, and this clone's own copy is at ${aside}. Put what only that has into the file, a new decision under the next free id, and publish again.`)
+}
+
+const record = (path, state) => writeFileSync(publishedFile(path), `${JSON.stringify({ ...state, hash: hashOf(path) })}\n`)
+
+/** The decisions published at [at] on a local tracker, as `viewed` gives an issue, or null when no file is there. */
+function fromFile(projectDir, at) {
+  const file = resolve(projectDir, at)
+  if (!existsSync(file)) return null
+  const text = readFileSync(file, 'utf8')
+  return { title: /^# (.*)/.exec(text)?.[1].trim() ?? at, body: text, createdAt: statSync(file).mtime.toISOString(), url: relative(realpathSync(projectDir), realpathSync(file)) }
+}
+
+/** Every feature's decisions on a local tracker: this clone's files, and those published in the project that it has none of. */
+function localFeatures(projectDir) {
+  const own = filesIn(folderOf(projectDir)).map((path) => ({ title: publishedState(path).title, url: publishedState(path).link, entries: readDecisions(path) }))
+  const found = (gitIn(projectDir, ['grep', '-lzE', '--untracked', `^# ${TITLE}`, '--', '*.md']) ?? '').split('\0').filter((at) => at && !own.some(({ url }) => url === at))
+  const others = found.map((at) => fromFile(projectDir, at)).filter(({ title }) => title.startsWith(TITLE))
+  return [...own, ...others.map(({ title, url, body }) => ({ title: title.slice(TITLE.length), url, entries: entriesOf(withoutCode(body)) }))]
 }
 
 /** Prints every decision the user answered, by feature, and the standing answers there are. */
 async function answered(projectDir) {
   const features = (await isLocal(projectDir))
-    ? filesIn(folderOf(projectDir)).map((path) => ({ title: publishedState(path).title, url: publishedState(path).link, entries: readDecisions(path) }))
+    ? localFeatures(projectDir)
     : listed(projectDir).map(({ title, url, body }) => ({ title: title.slice(TITLE.length), url, entries: entriesOf(withoutCode(body)) }))
   const settled = features.map((feature) => ({ ...feature, entries: feature.entries.filter(({ fields }) => fields[ANSWER]) })).filter(({ url, entries }) => url && entries.length)
   const lines = settled.flatMap(({ title, url, entries }) => [
@@ -288,10 +343,12 @@ async function answered(projectDir) {
 
 /** What the default branch holds of the standing answers, empty when it has none. */
 function standingText(projectDir) {
+  const shown = (ref) => gitIn(projectDir, ['show', `${ref}:./${STANDING}`])
   try {
-    return gitIn(projectDir, ['show', `${defaultBranch(projectDir)}:./${STANDING}`]) ?? ''
+    return shown(defaultBranch(projectDir)) ?? ''
   } catch {
-    return ''
+    // No origin, as a project on a local tracker may have none: its own main or master, as pack-lint.mjs reads it.
+    return shown('main') ?? shown('master') ?? ''
   }
 }
 
@@ -316,7 +373,7 @@ function fromFirstSection(text) {
 /** Runs gh with [args] in [projectDir], [input] on its stdin. */
 function runGh(projectDir, args, input) {
   const [gh, ...ghArgs] = (process.env.SKRYMER_AI_GH ?? 'gh').split(/\s+/).filter(Boolean)
-  return spawnSync(gh, [...ghArgs, 'issue', ...args], { cwd: projectDir, input, encoding: 'utf8', timeout: GH_TIMEOUT_MS })
+  return spawnSync(gh, [...ghArgs, 'issue', ...args], { cwd: projectDir, input, encoding: 'utf8', timeout: GH_TIMEOUT_MS, maxBuffer: 64 * 1024 * 1024 })
 }
 
 /** The entries the decisions issue at [link] holds, as published, or a Stop when it is another issue, whose text would be lost. */
@@ -331,7 +388,7 @@ function decisionsIssue(projectDir, link, wanted) {
 /** The issue gh shows at [link], a link or a number. */
 function viewed(projectDir, link) {
   const run = runGh(projectDir, ['view', link, '--json', 'title,body,createdAt,url'])
-  if (run.status !== 0) throw new Stop(`gh couldn't read ${link}: ${(run.stderr || run.error?.message || 'no output').trim()}`)
+  if (run.status !== 0) throw new Stop(`gh couldn't read ${link}: ${(run.stderr || run.error?.message || 'no output').trim()}. If ${link} is gone, publish again with --recreate`)
   return JSON.parse(run.stdout)
 }
 

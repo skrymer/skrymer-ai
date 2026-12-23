@@ -68,6 +68,8 @@ Be specific about edge cases and error conditions.
 
 **States:** <the states the criteria settle, and any that can't occur with the reason, or "none, no screen, endpoint or job changes.">
 
+**Choices:** <what the user settled that the criteria don't show: an existing test that changes, what is left out, the rule that settled one before. Leave the line out with none>
+
 **Out of scope:**
 - Thing that should NOT be changed or addressed in this issue
 - Adjacent feature that might seem related but is separate
