@@ -257,7 +257,7 @@ it("adds a note, after which the list shows it", async () => {
   )
   renderWithProviders(<Notes />)
   // When the user adds a note
-  await userEvent.click(await screen.findByRole("button", { name: "Add a note" }))
+  await userEvent.setup().click(await screen.findByRole("button", { name: "Add a note" }))
   // Then the list, refetched by the generated key, shows it
   expect(await screen.findByRole("listitem")).toHaveTextContent("Hello")
 })
@@ -270,7 +270,7 @@ it("shows an error when the API refuses a new note", async () => {
   )
   renderWithProviders(<Notes />)
   // When the user adds a note
-  await userEvent.click(await screen.findByRole("button", { name: "Add a note" }))
+  await userEvent.setup().click(await screen.findByRole("button", { name: "Add a note" }))
   // Then the mutation's error is shown
   expect(await screen.findByRole("alert")).toHaveTextContent("The note wasn't saved.")
 })

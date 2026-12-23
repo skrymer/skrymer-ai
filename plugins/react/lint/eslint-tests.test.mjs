@@ -1,7 +1,7 @@
 import { before, test } from 'node:test'
 import assert from 'node:assert/strict'
 import { execFileSync, spawnSync } from 'node:child_process'
-import { mkdirSync, symlinkSync, writeFileSync } from 'node:fs'
+import { mkdirSync, readFileSync, readdirSync, symlinkSync, writeFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 import { tempDir } from '../../core/scripts/temp-dir.mjs'
@@ -315,21 +315,25 @@ test('a fixture keyed by workerIndex is refused, and one keyed by parallelIndex 
   assert.deepEqual(lines, { 'e2e/support/owner.js': [1, 2, 4] })
 })
 
+/** What parses the TypeScript starters. */
+const TYPESCRIPT = ['typescript-eslint@8.77.0', 'typescript@6.0.3']
+
 /** Where npx keeps the plugins the preset takes rules from, installed on first use. */
 const linterModules = () => {
-  const path = execFileSync('npx', ['-y', ...[ESLINT, ...TEST_LINTERS].flatMap((name) => ['-p', name]), 'node', '-p', 'process.env.PATH'], { encoding: 'utf8' })
+  const path = execFileSync('npx', ['-y', ...[ESLINT, ...TEST_LINTERS, ...TYPESCRIPT].flatMap((name) => ['-p', name]), 'node', '-p', 'process.env.PATH'], { encoding: 'utf8' })
   return dirname(path.split(':').find((folder) => /_npx\/[^/]+\/node_modules\/\.bin$/.test(folder)))
 }
 
-/** Each line of [files] that a rule of the plugins refuses, as `rule:line` by file, with the plugins passed in. */
-function refusedByPlugins(files) {
+/** Each line of [files] that a rule of the plugins refuses, as `rule:line` by file, with the plugins passed in; with [own], a rule of the preset's too. */
+function refusedByPlugins(files, { own = false } = {}) {
   const dir = tempDir('eslint-test-plugins-')
   symlinkSync(linterModules(), join(dir, 'node_modules'))
   const config = `import testingLibrary from 'eslint-plugin-testing-library'
 import vitest from '@vitest/eslint-plugin'
 import playwright from 'eslint-plugin-playwright'
+import { parser } from 'typescript-eslint'
 import { testRules } from ${JSON.stringify(pathToFileURL(PRESET).href)}
-export default [{ files: ['**/*.jsx'], languageOptions: { parserOptions: { ecmaFeatures: { jsx: true } } } }, ...testRules({ testingLibrary, vitest, playwright })]
+export default [{ files: ['**/*.jsx'], languageOptions: { parserOptions: { ecmaFeatures: { jsx: true } } } }, { files: ['**/*.{ts,tsx}'], languageOptions: { parser } }, ...testRules({ testingLibrary, vitest, playwright })]
 `
   for (const [path, lines] of Object.entries({ 'eslint.config.mjs': [config], ...files })) {
     mkdirSync(dirname(join(dir, path)), { recursive: true })
@@ -339,7 +343,7 @@ export default [{ files: ['**/*.jsx'], languageOptions: { parserOptions: { ecmaF
   assert.ok(stdout, stderr)
   const results = JSON.parse(stdout).filter(({ filePath }) => !filePath.endsWith('eslint.config.mjs'))
   for (const { messages } of results) assert.deepEqual(messages.filter(({ fatal }) => fatal), [])
-  return Object.fromEntries(results.map(({ filePath, messages }) => [filePath.slice(dir.length + 1), messages.filter(({ ruleId }) => !ruleId.startsWith('skrymer-ai-tests/')).map(({ ruleId, line }) => `${ruleId}:${line}`)]))
+  return Object.fromEntries(results.map(({ filePath, messages }) => [filePath.slice(dir.length + 1), messages.filter(({ ruleId }) => own || !ruleId.startsWith('skrymer-ai-tests/')).map(({ ruleId, line }) => `${ruleId}:${line}`)]))
 }
 
 test('fireEvent for what a user does is refused, and passes on a frozen clock, for a slider and for what user-event cannot do', () => {
@@ -371,6 +375,55 @@ test('fireEvent for what a user does is refused, and passes on a frozen clock, f
   assert.deepEqual(lines, { 'src/Save.test.jsx': [2, 3, 12], 'src/Toast.test.jsx': [], 'src/Menu.test.jsx': [1] })
 })
 
+test('fireEvent passes where the clock may be frozen, and to set a colour', () => {
+  // Given fake timers whose options can't be read, a helper declared above the line that fakes the clock, and a colour input
+  const files = {
+    'src/Save.test.jsx': [
+      "import { opts } from './opts'",
+      "it('closes', () => {",
+      '  vi.useFakeTimers(opts)',
+      '  fireEvent.click(close)',
+      '})',
+      "it('closes late', () => {",
+      '  const press = () => fireEvent.click(close)',
+      '  vi.useFakeTimers()',
+      '  press()',
+      '})',
+      "it('paints', () => {",
+      "  fireEvent.input(screen.getByLabelText('Colour'), { target: { value: '#ff0000' } })",
+      '})',
+    ],
+    'src/Clock.test.jsx': ["it('ticks', () => {", '  vi.useFakeTimers({ shouldAdvanceTime: true })', '  fireEvent.click(start)', '})'],
+  }
+
+  // When they are linted
+  const lines = refused('user-event-first', files)
+
+  // Then only the click on a clock known to run is refused
+  assert.deepEqual(lines, { 'src/Save.test.jsx': [], 'src/Clock.test.jsx': [3] })
+})
+
+test('a sleep in a page object, a fixture or an imported helper is refused under e2e/, and a poll or a slow answer there is not', () => {
+  // Given support files sleeping in a method and a fixture, a helper polling, a route answering late, and a spec on an imported sleep
+  const files = {
+    'e2e/support/page.js': [
+      'export class Orders {',
+      '  async open() { await new Promise((r) => setTimeout(r, 500)) }',
+      '}',
+      'export const test = base.extend({ orders: async ({}, use) => { await new Promise((r) => setTimeout(r, 500)); await use(1) } })',
+      'export async function ready() { while (!(await up())) { await new Promise((r) => setTimeout(r, 100)) } }',
+      "export const slow = (page) => page.route('**/ads', async (route) => { await new Promise((r) => setTimeout(r, 100)); await route.abort() })",
+    ],
+    'e2e/orders.spec.js': ["import { sleep } from './support/sleep'", "test('opens', async () => {", '  await sleep(500)', '  await sleep(0)', '})'],
+  }
+
+  // When they are linted
+  const lines = refused('no-sleep', files)
+
+  // Then each fixed wait is refused, and the poll and the late answer are not
+  assert.deepEqual(lines, { 'e2e/support/page.js': [2, 4], 'e2e/orders.spec.js': [3] })
+})
+
 test('a sleep in a test, a hook or a step is refused, however it is written, in Vitest and Playwright alike', () => {
   // Given tests sleeping by a promise, a helper of the file and node's timers
   const files = {
@@ -397,10 +450,29 @@ test('a sleep in a test, a hook or a step is refused, however it is written, in 
   assert.deepEqual(lines, { 'src/sync.test.js': [5, 6, 7, 8, 9, 11], 'e2e/sync.spec.js': [2] })
 })
 
+test('the wizard\'s own starter tests pass the preset with every plugin', () => {
+  // Given every starter test and spec the wizard writes, for a frontend alone, beside a backend and with its stack
+  const create = join(dirname(PRESET), '..', 'create')
+  const files = Object.fromEntries(
+    readdirSync(create, { recursive: true })
+      .filter((path) => /(?:\.(?:test|spec)\.tsx?|(?:^|\/)e2e\/.*\.ts)$/.test(path))
+      .map((path) => [path, [readFileSync(join(create, path), 'utf8')]]),
+  )
+
+  // When they are linted
+  const found = refusedByPlugins(files, { own: true })
+
+  // Then there are some, and none is refused
+  assert.ok(Object.keys(found).some((path) => path.includes('greeting')), Object.keys(found).join(' '))
+  assert.deepEqual(Object.values(found).flat(), [])
+})
+
 test('a slow answer, a race against a timeout, a flush and a wait for something pass as no sleep', () => {
   // Given a handler and a mock answering late, a timeout racing the work, a zero-length flush, and a wait on an event
   const files = {
     'src/sync.test.js': [
+      "import { setTimeout as pause } from 'node:timers/promises'",
+      'const rest = (ms) => new Promise((r) => setTimeout(r, ms))',
       "it('shows it is loading', async () => {",
       "  server.use(http.get('/api/orders', async () => { await new Promise((r) => setTimeout(r, 50)); return HttpResponse.json([]) }))",
       '  const load = vi.fn(async () => { await new Promise((r) => setTimeout(r, 50)) })',
@@ -408,6 +480,9 @@ test('a slow answer, a race against a timeout, a flush and a wait for something 
       '  await new Promise((r) => setTimeout(r, 0))',
       "  await new Promise((r) => { worker.on('ready', r); setTimeout(r, 1000) })",
       '  await load()',
+      '  await pause(0)',
+      '  await rest(0)',
+      '  await pause()',
       '})',
     ],
   }
@@ -445,6 +520,8 @@ test('with the plugins passed in, a component test that queries, waits or assert
       "it.only('saves', () => { expect(1).toBe(1) })",
       "it.skip('later', () => { expect(1).toBe(1) })",
       "it('waits twice', async () => { await waitFor(() => { expect(save).toBeDisabled(); expect(save).toBeVisible() }) })",
+      "it('is enabled', () => { expect(save).not.toHaveClass('btn--disabled') })",
+      "it('looks new', () => { expect(save).not.toMatchSnapshot() })",
     ],
   }
 
@@ -452,7 +529,7 @@ test('with the plugins passed in, a component test that queries, waits or assert
   const { 'src/Save.test.jsx': found } = refusedByPlugins(files)
 
   // Then each line is refused by the rule that holds it
-  for (const expected of ['testing-library/no-test-id-queries:6', 'testing-library/no-container:7', 'testing-library/no-node-access:8', 'testing-library/prefer-user-event-setup:9', 'testing-library/await-async-queries:10', 'testing-library/no-unnecessary-act:11', 'skrymer-ai-wait-for/no-side-effects:12', 'testing-library/prefer-presence-queries:13', 'vitest/no-restricted-matchers:14', 'vitest/no-restricted-matchers:15', 'vitest/no-conditional-expect:16', 'vitest/valid-expect:17', 'vitest/expect-expect:19', 'vitest/no-focused-tests:20', 'vitest/no-identical-title:20', 'vitest/no-disabled-tests:21', 'skrymer-ai-wait-for/one-assertion:22']) assert.ok(found.includes(expected), `${expected} in ${found.join(' ')}`)
+  for (const expected of ['testing-library/no-test-id-queries:6', 'testing-library/no-container:7', 'testing-library/no-node-access:8', 'testing-library/prefer-user-event-setup:9', 'testing-library/await-async-queries:10', 'testing-library/no-unnecessary-act:11', 'skrymer-ai-wait-for/no-side-effects:12', 'testing-library/prefer-presence-queries:13', 'vitest/no-restricted-matchers:14', 'vitest/no-restricted-matchers:15', 'vitest/no-conditional-expect:16', 'vitest/valid-expect:17', 'vitest/expect-expect:19', 'vitest/no-focused-tests:20', 'vitest/no-identical-title:20', 'vitest/no-disabled-tests:21', 'skrymer-ai-wait-for/one-assertion:22', 'vitest/no-restricted-matchers:23', 'vitest/no-restricted-matchers:24']) assert.ok(found.includes(expected), `${expected} in ${found.join(' ')}`)
 })
 
 test('with the plugins passed in, tests written as the skills say pass, as does what only resembles a query', () => {
@@ -481,6 +558,7 @@ test('with the plugins passed in, tests written as the skills say pass, as does 
       "  expect(screen.queryByText('Saved')).not.toBeInTheDocument()",
       '})',
       "it('asserts through a helper', () => { render(<Save />); expectSaved() })",
+      'describe(Save, () => { for (const name of names) it(name, () => { expect(name).toBeTruthy() }) })',
     ],
     'src/repository.test.js': ["it('finds a customer', () => {", "  const customer = customers.findByEmail('ada@example.com')", "  expect(customer.name).toBe('Ada')", '})'],
     'e2e/save.spec.js': [

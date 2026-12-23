@@ -174,12 +174,12 @@ const ON_A_MOCK = /\.(?:toHaveBeen\w*Called\w*|toHaveReturned\w*|toHave(?:Last|N
  * What [node], a `vi.useFakeTimers` call, is known to freeze: `fake`, every wait; `interval`, only a
  * wait on what changes no DOM; or `real`, none. Waits run on when the clock advances by itself, or
  * when `setTimeout` stays real: they look again on each change of the DOM as well as on a
- * `setInterval`, and give up on a `setTimeout`. Options that can't be read here count as freezing none.
+ * `setInterval`, and give up on a `setTimeout`. Options that can't be read here give `unknown`.
  */
 function frozenBy(context, node) {
   if (!node.arguments.length) return 'fake'
   const options = resolve(context, node.arguments[0])
-  if (options.type !== 'ObjectExpression' || options.properties.some(({ type }) => type !== 'Property')) return 'real'
+  if (options.type !== 'ObjectExpression' || options.properties.some(({ type }) => type !== 'Property')) return 'unknown'
   const option = (name) => options.properties.find((property) => property.key.name === name)?.value
   /** The names a list option holds, null when it isn't given, undefined when it can't be read. */
   const names = (name) => {
@@ -189,7 +189,7 @@ function frozenBy(context, node) {
     return list.type === 'ArrayExpression' && list.elements.every((element) => typeof element?.value === 'string') ? list.elements.map(({ value }) => value) : undefined
   }
   const [faked, kept] = [names('toFake'), names('toNotFake')]
-  if (faked === undefined || kept === undefined) return 'real'
+  if (faked === undefined || kept === undefined) return 'unknown'
   const advances = option('shouldAdvanceTime')
   if (advances && advances.value !== false) return 'real'
   const isFaked = (timer) => (faked === null || faked.includes(timer)) && !kept?.includes(timer)
@@ -237,7 +237,12 @@ function clocksIn(context) {
         ...clocks.filter((clock) => clock.home?.fn === fn && clock.node.range[0] < node.range[0]),
       ].at(-1)?.type
     },
-    fakes: () => clocks.some(({ type }) => type === 'fake'),
+    /** Whether [node] may run on a frozen clock. A helper runs where it is called, so any fake clock in the file counts for one. */
+    mayFreeze(node) {
+      const above = [...ancestors(node)].find(isFunction)
+      const inHelper = !this.home(node) || (above !== this.home(node).fn && !callTaking(above))
+      return inHelper ? clocks.some(({ type }) => type !== 'real') : ['fake', 'unknown'].includes(this.at(node))
+    },
   }
 }
 
@@ -286,7 +291,7 @@ const userEventFirst = {
     schema: [],
     messages: {
       fire:
-        "Drive this with user-event, not fireEvent.{{name}}: one dispatched event skips the focus, the key presses and the checks a browser makes, so a disabled or covered control still reacts. const user = userEvent.setup(), then await user.click(…). fireEvent is for a test on fake timers, where user-event hangs, and for a slider, which user-event can't move (react:component-testing).",
+        "Drive this with user-event, not fireEvent.{{name}}: one dispatched event skips the focus, the key presses and the checks a browser makes, so a disabled or covered control still reacts. const user = userEvent.setup(), then await user.click(…). fireEvent is for a test on fake timers, where user-event hangs, and for a slider, found by getByRole('slider'), or a colour input, which user-event can't set (react:component-testing).",
     },
   },
   create(context) {
@@ -297,14 +302,12 @@ const userEventFirst = {
         clocks.note(node)
         const { callee } = node
         if (callee.type !== 'MemberExpression' || callee.object.name !== 'fireEvent' || !USER_EVENTS.test(calledName(node) ?? '')) return
-        const target = node.arguments[0] && context.sourceCode.getText(resolve(context, node.arguments[0]))
-        if (!/slider/i.test(target ?? '')) fired.push(node)
+        const [target, init] = node.arguments.map((argument) => context.sourceCode.getText(resolve(context, argument)))
+        if (!/slider/i.test(target ?? '') && !/["']#[0-9a-f]{6}["']/i.test(init ?? '')) fired.push(node)
       },
       'Program:exit'() {
         for (const node of fired) {
-          // A helper outside any test may be called on a fake clock, where the file has one.
-          const frozen = clocks.home(node) ? clocks.at(node) === 'fake' : clocks.fakes()
-          if (!frozen) context.report({ node, messageId: 'fire', data: { name: calledName(node) } })
+          if (!clocks.mayFreeze(node)) context.report({ node, messageId: 'fire', data: { name: calledName(node) } })
         }
       },
     }
@@ -314,10 +317,13 @@ const userEventFirst = {
 /** What runs a callback as part of the test around it. */
 const RUNS_WITHIN = new Set(['act', 'step', 'waitFor'])
 
+const LOOPS = /^(?:While|DoWhile|For|ForIn|ForOf)Statement$/
+
 const noSleep = {
   meta: {
     type: 'problem',
-    schema: [],
+    // helpers: true judges every function of the file, for support code a test calls.
+    schema: [{ type: 'object', properties: { helpers: { type: 'boolean' } }, additionalProperties: false }],
     messages: {
       sleep:
         "Don't sleep in a test: too short a wait flakes on a slow machine, and too long a one slows every run. Wait for what the user sees (findBy* or waitFor; in Playwright a web-first assertion), or fake the clock and advance it (core:tdd).",
@@ -332,25 +338,37 @@ const noSleep = {
       const fn = definition && (definition.type === 'FunctionName' ? definition.node : definition.type === 'Variable' ? definition.node.init : null)
       return isFunction(fn) ? fn : null
     }
-    /** Whether [node] is a promise that a timer alone settles, after more than no time. */
-    const isSleep = (node, deep = true) => {
-      if (node?.type === 'AwaitExpression') return isSleep(node.argument, deep)
+    /** Whether [delay] is some time: not left out, nor a written 0. */
+    const waits = (delay) => delay !== undefined && delay.value !== 0
+    /** Whether [node] is a promise that a timer alone settles, after more than no time. In a helper called with [args], its own parameters stand for them. */
+    const isSleep = (node, { params, args } = {}) => {
+      if (node?.type === 'AwaitExpression') return isSleep(node.argument, { params, args })
       if (node?.type === 'NewExpression') {
         const timer = node.callee.name === 'Promise' && isFunction(node.arguments[0]) && only(node.arguments[0])
-        return timer?.type === 'CallExpression' && calledName(timer) === 'setTimeout' && timer.arguments.length > 1 && timer.arguments[1].value !== 0
+        if (timer?.type !== 'CallExpression' || calledName(timer) !== 'setTimeout') return false
+        const delay = timer.arguments[1]
+        const at = params?.findIndex((param) => delay?.type === 'Identifier' && (param.left ?? param).name === delay.name) ?? -1
+        return waits(at < 0 ? delay : (args[at] ?? params[at].right))
       }
-      if (node?.type !== 'CallExpression') return false
-      const imported = node.callee.type === 'Identifier' && variableOf(context, node.callee)?.defs[0]
-      if (imported && imported.type === 'ImportBinding') return /^(?:node:)?timers\/promises$/.test(imported.parent.source.value) && imported.node.imported?.name === 'setTimeout'
-      const fn = deep && declared(node.callee)
-      return Boolean(fn) && isSleep(only(fn), false)
+      if (node?.type !== 'CallExpression' || node.callee.type !== 'Identifier') return false
+      const imported = variableOf(context, node.callee)?.defs[0]
+      if (imported?.type === 'ImportBinding') {
+        const name = imported.node.imported?.name ?? node.callee.name
+        const sleeps = /^(?:node:)?timers\/promises$/.test(imported.parent.source.value) ? name === 'setTimeout' : /^(?:sleep|delay)$/.test(name)
+        return sleeps && waits(node.arguments[0])
+      }
+      const fn = !params && declared(node.callee)
+      return Boolean(fn) && isSleep(only(fn), { params: fn.params, args: node.arguments })
     }
-    /** Whether [node] runs as a step of a test or a hook, and not in what one hands on, such as a mock's slow answer. */
+    const { helpers = false } = context.options[0] ?? {}
+    /** Whether [node] runs as a step of a test or a hook, and not in what one hands on, such as a mock's slow answer. With [helpers], so does a function no call takes, but for a poll's pause. */
     const inTest = (node) => {
+      let looped = false
       for (const above of ancestors(node)) {
+        if (LOOPS.test(above.type)) looped = true
         if (!isFunction(above)) continue
         const call = callTaking(above)
-        if (!call) return false
+        if (!call) return helpers && !looped
         if (isTest(call) || HOOKS.has(calledName(call))) return true
         if (!RUNS_WITHIN.has(calledName(call))) return false
       }
@@ -558,9 +576,19 @@ const SNAPSHOT = 'A snapshot pins markup nobody chose, so any refactor fails it 
 
 /** @vitest/eslint-plugin's part. A project's own assertion helper is named `expect…` or `assert…`. */
 const VITEST_RULES = {
-  ...errors('vitest', ['no-conditional-expect', 'no-conditional-in-test', 'no-disabled-tests', 'no-focused-tests', 'no-identical-title', 'valid-expect', 'valid-title']),
+  ...errors('vitest', ['no-conditional-expect', 'no-conditional-in-test', 'no-disabled-tests', 'no-focused-tests', 'no-identical-title', 'valid-expect']),
+  // A title from a loop's variable or a component is sound.
+  'vitest/valid-title': ['error', { allowArguments: true }],
   'vitest/expect-expect': ['error', { assertFunctionNames: ['expect*', 'assert*', '**.expect*', '**.assert*'] }],
-  'vitest/no-restricted-matchers': ['error', { toHaveClass: CLASSES, toMatchSnapshot: SNAPSHOT, toMatchInlineSnapshot: SNAPSHOT, toMatchFileSnapshot: SNAPSHOT }],
+  // The rule reads a matcher with what precedes it, so each is named negated and on a promise too.
+  'vitest/no-restricted-matchers': [
+    'error',
+    Object.fromEntries(
+      Object.entries({ toHaveClass: CLASSES, toMatchSnapshot: SNAPSHOT, toMatchInlineSnapshot: SNAPSHOT, toMatchFileSnapshot: SNAPSHOT }).flatMap(([name, message]) =>
+        ['', 'not.', 'resolves.', 'resolves.not.'].map((before) => [`${before}${name}`, message]),
+      ),
+    ),
+  ],
 }
 
 /** eslint-plugin-playwright's part that a page object or a fixture can break too. The page's own element has no role to find it by. */
@@ -619,7 +647,7 @@ export function testRules({ files = DEFAULT_FILES, e2eFiles = DEFAULT_E2E_FILES,
       name: 'skrymer-ai/react/test-rules/e2e-support',
       files: e2eSupport,
       plugins,
-      rules: { 'skrymer-ai-tests/seeds-through-the-api': 'error', 'skrymer-ai-tests/parallel-index': 'error', 'skrymer-ai-tests/no-sleep': 'error' },
+      rules: { 'skrymer-ai-tests/seeds-through-the-api': 'error', 'skrymer-ai-tests/parallel-index': 'error', 'skrymer-ai-tests/no-sleep': ['error', { helpers: true }] },
     },
     ...(playwright
       ? [
