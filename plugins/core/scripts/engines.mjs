@@ -26,7 +26,7 @@ export const ENGINES = {
     mutants: (json) => strykerMutants(json).filter(({ status }) => !INVALID.has(status)).length,
     /**
      * Every mutant no test detected, keyed to the report's file (relative to the stack root, where
-     * Stryker runs) and starting line. A replacement is folded onto one line and capped, so it
+     * Stryker runs) and starting line, with the line it `end`s on when a condition or call runs over several. A replacement is folded onto one line and capped, so it
      * fits one row of the survivors file.
      */
     survivors: (json) =>
@@ -35,12 +35,16 @@ export const ENGINES = {
         .map(({ file, location, mutatorName, replacement = '', status }) => ({
           file,
           line: location.start.line,
+          ...(location.end?.line > location.start.line && !WHOLE.test(mutatorName) && { end: location.end.line }),
           mutator: mutatorName,
           replacement: oneLine(replacement),
           status,
         })),
   },
 }
+
+/** Mutants of a whole body or literal, whose later lines have mutants of their own: a change to one line of a long function is no change to all of it. */
+const WHOLE = /Block|ArrowFunction|ObjectLiteral|ArrayDeclaration|StringLiteral/
 
 function oneLine(text) {
   const folded = text.replace(/\s+/g, ' ').trim()

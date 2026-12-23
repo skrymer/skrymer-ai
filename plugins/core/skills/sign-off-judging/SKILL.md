@@ -115,14 +115,14 @@ never retyped or added to
      isn't judged again except by the resolutions pass: `brief.mjs` refuses a third round. The adversary
      isn't re-run. A decision that settles how a criterion is met goes into the issue as
      [../feature-sign-off/references/decisions.md](../feature-sign-off/references/decisions.md) says.
-     A first round that changed nothing needs no second.
+     Where neither the first round nor mutation changed anything, a tests-only commit included, no second is needed.
    - **After the last fix, walk again what the fixes reach**, on the commit as it ships, as gate 4 says. It isn't a round.
    - **A fix to code the mutation gate swept is swept again**, for the lines the fix
      changed (`core:mutation-test`, step 5), at any later point in the run. A verdict on a changed line no longer stands.
 
 5. **The resolutions pass: does anything approve its own fix?** Always runs, after each round's
    fixes, so at most twice. The first pass runs beside the second round, on the same commit, so add the
-   second round's rows once it has returned. A first round that changed nothing needs only this one. The last pass runs after the last decision and the last
+   second round's rows once it has returned. Where neither the first round nor mutation changed anything, only this one runs. The last pass runs after the last decision and the last
    walk. Commit, run
    `node <scripts>/sign-off.mjs check`, re-run the test weakening check on that commit with `--label 2` (`3` and
    on for a later pass), and row every line of its findings file under its own source,
