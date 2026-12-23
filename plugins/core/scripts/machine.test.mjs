@@ -1,6 +1,6 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { spawn } from 'node:child_process'
+import { spawn, spawnSync } from 'node:child_process'
 import { chmodSync, existsSync, readFileSync, writeFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -12,14 +12,10 @@ const MACHINE = join(dirname(fileURLToPath(import.meta.url)), 'machine.mjs')
 
 const wait = (ms) => new Promise((resolve) => setTimeout(resolve, ms))
 
-/** Whether process [pid] is alive. */
+/** Whether process [pid] is alive. One killed and not yet reaped, a zombie, is not: how soon the system reaps an orphan is no matter of ours. */
 const alive = (pid) => {
-  try {
-    process.kill(pid, 0)
-    return true
-  } catch {
-    return false
-  }
+  const state = spawnSync('ps', ['-o', 'stat=', '-p', String(pid)], { encoding: 'utf8' }).stdout.trim()
+  return state !== '' && !state.startsWith('Z')
 }
 
 /** Waits up to [ms] for [file] to exist. */
@@ -30,7 +26,7 @@ async function waitFor(file, ms = 5000) {
   }
 }
 
-/** Whether process [pid] is gone within [ms]: a killed orphan counts as alive until the system reaps it. */
+/** Whether process [pid] is gone within [ms]. */
 async function goneWithin(pid, ms = 5000) {
   for (const started = Date.now(); alive(pid); await wait(20)) if (Date.now() - started > ms) return false
   return true
