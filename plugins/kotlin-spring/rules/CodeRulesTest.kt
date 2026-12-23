@@ -21,6 +21,9 @@ class CodeRulesTest {
      */
     private val older = setOf<String>()
 
+    /** The same for the marker rule alone, so a test listed for its markers still meets every other rule. */
+    private val olderUnmarked = setOf<String>()
+
     @Test
     fun `a test's data is the same on every run`() =
         refuse(RANDOM_DATA, tests - migrationTests) { file ->
@@ -39,7 +42,7 @@ class CodeRulesTest {
 
     @Test
     fun `every test says what it does and what must follow`() =
-        refuse(UNMARKED, tests - ruleTests) { file ->
+        refuse(UNMARKED, tests - ruleTests, before = older + olderUnmarked) { file ->
             file.tests().mapNotNull { it.steps() }.any { steps ->
                 val comments = commentsIn(steps)
                 comments.any(BARE_MARKER::matches) || MARKERS.any { marker -> comments.none { marker in it } }
@@ -49,17 +52,23 @@ class CodeRulesTest {
     @Test
     fun `every test asserts something`() =
         refuse(ASSERTS_NOTHING, tests) { file ->
+            val startsSpring = file.classes(includeNested = true).any { cls ->
+                cls.annotations.any { it.name in SPRING_TESTS + SLICES }
+            }
             file.tests().any { test ->
                 val body = test.body()
-                !EMPTY.matches(body) && !ASSERTION.containsMatchIn(body) && calls(body).none { it in assertingHelpers }
+                // An empty test of a Spring context checks that it starts.
+                if (EMPTY.matches(body)) !startsSpring else !file.asserts(body)
             }
         }
 
     @Test
     fun `no test sleeps`() =
         refuse(SLEEP, tests) { file ->
-            SLEEPS.containsMatchIn(STRING.replace(file.code(), "")) ||
-                file.importsAny(listOf("kotlinx.coroutines.delay")) && !file.names("runTest")
+            val code = STRING.replace(file.code(), "")
+            val imported = file.importsAny(listOf("java.lang.Thread.sleep"))
+            SLEEPS.containsMatchIn(code) || imported && UNQUALIFIED_SLEEP.containsMatchIn(code) ||
+                file.functions(includeNested = true, includeLocal = false).any { it.delaysForReal() }
         }
 
     @Test
@@ -93,16 +102,17 @@ class CodeRulesTest {
 
     /**
      * Fails with [message], naming each of [files] that [breaks] the rule: those in the wizard's own
-     * packages only when [shell].
+     * packages only when [shell], and those of [before] not at all.
      */
     private fun refuse(
         message: String,
         files: List<KoFileDeclaration>,
         shell: Boolean = false,
+        before: Set<String> = older,
         breaks: (KoFileDeclaration) -> Boolean,
     ) {
         val broken = files
-            .filter { file -> older.none { file.path.endsWith("/$it") } && (shell || !file.isShells()) }
+            .filter { file -> before.none { file.path.endsWith("/$it") } && (shell || !file.isShells()) }
             .filter(breaks)
         if (broken.isNotEmpty()) fail((listOf(message, "In:") + broken.map { "  ${it.path}" }).joinToString("\n"))
     }
@@ -157,11 +167,14 @@ class CodeRulesTest {
 
     /** The test's steps, comments and all, or null for one without any: an empty body, or one expression. */
     private fun KoFunctionDeclaration.steps(): String? {
-        val steps =
-            if (hasBlockBody) text.substringAfter('{')
-            else COROUTINE_BODY.find(text)?.let { text.substring(it.range.last + 1) }
-        return steps?.takeUnless { EMPTY.matches(body()) }
+        val code = body()
+        val hasSteps = code.startsWith("{") || COROUTINE_BODY.containsMatchIn(code)
+        return if (hasSteps && !EMPTY.matches(code)) text.drop(bodyStart()) else null
     }
+
+    /** Whether a coroutine waits out a `delay`: in `runBlocking` it does, while `runTest` skips it. */
+    private fun KoFunctionDeclaration.delaysForReal() =
+        body().let { "runBlocking" in it && DELAY.containsMatchIn(it) }
 
     private fun KoFunctionDeclaration.isTest() = annotations.any { it.name in TESTS }
 
@@ -229,37 +242,91 @@ class CodeRulesTest {
             """/[/*]\W*(?:given|when|then)(?:\W+(?:and\W+)?(?:given|when|then))*\W*""",
             RegexOption.IGNORE_CASE,
         )
-        val COROUTINE_BODY = Regex("""=\s*(?:runTest|runBlocking)\b(?:<[^>]*>)?(?:\([^)]*\))?\s*\{""")
+        val COROUTINE_BODY =
+            Regex(
+                """^=\s*(?:runTest|runBlocking|testApplication)\b(?:<[^>]*>)?\s*""" +
+                    """(?:\((?:[^()]|\([^()]*\))*\))?\s*\{""",
+            )
 
         /** A body with no code: what is left of it once its comments are gone. */
         val EMPTY = Regex("""[\s{}]*""")
 
-        /** A call that can fail the test: an assertion library's, MockMvc's, a mock's, a Spring Modulith module's. */
+        /** A call that can fail the test: an assertion library's, a mock's or an HTTP test client's. */
         val ASSERTION = Regex(
-            """\b(?:assert|expect|verify|fail|andExpect|confirmVerified|checkAll)\w*\s*(?:<[^>\n]*>)?\s*[({]|""" +
-                """\bshould\w*\b|\.check\(""",
+            """(?:\b|::)assert\w+|::expect\w+|(?<![.\w])(?:expect(?!ed)\w*|fail|check(?:NotNull|All)?|""" +
+                """(?:Mockito\.|Approvals\.)?(?:co)?[vV]erify(?:All|Order|Sequence|Count|NoInteractions|""" +
+                """NoMoreInteractions)?|confirmVerified|(?:BDD\w+\.)?then(?:Throw\w*|Code)?)""" +
+                """\s*(?:<[^>\n]*>)?\s*[({]|""" +
+                """\.(?:andExpect\w*|expect(?:Status|Header|Cookie|Body\w*|Next\w*|Error\w*|Complete|All))\s*""" +
+                """(?:<[^>\n]*>)?\s*[({]|\bshould(?:[A-Z]\w*)?\b""",
         )
-        val CALL = Regex("""\b(\w+)\s*(?:<[^>\n]*>)?\s*[({]""")
-        val SLEEPS = Regex("""\bThread\.sleep\(|\bTimeUnit\.\w+\.sleep\(""")
 
-        fun calls(code: String) = CALL.findAll(code).map { it.groupValues[1] }.toSet()
+        /** What asserts only in a file on the library it belongs to, since other code has methods by these names. */
+        val LIBRARY_ASSERTIONS = mapOf(
+            "org.awaitility." to Regex("""\.until\w*\s*[({]"""),
+            "io.restassured." to Regex("""\.(?:then\(\)|Then\s*\{|statusCode\()"""),
+            "com.tngtech.archunit." to Regex("""\.check\("""),
+            "org.springframework.modulith." to Regex("""\.verify\("""),
+            "reactor.test." to Regex("""\.verify\w*\("""),
+        )
+        val CALL = Regex("""(\.\s*)?\b(\w+)\s*(?:<[^>\n]*>)?\s*[({]|::(\w+)""")
+        val SLEEPS = Regex("""\b(?:Thread|(?:NANO|MICRO|MILLI)?SECONDS|MINUTES|HOURS|DAYS)\.sleep\(""")
+        val UNQUALIFIED_SLEEP = Regex("""(?<![.\w])sleep\(""")
+        val DELAY = Regex("""(?<![.\w])(?:kotlinx\.coroutines\.)?delay\(""")
 
-        /** The function's code after its name, without comments, strings and names in backticks. */
-        fun KoFunctionDeclaration.body(): String {
-            val code = STRING_OR_COMMENT.replace(text) { match -> if (match.value.startsWith("/")) " " else "\"\"" }
-            val afterName = QUOTED_NAME.replace(code, "").substringAfter("fun")
-            return afterName.drop(afterName.indexOfFirst { it == '{' || it == '=' }.coerceAtLeast(0))
+        fun KoFileDeclaration.asserts(code: String) = assertsItself(code) || callsAny(code, assertingHelpers)
+
+        /** Whether [code], of this file, calls an assertion library, and not only a helper that does. */
+        fun KoFileDeclaration.assertsItself(code: String) =
+            ASSERTION.containsMatchIn(code) ||
+                LIBRARY_ASSERTIONS.any { (library, call) ->
+                    call.containsMatchIn(code) && imports.any { it.name.startsWith(library) }
+                }
+
+        /**
+         * Whether [code] calls one of [helpers]. A call on another object counts only by a name no production
+         * function has, so a helper called `save` doesn't stand for the repository's.
+         */
+        fun callsAny(code: String, helpers: Set<String>) = CALL.findAll(code).any { call ->
+            val (receiver, called, reference) = call.destructured
+            val name = called.ifEmpty { reference }
+            name in helpers && (receiver.isEmpty() || name !in productionNames)
+        }
+        val productionNames: Set<String> by lazy {
+            production.flatMap { it.functions(includeNested = true, includeLocal = false) }.map { it.name }.toSet()
+        }
+
+        /** [text] with each string, comment and name in backticks blanked, at the same length. */
+        fun blanked(text: String): String {
+            val code = STRING_OR_COMMENT.replace(text) { " ".repeat(it.value.length) }
+            return QUOTED_NAME.replace(code) { "_".repeat(it.value.length) }
         }
         val QUOTED_NAME = Regex("`[^`\\n]*`")
 
+        /** Where the function's body starts in its text, at its `{` or `=`: past its annotations and parameters. */
+        fun KoFunctionDeclaration.bodyStart(): Int {
+            val code = blanked(text)
+            var at = code.indexOf('(', Regex("""\bfun\b""").find(code)?.range?.first ?: 0).coerceAtLeast(0)
+            var depth = 0
+            do {
+                if (code[at] == '(') depth++ else if (code[at] == ')') depth--
+                at++
+            } while (depth > 0 && at < code.length)
+            return code.indexOfAny(charArrayOf('{', '='), at).let { if (it < 0) code.length else it }
+        }
+
+        /** The function's body as code alone. */
+        fun KoFunctionDeclaration.body() = blanked(text).drop(bodyStart())
+
         /** The test sources' own functions that assert, themselves or through another of them, by name. */
         val assertingHelpers: Set<String> by lazy {
-            val helpers = tests
-                .flatMap { it.functions(includeNested = true, includeLocal = false) }
-                .map { it.name to it.body() }
-            val direct = helpers.filter { (_, body) -> ASSERTION.containsMatchIn(body) }.map { it.first }.toSet()
+            val functions = tests.associateWith { it.functions(includeNested = true, includeLocal = false) }
+            val direct = functions
+                .flatMap { (file, own) -> own.filter { file.assertsItself(it.body()) } }
+                .map { it.name }.toSet()
+            val helpers = functions.values.flatten().map { it.name to it.body() }
             generateSequence(direct) { asserting ->
-                (asserting + helpers.filter { (_, body) -> calls(body).any(asserting::contains) }.map { it.first })
+                (asserting + helpers.filter { (_, body) -> callsAny(body, asserting) }.map { it.first })
                     .takeIf { it.size > asserting.size }
             }.last()
         }

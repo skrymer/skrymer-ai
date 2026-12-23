@@ -167,7 +167,7 @@ for the OpenAPI block, [jooq.md](../backend-dev/references/jooq.md) for codegen.
   runs it. Each failure says what is forbidden and what to do instead. Fix it in the code, or
   amend the architecture ADR and the test together. Never weaken a rule, narrow its scope or
   delete it to make a change pass. `CodeRulesTest.kt` beside it holds the coding rules the same way:
-  its `older` list names files that broke a rule the day it was added, and only shrinks.
+  its `older` lists name files that broke a rule the day it was added, and only shrink.
 - **Query through the generated classes.** `PRODUCT` from `<app package>.jooq.tables.references`,
   its fields (`PRODUCT.SKU`) and its `ProductRecord`, so a wrong column or type is a compile error
   at the TDD gate. `CodeRulesTest` refuses JPA, Hibernate, Spring Data, `JdbcClient`,
