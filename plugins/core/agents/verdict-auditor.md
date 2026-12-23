@@ -25,7 +25,9 @@ boundaries, and does each carried result still stand?
    widens by accepting a value it did not before.
 2. For each, work out the boundaries from the code: the validation rule, the cap, the zero, the
    branch condition, the unit. A boundary value must be one the app accepts as data; where it
-   refuses one, name the nearest value it accepts.
+   refuses one, name the nearest value it accepts. A rule of the input that the diff neither changes
+   nor lets a new value reach, such as a type check it left alone, is no boundary of this change:
+   give it no verdict and no value to drive.
 3. Check the results for a concrete driven VALUE at each boundary. A probe named without its value
    is not a probe. A value that resembles the fixtures is not a boundary.
 
