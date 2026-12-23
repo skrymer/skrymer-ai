@@ -269,3 +269,263 @@ test('the plan leaves out what the TDD gate ignores: a pack’s stories and gene
   assert.match(out, /react \(web\): 1 file/)
   assert.doesNotMatch(out, /stories|routeTree|schema/)
 })
+
+/** An engine that writes its report, then dies as one killed for memory does. */
+const DYING_ENGINE = `${ENGINE}\nprocess.kill(process.pid, 'SIGKILL')\n`
+
+const strykerReport = (...statuses) =>
+  JSON.stringify({ schemaVersion: '1.0', files: { 'src/utils/cart.ts': { mutants: statuses.map((status) => ({ mutatorName: 'BooleanLiteral', replacement: 'false', status, location: { start: { line: 1 } } })) } } })
+
+/** A project whose react stack has two uncommitted files on the branch, swept in full. */
+function swept(branch = {}, base = BASE) {
+  const dir = gitProject(
+    { 'web/src/utils/cart.ts': 'export const total = 1\n', 'web/src/utils/tax.ts': 'export const rate = 1\n', 'web/engine-report': strykerReport('Survived'), ...branch },
+    base
+  )
+  const { status, out } = sweep(dir, 'run', 'react', 'web')
+  assert.equal(status, 0, out)
+  return dir
+}
+
+function commit(dir) {
+  git(dir, 'add', '-A')
+  git(dir, 'commit', '-qm', 'change')
+}
+
+const write = (dir, path, text) => writeFileSync(join(dir, path), text)
+const engineArgs = (dir, root = 'web') => JSON.parse(readFileSync(join(dir, root, 'engine-args.json'), 'utf8'))
+
+test('a re-sweep mutates only the files changed since the last sweep, committed or not, and keeps the earlier results', () => {
+  // Given two files swept in full on a branch that shares its name with a tag, then committed, and a fix to one
+  const dir = swept()
+  git(dir, 'tag', 'feature')
+  const full = readFileSync(outFile(dir, 'react-web.survivors.tsv'), 'utf8')
+  commit(dir)
+  write(dir, 'web/src/utils/tax.ts', 'export const rate = 2\n')
+
+  // When the plan and the sweep are run again for what changed
+  const plan = sweep(dir, '--re-sweep')
+  const { status, out } = sweep(dir, 'run', 'react', 'web', '--re-sweep')
+
+  // Then both take the fixed file alone, and the results are numbered beside the full sweep's
+  assert.match(plan.out, /react \(web\): 1 file, stryker\n {2}web\/src\/utils\/tax\.ts\n {2}run: node .* run react web --re-sweep\n/)
+  assert.equal(status, 0, out)
+  assert.deepEqual(engineArgs(dir), ['--mutate', 'src/utils/tax.ts'])
+  assert.match(out, /a re-sweep of 1 file out of 2/)
+  assert.match(out, /react-web-2\.survivors\.tsv/)
+  assert.match(readFileSync(outFile(dir, 'react-web-2.log'), 'utf8'), /kind: re-sweep of 1 file out of 2/)
+  assert.equal(readFileSync(outFile(dir, 'react-web.survivors.tsv'), 'utf8'), full)
+
+  // When the first file is fixed too, and then the branch is swept in full again
+  write(dir, 'web/src/utils/cart.ts', 'export const total = 3\n')
+  sweep(dir, 'run', 'react', 'web', '--re-sweep')
+  const third = engineArgs(dir)
+  const again = sweep(dir, 'run', 'react', 'web')
+
+  // Then the third took that file alone, and the full one has a name of its own too, with every earlier result kept
+  assert.deepEqual(third, ['--mutate', 'src/utils/cart.ts'])
+  assert.deepEqual(engineArgs(dir), ['--mutate', 'src/utils/cart.ts,src/utils/tax.ts'])
+  assert.match(again.out, /react-web-4\.survivors\.tsv/)
+  for (const name of ['react-web', 'react-web-2', 'react-web-3']) assert.equal(existsSync(outFile(dir, `${name}.survivors.tsv`)), true, name)
+})
+
+test('a re-sweep hands pitest the changed classes alone', () => {
+  // Given two Kotlin files on the branch, swept in full, and a fix to one
+  const dir = gitProject({
+    'api/src/main/kotlin/acme/shop/Order.kt': 'package acme.shop\n\nclass Order(val id: Int)\n',
+    'api/src/main/kotlin/acme/shop/Tax.kt': 'package acme.shop\n\nclass Tax\n',
+    'api/engine-report': pitestReport(['true', 'KILLED', 3]),
+  })
+  sweep(dir, 'run', 'kotlin-spring')
+  write(dir, 'api/src/main/kotlin/acme/shop/Tax.kt', 'package acme.shop\n\nclass Tax(val rate: Int)\n')
+
+  // When it is swept again
+  const { status, out } = sweep(dir, 'run', 'kotlin-spring', '--re-sweep')
+
+  // Then pitest got Tax and not Order
+  assert.equal(status, 0, out)
+  assert.deepEqual(engineArgs(dir, 'api'), ['-PmutationTargets=acme.shop.Tax,acme.shop.Tax$*,acme.shop.TaxKt'])
+})
+
+test('a file the project config kept out of the full sweep is in the re-sweep once it no longer does', () => {
+  // Given a full sweep that left tax.ts out, as the config ignores it
+  const ignoring = CONFIG.replace('defineConfig({', "defineConfig({\n  tdd: { ignore: ['web/src/utils/tax.ts'] },")
+  const dir = swept({}, { ...BASE, '.claude/skrymer-ai.config.mjs': ignoring })
+  assert.deepEqual(engineArgs(dir), ['--mutate', 'src/utils/cart.ts'])
+
+  // When the config stops ignoring it and the stack is swept again
+  write(dir, '.claude/skrymer-ai.config.mjs', CONFIG)
+  const { status, out } = sweep(dir, 'run', 'react', 'web', '--re-sweep')
+
+  // Then the file is swept, though it didn't change
+  assert.equal(status, 0, out)
+  assert.deepEqual(engineArgs(dir), ['--mutate', 'src/utils/tax.ts'])
+})
+
+test('a re-sweep with only a test changed is no sweep, and says when the full one is due', () => {
+  // Given a full sweep, then a change to a test alone
+  const dir = swept()
+  write(dir, 'web/src/utils/cart.test.ts', "import './cart'\n")
+
+  // When the plan and the sweep are run again for what changed
+  const plan = sweep(dir, '--re-sweep')
+  const { status, out } = sweep(dir, 'run', 'react', 'web', '--re-sweep')
+
+  // Then the plan skips the stack and the sweep stops, both saying what a weakened test needs
+  assert.match(plan.out, /react \(web\): SKIP — every file in scope is as the last sweep covered it.*removed or weakened a test.*without --re-sweep/)
+  assert.equal(status, 1)
+  assert.match(out, /STOP: react \(web\): every file in scope .*nothing to sweep again.*removed or weakened a test.*without --re-sweep/)
+})
+
+test('a re-sweep that finds nothing to measure finishes, and names the file as not measured', () => {
+  // Given a full sweep, then a fix that leaves a file of types alone
+  const dir = swept()
+  write(dir, 'web/src/utils/tax.ts', 'export type Rate = number\n')
+  write(dir, 'web/engine-report', strykerReport('Ignored', 'CompileError'))
+
+  // When it is swept again, and planned once more
+  const { status, out } = sweep(dir, 'run', 'react', 'web', '--re-sweep')
+  const plan = sweep(dir, '--re-sweep')
+
+  // Then the sweep names the file, not as a pass, and nothing is left to sweep
+  assert.equal(status, 0, out)
+  assert.match(out, /0 mutants, 0 detected, 0 undetected[^]*NOT MEASURED: no mutant ran in web\/src\/utils\/tax\.ts.*This is not a pass/)
+  assert.match(plan.out, /react \(web\): SKIP/)
+})
+
+test('a re-sweep with no finished sweep on this branch is refused, and the plan has the full one', () => {
+  // Given a branch whose full sweep failed, and one swept under another branch's name
+  const failed = gitProject({ 'web/src/utils/cart.ts': 'export const total = 1\n' })
+  sweep(failed, 'run', 'react', 'web')
+  const moved = swept()
+  sweep(moved, 'run', 'react', 'web')
+  git(moved, 'switch', '-qc', 'next')
+
+  for (const dir of [failed, moved]) {
+    // When the plan and a re-sweep are run
+    const plan = sweep(dir, '--re-sweep')
+    const { status, out } = sweep(dir, 'run', 'react', 'web', '--re-sweep')
+
+    // Then both ask for the full sweep
+    assert.match(plan.out, /react \(web\): no sweep of this stack finished on this branch[^]*\n {2}run: node .* run react web\n/)
+    assert.equal(status, 1)
+    assert.match(out, /no sweep of this stack finished on this branch.*without --re-sweep/)
+  }
+
+  // When the new branch is swept in full
+  const { out } = sweep(moved, 'run', 'react', 'web')
+
+  // Then its names start over, and the other branch's are gone
+  assert.match(out, /react-web\.survivors\.tsv/)
+  assert.equal(existsSync(outFile(moved, 'react-web-2.survivors.tsv')), false)
+})
+
+test('a re-sweep never takes the name of another stack', () => {
+  // Given stacks at web and web-2, both swept, and a fix in web
+  const two = CONFIG.replace("roots: ['web']", "roots: ['web', 'web-2']")
+  const second = { 'web-2/engine.mjs': ENGINE, 'web-2/package.json': BASE['web/package.json'] }
+  const dir = swept({ 'web-2/src/a.ts': 'export const a = 1\n', 'web-2/engine-report': strykerReport('Survived') }, { ...BASE, ...second, '.claude/skrymer-ai.config.mjs': two })
+  sweep(dir, 'run', 'react', 'web-2')
+  const other = readFileSync(outFile(dir, 'react-web-2.log'), 'utf8')
+  write(dir, 'web/src/utils/tax.ts', 'export const rate = 2\n')
+
+  // When web is swept again
+  const { status, out } = sweep(dir, 'run', 'react', 'web', '--re-sweep')
+
+  // Then its results go to the next free name, and web-2's stand
+  assert.equal(status, 0, out)
+  assert.match(out, /react-web-3\.survivors\.tsv/)
+  assert.equal(readFileSync(outFile(dir, 'react-web-2.log'), 'utf8'), other)
+})
+
+test('a re-sweep that measured nothing, or whose engine died, covers no file, and the next one takes it again', () => {
+  // Given ways a sweep of a fix can end without measuring it
+  const endings = {
+    'every mutant failed to run': [{ 'web/engine-report': strykerReport('RuntimeError', 'RuntimeError') }, /none of the 2 mutants the engine made ran against the tests/],
+    'the engine was killed after it wrote a report': [{ 'web/engine.mjs': DYING_ENGINE }, /the engine was stopped before it finished/],
+    'the report is cut short': [{ 'web/engine-report': strykerReport('Killed').slice(0, -20) }, /the report at web\/out\/mutation\.json can't be read/],
+  }
+  for (const [name, [files, reason]] of Object.entries(endings)) {
+    const dir = swept()
+    write(dir, 'web/src/utils/tax.ts', 'export const rate = 2\n')
+    for (const [path, text] of Object.entries(files)) write(dir, path, text)
+
+    // When it is swept again, and planned once more
+    const { status, out } = sweep(dir, 'run', 'react', 'web', '--re-sweep')
+    const plan = sweep(dir, '--re-sweep')
+
+    // Then the sweep stops with the reason, and the file is still due
+    assert.equal(status, 1, name)
+    assert.match(out, reason, name)
+    assert.match(plan.out, /react \(web\): 1 file, stryker\n {2}web\/src\/utils\/tax\.ts/, name)
+  }
+})
+
+test('a Kotlin fix with nothing to mutate finishes its re-sweep, though pitest writes no report, and a full sweep like it stops', () => {
+  // Given a Kotlin stack swept in full, a fix that leaves an interface, and pitest failing as it does over one
+  const order = 'api/src/main/kotlin/acme/shop/Order.kt'
+  const dir = gitProject({ [order]: 'package acme.shop\n\nclass Order(val id: Int)\n', 'api/engine-report': pitestReport(['true', 'KILLED', 3]) })
+  sweep(dir, 'run', 'kotlin-spring')
+  write(dir, order, 'package acme.shop\n\ninterface Order\n')
+  write(dir, 'api/engine.mjs', "console.error('org.pitest.help.PitHelpError: No mutations found. This probably means there is an issue')\nprocess.exitCode = 1\n")
+
+  // When it is swept again, and in full
+  const again = sweep(dir, 'run', 'kotlin-spring', '--re-sweep')
+  const full = sweep(dir, 'run', 'kotlin-spring')
+
+  // Then the re-sweep finishes and names the file, and the full sweep doesn't finish
+  assert.equal(again.status, 0, again.out)
+  assert.match(again.out, /NOT MEASURED: no mutant ran in api\/src\/main\/kotlin\/acme\/shop\/Order\.kt/)
+  assert.equal(full.status, 1)
+  assert.match(full.out, /the engine wrote no report/)
+})
+
+test('a sweep on a detached HEAD, on an earlier branch of the same name, or with a damaged record is not built on', () => {
+  // Given a full sweep whose record no longer stands for this branch
+  const undone = {
+    'a detached HEAD': (dir) => {
+      commit(dir)
+      git(dir, 'switch', '-q', '--detach')
+      sweep(dir, 'run', 'react', 'web')
+    },
+    'a branch made again': (dir) => {
+      commit(dir)
+      sweep(dir, 'run', 'react', 'web')
+      git(dir, 'switch', '-q', 'main')
+      git(dir, 'branch', '-qD', 'feature')
+      git(dir, 'switch', '-qc', 'feature')
+      write(dir, 'web/src/utils/cart.ts', 'export const total = 1\n')
+    },
+    'a damaged record': (dir) => write(dir, '.git/skrymer-ai/mutation/react-web.swept.json', ''),
+  }
+  for (const [name, undo] of Object.entries(undone)) {
+    const dir = swept()
+    undo(dir)
+
+    // When a re-sweep and a full sweep are run
+    const again = sweep(dir, 'run', 'react', 'web', '--re-sweep')
+    const full = sweep(dir, 'run', 'react', 'web')
+
+    // Then the re-sweep is refused, and the full sweep runs under the stack's own name
+    assert.match(again.out, /no sweep of this stack finished on this branch/, name)
+    assert.equal(full.status, 0, `${name}: ${full.out}`)
+    assert.match(full.out, /react-web\.survivors\.tsv/, name)
+  }
+})
+
+test('a sweep that fails on another branch takes the first branch’s record with its results', () => {
+  // Given a branch swept in full, and another whose sweep wrote no report
+  const dir = swept()
+  commit(dir)
+  git(dir, 'switch', '-qc', 'next')
+  write(dir, 'web/engine.mjs', '')
+  sweep(dir, 'run', 'react', 'web')
+
+  // When the first branch is planned again
+  git(dir, 'checkout', '-q', '--', '.')
+  git(dir, 'switch', '-q', 'feature')
+  const { out } = sweep(dir, '--re-sweep')
+
+  // Then its sweep is due in full, as its results are gone
+  assert.match(out, /react \(web\): no sweep of this stack finished on this branch/)
+})

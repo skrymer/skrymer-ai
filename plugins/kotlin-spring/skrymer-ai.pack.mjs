@@ -426,7 +426,13 @@ export default {
     targets: pitestTargets,
     run: ['./gradlew', 'mutationTest', '-PmutationTargets={targets}'],
     report: 'build/reports/pitest/mutations.xml',
-    mutants: (xml) => xml.match(/<mutation\b/g)?.length ?? 0,
+    // pitest writes its report as it goes, so one that was killed leaves the start of one.
+    mutants: (xml) => {
+      if (!/(?:<\/mutations>|<mutations[^>]*\/>)\s*$/.test(xml)) throw new Error('the report is cut short')
+      return xml.match(/<mutation\b/g)?.length ?? 0
+    },
+    // Classes with nothing to mutate, such as an interface, make pitest fail with no report.
+    nothingToMutate: /No mutations found/,
     survivors: pitestSurvivors,
     memory: '8G',
     notes: 'skills/backend-dev/references/pitest.md',
@@ -1329,7 +1335,7 @@ function pitestTargets(files, read) {
   const targets = files.flatMap((file) => {
     const text = read(file)
     const pkg = packageOf(text)
-    const types = [...text.matchAll(/^(?:[a-z]+\s+)*(?:class|object|interface)\s+(\w+)/gm)].map((match) => match[1])
+    const types = [...text.matchAll(/^(?:(?:[a-z]+|@[\w.:]+(?:\([^)\n]*\))?)\s+)*(?:class|object|interface)\s+(\w+)/gm)].map((match) => match[1])
     const facade = `${file.split('/').at(-1).replace(/\.kt$/, '')}Kt`
     return [...types.flatMap((type) => [qualify(pkg, type), qualify(pkg, `${type}$*`)]), qualify(pkg, facade)]
   })

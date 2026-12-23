@@ -15,7 +15,7 @@ import { committed as committedStep, regenerationStep } from '../core/scripts/re
 /** The pack, its steps given what the planner gives them beside the answers: core's withPart. */
 const pack = { ...imported, create: { ...imported.create, steps: (answers, context = {}) => imported.create.steps(answers, { withPart, ...context }) } }
 
-const { targets, survivors } = pack.mutation
+const { targets, mutants, survivors } = pack.mutation
 
 /** A pitest `mutations.xml` holding [mutations], each written as pitest writes one. */
 const report = (...mutations) => `<?xml version="1.0" encoding="UTF-8"?>
@@ -32,6 +32,29 @@ const sources = {
   'src/main/kotlin/acme/Totals.kt': 'package acme.billing\n\ndata class Total(val sum: Int)\nobject Rounding\n\nfun round(x: Int) = x\n',
 }
 const read = (file) => sources[file]
+
+test('a type annotated on its own line of code is a pitest target', () => {
+  // Given a value class and a component, each with its annotation in front of it
+  const text = 'package acme.shop\n\n@JvmInline value class Money(val cents: Long)\n\n@Component("till") internal class Till\n'
+
+  // When the file's targets are worked out
+  const found = targets(['src/main/kotlin/acme/shop/Money.kt'], () => text)
+
+  // Then both types are named
+  assert.deepEqual(found, ['acme.shop.Money', 'acme.shop.Money$*', 'acme.shop.MoneyKt', 'acme.shop.Till', 'acme.shop.Till$*'])
+})
+
+test('a pitest report counts its mutants, and one cut short by a killed run is refused', () => {
+  // Given a whole report of two mutants, an empty one, and one that ends halfway
+  const whole = report(mutation({ line: 12 }), mutation({ line: 13 }))
+
+  // When they are counted
+  const counted = [whole, '<mutations partial="true"/>\n'].map(mutants)
+
+  // Then the whole ones give their number, and the cut one an error
+  assert.deepEqual(counted, [2, 0])
+  assert.throws(() => mutants(whole.slice(0, -20)), /cut short/)
+})
 
 test('pitest survivors are the mutants no test detected', () => {
   // Given a report with one survivor, one uncovered mutant, and two mutants a test detected
