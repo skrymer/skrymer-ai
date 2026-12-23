@@ -23,10 +23,12 @@ Your brief gives you:
 - the sign-off's run summary;
 - the instance summary;
 - the rework report: across every issue the project recorded, each one's sign-off entries and
-  re-entries, its time in rework and in re-entered sign-offs against the time before, its findings
-  by outcome, then every finding by gate, class and the earliest step that could have caught it,
+  re-entries, its time in rework and in re-entered sign-offs against the time before, how long each
+  sign-off took, how much of that nothing ran and how much of it waited for the user's answer, and its
+  findings by outcome; then each gate's runs, agent time, rounds, rows, findings and fixes by sign-off
+  and in total; then every finding by gate, class and the earliest step that could have caught it,
   and each class recurring across issues. The class and step are the author's labels from the
-  sign-off's fixed lists;
+  sign-off's fixed lists. A count it gives as unavailable was never recorded: it is not zero;
 - the conformance auditor's report: each conformance deviation of the instance, tagged
   `run-fault` or `rule-misfit`, with where it went.
 
@@ -45,7 +47,7 @@ The run summary covers the sign-off:
 
 The instance summary covers the issue:
 - every session recorded against it, with its compactions and how it started (startup, resume, clear, compact);
-- the total tokens (input, output, cache read, cache creation), and the wall and active time;
+- the total tokens (input, output, cache read, cache creation), and the wall and active time (when a session, its background commands or its agents ran, so waiting for the user is not in it);
 - the subagents across every session;
 - the split by phase: before the sign-off, the sign-off, rework after leaving it and the sign-off re-entered, and by the skill running (each over its own span, built-in commands left out);
 - the biggest costs by agent and by tool call;

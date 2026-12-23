@@ -17,7 +17,8 @@ import { join } from 'node:path'
 import { shortOf } from './free-space.mjs'
 
 // Twice what the whole suite held at its peak on 2026-12-23, 98 MB in 32,727 files, as two may run side by side.
-const short = shortOf(tmpdir(), { megabytes: 200, files: 65_000 })
+// A run inside another is within what that one was given.
+const short = !process.env.SKRYMER_AI_TEST_RUN && shortOf(tmpdir(), { megabytes: 200, files: 65_000 })
 if (short) {
   console.error(`run-tests: ${short}`)
   process.exit(1)
@@ -30,7 +31,7 @@ const tmp = mkdtempSync(join(tmpdir(), 'skrymer-ai-test-run-'))
 const { NODE_TEST_CONTEXT, ...env } = process.env
 const run = spawn(process.execPath, ['--test', ...process.argv.slice(2)], {
   stdio: 'inherit',
-  env: { ...env, TMPDIR: tmp, NODE_DISABLE_COMPILE_CACHE: '1' },
+  env: { ...env, TMPDIR: tmp, SKRYMER_AI_TEST_RUN: '1', NODE_DISABLE_COMPILE_CACHE: '1' },
 })
 // Pass a stop on to the run, and clean up once it has ended. Ctrl-C reaches both already.
 for (const signal of ['SIGINT', 'SIGTERM', 'SIGHUP']) process.on(signal, () => run.kill(signal))

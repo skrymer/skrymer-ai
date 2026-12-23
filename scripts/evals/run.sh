@@ -43,8 +43,11 @@ if [[ ! -f $credentials ]]; then
   exit 1
 fi
 
-# The runs are kept on the repo's own disk: a run of nine cases takes some 20 MB, and the image a few GB once.
-node "$repo/scripts/free-space.mjs" "$repo" 5000 20000 || { echo "evals: not started, for want of room." >&2; exit 1; }
+# The runs are kept on the repo's own disk: one of nine cases takes some 20 MB. The image is built once and takes
+# a few GB, on Docker's disk, which is mostly the same one.
+room=500
+docker image inspect "$image" >/dev/null 2>&1 || room=5000
+node "$repo/scripts/free-space.mjs" "$repo" "$room" 20000 || { echo "evals: not started, for want of room." >&2; exit 1; }
 
 docker build --quiet --build-arg CLAUDE_CODE_VERSION="$version" -t "$image" "$repo/scripts/evals" >/dev/null
 

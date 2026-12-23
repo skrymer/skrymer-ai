@@ -7,11 +7,13 @@
  *   node scripts/free-space.mjs <dir> <MB> <files>    exits 1, saying what is short, when <dir>'s disk has less
  */
 
-import { statfsSync } from 'node:fs'
+import { existsSync, statfsSync } from 'node:fs'
 import { fileURLToPath } from 'node:url'
 
 /** What is short on the disk [dir] is on for [megabytes] and [files], or null when it has both. */
-export function shortOf(dir, { megabytes, files }, stat = statfsSync(dir)) {
+export function shortOf(dir, { megabytes, files }, stat) {
+  if (!stat && !existsSync(dir)) return `${dir} doesn't exist, so there is no telling what room it has.`
+  stat ??= statfsSync(dir)
   const free = Math.floor((stat.bavail * stat.bsize) / 2 ** 20)
   const short = [
     ...(free < megabytes ? [`${free} MB free, and it takes ${megabytes}`] : []),
@@ -23,6 +25,10 @@ export function shortOf(dir, { megabytes, files }, stat = statfsSync(dir)) {
 
 if (process.argv[1] === fileURLToPath(import.meta.url)) {
   const [dir, megabytes, files] = process.argv.slice(2)
+  if (![megabytes, files].every((each) => Number(each) >= 0)) {
+    console.error('usage: node scripts/free-space.mjs <dir> <MB> <files>')
+    process.exit(1)
+  }
   const short = shortOf(dir, { megabytes: Number(megabytes), files: Number(files) })
   if (short) {
     console.error(short)
