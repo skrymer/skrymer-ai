@@ -49,7 +49,8 @@ const TEST = /(?:^|\/)(?:__tests__|e2e|src\/(?:test|integrationTest))\/|\.(?:tes
 
 /**
  * The size of the change on [branch], as sign-off.mjs measures it, in the project at [projectDir]
- * with [config]: `{ size, lines, reasons }`, the reasons those that make it full, none when it is small.
+ * with [config]: `{ size, lines, reasons }`, the reasons those that make it full, none when it is small, and its
+ * lines null where they can't be counted or may be only some of the change's.
  */
 export function sizeOf(projectDir, branch, config) {
   const reasons = []
@@ -71,11 +72,11 @@ export function sizeOf(projectDir, branch, config) {
   const roots = new Set(source.map((file) => stacks.find((root) => !root || file.startsWith(`${root}/`)) ?? null))
   if (roots.has(null)) reasons.push(`${source.find((file) => !stacks.some((root) => !root || file.startsWith(`${root}/`)))} is in no stack, so any of them may build on it`)
   else if (roots.size > 1) reasons.push(`it changes source in ${roots.size} stacks: ${[...roots].map((root) => root || '.').join(', ')}`)
-  let lines = 0
+  let lines = null
   try {
     const changed = changedLines(projectDir, branch, source)
-    lines = changed.length
-    if (lines > LINES) reasons.push(`it changes ${lines} source lines, over ${LINES}`)
+    if (left.length && !other) lines = changed.length
+    if (changed.length > LINES) reasons.push(`it changes ${changed.length} source lines, over ${LINES}`)
     else {
       const risky = changed.find(({ file, text }) => RISKY_LINES.test(text) || TRUNCATE.test(text) || config.risky.some(({ root, lines: pattern }) => pattern && (!root || file.startsWith(`${root}/`)) && pattern.test(text)))
       if (risky) reasons.push(`${risky.file} changes a line on the risk list: ${risky.text.trim().slice(0, 80)}`)

@@ -119,7 +119,7 @@ async function main(args, projectDir) {
     const briefed = Object.entries(roundsOf(projectDir)).map(([judge, rounds]) => `${judge} at ${rounds.map(({ commit }) => commit.slice(0, 7)).join(', ')}`)
     if (briefed.length) process.stdout.write(`a sign-off of this branch is still open, with rounds used: ${briefed.join('; ')}. If this is a new one, end that first, or its judges start in their second round: node ${SCRIPT} done, then plan again.\n`)
     const grew = size === 'full' && runningPlan(projectDir)?.size === 'small'
-    logEvent('sign-off-plan', { gates, size, audit, ends: true, ...(grew && { grown: true }) }, { by: 'sign-off', cwd: projectDir })
+    logEvent('sign-off-plan', { gates, size, ...(lines !== null && { lines }), audit, ends: true, ...(grew && { grown: true }) }, { by: 'sign-off', cwd: projectDir })
     savePlan(projectDir, { gates, size, diagrams: size === 'full' && config.signOff.diagrams.length > 0, audit })
     // A sign-off trusts no check from before it; with nothing to build, its plan stands for the pass.
     saveCheck(projectDir, { passed: config.check.some(branch.touches) ? null : true, roots, code: codeNow(projectDir, roots) })
@@ -148,11 +148,11 @@ const gatesOf = ({ signOff }, size) => (size === 'full' ? signOff.gates : signOf
 function grown(projectDir, branch, config) {
   const before = runningPlan(projectDir)
   if (before?.size !== 'small') return
-  const { size, reasons } = sizeNow(projectDir, branch, config)
+  const { size, reasons, lines } = sizeNow(projectDir, branch, config)
   if (size === 'small') return
   const gates = gatesOf(config, size)
   const audit = before.audit || auditedAt(projectDir) !== RELEASE
-  logEvent('sign-off-plan', { gates, size, audit, ends: true, grown: true }, { by: 'sign-off', cwd: projectDir })
+  logEvent('sign-off-plan', { gates, size, ...(lines !== null && { lines }), audit, ends: true, grown: true }, { by: 'sign-off', cwd: projectDir })
   savePlan(projectDir, { gates, size, diagrams: config.signOff.diagrams.length > 0, audit })
   const added = [...gates.filter((gate) => !before.gates.includes(gate)), ...SMALL_SKIPS.filter((step) => step === 'adversary' || gates.includes('verify')), 'resolutions pass', ...(config.signOff.diagrams.length ? ['diagram auditor'] : []), ...(audit ? ['conformance auditor and retro, once the change is pushed'] : [])]
   process.stdout.write(`the change is no longer small, so the sign-off is full from here: ${reasons.join('; ')}. Now also due: ${added.join(', ')}. Say so in the report, and run them now: ${gates.includes('simplify') ? 'simplify first, on a commit of its own, then the rest' : 'all'} beside the second round of the judges that ran. \`node ${SCRIPT}\` prints the whole plan.\n`)
