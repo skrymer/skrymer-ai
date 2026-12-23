@@ -557,3 +557,21 @@ test('one feature published twice is one case', () => {
   assert.doesNotMatch(stdout, /answer 1/)
   assert.match(stdout, /^Only one feature has an answered decision/m)
 })
+
+test('an answer to a file the record doesn’t know was in step is published at once', () => {
+  // Given a published decision whose record lost what it published, looked up since
+  const { file, publish, run } = project([entry('D-1')])
+  publish()
+  const record = file.replace('.md', '.published.json')
+  const { said, ...rest } = JSON.parse(readFileSync(record, 'utf8'))
+  writeFileSync(record, JSON.stringify({ ...rest, hash: '' }))
+  run('path', '--of', ISSUE)
+
+  // When it is answered and published
+  answer(file, 'D-1', 'fine')
+  const { status, stdout } = run('publish', '--of', ISSUE)
+
+  // Then nothing is put aside
+  assert.equal(said.length, 1)
+  assert.equal(status, 0, stdout)
+})

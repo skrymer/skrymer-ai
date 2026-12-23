@@ -300,7 +300,9 @@ function takeIn(path, { title, body, createdAt, url }) {
   const before = publishedState(path)
   const said = saidBy(body)
   const entriesThere = publishedEntries(body, createdAt)
-  if (existsSync(path) && (before.said?.includes(said) || saidBy(readFileSync(path, 'utf8')) === said)) return
+  if (existsSync(path) && before.said?.includes(said)) return
+  // The same text from a record that doesn't know it, so what is added here next is known to be ours.
+  if (existsSync(path) && saidBy(readFileSync(path, 'utf8')) === said) return record(path, { ...before, said: [...(before.said ?? []), said] })
   const changed = existsSync(path) && (before.hash !== hashOf(path) || readDecisions(path).some(({ id }) => !entriesThere[id]))
   const aside = changed ? path.replace(/\.md$/, `.${Date.now()}.txt`) : null
   if (aside) renameSync(path, aside)
