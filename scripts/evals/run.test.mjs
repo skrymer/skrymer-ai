@@ -14,12 +14,13 @@ const SCRIPT = join(dirname(fileURLToPath(import.meta.url)), 'run.sh')
  * The stub leaves a locked run folder, as the eval does, and exits with [status]. Returns the repo, what
  * the script said on stderr, and the arguments `docker run` got, none when it never ran.
  */
-function runEvals(args, { earlier = [], status = 0 } = {}) {
+function runEvals(args, { earlier = [], status = 0, room = true } = {}) {
   const dir = tempDir('evals-run-')
   const script = join(dir, 'scripts', 'evals', 'run.sh')
   for (const path of ['scripts/evals', 'plugins/core/evals', 'plugins/web-e2e/evals']) mkdirSync(join(dir, path), { recursive: true })
   for (const pack of earlier) mkdirSync(join(dir, 'plugins', pack, 'evals', 'results'))
   copyFileSync(SCRIPT, script)
+  writeFileSync(join(dir, 'scripts', 'free-space.mjs'), room ? '' : 'process.exit(1)')
   writeFileSync(join(dir, '.credentials.json'), '{}')
   writeFileSync(join(dir, 'claude'), '#!/usr/bin/env bash\necho "2.1.280 (Claude Code)"\n')
   writeFileSync(join(dir, 'docker'), `#!/usr/bin/env bash
@@ -35,7 +36,7 @@ exit ${status}
   chmodSync(join(dir, 'claude'), 0o755)
   chmodSync(join(dir, 'docker'), 0o755)
   const run = spawnSync('bash', [script, ...args], { encoding: 'utf8', env: { ...process.env, PATH: `${dir}:${process.env.PATH}`, CLAUDE_CONFIG_DIR: dir } })
-  assert.equal(run.status, status, run.stderr)
+  assert.equal(run.status, room ? status : 1, run.stderr)
   const ran = join(dir, 'run.args')
   return { repo: dir, stderr: run.stderr, lines: existsSync(ran) ? readFileSync(ran, 'utf8').trimEnd().split('\n') : [] }
 }
@@ -181,4 +182,14 @@ test('the image\'s TMPDIR is a directory outside /tmp, so the eval sandbox\'s /t
   assert.ok(dir, 'the Dockerfile sets no TMPDIR')
   assert.ok(dir !== '/tmp' && !dir.startsWith('/tmp/'), dir)
   assert.match(dockerfile, new RegExp(`^RUN mkdir (?:-p )?-m 1777 ${dir}$`, 'm'))
+})
+
+test('no eval starts when the disk hasn’t room for its runs', () => {
+  // Given a disk that is short
+  // When the evals are started
+  const { stderr, lines } = runEvals([], { room: false })
+
+  // Then the container never ran, and it says why
+  assert.deepEqual(lines, [])
+  assert.match(stderr, /evals: not started, for want of room\./)
 })
