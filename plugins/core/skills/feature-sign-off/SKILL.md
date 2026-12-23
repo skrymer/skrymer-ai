@@ -38,10 +38,15 @@ tests the branch weakened), `brief.mjs` (each brief), `transcript.mjs` (what eac
 retype their steps as shell: scripts do the sign-off's bookkeeping, and agents and the user do
 its judging.
 
+**A turn never ends between two steps with nothing running.** After a gate, or a detour the user
+asked for, go on with the next step without asking. A hook refuses a turn that would leave the
+sign-off idle, and its message says how to pause when the user said to or only they can unblock it,
+and how to record a sign-off that was given up.
+
 ## Before any agent
 
 0. **Preflight.** First of all, before the plan, run
-   `node <scripts>/preflight.mjs --sign-off`, adding the change's issue, if it has one, and `--base <ref>` when the user named a base. An issue filed as
+   `node <scripts>/preflight.mjs --sign-off`, adding each issue the change delivers, and `--base <ref>` when the user named a base. An issue filed as
    a file in the repo is `--issue <path>`, also when it has a number; one on the tracker's site is
    `--issue <n>`. It checks what the gates the plan selects need
    on this machine and in this repo, and installs nothing (ADR 0042). A **STOP** ends the sign-off

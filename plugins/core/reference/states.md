@@ -31,7 +31,7 @@ An issue that adds or changes a screen, an endpoint or a job has more states tha
 
    `**States:** loading, empty, one failed, both failed, retry. Can't occur: a month turning over, since nothing here depends on the date.`
 
-   When you write the issue without having put them to the user, write your proposals as the criteria and end the line with `Proposed, not yet confirmed.`
+   When you write the issue without having put them to the user, write your proposals as the criteria and end the line with `Proposed, not yet confirmed.` Take those words off once the user has confirmed them.
 
 An issue that changes nothing a screen, an endpoint or a job does settles nothing and gets no such criteria. Its line reads `**States:** none, no screen, endpoint or job changes.`
 

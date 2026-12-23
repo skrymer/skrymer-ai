@@ -13,7 +13,8 @@ directory, and `<base>` is this skill's base directory. **Render every brief** w
 `node <scripts>/brief.mjs` and send its output exactly as printed, never retyped or added to
 ([../feature-sign-off/references/briefs.md](../feature-sign-off/references/briefs.md)). When
 the retro is done, the sign-off emits its report
-([../feature-sign-off/references/report-template.md](../feature-sign-off/references/report-template.md)).
+([../feature-sign-off/references/report-template.md](../feature-sign-off/references/report-template.md))
+and runs `node <scripts>/sign-off.mjs done`, its last command, on the branch it signed off.
 
 ## After the gates
 

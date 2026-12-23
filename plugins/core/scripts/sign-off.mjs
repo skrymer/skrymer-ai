@@ -7,6 +7,10 @@
  *                              check's command, the docs the diagram auditor checks, and the
  *                              check each touched stack runs
  *   node sign-off.mjs check    each touched stack's check commands, run in its root
+ *   node sign-off.mjs pause "<why>"
+ *                              records that the sign-off waits for the user, so the turn may end
+ *                              with nothing running (turn-end.mjs)
+ *   node sign-off.mjs done     records that the sign-off is over, passed or given up
  *
  * Core fixes the order of the gates; the project config's `signOff.gates` selects among them
  * and cannot reorder them. The fixed core runs whatever is selected. An engine gate runs once
@@ -38,6 +42,7 @@ import { FIXED_WITH_ENGINE, GATES, ignores, loadConfig } from './config.mjs'
 import { branchProblems } from './branch-check.mjs'
 import { defaultBranch, NoBaseline } from './branch.mjs'
 import { logEvent } from './events.mjs'
+import { issueAt } from './session-ledger.mjs'
 import { sh } from './shell-quote.mjs'
 import { codeNow, DOC, saveCheck, savePlan } from './sign-off-state.mjs'
 
@@ -45,6 +50,7 @@ const SCRIPT = fileURLToPath(import.meta.url)
 const PLUGIN_ROOT = join(dirname(SCRIPT), '..')
 const FIXED_CORE = ['test weakening', 'adversary', 'acceptance ledger', 'resolutions pass', 'conformance check', 'retro']
 const TAIL_LINES = 20
+const WHY_CHARS = 300
 
 /** origin's default branch, or [base] in a repo without one. */
 function defaultBranchOr(projectDir, base) {
@@ -58,7 +64,23 @@ function defaultBranchOr(projectDir, base) {
 
 class Stop extends Error {}
 
+/** Records that the sign-off waits for the user, on [why]. */
+function pause(why, projectDir) {
+  if (!why) throw new Stop('pause needs what the sign-off waits for: sign-off.mjs pause "<why>".')
+  mark('sign-off-pause', { why: why.slice(0, WHY_CHARS) }, 'the sign-off is paused: this turn may end. Tell the user what it waits for and which step is next.', projectDir)
+}
+
+/** Logs a [type] event with [fields], and says [recorded], or that nothing was. */
+function mark(type, fields, recorded, projectDir) {
+  const at = issueAt(projectDir)
+  logEvent(type, fields, { by: 'sign-off', cwd: projectDir, at })
+  process.stdout.write(`${at ? recorded : "nothing was recorded: this checkout is on no branch that names an issue. If the sign-off ran on another branch, run this there."}\n`)
+}
+
 async function main(args, projectDir) {
+  // Read before the options are, since why may start with a dash.
+  if (args[0] === 'pause') return pause(args.slice(1).join(' ').trim(), projectDir)
+  if (args[0] === 'done') return mark('sign-off-done', {}, 'the sign-off is recorded as over.', projectDir)
   const { values, positionals: [command] } = parseArgs({ args, allowPositionals: true, options: { base: { type: 'string' } } })
   const { config, errors } = await loadConfig(projectDir, PLUGIN_ROOT)
   if (errors) throw new Stop(`the project config has errors:\n${errors.map((error) => `  ${error}`).join('\n')}`)
@@ -74,14 +96,14 @@ async function main(args, projectDir) {
   const problems = branchProblems(projectDir, defaultBranchOr(projectDir, branch.base))
   if (problems.length) throw new Stop(`the branch check fails, and a judge would only find the same. Fix each, then run this again:\n${problems.map((each) => `  - ${each}`).join('\n')}`)
   if (command === undefined) {
-    logEvent('sign-off-plan', { gates: config.signOff.gates }, { by: 'sign-off', cwd: projectDir })
+    logEvent('sign-off-plan', { gates: config.signOff.gates, ends: true }, { by: 'sign-off', cwd: projectDir })
     savePlan(projectDir, { gates: config.signOff.gates, diagrams: config.signOff.diagrams.length > 0 })
     // A sign-off trusts no check from before it; with nothing to build, its plan stands for the pass.
     saveCheck(projectDir, { passed: config.check.some(branch.touches) ? null : true, roots, code: codeNow(projectDir, roots) })
     return plan(config, branch, values.base)
   }
   if (command === 'check') return check(config.check, branch, projectDir, roots)
-  throw new Stop(`unknown command "${command}". Usage: sign-off.mjs [check] [--base <ref>]`)
+  throw new Stop(`unknown command "${command}". Usage: sign-off.mjs [check] [--base <ref>], sign-off.mjs pause "<why>" or sign-off.mjs done`)
 }
 
 /**
