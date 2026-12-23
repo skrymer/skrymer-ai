@@ -304,6 +304,68 @@ test('a write the command commits is named with the reset that undoes it, and co
   assert.notEqual(base, git(dir, 'rev-parse', 'HEAD~1'))
 })
 
+/** A wait of [dir]'s other agent: the Pre hook, [work] done by this session meanwhile, then the Post hook, whose run it returns. */
+function whileWaiting(dir, work, command = 'until [ -f x ]; do sleep 10; done') {
+  const id = `toolu_wait_${++calls}`
+  hook(dir, 'PreToolUse', command, id)
+  work()
+  return hook(dir, 'PostToolUse', command, id)
+}
+
+test('approved Edits another agent commits while a command runs stand, with converted line endings too', () => {
+  // Given a project, and one whose repo converts line endings
+  const converting = project()
+  git(converting, 'config', 'core.autocrlf', 'true')
+  for (const [dir, text] of [[project(), 'export const total = 7\n'], [converting, 'export const total = 7\r\n']]) {
+    // When an approved Edit is made and committed while another agent's command waits
+    const { stdout } = whileWaiting(dir, () => {
+      writeFileSync(join(dir, 'web/src/cart.ts'), text)
+      edited(dir, 'web/src/cart.ts')
+      git(dir, 'commit', '-qam', 'the other session')
+    })
+
+    // Then the waiting agent is told nothing
+    assert.equal(stdout, '')
+  }
+})
+
+test('a commit made while a command runs that commits nothing itself is named without an order to reset it', () => {
+  // Given a project whose gated file is written by no approved Edit, beside one that is
+  const dir = project({ 'web/src/tax.ts': 'export const rate = 0\n' })
+
+  // When both are committed elsewhere while a command that runs no git commit waits
+  const { stdout } = whileWaiting(dir, () => {
+    writeFileSync(join(dir, 'web/src/tax.ts'), 'export const rate = 1\n')
+    edited(dir, 'web/src/tax.ts')
+    writeFileSync(join(dir, 'web/src/cart.ts'), 'export const total = 7\n')
+    git(dir, 'commit', '-qam', 'the other session')
+  })
+
+  // Then the unapproved file alone is named, the commit left alone unless this command made it, and it still stands
+  const { decision, reason } = JSON.parse(stdout)
+  assert.equal(decision, 'block')
+  assert.match(reason, /web\/src\/cart\.ts was committed in [0-9a-f]{12} while the command ran/)
+  assert.doesNotMatch(reason, /tax\.ts/)
+  assert.match(reason, /If the command didn't make that commit, another agent or the user did: leave it as it is/)
+  assert.doesNotMatch(reason, /It committed|the command changed/)
+  assert.equal(git(dir, 'log', '-1', '--format=%s').trim(), 'the other session')
+})
+
+test('a command that changes an approved file and commits it is still told to undo its commit, however it spells git commit', () => {
+  for (const commit of [COMMIT, `(${COMMIT})`, `GIT_EDITOR=true ${COMMIT}`, `git -C . ${COMMIT.slice(4)}`, `sh -c "${COMMIT}"`]) {
+    // Given approved work on a gated file
+    const dir = project()
+    writeFileSync(join(dir, 'web/src/cart.ts'), 'export const total = 7\n')
+    edited(dir, 'web/src/cart.ts')
+
+    // When a command writes over it and commits
+    const { stdout } = bash(dir, `printf "export const total = 9\\n" | dd of=web/src/cart.ts status=none && ${commit}`)
+
+    // Then it is told to reset its commit
+    assert.match(JSON.parse(stdout).reason, /It committed web\/src\/cart\.ts in [0-9a-f]{12}: undo that with `git reset --soft/, commit)
+  }
+})
+
 test('bytes a command writes and stages are taken out of the index too', () => {
   // Given uncommitted work on a gated file
   const dir = project()
