@@ -76,13 +76,30 @@ function variableOf(context, node) {
   return null
 }
 
+/** [judge], a function of a context and a node that calls itself, answering [otherwise] for a node it is still judging, so code that names itself ends. */
+function endingAt(otherwise, judge) {
+  const open = new Set()
+  return (context, node) => {
+    if (open.has(node)) return otherwise
+    open.add(node)
+    try {
+      return judge(context, node)
+    } finally {
+      open.delete(node)
+    }
+  }
+}
+
+/** Whether [node] stands inside [outer]. */
+const within = (outer, node) => Boolean(outer) && outer.range[0] <= node.range[0] && node.range[1] <= outer.range[1]
+
 /** What [node] was set to, when it names a const, without an `await` or a type assertion around it. */
 function resolve(context, node) {
   if (node.type === 'AwaitExpression') return resolve(context, node.argument)
   if (/^TS(?:As|NonNull|Satisfies)Expression$/.test(node.type)) return resolve(context, node.expression)
   const definition = node.type === 'Identifier' && variableOf(context, node)?.defs[0]
   const isConst = definition && definition.type === 'Variable' && definition.parent.kind === 'const' && definition.node.id.type === 'Identifier' && definition.node.init
-  return isConst ? resolve(context, definition.node.init) : node
+  return isConst && !within(definition.node.init, node) ? resolve(context, definition.node.init) : node
 }
 
 /** A number written out, `3` or `-1`. */
@@ -525,51 +542,128 @@ const RANDOM_PACKAGES = /^(?:faker|@faker-js\/faker|@ngneat\/falso|chance|casual
 const STEADY_UUID = new Set(['v3', 'v5', 'validate', 'version', 'parse', 'stringify', 'NIL', 'MAX'])
 /** What Node's and the browser's `crypto` make up. */
 const RANDOM_CRYPTO = new Set(['randomUUID', 'randomBytes', 'randomInt', 'getRandomValues'])
-const isCrypto = (source) => source === 'crypto' || source === 'node:crypto'
+const RANDOM_MATH = new Set(['random'])
 
-/** The methods through which a clock's reading stays as fine as it was; any other, such as `getFullYear`, names a day at most. */
-const KEEPS_THE_TIME = new Set(['toISOString', 'toJSON', 'toString', 'getTime', 'valueOf', 'toFixed', 'slice', 'substring', 'substr', 'replace', 'replaceAll', 'padStart', 'padEnd'])
+/** What [node] is without an `await` or a type assertion around it. */
+const bare = (node) => (node?.type === 'AwaitExpression' ? bare(node.argument) : /^TS(?:As|NonNull|Satisfies)Expression$/.test(node?.type) ? bare(node.expression) : node)
 
-/** The reading of the clock that [node]'s value carries to the second or finer, or null: none for a duration or a day. */
-function clockReading(context, node) {
-  const at = resolve(context, node)
-  const within = (nodes) => nodes.map((each) => clockReading(context, each)).find(Boolean) ?? null
-  if (at.type === 'NewExpression' && at.callee.name === 'Date') return at.arguments.length ? within(at.arguments.slice(0, 1)) : at
-  if (at.type === 'UnaryExpression') return within([at.argument])
-  // A difference is a duration, or a moment relative to now, which no key is made of.
-  if (at.type === 'BinaryExpression') return at.operator === '-' ? null : within([at.left, at.right])
-  if (at.type !== 'CallExpression') return null
-  const { callee } = at
-  if (callee.type === 'Identifier') return callee.name === 'Date' ? at : callee.name === 'String' || callee.name === 'Number' ? within(at.arguments) : null
-  if (callee.type !== 'MemberExpression') return null
-  if (callee.object.name === 'Date' && calledName(at) === 'now') return at
-  if (callee.object.name === 'Math') return within(at.arguments)
-  if (!KEEPS_THE_TIME.has(calledName(at))) return null
-  const [from, to] = at.arguments
-  const isDay = /^(?:slice|substring|substr)$/.test(calledName(at)) && from?.value === 0 && to?.value <= 10 && /\.to(?:ISOString|JSON)\(/.test(context.sourceCode.getText(resolve(context, callee.object)))
-  return isDay ? null : within([callee.object])
+/** The module [node] loads, by `require` or `import()`, or null. */
+function moduleLoaded(node) {
+  const at = bare(node)
+  const source = at?.type === 'ImportExpression' ? at.source : at?.type === 'CallExpression' && at.callee.name === 'require' ? at.arguments[0] : null
+  return typeof source?.value === 'string' ? source.value : null
 }
 
-/** Whether [node] is a string being put together, not a sum. */
-const isText = (node) => node.type === 'TemplateLiteral' || typeof node.value === 'string' || (node.type === 'BinaryExpression' && node.operator === '+' && (isText(node.left) || isText(node.right)))
+/** What [node], an object, makes up by name: `crypto`'s functions, however it was imported, `Math`'s, or none. */
+const randomNames = endingAt(null, (context, node) => {
+  const at = bare(node)
+  const isCrypto = (source) => /^(?:node:)?crypto$/.test(source ?? '')
+  if (isCrypto(moduleLoaded(at)) || (at.type === 'MemberExpression' && /^(?:web)?crypto$/i.test(at.property.name ?? ''))) return RANDOM_CRYPTO
+  if (at.type !== 'Identifier') return null
+  const definition = variableOf(context, at)?.defs[0]
+  if (!definition) return at.name === 'crypto' ? RANDOM_CRYPTO : at.name === 'Math' ? RANDOM_MATH : null
+  if (definition.type === 'ImportBinding') return isCrypto(definition.parent.source.value) && (definition.node.type !== 'ImportSpecifier' || definition.node.imported.name === 'webcrypto') ? RANDOM_CRYPTO : null
+  return definition.type === 'Variable' && definition.node.id.type === 'Identifier' && definition.node.init ? randomNames(context, definition.node.init) : null
+})
 
-/** Whether the text [node] tells a person of the run, or names a file of it, and so is no test data: a log, an error, an assertion or an attachment. */
-function isReport(node) {
+/** The value [node] stands for: a const's, or a `let`'s that is set once. */
+function valueOf(context, node) {
+  const at = resolve(context, node)
+  const variable = at.type === 'Identifier' ? variableOf(context, at) : null
+  const definition = variable?.defs[0]
+  const isSetOnce = !within(definition?.node.init, at) && definition?.type === 'Variable' && definition.node.id.type === 'Identifier' && definition.node.init && variable.references.filter((reference) => reference.isWrite()).length === 1
+  return isSetOnce ? valueOf(context, definition.node.init) : at
+}
+
+/** Whether [node] names a date whose hours are set after it is made, which leaves it a day or a chosen time. */
+const hasHoursSet = (context, node) =>
+  node.type === 'Identifier' && Boolean(variableOf(context, node)?.references.some(({ identifier }) => /^set(?:UTC)?Hours$/.test(identifier.parent.property?.name ?? '')))
+
+/** The methods through which a clock's reading stays as fine as it was; `getFullYear` or `toLocaleDateString` leaves a day at most. */
+const KEEPS_THE_TIME = new Set(['toISOString', 'toJSON', 'toString', 'getTime', 'valueOf', 'getMilliseconds', 'toFixed', 'slice', 'substring', 'substr', 'split', 'at', 'replace', 'replaceAll', 'padStart', 'padEnd'])
+const GIVES_A_NUMBER = new Set(['getTime', 'valueOf', 'getMilliseconds'])
+const ISO_MINUTE = 'yyyy-mm-ddThh:mm'.length
+
+/**
+ * The reading of the clock [node]'s value carries to the second or finer, as where it is made and
+ * whether it is a number by now, or null: a duration, a day or a time relative to now is no key.
+ */
+const clockReading = endingAt(null, (context, node) => {
+  if (hasHoursSet(context, node)) return null
+  const at = valueOf(context, node)
+  const readingIn = (nodes, isNumber) => {
+    const reading = nodes.map((each) => clockReading(context, each)).find(Boolean)
+    return reading ? { ...reading, isNumber: isNumber ?? reading.isNumber } : null
+  }
+  if (at.type === 'NewExpression' && at.callee.name === 'Date') {
+    if (!at.arguments.length) return { node: at, isNumber: false }
+    return valueOf(context, at.arguments[0]).type === 'BinaryExpression' ? null : readingIn(at.arguments.slice(0, 1), false)
+  }
+  if (at.type === 'UnaryExpression') return readingIn([at.argument], true)
+  if (at.type === 'LogicalExpression') return readingIn([at.left, at.right])
+  if (at.type === 'ConditionalExpression') return readingIn([at.consequent, at.alternate])
+  if (at.type === 'BinaryExpression') return /^(?:[+*/%]|\*\*)$/.test(at.operator) ? readingIn([at.left, at.right]) : null
+  if (at.type === 'MemberExpression') return at.computed ? readingIn([at.object]) : null
+  if (at.type !== 'CallExpression') return null
+  const { callee } = at
+  if (callee.type === 'Identifier') {
+    if (callee.name === 'Date') return { node: at, isNumber: false }
+    if (callee.name === 'String' || callee.name === 'Number') return readingIn(at.arguments, callee.name === 'Number')
+    // A helper of one expression, such as `const stamp = () => Date.now()`.
+    const helper = valueOf(context, callee)
+    return helper.type === 'ArrowFunctionExpression' && helper.body.type !== 'BlockStatement' ? readingIn([helper.body]) : null
+  }
+  if (callee.type !== 'MemberExpression') return null
+  const name = calledName(at)
+  if ((callee.object.name === 'Date' || callee.object.name === 'performance') && name === 'now') return { node: at, isNumber: true }
+  if (callee.object.name === 'Math') return readingIn(at.arguments)
+  // With options, toLocaleString gives what they ask for, such as the month's name.
+  if (name === 'toLocaleString' ? at.arguments.length > 1 : !KEEPS_THE_TIME.has(name)) return null
+  const [from, to] = at.arguments
+  const isIso = /\.to(?:ISOString|JSON)\(/.test(context.sourceCode.getText(valueOf(context, callee.object)))
+  if (isIso && ((/^(?:slice|substring|substr)$/.test(name) && from?.value === 0 && to?.value <= ISO_MINUTE) || (name === 'split' && from?.value === 'T'))) return null
+  return readingIn([callee.object], GIVES_A_NUMBER.has(name))
+})
+
+/** Whether [node] is a string being put together, not a sum. */
+const isText = endingAt(false, (context, node) => {
+  const at = valueOf(context, node)
+  return at.type === 'TemplateLiteral' || typeof at.value === 'string' || (at.type === 'BinaryExpression' && at.operator === '+' && (isText(context, at.left) || isText(context, at.right)))
+})
+
+/** The calls that write a file or note something in the report. */
+const REPORTS = /^(?:attach|outputPath|step|screenshot|pdf|saveAs|storageState|routeFromHAR|newContext|stop|writeFile(?:Sync)?|mkdir(?:Sync)?)$/
+/** The calls that hand on what they are given: a conversion, a path put together or a locator. */
+const HANDS_ON = /^(?:String|Number|join|resolve|concat|floor|round|ceil|trunc|abs|locator|filter|getBy\w+)$/
+
+/**
+ * Whether the value [node] ends up in what a person reads of the run, or names a file of it, and so
+ * is no test data. The nearest call that takes it says so; a const is judged by each of its uses.
+ */
+const isReport = endingAt(false, (context, node) => {
+  let from = node
   for (const above of ancestors(node)) {
     if (isFunction(above)) return false
     if (above.type === 'ThrowStatement' || (above.type === 'NewExpression' && /Error$/.test(above.callee.name ?? ''))) return true
-    if (above.type === 'Property' && above.key.name === 'path') return true
-    if (above.type !== 'CallExpression') continue
-    if (/^(?:attach|outputPath|step)$/.test(calledName(above) ?? '')) return true
-    let root = above.callee
-    while (root.type === 'MemberExpression' || root.type === 'CallExpression') {
-      if (root.type === 'MemberExpression' && root.property.name === 'annotations') return true
-      root = root.object ?? root.callee
+    if (above.type === 'VariableDeclarator' && above.id.type === 'Identifier') {
+      const uses = context.sourceCode.getDeclaredVariables(above)[0].references.filter(({ init }) => !init)
+      return uses.length > 0 && uses.every(({ identifier }) => isReport(context, identifier))
     }
-    if (root.name === 'console' || root.name === 'expect') return true
+    if (above.type === 'CallExpression' && above.callee !== from) {
+      const name = calledName(above) ?? ''
+      let root = above.callee
+      let notes = false
+      while (root.type === 'MemberExpression' || root.type === 'CallExpression') {
+        notes ||= root.type === 'MemberExpression' && root.property.name === 'annotations'
+        root = root.object ?? root.callee
+      }
+      if (notes || root.name === 'console' || root.name === 'expect' || REPORTS.test(name)) return true
+      if (!HANDS_ON.test(name)) return false
+    }
+    from = above
   }
   return false
-}
+})
 
 const steadyData = {
   meta: {
@@ -586,46 +680,65 @@ const steadyData = {
       if (!reported.has(node)) context.report({ node, messageId })
       reported.add(node)
     }
+    const random = (node) => isReport(context, node) || report(node, 'random')
+    const usesOf = (declaration, name) => context.sourceCode.getDeclaredVariables(declaration).find((variable) => variable.name === name)?.references.filter(({ init }) => !init) ?? []
+    const isSteadyUse = ({ identifier }) => identifier.parent.type === 'MemberExpression' && STEADY_UUID.has(identifier.parent.property.name)
+
+    /** Whether every name [declaration] takes from uuid, by a pattern or an object read by member, is a steady one. */
+    const takesSteady = (declaration, target) =>
+      target.type === 'ObjectPattern' ? target.properties.every(({ key }) => STEADY_UUID.has(key?.name)) : usesOf(declaration, target.name).every(isSteadyUse)
+
     const imported = (node) => {
       const source = node.source?.value
-      const names = (node.specifiers ?? [])
-        .filter((specifier) => ![node.importKind, node.exportKind, specifier.importKind, specifier.exportKind].includes('type'))
-        .map((specifier) => (specifier.type === 'ImportSpecifier' ? specifier.imported.name : specifier.type === 'ExportSpecifier' ? specifier.local.name : null))
-      if (typeof source !== 'string' || (node.specifiers?.length && !names.length)) return
-      const isRandom = RANDOM_PACKAGES.test(source) ? !(source === 'uuid' && names.length && names.every((name) => STEADY_UUID.has(name))) : isCrypto(source) && names.some((name) => RANDOM_CRYPTO.has(name))
-      if (isRandom) report(node, 'random')
+      const specifiers = node.specifiers ?? []
+      const taken = specifiers.filter(({ importKind, exportKind }) => importKind !== 'type' && exportKind !== 'type')
+      if (typeof source !== 'string' || node.importKind === 'type' || node.exportKind === 'type' || (specifiers.length && !taken.length)) return
+      if (RANDOM_PACKAGES.test(source)) {
+        const isSteady = ({ type, imported: name, local }) => (type === 'ImportNamespaceSpecifier' ? usesOf(node, local.name).every(isSteadyUse) : STEADY_UUID.has((name ?? local).name))
+        if (!(source === 'uuid' && taken.length && taken.every(isSteady))) report(node, 'random')
+      } else if (/^(?:node:)?crypto$/.test(source)) {
+        for (const { type, imported: name, local } of taken) {
+          if (type === 'ExportSpecifier' && RANDOM_CRYPTO.has(local.name)) report(node, 'random')
+          if (type === 'ImportSpecifier' && RANDOM_CRYPTO.has(name.name)) for (const { identifier } of usesOf(node, local.name)) random(identifier)
+        }
+      }
     }
-    const loaded = (node, source) => {
-      if (typeof source?.value === 'string' && RANDOM_PACKAGES.test(source.value)) report(node, 'random')
+    const loaded = (node) => {
+      const source = moduleLoaded(node)
+      if (!source || !RANDOM_PACKAGES.test(source)) return
+      const holder = node.parent.type === 'AwaitExpression' ? node.parent.parent : node.parent
+      const isSteady = holder.type === 'VariableDeclarator' ? takesSteady(holder, holder.id) : holder.type === 'MemberExpression' && STEADY_UUID.has(holder.property.name)
+      if (!(source === 'uuid' && isSteady)) report(node, 'random')
     }
     /** The clock readings among [parts] of the text [node]. */
     const keyed = (node, parts) => {
       const readings = parts.map((part) => clockReading(context, part)).filter(Boolean)
-      if (readings.length && !isReport(node)) for (const reading of readings) report(reading, 'clock')
+      if (readings.length && !isReport(context, node)) for (const reading of readings) report(reading.node, 'clock')
     }
     return {
       ImportDeclaration: imported,
       ExportNamedDeclaration: imported,
-      ImportExpression: (node) => loaded(node, node.source),
+      ExportAllDeclaration: imported,
+      ImportExpression: loaded,
+      VariableDeclarator(node) {
+        const names = node.id.type === 'ObjectPattern' && node.init ? randomNames(context, node.init) : null
+        for (const { key, value } of names ? node.id.properties : []) if (names.has(key?.name)) for (const { identifier } of usesOf(node, (value.left ?? value).name)) random(identifier)
+      },
       MemberExpression(node) {
-        const { object, property, parent } = node
         // Math.random = () => 0.5 makes the app steady.
-        if (parent.type === 'AssignmentExpression' && parent.left === node) return
-        const owner = object.type === 'MemberExpression' ? object.property.name : object.name
-        if ((owner === 'Math' && property.name === 'random') || (/crypto$/i.test(owner ?? '') && RANDOM_CRYPTO.has(property.name))) report(node, 'random')
+        if (node.parent.type === 'AssignmentExpression' && node.parent.left === node) return
+        if (/^(?:random|getRandom)/.test(node.property.name ?? '') && randomNames(context, node.object)?.has(node.property.name)) random(node)
       },
       CallExpression(node) {
+        loaded(node)
         const { callee } = node
-        if (callee.name === 'require') return loaded(node, node.arguments[0])
-        // Imported, it is refused at its import.
-        if (callee.type === 'Identifier' && RANDOM_CRYPTO.has(callee.name) && variableOf(context, callee)?.defs[0]?.type !== 'ImportBinding') return report(node, 'random')
         // A number of milliseconds made a string is a key; a date made one may be the date itself.
         const [number] = callee.name === 'String' ? node.arguments : calledName(node) === 'toString' ? [callee.object] : []
-        const reading = number && clockReading(context, number)
-        if (reading?.type === 'CallExpression' || /\.(?:getTime|valueOf)\(/.test(reading ? context.sourceCode.getText(number) : '')) keyed(node, [number])
+        if (number && clockReading(context, number)?.isNumber) keyed(node, [number])
+        if (calledName(node) === 'join' && callee.object?.type === 'ArrayExpression') keyed(node, callee.object.elements.filter(Boolean))
       },
       TemplateLiteral: (node) => keyed(node, node.expressions),
-      BinaryExpression: (node) => isText(node) && keyed(node, [node.left, node.right].filter((side) => !isText(side))),
+      BinaryExpression: (node) => isText(context, node) && keyed(node, [node.left, node.right].filter((side) => !isText(context, side))),
     }
   },
 }

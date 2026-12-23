@@ -317,6 +317,14 @@ test('random data in a spec or its support is refused, however it is made', () =
       "const lazy = await import('@faker-js/faker')",
       "import * as nodeCrypto from 'node:crypto'",
       'const bytes = nodeCrypto.randomBytes(8)',
+      'const key = id()',
+      "export * from '@faker-js/faker'",
+      "const e = require('crypto').randomUUID()",
+      "import * as c from 'node:crypto'",
+      'const f = c.randomUUID()',
+      "const { v4: make } = require('uuid')",
+      "import * as u from 'uuid'",
+      'const g = u.v4()',
     ],
     'e2e/orders.spec.js': [
       'const a = crypto.randomUUID()',
@@ -325,6 +333,10 @@ test('random data in a spec or its support is refused, however it is made', () =
       'const { randomUUID } = crypto',
       'const d = randomUUID()',
       'const ids = Array.from({ length: 2 }, Math.random)',
+      'const more = rows.map(randomUUID)',
+      'const { random } = Math',
+      'const e = `order-${random()}`',
+      "expect((await request.post('/api/orders', { data: { id: crypto.randomUUID() } })).ok()).toBe(true)",
     ],
   }
 
@@ -332,7 +344,7 @@ test('random data in a spec or its support is refused, however it is made', () =
   const lines = refused('steady-data', files)
 
   // Then each is refused
-  assert.deepEqual(lines, { 'e2e/support/keys.js': [1, 2, 3, 4, 5, 6, 7, 9], 'e2e/orders.spec.js': [1, 2, 3, 5, 6] })
+  assert.deepEqual(lines, { 'e2e/support/keys.js': [2, 3, 4, 5, 6, 7, 9, 10, 11, 12, 14, 15, 16], 'e2e/orders.spec.js': [1, 2, 3, 5, 6, 7, 9, 10] })
 })
 
 test('data keyed by the clock is refused, directly or through a const', () => {
@@ -351,6 +363,24 @@ test('data keyed by the clock is refused, directly or through a const', () => {
       'const i = `order-${+new Date()}`',
       "const j = `order-${new Date().toISOString().replace(/:/g, '')}`",
       'const k = `order-${Date.now().toString().slice(0, 8)}`',
+      "expect((await request.post('/api/orders', { data: { reference: `order-${Date.now()}` } })).ok()).toBe(true)",
+      'const l = `order-${process.env.RUN_ID ?? Date.now()}`',
+      'const m = (+new Date()).toString(36)',
+      'const at = new Date().getTime()',
+      'const n = String(at)',
+      "const o = `order-${new Date().toISOString().split('.')[0]}`",
+      "const p = ['order', Date.now()].join('-')",
+      "const prefix = 'order-'",
+      'const q = prefix + Date.now()',
+      'const uniq = () => Date.now()',
+      'const r = `order-${uniq()}`',
+      'let once = Date.now()',
+      'const t = `order-${once}`',
+      'const v = `order-${performance.now()}`',
+      "await request.post('/api/pages', { data: { path: `/docs/${Date.now()}` } })",
+      'const shared = `order-${Date.now()}`',
+      'console.log(shared)',
+      "await page.getByLabel('Name').fill(shared)",
     ],
   }
 
@@ -358,7 +388,7 @@ test('data keyed by the clock is refused, directly or through a const', () => {
   const lines = refused('steady-data', files)
 
   // Then each reading of the clock is refused once, where it is made
-  assert.deepEqual(lines, { 'e2e/orders.spec.js': [1, 2, 3, 4, 5, 7, 8, 9, 10, 11, 12] })
+  assert.deepEqual(lines, { 'e2e/orders.spec.js': [1, 2, 3, 4, 5, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 18, 19, 21, 22, 24, 26, 27, 28] })
 })
 
 test('steady keys, elapsed time, a day, a fixed or stubbed source and the report’s own texts pass', () => {
@@ -385,6 +415,24 @@ test('steady keys, elapsed time, a day, a fixed or stubbed source and the report
       'await page.screenshot({ path: `shots/${Date.now()}.png` })',
       'if (late) throw new Error(`not ready at ${Date.now()}`)',
       "testInfo.annotations.push({ type: 'at', description: `${Date.now()}` })",
+      'const shot = `shots/${Date.now()}.png`',
+      'await page.screenshot({ path: shot })',
+      'await download.saveAs(`out/${Date.now()}.csv`)',
+      'await page.screenshot({ path: `shots/${crypto.randomUUID()}.png` })',
+      "testInfo.annotations.push({ type: 'id', description: crypto.randomUUID() })",
+      'const soon = `/orders?dueBefore=${new Date(Date.now() + 86_400_000).toISOString()}`',
+      "const field = `${new Date().toISOString().slice(0, 16)}`",
+      'const late = `${Date.now() < deadline}`',
+      'const due = new Date()',
+      'due.setUTCHours(0, 0, 0, 0)',
+      'const url = `/orders?due=${due.toISOString()}`',
+      "const month = `Spent in ${new Date().toLocaleString('en-GB', { month: 'long' })}`",
+      'function randomInt(seed) { return (seed * 7) % 5 }',
+      'const picked = randomInt(3)',
+      "const { validate } = await import('uuid')",
+      "const { v5: named } = require('uuid')",
+      "import * as steady from 'uuid'",
+      "const id = steady.v5('a', steady.v5.URL)",
     ],
     'src/id.test.js': ['const a = `x-${Date.now()}-${Math.random()}`'],
   }
@@ -394,6 +442,30 @@ test('steady keys, elapsed time, a day, a fixed or stubbed source and the report
 
   // Then none is refused
   assert.deepEqual(lines, { 'e2e/orders.spec.js': [], 'src/id.test.js': [] })
+})
+
+test('code that names itself is judged without the lint run failing', () => {
+  // Given helpers that call themselves and each other, and variables set from themselves
+  const files = {
+    'e2e/loop.spec.js': [
+      'const again = () => (done ? Date.now() : again())',
+      'const a = `x-${again()}`',
+      'const g = () => h()',
+      'const h = () => g()',
+      'const b = String(g())',
+      "let c = c + 'x'",
+      'const d = `y-${c}`',
+      'const own = own',
+      'const e = own.randomUUID()',
+      'const f = `z-${f}-${Date.now()}`',
+    ],
+  }
+
+  // When they are linted
+  const lines = refused('steady-data', files)
+
+  // Then the clock is still found and the rest is let be
+  assert.deepEqual(lines, { 'e2e/loop.spec.js': [1, 10] })
 })
 
 test('a fixture keyed by workerIndex is refused, and one keyed by parallelIndex is not', () => {
