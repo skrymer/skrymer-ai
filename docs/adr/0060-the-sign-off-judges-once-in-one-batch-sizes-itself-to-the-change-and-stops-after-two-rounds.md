@@ -47,7 +47,7 @@ Every report names what didn't run and why, and never counts it as passed.
 
 **What doesn't change:** the test-first gate, a proven red for each criterion and each fix, the test weakening check, the ledger, judges that hold only their brief, and the rule that a finding is fixed, justified, ruled on or decided and logged. Nothing is dropped for running out of rounds.
 
-**One change ships at a time.** The skills keep describing today's sign-off until each issue ships. The rework report is fixed first (#520), since it counts waiting as active time and has no time per gate. Then #425 and #522, since waiting cost the most, and then #515, #516, #324, #518 and #517, each in its own release, with at least one full sign-off measured before the next. #499 changes no gate, so it needn't wait. #523 and #524 follow #522.
+**It ships in two releases,** and the skills keep describing today's sign-off until each does. The first takes out the waiting and the repeats, and leaves the gates' order alone: #499, #425, #522, #324 and #518. The second changes the order, the sweep and the size: #515, #516 and #517. Shipping one change at a time would say more about what each does, but would hold the rest back for as many sign-offs. The rework report (#520) is fixed before the two are compared. #523 and #524 follow.
 
 ## Options weighed
 
