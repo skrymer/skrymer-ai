@@ -125,7 +125,7 @@ A write to a database migration that is already on origin's default branch (`ori
 
 ### Sign-off
 
-`/core:feature-sign-off` runs once a change is functionally complete, before it is pushed. It conducts the run and invokes a skill for each of its two later phases, `core:sign-off-judging` (the judging message, fix-or-justify and the resolutions pass) and `core:sign-off-close` (the commit and push, the conformance check and the retro), so each fits what a compaction re-attaches whole ([ADR 0057](docs/adr/0057-each-skill-has-a-single-responsibility-and-fits-what-a-compaction-re-attaches-whole.md)). `signOff.gates` selects which gates run, and core runs them in its own order whatever order they are listed in: `simplify`, `mutation`, `code-review`, `design-review`, `security`, `check-adrs`, `language`, `verify`. `mutation` and `verify` need an engine: each runs once per stack root whose pack provides one (`kotlin-spring` and `react` bring a mutation engine, `web-e2e` brings verify), and selecting one with no such pack is a config error. Without `signOff.gates`, every gate whose engine is available runs, apart from `security` and `language`, which run only when listed. `verify` is fixed once a `web-e2e` stack provides its engine: it runs whether it is listed or not. `design-review` sends the diff to a read-only design reviewer that judges it against core's [design principles](plugins/core/reference/design-principles.md) (reuse over duplication, no speculative generality, deep modules, one-way dependencies, types that carry the meaning, among others), the project's ADRs and glossaries, the quality attributes the architecture ADR records, and the playbooks the changed files follow; every finding quotes the rule it rests on (a finding against a quality attribute quotes it and its target), and goes through fix-or-justify. An architecture ADR whose quality attributes are not recorded gives the reviewer no target to judge against, and it infers none. Each design finding is logged in the branch's committed log under `docs/design-findings/`, and one that recurs across sign-offs, the retro proposes as a rule in the stack's lint config or architecture test, so no review has to catch it again. `security` sends the diff to a read-only security reviewer that runs Claude Code's security review, and its findings are advisory. `language` runs `language.mjs`, which sets each type the branch declares, and each term the epic puts in bold, against the glossary of the context it lands in, and a read-only language judge rules each mismatch a missing term or a misnamed concept. The test weakening check, the adversary, the acceptance ledger, the resolutions pass, the conformance check and the retro run in every sign-off and can't be deselected. The test weakening check (`test-weakening.mjs`) runs before the judges and lists, with file:line, each existing test the branch deleted, skipped or loosened, by the Vitest, Jest, Playwright, JUnit, AssertJ and kotest forms [ADR 0048](docs/adr/0048-the-sign-off-lists-every-existing-test-a-branch-weakened-and-each-is-restored-or-justified-by-a-criterion.md) lists; each one is restored, or justified by the acceptance criterion that changed the behaviour. `signOff.docs` lists globs of the project's other living docs, which the check-adrs gate greps for drift beside `CLAUDE.md`, `README.md`, `docs/` and the glossaries in scope:
+`/core:feature-sign-off` runs once a change is functionally complete, before it is pushed. It conducts the run and invokes a skill for each of its two later phases, `core:sign-off-judging` (the batch, fix-or-justify, the second round and the resolutions pass) and `core:sign-off-close` (the commit and push, the conformance check and the retro), so each fits what a compaction re-attaches whole ([ADR 0057](docs/adr/0057-each-skill-has-a-single-responsibility-and-fits-what-a-compaction-re-attaches-whole.md)). `signOff.gates` selects which gates run, and core runs them in its own order whatever order they are listed in: `simplify`, `mutation`, `code-review`, `design-review`, `security`, `check-adrs`, `language`, `verify`. `mutation` and `verify` need an engine: each runs once per stack root whose pack provides one (`kotlin-spring` and `react` bring a mutation engine, `web-e2e` brings verify), and selecting one with no such pack is a config error. Without `signOff.gates`, every gate whose engine is available runs, apart from `security` and `language`, which run only when listed. `verify` is fixed once a `web-e2e` stack provides its engine: it runs whether it is listed or not. `design-review` sends the diff to a read-only design reviewer that judges it against core's [design principles](plugins/core/reference/design-principles.md) (reuse over duplication, no speculative generality, deep modules, one-way dependencies, types that carry the meaning, among others), the project's ADRs and glossaries, the quality attributes the architecture ADR records, and the playbooks the changed files follow; every finding quotes the rule it rests on (a finding against a quality attribute quotes it and its target), and goes through fix-or-justify. An architecture ADR whose quality attributes are not recorded gives the reviewer no target to judge against, and it infers none. Each design finding is logged in the branch's committed log under `docs/design-findings/`, and one that recurs across sign-offs, the retro proposes as a rule in the stack's lint config or architecture test, so no review has to catch it again. `security` sends the diff to a read-only security reviewer that runs Claude Code's security review, and its findings are advisory. `language` runs `language.mjs`, which sets each type the branch declares, and each term the epic puts in bold, against the glossary of the context it lands in, and a read-only language judge rules each mismatch a missing term or a misnamed concept. The test weakening check, the adversary, the acceptance ledger, the resolutions pass and the conformance check run in every sign-off and can't be deselected. The conformance auditor and the retro run in the first full sign-off after the project takes a new skrymer-ai release, and whenever you ask (`sign-off.mjs --audit`). The reviewers, verify's walk and the break-it tester judge one commit in one batch, before anything is fixed; each judge gets a second round on the fixes and no third, and what is still open is decided and logged for your review. A result walked before a code change is `STALE` until it is walked again or carried with a reason ([ADR 0060](docs/adr/0060-the-sign-off-judges-once-in-one-batch-sizes-itself-to-the-change-and-stops-after-two-rounds.md)). The test weakening check (`test-weakening.mjs`) runs before the judges and lists, with file:line, each existing test the branch deleted, skipped or loosened, by the Vitest, Jest, Playwright, JUnit, AssertJ and kotest forms [ADR 0048](docs/adr/0048-the-sign-off-lists-every-existing-test-a-branch-weakened-and-each-is-restored-or-justified-by-a-criterion.md) lists; each one is restored, or justified by the acceptance criterion that changed the behaviour. `signOff.docs` lists globs of the project's other living docs, which the check-adrs gate greps for drift beside `CLAUDE.md`, `README.md`, `docs/` and the glossaries in scope:
 
 ```js
 signOff: { gates: ['simplify', 'code-review', 'check-adrs'], docs: ['handbook/**/*.md'], diagrams: ['docs/ARCHITECTURE.md'] }
@@ -200,7 +200,7 @@ flowchart TB
 
 ### The sign-off
 
-The selected gates (dashed) in core's order, the fixed core (bold) that every sign-off runs, the agent that judges each step, and the loops back: a fix after the resolutions pass re-runs it, and a fix on lines the mutation gate swept re-runs the sweep. `signOff.gates` and each pack's engines and `check` drive it.
+The selected gates (dashed) in core's order, the fixed core (bold) that every sign-off runs, the agent that judges each step, and the loops back: one batch judges one commit before the first fix, each judge gets a second round on the fixes and no third, and a fix on lines the mutation gate swept re-runs the sweep. `signOff.gates` and each pack's engines and `check` drive it.
 
 ```mermaid
 flowchart TD
@@ -210,7 +210,7 @@ flowchart TD
   simplify --> mutation["mutation<br/>/core:mutation-test, per stack with an engine"]:::gate
   mutation --> triager["mutant triager<br/>core:mutant-triager, a verdict per survivor"]
   triager --> judging
-  subgraph judging ["the judging message, on one commit"]
+  subgraph judging ["one batch, on one commit, before any fix"]
     review["code-review<br/>core:code-reviewer"]:::gate
     design["design-review<br/>core:design-reviewer"]:::gate
     security["security<br/>core:security-reviewer"]:::gate
@@ -219,22 +219,23 @@ flowchart TD
     adversary["adversary<br/>core:adversary"]:::fixed
     ledger["acceptance ledger<br/>core:acceptance-ledger"]:::fixed
     diagrams["diagram auditor<br/>core:diagram-auditor, when signOff.diagrams names a doc"]
+    verify["verify<br/>the stack's verify skill, per stack with an engine"]:::gate
+    tester["break-it tester<br/>core:break-it-tester, on Opus"]
+    verify --> tester
   end
-  judging -- "UNSOUND row, unanswerable attack, FAIL" --> user(["the user decides"])
+  judging -- "UNSOUND row, unanswerable attack, FAIL,<br/>a failure no AC defines" --> decided(["decided and logged,<br/>for the user to review"])
+  decided --> fixes
   judging -- "two agents split" --> arbiter["blind arbiter<br/>core:blind-arbiter"]
   judging --> fixes["fix or justify"]
   arbiter --> fixes
   fixes -- "a fix on swept lines" --> mutation
-  fixes --> resolutions["resolutions pass<br/>core:resolutions"]:::fixed
+  fixes --> rewalk["walk again what a fix reaches<br/>core:verdict-auditor judges the rest"]
+  rewalk --> resolutions["resolutions pass<br/>core:resolutions"]:::fixed
   resolutions -- "a row rejected" --> fixes
-  resolutions --> verify["verify<br/>the stack's verify skill, per stack with an engine"]:::gate
-  verify --> tester["break-it tester<br/>core:break-it-tester, on Opus"]
-  tester -- "a failure no AC defines" --> user
-  tester --> auditor["verdict auditor<br/>core:verdict-auditor"]
-  auditor -- "a fix after the resolutions pass" --> resolutions
-  auditor --> push["check again, commit, push"]
-  push --> conformance["conformance check<br/>transcript.mjs conform, then core:conformance-auditor"]:::fixed
-  conformance --> retro["retro<br/>core:retro-miner"]:::fixed
+  resolutions -- "round two, on the fixes;<br/>there is no third" --> judging
+  resolutions --> push["check again, commit, push"]
+  push --> conformance["conformance check<br/>transcript.mjs conform"]:::fixed
+  conformance -- "once per skrymer-ai release, or asked for" --> auditors["conformance auditor, then retro<br/>core:conformance-auditor, core:retro-miner"]
   classDef gate stroke-dasharray: 5 3
   classDef fixed stroke-width: 3px
 ```

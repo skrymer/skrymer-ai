@@ -446,10 +446,10 @@ test('a pack lists the judges every sign-off runs and those its plan selected, a
 })
 
 test('each gate the judging message holds names the judge conformance expects for it', () => {
-  // Given conformance's step per agent, and the steps that share the judging message
+  // Given conformance's step per agent, and the steps that share the judging message, verify aside, whose findings are the walk's and not an agent's
 
   // When the gates config knows are read from it
-  const judges = Object.fromEntries(Object.entries(AGENT_STEP).filter(([, step]) => GATES.includes(step) && RANK[step] === RANK.adversary).map(([agent, step]) => [step, agent]))
+  const judges = Object.fromEntries(Object.entries(AGENT_STEP).filter(([, step]) => GATES.includes(step) && step !== 'verify' && RANK[step] === RANK.adversary).map(([agent, step]) => [step, agent]))
 
   // Then pack-lint's list is the same
   assert.deepEqual(GATE_JUDGES, judges)
@@ -522,6 +522,29 @@ test('a claim may stay open until the final lint, which needs its charter record
   assert.match(lines[1], /^- CR-2: the claim cites charter EX-12\.1, recorded as fail at phone/)
   assert.match(lines[2], /^- CR-3: the claim cites charter EX-12\.9, which verify recorded no result for\./)
   assert.match(lines[3], /^- CR-4: the claim cites charter EX-12\.2 as "explore the form .*", and verify registered "explore the pay button .*" under that number\./)
+})
+
+test('the final lint names each criterion walked before the code last changed, when the plan has verify', () => {
+  // Given a pack that lints, and a criterion walked on the commit before the last, on a branch of issue 12
+  const dir = gitProject({ 'src/cart.ts': 'export const total = 0\n' })
+  git(dir, 'switch', '-qc', '12-cart')
+  const walked = git(dir, 'rev-parse', 'HEAD')
+  run([['code-reviewer', 'reviewer.jsonl', '0']], [], dir)
+  writeFiles(dir, { 'src/cart.ts': 'export const total = 1\n', '.git/skrymer-ai/verify/12/results.tsv': `AC-12.1\tphone\tpass\ts.png\t\t${walked}\n` })
+  git(dir, 'add', '-A')
+  git(dir, 'commit', '-qm', 'fix')
+  writeFiles(dir, { '.git/skrymer-ai/verify/12/head': `commit ${git(dir, 'rev-parse', 'HEAD')}\ndiff clean\n` })
+
+  // When it is linted with verify in the plan before the close and at it, and at it with no verify
+  const lines = (...args) => runScript(SCRIPT, dir, ['pack.md', ...args]).stdout.split('\n').filter((line) => line.includes('AC-12.1'))
+  savePlan(dir, { gates: ['verify'], diagrams: false })
+  const [during, final] = [lines(), lines('--final')]
+  savePlan(dir, { gates: ['simplify'], diagrams: false })
+  const without = lines('--final')
+
+  // Then only the close with verify stops on it
+  assert.deepEqual([during, without], [[], []])
+  assert.match(final.join('\n'), /^- AC-12\.1: walked on code that changed since, .*`result check 12 --explore` names the files/)
 })
 
 /** A decisions file's entry [id], its commit [commit]. */

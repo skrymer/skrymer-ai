@@ -17,7 +17,13 @@ mutant triager, its stack as the survivors file names it (`--label react-web`, `
 re-sweep's). `--commit`
 defaults to HEAD, which is the commit the judging message points at once you've committed.
 The base is the merge base with origin's default branch; a repo with no origin names it with
-`--base <ref>`. `--issue` is the resolutions brief's alone, the file the pack lint takes.
+`--base <ref>`. Give every judge `--issue <file>`, the saved text of the issue that the pack lint takes
+too: the brief then lists what the user has ruled on (each `- **Ruling (<date>):** …` line), so no
+judge raises it again.
+
+**A judge has two rounds, and the adversary one.** A round is a commit it is briefed on, so a
+relaunch on the same commit starts none. The renderer adds the commits since the first round to a
+second round's brief, and refuses a third.
 
 The renderer fills from the branch: the repo, whether it is a worktree, the base, the commit, and
 the gate's diff, saved without lockfiles. For the conformance auditor it fills core's scripts folder, whose `transcript.mjs session` reads a session's steps on the issue. For the design reviewer it also fills the principles
@@ -33,6 +39,7 @@ reads one from a file, for output too long to quote, such as the scope script's.
 | `files` | The files that matter most, or that other agents already read, to start from |
 | `scope` | `adr-scope.mjs`'s output, whole (check-adrs) |
 | `pack` | The resolutions pack's path |
+| `rows` | `all`, or, once a pass has rejected rows and they are fixed, those rows' ids alone (resolutions pass) |
 | `transcripts` | One transcript report per agent the run spawned (`transcript.mjs <transcript>`, saved), each with its agent |
 | `runs` | Each saved run the pack cites, with the HEAD and `git status` it was stamped with, or none |
 | `scratch` | `you may copy the repo into <dir> and run tests there`, or `not allowed` |

@@ -35,7 +35,7 @@ This changes [ADR 0013](0013-core-orders-the-sign-off-and-fresh-read-only-agents
 3. **The mutation sweep runs once, after the first round's fixes** (#516). It covers the changed lines, and hands over at most one survivor for each line and seven for each file. The second round reviews the tests it adds.
 4. **Each judge runs at most twice** (#324). The second round starts from the fixes, and may read everything. Whatever is still open then goes to the user as one list. A question the user has ruled on isn't raised again.
 5. **A script sizes the sign-off** (#517). A change of at most 100 source lines, in one stack and touching nothing on the risk list, gets the build, the test weakening check, one code review, the ledger with its proven reds and the verify walk. Everything else gets the full sign-off. The agent can't choose the small one.
-6. **The bookkeeping runs once** (#518). The adversary runs in the first batch only, and the resolutions pass once, after the last fix. The conformance auditor and the retro run in the first full sign-off after a project takes a new skrymer-ai release, and whenever the user asks. The conformance script still checks every sign-off.
+6. **The bookkeeping runs once** (#518). The adversary runs in the first batch only, and the resolutions pass once after each round's fixes, so at most twice. The conformance auditor and the retro run in the first full sign-off after a project takes a new skrymer-ai release, and whenever the user asks. The conformance script still checks every sign-off.
 
 Every report names what didn't run and why, and never counts it as passed.
 

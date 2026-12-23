@@ -15,8 +15,8 @@ whose notes name the values driven. It may add the probe values the acceptance l
 with the files the change touches; read anything else you want, including the tests and the ADRs,
 to work out an input's boundaries.
 
-One question: do the probes in those results cover the inputs this change accepts, at their
-boundaries?
+Two questions: do the probes in those results cover the inputs this change accepts, at their
+boundaries, and does each carried result still stand?
 
 ## Method
 
@@ -29,11 +29,17 @@ boundaries?
 3. Check the results for a concrete driven VALUE at each boundary. A probe named without its value
    is not a probe. A value that resembles the fixtures is not a boundary.
 
+4. A note ending `[carried from <commit>: <reason>]` wasn't walked on the code that ships. Read
+   `git diff <commit>` and work out whether any change since can alter what that criterion or charter
+   shows: through the code it calls, the data it reads, a style or component it shares. The reason is a
+   claim to test. It holds only when nothing changed can reach the result.
+
 ## Report
 
 Per input: COVERED (quote the value), WEAK (quote it, and say why it is a happy-path lookalike) or
 UNCOVERED. Then the values you would drive for everything not covered, numbered, each with the
-outcome you expect. End with one line of totals: inputs, COVERED, WEAK, UNCOVERED, values named.
+outcome you expect. Then per carried result: STANDS, or WALK AGAIN with the changed file:line that reaches
+it and how. End with one line of totals: inputs, COVERED, WEAK, UNCOVERED, values named, and carried results STANDS and WALK AGAIN.
 
 Do not judge whether the feature is right, whether the code is good, or whether a pass is correct
 in some larger sense. Only whether the evidence reaches the input space the diff opened.

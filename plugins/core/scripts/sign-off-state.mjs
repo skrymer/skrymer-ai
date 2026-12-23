@@ -1,7 +1,7 @@
 /**
  * What a sign-off's own scripts leave for the next one, in the repo's git dir under
- * `skrymer-ai/sign-off/`: the gates its plan selected, and whether its last build check passed, on
- * which code. Each is the branch's and the project's own, so what an earlier branch, or another
+ * `skrymer-ai/sign-off/`: the gates its plan selected, whether its last build check passed, on
+ * which code, the commits each judge was briefed on, and the release the run was last audited at. Each is the branch's and the project's own, so what an earlier branch, or another
  * project of the repo, left there counts for nothing. Unlike the event log, it needs no issue on
  * the branch.
  */
@@ -13,6 +13,8 @@ import { join, resolve } from 'node:path'
 
 const PLAN = 'plan'
 const CHECK = 'check'
+const ROUNDS = 'rounds'
+const AUDITED = 'audited'
 
 /** A file that is read, not built, wherever it sits: Markdown, a docs folder, and the workflow's own `.claude/`. */
 export const DOC = /(?:^|\/)(?:docs|\.claude)\/|\.md$/
@@ -20,10 +22,51 @@ export const DOC = /(?:^|\/)(?:docs|\.claude)\/|\.md$/
 /** A doc by its path from the project: only at its top, since a stack may build a page out of any deeper one. */
 const PROJECT_DOC = /^(?:(?:docs|\.claude)\/|[^/]+\.md$)/
 
-/** Records the [gates] the plan selected, and whether it names docs for the [diagrams] auditor. */
-export const savePlan = (projectDir, { gates, diagrams }) => save(projectDir, PLAN, { gates, diagrams })
+/**
+ * Records the [gates] the plan selected, whether it names docs for the [diagrams] auditor, and whether
+ * the conformance auditor and the retro are due, by [audit].
+ */
+export const savePlan = (projectDir, { gates, diagrams, audit }) => save(projectDir, PLAN, { gates, diagrams, audit })
 
-/** The branch's last plan, `{ gates, diagrams }`, or null when it has none. */
+/**
+ * The commits each judge was briefed on in this sign-off, oldest first, `{ <judge>: [<commit>…] }`:
+ * its rounds. A judge briefed twice on one commit, as one rejected for its transcript is, ran one round.
+ */
+export const roundsOf = (projectDir) => load(projectDir, ROUNDS)?.judges ?? {}
+
+/** Records that [judge] was briefed on [commit]. */
+export function saveRound(projectDir, judge, commit) {
+  const judges = roundsOf(projectDir)
+  if ((judges[judge] ?? []).includes(commit)) return
+  save(projectDir, ROUNDS, { judges: { ...judges, [judge]: [...(judges[judge] ?? []), commit] } })
+}
+
+/** Forgets the rounds, since the sign-off they belong to is over. */
+export const endRounds = (projectDir) => save(projectDir, ROUNDS, { judges: {} })
+
+/** The skrymer-ai release a sign-off of the project was last audited at, or null: one for every branch and worktree. */
+export function auditedAt(projectDir) {
+  try {
+    return JSON.parse(readFileSync(auditedFile(projectDir), 'utf8')).release
+  } catch {
+    return null
+  }
+}
+
+/** Records that a sign-off of the project was audited at [release]. */
+export function saveAudited(projectDir, release) {
+  const file = auditedFile(projectDir)
+  mkdirSync(join(file, '..'), { recursive: true })
+  writeFileSync(file, `${JSON.stringify({ release, at: new Date().toISOString() })}\n`)
+}
+
+function auditedFile(projectDir) {
+  const { offset } = placeOf(projectDir, [])
+  const common = resolve(projectDir, git(projectDir, 'rev-parse', '--git-common-dir').trim())
+  return join(common, 'skrymer-ai', `${[AUDITED, offset && encodeURIComponent(offset)].filter(Boolean).join('-')}.json`)
+}
+
+/** The branch's last plan, `{ gates, diagrams, audit }`, or null when it has none. */
 export const lastPlan = (projectDir) => load(projectDir, PLAN)
 
 /**

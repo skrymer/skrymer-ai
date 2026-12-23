@@ -1,12 +1,12 @@
 ---
 name: sign-off-judging
-description: Gates 3 and 4 of core:feature-sign-off, which invokes it in every sign-off once mutation is done: the test weakening check, the judging message (code-review, design-review, security, check-adrs, language, the diagram auditor, the adversary and the acceptance ledger), the ledger's proof, acting on what the judges returned, and the resolutions pass. Use only inside a running sign-off, when it reaches the judging message or the resolutions pass; never for a standalone code review.
+description: Gates 3 to 5 of core:feature-sign-off, which invokes it in every sign-off once mutation is done: the test weakening check, the one batch that judges one commit (code-review, design-review, security, check-adrs, language, the diagram auditor, the adversary, the acceptance ledger, verify's walk and the break-it tester), the ledger's proof, the fixes, the second round, and the resolutions pass. Use only inside a running sign-off, when it reaches the batch or the resolutions pass; never for a standalone code review.
 user-invocable: false
 ---
 
 # Sign-off judging
 
-Gates 3 and 4 of [`/core:feature-sign-off`](../feature-sign-off/SKILL.md), which invokes this
+Gates 3 to 5 of [`/core:feature-sign-off`](../feature-sign-off/SKILL.md), which invokes this
 skill in every sign-off once its mutation gate is done and keeps every rule it states, its run
 log and its fix-or-justify included. Run the scripts from the project root, where `<scripts>` is
 `<base>/../../scripts`, core's scripts directory, and `<base>` is this skill's base directory.
@@ -16,7 +16,7 @@ never retyped or added to
 
 ## The gates
 
-3. **code-review, design-review, security, check-adrs and language, in the judging message.**
+3. **One batch judges one commit: code-review, design-review, security, check-adrs, language and verify.**
    **First, the test weakening check**, in every sign-off: commit, then run the command the plan
    prints (`node <scripts>/test-weakening.mjs`). It lists, with file:line, each existing test the
    branch deleted, renamed with its body gone, skipped (a focus elsewhere in its file, or a
@@ -42,15 +42,20 @@ never retyped or added to
      glossary through `/core:grill-with-docs`, and a MISNAMED name is renamed to its term;
    - the **diagram auditor** (`core:diagram-auditor`), when the plan names docs for it
      (`signOff.diagrams`), with those docs;
-   - the **adversary** (`core:adversary`), always;
+   - the **adversary** (`core:adversary`), always, and only in this batch;
    - the **acceptance ledger** (`core:acceptance-ledger`), always, including a change with no
      issue or an issue with no criteria, which comes back SKIPPED. A SKIPPED ledger is a result.
      Writing criteria yourself never is.
 
-   They are all read-and-report, so they run side by side. **Edit nothing until every one has
-   returned**, so each judged the code it was pointed at. Then, before any fix, write every
-   finding into the pack file, a nit included, one row per remedy with its resolution cell
-   empty. Nothing that runs later holds the rows back.
+   They are all read-and-report, so they run side by side. **While they run, verify walks the same
+   commit**, when the plan names a stack for it, as gate 5 of the sign-off's skill says: the
+   acceptance criteria first, then the break-it tester, taking turns on the running app. When the
+   ledger returns, drive each value its `MET (probe: …)` rows name.
+
+   **Edit nothing until every judge has returned, the walk is recorded and the tester is done**, so
+   all of them judged one commit and every finding is in before the first fix. Then write every
+   finding into the pack file, a nit, a walk's fail and a charter's fail included, one row per
+   remedy with its resolution cell empty. Nothing that runs later holds the rows back.
 
    **Prove the ledger's MET (test) rows** before acting on anything, since reading a test is not
    running it (ADR 0049). The ledger names, for each, the mutation that undoes the delivery, and
@@ -80,7 +85,7 @@ never retyped or added to
 
    - **A decision, which you take, log and go on from**
      ([../feature-sign-off/references/decisions.md](../feature-sign-off/references/decisions.md)): an
-     UNSOUND ledger row, a break-it charter failure no AC defines (the sign-off's gate 5, verify), an
+     UNSOUND ledger row, a break-it charter failure no AC defines, an
      adversary attack the repo's recorded decisions can't answer, a check-adrs FAIL (the code fix, since
      only the user's words amend the doc), a fix that needs work the PRD's Out of Scope defers or that a
      later issue owns (leave it to that issue, and cite it, unless the diff makes a harm worse), and
@@ -90,16 +95,20 @@ never retyped or added to
      included. A diagram fix passes the render check before it lands:
      `node <scripts>/mermaid-check.mjs <doc>`. Batch a gate's fixes, then run the touched
      tests once.
-   - **Re-check after the fixes land**, only where they touched: the constraints check-adrs cited,
-     and each ledger row against the criterion's own words. A fix that now answers a different
-     criterion than the one filed is UNSOUND, and is fixed to the criterion as filed. A user ruling that
-     adds behaviour or settles how a criterion is met goes into the issue in the user's words, and a
-     criterion you add is marked as your decision. Then the
-     adversary and the ledger re-run on that commit.
+   - **Then the second round, and there is no third.** Commit the fixes, run
+     `node <scripts>/sign-off.mjs check`, and re-run with `--label 2` each judge whose findings led
+     to a fix or whose subject a fix touched: a code change for the code reviewer, a constraint
+     check-adrs cited, a criterion the ledger judged. Its brief names the commits since the first round,
+     and it may read everything. What it finds is fixed red-first, justified or decided and logged, and
+     isn't judged again except by the resolutions pass: `brief.mjs` refuses a third round. The adversary
+     isn't re-run. A decision that settles how a criterion is met goes into the issue as
+     [../feature-sign-off/references/decisions.md](../feature-sign-off/references/decisions.md) says.
+   - **Walk again what the fixes reach**, on the commit as it ships, as gate 5 says. It isn't a round.
    - **A fix on a line the mutation gate swept re-runs its sweep** over the files the fix
      touched (`core:mutation-test`, step 5), at any later point in the run. A verdict on a changed line no longer stands.
 
-4. **The resolutions pass: does anything approve its own fix?** Always runs. Commit, run
+4. **The resolutions pass: does anything approve its own fix?** Always runs, after each round's
+   fixes, so at most twice, the last time after the last decision. Commit, run
    `node <scripts>/sign-off.mjs check`, re-run the test weakening check on that commit with `--label 2` (`3` and
    on for a later pass), and row every line of its findings file under its own source,
    `test-weakening-2`, so a fix that weakened a test is caught too. A finding the pack already
@@ -119,5 +128,5 @@ never retyped or added to
    on a pack that lints clean, so pass `brief.mjs` the same `--issue <file>`, and only when the
    check passed on the code of that commit.
    It judges each fix and each dismissal against the transcripts, checks the pack is faithful, and
-   checks the mandatory agents ran. A rejected row goes back to the gate that owns it, and that
-   gate's re-run closes it. It is not a second code review: it hunts nothing.
+   checks the mandatory agents ran. Fix a rejected row, then have the pass check those rows alone, with
+   the next `--label` and `--slot rows=<their ids>` (`all` for a full pass). It is not a second code review: it hunts nothing.

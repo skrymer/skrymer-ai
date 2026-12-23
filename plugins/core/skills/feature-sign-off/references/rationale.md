@@ -12,13 +12,19 @@ core looks arbitrary and you are tempted to change it.
   ran alongside it would miss a vacuous assertion the sweep just wrote.
 - **The test weakening check after mutation, before the judges.** Simplify edits tests too, so the
   check reads the tests as the judges will, and its rows are in the pack before any judge returns.
-- **Review, design review and check-adrs side by side.** None edits anything, so running them back
+- **The reviewers side by side.** None edits anything, so running them back
   to back spends the shorter ones' wall-clock for nothing. The cost is that all judge pre-fix
-  code, which the re-check on the fixed files pays for.
-- **Resolutions after every fix, verify last.** The walk-through runs once, on the code that ships,
-  and nothing changes under it. When it does change code, the resolutions pass runs again on that
-  change, or the walk-through's fixes would be the one part of the diff nobody but their author
-  read.
+  code, which the second round pays for.
+- **One batch, before the first fix.** The walk-through and the break-it tester judge the same commit
+  as the reviewers, so every finding is in before anything is edited. Run last, they found their
+  bugs days after the first review, and each fix sent the change back through gates it had passed
+  (ADR 0060).
+- **Walk again what a fix reaches.** The code that ships is the code that was walked: a verdict
+  recorded before a change counts for nothing until it is walked again, or carried with a reason the
+  verdict auditor accepts.
+- **Two rounds, then decide.** A judge asked for problems finds some every time, so a loop that ends when
+  one finds none may never end. What is open after the second round is decided and logged for the user.
+- **Resolutions after each round's fixes.** Once at the very end would find a defective fix last.
 
 A project selects gates and cannot reorder them, because each position above depends on the one
 before it.
@@ -47,8 +53,11 @@ them does, which is why a project can't turn it off.
   instance. The gates judge the change; nothing else judges the run, so a step that skipped part
   of its contract passes unseen unless a later gate trips over it. A script checks the mechanical
   rules first and a fresh auditor the rest (ADR 0046). It runs after the push and never blocks it:
-  a deviation is a lesson or an upstream issue, not a reason to hold back a change that passed.
-- **The retro** keeps the run's lessons. Left in the conversation, they die with it.
+  a deviation is a lesson or an upstream issue, not a reason to hold back a change that passed. The
+  script runs every time; the auditor once per skrymer-ai release, since what it judges is the
+  workflow's text, which changes only then.
+- **The retro** keeps the run's lessons. Left in the conversation, they die with it. It runs with the
+  auditor, once per release and when the user asks.
 
 ## Fresh context, not a different model
 

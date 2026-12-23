@@ -5,7 +5,7 @@ import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { readEvents } from './events.mjs'
 import { git, gitProject, runScript, writeFiles } from './git-fixture.mjs'
-import { codeNow, lastCheck, lastPlan, savePlan, treeOf } from './sign-off-state.mjs'
+import { codeNow, lastCheck, lastPlan, saveAudited, savePlan, treeOf } from './sign-off-state.mjs'
 
 const SCRIPT = join(dirname(fileURLToPath(import.meta.url)), 'sign-off.mjs')
 
@@ -82,9 +82,31 @@ test('the plan names the fixed core, which runs whatever gates are selected', ()
   // When the plan runs
   const { status, out } = runScript(SCRIPT, dir)
 
-  // Then the test weakening check, adversary, acceptance ledger, resolutions pass, conformance check and retro are still named
+  // Then the test weakening check, adversary, acceptance ledger, resolutions pass and conformance check are still named
   assert.equal(status, 0, out)
-  assert.match(out, /^fixed core, in every sign-off: test weakening, adversary, acceptance ledger, resolutions pass, conformance check, retro$/m)
+  assert.match(out, /^fixed core, in every sign-off: test weakening, adversary, acceptance ledger, resolutions pass, conformance check$/m)
+})
+
+test('the plan has the conformance auditor and the retro due once per skrymer-ai release, and whenever --audit asks', () => {
+  // Given a project never audited
+  const dir = project(KOTLIN_CHANGE)
+  const auditOf = (...args) => /^conformance auditor and retro: (.*)$/m.exec(runScript(SCRIPT, dir, args).out)?.[1]
+  const { version } = JSON.parse(readFileSync(join(dirname(SCRIPT), '..', '.claude-plugin', 'plugin.json'), 'utf8'))
+
+  // When it is planned before and after this release audited it, on this branch and on the next one, and asked for the audit
+  const first = auditOf()
+  saveAudited(dir, version)
+  const again = auditOf()
+  git(dir, 'switch', '-qc', 'next')
+  const next = auditOf()
+  const asked = auditOf('--audit')
+  git(dir, 'switch', '-qc', 'after')
+  saveAudited(dir, '0.0.1')
+  const upgraded = auditOf()
+
+  // Then they are due the first time, for the rest of that sign-off, when asked, and after an upgrade
+  for (const due of [first, again, asked, upgraded]) assert.equal(due, 'due, once the change is pushed')
+  assert.equal(next, `not due, this project was audited at skrymer-ai ${version} (--audit runs them anyway)`)
 })
 
 test('the plan names the test weakening check to run before the judging message', () => {
@@ -433,7 +455,7 @@ test('the plan and the check leave what they found for the scripts after them, e
   runScript(SCRIPT, failing, ['check'])
 
   // Then the plan's gates are kept, only a branch with nothing to build passes without a check, and another branch sees none of it
-  assert.deepEqual(lastPlan(passing), { gates: ['simplify', 'code-review', 'verify'], diagrams: false })
+  assert.deepEqual(lastPlan(passing), { gates: ['simplify', 'code-review', 'verify'], diagrams: false, audit: true })
   assert.equal(unchecked.passed, null)
   assert.deepEqual([passing, failing, docs].map((dir) => lastCheck(dir).passed), [true, false, true])
   git(passing, 'switch', '-qc', 'another')

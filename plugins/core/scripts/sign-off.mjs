@@ -6,6 +6,9 @@
  *                              engine gate runs over, the fixed core with the test weakening
  *                              check's command, the docs the diagram auditor checks, and the
  *                              check each touched stack runs
+ *   node sign-off.mjs --audit  the same plan, with the conformance auditor and the retro in it,
+ *                              which otherwise run in the first full sign-off after the project
+ *                              takes a new skrymer-ai release
  *   node sign-off.mjs check    each touched stack's check commands, run in its root
  *   node sign-off.mjs pause "<why>"
  *                              records that the sign-off waits for the user, so the turn may end
@@ -43,11 +46,12 @@ import { branchProblems } from './branch-check.mjs'
 import { defaultBranch, NoBaseline } from './branch.mjs'
 import { logEvent } from './events.mjs'
 import { sh } from './shell-quote.mjs'
-import { codeNow, DOC, saveCheck, savePlan } from './sign-off-state.mjs'
+import { auditedAt, codeNow, DOC, endRounds, lastPlan, saveCheck, savePlan } from './sign-off-state.mjs'
 
 const SCRIPT = fileURLToPath(import.meta.url)
 const PLUGIN_ROOT = join(dirname(SCRIPT), '..')
-const FIXED_CORE = ['test weakening', 'adversary', 'acceptance ledger', 'resolutions pass', 'conformance check', 'retro']
+const FIXED_CORE = ['test weakening', 'adversary', 'acceptance ledger', 'resolutions pass', 'conformance check']
+const RELEASE = JSON.parse(readFileSync(join(PLUGIN_ROOT, '.claude-plugin', 'plugin.json'), 'utf8')).version
 const TAIL_LINES = 20
 const WHY_CHARS = 300
 
@@ -78,8 +82,11 @@ function mark(type, fields, recorded, projectDir) {
 async function main(args, projectDir) {
   // Read before the options are, since why may start with a dash.
   if (args[0] === 'pause') return pause(args.slice(1).join(' ').trim(), projectDir)
-  if (args[0] === 'done') return mark('sign-off-done', {}, 'the sign-off is recorded as over.', projectDir)
-  const { values, positionals: [command] } = parseArgs({ args, allowPositionals: true, options: { base: { type: 'string' } } })
+  if (args[0] === 'done') {
+    endRounds(projectDir)
+    return mark('sign-off-done', {}, 'the sign-off is recorded as over.', projectDir)
+  }
+  const { values, positionals: [command] } = parseArgs({ args, allowPositionals: true, options: { base: { type: 'string' }, audit: { type: 'boolean' } } })
   const { config, errors } = await loadConfig(projectDir, PLUGIN_ROOT)
   if (errors) throw new Stop(`the project config has errors:\n${errors.map((error) => `  ${error}`).join('\n')}`)
   if (!config) throw new Stop('the project has no skrymer-ai config. /core:setup writes one.')
@@ -94,14 +101,17 @@ async function main(args, projectDir) {
   const problems = branchProblems(projectDir, defaultBranchOr(projectDir, branch.base))
   if (problems.length) throw new Stop(`the branch check fails, and a judge would only find the same. Fix each, then run this again:\n${problems.map((each) => `  - ${each}`).join('\n')}`)
   if (command === undefined) {
-    logEvent('sign-off-plan', { gates: config.signOff.gates, ends: true }, { by: 'sign-off', cwd: projectDir })
-    savePlan(projectDir, { gates: config.signOff.gates, diagrams: config.signOff.diagrams.length > 0 })
+    const audited = auditedAt(projectDir)
+    // A plan run again in the sign-off that audits keeps it, though the retro has recorded the release by then.
+    const audit = Boolean(values.audit) || audited !== RELEASE || lastPlan(projectDir)?.audit === true
+    logEvent('sign-off-plan', { gates: config.signOff.gates, audit, ends: true }, { by: 'sign-off', cwd: projectDir })
+    savePlan(projectDir, { gates: config.signOff.gates, diagrams: config.signOff.diagrams.length > 0, audit })
     // A sign-off trusts no check from before it; with nothing to build, its plan stands for the pass.
     saveCheck(projectDir, { passed: config.check.some(branch.touches) ? null : true, roots, code: codeNow(projectDir, roots) })
-    return plan(config, branch, values.base)
+    return plan(config, branch, values.base, audit)
   }
   if (command === 'check') return check(config.check, branch, projectDir, roots)
-  throw new Stop(`unknown command "${command}". Usage: sign-off.mjs [check] [--base <ref>], sign-off.mjs pause "<why>" or sign-off.mjs done`)
+  throw new Stop(`unknown command "${command}". Usage: sign-off.mjs [check] [--base <ref>] [--audit], sign-off.mjs pause "<why>" or sign-off.mjs done`)
 }
 
 /**
@@ -128,7 +138,7 @@ export function measure(projectDir, stacks, warn = (warning) => process.stdout.w
   return { ...branch, changed: [...changed, ...atTop.map((file) => relative(projectDir, join(top, file)))], touches }
 }
 
-function plan({ signOff, mutation, verify, check: stacks }, { base, changed, touches }, from) {
+function plan({ signOff, mutation, verify, check: stacks }, { base, changed, touches }, from, audit) {
   const withBase = from === undefined ? '' : ` --base ${sh(from)}`
   const engines = { mutation, verify }
   const lines = [`base ${base.slice(0, 7)}: ${changed.length} file${changed.length === 1 ? '' : 's'} changed on the branch`, "gates, in core's order:"]
@@ -141,6 +151,7 @@ function plan({ signOff, mutation, verify, check: stacks }, { base, changed, tou
   const unselected = GATES.filter((gate) => !signOff.gates.includes(gate))
   if (unselected.length) lines.push(`  not selected: ${unselected.join(', ')}`)
   lines.push(`fixed core, in every sign-off: ${FIXED_CORE.join(', ')}`)
+  lines.push(audit ? 'conformance auditor and retro: due, once the change is pushed' : `conformance auditor and retro: not due, this project was audited at skrymer-ai ${RELEASE} (--audit runs them anyway)`)
   lines.push(`test weakening, before the judging message: node ${join(dirname(SCRIPT), 'test-weakening.mjs')}${withBase}`)
   lines.push(signOff.diagrams.length ? `diagram auditor, in the judging message: ${signOff.diagrams.join(', ')}` : 'diagram auditor: off (signOff.diagrams names no doc)')
   lines.push('check, before any agent:')

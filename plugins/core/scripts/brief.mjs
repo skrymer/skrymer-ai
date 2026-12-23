@@ -28,6 +28,12 @@
  * A judge only the sign-off launches gets no brief until the branch's build check passed
  * (sign-off-state.mjs). The resolutions pass, which judges what ships, needs it to have passed on the
  * code the commit holds, and its pack to pass the pack lint, given `--issue <file>` as that takes it.
+ *
+ * A judge runs at most ROUNDS_MAX rounds in a sign-off, and the adversary one (ADR 0060). A round is a
+ * commit it is briefed on, so an agent relaunched on the same commit starts no new one, and
+ * `sign-off.mjs done` ends the count. A second round's brief names the commits made since the first.
+ * `--issue <file>`, the saved text of the issue, also gives every judge the questions the user has
+ * ruled on: its lines that read `- **Ruling:** <the question> "<the user's words>"`.
  */
 
 import { spawnSync } from 'node:child_process'
@@ -42,7 +48,7 @@ import { LOGS } from './design-findings-logs.mjs'
 import { LABELLED, labelNeeded } from './labelled-agents.mjs'
 import { logEvent } from './events.mjs'
 import { existingArchitectureAdr, unrecorded } from './architecture-adr.mjs'
-import { lastCheck, treeOf } from './sign-off-state.mjs'
+import { lastCheck, roundsOf, saveAudited, saveRound, treeOf } from './sign-off-state.mjs'
 
 const SCRIPT = fileURLToPath(import.meta.url)
 const PLUGIN_ROOT = join(dirname(SCRIPT), '..')
@@ -52,11 +58,17 @@ const OPENING = '_opening'
 const FROM_BRANCH = ['repo', 'checkout', 'base', 'commit', 'diff', 'principles', 'playbooks', 'qualities', 'testNames', 'findings', 'scripts']
 
 const RESOLUTIONS = 'resolutions'
+const ROUNDS_MAX = 2
+/** The judges whose rounds are counted, each with its most; the resolutions pass follows the rounds, and rechecks a row it rejected. */
+const ROUNDS = { 'code-reviewer': ROUNDS_MAX, 'design-reviewer': ROUNDS_MAX, 'security-reviewer': ROUNDS_MAX, 'language-judge': ROUNDS_MAX, 'diagram-auditor': ROUNDS_MAX, 'acceptance-ledger': ROUNDS_MAX, adversary: 1 }
+const RULING = /^\s*[-*] \*\*Ruling[^*]*:?\*\*:?\s*(\S.*)$/gm
 /** The judges only a sign-off launches: core:check-adrs, a mutation sweep and a walk-through brief theirs on their own too. */
 const JUDGES = new Set(['code-reviewer', 'design-reviewer', 'security-reviewer', 'language-judge', 'diagram-auditor', 'adversary', 'acceptance-ledger', RESOLUTIONS])
 
 /** The lockfiles a gate's diff leaves out: they change with every dependency and judge nothing. */
 const LOCKFILES = ['package-lock.json', 'pnpm-lock.yaml', 'yarn.lock', 'bun.lockb', 'gradle.lockfile', 'Cargo.lock', 'poetry.lock']
+
+const RELEASE = JSON.parse(readFileSync(join(PLUGIN_ROOT, '.claude-plugin', 'plugin.json'), 'utf8')).version
 
 class Stop extends Error {}
 
@@ -84,6 +96,7 @@ async function main(argv, projectDir) {
   const commit = values.commit ? branch.git('rev-parse', '--verify', `${values.commit}^{commit}`) : branch.git('rev-parse', 'HEAD')
   if (JUDGES.has(agent)) mustBuild(agent, projectDir, commit, values.base)
   if (agent === RESOLUTIONS) mustLint(projectDir, given.pack, values.issue)
+  const earlier = Object.hasOwn(ROUNDS, agent) ? mustHaveRound(projectDir, agent, commit) : []
   const filled = {
     ...given,
     repo: branch.top,
@@ -105,9 +118,11 @@ async function main(argv, projectDir) {
   }
   // The ledger's test-name line is left out whole when no touched root names its form.
   const shown = filled.testNames === null ? template.replace(/^.*\{testNames\}.*(?:\n|$)/m, '') : template
-  const brief = shown.replace(/\{(\w+)\}/g, (_, slot) => filled[slot])
+  const brief = shown.replace(/\{(\w+)\}/g, (_, slot) => filled[slot]) + (JUDGES.has(agent) && agent !== RESOLUTIONS ? settled(projectDir, branch, commit, earlier, values.issue) : '')
   const saved = join(out, 'briefs', `${name}.txt`)
   writeFileSync(saved, brief)
+  if (Object.hasOwn(ROUNDS, agent)) saveRound(projectDir, agent, commit)
+  if (agent === 'retro-miner') saveAudited(projectDir, RELEASE)
   process.stdout.write(brief)
   process.stderr.write(`saved: ${saved}\n`)
   logEvent('brief', { agent, name, sha256: briefHash(brief) }, { by: 'brief', cwd: projectDir })
@@ -130,6 +145,27 @@ function mustBuild(agent, projectDir, commit, base) {
   const { untracked } = check.code
   const beside = untracked.length ? ` It read files git doesn't track, which the commit may lack: ${untracked.slice(0, 5).join(', ')}${untracked.length > 5 ? ` and ${untracked.length - 5} more` : ''}. Commit, ignore or delete them.` : ''
   throw new Stop(`the last build check passed on other code than ${commit.slice(0, 7)} holds, so nothing shows that what ships builds.${beside} Commit, run ${run}, then render again.`)
+}
+
+/** The commits [agent] was briefed on before [commit] in this sign-off, or a Stop when a new round of it would be one too many. */
+function mustHaveRound(projectDir, agent, commit) {
+  const commits = roundsOf(projectDir)[agent] ?? []
+  const most = ROUNDS[agent]
+  if (commits.includes(commit)) return commits.slice(0, commits.indexOf(commit))
+  if (commits.length < most) return commits
+  const why = agent === 'adversary' ? 'the adversary runs once in a sign-off, in its first batch' : `the ${agent} has run its ${most} rounds, and there is no third`
+  throw new Stop(`${why} (${commits.map((each) => each.slice(0, 7)).join(', ')}). Decide what is still open and log it for the user's review, as the sign-off's references/decisions.md says. If a new sign-off starts here, end the last one first: node ${join(dirname(SCRIPT), 'sign-off.mjs')} done.`)
+}
+
+/** What a judge is told beside its slots: the user's rulings in the [issue] file, and in a second round the commits made since the [earlier] one. */
+function settled(projectDir, { git }, commit, earlier, issue) {
+  if (issue && !existsSync(resolve(projectDir, issue))) throw new Stop(`no issue at ${issue}.`)
+  const rulings = issue ? [...readFileSync(resolve(projectDir, issue), 'utf8').matchAll(RULING)].map((match) => `- ${match[1].trim()}\n`) : []
+  const since = earlier.at(-1)
+  return [
+    rulings.length ? `The user has ruled on these questions. Take each as settled, and don't raise it again:\n${rulings.join('')}` : '',
+    since ? `This is the second round. Start from the commits made since the first, at ${since.slice(0, 7)}, and read anything else you want:\n${git('log', '--reverse', '--format=- %h %s', `${since}..${commit}`)}\n` : '',
+  ].join('')
 }
 
 /** Stops the resolutions brief on a [pack] that fails its lint, given the [issue] file its JUSTIFIED cells quote. */

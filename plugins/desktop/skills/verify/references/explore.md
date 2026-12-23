@@ -7,7 +7,7 @@ conversation, and never hand it the walk-through's results, so it doesn't anchor
 passed. `verify.mjs` is the skill's one entrypoint, as in [SKILL.md](../SKILL.md).
 
 1. **Stamp the code**: `verify.mjs result head <issue>`. On the code the walk-through ran on it
-   changes nothing. On changed code it drops the walk-through's rows, which no longer stand.
+   changes nothing. On changed code, `check` calls each earlier row stale until it is walked again or carried.
    Then **open the app**, if the walk-through has closed it: `verify.mjs app open`. Note the
    command it prints to drive the app. When it stops, spawn the tester anyway, with its STOP as
    printed in the app slot: the charters come from the diff, and the tester records each one it
@@ -43,6 +43,9 @@ passed. `verify.mjs` is the skill's one entrypoint, as in [SKILL.md](../SKILL.md
    transcript (`transcript.mjs check <transcript> break-it-tester`), which compares the brief it
    was sent with the one rendered, byte for byte. A re-run takes `--label 2`, `3` and on, and
    its check the same label.
+
+   On a run after a fix, `claims` also names each stale charter the fix can reach, as "Drive again:
+   <EX key>: <the charter>", never with its earlier result.
 
    Its contract (the charter form, the heuristic families, the report) is in its definition.
    Add nothing that says what passed or what the change is for. A claim names the kind of

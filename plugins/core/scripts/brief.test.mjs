@@ -591,6 +591,66 @@ test('a sign-off judge gets no brief until the build check passed, and a judge r
   assert.equal(alone.status, 0, alone.stderr)
 })
 
+/** Renders the [agent] brief a sign-off sends in [dir], with [args]. */
+const judge = (dir, agent, ...args) => render(dir, [agent, '--slot', 'what=x', '--slot', 'issue=none', '--slot', 'files=none', ...(agent === 'adversary' ? ['--slot', 'parent=none'] : []), ...args])
+/** Commits a new total in [dir]. */
+const change = (dir, total) => {
+  writeFileSync(join(dir, 'web/app/cart.ts'), `export const total = ${total}\n`)
+  git(dir, 'commit', '-qam', `Total ${total}`)
+}
+
+test('a judge gets two rounds and the adversary one, a round being a commit, until the sign-off is over', () => {
+  // Given each judge briefed on a commit, twice
+  const dir = project()
+  for (const agent of ['adversary', 'acceptance-ledger']) for (const label of [[], ['--label', '2']]) assert.equal(judge(dir, agent, ...label).status, 0, agent)
+
+  // When they are briefed on a second and a third commit, and again once the sign-off is over
+  const first = git(dir, 'rev-parse', '--short=7', 'HEAD')
+  change(dir, 2)
+  const second = ['adversary', 'acceptance-ledger'].map((agent) => judge(dir, agent, '--label', '3'))
+  change(dir, 3)
+  const third = judge(dir, 'acceptance-ledger', '--label', '4')
+  runScript(join(HERE, 'sign-off.mjs'), dir, ['done'])
+  const next = judge(dir, 'adversary')
+
+  // Then the adversary has no second round, the ledger's names what changed since the first, and it has no third
+  assert.equal(second[0].status, 1)
+  assert.match(second[0].out, new RegExp(`STOP: the adversary runs once in a sign-off, in its first batch \\(${first}\\)\\. Decide what is still open and log it`))
+  assert.equal(second[1].status, 0, second[1].out)
+  assert.match(second[1].stdout, new RegExp(`This is the second round\\. Start from the commits made since the first, at ${first}, and read anything else you want:\\n- [0-9a-f]{7,} Total 2\\n$`))
+  assert.equal(third.status, 1)
+  assert.match(third.out, /STOP: the acceptance-ledger has run its 2 rounds, and there is no third/)
+  assert.equal(next.status, 0, next.out)
+  assert.doesNotMatch(next.stdout, /second round/)
+})
+
+test('a brief that did not render counts as no round', () => {
+  // Given an adversary's brief that lacks its slots
+  const dir = project()
+  assert.equal(render(dir, ['adversary']).status, 1)
+  change(dir, 2)
+
+  // When it is briefed on the next commit
+  // Then it is its first round
+  assert.equal(judge(dir, 'adversary').status, 0)
+})
+
+test('every judge is told what the user has ruled on, in the words the issue holds', () => {
+  // Given an issue with two rulings, and a line that only speaks of one
+  const dir = project()
+  writeFileSync(join(dir, '.git/issue.md'), '- **Ruling (2026-10-02):** Half up or half even? "half up"\n* **Ruling:** Is the total hidden on phones? "yes, hide it"\n\nA ruling is owed on tax.\n')
+
+  // When a judge is briefed with it, and one without
+  const told = judge(dir, 'acceptance-ledger', '--issue', '.git/issue.md')
+  const untold = judge(dir, 'acceptance-ledger', '--label', '2')
+  const lost = judge(dir, 'acceptance-ledger', '--label', '3', '--issue', 'gone.md')
+
+  // Then only the first has them, whole, and a file that isn't there stops the brief
+  assert.ok(told.stdout.endsWith(`The user has ruled on these questions. Take each as settled, and don't raise it again:\n- Half up or half even? "half up"\n- Is the total hidden on phones? "yes, hide it"\n`), told.stdout)
+  assert.doesNotMatch(untold.stdout, /ruled/)
+  assert.deepEqual([lost.status, /STOP: no issue at gone\.md\./.test(lost.out)], [1, true], lost.out)
+})
+
 test('the resolutions brief needs the check to have passed on the code it judges, and a pack that lints clean', () => {
   // Given a checked branch whose pack holds every source, one whose finding has no resolution, and slots for each
   const dir = project()
@@ -601,7 +661,7 @@ test('the resolutions brief needs the check to have passed on the code it judges
   writeFileSync(join(dir, 'log.txt'), `${JSON.stringify(handback)}\n`)
   pack('pack.md', 'Dismissed: the ADR names it so')
   pack('open.md', '')
-  const args = (file) => ['resolutions', '--slot', 'what=The cart total starts at 1.', '--slot', `pack=${file}`, '--slot', 'transcripts=none', '--slot', 'runs=none', '--slot', 'scratch=not allowed']
+  const args = (file) => ['resolutions', '--slot', 'what=The cart total starts at 1.', '--slot', `pack=${file}`, '--slot', 'rows=all', '--slot', 'transcripts=none', '--slot', 'runs=none', '--slot', 'scratch=not allowed']
 
   // When the brief is rendered with each pack, again once more code is committed than was checked, and beside a file git doesn't track
   const clean = render(dir, args('pack.md'))

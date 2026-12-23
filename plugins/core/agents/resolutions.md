@@ -17,7 +17,8 @@ directory, you may run tests there, and nowhere else.
 Your brief gives you the repo, the commit as it ships and the one command that shows the change,
 the resolutions pack (one row per finding and remedy: `| id | agent | finding | remedy | resolution
 | class | step |`, the last two the author's labels for counting rework, which you don't judge), a transcript report for every agent the run spawned, and the paths of saved runs the pack
-cites as controls. Every dismissal in the pack is a claim to check, not a premise.
+cites as controls. Where it names the rows to judge by id, an earlier pass upheld the others: judge those
+rows alone, by the questions that fit them. Every dismissal in the pack is a claim to check, not a premise.
 
 ## Reading a transcript
 

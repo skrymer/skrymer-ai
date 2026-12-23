@@ -1,6 +1,6 @@
 ---
 name: sign-off-close
-description: The closing phase of core:feature-sign-off, which invokes it once every gate has passed: the last check, the design findings log, the commit and push, the conformance check with its auditor, and the retro with its miner, routing each deviation and lesson (upstream ones through core:report on the user's yes). Use only inside a running sign-off, after its gates; never to commit, push or run a retro on its own.
+description: The closing phase of core:feature-sign-off, which invokes it once every gate has passed: the last check, the design findings log, the commit and push, the conformance check, and when they are due its auditor and the retro with its miner, routing each deviation and lesson (upstream ones through core:report on the user's yes). Use only inside a running sign-off, after its gates; never to commit, push or run a retro on its own.
 user-invocable: false
 ---
 
@@ -12,18 +12,20 @@ scripts from the project root, where `<scripts>` is `<base>/../../scripts`, core
 directory, and `<base>` is this skill's base directory. **Render every brief** with
 `node <scripts>/brief.mjs` and send its output exactly as printed, never retyped or added to
 ([../feature-sign-off/references/briefs.md](../feature-sign-off/references/briefs.md)). When
-the retro is done, the sign-off emits its report
+these are done, the sign-off emits its report
 ([../feature-sign-off/references/report-template.md](../feature-sign-off/references/report-template.md))
 and runs `node <scripts>/sign-off.mjs done`, its last command, on the branch it signed off.
 
 ## After the gates
 
 1. If any gate changed code, run `node <scripts>/sign-off.mjs check` once more. It must pass before the commit.
+   With verify in the plan, its `result check <issue> --explore` must pass too: a verdict from before a
+   code change is walked again or carried first.
 2. **Publish the decisions** the sign-off took, if any
    ([../feature-sign-off/references/decisions.md](../feature-sign-off/references/decisions.md)), then
    **lint the pack for the last time**, whether or not any gate changed code:
    `node <scripts>/pack-lint.mjs <pack> --issue <file> --final`, which also fails a claim still
-   open. A problem it names goes back to the gate that owns the row.
+   open, and a walk-through verdict the code has changed under. A problem it names goes back to the gate that owns the row.
 3. **Log the design findings**, whether or not any gate changed code:
    `node <scripts>/design-findings.mjs <pack>` adds the pack's design findings, fixed or
    justified, to the branch's log under `docs/design-findings/`. The log goes in the commit, so a
@@ -34,7 +36,9 @@ and runs `node <scripts>/sign-off.mjs done`, its last command, on the branch it 
 5. **Conformance.** Check each step of the issue's workflow instance against its own skill or
    agent text (ADR 0046). Run `node <scripts>/transcript.mjs conform --instance --pack <pack>` and save its
    output: the sign-off's order and presence, every judge's brief and type, the required
-   artifacts, and the gates on every write, each deviation with its evidence. Then spawn the
+   artifacts, and the gates on every write, each deviation with its evidence. It runs in every
+   sign-off, and you route what it finds. **Its auditor and the retro run only when the plan says they are due**,
+   or the user asks; otherwise report both as not due, never as passed, and skip to the report. When due, spawn the
    **conformance auditor** (`core:conformance-auditor`) with that output
    (`--slot-file conformance=…`), the session ids it lists under `sessions:`, every
    transcript report, the pack and the issue, which its brief names, and save its report. It judges what the script
@@ -43,9 +47,9 @@ and runs `node <scripts>/sign-off.mjs done`, its last command, on the branch it 
    as the retro's lessons are routed below: a run-fault is a local lesson in the project home it
    names; a rule-misfit whose text is in a skrymer-ai plugin is an upstream issue, filed by the
    same steps on the user's yes, one in the project's own skill or agent is a local edit of that
-   file, and one in another plugin is a local workaround in the project file it names. A deviation never blocks or undoes the push. It runs in every
-   sign-off, before the summaries, so its cost is in the instance summary the retro judges.
-6. **Retro.** Save two summaries and the rework report:
+   file, and one in another plugin is a local workaround in the project file it names. A deviation never blocks or undoes the push. The auditor runs
+   before the summaries, so its cost is in the instance summary the retro judges.
+6. **Retro**, when it is due. Save two summaries and the rework report:
    - the run summary, `node <scripts>/transcript.mjs run --pack <pack> <every transcript>`: each gate's rounds,
      each agent's usage and timing, and your own usage, read from the session transcript the
      subagents sit under, or "unavailable";

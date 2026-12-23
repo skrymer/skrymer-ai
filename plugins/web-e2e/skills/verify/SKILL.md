@@ -15,7 +15,7 @@ Scripts do the deterministic parts, all through one entrypoint, `node <base>/../
 
 | Command | Does |
 | --- | --- |
-| `verify.mjs result head <issue>` / `charter <issue> "<charter>"` / `record …` / `check <issue> [--explore]` | The results file the coverage report reads, the charters an exploration registers, and the check that every AC and charter has a result. |
+| `verify.mjs result head <issue>` / `charter <issue> "<charter>"` / `record …` / `carry <AC\|EX> --note "<why>"` / `check <issue> [--explore]` | The results file the coverage report reads, the charters an exploration registers, a verdict kept over a change that can't reach it, and the check that every AC and charter has a result for this code. |
 | `verify.mjs stack up [--disposable-db] [--env K=V …]` / `down` | Starts the stack, a fresh signed-in verify user and the dev server from the project config; prints `dev server: <url>`. `down` stops only what `up` started. |
 | `verify.mjs api users <n>` / `request <METHOD> <path> [--as <email>] [--data <json>] [--expect <status>]` | Seeds data and checks server rules through the dev proxy, with the cookie jar and CSRF pair handled. |
 | `verify.mjs browser open [--headed] <url>` / `layout <target>` / `close` | One headless `playwright-cli` session per target; prints the command that drives each and where screenshots go. `layout` runs the scripted layout checks. |
@@ -30,9 +30,11 @@ and never write the results file or a verdict table in place of `record` and `ch
    nth checklist item under "Acceptance criteria" is `AC-<issue>.<n>`, checked or not. Mark
    each **visible** (something on screen shows it) or **not visible** with a one-line reason:
    a server-side rule, an ADR, a CI check. A server rule the UI can reach is visible.
-2. **Stamp the code**: `verify.mjs result head <issue>`. The walk-through runs on the code that
-   ships. `record` refuses rows once the code changes, so don't fix anything mid-walk: record
-   the fail, finish, and walk again from `head` after the fix.
+2. **Commit, then stamp the code**: `verify.mjs result head <issue>`. Rows walked on uncommitted code
+   are dropped once it changes. `record` refuses rows once the code changes, so don't fix anything mid-walk: record
+   the fail and finish. **After a fix**, stamp again: `check` names each AC and charter walked before
+   the change as `STALE`, with the files changed since. Walk again each one the change can reach, and
+   keep the others with `result carry <AC|EX> --note "<why no change reaches it>"`. When in doubt, walk.
 3. **Record the not-visible ACs**: `verify.mjs result record AC-<issue>.<n> - not-visible --note "<reason>"`.
 4. **Bring the stack up**: `verify.mjs stack up` (`--disposable-db` when the walk writes data
    you don't want kept). Drive the URL it prints, never the port you expected.

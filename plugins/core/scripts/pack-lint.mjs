@@ -78,8 +78,9 @@ import { ledgerReport, mutationsOf, testRows } from './ledger-report.mjs'
 import { cells } from './markdown-table.mjs'
 import { CLASSES, STEPS } from './finding-classes.mjs'
 import { logEvent } from './events.mjs'
-import { codeNow, lastCheck, lastPlan, treeOf } from './sign-off-state.mjs'
-import { exploredCharters } from './verify-result.mjs'
+import { lastCheck, lastPlan } from './sign-off-state.mjs'
+import { issueAt } from './session-ledger.mjs'
+import { exploredCharters, staleKeys } from './verify-result.mjs'
 
 export { cells }
 
@@ -257,6 +258,7 @@ function main(args, projectDir) {
     }
   }
   for (const { id } of decisions) if (!cited.has(id)) problems.push(`${id}: ${DECISIONS} logs this decision, and no row of the pack cites it. End the cell of the finding it settled with " — ${id}".`)
+  if (values.final) problems.push(...staleVerdicts(projectDir))
   if (values.final && decisions.length && !publishedAt(decisionsFile)) problems.push(`${DECISIONS}: not published as it stands, so the user can't review it. Run decisions.mjs publish, and link the issue from the PR.`)
   if (!problems.length) {
     if (!values['no-log']) {
@@ -326,6 +328,16 @@ function missingJudges(projectDir, agents) {
     .map(([judge, why]) => `${judge}: no source, and ${why}. Launch it if it never ran; one that found nothing is still a source, with 0 findings.`)
 }
 
+/** The branch's walk-through results recorded before the code last changed, one problem per issue: what ships was not walked (ADR 0060). */
+function staleVerdicts(projectDir) {
+  if (!lastPlan(projectDir)?.gates?.includes('verify')) return []
+  const roots = lastCheck(projectDir)?.roots ?? ['']
+  return (issueAt(projectDir)?.issues ?? []).flatMap((issue) => {
+    const keys = staleKeys(projectDir, issue, roots)
+    return keys.length ? [`${keys.join(', ')}: walked on code that changed since, so nothing shows they hold on the code that ships. Walk again what a change can reach and carry the rest: verify's \`result check ${issue} --explore\` names the files changed since each.`] : []
+  })
+}
+
 /** Why the claim in [resolution] is still open, or null once the charter it names passed everywhere it was driven, on the code that ships. */
 function openClaim(projectDir, resolution) {
   const cited = CLAIM.exec(resolution.replaceAll('\\|', '|'))
@@ -333,13 +345,12 @@ function openClaim(projectDir, resolution) {
   const [, issue, n, text] = cited
   const key = `EX-${issue}.${n}`
   const roots = lastCheck(projectDir)?.roots ?? ['']
-  const { charters, current } = exploredCharters(projectDir, issue, (commit) => codeNow(projectDir, roots).trees.includes(treeOf(projectDir, commit, roots)))
-  const charter = charters.find((each) => each.key === key)
+  const charter = exploredCharters(projectDir, issue, roots).find((each) => each.key === key)
   if (!charter?.rows.length) return `the claim cites charter ${key}, which verify recorded no result for. Have the break-it tester drive it, or fix the finding.`
   if (charter.text !== text) return `the claim cites charter ${key} as "${text}", and verify registered "${charter.text}" under that number. Cite the charter that tested this claim, or have one driven.`
   const failed = charter.rows.find(({ status }) => status !== 'pass')
   if (failed) return `the claim cites charter ${key}, recorded as ${failed.status} at ${failed.target}, so it doesn't hold. The finding is open again: fix it.`
-  return current ? null : `the claim cites charter ${key}, driven on other code than ships now. Run verify's walk-through and exploration again on this code.`
+  return charter.current ? null : `the claim cites charter ${key}, driven on other code than ships now. Have it driven again on this code, or carry it with why no change since reaches it (verify's result carry).`
 }
 
 const git = (cwd, ...args) => spawnSync('git', args, { cwd, encoding: 'utf8' })

@@ -56,7 +56,7 @@ process.stdout.write(${JSON.stringify(ISSUE)})
  * of a gated file was judged by the TDD and skill gates, and the only Bash command ran the tests.
  * Each option makes one step deviate.
  */
-function instance({ simplifyAt = '10:01:00', adversaryBrief, skipRow = false, bashWrite = false, ungatedEdit = false, judges = JUDGES, extra = [], gates = ['simplify', 'code-review', 'verify'], preflight = '10:00:05', weakening = '10:04:00', failedEdit = false, worktreeBash = false, walked = true, judgingAt = '10:03:00', closeAt = '10:32:00' } = {}) {
+function instance({ simplifyAt = '10:01:00', adversaryBrief, skipRow = false, bashWrite = false, ungatedEdit = false, judges = JUDGES, extra = [], gates = ['simplify', 'code-review', 'verify'], preflight = '10:00:05', weakening = '10:04:00', failedEdit = false, worktreeBash = false, walked = true, audit, judgingAt = '10:03:00', closeAt = '10:32:00' } = {}) {
   const dir = realpathSync(tempDir('conform-project-'))
   writeFiles(dir, {
     '.claude/skrymer-ai.config.mjs': "export default { stacks: { 'web-e2e': { roots: ['web'] } }, tdd: { files: ['web/src/**'] }, skills: { files: [{ id: 'cart', path: '^web/src/', skills: ['cart-rules'], why: 'The cart follows its rules.' }] } }\n",
@@ -111,7 +111,7 @@ function instance({ simplifyAt = '10:01:00', adversaryBrief, skipRow = false, ba
       answered(simplifyAt, 's1', 'Launching skill: simplify') +
       (judgingAt ? call(judgingAt, 'p1', 'Skill', { skill: 'core:sign-off-judging' }) + answered(judgingAt, 'p1', 'Launching skill: core:sign-off-judging') : '') +
       agents.map(({ name, type, time, sent }) => call(time, `a-${name}`, 'Agent', { subagent_type: type, description: name, prompt: sent })).join('') +
-      (walked ? call('10:30:00', 'v1', 'Skill', { skill: 'web-e2e:verify' }) + answered('10:30:00', 'v1', 'Launching skill: web-e2e:verify') : '') +
+      (walked ? call('10:05:30', 'v1', 'Skill', { skill: 'web-e2e:verify' }) + answered('10:05:30', 'v1', 'Launching skill: web-e2e:verify') : '') +
       (closeAt ? call(closeAt, 'p2', 'Skill', { skill: 'core:sign-off-close' }) + answered(closeAt, 'p2', 'Launching skill: core:sign-off-close') : '')
   )
   const subagents = join(root, SESSION, 'subagents')
@@ -141,7 +141,7 @@ function instance({ simplifyAt = '10:01:00', adversaryBrief, skipRow = false, ba
       ...judged('09:01:02', spec),
       ...(ungatedEdit ? [] : judged('09:05:03', cart)),
       ...(preflight ? [event(preflight, 'preflight', { mode: 'sign-off', outcome: 'ready', lacking: [], checks: 3, ms: 400 })] : []),
-      event('10:00:10', 'sign-off-plan', { by: 'sign-off', gates }),
+      event('10:00:10', 'sign-off-plan', { by: 'sign-off', gates, audit }),
       ...(weakening ? [event(weakening, 'test-weakening', { files: 1, findings: 0 })] : []),
       ...rendered.map(({ name, agent, time }) => event(time, 'brief', { agent, name, sha256: sha(brief(name)) })),
     ].join('\n')}\n`,
@@ -173,7 +173,7 @@ test('conform finds no deviation in an instance that followed every step’s tex
       `  ${SESSION}: ${conductor}\n` +
       'sign-off: started 2026-12-17T10:00:00Z, gates selected: simplify, code-review, verify\n' +
       '--- checked\n' +
-      "order and presence: preflight, plan, simplify, sign-off-judging, test-weakening, code-review, adversary, acceptance-ledger, resolutions, verify, sign-off-close, in core's order\n" +
+      "order and presence: preflight, plan, simplify, sign-off-judging, test-weakening, code-review, adversary, acceptance-ledger, verify, resolutions, sign-off-close, in core's order\n" +
       '  pending: conformance, retro, which run after this check\n' +
       'briefs and agent types: 4 judges, each launched as its definition with its rendered brief\n' +
       'required artifacts: the ledger; the verify results (2 ACs, every one with a result.); the pack not checked (no --pack given); the retro pending\n' +
@@ -194,12 +194,13 @@ test('conform reports a gate that ran out of core’s order, with where each ste
   const log = join(dir, '.git', 'skrymer-ai', 'events', '42.jsonl')
   assert.equal(
     deviations(stdout),
-    '--- deviations: 5\n' +
+    '--- deviations: 6\n' +
       `1. order: sign-off-judging ran at 2026-12-17T10:03:00Z, before simplify at 2026-12-17T10:10:00Z, which core runs first\n   evidence: Skill core:sign-off-judging (tool call p1) in ${conductor}\n   evidence: Skill simplify (tool call s1) in ${conductor}\n` +
       `2. order: test-weakening ran at 2026-12-17T10:04:00Z, before simplify at 2026-12-17T10:10:00Z, which core runs first\n   evidence: the test-weakening event at 2026-12-17T10:04:00Z in ${log}\n   evidence: Skill simplify (tool call s1) in ${conductor}\n` +
       `3. order: code-review ran at 2026-12-17T10:05:10Z, before simplify at 2026-12-17T10:10:00Z, which core runs first\n   evidence: ${paths['code-reviewer']}\n   evidence: Skill simplify (tool call s1) in ${conductor}\n` +
       `4. order: adversary ran at 2026-12-17T10:05:11Z, before simplify at 2026-12-17T10:10:00Z, which core runs first\n   evidence: ${paths.adversary}\n   evidence: Skill simplify (tool call s1) in ${conductor}\n` +
-      `5. order: acceptance-ledger ran at 2026-12-17T10:05:12Z, before simplify at 2026-12-17T10:10:00Z, which core runs first\n   evidence: ${paths['acceptance-ledger']}\n   evidence: Skill simplify (tool call s1) in ${conductor}\n`
+      `5. order: acceptance-ledger ran at 2026-12-17T10:05:12Z, before simplify at 2026-12-17T10:10:00Z, which core runs first\n   evidence: ${paths['acceptance-ledger']}\n   evidence: Skill simplify (tool call s1) in ${conductor}\n` +
+      `6. order: verify ran at 2026-12-17T10:05:30Z, before simplify at 2026-12-17T10:10:00Z, which core runs first\n   evidence: Skill web-e2e:verify (tool call v1) in ${conductor}\n   evidence: Skill simplify (tool call s1) in ${conductor}\n`
   )
 })
 
@@ -217,10 +218,11 @@ test('conform reports a sign-off whose test weakening check never ran, or ran af
   const log = join(late.dir, '.git', 'skrymer-ai', 'events', '42.jsonl')
   assert.equal(
     deviations(after),
-    '--- deviations: 3\n' +
+    '--- deviations: 4\n' +
       `1. order: code-review ran at 2026-12-17T10:05:10Z, before test-weakening at 2026-12-17T10:06:00Z, which core runs first\n   evidence: ${late.paths['code-reviewer']}\n   evidence: the test-weakening event at 2026-12-17T10:06:00Z in ${log}\n` +
       `2. order: adversary ran at 2026-12-17T10:05:11Z, before test-weakening at 2026-12-17T10:06:00Z, which core runs first\n   evidence: ${late.paths.adversary}\n   evidence: the test-weakening event at 2026-12-17T10:06:00Z in ${log}\n` +
-      `3. order: acceptance-ledger ran at 2026-12-17T10:05:12Z, before test-weakening at 2026-12-17T10:06:00Z, which core runs first\n   evidence: ${late.paths['acceptance-ledger']}\n   evidence: the test-weakening event at 2026-12-17T10:06:00Z in ${log}\n`
+      `3. order: acceptance-ledger ran at 2026-12-17T10:05:12Z, before test-weakening at 2026-12-17T10:06:00Z, which core runs first\n   evidence: ${late.paths['acceptance-ledger']}\n   evidence: the test-weakening event at 2026-12-17T10:06:00Z in ${log}\n` +
+      `4. order: verify ran at 2026-12-17T10:05:30Z, before test-weakening at 2026-12-17T10:06:00Z, which core runs first\n   evidence: Skill web-e2e:verify (tool call v1) in ${late.conductor}\n   evidence: the test-weakening event at 2026-12-17T10:06:00Z in ${log}\n`
   )
 })
 
@@ -317,7 +319,7 @@ test('conform finds no deviation in an unusual order its texts allow: the judges
   const { stdout } = conform(dir)
 
   // Then nothing deviates, and the re-run counts as the code review's second round, not a step out of order
-  assert.match(stdout, /^order and presence: preflight, plan, simplify, sign-off-judging, test-weakening, acceptance-ledger, adversary, code-review, resolutions, verify, sign-off-close, in core's order$/m)
+  assert.match(stdout, /^order and presence: preflight, plan, simplify, sign-off-judging, test-weakening, acceptance-ledger, adversary, code-review, verify, resolutions, sign-off-close, in core's order$/m)
   assert.match(stdout, /^briefs and agent types: 5 judges, each launched as its definition with its rendered brief$/m)
   assert.equal(deviations(stdout), '--- deviations: none\n')
 })
@@ -400,7 +402,7 @@ test('conform reports a retro miner that never handed back, and a pack that fail
   const { stdout } = conform(dir, '--pack', 'pack.md')
 
   // Then the retro counts as run, in order, and both artifacts are named
-  assert.match(stdout, /^order and presence: preflight, plan, simplify, sign-off-judging, test-weakening, code-review, adversary, acceptance-ledger, resolutions, verify, sign-off-close, conformance, retro, in core's order$/m)
+  assert.match(stdout, /^order and presence: preflight, plan, simplify, sign-off-judging, test-weakening, code-review, adversary, acceptance-ledger, verify, resolutions, sign-off-close, conformance, retro, in core's order$/m)
   assert.match(deviations(stdout), /^--- deviations: 2\n1\. artifact: the resolutions pack fails its lint \(pack-lint\.mjs pack\.md\)\n {3}evidence: pack lint: 1 problem\..*\n {3}evidence: - CR-1: no resolution\..*\n/)
   assert.ok(deviations(stdout).endsWith(`2. artifact: the retro miner never handed back its report through SubagentHandback\n   evidence: ${paths['retro-miner']}\n`), stdout)
 })
@@ -519,6 +521,19 @@ test('every gate core can select has a place in the order and a step that shows 
   assert.deepEqual(unplaced, [])
 })
 
+test('conform expects the conformance auditor and the retro only in a sign-off whose plan had them due', () => {
+  // Given an instance whose plan says they are not due, one that ran the retro all the same, and one where they are due and pending
+  const [notDue, asked, due] = [{ audit: false }, { audit: false, extra: [{ name: 'retro-miner', agent: 'retro-miner', time: '10:40:00' }] }, { audit: true }].map((options) => conform(instance(options).dir).stdout)
+
+  // When the conformance of each is checked
+  // Then none deviates, and each says what it did not expect or still waits for
+  for (const out of [notDue, asked, due]) assert.equal(deviations(out), '--- deviations: none\n')
+  assert.match(notDue, /^ {2}not due: conformance, retro, which run in the first sign-off after a new skrymer-ai release, or when asked for$/m)
+  assert.doesNotMatch(notDue, /pending/)
+  assert.match(asked, /^ {2}not due: conformance, which/m)
+  assert.match(due, /^ {2}pending: conformance, retro/m)
+})
+
 test('conform reports a conformance auditor that ran after the retro miner, and one that never ran before a retro', () => {
   // Given one instance whose conformance auditor launched after its retro miner, and one whose retro miner ran with no auditor before it
   const late = instance({
@@ -539,5 +554,5 @@ test('conform reports a conformance auditor that ran after the retro miner, and 
     `--- deviations: 1\n1. order: retro ran at 2026-12-17T10:40:00Z, before conformance at 2026-12-17T10:45:00Z, which core runs first\n   evidence: ${late.paths['retro-miner']}\n   evidence: ${late.paths['conformance-auditor']}\n`
   )
   assert.doesNotMatch(noneOut, /pending/)
-  assert.match(deviations(noneOut), /^--- deviations: 1\n1\. presence: conformance runs in every sign-off, and never ran\n/)
+  assert.match(deviations(noneOut), /^--- deviations: 1\n1\. presence: conformance was due, and never ran\n/)
 })
