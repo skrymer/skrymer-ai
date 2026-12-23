@@ -5,7 +5,7 @@ import { appendFileSync, readFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { eventsFile, logEvent, readEvents } from './events.mjs'
-import { GIT_ENV, git, gitProject, runScript } from './git-fixture.mjs'
+import { GIT_ENV, git, gitProject, runScript, writeFiles } from './git-fixture.mjs'
 import { tempDir } from './temp-dir.mjs'
 import { hold } from './turn-end.mjs'
 
@@ -53,6 +53,40 @@ test('a turn that ends between two gates with nothing running is refused, naming
   assert.match(reason, /last step it logged is the check of kotlin-spring \(api\); its gates, in order, are mutation, code-review\. Go on with the next step now\./)
   assert.match(reason, /If the user said to pause or stop, or a question only they can answer blocks every step left, run `node '?\/\S+sign-off\.mjs'? pause "<why>"`, tell them the sign-off is paused, on what, and which step is next/)
   assert.match(reason, /If the sign-off is over, run `node '?\/\S+sign-off\.mjs'? done`/)
+})
+
+test('the plan the script itself logs holds the turn', () => {
+  // Given a project whose sign-off was planned by the script, as the conductor runs it
+  const dir = signingOff()
+  writeFiles(dir, { '.claude/skrymer-ai.config.mjs': 'export default { stacks: {} }\n' })
+  const planned = runScript(SIGN_OFF, dir, [], { CLAUDE_CODE_SESSION_ID: 'sess-1' })
+  assert.equal(planned.status, 0, planned.out)
+
+  // When its turn ends
+  // Then it is refused
+  assert.match(endTurn(dir) ?? '', /The last step it logged is the plan/)
+})
+
+test('a session whose own sign-off is over is held in the next one it takes over', () => {
+  // Given a session that finished its own sign-off, and another session's plan after it
+  const dir = signingOff([PLAN, 'sign-off-done', ['sign-off-plan', { gates: [], ends: true }, 'sess-0']])
+
+  // When its turn ends before and after it runs a gate of the new one
+  // Then only the second is refused
+  assert.equal(endTurn(dir), null)
+  log(dir, ['brief', { name: 'adversary' }])
+  assert.ok(endTurn(dir))
+})
+
+test('only the end of this session’s own retro miner ends its sign-off', () => {
+  // Given a miner that has only started, another session's that returned, and an agent named like it
+  for (const event of [['agent-start', { agent: 'core:retro-miner' }], ['agent-end', { agent: 'core:retro-miner' }, 'sess-0'], ['agent-end', { agent: 'core:retro-miner-helper' }]]) {
+    // When the turn ends
+    // Then it is refused
+    assert.ok(endTurn(signingOff([PLAN, event])), JSON.stringify(event))
+  }
+  // And one launched without the plugin's prefix ends it
+  assert.equal(endTurn(signingOff([PLAN, ['agent-end', { agent: 'retro-miner' }]])), null)
 })
 
 test('every step that holds a turn is named in words', () => {
@@ -169,12 +203,12 @@ test('a sign-off that ended, or was left, holds no turn', () => {
 })
 
 test('a sign-off whose last gate is hours old was left, and holds no turn', () => {
-  // Given a plan, and a judged write long after it
-  const at = (hours) => new Date(Date.UTC(2026, 0, 1, hours)).toISOString()
-  const events = [{ type: 'sign-off-plan', ends: true }, { type: 'gate' }].map((event, i) => ({ ...event, session: 's', branch: 'b', at: at(i * 5) }))
+  // Given a plan, a gate an hour after it, and a judged write long after both
+  const at = (hours) => new Date(Date.UTC(2026, 0, 1) + hours * 3_600_000).toISOString()
+  const events = [{ type: 'sign-off-plan', ends: true, at: at(0) }, { type: 'check', stack: 'x', at: at(1) }, { type: 'gate', at: at(6) }].map((event) => ({ ...event, session: 's', branch: 'b' }))
 
-  // When a turn ends within six hours of the plan, and after
-  const [soon, late] = [5, 7].map((hours) => hold(events, 's', 'b', Date.parse(at(hours))).reason)
+  // When a turn ends six hours after the last gate, and a minute later
+  const [soon, late] = [7, 7 + 1 / 60].map((hours) => hold(events, 's', 'b', Date.parse(at(hours))).reason)
 
   // Then only the first is refused
   assert.ok(soon)

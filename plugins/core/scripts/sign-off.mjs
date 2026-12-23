@@ -42,6 +42,7 @@ import { FIXED_WITH_ENGINE, GATES, ignores, loadConfig } from './config.mjs'
 import { branchProblems } from './branch-check.mjs'
 import { defaultBranch, NoBaseline } from './branch.mjs'
 import { logEvent } from './events.mjs'
+import { issueAt } from './session-ledger.mjs'
 import { sh } from './shell-quote.mjs'
 import { codeNow, DOC, saveCheck, savePlan } from './sign-off-state.mjs'
 
@@ -71,8 +72,9 @@ function pause(why, projectDir) {
 
 /** Logs a [type] event with [fields], and says [recorded], or that nothing was. */
 function mark(type, fields, recorded, projectDir) {
-  const logged = logEvent(type, fields, { by: 'sign-off', cwd: projectDir })
-  process.stdout.write(`${logged ? recorded : "nothing was recorded: this checkout is on no branch that names an issue. If the sign-off ran on another branch, run this there."}\n`)
+  const at = issueAt(projectDir)
+  logEvent(type, fields, { by: 'sign-off', cwd: projectDir, at })
+  process.stdout.write(`${at ? recorded : "nothing was recorded: this checkout is on no branch that names an issue. If the sign-off ran on another branch, run this there."}\n`)
 }
 
 async function main(args, projectDir) {

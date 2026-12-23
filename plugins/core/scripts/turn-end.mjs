@@ -3,8 +3,8 @@
  * Stop hook: a turn inside a running sign-off doesn't end with nothing running (ADR 0060). A
  * sign-off that stops between two gates sits idle until the user notices, and says nothing is wrong.
  *
- * A session is in a sign-off from the `sign-off-plan` event it logs on this branch, or from the first
- * gate it runs in one another session planned there, until `sign-off.mjs done`, or until the retro
+ * A session is in a sign-off from the `sign-off-plan` event it logs on this branch, or, with none of its
+ * own still running, from the first gate it runs in the last one another session planned there, until `sign-off.mjs done`, or until the retro
  * miner, its last agent, has returned. One whose last gate is over STALE_MS old was abandoned, and one
  * planned before `done` existed (its plan has no `ends`) is left alone. There, a turn that ends is
  * refused, unless:
@@ -53,11 +53,10 @@ export function hold(events, session, branch, now = Date.now()) {
   const here = events.filter((event) => event && event.branch === branch)
   const isPlan = ({ type }) => type === 'sign-off-plan'
   const planned = here.findLastIndex((event) => isPlan(event) && event.session === session)
-  const start = planned < 0 ? here.findLastIndex(isPlan) : planned
-  if (start < 0 || !here[start].ends) return { reason: null }
-  const since = here.slice(start)
-  const own = since.filter((event) => event.session === session)
-  if (since.some(({ type }) => type === 'sign-off-done') || own.some(({ type, agent }) => type === 'agent-end' && LAST_AGENT.test(agent))) return { reason: null }
+  const over = (from) => here.slice(from).some(({ type, agent, session: by }) => type === 'sign-off-done' || (type === 'agent-end' && by === session && LAST_AGENT.test(agent)))
+  const start = planned < 0 || over(planned) ? here.findLastIndex(isPlan) : planned
+  if (start < 0 || !here[start].ends || over(start)) return { reason: null }
+  const own = here.slice(start).filter((event) => event.session === session)
   const last = own.findLast(({ type }) => type in GATE_EVENTS)
   if (!last || now - Date.parse(last.at) > STALE_MS) return { reason: null }
   const latest = (test) => own.findLastIndex(test)
@@ -69,7 +68,7 @@ export function hold(events, session, branch, now = Date.now()) {
     reason:
       `The sign-off is still running, and this turn would end with nothing running, so it would sit idle until the user noticed. ` +
       `The last step it logged is ${GATE_EVENTS[last.type](last)}${gates ? `; its gates, in order, are ${gates}` : ''}. Go on with the next step now. ` +
-      `If the user said to pause or stop, or a question only they can answer blocks every step left, run \`node ${sh(SIGN_OFF)} pause "<why>"\`, tell them the sign-off is paused, on what, and which step is next, and end the turn. ` +
+      `If the user said to pause or stop, or a question only they can answer blocks every step left, run \`node ${sh(SIGN_OFF)} pause "<why>"\`, tell them the sign-off is paused, on what, and which step is next, and end the turn with no work after the pause, which would void it. ` +
       `If the sign-off is over, run \`node ${sh(SIGN_OFF)} done\`.`,
   }
 }
