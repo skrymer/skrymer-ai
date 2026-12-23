@@ -271,7 +271,7 @@ export function signOffChecks(config, projectDir, { base, issues = [], ci = fals
     { label: 'core, briefs', test: () => baseProblem(projectDir, base) },
     { label: 'core, tree', test: () => treeProblem(projectDir, { ci }) },
     ...(tracked.length
-      ? [{ label: 'core, tracker', command: 'gh', args: ['auth', 'status', '--hostname', trackerHost(projectDir, env)], cwd: projectDir, why: `the acceptance ledger and verify can't read issue ${tracked.map((issue) => `#${issue}`).join(' and ')}`, install: 'install the GitHub CLI (https://cli.github.com), then sign in with gh auth login', timeout: GH_TIMEOUT_MS }]
+      ? [signedIn(projectDir, env, `the acceptance ledger and verify can't read issue ${tracked.map((issue) => `#${issue}`).join(' and ')}`)]
       : []),
     ...(config.duplication.length ? [jscpdCheck(projectDir, env)] : []),
     ...verifying,
@@ -283,6 +283,15 @@ export function signOffChecks(config, projectDir, { base, issues = [], ci = fals
   // The same probe in the same root runs once, though several gates need it; each broken check is its own.
   const key = (check) => (check.test ? check : JSON.stringify([check.command, check.args, check.cwd]))
   return [...core, ...packs.filter((check, i) => packs.findIndex((other) => key(other) === key(check)) === i)]
+}
+
+/** The check that gh is signed in to the tracker's host, which is needed for [why]. */
+const signedIn = (projectDir, env, why) => ({ label: 'core, tracker', command: 'gh', args: ['auth', 'status', '--hostname', trackerHost(projectDir, env)], cwd: projectDir, why, install: 'install the GitHub CLI (https://cli.github.com), then sign in with gh auth login', timeout: GH_TIMEOUT_MS })
+
+/** What keeps the sign-off from publishing the decisions it takes to a GitHub tracker, as lines to warn with, when no issue there had gh checked already. */
+async function unpublishable(config, projectDir, checks) {
+  if (config.tracker.kind !== 'github' || checks.some(({ label }) => label === 'core, tracker')) return []
+  return runChecks([signedIn(projectDir, process.env, "the sign-off can't publish a decision it takes for the user's review, which its close needs")])
 }
 
 const ISSUE_NUMBER = /^\d+$/
@@ -384,6 +393,7 @@ async function main(argv, projectDir) {
   const gates = config.signOff.gates.join(', ') || 'none'
   if (!problems.length) {
     process.stdout.write(`preflight: ready for the sign-off (gates: ${gates}; ${checks.length} checks).\n`)
+    for (const line of await unpublishable(config, projectDir, checks)) process.stdout.write(`warning: ${line} A project with no issues on GitHub sets tracker.kind to "local".\n`)
     for (const issue of issues) {
       const warning = statesWarning(config, projectDir, issue)
       if (warning) process.stdout.write(`warning: ${warning}\n`)

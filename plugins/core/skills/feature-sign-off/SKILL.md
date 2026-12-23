@@ -126,7 +126,7 @@ ledger's proof, acting on what returned, and gate 4. Launch no judge before it i
    ([references/decisions.md](references/decisions.md)). Then spawn
    the **verdict auditor** (`core:verdict-auditor`) with the results file and the diff, and drive
    what it lists as UNCOVERED or WEAK. A FAIL goes back to the gate that owns the
-   fix, then here again. **If this gate changed code, the resolutions pass (gate 4) runs again** on what
+   fix, then here again. **If this gate changed code or logged a decision, the resolutions pass (gate 4) runs again** on what
    changed since it ran, each finding paired with its fix, before the commit: invoke
    `core:sign-off-judging` again first, unless it is still loaded whole.
 

@@ -74,7 +74,7 @@ import { parseArgs } from 'node:util'
 import { fileURLToPath } from 'node:url'
 import { assertionEdits } from './assertion-edits.mjs'
 import { branchOf } from './branch.mjs'
-import { APPLIED, appliedAnswers, decisionProblems, decisionsFile, publishedAt, publishedState, readDecisions, STANDING, standingAnswers, straight } from './decisions.mjs'
+import { APPLIED, STANDING, appliedAnswers, decisionProblems, decisionsFile, misnamed, publishedAt, publishedState, readDecisions, runningSince, standingAnswers, straight } from './decisions.mjs'
 import { ledgerReport, mutationsOf, testRows } from './ledger-report.mjs'
 import { cells } from './markdown-table.mjs'
 import { CLASSES, STEPS } from './finding-classes.mjs'
@@ -101,7 +101,7 @@ const RULED = /^RULED: "([^"]+)" — \S/
 const LOGGED = / — (D-\d+)$/
 const STANDS = / — standing "([^"]+)"$/
 /** What marks a criterion in the issue as the agent's own, not the user's. */
-const AGENTS_OWN = /\(decided by the agent\b[^)]*\)/i
+const AGENTS_OWN = /\bdecided by (?:the )?agent\b|\bagent(?:'s)? decision,? D-\d+|[([]D-\d+[)\]]/i
 const RERUN = /(?:^|\/)test-weakening-\d+\.log$/
 /** The source test-weakening.mjs's findings file is, its re-runs under their labels. */
 const WEAKENING = /^test-weakening(?:-\d+)?$/
@@ -124,7 +124,7 @@ function main(args, projectDir) {
   if (!path) throw new Stop('usage: pack-lint.mjs <pack.md> [--issue <file>] [--final] [--no-log]')
   if (values.issue && !existsSync(resolve(projectDir, values.issue))) throw new Stop(`no issue at ${values.issue}.`)
   const flat = (text) => straight(text.replaceAll(/^[ \t]*>[ \t]?/gm, '')).replace(/\s+/g, ' ')
-  const issueText = values.issue && readFileSync(resolve(projectDir, values.issue), 'utf8')
+  const issueText = values.issue && readFileSync(resolve(projectDir, values.issue), 'utf8').replaceAll('\r\n', '\n')
   const issue = issueText && flat(issueText)
   const agentsOwn = agentsOwnIn(issueText ?? '', flat)
   if (!existsSync(resolve(projectDir, path))) throw new Stop(`no pack at ${path}.`)
@@ -184,14 +184,16 @@ function main(args, projectDir) {
   const lostCommit = (id, form, sha) => (!inRepo || onBranch(projectDir, sha, base) ? null : `${id}: the ${form} cell cites commit ${sha}, which is not one this branch made. Cite the commit that holds the change now, as a rebase or a squash gives it a new one.`)
   const logPath = decisionsFile(projectDir) ?? join(dirname(resolve(projectDir, path)), 'decisions.md')
   const decisions = readDecisions(logPath) ?? []
-  const publishedIds = publishedState(logPath).ids
+  const published = publishedState(logPath).entries
+  const since = inRepo ? runningSince(projectDir) : null
   const applied = appliedAnswers(logPath)
-  problems.push(...decisionProblems(decisions, publishedIds))
+  problems.push(...misnamed(logPath).map((line) => `${logPath}: "${line}" is no entry's heading, which reads "## D-<n>: <the question>".`), ...decisionProblems(decisions, published, since))
   if (base && changesStanding(projectDir, base)) problems.push(`${STANDING}: this branch changes it, and a merge would make that the user's standing answer. Take it out; a change to it goes in on its own, when the user asks for it.`)
   let standing
   const cited = new Set()
   const seen = new Set()
-  for (const { id, agent, finding, remedy, resolution: cell, class: kind, step } of rows) {
+  for (const { id, agent, finding, remedy, resolution: written, class: kind, step } of rows) {
+    const cell = STANDS.test(straight(written)) ? straight(written).replaceAll('\\|', '|') : written
     const logged = LOGGED.exec(cell)?.[1]
     const stands = STANDS.exec(cell)?.[1]
     const resolution = cell.replace(LOGGED, '').replace(STANDS, '')
@@ -218,7 +220,7 @@ function main(args, projectDir) {
     if (!resolution) problems.push(`${id}: no resolution. Every finding is fixed or carries a reason it isn't.`)
     else if (WEAKENING.test(agent)) {
       const restored = RESTORED.exec(resolution)
-      const justified = JUSTIFIED.exec(resolution)
+      const justified = JUSTIFIED.exec(straight(resolution).replaceAll('\\|', '|'))
       if (restored) {
         const [, sha, log] = restored
         const lost = lostCommit(id, 'RESTORED', sha)
@@ -249,7 +251,7 @@ function main(args, projectDir) {
         else if (inRepo) for (const { file, before, after } of assertionEdits(projectDir, sha)) problems.push(`${id}: the refactor ${sha} rewrites an assertion in ${file}, from ${before} to ${after}. A refactor keeps behaviour, so its tests expect what they did: put the assertion back, or fix the finding red-first and cite it as FIXED. An assertion that belongs to another change goes in a commit of its own.`)
       }
     } else if (/^RULED\b/.test(resolution)) {
-      const ruled = RULED.exec(straight(resolution))
+      const ruled = RULED.exec(straight(resolution).replaceAll('\\|', '|'))
       if (logged) problems.push(`${id}: a ruling is the user's, and ${logged} is a decision of the sign-off's. Keep the one it is.`)
       if (!ruled) problems.push(`${id}: a RULED cell reads "RULED: \"<the user's words>\" — <what was done>", not "${resolution}". What the sign-off decided itself is DECIDED, ending " — D-<n>".`)
       else if (!issue) problems.push(`${id}: a RULED cell is checked against the issue's text; lint with --issue <file>.`)
@@ -262,11 +264,11 @@ function main(args, projectDir) {
       if (open) problems.push(`${id}: ${open}`)
     }
   }
-  for (const { id } of decisions) if (!cited.has(id) && !publishedIds.includes(id)) problems.push(`${id}: ${logPath} logs this decision, and no row of the pack cites it. End the cell of the finding it settled with " — ${id}".`)
+  for (const { id } of decisions) if (!cited.has(id) && !(published[id] && (since === null || Date.parse(published[id].at) < since))) problems.push(`${id}: ${logPath} logs this decision, and no row of the pack cites it. End the cell of the finding it settled with " — ${id}".`)
   if (values.final && (decisions.length || applied.length) && !publishedAt(logPath)) problems.push(`${logPath}: not published as it stands, so the user can't review it. Run decisions.mjs publish, and link the issue from the PR.`)
   if (!problems.length) {
     if (!values['no-log']) {
-      const outcome = (resolution) => OUTCOMES[/^[A-Z]+\b/.exec(resolution)?.[0]] ?? 'other'
+      const outcome = (resolution) => OUTCOMES[/^[A-Z]+\b/.exec(resolution)?.[0]] ?? (LOGGED.test(resolution) ? 'decided' : 'other')
       logEvent('findings', { rows: rows.map(({ id, agent, resolution, class: kind, step }) => ({ id, agent, class: kind, step, outcome: outcome(resolution) })) }, { by: 'pack-lint', cwd: projectDir })
     }
     process.stdout.write(`pack lint: ${count(rows.length, 'row')} from ${count(sources.length, 'source')}, clean.\n`)
@@ -389,14 +391,17 @@ function changesStanding(projectDir, base) {
 }
 
 /**
- * The user's standing answers, as [base], where the branch left the default branch, holds them. In a repo
- * with no origin that is where it left main or master, or its last commit on one; outside a repo, the file as it is.
+ * The user's standing answers: as origin's default branch holds them now, and as [base], where the branch left it,
+ * did. In a repo with no origin that is where it left main or master, or its last commit on one; outside a repo, the file as it is.
  */
 function standingOf(projectDir, branchBase, inRepo) {
   const base = branchBase ?? (inRepo ? (['main', 'master'].map((name) => git(projectDir, 'merge-base', 'HEAD', name)).find(({ status }) => status === 0)?.stdout.trim() ?? 'HEAD') : null)
   if (!base) return existsSync(resolve(projectDir, STANDING)) ? standingAnswers(readFileSync(resolve(projectDir, STANDING), 'utf8')) : []
-  const shown = git(projectDir, 'show', `${base}:./${STANDING}`)
-  return shown.status === 0 ? standingAnswers(shown.stdout) : []
+  const refs = branchBase ? [base, 'origin/HEAD', 'origin/main', 'origin/master'] : [base]
+  return refs.flatMap((ref) => {
+    const shown = git(projectDir, 'show', `${ref}:./${STANDING}`)
+    return shown.status === 0 ? standingAnswers(shown.stdout) : []
+  })
 }
 
 /** Where the branch left origin's default branch, or null in a repo without one. */
