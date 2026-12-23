@@ -49,7 +49,7 @@ import { LOGS } from './design-findings-logs.mjs'
 import { LABELLED, labelNeeded } from './labelled-agents.mjs'
 import { logEvent } from './events.mjs'
 import { existingArchitectureAdr, unrecorded } from './architecture-adr.mjs'
-import { lastCheck, roundsOf, runningPlan, saveAudited, saveRound, treeOf } from './sign-off-state.mjs'
+import { lastCheck, roundsOf, runningPlan, saveRound, treeOf } from './sign-off-state.mjs'
 
 const SCRIPT = fileURLToPath(import.meta.url)
 const PLUGIN_ROOT = join(dirname(SCRIPT), '..')
@@ -64,14 +64,14 @@ const ROUNDS_MAX = 2
 const ROUNDS = { 'code-reviewer': ROUNDS_MAX, 'design-reviewer': ROUNDS_MAX, 'security-reviewer': ROUNDS_MAX, 'check-adrs': ROUNDS_MAX, 'language-judge': ROUNDS_MAX, 'diagram-auditor': ROUNDS_MAX, 'acceptance-ledger': ROUNDS_MAX, adversary: 1 }
 /** The agents told the user's rulings besides the judges with rounds. */
 const TOLD = ['break-it-tester', 'verdict-auditor', 'mutant-triager']
+/** The agents whose brief is noted beside the rounds: the verdict auditor's judges what was carried, and the other two make a sign-off an audited one. */
+const NOTED = ['verdict-auditor', 'conformance-auditor', 'retro-miner']
 const RULING = /^\s*[-*] \*\*Ruling[^*]*:?\*\*:?\s*(\S.*)$/gm
 /** The judges only a sign-off launches: core:check-adrs, a mutation sweep and a walk-through brief theirs on their own too. */
 const JUDGES = new Set(['code-reviewer', 'design-reviewer', 'security-reviewer', 'language-judge', 'diagram-auditor', 'adversary', 'acceptance-ledger', RESOLUTIONS])
 
 /** The lockfiles a gate's diff leaves out: they change with every dependency and judge nothing. */
 const LOCKFILES = ['package-lock.json', 'pnpm-lock.yaml', 'yarn.lock', 'bun.lockb', 'gradle.lockfile', 'Cargo.lock', 'poetry.lock']
-
-const RELEASE = JSON.parse(readFileSync(join(PLUGIN_ROOT, '.claude-plugin', 'plugin.json'), 'utf8')).version
 
 class Stop extends Error {}
 
@@ -128,8 +128,7 @@ async function main(argv, projectDir) {
   const brief = shown.replace(/\{(\w+)\}/g, (_, slot) => filled[slot]) + (Object.hasOwn(ROUNDS, agent) || TOLD.includes(agent) ? settled(projectDir, branch, commit, earlier, values.issue) : '')
   const saved = join(out, 'briefs', `${name}.txt`)
   writeFileSync(saved, brief)
-  if (counted || agent === 'verdict-auditor') saveRound(projectDir, agent, name, commit)
-  if (agent === 'retro-miner') saveAudited(projectDir, RELEASE)
+  if (counted || NOTED.includes(agent)) saveRound(projectDir, agent, name, commit)
   process.stdout.write(brief)
   process.stderr.write(`saved: ${saved}\n`)
   if (relaunched && relaunched.commit !== branch.git('rev-parse', 'HEAD')) process.stderr.write(`a relaunch of ${name}, so it is briefed on ${commit.slice(0, 7)} as before. A second round takes a label of its own: --label 2.\n`)

@@ -288,3 +288,14 @@ test('every agent shipped in this repo is read-only, runs on its model and is na
   )
   assert.deepEqual(problems, [])
 })
+
+test('no text tells an agent to read an issue with `--comments` alone, which prints no body when gh writes to a pipe', () => {
+  // Given every file the plugins ship, evals aside
+  const files = execFileSync('git', ['ls-files', 'plugins'], { cwd: REPO, encoding: 'utf8' }).split('\n').filter((file) => /\.(?:md|txt)$/.test(file) && !file.includes('/evals/'))
+
+  // When each `gh issue view … --comments` is looked at
+  const alone = files.flatMap((file) => [...readFileSync(join(REPO, file), 'utf8').matchAll(/(.{0,40})gh issue view (\S+) --comments/g)].filter(([, before, n]) => !before.endsWith(`gh issue view ${n}; `)).map(([text]) => `${file}: "${text}" also needs \`gh issue view <n>\` before it, which prints the body`))
+
+  // Then it follows a view of the issue itself
+  assert.deepEqual(alone, [])
+})

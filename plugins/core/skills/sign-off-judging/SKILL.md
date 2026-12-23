@@ -27,7 +27,7 @@ never retyped or added to
    empty, before any judge launches. When language
    is selected, first run `node <scripts>/language.mjs [--epic <file>]` and keep its output whole.
    Then launch in **one
-   message**, all in the background, every brief pointing at that commit (`git diff <base> <commit>`, `git show <commit>:<path>`), never at
+   message**, all in the background, every brief rendered with `--issue <file>`, the issue's saved text, whose rulings it carries, and pointing at that commit (`git diff <base> <commit>`, `git show <commit>:<path>`), never at
    the working tree:
    - the **code-reviewer** (`core:code-reviewer`), when code-review is selected;
    - the **design reviewer** (`core:design-reviewer`), when design-review is selected. The
@@ -48,9 +48,15 @@ never retyped or added to
      Writing criteria yourself never is.
 
    They are all read-and-report, so they run side by side. **While they run, verify walks the same
-   commit**, when the plan names a stack for it, as gate 5 of the sign-off's skill says: the
+   commit**, when the plan names a stack for it, as gate 4 of the sign-off's skill says: the
    acceptance criteria first, then the break-it tester, taking turns on the running app. When the
    ledger returns, drive each value its `MET (probe: …)` rows name.
+
+   **Check each judge's transcript as it returns**, and the mutant triager's if one ran:
+   `node <scripts>/transcript.mjs check <transcript> <agent> [--label <name>]`. It rejects a missing
+   transcript, a fork, an agent not launched as its core definition, one that never handed back, and a
+   brief that differs from the one rendered for it, showing the diff. Render a rejected agent again
+   **under the label it had** and launch it as its definition: it gets the same commit, and that is no new round.
 
    **Edit nothing until every judge has returned, the walk is recorded and the tester is done**, so
    all of them judged one commit and every finding is in before the first fix. Then write every
@@ -103,25 +109,23 @@ never retyped or added to
      isn't judged again except by the resolutions pass: `brief.mjs` refuses a third round. The adversary
      isn't re-run. A decision that settles how a criterion is met goes into the issue as
      [../feature-sign-off/references/decisions.md](../feature-sign-off/references/decisions.md) says.
-   - **Walk again what the fixes reach**, on the commit as it ships, as gate 5 says. It isn't a round.
+   - **Walk again what the fixes reach**, on the commit as it ships, as gate 4 says. It isn't a round.
    - **A fix on a line the mutation gate swept re-runs its sweep** over the files the fix
      touched (`core:mutation-test`, step 5), at any later point in the run. A verdict on a changed line no longer stands.
 
-4. **The resolutions pass: does anything approve its own fix?** Always runs, after each round's
-   fixes, so at most twice, the last time after the last decision. Commit, run
+5. **The resolutions pass: does anything approve its own fix?** Always runs, after each round's
+   fixes, so at most twice. The first pass runs beside the second round, on the same commit, so add the
+   second round's rows once it has returned. The last pass runs after the last decision and the last
+   walk. With no second round there is one pass. Commit, run
    `node <scripts>/sign-off.mjs check`, re-run the test weakening check on that commit with `--label 2` (`3` and
    on for a later pass), and row every line of its findings file under its own source,
    `test-weakening-2`, so a fix that weakened a test is caught too. A finding the pack already
    justified carries the same cell again. Then **lint the pack** before anything reads it:
    `node <scripts>/pack-lint.mjs <pack> --issue <file>`, the file holding the issue's text (the
-   local issue file, or `gh issue view <n> --comments` saved to the scratchpad). It checks the
+   local issue file, or `gh issue view <n>; gh issue view <n> --comments` saved to the scratchpad, the file every brief's `--issue` took). It checks the
    pack's bookkeeping and that each cell's evidence exists and proves what the cell says, and
    names each problem with what to do. Fix the pack, never the evidence, and lint it again.
-   Then **check every judging agent's transcript**:
-   `node <scripts>/transcript.mjs check <transcript> <agent> [--label <name>]`. It rejects a missing
-   transcript, a fork, an agent not launched as its core definition, one that never handed back,
-   and a brief that differs from the one rendered for it, showing the diff. Re-run each rejected
-   agent, rendered and launched as its definition, and act on what it returns before going on.
+   Then check the transcript of every agent not checked yet, as in gate 3.
    Then save each agent's report (`node <scripts>/transcript.mjs <transcript> > <scratch>/report-<agent>[-<label>].txt`)
    and spawn the **resolutions** agent (`core:resolutions`) with the pack, the commit as it
    ships, every report, and the saved output of every run the pack cites. Its brief renders only

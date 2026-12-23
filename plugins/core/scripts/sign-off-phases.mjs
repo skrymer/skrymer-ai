@@ -33,8 +33,8 @@ const CHECK = /\bnode\s+(?:\S*\/)?sign-off\.mjs['"]?\s+check\b/
 /** The sign-off's preflight and plan, run with node: a failure stops it before any gate, which ends that run without rework. */
 const HALTING = /\bnode\s+(?:\S*\/)?(?:sign-off\.mjs['"]?(?!\s+(?:check|pause|done)\b)|preflight\.mjs\b[^\n;&|]*--sign-off\b)/
 
-/** What records the sign-off as over, passed or given up. */
-const DONE = /\bnode\s+(?:\S*\/)?sign-off\.mjs['"]?\s+done\b/
+/** What records the sign-off as over, passed or given up, run as a command and not quoted, as in a commit message. */
+const DONE = /(?:^|[\n;&|(]\s*)(?:\w+=\S*\s+)*node\s+(?:\S*\/)?sign-off\.mjs['"]?\s+done\b/
 
 /** The heading the sign-off's report opens with (references/report-template.md). */
 const REPORT = /^## Feature sign-off\b/m

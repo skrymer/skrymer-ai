@@ -29,7 +29,7 @@ read-only context, because the author of a change is the worst-placed reader of 
    - the repo path, and the one command that shows the change (`git diff <base>`, or `git diff
      <base> <commit>` when a sign-off has committed);
    - the scope script's output, pasted whole;
-   - the issue the change claims to deliver and how to read it (`gh issue view <n> --comments`, or
+   - the issue the change claims to deliver and how to read it (`gh issue view <n>; gh issue view <n> --comments`, or
      the local file), or "none";
    - one line describing what the change does, in the code's own terms.
 

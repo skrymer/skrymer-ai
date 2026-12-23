@@ -286,8 +286,12 @@ const CARRIED = / ?\[carried from [0-9a-f]{7}: .*\]$/
 
 /** How a stale [row] reads: the commit it was walked at, and the files changed since. */
 function staleness(projectDir, { status, at }) {
-  if (!git(projectDir, ['rev-parse', '--verify', '--quiet', `${at}^{commit}`]).trim()) return `STALE (${status} at ${at.slice(0, 7)}, a commit that is gone, so walk it again)`
-  const files = git(projectDir, ['diff', '--name-only', at]).split('\n').filter(Boolean)
+  let files
+  try {
+    files = git(projectDir, ['diff', '--name-only', at]).split('\n').filter(Boolean)
+  } catch {
+    return `STALE (${status} at ${at.slice(0, 7)}, a commit that is gone, so walk it again)`
+  }
   const shown = files.slice(0, SHOWN_FILES).join(' ')
   return `STALE (${status} at ${at.slice(0, 7)}; ${count(files.length, 'file')} changed since: ${shown}${files.length > SHOWN_FILES ? ' …' : ''})`
 }

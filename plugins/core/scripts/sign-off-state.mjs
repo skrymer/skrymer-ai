@@ -16,11 +16,11 @@ const CHECK = 'check'
 const ROUNDS = 'rounds'
 const AUDITED = 'audited'
 
-/** A file that is read, not built, wherever it sits: Markdown, a docs folder, and the workflow's own `.claude/`. */
-export const DOC = /(?:^|\/)(?:docs|\.claude)\/|\.md$/
+/** A file that is read, not built, wherever it sits: Markdown, a docs folder, the workflow's own `.claude/`, and `.scratch/`, where a local tracker keeps its issues. */
+export const DOC = /(?:^|\/)(?:docs|\.claude|\.scratch)\/|\.md$/
 
 /** A doc by its path from the project: only at its top, since a stack may build a page out of any deeper one. */
-const PROJECT_DOC = /^(?:(?:docs|\.claude)\/|[^/]+\.md$)/
+const PROJECT_DOC = /^(?:(?:docs|\.claude|\.scratch)\/|[^/]+\.md$)/
 
 /**
  * Records the [gates] the plan selected, whether it names docs for the [diagrams] auditor, and whether

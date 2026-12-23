@@ -603,7 +603,7 @@ test('a local tracker’s number is never asked of gh', () => {
 function githubPreflight(view, ...issues) {
   const project = gitProject({ '.claude/skrymer-ai.config.mjs': configOf(`{ signOff: { gates: ['code-review'] } }`), 'issue.md': `${ISSUE}\n**States:** empty.\n`, 12: `${ISSUE}\n**States:** empty.\n`, '12.d/x': 'x\n' }, { 'a.md': 'a\n' })
   const path = pathWith(['gh'], { isolated: true })
-  writeFileSync(join(path, 'gh'), `#!/bin/sh\ncase "$*" in\n  "issue view 12 --json body,comments --jq [.body, .comments[].body] | join("*) ${view} ;;\n  "auth status "*) echo asked >> "${join(path, 'auth')}" ;;\n  *) exit 9 ;;\nesac\n`)
+  writeFileSync(join(path, 'gh'), `#!/bin/sh\ncase "$*" in\n  'issue view 12 --json body,comments --jq [.body, .comments[].body] | join("\n\n")') ${view} ;;\n  "auth status "*) echo asked >> "${join(path, 'auth')}" ;;\n  *) exit 9 ;;\nesac\n`)
   chmodSync(join(path, 'gh'), 0o755)
   return { ...runScript(SCRIPT, project, ['--sign-off', ...(issues.length ? issues : ['12']).flatMap((issue) => ['--issue', issue])], { PATH: path, CI: '' }), askedAuth: existsSync(join(path, 'auth')) }
 }

@@ -294,6 +294,22 @@ test('a sign-off whose last gate is hours old was left, and holds no turn', () =
   assert.equal(late, null)
 })
 
+test('a mutation sweep neither starts nor revives a sign-off, since it also runs on its own', () => {
+  // Given a sweep a month after a plan, by its session and by another, one after a rework began, and one of ten hours begun right after the plan
+  const at = (hours) => new Date(Date.UTC(2026, 0, 1) + hours * 3_600_000).toISOString()
+  const log = (...events) => events.map((event) => ({ session: 's', branch: 'b', ...event }))
+  const plan = { type: 'sign-off-plan', ends: true, at: at(0) }
+  const sweep = (hours, fields) => ({ type: 'mutation', stack: 'api', ms: 60_000, at: at(hours), ...fields })
+  const reason = (events, hours, options) => hold(events, 's', 'b', { now: Date.parse(at(hours)), ...options }).reason
+
+  // When the turn after each ends
+  // Then only the sweep the sign-off was waiting on holds it
+  assert.equal(reason(log(plan, sweep(720)), 720), null)
+  assert.equal(reason(log({ ...plan, session: 'other' }, sweep(1)), 1), null)
+  assert.equal(reason(log(plan, sweep(2)), 2, { leftAt: () => Date.parse(at(1)) }), null)
+  assert.match(reason(log(plan, sweep(10, { ms: 9.9 * 3_600_000 })), 10) ?? '', /mutation sweep of api/)
+})
+
 test('plain talk is no work: an unnamed agent’s end, an injected skill or a session start doesn’t hold a refused turn again', () => {
   // Given a sign-off whose turn was refused once
   const dir = signingOff([PLAN])

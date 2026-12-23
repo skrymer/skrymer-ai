@@ -47,7 +47,7 @@ import { defaultBranch, NoBaseline } from './branch.mjs'
 import { logEvent } from './events.mjs'
 import { issueAt } from './session-ledger.mjs'
 import { sh } from './shell-quote.mjs'
-import { auditedAt, codeNow, DOC, endSignOff, roundsOf, runningPlan, saveCheck, savePlan } from './sign-off-state.mjs'
+import { auditedAt, codeNow, DOC, endSignOff, roundsOf, runningPlan, saveAudited, saveCheck, savePlan } from './sign-off-state.mjs'
 
 const SCRIPT = fileURLToPath(import.meta.url)
 const PLUGIN_ROOT = join(dirname(SCRIPT), '..')
@@ -85,6 +85,8 @@ async function main(args, projectDir) {
   // Read before the options are, since why may start with a dash.
   if (args[0] === 'pause') return pause(args.slice(1).join(' ').trim(), projectDir)
   if (args[0] === 'done') {
+    const { 'conformance-auditor': audited, 'retro-miner': mined } = roundsOf(projectDir)
+    if (audited && mined) saveAudited(projectDir, RELEASE)
     endSignOff(projectDir)
     return mark('sign-off-done', {}, 'the sign-off is recorded as over.', projectDir)
   }
@@ -145,7 +147,7 @@ export function measure(projectDir, stacks, warn = (warning) => process.stdout.w
 function plan({ signOff, mutation, verify, check: stacks }, { base, changed, touches }, from, audit) {
   const withBase = from === undefined ? '' : ` --base ${sh(from)}`
   const engines = { mutation, verify }
-  const lines = [`base ${base.slice(0, 7)}: ${changed.length} file${changed.length === 1 ? '' : 's'} changed on the branch`, "gates, in core's order:"]
+  const lines = [`base ${base.slice(0, 7)}: ${changed.length} file${changed.length === 1 ? '' : 's'} changed on the branch`, "gates, in core's order, those from code-review to verify side by side on one commit:"]
   signOff.gates.forEach((gate, i) => {
     // Each stack's verify is its pack's own skill, which drives that platform: a browser, or the Electron app.
     const over = engines[gate]?.map((stack) => (gate === 'verify' ? `${label(stack)} by /${stack.pack}:verify` : label(stack))).join(', ')

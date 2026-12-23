@@ -21,8 +21,8 @@ The base is the merge base with origin's default branch; a repo with no origin n
 too: the brief then lists what the user has ruled on (each `- **Ruling (<date>):** …` line), so no
 judge raises it again.
 
-**A judge has two rounds, and the adversary one.** A round is a commit it is briefed on, so a
-relaunch on the same commit starts none. The renderer adds the commits since the first round to a
+**A judge has two rounds, and the adversary one.** A round is a commit it is briefed on, and a brief
+rendered again under the label it had is a relaunch: it keeps its commit and starts none. The renderer adds the commits since the first round to a
 second round's brief, and refuses a third.
 
 The renderer fills from the branch: the repo, whether it is a worktree, the base, the commit, and
@@ -34,7 +34,7 @@ reads one from a file, for output too long to quote, such as the scope script's.
 | Slot | What it holds |
 | --- | --- |
 | `what` | What the change does, in one or two sentences in the code's own terms: description, never assessment |
-| `issue` | How to read the issue: `gh issue view <n> --comments`, the local issue file, or none. Several issues take one line each |
+| `issue` | How to read the issue: `gh issue view <n>; gh issue view <n> --comments`, the local issue file, or none. Several issues take one line each |
 | `parent` | The parent issue, read the same way, or none |
 | `files` | The files that matter most, or that other agents already read, to start from |
 | `scope` | `adr-scope.mjs`'s output, whole (check-adrs) |
