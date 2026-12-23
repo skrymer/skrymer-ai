@@ -30,6 +30,8 @@ The agent needs to know when it's done. Every agent brief must have concrete, te
 - **Good:** "Running `gh issue list --label needs-triage` returns issues that have been through initial classification"
 - **Bad:** "Triage should work correctly"
 
+The criteria cover the states the change can be in, not only its happy path, and end with the `**States:**` line, both as [the states reference](../../reference/states.md) says.
+
 ### Explicit scope boundaries
 
 State what is out of scope. This prevents the agent from gold-plating or making assumptions about adjacent features. A part of the reporter's proposal that triage rejected goes here with its reason, so the agent doesn't build it from the issue body.
@@ -63,6 +65,8 @@ Be specific about edge cases and error conditions.
 - [ ] Specific, testable criterion 1
 - [ ] Specific, testable criterion 2
 - [ ] Specific, testable criterion 3
+
+**States:** <the states the criteria settle, and any that can't occur with the reason, or "none, no screen, endpoint or job changes.">
 
 **Out of scope:**
 - Thing that should NOT be changed or addressed in this issue
@@ -106,6 +110,8 @@ and append "..." to indicate truncation.
 - [ ] Truncated descriptions end with "..."
 - [ ] The total length including "..." does not exceed 1024 chars
 
+**States:** none, no screen, endpoint or job changes.
+
 **Out of scope:**
 - Changing the 1024 char limit itself
 - Multi-line description support
@@ -148,6 +154,8 @@ checked for matches.
       appended to its "Prior requests" list rather than creating a duplicate
 - [ ] During triage, existing `.out-of-scope/` files are checked and surfaced
       when a new issue matches a prior rejection
+
+**States:** none, no screen, endpoint or job changes.
 
 **Out of scope:**
 - Automated matching (human confirms the match)

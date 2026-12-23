@@ -1,13 +1,13 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { chmodSync, readFileSync, writeFileSync } from 'node:fs'
+import { chmodSync, existsSync, readFileSync, symlinkSync, writeFileSync } from 'node:fs'
 import { createServer } from 'node:net'
 import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { loadConfig, mergeConfig } from './config.mjs'
 import { readEvents } from './events.mjs'
 import { git, gitProject, runScript, writeFiles } from './git-fixture.mjs'
-import { runChecks, signOffChecks } from './preflight.mjs'
+import { runChecks, signOffChecks, statesWarning } from './preflight.mjs'
 import { pathWith } from './server-stubs.mjs'
 import { tempDir } from './temp-dir.mjs'
 
@@ -386,7 +386,7 @@ test('gh is asked about the tracker’s host: GH_HOST, else origin’s host, els
   const local = gitProject(files)
 
   // When the tracker check is listed for each
-  const hostOf = async (project, env = {}) => signOffChecks((await loadConfig(project, PLUGIN_ROOT)).config, project, { issue: '12', env }).find(({ label }) => label === 'core, tracker').args
+  const hostOf = async (project, env = {}) => signOffChecks((await loadConfig(project, PLUGIN_ROOT)).config, project, { issues: ['12'], env }).find(({ label }) => label === 'core, tracker').args
   const hosts = [await hostOf(enterprise), await hostOf(local), await hostOf(local, { GH_HOST: 'gh.example.test' })]
 
   // Then each asks gh about that host
@@ -454,4 +454,191 @@ test('the sign-off’s preflight logs its outcome and the checks that weren’t 
   )
   assert.ok(events.every(({ ms }) => Number.isInteger(ms)))
   assert.doesNotMatch(JSON.stringify(events), /xvfb|apt install/)
+})
+
+const ISSUE = '# Orders\n\n## Acceptance criteria\n\n- [ ] The orders are listed\n'
+
+/** The states warning for [issue] in a project on a [kind] tracker that holds an issue file with [text]. */
+const statesIn = (text, { kind = 'local', issue = 'issue.md' } = {}) => {
+  const dir = tempDir('preflight-states-')
+  writeFiles(dir, { 'issue.md': text, 'docs/other.md': 'x\n' })
+  return statesWarning({ tracker: { kind } }, dir, issue)
+}
+
+test('an issue whose States line is missing, empty or left as the template wrote it is warned of, naming the issue and the reference', () => {
+  // Given an issue with no line, one with an empty line, one with the template's, and one that only speaks of states
+  const texts = [ISSUE, `${ISSUE}\n**States:**\n\nMore.\n`, `${ISSUE}\n**States:** \n`, `${ISSUE}\n**States:** <the states the criteria settle>\n`, `${ISSUE}\n**States:** TBD\n`, `${ISSUE}\n**States:** todo\n`, `${ISSUE}\n**States:** TBC\n`, `${ISSUE}\n**States:** To be decided.\n`, `${ISSUE}\n**States:** pending\n`, `${ISSUE}\n**States:** ?\n`, `${ISSUE}\n**States:** -\n`, `${ISSUE}\n**States:**\n\n## Blocked by\n\n- none\n`, `${ISSUE}\nThe United States: a market.\n`]
+  for (const text of texts) {
+    // When the preflight reads it
+    const warning = statesIn(text)
+
+    // Then it is warned of
+    assert.match(warning ?? '', /^the issue "issue\.md" has no filled-in \*\*States:\*\* line.*reference\/states\.md\)/, text)
+  }
+})
+
+test('an issue whose States line is filled in, in any Markdown an issue writes it in, is not warned of', () => {
+  // Given the line in each form, and one saying there are none
+  for (const line of ['**States:** loading, empty.', '**States**: loading', '__States:__ loading', 'States: loading', 'states: loading', '- **States:** empty.', '- [x] **States:** empty.', '- [X] **States:** empty.', '- [ ] **States:** empty.', '* **States:** empty.', '+ **States:** empty.', '\t**States:** empty.', '**States:**\tempty.', '**States__: empty', '**States:**\n- loading', '**States:**\n\n* loading', '> **States:** empty.', '  **States:** empty.', '**States:** none, no screen, endpoint or job changes.', '**States:** `loading`', '**States:** "none, no screen, endpoint or job changes."', '**States:** *none*', '**States:** **loading**, empty', '**States:** (none) nothing shows', '**States:** [loading](x)', '**States:** ✅ loading', '**States:**\n\n- **Loading:** a skeleton', '**States:**\n- [ ] Loading: a skeleton', '**States:**\n1. Loading', '**States:**\nloading, empty', '**States:** pending, refused', '1. **States:** loading', '**States:** loading; an unconfirmed order shows a badge.']) {
+    // When the preflight reads the issue
+    const warning = statesIn(`${ISSUE}\n${line}\r\n`)
+
+    // Then nothing is warned of
+    assert.equal(warning, null, line)
+  }
+})
+
+test('an issue that can’t be read is said to be unchecked, and never breaks the preflight', () => {
+  // Given a local tracker, and issues named by a number, a folder, an empty string and a file that isn't there
+  for (const [issue, name] of [['12', 'issue #12'], ['docs', 'the issue "docs"'], ['', 'the issue ""'], ['gone.md', 'the issue "gone.md"']]) {
+    // When the preflight reads each
+    const warning = statesIn(ISSUE, { issue })
+
+    // Then it says so, naming it
+    assert.ok(warning.startsWith(`${name} could not be read, so whether it settles its states was not checked.`), warning)
+  }
+})
+
+test('an issue whose path can’t be looked up or read is said to be unchecked too', { skip: process.getuid?.() === 0 }, () => {
+  // Given a title passed for a number, a link to itself, a file nobody may read, and one in a folder nobody may search
+  const dir = tempDir('preflight-states-')
+  writeFiles(dir, { 'locked.md': ISSUE, 'closed/issue.md': ISSUE })
+  symlinkSync('loop.md', join(dir, 'loop.md'))
+  chmodSync(join(dir, 'locked.md'), 0o000)
+  chmodSync(join(dir, 'closed'), 0o000)
+  try {
+    for (const issue of ['a'.repeat(300), 'loop.md', 'locked.md', 'closed/issue.md']) {
+      // When the preflight reads each
+      const warning = statesWarning({ tracker: { kind: 'local' } }, dir, issue)
+
+      // Then it says so rather than breaking
+      assert.match(warning, /could not be read, so whether it settles its states was not checked\. Pass a GitHub issue's number, or the path/)
+    }
+  } finally {
+    chmodSync(join(dir, 'closed'), 0o700)
+  }
+})
+
+test('states that were only proposed are warned of, however the line words it', () => {
+  // Given an issue whose States line says nobody confirmed its proposals
+  for (const line of ['loading, empty. Proposed, not yet confirmed.', 'loading, empty. proposed, NOT confirmed yet', 'loading. Proposed, not\nyet confirmed.', 'loading (unconfirmed)', '\n\n- Loading: a skeleton\n- Empty: none\n\nProposed, not yet confirmed.']) {
+    // When the preflight reads it
+    const warning = statesIn(`${ISSUE}\n**States:** ${line}\n`)
+
+    // Then the user is asked to check them at review, and told how to clear the warning
+    assert.match(warning ?? '', /^the issue "issue\.md" has states that were proposed and that nobody confirmed.*take "not yet confirmed" off its \*\*States:\*\* line/, line)
+  }
+})
+
+test('states the user confirmed are not warned of, though the issue says elsewhere that something is not confirmed', () => {
+  // Given a later comment whose line stands in for a proposed one, and an issue that has the words in another paragraph
+  const proposed = `${ISSUE}\n**States:** loading. Proposed, not yet confirmed.\n`
+  for (const text of [`${proposed}\n**States:** loading, empty.\n`, `${ISSUE}\nThe price is not yet confirmed.\n\n**States:** loading.\n\nThe name is unconfirmed.\n`]) {
+    // When the preflight reads it
+    // Then nothing is warned of
+    assert.equal(statesIn(text), null, text)
+  }
+})
+
+test('the last States line stands, filled in or not, and a sentence that begins with the word is none beside it', () => {
+  // Given a settled line reopened by a comment, and proposals followed by a comment that only starts with the word
+  const reopened = `${ISSUE}\n**States:** loading.\n\n**States:** TBD\n`
+  const remark = `${ISSUE}\n**States:** loading. Proposed, not yet confirmed.\nstates: I agree we should think about these\n`
+
+  // When the preflight reads each
+  // Then the first is unsettled and the second still unconfirmed
+  assert.match(statesIn(reopened) ?? '', /has no filled-in/)
+  assert.match(statesIn(remark) ?? '', /nobody confirmed/)
+})
+
+test('each issue a change delivers is checked, once, and a change with none is not warned of', () => {
+  // Given a change that delivers two issues with no line, one of them named twice
+  const file = githubPreflight(`echo 'The orders'`, '12', 'README.md', '#12')
+
+  // When the preflight runs for them
+  // Then each is warned of once
+  assert.equal(file.status, 0, file.out)
+  assert.deepEqual([...file.stdout.matchAll(/^warning: (issue #12|the issue "README\.md")/gm)].map(([, name]) => name), ['issue #12', 'the issue "README.md"'])
+})
+
+test('an issue with megabytes of comments is still read', () => {
+  // Given a gh that prints 2 MB, then the line
+  // When the preflight runs
+  const { status, stdout } = githubPreflight(`head -c 2000000 /dev/zero | tr '\\0' x; printf '\\n**States:** empty.\\n'`)
+
+  // Then the line is found
+  assert.equal(status, 0, stdout)
+  assert.doesNotMatch(stdout, /warning/)
+})
+
+test('a line of a hundred thousand signs is read at once', () => {
+  // Given an issue whose lines hold only Markdown signs
+  const text = `${'*'.repeat(100_000)}\n`.repeat(20)
+
+  // When the preflight reads it
+  const started = Date.now()
+  statesIn(text)
+
+  // Then it takes no time to speak of
+  assert.ok(Date.now() - started < 1000, `took ${Date.now() - started} ms`)
+})
+
+test('a local tracker’s number is never asked of gh', () => {
+  // Given a gh on the PATH that would answer, and a local tracker
+  const path = pathWith(['gh'], { isolated: true })
+  writeFileSync(join(path, 'gh'), `#!/bin/sh\necho '**States:** empty.'\n`)
+  chmodSync(join(path, 'gh'), 0o755)
+  const before = process.env.PATH
+  process.env.PATH = path
+  try {
+    // When the preflight reads issue 12
+    // Then it is said to be unchecked
+    assert.match(statesIn(ISSUE, { issue: '12' }), /could not be read/)
+  } finally {
+    process.env.PATH = before
+  }
+})
+
+/** The sign-off's preflight for [issue] in a GitHub-tracked project, with a gh that is signed in and runs [view] for `gh issue view`. */
+function githubPreflight(view, ...issues) {
+  const project = gitProject({ '.claude/skrymer-ai.config.mjs': configOf(`{ signOff: { gates: ['code-review'] } }`), 'issue.md': `${ISSUE}\n**States:** empty.\n`, 12: `${ISSUE}\n**States:** empty.\n`, '12.d/x': 'x\n' }, { 'a.md': 'a\n' })
+  const path = pathWith(['gh'], { isolated: true })
+  writeFileSync(join(path, 'gh'), `#!/bin/sh\ncase "$*" in\n  'issue view 12 --json body,comments --jq [.body, .comments[].body] | join("\n\n")') ${view} ;;\n  "auth status "*) echo asked >> "${join(path, 'auth')}" ;;\n  *) exit 9 ;;\nesac\n`)
+  chmodSync(join(path, 'gh'), 0o755)
+  return { ...runScript(SCRIPT, project, ['--sign-off', ...(issues.length ? issues : ['12']).flatMap((issue) => ['--issue', issue])], { PATH: path, CI: '' }), askedAuth: existsSync(join(path, 'auth')) }
+}
+
+test('the warning follows a ready preflight, reads the issue and its comments from GitHub, and never stops the sign-off', () => {
+  // Given a gh that prints an issue with no States line, then one with it in a comment, then one that fails
+  // When the preflight runs for each
+  const [unsettled, settled, failed] = [`echo 'The orders'`, `printf 'The orders\\n**States:** empty.\\n'`, 'exit 1'].map((view) => githubPreflight(view))
+
+  // Then all are ready, the first is warned of, the second isn't, and the third is said to be unchecked
+  assert.deepEqual([unsettled.status, settled.status, failed.status], [0, 0, 0], unsettled.out + settled.out + failed.out)
+  assert.match(unsettled.stdout, /^preflight: ready[^\n]*\nwarning: issue #12 has no filled-in/)
+  assert.doesNotMatch(settled.stdout, /warning/)
+  assert.match(failed.stdout, /^preflight: ready[^\n]*\nwarning: issue #12 could not be read/)
+})
+
+test('a number is GitHub’s issue though a file has that name, and `#12` is 12', () => {
+  // Given a GitHub-tracked project with a file named 12 that has the line, and an issue #12 without it
+  for (const issue of ['12', '#12']) {
+    // When the preflight runs for it
+    const { status, stdout, askedAuth } = githubPreflight(`echo 'The orders'`, issue)
+
+    // Then the issue is read, not the file
+    assert.deepEqual([status, askedAuth], [0, true], stdout)
+    assert.match(stdout, /warning: issue #12 has no filled-in/)
+  }
+})
+
+test('an issue kept as a file is read from it on any tracker, asking gh nothing; a folder of that name is no issue', () => {
+  // Given a GitHub-tracked project whose issue file has the line, and a folder
+  // When the preflight runs for the file, then for the folder
+  const [file, folder] = ['issue.md', '12.d'].map((issue) => githubPreflight('exit 1', issue))
+
+  // Then the file is read and gh isn't asked, and the folder is asked of gh and said to be unchecked
+  assert.deepEqual([file.status, file.askedAuth, folder.status, folder.askedAuth], [0, false, 0, true], file.out + folder.out)
+  assert.doesNotMatch(file.stdout, /warning/)
+  assert.match(folder.stdout, /warning: the issue "12\.d" could not be read/)
 })

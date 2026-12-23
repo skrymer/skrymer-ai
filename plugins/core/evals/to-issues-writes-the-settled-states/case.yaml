@@ -1,0 +1,4 @@
+schema_version: "1.1"
+name: to-issues-writes-the-settled-states
+context:
+  scaffold_script: scaffold.sh
