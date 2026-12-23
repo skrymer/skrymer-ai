@@ -31,6 +31,8 @@ Slices may be 'HITL' or 'AFK'. HITL slices require human interaction, such as an
 - Prefer many thin slices over few thick ones
 </vertical-slice-rules>
 
+For each slice that touches a screen, an endpoint or a job, draft its states as [the states reference](../../reference/states.md) says.
+
 ### 4. Quiz the user
 
 Present the proposed breakdown as a numbered list. For each slice, show:
@@ -39,6 +41,7 @@ Present the proposed breakdown as a numbered list. For each slice, show:
 - **Type**: HITL / AFK
 - **Blocked by**: which other slices (if any) must complete first
 - **User stories covered**: which user stories this addresses (if the source material has them)
+- **States**: your proposed answer for each state the slice can be in, or "none"
 
 Ask the user:
 
@@ -46,6 +49,7 @@ Ask the user:
 - Are the dependency relationships correct?
 - Should any slices be merged or split further?
 - Are the correct slices marked as HITL and AFK?
+- Are the proposed states right?
 
 Iterate until the user approves the breakdown.
 
@@ -73,6 +77,8 @@ Avoid specific file paths or code snippets — they go stale fast. Exception: if
 - [ ] Criterion 1
 - [ ] Criterion 2
 - [ ] Criterion 3
+
+**States:** <the states the criteria settle, and any that can't occur with the reason, or "none, no screen, endpoint or job changes.">
 
 ## Blocked by
 

@@ -16,13 +16,16 @@
  *                                          naming each fix when any isn't ready. In CI (--ci, or the
  *                                          CI variable set), whose checkout is detached, a detached
  *                                          HEAD is no reason to stop; a half-done merge still is.
+ *                                          <n> may be the path of an issue kept as a local file. An
+ *                                          issue with no filled-in States line gets a warning, never
+ *                                          a stop (ADR 0060).
  *
  * The session start runs the first through session-preflight.mjs, cached and failing open. The
  * sign-off runs the second before its plan, so a missing engine stops it before any agent is spawned.
  */
 
 import { spawnSync } from 'node:child_process'
-import { existsSync, readFileSync, realpathSync } from 'node:fs'
+import { existsSync, readFileSync, realpathSync, statSync } from 'node:fs'
 import { homedir } from 'node:os'
 import { basename, dirname, isAbsolute, join, relative, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -264,7 +267,7 @@ export function signOffChecks(config, projectDir, { base, issue, ci = false, env
   const core = [
     { label: 'core, briefs', test: () => baseProblem(projectDir, base) },
     { label: 'core, tree', test: () => treeProblem(projectDir, { ci }) },
-    ...(config.tracker.kind === 'github' && issue !== undefined
+    ...(config.tracker.kind === 'github' && issue !== undefined && !isLocal(projectDir, issue)
       ? [{ label: 'core, tracker', command: 'gh', args: ['auth', 'status', '--hostname', trackerHost(projectDir, env)], cwd: projectDir, why: `the acceptance ledger and verify can't read issue #${issue}`, install: 'install the GitHub CLI (https://cli.github.com), then sign in with gh auth login', timeout: GH_TIMEOUT_MS }]
       : []),
     ...(config.duplication.length ? [jscpdCheck(projectDir, env)] : []),
@@ -277,6 +280,37 @@ export function signOffChecks(config, projectDir, { base, issue, ci = false, env
   // The same probe in the same root runs once, though several gates need it; each broken check is its own.
   const key = (check) => (check.test ? check : JSON.stringify([check.command, check.args, check.cwd]))
   return [...core, ...packs.filter((check, i) => packs.findIndex((other) => key(other) === key(check)) === i)]
+}
+
+/**
+ * The `**States:**` line of `reference/states.md`, filled in: what the issue's criteria settle of its
+ * screen's, endpoint's or job's states, or none. A template's unfilled `<...>` says nothing.
+ */
+const STATES_LINE = /^[ \t>+*-]*(?:\[[ xX]\][ \t]*)?[*_]*States[*_]*:[*_ \t]*[^\s*_<]/im
+
+/** Whether [issue] names a file in [projectDir], as an issue on a local tracker does, rather than a tracker's number. */
+const isLocal = (projectDir, issue) => statSync(resolve(projectDir, issue), { throwIfNoEntry: false })?.isFile() ?? false
+
+/** The text of [issue], a local file's or the body and comments of one on GitHub, or null when it can't be read. */
+function issueText(projectDir, issue, { kind }) {
+  if (isLocal(projectDir, issue)) return readFileSync(resolve(projectDir, issue), 'utf8')
+  if (kind !== 'github') return null
+  const gh = spawnSync('gh', ['issue', 'view', issue, '--json', 'body,comments', '--jq', '.body, .comments[].body'], { cwd: projectDir, encoding: 'utf8', timeout: GH_TIMEOUT_MS })
+  return gh.status === 0 ? gh.stdout : null
+}
+
+/**
+ * The warning that [issue] doesn't say what it settled of its states, or that it couldn't be read, or
+ * null. It never reads the branch: telling a new screen or endpoint from its code goes wrong both ways,
+ * and an issue that has no states to settle says so in the line.
+ */
+export function statesWarning({ tracker }, projectDir, issue) {
+  if (issue === undefined) return null
+  const text = issueText(projectDir, issue, tracker)
+  const name = /^\d+$/.test(issue) ? `issue #${issue}` : `the issue "${issue}"`
+  if (text === null) return `${name} could not be read, so whether it settles its states was not checked. Pass a GitHub issue's number, or the path of the file of a local one.`
+  if (STATES_LINE.test(text)) return null
+  return `${name} has no filled-in **States:** line, so nothing says its loading, empty, error and boundary behaviour was settled (${join(PLUGIN_ROOT, 'reference', 'states.md')}). What nobody settled comes up in the sign-off one finding at a time.`
 }
 
 /**
@@ -333,6 +367,8 @@ async function main(argv, projectDir) {
   const gates = config.signOff.gates.join(', ') || 'none'
   if (!problems.length) {
     process.stdout.write(`preflight: ready for the sign-off (gates: ${gates}; ${checks.length} checks).\n`)
+    const warning = statesWarning(config, projectDir, issue)
+    if (warning) process.stdout.write(`warning: ${warning}\n`)
     return
   }
   process.stdout.write(`preflight for the sign-off (gates: ${gates}): not ready\n${problems.map((line) => `- ${line}`).join('\n')}\n`)

@@ -1,13 +1,13 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { chmodSync, readFileSync, writeFileSync } from 'node:fs'
+import { chmodSync, existsSync, readFileSync, writeFileSync } from 'node:fs'
 import { createServer } from 'node:net'
 import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { loadConfig, mergeConfig } from './config.mjs'
 import { readEvents } from './events.mjs'
 import { git, gitProject, runScript, writeFiles } from './git-fixture.mjs'
-import { runChecks, signOffChecks } from './preflight.mjs'
+import { runChecks, signOffChecks, statesWarning } from './preflight.mjs'
 import { pathWith } from './server-stubs.mjs'
 import { tempDir } from './temp-dir.mjs'
 
@@ -454,4 +454,86 @@ test('the sign-off’s preflight logs its outcome and the checks that weren’t 
   )
   assert.ok(events.every(({ ms }) => Number.isInteger(ms)))
   assert.doesNotMatch(JSON.stringify(events), /xvfb|apt install/)
+})
+
+const ISSUE = '# Orders\n\n## Acceptance criteria\n\n- [ ] The orders are listed\n'
+
+/** The states warning for [issue] in a project on a [kind] tracker that holds an issue file with [text]. */
+const statesIn = (text, { kind = 'local', issue = 'issue.md' } = {}) => {
+  const dir = tempDir('preflight-states-')
+  writeFiles(dir, { 'issue.md': text, 'docs/other.md': 'x\n' })
+  return statesWarning({ tracker: { kind } }, dir, issue)
+}
+
+test('an issue whose States line is missing, empty or left as the template wrote it is warned of, naming the issue and the reference', () => {
+  // Given an issue with no line, one with an empty line, one with the template's, and one that only speaks of states
+  const texts = [ISSUE, `${ISSUE}\n**States:**\n\nMore.\n`, `${ISSUE}\n**States:** \n`, `${ISSUE}\n**States:** <the states the criteria settle>\n`, `${ISSUE}\nThe United States: a market.\n`]
+  for (const text of texts) {
+    // When the preflight reads it
+    const warning = statesIn(text)
+
+    // Then it is warned of
+    assert.match(warning ?? '', /^the issue "issue\.md" has no filled-in \*\*States:\*\* line.*reference\/states\.md\)/, text)
+  }
+})
+
+test('an issue whose States line is filled in, in any Markdown an issue writes it in, is not warned of', () => {
+  // Given the line in each form, and one saying there are none
+  for (const line of ['**States:** loading, empty.', '**States**: loading', '__States:__ loading', 'States: loading', 'states: loading', '- **States:** empty.', '- [x] **States:** empty.', '> **States:** empty.', '  **States:** empty.', '**States:** none, no screen, endpoint or job changes.', '**States:** `loading`']) {
+    // When the preflight reads the issue
+    const warning = statesIn(`${ISSUE}\n${line}\r\n`)
+
+    // Then nothing is warned of
+    assert.equal(warning, null, line)
+  }
+})
+
+test('an issue that can’t be read is said to be unchecked, and never breaks the preflight', () => {
+  // Given a local tracker, and issues named by a number, a folder, an empty string and a file that isn't there
+  for (const [issue, name] of [['12', 'issue #12'], ['docs', 'the issue "docs"'], ['', 'the issue ""'], ['gone.md', 'the issue "gone.md"']]) {
+    // When the preflight reads each
+    const warning = statesIn(ISSUE, { issue })
+
+    // Then it says so, naming it
+    assert.ok(warning.startsWith(`${name} could not be read, so whether it settles its states was not checked.`), warning)
+  }
+})
+
+test('a change with no issue has no states to warn of', () => {
+  // Given a sign-off run without an issue
+  // When the preflight looks for its states
+  // Then there is no warning
+  assert.equal(statesWarning({ tracker: { kind: 'local' } }, tempDir('preflight-states-'), undefined), null)
+})
+
+/** The sign-off's preflight for [issue] in a GitHub-tracked project, with a gh that is signed in and runs [view] for `gh issue view`. */
+function githubPreflight(view, issue = '12') {
+  const project = gitProject({ '.claude/skrymer-ai.config.mjs': configOf(`{ signOff: { gates: ['code-review'] } }`), 'issue.md': `${ISSUE}\n**States:** empty.\n`, '12.d/x': 'x\n' }, { 'a.md': 'a\n' })
+  const path = pathWith(['gh'], { isolated: true })
+  writeFileSync(join(path, 'gh'), `#!/bin/sh\ncase "$*" in\n  "issue view 12 --json body,comments --jq .body, .comments[].body") ${view} ;;\n  "auth status "*) echo asked >> "${join(path, 'auth')}" ;;\n  *) exit 9 ;;\nesac\n`)
+  chmodSync(join(path, 'gh'), 0o755)
+  return { ...runScript(SCRIPT, project, ['--sign-off', '--issue', issue], { PATH: path, CI: '' }), askedAuth: existsSync(join(path, 'auth')) }
+}
+
+test('the warning follows a ready preflight, reads the issue and its comments from GitHub, and never stops the sign-off', () => {
+  // Given a gh that prints an issue with no States line, then one with it in a comment, then one that fails
+  // When the preflight runs for each
+  const [unsettled, settled, failed] = [`echo 'The orders'`, `printf 'The orders\\n**States:** empty.\\n'`, 'exit 1'].map((view) => githubPreflight(view))
+
+  // Then all are ready, the first is warned of, the second isn't, and the third is said to be unchecked
+  assert.deepEqual([unsettled.status, settled.status, failed.status], [0, 0, 0], unsettled.out + settled.out + failed.out)
+  assert.match(unsettled.stdout, /^preflight: ready[^\n]*\nwarning: issue #12 has no filled-in/)
+  assert.doesNotMatch(settled.stdout, /warning/)
+  assert.match(failed.stdout, /^preflight: ready[^\n]*\nwarning: issue #12 could not be read/)
+})
+
+test('an issue kept as a file is read from it on any tracker, asking gh nothing; a folder of that name is no issue', () => {
+  // Given a GitHub-tracked project whose issue file has the line, and a folder
+  // When the preflight runs for the file, then for the folder
+  const [file, folder] = ['issue.md', '12.d'].map((issue) => githubPreflight('exit 1', issue))
+
+  // Then the file is read and gh isn't asked, and the folder is asked of gh and said to be unchecked
+  assert.deepEqual([file.status, file.askedAuth, folder.status, folder.askedAuth], [0, false, 0, true], file.out + folder.out)
+  assert.doesNotMatch(file.stdout, /warning/)
+  assert.match(folder.stdout, /warning: the issue "12\.d" could not be read/)
 })

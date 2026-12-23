@@ -80,7 +80,7 @@ Show counts and a one-line summary per issue. Let the maintainer pick.
 
 5. **Research the fix.** Before recommending a fix, find the current best practice for it and cite it: the official docs of the tool, library or platform first, then a standard or a recognised authority. A source that contradicts the proposal is reason to change the fix, not to drop the source. Where a fix is purely internal to the project and no outside practice applies, say so plainly, never cite for show.
 
-6. **Recommend.** Tell the maintainer your category and state recommendation with reasoning, a brief codebase summary relevant to the issue, what you take, change and reject from the proposal, and the sources. Wait for direction.
+6. **Recommend.** Tell the maintainer your category and state recommendation with reasoning, a brief codebase summary relevant to the issue, what you take, change and reject from the proposal, and the sources. For an issue headed for `ready-for-agent` that touches a screen, an endpoint or a job, propose its states too, as [the states reference](../../reference/states.md) says. Wait for direction.
 
 7. **Grill (if needed).** If the issue needs fleshing out, run a `/core:grill-with-docs` session.
 
