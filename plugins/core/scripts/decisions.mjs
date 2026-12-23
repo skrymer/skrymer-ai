@@ -313,7 +313,10 @@ const filesIn = (folder) => (existsSync(folder) ? readdirSync(folder).filter((na
 async function fileOf(projectDir, issue) {
   const folder = folderOf(projectDir)
   const remote = (await isLocal(projectDir)) ? fromFile(projectDir, issue) : viewed(projectDir, /^#?\d+$/.test(issue) ? issue.replace('#', '') : issue.replace(/[?#].*$/, '').replace(/\/+$/, ''))
-  if (!remote) throw new Stop(`there is no decisions file at ${issue}. This clone's own are in ${folder}.`)
+  if (!remote) {
+    const there = localFeatures(projectDir).flatMap(({ url }) => url ?? [])
+    throw new Stop(`there is no decisions file at ${issue}. ${there.length ? `On a local tracker --of takes the path of the published file: ${there.join(', ')}.` : `None was published in this project, and this clone's own are in ${folder}.`}`)
+  }
   if (!remote.title.startsWith(TITLE)) throw new Stop(`${issue} is "${remote.title}", not a decisions issue.`)
   const path = filesIn(folder).find((each) => publishedState(each).link === remote.url) ?? join(folder, `${FEATURE.exec(remote.body)?.[1] ?? `issue-${basename(remote.url, '.md')}`}.md`)
   const { link } = publishedState(path)

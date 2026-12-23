@@ -728,3 +728,16 @@ test('an answer published before outcomes were kept is not refused for having no
   assert.match(without.stdout, /D-2: the user answered it, and its entry doesn't say what became of the decision/)
   assert.equal(whole.status, 0, whole.stdout)
 })
+
+test('a local decisions file asked for by another name is refused with the paths there are', () => {
+  // Given a local tracker with one feature's decisions published
+  const { publish, run } = project([entry('D-1')], { kind: 'local' })
+  publish('--to', '.scratch/cart/decisions.md')
+
+  // When it is asked for by the feature's number
+  const { status, stdout } = run('path', '--of', '12')
+
+  // Then the refusal names its path
+  assert.equal(status, 1)
+  assert.match(stdout, /^STOP: there is no decisions file at 12\. On a local tracker --of takes the path of the published file: \.scratch\/cart\/decisions\.md\.$/m)
+})
