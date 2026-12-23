@@ -14,6 +14,8 @@ A project's `eslint.config.js` is committed code that runs wherever `pnpm lint` 
 - **Left unformatted.** Setup owns the copy byte for byte, so a formatter rewriting it would make drift setup undoes on every run. On Prettier, declared by the root or a package.json above it in the project, the wizard adds the copy to `.prettierignore`, beside the generated client, and setup names that line in an existing project. It reads `.prettierignore` as Prettier does, in .gitignore's syntax (https://prettier.io/docs/ignore), in the root or a folder above it, so an ignored folder or a glob counts.
 - **Retired, never deleted.** Where a root's Hey API config no longer runs the msw plugin but the copy is still there, setup names deleting it, and its import, by hand: it deletes nothing (ADR 0021).
 
+**Every root that uses msw gets the MSW preset** (#470). A root with msw and a flat ESLint config gets the copy whether or not its handlers are generated, and spreads `mswBans()`, or `mswBans({ generatedHandlers: true })` where they are. The bans on a mocked client and a routed API never depended on generated handlers.
+
 **The react pack's test preset travels the same way** ([ADR 0059](0059-a-rule-a-machine-can-hold-is-a-check-not-prose-in-a-skill.md)). `lint/eslint-tests.mjs` holds the rules of `react:component-testing` and `core:tdd` that a finished test shows, and setup copies it as `eslint/test-rules.mjs` into every root that has Vitest and a flat ESLint config. It is a plugin of its own rules rather than a `no-restricted-syntax` list, so where it is spread doesn't matter and it never replaces the MSW ban, and a project turns one rule off by its name. A legacy `.eslintrc` root gets no copy.
 
 ## Why a copy
