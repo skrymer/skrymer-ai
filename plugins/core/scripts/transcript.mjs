@@ -486,7 +486,8 @@ function phasesOf(sessions, isSkill) {
  */
 export function phaseSplit(projectDir, issue, { common, isSkill = skillCheck(projectDir) } = {}) {
   const { file, sessions } = discover(projectDir, issue, { common })
-  if (!sessions) return { file, split: null }
+  // A ledger that names no session, as one cut short does, times nothing.
+  if (!sessions?.length) return { file, split: null }
   const { state, walked } = phasesOf(sessions, isSkill)
   const ms = { [BEFORE]: 0, [SIGNING]: 0, [LEFT]: 0, [REENTERED]: 0 }
   for (const { active } of walked.values()) for (const span of active.spans) ms[span.phase] += span.ms

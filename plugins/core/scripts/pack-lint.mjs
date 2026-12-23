@@ -150,6 +150,7 @@ function main(args, projectDir) {
   const reports = new Map(sources.filter(({ agent, transcript }) => agent.startsWith(LEDGER) && exists(transcript)).map(({ agent, transcript }) => [agent, ledgerReport(resolve(projectDir, transcript), { saved: false })]))
 
   const named = new Set()
+  const listed = new Map()
   for (const { agent, transcript, findings } of sources) {
     if (named.has(agent)) problems.push(`${agent}: two sources name this agent. A re-run's row names it with its label, ${agent}-2, ${agent}-3 and on.`)
     named.add(agent)
@@ -161,8 +162,10 @@ function main(args, projectDir) {
       if (!exists(weakened)) problems.push(`${agent}: no findings file at ${weakened}.`)
       else {
         const tests = weakenedTests(resolve(projectDir, weakened))
+        const about = rowsAbout(tests, mine)
+        for (const [test, id] of about) listed.set(id, { test, tests })
         if (tests.length !== mine.length) problems.push(`${agent}: ${weakened} has ${count(tests.length, 'weakened test')}, and the pack rows ${mine.length}.`)
-        for (const test of tests) if (!mine.some((row) => row.finding.includes(test))) problems.push(`${agent}: no row names ${test}, which ${weakened} lists.`)
+        for (const test of tests) if (!about.has(test)) problems.push(`${agent}: no row names ${test.name}, which ${weakened} lists.`)
       }
     } else if (survivors) {
       if (!exists(survivors)) problems.push(`${agent}: no survivors file at ${survivors}.`)
@@ -239,7 +242,7 @@ function main(args, projectDir) {
         if (!exists(log)) problems.push(`${id}: the RESTORED cell cites ${log}, which does not exist.`)
         else if (!RERUN.test(log)) problems.push(`${id}: the RESTORED cell cites ${log}, which is not a labelled re-run, test-weakening-<n>.log.`)
         else if (!exists(rerun)) problems.push(`${id}: the re-run at ${log} has no findings file beside it, ${rerun}.`)
-        else for (const test of weakenedTests(resolve(projectDir, rerun)).filter((test) => finding.includes(test))) problems.push(`${id}: the re-run at ${log} still lists ${test}.`)
+        else for (const test of weakenedTests(resolve(projectDir, rerun)).filter((test) => stillListed(test, finding, listed.get(id)))) problems.push(`${id}: the re-run at ${log} still lists ${test.name}.`)
       } else if (!justified) problems.push(`${id}: a test weakening finding is restored, "RESTORED: <commit> — rerun <log path>", or justified by the criterion that changed the behaviour, "JUSTIFIED: \"<the criterion, quoted from the issue>\" — <why>", not "${resolution}".`)
       else if (!issue) problems.push(`${id}: a JUSTIFIED cell is checked against the issue's text; lint with --issue <file>.`)
       else if (agentsOwn(justified[1])) problems.push(`${id}: the JUSTIFIED cell quotes a criterion the agent wrote itself, and the author never eases its own tests. Restore the test, or have the user give the criterion.`)
@@ -303,12 +306,7 @@ function subjectsOf(sources, rows, pathOf) {
     const [, kind, file] = /^(survivors|weakened)\s+(\S+)$/.exec(findings) ?? []
     const mine = rows.filter((row) => row.agent === agent)
     if (kind === 'weakened') {
-      const listed = linesIn(pathOf(file)).map((line) => ({ line: line.split('\t'), test: testOf(line) }))
-      // The longest name first, as one test's may be part of another's.
-      for (const { line, test } of listed.sort((a, b) => b.test.length - a.test.length)) {
-        const row = mine.find(({ id, finding }) => !subjects.has(id) && finding.includes(test))
-        if (row) subjects.set(row.id, digest([line[0].replace(/:\d+$/, ''), line[1], test].join('\t')))
-      }
+      for (const [test, id] of rowsAbout(weakenedTests(pathOf(file)), mine)) subjects.set(id, digest([test.file, test.kind, test.name].join('\t')))
     }
     if (kind !== 'survivors') continue
     const mutants = readFileSync(pathOf(file), 'utf8').split('\n').filter(Boolean).map((line) => line.split('\t').slice(0, 2).join('\t').replace(/:\d+\t/, '\t'))
@@ -489,9 +487,33 @@ function baseOf(projectDir) {
 }
 
 /** The test names a test-weakening.mjs findings file at [path] lists, one per line. */
-const weakenedTests = (path) => linesIn(path).map(testOf)
-const linesIn = (path) => readFileSync(path, 'utf8').split('\n').filter(Boolean)
-const testOf = (line) => line.split('\t')[2] ?? line
+const weakenedTests = (path) => readFileSync(path, 'utf8').split('\n').filter(Boolean).map((line) => {
+  const [at, kind = '', name = line] = line.split('\t')
+  return { file: at.replace(/:\d+$/, ''), kind, name }
+})
+
+/**
+ * The id of the row about each of the weakened [tests], one row a test. Names repeat across files and one may be part
+ * of another, so the longest goes first, and a row that names the file and the kind too before one that names only the test.
+ */
+function rowsAbout(tests, rows) {
+  const about = new Map()
+  const longest = [...tests].sort((a, b) => b.name.length - a.name.length || b.file.length - a.file.length)
+  for (const parts of [['name', 'file', 'kind'], ['name', 'file'], ['name']]) {
+    for (const test of longest.filter((each) => !about.has(each))) {
+      const row = rows.find(({ id, finding }) => ![...about.values()].includes(id) && parts.every((part) => finding.includes(test[part])))
+      if (row) about.set(test, row.id)
+    }
+  }
+  return about
+}
+
+/** Whether [test], in a re-run, is the one a row's [finding] says was restored: one of that name, unless the first run's list held it as another row's. */
+function stillListed(test, finding, listed) {
+  if (!listed) return finding.includes(test.name)
+  const same = (other) => ['file', 'kind', 'name'].every((part) => other[part] === test[part])
+  return test.name === listed.test.name && (same(listed.test) || !listed.tests.some(same))
+}
 
 /** The rows of the first table under the [heading], as objects keyed by [columns], or a Stop when it isn't there. */
 export function tableUnder(markdown, heading, columns) {

@@ -104,6 +104,13 @@ test('one line on the risk list makes a change full, and says which', async () =
     'api/src/main/kotlin/acme/Order.kt': [/changes a line on the risk list: @Column/, '@Column(name = "x")\n'],
     'web/src/menu.ts': [/changes a line on the risk list: if \(user\.role/, "if (user.role === 'admin') open()\n"],
     'web/embed.html': [/changes a line on the risk list: <script/, '<script src="https://cdn.example.com/x.js"></script>\n'],
+    'web/next.config.js': [/is the config of the project's checks/],
+    'web/biome.json': [/is the config of the project's checks/],
+    'web/src/rbac.ts': [/is authentication, authorisation or security/],
+    'web/src/middleware.ts': [/is authentication, authorisation or security/],
+    'web/src/admin.ts': [/changes a line on the risk list: if \(user\.isAdmin/, 'if (user.isAdmin) open()\n'],
+    'api/src/main/kotlin/acme/Open.kt': [/changes a line on the risk list: @PermitAll/, '@PermitAll\n'],
+    'api/src/main/kotlin/acme/Wipe.kt': [/changes a line on the risk list: jdbc/, 'jdbc.execute("TRUNCATE users")\n'],
     'web/logo.png': [/its lines can't be counted: web\/logo\.png is binary/, 'a\0b'],
   }
   for (const [file, [reason, text = 'x\n']] of Object.entries(cases)) {
@@ -306,4 +313,30 @@ test('a full sign-off asked for holds for the branch though another was planned 
   // Then it alone is full
   assert.match(other, /^size: small/m)
   assert.match(runScript(SIGN_OFF, dir).out, /^size: full, since the full sign-off was asked for$/m)
+})
+
+test('a full sign-off asked for follows its branch to a new name and another worktree, and ends with it', () => {
+  // Given a small change on a branch whose user asked for the full sign-off
+  const dir = project({ 'web/src/cart.ts': lines(4) })
+  git(dir, 'switch', '-qc', 'cart')
+  git(dir, 'add', '-A')
+  git(dir, 'commit', '-qm', 'cart')
+  runScript(SIGN_OFF, dir, ['--full'])
+  runScript(SIGN_OFF, dir, ['done'])
+  const sizeIn = (at) => /^size: \w+/m.exec(runScript(SIGN_OFF, at).out)?.[0]
+
+  // When it is renamed, opened in another worktree, and its name used again once it is deleted
+  git(dir, 'branch', '-m', '12-cart')
+  const renamed = sizeIn(dir)
+  runScript(SIGN_OFF, dir, ['done'])
+  git(dir, 'switch', '-q', '--detach')
+  const other = join(dir, '.git', 'other')
+  git(dir, 'worktree', 'add', '-q', other, '12-cart')
+  const elsewhere = sizeIn(other)
+  git(dir, 'worktree', 'remove', '--force', other)
+  git(dir, 'branch', '-qD', '12-cart')
+  git(dir, 'switch', '-qc', '12-cart')
+
+  // Then it is full until the branch is gone
+  assert.deepEqual([renamed, elsewhere, sizeIn(dir)], ['size: full', 'size: full', 'size: small'])
 })

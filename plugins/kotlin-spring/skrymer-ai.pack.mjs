@@ -424,7 +424,7 @@ export default {
   // list: the app's settings, what its API takes and returns, and who may call it.
   risky: {
     files: ['src/main/resources/{application,bootstrap}*', '**/*Controller*.kt', '**/*{Request,Response,Dto,DTO,View}.kt'],
-    lines: /@(?:\w+:)?(?:\w+Mapping|PreAuthorize|PostAuthorize|Secured|RolesAllowed|CrossOrigin|Transactional|ExceptionHandler|ResponseStatus|Column|Table|Entity|JoinColumn|Json\w+)\b|SecurityFilterChain|\b(?:csrf|cors|permitAll|has(?:Any)?(?:Role|Authority))\b/,
+    lines: /@(?:\w+:)?(?:\w+Mapping|PreAuthorize|PostAuthorize|Secured|RolesAllowed|PermitAll|DenyAll|CrossOrigin|Transactional|ExceptionHandler|ResponseStatus|Column|Table|Entity|JoinColumn|Json\w+)\b|SecurityFilterChain|\b(?:csrf|cors|permitAll|has(?:Any)?(?:Role|Authority))\b/,
   },
   mutation: {
     engine: 'pitest',

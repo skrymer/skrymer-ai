@@ -28,11 +28,28 @@ const PROJECT_DOC = /^(?:(?:docs|\.claude|\.scratch)\/|[^/]+\.md$)/
  */
 export const savePlan = (projectDir, { gates, size, diagrams, audit }) => save(projectDir, PLAN, { gates, size, diagrams, audit })
 
-/** Records that the user asked for the full sign-off, which holds for the branch, whatever is planned on another between. */
-export const saveAsked = (projectDir) => log(projectDir, { asked: true })
+/** Where git keeps that the full sign-off was asked for: with the branch, so a rename carries it, each worktree sees it and deleting the branch ends it. */
+const askedKey = (projectDir) => `branch.${branchName(projectDir)}.skrymer-ai-full-sign-off`
+
+/** Records that the user asked for the full sign-off, which holds for the branch. The log keeps it where HEAD is detached, or git's config can't be written. */
+export function saveAsked(projectDir) {
+  try {
+    if (branchName(projectDir) === 'HEAD') throw new Error('no branch')
+    git(projectDir, 'config', '--local', askedKey(projectDir), 'true')
+  } catch {
+    log(projectDir, { asked: true })
+  }
+}
 
 /** Whether the user asked for the full sign-off on this branch, in this sign-off or an earlier one. */
-export const wasAsked = (projectDir) => loggedEver(projectDir).some(({ asked }) => asked)
+export function wasAsked(projectDir) {
+  if (loggedEver(projectDir).some(({ asked }) => asked)) return true
+  try {
+    return git(projectDir, 'config', '--get', askedKey(projectDir)).trim() === 'true'
+  } catch {
+    return false
+  }
+}
 
 /**
  * Each brief a judge got in this sign-off, oldest first, `{ <judge>: [{ name, commit, tree }…] }`, one for

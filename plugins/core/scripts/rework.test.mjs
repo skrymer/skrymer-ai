@@ -4,7 +4,7 @@ import { createHash } from 'node:crypto'
 import { appendFileSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
-import { gitProject, runScript } from './git-fixture.mjs'
+import { gitProject, runScript, writeFiles } from './git-fixture.mjs'
 import { tempDir } from './temp-dir.mjs'
 
 const SCRIPT = join(dirname(fileURLToPath(import.meta.url)), 'rework.mjs')
@@ -519,4 +519,18 @@ test('a question put while an agent still ran waits only once the agent is done'
 
   // Then the hour after it alone is the user's
   assert.match(stdout, /^sign-off 1: .* 1h 0m of it waiting for the user's answer$/m)
+})
+
+test('a session ledger that names no session reads as unavailable, not as no time', () => {
+  // Given an issue whose ledger is empty, and a plan and a null in its event log
+  const dir = gitProject({ 'a.md': 'a\n' })
+  writeFiles(dir, { '.git/skrymer-ai/sessions/7.tsv': '', '.git/skrymer-ai/events/7.jsonl': 'null\n{"at":"2026-01-01T10:00:00Z","type":"sign-off-plan","gates":[]}\n' })
+
+  // When the rework is reported
+  const { status, stdout } = runScript(SCRIPT, dir)
+
+  // Then no time is claimed
+  assert.equal(status, 0)
+  assert.match(stdout, /^sign-off: unavailable: no session ledger$/m)
+  assert.doesNotMatch(stdout, /before the sign-off 0s/)
 })
