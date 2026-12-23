@@ -120,9 +120,26 @@
           },
           {
             "type": "command",
+            "command": "node \"${CLAUDE_PLUGIN_ROOT}/scripts/push-guard.mjs\"",
+            "timeout": 5,
+            "statusMessage": "Checking a push waits for a running sign-off"
+          },
+          {
+            "type": "command",
             "command": "node \"${CLAUDE_PLUGIN_ROOT}/scripts/bash-write-check.mjs\"",
             "timeout": 10,
             "statusMessage": "Recording the TDD-gated files before the command"
+          }
+        ]
+      },
+      {
+        "matcher": "^EnterPlanMode$",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "node \"${CLAUDE_PLUGIN_ROOT}/scripts/plan-mode-guard.mjs\"",
+            "timeout": 5,
+            "statusMessage": "Checking no grill is running"
           }
         ]
       }

@@ -51,7 +51,7 @@ With several contexts, a root `CONTEXT-MAP.md` says how they relate, and the roo
 
 Create files lazily — only when you have something to write. If no `CONTEXT.md` exists, create one when the first term is resolved. If no `docs/adr/` exists, create it when the first ADR is needed.
 
-Grill in the conversation, never in plan mode: plan mode blocks the inline writes to `CONTEXT.md` and the ADRs that this session exists to make.
+Grill in the conversation, never in plan mode, which blocks the writes to `CONTEXT.md` and the ADRs.
 
 ## During the session
 
