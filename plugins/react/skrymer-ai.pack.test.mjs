@@ -1766,12 +1766,36 @@ test('a root with Vitest and a flat ESLint config gets the test preset copied in
   assert.match(retired.retired, /Vitest/)
   // And each root is asked for what it lacks alone: the spread, the copy's import, the Prettier ignore
   assert.deepEqual(steps.map((each) => each.map(({ path }) => path)), [['eslint.config.js'], [], ['eslint.config.js'], ['.prettierignore'], [], [], []])
-  assert.ok(steps[0][0].todo.includes(`import { testRules } from "./${TEST_RULES}"`) && steps[0][0].todo.includes('...testRules()'), steps[0][0].todo)
+  assert.ok(steps[0][0].todo.includes(`import { testRules } from "./${TEST_RULES}"`) && steps[0][0].todo.includes('...testRules({ vitest })') && steps[0][0].todo.includes('pnpm add --save-dev --save-exact @vitest/eslint-plugin@'), steps[0][0].todo)
   assert.match(steps[2][0].todo, /another file/)
   // And a CommonJS config that requires the copy is asked for nothing
   const { 'eslint.config.js': _, ...manifest } = bare
-  assert.deepEqual(handOf({ ...manifest, 'eslint.config.cjs': `const { testRules } = require('./${TEST_RULES}')\nmodule.exports = [...testRules()]\n` }, [], 'web'), [])
+  assert.deepEqual(handOf({ ...manifest, 'eslint.config.cjs': `const { testRules } = require('./${TEST_RULES}')\nmodule.exports = [...testRules({ vitest: require('@vitest/eslint-plugin') })]\n` }, [], 'web'), [])
   assert.ok(steps[3][0].todo.includes(TEST_RULES))
+})
+
+test('a root spreading the test preset is asked for each ESLint plugin its tests need and the preset is not given', () => {
+  // Given roots testing with Testing Library, Vitest and Playwright, whose preset is given no plugin, one, all, options from elsewhere, or none where only Vitest is used
+  const all = { vitest: '5.1.2', '@testing-library/react': '16.3.3', '@playwright/test': '1.65.2' }
+  const root = (call, devDependencies = all) => ({ 'package.json': JSON.stringify({ devDependencies }), 'eslint.config.js': `import { testRules } from "./${TEST_RULES}"\nexport default [...${call}]\n` })
+  const roots = {
+    none: root('testRules()'),
+    one: root('testRules({ providers: true, vitest })', { ...all, 'eslint-plugin-playwright': '2.12.3' }),
+    every: root('testRules({ testingLibrary, vitest, playwright })'),
+    elsewhere: root('testRules(options)'),
+    spread: root('testRules({ ...options })'),
+    vitestAlone: root('testRules()', { vitest: '5.1.2' }),
+  }
+
+  // When each one's steps by hand on the ESLint config are read
+  const todos = Object.fromEntries(Object.entries(roots).map(([name, files]) => [name, handOf(files, [], 'web').filter(({ path }) => path === 'eslint.config.js').map(({ todo }) => todo)]))
+
+  // Then each plugin missing is named, with its import, and installed where it isn't
+  assert.match(todos.none[0], /pnpm add --save-dev --save-exact eslint-plugin-testing-library@\S+ @vitest\/eslint-plugin@\S+ eslint-plugin-playwright@\S+, then add import testingLibrary from "eslint-plugin-testing-library".* pass testingLibrary, vitest, playwright to testRules/)
+  assert.match(todos.one[0], /--save-exact eslint-plugin-testing-library@\S+, then add .*pass testingLibrary, playwright to testRules/)
+  assert.match(todos.vitestAlone[0], /rules of @vitest\/eslint-plugin, .*pass vitest to testRules/)
+  // And one given them all, or whose options can't be read, is asked for nothing
+  assert.deepEqual([todos.every, todos.elsewhere, todos.spread], [[], [], []])
 })
 
 test('a root with msw whose handlers nothing generates gets the MSW preset too, and is asked to spread it without the ban on hand-written ones', () => {
@@ -1836,7 +1860,7 @@ test('the wizard has a frontend with the providers helper hold its tests to it',
   // Then only the first gets the helper and the option
   assert.deepEqual(edits, [true, false])
   assert.ok(beside.some(({ write }) => write === 'test/utils.tsx') && !alone.some(({ write }) => write === 'test/utils.tsx'))
-  assert.match(withProviderTestRules(SHADCN_ESLINT), /\.\.\.testRules\(\{ providers: true \}\)/)
+  assert.match(withProviderTestRules(SHADCN_ESLINT), /\.\.\.testRules\(\{ providers: true, testingLibrary, vitest, playwright \}\)/)
 })
 
 test('the wizard spreads the test preset in every frontend, once, with the MSW preset still last', () => {
@@ -1848,7 +1872,13 @@ test('the wizard spreads the test preset in every frontend, once, with the MSW p
 
   // Then it is spread once, before the MSW preset, and its copy left out of Prettier
   assert.equal(withTestRules(wired), wired)
-  assert.match(withMswBans(wired), /  \.\.\.testRules\(\),\n  \.\.\.mswBans\(\{ generatedHandlers: true \}\),\n\]\)\n$/)
+  assert.match(withMswBans(wired), /  \.\.\.testRules\(\{ testingLibrary, vitest, playwright \}\),\n  \.\.\.mswBans\(\{ generatedHandlers: true \}\),\n\]\)\n$/)
+  // And each plugin it takes rules from is imported and installed
+  const install = steps.find(({ name }) => name === 'Install the test tooling').run.join(' ')
+  for (const [name, plugin] of [['testingLibrary', 'eslint-plugin-testing-library'], ['vitest', '@vitest/eslint-plugin'], ['playwright', 'eslint-plugin-playwright']]) {
+    assert.ok(wired.includes(`import ${name} from "${plugin}"\n`), wired)
+    assert.match(install, new RegExp(` ${plugin}@\\d`))
+  }
   for (const change of [withTestRules, withPresetsFormatIgnored]) assert.ok(steps.some((step) => step.change === change))
   assert.equal(withPresetsFormatIgnored('dist/\n'), `dist/\n${TEST_RULES}\n${MSW_PRESET}\n`)
 })

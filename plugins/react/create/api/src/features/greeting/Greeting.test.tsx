@@ -37,11 +37,12 @@ it("says the greeting is loading until the API answers", async () => {
 
 it("greets the name the user gives", async () => {
   // Given the API greets Ada when asked with her name
+  const user = userEvent.setup()
   server.use(greetings)
   renderWithProviders(<Greeting />)
   // When the user greets Ada
-  await userEvent.type(screen.getByRole("textbox", { name: "Name" }), "Ada")
-  await userEvent.click(screen.getByRole("button", { name: "Greet" }))
+  await user.type(screen.getByRole("textbox", { name: "Name" }), "Ada")
+  await user.click(screen.getByRole("button", { name: "Greet" }))
   // Then her greeting is shown
   expect(await screen.findByText("Hello, Ada!")).toHaveRole("status")
 })

@@ -47,18 +47,11 @@ describe('OrderSummary', () => {
 - Test a hook through a component that uses it. Reach for `renderHook` only for a hook that
   is itself a deep module, with an interface worth specifying.
 
-## Query priority
+## Queries
 
-Find elements the way a user or assistive technology would. Prefer, in order:
-
-1. `getByRole` with `{ name }`: buttons, headings, inputs, links, regions
-2. `getByLabelText` / `getByPlaceholderText`: form fields
-3. `getByText`: non-interactive content
-4. `getByTestId`: last resort, only when nothing above can address the element
-
-`getBy*` throws when absent, `queryBy*` returns `null` (use it for "is not there"), and
-`findBy*` is async (use it to wait for something to appear). Scope to a region with
-`within(...)` rather than reaching for test ids.
+Query by role and accessible name first, and scope to a region with `within(...)`. An element
+that no role, label or text can address is the one case for a test id, behind an
+`eslint-disable-next-line` comment that says why.
 
 **Find a table cell through its column header, never by position.** A user reads a cell as
 "this row's Total", not "the fourth cell". Find the row by its accessible name, then the cell
@@ -87,10 +80,8 @@ built from elements other than a table has no `cells`: take the header's index a
 
 ## Interactions
 
-Drive interaction with `@testing-library/user-event`, not `fireEvent`. It reproduces real
-user behaviour: focus, key sequences, pointer events. Call `userEvent.setup()` once per test,
-before rendering, and `await` every interaction. The one exception is a test on fake timers,
-below.
+Drive interaction with `@testing-library/user-event`, from one `userEvent.setup()` per test,
+called before rendering. The one exception is a test on fake timers, below.
 
 ## Async and `act`
 
@@ -102,8 +93,8 @@ below.
 - **Advance fake timers inside `act`**: `act(() => vi.advanceTimersByTime(3000))`, or React has
   not committed the update when the next line asserts.
 - **Under fake timers, assert synchronously**, as `findBy*`, `waitFor` and user-event hang on the
-  frozen clock. Interact before faking the clock, or fire the one event with `fireEvent` inside `act`, then
-  advance and assert with `getBy*` / `queryBy*`.
+  frozen clock. Interact before faking the clock, or fire the one event with `fireEvent`, which
+  is in `act` already, then advance and assert with `getBy*` / `queryBy*`.
 
 ## Conventions
 
@@ -127,27 +118,19 @@ below.
 - Fake the network at the network (MSW or the project's equivalent), never with `vi.mock` of
   the API client or `fetch`. Mock a module only for something the test can't drive, such as a
   browser API jsdom lacks.
-- Never assert on CSS classes, DOM structure, component state or a hook's internals.
+- Never assert on CSS classes, DOM structure, component state or a hook's internals, and render in
+  full, never shallowly.
 - After writing tests, run the suite (`pnpm test`) and only proceed when it is green.
 
 ## Lint preset
 
-`eslint/test-rules.mjs`, spread as `...testRules()` in the ESLint config, refuses a cell read by
-position, fake timers advanced outside `act`, a wait under fake timers, a component's test in
-another folder, and a test without described When and Then markers. In a project that has
-`renderWithProviders`, pass `testRules({ providers: true })`, and it refuses a plain `render` too.
-Its message names the fix: fix the test, never disable the rule. `/core:setup` copies the file in
+`eslint/test-rules.mjs`, spread as `...testRules({ testingLibrary, vitest, playwright })` in the
+ESLint config, holds the finished test to this skill: how it queries, interacts, waits and
+asserts, its markers, and where it sits. The options are the ESLint plugins it takes rules from,
+imported in the config from `eslint-plugin-testing-library`, `@vitest/eslint-plugin` and
+`eslint-plugin-playwright`; one left out only turns its rules off, and `setup --check` names it.
+In a project that has
+`renderWithProviders`, pass `providers: true` too, and it refuses a plain `render` too.
+Fix the test, never disable a rule to get past it. `/core:setup` copies the file in
 and keeps it at the release's, so never write or edit it by hand. `setup --check` names a Vitest
 config without `globals` and tests without StrictMode.
-
-## Anti-patterns
-
-| Avoid                                                   | Use instead                                  |
-| ------------------------------------------------------- | -------------------------------------------- |
-| `getByTestId` for something with a role or visible text | `getByRole` / `getByText`                    |
-| `fireEvent.click(el)` (outside a fake-timer test)       | `await user.click(el)`                       |
-| `container.querySelector(...)`                          | Testing Library queries                      |
-| Wrapping code in `act` to silence a warning             | `findBy*` / `waitFor` on what it renders     |
-| Asserting on classes or element structure               | Assert on visible text, roles, state         |
-| Shallow rendering or Enzyme-style internals             | A full render with Testing Library           |
-| Snapshot tests of rendered markup                       | Explicit behavioural assertions              |

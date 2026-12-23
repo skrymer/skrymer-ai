@@ -44,15 +44,10 @@ the user's outcome alone.
 
 ## Locate and assert like a user
 
-- **Locate by role and accessible name:** `getByRole('button', { name: 'Save' })`, then
-  `getByLabel`, `getByText`. Never a CSS class, an XPath or the DOM's structure. A `data-testid`
-  is the last resort, for an element with no role or name a user could find
-  ([Locators](https://playwright.dev/docs/locators); vendored
-  [locators.md](../playwright-best-practices/core/locators.md)).
-- **Web-first assertions only:** `await expect(locator).toBeVisible()`, `toHaveText`,
-  `toHaveValue`, `toHaveAccessibleName`. Never `waitForTimeout` or a manual `isVisible()`
-  check; Playwright retries a web-first assertion until it holds
-  ([assertions-waiting.md](../playwright-best-practices/core/assertions-waiting.md)).
+- **Locate and wait as lint holds you to.** Given `playwright`, the React test lint preset refuses
+  CSS and XPath locators, test ids, fixed waits and assertions that don't retry. An element with
+  no role, label or text a user could find is the one case for a `data-testid`, behind a disable
+  comment that says why.
 - **Wording is pinned where it is owned.** Find an element by its text where that is how a
   user finds it, but assert a full user-facing message only where the criterion is about the
   message.
@@ -115,8 +110,6 @@ vendored reference's `core/test-data.md`, `core/fixtures-hooks.md` or
 ## Checklist
 
 - [ ] One journey per criterion; no state a component test already pins is repeated.
-- [ ] Every locator is a role, label or text a user could find; no CSS class or structure.
-- [ ] Every assertion is web-first; no fixed wait.
 - [ ] No `toHaveCSS`, `toHaveClass` or pixel value unless a criterion or the design doc gives
       it meaning, and then the meaning is pinned, layout with tolerance.
 - [ ] The app's API answers through MSW; real-stack data comes through the public API.
