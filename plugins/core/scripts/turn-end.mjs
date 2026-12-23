@@ -43,6 +43,9 @@ const GATE_EVENTS = {
   verify: ({ command }) => `verify's ${command}`,
 }
 
+/** Whether [event] is a gate of the sign-off for sure: a mutation sweep also runs on its own, so it starts and refreshes none. */
+const isSignOffGate = ({ type }) => type in GATE_EVENTS && type !== 'mutation'
+
 /** How long after its last gate a sign-off with no end recorded counts as abandoned. */
 const STALE_MS = 6 * 60 * 60 * 1000
 
@@ -67,13 +70,17 @@ export function hold(events, session, branch, { now = Date.now(), head = null, l
   const own = here.slice(start).filter((event) => event.session === session)
   const latest = (test) => own.findLastIndex(test)
   const typed = (name) => latest(({ type }) => type === name)
-  const lastGate = latest(({ type }) => type in GATE_EVENTS)
-  const last = own[lastGate]
+  const lastGate = latest(isSignOffGate)
+  const gate = own[lastGate]
   const [paused, refused] = [typed('sign-off-paused'), typed('turn-refused')]
-  if (!last || (now - Date.parse(last.at) > STALE_MS && paused < lastGate)) return { reason: null }
+  if (!gate) return { reason: null }
+  // A sweep that began in time is the sign-off's, however long it took.
+  const sweep = own.findLast((event, at) => at > lastGate && event.type === 'mutation' && Date.parse(event.at) - (event.ms ?? 0) - Date.parse(gate.at) <= STALE_MS)
+  const last = sweep ?? gate
+  if (now - Date.parse(last.at) > STALE_MS && paused < lastGate) return { reason: null }
   if (typed('sign-off-pause') > Math.max(paused, latest(isOwnWork))) return { reason: null, paused: true }
   if (refused > Math.max(paused, latest(isWork)) && own[refused].head === head) return { reason: null }
-  if (leftAt() > Date.parse(last.at)) return { reason: null }
+  if (leftAt() > Date.parse(gate.at)) return { reason: null }
   const gates = here[start].gates?.join(', ')
   return {
     reason:
