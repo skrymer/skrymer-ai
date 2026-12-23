@@ -5,13 +5,14 @@
  */
 
 import { existsSync } from 'node:fs'
-import { join } from 'node:path'
-import { ANSWER, OUTCOME, OVERTURNED, OVERTURNED_BY, readDecisions } from './decisions.mjs'
+import { ANSWER, decisionsIn, OUTCOME, OVERTURNED, OVERTURNED_BY, readDecisions } from './decisions.mjs'
 import { issuesOfBranch } from './session-ledger.mjs'
 import { duration, plural } from './transcript.mjs'
 
 const PER = 1000
 const isPlan = ({ type }) => type === 'sign-off-plan'
+/** The lines a plan logged, or undefined for none or what is no count. */
+const countIn = ({ lines }) => (Number.isInteger(lines) && lines >= 0 ? lines : undefined)
 
 /**
  * The plans that start a sign-off, of an issue's [events], where no transcript shows one start. One that `ends` runs
@@ -25,24 +26,25 @@ export function startingPlans(events) {
     if (!isPlan(event)) return false
     const starts = !event.ends || !open.has(event.branch)
     if (event.ends) open.add(event.branch)
-    else open.delete(event.branch)
     return starts
   })
 }
 
 /**
- * How big the sign-off was whose [events] these are, by the plans since the last end recorded before its last plan:
+ * How big the sign-off was whose [events] these are, by its last plan and those before it on that branch since its last end:
  * `{ size, lines, grown }`, `grown` the lines when a small one became full. Null when it logged no plan. The size and
  * the lines are undefined where the plan has none.
  */
 export function sizeIn(events) {
-  const last = events.findLastIndex(isPlan)
+  const on = events.findLast(isPlan)?.branch
+  const own = events.filter(({ branch }) => branch === on)
+  const last = own.findLastIndex(isPlan)
   if (last < 0) return null
-  const from = events.slice(0, last).findLastIndex(({ type }) => type === 'sign-off-done') + 1
-  const plans = events.slice(from, last + 1).filter((event) => isPlan(event) && event.branch === events[last].branch)
+  const from = own.slice(0, last).findLastIndex(({ type }) => type === 'sign-off-done') + 1
+  const plans = own.slice(from, last + 1).filter(isPlan)
   const [first] = plans
   const full = first.size === 'small' && plans.find(({ size }) => size === 'full')
-  return { size: first.size, lines: first.lines, ...(full && { grown: { lines: full.lines } }) }
+  return { size: first.size, lines: countIn(first), ...(full && { grown: { lines: countIn(full) } }) }
 }
 
 /** What the report says of a sign-off's [size], as `sizeIn` reads it. */
@@ -61,7 +63,7 @@ const linesOf = ({ lines }) => (lines === undefined ? 'changed source lines unav
  */
 export function speedOf(signOffs, events) {
   if (signOffs.length && signOffs.every(({ size }) => size?.size === 'small' && !size.grown)) return { why: 'none: only small sign-offs, whose cost is mostly fixed' }
-  const branches = new Map(events.filter(isPlan).map(({ branch, lines }) => [branch, lines]))
+  const branches = new Map(events.filter(isPlan).map((plan) => [plan.branch, countIn(plan)]))
   const unknown = [...branches].filter(([, lines]) => lines === undefined).map(([branch]) => branch)
   if (unknown.length || !branches.size) return { why: `unavailable: no lines were logged${unknown.length ? ` for ${unknown.join(', ')}` : ''}` }
   if (signOffs.some(({ time }) => !time)) return { why: 'unavailable: a sign-off has no time, as its session ledger or its transcripts are gone' }
@@ -73,15 +75,19 @@ export function speedOf(signOffs, events) {
 export function speedLine({ why, ms, atLeast, branches }) {
   if (why) return why
   const lines = sum(branches.values())
-  return `${atLeast ? 'at least ' : ''}${duration((sum(ms.values()) / lines) * PER)} active per ${PER.toLocaleString('en')} changed source lines, over ${lines}`
+  return `${atLeast ? 'at least ' : ''}${duration((sum(ms.values()) / lines) * PER)} active per ${PER.toLocaleString('en')} changed source lines, over ${lines.toLocaleString('en')}`
 }
 
-/** The [speeds] of all issues in one, a sign-off and a branch two of them share counted once. */
+/**
+ * The [speeds] of all issues in one, a sign-off and a branch two of them share counted once. One of the two may also
+ * have run that sign-off on a branch of its own, so the longer time holds both.
+ */
 export function speedOfAll(speeds) {
   const known = speeds.filter(({ why }) => !why)
   if (!known.length) return 'unavailable: no issue has one'
-  const joined = (key) => new Map(known.flatMap((speed) => [...speed[key]]))
-  return `${speedLine({ ms: joined('ms'), branches: joined('branches'), atLeast: known.some(({ atLeast }) => atLeast) })}, in ${known.length} of ${plural(speeds.length, 'issue')}`
+  const ms = new Map()
+  for (const [key, time] of known.flatMap((speed) => [...speed.ms])) ms.set(key, Math.max(time, ms.get(key) ?? 0))
+  return `${speedLine({ ms, branches: new Map(known.flatMap(({ branches }) => [...branches])), atLeast: known.some(({ atLeast }) => atLeast) })}, in ${known.length} of ${plural(speeds.length, 'issue')}`
 }
 
 /**
@@ -90,8 +96,8 @@ export function speedOfAll(speeds) {
  * release that logged them.
  */
 export function decisionsOf(common, issue, events) {
-  const keys = new Set([issue, ...events.flatMap(({ branch }) => issuesOfBranch(branch).slice(0, 1))])
-  const files = new Map([...keys].map((key) => join(common, 'skrymer-ai', 'decisions', `${key}.md`)).filter(existsSync).map((file) => [file, readDecisions(file)]))
+  const keys = new Set([issue, ...events.flatMap(({ branch }) => (typeof branch === 'string' ? issuesOfBranch(branch).slice(0, 1) : []))])
+  const files = new Map([...keys].map((key) => decisionsIn(common, key)).filter(existsSync).map((file) => [file, readDecisions(file)]))
   return { files, known: files.size > 0 || events.some((event) => isPlan(event) && event.size) }
 }
 

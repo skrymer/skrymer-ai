@@ -373,8 +373,8 @@ test('a full sign-off asked for holds when a tag takes the branch’s name', () 
   assert.match(runScript(SIGN_OFF, dir).out, /^size: full, since the full sign-off was asked for$/m)
 })
 
-/** The lines each sign-off plan of issue 7 logged in [dir], null for one that logged none. */
-const loggedLines = (dir) => readEvents(join(dir, '.git/skrymer-ai/events/7.jsonl')).filter(({ type }) => type === 'sign-off-plan').map((event) => event.lines ?? null)
+/** The lines each sign-off plan of issue 7 logged in [dir], 'none' for one that logged none. */
+const loggedLines = (dir) => readEvents(join(dir, '.git/skrymer-ai/events/7.jsonl')).filter(({ type }) => type === 'sign-off-plan').map((event) => ('lines' in event ? event.lines : 'none'))
 
 test('a plan logs the changed source lines, and so does the one logged when a small sign-off grows', () => {
   // Given a small change on an issue's branch, planned, with a fix after it that takes it past the limit
@@ -391,11 +391,12 @@ test('a plan logs the changed source lines, and so does the one logged when a sm
 })
 
 test('a plan logs no lines when they could not be counted, or were measured from another base, and 0 when only docs changed', () => {
-  // Given a branch with a binary source file, one of two commits measured from the first, and one that changes only docs
+  // Given a branch with a binary source file, one of two commits measured from the first, one that changes only docs, and one with no default branch to tell
   const binary = project({ 'web/logo.png': 'a\0b' })
   const based = project({})
   const docs = project({ 'docs/guide.md': 'x\n' })
-  for (const dir of [binary, based, docs]) git(dir, 'switch', '-qc', '7-cart')
+  const adrift = project({ 'web/src/a.ts': lines(5) })
+  for (const dir of [binary, based, docs, adrift]) git(dir, 'switch', '-qc', '7-cart')
   for (const file of ['web/src/a.ts', 'web/src/b.ts']) {
     writeFiles(based, { [file]: lines(5) })
     git(based, 'add', '-A')
@@ -406,7 +407,10 @@ test('a plan logs no lines when they could not be counted, or were measured from
   runScript(SIGN_OFF, binary)
   runScript(SIGN_OFF, based, ['--base', 'HEAD~1'])
   runScript(SIGN_OFF, docs)
+  git(adrift, 'remote', 'remove', 'origin')
+  git(adrift, 'branch', '-m', 'main', 'trunk')
+  runScript(SIGN_OFF, adrift, ['--base', 'trunk'])
 
   // Then only the docs' count is known
-  assert.deepEqual([binary, based, docs].map(loggedLines), [[null], [null], [0]])
+  assert.deepEqual([binary, based, docs, adrift].map(loggedLines), [['none'], ['none'], [0], ['none']])
 })

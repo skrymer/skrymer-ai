@@ -685,7 +685,7 @@ test('an answer says whether what was decided is kept or overturned, and nothing
   assert.match(refused[0].stdout, /^- D-1: the user answered it, and its entry doesn't say what became of the decision\. Add "- \*\*Outcome:\*\* overturned" when their answer asks for any change to it, else "- \*\*Outcome:\*\* kept"\. If their words don't say which, ask them\.$/m)
   assert.match(refused[1].stdout, /D-1: its Outcome reads "changed"; it is kept or overturned\./)
   assert.match(refused[2].stdout, /D-1: its Outcome reads kept, and it names a commit that overturned it\./)
-  assert.match(refused[3].stdout, /D-1: has an Outcome and no answer of the user's/)
+  assert.match(refused[3].stdout, /D-1: has an Outcome or a commit that overturned it, and no answer of the user's/)
   assert.deepEqual([whole.status, publishedState(file).entries['D-1'].outcome], [0, 'overturned'])
 })
 
@@ -740,4 +740,60 @@ test('a local decisions file asked for by another name is refused with the paths
   // Then the refusal names its path
   assert.equal(status, 1)
   assert.match(stdout, /^STOP: there is no decisions file at 12\. On a local tracker --of takes the path of the published file: \.scratch\/cart\/decisions\.md\.$/m)
+})
+
+test('a changed answer owes a new outcome, an unanswered decision names no commit that overturned it, and one missing outcome is one problem', () => {
+  // Given an answer an older release published with no outcome
+  const { file, publish } = project([entry('D-1')])
+  publish()
+  const at = file.replace('.md', '.published.json')
+  const state = JSON.parse(readFileSync(at, 'utf8'))
+  const given = (published, fields) => {
+    writeFileSync(at, JSON.stringify({ ...state, entries: { 'D-1': { ...state.entries['D-1'], ...published } } }))
+    writeFileSync(file, `# Ours\n\n${entry('D-1', fields)}`)
+    return publish().stdout.split('\n').filter((line) => line.startsWith('- '))
+  }
+
+  // When the answer changes with none, when an unanswered one names a commit, and when an outcome is dropped
+  const changed = given({ answer: '"fine"' }, { 'Your answer': '"no"', 'Earlier answer': '"fine"', Outcome: null })
+  const unanswered = given({}, { 'Overturned by': '1a2b3c4' })
+  const dropped = given({ answer: '"fine"', outcome: 'kept' }, { 'Your answer': '"fine"', Outcome: null })
+
+  // Then each is refused once, for its own reason
+  assert.deepEqual([changed.length, unanswered.length, dropped.length], [1, 1, 1])
+  assert.match(changed[0], /D-1: the user answered it, and its entry doesn't say what became of the decision/)
+  assert.match(unanswered[0], /D-1: has an Outcome or a commit that overturned it, and no answer of the user's/)
+  assert.match(dropped[0], /D-1: its Outcome was kept under the user's answer, "fine"\. Put it back/)
+})
+
+test('an outcome published from one clone holds in another', () => {
+  // Given a decision overturned and published, and a second clone that has read it
+  const { dir, file, publish, stub } = project([entry('D-1')])
+  publish()
+  writeFileSync(file, `# Ours\n\n${entry('D-1', { 'Your answer': '"no"', Outcome: 'overturned' })}`)
+  publish()
+  const { run } = cloneOf(dir, stub)
+  const theirs = run('path', '--of', 'https://github.com/acme/shop/issues/50').stdout.trim()
+
+  // When that clone makes it kept
+  writeFileSync(theirs, readFileSync(theirs, 'utf8').replace('**Outcome:** overturned', '**Outcome:** kept'))
+  const { status, stdout } = run('publish', '--of', 'https://github.com/acme/shop/issues/50')
+
+  // Then it is refused
+  assert.equal(status, 1)
+  assert.match(stdout, /D-1: its Outcome was overturned under the user's answer, "no"/)
+})
+
+test('an answer an older release published to another issue owes no outcome here either', () => {
+  // Given a decision this clone published unanswered, and an issue that holds it answered with no outcome
+  const answered = entry('D-1', { 'Your answer': '"fine"', Outcome: null })
+  const { file, publish } = project([entry('D-1')], { gh: VIEWED('Decisions to review: Cart limits', answered) })
+  publish()
+  writeFileSync(file, `# Ours\n\n${answered}`)
+
+  // When it is published to that issue
+  const { status, stdout } = publish('--to', 'https://github.com/acme/shop/issues/99')
+
+  // Then it is taken
+  assert.equal(status, 0, stdout)
 })

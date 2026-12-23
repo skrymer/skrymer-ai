@@ -1070,3 +1070,12 @@ test('a restored test still weakened is found when its row names no folder, and 
   assert.match(lint(basket + basket.replace(':4', ':30'), short), still)
   assert.match(lint(basket, () => 'cart > adds is skipped'), /no row names cart > adds of web\/src\/cart\.test\.ts, which/)
 })
+
+test('the pack lint holds a decision’s outcome as publishing does', () => {
+  // Given a decision marked overturned that the user never answered
+  // When the pack that cites it is linted
+  const problems = lintCell('DECIDED: leave it — D-1', { decisions: `${decision('D-1').trimEnd()}\n- **Outcome:** overturned\n` })
+
+  // Then the outcome is refused
+  assert.match(problems[0], /D-1: has an Outcome or a commit that overturned it, and no answer of the user's/)
+})

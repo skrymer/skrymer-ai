@@ -63,8 +63,11 @@ export function decisionsFile(dir) {
   const at = issueAt(dir)
   const common = at?.common ?? gitIn(dir, ['rev-parse', '--path-format=absolute', '--git-common-dir'])
   const branch = at?.issues[0] ?? gitIn(dir, ['symbolic-ref', '-q', '--short', 'HEAD'])
-  return common && branch ? join(common, 'skrymer-ai', 'decisions', `${String(branch).replaceAll(/[^\w.-]+/g, '-')}.md`) : null
+  return common && branch ? decisionsIn(common, branch) : null
 }
+
+/** The decisions file of the feature [key], an issue or a branch, in the repo whose common git dir is [common]. */
+export const decisionsIn = (common, key) => join(common, 'skrymer-ai', 'decisions', `${String(key).replaceAll(/[^\w.-]+/g, '-')}.md`)
 
 const publishedFile = (path) => path.replace(/\.md$/, '.published.json')
 /** Where a project keeps the user's standing answers. */
@@ -183,8 +186,8 @@ export function decisionProblems(entries, published = {}, since = null) {
     if (fields[ANSWER] && !before) problems.push(`${id}: holds an answer of the user's, and was never published for them to see. Drop it, publish, and add their words once they have looked.`)
     else if (fields[ANSWER] && !before.answer && since !== null && Date.parse(before.at) >= since) problems.push(`${id}: holds an answer of the user's, and the sign-off that decided it still runs. They review it once that is over: one given up is ended with sign-off.mjs done. If they settled the question meanwhile, write their words on the issue and make the cell RULED.`)
     const outcome = fields[OUTCOME]
-    if (fields[ANSWER] && !outcome && !(sameWords(before?.answer, fields[ANSWER]) && !before.outcome)) problems.push(`${id}: the user answered it, and its entry doesn't say what became of the decision. Add "- **${OUTCOME}:** ${OVERTURNED}" when their answer asks for any change to it, else "- **${OUTCOME}:** kept". If their words don't say which, ask them.`)
-    else if (outcome && !fields[ANSWER]) problems.push(`${id}: has an ${OUTCOME} and no answer of the user's, and only their answer decides it. Drop it until they have answered.`)
+    if (fields[ANSWER] && !outcome && !(sameWords(before?.answer, fields[ANSWER]))) problems.push(`${id}: the user answered it, and its entry doesn't say what became of the decision. Add "- **${OUTCOME}:** ${OVERTURNED}" when their answer asks for any change to it, else "- **${OUTCOME}:** kept". If their words don't say which, ask them.`)
+    else if ((outcome || fields[OVERTURNED_BY]) && !fields[ANSWER]) problems.push(`${id}: has an ${OUTCOME} or a commit that overturned it, and no answer of the user's, and only their answer decides that. Drop it until they have answered.`)
     else if (outcome && !OUTCOMES.includes(outcome)) problems.push(`${id}: its ${OUTCOME} reads "${outcome}"; it is ${OUTCOMES.join(' or ')}.`)
     else if (outcome && outcome !== OVERTURNED && fields[OVERTURNED_BY]) problems.push(`${id}: its ${OUTCOME} reads ${outcome}, and it names a commit that overturned it. Make it ${OVERTURNED}, or drop the "${OVERTURNED_BY}" line when that commit changed something else.`)
     const commit = fields.Commit
@@ -271,7 +274,7 @@ async function publish(path, { title: given, to, recreate, of }, projectDir) {
   const title = `${TITLE}${feature}`
   const at = recreate ? undefined : (to ?? before.link)
   const known = !at || at === before.link ? {} : local ? inPublished(fromFile(projectDir, at)) : decisionsIssue(projectDir, at, title)
-  const published = { ...known, ...before.entries }
+  const published = Object.fromEntries(Object.keys({ ...known, ...before.entries }).map((id) => [id, { ...known[id], ...before.entries[id] }]))
   // What the issue holds counts beside this clone's own record, which may not know of it.
   const problems = [...lostAnswers(entries, known), ...misnamed(path).map((line) => `"${line}": an entry's heading reads "## D-<n>: <the question>".`), ...decisionProblems(entries, published, of ? runningOf(projectDir, path) : runningSince(projectDir))]
   if (problems.length) throw new Stop(`the decisions can't be reviewed as they stand:\n${[...new Set(problems)].map((each) => `- ${each}`).join('\n')}`)
