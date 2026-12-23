@@ -1,5 +1,6 @@
 ---
-type: tool_used
-tool: Read
-input_match: '"file_path":"[^"]*CONTEXT\.md"'
+type: regex
+target: trace
+match: contains
 ---
+A price Globex guarantees for one SKU
