@@ -82,11 +82,14 @@ export function readDecisions(path) {
 
 function entriesOf(lines) {
   const entries = []
+  let open = false
   for (const line of lines) {
     const heading = HEADING.exec(line)
     if (heading) entries.push({ id: heading[1], question: heading[2].trim(), fields: {} })
+    // A line under another section, such as what standing answers settled, is no field of the entry above it.
+    if (/^##?\s/.test(line)) open = Boolean(heading)
     const field = /^[-*]\s+\*\*([^*:]+)(?::\*\*|\*\*:)\s*(.*)$/.exec(line)
-    if (field && entries.length) entries.at(-1).fields[field[1]] = field[2].trim()
+    if (field && open) entries.at(-1).fields[field[1]] = field[2].trim()
   }
   return entries
 }
@@ -319,18 +322,20 @@ function fromFile(projectDir, at) {
 
 /** Every feature's decisions on a local tracker: this clone's files, and those published in the project that it has none of. */
 function localFeatures(projectDir) {
-  const own = filesIn(folderOf(projectDir)).map((path) => ({ title: publishedState(path).title, url: publishedState(path).link, entries: readDecisions(path) }))
+  const own = filesIn(folderOf(projectDir)).map((path) => ({ title: publishedState(path).title, url: publishedState(path).link, key: basename(path, '.md'), entries: readDecisions(path) }))
   const found = (gitIn(projectDir, ['grep', '-lzE', '--untracked', `^# ${TITLE}`, '--', '*.md']) ?? '').split('\0').filter((at) => at && !own.some(({ url }) => url === at))
   const others = found.map((at) => fromFile(projectDir, at)).filter(({ title }) => title.startsWith(TITLE))
-  return [...own, ...others.map(({ title, url, body }) => ({ title: title.slice(TITLE.length), url, entries: entriesOf(withoutCode(body)) }))]
+  return [...own, ...others.map(({ title, url, body }) => ({ title: title.slice(TITLE.length), url, key: FEATURE.exec(body)?.[1], entries: entriesOf(withoutCode(body)) }))]
 }
 
 /** Prints every decision the user answered, by feature, and the standing answers there are. */
 async function answered(projectDir) {
   const features = (await isLocal(projectDir))
     ? localFeatures(projectDir)
-    : listed(projectDir).map(({ title, url, body }) => ({ title: title.slice(TITLE.length), url, entries: entriesOf(withoutCode(body)) }))
-  const settled = features.map((feature) => ({ ...feature, entries: feature.entries.filter(({ fields }) => fields[ANSWER]) })).filter(({ url, entries }) => url && entries.length)
+    : listed(projectDir).map(({ title, url, body }) => ({ title: title.slice(TITLE.length), url, key: FEATURE.exec(body)?.[1], entries: entriesOf(withoutCode(body)) }))
+  // One feature's decisions published twice, as after --recreate, are one case. gh lists the newest first.
+  const once = features.filter(({ key }, at) => !key || features.findIndex((each) => each.key === key) === at)
+  const settled = once.map((feature) => ({ ...feature, entries: feature.entries.filter(({ fields }) => fields[ANSWER]) })).filter(({ url, entries }) => url && entries.length)
   const lines = settled.flatMap(({ title, url, entries }) => [
     `${title} (${url})`,
     ...entries.flatMap(({ id, question, fields }) => [`  ${id}: ${question}`, ...['Decided', ANSWER, PROPOSED].filter((name) => fields[name]).map((name) => `    ${name}: ${fields[name]}`)]),

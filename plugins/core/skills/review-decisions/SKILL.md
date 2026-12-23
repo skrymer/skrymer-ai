@@ -13,18 +13,20 @@ A sign-off that would have waited for the user took the option it recommended an
 
 3. **Write their words down.** `- **Your answer:** "<their words>"`, on the entry, only words they gave: silence, or a thumbs up on something else, answers nothing. A criterion they agree with loses its `(decided by the agent, D-<n>)`, as it is theirs now.
 
-4. **Change what they overturn**, on a branch named after the feature's issue: test-first, by its undo or their other option, one commit for each, whatever else it needs. The entry stays, with their words. Where a standing answer had settled it, ask whether that answer still holds, and change it only as they say.
+4. **Publish them:** `node <scripts>/decisions.mjs publish --of <the decisions issue>`, before any code changes. It prints how many still wait. If it says the issue was changed from another clone, do as it says: both copies are kept.
 
-5. **Publish again:** `node <scripts>/decisions.mjs publish --of <the decisions issue>`. It prints how many still wait. Before a new sign-off changes anything, all the answers they gave are published.
+5. **Change what they overturn**, on a branch named after the feature's issue: test-first, by its undo or their other option, one commit for each, whatever else it needs. The entry stays as it is, with their words and `- **Overturned by:** <commit>`, and the file is published again.
 
-6. **Propose a standing answer**, once their answers are in. `node <scripts>/decisions.mjs answered` lists every decision they answered, by feature, with the standing answers there are. Look for a kind of question they settled the same way in two or more features. For each, give in that one message:
+   Where a standing answer had settled it, their words go on its line under `## Settled by your standing answers`, `Overturned: "<their words>"`. Ask whether that answer still holds, and change it only as they say, on a branch of its own as in step 6.
+
+6. **Propose a standing answer**, once their answers are in. After `git fetch -q origin`, `node <scripts>/decisions.mjs answered` lists every decision they answered, by feature, with the standing answers there are. Look for a kind of question they settled the same way in two or more features. For each, give in that one message:
    - the wording you propose, no wider than the cases it comes from;
    - those cases, each by feature and id;
    - what it would have settled without asking.
 
-   Propose none for one case, for two settled differently, for what a standing answer already covers, or for anything the sign-off must stop for: an act outside the repo or one that destroys data, weaker security or privacy, going against a criterion or a recorded decision, or a choice that makes another feature. An entry whose `Standing answer` line reads `declined: …` counts only beside a newer case without one.
+   Propose none for one case, for two settled differently, for what a standing answer already covers, or for anything the sign-off must stop for: an act outside the repo or one that destroys data, weaker security or privacy, going against a criterion or a recorded decision, or a choice that makes another feature. An entry whose `Standing answer` line reads `declined: …` counts only beside a case without that mark.
 
-   - **They accept it, or reword it:** add `- <yyyy-mm-dd>: "<their words>"` to `docs/standing-answers.md`, on a branch from the default branch that holds nothing else, since a sign-off counts only what the default branch holds. Their words are the wording they accepted or gave. Mark the cases `- **Standing answer:** added: "<the wording>"`.
+   - **They accept it, or reword it:** add `- <yyyy-mm-dd>: "<their words>"` to `docs/standing-answers.md`, on a branch from the default branch that holds nothing else, and tell them it counts once that is merged, since a sign-off reads only what the default branch holds. Their words are the wording they accepted or gave. Mark the cases `- **Standing answer:** added: "<the wording>"`.
    - **They decline:** mark the cases `- **Standing answer:** declined: "<the wording>"`.
 
    Then publish each decisions issue you marked. Add nothing without their yes.

@@ -532,3 +532,28 @@ test('on a local tracker another clone reviews from the committed file, and stan
   assert.match(own, /^Standing answers:\n {2}"always half up"$/m)
   assert.equal(run('answered').stdout, own)
 })
+
+test('words under what a standing answer settled are no answer to the decision above', () => {
+  // Given a decision, and the user's words under a line a standing answer settled
+  const text = `${entry('D-1')}## Settled by your standing answers\n\n- CR-2: "always half up" — rounded half up\n- **Your answer:** "no, round down"\n`
+
+  // When the entries are read
+  const [{ fields }] = readDecisions(fileOf(text))
+
+  // Then the decision still waits
+  assert.equal(fields['Your answer'], undefined)
+})
+
+test('one feature published twice is one case', () => {
+  // Given an answered feature whose issue was made again while the old one stayed
+  const dir = gitProject({ 'a.md': 'a\n' })
+  const issues = [2, 1].map((n) => ({ title: 'Decisions to review: Cart', url: `${ISSUE}${n}`, body: `<!-- feature: 12 -->\n\n${entry('D-1', { 'Your answer': `"answer ${n}"` })}` }))
+
+  // When they are listed
+  const { stdout } = withIssues(dir, issues, 'answered')
+
+  // Then the newest alone counts
+  assert.match(stdout, /answer 2/)
+  assert.doesNotMatch(stdout, /answer 1/)
+  assert.match(stdout, /^Only one feature has an answered decision/m)
+})
