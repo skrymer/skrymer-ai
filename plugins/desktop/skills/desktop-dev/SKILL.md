@@ -36,12 +36,14 @@ The same goes for their code anywhere else, such as a cache listening for `DataR
 
 The shell follows [Electron's security checklist](https://www.electronjs.org/docs/latest/tutorial/security).
 These are the rules a change most easily breaks. Setup's `--check` reports the first two as drift.
+Lint holds what the code shows of them, and of the `/api` rules below, through two presets
+`/core:setup` copies in and keeps at the release's: `desktop/eslint/shell-rules.mjs` and
+`frontend/eslint/desktop-rules.mjs`. Fix the code its message names; never disable the rule, and
+never write or edit a copy by hand.
 
-- **Never weaken a window.** Every window gets `webPreferences(...)` from `src/main/security.ts`:
-  `contextIsolation` and `sandbox` on, `nodeIntegration` off, `webSecurity` on, no webviews. Never
-  set `nodeIntegration: true`, `contextIsolation: false`, `sandbox: false` or `webSecurity: false`,
-  not in dev, and not "just to get it working". A feature that seems to need one goes through the
-  preload instead.
+- **Never weaken a window.** Every window gets `webPreferences(...)` from `src/main/security.ts`,
+  in dev too, and not a flag of it is turned off "just to get it working". A feature that seems to
+  need one goes through the preload instead.
 - **Never loosen the CSP.** The built app's policy is `default-src 'self'; connect-src 'self'`.
   Its page also allows `style-src 'self' 'nonce-…'`: the shell names a fresh nonce in each page it
   serves, and `src/main.tsx` hands it to get-nonce, where Radix reads it for the style elements it
@@ -49,14 +51,13 @@ These are the rules a change most easily breaks. Setup's `--check` reports the f
   directive. A style blocked only in the built app is the policy's gap, not one component's: read
   `verify.mjs app csp` on every screen you touched, and fix it at its source. A library that
   injects a `<style>` takes the nonce from get-nonce. The app's own code sets custom properties
-  through the `style` prop, which the policy allows, never through a `<style>` element: shadcn's
-  chart's `ChartStyle` included, whose `--color-*` go on the chart container's `style`. Something the
+  through the `style` prop, never a `<style>` element: shadcn's chart's `ChartStyle` included,
+  whose `--color-*` go on the chart container's `style`. Something the
   renderer can't load under the policy belongs in the backend, which the renderer reaches through `/api`.
 - **The renderer reaches Electron only through the preload bridge.** The SPA never imports
   `electron` or a Node module, and never sees `ipcRenderer`. The preload exposes `window.desktop`
   with `contextBridge`: a small typed object of named functions, each wrapping **one fixed
-  channel**, and never `ipcRenderer` itself, a generic `send(channel, ...)` or a callback that
-  receives the raw event (checklist item 20).
+  channel** and passing on data, never the raw event (checklist item 20).
 - **Every IPC handler validates its sender.** An `ipcMain.handle` for the main window checks
   `fromApp(event, devUrl)` from `security.ts` before it does anything, so only the app's own origin
   (`app://app`, or the dev server in dev) is served (checklist item 17). It also validates the
@@ -64,8 +65,8 @@ These are the rules a change most easily breaks. Setup's `--check` reports the f
   command passed through.
 - **Navigation, new windows and permissions stay blocked.** `guardContents` blocks navigation off
   the app's origin and denies `window.open`. The session denies every permission request. To open
-  a link in the user's browser, add a bridge function whose handler validates the URL as
-  `https:`, then calls `shell.openExternal`.
+  a link in the user's browser, add a bridge function whose handler checks the URL is `https:`,
+  then calls `shell.openExternal`.
 
 ## Adding a native capability
 
@@ -97,8 +98,7 @@ The SPA calls the backend only by relative URLs under `/api/`, as in a web app. 
 proxy forwards them. In the built app, the `app://` handler forwards them to
 `http://127.0.0.1:<port>`. So:
 
-- never `fetch("http://127.0.0.1:47123/api/...")` or `http://localhost:<port>` in the SPA. The
-  CSP blocks it, and the port isn't the SPA's to know;
+- never name a host or port in the SPA: the CSP blocks it, and the port isn't the SPA's to know;
 - never add CORS to the backend (`@CrossOrigin`, `allowedOrigins`): the SPA's calls are same-origin;
 - never call the backend from the main process on the renderer's behalf, unless the feature is
   the shell's own, such as the health check or the API key window;
@@ -150,8 +150,7 @@ runtime (skrymer-ai ADR 0032, `desktop/README.md`).
 A splash shows until the backend is healthy. If the backend can't start or stops later, the
 failure window shows the reason, the backend's last log lines and the log's path, with Restart and
 Quit. There's no auto-restart. Report a new startup problem through it, by throwing a
-`StartupFailure` with a reason and a hint, never through a native dialog, which Playwright can't
-see under xvfb. The backend's output goes to `backend.log`, and the shell's events to
+`StartupFailure` with a reason and a hint, never through a native dialog. The backend's output goes to `backend.log`, and the shell's events to
 `desktop.log`. Both are in Electron's logs folder, or `DESKTOP_LOG_DIR`, and each is rotated at 5 MB.
 
 ## The dev loop
