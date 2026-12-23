@@ -380,7 +380,7 @@ test('a repo with no origin renders from the base --base names, and stops withou
 test('a branch that cannot be measured for another reason stops with that reason, never the missing-origin hint', () => {
   // Given a directory outside any repo, and a repo with an origin whose --base names no ref
   const outside = realpathSync(tempDir('brief-outside-'))
-  const { dir } = gitProject({ 'cart.ts': 'export const total = 0\n' })
+  const dir = gitProject({ 'cart.ts': 'export const total = 0\n' })
   const slots = ['--slot', 'what=w', '--slot', 'issue=none', '--slot', 'parent=none', '--slot', 'files=cart.ts']
 
   // When the adversary's brief is rendered in each
