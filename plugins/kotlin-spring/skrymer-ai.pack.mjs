@@ -423,8 +423,8 @@ export default {
   // What sends a small change through the full sign-off (core's change-size.mjs), besides core's own
   // list: the app's settings, what its API takes and returns, and who may call it.
   risky: {
-    files: ['src/main/resources/{application,bootstrap}*', '**/*Controller*.kt', '**/*{Request,Response,Dto,DTO}.kt'],
-    lines: /@(?:\w+:)?(?:\w+Mapping|PreAuthorize|PostAuthorize|Secured|RolesAllowed|CrossOrigin|Transactional|Json\w+)\b|SecurityFilterChain|\b(?:csrf|cors|permitAll|has(?:Any)?(?:Role|Authority))\b/,
+    files: ['src/main/resources/{application,bootstrap}*', '**/*Controller*.kt', '**/*{Request,Response,Dto,DTO,View}.kt'],
+    lines: /@(?:\w+:)?(?:\w+Mapping|PreAuthorize|PostAuthorize|Secured|RolesAllowed|CrossOrigin|Transactional|ExceptionHandler|ResponseStatus|Column|Table|Entity|JoinColumn|Json\w+)\b|SecurityFilterChain|\b(?:csrf|cors|permitAll|has(?:Any)?(?:Role|Authority))\b/,
   },
   mutation: {
     engine: 'pitest',
@@ -1363,14 +1363,27 @@ function pitestSurvivors(xml, files, read) {
       const file =
         files.find((candidate) => candidate.split('/').at(-1) === sourceFile && packageOf(read(candidate)) === pkg) ??
         [...pkg.split('.').filter(Boolean), sourceFile].join('/')
+      const line = Number(field(body, 'lineNumber'))
+      const end = files.includes(file) ? callEnd(read(file), line) : line
       return {
         file,
-        line: Number(field(body, 'lineNumber')),
+        line,
+        ...(end > line && { end }),
         mutator: field(body, 'mutator').split('.').at(-1).replace('Mutator', ''),
         replacement: field(body, 'description'),
         status: /\bstatus=['"](\w+)['"]/.exec(attributes)[1],
       }
     })
+}
+
+/** The line on which the brackets that [line] of [text] opens are closed, as pitest reports a call over several lines by its first alone; [line] itself when they aren't within 30, as a bracket in a string isn't. */
+function callEnd(text, line) {
+  let open = 0
+  for (const [at, each] of text.split('\n').slice(line - 1, line + 29).entries()) {
+    open += (each.match(/[([]/g)?.length ?? 0) - (each.match(/[)\]]/g)?.length ?? 0)
+    if (open <= 0) return line + at
+  }
+  return line
 }
 
 /** The package a Kotlin source [text] declares, its segments bare of the backticks a keyword among them is escaped in, or ''. */

@@ -1,7 +1,8 @@
 /**
  * How much sign-off a change needs (ADR 0060): `small` for at most LINES changed source lines in one
  * stack with nothing on the risk list, else `full`, and why. A script decides, so the agent can't
- * choose the short one, and whatever it can't read or place is full.
+ * choose the short one, and whatever it can't read or place is full, as is a change measured from another
+ * base than where the branch left the default branch, which may leave out most of it.
  *
  * Changed lines are those added plus those removed since the branch left the default branch, committed
  * or not, less tests and docs, so a line reworded counts twice. The risk list is core's own, each pack's
@@ -14,6 +15,7 @@
 import { spawnSync } from 'node:child_process'
 import { readFileSync } from 'node:fs'
 import { join, matchesGlob, relative } from 'node:path'
+import { defaultBranch } from './branch.mjs'
 
 /** The most changed source lines of a small change. */
 export const LINES = 100
@@ -26,20 +28,20 @@ export const SMALL_SKIPS = ['adversary', 'break-it tester', 'verdict auditor']
 
 /** What a path may be that makes any change to it risky, whatever the stack. */
 const RISKY_PATHS = [
-  { what: 'a migration', path: /(?:^|\/)(?:migrations?|changelogs?)\/|\.sql$/i },
-  { what: 'authentication, authorisation or security', path: /(?:^|\/)[^/]*(?:auth(?!or(?!i[sz]))|security|csp|cors|csrf|login|session|passw|credential|secret|token|permission|crypto|jwt)[^/]*(?:\/|$)/i },
+  { what: 'a migration', path: /(?:^|\/)(?:migrations?|changelogs?)\/|(?:^|\/)[^/]*changelog[^/]*\.(?:xml|ya?ml|json)$|\.sql$|\.prisma$/i },
+  { what: 'authentication, authorisation or security', path: /^(?!.*\.(?:css|scss|svg)$).*(?:^|\/)(?:[^/]*(?:auth(?!or(?!i[sz]))|security|csp(?!ell)|cors|csrf|login|session|passw|credential|secret|(?<!design-)token(?!i[sz])|permission|crypto|jwt|api-?key)[^/]*(?:\/|$)|_headers$)/i },
   { what: "an API's contract", path: /(?:^|\/)[^/]*(?:openapi|swagger)[^/]*\.(?:json|ya?ml|[cm]?[jt]s)$|\.(?:proto|graphqls?|avsc)$/i },
   // Those a test folder holds too, such as an e2e package's own dependencies.
-  { what: 'a dependency list', tests: true, path: /(?:^|\/)(?:package\.json|package-lock\.json|pnpm-(?:lock|workspace)\.yaml|yarn\.lock|bun\.lockb?|[^/]*\.gradle(?:\.kts)?|gradle\.lockfile|[^/]*\.versions\.toml|pom\.xml|requirements[^/]*\.txt|pyproject\.toml|Cargo\.(?:toml|lock)|go\.(?:mod|sum)|Gemfile(?:\.lock)?|\.npmrc|\.yarnrc[^/]*)$/ },
-  { what: 'a build, deploy or release file', tests: true, path: /(?:^|\/)(?:\.github|\.gitlab|\.husky|\.githooks|gradle|buildSrc|build-logic|deploy(?:ment)?|k8s|helm|terraform|infra)\/|(?:^|\/)(?:[^/]*Dockerfile[^/]*|\.dockerignore|(?:docker-)?compose[^/]*\.ya?ml|\.gitlab-ci\.yml|Jenkinsfile|justfile|Makefile|Caddyfile|Procfile|lefthook\.ya?ml|(?:vercel|firebase|now)\.json|(?:netlify|fly|wrangler)\.toml|gradle\.properties|gradlew(?:\.bat)?|mise\.toml|\.tool-versions|\.env[^/]*|electron-builder[^/]*|[^/]*\.(?:sh|tf|service|conf))$/i },
-  { what: "the config of the project's checks", tests: true, path: /(?:^|\/)\.claude\/|(?:^|\/)(?:[^/]*[^a-z/])?(?:eslint|prettier|stryker|detekt|jscpd|tsconfig|vite|vitest|playwright|stylelint|tailwind|postcss|babel)(?:[^a-z/][^/]*)?\.(?:json|ya?ml|toml|[cm]?[jt]s)$|(?:^|\/)\.(?:eslint|prettier|stylelint|babel|swc|nyc)(?:rc|ignore)(?:\.[^/]*)?$|(?:^|\/)\.editorconfig$/i },
+  { what: 'a dependency list', tests: true, path: /(?:^|\/)(?:package\.json|package-lock\.json|npm-shrinkwrap\.json|deno\.(?:jsonc?|lock)|pnpm-(?:lock|workspace)\.yaml|yarn\.lock|bun\.lockb?|[^/]*\.gradle(?:\.kts)?|gradle\.lockfile|[^/]*\.versions\.toml|pom\.xml|requirements[^/]*\.txt|pyproject\.toml|Cargo\.(?:toml|lock)|go\.(?:mod|sum)|Gemfile(?:\.lock)?|\.npmrc|\.yarnrc[^/]*)$/ },
+  { what: 'a build, deploy or release file', tests: true, path: /(?:^|\/)(?:\.github|\.gitlab|\.husky|\.githooks|gradle|buildSrc|build-logic|deploy(?:ment)?|k8s|helm|terraform|infra)\/|(?:^|\/)(?:[^/]*Dockerfile[^/]*|\.dockerignore|(?:docker-)?compose[^/]*\.ya?ml|\.gitlab-ci\.yml|Jenkinsfile|justfile|Makefile|Caddyfile|Procfile|lefthook\.ya?ml|(?:vercel|firebase|now)\.json|(?:netlify|fly|wrangler)\.toml|gradle\.properties|gradlew(?:\.bat)?|mise\.toml|\.tool-versions|\.nvmrc|\.node-version|\.env[^/]*|electron-builder[^/]*|[^/]*\.(?:sh|tf|service|conf))$/i },
+  { what: "the config of the project's checks", tests: true, path: /(?:^|\/)\.claude\/|(?:^|\/)(?!.*\.d\.ts$)(?:[^/]*[^a-z/])?(?:eslint|prettier|stryker|detekt|jscpd|tsconfig|vite|vitest|playwright|stylelint|tailwind|postcss|babel)(?:[^a-z/][^/]*)?\.(?:json|ya?ml|toml|[cm]?[jt]s)$|(?:^|\/)\.(?:eslint|prettier|stylelint|babel|swc|nyc)(?:rc|ignore)(?:\.[^/]*)?$|(?:^|\/)\.editorconfig$/i },
 ]
 
 /** What a changed line may hold that makes it risky, wherever it is, as part of a longer name too. */
-const RISKY_LINES = /Content-Security-Policy|Access-Control-|Strict-Transport|passw(?:or)?d|secret|credential|authenticat|authori[sz]|jwt|\b(?:ALTER|DROP|CREATE)\s+(?:TABLE|INDEX|COLUMN)\b/i
+const RISKY_LINES = /Content-Security-Policy|Access-Control-|Strict-Transport|X-Frame-Options|allowedOrigins?|<script\b[^>]*\bsrc=|passw(?:or)?d|secret(?!ar)|credential|api[-_]?key|\brole\s*[!=]==?|\b(?:DELETE\s+FROM|INSERT\s+INTO|UPDATE\s+\w+\s+SET)\b|authenticat|authori[sz]|jwt|\b(?:ALTER|DROP|CREATE)\s+(?:TABLE|INDEX|COLUMN)\b/i
 
 /** A test by its path, in any stack; each stack's own globs add to it. */
-const TEST = /(?:^|\/)(?:__tests__|e2e|src\/(?:test|integrationTest))\/|\.(?:test|spec)\.[cm]?[jt]sx?$/
+const TEST = /(?:^|\/)(?:__tests__|e2e|src\/(?:test|integrationTest))\/|\.(?:test|spec|stories)\.[cm]?[jt]sx?$|\.snap$/
 
 /**
  * The size of the change on [branch], as sign-off.mjs measures it, in the project at [projectDir]
@@ -47,6 +49,8 @@ const TEST = /(?:^|\/)(?:__tests__|e2e|src\/(?:test|integrationTest))\/|\.(?:tes
  */
 export function sizeOf(projectDir, branch, config) {
   const reasons = []
+  const left = whereItLeft(projectDir, branch.git)
+  if (left && left !== branch.base) reasons.push(`it was measured from ${branch.base.slice(0, 7)}, and the branch left the default branch at ${left.slice(0, 7)}`)
   const isTest = (file) => TEST.test(file) || config.duplication.some(({ tests }) => tests.some((glob) => matchesGlob(file, glob)))
   const changed = changedFiles(projectDir, branch)
   const outside = changed.find((file) => file.startsWith('../') && !DOC_AT_TOP.test(relative(branch.top, join(projectDir, file))))
@@ -76,20 +80,37 @@ export function sizeOf(projectDir, branch, config) {
   return { size: reasons.length ? 'full' : 'small', lines, reasons }
 }
 
+/** The commit where the branch left the default branch, in a repo with no origin main or master, or null where it can't be told. */
+function whereItLeft(projectDir, git) {
+  const from = (ref) => {
+    try {
+      return git('merge-base', 'HEAD', ref)
+    } catch {
+      return null
+    }
+  }
+  try {
+    return from(defaultBranch(projectDir))
+  } catch {
+    return from('main') ?? from('master')
+  }
+}
+
 /** Every path the branch changed, a moved file's old one too, relative to the project, those outside it included. */
 function changedFiles(projectDir, { top, base, git, untracked }) {
   const paths = git('-c', 'core.quotePath=false', 'diff', '--name-only', '--no-renames', '--no-ext-diff', base).split('\n').concat(untracked())
   return [...new Set(paths.filter(Boolean))].map((file) => relative(projectDir, join(top, file))).sort()
 }
 
-const DOC_AT_TOP = /^(?:docs|\.scratch)\/|\.md$/
+const DOC_AT_TOP = /^(?:docs|\.scratch)\/|\.md$|^(?:LICENSE|\.gitignore|\.gitattributes)$/
 
 /** Whether [file] is read and not built: Markdown, or in a docs folder at the project's top that is no stack's. A `docs` folder within a stack is its source. */
 const isDoc = (file, { stacks }) => /\.md$/.test(file) || (DOC_AT_TOP.test(file) && !stacks.some(({ root }) => root && file.startsWith(`${root}/`)))
 
 /** What makes the path [file] risky, or undefined. A [test] is so only as a file of a kind that is risky in a test folder too, or on the project's own list. */
 function riskOf(file, { risky, signOff }, test) {
-  const known = RISKY_PATHS.find(({ path, tests }) => (tests || !test) && path.test(file))
+  // Markdown says what is so, and makes nothing so by its name.
+  const known = RISKY_PATHS.find(({ path, tests }) => (tests || !(test || file.endsWith('.md'))) && path.test(file))
   if (known) return known.what
   if (signOff.risky.some((glob) => matchesGlob(file, glob) || file.startsWith(`${glob.replace(/\/+$/, '')}/`))) return "on the project's risk list (signOff.risky)"
   const pack = !test && risky.find(({ files }) => files.some((glob) => matchesGlob(file, glob)))?.pack

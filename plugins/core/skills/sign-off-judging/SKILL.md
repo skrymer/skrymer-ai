@@ -45,7 +45,7 @@ For a change the plan sized as small, run only what
      glossary through `/core:grill-with-docs`, and a MISNAMED name is renamed to its term;
    - the **diagram auditor** (`core:diagram-auditor`), when the plan names docs for it
      (`signOff.diagrams`), with those docs;
-   - the **adversary** (`core:adversary`), always, and only in this batch;
+   - the **adversary** (`core:adversary`), unless the change is small, and only in this batch;
    - the **acceptance ledger** (`core:acceptance-ledger`), always, including a change with no
      issue or an issue with no criteria, which comes back SKIPPED. A SKIPPED ledger is a result.
      Writing criteria yourself never is.
@@ -123,7 +123,7 @@ For a change the plan sized as small, run only what
    - **A fix to code the mutation gate swept is swept again**, for the lines the fix
      changed (`core:mutation-test`, step 5), at any later point in the run. A verdict on a changed line no longer stands.
 
-5. **The resolutions pass: does anything approve its own fix?** Always runs, after each round's
+5. **The resolutions pass: does anything approve its own fix?** Runs whatever is selected, after each round's
    fixes, so at most twice. The first pass runs beside the second round, on the same commit, so add the
    second round's rows once it has returned. Where neither the first round nor mutation changed anything, only this one runs. The last pass runs after the last decision and the last
    walk. Commit, run

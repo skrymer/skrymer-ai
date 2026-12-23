@@ -75,6 +75,18 @@ test('pitest survivors are the mutants no test detected', () => {
   ])
 })
 
+test('a pitest survivor of a call over several lines ends where its brackets close, and one with none that close on its line', () => {
+  // Given a call over three lines, and a line whose string holds a bracket nothing closes
+  const text = `package acme.shop\n\nval a = send(\n  to(1),\n  2,\n)\nval b = "("\n${'\n'.repeat(40)}`
+  const xml = report(...[3, 7].map((line) => mutation({ sourceFile: 'Call.kt', mutatedClass: 'acme.shop.CallKt', line })))
+
+  // When the survivors are parsed
+  const found = survivors(xml, ['src/main/kotlin/Call.kt'], () => text)
+
+  // Then only the call has an end past its line
+  assert.deepEqual(found.map(({ line, end }) => [line, end]), [[3, 6], [7, undefined]])
+})
+
 test('a pitest survivor resolves to the scoped file whose package declares it, whatever its directory', () => {
   // Given a survivor in a file whose directory doesn't follow its package, with a nested class and an entity in the text
   const xml = report(mutation({ sourceFile: 'Totals.kt', mutatedClass: 'acme.billing.Total$Companion', line: 3, description: 'replaced Int return with 0 for acme/billing/Total::&lt;init&gt;' }))
