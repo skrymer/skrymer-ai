@@ -13,8 +13,9 @@
  *      event, and each of the sign-off's two phase skills by its Skill call, before the steps it
  *      holds), and each ran no earlier than a step
  *      core orders before it, by first occurrence, so a gate's re-run after the fixes is no
- *      deviation. The judging message's agents share one place in the order. The retro runs after
- *      this check, so a retro not yet run is pending, not missing.
+ *      deviation. The first batch's agents share one place in the order, the browser walk and the
+ *      break-it tester among them. The conformance auditor and the retro run after this check, in the
+ *      sign-offs whose plan says they are due, so one not yet run is pending, not missing.
  *   2. Briefs and agent types. Every subagent launched as a core judge (one with a brief template)
  *      was sent a brief the renderer printed for that agent, matched by the hash its brief event
  *      records or by the brief it saved; no fork ran in the sign-off; and no agent of another type
@@ -56,7 +57,6 @@ export const RANK = {
   preflight: 0,
   plan: 1,
   simplify: 2,
-  mutation: 3,
   'sign-off-judging': 4,
   'test-weakening': 5,
   'code-review': 6,
@@ -67,8 +67,9 @@ export const RANK = {
   diagrams: 6,
   adversary: 6,
   'acceptance-ledger': 6,
-  resolutions: 7,
-  verify: 8,
+  verify: 6,
+  mutation: 7,
+  resolutions: 8,
   'sign-off-close': 9,
   conformance: 10,
   retro: 11,
@@ -99,7 +100,10 @@ export const AGENT_STEP = {
 export const SKILL_STEP = { simplify: 'simplify', 'mutation-test': 'mutation', verify: 'verify', 'sign-off-judging': 'sign-off-judging', 'sign-off-close': 'sign-off-close' }
 
 /** What runs in every sign-off whatever the project selects. */
-const FIXED = ['sign-off-judging', 'test-weakening', 'adversary', 'acceptance-ledger', 'resolutions', 'sign-off-close', 'conformance', 'retro']
+const FIXED = ['sign-off-judging', 'test-weakening', 'adversary', 'acceptance-ledger', 'resolutions', 'sign-off-close']
+
+/** The outcomes of a finding that changed code. */
+const NO_FIX = ['justified', 'claim']
 
 /** Steps that run after this check, so one not yet run is pending. */
 const AFTER = ['conformance', 'retro']
@@ -124,11 +128,15 @@ export async function conform(projectDir, issue, { pack } = {}) {
   const log = eventsFile(common, issue)
   const events = readEvents(log)
   const start = signOffStart(projectDir, sessions)
-  const gates = events.filter(({ type }) => type === 'sign-off-plan').at(-1)?.gates ?? null
+  const plan = events.filter(({ type }) => type === 'sign-off-plan').at(-1)
+  const gates = plan?.gates ?? null
+  // A plan from before the auditor and the retro had a schedule ran them every time.
+  const audit = plan?.audit ?? true
+  const small = plan?.size === 'small'
   // A subagent left with no lines once another transcript's copies are dropped is that transcript's, and read there.
   const agents = read.flatMap((session) => session.agents.filter(({ entries }) => entries.length).map((agent) => ({ ...agent, at: firstTime(agent.entries), brief: briefOf(agent.entries) })))
   const conductor = read.flatMap(({ kept }) => kept)
-  const ctx = { projectDir, issue, common, log, events, start, gates, agents, conductor, pack }
+  const ctx = { projectDir, issue, common, log, events, start, gates, audit, small, agents, conductor, pack }
 
   const order = orderAndPresence(ctx)
   const briefs = briefsAndTypes(ctx)
@@ -140,7 +148,7 @@ export async function conform(projectDir, issue, { pack } = {}) {
     `ledger: ${file}\n` +
     `sessions: ${read.length} read, ${sessions.length - read.length} unavailable\n` +
     sessions.map(({ id, transcripts, missing }) => `  ${id}: ${transcripts.map((path) => (missing.includes(path) ? `${path} (gone)` : path)).join(', ')}\n`).join('') +
-    (start === null ? 'sign-off: not started\n' : `sign-off: started ${iso(start)}, gates selected: ${gates ? gates.join(', ') || 'none' : 'unknown (no plan)'}\n`) +
+    (start === null ? 'sign-off: not started\n' : `sign-off: started ${iso(start)}, ${small ? 'a small change, ' : ''}gates selected: ${gates ? gates.join(', ') || 'none' : 'unknown (no plan)'}\n`) +
     '--- checked\n' +
     [order.line, briefs.line, artifacts.line, edits.line].join('') +
     (deviations.length
@@ -150,7 +158,7 @@ export async function conform(projectDir, issue, { pack } = {}) {
 }
 
 /** Rule 1: the sign-off's steps ran, each no earlier than a step core orders before it. */
-function orderAndPresence({ events, start, gates, agents, conductor, log }) {
+function orderAndPresence({ events, start, gates, audit, small, agents, conductor, log }) {
   if (start === null) return { line: 'order and presence: not checked, since the sign-off never started\n', deviations: [], ran: new Set() }
   const seen = []
   for (const event of events) {
@@ -176,13 +184,19 @@ function orderAndPresence({ events, start, gates, agents, conductor, log }) {
   for (const occurrence of seen.sort((a, b) => a.at - b.at)) if (!first.has(occurrence.step)) first.set(occurrence.step, occurrence)
   const present = [...first.values()]
   const deviations = []
+  // Once a small change grew, the steps that adds run after those that ran, so the two aren't in one order.
+  const grew = Date.parse(events.findLast(({ type, at, grown }) => type === 'sign-off-plan' && grown && Date.parse(at) >= start)?.at)
+  const apart = (early, late) => early.at >= grew && late.at < grew
   for (const late of present) {
-    for (const early of present.filter((step) => RANK[step.step] < RANK[late.step] && step.at > late.at)) {
+    for (const early of present.filter((step) => RANK[step.step] < RANK[late.step] && step.at > late.at && !apart(step, late))) {
       deviations.push({ rule: 'order', text: `${late.step} ran at ${iso(late.at)}, before ${early.step} at ${iso(early.at)}, which core runs first`, evidence: [late.evidence, early.evidence] })
     }
   }
   deviations.sort((a, b) => present.findIndex(({ evidence }) => evidence === a.evidence[0]) - present.findIndex(({ evidence }) => evidence === b.evidence[0]))
-  const expected = [...new Set(['preflight', 'plan', ...(gates ?? []), ...FIXED])]
+  // A small change gets no adversary, and the resolutions pass only once a finding was fixed, decided or dismissed (ADR 0060).
+  const fixed = events.some(({ type, at, rows }) => type === 'findings' && Date.parse(at) >= start && rows?.some(({ outcome }) => !NO_FIX.includes(outcome)))
+  const skipped = small ? ['adversary', ...(fixed ? [] : ['resolutions'])] : []
+  const expected = [...new Set(['preflight', 'plan', ...(gates ?? []), ...FIXED.filter((step) => !skipped.includes(step)), ...(audit ? AFTER : [])])]
   const unknown = expected.filter((step) => !(step in RANK))
   const pending = []
   for (const step of expected.filter((step) => step in RANK && !first.has(step))) {
@@ -190,10 +204,14 @@ function orderAndPresence({ events, start, gates, agents, conductor, log }) {
     if (AFTER.includes(step) && !present.some((other) => RANK[other.step] > RANK[step])) pending.push(step)
     else deviations.push(missing(step, { gates, start, log }))
   }
+  const leftOut = skipped.filter((step) => !first.has(step))
+  const notDue = audit ? [] : AFTER.filter((step) => !first.has(step))
   return {
     line:
       `order and presence: ${present.map(({ step }) => step).join(', ') || 'no step ran'}${deviations.some(({ rule }) => rule === 'order') ? '' : ", in core's order"}\n` +
       (pending.length ? `  pending: ${pending.join(', ')}, which ${pending.length === 1 ? 'runs' : 'run'} after this check\n` : '') +
+      (notDue.length ? `  not due: ${notDue.join(', ')}, which run in the first sign-off after a new skrymer-ai release, or when asked for\n` : '') +
+      (leftOut.length ? `  not due: ${leftOut.join(', ')}, since the change is small${leftOut.includes('resolutions') ? ' and nothing was fixed, decided or dismissed' : ''}\n` : '') +
       (unknown.length ? `  not checked: ${unknown.join(', ')}, which this check knows no step for\n` : ''),
     deviations,
     ran: new Set(first.keys()),
@@ -205,6 +223,7 @@ function missing(step, { gates, start, log }) {
   const since = `nothing in the instance or ${log} since the sign-off started at ${iso(start)}`
   if (step === 'preflight') return { rule: 'presence', text: "the sign-off's preflight never ran (preflight.mjs --sign-off)", evidence: [since] }
   if (step === 'plan') return { rule: 'presence', text: "the sign-off's plan never ran (sign-off.mjs), so the gates it selected are unknown", evidence: [since] }
+  if (AFTER.includes(step)) return { rule: 'presence', text: `${step} was due, and never ran`, evidence: [since] }
   if (FIXED.includes(step)) return { rule: 'presence', text: `${step} runs in every sign-off, and never ran`, evidence: [since] }
   return { rule: 'presence', text: `${step} was selected, and never ran`, evidence: [`the plan selected ${gates.join(', ')}; ${since}`] }
 }
@@ -239,7 +258,7 @@ function briefsAndTypes({ projectDir, events, start, agents }) {
 }
 
 /** Rule 3: the ledger, the verify results, the pack and the retro's report exist and validate. */
-function requiredArtifacts({ projectDir, issue, gates, ran, agents, pack }) {
+function requiredArtifacts({ projectDir, issue, gates, audit, ran, agents, pack }) {
   const parts = ['the ledger']
   const deviations = []
   const verify = gitPath(projectDir, `skrymer-ai/verify/${issue}`)
@@ -248,7 +267,7 @@ function requiredArtifacts({ projectDir, issue, gates, ran, agents, pack }) {
     const args = ['check', issue, ...(explore ? ['--explore'] : [])]
     const run = spawnSync('node', [VERIFY, ...args], { cwd: projectDir, encoding: 'utf8' })
     const lines = run.stdout.split('\n').filter(Boolean)
-    const evidence = lines.filter((line) => /MISSING|INCOMPLETE|^rows that match|^\s/.test(line))
+    const evidence = lines.filter((line) => /MISSING|INCOMPLETE|STALE|^rows that match|^\s/.test(line))
     if (run.status === 0) parts.push(`the verify results (${lines.filter((line) => /every one with a result\.$/.test(line)).join(' ')})`)
     else if (lines[0]?.startsWith('STOP: ')) parts.push(`the verify results not checked (${lines[0].slice(6)})`)
     else if (!evidence.length) parts.push(`the verify results not checked (verify-result.mjs ${args.join(' ')} failed: ${failure(run)})`)
@@ -277,7 +296,7 @@ function requiredArtifacts({ projectDir, issue, gates, ran, agents, pack }) {
     }
   } else parts.push('the pack not checked (no --pack given)')
   const retros = agents.filter(({ type }) => core(type) === 'retro-miner')
-  if (!retros.length) parts.push('the retro pending')
+  if (!retros.length) parts.push(audit ? 'the retro pending' : 'the retro not due')
   else {
     const silent = retros.filter(({ entries }) => !entries.some((entry) => toolUses(entry).some((block) => block.name === HANDBACK)))
     for (const { path } of silent) deviations.push({ rule: 'artifact', text: `the retro miner never handed back its report through ${HANDBACK}`, evidence: [path] })

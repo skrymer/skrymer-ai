@@ -44,8 +44,8 @@ process structure.
    A sweep takes minutes. **Never run two sweeps at once.** Each fits in memory alone and not
    together, and the script caps each one in a systemd scope so a runaway fails alone instead
    of taking the session with it. The script stamps HEAD and `git status` into the log and prints
-   killed against total. Every undetected mutant becomes one line of the survivors file:
-   `file:line<TAB>mutator → replacement<TAB>status`.
+   killed against total. The survivors file holds the mutants to judge, one for each line the branch
+   changed: `file:line<TAB>mutator → replacement<TAB>status`. The output says how many it held back.
    A sweep that fails (empty scope, no report, zero mutants) measured nothing. Fix the cause and
    re-run. Never report it as a pass.
 
@@ -58,10 +58,10 @@ process structure.
    the project root:
 
    ```
-   node <base>/../../scripts/brief.mjs mutant-triager --label <stack> --commit <the HEAD its log records> \
+   node <base>/../../scripts/brief.mjs mutant-triager --label <stack> --commit <the HEAD its log records> [--issue <the issue's saved text>] \
      --slot survivors=<path> --slot report=<path> --slot log=<path> --slot notes=<path> \
      --slot standing=<the project's known-survivors file | none> \
-     --slot "issue=<gh issue view N --comments | the local issue file | none>"
+     --slot "issue=<gh issue view N; gh issue view N --comments | the local issue file | none>"
    ```
 
    The label is the stack as its survivors file is named (`react-web` for
@@ -94,7 +94,7 @@ process structure.
 
 5. **Re-sweep after a fix.** A later fix on lines a sweep covered re-runs the plan with
    `--re-sweep`, and the `run:` lines it prints, which sweep only the files changed since the last
-   sweep. When a fix removed or weakened a test, sweep in full instead, without `--re-sweep`: the
+   sweep and hand over only the lines changed since. When a fix removed or weakened a test, sweep in full instead, without `--re-sweep`: the
    test may have stopped killing mutants in files the fix never touched. Either way the log and
    survivors file get a name of their own (`react-web-2`, `-3`). The survivors go to a fresh
    triager in the same way, its brief rendered with that name as its `--label`. A verdict on a
@@ -102,7 +102,7 @@ process structure.
    report it as holding nothing to mutate or test its logic by hand.
 
 6. **Report** per stack: killed against total (not just a percentage), the survivors file's
-   path, and the triager's rows as it returned them:
+   path, how many mutants were held back, and the triager's rows as it returned them:
    `| file:line | mutator → replacement | verdict | evidence |`, with the test you wrote named
    on each real-gap row. The row count equals the survivors file's line count.
 

@@ -1,29 +1,142 @@
 /**
  * What a sign-off's own scripts leave for the next one, in the repo's git dir under
- * `skrymer-ai/sign-off/`: the gates its plan selected, and whether its last build check passed, on
- * which code. Each is the branch's and the project's own, so what an earlier branch, or another
+ * `skrymer-ai/sign-off/`: the gates its plan selected, whether its last build check passed, on
+ * which code, each judge's rounds, and the release the run was last audited at. Each is the branch's and the project's own, so what an earlier branch, or another
  * project of the repo, left there counts for nothing. Unlike the event log, it needs no issue on
  * the branch.
  */
 
 import { spawnSync } from 'node:child_process'
 import { createHash } from 'node:crypto'
-import { lstatSync, mkdirSync, readFileSync, readlinkSync, writeFileSync } from 'node:fs'
+import { appendFileSync, lstatSync, mkdirSync, readFileSync, readlinkSync, writeFileSync } from 'node:fs'
 import { join, resolve } from 'node:path'
 
 const PLAN = 'plan'
 const CHECK = 'check'
+const ROUNDS = 'rounds'
+const AUDITED = 'audited'
 
-/** A file that is read, not built, wherever it sits: Markdown, a docs folder, and the workflow's own `.claude/`. */
-export const DOC = /(?:^|\/)(?:docs|\.claude)\/|\.md$/
+/** A file that is read, not built, wherever it sits: Markdown, a docs folder, the workflow's own `.claude/`, and `.scratch/`, where a local tracker keeps its issues. */
+export const DOC = /(?:^|\/)(?:docs|\.claude|\.scratch)\/|\.md$/
 
 /** A doc by its path from the project: only at its top, since a stack may build a page out of any deeper one. */
-const PROJECT_DOC = /^(?:(?:docs|\.claude)\/|[^/]+\.md$)/
+const PROJECT_DOC = /^(?:(?:docs|\.claude|\.scratch)\/|[^/]+\.md$)/
 
-/** Records the [gates] the plan selected, and whether it names docs for the [diagrams] auditor. */
-export const savePlan = (projectDir, { gates, diagrams }) => save(projectDir, PLAN, { gates, diagrams })
+/**
+ * Records the [gates] the plan selected, the [size] it gave the change, whether it names docs for the [diagrams] auditor, and whether
+ * the conformance auditor and the retro are due, by [audit].
+ */
+export const savePlan = (projectDir, { gates, size, diagrams, audit }) => save(projectDir, PLAN, { gates, size, diagrams, audit })
 
-/** The branch's last plan, `{ gates, diagrams }`, or null when it has none. */
+/** Where git keeps that the full sign-off was asked for: with the branch, so a rename carries it, each worktree sees it and deleting the branch ends it. */
+const askedKey = (projectDir) => `branch.${branchName(projectDir)}.skrymer-ai-full-sign-off`
+
+/** Records that the user asked for the full sign-off, which holds for the branch. The log keeps it where HEAD is detached, or git's config can't be written. */
+export function saveAsked(projectDir) {
+  try {
+    if (branchName(projectDir) === 'HEAD') throw new Error('no branch')
+    git(projectDir, 'config', '--local', askedKey(projectDir), 'true')
+  } catch {
+    log(projectDir, { asked: true })
+  }
+}
+
+/** Whether the user asked for the full sign-off on this branch, in this sign-off or an earlier one. */
+export function wasAsked(projectDir) {
+  if (loggedEver(projectDir).some(({ asked }) => asked)) return true
+  try {
+    return git(projectDir, 'config', '--get', askedKey(projectDir)).trim() === 'true'
+  } catch {
+    return false
+  }
+}
+
+/**
+ * Each brief a judge got in this sign-off, oldest first, `{ <judge>: [{ name, commit, tree }…] }`, one for
+ * each tree it was briefed on: its rounds. A judge briefed twice on the same files, as one rejected for
+ * its transcript is, ran one round. A line is appended for each, never the file rewritten, as the briefs of
+ * one batch render side by side.
+ */
+export function roundsOf(projectDir) {
+  const judges = {}
+  for (const { judge, name, commit, tree } of logged(projectDir)) {
+    if (judge && !(judges[judge] ??= []).some((round) => round.tree === tree)) judges[judge].push({ name, commit, tree })
+  }
+  return judges
+}
+
+/** Records that [judge]'s brief [name] was rendered for [commit]. */
+export const saveRound = (projectDir, judge, name, commit) => log(projectDir, { judge, name, commit, tree: git(projectDir, 'rev-parse', `${commit}^{tree}`).trim() })
+
+/** Records that the result of [key] was carried to code it wasn't walked on, for the verdict auditor to judge. */
+export const saveCarry = (projectDir, key) => log(projectDir, { carried: key })
+
+/** The keys carried on this branch since a verdict auditor was last briefed, whichever sign-off carried them, as the result outlives it. */
+export function unauditedCarries(projectDir) {
+  const lines = loggedEver(projectDir)
+  return [...new Set(lines.slice(lines.findLastIndex(({ judge }) => judge === 'verdict-auditor') + 1).flatMap(({ carried }) => carried ?? []))]
+}
+
+/** Forgets the rounds, since the sign-off they belong to is over, and marks its plan so. */
+export function endSignOff(projectDir) {
+  log(projectDir, { ended: true })
+  const plan = lastPlan(projectDir)
+  if (plan) save(projectDir, PLAN, { ...plan, over: true })
+}
+
+/** The plan of the branch's sign-off while it runs, or null. */
+export function runningPlan(projectDir) {
+  const plan = lastPlan(projectDir)
+  return plan && !plan.over ? plan : null
+}
+
+/** What the branch's sign-off logged since the last one ended. */
+function logged(projectDir) {
+  const lines = loggedEver(projectDir)
+  return lines.slice(lines.findLastIndex(({ ended }) => ended) + 1)
+}
+
+/** What the branch's sign-offs logged, oldest first. */
+function loggedEver(projectDir) {
+  let text
+  try {
+    text = readFileSync(fileOf(projectDir, ROUNDS), 'utf8')
+  } catch {
+    return []
+  }
+  const branch = branchName(projectDir)
+  return text.split('\n').filter(Boolean).map((line) => JSON.parse(line)).filter((line) => line.branch === branch)
+}
+
+function log(projectDir, line) {
+  const file = fileOf(projectDir, ROUNDS)
+  mkdirSync(join(file, '..'), { recursive: true })
+  appendFileSync(file, `${JSON.stringify({ branch: branchName(projectDir), at: new Date().toISOString(), ...line })}\n`)
+}
+
+/** The skrymer-ai release a sign-off of the project was last audited at, or null: one for every branch and worktree. */
+export function auditedAt(projectDir) {
+  try {
+    return JSON.parse(readFileSync(auditedFile(projectDir), 'utf8')).release
+  } catch {
+    return null
+  }
+}
+
+/** Records that a sign-off of the project was audited at [release]. */
+export function saveAudited(projectDir, release) {
+  const file = auditedFile(projectDir)
+  mkdirSync(join(file, '..'), { recursive: true })
+  writeFileSync(file, `${JSON.stringify({ release, at: new Date().toISOString() })}\n`)
+}
+
+function auditedFile(projectDir) {
+  const { offset } = placeOf(projectDir, [])
+  const common = resolve(projectDir, git(projectDir, 'rev-parse', '--git-common-dir').trim())
+  return join(common, 'skrymer-ai', `${[AUDITED, offset && encodeURIComponent(offset)].filter(Boolean).join('-')}.json`)
+}
+
+/** The branch's last plan, `{ gates, size, diagrams, audit, over }`, or null when it has none. */
 export const lastPlan = (projectDir) => load(projectDir, PLAN)
 
 /**
@@ -131,7 +244,11 @@ function fileOf(projectDir, kind) {
 }
 
 /** The branch HEAD is on, or HEAD itself while it is detached. */
-const branchName = (projectDir) => git(projectDir, 'rev-parse', '--abbrev-ref', 'HEAD').trim()
+function branchName(projectDir) {
+  const run = spawnSync('git', ['symbolic-ref', '--quiet', 'HEAD'], { cwd: projectDir, encoding: 'utf8' })
+  // The short form of git's own reads `heads/<name>` once a tag has the name too.
+  return run.status === 0 ? run.stdout.trim().replace(/^refs\/heads\//, '') : 'HEAD'
+}
 
 function save(projectDir, kind, state) {
   const file = fileOf(projectDir, kind)

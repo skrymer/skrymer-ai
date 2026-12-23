@@ -17,7 +17,8 @@ directory, you may run tests there, and nowhere else.
 Your brief gives you the repo, the commit as it ships and the one command that shows the change,
 the resolutions pack (one row per finding and remedy: `| id | agent | finding | remedy | resolution
 | class | step |`, the last two the author's labels for counting rework, which you don't judge), a transcript report for every agent the run spawned, and the paths of saved runs the pack
-cites as controls. Every dismissal in the pack is a claim to check, not a premise.
+cites as controls. Where it names the rows to judge by id, an earlier pass upheld the others: judge those
+rows alone, by the questions that fit them. Every dismissal in the pack is a claim to check, not a premise.
 
 ## Reading a transcript
 
@@ -63,8 +64,8 @@ check is what the per-run slots say: that is yours.
    wrote, edited or ran a mutating command broke its contract, and its report doesn't stand. Check
    each sent brief's slot values: they describe and never defend, name no instance of what to look
    for, and carry no other agent's conclusion. Check for
-   absence: the adversary and the acceptance ledger have transcripts in every sign-off (a SKIPPED
-   ledger is a transcript), and so does the blind arbiter wherever two agents split on one question.
+   absence: the acceptance ledger has a transcript in every sign-off (a SKIPPED ledger is one), the
+   adversary in every one but a small change's, whose pack passes its lint without that source, and so does the blind arbiter wherever two agents split on one question.
 6. **Does each ledger red prove its criterion?** The pack's Ledger table cites, for each
    `MET (test: …)` row, the red the recorder ran with the mutation the ledger named. The lint has
    checked that each log exists. Check that the log's `mutation:` line is the one the ledger's

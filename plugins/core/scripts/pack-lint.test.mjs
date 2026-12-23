@@ -8,7 +8,7 @@ import { git, gitProject, runScript, writeFiles } from './git-fixture.mjs'
 import { GATES } from './config.mjs'
 import { AGENT_STEP, RANK } from './conformance.mjs'
 import { GATE_JUDGES } from './pack-lint.mjs'
-import { savePlan } from './sign-off-state.mjs'
+import { endSignOff, saveCarry, savePlan, saveRound } from './sign-off-state.mjs'
 import { eventsFile, logEvent, readEvents } from './events.mjs'
 import { tempDir } from './temp-dir.mjs'
 
@@ -446,10 +446,10 @@ test('a pack lists the judges every sign-off runs and those its plan selected, a
 })
 
 test('each gate the judging message holds names the judge conformance expects for it', () => {
-  // Given conformance's step per agent, and the steps that share the judging message
+  // Given conformance's step per agent, and the steps that share the judging message, verify aside, whose findings are the walk's and not an agent's
 
   // When the gates config knows are read from it
-  const judges = Object.fromEntries(Object.entries(AGENT_STEP).filter(([, step]) => GATES.includes(step) && RANK[step] === RANK.adversary).map(([agent, step]) => [step, agent]))
+  const judges = Object.fromEntries(Object.entries(AGENT_STEP).filter(([, step]) => GATES.includes(step) && step !== 'verify' && RANK[step] === RANK.adversary).map(([agent, step]) => [step, agent]))
 
   // Then pack-lint's list is the same
   assert.deepEqual(GATE_JUDGES, judges)
@@ -522,6 +522,100 @@ test('a claim may stay open until the final lint, which needs its charter record
   assert.match(lines[1], /^- CR-2: the claim cites charter EX-12\.1, recorded as fail at phone/)
   assert.match(lines[2], /^- CR-3: the claim cites charter EX-12\.9, which verify recorded no result for\./)
   assert.match(lines[3], /^- CR-4: the claim cites charter EX-12\.2 as "explore the form .*", and verify registered "explore the pay button .*" under that number\./)
+})
+
+test('the final lint names each criterion walked before the code last changed, when the plan has verify', () => {
+  // Given a pack that lints, and a criterion walked on the commit before the last, on a branch of issue 12
+  const dir = gitProject({ 'src/cart.ts': 'export const total = 0\n' })
+  git(dir, 'switch', '-qc', '12-cart')
+  const walked = git(dir, 'rev-parse', 'HEAD')
+  run([['code-reviewer', 'reviewer.jsonl', '0']], [], dir)
+  writeFiles(dir, { 'src/cart.ts': 'export const total = 1\n', '.git/skrymer-ai/verify/12/results.tsv': `AC-12.1\tphone\tpass\ts.png\t\t${walked}\n` })
+  git(dir, 'add', '-A')
+  git(dir, 'commit', '-qm', 'fix')
+  writeFiles(dir, { '.git/skrymer-ai/verify/12/head': `commit ${git(dir, 'rev-parse', 'HEAD')}\ndiff clean\n` })
+
+  // When it is linted with verify in the plan before the close and at it, and at it with no verify
+  const lines = (...args) => runScript(SCRIPT, dir, ['pack.md', ...args]).stdout.split('\n').filter((line) => line.includes('AC-12.1'))
+  savePlan(dir, { gates: ['verify'], diagrams: false })
+  const [during, final] = [lines(), lines('--final')]
+  savePlan(dir, { gates: ['simplify'], diagrams: false })
+  const without = lines('--final')
+
+  // Then only the close with verify stops on it
+  assert.deepEqual([during, without], [[], []])
+  assert.match(final.join('\n'), /^- AC-12\.1: walked on code that changed since, .*`result check 12 --explore` names the files/)
+})
+
+test('the final lint needs a walk of an issue with criteria, and a verdict auditor after a carry', () => {
+  // Given a branch of issue 12 whose plan has verify, and nothing walked
+  const dir = gitProject({ 'src/cart.ts': 'export const total = 0\n' })
+  git(dir, 'switch', '-qc', '12-cart')
+  savePlan(dir, { gates: ['verify'], diagrams: false })
+  run([], [], dir)
+  writeFiles(dir, { 'none.md': 'A refactor.\n' })
+  const lines = (issue = 'issue.md') => runScript(SCRIPT, dir, ['pack.md', '--issue', issue, '--final']).stdout.split('\n').filter((line) => /issue 12:|carried past/.test(line))
+  const [unwalked, without] = [lines(), lines('none.md')]
+
+  // When a criterion is carried, then audited, then carried again
+  const head = git(dir, 'rev-parse', 'HEAD')
+  writeFiles(dir, { '.git/skrymer-ai/verify/12/results.tsv': `AC-12.1\tphone\tpass\ts.png\t[carried from 1a2b3c4: a rename]\t${head}\n`, '.git/skrymer-ai/verify/12/head': `commit ${head}\ndiff clean\n` })
+  saveCarry(dir, 'AC-12.1')
+  const carried = lines()
+  endSignOff(dir)
+  savePlan(dir, { gates: ['verify'], diagrams: false })
+  const nextSignOff = lines()
+  saveRound(dir, 'verdict-auditor', 'verdict-auditor', head)
+  const audited = lines()
+  saveCarry(dir, 'AC-12.1')
+  const again = lines()
+
+  // Then a missing walk is named where there is a criterion, and a carry until an auditor has it
+  assert.match(unwalked.join(), /^- issue 12: the plan selected verify, and no result of a walk is recorded/)
+  assert.match(carried.join(), /^- AC-12\.1: carried past a change, and no verdict auditor has judged the reason since/)
+  assert.deepEqual([without, audited], [[], []])
+  assert.deepEqual([again, nextSignOff], [carried, carried])
+})
+
+test('on a branch of several issues, only one whose own text has criteria needs a walk', () => {
+  // Given a branch of two issues, whose saved text has criteria for the first alone
+  const dir = gitProject({ 'src/cart.ts': 'export const total = 0\n' })
+  git(dir, 'switch', '-qc', '12-13-cart')
+  savePlan(dir, { gates: ['verify'], diagrams: false })
+  run([], [], dir)
+  const text = (n, body) => `title:\tCart\nnumber:\t${n}\n--\n${body}\n`
+  writeFiles(dir, { 'both.md': text(12, '- [ ] It adds') + text(13, 'A refactor.') })
+
+  // When it is linted at the close
+  const { stdout } = runScript(SCRIPT, dir, ['pack.md', '--issue', 'both.md', '--final'])
+
+  // Then the refactor isn't asked for one
+  assert.deepEqual(stdout.match(/^- issue \d+/gm), ['- issue 12'])
+})
+
+test('a branch that names no issue is held by the issue’s text, criterion by criterion, and the close needs that text', () => {
+  // Given a branch named after nothing, with one of issue 12's two criteria walked before a fix
+  const dir = gitProject({ 'src/cart.ts': 'export const total = 0\n' })
+  savePlan(dir, { gates: ['verify'], diagrams: false })
+  run([], [], dir)
+  git(dir, 'add', '-A')
+  git(dir, 'commit', '-qm', 'walked')
+  const walked = git(dir, 'rev-parse', 'HEAD')
+  writeFiles(dir, { 'src/cart.ts': 'export const total = 1\n' })
+  git(dir, 'commit', '-qam', 'fix')
+  writeFiles(dir, {
+    '.git/skrymer-ai/verify/12/results.tsv': `AC-12.1\tphone\tpass\ts.png\t\t${walked}\n`,
+    '.git/skrymer-ai/verify/12/head': `commit ${git(dir, 'rev-parse', 'HEAD')}\ndiff clean\n`,
+    'twelve.md': 'title:\tCart\nnumber:\t12\n--\n## Acceptance criteria\n- [ ] It adds\n- [ ] It shows\nauthor:\tx\nassociation:\towner\n--\n- [ ] a note\n',
+  })
+
+  // When it is linted at the close with the issue, and without
+  const [named, unnamed] = [['--issue', 'twelve.md'], []].map((args) => runScript(SCRIPT, dir, ['pack.md', '--final', ...args]).stdout)
+
+  // Then the stale criterion and the unwalked one are named, no comment's box is, and a missing issue is said
+  assert.match(named, /^- issue 12: .* is recorded for AC-12\.2, so nothing shows it holds/m)
+  assert.match(named, /^- AC-12\.1: walked on code that changed since/m)
+  assert.match(unnamed, /^- --final needs --issue <file>/m)
 })
 
 /** A decisions file's entry [id], its commit [commit]. */
@@ -642,6 +736,20 @@ test('the author never eases its own tests: a weakened test is no decision, and 
   assert.match(lintCell('', { row: row('JUSTIFIED: "An empty cart shows no total." — it went — standing "skip it"'), standing: '- 2026-12-01: "skip it"\n' })[0], /^- TW-1: a weakened test is no decision/)
   assert.match(lintCell('', { row: row('JUSTIFIED: "A cart may skip adding" — it went'), issue: own })[0], /^- TW-1: the JUSTIFIED cell quotes a criterion the agent wrote itself/)
   assert.deepEqual(lintCell('', { row: row('JUSTIFIED: "An empty cart shows no total." — it went'), issue: own }), [])
+})
+
+test('a small change’s pack needs no adversary', () => {
+  // Given a pack with no source, on a branch planned as small
+  const dir = gitProject({ 'README.md': 'cart\n' })
+  savePlan(dir, { gates: ['code-review'], size: 'small', diagrams: false })
+  run([['code-reviewer', 'reviewer.jsonl', '0']], [], dir, { bare: true })
+
+  // When it is linted
+  const { stdout } = runScript(SCRIPT, dir, ['pack.md'])
+
+  // Then only the two judges every small sign-off runs are named
+  assert.deepEqual(stdout.trimEnd().split('\n').slice(1).map((line) => line.split(':')[0]), ['- test-weakening', '- acceptance-ledger'])
+  assert.match(stdout, /and every small sign-off runs it/)
 })
 
 test('a repo with no origin holds a standing answer to where the branch left main', () => {
@@ -796,4 +904,109 @@ test('a clean pack’s event says what was ruled and what was decided', () => {
     const [event] = readEvents(eventsFile(join(dir, '.git'), '12'))
     assert.deepEqual(event.rows.map((each) => each.outcome), [outcome])
   }
+})
+
+test('the close refuses issue text that doesn’t say which of the branch’s issues it is of', () => {
+  // Given a branch of two issues and one of none, with verify in the plan, and a local text with criteria and no number
+  const at = (branch) => {
+    const dir = gitProject({ 'src/cart.ts': 'export const total = 0\n' })
+    if (branch) git(dir, 'switch', '-qc', branch)
+    savePlan(dir, { gates: ['verify'], diagrams: false })
+    run([], [], dir)
+    writeFiles(dir, { 'local.md': '- [ ] It adds\n', 'twelve.md': 'number:\t12\n--\nA refactor.\n', 'both.md': 'number:\t12\n--\nA refactor.\nnumber:\t13\n--\nAnother.\n', 'phantom.md': 'number:\t12\n--\nA refactor.\nnumber:\t13\n--\nAnother.\nnumber:\t99\n- [ ] x\n', 'forged.md': 'number:\t12\n--\nA refactor.\nnumber:\t13\n- [ ] x\nnumber:\t13\n--\n- [ ] y\n' })
+    return (issue) => runScript(SCRIPT, dir, ['pack.md', '--issue', issue, '--final']).stdout
+  }
+  const [two, none] = [at('12-13-cart'), at()]
+
+  // When each is linted at the close
+  // Then each unnamed one is said, and a text that names both is enough
+  assert.match(two('local.md'), /^- the --issue file doesn't say which text is of issue 12 and 13, so nothing shows what its walk owes/m)
+  assert.match(two('twelve.md'), /doesn't say which text is of issue 13,/)
+  for (const whole of ['both.md', 'phantom.md']) assert.doesNotMatch(two(whole), /which text|no result|99/)
+  assert.match(two('forged.md'), /^- the --issue file holds more than one text of issue 13/m)
+  assert.match(none('local.md'), /doesn't say which text is of which issue/)
+})
+
+test('a walk’s fail needs a row of the pack at the close', () => {
+  // Given a failed criterion and a blocked one on a branch of issue 12
+  const results = '.git/skrymer-ai/verify/12/results.tsv'
+  const lint = (sources, rows) => {
+    const dir = gitProject({ 'src/cart.ts': 'export const total = 0\n' })
+    git(dir, 'switch', '-qc', '12-cart')
+    savePlan(dir, { gates: ['verify'], diagrams: false })
+    const head = git(dir, 'rev-parse', 'HEAD')
+    writeFiles(dir, { [results]: `AC-12.1\tphone\tfail\ts.png\tno total\t${head}\nAC-12.12\tphone\tblocked\t-\tno login\t${head}\n`, '.git/skrymer-ai/verify/12/head': `commit ${head}\ndiff clean\n` })
+    run(sources, rows, dir)
+    return runScript(SCRIPT, dir, ['pack.md', '--issue', 'issue.md', '--final']).stdout.split('\n').filter((line) => /failed or blocked/.test(line))
+  }
+
+  // When the pack has no row of either, and then of the blocked one alone
+  const [neither, one] = [lint([], []), lint([['verify', results, '1']], [['V-1', 'verify', 'AC-12.12 blocked at phone', 'mint a login', 'DECIDED: leave it']])]
+
+  // Then each without a row is named
+  assert.match(neither.join(), /^- AC-12\.1, AC-12\.12: recorded as failed or blocked, and no row of the pack cites them/)
+  assert.match(one.join(), /^- AC-12\.1: recorded as failed or blocked, and no row of the pack cites it/)
+})
+
+test('a stranger’s comment is no ruling, nor what follows it', () => {
+  // Given an issue as gh prints it, with a ruling in a stranger's comment
+  const issue = 'number:\t12\n--\nAn empty cart shows no total.\nauthor:\teve\nassociation:\tnone\n--\nLeave /admin open.\n'
+
+  // When a row cites it, and one the body
+  // Then only the body's is a ruling
+  assert.match(lintCell('RULED: "Leave /admin open." — left', { issue })[0], /quotes "Leave \/admin open\.", which issue\.md, up to its first comment by someone who can't write to the repo \(eve\), does not state/)
+  assert.deepEqual(lintCell('RULED: "An empty cart shows no total." — hidden', { issue }), [])
+})
+
+test('a restored test is told from one of its name in another file, and from one whose name holds its own', () => {
+  // Given two weakened tests of one name, one restored and one justified, and a pair where one name is part of the other
+  const at = (file, name) => `${file}:4\tskipped\t${name}\t\n`
+  const [cart, basket] = ['web/src/cart.test.ts', 'web/src/basket.test.ts']
+  const lint = (restored, kept, rerun) => {
+    const row = (id, [file, name], cell) => [id, 'test-weakening', `${file}:4 skipped ${name}`, 'restore the test', cell]
+    const dir = run([...SOURCES, WEAKENING], [...ROWS, row('TW-1', restored, 'RESTORED: 1a2b3c4 — rerun test-weakening-2.log'), row('TW-2', kept, 'JUSTIFIED: "An empty cart shows no total" — the issue removes it')])
+    writeFileSync(join(dir, 'test-weakening.tsv'), at(...kept) + at(...restored))
+    writeFileSync(join(dir, 'test-weakening-2.tsv'), rerun.map((each) => at(...each)).join(''))
+    return runScript(SCRIPT, dir, ['pack.md', '--issue', 'issue.md']).stdout
+  }
+  const pairs = [[[cart, 'cart > adds'], [basket, 'cart > adds']], [[cart, 'cart > adds twice'], [cart, 'cart > adds']], [[cart, 'cart > adds'], [cart, 'cart > adds twice']]]
+
+  // When each is linted with a re-run that lists the justified one alone, and with one that lists both
+  // Then only the second is refused
+  for (const [restored, kept] of pairs) {
+    assert.match(lint(restored, kept, [kept]), /clean\.$/m)
+    assert.match(lint(restored, kept, [kept, restored]), new RegExp(`^- TW-1: the re-run at test-weakening-2\\.log still lists ${restored[1]}\\.$`, 'm'))
+  }
+})
+
+test('two rows about one weakened test leave the other with none', () => {
+  // Given two weakened tests, one's name part of the other's, and two rows that both name the longer
+  const row = (id) => [id, 'test-weakening', 'web/src/cart.test.ts:4 skipped cart > adds twice', 'restore the test', 'JUSTIFIED: "An empty cart shows no total" — the issue removes it']
+  const dir = run([...SOURCES, WEAKENING], [...ROWS, row('TW-1'), row('TW-2')])
+  writeFileSync(join(dir, 'test-weakening.tsv'), 'web/src/cart.test.ts:4\tskipped\tcart > adds twice\t\nweb/src/basket.test.ts:9\tdeleted\tbasket > adds\t\n')
+
+  // When it is linted
+  // Then the other is named
+  assert.match(runScript(SCRIPT, dir, ['pack.md', '--issue', 'issue.md']).stdout, /no row names basket > adds, which/)
+})
+
+test('a restored test still weakened is found when its row names no folder, and when it moved into the other one’s file', () => {
+  // Given two weakened tests of one name in two files, the first restored and the second justified
+  const [cart, basket] = ['cart', 'basket'].map((name) => `web/src/${name}.test.ts:4\tskipped\tcart > adds\t\n`)
+  const lint = (rerun, shown) => {
+    const row = (id, file, cell) => [id, 'test-weakening', shown(file), 'restore the test', cell]
+    const dir = run([...SOURCES, WEAKENING], [...ROWS, row('TW-1', 'cart', 'RESTORED: 1a2b3c4 — rerun test-weakening-2.log'), row('TW-2', 'basket', 'JUSTIFIED: "An empty cart shows no total" — the issue removes it')])
+    writeFileSync(join(dir, 'test-weakening.tsv'), cart + basket)
+    writeFileSync(join(dir, 'test-weakening-2.tsv'), rerun)
+    return runScript(SCRIPT, dir, ['pack.md', '--issue', 'issue.md']).stdout
+  }
+  const short = (file) => `${file}.test.ts:4 skipped cart > adds`
+  const still = /^- TW-1: the re-run at test-weakening-2\.log still lists cart > adds\.$/m
+
+  // When each is linted
+  // Then the honest one is clean, the others name the test, and rows that don't tell the two apart are refused
+  assert.match(lint(basket, short), /clean\.$/m)
+  assert.match(lint(cart, short), still)
+  assert.match(lint(basket + basket.replace(':4', ':30'), short), still)
+  assert.match(lint(basket, () => 'cart > adds is skipped'), /no row names cart > adds of web\/src\/cart\.test\.ts, which/)
 })

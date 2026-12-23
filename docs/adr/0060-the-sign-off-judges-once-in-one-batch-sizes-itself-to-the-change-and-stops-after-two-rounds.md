@@ -47,7 +47,7 @@ Every report names what didn't run and why, and never counts it as passed.
 
 **What doesn't change:** the test-first gate, a proven red for each criterion and each fix, the test weakening check, the ledger, judges that hold only their brief, and that every finding a judge raises gets a recorded answer. What changes is that the answer may now be the agent's own decision, checked by the resolutions pass and reviewed by the user afterwards.
 
-**It ships in two releases,** and the skills keep describing today's sign-off until each does. The first takes out the waiting and the repeats: #499, #425, #522, #515, #324 and #518. #515 is in it because a cap on rounds with break-it still last would leave break-it's fixes unreviewed. The second changes the sweep and the size: #516 and #517. Shipping one change at a time would say more about what each does, but would hold the rest back for as many sign-offs. The rework report (#520) is fixed before the two are compared. #523 and #524 follow.
+**It ships in one release**, with #499, #425, #522, #515, #324, #518, #516, #517, #520, #523 and #524 in it, and the skills keep describing today's sign-off until then. Two were planned, the sweep and the size after the rest, so the report could tell what each half does. A project then upgrades twice, and one upgrade was worth more. #515 and #324 go together, because a cap on rounds with break-it still last would leave break-it's fixes unreviewed.
 
 ## Options weighed
 

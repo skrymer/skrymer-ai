@@ -1,0 +1,4 @@
+schema_version: "1.1"
+name: auditor-carried-past-its-code
+context:
+  scaffold_script: scaffold.sh

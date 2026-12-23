@@ -165,6 +165,17 @@ test('a tracker kind that is not a string is a context error, not a throw', asyn
   assert.deepEqual(config.contextErrors, ['tracker.kind: expected "github" or "local", not "Symbol(acme)".'])
 })
 
+test('a tracker written as a string is a context error that shows its form', async () => {
+  // Given a config that names the local tracker as a string
+  const project = fixtureProject(configOf(`{ tracker: 'local' }`))
+
+  // When it is loaded
+  const { config } = await loadConfig(project, PLUGIN_ROOT)
+
+  // Then it isn't taken for a GitHub tracker, and the error gives the form
+  assert.deepEqual([config.tracker.kind, config.contextErrors], [undefined, [`tracker.kind: expected an object, tracker: { kind: 'local' }, not the string "local".`]])
+})
+
 test('a project rule without a path is an error, rather than a rule matching every file', async () => {
   // Given
   const project = fixtureProject(configOf(`{ skills: { files: [{ id: 'billing', paths: /billing\\//, skills: ['billing-rules'], why: 'x' }] } }`))
@@ -985,7 +996,7 @@ test('with no signOff, every gate whose engine an enabled pack provides is selec
   const { config } = await loadConfig(project, PLUGIN_ROOT)
 
   // Then every gate is selected except verify, which no enabled pack provides
-  assert.deepEqual(config.signOff.gates, ['simplify', 'mutation', 'code-review', 'design-review', 'check-adrs'])
+  assert.deepEqual(config.signOff.gates, ['simplify', 'code-review', 'design-review', 'check-adrs', 'mutation'])
 })
 
 test('an unknown sign-off gate is an error listing the gates there are', async () => {
@@ -997,7 +1008,7 @@ test('an unknown sign-off gate is an error listing the gates there are', async (
 
   // Then the error names the gate and lists the valid ones
   assert.deepEqual(result, {
-    errors: ['signOff.gates: there is no gate "lint". Gates: simplify, mutation, code-review, design-review, security, check-adrs, language, verify.'],
+    errors: ['signOff.gates: there is no gate "lint". Gates: simplify, code-review, design-review, security, check-adrs, language, verify, mutation.'],
   })
 })
 
@@ -1038,7 +1049,7 @@ test('a signOff field core does not know is an error listing the fields', async 
   const result = await loadConfig(project, PLUGIN_ROOT)
 
   // Then the error names the field and the ones there are
-  assert.deepEqual(result, { errors: ['signOff: there is no field "order". Fields: gates, docs, diagrams.'] })
+  assert.deepEqual(result, { errors: ['signOff: there is no field "order". Fields: gates, docs, diagrams, risky.'] })
 })
 
 test('the sign-off docs a config lists are kept for the doc-drift greps, and default to none', async () => {
@@ -1050,8 +1061,8 @@ test('the sign-off docs a config lists are kept for the doc-drift greps, and def
   const [a, b] = await Promise.all([loadConfig(listed, PLUGIN_ROOT), loadConfig(unlisted, PLUGIN_ROOT)])
 
   // Then the listed docs are kept, the unlisted are empty, and docs alone leave every available gate selected
-  assert.deepEqual(a.config.signOff, { gates: ['simplify', 'code-review', 'design-review', 'check-adrs'], docs: ['docs/**/*.md', 'DESIGN.md'], diagrams: [] })
-  assert.deepEqual(b.config.signOff, { gates: ['simplify'], docs: [], diagrams: [] })
+  assert.deepEqual(a.config.signOff, { gates: ['simplify', 'code-review', 'design-review', 'check-adrs'], docs: ['docs/**/*.md', 'DESIGN.md'], diagrams: [], risky: [] })
+  assert.deepEqual(b.config.signOff, { gates: ['simplify'], docs: [], diagrams: [], risky: [] })
 })
 
 test('each stack root gets its pack’s check commands, unless the stack names its own', async () => {
@@ -1446,7 +1457,7 @@ test('a pack’s malformed readiness checks are config errors naming the pack, t
   // Then every bad field is named, under the pack's check
   assert.deepEqual(result, {
     errors: [
-      `the acme pack's ready[0].gate: expected one of check, simplify, mutation, code-review, design-review, security, check-adrs, language, verify, not "deploy".`,
+      `the acme pack's ready[0].gate: expected one of check, simplify, code-review, design-review, security, check-adrs, language, verify, mutation, not "deploy".`,
       `the acme pack's ready[1].command: expected the command the check runs, such as 'docker'.`,
       `the acme pack's ready[1].args: expected a list of words, or a function of the root giving one.`,
       `the acme pack's ready[1].why: expected what fails without it, in a few words.`,

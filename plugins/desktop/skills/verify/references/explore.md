@@ -7,7 +7,7 @@ conversation, and never hand it the walk-through's results, so it doesn't anchor
 passed. `verify.mjs` is the skill's one entrypoint, as in [SKILL.md](../SKILL.md).
 
 1. **Stamp the code**: `verify.mjs result head <issue>`. On the code the walk-through ran on it
-   changes nothing. On changed code it drops the walk-through's rows, which no longer stand.
+   changes nothing. On changed code, `check` calls each earlier row stale until it is walked again or carried.
    Then **open the app**, if the walk-through has closed it: `verify.mjs app open`. Note the
    command it prints to drive the app. When it stops, spawn the tester anyway, with its STOP as
    printed in the app slot: the charters come from the diff, and the tester records each one it
@@ -20,7 +20,7 @@ passed. `verify.mjs` is the skill's one entrypoint, as in [SKILL.md](../SKILL.md
    quotes:
 
    ```
-   verify.mjs brief break-it-tester --slot-file what='<file>' --slot-file issue='<file>' \
+   verify.mjs brief break-it-tester --issue '<issue file>' --slot-file what='<file>' --slot-file issue='<file>' \
      --slot-file stack='<file>' --slot-file verify='<file>' --slot-file app='<file>' \
      --slot-file targets='<file>' --slot-file driving='<file>' --slot-file heuristics='<file>' \
      --slot-file inputs='<file>' --slot-file claims='<file>'
@@ -29,7 +29,7 @@ passed. `verify.mjs` is the skill's one entrypoint, as in [SKILL.md](../SKILL.md
    | Slot | Its file holds |
    | --- | --- |
    | `what` | One or two sentences in the code's own terms: description, never assessment |
-   | `issue` | `gh issue view <n> --comments`, or the local issue file |
+   | `issue` | `gh issue view <n>; gh issue view <n> --comments`, or the local issue file |
    | `stack` | `the stacks entry for <root> in .claude/skrymer-ai.config.mjs` |
    | `verify` | `node <absolute path to verify.mjs>; run from the project root` |
    | `app` | The command `app open` printed to drive it, or its STOP as printed |
@@ -37,6 +37,8 @@ passed. `verify.mjs` is the skill's one entrypoint, as in [SKILL.md](../SKILL.md
    | `driving`, `heuristics`, `inputs` | The absolute path to driving.md, heuristics.md and probing.md, beside this file |
    | `claims` | Each CLAIM row of the sign-off's pack file, as "It is claimed that X. Test that.", attributed to nobody; `none`, run standalone |
 
+   `--issue` is the issue's saved text itself (`gh issue view <n>; gh issue view <n> --comments`
+   written to a file, or the local issue file), from which it gives the tester the user's rulings.
    It fills the repo, the base, the commit and the diff from the branch; in a repo with no
    origin, add `--base <ref>`, the base the user names. Send its output as the tester's prompt
    **exactly as printed**: never retyped, trimmed or added to. The sign-off checks the tester's
@@ -44,11 +46,16 @@ passed. `verify.mjs` is the skill's one entrypoint, as in [SKILL.md](../SKILL.md
    was sent with the one rendered, byte for byte. A re-run takes `--label 2`, `3` and on, and
    its check the same label.
 
+   On a run after a fix, `claims` also names each stale charter the fix can reach, as "Drive again:
+   <EX key>: <the charter>", never with its earlier result.
+
    Its contract (the charter form, the heuristic families, the report) is in its definition.
    Add nothing that says what passed or what the change is for. A claim names the kind of
    behaviour, never the instance the change holds.
 3. **Check**: `verify.mjs result check <issue> --explore`. It fails on a charter with no row
-   and on a run with no charter at all. When it fails, send the tester back to what it names.
+   and on a run with no charter at all. For a charter with no row,
+   send the tester back with what `verify.mjs result charters <issue>` lists as MISSING, never with
+   `check`'s own output, which holds results. A stale row is yours to walk again or carry.
 4. **Clean up**: `verify.mjs app close`.
 
 Report each charter's result as `check` printed it, then the tester's findings in its own words.

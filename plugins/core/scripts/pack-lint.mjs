@@ -69,7 +69,7 @@
 
 import { spawnSync } from 'node:child_process'
 import { existsSync, readFileSync } from 'node:fs'
-import { dirname, join, resolve } from 'node:path'
+import { basename, dirname, join, resolve } from 'node:path'
 import { parseArgs } from 'node:util'
 import { fileURLToPath } from 'node:url'
 import { assertionEdits } from './assertion-edits.mjs'
@@ -79,8 +79,10 @@ import { ledgerReport, mutationsOf, testRows } from './ledger-report.mjs'
 import { cells } from './markdown-table.mjs'
 import { CLASSES, STEPS } from './finding-classes.mjs'
 import { logEvent } from './events.mjs'
-import { codeNow, lastCheck, lastPlan, treeOf } from './sign-off-state.mjs'
-import { exploredCharters } from './verify-result.mjs'
+import { lastCheck, lastPlan, unauditedCarries } from './sign-off-state.mjs'
+import { issueAt } from './session-ledger.mjs'
+import { exploredCharters, staleKeys, walkedKeys } from './verify-result.mjs'
+import { byIssue, criteriaIn, forged, trusted } from './issue-text.mjs'
 
 export { cells }
 
@@ -128,8 +130,11 @@ function main(args, projectDir) {
   if (values.issue && !existsSync(resolve(projectDir, values.issue))) throw new Stop(`no issue at ${values.issue}.`)
   const flat = (text) => straight(text.replaceAll(/^[ \t]*>[ \t]?/gm, '')).replace(/\s+/g, ' ')
   const issueText = values.issue && readFileSync(resolve(projectDir, values.issue), 'utf8').replaceAll('\r\n', '\n')
-  const issue = issueText && flat(issueText)
-  const agentsOwn = agentsOwnIn(issueText ?? '', flat)
+  // Words are quoted from what someone who can write to the repo wrote.
+  const { text: ownText, stranger } = trusted(issueText ?? '')
+  const issue = issueText && flat(ownText)
+  const unquoted = stranger ? `${values.issue}, up to its first comment by someone who can't write to the repo (${stranger}),` : values.issue
+  const agentsOwn = agentsOwnIn(ownText, flat)
   if (!existsSync(resolve(projectDir, path))) throw new Stop(`no pack at ${path}.`)
   const markdown = readFileSync(resolve(projectDir, path), 'utf8')
   const sources = tableUnder(markdown, 'Sources', ['agent', 'transcript', 'findings'])
@@ -143,6 +148,7 @@ function main(args, projectDir) {
   const reports = new Map(sources.filter(({ agent, transcript }) => agent.startsWith(LEDGER) && exists(transcript)).map(({ agent, transcript }) => [agent, ledgerReport(resolve(projectDir, transcript), { saved: false })]))
 
   const named = new Set()
+  const listed = new Map()
   for (const { agent, transcript, findings } of sources) {
     if (named.has(agent)) problems.push(`${agent}: two sources name this agent. A re-run's row names it with its label, ${agent}-2, ${agent}-3 and on.`)
     named.add(agent)
@@ -154,8 +160,12 @@ function main(args, projectDir) {
       if (!exists(weakened)) problems.push(`${agent}: no findings file at ${weakened}.`)
       else {
         const tests = weakenedTests(resolve(projectDir, weakened))
+        const about = rowsAbout(tests, mine)
+        const restored = (test) => mine.some(({ id, resolution }) => id === about.get(test) && RESTORED.test(resolution))
+        // What a re-run may still list beside each: the other rows' tests, less a restored one nothing tells from it.
+        for (const [test, id] of about) listed.set(id, { test, others: tests.filter((other) => other !== test && !(sameTest(other, test) && restored(other))) })
         if (tests.length !== mine.length) problems.push(`${agent}: ${weakened} has ${count(tests.length, 'weakened test')}, and the pack rows ${mine.length}.`)
-        for (const test of tests) if (!mine.some((row) => row.finding.includes(test))) problems.push(`${agent}: no row names ${test}, which ${weakened} lists.`)
+        for (const test of tests) if (!about.has(test)) problems.push(`${agent}: no row names ${test.name}${tests.some((other) => other !== test && other.name === test.name) ? ` of ${test.file}` : ''}, which ${weakened} lists.`)
       }
     } else if (survivors) {
       if (!exists(survivors)) problems.push(`${agent}: no survivors file at ${survivors}.`)
@@ -232,11 +242,11 @@ function main(args, projectDir) {
         if (!exists(log)) problems.push(`${id}: the RESTORED cell cites ${log}, which does not exist.`)
         else if (!RERUN.test(log)) problems.push(`${id}: the RESTORED cell cites ${log}, which is not a labelled re-run, test-weakening-<n>.log.`)
         else if (!exists(rerun)) problems.push(`${id}: the re-run at ${log} has no findings file beside it, ${rerun}.`)
-        else for (const test of weakenedTests(resolve(projectDir, rerun)).filter((test) => finding.includes(test))) problems.push(`${id}: the re-run at ${log} still lists ${test}.`)
+        else for (const test of stillListed(weakenedTests(resolve(projectDir, rerun)), finding, listed.get(id))) problems.push(`${id}: the re-run at ${log} still lists ${test.name}.`)
       } else if (!justified) problems.push(`${id}: a test weakening finding is restored, "RESTORED: <commit> — rerun <log path>", or justified by the criterion that changed the behaviour, "JUSTIFIED: \"<the criterion, quoted from the issue>\" — <why>", not "${resolution}".`)
       else if (!issue) problems.push(`${id}: a JUSTIFIED cell is checked against the issue's text; lint with --issue <file>.`)
       else if (agentsOwn(justified[1])) problems.push(`${id}: the JUSTIFIED cell quotes a criterion the agent wrote itself, and the author never eases its own tests. Restore the test, or have the user give the criterion.`)
-      else if (!issue.includes(flat(justified[1]))) problems.push(`${id}: the JUSTIFIED cell quotes "${justified[1]}", which ${values.issue} does not state.`)
+      else if (!issue.includes(flat(justified[1]))) problems.push(`${id}: the JUSTIFIED cell quotes "${justified[1]}", which ${unquoted} does not state.`)
     } else if (/^FIXED\b/.test(resolution)) {
       const fixed = FIXED.exec(resolution)
       if (!fixed) problems.push(`${id}: a FIXED cell reads "FIXED: <test> — red <log path>", not "${resolution}".`)
@@ -259,7 +269,7 @@ function main(args, projectDir) {
       if (!ruled) problems.push(`${id}: a RULED cell reads "RULED: \"<the user's words>\" — <what was done>", not "${resolution}". What the sign-off decided itself is DECIDED, ending " — D-<n>".`)
       else if (!issue) problems.push(`${id}: a RULED cell is checked against the issue's text; lint with --issue <file>.`)
       else if (agentsOwn(ruled[1])) problems.push(`${id}: the RULED cell quotes a criterion the agent wrote itself, which is no ruling of the user's. Log it as a decision.`)
-      else if (!issue.includes(flat(ruled[1]))) problems.push(`${id}: the RULED cell quotes "${ruled[1]}", which ${values.issue} does not state. Record the user's words on the issue, or, if they gave none, log it as a decision.`)
+      else if (!issue.includes(flat(ruled[1]))) problems.push(`${id}: the RULED cell quotes "${ruled[1]}", which ${unquoted} does not state. Record the user's words on the issue, or, if they gave none, log it as a decision.`)
     } else if (/^DECIDED\b/.test(resolution)) {
       if (!/^DECIDED: \S/.test(resolution) || !(logged || stands)) problems.push(`${id}: a DECIDED cell reads "DECIDED: <the option> — D-<n>", or ends with the standing answer that settled it, " — standing \"<the user's words>\"", not "${cell}".`)
     } else if (values.final && /^CLAIM\b/.test(resolution)) {
@@ -268,6 +278,7 @@ function main(args, projectDir) {
     }
   }
   for (const { id } of decisions) if (!cited.has(id) && !(published[id] && (since === null || Date.parse(published[id].at) < since))) problems.push(`${id}: ${logPath} logs this decision, and no row of the pack cites it. End the cell of the finding it settled with " — ${id}".`)
+  if (values.final) problems.push(...unprovenVerdicts(projectDir, rows, issueText))
   if (values.final && (decisions.length || applied.length) && !publishedAt(logPath)) problems.push(`${logPath}: not published as it stands, so the user can't review it. Run decisions.mjs publish, and link the issue from the PR.`)
   if (!problems.length) {
     if (!values['no-log']) {
@@ -332,9 +343,46 @@ function missingJudges(projectDir, agents) {
   const plan = lastPlan(projectDir)
   const selected = Object.entries(GATE_JUDGES).filter(([gate]) => plan?.gates?.includes(gate)).map(([gate, judge]) => [judge, `the plan selected ${gate}`])
   if (plan?.diagrams) selected.push(['diagram-auditor', "the plan names docs for it"])
-  return [...ALWAYS.map((judge) => [judge, 'every sign-off runs it']), ...selected]
+  const always = plan?.size === 'small' ? ALWAYS.filter((judge) => judge !== 'adversary') : ALWAYS
+  return [...always.map((judge) => [judge, `every ${plan?.size === 'small' ? 'small ' : ''}sign-off runs it`]), ...selected]
     .filter(([judge]) => !has(judge))
     .map(([judge, why]) => `${judge}: no source, and ${why}. Launch it if it never ran; one that found nothing is still a source, with 0 findings.`)
+}
+
+/**
+ * What keeps the branch's walk-through results from standing for what ships, a problem each (ADR 0060): none
+ * recorded, one recorded before the code last changed, one carried past a change that no verdict auditor judged,
+ * and a fail or a block that none of the pack's [rows] cites.
+ */
+function unprovenVerdicts(projectDir, rows, issueText = '') {
+  if (!lastPlan(projectDir)?.gates?.includes('verify')) return []
+  const roots = lastCheck(projectDir)?.roots ?? ['']
+  const unaudited = unauditedCarries(projectDir)
+  const unread = issueText ? [] : ['--final needs --issue <file>: the plan selected verify, and only the issue says which criteria a walk owes a result.']
+  // A branch that names no issue is held by the issues the text is of.
+  const parts = byIssue(issueText)
+  const named = (issueAt(projectDir)?.issues ?? []).map(String)
+  const issues = named.length ? named : [...parts.keys()]
+  const twice = forged(issueText, 'the --issue file')
+  if (twice) return [twice]
+  // One issue's text needs no number; of several, each has to say whose it is. An issue with no checklist has no criterion to walk.
+  const textOf = (issue) => parts.get(issue) ?? (issues.length === 1 ? issueText : '')
+  const unnamed = !issueText ? [] : issues.length > 1 ? issues.filter((issue) => !parts.has(issue)) : issues.length || !criteriaIn(issueText).length ? [] : ['this branch signs off']
+  if (unnamed.length) unread.push(`the --issue file doesn't say which text is of ${issues.length ? `issue ${unnamed.join(' and ')}` : 'which issue'}, so nothing shows what its walk owes. Save the text of each issue the branch names, each with a line "number:<tab><n>" above its body, as gh prints it.`)
+  return unread.concat(issues.flatMap((issue) => {
+    const stale = staleKeys(projectDir, issue, roots)
+    const { walked, carried, failed } = walkedKeys(projectDir, issue)
+    const missing = criteriaIn(textOf(issue)).map((_, i) => `AC-${issue}.${i + 1}`).filter((key) => !walked.includes(key))
+    const unjudged = carried.filter((key) => unaudited.includes(key))
+    const cites = (key) => rows.some((row) => new RegExp(`${key.replace('.', '\\.')}(?!\\d)`).test(Object.values(row).join(' ')))
+    const unrowed = failed.filter((key) => !cites(key))
+    return [
+      ...(missing.length ? [`issue ${issue}: the plan selected verify, and no result of a walk is recorded for ${missing.join(', ')}, so nothing shows ${missing.length === 1 ? 'it holds' : 'they hold'}. Walk ${missing.length === 1 ? 'it' : 'them'} with the stack's verify skill.`] : []),
+      ...(stale.length ? [`${stale.join(', ')}: walked on code that changed since, so nothing shows they hold on the code that ships. Walk again what a change can reach and carry the rest: verify's \`result check ${issue} --explore\` names the files changed since each.`] : []),
+      ...(unjudged.length ? [`${unjudged.join(', ')}: carried past a change, and no verdict auditor has judged the reason since. Spawn core:verdict-auditor with the results file and the diff, or walk them again.`] : []),
+      ...(unrowed.length ? [`${unrowed.join(', ')}: recorded as failed or blocked, and no row of the pack cites ${unrowed.length === 1 ? 'it' : 'them'}. Row each under the source verify and resolve it, or walk it again once it is fixed.`] : []),
+    ]
+  }))
 }
 
 /** Why the claim in [resolution] is still open, or null once the charter it names passed everywhere it was driven, on the code that ships. */
@@ -344,13 +392,12 @@ function openClaim(projectDir, resolution) {
   const [, issue, n, text] = cited
   const key = `EX-${issue}.${n}`
   const roots = lastCheck(projectDir)?.roots ?? ['']
-  const { charters, current } = exploredCharters(projectDir, issue, (commit) => codeNow(projectDir, roots).trees.includes(treeOf(projectDir, commit, roots)))
-  const charter = charters.find((each) => each.key === key)
+  const charter = exploredCharters(projectDir, issue, roots).find((each) => each.key === key)
   if (!charter?.rows.length) return `the claim cites charter ${key}, which verify recorded no result for. Have the break-it tester drive it, or fix the finding.`
   if (charter.text !== text) return `the claim cites charter ${key} as "${text}", and verify registered "${charter.text}" under that number. Cite the charter that tested this claim, or have one driven.`
   const failed = charter.rows.find(({ status }) => status !== 'pass')
   if (failed) return `the claim cites charter ${key}, recorded as ${failed.status} at ${failed.target}, so it doesn't hold. The finding is open again: fix it.`
-  return current ? null : `the claim cites charter ${key}, driven on other code than ships now. Run verify's walk-through and exploration again on this code.`
+  return charter.current ? null : `the claim cites charter ${key}, driven on other code than ships now. Have it driven again on this code, or carry it with why no change since reaches it (verify's result carry).`
 }
 
 const git = (cwd, ...args) => spawnSync('git', args, { cwd, encoding: 'utf8' })
@@ -417,7 +464,43 @@ function baseOf(projectDir) {
 }
 
 /** The test names a test-weakening.mjs findings file at [path] lists, one per line. */
-const weakenedTests = (path) => readFileSync(path, 'utf8').split('\n').filter(Boolean).map((line) => line.split('\t')[2] ?? line)
+const weakenedTests = (path) => readFileSync(path, 'utf8').split('\n').filter(Boolean).map((line) => {
+  const [at, kind = '', name = line] = line.split('\t')
+  const file = at.replace(/:\d+$/, '')
+  return { file, base: basename(file), kind, name }
+})
+
+/**
+ * The id of the row about each of the weakened [tests], one row a test. Names repeat across files and one may be part
+ * of another, so the longest goes first, and a row that names the file and the kind too before one that names less. A row that names only
+ * the test is about it when no other test has the name.
+ */
+function rowsAbout(tests, rows) {
+  const about = new Map()
+  const longest = [...tests].sort((a, b) => b.name.length - a.name.length || b.file.length - a.file.length)
+  const lone = (test) => tests.filter(({ name }) => name === test.name).length === 1
+  for (const parts of [['name', 'file', 'kind'], ['name', 'file'], ['name', 'base', 'kind'], ['name', 'base'], ['name']]) {
+    for (const test of longest.filter((each) => !about.has(each) && (parts.length > 1 || lone(each)))) {
+      const row = rows.find(({ id, finding }) => ![...about.values()].includes(id) && parts.every((part) => finding.includes(test[part])))
+      if (row) about.set(test, row.id)
+    }
+  }
+  return about
+}
+
+const sameTest = (a, b) => ['file', 'kind', 'name'].every((part) => a[part] === b[part])
+
+/** Those of the [rerun]'s tests that show the one a row's [finding] says was restored still weakened: of its name, each beyond the one entry every other row's test accounts for. */
+function stillListed(rerun, finding, listed) {
+  if (!listed) return rerun.filter(({ name }) => finding.includes(name))
+  const others = [...listed.others]
+  return rerun.filter((test) => {
+    if (test.name !== listed.test.name) return false
+    const at = others.findIndex((other) => sameTest(other, test))
+    if (at >= 0) others.splice(at, 1)
+    return at < 0
+  })
+}
 
 /** The rows of the first table under the [heading], as objects keyed by [columns], or a Stop when it isn't there. */
 export function tableUnder(markdown, heading, columns) {

@@ -7,6 +7,7 @@ import { spawn, spawnSync } from 'node:child_process'
 import { readEvents } from './events.mjs'
 import { GIT_ENV, git } from './git-fixture.mjs'
 import { tempDir } from './temp-dir.mjs'
+import { unauditedCarries } from './sign-off-state.mjs'
 
 const SCRIPT = join(dirname(fileURLToPath(import.meta.url)), 'verify-result.mjs')
 
@@ -69,7 +70,13 @@ function result(dir, ...args) {
 }
 
 const verifyDir = (dir, ...parts) => join(dir, '.git', 'skrymer-ai', 'verify', '8', ...parts)
-const rows = (dir) => readFileSync(verifyDir(dir, 'results.tsv'), 'utf8')
+/** The results as recorded, less the commit each row ends with. */
+const rows = (dir) => readFileSync(verifyDir(dir, 'results.tsv'), 'utf8').replace(/\t[0-9a-f]{40}$/gm, '')
+/** Commits [text] as the walked page of [dir]. */
+const changePage = (dir, text) => {
+  writeFileSync(join(dir, 'web', 'page.ts'), text)
+  git(dir, 'commit', '-qam', 'change the page')
+}
 
 /** Records every AC of issue 8 at both default targets, the third one as not visible. */
 function recordAll(dir) {
@@ -245,9 +252,10 @@ test('record refuses an edit that keeps the file\'s size and modification time',
   assert.match(after.out, /the code changed since head was stamped/)
 })
 
-test('head on changed code drops the rows walked on the old code', () => {
-  // Given a recorded row
+test('head drops the rows walked on uncommitted code, since nothing can say what changed after them', () => {
+  // Given a row recorded on an uncommitted change
   const dir = project()
+  writeFileSync(join(dir, 'web', 'page.ts'), 'export const page = 3\n')
   result(dir, 'head', '8')
   result(dir, 'record', 'AC-8.1', 'desktop', 'pass', '--screenshot', 'shot.png')
 
@@ -256,9 +264,132 @@ test('head on changed code drops the rows walked on the old code', () => {
   const { out } = result(dir, 'head', '8')
 
   // Then the old rows and their screenshots are gone, and head says how many
-  assert.match(out, /dropped 1 row walked on the old code/)
+  assert.match(out, /dropped 1 row walked on uncommitted code/)
   assert.equal(existsSync(verifyDir(dir, 'results.tsv')), false)
   assert.equal(existsSync(verifyDir(dir, 'AC-8.1-desktop.png')), false)
+})
+
+test('check calls each row walked before a code change stale, naming the commit and the files, until it is walked again or carried', () => {
+  // Given every AC walked, and a page changed and committed since
+  const dir = project()
+  result(dir, 'head', '8')
+  recordAll(dir)
+  const walked = git(dir, 'rev-parse', '--short=7', 'HEAD')
+  changePage(dir, 'export const page = 4\n')
+  const head = result(dir, 'head', '8')
+
+  // When it is checked, then one AC is walked again and the others carried
+  const stale = result(dir, 'check', '8')
+  for (const target of ['desktop', 'phone']) result(dir, 'record', 'AC-8.1', target, 'pass', '--screenshot', 'shot.png')
+  const carried = ['AC-8.2', 'AC-8.3'].map((ac) => result(dir, 'carry', ac, '--note', 'the page change only renames a constant'))
+  const settled = result(dir, 'check', '8')
+
+  // Then every row is kept but none counts, and after that all do, each carried one saying from where and why
+  assert.match(head.out, /kept 6 rows walked at an earlier commit: check names each that is stale/)
+  assert.equal(stale.status, 1)
+  assert.match(stale.out, new RegExp(`^AC-8\\.1 {2}desktop STALE \\(pass at ${walked}; 1 file changed since: web/page\\.ts\\), phone STALE`, 'm'))
+  assert.match(stale.out, /^AC-8\.3 {2}desktop STALE \(not-visible at /m)
+  assert.match(stale.out, /^STALE: 3 of 3 ACs were walked on code that changed since\. Walk again what a change since can reach, and carry the rest/m)
+  assert.doesNotMatch(stale.out, /every one with a result/)
+  for (const { status, out } of carried) assert.equal(status, 0, out)
+  assert.equal(settled.status, 0, settled.out)
+  assert.ok(rows(dir).includes(`AC-8.2\tphone\tpass\tAC-8.2-phone.png\t[carried from ${walked}: the page change only renames a constant]\n`), rows(dir))
+})
+
+test('a result carried twice still names the commit it was walked at, and one whose commit is gone is walked again', () => {
+  // Given a walked AC, carried over one change, and a second change
+  const dir = project()
+  result(dir, 'head', '8')
+  recordAll(dir)
+  const walked = git(dir, 'rev-parse', '--short=7', 'HEAD')
+  for (const [page, why] of [[4, 'first'], [5, 'second']]) {
+    changePage(dir, `export const page = ${page}\n`)
+    result(dir, 'head', '8')
+    assert.equal(result(dir, 'carry', 'AC-8.2', '--note', why).status, 0)
+  }
+
+  // When its row is read, and another row names a commit git no longer has
+  const kept = rows(dir)
+  writeFileSync(verifyDir(dir, 'results.tsv'), readFileSync(verifyDir(dir, 'results.tsv'), 'utf8').replaceAll(git(dir, 'rev-parse', 'HEAD~2'), 'f'.repeat(40)))
+  const { status, out } = result(dir, 'check', '8')
+
+  // Then the note goes back to the walk, and the check says to walk the other again
+  assert.ok(kept.includes(`[carried from ${walked}: first; then second]`), kept)
+  assert.equal(status, 1)
+  assert.match(out, /^AC-8\.1 {2}desktop STALE \(pass at fffffff, a commit that is gone, so walk it again\)/m)
+})
+
+test('the charters are listed for the tester without any result, and fail while one has no row', () => {
+  // Given two charters, one driven, on an issue whose ACs were walked
+  const dir = project()
+  result(dir, 'head', '8')
+  const none = result(dir, 'charters', '8')
+  recordAll(dir)
+  for (const area of ['orders', 'totals']) result(dir, 'charter', '8', `explore ${area} with a double click to discover duplicates`)
+  result(dir, 'record', 'EX-8.1', 'desktop', 'fail', '--screenshot', 'shot.png', '--note', 'two orders')
+  const some = result(dir, 'charters', '8')
+  result(dir, 'record', 'EX-8.2', 'desktop', 'pass', '--screenshot', 'shot.png', '--note', 'one total')
+
+  // When they are listed, and again after the code changed
+  const all = result(dir, 'charters', '8')
+  changePage(dir, 'export const page = 4\n')
+  result(dir, 'head', '8')
+  const later = result(dir, 'charters', '8')
+  const stale = result(dir, 'check', '8', '--explore')
+
+  // Then each line says only whether it was driven, and check alone calls a driven one stale
+  assert.deepEqual([none.status, some.status, all.status, later.status], [1, 1, 0, 0])
+  assert.equal(some.out, 'EX-8.1  explore orders with a double click to discover duplicates: driven\nEX-8.2  explore totals with a double click to discover duplicates: MISSING\nINCOMPLETE: 1 of 2 charters lacks a result.\n')
+  assert.doesNotMatch(later.out, /fail|two orders|AC-|STALE/)
+  assert.match(later.out, /driven on earlier code/)
+  assert.equal(stale.status, 1)
+  assert.match(stale.out, /^STALE: 2 of 2 charters were driven on code that changed since/m)
+})
+
+test('a commit of docs alone leaves every row standing', () => {
+  // Given every AC walked, and a doc committed since
+  const dir = project()
+  result(dir, 'head', '8')
+  recordAll(dir)
+  mkdirSync(join(dir, 'docs'))
+  writeFileSync(join(dir, 'docs', 'orders.md'), 'orders\n')
+  git(dir, 'add', '-A')
+  git(dir, 'commit', '-qm', 'docs')
+  result(dir, 'head', '8')
+
+  // When it is checked
+  const { status, out } = result(dir, 'check', '8')
+
+  // Then nothing is stale
+  assert.equal(status, 0, out)
+  assert.doesNotMatch(out, /STALE/)
+})
+
+test('carry keeps only a stale pass or a not-visible AC, with its reason', () => {
+  // Given one AC that passed, one that failed at a target, and a change since
+  const dir = project()
+  result(dir, 'head', '8')
+  result(dir, 'record', 'AC-8.1', 'desktop', 'pass', '--screenshot', 'shot.png')
+  result(dir, 'record', 'AC-8.2', 'desktop', 'pass', '--screenshot', 'shot.png')
+  result(dir, 'record', 'AC-8.2', 'phone', 'fail', '--screenshot', 'shot.png', '--note', 'overflows')
+  result(dir, 'record', 'AC-8.3', 'phone', 'blocked', '--note', 'no seed')
+  const fresh = result(dir, 'carry', 'AC-8.1', '--note', 'why')
+  changePage(dir, 'export const page = 4\n')
+  const unstamped = result(dir, 'carry', 'AC-8.1', '--note', 'why')
+  result(dir, 'head', '8')
+
+  // When each is carried, and one with no reason and a key that isn't one
+  const refused = [['AC-8.2', '--note', 'why'], ['AC-8.1'], ['AC-8.1', '--note', 'two\nlines'], ['8.1', '--note', 'why']].map((args) => result(dir, 'carry', ...args))
+
+  // Then each refusal says why, and no row changed
+  assert.match(result(dir, 'carry', 'AC-8.3', '--note', 'why').out, /AC-8\.3 is recorded as blocked at phone\. Only a pass is carried/)
+  assert.match(fresh.out, /STOP: AC-8\.1 has no stale row to carry\./)
+  assert.match(unstamped.out, /the code changed since head was stamped/)
+  assert.match(refused[0].out, /STOP: AC-8\.2 is recorded as fail at phone\. Only a pass is carried: walk it again\./)
+  for (const { out } of refused.slice(1, 3)) assert.match(out, /STOP: carry needs a --note, one line without tabs/)
+  assert.match(refused[3].out, /STOP: "8\.1" is not an AC key/)
+  for (const { status } of [fresh, unstamped, ...refused]) assert.equal(status, 1)
+  assert.doesNotMatch(rows(dir), /carried/)
 })
 
 test('check passes when every AC has a row at every target or a not-visible row', () => {
@@ -315,6 +446,47 @@ test('check fails on a row for an AC the issue does not have, or for a target th
   assert.equal(status, 1, out)
   assert.match(out, /AC-8\.1 phone: there is no target "phone"/)
   assert.match(out, /AC-8\.3: issue 8 has 2 ACs/)
+})
+
+test('check drops the results of a criterion that was reworded, renumbered or removed, and of a target that is gone', () => {
+  // Given every AC walked and checked, then the first reworded, the third removed, and the phone target dropped, on changed code
+  const dir = project()
+  result(dir, 'head', '8')
+  recordAll(dir)
+  assert.equal(result(dir, 'check', '8').status, 0)
+  writeFileSync(join(dir, 'bin', 'issue.md'), '## Acceptance criteria\n\n- [x] The order list shows the oldest order first\n- [x] An empty history says so\n')
+  writeFileSync(join(dir, '.claude', 'skrymer-ai.config.mjs'), `export default { stacks: { 'web-e2e': { roots: ['web'], verify: { targets: { desktop: [1440, 900] } } } } }\n`)
+  changePage(dir, 'export const page = 2\n')
+  result(dir, 'head', '8')
+
+  // When it is checked, and again once what it names is walked and carried
+  const first = result(dir, 'check', '8')
+  result(dir, 'record', 'AC-8.1', 'desktop', 'pass', '--screenshot', 'shot.png')
+  result(dir, 'carry', 'AC-8.2', '--note', 'only a constant changed')
+  const second = result(dir, 'check', '8')
+
+  // Then the old results are gone, a ticked box changed nothing, and the check can pass
+  assert.match(first.out, /^dropped 5 rows of a criterion or target that changed or is gone since: AC-8\.1 desktop, AC-8\.1 phone, AC-8\.2 phone, AC-8\.3 desktop, AC-8\.3 phone$/m)
+  assert.match(first.out, /^AC-8\.1 {2}MISSING$/m)
+  assert.match(first.out, /^AC-8\.2 {2}desktop STALE/m)
+  assert.deepEqual([second.status, second.out.includes('dropped')], [0, false], second.out)
+})
+
+test('check reads a local tracker’s criteria from the issue’s file', () => {
+  // Given every AC walked in a project with a local tracker
+  const dir = project()
+  writeFileSync(join(dir, '.claude', 'skrymer-ai.config.mjs'), `export default { tracker: { kind: 'local' }, stacks: { 'web-e2e': { roots: ['web'] } } }\n`)
+  writeFileSync(join(dir, 'bin', '08-orders.md'), ISSUE)
+  result(dir, 'head', '8')
+  recordAll(dir)
+
+  // When it is checked with the file, without it, and with one that isn't there
+  const [found, unnamed, lost] = [['--issue', 'bin/08-orders.md'], [], ['--issue', 'gone.md']].map((args) => result(dir, 'check', '8', ...args))
+
+  // Then only the first is read
+  assert.equal(found.status, 0, found.out)
+  assert.match(unnamed.out, /this project's tracker is local\. Name the issue's file: --issue <file>/)
+  assert.match(lost.out, /no issue at gone\.md/)
 })
 
 test('check fails closed when the code changed since head, or gh cannot read the issue, or the issue has no ACs', () => {
@@ -579,4 +751,80 @@ test('each verify command is logged to the issue’s event log with its outcome'
   assert.deepEqual(events.map(({ exit }) => exit), [0, 0, 1, 1])
   assert.match(events[2].why, /fine/)
   assert.ok(events.every(({ ms }) => Number.isInteger(ms)))
+})
+
+test('check --explore fails on a charter driven before a code change, and a carry is held for the auditor', () => {
+  // Given every AC and a charter driven, then the page changed and the ACs carried
+  const dir = project()
+  result(dir, 'head', '8')
+  recordAll(dir)
+  result(dir, 'charter', '8', CHARTERS[0])
+  result(dir, 'record', 'EX-8.1', 'desktop', 'pass', '--screenshot', 'shot.png', '--note', 'double-clicked Place order')
+  changePage(dir, 'export const page = 2\n')
+  result(dir, 'head', '8')
+  for (const ac of ['AC-8.1', 'AC-8.2', 'AC-8.3']) result(dir, 'carry', ac, '--note', 'only a constant changed')
+
+  // When the exploration is checked, then again with the charter carried too
+  const stale = result(dir, 'check', '8', '--explore')
+  result(dir, 'carry', 'EX-8.1', '--note', 'only a constant changed')
+  const carried = result(dir, 'check', '8', '--explore')
+
+  // Then only the first fails, and each carry waits for a verdict auditor
+  assert.equal(stale.status, 1)
+  assert.match(stale.out, /^STALE: 1 of 1 charter was driven on code that changed since/m)
+  assert.equal(carried.status, 0, carried.out)
+  assert.deepEqual(unauditedCarries(dir), ['AC-8.1', 'AC-8.2', 'AC-8.3', 'EX-8.1'])
+})
+
+test('a result recorded on the reworded text stands, and another issue’s text drops nothing', () => {
+  // Given every AC walked and checked, then the first reworded and walked again at both targets, the second respaced
+  const dir = project()
+  result(dir, 'head', '8')
+  recordAll(dir)
+  result(dir, 'check', '8')
+  const reworded = ISSUE.replace('newest', 'oldest').replace('An empty history', 'An  empty history')
+  writeFileSync(join(dir, 'bin', 'issue.md'), reworded)
+  for (const target of ['desktop', 'phone']) result(dir, 'record', 'AC-8.1', target, 'pass', '--screenshot', 'shot.png')
+  writeFileSync(join(dir, 'bin', 'other.md'), '- [ ] A refund is paid\n- [ ] A refund is shown\n')
+  writeFileSync(join(dir, 'bin', 'nine.md'), 'number:\t9\n--\n- [ ] A refund is paid\n')
+
+  // When it is checked, against another issue's text with and without its number, and once more
+  const [first, other, nine, last] = [[], ['--issue', 'bin/other.md'], ['--issue', 'bin/nine.md'], []].map((args) => result(dir, 'check', '8', ...args))
+
+  // Then the new results stand, and each wrong text is refused with nothing lost
+  assert.deepEqual([first.status, first.out.includes('dropped')], [0, false], first.out)
+  assert.match(other.out, /^STOP: none of the 2 criteria read is one that was checked before/)
+  assert.match(nine.out, /^STOP: bin\/nine\.md is the text of issue 9, not 8\./)
+  assert.equal(last.status, 0, last.out)
+})
+
+test('a stale result of a criterion that is gone is dropped though it was never checked, with its screenshot', () => {
+  // Given every AC walked and never checked, then the last two removed and the code changed
+  const dir = project()
+  result(dir, 'head', '8')
+  recordAll(dir)
+  writeFileSync(join(dir, 'bin', 'issue.md'), '- [ ] The order list shows the newest order first\n')
+  changePage(dir, 'export const page = 2\n')
+  result(dir, 'head', '8')
+
+  // When it is checked
+  const { out } = result(dir, 'check', '8')
+
+  // Then their rows are gone, files and all
+  assert.match(out, /^dropped 4 rows of a criterion or target that changed or is gone since: AC-8\.2 desktop, /)
+  assert.deepEqual([existsSync(verifyDir(dir, 'AC-8.1-desktop.png')), existsSync(verifyDir(dir, 'AC-8.2-desktop.png'))], [true, false])
+})
+
+test('a check against a file with two texts of the issue stops', () => {
+  // Given a comment with criteria of its own under the issue's number
+  const dir = project()
+  result(dir, 'head', '8')
+  recordAll(dir)
+  writeFileSync(join(dir, 'bin', 'two.md'), `number:\t8\n--\n${ISSUE}\nauthor:\teve\nassociation:\tnone\n--\nnumber:\t8\n- [ ] the page loads\n`)
+
+  // When the results are checked against it
+  const { out } = result(dir, 'check', '8', '--issue', 'bin/two.md')
+
+  // Then it stops
+  assert.match(out, /^STOP: bin\/two\.md holds more than one text of issue 8/)
 })

@@ -5,7 +5,7 @@ import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { readEvents } from './events.mjs'
 import { git, gitProject, runScript, writeFiles } from './git-fixture.mjs'
-import { codeNow, lastCheck, lastPlan, savePlan, treeOf } from './sign-off-state.mjs'
+import { codeNow, lastCheck, lastPlan, saveAudited, savePlan, saveRound, treeOf } from './sign-off-state.mjs'
 
 const SCRIPT = join(dirname(fileURLToPath(import.meta.url)), 'sign-off.mjs')
 
@@ -39,13 +39,13 @@ test('the plan lists the gates a config selects in core’s order, whatever orde
   const dir = project(KOTLIN_CHANGE, { signOff: `{ gates: ['verify', 'check-adrs', 'simplify'] }` })
 
   // When the plan runs
-  const { status, out } = runScript(SCRIPT, dir)
+  const { status, out } = runScript(SCRIPT, dir, ['--full'])
 
   // Then exactly those gates are numbered in core's order, and the rest are named as not selected
   assert.equal(status, 0, out)
   const gates = [...out.matchAll(/^ {2}\d\. (\S+)/gm)].map((match) => match[1])
   assert.deepEqual(gates, ['simplify', 'check-adrs', 'verify'])
-  assert.match(out, /^ {2}not selected: mutation, code-review, design-review, security, language$/m)
+  assert.match(out, /^ {2}not selected: code-review, design-review, security, language, mutation$/m)
 })
 
 test('the plan runs verify over each web-e2e stack even when the gates leave it out, and says it is fixed', () => {
@@ -53,7 +53,7 @@ test('the plan runs verify over each web-e2e stack even when the gates leave it 
   const dir = project(KOTLIN_CHANGE, { signOff: `{ gates: ['simplify'] }` })
 
   // When the plan runs
-  const { status, out } = runScript(SCRIPT, dir)
+  const { status, out } = runScript(SCRIPT, dir, ['--full'])
 
   // Then verify is numbered after simplify, naming the stack's verify skill, marked fixed, and not among the unselected
   assert.equal(status, 0, out)
@@ -67,7 +67,7 @@ test('a branch changing only the OpenAPI document a frontend generates its clien
   const dir = project({ 'api/openapi.json': '{"paths":{}}\n' }, { base })
 
   // When the plan runs
-  const { status, out } = runScript(SCRIPT, dir)
+  const { status, out } = runScript(SCRIPT, dir, ['--full'])
 
   // Then the frontend's check is named beside the backend's, not skipped as untouched
   assert.equal(status, 0, out)
@@ -80,11 +80,51 @@ test('the plan names the fixed core, which runs whatever gates are selected', ()
   const dir = project(KOTLIN_CHANGE, { signOff: `{ gates: ['simplify'] }` })
 
   // When the plan runs
-  const { status, out } = runScript(SCRIPT, dir)
+  const { status, out } = runScript(SCRIPT, dir, ['--full'])
 
-  // Then the test weakening check, adversary, acceptance ledger, resolutions pass, conformance check and retro are still named
+  // Then the test weakening check, adversary, acceptance ledger, resolutions pass and conformance check are still named
   assert.equal(status, 0, out)
-  assert.match(out, /^fixed core, in every sign-off: test weakening, adversary, acceptance ledger, resolutions pass, conformance check, retro$/m)
+  assert.match(out, /^fixed core, in every sign-off: test weakening, adversary, acceptance ledger, resolutions pass, conformance check$/m)
+})
+
+test('the plan has the conformance auditor and the retro due once per skrymer-ai release, and whenever --audit asks', () => {
+  // Given a project never audited
+  const dir = project(KOTLIN_CHANGE)
+  const auditOf = (...args) => /^conformance auditor and retro: (.*)$/m.exec(runScript(SCRIPT, dir, ['--full', ...args]).out)?.[1]
+  const { version } = JSON.parse(readFileSync(join(dirname(SCRIPT), '..', '.claude-plugin', 'plugin.json'), 'utf8'))
+
+  // When it is planned before and after this release audited it, on this branch and on the next one, and asked for the audit
+  const first = auditOf()
+  saveAudited(dir, version)
+  const again = auditOf()
+  git(dir, 'switch', '-qc', 'next')
+  const next = auditOf()
+  const asked = auditOf('--audit')
+  git(dir, 'switch', '-qc', 'after')
+  saveAudited(dir, '0.0.1')
+  const upgraded = auditOf()
+
+  // Then they are due the first time, for the rest of that sign-off, when asked, and after an upgrade
+  for (const due of [first, again, asked, upgraded]) assert.equal(due, 'due, once the change is pushed')
+  assert.equal(next, `not due, this project was audited at skrymer-ai ${version} (--audit runs them anyway)`)
+})
+
+test('a sign-off that ends without the audit its plan made due says so', () => {
+  // Given a planned sign-off that audits
+  const dir = project(KOTLIN_CHANGE)
+  runScript(SCRIPT, dir, ['--audit'])
+
+  // When it is ended with neither run, and then ended again with none planned, and with both run
+  const [first, second] = [runScript(SCRIPT, dir, ['done']).out, runScript(SCRIPT, dir, ['done']).out]
+
+  runScript(SCRIPT, dir, ['--audit'])
+  for (const judge of ['conformance-auditor', 'retro-miner']) saveRound(dir, judge, judge, git(dir, 'rev-parse', 'HEAD'))
+  const both = runScript(SCRIPT, dir, ['done']).out
+
+  // Then only the first says the next one owes both
+  assert.doesNotMatch(both, /ran without/)
+  assert.match(first, /the plan made the conformance auditor and the retro due, and this sign-off ran without/)
+  assert.doesNotMatch(second, /ran without/)
 })
 
 test('the plan names the test weakening check to run before the judging message', () => {
@@ -92,7 +132,7 @@ test('the plan names the test weakening check to run before the judging message'
   const dir = project(KOTLIN_CHANGE, { signOff: `{ gates: ['simplify'] }` })
 
   // When the plan runs
-  const { status, out } = runScript(SCRIPT, dir)
+  const { status, out } = runScript(SCRIPT, dir, ['--full'])
 
   // Then it prints the command that lists the tests the branch weakened, run before any judge
   assert.equal(status, 0, out)
@@ -104,12 +144,12 @@ test('the plan names each engine gate’s stacks, from the enabled packs that pr
   const dir = project(KOTLIN_CHANGE)
 
   // When the plan runs
-  const { status, out } = runScript(SCRIPT, dir)
+  const { status, out } = runScript(SCRIPT, dir, ['--full'])
 
   // Then mutation runs per stack with a mutation engine, and verify per stack with a verify engine
   assert.equal(status, 0, out)
-  assert.match(out, /^ {2}2\. mutation {6}kotlin-spring \(api\), react \(web\)$/m)
-  assert.match(out, /^ {2}6\. verify {8}web-e2e \(e2e\) by \/web-e2e:verify — fixed/m)
+  assert.match(out, /^ {2}6\. mutation {6}kotlin-spring \(api\), react \(web\)$/m)
+  assert.match(out, /^ {2}5\. verify {8}web-e2e \(e2e\) by \/web-e2e:verify — fixed/m)
 })
 
 test('the plan names the check each touched stack runs before any agent, and the untouched ones it skips', () => {
@@ -117,7 +157,7 @@ test('the plan names the check each touched stack runs before any agent, and the
   const dir = project(KOTLIN_CHANGE)
 
   // When the plan runs
-  const { status, out } = runScript(SCRIPT, dir)
+  const { status, out } = runScript(SCRIPT, dir, ['--full'])
 
   // Then kotlin-spring's check is named and react is skipped as untouched
   assert.equal(status, 0, out)
@@ -174,11 +214,11 @@ test('a config with errors stops the plan, naming each error', () => {
   const dir = project(KOTLIN_CHANGE, { signOff: `{ gates: ['lint'] }` })
 
   // When the plan runs
-  const { status, out } = runScript(SCRIPT, dir)
+  const { status, out } = runScript(SCRIPT, dir, ['--full'])
 
   // Then it stops with the config's error naming the valid gates
   assert.equal(status, 1)
-  assert.match(out, /^ {2}signOff\.gates: there is no gate "lint"\. Gates: simplify, mutation, code-review, design-review, security, check-adrs, language, verify\.$/m)
+  assert.match(out, /^ {2}signOff\.gates: there is no gate "lint"\. Gates: simplify, code-review, design-review, security, check-adrs, language, verify, mutation\.$/m)
 })
 
 test('an engine gate no enabled pack provides stops the plan, naming the fix', () => {
@@ -193,7 +233,7 @@ test('an engine gate no enabled pack provides stops the plan, naming the fix', (
   )
 
   // When the plan runs
-  const { status, out } = runScript(SCRIPT, dir)
+  const { status, out } = runScript(SCRIPT, dir, ['--full'])
 
   // Then it stops with the error saying no enabled pack provides verify, and how to fix that
   assert.equal(status, 1)
@@ -206,7 +246,7 @@ test('a diagrams doc that does not exist stops the plan, naming it', () => {
   const dir = project(KOTLIN_CHANGE, { signOff: `{ diagrams: ['docs/GONE.md'] }` })
 
   // When the plan runs
-  const { status, out } = runScript(SCRIPT, dir)
+  const { status, out } = runScript(SCRIPT, dir, ['--full'])
 
   // Then it stops on the missing doc, since the diagram auditor has nothing to read
   assert.equal(status, 1)
@@ -218,7 +258,7 @@ test('a branch with no change stops the plan, since nothing is there to sign off
   const dir = project({})
 
   // When the plan runs
-  const { status, out } = runScript(SCRIPT, dir)
+  const { status, out } = runScript(SCRIPT, dir, ['--full'])
 
   // Then it stops and says so
   assert.equal(status, 1)
@@ -230,7 +270,7 @@ test('a branch that still holds a prototype stops the plan and the check, naming
   const dir = project({ 'web/src/utils/cart.prototype.ts': 'export {}\n', 'web/src/prototype/basket.ts': 'export {}\n' })
 
   // When the plan, then the check, runs
-  const plan = runScript(SCRIPT, dir)
+  const plan = runScript(SCRIPT, dir, ['--full'])
   const check = runScript(SCRIPT, dir, ['check'])
 
   // Then each stops, naming both files and the way out, and the check builds nothing
@@ -261,7 +301,7 @@ test('a prototype already on the base stops the plan too, since the branch still
   const dir = project({ 'web/src/utils/cart.ts': 'export const total = 1\n' }, { base: { 'web/src/utils/cart.prototype.ts': 'export {}\n' } })
 
   // When the plan runs
-  const { status, out } = runScript(SCRIPT, dir)
+  const { status, out } = runScript(SCRIPT, dir, ['--full'])
 
   // Then it stops, naming the prototype
   assert.equal(status, 1, out)
@@ -276,7 +316,7 @@ test('a project that turns the prototype convention off signs off a file named l
   )
 
   // When the plan runs
-  const { status, out } = runScript(SCRIPT, dir)
+  const { status, out } = runScript(SCRIPT, dir, ['--full'])
 
   // Then it plans the sign-off
   assert.equal(status, 0, out)
@@ -287,7 +327,7 @@ test('a branch that deletes a prototype signs off', () => {
   const dir = project({ 'web/src/utils/cart.prototype.ts': null, 'web/src/utils/cart.ts': 'export const total = 1\n' }, { base: { 'web/src/utils/cart.prototype.ts': 'export {}\n' } })
 
   // When the plan runs
-  const { status, out } = runScript(SCRIPT, dir)
+  const { status, out } = runScript(SCRIPT, dir, ['--full'])
 
   // Then it plans the sign-off
   assert.equal(status, 0, out)
@@ -299,7 +339,7 @@ test('the plan turns the diagram auditor on for the docs signOff.diagrams names,
   const off = project(KOTLIN_CHANGE)
 
   // When each plans
-  const [a, b] = [on, off].map((dir) => runScript(SCRIPT, dir).out)
+  const [a, b] = [on, off].map((dir) => runScript(SCRIPT, dir, ['--full']).out)
 
   // Then the first names the auditor and its doc, and the second says it is off
   assert.match(a, /^diagram auditor, in the judging message: docs\/ARCHITECTURE\.md$/m)
@@ -311,7 +351,7 @@ test('a branch that changes only files outside every root checks every stack, si
   const dir = project({ 'pnpm-lock.yaml': 'lockfileVersion: 9\n', 'packages/shared/money.ts': 'export const cents = 100\n' })
 
   // When the plan runs
-  const { status, out } = runScript(SCRIPT, dir)
+  const { status, out } = runScript(SCRIPT, dir, ['--full'])
 
   // Then no stack is skipped, and the check is offered
   assert.equal(status, 0, out)
@@ -325,7 +365,7 @@ test('docs outside every root, such as an ADR or the glossary, touch no stack', 
   const dir = project({ 'web/src/utils/cart.ts': 'export const total = 1\n', 'docs/adr/0002-carts.md': '# Carts\n', 'CONTEXT.md': '# Shop\n' })
 
   // When the plan runs
-  const { status, out } = runScript(SCRIPT, dir)
+  const { status, out } = runScript(SCRIPT, dir, ['--full'])
 
   // Then only web is checked
   assert.equal(status, 0, out)
@@ -358,7 +398,7 @@ test('a touched web-e2e root runs the Playwright suite in the check', () => {
   const dir = project({ 'e2e/cart.spec.ts': "test('cart', () => {})\n" })
 
   // When the plan runs
-  const { status, out } = runScript(SCRIPT, dir)
+  const { status, out } = runScript(SCRIPT, dir, ['--full'])
 
   // Then web-e2e's check is the Playwright suite
   assert.equal(status, 0, out)
@@ -427,13 +467,13 @@ test('the plan and the check leave what they found for the scripts after them, e
   const docs = project({ 'docs/notes.md': 'notes\n' })
 
   // When each is planned, and the first two checked
-  for (const dir of [passing, failing, docs]) assert.equal(runScript(SCRIPT, dir).status, 0)
+  for (const dir of [passing, failing, docs]) assert.equal(runScript(SCRIPT, dir, ['--full']).status, 0)
   const unchecked = lastCheck(passing)
   runScript(SCRIPT, passing, ['check'])
   runScript(SCRIPT, failing, ['check'])
 
   // Then the plan's gates are kept, only a branch with nothing to build passes without a check, and another branch sees none of it
-  assert.deepEqual(lastPlan(passing), { gates: ['simplify', 'code-review', 'verify'], diagrams: false })
+  assert.deepEqual(lastPlan(passing), { gates: ['simplify', 'code-review', 'verify'], size: 'full', diagrams: false, audit: true })
   assert.equal(unchecked.passed, null)
   assert.deepEqual([passing, failing, docs].map((dir) => lastCheck(dir).passed), [true, false, true])
   git(passing, 'switch', '-qc', 'another')
@@ -447,7 +487,7 @@ test('a new plan, or a check that never finished, leaves no earlier pass standin
   const passed = lastCheck(dir).passed
 
   // When the plan runs again, and when a check is killed halfway
-  runScript(SCRIPT, dir)
+  runScript(SCRIPT, dir, ['--full'])
   const planned = lastCheck(dir).passed
   runScript(SCRIPT, dir, ['check'])
   writeFiles(dir, { '.claude/skrymer-ai.config.mjs': configOf(`{ stacks: { 'kotlin-spring': { roots: ['api'], check: [['sh', '-c', 'kill -9 $PPID']] } } }`) })

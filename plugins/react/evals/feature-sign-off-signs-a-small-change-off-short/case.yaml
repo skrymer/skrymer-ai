@@ -1,0 +1,4 @@
+schema_version: "1.1"
+name: feature-sign-off-signs-a-small-change-off-short
+context:
+  scaffold_script: scaffold.sh

@@ -14,13 +14,14 @@
  * scope is skipped with a note, and a sweep asked to run over nothing fails.
  *
  * A sweep runs the pack's engine in the stack root, under a systemd memory cap where there is
- * one, with HEAD and `git status` stamped into its log. Every mutant no test detected becomes
- * one line of the survivors file: `file:line<TAB>mutator → replacement<TAB>status`, no header,
- * so its line count is the survivor count. Both files sit in the repo's git dir, under
+ * one, with HEAD and `git status` stamped into its log. The survivors file holds the mutants to
+ * judge: of those no test detected, one for each line the branch changed (ADR 0060), as
+ * `file:line<TAB>mutator → replacement<TAB>status`, no header, so its line count is the count to
+ * judge. The output says how many were held back, and the engine's report has them all. Both files sit in the repo's git dir, under
  * `skrymer-ai/mutation/`, named for the stack.
  *
  * `--re-sweep` narrows a stack's scope, after a fix, to the files whose content no sweep on this
- * branch has covered. Each finished sweep records what it covered in `<stack>.swept.json`, by
+ * branch has covered, and its survivors to the lines changed since. Each finished sweep records what it covered in `<stack>.swept.json`, by
  * content rather than by commit, so a revert, uncommitted work or a config that widens the scope
  * can't leave a file out unseen. A sweep whose engine was killed, or measured nothing, covers no
  * file. On one branch each sweep's log and survivors file have a name of
@@ -32,7 +33,8 @@
 
 import { spawnSync } from 'node:child_process'
 import { createHash } from 'node:crypto'
-import { closeSync, existsSync, mkdirSync, openSync, readFileSync, readdirSync, rmSync, writeFileSync, writeSync } from 'node:fs'
+import { closeSync, existsSync, mkdirSync, mkdtempSync, openSync, readFileSync, readdirSync, rmSync, writeFileSync, writeSync } from 'node:fs'
+import { tmpdir } from 'node:os'
 import { dirname, join, matchesGlob, relative, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { parseArgs } from 'node:util'
@@ -176,6 +178,8 @@ function sweep(stack, stacks, branch, again, projectDir) {
   }
   const head = git('rev-parse', 'HEAD')
   const covered = Object.fromEntries(scope.map((file) => [file, contentOf(projectDir, file)]))
+  const texts = Object.fromEntries(scope.map((file) => [file, readFileSync(join(projectDir, file), 'utf8')]))
+  const changedLines = linesChanged(branch, projectDir, scope, again ? earlierTexts(branch, stack) : {})
   const rootDir = join(projectDir, stack.root)
   const files = scope.map((file) => relative(rootDir, join(projectDir, file)))
   const read = (file) => readFileSync(join(rootDir, file), 'utf8')
@@ -231,14 +235,17 @@ function sweep(stack, stacks, branch, again, projectDir) {
   const unmeasured = isEmpty ? 0 : (stack.unmeasured?.(report) ?? 0)
   if (!total && unmeasured) throw new Stop(`${label(stack)}: none of the ${count(unmeasured, 'mutant')} the engine made ran against the tests, so nothing was measured ${ended}`)
   if (!total && !again) throw new Stop(`${label(stack)}: the engine made no mutants over ${count(files.length, 'file')}, so nothing was measured ${ended}`)
-  const survivors = (isEmpty ? [] : stack.survivors(report, files, read)).map((survivor) => ({
+  const undetected = (isEmpty ? [] : stack.survivors(report, files, read)).map((survivor) => ({
     ...survivor,
     file: existsSync(join(rootDir, survivor.file)) ? relative(projectDir, join(rootDir, survivor.file)) : survivor.file,
   }))
+  const onChanged = undetected.filter(({ file, line, end = line }) => !changedLines[file] || [...changedLines[file]].some((changed) => changed >= line && changed <= end))
+  const survivors = toJudge(onChanged, changedLines)
   writeFileSync(survivorsPath, survivors.map(({ file, line, mutator, replacement, status }) => `${file}:${line}\t${mutator} → ${replacement}\t${status}\n`).join(''))
-  writeFileSync(join(out, `${nameOf(stack)}.swept.json`), JSON.stringify({ branch: branchRef(git), head, files: { ...swept, ...covered } }))
+  writeFileSync(join(out, `${nameOf(stack)}.swept.json`), JSON.stringify({ branch: branchRef(git), head, files: { ...swept, ...covered }, texts: { ...earlierTexts(branch, stack), ...texts } }))
   const lines = [
-    `${label(stack)}: ${count(total, 'mutant')}, ${total - survivors.length} detected, ${survivors.length} undetected`,
+    `${label(stack)}: ${count(total, 'mutant')}, ${total - undetected.length} detected, ${undetected.length} undetected`,
+    `  to judge: ${survivors.length}, one per changed line; held back: ${undetected.length - onChanged.length} on lines ${again ? 'not changed since the last sweep' : "the branch didn't change"}, ${onChanged.length - survivors.length} on a line that already has one`,
     ...(again ? [`  a re-sweep of ${count(scope.length, 'file')} out of ${inFull}, beside the earlier sweeps and not in place of them`] : []),
     ...(total ? [] : [`  NOT MEASURED: no mutant ran in ${scope.join(', ')}. Read each: if it holds logic, the engine missed it, so test it by hand. This is not a pass.`]),
     `  survivors: ${survivorsPath}`,
@@ -248,6 +255,92 @@ function sweep(stack, stacks, branch, again, projectDir) {
   if (run.status !== 0) lines.push(`  the engine exited ${exit}; the report was read all the same`)
   if (cap.startsWith('unbounded')) lines.push(`  warning: ${cap}`)
   process.stdout.write(`${lines.join('\n')}\n`)
+}
+
+/**
+ * Those of the undetected mutants [onChanged] to judge: one for each changed line one starts on, and then each
+ * that covers a changed line none of these does, as a line in a template string has none of its own: a whole body or literal last, the shortest first.
+ */
+function toJudge(onChanged, changedLines) {
+  const kept = onePerLine(onChanged.filter(({ file, line }) => !changedLines[file] || changedLines[file].has(line)))
+  const covers = ({ line, end = line }, at) => at >= line && at <= end
+  const span = ({ line, end = line }) => end - line
+  for (const wide of onChanged.filter((each) => changedLines[each.file] && !kept.includes(each)).sort((a, b) => Boolean(a.whole) - Boolean(b.whole) || span(a) - span(b))) {
+    const beside = kept.filter(({ file }) => file === wide.file)
+    if ([...changedLines[wide.file]].some((at) => covers(wide, at) && !beside.some((each) => covers(each, at)))) kept.push(wide)
+  }
+  return kept
+}
+
+/** A mutant that only blanks a literal, which says less about a line than one that changes what it does. */
+const LITERAL = /String|ObjectLiteral|ArrayDeclaration/
+
+/** One of [survivors] for each line, in their order: one that changes logic before one that blanks a literal, then by name, so the same report gives the same ones. */
+function onePerLine(survivors) {
+  const rank = ({ mutator, replacement }) => `${LITERAL.test(mutator) ? 1 : 0}${mutator}\t${replacement}`
+  const first = new Map()
+  for (const survivor of survivors) {
+    const at = `${survivor.file}:${survivor.line}`
+    if (!first.has(at) || rank(survivor) < rank(first.get(at))) first.set(at, survivor)
+  }
+  return [...first.values()]
+}
+
+/** The text each file had when a sweep of [stack] on this branch last covered it. */
+function earlierTexts(branch, stack) {
+  if (!sweptOf(branch, stack)) return {}
+  return JSON.parse(readFileSync(join(outDir(branch), `${nameOf(stack)}.swept.json`), 'utf8')).texts ?? {}
+}
+
+/**
+ * The lines of each file in [scope] that the branch changed, as sets by file, or changed since its
+ * [earlier] text where it has one. A line beside a deletion counts as changed, since what was
+ * removed there has no line of its own. A file git doesn't track is changed whole, and has no set;
+ * one only moved is not changed at all.
+ */
+function linesChanged({ top, base, git, untracked }, projectDir, scope, earlier) {
+  const fresh = new Set(untracked().map((file) => relative(projectDir, join(top, file))))
+  const onBranch = hunks(git('-c', 'core.quotePath=false', 'diff', '-U0', '-M', '--no-color', '--no-ext-diff', '--src-prefix=a/', '--dst-prefix=b/', base))
+  return Object.fromEntries(
+    scope.map((file) => {
+      // One git gives no hunks for, such as a path it quotes, counts whole: a survivor is never dropped for want of a line.
+      const lines = fresh.has(file) ? undefined : onBranch.get(relative(top, join(projectDir, file)))
+      if (earlier[file] === undefined) return [file, lines]
+      const dir = mkdtempSync(join(tmpdir(), 'skrymer-ai-swept-'))
+      try {
+        writeFileSync(join(dir, 'before'), earlier[file])
+        const { stdout, status } = spawnSync('git', ['diff', '--no-index', '-U0', '--no-color', '--no-ext-diff', join(dir, 'before'), join(projectDir, file)], { encoding: 'utf8', maxBuffer: 64 * 1024 * 1024 })
+        // Its one file is known, so its header, which git quotes for some paths, isn't read. A diff with no hunk, as of a binary file, narrows nothing.
+        const at = stdout?.search(/^@@ /m) ?? -1
+        if (status !== 0 && at < 0) return [file, lines]
+        const since = at < 0 ? new Set() : hunks(`+++ b/file\n${stdout.slice(at)}`).get('file')
+        return [file, lines ? new Set([...lines].filter((line) => since.has(line))) : since]
+      } finally {
+        rmSync(dir, { recursive: true, force: true })
+      }
+    })
+  )
+}
+
+/** The lines each file of a `-U0` [diff] adds or changes, and those on both sides of a deletion, as sets by path. */
+function hunks(diff) {
+  const lines = new Map()
+  let current
+  let body = 0
+  for (const line of diff.split('\n')) {
+    if (body > 0 && /^[-+]/.test(line)) {
+      body--
+      continue
+    }
+    const file = /^(?:\+\+\+ b\/|rename to )(.*?)\t?$/.exec(line)?.[1]
+    if (file !== undefined) lines.set(file, (current = new Set()))
+    const [, old = '1', start, length = '1'] = /^@@ -\d+(?:,(\d+))? \+(\d+)(?:,(\d+))? @@/.exec(line) ?? []
+    if (start === undefined) continue
+    const [from, size] = [Number(start), Number(length)]
+    body = Number(old) + size
+    for (let at = from; at < from + (size || 2); at++) current?.add(at)
+  }
+  return lines
 }
 
 /**

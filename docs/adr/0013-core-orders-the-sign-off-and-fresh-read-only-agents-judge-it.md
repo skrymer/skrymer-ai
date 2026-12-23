@@ -1,6 +1,6 @@
 # Core orders the sign-off's gates, a project selects them, and every judgement runs in a fresh read-only agent
 
-[ADR 0060](0060-the-sign-off-judges-once-in-one-batch-sizes-itself-to-the-change-and-stops-after-two-rounds.md) changes the order and the fixed core below, as its issues ship.
+[ADR 0060](0060-the-sign-off-judges-once-in-one-batch-sizes-itself-to-the-change-and-stops-after-two-rounds.md) changes the order and the fixed core below, as its issues ship: since #516, mutation runs last, once, after the batch's fixes.
 
 `core:feature-sign-off` runs the checks a functionally complete change passes before it is pushed. Each project needs a different set: a backend with no screen has nothing to walk through, and a project may not want a mutation sweep yet. But the gates' order is not a preference. Simplification comes before the mutation sweep so the sweep mutates the code that ships, the sweep comes before review so its new tests get reviewed, and verify runs last so nothing changes under it. A project that reordered them would break the reason each sits where it does.
 

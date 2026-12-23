@@ -273,6 +273,11 @@ export default {
     },
     { files: ['**/*.{json,css,md,yml,yaml}'], run: [prettier] },
   ],
+  // What sends a small change through the full sign-off (core's change-size.mjs), besides core's own list.
+  risky: {
+    files: (read, { files }) => [`${clientOutput(read, files)}/**`],
+    lines: /dangerouslySetInnerHTML|\binnerHTML\b|document\.cookie|\b(?:local|session)Storage\b|\bcredentials:/,
+  },
   mutation: {
     engine: 'stryker',
     source: SOURCE,

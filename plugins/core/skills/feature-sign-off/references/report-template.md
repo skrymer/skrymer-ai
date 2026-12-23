@@ -10,7 +10,6 @@ select says so. Figures are the saved output's own counts.
 preflight      ⚠️ ready; warned: issue #12 has no filled-in States line, so its error states were never settled
 check          ✅ kotlin-spring (api), react (web) built and tested before any agent
 simplify       ✅ 1 cleanup applied (one formatter for both totals)
-mutation       ⚠️ react (web): 29 mutants, 27 detected → 1 real gap (test added), 1 equivalent
 weakening      ⚠️ 2 tests: cart.test.ts:41 skipped → restored · CartTest.kt:88 deleted → justified (AC-12.3 drops the field it pinned)
 code-review    ⚠️ 2 findings → both fixed; 1 dismissed (ADR 0004, quoted in the pack)
 design-review  ⚠️ 2 findings → 1 refactored (reused the existing formatter, principle 1); 1 dismissed (ADR 0006 permits the adapter)
@@ -18,13 +17,14 @@ design-review  ⚠️ 2 findings → 1 refactored (reused the existing formatter
   acceptance   ⚠️ 6 criteria: 4 MET (3 by a recorded red, AC-3 by probe → verify) · 1 PARTIAL → fixed · 1 MISSING (AC-5's test green under its mutation) → test fixed
   arbiter      not spawned (no split)
 check-adrs     ⚠️ 1 FAIL → code fixed to the ADR (D-1); drift fixed in README.md
-resolutions    ⚠️ 9 rows: 8 upheld, 1 dismissal rejected ("pre-existing": the diff moved the line) → fixed
-               pack faithful to 5 transcripts; briefs clean
 verify         ✅ desktop + phone: qty 0 ✅ · qty 999 ✅ · AC-3 probe "Ünïcode name" ✅
   break-it     ⚠️ 4 charters: 3 pass · EX-12.2 fail (double-click on Place order: 2 orders) → fixed red-first
                EX-12.4 fail (cart edited in two tabs: last save wins silently) → decided: warned before saving, now AC-7 (D-2)
-  verdict      ⚠️ 1 UNCOVERED (empty cart) → driven ✅
-resolutions′   not re-run (verify changed no code)
+  verdict      ⚠️ 1 UNCOVERED (empty cart) → driven ✅ · after the fixes: AC-2 walked again, AC-1 and AC-4 carried
+mutation       ⚠️ react (web): 29 mutants, 27 detected → 1 real gap (test added), 1 equivalent
+round 2        code-reviewer-2: no findings · acceptance-ledger-2: AC-5 MET
+resolutions    ⚠️ round 1: 9 rows, 8 upheld, 1 dismissal rejected ("pre-existing": the diff moved the line) → fixed, upheld alone
+               ✅ round 2: 2 rows upheld · pack faithful to 7 transcripts; briefs clean
 
 decisions      2 wait for your review: <link to the decisions issue>
 check green again. Committed and pushed to <branch>.
@@ -45,9 +45,17 @@ The weakening line counts the tests the check listed, across its runs, each with
 how its row was resolved, or reads `weakening  ✅ no existing test weakened`. It runs in every
 sign-off, so it is never `not selected`.
 
+`retro` and the conformance auditor run once per skrymer-ai release or when the user asks. When the plan
+says they aren't due, their lines read `retro  not due (audited at 0.10.0)` and
+`conformance  ✅ no deviations; auditor not due`, never as passed.
+
 The conformance line counts the deviations the script and the auditor found, each with its tag and
 where it went, or reads `conformance  ✅ no deviations`. Its auditor's cost is in the retro's cost
 line, since the auditor runs before the instance summary is taken.
+
+A change the plan sized as small says so in the title line, `## Feature sign-off: <change> (small)`, and each
+step left out reads `mutation  not run, the change is small`. One that grew names it: `size  small → full
+(it changes 112 source lines, over 100)`.
 
 Each upstream lesson gets a line under the retro: filed with its link, handed over to file by
 hand, or dropped by the user. A gate not selected reads `<gate>  not selected`. A SKIPPED ledger reads

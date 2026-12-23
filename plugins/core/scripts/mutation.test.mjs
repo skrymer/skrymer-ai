@@ -128,10 +128,10 @@ test('a repo without origin stops the plan, saying the base is unresolved', () =
   assert.match(out, /STOP: .*no baseline to compare with/)
 })
 
-test('a sweep writes one survivors line per undetected mutant, stamped with HEAD and git status in its log', () => {
-  // Given a branch changing Order.kt, and an engine whose report has two undetected mutants and one killed
+test('a sweep writes the undetected mutants of the changed lines, stamped with HEAD and git status in its log', () => {
+  // Given a branch changing lines 3 to 5 of Order.kt, and an engine whose report has two undetected mutants and one killed
   const dir = gitProject({
-    'api/src/main/kotlin/acme/shop/Order.kt': 'package acme.shop\n\nclass Order(val id: Int)\n',
+    'api/src/main/kotlin/acme/shop/Order.kt': 'package acme.shop\n\nclass Order(\n  val id: Int\n)\n',
     'api/engine-report': pitestReport(['false', 'SURVIVED', 3], ['true', 'KILLED', 3], ['false', 'NO_COVERAGE', 5]),
   })
 
@@ -152,6 +152,92 @@ test('a sweep writes one survivors line per undetected mutant, stamped with HEAD
   assert.match(log, / M api\/src\/main\/kotlin\/acme\/shop\/Order\.kt/)
   assert.match(log, /engine ran/)
   assert.match(out, /3 mutants, 1 detected, 2 undetected/)
+})
+
+test('a line of the change hands over one mutant, the same for the same report, and an untouched line none', () => {
+  // Given a file whose second line the branch changed and whose fourth it left, each with undetected mutants, and a report that lists them in another order
+  const mutant = (line, mutatorName, replacement) => ({ mutatorName, replacement, status: 'Survived', location: { start: { line } } })
+  const mutants = [mutant(2, 'StringLiteral', '""'), mutant(2, 'EqualityOperator', '<='), mutant(2, 'ConditionalExpression', 'true'), mutant(4, 'BooleanLiteral', 'false')]
+  const report = (list) => JSON.stringify({ files: { 'src/utils/cart.ts': { mutants: list } } })
+  const base = { ...BASE, 'web/src/utils/cart.ts': 'const a = 1\nconst b = 1\nconst c = 1\nconst d = 1\n' }
+  const survivors = [mutants, mutants.toReversed()].map((list) => {
+    const dir = gitProject({ 'web/src/utils/cart.ts': 'const a = 1\nconst b = 2\nconst c = 1\nconst d = 1\n', 'web/engine-report': report(list) }, base)
+
+    // When each is swept
+    const { status, out } = sweep(dir, 'run', 'react', 'web')
+
+    // Then the output counts what was held back
+    assert.equal(status, 0, out)
+    assert.match(out, /4 mutants, 0 detected, 4 undetected\n {2}to judge: 1, one per changed line; held back: 1 on lines the branch didn't change, 2 on a line that already has one/)
+    return readFileSync(outFile(dir, 'react-web.survivors.tsv'), 'utf8')
+  })
+
+  // And both hand over the same one, which changes logic rather than a literal
+  assert.deepEqual(survivors, Array(2).fill('web/src/utils/cart.ts:2\tConditionalExpression → true\tSurvived\n'))
+})
+
+test('the lines beside a deletion count as changed, a moved line doesn’t, and a new or oddly named file counts whole', () => {
+  // Given a guard deleted from between two lines, a file moved with one line changed, one only moved, a new file, and one git quotes the name of
+  const four = 'const a = 1\nconst b = 1\nconst c = 1\nconst d = 1\nconst e = 1\nconst f = 1\n'
+  const base = { ...BASE, 'web/src/utils/cart.ts': four, 'web/src/utils/old.ts': four.replaceAll('const', 'let'), 'web/src/utils/still.ts': four.replaceAll('const', 'var'), 'web/src/utils/q"x.ts': 'const a = 1\n' }
+  const files = { 'cart.ts': four.replace('const c = 1\n', ''), 'old.ts': null, 'moved.ts': four.replaceAll('const', 'let').replace('let e = 1', 'let e = 2'), 'still.ts': null, 'rested.ts': four.replaceAll('const', 'var'), 'new.ts': '++ b/x\nconst z = 1\n', 'q"x.ts': 'const a = 2\n' }
+  const mutants = [1, 2, 3, 4, 5, 6].map((line) => ({ mutatorName: 'BooleanLiteral', replacement: 'x', status: 'Survived', location: { start: { line } } }))
+  const report = JSON.stringify({ files: Object.fromEntries(['cart.ts', 'moved.ts', 'rested.ts', 'new.ts', 'q"x.ts'].map((name) => [`src/utils/${name}`, { mutants: mutants.slice(0, name === 'new.ts' ? 2 : name === 'q"x.ts' ? 1 : 5) }])) })
+  const dir = gitProject({ ...Object.fromEntries(Object.entries(files).map(([name, text]) => [`web/src/utils/${name}`, text])), 'web/engine-report': report }, base)
+  git(dir, 'add', '-A', 'web/src')
+
+  // When the branch is swept
+  const { status, out } = sweep(dir, 'run', 'react', 'web')
+
+  // Then the survivors are those lines
+  assert.equal(status, 0, out)
+  const lines = readFileSync(outFile(dir, 'react-web.survivors.tsv'), 'utf8').trim().split('\n').map((line) => /utils\/(.*?)\t/.exec(line)[1])
+  assert.deepEqual(lines.sort(), ['cart.ts:2', 'cart.ts:3', 'moved.ts:5', 'new.ts:1', 'new.ts:2', 'q"x.ts:1'])
+})
+
+test('a re-sweep reads the changed lines of a file whose name git quotes', () => {
+  // Given a swept file with a quote and an accent in its name, and a fix to its second line
+  const undetected = [1, 2].map((line) => ({ mutatorName: 'BooleanLiteral', replacement: 'x', status: 'Survived', location: { start: { line } } }))
+  const dir = swept({ 'web/src/utils/sø"x.ts': 'const a = 1\nconst b = 1\n', 'web/engine-report': JSON.stringify({ files: { 'src/utils/sø"x.ts': { mutants: undetected } } }) })
+  write(dir, 'web/src/utils/sø"x.ts', 'const a = 1\nconst b = 3\n')
+
+  // When it is swept again
+  const { status, out } = sweep(dir, 'run', 'react', 'web', '--re-sweep')
+
+  // Then the fixed line is handed over
+  assert.equal(status, 0, out)
+  assert.equal(readFileSync(outFile(dir, 'react-web-2.survivors.tsv'), 'utf8'), 'web/src/utils/sø"x.ts:2\tBooleanLiteral → x\tSurvived\n')
+})
+
+test('a mutant of a condition over several lines counts when any of them changed, and one of a whole function only where nothing else covers the line', () => {
+  // Given a branch that changes the last line of a condition inside a function
+  const text = (limit) => `export const open = (a, b) => {\n  return (\n    a &&\n    b > ${limit}\n  )\n}\n`
+  const spans = [['LogicalOperator', 3, 4], ['BlockStatement', 1, 6], ['ConditionalExpression', 2, 3]]
+  const mutants = spans.map(([mutatorName, line, end]) => ({ mutatorName, replacement: 'x', status: 'Survived', location: { start: { line }, end: { line: end } } }))
+  const dir = gitProject({ 'web/src/utils/cart.ts': text(1), 'web/engine-report': JSON.stringify({ files: { 'src/utils/cart.ts': { mutants } } }) }, { ...BASE, 'web/src/utils/cart.ts': text(0) })
+
+  // When it is swept
+  const { status, out } = sweep(dir, 'run', 'react', 'web')
+
+  // Then the condition's mutant is handed over alone
+  assert.equal(status, 0, out)
+  assert.equal(readFileSync(outFile(dir, 'react-web.survivors.tsv'), 'utf8'), 'web/src/utils/cart.ts:3\tLogicalOperator → x\tSurvived\n')
+})
+
+test('a re-sweep hands over only the lines changed since the last sweep', () => {
+  // Given a file swept with two changed lines, and a fix to the second of them
+  const undetected = [1, 2].map((line) => ({ mutatorName: 'BooleanLiteral', replacement: 'x', status: 'Survived', location: { start: { line } } }))
+  const dir = swept({ 'web/src/utils/cart.ts': 'const a = 1\nconst b = 1\n', 'web/engine-report': JSON.stringify({ files: { 'src/utils/cart.ts': { mutants: undetected } } }) })
+  assert.equal(readFileSync(outFile(dir, 'react-web.survivors.tsv'), 'utf8').split('\n').filter(Boolean).length, 2)
+  write(dir, 'web/src/utils/cart.ts', 'const a = 1\nconst b = 3\n')
+
+  // When it is swept again for the fix
+  const { status, out } = sweep(dir, 'run', 'react', 'web', '--re-sweep')
+
+  // Then only the fixed line is handed over
+  assert.equal(status, 0, out)
+  assert.equal(readFileSync(outFile(dir, 'react-web-2.survivors.tsv'), 'utf8'), 'web/src/utils/cart.ts:2\tBooleanLiteral → x\tSurvived\n')
+  assert.match(out, /held back: 1 on lines not changed since the last sweep, 0 on a line that already has one/)
 })
 
 test('a sweep on an issue’s branch logs its stack, kind and the engine’s exit', () => {
@@ -543,4 +629,57 @@ test('a sweep that fails on another branch takes the first branch’s record wit
 
   // Then its sweep is due in full, as its results are gone
   assert.match(out, /react \(web\): no sweep of this stack finished on this branch/)
+})
+
+test('a mutant of a whole body or literal is judged for a changed line no other mutant covers, the shortest one', () => {
+  // Given a line added inside a function in a template string, with two wide mutants over it, and one changed line that has its own
+  const text = (body) => `export const page = () => {\n  const a = 1\n  return \`\n    ${body}\n  \`\n}\n`
+  const mutant = (mutatorName, line, end = line) => ({ mutatorName, replacement: 'x', status: 'Survived', location: { start: { line }, end: { line: end } } })
+  const mutants = [mutant('BlockStatement', 1, 6), mutant('StringLiteral', 3, 5), mutant('NumericLiteral', 2)]
+  const dir = gitProject({ 'web/src/utils/page.ts': text('new').replace('a = 1', 'a = 2'), 'web/engine-report': JSON.stringify({ files: { 'src/utils/page.ts': { mutants } } }) }, { ...BASE, 'web/src/utils/page.ts': text('old') })
+
+  // When it is swept
+  const { status, out } = sweep(dir, 'run', 'react', 'web')
+
+  // Then the string stands for its line, and the function, whose lines are covered, for none
+  assert.equal(status, 0, out)
+  assert.equal(readFileSync(outFile(dir, 'react-web.survivors.tsv'), 'utf8'), 'web/src/utils/page.ts:2\tNumericLiteral → x\tSurvived\nweb/src/utils/page.ts:3\tStringLiteral → x\tSurvived\n')
+  assert.match(out, /held back: 0 on lines the branch didn't change, 1 on a line that already has one/)
+})
+
+test('of two mutants on a line the one that changes logic is judged, though a literal’s comes first by name', () => {
+  // Given a line with an emptied array and a flipped condition
+  const mutants = ['ArrayDeclaration', 'ConditionalExpression'].map((mutatorName) => ({ mutatorName, replacement: 'x', status: 'Survived', location: { start: { line: 1 } } }))
+  const dir = gitProject({ 'web/src/utils/cart.ts': 'x\n', 'web/engine-report': JSON.stringify({ files: { 'src/utils/cart.ts': { mutants } } }) }, BASE)
+
+  // When it is swept
+  sweep(dir, 'run', 'react', 'web')
+
+  // Then the condition is
+  assert.match(readFileSync(outFile(dir, 'react-web.survivors.tsv'), 'utf8'), /^web\/src\/utils\/cart\.ts:1\tConditionalExpression/)
+})
+
+test('a changed line that only a longer mutant of another line covers has that one judged too', () => {
+  // Given a chain over five lines whose first and fourth changed, with a survivor of the whole and one of its first line
+  const text = (first, fourth) => `const a = ${first}\n  .x()\n  .y()\n  .${fourth}()\n  .z()\n`
+  const mutant = (mutatorName, end) => ({ mutatorName, replacement: 'x', status: 'Survived', location: { start: { line: 1 }, end: { line: end } } })
+  const mutants = [mutant('MethodExpression', 5), mutant('ArithmeticOperator', 1)]
+  const dir = gitProject({ 'web/src/utils/cart.ts': text('b', 'q'), 'web/engine-report': JSON.stringify({ files: { 'src/utils/cart.ts': { mutants } } }) }, { ...BASE, 'web/src/utils/cart.ts': text('a', 'p') })
+
+  // When it is swept
+  const { out } = sweep(dir, 'run', 'react', 'web')
+
+  // Then both are handed over
+  assert.match(out, /to judge: 2, /)
+})
+
+test('many survivors over one changed line, each starting on a line of its own, are handed over as one', () => {
+  // Given a chain whose last line changed, with a survivor from each line before it to the end
+  const text = (last) => `const a = b\n  .x()\n  .y()\n  .z()\n  .${last}()\n`
+  const mutants = [1, 2, 3, 4].map((line) => ({ mutatorName: 'MethodExpression', replacement: 'x', status: 'Survived', location: { start: { line }, end: { line: 5 } } }))
+  const dir = gitProject({ 'web/src/utils/cart.ts': text('q'), 'web/engine-report': JSON.stringify({ files: { 'src/utils/cart.ts': { mutants } } }) }, { ...BASE, 'web/src/utils/cart.ts': text('p') })
+
+  // When it is swept
+  // Then one is to judge
+  assert.match(sweep(dir, 'run', 'react', 'web').out, /to judge: 1, /)
 })

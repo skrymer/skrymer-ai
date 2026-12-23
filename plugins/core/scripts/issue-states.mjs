@@ -32,11 +32,18 @@ const isUnconfirmed = (states) => UNCONFIRMED.some((marker) => marker.test(state
 /** [lines] with those of each fenced code block emptied. A fence nobody closed hides nothing, since a comment's would hide every one after it. */
 function withoutCode(lines) {
   const kept = [...lines]
+  const open = new Map()
   for (let at = 0; at < lines.length; at++) {
     const fence = /^[ \t]{0,3}(`{3,}(?![^`]*`)|~{3,})/.exec(lines[at])?.[1]
     if (!fence) continue
-    const close = lines.findIndex((line, i) => i > at && line.trim().startsWith(fence) && !line.trim().replaceAll(fence[0], ''))
-    if (close < 0) continue
+    // Once one fence of a kind has no close below it, none of that length or longer has.
+    if (fence.length >= (open.get(fence[0]) ?? Infinity)) continue
+    let close = at + 1
+    while (close < lines.length && !(lines[close].trim().startsWith(fence) && !lines[close].trim().replaceAll(fence[0], ''))) close++
+    if (close === lines.length) {
+      open.set(fence[0], fence.length)
+      continue
+    }
     kept.fill('', at, close + 1)
     at = close
   }

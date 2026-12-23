@@ -6,8 +6,10 @@
  *
  *   node verify-result.mjs head <issue>
  *       stamps the code the walk-through runs on: HEAD's commit and a hash of the uncommitted
- *       diff, untracked files included. Stamped again on changed code, it drops the rows walked
- *       on the old code, since a result stands for the code that ships. It notes whose walk it is:
+ *       diff, untracked files included. Stamped again on changed code, it keeps the rows walked at
+ *       a commit, which `check` then calls stale until each is walked again or carried, since a
+ *       result stands for the code that ships; rows walked on uncommitted code are dropped, since
+ *       nothing can show what changed after them. It notes whose walk it is:
  *       the pack named by SKRYMER_AI_VERIFY_PACK, which each pack's verify entrypoint sets, else
  *       every pack with a verify stack. Those walks' packs give the issue its targets: a desktop
  *       walk records at the window, a browser walk at the web-e2e stacks' targets, and an issue
@@ -25,10 +27,19 @@
  *       prints its key, `EX-<issue>.<n>`. A charter's row is recorded like an AC's, at the target
  *       it was driven at, with a screenshot as an AC's is, never not-visible, and always with a
  *       note naming what was tried.
- *   node verify-result.mjs check <issue> [--explore]
- *       reads the issue's ACs through gh and fails unless every one has a row at every target
- *       of the walks that stamped head, or a not-visible row, all on the code head stamped. With --explore it
- *       also fails unless at least one charter was registered and each has a row.
+ *   node verify-result.mjs carry <AC|EX> --note "<why no change since reaches it>"
+ *       keeps a stale pass, or a not-visible AC, for the code as it is now, with the reason and the
+ *       commit it was walked at in its note, for the verdict auditor to judge. Anything but a pass is
+ *       walked again.
+ *   node verify-result.mjs charters <issue>
+ *       lists the charters for the tester that drives them, and fails while one has no row. It gives no
+ *       result, of a charter or an AC, as the tester judges without them.
+ *   node verify-result.mjs check <issue> [--explore] [--issue <file>]
+ *       reads the issue's ACs through gh, or from the local tracker's issue file, and fails unless every one has a row at every target
+ *       of the walks that stamped head, or a not-visible row, all on the code head stamped, docs aside. It
+ *       names each stale row with the files changed since. With --explore it
+ *       also fails unless at least one charter was registered and each has a row. It drops the results of an AC
+ *       whose text changed since the last check or that is gone, as they are of another criterion.
  *
  * The rows, screenshots and head sit in the repo's git dir under `skrymer-ai/verify/<issue>/`.
  */
@@ -40,18 +51,58 @@ import { tmpdir } from 'node:os'
 import { dirname, extname, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { parseArgs } from 'node:util'
+import { byIssue, criteriaIn, forged } from './issue-text.mjs'
+import { codeNow, saveCarry, treeOf } from './sign-off-state.mjs'
 import { git, runAsScript, Stop, verifyConfig, verifyDir, withLock, writeFileAtomic } from './verify-common.mjs'
 
 const SCRIPT = fileURLToPath(import.meta.url)
 const STATUSES = ['pass', 'fail', 'blocked', 'not-visible']
 const RESULTS = 'results.tsv'
 const CHARTERS = 'charters.tsv'
+const CRITERIA = 'criteria.json'
 const CHARTER_FORM = /^explore\s+\S.*\swith\s+\S.*\sto discover\s+\S.*$/i
 const HEAD = 'head'
 const WALKS = 'walks'
+const KEY = /^(AC|EX)-(\d+)\.[1-9]\d*$/
+const SHOWN_FILES = 5
+
+/** The roots of [config]'s stacks, which say what is code and what a doc. */
+const rootsOf = (config) => (config.stacks.length ? config.stacks.map(({ root }) => root) : [''])
+
+/** The commit a head [stamp] names when nothing was uncommitted, or null. */
+const cleanCommit = (stamp) => /^commit (\S+)\ndiff clean\n$/.exec(stamp)?.[1] ?? null
+
+/**
+ * Whether a row stands for the code in the working tree now: it was walked at a commit holding the
+ * same code, docs aside, by the project's stack [roots], or on this very uncommitted state.
+ */
+function freshness(projectDir, roots) {
+  let now
+  let stamp
+  const known = new Map()
+  const holdsNow = (at) => {
+    try {
+      return now.includes(treeOf(projectDir, at, roots))
+    } catch {
+      // A commit pruned since, as after an amend, shows nothing.
+      return false
+    }
+  }
+  return ({ at }) => {
+    stamp ??= stampOf(projectDir)
+    if (at === idOf(stamp)) return true
+    if (!/^[0-9a-f]{40,64}$/.test(at)) return false
+    now ??= codeNow(projectDir, roots).trees
+    if (!known.has(at)) known.set(at, holdsNow(at))
+    return known.get(at)
+  }
+}
+
+/** What a row records of the code it was walked on: the commit, or the whole state's hash when something was uncommitted. */
+const idOf = (stamp) => cleanCommit(stamp) ?? `dirty:${createHash('sha256').update(stamp).digest('hex')}`
 
 async function main(argv, projectDir) {
-  const { positionals, values } = parseArgs({ args: argv, allowPositionals: true, options: { screenshot: { type: 'string' }, note: { type: 'string' }, explore: { type: 'boolean' } } })
+  const { positionals, values } = parseArgs({ args: argv, allowPositionals: true, options: { screenshot: { type: 'string' }, note: { type: 'string' }, explore: { type: 'boolean' }, issue: { type: 'string' } } })
   const [command, ...args] = positionals
   const pack = process.env.SKRYMER_AI_VERIFY_PACK?.trim() || undefined
   const config = await verifyConfig(projectDir, pack)
@@ -62,8 +113,10 @@ async function main(argv, projectDir) {
   if (command === 'head' && args.length === 1) return locked(projectDir, issueOf(args[0]), () => head(projectDir, args[0], pack ? [pack] : walkingPacks(config)))
   if (command === 'charter' && args.length === 2) return locked(projectDir, issueOf(args[0]), () => charter(projectDir, args[0], args[1]))
   if (command === 'record' && args.length === 3) return locked(projectDir, /^(?:AC|EX)-(\d+)\./.exec(args[0])?.[1], () => record(projectDir, own, args, values))
-  if (command === 'check' && args.length === 1) return check(projectDir, targets(issueOf(args[0])), issueOf(args[0]), config.tracker, values)
-  throw new Stop('usage: verify-result.mjs head <issue> | charter <issue> <charter> | record <AC|EX> <target> <status> [--screenshot <file>] [--note <text>] | check <issue> [--explore]')
+  if (command === 'carry' && args.length === 1) return locked(projectDir, KEY.exec(args[0])?.[2], () => carry(projectDir, args[0], values, freshness(projectDir, rootsOf(config))))
+  if (command === 'charters' && args.length === 1) return listCharters(projectDir, issueOf(args[0]), freshness(projectDir, rootsOf(config)))
+  if (command === 'check' && args.length === 1) return locked(projectDir, issueOf(args[0]), () => check(projectDir, targets(args[0]), args[0], config.tracker, values, freshness(projectDir, rootsOf(config))))
+  throw new Stop('usage: verify-result.mjs head <issue> | charter <issue> <charter> | record <AC|EX> <target> <status> [--screenshot <file>] [--note <text>] | carry <AC|EX> --note <why> | charters <issue> | check <issue> [--explore] [--issue <file>]')
 }
 
 /**
@@ -99,9 +152,13 @@ function head(projectDir, issue, packs) {
   const previous = existsSync(join(dir, HEAD)) && readFileSync(join(dir, HEAD), 'utf8')
   const lines = []
   if (previous && previous !== stamp) {
-    const dropped = rowsOf(dir).length
-    for (const file of readdirSync(dir)) rmSync(join(dir, file), { force: true })
-    if (dropped) lines.push(`dropped ${count(dropped, 'row')} walked on the old code`)
+    const rows = rowsOf(dir)
+    const kept = rows.filter(({ at }) => !at.startsWith('dirty:'))
+    const files = new Set(kept.map(({ screenshot }) => screenshot))
+    for (const file of readdirSync(dir)) if (!files.has(file) && !(kept.length && [CHARTERS, WALKS, CRITERIA].includes(file))) rmSync(join(dir, file), { force: true })
+    if (kept.length) writeRows(dir, kept)
+    if (rows.length > kept.length) lines.push(`dropped ${count(rows.length - kept.length, 'row')} walked on uncommitted code`)
+    if (kept.length) lines.push(`kept ${count(kept.length, 'row')} walked at an earlier commit: check names each that is stale`)
   }
   mkdirSync(dir, { recursive: true })
   writeFileAtomic(join(dir, HEAD), stamp)
@@ -133,24 +190,25 @@ function stampOf(projectDir) {
 }
 
 /**
- * The [issue]'s charters, `{ key, text, rows }` with the results of each, and whether they stand for the
- * code as it is now: head is stamped on it, or on a clean commit whose code, by [codeOf], is still
- * what the working tree holds, as after a commit of docs alone.
+ * The [issue]'s charters, `{ key, text, rows, current }`: the results of each, and whether they all
+ * stand for the code as it is now, by the project's stack [roots], as after a commit of docs alone.
  */
-export function exploredCharters(projectDir, issue, codeOf) {
+export function exploredCharters(projectDir, issue, roots) {
   const dir = verifyDir(projectDir, issue)
-  if (!existsSync(join(dir, HEAD))) return { charters: [], current: false }
-  const stamp = readFileSync(join(dir, HEAD), 'utf8')
-  const clean = /^commit (\S+)\ndiff clean\n$/.exec(stamp)
+  if (!existsSync(join(dir, HEAD))) return []
+  const fresh = freshness(projectDir, roots)
   const rows = rowsOf(dir)
-  return { charters: chartersOf(dir).map((each) => ({ ...each, rows: rows.filter(({ ac }) => ac === each.key) })), current: stamp === stampOf(projectDir) || (clean !== null && codeOf(clean[1])) }
+  return chartersOf(dir).map((each) => {
+    const mine = rows.filter(({ ac }) => ac === each.key)
+    return { ...each, rows: mine, current: mine.every(fresh) }
+  })
 }
 
 /** Stops unless head is stamped for [issue] on the code as it stands. */
 function requireHead(projectDir, dir, issue) {
   if (!existsSync(join(dir, HEAD))) throw new Stop(`no head for issue ${issue}. Stamp the code the walk-through runs on first: node ${SCRIPT} head ${issue}`)
   if (readFileSync(join(dir, HEAD), 'utf8') !== stampOf(projectDir)) {
-    throw new Stop(`the code changed since head was stamped for issue ${issue}, so a result would stand for other code. Stamp it again (dropping the rows walked on the old code): node ${SCRIPT} head ${issue}`)
+    throw new Stop(`the code changed since head was stamped for issue ${issue}, so a result would stand for other code. Stamp it again: node ${SCRIPT} head ${issue}`)
   }
 }
 
@@ -164,7 +222,7 @@ function charter(projectDir, issue, text) {
 }
 
 function record(projectDir, targets, [ac, target, status], { screenshot, note = '' }) {
-  const [, kind, issue] = /^(AC|EX)-(\d+)\.[1-9]\d*$/.exec(ac) ?? []
+  const [, kind, issue] = KEY.exec(ac) ?? []
   if (!issue) throw new Stop(`"${ac}" is not an AC key such as AC-8.1, or a charter key such as EX-8.1.`)
   const dir = verifyDir(projectDir, issue)
   requireHead(projectDir, dir, issue)
@@ -189,10 +247,11 @@ function record(projectDir, targets, [ac, target, status], { screenshot, note = 
 
   const shot = screenshot === undefined ? '-' : `${ac}-${target}${extname(screenshot)}`
   if (shot !== '-' && resolve(projectDir, screenshot) !== join(dir, shot)) copyFileSync(resolve(projectDir, screenshot), join(dir, shot))
+  const at = idOf(readFileSync(join(dir, HEAD), 'utf8'))
   // A not-visible AC is so at each of this walk's targets, and replaces its rows there; a walked
   // row replaces the AC's row at its target, and its not-visible rows at this walk's others. Another
   // walk's rows, at its own targets, stay.
-  const added = status === 'not-visible' ? targets.map((at) => ({ ac, target: at, status, screenshot: '-', note: note.trim() })) : [{ ac, target, status, screenshot: shot, note: note.trim() }]
+  const added = status === 'not-visible' ? targets.map((each) => ({ ac, target: each, status, screenshot: '-', note: note.trim(), at })) : [{ ac, target, status, screenshot: shot, note: note.trim(), at }]
   const replaced = (row) => row.ac === ac && (row.target === target || (targets.includes(row.target) && (row.status === 'not-visible' || status === 'not-visible')))
   const all = rowsOf(dir)
   const kept = all.filter((row) => !replaced(row))
@@ -200,27 +259,69 @@ function record(projectDir, targets, [ac, target, status], { screenshot, note = 
     if (row.screenshot !== '-' && row.screenshot !== shot) rmSync(join(dir, row.screenshot), { force: true })
   }
   const rows = [...kept, ...added]
-  writeFileAtomic(join(dir, RESULTS), rows.map((row) => `${[row.ac, row.target, row.status, row.screenshot, row.note].join('\t')}\n`).join(''))
+  writeRows(dir, rows)
+  const last = lastCriteria(dir)
+  if (last.texts.length) writeFileAtomic(join(dir, CRITERIA), JSON.stringify({ ...last, renewed: [...last.renewed, ...added.map((row) => `${row.ac} ${row.target}`)] }))
   process.stdout.write(`recorded ${ac} ${target} ${status}\n`)
 }
 
-function check(projectDir, targets, issue, tracker, { explore }) {
-  if (tracker.kind !== 'github') throw new Stop(`check reads an issue's ACs through gh, and this project's tracker is ${tracker.kind}.`)
-  const acs = acsOf(issue, projectDir)
+const writeRows = (dir, rows) => writeFileAtomic(join(dir, RESULTS), rows.map((row) => `${[row.ac, row.target, row.status, row.screenshot, row.note, row.at].join('\t')}\n`).join(''))
+
+/** Marks [ac]'s stale rows as standing for the code now, [note] saying why, unless one of them has to be walked again. */
+function carry(projectDir, ac, { note = '' }, fresh) {
+  const issue = KEY.exec(ac)?.[2]
+  if (!issue) throw new Stop(`"${ac}" is not an AC key such as AC-8.1, or a charter key such as EX-8.1.`)
   const dir = verifyDir(projectDir, issue)
   requireHead(projectDir, dir, issue)
+  if (!note.trim() || /[\t\r\n]/.test(note)) throw new Stop('carry needs a --note, one line without tabs, saying why no change since the walk reaches it.')
+  const rows = rowsOf(dir)
+  const stale = rows.filter((row) => row.ac === ac && !fresh(row))
+  if (!stale.length) throw new Stop(`${ac} has no stale row to carry.`)
+  const failed = stale.find(({ status }) => !['pass', 'not-visible'].includes(status))
+  if (failed) throw new Stop(`${ac} is recorded as ${failed.status} at ${failed.target}. Only a pass is carried: walk it again.`)
+  const at = idOf(readFileSync(join(dir, HEAD), 'utf8'))
+  writeRows(dir, rows.map((row) => (stale.includes(row) ? { ...row, at, note: carriedNote(row, note.trim()) } : row)))
+  saveCarry(projectDir, ac)
+  process.stdout.write(`carried ${ac} at ${stale.map(({ target }) => target).join(', ')}\n`)
+}
+
+/** The note of [row] carried for [why]: it names the commit it was walked at, however often it was carried since. */
+const carriedNote = ({ note, at }, why) => (CARRIED.test(note) ? note.replace(/\]$/, `; then ${why}]`) : `${note} [carried from ${at.slice(0, 7)}: ${why}]`.trim())
+const CARRIED = / ?\[carried from [0-9a-f]{7}: .*\]$/
+
+/** How a stale [row] reads: the commit it was walked at, and the files changed since. */
+function staleness(projectDir, { status, at }) {
+  let files
+  try {
+    files = git(projectDir, ['diff', '--name-only', at]).split('\n').filter(Boolean)
+  } catch {
+    return `STALE (${status} at ${at.slice(0, 7)}, a commit that is gone, so walk it again)`
+  }
+  const shown = files.slice(0, SHOWN_FILES).join(' ')
+  return `STALE (${status} at ${at.slice(0, 7)}; ${count(files.length, 'file')} changed since: ${shown}${files.length > SHOWN_FILES ? ' …' : ''})`
+}
+
+function check(projectDir, targets, issue, tracker, { explore, issue: file }, fresh) {
+  if (tracker.kind !== 'github' && file === undefined) throw new Stop(`check reads an issue's ACs through gh, and this project's tracker is ${tracker.kind}. Name the issue's file: --issue <file>.`)
+  const acs = acsOf(issue, projectDir, file)
+  const dir = verifyDir(projectDir, issue)
+  requireHead(projectDir, dir, issue)
+  const lines = dropOutdated(dir, issue, acs, targets, fresh)
   const all = rowsOf(dir)
   const rows = all.filter((row) => row.ac.startsWith('AC-'))
-  const lines = []
   let missing = 0
+  let stale = 0
+  const isStale = (row) => row && !fresh(row)
   acs.forEach((_, i) => {
     const key = `AC-${issue}.${i + 1}`
     const mine = rows.filter((row) => row.ac === key)
     const at = targets.map((target) => mine.find((r) => r.target === target))
     // Not visible at every target, for one reason, it reads as one line.
-    if (at.every((row) => row?.status === 'not-visible') && new Set(at.map((row) => row.note)).size === 1) return lines.push(`${key}  not visible: ${at[0].note}`)
+    if (at.some(isStale)) stale++
+    if (!at.some(isStale) && at.every((row) => row?.status === 'not-visible') && new Set(at.map((row) => row.note)).size === 1) return lines.push(`${key}  not visible: ${at[0].note}`)
     const results = at.map((row, i) => {
       if (!row) return `${targets[i]} MISSING`
+      if (isStale(row)) return `${targets[i]} ${staleness(projectDir, row)}`
       if (row.status === 'not-visible') return `${targets[i]} not visible: ${row.note}`
       return `${targets[i]} ${row.status}${row.note ? `: ${row.note}` : ''}`
     })
@@ -235,29 +336,85 @@ function check(projectDir, targets, issue, tracker, { explore }) {
     return []
   })
   if (missing) lines.push(`INCOMPLETE: ${missing} of ${count(acs.length, 'AC')} lack a result.`)
+  if (stale) lines.push(`${STALE}: ${stale} of ${count(acs.length, 'AC')} ${stale === 1 ? 'was' : 'were'} walked on code that changed since. ${AGAIN}`)
   if (strays.length) lines.push('rows that match no AC and target:', ...strays.map((stray) => `  ${stray}`))
-  if (!missing && !strays.length) lines.push(`${count(acs.length, 'AC')}, every one with a result.`)
-  const unexplored = explore ? checkCharters(issue, chartersOf(dir), all, lines) : false
+  if (!missing && !stale && !strays.length) lines.push(`${count(acs.length, 'AC')}, every one with a result.`)
+  const unexplored = explore ? checkCharters(projectDir, issue, chartersOf(dir), all, lines, isStale) : false
   process.stdout.write(`${lines.join('\n')}\n`)
-  if (missing || strays.length || unexplored) process.exitCode = 1
+  if (missing || stale || strays.length || unexplored) process.exitCode = 1
+}
+
+/**
+ * Drops the rows in [dir] that are of another criterion than [acs] holds now: one whose text changed since it was
+ * checked, one that is gone, and one at a target the config dropped, walked on earlier code. Returns a line saying so, if any.
+ */
+function dropOutdated(dir, issue, acs, targets, fresh) {
+  const now = acs.map((line) => line.replace(/^\s*[-*+]\s+\[[ xX]\]\s+/, '').replace(/\s+/g, ' ').trim())
+  const { texts, renewed } = lastCriteria(dir)
+  const outdated = (row) => {
+    const n = Number(/^AC-\d+\.(\d+)$/.exec(row.ac)?.[1]) - 1
+    if (Number.isNaN(n)) return false
+    const reworded = texts[n] !== undefined && texts[n] !== now[n] && !renewed.includes(`${row.ac} ${row.target}`)
+    return reworded || ((now[n] === undefined || !targets.includes(row.target)) && !fresh(row))
+  }
+  const rows = rowsOf(dir)
+  const dropped = rows.filter(outdated)
+  if (dropped.length && texts.length > 1 && !texts.some((text) => now.includes(text))) {
+    throw new Stop(`none of the ${count(now.length, 'criterion', 'criteria')} read is one that was checked before, so this may be another issue's text, and ${count(dropped.length, 'result')} would be dropped. If issue ${issue} was reworded whole, record each AC again first.`)
+  }
+  if (dropped.length) {
+    writeRows(dir, rows.filter((row) => !dropped.includes(row)))
+    for (const { screenshot } of dropped) if (screenshot !== '-') rmSync(join(dir, screenshot), { force: true })
+  }
+  writeFileAtomic(join(dir, CRITERIA), JSON.stringify({ texts: now, renewed: [] }))
+  return dropped.length ? [`dropped ${count(dropped.length, 'row')} of a criterion or target that changed or is gone since: ${dropped.map(({ ac, target }) => `${ac} ${target}`).join(', ')}`] : []
+}
+
+/** The criteria's `texts` at the last check, and the rows `renewed` since, each `<AC> <target>`, which are of the text as it is now. */
+function lastCriteria(dir) {
+  try {
+    return { texts: [], renewed: [], ...JSON.parse(readFileSync(join(dir, CRITERIA), 'utf8')) }
+  } catch {
+    return { texts: [], renewed: [] }
+  }
 }
 
 /** Adds a line per charter to [lines], and whether the exploration falls short: no charter at all, or one with no row. */
-function checkCharters(issue, charters, rows, lines) {
+function checkCharters(projectDir, issue, charters, rows, lines, isStale) {
   if (!charters.length) {
     lines.push(`INCOMPLETE: no charter was explored. Each is registered with charter ${issue} "<charter>" and driven to a row.`)
     return true
   }
   let missing = 0
+  let stale = 0
   for (const { key, text } of charters) {
     const mine = rows.filter((row) => row.ac === key)
     if (!mine.length) missing++
-    const results = mine.length ? mine.map((row) => `${row.target} ${row.status}: ${row.note}`).join(', ') : 'MISSING'
+    if (mine.some(isStale)) stale++
+    const results = mine.length ? mine.map((row) => (isStale(row) ? `${row.target} ${staleness(projectDir, row)}` : `${row.target} ${row.status}: ${row.note}`)).join(', ') : 'MISSING'
     lines.push(`${key}  ${text}: ${results}`)
   }
   const verb = missing === 1 ? 'lacks' : 'lack'
-  lines.push(missing ? `INCOMPLETE: ${missing} of ${count(charters.length, 'charter')} ${verb} a result.` : `${count(charters.length, 'charter')}, every one with a result.`)
-  return missing > 0
+  if (missing) lines.push(`INCOMPLETE: ${missing} of ${count(charters.length, 'charter')} ${verb} a result.`)
+  if (stale) lines.push(`${STALE}: ${stale} of ${count(charters.length, 'charter')} ${stale === 1 ? 'was' : 'were'} driven on code that changed since. ${AGAIN}`)
+  if (!missing && !stale) lines.push(`${count(charters.length, 'charter')}, every one with a result.`)
+  return missing > 0 || stale > 0
+}
+
+/** Lists [issue]'s charters with whether each was driven, and nothing of what it showed. */
+function listCharters(projectDir, issue, fresh) {
+  const dir = verifyDir(projectDir, issue)
+  const charters = chartersOf(dir)
+  const rows = rowsOf(dir)
+  const lines = charters.map(({ key, text }) => {
+    const mine = rows.filter((row) => row.ac === key)
+    return `${key}  ${text}: ${mine.length ? (mine.every(fresh) ? 'driven' : 'driven on earlier code') : 'MISSING'}`
+  })
+  const missing = lines.filter((line) => line.endsWith(': MISSING')).length
+  if (!charters.length) lines.push(`INCOMPLETE: no charter was explored. Each is registered with charter ${issue} "<charter>" and driven to a row.`)
+  else if (missing) lines.push(`INCOMPLETE: ${missing} of ${count(charters.length, 'charter')} ${missing === 1 ? 'lacks' : 'lack'} a result.`)
+  process.stdout.write(`${lines.join('\n')}\n`)
+  if (missing || !charters.length) process.exitCode = 1
 }
 
 /** The charters registered in [dir], each `{ key, text }`, in order. */
@@ -272,37 +429,57 @@ function chartersOf(dir) {
     })
 }
 
-/**
- * The checklist items of [issue]'s acceptance criteria section, or of its whole body when it has
- * no such heading, in order. The nth is `AC-<issue>.<n>`.
- */
-function acsOf(issue, projectDir) {
+/** The body of [issue], through gh. */
+function bodyOf(issue, projectDir) {
   const gh = spawnSync('gh', ['issue', 'view', issue, '--json', 'body', '--jq', '.body'], { cwd: projectDir, encoding: 'utf8' })
   if (gh.error || gh.status !== 0) throw new Stop(`gh could not read issue ${issue}: ${gh.error?.message ?? gh.stderr.trim().split('\n').at(-1)}`)
-  const lines = gh.stdout.split('\n')
-  const start = lines.findIndex((line) => /^#{1,6}\s+acceptance criteria\b/i.test(line))
-  let section = lines
-  if (start >= 0) {
-    const level = lines[start].match(/^#+/)[0].length
-    const end = lines.findIndex((line, i) => i > start && /^(#+)\s/.test(line) && line.match(/^#+/)[0].length <= level)
-    section = lines.slice(start + 1, end < 0 ? undefined : end)
-  }
-  const acs = section.filter((line) => /^\s*[-*+]\s+\[[ xX]\]\s/.test(line))
+  return gh.stdout
+}
+
+/** The acceptance criteria of [issue], from its [file] or through gh; stops when it has none. */
+function acsOf(issue, projectDir, file) {
+  if (file !== undefined && !existsSync(resolve(projectDir, file))) throw new Stop(`no issue at ${file}.`)
+  const text = file === undefined ? bodyOf(issue, projectDir) : readFileSync(resolve(projectDir, file), 'utf8')
+  const parts = file === undefined ? new Map() : byIssue(text)
+  const twice = file !== undefined && forged(text, file)
+  if (twice) throw new Stop(twice)
+  if (parts.size && !parts.has(issue)) throw new Stop(`${file} is the text of issue ${[...parts.keys()].join(' and ')}, not ${issue}.`)
+  const acs = criteriaIn(parts.get(issue) ?? text)
   if (!acs.length) throw new Stop(`issue ${issue} has no acceptance criteria checklist, so there is nothing to check results against.`)
   return acs
 }
 
+const STALE = 'STALE'
+const AGAIN = 'Walk again what a change since can reach, and carry the rest with why it cannot (carry <AC|EX> --note "<why>").'
+
+/** The keys of the [issue]'s ACs and charters with a result that no longer stands for the code as it is now, by the project's stack [roots]. */
+export function staleKeys(projectDir, issue, roots) {
+  const dir = verifyDir(projectDir, issue)
+  if (!existsSync(join(dir, HEAD))) return []
+  const fresh = freshness(projectDir, roots)
+  return [...new Set(rowsOf(dir).filter((row) => !fresh(row)).map(({ ac }) => ac))]
+}
+
+/** The keys of the [issue]'s results, those of them that stand carried from earlier code, and those that `failed` or were blocked. */
+export function walkedKeys(projectDir, issue) {
+  const rows = rowsOf(verifyDir(projectDir, issue))
+  const keys = (list) => [...new Set(list.map(({ ac }) => ac))]
+  return { walked: keys(rows), carried: keys(rows.filter(({ note }) => CARRIED.test(note))), failed: keys(rows.filter(({ status }) => ['fail', 'blocked'].includes(status))) }
+}
+
+/** The rows in [dir]. One written before rows named their code was walked on the code head names. */
 function rowsOf(dir) {
   if (!existsSync(join(dir, RESULTS))) return []
+  const head = existsSync(join(dir, HEAD)) ? idOf(readFileSync(join(dir, HEAD), 'utf8')) : ''
   return readFileSync(join(dir, RESULTS), 'utf8')
     .split('\n')
     .filter(Boolean)
     .map((line) => {
-      const [ac, target, status, screenshot, note = ''] = line.split('\t')
-      return { ac, target, status, screenshot, note }
+      const [ac, target, status, screenshot, note = '', at = head] = line.split('\t')
+      return { ac, target, status, screenshot, note, at }
     })
 }
 
-const count = (n, noun) => `${n} ${noun}${n === 1 ? '' : 's'}`
+const count = (n, noun, nouns = `${noun}s`) => `${n} ${n === 1 ? noun : nouns}`
 
 runAsScript(SCRIPT, 'verify-result', main)

@@ -5,6 +5,7 @@
  * A run of its own also keeps the check clear of other runs on the same machine. Every process
  * the run starts inherits that `TMPDIR`, so on Linux any still running once the tests end (a dev
  * server nobody stopped, a background download) is found by it, named, stopped, and fails the run.
+ * It starts nothing when the tmpdir hasn't room for the run.
  * With `SKRYMER_AI_KEEP_TEST_DIRS` set, the dir and the test dirs in it are kept, to read a failed
  * test's logs, and what is in it isn't checked.
  */
@@ -13,6 +14,14 @@ import { spawn } from 'node:child_process'
 import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
+import { shortOf } from './free-space.mjs'
+
+// Twice what the whole suite held at its peak on 2026-12-23, 98 MB in 32,727 files, as two may run side by side.
+const short = shortOf(tmpdir(), { megabytes: 200, files: 65_000 })
+if (short) {
+  console.error(`run-tests: ${short}`)
+  process.exit(1)
+}
 
 const tmp = mkdtempSync(join(tmpdir(), 'skrymer-ai-test-run-'))
 // Unset `NODE_TEST_CONTEXT`, which a run under another `node --test` inherits and which would turn

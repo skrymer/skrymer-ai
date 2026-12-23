@@ -17,7 +17,7 @@ A `core` hook whose logic is generic and whose data (paths, patterns, rules) com
 Project-specific content (a project's name, domain, paths or rationale) inside skrymer-ai. Caught by the leak check in CI.
 
 **Sign-off**:
-The ordered pass a functionally complete change goes through before it is committed and pushed. Core fixes the order of the gates. A project selects which **gates** run but cannot reorder them, and cannot turn off the parts that keep a run honest: the test weakening check, the adversary, the acceptance ledger, the resolutions pass, the conformance check and the retro.
+The ordered pass a functionally complete change goes through before it is committed and pushed. Core fixes the order of the gates. A project selects which **gates** run but cannot reorder them, and cannot turn off the parts that keep a run honest: the test weakening check, the adversary, the acceptance ledger, the resolutions pass and the conformance check.
 _Avoid_: calling a single gate "the sign-off"; a project config that orders the gates.
 
 **Epic**:
@@ -28,11 +28,11 @@ _Avoid_: PRD.
 One selectable check in the sign-off (verify, simplify, mutation, code-review, design-review, check-adrs, security, language). An engine gate (mutation, verify) runs once per stack root whose pack provides that engine. Selecting it with no such pack is a config error.
 
 **Survivors file**:
-What a mutation sweep leaves for triage: one line per mutant no test detected, `file:line<TAB>mutator → replacement<TAB>status`, with no header, so its line count is the survivor count. One per stack, in the repo's git dir under `skrymer-ai/mutation/`, beside the sweep's log. The sign-off's pack lint counts verdict rows against it.
+What a mutation sweep leaves for triage: of the mutants no test detected, one for each line the branch changed, `file:line<TAB>mutator → replacement<TAB>status`, with no header, so its line count is the count to judge. The sweep prints how many it held back. One per stack, in the repo's git dir under `skrymer-ai/mutation/`, beside the sweep's log. The sign-off's pack lint counts verdict rows against it.
 _Avoid_: copying survivors into a log by hand; a score in place of a verdict per line.
 
 **Verify results file**:
-What a verify walk-through (`/web-e2e:verify`) leaves for the AC coverage report: one row per acceptance criterion and target (a viewport on the web), `AC-<issue>.<n><TAB>target<TAB>status<TAB>screenshot<TAB>note`, with no header. The status is `pass`, `fail`, `blocked` or `not-visible`, and every status except `pass` carries a note. An exploration adds a row per **charter** and target, keyed `EX-<issue>.<n>`, never `not-visible` and always with a note. It lives in the repo's git dir under `skrymer-ai/verify/<issue>/`, beside the screenshots, the registered charters and the `head` the walk-through ran on.
+What a verify walk-through (`/web-e2e:verify`) leaves for the AC coverage report: one row per acceptance criterion and target (a viewport on the web), `AC-<issue>.<n><TAB>target<TAB>status<TAB>screenshot<TAB>note<TAB>commit`, with no header. The commit is the one the result stands for: once code changed since, the row is stale until it is walked again, or carried with a note that says why no change reaches it. The status is `pass`, `fail`, `blocked` or `not-visible`, and every status except `pass` carries a note. An exploration adds a row per **charter** and target, keyed `EX-<issue>.<n>`, never `not-visible` and always with a note. It lives in the repo's git dir under `skrymer-ai/verify/<issue>/`, beside the screenshots, the registered charters and the `head` the walk-through ran on.
 _Avoid_: a prose verdict as the record; an AC with no row.
 
 **Charter**:

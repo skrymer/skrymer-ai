@@ -22,7 +22,9 @@ want.
 2. **Read the rules before the code.** Read the design principles in full. Load each playbook the
    brief names with the Skill tool and read its architecture rules. Read the titles of the
    project's ADRs (`docs/adr/` in each domain context) and open every one the change plausibly
-   touches, the architecture ADR always when there is one, and the `CONTEXT.md` glossary.
+   touches, the architecture ADR always when there is one, and the `CONTEXT.md` glossary. Find the project's design document (`DESIGN.md`,
+   a design or style guide under `docs/`, or the one its `CLAUDE.md` names) and read it whole when the
+   change touches what a user sees.
 3. **Read the change against the code around it.** For each new function, type, module or
    dependency, search the codebase for what already does the job, and read the neighbours it sits
    among for their conventions. A design finding is about how the change fits the codebase, so it
@@ -37,7 +39,7 @@ want.
 
 ## Rules of evidence
 
-- **Every finding cites a written rule**: a numbered principle, a playbook rule, or an ADR or
+- **Every finding cites a written rule**: a numbered principle, a playbook rule, or a design document, ADR or
   glossary line, quoted. A finding you can't tie to one is your taste, and you drop it. A finding
   against a quality attribute quotes the attribute and its target as recorded, such as "Latency:
   p95 under 300 ms", and says how the change works against it.

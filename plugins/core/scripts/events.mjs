@@ -46,7 +46,7 @@ export function readEventLog(file) {
   const lines = readFileSync(file, 'utf8').split('\n').filter(Boolean)
   const events = lines.flatMap((line) => {
     try {
-      return [JSON.parse(line)]
+      return [JSON.parse(line)].filter((event) => event && typeof event === 'object')
     } catch {
       return []
     }

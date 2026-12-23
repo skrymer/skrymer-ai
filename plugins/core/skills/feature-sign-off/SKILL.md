@@ -1,6 +1,6 @@
 ---
 name: feature-sign-off
-description: The sign-off a functionally complete change passes before it is committed and pushed. Runs the gates the project config selects (simplify, mutation, code-review, design-review, security, check-adrs, language, verify, with a break-it tester after the walk-through) in core's fixed order, with a test weakening check, an adversary, an acceptance ledger, a resolutions pass, a conformance check and a retro in every run, each judgement in a fresh read-only agent. Fixes or justifies everything they find, then commits, pushes and routes the lessons. Use when a change is done and the user says "sign off", "ready to commit", "ready to push", "wrap up this feature", "run the gates", or before opening a PR.
+description: The sign-off a functionally complete change passes before it is committed and pushed. Runs the gates the project config selects (simplify, mutation, code-review, design-review, security, check-adrs, language, verify, with a break-it tester after the walk-through) in core's fixed order, with a test weakening check, an adversary, an acceptance ledger, a resolutions pass and a conformance check in every run, and a retro once per skrymer-ai release, each judgement in a fresh read-only agent. Fixes or justifies everything they find, then commits, pushes and routes the lessons. Use when a change is done and the user says "sign off", "ready to commit", "ready to push", "wrap up this feature", "run the gates", or before opening a PR.
 ---
 
 # Feature sign-off
@@ -17,9 +17,14 @@ first, so a long run can resume in a fresh session.
 picks which gates run. Without it, every gate whose engine an enabled pack provides runs.
 **Verify is the exception**: with a web stack, it runs in every sign-off whether it is listed or
 not, since a web app's acceptance criteria are walked in a browser (ADR 0016). The plan marks
-it fixed. The **fixed core** runs in every sign-off whatever is selected: the test weakening
-check, the adversary, the acceptance ledger, the resolutions pass, the conformance check and the retro. A gate not selected is reported as not selected, never as
+it fixed. The **fixed core** runs whatever is selected: the test weakening
+check, the adversary, the acceptance ledger, the resolutions pass and the conformance check. Its
+auditor and the retro run in the first full sign-off after a project takes a new skrymer-ai release,
+and when the user asks (`sign-off.mjs --audit`); the plan says whether they are due. A gate not selected is reported as not selected, never as
 passed.
+
+**The plan sizes the change.** When it says `size: small`, follow
+[references/small-change.md](references/small-change.md) for what runs.
 
 **Every judgement runs in a fresh, read-only agent**, spawned by its core definition
 (`subagent_type: core:<name>`) with a brief that holds only that run's slots. Never judge through
@@ -69,8 +74,9 @@ and how to record a sign-off that was given up.
    `| agent | transcript | findings |`: one row per agent whose findings it carries, with the
    count it returned (0 included: the lint fails a judge that has no row), or `survivors <path>` for a mutant triager, and one for the test weakening
    check, its saved output in the transcript column and `weakened <path>`, its findings file. A gate's re-run after fixes is
-   always rendered with `--label 2`, `3` and on, so its brief and its row read `<gate>-N` and the
-   retro can count rounds; relaunching a rejected agent reuses its brief. Under `## Resolutions`,
+   always rendered with the next `--label`, so its brief and its row read `<gate>-N` and the
+   retro can count rounds; a rejected agent is rendered again under the label it had, which is no new round. A judge gets two rounds, a
+   round being a commit it is briefed on. Under `## Resolutions`,
    `| id | agent | finding | remedy | resolution | class | step |`: one row per finding and
    remedy, a finding split into several remedies sharing its id up to a dot (`CR-2.a`, `CR-2.b`).
    The class is what the fix changes and the step is the earliest implementation step that could
@@ -83,7 +89,8 @@ and how to record a sign-off that was given up.
 
 ## The gates, in core's order
 
-Run only the selected ones, in this order. Act on what each surfaces before starting the next.
+Run only the selected ones, in this order. Act on what each surfaces before starting the next, except inside
+gate 2's batch, where nothing is acted on until every judge and the walk are done.
 
 1. **simplify: clean it up.** Run `/simplify` on the change. It edits the tree, so it runs before
    anything judges the code. Read each of its fixes against the issue's criteria first. Sweep the
@@ -92,43 +99,45 @@ Run only the selected ones, in this order. Act on what each surfaces before star
    signature says. Re-read a cross-reference moved to a new target: the link resolves while the
    claim goes false. Re-run the touched tests, then commit.
 
-2. **mutation: do the tests catch bugs?** Run `/core:mutation-test`, naming the issue the change
-   delivers, which sweeps each stack the plan names, scoped to what the branch changed as of
-   simplify's commit, and hands every survivor to a fresh mutant triager (`core:mutant-triager`)
-   for its verdict, judged against the issue's criteria. It runs here because the code is final
-   after simplify, and because the tests it adds are reviewed next. Commit the new tests after
-   `sign-off.mjs check` passes.
-
 **Then, in every sign-off, whatever is selected: invoke `core:sign-off-judging`** with the Skill
-tool and follow it whole. It holds the test weakening check, gate 3's judging message (the
+tool and follow it whole. It holds the test weakening check, gate 2's batch (the
 adversary and the acceptance ledger launch even with none of its reviewers selected), the
-ledger's proof, acting on what returned, and gate 4. Launch no judge before it is loaded.
+ledger's proof, the fixes and the second round, and gate 5. Launch no judge before it is loaded.
 
-3. **code-review, design-review, security, check-adrs and language, in the judging message**, as
-   `core:sign-off-judging` says.
+2. **code-review, design-review, security, check-adrs, language and verify, in one batch on one
+   commit**, as `core:sign-off-judging` says.
 
-4. **The resolutions pass: does anything approve its own fix?** Always runs, as
-   `core:sign-off-judging` says.
+3. **mutation: do the tests catch bugs?** Once, after the batch's findings are fixed, so its new tests
+   are in the second round. Run `/core:mutation-test`, naming the issue the change
+   delivers, which sweeps each stack the plan names and hands one survivor for each changed line to a
+   fresh mutant triager (`core:mutant-triager`) for its verdict, judged against the issue's criteria.
+   Commit the new tests after `sign-off.mjs check` passes.
 
-5. **verify: does the shipping code work?** Run the verify skill of each stack the plan names
+4. **verify: does the shipping code work?** Runs inside gate 2's batch, on the commit the judges have.
+   Run the verify skill of each stack the plan names
    (`/web-e2e:verify` walks a web app in a browser; `/desktop:verify` walks a desktop app in
-   Electron, and replaces the browser walk of its SPA), once, last, on the code that ships, so nothing changes
-   under it. **Its probe list starts with the ledger's**: every `MET (probe: …)` row is a value
-   this pass owes, re-read against the code as it now ships. When the walk-through's results are
+   Electron, and replaces the browser walk of its SPA). When the walk-through's results are
    recorded, run the same verify skill with `--explore <issue>`: it spawns the **break-it tester**
    (`core:break-it-tester`) fresh, without the walk-through's results, to drive charters beyond
-   the ACs, and `check --explore` holds every charter to a row. It launches after the resolutions
-   pass checked the other transcripts, so check its own before reading its charters:
-   `transcript.mjs check <transcript> break-it-tester [--label <n>]`, and re-run a rejected
+   the ACs, and `check --explore` holds every charter to a row. Check its transcript before reading its
+   charters: `transcript.mjs check <transcript> break-it-tester [--label <n>]`, and re-run a rejected
    tester, briefed as rendered. Rule each charter `fail` one of
    two ways. A bug in the diff is fixed red-first, like any finding. Behaviour no AC defines
    is a decision: take it, write it into the issue as an AC marked as yours, and log it
-   ([references/decisions.md](references/decisions.md)). Then spawn
-   the **verdict auditor** (`core:verdict-auditor`) with the results file and the diff, and drive
-   what it lists as UNCOVERED or WEAK. A FAIL goes back to the gate that owns the
-   fix, then here again. **If this gate changed code or logged a decision, the resolutions pass (gate 4) runs again** on what
-   changed since it ran, each finding paired with its fix, before the commit: invoke
-   `core:sign-off-judging` again first, unless it is still loaded whole.
+   ([references/decisions.md](references/decisions.md)).
+
+   **After the last fix, no verdict may stand for code that changed under it.** Stamp the commit
+   (`verify.mjs result head <issue>`) and run its `check --explore`, which names each criterion and
+   charter walked before a change, with the files changed since. Walk again each one a change can
+   reach, a charter by a fresh tester, and carry the rest (`verify.mjs result carry <AC|EX> --note "<why no change
+   reaches it>"`). When in doubt, walk. A pack claim no charter has tested yet goes to that tester too.
+   Then spawn the **verdict auditor** (`core:verdict-auditor`) with the results file and the diff:
+   it judges each carried reason, and names each input no walk reached. Drive what it lists as
+   UNCOVERED or WEAK, and walk each carry it refuses. A FAIL is fixed and walked again. The
+   resolutions pass runs after this, so these fixes are in its pack too.
+
+5. **The resolutions pass: does anything approve its own fix?** Runs whatever is selected, as
+   `core:sign-off-judging` says.
 
 ## Keeping the judging independent
 
@@ -171,7 +180,7 @@ unaddressed finding means the sign-off isn't done.
 - **A dismissal resting on behaviour that was claimed but never reproduced doesn't hold.** Stage
   the behaviour in the cheapest fake-backed test and cite its run. Only when no test can stage it
   and the plan runs a break-it tester, write the row's resolution as `CLAIM: <the claim>`, which the resolutions pass leaves open.
-  verify's `--explore` fills the tester's `Claims` slot from the pack's `CLAIM` rows, as a claim
+  The break-it tester's second run, after the fixes, takes them: `--explore` fills its `Claims` slot from the pack's `CLAIM` rows, as a claim
   attributed to nobody ("It is claimed that X. Test that."), naming the kind of behaviour, never
   the instance. Once the tester reports, each row reads
   `CLAIM: <the claim> — EX-<issue>.<n>: <the charter>`, its claim's charter as verify registered
@@ -218,7 +227,7 @@ Audit or mine nothing before it is loaded; a push is refused until it is.
 ## Report
 
 Emit the summary in [references/report-template.md](references/report-template.md): one line per
-gate in core's order (a gate not selected says so), the agents under the step that launched them,
+gate in core's order (a gate not selected, or an audit not due, says so), the agents under the step that launched them,
 the check, the push, the conformance check, and the retro.
 
 ## Rules
