@@ -24,7 +24,7 @@ The finding records of three other sign-offs were read too, two of them of one f
 
 - **A reviewer always finds something.** "A reviewer that's asked to find problems will always find *something*. If you fix every finding, you end up with extra abstraction layers and tests for cases that can't happen" ([Claude Code best practices](https://code.claude.com/docs/en/best-practices)).
 - **Agree on done before the build, and question each part.** Anthropic's harness had its generator and evaluator "agreeing on what 'done' looked like for that chunk of work before any code was written". An evaluator "is worth the cost when the task sits beyond what the current model does reliably solo", and "every component in a harness encodes an assumption about what the model can't do on its own, and those assumptions are worth stress testing". Its author first cut the harness back radically and couldn't match the original, then moved to "removing one component at a time" ([Anthropic](https://www.anthropic.com/engineering/harness-design-long-running-apps)).
-- **Mutation testing works when it is limited.** Google mutates changed code only, generates one mutant for each line, and reports "no more than seven mutants" for each file in a change ([Petrović et al.](https://ar5iv.labs.arxiv.org/html/2103.07189)).
+- **Mutation testing works when it is limited.** Google mutates changed code only, generates one mutant for each line. It also caps what a file reports, which is not adopted here ([Petrović et al.](https://ar5iv.labs.arxiv.org/html/2103.07189)).
 - **Small changes are the usual unit.** "100 lines is usually a reasonable size for a CL" ([Google](https://google.github.io/eng-practices/review/developer/small-cls.html)).
 
 ## Decision
@@ -56,18 +56,19 @@ Every report names what didn't run and why, and never counts it as passed.
 - **Limit the second round to the fix's own lines.** It would miss what a fix breaks elsewhere.
 - **Drop the adversary.** It found nothing in the sign-off measured here, but one finding led to 5 fixes in another, and one run costs about a minute.
 - **Run the resolutions pass once, after the last fix.** This was the first version of this decision. It rested on a count that took the pass for bookkeeping. It had caught a defective fix behind a proven red, which a single late run would have found only at the very end.
-- **Keep asking, but with every question in one message.** It would save the least: one unanswered message still stops everything, and of the 33 answered questions that came with a recommendation, the user took it in 27.
+- **Keep asking, but with every question in one message.** It would save the least: one unanswered message still stops everything, and of the 33 answered questions that came with a recommendation, the user took it in 28.
 - **Hand over at most seven survivors for each file, as Google does.** That limit spares people from too many mutants at once, and the triager is an agent. The waste was in the 14 repeated sweeps. The first one gave 26 fixes for 62 rows, and a cap of seven would have held back at least 8 of its 24 lines with a real gap.
 - **Let the agent judge whether a change is small.** The author of a change is the wrong one to say it needs less checking.
 
 ## Consequences
 
-- **About one decision in six may be overturned.** In the measured sign-off the user overruled or changed 6 of 33 recommendations. One they took rested on a wrong fact, which the resolutions pass caught, so that pass judges the decisions too.
+- **About one decision in seven may be overturned.** In the measured sign-off the user overruled or changed 5 of 33 recommendations. One they took rested on a wrong fact, which the resolutions pass caught, so that pass judges the decisions too.
 - **An overturned decision costs more at the end than a question would have at the start.** Later work may rest on it. A commit for each decision makes it easier to undo, not free.
 - **Some real bugs will ship unfound.** What only a third round would raise is in no log. Rounds 3 to 10 led to 7 code review fixes, 2 of them regressions from earlier fixes that round two hadn't caught. Settled states, break-it in the first batch and the design document check should bring some of them forward. How many can't be told before it is measured.
 - **A small change is checked by fewer agents.** It skips simplify, the adversary, the mutation sweep, break-it, and the design, ADR, security and language reviews. One fix of 36 lines in the measured sign-off had 3 real gaps that only the sweep found. No whole small change was measured, so the limit of 100 lines rests on Google's guidance, which is about what a reviewer can take in, not about skipping checks. The risk list is what keeps a dangerous one-line change out.
 - **Judging before the sweep means the first round reads tests the sweep may add to.** The second round covers those.
 - **The adversary's second run is given up.** It found something in two of the three other sign-offs. The second round's other judges read the same fixes.
-- **The limits rest mostly on one measured sign-off.** After five more sign-offs, compare the rework report with the table above, and change the limits if they cost too much. Bugs filed after a merge are the sign that they catch too little: the retro names the gate that should have caught each.
+- **One survivor for each line can hide a real gap** behind an equivalent mutant on the same line. 4 of the first sweep's 24 lines with a real gap had both.
+- **The limits rest mostly on one measured sign-off.** After five more sign-offs, compare the rework report with the table above, and change the limits if they cost too much. Bugs filed after a merge are the sign that they catch too little: the same comparison counts them, and names the gate that should have caught each.
 - **Running the conformance auditor and the retro once per release rests on their cost alone** (17 minutes here). What they found wasn't counted.
 - **Judges whose brief or text changes are recalibrated** ([ADR 0050](0050-the-judging-agents-are-calibrated-on-seeded-defects-and-clean-changes-with-catch-and-clean-pass-rates-apart.md)).
