@@ -10,7 +10,7 @@ import { tempDir } from '../core/scripts/temp-dir.mjs'
 import { ESLINT } from '../web-e2e/lint/eslint-pin.mjs'
 import { committed, regenerationStep } from '../core/scripts/regeneration.mjs'
 import kotlinSpring from '../kotlin-spring/skrymer-ai.pack.mjs'
-import pack, { API_CLIENT, HEY_API_VERSIONS, MSW_PRESET, TEST_RULES, withPlainMswBans, withTestRules, withPresetsFormatIgnored, ignoresPath, withE2eHooksOff, withMswBans, apiStarterFiles, PNPM_MAJOR, openApiTsConfig, withApiProxy, withClientFormatIgnored, withClientLintIgnored, withWorkflowFormatIgnored, withGenerateScript, withPmOnFail, withPnpmPin, withReleaseAge, withTestProject, withQueryClient, withStyleNonceApplied, withStarterScreen, withTestScripts, withTestTypes, withThemeSwitchingClass, withThemeSwitchingRule } from './skrymer-ai.pack.mjs'
+import pack, { API_CLIENT, HEY_API_VERSIONS, MSW_PRESET, TEST_RULES, withPlainMswBans, withProviderTestRules, withTestRules, withPresetsFormatIgnored, ignoresPath, withE2eHooksOff, withMswBans, apiStarterFiles, PNPM_MAJOR, openApiTsConfig, withApiProxy, withClientFormatIgnored, withClientLintIgnored, withWorkflowFormatIgnored, withGenerateScript, withPmOnFail, withPnpmPin, withReleaseAge, withTestProject, withQueryClient, withStyleNonceApplied, withStarterScreen, withTestScripts, withTestTypes, withThemeSwitchingClass, withThemeSwitchingRule } from './skrymer-ai.pack.mjs'
 
 /** A backend as the wizard tells a frontend of it: its port, and its OpenAPI document from the frontend's folder. */
 const BACKEND = { port: 8080, document: '../backend/openapi.json' }
@@ -1017,6 +1017,7 @@ test('CI compares the client with the commit after the check, regenerating it fi
   assert.deepEqual(none, [])
 })
 
+const starterSetup = readFileSync(join(dirname(fileURLToPath(import.meta.url)), 'create', 'test', 'setup.ts'), 'utf8')
 const handOf = (files, documents = [], root = '', extra = {}) => pack.hand({ read: rootOf(files), files: Object.keys(files).filter((file) => !file.includes('/')), check: [], mutation: null, documents, root, ...extra })
 
 test('setup reports a root beside a REST backend\'s OpenAPI document that generates no client from it, naming the document', () => {
@@ -1793,6 +1794,49 @@ test('a root with msw whose handlers nothing generates gets the MSW preset too, 
   // And the wizard wires it into a frontend without a document alone
   assert.ok(pack.create.steps({ name: 'shop' }).some(({ change }) => change === withPlainMswBans))
   assert.ok(!pack.create.steps({ name: 'shop', api: { port: 8080, document: '../backend/openapi.json' } }).some(({ change }) => change === withPlainMswBans))
+})
+
+test('setup reports a root testing React components without Vitest globals or StrictMode, and nothing where both are on or can\'t be read', () => {
+  // Given a React root with Vitest, whose config and setup file vary
+  const manifest = (scripts) => JSON.stringify({ scripts, devDependencies: { vitest: '5.1.2', '@testing-library/react': '16.3.3' } })
+  const root = (test, setup, extra = {}) => ({ 'package.json': manifest({}), 'vite.config.ts': `export default defineConfig({ test: { environment: 'jsdom', ${test} setupFiles: ['./test/setup.ts'] } })\n`, 'test/setup.ts': setup, ...extra })
+  const strict = 'configure({ reactStrictMode: true })\n'
+  const roots = {
+    starter: root('globals: true,', starterSetup),
+    noGlobals: root('', strict),
+    globalsOff: root('globals: false,', strict),
+    commented: root('/* globals: true, */', strict),
+    noStrict: root('globals: true,', "import '@testing-library/jest-dom/vitest'\n"),
+    byFlag: root('', strict, { 'package.json': manifest({ test: 'vitest run --globals' }) }),
+    merged: root('', strict, { 'vitest.config.ts': 'export default mergeConfig(base, { test: { environment: "jsdom" } })\n' }),
+    byWrapper: root('globals: true,', '', { 'test/utils.tsx': 'export const wrapper = ({ children }) => <StrictMode>{children}</StrictMode>\n' }),
+    byImport: root('globals: true,', "import './react'\n", { 'test/react.ts': strict }),
+    byHand: root('', `${strict}afterEach(cleanup)\nglobalThis.IS_REACT_ACT_ENVIRONMENT = true\n`),
+    strictOff: root('globals: true,', 'configure({ reactStrictMode: false })\n'),
+    otherConfig: root('', strict, { 'package.json': manifest({ test: 'vitest run --config config/vitest.ts' }) }),
+    rollupGlobals: root('', strict, { 'vite.config.ts': "export default defineConfig({ test: { setupFiles: ['@testing-library/jest-dom/vitest', './test/setup.ts'] }, build: { rollupOptions: { output: { globals: { react: 'React' } } } } })\n" }),
+    noSetup: root('', '', { 'vite.config.ts': 'export default defineConfig({ test: { globals: true } })\n' }),
+    noTesting: root('', '', { 'package.json': JSON.stringify({ devDependencies: { vitest: '5.1.2' } }) }),
+  }
+
+  // When each one's steps by hand are read
+  const steps = Object.fromEntries(Object.entries(roots).map(([name, files]) => [name, handOf(files, [], 'web').map(({ path }) => path)]))
+
+  // Then a missing or disabled globals is named at the config, a missing StrictMode at the setup file, and the rest nothing
+  assert.deepEqual(steps, { starter: [], noGlobals: ['vite.config.ts'], globalsOff: ['vite.config.ts'], commented: ['vite.config.ts'], noStrict: ['test/setup.ts'], byFlag: [], merged: [], byWrapper: [], byImport: [], byHand: [], strictOff: ['test/setup.ts'], otherConfig: [], rollupGlobals: ['vite.config.ts'], noSetup: ['vite.config.ts'], noTesting: [] })
+})
+
+test('the wizard has a frontend with the providers helper hold its tests to it', () => {
+  // Given the wizard's steps for a frontend beside a backend's document, and for one alone
+  const [beside, alone] = [{ port: 8080, document: '../backend/openapi.json' }, undefined].map((api) => pack.create.steps({ name: 'shop', api }))
+
+  // When the ESLint edits and files are read
+  const edits = [beside, alone].map((steps) => steps.some(({ change }) => change === withProviderTestRules))
+
+  // Then only the first gets the helper and the option
+  assert.deepEqual(edits, [true, false])
+  assert.ok(beside.some(({ write }) => write === 'test/utils.tsx') && !alone.some(({ write }) => write === 'test/utils.tsx'))
+  assert.match(withProviderTestRules(SHADCN_ESLINT), /\.\.\.testRules\(\{ providers: true \}\)/)
 })
 
 test('the wizard spreads the test preset in every frontend, once, with the MSW preset still last', () => {

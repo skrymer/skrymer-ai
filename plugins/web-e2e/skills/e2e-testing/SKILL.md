@@ -103,8 +103,7 @@ vendored reference's `core/test-data.md`, `core/fixtures-hooks.md` or
   (`types.gen.ts`, skrymer-ai ADR 0040), and build bodies with the same domain-named factories the MSW
   handlers use, so a contract change breaks the seed at compile time.
 - **An owner per worker, keys per test.** A worker-scoped fixture creates one owner (a user or
-  tenant) keyed by `workerInfo.parallelIndex`, not `workerIndex`: a restarted worker keeps its
-  `parallelIndex` and gets a new `workerIndex` ([Parallelism](https://playwright.dev/docs/test-parallel),
+  tenant) keyed by `workerInfo.parallelIndex`, not `workerIndex`: a restarted worker keeps it ([Parallelism](https://playwright.dev/docs/test-parallel),
   *Isolate test data between parallel workers*). Each test's rows take keys unique to it, from
   `testInfo.testId`, `testInfo.retry` and a counter, since a retry runs in a fresh worker whose
   counter starts again, and assertions name the test's own rows, never a count of the table.
@@ -113,9 +112,9 @@ vendored reference's `core/test-data.md`, `core/fixtures-hooks.md` or
   volumes removed), so leftover rows harm nothing and no fixture deletes after `use()`. Only a
   fixture whose rows would change other tests' results, such as a global setting, restores
   them after `use()`.
-- **Never** a test-only `/api/test/*` endpoint, a direct database write from the spec (a SQL
-  or ORM client, `globalSetup` seeding the database), or a transaction-rollback fixture, which
-  a real server can't see. Seed through the UI only when the setup is the acceptance
+- **Never go behind the API**: no test-only endpoint, no database write from a spec or
+  `globalSetup`, no transaction-rollback fixture, which a real server can't see. In a React root,
+  the test lint preset refuses a test-only endpoint and a database client under `e2e/`. Seed through the UI only when the setup is the acceptance
   criterion. A precondition the public API can't reach is tested at the backend layer instead.
 - **The stack runs where it is worth its cost.** The scaffold's `stack` projects need Docker
   and rebuild the images, so its config adds them only in CI, in the sign-off

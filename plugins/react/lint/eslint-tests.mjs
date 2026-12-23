@@ -1,6 +1,6 @@
 /**
- * The react pack's ESLint preset for tests: the rules of react:component-testing and core:tdd that
- * the finished test shows (ADR 0059). It is a plugin of its own rules, so it needs no package, and no
+ * The react pack's ESLint preset for tests: the rules of react:component-testing, core:tdd and
+ * web-e2e:e2e-testing that the finished test shows (ADR 0059). It is a plugin of its own rules, so it needs no package, and no
  * `no-restricted-syntax` of the project's replaces it.
  *
  *   import { testRules } from '<this file>'
@@ -12,12 +12,18 @@
  *
  * Options:
  *   files     the Vitest tests' globs
- *   e2eFiles  the Playwright specs' globs, which only the marker rule judges
+ *   e2eFiles  the Playwright specs' globs, which the marker rule judges
+ *   e2eSupport  the globs of everything under e2e/, which the seeding and worker rules judge
+ *   providers  true where the project has one renderWithProviders: a test then renders through it alone
  *   clockAdvances  true where the Vitest config's `fakeTimers` or the setup file makes the fake clock
  *             advance by itself, so a wait under fake timers returns and isn't refused
  */
 
+import { existsSync } from 'node:fs'
+import { basename, dirname, join } from 'node:path'
+
 export const DEFAULT_FILES = ['**/*.{test,spec}.{js,mjs,cjs,ts,mts,cts,jsx,tsx}']
+export const DEFAULT_E2E_SUPPORT = ['**/e2e/**/*.{js,mjs,cjs,ts,mts,cts,jsx,tsx}']
 export const DEFAULT_E2E_FILES = ['**/e2e/**/*.{test,spec}.{js,mjs,cjs,ts,mts,cts}']
 
 const FUNCTIONS = new Set(['ArrowFunctionExpression', 'FunctionExpression', 'FunctionDeclaration'])
@@ -268,6 +274,116 @@ const describedMarkers = {
   },
 }
 
+const besideItsComponent = {
+  meta: {
+    type: 'suggestion',
+    schema: [],
+    messages: {
+      apart: "Put this test beside what it tests: {{name}} is in another folder, and a test next to its component is found and moved with it. Move it to that folder (react:component-testing).",
+    },
+  },
+  create(context) {
+    const [, tested] = /^(.+)\.(?:test|spec)\.[jt]sx$/.exec(basename(context.filename)) ?? []
+    const beside = (path) => ['tsx', 'ts', 'jsx', 'js'].some((extension) => existsSync(join(dirname(context.filename), `${path}.${extension}`)))
+    if (!tested || beside(tested) || beside(`${tested}/index`)) return {}
+    /** Whether [name] is the component the test is named for: `OrderTable` for OrderTable.test.tsx or order-table.test.tsx. */
+    const isTested = (name) => /^[A-Z]/.test(name ?? '') && name.toLowerCase() === tested.replaceAll('-', '').toLowerCase()
+    return {
+      ImportDeclaration(node) {
+        const source = String(node.source.value)
+        const elsewhere = /^(?:\.{1,2}|[@~#]?)\//.test(source) && dirname(source) !== '.' && basename(source).replace(/\.[jt]sx?$/, '') === tested
+        const component = node.importKind !== 'type' && node.specifiers.some(({ local, importKind }) => importKind !== 'type' && isTested(local.name))
+        if (elsewhere && component) context.report({ node, messageId: 'apart', data: { name: source } })
+      },
+    }
+  },
+}
+
+const rendersWithProviders = {
+  meta: {
+    type: 'problem',
+    schema: [],
+    messages: {
+      render: "Render through the project's renderWithProviders, not Testing Library's render: the component then gets the providers the app gives it, and a cache of its own (react:component-testing).",
+    },
+  },
+  create(context) {
+    return {
+      ImportSpecifier(node) {
+        if (node.parent.source.value === '@testing-library/react' && node.imported.name === 'render') context.report({ node, messageId: 'render' })
+      },
+    }
+  },
+}
+
+/** The SQL and ORM clients a spec could write to the database with. */
+const DATABASE_CLIENTS = /^(?:pg|postgres|mysql2?|mariadb|sqlite3?|better-sqlite3|libsql|mongodb|mongoose|knex|kysely|mssql|pg-promise|oracledb|typeorm|sequelize|drizzle-orm|prisma|node:sqlite|bun:sqlite|@prisma\/client|@libsql\/client|@neondatabase\/serverless|@vercel\/postgres|@electric-sql\/pglite|@mikro-orm\/[^/]+)(?:\/|$)/
+
+const seedsThroughTheApi = {
+  meta: {
+    type: 'problem',
+    schema: [],
+    messages: {
+      client: "Don't reach the database from a spec: rows written behind the API skip its rules, and the spec breaks with the schema. Seed through the public API with the request fixture, or test it at the backend layer when the API can't reach it (web-e2e:e2e-testing).",
+      endpoint: "Don't seed through a test-only endpoint: it ships, or the spec tests an app nobody runs. Seed through the public API with the request fixture (web-e2e:e2e-testing).",
+    },
+  },
+  create(context) {
+    const module = (node, source) => {
+      if (typeof source?.value === 'string' && DATABASE_CLIENTS.test(source.value)) context.report({ node, messageId: 'client' })
+    }
+    /** An import or re-export of values: of types alone it reaches nothing, and Prisma's package also holds the schema's enums. */
+    const imported = (node) => {
+      const kinds = [node.importKind ?? node.exportKind, ...(node.specifiers ?? []).map((specifier) => specifier.importKind ?? specifier.exportKind)]
+      if (kinds[0] === 'type' || (kinds.length > 1 && kinds.slice(1).every((kind) => kind === 'type'))) return
+      const enums = node.source?.value === '@prisma/client' && node.specifiers.length && node.specifiers.every(({ type, imported }) => type === 'ImportSpecifier' && imported.name !== 'PrismaClient')
+      if (!enums) module(node, node.source)
+    }
+    const url = (node, text) => {
+      if (/^(?:https?:\/\/[^/]+|\$)?\/?api\/test(?:\/|$)/.test(text)) context.report({ node, messageId: 'endpoint' })
+    }
+    return {
+      ImportDeclaration: imported,
+      ExportNamedDeclaration: imported,
+      ImportExpression: (node) => module(node, node.source),
+      CallExpression: (node) => node.callee.name === 'require' && module(node, node.arguments[0]),
+      Literal: (node) => typeof node.value === 'string' && url(node, node.value),
+      // Each expression reads as a $, so an origin built from one still counts as an origin.
+      TemplateLiteral: (node) => url(node, node.quasis.map(({ value }) => value.raw).join('$')),
+    }
+  },
+}
+
+const parallelIndex = {
+  meta: {
+    type: 'problem',
+    schema: [],
+    messages: {
+      worker: "Key what a worker owns by parallelIndex, not workerIndex: a worker restarted after a failure keeps its parallelIndex and gets a new workerIndex, so its owner's data would be left behind. The environment has it as TEST_PARALLEL_INDEX (web-e2e:e2e-testing).",
+    },
+  },
+  create(context) {
+    /** Whether [node], a read of the index, may key data: not added to a number, as for a port, nor noted in the report's annotations. */
+    const keysData = (node) =>
+      !(node.parent.type === 'BinaryExpression' && [node.parent.left, node.parent.right].some((side) => typeof side.value === 'number')) &&
+      ![...ancestors(node)].some((above) => above.type === 'CallExpression' && above.callee.object?.property?.name === 'annotations')
+    const report = (node) => context.report({ node, messageId: 'worker' })
+    return {
+      MemberExpression(node) {
+        const name = node.computed ? node.property.value : node.property.name
+        if ((name === 'workerIndex' || name === 'TEST_WORKER_INDEX') && keysData(node)) report(node.property)
+      },
+      VariableDeclarator(node) {
+        for (const property of node.id.type === 'ObjectPattern' ? node.id.properties : []) {
+          if (property.key?.name !== 'workerIndex') continue
+          const variable = context.sourceCode.getDeclaredVariables(node).find(({ identifiers }) => identifiers.includes(property.value))
+          if (variable?.references.some(({ identifier, init }) => !init && keysData(identifier))) report(property.key)
+        }
+      },
+    }
+  },
+}
+
 /** The preset's rules, as an ESLint plugin. */
 export const plugin = {
   meta: { name: 'skrymer-ai-tests' },
@@ -276,11 +392,15 @@ export const plugin = {
     'timers-in-act': timersInAct,
     'no-wait-under-fake-timers': noWaitUnderFakeTimers,
     'described-markers': describedMarkers,
+    'beside-its-component': besideItsComponent,
+    'renders-with-providers': rendersWithProviders,
+    'seeds-through-the-api': seedsThroughTheApi,
+    'parallel-index': parallelIndex,
   },
 }
 
-/** The flat-config objects that hold the Vitest tests in [files] to every rule, and the Playwright specs in [e2eFiles] to the marker rule. */
-export function testRules({ files = DEFAULT_FILES, e2eFiles = DEFAULT_E2E_FILES, clockAdvances = false } = {}) {
+/** The flat-config objects that hold the Vitest tests in [files] to the component and marker rules, the Playwright specs in [e2eFiles] to the marker rule, and everything in [e2eSupport] to the seeding and worker rules. */
+export function testRules({ files = DEFAULT_FILES, e2eFiles = DEFAULT_E2E_FILES, e2eSupport = DEFAULT_E2E_SUPPORT, clockAdvances = false, providers = false } = {}) {
   const plugins = { 'skrymer-ai-tests': plugin }
   const markers = { 'skrymer-ai-tests/described-markers': 'error' }
   return [
@@ -293,9 +413,17 @@ export function testRules({ files = DEFAULT_FILES, e2eFiles = DEFAULT_E2E_FILES,
         'skrymer-ai-tests/cell-by-header': 'error',
         'skrymer-ai-tests/timers-in-act': 'error',
         'skrymer-ai-tests/no-wait-under-fake-timers': clockAdvances ? 'off' : 'error',
+        'skrymer-ai-tests/beside-its-component': 'error',
+        'skrymer-ai-tests/renders-with-providers': providers ? 'error' : 'off',
         ...markers,
       },
     },
     { name: 'skrymer-ai/react/test-rules/e2e', files: e2eFiles, plugins, rules: markers },
+    {
+      name: 'skrymer-ai/react/test-rules/e2e-support',
+      files: e2eSupport,
+      plugins,
+      rules: { 'skrymer-ai-tests/seeds-through-the-api': 'error', 'skrymer-ai-tests/parallel-index': 'error' },
+    },
   ]
 }

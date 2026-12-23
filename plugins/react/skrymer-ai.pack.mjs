@@ -170,6 +170,7 @@ export default {
       ...apiClientSteps(read, documents, at),
       ...(apiClient(read)?.handlers !== true && lintsMswTests(read) ? mswPresetSteps(read, packageJson(read), at) : []),
       ...testRulesSteps(read, at),
+      ...testSetupSteps(read),
       ...themeSwitchingSteps(read),
       ...(at ? [] : workflowIgnoreSteps(read, inRepoFolder)),
     ]
@@ -668,6 +669,57 @@ function lintsMswTests(read) {
   return typeof (pkg?.devDependencies?.msw ?? pkg?.dependencies?.msw) === 'string' && FLAT_CONFIGS.some((name) => read(name) !== null)
 }
 
+/** The configs Vitest reads, its own before Vite's (https://vitest.dev/config/). */
+const VITEST_CONFIGS = ['vitest', 'vite'].flatMap((name) => ['ts', 'mts', 'cts', 'js', 'mjs', 'cjs'].map((extension) => `${name}.config.${extension}`))
+
+/**
+ * The steps by hand for a root testing React components with Vitest whose config leaves `globals`
+ * off, or whose setup files leave StrictMode off: Testing Library then neither unmounts between tests
+ * nor turns React's act warnings on, and no test catches an effect that doesn't clean up. A config
+ * or setup file that can't be read from here, such as one merged from another module, is left alone.
+ */
+function testSetupSteps(read) {
+  const pkg = packageJson(read)
+  const has = (name) => typeof (pkg?.devDependencies?.[name] ?? pkg?.dependencies?.[name]) === 'string'
+  if (!has('vitest') || !has('@testing-library/react')) return []
+  const scripts = Object.values(pkg.scripts ?? {})
+  const config = VITEST_CONFIGS.find((name) => read(name) !== null)
+  // A config named on the command line, or a workspace file, decides in its place.
+  if (!config || scripts.some((script) => /\bvitest\b.*\s(?:--config|-c)\b/.test(script)) || ['ts', 'js', 'mts', 'mjs', 'json'].some((extension) => read(`vitest.workspace.${extension}`) !== null)) return []
+  const code = withoutComments(read(config))
+  const bare = withoutStrings(code)
+  const at = bare.search(/\btest\s*:\s*\{/)
+  if (at < 0 || /\bmergeConfig\b|\bprojects\s*:|\bextends\s*:/.test(bare)) return []
+  const open = bare.indexOf('{', at)
+  const end = closing(bare, open)
+  const block = bare.slice(open, end)
+  if (/\.\.\./.test(block)) return []
+  const source = (path) => (read(path) === null ? null : withoutComments(read(path)))
+  const listed = /\bsetupFiles\s*:\s*(\[[^\]]*\]|["'][^"']+["'])/.exec(code.slice(open, end))?.[1]
+  // Built in code, such as resolve(…), it names no file to read here.
+  if (listed === undefined && /\bsetupFiles\b/.test(block)) return []
+  // A bare name is a package, such as jest-dom's own setup, and sets neither.
+  const setups = [...(listed ?? '').matchAll(/["']([^"']+)["']/g)].map(([, path]) => path).filter((path) => /^\.{0,2}\//.test(path) || source(path) !== null).map((path) => ({ path: posix.normalize(path.replace(/^\//, '')), text: source(posix.normalize(path.replace(/^\//, ''))) }))
+  // What a setup file imports from beside it may do the setting up, one file down.
+  const texts = setups.flatMap(({ path, text }) => [
+    text,
+    ...[...(text ?? '').matchAll(/(?:\bfrom\s*|\bimport\s*\(?\s*)["'](\.{1,2}\/[^"']+)["']/g)].map(([, name]) => {
+      const target = posix.join(posix.dirname(path), name)
+      return ['', '.ts', '.tsx', '.js', '.jsx', '/index.ts', '/index.tsx', '/index.js'].map((extension) => source(`${target}${extension}`)).find((found) => found !== null) ?? null
+    }),
+  ])
+  const unread = texts.includes(null)
+  const byHand = texts.some((text) => /\bcleanup\b/.test(text ?? '')) && texts.some((text) => /\bIS_REACT_ACT_ENVIRONMENT\b/.test(text ?? ''))
+  const off = !byHand && !unread && (/\bglobals\s*:\s*false\b/.test(block) || !/\bglobals\b/.test(block)) && !scripts.some((script) => /--globals\b/.test(script))
+  // The one render helper may hold StrictMode instead, under any of its usual names.
+  const helpers = ['test', 'src/test', 'tests', 'src/tests', 'src', 'src/testing'].flatMap((folder) => ['utils', 'test-utils', 'render'].flatMap((name) => ['tsx', 'jsx', 'ts', 'js'].map((extension) => source(`${folder}/${name}.${extension}`))))
+  const strict = unread || [...texts, ...helpers].some((text) => /\breactStrictMode\s*:(?!\s*false\b)|<(?:React\.)?StrictMode\b/.test(text ?? ''))
+  return [
+    ...(off ? [{ path: config, todo: "turn on Vitest's globals (test: { globals: true }): Testing Library unmounts after each test and turns React's act warnings on through the global afterEach and beforeAll, so without them a rendered tree leaks into the next test (https://testing-library.com/docs/react-testing-library/setup/)." }] : []),
+    ...(strict ? [] : [{ path: setups[0]?.path ?? config, todo: "render every test under StrictMode in Vitest's setup file, so one catches an effect that doesn't clean up after itself: import { configure } from '@testing-library/react' and call configure({ reactStrictMode: true })." }]),
+  ]
+}
+
 /** Where setup copies this pack's test lint preset, `lint/eslint-tests.mjs`, as the root's ESLint config imports it. */
 export const TEST_RULES = 'eslint/test-rules.mjs'
 
@@ -709,6 +761,9 @@ export const withMswBans = (text) => withPreset(text, { name: 'mswBans', copy: M
 
 /** The same for a frontend that generates no handlers: the preset without the ban on hand-written ones. */
 export const withPlainMswBans = (text) => withPreset(text, { name: 'mswBans', copy: MSW_PRESET, spread: PLAIN_MSW_BANS, what: 'the MSW lint preset', doc: MSW_PRESET_DOC })
+
+/** The same for a frontend whose starter has renderWithProviders, which its tests render through. */
+export const withProviderTestRules = (text) => withPreset(text, { name: 'testRules', copy: TEST_RULES, spread: '...testRules({ providers: true })', what: 'the test lint preset', doc: TEST_RULES_DOC })
 
 /** [text], shadcn's eslint.config.js, importing the test preset setup copies in and spreading it last in the exported array. */
 export const withTestRules = (text) => withPreset(text, { name: 'testRules', copy: TEST_RULES, spread: TEST_RULES_SPREAD, what: 'the test lint preset', doc: TEST_RULES_DOC })
@@ -1147,7 +1202,7 @@ function createSteps(name, api, styleNonce = false) {
     { name: 'Ignore the test reports', edit: '.gitignore', change: (text) => `${text.trimEnd()}\n${CREATE_IGNORED.join('\n')}\n` },
     { name: 'Let the Playwright fixtures under e2e/ call use()', edit: 'eslint.config.js', change: withE2eHooksOff },
     // Setup's planner, which runs after these steps, copies the preset in (ADR 0044).
-    { name: 'Hold the tests to the testing skills’ rules', edit: 'eslint.config.js', change: withTestRules },
+    { name: 'Hold the tests to the testing skills’ rules', edit: 'eslint.config.js', change: api?.document ? withProviderTestRules : withTestRules },
     ...(api?.document ? [] : [{ name: 'Refuse a mocked HTTP client or a routed API in the tests', edit: 'eslint.config.js', change: withPlainMswBans }]),
     { name: 'Leave the lint presets’ copies out of Prettier', edit: '.prettierignore', change: withPresetsFormatIgnored, absent: '' },
     { name: 'Pause theme transitions through a class the CSP allows', edit: 'src/components/theme-provider.tsx', change: withThemeSwitchingClass },
