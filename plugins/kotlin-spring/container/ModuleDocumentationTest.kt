@@ -1,4 +1,5 @@
 {{package}}import org.junit.jupiter.api.Test
+import org.junit.jupiter.api.assertDoesNotThrow
 import org.springframework.modulith.core.ApplicationModules
 import org.springframework.modulith.docs.Documenter
 
@@ -13,8 +14,10 @@ class ModuleDocumentationTest {
 
     @Test
     fun `documents the domain modules`() {
-        Documenter(modules)
-            .writeModulesAsPlantUml()
-            .writeIndividualModulesAsPlantUml()
+        // When the diagrams are written
+        val writing = { Documenter(modules).writeModulesAsPlantUml().writeIndividualModulesAsPlantUml() }
+
+        // Then nothing fails, which is all this test checks
+        assertDoesNotThrow { writing() }
     }
 }

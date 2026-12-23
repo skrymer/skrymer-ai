@@ -32,7 +32,7 @@ ADR, or one naming no variant, the default holds. The rules below hold within an
   runs it. Each failure says what is forbidden and what to do instead. Fix it in the code, or
   amend the architecture ADR and the test together. Never weaken a rule, narrow its scope or
   delete it to make a change pass. `CodeRulesTest.kt` beside it holds the coding rules the same way:
-  its `older` list names files that broke a rule the day it was added, and only shrinks.
+  its `older` lists name files that broke a rule the day it was added, and only shrink.
 
 - **Rules live where the variant puts them.** In `domain-modules` and `event-driven`, the domain
   model is rich: invariants live in the domain type, in an `init` block or a factory, behaviour

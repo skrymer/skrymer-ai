@@ -398,7 +398,7 @@ const describedMarkers = {
         const body = node.arguments.find(isFunction)?.body
         if (body?.type !== 'BlockStatement' || !body.body.length) return
         const comments = context.sourceCode.getCommentsInside(body)
-        const bare = comments.map((comment) => ({ comment, marker: /^\W*(Given|When|Then)\W*$/i.exec(comment.value)?.[1] })).filter(({ marker }) => marker)
+        const bare = comments.map((comment) => ({ comment, marker: /^\W*(Given|When|Then)(?:\W+(?:and\W+)?(?:Given|When|Then))*\W*$/i.exec(comment.value)?.[1] })).filter(({ marker }) => marker)
         for (const { comment, marker } of bare) context.report({ loc: comment.loc, messageId: 'bare', data: { marker } })
         for (const marker of ['When', 'Then']) {
           const marked = comments.some(({ value }) => new RegExp(`\\b${marker}\\b`).test(value)) || bare.some((one) => one.marker.toLowerCase() === marker.toLowerCase())

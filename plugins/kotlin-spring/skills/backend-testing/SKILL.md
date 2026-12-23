@@ -47,6 +47,10 @@ rules that also govern tests are copied at the end.
 A test on the real database creates the rows it needs and owns them (skrymer-ai ADR 0045). A whole
 fixtures file, an API test and an adapter test are in [references/test-data.md](references/test-data.md).
 
+- **Each test marks its parts**, a line each, saying what the section does: `// Given a customer with
+  two orders`, `// When she lists them`, `// Then the newest comes first`. Never a bare marker or
+  `// When / Then` (`CodeRulesTest` refuses both, a test that asserts nothing, and a sleep: wait with
+  Awaitility).
 - **Data comes from factory functions.** Each module's test sources hold a fixtures file
   (`OrderFixtures.kt`) of functions with named parameters and valid, fixed defaults, which return
   domain objects, so the domain's own `init` checks guard every row: `customer(email = nextEmail())`,
@@ -163,7 +167,7 @@ for the OpenAPI block, [jooq.md](../backend-dev/references/jooq.md) for codegen.
   runs it. Each failure says what is forbidden and what to do instead. Fix it in the code, or
   amend the architecture ADR and the test together. Never weaken a rule, narrow its scope or
   delete it to make a change pass. `CodeRulesTest.kt` beside it holds the coding rules the same way:
-  its `older` list names files that broke a rule the day it was added, and only shrinks.
+  its `older` lists name files that broke a rule the day it was added, and only shrink.
 - **Query through the generated classes.** `PRODUCT` from `<app package>.jooq.tables.references`,
   its fields (`PRODUCT.SKU`) and its `ProductRecord`, so a wrong column or type is a compile error
   at the TDD gate. `CodeRulesTest` refuses JPA, Hibernate, Spring Data, `JdbcClient`,

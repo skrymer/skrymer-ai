@@ -32,20 +32,34 @@ class MigrationTest {
 
     @Test
     fun `every migration applies to an empty database and validates`() {
+        // When the migrations, applied as the context started, are validated
         flyway.validate()
+
+        // Then none is left to apply
         assertThat(flyway.info().pending()).isEmpty()
     }
 
     @Test
     fun `the default branch's migrations, already applied, upgrade to this branch's unchanged`() {
+        // Given a database the default branch's migrations were applied to first
         assumeTrue(skipped == null, skipped)
+
+        // When this branch's migrations have applied on top, as the context started
+        val pending = flyway.info().pending()
+
+        // Then none is left to apply
+        assertThat(pending).isEmpty()
     }
 
     @Test
     fun `an applied migration whose checksum changes stops the start, and none runs out of order`() {
-        assertThat(flyway.configuration.isValidateOnMigrate).isTrue()
-        assertThat(flyway.configuration.isOutOfOrder).isFalse()
-        assertThat(flyway.configuration.isBaselineOnMigrate).isFalse()
+        // When the app's own Flyway settings are read
+        val settings = flyway.configuration
+
+        // Then a start validates what was applied, in order, and takes no unknown schema for a baseline
+        assertThat(settings.isValidateOnMigrate).isTrue()
+        assertThat(settings.isOutOfOrder).isFalse()
+        assertThat(settings.isBaselineOnMigrate).isFalse()
     }
 
     @SpringBootConfiguration(proxyBeanMethods = false)

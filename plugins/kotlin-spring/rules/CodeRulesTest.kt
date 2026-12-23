@@ -8,9 +8,10 @@ import org.junit.jupiter.api.Test
 import org.junit.jupiter.api.fail
 
 /**
- * The backend's coding rules, as tests: how a test makes and isolates its data, how code reaches
- * the database and, in a desktop app, how the local API stays guarded. A failure is fixed in the
- * code; never by weakening a rule. `/core:setup` writes this file once, and it is the project's from then on.
+ * The backend's coding rules, as tests: what a test marks and asserts, how it makes and isolates its
+ * data, how code reaches the database and, in a desktop app, how the local API stays guarded. A
+ * failure is fixed in the code; never by weakening a rule. `/core:setup` writes this file once, and
+ * it is the project's from then on.
  */
 class CodeRulesTest {
     /**
@@ -19,6 +20,9 @@ class CodeRulesTest {
      * rule on the day this test is added; from then on the list only shrinks, as each is fixed.
      */
     private val older = setOf<String>()
+
+    /** The same for the marker rule alone, so a test listed for its markers still meets every other rule. */
+    private val olderUnmarked = setOf<String>()
 
     @Test
     fun `a test's data is the same on every run`() =
@@ -35,6 +39,37 @@ class CodeRulesTest {
     @Test
     fun `no test resets its data with Spring's test annotations`() =
         refuse(DATA_RESET, tests) { file -> file.importsAny(RESETS) }
+
+    @Test
+    fun `every test says what it does and what must follow`() =
+        refuse(UNMARKED, tests - ruleTests, before = older + olderUnmarked) { file ->
+            file.tests().mapNotNull { it.steps() }.any { steps ->
+                val comments = commentsIn(steps)
+                comments.any(BARE_MARKER::matches) || MARKERS.any { marker -> comments.none { marker in it } }
+            }
+        }
+
+    @Test
+    fun `every test asserts something`() =
+        refuse(ASSERTS_NOTHING, tests) { file ->
+            val startsSpring = file.classes(includeNested = true).any { cls ->
+                cls.annotations.any { it.name in SPRING_TESTS + SLICES }
+            }
+            file.tests().any { test ->
+                val body = test.body()
+                // An empty test of a Spring context checks that it starts.
+                if (EMPTY.matches(body)) !startsSpring else !file.asserts(body)
+            }
+        }
+
+    @Test
+    fun `no test sleeps`() =
+        refuse(SLEEP, tests) { file ->
+            val code = STRING.replace(file.code(), "")
+            val imported = file.importsAny(listOf("java.lang.Thread.sleep"))
+            SLEEPS.containsMatchIn(code) || imported && UNQUALIFIED_SLEEP.containsMatchIn(code) ||
+                file.functions(includeNested = true, includeLocal = false).any { it.delaysForReal() }
+        }
 
     @Test
     fun `the database is reached through jOOQ's generated classes`() {
@@ -67,16 +102,17 @@ class CodeRulesTest {
 
     /**
      * Fails with [message], naming each of [files] that [breaks] the rule: those in the wizard's own
-     * packages only when [shell].
+     * packages only when [shell], and those of [before] not at all.
      */
     private fun refuse(
         message: String,
         files: List<KoFileDeclaration>,
         shell: Boolean = false,
+        before: Set<String> = older,
         breaks: (KoFileDeclaration) -> Boolean,
     ) {
         val broken = files
-            .filter { file -> older.none { file.path.endsWith("/$it") } && (shell || !file.isShells()) }
+            .filter { file -> before.none { file.path.endsWith("/$it") } && (shell || !file.isShells()) }
             .filter(breaks)
         if (broken.isNotEmpty()) fail((listOf(message, "In:") + broken.map { "  ${it.path}" }).joinToString("\n"))
     }
@@ -123,6 +159,23 @@ class CodeRulesTest {
             tests.any { transaction(it.annotations)?.commits() == false }
     }
 
+    private fun KoFileDeclaration.tests() =
+        functions(includeNested = true, includeLocal = false).filter { it.isTest() }
+
+    private fun commentsIn(code: String) =
+        STRING_OR_COMMENT.findAll(code).map { it.value }.filter { it.startsWith("/") }.toList()
+
+    /** The test's steps, comments and all, or null for one without any: an empty body, or one expression. */
+    private fun KoFunctionDeclaration.steps(): String? {
+        val code = body()
+        val hasSteps = code.startsWith("{") || COROUTINE_BODY.containsMatchIn(code)
+        return if (hasSteps && !EMPTY.matches(code)) text.drop(bodyStart()) else null
+    }
+
+    /** Whether a coroutine waits out a `delay`: in `runBlocking` it does, while `runTest` skips it. */
+    private fun KoFunctionDeclaration.delaysForReal() =
+        body().let { "runBlocking" in it && DELAY.containsMatchIn(it) }
+
     private fun KoFunctionDeclaration.isTest() = annotations.any { it.name in TESTS }
 
     private fun transaction(annotations: List<KoAnnotationDeclaration>) =
@@ -145,6 +198,9 @@ class CodeRulesTest {
     private companion object {
         const val GENERATED = "/src/generated/"
 
+        /** What every test marks; one with nothing to arrange has no Given. */
+        val MARKERS = listOf("When", "Then")
+
         // No rule judges generated code, or this file, which names what it refuses.
         val production = Konsist.scopeFromProduction().files.filter { GENERATED !in it.path }
         val tests = Konsist.scopeFromTest().files.filter { GENERATED !in it.path && it.name != "CodeRulesTest" }
@@ -152,6 +208,13 @@ class CodeRulesTest {
         // The migrations' own tests run Flyway, on a database they name and a schema no class is generated
         // for, and write no rows. Setup takes a test naming Flyway's whole package for one, so this doesn't.
         val migrationTests = tests.filter { file -> file.imports.any { it.name.startsWith("org.flyway") } }.toSet()
+
+        val RULE_LIBRARIES = listOf("com.lemonappdev.konsist.", "com.tngtech.archunit.")
+
+        // A rule of the architecture or of this file is one statement about the code: it has nothing to do first.
+        val ruleTests = tests.filter { file ->
+            file.imports.any { import -> RULE_LIBRARIES.any { import.name.startsWith(it) } }
+        }.toSet()
 
         /** Whether the build has jOOQ, here or in the module whose code imports it. */
         val jooq = runCatching { Class.forName("org.jooq.DSLContext") }.isSuccess ||
@@ -173,6 +236,100 @@ class CodeRulesTest {
 
         /** A string, a character or a comment: matching strings first keeps a `//` inside one. */
         val STRING_OR_COMMENT = Regex("""$LITERAL|'(?:[^'\\\n]|\\.)[^'\n]{0,8}'|//[^\n]*+|/\*[\s\S]*?\*/""")
+
+        /** A marker that describes nothing: `// When`, or `// When / Then`. */
+        val BARE_MARKER = Regex(
+            """/[/*]\W*(?:given|when|then)(?:\W+(?:and\W+)?(?:given|when|then))*\W*""",
+            RegexOption.IGNORE_CASE,
+        )
+        val COROUTINE_BODY =
+            Regex(
+                """^=\s*(?:runTest|runBlocking|testApplication)\b(?:<[^>]*>)?\s*""" +
+                    """(?:\((?:[^()]|\([^()]*\))*\))?\s*\{""",
+            )
+
+        /** A body with no code: what is left of it once its comments are gone. */
+        val EMPTY = Regex("""[\s{}]*""")
+
+        /** A call that can fail the test: an assertion library's, a mock's or an HTTP test client's. */
+        val ASSERTION = Regex(
+            """(?:\b|::)assert\w+|::expect\w+|(?<![.\w])(?:expect(?!ed)\w*|fail|check(?:NotNull|All)?|""" +
+                """(?:Mockito\.|Approvals\.)?(?:co)?[vV]erify(?:All|Order|Sequence|Count|NoInteractions|""" +
+                """NoMoreInteractions)?|confirmVerified|(?:BDD\w+\.)?then(?:Throw\w*|Code)?)""" +
+                """\s*(?:<[^>\n]*>)?\s*[({]|""" +
+                """\.(?:andExpect\w*|expect(?:Status|Header|Cookie|Body\w*|Next\w*|Error\w*|Complete|All))\s*""" +
+                """(?:<[^>\n]*>)?\s*[({]|\bshould(?:[A-Z]\w*)?\b""",
+        )
+
+        /** What asserts only in a file on the library it belongs to, since other code has methods by these names. */
+        val LIBRARY_ASSERTIONS = mapOf(
+            "org.awaitility." to Regex("""\.until\w*\s*[({]"""),
+            "io.restassured." to Regex("""\.(?:then\(\)|Then\s*\{|statusCode\()"""),
+            "com.tngtech.archunit." to Regex("""\.check\("""),
+            "org.springframework.modulith." to Regex("""\.verify\("""),
+            "reactor.test." to Regex("""\.verify\w*\("""),
+        )
+        val CALL = Regex("""(\.\s*)?\b(\w+)\s*(?:<[^>\n]*>)?\s*[({]|::(\w+)""")
+        val SLEEPS = Regex("""\b(?:Thread|(?:NANO|MICRO|MILLI)?SECONDS|MINUTES|HOURS|DAYS)\.sleep\(""")
+        val UNQUALIFIED_SLEEP = Regex("""(?<![.\w])sleep\(""")
+        val DELAY = Regex("""(?<![.\w])(?:kotlinx\.coroutines\.)?delay\(""")
+
+        fun KoFileDeclaration.asserts(code: String) = assertsItself(code) || callsAny(code, assertingHelpers)
+
+        /** Whether [code], of this file, calls an assertion library, and not only a helper that does. */
+        fun KoFileDeclaration.assertsItself(code: String) =
+            ASSERTION.containsMatchIn(code) ||
+                LIBRARY_ASSERTIONS.any { (library, call) ->
+                    call.containsMatchIn(code) && imports.any { it.name.startsWith(library) }
+                }
+
+        /**
+         * Whether [code] calls one of [helpers]. A call on another object counts only by a name no production
+         * function has, so a helper called `save` doesn't stand for the repository's.
+         */
+        fun callsAny(code: String, helpers: Set<String>) = CALL.findAll(code).any { call ->
+            val (receiver, called, reference) = call.destructured
+            val name = called.ifEmpty { reference }
+            name in helpers && (receiver.isEmpty() || name !in productionNames)
+        }
+        val productionNames: Set<String> by lazy {
+            production.flatMap { it.functions(includeNested = true, includeLocal = false) }.map { it.name }.toSet()
+        }
+
+        /** [text] with each string, comment and name in backticks blanked, at the same length. */
+        fun blanked(text: String): String {
+            val code = STRING_OR_COMMENT.replace(text) { " ".repeat(it.value.length) }
+            return QUOTED_NAME.replace(code) { "_".repeat(it.value.length) }
+        }
+        val QUOTED_NAME = Regex("`[^`\\n]*`")
+
+        /** Where the function's body starts in its text, at its `{` or `=`: past its annotations and parameters. */
+        fun KoFunctionDeclaration.bodyStart(): Int {
+            val code = blanked(text)
+            var at = code.indexOf('(', Regex("""\bfun\b""").find(code)?.range?.first ?: 0).coerceAtLeast(0)
+            var depth = 0
+            do {
+                if (code[at] == '(') depth++ else if (code[at] == ')') depth--
+                at++
+            } while (depth > 0 && at < code.length)
+            return code.indexOfAny(charArrayOf('{', '='), at).let { if (it < 0) code.length else it }
+        }
+
+        /** The function's body as code alone. */
+        fun KoFunctionDeclaration.body() = blanked(text).drop(bodyStart())
+
+        /** The test sources' own functions that assert, themselves or through another of them, by name. */
+        val assertingHelpers: Set<String> by lazy {
+            val functions = tests.associateWith { it.functions(includeNested = true, includeLocal = false) }
+            val direct = functions
+                .flatMap { (file, own) -> own.filter { file.assertsItself(it.body()) } }
+                .map { it.name }.toSet()
+            val helpers = functions.values.flatten().map { it.name to it.body() }
+            generateSequence(direct) { asserting ->
+                (asserting + helpers.filter { (_, body) -> callsAny(body, asserting) }.map { it.first })
+                    .takeIf { it.size > asserting.size }
+            }.last()
+        }
 
         /** A new value on each run; a `Random` seeded with a literal or a constant gives the same ones. */
         val RANDOM = Regex(
@@ -249,6 +406,17 @@ class CodeRulesTest {
             "A test's values are the same on every run: one that changes makes a failure, or a mutant, come and go. " +
                 "Give the fixture a fixed default, take a unique key from the fixtures file's prefix and counter, " +
                 "seed a Random with a literal, and use @TempDir for a folder."
+        const val UNMARKED =
+            "A test marks its parts, so a reader sees what it proves: // Given, // When and // Then, each with a " +
+                "one-line description, such as `// When the customer places it`. Give the When and the Then a line " +
+                "each, never a bare marker or `// When / Then`. A test with nothing to arrange leaves out the Given."
+        const val ASSERTS_NOTHING =
+            "A test that asserts nothing passes whatever the code does. Assert the outcome it is named for; where " +
+                "that is not failing, say so with assertDoesNotThrow."
+        const val SLEEP =
+            "A sleep is too short on a slow machine and wasted on a fast one. Wait for the outcome with Awaitility's " +
+                "await().untilAsserted { … }, hold a fake's answer with a CountDownLatch, or test a coroutine in " +
+                "runTest."
         const val TEST_TRANSACTION =
             "No test runs in a transaction of its own: it hides a missing @Transactional and after-commit work, " +
                 "as production commits. Remove @Transactional and let the work commit, on keys only this test uses. " +

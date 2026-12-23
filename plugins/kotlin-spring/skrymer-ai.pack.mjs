@@ -771,7 +771,7 @@ function ruleTests(files, konsist) {
       path: `${/^(?:.*\/)?src\/[^/]+\//.exec(konsist ?? '')?.[0] ?? 'src/test/'}kotlin/CodeRulesTest.kt`,
       content: template('rules/CodeRulesTest.kt'),
       present: declares('CodeRulesTest'),
-      todo: 'judges the code this project already has: once it is written, run it, and fix each file it names or list it in its `older` set, which only shrinks from then on.',
+      todo: 'judges the code this project already has: once it is written, run it, and fix each file it names or list it in its `older` set (`olderUnmarked` for one that only lacks markers), which only shrinks from then on.',
     },
     ...(pkg
       ? [{

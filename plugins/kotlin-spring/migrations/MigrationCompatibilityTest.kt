@@ -49,18 +49,25 @@ class MigrationCompatibilityTest {
 
     @Test
     fun `no migration of the default branch is deleted`() {
+        // When this branch's migrations are compared with the default branch's
         assumeTrue(skipped == null, skipped)
+
+        // Then each of the default branch's is still there
         assertThat(deleted).withFailMessage { "$DELETED ${deleted.joinToString()}" }.isEmpty()
     }
 
     @Test
     fun `the release that is running keeps working on the new schema`() {
+        // When the schema this branch's migrations leave is compared with the default branch's
         assumeTrue(skipped == null, skipped)
+
+        // Then nothing the running release reads or writes is gone or newly required
         assertThat(breaches).withFailMessage { "$BREAKING\n${breaches.joinToString("\n") { "- $it" }}" }.isEmpty()
     }
 
     @Test
     fun `the dev seed runs again without an error, a new row or a schema change`() {
+        // Given the repeatable dev seeds, none ignoring a conflict or changing the schema
         val seeds = sqlFiles(Path.of(SEEDS)).filter { it.fileName.toString().startsWith("R__") }
         assumeTrue(seeds.isNotEmpty(), "no R__ seed in $SEEDS")
         val ignoring = seeds.filter { INSERT_IGNORE.containsMatchIn(withoutComments(Files.readString(it))) }
@@ -72,6 +79,8 @@ class MigrationCompatibilityTest {
         val seeding = Flyway.configure().configuration(flyway.configuration)
             .locations(*locations.toTypedArray()).placeholders(devPlaceholders()).load()
         val unseeded = schema(flyway)
+
+        // When they run once, and then again
         seeding.migrate()
         assertThat(schema(flyway)).withFailMessage(SEED_CHANGES_SCHEMA).isEqualTo(unseeded)
 
@@ -82,6 +91,8 @@ class MigrationCompatibilityTest {
         } catch (refused: FlywayException) {
             fail("$SEED_REPEATS It failed: ${refused.message}", refused)
         }
+
+        // Then the second run added no row
         val grown = rowCounts().filter { (table, rows) -> rows != once[table] }.keys
         assertThat(grown)
             .withFailMessage { "$SEED_REPEATS It changed the number of rows in: ${grown.joinToString()}" }
