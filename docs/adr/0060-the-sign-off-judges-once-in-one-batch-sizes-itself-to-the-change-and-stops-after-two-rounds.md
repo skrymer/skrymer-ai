@@ -1,24 +1,24 @@
 # The sign-off judges once in one batch, sizes itself to the change and stops after two rounds
 
-The workflow has four goals: good code, code that meets its requirements, tests that verify those requirements, and an attempt to break the result. It should reach them as fast as it can. Until now no gate could be narrowed or skipped, and nothing limited how often one ran again, so each fix sent the change back through gates it had already passed.
+The workflow has four goals: good code, code that meets its requirements, tests that verify those requirements, and an attempt to break the result. It should reach them as fast as it can. Until now a project chose its gates once for every change, whatever its size, and nothing limited how often one ran again, so each fix sent the change back through gates it had already passed.
 
-One feature's sign-off was measured in depth, on v0.7.1 (54 files, about 3,100 lines added). First commit to merge took about 66 hours. For about 50 of them nothing ran, mostly while a question waited for the user. The agents worked 11.6 hours in total, some side by side:
+One feature's sign-off was measured in depth, on v0.7.1 (54 files, about 3,100 lines added). First commit to merge took about 66 hours. For about 50 of them nothing ran, mostly while a question waited for the user. The agents worked about 11 hours in total, some side by side:
 
 | Step | Runs | Agent time | What it gave |
 |---|---|---|---|
 | Mutation triage | 15 | 441 min | 679 rows, 49 marked fixed: 26 from the first sweep's 62 rows, 23 from the other 617 |
 | Resolutions pass | 10 | 76 min | rejected a defective fix that had a proven red, a regression the branch introduced, and two of the ledger's rows; recovered review findings missing from the pack |
-| Acceptance ledger | 13 | 67 min | 2 criteria not fully tested, and 2 more after the resolutions pass sent rows back |
+| Acceptance ledger | 13 | 37 min | 2 criteria not fully tested, and 2 more after the resolutions pass sent rows back |
 | Break-it tester | 2 | 28 min | 5 findings, 2 fixed |
-| Code review | 10 | 23 min | 36 findings, 14 fixed |
+| Code review, with the `/code-review` run beside it | 10 | 35 min | 36 findings, 14 fixed |
 | Adversary | 11 | 12 min | no findings |
 
 - **Rounds went on finding less.** Code review rounds 3 to 10 raised 27 findings, and 7 of its 14 fixes came from them. One axis label came up in 8 of the 10 rounds, 6 of them after the user had ruled on it. The later briefs that were read didn't pass that ruling on.
 - **Break-it came late.** It first ran about 52 hours after the first code review, about 10 of them active, and its fixes reopened gates that had passed.
-- **Most late fixes had one of two causes.** Of the 6 fixes from code review round 5 on and from break-it, 4 were error states no criterion mentioned, and 3, two of those 4 among them, broke a rule the project's design document already had.
+- **Most late fixes had one of two causes.** Of the 6 fixes from code review round 5 on and from break-it, 4 were error states no criterion mentioned, and 3, two of those 4 among them, broke a rule the project's design document already had. All 3 were in the first commit judged, and no judge was briefed with that document.
 - **Waiting for rulings took longer than any gate:** about 42 of the 50 idle hours went on three unanswered questions, each with a recommendation. A further 8 passed because a turn ended between two gates without asking anything.
 
-The finding records of three other sign-offs were read too, two of them of one feature. In one, an adversary finding led to 5 fixes, and its second run found something the first run's fixes had added.
+The finding records of three other sign-offs were read too, two of them of one feature. In one, an adversary finding led to 5 fixes. In two, its second run found something: a date bug, and a rule missing from an ADR.
 
 ## What the practice says
 
@@ -31,23 +31,23 @@ The finding records of three other sign-offs were read too, two of them of one f
 
 This changes [ADR 0013](0013-core-orders-the-sign-off-and-fresh-read-only-agents-judge-it.md): its gate order, and its rule that the whole fixed core runs in every sign-off. Core still owns the order, and every judgement still comes from a fresh, read-only agent.
 
-1. **States are settled before the build** (#499). Loading, empty, error, retry and boundary behaviour are acceptance criteria, agreed with the user. This prevents only part of the late findings: the design document's rules are the second round's job (4).
+1. **States are settled before the build** (#499). Loading, empty, error, retry and boundary behaviour are acceptance criteria, agreed with the user. This prevents only part of the late findings: the design document's rules are checked in both rounds (4).
 2. **One batch judges one commit** (#515). After simplify, the reviewers, the ledger, the adversary, the verify walk and the break-it tester all judge the same commit, and nothing is edited until all have returned. What a fix touches is walked again, so the code that ships is still the code that was walked.
-3. **The mutation sweep runs once, after the first round's fixes** (#516). It covers the changed lines, and hands over at most one survivor for each line and seven for each file. The second round reviews the tests it adds. A fix made after it re-sweeps only what it changed.
-4. **Each judge runs at most twice** (#324). The second round starts from the fixes, and may read everything. It includes the design reviewer, where that gate is selected, who also checks the fixes against the project's design document. Each brief carries the user's rulings, as rulings, so a settled question isn't raised again. Whatever is still open is then decided as in 7.
-5. **A script sizes the sign-off** (#517). A change of at most 100 source lines, in one stack and touching nothing on the risk list, gets the build, the test weakening check, one code review, the ledger with its proven reds and, for an app with a screen, the verify walk. If any of them led to a fix, the resolutions pass checks it. Everything else gets the full sign-off. The agent can't choose the small one.
-6. **The adversary and the audits run less often** (#518). The adversary runs in the first batch only. The resolutions pass runs after each round's fixes, so at most twice, the second time also over what the decisions taken after round two changed. A row it rejects is fixed and checked again by that agent alone. The conformance auditor and the retro run in the first full sign-off after a project takes a new skrymer-ai release, and whenever the user asks. The conformance script still checks every sign-off.
+3. **The mutation sweep runs once, after the first round's fixes** (#516). It covers the changed lines, and hands over at most one survivor for each line. The second round reviews the tests it adds. A fix made after it re-sweeps only what it changed, as #497 already has it.
+4. **Each judge runs at most twice** (#324). The second round starts from the fixes, and may read everything. Where design review is selected, the project's design document is checked too: against the whole change in the first round, and against the fixes in the second. Walking a criterion again after a fix, with the audit of that walk, is proof and not a round, so it isn't capped. Each brief carries the user's rulings, as rulings, so a settled question isn't raised again. Whatever is still open is then decided as in 7.
+5. **A script sizes the sign-off** (#517). A change of at most 100 source lines, in one stack and touching nothing on the risk list, gets the build, the test weakening check, the code review under the same cap, the ledger with its proven reds and, for an app with a screen, the verify walk. If any of them led to a fix, the resolutions pass checks it. Everything else gets the full sign-off. The agent can't choose the small one.
+6. **The adversary and the audits run less often** (#518). The adversary runs in the first batch only. The resolutions pass runs after each round's fixes, so at most twice, the second time after the last decision. It judges every decision the agent took, one that dismissed a finding included, and that the logged question states the finding as the judge gave it. A row it rejects is fixed and checked again by that agent alone. The conformance auditor and the retro run in the first full sign-off after a project takes a new skrymer-ai release, and whenever the user asks. The conformance script still checks every sign-off.
 
-7. **The sign-off decides and logs, and doesn't wait** (#522). It takes the option it recommends, in a commit of its own, and goes on. Each feature gets one tracker issue, linked from the PR, with every such decision, its options and how to undo it, for the user to review once the feature is done. A decision the agent took is never recorded as the user's ruling. It still stops for what can't be undone or acts outside the repo, for weaker security or privacy, for going against a criterion or a recorded decision, and for a choice where a wrong guess wastes most of the work, and it does everything else first.
+7. **The sign-off decides and logs, and doesn't wait** (#522). It takes the option it recommends, in a commit of its own, and goes on. It never decides its own tests easier: an acceptance criterion is changed or dropped, and an existing test weakened, only on the user's words. Where those are missing it takes the option that keeps the criterion and the test. It may add a criterion for behaviour nothing defines, marked as its own and listed for review. Each feature gets one tracker issue, linked from the PR, with every such decision, its options and how to undo it, for the user to review once the feature is done. A decision the agent took is never recorded as the user's ruling. It still stops for what can't be undone or acts outside the repo, for weaker security or privacy, for going against a criterion or a recorded decision, and for a choice where a wrong guess wastes most of the work, and it does everything else first.
    - A turn can't end between gates with nothing running and nothing asked (#425).
    - A project's standing answers settle what the user has already decided for every feature (#522). When the user settles the same kind of decision twice, a new one is proposed (#524).
    - Foreseeable choices are asked before the build, in one list with the states (#523).
 
 Every report names what didn't run and why, and never counts it as passed.
 
-**What doesn't change:** the test-first gate, a proven red for each criterion and each fix, the test weakening check, the ledger, judges that hold only their brief, and the rule that a finding is fixed, justified, ruled on or decided and logged. Nothing is dropped for running out of rounds.
+**What doesn't change:** the test-first gate, a proven red for each criterion and each fix, the test weakening check, the ledger, judges that hold only their brief, and that every finding a judge raises gets a recorded answer. What changes is that the answer may now be the agent's own decision, checked by the resolutions pass and reviewed by the user afterwards.
 
-**It ships in two releases,** and the skills keep describing today's sign-off until each does. The first takes out the waiting and the repeats, and leaves the gates' order alone: #499, #425, #522, #324 and #518. The second changes the order, the sweep and the size: #515, #516 and #517. Shipping one change at a time would say more about what each does, but would hold the rest back for as many sign-offs. The rework report (#520) is fixed before the two are compared. #523 and #524 follow.
+**It ships in two releases,** and the skills keep describing today's sign-off until each does. The first takes out the waiting and the repeats: #499, #425, #522, #515, #324 and #518. #515 is in it because a cap on rounds with break-it still last would leave break-it's fixes unreviewed. The second changes the sweep and the size: #516 and #517. Shipping one change at a time would say more about what each does, but would hold the rest back for as many sign-offs. The rework report (#520) is fixed before the two are compared. #523 and #524 follow.
 
 ## Options weighed
 
@@ -56,17 +56,18 @@ Every report names what didn't run and why, and never counts it as passed.
 - **Limit the second round to the fix's own lines.** It would miss what a fix breaks elsewhere.
 - **Drop the adversary.** It found nothing in the sign-off measured here, but one finding led to 5 fixes in another, and one run costs about a minute.
 - **Run the resolutions pass once, after the last fix.** This was the first version of this decision. It rested on a count that took the pass for bookkeeping. It had caught a defective fix behind a proven red, which a single late run would have found only at the very end.
-- **Keep asking, but with every question in one message.** It would save the least: one unanswered message still stops everything, and the four answers that were checked all took the recommended option.
+- **Keep asking, but with every question in one message.** It would save the least: one unanswered message still stops everything, and of the 33 answered questions that came with a recommendation, the user took it in 27.
+- **Hand over at most seven survivors for each file, as Google does.** That limit spares people from too many mutants at once, and the triager is an agent. The waste was in the 14 repeated sweeps. The first one gave 26 fixes for 62 rows, and a cap of seven would have held back at least 8 of its 24 lines with a real gap.
 - **Let the agent judge whether a change is small.** The author of a change is the wrong one to say it needs less checking.
 
 ## Consequences
 
+- **About one decision in six may be overturned.** In the measured sign-off the user overruled or changed 6 of 33 recommendations. One they took rested on a wrong fact, which the resolutions pass caught, so that pass judges the decisions too.
 - **An overturned decision costs more at the end than a question would have at the start.** Later work may rest on it. A commit for each decision makes it easier to undo, not free.
-- **Some real bugs will be logged as decisions instead of being fixed on the way.** Rounds 3 to 10 led to 7 code review fixes. Settled states, break-it in the first batch and the design document check should bring some of them forward, and the user sees the rest. How many can't be told before it is measured.
-- **A small change is checked by fewer agents.** No adversary, mutation sweep or break-it tester sees it. No small change was measured, so the limit of 100 lines rests on Google's guidance, which is about what a reviewer can take in, not about skipping checks. The risk list is what keeps a dangerous one-line change out.
+- **Some real bugs will ship unfound.** What only a third round would raise is in no log. Rounds 3 to 10 led to 7 code review fixes, 2 of them regressions from earlier fixes that round two hadn't caught. Settled states, break-it in the first batch and the design document check should bring some of them forward. How many can't be told before it is measured.
+- **A small change is checked by fewer agents.** It skips simplify, the adversary, the mutation sweep, break-it, and the design, ADR, security and language reviews. One fix of 36 lines in the measured sign-off had 3 real gaps that only the sweep found. No whole small change was measured, so the limit of 100 lines rests on Google's guidance, which is about what a reviewer can take in, not about skipping checks. The risk list is what keeps a dangerous one-line change out.
 - **Judging before the sweep means the first round reads tests the sweep may add to.** The second round covers those.
-- **The cap on survivors holds real gaps back.** In the measured sweep one file had 13 lines with a real gap, so at least 6 would have been held back. The output says how many were.
-- **The adversary's second run is given up.** It did find something once. The second round's other judges read the same fixes.
-- **The limits rest mostly on one measured sign-off.** After five more sign-offs, compare the rework report with the table above, and change the limits if bugs reach users that a dropped round would have caught.
+- **The adversary's second run is given up.** It found something in two of the three other sign-offs. The second round's other judges read the same fixes.
+- **The limits rest mostly on one measured sign-off.** After five more sign-offs, compare the rework report with the table above, and change the limits if they cost too much. Bugs filed after a merge are the sign that they catch too little: the retro names the gate that should have caught each.
 - **Running the conformance auditor and the retro once per release rests on their cost alone** (17 minutes here). What they found wasn't counted.
 - **Judges whose brief or text changes are recalibrated** ([ADR 0050](0050-the-judging-agents-are-calibrated-on-seeded-defects-and-clean-changes-with-catch-and-clean-pass-rates-apart.md)).
