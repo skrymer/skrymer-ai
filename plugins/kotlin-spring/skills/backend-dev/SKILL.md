@@ -31,7 +31,8 @@ ADR, or one naming no variant, the default holds. The rules below hold within an
   Konsist test into the test tree as `src/test/kotlin/ArchitectureTest.kt`, and `./gradlew build`
   runs it. Each failure says what is forbidden and what to do instead. Fix it in the code, or
   amend the architecture ADR and the test together. Never weaken a rule, narrow its scope or
-  delete it to make a change pass.
+  delete it to make a change pass. `CodeRulesTest.kt` beside it holds the coding rules the same way:
+  its `older` list names files that predate it, and only shrinks.
 
 - **Rules live where the variant puts them.** In `domain-modules` and `event-driven`, the domain
   model is rich: invariants live in the domain type, in an `init` block or a factory, behaviour
@@ -85,16 +86,15 @@ never write a second compose file or Dockerfile. They are the project's to edit.
   shows the running commit at `git.commit.id` (`unknown` otherwise). Compose stops while a
   secret is unset. Only the app's port is published: beside a frontend, the backend answers
   only through the frontend's `/api/` proxy.
-- **When it is unhealthy**, `docker compose ps` shows each service's health, and
-  `docker compose logs <service>` why. The app's health check reads its readiness probe,
-  `/actuator/health/readiness`: on the management port, 8081, in compose, and on the app's own
-  port under `bootRun`. Prometheus answers on `127.0.0.1:9090` locally, where *Status → Target
+- **To see its health**, locally as in production, `docker compose ps` shows each service's and
+  `docker compose logs <service>` why it is unhealthy. The app's health check reads its readiness
+  probe, `/actuator/health/readiness`, from inside its container, on the management port, which no
+  compose file publishes (`/core:setup --check` names one that does); under `bootRun` it is on the
+  app's own port. Prometheus answers on `127.0.0.1:9090` locally, where *Status → Target
   health* (`/targets`) says whether it reaches the app. Grafana answers on `127.0.0.1:3000`, and its *JVM and HTTP*
   dashboard shows each app's request rate, server errors, p95 and p99 latency, heap, GC, threads
   and CPU. Judge latency against the targets the architecture ADR's *Quality attributes* record.
-  In production nothing but the app's port is published: read health with
-  `docker compose ps`, and reach the actuator or Prometheus through `docker compose exec` on the
-  host.
+  The rest of the actuator, and Prometheus in production, are reached through `docker compose exec`.
 
 ## Spring Tools: config and versions only
 
@@ -148,10 +148,9 @@ exclusions and an example adapter are in [references/jooq.md](references/jooq.md
 
 - **Query through the generated classes.** `PRODUCT` from `<app package>.jooq.tables.references`,
   its fields (`PRODUCT.SKU`) and its `ProductRecord`, so a wrong column or type is a compile error
-  at the TDD gate. Never JPA, Hibernate or Spring Data, and no SQL strings: not through `JdbcClient`
-  or `JdbcTemplate`, and not through jOOQ's plain SQL (`DSL.table("product")`, `DSL.field("sku")`,
-  `dsl.fetch("select …")`). An older adapter written with SQL strings is no precedent: new code
-  uses the DSL.
+  at the TDD gate. `CodeRulesTest` refuses JPA, `JdbcClient`, `JdbcTemplate` and SQL in a string,
+  jOOQ's own `DSL.table("product")` included. An older adapter written with SQL strings is no
+  precedent: new code uses the DSL.
 - **A build without codegen gets it first.** Add the block from the reference, for the root's
   database, before writing the query; `/core:setup --check` names it too.
 - **A schema change is a migration, then regeneration, committed together.** Add the `V<next>__`

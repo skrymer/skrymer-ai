@@ -85,7 +85,7 @@ backend's words. A restore checks, migrates and refuses an upload before the dat
 - **A backup in code goes through `Backups`.** A scheduled backup, a support endpoint or a backup
   before a risky change injects `Backups` (`backend/src/main/kotlin/<package>/backup/Backups.kt`)
   and calls `backUpTo(file)`, which makes the same archive the menu does, on either database. Never
-  launch `pg_dump` from Kotlin (`ProcessBuilder`, `Runtime.exec`), look up the binaries, or read
+  launch `pg_dump` from other Kotlin, which `CodeRulesTest` refuses, look up the binaries, or read
   the database's password for it; say so if asked to.
 - **Where the safety copies are.** Each restore keeps the data it replaced, the newest three. On
   SQLite they are files, `backups/before-restore-<time>.db` beside the database, which the menu can

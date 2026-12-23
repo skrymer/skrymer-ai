@@ -309,9 +309,11 @@ export default {
     },
   ],
   architectureTest: {
+    rules: ruleTests,
     path: 'src/test/kotlin/ArchitectureTest.kt',
     // In any test source set of any module under the root, wherever the test was moved.
-    present: { files: TEST_SOURCES, contains: /\bcom\.lemonappdev\.konsist\b/ },
+    // The coding rules' test runs on Konsist too, and stands in for no architecture test.
+    present: { files: TEST_SOURCES, contains: /^(?![^]*\bclass\s+CodeRulesTest\b)[^]*\bcom\.lemonappdev\.konsist\b/ },
     // Any Gradle file in the project, so Konsist named by a convention plugin or a version catalog counts.
     dependency: {
       files: GRADLE_FILES,
@@ -749,6 +751,29 @@ function documenterTest(documents, files, read) {
     .replace('{{package}}', app.pkg ? `package ${kotlinPackage(app.pkg)}\n\n` : '')
     .replaceAll('{{app}}', app.name)
   return [{ path: `src/test/kotlin/${app.pkg ? `${app.pkg.replaceAll('.', '/')}/` : ''}ModuleDocumentationTest.kt`, content }]
+}
+
+/** [name]'s test, by its class, wherever it was moved. */
+const declares = (name) => new RegExp(`\\bclass\\s+${name}\\b`)
+
+/**
+ * The tests holding the coding rules of a root with these [files], each `{ path, content, present }`,
+ * `present` matching a test source that has it: the rules' own and, in a desktop app's backend, the
+ * one asking every endpoint without a credential, beside the `localCaller` it calls.
+ */
+function ruleTests(files) {
+  const template = (path) => readFileSync(new URL(path, import.meta.url), 'utf8')
+  const [, sources, pkg] = files.map((file) => /^(.*\bsrc\/test\/kotlin)\/(.+)\/localapi\/LocalCaller\.kt$/.exec(file)).find(Boolean) ?? []
+  return [
+    { path: 'src/test/kotlin/CodeRulesTest.kt', content: template('rules/CodeRulesTest.kt'), present: declares('CodeRulesTest') },
+    ...(pkg
+      ? [{
+          path: `${sources}/${pkg}/localapi/EndpointsNeedACredentialTest.kt`,
+          content: templateFile('local-api', 'EndpointsNeedACredentialTest.kt', pkg.replaceAll('/', '.')),
+          present: declares('EndpointsNeedACredentialTest'),
+        }]
+      : []),
+  ]
 }
 
 /** The defaults' section for a root with a dev profile: the ignored patterns, and why. */
