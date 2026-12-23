@@ -1,7 +1,7 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { execSync, spawnSync } from 'node:child_process'
-import { existsSync, readFileSync, writeFileSync } from 'node:fs'
+import { existsSync, readFileSync, readdirSync, symlinkSync, writeFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { GIT_ENV, git, writeFiles } from './git-fixture.mjs'
@@ -221,6 +221,23 @@ test('an Edit that lands while a command runs is not rolled back', () => {
   assert.equal(read(dir, 'web/src/cart.ts'), 'export const total = 7\n')
 })
 
+test('an Edit that lands while a command runs stands in a project opened through a symlink', () => {
+  // Given a Bash call under way in a project opened through a symlink
+  const link = join(tempDir('bash-write-check-link-'), 'shop')
+  symlinkSync(project(), link)
+  const id = 'toolu_overlap_link'
+  hook(link, 'PreToolUse', 'sleep 1', id)
+
+  // When an approved Edit changes a gated file before the Bash call ends
+  writeFileSync(join(link, 'web/src/cart.ts'), 'export const total = 7\n')
+  edited(link, 'web/src/cart.ts')
+  const { stdout } = hook(link, 'PostToolUse', 'sleep 1', id)
+
+  // Then the Edit stands
+  assert.equal(stdout, '')
+  assert.equal(read(link, 'web/src/cart.ts'), 'export const total = 7\n')
+})
+
 test('a command that runs a pack’s formatter may rewrite the files it formats', () => {
   // Given a gated file
   const dir = project()
@@ -365,4 +382,104 @@ test('a command run in a worktree of the project has its gated writes put back t
   // Then the worktree's file is put back and named
   assert.equal(read(worktree, 'web/src/cart.ts'), 'export const total = 0\n')
   assert.match(JSON.parse(stdout).reason, /web\/src\/cart\.ts/)
+})
+
+/** A project with a kotlin-spring root on Konsist, for which setup plans a gated test file, CodeRulesTest. */
+const unsetUp = () =>
+  project({
+    '.claude/skrymer-ai.config.mjs': CONFIG.replace("react: { roots: ['web'] }", "'kotlin-spring': { roots: ['backend'] }"),
+    'backend/build.gradle.kts': 'plugins { id("org.springframework.boot") version "4.0.0" }\ndependencies { testImplementation("com.lemonappdev:konsist:0.17.3") }\n',
+    'backend/src/main/kotlin/Shop.kt': 'package shop\n',
+    'backend/src/test/kotlin/ShopTest.kt': 'package shop\nimport com.lemonappdev.konsist.api.Konsist\n',
+  })
+
+test('setup applied in a worktree keeps its gated file and leaves nothing of the check in the checkout', () => {
+  // Given a worktree of a project setup has a gated test file to write in
+  const worktree = join(tempDir('bash-write-check-worktree-'), 'w1')
+  git(unsetUp(), 'worktree', 'add', '-q', '-b', 'w1', worktree)
+
+  // When setup applies its plan there
+  const { stdout } = bash(worktree, APPLY)
+
+  // Then its file stands, and the ledger is in the git directory, not a tree of its own in the checkout
+  assert.equal(stdout, '')
+  assert.match(read(worktree, RULES), /class CodeRulesTest/)
+  assert.deepEqual(readdirSync(worktree, { recursive: true }).filter((path) => /bash-write-check/.test(path)), [])
+})
+
+test('a gated file is put back when the shell stands in a folder that is gone, or the plugin is reached through a symlink', () => {
+  // Given a project, a folder of it that no longer exists, and the hook's scripts behind a symlink
+  const dir = project()
+  const scripts = join(tempDir('bash-write-check-plugin-'), 'scripts')
+  symlinkSync(SCRIPTS, scripts)
+  const run = (script, cwd, id) => {
+    const at = (event) =>
+      spawnSync('node', [script], {
+        input: JSON.stringify({ hook_event_name: event, tool_use_id: id, tool_name: 'Bash', tool_input: { command: 'dd' }, cwd }),
+        encoding: 'utf8',
+        env: { ...process.env, ...GIT_ENV, CLAUDE_PROJECT_DIR: dir },
+      }).stdout
+    at('PreToolUse')
+    writeFileSync(join(dir, 'web/src/cart.ts'), 'x\n')
+    const stdout = at('PostToolUse')
+    return { stdout, source: read(dir, 'web/src/cart.ts') }
+  }
+
+  // When a command overwrites a gated file in each case
+  const runs = [run(HOOK, join(dir, 'gone'), 'toolu_gone'), run(join(scripts, 'bash-write-check.mjs'), dir, 'toolu_linked')]
+
+  // Then it is put back and named each time
+  for (const { stdout, source } of runs) {
+    assert.equal(source, 'export const total = 0\n')
+    assert.match(stdout, /web\/src\/cart\.ts/)
+  }
+})
+
+const RULES = 'backend/src/test/kotlin/CodeRulesTest.kt'
+const APPLY = `node "${join(SCRIPTS, 'setup.mjs')}" apply`
+
+test('a gated file setup writes stands, in a project reached through a symlink too', () => {
+  // Given a project setup has a gated test file to write in, and another opened through a symlink
+  const dir = unsetUp()
+  const link = join(tempDir('bash-write-check-link-'), 'shop')
+  symlinkSync(unsetUp(), link)
+
+  // When setup applies its plan in each
+  const outputs = [dir, link].map((project) => bash(project, APPLY).stdout)
+
+  // Then the files are there and nothing is said
+  for (const project of [dir, link]) assert.match(read(project, RULES), /class CodeRulesTest/)
+  assert.deepEqual(outputs, ['', ''])
+})
+
+test('a gated file a command changes is put back in a project opened through a symlink', () => {
+  // Given a project opened through a symlink
+  const dir = project()
+  const link = join(tempDir('bash-write-check-link-'), 'shop')
+  symlinkSync(dir, link)
+
+  // When a command there overwrites a gated file
+  const { stdout } = bash(link, 'printf "x\\n" | dd of=web/src/cart.ts status=none')
+
+  // Then it is put back and named
+  assert.equal(read(dir, 'web/src/cart.ts'), 'export const total = 0\n')
+  assert.match(JSON.parse(stdout).reason, /web\/src\/cart\.ts/)
+})
+
+test('a gated file written beside setup, or changed after it wrote it, is put back', () => {
+  // Given two projects setup has a gated test file to write in
+  const [beside, after] = [unsetUp(), unsetUp()]
+
+  // When the command that applies the plan also writes a source file, and in the other changes setup's own file
+  const other = bash(beside, `${APPLY} && echo "val rate = 0" > backend/src/main/kotlin/Tax.kt`)
+  const changed = bash(after, `${APPLY} && echo "// off" > ${RULES}`)
+
+  // Then the source file is removed and named alone, and the changed file is removed
+  assert.equal(existsSync(join(beside, 'backend/src/main/kotlin/Tax.kt')), false)
+  assert.match(read(beside, RULES), /class CodeRulesTest/)
+  const { reason } = JSON.parse(other.stdout)
+  assert.match(reason, /Tax\.kt/)
+  assert.doesNotMatch(reason, /CodeRulesTest/)
+  assert.equal(existsSync(join(after, RULES)), false)
+  assert.match(JSON.parse(changed.stdout).reason, /CodeRulesTest/)
 })

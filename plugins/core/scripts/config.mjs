@@ -48,10 +48,17 @@ export function insideRoot(path) {
   return normal !== '..' && !normal.startsWith('../') && !posix.isAbsolute(normal)
 }
 
-/** [file] relative to [dir], or null when it lies outside it. */
+/** [path] with every symlink in the part of it that exists resolved. */
+function realPath(path) {
+  let there = resolve(path)
+  while (!existsSync(there) && dirname(there) !== there) there = dirname(there)
+  return join(realpathSync(there), relative(there, resolve(path)))
+}
+
+/** [file] relative to [dir], or null when it lies outside it, whichever of the two is spelled through a symlink. */
 export function inside(dir, file) {
-  const path = relative(dir, file)
-  return path.startsWith('..') || isAbsolute(path) ? null : path
+  const within = (path) => (path.startsWith('..') || isAbsolute(path) ? null : path)
+  return within(relative(dir, file)) ?? within(relative(realPath(dir), realPath(file)))
 }
 
 /**

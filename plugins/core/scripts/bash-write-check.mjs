@@ -18,7 +18,8 @@
  * removes, and the index and commits, with the bytes the work tree already held. Removing a gated
  * test is put back, since a red test removed is a gate skipped. A file whose bytes an approved
  * Edit or Write left stands too, so an Edit that lands while the command runs isn't rolled back:
- * the formatter hook records them in a ledger before and after it formats. So does a file a pack's
+ * the formatter hook records them in a ledger before and after it formats. So do the bytes setup's
+ * `apply` wrote, the release's own, which it records there itself. So does a file a pack's
  * formatter covers, when every command run is that formatter.
  *
  * Writes by a command left running in the background land after the check and aren't seen. Fails
@@ -26,8 +27,8 @@
  */
 
 import { spawnSync } from 'node:child_process'
-import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs'
-import { dirname, join, matchesGlob, relative } from 'node:path'
+import { existsSync, mkdirSync, readdirSync, readFileSync, realpathSync, rmSync, statSync, writeFileSync } from 'node:fs'
+import { basename, dirname, join, matchesGlob, relative, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { isTddGated, loadConfigFor, withReportHint } from './config.mjs'
 import { commandsOf } from './shell.mjs'
@@ -106,11 +107,11 @@ function prune(dir) {
   }
 }
 
-/** This check's own directory in [top]'s git dir. */
-const stateDir = (top) => join(top, git(top, ['rev-parse', '--git-path', 'skrymer-ai/bash-write-check']).trim())
+/** This check's own directory in [top]'s git dir, which git names from [top], or absolutely in a worktree. */
+const stateDir = (top) => resolve(top, git(top, ['rev-parse', '--git-path', 'skrymer-ai/bash-write-check']).trim())
 
 /**
- * Records the bytes an approved Edit or Write left in [filePath], so a Bash call under way at the
+ * Records the bytes an approved Edit or Write, or setup's `apply`, left in [filePath], so a Bash call under way at the
  * time doesn't take them for its own. Each version is a file of its own, named by its blob, so two
  * writes at once can't lose one another. Best-effort: outside a git repo, or on any error, it
  * records nothing.
@@ -118,8 +119,10 @@ const stateDir = (top) => join(top, git(top, ['rev-parse', '--git-path', 'skryme
 export function recordWrite(projectDir, filePath) {
   try {
     const top = git(projectDir, ['rev-parse', '--show-toplevel']).trim()
-    const path = relative(top, filePath)
-    if (path.startsWith('..') || !existsSync(filePath)) return
+    if (!existsSync(filePath)) return
+    // Git names the checkout by its real path, whatever symlink the project was opened through.
+    const path = relative(top, join(realpathSync(dirname(filePath)), basename(filePath)))
+    if (path.startsWith('..')) return
     const ledger = join(stateDir(top), 'written')
     mkdirSync(ledger, { recursive: true })
     prune(ledger)
@@ -230,8 +233,10 @@ async function main() {
   const before = pre ? null : JSON.parse(readFileSync(file, 'utf8'))
   if (!pre) rmSync(file)
   // The checkout the command runs in: the project, or a worktree of it.
-  const { dir, config } = await loadConfigFor(projectDir, join(pre ? (payload.cwd ?? projectDir) : before.dir, '_'), PLUGIN_ROOT)
+  const { dir: checkout, config } = await loadConfigFor(projectDir, join(pre ? (payload.cwd ?? projectDir) : before.dir, '_'), PLUGIN_ROOT)
   if (!config) return
+  // By its real path, as git names the checkout's top.
+  const dir = realpathSync(checkout)
   const top = git(dir, ['rev-parse', '--show-toplevel']).trim()
   const gated = (path) => isTddGated(dir, join(top, path), config.tdd.files, config.tdd.ignore)
   if (pre) return snapshot(top, gated, file, dir)
@@ -252,7 +257,8 @@ async function main() {
   }
 }
 
-if (process.argv[1] === SCRIPT) {
+// Run as the hook, the path it was started by real-pathed as Node real-paths the module's own.
+if (existsSync(process.argv[1] ?? '') && realpathSync(process.argv[1]) === SCRIPT) {
   try {
     await main()
   } catch {
