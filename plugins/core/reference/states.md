@@ -24,7 +24,7 @@ An issue that adds or changes a screen, an endpoint or a job has more states tha
 
 ## The choices
 
-Any issue may also raise choices that would otherwise wait for the sign-off. Look for these, and take only one that changes what ships and has more than one sensible answer:
+Any issue may also raise choices that would otherwise wait for the sign-off. Take only one whose answer a user or a caller would notice, and that has more than one sensible answer. How the code is arranged, such as what a refactor moves, is yours to decide, so a refactor has none. Look for these:
 
 - **Behaviour that changes:** what the change does differently from today, and each existing test that pins the old behaviour. Search the tests for it.
 - **How something new reads:** an amount, a date, a unit or a label, where the design document doesn't say.

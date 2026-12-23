@@ -31,7 +31,7 @@ Slices may be 'HITL' or 'AFK'. HITL slices require human interaction, such as an
 - Prefer many thin slices over few thick ones
 </vertical-slice-rules>
 
-For each slice that adds or changes what a screen, an endpoint or a job does, draft its states as [the states reference](../../reference/states.md) says. For every slice, draft the choices it will raise, as that reference says too, such as an existing test it changes.
+For each slice that adds or changes what a screen, an endpoint or a job does, draft its states as [the states reference](../../reference/states.md) says. Draft too the choices a slice raises that a user or a caller would notice, as that reference says, such as an existing test it changes. A refactor has none.
 
 ### 4. Quiz the user
 
