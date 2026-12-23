@@ -775,3 +775,42 @@ test('check --explore fails on a charter driven before a code change, and a carr
   assert.equal(carried.status, 0, carried.out)
   assert.deepEqual(unauditedCarries(dir), ['AC-8.1', 'AC-8.2', 'AC-8.3', 'EX-8.1'])
 })
+
+test('a result recorded on the reworded text stands, and another issue’s text drops nothing', () => {
+  // Given every AC walked and checked, then the first reworded and walked again at both targets, the second respaced
+  const dir = project()
+  result(dir, 'head', '8')
+  recordAll(dir)
+  result(dir, 'check', '8')
+  const reworded = ISSUE.replace('newest', 'oldest').replace('An empty history', 'An  empty history')
+  writeFileSync(join(dir, 'bin', 'issue.md'), reworded)
+  for (const target of ['desktop', 'phone']) result(dir, 'record', 'AC-8.1', target, 'pass', '--screenshot', 'shot.png')
+  writeFileSync(join(dir, 'bin', 'other.md'), '- [ ] A refund is paid\n- [ ] A refund is shown\n')
+  writeFileSync(join(dir, 'bin', 'nine.md'), 'number:\t9\n--\n- [ ] A refund is paid\n')
+
+  // When it is checked, against another issue's text with and without its number, and once more
+  const [first, other, nine, last] = [[], ['--issue', 'bin/other.md'], ['--issue', 'bin/nine.md'], []].map((args) => result(dir, 'check', '8', ...args))
+
+  // Then the new results stand, and each wrong text is refused with nothing lost
+  assert.deepEqual([first.status, first.out.includes('dropped')], [0, false], first.out)
+  assert.match(other.out, /^STOP: none of the 2 criteria read is one that was checked before/)
+  assert.match(nine.out, /^STOP: bin\/nine\.md is the text of issue 9, not 8\./)
+  assert.equal(last.status, 0, last.out)
+})
+
+test('a stale result of a criterion that is gone is dropped though it was never checked, with its screenshot', () => {
+  // Given every AC walked and never checked, then the last two removed and the code changed
+  const dir = project()
+  result(dir, 'head', '8')
+  recordAll(dir)
+  writeFileSync(join(dir, 'bin', 'issue.md'), '- [ ] The order list shows the newest order first\n')
+  changePage(dir, 'export const page = 2\n')
+  result(dir, 'head', '8')
+
+  // When it is checked
+  const { out } = result(dir, 'check', '8')
+
+  // Then their rows are gone, files and all
+  assert.match(out, /^dropped 4 rows of a criterion or target that changed or is gone since: AC-8\.2 desktop, /)
+  assert.deepEqual([existsSync(verifyDir(dir, 'AC-8.1-desktop.png')), existsSync(verifyDir(dir, 'AC-8.2-desktop.png'))], [true, false])
+})

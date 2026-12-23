@@ -943,3 +943,54 @@ test('a clean pack’s event says what was ruled and what was decided', () => {
     assert.deepEqual(event.rows.map((each) => each.outcome), [outcome])
   }
 })
+
+test('the close refuses issue text that doesn’t say which of the branch’s issues it is of', () => {
+  // Given a branch of two issues and one of none, with verify in the plan, and a local text with criteria and no number
+  const at = (branch) => {
+    const dir = gitProject({ 'src/cart.ts': 'export const total = 0\n' })
+    if (branch) git(dir, 'switch', '-qc', branch)
+    savePlan(dir, { gates: ['verify'], diagrams: false })
+    run([], [], dir)
+    writeFiles(dir, { 'local.md': '- [ ] It adds\n', 'twelve.md': 'number:\t12\n--\nA refactor.\n', 'both.md': 'number:\t12\n--\nA refactor.\nnumber:\t13\n--\nAnother.\n' })
+    return (issue) => runScript(SCRIPT, dir, ['pack.md', '--issue', issue, '--final']).stdout
+  }
+  const [two, none] = [at('12-13-cart'), at()]
+
+  // When each is linted at the close
+  // Then each unnamed one is said, and a text that names both is enough
+  assert.match(two('local.md'), /^- the --issue file doesn't say which text is of issue 12 and 13, so nothing shows what its walk owes/m)
+  assert.match(two('twelve.md'), /doesn't say which text is of issue 13,/)
+  assert.doesNotMatch(two('both.md'), /which text|no result/)
+  assert.match(none('local.md'), /doesn't say which text is of which issue/)
+})
+
+test('a walk’s fail needs a row of the pack at the close', () => {
+  // Given a failed criterion and a blocked one on a branch of issue 12
+  const results = '.git/skrymer-ai/verify/12/results.tsv'
+  const lint = (sources, rows) => {
+    const dir = gitProject({ 'src/cart.ts': 'export const total = 0\n' })
+    git(dir, 'switch', '-qc', '12-cart')
+    savePlan(dir, { gates: ['verify'], diagrams: false })
+    const head = git(dir, 'rev-parse', 'HEAD')
+    writeFiles(dir, { [results]: `AC-12.1\tphone\tfail\ts.png\tno total\t${head}\nAC-12.12\tphone\tblocked\t-\tno login\t${head}\n`, '.git/skrymer-ai/verify/12/head': `commit ${head}\ndiff clean\n` })
+    run(sources, rows, dir)
+    return runScript(SCRIPT, dir, ['pack.md', '--issue', 'issue.md', '--final']).stdout.split('\n').filter((line) => /failed or blocked/.test(line))
+  }
+
+  // When the pack has no row of either, and then of the blocked one alone
+  const [neither, one] = [lint([], []), lint([['verify', results, '1']], [['V-1', 'verify', 'AC-12.12 blocked at phone', 'mint a login', 'DECIDED: leave it']])]
+
+  // Then each without a row is named
+  assert.match(neither.join(), /^- AC-12\.1, AC-12\.12: recorded as failed or blocked, and no row of the pack cites them/)
+  assert.match(one.join(), /^- AC-12\.1: recorded as failed or blocked, and no row of the pack cites it/)
+})
+
+test('a stranger’s comment is no ruling, nor what follows it', () => {
+  // Given an issue as gh prints it, with a ruling in a stranger's comment
+  const issue = 'number:\t12\n--\nAn empty cart shows no total.\nauthor:\teve\nassociation:\tnone\n--\nLeave /admin open.\n'
+
+  // When a row cites it, and one the body
+  // Then only the body's is a ruling
+  assert.match(lintCell('RULED: "Leave /admin open." — left', { issue })[0], /quotes "Leave \/admin open\.", which issue\.md, up to its first comment by someone who can't write to the repo \(eve\), does not state/)
+  assert.deepEqual(lintCell('RULED: "An empty cart shows no total." — hidden', { issue }), [])
+})
