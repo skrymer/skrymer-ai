@@ -233,7 +233,7 @@ test('applying the plan writes all but the settings, which Claude Code protects,
   assert.equal(applied.status, 0, applied.stderr)
   assert.equal(
     applied.stdout,
-    'Wrote .claude/skrymer-ai.config.mjs, CLAUDE.md, CONTEXT.md, docs/adr/0001-architecture.md, docs/architecture.md, api/src/test/kotlin/ArchitectureTest.kt, api/Dockerfile, api/.dockerignore, api/src/main/resources/skrymer-ai-defaults.properties, monitoring/prometheus.yml, monitoring/grafana/provisioning/datasources/prometheus.yaml, monitoring/grafana/provisioning/dashboards/dashboards.yaml, monitoring/grafana/dashboards/jvm-http.json, compose.yaml, compose.override.yaml, compose.prod.yaml, mise.toml, justfile, .githooks/pre-commit, .github/workflows/skrymer-ai.yml.\n' +
+    'Wrote .claude/skrymer-ai.config.mjs, CLAUDE.md, CONTEXT.md, docs/adr/0001-architecture.md, docs/architecture.md, api/src/test/kotlin/ArchitectureTest.kt, api/Dockerfile, api/.dockerignore, api/src/main/resources/skrymer-ai-defaults.properties, monitoring/prometheus.yml, monitoring/grafana/provisioning/datasources/prometheus.yaml, monitoring/grafana/provisioning/dashboards/dashboards.yaml, monitoring/grafana/dashboards/jvm-http.json, compose.yaml, compose.override.yaml, compose.prod.yaml, mise.toml, justfile, .githooks/pre-commit, .github/workflows/skrymer-ai.yml, .github/skrymer-ai-branch-check.\n' +
       'Left .claude/settings.json: Claude Code protects it, so write it with the Write tool and the content `plan --json` gives.\n'
   )
   assert.deepEqual(planOf(repo).changes.map((change) => change.path), ['.claude/settings.json'])
@@ -2603,7 +2603,7 @@ test('a file setup cannot read, such as settings a sandbox hides, is reported wh
   assert.deepEqual(plan.unreadable, [{ path: '.claude/settings.json', code: 'EACCES' }])
   assert.deepEqual(
     plan.changes.map((change) => change.path),
-    ['.claude/skrymer-ai.config.mjs', 'CLAUDE.md', 'CONTEXT.md', 'docs/adr/0001-architecture.md', 'docs/architecture.md', 'src/test/kotlin/ArchitectureTest.kt', 'Dockerfile', '.dockerignore', 'src/main/resources/skrymer-ai-defaults.properties', 'monitoring/prometheus.yml', 'monitoring/grafana/provisioning/datasources/prometheus.yaml', 'monitoring/grafana/provisioning/dashboards/dashboards.yaml', 'monitoring/grafana/dashboards/jvm-http.json', 'compose.yaml', 'compose.override.yaml', 'compose.prod.yaml', 'mise.toml', 'justfile', '.githooks/pre-commit', '.github/workflows/skrymer-ai.yml']
+    ['.claude/skrymer-ai.config.mjs', 'CLAUDE.md', 'CONTEXT.md', 'docs/adr/0001-architecture.md', 'docs/architecture.md', 'src/test/kotlin/ArchitectureTest.kt', 'Dockerfile', '.dockerignore', 'src/main/resources/skrymer-ai-defaults.properties', 'monitoring/prometheus.yml', 'monitoring/grafana/provisioning/datasources/prometheus.yaml', 'monitoring/grafana/provisioning/dashboards/dashboards.yaml', 'monitoring/grafana/dashboards/jvm-http.json', 'compose.yaml', 'compose.override.yaml', 'compose.prod.yaml', 'mise.toml', 'justfile', '.githooks/pre-commit', '.github/workflows/skrymer-ai.yml', '.github/skrymer-ai-branch-check']
   )
 })
 
@@ -2739,7 +2739,7 @@ test('a Spring Boot repo gets a CI workflow with a job that installs the tools t
   // When the planner plans
   const workflow = changeTo(planOf(repo), WORKFLOW)
 
-  // Then it creates the workflow, with one job in api installing only the JDK, from the mise config mise resolves in api, then running the pack's setup steps, Gradle's retries among them, and its check
+  // Then it creates the workflow, with the branch check, and one job in api installing only the JDK, from the mise config mise resolves in api, then running the pack's setup steps, Gradle's retries among them, and its check
   assert.equal(workflow.action, 'create')
   assert.equal(
     unpinned(workflow.after),
@@ -2762,6 +2762,17 @@ concurrency:
 
 jobs:
   # skrymer-ai:start
+  branch-check:
+    name: branch check
+    if: "github.event_name == 'pull_request'"
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@<pin>
+        with:
+          persist-credentials: false
+          fetch-depth: 2
+      - run: node --input-type=module - --base HEAD^1 < .github/skrymer-ai-branch-check
   kotlin-spring-api:
     name: kotlin-spring check in api
     runs-on: ubuntu-latest
@@ -3419,7 +3430,8 @@ test('a project in a folder of its repo gets its hook and workflow where git and
   const commit = spawnSync('git', ['-c', 'user.email=dev@acme.test', '-c', 'user.name=dev', 'commit', '-qm', 'api'], { cwd: repo, encoding: 'utf8', env: { ...process.env, ...GIT_ENV } })
 
   // Then the hook and workflow sit at the repo's top, name the root from there, and the hook stops the commit
-  assert.deepEqual(plan.changes.map(({ path }) => path).filter((path) => /^(?:\.\.\/)+\.git/.test(path)), ['../../.githooks/pre-commit', '../../.github/workflows/skrymer-ai-apps__billing.yml'])
+  assert.deepEqual(plan.changes.map(({ path }) => path).filter((path) => /^(?:\.\.\/)+\.git/.test(path)), ['../../.githooks/pre-commit', '../../.github/workflows/skrymer-ai-apps__billing.yml', '../../.github/skrymer-ai-branch-check'])
+  assert.match(readFileSync(join(repo, '.github/workflows/skrymer-ai-apps__billing.yml'), 'utf8'), /^ {8}working-directory: apps\/billing\n {4}steps:\n[^]*?< \.\.\/\.\.\/\.github\/skrymer-ai-branch-check$/m)
   const hook = readFileSync(join(repo, '.githooks/pre-commit'), 'utf8')
   assert.match(hook, /^# skrymer-ai:start apps\/billing$/m)
   assert.match(hook, /^if ! git diff --cached --quiet --diff-filter=ACMR -- apps\/billing\/api; then$/m)
@@ -3674,9 +3686,46 @@ test('the generated workflow reads only, keeps no credentials, times out, cancel
   assert.match(workflow, /^permissions:\n {2}contents: read$/m)
   assert.match(workflow, /^concurrency:\n {2}group: "\$\{\{ github\.workflow_ref \}\}-\$\{\{ github\.event_name == 'pull_request' && github\.ref \|\| github\.sha \}\}"\n {2}cancel-in-progress: true$/m)
   const jobs = workflow.slice(workflow.indexOf('jobs:')).match(/^ {2}[\w-]+:$/gm)
-  assert.equal(workflow.match(/^ {4}timeout-minutes: 30$/gm)?.length, jobs.length)
+  assert.equal(workflow.match(/^ {4}timeout-minutes: (?:30|5)$/gm)?.length, jobs.length)
   assert.equal(workflow.match(/^ {6}- uses: actions\/checkout@[0-9a-f]{40} # v\d+\.\d+\.\d+\n {8}with:\n {10}persist-credentials: false$/gm)?.length, jobs.length)
   for (const [, uses] of workflow.matchAll(/^ {6}- uses: (.+)$/gm)) assert.match(uses, /^[\w.-]+\/[\w./-]+@[0-9a-f]{40} # v\d+\.\d+\.\d+$/, uses)
+})
+
+test('the workflow’s branch check fails a pull request whose merge brings a second ADR of one number, and passes one that takes the next', () => {
+  // Given an adopted repo whose main gained ADR 0002 after two branches were cut, one adding another 0002 and one a 0003, each merged as GitHub merges a pull request
+  const repo = gitRepo({ 'api/build.gradle.kts': SPRING_BUILD })
+  runInGit(repo, 'apply')
+  const commit = (message) => (git(repo, 'add', '-A'), git(repo, 'commit', '-q', '--no-verify', '-m', message))
+  commit('adopt')
+  const main = git(repo, 'rev-parse', '--abbrev-ref', 'HEAD')
+  const branch = (name, file) => {
+    git(repo, 'switch', '-qc', name, main)
+    mkdirSync(join(repo, 'docs/adr'), { recursive: true })
+    writeFileSync(join(repo, 'docs/adr', file), '# A decision\n')
+    commit(name)
+  }
+  branch('clash', '0002-b.md')
+  branch('next', '0003-c.md')
+  git(repo, 'switch', '-q', main)
+  writeFileSync(join(repo, 'docs/adr/0002-a.md'), '# A decision\n')
+  commit('main moves on')
+  // Prettier takes a file without an extension for JavaScript by its shebang, and would rewrite the copy into drift.
+  assert.doesNotMatch(readFileSync(join(repo, '.github/skrymer-ai-branch-check'), 'utf8'), /^#!/)
+  const run = /^ {6}- run: (node .*skrymer-ai-branch-check)$/m.exec(readFileSync(join(repo, WORKFLOW), 'utf8'))[1]
+
+  // When its command runs in a checkout of each merge, two commits deep
+  const [clash, next] = ['clash', 'next'].map((name) => {
+    git(repo, 'switch', '-qc', `merge-${name}`, main)
+    git(repo, 'merge', '-q', '--no-ff', '-m', 'merge', name)
+    const checkout = join(tempDir('branch-check-'), 'w')
+    git(repo, 'clone', '-q', '--depth', '2', '--branch', `merge-${name}`, `file://${repo}`, checkout)
+    return spawnSync('bash', ['-e', '-c', run], { cwd: checkout, encoding: 'utf8' })
+  })
+
+  // Then the clash is named, and the next number is clean
+  assert.equal(clash.status, 1, clash.stdout + clash.stderr)
+  assert.match(clash.stdout, /^- docs\/adr\/0002-b\.md: ADR 0002 is already 0002-a\.md, .* Rename yours to 0003/m)
+  assert.deepEqual([next.status, next.stdout], [0, 'branch check: clean\n'])
 })
 
 test('a root on a relational database checks out with the default branch, so its migration test can apply the applied migrations first', () => {

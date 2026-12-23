@@ -24,7 +24,7 @@ Only include these when they add genuine value. Most ADRs won't need them.
 
 ## Numbering
 
-Scan `docs/adr/` for the highest existing number and increment by one.
+Take the highest number in `docs/adr/`, on the default branch too, and add one. The sign-off and CI refuse a number that is taken.
 
 ## When to offer an ADR
 
