@@ -246,14 +246,21 @@ function check(top, projectDir, config, gated, before, command) {
     return Boolean(entry) && existsSync(entry) && Number(readFileSync(entry, 'utf8')) >= before.at
   }
   const clean = hashes(top, [...inCommit].filter((path) => dirty.has(path)), false)
-  /** Whether a committed [path] is still as the commit holds it, as approved since, or as work in progress it left out. */
+  /**
+   * Whether a committed [path] is still as the commit holds it, or as approved since. What the work
+   * tree and the index held before the command passes too, as work in progress the commit left out,
+   * unless the commit is approved: the approved write had replaced it.
+   */
   const isSettled = (path) => {
-    if (!dirty.has(path) || isUnmerged(path)) return true
-    if (after[path] === null) return !isTest(path)
-    const { has } = blobs.get(path)
+    if (!dirty.has(path) || unmerged.has(path)) return true
+    const { has, had } = blobs.get(path)
+    const wasLeftOut = !isApproved(has, path)
     const staged = blobsOf(index[path])
-    if (!staged.length || !staged.every((blob) => blob === has || isApproved(blob, path) || blobsOf(before.index[path]).includes(blob))) return false
-    return isFormatted(path) || isApproved(after[path], path) || (path in before.bytes && before.bytes[path] === after[path]) || clean[path] === has
+    if (has !== null && !staged.length) return after[path] === null && !isTest(path)
+    if (!staged.every((blob) => blob === has || isApproved(blob, path) || (wasLeftOut && blobsOf(before.index[path]).includes(blob)))) return false
+    if (after[path] === null) return !isTest(path)
+    if (clean[path] === has || isApproved(after[path], path) || isFormatted(path)) return true
+    return wasLeftOut && (path in before.bytes ? before.bytes[path] === after[path] : has === null && clean[path] === had)
   }
   const allowed = (path) => {
     if (after[path] === null) return !isTest(path)

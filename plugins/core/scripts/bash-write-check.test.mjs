@@ -341,9 +341,10 @@ test('work in progress a commit leaves out, and a file it only stops tracking, s
   // When a command commits what is staged, and another stops tracking the file
   bash(dir, COMMIT.replace('-qam', '-qm'))
   const partly = read(dir, 'web/src/cart.ts')
-  bash(dir, `git rm -q --cached web/src/cart.ts && ${COMMIT.replace('-qam', '-qm')}`)
+  const untracked = bash(dir, `git rm -q --cached web/src/cart.ts && ${COMMIT.replace('-qam', '-qm')}`)
 
-  // Then the file holds its work in progress after both
+  // Then the file holds its work in progress after both, and isn't said to have changed
+  assert.doesNotMatch(untracked.stdout, /was changed/)
   assert.equal(partly, 'export const total = 1\nexport const wip = 2\n')
   assert.equal(read(dir, 'web/src/cart.ts'), partly)
 })
@@ -442,6 +443,64 @@ test('a file another agent committed, which the command then changes, is named a
     assert.equal(existsSync(join(dir, file)) ? read(dir, file) : null, left, name)
     assert.equal(git(dir, 'log', '-1', '--format=%s'), 'the other session', name)
   }
+})
+
+test('what a file held before the command does not pass once an approved version of it was committed', () => {
+  // Given a gated file with work in progress staged, or stopped in a conflict
+  const wip = 'export const wip = 2\n'
+  const starts = {
+    staged: (dir) => {
+      writeFileSync(join(dir, 'web/src/cart.ts'), wip)
+      git(dir, 'add', '-A')
+    },
+    conflicted: (dir) => {
+      git(dir, 'checkout', '-qb', 'other')
+      writeFileSync(join(dir, 'web/src/cart.ts'), wip)
+      git(dir, 'commit', '-qam', 'theirs')
+      git(dir, 'checkout', '-q', 'main')
+      writeFileSync(join(dir, 'web/src/cart.ts'), 'export const total = 1\n')
+      git(dir, 'commit', '-qam', 'ours')
+      spawnSync('git', ['-c', 'user.email=dev@acme.test', '-c', 'user.name=dev', 'cherry-pick', 'other'], { cwd: dir, env: { ...process.env, ...GIT_ENV } })
+    },
+  }
+  const breaches = {
+    'writes it back': (dir) => writeFileSync(join(dir, 'web/src/cart.ts'), wip),
+    'stages it again': (dir) => git(dir, 'update-index', '--cacheinfo', `100644,${git(dir, 'hash-object', '-w', 'wip')},web/src/cart.ts`),
+  }
+  for (const [start, begin] of Object.entries(starts)) {
+    for (const [name, breach] of Object.entries(breaches)) {
+      const dir = project({ wip })
+      begin(dir)
+
+      // When an approved Edit replaces it and is committed, and the command brings it back
+      const { stdout } = whileWaiting(dir, () => {
+        writeFileSync(join(dir, 'web/src/cart.ts'), 'export const total = 7\n')
+        edited(dir, 'web/src/cart.ts')
+        git(dir, 'commit', '-qam', 'the other session')
+        breach(dir)
+      })
+
+      // Then the file is named
+      assert.match(JSON.parse(stdout || '{}').reason ?? '', /cart\.ts was changed, in the work tree or the index, after being committed/, `${start}: ${name}`)
+    }
+  }
+})
+
+test('a file another agent removes in a commit and writes again with an approved Write stands', () => {
+  // Given a project
+  const dir = project()
+
+  // When that happens while a command waits
+  const { stdout } = whileWaiting(dir, () => {
+    git(dir, 'rm', '-q', 'web/src/cart.ts')
+    git(dir, 'commit', '-qm', 'the other session')
+    writeFileSync(join(dir, 'web/src/cart.ts'), 'export const total = 7\n')
+    edited(dir, 'web/src/cart.ts')
+  })
+
+  // Then only the removal is named, and the new file is left
+  assert.doesNotMatch(stdout, /was changed|The command changed/)
+  assert.equal(read(dir, 'web/src/cart.ts'), 'export const total = 7\n')
 })
 
 test('a file committed unapproved and then written over is named for both, with the blob it holds now', () => {
