@@ -144,11 +144,11 @@ test("a clean lint on an issue's branch logs each finding's agent, class, step a
   writeFileSync(join(dir, 'pack.md'), readFileSync(join(dir, 'pack.md'), 'utf8').replace('| logic | test |', '|  | test |'))
   const failing = runScript(SCRIPT, dir, ['pack.md'])
 
-  // Then the first clean run logged one findings event, each row with its outcome and bare class and none of its text, and the others none
+  // Then the first clean run logged one findings event, each row with its outcome and bare class, a survivor's with a digest of its subject, and none of its text, and the others none
   assert.deepEqual([clean.status, unlogged.status, failing.status], [0, 0, 1], clean.stdout)
   const events = readEvents(join(dir, '.git', 'skrymer-ai', 'events', '42.jsonl')).filter(({ type }) => type === 'findings')
   assert.deepEqual(
-    events.map(({ by, rows }) => [by, rows]),
+    events.map(({ by, rows }) => [by, rows.map(({ subject, ...cells }) => cells)]),
     [
       [
         'pack-lint',
@@ -162,6 +162,44 @@ test("a clean lint on an issue's branch logs each finding's agent, class, step a
       ],
     ]
   )
+  assert.deepEqual(events[0].rows.map(({ subject }) => /^[0-9a-f]{12}$/.test(subject)), [false, false, false, true, true])
+})
+
+test('a clean lint names what a survivor or a weakened test is about, the same in every run that rows it again, whatever line it moved to', () => {
+  // Given two sweeps' survivors, one mutant in both at different lines and one twice in the second, and two runs of the weakening check listing one test
+  const dir = gitProject({ 'README.md': 'cart\n' })
+  git(dir, 'switch', '-qc', '42-cart')
+  const given = 'JUSTIFIED: "An empty cart shows no total." — the test pinned the old total'
+  const survivor = (id, agent) => [id, agent, 'a survivor', 'none', 'Equivalent: reduce from 0 returns 0']
+  run(
+    [
+      ['mutant-triager-web', 'triager.jsonl', 'survivors react-web.survivors'],
+      ['mutant-triager-web-2', 'triager.jsonl', 'survivors second.survivors'],
+      ['test-weakening', 'test-weakening.log', 'weakened test-weakening-3.tsv'],
+      ['test-weakening-2', 'test-weakening.log', 'weakened test-weakening-3.tsv'],
+    ],
+    [
+      survivor('MT-1', 'mutant-triager-web'),
+      survivor('MT-2', 'mutant-triager-web'),
+      survivor('MT2-1', 'mutant-triager-web-2'),
+      survivor('MT2-2', 'mutant-triager-web-2'),
+      ['TW-1', 'test-weakening', 'cart > adds is skipped', 'none', given],
+      ['TW2-1', 'test-weakening-2', 'cart > adds is skipped', 'none', given],
+    ],
+    dir
+  )
+  writeFileSync(join(dir, 'second.survivors'), 'src/cart.ts:7\tEqualityOperator → >=\tNoCoverage\nsrc/cart.ts:12\tEqualityOperator → >=\tSurvived\n')
+
+  // When it is linted clean
+  const { status, stdout } = runScript(SCRIPT, dir, ['pack.md', '--issue', 'issue.md'])
+
+  // Then the mutant in both sweeps and the test in both runs keep their subject, and each other row has one of its own
+  assert.equal(status, 0, stdout)
+  const [{ rows }] = readEvents(join(dir, '.git', 'skrymer-ai', 'events', '42.jsonl')).filter(({ type }) => type === 'findings')
+  const [first, other, again, twice, weakened, reweakened] = rows.map(({ subject }) => subject)
+  assert.match(first, /^[0-9a-f]{12}$/)
+  assert.deepEqual([again, reweakened], [first, weakened])
+  assert.equal(new Set([first, other, twice, weakened]).size, 4)
 })
 
 test('a design finding fixed by a refactor cites its commit and the passing check, and only a design finding may', () => {

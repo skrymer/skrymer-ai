@@ -55,9 +55,10 @@ export const isRunning = (state) => signing(state) && !state.over
  * The phase state `walk` carries across an instance's sessions, before the sign-off: its phase;
  * whether its check failed, or its preflight or plan halted it, since the last passing run; the
  * runs of those commands it awaits the result of; whether the current run is over; the phase skills
- * that run invoked; when each phase was first entered and each entry began; and when it was last left.
+ * that run invoked; when each phase was first entered and each entry began; the runs of the sign-off, each
+ * with its entry's number, when it began and when it was over or left (null while it goes on); and when it was last left.
  */
-export const newPhases = () => ({ phase: BEFORE, failed: false, halted: false, checks: new Map(), over: false, invoked: new Set(), from: new Map(), starts: [], leftAt: null })
+export const newPhases = () => ({ phase: BEFORE, failed: false, halted: false, checks: new Map(), over: false, invoked: new Set(), from: new Map(), starts: [], runs: [], leftAt: null })
 
 /**
  * Labels each of a conductor's [entries] with the skill running and the phase, carrying the phase
@@ -86,10 +87,10 @@ export function walk(entries, isSkill, state) {
     const core = started && asCore(started)
     if (core === SIGN_OFF) {
       if (!signing(state)) enter(state, state.phase === BEFORE ? SIGNING : REENTERED, at)
-      else if (state.over || state.halted) restart(state)
+      else if (state.over || state.halted) restart(state, at)
     } else if (signing(state) && !state.over && (SIGN_OFF_PHASES.includes(core) || ASIDES.includes(started))) {
       if (!ASIDES.includes(started)) state.invoked.add(core)
-    } else if (signing(state) && state.halted && (prompt || started)) state.over = true
+    } else if (signing(state) && state.halted && (prompt || started)) end(state, at)
     else if (signing(state) && ((started && (prompt || state.failed)) || (prompt && state.failed))) enter(state, LEFT, at)
     for (const block of toolUses(entry)) {
       const command = String(block.input?.command ?? '')
@@ -99,9 +100,9 @@ export function walk(entries, isSkill, state) {
       const kind = state.checks.get(block.tool_use_id)
       if (kind === 'check') state.failed = block.is_error === true
       if (kind === 'halt') state.halted = block.is_error === true
-      if (kind === 'done' && block.is_error !== true && isRunning(state)) state.over = true
+      if (kind === 'done' && block.is_error !== true && isRunning(state)) end(state, at)
     }
-    if (isRunning(state) && state.invoked.has(SIGN_OFF_CLOSE) && reports(entry)) state.over = true
+    if (isRunning(state) && state.invoked.has(SIGN_OFF_CLOSE) && reports(entry)) end(state, at)
     return { skill: skill ?? NO_SKILL, phase: state.phase }
   })
 }
@@ -115,15 +116,32 @@ function reports(entry) {
 function enter(state, phase, at) {
   state.phase = phase
   state.failed = false
-  if (phase === LEFT) state.leftAt = at
+  if (phase === LEFT) {
+    state.leftAt = at
+    close(state, at)
+  }
   if (phase === SIGNING || phase === REENTERED) {
     state.starts.push(at)
-    restart(state)
+    restart(state, at)
   }
   if (!state.from.has(phase) && !Number.isNaN(at)) state.from.set(phase, at)
 }
 
-/** Begins a new run of the sign-off in [state], its phase unchanged: a stopped or finished run started again is no re-entry. */
-function restart(state) {
+/** Begins a new run of the sign-off in [state] at [at], its phase unchanged: a stopped or finished run started again is no re-entry. */
+function restart(state, at) {
+  close(state, at)
+  state.runs.push({ entry: state.starts.length, from: at, to: null })
   Object.assign(state, { failed: false, halted: false, over: false, invoked: new Set() })
+}
+
+/** Records that [state]'s run is over at [at]. */
+function end(state, at) {
+  state.over = true
+  close(state, at)
+}
+
+/** Notes when [state]'s last run ended, unless it already had. */
+function close(state, at) {
+  const run = state.runs.at(-1)
+  if (run) run.to ??= at
 }

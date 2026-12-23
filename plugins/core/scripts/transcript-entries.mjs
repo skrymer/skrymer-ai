@@ -58,10 +58,10 @@ const COMMAND_OUTPUT = /^\s*(?:<(?:local-command-(?:stdout|stderr|caveat)|bash-s
 /**
  * A prompt the user typed, with the skill it starts if any (one [isSkill] counts), or null for any
  * other line: a tool result, a meta or compaction line, a built-in command (`/context`, `/compact`,
- * `/model`) and what it printed.
+ * `/model`) and what it printed, or what a finished task or another agent told the session.
  */
 export function typedPrompt(entry, isSkill) {
-  if (entry.type !== 'user' || entry.isMeta || entry.isCompactSummary) return null
+  if (entry.type !== 'user' || entry.isMeta || entry.isCompactSummary || (entry.origin?.kind ?? 'human') !== 'human') return null
   const content = entry.message?.content
   if (Array.isArray(content) && content.some((block) => block?.type === 'tool_result')) return null
   const text = typeof content === 'string' ? content : Array.isArray(content) ? content.filter((block) => block?.type === 'text').map((block) => block.text).join('') : ''

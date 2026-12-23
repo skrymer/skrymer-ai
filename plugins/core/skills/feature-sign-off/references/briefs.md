@@ -50,7 +50,7 @@ reads one from a file, for output too long to quote, such as the scope script's.
 | `memory` | The memory index's path, or none (retro miner) |
 | `usage` | `transcript.mjs run --pack <pack> <every transcript>`'s output, whole: rounds per gate, each agent's usage and timing, and the conductor's usage, or unavailable (retro miner) |
 | `instance` | `transcript.mjs run --instance`'s output, whole: every session of the issue, its tokens and time, its phases, its biggest costs and its workflow events, or unavailable with why (retro miner) |
-| `rework` | `rework.mjs`'s output, whole: each recorded issue's sign-off entries, rework time and findings, the findings by gate, class and step, and each class recurring across issues (retro miner) |
+| `rework` | `rework.mjs`'s output, whole: each recorded issue's sign-off entries, rework time, idle time, waiting for the user and findings, each gate's runs, agent time, rounds, findings and fixes, the findings by gate, class and step, and each class recurring across issues (retro miner) |
 | `conformance` | `transcript.mjs conform --instance --pack <pack>`'s output, whole: what it checked and each deviation with its evidence (conformance auditor) |
 | `sessions` | Each session id the conformance output lists under `sessions:`, or none (conformance auditor) |
 | `audit` | The conformance auditor's report, as it returned it (retro miner) |

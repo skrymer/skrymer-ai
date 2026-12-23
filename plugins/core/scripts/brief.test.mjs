@@ -508,7 +508,7 @@ test('the retro miner’s brief carries the whole instance’s summary, every se
   const without = render(dir, ['retro-miner', ...slots])
 
   // Then the brief carries the summary and the rework report whole and the auditor's report, and leaving the summary out stops the render
-  assert.ok(rendered.stdout.includes("\nThe project's rework across every recorded issue: sign-off re-entries, rework time, findings by gate, class and step, and each class recurring across issues:\n--- rework across 2 issues: 12, 42\n--- recurring across issues\nedge-case: 2 findings in issues 12, 42; by code-reviewer 2; catchable at test 2\n"), rendered.stdout)
+  assert.ok(rendered.stdout.includes("\nThe project's rework across every recorded issue: sign-off re-entries, rework time, idle time and waiting for the user, each gate's runs, agent time, rounds, findings and fixes, findings by gate, class and step, and each class recurring across issues:\n--- rework across 2 issues: 12, 42\n--- recurring across issues\nedge-case: 2 findings in issues 12, 42; by code-reviewer 2; catchable at test 2\n"), rendered.stdout)
   assert.equal(rendered.status, 0, rendered.stderr)
   assert.ok(rendered.stdout.includes("\nThe conformance auditor's report, each deviation in it already tagged and routed:\nConformance: no deviations\n"), rendered.stdout)
   assert.match(rendered.stdout, /\nThe whole workflow instance, every session that worked on the issue, its phases, biggest costs and workflow events:\n--- instance: issue 12\nsessions: 3 recorded, 0 unavailable\n--- phases\nbefore the sign-off: tokens 900,000 \(75%\), active 2h 0m\n/)

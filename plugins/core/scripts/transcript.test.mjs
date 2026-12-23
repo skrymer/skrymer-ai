@@ -518,12 +518,12 @@ test('run --issue sums every session of the issue once: tokens per response once
       'turns: 8\n' +
       'span: 48h 10m, 2026-12-15T10:00:00Z to 2026-12-17T10:10:00Z\n' +
       "wall: 5h 43m, each session's own span summed\n" +
-      "active: 17m 50s, Claude Code's turn durations summed\n" +
+      "active: 12m 0s, when a session, its background commands or its agents ran; a question waiting for the user isn't active\n" +
       'subagents: 1, across 1 session\n' +
       '--- sessions\n' +
-      `${SESSIONS[0]}: startup, compact · compactions 1 · tokens 15,720 · turns 3 · wall 33m 10s · active 5m 20s · subagents 0 · ${paths[0]}\n` +
-      `${SESSIONS[1]}: startup, resume · compactions 0 · tokens 9,110 · turns 2 · wall 5h 0m · active 2m 30s · subagents 0 · ${paths[1]}\n` +
-      `${SESSIONS[2]}: startup · compactions 0 · tokens 10,510 · turns 1 · wall 10m 0s · active 10m 0s · subagents 1 · ${paths[2]}\n` +
+      `${SESSIONS[0]}: startup, compact · compactions 1 · tokens 15,720 · turns 3 · wall 33m 10s · active 5m 0s · subagents 0 · ${paths[0]}\n` +
+      `${SESSIONS[1]}: startup, resume · compactions 0 · tokens 9,110 · turns 2 · wall 5h 0m · active 2m 10s · subagents 0 · ${paths[1]}\n` +
+      `${SESSIONS[2]}: startup · compactions 0 · tokens 10,510 · turns 1 · wall 10m 0s · active 4m 50s · subagents 1 · ${paths[2]}\n` +
       `${SESSIONS[3]}: unavailable: no transcript at ${paths[3]}; Claude Code may have removed it (cleanupPeriodDays), or the session ran on another machine\n`
   )
 })
@@ -541,7 +541,7 @@ test('run --issue names each missing transcript of a session it could read, and 
   assert.match(stdout, /^partial: 2 of 5 transcripts unavailable, so every total below leaves them out$/m)
   assert.ok(
     stdout.includes(
-      `${SESSIONS[0]}: startup, compact, resume · compactions 1 · tokens 15,720 · turns 3 · wall 33m 10s · active 5m 20s · subagents 0 · ${paths[0]}, ${gone}\n` +
+      `${SESSIONS[0]}: startup, compact, resume · compactions 1 · tokens 15,720 · turns 3 · wall 33m 10s · active 5m 0s · subagents 0 · ${paths[0]}, ${gone}\n` +
         `  unavailable: no transcript at ${gone}; Claude Code may have removed it (cleanupPeriodDays), or the session ran on another machine\n`
     ),
     stdout
@@ -559,18 +559,18 @@ test('run --issue splits the instance by phase and ranks its biggest costs by ag
   assert.equal(
     stdout.slice(stdout.indexOf('--- phases'), stdout.indexOf('--- events')),
     '--- phases\n' +
-      'before the sign-off: tokens 24,830 (27%), active 7m 50s\n' +
-      'the sign-off: tokens 66,514 (73%), active 10m 0s, from 2026-12-17T10:00:00Z\n' +
+      'before the sign-off: tokens 24,830 (27%), active 7m 10s\n' +
+      'the sign-off: tokens 66,514 (73%), active 4m 50s, from 2026-12-17T10:00:00Z\n' +
       'by skill:\n' +
-      '  core:feature-sign-off: tokens 66,514 (73%), active 10m 0s\n' +
-      '  core:tdd: tokens 15,720 (17%), active 5m 20s\n' +
-      '  (no skill): tokens 9,110 (10%), active 2m 30s\n' +
+      '  core:feature-sign-off: tokens 66,514 (73%), active 4m 50s\n' +
+      '  core:tdd: tokens 15,720 (17%), active 4m 55s\n' +
+      '  (no skill): tokens 9,110 (10%), active 2m 15s\n' +
       '--- biggest costs\n' +
       'by agent:\n' +
       `  core:code-reviewer, session ${SESSIONS[2]}: tokens 56,004 (61%), turns 2, span 4m 40s, ${agent}\n` +
-      `  conductor, session ${SESSIONS[0]}: tokens 15,720 (17%), turns 3, active 5m 20s\n` +
-      `  conductor, session ${SESSIONS[2]}: tokens 10,510 (12%), turns 1, active 10m 0s\n` +
-      `  conductor, session ${SESSIONS[1]}: tokens 9,110 (10%), turns 2, active 2m 30s\n` +
+      `  conductor, session ${SESSIONS[0]}: tokens 15,720 (17%), turns 3, active 5m 0s\n` +
+      `  conductor, session ${SESSIONS[2]}: tokens 10,510 (12%), turns 1, active 10s\n` +
+      `  conductor, session ${SESSIONS[1]}: tokens 9,110 (10%), turns 2, active 2m 10s\n` +
       'by tool call, the results landing in context:\n' +
       '  Bash: npm test: 3 calls, 120,000 chars\n' +
       '  Read: /work/src/cart.ts: 1 call, 30,000 chars\n' +
@@ -771,6 +771,7 @@ test('run --issue gives a skill only its own span, and counts no built-in comman
       took('16', '09:02:05', 120000) +
       said('16', '14:00:00', 'continue') +
       reply('16', '14:00:20', 'msg_b2', [5, 50, 4000, 500], [skill('c2', 'invoicing-rules')]) +
+      returned('16', '14:00:50', 'c2', 'Launching skill: invoicing-rules') +
       took('16', '14:00:30', 30000) +
       said('16', '14:05:00', 'Thanks.') +
       reply('16', '14:05:10', 'msg_b3', [1, 1, 1, 1], [{ type: 'text', text: 'Done.' }])
@@ -783,9 +784,9 @@ test('run --issue gives a skill only its own span, and counts no built-in comman
   assert.equal(
     BY_SKILL(stdout),
     'by skill:\n' +
-      '  core:feature-sign-off: tokens 66,514 (73%), active 10m 0s\n' +
-      '  core:tdd: tokens 15,720 (17%), active 5m 20s\n' +
-      '  (no skill): tokens 4,559 (5%), active 2m 0s\n' +
+      '  core:feature-sign-off: tokens 66,514 (73%), active 4m 50s\n' +
+      '  core:tdd: tokens 15,720 (17%), active 4m 55s\n' +
+      '  (no skill): tokens 4,559 (5%), active 2m 35s\n' +
       '  invoicing-rules: tokens 4,555 (5%), active 30s\n'
   )
 })
@@ -816,10 +817,10 @@ test('run --issue ends the sign-off when the conductor leaves it after a failed 
   assert.equal(
     stdout.slice(stdout.indexOf('--- phases'), stdout.indexOf('by skill:')),
     '--- phases\n' +
-      'before the sign-off: tokens 24,830 (27%), active 7m 50s\n' +
-      'the sign-off: tokens 66,625 (72%), active 1m 0s, from 2026-12-17T10:00:00Z\n' +
-      'rework after leaving the sign-off: tokens 221 (0%), active 30s, from 2026-12-17T10:08:00Z\n' +
-      'the sign-off, re-entered: tokens 331 (0%), active 20s, from 2026-12-17T10:10:00Z\n'
+      'before the sign-off: tokens 24,830 (27%), active 7m 10s\n' +
+      'the sign-off: tokens 66,625 (72%), active 5m 50s, from 2026-12-17T10:00:00Z\n' +
+      'rework after leaving the sign-off: tokens 221 (0%), active 1m 0s, from 2026-12-17T10:08:00Z\n' +
+      'the sign-off, re-entered: tokens 331 (0%), active 1m 0s, from 2026-12-17T10:10:00Z\n'
   )
 })
 
@@ -867,6 +868,22 @@ test('run --issue keeps the sign-off going when a passing check follows the fail
   const phases = stdout.slice(stdout.indexOf('--- phases'), stdout.indexOf('by skill:'))
   assert.match(phases, /^the sign-off: .*from 2026-12-17T10:00:00Z$/m)
   assert.ok(!phases.includes('rework') && !phases.includes('re-entered'), phases)
+})
+
+test('run --issue takes what a finished background task told the session for no prompt, so a failed check is still being fixed in the sign-off', () => {
+  // Given issue 42's instance whose sign-off check failed and whose background sweep then ended, before the check passed
+  const dir = failedThenJudging(
+    ({ result }) =>
+      sessionLine('17', '10:07:10', { type: 'user', origin: { kind: 'task-notification' }, message: { role: 'user', content: '<task-notification>\n<status>completed</status>\n</task-notification>' } }) +
+      reply('17', '10:07:30', 'msg_c2b', [1, 10, 100, 0], bash('k2', 'node /p/skills/feature-sign-off/sign-off.mjs check --plan /tmp/plan.json')) +
+      result('10:07:50', 'k2', 'all green', false)
+  )
+
+  // When the instance is summarised
+  const { stdout } = runScript(SCRIPT, dir, ['run', '--issue', '42'])
+
+  // Then the notification leaves no sign-off for rework
+  assert.ok(!stdout.includes('rework'), stdout)
 })
 
 test('run --issue counts a sign-off its preflight stopped, started again, as one entry with no rework', () => {
