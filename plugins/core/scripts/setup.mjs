@@ -93,12 +93,14 @@ const HOOK_LINE = `sh ${HOOK_PATH}`
 const WORKFLOW_PATH = join('.github', 'workflows', 'skrymer-ai.yml')
 // A release workflow's name ends in .release.yml, which no check workflow's can: a slug holds no dot.
 const RELEASE_PATH = join('.github', 'workflows', 'skrymer-ai.release.yml')
+// The copy of branch-check.mjs the workflow runs. With no extension and no shebang, no linter or formatter of the project's reads it.
+const BRANCH_CHECK_PATH = join('.github', 'skrymer-ai-branch-check')
 
 /**
  * Where the hook and workflow of the project in [projectDir] go. Git runs hooks from the top of the
  * repo and GitHub reads workflows only there, so a project in a folder of its repo puts them at the
  * top: one hook, holding a block per project marked with the project's folder, and a workflow of
- * its own. Each path is relative to [projectDir]; `offset` is the project's folder from the top.
+ * its own, both workflows running the one copy of the branch check. Each path is relative to [projectDir]; `offset` is the project's folder from the top.
  * Its release tags start with `tagPrefix`: none at the top, else the folder's slug and a slash, so
  * `v*` never matches another project's tags (a filter's `*` matches no slash).
  */
@@ -106,7 +108,7 @@ function placement(projectDir) {
   const top = gitIn(projectDir, 'rev-parse', '--show-toplevel')
   // A folder as git and the shell read it, with forward slashes on Windows too.
   const offset = top ? relative(realpathSync(top), realpathSync(projectDir)).split(sep).join('/') : ''
-  if (!offset) return { offset, top: projectDir, hook: HOOK_PATH, workflow: WORKFLOW_PATH, release: RELEASE_PATH, tagPrefix: '', start: BLOCK_START, end: BLOCK_END }
+  if (!offset) return { offset, top: projectDir, hook: HOOK_PATH, workflow: WORKFLOW_PATH, release: RELEASE_PATH, branchCheck: BRANCH_CHECK_PATH, tagPrefix: '', start: BLOCK_START, end: BLOCK_END }
   // A name only this folder maps to: `/` becomes `__`, any other unsafe character `_` and its code.
   const slug = offset.replace(/[^A-Za-z0-9/-]/g, (char) => `_${char.charCodeAt(0).toString(16)}`).replaceAll('/', '__')
   return {
@@ -114,6 +116,7 @@ function placement(projectDir) {
     top,
     hook: relative(projectDir, join(top, HOOK_PATH)),
     workflow: relative(projectDir, join(top, '.github', 'workflows', `skrymer-ai-${slug}.yml`)),
+    branchCheck: relative(projectDir, join(top, BRANCH_CHECK_PATH)),
     release: relative(projectDir, join(top, '.github', 'workflows', `skrymer-ai-${slug}.release.yml`)),
     tagPrefix: `${slug}/`,
     start: `${BLOCK_START} ${offset}`,
@@ -1417,9 +1420,9 @@ function lintLines({ pack, root, run, isolates }) {
 }
 
 /** [before], the CI workflow or null, with a generated job per root of [jobs]; one without markers is left, and [hand] says why. */
-function workflow(before, jobs, branch, hand, { offset, workflow: path }) {
+function workflow(before, jobs, branch, hand, { offset, workflow: path, branchCheck }) {
   if (!jobs.length) return before
-  const block = [`  ${BLOCK_START}`, ...jobs.flatMap(jobLines), `  ${BLOCK_END}`, ''].join('\n')
+  const block = [`  ${BLOCK_START}`, ...branchCheckLines(offset, branchCheck), ...jobs.flatMap(jobLines), `  ${BLOCK_END}`, ''].join('\n')
   if (before === null) return `${workflowHeader(branch, offset ? [`${offset}/**`, path.replace(/^(?:\.\.\/)+/, '')] : null)}${block}`
   const after = replaceSection(before, block, BLOCK_START, BLOCK_END)
   if (after !== null && (!/^permissions:/m.test(before) || !/^concurrency:/m.test(before))) {
@@ -1557,6 +1560,23 @@ function jobLines({ pack, root, run, steps, after = [], checkout = {}, runsOn = 
     '    steps:',
     // The checkout keeps no token in .git/config, where an install script could read it.
     ...[{ uses: 'actions/checkout', with: { 'persist-credentials': false, ...checkout } }, ...steps, ...run.map((command) => ({ run: words(command) })), ...after].flatMap(stepLines),
+  ]
+}
+
+/**
+ * The job checking what a pull request adds that no stack's check reads, on GitHub's merge of it, whose
+ * first parent is the branch it goes into (https://docs.github.com/en/actions/reference/workflows-and-actions/events-that-trigger-workflows#pull_request).
+ */
+function branchCheckLines(offset, script) {
+  return [
+    '  branch-check:',
+    '    name: branch check',
+    `    if: ${scalar("github.event_name == 'pull_request'")}`,
+    '    runs-on: ubuntu-latest',
+    '    timeout-minutes: 5',
+    ...(offset ? ['    defaults:', '      run:', `        working-directory: ${scalar(offset)}`] : []),
+    '    steps:',
+    ...[{ uses: 'actions/checkout', with: { 'persist-credentials': false, 'fetch-depth': 2 } }, { run: `node --input-type=module - --base HEAD^1 < ${sh(script.split(sep).join('/'))}` }].flatMap(stepLines),
   ]
 }
 
@@ -1844,6 +1864,7 @@ async function plan(projectDir) {
     ...loop.targets,
     [place.hook]: (before) => hook(before, lint, place),
     [place.workflow]: (before) => (github ? workflow(before, jobs.map(withImage), defaultBranch(projectDir), hand, place) : before),
+    [place.branchCheck]: (before) => (github && jobs.length ? readFileSync(join(PLUGIN_ROOT, 'scripts', 'branch-check.mjs'), 'utf8').replace(/^#!.*\n/, '') : before),
     [place.release]: (before) => (github ? releaseWorkflow(before, jobs.filter(({ release }) => release), hand, place) : before),
   }
   for (const file of files) {

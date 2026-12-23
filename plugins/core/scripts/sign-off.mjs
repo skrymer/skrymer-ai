@@ -35,6 +35,8 @@ import { fileURLToPath } from 'node:url'
 import { parseArgs } from 'node:util'
 import { changedOnBranch } from './branch.mjs'
 import { FIXED_WITH_ENGINE, GATES, ignores, loadConfig } from './config.mjs'
+import { branchProblems } from './branch-check.mjs'
+import { defaultBranch, NoBaseline } from './branch.mjs'
 import { logEvent } from './events.mjs'
 import { sh } from './shell-quote.mjs'
 import { codeNow, DOC, saveCheck, savePlan } from './sign-off-state.mjs'
@@ -43,6 +45,16 @@ const SCRIPT = fileURLToPath(import.meta.url)
 const PLUGIN_ROOT = join(dirname(SCRIPT), '..')
 const FIXED_CORE = ['test weakening', 'adversary', 'acceptance ledger', 'resolutions pass', 'conformance check', 'retro']
 const TAIL_LINES = 20
+
+/** origin's default branch, or [base] in a repo without one. */
+function defaultBranchOr(projectDir, base) {
+  try {
+    return defaultBranch(projectDir)
+  } catch (error) {
+    if (error instanceof NoBaseline) return base
+    throw error
+  }
+}
 
 class Stop extends Error {}
 
@@ -59,6 +71,8 @@ async function main(args, projectDir) {
     // A file deleted but not yet staged is still in the index, and is gone.
     .filter((file) => file && ignores(file, config.tdd.prototypes) && existsSync(join(projectDir, file)))
   if (prototypes.length) throw new Stop(`the branch still holds prototype code: ${prototypes.join(', ')}. Delete it, or rewrite what it settled under TDD, before signing off.`)
+  const problems = branchProblems(projectDir, defaultBranchOr(projectDir, branch.base))
+  if (problems.length) throw new Stop(`the branch check fails, and a judge would only find the same. Fix each, then run this again:\n${problems.map((each) => `  - ${each}`).join('\n')}`)
   if (command === undefined) {
     logEvent('sign-off-plan', { gates: config.signOff.gates }, { by: 'sign-off', cwd: projectDir })
     savePlan(projectDir, { gates: config.signOff.gates, diagrams: config.signOff.diagrams.length > 0 })
