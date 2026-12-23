@@ -31,7 +31,10 @@ export const NO_SKILL = '(no skill)'
 const CHECK = /\bnode\s+(?:\S*\/)?sign-off\.mjs['"]?\s+check\b/
 
 /** The sign-off's preflight and plan, run with node: a failure stops it before any gate, which ends that run without rework. */
-const HALTING = /\bnode\s+(?:\S*\/)?(?:sign-off\.mjs['"]?(?!\s+check\b)|preflight\.mjs\b[^\n;&|]*--sign-off\b)/
+const HALTING = /\bnode\s+(?:\S*\/)?(?:sign-off\.mjs['"]?(?!\s+(?:check|pause|done)\b)|preflight\.mjs\b[^\n;&|]*--sign-off\b)/
+
+/** What records the sign-off as over, passed or given up. */
+const DONE = /\bnode\s+(?:\S*\/)?sign-off\.mjs['"]?\s+done\b/
 
 /** The heading the sign-off's report opens with (references/report-template.md). */
 const REPORT = /^## Feature sign-off\b/m
@@ -52,9 +55,9 @@ export const isRunning = (state) => signing(state) && !state.over
  * The phase state `walk` carries across an instance's sessions, before the sign-off: its phase;
  * whether its check failed, or its preflight or plan halted it, since the last passing run; the
  * runs of those commands it awaits the result of; whether the current run is over; the phase skills
- * that run invoked; and when each phase was first entered and each entry began.
+ * that run invoked; when each phase was first entered and each entry began; and when it was last left.
  */
-export const newPhases = () => ({ phase: BEFORE, failed: false, halted: false, checks: new Map(), over: false, invoked: new Set(), from: new Map(), starts: [] })
+export const newPhases = () => ({ phase: BEFORE, failed: false, halted: false, checks: new Map(), over: false, invoked: new Set(), from: new Map(), starts: [], leftAt: null })
 
 /**
  * Labels each of a conductor's [entries] with the skill running and the phase, carrying the phase
@@ -69,7 +72,7 @@ export const newPhases = () => ({ phase: BEFORE, failed: false, halted: false, c
  * leaves it for rework, and so, after its `sign-off.mjs check` fails, does the next prompt typed or
  * skill started, the phase skill's own call excepted, until a passing check clears the failure.
  * A run is over, without rework, when its preflight or plan halted it before the next prompt or
- * skill, or when its report follows the close phase; starting the sign-off then begins a new run,
+ * skill, when its report follows the close phase, or when `sign-off.mjs done` records its end; starting the sign-off then begins a new run,
  * no re-entry. Starting it again after leaving is its re-entry.
  */
 export function walk(entries, isSkill, state) {
@@ -90,12 +93,13 @@ export function walk(entries, isSkill, state) {
     else if (signing(state) && ((started && (prompt || state.failed)) || (prompt && state.failed))) enter(state, LEFT, at)
     for (const block of toolUses(entry)) {
       const command = String(block.input?.command ?? '')
-      if (block.name === 'Bash') for (const [kind, pattern] of [['check', CHECK], ['halt', HALTING]]) if (pattern.test(command)) state.checks.set(block.id, kind)
+      if (block.name === 'Bash') for (const [kind, pattern] of [['check', CHECK], ['halt', HALTING], ['done', DONE]]) if (pattern.test(command)) state.checks.set(block.id, kind)
     }
     for (const block of toolResults(entry)) {
       const kind = state.checks.get(block.tool_use_id)
       if (kind === 'check') state.failed = block.is_error === true
       if (kind === 'halt') state.halted = block.is_error === true
+      if (kind === 'done' && block.is_error !== true && isRunning(state)) state.over = true
     }
     if (isRunning(state) && state.invoked.has(SIGN_OFF_CLOSE) && reports(entry)) state.over = true
     return { skill: skill ?? NO_SKILL, phase: state.phase }
@@ -111,6 +115,7 @@ function reports(entry) {
 function enter(state, phase, at) {
   state.phase = phase
   state.failed = false
+  if (phase === LEFT) state.leftAt = at
   if (phase === SIGNING || phase === REENTERED) {
     state.starts.push(at)
     restart(state)

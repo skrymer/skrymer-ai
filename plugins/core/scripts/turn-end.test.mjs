@@ -1,11 +1,11 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { spawnSync } from 'node:child_process'
-import { appendFileSync, readFileSync } from 'node:fs'
+import { appendFileSync, chmodSync, readFileSync, writeFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { eventsFile, logEvent, readEvents } from './events.mjs'
-import { GIT_ENV, git, gitProject, runScript } from './git-fixture.mjs'
+import { GIT_ENV, git, gitProject, runScript, writeFiles } from './git-fixture.mjs'
 import { tempDir } from './temp-dir.mjs'
 import { hold } from './turn-end.mjs'
 
@@ -55,9 +55,43 @@ test('a turn that ends between two gates with nothing running is refused, naming
   assert.match(reason, /If the sign-off is over, run `node '?\/\S+sign-off\.mjs'? done`/)
 })
 
+test('the plan the script itself logs holds the turn', () => {
+  // Given a project whose sign-off was planned by the script, as the conductor runs it
+  const dir = signingOff()
+  writeFiles(dir, { '.claude/skrymer-ai.config.mjs': 'export default { stacks: {} }\n' })
+  const planned = runScript(SIGN_OFF, dir, [], { CLAUDE_CODE_SESSION_ID: 'sess-1' })
+  assert.equal(planned.status, 0, planned.out)
+
+  // When its turn ends
+  // Then it is refused
+  assert.match(endTurn(dir) ?? '', /The last step it logged is the plan/)
+})
+
+test('a session whose own sign-off is over is held in the next one it takes over', () => {
+  // Given a session that finished its own sign-off, and another session's plan after it
+  const dir = signingOff([PLAN, 'sign-off-done', ['sign-off-plan', { gates: [], ends: true }, 'sess-0']])
+
+  // When its turn ends before and after it runs a gate of the new one
+  // Then only the second is refused
+  assert.equal(endTurn(dir), null)
+  log(dir, ['brief', { name: 'adversary' }])
+  assert.ok(endTurn(dir))
+})
+
+test('a sign-off whose retro miner returned is held until it is recorded as over', () => {
+  // Given a miner that returned, with its lessons and the report still to come
+  const dir = signingOff([PLAN, ['agent-end', { agent: 'core:retro-miner' }]])
+
+  // When the turn ends before and after the sign-off is done
+  // Then only the first is refused
+  assert.ok(endTurn(dir))
+  log(dir, 'sign-off-done')
+  assert.equal(endTurn(dir), null)
+})
+
 test('every step that holds a turn is named in words', () => {
   // Given each event a gate logs, after the plan
-  const steps = { 'the plan': PLAN, 'the brief of adversary-2': ['brief', { agent: 'adversary', name: 'adversary-2' }], 'the test weakening check': 'test-weakening', 'the pack lint': ['findings', { rows: [] }], "verify's verify-stack up": ['verify', { command: 'verify-stack up' }] }
+  const steps = { 'the plan': PLAN, 'the brief of adversary-2': ['brief', { agent: 'adversary', name: 'adversary-2' }], 'the test weakening check': 'test-weakening', 'the pack lint': ['findings', { rows: [] }], 'the mutation sweep of react (web)': ['mutation', { stack: 'react (web)' }], "verify's verify-stack up": ['verify', { command: 'verify-stack up' }] }
   for (const [words, event] of Object.entries(steps)) {
     // When the turn ends after it
     const reason = endTurn(signingOff([PLAN, event]))
@@ -86,7 +120,7 @@ test('a turn is refused again after work went on, and not when nothing did, what
   // When it ends again at once, then after each kind of work
   // Then only the turn after work is refused
   assert.equal(endTurn(dir), null)
-  for (const event of ['check', 'brief', 'test-weakening', 'findings', 'gate', 'verify', 'agent-start', 'agent-end']) {
+  for (const event of ['check', 'mutation', 'brief', 'test-weakening', 'findings', 'gate', 'verify', 'agent-start', 'agent-end']) {
     log(dir, [event, { stack: 'x', name: 'x', agent: 'core:adversary' }])
     assert.ok(endTurn(dir, { stop_hook_active: true }), event)
     assert.equal(endTurn(dir, { stop_hook_active: true }), null, event)
@@ -106,6 +140,85 @@ test('a pause lets one turn end, and the sign-off is held again after it', () =>
   assert.equal(first, null)
   assert.ok(second)
   assert.equal(readEvents(eventsFile(join(dir, '.git'), '42')).find(({ type }) => type === 'sign-off-pause').why, 'which currency?')
+})
+
+test('a pause taken on a refusal lets that turn end, and the next is held', () => {
+  // Given a refused turn that the conductor then pauses, as the refusal says to
+  const dir = signingOff([PLAN])
+  assert.ok(endTurn(dir))
+  log(dir, ['sign-off-pause', { why: 'which currency?' }])
+
+  // When it ends, and the turn after the user's answer ends without going on
+  // Then only the second is refused
+  assert.equal(endTurn(dir), null)
+  assert.ok(endTurn(dir))
+})
+
+test('a judge that returns doesn’t void a pause, and work the conductor does after it does', () => {
+  // Given a pause taken while an agent ran, which then wrote a file and returned
+  const dir = signingOff([PLAN, ['agent-start', { agent: 'core:adversary' }], ['sign-off-pause', { why: 'the user said so' }], ['gate', { gate: 'tdd-gate', agentId: 'a1' }], ['agent-end', { agent: 'core:adversary' }]])
+
+  // When the turn it woke ends
+  // Then it may, and not once the conductor itself wrote after a pause
+  assert.equal(endTurn(dir), null)
+  log(dir, ['sign-off-pause', { why: 'again' }], ['gate', { gate: 'tdd-gate' }])
+  assert.ok(endTurn(dir))
+})
+
+test('a commit is work: a turn refused before it is held again', () => {
+  // Given a refused turn, and an edit no gate judges committed after it
+  const dir = signingOff([PLAN])
+  assert.ok(endTurn(dir))
+  git(dir, 'commit', '-q', '--allow-empty', '-m', 'Simplify')
+
+  // When the turn ends twice with nothing after the commit
+  // Then the first is refused
+  assert.ok(endTurn(dir))
+  assert.equal(endTurn(dir), null)
+})
+
+test('a sign-off left for rework holds no turn until its next gate', () => {
+  // Given a sign-off the user left for a rework skill after its last gate
+  const dir = signingOff([PLAN])
+  const entry = (type, content, seconds) => ({ type, timestamp: new Date(Date.now() + seconds * 1000).toISOString(), message: { role: type, content } })
+  const command = (name) => `<command-message>${name}</command-message>\n<command-name>/${name}</command-name>`
+  const path = join(tempDir('transcript-'), 't.jsonl')
+  const transcript = (...entries) => writeFileSync(path, entries.map((each) => JSON.stringify(each)).join('\n'))
+  const started = entry('user', command('core:feature-sign-off'), -20)
+
+  // When a turn ends in the sign-off, in the rework, and after a gate that follows it
+  // Then only the rework's may end
+  transcript(started, entry('user', command('core:tdd'), 5))
+  assert.equal(endTurn(dir, { transcript_path: path }), null)
+  transcript(started, entry('user', command('core:tdd'), -10))
+  log(dir, ['check', { stack: 'x' }])
+  assert.ok(endTurn(dir, { transcript_path: path }))
+  log(dir, ['check', { stack: 'x' }])
+  transcript(started)
+  assert.ok(endTurn(dir, { transcript_path: path }))
+})
+
+test('a sign-off paused overnight is held again in the morning', () => {
+  // Given a gate in the evening, a pause used after it, and a judged write ten hours later
+  const at = (hours) => new Date(Date.UTC(2026, 0, 1) + hours * 3_600_000).toISOString()
+  const events = [{ type: 'sign-off-plan', ends: true, at: at(0) }, { type: 'sign-off-pause', at: at(1) }, { type: 'sign-off-paused', at: at(1) }, { type: 'gate', at: at(11) }].map((event) => ({ ...event, session: 's', branch: 'b' }))
+
+  // When the turn after the write ends
+  // Then it is refused
+  assert.ok(hold(events, 's', 'b', { now: Date.parse(at(11)) }).reason)
+})
+
+test('a refusal that can’t be recorded isn’t given', { skip: process.getuid?.() === 0 && 'root writes a read-only file' }, () => {
+  // Given a running sign-off whose log can be read and not written
+  const dir = signingOff([PLAN])
+  const file = eventsFile(join(dir, '.git'), '42')
+  chmodSync(file, 0o444)
+
+  // When its turn ends
+  // Then it may, since the refusal would come again at every end
+  assert.equal(endTurn(dir), null)
+  chmodSync(file, 0o644)
+  assert.ok(endTurn(dir))
 })
 
 test('a sign-off that is done holds no turn, until another starts', () => {
@@ -156,8 +269,8 @@ test('a turn outside a sign-off, on a branch with no issue, or whose log can’t
 })
 
 test('a sign-off that ended, or was left, holds no turn', () => {
-  // Given one whose retro miner returned, one planned before its end was recorded, and one on another branch of the issue
-  const finished = signingOff([PLAN, ['agent-end', { agent: 'core:retro-miner' }]])
+  // Given one that is done, one planned before its end was recorded, and one on another branch of the issue
+  const finished = signingOff([PLAN, 'sign-off-done'])
   const older = signingOff([['sign-off-plan', { gates: ['mutation'] }], ['brief', { name: 'adversary' }]])
   const next = signingOff([PLAN])
   git(next, 'switch', '-qc', '42-part-two')
@@ -169,12 +282,12 @@ test('a sign-off that ended, or was left, holds no turn', () => {
 })
 
 test('a sign-off whose last gate is hours old was left, and holds no turn', () => {
-  // Given a plan, and a judged write long after it
-  const at = (hours) => new Date(Date.UTC(2026, 0, 1, hours)).toISOString()
-  const events = [{ type: 'sign-off-plan', ends: true }, { type: 'gate' }].map((event, i) => ({ ...event, session: 's', branch: 'b', at: at(i * 5) }))
+  // Given a plan, a gate an hour after it, and a judged write long after both
+  const at = (hours) => new Date(Date.UTC(2026, 0, 1) + hours * 3_600_000).toISOString()
+  const events = [{ type: 'sign-off-plan', ends: true, at: at(0) }, { type: 'check', stack: 'x', at: at(1) }, { type: 'gate', at: at(6) }].map((event) => ({ ...event, session: 's', branch: 'b' }))
 
-  // When a turn ends within six hours of the plan, and after
-  const [soon, late] = [5, 7].map((hours) => hold(events, 's', 'b', Date.parse(at(hours))).reason)
+  // When a turn ends six hours after the last gate, and a minute later
+  const [soon, late] = [7, 7 + 1 / 60].map((hours) => hold(events, 's', 'b', { now: Date.parse(at(hours)) }).reason)
 
   // Then only the first is refused
   assert.ok(soon)
