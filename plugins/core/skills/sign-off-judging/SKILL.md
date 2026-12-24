@@ -100,8 +100,7 @@ For a change the plan sized as small, run only what
      adversary attack the repo's recorded decisions can't answer, a check-adrs FAIL (the code fix, since
      only the user's words amend the doc), a fix that needs work the PRD's Out of Scope defers or that a
      later issue owns (leave it to that issue, and cite it, unless the diff makes a harm worse), and
-     anything an agent marks as the user's call. That reference names the four kinds of question that
-     still stop the sign-off.
+     anything an agent marks as the user's call.
    - **Everything else is fix-or-justify** (in the sign-off's skill), the diagram auditor's STALE and MISSING rows
      included. A diagram fix passes the render check before it lands:
      `node <scripts>/mermaid-check.mjs <doc>`. Batch a gate's fixes, then run the touched

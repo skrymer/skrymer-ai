@@ -50,6 +50,7 @@ Options weighed:
   | `sign-off-done` | sign-off | none: the sign-off is over, passed or given up. The conductor sends this and the pause itself, since nothing else shows them |
   | `sign-off-paused` | turn-end | none: a turn that ended on a pause |
   | `turn-refused` | turn-end | `head`, the commit checked out when it refused to let a turn end |
+  | `question-refused` | question-guard | `questions`, those put to the user in a running sign-off that named no stop case (300 characters each) |
   | `mutation` | mutation | `stack`, `kind` (full or re-sweep), `exit` (the engine's), `ms` |
   | `check` | sign-off | `stack`, `command`, `exit`, `ms` |
   | `brief` | brief | `agent`, `name` (`<agent>[-<label>]`, the round), `sha256` (of the brief as printed, less its final newlines, which the conformance check matches a sent brief by, [ADR 0046](0046-each-step-of-a-workflow-instance-is-checked-against-its-own-text-by-a-script-then-a-fresh-auditor.md)) |
