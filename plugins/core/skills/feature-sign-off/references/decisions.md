@@ -5,7 +5,7 @@ A sign-off that waits for an answer can stand still for a day over a question wh
 ## Which way to decide
 
 1. **A ruling the user already gave** on the issue settles it: `RULED: "<their words>" — <what was done>`. A question they ruled on is never raised again: write it into the issue, its body or a comment (its body once anyone from outside the repo has commented), on a line of its own that starts `- **Ruling (<yyyy-mm-dd>):** <the question> "<their words>"`, which every later brief carries.
-2. **A standing answer** in `docs/standing-answers.md` settles it: end the cell with ` — standing "<their words>"`, and list it in the decisions file under `## Settled by your standing answers`, `- <row id>: "<their words>" — <what was done>`. Only the user gives one. Never write or change one yourself, and never stretch one to a case its words don't cover.
+2. **A standing answer** in `docs/standing-answers.md` settles it: end the cell with ` — standing "<their words>"`, and list it in the decisions file, with `write` as below, under `## Settled by your standing answers`, `- <row id>: "<their words>" — <what was done>`. Only the user gives one. Never write or change one yourself, and never stretch one to a case its words don't cover.
 3. **Otherwise take the option you recommend**, and prefer, in this order, the one that keeps to the acceptance criteria and recorded decisions, the one that is easiest to undo, and the smaller one.
 
 **You never ease your own tests.** An existing criterion is changed or dropped, and an existing test weakened, only on the user's words. Without them, take the option that keeps the criterion and the test. With them, write the criterion from their words, unmarked.
@@ -25,9 +25,10 @@ A standing answer covers none of these. First do all the work that doesn't depen
 
 ## How to log one
 
-Carry the decision out in a commit of its own, a fix red-first like any other. End its pack cell with its entry: `FIXED: <test> — red <log> — D-3`, or `DECIDED: <the option> — D-3` when nothing was fixed. A finding you dismiss for a reason the user could see otherwise, such as leaving it to another issue, is a decision too. The entry goes in the feature's decisions file, whose path `node <scripts>/decisions.mjs path` prints. It is under `.git`, where Claude Code may refuse the Edit and Write tools, so write to it with Bash. It outlasts the session, so a later round adds to it, its ids going on from the last:
+Carry the decision out in a commit of its own, a fix red-first like any other. End its pack cell with its entry: `FIXED: <test> — red <log> — D-3`, or `DECIDED: <the option> — D-3` when nothing was fixed. A finding you dismiss for a reason the user could see otherwise, such as leaving it to another issue, is a decision too. `write` puts the entry in the feature's decisions file, whose path `node <scripts>/decisions.mjs path` prints for you to read. Never write to the file yourself: it is under `.git`, where Claude Code stops to ask the user. It outlasts the session, so a later round adds to it, its ids going on from the last:
 
 ```
+node <scripts>/decisions.mjs write <<'END'
 ## D-3: May a cart hold more than 999 of one product?
 
 - **Finding:** EX-12.4, break-it-tester: "a quantity of 100000 is accepted and the total overflows its box"
@@ -36,7 +37,10 @@ Carry the decision out in a commit of its own, a fix red-first like any other. E
 - **Other options:** accept any quantity and shrink the text (a buyer sees a total that is hard to read); leave it (the total is cut off)
 - **Commit:** 1a2b3c4
 - **Undo:** revert 1a2b3c4 and drop criterion AC-7
+END
 ```
+
+Each field is one line. To change a field, `write` the heading with that field alone. `decisions.mjs drop D-3` takes out an entry logged by mistake, while it isn't published.
 
 Quote the finding as the judge gave it, never softened: the resolutions pass checks that. `Commit` is `none` when nothing changed.
 
