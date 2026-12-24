@@ -344,9 +344,9 @@ const fieldLine = ([name, value]) => `- **${name}:** ${value}`
 export function outsideCode(lines) {
   let open = null
   return lines.map((line) => {
-    const fence = /^\s{0,3}(`{3,}|~{3,})/.exec(line)?.[1]
-    // Only a fence of its own kind, as long or longer, closes a block.
-    const closes = open && fence?.startsWith(open)
+    const [, fence, rest] = /^\s{0,3}(`{3,}|~{3,})(.*)$/.exec(line) ?? []
+    // Only a fence of its own kind, as long or longer and with nothing after it, closes a block.
+    const closes = open && fence?.startsWith(open) && !rest.trim()
     const read = !fence && !open
     if (closes) open = null
     else if (fence && !open) open = fence
