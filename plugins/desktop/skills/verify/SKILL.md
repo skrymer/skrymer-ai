@@ -55,8 +55,16 @@ no `stack up` and no dev server: the app spawns its own backend, as it does for 
    only for what a page can't reach.** With the main window selected, `eval "fetch('/api/notes',
    { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({
    title: 'x' }) }).then((r) => r.status)"` goes through the `app://` handler, which adds the UI token, as the e2e tests'
-   `seed` fixture does (skrymer-ai ADR 0045). Never write the data folder, add an IPC channel
-   or generate the API key to seed, unless that setup is the AC.
+   `seed` fixture does (skrymer-ai ADR 0045). A file goes the same way, as `FormData` with no
+   `Content-Type` of your own. **Only the rows an AC or a charter is about go through the screen**, a dialog
+   included. Seed the rest in one `eval`, on the screen under test too, such as 60 imports for a long list:
+
+   ```
+   eval "(async () => { for (let i = 1; i <= 60; i++) { const form = new FormData(); form.append('file', new File(['date,amount\n2026-01-01,' + i], i + '.csv', { type: 'text/csv' })); const r = await fetch('/api/imports', { method: 'POST', body: form }); if (!r.ok) return i + ': ' + r.status; } return 'seeded'; })()"
+   ```
+
+   Never write the data folder, add an IPC channel or generate the API key to seed, unless that setup
+   is the AC.
 7. **Walk each visible AC at every target.** Per AC and target:
    - Drive the golden path, then **probe the inputs, then the states**
      ([references/probing.md](references/probing.md)). A probe that breaks fails the AC.

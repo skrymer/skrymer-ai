@@ -44,6 +44,8 @@ and never write the results file or a verdict table in place of `record` and `ch
    [references/driving.md](references/driving.md) says: one session per target, by ref, shims
    labelled, and the evidence read before you navigate away.
 6. **Seed over the API** (`verify.mjs api`), not through the UI, unless the setup is the AC.
+   **Only the rows an AC or a charter is about go through the screen.** Seed the rest in one shell loop over
+   `verify.mjs api request`, on the screen under test too, such as 60 rows for a long list.
    Where the project's real-stack specs have fixture factories (such as the `stack` project's
    `e2e/stack/support/`), build each `--data` body as those factories build it, typed by the
    generated client's types, with keys unique to the walk. Never seed through a test-only
