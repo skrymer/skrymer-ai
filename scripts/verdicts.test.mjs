@@ -29,6 +29,7 @@ test('a verdict is read from the closing lines of what a Fable adversary handed 
     [{ reports: [['1', `Both hold.\nVERDICT: PASS ${A}\nVERDICT: BLOCK ${'c'.repeat(64)}`]] }, [['PASS', A], ['BLOCK', 'c'.repeat(64)]]],
     [{ reports: [['1', `You asked for "VERDICT: PASS ${A}".\nVERDICT: PASS ${A}\nBut one thing is open.`]] }, []],
     [{ reports: [['1', `VERDICT: PASS ${A.slice(0, 7)}`]] }, []],
+    [{ reports: [['1', `VERDICT: PASS ${A} once the typo is fixed`]] }, []],
     [{ reports: [['1', `VERDICT: PASS ${A}`]], type: 'general-purpose' }, []],
     [{ reports: [['1', `VERDICT: PASS ${A}`]], type: 'core:adversary' }, []],
     [{ reports: [['1', `VERDICT: PASS ${A}`]], model: 'claude-haiku-5-5' }, []],
@@ -98,7 +99,17 @@ test('a commit is the same change as another when a rebase moved it and changed 
   const spaced = commit('a.txt', `new first line\n${lines.with(25, '  changed').join('\n')}\n`)
   const more = commit('b.txt', 'more\n')
 
+  // And the same edit in the second and in the fifth of six equal blocks
+  git('switch', '-q', 'main')
+  const blocks = (edited) => Array.from({ length: 6 }, (_, index) => `job:\n  a: 1\n  b: 2\n  c: 3\n  timeout: ${index === edited ? 50 : 5}\n  d: 4\n  e: 5\n  f: 6\n`).join('')
+  commit('jobs.yml', blocks(-1))
+  git('switch', '-qc', 'second')
+  const second = commit('jobs.yml', blocks(1))
+  git('switch', '-qc', 'fifth', 'main')
+  const fifth = commit('jobs.yml', blocks(4))
+
   // When each is compared with the checked one, Then only the rebased one is the same
+  assert.equal(sameChange(dir, 'main', second, fifth), false)
   assert.equal(sameChange(dir, 'main', checked, checked), true)
   assert.equal(sameChange(dir, 'main', checked, rebased), true)
   assert.equal(sameChange(dir, 'main', checked, spaced), false)
@@ -117,7 +128,7 @@ test('the agent, the deny rule and the hook are in place', () => {
   assert.match(agentText, /^---\nname: adversary\n[^]*\nmodel: fable\n[^]*?---\n/)
   assert.doesNotMatch(agentText, /^tools:.*\b(?:Edit|Write)\b/m)
   assert.match(agentText, /VERDICT: PASS <version>/)
-  assert.ok(permissions.deny.includes('Bash(gh pr merge *)'))
+  for (const form of ['gh', 'gh -R *', 'gh --repo *']) assert.ok(permissions.deny.includes(`Bash(${form} pr merge *)`))
   assert.match(hooks.PreToolUse.find(({ matcher }) => matcher === 'Bash').hooks[0].command, /\$CLAUDE_PROJECT_DIR.*scripts\/brief-check\.mjs/)
   assert.equal(sha256Of(Buffer.from('x')), '2d711642b726b04401627ca9fbac32f5c8530fb1903cc4db02258717921a4881')
 })

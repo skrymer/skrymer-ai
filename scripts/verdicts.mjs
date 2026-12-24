@@ -75,16 +75,15 @@ function closing(report) {
 /** The newest of [verdicts] on a version [matches] takes. */
 export const newestVerdict = (verdicts, matches) => verdicts.findLast(({ version }) => matches(version))
 
-/** Whether commits [one] and [other] make the same change to [base], as before and after a rebase that met no conflict. */
-export function sameChange(dir, base, one, other) {
-  if (one === other) return true
-  const [a, b] = [one, other].map((commit) => changeOf(dir, base, commit))
-  return a !== null && a === b
-}
-
-/** The diff of [commit] from where it left [base], less the blob ids and line numbers a rebase moves, or null where there is none. */
-function changeOf(dir, base, commit) {
-  const run = git(dir, 'diff', '--binary', '--no-color', '--no-ext-diff', '--no-textconv', `${base}...${commit}`)
-  if (run.status !== 0) return null
-  return run.stdout.replaceAll(/^index .*\n/gm, '').replaceAll(/^@@ .*$/gm, '@@') || null
+/**
+ * Whether [head] is the change [judged] was, moved by a rebase at most: [judged] replayed onto what
+ * [head] left [base] at gives [head]'s very files. A replay that meets a conflict is another change.
+ */
+export function sameChange(dir, base, judged, head) {
+  if (judged === head) return true
+  const from = (commit) => git(dir, 'merge-base', base, commit).stdout.trim()
+  const [before, onto] = [from(judged), from(head)]
+  if (!before || !onto) return false
+  const replayed = git(dir, 'merge-tree', '--write-tree', `--merge-base=${before}`, onto, judged)
+  return replayed.status === 0 && replayed.stdout.trim() === git(dir, 'rev-parse', `${head}^{tree}`).stdout.trim()
 }

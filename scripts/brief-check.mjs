@@ -14,13 +14,17 @@ import { resolve } from 'node:path'
 import { commandsOf } from '../plugins/core/scripts/shell.mjs'
 import { mainCheckout, newestVerdict, sha256Of, transcriptsOf, verdictsIn } from './verdicts.mjs'
 
-const POSTS = /^\s*(?:\w+=\S*\s+)*(?:(?:do|then|else|\(|\{)\s+)*gh\s+(?:-\S+\s+(?:[^\s-]\S*\s+)?)*issue\s+(?:comment|create|edit|new)\b/
-const HEADING = /^#{1,6}\s+Agent Brief\b/m
+/** A post anywhere in a command, in `$(…)` or a function too. One in a double-quoted `"$(…)"` isn't seen. */
+const POSTS = /(?<![\w./-])gh\s+(?:-\S+\s+(?:[^\s-]\S*\s+)?)*issue\s+(?:comment|create|edit|new)\b/
+const HEADING = /^ {0,3}#{1,6}\s+Agent Brief\b/im
 /** The heading in a command: on a line of its own, or opening the body it is given. */
-const INLINE = /(?:^|(?:--body|-b)[=\s]+["'])#{1,6}\s+Agent Brief\b/m
-const BODY_FILE = /(?:--body-file|\s-F)(?:=|\s+)?("[^"]*"|'[^']*'|[^\s;|&)]+)/
+const INLINE = /(?:^|(?:--body|-b)[=\s]+["'])\s*#{1,6}\s+Agent Brief\b/im
+const HEREDOC = /(?<!<)<<(?!<)/
+const BODY_FILE = /\s(?:--body-file|-F)(?![\w-])/
+const BODY = /\s(?:--body|-b)(?![\w-])/
+const VALUE = /^[=\s]*("[^"]*"|'[^']*'|[^\s;|&)]+)/
 /** A body that is nothing but what the shell puts there. */
-const FILLED_IN = /\s(?:--body|-b)[=\s]+(?:"?(?:\$\(|`)|"\$\{?\w+\}?"|\$\{?\w+\}?(?=\s|$))/
+const FILLED_IN = /^[=\s]*(?:"?(?:\$\(|`)|"\$\{?\w+\}?"|\$\{?\w+\}?(?=\s|$))/
 
 const HOW = 'Send the adversary agent its full path, or the new version to the one that checked it before. It ends with VERDICT: PASS and the file\'s SHA-256 when nothing blocks it.'
 
@@ -32,10 +36,15 @@ export function refusalOf({ command, cwd, verdictOn }) {
   const posts = commandsOf(joined).filter(({ code }) => POSTS.test(code))
   if (!posts.length) return null
   if (INLINE.test(joined)) return 'An agent brief is posted from a file an adversary passed. Write it to a file in a call of its own, have the adversary agent check that file, then post it with --body-file.'
-  for (const { text } of posts) {
-    const given = BODY_FILE.exec(text)?.[1]
+  for (const { text, code } of posts) {
+    // The flag is looked for outside quotes, and its value read from the text as written.
+    const after = (flag) => {
+      const found = flag.exec(code)
+      return found ? text.slice(found.index + found[0].length) : ''
+    }
+    const given = VALUE.exec(after(BODY_FILE))?.[1]
     // A body this command writes itself is in it, and was read above.
-    if (!given && FILLED_IN.test(text) && !joined.includes('<<')) return UNREAD
+    if (!given && FILLED_IN.test(after(BODY)) && !HEREDOC.test(joined)) return UNREAD
     if (!given) continue
     const path = pathOf(given, joined, cwd)
     let bytes = null
@@ -43,7 +52,7 @@ export function refusalOf({ command, cwd, verdictOn }) {
       bytes = path && readFileSync(path)
     } catch {}
     if (!bytes) {
-      if (joined.includes('<<')) continue
+      if (HEREDOC.test(joined)) continue
       return UNREAD
     }
     if (!HEADING.test(bytes.toString('utf8'))) continue
