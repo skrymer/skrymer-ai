@@ -24,7 +24,8 @@
  *
  * `write` takes sections as the file holds them, so an agent never writes under `.git`, where Claude Code asks
  * the user first or refuses (#536). An entry the file lacks is added whole; of one it has, only the fields given
- * change, and one given empty is taken off. A line under APPLIED takes the place of that row's. What `publish`
+ * change, and one given empty is taken off. A line under APPLIED takes the place of that row's, and keeps the answer
+ * it quotes. `drop` takes out an entry nobody was shown, a row, or an entry whose heading was mistyped. What `publish`
  * would refuse is refused before anything is written.
  *
  * `publish` checks the entries, then creates the issue on GitHub, or updates the one it created before,
@@ -122,10 +123,11 @@ const FIELD = /^[-*]\s+\*\*([^*:]+)(?::\*\*|\*\*:)\s*(.*)$/
 const ROW = /^[-*]\s+(\S+):\s+"([^"]+)"/
 const HEADING = /^##\s+(D-\d+):?\s*(.*)$/
 /** A heading meant as an entry's that HEADING doesn't read, whose fields would fall to the entry above. */
-const ALMOST = /^#{1,6}\s+[*_]*D-?\s?\d+/i
+const ALMOST = /^#{1,6}\s+[*_]*D-?\s?(\d+)/i
+const isMisnamed = (line) => ALMOST.test(line) && !HEADING.test(line)
 
 /** The headings of the file at [path] that name a decision in another form than an entry's. */
-export const misnamed = (path) => (existsSync(path) ? linesOf(path).filter((line) => ALMOST.test(line) && !HEADING.test(line)) : [])
+export const misnamed = (path) => (existsSync(path) ? linesOf(path).filter(isMisnamed) : [])
 
 /** The lines of the file at [path], less those of a code block, whose entries are examples. */
 const linesOf = (path) => withoutCode(readFileSync(path, 'utf8'))
@@ -191,11 +193,11 @@ export function decisionProblems(entries, published = {}, since = null) {
     const missing = [...(question ? [] : ['question']), ...FIELDS.filter((name) => !fields[name])]
     if (missing.length) problems.push(`${id}: the decision has no ${missing.join(', ')}, and the user can't review it without. The entry gives each on a line of its own, "- **Undo:** …".`)
     const before = published[id]
-    if (fields[ANSWER] && !before) problems.push(`${id}: holds an answer of the user's, and was never published for them to see. Drop it, publish, and add their words once they have looked.`)
+    if (fields[ANSWER] && !before) problems.push(`${id}: holds an answer of the user's, and was never published for them to see. Take the answer off, publish, and add their words once they have looked.`)
     else if (fields[ANSWER] && !before.answer && since !== null && Date.parse(before.at) >= since) problems.push(`${id}: holds an answer of the user's, and the sign-off that decided it still runs. They review it once that is over: one given up is ended with sign-off.mjs done. If they settled the question meanwhile, write their words on the issue and make the cell RULED.`)
     const outcome = fields[OUTCOME]
     if (fields[ANSWER] && !outcome && !(sameWords(before?.answer, fields[ANSWER]))) problems.push(`${id}: the user answered it, and its entry doesn't say what became of the decision. Add "- **${OUTCOME}:** ${OVERTURNED}" when their answer asks for any change to it, else "- **${OUTCOME}:** kept". If their words don't say which, ask them.`)
-    else if ((outcome || fields[OVERTURNED_BY]) && !fields[ANSWER]) problems.push(`${id}: has an ${OUTCOME} or a commit that overturned it, and no answer of the user's, and only their answer decides that. Drop it until they have answered.`)
+    else if ((outcome || fields[OVERTURNED_BY]) && !fields[ANSWER]) problems.push(`${id}: has an ${OUTCOME} or a commit that overturned it, and no answer of the user's, and only their answer decides that. Take it off until they have answered.`)
     else if (outcome && !OUTCOMES.includes(outcome)) problems.push(`${id}: its ${OUTCOME} reads "${outcome}"; it is ${OUTCOMES.join(' or ')}.`)
     else if (outcome && outcome !== OVERTURNED && fields[OVERTURNED_BY]) problems.push(`${id}: its ${OUTCOME} reads ${outcome}, and it names a commit that overturned it. Make it ${OVERTURNED}, or drop the "${OVERTURNED_BY}" line when that commit changed something else.`)
     const commit = fields.Commit
@@ -293,10 +295,11 @@ function write(path, text, { of }, projectDir) {
 function drop(path, ids, { of }, projectDir) {
   let lines = existsSync(path) ? readFileSync(path, 'utf8').split(/\r?\n/) : []
   for (const id of ids) {
-    const section = sectionOf(lines, (line) => HEADING.exec(line)?.[1] === id)
+    // A mistyped heading first: publishing stops at it, and nothing else takes it out.
+    const section = sectionOf(lines, (line) => isMisnamed(line) && `D-${ALMOST.exec(line)[1]}` === id) ?? sectionOf(lines, (line) => HEADING.exec(line)?.[1] === id)
     const row = rowAt(lines, id)
     if (!section && row < 0) throw new Stop(`${path} holds no ${id}, and nothing was dropped.`)
-    lines = section ? lines.toSpliced(section[0], section[1] - section[0]) : lines.toSpliced(row, 1)
+    lines = section ? lines.toSpliced(section[0], section[1] - section[0]) : withoutRow(lines, row)
   }
   save(path, lines, { ids, of, projectDir })
   process.stdout.write(`dropped ${ids.join(', ')} from ${path}\n`)
@@ -354,7 +357,7 @@ function sectionOf(lines, isIt) {
   const read = outsideCode(lines)
   const from = lines.findIndex((line, i) => read[i] && isIt(line))
   if (from < 0) return null
-  const end = lines.findIndex((line, i) => i > from && read[i] && /^##?\s/.test(line))
+  const end = lines.findIndex((line, i) => i > from && read[i] && (/^##?\s/.test(line) || isMisnamed(line)))
   return [from, end < 0 ? lines.length : end]
 }
 
@@ -390,10 +393,21 @@ function rowAt(lines, id) {
   return lines.findIndex((line, i) => i > from && i < to && ROW.exec(straight(line))?.[1] === id)
 }
 
+/** [lines] less the standing answers' row at [at], and less their section once it holds no other line. */
+function withoutRow(lines, at) {
+  const left = lines.toSpliced(at, 1)
+  const [from, to] = appliedSection(left)
+  return left.slice(from + 1, to).some((line) => line.trim()) ? left : left.toSpliced(from, to - from)
+}
+
 /** [lines] with the standing answers' row [id] as [line], in place of the one there is. */
 function withRow(lines, { id, line }) {
   const at = rowAt(lines, id)
-  if (at >= 0) return lines.with(at, line)
+  if (at >= 0) {
+    const [was, now] = [lines[at], line].map((each) => ROW.exec(straight(each))[2])
+    if (was !== now) throw new Stop(`${id} was settled by "${was}", and nothing was written: its line keeps those words. Give the line as it stands, with what is new after it. If another answer settled it, drop ${id} first.`)
+    return lines.with(at, line)
+  }
   const section = appliedSection(lines)
   if (!section) return [...lines.join('\n').trimEnd().split('\n'), '', `## ${APPLIED}`, '', line, '']
   const above = lines.slice(0, section[1]).join('\n').trimEnd().split('\n')
@@ -417,7 +431,7 @@ async function publish(path, { title: given, to, recreate, of }, projectDir) {
   const known = !at || at === before.link ? {} : local ? inPublished(fromFile(projectDir, at)) : decisionsIssue(projectDir, at, title)
   const published = Object.fromEntries(Object.keys({ ...known, ...before.entries }).map((id) => [id, bothOf(known[id], before.entries[id])]))
   // What the issue holds counts beside this clone's own record, which may not know of it.
-  const problems = [...lostAnswers(entries, known), ...misnamed(path).map((line) => `"${line}": an entry's heading reads "## D-<n>: <the question>".`), ...decisionProblems(entries, published, of ? runningOf(projectDir, path) : runningSince(projectDir))]
+  const problems = [...lostAnswers(entries, known), ...misnamed(path).map((line) => `"${line}": an entry's heading reads "## D-<n>: <the question>". Take this one out with decisions.mjs drop D-${ALMOST.exec(line)[1]}, and give it to write again, whole.`), ...decisionProblems(entries, published, of ? runningOf(projectDir, path) : runningSince(projectDir))]
   if (problems.length) throw new Stop(`the decisions can't be reviewed as they stand:\n${[...new Set(problems)].map((each) => `- ${each}`).join('\n')}`)
   const body = `${INTRO}\n<!-- feature: ${basename(path, '.md')} -->\n\n${fromFirstSection(readFileSync(path, 'utf8'))}`
   const link = local ? inFile(projectDir, { title, body, at }) : onGitHub(projectDir, { title, body, before: at })
@@ -464,7 +478,7 @@ async function fileOf(projectDir, issue) {
   if (!remote.title.startsWith(TITLE)) throw new Stop(`${issue} is "${remote.title}", not a decisions issue.`)
   const path = filesIn(folder).find((each) => publishedState(each).link === remote.url) ?? join(folder, `${FEATURE.exec(remote.body)?.[1] ?? `issue-${basename(remote.url, '.md')}`}.md`)
   const { link } = publishedState(path)
-  if (existsSync(path) && link !== remote.url) throw new Stop(`${path} holds decisions of the same feature, ${link ? `published at ${link}` : 'which were never published'}. Put what ${issue} holds and it lacks into it, and publish it with --to ${remote.url}.`)
+  if (existsSync(path) && link !== remote.url) throw new Stop(`${path} holds decisions of the same feature, ${link ? `published at ${link}` : 'which were never published'}. On a branch of that feature, write what ${issue} holds and it lacks into it, and publish it with --to ${remote.url}.`)
   mkdirSync(folder, { recursive: true })
   takeIn(path, remote)
   return path

@@ -27,7 +27,7 @@ A sign-off that would have waited for the user took the option it recommended an
 
 5. **Change what they overturn**, on a branch named after the feature's issue: test-first, by its undo or their other option, one commit for each, whatever else it needs. The entry stays as it is, with their words and `- **Overturned by:** <commit>`, and the file is published again.
 
-   Where a standing answer had settled it, their words go on its line under `## Settled by your standing answers`, `Overturned: "<their words>"`. Ask whether that answer still holds, and change it only as they say, on a branch of its own as in step 6.
+   Where a standing answer had settled it, `write` that heading and the row's whole line as it stands, with `Overturned: "<their words>"` after it. Ask whether that answer still holds, and change it only as they say, on a branch of its own as in step 6.
 
 6. **Propose a standing answer**, once their answers are in. After `git fetch -q origin`, `node <scripts>/decisions.mjs answered` lists every decision they answered, by feature, with the standing answers there are. Look for a kind of question they settled the same way in two or more features. For each, give in that one message:
    - the wording you propose, no wider than the cases it comes from;
