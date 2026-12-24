@@ -40,11 +40,12 @@
  *       log (events.mjs). A ledger, a transcript or an event log that is not there is
  *       "unavailable", with why, and a session's missing transcript makes the totals partial,
  *       which the summary says.
- *   node transcript.mjs conform (--issue <n> | --instance) [--pack <pack>]
+ *   node transcript.mjs conform (--issue <n> | --instance) [--pack <pack> [--issue-file <file>]]
  *       checks each step of the instance against the mechanical rules of its own skill or agent
  *       text, and prints each deviation with its evidence (conformance.mjs, ADR 0046): the
  *       sign-off's order and presence, every judge's brief and type, the required artifacts, and
- *       the gates on every write. It reports and never fails on a deviation.
+ *       the gates on every write. The pack is linted against the issue's saved text, `--issue-file`;
+ *       without it, what the lint reads there is not checked. It reports and never fails on a deviation.
  *   node transcript.mjs check <transcript> <agent> [--label <name>]
  *       fails unless the transcript exists, the agent ran as `core:<agent>` (not a fork, not a
  *       general-purpose subagent), it handed back, and the brief it was sent is, byte for byte,
@@ -83,14 +84,15 @@ export { HANDBACK, readEntries, skillCheck, toolResults, toolUses }
 const SCRIPT = fileURLToPath(import.meta.url)
 const TOP_RESULTS = 5
 const PROMPT_CHARS = 200
-const USAGE = 'usage: transcript.mjs <transcript> | check <transcript> <agent> [--label <name>] | run [--pack <pack>] <transcript>… | run --issue <n> | run --instance | conform (--issue <n> | --instance) [--pack <pack>] | session (--issue <n> | --instance) <id>'
+const USAGE = 'usage: transcript.mjs <transcript> | check <transcript> <agent> [--label <name>] | run [--pack <pack>] <transcript>… | run --issue <n> | run --instance | conform (--issue <n> | --instance) [--pack <pack> [--issue-file <file>]] | session (--issue <n> | --instance) <id>'
 
 class Stop extends Error {}
 class Rejected extends Error {}
 
 async function main(argv, projectDir) {
-  const { positionals, values } = parseArgs({ args: argv, allowPositionals: true, options: { label: { type: 'string' }, pack: { type: 'string' }, issue: { type: 'string' }, instance: { type: 'boolean' } } })
+  const { positionals, values } = parseArgs({ args: argv, allowPositionals: true, options: { label: { type: 'string' }, pack: { type: 'string' }, issue: { type: 'string' }, 'issue-file': { type: 'string' }, instance: { type: 'boolean' } } })
   if (positionals.length === 1 && positionals[0] === 'conform') return process.stdout.write(await conformance(projectDir, values))
+  if (values['issue-file'] !== undefined) throw new Stop(USAGE)
   if (positionals.length === 2 && positionals[0] === 'session') return process.stdout.write(sessionReport(projectDir, positionals[1], values))
   const alone = positionals.length === 1 && positionals[0] === 'run' && !values.pack
   if (values.instance && values.issue === undefined && alone) return process.stdout.write(branchInstance(projectDir))
@@ -188,14 +190,15 @@ const TOKEN_FIELDS = ['input_tokens', 'output_tokens', 'cache_read_input_tokens'
 
 /**
  * The conformance report of the instance of `--issue <n>`, or with `--instance` of the issue the
- * branch names, checking the resolutions pack `--pack` names when given.
+ * branch names, checking the resolutions pack `--pack` names when given, against the issue's text
+ * in `--issue-file`.
  */
-async function conformance(projectDir, { issue, instance: fromBranch, pack, label }) {
+async function conformance(projectDir, { issue, instance: fromBranch, pack, 'issue-file': issueFile, label }) {
   if ((issue === undefined) === !fromBranch || label !== undefined) throw new Stop(USAGE)
-  if (issue !== undefined) return conform(projectDir, issue.replace(/^0+(?=\d)/, ''), { pack })
+  if (issue !== undefined) return conform(projectDir, issue.replace(/^0+(?=\d)/, ''), { pack, issueFile })
   const at = issueAt(projectDir)
   if (!at) return `--- conformance\nunavailable: ${NO_ISSUE}\n`
-  return conform(projectDir, at.issues[0], { pack })
+  return conform(projectDir, at.issues[0], { pack, issueFile })
 }
 
 /**

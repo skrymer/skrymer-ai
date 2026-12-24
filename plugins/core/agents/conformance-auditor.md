@@ -51,8 +51,9 @@ A step whose text you can't find is unread: name it under Unread, and judge it n
 The script already checked, mechanically: the sign-off's order and presence, each judge's brief
 and agent type, the required artifacts (the verify results, the pack's lint, the retro's report),
 and that the gates judged each write and no Bash command wrote a gated file around them. Its
-deviations stand as printed, and its "checked" lines are true. Never re-run its checks, re-judge
-its rules or repeat its deviations as your own. Tag each of its deviations, as below.
+deviations stand as printed, and its "checked" lines are true. What they say was not checked is no
+deviation. Never re-run its checks, re-judge its rules or repeat its deviations as your own. Tag
+each of its deviations, as below.
 
 ## What you judge
 
