@@ -33,7 +33,10 @@ and runs `node <scripts>/sign-off.mjs done`, its last command, on the branch it 
    later sign-off's retro can see a finding recur.
 4. **Commit and push** on the feature branch, grouped by concern, each logged decision still a commit
    of its own. Open the PR if the user wants one, noting the gates that ran, and linking the decisions
-   issue with how many wait for review.
+   issue with how many wait for review. When the issue is a bug, the fix now shows what let it through: read
+   its newest `**Escaped from:**` comment, and where it has none, or names another feature or gate than the fix
+   shows, run `node <scripts>/escaped-bugs.mjs mark <bug> --from <issue> --gate <gate>`, or with `--unknown`
+   when the history doesn't show the feature.
 5. **Conformance.** Check each step of the issue's workflow instance against its own skill or
    agent text (ADR 0046). Run `node <scripts>/transcript.mjs conform --instance --pack <pack>` and save its
    output: the sign-off's order and presence, every judge's brief and type, the required
@@ -62,8 +65,8 @@ and runs `node <scripts>/sign-off.mjs done`, its last command, on the branch it 
      with why;
    - the rework report, `node <scripts>/rework.mjs`: across every issue the repo's hooks recorded, the sign-off's
      entries and re-entries, the time in rework against the time before the first sign-off, each sign-off's idle time and
-     waiting for the user, its size and changed lines, each issue's active time for the lines it changed and the
-     decisions the user overturned, each gate's runs, agent time, rounds, findings, fixes and fixes an hour, the
+     waiting for the user, its size and changed lines, each issue's active time for the lines it changed, the
+     decisions the user overturned and the bugs that escaped it, each gate's runs, agent time, rounds, findings, fixes and fixes an hour, the
      findings the pack lint logged by gate, class and step, and each class recurring across issues.
 
    Spawn the **retro miner** (`core:retro-miner`) with every transcript report, the pack, the

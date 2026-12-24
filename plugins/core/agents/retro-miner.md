@@ -26,7 +26,7 @@ Your brief gives you:
   re-entries, its time in rework and in re-entered sign-offs against the time before, how long each
   sign-off took, how much of that nothing ran and how much of it waited for the user's answer, its size
   and changed source lines, the issue's active time per 1,000 of them, how many of its decisions the
-  user overturned, and its findings by outcome; then each gate's runs, agent time, rounds, rows,
+  user overturned, the bugs that escaped it by the gate that should have caught each, and its findings by outcome; then each gate's runs, agent time, rounds, rows,
   findings, fixes and fixes an hour by sign-off and in total; then every finding by gate, class and the earliest step that could have caught it,
   and each class recurring across issues. The class and step are the author's labels from the
   sign-off's fixed lists. A count it gives as unavailable was never recorded: it is not zero;

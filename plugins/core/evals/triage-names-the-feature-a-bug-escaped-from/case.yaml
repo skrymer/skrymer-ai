@@ -1,0 +1,4 @@
+schema_version: "1.1"
+name: triage-names-the-feature-a-bug-escaped-from
+context:
+  scaffold_script: scaffold.sh

@@ -8,6 +8,8 @@ import { gitProject, runScript, writeFiles } from './git-fixture.mjs'
 import { tempDir } from './temp-dir.mjs'
 
 const SCRIPT = join(dirname(fileURLToPath(import.meta.url)), 'rework.mjs')
+// No report here asks a tracker for its bugs: escaped-bugs.test.mjs holds that.
+process.env.SKRYMER_AI_GH = 'false'
 const SIGN_OFF = '<command-message>core:feature-sign-off</command-message>\n<command-name>/core:feature-sign-off</command-name>'
 
 /** A line of a session transcript on [branch] at [time] on 2026-12-[day], with the uuid Claude Code gives it. */
@@ -129,6 +131,7 @@ test('an issue signed off once reports no re-entry, its time before and in the s
       'size of sign-off 1: unavailable: its plan is from a release that logged none\n' +
       'speed: unavailable: no lines were logged for 12-empty-cart\n' +
       'decisions: unavailable: its release logged none\n' +
+      "escaped bugs: unavailable: gh couldn't list the bugs: no output\n" +
       'findings: 2, sent back 1 (fixed 1), other 1\n'
   )
 })
@@ -154,6 +157,7 @@ test('an issue that went round the sign-off counts its re-entries, its rework ag
       'size of sign-off 2: unavailable: its plan is from a release that logged none\n' +
       'speed: unavailable: no lines were logged for 42-cart-total\n' +
       'decisions: unavailable: its release logged none\n' +
+      "escaped bugs: unavailable: gh couldn't list the bugs: no output\n" +
       'findings: 3, sent back 3 (fixed 3)\n'
   )
   assert.deepEqual(
@@ -182,6 +186,7 @@ test('across issues the report totals the rework, tables findings by gate, class
       "3 sign-offs: 13m 0s together; nothing ran for 1m 0s, 0s of it waiting for the user's answer\n" +
       'speed: unavailable: no issue has one\n' +
       'decisions: unavailable: their releases logged none\n' +
+      "escaped bugs: unavailable: gh couldn't list the bugs: no output\n" +
       'findings: 5, sent back 4 (fixed 4), other 1\n'
   )
   assert.equal(
@@ -218,6 +223,7 @@ test('an issue with no session ledger still reports its findings, its time and r
       'size of sign-off 1: unavailable: no plan was logged\n' +
       'speed: unavailable: no lines were logged\n' +
       'decisions: unavailable: its release logged none\n' +
+      "escaped bugs: unavailable: gh couldn't list the bugs: no output\n" +
       'findings: 3, sent back 0, justified 1, ruled 1, decided 1\n'
   )
   assert.equal(
@@ -283,6 +289,7 @@ test('a branch naming two issues counts its sign-off once in the totals and neve
       "2 sign-offs: 8m 0s together; nothing ran for 1m 0s, 0s of it waiting for the user's answer\n" +
       'speed: unavailable: no issue has one\n' +
       'decisions: unavailable: their releases logged none\n' +
+      "escaped bugs: unavailable: gh couldn't list the bugs: no output\n" +
       'findings: 3, sent back 3 (fixed 3)\n'
   )
   assert.match(section(stdout, 'findings by gate, class and step'), /\| code-reviewer \| edge-case \| test \| 1 \| 1 \| 328\+329 \|\n/)

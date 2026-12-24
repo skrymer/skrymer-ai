@@ -48,20 +48,18 @@
  * write the answer it then cites.
  */
 
-import { spawnSync } from 'node:child_process'
 import { createHash } from 'node:crypto'
 import { existsSync, mkdirSync, readdirSync, readFileSync, realpathSync, renameSync, statSync, writeFileSync } from 'node:fs'
 import { basename, dirname, join, relative, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { parseArgs } from 'node:util'
 import { defaultBranch } from './branch.mjs'
-import { gitIn, loadConfig } from './config.mjs'
+import { gitIn } from './config.mjs'
 import { eventsFile, readEvents } from './events.mjs'
+import { ghError, runGh, trackerOf } from './gh.mjs'
 import { issueAt } from './session-ledger.mjs'
 
 const SCRIPT = fileURLToPath(import.meta.url)
-const PLUGIN_ROOT = join(dirname(SCRIPT), '..')
-const GH_TIMEOUT_MS = 30_000
 
 /** The heading what standing answers settled is listed under. */
 export const APPLIED = 'Settled by your standing answers'
@@ -343,7 +341,7 @@ function given(text) {
 const fieldLine = ([name, value]) => `- **${name}:** ${value}`
 
 /** Whether each of [lines] is outside a code block, whose headings and fields are examples. */
-function outsideCode(lines) {
+export function outsideCode(lines) {
   let inCode = false
   return lines.map((line) => {
     const fence = /^\s{0,3}(?:```|~~~)/.test(line)
@@ -447,11 +445,9 @@ const TITLE = 'Decisions to review: '
 const FEATURE = /^<!-- feature: ([\w.-]+) -->\s*$/m
 
 async function isLocal(projectDir) {
-  const { config, errors } = await loadConfig(projectDir, PLUGIN_ROOT)
-  // A config that can't be read could name a local tracker, whose findings no public one should hold.
-  const unread = errors ?? config?.contextErrors.filter((error) => error.startsWith('tracker.kind:'))
-  if (unread?.length) throw new Stop(`the project config has errors, so the tracker isn't known:\n${unread.map((each) => `- ${each}`).join('\n')}`)
-  return config?.tracker.kind === 'local'
+  const { kind, errors } = await trackerOf(projectDir)
+  if (errors) throw new Stop(`the project config has errors, so the tracker isn't known:\n${errors.map((each) => `- ${each}`).join('\n')}`)
+  return kind === 'local'
 }
 
 /** The folder that holds every feature's decisions file. */
@@ -557,7 +553,7 @@ function standingText(projectDir) {
 /** The decisions issues of the user gh is signed in as. Anyone may file an issue by that title on a public repo, with answers of their own. */
 function listed(projectDir) {
   const run = runGh(projectDir, ['list', '--author', '@me', '--state', 'all', '--limit', '500', '--search', `in:title "${TITLE.trim()}"`, '--json', 'title,body,url'])
-  if (run.status !== 0) throw new Stop(`gh couldn't list the decisions issues: ${(run.stderr || run.error?.message || 'no output').trim()}`)
+  if (run.status !== 0) throw new Stop(`gh couldn't list the decisions issues: ${ghError(run)}`)
   return JSON.parse(run.stdout).filter(({ title }) => title.startsWith(TITLE))
 }
 
@@ -572,12 +568,6 @@ function fromFirstSection(text) {
   return first < 0 ? '' : lines.slice(first).join('\n')
 }
 
-/** Runs gh with [args] in [projectDir], [input] on its stdin. */
-function runGh(projectDir, args, input) {
-  const [gh, ...ghArgs] = (process.env.SKRYMER_AI_GH ?? 'gh').split(/\s+/).filter(Boolean)
-  return spawnSync(gh, [...ghArgs, 'issue', ...args], { cwd: projectDir, input, encoding: 'utf8', timeout: GH_TIMEOUT_MS, maxBuffer: 64 * 1024 * 1024 })
-}
-
 /** The entries the decisions issue at [link] holds, as published, or a Stop when it is another issue, whose text would be lost. */
 function decisionsIssue(projectDir, link, wanted) {
   if (!LINK.test(link)) throw new Stop(`on GitHub the decisions are an issue: --to is the link of the one created before, not "${link}".`)
@@ -590,7 +580,7 @@ function decisionsIssue(projectDir, link, wanted) {
 /** The issue gh shows at [link], a link or a number. */
 function viewed(projectDir, link) {
   const run = runGh(projectDir, ['view', link, '--json', 'title,body,createdAt,url'])
-  if (run.status !== 0) throw new Stop(`gh couldn't read ${link}: ${(run.stderr || run.error?.message || 'no output').trim()}. If ${link} is gone, publish again with --recreate`)
+  if (run.status !== 0) throw new Stop(`gh couldn't read ${link}: ${ghError(run)}. If ${link} is gone, publish again with --recreate`)
   return JSON.parse(run.stdout)
 }
 
@@ -611,7 +601,7 @@ function inFile(projectDir, { title, body, at }) {
 /** Creates the issue, or edits the one published [before], with [body] on gh's stdin, and gives its link. */
 function onGitHub(projectDir, { title, body, before }) {
   const run = runGh(projectDir, [...(before ? ['edit', before] : ['create']), '--title', title, '--body-file', '-'], body)
-  if (run.status !== 0) throw new Stop(`gh couldn't ${before ? 'update' : 'create'} the decisions issue: ${(run.stderr || run.error?.message || 'no output').trim()}${before ? `. If ${before} is gone, publish again with --recreate` : ''}`)
+  if (run.status !== 0) throw new Stop(`gh couldn't ${before ? 'update' : 'create'} the decisions issue: ${ghError(run)}${before ? `. If ${before} is gone, publish again with --recreate` : ''}`)
   const link = before ?? run.stdout.trim().split('\n').at(-1)
   if (!LINK.test(link)) throw new Stop('gh created the decisions issue and printed no link. Find it on the tracker and publish again with --to <its link>.')
   return link

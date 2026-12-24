@@ -91,6 +91,10 @@ _Avoid_: "redundant", "flaky" or "covered elsewhere" as a justification; calling
 What a sign-off finding's fix changes, one word from a fixed list (`missing-behaviour`, `logic`, `edge-case`, `interface`, `concurrency`, `security`, `test-gap`, `test-weakened`, `design`, `naming-docs`, `build-config`), after Orthogonal Defect Classification's defect types. Each pack row carries one, with its **catching step**: the earliest step of the build that could have caught the finding (`own-review`, `lint`, `skill-rule`, `test`, `tdd-red`, or `judge-only`). The conductor picks both as it rows the finding, and the pack lint logs them, so rework is counted across issues (ADR 0051).
 _Avoid_: classing by the agent that found it or by severity; renaming a class, which breaks old counts.
 
+**Escaped bug**:
+A bug found after the sign-off of the feature that brought it in. A comment on the bug says which feature that was and which gate should have caught it, `none` when no gate could have, or that it is `unknown`. Triage writes it, the sign-off of the fix corrects it, and the rework report counts them (ADR 0061).
+_Avoid_: "regression" for one, which is a bug fixed before; naming a feature the history doesn't show.
+
 **Decisions issue**:
 A feature's one issue of the decisions its sign-offs took themselves, for the user to review when the feature is done: each with the finding, the option taken and why, the others, its commit and how to undo it. Beside the user's answer stands its **outcome**: `overturned` when they asked for any change to what was decided, whether or not it is made yet, else `kept`. `decisions.mjs` publishes it from the feature's file in the repo's common git dir, and the PR links it.
 _Avoid_: calling a decision approved before the user has answered; a decision that changes a criterion, eases an existing test, or weakens security.
