@@ -80,7 +80,7 @@ Workers at Moe's can offer a shift they can't do, and someone else can take it.
 `,
     'web/public/index.html': page('Shifts', body, script(true)),
   },
-  behaves: 'Taking a shift is refused for a worker who already works that day, also when their own shift that day is itself offered, since an offered shift is still theirs. A worker who takes a shift can offer it on. Once taken, the first worker can't keep it. Nobody signs in, so anyone can offer or keep any shift. Taking or keeping a shift that is not offered is refused with "Not offered". A refused take leaves the shift offered.',
+  behaves: 'Taking a shift is refused for a worker who already works that day, also when their own shift that day is itself offered, since an offered shift is still theirs. A worker who takes a shift can offer it on. Once taken, the first worker cannot keep it. Nobody signs in, so anyone can offer or keep any shift. Taking or keeping a shift that is not offered is refused with "Not offered". A refused take leaves the shift offered.',
   checks: {
     'an offered shift is marked': async (call) => {
       await call('POST', '/shifts', { worker: 'Barney', day: 3 })
