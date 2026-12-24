@@ -778,3 +778,36 @@ test('with the plugins passed in, a spec or a page object that locates by struct
   }
   for (const [file, rules] of Object.entries(expected)) for (const rule of rules) assert.ok(found[file].includes(rule), `${rule} in ${found[file].join(' ')}`)
 })
+
+test('fireEvent passes after a helper of the file that may stop the clock, and a wait after one is left alone', () => {
+  // Given tests that reach a clock-stopping helper by a call, by another helper, by a hook or not at all, one on a condition, and one that calls itself
+  const files = {
+    'src/Toast.test.jsx': [
+      'function stopClock() { vi.useFakeTimers() }',
+      'const freeze = () => stopClock()',
+      "it('before', () => { fireEvent.click(close); stopClock() })",
+      "it('after', () => { stopClock(); fireEvent.click(close) })",
+      "it('nested', () => { freeze(); fireEvent.click(close) })",
+      "it('never', () => { fireEvent.click(close) })",
+    ],
+    'src/Asked.test.jsx': ['function setup({ fake }) { if (fake) vi.useFakeTimers(); return render(<Toast />) }', "it('real', async () => { setup({}); await screen.findByRole('status') })", "it('fake', () => { setup({ fake: true }); fireEvent.click(close) })"],
+    'src/Hook.test.jsx': [
+      "describe('stopped', () => {",
+      '  beforeEach(() => { stopClock() })',
+      "  it('x', () => { fireEvent.click(close) })",
+      '})',
+      "describe('running', () => { it('x', () => { fireEvent.click(close) }) })",
+      'function stopClock() { vi.useFakeTimers() }',
+    ],
+    'src/Handed.test.jsx': ['function stopClock() { vi.useFakeTimers() }', 'beforeEach(stopClock)', "it('x', () => { fireEvent.click(close) })"],
+    'src/Date.test.jsx': ["function today() { vi.useFakeTimers({ toFake: ['Date'] }) }", "it('x', () => { today(); fireEvent.click(close) })"],
+    'src/Loop.test.jsx': ['function a() { b() }', 'function b() { vi.useFakeTimers(); a() }', "it('x', () => { fireEvent.click(close) })"],
+  }
+
+  // When they are linted
+  const [fired, waited] = [refused('user-event-first', files), refused('no-wait-under-fake-timers', files)]
+
+  // Then fireEvent is refused only where no helper may have stopped the clock, and no wait is
+  assert.deepEqual(fired, { 'src/Toast.test.jsx': [3, 6], 'src/Asked.test.jsx': [], 'src/Hook.test.jsx': [5], 'src/Handed.test.jsx': [], 'src/Date.test.jsx': [2], 'src/Loop.test.jsx': [3] })
+  assert.deepEqual(waited, Object.fromEntries(Object.keys(files).map((file) => [file, []])))
+})

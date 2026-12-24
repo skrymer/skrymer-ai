@@ -236,6 +236,25 @@ function clocksIn(context) {
     const at = a.findIndex((part, index) => part !== b[index])
     return at < 0 ? 0 : a[at] - b[at]
   }
+  /** Whether the test or hook [node] runs in uses, before it or in a `before` hook around it, a helper of the file that may freeze the clock. */
+  const helperFreezes = (node) => {
+    const { call, fn } = home(node)
+    const around = [...ancestors(call)]
+    const seen = new Set()
+    const reaches = (inner) => {
+      const inside = [...ancestors(inner)].find(isFunction)
+      const named = inside?.type === 'FunctionDeclaration' ? inside : inside?.parent.type === 'VariableDeclarator' ? inside.parent : null
+      if (!named || seen.has(named)) return false
+      seen.add(named)
+      const uses = context.sourceCode.getDeclaredVariables(named).filter(({ name }) => name === named.id?.name).flatMap(({ references }) => references.filter(({ init }) => !init))
+      return uses.some(({ identifier: use }) => {
+        const hook = [...ancestors(use)].find((above) => above.type === 'CallExpression' && /^before(?:Each|All)$/.test(calledName(above) ?? ''))
+        if (hook ? around.includes(block(hook)) : home(use)?.fn === fn && use.range[0] < node.range[0]) return true
+        return reaches(use)
+      })
+    }
+    return clocks.some((clock) => clock.type !== 'real' && !clock.home && reaches(clock.node))
+  }
   return {
     home,
     note(node) {
@@ -258,7 +277,7 @@ function clocksIn(context) {
     mayFreeze(node) {
       const above = [...ancestors(node)].find(isFunction)
       const inHelper = !this.home(node) || (above !== this.home(node).fn && !callTaking(above))
-      return inHelper ? clocks.some(({ type }) => type !== 'real') : ['fake', 'unknown'].includes(this.at(node))
+      return inHelper ? clocks.some(({ type }) => type !== 'real') : ['fake', 'unknown'].includes(this.at(node)) || helperFreezes(node)
     },
   }
 }
