@@ -5,9 +5,9 @@ import { dirname, join } from 'node:path'
 import { test } from 'node:test'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 import { tempDir } from '../../../plugins/core/scripts/temp-dir.mjs'
-import { SERVER } from './cases/shared.mjs'
+import { page, SERVER } from './cases/shared.mjs'
 import { graderPrompt, testerText } from './prompts.mjs'
-import { agrees, apps, armPrompt, invalid, runsOf, tally, winner, workspace } from './trial.mjs'
+import { agrees, apps, armPrompt, invalid, ranTheApp, runsOf, tally, winner, workspace } from './trial.mjs'
 
 const REPO = join(dirname(fileURLToPath(import.meta.url)), '..', '..', '..')
 const DEFINITION = readFileSync(join(REPO, 'plugins/core/agents/break-it-tester.md'), 'utf8')
@@ -37,6 +37,22 @@ async function drive(app, files) {
   for (const [criterion, check] of Object.entries(app.checks)) if (!(await run(check))) failed.push(criterion)
   return { failed, together: await run(app.together) }
 }
+
+test('a page keeps a refusal on screen while it reads its list again', async () => {
+  // Given a page's own script for calling the API, and a server that refuses a write
+  const html = page('Any', '', '')
+  const source = html.slice(html.indexOf('const $ ='), html.indexOf('const line ='))
+  const message = { textContent: '' }
+  const answers = { POST: { ok: false, json: async () => ({ error: 'Taken' }) }, GET: { ok: true, json: async () => ({}) } }
+  const api = new Function('document', 'fetch', `${source}\nreturn api`)({ getElementById: () => message }, async (_, { method }) => answers[method])
+
+  // When the write is refused and the list read again
+  await api('POST', '/x', {})
+  await api('GET', '/x')
+
+  // Then the refusal still shows
+  assert.equal(message.textContent, 'Taken')
+})
 
 test('there are at least four apps with a defect and two without', () => {
   // Given the trial's apps
@@ -216,11 +232,48 @@ test('a seeded run agrees when a charter shows the defect, a clean one when none
 
   // When they are held against runs
   // Then an unsettled demand fails the blind writer alone
-  assert.equal(agrees({ kind: 'seeded', arm: 'now' }, verdict({ shows: [2] })), true)
-  assert.equal(agrees({ kind: 'seeded', arm: 'now' }, verdict({ unsettled: [2] })), false)
-  assert.equal(agrees({ kind: 'clean', arm: 'now' }, verdict({ unsettled: [1] })), true)
-  assert.equal(agrees({ kind: 'clean', arm: 'blind' }, verdict({ unsettled: [1] })), false)
-  assert.equal(agrees({ kind: 'clean', arm: 'combine' }, verdict({ contradicts: [1] })), false)
+  const of = (kind, arm) => ({ app: 'x', n: 1, charters: 3, kind, arm })
+  assert.equal(agrees(of('seeded', 'now'), verdict({ shows: [2] })), true)
+  assert.equal(agrees(of('seeded', 'now'), verdict({ unsettled: [2] })), false)
+  assert.equal(agrees(of('clean', 'now'), verdict({ unsettled: [1] })), true)
+  assert.equal(agrees(of('clean', 'blind'), verdict({ unsettled: [1] })), false)
+  assert.equal(agrees(of('clean', 'combine'), verdict({ contradicts: [1] })), false)
+})
+
+for (const shows of [['none'], [4], [0], undefined, 'none']) {
+  test(`a verdict that shows ${JSON.stringify(shows)} of three charters is refused, never counted`, () => {
+    // Given a verdict whose list isn't of the run's charters
+    const verdict = { shows, contradicts: [], unsettled: [] }
+
+    // When it is held against the run
+    // Then the report stops
+    assert.throws(() => agrees({ app: 'x', kind: 'seeded', arm: 'now', n: 1, charters: 3 }, verdict), /no list of its charters/)
+  })
+}
+
+test('a tester that ran the app is counted, one that read it is not', () => {
+  // Given a trace with each
+  // When they are checked
+  // Then only the one that ran it is
+  assert.equal(ranTheApp(trace(['Bash', { command: 'cd web && node server.mjs & sleep 1' }])), true)
+  assert.equal(ranTheApp(trace(['Bash', { command: 'cat web/server.mjs; git diff main feature' }])), false)
+})
+
+test("invalid writer runs can't make the blind arm win", () => {
+  // Given today's arm at 8 of 20, a writer that never catches, and writer runs invalid just where today's arm missed
+  const all = ['s1', 's2', 's3', 's4'].flatMap((app) => [1, 2, 3, 4, 5].flatMap((n) => [
+    run(app, 'now', n, n <= 2),
+    run(app, 'combine', n, n <= 2),
+    run(app, 'blind', n, false, n <= 2 ? {} : { invalid: 'called Skill' }),
+  ]))
+
+  // When they are tallied
+  const arms = tally(all)
+
+  // Then the pairs left are compared with today's arm over the same pairs, and nothing wins
+  assert.deepEqual(arms.blind.seeded, { good: 8, valid: 8 })
+  assert.deepEqual(arms.blind.beside.seeded, { good: 8, valid: 8 })
+  assert.equal(winner(arms), null)
 })
 
 const run = (app, arm, n, good, over = {}) => ({ app, kind: app.startsWith('c') ? 'clean' : 'seeded', arm, n, good, charters: 5, seconds: 1, tokens: { in: 1, out: 1 }, cost: 0, invalid: null, ...over })

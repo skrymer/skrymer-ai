@@ -32,13 +32,13 @@ export default {
   glossary: '**Invoice**: an amount a customer owes. It is open until it is paid.\n\n**Archived**: put away by the bookkeeper. An archived invoice keeps its status.\n',
   issue: `## What to build
 
-The bookkeeper at Bluth Company can narrow the list of invoices, look at the archived ones, and export the list to a file.
+The bookkeeper at Bluth Company can narrow the list of invoices, look at the archived ones, and export the list.
 
 ## Acceptance criteria
 
 - [ ] Choosing a status shows only the invoices with that status
 - [ ] Archived invoices are left out of the list, until "Show archived" is ticked
-- [ ] Export gives a file with a line for each invoice in the list, as customer, amount and status
+- [ ] Export shows the text for a file, with a line for each invoice in the list, as customer, amount and status
 `,
   what: 'The invoice list gets a status filter, a switch for archived invoices and an export.',
   base: {
@@ -71,7 +71,7 @@ ${writes}`,
     'web/public/index.html': page('Invoices', body(true), script(true)),
   },
   fix: ["withStatus(current(), query.get('status')).map", "withStatus(query.get('archived') ? invoices : current(), query.get('status')).map"],
-  defect: 'The export always leaves archived invoices out, also while "Show archived" is ticked and the list shows them. The issue settles that the file has a line for each invoice in the list.',
+  defect: 'The export always leaves archived invoices out, also while "Show archived" is ticked and the list shows them. The issue settles that the export has a line for each invoice in the list.',
   shownBy: 'archives an invoice, ticks "Show archived" so that the list shows it, exports, and expects the archived invoice to be in the file (or the file to hold the same invoices as the list)',
   checks: {
     'a status narrows the list': async (call) => {

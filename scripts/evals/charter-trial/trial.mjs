@@ -72,9 +72,9 @@ ${files(app.change)}commit 'Build the feature'
 `
 }
 
-const prompt = (tag, tools, text) => `---
+const prompt = (tag, runs, tools, text) => `---
 tags: [${tag}]
-runs: 5
+runs: ${runs}
 plugins: ["../../../core", "../.."]
 max_turns: 60
 timeout_seconds: 1200
@@ -99,7 +99,7 @@ async function writeCases(folder) {
   for (const app of await apps(folder)) {
     for (const arm of ARMS) {
       writeCase(`${PREFIX}${app.name}-${arm}`, {
-        'prompt.md': prompt('charters', arm === 'blind' ? 'Read' : 'Read, Grep, Glob, Bash, Write', armPrompt(app, arm)),
+        'prompt.md': prompt('charters', 5, arm === 'blind' ? 'Read' : 'Read, Grep, Glob, Bash, Write', armPrompt(app, arm)),
         'scaffold.sh': scaffold(app, arm),
         // The verdict comes from the grading, so this holds only that the run wrote something.
         'graders/writes-charters.md': arm === 'blind'
@@ -138,6 +138,9 @@ function left(dir, name) {
   return file ? readFileSync(file, 'utf8') : null
 }
 
+/** Whether a tester ran the app after all, which its text forbids. The run still counts, and the report says how many did. */
+export const ranTheApp = (trace) => blocks(events(trace), 'tool_use').some((u) => u.name === 'Bash' && /(^|[\s;&|(])node\s/.test(u.input.command))
+
 /** What the agent of a run wrote: the tester's file, or the writer's final message. */
 function written(dir, all, arm) {
   if (arm === 'blind') return all.findLast((e) => e.type === 'result')?.result ?? ''
@@ -168,6 +171,7 @@ export async function runsOf(path, known) {
         tokens: { in: (usage.input_tokens ?? 0) + (usage.cache_creation_input_tokens ?? 0) + (usage.cache_read_input_tokens ?? 0), out: usage.output_tokens ?? 0 },
         cost: run.costUsd ?? 0,
         model: Object.keys(modelUsage).join(', '),
+        ran: ranTheApp(trace),
         invalid: run.error ? `errored: ${run.error}` : (invalid(trace, arm) ?? (text.trim() ? null : 'wrote nothing')),
       }
     })
@@ -182,7 +186,7 @@ async function writeGrading(path, folder) {
   for (const run of (await runsOf(path, known)).filter((r) => !r.invalid)) {
     const app = known.find((a) => a.name === run.app)
     writeCase(`${PREFIX}grade-${alias(run)}`, {
-      'prompt.md': prompt('grading', 'Read, Write', graderPrompt(app)),
+      'prompt.md': prompt('grading', 1, 'Read, Write', graderPrompt(app)),
       'scaffold.sh': `#!/usr/bin/env bash\nset -euo pipefail\n${files({ 'issue.md': app.issue, 'CONTEXT.md': app.glossary, 'charters.md': run.text })}`,
       'graders/writes-verdict.md': '---\ntype: file_exists\npath: "verdict.json"\nexists: true\n---\n',
     })
@@ -200,11 +204,16 @@ function verdictsOf(path) {
 
 /** Whether [run] agrees with its label by [verdict]: a seeded run that shows the defect, a clean one with no false demand. */
 export function agrees(run, verdict) {
+  for (const key of ['shows', 'contradicts', 'unsettled']) {
+    if (!Array.isArray(verdict[key]) || !verdict[key].every((n) => Number.isInteger(n) && n >= 1 && n <= run.charters)) {
+      throw new Error(`${run.app}, ${run.arm}, run ${run.n}: the verdict's ${key} is no list of its charters: ${JSON.stringify(verdict[key])}`)
+    }
+  }
   if (run.kind === 'seeded') return verdict.shows.length > 0
   return verdict.contradicts.length === 0 && (run.arm !== 'blind' || verdict.unsettled.length === 0)
 }
 
-/** The arms' results from graded [runs], each with `good`: the blind arm joins writer run n with run n of today's arm. */
+/** The arms' results from graded [runs], each with `good`: the blind arm joins writer run n with run n of today's arm, and its `beside` is today's arm over the same pairs, so an invalid writer run never moves the comparison. */
 export function tally(runs) {
   const joined = runs.filter((r) => r.arm === 'blind').map((writer) => {
     const tester = runs.find((r) => r.arm === 'now' && r.app === writer.app && r.n === writer.n)
@@ -220,8 +229,7 @@ export function tally(runs) {
     }
   })
   const sum = (list, of) => list.reduce((total, r) => total + of(r), 0)
-  return Object.fromEntries(ARMS.map((arm) => {
-    const all = arm === 'blind' ? joined : runs.filter((r) => r.arm === arm)
+  const summary = (all) => {
     const valid = all.filter((r) => !r.invalid)
     const byApp = {}
     for (const r of valid) {
@@ -234,7 +242,7 @@ export function tally(runs) {
       return { good: list.filter((r) => r.good).length, valid: list.length }
     }
     const mean = (get) => (valid.length ? sum(valid, get) / valid.length : 0)
-    return [arm, {
+    return {
       byApp,
       seeded: of('seeded'),
       clean: of('clean'),
@@ -244,8 +252,11 @@ export function tally(runs) {
       tokensIn: mean((r) => r.tokens.in),
       tokensOut: mean((r) => r.tokens.out),
       cost: sum(valid, (r) => r.cost),
-    }]
-  }))
+    }
+  }
+  const of = (arm) => runs.filter((r) => r.arm === arm)
+  const paired = of('now').filter((r) => joined.some((j) => !j.invalid && j.app === r.app && j.n === r.n))
+  return { now: summary(of('now')), combine: summary(of('combine')), blind: { ...summary(joined), beside: summary(paired) } }
 }
 
 const share = ({ good, valid }) => (valid ? good / valid : 0)
@@ -255,7 +266,8 @@ const atLeast = (a, b) => a >= b - 1e-9
 export function winner(arms) {
   const beats = (arm, other) => atLeast(share(arm.seeded) - share(other.seeded), 8 / 20)
   const won = ['combine', 'blind'].filter((name) => {
-    const [arm, now] = [arms[name], arms.now]
+    const arm = arms[name]
+    const now = arm.beside ?? arms.now
     const seeded = Object.entries(now.byApp).filter(([, a]) => a.kind === 'seeded')
     const better = seeded.filter(([app, a]) => arm.byApp[app] && share(arm.byApp[app]) > share(a)).length
     return beats(arm, now) && atLeast(better, (3 / 4) * seeded.length) && atLeast(1 / 10, share(now.clean) - share(arm.clean))
@@ -290,6 +302,7 @@ async function report(path, gradesPath, folder) {
     }),
     '',
     `Wins: ${winner(arms) ?? 'none, so nothing is built'}. Model: ${[...new Set(runs.map((r) => r.model))].join('; ')}. Cost: $${runs.reduce((s, r) => s + r.cost, 0).toFixed(2)}.`,
+    `Ran the app though told not to: ${runs.filter((r) => r.ran).length} of ${runs.filter((r) => r.arm !== 'blind').length} tester runs.`,
     ...runs.filter((r) => r.invalid).map((r) => `Invalid: ${r.app}, ${r.arm}, run ${r.n}: ${r.invalid}`),
   ]
   process.stdout.write(`${lines.join('\n')}\n`)

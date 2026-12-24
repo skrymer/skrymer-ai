@@ -38,7 +38,8 @@ const $ = (id) => document.getElementById(id)
 const api = async (method, path, body) => {
   const res = await fetch('/api' + path, { method, body: body && JSON.stringify(body) })
   const answer = await res.json()
-  $('message').textContent = res.ok ? '' : answer.error
+  // Reading the list again after a refusal must not take the refusal away.
+  if (method !== 'GET' || !res.ok) $('message').textContent = res.ok ? '' : answer.error
   return answer
 }
 const line = (text, ...actions) => {
