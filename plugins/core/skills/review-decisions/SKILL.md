@@ -7,7 +7,17 @@ description: Goes through the decisions a sign-off took itself with the user, wr
 
 A sign-off that would have waited for the user took the option it recommended and logged it (ADR 0060). Nothing it decided is approved until they have looked. `<scripts>` is `<base>/../../scripts`, `<base>` being the base directory given when this skill loads.
 
-1. **Find the file.** `node <scripts>/decisions.mjs path --of <the decisions issue>` prints the feature's decisions file, `--of` taking the issue's link or number, or on a local tracker the path of the published file. Run it, and `publish`, from the project's folder, and before you write anything: it takes in what was published since. Write to the file it prints, never to the published one. It is under `.git`, where Claude Code may refuse the Edit and Write tools, so write to it with Bash. With no issue named, take the one the PR or the report links. Read their comments on it: `gh issue view <n>; gh issue view <n> --comments`, or the local file. Only the user's own comments answer.
+1. **Find the file.** `node <scripts>/decisions.mjs path --of <the decisions issue>` prints the feature's decisions file, `--of` taking the issue's link or number, or on a local tracker the path of the published file. Run it, and the commands below, from the project's folder. Read the file it prints, and change it only with `write`, which checks what you give it and changes only the lines you name:
+
+   ```
+   node <scripts>/decisions.mjs write --of <the decisions issue> <<'END'
+   ## D-2
+   - **Your answer:** "no, round it to even"
+   - **Outcome:** overturned
+   END
+   ```
+
+   A field given empty is taken off. Never write to the file yourself: it is under `.git`, where Claude Code stops to ask the user. Nor to the published one. With no issue named, take the one the PR or the report links. Read their comments on it: `gh issue view <n>; gh issue view <n> --comments`, or the local file. Only the user's own comments answer.
 
 2. **Put to them what still waits**, in one message: each entry with no `Your answer`, its question, what was decided and why, the other options, and what undoing it takes. They answer all of them at once, or some. While a sign-off of the feature runs, wait with this: words they give then are a ruling on the issue.
 
@@ -17,7 +27,7 @@ A sign-off that would have waited for the user took the option it recommended an
 
 5. **Change what they overturn**, on a branch named after the feature's issue: test-first, by its undo or their other option, one commit for each, whatever else it needs. The entry stays as it is, with their words and `- **Overturned by:** <commit>`, and the file is published again.
 
-   Where a standing answer had settled it, their words go on its line under `## Settled by your standing answers`, `Overturned: "<their words>"`. Ask whether that answer still holds, and change it only as they say, on a branch of its own as in step 6.
+   Where a standing answer had settled it, `write` that heading and the row's whole line as it stands, with `Overturned: "<their words>"` after it. Ask whether that answer still holds, and change it only as they say, on a branch of its own as in step 6.
 
 6. **Propose a standing answer**, once their answers are in. After `git fetch -q origin`, `node <scripts>/decisions.mjs answered` lists every decision they answered, by feature, with the standing answers there are. Look for a kind of question they settled the same way in two or more features. For each, give in that one message:
    - the wording you propose, no wider than the cases it comes from;

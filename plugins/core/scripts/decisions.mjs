@@ -3,7 +3,9 @@
  * The decisions a sign-off took itself instead of waiting for the user (ADR 0060): one file for the
  * feature, published as one issue on the project's tracker, which the user reviews once it is done.
  *
- *   node decisions.mjs path [--of <decisions issue>]               the feature's file, its folder made
+ *   node decisions.mjs path [--of <decisions issue>]               the feature's file, to read, its folder made
+ *   node decisions.mjs write [--of <decisions issue>] <<'END'    adds or changes entries, given on stdin
+ *   node decisions.mjs drop [--of <decisions issue>] <id>…       takes out what was logged by mistake
  *   node decisions.mjs publish --title "<the feature>" [--to <path or issue link>] [--recreate]
  *   node decisions.mjs publish --of <decisions issue>              the same, of a feature published before
  *   node decisions.mjs answered                                    what the user settled, feature by feature
@@ -19,6 +21,12 @@
  * is one. A published entry stays, and one answered keeps what was decided.
  * What standing answers settled is listed apart, under APPLIED, a line for each row of the pack:
  * `- <row id>: "<the answer>" — <what was done>`.
+ *
+ * `write` takes sections as the file holds them, so an agent never writes under `.git`, where Claude Code asks
+ * the user first or refuses (#536). An entry the file lacks is added whole; of one it has, only the fields given
+ * change, and one given empty is taken off. A line under APPLIED takes the place of that row's, and keeps the answer
+ * it quotes. `drop` takes out an entry nobody was shown, a row, or an entry whose heading was mistyped. What `publish`
+ * would refuse is refused before anything is written.
  *
  * `publish` checks the entries, then creates the issue on GitHub, or updates the one it created before,
  * and prints its link with how many decisions still wait for review. On a local tracker it writes the
@@ -85,6 +93,8 @@ export const OVERTURNED_BY = 'Overturned by'
 const EARLIER = 'Earlier answer'
 /** What came of proposing a standing answer from an entry: `declined: "<the wording>"`, or `added: "…"`. */
 const PROPOSED = 'Standing answer'
+/** Every field an entry can be given. */
+const WRITTEN = [...FIELDS, ANSWER, OUTCOME, EARLIER, OVERTURNED_BY, PROPOSED]
 
 class Stop extends Error {}
 
@@ -101,31 +111,31 @@ function entriesOf(lines) {
     if (heading) entries.push({ id: heading[1], question: heading[2].trim(), fields: {} })
     // A line under another section, such as what standing answers settled, is no field of the entry above it.
     if (/^##?\s/.test(line)) open = Boolean(heading)
-    const field = /^[-*]\s+\*\*([^*:]+)(?::\*\*|\*\*:)\s*(.*)$/.exec(line)
+    const field = FIELD.exec(line)
     if (field && open) entries.at(-1).fields[field[1]] = field[2].trim()
   }
   return entries
 }
 
+/** An entry's line that gives a field. */
+const FIELD = /^[-*]\s+\*\*([^*:]+)(?::\*\*|\*\*:)\s*(.*)$/
+/** A line under APPLIED: the row's id and the answer that settled it. */
+const ROW = /^[-*]\s+(\S+):\s+"([^"]+)"/
 const HEADING = /^##\s+(D-\d+):?\s*(.*)$/
 /** A heading meant as an entry's that HEADING doesn't read, whose fields would fall to the entry above. */
-const ALMOST = /^#{1,6}\s+[*_]*D-?\s?\d+/i
+const ALMOST = /^#{1,6}\s+[*_]*D-?\s?(\d+)/i
+const isMisnamed = (line) => ALMOST.test(line) && !HEADING.test(line)
 
 /** The headings of the file at [path] that name a decision in another form than an entry's. */
-export const misnamed = (path) => (existsSync(path) ? linesOf(path).filter((line) => ALMOST.test(line) && !HEADING.test(line)) : [])
+export const misnamed = (path) => (existsSync(path) ? linesOf(path).filter(isMisnamed) : [])
 
 /** The lines of the file at [path], less those of a code block, whose entries are examples. */
 const linesOf = (path) => withoutCode(readFileSync(path, 'utf8'))
 
 function withoutCode(text) {
-  let inCode = false
-  return text
-    .split(/\r?\n/)
-    .filter((line) => {
-      const fence = /^\s{0,3}(?:```|~~~)/.test(line)
-      if (fence) inCode = !inCode
-      return !fence && !inCode
-    })
+  const lines = text.split(/\r?\n/)
+  const read = outsideCode(lines)
+  return lines.filter((_, i) => read[i])
 }
 
 /** What the file at [path] lists as settled by a standing answer: each line's row id and the answer it quotes. */
@@ -137,7 +147,7 @@ export function appliedAnswers(path) {
   const rest = lines.slice(from + 1)
   const end = rest.findIndex((line) => line.startsWith('## '))
   return (end < 0 ? rest : rest.slice(0, end)).flatMap((line) => {
-    const [, id, answer] = /^[-*]\s+(\S+):\s+"([^"]+)"/.exec(straight(line)) ?? []
+    const [, id, answer] = ROW.exec(straight(line)) ?? []
     return id ? [{ id, answer }] : []
   })
 }
@@ -183,11 +193,11 @@ export function decisionProblems(entries, published = {}, since = null) {
     const missing = [...(question ? [] : ['question']), ...FIELDS.filter((name) => !fields[name])]
     if (missing.length) problems.push(`${id}: the decision has no ${missing.join(', ')}, and the user can't review it without. The entry gives each on a line of its own, "- **Undo:** …".`)
     const before = published[id]
-    if (fields[ANSWER] && !before) problems.push(`${id}: holds an answer of the user's, and was never published for them to see. Drop it, publish, and add their words once they have looked.`)
+    if (fields[ANSWER] && !before) problems.push(`${id}: holds an answer of the user's, and was never published for them to see. Take the answer off, publish, and add their words once they have looked.`)
     else if (fields[ANSWER] && !before.answer && since !== null && Date.parse(before.at) >= since) problems.push(`${id}: holds an answer of the user's, and the sign-off that decided it still runs. They review it once that is over: one given up is ended with sign-off.mjs done. If they settled the question meanwhile, write their words on the issue and make the cell RULED.`)
     const outcome = fields[OUTCOME]
     if (fields[ANSWER] && !outcome && !(sameWords(before?.answer, fields[ANSWER]))) problems.push(`${id}: the user answered it, and its entry doesn't say what became of the decision. Add "- **${OUTCOME}:** ${OVERTURNED}" when their answer asks for any change to it, else "- **${OUTCOME}:** kept". If their words don't say which, ask them.`)
-    else if ((outcome || fields[OVERTURNED_BY]) && !fields[ANSWER]) problems.push(`${id}: has an ${OUTCOME} or a commit that overturned it, and no answer of the user's, and only their answer decides that. Drop it until they have answered.`)
+    else if ((outcome || fields[OVERTURNED_BY]) && !fields[ANSWER]) problems.push(`${id}: has an ${OUTCOME} or a commit that overturned it, and no answer of the user's, and only their answer decides that. Take it off until they have answered.`)
     else if (outcome && !OUTCOMES.includes(outcome)) problems.push(`${id}: its ${OUTCOME} reads "${outcome}"; it is ${OUTCOMES.join(' or ')}.`)
     else if (outcome && outcome !== OVERTURNED && fields[OVERTURNED_BY]) problems.push(`${id}: its ${OUTCOME} reads ${outcome}, and it names a commit that overturned it. Make it ${OVERTURNED}, or drop the "${OVERTURNED_BY}" line when that commit changed something else.`)
     const commit = fields.Commit
@@ -248,18 +258,160 @@ const INTRO = `The sign-off took these decisions itself, so it didn't have to wa
 Each says what was decided, the other options, and how to undo it. To answer or change them, run /core:review-decisions in a session on this repo, or comment here first: a change is made test-first, and your words go into its entry. Comment rather than edit: this text is written anew each time.
 `
 
-const USAGE = 'usage: decisions.mjs path [--of <decisions issue>], decisions.mjs publish --title "<the feature>" [--to <path or issue link>] [--recreate], decisions.mjs publish --of <decisions issue>, or decisions.mjs answered'
+const USAGE = 'usage: decisions.mjs path [--of <decisions issue>], decisions.mjs write [--of <decisions issue>] with the entries on stdin, decisions.mjs drop [--of <decisions issue>] <id>…, decisions.mjs publish --title "<the feature>" [--to <path or issue link>] [--recreate], decisions.mjs publish --of <decisions issue>, or decisions.mjs answered'
 const LINK = /^https?:\/\/\S+$/
 
 async function main(args, projectDir) {
   const { values, positionals } = parseArgs({ args, allowPositionals: true, options: { title: { type: 'string' }, to: { type: 'string' }, recreate: { type: 'boolean' }, of: { type: 'string' } } })
-  if (positionals.length !== 1 || !['path', 'publish', 'answered'].includes(positionals[0])) throw new Stop(USAGE)
-  if (positionals[0] === 'answered') return answered(projectDir)
+  const [command, ...ids] = positionals
+  if (!['path', 'write', 'drop', 'publish', 'answered'].includes(command) || (command === 'drop') !== ids.length > 0) throw new Stop(USAGE)
+  if (command === 'answered') return answered(projectDir)
   const path = values.of ? await fileOf(projectDir, values.of) : decisionsFile(projectDir)
   if (!path) throw new Stop('this checkout is on no branch, and the decisions are kept for the one the feature is on. Switch to it.')
-  if (positionals[0] === 'publish') return publish(path, values, projectDir)
+  if (command === 'publish') return publish(path, values, projectDir)
   mkdirSync(dirname(path), { recursive: true })
+  if (command === 'write') return write(path, readFileSync(0, 'utf8'), values, projectDir)
+  if (command === 'drop') return drop(path, ids, values, projectDir)
   process.stdout.write(`${path}\n`)
+}
+
+/** Adds the sections in [text] to the file at [path], or changes there what they give, unless publishing would refuse it. */
+function write(path, text, { of }, projectDir) {
+  const { entries, rows } = given(text)
+  let lines = existsSync(path) ? readFileSync(path, 'utf8').split(/\r?\n/) : ['# Decisions', '']
+  const there = entriesOf(withoutCode(lines.join('\n')))
+  const next = `D-${Math.max(0, ...there.map(({ id }) => Number(id.slice(2)))) + 1}`
+  for (const { id, question, fields } of entries) {
+    const old = there.find((entry) => entry.id === id)
+    if (old && question && flat(question) !== flat(old.question)) throw new Stop(`${id} is "${old.question}" already, and nothing was written. A new decision takes an id of its own: the next free id is ${next}. To change this one, give its heading as it stands.`)
+    lines = old ? withFields(lines, id, fields) : withSection(lines, [`## ${id}: ${question}`, '', ...Object.entries(fields).filter(([, value]) => value).map(fieldLine)])
+  }
+  for (const row of rows) lines = withRow(lines, row)
+  save(path, lines, { ids: entries.map(({ id }) => id), of, projectDir })
+  process.stdout.write(`wrote ${[...entries, ...rows].map(({ id }) => id).join(', ')} to ${path}\n`)
+}
+
+/** Takes the entries and the standing answers' rows [ids] out of the file at [path], unless one was published. */
+function drop(path, ids, { of }, projectDir) {
+  let lines = existsSync(path) ? readFileSync(path, 'utf8').split(/\r?\n/) : []
+  for (const id of ids) {
+    // A mistyped heading first: publishing stops at it, and nothing else takes it out.
+    const section = sectionOf(lines, (line) => isMisnamed(line) && `D-${ALMOST.exec(line)[1]}` === id) ?? sectionOf(lines, (line) => HEADING.exec(line)?.[1] === id)
+    const row = rowAt(lines, id)
+    if (!section && row < 0) throw new Stop(`${path} holds no ${id}, and nothing was dropped.`)
+    lines = section ? lines.toSpliced(section[0], section[1] - section[0]) : withoutRow(lines, row)
+  }
+  save(path, lines, { ids, of, projectDir })
+  process.stdout.write(`dropped ${ids.join(', ')} from ${path}\n`)
+}
+
+/** Writes [lines] to the file at [path], or a Stop with what publishing would refuse of the entries [ids], or of another that this puts in the wrong. */
+function save(path, lines, { ids, of, projectDir }) {
+  const { entries: published } = publishedState(path)
+  const since = of ? runningOf(projectDir, path) : runningSince(projectDir)
+  const problemsIn = (entries) => decisionProblems(entries, published, since)
+  const before = new Set(problemsIn(readDecisions(path) ?? []))
+  const problems = problemsIn(entriesOf(withoutCode(lines.join('\n')))).filter((problem) => !before.has(problem) || ids.includes(problem.split(':')[0]))
+  if (problems.length) throw new Stop(`nothing was changed in ${path}:\n${[...new Set(problems)].map((each) => `- ${each}`).join('\n')}`)
+  // Whole or not at all, as a judge may be reading it.
+  writeFileSync(`${path}.tmp`, lines.join('\n'))
+  renameSync(`${path}.tmp`, path)
+}
+
+/** The entries and the standing answers' rows that [text] gives, or a Stop at the first line that is neither. */
+function given(text) {
+  const entries = []
+  const rows = []
+  let under = null
+  for (const line of text.split(/\r?\n/).map((each) => each.trimEnd())) {
+    const heading = HEADING.exec(line)
+    const field = FIELD.exec(line)
+    const row = under === rows && ROW.exec(straight(line))
+    if (heading) entries.push((under = { id: heading[1], question: heading[2].trim(), fields: {} }))
+    else if (line === `## ${APPLIED}`) under = rows
+    else if (row) rows.push({ id: row[1], line })
+    else if (field && under?.fields) {
+      const name = field[1]
+      if (!WRITTEN.includes(name)) throw new Stop(`"${name}" is no field of an entry, and nothing was written. They are ${WRITTEN.join(', ')}.`)
+      under.fields[name] = field[2].trim()
+    } else if (line) throw new Stop(`"${line}": this is no part of an entry, and nothing was written. An entry is a heading, "## D-<n>: <the question>", and each field on one line, "- **Why:** …"; what a standing answer settled goes under "## ${APPLIED}", "- <row id>: \"<the answer>\" — <what was done>".`)
+  }
+  if (!entries.length && !rows.length) throw new Stop("nothing to write: give the entries on stdin, as in decisions.mjs write <<'END'.")
+  return { entries, rows }
+}
+
+const fieldLine = ([name, value]) => `- **${name}:** ${value}`
+
+/** Whether each of [lines] is outside a code block, whose headings and fields are examples. */
+function outsideCode(lines) {
+  let inCode = false
+  return lines.map((line) => {
+    const fence = /^\s{0,3}(?:```|~~~)/.test(line)
+    if (fence) inCode = !inCode
+    return !fence && !inCode
+  })
+}
+
+/** Where the section starts and ends in [lines] whose heading [isIt], or null when there is none. */
+function sectionOf(lines, isIt) {
+  const read = outsideCode(lines)
+  const from = lines.findIndex((line, i) => read[i] && isIt(line))
+  if (from < 0) return null
+  const end = lines.findIndex((line, i) => i > from && read[i] && (/^##?\s/.test(line) || isMisnamed(line)))
+  return [from, end < 0 ? lines.length : end]
+}
+
+const appliedSection = (lines) => sectionOf(lines, (line) => line === `## ${APPLIED}`)
+
+/** [lines] with [section] after the entries: ahead of what standing answers settled. */
+function withSection(lines, section) {
+  const at = appliedSection(lines)?.[0] ?? lines.length
+  const above = lines.slice(0, at).join('\n').trimEnd()
+  return [...(above ? [...above.split('\n'), ''] : []), ...section, '', ...lines.slice(at)]
+}
+
+/** [lines] with the [fields] of entry [id] in place of its own, those it lacks after its last, and an empty one taken off. */
+function withFields(lines, id, fields) {
+  return Object.entries(fields).reduce((all, [name, value]) => {
+    const [from, to] = sectionOf(all, (line) => HEADING.exec(line)?.[1] === id)
+    const read = outsideCode(all)
+    const own = all.slice(from, to).flatMap((line, i) => (read[from + i] && FIELD.test(line) ? [{ at: from + i, name: FIELD.exec(line)[1] }] : []))
+    // A field may run on over the lines below it, up to the next one or a blank one.
+    const endOf = ({ at }) => all.findIndex((line, i) => i > at && (i >= to || !line.trim() || FIELD.test(line) || !read[i]))
+    const spanOf = (field) => [field.at, endOf(field) < 0 ? all.length : endOf(field)]
+    const same = own.filter((field) => field.name === name).map(spanOf)
+    const put = same[0]?.[0] ?? (own.length ? spanOf(own.at(-1))[1] : from + 1)
+    const kept = (i) => !same.some(([start, end]) => i >= start && i < end)
+    const line = value ? [fieldLine([name, value])] : []
+    return [...all.slice(0, put), ...line, ...all.slice(put).filter((_, i) => kept(put + i))]
+  }, lines)
+}
+
+/** Where the row [id] is in what standing answers settled, or -1. */
+function rowAt(lines, id) {
+  const [from, to] = appliedSection(lines) ?? [0, 0]
+  return lines.findIndex((line, i) => i > from && i < to && ROW.exec(straight(line))?.[1] === id)
+}
+
+/** [lines] less the standing answers' row at [at], and less their section once it holds no other line. */
+function withoutRow(lines, at) {
+  const left = lines.toSpliced(at, 1)
+  const [from, to] = appliedSection(left)
+  return left.slice(from + 1, to).some((line) => line.trim()) ? left : left.toSpliced(from, to - from)
+}
+
+/** [lines] with the standing answers' row [id] as [line], in place of the one there is. */
+function withRow(lines, { id, line }) {
+  const at = rowAt(lines, id)
+  if (at >= 0) {
+    const [was, now] = [lines[at], line].map((each) => ROW.exec(straight(each))[2])
+    if (was !== now) throw new Stop(`${id} was settled by "${was}", and nothing was written: its line keeps those words. Give the line as it stands, with what is new after it. If another answer settled it, drop ${id} first.`)
+    return lines.with(at, line)
+  }
+  const section = appliedSection(lines)
+  if (!section) return [...lines.join('\n').trimEnd().split('\n'), '', `## ${APPLIED}`, '', line, '']
+  const above = lines.slice(0, section[1]).join('\n').trimEnd().split('\n')
+  return [...above, ...(above.at(-1).startsWith('## ') ? [''] : []), line, '', ...lines.slice(section[1])]
 }
 
 async function publish(path, { title: given, to, recreate, of }, projectDir) {
@@ -279,7 +431,7 @@ async function publish(path, { title: given, to, recreate, of }, projectDir) {
   const known = !at || at === before.link ? {} : local ? inPublished(fromFile(projectDir, at)) : decisionsIssue(projectDir, at, title)
   const published = Object.fromEntries(Object.keys({ ...known, ...before.entries }).map((id) => [id, bothOf(known[id], before.entries[id])]))
   // What the issue holds counts beside this clone's own record, which may not know of it.
-  const problems = [...lostAnswers(entries, known), ...misnamed(path).map((line) => `"${line}": an entry's heading reads "## D-<n>: <the question>".`), ...decisionProblems(entries, published, of ? runningOf(projectDir, path) : runningSince(projectDir))]
+  const problems = [...lostAnswers(entries, known), ...misnamed(path).map((line) => `"${line}": an entry's heading reads "## D-<n>: <the question>". Take this one out with decisions.mjs drop D-${ALMOST.exec(line)[1]}, and give it to write again, whole.`), ...decisionProblems(entries, published, of ? runningOf(projectDir, path) : runningSince(projectDir))]
   if (problems.length) throw new Stop(`the decisions can't be reviewed as they stand:\n${[...new Set(problems)].map((each) => `- ${each}`).join('\n')}`)
   const body = `${INTRO}\n<!-- feature: ${basename(path, '.md')} -->\n\n${fromFirstSection(readFileSync(path, 'utf8'))}`
   const link = local ? inFile(projectDir, { title, body, at }) : onGitHub(projectDir, { title, body, before: at })
@@ -326,7 +478,7 @@ async function fileOf(projectDir, issue) {
   if (!remote.title.startsWith(TITLE)) throw new Stop(`${issue} is "${remote.title}", not a decisions issue.`)
   const path = filesIn(folder).find((each) => publishedState(each).link === remote.url) ?? join(folder, `${FEATURE.exec(remote.body)?.[1] ?? `issue-${basename(remote.url, '.md')}`}.md`)
   const { link } = publishedState(path)
-  if (existsSync(path) && link !== remote.url) throw new Stop(`${path} holds decisions of the same feature, ${link ? `published at ${link}` : 'which were never published'}. Put what ${issue} holds and it lacks into it, and publish it with --to ${remote.url}.`)
+  if (existsSync(path) && link !== remote.url) throw new Stop(`${path} holds decisions of the same feature, ${link ? `published at ${link}` : 'which were never published'}. On a branch of that feature, write what ${issue} holds and it lacks into it, and publish it with --to ${remote.url}.`)
   mkdirSync(folder, { recursive: true })
   takeIn(path, remote)
   return path

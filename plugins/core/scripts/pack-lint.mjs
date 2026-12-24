@@ -225,7 +225,7 @@ function main(args, projectDir) {
       }
     }
     if (stands && !(standing ??= standingOf(projectDir, base, inRepo)).includes(stands)) problems.push(`${id}: cites a standing answer "${stands}", which ${STANDING} doesn't hold on the default branch. Only the user gives one; log this as a decision instead, ending " — D-<n>".`)
-    else if (stands && !applied.some((each) => each.id === id && each.answer === stands)) problems.push(`${id}: settled by a standing answer that the decisions file doesn't list, so the user can't see where theirs was used. Add "- ${id}: \"${stands}\" — <what was done>" under "## ${APPLIED}" in ${logPath}.`)
+    else if (stands && !applied.some((each) => each.id === id && each.answer === stands)) problems.push(`${id}: settled by a standing answer that the decisions file doesn't list, so the user can't see where theirs was used. Add "- ${id}: \"${stands}\" — <what was done>" under "## ${APPLIED}" with decisions.mjs write, which keeps it in ${logPath}.`)
     if (seen.has(id)) problems.push(`${id}: two rows share this id.`)
     seen.add(id)
     if (!agents.has(agent)) problems.push(`${id}: cites ${agent}, which no source lists.`)

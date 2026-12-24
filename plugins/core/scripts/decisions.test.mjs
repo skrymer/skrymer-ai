@@ -1,4 +1,5 @@
 import { test } from 'node:test'
+import { spawnSync } from 'node:child_process'
 import assert from 'node:assert/strict'
 import { appendFileSync, existsSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
@@ -813,4 +814,275 @@ test('an outcome another issue holds for another answer is not taken for this on
 
   // Then the older outcome isn't asked back
   assert.equal(status, 0, stdout)
+})
+
+/** Runs `write` in the project [dir] with [text] on its stdin, as the feature's own file or by [args]. */
+const written = ({ dir, stub }, text, ...args) => {
+  const run = spawnSync(process.execPath, [SCRIPT, 'write', ...args], { cwd: dir, input: text, encoding: 'utf8', env: { ...process.env, SKRYMER_AI_GH: `node ${stub}` } })
+  return { status: run.status, stdout: run.stdout + run.stderr }
+}
+
+test('the script logs a decision itself, in a file it makes, before what standing answers settled', () => {
+  // Given a feature with no decisions file yet
+  const own = project([])
+  rmSync(own.file)
+
+  // When a decision, a standing answer's row and another decision are written
+  const first = written(own, entry('D-1'))
+  const applied = written(own, '## Settled by your standing answers\n\n- CR-4: "always fix a regression" — fixed the total\n')
+  const second = written(own, entry('D-2', { Why: 'it\'s "simpler" and costs $5 `less`' }))
+
+  // Then each is whole, in its own section, and publishing takes them
+  assert.deepEqual([first.status, applied.status, second.status], [0, 0, 0], first.stdout + applied.stdout + second.stdout)
+  assert.match(first.stdout, /^wrote D-1 to \S+12\.md\n$/)
+  const entries = readDecisions(own.file)
+  assert.deepEqual(entries.map(({ id }) => id), ['D-1', 'D-2'])
+  assert.equal(entries[1].fields.Why, 'it\'s "simpler" and costs $5 `less`')
+  assert.deepEqual(appliedAnswers(own.file), [{ id: 'CR-4', answer: 'always fix a regression' }])
+  assert.equal(own.publish().status, 0)
+})
+
+test('an answer and what follows it are set on the entry there is, the rest of the file kept as it was', () => {
+  // Given two published decisions, the first with a finding that runs over two lines, and an example in a code block
+  const own = project([entry('D-1').replace('is accepted"', 'is accepted,\n  and so is zero"'), entry('D-2'), '```\n## D-1: an example\n- **Your answer:** "no"\n```\n'])
+  own.publish()
+  const before = readFileSync(own.file, 'utf8')
+
+  // When an answer is written, then changed, then the commit that overturned it added, and that taken off again
+  const answered = written(own, '## D-1\n- **Your answer:** "fine"\n- **Outcome:** kept\n')
+  const once = readFileSync(own.file, 'utf8')
+  own.publish()
+  const changed = written(own, '## D-1: May a quantity be negative?\n\n- **Your answer:** "no"\n- **Earlier answer:** "fine"\n- **Outcome:** overturned\n- **Overturned by:** 1a2b3c4\n')
+  const dropped = written(own, '## D-1\n- **Overturned by:**\n')
+
+  // Then each line is there once, and nothing else changed
+  assert.deepEqual([answered.status, changed.status, dropped.status], [0, 0, 0], answered.stdout + changed.stdout + dropped.stdout)
+  assert.equal(once.replace('- **Your answer:** "fine"\n- **Outcome:** kept\n', ''), before)
+  const [first, second] = readDecisions(own.file)
+  assert.deepEqual([first.fields['Your answer'], first.fields['Earlier answer'], first.fields.Outcome, first.fields['Overturned by']], ['"no"', '"fine"', 'overturned', undefined])
+  assert.equal(second.fields['Your answer'], undefined)
+  assert.equal(readFileSync(own.file, 'utf8').match(/Outcome/g).length, 1)
+  assert.match(readFileSync(own.file, 'utf8'), /and so is zero/)
+})
+
+test('a field written anew takes its old lines with it', () => {
+  // Given a decision whose reason runs over two lines
+  const own = project([entry('D-1', { Why: 'the lower limit does,\n  and the old one did' })])
+
+  // When its reason is written anew
+  const { status, stdout } = written(own, '## D-1\n- **Why:** the design says so\n')
+
+  // Then nothing of the old reason is left
+  assert.equal(status, 0, stdout)
+  assert.match(readFileSync(own.file, 'utf8'), /\*\*Why:\*\* the design says so\n- \*\*Other options/)
+})
+
+test('what publishing would refuse is refused before it is written, and changes nothing', () => {
+  // Given two decisions, the first published, the second not
+  const own = project([entry('D-1', { Commit: '1a2b3c4' })])
+  own.publish()
+  assert.equal(written(own, entry('D-2')).status, 0)
+  const before = readFileSync(own.file, 'utf8')
+  const refused = [
+    ['## D-1\n- **Your answer:** "fine"\n', /D-1: the user answered it, and its entry doesn't say what became of the decision/],
+    ['## D-2\n- **Your answer:** "fine"\n- **Outcome:** kept\n', /D-2: holds an answer of the user's, and was never published/],
+    [entry('D-3', { Undo: null }), /D-3: the decision has no Undo/],
+    [entry('D-3', { Commit: '1a2b3c4' }), /D-3: shares commit 1a2b3c4 with D-1/],
+    [entry('D-1').replace('May a quantity be negative?', 'May a cart be empty?'), /D-1 is "May a quantity be negative\?".*next free id is D-3/],
+    ['## D-3\n- **Commit:** none\n', /D-3: the decision has no question/],
+    ['## D-1\n- **Users answer:** "fine"\n', /"Users answer" is no field of an entry/],
+    ['## D-1\n- **Why:** one line\nand another\n', /"and another": .*on one line/],
+    ['### D-1: May a quantity be negative?\n', /"### D-1: May a quantity be negative\?"/],
+    ['- **Why:** of nothing\n', /"- \*\*Why:\*\* of nothing"/],
+    ['## Settled by your standing answers\n- CR-4 fixed it\n', /"- CR-4 fixed it"/],
+    ['', /nothing to write/],
+    [`${entry('D-3')}${entry('D-4', { Why: null })}`, /D-4: the decision has no Why/],
+  ]
+
+  // When each is written
+  // Then it is refused by name, and the file is as it was
+  for (const [text, message] of refused) {
+    const { status, stdout } = written(own, text)
+    assert.equal(status, 1, text)
+    assert.match(stdout, message)
+    assert.match(stdout, /^STOP: /)
+    assert.equal(readFileSync(own.file, 'utf8'), before, text)
+  }
+})
+
+test('a fault in another entry doesn’t hold up a write, unless the write makes it', () => {
+  // Given a file whose first entry lacks its undo, and whose second changed something
+  const own = project([entry('D-1', { Undo: null }), entry('D-2', { Commit: '1a2b3c4' })])
+
+  // When a third is written, and then the first given the second's commit
+  const third = written(own, entry('D-3'))
+  const shared = written(own, '## D-1\n- **Undo:** revert it\n- **Commit:** 1a2b3c4\n')
+
+  // Then the third is taken, and the shared commit refused, though it is named under the second
+  assert.equal(third.status, 0, third.stdout)
+  assert.equal(shared.status, 1)
+  assert.match(shared.stdout, /D-2: shares commit 1a2b3c4 with D-1/)
+})
+
+test('a row a standing answer settled is written once, with what the user said of it', () => {
+  // Given a row that a standing answer settled
+  const own = project([entry('D-1')])
+  const row = '- CR-4: "always fix a regression" — fixed the total'
+  written(own, `## Settled by your standing answers\n${row}\n- CR-5: "keep it small" — left it\n`)
+
+  // When their words on it are added
+  const { status } = written(own, `## Settled by your standing answers\n${row}. Overturned: "not this one"\n`)
+
+  // Then the row is there once, with them
+  assert.equal(status, 0)
+  assert.deepEqual(appliedAnswers(own.file).map(({ id }) => id), ['CR-4', 'CR-5'])
+  assert.match(readFileSync(own.file, 'utf8'), /fixed the total\. Overturned: "not this one"\n- CR-5/)
+})
+
+test('a review writes to the feature its issue is of, from any branch', () => {
+  // Given a published decision, and a checkout moved to another branch
+  const own = project([entry('D-1')])
+  own.publish()
+  git(own.dir, 'switch', '-qc', '40-other')
+
+  // When an answer is written by the decisions issue
+  const { status, stdout } = written(own, '## D-1\n- **Your answer:** "fine"\n- **Outcome:** kept\n', '--of', '50')
+
+  // Then it is in that feature's file
+  assert.equal(status, 0, stdout)
+  assert.equal(readDecisions(own.file)[0].fields['Your answer'], '"fine"')
+  assert.equal(existsSync(join(own.dir, '.git/skrymer-ai/decisions/40.md')), false)
+})
+
+test('a decision or a row logged by mistake is dropped, and one published is not', () => {
+  // Given one published decision, one logged since, and a row a standing answer settled
+  const own = project([entry('D-1')])
+  own.publish()
+  written(own, `${entry('D-2')}## Settled by your standing answers\n- CR-4: "keep it small" — left it\n`)
+
+  // When each is dropped, and one that isn't there
+  const [published, unknown, both] = [own.run('drop', 'D-1'), own.run('drop', 'D-9'), own.run('drop', 'D-2', 'CR-4')]
+
+  // Then only what nobody was shown goes
+  assert.deepEqual([published.status, unknown.status, both.status], [1, 1, 0], both.stdout)
+  assert.match(published.stdout, /^STOP: .*D-1: was published for the user's review/s)
+  assert.match(unknown.stdout, /^STOP: \S+12\.md holds no D-9/)
+  assert.deepEqual(readDecisions(own.file).map(({ id }) => id), ['D-1'])
+  assert.deepEqual(appliedAnswers(own.file), [])
+})
+
+test('an entry whose heading was mistyped by hand can be taken out and written again', () => {
+  // Given a file written by hand, two of its headings in another form than an entry's, one after the other
+  const own = project([entry('D-1').replace('## D-1:', '### D-1:'), entry('D-2').replace('## D-2:', '### **D-2**:'), entry('D-3')])
+  const refused = own.publish()
+
+  // When the first is dropped, then the second, and both are written whole
+  const first = own.run('drop', 'D-1')
+  const between = readFileSync(own.file, 'utf8')
+  const second = own.run('drop', 'D-2')
+  const both = written(own, entry('D-1') + entry('D-2'))
+
+  // Then publishing says what to do, each goes alone, and the file can be published
+  assert.match(refused.stdout, /"### D-1: May a quantity be negative\?".*decisions\.mjs drop D-1/)
+  assert.deepEqual([first.status, second.status, both.status], [0, 0, 0], first.stdout + second.stdout + both.stdout)
+  assert.match(between, /### \*\*D-2\*\*:[\s\S]*## D-3:/)
+  assert.deepEqual(readDecisions(own.file).map(({ id }) => id).sort(), ['D-1', 'D-2', 'D-3'])
+  assert.equal(own.publish().status, 0)
+})
+
+test('an entry that was at fault is refused until its own write puts it right', () => {
+  // Given an entry with no undo and no reason
+  const own = project([entry('D-1', { Undo: null, Why: null })])
+
+  // When its decision is written, and then what it lacks
+  const [still, right] = [written(own, '## D-1\n- **Decided:** refuse it\n'), written(own, '## D-1\n- **Undo:** revert it\n- **Why:** the limit does\n')]
+
+  // Then only the second is taken
+  assert.deepEqual([still.status, right.status], [1, 0], right.stdout)
+  assert.match(still.stdout, /D-1: the decision has no Why, Undo/)
+})
+
+test('an answer is refused while the sign-off that decided it runs, from its own branch and by its issue from another', () => {
+  // Given a decision published in a sign-off that still runs
+  const own = project([entry('D-1')])
+  logEvent('sign-off-plan', { ends: true }, { by: 'test', cwd: own.dir, session: 's' })
+  own.publish()
+  const answer = '## D-1\n- **Your answer:** "fine"\n- **Outcome:** kept\n'
+
+  // When it is answered there, and from another branch
+  const here = written(own, answer)
+  git(own.dir, 'switch', '-qc', '40-other')
+  const there = written(own, answer, '--of', '50')
+
+  // Then neither is taken
+  for (const { status, stdout } of [here, there]) {
+    assert.equal(status, 1, stdout)
+    assert.match(stdout, /D-1: .*the sign-off that decided it still runs/)
+  }
+})
+
+test('a write reads the file as the reader does: an example is no entry, and a new one goes ahead of the standing answers', () => {
+  // Given a file with an example of D-1 ahead of the entry, a code block within the entry, a field held twice, and a settled row
+  const own = project(['```\n## D-1: an example\n- **Why:** none\n```\n\n', entry('D-1').trimEnd(), '\n\n```\n- **Why:** of code\n```\n- **Why:** a second time\n\n', '## Settled by your standing answers\n\n- CR-1: "a" — one\n- CR-2: "b" — two\n- CR-3: "c" — three\n'])
+
+  // When the entry's reason, a new entry and a row are written, from a stdin with other line endings, and a row dropped
+  const text = `## D-1\n- **Why:** once\n${entry('D-2')}## Settled by your standing answers\n- CR-1: “a” — one more\n`.replaceAll('\n', ' \r\n')
+  const { status, stdout } = written(own, text)
+  const dropped = own.run('drop', 'CR-2')
+
+  // Then the examples stand, each field is there once, and the rows keep their neighbours
+  assert.deepEqual([status, dropped.status], [0, 0], stdout + dropped.stdout)
+  const after = readFileSync(own.file, 'utf8')
+  assert.match(after, /```\n## D-1: an example\n- \*\*Why:\*\* none\n```/)
+  assert.match(after, /```\n- \*\*Why:\*\* of code\n```/)
+  assert.doesNotMatch(after, /a second time|the lower limit does.*\n[^`]*D-2/)
+  assert.deepEqual(readDecisions(own.file).map(({ id, fields }) => [id, fields.Why]), [['D-1', 'once'], ['D-2', 'the lower limit does']])
+  assert.ok(after.indexOf('## D-2:') < after.indexOf('## Settled'))
+  assert.deepEqual(appliedAnswers(own.file).map(({ id }) => id), ['CR-1', 'CR-3'])
+  assert.match(after, /— one more\n/)
+})
+
+test('a settled row keeps the words that settled it, and its section goes with the last one', () => {
+  // Given a row that a standing answer settled
+  const own = project([entry('D-1')])
+  written(own, '## Settled by your standing answers\n- CR-4: "keep it small" — left it\n')
+
+  // When it is written with other words, with a field under the rows, and dropped
+  const [other, field, dropped] = [written(own, '## Settled by your standing answers\n- CR-4: "not this one"\n'), written(own, '## Settled by your standing answers\n- **Why:** x\n'), own.run('drop', 'CR-4')]
+
+  // Then the first two are refused, and nothing of the section is left
+  assert.deepEqual([other.status, field.status, dropped.status], [1, 1, 0])
+  assert.match(other.stdout, /^STOP: CR-4 was settled by "keep it small"/)
+  assert.doesNotMatch(readFileSync(own.file, 'utf8'), /Settled/)
+})
+
+test('a write touches neither code right under a field, nor a line outside the settled rows, and leaves an empty field out', () => {
+  // Given an entry whose reason has a code block on the next line, followed by a line that looks like a settled row
+  const own = project([entry('D-1', { Why: 'it reads\n```\nlimit < 0\n```' }), '- CR-4: "of no section" — text\n\n## Settled by your standing answers\n\n- CR-4: "keep it small" — left it\n'])
+
+  // When the reason, a new entry with an empty field and the row are written
+  const { status, stdout } = written(own, `## D-1\n- **Why:** the design says so\n${entry('D-2', { 'Overturned by': '' })}## Settled by your standing answers\n- CR-4: "keep it small" — left it, again\n`)
+
+  // Then the code and the line stand, the row changed in its place, and there is no empty field
+  assert.equal(status, 0, stdout)
+  const after = readFileSync(own.file, 'utf8')
+  assert.match(after, /the design says so\n```\nlimit < 0\n```/)
+  assert.match(after, /"of no section" — text\n/)
+  assert.match(after, /"keep it small" — left it, again\n/)
+  assert.doesNotMatch(after, /Overturned by/)
+})
+
+test('of a published entry and a mistyped one by the same id, the mistyped one is dropped', () => {
+  // Given a published decision, and a mistyped heading by its id written beside it since
+  const own = project([entry('D-1')])
+  own.publish()
+  writeFileSync(own.file, readFileSync(own.file, 'utf8') + entry('D-1', { Why: 'typed by hand' }).replace('## D-1:', '## **D-1**:'))
+
+  // When the id is dropped, twice
+  const [first, second] = [own.run('drop', 'D-1'), own.run('drop', 'D-1')]
+
+  // Then the mistyped one goes, and the published one stays
+  assert.deepEqual([first.status, second.status], [0, 1], first.stdout)
+  assert.deepEqual(readDecisions(own.file).map(({ id, fields }) => [id, fields.Why]), [['D-1', 'the lower limit does']])
+  assert.doesNotMatch(readFileSync(own.file, 'utf8'), /typed by hand/)
 })
