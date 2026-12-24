@@ -22,6 +22,8 @@
  *     issue with only small ones has none, as their cost is mostly fixed;
  *   - the decisions the sign-offs took, how many the user answered and how many they overturned, as this clone last
  *     saw them;
+ *   - the bugs that escaped to after its sign-off, by the gate that should have caught each, as a comment on the
+ *     bug says (escaped-bugs.mjs), read from the tracker. When that can't be read, the report says why;
  *   - the findings the pack lint logged, by outcome, sent back meaning fixed, refactored or
  *     restored, and other a dismissal or a change no red pins.
  *
@@ -53,6 +55,7 @@ import { existsSync, readdirSync } from 'node:fs'
 import { join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { lengthOf, merged, overlap, waitsOf } from './activity.mjs'
+import { escapedBugs } from './escaped-bugs.mjs'
 import { eventsFile, EVENTS_DIR, readEvents } from './events.mjs'
 import { LEDGER_DIR } from './session-ledger.mjs'
 import { decisionsLine, decisionsOf, sizeIn, sizeLine, speedLine, speedOf, speedOfAll, startingPlans } from './sign-off-figures.mjs'
@@ -65,7 +68,7 @@ const UNRECORDED = 'unrecorded'
 const UNAVAILABLE = 'unavailable'
 const TIMES = "times: from the transcripts' line times, not Claude Code's turn durations. Something ran while a turn, a tool call, a background command or an agent did; agent time adds up agents that ran side by side."
 
-function main(projectDir) {
+async function main(projectDir) {
   const common = resolve(projectDir, git(projectDir, 'rev-parse', '--git-common-dir'))
   const issues = recorded(common)
   if (!issues.length) return `--- rework across 0 issues\nnothing recorded: no session ledger or event log under ${join(common, 'skrymer-ai')}. Core's hooks record an issue only on a branch that names it. ${BRANCH_RULE}\n`
@@ -74,8 +77,9 @@ function main(projectDir) {
     const { file, split } = phaseSplit(projectDir, issue, { common, isSkill })
     const events = readEvents(eventsFile(common, issue))
     const signOffs = signOffsOf(events, split)
-    return { issue, file, split, signOffs, speed: speedOf(signOffs, events), decisions: decisionsOf(common, issue, events) }
+    return { issue, file, split, events, signOffs, speed: speedOf(signOffs, events), decisions: decisionsOf(common, issue, events) }
   })
+  const escaped = await escapedBugs(projectDir, read)
   const out = [`--- rework across ${plural(issues.length, 'issue')}: ${issues.join(', ')}`, TIMES]
   for (const { issue, file, split, signOffs, speed, decisions } of read) {
     out.push(`--- issue ${issue}`)
@@ -85,6 +89,7 @@ function main(projectDir) {
     for (const { n, size } of signOffs) out.push(`size of sign-off ${n}: ${sizeLine(size)}`)
     if (signOffs.length) out.push(`speed: ${speedLine(speed)}`)
     if (signOffs.length || decisions.files.size) out.push(`decisions: ${decisionsLine([decisions])}`)
+    out.push(...escaped.of(issue))
     out.push(outcomes(signOffs))
   }
   // A branch naming several issues records its sessions and events under each, so the totals count
@@ -109,6 +114,7 @@ function main(projectDir) {
   if (timed.length) out.push(`${plural(timed.length, 'sign-off')}: ${took({ ...Object.fromEntries(['elapsed', 'idle', 'waiting'].map((key) => [key, timed.reduce((ms, time) => ms + time[key], 0)])), partial: timed.some(({ partial }) => partial), over: 'together' })}`)
   const signed = read.filter(({ signOffs, decisions }) => signOffs.length || decisions.files.size)
   if (signed.length) out.push(`speed: ${speedOfAll(signed.map(({ speed }) => speed))}`, `decisions: ${decisionsLine(signed.map(({ decisions }) => decisions))}`)
+  out.push(...escaped.total)
   out.push(outcomes(signOffs))
   out.push('--- gates by sign-off', '| sign-off | gate | runs | agent time | rounds | rows | findings | fixes | fixes an hour |', '| --- | --- | --- | --- | --- | --- | --- | --- | --- |')
   for (const { issue, n, gates } of signOffs) for (const gate of gates) out.push(gateRow(`${issue}.${n}`, gate))
@@ -171,6 +177,7 @@ function signOffsOf(events, split) {
     const findings = rows && findingsIn(rows)
     return {
       n,
+      at: starts[i] ?? Date.parse(last.at),
       key: starts.length ? String(starts[i]) : `${last.at}\0${last.branch}`,
       time: windows && { ...idleIn(windows, split.ran, waits), active: activeByRun(runs, windows, split.ran), partial, from: split.starts.length ? 'start' : 'its plan', to: runs.at(-1).to !== null ? 'close' : runs.at(-1).next ? 'its next plan' : 'its last line, with no end recorded' },
       size: sizeIn(events.filter((event) => within({ ms: Date.parse(event.at), branch: event.branch }))),
@@ -329,7 +336,7 @@ const tally = (rows, field) =>
 
 if (process.argv[1] === SCRIPT) {
   try {
-    process.stdout.write(main(process.cwd()))
+    process.stdout.write(await main(process.cwd()))
   } catch (error) {
     process.stdout.write(`rework failed: ${error.stack}\n`)
     process.exitCode = 1
