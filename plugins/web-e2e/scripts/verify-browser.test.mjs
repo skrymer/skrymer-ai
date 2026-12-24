@@ -51,10 +51,21 @@ test('open starts one headless session per target at the URL, each emulating its
   assert.ok(desktop.args.includes('open') && desktop.args.at(-1) === 'http://127.0.0.1:3000/reports')
   assert.ok(!desktop.args.includes('--headed'))
   assert.deepEqual(desktop.config.browser.contextOptions, { viewport: { width: 1440, height: 900 }, deviceScaleFactor: 1, isMobile: false, hasTouch: false })
-  assert.deepEqual([desktop.config.browser.browserName, desktop.config.browser.launchOptions], ['chromium', { channel: 'chromium' }])
+  assert.deepEqual([desktop.config.browser.browserName, desktop.config.browser.launchOptions.channel], ['chromium', 'chromium'])
   assert.deepEqual(phone.config.browser.contextOptions, { viewport: { width: 390, height: 844 }, deviceScaleFactor: 3, isMobile: true, hasTouch: true })
   assert.notEqual(desktop.args.find((arg) => arg.startsWith('-s=')), phone.args.find((arg) => arg.startsWith('-s=')))
   assert.equal(phone.config.outputDir, join(browserDir(dir), 'phone'))
+})
+
+test('open starts each target with its scrollbars, so a page that scrolls is as wide as a user has it', () => {
+  // Given a stack that walks at desktop and phone
+  const dir = project()
+
+  // When the browser opens
+  browser(dir, ['open', 'http://127.0.0.1:3000/reports'])
+
+  // Then no target's browser gets the flag Playwright hides a headless Chromium's scrollbars with
+  assert.deepEqual(calls(dir).map(({ config }) => config.browser.launchOptions.ignoreDefaultArgs), [['--hide-scrollbars'], ['--hide-scrollbars']])
 })
 
 test('open prints the command that drives each target', () => {
