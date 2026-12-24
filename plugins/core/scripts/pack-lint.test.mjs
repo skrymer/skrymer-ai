@@ -1178,6 +1178,7 @@ test('the last lint needs every resolutions pass briefed in this sign-off, and o
   git(dir, 'switch', '-qc', '12-cart')
   const log = (type, fields = {}) => logEvent(type, fields, { by: 'test', cwd: dir, session: 's' })
   const briefed = (name) => log('brief', { agent: 'resolutions', name })
+  log('sign-off-plan', { ends: true })
   briefed('resolutions-7')
   log('sign-off-done')
   log('sign-off-plan', { ends: true })

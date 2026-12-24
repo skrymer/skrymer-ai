@@ -12,7 +12,8 @@ import { existsSync } from 'node:fs'
 import { cells } from './markdown-table.mjs'
 import { HANDBACK, readEntries, toolUses } from './transcript-entries.mjs'
 
-const VERDICT = /^\W*(UPHELD|REJECTED)\b/
+/** A verdict cell. One that upholds in another form than the bare word, `NOT UPHELD` or `Partially upheld`, upholds nothing. */
+const VERDICT = /^\W*(?:(not|part(?:ial)?ly)\s+)?(upheld|reject(?:ed)?)\b/i
 const SEPARATOR = /\s*(?:[,;/&]|\band\b)\s*/
 const RANGE = /^(.+?)\s*(?:\.{2,}|…|–|\bto\b)\s*(.+)$/
 /** The most ids one range names: a wider one is no range of rows. */
@@ -29,8 +30,8 @@ export function verdictsIn(path) {
   return reports.flatMap(({ at, text }) =>
     text.split('\n').filter((line) => line.trim().startsWith('|')).flatMap((line) => {
       const [named, verdict = ''] = cells(line)
-      const [, word] = VERDICT.exec(verdict) ?? []
-      return word ? idsOf(named).map((id) => ({ id, upheld: word === 'UPHELD', at })) : []
+      const [, short, word] = VERDICT.exec(verdict) ?? []
+      return word ? idsOf(named).map((id) => ({ id, upheld: !short && word.toUpperCase() === 'UPHELD', at })) : []
     })
   )
 }

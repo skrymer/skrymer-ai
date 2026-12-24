@@ -27,6 +27,17 @@ test('a verdict row gives its id and whether it was upheld, whatever is said bes
   assert.deepEqual(verdicts.map(({ id, upheld }) => [id, upheld]), [['CR-1', true], ['CR-2.a', false], ['DR-1', true]])
 })
 
+test('a verdict in another form than the two words is read, and only a plain uphold upholds', () => {
+  // Given a report whose verdicts are each written another way
+  const report = ['NOT UPHELD', 'Rejected', 'REJECT', 'PARTIALLY UPHELD', 'Upheld'].map((verdict, i) => `| CR-${i} | ${verdict} | read |`).join('\n')
+
+  // When its verdicts are read
+  const verdicts = verdictsIn(transcript(report))
+
+  // Then all but the last leave their row rejected
+  assert.deepEqual(verdicts.map(({ id, upheld }) => [id, upheld]), [['CR-0', false], ['CR-1', false], ['CR-2', false], ['CR-3', false], ['CR-4', true]])
+})
+
 test('a row that names several ids gives a verdict on each', () => {
   // Given id cells as the resolutions agent wrote them before its report had one id a row
   const cells = {

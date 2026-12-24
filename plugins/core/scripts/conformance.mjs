@@ -23,7 +23,8 @@
  *   3. Required artifacts. The ledger; the verify results, through `verify-result.mjs check`
  *      (`--explore` once charters were registered or a break-it tester ran), whenever a walk-through
  *      stamped them or verify was selected; the resolutions pack through `pack-lint.mjs`, given
- *      `--pack`; and the retro miner's report, once it ran.
+ *      `--pack`, against the issue's text in `--issue-file`, or without it with what the lint reads
+ *      there named as not checked; and the retro miner's report, once it ran.
  *   4. Skills before edits. Each Write and Edit of a TDD-gated file was judged by the TDD gate, and
  *      of a file the project's skill rules cover by the skill gate, by a gate event for that file
  *      just after the call; and no Bash command wrote a gated file around them (a redirect, `tee`,
@@ -114,11 +115,14 @@ const GATES = ['tdd-gate', 'skill-gate']
 /** A tool result saying the call never ran: refused by the gated-write guard, or rejected by the user at the permission prompt. */
 const NOT_RUN = /TDD-gated|doesn't want to proceed|tool use was rejected/
 
+/** A problem the pack lint reports only because it was given no issue text: nothing it could check, so no fault of the pack. */
+const NEEDS_ISSUE = /^- (?:--final needs --issue <file>: |(.+?): .*; lint with --issue <file>\.$)/
+
 /**
  * The conformance report of [issue]'s instance in the repo at [projectDir], as text, checking the
- * resolutions pack at [pack] when given.
+ * resolutions pack at [pack] when given, against the issue's saved text at [issueFile].
  */
-export async function conform(projectDir, issue, { pack } = {}) {
+export async function conform(projectDir, issue, { pack, issueFile } = {}) {
   const head = `--- conformance: issue ${issue}\n`
   const { common, file, sessions } = discover(projectDir, issue)
   if (!sessions) return `${head}unavailable: no session ledger at ${file}. Core's SessionStart and Stop hook records a session there only on a branch whose name starts with the issue's number.\n`
@@ -134,7 +138,7 @@ export async function conform(projectDir, issue, { pack } = {}) {
   // A subagent left with no lines once another transcript's copies are dropped is that transcript's, and read there.
   const agents = read.flatMap((session) => session.agents.filter(({ entries }) => entries.length).map((agent) => ({ ...agent, at: firstTime(agent.entries), brief: briefOf(agent.entries) })))
   const conductor = read.flatMap(({ kept }) => kept)
-  const ctx = { projectDir, issue, common, log, events, start, gates, audit, small, agents, conductor, pack }
+  const ctx = { projectDir, issue, common, log, events, start, gates, audit, small, agents, conductor, pack, issueFile }
 
   const order = orderAndPresence(ctx)
   const briefs = briefsAndTypes(ctx)
@@ -256,7 +260,7 @@ function briefsAndTypes({ projectDir, events, start, agents }) {
 }
 
 /** Rule 3: the ledger, the verify results, the pack and the retro's report exist and validate. */
-function requiredArtifacts({ projectDir, issue, gates, audit, ran, agents, pack }) {
+function requiredArtifacts({ projectDir, issue, gates, audit, ran, agents, pack, issueFile }) {
   const parts = ['the ledger']
   const deviations = []
   const verify = gitPath(projectDir, `skrymer-ai/verify/${issue}`)
@@ -279,17 +283,16 @@ function requiredArtifacts({ projectDir, issue, gates, audit, ran, agents, pack 
     deviations.push({ rule: 'artifact', text: `verify was selected, and no walk-through stamped results for issue ${issue}`, evidence: [`no head in ${verify}`] })
   } else parts.push('no verify results, as verify did not run')
   if (pack) {
-    const run = spawnSync('node', [PACK_LINT, '--no-log', '--final', pack], { cwd: projectDir, encoding: 'utf8' })
-    // It has no saved issue to give the lint, which the sign-off's own lint had, so a quote it can't look up is no deviation.
+    const run = spawnSync('node', [PACK_LINT, '--no-log', '--final', ...(issueFile ? ['--issue', issueFile] : []), pack], { cwd: projectDir, encoding: 'utf8' })
     const all = run.stdout.split('\n').filter(Boolean)
-    const problems = all.filter((line) => line.startsWith('- ') && !line.endsWith('; lint with --issue <file>.'))
-    const unchecked = run.status !== 0 && all[0]?.startsWith('pack lint: ') && !problems.length
-    const lines = unchecked ? [] : all
-    if (run.status === 0 || unchecked) parts.push('the pack, lint clean')
+    const needing = all.flatMap((line) => (NEEDS_ISSUE.test(line) ? [NEEDS_ISSUE.exec(line)[1] ?? 'the criteria verify walks'] : []))
+    const unread = needing.length ? `not checked against the issue, as ${issueFile ? `${issueFile} is empty` : 'no --issue-file was given'}: ${needing.join(', ')}` : ''
+    const lines = all.filter((line) => !NEEDS_ISSUE.test(line) && !line.startsWith('pack lint: '))
+    if (run.status === 0 || (unread && !lines.length)) parts.push(`the pack, lint clean${unread && `, but ${unread}`}`)
     else if (lines[0]?.startsWith('STOP: ')) parts.push(`the pack not checked (${lines[0].slice(6)})`)
     else if (!lines.length) parts.push(`the pack not checked (pack-lint.mjs ${pack} failed: ${failure(run)})`)
     else {
-      parts.push('the pack failing its lint')
+      parts.push(`the pack failing its lint${unread && `, and ${unread}`}`)
       deviations.push({ rule: 'artifact', text: `the resolutions pack fails its lint (pack-lint.mjs ${pack})`, evidence: lines })
     }
   } else parts.push('the pack not checked (no --pack given)')
