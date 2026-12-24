@@ -52,6 +52,7 @@ Options weighed:
   | `turn-refused` | turn-end | `head`, the commit checked out when it refused to let a turn end |
   | `mutation` | mutation | `stack`, `kind` (full or re-sweep), `exit` (the engine's), `ms` |
   | `check` | sign-off | `stack`, `command`, `exit`, `ms` |
+  | `repeated-fix` | sign-off | `files`, each source file that changed for the third time or more since the first judge's brief, `{ file, times }`, and `why`, the root cause or the decision the check was given |
   | `brief` | brief | `agent`, `name` (`<agent>[-<label>]`, the round), `sha256` (of the brief as printed, less its final newlines, which the conformance check matches a sent brief by, [ADR 0046](0046-each-step-of-a-workflow-instance-is-checked-against-its-own-text-by-a-script-then-a-fresh-auditor.md)) |
   | `verify` | verify-result, verify-stack, verify-api, verify-browser, verify-app | `command`, `outcome` (ok when the command ends with exit code 0, stop, or failed: a crash or a non-zero `process.exitCode` such as an INCOMPLETE check's), `exit`, `why` (a stop's first line, 300 characters), `ms`. Never the arguments, which can carry a token, a password or a request body, nor a crash's message |
   | `test-weakening` | test-weakening | `files` (the test files the branch changed), `findings`, and `label` on a re-run. Never a finding's text ([ADR 0048](0048-the-sign-off-lists-every-existing-test-a-branch-weakened-and-each-is-restored-or-justified-by-a-criterion.md)) |
