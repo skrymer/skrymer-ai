@@ -8,6 +8,13 @@ const STACK = Boolean(
   process.env.CI || process.env.STACK || process.env.SKRYMER_AI_SIGN_OFF
 )
 
+// Playwright hides a headless Chromium's scrollbars, which would make a page that scrolls wider here
+// than in a user's browser.
+const CHROMIUM = {
+  ...devices["Desktop Chrome"],
+  launchOptions: { ignoreDefaultArgs: ["--hide-scrollbars"] },
+}
+
 export default defineConfig({
   testDir: "./e2e",
   forbidOnly: !!process.env.CI,
@@ -22,7 +29,7 @@ export default defineConfig({
     {
       name: "chromium",
       testIgnore: STACK_FILES,
-      use: { ...devices["Desktop Chrome"] },
+      use: CHROMIUM,
     },
     // The stack specs: happy paths and smoke tests against the real backend, on a database of
     // their own that the setup project brings up and the teardown project removes. Neither retries:
@@ -46,7 +53,7 @@ export default defineConfig({
             name: "stack",
             testDir: "./e2e/stack",
             dependencies: ["stack-up"],
-            use: { ...devices["Desktop Chrome"], baseURL: STACK_URL },
+            use: { ...CHROMIUM, baseURL: STACK_URL },
           },
         ]
       : []),

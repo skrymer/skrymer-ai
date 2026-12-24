@@ -71,6 +71,10 @@ The environment overrides each setting:
 | `JAVA_HOME`            | `java` on the PATH                                                                  | The JDK spawn mode runs the jar on, unpackaged. A packaged app ignores it, and runs `resources/runtime/bin/java`.                                  |
 | `DESKTOP_LOG_DIR`      | Electron's logs folder: `~/Library/Logs/<app>` on macOS, `<userData>/logs` on Linux | Where `backend.log` and `desktop.log` go.                                                                                                          |
 
+## The main window's size
+
+The main window opens at 1280 × 800, or as much of it as the screen has room for. It can't be made narrower than 1024, the narrowest width the design document supports, or than the screen where that is less. Both are constants in `src/main/windows.ts`: change `MIN_WIDTH`, and the test beside it, with the design document. The failure window has the same size.
+
 ## Who may call the API
 
 Binding to `127.0.0.1` keeps the network out, but not the browser's pages or the other programs on this computer, so the backend checks every request itself (`backend/src/main/kotlin/<package>/localapi/`, skrymer-ai ADR 0034):

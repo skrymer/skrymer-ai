@@ -18,6 +18,7 @@ import { createServer } from "node:net"
 import { join } from "node:path"
 import { BACKEND_PORT } from "../src/main/port.ts"
 import { bootJarIn } from "../src/main/settings.ts"
+import { mainWindowSize } from "../src/main/windows.ts"
 import {
   command,
   dirsIn,
@@ -280,6 +281,35 @@ withHeldPort(
     expect(backendPid(dirs.dataDir)).toBeUndefined()
   }
 )
+
+test("the main window opens at 1280 × 800, or what the screen has of it, and can't be made narrower than the layout supports", async ({
+  app,
+}) => {
+  // Given the main window of a fresh app
+  await mainWindow(app)
+
+  // When its size is read as it opened, and again once it is made as small as it goes
+  const { opened, narrowed, screen } = await app.evaluate(
+    ({ BrowserWindow, screen }) => {
+      const main = BrowserWindow.getAllWindows().find((window) =>
+        window.webContents.getURL().startsWith("app://app/")
+      )!
+      const [width, height] = main.getSize() as [number, number]
+      main.setSize(200, height)
+      return {
+        opened: { width, height },
+        narrowed: main.getSize()[0]!,
+        screen: screen.getPrimaryDisplay().workArea,
+      }
+    }
+  )
+
+  // Then each is what the screen allows, within the pixel a window manager rounds
+  const size = mainWindowSize(screen)
+  expect(Math.abs(opened.width - size.width)).toBeLessThanOrEqual(1)
+  expect(Math.abs(opened.height - size.height)).toBeLessThanOrEqual(1)
+  expect(Math.abs(narrowed - size.minWidth)).toBeLessThanOrEqual(1)
+})
 
 test("seed answers what the API answers from the newest app the test launched, with environment of its own, and fails on a refusal", async ({
   dirs,

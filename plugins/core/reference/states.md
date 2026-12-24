@@ -28,6 +28,7 @@ Any issue may also raise choices that would otherwise wait for the sign-off. Tak
 
 - **Behaviour that changes:** what the change does differently from today, and each existing test that pins the old behaviour. Search the tests for it.
 - **How something new reads:** an amount, a date, a unit or a label, where the design document doesn't say.
+- **Text that doesn't fit:** text of any length, such as a name, in a table, a column or another tight space, where the design document doesn't say. Does it wrap, is it cut with the whole text available, or does it scroll? What is never cut? And at which narrowest width is it checked, a list's scrollbar included? Take the width from the design document and what the app supports, not from the size a window happens to open at. The answer goes into the design document, through a criterion of the issue, so it is asked once per project.
 - **Two sources pull apart:** the issue asks one thing, and an ADR, the glossary or the design document says another.
 - **What is left out:** a case the issue seems to cover and won't, and which issue owns it.
 

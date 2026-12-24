@@ -1,0 +1,4 @@
+schema_version: "1.1"
+name: e2e-testing-tests-a-list-while-it-scrolls
+context:
+  scaffold_script: scaffold.sh

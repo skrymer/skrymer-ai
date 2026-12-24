@@ -10,7 +10,7 @@
  *       sizes the main window to the first target. Prints the command that drives it. --data opens
  *       it on a data folder a walk kept instead, and keeps it, as for an upgrade.
  *   windows                       the app's windows: URL, title, whether shown
- *   target <name>                 sizes the main window to another of the stack's targets
+ *   target <name>                 sizes the main window to another of the stack's targets, and stops when its minimum width is wider
  *   main '<fn>' [<json arg>]      runs a function in the main process: `({ app, BrowserWindow, … }, arg) => …`
  *   menu '<id>' | '<label> > <label>'   clicks an application menu item: by its id, or by its labels from the top
  *   dialog <method> '<json>'      makes the next native dialog of that method answer with the value
@@ -87,7 +87,7 @@ const COMMANDS = {
   target: async (projectDir, state, [name]) => {
     const size = state.targets[name]
     if (!size) throw new Stop(`there is no target "${name}". Targets: ${Object.keys(state.targets).join(', ')}.`)
-    await ask(state, 'size', { width: size[0], height: size[1] })
+    await sizeTo(state, name, size)
     const switched = { ...state, target: name }
     attach(projectDir, switched, (await ask(state, 'status')).cdp)
     save(projectDir, switched)
@@ -111,7 +111,7 @@ const COMMANDS = {
     const status = await ready(state)
     attach(projectDir, state, status.cdp)
     const [width, height] = state.targets[state.target]
-    await ask(state, 'size', { width, height })
+    await sizeTo(state, state.target, [width, height])
     print(`relaunched on the same data\n${state.target} ${width}x${height}: ${driveCommand(state.session)} <command>\n${windowLines(status.windows)}`)
   },
 }
@@ -158,7 +158,7 @@ async function open(projectDir, values) {
   try {
     status = await ready(state, spec.mainUrl)
     attach(projectDir, state, status.cdp)
-    await ask(state, 'size', { width, height })
+    await sizeTo(state, target, [width, height])
   } catch (error) {
     await close(projectDir, { quiet: true })
     throw error
@@ -217,6 +217,19 @@ function display(headed) {
   if (spawnSync('sh', ['-c', `command -v ${XVFB_RUN}`]).status === 0) return [XVFB_RUN, '--auto-servernum', '--server-args=-screen 0 1920x1080x24']
   if (hasDisplay) return []
   throw new Stop(`there is no display, and no ${XVFB_RUN} to make one. Install xvfb (apt install xvfb), which gives xvfb-run.`)
+}
+
+/**
+ * Sizes the main window to [target]. A window can't be made narrower than its minimum width, so the
+ * results of a target that is would be another width's: a Stop, the window back at the current target.
+ */
+async function sizeTo(state, target, [width, height]) {
+  const [got] = await ask(state, 'size', { width, height })
+  // A scaled display can round a width up by a pixel.
+  if (got <= width + 1) return
+  const [currentWidth, currentHeight] = state.targets[state.target]
+  await ask(state, 'size', { width: currentWidth, height: currentHeight })
+  throw new Stop(`the target "${target}" is ${width}px wide, but the app's main window is ${got}px at its narrowest. Widen the target in the config's verify.targets, or lower the window's minWidth if the design document supports ${width}px.`)
 }
 
 /** Waits for the holder to say the main window shows, and returns its status; a Stop naming the windows when it never does. */

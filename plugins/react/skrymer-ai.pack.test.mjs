@@ -1390,7 +1390,26 @@ test('beside a backend compose runs, the Playwright config gains stack projects 
   // And the setup project brings the stack up once, unretried, the specs running at its URL after it
   assert.match(config, /name: "stack-up",\n\s+testDir: "\.\/e2e\/stack",\n\s+testMatch: "stack\.setup\.ts",\n\s+retries: 0,\n\s+teardown: "stack-down",/)
   assert.match(config, /name: "stack-down",\n\s+testDir: "\.\/e2e\/stack",\n\s+testMatch: "stack\.teardown\.ts",\n\s+retries: 0,/)
-  assert.match(config, /name: "stack",\n\s+testDir: "\.\/e2e\/stack",\n\s+dependencies: \["stack-up"\],\n\s+use: \{ \.\.\.devices\["Desktop Chrome"\], baseURL: STACK_URL \}/)
+  assert.match(config, /name: "stack",\n\s+testDir: "\.\/e2e\/stack",\n\s+dependencies: \["stack-up"\],\n\s+use: \{ \.\.\.CHROMIUM, baseURL: STACK_URL \}/)
+})
+
+/** The Playwright projects [config]'s text declares for [env], its imports stood in for: only a browser's project has a device. */
+function browserProjects(config, env) {
+  const body = config.replace(/^import .*$/gm, '').replace('export default', 'return')
+  const { projects } = new Function('defineConfig', 'devices', 'STACK_FILES', 'STACK_URL', 'process', body)((it) => it, { 'Desktop Chrome': { device: 'Desktop Chrome' } }, '', '', { env })
+  return projects.filter(({ use }) => use?.device)
+}
+
+test('every browser project of a scaffolded Playwright config shows scrollbars, so a layout has the width the app has', () => {
+  // Given the configs the wizard writes for a frontend alone and beside a backend compose runs
+  const [alone, stack] = [undefined, BACKEND].map((api) => scaffolded(api)['playwright.config.ts'])
+
+  // When each is read as CI runs it
+  const projects = [alone, stack].map((config) => browserProjects(config, { CI: '1' }))
+
+  // Then every browser project, the real-stack journeys' included, leaves out the flag that hides them
+  assert.deepEqual(projects.map((each) => each.map(({ name }) => name)), [['chromium'], ['chromium', 'stack']])
+  for (const { name, use } of projects.flat()) assert.deepEqual(use.launchOptions, { ignoreDefaultArgs: ['--hide-scrollbars'] }, name)
 })
 
 test('beside a backend compose runs, package.json gains test:e2e:stack, which runs the stack projects alone', () => {

@@ -7,6 +7,7 @@ import {
   Menu,
   net,
   protocol,
+  screen,
   session,
   type IpcMainEvent,
   type IpcMainInvokeEvent,
@@ -94,7 +95,7 @@ import {
   type Settings,
 } from "./settings.ts"
 import { bearer, tokensFor, type Tokens } from "./token.ts"
-import { Windows } from "./windows.ts"
+import { mainWindowSize, Windows } from "./windows.ts"
 
 // app:// is a standard, secure scheme, so the SPA gets an origin of its own, fetch, and relative
 // /api calls (https://www.electronjs.org/docs/latest/api/protocol#protocolregisterschemesasprivilegedcustomschemes).
@@ -252,8 +253,9 @@ function serveApp() {
 
 function window(options: { show: boolean; preload?: string; large: boolean }) {
   return new BrowserWindow({
-    width: options.large ? 1000 : 420,
-    height: options.large ? 720 : 240,
+    ...(options.large
+      ? mainWindowSize(screen.getPrimaryDisplay().workArea)
+      : { width: 420, height: 240 }),
     show: options.show,
     frame: options.large,
     webPreferences: webPreferences({
