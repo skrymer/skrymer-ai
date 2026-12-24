@@ -982,6 +982,27 @@ test('the run summary reads the conductor from its first agent’s launch, not f
   assert.match(stdout, /\nfrom: 2026-12-15T09:00:00Z, the first agent's launch\ntokens: input 10, output 200,/)
 })
 
+test('the usage summaries rank tool results by their text, and count the images on a line of their own', () => {
+  // Given issue 42's instance, whose reviewer also read two large screenshots in one call and one beside a line of text in another
+  const { dir, agent } = issueInstance()
+  const image = { type: 'image', source: { type: 'base64', media_type: 'image/png', data: 'i'.repeat(90000) } }
+  appendFileSync(
+    agent,
+    turn('msg_r3', '10:06:00', [1, 1, 1, 1], [{ type: 'tool_use', id: 'r3', name: 'Read', input: { file_path: '/work/shot.png' } }]) +
+      result('r3', '10:06:01', [image, image]) +
+      turn('msg_r4', '10:07:00', [1, 1, 1, 1], [{ type: 'tool_use', id: 'r4', name: 'screenshot', input: {} }]) +
+      result('r4', '10:07:01', [{ type: 'text', text: 'Took it.' }, image])
+  )
+
+  // When the reviewer's run and the whole instance are summarised
+  const run = runScript(SCRIPT, dir, ['run', agent]).stdout
+  const whole = runScript(SCRIPT, dir, ['run', '--issue', '42']).stdout
+
+  // Then the text heads each list, the text beside an image counts, the image alone is no row, and the images are counted apart
+  assert.match(run, /^largest tool results:\n {2}30,000 chars {2}Read: \/work\/src\/cart\.ts\n {2}8 chars {2}screenshot\nimages: 3 in 2 calls, not in the sizes above\nspan: /m)
+  assert.match(whole, /^by tool call, the results landing in context:\n {2}Bash: npm test: 3 calls, 120,000 chars\n {2}Read: \/work\/src\/cart\.ts: 1 call, 30,000 chars\n {2}Skill: core:tdd: 1 call, 25 chars\n {2}screenshot: 1 call, 8 chars\nimages: 3 in 2 calls, not in the sizes above\n---/m)
+})
+
 test('an agent is dated by its own first entry, and by its first timestamp when it has none of its own', () => {
   // Given a transcript with a forwarded prompt and a brief, one with no brief, and one cut short after the prompt
   const read = (text) => text.split('\n').filter(Boolean).map((each) => JSON.parse(each))

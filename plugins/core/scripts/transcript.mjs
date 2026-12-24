@@ -21,10 +21,11 @@
  *       findings each returned where the pack lists the gate, 0 for a round it doesn't row; an
  *       unlabelled relaunch is a launch, not a round. Then each agent's usage: its input, output,
  *       cache-read and cache-creation tokens, its turns (API responses), its largest tool results
- *       by size with their calls, its wall-clock span, its longest pause, and the idle time from
- *       its last tool result or message to the start of each hand-back turn. Then the conductor's
- *       usage from its first agent's launch on, read from the session transcript its subagents
- *       sit under, or "unavailable" with why.
+ *       by the length of their text with their calls, the images in them counted apart, its
+ *       wall-clock span, its longest pause, and the idle time from its last tool result or message
+ *       to the start of each hand-back turn. Then the conductor's usage from its first agent's
+ *       launch on, read from the session transcript its subagents sit under, or "unavailable"
+ *       with why.
  *   node transcript.mjs run --issue <n> | run --instance
  *       summarises the whole workflow instance of issue <n>, or with --instance of the issue the
  *       branch names (by the session ledger's rule, or "unavailable" when it names none), for the
@@ -35,9 +36,10 @@
  *       sessions with their starts and compactions, the phases (before the sign-off, the sign-off,
  *       rework after leaving it and the sign-off re-entered; the plugin or user skill running,
  *       each from its Skill call or slash command to the next typed prompt or skill), the biggest
- *       costs by agent and by tool call, then the issue's workflow event log (events.mjs). A
- *       ledger, a transcript or an event log that is not there is "unavailable", with why, and a
- *       session's missing transcript makes the totals partial, which the summary says.
+ *       costs by agent and by tool call, images counted apart, then the issue's workflow event
+ *       log (events.mjs). A ledger, a transcript or an event log that is not there is
+ *       "unavailable", with why, and a session's missing transcript makes the totals partial,
+ *       which the summary says.
  *   node transcript.mjs conform (--issue <n> | --instance) [--pack <pack>]
  *       checks each step of the instance against the mechanical rules of its own skill or agent
  *       text, and prints each deviation with its evidence (conformance.mjs, ADR 0046): the
@@ -312,8 +314,8 @@ function instance(projectDir, issue) {
   const phase = (name, label) => `${label}: ${share(tokensIn((r) => r.phase === name))}, active ${duration(activeIn((t) => t.phase === name))}${state.from.has(name) ? `, from ${iso(state.from.get(name))}` : ''}\n`
   const skills = [...new Set(all.map(({ skill }) => skill))].map((skill) => ({ skill, tokens: tokensIn((r) => r.skill === skill), active: activeIn((t) => t.skill === skill) })).sort((a, b) => b.tokens - a.tokens)
   const calls = new Map()
-  for (const { results } of units) for (const { call, size } of results) calls.set(call, { count: (calls.get(call)?.count ?? 0) + 1, size: (calls.get(call)?.size ?? 0) + size })
-  const ranked = [...units].sort((a, b) => total(b.tokens) - total(a.tokens))
+  for (const { results } of units) for (const { call, size } of results.filter(ranked)) calls.set(call, { count: (calls.get(call)?.count ?? 0) + 1, size: (calls.get(call)?.size ?? 0) + size })
+  const costliest = [...units].sort((a, b) => total(b.tokens) - total(a.tokens))
   return (
     head +
     `ledger: ${file}\n` +
@@ -337,7 +339,7 @@ function instance(projectDir, issue) {
     (state.from.has(REENTERED) ? phase(REENTERED, 'the sign-off, re-entered') : '') +
     `by skill:\n${skills.map(({ skill, tokens, active }) => `  ${skill}: ${share(tokens)}, active ${duration(active)}\n`).join('')}` +
     '--- biggest costs\n' +
-    `by agent:\n${ranked
+    `by agent:\n${costliest
       .slice(0, TOP_RESULTS)
       .map((unit) =>
         unit.kind === 'agent'
@@ -351,7 +353,7 @@ function instance(projectDir, issue) {
         .slice(0, TOP_RESULTS)
         .map(([call, { count, size }]) => `  ${call}: ${plural(count, 'call')}, ${number(size)} chars\n`)
         .join('') || '  none\n'
-    }` +
+    }${imagesLine(units.flatMap(({ results }) => results))}` +
     eventsSummary(common, issue)
   )
 }
@@ -438,7 +440,7 @@ const elapsed = (ms) => (ms < 1000 ? `${ms}ms` : duration(ms))
 /**
  * Each API response in [entries] once, by its message id (its last line's usage, since a
  * response's lines repeat it), with its time and the labels [labelAt] gives its line; their
- * tokens and turns; and each tool result's size with the call it answered. What [seen] already
+ * tokens and turns; and each tool result's size and images with the call it answered. What [seen] already
  * holds is skipped and what is counted is added to it, so several transcripts that copy one
  * another count each response and result once. `usage` and the instance summary both measure
  * through it.
@@ -454,7 +456,7 @@ export function measure(entries, { seen = new Set(), labelAt = () => ({}) } = {}
   const results = entries
     .flatMap(toolResults)
     .filter((block) => !block.tool_use_id || !seen.has(`result ${block.tool_use_id}`))
-    .map((block) => (block.tool_use_id && seen.add(`result ${block.tool_use_id}`), { size: resultSize(block.content), call: calls.get(block.tool_use_id) ?? 'unknown call' }))
+    .map((block) => (block.tool_use_id && seen.add(`result ${block.tool_use_id}`), { size: resultSize(block.content), images: imagesIn(block.content), call: calls.get(block.tool_use_id) ?? 'unknown call' }))
   return { responses, tokens, turns: responses.length, results, calls }
 }
 
@@ -689,16 +691,17 @@ const agentTypeOf = (path) => metaOf(path).agentType ?? null
 
 /**
  * The usage section of a session's [entries]: tokens summed once per API response, turns, the
- * largest tool results with their calls, and, where lines carry timestamps, the span, the longest
+ * largest tool results with their calls, their images apart, and, where lines carry timestamps, the span, the longest
  * pause and the idle time before each hand-back turn starts, so writing the report is not idle.
  */
 export function usage(entries) {
   const { tokens, turns, results, calls } = measure(entries)
-  const largest = [...results].sort((a, b) => b.size - a.size).slice(0, TOP_RESULTS)
+  const largest = results.filter(ranked).sort((a, b) => b.size - a.size).slice(0, TOP_RESULTS)
   return (
     `tokens: input ${number(tokens.input_tokens)}, output ${number(tokens.output_tokens)}, cache read ${number(tokens.cache_read_input_tokens)}, cache creation ${number(tokens.cache_creation_input_tokens)}\n` +
     `turns: ${turns}\n` +
     `largest tool results:${largest.length ? `\n${largest.map(({ size, call }) => `  ${number(size)} chars  ${call}\n`).join('')}` : ' none\n'}` +
+    imagesLine(results) +
     timing(entries, calls)
   )
 }
@@ -734,9 +737,23 @@ function what(entry, calls) {
   return entry.type === 'user' ? 'after a user message' : 'after a model turn'
 }
 
-/** A tool result's size in characters: its text, or the JSON of any block that isn't text. */
+/** A tool result's size in characters: its text, or the JSON of any other block but an image, whose encoding says nothing of its cost. */
 const resultSize = (content) =>
-  typeof content === 'string' ? content.length : Array.isArray(content) ? content.reduce((size, block) => size + (block.type === 'text' ? (block.text ?? '').length : JSON.stringify(block).length), 0) : 0
+  typeof content === 'string' ? content.length : Array.isArray(content) ? content.filter((block) => !isImage(block)).reduce((size, block) => size + (block.type === 'text' ? (block.text ?? '').length : JSON.stringify(block).length), 0) : 0
+
+const isImage = (block) => block?.type === 'image'
+
+/** How many images a tool result's [content] holds. */
+const imagesIn = (content) => (Array.isArray(content) ? content.filter(isImage).length : 0)
+
+/** Whether a measured result is ranked by its size: any but one of images alone. */
+const ranked = ({ size, images }) => size > 0 || !images
+
+/** The line counting the images in [results], or nothing when they hold none. */
+function imagesLine(results) {
+  const held = results.filter(({ images }) => images)
+  return held.length ? `images: ${held.reduce((n, { images }) => n + images, 0)} in ${plural(held.length, 'call')}, not in the sizes above\n` : ''
+}
 
 const number = (n) => n.toLocaleString('en-US')
 const stamp = (entry) => new Date(entry.timestamp).toISOString().replace(/\.\d{3}Z$/, 'Z')
