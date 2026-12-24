@@ -170,7 +170,8 @@ Every finding is fixed, or carries a reason it isn't, a ruling of the user or a 
 unaddressed finding means the sign-off isn't done.
 
 - **A finding that needs a decision doesn't wait for the user.** Take the option you recommend, log it
-  for their review and go on, by [references/decisions.md](references/decisions.md).
+  for their review and go on, by [references/decisions.md](references/decisions.md). Read it before you
+  put any question to them: it gives the words the few that stop the sign-off must hold.
 
 - **One row per remedy.** A dismissal answers every remedy its finding names. A row citing the
   user's ruling quotes their words from the issue, and an item they didn't name is a decision of its own.

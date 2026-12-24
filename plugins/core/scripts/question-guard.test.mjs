@@ -98,3 +98,14 @@ test('the decisions reference gives the cases in the words the hook takes', () =
   // Then it holds each one, and the words they follow
   for (const each of ['Only you can answer this:', ...cases]) assert.ok(text.includes(each), each)
 })
+
+test('the hook runs before every question tool call', () => {
+  // Given core's hooks
+  const { hooks } = JSON.parse(readFileSync(join(HERE, '..', 'hooks', 'hooks.json'), 'utf8'))
+
+  // When those of a question are looked up
+  const own = hooks.PreToolUse.filter(({ matcher }) => new RegExp(matcher).test('AskUserQuestion'))
+
+  // Then this one is there, alone
+  assert.deepEqual(own.flatMap((each) => each.hooks.map(({ command }) => command)), ['node "${CLAUDE_PLUGIN_ROOT}/scripts/question-guard.mjs"'])
+})
