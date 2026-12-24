@@ -65,13 +65,13 @@ export function roundsOf(projectDir) {
   return judges
 }
 
-/** Records that [judge]'s brief [name] was rendered for [commit]. */
-export const saveRound = (projectDir, judge, name, commit) => log(projectDir, { judge, name, commit, tree: git(projectDir, 'rev-parse', `${commit}^{tree}`).trim() })
+/** Records that [judge]'s brief [name] was rendered for [commit], with the folder it may write its [inputs] in, if any. */
+export const saveRound = (projectDir, judge, name, commit, inputs) => log(projectDir, { judge, name, commit, tree: git(projectDir, 'rev-parse', `${commit}^{tree}`).trim(), ...(inputs && { inputs }) })
 
-/** Each time [judge] was launched in this sign-off, oldest first, `{ name, commit }`: one for each label, on the commit it first had, two on the same files included. */
+/** Each time [judge] was launched in this sign-off, oldest first, `{ name, commit, inputs }`: one for each label, on the commit it first had, two on the same files included. */
 export function launchesOf(projectDir, judge) {
   const mine = logged(projectDir).filter((line) => line.judge === judge)
-  return mine.filter(({ name }, i) => mine.findIndex((each) => each.name === name) === i).map(({ name, commit }) => ({ name, commit }))
+  return mine.filter(({ name }, i) => mine.findIndex((each) => each.name === name) === i).map(({ name, commit, inputs }) => ({ name, commit, inputs }))
 }
 
 /** Records that the result of [key] was carried to code it wasn't walked on, for the verdict auditor to judge. */

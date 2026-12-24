@@ -41,7 +41,8 @@
 
 import { spawnSync } from 'node:child_process'
 import { createHash } from 'node:crypto'
-import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
 import { dirname, join, relative, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { parseArgs } from 'node:util'
@@ -60,7 +61,7 @@ const PLUGIN_ROOT = join(dirname(SCRIPT), '..')
 const TEMPLATES = join(PLUGIN_ROOT, 'skills', 'feature-sign-off', 'briefs')
 const PRINCIPLES = join(PLUGIN_ROOT, 'reference', 'design-principles.md')
 const OPENING = '_opening'
-const FROM_BRANCH = ['repo', 'checkout', 'base', 'commit', 'diff', 'principles', 'playbooks', 'qualities', 'testNames', 'findings', 'scripts', 'decisions']
+const FROM_BRANCH = ['repo', 'checkout', 'base', 'commit', 'diff', 'principles', 'playbooks', 'qualities', 'testNames', 'findings', 'scripts', 'inputDir', 'decisions']
 
 const RESOLUTIONS = 'resolutions'
 const ROUNDS_MAX = 2
@@ -128,6 +129,7 @@ async function main(argv, projectDir) {
   if (wanted.includes('testNames')) filled.testNames = await testNames(projectDir, branch, commit)
   if (wanted.includes('qualities')) filled.qualities = qualities(projectDir, branch, commit)
   if (wanted.includes('findings')) filled.findings = existsSync(join(branch.top, LOGS)) ? join(branch.top, LOGS) : 'none'
+  if (wanted.includes('inputDir')) filled.inputDir = emptyDir(relaunched?.inputs)
   if (wanted.includes('decisions')) filled.decisions = [decisionsFile(projectDir)].find((file) => file && existsSync(file)) ?? 'none'
   mkdirSync(join(out, 'briefs'), { recursive: true })
   if (wanted.includes('diff')) {
@@ -141,11 +143,19 @@ async function main(argv, projectDir) {
   const brief = shown.replace(/\{(\w+)\}/g, (_, slot) => filled[slot]) + narrowed + (Object.hasOwn(ROUNDS, agent) || TOLD.includes(agent) ? settled(projectDir, branch, commit, earlier, values.issue) : '')
   const saved = join(out, 'briefs', `${name}.txt`)
   writeFileSync(saved, brief)
-  if (counted || testers || NOTED.includes(agent)) saveRound(projectDir, agent, name, commit)
+  if (counted || testers || NOTED.includes(agent)) saveRound(projectDir, agent, name, commit, filled.inputDir)
   process.stdout.write(brief)
   process.stderr.write(`saved: ${saved}\n`)
   if (relaunched && relaunched.commit !== branch.git('rev-parse', 'HEAD')) process.stderr.write(`a relaunch of ${name}, so it is briefed on ${commit.slice(0, 7)} as before. A later round takes a label it hasn't had.\n`)
   logEvent('brief', { agent, name, sha256: briefHash(brief) }, { by: 'brief', cwd: projectDir })
+}
+
+/** An empty folder of its own in the system's temp folder: [dir], what an earlier launch left in it gone, or a new one. */
+function emptyDir(dir) {
+  if (!dir) return mkdtempSync(join(tmpdir(), 'break-it-inputs-'))
+  rmSync(dir, { recursive: true, force: true })
+  mkdirSync(dir, { recursive: true, mode: 0o700 })
+  return dir
 }
 
 /**

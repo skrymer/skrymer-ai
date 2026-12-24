@@ -3,7 +3,7 @@ import { saveCarry, unauditedCarries } from './sign-off-state.mjs'
 import { createHash } from 'node:crypto'
 import assert from 'node:assert/strict'
 import { spawn } from 'node:child_process'
-import { existsSync, mkdirSync, readFileSync, realpathSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, readdirSync, readFileSync, realpathSync, writeFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { readEvents } from './events.mjs'
@@ -28,10 +28,13 @@ function project() {
 /** Records a passed build check on the code [dir] holds, its one stack in web. */
 const passCheck = (dir, passed = true) => saveCheck(dir, { passed, roots: ['web'], code: codeNow(dir, ['web']) })
 
+/** Where a tester's folder for its input files is made. */
+const TMP = tempDir('brief-tmp-')
+
 /** Renders a brief in [dir], whose build check passed on the code it holds. */
 function render(dir, args, env) {
   passCheck(dir)
-  return runScript(SCRIPT, dir, args, env)
+  return runScript(SCRIPT, dir, args, { TMPDIR: TMP, ...env })
 }
 
 const signOffDir = (dir, ...parts) => join(dir, '.git', 'skrymer-ai', 'sign-off', ...parts)
@@ -438,6 +441,9 @@ test('a mutant triager’s brief needs a label, so one stack’s brief never ove
   assert.deepEqual([status, stdout], [1, 'STOP: each mutant triager settles one survivors file, so its brief takes a --label naming it (its stack, as the survivors file is named: react-web for react-web.survivors.tsv).\n'])
 })
 
+/** The folder a tester's [brief] names for its input files. */
+const inputDirOf = (brief) => /^Your input files: (.+), an empty folder, and nowhere else$/m.exec(brief)?.[1]
+
 test('the break-it tester’s brief carries the change, the issue and how to drive the app, never the walk-through’s results', () => {
   // Given a committed change
   const dir = project()
@@ -462,6 +468,7 @@ test('the break-it tester’s brief carries the change, the issue and how to dri
   // Then stdout is the brief exactly, saved with the gate's diff in the git dir
   assert.equal(status, 0, stderr)
   const diff = signOffDir(dir, 'diff-break-it-tester.patch')
+  const inputDir = inputDirOf(stdout)
   assert.equal(
     stdout,
     `Repo: ${dir} (the main checkout; stay in it).
@@ -473,6 +480,7 @@ Verify: node /plugins/web-e2e/scripts/verify.mjs; run from the project root
 The app: http://127.0.0.1:4173/. Targets: desktop 1280x800
 Driving: /plugins/web-e2e/skills/verify/references/driving.md
 Heuristics: /plugins/web-e2e/skills/verify/references/heuristics.md; inputs: /plugins/web-e2e/skills/verify/references/probing.md
+Your input files: ${inputDir}, an empty folder, and nowhere else
 Claims: none, run standalone
 `
   )
@@ -660,7 +668,7 @@ test('rounds belong to the branch, and a rebase puts none of the default branch�
 /** The arguments that fill every slot of [agent]'s template with `none`. */
 const everySlot = (agent) => {
   const template = (name) => readFileSync(join(HERE, '../skills/feature-sign-off/briefs', `${name}.txt`), 'utf8')
-  const branch = ['opening', 'repo', 'checkout', 'base', 'commit', 'diff', 'principles', 'playbooks', 'qualities', 'testNames', 'findings', 'scripts', 'decisions']
+  const branch = ['opening', 'repo', 'checkout', 'base', 'commit', 'diff', 'principles', 'playbooks', 'qualities', 'testNames', 'findings', 'scripts', 'inputDir', 'decisions']
   const text = template(agent).replace('{opening}', template('_opening'))
   return [...new Set([...text.matchAll(/\{(\w+)\}/g)].map(([, slot]) => slot))].filter((slot) => !branch.includes(slot)).flatMap((slot) => ['--slot', `${slot}=none`])
 }
@@ -726,6 +734,26 @@ test('the first two break-it testers of a sign-off have the whole change, and ea
   assert.match(patch, /^-export const total = 2\n\+export const total = 3$/m)
   for (const brief of [one, two, three, four]) assert.doesNotMatch(brief, /D-1|it may|decision/)
   assert.deepEqual([again, patchAgain], [three, patch])
+})
+
+test('each break-it tester has an empty folder outside the repo for its input files, which a relaunch gets back emptied', () => {
+  // Given a running sign-off whose first tester left a file in its folder
+  const dir = project()
+  savePlan(dir, { gates: [], diagrams: false })
+  const folder = (...args) => inputDirOf(capped(dir, 'break-it-tester', ...args).stdout)
+  const first = folder()
+  writeFileSync(join(first, 'orders.csv'), 'id\n1\n')
+
+  // When a second is briefed, and the first again
+  const [second, again] = [folder('--label', '2'), folder()]
+
+  // Then each label has its own, empty and not in the repo
+  assert.notEqual(second, first)
+  assert.equal(again, first)
+  for (const each of [first, second]) {
+    assert.deepEqual(readdirSync(each), [])
+    assert.ok(!each.startsWith(dir), each)
+  }
 })
 
 test('the verdict auditor’s brief names the decisions file, or none before a decision is logged', () => {

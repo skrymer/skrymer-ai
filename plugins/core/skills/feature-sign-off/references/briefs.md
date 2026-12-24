@@ -28,7 +28,7 @@ what changed since the tester before it, and it derives new charters from that a
 
 The renderer fills from the branch: the repo, whether it is a worktree, the base, the commit, and
 the gate's diff, saved without lockfiles. For the conformance auditor it fills core's scripts folder, whose `transcript.mjs session` reads a session's steps on the issue. For the design reviewer it also fills the principles
-doc's path and the playbooks the commit's changed files follow, from the project's skill rules. For the acceptance ledger it fills how each stack root the change touches names a test, from its pack's `testName`, and leaves that line out when none names its form. For the verdict auditor it names the decisions file. Fill every other slot. A slot with nothing to say takes
+doc's path and the playbooks the commit's changed files follow, from the project's skill rules. For the acceptance ledger it fills how each stack root the change touches names a test, from its pack's `testName`, and leaves that line out when none names its form. For the break-it tester it makes an empty folder outside the repo, new for each label, for the files a charter feeds the app, and for the verdict auditor it names the decisions file. Fill every other slot. A slot with nothing to say takes
 "none", and one left out stops the render. `--slot` takes its value literally; `--slot-file`
 reads one from a file, for output too long to quote, such as the scope script's.
 
