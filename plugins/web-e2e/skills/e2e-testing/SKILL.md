@@ -63,6 +63,12 @@ the user's outcome alone.
   `boundingBox()` values with at least 1px of tolerance. Never assert an element's width or
   position against a design's pixel value: sub-pixel rounding flakes it, and the regression
   it targets moves other numbers.
+- **A layout criterion on a list is tested with enough rows to scroll:** the scrollbar takes
+  width from the content, and a layout that fits a short list can break on a long one. Override
+  the handler with more rows than fit the viewport, and assert first that the page or the list
+  scrolls (`scrollHeight` above `clientHeight`). The scaffold's Playwright config shows Chromium's
+  scrollbars, which a headless one otherwise hides. Never count on 15px: macOS can lay its
+  scrollbars over the page, where they take no width.
 - **A look no criterion names is reviewed, not tested.** Visual regression
   (`toHaveScreenshot`) is opt-in for a project that commits baselines, never added to cover a
   mutation survivor.
@@ -111,6 +117,7 @@ vendored reference's `core/test-data.md`, `core/fixtures-hooks.md` or
 
 - [ ] One journey per criterion; no state a component test already pins is repeated.
 - [ ] No `toHaveCSS`, `toHaveClass` or pixel value unless a criterion or the design doc gives
-      it meaning, and then the meaning is pinned, layout with tolerance.
+      it meaning, and then the meaning is pinned, layout with tolerance, a list's with enough
+      rows to scroll.
 - [ ] The app's API answers through MSW; real-stack data comes through the public API.
 - [ ] Given, When and Then markers each carry a one-line description (`core:tdd`).

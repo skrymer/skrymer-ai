@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest"
-import { Windows } from "./windows.ts"
+import { MIN_WIDTH, OPENING_SIZE, Windows, mainWindowSize } from "./windows.ts"
 
 /** A stand-in for a BrowserWindow, shown or not. */
 function win(name: string, visible = true) {
@@ -75,5 +75,38 @@ describe("the app's windows", () => {
 
     // Then there's none
     expect(windows.get("keys")).toBeNull()
+  })
+})
+
+describe("the main window's size", () => {
+  it("is 1280 × 800, and no narrower than 1024, on a screen with room", () => {
+    // Given a screen with room, and one with exactly as much as the window opens at
+    const screens = [{ width: 1920, height: 1053 }, OPENING_SIZE]
+
+    // When the window is sized for each
+    const sizes = screens.map(mainWindowSize)
+
+    // Then it opens at its whole size, with the layout's narrowest width as its minimum
+    const whole = { width: 1280, height: 800, minWidth: 1024 }
+    expect(sizes).toEqual([whole, whole])
+  })
+
+  it("is what the screen has where that is less, the minimum too, so it always fits", () => {
+    // Given a screen narrower than the window opens at, one lower, and one narrower than its minimum
+    const screens = [
+      { width: 1100, height: 1000 },
+      { width: 1366, height: 700 },
+      { width: MIN_WIDTH - 1, height: 600 },
+    ]
+
+    // When the window is sized for each
+    const sizes = screens.map(mainWindowSize)
+
+    // Then each side is the screen's where the screen has less, and the minimum is never wider than the screen
+    expect(sizes).toEqual([
+      { width: 1100, height: 800, minWidth: 1024 },
+      { width: 1280, height: 700, minWidth: 1024 },
+      { width: 1023, height: 600, minWidth: 1023 },
+    ])
   })
 })

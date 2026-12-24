@@ -23,9 +23,10 @@ const LAYOUT_CHECK = join(dirname(fileURLToPath(import.meta.url)), 'layout-check
  * channel. Without a browserName playwright-cli takes channel chrome, the machine's Google Chrome,
  * which ADR 0012's walk-through never meant; channel chromium runs the full build in the new headless
  * mode, headed or not, so one install serves both (https://playwright.dev/docs/browsers#chromium-new-headless-mode).
- * The web walk-through's readiness probe looks for this build.
+ * The web walk-through's readiness probe looks for this build. Playwright hides a headless Chromium's
+ * scrollbars, which would make a page that scrolls wider than the user has it, so that flag is left out.
  */
-export const BROWSER = { browserName: 'chromium', launchOptions: { channel: 'chromium' } }
+export const BROWSER = { browserName: 'chromium', launchOptions: { channel: 'chromium', ignoreDefaultArgs: ['--hide-scrollbars'] } }
 
 export const cliCommand = () => process.env.SKRYMER_AI_PLAYWRIGHT_CLI?.trim().split(/\s+/) ?? CLI
 

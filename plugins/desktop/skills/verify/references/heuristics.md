@@ -42,8 +42,8 @@ here, aimed at a risk rather than an AC.
 
 - Every dialog answered the other way: cancelled, an empty path, a path the app can't write, a
   file that isn't what its extension says (`verify.mjs app dialog`).
-- The window at its smallest target and smaller: resize it from the main process and read the
-  layout check.
+- The window at its smallest target and as small as it goes, which its minimum width decides:
+  resize it from the main process and read the layout check.
 - The Content Security Policy: `verify.mjs app csp` after every flow you drove. A blocked inline
   style or script is a finding, and the flow it broke fails.
 

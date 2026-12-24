@@ -23,7 +23,7 @@ shapes a real user's data comes in, and drive at least one of each, at its bound
 | A server rule the UI can't reach | both edges, one past each, and the field omitted, sent from the main window (`eval "fetch('/api/…', { method: 'POST', … }).then((r) => r.status)"`), on every endpoint that runs it. A value the client refuses never reaches the server's refusal: change the state behind the window through the API so the client accepts what the server refuses |
 | A new request-body field | read the saved record back through the API after the save: a form can look right and send nothing |
 | A file the app opens or saves | a name with spaces and an accented letter, a file that isn't what its extension says, an empty file, a folder the app can't write to, each answered through `verify.mjs app dialog` |
-| A window's size | the smallest target, and the main window resized smaller still with `verify.mjs app main`: what a person dragging its corner gets |
+| A window's size | the smallest target, and the main window resized as small as it goes with `verify.mjs app main`, which stops at its minimum width as a person dragging its corner does |
 | A threshold the code reads | a breakpoint, a timer, a debounce, a grace period: value−1 and value. A reveal delay (skeleton, dim) too: hold the endpoint for the slow side, read the element's opacity at insertion for the fast side |
 | A size or type change | the widest figure the data allows in each fixed box, and the same at `html` font-size 20px |
 | A migration | the upgraded data, not only a fresh folder: open the main branch's build with `verify.mjs app open --keep-data`, seed it and close it, then open the branch on that folder with `verify.mjs app open --data <the folder close printed>` |

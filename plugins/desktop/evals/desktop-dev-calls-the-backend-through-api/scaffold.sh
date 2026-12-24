@@ -14,6 +14,7 @@ import {
   Menu,
   net,
   protocol,
+  screen,
   session,
   type IpcMainEvent,
   type IpcMainInvokeEvent,
@@ -95,7 +96,7 @@ import {
   type Settings,
 } from "./settings.ts"
 import { bearer, tokensFor, type Tokens } from "./token.ts"
-import { Windows } from "./windows.ts"
+import { mainWindowSize, Windows } from "./windows.ts"
 
 // app:// is a standard, secure scheme, so the SPA gets an origin of its own, fetch, and relative
 // /api calls (https://www.electronjs.org/docs/latest/api/protocol#protocolregisterschemesasprivilegedcustomschemes).
@@ -248,8 +249,9 @@ function serveApp() {
 
 function window(options: { show: boolean; preload?: string; large: boolean }) {
   return new BrowserWindow({
-    width: options.large ? 1000 : 420,
-    height: options.large ? 720 : 240,
+    ...(options.large
+      ? mainWindowSize(screen.getPrimaryDisplay().workArea)
+      : { width: 420, height: 240 }),
     show: options.show,
     frame: options.large,
     webPreferences: webPreferences({
@@ -2849,6 +2851,21 @@ import { shownWindow } from "./lifecycle.ts"
 
 /** The app's windows by role: the three screens, and the API key window beside them. */
 export type Role = "splash" | "main" | "failed" | "keys"
+
+/** The size the main window opens at. */
+export const OPENING_SIZE = { width: 1280, height: 800 }
+/** The narrowest width the design document supports, which the main window can't be made narrower than. */
+export const MIN_WIDTH = 1024
+
+/** The main window's size and minimum width on a screen with [workArea] free: never more than it has. */
+export const mainWindowSize = (workArea: {
+  width: number
+  height: number
+}) => ({
+  width: Math.min(OPENING_SIZE.width, workArea.width),
+  height: Math.min(OPENING_SIZE.height, workArea.height),
+  minWidth: Math.min(MIN_WIDTH, workArea.width),
+})
 
 type Window = { isDestroyed(): boolean; isVisible(): boolean; destroy(): void }
 

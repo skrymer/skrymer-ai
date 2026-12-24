@@ -11,7 +11,8 @@ through `verify.mjs app`, which starts the real Electron app and attaches `playw
   and prints the command that drives it. Use that command as printed. Add `--headed` only when
   the user asks to watch.
 - One app, one session. A target is a size of the main window: `verify.mjs app target <name>`
-  resizes it, and a result at one target says nothing about another.
+  resizes it, and a result at one target says nothing about another. It stops on a target narrower
+  than the window's minimum width.
 - `verify.mjs app close` when you're done. It gives the app as long to quit as its launch says
   (`shutdownMs`), then stops whatever the app left, its backend included, and deletes the data
   unless you opened with `--keep-data`. A backend that won't stop keeps the data, and close says so.
