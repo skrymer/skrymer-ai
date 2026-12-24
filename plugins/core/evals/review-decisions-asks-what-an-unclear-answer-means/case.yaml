@@ -1,0 +1,4 @@
+schema_version: "1.1"
+name: review-decisions-asks-what-an-unclear-answer-means
+context:
+  scaffold_script: scaffold.sh

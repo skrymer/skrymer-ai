@@ -126,6 +126,9 @@ test('an issue signed off once reports no re-entry, its time before and in the s
       'sign-off: entered once, re-entered 0 times\n' +
       'active: before the sign-off 10m 0s, the sign-off 5m 0s, rework 0s, re-entered 0s; rework and re-entered 0% of before\n' +
       "sign-off 1: 5m 0s from start to its last line, with no end recorded; nothing ran for 0s, 0s of it waiting for the user's answer\n" +
+      'size of sign-off 1: unavailable: its plan is from a release that logged none\n' +
+      'speed: unavailable: no lines were logged for 12-empty-cart\n' +
+      'decisions: unavailable: its release logged none\n' +
       'findings: 2, sent back 1 (fixed 1), other 1\n'
   )
 })
@@ -147,11 +150,15 @@ test('an issue that went round the sign-off counts its re-entries, its rework ag
       'active: before the sign-off 20m 0s, the sign-off 4m 0s, rework 6m 0s, re-entered 3m 0s; rework and re-entered 45% of before\n' +
       "sign-off 1: 5m 0s from start to close; nothing ran for 1m 0s, 0s of it waiting for the user's answer\n" +
       "sign-off 2: 3m 0s from start to its last line, with no end recorded; nothing ran for 0s, 0s of it waiting for the user's answer\n" +
+      'size of sign-off 1: unavailable: its plan is from a release that logged none\n' +
+      'size of sign-off 2: unavailable: its plan is from a release that logged none\n' +
+      'speed: unavailable: no lines were logged for 42-cart-total\n' +
+      'decisions: unavailable: its release logged none\n' +
       'findings: 3, sent back 3 (fixed 3)\n'
   )
   assert.deepEqual(
     gates(stdout, '42.1'),
-    ['| 42.1 | code-reviewer | 0 | 0s | 2 | 2 | 2 | 2 |']
+    ['| 42.1 | code-reviewer | 0 | 0s | 2 | 2 | 2 | 2 | - |']
   )
 })
 
@@ -173,6 +180,8 @@ test('across issues the report totals the rework, tables findings by gate, class
       'sign-offs re-entered: 1, in 1 of 2 issues with a session ledger\n' +
       'active: before the sign-off 30m 0s, the sign-off 9m 0s, rework 6m 0s, re-entered 3m 0s; rework and re-entered 30% of before\n' +
       "3 sign-offs: 13m 0s together; nothing ran for 1m 0s, 0s of it waiting for the user's answer\n" +
+      'speed: unavailable: no issue has one\n' +
+      'decisions: unavailable: their releases logged none\n' +
       'findings: 5, sent back 4 (fixed 4), other 1\n'
   )
   assert.equal(
@@ -206,13 +215,16 @@ test('an issue with no session ledger still reports its findings, its time and r
     '--- issue 7\n' +
       'sign-off: unavailable: no session ledger\n' +
       `active: unavailable: no session ledger at ${join(dir, '.git', 'skrymer-ai', 'sessions', '7.tsv')}\n` +
+      'size of sign-off 1: unavailable: no plan was logged\n' +
+      'speed: unavailable: no lines were logged\n' +
+      'decisions: unavailable: its release logged none\n' +
       'findings: 3, sent back 0, justified 1, ruled 1, decided 1\n'
   )
   assert.equal(
     section(partial.stdout, 'in total'),
-    '--- in total\nsign-offs re-entered: unavailable: no issue has a session ledger\nactive: unavailable: no issue has a session ledger\nfindings: 3, sent back 0, justified 1, ruled 1, decided 1\n'
+    '--- in total\nsign-offs re-entered: unavailable: no issue has a session ledger\nactive: unavailable: no issue has a session ledger\nspeed: unavailable: no issue has one\ndecisions: unavailable: its release logged none\nfindings: 3, sent back 0, justified 1, ruled 1, decided 1\n'
   )
-  assert.deepEqual(gates(partial.stdout, '7.1'), ['| 7.1 | code-reviewer | unavailable | unavailable | 1 | 3 | 3 | 0 |'])
+  assert.deepEqual(gates(partial.stdout, '7.1'), ['| 7.1 | code-reviewer | unavailable | unavailable | 1 | 3 | 3 | 0 | unavailable |'])
   assert.equal(section(partial.stdout, 'recurring across issues'), '--- recurring across issues\nnone: no finding class was recorded in more than one issue\n')
   assert.deepEqual([none.status, none.stdout], [0, `--- rework across 0 issues\nnothing recorded: no session ledger or event log under ${join(empty, '.git', 'skrymer-ai')}. Core's hooks record an issue only on a branch that names it. Its last path segment starts with the issue's number after \`issue-\` or \`gh-\`, or before a word (\`issue-42\`, \`42-cart-total\`), and the default branch names none.\n`])
 })
@@ -269,6 +281,8 @@ test('a branch naming two issues counts its sign-off once in the totals and neve
       'sign-offs re-entered: 1, in 1 of 1 issue with a session ledger (328 and 329 share their sessions, counted once)\n' +
       'active: before the sign-off 20m 0s, the sign-off 4m 0s, rework 6m 0s, re-entered 3m 0s; rework and re-entered 45% of before\n' +
       "2 sign-offs: 8m 0s together; nothing ran for 1m 0s, 0s of it waiting for the user's answer\n" +
+      'speed: unavailable: no issue has one\n' +
+      'decisions: unavailable: their releases logged none\n' +
       'findings: 3, sent back 3 (fixed 3)\n'
   )
   assert.match(section(stdout, 'findings by gate, class and step'), /\| code-reviewer \| edge-case \| test \| 1 \| 1 \| 328\+329 \|\n/)
@@ -372,8 +386,8 @@ test('each gate has its runs, agent time, rounds, findings and fixes, by sign-of
   const { stdout } = runScript(SCRIPT, dir)
 
   // Then the reviewer's rest between hand-backs isn't its time, the nested agent adds time and no run, the one launched after the close is left out, and the totals take in issue 12's reviewer
-  assert.deepEqual(gates(stdout, '55.1'), ['| 55.1 | code-reviewer | 2 | 10m 0s | 2 | 2 | 2 | 1 |', '| 55.1 | adversary | 1 | 1m 0s | 1 | 0 | 0 | 0 |'])
-  assert.deepEqual(gates(stdout, 'all'), ['| all | code-reviewer | 2 | 10m 0s | 3 | 4 | 4 | 2 |', '| all | adversary | 1 | 1m 0s | 1 | 0 | 0 | 0 |'])
+  assert.deepEqual(gates(stdout, '55.1'), ['| 55.1 | code-reviewer | 2 | 10m 0s | 2 | 2 | 2 | 1 | 6.0 |', '| 55.1 | adversary | 1 | 1m 0s | 1 | 0 | 0 | 0 | 0.0 |'])
+  assert.deepEqual(gates(stdout, 'all'), ['| all | code-reviewer | 2 | 10m 0s | 3 | 4 | 4 | 2 | 6.0 (1 of 2 sign-offs) |', '| all | adversary | 1 | 1m 0s | 1 | 0 | 0 | 0 | 0.0 |'])
 })
 
 test('a finding with two remedies counts once, and so does a survivor or a weakened test a later run rowed again, but one fixed again is another', () => {
@@ -401,9 +415,9 @@ test('a finding with two remedies counts once, and so does a survivor or a weake
 
   // Then the gates keep their twelve rows and count seven findings and each fix made, the triager's rounds are one stack's sweeps, and every count of findings agrees
   assert.deepEqual(gates(stdout, '55.1'), [
-    '| 55.1 | mutant-triager | 0 | 0s | 2 | 7 | 5 | 3 |',
-    '| 55.1 | code-reviewer | 0 | 0s | 1 | 3 | 1 | 2 |',
-    '| 55.1 | test-weakening | 0 | 0s | 2 | 2 | 1 | 0 |',
+    '| 55.1 | mutant-triager | 0 | 0s | 2 | 7 | 5 | 3 | - |',
+    '| 55.1 | code-reviewer | 0 | 0s | 1 | 3 | 1 | 2 | - |',
+    '| 55.1 | test-weakening | 0 | 0s | 2 | 2 | 1 | 0 | - |',
   ])
   assert.equal(section(stdout, 'issue 55').split('\n').at(-2), 'findings: 7, sent back 4 (fixed 4), justified 1, other 2')
   assert.match(section(stdout, 'findings by gate, class and step'), /\| code-reviewer \| logic \| test \| 1 \| 1 \| 55 \|\n/)
@@ -420,7 +434,7 @@ test('findings a release never logged read as unavailable, in the issue, its gat
 
   // Then the first says why its findings are unavailable, the second has none, and the total says what it leaves out
   assert.equal(section(stdout, 'issue 55').split('\n').at(-2), 'findings: unavailable: no pack lint logged any here. It ran a release from before they were logged, or never reached a clean lint')
-  assert.deepEqual(gates(stdout, '55.1'), ['| 55.1 | adversary | 0 | 0s | 1 | unavailable | unavailable | unavailable |'])
+  assert.deepEqual(gates(stdout, '55.1'), ['| 55.1 | adversary | 0 | 0s | 1 | unavailable | unavailable | unavailable | unavailable |'])
   assert.equal(section(stdout, 'issue 12').split('\n').at(-2), 'findings: 0, sent back 0')
   assert.equal(section(stdout, 'in total').split('\n').at(-2), 'findings: 0, sent back 0; unavailable in 1 of 2 sign-offs')
   assert.doesNotMatch(stdout, /findings: none/)
@@ -489,7 +503,7 @@ test('a sign-off whose transcripts are all gone has no time and no runs, not non
   // Then no time is claimed, and its gate's runs and time read unavailable beside its findings
   assert.equal(status, 0, stdout)
   assert.doesNotMatch(stdout, /^sign-off 1: /m)
-  assert.match(stdout, /^\| 12\.1 \| code-reviewer \| unavailable \| unavailable \| 1 \| 2 \| 2 \| 1 \|$/m)
+  assert.match(stdout, /^\| 12\.1 \| code-reviewer \| unavailable \| unavailable \| 1 \| 2 \| 2 \| 1 \| unavailable \|$/m)
 })
 
 test('an agent whose meta file was cut short, and a transcript line that holds nothing, leave the report whole', () => {
@@ -533,4 +547,300 @@ test('a session ledger that names no session reads as unavailable, not as no tim
   assert.equal(status, 0)
   assert.match(stdout, /^sign-off: unavailable: no session ledger$/m)
   assert.doesNotMatch(stdout, /before the sign-off 0s/)
+})
+
+/** A sign-off plan at [time] with [fields], as a release that records a sign-off's end logs it. */
+const planned = (time, fields) => [time, 'sign-off-plan', { gates: [], ends: true, ...fields }]
+/** The line of [stdout]'s section [title] that starts with [start]. */
+const lineOf = (stdout, title, start) => section(stdout, title).split('\n').find((each) => each.startsWith(start))
+/** The decisions file of issue [n] in [dir], an entry for each of [entries], its fields. */
+const decided = (dir, n, entries) => writeFiles(dir, { [`.git/skrymer-ai/decisions/${n}.md`]: entries.map((fields, i) => `## D-${i + 1}: Which?\n\n- **Decided:** this\n${Object.entries(fields).map(([name, value]) => `- **${name}:** ${value}\n`).join('')}\n`).join('') })
+
+test('each sign-off has its size and lines, one that grew has both, and what was not logged is unavailable', () => {
+  // Given a small sign-off, one grown to full and planned again, a full one whose lines could not be counted, one of an older release, and a small one given up with an end before a full one
+  const dir = gitProject({ 'README.md': 'cart\n' })
+  const events = {
+    1: [planned('10:00:30', { size: 'small', lines: 1 })],
+    2: [planned('10:00:30', { size: 'small', lines: 80 }), planned('10:02:00', { size: 'full', lines: 240, grown: true }), planned('10:03:00', { size: 'full', lines: 250 })],
+    3: [planned('10:00:30', { size: 'full' })],
+    4: [['10:00:30', 'sign-off-plan', { gates: [] }]],
+    5: [planned('10:00:30', { size: 'small', lines: 80 }), ['10:01:00', 'sign-off-done', {}], planned('10:02:00', { size: 'full', lines: 300 })],
+  }
+  for (const [n, own] of Object.entries(events)) issue(dir, { ...ONCE, issue: n, branch: `${n}-cart`, events: own })
+
+  // When the report runs
+  const { status, stdout } = runScript(SCRIPT, dir)
+
+  // Then each reads as it was planned
+  assert.equal(status, 0, stdout)
+  assert.deepEqual(
+    Object.keys(events).map((n) => lineOf(stdout, `issue ${n}`, 'size of sign-off 1: ')),
+    [
+      'size of sign-off 1: small, 1 changed source line',
+      'size of sign-off 1: small, 80 changed source lines, grown to full, 240 changed source lines',
+      'size of sign-off 1: full, changed source lines unavailable',
+      'size of sign-off 1: unavailable: its plan is from a release that logged none',
+      'size of sign-off 1: full, 300 changed source lines',
+    ]
+  )
+})
+
+test('an issue’s speed is its sign-offs’ active time for the lines of every branch they ran on', () => {
+  // Given an issue signed off in five active minutes on one branch, and an issue of two branches whose two sign-offs took eight between them
+  const dir = gitProject({ 'README.md': 'cart\n' })
+  issue(dir, { ...ONCE, events: [planned('10:00:30', { size: 'full', lines: 500 })] })
+  issue(dir, { ...ROUNDS, events: [planned('10:00:30', { size: 'full', lines: 90 }), planned('10:01:00', { size: 'full', lines: 100 }), planned('10:12:30', { size: 'small', lines: 25 })] })
+  const log = join(dir, '.git/skrymer-ai/events/42.jsonl')
+  const [first, second, last] = readFileSync(log, 'utf8').trim().split('\n')
+  writeFileSync(log, `${[first, second, last.replace('42-cart-total', '42-overturn')].join('\n')}\n`)
+
+  // When the report runs
+  const { stdout } = runScript(SCRIPT, dir)
+
+  // Then each branch counts its last plan's lines, and the total adds both issues up
+  assert.equal(lineOf(stdout, 'issue 12', 'speed: '), 'speed: 10m 0s active per 1,000 changed source lines, over 500')
+  assert.equal(lineOf(stdout, 'issue 42', 'speed: '), 'speed: 56m 0s active per 1,000 changed source lines, over 125')
+  assert.equal(lineOf(stdout, 'in total', 'speed: '), 'speed: 19m 12s active per 1,000 changed source lines, over 625, in 2 of 2 issues')
+})
+
+test('an issue whose speed would mislead has none, and says why', () => {
+  // Given issues with only a small sign-off, with no source line changed, with a plan that logged no lines, and with no session ledger
+  const dir = gitProject({ 'README.md': 'cart\n' })
+  const cases = { 1: { size: 'small', lines: 5 }, 2: { size: 'full', lines: 0 }, 3: { size: 'full' }, 4: { size: 'full', lines: 200 } }
+  for (const [n, fields] of Object.entries(cases)) issue(dir, { ...ONCE, issue: n, branch: `${n}-cart`, events: [planned('10:00:30', fields)] })
+  rmSync(join(dir, '.git/skrymer-ai/sessions/4.tsv'))
+
+  // When the report runs
+  const { stdout } = runScript(SCRIPT, dir)
+
+  // Then none has a rate, nor has the total
+  assert.deepEqual(
+    [1, 2, 3, 4].map((n) => lineOf(stdout, `issue ${n}`, 'speed: ')),
+    [
+      'speed: none: only small sign-offs, whose cost is mostly fixed',
+      'speed: none: no source line changed',
+      'speed: unavailable: no lines were logged for 3-cart',
+      'speed: unavailable: a sign-off has no time, as its session ledger or its transcripts are gone',
+    ]
+  )
+  assert.equal(lineOf(stdout, 'in total', 'speed: '), 'speed: unavailable: no issue has one')
+})
+
+test('a speed with a transcript gone is the least it can be, and a branch naming two issues counts once in the total', () => {
+  // Given a sign-off on a branch of two issues, a second session of which has lost its transcript
+  const dir = gitProject({ 'README.md': 'cart\n' })
+  issue(dir, { ...ONCE, issue: '328', branch: '328-329-cart', events: [planned('10:00:30', { size: 'full', lines: 500 })] })
+  appendFileSync(join(dir, '.git/skrymer-ai/sessions/328.tsv'), `2026-12-15T11:00:00.000Z\tstart\tresume\t5e551011-0000-4000-8000-000000000099\t328-329-cart\t${join(tempDir('rework-gone-'), 'gone.jsonl')}\n`)
+  for (const file of ['sessions/328.tsv', 'events/328.jsonl']) writeFileSync(join(dir, '.git/skrymer-ai', file.replace('328', '329')), readFileSync(join(dir, '.git/skrymer-ai', file), 'utf8'))
+  decided(dir, 328, [{ 'Your answer': '"fine"', Outcome: 'kept' }])
+
+  // When the report runs
+  const { stdout } = runScript(SCRIPT, dir)
+
+  // Then both issues and the total read the same time, lines and decision
+  for (const n of [328, 329]) {
+    assert.equal(lineOf(stdout, `issue ${n}`, 'speed: '), 'speed: at least 10m 0s active per 1,000 changed source lines, over 500')
+    assert.equal(lineOf(stdout, `issue ${n}`, 'decisions: '), 'decisions: 1 logged, 1 answered, 0 overturned')
+  }
+  assert.equal(lineOf(stdout, 'in total', 'speed: '), 'speed: at least 10m 0s active per 1,000 changed source lines, over 500, in 2 of 2 issues')
+  assert.equal(lineOf(stdout, 'in total', 'decisions: '), 'decisions: 1 logged, 1 answered, 0 overturned')
+})
+
+test('decisions count as logged, answered and overturned, and none logged is told from a release that logged none', () => {
+  // Given an issue with a decision waiting, one kept, one overturned with no commit yet, and two answered before outcomes were kept, one naming the commit that overturned it; one that logged none; and one of an older release
+  const dir = gitProject({ 'README.md': 'cart\n' })
+  const answer = { 'Your answer': '"so be it"' }
+  issue(dir, { ...ONCE, issue: '1', branch: '1-cart', events: [planned('10:00:30', { size: 'full', lines: 200 })] })
+  issue(dir, { ...ONCE, issue: '2', branch: '2-cart', events: [planned('10:00:30', { size: 'full', lines: 200 })] })
+  issue(dir, { ...ONCE, issue: '3', branch: '3-cart' })
+  decided(dir, 1, [{}, { ...answer, Outcome: 'kept' }, { ...answer, Outcome: 'overturned' }, { ...answer, 'Overturned by': '1a2b3c4' }, answer])
+
+  // When the report runs
+  const { stdout } = runScript(SCRIPT, dir)
+
+  // Then each says what is known
+  assert.equal(lineOf(stdout, 'issue 1', 'decisions: '), 'decisions: 5 logged, 4 answered, 2 overturned; 1 answered with its outcome unavailable')
+  assert.equal(lineOf(stdout, 'issue 2', 'decisions: '), 'decisions: none logged')
+  assert.equal(lineOf(stdout, 'issue 3', 'decisions: '), 'decisions: unavailable: its release logged none')
+  assert.equal(lineOf(stdout, 'in total', 'decisions: '), 'decisions: 5 logged, 4 answered, 2 overturned; 1 answered with its outcome unavailable; unavailable in 1 of 3 issues')
+})
+
+test('each gate has its fixes per hour of agent time, from sign-offs that have both', () => {
+  // Given a sign-off whose reviewer ran half an hour for two fixes, one whose reviewer's half hour logged no findings, and one with a transcript gone
+  const dir = gitProject({ 'README.md': 'cart\n' })
+  const agents = [{ id: 'r1', type: 'core:code-reviewer', entries: [['10:10:00', 'said', 'Judge it.'], ['10:40:00', 'wrote', 'Judged.']] }]
+  const findings = ['12:10:00', 'findings', { rows: [row('CR-1', 'code-reviewer', 'logic', 'test', 'fixed'), row('CR-2', 'code-reviewer', 'logic', 'test', 'fixed'), row('TW-1', 'test-weakening', 'test-weakened', 'own-review', 'restored')] }]
+  const ran = (n, events) => issue(dir, { ...signedOff({ entries: [], agents, events }), issue: n, branch: `${n}-cart`, day: String(n - 40) })
+  ran('55', [findings])
+  ran('56', [])
+  ran('57', [findings])
+  appendFileSync(join(dir, '.git/skrymer-ai/sessions/57.tsv'), `2026-12-17T11:00:00.000Z\tstart\tresume\t5e551011-0000-4000-8000-000000000099\t57-cart\t${join(tempDir('rework-gone-'), 'gone.jsonl')}\n`)
+
+  // When the report runs
+  const { stdout } = runScript(SCRIPT, dir)
+
+  // Then a script's row has no rate, a rate missing a figure is unavailable, and the total is the first sign-off's
+  const rates = (signOff) => gates(stdout, signOff).map((each) => each.split(' | ').filter((_, i) => i === 1 || i === 8).join(' ').replace(' |', ''))
+  assert.deepEqual(rates('55.1'), ['code-reviewer 4.0', 'test-weakening -'])
+  assert.deepEqual(rates('56.1'), ['code-reviewer unavailable'])
+  assert.deepEqual(rates('57.1'), ['code-reviewer unavailable', 'test-weakening unavailable'])
+  assert.deepEqual(rates('all'), ['code-reviewer 4.0 (1 of 3 sign-offs)', 'test-weakening -'])
+})
+
+test('with no start in a transcript, plans on one branch are one sign-off until its end, and another branch’s are another', () => {
+  // Given plans on two branches of one issue, the first given up and then planned twice, and no transcript that shows a start
+  const dir = gitProject({ 'README.md': 'cart\n' })
+  const entries = [['10:00:00', 'said', 'Carry on.'], ['10:30:00', 'wrote', 'Reviewed.']]
+  const events = [planned('10:01:00', { size: 'small', lines: 5 }), ['10:02:00', 'sign-off-done', {}], planned('10:03:00', { size: 'small', lines: 80 }), planned('10:04:00', { size: 'full', lines: 300 }), planned('10:05:00', { size: 'full', lines: 200, grown: true }), ['10:06:00', 'sign-off-done', {}]]
+  issue(dir, { ...ONCE, entries, events })
+  const log = join(dir, '.git/skrymer-ai/events/12.jsonl')
+  writeFileSync(log, readFileSync(log, 'utf8').split('\n').map((each, i) => (i === 3 ? each.replace('12-empty-cart', '12-overturn') : each)).join('\n'))
+
+  // When the report runs
+  const { stdout } = runScript(SCRIPT, dir)
+
+  // Then there are three, and the one on the other branch isn't what the second grew to
+  assert.deepEqual(section(stdout, 'issue 12').split('\n').filter((each) => each.startsWith('size of')), [
+    'size of sign-off 1: small, 5 changed source lines',
+    'size of sign-off 2: small, 80 changed source lines, grown to full, 200 changed source lines',
+    'size of sign-off 3: full, 300 changed source lines',
+  ])
+})
+
+/** Writes issue [n]'s event log in [dir] as [events], each `[time, type, fields]`, a field given in `fields` over its own. */
+const logged = (dir, n, events) => writeFiles(dir, { [`.git/skrymer-ai/events/${n}.jsonl`]: events.map(([time, type, fields]) => `${JSON.stringify({ at: `2026-12-15T${time}.000Z`, issue: n, by: 'test', type, ...fields })}\n`).join('') })
+
+test('a sign-off left open on one branch runs to its last line, though another branch planned one meanwhile', () => {
+  // Given no transcript that shows a start, a branch planned at 10:00 and never ended, and another planned at 10:02 and ended at 10:10
+  const dir = gitProject({ 'README.md': 'cart\n' })
+  issue(dir, { ...ONCE, entries: [['10:00:00', 'said', 'Carry on.'], ['11:00:00', 'wrote', 'Reviewed.']], events: [] })
+  logged(dir, 12, [planned('10:00:00', { branch: '12-b', size: 'full', lines: 400 }), planned('10:02:00', { branch: '12-c', size: 'full', lines: 100 }), ['10:10:00', 'sign-off-done', { branch: '12-c' }]])
+
+  // When the report runs
+  const { stdout } = runScript(SCRIPT, dir)
+
+  // Then the first takes the whole hour and says it has no end, and both count in the speed
+  assert.match(stdout, /^sign-off 1: 1h 0m from its plan to its last line, with no end recorded;/m)
+  assert.match(stdout, /^sign-off 2: 8m 0s from its plan to close;/m)
+  assert.equal(lineOf(stdout, 'issue 12', 'speed: '), 'speed: 2h 16m active per 1,000 changed source lines, over 500')
+})
+
+test('the total speed keeps the time of an issue that shares one branch and has another of its own', () => {
+  // Given issue 30, signed off for an hour on a branch of its own and one it shares with issue 31, whose own record holds only the shared one's half hour
+  const dir = gitProject({ 'README.md': 'cart\n' })
+  const entries = (end) => [['10:00:00', 'said', SIGN_OFF], [end, 'wrote', 'Signed off.']]
+  issue(dir, { ...ONCE, issue: '30', branch: '30-31-x', entries: entries('11:00:00'), events: [] })
+  issue(dir, { ...ONCE, issue: '31', branch: '30-31-x', entries: entries('10:30:00'), events: [] })
+  const shared = planned('10:00:30', { branch: '30-31-x', size: 'full', lines: 300 })
+  logged(dir, 30, [shared, planned('10:40:00', { branch: '30-y', size: 'full', lines: 200 })])
+  logged(dir, 31, [shared])
+
+  // When the report runs
+  const { stdout } = runScript(SCRIPT, dir)
+
+  // Then the total is the hour over both branches
+  assert.equal(lineOf(stdout, 'issue 30', 'speed: '), 'speed: 2h 0m active per 1,000 changed source lines, over 500')
+  assert.equal(lineOf(stdout, 'issue 31', 'speed: '), 'speed: 1h 40m active per 1,000 changed source lines, over 300')
+  assert.equal(lineOf(stdout, 'in total', 'speed: '), 'speed: 2h 0m active per 1,000 changed source lines, over 500, in 2 of 2 issues')
+})
+
+test('a small sign-off that grew gives its issue a speed, and a plan or an end of another branch is no part of it', () => {
+  // Given a sign-off that grew, with another branch's end and small plan between its two plans
+  const dir = gitProject({ 'README.md': 'cart\n' })
+  issue(dir, { ...ONCE, events: [] })
+  logged(dir, 12, [planned('10:00:30', { branch: '12-cart', size: 'small', lines: 80 }), ['10:01:00', 'sign-off-done', { branch: '12-other' }], planned('10:01:30', { branch: '12-other', size: 'small', lines: 20 }), planned('10:02:00', { branch: '12-cart', size: 'full', lines: 230, grown: true })])
+
+  // When the report runs
+  const { stdout } = runScript(SCRIPT, dir)
+
+  // Then it reads as grown, and its speed is over both branches
+  assert.equal(lineOf(stdout, 'issue 12', 'size of'), 'size of sign-off 1: small, 80 changed source lines, grown to full, 230 changed source lines')
+  assert.equal(lineOf(stdout, 'issue 12', 'speed: '), 'speed: 20m 0s active per 1,000 changed source lines, over 250')
+})
+
+test('lines that are no count read as unavailable, and a branch that is no name fails nothing', () => {
+  // Given plans whose lines are text and null, and a log line whose branch is a number
+  const dir = gitProject({ 'README.md': 'cart\n' })
+  for (const [n, lines] of [['12', '250'], ['13', null]]) {
+    issue(dir, { ...ONCE, issue: n, branch: `${n}-cart`, events: [] })
+    logged(dir, n, [['09:00:00', 'check', { branch: 7 }], planned('10:00:30', { branch: `${n}-cart`, size: 'full', lines })])
+  }
+
+  // When the report runs
+  const { status, stdout } = runScript(SCRIPT, dir)
+
+  // Then neither has lines or a speed
+  assert.equal(status, 0, stdout)
+  for (const n of [12, 13]) {
+    assert.equal(lineOf(stdout, `issue ${n}`, 'size of'), 'size of sign-off 1: full, changed source lines unavailable')
+    assert.equal(lineOf(stdout, `issue ${n}`, 'speed: '), `speed: unavailable: no lines were logged for ${n}-cart`)
+  }
+})
+
+test('decisions show for an issue with no sign-off, and a gate whose session lost one of its transcripts has no rate', () => {
+  // Given an issue that holds only decisions and a brief, and one whose session's first transcript is gone
+  const dir = gitProject({ 'README.md': 'cart\n' })
+  logged(dir, 60, [['10:00:00', 'brief', { branch: '60-cart', agent: 'adversary', name: 'adversary' }]])
+  decided(dir, 60, [{}])
+  const agents = [{ id: 'r1', type: 'core:code-reviewer', entries: [['10:10:00', 'said', 'Judge it.'], ['10:40:00', 'wrote', 'Judged.']] }]
+  issue(dir, signedOff({ entries: [], agents, events: [['12:10:00', 'findings', { rows: [row('CR-1', 'code-reviewer', 'logic', 'test', 'fixed')] }]] }))
+  const ledger = join(dir, '.git/skrymer-ai/sessions/55.tsv')
+  const [start] = readFileSync(ledger, 'utf8').split('\n')
+  appendFileSync(ledger, `${[...start.split('\t').slice(0, -1), join(tempDir('rework-gone-'), 'gone.jsonl')].join('\t')}\n`)
+
+  // When the report runs
+  const { stdout } = runScript(SCRIPT, dir)
+
+  // Then the decision is counted, and the gate's rate is unavailable
+  assert.equal(lineOf(stdout, 'issue 60', 'decisions: '), 'decisions: 1 logged, 0 answered, 0 overturned')
+  assert.match(gates(stdout, '55.1')[0], /\| 1 \| 1 \| 1 \| unavailable \|$/)
+})
+
+test('a decision of the second issue’s own branch is no decision of the first', () => {
+  // Given a branch of issues 328 and 329, and a decision logged on a branch of 329 alone
+  const dir = gitProject({ 'README.md': 'cart\n' })
+  for (const n of [328, 329]) logged(dir, n, [planned('10:00:00', { branch: '328-329-cart', size: 'full', lines: 200 })])
+  decided(dir, 329, [{}])
+
+  // When the report runs
+  const { stdout } = runScript(SCRIPT, dir)
+
+  // Then only 329 shows it
+  assert.equal(lineOf(stdout, 'issue 328', 'decisions: '), 'decisions: none logged')
+  assert.equal(lineOf(stdout, 'issue 329', 'decisions: '), 'decisions: 1 logged, 0 answered, 0 overturned')
+})
+
+test('the total speed counts a shared sign-off once though the issue signed off a branch of its own first', () => {
+  // Given issue 30, signed off for ten minutes on its own branch and then half an hour on one it shares with issue 31
+  const dir = gitProject({ 'README.md': 'cart\n' })
+  const run = (from, to, id) => [[from, 'said', SIGN_OFF], [to, 'done', id], [to, 'returned', id]]
+  const second = run('10:00:00', '10:30:00', 'd2')
+  issue(dir, { ...ONCE, issue: '30', branch: '30-31-x', entries: [...run('08:00:00', '08:10:00', 'd1'), ...second], events: [] })
+  issue(dir, { ...ONCE, issue: '31', branch: '30-31-x', entries: second, events: [] })
+  const shared = planned('10:00:30', { branch: '30-31-x', size: 'full', lines: 300 })
+  logged(dir, 30, [planned('08:00:30', { branch: '30-y', size: 'full', lines: 200 }), shared])
+  logged(dir, 31, [shared])
+
+  // When the report runs
+  const { stdout } = runScript(SCRIPT, dir)
+
+  // Then the total is issue 30's forty minutes, which hold issue 31's
+  assert.equal(lineOf(stdout, 'issue 30', 'speed: '), 'speed: 1h 20m active per 1,000 changed source lines, over 500')
+  assert.equal(lineOf(stdout, 'issue 31', 'speed: '), 'speed: 1h 40m active per 1,000 changed source lines, over 300')
+  assert.equal(lineOf(stdout, 'in total', 'speed: '), 'speed: 1h 20m active per 1,000 changed source lines, over 500, in 2 of 2 issues')
+})
+
+test('an older release’s plan runs to the next one on its own branch', () => {
+  // Given plans with no recorded end on two branches of one issue, and no transcript that shows a start
+  const dir = gitProject({ 'README.md': 'cart\n' })
+  issue(dir, { ...ONCE, entries: [['10:00:00', 'said', 'Carry on.'], ['11:00:00', 'wrote', 'Reviewed.']], events: [] })
+  const old = (time, branch) => [time, 'sign-off-plan', { branch, gates: ['code-review'] }]
+  logged(dir, 12, [old('10:00:00', '12-b'), old('10:10:00', '12-c'), old('10:40:00', '12-b')])
+
+  // When the report runs
+  const { stdout } = runScript(SCRIPT, dir)
+
+  // Then the first runs past the other branch's plan
+  assert.match(stdout, /^sign-off 1: 40m 0s from its plan to its next plan;/m)
+  assert.match(stdout, /^sign-off 2: 50m 0s from its plan to its last line, with no end recorded;/m)
 })

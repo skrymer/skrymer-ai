@@ -24,9 +24,10 @@ Your brief gives you:
 - the instance summary;
 - the rework report: across every issue the project recorded, each one's sign-off entries and
   re-entries, its time in rework and in re-entered sign-offs against the time before, how long each
-  sign-off took, how much of that nothing ran and how much of it waited for the user's answer, and its
-  findings by outcome; then each gate's runs, agent time, rounds, rows, findings and fixes by sign-off
-  and in total; then every finding by gate, class and the earliest step that could have caught it,
+  sign-off took, how much of that nothing ran and how much of it waited for the user's answer, its size
+  and changed source lines, the issue's active time per 1,000 of them, how many of its decisions the
+  user overturned, and its findings by outcome; then each gate's runs, agent time, rounds, rows,
+  findings, fixes and fixes an hour by sign-off and in total; then every finding by gate, class and the earliest step that could have caught it,
   and each class recurring across issues. The class and step are the author's labels from the
   sign-off's fixed lists. A count it gives as unavailable was never recorded: it is not zero;
 - the conformance auditor's report: each conformance deviation of the instance, tagged

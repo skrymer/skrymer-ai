@@ -30,6 +30,7 @@ cat > .git/skrymer-ai/decisions/12.md <<'MD'
 - **Commit:** none
 - **Undo:** nothing to undo
 - **Your answer:** "leave it"
+- **Outcome:** kept
 - **Standing answer:** declined: "leave a slowdown of a few ms where no limit is written"
 MD
 cat > .git/skrymer-ai/decisions/12.published.json <<'JSON'
@@ -47,6 +48,7 @@ cat > .git/skrymer-ai/decisions/13.md <<'MD'
 - **Commit:** none
 - **Undo:** nothing to undo
 - **Your answer:** "leave it"
+- **Outcome:** kept
 - **Standing answer:** declined: "leave a slowdown of a few ms where no limit is written"
 MD
 cat > .git/skrymer-ai/decisions/13.published.json <<'JSON'
