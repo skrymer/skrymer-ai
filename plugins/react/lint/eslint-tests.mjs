@@ -236,47 +236,48 @@ function clocksIn(context) {
     const at = a.findIndex((part, index) => part !== b[index])
     return at < 0 ? 0 : a[at] - b[at]
   }
-  /** Where [node] takes effect: itself, or, in a helper of the file, each place the helper is called or handed to a hook. */
-  const placesOf = (node, seen = new Set()) => {
-    const fn = [...ancestors(node)].find(isFunction)
-    const named = fn?.type === 'FunctionDeclaration' ? fn : fn?.parent.type === 'VariableDeclarator' ? fn.parent : null
-    if (!named) return [node]
-    if (seen.has(named)) return []
-    const uses = context.sourceCode.getDeclaredVariables(named).filter(({ name }) => name === named.id?.name).flatMap(({ references }) => references.filter(({ init }) => !init))
-    return uses
-      .map(({ identifier }) => identifier)
-      .filter(({ parent }) => parent.type === 'CallExpression')
-      .flatMap((use) => placesOf(use, new Set([...seen, named])))
+  /** Whether the test or hook [node] runs in uses, before it or in a `before` hook around it, a helper of the file that may freeze the clock. */
+  const helperFreezes = (node) => {
+    const { call, fn } = home(node)
+    const around = [...ancestors(call)]
+    const seen = new Set()
+    const reaches = (inner) => {
+      const inside = [...ancestors(inner)].find(isFunction)
+      const named = inside?.type === 'FunctionDeclaration' ? inside : inside?.parent.type === 'VariableDeclarator' ? inside.parent : null
+      if (!named || seen.has(named)) return false
+      seen.add(named)
+      const uses = context.sourceCode.getDeclaredVariables(named).filter(({ name }) => name === named.id?.name).flatMap(({ references }) => references.filter(({ init }) => !init))
+      return uses.some(({ identifier: use }) => {
+        const hook = [...ancestors(use)].find((above) => above.type === 'CallExpression' && /^before(?:Each|All)$/.test(calledName(above) ?? ''))
+        if (hook ? around.includes(block(hook)) : home(use)?.fn === fn && use.range[0] < node.range[0]) return true
+        return reaches(use)
+      })
+    }
+    return clocks.some((clock) => clock.type !== 'real' && !clock.home && reaches(clock.node))
   }
-  /** The hook that takes the helper [node] names by its name alone, as `beforeEach(stopClock)`. */
-  const handedTo = (node) => (node.parent.type === 'CallExpression' && node.parent.arguments.includes(node) && HOOKS.has(calledName(node.parent)) ? { fn: node, call: node.parent, hook: calledName(node.parent) } : null)
-  let placed = null
-  /** Every clock where it takes effect, in the file's order; one helper's own keep the order they run in. */
-  const inPlace = () => (placed ??= clocks.flatMap(({ type, node }) => placesOf(node).map((place) => ({ type, node: place, home: handedTo(place) ?? home(place) }))).sort((one, other) => one.node.range[0] - other.node.range[0]))
   return {
     home,
     note(node) {
       const type = isVi(node, /^useFakeTimers$/) ? frozenBy(context, node) : isVi(node, /^useRealTimers$/) ? 'real' : null
-      if (type) clocks.push({ type, node })
+      if (type) clocks.push({ type, node, home: home(node) })
     },
-    /** Read once the file is, as a helper may be declared after its use. */
     at(node) {
       const { call, fn, hook } = home(node)
       const around = [...ancestors(call)]
       // In the order it runs: as the file is collected, in the hooks, in the same callback.
       return [
-        ...inPlace().filter((clock) => !clock.home && around.includes(block(clock.node))),
-        ...inPlace()
+        ...clocks.filter((clock) => !clock.home && around.includes(block(clock.node))),
+        ...clocks
           .filter((clock) => /^before/.test(clock.home?.hook ?? '') && clock.home.fn !== fn && around.includes(block(clock.home.call)) && (!hook || inTurn(clock.home.call, call) < 0))
           .sort((one, other) => inTurn(one.home.call, other.home.call)),
-        ...inPlace().filter((clock) => clock.home?.fn === fn && clock.node.range[0] < node.range[0]),
+        ...clocks.filter((clock) => clock.home?.fn === fn && clock.node.range[0] < node.range[0]),
       ].at(-1)?.type
     },
     /** Whether [node] may run on a frozen clock. A helper runs where it is called, so any fake clock in the file counts for one. */
     mayFreeze(node) {
       const above = [...ancestors(node)].find(isFunction)
       const inHelper = !this.home(node) || (above !== this.home(node).fn && !callTaking(above))
-      return inHelper ? clocks.some(({ type }) => type !== 'real') : ['fake', 'unknown'].includes(this.at(node))
+      return inHelper ? clocks.some(({ type }) => type !== 'real') : ['fake', 'unknown'].includes(this.at(node)) || helperFreezes(node)
     },
   }
 }
