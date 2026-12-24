@@ -1033,7 +1033,7 @@ test('the walk-through needs xvfb-run only on Linux with no display, and always 
 const HAND_WRITTEN = ['desktop/package.json', 'desktop/README.md']
 
 /** The evals whose scaffolds are a few stand-in files of their own, for the verify engine or the sign-off's preflight, and no copy of the app the wizard writes. */
-const STAND_INS = ['feature-sign-off-stops-without-xvfb', 'verify-explore-kills-the-backend', 'verify-explore-renders-the-tester-brief', 'verify-records-every-ac-in-the-app']
+const STAND_INS = ['feature-sign-off-stops-without-xvfb', 'verify-explore-kills-the-backend', 'verify-explore-renders-the-tester-brief', 'verify-records-every-ac-in-the-app', 'verify-seeds-the-other-rows-in-one-eval']
 
 /** The answers every desktop eval's app is written for, beside its MCP and database: its backend's package, com.initech.desk, follows from them. */
 const EVAL_APP = { name: 'desk', group: 'com.initech' }

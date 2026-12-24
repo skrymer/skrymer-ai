@@ -43,8 +43,8 @@ passed. `verify.mjs` is the skill's one entrypoint, as in [SKILL.md](../SKILL.md
    origin, add `--base <ref>`, the base the user names. Send its output as the tester's prompt
    **exactly as printed**: never retyped, trimmed or added to. The sign-off checks the tester's
    transcript (`transcript.mjs check <transcript> break-it-tester`), which compares the brief it
-   was sent with the one rendered, byte for byte. A re-run takes `--label 2`, `3` and on, and
-   its check the same label.
+   was sent with the one rendered, byte for byte. A run after a fix takes `--label 2`, `3` and on, and
+   its check the same label. A tester the check rejects is rendered again under the label it had.
 
    On a run after a fix, `claims` also names each stale charter the fix can reach, as "Drive again:
    <EX key>: <the charter>", never with its earlier result. A sign-off's third tester and each after it
