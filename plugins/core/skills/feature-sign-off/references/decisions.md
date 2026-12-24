@@ -50,4 +50,17 @@ Before the close, publish them as one issue, and link it from the PR:
 
 ## When the user has looked
 
-`/core:review-decisions` takes their answers, once the sign-off is over: words they give while it runs are a ruling, written on the issue. Run it, for answers already given, before a new sign-off of the feature changes anything.
+`/core:review-decisions` takes their answers, once the sign-off is over: words they give while it runs are a ruling, written on the issue. Where they settle a decision already published, end the cell with it, `RULED: "<their words>" — <what was done> — D-3`, and put the same words on its entry, then publish it again:
+
+```
+node <scripts>/decisions.mjs write --pack <pack> --issue <file> <<'END'
+## D-3
+- **Your answer:** "<their words>"
+- **Outcome:** overturned
+END
+node <scripts>/decisions.mjs publish --pack <pack> --issue <file> --title "<the feature>"
+```
+
+`Outcome` is `kept` where they ask for no change to it.
+
+Run the review, for answers already given, before a new sign-off of the feature changes anything.

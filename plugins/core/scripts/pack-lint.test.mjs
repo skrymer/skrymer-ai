@@ -849,14 +849,13 @@ test('the user’s ruling on a decision may name it', () => {
   for (const words of comments) assert.deepEqual(lintCell(`RULED: "${words}" — lifted`, { issue: `- [ ] A cart\n\n${words}\n` }), [], words)
 })
 
-test('a ruling is found in other typography, and is no decision of the sign-off’s', () => {
-  // Given the user's words in a wrapped quote with curly marks and bold, and a cell that has them and a decision
+test('a ruling is found in other typography', () => {
+  // Given the user's words in a wrapped quote with curly marks and bold
   const issue = '> Don’t **round** the\n> total.\n'
 
-  // When each is linted
-  // Then the words are found, and the double claim is refused
+  // When a cell that has them is linted
+  // Then they are found
   assert.deepEqual(lintCell('RULED: "Don\'t round the total." — left', { issue }), [])
-  assert.match(lintCell('RULED: "Don’t round the total." — left — D-1', { issue, decisions: decision('D-1') })[0], /^- CR-1: a ruling is the user's, and D-1 is a decision of the sign-off's/)
 })
 
 test('a decision published before needs no row in a later round’s pack', () => {
@@ -1215,4 +1214,31 @@ test('a small change needs a resolutions pass only once a finding was fixed, dec
   // Then only the last lacks one
   assert.match(kept, /clean/)
   assert.match(dismissed, /^- resolutions: no source, and a small sign-off runs it once a finding was fixed, decided or dismissed/m)
+})
+
+test('a ruling on a published decision names it, and its entry holds the user’s answer', () => {
+  // Given a decision published in the sign-off that runs, and the user's words on it in the issue
+  const linted = (cell, fields = '', published = ['D-1']) => {
+    const dir = gitProject({ 'a.md': 'a\n' })
+    git(dir, 'switch', '-qc', '12-cart')
+    logEvent('sign-off-plan', { ends: true }, { by: 'test', cwd: dir, session: 's' })
+    const at = new Date(Date.now() + 1000).toISOString()
+    writeFiles(dir, { '.git/skrymer-ai/decisions/12.md': `${decision('D-1').trimEnd()}\n${fields}`, '.git/skrymer-ai/decisions/12.published.json': JSON.stringify({ link: 'https://example.com/50', hash: '', entries: Object.fromEntries(published.map((id) => [id, { at, decided: 'half up' }])) }) })
+    return { problems: lintCell(cell, { dir, args: ['--issue', 'issue.md'] }), dir }
+  }
+  const cell = (id) => `RULED: "An empty cart shows no total." — hidden — ${id}`
+  const answer = (words) => `- **Your answer:** "${words}"\n- **Outcome:** overturned\n`
+
+  // When a row rules on it with its entry answered in those words, with none and in others, and rules on one unpublished and on one there is not
+  const { problems: whole, dir } = linted(cell('D-1'), answer('An empty cart shows no total.'))
+  const [unanswered, other, unpublished, unknown] = [linted(cell('D-1')), linted(cell('D-1'), answer('hide it')), linted(cell('D-1'), '', []), linted(cell('D-9'))].map(({ problems }) => problems)
+
+  // Then the first is clean and counts as ruled, and each other says what to do
+  assert.deepEqual(whole, [])
+  const event = readEvents(eventsFile(join(dir, '.git'), '12')).find(({ type }) => type === 'findings')
+  assert.deepEqual(event.rows.map(({ outcome }) => outcome), ['ruled'])
+  for (const problems of [unanswered, other]) assert.match(problems.join('\n'), /^- CR-1: rules on D-1, and that entry doesn't hold these words as the user's answer\. .*decisions\.mjs write --pack pack\.md --issue issue\.md/m)
+  assert.match(other.join('\n'), /^- D-1: holds an answer of the user's, and the sign-off that decided it still runs/m)
+  assert.match(unpublished[0], /^- CR-1: rules on D-1, which was never published, .* Take the entry out with decisions\.mjs drop D-1, /)
+  assert.match(unknown[0], /^- CR-1: rules on D-9, which \S+12\.md doesn't hold\. /)
 })

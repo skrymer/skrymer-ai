@@ -58,7 +58,8 @@ check is what the per-run slots say: that is yours.
    option that keeps to it, where there is one: the author takes that, and asks nobody. Send a row to
    the user only where no option does, or where it acts outside the repo, destroys data, or has
    answers that lead to different features. A cell ending `— standing "…"` holds only if those words cover this case, and a `RULED`
-   one only if the user's words on the issue answer this question. A row dismissed because someone else should decide or fix it, with
+   one only if the user's words on the issue answer this question; ending `— D-<n>`, it settles that
+   published decision, whose entry holds those words and says whether they overturned it. A row dismissed because someone else should decide or fix it, with
    no entry, hides a decision: reject it.
 5. **Is the pack faithful to the transcripts?** Look for findings softened, merged into another, or
    dropped on the way in, every finding including a "harmless" nit, and for a figure that is not

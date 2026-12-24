@@ -44,7 +44,8 @@
  * file, whole, with a commit this branch made (decisions.mjs), and a standing answer stands
  * in the default branch's list, which the branch itself leaves alone, and is listed in that file too. With
  * `--final` the file was published as it stands. Outside a repo the file is `decisions.md` beside the pack. `RULED: "<the
- * user's words>" — <what was done>` is the user's alone, its quote found in the issue. The author never
+ * user's words>" — <what was done>` is the user's alone, its quote found in the issue. It ends ` — D-<n>` where it
+ * settles a decision already published, whose entry then holds those words as the user's answer. The author never
  * eases its own tests: a weakened test takes neither ending, and no criterion marked `(decided by the
  * agent, D-<n>)` justifies it.
  *
@@ -83,8 +84,8 @@ import { parseArgs } from 'node:util'
 import { fileURLToPath } from 'node:url'
 import { assertionEdits } from './assertion-edits.mjs'
 import { branchOf } from './branch.mjs'
-import { APPLIED, STANDING, appliedAnswers, decisionProblems, decisionsFile, misnamed, publishedAt, publishedState, readDecisions, runningSince, standingAnswers } from './decisions.mjs'
-import { agentsOwnIn, flat, LOGGED, RULED, straight } from './rulings.mjs'
+import { ANSWER, APPLIED, OUTCOME, STANDING, appliedAnswers, decisionProblems, decisionsFile, misnamed, publishedAt, publishedState, readDecisions, runningSince, sameWords, standingAnswers } from './decisions.mjs'
+import { agentsOwnIn, flat, LOGGED, RESOLUTIONS, ruledAnswers, ruling, straight } from './rulings.mjs'
 import { ledgerReport, mutationsOf, testRows, verdictIds } from './ledger-report.mjs'
 import { cells, Stop, tableUnder } from './markdown-table.mjs'
 import { openRejections, verdictsIn } from './resolutions-report.mjs'
@@ -95,7 +96,7 @@ import { issueAt } from './session-ledger.mjs'
 import { exploredCharters, staleKeys, walkedKeys } from './verify-result.mjs'
 import { byIssue, criteriaIn, forged, trusted } from './issue-text.mjs'
 
-export { cells, Stop, tableUnder }
+export { cells, RESOLUTIONS, Stop, tableUnder }
 
 const SCRIPT = fileURLToPath(import.meta.url)
 const FIXED = /^FIXED: (.+?) — red (\S+)$/
@@ -121,7 +122,6 @@ export const DESIGN = 'design-reviewer'
 const ALWAYS = ['test-weakening', 'adversary', LEDGER]
 /** The judge each gate of the judging message launches, whose source the pack holds when the plan selected the gate. */
 export const GATE_JUDGES = { 'code-review': 'code-reviewer', 'design-review': DESIGN, security: 'security-reviewer', 'check-adrs': 'check-adrs', language: 'language-judge' }
-export const RESOLUTIONS = ['id', 'agent', 'finding', 'remedy', 'resolution', 'class', 'step']
 /** What a resolution cell did with its finding, by the word it starts with. */
 const OUTCOMES = { FIXED: 'fixed', REFACTORED: 'refactored', RESTORED: 'restored', JUSTIFIED: 'justified', CLAIM: 'claim', RULED: 'ruled', DECIDED: 'decided' }
 /** The outcomes that leave a finding neither fixed, decided nor dismissed, so a small change with only these runs no resolutions pass. */
@@ -208,7 +208,7 @@ function main(args, projectDir) {
   const published = publishedState(logPath).entries
   const since = inRepo ? runningSince(projectDir) : null
   const applied = appliedAnswers(logPath)
-  problems.push(...misnamed(logPath).map((line) => `${logPath}: "${line}" is no entry's heading, which reads "## D-<n>: <the question>".`), ...decisionProblems(decisions, published, since))
+  problems.push(...misnamed(logPath).map((line) => `${logPath}: "${line}" is no entry's heading, which reads "## D-<n>: <the question>".`), ...decisionProblems(decisions, published, since, issueText ? ruledAnswers(rows, issueText) : undefined))
   if (base && changesStanding(projectDir, base)) problems.push(`${STANDING}: this branch changes it, and a merge would make that the user's standing answer. Take it out; a change to it goes in on its own, when the user asks for it.`)
   let standing
   const cited = new Set()
@@ -223,7 +223,8 @@ function main(args, projectDir) {
       cited.add(logged)
       const entry = decisions.find((each) => each.id === logged)
       const commit = entry?.fields.Commit
-      if (!entry) problems.push(`${id}: cites ${logged}, which ${logPath} doesn't hold. Log the decision there, so the user can review it.`)
+      if (/^RULED\b/.test(resolution)) problems.push(...unsettled(id, logged, { entry, published, logPath, words: ruling(resolution), write: `decisions.mjs write --pack ${path} --issue ${values.issue ?? '<file>'}` }))
+      else if (!entry) problems.push(`${id}: cites ${logged}, which ${logPath} doesn't hold. Log the decision there, so the user can review it.`)
       else if (commit === 'none' && /^(?:FIXED|REFACTORED)\b/.test(resolution)) problems.push(`${id}: ${logged} says it changed nothing, and the cell says it was fixed. Give the decision the commit that holds the fix.`)
       else if (/^[0-9a-f]{7,40}$/.test(commit)) {
         const lost = lostCommit(id, logged, commit)
@@ -272,12 +273,11 @@ function main(args, projectDir) {
         else if (inRepo) for (const { file, before, after } of assertionEdits(projectDir, sha)) problems.push(`${id}: the refactor ${sha} rewrites an assertion in ${file}, from ${before} to ${after}. A refactor keeps behaviour, so its tests expect what they did: put the assertion back, or fix the finding red-first and cite it as FIXED. An assertion that belongs to another change goes in a commit of its own.`)
       }
     } else if (/^RULED\b/.test(resolution)) {
-      const ruled = RULED.exec(straight(resolution).replaceAll('\\|', '|'))
-      if (logged) problems.push(`${id}: a ruling is the user's, and ${logged} is a decision of the sign-off's. Keep the one it is.`)
+      const ruled = ruling(resolution)
       if (!ruled) problems.push(`${id}: a RULED cell reads "RULED: \"<the user's words>\" — <what was done>", not "${resolution}". What the sign-off decided itself is DECIDED, ending " — D-<n>".`)
       else if (!issue) problems.push(`${id}: a RULED cell is checked against the issue's text; lint with --issue <file>.`)
-      else if (agentsOwn(ruled[1])) problems.push(`${id}: the RULED cell quotes a criterion the agent wrote itself, which is no ruling of the user's. Log it as a decision.`)
-      else if (!issue.includes(flat(ruled[1]))) problems.push(`${id}: the RULED cell quotes "${ruled[1]}", which ${unquoted} does not state. Record the user's words on the issue, or, if they gave none, log it as a decision.`)
+      else if (agentsOwn(ruled)) problems.push(`${id}: the RULED cell quotes a criterion the agent wrote itself, which is no ruling of the user's. Log it as a decision.`)
+      else if (!issue.includes(flat(ruled))) problems.push(`${id}: the RULED cell quotes "${ruled}", which ${unquoted} does not state. Record the user's words on the issue, or, if they gave none, log it as a decision.`)
     } else if (/^DECIDED\b/.test(resolution)) {
       if (!/^DECIDED: \S/.test(resolution) || !(logged || stands)) problems.push(`${id}: a DECIDED cell reads "DECIDED: <the option> — D-<n>", or ends with the standing answer that settled it, " — standing \"<the user's words>\"", not "${cell}".`)
     } else if (values.final && /^CLAIM\b/.test(resolution)) {
@@ -299,6 +299,14 @@ function main(args, projectDir) {
   }
   process.stdout.write(`pack lint: ${count(problems.length, 'problem')}. Fix the pack before the resolutions pass reads it.\n${problems.map((problem) => `- ${problem}`).join('\n')}\n`)
   process.exitCode = 1
+}
+
+/** What keeps the ruling [words] of row [id] from settling the decision [logged]: one the user was never shown, or an [entry] that doesn't hold them as their answer, which [write] puts there. */
+function unsettled(id, logged, { entry, published, logPath, words, write }) {
+  if (!entry) return [`${id}: rules on ${logged}, which ${logPath} doesn't hold. Name the published decision the ruling settles, or end the cell with what was done.`]
+  if (!published[logged]) return [`${id}: rules on ${logged}, which was never published, so there is no decision for the user to overturn. Take the entry out with decisions.mjs drop ${logged}, and end the cell with what was done.`]
+  if (!words || sameWords(entry.fields[ANSWER], words)) return []
+  return [`${id}: rules on ${logged}, and that entry doesn't hold these words as the user's answer. Give it "- **${ANSWER}:** \"${words}\"" and "- **${OUTCOME}:** kept", or overturned when they ask for any change to it, with ${write}, then publish it with the same two options.`]
 }
 
 const outcomeOf = (resolution) => OUTCOMES[/^[A-Z]+\b/.exec(resolution)?.[0]] ?? (LOGGED.test(resolution) ? 'decided' : 'other')
