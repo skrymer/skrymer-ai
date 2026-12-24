@@ -778,3 +778,32 @@ test('with the plugins passed in, a spec or a page object that locates by struct
   }
   for (const [file, rules] of Object.entries(expected)) for (const rule of rules) assert.ok(found[file].includes(rule), `${rule} in ${found[file].join(' ')}`)
 })
+
+test('a clock a helper of the file fakes counts from where the helper is called', () => {
+  // Given tests that stop and start the clock through helpers, one calling another, in the test and in a hook, declared above and below, and one only named
+  const files = {
+    'src/Toast.test.jsx': [
+      'function stopClock() { vi.useFakeTimers() }',
+      'const freeze = () => stopClock()',
+      'function restart() { vi.useFakeTimers(); vi.useRealTimers() }',
+      "it('before', async () => { fireEvent.click(close); await screen.findByRole('status'); stopClock() })",
+      "it('after', async () => { stopClock(); fireEvent.click(close); await screen.findByRole('status') })",
+      "it('nested', async () => { freeze(); fireEvent.click(close); await screen.findByRole('status') })",
+      "it('restarted', async () => { stopClock(); restart(); fireEvent.click(close); await screen.findByRole('status') })",
+      "it('never', async () => { fireEvent.click(close); await screen.findByRole('status') })",
+    ],
+    'src/Hook.test.jsx': ['beforeEach(() => { stopClock() })', "it('x', async () => { fireEvent.click(close); await screen.findByRole('status') })", 'function stopClock() { vi.useFakeTimers() }'],
+    'src/Passed.test.jsx': ['function stopClock() { vi.useFakeTimers() }', 'beforeEach(stopClock)', "it('x', async () => { fireEvent.click(close); await screen.findByRole('status') })"],
+    'src/Below.test.jsx': ["it('x', async () => { stopClock(); vi.useRealTimers(); fireEvent.click(close); await screen.findByRole('status') })", 'function stopClock() { vi.useFakeTimers() }'],
+    'src/Named.test.jsx': ['function stopClock() { vi.useFakeTimers() }', 'const clock = { stopClock }', "it('x', async () => { fireEvent.click(close); await screen.findByRole('status') })"],
+    'src/Cleaned.test.jsx': ['function restore() { vi.useRealTimers() }', 'vi.useFakeTimers()', 'afterEach(restore)', "it('x', async () => { fireEvent.click(close); await screen.findByRole('status') })"],
+    'src/Loop.test.jsx': ['function a() { b() }', 'function b() { vi.useFakeTimers(); a() }', "it('x', async () => { a(); fireEvent.click(close) })"],
+  }
+
+  // When they are linted
+  const [fired, waited] = [refused('user-event-first', files), refused('no-wait-under-fake-timers', files)]
+
+  // Then fireEvent is refused and a wait passes on a running clock, and the other way round on a stopped one
+  assert.deepEqual(fired, { 'src/Toast.test.jsx': [4, 7, 8], 'src/Hook.test.jsx': [], 'src/Passed.test.jsx': [], 'src/Below.test.jsx': [1], 'src/Named.test.jsx': [3], 'src/Cleaned.test.jsx': [], 'src/Loop.test.jsx': [] })
+  assert.deepEqual(waited, { 'src/Toast.test.jsx': [5, 6], 'src/Hook.test.jsx': [2], 'src/Passed.test.jsx': [3], 'src/Below.test.jsx': [], 'src/Named.test.jsx': [], 'src/Cleaned.test.jsx': [4], 'src/Loop.test.jsx': [] })
+})
