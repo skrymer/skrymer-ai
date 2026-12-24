@@ -20,7 +20,7 @@ const HEADING = /^#{1,6}\s+Agent Brief\b/m
 const INLINE = /(?:^|(?:--body|-b)[=\s]+["'])#{1,6}\s+Agent Brief\b/m
 const BODY_FILE = /(?:--body-file|\s-F)(?:=|\s+)?("[^"]*"|'[^']*'|[^\s;|&)]+)/
 /** A body that is nothing but what the shell puts there. */
-const FILLED_IN = /\s(?:--body|-b)[=\s]+"?(?:\$\(|`|\$\{?\w+\}?"?(?=\s|$))/
+const FILLED_IN = /\s(?:--body|-b)[=\s]+(?:"?(?:\$\(|`)|"\$\{?\w+\}?"|\$\{?\w+\}?(?=\s|$))/
 
 const HOW = 'Send the adversary agent its full path, or the new version to the one that checked it before. It ends with VERDICT: PASS and the file\'s SHA-256 when nothing blocks it.'
 
