@@ -131,7 +131,6 @@ test('an issue signed off once reports no re-entry, its time before and in the s
       'size of sign-off 1: unavailable: its plan is from a release that logged none\n' +
       'speed: unavailable: no lines were logged for 12-empty-cart\n' +
       'decisions: unavailable: its release logged none\n' +
-      "escaped bugs: unavailable: gh couldn't list the bugs: no output\n" +
       'findings: 2, sent back 1 (fixed 1), other 1\n'
   )
 })
@@ -157,7 +156,6 @@ test('an issue that went round the sign-off counts its re-entries, its rework ag
       'size of sign-off 2: unavailable: its plan is from a release that logged none\n' +
       'speed: unavailable: no lines were logged for 42-cart-total\n' +
       'decisions: unavailable: its release logged none\n' +
-      "escaped bugs: unavailable: gh couldn't list the bugs: no output\n" +
       'findings: 3, sent back 3 (fixed 3)\n'
   )
   assert.deepEqual(
@@ -223,12 +221,11 @@ test('an issue with no session ledger still reports its findings, its time and r
       'size of sign-off 1: unavailable: no plan was logged\n' +
       'speed: unavailable: no lines were logged\n' +
       'decisions: unavailable: its release logged none\n' +
-      "escaped bugs: unavailable: gh couldn't list the bugs: no output\n" +
       'findings: 3, sent back 0, justified 1, ruled 1, decided 1\n'
   )
   assert.equal(
     section(partial.stdout, 'in total'),
-    '--- in total\nsign-offs re-entered: unavailable: no issue has a session ledger\nactive: unavailable: no issue has a session ledger\nspeed: unavailable: no issue has one\ndecisions: unavailable: its release logged none\nfindings: 3, sent back 0, justified 1, ruled 1, decided 1\n'
+    '--- in total\nsign-offs re-entered: unavailable: no issue has a session ledger\nactive: unavailable: no issue has a session ledger\nspeed: unavailable: no issue has one\ndecisions: unavailable: its release logged none\nescaped bugs: unavailable: gh couldn\'t list the bugs: no output\nfindings: 3, sent back 0, justified 1, ruled 1, decided 1\n'
   )
   assert.deepEqual(gates(partial.stdout, '7.1'), ['| 7.1 | code-reviewer | unavailable | unavailable | 1 | 3 | 3 | 0 | unavailable |'])
   assert.equal(section(partial.stdout, 'recurring across issues'), '--- recurring across issues\nnone: no finding class was recorded in more than one issue\n')
