@@ -1,4 +1,1 @@
 plugins/*/evals/results/
-
-# Written by scripts/evals/charter-trial/trial.mjs while its trial runs.
-plugins/web-e2e/evals/trial-*/
