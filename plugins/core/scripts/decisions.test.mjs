@@ -1071,3 +1071,18 @@ test('a write touches neither code right under a field, nor a line outside the s
   assert.match(after, /"keep it small" — left it, again\n/)
   assert.doesNotMatch(after, /Overturned by/)
 })
+
+test('of a published entry and a mistyped one by the same id, the mistyped one is dropped', () => {
+  // Given a published decision, and a mistyped heading by its id written beside it since
+  const own = project([entry('D-1')])
+  own.publish()
+  writeFileSync(own.file, readFileSync(own.file, 'utf8') + entry('D-1', { Why: 'typed by hand' }).replace('## D-1:', '## **D-1**:'))
+
+  // When the id is dropped, twice
+  const [first, second] = [own.run('drop', 'D-1'), own.run('drop', 'D-1')]
+
+  // Then the mistyped one goes, and the published one stays
+  assert.deepEqual([first.status, second.status], [0, 1], first.stdout)
+  assert.deepEqual(readDecisions(own.file).map(({ id, fields }) => [id, fields.Why]), [['D-1', 'the lower limit does']])
+  assert.doesNotMatch(readFileSync(own.file, 'utf8'), /typed by hand/)
+})
