@@ -33,6 +33,8 @@ test('a brief is posted only from a file an adversary passed', () => {
     `gh issue comment 5 --body "Fixed."; gh issue comment 6 --body-file ${brief}`,
     'gh issue comment 5 --body-file $HOME/brief.md',
     'gh issue comment 5 --body-file ~/brief.md',
+    'gh issue comment 5 --body-file $PWD/brief.md',
+    'gh issue comment 5 --edit-last --body-file brief.md',
   ]
 
   // When each is judged, Then it needs the pass, and a block says so
@@ -56,9 +58,9 @@ test('a brief given inline is refused, with the advice to write it to a file', (
   for (const command of commands) assert.match(judge(command, 'PASS') ?? '', /^An agent brief is posted from a file/, command)
 })
 
-test('a body file that can’t be read is refused, with the advice to name it in full', () => {
-  // Given a variable set elsewhere, a file that isn't there and one piped in
-  for (const command of ['gh issue comment 5 --body-file $ELSEWHERE/brief.md', 'gh issue comment 5 --body-file nowhere.md', `cat ${brief} | gh issue comment 5 --body-file -`])
+test('a body that can’t be read is refused, with the advice to name its file in full', () => {
+  // Given a variable set elsewhere, a file that isn't there, one piped in, and bodies the shell fills in
+  for (const command of ['gh issue comment 5 --body-file $ELSEWHERE/brief.md', 'gh issue comment 5 --body-file nowhere.md', `cat ${brief} | gh issue comment 5 --body-file -`, `gh issue comment 5 --body "$(cat ${brief})"`, 'gh issue comment 5 --body "$BODY"', 'gh issue comment 5 -b ${BODY}', 'gh issue create -t x --body=`cat brief.md`'])
     // When it is judged, Then it asks for the path
     assert.match(judge(command, 'PASS') ?? '', /full path/, command)
 })
@@ -70,6 +72,9 @@ test('everything else goes through', () => {
     'gh issue comment 5 --body "Fixed."',
     "gh issue comment 5 --body-file - <<'E'\nFixed.\nE",
     `cat > ${dir}/new.md <<'E'\nFixed.\nE\ngh issue comment 5 --body-file ${dir}/new.md`,
+    'gh issue comment 5 --body "$COUNT of them are fixed."',
+    "gh issue comment 5 --body '`x` is fixed'",
+    "gh issue comment 5 --body \"$(cat <<'EOF'\nFixed.\nEOF\n)\"",
     'gh issue view 5 --json body',
     'gh issue list --search "Agent Brief"',
     `gh pr create --title x --body-file ${brief}`,

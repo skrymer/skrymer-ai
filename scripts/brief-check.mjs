@@ -19,8 +19,12 @@ const HEADING = /^#{1,6}\s+Agent Brief\b/m
 /** The heading in a command: on a line of its own, or opening the body it is given. */
 const INLINE = /(?:^|(?:--body|-b)[=\s]+["'])#{1,6}\s+Agent Brief\b/m
 const BODY_FILE = /(?:--body-file|\s-F)(?:=|\s+)?("[^"]*"|'[^']*'|[^\s;|&)]+)/
+/** A body that is nothing but what the shell puts there. */
+const FILLED_IN = /\s(?:--body|-b)[=\s]+"?(?:\$\(|`|\$\{?\w+\}?"?(?=\s|$))/
 
 const HOW = 'Send the adversary agent its full path, or the new version to the one that checked it before. It ends with VERDICT: PASS and the file\'s SHA-256 when nothing blocks it.'
+
+const UNREAD = "Whether this holds an agent brief can't be read here. Post it with --body-file and the file's full path, once the file is written."
 
 /** Why [command], run in [cwd], may not run, or null. */
 export function refusalOf({ command, cwd, verdictOn }) {
@@ -30,6 +34,8 @@ export function refusalOf({ command, cwd, verdictOn }) {
   if (INLINE.test(joined)) return 'An agent brief is posted from a file an adversary passed. Write it to a file in a call of its own, have the adversary agent check that file, then post it with --body-file.'
   for (const { text } of posts) {
     const given = BODY_FILE.exec(text)?.[1]
+    // A body this command writes itself is in it, and was read above.
+    if (!given && FILLED_IN.test(text) && !joined.includes('<<')) return UNREAD
     if (!given) continue
     const path = pathOf(given, joined, cwd)
     let bytes = null
@@ -37,9 +43,8 @@ export function refusalOf({ command, cwd, verdictOn }) {
       bytes = path && readFileSync(path)
     } catch {}
     if (!bytes) {
-      // A body this command writes itself is in it, and was read above.
       if (joined.includes('<<')) continue
-      return `Whether ${given} holds an agent brief can't be read here. Post it with --body-file and the file's full path, once it is written.`
+      return UNREAD
     }
     if (!HEADING.test(bytes.toString('utf8'))) continue
     const found = verdictOn(sha256Of(bytes))
@@ -51,7 +56,7 @@ export function refusalOf({ command, cwd, verdictOn }) {
 
 /** The path [given] names, with the variables [command] itself sets, or null where one isn't known. */
 function pathOf(given, command, cwd) {
-  const known = { HOME: homedir(), ...Object.fromEntries([...command.matchAll(/(?:^|[\s;&(])(\w+)=["']?([^\s;&"'$`()]+)["']?(?=[\s;&]|$)/gm)].map(([, name, value]) => [name, value])) }
+  const known = { HOME: homedir(), PWD: cwd, ...Object.fromEntries([...command.matchAll(/(?:^|[\s;&(])(\w+)=["']?([^\s;&"'$`()]+)["']?(?=[\s;&]|$)/gm)].map(([, name, value]) => [name, value])) }
   const path = given
     .replaceAll(/["']/g, '')
     .replace(/^~(?=\/)/, homedir())
