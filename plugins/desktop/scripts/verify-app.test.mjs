@@ -71,6 +71,8 @@ const server = createServer(async (req, res) => {
   }
   if (route === 'csp') return answer(existsSync('../csp.json') ? JSON.parse(readFileSync('../csp.json', 'utf8')) : [])
   if (route === 'relaunch') launch++
+  // As Electron does, a window is never made narrower than its minimum width.
+  if (route === 'size') return answer([Math.max(body.width, Number(process.env.MIN_WIDTH ?? 0)), body.height])
   if (route === 'close') { answer('closed'); return process.env.STUCK_CLOSE || server.close(() => process.exit(0)) }
   answer({ route, body })
 })
@@ -337,6 +339,28 @@ test('target sizes the main window to another target, and stops on one the proje
   // And phone stops naming the targets
   assert.equal(none.status, 1)
   assert.match(none.out, /^STOP: there is no target "phone"\. Targets: laptop, small\./m)
+})
+
+test('a target narrower than the window gets stops, at open and at target, since the walk would record a width it never had', (t) => {
+  // Given an app whose window is never narrower than 1024, and targets of which one is
+  const wide = project({ targets: { laptop: [1280, 800], smallest: [1024, 700], small: [800, 600] } })
+  const narrow = project({ targets: { small: [800, 600] } })
+  t.after(() => app(wide, ['close']))
+  app(wide, ['open', '--no-build'], { MIN_WIDTH: '1024' })
+
+  // When it is switched to the smallest it goes and then narrower, and another opens at the narrower one
+  const smallest = app(wide, ['target', 'smallest'])
+  const switched = app(wide, ['target', 'small'])
+  const opened = app(narrow, ['open', '--no-build'], { MIN_WIDTH: '1024' })
+
+  // Then the smallest is taken, and the narrower one stops both times, saying what the window got and what to change
+  assert.equal(smallest.status, 0, smallest.out)
+  for (const { status, out } of [switched, opened]) {
+    assert.equal(status, 1, out)
+    assert.match(out, /^STOP: the target "small" is 800px wide, but the app's main window is 1024px at its narrowest\. .*verify\.targets.*minWidth/m)
+  }
+  // And the window is back at the target it was on
+  assert.deepEqual(requests(wide).at(-1), { route: 'size', body: { width: 1024, height: 700 } })
 })
 
 test('close detaches playwright-cli, stops the app and forgets it; a second close has nothing to close', () => {

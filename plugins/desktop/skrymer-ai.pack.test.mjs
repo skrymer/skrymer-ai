@@ -1012,6 +1012,20 @@ test('the desktop app\'s UI generates its API client from the OpenAPI document i
   assert.ok(names.indexOf('frontend: Generate the API client from the OpenAPI document') < names.indexOf('Stage the project'), names.join('\n'))
 })
 
+test('the walk drives the window at the size the starter opens it at, which its minimum width allows', () => {
+  // Given the starter's opening size and minimum width
+  const windows = readFileSync(new URL('./create/src/main/windows.ts', import.meta.url), 'utf8')
+  const [, width, height] = windows.match(/OPENING_SIZE = \{ width: (\d+), height: (\d+) \}/).map(Number)
+  const minimum = Number(windows.match(/MIN_WIDTH = (\d+)/)[1])
+
+  // When the pack's target is read
+  const { targets } = pack.verify
+
+  // Then it is that size, no narrower than the window can be made
+  assert.deepEqual(targets, { window: [width, height] })
+  assert.ok(width >= minimum, `${width} is under the minimum, ${minimum}`)
+})
+
 test('the walk-through needs xvfb-run only on Linux with no display, and always a launch contract', () => {
   // Given the fragment's readiness checks
   const [xvfb, launch] = imported.ready
