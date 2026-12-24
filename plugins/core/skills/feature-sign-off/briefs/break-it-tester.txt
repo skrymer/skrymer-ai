@@ -5,4 +5,5 @@ Verify: {verify}
 The app: {app}. Targets: {targets}
 Driving: {driving}
 Heuristics: {heuristics}; inputs: {inputs}
+Your input files: {inputDir}, an empty folder, and nowhere else
 Claims: {claims}

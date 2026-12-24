@@ -15,7 +15,7 @@ Scripts do the deterministic parts, all through one entrypoint, `node <base>/../
 
 | Command | Does |
 | --- | --- |
-| `verify.mjs result head <issue>` / `charter <issue> "<charter>"` / `record …` / `carry <AC\|EX> --note "<why>"` / `check <issue> [--explore] [--issue <file>]` | The results file the coverage report reads, the charters an exploration registers, a verdict kept over a change that can't reach it, and the check that every AC and charter has a result for this code. |
+| `verify.mjs result head <issue>` / `charter <issue> "<charter>"` / `record …` / `carry <AC\|EX> --note "<why>" [--decision D-<n>] [--ruling "<words>" --issue <file>]` / `check <issue> [--explore] [--issue <file>]` | The results file the coverage report reads, the charters an exploration registers, a verdict kept over a change that can't reach it, and the check that every AC and charter has a result for this code. |
 | `verify.mjs stack up [--disposable-db] [--env K=V …]` / `down` | Starts the stack, a fresh signed-in verify user and the dev server from the project config; prints `dev server: <url>`. `down` stops only what `up` started. |
 | `verify.mjs api users <n>` / `request <METHOD> <path> [--as <email>] [--data <json>] [--expect <status>]` | Seeds data and checks server rules through the dev proxy, with the cookie jar and CSRF pair handled. |
 | `verify.mjs browser open [--headed] <url>` / `layout <target>` / `close` | One headless `playwright-cli` session per target; prints the command that drives each and where screenshots go. `layout` runs the scripted layout checks. |
@@ -35,6 +35,8 @@ and never write the results file or a verdict table in place of `record` and `ch
    the fail and finish. **After a fix**, stamp again: `check` names each AC and charter walked before
    the change as `STALE`, with the files changed since. Walk again each one the change can reach, and
    keep the others with `result carry <AC|EX> --note "<why no change reaches it>"`. When in doubt, walk.
+   A failed AC is always walked again. A charter's fail is carried only once it is settled, with
+   `--decision D-<n>` or `--ruling "<the user's words>" --issue <file>`.
 3. **Record the not-visible ACs**: `verify.mjs result record AC-<issue>.<n> - not-visible --note "<reason>"`.
 4. **Bring the stack up**: `verify.mjs stack up` (`--disposable-db` when the walk writes data
    you don't want kept). Drive the URL it prints, never the port you expected.
@@ -42,6 +44,8 @@ and never write the results file or a verdict table in place of `record` and `ch
    [references/driving.md](references/driving.md) says: one session per target, by ref, shims
    labelled, and the evidence read before you navigate away.
 6. **Seed over the API** (`verify.mjs api`), not through the UI, unless the setup is the AC.
+   **Only the rows an AC or a charter is about go through the screen.** Seed the rest in one shell loop over
+   `verify.mjs api request`, on the screen under test too, such as 60 rows for a long list.
    Where the project's real-stack specs have fixture factories (such as the `stack` project's
    `e2e/stack/support/`), build each `--data` body as those factories build it, typed by the
    generated client's types, with keys unique to the walk. Never seed through a test-only

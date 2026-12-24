@@ -9,7 +9,8 @@
  *   node sign-off.mjs --audit  the same plan, with the conformance auditor and the retro in it,
  *                              which otherwise run in the first full sign-off after the project
  *                              takes a new skrymer-ai release
- *   node sign-off.mjs check    each touched stack's check commands, run in its root
+ *   node sign-off.mjs check [--why "<answer>"]
+ *                              each touched stack's check commands, run in its root
  *   node sign-off.mjs pause "<why>"
  *                              records that the sign-off waits for the user, so the turn may end
  *                              with nothing running (turn-end.mjs)
@@ -30,6 +31,10 @@
  * touched stack is checked, so one run names every broken build. The full output of each stack
  * goes to a log in the repo's git dir, under `skrymer-ai/sign-off/`. The commands run with
  * `SKRYMER_AI_SIGN_OFF=1`, so a pack's check can hold the sign-off to what must be committed.
+ * It stops before it builds once a source file has changed for the third time since the first judge
+ * was briefed (repeated-fixes.mjs), and each time that file changes after: a fix after a fix is mostly
+ * one that treats a symptom. `--why` gives the root cause and how this fix takes another approach, or
+ * the logged decision that leaves the problem to an issue, which goes to the event log and lets it run.
  * The plan logs its gates, and the check each command's exit and duration, to the issue's
  * workflow event log (events.mjs). Both also leave what they found, the check with the code it ran
  * on, for brief.mjs and pack-lint.mjs to hold the sign-off to (sign-off-state.mjs).
@@ -48,7 +53,9 @@ import { logEvent } from './events.mjs'
 import { issueAt } from './session-ledger.mjs'
 import { sh } from './shell-quote.mjs'
 import { SMALL_GATES, SMALL_SKIPS, sizeOf } from './change-size.mjs'
-import { auditedAt, codeNow, DOC, endSignOff, roundsOf, runningPlan, saveAsked, saveAudited, saveCheck, savePlan, wasAsked } from './sign-off-state.mjs'
+import { decisionsFile, readDecisions } from './decisions.mjs'
+import { repeatedFixes } from './repeated-fixes.mjs'
+import { auditedAt, codeNow, DOC, endSignOff, roundsOf, runningPlan, saveAnswered, saveAsked, saveAudited, saveCheck, savePlan, wasAsked } from './sign-off-state.mjs'
 
 const SCRIPT = fileURLToPath(import.meta.url)
 const PLUGIN_ROOT = join(dirname(SCRIPT), '..')
@@ -95,7 +102,7 @@ async function main(args, projectDir) {
     endSignOff(projectDir)
     return mark('sign-off-done', {}, 'the sign-off is recorded as over.', projectDir)
   }
-  const { values, positionals: [command] } = parseArgs({ args, allowPositionals: true, options: { base: { type: 'string' }, audit: { type: 'boolean' }, full: { type: 'boolean' } } })
+  const { values, positionals: [command] } = parseArgs({ args, allowPositionals: true, options: { base: { type: 'string' }, audit: { type: 'boolean' }, full: { type: 'boolean' }, why: { type: 'string' } } })
   const { config, errors } = await loadConfig(projectDir, PLUGIN_ROOT)
   if (errors) throw new Stop(`the project config has errors:\n${errors.map((error) => `  ${error}`).join('\n')}`)
   if (!config) throw new Stop('the project has no skrymer-ai config. /core:setup writes one.')
@@ -126,8 +133,9 @@ async function main(args, projectDir) {
     return plan(config, branch, values.base, { audit, size, reasons, lines, gates })
   }
   if (command === 'check') grown(projectDir, branch, config)
+  if (command === 'check') mustNameTheCause(projectDir, branch, config, roots, values)
   if (command === 'check') return check(config.check, branch, projectDir, roots)
-  throw new Stop(`unknown command "${command}". Usage: sign-off.mjs [check] [--base <ref>] [--full] [--audit], sign-off.mjs pause "<why>" or sign-off.mjs done`)
+  throw new Stop(`unknown command "${command}". Usage: sign-off.mjs [--base <ref>] [--full] [--audit], sign-off.mjs check [--base <ref>] [--why "<answer>"], sign-off.mjs pause "<why>" or sign-off.mjs done`)
 }
 
 /**
@@ -156,6 +164,34 @@ function grown(projectDir, branch, config) {
   savePlan(projectDir, { gates, size, diagrams: config.signOff.diagrams.length > 0, audit })
   const added = [...gates.filter((gate) => !before.gates.includes(gate)), ...SMALL_SKIPS.filter((step) => step === 'adversary' || gates.includes('verify')), 'resolutions pass', ...(config.signOff.diagrams.length ? ['diagram auditor'] : []), ...(audit ? ['conformance auditor and retro, once the change is pushed'] : [])]
   process.stdout.write(`the change is no longer small, so the sign-off is full from here: ${reasons.join('; ')}. Now also due: ${added.join(', ')}. Say so in the report, and run them now: ${gates.includes('simplify') ? 'simplify first, on a commit of its own, then the rest' : 'all'} beside the second round of the judges that ran. \`node ${SCRIPT}\` prints the whole plan.\n`)
+}
+
+/**
+ * Stops the check, before anything is built, while a source file that keeps changing has no answer, and logs the
+ * answer [why] gives.
+ */
+function mustNameTheCause(projectDir, branch, config, roots, { why = '', base }) {
+  const repeated = repeatedFixes(projectDir, branch, config)
+  if (!repeated.length) {
+    if (why) process.stdout.write('no source file changed for the third time since the judging began, so --why was not needed, nor logged.\n')
+    return
+  }
+  const stop = (message) => {
+    // An earlier pass stands for nothing: the code changed since.
+    saveCheck(projectDir, { passed: null, roots, code: codeNow(projectDir, roots) })
+    throw new Stop(message)
+  }
+  if (!why.trim()) {
+    const files = repeated.map(({ file, times, commits, uncommitted }) => [`${file}, changed at ${times} checks:`, ...commits.map((commit) => `  ${commit}`), ...(uncommitted ? ['  and what is not committed yet'] : [])].map((line) => `  ${line}`).join('\n'))
+    stop(`nothing was built: ${repeated.length === 1 ? 'a source file has' : 'source files have'} changed for the third time or more since the judging began. When each fix leads to another, they treat symptoms.\n${files.join('\n')}\nRead those changes together and find what they have in common before you fix again. Then run this once more with what you found:\n  node ${SCRIPT} check${base === undefined ? '' : ` --base ${sh(base)}`} --why "<the root cause, and how this fix takes another approach>"\nWhere the problem is left to an issue instead, log that decision, as the sign-off's references/decisions.md says, and give --why "D-<n>: <what is left>". Where the changes have nothing to do with each other, say so there.`)
+  }
+  const cited = [...new Set(why.match(/\bD-\d+\b/g))]
+  const path = cited.length && decisionsFile(projectDir)
+  const logged = path ? (readDecisions(path) ?? []).map(({ id }) => id) : []
+  const unknown = cited.filter((id) => !logged.includes(id))
+  if (unknown.length) stop(`--why names ${unknown.join(', ')}, which is no logged decision, so the user would never see it. Log it with decisions.mjs write, then run this again.`)
+  logEvent('repeated-fix', { files: repeated.map(({ file, times }) => ({ file, times })), why: why.trim() }, { by: 'sign-off', cwd: projectDir })
+  saveAnswered(projectDir, repeated.map(({ file }) => file))
 }
 
 /**

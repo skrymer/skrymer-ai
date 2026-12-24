@@ -35,13 +35,17 @@ boundaries, and does each carried result still stand?
    `git diff <commit>` and work out whether any change since can alter what that criterion or charter
    shows: through the code it calls, the data it reads, a style or component it shares. The reason is a
    claim to test. It holds only when nothing changed can reach the result.
+5. A carried `fail` also says what settled it: `settled by D-<n>`, an entry of the decisions file your
+   brief names, or `settled by the user's "<words>"`. Read the entry, and in a ruling the question your brief
+   gives with it. It stands only when that is about the very failure the note reports, and leaves it as
+   it is. A decision on something else, or one to fix it, settles nothing.
 
 ## Report
 
 Per input: COVERED (quote the value), WEAK (quote it, and say why it is a happy-path lookalike) or
 UNCOVERED. Then the values you would drive for everything not covered, numbered, each with the
 outcome you expect. Then per carried result: STANDS, or WALK AGAIN with the changed file:line that reaches
-it and how. End with one line of totals: inputs, COVERED, WEAK, UNCOVERED, values named, and carried results STANDS and WALK AGAIN.
+it and how, or with what the decision or ruling leaves unsettled. End with one line of totals: inputs, COVERED, WEAK, UNCOVERED, values named, and carried results STANDS and WALK AGAIN.
 
 Do not judge whether the feature is right, whether the code is good, or whether a pass is correct
 in some larger sense. Only whether the evidence reaches the input space the diff opened.

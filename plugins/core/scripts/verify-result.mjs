@@ -27,10 +27,11 @@
  *       prints its key, `EX-<issue>.<n>`. A charter's row is recorded like an AC's, at the target
  *       it was driven at, with a screenshot as an AC's is, never not-visible, and always with a
  *       note naming what was tried.
- *   node verify-result.mjs carry <AC|EX> --note "<why no change since reaches it>"
+ *   node verify-result.mjs carry <AC|EX> --note "<why no change since reaches it>" [--decision D-<n>] [--ruling "<the user's words>" --issue <file>]
  *       keeps a stale pass, or a not-visible AC, for the code as it is now, with the reason and the
- *       commit it was walked at in its note, for the verdict auditor to judge. Anything but a pass is
- *       walked again.
+ *       commit it was walked at in its note, for the verdict auditor to judge. A charter's fail is kept
+ *       too once it is settled: by a decision the sign-off logged (decisions.mjs), or by the user's ruling, whose words the
+ *       issue's text holds. A failed AC, a blocked result and a fail nobody settled are walked again.
  *   node verify-result.mjs charters <issue>
  *       lists the charters for the tester that drives them, and fails while one has no row. It gives no
  *       result, of a charter or an AC, as the tester judges without them.
@@ -51,7 +52,8 @@ import { tmpdir } from 'node:os'
 import { dirname, extname, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { parseArgs } from 'node:util'
-import { byIssue, criteriaIn, forged } from './issue-text.mjs'
+import { decisionsFile, OUTCOME, OVERTURNED, readDecisions } from './decisions.mjs'
+import { agentsOwnIn, byIssue, criteriaIn, flat, forged, trusted } from './issue-text.mjs'
 import { codeNow, saveCarry, treeOf } from './sign-off-state.mjs'
 import { git, runAsScript, Stop, verifyConfig, verifyDir, withLock, writeFileAtomic } from './verify-common.mjs'
 
@@ -102,7 +104,7 @@ function freshness(projectDir, roots) {
 const idOf = (stamp) => cleanCommit(stamp) ?? `dirty:${createHash('sha256').update(stamp).digest('hex')}`
 
 async function main(argv, projectDir) {
-  const { positionals, values } = parseArgs({ args: argv, allowPositionals: true, options: { screenshot: { type: 'string' }, note: { type: 'string' }, explore: { type: 'boolean' }, issue: { type: 'string' } } })
+  const { positionals, values } = parseArgs({ args: argv, allowPositionals: true, options: { screenshot: { type: 'string' }, note: { type: 'string' }, explore: { type: 'boolean' }, issue: { type: 'string' }, decision: { type: 'string' }, ruling: { type: 'string' } } })
   const [command, ...args] = positionals
   const pack = process.env.SKRYMER_AI_VERIFY_PACK?.trim() || undefined
   const config = await verifyConfig(projectDir, pack)
@@ -116,7 +118,7 @@ async function main(argv, projectDir) {
   if (command === 'carry' && args.length === 1) return locked(projectDir, KEY.exec(args[0])?.[2], () => carry(projectDir, args[0], values, freshness(projectDir, rootsOf(config))))
   if (command === 'charters' && args.length === 1) return listCharters(projectDir, issueOf(args[0]), freshness(projectDir, rootsOf(config)))
   if (command === 'check' && args.length === 1) return locked(projectDir, issueOf(args[0]), () => check(projectDir, targets(args[0]), args[0], config.tracker, values, freshness(projectDir, rootsOf(config))))
-  throw new Stop('usage: verify-result.mjs head <issue> | charter <issue> <charter> | record <AC|EX> <target> <status> [--screenshot <file>] [--note <text>] | carry <AC|EX> --note <why> | charters <issue> | check <issue> [--explore] [--issue <file>]')
+  throw new Stop('usage: verify-result.mjs head <issue> | charter <issue> <charter> | record <AC|EX> <target> <status> [--screenshot <file>] [--note <text>] | carry <AC|EX> --note <why> [--decision D-<n>] [--ruling <words> --issue <file>] | charters <issue> | check <issue> [--explore] [--issue <file>]')
 }
 
 /**
@@ -267,8 +269,8 @@ function record(projectDir, targets, [ac, target, status], { screenshot, note = 
 
 const writeRows = (dir, rows) => writeFileAtomic(join(dir, RESULTS), rows.map((row) => `${[row.ac, row.target, row.status, row.screenshot, row.note, row.at].join('\t')}\n`).join(''))
 
-/** Marks [ac]'s stale rows as standing for the code now, [note] saying why, unless one of them has to be walked again. */
-function carry(projectDir, ac, { note = '' }, fresh) {
+/** Marks [ac]'s stale rows as standing for the code now, [note] saying why, unless one of them has to be walked again; a fail needs what [settles] it. */
+function carry(projectDir, ac, { note = '', ...settles }, fresh) {
   const issue = KEY.exec(ac)?.[2]
   if (!issue) throw new Stop(`"${ac}" is not an AC key such as AC-8.1, or a charter key such as EX-8.1.`)
   const dir = verifyDir(projectDir, issue)
@@ -278,11 +280,35 @@ function carry(projectDir, ac, { note = '' }, fresh) {
   const stale = rows.filter((row) => row.ac === ac && !fresh(row))
   if (!stale.length) throw new Stop(`${ac} has no stale row to carry.`)
   const failed = stale.find(({ status }) => !['pass', 'not-visible'].includes(status))
-  if (failed) throw new Stop(`${ac} is recorded as ${failed.status} at ${failed.target}. Only a pass is carried: walk it again.`)
+  const blocked = stale.find(({ status }) => status === 'blocked')
+  if (blocked || (failed && ac.startsWith('AC-'))) throw new Stop(`${ac} is recorded as ${(blocked ?? failed).status} at ${(blocked ?? failed).target}. Only a pass is carried: walk it again${blocked ? '' : ', once it is fixed'}.`)
+  const settled = failed ? `settled by ${settlement(projectDir, `${ac} is recorded as fail at ${failed.target}`, settles)}; ` : ''
   const at = idOf(readFileSync(join(dir, HEAD), 'utf8'))
-  writeRows(dir, rows.map((row) => (stale.includes(row) ? { ...row, at, note: carriedNote(row, note.trim()) } : row)))
+  writeRows(dir, rows.map((row) => (stale.includes(row) ? { ...row, at, note: carriedNote(row, `${row.status === 'fail' ? settled : ''}${note.trim()}`) } : row)))
   saveCarry(projectDir, ac)
   process.stdout.write(`carried ${ac} at ${stale.map(({ target }) => target).join(', ')}\n`)
+}
+
+/**
+ * What settles a charter's fail, for its note: the logged [decision], the user's [ruling] in the [issue] file, or both.
+ * Stops, saying [what] is recorded, when neither is given, the decision isn't logged or no longer stands, or the issue doesn't state the words.
+ */
+function settlement(projectDir, what, { decision, ruling, issue }) {
+  if (!decision && !ruling) throw new Stop(`${what}, and nothing says it was settled. Name the logged decision that settled it (--decision D-<n>), or quote the user's ruling (--ruling "<their words>" --issue <the issue's saved text>). A fail nobody settled is fixed, then walked again.`)
+  if (decision) {
+    const path = decisionsFile(projectDir)
+    const entry = path && readDecisions(path)?.find(({ id }) => id === decision)
+    if (!entry) throw new Stop(`${what}, and "${decision}" is no decision ${path ?? 'this branch'} holds. Log it with decisions.mjs write, so the user can review it, or walk it again.`)
+    if (entry.fields[OUTCOME] === OVERTURNED) throw new Stop(`${what}, and the user overturned ${decision}, so it settles nothing. Do what they asked for, then walk it again.`)
+  }
+  if (ruling) {
+    if (!issue) throw new Stop(`a ruling is checked against the issue's text: give its saved file too, --issue <file>.`)
+    if (!existsSync(resolve(projectDir, issue))) throw new Stop(`no issue at ${issue}.`)
+    const { text } = trusted(readFileSync(resolve(projectDir, issue), 'utf8').replaceAll('\r\n', '\n'))
+    if (!flat(ruling).trim() || !flat(text).includes(flat(ruling).trim())) throw new Stop(`${what}, and ${issue} does not state "${ruling}" in words of the user's. Quote theirs as the issue holds them, or, if they gave none, log it as a decision.`)
+    if (agentsOwnIn(text)(ruling)) throw new Stop(`${what}, and "${ruling}" is a criterion the agent wrote itself, which is no ruling of the user's. Name the decision that added it: --decision D-<n>.`)
+  }
+  return [...(decision ? [decision] : []), ...(ruling ? [`the user's "${flat(ruling).trim()}"`] : [])].join(' and ')
 }
 
 /** The note of [row] carried for [why]: it names the commit it was walked at, however often it was carried since. */
@@ -450,7 +476,7 @@ function acsOf(issue, projectDir, file) {
 }
 
 const STALE = 'STALE'
-const AGAIN = 'Walk again what a change since can reach, and carry the rest with why it cannot (carry <AC|EX> --note "<why>").'
+const AGAIN = 'Walk again what a change since can reach, and carry the rest with why it cannot (carry <AC|EX> --note "<why>"; a charter that failed needs --decision or --ruling too, naming what settled it).'
 
 /** The keys of the [issue]'s ACs and charters with a result that no longer stands for the code as it is now, by the project's stack [roots]. */
 export function staleKeys(projectDir, issue, roots) {

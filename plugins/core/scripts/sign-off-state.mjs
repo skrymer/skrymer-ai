@@ -1,7 +1,7 @@
 /**
  * What a sign-off's own scripts leave for the next one, in the repo's git dir under
  * `skrymer-ai/sign-off/`: the gates its plan selected, whether its last build check passed, on
- * which code, each judge's rounds, and the release the run was last audited at. Each is the branch's and the project's own, so what an earlier branch, or another
+ * which code, each judge's rounds, which version of each source file each check since found, and the release the run was last audited at. Each is the branch's and the project's own, so what an earlier branch, or another
  * project of the repo, left there counts for nothing. Unlike the event log, it needs no issue on
  * the branch.
  */
@@ -65,8 +65,14 @@ export function roundsOf(projectDir) {
   return judges
 }
 
-/** Records that [judge]'s brief [name] was rendered for [commit]. */
-export const saveRound = (projectDir, judge, name, commit) => log(projectDir, { judge, name, commit, tree: git(projectDir, 'rev-parse', `${commit}^{tree}`).trim() })
+/** Records that [judge]'s brief [name] was rendered for [commit], with the folder it may write its [inputs] in, if any. */
+export const saveRound = (projectDir, judge, name, commit, inputs) => log(projectDir, { judge, name, commit, tree: git(projectDir, 'rev-parse', `${commit}^{tree}`).trim(), ...(inputs && { inputs }) })
+
+/** Each time [judge] was launched in this sign-off, oldest first, `{ name, commit, inputs }`: one for each label, on the commit it first had, two on the same files included. */
+export function launchesOf(projectDir, judge) {
+  const mine = logged(projectDir).filter((line) => line.judge === judge)
+  return mine.filter(({ name }, i) => mine.findIndex((each) => each.name === name) === i).map(({ name, commit, inputs }) => ({ name, commit, inputs }))
+}
 
 /** Records that the result of [key] was carried to code it wasn't walked on, for the verdict auditor to judge. */
 export const saveCarry = (projectDir, key) => log(projectDir, { carried: key })
@@ -75,6 +81,19 @@ export const saveCarry = (projectDir, key) => log(projectDir, { carried: key })
 export function unauditedCarries(projectDir) {
   const lines = loggedEver(projectDir)
   return [...new Set(lines.slice(lines.findLastIndex(({ judge }) => judge === 'verdict-auditor') + 1).flatMap(({ carried }) => carried ?? []))]
+}
+
+/** Records the [versions] of the source files a check found, `{ <file>: <hash> }`, for `sinceFirstJudge`. */
+export const saveVersions = (projectDir, versions) => log(projectDir, { versions })
+
+/** Records that the sign-off said why each of [files] changed again. */
+export const saveAnswered = (projectDir, files) => log(projectDir, { answered: files })
+
+/** What the branch's sign-off logged from its first judge's brief on, that brief first; nothing before one. */
+export function sinceFirstJudge(projectDir) {
+  const lines = logged(projectDir)
+  const first = lines.findIndex(({ judge }) => judge)
+  return first < 0 ? [] : lines.slice(first)
 }
 
 /** Forgets the rounds, since the sign-off they belong to is over, and marks its plan so. */

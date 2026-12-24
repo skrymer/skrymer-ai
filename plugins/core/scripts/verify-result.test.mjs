@@ -385,7 +385,7 @@ test('carry keeps only a stale pass or a not-visible AC, with its reason', () =>
   assert.match(result(dir, 'carry', 'AC-8.3', '--note', 'why').out, /AC-8\.3 is recorded as blocked at phone\. Only a pass is carried/)
   assert.match(fresh.out, /STOP: AC-8\.1 has no stale row to carry\./)
   assert.match(unstamped.out, /the code changed since head was stamped/)
-  assert.match(refused[0].out, /STOP: AC-8\.2 is recorded as fail at phone\. Only a pass is carried: walk it again\./)
+  assert.match(refused[0].out, /STOP: AC-8\.2 is recorded as fail at phone\. Only a pass is carried: walk it again, once it is fixed\./)
   for (const { out } of refused.slice(1, 3)) assert.match(out, /STOP: carry needs a --note, one line without tabs/)
   assert.match(refused[3].out, /STOP: "8\.1" is not an AC key/)
   for (const { status } of [fresh, unstamped, ...refused]) assert.equal(status, 1)
@@ -827,4 +827,53 @@ test('a check against a file with two texts of the issue stops', () => {
 
   // Then it stops
   assert.match(out, /^STOP: bin\/two\.md holds more than one text of issue 8/)
+})
+
+test('a charter’s fail is carried once a logged decision or the user’s ruling settled it, and named with what to do until then', () => {
+  // Given three charters that failed and one that was blocked, driven before a change, with a decision that stands and one overturned
+  const dir = project()
+  git(dir, 'switch', '-qc', '8-order-history')
+  result(dir, 'head', '8')
+  for (const area of ['orders', 'totals', 'dates', 'refunds']) result(dir, 'charter', '8', `explore ${area} with a double click to discover duplicates`)
+  result(dir, 'record', 'EX-8.1', 'desktop', 'fail', '--screenshot', 'shot.png', '--note', 'two orders')
+  result(dir, 'record', 'EX-8.1', 'phone', 'pass', '--screenshot', 'shot.png', '--note', 'one order')
+  for (const key of ['EX-8.2', 'EX-8.3']) result(dir, 'record', key, 'desktop', 'fail', '--screenshot', 'shot.png', '--note', 'cut short')
+  result(dir, 'record', 'EX-8.4', 'desktop', 'blocked', '--note', 'no seed')
+  result(dir, 'record', 'AC-8.2', 'desktop', 'fail', '--screenshot', 'shot.png', '--note', 'overflows')
+  const walked = git(dir, 'rev-parse', '--short=7', 'HEAD')
+  mkdirSync(join(dir, '.git/skrymer-ai/decisions'), { recursive: true })
+  writeFileSync(join(dir, '.git/skrymer-ai/decisions/8.md'), '# Decisions\n\n## D-1: May a double click order twice?\n\n- **Decided:** left to #50\n\n## D-2: Is a long total cut?\n\n- **Decided:** yes\n- **Your answer:** "no"\n- **Outcome:** overturned\n')
+  writeFileSync(join(dir, 'bin/saved.md'), '- **Ruling (2026-12-01):** Is a long total cut? "Cut it,\n  that is fine."\n- [ ] A date is cut too (decided by the agent, D-1)\nauthor:\teve\nassociation:\tnone\n--\nLeave refunds alone.\n')
+  changePage(dir, 'export const page = 4\n')
+  result(dir, 'head', '8')
+
+  // When each is carried with nothing, with what settles nothing, and then with what does
+  const ruling = (words) => ['--ruling', words, '--issue', 'bin/saved.md']
+  const carry = (key, ...args) => result(dir, 'carry', key, '--note', 'the change only renames a constant', ...args)
+  const refused = [
+    [carry('EX-8.1'), /EX-8\.1 is recorded as fail at desktop, and nothing says it was settled\. Name the logged decision/],
+    [carry('EX-8.1', '--decision', 'D-9'), /"D-9" is no decision \S+8\.md holds\. Log it/],
+    [carry('EX-8.2', '--decision', 'D-2'), /the user overturned D-2/],
+    [carry('EX-8.2', ...ruling('Cut everything.')), /does not state "Cut everything\."[\s\S]*log it as a decision/],
+    [carry('EX-8.2', ...ruling('Leave refunds alone.')), /does not state "Leave refunds alone\."/],
+    [carry('EX-8.3', ...ruling('A date is cut too')), /a criterion the agent wrote itself[\s\S]*--decision/],
+    [carry('EX-8.2', '--ruling', 'Cut it'), /give its saved file too, --issue <file>/],
+    [carry('EX-8.4', '--decision', 'D-1'), /EX-8\.4 is recorded as blocked at desktop\. Only a pass is carried: walk it again\./],
+    [carry('AC-8.2', '--decision', 'D-1'), /AC-8\.2 is recorded as fail at desktop\. Only a pass is carried: walk it again, once it is fixed\./],
+  ]
+  const before = rows(dir)
+  const settled = [carry('EX-8.1', '--decision', 'D-1'), carry('EX-8.2', ...ruling('Cut it, that is fine.'))]
+
+  // Then each refusal says what to do and changes nothing, and each settled one names what settled it and waits for the auditor
+  for (const [{ status, out }, says] of refused) {
+    assert.equal(status, 1, out)
+    assert.match(out, says)
+  }
+  assert.doesNotMatch(before, /carried/)
+  for (const { status, out } of settled) assert.equal(status, 0, out)
+  const after = rows(dir)
+  assert.ok(after.includes(`EX-8.1\tdesktop\tfail\tEX-8.1-desktop.png\ttwo orders [carried from ${walked}: settled by D-1; the change only renames a constant]\n`), after)
+  assert.ok(after.includes(`EX-8.1\tphone\tpass\tEX-8.1-phone.png\tone order [carried from ${walked}: the change only renames a constant]\n`), after)
+  assert.ok(after.includes(`cut short [carried from ${walked}: settled by the user's "Cut it, that is fine."; the change only renames a constant]\n`), after)
+  assert.deepEqual(unauditedCarries(dir), ['EX-8.1', 'EX-8.2'])
 })

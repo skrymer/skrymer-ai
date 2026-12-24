@@ -555,3 +555,113 @@ test('the code a check ran on reads the same once committed, the project’s doc
   assert.ok(beside.trees.includes(committed))
   assert.deepEqual({ doc, page, mode, untracked }, { doc: true, page: false, mode: false, untracked: false })
 })
+
+/** A branch of issue 42 whose first judge was just briefed on its commit, with `fix`, which commits files and runs the check. */
+function judged() {
+  const dir = project({ ...KOTLIN_CHANGE, ...cart(1) }, { base: cart(0) })
+  git(dir, 'switch', '-qc', '42-cart-total')
+  git(dir, 'add', '-A')
+  git(dir, 'commit', '-qm', 'Total the cart')
+  const brief = () => saveRound(dir, 'code-reviewer', 'code-reviewer', git(dir, 'rev-parse', 'HEAD'))
+  brief()
+  const check = (...args) => runScript(SCRIPT, dir, ['check', ...args])
+  const commit = (files, message) => {
+    writeFiles(dir, files)
+    git(dir, 'add', '-A')
+    git(dir, 'commit', '-qm', message)
+  }
+  const fix = (files, message, ...args) => (commit(files, message), check(...args))
+  return { dir, brief, check, commit, fix }
+}
+const cart = (total, head = '// The cart') => ({ 'web/src/utils/cart.ts': `${head}\n\n\n\n\nexport const total = ${total}\n` })
+const ran = (dir) => ['api', 'web'].flatMap((root) => ['api-build.ran', 'web-lint.ran'].filter((file) => existsSync(join(dir, root, file))))
+const STOPS = /STOP: nothing was built: a source file has changed for the third time/
+
+test('the check stops at a source file’s third change since the first judge’s brief, naming its commits, until it is told why', () => {
+  // Given a file fixed after the first judge's brief in two checks, another fixed beside it once
+  const { dir, check, fix } = judged()
+  const two = [fix({ ...cart(2), 'api/src/main/kotlin/acme/Order.kt': 'package acme\n\nclass Order(val id: Long)\n' }, 'Widen the total'), fix(cart(3), 'Narrow the total')]
+  for (const file of ['api/api-build.ran', 'web/web-lint.ran']) rmSync(join(dir, file))
+
+  // When it is fixed a third time, checked again as it is, then with an answer, and once more with none
+  const third = fix(cart(4), 'Widen it again')
+  const passed = lastCheck(dir).passed
+  const again = check()
+  const built = ran(dir)
+  const told = check('--why', 'The two widths share one track, so this fix sizes the track.')
+  const after = check()
+
+  // Then only the third stops, before any build, naming that file alone with its commits and what to give, and the answer runs it
+  for (const { status, out } of [...two, told, after]) assert.equal(status, 0, out)
+  for (const { status, out } of [third, again]) {
+    assert.equal(status, 1)
+    assert.match(out, STOPS)
+    assert.match(out, /web\/src\/utils\/cart\.ts, changed at 3 checks:\n\s+[0-9a-f]{7,} Widen the total\n\s+[0-9a-f]{7,} Narrow the total\n\s+[0-9a-f]{7,} Widen it again\n/)
+    assert.match(out, /check --why "<the root cause, and how this fix takes another approach>"/)
+    assert.doesNotMatch(out, /Order\.kt|Total the cart/)
+  }
+  assert.deepEqual([passed, built], [null, []])
+  assert.deepEqual(ran(dir), ['api-build.ran', 'web-lint.ran'])
+  const events = readEvents(join(dir, '.git', 'skrymer-ai', 'events', '42.jsonl')).filter(({ type }) => type === 'repeated-fix')
+  assert.deepEqual(events.map(({ files, why }) => ({ files, why })), [{ files: [{ file: 'web/src/utils/cart.ts', times: 3 }], why: 'The two widths share one track, so this fix sizes the track.' }])
+})
+
+test('each further change to the file asks again, and a decision given as the reason has to be logged', () => {
+  // Given a file whose third change was explained
+  const { dir, check, fix } = judged()
+  for (const total of [2, 3]) fix(cart(total), `Total ${total}`)
+  assert.equal(fix(cart(4), 'Total 4', '--why', 'One root cause').status, 0)
+
+  // When it changes once more without a commit, then is left to a decision that isn't logged, and to one that is
+  writeFiles(dir, cart(5))
+  const fourth = check()
+  const unlogged = check('--why', 'D-1: left to #50')
+  writeFiles(dir, { '.git/skrymer-ai/decisions/42.md': '# Decisions\n\n## D-1: Is a wide total cut?\n\n- **Decided:** left to #50\n' })
+  const logged = check('--why', 'D-1: left to #50')
+
+  // Then it stops until the decision is there
+  assert.match(fourth.out, /cart\.ts, changed at 4 checks:[\s\S]*and what is not committed yet/)
+  assert.match(unlogged.out, /STOP: --why names D-1, which is no logged decision/)
+  assert.deepEqual([fourth.status, unlogged.status, logged.status], [1, 1, 0], logged.out)
+})
+
+test('tests, docs, generated files, a check with nothing new, a rebase and changes before the first judge don’t count', () => {
+  // Given a branch checked three times before its first judge
+  const { dir, brief, check, commit, fix } = judged()
+  runScript(SCRIPT, dir, ['done'])
+  for (const total of [2, 3, 4]) assert.equal(fix(cart(total), `Total ${total}`).status, 0)
+  brief()
+
+  // When files that are no source change in three checks, the file changes twice, the default branch changes it too, and nothing changes
+  const others = (n) => ({ 'web/src/utils/cart.test.ts': `test ${n}\n`, 'web/README.md': `${n}\n`, 'web/src/api/generated/client.gen.ts': `export const n = ${n}\n`, 'api/src/generated/jooq/Cart.kt': `class Cart${n}\n`, 'api/openapi.json': `{ "n": ${n} }\n` })
+  const quiet = [1, 2, 3].map((n) => fix(others(n), `Others ${n}`))
+  const [once, twice] = [5, 6].map((total) => fix(cart(total), `Total ${total}`))
+  git(dir, 'switch', '-qc', 'upstream', 'origin/main')
+  commit(cart(0, '// The cart, on main'), 'On main')
+  git(dir, 'push', '-q', 'origin', 'upstream:main')
+  git(dir, 'switch', '-q', '42-cart-total')
+  git(dir, 'fetch', '-q')
+  git(dir, 'rebase', '-q', 'origin/main')
+  const still = [check(), check()]
+  const third = fix(cart(7), 'Total 7')
+
+  // Then only the source file's third change since the brief stops, with the commits that made it
+  for (const { status, out } of [...quiet, once, twice, ...still]) assert.equal(status, 0, out)
+  assert.match(third.out, STOPS)
+  assert.match(third.out, /cart\.ts, changed at 3 checks:\n\s+\S+ Total 5\n\s+\S+ Total 6\n\s+\S+ Total 7\n/)
+  assert.doesNotMatch(third.out, /openapi|generated|test\.ts|README|Total 4|On main/i)
+})
+
+test('a new sign-off starts the count of changes again', () => {
+  // Given a file changed twice since the first judge of a sign-off that is then over
+  const { dir, brief, fix } = judged()
+  for (const total of [2, 3]) fix(cart(total), `Total ${total}`)
+  runScript(SCRIPT, dir, ['done'])
+
+  // When the next one briefs its first judge and the file changes twice more, then a third time
+  brief()
+  const [one, two, three] = [4, 5, 6].map((total) => fix(cart(total), `Total ${total}`))
+
+  // Then only its own third change stops
+  assert.deepEqual([one.status, two.status, three.status], [0, 0, 1], one.out + two.out)
+})

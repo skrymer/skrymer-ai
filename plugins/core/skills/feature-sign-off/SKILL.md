@@ -67,6 +67,7 @@ and how to record a sign-off that was given up.
    runs each touched stack's `check` command (the full build and tests) in its root. When the
    plan names no check to run, say so in the report and go on. A FAILED stack stops the sign-off before any
    agent is spawned: fix it and re-run. No judge's brief renders until the check passed.
+   Once a judge was briefed, it also stops at a source file's third change: find the root cause first.
 3. **Start the run log.** Keep, for the rest of the run: every agent's transcript path
    (`output_file`), recorded as you spawn it; one diff file per gate, written to the scratchpad
    (`git diff <base> <commit> > diff-<gate>.patch`), never one file rewritten as fixes land; and
@@ -129,8 +130,8 @@ ledger's proof, the fixes and the second round, and gate 5. Launch no judge befo
    **After the last fix, no verdict may stand for code that changed under it.** Stamp the commit
    (`verify.mjs result head <issue>`) and run its `check --explore`, which names each criterion and
    charter walked before a change, with the files changed since. Walk again each one a change can
-   reach, a charter by a fresh tester, and carry the rest (`verify.mjs result carry <AC|EX> --note "<why no change
-   reaches it>"`). When in doubt, walk. A pack claim no charter has tested yet goes to that tester too.
+   reach, a charter by a fresh tester, and carry the rest (`verify.mjs result carry`) with why no
+   change reaches it, a charter's settled fail too, with its `--decision` or `--ruling`. When in doubt, walk.
    Then spawn the **verdict auditor** (`core:verdict-auditor`) with the results file and the diff:
    it judges each carried reason, and names each input no walk reached. Drive what it lists as
    UNCOVERED or WEAK, and walk each carry it refuses. A FAIL is fixed and walked again. The

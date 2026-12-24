@@ -59,7 +59,8 @@ import { gitIn } from './config.mjs'
 import { eventsFile, readEvents } from './events.mjs'
 import { ghError, runGh, trackerOf } from './gh.mjs'
 import { Stop, tableUnder } from './markdown-table.mjs'
-import { RESOLUTIONS, ruledAnswers, straight } from './rulings.mjs'
+import { straight } from './issue-text.mjs'
+import { RESOLUTIONS, ruledAnswers } from './rulings.mjs'
 import { issueAt } from './session-ledger.mjs'
 
 const SCRIPT = fileURLToPath(import.meta.url)

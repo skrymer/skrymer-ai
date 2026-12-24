@@ -41,11 +41,15 @@ passed. `verify.mjs` is the skill's one entrypoint, as in [SKILL.md](../SKILL.md
    origin, add `--base <ref>`, the base the user names. Send its output as the tester's prompt
    **exactly as printed**: never retyped, trimmed or added to. The sign-off checks the tester's
    transcript (`transcript.mjs check <transcript> break-it-tester`), which compares the brief it
-   was sent with the one rendered, byte for byte. A re-run takes `--label 2`, `3` and on, and
-   its check the same label.
+   was sent with the one rendered, byte for byte. A run after a fix takes `--label 2`, `3` and on, and
+   its check the same label. A tester the check rejects is rendered again under the label it had.
 
    On a run after a fix, `claims` also names each stale charter the fix can reach, as "Drive again:
-   <EX key>: <the charter>", never with its earlier result.
+   <EX key>: <the charter>", never with its earlier result. A sign-off's third tester and each after it
+   gets the diff since the one before, which the renderer fills in. A charter's fail the fix can't
+   reach is carried once it is settled: `result carry <EX key> --note "<why no change reaches it>"` with
+   `--decision D-<n>`, the logged decision that settled it, or `--ruling "<the user's words>" --issue <file>`.
+   One nobody settled is fixed, then driven again.
 
    Its contract (the charter form, the heuristic families, the report) is in its definition.
    Add nothing that says what passed or what the change is for. A claim names the kind of

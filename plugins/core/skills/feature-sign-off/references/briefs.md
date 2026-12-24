@@ -23,11 +23,12 @@ judge raises it again.
 
 **A judge has two rounds, and the adversary one.** A round is a commit it is briefed on, and a brief
 rendered again under the label it had is a relaunch: it keeps its commit and starts none. The renderer adds the commits since the first round to a
-second round's brief, and refuses a third.
+second round's brief, and refuses a third. The break-it tester has no such limit, but from a sign-off's third on its diff is
+what changed since the tester before it, and it derives new charters from that alone.
 
 The renderer fills from the branch: the repo, whether it is a worktree, the base, the commit, and
 the gate's diff, saved without lockfiles. For the conformance auditor it fills core's scripts folder, whose `transcript.mjs session` reads a session's steps on the issue. For the design reviewer it also fills the principles
-doc's path and the playbooks the commit's changed files follow, from the project's skill rules. For the acceptance ledger it fills how each stack root the change touches names a test, from its pack's `testName`, and leaves that line out when none names its form. Fill every other slot. A slot with nothing to say takes
+doc's path and the playbooks the commit's changed files follow, from the project's skill rules. For the acceptance ledger it fills how each stack root the change touches names a test, from its pack's `testName`, and leaves that line out when none names its form. For the break-it tester it makes an empty folder outside the repo, new for each label, for the files a charter feeds the app, and for the verdict auditor it names the decisions file. Fill every other slot. A slot with nothing to say takes
 "none", and one left out stops the render. `--slot` takes its value literally; `--slot-file`
 reads one from a file, for output too long to quote, such as the scope script's.
 

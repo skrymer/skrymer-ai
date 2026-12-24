@@ -85,7 +85,7 @@ import { fileURLToPath } from 'node:url'
 import { assertionEdits } from './assertion-edits.mjs'
 import { branchOf } from './branch.mjs'
 import { ANSWER, APPLIED, OUTCOME, STANDING, appliedAnswers, decisionProblems, decisionsFile, misnamed, publishedAt, publishedState, readDecisions, runningSince, sameWords, standingAnswers } from './decisions.mjs'
-import { agentsOwnIn, flat, LOGGED, RESOLUTIONS, ruledAnswers, ruling, straight } from './rulings.mjs'
+import { LOGGED, RESOLUTIONS, ruledAnswers, ruling } from './rulings.mjs'
 import { ledgerReport, mutationsOf, testRows, verdictIds } from './ledger-report.mjs'
 import { cells, Stop, tableUnder } from './markdown-table.mjs'
 import { openRejections, verdictsIn } from './resolutions-report.mjs'
@@ -94,7 +94,7 @@ import { eventsFile, logEvent, readEvents } from './events.mjs'
 import { lastCheck, lastPlan, unauditedCarries } from './sign-off-state.mjs'
 import { issueAt } from './session-ledger.mjs'
 import { exploredCharters, staleKeys, walkedKeys } from './verify-result.mjs'
-import { byIssue, criteriaIn, forged, trusted } from './issue-text.mjs'
+import { agentsOwnIn, byIssue, criteriaIn, flat, forged, straight, trusted } from './issue-text.mjs'
 
 export { cells, RESOLUTIONS, Stop, tableUnder }
 

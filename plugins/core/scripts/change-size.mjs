@@ -58,16 +58,15 @@ export function sizeOf(projectDir, branch, config) {
   const other = left.find((commit) => commit !== branch.base)
   if (!left.length) reasons.push('nothing tells which branch is the default one, so neither how much of the change was measured')
   if (other) reasons.push(`it was measured from ${branch.base.slice(0, 7)}, and the branch left the default branch at ${other.slice(0, 7)}`)
-  const isTest = (file) => TEST.test(file) || config.duplication.some(({ tests }) => tests.some((glob) => matchesGlob(file, glob)))
   const changed = changedFiles(projectDir, branch)
   const outside = changed.find((file) => file.startsWith('../') && !DOC_AT_TOP.test(relative(branch.top, join(projectDir, file))))
   if (outside) reasons.push(`${outside} is outside the project, which may build on it`)
   const files = changed.filter((file) => !file.startsWith('../'))
   for (const file of files) {
-    const what = riskOf(file, config, isTest(file))
+    const what = riskOf(file, config, isTest(file, config))
     if (what) reasons.push(`${file} is ${what}`)
   }
-  const source = files.filter((file) => !isTest(file) && !isDoc(file, config))
+  const source = files.filter((file) => isSource(file, config))
   const stacks = [...new Set(config.stacks.map(({ root }) => root))].sort((a, b) => b.length - a.length)
   const roots = new Set(source.map((file) => stacks.find((root) => !root || file.startsWith(`${root}/`)) ?? null))
   if (roots.has(null)) reasons.push(`${source.find((file) => !stacks.some((root) => !root || file.startsWith(`${root}/`)))} is in no stack, so any of them may build on it`)
@@ -102,6 +101,11 @@ function whereItLeft(projectDir, git) {
     return ['main', 'master'].flatMap(from)
   }
 }
+
+/** Whether [file] is source, which is neither a test nor a doc. */
+export const isSource = (file, config) => !isTest(file, config) && !isDoc(file, config)
+
+const isTest = (file, { duplication }) => TEST.test(file) || duplication.some(({ tests }) => tests.some((glob) => matchesGlob(file, glob)))
 
 /** Every path the branch changed, a moved file's old one too, relative to the project, those outside it included. */
 function changedFiles(projectDir, { top, base, git, untracked }) {
