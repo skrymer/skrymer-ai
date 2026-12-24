@@ -7,7 +7,7 @@
  *
  * The comment holds one line of its own, `**Escaped from:** #<issue>, <gate>` or `**Escaped from:** unknown`. Triage
  * writes it, and the sign-off of the bug's fix writes another where the fix shows otherwise: the newest stands. Only
- * a comment of somebody who can write to the repo counts, since anyone may comment on a public one.
+ * a comment of the repo's owner, a member or a collaborator counts, since anyone may comment on a public one.
  * `rework.mjs` counts them by feature and gate. `SKRYMER_AI_GH` names another command to run in place of gh.
  */
 
@@ -22,14 +22,16 @@ const SCRIPT = fileURLToPath(import.meta.url)
 
 /**
  * The gates a bug can have escaped, by the names the rework report counts gates by: a judging agent, the
- * project's own check, the verify walk-through, or `none` for a bug no gate could have caught. A name is added here,
+ * project's own check, the list of weakened tests, the verify walk-through, or `none` for a bug no gate could have caught. A name is added here,
  * never changed, so old counts keep their meaning.
  */
-export const ESCAPE_GATES = ['check', 'code-reviewer', 'design-reviewer', 'security-reviewer', 'check-adrs', 'language-judge', 'verify', 'break-it-tester', 'mutant-triager', 'acceptance-ledger', 'adversary', 'none']
+export const ESCAPE_GATES = ['check', 'test-weakening', 'code-reviewer', 'design-reviewer', 'security-reviewer', 'check-adrs', 'language-judge', 'verify', 'break-it-tester', 'mutant-triager', 'acceptance-ledger', 'adversary', 'none']
 
 const TRUSTED = ['OWNER', 'MEMBER', 'COLLABORATOR']
 const NO_BUG = ['NOT_PLANNED', 'DUPLICATE']
 const LIMIT = 1000
+/** How many comments gh's listing gives of each issue at most. */
+const LISTED_COMMENTS = 100
 const LOCAL = "a local tracker's issue numbers restart in each feature's folder, so a number names no feature"
 
 /**
@@ -49,7 +51,7 @@ export function escapedFrom(comments) {
   if (said === undefined) return null
   if (said === 'unknown') return { unknown: true }
   const [, from, gate] = /^#(\d+), (\S+)$/.exec(said) ?? []
-  return from ? { from, gate } : { unread: said }
+  return from ? { from: String(Number(from)), gate } : { unread: said }
 }
 
 /** The project's bugs, `{ bugs, cut }`, each with its `number`, when it was `filed` and what its line `says`, or `{ why }` they can't be read. */
@@ -59,9 +61,20 @@ async function bugsOf(projectDir) {
   if (tracker.kind === 'local') return { why: LOCAL }
   const run = runGh(projectDir, ['list', '--state', 'all', '--label', tracker.labels.bug, '--limit', String(LIMIT), '--json', 'number,createdAt,stateReason,comments'])
   if (run.status !== 0) return { why: `gh couldn't list the bugs: ${ghError(run).replaceAll(/\s*\n\s*/g, ' ')}` }
-  const all = JSON.parse(run.stdout)
-  const bugs = all.filter(({ stateReason }) => !NO_BUG.includes(stateReason)).map(({ number, createdAt, comments }) => ({ number, filed: Date.parse(createdAt), says: escapedFrom(comments) }))
-  return { bugs, cut: all.length >= LIMIT }
+  try {
+    const all = JSON.parse(run.stdout)
+    const bugs = all.filter(({ stateReason }) => !NO_BUG.includes(stateReason)).map(({ number, createdAt, comments }) => ({ number, filed: Date.parse(createdAt), says: escapedFrom(comments.length < LISTED_COMMENTS ? comments : commentsOf(projectDir, number)) }))
+    return { bugs, cut: all.length >= LIMIT }
+  } catch (error) {
+    return { why: `gh's list of bugs couldn't be read: ${error.message.replaceAll(/\s*\n\s*/g, ' ')}` }
+  }
+}
+
+/** Every comment of the bug [number]: gh's listing gives only the oldest hundred, and the newest line stands. */
+function commentsOf(projectDir, number) {
+  const run = runGh(projectDir, ['view', String(number), '--json', 'comments'])
+  if (run.status !== 0) throw new Error(`the comments on #${number}: ${ghError(run)}`)
+  return JSON.parse(run.stdout).comments
 }
 
 /**
@@ -85,19 +98,19 @@ export async function escapedBugs(projectDir, issues) {
       const own = found.get(issue)
       const { signOffs } = issues.find((each) => each.issue === issue)
       if (!own.length && !signOffs.length) return []
-      return [`escaped bugs: ${byGate(own)}; ${signOffs.length ? `last signed off on ${day(Math.max(...signOffs.map(({ at }) => at)))}` : 'no sign-off of it was recorded'}`]
+      return [`escaped bugs: ${byGate(own)}; ${signOffs.length ? `last sign-off started on ${day(Math.max(...signOffs.map(({ at }) => at)))}` : 'no sign-off of it was recorded'}`]
     },
     total: [
       `escaped bugs: ${byGate(counted)}, in ${[...found.values()].filter((own) => own.length).length} of ${plural(issues.length, 'issue')}`,
       ...bugs.flatMap(({ number, says }) => problemOf(says, recorded).map((problem) => `bug #${number} ${problem}`)),
-      `bugs filed since the first recorded sign-off, on ${day(first)}: ${since.length}, of which ${unmarked} ${unmarked === 1 ? 'has' : 'have'} no "Escaped from" line and ${unknown} ${unknown === 1 ? 'reads' : 'read'} unknown`,
-      ...(cut ? [`only the ${LIMIT} newest bugs were read, so an older one isn't counted`] : []),
+      `bugs filed since the first recorded sign-off, on ${day(first)}: ${since.length}, of which ${unmarked} ${unmarked === 1 ? 'has' : 'have'} no "Escaped from" line, triaged or not, and ${unknown} ${unknown === 1 ? 'reads' : 'read'} unknown`,
+      ...(cut ? [`only the ${LIMIT} newest bugs were read, so any older one isn't counted`] : []),
     ],
   }
 }
 
 /** The issues signed off with [issue]: those its [events]' branches name beside it. */
-const togetherWith = (issue, events) => new Set([issue, ...events.flatMap(({ branch }) => (typeof branch === 'string' ? issuesOfBranch(branch) : [])).filter((_, __, all) => all.includes(issue))])
+const togetherWith = (issue, events) => new Set([issue, ...events.flatMap(({ branch }) => (typeof branch === 'string' ? issuesOfBranch(branch) : []))])
 
 /** Why the line that [says] this counts under no issue, or nothing. */
 function problemOf(says, recorded) {

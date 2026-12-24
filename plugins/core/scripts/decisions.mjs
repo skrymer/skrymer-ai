@@ -342,11 +342,15 @@ const fieldLine = ([name, value]) => `- **${name}:** ${value}`
 
 /** Whether each of [lines] is outside a code block, whose headings and fields are examples. */
 export function outsideCode(lines) {
-  let inCode = false
+  let open = null
   return lines.map((line) => {
-    const fence = /^\s{0,3}(?:```|~~~)/.test(line)
-    if (fence) inCode = !inCode
-    return !fence && !inCode
+    const fence = /^\s{0,3}(`{3,}|~{3,})/.exec(line)?.[1]
+    // Only a fence of its own kind, as long or longer, closes a block.
+    const closes = open && fence?.startsWith(open)
+    const read = !fence && !open
+    if (closes) open = null
+    else if (fence && !open) open = fence
+    return read
   })
 }
 

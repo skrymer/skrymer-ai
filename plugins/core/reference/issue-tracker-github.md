@@ -11,7 +11,7 @@ Issues and epics for this repo live as GitHub issues. Use the `gh` CLI for all o
 - **Comment on an issue**: `gh issue comment <number> --body "..."`
 - **Apply / remove labels**: `gh issue edit <number> --add-label "..."` / `--remove-label "..."`
 - **Close**: `gh issue close <number> --comment "..."` for delivered work; add `--reason "not planned"` for `wontfix`, or `--duplicate-of <original>` for a duplicate, so the tracker records why.
-- **Say where a bug came from**: core's `escaped-bugs.mjs mark`, which `/core:triage` and the sign-off run. It comments `**Escaped from:** #<issue>, <gate>` or `**Escaped from:** unknown` on the bug, a line of its own. The newest one by somebody who can write to the repo stands, and the rework report counts them.
+- **Say where a bug came from**: core's `escaped-bugs.mjs mark`, which `/core:triage` and the sign-off run. It comments `**Escaped from:** #<issue>, <gate>` or `**Escaped from:** unknown` on the bug, a line of its own. The newest one by the repo's owner, a member or a collaborator stands, and the rework report counts them.
 
 Infer the repo from `git remote -v` — `gh` does this automatically when run inside a clone.
 

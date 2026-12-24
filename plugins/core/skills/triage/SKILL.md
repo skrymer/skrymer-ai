@@ -96,11 +96,11 @@ Show counts and a one-line summary per issue. Let the maintainer pick.
 9. **Say where a bug came from**, once it is confirmed and not a duplicate, whatever its state: which feature brought it in, and which gate of that feature's sign-off should have caught it. Find the commit that did (`git log -S'<the code at fault>'`, `git blame`), and the issue it was for: its message, its branch or its PR. Then, `<scripts>` being `<base>/../../scripts` and `<base>` this skill's base directory:
 
    ```
-   node <scripts>/escaped-bugs.mjs mark <bug> --from <issue> --gate <gate>
-   node <scripts>/escaped-bugs.mjs mark <bug> --unknown
+   node <scripts>/escaped-bugs.mjs mark 88 --from 12 --gate code-reviewer
+   node <scripts>/escaped-bugs.mjs mark 88 --unknown
    ```
 
-   The first only when the history shows it, never by a guess from what the bug is about: else the second. `none` is the gate for a bug no gate could have caught, and the script lists the others. It posts the comment itself, and says so where the tracker keeps none.
+   Give the numbers bare: a shell takes `#88` for a comment. The first only when the history shows the feature, never by a guess from what the bug is about: else the second. `none` is the gate for a bug no gate could have caught, and the script lists the others. It posts the comment itself, and says so where the tracker keeps none.
 
 ## Quick state override
 
