@@ -973,7 +973,7 @@ test('a decision or a row logged by mistake is dropped, and one published is not
 
 test('an entry whose heading was mistyped by hand can be taken out and written again', () => {
   // Given a file written by hand, two of its headings in another form than an entry's, one after the other
-  const own = project([entry('D-1').replace('## D-1:', '### D-1:'), entry('D-2').replace('## D-2:', '## **D-2**:'), entry('D-3')])
+  const own = project([entry('D-1').replace('## D-1:', '### D-1:'), entry('D-2').replace('## D-2:', '### **D-2**:'), entry('D-3')])
   const refused = own.publish()
 
   // When the first is dropped, then the second, and both are written whole
@@ -985,7 +985,7 @@ test('an entry whose heading was mistyped by hand can be taken out and written a
   // Then publishing says what to do, each goes alone, and the file can be published
   assert.match(refused.stdout, /"### D-1: May a quantity be negative\?".*decisions\.mjs drop D-1/)
   assert.deepEqual([first.status, second.status, both.status], [0, 0, 0], first.stdout + second.stdout + both.stdout)
-  assert.match(between, /## \*\*D-2\*\*:[\s\S]*## D-3:/)
+  assert.match(between, /### \*\*D-2\*\*:[\s\S]*## D-3:/)
   assert.deepEqual(readDecisions(own.file).map(({ id }) => id).sort(), ['D-1', 'D-2', 'D-3'])
   assert.equal(own.publish().status, 0)
 })
@@ -1054,4 +1054,20 @@ test('a settled row keeps the words that settled it, and its section goes with t
   assert.deepEqual([other.status, field.status, dropped.status], [1, 1, 0])
   assert.match(other.stdout, /^STOP: CR-4 was settled by "keep it small"/)
   assert.doesNotMatch(readFileSync(own.file, 'utf8'), /Settled/)
+})
+
+test('a write touches neither code right under a field, nor a line outside the settled rows, and leaves an empty field out', () => {
+  // Given an entry whose reason has a code block on the next line, followed by a line that looks like a settled row
+  const own = project([entry('D-1', { Why: 'it reads\n```\nlimit < 0\n```' }), '- CR-4: "of no section" — text\n\n## Settled by your standing answers\n\n- CR-4: "keep it small" — left it\n'])
+
+  // When the reason, a new entry with an empty field and the row are written
+  const { status, stdout } = written(own, `## D-1\n- **Why:** the design says so\n${entry('D-2', { 'Overturned by': '' })}## Settled by your standing answers\n- CR-4: "keep it small" — left it, again\n`)
+
+  // Then the code and the line stand, the row changed in its place, and there is no empty field
+  assert.equal(status, 0, stdout)
+  const after = readFileSync(own.file, 'utf8')
+  assert.match(after, /the design says so\n```\nlimit < 0\n```/)
+  assert.match(after, /"of no section" — text\n/)
+  assert.match(after, /"keep it small" — left it, again\n/)
+  assert.doesNotMatch(after, /Overturned by/)
 })
