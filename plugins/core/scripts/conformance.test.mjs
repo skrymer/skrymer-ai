@@ -126,7 +126,7 @@ function instance({ simplifyAt = '10:01:00', adversaryBrief, skipRow = false, ba
       paths[name],
       empty ? '' : (forwarded ? line({ type: 'attachment', timestamp: at(forwarded), attachment: { type: 'queued_command', prompt: 'Keep the label.', timestamp: at(forwarded), forwardedIntent: true } }) : '') +
         line({ type: 'user', message: { role: 'user', content: sent } }) +
-        (handback ? line({ type: 'assistant', message: { id: `msg_${name}`, role: 'assistant', content: [{ type: 'tool_use', id: `h-${name}`, name: 'SubagentHandback', input: { message: 'No findings.' } }] } }) : '')
+        (handback ? line({ type: 'assistant', message: { id: `msg_${name}`, role: 'assistant', content: [{ type: 'tool_use', id: `h-${name}`, name: 'SubagentHandback', input: { message: name === 'resolutions' ? '| CR-1 | UPHELD | read |' : 'No findings.' } }] } }) : '')
     )
     writeFileSync(join(subagents, `agent-${name}.meta.json`), JSON.stringify({ agentType: type }))
   }
@@ -158,8 +158,8 @@ function instance({ simplifyAt = '10:01:00', adversaryBrief, skipRow = false, ba
 const conform = (dir, ...args) => runScript(SCRIPT, dir, ['conform', '--issue', '42', ...args], { PATH: `${join(dir, 'bin')}${delimiter}${process.env.PATH}` })
 const deviations = (stdout) => stdout.slice(stdout.indexOf('--- deviations'))
 
-/** The Sources rows of what every sign-off runs, each with nothing found, given the transcripts' [paths]. */
-const alwaysRun = (paths) => ['test-weakening', 'adversary', 'acceptance-ledger'].map((agent) => `| ${agent} | ${paths[agent] ?? paths.adversary} | 0 |\n`).join('')
+/** The Sources rows of what every sign-off runs, each with nothing found or rejected, given the transcripts' [paths]. */
+const alwaysRun = (paths) => ['test-weakening', 'adversary', 'acceptance-ledger', 'resolutions'].map((agent) => `| ${agent} | ${paths[agent] ?? paths.adversary} | 0 |\n`).join('')
 
 test('conform finds no deviation in an instance that followed every step’s text', () => {
   // Given issue 42's instance, built under the gates and signed off in core's order with rendered briefs

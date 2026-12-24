@@ -42,6 +42,7 @@ import { briefHash } from './brief.mjs'
 import { inside, isTddGated, loadConfig, loadConfigFor, requiredSkills } from './config.mjs'
 import { eventsFile, readEvents } from './events.mjs'
 import { gatedFor, offendingPaths } from './gated-write-guard.mjs'
+import { NOT_RESOLVED } from './pack-lint.mjs'
 import { bare, briefNames, briefOf, discover, firstTime, gitPath, HANDBACK, iso, signOffStart, toolResults, toolUses } from './transcript.mjs'
 
 const HERE = dirname(fileURLToPath(import.meta.url))
@@ -102,9 +103,6 @@ export const SKILL_STEP = { simplify: 'simplify', 'mutation-test': 'mutation', v
 
 /** What runs in every sign-off whatever the project selects. */
 const FIXED = ['sign-off-judging', 'test-weakening', 'adversary', 'acceptance-ledger', 'resolutions', 'sign-off-close']
-
-/** The outcomes of a finding that changed code. */
-const NO_FIX = ['justified', 'claim']
 
 /** Steps that run after this check, so one not yet run is pending. */
 const AFTER = ['conformance', 'retro']
@@ -198,7 +196,7 @@ function orderAndPresence({ events, start, gates, audit, small, agents, conducto
   }
   deviations.sort((a, b) => present.findIndex(({ evidence }) => evidence === a.evidence[0]) - present.findIndex(({ evidence }) => evidence === b.evidence[0]))
   // A small change gets no adversary, and the resolutions pass only once a finding was fixed, decided or dismissed (ADR 0060).
-  const fixed = events.some(({ type, at, rows }) => type === 'findings' && Date.parse(at) >= start && rows?.some(({ outcome }) => !NO_FIX.includes(outcome)))
+  const fixed = events.some(({ type, at, rows }) => type === 'findings' && Date.parse(at) >= start && rows?.some(({ outcome }) => !NOT_RESOLVED.includes(outcome)))
   const skipped = small ? ['adversary', ...(fixed ? [] : ['resolutions'])] : []
   const expected = [...new Set(['preflight', 'plan', ...(gates ?? []), ...FIXED.filter((step) => !skipped.includes(step)), ...(audit ? AFTER : [])])]
   const unknown = expected.filter((step) => !(step in RANK))

@@ -14,12 +14,13 @@ For behaviour nothing defines, you may add a criterion. End it with `(decided by
 
 ## When to stop instead
 
-Only where going on can't be undone or isn't yours to decide:
+Only where going on can't be undone or isn't yours to decide. The question then says `Only you can answer this:` and why, in one of these lines, and a hook refuses any other while the sign-off runs:
 
-- an action outside the repo and its tracker, or one that destroys data;
-- a decision that weakens security or privacy;
-- a decision that contradicts an acceptance criterion or a recorded decision, where no option keeps to it;
-- a question whose answers lead to different features, so a wrong guess throws most of the work away.
+- `it acts outside the repo or destroys data`, the tracker being no part of outside;
+- `it weakens security or privacy`;
+- `it goes against a criterion or a recorded decision, and no option keeps to it`;
+- `the answers lead to different features`, so a wrong guess throws most of the work away;
+- `you asked to decide this`, in words of the user's, never a handoff's own rule to stop and ask.
 
 A standing answer covers none of these. First do all the work that doesn't depend on the answer, then put every open question in one message, each with your recommendation, and pause as the sign-off's skill says.
 
@@ -49,4 +50,17 @@ Before the close, publish them as one issue, and link it from the PR:
 
 ## When the user has looked
 
-`/core:review-decisions` takes their answers, once the sign-off is over: words they give while it runs are a ruling, written on the issue. Run it, for answers already given, before a new sign-off of the feature changes anything.
+`/core:review-decisions` takes their answers, once the sign-off is over: words they give while it runs are a ruling, written on the issue. Where they settle a decision already published, end the cell with it, `RULED: "<their words>" — <what was done> — D-3`, and put the same words on its entry, then publish it again:
+
+```
+node <scripts>/decisions.mjs write --pack <pack> --issue <file> <<'END'
+## D-3
+- **Your answer:** "<their words>"
+- **Outcome:** overturned
+END
+node <scripts>/decisions.mjs publish --pack <pack> --issue <file> --title "<the feature>"
+```
+
+`Outcome` is `kept` where they ask for no change to it.
+
+Run the review, for answers already given, before a new sign-off of the feature changes anything.

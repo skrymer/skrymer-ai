@@ -14,8 +14,8 @@ import { homedir } from 'node:os'
 import { resolve } from 'node:path'
 import { denyAs, gitIn } from './config.mjs'
 import { isShell, stepsOf } from './shell-words.mjs'
-import { coreSkill, isRunning, newPhases, SIGN_OFF, SIGN_OFF_CLOSE, SIGN_OFF_JUDGING, walk } from './sign-off-phases.mjs'
-import { readEntries, skillCheck, toolUses, typedPrompt, withoutFailedSkills } from './transcript-entries.mjs'
+import { runsBeforeClose } from './sign-off-phases.mjs'
+import { readEntries, skillCheck } from './transcript-entries.mjs'
 
 /** Words a command may stand behind in a script. */
 const KEYWORDS = new Set(['if', 'then', 'elif', 'else', 'do', 'while', 'until', '!', '{', 'time'])
@@ -91,30 +91,6 @@ function into(dir, word) {
   return next && existsSync(next) ? next : null
 }
 
-/**
- * Whether a sign-off runs in the session's [entries] and has not come to its close. It runs as the phase split has it
- * (`walk`), and from its judging on where that begins outside it: in a session that takes up a handed-off
- * sign-off, or back from rework.
- */
-function holdsPushes(entries, isSkill) {
-  const knows = (name) => isSkill(name) || coreSkill(name, isSkill) !== null
-  const start = { type: 'user', message: { content: `<command-name>/${SIGN_OFF}</command-name>` } }
-  const state = newPhases()
-  let held = false
-  for (const entry of withoutFailedSkills(entries)) {
-    const typed = typedPrompt(entry, knows)?.skill
-    const called = toolUses(entry).filter(({ name, input }) => name === 'Skill' && typeof input?.skill === 'string').map(({ input }) => input.skill)
-    const skills = [typed, ...called].flatMap((name) => (name ? [coreSkill(name, isSkill)] : []))
-    if (skills.includes(SIGN_OFF_JUDGING) && !isRunning(state)) walk([start], knows, state)
-    const ran = isRunning(state)
-    walk([entry], knows, state)
-    if (skills.includes(SIGN_OFF_CLOSE) || (ran && !isRunning(state))) held = false
-    // The agent loads the sign-off again after a compaction, its close included; the user typing it begins a new one.
-    else if (skills.includes(SIGN_OFF_JUDGING) || (isRunning(state) && (!ran || typed === SIGN_OFF))) held = true
-  }
-  return held
-}
-
 /** The git folder the checkout at [dir] shares with its worktrees, or null outside a repo. */
 function repoOf(dir) {
   const common = gitIn(dir, ['rev-parse', '--path-format=absolute', '--git-common-dir'])
@@ -131,7 +107,7 @@ function main() {
   if (!from.length) return
   const repo = repoOf(projectDir)
   if (!repo || !from.some((dir) => dir === null || repoOf(dir) === repo)) return
-  if (!holdsPushes(readEntries(payload.transcript_path), skillCheck(projectDir))) return
+  if (!runsBeforeClose(readEntries(payload.transcript_path), skillCheck(projectDir))) return
   process.stdout.write(
     JSON.stringify(
       denyAs(

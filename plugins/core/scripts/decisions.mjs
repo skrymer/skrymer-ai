@@ -16,9 +16,10 @@
  * a heading, `## D-<n>: <the question>`, and one line for each of FIELDS, `- **Finding:** …`.
  * `Commit` is the commit that holds the decision, its own, or `none` when it changed nothing.
  * `Your answer` is added once the user has reviewed it, in their words, so never before it was published, nor
- * while the sign-off that first published it runs. `Outcome` beside it says whether the decision is `kept` or
- * `overturned`, which is any change to it, and `Overturned by` names the commit that made the change once there
- * is one. A published entry stays, and one answered keeps what was decided.
+ * while the sign-off that first published it runs, unless they ruled on it meanwhile: `write` and `publish` then take
+ * `--pack <pack> --issue <file>`, and an answer that is the words a RULED row on it quotes from the issue (rulings.mjs).
+ * `Outcome` beside it says whether the decision is `kept` or `overturned`, which is any change to it, and
+ * `Overturned by` names the commit that made the change once there is one. A published entry stays, and one answered keeps what was decided.
  * What standing answers settled is listed apart, under APPLIED, a line for each row of the pack:
  * `- <row id>: "<the answer>" — <what was done>`.
  *
@@ -57,6 +58,8 @@ import { defaultBranch } from './branch.mjs'
 import { gitIn } from './config.mjs'
 import { eventsFile, readEvents } from './events.mjs'
 import { ghError, runGh, trackerOf } from './gh.mjs'
+import { Stop, tableUnder } from './markdown-table.mjs'
+import { RESOLUTIONS, ruledAnswers, straight } from './rulings.mjs'
 import { issueAt } from './session-ledger.mjs'
 
 const SCRIPT = fileURLToPath(import.meta.url)
@@ -93,8 +96,6 @@ const EARLIER = 'Earlier answer'
 const PROPOSED = 'Standing answer'
 /** Every field an entry can be given. */
 const WRITTEN = [...FIELDS, ANSWER, OUTCOME, EARLIER, OVERTURNED_BY, PROPOSED]
-
-class Stop extends Error {}
 
 /** The entries of the decisions file at [path], each `{ id, question, fields }`, or null when there is none. */
 export function readDecisions(path) {
@@ -150,9 +151,6 @@ export function appliedAnswers(path) {
   })
 }
 
-/** [text] with straight quotes and no emphasis, as two copies of the same words may differ in both. */
-export const straight = (text) => text.replaceAll(/[“”]/g, '"').replaceAll(/[‘’]/g, "'").replaceAll('**', '')
-
 /** When the sign-off running on the branch at [dir] was first planned, or null when none runs. */
 export function runningSince(dir) {
   const at = issueAt(dir)
@@ -176,10 +174,10 @@ function runningOn(all, branch) {
 /**
  * What is wrong with [entries]: an id used twice, an empty question or field, a commit two of them share, one
  * that was [published], by its id, and is gone, changed under the user's answer or lacks it, an answer they can't have
- * given: to one not published, or first published in the sign-off running [since]; or an outcome that is missing or
- * doesn't fit. An answer published by a release from before outcomes owes none, since only the user knows it.
+ * given: to one not published, or first published in the sign-off running [since], unless it is what they [ruled] on
+ * it, by its id; or an outcome that is missing or doesn't fit. An answer published by a release from before outcomes owes none, since only the user knows it.
  */
-export function decisionProblems(entries, published = {}, since = null) {
+export function decisionProblems(entries, published = {}, since = null, ruled = new Map()) {
   const problems = lostAnswers(entries, published).concat(Object.keys(published)
     .filter((id) => !entries.some((entry) => entry.id === id))
     .map((id) => `${id}: was published for the user's review, and its entry is gone. Put it back: one they overturned keeps its entry, with their words.`))
@@ -192,7 +190,7 @@ export function decisionProblems(entries, published = {}, since = null) {
     if (missing.length) problems.push(`${id}: the decision has no ${missing.join(', ')}, and the user can't review it without. The entry gives each on a line of its own, "- **Undo:** …".`)
     const before = published[id]
     if (fields[ANSWER] && !before) problems.push(`${id}: holds an answer of the user's, and was never published for them to see. Take the answer off, publish, and add their words once they have looked.`)
-    else if (fields[ANSWER] && !before.answer && since !== null && Date.parse(before.at) >= since) problems.push(`${id}: holds an answer of the user's, and the sign-off that decided it still runs. They review it once that is over: one given up is ended with sign-off.mjs done. If they settled the question meanwhile, write their words on the issue and make the cell RULED.`)
+    else if (fields[ANSWER] && !before.answer && since !== null && Date.parse(before.at) >= since && !ruled.get(id)?.some((each) => sameWords(each, fields[ANSWER]))) problems.push(`${id}: holds an answer of the user's, and the sign-off that decided it still runs. They review it once that is over: one given up is ended with sign-off.mjs done. If they settled the question meanwhile, write their words on the issue, make the cell \`RULED: "<their words>" — <what was done> — ${id}\`, and give write and publish \`--pack <pack> --issue <file>\`, the answer being the words that cell quotes.`)
     const outcome = fields[OUTCOME]
     if (fields[ANSWER] && !outcome && !(sameWords(before?.answer, fields[ANSWER]))) problems.push(`${id}: the user answered it, and its entry doesn't say what became of the decision. Add "- **${OUTCOME}:** ${OVERTURNED}" when their answer asks for any change to it, else "- **${OUTCOME}:** kept". If their words don't say which, ask them.`)
     else if ((outcome || fields[OVERTURNED_BY]) && !fields[ANSWER]) problems.push(`${id}: has an ${OUTCOME} or a commit that overturned it, and no answer of the user's, and only their answer decides that. Take it off until they have answered.`)
@@ -213,7 +211,8 @@ const words = (text) => flat(text).replace(/^"(.*)"$/, '$1')
 /** What was published of one entry, by the issue it goes to, [theirs], and this clone's record, [own], whose answer another's outcome says nothing of. */
 const bothOf = (theirs, own) => (own?.answer && !sameWords(theirs?.answer, own.answer) ? own : { ...theirs, ...own })
 
-const sameWords = (one, other) => Boolean(one) && words(one) === words(other)
+/** Whether [one] and [other] are the same words of the user's, however they are set. */
+export const sameWords = (one, other) => Boolean(one) && words(one) === words(other)
 
 /** What the [entries] lose of the answers [published], by id: words of the user's that an entry no longer holds, or what was decided when they gave them and what they made of it. */
 function lostAnswers(entries, published) {
@@ -260,7 +259,7 @@ const USAGE = 'usage: decisions.mjs path [--of <decisions issue>], decisions.mjs
 const LINK = /^https?:\/\/\S+$/
 
 async function main(args, projectDir) {
-  const { values, positionals } = parseArgs({ args, allowPositionals: true, options: { title: { type: 'string' }, to: { type: 'string' }, recreate: { type: 'boolean' }, of: { type: 'string' } } })
+  const { values, positionals } = parseArgs({ args, allowPositionals: true, options: { title: { type: 'string' }, to: { type: 'string' }, recreate: { type: 'boolean' }, of: { type: 'string' }, pack: { type: 'string' }, issue: { type: 'string' } } })
   const [command, ...ids] = positionals
   if (!['path', 'write', 'drop', 'publish', 'answered'].includes(command) || (command === 'drop') !== ids.length > 0) throw new Stop(USAGE)
   if (command === 'answered') return answered(projectDir)
@@ -274,7 +273,7 @@ async function main(args, projectDir) {
 }
 
 /** Adds the sections in [text] to the file at [path], or changes there what they give, unless publishing would refuse it. */
-function write(path, text, { of }, projectDir) {
+function write(path, text, { of, pack, issue }, projectDir) {
   const { entries, rows } = given(text)
   let lines = existsSync(path) ? readFileSync(path, 'utf8').split(/\r?\n/) : ['# Decisions', '']
   const there = entriesOf(withoutCode(lines.join('\n')))
@@ -285,7 +284,7 @@ function write(path, text, { of }, projectDir) {
     lines = old ? withFields(lines, id, fields) : withSection(lines, [`## ${id}: ${question}`, '', ...Object.entries(fields).filter(([, value]) => value).map(fieldLine)])
   }
   for (const row of rows) lines = withRow(lines, row)
-  save(path, lines, { ids: entries.map(({ id }) => id), of, projectDir })
+  save(path, lines, { ids: entries.map(({ id }) => id), of, ruled: ruledIn(projectDir, { pack, issue }), projectDir })
   process.stdout.write(`wrote ${[...entries, ...rows].map(({ id }) => id).join(', ')} to ${path}\n`)
 }
 
@@ -304,16 +303,27 @@ function drop(path, ids, { of }, projectDir) {
 }
 
 /** Writes [lines] to the file at [path], or a Stop with what publishing would refuse of the entries [ids], or of another that this puts in the wrong. */
-function save(path, lines, { ids, of, projectDir }) {
+function save(path, lines, { ids, of, ruled, projectDir }) {
   const { entries: published } = publishedState(path)
   const since = of ? runningOf(projectDir, path) : runningSince(projectDir)
-  const problemsIn = (entries) => decisionProblems(entries, published, since)
+  const problemsIn = (entries) => decisionProblems(entries, published, since, ruled)
   const before = new Set(problemsIn(readDecisions(path) ?? []))
   const problems = problemsIn(entriesOf(withoutCode(lines.join('\n')))).filter((problem) => !before.has(problem) || ids.includes(problem.split(':')[0]))
   if (problems.length) throw new Stop(`nothing was changed in ${path}:\n${[...new Set(problems)].map((each) => `- ${each}`).join('\n')}`)
   // Whole or not at all, as a judge may be reading it.
   writeFileSync(`${path}.tmp`, lines.join('\n'))
   renameSync(`${path}.tmp`, path)
+}
+
+/** What the user ruled on published decisions, by id, as the [pack]'s rows quote it from the [issue]; nothing with neither. */
+function ruledIn(projectDir, { pack, issue }) {
+  if (!pack && !issue) return undefined
+  if (!pack || !issue) throw new Stop('a ruling is read from both the pack whose row quotes it and the issue that states it: give --pack <pack> --issue <file>.')
+  const [rows, text] = [pack, issue].map((file) => {
+    if (!existsSync(resolve(projectDir, file))) throw new Stop(`there is no file at ${file}.`)
+    return readFileSync(resolve(projectDir, file), 'utf8')
+  })
+  return ruledAnswers(tableUnder(rows, 'Resolutions', RESOLUTIONS), text)
 }
 
 /** The entries and the standing answers' rows that [text] gives, or a Stop at the first line that is neither. */
@@ -416,7 +426,8 @@ function withRow(lines, { id, line }) {
   return [...above, ...(above.at(-1).startsWith('## ') ? [''] : []), line, '', ...lines.slice(section[1])]
 }
 
-async function publish(path, { title: given, to, recreate, of }, projectDir) {
+async function publish(path, { title: given, to, recreate, of, pack, issue }, projectDir) {
+  const ruled = ruledIn(projectDir, { pack, issue })
   const local = await isLocal(projectDir)
   const was = publishedState(path).link
   // With --of, `fileOf` has read it already.
@@ -433,7 +444,7 @@ async function publish(path, { title: given, to, recreate, of }, projectDir) {
   const known = !at || at === before.link ? {} : local ? inPublished(fromFile(projectDir, at)) : decisionsIssue(projectDir, at, title)
   const published = Object.fromEntries(Object.keys({ ...known, ...before.entries }).map((id) => [id, bothOf(known[id], before.entries[id])]))
   // What the issue holds counts beside this clone's own record, which may not know of it.
-  const problems = [...lostAnswers(entries, known), ...misnamed(path).map((line) => `"${line}": an entry's heading reads "## D-<n>: <the question>". Take this one out with decisions.mjs drop D-${ALMOST.exec(line)[1]}, and give it to write again, whole.`), ...decisionProblems(entries, published, of ? runningOf(projectDir, path) : runningSince(projectDir))]
+  const problems = [...lostAnswers(entries, known), ...misnamed(path).map((line) => `"${line}": an entry's heading reads "## D-<n>: <the question>". Take this one out with decisions.mjs drop D-${ALMOST.exec(line)[1]}, and give it to write again, whole.`), ...decisionProblems(entries, published, of ? runningOf(projectDir, path) : runningSince(projectDir), ruled)]
   if (problems.length) throw new Stop(`the decisions can't be reviewed as they stand:\n${[...new Set(problems)].map((each) => `- ${each}`).join('\n')}`)
   const body = `${INTRO}\n<!-- feature: ${basename(path, '.md')} -->\n\n${fromFirstSection(readFileSync(path, 'utf8'))}`
   const link = local ? inFile(projectDir, { title, body, at }) : onGitHub(projectDir, { title, body, before: at })

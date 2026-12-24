@@ -18,12 +18,13 @@ const SCRIPT = join(dirname(fileURLToPath(import.meta.url)), 'pack-lint.mjs')
  * A run dir holding two transcripts, a survivors file with two lines, a red log, and the pack given
  * as its [sources] and [rows], in [dir] when given. A row of five cells is classed `logic`, caught
  * at `own-review`, so a test about the other columns needn't spell them. The sources every pack
- * holds are added, each with no finding, unless [bare].
+ * holds are added, each with no finding, unless [bare], with a resolutions pass that upheld every row.
  */
 function run(given, rows, dir = tempDir('pack-lint-'), { bare = false } = {}) {
   const holds = (judge) => given.some(([agent]) => agent.startsWith(judge))
-  const sources = [...given, ...(bare ? [] : ['test-weakening', 'adversary', 'acceptance-ledger'].filter((judge) => !holds(judge)).map((judge) => [judge, 'none.jsonl', '0']))]
+  const sources = [...given, ...(bare ? [] : ['test-weakening', 'adversary', 'acceptance-ledger'].filter((judge) => !holds(judge)).map((judge) => [judge, 'none.jsonl', '0'])), ...(bare || holds('resolutions') ? [] : [['resolutions', 'pass.jsonl', '0']])]
   ledgerTranscript(dir, 'none.jsonl', [])
+  passTranscript(dir, 'pass.jsonl', rows.map(([id]) => [id, 'UPHELD']))
   mkdirSync(join(dir, 'red'))
   writeFileSync(join(dir, 'reviewer.jsonl'), '{}\n')
   writeFileSync(join(dir, 'triager.jsonl'), '{}\n')
@@ -42,6 +43,12 @@ function run(given, rows, dir = tempDir('pack-lint-'), { bare = false } = {}) {
     `# Resolutions pack\n\n## Sources\n\n${table(['agent', 'transcript', 'findings'], sources)}\n\n## Resolutions\n\n${table(['id', 'agent', 'finding', 'remedy', 'resolution', 'class', 'step'], rows.map((cells) => (cells.length === 5 ? [...cells, 'logic', 'own-review'] : cells)))}\n`
   )
   return dir
+}
+
+/** A resolutions pass's transcript in [dir] handing back [verdicts], each `[id, verdict]`, at [minute] past ten. */
+function passTranscript(dir, name, verdicts, minute = '00') {
+  const report = `| id | verdict | why |\n| --- | --- | --- |\n${verdicts.map((cells) => `| ${cells.join(' | ')} | read |`).join('\n')}\n`
+  writeFileSync(join(dir, name), `${JSON.stringify({ type: 'assistant', timestamp: `2026-12-24T10:${minute}:00Z`, message: { role: 'assistant', content: [{ type: 'tool_use', id: 'h', name: 'SubagentHandback', input: { message: report } }] } })}\n`)
 }
 
 /** Writes [dir]'s red/[label].log as red-proof leaves it once [test] failed under its mutation. */
@@ -67,7 +74,7 @@ test('a pack whose rows match their sources, with one remedy each and cited reds
   const { status, stdout } = runScript(SCRIPT, dir, ['pack.md'])
 
   // Then it is clean
-  assert.deepEqual([status, stdout], [0, 'pack lint: 5 rows from 5 sources, clean.\n'])
+  assert.deepEqual([status, stdout], [0, 'pack lint: 5 rows from 6 sources, clean.\n'])
 })
 
 test('the lint fails on a missing finding row, a miscount against the survivors file, a malformed or uncited FIXED cell, and two remedies in a row', () => {
@@ -249,7 +256,7 @@ test("every MET (test) row of the ledger cites its recorded red, or the finding 
   const { status, stdout } = runScript(SCRIPT, dir, ['pack.md'])
 
   // Then it is clean, the demoted row counted as the ledger's finding
-  assert.deepEqual([status, stdout], [0, 'pack lint: 1 row from 3 sources, clean.\n'])
+  assert.deepEqual([status, stdout], [0, 'pack lint: 1 row from 4 sources, clean.\n'])
 })
 
 test('the lint refuses a MET (test) row with no recorded red, a red naming another test or no log, and a MISSING citing no finding', () => {
@@ -334,7 +341,7 @@ test("a MET in none of the ledger's forms, or an id two rows share, fails until 
     '- acceptance-ledger AC-2: 2 rows share the id AC-2; ids run on across every issue, never restarting. Re-run the ledger as acceptance-ledger-2.',
     '- acceptance-ledger AC-2: 2 rows share the id AC-2; ids run on across every issue, never restarting. Re-run the ledger as acceptance-ledger-2.',
   ])
-  assert.deepEqual([replaced.status, replaced.stdout], [0, 'pack lint: 0 rows from 4 sources, clean.\n'])
+  assert.deepEqual([replaced.status, replaced.stdout], [0, 'pack lint: 0 rows from 5 sources, clean.\n'])
 })
 
 test('two MET (test) rows its red-proof turned MISSING and resolved as one finding count once', () => {
@@ -347,7 +354,7 @@ test('two MET (test) rows its red-proof turned MISSING and resolved as one findi
   const { status, stdout } = runScript(SCRIPT, dir, ['pack.md'])
 
   // Then the one finding row matches the one finding they became
-  assert.deepEqual([status, stdout], [0, 'pack lint: 1 row from 3 sources, clean.\n'])
+  assert.deepEqual([status, stdout], [0, 'pack lint: 1 row from 4 sources, clean.\n'])
 })
 
 test('a re-run is a source of its own under its label, so two sources naming one agent fail', () => {
@@ -376,7 +383,7 @@ test('a test weakening finding is restored, citing the re-run, or justified by t
   const { status, stdout } = runScript(SCRIPT, dir, ['pack.md', '--issue', 'issue.md'])
 
   // Then it is clean
-  assert.deepEqual([status, stdout], [0, 'pack lint: 7 rows from 5 sources, clean.\n'])
+  assert.deepEqual([status, stdout], [0, 'pack lint: 7 rows from 6 sources, clean.\n'])
 })
 
 const FORM = (cell) => `a test weakening finding is restored, "RESTORED: <commit> — rerun <log path>", or justified by the criterion that changed the behaviour, "JUSTIFIED: \"<the criterion, quoted from the issue>\" — <why>", not "${cell}".`
@@ -480,7 +487,7 @@ test('a pack lists the judges every sign-off runs and those its plan selected, a
     owed('security-reviewer', 'the plan selected security'),
     owed('diagram-auditor', 'the plan names docs for it'),
   ])
-  assert.deepEqual([clean.status, clean.stdout], [0, 'pack lint: 0 rows from 6 sources, clean.\n'])
+  assert.deepEqual([clean.status, clean.stdout], [0, 'pack lint: 0 rows from 7 sources, clean.\n'])
 })
 
 test('each gate the judging message holds names the judge conformance expects for it', () => {
@@ -842,14 +849,13 @@ test('the user’s ruling on a decision may name it', () => {
   for (const words of comments) assert.deepEqual(lintCell(`RULED: "${words}" — lifted`, { issue: `- [ ] A cart\n\n${words}\n` }), [], words)
 })
 
-test('a ruling is found in other typography, and is no decision of the sign-off’s', () => {
-  // Given the user's words in a wrapped quote with curly marks and bold, and a cell that has them and a decision
+test('a ruling is found in other typography', () => {
+  // Given the user's words in a wrapped quote with curly marks and bold
   const issue = '> Don’t **round** the\n> total.\n'
 
-  // When each is linted
-  // Then the words are found, and the double claim is refused
+  // When a cell that has them is linted
+  // Then they are found
   assert.deepEqual(lintCell('RULED: "Don\'t round the total." — left', { issue }), [])
-  assert.match(lintCell('RULED: "Don’t round the total." — left — D-1', { issue, decisions: decision('D-1') })[0], /^- CR-1: a ruling is the user's, and D-1 is a decision of the sign-off's/)
 })
 
 test('a decision published before needs no row in a later round’s pack', () => {
@@ -1078,4 +1084,162 @@ test('the pack lint holds a decision’s outcome as publishing does', () => {
 
   // Then the outcome is refused
   assert.match(problems[0], /D-1: has an Outcome or a commit that overturned it, and no answer of the user's/)
+})
+
+/** The last lint's problems for one finding, CR-1, resolved by [cell], given the passes' [verdicts], each `[id, verdict]` by the pass's name; [final] tells whether it is the last. */
+function lintPasses(verdicts, { cell = 'Dismissed: format() pads to 8', counts = {}, rows = [['CR-1', 'code-reviewer', 'the total rounds half down', 'round half up', cell]], more = [], final = true, dir = tempDir('pack-lint-') } = {}) {
+  const names = Object.keys(verdicts)
+  names.forEach((name, i) => passTranscript(dir, `${name}.jsonl`, verdicts[name], `1${i}`))
+  const rejected = (name) => verdicts[name].filter(([, verdict]) => verdict.includes('REJECTED')).length
+  run([['code-reviewer', 'reviewer.jsonl', '1'], ...names.map((name) => [name, `${name}.jsonl`, String(counts[name] ?? rejected(name))]), ...more], rows, dir)
+  const { stdout } = runScript(SCRIPT, dir, ['pack.md', '--issue', 'issue.md', ...(final ? ['--final'] : [])])
+  return stdout.includes(', clean.') ? [] : stdout.trimEnd().split('\n').slice(1)
+}
+
+test('a row whose latest verdict is a rejection fails the last lint, whatever its cell says now, until a later pass upholds it', () => {
+  // Given a row a pass rejected, dismissed since or ruled on by the user
+  const rejected = { resolutions: [['CR-1', '**REJECTED**, back to code review']] }
+
+  // When the pack is linted at the close, while the sign-off still works on it, and at the close once a second pass judged the row
+  const open = lintPasses(rejected)
+  const ruled = lintPasses(rejected, { cell: 'RULED: "An empty cart shows no total." — hidden' })
+  const during = lintPasses(rejected, { final: false })
+  const upheld = lintPasses({ ...rejected, 'resolutions-2': [['CR-1', 'UPHELD']] })
+  const again = lintPasses({ resolutions: [['CR-1', 'UPHELD']], 'resolutions-2': [['CR-1', 'REJECTED']] })
+
+  // Then only the rejection nothing took back fails, saying what to do
+  for (const problems of [open, ruled, again]) {
+    assert.equal(problems.length, 1, problems.join('\n'))
+    assert.match(problems[0], /^- CR-1: the last resolutions pass to judge this row rejected it, .* `--slot rows=CR-1`/)
+  }
+  assert.deepEqual([during, upheld], [[], []])
+})
+
+test('the latest verdict is the one handed back last, in whatever order the pack lists its passes', () => {
+  // Given a pack that lists the pass that upheld a row above the one that rejected it before
+  const dir = tempDir('pack-lint-')
+  passTranscript(dir, 'late.jsonl', [['CR-1', 'UPHELD']], '30')
+  passTranscript(dir, 'early.jsonl', [['CR-1', 'REJECTED']], '20')
+  run([['code-reviewer', 'reviewer.jsonl', '1'], ['resolutions-2', 'late.jsonl', '0'], ['resolutions', 'early.jsonl', '1']], [ROWS[0]], dir)
+
+  // When it is linted at the close
+  // Then it is clean
+  assert.equal(runScript(SCRIPT, dir, ['pack.md', '--final']).status, 0)
+})
+
+test('a rejected row split since is held part by part, and a rejected Ledger row is answered by the ledger that replaced it', () => {
+  // Given a rejected finding split into two remedies of which a pass upheld one, and rejected rows of a first ledger, one of them judged again by the second
+  const split = [['CR-1.a', 'code-reviewer', 'rounds', 'round half up', 'Dismissed: as is'], ['CR-1.b', 'code-reviewer', 'rounds', 'say so', 'Dismissed: as is']]
+  const dir = tempDir('pack-lint-')
+  ledgerTranscript(dir, 'ledger.jsonl', [['AC-1', 'MET (probe: qty 0)'], ['AC-2', 'MET (probe: qty 1)']])
+  ledgerTranscript(dir, 'ledger-2.jsonl', [['AC-1', 'MET (probe: qty 0)']])
+
+  // When each pack is linted at the close
+  const parts = lintPasses({ resolutions: [['CR-1', 'REJECTED']], 'resolutions-2': [['CR-1.a', 'UPHELD']] }, { rows: split })
+  const ledgers = lintPasses({ resolutions: [['acceptance-ledger AC-1, AC-2', 'REJECTED']] }, { dir, counts: { resolutions: 2 }, more: [['acceptance-ledger', 'ledger.jsonl', '0'], ['acceptance-ledger-2', 'ledger-2.jsonl', '0']] })
+
+  // Then only the other part and the row no later ledger judged are open
+  assert.deepEqual(parts.map((problem) => problem.split(':')[0]), ['- CR-1.b'])
+  assert.deepEqual(ledgers.map((problem) => problem.split(':')[0]), ['- acceptance-ledger AC-2'])
+})
+
+test('a rejection of a row the pack no longer has is named, with what to do, and a later verdict on it answers it', () => {
+  // Given a pass that rejected a row since taken out, and one that then judged what became of it
+  const gone = { resolutions: [['CR-1', 'UPHELD'], ['CR-9', 'REJECTED']] }
+
+  // When each pack is linted at the close
+  const [lost, judged] = [lintPasses(gone), lintPasses({ ...gone, 'resolutions-2': [['CR-9', 'UPHELD']] })]
+
+  // Then only the first fails
+  assert.equal(lost.length, 1, lost.join('\n'))
+  assert.match(lost[0], /^- CR-9: a resolutions pass rejected this row, and the pack has none by that id\. Put it back/)
+  assert.deepEqual(judged, [])
+})
+
+test('a resolutions source counts the rows that pass rejected, and holds its report', () => {
+  // Given passes whose source counts too few, whose agent handed nothing back, and that judged no row
+  const dir = tempDir('pack-lint-')
+  writeFileSync(join(dir, 'silent.jsonl'), '{}\n')
+
+  // When each is linted, the first two before the close
+  const few = lintPasses({ resolutions: [['CR-1', 'REJECTED']] }, { counts: { resolutions: 0 }, final: false })
+  const silent = lintPasses({}, { dir, more: [['resolutions', 'silent.jsonl', '0']], final: false })
+  const empty = lintPasses({ resolutions: [] })
+
+  // Then each says what the transcript holds
+  assert.match(few[0], /^- resolutions: the pass rejected 1 row \(CR-1\), and its source counts 0\./)
+  assert.match(silent[0], /^- resolutions: silent\.jsonl holds no hand-back/)
+  assert.match(empty[0], /^- resolutions: no pass gave a verdict on any row/)
+})
+
+test('the last lint needs every resolutions pass briefed in this sign-off, and one at least', () => {
+  // Given a branch of issue 12 with a brief from its last sign-off and two from the one running, and a pack that lists the first of them
+  const dir = gitProject({ 'a.md': 'a\n' })
+  git(dir, 'switch', '-qc', '12-cart')
+  const log = (type, fields = {}) => logEvent(type, fields, { by: 'test', cwd: dir, session: 's' })
+  const briefed = (name) => log('brief', { agent: 'resolutions', name })
+  log('sign-off-plan', { ends: true })
+  briefed('resolutions-7')
+  log('sign-off-done')
+  log('sign-off-plan', { ends: true })
+  for (const name of ['resolutions', 'resolutions-2', 'resolutions']) briefed(name)
+
+  // When it is linted at the close, and so is a pack with no pass and no brief
+  const missing = lintPasses({ resolutions: [['CR-1', 'UPHELD']] }, { dir })
+  const bare = tempDir('pack-lint-')
+  run([['code-reviewer', 'reviewer.jsonl', '0'], ...['test-weakening', 'adversary', 'acceptance-ledger'].map((judge) => [judge, 'none.jsonl', '0'])], [], bare, { bare: true })
+  const none = ['--final', '--no-log'].map((flag) => runScript(SCRIPT, bare, ['pack.md', flag]).stdout)
+
+  // Then the one left out is named, and the pack with none only at the close
+  assert.equal(missing.length, 1, missing.join('\n'))
+  assert.match(missing[0], /^- resolutions-2: its brief was rendered in this sign-off, and no source lists it\./)
+  assert.match(none[0], /^- resolutions: no source, and every sign-off runs it/m)
+  assert.match(none[1], /clean/)
+})
+
+test('a small change needs a resolutions pass only once a finding was fixed, decided or dismissed', () => {
+  // Given small changes with nothing found, with a test justified by its criterion, and with a finding dismissed
+  const small = (sources, rows) => {
+    const dir = gitProject({ 'README.md': 'cart\n' })
+    savePlan(dir, { gates: ['code-review'], size: 'small', diagrams: false })
+    run([...sources, ['acceptance-ledger', 'none.jsonl', '0']], rows, dir, { bare: true })
+    return runScript(SCRIPT, dir, ['pack.md', '--issue', 'issue.md', '--final']).stdout
+  }
+  const weakened = ['test-weakening', 'test-weakening.log', 'weakened test-weakening-3.tsv']
+  const quiet = [['code-reviewer', 'reviewer.jsonl', '0'], weakened]
+  const justified = [['TW-1', 'test-weakening', 'cart > adds', 'restore it', 'JUSTIFIED: "An empty cart shows no total." — it went']]
+
+  // When each is linted at the close
+  const [kept, dismissed] = [small(quiet, justified), small([['code-reviewer', 'reviewer.jsonl', '1'], weakened], [...justified, ['CR-1', 'code-reviewer', 'rounds', 'round', 'Dismissed: as is']])]
+
+  // Then only the last lacks one
+  assert.match(kept, /clean/)
+  assert.match(dismissed, /^- resolutions: no source, and a small sign-off runs it once a finding was fixed, decided or dismissed/m)
+})
+
+test('a ruling on a published decision names it, and its entry holds the user’s answer', () => {
+  // Given a decision published in the sign-off that runs, and the user's words on it in the issue
+  const linted = (cell, fields = '', published = ['D-1']) => {
+    const dir = gitProject({ 'a.md': 'a\n' })
+    git(dir, 'switch', '-qc', '12-cart')
+    logEvent('sign-off-plan', { ends: true }, { by: 'test', cwd: dir, session: 's' })
+    const at = new Date(Date.now() + 1000).toISOString()
+    writeFiles(dir, { '.git/skrymer-ai/decisions/12.md': `${decision('D-1').trimEnd()}\n${fields}`, '.git/skrymer-ai/decisions/12.published.json': JSON.stringify({ link: 'https://example.com/50', hash: '', entries: Object.fromEntries(published.map((id) => [id, { at, decided: 'half up' }])) }) })
+    return { problems: lintCell(cell, { dir, args: ['--issue', 'issue.md'] }), dir }
+  }
+  const cell = (id) => `RULED: "An empty cart shows no total." — hidden — ${id}`
+  const answer = (words) => `- **Your answer:** "${words}"\n- **Outcome:** overturned\n`
+
+  // When a row rules on it with its entry answered in those words, with none and in others, and rules on one unpublished and on one there is not
+  const { problems: whole, dir } = linted(cell('D-1'), answer('An empty cart shows no total.'))
+  const [unanswered, other, unpublished, unknown] = [linted(cell('D-1')), linted(cell('D-1'), answer('hide it')), linted(cell('D-1'), '', []), linted(cell('D-9'))].map(({ problems }) => problems)
+
+  // Then the first is clean and counts as ruled, and each other says what to do
+  assert.deepEqual(whole, [])
+  const event = readEvents(eventsFile(join(dir, '.git'), '12')).find(({ type }) => type === 'findings')
+  assert.deepEqual(event.rows.map(({ outcome }) => outcome), ['ruled'])
+  for (const problems of [unanswered, other]) assert.match(problems.join('\n'), /^- CR-1: rules on D-1, and that entry doesn't hold these words as the user's answer\. .*decisions\.mjs write --pack pack\.md --issue issue\.md/m)
+  assert.match(other.join('\n'), /^- D-1: holds an answer of the user's, and the sign-off that decided it still runs/m)
+  assert.match(unpublished[0], /^- CR-1: rules on D-1, which was never published, .* Take the entry out with decisions\.mjs drop D-1, /)
+  assert.match(unknown[0], /^- CR-1: rules on D-9, which \S+12\.md doesn't hold\. /)
 })

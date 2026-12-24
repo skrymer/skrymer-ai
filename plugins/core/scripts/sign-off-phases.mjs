@@ -1,10 +1,10 @@
 /**
  * Where a conductor stands in its sign-off, read from its transcript entries: the one definition
- * the instance summary's phase split, the rework report and the session-start reload line share,
- * so what counts as rework and what counts as a running sign-off can't drift apart.
+ * the instance summary's phase split, the rework report, the session-start reload line and the guards of a
+ * running sign-off share, so what counts as rework and what counts as a running sign-off can't drift apart.
  */
 
-import { toolResults, toolUses, typedPrompt } from './transcript-entries.mjs'
+import { toolResults, toolUses, typedPrompt, withoutFailedSkills } from './transcript-entries.mjs'
 
 /** The sign-off's skill, which conducts it. */
 export const SIGN_OFF = 'core:feature-sign-off'
@@ -105,6 +105,30 @@ export function walk(entries, isSkill, state) {
     if (isRunning(state) && state.invoked.has(SIGN_OFF_CLOSE) && reports(entry)) end(state, at)
     return { skill: skill ?? NO_SKILL, phase: state.phase }
   })
+}
+
+/**
+ * Whether a sign-off runs in the session's [entries] and has not come to its close. It runs as the phase split has it
+ * (`walk`), and from its judging on where that begins outside it: in a session that takes up a handed-off
+ * sign-off, or back from rework.
+ */
+export function runsBeforeClose(entries, isSkill) {
+  const knows = (name) => isSkill(name) || coreSkill(name, isSkill) !== null
+  const start = { type: 'user', message: { content: `<command-name>/${SIGN_OFF}</command-name>` } }
+  const state = newPhases()
+  let before = false
+  for (const entry of withoutFailedSkills(entries)) {
+    const typed = typedPrompt(entry, knows)?.skill
+    const called = toolUses(entry).filter(({ name, input }) => name === 'Skill' && typeof input?.skill === 'string').map(({ input }) => input.skill)
+    const skills = [typed, ...called].flatMap((name) => (name ? [coreSkill(name, isSkill)] : []))
+    if (skills.includes(SIGN_OFF_JUDGING) && !isRunning(state)) walk([start], knows, state)
+    const ran = isRunning(state)
+    walk([entry], knows, state)
+    if (skills.includes(SIGN_OFF_CLOSE) || (ran && !isRunning(state))) before = false
+    // The agent loads the sign-off again after a compaction, its close included; the user typing it begins a new one.
+    else if (skills.includes(SIGN_OFF_JUDGING) || (isRunning(state) && (!ran || typed === SIGN_OFF))) before = true
+  }
+  return before
 }
 
 /** Whether the assistant [entry] emits the sign-off's report. */
