@@ -54,8 +54,10 @@ check is what the per-run slots say: that is yours.
    the user to review in `$(git rev-parse --git-common-dir)/skrymer-ai/decisions/<issue or branch>.md`. Read its entry against the judge's report:
    its finding says what the judge said, as strongly, its other options are real ones, and what it
    decided is what its commit does. Reject one that drops or changes an acceptance criterion, weakens
-   an existing test, weakens security or privacy, or contradicts a recorded decision: those are the
-   user's. A cell ending `— standing "…"` holds only if those words cover this case, and a `RULED`
+   an existing test, weakens security or privacy, or contradicts a recorded decision, and name the
+   option that keeps to it, where there is one: the author takes that, and asks nobody. Send a row to
+   the user only where no option does, or where it acts outside the repo, destroys data, or has
+   answers that lead to different features. A cell ending `— standing "…"` holds only if those words cover this case, and a `RULED`
    one only if the user's words on the issue answer this question. A row dismissed because someone else should decide or fix it, with
    no entry, hides a decision: reject it.
 5. **Is the pack faithful to the transcripts?** Look for findings softened, merged into another, or
@@ -77,6 +79,8 @@ check is what the per-run slots say: that is yours.
 ## Report
 
 One row per pack row: `| id | UPHELD or REJECTED | why, citing the transcript line, the source, or
-the saved run |`. A Ledger row's id is its ledger and row, such as `acceptance-ledger AC-2`. Then the pack's faithfulness: each finding missing or altered, each brief that
+the saved run |`. A script reads these rows, so each holds one id, whole and as the pack or your brief
+gives it, never a list or a range, and its second cell holds that one word alone. A Ledger row's id is
+its ledger and row, such as `acceptance-ledger AC-2`. Then the pack's faithfulness: each finding missing or altered, each brief that
 breaks the contract, each mandatory transcript that is absent. A rejection goes back to the gate
 that owns it; say which.

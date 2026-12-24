@@ -26,7 +26,7 @@ and runs `node <scripts>/sign-off.mjs done`, its last command, on the branch it 
    ([../feature-sign-off/references/decisions.md](../feature-sign-off/references/decisions.md)), then
    **lint the pack for the last time**, whether or not any gate changed code:
    `node <scripts>/pack-lint.mjs <pack> --issue <file> --final`, which also fails a claim still
-   open, and a walk-through verdict the code has changed under. A problem it names goes back to the gate that owns the row.
+   open, a row the last resolutions pass to judge it rejected, and a walk-through verdict the code has changed under. A problem it names goes back to the gate that owns the row.
 3. **Log the design findings**, whether or not any gate changed code:
    `node <scripts>/design-findings.mjs <pack>` adds the pack's design findings, fixed or
    justified, to the branch's log under `docs/design-findings/`. The log goes in the commit, so a

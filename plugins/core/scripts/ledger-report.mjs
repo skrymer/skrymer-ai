@@ -46,18 +46,27 @@ export function ledgerReport(path, { saved = true } = {}) {
 
 const MARKUP = { lt: '<', gt: '>', quot: '"', apos: "'", amp: '&' }
 
-/**
- * The [report]'s MET (test) rows, each `{ id, test }`, in its order, and its `faults`, each
- * `{ id, message }`: a MET verdict in none of the ledger's forms, and every row of an id two rows
- * share, none of which is among the rows.
- */
-export function testRows(report) {
+/** Every row of the [report] that gives a verdict, each `{ id, verdict }`, in its order. */
+function verdictsOf(report) {
   const verdicts = []
   for (const line of report.split('\n')) {
     if (!line.trim().startsWith('|')) continue
     const [id, , verdict = ''] = cells(line)
     if (VERDICT.test(verdict)) verdicts.push({ id, verdict })
   }
+  return verdicts
+}
+
+/** The ids the [report] gives a verdict on, whatever it is. */
+export const verdictIds = (report) => verdictsOf(report).map(({ id }) => id)
+
+/**
+ * The [report]'s MET (test) rows, each `{ id, test }`, in its order, and its `faults`, each
+ * `{ id, message }`: a MET verdict in none of the ledger's forms, and every row of an id two rows
+ * share, none of which is among the rows.
+ */
+export function testRows(report) {
+  const verdicts = verdictsOf(report)
   const counts = new Map()
   for (const { id } of verdicts) counts.set(id, (counts.get(id) ?? 0) + 1)
   const rows = []

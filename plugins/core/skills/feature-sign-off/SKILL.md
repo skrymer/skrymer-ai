@@ -73,7 +73,7 @@ and how to record a sign-off that was given up.
    the **resolutions pack**, a Markdown file with two tables. Under `## Sources`,
    `| agent | transcript | findings |`: one row per agent whose findings it carries, with the
    count it returned (0 included: the lint fails a judge that has no row), or `survivors <path>` for a mutant triager, and one for the test weakening
-   check, its saved output in the transcript column and `weakened <path>`, its findings file. A gate's re-run after fixes is
+   check, its saved output in the transcript column and `weakened <path>`, its findings file, and one for each resolutions pass. A gate's re-run after fixes is
    always rendered with the next `--label`, so its brief and its row read `<gate>-N` and the
    retro can count rounds; a rejected agent is rendered again under the label it had, which is no new round. A judge gets two rounds, a
    round being a commit it is briefed on. Under `## Resolutions`,

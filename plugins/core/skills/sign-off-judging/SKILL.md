@@ -141,5 +141,6 @@ For a change the plan sized as small, run only what
    on a pack that lints clean, so pass `brief.mjs` the same `--issue <file>`, and only when the
    check passed on the code of that commit.
    It judges each fix and each dismissal against the transcripts, checks the pack is faithful, and
-   checks the mandatory agents ran. Fix a rejected row, then have the pass check those rows alone, with
+   checks the mandatory agents ran. List each pass under Sources by its brief's name (`resolutions`,
+   `resolutions-2`), with the number of rows it rejected. Fix a rejected row, then have the pass check those rows alone, with
    the next `--label` and `--slot rows=<their ids>` (`all` for a full pass). It is not a second code review: it hunts nothing.

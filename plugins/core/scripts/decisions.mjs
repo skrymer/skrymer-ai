@@ -57,6 +57,8 @@ import { defaultBranch } from './branch.mjs'
 import { gitIn } from './config.mjs'
 import { eventsFile, readEvents } from './events.mjs'
 import { ghError, runGh, trackerOf } from './gh.mjs'
+import { Stop, tableUnder } from './markdown-table.mjs'
+import { straight } from './rulings.mjs'
 import { issueAt } from './session-ledger.mjs'
 
 const SCRIPT = fileURLToPath(import.meta.url)
@@ -93,8 +95,6 @@ const EARLIER = 'Earlier answer'
 const PROPOSED = 'Standing answer'
 /** Every field an entry can be given. */
 const WRITTEN = [...FIELDS, ANSWER, OUTCOME, EARLIER, OVERTURNED_BY, PROPOSED]
-
-class Stop extends Error {}
 
 /** The entries of the decisions file at [path], each `{ id, question, fields }`, or null when there is none. */
 export function readDecisions(path) {
@@ -149,9 +149,6 @@ export function appliedAnswers(path) {
     return id ? [{ id, answer }] : []
   })
 }
-
-/** [text] with straight quotes and no emphasis, as two copies of the same words may differ in both. */
-export const straight = (text) => text.replaceAll(/[“”]/g, '"').replaceAll(/[‘’]/g, "'").replaceAll('**', '')
 
 /** When the sign-off running on the branch at [dir] was first planned, or null when none runs. */
 export function runningSince(dir) {

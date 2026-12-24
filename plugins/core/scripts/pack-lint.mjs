@@ -60,6 +60,13 @@
  * forms, an id two rows share, a mutation that won't read or names no MET (test) row) no later
  * ledger replaced, fails.
  *
+ * Each **resolutions pass** is a source too, by its brief's name (`resolutions`, `resolutions-2`), with the number of rows
+ * it rejected, read from its transcript (resolutions-report.mjs), as its findings; those rows keep the agent that found
+ * them. With `--final`, every pass briefed since the sign-off's plan is listed, by the event log, one at least, but for a
+ * small change with nothing fixed, decided or dismissed. And no row's latest verdict is a rejection, whatever its cell
+ * says now: a later pass has to uphold it. A verdict on `CR-2` is one on `CR-2.a` too, and a rejected Ledger row is
+ * answered by a later ledger that judged it again.
+ *
  * A clean lint logs a `findings` event to the issue's workflow event log (events.mjs): each row's
  * id, agent, class, step and outcome (fixed, refactored, restored, justified, claim, ruled, decided, or other for any
  * other cell: a dismissal, or a change no red pins), and for a survivor or a weakened test its
@@ -76,17 +83,19 @@ import { parseArgs } from 'node:util'
 import { fileURLToPath } from 'node:url'
 import { assertionEdits } from './assertion-edits.mjs'
 import { branchOf } from './branch.mjs'
-import { APPLIED, STANDING, appliedAnswers, decisionProblems, decisionsFile, misnamed, publishedAt, publishedState, readDecisions, runningSince, standingAnswers, straight } from './decisions.mjs'
-import { ledgerReport, mutationsOf, testRows } from './ledger-report.mjs'
-import { cells } from './markdown-table.mjs'
+import { APPLIED, STANDING, appliedAnswers, decisionProblems, decisionsFile, misnamed, publishedAt, publishedState, readDecisions, runningSince, standingAnswers } from './decisions.mjs'
+import { agentsOwnIn, flat, LOGGED, RULED, straight } from './rulings.mjs'
+import { ledgerReport, mutationsOf, testRows, verdictIds } from './ledger-report.mjs'
+import { cells, Stop, tableUnder } from './markdown-table.mjs'
+import { openRejections, verdictsIn } from './resolutions-report.mjs'
 import { CLASSES, STEPS } from './finding-classes.mjs'
-import { logEvent } from './events.mjs'
+import { eventsFile, logEvent, readEvents } from './events.mjs'
 import { lastCheck, lastPlan, unauditedCarries } from './sign-off-state.mjs'
 import { issueAt } from './session-ledger.mjs'
 import { exploredCharters, staleKeys, walkedKeys } from './verify-result.mjs'
 import { byIssue, criteriaIn, forged, trusted } from './issue-text.mjs'
 
-export { cells }
+export { cells, Stop, tableUnder }
 
 const SCRIPT = fileURLToPath(import.meta.url)
 const FIXED = /^FIXED: (.+?) — red (\S+)$/
@@ -100,15 +109,10 @@ const ledgerRun = (agent) => (agent === LEDGER ? 1 : Number(new RegExp(`^${LEDGE
 const RESTORED = /^RESTORED: ([0-9a-f]{7,40}) — rerun (\S+)$/
 const CLAIM = /^CLAIM: .+ — EX-(\d+)\.(\d+): (explore .+)$/i
 const JUSTIFIED = /^JUSTIFIED: "([^"]+)" — \S/
-const RULED = /^RULED: "([^"]+)" — \S/
-/** How a cell the sign-off decided itself ends: with its entry in the decisions file, or a standing answer. */
-const LOGGED = / — (D-\d+)$/
+/** How a cell ends that a standing answer settled. */
 const STANDS = / — standing "([^"]+)"$/
-/**
- * What marks a criterion in the issue as the agent's own, not the user's: the words in brackets, or ending the
- * line after a dash. A sentence that only speaks of a decision may be the user's ruling on it.
- */
-const AGENTS_OWN = /[([](?:decided by (?:the )?agent|agent(?:'s)? decision)\b[^)\]]*[)\]]|[—–-]\s*(?:decided by (?:the )?agent|agent(?:'s)? decision),?\s*D-\d+\W*$/i
+/** A resolutions pass, by its agent and the label it was rendered under. */
+const PASS = /^resolutions(?:-.+)?$/
 const RERUN = /(?:^|\/)test-weakening-\d+\.log$/
 /** The source test-weakening.mjs's findings file is, its re-runs under their labels. */
 const WEAKENING = /^test-weakening(?:-\d+)?$/
@@ -120,23 +124,22 @@ export const GATE_JUDGES = { 'code-review': 'code-reviewer', 'design-review': DE
 export const RESOLUTIONS = ['id', 'agent', 'finding', 'remedy', 'resolution', 'class', 'step']
 /** What a resolution cell did with its finding, by the word it starts with. */
 const OUTCOMES = { FIXED: 'fixed', REFACTORED: 'refactored', RESTORED: 'restored', JUSTIFIED: 'justified', CLAIM: 'claim', RULED: 'ruled', DECIDED: 'decided' }
+/** The outcomes that leave a finding neither fixed, decided nor dismissed, so a small change with only these runs no resolutions pass. */
+export const NOT_RESOLVED = ['justified', 'claim']
 /** A remedy cell that names a second remedy: a semicolon, a plus, or "and" or "or" before a second verb. */
 const TWO_REMEDIES = /;|\s\+\s|\b(?:and|or)\s+(?:also\s+)?(?:add|fix|rename|remove|write|extract|change|move|delete|update|test|split|drop|call)\b/i
-
-export class Stop extends Error {}
 
 function main(args, projectDir) {
   const { values, positionals } = parseArgs({ args, allowPositionals: true, options: { issue: { type: 'string' }, final: { type: 'boolean' }, 'no-log': { type: 'boolean' } } })
   const [path] = positionals
   if (!path) throw new Stop('usage: pack-lint.mjs <pack.md> [--issue <file>] [--final] [--no-log]')
   if (values.issue && !existsSync(resolve(projectDir, values.issue))) throw new Stop(`no issue at ${values.issue}.`)
-  const flat = (text) => straight(text.replaceAll(/^[ \t]*>[ \t]?/gm, '')).replace(/\s+/g, ' ')
   const issueText = values.issue && readFileSync(resolve(projectDir, values.issue), 'utf8').replaceAll('\r\n', '\n')
   // Words are quoted from what someone who can write to the repo wrote.
   const { text: ownText, stranger } = trusted(issueText ?? '')
   const issue = issueText && flat(ownText)
   const unquoted = stranger ? `${values.issue}, up to its first comment by someone who can't write to the repo (${stranger}),` : values.issue
-  const agentsOwn = agentsOwnIn(ownText, flat)
+  const agentsOwn = agentsOwnIn(ownText)
   if (!existsSync(resolve(projectDir, path))) throw new Stop(`no pack at ${path}.`)
   const markdown = readFileSync(resolve(projectDir, path), 'utf8')
   const sources = tableUnder(markdown, 'Sources', ['agent', 'transcript', 'findings'])
@@ -148,6 +151,8 @@ function main(args, projectDir) {
   const problems = []
   // Each ledger's report, read once: the findings count and the Ledger table both need it.
   const reports = new Map(sources.filter(({ agent, transcript }) => agent.startsWith(LEDGER) && exists(transcript)).map(({ agent, transcript }) => [agent, ledgerReport(resolve(projectDir, transcript), { saved: false })]))
+
+  const passes = sources.filter(({ agent }) => PASS.test(agent)).map(({ agent, transcript }) => ({ agent, transcript, verdicts: verdictsIn(resolve(projectDir, transcript)) }))
 
   const named = new Set()
   const listed = new Map()
@@ -175,7 +180,8 @@ function main(args, projectDir) {
         const lines = readFileSync(resolve(projectDir, survivors), 'utf8').split('\n').filter(Boolean).length
         if (lines !== mine.length) problems.push(`${agent}: ${survivors} has ${count(lines, 'survivor')}, and the pack rows ${mine.length}.`)
       }
-    } else if (/^\d+$/.test(findings)) {
+    } else if (PASS.test(agent) && /^\d+$/.test(findings)) problems.push(...miscounted(passes.find((pass) => pass.agent === agent), Number(findings)))
+    else if (/^\d+$/.test(findings)) {
       const ids = [...new Set(mine.map((row) => row.id.split('.')[0]))]
       // A MET (test) row its red-proof turned MISSING is the ledger's finding too.
       // Counted by the Resolutions rows they became, so two rows resolved as one count once.
@@ -280,19 +286,61 @@ function main(args, projectDir) {
     }
   }
   for (const { id } of decisions) if (!cited.has(id) && !(published[id] && (since === null || Date.parse(published[id].at) < since))) problems.push(`${id}: ${logPath} logs this decision, and no row of the pack cites it. End the cell of the finding it settled with " — ${id}".`)
+  if (values.final) problems.push(...unjudgedRows(projectDir, passes, { rows, ledgerRows, reports, since }))
   if (values.final) problems.push(...unprovenVerdicts(projectDir, rows, issueText))
   if (values.final && (decisions.length || applied.length) && !publishedAt(logPath)) problems.push(`${logPath}: not published as it stands, so the user can't review it. Run decisions.mjs publish, and link the issue from the PR.`)
   if (!problems.length) {
     if (!values['no-log']) {
-      const outcome = (resolution) => OUTCOMES[/^[A-Z]+\b/.exec(resolution)?.[0]] ?? (LOGGED.test(resolution) ? 'decided' : 'other')
       const subjects = subjectsOf(sources, rows, (file) => resolve(projectDir, file))
-      logEvent('findings', { rows: rows.map(({ id, agent, resolution, class: kind, step }) => ({ id, agent, class: kind, step, outcome: outcome(resolution), ...(subjects.has(id) && { subject: subjects.get(id) }) })) }, { by: 'pack-lint', cwd: projectDir })
+      logEvent('findings', { rows: rows.map(({ id, agent, resolution, class: kind, step }) => ({ id, agent, class: kind, step, outcome: outcomeOf(resolution), ...(subjects.has(id) && { subject: subjects.get(id) }) })) }, { by: 'pack-lint', cwd: projectDir })
     }
     process.stdout.write(`pack lint: ${count(rows.length, 'row')} from ${count(sources.length, 'source')}, clean.\n`)
     return
   }
   process.stdout.write(`pack lint: ${count(problems.length, 'problem')}. Fix the pack before the resolutions pass reads it.\n${problems.map((problem) => `- ${problem}`).join('\n')}\n`)
   process.exitCode = 1
+}
+
+const outcomeOf = (resolution) => OUTCOMES[/^[A-Z]+\b/.exec(resolution)?.[0]] ?? (LOGGED.test(resolution) ? 'decided' : 'other')
+
+/** What is wrong with a resolutions source that counts [findings]: the rows its pass rejected, which keep the agent that found them. */
+function miscounted({ agent, transcript, verdicts }, findings) {
+  if (verdicts === null) return [`${agent}: ${transcript} holds no hand-back, so nothing shows what the pass rejected. Launch it again under the label it had.`]
+  const rejected = [...new Set((verdicts ?? []).filter(({ upheld }) => !upheld).map(({ id }) => id))]
+  if (!verdicts || rejected.length === findings) return []
+  return [`${agent}: the pass rejected ${count(rejected.length, 'row')}${rejected.length ? ` (${rejected.join(', ')})` : ''}, and its source counts ${findings}. Give the count its transcript holds.`]
+}
+
+/**
+ * What the resolutions [passes] leave unjudged at the close: a pass briefed since this sign-off's plan, by the event log, that
+ * no source lists ([since] is when that was planned, null when none runs), no pass at all where one is owed, and a row, of the Ledger too, whose latest
+ * verdict is a rejection. The cell can't answer one, a ruling included, since only that pass judges whether it does.
+ */
+function unjudgedRows(projectDir, passes, { rows, ledgerRows, reports, since }) {
+  const at = since === null ? null : issueAt(projectDir)
+  const events = at ? readEvents(eventsFile(at.common, at.issues[0])).filter(({ branch }) => branch === at.branch) : []
+  const run = events.slice(events.findLastIndex(({ type }) => type === 'sign-off-done') + 1)
+  const briefed = [...new Set(run.slice(run.findIndex(({ type }) => type === 'sign-off-plan')).filter(({ type, agent }) => type === 'brief' && agent === 'resolutions').map(({ name }) => name))]
+  const problems = briefed
+    .filter((name) => !passes.some(({ agent }) => agent === name))
+    .map((name) => `${name}: its brief was rendered in this sign-off, and no source lists it. List the pass with its transcript and the number of rows it rejected; launch it if it never ran.`)
+  const small = lastPlan(projectDir)?.size === 'small'
+  const owed = !small || rows.some(({ resolution }) => !NOT_RESOLVED.includes(outcomeOf(resolution)))
+  if (!passes.length && !briefed.length && owed) problems.push(`resolutions: no source, and ${small ? 'a small sign-off runs it once a finding was fixed, decided or dismissed' : 'every sign-off runs it'}. Launch it if it never ran, and list it with the number of rows it rejected.`)
+  if (passes.length && rows.length && passes.every(({ verdicts }) => verdicts?.length === 0)) problems.push('resolutions: no pass gave a verdict on any row, "| <id> | UPHELD or REJECTED | <why> |". Launch it again under the label it had.')
+  // In the order they were given: a transcript without times keeps the pack's.
+  const verdicts = passes.flatMap((pass) => pass.verdicts ?? []).sort((a, b) => a.at - b.at || 0)
+  const judgedBy = [...reports].filter(([, report]) => report).map(([agent, report]) => ({ agent, ids: verdictIds(report) }))
+  const replaced = (agent, id) => judgedBy.some((later) => ledgerRun(later.agent) > ledgerRun(agent) && later.ids.includes(id))
+  const ledger = [...judgedBy.flatMap(({ agent, ids }) => ids.map((id) => ({ agent, id }))), ...ledgerRows.map(({ ledger: agent, id }) => ({ agent, id }))]
+  const judged = [...rows.map(({ id }) => ({ id })), ...ledger.map(({ agent, id }) => ({ id: `${agent} ${id}`, answered: replaced(agent, id) }))]
+  const { open, lost } = openRejections(verdicts, judged)
+  const recheck = (id) => `a pass judge it: render its brief with the next \`--label\` and \`--slot rows=${id}\``
+  return [
+    ...problems,
+    ...[...new Set(open)].map((id) => `${id}: the last resolutions pass to judge this row rejected it, and what its cell says since is the author's word. Fix it, decide it again or have the user rule on it, then have ${recheck(id)}.`),
+    ...lost.map((id) => `${id}: a resolutions pass rejected this row, and the pack has none by that id. Put it back, or, where another row took its place, have ${recheck(id)}, its verdict row by that same id.`),
+  ]
 }
 
 /**
@@ -432,32 +480,6 @@ const onBranch = (projectDir, sha, base) => holds(projectDir, 'HEAD', sha) && !(
 
 const holds = (projectDir, ref, sha) => git(projectDir, 'merge-base', '--is-ancestor', `${sha}^{commit}`, ref).status === 0
 
-/**
- * Whether every place [issueText] states some words is a criterion the agent wrote, as a function of the
- * words; [flat] is how both are read. A list item, numbered or not, a table row, a heading and a paragraph
- * each stand alone, and a marker alone in the one after a criterion marks that criterion.
- */
-function agentsOwnIn(issueText, flat) {
-  const items = []
-  let text = ''
-  for (const raw of issueText.split(/\n(?=[ \t>]*(?:[-*+][ \t]|\d+[.)][ \t]|\||#{1,6}[ \t]|\n))/)) {
-    const words = flat(raw).trim()
-    if (!words) continue
-    const own = AGENTS_OWN.test(words)
-    const above = items.at(-1)
-    if (own && above && /^[-*+\s]*[([][^)\]]*[)\]]\W*$/.test(words)) above.own = true
-    const from = text ? text.length + 1 : 0
-    text += `${text ? ' ' : ''}${words}`
-    items.push({ from, to: text.length, own })
-  }
-  return (quoted) => {
-    const words = flat(quoted).trim()
-    const places = []
-    for (let at = text.indexOf(words); words && at >= 0; at = text.indexOf(words, at + 1)) places.push(items.some(({ from, to, own }) => own && from < at + words.length && at < to))
-    return places.length > 0 && places.every(Boolean)
-  }
-}
-
 /** Whether the project's standing answers differ from those at [base], committed or not. */
 function changesStanding(projectDir, base) {
   const file = resolve(projectDir, STANDING)
@@ -525,22 +547,6 @@ function stillListed(rerun, finding, listed) {
     if (at >= 0) others.splice(at, 1)
     return at < 0
   })
-}
-
-/** The rows of the first table under the [heading], as objects keyed by [columns], or a Stop when it isn't there. */
-export function tableUnder(markdown, heading, columns) {
-  const lines = markdown.split('\n')
-  const start = lines.findIndex((line) => new RegExp(`^#{1,6}\\s+${heading}\\s*$`, 'i').test(line))
-  if (start === -1) throw new Stop(`the pack has no "${heading}" section with its table: | ${columns.join(' | ')} |.`)
-  const table = []
-  for (const line of lines.slice(start + 1)) {
-    if (/^#{1,6}\s/.test(line)) break
-    if (line.trim().startsWith('|')) table.push(line)
-  }
-  if (table.length < 2 || cells(table[0]).join('|').toLowerCase() !== columns.join('|')) {
-    throw new Stop(`the pack's "${heading}" table has the columns | ${columns.join(' | ')} |.`)
-  }
-  return table.slice(2).map((line) => Object.fromEntries(columns.map((column, i) => [column, cells(line)[i] ?? ''])))
 }
 
 const unquote = (cell) => cell.replace(/^`(.*)`$/, '$1')
