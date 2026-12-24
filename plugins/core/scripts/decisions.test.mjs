@@ -1086,3 +1086,29 @@ test('of a published entry and a mistyped one by the same id, the mistyped one i
   assert.deepEqual(readDecisions(own.file).map(({ id, fields }) => [id, fields.Why]), [['D-1', 'the lower limit does']])
   assert.doesNotMatch(readFileSync(own.file, 'utf8'), /typed by hand/)
 })
+
+test('while the sign-off runs, an answer is taken only as a RULED row quotes it from the issue', () => {
+  // Given a decision published in a running sign-off, and a pack whose row rules on it in words the issue states
+  const own = project([entry('D-1')])
+  logEvent('sign-off-plan', { ends: true }, { by: 'test', cwd: own.dir, session: 's' })
+  own.publish()
+  const pack = (cell) => `## Resolutions\n\n| id | agent | finding | remedy | resolution | class | step |\n| --- | --- | --- | --- | --- | --- | --- |\n| CR-1 | code-reviewer | negative | refuse it | ${cell} | logic | test |\n`
+  writeFiles(own.dir, { 'issue.md': '- **Ruling (2026-12-24):** May it be negative? "No, refuse it | with a message"\n', 'pack.md': pack('RULED: "No, refuse it \\| with a message" — kept — D-1'), 'other.md': pack('RULED: "No, refuse it" — kept'), 'made-up.md': pack('RULED: "Allow it" — lifted — D-1') })
+  const answer = (words) => `## D-1\n- **Your answer:** "${words}"\n- **Outcome:** kept\n`
+  const with_ = (file) => ['--pack', file, '--issue', 'issue.md']
+
+  // When it is written without the pack, in other words, by a row that names no decision and in words the issue lacks, then as the row has it, and published without the pack and with it
+  const refused = [written(own, answer('No, refuse it | with a message')), written(own, answer('No'), ...with_('pack.md')), written(own, answer('No, refuse it'), ...with_('other.md')), written(own, answer('Allow it'), ...with_('made-up.md'))]
+  const half = written(own, answer('No'), '--pack', 'pack.md')
+  const taken = written(own, answer('No, refuse it | with a message'), ...with_('pack.md'))
+  const [without, published] = [own.publish(), own.publish(...with_('pack.md'))]
+
+  // Then only the row's own words are taken, and the refusal says how
+  for (const { status, stdout } of [...refused, without]) {
+    assert.equal(status, 1, stdout)
+    assert.match(stdout, /D-1: .*the sign-off that decided it still runs\..* `RULED: "<their words>" — <what was done> — D-1`, and give write and publish `--pack <pack> --issue <file>`/)
+  }
+  assert.match(half.stdout, /^STOP: a ruling is read from both/)
+  assert.equal(taken.status, 0, taken.stdout)
+  assert.match(published.stdout, /^0 of 1 decision wait/)
+})

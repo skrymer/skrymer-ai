@@ -6,6 +6,7 @@ import { basename, dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { git, gitProject, runScript } from './git-fixture.mjs'
 import { tempDir } from './temp-dir.mjs'
+import { firstTime, iso } from './transcript.mjs'
 
 const SCRIPT = join(dirname(fileURLToPath(import.meta.url)), 'transcript.mjs')
 
@@ -942,6 +943,78 @@ test('run --issue keeps only the subagents launched on the issue’s branch, whe
   assert.ok(!after.includes('agent-o1') && !after.includes('agent-o2'), after)
   assert.match(before, /^tokens: .*total 91,344$/m)
   assert.match(after, /^tokens: .*total 91,348$/m)
+})
+
+/** A prompt typed at [day] [time] as Claude Code forwards it into the transcript of an agent launched later. */
+const forwarded = (day, time) => line({ type: 'attachment', timestamp: `2026-12-${day}T${time}.000Z`, attachment: { type: 'queued_command', prompt: 'Keep the label.', timestamp: `2026-12-${day}T${time}.000Z`, forwardedIntent: true } })
+
+test('an agent whose transcript opens with an older forwarded prompt counts in the phase and on the branch it was launched in', () => {
+  // Given issue 42's instance whose sign-off session built on the issue's branch, went to another one and came back to sign off, its reviewer sent a prompt typed while building, and an agent launched on the other branch sent the same prompt
+  const { dir, paths, agent } = issueInstance()
+  const signOff = readFileSync(paths[2], 'utf8')
+  writeFileSync(paths[2], said('17', '09:30:00', 'Say it in the label.') + reply('17', '09:50:00', 'msg_o1', [1, 1, 1, 1], [{ type: 'text', text: 'On 50.' }], '50-other') + signOff)
+  const reviewer = readFileSync(agent, 'utf8')
+  writeFileSync(agent, forwarded('17', '09:30:01') + reviewer)
+  writeFileSync(
+    join(dirname(agent), 'agent-o1.jsonl'),
+    forwarded('17', '09:30:01') + line({ type: 'user', timestamp: '2026-12-17T09:51:00.000Z', message: { role: 'user', content: BRIEF } })
+  )
+
+  // When the instance is summarised
+  const { stdout } = runScript(SCRIPT, dir, ['run', '--issue', '42'])
+
+  // Then the reviewer's tokens are the sign-off's, and the other branch's agent is not the issue's
+  assert.match(stdout, /^the sign-off: tokens 66,514 /m)
+  assert.match(stdout, /^subagents: 1, across 1 session$/m)
+  assert.ok(!stdout.includes('agent-o1'), stdout)
+})
+
+test('the run summary reads the conductor from its first agent’s launch, not from an older prompt forwarded to it', () => {
+  // Given a conductor that worked an hour before its first agent, which was sent a prompt typed in that hour
+  const conductor = turn('msg_x', '08:00:00', [500, 9000, 90000, 40000], [{ type: 'text', text: 'Implemented.' }]) + turn('msg_y', '09:00:30', [10, 200, 5000, 3000], [{ type: 'text', text: 'Signing off.' }])
+  const { paths } = session([['a1', 'core:code-reviewer']], conductor)
+  writeFileSync(paths[0], forwarded('15', '07:30:00') + line({ type: 'user', timestamp: '2026-12-15T09:00:00.000Z', message: { role: 'user', content: BRIEF } }))
+
+  // When the run is summarised
+  const { stdout } = runScript(SCRIPT, project(), ['run', ...paths])
+
+  // Then its usage starts at the launch
+  assert.match(stdout, /\nfrom: 2026-12-15T09:00:00Z, the first agent's launch\ntokens: input 10, output 200,/)
+})
+
+test('the usage summaries rank tool results by their text, and count the images on a line of their own', () => {
+  // Given issue 42's instance, whose reviewer also read two large screenshots in one call and one beside a line of text in another
+  const { dir, agent } = issueInstance()
+  const image = { type: 'image', source: { type: 'base64', media_type: 'image/png', data: 'i'.repeat(90000) } }
+  appendFileSync(
+    agent,
+    turn('msg_r3', '10:06:00', [1, 1, 1, 1], [{ type: 'tool_use', id: 'r3', name: 'Read', input: { file_path: '/work/shot.png' } }]) +
+      result('r3', '10:06:01', [image, image]) +
+      turn('msg_r4', '10:07:00', [1, 1, 1, 1], [{ type: 'tool_use', id: 'r4', name: 'screenshot', input: {} }]) +
+      result('r4', '10:07:01', [{ type: 'text', text: 'Took it.' }, image])
+  )
+
+  // When the reviewer's run and the whole instance are summarised
+  const run = runScript(SCRIPT, dir, ['run', agent]).stdout
+  const whole = runScript(SCRIPT, dir, ['run', '--issue', '42']).stdout
+
+  // Then the text heads each list, the text beside an image counts, the image alone is no row, and the images are counted apart
+  assert.match(run, /^largest tool results:\n {2}30,000 chars {2}Read: \/work\/src\/cart\.ts\n {2}8 chars {2}screenshot\nimages: 3 in 2 calls, not in the sizes above\nspan: /m)
+  assert.match(whole, /^by tool call, the results landing in context:\n {2}Bash: npm test: 3 calls, 120,000 chars\n {2}Read: \/work\/src\/cart\.ts: 1 call, 30,000 chars\n {2}Skill: core:tdd: 1 call, 25 chars\n {2}screenshot: 1 call, 8 chars\nimages: 3 in 2 calls, not in the sizes above\n---/m)
+})
+
+test('an agent is dated by its own first entry, and by its first timestamp when it has none of its own', () => {
+  // Given a transcript with a forwarded prompt and a brief, one with no brief, and one cut short after the prompt
+  const read = (text) => text.split('\n').filter(Boolean).map((each) => JSON.parse(each))
+  const prompt = forwarded('15', '08:00:00')
+  const brief = line({ type: 'user', timestamp: '2026-12-15T09:00:00.000Z', message: { role: 'user', content: BRIEF } })
+  const answer = turn('msg_1', '09:01:00', [1, 1, 1, 1], [])
+
+  // When each is dated
+  const times = [prompt + brief + answer, answer, prompt].map((text) => iso(firstTime(read(text))))
+
+  // Then the brief dates the first, and its first timestamp each of the others
+  assert.deepEqual(times, ['2026-12-15T09:00:00Z', '2026-12-15T09:01:00Z', '2026-12-15T08:00:00Z'])
 })
 
 test('an agent’s usage in a sign-off run and in the instance summary agree, both measured once', () => {

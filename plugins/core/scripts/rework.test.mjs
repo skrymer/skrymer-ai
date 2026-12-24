@@ -21,7 +21,7 @@ const line = (branch, day, time, entry) => {
 /**
  * Issue [issue]'s session on [branch], its transcript of [entries] (each `[time, kind, value]`: a
  * prompt `said`, what the conductor `wrote`, a `check`, `done`, `call` or `ask` tool call and its `returned` or
- * `failed` result) and of its [agents] (each `{ id, type, parent, entries }`), recorded in the project's
+ * `failed` result, and a prompt `forwarded` to an agent) and of its [agents] (each `{ id, type, parent, entries }`), recorded in the project's
  * session ledger, and its workflow [events], each `[time, type, fields]`.
  */
 function issue(dir, { issue: n, branch, day, entries, agents = [], events }) {
@@ -38,6 +38,7 @@ function issue(dir, { issue: n, branch, day, entries, agents = [], events }) {
     ask: (id) => use(id, 'AskUserQuestion', {}),
     returned: (id) => result(id, false),
     failed: (id) => result(id, true),
+    forwarded: (prompt) => ({ type: 'attachment', attachment: { type: 'queued_command', prompt, forwardedIntent: true } }),
   }
   const transcript = (lines) => lines.map(([time, kind, value]) => line(branch, day, time, kinds[kind](value))).join('')
   writeFileSync(path, transcript(entries))
@@ -392,6 +393,20 @@ test('each gate has its runs, agent time, rounds, findings and fixes, by sign-of
   // Then the reviewer's rest between hand-backs isn't its time, the nested agent adds time and no run, the one launched after the close is left out, and the totals take in issue 12's reviewer
   assert.deepEqual(gates(stdout, '55.1'), ['| 55.1 | code-reviewer | 2 | 10m 0s | 2 | 2 | 2 | 1 | 6.0 |', '| 55.1 | adversary | 1 | 1m 0s | 1 | 0 | 0 | 0 | 0.0 |'])
   assert.deepEqual(gates(stdout, 'all'), ['| all | code-reviewer | 2 | 10m 0s | 3 | 4 | 4 | 2 | 6.0 (1 of 2 sign-offs) |', '| all | adversary | 1 | 1m 0s | 1 | 0 | 0 | 0 | 0.0 |'])
+})
+
+test('an agent sent a prompt typed in an earlier sign-off counts in the one it ran in', () => {
+  // Given issue 42's two sign-offs, and a code reviewer of the second whose transcript opens with a prompt typed in the first
+  const dir = gitProject({ 'README.md': 'cart\n' })
+  const agents = [{ id: 'r1', type: 'core:code-reviewer', entries: [['10:02:00', 'forwarded', 'Keep the label.'], ['10:13:00', 'said', 'Judge it.'], ['10:14:00', 'wrote', 'Judged.']] }]
+  issue(dir, { ...ROUNDS, agents })
+
+  // When the report runs
+  const { stdout } = runScript(SCRIPT, dir)
+
+  // Then the second sign-off has its run and its time, and the first has neither
+  assert.match(gates(stdout, '42.1').join('\n'), /\| code-reviewer \| 0 \| 0s \|/)
+  assert.match(gates(stdout, '42.2').join('\n'), /\| code-reviewer \| 1 \| 1m 0s \|/)
 })
 
 test('a finding with two remedies counts once, and so does a survivor or a weakened test a later run rowed again, but one fixed again is another', () => {

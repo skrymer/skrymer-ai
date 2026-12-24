@@ -9,6 +9,7 @@ import { tempDir } from './temp-dir.mjs'
 import { GATES } from './config.mjs'
 import { AGENT_STEP, RANK, SKILL_STEP } from './conformance.mjs'
 import { eventsFile, readEvents } from './events.mjs'
+import { savePlan } from './sign-off-state.mjs'
 
 const HERE = dirname(fileURLToPath(import.meta.url))
 const SCRIPT = join(HERE, 'transcript.mjs')
@@ -54,9 +55,10 @@ process.stdout.write(${JSON.stringify(ISSUE)})
  * adversary, acceptance ledger), the resolutions pass, verify's walk-through, which recorded
  * every AC at both targets, and the close phase skill. Each judge was sent the brief rendered for it, each Write and Edit
  * of a gated file was judged by the TDD and skill gates, and the only Bash command ran the tests.
- * Each option makes one step deviate.
+ * Each option makes one step deviate, but [forwarded], when the user typed a prompt that Claude Code
+ * forwards to the top of every agent's transcript.
  */
-function instance({ simplifyAt = '10:01:00', adversaryBrief, skipRow = false, bashWrite = false, ungatedEdit = false, without = [], judges = JUDGES.filter(({ name }) => !without.includes(name)), size, fixed, fixedAt = '10:20:00', grown, extra = [], gates = ['simplify', 'code-review', 'verify'], preflight = '10:00:05', weakening = '10:04:00', failedEdit = false, worktreeBash = false, walked = true, audit, judgingAt = '10:03:00', closeAt = '10:32:00' } = {}) {
+function instance({ simplifyAt = '10:01:00', adversaryBrief, skipRow = false, bashWrite = false, ungatedEdit = false, without = [], judges = JUDGES.filter(({ name }) => !without.includes(name)), size, fixed, fixedAt = '10:20:00', grown, extra = [], gates = ['simplify', 'code-review', 'verify'], preflight = '10:00:05', weakening = '10:04:00', failedEdit = false, worktreeBash = false, walked = true, audit, forwarded, judgingAt = '10:03:00', closeAt = '10:32:00' } = {}) {
   const dir = realpathSync(tempDir('conform-project-'))
   writeFiles(dir, {
     '.claude/skrymer-ai.config.mjs': "export default { stacks: { 'web-e2e': { roots: ['web'] } }, tdd: { files: ['web/src/**'] }, skills: { files: [{ id: 'cart', path: '^web/src/', skills: ['cart-rules'], why: 'The cart follows its rules.' }] } }\n",
@@ -122,8 +124,9 @@ function instance({ simplifyAt = '10:01:00', adversaryBrief, skipRow = false, ba
     const line = (entry) => `${JSON.stringify({ isSidechain: true, agentId: name, gitBranch: BRANCH, timestamp: at(time), ...entry })}\n`
     writeFileSync(
       paths[name],
-      empty ? '' : line({ type: 'user', message: { role: 'user', content: sent } }) +
-        (handback ? line({ type: 'assistant', message: { id: `msg_${name}`, role: 'assistant', content: [{ type: 'tool_use', id: `h-${name}`, name: 'SubagentHandback', input: { message: 'No findings.' } }] } }) : '')
+      empty ? '' : (forwarded ? line({ type: 'attachment', timestamp: at(forwarded), attachment: { type: 'queued_command', prompt: 'Keep the label.', timestamp: at(forwarded), forwardedIntent: true } }) : '') +
+        line({ type: 'user', message: { role: 'user', content: sent } }) +
+        (handback ? line({ type: 'assistant', message: { id: `msg_${name}`, role: 'assistant', content: [{ type: 'tool_use', id: `h-${name}`, name: 'SubagentHandback', input: { message: name === 'resolutions' ? '| CR-1 | UPHELD | read |' : 'No findings.' } }] } }) : '')
     )
     writeFileSync(join(subagents, `agent-${name}.meta.json`), JSON.stringify({ agentType: type }))
   }
@@ -155,8 +158,8 @@ function instance({ simplifyAt = '10:01:00', adversaryBrief, skipRow = false, ba
 const conform = (dir, ...args) => runScript(SCRIPT, dir, ['conform', '--issue', '42', ...args], { PATH: `${join(dir, 'bin')}${delimiter}${process.env.PATH}` })
 const deviations = (stdout) => stdout.slice(stdout.indexOf('--- deviations'))
 
-/** The Sources rows of what every sign-off runs, each with nothing found, given the transcripts' [paths]. */
-const alwaysRun = (paths) => ['test-weakening', 'adversary', 'acceptance-ledger'].map((agent) => `| ${agent} | ${paths[agent] ?? paths.adversary} | 0 |\n`).join('')
+/** The Sources rows of what every sign-off runs, each with nothing found or rejected, given the transcripts' [paths]. */
+const alwaysRun = (paths) => ['test-weakening', 'adversary', 'acceptance-ledger', 'resolutions'].map((agent) => `| ${agent} | ${paths[agent] ?? paths.adversary} | 0 |\n`).join('')
 
 test('conform finds no deviation in an instance that followed every step’s text', () => {
   // Given issue 42's instance, built under the gates and signed off in core's order with rendered briefs
@@ -204,6 +207,20 @@ test('conform reports a gate that ran out of core’s order, with where each ste
       `5. order: acceptance-ledger ran at 2026-12-17T10:05:12Z, before simplify at 2026-12-17T10:10:00Z, which core runs first\n   evidence: ${paths['acceptance-ledger']}\n   evidence: Skill simplify (tool call s1) in ${conductor}\n` +
       `6. order: verify ran at 2026-12-17T10:05:30Z, before simplify at 2026-12-17T10:10:00Z, which core runs first\n   evidence: Skill web-e2e:verify (tool call v1) in ${conductor}\n   evidence: Skill simplify (tool call s1) in ${conductor}\n`
   )
+})
+
+test('conform dates an agent by its brief, not by an older prompt forwarded into its transcript', () => {
+  // Given a prompt typed as the sign-off began, forwarded into every judge's transcript, in an instance in core's order and in one whose resolutions pass was launched before the judging phase
+  const inOrder = instance({ forwarded: '10:00:20' })
+  const early = instance({ forwarded: '10:00:20', judges: JUDGES.map((judge) => (judge.name === 'resolutions' ? { ...judge, time: '10:02:00' } : judge)) })
+
+  // When the conformance of each is checked
+  const [kept, broken] = [inOrder, early].map(({ dir }) => deviations(conform(dir).stdout))
+
+  // Then the first has no deviation, and the second's early agent is still one, at the time it was launched
+  assert.equal(kept, '--- deviations: none\n')
+  assert.match(broken, /^1\. order: resolutions ran at 2026-12-17T10:02:00Z, before sign-off-judging at 2026-12-17T10:03:00Z, which core runs first$/m)
+  assert.doesNotMatch(broken, /(?:code-review|adversary|acceptance-ledger) ran at/)
 })
 
 test('conform reports a sign-off whose test weakening check never ran, or ran after the judges', () => {
@@ -405,7 +422,7 @@ test('conform reports a retro miner that never handed back, and a pack that fail
 
   // Then the retro counts as run, in order, and both artifacts are named
   assert.match(stdout, /^order and presence: preflight, plan, simplify, sign-off-judging, test-weakening, code-review, adversary, acceptance-ledger, verify, resolutions, sign-off-close, conformance, retro, in core's order$/m)
-  assert.match(deviations(stdout), /^--- deviations: 2\n1\. artifact: the resolutions pack fails its lint \(pack-lint\.mjs pack\.md\)\n {3}evidence: pack lint: 1 problem\..*\n {3}evidence: - CR-1: no resolution\..*\n/)
+  assert.match(deviations(stdout), /^--- deviations: 2\n1\. artifact: the resolutions pack fails its lint \(pack-lint\.mjs pack\.md\)\n {3}evidence: - CR-1: no resolution\..*\n/)
   assert.ok(deviations(stdout).endsWith(`2. artifact: the retro miner never handed back its report through SubagentHandback\n   evidence: ${paths['retro-miner']}\n`), stdout)
 })
 
@@ -497,9 +514,60 @@ test('conform takes a quote it has no issue to look up as no deviation, and any 
     return conform(dir, '--pack', 'pack.md').stdout
   })
 
-  // Then only the second is a deviation
-  assert.match(whole, /; the pack, lint clean; /)
-  assert.doesNotMatch(broken, /; the pack, lint clean; /)
+  // Then the ruling is named as not checked in both, and only the second is a deviation, for its source alone
+  assert.match(whole, /; the pack, lint clean, but not checked against the issue, as no --issue-file was given: CR-1; /)
+  assert.equal(deviations(whole), '--- deviations: none\n')
+  assert.match(broken, /; the pack failing its lint, and not checked against the issue, as no --issue-file was given: CR-1; /)
+  assert.match(deviations(broken), /evidence: - CR-1: cites nobody, which no source lists\./)
+  assert.doesNotMatch(broken, /lint with --issue/)
+})
+
+/** A pack in [dir] whose weakened test is justified by [quote], in a sign-off whose plan has verify, given its transcripts' [paths]. */
+function justifiedPack(dir, paths, quote) {
+  savePlan(dir, { gates: ['verify'], diagrams: false })
+  writeFiles(dir, {
+    'weakened.tsv': 'web/src/cart.test.ts:4\tskipped\tan empty cart is blank\tnow skipped by it.skip\n',
+    'pack.md': `## Sources\n\n| agent | transcript | findings |\n| --- | --- | --- |\n| code-reviewer | ${paths['code-reviewer']} | 0 |\n${alwaysRun(paths).replace(/^(\| test-weakening .*) 0 \|$/m, '$1 weakened weakened.tsv |')}\n## Resolutions\n\n| id | agent | finding | remedy | resolution | class | step |\n| --- | --- | --- | --- | --- | --- | --- |\n| TW-1 | test-weakening | web/src/cart.test.ts:4 skipped an empty cart is blank | Restore it. | JUSTIFIED: "${quote}" — the blank cart is gone | edge-case | test |\n`,
+  })
+}
+
+test('conform given the issue’s text lints the pack against it, a plan with verify included', () => {
+  // Given a pack whose weakened test is justified by a criterion, one that quotes words the issue lacks, and the issue's saved text
+  const { dir, paths } = instance()
+  writeFileSync(join(dir, '.git', 'info', 'exclude'), '*.md\n*.tsv\n')
+  writeFileSync(join(dir, 'issue.md'), ISSUE)
+  const checked = (quote, ...args) => {
+    justifiedPack(dir, paths, quote)
+    return conform(dir, '--pack', 'pack.md', ...args).stdout
+  }
+
+  // When each is checked with the text, and the first also without it, with an empty file and with one that isn't there
+  const quoted = checked('An empty cart says so', '--issue-file', 'issue.md')
+  const invented = checked('An empty cart sings', '--issue-file', 'issue.md')
+  const without = checked('An empty cart says so')
+  writeFileSync(join(dir, 'empty.md'), '')
+  const empty = checked('An empty cart says so', '--issue-file', 'empty.md')
+  const gone = checked('An empty cart says so', '--issue-file', 'gone.md')
+
+  // Then the quoted one lints clean and the invented quote fails, and with no text the row and the walk are not checked, and nothing deviates
+  assert.match(quoted, /; the pack, lint clean; /)
+  assert.match(deviations(invented), /^--- deviations: 1\n1\. artifact: the resolutions pack fails its lint .*\n {3}evidence: - TW-1: the JUSTIFIED cell quotes "An empty cart sings", which issue\.md does not state\.\n$/)
+  assert.match(without, /; the pack, lint clean, but not checked against the issue, as no --issue-file was given: TW-1, the criteria verify walks; /)
+  assert.match(empty, /; the pack, lint clean, but not checked against the issue, as empty\.md is empty: TW-1, the criteria verify walks; /)
+  assert.match(gone, /; the pack not checked \(no issue at gone\.md\.\); /)
+  for (const out of [quoted, without, empty, gone]) assert.equal(deviations(out), '--- deviations: none\n')
+})
+
+test('only conform takes the issue’s text', () => {
+  // Given a conforming instance
+  const { dir } = instance()
+
+  // When its summary is asked for with the text
+  const { status, stdout } = runScript(SCRIPT, dir, ['run', '--issue', '42', '--issue-file', 'issue.md'])
+
+  // Then it stops on the usage
+  assert.equal(status, 1)
+  assert.match(stdout, /^STOP: usage: .*conform \(--issue <n> \| --instance\) \[--pack <pack> \[--issue-file <file>\]\]/)
 })
 
 test('conform lints a clean pack without logging its findings again, since the sign-off logged them', () => {

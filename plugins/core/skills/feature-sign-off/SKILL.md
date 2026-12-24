@@ -74,7 +74,7 @@ and how to record a sign-off that was given up.
    the **resolutions pack**, a Markdown file with two tables. Under `## Sources`,
    `| agent | transcript | findings |`: one row per agent whose findings it carries, with the
    count it returned (0 included: the lint fails a judge that has no row), or `survivors <path>` for a mutant triager, and one for the test weakening
-   check, its saved output in the transcript column and `weakened <path>`, its findings file. A gate's re-run after fixes is
+   check, its saved output in the transcript column and `weakened <path>`, its findings file, and one for each resolutions pass. A gate's re-run after fixes is
    always rendered with the next `--label`, so its brief and its row read `<gate>-N` and the
    retro can count rounds; a rejected agent is rendered again under the label it had, which is no new round. A judge gets two rounds, a
    round being a commit it is briefed on. Under `## Resolutions`,
@@ -171,8 +171,8 @@ Every finding is fixed, or carries a reason it isn't, a ruling of the user or a 
 unaddressed finding means the sign-off isn't done.
 
 - **A finding that needs a decision doesn't wait for the user.** Take the option you recommend, log it
-  for their review and go on, by [references/decisions.md](references/decisions.md), which also names
-  the few questions that do stop the sign-off.
+  for their review and go on, by [references/decisions.md](references/decisions.md). Read it before you
+  put any question to them: it gives the words the few that stop the sign-off must hold.
 
 - **One row per remedy.** A dismissal answers every remedy its finding names. A row citing the
   user's ruling quotes their words from the issue, and an item they didn't name is a decision of its own.

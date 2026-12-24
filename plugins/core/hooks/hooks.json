@@ -147,6 +147,17 @@
             "statusMessage": "Checking no grill is running"
           }
         ]
+      },
+      {
+        "matcher": "^AskUserQuestion$",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "node \"${CLAUDE_PLUGIN_ROOT}/scripts/question-guard.mjs\"",
+            "timeout": 5,
+            "statusMessage": "Checking a running sign-off decides what it can"
+          }
+        ]
       }
     ],
     "PostToolUse": [

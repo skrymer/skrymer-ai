@@ -3,8 +3,6 @@
  * other for a branch of several issues, or a local tracker's file.
  */
 
-import { straight } from './decisions.mjs'
-
 /** A comment's header as gh prints it when its output is saved. */
 const COMMENT = /^author:\t(.*)\r?\nassociation:\t(.*)$/gm
 
@@ -53,6 +51,9 @@ export function criteriaIn(text) {
   }
   return criteria
 }
+
+/** [text] with straight quotes and no emphasis, as two copies of the same words may differ in both. */
+export const straight = (text) => text.replaceAll(/[“”]/g, '"').replaceAll(/[‘’]/g, "'").replaceAll('**', '')
 
 /** [text] as two copies of the same words are compared: with straight quotes, on one line, and without emphasis or a quoted block's marks. */
 export const flat = (text) => straight(text.replaceAll(/^[ \t]*>[ \t]?/gm, '')).replace(/\s+/g, ' ')

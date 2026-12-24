@@ -100,8 +100,7 @@ For a change the plan sized as small, run only what
      adversary attack the repo's recorded decisions can't answer, a check-adrs FAIL (the code fix, since
      only the user's words amend the doc), a fix that needs work the PRD's Out of Scope defers or that a
      later issue owns (leave it to that issue, and cite it, unless the diff makes a harm worse), and
-     anything an agent marks as the user's call. That reference names the four kinds of question that
-     still stop the sign-off.
+     anything an agent marks as the user's call.
    - **Everything else is fix-or-justify** (in the sign-off's skill), the diagram auditor's STALE and MISSING rows
      included. A diagram fix passes the render check before it lands:
      `node <scripts>/mermaid-check.mjs <doc>`. Batch a gate's fixes, then run the touched
@@ -142,5 +141,6 @@ For a change the plan sized as small, run only what
    on a pack that lints clean, so pass `brief.mjs` the same `--issue <file>`, and only when the
    check passed on the code of that commit.
    It judges each fix and each dismissal against the transcripts, checks the pack is faithful, and
-   checks the mandatory agents ran. Fix a rejected row, then have the pass check those rows alone, with
+   checks the mandatory agents ran. List each pass under Sources by its brief's name (`resolutions`,
+   `resolutions-2`), with the number of rows it rejected. Fix a rejected row, then have the pass check those rows alone, with
    the next `--label` and `--slot rows=<their ids>` (`all` for a full pass). It is not a second code review: it hunts nothing.

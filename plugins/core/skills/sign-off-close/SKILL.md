@@ -26,7 +26,7 @@ and runs `node <scripts>/sign-off.mjs done`, its last command, on the branch it 
    ([../feature-sign-off/references/decisions.md](../feature-sign-off/references/decisions.md)), then
    **lint the pack for the last time**, whether or not any gate changed code:
    `node <scripts>/pack-lint.mjs <pack> --issue <file> --final`, which also fails a claim still
-   open, and a walk-through verdict the code has changed under. A problem it names goes back to the gate that owns the row.
+   open, a row the last resolutions pass to judge it rejected, and a walk-through verdict the code has changed under. A problem it names goes back to the gate that owns the row.
 3. **Log the design findings**, whether or not any gate changed code:
    `node <scripts>/design-findings.mjs <pack>` adds the pack's design findings, fixed or
    justified, to the branch's log under `docs/design-findings/`. The log goes in the commit, so a
@@ -38,8 +38,8 @@ and runs `node <scripts>/sign-off.mjs done`, its last command, on the branch it 
    shows, run `node <scripts>/escaped-bugs.mjs mark <bug> --from <issue> --gate <gate>`, or with `--unknown`
    when the history doesn't show the feature.
 5. **Conformance.** Check each step of the issue's workflow instance against its own skill or
-   agent text (ADR 0046). Run `node <scripts>/transcript.mjs conform --instance --pack <pack>` and save its
-   output: the sign-off's order and presence, every judge's brief and type, the required
+   agent text (ADR 0046). Run `node <scripts>/transcript.mjs conform --instance --pack <pack> --issue-file <file>`,
+   the issue's text the final pack lint took, and save its output: the sign-off's order and presence, every judge's brief and type, the required
    artifacts, and the gates on every write, each deviation with its evidence. It runs in every
    sign-off, and you route what it finds. **Its auditor and the retro run only when the plan says they are due**,
    or the user asks; otherwise report both as not due, never as passed, and skip to the report. When due, spawn the

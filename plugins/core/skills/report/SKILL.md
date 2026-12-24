@@ -40,7 +40,8 @@ there:
    `repro`, `workaround`) to a file in the session's scratch space. The body says what happened
    and what should have happened, in plain words.
 2. Run `report.mjs draft <file>`, and show the user the scrubbed `{ title, body }` exactly as it
-   printed it. Ask whether to file it, edit it, or drop it. Nothing is filed without their yes.
+   printed it. Ask whether to file it, edit it, or drop it. While a
+   sign-off runs, the question holds `Only you can answer this: it acts outside the repo or destroys data`. Nothing is filed without their yes.
 3. On a yes, write the approved `{ title, body }`, with the user's edits, to a file and run
    `report.mjs file <file>`. Relay its output: the issue's link, a term the check found left in
    an edited text (take it out and ask again), or the text to file by hand when `gh` failed.
