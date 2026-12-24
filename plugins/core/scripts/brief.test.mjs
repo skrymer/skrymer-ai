@@ -660,7 +660,7 @@ test('rounds belong to the branch, and a rebase puts none of the default branch�
 /** The arguments that fill every slot of [agent]'s template with `none`. */
 const everySlot = (agent) => {
   const template = (name) => readFileSync(join(HERE, '../skills/feature-sign-off/briefs', `${name}.txt`), 'utf8')
-  const branch = ['opening', 'repo', 'checkout', 'base', 'commit', 'diff', 'principles', 'playbooks', 'qualities', 'testNames', 'findings', 'scripts']
+  const branch = ['opening', 'repo', 'checkout', 'base', 'commit', 'diff', 'principles', 'playbooks', 'qualities', 'testNames', 'findings', 'scripts', 'decisions']
   const text = template(agent).replace('{opening}', template('_opening'))
   return [...new Set([...text.matchAll(/\{(\w+)\}/g)].map(([, slot]) => slot))].filter((slot) => !branch.includes(slot)).flatMap((slot) => ['--slot', `${slot}=none`])
 }
@@ -689,6 +689,58 @@ test('every judge of the batch is capped at two rounds and told the rulings, and
     assert.match(third[i].out, /has run its 2 rounds/, agent)
   })
   for (const { stdout, out } of beside) assert.match(stdout, /- Half up\? "half up"\n$/, out)
+})
+
+test('the first two break-it testers of a sign-off have the whole change, and each after them the diff since the one before', () => {
+  // Given a running sign-off, a logged decision and a ruling
+  const dir = project()
+  savePlan(dir, { gates: [], diagrams: false })
+  mkdirSync(signOffDir(dir, '..', 'decisions'), { recursive: true })
+  writeFileSync(signOffDir(dir, '..', 'decisions', 'feature.md'), '# Decisions\n\n## D-1: May it overflow?\n\n- **Decided:** it may\n')
+  writeFileSync(join(dir, '.git/issue.md'), '- **Ruling (2026-10-02):** Half up? "half up"\n')
+  const base = git(dir, 'merge-base', 'HEAD', 'origin/main')
+  const tester = (label, claims = 'none') => render(dir, ['break-it-tester', ...everySlot('break-it-tester').map((arg) => (arg === 'claims=none' ? `claims=${claims}` : arg)), '--issue', '.git/issue.md', ...(label ? ['--label', label] : [])]).stdout
+  const drivenAgain = 'Drive again: EX-12.1: explore the cart with a double click to discover duplicates'
+
+  // When testers are briefed on four commits, the last two told which charter to drive again, and the third again after the fourth
+  const commits = []
+  const [one, two, three, four] = [[], ['2'], ['3', drivenAgain], ['4', drivenAgain]].map((args, i) => {
+    if (i) change(dir, i + 1)
+    commits.push(git(dir, 'rev-parse', 'HEAD'))
+    return tester(...args)
+  })
+  const patch = readFileSync(signOffDir(dir, 'diff-break-it-tester-3.patch'), 'utf8')
+  const again = tester('3', drivenAgain)
+  const patchAgain = readFileSync(signOffDir(dir, 'diff-break-it-tester-3.patch'), 'utf8')
+  runScript(join(HERE, 'sign-off.mjs'), dir, ['done'])
+  const standalone = tester('5')
+
+  // Then only from the third on is it the diff since the last tester, with what to drive again and the ruling and no decision, and a relaunch is the same
+  for (const [brief, commit] of [[one, commits[0]], [two, commits[1]], [standalone, commits[3]]]) {
+    assert.ok(brief.includes(`The change: git diff ${base} ${commit}, `), brief)
+    assert.doesNotMatch(brief, /Earlier testers/)
+  }
+  assert.ok(three.includes(`The change: git diff ${commits[1]} ${commits[2]}, `), three)
+  assert.ok(four.includes(`The change: git diff ${commits[2]} ${commits[3]}, `), four)
+  assert.match(three, new RegExp(`\nClaims: Drive again: EX-12\\.1: .*\nEarlier testers had the whole change\\. .* at ${commits[1].slice(0, 7)}\\. Drive each charter you are told to drive again and test each claim, and derive new charters from that diff alone\\.\nThe user has ruled .*\n- Half up\\? "half up"\n$`))
+  assert.match(patch, /^-export const total = 2\n\+export const total = 3$/m)
+  for (const brief of [one, two, three, four]) assert.doesNotMatch(brief, /D-1|it may|decision/)
+  assert.deepEqual([again, patchAgain], [three, patch])
+})
+
+test('the verdict auditor’s brief names the decisions file, or none before a decision is logged', () => {
+  // Given a branch with no decision
+  const dir = project()
+  const named = () => /^The sign-off's logged decisions, .*: (.*)$/m.exec(capped(dir, 'verdict-auditor').stdout)[1]
+  const before = named()
+
+  // When one is logged
+  const file = signOffDir(dir, '..', 'decisions', 'feature.md')
+  mkdirSync(dirname(file), { recursive: true })
+  writeFileSync(file, '# Decisions\n')
+
+  // Then the brief names the file
+  assert.deepEqual([before, realpathSync(named())], ['none', realpathSync(file)])
 })
 
 test('a verdict auditor’s brief settles the carries before it, and check-adrs on its own uses no round', () => {

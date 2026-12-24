@@ -84,7 +84,7 @@ import { logEvent } from './events.mjs'
 import { lastCheck, lastPlan, unauditedCarries } from './sign-off-state.mjs'
 import { issueAt } from './session-ledger.mjs'
 import { exploredCharters, staleKeys, walkedKeys } from './verify-result.mjs'
-import { byIssue, criteriaIn, forged, trusted } from './issue-text.mjs'
+import { agentsOwnIn, byIssue, criteriaIn, flat, forged, trusted } from './issue-text.mjs'
 
 export { cells }
 
@@ -104,11 +104,6 @@ const RULED = /^RULED: "([^"]+)" — \S/
 /** How a cell the sign-off decided itself ends: with its entry in the decisions file, or a standing answer. */
 const LOGGED = / — (D-\d+)$/
 const STANDS = / — standing "([^"]+)"$/
-/**
- * What marks a criterion in the issue as the agent's own, not the user's: the words in brackets, or ending the
- * line after a dash. A sentence that only speaks of a decision may be the user's ruling on it.
- */
-const AGENTS_OWN = /[([](?:decided by (?:the )?agent|agent(?:'s)? decision)\b[^)\]]*[)\]]|[—–-]\s*(?:decided by (?:the )?agent|agent(?:'s)? decision),?\s*D-\d+\W*$/i
 const RERUN = /(?:^|\/)test-weakening-\d+\.log$/
 /** The source test-weakening.mjs's findings file is, its re-runs under their labels. */
 const WEAKENING = /^test-weakening(?:-\d+)?$/
@@ -130,13 +125,12 @@ function main(args, projectDir) {
   const [path] = positionals
   if (!path) throw new Stop('usage: pack-lint.mjs <pack.md> [--issue <file>] [--final] [--no-log]')
   if (values.issue && !existsSync(resolve(projectDir, values.issue))) throw new Stop(`no issue at ${values.issue}.`)
-  const flat = (text) => straight(text.replaceAll(/^[ \t]*>[ \t]?/gm, '')).replace(/\s+/g, ' ')
   const issueText = values.issue && readFileSync(resolve(projectDir, values.issue), 'utf8').replaceAll('\r\n', '\n')
   // Words are quoted from what someone who can write to the repo wrote.
   const { text: ownText, stranger } = trusted(issueText ?? '')
   const issue = issueText && flat(ownText)
   const unquoted = stranger ? `${values.issue}, up to its first comment by someone who can't write to the repo (${stranger}),` : values.issue
-  const agentsOwn = agentsOwnIn(ownText, flat)
+  const agentsOwn = agentsOwnIn(ownText)
   if (!existsSync(resolve(projectDir, path))) throw new Stop(`no pack at ${path}.`)
   const markdown = readFileSync(resolve(projectDir, path), 'utf8')
   const sources = tableUnder(markdown, 'Sources', ['agent', 'transcript', 'findings'])
@@ -431,32 +425,6 @@ const git = (cwd, ...args) => spawnSync('git', args, { cwd, encoding: 'utf8' })
 const onBranch = (projectDir, sha, base) => holds(projectDir, 'HEAD', sha) && !(base && holds(projectDir, base, sha))
 
 const holds = (projectDir, ref, sha) => git(projectDir, 'merge-base', '--is-ancestor', `${sha}^{commit}`, ref).status === 0
-
-/**
- * Whether every place [issueText] states some words is a criterion the agent wrote, as a function of the
- * words; [flat] is how both are read. A list item, numbered or not, a table row, a heading and a paragraph
- * each stand alone, and a marker alone in the one after a criterion marks that criterion.
- */
-function agentsOwnIn(issueText, flat) {
-  const items = []
-  let text = ''
-  for (const raw of issueText.split(/\n(?=[ \t>]*(?:[-*+][ \t]|\d+[.)][ \t]|\||#{1,6}[ \t]|\n))/)) {
-    const words = flat(raw).trim()
-    if (!words) continue
-    const own = AGENTS_OWN.test(words)
-    const above = items.at(-1)
-    if (own && above && /^[-*+\s]*[([][^)\]]*[)\]]\W*$/.test(words)) above.own = true
-    const from = text ? text.length + 1 : 0
-    text += `${text ? ' ' : ''}${words}`
-    items.push({ from, to: text.length, own })
-  }
-  return (quoted) => {
-    const words = flat(quoted).trim()
-    const places = []
-    for (let at = text.indexOf(words); words && at >= 0; at = text.indexOf(words, at + 1)) places.push(items.some(({ from, to, own }) => own && from < at + words.length && at < to))
-    return places.length > 0 && places.every(Boolean)
-  }
-}
 
 /** Whether the project's standing answers differ from those at [base], committed or not. */
 function changesStanding(projectDir, base) {

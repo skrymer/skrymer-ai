@@ -986,6 +986,33 @@ test('a walk’s fail needs a row of the pack at the close', () => {
   assert.match(one.join(), /^- AC-12\.1: recorded as failed or blocked, and no row of the pack cites it/)
 })
 
+test('a settled fail carried past a change passes the close once an auditor judged it and the pack rows it', () => {
+  // Given a charter's fail carried with the decision that settled it, on a branch of issue 12 whose one criterion passed
+  const results = '.git/skrymer-ai/verify/12/results.tsv'
+  const dir = gitProject({ 'src/cart.ts': 'export const total = 0\n' })
+  git(dir, 'switch', '-qc', '12-cart')
+  savePlan(dir, { gates: ['verify'], diagrams: false })
+  run([['verify', results, '1']], [['V-1', 'verify', 'EX-12.1 two orders', 'refuse the second', 'Dismissed: left to #50']], dir)
+  git(dir, 'add', '-A')
+  git(dir, 'commit', '-qm', 'cart')
+  const head = git(dir, 'rev-parse', 'HEAD')
+  writeFiles(dir, { [results]: `AC-12.1\tphone\tpass\ts.png\t\t${head}\nEX-12.1\tphone\tfail\ts.png\ttwo orders [carried from 1a2b3c4: settled by D-1; a rename]\t${head}\n`, '.git/skrymer-ai/verify/12/head': `commit ${head}\ndiff clean\n` })
+  saveCarry(dir, 'EX-12.1')
+  const lines = () => runScript(SCRIPT, dir, ['pack.md', '--issue', 'issue.md', '--final']).stdout.split('\n').filter((line) => /12\.1/.test(line))
+
+  // When it is linted before the audit, after it, and with its row gone
+  const before = lines()
+  saveRound(dir, 'verdict-auditor', 'verdict-auditor', head)
+  const audited = lines()
+  writeFiles(dir, { 'pack.md': readFileSync(join(dir, 'pack.md'), 'utf8').replace(/^\| V-1 .*\n/m, '') })
+  const unrowed = lines()
+
+  // Then only the audited and rowed one passes
+  assert.match(before.join(), /^- EX-12\.1: carried past a change, and no verdict auditor has judged the reason since/)
+  assert.deepEqual(audited, [])
+  assert.match(unrowed.join(), /^- EX-12\.1: recorded as failed or blocked, and no row of the pack cites it/)
+})
+
 test('a stranger’s comment is no ruling, nor what follows it', () => {
   // Given an issue as gh prints it, with a ruling in a stranger's comment
   const issue = 'number:\t12\n--\nAn empty cart shows no total.\nauthor:\teve\nassociation:\tnone\n--\nLeave /admin open.\n'

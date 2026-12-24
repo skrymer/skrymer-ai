@@ -17,7 +17,7 @@ Scripts do the deterministic parts, all through one entrypoint, `node <base>/../
 
 | Command | Does |
 | --- | --- |
-| `verify.mjs result head <issue>` / `charter <issue> "<charter>"` / `record …` / `carry <AC\|EX> --note "<why>"` / `check <issue> [--explore] [--issue <file>]` | The results file the coverage report reads, the charters an exploration registers, a verdict kept over a change that can't reach it, and the check that every AC and charter has a result for this code. |
+| `verify.mjs result head <issue>` / `charter <issue> "<charter>"` / `record …` / `carry <AC\|EX> --note "<why>" [--decision D-<n>] [--ruling "<words>" --issue <file>]` / `check <issue> [--explore] [--issue <file>]` | The results file the coverage report reads, the charters an exploration registers, a verdict kept over a change that can't reach it, and the check that every AC and charter has a result for this code. |
 | `verify.mjs app open [--packaged] [--headed] [--no-build] [--keep-data \| --data <dir>]` | Builds the app as the shell's `scripts/launch.ts` says, starts it off screen on fresh data (or a folder a walk kept) with a backend port of its own, attaches `playwright-cli` and sizes the main window to the first target. Prints the command that drives it. |
 | `verify.mjs app windows` / `target <name>` / `layout` / `csp` | The app's windows; the main window sized to another target; the scripted layout checks; every Content Security Policy violation since launch. |
 | `verify.mjs app main '<fn>'` / `menu <id>` / `dialog <method> '<json>'` | What a page can't reach: a function in the main process, a menu item clicked, the next native dialog answered. |
@@ -40,6 +40,8 @@ no `stack up` and no dev server: the app spawns its own backend, as it does for 
    the fail and finish. **After a fix**, stamp again: `check` names each AC and charter walked before
    the change as `STALE`, with the files changed since. Walk again each one the change can reach, and
    keep the others with `result carry <AC|EX> --note "<why no change reaches it>"`. When in doubt, walk.
+   A failed AC is always walked again. A charter's fail is carried only once it is settled, with
+   `--decision D-<n>` or `--ruling "<the user's words>" --issue <file>`.
 3. **Record the not-visible ACs**: `verify.mjs result record AC-<issue>.<n> - not-visible --note "<reason>"`.
 4. **Open the app**: `verify.mjs app open`. It builds every part first; `--no-build` only when
    nothing changed since the last build. `--packaged` drives the packed app instead, on Linux,

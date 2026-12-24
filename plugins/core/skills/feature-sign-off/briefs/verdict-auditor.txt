@@ -1,3 +1,4 @@
 {opening}
 The verify results file: {results}, stamped at {head}
 Probe values the acceptance ledger named: {probes}
+The sign-off's logged decisions, which may settle a carried fail: {decisions}

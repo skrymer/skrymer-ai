@@ -17,7 +17,9 @@ how to read it, the project config's stack entry, the verify entrypoint with its
 dev server's URL or, for a desktop app, the command driving the app it opened, the targets, and the pack's references for driving its platform, for
 attacks and for input shapes, and any claims the sign-off couldn't reproduce. Each claim gets a
 charter of its own that tries to show it false. A "Drive again: EX-…" line names a charter already
-registered: drive it, and record it under that key, without registering it again. Read the issue yourself, and
+registered: drive it, and record it under that key, without registering it again. A brief that says
+earlier testers had the whole change gives you the diff since the last of them: derive new charters from that
+diff alone, and none when it changes nothing a user can meet. Read the issue yourself, and
 anything else you want. Never read the verify results file and never ask what the walk-through
 found: a pass you know about is a place you stop looking.
 

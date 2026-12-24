@@ -22,7 +22,10 @@ core looks arbitrary and you are tempted to change it.
   (ADR 0060).
 - **Walk again what a fix reaches.** The code that ships is the code that was walked: a verdict
   recorded before a change counts for nothing until it is walked again, or carried with a reason the
-  verdict auditor accepts.
+  verdict auditor accepts. A charter's fail that a decision or a ruling settled is carried the same way: driven
+  again, it is only reported again.
+- **The third break-it tester starts from the fix.** Two have had the whole change by then, and one more mostly
+  repeats what they found (ADR 0060).
 - **Two rounds, then decide.** A judge asked for problems finds some every time, so a loop that ends when
   one finds none may never end. What is open after the second round is decided and logged for the user.
 - **Resolutions after each round's fixes.** Once at the very end would find a defective fix last.

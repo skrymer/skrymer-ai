@@ -33,6 +33,8 @@
  * commit it is briefed on. A brief rendered again under a label it had is a relaunch, as of an agent
  * whose transcript was rejected: it gets the commit it had, and starts no new round, so a second round takes a
  * label of its own. `sign-off.mjs done` ends the count. A second round's brief names the commits made since the first.
+ * The first WHOLE break-it testers of a sign-off have the whole change. Each one after has the diff since the one before it, and is
+ * told to derive new charters from that alone: another tester of the whole change mostly repeats what those found.
  * `--issue <file>`, the saved text of the issue, also gives every judge, the mutant triager and verify's two agents included, the questions the user has
  * ruled on: its lines that read `- **Ruling:** <the question> "<the user's words>"`.
  */
@@ -45,26 +47,30 @@ import { fileURLToPath } from 'node:url'
 import { parseArgs } from 'node:util'
 import { branchOf, NoBaseline } from './branch.mjs'
 import { loadConfig, requiredSkills, stackHolding } from './config.mjs'
+import { decisionsFile } from './decisions.mjs'
 import { LOGS } from './design-findings-logs.mjs'
 import { LABELLED, labelNeeded } from './labelled-agents.mjs'
 import { logEvent } from './events.mjs'
 import { existingArchitectureAdr, unrecorded } from './architecture-adr.mjs'
 import { trusted } from './issue-text.mjs'
-import { lastCheck, roundsOf, runningPlan, saveRound, treeOf } from './sign-off-state.mjs'
+import { lastCheck, launchesOf, roundsOf, runningPlan, saveRound, treeOf } from './sign-off-state.mjs'
 
 const SCRIPT = fileURLToPath(import.meta.url)
 const PLUGIN_ROOT = join(dirname(SCRIPT), '..')
 const TEMPLATES = join(PLUGIN_ROOT, 'skills', 'feature-sign-off', 'briefs')
 const PRINCIPLES = join(PLUGIN_ROOT, 'reference', 'design-principles.md')
 const OPENING = '_opening'
-const FROM_BRANCH = ['repo', 'checkout', 'base', 'commit', 'diff', 'principles', 'playbooks', 'qualities', 'testNames', 'findings', 'scripts']
+const FROM_BRANCH = ['repo', 'checkout', 'base', 'commit', 'diff', 'principles', 'playbooks', 'qualities', 'testNames', 'findings', 'scripts', 'decisions']
 
 const RESOLUTIONS = 'resolutions'
 const ROUNDS_MAX = 2
 /** The judges whose rounds are counted, each with its most; the resolutions pass follows the rounds, and rechecks a row it rejected. */
 const ROUNDS = { 'code-reviewer': ROUNDS_MAX, 'design-reviewer': ROUNDS_MAX, 'security-reviewer': ROUNDS_MAX, 'check-adrs': ROUNDS_MAX, 'language-judge': ROUNDS_MAX, 'diagram-auditor': ROUNDS_MAX, 'acceptance-ledger': ROUNDS_MAX, adversary: 1 }
+const TESTER = 'break-it-tester'
+/** How many break-it testers of a sign-off have the whole change. */
+const WHOLE = 2
 /** The agents told the user's rulings besides the judges with rounds. */
-const TOLD = ['break-it-tester', 'verdict-auditor', 'mutant-triager']
+const TOLD = [TESTER, 'verdict-auditor', 'mutant-triager']
 /** The agents whose brief is noted beside the rounds: the verdict auditor's judges what was carried, and the other two make a sign-off an audited one. */
 const NOTED = ['verdict-auditor', 'conformance-auditor', 'retro-miner']
 const RULING = /^\s*[-*] \*\*Ruling[^*]*:?\*\*:?\s*(\S.*)$/gm
@@ -100,16 +106,20 @@ async function main(argv, projectDir) {
   // Outside a sign-off nothing counts rounds, as when check-adrs is asked for on its own.
   const counted = Object.hasOwn(ROUNDS, agent) && (JUDGES.has(agent) || runningPlan(projectDir) !== null)
   const rounds = counted ? (roundsOf(projectDir)[agent] ?? []) : []
-  const relaunched = values.commit ? undefined : rounds.find((round) => round.name === name)
+  const testers = agent === TESTER && runningPlan(projectDir) ? launchesOf(projectDir, agent) : null
+  const relaunched = values.commit ? undefined : (testers ?? rounds).find((round) => round.name === name)
   const commit = branch.git('rev-parse', '--verify', `${values.commit ?? relaunched?.commit ?? 'HEAD'}^{commit}`)
   if (JUDGES.has(agent)) mustBuild(agent, projectDir, commit, values.base)
   if (agent === RESOLUTIONS) mustLint(projectDir, given.pack, values.issue)
   const earlier = counted ? mustHaveRound(agent, rounds, branch.git('rev-parse', `${commit}^{tree}`)) : []
+  const launched = testers?.findIndex((each) => each.name === name) ?? -1
+  const before = launched < 0 ? (testers ?? []) : testers.slice(0, launched)
+  const last = before.length >= WHOLE ? before.at(-1).commit : null
   const filled = {
     ...given,
     repo: branch.top,
     checkout: resolve(branch.top, branch.git('rev-parse', '--git-dir')) === resolve(branch.top, branch.git('rev-parse', '--git-common-dir')) ? 'the main checkout' : 'a git worktree',
-    base: branch.base,
+    base: last ?? branch.base,
     commit,
   }
   if (wanted.includes('principles')) filled.principles = PRINCIPLES
@@ -118,18 +128,20 @@ async function main(argv, projectDir) {
   if (wanted.includes('testNames')) filled.testNames = await testNames(projectDir, branch, commit)
   if (wanted.includes('qualities')) filled.qualities = qualities(projectDir, branch, commit)
   if (wanted.includes('findings')) filled.findings = existsSync(join(branch.top, LOGS)) ? join(branch.top, LOGS) : 'none'
+  if (wanted.includes('decisions')) filled.decisions = [decisionsFile(projectDir)].find((file) => file && existsSync(file)) ?? 'none'
   mkdirSync(join(out, 'briefs'), { recursive: true })
   if (wanted.includes('diff')) {
     filled.diff = join(out, `diff-${name}.patch`)
     const excluded = LOCKFILES.map((file) => `:(exclude,glob)**/${file}`)
-    writeFileSync(filled.diff, rawDiff(branch.top, branch.base, commit, excluded))
+    writeFileSync(filled.diff, rawDiff(branch.top, filled.base, commit, excluded))
   }
   // The ledger's test-name line is left out whole when no touched root names its form.
   const shown = filled.testNames === null ? template.replace(/^.*\{testNames\}.*(?:\n|$)/m, '') : template
-  const brief = shown.replace(/\{(\w+)\}/g, (_, slot) => filled[slot]) + (Object.hasOwn(ROUNDS, agent) || TOLD.includes(agent) ? settled(projectDir, branch, commit, earlier, values.issue) : '')
+  const narrowed = last ? `Earlier testers had the whole change. The diff above holds only what changed since the last of them, at ${last.slice(0, 7)}. Drive each charter you are told to drive again and test each claim, and derive new charters from that diff alone.\n` : ''
+  const brief = shown.replace(/\{(\w+)\}/g, (_, slot) => filled[slot]) + narrowed + (Object.hasOwn(ROUNDS, agent) || TOLD.includes(agent) ? settled(projectDir, branch, commit, earlier, values.issue) : '')
   const saved = join(out, 'briefs', `${name}.txt`)
   writeFileSync(saved, brief)
-  if (counted || NOTED.includes(agent)) saveRound(projectDir, agent, name, commit)
+  if (counted || testers || NOTED.includes(agent)) saveRound(projectDir, agent, name, commit)
   process.stdout.write(brief)
   process.stderr.write(`saved: ${saved}\n`)
   if (relaunched && relaunched.commit !== branch.git('rev-parse', 'HEAD')) process.stderr.write(`a relaunch of ${name}, so it is briefed on ${commit.slice(0, 7)} as before. A later round takes a label it hasn't had.\n`)

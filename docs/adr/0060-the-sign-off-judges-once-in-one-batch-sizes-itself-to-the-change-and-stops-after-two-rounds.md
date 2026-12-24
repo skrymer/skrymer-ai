@@ -73,3 +73,14 @@ Every report names what didn't run and why, and never counts it as passed.
 - **The limits rest mostly on one measured sign-off.** After five more sign-offs, compare the rework report with the table above, and change the limits if they cost too much. Bugs filed after a merge are the sign that they catch too little: the same comparison counts them, and names the gate that should have caught each.
 - **Running the conformance auditor and the retro once per release rests on their cost alone** (17 minutes here). What they found wasn't counted.
 - **Judges whose brief or text changes are recalibrated** ([ADR 0050](0050-the-judging-agents-are-calibrated-on-seeded-defects-and-clean-changes-with-catch-and-clean-pass-rates-apart.md)).
+
+## Amended: what a fix sends back to the break-it tester
+
+In a later sign-off, eight break-it testers ran. Seven reported the same finding, which a decision had already settled, and six were told to drive it again, while the fixes since only changed column widths. Each also had the whole diff, and derived new charters from it.
+
+- **A charter's fail is carried once it is settled**, as a pass is: by a logged decision, or by the user's ruling, quoted from the issue. The script refuses one that nothing settles, and still has every failed criterion and blocked result walked again. The verdict auditor judges whether the decision covers that failure and whether a change since reaches it, and the pack still needs a row for it.
+- **From the third tester on, the diff is what changed since the tester before.** The first two have the whole change, blind, as before. The later ones drive what they are told to drive again and the claims, and derive new charters from that diff alone. They get the user's rulings and none of the sign-off's own decisions, which the resolutions pass may still reject.
+
+Skipping steps for a fix that only touches styling was weighed too. In that sign-off the styling fixes were the ones that broke things.
+
+**What it may miss.** The seventh tester there was the first to report two cases: a date read back as another year, found by driving a settled charter again, and an upgrade that could delete a real row, found from the whole diff. Under this change neither would have been found. Neither changed code, but each took a decision of its own, and the user had to rule on one. Against that, each tester beyond the second took about ten minutes, mostly to repeat what the first two did.
