@@ -54,9 +54,10 @@ process.stdout.write(${JSON.stringify(ISSUE)})
  * adversary, acceptance ledger), the resolutions pass, verify's walk-through, which recorded
  * every AC at both targets, and the close phase skill. Each judge was sent the brief rendered for it, each Write and Edit
  * of a gated file was judged by the TDD and skill gates, and the only Bash command ran the tests.
- * Each option makes one step deviate.
+ * Each option makes one step deviate, but [forwarded], when the user typed a prompt that Claude Code
+ * forwards to the top of every agent's transcript.
  */
-function instance({ simplifyAt = '10:01:00', adversaryBrief, skipRow = false, bashWrite = false, ungatedEdit = false, without = [], judges = JUDGES.filter(({ name }) => !without.includes(name)), size, fixed, fixedAt = '10:20:00', grown, extra = [], gates = ['simplify', 'code-review', 'verify'], preflight = '10:00:05', weakening = '10:04:00', failedEdit = false, worktreeBash = false, walked = true, audit, judgingAt = '10:03:00', closeAt = '10:32:00' } = {}) {
+function instance({ simplifyAt = '10:01:00', adversaryBrief, skipRow = false, bashWrite = false, ungatedEdit = false, without = [], judges = JUDGES.filter(({ name }) => !without.includes(name)), size, fixed, fixedAt = '10:20:00', grown, extra = [], gates = ['simplify', 'code-review', 'verify'], preflight = '10:00:05', weakening = '10:04:00', failedEdit = false, worktreeBash = false, walked = true, audit, forwarded, judgingAt = '10:03:00', closeAt = '10:32:00' } = {}) {
   const dir = realpathSync(tempDir('conform-project-'))
   writeFiles(dir, {
     '.claude/skrymer-ai.config.mjs': "export default { stacks: { 'web-e2e': { roots: ['web'] } }, tdd: { files: ['web/src/**'] }, skills: { files: [{ id: 'cart', path: '^web/src/', skills: ['cart-rules'], why: 'The cart follows its rules.' }] } }\n",
@@ -122,7 +123,8 @@ function instance({ simplifyAt = '10:01:00', adversaryBrief, skipRow = false, ba
     const line = (entry) => `${JSON.stringify({ isSidechain: true, agentId: name, gitBranch: BRANCH, timestamp: at(time), ...entry })}\n`
     writeFileSync(
       paths[name],
-      empty ? '' : line({ type: 'user', message: { role: 'user', content: sent } }) +
+      empty ? '' : (forwarded ? line({ type: 'attachment', timestamp: at(forwarded), attachment: { type: 'queued_command', prompt: 'Keep the label.', timestamp: at(forwarded), forwardedIntent: true } }) : '') +
+        line({ type: 'user', message: { role: 'user', content: sent } }) +
         (handback ? line({ type: 'assistant', message: { id: `msg_${name}`, role: 'assistant', content: [{ type: 'tool_use', id: `h-${name}`, name: 'SubagentHandback', input: { message: 'No findings.' } }] } }) : '')
     )
     writeFileSync(join(subagents, `agent-${name}.meta.json`), JSON.stringify({ agentType: type }))
@@ -204,6 +206,20 @@ test('conform reports a gate that ran out of core’s order, with where each ste
       `5. order: acceptance-ledger ran at 2026-12-17T10:05:12Z, before simplify at 2026-12-17T10:10:00Z, which core runs first\n   evidence: ${paths['acceptance-ledger']}\n   evidence: Skill simplify (tool call s1) in ${conductor}\n` +
       `6. order: verify ran at 2026-12-17T10:05:30Z, before simplify at 2026-12-17T10:10:00Z, which core runs first\n   evidence: Skill web-e2e:verify (tool call v1) in ${conductor}\n   evidence: Skill simplify (tool call s1) in ${conductor}\n`
   )
+})
+
+test('conform dates an agent by its brief, not by an older prompt forwarded into its transcript', () => {
+  // Given a prompt typed as the sign-off began, forwarded into every judge's transcript, in an instance in core's order and in one whose resolutions pass was launched before the judging phase
+  const inOrder = instance({ forwarded: '10:00:20' })
+  const early = instance({ forwarded: '10:00:20', judges: JUDGES.map((judge) => (judge.name === 'resolutions' ? { ...judge, time: '10:02:00' } : judge)) })
+
+  // When the conformance of each is checked
+  const [kept, broken] = [inOrder, early].map(({ dir }) => deviations(conform(dir).stdout))
+
+  // Then the first has no deviation, and the second's early agent is still one, at the time it was launched
+  assert.equal(kept, '--- deviations: none\n')
+  assert.match(broken, /^1\. order: resolutions ran at 2026-12-17T10:02:00Z, before sign-off-judging at 2026-12-17T10:03:00Z, which core runs first$/m)
+  assert.doesNotMatch(broken, /(?:code-review|adversary|acceptance-ledger) ran at/)
 })
 
 test('conform reports a sign-off whose test weakening check never ran, or ran after the judges', () => {

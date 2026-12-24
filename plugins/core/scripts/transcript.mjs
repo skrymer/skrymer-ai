@@ -168,7 +168,7 @@ function run(projectDir, paths, pack) {
     const relaunched = launched.length > names.length ? `, ${plural(launched.length, 'launch', 'launches')}` : ''
     return `${gate}: ${plural(names.length, 'round')}${findings}${relaunched}\n`
   })
-  const start = Math.min(...agents.map(({ entries }) => Date.parse(entries.find((entry) => !Number.isNaN(Date.parse(entry.timestamp)))?.timestamp)).filter((at) => !Number.isNaN(at)))
+  const start = Math.min(...agents.map(({ entries }) => firstTime(entries)).filter((at) => !Number.isNaN(at)))
   const sessions = [...new Map(agents.map(({ path }) => sessionOf(path)).map((session) => [session.session ?? session.why, session])).values()]
   process.stdout.write(
     `--- rounds per gate\n${rounds.join('')}` +
@@ -543,7 +543,14 @@ function subagentsOf(path) {
   return existsSync(dir) ? readdirSync(dir).filter((file) => file.endsWith('.jsonl')).sort().map((file) => join(dir, file)) : []
 }
 
-export const firstTime = (entries) => Date.parse(entries.find((entry) => !Number.isNaN(Date.parse(entry.timestamp)))?.timestamp)
+/** Whether [entry] is a prompt the user typed that Claude Code forwarded into an agent's transcript. It keeps the time it was typed, which can be before the agent was launched. */
+const isForwarded = ({ type, attachment }) => type === 'attachment' && attachment?.type === 'queued_command'
+
+/** When the agent whose lines are [entries] started: the time of its first line that isn't a forwarded prompt, its brief, or of its first line when it has no other. */
+export function firstTime(entries) {
+  const timed = entries.filter(({ timestamp }) => !Number.isNaN(Date.parse(timestamp)))
+  return Date.parse((timed.find((entry) => !isForwarded(entry)) ?? timed[0])?.timestamp)
+}
 const lastTime = (entries) => entries.reduce((last, { timestamp }) => Math.max(last, Date.parse(timestamp) || 0), 0)
 
 /** The span from the first to the last timed user or assistant line of [entries]. */
