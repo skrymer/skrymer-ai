@@ -43,7 +43,7 @@ A transcript report holds the type an agent ran as, the raw transcript's path, t
 
 The run summary covers the sign-off:
 - each gate's rounds (a re-run is `<gate>-N`; an unlabelled relaunch is only a launch);
-- each agent's usage: tokens, turns, its largest tool results with their calls, its span, its longest pause, and its idle time from its last tool result or message to the start of each hand-back turn;
+- each agent's usage: tokens, turns, its largest tool results by their text with their calls, its images counted apart, its span, its longest pause, and its idle time from its last tool result or message to the start of each hand-back turn;
 - the conductor's usage from its first agent's launch, or "unavailable".
 
 The instance summary covers the issue:
@@ -51,7 +51,7 @@ The instance summary covers the issue:
 - the total tokens (input, output, cache read, cache creation), and the wall and active time (when a session, its background commands or its agents ran, so waiting for the user is not in it);
 - the subagents across every session;
 - the split by phase: before the sign-off, the sign-off, rework after leaving it and the sign-off re-entered, and by the skill running (each over its own span, built-in commands left out);
-- the biggest costs by agent and by tool call;
+- the biggest costs by agent and by tool call, the images counted apart;
 - the workflow events: each gate's decisions with its deny reasons, the skills injected, the checks run with their exits, each judging agent's start to end, and the verify commands.
 
 A session whose transcript is gone is "unavailable" with its reason, and so is the whole instance when no ledger was kept. Never guess what an unavailable part held: say what you couldn't measure. Read the summaries; open the raw JSONL only to check something they leave out, and never whole.
