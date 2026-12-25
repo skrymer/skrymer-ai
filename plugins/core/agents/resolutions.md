@@ -71,8 +71,8 @@ check is what the per-run slots say: that is yours.
    dropped on the way in, every finding including a "harmless" nit, and for a figure that is not
    the saved output's own summary line. Check each agent's tool calls: a read-only agent that
    wrote, edited or ran a mutating command broke its contract, and its report doesn't stand. The break-it
-   tester alone may write: its input files, and a script that makes them, in the folder its brief
-   names for them. Anywhere else it is a breach. Check
+   tester alone may write: its input files, a script that makes them, and one it drives the app with, in the folder its
+   brief names for them. Anywhere else it is a breach. Check
    each sent brief's slot values: they describe and never defend, name no instance of what to look
    for, and carry no other agent's conclusion. Check for
    absence: the acceptance ledger has a transcript in every sign-off (a SKIPPED ledger is one), the

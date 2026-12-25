@@ -42,6 +42,36 @@ through `verify.mjs app`, which starts the real Electron app and attaches `playw
   the order you gave them; once they are used, the real dialog shows again, so answer each dialog
   the step opens. The note says the
   dialog was answered, and with what.
+- **The same steps for three or more inputs** go into one script. Drive the first input by single
+  commands, to learn the steps. Then `--raw run-code --filename=<file>` runs them for the rest and prints
+  what the script returns. It finds each element by role or label, clicks and types as a person
+  would, and never calls the API or runs code in the page instead (`fetch`, `page.request`, `page.evaluate`).
+  After each input it waits for a new result that names that input, since another one's row, or its
+  own from an earlier run, reads as a pass. At the first one missing it stops and names the input: one
+  it never reached has no result.
+  It can't read a list from disk, so the inputs stand in it. Write it outside the repo. It can't answer a
+  native dialog either: queue one `app dialog` answer for each input first, in the script's order. After a stop, the
+  answers it didn't use still wait for the next dialogs.
+
+  ```js
+  async (page) => {
+    const rows = page.getByRole('list', { name: 'Imports' }).getByRole('listitem')
+    const shown = []
+    for (const file of ['two.csv', 'three.csv', 'four.csv']) {
+      try {
+        const mine = rows.filter({ hasText: file })
+        const before = await mine.count()
+        await page.getByRole('button', { name: 'Import…' }).click()
+        await mine.nth(before).waitFor({ timeout: 10_000 })
+        shown.push(`${file}: ${await mine.nth(before).innerText()}`)
+      } catch (error) {
+        return [...shown, `STOPPED at ${file}: ${error.message}`]
+      }
+    }
+    await page.screenshot({ path: '<the dir open printed>/<target>/<key>.png' })
+    return shown
+  }
+  ```
 - **The main process**: `verify.mjs app main '({ app, BrowserWindow }) => …'` runs a function
   there and prints what it returns. Use it to read state a page can't (a window's bounds, a
   path the app wrote), never to do what a person does through a window.
