@@ -16,6 +16,12 @@ export function trusted(issue) {
   return found ? { text: issue.slice(0, found.index), stranger: found[1].trim() } : { text: issue }
 }
 
+/** A line that records what the user ruled on. */
+const RULING = /^\s*[-*] \*\*Ruling[^*]*:?\*\*:?\s*(\S.*)$/gm
+
+/** What the user has ruled on in the [text] `trusted` returned: each Ruling line's question and their words. */
+export const rulingsIn = (text) => [...text.matchAll(RULING)].map((match) => match[1].trim())
+
 /** The part of [text] that is of each issue, by number: gh gives the number a line of its own, `number:<tab>12`. */
 export const byIssue = (text) => new Map(partsOf(text).reverse())
 

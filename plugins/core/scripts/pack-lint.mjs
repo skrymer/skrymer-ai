@@ -84,7 +84,7 @@ import { parseArgs } from 'node:util'
 import { fileURLToPath } from 'node:url'
 import { assertionEdits } from './assertion-edits.mjs'
 import { branchOf } from './branch.mjs'
-import { ANSWER, APPLIED, OUTCOME, STANDING, appliedAnswers, decisionProblems, decisionsFile, misnamed, publishedAt, publishedState, readDecisions, runningSince, sameWords, standingAnswers } from './decisions.mjs'
+import { ANSWER, APPLIED, OUTCOME, STANDING, appliedAnswers, decisionProblems, decisionsFile, misnamed, publishedAt, publishedState, readDecisions, runningSince, sameWords, standingAnswers, unmetIn } from './decisions.mjs'
 import { LOGGED, RESOLUTIONS, ruledAnswers, ruling } from './rulings.mjs'
 import { ledgerReport, mutationsOf, testRows, verdictIds } from './ledger-report.mjs'
 import { cells, Stop, tableUnder } from './markdown-table.mjs'
@@ -288,6 +288,10 @@ function main(args, projectDir) {
   for (const { id } of decisions) if (!cited.has(id) && !(published[id] && (since === null || Date.parse(published[id].at) < since))) problems.push(`${id}: ${logPath} logs this decision, and no row of the pack cites it. End the cell of the finding it settled with " — ${id}".`)
   if (values.final) problems.push(...unjudgedRows(projectDir, passes, { rows, ledgerRows, reports, since }))
   if (values.final) problems.push(...unprovenVerdicts(projectDir, rows, issueText))
+  const unmet = values.final ? unmetIn(decisions) : []
+  const asked = unmet.length && issueText ? criteriaById(projectDir, issueText) : new Map()
+  if (!issueText) problems.push(...[...new Set(unmet.map(({ id }) => id))].map((id) => `${id}: the criteria it leaves unmet are checked against the issue's text; lint with --issue <file>.`))
+  else for (const { criterion, id } of unmet) if (!asked.has(criterion)) problems.push(`${id}: leaves ${criterion} unmet, which is no criterion of ${values.issue}. ${asked.size ? `They are ${[...asked.keys()].join(', ')}.` : 'None can be read there: save the text of each issue the branch names, each with a line "number:<tab><n>" above its body, as gh prints it.'}`)
   if (values.final && (decisions.length || applied.length) && !publishedAt(logPath)) problems.push(`${logPath}: not published as it stands, so the user can't review it. Run decisions.mjs publish, and link the issue from the PR.`)
   if (!problems.length) {
     if (!values['no-log']) {
@@ -295,10 +299,19 @@ function main(args, projectDir) {
       logEvent('findings', { rows: rows.map(({ id, agent, resolution, class: kind, step }) => ({ id, agent, class: kind, step, outcome: outcomeOf(resolution), ...(subjects.has(id) && { subject: subjects.get(id) }) })) }, { by: 'pack-lint', cwd: projectDir })
     }
     process.stdout.write(`pack lint: ${count(rows.length, 'row')} from ${count(sources.length, 'source')}, clean.\n`)
+    if (unmet.length) process.stdout.write(`left unmet, for the PR to say, each by its id:\n${unmet.map(({ criterion, id, leftTo }) => `- ${criterion}: ${asked.get(criterion)} (${id}, left to ${leftTo})`).join('\n')}\n`)
     return
   }
   process.stdout.write(`pack lint: ${count(problems.length, 'problem')}. Fix the pack before the resolutions pass reads it.\n${problems.map((problem) => `- ${problem}`).join('\n')}\n`)
   process.exitCode = 1
+}
+
+/** The words of each criterion of the issues the branch signs off, by its id, from their [issueText]. */
+function criteriaById(projectDir, issueText) {
+  const parts = byIssue(issueText)
+  const named = (issueAt(projectDir)?.issues ?? []).map(String)
+  const issues = named.length ? named : [...parts.keys()]
+  return new Map(issues.flatMap((issue) => criteriaIn(parts.get(issue) ?? (issues.length === 1 ? issueText : '')).map((line, i) => [`AC-${issue}.${i + 1}`, flat(line).replace(/^\s*[-*+]\s+\[[ xX]\]\s+/, '').trim()])))
 }
 
 /** What keeps the ruling [words] of row [id] from settling the decision [logged]: one the user was never shown, or an [entry] that doesn't hold them as their answer, which [write] puts there. */

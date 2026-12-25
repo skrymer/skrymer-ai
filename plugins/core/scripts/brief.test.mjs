@@ -8,7 +8,7 @@ import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { readEvents } from './events.mjs'
 import { git, gitProject, runScript } from './git-fixture.mjs'
-import { auditedAt, codeNow, lastPlan, roundsOf, saveCheck, savePlan } from './sign-off-state.mjs'
+import { auditedAt, codeNow, lastPlan, roundsOf, saveAnswered, saveCheck, savePlan, saveRound, saveVersions } from './sign-off-state.mjs'
 import { tempDir } from './temp-dir.mjs'
 
 const HERE = dirname(fileURLToPath(import.meta.url))
@@ -916,4 +916,30 @@ test('the resolutions brief needs the check to have passed on the code it judges
   assert.match(open.out, /- CR-1: no resolution\./)
   assert.match(stale.out, /the last build check passed on other code than [0-9a-f]{7} holds, so nothing shows that what ships builds\. Commit, run node \S+sign-off\.mjs check, then render again\./)
   assert.match(beside.out, /It read files git doesn't track, which the commit may lack: web\/app\/tax\.ts\. Commit, ignore or delete them\./)
+})
+
+test('the resolutions brief names each file at its limit and what took it past, and no other judge’s does', () => {
+  // Given a sign-off with one file changed four times, one five times by a decision and a ruling, and one three times
+  const dir = project()
+  passCheck(dir)
+  const SOURCES = ['test-weakening', 'adversary', 'acceptance-ledger'].map((agent) => `| ${agent} | log.txt | 0 |\n`).join('')
+  writeFileSync(join(dir, 'pack.md'), `## Sources\n\n| agent | transcript | findings |\n| --- | --- | --- |\n${SOURCES}\n## Resolutions\n\n| id | agent | finding | remedy | resolution | class | step |\n| --- | --- | --- | --- | --- | --- | --- |\n`)
+  writeFileSync(join(dir, 'log.txt'), `${JSON.stringify({ type: 'assistant', message: { role: 'assistant', content: [{ type: 'tool_use', id: 'h', name: 'SubagentHandback', input: { message: '| id | criterion | verdict | evidence |\n| --- | --- | --- | --- |\n\n## Mutations\n\n```json\n[]\n```\n' } }] } })}\n`)
+  const resolutions = () => render(dir, ['resolutions', '--slot', 'what=x', '--slot', 'pack=pack.md', '--slot', 'rows=all', '--slot', 'transcripts=none', '--slot', 'runs=none', '--slot', 'scratch=not allowed'])
+  const before = resolutions()
+  saveRound(dir, 'code-reviewer', 'code-reviewer', 'HEAD')
+  for (const n of [0, 1, 2, 3, 4]) saveVersions(dir, { 'a.ts': `${n}`, 'b.ts': `${n}`, 'c.ts': `${Math.min(n, 3)}` })
+  saveAnswered(dir, ['b.ts'], { way: 'cause', cited: ['D-1'] })
+  saveAnswered(dir, ['b.ts'], { way: 'decision', cited: ['D-2'] })
+  saveVersions(dir, { 'a.ts': '4', 'b.ts': '5', 'c.ts': '3' })
+  saveAnswered(dir, ['b.ts'], { way: 'ruling', cited: [], ruling: 'go on' })
+
+  // When its brief is rendered, and the code reviewer's
+  const after = resolutions()
+  const other = render(dir, ['code-reviewer', '--slot', 'what=x', '--slot', 'files=none'])
+
+  // Then it lists the two at their limit, and nothing before one was
+  for (const { status, stdout, stderr } of [before, other]) assert.equal(status, 0, stdout + stderr)
+  assert.ok(after.stdout.endsWith(`These source files are at their limit of fixes:\n- a.ts, changed 4 times since the judging began\n- b.ts, changed 5 times since the judging began, taken past the limit by D-2, then the user's ruling "go on"\n`), after.stdout)
+  for (const { stdout } of [before, other]) assert.doesNotMatch(stdout, /limit of fixes/)
 })

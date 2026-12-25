@@ -9,7 +9,7 @@
  *   node sign-off.mjs --audit  the same plan, with the conformance auditor and the retro in it,
  *                              which otherwise run in the first full sign-off after the project
  *                              takes a new skrymer-ai release
- *   node sign-off.mjs check [--why "<answer>"]
+ *   node sign-off.mjs check [--why "<answer>"] [--ruling "<the user's words>" --issue <file>]
  *                              each touched stack's check commands, run in its root
  *   node sign-off.mjs pause "<why>"
  *                              records that the sign-off waits for the user, so the turn may end
@@ -35,6 +35,8 @@
  * was briefed (repeated-fixes.mjs), and each time that file changes after: a fix after a fix is mostly
  * one that treats a symptom. `--why` gives the root cause and how this fix takes another approach, or
  * the logged decision that leaves the problem to an issue, which goes to the event log and lets it run.
+ * From the fifth change on a root cause no longer does: the file goes back to a version that passed, or `--why` cites, once
+ * for each file, a new decision saying which ordinary case is broken, or `--ruling` quotes a Ruling line of the issue.
  * The plan logs its gates, and the check each command's exit and duration, to the issue's
  * workflow event log (events.mjs). Both also leave what they found, the check with the code it ran
  * on, for brief.mjs and pack-lint.mjs to hold the sign-off to (sign-off-state.mjs).
@@ -54,8 +56,9 @@ import { issueAt } from './session-ledger.mjs'
 import { sh } from './shell-quote.mjs'
 import { SMALL_GATES, SMALL_SKIPS, sizeOf } from './change-size.mjs'
 import { decisionsFile, readDecisions } from './decisions.mjs'
-import { repeatedFixes } from './repeated-fixes.mjs'
-import { auditedAt, codeNow, DOC, endSignOff, roundsOf, runningPlan, saveAnswered, saveAsked, saveAudited, saveCheck, savePlan, wasAsked } from './sign-off-state.mjs'
+import { flat, rulingsIn, trusted } from './issue-text.mjs'
+import { LIMIT, repeatedFixes, WAYS } from './repeated-fixes.mjs'
+import { auditedAt, codeNow, DOC, endSignOff, roundsOf, runningPlan, saveAnswered, saveAsked, saveAudited, saveCheck, savePlan, saveVersions, wasAsked } from './sign-off-state.mjs'
 
 const SCRIPT = fileURLToPath(import.meta.url)
 const PLUGIN_ROOT = join(dirname(SCRIPT), '..')
@@ -102,7 +105,7 @@ async function main(args, projectDir) {
     endSignOff(projectDir)
     return mark('sign-off-done', {}, 'the sign-off is recorded as over.', projectDir)
   }
-  const { values, positionals: [command] } = parseArgs({ args, allowPositionals: true, options: { base: { type: 'string' }, audit: { type: 'boolean' }, full: { type: 'boolean' }, why: { type: 'string' } } })
+  const { values, positionals: [command] } = parseArgs({ args, allowPositionals: true, options: { base: { type: 'string' }, audit: { type: 'boolean' }, full: { type: 'boolean' }, why: { type: 'string' }, ruling: { type: 'string' }, issue: { type: 'string' } } })
   const { config, errors } = await loadConfig(projectDir, PLUGIN_ROOT)
   if (errors) throw new Stop(`the project config has errors:\n${errors.map((error) => `  ${error}`).join('\n')}`)
   if (!config) throw new Stop('the project has no skrymer-ai config. /core:setup writes one.')
@@ -133,9 +136,8 @@ async function main(args, projectDir) {
     return plan(config, branch, values.base, { audit, size, reasons, lines, gates })
   }
   if (command === 'check') grown(projectDir, branch, config)
-  if (command === 'check') mustNameTheCause(projectDir, branch, config, roots, values)
-  if (command === 'check') return check(config.check, branch, projectDir, roots)
-  throw new Stop(`unknown command "${command}". Usage: sign-off.mjs [--base <ref>] [--full] [--audit], sign-off.mjs check [--base <ref>] [--why "<answer>"], sign-off.mjs pause "<why>" or sign-off.mjs done`)
+  if (command === 'check') return check(config.check, branch, projectDir, roots, mustNameTheCause(projectDir, branch, config, roots, values))
+  throw new Stop(`unknown command "${command}". Usage: sign-off.mjs [--base <ref>] [--full] [--audit], sign-off.mjs check [--base <ref>] [--why "<answer>"] [--ruling "<the user's words>" --issue <file>], sign-off.mjs pause "<why>" or sign-off.mjs done`)
 }
 
 /**
@@ -167,31 +169,69 @@ function grown(projectDir, branch, config) {
 }
 
 /**
- * Stops the check, before anything is built, while a source file that keeps changing has no answer, and logs the
- * answer [why] gives.
+ * Stops the check, before anything is built, while a source file that keeps changing has no answer that lets it through, and
+ * logs what does. Returns the versions of the source files, for the check to record once it passed on them.
  */
-function mustNameTheCause(projectDir, branch, config, roots, { why = '', base }) {
-  const repeated = repeatedFixes(projectDir, branch, config)
-  if (!repeated.length) {
-    if (why) process.stdout.write('no source file changed for the third time since the judging began, so --why was not needed, nor logged.\n')
-    return
+function mustNameTheCause(projectDir, branch, config, roots, { why = '', ruling, issue, base }) {
+  const { versions, repeated } = repeatedFixes(projectDir, branch, config)
+  const undone = repeated.filter((each) => each.undone)
+  const asked = repeated.filter((each) => !each.undone)
+  const past = asked.filter((each) => each.past)
+  const logAnswer = (files) => logEvent('repeated-fix', { files: files.map(({ file, times, way }) => ({ file, times, way })), why: why.trim(), ...(ruling && { ruling }) }, { by: 'sign-off', cwd: projectDir })
+  const goneBack = undone.map((each) => ({ ...each, way: WAYS.undone }))
+  if (!asked.length) {
+    if (why || ruling) process.stdout.write('no source file changed for the third time since the judging began in a way that needs an answer, so what was given was not needed, nor logged.\n')
+    why = ''
+    ruling = undefined
+    if (goneBack.length) logAnswer(goneBack)
+    return versions
   }
   const stop = (message) => {
     // An earlier pass stands for nothing: the code changed since.
     saveCheck(projectDir, { passed: null, roots, code: codeNow(projectDir, roots) })
     throw new Stop(message)
   }
-  if (!why.trim()) {
-    const files = repeated.map(({ file, times, commits, uncommitted }) => [`${file}, changed at ${times} checks:`, ...commits.map((commit) => `  ${commit}`), ...(uncommitted ? ['  and what is not committed yet'] : [])].map((line) => `  ${line}`).join('\n'))
-    stop(`nothing was built: ${repeated.length === 1 ? 'a source file has' : 'source files have'} changed for the third time or more since the judging began. When each fix leads to another, they treat symptoms.\n${files.join('\n')}\nRead those changes together and find what they have in common before you fix again. Then run this once more with what you found:\n  node ${SCRIPT} check${base === undefined ? '' : ` --base ${sh(base)}`} --why "<the root cause, and how this fix takes another approach>"\nWhere the problem is left to an issue instead, log that decision, as the sign-off's references/decisions.md says, and give --why "D-<n>: <what is left>". Where the changes have nothing to do with each other, say so there.`)
+  const run = `node ${SCRIPT} check${base === undefined ? '' : ` --base ${sh(base)}`}`
+  const listed = (files) => files.map(({ file, times, commits, uncommitted }) => [`${file}, changed at ${times} checks:`, ...commits.map((commit) => `  ${commit}`), ...(uncommitted ? ['  and what is not committed yet'] : [])].map((line) => `  ${line}`).join('\n')).join('\n')
+  if (ruling !== undefined) mustBeRuled(projectDir, ruling, issue, stop)
+  if (!why.trim() && ruling === undefined) {
+    const cause = past.length < asked.length ? `\nRead those changes together and find what they have in common before you fix again. Then run this once more with what you found:\n  ${run} --why "<the root cause, and how this fix takes another approach>"\nWhere the problem is left to an issue instead, log that decision, as the sign-off's references/decisions.md says, and give --why "D-<n>: <what is left>". Where the changes have nothing to do with each other, say so there.` : ''
+    stop(`nothing was built: ${asked.length === 1 ? 'a source file has' : 'source files have'} changed for the third time or more since the judging began. When each fix leads to another, they treat symptoms.\n${listed(asked)}${cause}${past.length ? `\n${waysPast(past, run)}` : ''}`)
   }
   const cited = [...new Set(why.match(/\bD-\d+\b/g))]
   const path = cited.length && decisionsFile(projectDir)
   const logged = path ? (readDecisions(path) ?? []).map(({ id }) => id) : []
   const unknown = cited.filter((id) => !logged.includes(id))
   if (unknown.length) stop(`--why names ${unknown.join(', ')}, which is no logged decision, so the user would never see it. Log it with decisions.mjs write, then run this again.`)
-  logEvent('repeated-fix', { files: repeated.map(({ file, times }) => ({ file, times })), why: why.trim() }, { by: 'sign-off', cwd: projectDir })
-  saveAnswered(projectDir, repeated.map(({ file }) => file))
+  if (ruling === undefined) {
+    const refused = past.filter((each) => each.decided || !cited.some((id) => !each.cited.includes(id)))
+    const reasonOf = (each) => (each.decided ? 'a decision took it past its limit once already' : cited.length ? `${cited.join(', ')} was given for it before` : 'a root cause lets no change through past its limit')
+    if (refused.length) stop(`nothing was built, as --why doesn't let this through:\n${refused.map((each) => `  ${each.file}, changed at ${each.times} checks: ${reasonOf(each)}`).join('\n')}\n${waysPast(refused, run)}`)
+  }
+  const answered = asked.map((each) => ({ ...each, way: ruling !== undefined ? WAYS.ruling : each.past ? WAYS.decision : WAYS.cause }))
+  logAnswer([...answered, ...goneBack])
+  for (const way of new Set(answered.map((each) => each.way))) saveAnswered(projectDir, answered.filter((each) => each.way === way).map(({ file }) => file), { way, cited, ruling })
+  return versions
+}
+
+/** What may still let the [files] past their limit, the one to take first ahead; [run] is the check's command. */
+function waysPast(files, run) {
+  const names = files.map(({ file }) => file).join(', ')
+  const ways = [
+    `Leave it, which is what to do unless an ordinary case is broken. Put the file back at a version a check passed on: the one before the last fix, where that fix brought the fault in. File what was found as a follow-up issue, and log that decision with \`Left to\`, and \`Unmet\` for a criterion it leaves unmet, as the sign-off's references/decisions.md says. Then run ${run}`,
+    ...(files.some(({ decided }) => !decided) ? [`Where an ordinary case is broken, log a new decision that says which and why it can't wait, and run ${run} --why "D-<n>: <the case>". This works once for each file.`] : []),
+    `Where the user ruled that the fixing goes on, or that a change which fixes nothing may go in, such as a merge of the default branch, quote their Ruling line of the issue: ${run} --ruling "<their words>" --issue <the issue's saved text>. Ask them only for such a change, or where an ordinary case is still broken: "Only you can answer this: a file at its limit still breaks an ordinary case".`,
+  ]
+  return `After ${LIMIT} changes, what is still found in ${names} goes to a follow-up issue. ${ways.length === 2 ? 'Two' : 'Three'} ways are left:\n${ways.map((way, i) => `${i + 1}. ${way}`).join('\n')}`
+}
+
+/** Calls [stop] unless a Ruling line of the [issue] file ends in the user's words, [ruling], quoted whole: a part, or the question, may say something else. */
+function mustBeRuled(projectDir, ruling, issue, stop) {
+  if (!issue) stop("a ruling is checked against the issue's text: give its saved file too, --issue <file>.")
+  if (!existsSync(resolve(projectDir, issue))) stop(`no issue at ${issue}.`)
+  const { text } = trusted(readFileSync(resolve(projectDir, issue), 'utf8').replaceAll('\r\n', '\n'))
+  const words = flat(ruling).trim()
+  if (!words || !rulingsIn(text).some((line) => flat(line).replace(/[\s.]+$/, '').endsWith(`"${words}"`))) stop(`no Ruling line of ${issue} ends in "${ruling}", the user's words whole. The user's answer goes on the issue first, on a line "- **Ruling (<yyyy-mm-dd>):** <the question> \"<their words>\"", then into the file.`)
 }
 
 /**
@@ -245,11 +285,15 @@ function plan({ signOff, mutation, verify, check: stacks }, { base, changed, tou
   process.stdout.write(`${lines.join('\n')}\n`)
 }
 
-function check(stacks, { top, git, touches }, projectDir, roots) {
+/** Runs the check of each touched stack, and records the [versions] of the source files it passed on, null before the first judge. */
+function check(stacks, { top, git, touches }, projectDir, roots, versions) {
   const touched = stacks.filter(touches)
   // Read before the commands run, so an edit made while they do is no part of what they checked.
   const code = codeNow(projectDir, roots)
-  const save = (passed) => saveCheck(projectDir, { passed, roots, code })
+  const save = (passed) => {
+    saveCheck(projectDir, { passed, roots, code })
+    if (passed && versions) saveVersions(projectDir, versions)
+  }
   // An earlier pass stands for nothing while this one runs, or if it is killed.
   save(null)
   if (!touched.length) {

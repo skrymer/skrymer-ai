@@ -690,3 +690,25 @@ test('a claim alone, or a finding fixed before the sign-off began, makes a small
   // Then neither lacks the pass
   for (const { dir } of [claimed, earlier]) assert.doesNotMatch(deviations(conform(dir).stdout), /resolutions/)
 })
+
+test('conform reports a criterion left unmet that the open PR doesn’t name, and says when it can read no open one', () => {
+  // Given an instance whose decision leaves two criteria unmet, and a gh that shows a PR
+  const { dir } = instance()
+  writeFiles(dir, { '.git/skrymer-ai/decisions/42.md': '## D-1: Fix it?\n\n- **Left to:** #74\n- **Unmet:** AC-42.1, AC-42.3\n' })
+  const stub = join(dir, '.git', 'gh.mjs')
+  const seen = (pr) => {
+    writeFileSync(stub, `if (process.argv[2] !== 'pr') process.exit(1)\nprocess.stdout.write(${JSON.stringify(typeof pr === 'string' ? pr : JSON.stringify(pr))})\n`)
+    return runScript(SCRIPT, dir, ['conform', '--issue', '42'], { SKRYMER_AI_GH: `node ${stub}` }).stdout
+  }
+
+  // When the PR names one by its id beside another's longer id, both, or is merged, and when there is none
+  const one = seen({ state: 'OPEN', title: 'Cart', body: 'Left unmet: AC-42.1, AC-42.30' })
+  const both = seen({ state: 'OPEN', title: 'Cart', body: 'Left unmet: AC-42.1 and AC-42.3.' })
+  const [merged, none] = [seen({ state: 'MERGED', title: 'Cart', body: '' }), seen('no pull requests found')]
+
+  // Then only the one it leaves out is a deviation, and without an open PR nothing is
+  assert.match(deviations(one), /^--- deviations: 1\n1\. artifact: the PR doesn't say that AC-42\.3 is left unmet\n {3}evidence: D-1, left to #74/)
+  assert.match(both, /; the PR, which names each criterion left unmet; /)
+  for (const out of [merged, none]) assert.match(out, /the criteria left unmet \(AC-42\.1, AC-42\.3\) not looked for in a PR/)
+  for (const out of [both, merged, none]) assert.equal(deviations(out), '--- deviations: none\n')
+})

@@ -67,7 +67,7 @@ and how to record a sign-off that was given up.
    runs each touched stack's `check` command (the full build and tests) in its root. When the
    plan names no check to run, say so in the report and go on. A FAILED stack stops the sign-off before any
    agent is spawned: fix it and re-run. No judge's brief renders until the check passed.
-   Once a judge was briefed, it also stops at a source file's third change: find the root cause first.
+   Once a judge was briefed, it stops at a source file's third change for its root cause, and from the fifth leaves the rest to an issue.
 3. **Start the run log.** Keep, for the rest of the run: every agent's transcript path
    (`output_file`), recorded as you spawn it; one diff file per gate, written to the scratchpad
    (`git diff <base> <commit> > diff-<gate>.patch`), never one file rewritten as fixes land; and

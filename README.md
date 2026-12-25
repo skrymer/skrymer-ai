@@ -149,7 +149,7 @@ First of all, `preflight.mjs --sign-off` checks what the selected gates need, an
 
 Core also checks that each verify stack's dev port is free. Pack checks run only at roots their gate runs at: the build's only where the branch touched a root, and the mutation sweep's only where it changed source the sweep would mutate. The preflight never fetches. The probes run side by side, each with a timeout, and die with the preflight. CI can run the same command, with `--ci`. A pack declares each check as `{ gate, command, args, why, install, when?, timeout? }`.
 
-Before any agent is spawned, each stack the branch touched runs its pack's `check` commands in its root (a change outside every root, such as the lockfile or a shared package, touches them all, and so does one to a build file at the repo's top for a project in a folder of it; docs and `.claude/` touch none): the full build and tests (`kotlin-spring`: `./gradlew build`, after regenerating jOOQ's classes in a root that generates them, failing when that changed them or when generated classes aren't committed ([ADR 0030](docs/adr/0030-jooq-generated-from-the-flyway-migrations.md)); `react`: `pnpm lint`, `pnpm build`, `pnpm test`; `web-e2e`: the whole Playwright suite, `pnpm exec playwright test`, so a change that breaks an existing flow is caught, not only the issue's criteria). A failure stops the sign-off. So does a source file that changed for the third time since the first judge was briefed, before anything is built: the check names its commits, and runs once `--why` gives the root cause, or the logged decision that leaves the problem to an issue. A stack replaces its pack's commands with its own:
+Before any agent is spawned, each stack the branch touched runs its pack's `check` commands in its root (a change outside every root, such as the lockfile or a shared package, touches them all, and so does one to a build file at the repo's top for a project in a folder of it; docs and `.claude/` touch none): the full build and tests (`kotlin-spring`: `./gradlew build`, after regenerating jOOQ's classes in a root that generates them, failing when that changed them or when generated classes aren't committed ([ADR 0030](docs/adr/0030-jooq-generated-from-the-flyway-migrations.md)); `react`: `pnpm lint`, `pnpm build`, `pnpm test`; `web-e2e`: the whole Playwright suite, `pnpm exec playwright test`, so a change that breaks an existing flow is caught, not only the issue's criteria). A failure stops the sign-off. So does a source file that changed for the third time since the first judge was briefed, before anything is built: the check names its commits, and runs once `--why` gives the root cause, or the logged decision that leaves the problem to an issue. After four such changes a root cause no longer does, and what is still found in that file goes to a follow-up issue, unless an ordinary case is broken or the user rules that the fixing goes on. A stack replaces its pack's commands with its own:
 
 ```js
 stacks: { react: { roots: ['web'], check: [['npm', 'run', 'lint'], ['npm', 'test']] } }
@@ -289,11 +289,11 @@ node scripts/evals/calibration.mjs --record plugins/core/evals/results/<run>/agg
 <!-- calibration:start -->
 | judge | catch rate | clean-pass rate | invalid runs | cost per suite run | recorded | fingerprint |
 |---|---|---|---|---|---|---|
-| acceptance-ledger | 15/15 (100%) | 6/6 (100%) | 0 | $7.04 | 2026-12-24 | 64f3c891729b |
-| verdict-auditor | 18/18 (100%) | 11/12 (92%) | 0 | $5.24 | 2026-12-24 | 5532170745b7 |
-| adversary | 12/12 (100%) | 6/6 (100%) | 0 | $2.85 | 2026-12-24 | 2ba42a71a0b3 |
+| acceptance-ledger | 15/15 (100%) | 6/6 (100%) | 0 | $6.97 | 2026-12-25 | 11591b675537 |
+| verdict-auditor | 18/18 (100%) | 11/12 (92%) | 0 | $5.36 | 2026-12-25 | ccb4de6e2995 |
+| adversary | 12/12 (100%) | 6/6 (100%) | 0 | $2.90 | 2026-12-25 | 85c8ff836379 |
 
-Boundary ablation (2026-12-24): the ledger caught the boundary case in 10/10 (100%) runs with its text whole, and 8/10 (80%) with its boundary rule stripped: a drop, so the suite can fail.
+Boundary ablation (2026-12-25): the ledger caught the boundary case in 10/10 (100%) runs with its text whole, and 7/10 (70%) with its boundary rule stripped: a drop, so the suite can fail.
 <!-- calibration:end -->
 
 A diagram is checked by rendering it, not by GitHub parsing it. `npm run check` renders every Mermaid block in this README through `plugins/core/scripts/mermaid-check.mjs`, which runs mermaid-cli at a pinned version through `npx`, and so needs a Chromium for Puppeteer. If Puppeteer can't start its own, set `SKRYMER_AI_PUPPETEER_CONFIG` to a Puppeteer config file that points at a local one, such as `{"executablePath": "<path to chrome>"}`. CI writes one that turns Chromium's sandbox off, since Ubuntu's runners restrict the user namespaces it needs.

@@ -53,7 +53,8 @@ import { LOGS } from './design-findings-logs.mjs'
 import { LABELLED, labelNeeded } from './labelled-agents.mjs'
 import { logEvent } from './events.mjs'
 import { existingArchitectureAdr, unrecorded } from './architecture-adr.mjs'
-import { trusted } from './issue-text.mjs'
+import { rulingsIn, trusted } from './issue-text.mjs'
+import { filesAtLimit } from './repeated-fixes.mjs'
 import { lastCheck, launchesOf, roundsOf, runningPlan, saveRound, treeOf } from './sign-off-state.mjs'
 
 const SCRIPT = fileURLToPath(import.meta.url)
@@ -74,7 +75,6 @@ const WHOLE = 2
 const TOLD = [TESTER, 'verdict-auditor', 'mutant-triager']
 /** The agents whose brief is noted beside the rounds: the verdict auditor's judges what was carried, and the other two make a sign-off an audited one. */
 const NOTED = ['verdict-auditor', 'conformance-auditor', 'retro-miner']
-const RULING = /^\s*[-*] \*\*Ruling[^*]*:?\*\*:?\s*(\S.*)$/gm
 /** The judges only a sign-off launches: core:check-adrs, a mutation sweep and a walk-through brief theirs on their own too. */
 const JUDGES = new Set(['code-reviewer', 'design-reviewer', 'security-reviewer', 'language-judge', 'diagram-auditor', 'adversary', 'acceptance-ledger', RESOLUTIONS])
 
@@ -140,7 +140,7 @@ async function main(argv, projectDir) {
   // The ledger's test-name line is left out whole when no touched root names its form.
   const shown = filled.testNames === null ? template.replace(/^.*\{testNames\}.*(?:\n|$)/m, '') : template
   const narrowed = last ? `Earlier testers had the whole change. The diff above holds only what changed since the last of them, at ${last.slice(0, 7)}. Drive each charter you are told to drive again and test each claim, and derive new charters from that diff alone.\n` : ''
-  const brief = shown.replace(/\{(\w+)\}/g, (_, slot) => filled[slot]) + narrowed + (Object.hasOwn(ROUNDS, agent) || TOLD.includes(agent) ? settled(projectDir, branch, commit, earlier, values.issue) : '')
+  const brief = shown.replace(/\{(\w+)\}/g, (_, slot) => filled[slot]) + narrowed + (agent === RESOLUTIONS ? limits(projectDir) : '') + (Object.hasOwn(ROUNDS, agent) || TOLD.includes(agent) ? settled(projectDir, branch, commit, earlier, values.issue) : '')
   const saved = join(out, 'briefs', `${name}.txt`)
   writeFileSync(saved, brief)
   if (counted || testers || NOTED.includes(agent)) saveRound(projectDir, agent, name, commit, filled.inputDir)
@@ -193,13 +193,21 @@ function settled(projectDir, { git, base }, commit, earlier, issue) {
   if (issue && !existsSync(resolve(projectDir, issue))) throw new Stop(`no issue at ${issue}.`)
   const { text, stranger } = trusted(issue ? readFileSync(resolve(projectDir, issue), 'utf8') : '')
   if (stranger) process.stderr.write(`${issue}: read up to the comment by ${stranger}, who can't write to the repo. A ruling after it reaches no judge: put it in the issue's body.\n`)
-  const rulings = [...text.matchAll(RULING)].map((match) => `- ${match[1].trim()}\n`)
+  const rulings = rulingsIn(text).map((ruling) => `- ${ruling}\n`)
   const since = earlier.at(-1)
   // Less what the default branch holds, which a rebase puts after the first round's commit.
   return [
     rulings.length ? `The user has ruled on these questions. Take each as settled, and don't raise it again:\n${rulings.join('')}` : '',
     since ? `This is the second round. Start from the commits made since the first, at ${since.slice(0, 7)}, and read anything else you want:\n${git('log', '--reverse', '--format=- %h %s', `${since}..${commit}`, `^${base}`)}\n` : '',
   ].join('')
+}
+
+/** What the resolutions pass is told of the files at their limit, where a rare case may be left to a follow-up issue; nothing when there is none. */
+function limits(projectDir) {
+  const files = filesAtLimit(projectDir)
+  if (!files.length) return ''
+  const by = ({ cited, ruling }) => (ruling ? `the user's ruling "${ruling}"` : cited.join(', '))
+  return `These source files are at their limit of fixes:\n${files.map(({ file, times, past }) => `- ${file}, changed ${times} times since the judging began${past.length ? `, taken past the limit by ${past.map(by).join(', then ')}` : ''}\n`).join('')}`
 }
 
 /** Stops the resolutions brief on a [pack] that fails its lint, given the [issue] file its JUSTIFIED cells quote. */

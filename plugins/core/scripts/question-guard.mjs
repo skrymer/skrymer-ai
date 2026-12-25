@@ -26,6 +26,7 @@ const STOP_CASES = [
   'it weakens security or privacy',
   'it goes against a criterion or a recorded decision, and no option keeps to it',
   'the answers lead to different features',
+  'a file at its limit still breaks an ordinary case',
   'you asked to decide this',
 ]
 const ONLY_YOU = 'Only you can answer this:'

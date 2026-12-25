@@ -20,6 +20,8 @@
  * `--pack <pack> --issue <file>`, and an answer that is the words a RULED row on it quotes from the issue (rulings.mjs).
  * `Outcome` beside it says whether the decision is `kept` or `overturned`, which is any change to it, and
  * `Overturned by` names the commit that made the change once there is one. A published entry stays, and one answered keeps what was decided.
+ * `Left to` names the follow-up issue a decision leaves its finding to, and `Unmet` the criteria it leaves unmet, `AC-<issue>.<n>`
+ * each, which only a file at its limit of fixes allows (repeated-fixes.mjs).
  * What standing answers settled is listed apart, under APPLIED, a line for each row of the pack:
  * `- <row id>: "<the answer>" — <what was done>`.
  *
@@ -60,6 +62,7 @@ import { eventsFile, readEvents } from './events.mjs'
 import { ghError, runGh, trackerOf } from './gh.mjs'
 import { Stop, tableUnder } from './markdown-table.mjs'
 import { straight } from './issue-text.mjs'
+import { filesAtLimit, LIMIT } from './repeated-fixes.mjs'
 import { RESOLUTIONS, ruledAnswers } from './rulings.mjs'
 import { issueAt } from './session-ledger.mjs'
 
@@ -95,8 +98,19 @@ export const OVERTURNED_BY = 'Overturned by'
 const EARLIER = 'Earlier answer'
 /** What came of proposing a standing answer from an entry: `declined: "<the wording>"`, or `added: "…"`. */
 const PROPOSED = 'Standing answer'
+/** The follow-up issue a decision leaves its finding to. */
+export const LEFT_TO = 'Left to'
+/** The criteria a decision leaves unmet, by id. */
+export const UNMET = 'Unmet'
+const CRITERION = /^AC-[^\s,]+\.\d+$/
 /** Every field an entry can be given. */
-const WRITTEN = [...FIELDS, ANSWER, OUTCOME, EARLIER, OVERTURNED_BY, PROPOSED]
+const WRITTEN = [...FIELDS, LEFT_TO, UNMET, ANSWER, OUTCOME, EARLIER, OVERTURNED_BY, PROPOSED]
+
+/** The ids in the `Unmet` line of an entry's [fields]. */
+const unmetIds = (fields) => [...new Set((fields[UNMET] ?? '').split(/[\s,]+/).filter(Boolean))]
+
+/** Each criterion the [entries] leave unmet, `{ criterion, id, leftTo }`, less those of a decision the user overturned. */
+export const unmetIn = (entries) => entries.filter(({ fields }) => fields[OUTCOME] !== OVERTURNED).flatMap(({ id, fields }) => unmetIds(fields).map((criterion) => ({ criterion, id, leftTo: fields[LEFT_TO] })))
 
 /** The entries of the decisions file at [path], each `{ id, question, fields }`, or null when there is none. */
 export function readDecisions(path) {
@@ -189,6 +203,9 @@ export function decisionProblems(entries, published = {}, since = null, ruled = 
     seen.add(id)
     const missing = [...(question ? [] : ['question']), ...FIELDS.filter((name) => !fields[name])]
     if (missing.length) problems.push(`${id}: the decision has no ${missing.join(', ')}, and the user can't review it without. The entry gives each on a line of its own, "- **Undo:** …".`)
+    const misread = unmetIds(fields).filter((each) => !CRITERION.test(each))
+    if (misread.length) problems.push(`${id}: its ${UNMET} reads "${fields[UNMET]}"; it is the ids of the criteria the decision leaves unmet, "AC-<issue>.<n>", with commas between.`)
+    if (fields[UNMET] && !fields[LEFT_TO]) problems.push(`${id}: leaves a criterion unmet, and names no follow-up issue, so nobody would mend it. File one, and add "- **${LEFT_TO}:** #<n>".`)
     const before = published[id]
     if (fields[ANSWER] && !before) problems.push(`${id}: holds an answer of the user's, and was never published for them to see. Take the answer off, publish, and add their words once they have looked.`)
     else if (fields[ANSWER] && !before.answer && since !== null && Date.parse(before.at) >= since && !ruled.get(id)?.some((each) => sameWords(each, fields[ANSWER]))) problems.push(`${id}: holds an answer of the user's, and the sign-off that decided it still runs. They review it once that is over: one given up is ended with sign-off.mjs done. If they settled the question meanwhile, write their words on the issue, make the cell \`RULED: "<their words>" — <what was done> — ${id}\`, and give write and publish \`--pack <pack> --issue <file>\`, the answer being the words that cell quotes.`)
@@ -282,6 +299,7 @@ function write(path, text, { of, pack, issue }, projectDir) {
   for (const { id, question, fields } of entries) {
     const old = there.find((entry) => entry.id === id)
     if (old && question && flat(question) !== flat(old.question)) throw new Stop(`${id} is "${old.question}" already, and nothing was written. A new decision takes an id of its own: the next free id is ${next}. To change this one, give its heading as it stands.`)
+    if (unmetIds(fields).some((each) => !unmetIds(old?.fields ?? {}).includes(each)) && !filesAtLimit(projectDir).length) throw new Stop(`${id} leaves a criterion unmet, and nothing was written: no source file is at its limit of ${LIMIT} fixes in a sign-off running here, and until one is, only the user changes or drops a criterion. Take the option that keeps it.`)
     lines = old ? withFields(lines, id, fields) : withSection(lines, [`## ${id}: ${question}`, '', ...Object.entries(fields).filter(([, value]) => value).map(fieldLine)])
   }
   for (const row of rows) lines = withRow(lines, row)
