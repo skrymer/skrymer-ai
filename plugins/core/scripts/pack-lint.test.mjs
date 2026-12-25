@@ -9,6 +9,7 @@ import { GATES } from './config.mjs'
 import { AGENT_STEP, RANK } from './conformance.mjs'
 import { GATE_JUDGES } from './pack-lint.mjs'
 import { endSignOff, saveCarry, savePlan, saveRound } from './sign-off-state.mjs'
+import { decisionsFile } from './decisions.mjs'
 import { eventsFile, logEvent, readEvents } from './events.mjs'
 import { tempDir } from './temp-dir.mjs'
 
@@ -1269,4 +1270,33 @@ test('a ruling on a published decision names it, and its entry holds the user’
   assert.match(other.join('\n'), /^- D-1: holds an answer of the user's, and the sign-off that decided it still runs/m)
   assert.match(unpublished[0], /^- CR-1: rules on D-1, which was never published, .* Take the entry out with decisions\.mjs drop D-1, /)
   assert.match(unknown[0], /^- CR-1: rules on D-9, which \S+12\.md doesn't hold\. /)
+})
+
+test('the final lint holds each criterion a decision leaves unmet to the issue, and prints them for the PR', () => {
+  // Given a branch of issue 12 with decisions that leave its one criterion unmet, or one it doesn't have
+  const dir = gitProject({ 'src/cart.ts': 'export const total = 0\n' })
+  git(dir, 'switch', '-qc', '12-cart')
+  run([['code-reviewer', 'reviewer.jsonl', '1']], [['CR-1', 'code-reviewer', 'A rare total is wrong.', 'Fix it.', 'DECIDED: left — D-1']], dir)
+  const decide = (unmet) => writeFiles(dir, { '.git/skrymer-ai/decisions/12.md': `## D-1: Fix it?\n\n- **Finding:** x\n- **Decided:** left\n- **Why:** rare\n- **Other options:** fix\n- **Commit:** none\n- **Undo:** fix it\n- **Left to:** #74\n- **Unmet:** ${unmet}\n` })
+  const lint = (...args) => {
+    const file = decisionsFile(dir)
+    writeFileSync(file.replace(/\.md$/, '.published.json'), JSON.stringify({ link: '#50', hash: createHash('sha256').update(readFileSync(file)).digest('hex'), entries: {} }))
+    return runScript(SCRIPT, dir, ['pack.md', ...args]).stdout
+  }
+
+  // When each is linted at the close, the first also before it, without the issue and once the sign-off is over
+  decide('AC-12.1')
+  const [close, before, without] = [lint('--final', '--issue', 'issue.md'), lint('--issue', 'issue.md'), lint('--final')]
+  saveRound(dir, 'code-reviewer', 'code-reviewer', 'HEAD')
+  endSignOff(dir)
+  const after = lint('--final', '--issue', 'issue.md')
+  decide('AC-12.1, AC-12.2')
+  const unknown = lint('--final', '--issue', 'issue.md')
+
+  // Then the known one is printed with its words, whenever it is linted, and the other fails
+  assert.match(close, /clean\.\nleft unmet, for the PR to say, each by its id:\n- AC-12\.1: An empty cart shows no total\. \(D-1, left to #74\)\n$/)
+  assert.equal(after, close)
+  assert.match(before, /clean\.\n$/)
+  assert.match(without, /- D-1: .*; lint with --issue <file>\.\n/)
+  assert.match(unknown, /1 problem[\s\S]*- D-1: leaves AC-12\.2 unmet, which is no criterion of issue\.md\. They are AC-12\.1\.\n/)
 })

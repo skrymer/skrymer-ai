@@ -5,6 +5,7 @@ import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { readEvents } from './events.mjs'
 import { git, gitProject, runScript, writeFiles } from './git-fixture.mjs'
+import { filesAtLimit } from './repeated-fixes.mjs'
 import { codeNow, lastCheck, lastPlan, saveAudited, savePlan, saveRound, treeOf } from './sign-off-state.mjs'
 
 const SCRIPT = join(dirname(fileURLToPath(import.meta.url)), 'sign-off.mjs')
@@ -603,7 +604,7 @@ test('the check stops at a source file’s third change since the first judge’
   assert.deepEqual([passed, built], [null, []])
   assert.deepEqual(ran(dir), ['api-build.ran', 'web-lint.ran'])
   const events = readEvents(join(dir, '.git', 'skrymer-ai', 'events', '42.jsonl')).filter(({ type }) => type === 'repeated-fix')
-  assert.deepEqual(events.map(({ files, why }) => ({ files, why })), [{ files: [{ file: 'web/src/utils/cart.ts', times: 3 }], why: 'The two widths share one track, so this fix sizes the track.' }])
+  assert.deepEqual(events.map(({ files, why }) => ({ files, why })), [{ files: [{ file: 'web/src/utils/cart.ts', times: 3, way: 'cause' }], why: 'The two widths share one track, so this fix sizes the track.' }])
 })
 
 test('each further change to the file asks again, and a decision given as the reason has to be logged', () => {
@@ -664,4 +665,128 @@ test('a new sign-off starts the count of changes again', () => {
 
   // Then only its own third change stops
   assert.deepEqual([one.status, two.status, three.status], [0, 0, 1], one.out + two.out)
+})
+
+const CART = 'web/src/utils/cart.ts'
+const PAST = /After 4 changes, what is still found in web\/src\/utils\/cart\.ts goes to a follow-up issue\. (Two|Three) ways are left:\n1\. Leave it/
+/** Logs decisions [ids] on issue 42 in [dir]. */
+const decide = (dir, ...ids) => writeFiles(dir, { '.git/skrymer-ai/decisions/42.md': `# Decisions\n\n${ids.map((id) => `## ${id}: Is a wide total cut?\n\n- **Decided:** fixed\n`).join('\n')}` })
+/** A judged branch whose cart changed four times since, each passed by the check, the last two with a root cause. */
+function atLimit() {
+  const at = judged()
+  for (const total of [2, 3]) assert.equal(at.fix(cart(total), `Total ${total}`).status, 0)
+  for (const total of [4, 5]) assert.equal(at.fix(cart(total), `Total ${total}`, '--why', `Cause ${total}`).status, 0)
+  return at
+}
+const answers = (dir) => readEvents(join(dir, '.git', 'skrymer-ai', 'events', '42.jsonl')).filter(({ type }) => type === 'repeated-fix').map(({ files, ruling }) => [files.map(({ times, way }) => `${times} ${way}`).join(), ruling])
+
+test('from a file’s fifth change on, a root cause lets nothing through, and one new decision lets one change through', () => {
+  // Given a file at its limit, and a decision cited for its fourth change
+  const { dir, fix, check } = judged()
+  for (const total of [2, 3]) fix(cart(total), `Total ${total}`)
+  fix(cart(4), 'Total 4', '--why', 'Cause')
+  decide(dir, 'D-1', 'D-2', 'D-3')
+  const fourth = fix(cart(5), 'Total 5', '--why', 'D-1: left to #50')
+
+  // When it changes a fifth time, checked with nothing, a root cause, the old decision and a new one, then a sixth with another
+  const bare = fix(cart(6), 'Total 6')
+  const cause = check('--why', 'Another root cause')
+  const old = check('--why', 'D-1: left to #50')
+  const built = lastCheck(dir).passed
+  const fresh = check('--why', 'D-2: an ordinary total is cut')
+  const again = fix(cart(7), 'Total 7', '--why', 'D-3: another ordinary total is cut')
+
+  // Then only the new decision runs, once, and each stop says what is left to do
+  assert.deepEqual([fourth, bare, cause, old, fresh, again].map(({ status }) => status), [0, 1, 1, 1, 0, 1], fresh.out)
+  assert.equal(built, null)
+  for (const { out } of [bare, cause, old]) assert.equal(PAST.exec(out)?.[1], 'Three', out)
+  assert.doesNotMatch(bare.out, /the root cause, and how this fix/)
+  assert.match(cause.out, /cart\.ts, changed at 5 checks: a root cause lets no change through/)
+  assert.match(old.out, /D-1 was given for it before/)
+  assert.match(again.out, /a decision took it past its limit once already/)
+  assert.equal(PAST.exec(again.out)?.[1], 'Two', again.out)
+  assert.deepEqual(answers(dir).map(([files]) => files), ['3 cause', '4 cause', '5 decision'])
+  assert.deepEqual(filesAtLimit(dir), [{ file: CART, times: 5, past: [{ files: [CART], way: 'decision', cited: ['D-2'], ruling: undefined }] }])
+})
+
+test('past its limit a file back at a version a check passed on runs with no answer, and one only a refused run saw doesn’t', () => {
+  // Given a file at its limit whose fifth and sixth versions were refused
+  const { dir, fix } = atLimit()
+  const refused = [6, 7].map((total) => fix(cart(total), `Total ${total}`))
+
+  // When it goes back to the refused one, to the one it had, to an earlier one, and to the one the first judge had
+  const seen = fix(cart(6), 'Total 6 again')
+  const same = fix(cart(5), 'Back to 5')
+  const earlier = fix(cart(3), 'Back to 3')
+  const first = fix(cart(1), 'Back to 1')
+
+  // Then only the versions that passed run, and the log says those were undone
+  assert.deepEqual([...refused, seen, same, earlier, first].map(({ status }) => status), [1, 1, 1, 0, 0, 0], earlier.out)
+  assert.deepEqual(answers(dir).map(([files]) => files), ['3 cause', '4 cause', '5 undone', '6 undone'])
+})
+
+test('the repair of a failed build is no new change, and an answer holds until a check passes', () => {
+  // Given a file at its limit, its fifth change let through by a decision, and a build that fails
+  const { dir, fix, check } = atLimit()
+  const config = readFileSync(join(dir, '.claude/skrymer-ai.config.mjs'), 'utf8')
+  const building = (code) => writeFiles(dir, { '.claude/skrymer-ai.config.mjs': config.replaceAll(/process\.exit\(\d\)/g, `process.exit(${code})`) })
+  decide(dir, 'D-1')
+  building(1)
+  const broken = fix(cart(6), 'Total 6', '--why', 'D-1: an ordinary total is cut')
+
+  // When it is repaired twice, the second time with the build mended, and then changed again
+  const repaired = fix(cart(7), 'Total 7')
+  building(0)
+  const passed = fix(cart(8), 'Total 8')
+  const next = fix(cart(9), 'Total 9')
+
+  // Then the repairs are asked nothing, and the next change is the sixth
+  for (const { out } of [broken, repaired]) assert.match(out, /STOP: the build fails/)
+  assert.equal(passed.status, 0, passed.out)
+  assert.match(next.out, /cart\.ts, changed at 6 checks:/)
+  assert.equal(check().status, 1)
+})
+
+test('the user’s ruling lets a change through only as a Ruling line of the issue holds it, each time anew', () => {
+  // Given a file at its limit, changed again, and an issue with a ruling and other words of theirs
+  const { dir, fix, check } = atLimit()
+  writeFiles(dir, { '.git/issue.md': '# Totals\n\nKeep totals tidy.\n\n- **Ruling (2026-12-26):** Go on with the cart? "yes, fix **the** cart"\n' })
+  const ruled = (words, ...args) => ['--ruling', words, ...args]
+  const issue = ['--issue', '.git/issue.md']
+
+  // When the check is given words no ruling holds, none, no issue, a missing one, then the ruling, and the file changes again
+  const wrong = fix(cart(6), 'Total 6', ...ruled('Keep totals tidy', ...issue))
+  const empty = check(...ruled(' ', ...issue))
+  const none = check(...ruled('yes, fix the cart'))
+  const gone = check(...ruled('yes, fix the cart', '--issue', 'gone.md'))
+  const right = check(...ruled('yes, fix the cart', ...issue))
+  const next = fix(cart(7), 'Total 7')
+  const twice = check(...ruled('yes, fix the cart', ...issue))
+
+  // Then only the ruling's own words run it, and the next change asks again
+  assert.deepEqual([wrong, empty, none, gone, right, next, twice].map(({ status }) => status), [1, 1, 1, 1, 0, 1, 0], right.out)
+  for (const { out } of [wrong, empty]) assert.match(out, /STOP: no Ruling line of \.git\/issue\.md holds/)
+  assert.match(none.out, /give its saved file too, --issue <file>/)
+  assert.match(gone.out, /STOP: no issue at gone\.md/)
+  assert.deepEqual(answers(dir).slice(2), [['5 ruling', 'yes, fix the cart'], ['6 ruling', 'yes, fix the cart']])
+})
+
+test('one check asks a root cause for one file and more for another past its limit', () => {
+  // Given a file at its limit beside one changed twice
+  const { dir, fix } = judged()
+  const other = (n) => ({ 'web/src/utils/tax.ts': `export const tax = ${n}\n` })
+  for (const total of [2, 3]) fix(cart(total), `Total ${total}`)
+  for (const total of [4, 5]) fix({ ...cart(total), ...other(total) }, `Total ${total}`, '--why', 'Cause')
+  decide(dir, 'D-1')
+
+  // When both change again, checked with nothing, a root cause and a decision
+  const bare = fix({ ...cart(6), ...other(6) }, 'Both')
+  const [cause, decided] = ['The same cause', 'D-1: an ordinary total is cut'].map((why) => runScript(SCRIPT, dir, ['check', '--why', why]))
+
+  // Then the root cause isn't enough for the one past its limit alone, and the log says what each took
+  assert.match(bare.out, /the root cause, and how this fix/)
+  assert.match(bare.out, PAST)
+  assert.doesNotMatch(cause.out, /tax\.ts/)
+  assert.deepEqual([cause.status, decided.status], [1, 0], decided.out)
+  assert.deepEqual(answers(dir).at(-1)[0].split(',').sort(), ['3 cause', '5 decision'])
 })

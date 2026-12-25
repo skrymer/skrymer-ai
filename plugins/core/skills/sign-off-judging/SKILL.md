@@ -118,6 +118,10 @@ For a change the plan sized as small, run only what
      isn't re-run. A decision that settles how a criterion is met goes into the issue as
      [../feature-sign-off/references/decisions.md](../feature-sign-off/references/decisions.md) says.
      Where neither the first round nor mutation changed anything, a tests-only commit included, no second is needed.
+   - **A file is at its limit once the check passed on four changes of it since the first brief.** From then on, leave what is
+     found and would change that file to a follow-up issue, filed and logged as
+     [../feature-sign-off/references/decisions.md](../feature-sign-off/references/decisions.md) says, unless an ordinary
+     case is broken. The check refuses a fifth change without a decision that says which, and takes one for each file.
    - **After the last fix, walk again what the fixes reach**, on the commit as it ships, as gate 4 says. It isn't a round.
    - **A fix to code the mutation gate swept is swept again**, for the lines the fix
      changed (`core:mutation-test`, step 5), at any later point in the run. A verdict on a changed line no longer stands.

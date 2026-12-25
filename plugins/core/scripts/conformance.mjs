@@ -40,7 +40,9 @@ import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { briefHash } from './brief.mjs'
 import { inside, isTddGated, loadConfig, loadConfigFor, requiredSkills } from './config.mjs'
+import { decisionsIn, readDecisions, unmetIn } from './decisions.mjs'
 import { eventsFile, readEvents } from './events.mjs'
+import { openPullRequest } from './gh.mjs'
 import { gatedFor, offendingPaths } from './gated-write-guard.mjs'
 import { NOT_RESOLVED } from './pack-lint.mjs'
 import { bare, briefNames, briefOf, discover, firstTime, gitPath, HANDBACK, iso, signOffStart, toolResults, toolUses } from './transcript.mjs'
@@ -260,7 +262,7 @@ function briefsAndTypes({ projectDir, events, start, agents }) {
 }
 
 /** Rule 3: the ledger, the verify results, the pack and the retro's report exist and validate. */
-function requiredArtifacts({ projectDir, issue, gates, audit, ran, agents, pack, issueFile }) {
+function requiredArtifacts({ projectDir, issue, common, events, gates, audit, ran, agents, pack, issueFile }) {
   const parts = ['the ledger']
   const deviations = []
   const verify = gitPath(projectDir, `skrymer-ai/verify/${issue}`)
@@ -296,6 +298,14 @@ function requiredArtifacts({ projectDir, issue, gates, audit, ran, agents, pack,
       deviations.push({ rule: 'artifact', text: `the resolutions pack fails its lint (pack-lint.mjs ${pack})`, evidence: lines })
     }
   } else parts.push('the pack not checked (no --pack given)')
+  const unmet = unmetIn(readDecisions(decisionsIn(common, issue)) ?? [])
+  const branch = events.findLast(({ type }) => type === 'sign-off-plan')?.branch
+  if (unmet.length) {
+    const pr = branch ? openPullRequest(projectDir, branch) : null
+    const unnamed = pr === null ? [] : unmet.filter(({ criterion }) => !new RegExp(`${criterion.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}(?!\\d)`).test(pr))
+    parts.push(pr === null ? `the criteria left unmet (${unmet.map(({ criterion }) => criterion).join(', ')}) not looked for in a PR, as the branch has no open one gh can read` : unnamed.length ? 'a PR that leaves out a criterion left unmet' : 'the PR, which names each criterion left unmet')
+    for (const { criterion, id, leftTo } of unnamed) deviations.push({ rule: 'artifact', text: `the PR doesn't say that ${criterion} is left unmet`, evidence: [`${id}, left to ${leftTo}, in ${decisionsIn(common, issue)}`] })
+  }
   const retros = agents.filter(({ type }) => core(type) === 'retro-miner')
   if (!retros.length) parts.push(audit ? 'the retro pending' : 'the retro not due')
   else {

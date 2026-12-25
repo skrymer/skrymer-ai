@@ -48,7 +48,7 @@ test('a question that names no stop case is refused while the sign-off runs, say
   // Then it is refused with the question, the command that logs a decision and the cases, and the event log has it
   assert.match(reason, /^A sign-off is running, and "Should a cart hold more than 999 of one product\?" doesn't say why only the user can answer it\./)
   assert.match(reason, /node '?\S+decisions\.mjs'? write/)
-  assert.equal(casesIn(reason).length, 5)
+  assert.equal(casesIn(reason).length, 6)
   const [{ type, session, questions }] = readEvents(eventsFile(join(dir, '.git'), '12'))
   assert.deepEqual([type, session, questions], ['question-refused', 's1', [PLAIN]])
 })

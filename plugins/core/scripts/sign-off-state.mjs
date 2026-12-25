@@ -1,7 +1,7 @@
 /**
  * What a sign-off's own scripts leave for the next one, in the repo's git dir under
  * `skrymer-ai/sign-off/`: the gates its plan selected, whether its last build check passed, on
- * which code, each judge's rounds, which version of each source file each check since found, and the release the run was last audited at. Each is the branch's and the project's own, so what an earlier branch, or another
+ * which code, each judge's rounds, which version of each source file each check since passed on, and the release the run was last audited at. Each is the branch's and the project's own, so what an earlier branch, or another
  * project of the repo, left there counts for nothing. Unlike the event log, it needs no issue on
  * the branch.
  */
@@ -83,11 +83,11 @@ export function unauditedCarries(projectDir) {
   return [...new Set(lines.slice(lines.findLastIndex(({ judge }) => judge === 'verdict-auditor') + 1).flatMap(({ carried }) => carried ?? []))]
 }
 
-/** Records the [versions] of the source files a check found, `{ <file>: <hash> }`, for `sinceFirstJudge`. */
+/** Records the [versions] of the source files a check passed on, `{ <file>: <hash> }`, for `sinceFirstJudge`. */
 export const saveVersions = (projectDir, versions) => log(projectDir, { versions })
 
-/** Records that the sign-off said why each of [files] changed again. */
-export const saveAnswered = (projectDir, files) => log(projectDir, { answered: files })
+/** Records what let the change of each of [files] through: the [way] (repeated-fixes.mjs), with the decisions [cited] or the user's [ruling]. */
+export const saveAnswered = (projectDir, files, { way, cited, ruling }) => log(projectDir, { answered: files, way, cited, ...(ruling && { ruling }) })
 
 /** What the branch's sign-off logged from its first judge's brief on, that brief first; nothing before one. */
 export function sinceFirstJudge(projectDir) {

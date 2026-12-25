@@ -10,6 +10,12 @@ A sign-off that waits for an answer can stand still for a day over a question wh
 
 **You never ease your own tests.** An existing criterion is changed or dropped, and an existing test weakened, only on the user's words. Without them, take the option that keeps the criterion and the test. With them, write the criterion from their words, unmarked.
 
+**The one exception is a source file at its limit**, once `sign-off.mjs check` passed on four changes of it since the first judge's brief. What is found after that, and would change that file, is left to a follow-up issue, so the sign-off ends:
+
+- **A rare case is left, also where that breaks a criterion.** File the issue, and log the decision with `- **Left to:** #74`, and `- **Unmet:** AC-42.3` naming each criterion it leaves unmet. The criterion stays as it is, and the PR names it.
+- **An ordinary case**, one a user meets in normal use, is fixed. Log which it is and why it can't wait, and cite that decision in the check's `--why`. That works once for each file. Where a second one is broken, ask the user.
+- **Where the last fix brought the fault in**, put the file back as it was before that fix. The check takes that without an answer.
+
 For behaviour nothing defines, you may add a criterion. End it with `(decided by the agent, D-<n>)`, so nobody takes it for the user's. It can't justify a weakened test.
 
 ## When to stop instead
@@ -20,6 +26,7 @@ Only where going on can't be undone or isn't yours to decide. The question then 
 - `it weakens security or privacy`;
 - `it goes against a criterion or a recorded decision, and no option keeps to it`;
 - `the answers lead to different features`, so a wrong guess throws most of the work away;
+- `a file at its limit still breaks an ordinary case`, and its one decision past the limit is used. Write their answer on the issue as a ruling, and give it to the check with `--ruling`;
 - `you asked to decide this`, in words of the user's, never a handoff's own rule to stop and ask.
 
 A standing answer covers none of these. First do all the work that doesn't depend on the answer, then put every open question in one message, each with your recommendation, and pause as the sign-off's skill says.

@@ -85,3 +85,15 @@ In a later sign-off, eight break-it testers ran. Seven reported the same finding
 Skipping steps for a fix that only touches styling was weighed too. In that sign-off the styling fixes were the ones that broke things.
 
 **What it may miss.** The seventh tester there was the first to report two cases: a date read back as another year, found by driving a settled charter again, and an upgrade that could delete a real row, found from the whole diff. Under this change neither would have been found. Neither changed code, but each took a decision of its own, and the user had to rule on one. Against that, each tester beyond the second took about ten minutes, mostly to repeat what the first two did.
+
+## Amended: a file's fixes end
+
+The two rounds don't cap checks, walks and break-it testers after a fix. Since #545 the check asks for a root cause at a source file's third change, and took any. In a sign-off of about 350 changed lines, one file changed ten times, about an hour a time, each with a new root cause. At least three of those fixes repaired a fault the one before had brought in. The agent left cases to an issue, and the resolutions pass sent two back for a fix, one because it broke a criterion (#569).
+
+- **A file is at its limit once the check passed on four changes of it** since the first judge's brief. A refused check and the repair of a failed build count for nothing.
+- **After that a root cause lets no change through.** The file goes back to a version that passed, or a logged decision says which ordinary case is broken, once for each file, or the user has ruled that the fixing goes on.
+- **What is still found there goes to a follow-up issue.** This is an exception to 7, on the user's words: for a rare case in such a file, the agent may leave an acceptance criterion unmet. The decision names the criterion and the issue, the resolutions pass judges whether the case is rare, and the PR names the criterion. A second ordinary case goes to the user.
+
+Weighed and not taken: waiting for the user wherever a criterion is left unmet, which is safer for the criteria and can take hours, and letting later break-it testers derive no new charters, since a change that gets through is new code.
+
+**What it may miss.** Real improvements wait for the follow-up issue: in that sign-off's own random tests, wrongly refused files of one rare kind went from 2,762 to 0 of 240,000 in the changes after the sixth. The limit can be got round by moving a fix into another file, or by ending the sign-off and starting another, and a file may go back and forth between versions that passed. The event log shows each.

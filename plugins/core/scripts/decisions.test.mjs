@@ -4,9 +4,10 @@ import assert from 'node:assert/strict'
 import { appendFileSync, existsSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
-import { appliedAnswers, decisionProblems, decisionsFile, publishedAt, publishedState, readDecisions, standingAnswers } from './decisions.mjs'
+import { appliedAnswers, decisionProblems, decisionsFile, publishedAt, publishedState, readDecisions, standingAnswers, unmetIn } from './decisions.mjs'
 import { logEvent } from './events.mjs'
 import { git, gitProject, runScript, writeFiles } from './git-fixture.mjs'
+import { endSignOff, saveRound, saveVersions } from './sign-off-state.mjs'
 import { tempDir } from './temp-dir.mjs'
 
 const SCRIPT = join(dirname(fileURLToPath(import.meta.url)), 'decisions.mjs')
@@ -1111,4 +1112,46 @@ test('while the sign-off runs, an answer is taken only as a RULED row quotes it 
   assert.match(half.stdout, /^STOP: a ruling is read from both/)
   assert.equal(taken.status, 0, taken.stdout)
   assert.match(published.stdout, /^0 of 1 decision wait/)
+})
+
+/** Leaves [dir]'s sign-off with web/cart.ts at its limit of four fixes. */
+function reachLimit(dir) {
+  saveRound(dir, 'code-reviewer', 'code-reviewer', 'HEAD')
+  for (const version of ['a', 'b', 'c', 'd', 'e']) saveVersions(dir, { 'web/cart.ts': version })
+}
+
+test('a decision may leave a criterion unmet only while a file is at its limit, and names the follow-up issue', () => {
+  // Given a feature whose sign-off has no file at its limit
+  const own = project([])
+  const leaves = (id, fields) => written(own, entry(id, fields))
+  const early = leaves('D-1', { Unmet: 'AC-12.1', 'Left to': '#74' })
+  reachLimit(own.dir)
+
+  // When a file is at it, and a decision names no issue, no id, then both, and is corrected and answered once the sign-off is over
+  const nowhere = leaves('D-1', { Unmet: 'AC-12.1' })
+  const misread = leaves('D-1', { Unmet: 'the first one', 'Left to': '#74' })
+  const whole = leaves('D-1', { Unmet: 'AC-12.1, AC-12.3', 'Left to': '#74' })
+  const published = own.publish()
+  endSignOff(own.dir)
+  const corrected = written(own, '## D-1\n- **Unmet:** AC-12.2\n')
+  const answered = written(own, '## D-1\n- **Your answer:** "fine"\n- **Outcome:** kept\n')
+  const late = leaves('D-2', { Unmet: 'AC-12.1', 'Left to': '#74' })
+
+  // Then only the whole one is written, and what is there already may change after
+  assert.deepEqual([early, nowhere, misread, whole, published, corrected, answered, late].map(({ status }) => status), [1, 1, 1, 0, 0, 0, 0, 1], whole.stdout + corrected.stdout + answered.stdout)
+  for (const { stdout } of [early, late]) assert.match(stdout, /no source file is at its limit of 4 fixes in a sign-off running here/)
+  assert.match(nowhere.stdout, /D-1: leaves a criterion unmet, and names no follow-up issue/)
+  assert.match(misread.stdout, /its Unmet reads "the first one"/)
+  assert.deepEqual(unmetIn(readDecisions(own.file)), [{ criterion: 'AC-12.2', id: 'D-1', leftTo: '#74' }])
+})
+
+test('a decision the user overturned leaves no criterion unmet', () => {
+  // Given two decisions that leave one unmet, one of them overturned
+  const file = fileOf(entry('D-1', { Unmet: 'AC-12.1', 'Left to': '#74', 'Your answer': '"fix it"', Outcome: 'overturned' }) + entry('D-2', { Unmet: 'AC-12.2', 'Left to': '#75' }))
+
+  // When what is unmet is read
+  const unmet = unmetIn(readDecisions(file))
+
+  // Then only the other's is
+  assert.deepEqual(unmet.map(({ criterion }) => criterion), ['AC-12.2'])
 })
