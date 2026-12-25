@@ -12,9 +12,10 @@ A sign-off that waits for an answer can stand still for a day over a question wh
 
 **The one exception is a source file at its limit**, once `sign-off.mjs check` passed on four changes of it since the first judge's brief. What is found after that, and would change that file, is left to a follow-up issue, so the sign-off ends:
 
-- **A rare case is left, also where that breaks a criterion.** File the issue, and log the decision with `- **Left to:** #74`, and `- **Unmet:** AC-42.3` naming each criterion it leaves unmet. The criterion stays as it is, and the PR names it.
+- **A rare case is left, also where that breaks a criterion.** File the issue, and log the decision with `- **Left to:** #74`, and `- **Unmet:** AC-42.3` naming each criterion it leaves unmet, the third in issue 42's list here, whatever the issue calls it. The criterion stays as it is, and the PR names it.
 - **An ordinary case**, one a user meets in normal use, is fixed. Log which it is and why it can't wait, and cite that decision in the check's `--why`. That works once for each file. Where a second one is broken, ask the user.
 - **Where the last fix brought the fault in**, put the file back as it was before that fix. The check takes that without an answer.
+- **A change that fixes nothing**, such as a merge of the default branch that conflicts there, needs the user's ruling too. Say in the question what the change is.
 
 For behaviour nothing defines, you may add a criterion. End it with `(decided by the agent, D-<n>)`, so nobody takes it for the user's. It can't justify a weakened test.
 

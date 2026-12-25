@@ -1292,6 +1292,8 @@ test('the final lint holds each criterion a decision leaves unmet to the issue, 
   const after = lint('--final', '--issue', 'issue.md')
   decide('AC-12.1, AC-12.2')
   const unknown = lint('--final', '--issue', 'issue.md')
+  writeFileSync(join(dir, 'bare.md'), '# Cart\n\nNo list here.\n')
+  const unlisted = lint('--final', '--issue', 'bare.md')
 
   // Then the known one is printed with its words, whenever it is linted, and the other fails
   assert.match(close, /clean\.\nleft unmet, for the PR to say, each by its id:\n- AC-12\.1: An empty cart shows no total\. \(D-1, left to #74\)\n$/)
@@ -1299,4 +1301,5 @@ test('the final lint holds each criterion a decision leaves unmet to the issue, 
   assert.match(before, /clean\.\n$/)
   assert.match(without, /- D-1: .*; lint with --issue <file>\.\n/)
   assert.match(unknown, /1 problem[\s\S]*- D-1: leaves AC-12\.2 unmet, which is no criterion of issue\.md\. They are AC-12\.1\.\n/)
+  assert.match(unlisted, /leaves AC-12\.1 unmet, which is no criterion of bare\.md\. None can be read there: save the text/)
 })

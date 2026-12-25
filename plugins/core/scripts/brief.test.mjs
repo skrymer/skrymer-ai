@@ -936,10 +936,10 @@ test('the resolutions brief names each file at its limit and what took it past, 
 
   // When its brief is rendered, and the code reviewer's
   const after = resolutions()
-  const other = judge(dir, 'code-reviewer')
+  const other = render(dir, ['code-reviewer', '--slot', 'what=x', '--slot', 'files=none'])
 
   // Then it lists the two at their limit, and nothing before one was
-  assert.equal(before.status, 0, before.stdout + before.stderr)
+  for (const { status, stdout, stderr } of [before, other]) assert.equal(status, 0, stdout + stderr)
   assert.ok(after.stdout.endsWith(`These source files are at their limit of fixes:\n- a.ts, changed 4 times since the judging began\n- b.ts, changed 5 times since the judging began, taken past the limit by D-2, then the user's ruling "go on"\n`), after.stdout)
   for (const { stdout } of [before, other]) assert.doesNotMatch(stdout, /limit of fixes/)
 })

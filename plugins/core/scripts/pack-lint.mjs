@@ -291,7 +291,7 @@ function main(args, projectDir) {
   const unmet = values.final ? unmetIn(decisions) : []
   const asked = unmet.length && issueText ? criteriaById(projectDir, issueText) : new Map()
   if (!issueText) problems.push(...[...new Set(unmet.map(({ id }) => id))].map((id) => `${id}: the criteria it leaves unmet are checked against the issue's text; lint with --issue <file>.`))
-  else for (const { criterion, id } of unmet) if (!asked.has(criterion)) problems.push(`${id}: leaves ${criterion} unmet, which is no criterion of ${values.issue}. They are ${[...asked.keys()].join(', ') || 'none'}.`)
+  else for (const { criterion, id } of unmet) if (!asked.has(criterion)) problems.push(`${id}: leaves ${criterion} unmet, which is no criterion of ${values.issue}. ${asked.size ? `They are ${[...asked.keys()].join(', ')}.` : 'None can be read there: save the text of each issue the branch names, each with a line "number:<tab><n>" above its body, as gh prints it.'}`)
   if (values.final && (decisions.length || applied.length) && !publishedAt(logPath)) problems.push(`${logPath}: not published as it stands, so the user can't review it. Run decisions.mjs publish, and link the issue from the PR.`)
   if (!problems.length) {
     if (!values['no-log']) {

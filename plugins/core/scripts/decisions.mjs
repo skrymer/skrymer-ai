@@ -107,7 +107,7 @@ const CRITERION = /^AC-[^\s,]+\.\d+$/
 const WRITTEN = [...FIELDS, LEFT_TO, UNMET, ANSWER, OUTCOME, EARLIER, OVERTURNED_BY, PROPOSED]
 
 /** The ids in the `Unmet` line of an entry's [fields]. */
-const unmetIds = (fields) => (fields[UNMET] ?? '').split(/[\s,]+/).filter(Boolean)
+const unmetIds = (fields) => [...new Set((fields[UNMET] ?? '').split(/[\s,]+/).filter(Boolean))]
 
 /** Each criterion the [entries] leave unmet, `{ criterion, id, leftTo }`, less those of a decision the user overturned. */
 export const unmetIn = (entries) => entries.filter(({ fields }) => fields[OUTCOME] !== OVERTURNED).flatMap(({ id, fields }) => unmetIds(fields).map((criterion) => ({ criterion, id, leftTo: fields[LEFT_TO] })))
@@ -299,7 +299,7 @@ function write(path, text, { of, pack, issue }, projectDir) {
   for (const { id, question, fields } of entries) {
     const old = there.find((entry) => entry.id === id)
     if (old && question && flat(question) !== flat(old.question)) throw new Stop(`${id} is "${old.question}" already, and nothing was written. A new decision takes an id of its own: the next free id is ${next}. To change this one, give its heading as it stands.`)
-    if (fields[UNMET] && !old?.fields[UNMET] && !filesAtLimit(projectDir).length) throw new Stop(`${id} leaves a criterion unmet, and nothing was written: no source file is at its limit of ${LIMIT} fixes in a sign-off running here, and until one is, only the user changes or drops a criterion. Take the option that keeps it.`)
+    if (unmetIds(fields).some((each) => !unmetIds(old?.fields ?? {}).includes(each)) && !filesAtLimit(projectDir).length) throw new Stop(`${id} leaves a criterion unmet, and nothing was written: no source file is at its limit of ${LIMIT} fixes in a sign-off running here, and until one is, only the user changes or drops a criterion. Take the option that keeps it.`)
     lines = old ? withFields(lines, id, fields) : withSection(lines, [`## ${id}: ${question}`, '', ...Object.entries(fields).filter(([, value]) => value).map(fieldLine)])
   }
   for (const row of rows) lines = withRow(lines, row)

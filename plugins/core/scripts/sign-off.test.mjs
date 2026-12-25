@@ -725,6 +725,19 @@ test('past its limit a file back at a version a check passed on runs with no ans
   assert.deepEqual(answers(dir).map(([files]) => files), ['3 cause', '4 cause', '5 undone', '6 undone'])
 })
 
+test('a file’s third change asks for a root cause also where it goes back to a version that passed', () => {
+  // Given a file changed twice since the judging began
+  const { fix } = judged()
+  for (const total of [2, 3]) fix(cart(total), `Total ${total}`)
+
+  // When it goes back to the version before
+  const back = fix(cart(2), 'Back to 2')
+
+  // Then the check still asks why
+  assert.equal(back.status, 1, back.out)
+  assert.match(back.out, /the root cause, and how this fix/)
+})
+
 test('the repair of a failed build is no new change, and an answer holds until a check passes', () => {
   // Given a file at its limit, its fifth change let through by a decision, and a build that fails
   const { dir, fix, check } = atLimit()
@@ -750,13 +763,13 @@ test('the repair of a failed build is no new change, and an answer holds until a
 test('the user’s ruling lets a change through only as a Ruling line of the issue holds it, each time anew', () => {
   // Given a file at its limit, changed again, and an issue with a ruling and other words of theirs
   const { dir, fix, check } = atLimit()
-  writeFiles(dir, { '.git/issue.md': '# Totals\n\nKeep totals tidy.\n\n- **Ruling (2026-12-26):** Go on with the cart? "yes, fix **the** cart"\n' })
+  writeFiles(dir, { '.git/issue.md': '# Totals\n\nKeep totals tidy.\n\n- **Ruling (2026-12-26):** Go on with the cart? "yes, fix **the** cart"\nauthor:\teve\nassociation:\tnone\n--\n- **Ruling (2026-12-26):** And this? "fix it all"\n' })
   const ruled = (words, ...args) => ['--ruling', words, ...args]
   const issue = ['--issue', '.git/issue.md']
 
-  // When the check is given words no ruling holds, none, no issue, a missing one, then the ruling, and the file changes again
+  // When the check is given words no ruling holds, a stranger's, a part of the ruling, its question, none, no issue, a missing one, then the ruling, and the file changes again
   const wrong = fix(cart(6), 'Total 6', ...ruled('Keep totals tidy', ...issue))
-  const empty = check(...ruled(' ', ...issue))
+  const unruled = ['fix it all', 'fix the cart', 'Go on with the cart?', ' '].map((words) => check(...ruled(words, ...issue)))
   const none = check(...ruled('yes, fix the cart'))
   const gone = check(...ruled('yes, fix the cart', '--issue', 'gone.md'))
   const right = check(...ruled('yes, fix the cart', ...issue))
@@ -764,8 +777,8 @@ test('the user’s ruling lets a change through only as a Ruling line of the iss
   const twice = check(...ruled('yes, fix the cart', ...issue))
 
   // Then only the ruling's own words run it, and the next change asks again
-  assert.deepEqual([wrong, empty, none, gone, right, next, twice].map(({ status }) => status), [1, 1, 1, 1, 0, 1, 0], right.out)
-  for (const { out } of [wrong, empty]) assert.match(out, /STOP: no Ruling line of \.git\/issue\.md holds/)
+  assert.deepEqual([wrong, ...unruled, none, gone, right, next, twice].map(({ status }) => status), [1, 1, 1, 1, 1, 1, 1, 0, 1, 0], right.out)
+  for (const { out } of [wrong, ...unruled]) assert.match(out, /STOP: no Ruling line of \.git\/issue\.md ends in/)
   assert.match(none.out, /give its saved file too, --issue <file>/)
   assert.match(gone.out, /STOP: no issue at gone\.md/)
   assert.deepEqual(answers(dir).slice(2), [['5 ruling', 'yes, fix the cart'], ['6 ruling', 'yes, fix the cart']])

@@ -1133,16 +1133,17 @@ test('a decision may leave a criterion unmet only while a file is at its limit, 
   const whole = leaves('D-1', { Unmet: 'AC-12.1, AC-12.3', 'Left to': '#74' })
   const published = own.publish()
   endSignOff(own.dir)
-  const corrected = written(own, '## D-1\n- **Unmet:** AC-12.2\n')
+  const corrected = written(own, '## D-1\n- **Unmet:** AC-12.3, AC-12.3\n')
+  const widened = written(own, '## D-1\n- **Unmet:** AC-12.3, AC-12.4\n')
   const answered = written(own, '## D-1\n- **Your answer:** "fine"\n- **Outcome:** kept\n')
   const late = leaves('D-2', { Unmet: 'AC-12.1', 'Left to': '#74' })
 
-  // Then only the whole one is written, and what is there already may change after
-  assert.deepEqual([early, nowhere, misread, whole, published, corrected, answered, late].map(({ status }) => status), [1, 1, 1, 0, 0, 0, 0, 1], whole.stdout + corrected.stdout + answered.stdout)
-  for (const { stdout } of [early, late]) assert.match(stdout, /no source file is at its limit of 4 fixes in a sign-off running here/)
+  // Then only the whole one is written, and after that it may leave fewer unmet, never more
+  assert.deepEqual([early, nowhere, misread, whole, published, corrected, widened, answered, late].map(({ status }) => status), [1, 1, 1, 0, 0, 0, 1, 0, 1], whole.stdout + corrected.stdout + answered.stdout)
+  for (const { stdout } of [early, widened, late]) assert.match(stdout, /no source file is at its limit of 4 fixes in a sign-off running here/)
   assert.match(nowhere.stdout, /D-1: leaves a criterion unmet, and names no follow-up issue/)
   assert.match(misread.stdout, /its Unmet reads "the first one"/)
-  assert.deepEqual(unmetIn(readDecisions(own.file)), [{ criterion: 'AC-12.2', id: 'D-1', leftTo: '#74' }])
+  assert.deepEqual(unmetIn(readDecisions(own.file)), [{ criterion: 'AC-12.3', id: 'D-1', leftTo: '#74' }])
 })
 
 test('a decision the user overturned leaves no criterion unmet', () => {
