@@ -3,11 +3,11 @@ import { saveCarry, unauditedCarries } from './sign-off-state.mjs'
 import { createHash } from 'node:crypto'
 import assert from 'node:assert/strict'
 import { spawn } from 'node:child_process'
-import { existsSync, mkdirSync, readdirSync, readFileSync, realpathSync, writeFileSync } from 'node:fs'
-import { dirname, join } from 'node:path'
+import { existsSync, mkdirSync, readdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
+import { dirname, join, relative } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { readEvents } from './events.mjs'
-import { git, gitProject, runScript } from './git-fixture.mjs'
+import { git, gitProject, runScript, writeFiles } from './git-fixture.mjs'
 import { auditedAt, codeNow, lastPlan, roundsOf, saveAnswered, saveCheck, savePlan, saveRound, saveVersions } from './sign-off-state.mjs'
 import { tempDir } from './temp-dir.mjs'
 
@@ -442,7 +442,7 @@ test('a mutant triager’s brief needs a label, so one stack’s brief never ove
 })
 
 /** The folder a tester's [brief] names for its input files. */
-const inputDirOf = (brief) => /^Your input files: (.+), an empty folder, and nowhere else$/m.exec(brief)?.[1]
+const inputDirOf = (brief) => /^Your input files: (.+?), (?:an empty folder|empty but for the steps).*, and nowhere else$/m.exec(brief)?.[1]
 
 test('the break-it tester’s brief carries the change, the issue and how to drive the app, never the walk-through’s results', () => {
   // Given a committed change
@@ -668,7 +668,7 @@ test('rounds belong to the branch, and a rebase puts none of the default branch�
 /** The arguments that fill every slot of [agent]'s template with `none`. */
 const everySlot = (agent) => {
   const template = (name) => readFileSync(join(HERE, '../skills/feature-sign-off/briefs', `${name}.txt`), 'utf8')
-  const branch = ['opening', 'repo', 'checkout', 'base', 'commit', 'diff', 'principles', 'playbooks', 'qualities', 'testNames', 'findings', 'scripts', 'inputDir', 'decisions']
+  const branch = ['opening', 'repo', 'checkout', 'base', 'commit', 'diff', 'principles', 'playbooks', 'qualities', 'testNames', 'findings', 'scripts', 'inputDir', 'handedOn', 'decisions']
   const text = template(agent).replace('{opening}', template('_opening'))
   return [...new Set([...text.matchAll(/\{(\w+)\}/g)].map(([, slot]) => slot))].filter((slot) => !branch.includes(slot)).flatMap((slot) => ['--slot', `${slot}=none`])
 }
@@ -754,6 +754,55 @@ test('each break-it tester has an empty folder outside the repo for its input fi
     assert.deepEqual(readdirSync(each), [])
     assert.ok(!each.startsWith(dir), each)
   }
+})
+
+/** Briefs a tester in [dir] under [label] with [claims]: the `folder` its brief names, and what it `said` that holds. */
+function tester(dir, label, claims = 'none') {
+  const { stdout } = render(dir, ['break-it-tester', ...everySlot('break-it-tester').map((arg) => (arg === 'claims=none' ? `claims=${claims}` : arg)), ...(label ? ['--label', label] : [])])
+  const folder = inputDirOf(stdout)
+  return { folder, said: /^Your input files: .*$/m.exec(stdout)[0].replace(folder, '<folder>') }
+}
+
+test('a tester told to drive a charter again gets the steps the latest earlier tester left for it, and no other’s, after a relaunch too', () => {
+  // Given a sign-off whose first tester left steps for three charters, one of them a file import, and whose second left one of the three anew
+  const dir = project()
+  savePlan(dir, { gates: [], diagrams: false })
+  const [first, second] = [tester(dir), tester(dir, '2')]
+  writeFiles(first.folder, { 'EX-12.1/run.sh': 'one', 'EX-12.1/in/jan.csv': 'id\n', 'EX-12.2/run.sh': 'one', 'EX-12.3/run.sh': 'one' })
+  writeFiles(second.folder, { 'EX-12.2/run.sh': 'two' })
+
+  // When a third is told to drive two of them and one nobody left steps for, its own steps then written, and it is relaunched
+  const claims = 'Drive again: EX-12.1: explore the import\nDrive again: EX-12.2: explore the cart\nDrive again: EX-12.4: explore the total\nIt is claimed that EX-12.3 holds.'
+  const third = tester(dir, '3', claims)
+  const files = () => readdirSync(third.folder, { recursive: true, withFileTypes: true }).filter((each) => each.isFile()).map((each) => relative(third.folder, join(each.parentPath, each.name))).sort()
+  const handed = files()
+  const cart = readFileSync(join(third.folder, 'EX-12.2/run.sh'), 'utf8')
+  writeFiles(third.folder, { 'EX-12.4/run.sh': 'three' })
+  const relaunched = tester(dir, '3', claims)
+
+  // Then it has the first's import and the second's cart, its brief names both, and the relaunch starts from the same
+  assert.deepEqual(handed, ['EX-12.1/in/jan.csv', 'EX-12.1/run.sh', 'EX-12.2/run.sh'])
+  assert.equal(cart, 'two')
+  assert.equal(third.said, 'Your input files: <folder>, empty but for the steps an earlier tester left for EX-12.1, EX-12.2, and nowhere else')
+  assert.deepEqual([relaunched, files()], [third, handed])
+})
+
+test('a tester gets no steps where the earlier folder is gone, or from a sign-off that is over', () => {
+  // Given a first tester whose folder was deleted, and one of a sign-off since closed, which left steps
+  const dir = project()
+  savePlan(dir, { gates: [], diagrams: false })
+  const again = 'Drive again: EX-12.1: explore the cart'
+  rmSync(tester(dir).folder, { recursive: true })
+  const gone = tester(dir, '2', again).said
+  writeFiles(tester(dir, '3').folder, { 'EX-12.1/run.sh': 'three' })
+  runScript(join(HERE, 'sign-off.mjs'), dir, ['done'])
+  savePlan(dir, { gates: [], diagrams: false })
+
+  // When a tester of each is told to drive the charter again
+  const closed = tester(dir, undefined, again).said
+
+  // Then each brief says there is nothing to run
+  assert.deepEqual([gone, closed], Array(2).fill('Your input files: <folder>, an empty folder, since no earlier tester left steps to run, and nowhere else'))
 })
 
 test('the verdict auditor’s brief names the decisions file, or none before a decision is logged', () => {

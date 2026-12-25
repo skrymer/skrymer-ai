@@ -47,7 +47,9 @@ passed. `verify.mjs` is the skill's one entrypoint, as in [SKILL.md](../SKILL.md
    its check the same label. A tester the check rejects is rendered again under the label it had.
 
    On a run after a fix, `claims` also names each stale charter the fix can reach, as "Drive again:
-   <EX key>: <the charter>", never with its earlier result. A sign-off's third tester and each after it
+   <EX key>: <the charter>", never with its earlier result. The renderer copies the steps an earlier
+   tester left for it into the new tester's folder: a `run.sh` with steps and values, and no result, so
+   leave each tester's folder where it is until the sign-off ends. A sign-off's third tester and each after it
    gets the diff since the one before, which the renderer fills in. A charter's fail the fix can't
    reach is carried once it is settled: `result carry <EX key> --note "<why no change reaches it>"` with
    `--decision D-<n>`, the logged decision that settled it, or `--ruling "<the user's words>" --issue <file>`.

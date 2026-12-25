@@ -41,7 +41,7 @@
 
 import { spawnSync } from 'node:child_process'
 import { createHash } from 'node:crypto'
-import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { cpSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { dirname, join, relative, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -62,7 +62,7 @@ const PLUGIN_ROOT = join(dirname(SCRIPT), '..')
 const TEMPLATES = join(PLUGIN_ROOT, 'skills', 'feature-sign-off', 'briefs')
 const PRINCIPLES = join(PLUGIN_ROOT, 'reference', 'design-principles.md')
 const OPENING = '_opening'
-const FROM_BRANCH = ['repo', 'checkout', 'base', 'commit', 'diff', 'principles', 'playbooks', 'qualities', 'testNames', 'findings', 'scripts', 'inputDir', 'decisions']
+const FROM_BRANCH = ['repo', 'checkout', 'base', 'commit', 'diff', 'principles', 'playbooks', 'qualities', 'testNames', 'findings', 'scripts', 'inputDir', 'handedOn', 'decisions']
 
 const RESOLUTIONS = 'resolutions'
 const ROUNDS_MAX = 2
@@ -130,6 +130,7 @@ async function main(argv, projectDir) {
   if (wanted.includes('qualities')) filled.qualities = qualities(projectDir, branch, commit)
   if (wanted.includes('findings')) filled.findings = existsSync(join(branch.top, LOGS)) ? join(branch.top, LOGS) : 'none'
   if (wanted.includes('inputDir')) filled.inputDir = emptyDir(relaunched?.inputs)
+  if (wanted.includes('handedOn')) filled.handedOn = handOn(given.claims, before, filled.inputDir)
   if (wanted.includes('decisions')) filled.decisions = [decisionsFile(projectDir)].find((file) => file && existsSync(file)) ?? 'none'
   mkdirSync(join(out, 'briefs'), { recursive: true })
   if (wanted.includes('diff')) {
@@ -156,6 +157,21 @@ function emptyDir(dir) {
   rmSync(dir, { recursive: true, force: true })
   mkdirSync(dir, { recursive: true, mode: 0o700 })
   return dir
+}
+
+/**
+ * Copies into [dir] the steps earlier testers left for each charter [claims] says to drive again, a folder named by its
+ * key: the latest's that left any, of [earlier], this sign-off's testers in order. Gives what the brief says [dir] holds.
+ */
+function handOn(claims, earlier, dir) {
+  const again = [...new Set([...claims.matchAll(/^\W*Drive again: (EX-\d+\.\d+)\b/gm)].map(([, key]) => key))]
+  const left = again.filter((key) => {
+    const from = earlier.map(({ inputs }) => inputs && join(inputs, key)).findLast((folder) => folder && existsSync(folder))
+    if (from) cpSync(from, join(dir, key), { recursive: true })
+    return from
+  })
+  if (left.length) return `empty but for the steps an earlier tester left for ${left.join(', ')}`
+  return again.length ? 'an empty folder, since no earlier tester left steps to run' : 'an empty folder'
 }
 
 /**
