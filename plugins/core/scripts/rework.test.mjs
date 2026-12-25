@@ -28,7 +28,7 @@ function issue(dir, { issue: n, branch, day, entries, agents = [], events }) {
   const session = `5e551011-0000-4000-8000-0000000000${n}`
   const path = join(tempDir('rework-session-'), `${session}.jsonl`)
   const use = (id, name, input) => ({ type: 'assistant', message: { id: `msg_${id}`, role: 'assistant', content: [{ type: 'tool_use', id, name, input }], usage: {} } })
-  const result = (id, isError) => ({ type: 'user', message: { role: 'user', content: [{ type: 'tool_result', tool_use_id: id, content: 'exit', is_error: isError }] } })
+  const result = (id, isError, content = 'exit') => ({ type: 'user', message: { role: 'user', content: [{ type: 'tool_result', tool_use_id: id, content, is_error: isError }] } })
   const kinds = {
     said: (text) => ({ type: 'user', message: { role: 'user', content: text } }),
     wrote: (text) => ({ type: 'assistant', message: { role: 'assistant', content: [{ type: 'text', text }], usage: {} } }),
@@ -38,6 +38,7 @@ function issue(dir, { issue: n, branch, day, entries, agents = [], events }) {
     ask: (id) => use(id, 'AskUserQuestion', {}),
     returned: (id) => result(id, false),
     failed: (id) => result(id, true),
+    cut: (id) => result(id, true, "[Tool call interrupted: the session ended before this call's result was recorded, so its outcome is unknown.]"),
     forwarded: (prompt) => ({ type: 'attachment', attachment: { type: 'queued_command', prompt, forwardedIntent: true } }),
   }
   const transcript = (lines) => lines.map(([time, kind, value]) => line(branch, day, time, kinds[kind](value))).join('')
@@ -620,6 +621,19 @@ test('an issue’s speed is its sign-offs’ active time for the lines of every 
   assert.equal(lineOf(stdout, 'issue 12', 'speed: '), 'speed: 10m 0s active per 1,000 changed source lines, over 500')
   assert.equal(lineOf(stdout, 'issue 42', 'speed: '), 'speed: 56m 0s active per 1,000 changed source lines, over 125')
   assert.equal(lineOf(stdout, 'in total', 'speed: '), 'speed: 19m 12s active per 1,000 changed source lines, over 625, in 2 of 2 issues')
+})
+
+test('an issue’s speed leaves out the hours its session was gone in the middle of a call', () => {
+  // Given a sign-off of five active minutes whose last call was cut off, and answered when the session was resumed six hours on
+  const dir = gitProject({ 'README.md': 'cart\n' })
+  const entries = [...ONCE.entries, ['10:05:00', 'call', 'c1'], ['16:05:00', 'cut', 'c1']]
+  issue(dir, { ...ONCE, entries, events: [planned('10:00:30', { size: 'full', lines: 500 })] })
+
+  // When the report runs
+  const { stdout } = runScript(SCRIPT, dir)
+
+  // Then only the five minutes count
+  assert.equal(lineOf(stdout, 'issue 12', 'speed: '), 'speed: 10m 0s active per 1,000 changed source lines, over 500')
 })
 
 test('an issue whose speed would mislead has none, and says why', () => {

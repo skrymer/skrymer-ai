@@ -22,6 +22,9 @@ const CLOSING = 3
 /** A task's end as Claude Code tells the session: the tool call that launched it, how it ended, and its summary. */
 const NOTIFICATION = /<tool-use-id>([^<]+)<\/tool-use-id>[\s\S]*?<status>(\w+)<\/status>(?:\s*<summary>([^<]*))?/g
 
+/** How Claude Code answers, once a session is resumed, a tool call that was running when it ended. */
+const CUT_OFF = '[Tool call interrupted: the session ended'
+
 const timeOf = ({ timestamp }) => Date.parse(timestamp)
 
 /**
@@ -42,15 +45,28 @@ export function withSince(entries) {
   })
 }
 
-/** The spans something ran in the transcript lines [entries], as `withSince` gives them. */
+/** Whether the tool [result] stands for a call that was running when its session ended. */
+const isCutOff = ({ is_error: failed, content }) => failed === true && (typeof content === 'string' ? content : (content?.[0]?.text ?? '')).startsWith(CUT_OFF)
+
+/**
+ * The spans something ran in the transcript lines [entries], as `withSince` gives them. A call the session's end cut off is
+ * answered at the resume, hours later, so it counts until the last message before that, as nothing says when it stopped.
+ */
 export function ranIn(entries) {
   const spans = []
   const calls = new Map()
+  let before = -Infinity
   for (const entry of entries) {
     const at = timeOf(entry)
     if (entry.since !== undefined) spans.push([entry.since, at])
     for (const { id, name } of toolUses(entry)) calls.set(id, { name, at })
-    for (const { tool_use_id: id } of toolResults(entry)) if (calls.has(id) && !ASKING.includes(calls.get(id).name)) spans.push([calls.get(id).at, at])
+    const results = toolResults(entry)
+    const cut = results.some(isCutOff)
+    for (const result of results) {
+      const call = calls.get(result.tool_use_id)
+      if (call && !ASKING.includes(call.name)) spans.push([call.at, isCutOff(result) ? Math.min(at, Math.max(call.at, before)) : at])
+    }
+    if (!cut && (entry.type === 'user' || entry.type === 'assistant') && at > before) before = at
     for (const [, id, status, summary = ''] of toldText(entry).matchAll(NOTIFICATION)) {
       // An exit code from 128 on is a signal's: the command was killed.
       const ended = status === 'completed' || (status === 'failed' && !(Number(/exit code (\d+)/.exec(summary)?.[1]) >= 128))
