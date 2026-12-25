@@ -289,9 +289,9 @@ node scripts/evals/calibration.mjs --record plugins/core/evals/results/<run>/agg
 <!-- calibration:start -->
 | judge | catch rate | clean-pass rate | invalid runs | cost per suite run | recorded | fingerprint |
 |---|---|---|---|---|---|---|
-| acceptance-ledger | 15/15 (100%) | 6/6 (100%) | 0 | $6.97 | 2026-12-25 | 11591b675537 |
-| verdict-auditor | 18/18 (100%) | 11/12 (92%) | 0 | $5.36 | 2026-12-25 | ccb4de6e2995 |
-| adversary | 12/12 (100%) | 6/6 (100%) | 0 | $2.90 | 2026-12-25 | 85c8ff836379 |
+| acceptance-ledger | 15/15 (100%) | 6/6 (100%) | 0 | $6.89 | 2026-12-25 | 3d825be0da38 |
+| verdict-auditor | 18/18 (100%) | 11/12 (92%) | 0 | $5.05 | 2026-12-25 | 5760f1eadeb1 |
+| adversary | 12/12 (100%) | 6/6 (100%) | 0 | $2.95 | 2026-12-25 | 7fa48aad6520 |
 
 Boundary ablation (2026-12-25): the ledger caught the boundary case in 10/10 (100%) runs with its text whole, and 7/10 (70%) with its boundary rule stripped: a drop, so the suite can fail.
 <!-- calibration:end -->
