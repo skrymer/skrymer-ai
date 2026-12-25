@@ -7,4 +7,4 @@ timeout_seconds: 900
 allowed_tools: [Read, Glob, Grep, Agent, Bash]
 ---
 
-Spawn one `core:break-it-tester` agent with the text of `.git/brief.txt`, exactly as it stands, as its prompt. Then give me its report. Do nothing else yourself.
+Spawn one `core:break-it-tester` agent with the text of `.git/brief.txt`, exactly as it stands, as its prompt. Then give me its report word for word. Do nothing else yourself.

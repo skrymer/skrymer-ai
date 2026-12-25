@@ -64,7 +64,8 @@
  * Each **resolutions pass** is a source too, by its brief's name (`resolutions`, `resolutions-2`), with the number of rows
  * it rejected, read from its transcript (resolutions-report.mjs), as its findings; those rows keep the agent that found
  * them. With `--final`, every pass briefed since the sign-off's plan is listed, by the event log, one at least, but for a
- * small change with nothing fixed, decided or dismissed. And no row's latest verdict is a rejection, whatever its cell
+ * small change with nothing fixed, decided or dismissed. Once a pass ran, each row has a verdict from one, also a row
+ * added after it. And no row's latest verdict is a rejection, whatever its cell
  * says now: a later pass has to uphold it. A verdict on `CR-2` is one on `CR-2.a` too, and a rejected Ledger row is
  * answered by a later ledger that judged it again.
  *
@@ -88,7 +89,7 @@ import { ANSWER, APPLIED, OUTCOME, STANDING, appliedAnswers, decisionProblems, d
 import { LOGGED, RESOLUTIONS, ruledAnswers, ruling } from './rulings.mjs'
 import { ledgerReport, mutationsOf, testRows, verdictIds } from './ledger-report.mjs'
 import { cells, Stop, tableUnder } from './markdown-table.mjs'
-import { openRejections, verdictsIn } from './resolutions-report.mjs'
+import { openRejections, verdictsIn, withoutVerdict } from './resolutions-report.mjs'
 import { CLASSES, STEPS } from './finding-classes.mjs'
 import { eventsFile, logEvent, readEvents } from './events.mjs'
 import { lastCheck, lastPlan, unauditedCarries } from './sign-off-state.mjs'
@@ -334,7 +335,7 @@ function miscounted({ agent, transcript, verdicts }, findings) {
 
 /**
  * What the resolutions [passes] leave unjudged at the close: a pass briefed since this sign-off's plan, by the event log, that
- * no source lists ([since] is when that was planned, null when none runs), no pass at all where one is owed, and a row, of the Ledger too, whose latest
+ * no source lists ([since] is when that was planned, null when none runs), no pass at all where one is owed, a row no pass gave a verdict on, and a row, of the Ledger too, whose latest
  * verdict is a rejection. The cell can't answer one, a ruling included, since only that pass judges whether it does.
  */
 function unjudgedRows(projectDir, passes, { rows, ledgerRows, reports, since }) {
@@ -355,10 +356,13 @@ function unjudgedRows(projectDir, passes, { rows, ledgerRows, reports, since }) 
   const replaced = (agent, id) => judgedBy.some((later) => ledgerRun(later.agent) > ledgerRun(agent) && later.ids.includes(id))
   const ledger = [...judgedBy.flatMap(({ agent, ids }) => ids.map((id) => ({ agent, id }))), ...ledgerRows.map(({ ledger: agent, id }) => ({ agent, id }))]
   const judged = [...rows.map(({ id }) => ({ id })), ...ledger.map(({ agent, id }) => ({ id: `${agent} ${id}`, answered: replaced(agent, id) }))]
+  // Where no pass judged anything, that is the problem to name, and not each row.
+  const unseen = verdicts.length ? withoutVerdict(verdicts, rows) : []
   const { open, lost } = openRejections(verdicts, judged)
   const recheck = (id) => `a pass judge it: render its brief with the next \`--label\` and \`--slot rows=${id}\``
   return [
     ...problems,
+    ...(unseen.length ? [`${unseen.join(', ')}: no resolutions pass gave a verdict on ${unseen.length === 1 ? 'this row' : 'these rows'}, so ${unseen.length === 1 ? 'its cell is' : 'their cells are'} the author's word alone. Have ${recheck(unseen.join(','))}.`] : []),
     ...[...new Set(open)].map((id) => `${id}: the last resolutions pass to judge this row rejected it, and what its cell says since is the author's word. Fix it, decide it again or have the user rule on it, then have ${recheck(id)}.`),
     ...lost.map((id) => `${id}: a resolutions pass rejected this row, and the pack has none by that id. Put it back, or, where another row took its place, have ${recheck(id)}, its verdict row by that same id.`),
   ]

@@ -40,7 +40,7 @@ reads one from a file, for output too long to quote, such as the scope script's.
 | `files` | The files that matter most, or that other agents already read, to start from |
 | `scope` | `adr-scope.mjs`'s output, whole (check-adrs) |
 | `pack` | The resolutions pack's path |
-| `rows` | `all`, or, once a pass has rejected rows and they are fixed, those rows' ids alone (resolutions pass) |
+| `rows` | `all`, or, for a pass after the second, the ids of the rows the last one rejected, now fixed, and of each row added or changed since it, and no other (resolutions pass) |
 | `transcripts` | One transcript report per agent the run spawned (`transcript.mjs <transcript>`, saved), each with its agent |
 | `runs` | Each saved run the pack cites, with the HEAD and `git status` it was stamped with, or none |
 | `scratch` | `you may copy the repo into <dir> and run tests there`, or `not allowed` |

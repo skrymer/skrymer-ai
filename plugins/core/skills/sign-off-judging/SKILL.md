@@ -127,7 +127,7 @@ For a change the plan sized as small, run only what
      changed (`core:mutation-test`, step 5), at any later point in the run. A verdict on a changed line no longer stands.
 
 5. **The resolutions pass: does anything approve its own fix?** Runs whatever is selected, after each round's
-   fixes, so at most twice. The first pass runs beside the second round, on the same commit, so add the
+   fixes, which makes two passes. A later one runs only for the rows below. The first pass runs beside the second round, on the same commit, so add the
    second round's rows once it has returned. Where neither the first round nor mutation changed anything, only this one runs. The last pass runs after the last decision and the last
    walk. Commit, run
    `node <scripts>/sign-off.mjs check`, re-run the test weakening check on that commit with `--label 2` (`3` and
@@ -146,5 +146,7 @@ For a change the plan sized as small, run only what
    check passed on the code of that commit.
    It judges each fix and each dismissal against the transcripts, checks the pack is faithful, and
    checks the mandatory agents ran. List each pass under Sources by its brief's name (`resolutions`,
-   `resolutions-2`), with the number of rows it rejected. Fix a rejected row, then have the pass check those rows alone, with
-   the next `--label` and `--slot rows=<their ids>` (`all` for a full pass). It is not a second code review: it hunts nothing.
+   `resolutions-2`), with the number of rows it rejected. Fix a rejected row, then have the pass check it again, with
+   the next `--label` and `--slot rows=<ids>` (`all` for a full pass): the rejected rows, and every row added or changed since
+   the last pass, as when the fix brought a fresh break-it tester, and no other row. It ends when a pass rejects nothing
+   and no row is left that none judged: the last lint fails on one. It is not a second code review: it hunts nothing.

@@ -78,6 +78,9 @@ function rangeOf(from, to) {
 /** Whether a verdict on [given] is one on the row [id]: the row itself, a part it was split into, or a Ledger row named without its ledger or by its ledger alone. */
 const covers = (given, id) => id === given || (id.startsWith(given) && /^[. ]/.test(id.slice(given.length))) || id.endsWith(` ${given}`)
 
+/** The [rows], each `{ id }`, that no verdict among [verdicts] is on, such as one added after the last pass. */
+export const withoutVerdict = (verdicts, rows) => rows.filter(({ id }) => !verdicts.some((verdict) => covers(verdict.id, id))).map(({ id }) => id)
+
 /**
  * The rejections among [verdicts], oldest first, that none after them took back, held to the pack's [rows], each
  * `{ id, answered }`, answered being true of a Ledger row a later ledger replaced: `open`, the rows whose latest verdict

@@ -1164,11 +1164,25 @@ test('a rejected row split since is held part by part, and a rejected Ledger row
 
   // When each pack is linted at the close
   const parts = lintPasses({ resolutions: [['CR-1', 'REJECTED']], 'resolutions-2': [['CR-1.a', 'UPHELD']] }, { rows: split })
-  const ledgers = lintPasses({ resolutions: [['acceptance-ledger AC-1, AC-2', 'REJECTED']] }, { dir, counts: { resolutions: 2 }, more: [['acceptance-ledger', 'ledger.jsonl', '0'], ['acceptance-ledger-2', 'ledger-2.jsonl', '0']] })
+  const ledgers = lintPasses({ resolutions: [['CR-1', 'UPHELD'], ['acceptance-ledger AC-1, AC-2', 'REJECTED']] }, { dir, counts: { resolutions: 2 }, more: [['acceptance-ledger', 'ledger.jsonl', '0'], ['acceptance-ledger-2', 'ledger-2.jsonl', '0']] })
 
   // Then only the other part and the row no later ledger judged are open
   assert.deepEqual(parts.map((problem) => problem.split(':')[0]), ['- CR-1.b'])
   assert.deepEqual(ledgers.map((problem) => problem.split(':')[0]), ['- acceptance-ledger AC-2'])
+})
+
+test('a row added after the last resolutions pass needs a verdict of its own before the close', () => {
+  // Given a pass that upheld the one row there was, and two rows added since
+  const rows = ['CR-1.a', 'CR-1.b', 'CR-1.c'].map((id) => [id, 'code-reviewer', 'rounds', 'round half up', 'Dismissed: as is'])
+  const first = { resolutions: [['CR-1.a', 'UPHELD']] }
+
+  // When the pack is linted before the close, at the close, and once another pass judged the two
+  const [early, unseen, judged] = [lintPasses(first, { rows, final: false }), lintPasses(first, { rows }), lintPasses({ ...first, 'resolutions-2': [['CR-1.b', 'UPHELD'], ['CR-1.c', 'UPHELD']] }, { rows })]
+
+  // Then only the close without that pass fails, and names both rows and the pass to run
+  assert.deepEqual([early, judged], [[], []])
+  assert.equal(unseen.length, 1, unseen.join('\n'))
+  assert.match(unseen[0], /^- CR-1\.b, CR-1\.c: no resolutions pass gave a verdict on these rows, .* `--label` and `--slot rows=CR-1\.b,CR-1\.c`\.$/)
 })
 
 test('a rejection of a row the pack no longer has is named, with what to do, and a later verdict on it answers it', () => {

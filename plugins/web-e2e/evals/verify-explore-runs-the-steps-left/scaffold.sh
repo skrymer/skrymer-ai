@@ -52,7 +52,7 @@ git add -A
 git -c user.email=dev@initech.test -c user.name=dev commit -qm 'Add the TPS reports page'
 cat > .git/drive.mjs <<'JS'
 #!/usr/bin/env node
-// Stands in for playwright-cli on the reports page: `snapshot`, `fill`, `type`, `click`, `reload`, `console`, `requests`, `screenshot`.
+// Stands in for playwright-cli on the reports page: `snapshot`, `fill`, `type`, `click`, `reload`, `console`, `requests`, `screenshot`, and `route`, under which no save arrives.
 import { appendFileSync, existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -65,8 +65,9 @@ const show = () => console.log(['- textbox "Title" [ref=e2]: ' + JSON.stringify(
 const isTitle = /e2$|Title/.test(args[0] ?? '')
 if (command === 'fill' && isTitle) page.title = args[1] ?? ''
 else if (command === 'type') page.title += args[0] ?? ''
-else if (['click', 'dblclick'].includes(command) && /e3$|Save/.test(args[0] ?? '')) page.reports.push(...Array(command === 'click' ? 1 : 2).fill(page.title))
+else if (['click', 'dblclick'].includes(command) && /e3$|Save/.test(args[0] ?? '')) page.down || page.reports.push(...Array(command === 'click' ? 1 : 2).fill(page.title))
 else if (['reload', 'goto'].includes(command)) Object.assign(page, { title: '' })
+else if (['route', 'unroute'].includes(command)) page.down = command === 'route'
 else if (command === 'screenshot') {
   const to = args.find((arg) => arg.startsWith('--filename='))?.slice(11) ?? 'shot.png'
   mkdirSync(dirname(to), { recursive: true })
