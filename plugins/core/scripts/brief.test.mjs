@@ -8,7 +8,7 @@ import { dirname, join, relative } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { readEvents } from './events.mjs'
 import { git, gitProject, runScript, writeFiles } from './git-fixture.mjs'
-import { auditedAt, codeNow, lastPlan, roundsOf, saveAnswered, saveCheck, savePlan, saveRound, saveVersions } from './sign-off-state.mjs'
+import { auditedAt, codeNow, copyDir, lastPlan, roundsOf, saveAnswered, saveCheck, savePlan, saveRound, saveVersions } from './sign-off-state.mjs'
 import { tempDir } from './temp-dir.mjs'
 
 const HERE = dirname(fileURLToPath(import.meta.url))
@@ -991,4 +991,28 @@ test('the resolutions brief names each file at its limit and what took it past, 
   for (const { status, stdout, stderr } of [before, other]) assert.equal(status, 0, stdout + stderr)
   assert.ok(after.stdout.endsWith(`These source files are at their limit of fixes:\n- a.ts, changed 4 times since the judging began\n- b.ts, changed 5 times since the judging began, taken past the limit by D-2, then the user's ruling "go on"\n`), after.stdout)
   for (const { stdout } of [before, other]) assert.doesNotMatch(stdout, /limit of fixes/)
+})
+
+test('the resolutions brief copies the pack and each report it is given into the git dir, two of one name both', () => {
+  // Given a checked branch in a sign-off, a clean pack, and reports in two folders, two of them named alike
+  const dir = project()
+  passCheck(dir)
+  savePlan(dir, { gates: [], diagrams: false })
+  const SOURCES = ['test-weakening', 'adversary', 'acceptance-ledger'].map((agent) => `| ${agent} | log.txt | 0 |\n`).join('')
+  writeFileSync(join(dir, 'pack.md'), `## Sources\n\n| agent | transcript | findings |\n| --- | --- | --- |\n${SOURCES}\n## Resolutions\n\n| id | agent | finding | remedy | resolution | class | step |\n| --- | --- | --- | --- | --- | --- | --- |\n`)
+  writeFileSync(join(dir, 'log.txt'), `${JSON.stringify({ type: 'assistant', message: { role: 'assistant', content: [{ type: 'tool_use', id: 'h', name: 'SubagentHandback', input: { message: '| id | criterion | verdict | evidence |\n| --- | --- | --- | --- |\n\n## Mutations\n\n```json\n[]\n```\n' } }] } })}\n`)
+  const [one, two] = [tempDir('reports-'), tempDir('reports-')]
+  writeFileSync(join(one, 'report.txt'), 'first')
+  writeFileSync(join(two, 'report.txt'), 'second')
+  writeFileSync(join(two, 'report-adversary.txt'), 'third')
+  const transcripts = `code-reviewer: ${join(one, 'report.txt')}; ledger: ${join(two, 'report.txt')}\nadversary: ${join(two, 'report-adversary.txt')} (clean)`
+
+  // When its brief is rendered
+  const { status, stdout } = render(dir, ['resolutions', '--slot', 'what=x', '--slot', 'pack=pack.md', '--slot', 'rows=all', '--slot', `transcripts=${transcripts}`, '--slot', 'runs=none', '--slot', 'scratch=not allowed'])
+
+  // Then the copy holds the pack and all three
+  assert.equal(status, 0, stdout)
+  const read = (...path) => readFileSync(join(copyDir(dir), ...path), 'utf8')
+  assert.equal(read('pack.md'), readFileSync(join(dir, 'pack.md'), 'utf8'))
+  assert.deepEqual(['report.txt', 'report-2.txt', 'report-adversary.txt'].map((name) => read('reports', name)), ['first', 'second', 'third'])
 })

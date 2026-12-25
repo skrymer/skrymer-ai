@@ -126,7 +126,7 @@ function instance({ simplifyAt = '10:01:00', adversaryBrief, skipRow = false, ba
       paths[name],
       empty ? '' : (forwarded ? line({ type: 'attachment', timestamp: at(forwarded), attachment: { type: 'queued_command', prompt: 'Keep the label.', timestamp: at(forwarded), forwardedIntent: true } }) : '') +
         line({ type: 'user', message: { role: 'user', content: sent } }) +
-        (handback ? line({ type: 'assistant', message: { id: `msg_${name}`, role: 'assistant', content: [{ type: 'tool_use', id: `h-${name}`, name: 'SubagentHandback', input: { message: name === 'resolutions' ? '| CR-1 | UPHELD | read |' : 'No findings.' } }] } }) : '')
+        (handback ? line({ type: 'assistant', message: { id: `msg_${name}`, role: 'assistant', content: [{ type: 'tool_use', id: `h-${name}`, name: 'SubagentHandback', input: { message: name === 'resolutions' ? '| CR-1 | UPHELD | read |\n| TW-1 | UPHELD | read |' : 'No findings.' } }] } }) : '')
     )
     writeFileSync(join(subagents, `agent-${name}.meta.json`), JSON.stringify({ agentType: type }))
   }
@@ -595,7 +595,7 @@ test('conform names a pack that is not there as not checked, not as failing its 
   const { stdout } = conform(dir, '--pack', 'pak.md')
 
   // Then the pack is not checked, with why, and nothing deviates
-  assert.match(stdout, /; the pack not checked \(no pack at pak\.md\.?\); /)
+  assert.match(stdout, /; the pack not checked \(no pack at pak\.md, and no copy of one\.\); /)
   assert.equal(deviations(stdout), '--- deviations: none\n')
 })
 

@@ -3,7 +3,7 @@
  * Lints a sign-off's resolutions pack before the resolutions pass reads it, so a pack that lost a
  * finding, miscounted, or cites a red that was never recorded goes back before any judging starts.
  *
- *   node pack-lint.mjs <pack.md> [--issue <file>] [--final] [--no-log]
+ *   node pack-lint.mjs <pack.md> [--issue <file>] [--final] [--no-log] [--replace-copy]
  *
  * The pack holds two tables. **Sources**, `| agent | transcript | findings |`, has one row per
  * agent whose findings the pack carries, with its transcript and either the count of findings it
@@ -75,6 +75,10 @@
  * subject, a digest every later run's row of the same one shares,
  * never its text, so rework is counted across issues from what the sign-off already runs.
  * `--no-log` lints without logging, as the conformance check does, since the sign-off logged them.
+ *
+ * In a running sign-off each lint first copies the pack and the issue's text into the git dir (pack-copy.mjs), a failing
+ * one too, and `--no-log` copies nothing. A pack with fewer rows than its copy leaves the copy alone, unless `--replace-copy`.
+ * A pack that is gone is answered with where its copy is.
  */
 
 import { spawnSync } from 'node:child_process'
@@ -89,6 +93,7 @@ import { ANSWER, APPLIED, OUTCOME, STANDING, appliedAnswers, decisionProblems, d
 import { LOGGED, RESOLUTIONS, ruledAnswers, ruling } from './rulings.mjs'
 import { ledgerReport, mutationsOf, testRows, verdictIds } from './ledger-report.mjs'
 import { cells, Stop, tableUnder } from './markdown-table.mjs'
+import { copyPack, whereCopied } from './pack-copy.mjs'
 import { openRejections, verdictsIn, withoutVerdict } from './resolutions-report.mjs'
 import { CLASSES, STEPS } from './finding-classes.mjs'
 import { eventsFile, logEvent, readEvents } from './events.mjs'
@@ -131,9 +136,13 @@ export const NOT_RESOLVED = ['justified', 'claim']
 const TWO_REMEDIES = /;|\s\+\s|\b(?:and|or)\s+(?:also\s+)?(?:add|fix|rename|remove|write|extract|change|move|delete|update|test|split|drop|call)\b/i
 
 function main(args, projectDir) {
-  const { values, positionals } = parseArgs({ args, allowPositionals: true, options: { issue: { type: 'string' }, final: { type: 'boolean' }, 'no-log': { type: 'boolean' } } })
+  const { values, positionals } = parseArgs({ args, allowPositionals: true, options: { issue: { type: 'string' }, final: { type: 'boolean' }, 'no-log': { type: 'boolean' }, 'replace-copy': { type: 'boolean' } } })
   const [path] = positionals
-  if (!path) throw new Stop('usage: pack-lint.mjs <pack.md> [--issue <file>] [--final] [--no-log]')
+  if (!path) throw new Stop('usage: pack-lint.mjs <pack.md> [--issue <file>] [--final] [--no-log] [--replace-copy]')
+  // Before the issue: a restart that cleared one cleared both, and this says where the two are.
+  if (!existsSync(resolve(projectDir, path))) throw new Stop(`no pack at ${path}${whereCopied(projectDir, path)}`)
+  const uncopied = values['no-log'] ? null : copyPack(projectDir, { pack: path, issue: values.issue, replace: values['replace-copy'] })
+  if (uncopied) process.stderr.write(`${uncopied}\n`)
   if (values.issue && !existsSync(resolve(projectDir, values.issue))) throw new Stop(`no issue at ${values.issue}.`)
   const issueText = values.issue && readFileSync(resolve(projectDir, values.issue), 'utf8').replaceAll('\r\n', '\n')
   // Words are quoted from what someone who can write to the repo wrote.
@@ -141,7 +150,6 @@ function main(args, projectDir) {
   const issue = issueText && flat(ownText)
   const unquoted = stranger ? `${values.issue}, up to its first comment by someone who can't write to the repo (${stranger}),` : values.issue
   const agentsOwn = agentsOwnIn(ownText)
-  if (!existsSync(resolve(projectDir, path))) throw new Stop(`no pack at ${path}.`)
   const markdown = readFileSync(resolve(projectDir, path), 'utf8')
   const sources = tableUnder(markdown, 'Sources', ['agent', 'transcript', 'findings'])
   // A class or step copied from the reference keeps its backticks; the word is what counts.

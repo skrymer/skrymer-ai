@@ -67,6 +67,9 @@ For a change the plan sized as small, run only what
    remedy with its resolution cell empty. A charter's fail is the `break-it-tester`'s, and a
    walk's has the source `verify`, whose transcript is
    `<git dir>/skrymer-ai/verify/<issue>/results.tsv` and whose count is its rows here. Nothing that runs later holds the rows back.
+   **Then lint the pack once, before the first fix** (gate 5 has the command). It fails on the empty cells, which is
+   expected here, and copies the pack to the git dir, since a restart can clear the scratchpad. After one, lint the
+   pack at its old path: it says how to put the copy back.
 
    **Prove the ledger's MET (test) rows** before acting on anything, since reading a test is not
    running it (ADR 0049). The ledger names, for each, the mutation that undoes the delivery, and

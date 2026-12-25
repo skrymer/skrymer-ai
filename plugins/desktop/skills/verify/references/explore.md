@@ -64,6 +64,7 @@ passed. `verify.mjs` is the skill's one entrypoint, as in [SKILL.md](../SKILL.md
    `check`'s own output, which holds results. A stale row is yours to walk again or carry.
 4. **Clean up**: `verify.mjs app close`.
 
-Report each charter's result as `check` printed it, then the tester's findings in its own words.
+Report every charter by its key, a `blocked` one too, with its result as `check` printed it and the values driven
+or what stopped it, then the tester's findings in its own words.
 A charter `fail` is not yours to dismiss: the sign-off rules each one a bug in the diff or
 behaviour no AC defines. Run standalone, put that question to the user.

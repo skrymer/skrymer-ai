@@ -37,7 +37,7 @@ Scripts do the bookkeeping, from the project root, where `<scripts>` is `<base>/
 and `<base>` is this skill's base directory: `sign-off.mjs` (the plan and the check),
 `preflight.mjs` (what the gates need, before anything runs), `test-weakening.mjs` (the existing
 tests the branch weakened), `brief.mjs` (each brief), `transcript.mjs` (what each agent was sent and returned),
-`red-proof.mjs` (the red that pins a fix), `pack-lint.mjs` (the pack's bookkeeping),
+`red-proof.mjs` (the red that pins a fix), `pack-lint.mjs` (the pack's bookkeeping, and its copy that outlives a restart),
 `decisions.mjs` (the decisions issue), `design-findings.mjs` (the design findings logs), `rework.mjs` (rework across issues) and
 `report.mjs` (a lesson filed upstream). Never
 retype their steps as shell: scripts do the sign-off's bookkeeping, and agents and the user do

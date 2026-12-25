@@ -55,6 +55,7 @@ import { logEvent } from './events.mjs'
 import { existingArchitectureAdr, unrecorded } from './architecture-adr.mjs'
 import { rulingsIn, trusted } from './issue-text.mjs'
 import { filesAtLimit } from './repeated-fixes.mjs'
+import { copyPack, copyReports } from './pack-copy.mjs'
 import { lastCheck, launchesOf, roundsOf, runningPlan, saveRound, treeOf } from './sign-off-state.mjs'
 
 const SCRIPT = fileURLToPath(import.meta.url)
@@ -111,7 +112,12 @@ async function main(argv, projectDir) {
   const relaunched = values.commit ? undefined : (testers ?? rounds).find((round) => round.name === name)
   const commit = branch.git('rev-parse', '--verify', `${values.commit ?? relaunched?.commit ?? 'HEAD'}^{commit}`)
   if (JUDGES.has(agent)) mustBuild(agent, projectDir, commit, values.base)
-  if (agent === RESOLUTIONS) mustLint(projectDir, given.pack, values.issue)
+  if (agent === RESOLUTIONS) {
+    const uncopied = copyPack(projectDir, { pack: given.pack, issue: values.issue })
+    if (uncopied) process.stderr.write(`${uncopied}\n`)
+    mustLint(projectDir, given.pack, values.issue)
+    copyReports(projectDir, given.transcripts)
+  }
   const earlier = counted ? mustHaveRound(agent, rounds, branch.git('rev-parse', `${commit}^{tree}`)) : []
   const launched = testers?.findIndex((each) => each.name === name) ?? -1
   const before = launched < 0 ? (testers ?? []) : testers.slice(0, launched)

@@ -109,6 +109,13 @@ export function runningPlan(projectDir) {
   return plan && !plan.over ? plan : null
 }
 
+/** The folder that keeps the running sign-off's copy of its pack and reports, one for each sign-off of the branch, or null when none runs. */
+export function copyDir(projectDir) {
+  if (!runningPlan(projectDir)) return null
+  const nth = loggedEver(projectDir).filter(({ ended }) => ended).length + 1
+  return join(fileOf(projectDir, 'copy').replace(/\.json$/, ''), encodeURIComponent(branchName(projectDir)), String(nth))
+}
+
 /** What the branch's sign-off logged since the last one ended. */
 function logged(projectDir) {
   const lines = loggedEver(projectDir)
