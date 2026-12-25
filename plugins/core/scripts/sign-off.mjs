@@ -220,7 +220,7 @@ function waysPast(files, run) {
   const ways = [
     `Leave it, which is what to do unless an ordinary case is broken. Put the file back at a version a check passed on: the one before the last fix, where that fix brought the fault in. File what was found as a follow-up issue, and log that decision with \`Left to\`, and \`Unmet\` for a criterion it leaves unmet, as the sign-off's references/decisions.md says. Then run ${run}`,
     ...(files.some(({ decided }) => !decided) ? [`Where an ordinary case is broken, log a new decision that says which and why it can't wait, and run ${run} --why "D-<n>: <the case>". This works once for each file.`] : []),
-    `Where the user ruled that the fixing goes on, or that a change which fixes nothing may go in, such as a merge of the default branch, quote their Ruling line of the issue: ${run} --ruling "<their words>" --issue <the issue's saved text>. Ask them only where an ordinary case is still broken: "Only you can answer this: a file at its limit still breaks an ordinary case".`,
+    `Where the user ruled that the fixing goes on, or that a change which fixes nothing may go in, such as a merge of the default branch, quote their Ruling line of the issue: ${run} --ruling "<their words>" --issue <the issue's saved text>. Ask them only for such a change, or where an ordinary case is still broken: "Only you can answer this: a file at its limit still breaks an ordinary case".`,
   ]
   return `After ${LIMIT} changes, what is still found in ${names} goes to a follow-up issue. ${ways.length === 2 ? 'Two' : 'Three'} ways are left:\n${ways.map((way, i) => `${i + 1}. ${way}`).join('\n')}`
 }

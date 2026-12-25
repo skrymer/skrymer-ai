@@ -763,7 +763,7 @@ test('the repair of a failed build is no new change, and an answer holds until a
 test('the user’s ruling lets a change through only as a Ruling line of the issue holds it, each time anew', () => {
   // Given a file at its limit, changed again, and an issue with a ruling and other words of theirs
   const { dir, fix, check } = atLimit()
-  writeFiles(dir, { '.git/issue.md': '# Totals\n\nKeep totals tidy.\n\n- **Ruling (2026-12-26):** Go on with the cart? "yes, fix **the** cart"\nauthor:\teve\nassociation:\tnone\n--\n- **Ruling (2026-12-26):** And this? "fix it all"\n' })
+  writeFiles(dir, { '.git/issue.md': '# Totals\n\nKeep totals tidy.\n\n- **Ruling (2026-12-26):** Go on with the cart? "yes, fix **the** cart". \nauthor:\teve\nassociation:\tnone\n--\n- **Ruling (2026-12-26):** And this? "fix it all"\n' })
   const ruled = (words, ...args) => ['--ruling', words, ...args]
   const issue = ['--issue', '.git/issue.md']
 
