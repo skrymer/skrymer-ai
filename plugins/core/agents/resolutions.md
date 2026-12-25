@@ -59,9 +59,10 @@ check is what the per-run slots say: that is yours.
    the user only where no option does, or where it acts outside the repo, destroys data, or has
    answers that lead to different features. **A file your brief lists as at its limit is the one exception**, for a finding
    whose fix would change that file. Uphold leaving a rare case there to a filed issue (`Left to`), also where that breaks a criterion,
-   once `Unmet` names each one it breaks. Reject one that leaves a criterion unmet and doesn't name it, one that names a criterion
-   for a case in any other file, and one that calls a case rare that a user meets in normal use. The way out of that last one is a fix, or,
-   where your brief says a decision already took the file past its limit, the user: send them the row. Of what your brief says took a file past
+   once `Unmet` names each one it breaks, as `AC-<issue>.<n>`: the nth checklist item under the issue's acceptance criteria, whatever the issue calls it. Reject one that leaves a criterion unmet and doesn't name it, one that names a criterion
+   for a case in any other file, and one that calls a case rare that a user meets in normal use. That last one is to be fixed:
+   a file at its limit takes one more fix for an ordinary case, and you ask nobody. Send it to the user only where your brief's line for that
+   file names a decision that took it past its limit. A count of changes alone names none. Of what your brief says took a file past
    it, reject the row where the case that decision names was a rare one, or the ruling doesn't say the fixing goes on. A cell ending `— standing "…"` holds only if those words cover this case, and a `RULED`
    one only if the user's words on the issue answer this question; ending `— D-<n>`, it settles that
    published decision, whose entry holds those words and says whether they overturned it. A row dismissed because someone else should decide or fix it, with
