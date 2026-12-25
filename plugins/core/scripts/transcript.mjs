@@ -252,8 +252,8 @@ export function discover(projectDir, issue, { common = resolve(projectDir, git(p
         return !branch || onIssue(branch)
       })
       .map(({ path, entries: lines }) => {
-        const { agentType, parentAgentId } = metaOf(path)
-        return { path, type: agentType ?? 'unknown (no meta file)', parent: parentAgentId ? join(dirname(path), `agent-${parentAgentId}.jsonl`) : null, entries: fresh(lines) }
+        const { agentType, parentAgentId, description } = metaOf(path)
+        return { path, description, type: agentType ?? 'unknown (no meta file)', parent: parentAgentId ? join(dirname(path), `agent-${parentAgentId}.jsonl`) : null, entries: fresh(lines) }
       })
     return { ...session, kept, agents }
   })
@@ -442,7 +442,7 @@ const elapsed = (ms) => (ms < 1000 ? `${ms}ms` : duration(ms))
 
 /**
  * Each API response in [entries] once, by its message id (its last line's usage, since a
- * response's lines repeat it), with its time and the labels [labelAt] gives its line; their
+ * response's lines repeat it), with its model, its time and the labels [labelAt] gives its line; their
  * tokens and turns; and each tool result's size and images with the call it answered. What [seen] already
  * holds is skipped and what is counted is added to it, so several transcripts that copy one
  * another count each response and result once. `usage` and the instance summary both measure
@@ -451,7 +451,7 @@ const elapsed = (ms) => (ms < 1000 ? `${ms}ms` : duration(ms))
 export function measure(entries, { seen = new Set(), labelAt = () => ({}) } = {}) {
   const last = new Map()
   entries.forEach((entry, i) => {
-    if (entry.type === 'assistant') last.set(entry.message?.id ?? `${entry.path ?? ''} line ${i}`, { usage: entry.message?.usage ?? {}, at: Date.parse(entry.timestamp), ...labelAt(i) })
+    if (entry.type === 'assistant') last.set(entry.message?.id ?? `${entry.path ?? ''} line ${i}`, { model: entry.message?.model, usage: entry.message?.usage ?? {}, at: Date.parse(entry.timestamp), ...labelAt(i) })
   })
   const responses = [...last].filter(([id]) => !seen.has(id)).map(([id, response]) => (seen.add(id), response))
   const tokens = Object.fromEntries(TOKEN_FIELDS.map((field) => [field, responses.reduce((n, { usage }) => n + (usage[field] ?? 0), 0)]))
@@ -484,8 +484,9 @@ function phasesOf(sessions, isSkill) {
  * sums it, when each entry into the sign-off began, and its sessions' ids, or null when it has no
  * session ledger. `runs` are the sign-off's runs, as the phase state holds them; `ran`, the spans anything ran in
  * any session; `questions`, what each session asked and was answered; `last`, the last line's time; and
- * `agents`, each agent's gate, launch, running time and whether another agent launched it, which gives it that
- * agent's gate. `unavailable` counts the sessions whose
+ * `agents`, each agent's transcript, gate, launch, running time, responses and whether another agent launched it, which gives it that
+ * agent's gate and `brief`, the brief the first of them was sent; `responses`, the main sessions' own. A response counts
+ * once, for the first that holds it. `unavailable` counts the sessions whose
  * transcripts are all gone, whose time the split leaves out, and `partial` those with only some
  * gone, whose time it counts in part. [common] and [isSkill] are shared by a caller splitting many issues.
  */
@@ -498,7 +499,9 @@ export function phaseSplit(projectDir, issue, { common, isSkill = skillCheck(pro
   for (const { active } of walked.values()) for (const span of active.spans) ms[span.phase] += span.ms
   const read = [...walked.keys()]
   const agents = new Map(read.flatMap((session) => session.agents.map((agent) => [agent.path, agent])))
-  const gateOf = (agent) => (agents.has(agent.parent) ? gateOf(agents.get(agent.parent)) : bare(agent.type))
+  const rootOf = (agent) => (agents.has(agent.parent) ? rootOf(agents.get(agent.parent)) : agent)
+  const seen = new Set()
+  const responsesOf = (entries) => measure(entries, { seen }).responses
   return {
     file,
     split: {
@@ -512,7 +515,16 @@ export function phaseSplit(projectDir, issue, { common, isSkill = skillCheck(pro
       ran: merged([...walked.values()].flatMap(({ active }) => active.ran)),
       questions: read.map(({ kept }) => questionsOf(kept, isSkill)),
       last: read.flatMap(({ kept, agents }) => [kept.filter(({ uuid }) => uuid), ...agents.map(({ entries }) => entries)]).reduce((last, entries) => Math.max(last, lastTime(entries)), 0),
-      agents: [...agents.values()].map((agent) => ({ gate: gateOf(agent), at: firstTime(agent.entries), ms: lengthOf(ranIn(agent.entries)), nested: agents.has(agent.parent) })),
+      responses: read.flatMap(({ kept }) => responsesOf(kept)),
+      agents: [...agents.values()].map((agent) => ({
+        gate: gateOf(rootOf(agent)),
+        path: agent.path,
+        brief: briefOf(rootOf(agent).entries),
+        at: firstTime(agent.entries),
+        ms: lengthOf(ranIn(agent.entries)),
+        nested: agents.has(agent.parent),
+        responses: responsesOf(agent.entries),
+      })),
       sessions: sessions.map(({ id }) => id),
       unavailable: sessions.filter(({ kept }) => !kept).length,
       partial: sessions.filter(({ kept, missing }) => kept && missing.length).length,
@@ -541,6 +553,12 @@ function activeOf({ kept, agents }, labels) {
   }
   return { ran, ms: lengthOf(ran), spans: stretches.map(({ from, to, label }) => ({ ms: lengthOf(overlap(ran, [[from, to]])), ...label })) }
 }
+
+/** The two skills whose agents have a type of Claude Code's own, by how each describes the agents it launches. */
+const LAUNCHERS = [[/^simplify\b/i, 'simplify'], [/^\/code-review\b/, '/code-review']]
+
+/** The gate an agent of [type] works for: its own type, or the skill that launched it, by its [description], for one of Claude Code's own types. */
+const gateOf = ({ type, description }) => (type.includes(':') ? undefined : LAUNCHERS.find(([launched]) => launched.test(description ?? ''))?.[1]) ?? bare(type)
 
 /** Every subagent transcript beside the session transcript at [path]. */
 function subagentsOf(path) {

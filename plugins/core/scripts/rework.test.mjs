@@ -20,8 +20,8 @@ const line = (branch, day, time, entry) => {
 
 /**
  * Issue [issue]'s session on [branch], its transcript of [entries] (each `[time, kind, value]`: a
- * prompt `said`, what the conductor `wrote`, a `check`, `done`, `call` or `ask` tool call and its `returned` or
- * `failed` result, and a prompt `forwarded` to an agent) and of its [agents] (each `{ id, type, parent, entries }`), recorded in the project's
+ * prompt `said`, what the conductor `wrote`, a response that `spent` output tokens (`[id, tokens, model]`), a `check`, `done`, `call` or `ask` tool call and its `returned` or
+ * `failed` result, and a prompt `forwarded` to an agent) and of its [agents] (each `{ id, type, parent, description, entries }`), recorded in the project's
  * session ledger, and its workflow [events], each `[time, type, fields]`.
  */
 function issue(dir, { issue: n, branch, day, entries, agents = [], events }) {
@@ -32,6 +32,7 @@ function issue(dir, { issue: n, branch, day, entries, agents = [], events }) {
   const kinds = {
     said: (text) => ({ type: 'user', message: { role: 'user', content: text } }),
     wrote: (text) => ({ type: 'assistant', message: { role: 'assistant', content: [{ type: 'text', text }], usage: {} } }),
+    spent: ([id, tokens, model = 'claude-opus-5-6']) => ({ type: 'assistant', message: { id, model, role: 'assistant', content: [{ type: 'text', text: 'Done.' }], usage: { output_tokens: tokens } } }),
     check: (id) => use(id, 'Bash', { command: 'node /p/sign-off.mjs check' }),
     done: (id) => use(id, 'Bash', { command: 'node /p/sign-off.mjs done' }),
     call: (id) => use(id, 'Bash', { command: 'pnpm test' }),
@@ -39,15 +40,16 @@ function issue(dir, { issue: n, branch, day, entries, agents = [], events }) {
     returned: (id) => result(id, false),
     failed: (id) => result(id, true),
     cut: (id) => result(id, true, "[Tool call interrupted: the session ended before this call's result was recorded, so its outcome is unknown.]"),
+    handback: (message) => use('back', 'SubagentHandback', { message }),
     forwarded: (prompt) => ({ type: 'attachment', attachment: { type: 'queued_command', prompt, forwardedIntent: true } }),
   }
   const transcript = (lines) => lines.map(([time, kind, value]) => line(branch, day, time, kinds[kind](value))).join('')
   writeFileSync(path, transcript(entries))
   const beside = join(path.replace(/\.jsonl$/, ''), 'subagents')
   if (agents.length) mkdirSync(beside, { recursive: true })
-  for (const { id, type, parent, entries: lines } of agents) {
+  for (const { id, type, parent, description, entries: lines } of agents) {
     writeFileSync(join(beside, `agent-${id}.jsonl`), transcript(lines))
-    writeFileSync(join(beside, `agent-${id}.meta.json`), JSON.stringify({ agentType: type, ...(parent && { parentAgentId: parent }) }))
+    writeFileSync(join(beside, `agent-${id}.meta.json`), JSON.stringify({ agentType: type, description, ...(parent && { parentAgentId: parent }) }))
   }
   const common = join(dir, '.git', 'skrymer-ai')
   mkdirSync(join(common, 'sessions'), { recursive: true })
@@ -394,6 +396,100 @@ test('each gate has its runs, agent time, rounds, findings and fixes, by sign-of
   // Then the reviewer's rest between hand-backs isn't its time, the nested agent adds time and no run, the one launched after the close is left out, and the totals take in issue 12's reviewer
   assert.deepEqual(gates(stdout, '55.1'), ['| 55.1 | code-reviewer | 2 | 10m 0s | 2 | 2 | 2 | 1 | 6.0 |', '| 55.1 | adversary | 1 | 1m 0s | 1 | 0 | 0 | 0 | 0.0 |'])
   assert.deepEqual(gates(stdout, 'all'), ['| all | code-reviewer | 2 | 10m 0s | 3 | 4 | 4 | 2 | 6.0 (1 of 2 sign-offs) |', '| all | adversary | 1 | 1m 0s | 1 | 0 | 0 | 0 | 0.0 |'])
+})
+
+/** The brief event of a brief whose text is [text], rendered at [time] for [agent] under [name]. */
+const rendered = (time, agent, name, text) => [time, 'brief', { agent, name, sha256: createHash('sha256').update(text).digest('hex') }]
+const costs = (stdout, signOff) => section(stdout, 'costs by sign-off').split('\n').filter((row) => row.startsWith(`| ${signOff} |`)).map((row) => row.split(' | ').slice(1, 5).join(' | '))
+
+test('each gate has its cost and the cost of a fix, the main session what it spent in the sign-off, each response once and a nested agent in its gate', () => {
+  // Given a sign-off whose session spent before and in it and whose reviewer launched an agent, one response held by two lines and one copied into the agent's transcript
+  const dir = gitProject({ 'README.md': 'cart\n' })
+  const agents = [
+    { id: 'r1', type: 'core:code-reviewer', entries: [['10:10:00', 'said', 'Judge one.'], ['10:11:00', 'spent', ['m1', 100_000]], ['10:11:01', 'spent', ['m1', 100_000]]] },
+    { id: 'n1', type: 'general-purpose', parent: 'r1', entries: [['10:11:00', 'said', 'Look.'], ['10:11:00', 'spent', ['m1', 100_000]], ['10:12:00', 'spent', ['m2', 50_000]]] },
+  ]
+  const events = [rendered('10:09:00', 'code-reviewer', 'code-reviewer', 'Judge one.'), ['12:10:00', 'findings', { rows: [row('CR-1', 'code-reviewer', 'logic', 'test', 'fixed'), row('CR-2', 'code-reviewer', 'logic', 'test', 'fixed'), row('V-1', 'verify', 'logic', 'test', 'fixed')] }]]
+  issue(dir, signedOff({ entries: [['09:30:00', 'spent', ['b1', 1_000_000]], ['10:20:00', 'spent', ['s1', 200_000]]], agents, events }))
+
+  // When the report runs
+  const { stdout } = runScript(SCRIPT, dir)
+
+  // Then the session's 200,000 tokens and the reviewer's 150,000 are priced, and the walk, which is no agent, has no row
+  assert.deepEqual(costs(stdout, '55.1'), ['main session | - | $4.00 | -', 'code-reviewer | 2 | $3.00 | $1.50'])
+  assert.deepEqual(costs(stdout, 'all'), ['main session | - | $4.00 | -', 'code-reviewer | 2 | $3.00 | $1.50'])
+})
+
+test('the agents simplify and /code-review launched count to them, and the resolutions pass shows what it rejected in place of fixes', () => {
+  // Given a sign-off with an agent of each skill, one no skill describes, a judge whose description names simplify, and a resolutions pass that rejected two of three rows
+  const dir = gitProject({ 'README.md': 'cart\n' })
+  const ran = (id, type, description) => ({ id, type, description, entries: [['10:10:00', 'said', 'Judge.'], ['10:11:00', 'spent', [`m-${id}`, 50_000]]] })
+  const agents = [ran('s1', 'Explore', 'Simplify: reuse'), ran('c1', 'general-purpose', '/code-review high 7954a21'), ran('g1', 'general-purpose', 'Audit the tests'), ran('a1', 'core:adversary', 'Simplify nothing')]
+  const pass = ran('p1', 'core:resolutions', 'Judge the pack')
+  pass.entries.push(['10:12:00', 'handback', '| id | verdict | why |\n| --- | --- | --- |\n| CR-1 | REJECTED | no red |\n| CR-2 | UPHELD | ruled |\n| AD-1 | REJECTED | open |'])
+  issue(dir, signedOff({ entries: [], agents: [...agents, pass], events: [['12:10:00', 'findings', { rows: [] }]] }))
+
+  // When the report runs
+  const { stdout } = runScript(SCRIPT, dir)
+
+  // Then only the type of Claude Code's own that a skill describes goes to that skill
+  assert.deepEqual(costs(stdout, '55.1').sort(), [
+    '/code-review | - | $1.00 | -',
+    'adversary | 0 | $1.00 | -',
+    'general-purpose | 0 | $1.00 | -',
+    'main session | - | $0.00 | -',
+    'resolutions | 2 rejected | $1.00 | -',
+    'simplify | - | $1.00 | -',
+  ])
+})
+
+test('a cost that leaves something out is the least it can be, and no fix has a cost by it', () => {
+  // Given a reviewer that ran partly on a model with no price in one sign-off, and one whose transcripts are gone in another
+  const dir = gitProject({ 'README.md': 'cart\n' })
+  const agents = [{ id: 'r1', type: 'core:code-reviewer', entries: [['10:10:00', 'said', 'Judge.'], ['10:11:00', 'spent', ['m1', 100_000]], ['10:12:00', 'spent', ['m2', 100_000, 'claude-next-9']]] }]
+  const events = [rendered('10:09:00', 'code-reviewer', 'code-reviewer', 'Judge.'), ['12:10:00', 'findings', { rows: [row('CR-1', 'code-reviewer', 'logic', 'test', 'fixed')] }]]
+  issue(dir, signedOff({ entries: [], agents, events }))
+  issue(dir, ONCE)
+  rmSync(readFileSync(join(dir, '.git/skrymer-ai/sessions/12.tsv'), 'utf8').trim().split('\t').at(-1))
+
+  // When the report runs
+  const { stdout } = runScript(SCRIPT, dir)
+
+  // Then the model is named, and the sign-off with no transcript is unavailable, not free
+  assert.match(section(stdout, 'costs by sign-off'), /^no price for claude-next-9: its tokens count and its cost doesn't$/m)
+  assert.ok(costs(stdout, '55.1').includes('code-reviewer | 1 | at least $2.00 | unavailable'), stdout)
+  assert.deepEqual(costs(stdout, '12.1'), ['main session | - | unavailable | -', 'code-reviewer | 1 | unavailable | unavailable'])
+  assert.ok(costs(stdout, 'all').includes('code-reviewer | 2 | at least $2.00 | unavailable'), stdout)
+})
+
+test('a gate with several rounds lists each by the brief its runs were sent, one relaunched on the same brief included', () => {
+  // Given a tester's two rounds, the second launched twice, a run sent a brief the log doesn't hold, and a reviewer's only round
+  const dir = gitProject({ 'README.md': 'cart\n' })
+  const ran = (id, type, from, to, brief) => ({ id, type, entries: [[from, 'said', brief], [to, 'spent', [`m-${id}`, 50_000]]] })
+  const agents = [
+    ran('t1', 'core:break-it-tester', '10:10:00', '10:14:00', 'Break it.'),
+    ran('t2', 'core:break-it-tester', '10:20:00', '10:21:00', 'Break it again.\n'),
+    ran('t3', 'core:break-it-tester', '10:30:00', '10:32:00', 'Break it again.'),
+    ran('t4', 'core:break-it-tester', '10:40:00', '10:41:00', 'Have a look.'),
+    ran('r1', 'core:code-reviewer', '10:10:00', '10:11:00', 'Judge.'),
+  ]
+  const events = [
+    rendered('10:09:00', 'break-it-tester', 'break-it-tester', 'Break it.'),
+    rendered('10:09:30', 'code-reviewer', 'code-reviewer', 'Judge.'),
+    rendered('10:19:00', 'break-it-tester', 'break-it-tester-2', 'Break it again.'),
+    ['12:10:00', 'findings', { rows: [row('EX-1.1', 'break-it-tester', 'logic', 'test', 'fixed'), row('EX-1.2', 'break-it-tester', 'logic', 'test', 'fixed'), row('EX-2', 'break-it-tester-2', 'logic', 'test', 'other')] }],
+  ]
+  issue(dir, signedOff({ entries: [], agents, events }))
+
+  // When the report runs
+  const { stdout } = runScript(SCRIPT, dir)
+
+  // Then the reviewer isn't listed, and a finding with two remedies is one with two fixes
+  assert.deepEqual(section(stdout, 'rounds of a gate that had several').split('\n').slice(3, -1), [
+    '| 55.1 | break-it-tester | break-it-tester | 1 | 4m 0s | $1.00 | 1 | 2 |',
+    '| 55.1 | break-it-tester | break-it-tester-2 | 2 | 3m 0s | $2.00 | 1 | 0 |',
+    '| 55.1 | break-it-tester | unmatched | 1 | 1m 0s | $1.00 | - | - |',
+  ])
 })
 
 test('an agent sent a prompt typed in an earlier sign-off counts in the one it ran in', () => {
