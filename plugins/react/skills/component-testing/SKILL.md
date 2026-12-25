@@ -108,8 +108,8 @@ rule with a handful of cases doesn't: its examples cover it.
   rows, one row alone, a row out of order. A case found later is added to what it makes, and as an example of its own.
 - **The seed and the number of runs are fixed**, and the number is small enough for the mutation sweep, which runs the suite once a mutant:
   200 of a pure function. It uses [fast-check](https://fast-check.dev), a dev dependency, since `Math.random()` takes no
-  seed. Await `fc.assert`: it returns a promise, and without the `await` a broken rule leaves the test green. A failure prints the
-  smallest input that breaks the rule.
+  seed. Await `fc.assert`: it returns a promise, and without the `await` a broken rule leaves the test green. A failure prints a
+  small input that breaks the rule.
 
 ```ts
 import * as fc from 'fast-check'

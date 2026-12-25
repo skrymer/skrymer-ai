@@ -772,7 +772,7 @@ test('a tester told to drive a charter again gets the steps the latest earlier t
   writeFiles(second.folder, { 'EX-12.2/run.sh': 'two' })
 
   // When a third is told to drive two of them and one nobody left steps for, its own steps then written, and it is relaunched
-  const claims = 'Drive again: EX-12.1: explore the import\nDrive again: EX-12.2: explore the cart\nDrive again: EX-12.4: explore the total\nIt is claimed that EX-12.3 holds.'
+  const claims = 'Drive again: EX-12.1: explore the import\n2. Drive again: EX-12.2, EX-12.4: explore the cart and the total\nIt is claimed that EX-12.3 holds.'
   const third = tester(dir, '3', claims)
   const files = () => readdirSync(third.folder, { recursive: true, withFileTypes: true }).filter((each) => each.isFile()).map((each) => relative(third.folder, join(each.parentPath, each.name))).sort()
   const handed = files()
@@ -1005,13 +1005,16 @@ test('the resolutions brief copies the pack and each report it is given into the
   writeFileSync(join(one, 'report.txt'), 'first')
   writeFileSync(join(two, 'report.txt'), 'second')
   writeFileSync(join(two, 'report-adversary.txt'), 'third')
-  const transcripts = `code-reviewer: ${join(one, 'report.txt')}; ledger: ${join(two, 'report.txt')}\nadversary: ${join(two, 'report-adversary.txt')} (clean)`
+  const transcripts = `code-reviewer: ${join(one, 'report.txt')}; ${join(two, 'report.txt')}: ledger\nadversary=${join(two, 'report-adversary.txt')} (clean)`
 
-  // When its brief is rendered
-  const { status, stdout } = render(dir, ['resolutions', '--slot', 'what=x', '--slot', 'pack=pack.md', '--slot', 'rows=all', '--slot', `transcripts=${transcripts}`, '--slot', 'runs=none', '--slot', 'scratch=not allowed'])
+  // When its brief is rendered, and the next with one of the two alone
+  const brief = (given) => render(dir, ['resolutions', '--slot', 'what=x', '--slot', 'pack=pack.md', '--slot', 'rows=all', '--slot', `transcripts=${given}`, '--slot', 'runs=none', '--slot', 'scratch=not allowed'])
+  const { status, stdout, stderr } = brief(transcripts)
+  brief(join(two, 'report.txt'))
 
   // Then the copy holds the pack and all three
   assert.equal(status, 0, stdout)
+  assert.match(stderr, /^copied 3 of the reports it names into the git dir$/m)
   const read = (...path) => readFileSync(join(copyDir(dir), ...path), 'utf8')
   assert.equal(read('pack.md'), readFileSync(join(dir, 'pack.md'), 'utf8'))
   assert.deepEqual(['report.txt', 'report-2.txt', 'report-adversary.txt'].map((name) => read('reports', name)), ['first', 'second', 'third'])

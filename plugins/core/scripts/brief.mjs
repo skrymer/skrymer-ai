@@ -41,7 +41,7 @@
 
 import { spawnSync } from 'node:child_process'
 import { createHash } from 'node:crypto'
-import { cpSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { cpSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { dirname, join, relative, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -116,7 +116,8 @@ async function main(argv, projectDir) {
     const uncopied = copyPack(projectDir, { pack: given.pack, issue: values.issue })
     if (uncopied) process.stderr.write(`${uncopied}\n`)
     mustLint(projectDir, given.pack, values.issue)
-    copyReports(projectDir, given.transcripts)
+    const copied = copyReports(projectDir, given.transcripts)
+    if (copied !== null) process.stderr.write(`copied ${copied} of the reports it names into the git dir\n`)
   }
   const earlier = counted ? mustHaveRound(agent, rounds, branch.git('rev-parse', `${commit}^{tree}`)) : []
   const launched = testers?.findIndex((each) => each.name === name) ?? -1
@@ -165,14 +166,17 @@ function emptyDir(dir) {
   return dir
 }
 
+/** Whether [folder] is one, with something in it. */
+const holdsFiles = (folder) => existsSync(folder) && statSync(folder).isDirectory() && readdirSync(folder).length > 0
+
 /**
  * Copies into [dir] the steps earlier testers left for each charter [claims] says to drive again, a folder named by its
  * key: the latest's that left any, of [earlier], this sign-off's testers in order. Gives what the brief says [dir] holds.
  */
 function handOn(claims, earlier, dir) {
-  const again = [...new Set([...claims.matchAll(/^\W*Drive again: (EX-\d+\.\d+)\b/gm)].map(([, key]) => key))]
+  const again = [...new Set([...claims.matchAll(/Drive again: (EX-\d+\.\d+(?:(?:, | and )EX-\d+\.\d+)*)/g)].flatMap(([, keys]) => keys.split(/, | and /)))]
   const left = again.filter((key) => {
-    const from = earlier.map(({ inputs }) => inputs && join(inputs, key)).findLast((folder) => folder && existsSync(folder))
+    const from = earlier.map(({ inputs }) => inputs && join(inputs, key)).findLast((folder) => folder && holdsFiles(folder))
     if (from) cpSync(from, join(dir, key), { recursive: true })
     return from
   })

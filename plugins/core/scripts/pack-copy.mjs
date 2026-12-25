@@ -35,19 +35,23 @@ export function copyPack(projectDir, { pack, issue, replace = false }) {
   return null
 }
 
-/** Copies each file that [transcripts], the resolutions brief's slot, names. Two of one name in it are told apart by a number. */
+/**
+ * Copies each file that [transcripts], the resolutions brief's slot, names, and gives how many, or null outside a sign-off.
+ * One whose name is taken by another report, in this brief or an earlier one, gets a number.
+ */
 export function copyReports(projectDir, transcripts) {
   const dir = copyDir(projectDir)
-  if (!dir) return
-  const files = new Set(transcripts.split(/[\s,;`'"()]+/).map((word) => word.replace(/\.$/, '')).filter((word) => /[/.]/.test(word)).map((word) => resolve(projectDir, word)).filter(isFile))
-  const taken = new Set()
+  if (!dir) return null
+  const files = new Set(transcripts.split(/[\s,;=`'"()]+/).map((word) => word.replace(/[.:]$/, '')).filter((word) => /[/.]/.test(word)).map((word) => resolve(projectDir, word)).filter(isFile))
+  const reports = join(dir, 'reports')
   for (const file of files) {
     const extension = extname(file)
+    const other = (name) => existsSync(join(reports, name)) && !readFileSync(join(reports, name)).equals(readFileSync(file))
     let name = basename(file)
-    for (let n = 2; taken.has(name); n++) name = `${basename(file, extension)}-${n}${extension}`
-    taken.add(name)
-    copyInto(join(dir, 'reports'), file, name)
+    for (let n = 2; other(name); n++) name = `${basename(file, extension)}-${n}${extension}`
+    copyInto(reports, file, name)
   }
+  return files.size
 }
 
 /** What to say of a [pack] that is gone: where its copy is and the command that puts it back, or that there is none. */

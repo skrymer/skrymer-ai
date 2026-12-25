@@ -119,7 +119,7 @@ fun `the shares of any total add up to it, each within a cent of its exact part`
     repeat(200) {
         // Given a total and one to six weights, some of them zero or equal
         val total = random.nextInt(0, 100_000)
-        val weights = List(random.nextInt(1, 7)) { random.nextInt(0, 5) }.let { if (it.sum() == 0) it + 1 else it }
+        val weights = List(random.nextInt(1, 7)) { random.nextInt(0, 5) }.let { if (it.sum() == 0) listOf(1) else it }
 
         // When it is split by them
         val shares = split(total, weights)
