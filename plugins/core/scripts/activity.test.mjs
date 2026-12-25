@@ -45,6 +45,29 @@ test('an agent that handed back rests until it is sent more, and the summary a c
   assert.deepEqual(clock(spans), ['09:00:00-09:02:01', '09:42:00-09:44:00'])
 })
 
+test('a call its session’s end cut off counts until the last message before that, not until the session is resumed', () => {
+  // Given a call cut off with nothing written after it, two cut off ten minutes after the first began, and one that failed quoting those words
+  const CUT = "[Tool call interrupted: the session ended before this call's result was recorded, so its outcome is unknown.]"
+  const answered = (time, id, content) => entry(time, 'user', [{ type: 'tool_result', tool_use_id: id, is_error: true, content }])
+  const alone = [called('01:00:00', 'a', 'Bash'), answered('11:00:00', 'a', CUT)]
+  const beside = [
+    called('01:00:00', 'b', 'Bash'),
+    called('01:00:10', 'c', 'Bash'),
+    called('01:09:00', 'd', 'Read'),
+    returned('01:10:00', 'd'),
+    { type: 'queue-operation', timestamp: '2026-12-15T11:00:00Z' },
+    answered('11:00:00', 'b', CUT),
+    answered('11:00:00', 'c', [{ type: 'text', text: CUT }]),
+  ]
+  const quoting = [called('01:00:00', 'e', 'Bash'), answered('03:00:00', 'e', `Exit code 1\n${CUT}`)]
+
+  // When their running time is read
+  const spans = [alone, beside, quoting].map((entries) => clock(ranIn(entries)))
+
+  // Then only the failed one counts whole
+  assert.deepEqual(spans, [['01:00:00-01:00:00'], ['01:00:00-01:10:00'], ['01:00:00-03:00:00']])
+})
+
 test('a background command counts from its launch to its end, unless it was stopped, as a server is', () => {
   // Given a check that finished, one that failed, a server that was killed and one that died by a signal
   const launch = (time, id) => [said(time, 'Go.'), called(time, id, 'Bash', { run_in_background: true }), returned(time, id)]
