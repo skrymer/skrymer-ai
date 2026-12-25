@@ -27,9 +27,10 @@ through `verify.mjs browser`, which runs `playwright-cli` (ADR 0012). There is n
 - **The same steps for three or more inputs** go into one script. Drive the first input by single
   commands, to learn the steps. Then `--raw run-code --filename=<file>` runs them for the rest and prints
   what the script returns. It finds each element by role or label, clicks and types as a person
-  would, and never calls the API or runs code in the page instead (`page.evaluate`, `page.request`).
-  After each input it waits for what is new, since an earlier input's row reads as a pass, and at the
-  first one missing it stops and names the input: one it never reached has no result.
+  would, and never calls the API or runs code in the page instead (`fetch`, `page.request`, `page.evaluate`).
+  After each input it waits for a new result that names that input, since another one's row, or its
+  own from an earlier run, reads as a pass. At the first one missing it stops and names the input: one
+  it never reached has no result.
   It can't read a list from disk, so the inputs stand in it. Write it outside the repo.
 
   ```js
@@ -38,10 +39,11 @@ through `verify.mjs browser`, which runs `playwright-cli` (ADR 0012). There is n
     const shown = []
     for (const file of ['two.csv', 'three.csv', 'four.csv']) {
       try {
-        const before = await rows.count()
+        const mine = rows.filter({ hasText: file })
+        const before = await mine.count()
         await page.getByLabel('Import a file').setInputFiles(`<the files' folder>/${file}`)
-        await rows.nth(before).waitFor({ timeout: 10_000 })
-        shown.push(`${file}: ${await rows.nth(before).innerText()}`)
+        await mine.nth(before).waitFor({ timeout: 10_000 })
+        shown.push(`${file}: ${await mine.nth(before).innerText()}`)
       } catch (error) {
         return [...shown, `STOPPED at ${file}: ${error.message}`]
       }
