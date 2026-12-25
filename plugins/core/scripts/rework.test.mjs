@@ -477,6 +477,22 @@ test('a sign-off that lost one of its two sessions gives each cost as the least 
   for (const signOff of ['55.1', 'all']) assert.deepEqual(costs(stdout, signOff), ['code-reviewer | 1 | at least $2.00 | unavailable', 'main session | - | at least $1.00 | -'])
 })
 
+test('a gate\'s total over a sign-off whose cost is whole and one whose cost is unknown is the least it can be', () => {
+  // Given a reviewer whose sign-off has every transcript, and issue 12's, whose only transcript is gone
+  const dir = gitProject({ 'README.md': 'cart\n' })
+  const agents = [{ id: 'r1', type: 'core:code-reviewer', entries: [['10:10:00', 'said', 'Judge.'], ['10:11:00', 'spent', ['m1', 100_000]]] }]
+  issue(dir, signedOff({ entries: [], agents, events: [rendered('10:09:00', 'code-reviewer', 'code-reviewer', 'Judge.'), ['12:10:00', 'findings', { rows: [row('CR-1', 'code-reviewer', 'logic', 'test', 'fixed')] }]] }))
+  issue(dir, ONCE)
+  rmSync(readFileSync(join(dir, '.git/skrymer-ai/sessions/12.tsv'), 'utf8').trim().split('\t').at(-1))
+
+  // When the report runs
+  const { stdout } = runScript(SCRIPT, dir)
+
+  // Then the one sign-off is whole, and the total isn't
+  assert.ok(costs(stdout, '55.1').includes('code-reviewer | 1 | $2.00 | $2.00'), stdout)
+  assert.ok(costs(stdout, 'all').includes('code-reviewer | 2 | at least $2.00 | $2.00 (1 of 2 sign-offs)'), stdout)
+})
+
 test('fixes an earlier entry\'s round found are not divided by a later entry\'s cost, though the pack still holds them', () => {
   // Given a sign-off entered twice whose tester ran in each, the pack linted in the second alone, and the weakening check rowed twice
   const dir = gitProject({ 'README.md': 'cart\n' })
