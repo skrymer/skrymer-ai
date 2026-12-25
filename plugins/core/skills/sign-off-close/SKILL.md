@@ -67,7 +67,7 @@ and runs `node <scripts>/sign-off.mjs done`, its last command, on the branch it 
    - the rework report, `node <scripts>/rework.mjs`: across every issue the repo's hooks recorded, the sign-off's
      entries and re-entries, the time in rework against the time before the first sign-off, each sign-off's idle time and
      waiting for the user, its size and changed lines, each issue's active time for the lines it changed, the
-     decisions the user overturned and the bugs that escaped it, each gate's runs, agent time, rounds, findings, fixes and fixes an hour, the
+     decisions the user overturned and the bugs that escaped it, each gate's runs, agent time, rounds, findings, fixes, fixes an hour and cost, the
      findings the pack lint logged by gate, class and step, and each class recurring across issues.
 
    Spawn the **retro miner** (`core:retro-miner`) with every transcript report, the pack, the

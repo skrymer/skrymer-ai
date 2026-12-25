@@ -37,6 +37,14 @@
  *     remedies can have two;
  *   - its fixes for each hour of its agent time, in the totals from the sign-offs that have both figures.
  *
+ * Then what each gate cost at list price (model-prices.mjs), with the main session's own responses in the sign-off as a
+ * row of its own: its fixes, or for the resolutions pass, which finds nothing itself, the rows it rejected, the cost of each and its tokens by kind. A cost is "at least" where a transcript is gone, a
+ * sign-off's is unknown or a model has no price, and then no fix has a cost.
+ *
+ * Then each gate that had more than one round in a sign-off, by round: the runs sent that round's brief, by its hash, and
+ * the findings and fixes rowed under its name, or its rejections. Runs sent the same brief are one round, and a run sent a
+ * brief the log doesn't hold is unmatched.
+ *
  * Then a table of findings by gate, class and step, and each class recorded in more than one issue.
  *
  * A finding split into several remedies counts once, and so does a survivor or a weakened test a
@@ -55,9 +63,12 @@ import { existsSync, readdirSync } from 'node:fs'
 import { join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { lengthOf, merged, overlap, waitsOf } from './activity.mjs'
+import { briefHash } from './brief.mjs'
 import { escapedBugs } from './escaped-bugs.mjs'
 import { eventsFile, EVENTS_DIR, readEvents } from './events.mjs'
+import { costOf, KINDS, READ, SOURCE } from './model-prices.mjs'
 import { LEDGER_DIR } from './session-ledger.mjs'
+import { verdictsIn } from './resolutions-report.mjs'
 import { decisionsLine, decisionsOf, sizeIn, sizeLine, speedLine, speedOf, speedOfAll, startingPlans } from './sign-off-figures.mjs'
 import { BRANCH_RULE, duration, git, phaseSplit, plural, roundOf, skillCheck } from './transcript.mjs'
 
@@ -121,6 +132,7 @@ async function main(projectDir) {
   const totals = groups(signOffs.flatMap(({ gates }) => gates), ({ gate }) => [gate]).map(([[gate], own]) => ({ gate, ...Object.fromEntries(COUNTS.map((key) => [key, own.map((each) => each[key]).reduce(added)])), rate: rateOf(own.map(({ rate }) => rate)) }))
   for (const gate of totals.sort(costliest)) out.push(gateRow('all', gate))
   if (signOffs.some(({ findings }) => findings?.some(({ gate, subject }) => gate === TRIAGER && !subject))) out.push(`a ${TRIAGER} row logged by a release that named no subject counts again each time a sweep rowed its survivor again`)
+  out.push(...costSection(signOffs), ...roundSection(signOffs))
   out.push('--- findings by gate, class and step', '| gate | class | step | findings | sent back | issues |', '| --- | --- | --- | --- | --- | --- |')
   const cells = groups(all, ({ gate, class: kind, step }) => [gate, kind, step]).sort(([a, x], [b, y]) => y.length - x.length || a.join('\0').localeCompare(b.join('\0')))
   for (const [[gate, kind, step], rows] of cells) out.push(`| ${gate} | ${kind} | ${step} | ${rows.length} | ${rows.filter(sentBack).length} | ${issuesOf(rows)} |`)
@@ -165,7 +177,10 @@ function signOffsOf(events, split) {
     const within = (event) => entryOf(event) === n
     const last = logged.filter(within).at(-1)
     const briefs = new Map(timed('brief').filter(within).map(({ name, agent }) => [name, agent]))
-    const rows = last ? rowsOf(last.rows, briefs) : null
+    const others = new Map(timed('brief').filter((event) => !within(event)).map(({ name, agent }) => [name, agent]))
+    const rows = last ? rowsOf(last.rows, new Map([...others, ...briefs])) : null
+    // The pack goes on through every entry, so it still holds what an earlier one's agents found.
+    const elsewhere = new Set([...others.keys()].filter((name) => !briefs.has(name)))
     const runs = !split
       ? null
       : split.starts.length
@@ -175,6 +190,8 @@ function signOffsOf(events, split) {
     // With no start or end that can be told, as when every transcript is gone, its time is unknown and not none.
     const windows = lengthOf(spans) ? spans : null
     const findings = rows && findingsIn(rows)
+    const inside = ({ at }) => windows.some(([from, to]) => at >= from && at <= to)
+    const agents = windows && split.unavailable < split.sessions.length ? split.agents.filter(inside) : null
     return {
       n,
       at: starts[i] ?? Date.parse(last.at),
@@ -182,7 +199,9 @@ function signOffsOf(events, split) {
       time: windows && { ...idleIn(windows, split.ran, waits), active: activeByRun(runs, windows, split.ran), partial, from: split.starts.length ? 'start' : 'its plan', to: runs.at(-1).to !== null ? 'close' : runs.at(-1).next ? 'its next plan' : 'its last line, with no end recorded' },
       size: sizeIn(events.filter((event) => within({ ms: Date.parse(event.at), branch: event.branch }))),
       findings,
-      gates: gatesOf({ agents: windows && split.unavailable < split.sessions.length ? split.agents.filter(({ at }) => windows.some(([from, to]) => at >= from && at <= to)) : null, briefs, rows, findings, partial }),
+      gates: gatesOf({ agents, briefs, rows, findings, partial, elsewhere }),
+      main: { gate: MAIN, fixes: null, cost: agents && { ...costOf(split.responses.filter(inside)), partial } },
+      rounds: roundsIn({ agents, briefs, hashes: new Map(timed('brief').filter(within).map(({ name, sha256 }) => [sha256, name])), rows, findings }),
     }
   })
 }
@@ -241,9 +260,10 @@ function findingsIn(rows) {
  * the pack's [rows] and [findings], or null when none were logged. Its rounds are the names its [briefs] and rows
  * go by, and a triager's the most sweeps one stack had, none for an agent no brief was rendered for. Its `rate` is
  * what its fixes for each hour of agent time are counted from, null where one of the two is not known or, with a
- * transcript gone, only [partial].
+ * transcript gone, only [partial], or where some of its fixes are of a round briefed [elsewhere], in another entry,
+ * which `mixed` says.
  */
-function gatesOf({ agents, briefs, rows, findings, partial }) {
+function gatesOf({ agents, briefs, rows, findings, partial, elsewhere }) {
   const names = new Map([...briefs, ...(rows ?? []).map(({ name, gate }) => [name, gate])])
   return [...new Set([...(agents ?? []).map(({ gate }) => gate), ...names.values()])]
     .map((gate) => {
@@ -252,6 +272,7 @@ function gatesOf({ agents, briefs, rows, findings, partial }) {
       const counted = (list) => list?.filter((each) => each.gate === gate) ?? null
       const ms = own?.reduce((total, agent) => total + agent.ms, 0) ?? null
       const fixes = counted(rows)?.filter(sentBack).length ?? null
+      const mixed = counted(rows)?.some((row) => sentBack(row) && elsewhere.has(row.name)) ?? false
       return {
         gate,
         runs: own?.filter(({ nested }) => !nested).length ?? null,
@@ -260,10 +281,107 @@ function gatesOf({ agents, briefs, rows, findings, partial }) {
         rows: counted(rows)?.length ?? null,
         findings: counted(findings)?.length ?? null,
         fixes,
-        rate: ms === null || fixes === null || partial ? null : { ms, fixes },
+        mixed,
+        cost: own?.length ? { ...costOf(own.flatMap(({ responses }) => responses)), partial } : null,
+        rejected: rejectedBy(gate, own),
+        // A gate that is a script, as the verify walk, has no agent to cost anything. One a brief was rendered for had, whatever is left of it.
+        agentless: own?.length === 0 && ![...briefs.values()].includes(gate),
+        rate: ms === null || fixes === null || partial || mixed ? null : { ms, fixes },
       }
     })
     .sort(costliest)
+}
+
+/** The row of the session that ran the sign-off itself. */
+const MAIN = 'main session'
+
+/** The judge of the pack's rows. It has no findings of its own to fix. */
+const RESOLVER = 'resolutions'
+
+/** What logs no fixes of its own: the session, and the skills that fix before the pack is written. */
+const UNLOGGED = [MAIN, 'simplify', '/code-review']
+
+/** How many rows the resolutions pass's [runs] rejected, or null for another [gate] or where no run is known. */
+const rejectedBy = (gate, runs) => (gate === RESOLVER && runs?.length ? runs.flatMap(({ path }) => verdictsIn(path) ?? []).filter(({ upheld }) => !upheld).length : null)
+const rejections = (count) => (count === null ? UNAVAILABLE : `${count} rejected`)
+
+/**
+ * The rounds of each gate that had more than one, in the order their briefs were rendered: the runs of [agents] sent the
+ * brief of that name, by [hashes], with what they took and cost, and the [rows] and [findings] under it. Runs whose brief
+ * no event holds come last, with no findings to give them. A gate no brief was rendered for, as `Explore`, has no rounds,
+ * nor has one that is a script. A round with no run, as one of an earlier entry, has a dash for its time and cost.
+ */
+function roundsIn({ agents, briefs, hashes, rows, findings }) {
+  const names = new Map([...briefs, ...(rows ?? []).map(({ name, gate }) => [name, gate])])
+  const nameOf = new Map((agents ?? []).map((agent) => [agent, hashes.get(briefHash(agent.brief)) ?? null]))
+  return groups([...names], ([, gate]) => [gate]).flatMap(([[gate], named]) => {
+    const all = agents?.filter((agent) => agent.gate === gate)
+    const rounds = [...named.map(([name]) => name), ...(all?.some((agent) => !named.some(([name]) => name === nameOf.get(agent))) ? [null] : [])]
+    if (rounds.length < 2 || (all?.length === 0 && ![...briefs.values()].includes(gate))) return []
+    return rounds.map((round) => {
+      const own = all?.filter((agent) => (named.some(([name]) => name === nameOf.get(agent)) ? nameOf.get(agent) : null) === round)
+      const counted = (list) => (round === null ? '-' : (list?.filter(({ name }) => name === round).length ?? UNAVAILABLE))
+      return {
+        gate,
+        round: round ?? 'unmatched',
+        runs: own?.filter(({ nested }) => !nested).length ?? UNAVAILABLE,
+        time: own?.length === 0 ? '-' : own ? duration(own.reduce((ms, agent) => ms + agent.ms, 0)) : UNAVAILABLE,
+        cost: own?.length === 0 ? '-' : own ? dollars(costOf(own.flatMap(({ responses }) => responses))) : UNAVAILABLE,
+        findings: counted(findings),
+        fixes: gate === RESOLVER ? rejections(rejectedBy(gate, own)) : counted(rows?.filter(sentBack)),
+      }
+    })
+  })
+}
+
+/** The section of what each gate of [signOffs] cost, by sign-off and in all, the costliest first. */
+function costSection(signOffs) {
+  const known = signOffs.filter(({ main }) => main.cost)
+  if (!known.length) return ['--- costs by sign-off', 'unavailable: no sign-off has a transcript to read']
+  const costly = (a, b) => (b.cost?.usd ?? 0) - (a.cost?.usd ?? 0)
+  const each = signOffs.flatMap(({ issue, n, main, gates }) => [main, ...gates.filter(({ agentless }) => !agentless)].sort(costly).map((gate) => ({ ...gate, signOff: `${issue}.${n}` })))
+  const totals = groups(each, ({ gate }) => [gate]).map(([[gate], own]) => ({ signOff: 'all', gate, fixes: own.map(({ fixes }) => fixes).reduce(added), rejected: own.map(({ rejected }) => rejected ?? null).reduce(added), cost: own.map(({ cost }) => cost).reduce(together), whole: own.filter(isWhole), of: own.length }))
+  const unpriced = groups(
+    each.flatMap(({ cost }) => cost?.unpriced ?? []),
+    (model) => [model]
+  )
+  return [
+    '--- costs by sign-off',
+    `costs: at Anthropic's list price on ${READ} (${SOURCE}), not a bill. A dash under fixes is what logs none, and the resolutions pass shows the rows it rejected`,
+    ...(unpriced.length ? [`no price for ${unpriced.map(([[model]]) => model).join(', ')}: its tokens count and its cost doesn't`] : []),
+    `| sign-off | gate | fixes | cost | cost a fix | ${Object.values(KINDS).join(' | ')} |`,
+    `|${' --- |'.repeat(5 + Object.keys(KINDS).length)}`,
+    ...each.map((gate) => costRow({ ...gate, whole: isWhole(gate) ? [gate] : [], of: 1 })),
+    ...totals.sort(costly).map(costRow),
+  ]
+}
+
+/** Whether all that a gate cost and fixed is known, and the cost is that of those fixes. */
+const isWhole = ({ fixes, cost, mixed }) => fixes !== null && !mixed && cost !== null && !cost.partial && !cost.unpriced.length
+
+/** Two costs as one, one that isn't known making it [partial]. */
+function together(a, b) {
+  if (!a || !b) return (a ?? b) && { ...(a ?? b), partial: true }
+  return { usd: a.usd + b.usd, tokens: Object.fromEntries(Object.keys(KINDS).map((kind) => [kind, a.tokens[kind] + b.tokens[kind]])), unpriced: [...a.unpriced, ...b.unpriced], partial: a.partial || b.partial }
+}
+
+/** A gate's row in the table of costs. Its cost a fix is counted from the [whole] ones of the [of] sign-offs it ran in. */
+function costRow({ signOff, gate, fixes, rejected, cost, whole, of }) {
+  const usd = whole.reduce((sum, each) => sum + each.cost.usd, 0)
+  const fixed = whole.reduce((sum, each) => sum + each.fixes, 0)
+  const perFix = [...UNLOGGED, RESOLVER].includes(gate) ? '-' : !whole.length ? UNAVAILABLE : `${fixed ? `$${(usd / fixed).toFixed(2)}` : '-'}${whole.length < of ? ` (${whole.length} of ${plural(of, 'sign-off')})` : ''}`
+  const tokens = Object.keys(KINDS).map((kind) => (cost ? cost.tokens[kind].toLocaleString('en-US') : UNAVAILABLE))
+  return `| ${[signOff, gate, UNLOGGED.includes(gate) ? '-' : gate === RESOLVER ? rejections(rejected) : (fixes ?? UNAVAILABLE), dollars(cost), perFix, ...tokens].join(' | ')} |`
+}
+
+/** A cost in dollars, the least it can be where some of it isn't known. */
+const dollars = (cost) => (cost ? `${cost.partial || cost.unpriced.length ? 'at least ' : ''}$${cost.usd.toFixed(2)}` : UNAVAILABLE)
+
+/** The section of the rounds of each gate that had more than one in a sign-off, or nothing where none had. */
+function roundSection(signOffs) {
+  const rows = signOffs.flatMap(({ issue, n, rounds }) => rounds.map(({ gate, ...round }) => `| ${[`${issue}.${n}`, gate, ...Object.values(round)].join(' | ')} |`))
+  if (!rows.length) return []
+  return ['--- rounds of a gate that had several', '| sign-off | gate | round | runs | agent time | cost | findings | fixes |', '| --- | --- | --- | --- | --- | --- | --- | --- |', ...rows]
 }
 
 /** The gate with the most agent time first, then the one with the most rows. */
