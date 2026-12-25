@@ -64,7 +64,7 @@ export function ranIn(entries) {
     const cut = results.some(isCutOff)
     for (const result of results) {
       const call = calls.get(result.tool_use_id)
-      if (call && !ASKING.includes(call.name)) spans.push([call.at, isCutOff(result) ? Math.max(call.at, before) : at])
+      if (call && !ASKING.includes(call.name)) spans.push([call.at, isCutOff(result) ? Math.min(at, Math.max(call.at, before)) : at])
     }
     if (!cut && (entry.type === 'user' || entry.type === 'assistant') && at > before) before = at
     for (const [, id, status, summary = ''] of toldText(entry).matchAll(NOTIFICATION)) {
