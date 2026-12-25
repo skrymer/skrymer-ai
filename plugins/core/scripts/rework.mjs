@@ -177,7 +177,10 @@ function signOffsOf(events, split) {
     const within = (event) => entryOf(event) === n
     const last = logged.filter(within).at(-1)
     const briefs = new Map(timed('brief').filter(within).map(({ name, agent }) => [name, agent]))
-    const rows = last ? rowsOf(last.rows, briefs) : null
+    const others = new Map(timed('brief').filter((event) => !within(event)).map(({ name, agent }) => [name, agent]))
+    const rows = last ? rowsOf(last.rows, new Map([...others, ...briefs])) : null
+    // The pack goes on through every entry, so it still holds what an earlier one's agents found.
+    const elsewhere = new Set([...others.keys()].filter((name) => !briefs.has(name)))
     const runs = !split
       ? null
       : split.starts.length
@@ -196,7 +199,7 @@ function signOffsOf(events, split) {
       time: windows && { ...idleIn(windows, split.ran, waits), active: activeByRun(runs, windows, split.ran), partial, from: split.starts.length ? 'start' : 'its plan', to: runs.at(-1).to !== null ? 'close' : runs.at(-1).next ? 'its next plan' : 'its last line, with no end recorded' },
       size: sizeIn(events.filter((event) => within({ ms: Date.parse(event.at), branch: event.branch }))),
       findings,
-      gates: gatesOf({ agents, briefs, rows, findings, partial }),
+      gates: gatesOf({ agents, briefs, rows, findings, partial, elsewhere }),
       main: { gate: MAIN, fixes: null, cost: agents && { ...costOf(split.responses.filter(inside)), partial } },
       rounds: roundsIn({ agents, briefs, hashes: new Map(timed('brief').filter(within).map(({ name, sha256 }) => [sha256, name])), rows, findings }),
     }
@@ -257,9 +260,10 @@ function findingsIn(rows) {
  * the pack's [rows] and [findings], or null when none were logged. Its rounds are the names its [briefs] and rows
  * go by, and a triager's the most sweeps one stack had, none for an agent no brief was rendered for. Its `rate` is
  * what its fixes for each hour of agent time are counted from, null where one of the two is not known or, with a
- * transcript gone, only [partial].
+ * transcript gone, only [partial], or where some of its fixes are of a round briefed [elsewhere], in another entry,
+ * which `mixed` says.
  */
-function gatesOf({ agents, briefs, rows, findings, partial }) {
+function gatesOf({ agents, briefs, rows, findings, partial, elsewhere }) {
   const names = new Map([...briefs, ...(rows ?? []).map(({ name, gate }) => [name, gate])])
   return [...new Set([...(agents ?? []).map(({ gate }) => gate), ...names.values()])]
     .map((gate) => {
@@ -268,6 +272,7 @@ function gatesOf({ agents, briefs, rows, findings, partial }) {
       const counted = (list) => list?.filter((each) => each.gate === gate) ?? null
       const ms = own?.reduce((total, agent) => total + agent.ms, 0) ?? null
       const fixes = counted(rows)?.filter(sentBack).length ?? null
+      const mixed = counted(rows)?.some((row) => sentBack(row) && elsewhere.has(row.name)) ?? false
       return {
         gate,
         runs: own?.filter(({ nested }) => !nested).length ?? null,
@@ -276,11 +281,12 @@ function gatesOf({ agents, briefs, rows, findings, partial }) {
         rows: counted(rows)?.length ?? null,
         findings: counted(findings)?.length ?? null,
         fixes,
+        mixed,
         cost: own?.length ? { ...costOf(own.flatMap(({ responses }) => responses)), partial } : null,
         rejected: rejectedBy(gate, own),
         // A gate that is a script, as the verify walk, has no agent to cost anything. One a brief was rendered for had, whatever is left of it.
         agentless: own?.length === 0 && ![...briefs.values()].includes(gate),
-        rate: ms === null || fixes === null || partial ? null : { ms, fixes },
+        rate: ms === null || fixes === null || partial || mixed ? null : { ms, fixes },
       }
     })
     .sort(costliest)
@@ -302,7 +308,8 @@ const rejections = (count) => (count === null ? UNAVAILABLE : `${count} rejected
 /**
  * The rounds of each gate that had more than one, in the order their briefs were rendered: the runs of [agents] sent the
  * brief of that name, by [hashes], with what they took and cost, and the [rows] and [findings] under it. Runs whose brief
- * no event holds come last, with no findings to give them. A gate no brief was rendered for, as `Explore`, has no rounds.
+ * no event holds come last, with no findings to give them. A gate no brief was rendered for, as `Explore`, has no rounds,
+ * nor has one that is a script. A round with no run, as one of an earlier entry, has a dash for its time and cost.
  */
 function roundsIn({ agents, briefs, hashes, rows, findings }) {
   const names = new Map([...briefs, ...(rows ?? []).map(({ name, gate }) => [name, gate])])
@@ -310,7 +317,7 @@ function roundsIn({ agents, briefs, hashes, rows, findings }) {
   return groups([...names], ([, gate]) => [gate]).flatMap(([[gate], named]) => {
     const all = agents?.filter((agent) => agent.gate === gate)
     const rounds = [...named.map(([name]) => name), ...(all?.some((agent) => !named.some(([name]) => name === nameOf.get(agent))) ? [null] : [])]
-    if (rounds.length < 2) return []
+    if (rounds.length < 2 || (all?.length === 0 && ![...briefs.values()].includes(gate))) return []
     return rounds.map((round) => {
       const own = all?.filter((agent) => (named.some(([name]) => name === nameOf.get(agent)) ? nameOf.get(agent) : null) === round)
       const counted = (list) => (round === null ? '-' : (list?.filter(({ name }) => name === round).length ?? UNAVAILABLE))
@@ -318,8 +325,8 @@ function roundsIn({ agents, briefs, hashes, rows, findings }) {
         gate,
         round: round ?? 'unmatched',
         runs: own?.filter(({ nested }) => !nested).length ?? UNAVAILABLE,
-        time: own ? duration(own.reduce((ms, agent) => ms + agent.ms, 0)) : UNAVAILABLE,
-        cost: own ? dollars(costOf(own.flatMap(({ responses }) => responses))) : UNAVAILABLE,
+        time: own?.length === 0 ? '-' : own ? duration(own.reduce((ms, agent) => ms + agent.ms, 0)) : UNAVAILABLE,
+        cost: own?.length === 0 ? '-' : own ? dollars(costOf(own.flatMap(({ responses }) => responses))) : UNAVAILABLE,
         findings: counted(findings),
         fixes: gate === RESOLVER ? rejections(rejectedBy(gate, own)) : counted(rows?.filter(sentBack)),
       }
@@ -349,8 +356,8 @@ function costSection(signOffs) {
   ]
 }
 
-/** Whether all that a gate cost and fixed is known. */
-const isWhole = ({ fixes, cost }) => fixes !== null && cost !== null && !cost.partial && !cost.unpriced.length
+/** Whether all that a gate cost and fixed is known, and the cost is that of those fixes. */
+const isWhole = ({ fixes, cost, mixed }) => fixes !== null && !mixed && cost !== null && !cost.partial && !cost.unpriced.length
 
 /** Two costs as one, one that isn't known making it [partial]. */
 function together(a, b) {

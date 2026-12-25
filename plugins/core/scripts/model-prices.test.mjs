@@ -5,15 +5,15 @@ import { costOf } from './model-prices.mjs'
 const M = 1_000_000
 
 test('each kind of token has its own price, a cache write kept an hour apart from one kept five minutes', () => {
-  // Given a response with a million tokens of each kind, two of them cache writes, one kept an hour
-  const usage = { input_tokens: M, output_tokens: M, cache_read_input_tokens: M, cache_creation_input_tokens: 2 * M, cache_creation: { ephemeral_1h_input_tokens: M, ephemeral_5m_input_tokens: M } }
+  // Given a response with a million tokens of each kind, and three of cache writes, two of them kept an hour
+  const usage = { input_tokens: M, output_tokens: M, cache_read_input_tokens: M, cache_creation_input_tokens: 3 * M, cache_creation: { ephemeral_1h_input_tokens: 2 * M, ephemeral_5m_input_tokens: M } }
 
   // When its cost is counted on Opus 5.6
   const cost = costOf([{ model: 'claude-opus-5-6', usage }])
 
-  // Then each is counted at its price: 4 + 5 + 8 + 0.20 + 20
-  assert.equal(cost.usd.toFixed(2), '37.20')
-  assert.deepEqual(cost.tokens, { input: M, write5m: M, write1h: M, read: M, output: M })
+  // Then each is counted at its price: 4 + 5 + 2 × 8 + 0.20 + 20
+  assert.equal(cost.usd.toFixed(2), '45.20')
+  assert.deepEqual(cost.tokens, { input: M, write5m: M, write1h: 2 * M, read: M, output: M })
   assert.deepEqual(cost.unpriced, [])
 })
 

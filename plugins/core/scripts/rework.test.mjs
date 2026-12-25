@@ -424,7 +424,7 @@ test('the agents simplify and /code-review launched count to them, and the resol
   // Given a sign-off with an agent of each skill, one no skill describes, a judge whose description names simplify, and a resolutions pass that rejected two of three rows
   const dir = gitProject({ 'README.md': 'cart\n' })
   const ran = (id, type, description) => ({ id, type, description, entries: [['10:10:00', 'said', 'Judge.'], ['10:11:00', 'spent', [`m-${id}`, 50_000]]] })
-  const agents = [ran('s1', 'Explore', 'Simplify: reuse'), ran('c1', 'general-purpose', '/code-review high 7954a21'), ran('g1', 'general-purpose', 'Audit the tests'), ran('a1', 'core:adversary', 'Simplify nothing')]
+  const agents = [ran('s1', 'Explore', 'Simplify: reuse'), ran('c1', 'general-purpose', '/code-review high 7954a21'), ran('g1', 'general-purpose', 'Audit what /code-review and simplify did'), ran('a1', 'core:adversary', 'Simplify nothing')]
   const pass = ran('p1', 'core:resolutions', 'Judge the pack')
   pass.entries.push(['10:12:00', 'handback', '| id | verdict | why |\n| --- | --- | --- |\n| CR-1 | REJECTED | no red |\n| CR-2 | UPHELD | ruled |\n| AD-1 | REJECTED | open |'])
   issue(dir, signedOff({ entries: [], agents: [...agents, pass], events: [['12:10:00', 'findings', { rows: [] }]] }))
@@ -460,6 +460,48 @@ test('a cost that leaves something out is the least it can be, and no fix has a 
   assert.ok(costs(stdout, '55.1').includes('code-reviewer | 1 | at least $2.00 | unavailable'), stdout)
   assert.deepEqual(costs(stdout, '12.1'), ['main session | - | unavailable | -', 'code-reviewer | 1 | unavailable | unavailable'])
   assert.ok(costs(stdout, 'all').includes('code-reviewer | 2 | at least $2.00 | unavailable'), stdout)
+})
+
+test('a sign-off that lost one of its two sessions gives each cost as the least it can be, in the totals too', () => {
+  // Given a sign-off with a reviewer, whose issue had an earlier session with its transcript gone
+  const dir = gitProject({ 'README.md': 'cart\n' })
+  const agents = [{ id: 'r1', type: 'core:code-reviewer', entries: [['10:10:00', 'said', 'Judge.'], ['10:11:00', 'spent', ['m1', 100_000]]] }]
+  issue(dir, signedOff({ entries: [['10:20:00', 'spent', ['s1', 50_000]]], agents, events: [rendered('10:09:00', 'code-reviewer', 'code-reviewer', 'Judge.'), ['12:10:00', 'findings', { rows: [row('CR-1', 'code-reviewer', 'logic', 'test', 'fixed')] }]] }))
+  const ledger = join(dir, '.git/skrymer-ai/sessions/55.tsv')
+  writeFileSync(ledger, `2026-12-17T08:00:00.000Z\tstart\tstartup\t5e551011-0000-4000-8000-000000000099\t55-cart-fees\t${join(dir, 'gone.jsonl')}\n${readFileSync(ledger, 'utf8')}`)
+
+  // When the report runs
+  const { stdout } = runScript(SCRIPT, dir)
+
+  // Then neither the session's cost nor the reviewer's reads as whole
+  for (const signOff of ['55.1', 'all']) assert.deepEqual(costs(stdout, signOff), ['code-reviewer | 1 | at least $2.00 | unavailable', 'main session | - | at least $1.00 | -'])
+})
+
+test('fixes an earlier entry\'s round found are not divided by a later entry\'s cost, though the pack still holds them', () => {
+  // Given a sign-off entered twice whose tester ran in each, the pack linted in the second alone, and the weakening check rowed twice
+  const dir = gitProject({ 'README.md': 'cart\n' })
+  const ran = (id, from, to, brief) => ({ id, type: 'core:break-it-tester', entries: [[from, 'said', brief], [to, 'spent', [`m-${id}`, 50_000]]] })
+  const rows = [row('EX-1', 'break-it-tester', 'logic', 'test', 'fixed'), row('EX-2', 'break-it-tester-2', 'logic', 'test', 'fixed'), row('TW-1', 'test-weakening', 'logic', 'test', 'restored'), row('TW2-1', 'test-weakening-2', 'logic', 'test', 'restored')]
+  const events = [
+    ['10:00:30', 'sign-off-plan', { gates: [] }],
+    rendered('10:01:00', 'break-it-tester', 'break-it-tester', 'Break it.'),
+    ['10:12:30', 'sign-off-plan', { gates: [] }],
+    rendered('10:12:40', 'break-it-tester', 'break-it-tester-2', 'Again.'),
+    ['10:14:30', 'findings', { rows }],
+  ]
+  issue(dir, { ...ROUNDS, agents: [ran('t1', '10:01:10', '10:03:00', 'Break it.'), ran('t2', '10:12:50', '10:14:00', 'Again.')], events })
+
+  // When the report runs
+  const { stdout } = runScript(SCRIPT, dir)
+
+  // Then no fix has a cost, the round of the first entry has none in the second, and a check that is a script has no round
+  assert.ok(costs(stdout, '42.2').includes('break-it-tester | 2 | $1.00 | unavailable'), stdout)
+  assert.ok(costs(stdout, 'all').includes('break-it-tester | 2 | $2.00 | unavailable'), stdout)
+  assert.match(gates(stdout, '42.2').join('\n'), /\| break-it-tester \|.*\| unavailable \|$/m)
+  assert.deepEqual(section(stdout, 'rounds of a gate that had several').split('\n').slice(3, -1), [
+    '| 42.2 | break-it-tester | break-it-tester-2 | 1 | 1m 10s | $1.00 | 1 | 1 |',
+    '| 42.2 | break-it-tester | break-it-tester | 0 | - | - | 1 | 1 |',
+  ])
 })
 
 test('a gate with several rounds lists each by the brief its runs were sent, one relaunched on the same brief included', () => {
