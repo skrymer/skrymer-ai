@@ -64,7 +64,8 @@ For a change the plan sized as small, run only what
    **Edit nothing until every judge has returned, the walk is recorded and the tester is done**, so
    all of them judged one commit and every finding is in before the first fix. Then write every
    finding into the pack file, a nit, a walk's fail and a charter's fail included, one row per
-   remedy with its resolution cell empty. A charter's fail is the `break-it-tester`'s, and a
+   remedy with its resolution cell empty. A charter's fail is the `break-it-tester`'s, as is a rule it
+   reports as having no random test, and a
    walk's has the source `verify`, whose transcript is
    `<git dir>/skrymer-ai/verify/<issue>/results.tsv` and whose count is its rows here. Nothing that runs later holds the rows back.
    **Then lint the pack once, before the first fix** (gate 5 has the command). It fails on the empty cells, which is
