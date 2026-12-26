@@ -96,6 +96,41 @@ called before rendering. The one exception is a test on fake timers, below.
   frozen clock. Interact before faking the clock, or fire the one event with `fireEvent`, which
   is in `act` already, then advance and assert with `getBy*` / `queryBy*`.
 
+## A random test for a rule over many inputs
+
+A function with more kinds of input than its examples can cover, such as a calculation over a list, a
+parser or a merge of two sets, gets one random test beside its examples, red first like any other. A form, a lookup, or a
+rule with a handful of cases doesn't: its examples cover it.
+
+- **It holds what must always be true**, taken from the acceptance criteria: the shares add up to the
+  total. Never the rule's own steps written again, which agree with it when both are wrong.
+- **It makes the ways the data may differ**, as the criteria and the domain name them: a zero, equal
+  rows, one row alone, a row out of order. A case found later is added to what it makes, and as an example of its own.
+- **The seed and the number of runs are fixed**, and the number is small enough for the mutation sweep, which runs the suite once a mutant:
+  200 of a pure function. It uses [fast-check](https://fast-check.dev), a dev dependency, since `Math.random()` takes no
+  seed. Await `fc.assert`: it returns a promise, and without the `await` a broken rule leaves the test green. A failure prints a
+  small input that breaks the rule.
+
+```ts
+import * as fc from 'fast-check'
+
+it('splits any total into shares that add up to it, each within a cent of its exact part', async () => {
+  // Given any total, and one to six weights, some of them zero or equal, not all zero
+  const totals = fc.nat({ max: 100_000 })
+  const weights = fc.array(fc.nat({ max: 4 }), { minLength: 1, maxLength: 6 }).filter((all) => sum(all) > 0)
+
+  // When each total is split by its weights
+  const splits = fc.property(totals, weights, (total, all) => {
+    const shares = split(total, all)
+
+    // Then no cent is lost or made, and no share is a cent or more off
+    expect(sum(shares)).toBe(total)
+    shares.forEach((share, i) => expect(Math.abs(share - (total * all[i]) / sum(all))).toBeLessThan(1))
+  })
+  await fc.assert(splits, { seed: 42, numRuns: 200 })
+})
+```
+
 ## Conventions
 
 - A test sits beside what it tests: `Foo.test.tsx` next to `Foo.tsx`.

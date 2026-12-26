@@ -9,7 +9,9 @@ passed. `verify.mjs` is the skill's one entrypoint, as in [SKILL.md](../SKILL.md
 1. **Stamp the code**: `verify.mjs result head <issue>`. On the code the walk-through ran on it
    changes nothing. On changed code, `check` calls each earlier row stale until it is walked again or carried.
    Then **bring the stack up**, if the walk-through has taken it down: `verify.mjs stack up`.
-   Note the URL it prints.
+   Note the URL it prints. When the stack or the browser stops, spawn the tester anyway, with the STOP as
+   printed in the app slot: the charters come from the diff, and the tester records each one it can't
+   drive as `blocked`, so the report names what stopped the exploration.
 2. **Spawn the tester** (`subagent_type: core:break-it-tester`) with the brief the renderer
    prints, every slot filled. Each slot's text goes into a file of its own, written with the
    Write tool into a fresh directory under the system's temp dir, never with `echo`, `printf` or
@@ -30,7 +32,7 @@ passed. `verify.mjs` is the skill's one entrypoint, as in [SKILL.md](../SKILL.md
    | `issue` | `gh issue view <n>; gh issue view <n> --comments`, or the local issue file |
    | `stack` | `the stacks entry for <root> in .claude/skrymer-ai.config.mjs` |
    | `verify` | `node <absolute path to verify.mjs>; run from the project root` |
-   | `app` | The URL `stack up` printed |
+   | `app` | The URL `stack up` printed, or a STOP as printed |
    | `targets` | Each target and its size |
    | `driving`, `heuristics`, `inputs` | The absolute path to driving.md, heuristics.md and probing.md, beside this file |
    | `claims` | Each CLAIM row of the sign-off's pack file, as "It is claimed that X. Test that.", attributed to nobody; `none`, run standalone |
@@ -45,7 +47,9 @@ passed. `verify.mjs` is the skill's one entrypoint, as in [SKILL.md](../SKILL.md
    its check the same label. A tester the check rejects is rendered again under the label it had.
 
    On a run after a fix, `claims` also names each stale charter the fix can reach, as "Drive again:
-   <EX key>: <the charter>", never with its earlier result. A sign-off's third tester and each after it
+   <EX key>: <the charter>", never with its earlier result. The renderer copies the steps an earlier
+   tester left for it into the new tester's folder: a `run.sh` with steps and values, and no result, so
+   leave each tester's folder where it is until the sign-off ends. A sign-off's third tester and each after it
    gets the diff since the one before, which the renderer fills in. A charter's fail the fix can't
    reach is carried once it is settled: `result carry <EX key> --note "<why no change reaches it>"` with
    `--decision D-<n>`, the logged decision that settled it, or `--ruling "<the user's words>" --issue <file>`.
@@ -60,6 +64,7 @@ passed. `verify.mjs` is the skill's one entrypoint, as in [SKILL.md](../SKILL.md
    `check`'s own output, which holds results. A stale row is yours to walk again or carry.
 4. **Clean up**: `verify.mjs browser close`, then `verify.mjs stack down`.
 
-Report each charter's result as `check` printed it, then the tester's findings in its own words.
+Report every charter by its key, a `blocked` one too, with its result as `check` printed it and the values driven
+or what stopped it, then the tester's findings in its own words.
 A charter `fail` is not yours to dismiss: the sign-off rules each one a bug in the diff or
 behaviour no AC defines. Run standalone, put that question to the user.

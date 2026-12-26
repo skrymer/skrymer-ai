@@ -64,9 +64,13 @@ For a change the plan sized as small, run only what
    **Edit nothing until every judge has returned, the walk is recorded and the tester is done**, so
    all of them judged one commit and every finding is in before the first fix. Then write every
    finding into the pack file, a nit, a walk's fail and a charter's fail included, one row per
-   remedy with its resolution cell empty. A charter's fail is the `break-it-tester`'s, and a
+   remedy with its resolution cell empty. A charter's fail is the `break-it-tester`'s, as is a rule it
+   reports as having no random test, and a
    walk's has the source `verify`, whose transcript is
    `<git dir>/skrymer-ai/verify/<issue>/results.tsv` and whose count is its rows here. Nothing that runs later holds the rows back.
+   **Then lint the pack once, before the first fix** (gate 5 has the command). It fails on the empty cells, which is
+   expected here, and copies the pack to the git dir, since a restart can clear the scratchpad. After one, lint the
+   pack at its old path: it says how to put the copy back.
 
    **Prove the ledger's MET (test) rows** before acting on anything, since reading a test is not
    running it (ADR 0049). The ledger names, for each, the mutation that undoes the delivery, and
@@ -127,7 +131,7 @@ For a change the plan sized as small, run only what
      changed (`core:mutation-test`, step 5), at any later point in the run. A verdict on a changed line no longer stands.
 
 5. **The resolutions pass: does anything approve its own fix?** Runs whatever is selected, after each round's
-   fixes, so at most twice. The first pass runs beside the second round, on the same commit, so add the
+   fixes, which makes two passes. A later one runs only for the rows below. The first pass runs beside the second round, on the same commit, so add the
    second round's rows once it has returned. Where neither the first round nor mutation changed anything, only this one runs. The last pass runs after the last decision and the last
    walk. Commit, run
    `node <scripts>/sign-off.mjs check`, re-run the test weakening check on that commit with `--label 2` (`3` and
@@ -146,5 +150,7 @@ For a change the plan sized as small, run only what
    check passed on the code of that commit.
    It judges each fix and each dismissal against the transcripts, checks the pack is faithful, and
    checks the mandatory agents ran. List each pass under Sources by its brief's name (`resolutions`,
-   `resolutions-2`), with the number of rows it rejected. Fix a rejected row, then have the pass check those rows alone, with
-   the next `--label` and `--slot rows=<their ids>` (`all` for a full pass). It is not a second code review: it hunts nothing.
+   `resolutions-2`), with the number of rows it rejected. Fix a rejected row, then have the pass check it again, with
+   the next `--label` and `--slot rows=<ids>` (`all` for a full pass): the rejected rows, and every row added or changed since
+   the last pass, as when the fix brought a fresh break-it tester, and no other row. It ends when a pass rejects nothing
+   and no row is left that none judged: the last lint fails on one. It is not a second code review: it hunts nothing.

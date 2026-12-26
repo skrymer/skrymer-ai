@@ -1,14 +1,15 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { createHash } from 'node:crypto'
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
+import { spawnSync } from 'node:child_process'
+import { existsSync, mkdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { git, gitProject, runScript, writeFiles } from './git-fixture.mjs'
 import { GATES } from './config.mjs'
 import { AGENT_STEP, RANK } from './conformance.mjs'
 import { GATE_JUDGES } from './pack-lint.mjs'
-import { endSignOff, saveCarry, savePlan, saveRound } from './sign-off-state.mjs'
+import { copyDir, endSignOff, saveCarry, savePlan, saveRound } from './sign-off-state.mjs'
 import { decisionsFile } from './decisions.mjs'
 import { eventsFile, logEvent, readEvents } from './events.mjs'
 import { tempDir } from './temp-dir.mjs'
@@ -1164,11 +1165,25 @@ test('a rejected row split since is held part by part, and a rejected Ledger row
 
   // When each pack is linted at the close
   const parts = lintPasses({ resolutions: [['CR-1', 'REJECTED']], 'resolutions-2': [['CR-1.a', 'UPHELD']] }, { rows: split })
-  const ledgers = lintPasses({ resolutions: [['acceptance-ledger AC-1, AC-2', 'REJECTED']] }, { dir, counts: { resolutions: 2 }, more: [['acceptance-ledger', 'ledger.jsonl', '0'], ['acceptance-ledger-2', 'ledger-2.jsonl', '0']] })
+  const ledgers = lintPasses({ resolutions: [['CR-1', 'UPHELD'], ['acceptance-ledger AC-1, AC-2', 'REJECTED']] }, { dir, counts: { resolutions: 2 }, more: [['acceptance-ledger', 'ledger.jsonl', '0'], ['acceptance-ledger-2', 'ledger-2.jsonl', '0']] })
 
   // Then only the other part and the row no later ledger judged are open
   assert.deepEqual(parts.map((problem) => problem.split(':')[0]), ['- CR-1.b'])
   assert.deepEqual(ledgers.map((problem) => problem.split(':')[0]), ['- acceptance-ledger AC-2'])
+})
+
+test('a row added after the last resolutions pass needs a verdict of its own before the close', () => {
+  // Given a pass that upheld the one row there was, and two rows added since
+  const rows = ['CR-1.a', 'CR-1.b', 'CR-1.c'].map((id) => [id, 'code-reviewer', 'rounds', 'round half up', 'Dismissed: as is'])
+  const first = { resolutions: [['CR-1.a', 'UPHELD']] }
+
+  // When the pack is linted before the close, at the close, and once another pass judged the two
+  const [early, unseen, judged] = [lintPasses(first, { rows, final: false }), lintPasses(first, { rows }), lintPasses({ ...first, 'resolutions-2': [['CR-1.b', 'UPHELD'], ['CR-1.c', 'UPHELD']] }, { rows })]
+
+  // Then only the close without that pass fails, and names both rows and the pass to run
+  assert.deepEqual([early, judged], [[], []])
+  assert.equal(unseen.length, 1, unseen.join('\n'))
+  assert.match(unseen[0], /^- CR-1\.b, CR-1\.c: no resolutions pass gave a verdict on these rows, .* `--label` and `--slot rows=CR-1\.b,CR-1\.c`\.$/)
 })
 
 test('a rejection of a row the pack no longer has is named, with what to do, and a later verdict on it answers it', () => {
@@ -1302,4 +1317,116 @@ test('the final lint holds each criterion a decision leaves unmet to the issue, 
   assert.match(without, /- D-1: .*; lint with --issue <file>\.\n/)
   assert.match(unknown, /1 problem[\s\S]*- D-1: leaves AC-12\.2 unmet, which is no criterion of issue\.md\. They are AC-12\.1\.\n/)
   assert.match(unlisted, /leaves AC-12\.1 unmet, which is no criterion of bare\.md\. None can be read there: save the text/)
+})
+
+/** A project in a sign-off, its pack in a scratch folder that names the reviewer's transcript by a link, as Claude Code does. */
+function signingOff() {
+  const dir = gitProject({ 'README.md': 'cart\n' })
+  const scratch = tempDir('scratch-')
+  run([['code-reviewer', join(scratch, 'r1.output'), '1']], [ROWS[0]], dir)
+  const real = join(dir, 'agent-r1.jsonl')
+  writeFileSync(real, '{}\n')
+  symlinkSync(real, join(scratch, 'r1.output'))
+  savePlan(dir, { gates: [], diagrams: false })
+  const pack = join(scratch, 'pack.md')
+  const rows = (...ids) => writeFileSync(pack, ids.reduce((text, id) => `${text}| ${id} | code-reviewer | rounds | round up | Dismissed: as is | logic | own-review |\n`, readFileSync(join(dir, 'pack.md'), 'utf8')))
+  rows()
+  return { dir, scratch, pack, real, rows, lint: (...args) => runScript(SCRIPT, dir, [pack, '--issue', 'issue.md', ...args]) }
+}
+
+test('each lint copies the pack and the issue into the git dir, a failing one too, with the transcripts\' real files', () => {
+  // Given a sign-off whose pack is clean, then has a row its source doesn't count
+  const { dir, real, rows, lint } = signingOff()
+
+  // When it is linted, and linted again
+  const clean = lint()
+  const copy = () => readFileSync(join(copyDir(dir), 'pack.md'), 'utf8')
+  const first = copy()
+  rows('CR-2')
+  const failing = lint()
+
+  // Then the copy is the pack as linted each time, but for the link
+  assert.equal(clean.status, 0, clean.stdout)
+  assert.match(first, new RegExp(`^\\| code-reviewer \\| ${real} \\| 1 \\|$`, 'm'))
+  assert.equal(failing.status, 1)
+  assert.match(copy(), /^\| CR-2 \|/m)
+  assert.equal(readFileSync(join(copyDir(dir), 'issue.md'), 'utf8'), readFileSync(join(dir, 'issue.md'), 'utf8'))
+})
+
+test('a pack a restart cleared is put back by the command its lint names, and lints as it did', () => {
+  // Given a linted pack, and the scratchpad gone with its links
+  const { dir, scratch, pack, lint } = signingOff()
+  const before = lint().stdout
+  rmSync(scratch, { recursive: true })
+
+  // When the lost pack is linted, the command run, and the pack linted again
+  const lost = lint()
+  const [, command] = /Put this sign-off's copy back: (.+?)\. \//.exec(lost.stdout) ?? []
+  spawnSync('sh', ['-c', command])
+  const again = lint()
+
+  // Then the first says where the copy is, and the second reads as before the restart
+  assert.equal(lost.status, 1)
+  assert.ok(lost.stdout.includes(`${join(copyDir(dir), 'issue.md')} holds the issue's text`), lost.stdout)
+  assert.ok(existsSync(pack))
+  assert.equal(again.stdout, before)
+})
+
+test('a link that is gone keeps the real file the copy had, and one never seen stays as it was', () => {
+  // Given a copied pack, its link gone since, and a source whose transcript was never there
+  const { dir, scratch, pack, real, lint } = signingOff()
+  lint()
+  rmSync(join(scratch, 'r1.output'))
+  writeFileSync(pack, readFileSync(pack, 'utf8').replace('\n\n## Resolutions', '\n| adversary-2 | /gone/a2.output | 0 |\n\n## Resolutions'))
+
+  // When it is linted
+  lint()
+
+  // Then the copy names the one it knew and leaves the other
+  const copy = readFileSync(join(copyDir(dir), 'pack.md'), 'utf8')
+  assert.ok(copy.includes(`| code-reviewer | ${real} |`), copy)
+  assert.ok(copy.includes('| adversary-2 | /gone/a2.output |'), copy)
+})
+
+test('a pack with fewer rows than its copy leaves the copy, until the author says they were taken out', () => {
+  // Given a copy with two rows, and the pack made anew with one
+  const { dir, rows, lint } = signingOff()
+  rows('CR-2')
+  lint()
+  const copy = () => readFileSync(join(copyDir(dir), 'pack.md'), 'utf8')
+  const kept = copy()
+  rows()
+
+  // When it is linted, and linted with the flag
+  const fewer = lint()
+  const left = copy()
+  const replaced = lint('--replace-copy')
+
+  // Then only the flag replaces it, and the lint's own verdict is on the pack
+  assert.equal(fewer.status, 0)
+  assert.match(fewer.stderr, /has more rows under Resolutions than this pack.*mkdir -p .* && cp .*--replace-copy\.$/m)
+  assert.equal(left, kept)
+  assert.equal(replaced.stderr, '')
+  assert.doesNotMatch(copy(), /CR-2/)
+})
+
+test('each sign-off has a copy of its own, and the conformance check\'s lint and one outside a sign-off make none', () => {
+  // Given a linted sign-off
+  const { dir, lint } = signingOff()
+  lint('--no-log')
+  const checked = existsSync(copyDir(dir))
+  lint()
+  const first = copyDir(dir)
+
+  // When it ends, its pack is linted once more, and the next begins
+  endSignOff(dir)
+  const between = [copyDir(dir), lint().status]
+  savePlan(dir, { gates: [], diagrams: false })
+
+  // Then the first copy is still there and the next one's folder is empty
+  assert.equal(checked, false)
+  assert.deepEqual(between, [null, 0])
+  assert.ok(existsSync(join(first, 'pack.md')))
+  assert.notEqual(copyDir(dir), first)
+  assert.equal(existsSync(copyDir(dir)), false)
 })

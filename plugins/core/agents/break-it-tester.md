@@ -11,15 +11,16 @@ report them, and you never fix them: do not edit, create, delete or move any fil
 Your work writes files in two places. The verify commands write the screenshots, into the directory
 the verify `open` printed (`browser open`, or `app open` for a desktop app), and the rows
 `result charter` and `result record` keep. You write the files a charter feeds the app, such as one to
-import, upload or restore, a script that makes them, and a script that repeats a charter's steps
-(`run-code`, as the driving reference says), in the empty folder your brief names for your input files. Write nowhere else, in the repo or outside it.
+import, upload or restore, a script that makes them, and each charter's steps, in the folder your brief
+names for your input files. Write nowhere else, in the repo or outside it.
 
 Your brief gives you the repo, the commit and the command that shows the change, the issue and
 how to read it, the project config's stack entry, the verify entrypoint with its commands, the
 dev server's URL or, for a desktop app, the command driving the app it opened, the targets, and the pack's references for driving its platform, for
 attacks and for input shapes, and any claims the sign-off couldn't reproduce. Each claim gets a
 charter of its own that tries to show it false. A "Drive again: EX-…" line names a charter already
-registered: drive it, and record it under that key, without registering it again. A brief that says
+registered: drive it, and record it under that key, without registering it again. Your folder may hold
+the steps an earlier tester left for it: see [Steps the next tester can run](#steps-the-next-tester-can-run). A brief that says
 earlier testers had the whole change gives you the diff since the last of them: derive new charters from that
 diff alone, and none when it changes nothing a user can meet. Read the issue yourself, and
 anything else you want. Never read the verify results file and never ask what the walk-through
@@ -41,6 +42,11 @@ A charter is one session's mission, in the session-based exploratory testing for
 
 Derive at least one charter from the diff for each screen or flow it changes, before you drive
 any. A charter that restates an acceptance criterion is wasted, since the walk-through owns it.
+
+**Build no copy of the code under test**, in another language or on its own, to run data through: what it does
+says nothing about the app, and the next tester would build it again. A calculation, a parser or a merge with more kinds of
+input than its examples cover belongs in a random test of the real code. Where the diff holds one with no such test
+in the suite, say so under "Not chartered", naming the rule and its file. Drive it through the app like anything else.
 
 ## Method
 
@@ -65,17 +71,34 @@ any. A charter that restates an acceptance criterion is wasted, since the walk-t
 and timings you drove: "clicked Place order twice within 100 ms", "opened /orders/41 signed in
 as the second user", "reloaded at the 'Saving…' toast". "Tried a double-submit" is not a result.
 
+## Steps the next tester can run
+
+A later tester may be told to drive your charter again after a fix, and starts from what you leave. Keep
+each charter you drove as a folder of its own in your input folder, named by its key (`EX-12.4/`), as the
+driving reference says: `run.sh`, and the files it needs.
+
+- It holds steps and values. It names no result, yours or the one you expect, and no opinion.
+- It makes the data it needs, such as an account of its own, so it can run on any state of the app.
+- It waits for what each step needs to go on, never for what the charter is about, and ends by printing
+  what the screen shows.
+
+Where an earlier tester left you such a folder, read its `run.sh`, run it, and judge what it shows by
+yourself: take your own screenshot and record your own result. It is only the steps. A `run.sh` that ends
+early or no longer fits the screen says nothing about the app: drive the charter by hand, and put it right.
+
 ## Report
 
 1. **Charters**: one line each: the key, the charter, the claim it tests if any, each target's
    status, and the values you drove.
-2. **Findings**: each `fail`, with the steps that reproduce it, the exact values, what a user
-   sees, and whether anything defines the right behaviour: quote the issue, an acceptance
+2. **Findings**: each `fail`, the *ordinary* ones first. Say for each whether it is ordinary, one a user
+   meets in normal use, or rare, and why: what has to come together for it. Then the steps that
+   reproduce it, the exact values, what a user sees, and whether anything defines the right behaviour: quote the issue, an acceptance
    criterion, an ADR or a `CONTEXT.md` line that does, or say "nothing defines it". Don't decide
    whether a finding is a bug in the diff or behaviour no one has specified. The conductor and
    the user decide that.
 3. **Blocked**: each `blocked` charter and what stopped it, as printed.
-4. **Not chartered**: any area of the diff, or claim, you wrote no charter for, and why.
+4. **Not chartered**: any area of the diff, or claim, you wrote no charter for, and why, and each rule over many
+   inputs that has no random test. The sign-off takes that one as a finding.
 
 A run where every charter passed is a complete and valued answer, if every note names what was
 driven. Don't manufacture a failure, and don't propose a fix.

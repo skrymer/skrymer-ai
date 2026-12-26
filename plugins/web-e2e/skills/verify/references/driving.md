@@ -60,6 +60,27 @@ through `verify.mjs browser`, which runs `playwright-cli` (ADR 0012). There is n
 - Reload before reading the page again after a shim, or after a write made straight to the API.
   Neither re-reads the page's data, so a stale row isn't a finding until a fresh page shows it.
 
+## Steps kept for the next tester
+
+A break-it tester keeps each charter's steps as `<key>/run.sh` in its input folder, with the input files
+beside it. It is run as `sh <key>/run.sh '<the drive command>' '<the verify command>'`, whoever runs it:
+
+  ```sh
+  here=$(cd "$(dirname "$0")" && pwd)
+  drive="env $1"
+  verify=$2
+  sed "s|HERE|$here|g" "$here/steps.js" > "$here/now.js"
+  $drive --raw run-code --filename="$here/now.js"
+  $drive snapshot
+  ```
+
+- It names its files from `$here`, never by an absolute path, since the next tester has a copy elsewhere.
+  `run-code` takes no arguments, so `steps.js` writes `HERE` where it names one.
+- Steps that don't repeat need no `steps.js`: `run.sh` then drives them by single commands. An element ref
+  (`e12`) changes with the page, so it names each element by role or label, such as
+  `$drive click "getByRole('button', { name: 'Save' })"`.
+- It seeds as a walk does, with names no earlier run used.
+
 ## Evidence
 
 Before you navigate away from what you drove:

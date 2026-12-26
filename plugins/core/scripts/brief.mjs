@@ -41,7 +41,7 @@
 
 import { spawnSync } from 'node:child_process'
 import { createHash } from 'node:crypto'
-import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { cpSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { dirname, join, relative, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -55,6 +55,7 @@ import { logEvent } from './events.mjs'
 import { existingArchitectureAdr, unrecorded } from './architecture-adr.mjs'
 import { rulingsIn, trusted } from './issue-text.mjs'
 import { filesAtLimit } from './repeated-fixes.mjs'
+import { copyPack, copyReports } from './pack-copy.mjs'
 import { lastCheck, launchesOf, roundsOf, runningPlan, saveRound, treeOf } from './sign-off-state.mjs'
 
 const SCRIPT = fileURLToPath(import.meta.url)
@@ -62,7 +63,7 @@ const PLUGIN_ROOT = join(dirname(SCRIPT), '..')
 const TEMPLATES = join(PLUGIN_ROOT, 'skills', 'feature-sign-off', 'briefs')
 const PRINCIPLES = join(PLUGIN_ROOT, 'reference', 'design-principles.md')
 const OPENING = '_opening'
-const FROM_BRANCH = ['repo', 'checkout', 'base', 'commit', 'diff', 'principles', 'playbooks', 'qualities', 'testNames', 'findings', 'scripts', 'inputDir', 'decisions']
+const FROM_BRANCH = ['repo', 'checkout', 'base', 'commit', 'diff', 'principles', 'playbooks', 'qualities', 'testNames', 'findings', 'scripts', 'inputDir', 'handedOn', 'decisions']
 
 const RESOLUTIONS = 'resolutions'
 const ROUNDS_MAX = 2
@@ -111,7 +112,13 @@ async function main(argv, projectDir) {
   const relaunched = values.commit ? undefined : (testers ?? rounds).find((round) => round.name === name)
   const commit = branch.git('rev-parse', '--verify', `${values.commit ?? relaunched?.commit ?? 'HEAD'}^{commit}`)
   if (JUDGES.has(agent)) mustBuild(agent, projectDir, commit, values.base)
-  if (agent === RESOLUTIONS) mustLint(projectDir, given.pack, values.issue)
+  if (agent === RESOLUTIONS) {
+    const uncopied = copyPack(projectDir, { pack: given.pack, issue: values.issue })
+    if (uncopied) process.stderr.write(`${uncopied}\n`)
+    mustLint(projectDir, given.pack, values.issue)
+    const copied = copyReports(projectDir, given.transcripts)
+    if (copied !== null) process.stderr.write(`copied ${copied} of the reports it names into the git dir\n`)
+  }
   const earlier = counted ? mustHaveRound(agent, rounds, branch.git('rev-parse', `${commit}^{tree}`)) : []
   const launched = testers?.findIndex((each) => each.name === name) ?? -1
   const before = launched < 0 ? (testers ?? []) : testers.slice(0, launched)
@@ -130,6 +137,7 @@ async function main(argv, projectDir) {
   if (wanted.includes('qualities')) filled.qualities = qualities(projectDir, branch, commit)
   if (wanted.includes('findings')) filled.findings = existsSync(join(branch.top, LOGS)) ? join(branch.top, LOGS) : 'none'
   if (wanted.includes('inputDir')) filled.inputDir = emptyDir(relaunched?.inputs)
+  if (wanted.includes('handedOn')) filled.handedOn = handOn(given.claims, before, filled.inputDir)
   if (wanted.includes('decisions')) filled.decisions = [decisionsFile(projectDir)].find((file) => file && existsSync(file)) ?? 'none'
   mkdirSync(join(out, 'briefs'), { recursive: true })
   if (wanted.includes('diff')) {
@@ -156,6 +164,24 @@ function emptyDir(dir) {
   rmSync(dir, { recursive: true, force: true })
   mkdirSync(dir, { recursive: true, mode: 0o700 })
   return dir
+}
+
+/** Whether [folder] is one, with something in it. */
+const holdsFiles = (folder) => existsSync(folder) && statSync(folder).isDirectory() && readdirSync(folder).length > 0
+
+/**
+ * Copies into [dir] the steps earlier testers left for each charter [claims] says to drive again, a folder named by its
+ * key: the latest's that left any, of [earlier], this sign-off's testers in order. Gives what the brief says [dir] holds.
+ */
+function handOn(claims, earlier, dir) {
+  const again = [...new Set([...claims.matchAll(/Drive again: (EX-\d+\.\d+(?:(?:, | and )EX-\d+\.\d+)*)/g)].flatMap(([, keys]) => keys.split(/, | and /)))]
+  const left = again.filter((key) => {
+    const from = earlier.map(({ inputs }) => inputs && join(inputs, key)).findLast((folder) => folder && holdsFiles(folder))
+    if (from) cpSync(from, join(dir, key), { recursive: true })
+    return from
+  })
+  if (left.length) return `empty but for the steps an earlier tester left for ${left.join(', ')}`
+  return again.length ? 'an empty folder, since no earlier tester left steps to run' : 'an empty folder'
 }
 
 /**

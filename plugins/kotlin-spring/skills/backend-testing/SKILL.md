@@ -66,7 +66,9 @@ fixtures file, an API test and an adapter test are in [references/test-data.md](
   that change between runs kill a mutant on one run and miss it on the next, and the survivors file
   is a contract (skrymer-ai ADR 0010). A second
   module's fixtures that need keys move the prefix and counter to one `TestKeys.kt` in the test
-  sources' root package. Property-based tests are a separate tool, with a fixed seed.
+  sources' root package.
+- **A calculation, parser or merge over many inputs** also gets a seeded
+  [random test](references/random-tests.md).
 - **A named variant only once two tests need it.** An Object Mother is a domain-named function on
   the factory, `overdueInvoice() = invoice(dueOn = …)`, added when a second test needs that variant.
 - **Service and API tests store rows through the repository port.** Inject the port and `save` the

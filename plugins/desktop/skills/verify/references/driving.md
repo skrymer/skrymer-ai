@@ -92,6 +92,28 @@ through `verify.mjs app`, which starts the real Electron app and attaches `playw
   the same data and attaches the session again. Snapshot afresh after either: the old refs are
   gone.
 
+## Steps kept for the next tester
+
+A break-it tester keeps each charter's steps as `<key>/run.sh` in its input folder, with the input files
+beside it. It is run as `sh <key>/run.sh '<the drive command>' '<the verify command>'`, whoever runs it:
+
+  ```sh
+  here=$(cd "$(dirname "$0")" && pwd)
+  drive="env $1"
+  verify=$2
+  $verify app dialog showOpenDialog "{\"canceled\":false,\"filePaths\":[\"$here/jan.csv\"]}"
+  sed "s|HERE|$here|g" "$here/steps.js" > "$here/now.js"
+  $drive --raw run-code --filename="$here/now.js"
+  $drive snapshot
+  ```
+
+- It names its files from `$here`, never by an absolute path, since the next tester has a copy elsewhere.
+  `run-code` takes no arguments, so `steps.js` writes `HERE` where it names one.
+- Steps that don't repeat need no `steps.js`: `run.sh` then drives them by single commands. An element ref
+  (`e12`) changes with the page, so it names each element by role or label, such as
+  `$drive click "getByRole('button', { name: 'Save' })"`.
+- It seeds as a walk does, with names no earlier run used.
+
 ## Evidence
 
 Before you move on from what you drove:
