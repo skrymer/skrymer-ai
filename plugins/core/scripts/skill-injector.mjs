@@ -4,6 +4,9 @@
  * before it starts the work. The rules are the merged config's `skills.prompts`: the
  * packs', then the project's, then core's own.
  *
+ * A prompt the harness submits, a subagent's hand-back or a background task's notification, gets
+ * no reminder: nobody asked for work in it.
+ *
  * Advisory only. It never blocks a prompt and it fails open on any error.
  */
 
@@ -21,6 +24,12 @@ const PLUGIN_ROOT = join(dirname(fileURLToPath(import.meta.url)), '..')
  * drops the broad ones first, then core's general ones.
  */
 const MAX_REMINDERS = 3
+
+/**
+ * How a prompt starts that the harness submits and no user typed. Read from session transcripts, not
+ * documented: were one to change, its prompts would be matched again, as a user's are.
+ */
+const FROM_HARNESS = /^\s*(?:<task-notification>|(?:Another Claude session sent a message:\s*)?<agent-message\b)/
 
 /** The skills [prompt] should be reminded of, each with the reasons of every rule naming it. */
 function selectSkills(rules, prompt) {
@@ -59,7 +68,7 @@ async function main() {
   const payload = JSON.parse(readFileSync(0, 'utf8'))
   const started = performance.now()
   const prompt = payload?.prompt
-  if (typeof prompt !== 'string' || !prompt.trim()) return
+  if (typeof prompt !== 'string' || !prompt.trim() || FROM_HARNESS.test(prompt)) return
   const { config, errors } = await loadConfig(process.env.CLAUDE_PROJECT_DIR, PLUGIN_ROOT)
   if (errors) {
     const message = `skrymer-ai: the skill injector is off until the project config is fixed:\n${errors.join('\n')}`
