@@ -91,7 +91,7 @@
           {
             "type": "command",
             "command": "node \"${CLAUDE_PLUGIN_ROOT}/scripts/tdd-gate.mjs\"",
-            "timeout": 120,
+            "timeout": 150,
             "statusMessage": "Probity: checking TDD"
           },
           {

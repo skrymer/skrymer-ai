@@ -88,7 +88,7 @@ A test that existed on the base and that the branch deleted, renamed with its bo
 _Avoid_: "redundant", "flaky" or "covered elsewhere" as a justification; calling a new test or one moved without change weakened.
 
 **Finding class**:
-What a sign-off finding's fix changes, one word from a fixed list (`missing-behaviour`, `logic`, `edge-case`, `interface`, `concurrency`, `security`, `test-gap`, `test-weakened`, `design`, `naming-docs`, `build-config`), after Orthogonal Defect Classification's defect types. Each pack row carries one, with its **catching step**: the earliest step of the build that could have caught the finding (`own-review`, `lint`, `skill-rule`, `test`, `tdd-red`, or `judge-only`). The conductor picks both as it rows the finding, and the pack lint logs them, so rework is counted across issues (ADR 0051).
+What a sign-off finding's fix changes, one word from a fixed list (`missing-behaviour`, `logic`, `edge-case`, `interface`, `concurrency`, `security`, `test-gap`, `test-weakened`, `design`, `naming-docs`, `build-config`), after Orthogonal Defect Classification's defect types. Each pack row carries one, with its **catching step**: the earliest step of the build that could have caught the finding (`settling`, `own-review`, `lint`, `skill-rule`, `test`, `tdd-red`, or `judge-only`). The conductor picks both as it rows the finding, and the pack lint logs them, so rework is counted across issues (ADR 0051).
 _Avoid_: classing by the agent that found it or by severity; renaming a class, which breaks old counts.
 
 **Escaped bug**:

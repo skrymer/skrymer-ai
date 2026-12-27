@@ -73,7 +73,7 @@ const ONCE = {
   ],
   events: [
     ['10:00:30', 'sign-off-plan', { gates: ['code-review'] }],
-    ['10:04:00', 'findings', { rows: [row('CR-1', 'code-reviewer', 'edge-case', 'test', 'fixed'), row('CR-2', 'code-reviewer', 'design', 'own-review', 'other')] }],
+    ['10:04:00', 'findings', { rows: [row('CR-1', 'code-reviewer', 'edge-case', 'test', 'fixed'), row('CR-2', 'code-reviewer', 'design', 'settling', 'other')] }],
   ],
 }
 
@@ -198,7 +198,7 @@ test('across issues the report totals the rework, tables findings by gate, class
       '| --- | --- | --- | --- | --- | --- |\n' +
       '| code-reviewer | edge-case | test | 2 | 2 | 12, 42 |\n' +
       '| adversary | missing-behaviour | judge-only | 1 | 1 | 42 |\n' +
-      '| code-reviewer | design | own-review | 1 | 0 | 12 |\n' +
+      '| code-reviewer | design | settling | 1 | 0 | 12 |\n' +
       '| code-reviewer | logic | tdd-red | 1 | 1 | 42 |\n'
   )
   assert.equal(section(stdout, 'recurring across issues'), '--- recurring across issues\nedge-case: 2 findings in issues 12, 42; by code-reviewer 2; catchable at test 2\n')

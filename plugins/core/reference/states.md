@@ -68,4 +68,4 @@ A choice that the design document, an ADR or a standing answer (`docs/standing-a
 
 An issue that changes nothing a screen, an endpoint, a job or a rule over data does has no states to settle and gets no such criteria, though it may still hold a choice. Its line reads `**States:** none, no screen, endpoint, job or rule over data changes.`
 
-The sign-off's preflight warns when an issue has no filled-in `**States:**` line, or one nobody confirmed. By then the change is built: the sign-off reports the warning and goes on, and never writes the criteria itself.
+On a branch that names a GitHub issue without a filled-in `**States:**` line, the first write to a TDD-gated file is refused, once. The sign-off's preflight warns of the same, and of a line nobody confirmed. By then the change is built: the sign-off reports the warning and goes on, and never writes the criteria itself.

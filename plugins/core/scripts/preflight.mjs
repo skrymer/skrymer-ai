@@ -313,7 +313,7 @@ function isLocal(projectDir, issue, kind) {
 }
 
 /** The text of [issue], a local file's or the body and comments of one on GitHub, or null when it can't be read. */
-function issueText(projectDir, issue, { kind }) {
+export function issueText(projectDir, issue, { kind }) {
   if (isLocal(projectDir, issue, kind)) {
     try {
       return readFileSync(resolve(projectDir, issue), 'utf8')
