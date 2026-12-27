@@ -66,7 +66,7 @@ Be specific about edge cases and error conditions.
 - [ ] Specific, testable criterion 2
 - [ ] Specific, testable criterion 3
 
-**States:** <the states the criteria settle, and any that can't occur with the reason, or "none, no screen, endpoint or job changes.">
+**States:** <the states the criteria settle, and any that can't occur with the reason, or "none, no screen, endpoint, job or rule over data changes.">
 
 **Choices:** <what the user settled that the criteria don't show: an existing test that changes, what is left out, the rule that settled one before. Leave the line out with none>
 
@@ -112,7 +112,7 @@ and append "..." to indicate truncation.
 - [ ] Truncated descriptions end with "..."
 - [ ] The total length including "..." does not exceed 1024 chars
 
-**States:** none, no screen, endpoint or job changes.
+**States:** none, no screen, endpoint, job or rule over data changes.
 
 **Out of scope:**
 - Changing the 1024 char limit itself
@@ -157,7 +157,7 @@ checked for matches.
 - [ ] During triage, existing `.out-of-scope/` files are checked and surfaced
       when a new issue matches a prior rejection
 
-**States:** none, no screen, endpoint or job changes.
+**States:** none, no screen, endpoint, job or rule over data changes.
 
 **Out of scope:**
 - Automated matching (human confirms the match)

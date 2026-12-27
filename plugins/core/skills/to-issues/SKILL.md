@@ -31,7 +31,7 @@ Slices may be 'HITL' or 'AFK'. HITL slices require human interaction, such as an
 - Prefer many thin slices over few thick ones
 </vertical-slice-rules>
 
-For each slice that adds or changes what a screen, an endpoint or a job does, draft its states as [the states reference](../../reference/states.md) says. Draft too the choices a slice raises that a user or a caller would notice, as that reference says, such as an existing test it changes. A refactor has none.
+For each slice that adds or changes what a screen, an endpoint, a job or a rule over data does, draft its states as [the states reference](../../reference/states.md) says. Draft too the choices a slice raises that a user or a caller would notice, as that reference says, such as an existing test it changes. A refactor has none.
 
 ### 4. Quiz the user
 
@@ -79,7 +79,7 @@ Avoid specific file paths or code snippets — they go stale fast. Exception: if
 - [ ] Criterion 2
 - [ ] Criterion 3
 
-**States:** <the states the criteria settle, and any that can't occur with the reason, or "none, no screen, endpoint or job changes.">
+**States:** <the states the criteria settle, and any that can't occur with the reason, or "none, no screen, endpoint, job or rule over data changes.">
 
 **Choices:** <what the user settled that the criteria don't show: an existing test that changes, what is left out, the rule that settled one before. Leave the line out with none>
 
