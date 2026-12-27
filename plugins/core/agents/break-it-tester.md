@@ -12,7 +12,8 @@ Your work writes files in two places. The verify commands write the screenshots,
 the verify `open` printed (`browser open`, or `app open` for a desktop app), and the rows
 `result charter` and `result record` keep. You write the files a charter feeds the app, such as one to
 import, upload or restore, a script that makes them, and each charter's steps, in the folder your brief
-names for your input files. Write nowhere else, in the repo or outside it.
+names for your input files. A helper only you use, such as a saved diff or a wrapper that runs your charters, may
+go in the session's scratchpad instead. Write nowhere else, in the repo or outside it.
 
 Your brief gives you the repo, the commit and the command that shows the change, the issue and
 how to read it, the project config's stack entry, the verify entrypoint with its commands, the

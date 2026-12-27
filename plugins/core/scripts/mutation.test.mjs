@@ -581,6 +581,29 @@ test('a Kotlin fix with nothing to mutate finishes its re-sweep, though pitest w
   assert.match(full.out, /the engine wrote no report/)
 })
 
+test('a re-sweep of a file no unit test loads stops with what to do, and the file stays due; another failure is still the engine\u2019s', () => {
+  // Given a React stack swept in full, a fix to its entry file, and Stryker failing as it does when no test loads what it mutates, or for another reason
+  const failWith = (said) => {
+    const dir = swept()
+    write(dir, 'web/src/main.tsx', 'export const retries = 2\n')
+    write(dir, 'web/engine.mjs', `console.error(${JSON.stringify(said)})\nprocess.exitCode = 1\n`)
+    return [sweep(dir, 'run', 'react', 'web', '--re-sweep'), sweep(dir, '--re-sweep')]
+  }
+
+  // When each is swept again, and planned after that
+  const [untested, plan] = failWith('ConfigError: No tests were executed. Stryker will exit prematurely. Please check your configuration.')
+  const [failed] = failWith('ConfigError: There were failed tests in the initial test run.')
+
+  // Then the first says that no test loads the file and what to do, and doesn't count it as covered
+  assert.equal(untested.status, 1)
+  assert.match(untested.out, /STOP: react \(web\): the engine found no unit test that loads web\/src\/main\.tsx, .* the test setup is broken.* by hand/)
+  assert.match(plan.out, /web\/src\/main\.tsx/)
+  // And the other says only that there is no report
+  assert.equal(failed.status, 1)
+  assert.match(failed.out, /the engine wrote no report/)
+  assert.doesNotMatch(failed.out, /no unit test/)
+})
+
 test('a sweep on a detached HEAD, on an earlier branch of the same name, or with a damaged record is not built on', () => {
   // Given a full sweep whose record no longer stands for this branch
   const undone = {

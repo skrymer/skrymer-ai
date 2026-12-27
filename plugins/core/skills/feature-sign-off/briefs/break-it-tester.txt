@@ -5,5 +5,5 @@ Verify: {verify}
 The app: {app}. Targets: {targets}
 Driving: {driving}
 Heuristics: {heuristics}; inputs: {inputs}
-Your input files: {inputDir}, {handedOn}, and nowhere else
+Your input files: {inputDir}, {handedOn}, and nowhere else, but for helpers of your own in the session's scratchpad
 Claims: {claims}

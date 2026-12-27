@@ -224,6 +224,7 @@ function sweep(stack, stacks, branch, again, projectDir) {
   if (run.error || run.signal || run.status > 128) throw new Stop(`${label(stack)}: the engine was stopped before it finished ${ended} Nothing it covered counts; sweep again.`)
   // Only a re-sweep may find nothing: the full sweep showed that the engine does make mutants here.
   const isEmpty = again && !existsSync(reportPath) && Boolean(stack.nothingToMutate?.test(readFileSync(logPath, 'utf8')))
+  if (!existsSync(reportPath) && stack.noTestRan?.test(readFileSync(logPath, 'utf8'))) throw new Stop(`${label(stack)}: the engine found no unit test that loads ${scope.join(', ')}, so nothing was measured ${ended} If tests of these files exist, the test setup is broken: fix it and sweep again. If none do, as for an app's entry file, test each changed behaviour by hand: change the line, see a test that runs the app fail, put it back, and say so in the report.`)
   if (!existsSync(reportPath) && !isEmpty) throw new Stop(`${label(stack)}: the engine wrote no report at ${reportName} ${ended}`)
   const report = isEmpty ? null : readFileSync(reportPath, 'utf8')
   let total

@@ -442,7 +442,7 @@ test('a mutant triager’s brief needs a label, so one stack’s brief never ove
 })
 
 /** The folder a tester's [brief] names for its input files. */
-const inputDirOf = (brief) => /^Your input files: (.+?), (?:an empty folder|empty but for the steps).*, and nowhere else$/m.exec(brief)?.[1]
+const inputDirOf = (brief) => /^Your input files: (.+?), (?:an empty folder|empty but for the steps).*, and nowhere else, but for helpers of your own in the session's scratchpad$/m.exec(brief)?.[1]
 
 test('the break-it tester’s brief carries the change, the issue and how to drive the app, never the walk-through’s results', () => {
   // Given a committed change
@@ -480,7 +480,7 @@ Verify: node /plugins/web-e2e/scripts/verify.mjs; run from the project root
 The app: http://127.0.0.1:4173/. Targets: desktop 1280x800
 Driving: /plugins/web-e2e/skills/verify/references/driving.md
 Heuristics: /plugins/web-e2e/skills/verify/references/heuristics.md; inputs: /plugins/web-e2e/skills/verify/references/probing.md
-Your input files: ${inputDir}, an empty folder, and nowhere else
+Your input files: ${inputDir}, an empty folder, and nowhere else, but for helpers of your own in the session's scratchpad
 Claims: none, run standalone
 `
   )
@@ -783,7 +783,7 @@ test('a tester told to drive a charter again gets the steps the latest earlier t
   // Then it has the first's import and the second's cart, its brief names both, and the relaunch starts from the same
   assert.deepEqual(handed, ['EX-12.1/in/jan.csv', 'EX-12.1/run.sh', 'EX-12.2/run.sh'])
   assert.equal(cart, 'two')
-  assert.equal(third.said, 'Your input files: <folder>, empty but for the steps an earlier tester left for EX-12.1, EX-12.2, and nowhere else')
+  assert.equal(third.said, "Your input files: <folder>, empty but for the steps an earlier tester left for EX-12.1, EX-12.2, and nowhere else, but for helpers of your own in the session's scratchpad")
   assert.deepEqual([relaunched, files()], [third, handed])
 })
 
@@ -802,7 +802,7 @@ test('a tester gets no steps where the earlier folder is gone, or from a sign-of
   const closed = tester(dir, undefined, again).said
 
   // Then each brief says there is nothing to run
-  assert.deepEqual([gone, closed], Array(2).fill('Your input files: <folder>, an empty folder, since no earlier tester left steps to run, and nowhere else'))
+  assert.deepEqual([gone, closed], Array(2).fill("Your input files: <folder>, an empty folder, since no earlier tester left steps to run, and nowhere else, but for helpers of your own in the session's scratchpad"))
 })
 
 test('the verdict auditor’s brief names the decisions file, or none before a decision is logged', () => {
