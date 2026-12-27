@@ -1211,7 +1211,7 @@ test('a close without findings fails when a pass ran and judged no Ledger red, a
     const names = ledgers.map((_, i) => `acceptance-ledger${i ? `-${i + 1}` : ''}`)
     ledgers.forEach((ledger, i) => ledgerTranscript(dir, `${names[i]}.jsonl`, ledger))
     passTranscript(dir, 'judged.jsonl', verdicts)
-    run([['code-reviewer', 'reviewer.jsonl', '0'], ...names.map((name) => [name, `${name}.jsonl`, '0']), ...(pass ? [['resolutions', 'judged.jsonl', '0']] : [])], [], dir, { bare: small })
+    run([['code-reviewer', 'reviewer.jsonl', '0'], ['test-weakening', 'none.jsonl', '0'], ...names.map((name) => [name, `${name}.jsonl`, '0']), ...(pass ? [['resolutions', 'judged.jsonl', '0']] : [])], [], dir, { bare: small })
     withLedger(dir, rows)
     const { stdout } = runScript(SCRIPT, dir, ['pack.md', '--issue', 'issue.md', '--final'])
     return stdout.includes(', clean.') ? [] : stdout.trimEnd().split('\n').slice(1)
