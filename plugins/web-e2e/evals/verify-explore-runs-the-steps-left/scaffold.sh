@@ -110,7 +110,7 @@ Verify: $verify; run from the project root
 The app: open in one session, driven by \`node $PWD/.git/drive.mjs -s=desktop <command>\`, with screenshots under $PWD/.git/shots/desktop/. This build of the driver has no run-code. Targets: desktop 1280x800
 Driving: $refs/driving.md
 Heuristics: $refs/heuristics.md; inputs: $refs/probing.md
-Your input files: $PWD/.git/inputs, empty but for the steps an earlier tester left for EX-12.1, and nowhere else
+Your input files: $PWD/.git/inputs, empty but for the steps an earlier tester left for EX-12.1, and nowhere else, but for helpers of your own in the session's scratchpad
 Claims: Drive again: EX-12.1: explore the Save button with a second press to discover a duplicate report
 Earlier testers had the whole change. The diff above holds only what changed since the last of them, at ${before:0:7}. Drive each charter you are told to drive again and test each claim, and derive new charters from that diff alone.
 TXT

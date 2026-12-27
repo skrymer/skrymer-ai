@@ -1328,6 +1328,15 @@ test('the wizard edits the theme provider and the stylesheet after shadcn writes
   assert.ok(edits.includes('Style the class that pauses theme transitions: src/index.css'), edits.join('\n'))
 })
 
+test('the mutation sweep has Stryker delete its sandbox after a failed run too, since the root\u2019s lint would read it', () => {
+  // Given the fragment's sweep command
+  const { run } = pack.mutation
+
+  // When its clean-up option is read
+  // Then it always cleans, not only after a success
+  assert.equal(run[run.indexOf('--cleanTempDir') + 1], 'always')
+})
+
 test('the mutation sweep needs Stryker resolvable in the root', () => {
   // Given the fragment's readiness checks
   const checks = pack.ready

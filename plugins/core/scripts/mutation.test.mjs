@@ -581,6 +581,23 @@ test('a Kotlin fix with nothing to mutate finishes its re-sweep, though pitest w
   assert.match(full.out, /the engine wrote no report/)
 })
 
+test('a React fix to a file no unit test loads finishes its re-sweep, though Stryker writes no report, and a full sweep like it stops', () => {
+  // Given a React stack swept in full, a fix to its entry file, and Stryker failing as it does when no test loads what it mutates
+  const dir = swept()
+  write(dir, 'web/src/main.tsx', 'export const retries = 2\n')
+  write(dir, 'web/engine.mjs', "console.error('ConfigError: No tests were executed. Stryker will exit prematurely. Please check your configuration.')\nprocess.exitCode = 1\n")
+
+  // When it is swept again, and in full
+  const again = sweep(dir, 'run', 'react', 'web', '--re-sweep')
+  const full = sweep(dir, 'run', 'react', 'web')
+
+  // Then the re-sweep finishes and names the file to test by hand, and the full sweep doesn't finish
+  assert.equal(again.status, 0, again.out)
+  assert.match(again.out, /NOT MEASURED: no mutant ran in web\/src\/main\.tsx\..*test it by hand/)
+  assert.equal(full.status, 1)
+  assert.match(full.out, /the engine wrote no report/)
+})
+
 test('a sweep on a detached HEAD, on an earlier branch of the same name, or with a damaged record is not built on', () => {
   // Given a full sweep whose record no longer stands for this branch
   const undone = {

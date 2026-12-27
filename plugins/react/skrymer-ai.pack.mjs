@@ -281,7 +281,10 @@ export default {
   mutation: {
     engine: 'stryker',
     source: SOURCE,
-    run: ['pnpm', 'exec', 'stryker', 'run', '--mutate', '{targets}', '--reporters', 'json,clear-text'],
+    // A sandbox left by a failed run holds a second copy of the root, which its lint then reads.
+    run: ['pnpm', 'exec', 'stryker', 'run', '--mutate', '{targets}', '--reporters', 'json,clear-text', '--cleanTempDir', 'always'],
+    // Files no unit test loads, such as the app's entry, make Stryker fail with no report.
+    nothingToMutate: /No tests were executed/,
     report: 'reports/mutation/mutation.json',
     // Mutants that broke the run rather than a test: with no others, the sweep measured nothing.
     unmeasured: (json) => json.match(/"status":\s*"RuntimeError"/g)?.length ?? 0,

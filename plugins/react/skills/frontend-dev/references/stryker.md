@@ -5,7 +5,7 @@ expects of the project, and the places Stryker is blind.
 
 ## What the sweep runs
 
-By default it runs `pnpm exec stryker run --mutate <files> --reporters json,clear-text` in the
+By default it runs `pnpm exec stryker run --mutate <files> --reporters json,clear-text --cleanTempDir always` in the
 stack root and reads `reports/mutation/mutation.json`. The scope is the changed `.ts`, `.tsx`,
 `.js` and `.jsx` files under `src/` (or a Next.js, Remix or Expo app's `app/`, `pages/`,
 `components/`, `hooks/`, `lib/` and `utils/`), minus tests and what the TDD gate ignores:
