@@ -1172,6 +1172,35 @@ test('a rejected row split since is held part by part, and a rejected Ledger row
   assert.deepEqual(ledgers.map((problem) => problem.split(':')[0]), ['- acceptance-ledger AC-2'])
 })
 
+test('a Ledger row that cites a red needs a verdict before the close too, unless a later ledger replaced it or it became a finding', () => {
+  // Given a first ledger with a pinned row and one that became a finding, and a second ledger that pins a row again and a new one
+  const lint = (later, final = true) => {
+    const dir = tempDir('pack-lint-')
+    const pinned = 'MET (test: a total of 2.005 rounds to 2.01)'
+    ledgerTranscript(dir, 'ledger.jsonl', [['AC-1', pinned], ['AC-2', pinned]])
+    ledgerTranscript(dir, 'ledger-2.jsonl', [['AC-1', pinned], ['AC-3', pinned]])
+    const passes = { resolutions: [['AL-1', 'UPHELD'], ['acceptance-ledger AC-1', 'UPHELD']], ...later }
+    lintPasses(passes, {
+      dir,
+      rows: [['AL-1', 'acceptance-ledger', 'AC-2: the test passes under its mutation', 'test the boundary', 'Dismissed: as is']],
+      more: [['acceptance-ledger', 'ledger.jsonl', '0'], ['acceptance-ledger-2', 'ledger-2.jsonl', '0']],
+    })
+    writeFileSync(join(dir, 'pack.md'), readFileSync(join(dir, 'pack.md'), 'utf8').replace('| code-reviewer | reviewer.jsonl | 1 |', '| code-reviewer | reviewer.jsonl | 0 |'))
+    const met = 'MET: a total of 2.005 rounds to 2.01 — red red/CR-1.log'
+    withLedger(dir, [['acceptance-ledger', 'AC-1', met], ['acceptance-ledger', 'AC-2', 'MISSING → AL-1'], ['acceptance-ledger-2', 'AC-1', met], ['acceptance-ledger-2', 'AC-3', met]])
+    const { stdout } = runScript(SCRIPT, dir, ['pack.md', '--issue', 'issue.md', ...(final ? ['--final'] : [])])
+    return stdout.includes(', clean.') ? [] : stdout.trimEnd().split('\n').slice(1)
+  }
+
+  // When the pack is linted before the close, at the close, and once a second pass judged the second ledger's rows
+  const [early, unseen, judged] = [lint({}, false), lint({}), lint({ 'resolutions-2': [['acceptance-ledger-2 AC-1', 'UPHELD'], ['acceptance-ledger-2 AC-3', 'UPHELD']] })]
+
+  // Then only the close without that pass fails, and names the second ledger's two rows
+  assert.deepEqual([early, judged], [[], []])
+  assert.equal(unseen.length, 1, unseen.join('\n'))
+  assert.match(unseen[0], /^- acceptance-ledger-2 AC-1, acceptance-ledger-2 AC-3: no resolutions pass gave a verdict on these rows, .* `--slot "rows=acceptance-ledger-2 AC-1,acceptance-ledger-2 AC-3"`\.$/)
+})
+
 test('a row added after the last resolutions pass needs a verdict of its own before the close', () => {
   // Given a pass that upheld the one row there was, and two rows added since
   const rows = ['CR-1.a', 'CR-1.b', 'CR-1.c'].map((id) => [id, 'code-reviewer', 'rounds', 'round half up', 'Dismissed: as is'])

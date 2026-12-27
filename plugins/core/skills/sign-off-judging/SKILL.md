@@ -152,5 +152,5 @@ For a change the plan sized as small, run only what
    checks the mandatory agents ran. List each pass under Sources by its brief's name (`resolutions`,
    `resolutions-2`), with the number of rows it rejected. Fix a rejected row, then have the pass check it again, with
    the next `--label` and `--slot rows=<ids>` (`all` for a full pass): the rejected rows, and every row added or changed since
-   the last pass, as when the fix brought a fresh break-it tester, and no other row. It ends when a pass rejects nothing
+   the last pass, the Ledger's `MET` rows too, as when the fix brought a fresh break-it tester or ledger, and no other row. It ends when a pass rejects nothing
    and no row is left that none judged: the last lint fails on one. It is not a second code review: it hunts nothing.
