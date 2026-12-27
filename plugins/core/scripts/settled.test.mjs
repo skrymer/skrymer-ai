@@ -8,33 +8,37 @@ import { git, gitProject, writeFiles } from './git-fixture.mjs'
 import { tempDir } from './temp-dir.mjs'
 
 const HERE = dirname(fileURLToPath(import.meta.url))
-const HOOK = join(HERE, 'settled-gate.mjs')
+const HOOK = join(HERE, 'tdd-gate.mjs')
 const SETTLED = '**States:** loading, empty, failed.'
 
 /**
  * A project on [branch] whose gh answers with [issues], each number's text, and fails for any other. [write] runs
- * the hook on a write and returns the reason it was refused, or null; [reads] is each issue gh was asked for.
+ * the TDD gate on a write and returns the reason it was refused, or null; [reads] is each issue gh was asked for,
+ * and [judgements] how many writes reached Probity, whose stand-in runs the shell line [probity].
  */
-function project({ branch = '12-refunds', issues = {}, tracker = 'github' } = {}) {
+function project({ branch = '12-refunds', issues = {}, tracker = 'github', probity = '' } = {}) {
   const dir = gitProject({ 'src/cart.ts': 'export {}\n', '.claude/skrymer-ai.config.mjs': `import { defineConfig } from 'skrymer-ai'\nexport default defineConfig({ tracker: { kind: '${tracker}' }, tdd: { files: ['src/**/*.ts'] } })\n` })
   if (branch) git(dir, 'switch', '-qc', branch)
-  const bin = tempDir('settled-gate-bin-')
+  const bin = tempDir('settled-bin-')
   const log = join(bin, 'asked.log')
   writeFileSync(join(bin, 'gh'), `#!/bin/sh\necho "$3" >> '${log}'\ncat "${bin}/$3" 2>/dev/null\n`)
   chmodSync(join(bin, 'gh'), 0o755)
+  const judged = join(bin, 'judged.log')
+  writeFileSync(join(bin, 'probity'), `#!/bin/sh\ncat > /dev/null\necho judged >> '${judged}'\n${probity}\n`)
+  chmodSync(join(bin, 'probity'), 0o755)
   const answer = (texts) => writeFiles(bin, texts)
   answer(issues)
-  const hook = (input) => spawnSync('node', [HOOK], { input, env: { ...process.env, PATH: `${bin}${delimiter}${process.env.PATH}`, CLAUDE_PROJECT_DIR: dir }, encoding: 'utf8' })
-  const write = ({ file = 'src/cart.ts', session = 's1' } = {}) => {
-    const { status, stdout } = hook(JSON.stringify({ hook_event_name: 'PreToolUse', tool_name: 'Write', tool_input: { file_path: join(dir, file), content: '' }, cwd: dir, session_id: session }))
+  const write = ({ file = 'src/cart.ts', session = 's1', root = dir } = {}) => {
+    const input = JSON.stringify({ hook_event_name: 'PreToolUse', tool_name: 'Write', tool_input: { file_path: join(root, file), content: '' }, cwd: root, session_id: session })
+    const { status, stdout } = spawnSync('node', [HOOK], { input, env: { ...process.env, PATH: `${bin}${delimiter}${process.env.PATH}`, CLAUDE_PROJECT_DIR: dir, SKRYMER_AI_PROBITY: join(bin, 'probity') }, encoding: 'utf8' })
     assert.equal(status, 0)
     if (!stdout) return null
     const out = JSON.parse(stdout).hookSpecificOutput
     assert.equal(out.permissionDecision, 'deny')
     return out.permissionDecisionReason
   }
-  const reads = () => (existsSync(log) ? readFileSync(log, 'utf8').trim().split('\n') : [])
-  return { dir, answer, hook, write, reads }
+  const lines = (file) => (existsSync(file) ? readFileSync(file, 'utf8').trim().split('\n') : [])
+  return { dir, answer, write, reads: () => lines(log), judgements: () => lines(judged).length }
 }
 
 test('the first gated write on a branch whose issue settled no states is refused once, with why and three ways on', () => {
@@ -120,25 +124,43 @@ test('a refusal that cannot be recorded is not given, so no write is held up twi
   assert.equal(write(), null)
 })
 
-test('input the settled gate cannot read lets the write through', () => {
-  // Given a project, and input that is no JSON
-  const { hook } = project()
+test('the refusal is not lost behind one of Probity: Probity judges the write only once the states were asked for', () => {
+  // Given an issue that settled nothing, and a Probity that refuses every write
+  const refuses = `echo '{"hookSpecificOutput":{"hookEventName":"PreToolUse","permissionDecision":"deny","permissionDecisionReason":"No red test."}}'`
+  const { write, judgements } = project({ issues: { 12: 'nothing' }, probity: refuses })
 
-  // When the hook reads it
-  const { status, stdout } = hook('not json')
+  // When a gated file is written twice
+  const first = [write(), judgements()]
+  const second = [write(), judgements()]
 
-  // Then it says nothing
-  assert.deepEqual([status, stdout], [0, ''])
+  // Then the first refusal is about the states, without a judgement, and the second is Probity's
+  assert.match(first[0], /#12 has no filled-in/)
+  assert.equal(first[1], 0)
+  assert.match(second[0], /No red test\./)
+  assert.equal(second[1], 1)
 })
 
-test('core runs the settled gate before each write, with time to read an issue', () => {
+test('a write in a worktree asks for the issue of the worktree’s branch, not the main checkout’s', () => {
+  // Given a main checkout on a branch that names no issue, and a worktree on one that does
+  const { dir, write } = project({ branch: 'spike', issues: { 12: 'nothing' } })
+  const worktree = join(tempDir('settled-worktree-'), 'refunds')
+  git(dir, 'worktree', 'add', '-qb', '12-refunds', worktree)
+
+  // When a gated file is written in each
+  const [inWorktree, inMain] = [write({ root: worktree }), write()]
+
+  // Then only the worktree's is refused
+  assert.match(inWorktree, /#12 has no filled-in/)
+  assert.equal(inMain, null)
+})
+
+test('the TDD gate’s hook outlasts reading the issues and Probity together', () => {
   // Given core's hooks.json
   const { hooks } = JSON.parse(readFileSync(join(HERE, '..', 'hooks', 'hooks.json'), 'utf8'))
 
-  // When its hooks on a write are read
-  const gate = hooks.PreToolUse.filter(({ matcher }) => matcher === '^(Write|Edit)$').flatMap((entry) => entry.hooks).filter(({ command }) => command.includes('/scripts/settled-gate.mjs'))
+  // When the TDD gate's timeout is read
+  const { timeout } = hooks.PreToolUse.flatMap((entry) => entry.hooks).find(({ command }) => command.includes('/scripts/tdd-gate.mjs'))
 
-  // Then the gate is one, and outlasts the reader's 10 seconds
-  assert.equal(gate.length, 1)
-  assert.ok(gate[0].timeout > 10)
+  // Then it is over the 25 seconds of the one and the 110 of the other, with time to answer
+  assert.ok(timeout >= 145, `${timeout} seconds`)
 })

@@ -5,6 +5,8 @@
  * the merged project config, so Probity starts only for a gated write and the project needs
  * no Probity config or install of its own (ADR 0005).
  *
+ * Before that it asks once for the states the branch's issue never settled (`settled.mjs`).
+ *
  * `SKRYMER_AI_PROBITY` names another command to run Probity with, such as a local install.
  *
  * A gated write that Probity can't judge, because it fails to start, crashes or runs past the
@@ -19,16 +21,18 @@ import { basename, dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { denyAs, isTddGated, loadConfigFor, withReportHint } from './config.mjs'
 import { gated, hookInput } from './events.mjs'
+import { unsettled } from './settled.mjs'
 
 const PLUGIN_ROOT = join(dirname(fileURLToPath(import.meta.url)), '..')
 const PROBITY_CONFIG = join(PLUGIN_ROOT, 'scripts', 'probity.config.mjs')
 const PROBITY = 'npx -y @nizos/probity@1.10.1'
-/** Inside the hook's 120-second timeout, which Claude Code would treat as a pass. */
+/** With the 25 seconds the settled check may take, inside the hook's 150-second timeout, which Claude Code would treat as a pass. */
 const PROBITY_TIMEOUT_MS = 110_000
 
 async function main() {
   const input = hookInput()
-  const filePath = JSON.parse(input)?.tool_input?.file_path
+  const payload = JSON.parse(input)
+  const filePath = payload?.tool_input?.file_path
   if (typeof filePath !== 'string') return
   const { dir, config, errors } = await loadConfigFor(process.env.CLAUDE_PROJECT_DIR, filePath, PLUGIN_ROOT)
   if (errors) {
@@ -38,6 +42,11 @@ async function main() {
   }
   if (!config) return
   if (!isTddGated(dir, filePath, config.tdd.files, config.tdd.ignore)) return
+  const unsettledStates = unsettled(dir, config, payload.session_id)
+  if (unsettledStates) {
+    process.stdout.write(JSON.stringify(denyAs('tdd-gate', unsettledStates)))
+    return
+  }
   const [command, ...args] = (process.env.SKRYMER_AI_PROBITY?.trim() || PROBITY).split(/\s+/)
   const probity = spawnSync(command, [...args, '--agent', 'claude-code', '--config', PROBITY_CONFIG], {
     input,

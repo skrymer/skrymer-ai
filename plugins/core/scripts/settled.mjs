@@ -1,29 +1,29 @@
-#!/usr/bin/env node
 /**
- * PreToolUse hook (Write, Edit): refuses the first write to a TDD-gated file on a branch whose GitHub
- * issue has no filled-in `**States:**` line, so what nobody settled is asked for before the build and
- * not found in the sign-off (`reference/states.md`). The sign-off's preflight still warns.
+ * What the TDD gate asks before it has a write judged: whether the issue the branch names settled its
+ * states (`reference/states.md`), so what nobody settled is asked for before the build and not found in
+ * the sign-off. The sign-off's preflight still warns.
+ *
+ * It is part of the TDD gate and no hook of its own: Claude Code runs a write's hooks side by side and
+ * shows the agent one refusal, which was the slowest hook's when measured, so a refusal given once
+ * would be lost behind the TDD gate's.
  *
  * It holds the work up once: each issue is refused at most once, whatever the session, and read at
  * most once in a session. Both are files in the repo's git dir, made before the refusal is given, so
  * one that can't be made refuses nothing. An issue that can't be read lets the write through, and a
  * later session asks again. An issue on a local tracker can't be found from the branch, since its
  * number repeats in each feature's folder.
- *
- * Fails open on any error: a gate that cannot read its input never blocks.
  */
 
 import { existsSync, mkdirSync, writeFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
-import { denyAs, isTddGated, loadConfigFor } from './config.mjs'
-import { gated, hookInput } from './events.mjs'
 import { statesOf } from './issue-states.mjs'
 import { issueText } from './preflight.mjs'
 import { issueAt } from './session-ledger.mjs'
 
-const PLUGIN_ROOT = join(dirname(fileURLToPath(import.meta.url)), '..')
-const STATES = join(PLUGIN_ROOT, 'reference', 'states.md')
+const STATES = join(dirname(fileURLToPath(import.meta.url)), '..', 'reference', 'states.md')
+/** No further issue is read after this long. A read takes 10 seconds at most, so all of them take under 25, which the hook's timeout leaves beside Probity's. */
+const READING_MS = 15_000
 
 /** Makes the file [path], or returns false when it is there: of two writes at once, one makes it. */
 function mark(path) {
@@ -48,25 +48,26 @@ const refusal = (issues) =>
   '- There is nothing to settle: add "**States:** none, no screen, endpoint, job or rule over data changes."\n' +
   'Then write the file again. This is asked once for an issue.'
 
-async function main() {
-  const payload = JSON.parse(hookInput())
-  const filePath = payload?.tool_input?.file_path
-  if (typeof filePath !== 'string') return
-  const { dir, config } = await loadConfigFor(process.env.CLAUDE_PROJECT_DIR, filePath, PLUGIN_ROOT)
-  // The TDD gate says so when the config doesn't load.
-  if (!config || config.tracker.kind !== 'github' || !isTddGated(dir, filePath, config.tdd.files, config.tdd.ignore)) return
-  const at = issueAt(dir)
-  if (!at) return
-  const records = join(at.common, 'skrymer-ai', 'settled-gate')
-  const session = String(payload.session_id ?? 'none').replace(/[^\w-]/g, '')
-  const unsettled = at.issues.filter((issue) => {
-    if (existsSync(join(records, `${issue}.refused`)) || !mark(join(records, `${issue}.read-${session}`))) return false
-    const text = issueText(dir, String(issue), config.tracker)
-    return text !== null && statesOf(text) === 'missing'
-  })
-  const refused = unsettled.filter((issue) => mark(join(records, `${issue}.refused`)))
-  if (refused.length) process.stdout.write(JSON.stringify(denyAs('settled-gate', refusal(refused))))
+/**
+ * The refusal of a gated write in the project at [dir] whose branch names issues that settled nothing,
+ * or null. Null too when the check itself fails: it never blocks a write it can't judge.
+ */
+export function unsettled(dir, { tracker }, session) {
+  if (tracker.kind !== 'github') return null
+  try {
+    const at = issueAt(dir)
+    if (!at) return null
+    const records = join(at.common, 'skrymer-ai', 'settled')
+    const reader = String(session ?? 'none').replace(/[^\w-]/g, '')
+    const started = Date.now()
+    const missing = at.issues.filter((issue) => {
+      if (existsSync(join(records, `${issue}.refused`)) || Date.now() - started > READING_MS || !mark(join(records, `${issue}.read-${reader}`))) return false
+      const text = issueText(dir, String(issue), tracker)
+      return text !== null && statesOf(text) === 'missing'
+    })
+    const refused = missing.filter((issue) => mark(join(records, `${issue}.refused`)))
+    return refused.length ? refusal(refused) : null
+  } catch {
+    return null
+  }
 }
-
-// Fail open: a gate that cannot read its input must not block a write.
-await gated('settled-gate', main)

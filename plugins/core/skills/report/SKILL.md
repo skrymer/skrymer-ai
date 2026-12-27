@@ -21,7 +21,7 @@ project's directory, remote, package and Gradle names, stack roots, paths and th
 The user may give only a sentence. Find the rest in this session, and ask only for what isn't
 there:
 
-- **What misfired**, by its plugin name: a gate (`core`'s `tdd-gate`, `skill-gate`, `settled-gate`,
+- **What misfired**, by its plugin name: a gate (`core`'s `tdd-gate`, `skill-gate`,
   `duplication-gate`, `migration-gate`, `gated-write-guard`, `test-output-guard`, `push-guard`, `plan-mode-guard`,
   `bash-write-check`), another hook
   (`format`), a skill (`core:tdd`, `react:frontend-dev`) or an agent (`core:adversary`). A gate's
