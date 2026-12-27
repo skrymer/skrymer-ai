@@ -125,7 +125,7 @@ test("the lint fails on a class or a step that isn't on its fixed list, or left 
     'pack lint: 3 problems. Fix the pack before the resolutions pass reads it.',
     `- CR-1: the class reads "rounding"; it is one of ${classes}.`,
     `- CR-2: the class reads ""; it is one of ${classes}.`,
-    '- CR-3: the step reads "code review"; it is one of own-review, lint, skill-rule, test, tdd-red, judge-only.',
+    '- CR-3: the step reads "code review"; it is one of settling, own-review, lint, skill-rule, test, tdd-red, judge-only.',
   ])
 })
 
@@ -139,7 +139,7 @@ test("a clean lint on an issue's branch logs each finding's agent, class, step a
     [['code-reviewer-2', 'reviewer.jsonl', '2'], ['design-reviewer', 'reviewer.jsonl', '1'], ['mutant-triager (react web)', 'triager.jsonl', 'survivors react-web.survivors']],
     [
       ['CR-1', 'code-reviewer-2', 'the total rounds half down', 'round half up', 'FIXED: a total of 2.005 rounds to 2.01 — red red/CR-1.log', 'logic', 'test'],
-      ['CR-2', 'code-reviewer-2', 'the helper duplicates format()', 'call format()', 'Dismissed: format() pads to 8', 'design', 'own-review'],
+      ['CR-2', 'code-reviewer-2', 'the helper duplicates format()', 'call format()', 'Dismissed: format() pads to 8', 'design', 'settling'],
       ['DR-1', 'design-reviewer', 'invoiceSummary formats cents by hand', 'call formatCents', `REFACTORED: ${sha} — check red/CR-1.log`, 'design', 'lint'],
       ['MT-1', 'mutant-triager (react web)', 'src/cart.ts:3 real gap', 'test the boundary', 'FIXED: a total of 2.005 rounds to 2.01 — red red/CR-1.log', 'test-gap', 'tdd-red'],
       ['MT-2', 'mutant-triager (react web)', 'src/cart.ts:9 equivalent', 'none', 'Equivalent: reduce from 0 returns 0', '`test-gap`', '`judge-only`'],
@@ -163,7 +163,7 @@ test("a clean lint on an issue's branch logs each finding's agent, class, step a
         'pack-lint',
         [
           { id: 'CR-1', agent: 'code-reviewer-2', class: 'logic', step: 'test', outcome: 'fixed' },
-          { id: 'CR-2', agent: 'code-reviewer-2', class: 'design', step: 'own-review', outcome: 'other' },
+          { id: 'CR-2', agent: 'code-reviewer-2', class: 'design', step: 'settling', outcome: 'other' },
           { id: 'DR-1', agent: 'design-reviewer', class: 'design', step: 'lint', outcome: 'refactored' },
           { id: 'MT-1', agent: 'mutant-triager (react web)', class: 'test-gap', step: 'tdd-red', outcome: 'fixed' },
           { id: 'MT-2', agent: 'mutant-triager (react web)', class: 'test-gap', step: 'judge-only', outcome: 'other' },

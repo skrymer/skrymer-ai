@@ -31,6 +31,7 @@ findings only a fresh reader sees.
 
 | step | catches it |
 | --- | --- |
+| `settling` | the issue's own criteria: a state or an edge the build never settled with the user |
 | `own-review` | the author's own read of the diff before the sign-off |
 | `lint` | a lint rule or architecture test, existing or one that could be written |
 | `skill-rule` | a rule in a skill or playbook the build follows |
