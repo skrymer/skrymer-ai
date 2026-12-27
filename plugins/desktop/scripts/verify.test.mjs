@@ -97,7 +97,7 @@ test('the core locator passes over a cached core whose verify-common lacks an ex
   const cache = tempDir('desktop-core-cache-')
   writeFiles(cache, { 'desktop/1.2.0/.keep': '' })
   cachedCore(cache, '1.2.0', 'export function startTimeOf() {}\n')
-  const current = cachedCore(cache, '1.1.0', 'export function startTimeOf() {}\nexport function writeFileAtomic(path, data) {}\nexport function removeAtomicTemps(path) {}\n')
+  const current = cachedCore(cache, '1.1.0', 'export function startTimeOf() {}\nexport function writeFileAtomic(path, data) {}\nexport function removeAtomicTemps(path) {}\nexport function groupLives(pgid) {}\n')
 
   // When the pack looks for core
   const found = coreDir(join(cache, 'desktop', '1.2.0'))
@@ -110,7 +110,7 @@ test('the core locator takes a core whose verify-common exports what the pack ca
   // Given a pack in the plugin cache and a core at its version that exports through an export list
   const cache = tempDir('desktop-core-list-')
   writeFiles(cache, { 'desktop/1.2.0/.keep': '' })
-  const core = cachedCore(cache, '1.2.0', 'function writeFileAtomic() {}\nconst removeAtomicTemps = () => {}\nexport {\n  writeFileAtomic,\n  removeAtomicTemps as removeAtomicTemps,\n}\n')
+  const core = cachedCore(cache, '1.2.0', 'function writeFileAtomic() {}\nconst removeAtomicTemps = () => {}\nfunction groupLives() {}\nexport {\n  groupLives,\n  writeFileAtomic,\n  removeAtomicTemps as removeAtomicTemps,\n}\n')
 
   // When the pack looks for core
   // Then it takes it

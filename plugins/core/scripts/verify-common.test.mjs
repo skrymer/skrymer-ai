@@ -1,11 +1,12 @@
 import assert from 'node:assert/strict'
 import { spawn, spawnSync } from 'node:child_process'
 import { chmodSync, lstatSync, mkdirSync, readdirSync, readFileSync, realpathSync, statSync, symlinkSync, writeFileSync } from 'node:fs'
+import { availableParallelism } from 'node:os'
 import { join } from 'node:path'
 import { test } from 'node:test'
 import { gitProject, writeFiles } from './git-fixture.mjs'
 import { tempDir } from './temp-dir.mjs'
-import { removeAtomicTemps, startTimeOf, stopGroup, verifyDir, withLock, writeFileAtomic } from './verify-common.mjs'
+import { groupAlive, groupLives, removeAtomicTemps, startTimeOf, stopGroup, verifyDir, withLock, writeFileAtomic } from './verify-common.mjs'
 
 /** A process leading a group of its own, stopped so it can't act on a signal, as a hung backend. */
 function stoppedLeader(t) {
@@ -17,6 +18,14 @@ function stoppedLeader(t) {
   })
   process.kill(child.pid, 'SIGSTOP')
   return child.pid
+}
+
+/** Resolves once [met] holds, or throws after 5 seconds. */
+async function until(met) {
+  for (const deadline = Date.now() + 5_000; !met(); ) {
+    if (Date.now() > deadline) throw new Error('waited 5 seconds in vain')
+    await new Promise((resolve) => setTimeout(resolve, 10))
+  }
 }
 
 for (const leaderFirst of [false, true]) {
@@ -31,6 +40,54 @@ for (const leaderFirst of [false, true]) {
     assert.equal(startTimeOf(pid, { args: false }), null)
   })
 }
+
+/** Whether this machine can hold a process back from the CPU: Linux's taskset, and a core to spare for the test itself. */
+const CAN_PIN = process.platform === 'linux' && availableParallelism() > 1 && spawnSync('taskset', ['-c', '0', 'true']).status === 0
+
+test('stopGroup waits for a killed child that is slow to die, not for its leader alone', { skip: !CAN_PIN && 'needs taskset and two cores' }, async (t) => {
+  // Given a core two busy loops hold, and on it a group (timeout would leave it for one of its own) whose leader exits on TERM and leaves a child that gets the CPU last
+  const pinned = (script) => spawn('taskset', ['-c', '0', 'timeout', '--foreground', '30', 'sh', '-c', script], { detached: true, stdio: 'ignore' })
+  const loops = [1, 2].map(() => pinned('while :; do :; done'))
+  t.after(() => {
+    for (const { pid } of loops) process.kill(-pid, 'SIGKILL')
+  })
+  const left = []
+  for (let i = 0; i < 5; i++) {
+    const { pid } = spawn('taskset', ['-c', '0', 'sh', '-c', `trap 'exit 0' TERM; nice -n 19 timeout --foreground 30 sh -c 'while :; do :; done' & sleep 30 & wait`], { detached: true, stdio: 'ignore' })
+    t.after(() => {
+      try {
+        process.kill(-pid, 'SIGKILL')
+      } catch {}
+    })
+    await new Promise((resolve) => setTimeout(resolve, 300))
+
+    // When the group is stopped, leader first
+    await stopGroup(pid, 5_000, { leaderFirst: true })
+    left.push(groupLives(pid))
+  }
+
+  // Then none of it runs once stopGroup returns
+  assert.deepEqual(left, [false, false, false, false, false])
+})
+
+test('a group that holds only a zombie is gone, and stopGroup does not wait for its reaping', { skip: process.platform !== 'linux' && 'reads /proc' }, async (t) => {
+  // Given a group leader killed while its parent is stopped, so nobody reaps it
+  const parent = spawn(process.execPath, ['-e', `const { pid } = require('node:child_process').spawn('sleep', ['30'], { detached: true, stdio: 'ignore' }); process.stdout.write(String(pid)); setInterval(() => {}, 1000)`], { stdio: ['ignore', 'pipe', 'inherit'] })
+  t.after(() => parent.kill('SIGKILL'))
+  const pid = Number(await new Promise((resolve) => parent.stdout.once('data', resolve)))
+  process.kill(parent.pid, 'SIGSTOP')
+  process.kill(pid, 'SIGKILL')
+  await until(() => startTimeOf(pid) === null)
+
+  // When its group is stopped
+  const started = Date.now()
+  await stopGroup(pid, 0, { leaderFirst: true })
+
+  // Then it is still there for the kernel, counts as gone, and took none of the 2 seconds
+  assert.equal(groupAlive(pid), true)
+  assert.equal(groupLives(pid), false)
+  assert.ok(Date.now() - started < 1_000, `took ${Date.now() - started}ms`)
+})
 
 const VERIFY_COMMON = JSON.stringify(new URL('./verify-common.mjs', import.meta.url).href)
 

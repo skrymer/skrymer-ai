@@ -134,12 +134,25 @@ export function groupAlive(pid) {
 }
 
 /**
+ * Whether the group [pgid] holds a process that isn't a zombie. A process killed while its parent
+ * can't reap it, such as a backend whose app was killed while stopped, is gone but stays in its
+ * group until its new parent reaps it.
+ */
+export function groupLives(pgid) {
+  if (!groupAlive(pgid)) return false
+  return spawnSync('ps', ['-A', '-o', 'pgid=,stat='], { encoding: 'utf8' })
+    .stdout.split('\n')
+    .map((line) => line.trim().split(/\s+/))
+    .some(([group, stat]) => Number(group) === pgid && stat && !stat.startsWith('Z'))
+}
+
+/**
  * Stops the process group led by [pid]: TERM, then KILL after [graceMs]. A group's ID is never
  * handed to a new process while the group lives, so the group is still the one started. It
  * waits without blocking, so a child this process started is reaped as it exits. With
  * [leaderFirst], the TERM goes to the leader alone, which stops the rest in its own order, as a
  * Spring backend stops its database; what is left once it is gone, or the grace is up, is killed.
- * It returns once the leader is gone.
+ * It returns once no process of the group runs, a zombie aside, or 2 seconds after the KILL.
  */
 export async function stopGroup(pid, graceMs = 10_000, { leaderFirst = false } = {}) {
   const signal = (name, target = -pid) => {
@@ -153,8 +166,8 @@ export async function stopGroup(pid, graceMs = 10_000, { leaderFirst = false } =
   while (running() && Date.now() < deadline) await new Promise((resolve) => setTimeout(resolve, 50))
   if (!groupAlive(pid)) return
   signal('SIGKILL')
-  // A kill lands a moment later, on a stopped process too; it is waited for, so the caller sees it gone.
-  for (const killed = Date.now() + 2_000; startTimeOf(pid, { args: false }) !== null && Date.now() < killed; ) await new Promise((resolve) => setTimeout(resolve, 20))
+  // A kill lands once its process is next scheduled, a while later on a busy machine; it is waited for in the whole group, so the caller sees it gone.
+  for (const killed = Date.now() + 2_000; groupLives(pid) && Date.now() < killed; ) await new Promise((resolve) => setTimeout(resolve, 20))
 }
 
 /**

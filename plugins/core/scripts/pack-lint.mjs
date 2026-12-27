@@ -357,15 +357,15 @@ function unjudgedRows(projectDir, passes, { rows, ledgerRows, reports, since }) 
   const small = lastPlan(projectDir)?.size === 'small'
   const owed = !small || rows.some(({ resolution }) => !NOT_RESOLVED.includes(outcomeOf(resolution)))
   if (!passes.length && !briefed.length && owed) problems.push(`resolutions: no source, and ${small ? 'a small sign-off runs it once a finding was fixed, decided or dismissed' : 'every sign-off runs it'}. Launch it if it never ran, and list it with the number of rows it rejected.`)
-  if (passes.length && rows.length && passes.every(({ verdicts }) => verdicts?.length === 0)) problems.push('resolutions: no pass gave a verdict on any row, "| <id> | UPHELD or REJECTED | <why> |". Launch it again under the label it had.')
   // In the order they were given: a transcript without times keeps the pack's.
   const verdicts = passes.flatMap((pass) => pass.verdicts ?? []).sort((a, b) => a.at - b.at || 0)
   const judgedBy = [...reports].filter(([, report]) => report).map(([agent, report]) => ({ agent, ids: verdictIds(report) }))
   const replaced = (agent, id) => judgedBy.some((later) => ledgerRun(later.agent) > ledgerRun(agent) && later.ids.includes(id))
   const ledger = [...judgedBy.flatMap(({ agent, ids }) => ids.map((id) => ({ agent, id }))), ...ledgerRows.map(({ ledger: agent, id }) => ({ agent, id }))]
   const judged = [...rows.map(({ id }) => ({ id })), ...ledger.map(({ agent, id }) => ({ id: `${agent} ${id}`, answered: replaced(agent, id) }))]
-  // Where no pass judged anything, that is the problem to name, and not each row.
   const proven = ledgerRows.filter(({ ledger: agent, id, red }) => MET.test(red) && !replaced(agent, id)).map(({ ledger: agent, id }) => ({ id: `${agent} ${id}` }))
+  if (passes.length && (rows.length || proven.length) && passes.every(({ verdicts }) => verdicts?.length === 0)) problems.push('resolutions: no pass gave a verdict on any row, "| <id> | UPHELD or REJECTED | <why> |". Launch it again under the label it had.')
+  // Where no pass judged anything, that is the problem to name, and not each row.
   const unseen = verdicts.length ? withoutVerdict(verdicts, [...rows, ...proven]) : []
   const { open, lost } = openRejections(verdicts, judged)
   const recheck = (id) => `a pass judge it: render its brief with the next \`--label\` and \`--slot ${id.includes(' ') ? `"rows=${id}"` : `rows=${id}`}\``

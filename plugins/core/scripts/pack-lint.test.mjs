@@ -1201,6 +1201,32 @@ test('a Ledger row that cites a red needs a verdict before the close too, unless
   assert.match(unseen[0], /^- acceptance-ledger-2 AC-1, acceptance-ledger-2 AC-3: no resolutions pass gave a verdict on these rows, .* `--slot "rows=acceptance-ledger-2 AC-1,acceptance-ledger-2 AC-3"`\.$/)
 })
 
+test('a close without findings fails when a pass ran and judged no Ledger red, and needs no verdict where no red stands', () => {
+  // Given packs with no finding: a Ledger row that cites a red, ones met by a probe or left unpinned, and a red a later ledger met by a probe
+  const met = 'MET: a total of 2.005 rounds to 2.01 — red red/CR-1.log'
+  const [pinned, probed] = ['MET (test: a total of 2.005 rounds to 2.01)', 'MET (probe: qty 0)']
+  const lint = (ledgers, rows, verdicts = []) => {
+    const dir = tempDir('pack-lint-')
+    const names = ledgers.map((_, i) => `acceptance-ledger${i ? `-${i + 1}` : ''}`)
+    ledgers.forEach((ledger, i) => ledgerTranscript(dir, `${names[i]}.jsonl`, ledger))
+    passTranscript(dir, 'judged.jsonl', verdicts)
+    run([['code-reviewer', 'reviewer.jsonl', '0'], ...names.map((name) => [name, `${name}.jsonl`, '0']), ['resolutions', 'judged.jsonl', '0']], [], dir)
+    withLedger(dir, rows)
+    const { stdout } = runScript(SCRIPT, dir, ['pack.md', '--issue', 'issue.md', '--final'])
+    return stdout.includes(', clean.') ? [] : stdout.trimEnd().split('\n').slice(1)
+  }
+  const red = ['acceptance-ledger', 'AC-1', met]
+
+  // When each is linted at the close, the first with a pass that gave no verdict and with one that judged the row
+  const unjudged = lint([[['AC-1', pinned]]], [red])
+  const others = [lint([[['AC-1', pinned]]], [red], [['acceptance-ledger AC-1', 'UPHELD']]), lint([[['AC-1', probed], ['AC-2', 'MET (unpinned: src/cart.ts:3)']]], []), lint([[['AC-1', pinned]], [['AC-1', probed]]], [red])]
+
+  // Then only the red nobody judged fails, once, saying that no pass gave a verdict
+  assert.equal(unjudged.length, 1, unjudged.join('\n'))
+  assert.match(unjudged[0], /^- resolutions: no pass gave a verdict on any row, /)
+  assert.deepEqual(others, [[], [], []])
+})
+
 test('a row added after the last resolutions pass needs a verdict of its own before the close', () => {
   // Given a pass that upheld the one row there was, and two rows added since
   const rows = ['CR-1.a', 'CR-1.b', 'CR-1.c'].map((id) => [id, 'code-reviewer', 'rounds', 'round half up', 'Dismissed: as is'])

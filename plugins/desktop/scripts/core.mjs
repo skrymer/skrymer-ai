@@ -23,7 +23,7 @@ const MODULES = ['verify-common.mjs', 'playwright-cli.mjs', 'layout-check.js', '
 const FILES = [join('skills', 'feature-sign-off', 'briefs', 'break-it-tester.txt')]
 
 /** The exports the packs call that a core module gained after it first shipped, by module. */
-const EXPORTS = { 'verify-common.mjs': ['writeFileAtomic', 'removeAtomicTemps'] }
+const EXPORTS = { 'verify-common.mjs': ['writeFileAtomic', 'removeAtomicTemps', 'groupLives'] }
 
 /** The names [source] exports: by declaration, or through an export list, a re-export's included. */
 function exportedNames(source) {
