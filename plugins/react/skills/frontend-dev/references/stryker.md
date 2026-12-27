@@ -36,6 +36,8 @@ The project's `stryker.config.json` needs this, the TypeScript checker lines asi
   drop it from `checkers` and `plugins` and drop `tsconfigFile`.
 - **`vitest.configFile` names the file that holds the `test` block**: `vite.config.ts` in most
   Vite apps, `vitest.config.ts` where the project keeps one apart.
+- **A file no unit test loads can't be swept alone**, such as the app's entry: Stryker ends with "No tests
+  were executed". The sweep stops and says so. Check that no test of it exists, then test the change by hand.
 - **Pin `concurrency` low.** The sweep runs Stryker under a 10G memory cap with no swap, and
   Stryker's default is a worker per core less one, each a Vitest runner with jsdom, plus a
   checker each when the TypeScript checker is on. Past the cap the run is killed, and the sweep
