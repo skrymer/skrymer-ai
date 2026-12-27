@@ -65,7 +65,7 @@
  * it rejected, read from its transcript (resolutions-report.mjs), as its findings; those rows keep the agent that found
  * them. With `--final`, every pass briefed since the sign-off's plan is listed, by the event log, one at least, but for a
  * small change with nothing fixed, decided or dismissed. Once a pass ran, each row has a verdict from one, also a row
- * added after it. And no row's latest verdict is a rejection, whatever its cell
+ * added after it, and so has each Ledger row that cites a red, unless a later ledger judged it again. And no row's latest verdict is a rejection, whatever its cell
  * says now: a later pass has to uphold it. A verdict on `CR-2` is one on `CR-2.a` too, and a rejected Ledger row is
  * answered by a later ledger that judged it again.
  *
@@ -343,8 +343,8 @@ function miscounted({ agent, transcript, verdicts }, findings) {
 
 /**
  * What the resolutions [passes] leave unjudged at the close: a pass briefed since this sign-off's plan, by the event log, that
- * no source lists ([since] is when that was planned, null when none runs), no pass at all where one is owed, a row no pass gave a verdict on, and a row, of the Ledger too, whose latest
- * verdict is a rejection. The cell can't answer one, a ruling included, since only that pass judges whether it does.
+ * no source lists ([since] is when that was planned, null when none runs), no pass at all where one is owed, a row no pass gave a verdict on, and a row whose latest
+ * verdict is a rejection, both of the Ledger too: one there that became a finding is judged as that finding. The cell can't answer one, a ruling included, since only that pass judges whether it does.
  */
 function unjudgedRows(projectDir, passes, { rows, ledgerRows, reports, since }) {
   const at = since === null ? null : issueAt(projectDir)
@@ -365,9 +365,10 @@ function unjudgedRows(projectDir, passes, { rows, ledgerRows, reports, since }) 
   const ledger = [...judgedBy.flatMap(({ agent, ids }) => ids.map((id) => ({ agent, id }))), ...ledgerRows.map(({ ledger: agent, id }) => ({ agent, id }))]
   const judged = [...rows.map(({ id }) => ({ id })), ...ledger.map(({ agent, id }) => ({ id: `${agent} ${id}`, answered: replaced(agent, id) }))]
   // Where no pass judged anything, that is the problem to name, and not each row.
-  const unseen = verdicts.length ? withoutVerdict(verdicts, rows) : []
+  const proven = ledgerRows.filter(({ ledger: agent, id, red }) => MET.test(red) && !replaced(agent, id)).map(({ ledger: agent, id }) => ({ id: `${agent} ${id}` }))
+  const unseen = verdicts.length ? withoutVerdict(verdicts, [...rows, ...proven]) : []
   const { open, lost } = openRejections(verdicts, judged)
-  const recheck = (id) => `a pass judge it: render its brief with the next \`--label\` and \`--slot rows=${id}\``
+  const recheck = (id) => `a pass judge it: render its brief with the next \`--label\` and \`--slot ${id.includes(' ') ? `"rows=${id}"` : `rows=${id}`}\``
   return [
     ...problems,
     ...(unseen.length ? [`${unseen.join(', ')}: no resolutions pass gave a verdict on ${unseen.length === 1 ? 'this row' : 'these rows'}, so ${unseen.length === 1 ? 'its cell is' : 'their cells are'} the author's word alone. Have ${recheck(unseen.join(','))}.`] : []),
