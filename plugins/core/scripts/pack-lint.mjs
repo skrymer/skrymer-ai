@@ -65,7 +65,7 @@
  * it rejected, read from its transcript (resolutions-report.mjs), as its findings; those rows keep the agent that found
  * them. With `--final`, every pass briefed since the sign-off's plan is listed, by the event log, one at least, but for a
  * small change with nothing fixed, decided or dismissed. Once a pass ran, each row has a verdict from one, also a row
- * added after it. And no row's latest verdict is a rejection, whatever its cell
+ * added after it, and so has each Ledger row that cites a red, unless a later ledger judged it again. And no row's latest verdict is a rejection, whatever its cell
  * says now: a later pass has to uphold it. A verdict on `CR-2` is one on `CR-2.a` too, and a rejected Ledger row is
  * answered by a later ledger that judged it again.
  *

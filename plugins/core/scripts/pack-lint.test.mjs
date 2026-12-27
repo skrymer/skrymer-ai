@@ -1179,7 +1179,7 @@ test('a Ledger row that cites a red needs a verdict before the close too, unless
     const pinned = 'MET (test: a total of 2.005 rounds to 2.01)'
     ledgerTranscript(dir, 'ledger.jsonl', [['AC-1', pinned], ['AC-2', pinned]])
     ledgerTranscript(dir, 'ledger-2.jsonl', [['AC-1', pinned], ['AC-3', pinned]])
-    const passes = { resolutions: [['AL-1', 'UPHELD'], ['acceptance-ledger AC-1', 'UPHELD']], ...later }
+    const passes = { resolutions: [['AL-1', 'UPHELD']], ...later }
     lintPasses(passes, {
       dir,
       rows: [['AL-1', 'acceptance-ledger', 'AC-2: the test passes under its mutation', 'test the boundary', 'Dismissed: as is']],
