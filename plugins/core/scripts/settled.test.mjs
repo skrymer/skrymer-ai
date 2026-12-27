@@ -113,15 +113,16 @@ test('a branch of several issues is refused once, naming each unsettled one alon
   assert.equal(again, null)
 })
 
-test('a refusal that cannot be recorded is not given, so no write is held up twice', () => {
+test('a refusal that cannot be recorded is not given, and Probity still judges the write', () => {
   // Given a project whose git dir holds a file where the record goes
-  const { dir, write } = project({ issues: { 12: 'nothing' } })
+  const { dir, write, judgements } = project({ issues: { 12: 'nothing' } })
   rmSync(join(dir, '.git', 'skrymer-ai'), { recursive: true, force: true })
   writeFileSync(join(dir, '.git', 'skrymer-ai'), '')
 
   // When a gated file is written
-  // Then it goes through
+  // Then it goes through, judged
   assert.equal(write(), null)
+  assert.equal(judgements(), 1)
 })
 
 test('the refusal is not lost behind one of Probity: Probity judges the write only once the states were asked for', () => {
