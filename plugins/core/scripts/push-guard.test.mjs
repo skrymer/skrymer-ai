@@ -83,14 +83,14 @@ test('a push while the sign-off runs and its close is not loaded is refused, how
 })
 
 test('a push the command says is the user’s work in progress goes through, that one alone', () => {
-  // Given a running sign-off, a marked push, one after a commit, one in a shell of its own, and a marked push followed by a plain one
-  const commands = ['WIP_PUSH=1 git push', 'git commit -qm "WIP" && WIP_PUSH=1 git push -u origin HEAD', 'bash -c "WIP_PUSH=1 git push"', 'WIP_PUSH=1 git push; git push origin main']
+  // Given a running sign-off, a marked push, one with a second assignment, one after a commit, one in a shell of its own, and a marked push followed by a plain one
+  const commands = ['WIP_PUSH=1 git push', 'WIP_PUSH=1 CI=1 git push', 'git commit -qm "WIP" && WIP_PUSH=1 git push -u origin HEAD', 'bash -c "WIP_PUSH=1 git push"', 'WIP_PUSH=1 git push; git push origin main']
 
   // When each is judged
   const reasons = commands.map((command) => refusal(SIGNING, command))
 
   // Then only the plain one is refused
-  assert.deepEqual(reasons.map((reason) => reason === null), [true, true, true, false])
+  assert.deepEqual(reasons.map((reason) => reason === null), [true, true, true, true, false])
 })
 
 test('a push goes through with no sign-off running, or once the close is loaded', () => {

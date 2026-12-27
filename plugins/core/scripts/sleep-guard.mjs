@@ -4,7 +4,7 @@
  * in the background and its result wakes the reviewer once it has ended its turn, while a timer
  * outlives its report, and wakes it and the session that spawned it for nothing.
  *
- * Only a sleep of LONG_SECONDS or more is a wait: a reviewer also sleeps a second or two for a process
+ * Only a sleep of LONG_SECONDS or more is a wait: a reviewer also sleeps a few seconds for a process
  * it started to probe. One whose length only the shell knows goes through, and so does a loop of
  * short ones.
  *
@@ -17,7 +17,7 @@ import { programsIn, stepsOf } from './shell-words.mjs'
 
 /** The agents that wait for a skill they invoked. */
 const REVIEWERS = new Set(['core:code-reviewer', 'core:security-reviewer'])
-/** In the sessions measured, a reviewer's probes slept under 2 seconds and its waits 60 or more. */
+/** In the sessions measured, a reviewer's probes slept 5 seconds or less and its waits 60 or more. */
 const LONG_SECONDS = 30
 const UNITS = { '': 1, s: 1, m: 60, h: 3600, d: 86400 }
 
