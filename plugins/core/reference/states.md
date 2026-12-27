@@ -24,7 +24,7 @@ An issue that adds or changes a screen, an endpoint, a job or a rule over data h
 
 **Either**, where it depends on the date: the day, month or year turning over while it is open or running, and whose time zone decides.
 
-**A rule over data** is a calculation over a list, a parser, a match, or a merge of two sets. A form, a lookup or a rule with a handful of cases isn't one. For the data this rule can get:
+**A rule over data** is a parser, a match, a merge of two sets, or a calculation whose result depends on how its rows follow or relate to each other, such as a running balance. A form, a lookup, a filter, a plain sum or a rule with a handful of cases isn't one, and a plan without such a rule says nothing of it. For the data this rule can get:
 
 - **Order:** the rows come in another order, or in none.
 - **Repeats:** two rows look the same. When do two count as the same?
@@ -32,10 +32,12 @@ An issue that adds or changes a screen, an endpoint, a job or a rule over data h
 - **Late arrivals:** something older comes after something newer, or a second match after the first was used.
 - **Little or nothing:** no rows, one row, everything in one period, amounts that come to zero.
 - **What is stored already:** whether the rule applies to data from before the change, and what happens to data that breaks it.
-- **After a wrong one:** what a wrong input that wasn't refused does to the right ones that follow, and how the user puts it right.
+- **After a wrong one:** an input that parsed and was taken in turns out wrong. What does it do to the right ones that follow, if anything, and how does the user put it right?
 - **Which mistake is worse:** where the rule can't be sure, which of its two mistakes it may make and which it never may, and the rare cases it may get wrong.
 
-Repeats, overlap and late arrivals each get an example of their own with real values, down to the row: what is held, what comes in and what comes out. Such as "Held: 1 Dec −5.50. The file has 1 Dec −5.50 twice. One is added, one skipped." So does any other answer about rows that words leave open. Say in one plain sentence which mistake is worse and why, from the harm each does here, and check that the other answers fit it. Stop at these kinds: finding every combination is a random test's work. The answer on which mistake is worse decides the rare case found later, so it becomes a criterion, or a line on what is left out.
+Repeats and overlap each get an example, with whole rows as this plan's data has them, never a letter or a range, in three parts: what is held, what comes in, and what is held after. For a room's bookings: "Held: Ann 9:00 to 10:00. Comes in: Bo 9:30 to 10:30. After: Ann's alone, and Bo's is refused with Ann's time." So does any other answer about rows that words leave open.
+
+Say in one plain sentence which mistake is worse and why, from the harm each does here, and check that the other answers fit it. It decides the rare case found later, so it becomes a criterion, or a line on what is left out. Stop at these kinds: finding every combination is a random test's work.
 
 ## The choices
 
@@ -51,8 +53,8 @@ A choice that the design document, an ADR or a standing answer (`docs/standing-a
 
 ## How to settle them
 
-1. Take only the states this issue's data can be in, and say why a kind of a rule over data can't occur. Read what the project already decided first (its design document, ADRs and similar screens), and propose that.
-2. Propose an answer for each, and put the states and the choices to the user together as one list to accept or correct, never one question each, nor two lists. An answer the others depend on, such as when two rows count as the same, comes first in that list and isn't asked ahead of it: propose it, and base the rest on it.
+1. Take only the states this issue's data can be in. Where there is a rule over data, say why one of its kinds can't occur. Read what the project already decided first (its design document, ADRs and similar screens), and propose that.
+2. Propose an answer for each, and put the states and the choices to the user together as one list to accept or correct, never one question each, nor two lists. That holds for an answer others depend on too, such as when two rows count as the same: propose it in the list, and don't ask it ahead.
 3. Write each answer as an acceptance criterion a user or a caller could check: "While the months load, the chart's place shows a skeleton". Several states may share a criterion only when one check shows them all. A test that pins behaviour the change alters gets a criterion for the new behaviour that names it: "An order of 40.00 ships free (today's test 'an order under 50.00 pays shipping' changes with it)".
 4. Under the criteria, write one line that says what was settled:
 

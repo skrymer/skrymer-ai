@@ -1,6 +1,6 @@
 /**
  * Reads the `**States:**` line of `reference/states.md` in an issue's text: what its criteria settle
- * of its screen's, endpoint's or job's states, or that there are none to settle.
+ * of the states of its screen, endpoint, job or rule over data, or that there are none to settle.
  */
 
 /** A line's quote, bullet, number and checkbox marks. */
