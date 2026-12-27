@@ -136,12 +136,15 @@ export function groupAlive(pid) {
 /**
  * Whether the group [pgid] holds a process that isn't a zombie. A process killed while its parent
  * can't reap it, such as a backend whose app was killed while stopped, is gone but stays in its
- * group until its new parent reaps it.
+ * group until its new parent reaps it. Where `ps` is missing or fails, a zombie can't be told apart, so
+ * the group counts as living: a stop then waits, and never reports a process gone that may run.
  */
 export function groupLives(pgid) {
   if (!groupAlive(pgid)) return false
-  return spawnSync('ps', ['-A', '-o', 'pgid=,stat='], { encoding: 'utf8' })
-    .stdout.split('\n')
+  const ps = spawnSync('ps', ['-A', '-o', 'pgid=,stat='], { encoding: 'utf8' })
+  if (ps.error || ps.status !== 0) return true
+  return ps.stdout
+    .split('\n')
     .map((line) => line.trim().split(/\s+/))
     .some(([group, stat]) => Number(group) === pgid && stat && !stat.startsWith('Z'))
 }

@@ -89,6 +89,27 @@ test('a group that holds only a zombie is gone, and stopGroup does not wait for 
   assert.ok(Date.now() - started < 1_000, `took ${Date.now() - started}ms`)
 })
 
+for (const [without, script] of [['without ps', null], ['whose ps fails', '#!/bin/sh\nexit 1\n']]) {
+  test(`on a machine ${without} a group counts as living until it is gone, and stopGroup still stops it`, async (t) => {
+    // Given a stopped group leader, and a PATH that holds no working ps
+    const pid = stoppedLeader(t)
+    const [path, bin] = [process.env.PATH, tempDir('verify-common-no-ps-')]
+    if (script) writeFileSync(join(bin, 'ps'), script, { mode: 0o755 })
+    process.env.PATH = bin
+    t.after(() => {
+      process.env.PATH = path
+    })
+
+    // When its group is looked at, stopped, and looked at again
+    const before = groupLives(pid)
+    await stopGroup(pid, 0)
+    const after = groupLives(pid)
+
+    // Then it lived, and is gone
+    assert.deepEqual([before, after], [true, false])
+  })
+}
+
 const VERIFY_COMMON = JSON.stringify(new URL('./verify-common.mjs', import.meta.url).href)
 
 /** Runs [source], an ES module, in a node of its own; resolves to its exit code. */
