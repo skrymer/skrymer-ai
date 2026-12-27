@@ -1201,6 +1201,38 @@ test('a Ledger row that cites a red needs a verdict before the close too, unless
   assert.match(unseen[0], /^- acceptance-ledger-2 AC-1, acceptance-ledger-2 AC-3: no resolutions pass gave a verdict on these rows, .* `--slot "rows=acceptance-ledger-2 AC-1,acceptance-ledger-2 AC-3"`\.$/)
 })
 
+test('a close without findings fails when a pass ran and judged no Ledger red, and needs no verdict where no red stands', () => {
+  // Given packs with no finding: a Ledger row that cites a red, ones met by a probe or left unpinned, and a red a later ledger met by a probe
+  const met = 'MET: a total of 2.005 rounds to 2.01 — red red/CR-1.log'
+  const [pinned, probed] = ['MET (test: a total of 2.005 rounds to 2.01)', 'MET (probe: qty 0)']
+  const lint = (ledgers, rows, { verdicts = [], small = false, pass = true } = {}) => {
+    const dir = small ? gitProject({ 'README.md': 'cart\n' }) : tempDir('pack-lint-')
+    if (small) savePlan(dir, { gates: ['code-review'], size: 'small', diagrams: false })
+    const names = ledgers.map((_, i) => `acceptance-ledger${i ? `-${i + 1}` : ''}`)
+    ledgers.forEach((ledger, i) => ledgerTranscript(dir, `${names[i]}.jsonl`, ledger))
+    passTranscript(dir, 'judged.jsonl', verdicts)
+    run([['code-reviewer', 'reviewer.jsonl', '0'], ['test-weakening', 'none.jsonl', '0'], ...names.map((name) => [name, `${name}.jsonl`, '0']), ...(pass ? [['resolutions', 'judged.jsonl', '0']] : [])], [], dir, { bare: small })
+    withLedger(dir, rows)
+    const { stdout } = runScript(SCRIPT, dir, ['pack.md', '--issue', 'issue.md', '--final'])
+    return stdout.includes(', clean.') ? [] : stdout.trimEnd().split('\n').slice(1)
+  }
+  const red = ['acceptance-ledger', 'AC-1', met]
+
+  // When each is linted at the close, the first in a full and a small sign-off, with a pass that gave no verdict, one that judged the row, and, in the small one, no pass
+  const unjudged = [false, true].map((small) => lint([[['AC-1', pinned]]], [red], { small }))
+  const verdicts = [['acceptance-ledger AC-1', 'UPHELD']]
+  const smalls = [lint([[['AC-1', pinned]]], [red], { small: true, verdicts }), lint([[['AC-1', pinned]]], [red], { small: true, pass: false })]
+  const others = [lint([[['AC-1', pinned]]], [red], { verdicts }), lint([[['AC-1', probed], ['AC-2', 'MET (unpinned: src/cart.ts:3)']]], []), lint([[['AC-1', pinned]], [['AC-1', probed]]], [red])]
+
+  // Then only the red a pass left unjudged fails, once, in a full sign-off and a small one, saying that no pass gave a verdict
+  for (const problems of unjudged) {
+    assert.equal(problems.length, 1, problems.join('\n'))
+    assert.match(problems[0], /^- resolutions: no pass gave a verdict on any row, /)
+  }
+  assert.deepEqual(smalls, [[], []])
+  assert.deepEqual(others, [[], [], []])
+})
+
 test('a row added after the last resolutions pass needs a verdict of its own before the close', () => {
   // Given a pass that upheld the one row there was, and two rows added since
   const rows = ['CR-1.a', 'CR-1.b', 'CR-1.c'].map((id) => [id, 'code-reviewer', 'rounds', 'round half up', 'Dismissed: as is'])

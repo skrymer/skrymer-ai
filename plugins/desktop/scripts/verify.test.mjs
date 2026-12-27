@@ -92,25 +92,31 @@ function cachedCore(cache, version, verifyCommon) {
   return join(cache, 'core', version)
 }
 
-test('the core locator passes over a cached core whose verify-common lacks an export the pack calls', () => {
-  // Given a pack in the plugin cache, a core at its version from before writeFileAtomic, and an older-numbered core that has it
-  const cache = tempDir('desktop-core-cache-')
-  writeFiles(cache, { 'desktop/1.2.0/.keep': '' })
-  cachedCore(cache, '1.2.0', 'export function startTimeOf() {}\n')
-  const current = cachedCore(cache, '1.1.0', 'export function startTimeOf() {}\nexport function writeFileAtomic(path, data) {}\nexport function removeAtomicTemps(path) {}\n')
+/** A verify-common that has every export the pack calls, less [lacking]. */
+const verifyCommonWithout = (lacking) => ['startTimeOf', 'writeFileAtomic', 'removeAtomicTemps', 'groupLives'].filter((name) => name !== lacking).map((name) => `export function ${name}() {}\n`).join('')
 
-  // When the pack looks for core
-  const found = coreDir(join(cache, 'desktop', '1.2.0'))
+for (const lacking of ['writeFileAtomic', 'removeAtomicTemps', 'groupLives']) {
+  test(`the core locator passes over a cached core whose verify-common lacks ${lacking}, and alone it says to update core`, () => {
+    // Given a pack in the plugin cache and a core at its version from before the export
+    const cache = tempDir('desktop-core-cache-')
+    writeFiles(cache, { 'desktop/1.2.0/.keep': '' })
+    cachedCore(cache, '1.2.0', verifyCommonWithout(lacking))
+    const pack = join(cache, 'desktop', '1.2.0')
 
-  // Then it takes the core that has every export it calls
-  assert.equal(found, current)
-})
+    // When the pack asks for a core script, and looks for core once an older-numbered one that has every export is there too
+    assert.throws(() => coreScript('verify-common.mjs', pack), /core 1\.2\.0 is installed but older than desktop needs: update the core plugin/)
+    const current = cachedCore(cache, '1.1.0', verifyCommonWithout(null))
+
+    // Then it stopped the first time, and takes the core that has every export it calls the second
+    assert.equal(coreDir(pack), current)
+  })
+}
 
 test('the core locator takes a core whose verify-common exports what the pack calls from an export list', () => {
   // Given a pack in the plugin cache and a core at its version that exports through an export list
   const cache = tempDir('desktop-core-list-')
   writeFiles(cache, { 'desktop/1.2.0/.keep': '' })
-  const core = cachedCore(cache, '1.2.0', 'function writeFileAtomic() {}\nconst removeAtomicTemps = () => {}\nexport {\n  writeFileAtomic,\n  removeAtomicTemps as removeAtomicTemps,\n}\n')
+  const core = cachedCore(cache, '1.2.0', 'function writeFileAtomic() {}\nconst removeAtomicTemps = () => {}\nfunction groupLives() {}\nexport {\n  groupLives,\n  writeFileAtomic,\n  removeAtomicTemps as removeAtomicTemps,\n}\n')
 
   // When the pack looks for core
   // Then it takes it

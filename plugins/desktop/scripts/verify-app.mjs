@@ -39,7 +39,7 @@ import { parseArgs } from 'node:util'
 import { playwrightCli, verifyCommon } from './core.mjs'
 import { copyCommand, LAUNCH } from './launch-contract.mjs'
 
-const { groupAlive, removeAtomicTemps, runAsScript, startTimeOf, Stop, stopGroup, verifyConfig, verifyDir, writeFileAtomic } = await verifyCommon()
+const { groupLives, removeAtomicTemps, runAsScript, startTimeOf, Stop, stopGroup, verifyConfig, verifyDir, writeFileAtomic } = await verifyCommon()
 const { cli, driveCommand, lastLine, layout: layoutChecks } = await playwrightCli()
 const SCRIPT = fileURLToPath(import.meta.url)
 const HOLDER = process.env.SKRYMER_AI_DESKTOP_HOLDER || join(dirname(SCRIPT), 'app-holder.mjs')
@@ -350,19 +350,6 @@ const holderAlive = ({ pid, started }) => started !== null && startTimeOf(pid, {
 function isOurs({ pid, started }) {
   const now = startTimeOf(pid, { args: false })
   return now ? now === started : groupLives(pid)
-}
-
-/**
- * Whether the group [pgid] holds a process that isn't a zombie. A process killed while its parent
- * can't reap it, such as a backend whose app was killed while stopped, is gone but stays in its
- * group until its new parent reaps it.
- */
-function groupLives(pgid) {
-  if (!groupAlive(pgid)) return false
-  return spawnSync('ps', ['-A', '-o', 'pgid=,stat='], { encoding: 'utf8' })
-    .stdout.split('\n')
-    .map((line) => line.trim().split(/\s+/))
-    .some(([group, stat]) => Number(group) === pgid && stat && !stat.startsWith('Z'))
 }
 
 /**
