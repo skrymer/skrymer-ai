@@ -131,6 +131,12 @@
           },
           {
             "type": "command",
+            "command": "node \"${CLAUDE_PLUGIN_ROOT}/scripts/sleep-guard.mjs\"",
+            "timeout": 5,
+            "statusMessage": "Checking a reviewer ends its turn to wait"
+          },
+          {
+            "type": "command",
             "command": "node \"${CLAUDE_PLUGIN_ROOT}/scripts/bash-write-check.mjs\"",
             "timeout": 10,
             "statusMessage": "Recording the TDD-gated files before the command"

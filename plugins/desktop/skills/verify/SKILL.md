@@ -43,6 +43,13 @@ no `stack up` and no dev server: the app spawns its own backend, as it does for 
    A failed AC is always walked again. A charter's fail is carried only once it is settled, with
    `--decision D-<n>` or `--ruling "<the user's words>" --issue <file>`.
 3. **Record the not-visible ACs**: `verify.mjs result record AC-<issue>.<n> - not-visible --note "<reason>"`.
+   An AC no screen shows is `not-visible` even when nothing here can prove it, and the note says so:
+   `blocked` is for one a walk would have shown.
+   Where a command proves one, run it on the stamped commit, into a log that starts with
+   `git rev-parse HEAD`'s output and holds the command and its output. That output must show each
+   value driven and what came out, which a line such as "1 passing" doesn't. Let the note give the
+   command, the value driven, what came out and the log's full path. The verdict auditor opens that
+   log, and takes nothing on the note alone.
 4. **Open the app**: `verify.mjs app open`. It builds every part first; `--no-build` only when
    nothing changed since the last build. `--packaged` drives the packed app instead, on Linux,
    when the AC is about packaging. Drive it as [references/driving.md](references/driving.md)

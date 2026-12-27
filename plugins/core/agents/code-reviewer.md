@@ -17,7 +17,8 @@ change does, and the files other agents already read. Read anything else you wan
 1. Check the working tree still is the commit: `git rev-parse HEAD` equals the commit and `git
    status --short` shows nothing tracked as changed.
 2. If it is, invoke the `code-review` skill with `medium`. Medium keeps its correctness angles and
-   drops the cleanup angles, which the simplify gate already ran.
+   drops the cleanup angles, which the simplify gate already ran. The skill may run in the background.
+   End your turn while it does: its result wakes you, and you report then. Start no timer to wait for it.
 3. If the tree has moved on, or the skill is not available to you, review `git diff <base>
    <commit>` yourself against the rubric below, reading files with `git show <commit>:<path>`. Say
    which path you took.
