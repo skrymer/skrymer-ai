@@ -1,6 +1,6 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { mkdirSync, writeFileSync } from 'node:fs'
+import { mkdirSync, readdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { spawnSync } from 'node:child_process'
@@ -44,6 +44,12 @@ const submit = (prompt) => JSON.stringify({ hook_event_name: 'UserPromptSubmit',
 function injected(project, prompt) {
   const { stdout } = runHook(project, submit(prompt))
   return stdout ? JSON.parse(stdout).hookSpecificOutput.additionalContext : ''
+}
+
+/** How many reminders the event logs of [project] hold. */
+function loggedReminders(project) {
+  const files = readdirSync(join(project, '.git'), { recursive: true }).filter((path) => path.endsWith('.jsonl'))
+  return files.flatMap((path) => readFileSync(join(project, '.git', path), 'utf8').split('\n')).filter((line) => line.includes('"skills-injected"')).length
 }
 
 test('a prompt matching a project rule injects its skill with the rule’s reason', () => {
@@ -373,6 +379,43 @@ test('an ordinary prompt, a project without a config, and an empty prompt inject
 
   // Then
   assert.deepEqual(outputs, ['', '', ''])
+})
+
+const HANDED_BACK = '<agent-message from="a1b2">\nThe Acme invoice test fails: the totals round down.\n</agent-message>'
+
+/** What the harness submits as a prompt though nobody typed it, by what it is. */
+const HARNESS_PROMPTS = {
+  'a hand-back': `Another Claude session sent a message:\n${HANDED_BACK}`,
+  'a hand-back without its first line': HANDED_BACK,
+  'a task notification': '<task-notification>\n<task-id>b7</task-id>\n<summary>Background command "Run the invoice tests" failed</summary>\n</task-notification>',
+}
+
+for (const [what, prompt] of Object.entries(HARNESS_PROMPTS)) {
+  test(`${what} that mentions a skill's subject injects nothing and logs nothing, with white space ahead of it too`, () => {
+    // Given a project in git, whose event log the hook writes to
+    const project = fixtureProject(configOf(`{ skills: { prompts: [${invoicingRule}] } }`))
+    spawnSync('git', ['init', '-q', '-b', '7-invoices'], { cwd: project })
+
+    // When the harness submits it
+    const outputs = [prompt, `\n  ${prompt}`].map((each) => runHook(project, submit(each)).stdout)
+
+    // Then the hook says nothing, and no reminder is logged
+    assert.deepEqual(outputs, ['', ''])
+    assert.equal(loggedReminders(project), 0)
+  })
+}
+
+test('a prompt of the user that quotes a hand-back or a notification after words of its own gets its reminder', () => {
+  // Given
+  const project = fixtureProject(configOf(`{ skills: { prompts: [${invoicingRule}] } }`))
+  spawnSync('git', ['init', '-q', '-b', '7-invoices'], { cwd: project })
+
+  // When
+  const contexts = Object.values(HARNESS_PROMPTS).map((quoted) => injected(project, `Fix what this says:\n${quoted}`))
+
+  // Then each is reminded, and each reminder is logged
+  for (const context of contexts) assert.match(context, /invoicing-rules/)
+  assert.equal(loggedReminders(project), contexts.length)
 })
 
 test('unreadable input fails open instead of blocking the prompt', () => {
