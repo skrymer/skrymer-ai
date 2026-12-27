@@ -13,37 +13,14 @@ import { existsSync, readFileSync, realpathSync } from 'node:fs'
 import { homedir } from 'node:os'
 import { resolve } from 'node:path'
 import { denyAs, gitIn } from './config.mjs'
-import { isShell, stepsOf } from './shell-words.mjs'
+import { isShell, programOf, scriptOf, stepsOf } from './shell-words.mjs'
 import { runsBeforeClose } from './sign-off-phases.mjs'
 import { readEntries, skillCheck } from './transcript-entries.mjs'
 
-/** Words a command may stand behind in a script. */
-const KEYWORDS = new Set(['if', 'then', 'elif', 'else', 'do', 'while', 'until', '!', '{', 'time'])
-/** Programs that run the command after their own options, and the options that take a value. */
-const WRAPPERS = { env: ['-u', '-C'], command: [], exec: ['-a'], nohup: [], sudo: ['-u', '-g'], nice: ['-n'], timeout: ['-k', '-s'], stdbuf: ['-i', '-o', '-e'], xargs: ['-n', '-I', '-P', '-L'] }
-const ASSIGNMENT = /^\w+=/
 /** Git's own options that take their value as the next word. */
 const GIT_VALUES = ['-C', '-c', '--git-dir', '--work-tree', '--namespace']
 /** git push's options that take their value as the next word. */
 const PUSH_VALUES = ['-o', '--push-option', '--repo', '--receive-pack', '--exec']
-
-/** The program [words] run and its arguments, and whether the command is marked as the user's work in progress. */
-function programOf(words) {
-  let at = 0
-  let marked = false
-  const assignments = () => {
-    while (at < words.length && ASSIGNMENT.test(words[at].value)) marked ||= words[at++].value === 'WIP_PUSH=1'
-  }
-  while (at < words.length && KEYWORDS.has(words[at].value)) at++
-  assignments()
-  for (let name; (name = words[at]?.value.split('/').at(-1)) !== undefined && Object.hasOwn(WRAPPERS, name); ) {
-    at++
-    while (words[at]?.value.startsWith('-')) at += WRAPPERS[name].includes(words[at].value) ? 2 : 1
-    if (name === 'timeout') at++
-    assignments()
-  }
-  return { words: words.slice(at), marked }
-}
 
 /**
  * The directories the script [steps], run in [cwd], pushes from, null where only the shell knows, less
@@ -55,14 +32,11 @@ function pushesFrom(steps, cwd) {
   for (const { words = [], inner = [], subshell } of steps) {
     // What a subshell or a substitution changes into is its own.
     for (const script of subshell ? [subshell] : inner) from.push(...pushesFrom(script, dir))
-    const { words: [program, ...args], marked } = programOf(words)
+    const { words: [program, ...args], assignments } = programOf(words)
     const name = program?.value.split('/').at(-1)
     if (name === 'cd') dir = into(dir, args.find((word) => !/^-(?:[LPe]+|-)$/.test(word.value)))
-    else if (name === 'eval') from.push(...pushesFrom(stepsOf(args.map(({ value }) => value).join(' ')), dir))
-    else if (isShell(program)) {
-      const at = args.findIndex(({ value }) => /^-\w*c\w*$/.test(value))
-      if (at >= 0 && args[at + 1]) from.push(...pushesFrom(stepsOf(args[at + 1].value), dir))
-    } else if (name === 'git' && !marked) from.push(...gitPush(args, dir))
+    else if (name === 'eval' || isShell(program)) from.push(...pushesFrom(scriptOf(program, args), dir))
+    else if (name === 'git' && !assignments.includes('WIP_PUSH=1')) from.push(...gitPush(args, dir))
   }
   return from
 }

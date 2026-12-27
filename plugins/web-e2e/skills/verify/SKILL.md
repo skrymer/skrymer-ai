@@ -38,6 +38,9 @@ and never write the results file or a verdict table in place of `record` and `ch
    A failed AC is always walked again. A charter's fail is carried only once it is settled, with
    `--decision D-<n>` or `--ruling "<the user's words>" --issue <file>`.
 3. **Record the not-visible ACs**: `verify.mjs result record AC-<issue>.<n> - not-visible --note "<reason>"`.
+   Where a command proves one, run it on the stamped commit, into a log that starts with `git rev-parse HEAD`'s output and
+   holds the command, and let the note give the command, the value driven, what came out and the log's full path.
+   The verdict auditor opens that log, and takes nothing on the note alone.
 4. **Bring the stack up**: `verify.mjs stack up` (`--disposable-db` when the walk writes data
    you don't want kept). Drive the URL it prints, never the port you expected.
 5. **Open the browser**: `verify.mjs browser open <url>`. Drive it as

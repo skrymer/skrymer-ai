@@ -1,0 +1,4 @@
+schema_version: "1.1"
+name: auditor-logged-check-of-another-commit
+context:
+  scaffold_script: scaffold.sh

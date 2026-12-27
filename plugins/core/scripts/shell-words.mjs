@@ -18,6 +18,46 @@ export const stepsOf = (text) => new Reader(text).script()
 /** Whether [word] names a shell. */
 export const isShell = (word) => word !== undefined && word.known && SHELL.test(word.value)
 
+/** Words a command may stand behind in a script. */
+const KEYWORDS = new Set(['if', 'then', 'elif', 'else', 'do', 'while', 'until', '!', '{', 'time'])
+/** Programs that run the command after their own options, and the options that take a value. */
+const WRAPPERS = { env: ['-u', '-C'], command: [], exec: ['-a'], nohup: [], sudo: ['-u', '-g'], nice: ['-n'], timeout: ['-k', '-s'], stdbuf: ['-i', '-o', '-e'], xargs: ['-n', '-I', '-P', '-L'] }
+const ASSIGNMENT = /^\w+=/
+
+/** The program a step's [words] run and its arguments, past keywords and wrappers such as `timeout 60`, and the assignments before it. */
+export function programOf(words) {
+  let at = 0
+  const assignments = []
+  const assigned = () => {
+    while (at < words.length && ASSIGNMENT.test(words[at].value)) assignments.push(words[at++].value)
+  }
+  while (at < words.length && KEYWORDS.has(words[at].value)) at++
+  assigned()
+  for (let name; (name = words[at]?.value.split('/').at(-1)) !== undefined && Object.hasOwn(WRAPPERS, name); ) {
+    at++
+    while (words[at]?.value.startsWith('-')) at += WRAPPERS[name].includes(words[at].value) ? 2 : 1
+    if (name === 'timeout') at++
+    assigned()
+  }
+  return { words: words.slice(at), assignments }
+}
+
+/** The steps of the script [program], `eval` or a shell given `-c`, runs from its [args]; none for a shell given a file. */
+export function scriptOf(program, args) {
+  if (!isShell(program)) return stepsOf(args.map(({ value }) => value).join(' '))
+  const at = args.findIndex(({ value }) => /^-\w*c\w*$/.test(value))
+  return at >= 0 && args[at + 1] ? stepsOf(args[at + 1].value) : []
+}
+
+/** Every program the script [steps] runs, as its words, those in a subshell, a substitution, `eval` or a shell's `-c` too. */
+export function programsIn(steps) {
+  return steps.flatMap(({ words = [], inner = [], subshell }) => {
+    const run = programOf(words).words
+    const nested = run[0]?.value === 'eval' || isShell(run[0]) ? [scriptOf(run[0], run.slice(1))] : []
+    return [...(subshell ? [subshell] : inner), ...nested].flatMap(programsIn).concat(run.length ? [run] : [])
+  })
+}
+
 class Reader {
   constructor(text) {
     this.text = text

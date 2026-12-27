@@ -30,6 +30,9 @@ boundaries, and does each carried result still stand?
    alone moved, is no boundary of this change: give it no verdict and no value to drive.
 3. Check the results for a concrete driven VALUE at each boundary. A probe named without its value
    is not a probe. A value that resembles the fixtures is not a boundary.
+   A `not-visible` row has no screenshot, so its note alone proves nothing. Open the log it names. A
+   value there is driven only when the log holds the command, the value and what came out, and starts with the
+   commit the row stands for. A log that is missing, or lacks one of these, leaves its values undriven: say which.
 
 4. A note ending `[carried from <commit>: <reason>]` wasn't walked on the code that ships. Read
    `git diff <commit>` and work out whether any change since can alter what that criterion or charter
