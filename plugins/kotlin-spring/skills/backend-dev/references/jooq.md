@@ -265,6 +265,34 @@ class ProductPersistence(private val dsl: DSLContext) : Products {
   `@TransactionalEventListener`), which takes the connection once the caller has released it. No
   test is `@Transactional` anyway: its rows are unique to it and commit (backend-testing's *Test data*).
 
+## A figure over many rows
+
+A sum, a count or a report is computed by the query, which returns one row for each group. Loading the
+rows to add them up in Kotlin passes every test, since a test has a handful of them, and gets slower
+with every month of real data. The adapter maps each group to a domain type:
+
+```kotlin
+override fun salesByMonth(from: LocalDate, through: LocalDate): Map<YearMonth, MonthlySales> {
+    val year = DSL.year(ORDER_LINE.SOLD_ON)
+    val month = DSL.month(ORDER_LINE.SOLD_ON)
+    val sold = DSL.sum(ORDER_LINE.AMOUNT_CENTS).filterWhere(ORDER_LINE.AMOUNT_CENTS.gt(0L))
+    val refunded = DSL.sum(ORDER_LINE.AMOUNT_CENTS.neg()).filterWhere(ORDER_LINE.AMOUNT_CENTS.lt(0L))
+    return dsl.select(year, month, sold, refunded)
+        .from(ORDER_LINE)
+        .where(ORDER_LINE.SOLD_ON.between(from, through))
+        .and(ORDER_LINE.KIND.notIn(OrderLine.KINDS_THAT_ARE_NO_SALE))
+        .groupBy(year, month)
+        .fetch()
+        .associate { (y, m, came, went) -> YearMonth.of(y!!, m!!) to MonthlySales(came?.toLong() ?: 0, went?.toLong() ?: 0) }
+}
+```
+
+- **A group with no rows isn't in the answer.** The caller asks for each month it shows and takes zero
+  for one that is missing, and a test has such a month.
+- **A small rule goes into the query with the domain's own constant,** as `KINDS_THAT_ARE_NO_SALE`
+  does, so the list lives once. The domain's test and the adapter's run the same cases. A rule too
+  large to read in a query stays in the domain, and the query then selects only the columns it needs.
+
 ## After a migration
 
 Add the migration, run `./gradlew generateJooqClasses`, and commit what changes in
