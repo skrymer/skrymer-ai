@@ -38,8 +38,9 @@
  * `default` it starts from (text, or a function of `{ login }`, the signed-in GitHub user's login as
  * gh gives it, or '' when gh can't name one, and the answers so far, which may return a promise, as
  * a default that probes the machine does; one that throws or rejects starts from nothing, and one that
- * never reads the login never waits on it), a `check(value)` that returns why an answer won't do,
- * or nothing (none takes any text), and an `echo(value, answers)` said once it is answered, given
+ * never reads the login never waits on it), a `check(value, { recorded })` that returns why an answer
+ * won't do, or nothing (none takes any text), `recorded` true for one read from an answers file, which
+ * an earlier release may have written, and an `echo(value, answers)` said once it is answered, given
  * the answers so far. A key two stacks ask is asked once, as the first asks it. A step runs a command (`run`), writes a file (`write`,
  * with `content()`), changes one (`edit`, with `change(text)`, and `absent`, the text to start from
  * when the file isn't there), or moves a folder's contents up into
@@ -200,7 +201,7 @@ export function readAnswers(text, file, creators) {
       if (!values.includes(answers[key])) throw new NewError(`${file}: "${key}" must be one of ${values.join(', ')}.`)
     } else {
       if (typeof answers[key] !== 'string') throw new NewError(`${file}: "${key}" must be text.`)
-      const reason = check?.(answers[key])
+      const reason = check?.(answers[key], { recorded: true })
       if (reason) throw new NewError(`${file}: "${key}" won't do: ${reason}.`)
     }
     asked[key] = answers[key]

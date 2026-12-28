@@ -5,6 +5,7 @@ import {
   failureOf,
   failurePage,
   fromFailurePage,
+  portHeldFailure,
   portTakenFailure,
 } from "./failure.ts"
 
@@ -37,6 +38,22 @@ describe("what a failure says", () => {
     expect(reason).toMatch(/port 47123 on 127\.0\.0\.1 is taken/i)
     expect(hint).toMatch(/DESKTOP_BACKEND_PORT/)
     expect(hint).toMatch(/desktop\/src\/main\/port\.ts/)
+  })
+
+  it("says a connection holds the port and how to try again, with no program to stop", () => {
+    // Given port 23123 held by a connection, with nothing listening on it
+
+    // When the failure is worked out
+    const { reason, hint } = portHeldFailure(23123)
+
+    // Then it names the port and the connection, that it usually ends by itself, and Restart
+    expect(reason).toMatch(/connection .*holds port 23123 on 127\.0\.0\.1/i)
+    expect(hint).toMatch(/usually ends by itself/)
+    expect(hint).toMatch(/Restart/)
+    // And how to change the port, but no listening program to stop
+    expect(hint).toMatch(/DESKTOP_BACKEND_PORT/)
+    expect(hint).toMatch(/desktop\/src\/main\/port\.ts/)
+    expect(`${reason} ${hint}`).not.toMatch(/stop the program|listening/i)
   })
 })
 

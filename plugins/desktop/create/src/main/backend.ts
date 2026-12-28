@@ -1,5 +1,5 @@
 import { spawn, type ChildProcess } from "node:child_process"
-import { createServer } from "node:net"
+import { connect, createServer } from "node:net"
 // <postgres>
 import { join } from "node:path"
 // </postgres>
@@ -66,13 +66,77 @@ export function javaArgs({
   ]
 }
 
-/** Whether something already listens on the loopback [port]. */
-export function portTaken(port: number): Promise<boolean> {
+/** What holds a port: a program listening on it, or a connection that only has it as its own end. */
+export type PortHolder = "listener" | "connection"
+
+/** How long a program listening on the port has to take a connection: one too busy to is there still. */
+const CONNECT_MS = 1_000
+
+/** Whether a program listens on the loopback [port]: only a refused connection says that none does. */
+function listenedOn(port: number): Promise<boolean> {
   return new Promise((resolve) => {
-    const server = createServer()
-    server.once("error", () => resolve(true))
-    server.listen(port, LOOPBACK, () => server.close(() => resolve(false)))
+    const socket = connect({ port, host: LOOPBACK, timeout: CONNECT_MS })
+    const answer = (listened: boolean) => {
+      socket.destroy()
+      resolve(listened)
+    }
+    socket.once("connect", () => answer(true))
+    socket.once("timeout", () => answer(true))
+    socket.once("error", (error: NodeJS.ErrnoException) =>
+      answer(error.code !== "ECONNREFUSED")
+    )
   })
+}
+
+/**
+ * What keeps the backend from binding the loopback [port], or null when nothing does. A connection
+ * from this machine to itself holds the port the system gave it as a listener would (skrymer-ai ADR
+ * 0031). A port that can't be bound for another reason, such as one the user may not bind, reads as a
+ * listener's: waiting frees neither.
+ */
+export async function portHolder(port: number): Promise<PortHolder | null> {
+  const refused = await new Promise<string | undefined>((resolve) => {
+    const server = createServer()
+    server.once("error", (error: NodeJS.ErrnoException) =>
+      resolve(error.code ?? "")
+    )
+    server.listen(port, LOOPBACK, () => server.close(() => resolve(undefined)))
+  })
+  if (refused === undefined) return null
+  if (refused !== "EADDRINUSE") return "listener"
+  return (await listenedOn(port)) ? "listener" : "connection"
+}
+
+/**
+ * What holds [port] once a connection on it has had [timeoutMs] to end, or null when the port is
+ * free: [onWait] is told once if there is a wait. A listener is named at once, since it stays.
+ * Rejects once [signal] aborts, the app quitting.
+ */
+export async function portWait(
+  port: number,
+  {
+    timeoutMs = 5_000,
+    everyMs = 250,
+    signal,
+    onWait = () => {},
+    holder = portHolder,
+  }: {
+    timeoutMs?: number
+    everyMs?: number
+    signal?: AbortSignal
+    onWait?: () => void
+    holder?: typeof portHolder
+  } = {}
+): Promise<PortHolder | null> {
+  const started = Date.now()
+  let held = await holder(port)
+  if (held === "connection") onWait()
+  while (held === "connection" && Date.now() - started < timeoutMs) {
+    await new Promise((resolve) => setTimeout(resolve, everyMs))
+    signal?.throwIfAborted()
+    held = await holder(port)
+  }
+  return held
 }
 
 /** How long a single health request may take before it is dropped and polled again. */

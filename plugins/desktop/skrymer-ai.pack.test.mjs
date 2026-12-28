@@ -10,6 +10,7 @@ import { pathWith } from '../core/scripts/server-stubs.mjs'
 import { GRADLE_RETRIES } from '../core/scripts/gradle-retries.mjs'
 import { tempDir } from '../core/scripts/temp-dir.mjs'
 import { creators, plan, readAnswers } from '../core/scripts/new.mjs'
+import { releaseStarters } from '../core/scripts/starters.mjs'
 import { PNPM_MAJOR as CORE_PNPM_MAJOR } from '../core/scripts/toolchains.mjs'
 import { OPENAPI_DOCUMENT } from '../kotlin-spring/skrymer-ai.pack.mjs'
 import imported, { BACKEND_DOCUMENT, DEV_SHELL_TOKEN, DEV_UI_TOKEN, GET_NONCE, PNPM_MAJOR, PORTS, PRESETS, freePortFor, packageJson, portFor, portFree, portModule, portProblem, withSpaRules, withSpaRulesFormatIgnored } from './skrymer-ai.pack.mjs'
@@ -25,7 +26,7 @@ const installed = await creators(join(import.meta.dirname, '..', 'core'))
 /** A machine with Java 25 and mise, as the wizard's plan reads it. */
 const java25 = { has: () => true, readVersion: () => 'openjdk version "25.0.1" 2025-10-21' }
 
-const desktop = (more = {}) => readAnswers(JSON.stringify({ name: 'shop', stacks: ['desktop'], group: 'dev.skrymer', port: '47123', mcp: 'yes', database: 'sqlite', github: 'no', ...more }), 'a.json', installed)
+const desktop = (more = {}) => readAnswers(JSON.stringify({ name: 'shop', stacks: ['desktop'], group: 'dev.skrymer', port: '23123', mcp: 'yes', database: 'sqlite', github: 'no', ...more }), 'a.json', installed)
 
 /** The shell's files among the wizard's [steps], by their path in desktop/. */
 const shellOf = (steps) => Object.fromEntries(steps.filter(({ root, write }) => root === 'desktop' && write).map(({ write, content }) => [write, content()]))
@@ -90,15 +91,31 @@ test('a port something listens on is not free', async () => {
   assert.equal(free, false)
 })
 
-test('the port answer must be a whole number in the range', () => {
-  // Given answers in range, out of it, and not numbers
+test('the suggested range is 1,000 ports below 32768, where Linux takes ports for outgoing connections from by default', () => {
+  // Given many names
+  const names = Array.from({ length: 5000 }, (_, at) => `app-${at}`)
 
-  // When each is checked
-  const reasons = ['47000', '47999', '46999', '48000', '47 000', '4.7e4', ''].map(portProblem)
+  // When a port is suggested for each
+  const ports = names.map(portFor)
 
-  // Then only those in range pass
-  assert.deepEqual(reasons.map(Boolean), [false, false, true, true, true, true, true])
-  assert.equal(reasons[2], 'the port must be a whole number from 47000 to 47999')
+  // Then none is 32768 or above, so no outgoing connection takes one, and they spread over 1,000 ports
+  assert.ok(Math.max(...ports) < 32768, String(Math.max(...ports)))
+  assert.equal(PORTS.to - PORTS.from + 1, 1000)
+  assert.ok(new Set(ports).size > 900, String(new Set(ports).size))
+})
+
+test('a port typed in must be a whole number in the range, and one from an answers file may also be from the range before v0.10.6', () => {
+  // Given answers in the range, in the one before it, out of both, and not numbers
+  const answers = ['23000', '23999', '47000', '47999', '22999', '24000', '46999', '48000', '23 000', '2.3e4', '']
+
+  // When each is checked as typed in, and as read from an answers file
+  const typed = answers.filter((answer) => !portProblem(answer))
+  const recorded = answers.filter((answer) => !portProblem(answer, { recorded: true }))
+
+  // Then only the range passes when typed in, and a file's may be of either
+  assert.deepEqual(typed, ['23000', '23999'])
+  assert.deepEqual(recorded, ['23000', '23999', '47000', '47999'])
+  assert.equal(portProblem('24000'), 'the port must be a whole number from 23000 to 23999')
 })
 
 test('the wizard suggests the name\'s free port as the default', async () => {
@@ -113,14 +130,14 @@ test('the wizard suggests the name\'s free port as the default', async () => {
 })
 
 test('a desktop app builds the SPA proxying to the loopback port, the backend on SQLite bound to it, then the shell in desktop/', () => {
-  // Given a desktop app shop on port 47123
+  // Given a desktop app shop on port 23123
 
   // When the wizard plans it
   const steps = planned(desktop())
 
-  // Then the SPA is built in frontend/, proxying /api to 127.0.0.1:47123 with the dev profile's UI token, under the backend's own Host
+  // Then the SPA is built in frontend/, proxying /api to 127.0.0.1:23123 with the dev profile's UI token, under the backend's own Host
   const vite = steps.find(({ root, write }) => root === 'frontend' && write === 'vite.config.ts').content()
-  assert.match(vite, /"\/api\/": \{\n\s*target: "http:\/\/127\.0\.0\.1:47123",\n\s*changeOrigin: true,/)
+  assert.match(vite, /"\/api\/": \{\n\s*target: "http:\/\/127\.0\.0\.1:23123",\n\s*changeOrigin: true,/)
   assert.ok(vite.includes(`headers: { Authorization: "Bearer ${DEV_UI_TOKEN}" }`))
   // And never the shell's own dev token, so the renderer can't manage the API key in dev either
   assert.ok(!vite.includes(DEV_SHELL_TOKEN))
@@ -128,7 +145,7 @@ test('a desktop app builds the SPA proxying to the loopback port, the backend on
   const backend = steps.filter(({ root }) => root === 'backend')
   assert.ok(backend.some(({ name }) => /SQLite/.test(name)))
   const properties = backend.filter(({ edit }) => edit === 'src/main/resources/application.properties').reduce((text, step) => step.change(text), 'spring.application.name=shop\n')
-  assert.match(properties, /\nserver\.address=127\.0\.0\.1\nserver\.port=47123\nmanagement\.endpoints\.web\.base-path=\/api\/actuator\n$/)
+  assert.match(properties, /\nserver\.address=127\.0\.0\.1\nserver\.port=23123\nmanagement\.endpoints\.web\.base-path=\/api\/actuator\n$/)
   // And its local API guarded, its dev profile accepting the same UI token and the shell's own dev token, from the shell's page or the dev server's
   assert.match(backend[0].run.at(-1), /dependencies=[^&]*security/)
   const dev = backend.find(({ write }) => write === 'src/main/resources/config/application-dev.properties').content()
@@ -138,7 +155,7 @@ test('a desktop app builds the SPA proxying to the loopback port, the backend on
   assert.match(dev, /^app\.local-api\.allowed-origins=app:\/\/app,http:\/\/localhost:5173$/m)
   // And the shell's files go in desktop/, the port in its own module, before its install, the last of its steps before setup's
   const shell = steps.filter(({ root }) => root === 'desktop')
-  assert.equal(shell.find(({ write }) => write === 'src/main/port.ts').content(), "// The backend's loopback port, as the wizard was answered; DESKTOP_BACKEND_PORT overrides it.\nexport const BACKEND_PORT = 47123\n")
+  assert.equal(shell.find(({ write }) => write === 'src/main/port.ts').content(), "// The backend's loopback port, as the wizard was answered; DESKTOP_BACKEND_PORT overrides it.\nexport const BACKEND_PORT = 23123\n")
   assert.ok(shell.some(({ write }) => write === 'electron.vite.config.ts'))
   assert.deepEqual(shell.filter(({ hint }) => !hint).at(-1).run, ['pnpm', 'install'])
   // And the shell's files, the SPA's and the backend's all come before the workflow's setup, and after it only the backend's run writing its OpenAPI document, once setup's files are there, then the SPA's generating its client from it and formatting itself, then the shell formatting itself
@@ -368,7 +385,18 @@ test('a port out of the range is refused from an answers file', () => {
   const read = () => desktop({ port: '8080' })
 
   // Then they are refused, saying the range
-  assert.throws(read, /from 47000 to 47999/)
+  assert.throws(read, /from 23000 to 23999/)
+})
+
+test('setup plans the starters of an app recorded on a port from 47000 to 47999, on that port', async () => {
+  // Given the recorded answers of an app on port 47123, as an earlier release's wizard left them
+  const recorded = { name: 'shop', stacks: ['desktop'], group: 'dev.skrymer', port: '47123', mcp: 'yes', database: 'sqlite', github: 'no', release: 'v0.10.5' }
+
+  // When this release's starters are worked out for them, as setup does to name the ones a release changed
+  const starters = await releaseStarters(join(import.meta.dirname, '..', 'core'), recorded)
+
+  // Then they aren't refused, and the shell keeps the port
+  assert.match(starters.get('desktop/src/main/port.ts'), /BACKEND_PORT = 47123$/m)
 })
 
 test('the shell\'s package.json pins pnpm\'s major as core does, every tool exact, and the scripts the checks run', () => {

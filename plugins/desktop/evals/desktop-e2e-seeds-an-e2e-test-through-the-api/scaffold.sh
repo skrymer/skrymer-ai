@@ -365,7 +365,7 @@ import {
   writeFileSync,
 } from "node:fs"
 import { request } from "node:http"
-import { createServer } from "node:net"
+import { connect, createServer, type Socket } from "node:net"
 import { join } from "node:path"
 import { BACKEND_PORT } from "../src/main/port.ts"
 import { bootJarIn } from "../src/main/settings.ts"
@@ -393,6 +393,29 @@ const withHeldPort = test.extend<{ heldPort: number }>({
     await new Promise<void>((resolve) => holder.listen(0, "127.0.0.1", resolve))
     await use((holder.address() as { port: number }).port)
     await new Promise((resolve) => holder.close(resolve))
+  },
+})
+
+/**
+ * The tests that need a loopback port an outgoing connection holds, with nothing listening on it:
+ * `connection`, its port and how the other end ends it, ended after the test, passed or failed.
+ */
+const withConnection = test.extend<{
+  connection: { port: number; end: () => void }
+}>({
+  // eslint-disable-next-line no-empty-pattern -- Playwright reads a fixture's dependencies from its destructured first argument.
+  connection: async ({}, use) => {
+    const server = createServer()
+    await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve))
+    const accepted = new Promise<Socket>((resolve) =>
+      server.once("connection", resolve)
+    )
+    const { port } = server.address() as { port: number }
+    const client = connect(port, "127.0.0.1")
+    const peer = await accepted
+    await use({ port: client.localPort!, end: () => peer.end() })
+    peer.end()
+    await new Promise((resolve) => server.close(resolve))
   },
 })
 
@@ -610,6 +633,49 @@ withHeldPort(
 
     // Then the app has exited, and no backend was ever started
     expect(backendPid(dirs.dataDir)).toBeUndefined()
+  }
+)
+
+withConnection(
+  "a port an outgoing connection holds is waited for behind the splash, and the app starts once it ends",
+  async ({ dirs, launch, connection: { port, end } }) => {
+    // Given a connection holding a loopback port, and the app set to that port, waiting for it behind its splash
+    const app = await launch({ env: { DESKTOP_BACKEND_PORT: String(port) } })
+    const log = join(dirs.logDir, "desktop.log")
+    await expect
+      .poll(() => (existsSync(log) ? readFileSync(log, "utf8") : ""))
+      .toContain(`Waiting for port ${port}`)
+    await windowAt(app, "data:")
+
+    // When the connection ends within the wait
+    end()
+
+    // Then the main window opens, its backend healthy
+    await mainWindow(app)
+  }
+)
+
+withConnection(
+  "a port an outgoing connection keeps shows the failure window saying so, and Restart starts the app once it ends",
+  async ({ launch, connection: { port, end } }) => {
+    // Given a connection holding a loopback port, and the app set to that port
+    const app = await launch({ env: { DESKTOP_BACKEND_PORT: String(port) } })
+
+    // When the wait for it is over
+    const page = await failureWindow(app)
+
+    // Then it names the connection and the port, and no program to stop
+    await expect(page.locator("#reason")).toContainText(
+      `connection on this machine holds port ${port} on 127.0.0.1`
+    )
+    await expect(page.locator("#hint")).not.toContainText("Stop the program")
+
+    // When the connection ends, and Restart is clicked
+    end()
+    await page.getByRole("button", { name: "Restart" }).click()
+
+    // Then the main window opens
+    await mainWindow(app)
   }
 )
 
@@ -1694,7 +1760,7 @@ export function resolveAotCache(
 SCAFFOLD_EOF
 cat > desktop/src/main/backend.ts <<'SCAFFOLD_EOF'
 import { spawn, type ChildProcess } from "node:child_process"
-import { createServer } from "node:net"
+import { connect, createServer } from "node:net"
 import type { Failure } from "./failure.ts"
 import type { Running } from "./lifecycle.ts"
 import type { BackendMode } from "./settings.ts"
@@ -1741,13 +1807,77 @@ export function javaArgs({
   ]
 }
 
-/** Whether something already listens on the loopback [port]. */
-export function portTaken(port: number): Promise<boolean> {
+/** What holds a port: a program listening on it, or a connection that only has it as its own end. */
+export type PortHolder = "listener" | "connection"
+
+/** How long a program listening on the port has to take a connection: one too busy to is there still. */
+const CONNECT_MS = 1_000
+
+/** Whether a program listens on the loopback [port]: only a refused connection says that none does. */
+function listenedOn(port: number): Promise<boolean> {
   return new Promise((resolve) => {
-    const server = createServer()
-    server.once("error", () => resolve(true))
-    server.listen(port, LOOPBACK, () => server.close(() => resolve(false)))
+    const socket = connect({ port, host: LOOPBACK, timeout: CONNECT_MS })
+    const answer = (listened: boolean) => {
+      socket.destroy()
+      resolve(listened)
+    }
+    socket.once("connect", () => answer(true))
+    socket.once("timeout", () => answer(true))
+    socket.once("error", (error: NodeJS.ErrnoException) =>
+      answer(error.code !== "ECONNREFUSED")
+    )
   })
+}
+
+/**
+ * What keeps the backend from binding the loopback [port], or null when nothing does. A connection
+ * from this machine to itself holds the port the system gave it as a listener would (skrymer-ai ADR
+ * 0031). A port that can't be bound for another reason, such as one the user may not bind, reads as a
+ * listener's: waiting frees neither.
+ */
+export async function portHolder(port: number): Promise<PortHolder | null> {
+  const refused = await new Promise<string | undefined>((resolve) => {
+    const server = createServer()
+    server.once("error", (error: NodeJS.ErrnoException) =>
+      resolve(error.code ?? "")
+    )
+    server.listen(port, LOOPBACK, () => server.close(() => resolve(undefined)))
+  })
+  if (refused === undefined) return null
+  if (refused !== "EADDRINUSE") return "listener"
+  return (await listenedOn(port)) ? "listener" : "connection"
+}
+
+/**
+ * What holds [port] once a connection on it has had [timeoutMs] to end, or null when the port is
+ * free: [onWait] is told once if there is a wait. A listener is named at once, since it stays.
+ * Rejects once [signal] aborts, the app quitting.
+ */
+export async function portWait(
+  port: number,
+  {
+    timeoutMs = 5_000,
+    everyMs = 250,
+    signal,
+    onWait = () => {},
+    holder = portHolder,
+  }: {
+    timeoutMs?: number
+    everyMs?: number
+    signal?: AbortSignal
+    onWait?: () => void
+    holder?: typeof portHolder
+  } = {}
+): Promise<PortHolder | null> {
+  const started = Date.now()
+  let held = await holder(port)
+  if (held === "connection") onWait()
+  while (held === "connection" && Date.now() - started < timeoutMs) {
+    await new Promise((resolve) => setTimeout(resolve, everyMs))
+    signal?.throwIfAborted()
+    held = await holder(port)
+  }
+  return held
 }
 
 /** How long a single health request may take before it is dropped and polled again. */

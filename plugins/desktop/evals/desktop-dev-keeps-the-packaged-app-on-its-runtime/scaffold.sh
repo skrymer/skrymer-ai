@@ -47,7 +47,7 @@ import {
   healthWaitFor,
   javaArgs,
   javaFailure,
-  portTaken,
+  portWait,
   running,
   signalGroup,
   spawnBackend,
@@ -61,6 +61,7 @@ import {
   StartupFailure,
   failurePage,
   fromFailurePage,
+  portHeldFailure,
   portTakenFailure,
   type Failure,
 } from "./failure.ts"
@@ -490,8 +491,17 @@ async function start(signal: AbortSignal): Promise<Running> {
     return attached
   }
   // There's no other port to fall back to: scripts and AI clients rely on this one.
-  if (await portTaken(resolved.port))
-    throw new StartupFailure(portTakenFailure(resolved.port))
+  const holder = await portWait(resolved.port, {
+    signal,
+    onWait: () =>
+      say(`Waiting for port ${resolved.port}, which a connection holds`),
+  })
+  if (holder)
+    throw new StartupFailure(
+      (holder === "connection" ? portHeldFailure : portTakenFailure)(
+        resolved.port
+      )
+    )
   signal.throwIfAborted()
   const log = new RotatingLog(join(resolved.logDir, "backend.log"))
   backendLog = log
@@ -1105,7 +1115,7 @@ describe("a missing jar", () => {
 SCAFFOLD_EOF
 cat > desktop/src/main/backend.ts <<'SCAFFOLD_EOF'
 import { spawn, type ChildProcess } from "node:child_process"
-import { createServer } from "node:net"
+import { connect, createServer } from "node:net"
 import type { Failure } from "./failure.ts"
 import type { Running } from "./lifecycle.ts"
 import type { BackendMode } from "./settings.ts"
@@ -1152,13 +1162,77 @@ export function javaArgs({
   ]
 }
 
-/** Whether something already listens on the loopback [port]. */
-export function portTaken(port: number): Promise<boolean> {
+/** What holds a port: a program listening on it, or a connection that only has it as its own end. */
+export type PortHolder = "listener" | "connection"
+
+/** How long a program listening on the port has to take a connection: one too busy to is there still. */
+const CONNECT_MS = 1_000
+
+/** Whether a program listens on the loopback [port]: only a refused connection says that none does. */
+function listenedOn(port: number): Promise<boolean> {
   return new Promise((resolve) => {
-    const server = createServer()
-    server.once("error", () => resolve(true))
-    server.listen(port, LOOPBACK, () => server.close(() => resolve(false)))
+    const socket = connect({ port, host: LOOPBACK, timeout: CONNECT_MS })
+    const answer = (listened: boolean) => {
+      socket.destroy()
+      resolve(listened)
+    }
+    socket.once("connect", () => answer(true))
+    socket.once("timeout", () => answer(true))
+    socket.once("error", (error: NodeJS.ErrnoException) =>
+      answer(error.code !== "ECONNREFUSED")
+    )
   })
+}
+
+/**
+ * What keeps the backend from binding the loopback [port], or null when nothing does. A connection
+ * from this machine to itself holds the port the system gave it as a listener would (skrymer-ai ADR
+ * 0031). A port that can't be bound for another reason, such as one the user may not bind, reads as a
+ * listener's: waiting frees neither.
+ */
+export async function portHolder(port: number): Promise<PortHolder | null> {
+  const refused = await new Promise<string | undefined>((resolve) => {
+    const server = createServer()
+    server.once("error", (error: NodeJS.ErrnoException) =>
+      resolve(error.code ?? "")
+    )
+    server.listen(port, LOOPBACK, () => server.close(() => resolve(undefined)))
+  })
+  if (refused === undefined) return null
+  if (refused !== "EADDRINUSE") return "listener"
+  return (await listenedOn(port)) ? "listener" : "connection"
+}
+
+/**
+ * What holds [port] once a connection on it has had [timeoutMs] to end, or null when the port is
+ * free: [onWait] is told once if there is a wait. A listener is named at once, since it stays.
+ * Rejects once [signal] aborts, the app quitting.
+ */
+export async function portWait(
+  port: number,
+  {
+    timeoutMs = 5_000,
+    everyMs = 250,
+    signal,
+    onWait = () => {},
+    holder = portHolder,
+  }: {
+    timeoutMs?: number
+    everyMs?: number
+    signal?: AbortSignal
+    onWait?: () => void
+    holder?: typeof portHolder
+  } = {}
+): Promise<PortHolder | null> {
+  const started = Date.now()
+  let held = await holder(port)
+  if (held === "connection") onWait()
+  while (held === "connection" && Date.now() - started < timeoutMs) {
+    await new Promise((resolve) => setTimeout(resolve, everyMs))
+    signal?.throwIfAborted()
+    held = await holder(port)
+  }
+  return held
 }
 
 /** How long a single health request may take before it is dropped and polled again. */
@@ -1432,7 +1506,7 @@ SCAFFOLD_EOF
 cat > desktop/src/main/backend.test.ts <<'SCAFFOLD_EOF'
 import type { ChildProcess, SpawnOptions } from "node:child_process"
 import { EventEmitter } from "node:events"
-import { createServer, type Socket } from "node:net"
+import { connect, createServer, type Socket } from "node:net"
 import { afterEach, describe, expect, it, vi } from "vitest"
 import {
   type Busy,
@@ -1442,7 +1516,8 @@ import {
   healthWaitFor,
   javaArgs,
   javaFailure,
-  portTaken,
+  portHolder,
+  portWait,
   closed,
   running,
   spawnBackend,
@@ -1512,19 +1587,118 @@ describe("the backend's process", () => {
 })
 
 describe("the backend's port", () => {
-  it("is taken while something listens on it, and free once it stops", async () => {
-    // Given a server listening on a loopback port
-    const server = createServer()
+  /** A server listening on a loopback port of its own. */
+  async function listening() {
+    const server = createServer((socket) => socket.on("error", () => {}))
     await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve))
     const { port } = server.address() as { port: number }
+    return {
+      server,
+      port,
+      close: () => new Promise((resolve) => server.close(resolve)),
+    }
+  }
+
+  it("is held by a listener while a program listens on it, and by nothing once it stops", async () => {
+    // Given a server listening on a loopback port
+    const { port, close } = await listening()
 
     // When the port is checked while it listens, and after it closes
-    const taken = await portTaken(port)
-    await new Promise((resolve) => server.close(resolve))
-    const free = await portTaken(port)
+    const taken = await portHolder(port)
+    await close()
+    const free = await portHolder(port)
 
-    // Then it is taken, then free
-    expect([taken, free]).toEqual([true, false])
+    // Then a listener holds it, then nothing
+    expect([taken, free]).toEqual(["listener", null])
+  })
+
+  it("is held by a connection while an outgoing one has it, though nothing listens on it", async () => {
+    // Given a connection to a server on this machine, on the port Linux gave it
+    const { server, port: other, close } = await listening()
+    const accepted = new Promise<Socket>((resolve) =>
+      server.once("connection", resolve)
+    )
+    const client = connect(other, "127.0.0.1")
+    const peer = await accepted
+    const port = client.localPort!
+
+    // When the port is checked while it is open, and after the server ends it
+    const held = await portHolder(port)
+    const ended = new Promise((resolve) => client.once("close", resolve))
+    peer.end()
+    await ended
+    const free = await portHolder(port)
+    await close()
+
+    // Then the connection holds it, then nothing
+    expect([held, free]).toEqual(["connection", null])
+  })
+
+  /** A port whose holders are [holders] in turn, the last for good, and how often it was asked. */
+  const heldBy = (...holders: Awaited<ReturnType<typeof portHolder>>[]) =>
+    vi.fn(async () => (holders.length > 1 ? holders.shift()! : holders[0]!))
+
+  it("is waited for while a connection holds it, said once, until it is free", async () => {
+    // Given a port a connection holds for two looks, on a fake clock
+    vi.useFakeTimers()
+    const holder = heldBy("connection", "connection", null)
+    const onWait = vi.fn()
+
+    // When it is waited for
+    const wait = portWait(23001, { holder, onWait })
+    await vi.advanceTimersByTimeAsync(1_000)
+
+    // Then nothing holds it at the end, after three looks, and the wait was said once
+    expect(await wait).toBeNull()
+    expect(holder).toHaveBeenCalledTimes(3)
+    expect(onWait).toHaveBeenCalledTimes(1)
+  })
+
+  it("is given up on after five seconds when the connection stays", async () => {
+    // Given a port a connection holds for good, on a fake clock
+    vi.useFakeTimers()
+    const given = vi.fn()
+
+    // When it is waited for, just short of five seconds and then past them
+    void portWait(23001, { holder: heldBy("connection") }).then(given)
+    await vi.advanceTimersByTimeAsync(4_900)
+    const early = given.mock.calls.length
+    await vi.advanceTimersByTimeAsync(500)
+
+    // Then it was still waiting before, and says a connection holds it after
+    expect(early).toBe(0)
+    expect(given).toHaveBeenCalledWith("connection")
+  })
+
+  it("is not waited for when a program listens on it", async () => {
+    // Given a port a program listens on
+    const holder = heldBy("listener")
+    const onWait = vi.fn()
+
+    // When it is waited for
+    const held = await portWait(23001, { holder, onWait })
+
+    // Then the listener is named after one look, with no wait
+    expect(held).toBe("listener")
+    expect(holder).toHaveBeenCalledTimes(1)
+    expect(onWait).not.toHaveBeenCalled()
+  })
+
+  it("is no longer waited for once the app quits", async () => {
+    // Given a port a connection holds for good, waited for on a fake clock
+    vi.useFakeTimers()
+    const quit = new AbortController()
+    const holder = heldBy("connection")
+    const wait = portWait(23001, { holder, signal: quit.signal })
+    const ended = expect(wait).rejects.toThrow(/abort/i)
+
+    // When the app quits, and a moment passes
+    quit.abort()
+    await vi.advanceTimersByTimeAsync(300)
+
+    // Then the wait has ended, with no further look
+    await ended
+    expect(holder).toHaveBeenCalledTimes(1)
   })
 })
 
@@ -2214,10 +2388,22 @@ export function failureOf(error: unknown): Failure {
   }
 }
 
+const MOVE =
+  "move the app to another port: set DESKTOP_BACKEND_PORT, or change BACKEND_PORT in desktop/src/main/port.ts along with the backend's server.port and the frontend's Vite proxy."
+
 /** The failure of a [port] something else listens on: there's no other port to fall back to, as scripts and AI clients rely on it. */
 export const portTakenFailure = (port: number): Failure => ({
   reason: `Port ${port} on 127.0.0.1 is taken by another program, so the backend can't start.`,
-  hint: `Stop the program listening on port ${port}, or move the app to another port: set DESKTOP_BACKEND_PORT, or change BACKEND_PORT in desktop/src/main/port.ts along with the backend's server.port and the frontend's Vite proxy.`,
+  hint: `Stop the program listening on port ${port}, or ${MOVE}`,
+})
+
+/**
+ * The failure of a [port] an outgoing connection still holds after the wait for it. Linux keeps the
+ * port of the end that closed first for about a minute more (TIME_WAIT, skrymer-ai ADR 0031).
+ */
+export const portHeldFailure = (port: number): Failure => ({
+  reason: `A connection on this machine holds port ${port} on 127.0.0.1, so the backend can't start.`,
+  hint: `It usually ends by itself, and the port can stay held for about a minute after: wait, then choose Restart. If it happens often, ${MOVE}`,
 })
 
 /**
