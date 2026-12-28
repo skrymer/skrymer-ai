@@ -9,7 +9,7 @@ import { tempDir } from './temp-dir.mjs'
 import { GATES } from './config.mjs'
 import { AGENT_STEP, RANK, SKILL_STEP } from './conformance.mjs'
 import { eventsFile, readEvents } from './events.mjs'
-import { savePlan } from './sign-off-state.mjs'
+import { savePlan, saveRound } from './sign-off-state.mjs'
 
 const HERE = dirname(fileURLToPath(import.meta.url))
 const SCRIPT = join(HERE, 'transcript.mjs')
@@ -689,6 +689,36 @@ test('a claim alone, or a finding fixed before the sign-off began, makes a small
   // When each is checked
   // Then neither lacks the pass
   for (const { dir } of [claimed, earlier]) assert.doesNotMatch(deviations(conform(dir).stdout), /resolutions/)
+})
+
+test('conform reports a source file changed since the last code review that the open PR doesn’t name', () => {
+  // Given an instance whose branch changed two source files, one of them again after the code review, and a gh that shows a PR
+  const { dir } = instance()
+  git(dir, 'update-ref', 'refs/remotes/origin/main', 'main')
+  git(dir, 'symbolic-ref', 'refs/remotes/origin/HEAD', 'refs/remotes/origin/main')
+  const commit = (files) => {
+    writeFiles(dir, files)
+    git(dir, 'add', '-A')
+    git(dir, 'commit', '-qm', 'change')
+  }
+  commit({ 'web/src/cart.ts': 'export const total = 2\n', 'web/src/tax.ts': 'export const tax = 1\n' })
+  const stub = join(dir, '.git', 'gh.mjs')
+  const seen = (body) => {
+    writeFileSync(stub, `if (process.argv[2] !== 'pr') process.exit(1)\nprocess.stdout.write(${JSON.stringify(body === null ? 'no pull requests found' : JSON.stringify({ state: 'OPEN', title: 'Cart', body }))})\n`)
+    return runScript(SCRIPT, dir, ['conform', '--issue', '42'], { SKRYMER_AI_GH: `node ${stub}` }).stdout
+  }
+  saveRound(dir, 'code-reviewer', 'code-reviewer', git(dir, 'rev-parse', 'HEAD'))
+  const reviewed = seen('Nothing to say')
+  commit({ 'web/src/cart.ts': 'export const total = 3\n' })
+
+  // When the PR leaves it out, names it, and when there is none
+  const [silent, named, none] = [seen('Cart'), seen('Not reviewed since: web/src/cart.ts'), seen(null)]
+
+  // Then only the PR that leaves it out is a deviation, and nothing is said while all of it was read
+  assert.match(deviations(silent), /^--- deviations: 1\n1\. artifact: the PR doesn't say that web\/src\/cart\.ts changed after the last code review/)
+  for (const out of [reviewed, named, none]) assert.equal(deviations(out), '--- deviations: none\n')
+  assert.doesNotMatch(reviewed, /last code review/)
+  assert.match(none, /changed since the last code review \(web\/src\/cart\.ts\) not looked for in a PR/)
 })
 
 test('conform reports a criterion left unmet that the open PR doesn’t name, and says when it can read no open one', () => {

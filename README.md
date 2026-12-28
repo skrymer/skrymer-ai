@@ -250,7 +250,7 @@ flowchart TD
   fixes --> rewalk["walk again what a fix reaches<br/>core:verdict-auditor judges the rest"]
   rewalk --> resolutions["resolutions pass<br/>core:resolutions"]:::fixed
   resolutions -- "a row rejected" --> fixes
-  resolutions -- "round two, on the fixes;<br/>there is no third" --> judging
+  resolutions -- "round two, on the fixes; then only<br/>one closing code review of later ones" --> judging
   resolutions --> push["check again, commit, push"]
   push --> conformance["conformance check<br/>transcript.mjs conform"]:::fixed
   conformance -- "once per skrymer-ai release, or asked for" --> auditors["conformance auditor, then retro<br/>core:conformance-auditor, core:retro-miner"]
@@ -301,11 +301,11 @@ node scripts/evals/calibration.mjs --record plugins/core/evals/results/<run>/agg
 <!-- calibration:start -->
 | judge | catch rate | clean-pass rate | invalid runs | cost per suite run | recorded | fingerprint |
 |---|---|---|---|---|---|---|
-| acceptance-ledger | 18/18 (100%) | 9/9 (100%) | 0 | $8.26 | 2026-12-28 | 04f89cb58ec2 |
-| verdict-auditor | 30/30 (100%) | 14/15 (93%) | 0 | $7.82 | 2026-12-28 | 892dd6349c1e |
-| adversary | 12/12 (100%) | 6/6 (100%) | 0 | $3.00 | 2026-12-28 | 49f62aefc308 |
+| acceptance-ledger | 18/18 (100%) | 9/9 (100%) | 0 | $8.19 | 2026-12-28 | eeda89abd14d |
+| verdict-auditor | 30/30 (100%) | 13/15 (87%) | 0 | $7.58 | 2026-12-28 | 39a846151d06 |
+| adversary | 12/12 (100%) | 6/6 (100%) | 0 | $2.94 | 2026-12-28 | 469487493f0f |
 
-Boundary ablation (2026-12-28): the ledger caught the boundary case in 10/10 (100%) runs with its text whole, and 10/10 (100%) with its boundary rule stripped: no drop, so this run does not show the suite can fail.
+Boundary ablation (2026-12-28): the ledger caught the boundary case in 10/10 (100%) runs with its text whole, and 7/10 (70%) with its boundary rule stripped: a drop, so the suite can fail.
 <!-- calibration:end -->
 
 A diagram is checked by rendering it, not by GitHub parsing it. `npm run check` renders every Mermaid block in this README through `plugins/core/scripts/mermaid-check.mjs`, which runs mermaid-cli at a pinned version through `npx`, and so needs a Chromium for Puppeteer. If Puppeteer can't start its own, set `SKRYMER_AI_PUPPETEER_CONFIG` to a Puppeteer config file that points at a local one, such as `{"executablePath": "<path to chrome>"}`. CI writes one that turns Chromium's sandbox off, since Ubuntu's runners restrict the user namespaces it needs.

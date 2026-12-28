@@ -23,6 +23,7 @@ verify         ✅ desktop + phone: qty 0 ✅ · qty 999 ✅ · AC-3 probe "Ün�
   verdict      ⚠️ 1 UNCOVERED (empty cart) → driven ✅ · after the fixes: AC-2 walked again, AC-1 and AC-4 carried
 mutation       ⚠️ react (web): 29 mutants, 27 detected → 1 real gap (test added), 1 equivalent
 round 2        code-reviewer-2: no findings · acceptance-ledger-2: AC-5 MET
+closing review code-reviewer-3: no findings · changed since: none
 resolutions    ⚠️ round 1: 9 rows, 8 upheld, 1 dismissal rejected ("pre-existing": the diff moved the line) → fixed, upheld alone
                ✅ round 2: 2 rows upheld · pack faithful to 7 transcripts; briefs clean
 

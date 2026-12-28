@@ -77,6 +77,8 @@
  * never its text, so rework is counted across issues from what the sign-off already runs.
  * `--no-log` lints without logging, as the conformance check does, since the sign-off logged them.
  *
+ * With `--final` a clean lint of a running sign-off also prints each source file changed since the last code review (unreviewed.mjs).
+ *
  * In a running sign-off each lint first copies the pack and the issue's text into the git dir (pack-copy.mjs), a failing
  * one too, and `--no-log` copies nothing. A pack with fewer rows than its copy leaves the copy alone, unless `--replace-copy`.
  * A pack that is gone is answered with where its copy is.
@@ -99,6 +101,7 @@ import { openRejections, verdictsIn, withoutVerdict } from './resolutions-report
 import { CLASSES, STEPS } from './finding-classes.mjs'
 import { eventsFile, logEvent, readEvents } from './events.mjs'
 import { lastCheck, lastPlan, unauditedCarries } from './sign-off-state.mjs'
+import { unreviewed } from './unreviewed.mjs'
 import { issueAt } from './session-ledger.mjs'
 import { exploredCharters, staleKeys, walkedKeys } from './verify-result.mjs'
 import { agentsOwnIn, byIssue, criteriaIn, flat, forged, straight, trusted } from './issue-text.mjs'
@@ -139,7 +142,7 @@ const TWO_REMEDIES = /;|\s\+\s|\b(?:and|or)\s+(?:also\s+)?(?:add|fix|rename|remo
 /** The rows of a pack's Ledger table, none when it has no such section. */
 export const ledgerRowsOf = (markdown) => (/^#{1,6}\s+Ledger\s*$/im.test(markdown) ? tableUnder(markdown, 'Ledger', ['ledger', 'id', 'red']) : [])
 
-function main(args, projectDir) {
+async function main(args, projectDir) {
   const { values, positionals } = parseArgs({ args, allowPositionals: true, options: { issue: { type: 'string' }, final: { type: 'boolean' }, 'no-log': { type: 'boolean' }, 'replace-copy': { type: 'boolean' } } })
   const [path] = positionals
   if (!path) throw new Stop('usage: pack-lint.mjs <pack.md> [--issue <file>] [--final] [--no-log] [--replace-copy]')
@@ -312,6 +315,8 @@ function main(args, projectDir) {
       logEvent('findings', { rows: rows.map(({ id, agent, resolution, class: kind, step }) => ({ id, agent, class: kind, step, outcome: outcomeOf(resolution), ...(subjects.has(id) && { subject: subjects.get(id) }) })) }, { by: 'pack-lint', cwd: projectDir })
     }
     process.stdout.write(`pack lint: ${count(rows.length, 'row')} from ${count(sources.length, 'source')}, clean.\n`)
+    const unread = values.final && base ? await unreviewed(projectDir) : null
+    if (unread) process.stdout.write(`changed since the last code review, for the report and the PR to name: ${unread.source.join(', ') || 'none'}\n`)
     if (unmet.length) process.stdout.write(`left unmet, for the PR to say, each by its id:\n${unmet.map(({ criterion, id, leftTo }) => `- ${criterion}: ${asked.get(criterion)} (${id}, left to ${leftTo})`).join('\n')}\n`)
     return
   }
@@ -595,10 +600,8 @@ const unquote = (cell) => cell.replace(/^`(.*)`$/, '$1')
 const count = (n, noun) => `${n} ${noun}${n === 1 ? '' : 's'}`
 
 if (process.argv[1] === SCRIPT) {
-  try {
-    main(process.argv.slice(2), process.cwd())
-  } catch (error) {
+  main(process.argv.slice(2), process.cwd()).catch((error) => {
     process.stdout.write(error instanceof Stop ? `STOP: ${error.message}\n` : `pack-lint failed: ${error.stack}\n`)
     process.exitCode = 1
-  }
+  })
 }

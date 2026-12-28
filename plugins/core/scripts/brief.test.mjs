@@ -602,7 +602,7 @@ test('a sign-off judge gets no brief until the build check passed, and a judge r
 })
 
 /** Renders the [agent] brief a sign-off sends in [dir], with [args]. */
-const judge = (dir, agent, ...args) => render(dir, [agent, '--slot', 'what=x', '--slot', 'issue=none', '--slot', 'files=none', ...(agent === 'adversary' ? ['--slot', 'parent=none'] : []), ...args])
+const judge = (dir, agent, ...args) => render(dir, [agent, '--slot', 'what=x', ...(agent === 'code-reviewer' ? [] : ['--slot', 'issue=none']), '--slot', 'files=none', ...(agent === 'adversary' ? ['--slot', 'parent=none'] : []), ...args])
 /** Commits a new total in [dir]. */
 const change = (dir, total) => {
   writeFileSync(join(dir, 'web/app/cart.ts'), `export const total = ${total}\n`)
@@ -634,6 +634,109 @@ test('a judge gets two rounds and the adversary one, a round being a commit, unt
     assert.equal(status, 0, out)
     assert.doesNotMatch(stdout, /second round/)
   }
+})
+
+/** A project whose code reviewer ran two rounds, the total changed between them, and the pack of a resolutions pass. */
+function reviewedTwice() {
+  const dir = project()
+  assert.equal(judge(dir, 'code-reviewer').status, 0)
+  change(dir, 2)
+  assert.equal(judge(dir, 'code-reviewer', '--label', '2').status, 0)
+  return dir
+}
+
+test('after two code reviews one more reads what a source file changed since the last, and there is no fourth', () => {
+  // Given two code reviews, and then a fix with its test
+  const dir = reviewedTwice()
+  const second = git(dir, 'rev-parse', 'HEAD')
+  writeFileSync(join(dir, 'web/app/cart.test.ts'), 'export const tested = 3\n')
+  git(dir, 'add', '-A')
+  change(dir, 3)
+
+  // When a third is briefed, rendered again after another change, and a fourth is asked for
+  const closing = judge(dir, 'code-reviewer', '--label', '3')
+  const fixed = git(dir, 'rev-parse', 'HEAD')
+  const diff = readFileSync(signOffDir(dir, 'diff-code-reviewer-3.patch'), 'utf8')
+  change(dir, 4)
+  const again = judge(dir, 'code-reviewer', '--label', '3')
+  const fourth = judge(dir, 'code-reviewer', '--label', '4')
+
+  // Then the third holds the diff since the second alone, so does its relaunch, and the fourth is refused
+  assert.equal(closing.status, 0, closing.out)
+  assert.ok(closing.stdout.includes(`git diff ${second} ${fixed}`), closing.stdout)
+  assert.match(closing.stdout, /This is the closing code review\. Two rounds read the change up to [0-9a-f]{7}, and the diff above holds only what the branch changed since\. Report defects those lines bring or reach; read anything else you want\.\n$/)
+  assert.match(diff, /-export const total = 2\n\+export const total = 3/)
+  assert.match(diff, /tested = 3/)
+  assert.equal(again.stdout, closing.stdout)
+  assert.equal(fourth.status, 1)
+  assert.match(fourth.out, /STOP: the code-reviewer has run its 2 rounds and the closing review, and there is no other/)
+})
+
+test('changes of tests or docs alone start no closing code review', () => {
+  // Given two code reviews, and then a changed test and doc
+  const dir = reviewedTwice()
+  writeFileSync(join(dir, 'web/app/cart.test.ts'), 'export const tested = 3\n')
+  writeFileSync(join(dir, 'NOTES.md'), 'x\n')
+  git(dir, 'add', '-A')
+  git(dir, 'commit', '-qm', 'Test')
+
+  // When a third is briefed
+  const third = judge(dir, 'code-reviewer', '--label', '3')
+
+  // Then it is refused, saying that no source file changed
+  assert.equal(third.status, 1)
+  assert.match(third.out, /STOP: the code-reviewer has run its 2 rounds, and no source file changed since the last/)
+})
+
+test('the resolutions brief waits for the closing code review, once, and only after two code reviews', () => {
+  // Given a pack that lints clean, and code reviewed on none, one and two commits before a change
+  const pack = (dir) => {
+    const SOURCES = ['test-weakening', 'adversary', 'acceptance-ledger', 'code-reviewer'].map((agent) => `| ${agent} | log.txt | 0 |\n`).join('')
+    writeFileSync(join(dir, '.git/pack.md'), `## Sources\n\n| agent | transcript | findings |\n| --- | --- | --- |\n${SOURCES}\n## Resolutions\n\n| id | agent | finding | remedy | resolution | class | step |\n| --- | --- | --- | --- | --- | --- | --- |\n`)
+    writeFileSync(join(dir, 'log.txt'), `${JSON.stringify({ type: 'assistant', message: { role: 'assistant', content: [{ type: 'tool_use', id: 'h', name: 'SubagentHandback', input: { message: '| id | criterion | verdict | evidence |\n| --- | --- | --- | --- |\n\n## Mutations\n\n```json\n[]\n```\n' } }] } })}\n`)
+    return dir
+  }
+  const resolutions = (dir) => render(dir, ['resolutions', '--slot', 'what=x', '--slot', 'pack=.git/pack.md', '--slot', 'rows=all', '--slot', 'transcripts=none', '--slot', 'runs=none', '--slot', 'scratch=not allowed'])
+  const [never, once, twice] = [pack(project()), pack(project()), pack(reviewedTwice())]
+  judge(once, 'code-reviewer')
+
+  // When the pass is briefed beside the second review, after a change, on the commit the closing review read, and after one more change
+  const beside = resolutions(twice)
+  for (const dir of [never, once, twice]) change(dir, 3)
+  const [unreviewed, one, due] = [never, once, twice].map(resolutions)
+  judge(twice, 'code-reviewer', '--label', '3')
+  const closed = resolutions(twice)
+  change(twice, 4)
+  const later = resolutions(twice)
+
+  // Then only the one with a closing review due is refused, and it says what to run
+  for (const { status, out } of [beside, unreviewed, one, closed, later]) assert.equal(status, 0, out)
+  assert.equal(due.status, 1)
+  assert.match(due.out, /STOP: the code reviewer's two rounds are over, and no code reviewer has read web\/app\/cart\.ts since [0-9a-f]{7}\. Render its closing review with brief\.mjs code-reviewer --label 3/)
+})
+
+test('a rebase puts none of the default branch’s files in the closing code review', () => {
+  // Given two code reviews, then a fix, on a branch rebased on a commit of main's
+  const dir = reviewedTwice()
+  const branch = git(dir, 'symbolic-ref', '--short', 'HEAD')
+  git(dir, 'switch', '-qc', 'upstream', 'origin/main')
+  writeFileSync(join(dir, 'web/app/tax.ts'), 'export const tax = 1\n')
+  git(dir, 'add', '-A')
+  git(dir, 'commit', '-qm', 'On main')
+  git(dir, 'update-ref', 'refs/remotes/origin/main', 'HEAD')
+  git(dir, 'switch', '-q', branch)
+  git(dir, 'rebase', '-q', 'origin/main')
+  runScript(join(HERE, 'sign-off.mjs'), dir, ['check'])
+
+  // When the third is briefed before a fix and after one
+  const before = judge(dir, 'code-reviewer', '--label', '3')
+  change(dir, 3)
+  const after = judge(dir, 'code-reviewer', '--label', '3')
+
+  // Then main's file starts no review, and is not in the one the fix starts
+  assert.equal(before.status, 1, before.out)
+  assert.equal(after.status, 0, after.out)
+  assert.doesNotMatch(readFileSync(signOffDir(dir, 'diff-code-reviewer-3.patch'), 'utf8'), /tax\.ts/)
 })
 
 test('rounds belong to the branch, and a rebase puts none of the default branch’s commits in the second one', () => {
@@ -690,11 +793,11 @@ test('every judge of the batch is capped at two rounds and told the rulings, and
   const third = judges.map((agent) => capped(dir, agent, '--label', '3'))
   const beside = ['break-it-tester', 'verdict-auditor', 'mutant-triager'].map((agent) => capped(dir, agent, '--label', 'x', ...issue))
 
-  // Then the first is told the ruling, the second which commits are new, and the third is refused
+  // Then the first is told the ruling, the second which commits are new, and the third is refused, but for the code reviewer's closing one
   judges.forEach((agent, i) => {
     assert.match(first[i].stdout, /The user has ruled on these questions.*\n- Half up\? "half up"\n$/, `${agent}: ${first[i].out}`)
     assert.match(second[i].stdout, /This is the second round\./, agent)
-    assert.match(third[i].out, /has run its 2 rounds/, agent)
+    assert.match(third[i].out, agent === 'code-reviewer' ? /This is the closing code review\./ : /has run its 2 rounds/, agent)
   })
   for (const { stdout, out } of beside) assert.match(stdout, /- Half up\? "half up"\n$/, out)
 })

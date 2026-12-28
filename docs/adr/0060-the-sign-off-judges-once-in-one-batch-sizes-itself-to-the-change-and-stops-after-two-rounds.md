@@ -86,6 +86,15 @@ Skipping steps for a fix that only touches styling was weighed too. In that sign
 
 **What it may miss.** The seventh tester there was the first to report two cases: a date read back as another year, found by driving a settled charter again, and an upgrade that could delete a real row, found from the whole diff. Under this change neither would have been found. Neither changed code, but each took a decision of its own, and the user had to rule on one. Against that, each tester beyond the second took about ten minutes, mostly to repeat what the first two did.
 
+## Amended: a closing code review
+
+No code reviewer read a fix made after the second round. In one sign-off the central rule of the change was rewritten after it in several commits, two of them wrong, and only a later break-it tester found that (#571).
+
+- **After its two rounds the code reviewer runs once more** when the branch changed a source file since the second. It reads what changed since, and it is no third round: what it finds is settled as any late finding, and nothing after it is reviewed.
+- **The last lint names what changed after the last code review**, and the PR names it too, which the conformance script checks.
+
+**What it costs.** A code review took 3 to 5 minutes in the measured sign-offs, and the resolutions pass waits for it. Other judges get no closing run: later rounds find less, and this one reads only lines nobody has read as code.
+
 ## Amended: a file's fixes end
 
 The two rounds don't cap checks, walks and break-it testers after a fix. Since #545 the check asks for a root cause at a source file's third change, and took any. In a sign-off of about 350 changed lines, one file changed ten times, about an hour a time, each with a new root cause. At least three of those fixes repaired a fault the one before had brought in. The agent left cases to an issue, and the resolutions pass sent two back for a fix, one because it broke a criterion (#569).

@@ -32,7 +32,8 @@
  * A judge runs at most ROUNDS_MAX rounds in a sign-off, and the adversary one (ADR 0060). A round is a
  * commit it is briefed on. A brief rendered again under a label it had is a relaunch, as of an agent
  * whose transcript was rejected: it gets the commit it had, and starts no new round, so a second round takes a
- * label of its own. `sign-off.mjs done` ends the count. A second round's brief names the commits made since the first.
+ * label of its own. After its two rounds the code reviewer has one closing review, of what the branch changed since the second, when a
+ * source file is among it (unreviewed.mjs), and no resolutions brief renders while that is due. `sign-off.mjs done` ends the count. A second round's brief names the commits made since the first.
  * The first WHOLE break-it testers of a sign-off have the whole change. Each one after has the diff since the one before it, and is
  * told to derive new charters from that alone: another tester of the whole change mostly repeats what those found.
  * `--issue <file>`, the saved text of the issue, also gives every judge, the mutant triager and verify's two agents included, the questions the user has
@@ -58,6 +59,7 @@ import { filesAtLimit } from './repeated-fixes.mjs'
 import { copyPack, copyReports } from './pack-copy.mjs'
 import { ledgerRowsOf, SUPERSEDED, tableUnder } from './pack-lint.mjs'
 import { lastCheck, launchesOf, roundsOf, runningPlan, saveRound, treeOf } from './sign-off-state.mjs'
+import { changedSince, LOCKFILES, unreviewed } from './unreviewed.mjs'
 
 const SCRIPT = fileURLToPath(import.meta.url)
 const PLUGIN_ROOT = join(dirname(SCRIPT), '..')
@@ -70,6 +72,7 @@ const RESOLUTIONS = 'resolutions'
 const ROUNDS_MAX = 2
 /** The judges whose rounds are counted, each with its most; the resolutions pass follows the rounds, and rechecks a row it rejected. */
 const ROUNDS = { 'code-reviewer': ROUNDS_MAX, 'design-reviewer': ROUNDS_MAX, 'security-reviewer': ROUNDS_MAX, 'check-adrs': ROUNDS_MAX, 'language-judge': ROUNDS_MAX, 'diagram-auditor': ROUNDS_MAX, 'acceptance-ledger': ROUNDS_MAX, adversary: 1 }
+const REVIEWER = 'code-reviewer'
 const TESTER = 'break-it-tester'
 /** How many break-it testers of a sign-off have the whole change. */
 const WHOLE = 2
@@ -79,9 +82,6 @@ const TOLD = [TESTER, 'verdict-auditor', 'mutant-triager']
 const NOTED = ['verdict-auditor', 'conformance-auditor', 'retro-miner']
 /** The judges only a sign-off launches: core:check-adrs, a mutation sweep and a walk-through brief theirs on their own too. */
 const JUDGES = new Set(['code-reviewer', 'design-reviewer', 'security-reviewer', 'language-judge', 'diagram-auditor', 'adversary', 'acceptance-ledger', RESOLUTIONS])
-
-/** The lockfiles a gate's diff leaves out: they change with every dependency and judge nothing. */
-const LOCKFILES = ['package-lock.json', 'pnpm-lock.yaml', 'yarn.lock', 'bun.lockb', 'gradle.lockfile', 'Cargo.lock', 'poetry.lock']
 
 class Stop extends Error {}
 
@@ -114,13 +114,16 @@ async function main(argv, projectDir) {
   const commit = branch.git('rev-parse', '--verify', `${values.commit ?? relaunched?.commit ?? 'HEAD'}^{commit}`)
   if (JUDGES.has(agent)) mustBuild(agent, projectDir, commit, values.base)
   if (agent === RESOLUTIONS) {
+    mustBeReviewed(await unreviewed(projectDir, branch, commit))
     const uncopied = copyPack(projectDir, { pack: given.pack, issue: values.issue })
     if (uncopied) process.stderr.write(`${uncopied}\n`)
     mustLint(projectDir, given.pack, values.issue)
     const copied = copyReports(projectDir, given.transcripts)
     if (copied !== null) process.stderr.write(`copied ${copied} of the reports it names into the git dir\n`)
   }
-  const earlier = counted ? mustHaveRound(agent, rounds, branch.git('rev-parse', `${commit}^{tree}`)) : []
+  const tree = branch.git('rev-parse', `${commit}^{tree}`)
+  const closing = agent === REVIEWER && counted ? await closingReview(projectDir, branch, commit, rounds, tree) : null
+  const earlier = counted && !closing ? mustHaveRound(agent, rounds, tree) : []
   const launched = testers?.findIndex((each) => each.name === name) ?? -1
   const before = launched < 0 ? (testers ?? []) : testers.slice(0, launched)
   const last = before.length >= WHOLE ? before.at(-1).commit : null
@@ -128,7 +131,7 @@ async function main(argv, projectDir) {
     ...given,
     repo: branch.top,
     checkout: resolve(branch.top, branch.git('rev-parse', '--git-dir')) === resolve(branch.top, branch.git('rev-parse', '--git-common-dir')) ? 'the main checkout' : 'a git worktree',
-    base: last ?? branch.base,
+    base: closing?.since ?? last ?? branch.base,
     commit,
   }
   if (wanted.includes('principles')) filled.principles = PRINCIPLES
@@ -144,12 +147,13 @@ async function main(argv, projectDir) {
   if (wanted.includes('diff')) {
     filled.diff = join(out, `diff-${name}.patch`)
     const excluded = LOCKFILES.map((file) => `:(exclude,glob)**/${file}`)
-    writeFileSync(filled.diff, rawDiff(branch.top, filled.base, commit, excluded))
+    writeFileSync(filled.diff, rawDiff(branch.top, filled.base, commit, closing?.paths ?? ['.'], excluded))
   }
   // The ledger's test-name line is left out whole when no touched root names its form.
   const shown = filled.testNames === null ? template.replace(/^.*\{testNames\}.*(?:\n|$)/m, '') : template
   const narrowed = last ? `Earlier testers had the whole change. The diff above holds only what changed since the last of them, at ${last.slice(0, 7)}. Drive each charter you are told to drive again and test each claim, and derive new charters from that diff alone.\n` : ''
-  const brief = shown.replace(/\{(\w+)\}/g, (_, slot) => filled[slot]) + narrowed + (agent === RESOLUTIONS ? waiting(projectDir, given.pack) + limits(projectDir) : '') + (Object.hasOwn(ROUNDS, agent) || TOLD.includes(agent) ? settled(projectDir, branch, commit, earlier, values.issue) : '')
+  const toClose = closing ? `This is the closing code review. Two rounds read the change up to ${closing.since.slice(0, 7)}, and the diff above holds only what the branch changed since. Report defects those lines bring or reach; read anything else you want.\n` : ''
+  const brief = shown.replace(/\{(\w+)\}/g, (_, slot) => filled[slot]) + narrowed + (agent === RESOLUTIONS ? waiting(projectDir, given.pack) + limits(projectDir) : '') + (Object.hasOwn(ROUNDS, agent) || TOLD.includes(agent) ? settled(projectDir, branch, commit, earlier, values.issue) : '') + toClose
   const saved = join(out, 'briefs', `${name}.txt`)
   writeFileSync(saved, brief)
   if (counted || testers || NOTED.includes(agent)) saveRound(projectDir, agent, name, commit, filled.inputDir)
@@ -204,6 +208,23 @@ function mustBuild(agent, projectDir, commit, base) {
   throw new Stop(`the last build check passed on other code than ${commit.slice(0, 7)} holds, so nothing shows that what ships builds.${beside} Commit, run ${run}, then render again.`)
 }
 
+/**
+ * What the code reviewer's closing brief on [commit] reads, or null when it isn't one: what the branch changed since the last of
+ * its two rounds, a source file among it. After its [rounds] one more is due, once, since no other judge reads a late fix as code.
+ */
+async function closingReview(projectDir, branch, commit, rounds, tree) {
+  const at = rounds.findIndex((round) => round.tree === tree)
+  if ((at < 0 ? rounds.length : at) !== ROUNDS_MAX) return null
+  const changed = await changedSince(projectDir, branch, rounds[ROUNDS_MAX - 1].commit, commit)
+  return changed.source.length ? changed : null
+}
+
+/** Stops the resolutions brief while the closing code review is due on what [changed] since the last. */
+function mustBeReviewed(changed) {
+  if (changed?.reviews !== ROUNDS_MAX || !changed.source.length) return
+  throw new Stop(`the code reviewer's two rounds are over, and no code reviewer has read ${changed.source.join(', ')} since ${changed.since.slice(0, 7)}. Render its closing review with brief.mjs ${REVIEWER} --label 3, row what it finds, settle it as any late finding, then render again. It runs once.`)
+}
+
 /** The commits of [agent]'s [rounds] before the one on [tree], or a Stop when that would be one round too many. */
 function mustHaveRound(agent, rounds, tree) {
   const commits = rounds.map(({ commit }) => commit)
@@ -211,7 +232,8 @@ function mustHaveRound(agent, rounds, tree) {
   const at = rounds.findIndex((round) => round.tree === tree)
   if (at >= 0) return commits.slice(0, at)
   if (commits.length < most) return commits
-  const why = agent === 'adversary' ? 'the adversary runs once in a sign-off, in its first batch' : `the ${agent} has run its ${most} rounds, and there is no third`
+  const nth = agent === REVIEWER ? (commits.length > most ? ' and the closing review, and there is no other' : ', and no source file changed since the last, so no closing review is due') : ', and there is no third'
+  const why = agent === 'adversary' ? 'the adversary runs once in a sign-off, in its first batch' : `the ${agent} has run its ${most} rounds${nth}`
   throw new Stop(`${why} (${commits.map((each) => each.slice(0, 7)).join(', ')}). Decide what is still open and log it for the user's review, as the sign-off's references/decisions.md says. An agent whose transcript was rejected is rendered again under the label it had. If a new sign-off starts here, end the last one first: node ${join(dirname(SCRIPT), 'sign-off.mjs')} done.`)
 }
 
@@ -356,11 +378,11 @@ function readSlot(projectDir, slot, file) {
 }
 
 /**
- * Git's own patch of [base]..[commit] in [top] without the [excluded] paths, untrimmed so it
+ * Git's own patch of [base]..[commit] in [top] of the [paths] without the [excluded] ones, untrimmed so it
  * still applies, and never a user's external diff tool's rendering of it.
  */
-function rawDiff(top, base, commit, excluded) {
-  const run = spawnSync('git', ['diff', '--no-ext-diff', '--no-color', base, commit, '--', '.', ...excluded], { cwd: top, encoding: 'utf8', maxBuffer: 64 * 1024 * 1024 })
+function rawDiff(top, base, commit, paths, excluded) {
+  const run = spawnSync('git', ['--glob-pathspecs', 'diff', '--no-ext-diff', '--no-color', base, commit, '--', ...paths, ...excluded], { cwd: top, encoding: 'utf8', maxBuffer: 64 * 1024 * 1024 })
   if (run.error) throw run.error
   if (run.status !== 0) throw new Stop(`git diff: ${run.stderr.trim().split('\n').at(-1)}`)
   return run.stdout
