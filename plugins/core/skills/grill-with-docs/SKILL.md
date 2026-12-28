@@ -11,6 +11,8 @@ Ask the questions one at a time. Each reply ends with exactly one question for t
 
 If a question can be answered by exploring the codebase, explore the codebase instead.
 
+When the plan is an issue already in the tracker, look at the open issues around it before your first recommendation: those it names, those that name it, and the others under its epic. Go by their titles, and open only those that could touch this plan. If an answer you would recommend changes, or loses its main reason, with what one of them does or with which of the two comes first, ask which comes first before you ask for the answer that rests on it. Name the issue, and say what hangs on the order, such as real data that would exist before it lands, as a reason and not as a second question. Ask even when one order looks likely: an issue marked ready isn't an issue that comes first. When the tracker or the user has settled the order, use it and don't ask. A later issue only decides between answers to this plan's questions, so it adds nothing to build now. Ask nothing about an issue that changes no answer, and spend at most one sentence on all of those.
+
 Before you recommend an answer that rests on a technology or a practice (a library, a pattern, a usual target), search the web for current guidance with your web search and fetch tools: official documentation and upstream vendors first, then recent practitioner sources. Cite what the recommendation rests on, inside the recommendation. The research changes no other rule: still one question, with one recommended answer. Without web tools, don't look for another way in: add "(unchecked: no web access)" to the recommendation, and nothing more.
 
 </what-to-do>
@@ -69,7 +71,7 @@ When domain relationships are being discussed, stress-test them with specific sc
 
 ### Settle the states and the choices
 
-When the plan adds or changes what a screen, an endpoint, a job or a rule over data does, settle its states before you finish, unless the user already accepted them in this session, as [the states reference](../../reference/states.md) says. In the same list, put each choice that reference names and the session hasn't settled, an existing test the plan changes among them, for any plan. The whole list with your proposed answers is one question: does the user accept it? Don't ask one of them ahead of the list, even one the others depend on. The answers go into the issue's acceptance criteria, or into your closing summary when there is no issue yet.
+When the plan adds or changes what a screen, an endpoint, a job or a rule over data does, settle its states before you finish, unless the user already accepted them in this session, as [the states reference](../../reference/states.md) says. In the same list, put each choice that reference names and the session hasn't settled, an existing test the plan changes among them, for any plan. The whole list with your proposed answers is one question: does the user accept it? Don't ask one of them ahead of the list, even one the others depend on. An order between issues is no state or choice: ask it first. The answers go into the issue's acceptance criteria, or into your closing summary when there is no issue yet.
 
 ### Cross-reference with code
 
