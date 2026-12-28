@@ -67,7 +67,7 @@
  * small change with nothing fixed, decided or dismissed. Once a pass ran, each row has a verdict from one, also a row
  * added after it, and so has each Ledger row that cites a red, unless a later ledger judged it again. And no row's latest verdict is a rejection, whatever its cell
  * says now: a later pass has to uphold it. A verdict on `CR-2` is one on `CR-2.a` too, and a rejected Ledger row is
- * answered by a later ledger that judged it again.
+ * answered by a later ledger that judged its criterion again, however that ledger split it.
  *
  * A clean lint logs a `findings` event to the issue's workflow event log (events.mjs): each row's
  * id, agent, class, step and outcome (fixed, refactored, restored, justified, claim, ruled, decided, or other for any
@@ -91,7 +91,7 @@ import { assertionEdits } from './assertion-edits.mjs'
 import { branchOf } from './branch.mjs'
 import { ANSWER, APPLIED, OUTCOME, STANDING, appliedAnswers, decisionProblems, decisionsFile, misnamed, publishedAt, publishedState, readDecisions, runningSince, sameWords, standingAnswers, unmetIn } from './decisions.mjs'
 import { LOGGED, RESOLUTIONS, ruledAnswers, ruling } from './rulings.mjs'
-import { ledgerReport, mutationsOf, testRows, verdictIds } from './ledger-report.mjs'
+import { criterionOf, ledgerReport, mutationsOf, testRows, verdictIds } from './ledger-report.mjs'
 import { cells, Stop, tableUnder } from './markdown-table.mjs'
 import { copyPack, whereCopied } from './pack-copy.mjs'
 import { openRejections, verdictsIn, withoutVerdict } from './resolutions-report.mjs'
@@ -360,7 +360,8 @@ function unjudgedRows(projectDir, passes, { rows, ledgerRows, reports, since }) 
   // In the order they were given: a transcript without times keeps the pack's.
   const verdicts = passes.flatMap((pass) => pass.verdicts ?? []).sort((a, b) => a.at - b.at || 0)
   const judgedBy = [...reports].filter(([, report]) => report).map(([agent, report]) => ({ agent, ids: verdictIds(report) }))
-  const replaced = (agent, id) => judgedBy.some((later) => ledgerRun(later.agent) > ledgerRun(agent) && later.ids.includes(id))
+  // A fresh ledger may split a criterion otherwise, so AC-1 answers AC-1.b and the reverse: it judged the criterion whole, and its own rows are held to their reds.
+  const replaced = (agent, id) => judgedBy.some((later) => ledgerRun(later.agent) > ledgerRun(agent) && later.ids.some((each) => criterionOf(each) === criterionOf(id)))
   const ledger = [...judgedBy.flatMap(({ agent, ids }) => ids.map((id) => ({ agent, id }))), ...ledgerRows.map(({ ledger: agent, id }) => ({ agent, id }))]
   const judged = [...rows.map(({ id }) => ({ id })), ...ledger.map(({ agent, id }) => ({ id: `${agent} ${id}`, answered: replaced(agent, id) }))]
   const proven = ledgerRows.filter(({ ledger: agent, id, red }) => MET.test(red) && !replaced(agent, id)).map(({ ledger: agent, id }) => ({ id: `${agent} ${id}` }))

@@ -35,3 +35,7 @@ The guidance on LLM judges is to treat one as a classifier and measure it agains
 - **An LLM grader for every verdict.** Simpler to write, but it puts a second model's leniency between the judge and its score. The ledger's table and the adversary's verdict line have fixed forms, and a regex reads them exactly.
 - **Strip the rule by editing the agent file in place for one run.** The run would then grade a judge that never ships, and a forgotten revert would ship it. Deriving the stripped text in the scaffold leaves the plugin untouched.
 - **Run the calibration suites in CI on a change to a judge.** 0007 rejected spending a CI credential on every push. A stale fingerprint failing `npm test` gets the same guarantee, that no judge text merges unmeasured, for free.
+
+## Amendment: the boundary graders read every row of the seeded criterion
+
+The ledger now gives each behaviour of a criterion a row of its own ([0049](0049-the-ledgers-met-test-rows-are-proved-by-a-recorded-red-not-by-reading-the-test.md)). A judge that finds 10% refused may flag the row on setting the rate or the row on refusing one above 10%, and either is a catch. Graded on the second row alone, the stripped arm read 3/10 while 9 of its 10 reports flagged the fault. So the three boundary cases count PARTIAL or MISSING on any row of that criterion.

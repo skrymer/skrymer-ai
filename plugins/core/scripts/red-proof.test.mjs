@@ -379,6 +379,43 @@ test("each of the ledger's MET (test) rows is proved by its mutation, and a pinn
   assert.equal(readFileSync(join(dir, 'web', 'cart.mjs'), 'utf8'), CART)
 })
 
+test('each half of a split criterion is run against its own mutation, so one half pinned does not prove the other', () => {
+  // Given a criterion split in two rows, whose tests see one mutation and not the other
+  const dir = project()
+  const path = transcript(
+    dir,
+    ledger(
+      [['AC-1.a', 'MET (test: a cart adds two prices)'], ['AC-1.b', 'MET (test: a cart adds two prices)']],
+      [{ id: 'AC-1.a', file: 'web/cart.mjs', find: 'a + b', replace: 'a - b' }, { id: 'AC-1.b', file: 'web/cart.mjs', find: '(a, b)', replace: '(a, b, c)' }]
+    )
+  )
+
+  // When the ledger's rows are proved
+  const { status, stdout } = runScript(SCRIPT, dir, ['--ledger', path])
+
+  // Then one half is MET and the other MISSING, each with a log of its own
+  assert.equal(status, 1)
+  assert.deepEqual(stdout.trimEnd().split('\n'), [
+    `AC-1.a: MET: a cart adds two prices — red ${log(dir, 'acceptance-ledger-AC-1.a')}`,
+    `AC-1.b: MISSING: "a cart adds two prices" passes with the mutation applied, so it doesn't pin the criterion. Log: ${log(dir, 'acceptance-ledger-AC-1.b')}`,
+    'A MISSING row is a finding for fix-or-justify, never a MET.',
+  ])
+})
+
+test("a split criterion that also has a row of its own is the ledger's to correct", () => {
+  // Given a criterion with a row for the whole beside a row for one half
+  const dir = project()
+  const mutation = { file: 'web/cart.mjs', find: 'a + b', replace: 'a - b' }
+  const path = transcript(dir, ledger([['AC-1', 'MET (test: a cart adds two prices)'], ['AC-1.a', 'MET (test: a cart adds two prices)']], [{ id: 'AC-1', ...mutation }, { id: 'AC-1.a', ...mutation }]))
+
+  // When the ledger's rows are proved
+  const { status, stdout } = runScript(SCRIPT, dir, ['--ledger', path])
+
+  // Then the whole's row is a LEDGER line that says why
+  assert.equal(status, 1)
+  assert.match(stdout, /^AC-1: LEDGER: AC-1 has a row of its own beside the rows it is split in; a split criterion has only those, such as AC-1\.a and AC-1\.b\.$/m)
+})
+
 test('a MET (test) row whose test passes under its mutation is MISSING, and the run fails', () => {
   // Given a pinning row and a row whose test can't see its mutation
   const dir = project()
