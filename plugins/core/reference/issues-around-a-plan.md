@@ -8,4 +8,5 @@ If an answer you would recommend changes, or loses its main reason, with what on
 - Ask even when one order looks likely: an issue marked ready isn't an issue that comes first.
 - When the tracker or the user has settled the order, use it and don't ask.
 - A later issue only decides between answers to this plan's questions, so it adds nothing to build now.
-- Say nothing of an issue that changes no answer.
+- An order is no state or choice: when a grill has a list of those to settle, ask the order before the list.
+- Ask nothing about an issue that changes no answer.
