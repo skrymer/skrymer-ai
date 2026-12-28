@@ -91,9 +91,11 @@ For a change the plan sized as small, run only what
      fails for it, as Gradle's `--tests` does), or the report itself is
      wrong (a MET in none of its forms, an id two rows share, a block that won't read). That is
      the ledger's error to correct, never a pass, and never yours to correct by editing its
-     report. Re-run the ledger with the next `--label`, list the re-run under Sources, and prove
-     its rows. Each of the first ledger's LEDGER rows that is a MET (test) row reads
-     `LEDGER → acceptance-ledger-2` under Ledger.
+     report. Each of the first ledger's LEDGER rows that is a MET (test) row reads
+     `LEDGER → acceptance-ledger-2` under Ledger. The second round's ledger is that re-run, and the first
+     resolutions pass leaves the row to a later one. With no second round, or where the lint asks for it
+     because the report won't read, re-run the ledger now with the next `--label`. Either way, list the
+     re-run under Sources and prove its rows.
    - `STOP`: the run proved nothing. Fix what it names and prove again.
 
    **Acting on what the judging message returned:**
