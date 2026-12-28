@@ -16,8 +16,10 @@ change does, and the files other agents already read. Read anything else you wan
 
 1. Check the working tree still is the commit: `git rev-parse HEAD` equals the commit and `git
    status --short` shows nothing tracked as changed.
-2. If it is, invoke the `code-review` skill with `medium`. Medium keeps its correctness angles and
-   drops the cleanup angles, which the simplify gate already ran. The skill may run in the background.
+2. If it is, invoke the `code-review` skill with `medium --include-nits`. Medium keeps its correctness
+   angles and drops the cleanup angles, which the simplify gate already ran, and without the option the
+   skill leaves small findings out. For the closing code review, as the brief calls it, also tell the skill
+   to review only `git diff <base> <commit>`. The skill may run in the background.
    End your turn while it does: its result wakes you, and you report then. Start no timer to wait for it.
 3. If the tree has moved on, or the skill is not available to you, review `git diff <base>
    <commit>` yourself against the rubric below, reading files with `git show <commit>:<path>`. Say
@@ -42,5 +44,11 @@ change does, and the files other agents already read. Read anything else you wan
 
 One finding per row, most severe first: file:line, the defect in one sentence, and the concrete
 failure scenario (the input or state, and what goes wrong). A remedy, where you have one, is a
-single remedy per row. Report only what you would defend with a failure scenario; "no correctness
-findings" is a complete answer.
+single remedy per row. Report only what you would defend with a failure scenario.
+
+Then the nits, each a row marked `nit`: a small thing that is wrong but breaks no behaviour, such as a
+comment that says what the code doesn't do. A nit needs its file:line and what is wrong, and no failure
+scenario. Leave out taste.
+
+If you or the skill left anything out, end with what kind and how many. "No findings" is a complete
+answer only when nothing was left out; with nits alone, say "no correctness findings" and list them.
