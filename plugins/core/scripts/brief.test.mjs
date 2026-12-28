@@ -1012,13 +1012,15 @@ test('the resolutions brief leaves out each Ledger row that waits for a ledger s
   pack('proved.md', (name) => `MET: ${name} — red ${name.split(' ')[1]}.log`)
   const resolutions = (file) => render(dir, ['resolutions', '--slot', 'what=x', '--slot', `pack=${file}`, '--slot', 'rows=all', '--slot', 'transcripts=none', '--slot', 'runs=none', '--slot', 'scratch=not allowed'])
 
-  // When a brief is rendered for that pack, and for one with every row proved
-  const [waiting, proved] = [resolutions('waiting.md'), resolutions('proved.md')]
+  // When a brief is rendered for that pack, for one whose second ledger ran, and for one with every row proved
+  writeFileSync(join(dir, 'empty.txt'), readFileSync(join(dir, 'log.txt'), 'utf8').replace(/\| AC-\d[^|]*\|[^|]*\|[^|]*\|[^|]*\|\\n/g, ''))
+  writeFileSync(join(dir, 'ran.md'), readFileSync(join(dir, 'waiting.md'), 'utf8').replace('| acceptance-ledger | log.txt | 0 |\n', '| acceptance-ledger | log.txt | 0 |\n| acceptance-ledger-2 | empty.txt | 0 |\n'))
+  const [waiting, ran, proved] = [resolutions('waiting.md'), resolutions('ran.md'), resolutions('proved.md')]
 
-  // Then the first names the two rows and why they aren't judged, and the other names none
-  for (const { status, stdout, stderr } of [waiting, proved]) assert.equal(status, 0, stdout + stderr)
+  // Then the first names the two rows and why they aren't judged, and the others name none
+  for (const { status, stdout, stderr } of [waiting, ran, proved]) assert.equal(status, 0, stdout + stderr)
   assert.ok(waiting.stdout.endsWith('These Ledger rows wait for a ledger that is still to run, which judges their criterion again. Give them no verdict; a later pass does:\n- acceptance-ledger AC-1, for acceptance-ledger-2\n- acceptance-ledger AC-2, for acceptance-ledger-2\n'), waiting.stdout)
-  assert.doesNotMatch(proved.stdout, /still to run/)
+  for (const { stdout } of [ran, proved]) assert.doesNotMatch(stdout, /still to run/)
 })
 
 test('the resolutions brief copies the pack and each report it is given into the git dir, two of one name both', () => {

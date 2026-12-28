@@ -53,7 +53,9 @@ process structure.
 
    Either sweep names each file where no mutant ran as NOT MEASURED, with the reason. That is no
    pass: read the file, and report it as holding nothing to mutate or test its logic by hand. It
-   stays due in the next re-sweep. Mutants that crashed point at the test setup: fix that first.
+   stays due until the next re-sweep finds the same. Mutants that crashed point at the test setup, so
+   look there first. Where a mutant itself breaks the code, no setup clears it: test the logic by hand,
+   say so in the report, and don't sweep the file again for it.
 
 3. **Hand every survivors file to the triager.** The deliverable is a verdict on each survivor,
    not a score, and the author doesn't give it. Spawn the **mutant triager**

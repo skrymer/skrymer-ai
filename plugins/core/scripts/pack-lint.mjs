@@ -427,7 +427,7 @@ function ledgerProblems(agent, transcript, report, { ledgerRows, rows, exists, p
   const cellForms = '"MET: <test> — red <log path>", "MISSING → <resolutions id>" or "LEDGER → <the re-run ledger>"'
   const mine = ledgerRows.filter((row) => row.ledger === agent)
   // The second round's ledger runs beside the first resolutions pass, so until the last lint a row may wait for it.
-  const waits = (ledger) => !final && !later.length && ledgerRun(ledger) === ledgerRun(agent) + 1
+  const waits = (ledger) => !final && ledgerRun(ledger) === ledgerRun(agent) + 1
   for (const [id, test] of tests) {
     const row = mine.find((each) => each.id === id)
     if (!row) {
