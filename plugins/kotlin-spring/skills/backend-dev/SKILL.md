@@ -50,6 +50,12 @@ ADR, or one naming no variant, the default holds. The rules below hold within an
   aggregate, so its invariants run. A guard built on aggregates fails on any malformed one,
   and turns a clean refusal into a 500. Two readers of one join share one private select, so
   the predicate and the ordering live once.
+- **Figures over many rows are computed in the query.** A sum, a count or a report filters, joins
+  and groups in jOOQ, so the database returns the answer and not the rows behind it. A small domain
+  rule on which rows count goes into the query too, built from the domain's own constants, and the
+  same cases test both. When that rule is too large for a query, the figure's rows are read with just
+  the columns it uses, in a select no other reader shares
+  ([jooq.md](references/jooq.md), *A figure over many rows*).
 - **Scoping is implicit.** When rows belong to a user or tenant, no repository signature
   carries the owner's id. An injected current-owner bean reads it from the security context,
   so there is no id to pass wrongly. A foreign id answers **exactly** as an absent one, so
@@ -74,10 +80,10 @@ never write a second compose file or Dockerfile. They are the project's to edit.
 - **Locally**, `docker compose up --build` at the repo's top runs the app and every dependency
   service its build names, merging the local override (ports on `127.0.0.1`, dev credentials).
   For a fast loop, `just <root>` (`./gradlew bootRun` under the dev profile) or the IDE run, which
-  DevTools restarts whenever the classpath changes, so a rebuild shows the change: Spring Boot's Docker Compose support,
+  DevTools restarts on a rebuild. Spring Boot's Docker Compose support,
   pointed at those files by `src/main/resources/config/application.properties`, starts just the
-  dependency services and connects the app to them (all the services of a compose file of the
-  project's own, unless `spring.docker.compose.start.arguments` names them). A new dependency
+  dependency services and connects the app to them (all those of a compose file of the project's own,
+  unless `spring.docker.compose.start.arguments` names them). A new dependency
   goes in the build first;
   `/core:setup --check` then names the service compose lacks.
 - **In production**, `docker compose -f compose.yaml -f compose.prod.yaml up -d` on the host,
@@ -86,14 +92,13 @@ never write a second compose file or Dockerfile. They are the project's to edit.
   shows the running commit at `git.commit.id` (`unknown` otherwise). Compose stops while a
   secret is unset. Only the app's port is published: beside a frontend, the backend answers
   only through the frontend's `/api/` proxy.
-- **To see its health**, locally as in production, `docker compose ps` shows each service's and
-  `docker compose logs <service>` why it is unhealthy. The app's health check reads its readiness
-  probe, `/actuator/health/readiness`, from inside its container, on the management port, which no
+- **To see its health**, `docker compose ps` shows each service's and
+  `docker compose logs <service>` why it is unhealthy. The app's health check reads
+  `/actuator/health/readiness` inside its container, on the management port, which no
   compose file publishes (`/core:setup --check` names one that does); under `bootRun` it is on the
-  app's own port. Prometheus answers on `127.0.0.1:9090` locally, where *Status → Target
-  health* (`/targets`) says whether it reaches the app. Grafana answers on `127.0.0.1:3000`, and its *JVM and HTTP*
-  dashboard shows each app's request rate, server errors, p95 and p99 latency, heap, GC, threads
-  and CPU. Judge latency against the targets the architecture ADR's *Quality attributes* record.
+  app's own port. Prometheus answers on `127.0.0.1:9090` locally, where `/targets` says whether it
+  reaches the app, and Grafana on `127.0.0.1:3000`, whose *JVM and HTTP* dashboard shows each app's
+  request rate, errors, p95 and p99 latency, heap, GC, threads and CPU. Judge latency against the targets the architecture ADR's *Quality attributes* record.
   The rest of the actuator, and Prometheus in production, are reached through `docker compose exec`.
 
 ## Spring Tools: config and versions only
@@ -190,7 +195,6 @@ exclusions and an example adapter are in [references/jooq.md](references/jooq.md
   `desktop:desktop-data` has the rest of the database's rules, and `desktop:desktop-local-api` the local API's and MCP's.
 - **Detekt's `ReturnCount` allows 2.** A guard plus a match flattens to one elvis
   `?: return null` and a `return when (val x = …)`, not a nested `?.let`.
-- The test gotchas are `kotlin-spring:backend-testing`'s, and the migration ones `kotlin-spring:backend-migrations`'.
 
 ## Refactor step: Detekt names the smell
 
