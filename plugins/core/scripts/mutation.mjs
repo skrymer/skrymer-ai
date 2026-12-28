@@ -24,7 +24,8 @@
  * branch has covered, and its survivors to the lines changed since. Each finished sweep records what it covered in `<stack>.swept.json`, by
  * content rather than by commit, so a revert, uncommitted work or a config that widens the scope
  * can't leave a file out unseen. A sweep whose engine was killed, or measured nothing, covers no
- * file. On one branch each sweep's log and survivors file have a name of
+ * file. A file where no mutant ran is named with the reason and stays due, until a re-sweep finds
+ * again that it holds nothing to mutate; one whose mutants crashed stays due whatever finds it. On one branch each sweep's log and survivors file have a name of
  * their own (`react-web`, then `react-web-2`), because the sign-off counts each against its triage;
  * the first sweep on another branch clears them.
  *
@@ -223,18 +224,21 @@ function sweep(stack, stacks, branch, again, projectDir) {
   const ended = `(exit: ${exit}). Its output is in ${logPath}.`
   if (run.error || run.signal || run.status > 128) throw new Stop(`${label(stack)}: the engine was stopped before it finished ${ended} Nothing it covered counts; sweep again.`)
   // Only a re-sweep may find nothing: the full sweep showed that the engine does make mutants here.
-  const isEmpty = again && !existsSync(reportPath) && Boolean(stack.nothingToMutate?.test(readFileSync(logPath, 'utf8')))
-  if (!existsSync(reportPath) && stack.noTestRan?.test(readFileSync(logPath, 'utf8'))) throw new Stop(`${label(stack)}: the engine found no unit test that loads ${scope.join(', ')}, so nothing was measured ${ended} If tests of these files exist, the test setup is broken: fix it and sweep again. If none do, as for an app's entry file, test each changed behaviour by hand: change the line, see a test that runs the app fail, put it back, and say so in the report.`)
+  // One of files a sweep already found nothing in has no test that loads them to ask for.
+  const wasEmpty = emptyOf(branch, stack)
+  const saysEmpty = [stack.nothingToMutate, ...(scope.every((file) => wasEmpty[file] === covered[file]) ? [stack.noTestRan] : [])]
+  const isEmpty = again && !existsSync(reportPath) && saysEmpty.some((text) => text?.test(readFileSync(logPath, 'utf8')))
+  if (!isEmpty && !existsSync(reportPath) && stack.noTestRan?.test(readFileSync(logPath, 'utf8'))) throw new Stop(`${label(stack)}: the engine found no unit test that loads ${scope.join(', ')}, so nothing was measured ${ended} If tests of these files exist, the test setup is broken: fix it and sweep again. If none do, as for an app's entry file, test each changed behaviour by hand: change the line, see a test that runs the app fail, put it back, and say so in the report.`)
   if (!existsSync(reportPath) && !isEmpty) throw new Stop(`${label(stack)}: the engine wrote no report at ${reportName} ${ended}`)
   const report = isEmpty ? null : readFileSync(reportPath, 'utf8')
-  let total
+  let made
   try {
-    total = isEmpty ? 0 : stack.mutants(report)
+    made = isEmpty ? [] : stack.mutants(report, files, read)
   } catch (error) {
     throw new Stop(`${label(stack)}: the report at ${reportName} can't be read, as when the engine was stopped before it finished: ${error.message} ${ended}`)
   }
-  const unmeasured = isEmpty ? 0 : (stack.unmeasured?.(report) ?? 0)
-  if (!total && unmeasured) throw new Stop(`${label(stack)}: none of the ${count(unmeasured, 'mutant')} the engine made ran against the tests, so nothing was measured ${ended}`)
+  const total = made.filter(({ lost }) => !lost).length
+  if (!total && made.length && (!again || made.some(crashed))) throw new Stop(`${label(stack)}: none of the ${count(made.length, 'mutant')} the engine made ran against the tests (${whyNone(made)}), so nothing was measured ${ended}`)
   if (!total && !again) throw new Stop(`${label(stack)}: the engine made no mutants over ${count(files.length, 'file')}, so nothing was measured ${ended}`)
   const undetected = (isEmpty ? [] : stack.survivors(report, files, read)).map((survivor) => ({
     ...survivor,
@@ -243,12 +247,20 @@ function sweep(stack, stacks, branch, again, projectDir) {
   const onChanged = undetected.filter(({ file, line, end = line }) => !changedLines[file] || [...changedLines[file]].some((changed) => changed >= line && changed <= end))
   const survivors = toJudge(onChanged, changedLines)
   writeFileSync(survivorsPath, survivors.map(({ file, line, mutator, replacement, status }) => `${file}:${line}\t${mutator} → ${replacement}\t${status}\n`).join(''))
-  writeFileSync(join(out, `${nameOf(stack)}.swept.json`), JSON.stringify({ branch: branchRef(git), head, files: { ...swept, ...covered }, texts: { ...earlierTexts(branch, stack), ...texts } }))
+  const unmeasured = scope.map((file, at) => ({ file, made: made.filter((mutant) => mutant.file === files[at]) })).filter((each) => each.made.every(({ lost }) => lost))
+  // A re-sweep settles that a file holds nothing to mutate; a crash settles nothing.
+  const due = new Set(unmeasured.filter((each) => !again || each.made.some(crashed)).map(({ file }) => file))
+  const settled = (of) => Object.fromEntries(Object.entries({ ...of }).filter(([file]) => !due.has(file)))
+  const empty = Object.fromEntries(unmeasured.filter((each) => !each.made.some(crashed)).map(({ file }) => [file, covered[file]]))
+  writeFileSync(
+    join(out, `${nameOf(stack)}.swept.json`),
+    JSON.stringify({ branch: branchRef(git), head, files: settled({ ...swept, ...covered }), texts: settled({ ...earlierTexts(branch, stack), ...texts }), empty: { ...wasEmpty, ...empty } })
+  )
   const lines = [
     `${label(stack)}: ${count(total, 'mutant')}, ${total - undetected.length} detected, ${undetected.length} undetected`,
     `  to judge: ${survivors.length}, one per changed line; held back: ${undetected.length - onChanged.length} on lines ${again ? 'not changed since the last sweep' : "the branch didn't change"}, ${onChanged.length - survivors.length} on a line that already has one`,
     ...(again ? [`  a re-sweep of ${count(scope.length, 'file')} out of ${inFull}, beside the earlier sweeps and not in place of them`] : []),
-    ...(total ? [] : [`  NOT MEASURED: no mutant ran in ${scope.join(', ')}. Read each: if it holds logic, the engine missed it, so test it by hand. This is not a pass.`]),
+    ...(unmeasured.length ? [`  NOT MEASURED: no mutant ran in ${unmeasured.map((each) => `${each.file} (${whyNone(each.made)})`).join(', ')}. Read each: if it holds logic, the engine missed it, so test it by hand. This is not a pass.`] : []),
     `  survivors: ${survivorsPath}`,
     ...(isEmpty ? [] : [`  report: ${reportName}`]),
     `  log: ${logPath}`,
@@ -256,6 +268,15 @@ function sweep(stack, stacks, branch, again, projectDir) {
   if (run.status !== 0) lines.push(`  the engine exited ${exit}; the report was read all the same`)
   if (cap.startsWith('unbounded')) lines.push(`  warning: ${cap}`)
   process.stdout.write(`${lines.join('\n')}\n`)
+}
+
+const crashed = ({ lost }) => lost === 'crashed'
+
+/** What became of the mutants [made], none of which ran against the tests. */
+function whyNone(made) {
+  if (!made.length) return 'the engine made none'
+  const fates = [...new Set(made.map(({ lost }) => lost))].sort()
+  return fates.length === 1 ? `all ${made.length} ${fates[0]}` : fates.map((fate) => `${made.filter(({ lost }) => lost === fate).length} ${fate}`).join(', ')
 }
 
 /**
@@ -285,6 +306,12 @@ function onePerLine(survivors) {
     if (!first.has(at) || rank(survivor) < rank(first.get(at))) first.set(at, survivor)
   }
   return [...first.values()]
+}
+
+/** The files a sweep of [stack] on this branch found nothing to mutate in, each with its content's hash. */
+function emptyOf(branch, stack) {
+  if (!sweptOf(branch, stack)) return {}
+  return JSON.parse(readFileSync(join(outDir(branch), `${nameOf(stack)}.swept.json`), 'utf8')).empty ?? {}
 }
 
 /** The text each file had when a sweep of [stack] on this branch last covered it. */

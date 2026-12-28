@@ -433,9 +433,9 @@ export default {
     run: ['./gradlew', 'mutationTest', '-PmutationTargets={targets}'],
     report: 'build/reports/pitest/mutations.xml',
     // pitest writes its report as it goes, so one that was killed leaves the start of one.
-    mutants: (xml) => {
+    mutants: (xml, files, read) => {
       if (!/(?:<\/mutations>|<mutations[^>]*\/>)\s*$/.test(xml)) throw new Error('the report is cut short')
-      return xml.match(/<mutation\b/g)?.length ?? 0
+      return pitestMutants(xml).map(({ body, status }) => ({ file: pitestFile(body, files, read), ...(NEVER_RAN[status] && { lost: NEVER_RAN[status] }) }))
     },
     // Classes with nothing to mutate, such as an interface, make pitest fail with no report.
     nothingToMutate: /No mutations found/,
@@ -1348,21 +1348,28 @@ function pitestTargets(files, read) {
   return [...new Set(targets)].sort()
 }
 
-/**
- * Every mutant in a pitest `mutations.xml` [xml] that no test detected (SURVIVED or
- * NO_COVERAGE), keyed to the scoped file among [files] whose package declares its class, else
- * to its package path.
- */
+/** pitest's statuses for a mutant that never ran against the tests, each with what became of it. pitest calls them detected (its DetectionStatus). */
+const NEVER_RAN = { RUN_ERROR: 'crashed', NON_VIABLE: 'failed to compile' }
+
+/** Every mutant in a pitest `mutations.xml` [xml]: its status, whether pitest calls it detected, and the XML that describes it. */
+const pitestMutants = (xml) =>
+  [...xml.matchAll(/<mutation\b([^>]*)>([\s\S]*?)<\/mutation>/g)].map(([, attributes, body]) => ({ status: /\bstatus=['"](\w+)['"]/.exec(attributes)[1], detected: !/\bdetected=['"]false['"]/.test(attributes), body }))
+
+const field = (body, tag) => decode(new RegExp(`<${tag}>([^<]*)</${tag}>`).exec(body)?.[1] ?? '')
+
+/** The scoped file among [files] whose package declares the class of the mutant [body] describes, else its package path. */
+function pitestFile(body, files, read) {
+  const sourceFile = field(body, 'sourceFile')
+  const pkg = field(body, 'mutatedClass').split('.').slice(0, -1).join('.')
+  return files.find((candidate) => candidate.split('/').at(-1) === sourceFile && packageOf(read(candidate)) === pkg) ?? [...pkg.split('.').filter(Boolean), sourceFile].join('/')
+}
+
+/** Every mutant in a pitest `mutations.xml` [xml] that no test detected (SURVIVED or NO_COVERAGE), keyed to its file. */
 function pitestSurvivors(xml, files, read) {
-  const field = (body, tag) => decode(new RegExp(`<${tag}>([^<]*)</${tag}>`).exec(body)?.[1] ?? '')
-  return [...xml.matchAll(/<mutation\b([^>]*)>([\s\S]*?)<\/mutation>/g)]
-    .filter(([, attributes]) => /\bdetected=['"]false['"]/.test(attributes))
-    .map(([, attributes, body]) => {
-      const sourceFile = field(body, 'sourceFile')
-      const pkg = field(body, 'mutatedClass').split('.').slice(0, -1).join('.')
-      const file =
-        files.find((candidate) => candidate.split('/').at(-1) === sourceFile && packageOf(read(candidate)) === pkg) ??
-        [...pkg.split('.').filter(Boolean), sourceFile].join('/')
+  return pitestMutants(xml)
+    .filter(({ detected }) => !detected)
+    .map(({ status, body }) => {
+      const file = pitestFile(body, files, read)
       const line = Number(field(body, 'lineNumber'))
       const end = files.includes(file) ? callEnd(read(file), line) : line
       return {
@@ -1371,7 +1378,7 @@ function pitestSurvivors(xml, files, read) {
         ...(end > line && { end }),
         mutator: field(body, 'mutator').split('.').at(-1).replace('Mutator', ''),
         replacement: field(body, 'description'),
-        status: /\bstatus=['"](\w+)['"]/.exec(attributes)[1],
+        status,
       }
     })
 }
