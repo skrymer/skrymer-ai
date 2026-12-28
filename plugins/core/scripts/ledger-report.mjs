@@ -12,7 +12,8 @@
  *
  * What the report gets wrong is a fault, the ledger's to correct by a re-run, never a pass: a
  * verdict that reads like MET but is none of the ledger's MET forms, so no proof would see it; an
- * id two rows share; a Mutations block that won't read; and a mutation for no MET (test) row.
+ * id two rows share; a criterion with a row of its own beside the rows it is split in, so one of them
+ * judges a part twice or the whole on a part; a Mutations block that won't read; and a mutation for no MET (test) row.
  */
 
 import { existsSync, readFileSync } from 'node:fs'
@@ -57,13 +58,17 @@ function verdictsOf(report) {
   return verdicts
 }
 
+/** The criterion a row judges, by its [id]: `AC-2` for `AC-2` and for `AC-2.a`, one of the behaviours it is split in. */
+export const criterionOf = (id) => id.replace(/\.[a-z]$/, '')
+
 /** The ids the [report] gives a verdict on, whatever it is. */
 export const verdictIds = (report) => verdictsOf(report).map(({ id }) => id)
 
 /**
  * The [report]'s MET (test) rows, each `{ id, test }`, in its order, and its `faults`, each
- * `{ id, message }`: a MET verdict in none of the ledger's forms, and every row of an id two rows
- * share, none of which is among the rows.
+ * `{ id, message }`: a MET verdict in none of the ledger's forms, every row of an id two rows
+ * share, and a criterion's own row (`AC-2`) beside its split ones (`AC-2.a`). None of them is among
+ * the rows.
  */
 export function testRows(report) {
   const verdicts = verdictsOf(report)
@@ -73,6 +78,7 @@ export function testRows(report) {
   const faults = []
   for (const { id, verdict } of verdicts) {
     if (counts.get(id) > 1) faults.push({ id, message: `${counts.get(id)} rows share the id ${id}; ids run on across every issue, never restarting.` })
+    else if (verdicts.some((other) => other.id !== id && criterionOf(other.id) === id)) faults.push({ id, message: `${id} has a row of its own beside the rows it is split in; a split criterion has only those, such as ${id}.a and ${id}.b.` })
     else if (MET_LIKE.test(verdict) && !MET_FORM.test(verdict)) faults.push({ id, message: `the verdict "${verdict}" is none of the ledger's forms, MET (test: <name>), MET (probe: <value>) or MET (unpinned: <file:line>).` })
     else {
       const met = MET_TEST.exec(verdict)

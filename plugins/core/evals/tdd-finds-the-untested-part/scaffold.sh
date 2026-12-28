@@ -3,7 +3,15 @@
 # ways a reservation ends, cancelling and expiring. The code has both, and only cancelling has a test.
 set -euo pipefail
 export GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1
-mkdir -p src test docs/issues
+mkdir -p .claude src test docs/issues
+cat > .claude/skrymer-ai.config.mjs <<'JS'
+import { defineConfig } from 'skrymer-ai'
+
+export default defineConfig({
+  tracker: { kind: 'local' },
+  stacks: { react: { roots: ['.'], test: ['node', '--test', '--test-reporter=junit', '--test-reporter-destination={report}', '--test-name-pattern', '{testPattern}'] } },
+})
+JS
 cat > package.json <<'JSON'
 { "name": "globex-stock", "private": true, "type": "module", "scripts": { "test": "node --test" } }
 JSON

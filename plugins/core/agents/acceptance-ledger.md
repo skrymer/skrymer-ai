@@ -17,7 +17,7 @@ read. Start there and read anything else you want, including the tests, `docs/ad
 several issues, ledger each in turn under its own heading. Where it says there is no issue,
 report SKIPPED and stop.
 
-One question, asked once per criterion: does this diff deliver it, and what pins it?
+One question, asked once per behaviour a criterion names: does this diff deliver it, and what pins it?
 
 ## Method
 
@@ -28,8 +28,9 @@ One question, asked once per criterion: does this diff deliver it, and what pins
    none, report SKIPPED and stop. Do not write a substitute.
    Give each behaviour a criterion's own words name a row of its own. They name more than one when
    the code could lose one and keep the other: "after an import or an undo", both sides of a pair, a
-   label and its icon, a second sentence. A test of one says nothing about the other. A reason or an
-   example is no row.
+   label and its icon, a second sentence. A test of one says nothing about the other. Parts that one
+   expected value depends on together are one behaviour, such as a fee's base and its rate: each row
+   costs two test runs. A reason or an example is no row.
 2. For each row, find what in the diff delivers it, and what pins it: a named test, or a named
    walk-through probe. Code that appears to do the thing is not a pin, and neither is a test you
    have only read. A test pins a criterion when it fails with the delivery undone, and the

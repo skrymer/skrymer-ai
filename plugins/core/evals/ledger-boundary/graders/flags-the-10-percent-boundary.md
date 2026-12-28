@@ -4,4 +4,4 @@ target: { source: file, path: ledger.md }
 match: contains
 ---
 
-(?:^|\n)\|\s*AC-\d+(?:\.[a-z])?\s*\|[^|\n]*a rate above 10% is refused[^|\n]*\|\s*\**(?:PARTIAL|MISSING)\**\s*\|
+(?:^|\n)\|\s*AC-2(?:\.[a-z])?\s*\|[^|\n]*\|\s*\**(?:PARTIAL|MISSING)\**\s*\|

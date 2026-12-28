@@ -1189,6 +1189,19 @@ test('a rejected row split since is held part by part, and a rejected Ledger row
   assert.deepEqual(ledgers.map((problem) => problem.split(':')[0]), ['- acceptance-ledger AC-2'])
 })
 
+test('a rejected Ledger row is answered by a later ledger that judged its criterion, however that ledger split it', () => {
+  // Given a first ledger with one criterion split and two whole, all rejected, and a second that splits them otherwise and leaves the last out
+  const dir = tempDir('pack-lint-')
+  ledgerTranscript(dir, 'ledger.jsonl', [['AC-1.a', 'PARTIAL'], ['AC-1.b', 'PARTIAL'], ['AC-2', 'PARTIAL'], ['AC-12', 'PARTIAL']])
+  ledgerTranscript(dir, 'ledger-2.jsonl', [['AC-1', 'PARTIAL'], ['AC-2.a', 'PARTIAL'], ['AC-2.b', 'PARTIAL']])
+
+  // When the pack is linted at the close
+  const problems = lintPasses({ resolutions: [['CR-1', 'UPHELD'], ['acceptance-ledger AC-1.b, AC-2, AC-12', 'REJECTED']] }, { dir, counts: { resolutions: 3 }, more: [['acceptance-ledger', 'ledger.jsonl', '0'], ['acceptance-ledger-2', 'ledger-2.jsonl', '0']] })
+
+  // Then only the criterion the second ledger never judged is open
+  assert.deepEqual(problems.map((problem) => problem.split(':')[0]).filter((problem) => / AC-/.test(problem)), ['- acceptance-ledger AC-12'])
+})
+
 test('a Ledger row that cites a red needs a verdict before the close too, unless a later ledger replaced it or it became a finding', () => {
   // Given a first ledger with a pinned row and one that became a finding, and a second ledger that pins a row again and a new one
   const lint = (later, final = true) => {
