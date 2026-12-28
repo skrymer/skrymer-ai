@@ -53,8 +53,9 @@ ADR, or one naming no variant, the default holds. The rules below hold within an
 - **Figures over many rows are computed in the query.** A sum, a count or a report filters, joins
   and groups in jOOQ, so the database returns the answer and not the rows behind it. A small domain
   rule on which rows count goes into the query too, built from the domain's own constants, and the
-  same cases test both. A read that needs the rows selects just the columns it uses, in a select of
-  its own ([jooq.md](references/jooq.md), *A figure over many rows*).
+  same cases test both. When that rule is too large for a query, the figure's rows are read with just
+  the columns it uses, in a select no other reader shares
+  ([jooq.md](references/jooq.md), *A figure over many rows*).
 - **Scoping is implicit.** When rows belong to a user or tenant, no repository signature
   carries the owner's id. An injected current-owner bean reads it from the security context,
   so there is no id to pass wrongly. A foreign id answers **exactly** as an absent one, so
@@ -79,10 +80,10 @@ never write a second compose file or Dockerfile. They are the project's to edit.
 - **Locally**, `docker compose up --build` at the repo's top runs the app and every dependency
   service its build names, merging the local override (ports on `127.0.0.1`, dev credentials).
   For a fast loop, `just <root>` (`./gradlew bootRun` under the dev profile) or the IDE run, which
-  DevTools restarts when the classpath changes. Spring Boot's Docker Compose support,
+  DevTools restarts on a rebuild. Spring Boot's Docker Compose support,
   pointed at those files by `src/main/resources/config/application.properties`, starts just the
-  dependency services (all those of a compose file of the project's own, unless
-  `spring.docker.compose.start.arguments` names them). A new dependency
+  dependency services and connects the app to them (all those of a compose file of the project's own,
+  unless `spring.docker.compose.start.arguments` names them). A new dependency
   goes in the build first;
   `/core:setup --check` then names the service compose lacks.
 - **In production**, `docker compose -f compose.yaml -f compose.prod.yaml up -d` on the host,

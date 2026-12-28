@@ -283,15 +283,17 @@ override fun salesByMonth(from: LocalDate, through: LocalDate): Map<YearMonth, M
         .and(ORDER_LINE.KIND.notIn(OrderLine.KINDS_THAT_ARE_NO_SALE))
         .groupBy(year, month)
         .fetch()
-        .associate { (y, m, came, went) -> YearMonth.of(y!!, m!!) to MonthlySales(came?.toLong() ?: 0, went?.toLong() ?: 0) }
+        .associate { (y, m, plus, minus) -> YearMonth.of(y!!, m!!) to MonthlySales(plus?.toLong() ?: 0, minus?.toLong() ?: 0) }
 }
 ```
 
 - **A group with no rows isn't in the answer.** The caller asks for each month it shows and takes zero
   for one that is missing, and a test has such a month.
 - **A small rule goes into the query with the domain's own constant,** as `KINDS_THAT_ARE_NO_SALE`
-  does, so the list lives once. The domain's test and the adapter's run the same cases. A rule too
-  large to read in a query stays in the domain, and the query then selects only the columns it needs.
+  does, so the list lives once. The domain's test and the adapter's run the same cases. Where the
+  column may be null, or a join may find no row, one of those cases is such a row: `NOT IN` and an
+  inner join both drop it. A rule too large to read in a query stays in the domain, and the query
+  then selects only the columns it needs.
 
 ## After a migration
 
