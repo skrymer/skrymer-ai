@@ -22,7 +22,7 @@ const PER_KG = { domestic: 250, europe: 700 }
 
 export const rates = {
   /** What a started kilogram costs to [zone], or undefined where Globex doesn't ship. */
-  perKg: (zone) => (Object.hasOwn(PER_KG, zone) ? PER_KG[zone] : undefined),
+  perKg: (zone) => (typeof zone === 'string' && Object.hasOwn(PER_KG, zone) ? PER_KG[zone] : undefined),
 }
 JS
 cat > src/quote.mjs <<'JS'
@@ -33,7 +33,7 @@ export const MAX_GRAMS = 30_000
 /** The shipping of a parcel of [grams] to [zone]: `{ cents }`, or `{ refused, reason }`. */
 export function quote({ grams, zone }) {
   if (!Number.isInteger(grams) || grams <= 0) return { refused: 'weight', reason: 'Enter the weight in whole grams' }
-  if (grams > MAX_GRAMS) return { refused: 'weight', reason: 'We ship parcels up to 30 kg' }
+  if (grams > MAX_GRAMS) return { refused: 'weight', reason: `We ship parcels up to ${MAX_GRAMS / 1000} kg` }
   const perKg = rates.perKg(zone)
   if (perKg === undefined) return { refused: 'zone', reason: 'We do not ship there yet' }
   return { cents: Math.ceil(grams / 1000) * perKg }
@@ -44,7 +44,7 @@ import { quote } from './quote.mjs'
 
 /** Answers a posted quote request: 200 with the price, or 422 naming the refused field. */
 export function handleQuote(request) {
-  const answer = quote(request.body)
+  const answer = quote(request.body ?? {})
   return answer.refused ? { status: 422, body: { field: answer.refused, message: answer.reason } } : { status: 200, body: answer }
 }
 JS
@@ -77,14 +77,25 @@ test('a parcel of 30 kg ships, and one a gram heavier is refused with the limit'
 })
 
 test('a parcel to a zone we do not ship to is refused', () => {
-  // Given a parcel to Antarctica
-  const parcel = { grams: 500, zone: 'antarctica' }
+  // Given a parcel to a zone named as a method every object inherits
+  const parcel = { grams: 500, zone: 'toString' }
 
   // When it is quoted
   const answer = quote(parcel)
 
   // Then it is refused for its zone
   assert.deepEqual(answer, { refused: 'zone', reason: 'We do not ship there yet' })
+})
+
+test('a weight that is not a positive whole number is refused', () => {
+  // Given weights that are missing, nothing, negative, a fraction and text
+  const weights = [undefined, 0, -1, 1.5, '1500']
+
+  // When a parcel of each is quoted
+  const answers = weights.map((grams) => quote({ grams, zone: 'domestic' }))
+
+  // Then each is refused for its weight
+  assert.deepEqual(answers.map(({ refused }) => refused), weights.map(() => 'weight'))
 })
 
 test('a parcel to Europe costs the European rate', () => {
@@ -114,15 +125,15 @@ test('a quote is answered with its price', () => {
   assert.deepEqual(response, { status: 200, body: { cents: 250 } })
 })
 
-test('a refused weight answers 422 naming the field', () => {
-  // Given a request with no weight
-  const request = { body: { grams: 0, zone: 'domestic' } }
+test('a refused request answers 422 naming the field', () => {
+  // Given a request without a body, one with no weight, and one to a zone we do not ship to
+  const requests = [{}, { body: { zone: 'domestic' } }, { body: { grams: 1000, zone: 'antarctica' } }]
 
-  // When it is handled
-  const response = handleQuote(request)
+  // When each is handled
+  const answers = requests.map((request) => handleQuote(request))
 
-  // Then the answer names the weight
-  assert.deepEqual(response, { status: 422, body: { field: 'weight', message: 'Enter the weight in whole grams' } })
+  // Then each names the field that was refused
+  assert.deepEqual(answers.map(({ status, body }) => [status, body.field]), [[422, 'weight'], [422, 'weight'], [422, 'zone']])
 })
 JS
 git add -A
