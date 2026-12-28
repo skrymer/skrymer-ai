@@ -110,6 +110,13 @@ After all tests pass, look for [refactor candidates](refactoring.md). Each smell
 
 **Never refactor while RED.** Get to GREEN first.
 
+### 5. Before you call it done
+
+Once the last test is green, and the work has an issue, read its acceptance criteria again, from the issue and not from memory. List in your reply each part of each criterion with the test that fails without it. A part is what the code could lose while the rest of the criterion still holds: each side of a pair, each path ("after an import or an undo"), each thing shown, each worked example, each side of a boundary. Read the test before you name it: one that covers the first part often reads as if it covered them all.
+
+- A part with no test is the next red. Where the code is already there, undo that part, see the new test fail, and put it back.
+- A part no test can reach gets what shows it instead.
+
 ## Checklist Per Cycle
 
 ```

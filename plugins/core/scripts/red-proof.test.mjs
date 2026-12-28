@@ -379,6 +379,29 @@ test("each of the ledger's MET (test) rows is proved by its mutation, and a pinn
   assert.equal(readFileSync(join(dir, 'web', 'cart.mjs'), 'utf8'), CART)
 })
 
+test('each half of a split criterion is run against its own mutation, so one half pinned does not prove the other', () => {
+  // Given a criterion split in two rows, whose tests see one mutation and not the other
+  const dir = project()
+  const path = transcript(
+    dir,
+    ledger(
+      [['AC-1.a', 'MET (test: a cart adds two prices)'], ['AC-1.b', 'MET (test: a cart adds two prices)']],
+      [{ id: 'AC-1.a', file: 'web/cart.mjs', find: 'a + b', replace: 'a - b' }, { id: 'AC-1.b', file: 'web/cart.mjs', find: '(a, b)', replace: '(a, b, c)' }]
+    )
+  )
+
+  // When the ledger's rows are proved
+  const { status, stdout } = runScript(SCRIPT, dir, ['--ledger', path])
+
+  // Then one half is MET and the other MISSING, each with a log of its own
+  assert.equal(status, 1)
+  assert.deepEqual(stdout.trimEnd().split('\n'), [
+    `AC-1.a: MET: a cart adds two prices — red ${log(dir, 'acceptance-ledger-AC-1.a')}`,
+    `AC-1.b: MISSING: "a cart adds two prices" passes with the mutation applied, so it doesn't pin the criterion. Log: ${log(dir, 'acceptance-ledger-AC-1.b')}`,
+    'A MISSING row is a finding for fix-or-justify, never a MET.',
+  ])
+})
+
 test('a MET (test) row whose test passes under its mutation is MISSING, and the run fails', () => {
   // Given a pinning row and a row whose test can't see its mutation
   const dir = project()

@@ -261,6 +261,23 @@ test("every MET (test) row of the ledger cites its recorded red, or the finding 
   assert.deepEqual([status, stdout], [0, 'pack lint: 1 row from 4 sources, clean.\n'])
 })
 
+test('each half of a split criterion needs a red of its own, and may become a finding while the other is proved', () => {
+  // Given a criterion split in three rows: one proved, one turned a finding, and one the pack leaves out
+  const dir = run([['acceptance-ledger', 'ledger.jsonl', '0']], [['AL-1', 'acceptance-ledger', 'AC-1.b: the test passes under its mutation', 'test the boundary', 'FIXED: a total of 2.005 rounds to 2.01 — red red/CR-1.log']])
+  ledgerTranscript(dir, 'ledger.jsonl', [['AC-1.a', 'MET (test: a total of 2.005 rounds to 2.01)'], ['AC-1.b', 'MET (test: a total of 0 is 0)'], ['AC-1.c', 'MET (test: a total of 1 is 1)']])
+  withLedger(dir, [['acceptance-ledger', 'AC-1.a', 'MET: a total of 2.005 rounds to 2.01 — red red/CR-1.log'], ['acceptance-ledger', 'AC-1.b', 'MISSING → AL-1']])
+
+  // When it is linted
+  const { status, stdout } = runScript(SCRIPT, dir, ['pack.md'])
+
+  // Then only the half left out is named
+  assert.equal(status, 1)
+  assert.deepEqual(stdout.trimEnd().split('\n'), [
+    'pack lint: 1 problem. Fix the pack before the resolutions pass reads it.',
+    '- acceptance-ledger AC-1.c: a MET (test) row with no recorded red. Prove it with red-proof.mjs --ledger, and row what it prints under Ledger.',
+  ])
+})
+
 test('the lint refuses a MET (test) row with no recorded red, a red naming another test or no log, and a MISSING citing no finding', () => {
   // Given a re-run ledger's four MET (test) rows, one with no Ledger row, and a Ledger row for a probe
   const dir = run([['acceptance-ledger-2', 'ledger.jsonl', '0']], [])
