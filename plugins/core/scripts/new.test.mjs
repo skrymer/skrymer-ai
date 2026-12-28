@@ -761,6 +761,22 @@ test('a typed question is asked with its default from the GitHub login, an answe
   assert.deepEqual(answers, { name: 'shop', stacks: ['lib'], group: 'dev.x', github: 'no' })
 })
 
+test('a typed question\'s check is told an answer comes from a file, where an earlier release may have recorded it, and not one typed in', async () => {
+  // Given a pack that takes the value "old" from a file alone
+  const check = (value, { recorded = false } = {}) => (value === 'old' && !recorded ? 'old is no longer offered' : undefined)
+  const packs = { lib: { title: 'Lib', questions: [{ key: 'group', header: 'Which group?', check }], steps: () => [] } }
+  const say = saying()
+
+  // When it is read from a file, and typed in before another
+  const read = readAnswers(JSON.stringify({ name: 'shop', stacks: ['lib'], group: 'old' }), 'a.json', packs)
+  const typed = await askAnswers('/work/shop', packs, scripted('lib', 'shop', 'old', 'new', 'no'), { login: async () => '', say })
+
+  // Then the file's is kept, and the typed one is refused and asked again
+  assert.equal(read.group, 'old')
+  assert.equal(typed.group, 'new')
+  assert.deepEqual(say.lines, ['"old" won\'t do: old is no longer offered.'])
+})
+
 test('the GitHub login is looked up before the first question, and a pack set with no typed default never looks it up', async () => {
   // Given a user gh can't name, a lookup that records how many questions were asked when it started, and packs asking nothing typed
   const ask = scripted('lib', 'shop', 'com.example', 'no')

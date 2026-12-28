@@ -48,8 +48,13 @@ export const DEV_SHELL_TOKEN = 'dev-shell-token-not-a-secret'
 /** The dev server's origin, the renderer's in attach mode, which the backend's dev profile allows beside app://app. */
 const DEV_ORIGIN = 'http://localhost:5173'
 
-/** The range the wizard suggests the backend's port from: above the usual dev ports, below the ephemeral range. */
-export const PORTS = { from: 47000, to: 47999 }
+/**
+ * The range the wizard suggests the backend's port from (ADR 0031): above the usual dev ports, and
+ * below 32768, from where Linux takes a port for each outgoing connection by default.
+ */
+export const PORTS = { from: 23000, to: 23999 }
+/** The range before v0.10.6, inside Linux's for outgoing connections: an app made on a port of it keeps it. */
+const EARLIER_PORTS = { from: 47000, to: 47999 }
 
 /**
  * The port the wizard suggests for [name]: the same for the same name, from its 32-bit FNV-1a hash
@@ -80,9 +85,12 @@ export async function freePortFor(name, free = portFree) {
   return start
 }
 
-/** Why [value] won't do for the backend's port, or nothing. */
-export function portProblem(value) {
-  if (!/^\d+$/.test(value ?? '') || Number(value) < PORTS.from || Number(value) > PORTS.to) return `the port must be a whole number from ${PORTS.from} to ${PORTS.to}`
+const within = ({ from, to }, port) => port >= from && port <= to
+
+/** Why [value] won't do for the backend's port, or nothing. One [recorded] in an answers file may be from the earlier range. */
+export function portProblem(value, { recorded = false } = {}) {
+  const port = /^\d+$/.test(value ?? '') ? Number(value) : NaN
+  if (!within(PORTS, port) && !(recorded && within(EARLIER_PORTS, port))) return `the port must be a whole number from ${PORTS.from} to ${PORTS.to}`
 }
 
 /** The shell's tooling, at the versions the walk-through last passed with. */

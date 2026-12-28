@@ -33,10 +33,22 @@ export function failureOf(error: unknown): Failure {
   }
 }
 
+const MOVE =
+  "move the app to another port: set DESKTOP_BACKEND_PORT, or change BACKEND_PORT in desktop/src/main/port.ts along with the backend's server.port and the frontend's Vite proxy."
+
 /** The failure of a [port] something else listens on: there's no other port to fall back to, as scripts and AI clients rely on it. */
 export const portTakenFailure = (port: number): Failure => ({
   reason: `Port ${port} on 127.0.0.1 is taken by another program, so the backend can't start.`,
-  hint: `Stop the program listening on port ${port}, or move the app to another port: set DESKTOP_BACKEND_PORT, or change BACKEND_PORT in desktop/src/main/port.ts along with the backend's server.port and the frontend's Vite proxy.`,
+  hint: `Stop the program listening on port ${port}, or ${MOVE}`,
+})
+
+/**
+ * The failure of a [port] an outgoing connection still holds after the wait for it. Linux keeps the
+ * port of the end that closed first for about a minute more (TIME_WAIT, skrymer-ai ADR 0031).
+ */
+export const portHeldFailure = (port: number): Failure => ({
+  reason: `A connection on this machine holds port ${port} on 127.0.0.1, so the backend can't start.`,
+  hint: `It usually ends by itself, and the port can stay held for about a minute after: wait, then choose Restart. If it happens often, ${MOVE}`,
 })
 
 /**

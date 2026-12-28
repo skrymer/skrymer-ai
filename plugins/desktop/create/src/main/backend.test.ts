@@ -1,6 +1,6 @@
 import type { ChildProcess, SpawnOptions } from "node:child_process"
 import { EventEmitter } from "node:events"
-import { createServer, type Socket } from "node:net"
+import { connect, createServer, type Socket } from "node:net"
 import { afterEach, describe, expect, it, vi } from "vitest"
 import {
   type Busy,
@@ -18,7 +18,8 @@ import {
   healthWaitFor,
   javaArgs,
   javaFailure,
-  portTaken,
+  portHolder,
+  portWait,
   closed,
   running,
   spawnBackend,
@@ -104,19 +105,118 @@ describe("the backend's process", () => {
 })
 
 describe("the backend's port", () => {
-  it("is taken while something listens on it, and free once it stops", async () => {
-    // Given a server listening on a loopback port
-    const server = createServer()
+  /** A server listening on a loopback port of its own. */
+  async function listening() {
+    const server = createServer((socket) => socket.on("error", () => {}))
     await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve))
     const { port } = server.address() as { port: number }
+    return {
+      server,
+      port,
+      close: () => new Promise((resolve) => server.close(resolve)),
+    }
+  }
+
+  it("is held by a listener while a program listens on it, and by nothing once it stops", async () => {
+    // Given a server listening on a loopback port
+    const { port, close } = await listening()
 
     // When the port is checked while it listens, and after it closes
-    const taken = await portTaken(port)
-    await new Promise((resolve) => server.close(resolve))
-    const free = await portTaken(port)
+    const taken = await portHolder(port)
+    await close()
+    const free = await portHolder(port)
 
-    // Then it is taken, then free
-    expect([taken, free]).toEqual([true, false])
+    // Then a listener holds it, then nothing
+    expect([taken, free]).toEqual(["listener", null])
+  })
+
+  it("is held by a connection while an outgoing one has it, though nothing listens on it", async () => {
+    // Given a connection to a server on this machine, on the port Linux gave it
+    const { server, port: other, close } = await listening()
+    const accepted = new Promise<Socket>((resolve) =>
+      server.once("connection", resolve)
+    )
+    const client = connect(other, "127.0.0.1")
+    const peer = await accepted
+    const port = client.localPort!
+
+    // When the port is checked while it is open, and after the server ends it
+    const held = await portHolder(port)
+    const ended = new Promise((resolve) => client.once("close", resolve))
+    peer.end()
+    await ended
+    const free = await portHolder(port)
+    await close()
+
+    // Then the connection holds it, then nothing
+    expect([held, free]).toEqual(["connection", null])
+  })
+
+  /** A port whose holders are [holders] in turn, the last for good, and how often it was asked. */
+  const heldBy = (...holders: Awaited<ReturnType<typeof portHolder>>[]) =>
+    vi.fn(async () => (holders.length > 1 ? holders.shift()! : holders[0]!))
+
+  it("is waited for while a connection holds it, said once, until it is free", async () => {
+    // Given a port a connection holds for two looks, on a fake clock
+    vi.useFakeTimers()
+    const holder = heldBy("connection", "connection", null)
+    const onWait = vi.fn()
+
+    // When it is waited for
+    const wait = portWait(23001, { holder, onWait })
+    await vi.advanceTimersByTimeAsync(1_000)
+
+    // Then nothing holds it at the end, after three looks, and the wait was said once
+    expect(await wait).toBeNull()
+    expect(holder).toHaveBeenCalledTimes(3)
+    expect(onWait).toHaveBeenCalledTimes(1)
+  })
+
+  it("is given up on after five seconds when the connection stays", async () => {
+    // Given a port a connection holds for good, on a fake clock
+    vi.useFakeTimers()
+    const given = vi.fn()
+
+    // When it is waited for, just short of five seconds and then past them
+    void portWait(23001, { holder: heldBy("connection") }).then(given)
+    await vi.advanceTimersByTimeAsync(4_900)
+    const early = given.mock.calls.length
+    await vi.advanceTimersByTimeAsync(500)
+
+    // Then it was still waiting before, and says a connection holds it after
+    expect(early).toBe(0)
+    expect(given).toHaveBeenCalledWith("connection")
+  })
+
+  it("is not waited for when a program listens on it", async () => {
+    // Given a port a program listens on
+    const holder = heldBy("listener")
+    const onWait = vi.fn()
+
+    // When it is waited for
+    const held = await portWait(23001, { holder, onWait })
+
+    // Then the listener is named after one look, with no wait
+    expect(held).toBe("listener")
+    expect(holder).toHaveBeenCalledTimes(1)
+    expect(onWait).not.toHaveBeenCalled()
+  })
+
+  it("is no longer waited for once the app quits", async () => {
+    // Given a port a connection holds for good, waited for on a fake clock
+    vi.useFakeTimers()
+    const quit = new AbortController()
+    const holder = heldBy("connection")
+    const wait = portWait(23001, { holder, signal: quit.signal })
+    const ended = expect(wait).rejects.toThrow(/abort/i)
+
+    // When the app quits, and a moment passes
+    quit.abort()
+    await vi.advanceTimersByTimeAsync(300)
+
+    // Then the wait has ended, with no further look
+    await ended
+    expect(holder).toHaveBeenCalledTimes(1)
   })
 })
 

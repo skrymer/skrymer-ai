@@ -14,7 +14,7 @@ import {
   writeFileSync,
 } from "node:fs"
 import { request } from "node:http"
-import { createServer } from "node:net"
+import { connect, createServer, type Socket } from "node:net"
 import { join } from "node:path"
 import { BACKEND_PORT } from "../src/main/port.ts"
 import { bootJarIn } from "../src/main/settings.ts"
@@ -52,6 +52,29 @@ const withHeldPort = test.extend<{ heldPort: number }>({
     await new Promise<void>((resolve) => holder.listen(0, "127.0.0.1", resolve))
     await use((holder.address() as { port: number }).port)
     await new Promise((resolve) => holder.close(resolve))
+  },
+})
+
+/**
+ * The tests that need a loopback port an outgoing connection holds, with nothing listening on it:
+ * `connection`, its port and how the other end ends it, ended after the test, passed or failed.
+ */
+const withConnection = test.extend<{
+  connection: { port: number; end: () => void }
+}>({
+  // eslint-disable-next-line no-empty-pattern -- Playwright reads a fixture's dependencies from its destructured first argument.
+  connection: async ({}, use) => {
+    const server = createServer()
+    await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve))
+    const accepted = new Promise<Socket>((resolve) =>
+      server.once("connection", resolve)
+    )
+    const { port } = server.address() as { port: number }
+    const client = connect(port, "127.0.0.1")
+    const peer = await accepted
+    await use({ port: client.localPort!, end: () => peer.end() })
+    peer.end()
+    await new Promise((resolve) => server.close(resolve))
   },
 })
 
@@ -279,6 +302,49 @@ withHeldPort(
 
     // Then the app has exited, and no backend was ever started
     expect(backendPid(dirs.dataDir)).toBeUndefined()
+  }
+)
+
+withConnection(
+  "a port an outgoing connection holds is waited for behind the splash, and the app starts once it ends",
+  async ({ dirs, launch, connection: { port, end } }) => {
+    // Given a connection holding a loopback port, and the app set to that port, waiting for it behind its splash
+    const app = await launch({ env: { DESKTOP_BACKEND_PORT: String(port) } })
+    const log = join(dirs.logDir, "desktop.log")
+    await expect
+      .poll(() => (existsSync(log) ? readFileSync(log, "utf8") : ""))
+      .toContain(`Waiting for port ${port}`)
+    await windowAt(app, "data:")
+
+    // When the connection ends within the wait
+    end()
+
+    // Then the main window opens, its backend healthy
+    await mainWindow(app)
+  }
+)
+
+withConnection(
+  "a port an outgoing connection keeps shows the failure window saying so, and Restart starts the app once it ends",
+  async ({ launch, connection: { port, end } }) => {
+    // Given a connection holding a loopback port, and the app set to that port
+    const app = await launch({ env: { DESKTOP_BACKEND_PORT: String(port) } })
+
+    // When the wait for it is over
+    const page = await failureWindow(app)
+
+    // Then it names the connection and the port, and no program to stop
+    await expect(page.locator("#reason")).toContainText(
+      `connection on this machine holds port ${port} on 127.0.0.1`
+    )
+    await expect(page.locator("#hint")).not.toContainText("Stop the program")
+
+    // When the connection ends, and Restart is clicked
+    end()
+    await page.getByRole("button", { name: "Restart" }).click()
+
+    // Then the main window opens
+    await mainWindow(app)
   }
 )
 
