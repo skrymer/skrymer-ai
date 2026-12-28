@@ -8,7 +8,7 @@
 import { spawnSync } from 'node:child_process'
 import { existsSync, readFileSync, realpathSync } from 'node:fs'
 import { homedir } from 'node:os'
-import { isAbsolute, join, relative, resolve } from 'node:path'
+import { dirname, isAbsolute, join, relative, resolve } from 'node:path'
 
 const MARKETPLACE = 'skrymer-ai'
 const REPO = 'skrymer/skrymer-ai'
@@ -51,11 +51,23 @@ export function enabledPlugins(projectDir, env) {
 /** The name of a plugin of this marketplace, from its [id], or null for another marketplace's. */
 const ours = (id) => (id.endsWith(`@${MARKETPLACE}`) ? id.slice(0, -MARKETPLACE.length - 1) : null)
 
-/** This marketplace's plugins enabled in [projectDir], each `{ name, version, scope }` for every scope it is installed at, or null when Claude Code doesn't list core. */
+/** The folders a plugin installed for the project at [projectDir] is recorded under: its own, and in a git worktree the main checkout's. */
+function installFolders(projectDir) {
+  const [top, gitDir] = spawnSync('git', ['rev-parse', '--path-format=absolute', '--show-toplevel', '--git-common-dir'], { cwd: projectDir, encoding: 'utf8' }).stdout?.split('\n') ?? []
+  return [real(projectDir), ...(gitDir ? [real(join(dirname(gitDir), relative(real(top), real(projectDir))))] : [])]
+}
+
+/**
+ * This marketplace's plugins enabled in [projectDir], each `{ name, version, scope }` for every scope it is
+ * installed at, or null when Claude Code lists no core for it. The list holds every project's installs, and
+ * marks one enabled by its id alone, so another project's is told by its `projectPath`.
+ */
 function installedPlugins(projectDir, env) {
-  const { stdout } = spawnSync('claude', ['plugin', 'list', '--json'], { cwd: projectDir, env, encoding: 'utf8', timeout: LIST_TIMEOUT_MS })
+  const { stdout } = spawnSync('claude', ['plugin', 'list', '--json'], { cwd: projectDir, env, encoding: 'utf8', timeout: LIST_TIMEOUT_MS, killSignal: 'SIGKILL' })
   try {
-    const plugins = JSON.parse(stdout).flatMap(({ id, version, scope, enabled }) => (enabled && ours(id) ? [{ name: ours(id), version, scope }] : []))
+    const folders = installFolders(projectDir)
+    const here = ({ projectPath }) => !projectPath || folders.includes(real(projectPath))
+    const plugins = JSON.parse(stdout).flatMap((plugin) => (plugin.enabled && plugin.version && ours(plugin.id) && here(plugin) ? [{ name: ours(plugin.id), version: plugin.version, scope: plugin.scope }] : []))
     return plugins.some(({ name }) => name === 'core') ? plugins : null
   } catch {
     return null
@@ -79,7 +91,7 @@ const numbered = (steps) => steps.map((step, i) => `\n  ${i + 1}. ${step}`).join
  * A line when this machine doesn't load the release the project at [projectDir] pins in its settings,
  * with the steps that load it: when core loads from outside Claude Code's plugin cache, as a marketplace
  * added from a local directory makes it, or when core or another of this marketplace's plugins is at
- * another version than the pinned tag. [pluginRoot] is where core loads from, as Claude Code names it.
+ * another version than the pinned tag. A pin on a branch or a commit has no version to compare. [pluginRoot] is where core loads from, as Claude Code names it.
  * None for a project that pins no release.
  */
 export function pinProblems(pluginRoot, projectDir, env = process.env) {
@@ -93,6 +105,8 @@ export function pinProblems(pluginRoot, projectDir, env = process.env) {
   const cache = join(claudeConfigDir(env), 'plugins', 'cache')
   const fromCache = relative(real(cache), real(pluginRoot))
   const shadowed = fromCache.startsWith('..') || isAbsolute(fromCache)
+
+  if (!shadowed && !/^\d+\.\d+\.\d+$/.test(pinned)) return []
 
   const installed = installedPlugins(projectDir, env)
   const behind = installed?.filter((plugin) => shadowed || plugin.version !== pinned)

@@ -10,7 +10,8 @@
  * `node scripts/release.mjs --verify` prints the version, or fails naming each manifest that
  * disagrees. Each takes the repo's folder last, defaulting to this repo.
  * `node scripts/release.mjs --notes` prints the steps that move a project to this version, which CI's
- * release job puts at the top of the release's notes, so no release says them by heart (ADR 0042).
+ * release job puts at the top of the release's notes. Notes
+ * written by hand go above them, so no release says the steps by heart (ADR 0042).
  */
 
 import { existsSync, readdirSync, readFileSync, writeFileSync } from 'node:fs'
@@ -48,7 +49,7 @@ export function upgradeNotes(version) {
     upgradeSteps(tag, scope, [{ name: '<plugin>', scope }])
       .map((step, i) => `${i + 1}. ${step.startsWith('claude ') ? `\`${step}\`` : step}${step.includes('<plugin>') ? ', once for each skrymer-ai plugin the settings enable' : ''}.`)
       .join('\n')
-  return `## Upgrading a project
+  return `## Loading this release
 
 Set the \`ref\` of \`extraKnownMarketplaces.skrymer-ai\` in the project's \`.claude/settings.json\` to \`${tag}\` and commit it. Then, on each machine:
 

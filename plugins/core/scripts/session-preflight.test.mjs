@@ -2,7 +2,7 @@ import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { spawnSync } from 'node:child_process'
 import { readdirSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
-import { dirname, join } from 'node:path'
+import { basename, dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { readEvents } from './events.mjs'
 import { writeFiles } from './git-fixture.mjs'
@@ -44,11 +44,11 @@ function runHook({ project, configDir, data }, path, { input = JSON.stringify({ 
   return { status: result.status, stdout: result.stdout, stderr: result.stderr, ms: Date.now() - started }
 }
 
-/** A PATH holding kotlin-lsp and a `claude` whose plugin list is [plugins], each `[name, version, scope, enabled]` of the skrymer-ai marketplace unless its name says another; none when [plugins] is null. */
+/** A PATH holding kotlin-lsp and a `claude` whose plugin list is [plugins], each `[name, version, scope, enabled, projectPath]` of the skrymer-ai marketplace unless its name says another; none when [plugins] is null. */
 function machineWith(plugins) {
   const path = pathWith(['kotlin-lsp'], { isolated: true })
   if (!plugins) return path
-  const list = plugins.map(([name, version, scope = 'project', enabled = true]) => ({ id: name.includes('@') ? name : `${name}@skrymer-ai`, version, scope, enabled }))
+  const list = plugins.map(([name, version, scope = 'project', enabled = true, projectPath]) => ({ id: name.includes('@') ? name : `${name}@skrymer-ai`, version, scope, enabled, projectPath }))
   writeFileSync(join(path, 'claude'), `#!/bin/sh\n[ "$*" = "plugin list --json" ] || exit 1\necho '${JSON.stringify(list)}'\n`, { mode: 0o755 })
   return path
 }
@@ -176,6 +176,50 @@ test('with core at the pin, a plugin behind it is still named, and one at the pi
   // Then react alone is named, with its command, and nothing once it is at the pin
   assert.match(warningOf(behind), /- react 0\.0\.1 is installed, but the project pins .*\n {2}1\. claude plugin marketplace add .*\n {2}2\. claude plugin update react@skrymer-ai --scope project\n {2}3\. Restart Claude Code$/)
   assert.equal(there, '')
+})
+
+test('another project’s installs are left out, and in a worktree the main checkout’s count', () => {
+  // Given a project at its pin with a git worktree, and another project on the machine at an older release
+  const box = fixture({ ref: `v${VERSION}` })
+  for (const args of [['init', '-q'], ['add', '-A'], ['-c', 'user.email=a@b.c', '-c', 'user.name=a', 'commit', '-qm', 'start'], ['worktree', 'add', '-q', '../' + basename(box.project) + '-tree']]) spawnSync('git', args, { cwd: box.project })
+  const tree = `${box.project}-tree`
+  const other = ['core', '0.0.1', 'project', true, tempDir('session-preflight-other-')]
+  const path = machineWith([['core', VERSION, 'project', true, box.project], other])
+  const behind = machineWith([['core', VERSION, 'project', true, box.project], ['react', '0.0.2', 'project', true, box.project], other])
+
+  // When a session starts in the project and in its worktree, and in the worktree once the project's react is behind
+  const [main, worktree, late] = [[box, path], [{ ...box, project: tree }, path], [{ ...box, project: tree }, behind]].map(([each, on]) => runHook(each, on, { env: coreInCache(box) }).stdout)
+  rmSync(tree, { recursive: true })
+
+  // Then the first two print nothing, and the third names react alone
+  assert.equal(main, '')
+  assert.equal(worktree, '')
+  assert.match(warningOf(late), /- react 0\.0\.2 is installed, but/)
+})
+
+test('a pin on a branch or a commit has no version to compare, so nothing is printed', () => {
+  // Given projects that pin a branch and a commit, with core installed
+  const boxes = ['main', 'f5c9a8b0e0c1976c98e1ae3c5d4cdcf43410cbc5'].map((ref) => fixture({ ref }))
+
+  // When a session starts on each
+  const printed = boxes.map((box) => runHook(box, machineWith([['core', VERSION]]), { env: coreInCache(box) }).stdout)
+
+  // Then neither warns
+  assert.deepEqual(printed, ['', ''])
+})
+
+test('a plugin list that hangs is given up in time for the hook to give both ways', () => {
+  // Given a project behind its pin, and a `claude` that answers nothing and ignores being asked to stop
+  const box = fixture({ ref: 'v99.0.0' })
+  const path = machineWith([])
+  writeFileSync(join(path, 'claude'), "#!/bin/sh\ntrap '' TERM\nexec /bin/sleep 20\n", { mode: 0o755 })
+
+  // When the session starts
+  const { stdout, ms } = runHook(box, path, { env: coreInCache(box) })
+
+  // Then it ends inside the hook's five seconds with both ways
+  assert.ok(ms < 4500, `took ${ms} ms`)
+  assert.match(warningOf(stdout), /Installed for this project:[\s\S]*Installed for the user:/)
 })
 
 test('a marketplace the user’s settings declare is moved there, and each plugin at the scope it is installed at', () => {
