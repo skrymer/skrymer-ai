@@ -114,7 +114,7 @@ After all tests pass, look for [refactor candidates](refactoring.md). Each smell
 
 Once the last test is green, and the work has an issue, read its acceptance criteria again, from the issue and not from memory. List in your reply each part of each criterion with the test that fails without it. A part is what the code could lose while the rest of the criterion still holds: each side of a pair, each path ("after an import or an undo"), each thing shown, each worked example, each side of a boundary. Read the test before you name it: one that covers the first part often reads as if it covered them all.
 
-- A part with no test is the next red. Where the code is already there, the new test passes at once, which shows nothing yet. Have the recorder see it fail with that part undone: `node <base>/../../scripts/red-proof.mjs <label> --file <path> --find <the part> --replace <it undone> --test <name>`, where `<base>` is this skill's base directory. It breaks a throwaway copy, so never undo the source itself.
+- A part with no test is the next red. Where the code is already there, the new test passes at once, which shows nothing yet. Have the recorder see it fail with that part undone: `node <base>/../../scripts/red-proof.mjs <label> --file <path> --find <the part> --replace <it undone> --test <name>`, where `<base>` is this skill's base directory. It breaks a throwaway copy, so the source stays as it is. Where it can't run, break a copy of your own the same way.
 - A part no test can reach gets what shows it instead.
 
 ## Checklist Per Cycle
