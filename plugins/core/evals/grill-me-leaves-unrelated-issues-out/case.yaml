@@ -1,0 +1,4 @@
+schema_version: "1.1"
+name: grill-me-leaves-unrelated-issues-out
+context:
+  scaffold_script: scaffold.sh
