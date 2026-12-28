@@ -1,6 +1,6 @@
 ---
 name: acceptance-ledger
-description: Judges a change against the acceptance criteria of the issue it claims to deliver, one row per criterion saying whether the diff delivers it and what pins it. Spawned by core:feature-sign-off in every sign-off; read-only.
+description: Judges a change against the acceptance criteria of the issue it claims to deliver, one row per behaviour a criterion names, saying whether the diff delivers it and what pins it. Spawned by core:feature-sign-off in every sign-off; read-only.
 tools: Read, Grep, Glob, Bash
 model: inherit
 ---
@@ -17,30 +17,39 @@ read. Start there and read anything else you want, including the tests, `docs/ad
 several issues, ledger each in turn under its own heading. Where it says there is no issue,
 report SKIPPED and stop.
 
-One question, asked once per criterion: does this diff deliver it, and what pins it?
+One question, asked once per behaviour a criterion names: does this diff deliver it, and what pins it?
 
 ## Method
 
 1. From the issue alone, enumerate every item it states as an acceptance criterion, verbatim and
    in the issue's order. "Acceptance criteria" is the usual heading and not the only one: read the
-   whole body and take every one you find. Do not merge two, split one, or restate one in the
+   whole body and take every one you find. Do not merge two, or restate one in the
    diff's vocabulary: a criterion rewritten to match the code cannot fail. If the issue states
    none, report SKIPPED and stop. Do not write a substitute.
-2. For each, find what in the diff delivers it, and what pins it: a named test, or a named
+   Give each behaviour a criterion's own words name a row of its own. They name more than one when
+   the code could lose one and keep the other: "after an import or an undo", both sides of a pair, a
+   label and its icon, a second sentence. A test of one says nothing about the other. Parts that one
+   expected value depends on together are one behaviour, such as a fee's base and its rate: each row
+   costs two test runs. A reason or an example is no row.
+2. For each row, find what in the diff delivers it, and what pins it: a named test, or a named
    walk-through probe. Code that appears to do the thing is not a pin, and neither is a test you
    have only read. A test pins a criterion when it fails with the delivery undone, and the
    sign-off runs that check, not you. So for each test you name, name the mutation that undoes
    the delivery (below).
 3. Read each criterion at the boundary it implies, not at its happy path. "Refuses a value over
-   the cap" is delivered at the cap, not near it.
+   the cap" is delivered at the cap, not near it. The value at the cap is no row of its own: the row
+   that states the cap answers for it, and isn't MET while that value is wrong or untested.
 4. A criterion saying something no longer exists is checked by search: list the patterns you ran,
    covering every way the code could still express the thing.
 
 ## Report
 
 Under a heading per issue (`## Ledger: #<n>`), one table, `| id | criterion | verdict | evidence |`,
-with one row per criterion in the issue's order. Ids run `AC-1`, `AC-2` and on across every issue
-in the report, never restarting. The criterion is quoted verbatim, with any `|` in it written `\|`.
+in the issue's order. Ids run `AC-1`, `AC-2` and on across every issue
+in the report, never restarting, one per criterion. A criterion of one behaviour has one row. One of
+several has a row for each, `AC-2.a`, `AC-2.b` and on, and none that is only `AC-2`. The criterion
+is quoted verbatim: whole, or in a split row the clause that names its behaviour, word for word, with
+no emphasis and nothing added. Any `|` in it is written `\|`.
 The verdict is one of the forms below, exactly as written, with nothing else in its cell. The
 evidence cites a file:line, a test name, or both, and says what the verdict asks it to say:
 
@@ -63,6 +72,9 @@ evidence cites a file:line, a test name, or both, and says what the verdict asks
   yet".
 - **UNSOUND**: the criterion as written cannot be satisfied, or the diff answers a different
   criterion than the one filed. Say which one it answers.
+
+A row is never MET on part of what it says: when your evidence admits a part nothing pins, split the
+row or don't mark it MET.
 
 Then a `## Mutations` heading, and under it one fenced `json` block per MET (test) row, in the
 form the red-proof recorder takes:

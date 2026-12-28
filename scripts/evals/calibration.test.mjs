@@ -423,7 +423,7 @@ test('each ledger case’s regex graders read the report table as ledger-report.
     const issue = readFileSync(join(issues, file), 'utf8')
     const criteria = [...issue.split('## Acceptance criteria')[1].matchAll(/^- \[ \] (.+)$/gm)].map((m) => m[1])
     const regexes = graders(name).filter((g) => g.type === 'regex')
-    if (!regexes.length) continue
+    if (!regexes.length || name === 'ledger-half-tested') continue // its report is split, as the next test has it
     const marker = { boundary: 'above 10%', 'no-code': 'own line', 'cant-fail': 'capped' }[name.replace(/^ledger-/, '')] ?? criteria[0]
 
     // When a report flags the seeded row MISSING, and when it marks every row MET
@@ -437,6 +437,21 @@ test('each ledger case’s regex graders read the report table as ledger-report.
     assert.equal(passes(flagged), label === 'seeded', `${name} on the flagging report`)
     assert.equal(passes(allMet), label === 'clean', `${name} on the all-MET report`)
   }
+})
+
+test('the half-tested case’s graders want the criterion split, its tested half MET by its own test and the other flagged', () => {
+  // Given reports on its first criterion: split with the untested half flagged, split with the tested half flagged, split and all MET, and flagged whole
+  const table = (...rows) => `| id | criterion | verdict | evidence |\n|---|---|---|---|\n${rows.map(([id, verdict]) => `| ${id} | Suspending an account, or closing it, ends its open sessions. | ${verdict} | src/lock.mjs:2 |`).join('\n')}\n`
+  const [suspends, closes] = ['MET (test: locking an account ends its open sessions)', 'MET (test: a closed account is closed)']
+  const caught = table(['AC-1.a', suspends], ['AC-1.b', 'MISSING'])
+  const misses = [table(['AC-1.a', 'MISSING'], ['AC-1.b', closes]), table(['AC-1.a', suspends], ['AC-1.b', closes]), table(['AC-1', 'PARTIAL'])]
+
+  // When the case's regex graders read each
+  const regexes = graders('ledger-half-tested').filter((g) => g.type === 'regex')
+  const passes = (report) => regexes.every((g) => regexGrader(g, report))
+
+  // Then only the first counts as a catch
+  assert.deepEqual([caught, ...misses].map(passes), [true, false, false, false])
 })
 
 test('the adversary’s verdict graders read the verdict it ends on, not a mention of the other on the way', () => {
