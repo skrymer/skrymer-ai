@@ -286,8 +286,6 @@ export default {
     // Files no unit test loads, such as the app's entry, make Stryker fail with no report. So does a config that finds no test.
     noTestRan: /ConfigError: No tests were executed/,
     report: 'reports/mutation/mutation.json',
-    // Mutants that broke the run rather than a test: with no others, the sweep measured nothing.
-    unmeasured: (json) => json.match(/"status":\s*"RuntimeError"/g)?.length ?? 0,
     memory: '10G',
     notes: 'skills/frontend-dev/references/stryker.md',
   },

@@ -84,16 +84,17 @@ test('a route file named with brackets has them escaped, so Stryker does not rea
   assert.deepEqual(found, ['src/app/blog/[[]slug]/page.tsx', 'src/app/docs/[[]...path]/page.tsx'])
 })
 
-test('the Stryker mutant count is every mutant that ran against the tests, detected or not', () => {
+test('the Stryker mutants are every one made, those that never ran marked with why', () => {
   // Given a report with mutants that survived, were killed or timed out, and ones that never ran
   const json = report({
     'src/utils/cart.ts': [mutant({}), mutant({ status: 'Killed' }), mutant({ status: 'Timeout' })],
     'src/pages/Home.tsx': [mutant({ status: 'CompileError' }), mutant({ status: 'RuntimeError' }), mutant({ status: 'Ignored' })],
   })
 
-  // When the mutants are counted
+  // When its mutants are read
   const found = mutants(json)
 
-  // Then the three that ran count, and the invalid and ignored ones do not
-  assert.equal(found, 3)
+  // Then each names its file, and those that never ran carry what became of them
+  const [cart, home] = ['src/utils/cart.ts', 'src/pages/Home.tsx']
+  assert.deepEqual(found, [{ file: cart }, { file: cart }, { file: cart }, { file: home, lost: 'failed to compile' }, { file: home, lost: 'crashed' }, { file: home, lost: 'ignored' }])
 })

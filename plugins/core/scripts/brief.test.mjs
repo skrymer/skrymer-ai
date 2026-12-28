@@ -993,6 +993,36 @@ test('the resolutions brief names each file at its limit and what took it past, 
   for (const { stdout } of [before, other]) assert.doesNotMatch(stdout, /limit of fixes/)
 })
 
+test('the resolutions brief leaves out each Ledger row that waits for a ledger still to run', () => {
+  // Given a pack whose ledger has two rows proved wrong, waiting for the second round's ledger, and one proved
+  const dir = project()
+  passCheck(dir)
+  const report = `| id | criterion | verdict | evidence |\n| --- | --- | --- | --- |\n${['adds two', 'adds three', 'adds none'].map((name, at) => `| AC-${at + 1} | "A criterion." | MET (test: ${name}) | web/app/cart.ts:1 |\n`).join('')}\n## Mutations\n\n\`\`\`json\n[]\n\`\`\`\n`
+  writeFileSync(join(dir, 'log.txt'), `${JSON.stringify({ type: 'assistant', message: { role: 'assistant', content: [{ type: 'tool_use', id: 'h', name: 'SubagentHandback', input: { message: report } }] } })}\n`)
+  writeFileSync(join(dir, 'red.log'), 'red: adds none\n')
+  const SOURCES = ['test-weakening', 'adversary', 'acceptance-ledger'].map((agent) => `| ${agent} | log.txt | 0 |\n`).join('')
+  const pack = (file, cell) =>
+    writeFileSync(
+      join(dir, file),
+      `## Sources\n\n| agent | transcript | findings |\n| --- | --- | --- |\n${SOURCES}\n## Resolutions\n\n| id | agent | finding | remedy | resolution | class | step |\n| --- | --- | --- | --- | --- | --- | --- |\n\n## Ledger\n\n| ledger | id | red |\n| --- | --- | --- |\n${[cell('adds two'), cell('adds three'), 'MET: adds none — red red.log'].map((red, at) => `| acceptance-ledger | AC-${at + 1} | ${red} |\n`).join('')}`
+    )
+  writeFileSync(join(dir, 'two.log'), 'red: adds two\n')
+  writeFileSync(join(dir, 'three.log'), 'red: adds three\n')
+  pack('waiting.md', () => 'LEDGER → acceptance-ledger-2')
+  pack('proved.md', (name) => `MET: ${name} — red ${name.split(' ')[1]}.log`)
+  const resolutions = (file) => render(dir, ['resolutions', '--slot', 'what=x', '--slot', `pack=${file}`, '--slot', 'rows=all', '--slot', 'transcripts=none', '--slot', 'runs=none', '--slot', 'scratch=not allowed'])
+
+  // When a brief is rendered for that pack, for one whose second ledger ran, and for one with every row proved
+  writeFileSync(join(dir, 'empty.txt'), readFileSync(join(dir, 'log.txt'), 'utf8').replace(/\| AC-\d[^|]*\|[^|]*\|[^|]*\|[^|]*\|\\n/g, ''))
+  writeFileSync(join(dir, 'ran.md'), readFileSync(join(dir, 'waiting.md'), 'utf8').replace('| acceptance-ledger | log.txt | 0 |\n', '| acceptance-ledger | log.txt | 0 |\n| acceptance-ledger-2 | empty.txt | 0 |\n'))
+  const [waiting, ran, proved] = [resolutions('waiting.md'), resolutions('ran.md'), resolutions('proved.md')]
+
+  // Then the first names the two rows and why they aren't judged, and the others name none
+  for (const { status, stdout, stderr } of [waiting, ran, proved]) assert.equal(status, 0, stdout + stderr)
+  assert.ok(waiting.stdout.endsWith('These Ledger rows wait for a ledger that is still to run, which judges their criterion again. Give them no verdict; a later pass does:\n- acceptance-ledger AC-1, for acceptance-ledger-2\n- acceptance-ledger AC-2, for acceptance-ledger-2\n'), waiting.stdout)
+  for (const { stdout } of [ran, proved]) assert.doesNotMatch(stdout, /still to run/)
+})
+
 test('the resolutions brief copies the pack and each report it is given into the git dir, two of one name both', () => {
   // Given a checked branch in a sign-off, a clean pack, and reports in two folders, two of them named alike
   const dir = project()

@@ -39,3 +39,7 @@ The value at a limit gets no row of its own: the row that states the limit answe
 More rows make a longer proof, since each runs its test twice: 1.24 MET (test) rows a criterion in the calibration suite, against 0.75 before. We accept that for the parts it finds untested. We kept one mutation per row rather than a list of them, so a half that isn't pinned is a finding of its own and doesn't take the proved half with it.
 
 `core:tdd` asks the same question at the end of the build, where the missing test costs least (#42): each part of each criterion with the test that fails without it. On a build with one untested part, the agent wrote that test in 11 of 12 runs with the step and in 0 of 10 without. Where the code is already there, that test passes at once, so the step has `red-proof.mjs` see it fail on a copy: undoing the part in the source would be an edit the TDD gate may refuse. It is prose, because a script can tell that a list was written but not that a part was left out of it.
+
+## Amendment: a LEDGER row waits for the second round's ledger
+
+The first resolutions pass runs beside the second round, and its brief needs a clean lint, so a row that named the second round's ledger kept the pass from starting (#612). Before the last lint, a row of the newest ledger may now name the next one, which is still to run. The brief tells the pass which rows wait and that they get no verdict yet. With `--final` the ledger named must have run. A fault in the ledger's own report still asks for a re-run at once, since the rest of that report can't be trusted.

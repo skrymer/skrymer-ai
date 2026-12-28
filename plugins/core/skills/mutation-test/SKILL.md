@@ -51,6 +51,12 @@ process structure.
 
    Done when: each in-scope stack's sweep printed its counts and survivors path.
 
+   Either sweep names each file where no mutant ran as NOT MEASURED, with the reason. That is no
+   pass: read the file, and report it as holding nothing to mutate or test its logic by hand. It
+   stays due until the next re-sweep finds the same. Mutants that crashed point at the test setup, so
+   look there first. Where a mutant itself breaks the code, no setup clears it: test the logic by hand,
+   say so in the report, and don't sweep the file again for it.
+
 3. **Hand every survivors file to the triager.** The deliverable is a verdict on each survivor,
    not a score, and the author doesn't give it. Spawn the **mutant triager**
    (`subagent_type: core:mutant-triager`) fresh, in the background, with the brief the brief
@@ -98,8 +104,7 @@ process structure.
    test may have stopped killing mutants in files the fix never touched. Either way the log and
    survivors file get a name of their own (`react-web-2`, `-3`). The survivors go to a fresh
    triager in the same way, its brief rendered with that name as its `--label`. A verdict on a
-   changed line no longer stands. A file the script names as NOT MEASURED is no pass: read it, and
-   report it as holding nothing to mutate or test its logic by hand.
+   changed line no longer stands.
 
 6. **Report** per stack: killed against total (not just a percentage), the survivors file's
    path, how many mutants were held back, and the triager's rows as it returned them:

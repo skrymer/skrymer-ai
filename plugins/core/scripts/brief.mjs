@@ -56,6 +56,7 @@ import { existingArchitectureAdr, unrecorded } from './architecture-adr.mjs'
 import { rulingsIn, trusted } from './issue-text.mjs'
 import { filesAtLimit } from './repeated-fixes.mjs'
 import { copyPack, copyReports } from './pack-copy.mjs'
+import { ledgerRowsOf, SUPERSEDED, tableUnder } from './pack-lint.mjs'
 import { lastCheck, launchesOf, roundsOf, runningPlan, saveRound, treeOf } from './sign-off-state.mjs'
 
 const SCRIPT = fileURLToPath(import.meta.url)
@@ -148,7 +149,7 @@ async function main(argv, projectDir) {
   // The ledger's test-name line is left out whole when no touched root names its form.
   const shown = filled.testNames === null ? template.replace(/^.*\{testNames\}.*(?:\n|$)/m, '') : template
   const narrowed = last ? `Earlier testers had the whole change. The diff above holds only what changed since the last of them, at ${last.slice(0, 7)}. Drive each charter you are told to drive again and test each claim, and derive new charters from that diff alone.\n` : ''
-  const brief = shown.replace(/\{(\w+)\}/g, (_, slot) => filled[slot]) + narrowed + (agent === RESOLUTIONS ? limits(projectDir) : '') + (Object.hasOwn(ROUNDS, agent) || TOLD.includes(agent) ? settled(projectDir, branch, commit, earlier, values.issue) : '')
+  const brief = shown.replace(/\{(\w+)\}/g, (_, slot) => filled[slot]) + narrowed + (agent === RESOLUTIONS ? waiting(projectDir, given.pack) + limits(projectDir) : '') + (Object.hasOwn(ROUNDS, agent) || TOLD.includes(agent) ? settled(projectDir, branch, commit, earlier, values.issue) : '')
   const saved = join(out, 'briefs', `${name}.txt`)
   writeFileSync(saved, brief)
   if (counted || testers || NOTED.includes(agent)) saveRound(projectDir, agent, name, commit, filled.inputDir)
@@ -226,6 +227,17 @@ function settled(projectDir, { git, base }, commit, earlier, issue) {
     rulings.length ? `The user has ruled on these questions. Take each as settled, and don't raise it again:\n${rulings.join('')}` : '',
     since ? `This is the second round. Start from the commits made since the first, at ${since.slice(0, 7)}, and read anything else you want:\n${git('log', '--reverse', '--format=- %h %s', `${since}..${commit}`, `^${base}`)}\n` : '',
   ].join('')
+}
+
+/** What the resolutions pass is told of the [pack]'s Ledger rows that name a ledger its Sources don't list yet, as the second round's runs beside the pass; nothing when there is none. */
+function waiting(projectDir, pack) {
+  const markdown = readFileSync(resolve(projectDir, pack), 'utf8')
+  const listed = new Set(tableUnder(markdown, 'Sources', ['agent', 'transcript', 'findings']).map(({ agent }) => agent))
+  const rows = ledgerRowsOf(markdown).flatMap(({ ledger, id, red }) => {
+    const next = SUPERSEDED.exec(red)?.[1]
+    return next && !listed.has(next) ? [`- ${ledger} ${id}, for ${next}\n`] : []
+  })
+  return rows.length ? `These Ledger rows wait for a ledger that is still to run, which judges their criterion again. Give them no verdict; a later pass does:\n${rows.join('')}` : ''
 }
 
 /** What the resolutions pass is told of the files at their limit, where a rare case may be left to a follow-up issue; nothing when there is none. */

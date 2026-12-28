@@ -49,11 +49,11 @@ test('a pitest report counts its mutants, and one cut short by a killed run is r
   const whole = report(mutation({ line: 12 }), mutation({ line: 13 }))
 
   // When they are counted
-  const counted = [whole, '<mutations partial="true"/>\n'].map(mutants)
+  const counted = [whole, '<mutations partial="true"/>\n'].map((xml) => mutants(xml, [], read).length)
 
   // Then the whole ones give their number, and the cut one an error
   assert.deepEqual(counted, [2, 0])
-  assert.throws(() => mutants(whole.slice(0, -20)), /cut short/)
+  assert.throws(() => mutants(whole.slice(0, -20), [], read), /cut short/)
 })
 
 test('pitest survivors are the mutants no test detected', () => {
@@ -132,15 +132,15 @@ test('pitest targets name each declared type, its nested types and the file faca
   assert.deepEqual(found, ['acme.billing.Rounding', 'acme.billing.Rounding$*', 'acme.billing.Total', 'acme.billing.Total$*', 'acme.billing.TotalsKt'])
 })
 
-test('the pitest mutant count is every mutant in the report, detected or not', () => {
-  // Given a report with a survivor and two detected mutants
-  const xml = report(mutation({}), mutation({ detected: 'true', status: 'KILLED' }), mutation({ detected: 'true', status: 'TIMED_OUT' }))
+test('the pitest mutants are every one in the report, those that never ran marked with why', () => {
+  // Given a report with a survivor, two detected mutants, and two pitest calls detected though no test saw them
+  const xml = report(mutation({}), ...['KILLED', 'TIMED_OUT', 'RUN_ERROR', 'NON_VIABLE'].map((status) => mutation({ detected: 'true', status })))
 
-  // When the mutants are counted
-  const found = pack.mutation.mutants(xml)
+  // When its mutants are read
+  const found = pack.mutation.mutants(xml, [], read)
 
-  // Then all three count, and the enclosing <mutations> element doesn't
-  assert.equal(found, 3)
+  // Then the last two carry what became of them, and the enclosing <mutations> element is none
+  assert.deepEqual(found.map(({ lost }) => lost), [undefined, undefined, undefined, 'crashed', 'failed to compile'])
 })
 
 test('each rule of each variant’s starter architecture test fails with a message naming its remedy', () => {

@@ -1,6 +1,6 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { eventsFile, readEvents } from './events.mjs'
@@ -377,10 +377,13 @@ const DYING_ENGINE = `${ENGINE}\nprocess.kill(process.pid, 'SIGKILL')\n`
 const strykerReport = (...statuses) =>
   JSON.stringify({ schemaVersion: '1.0', files: { 'src/utils/cart.ts': { mutants: statuses.map((status) => ({ mutatorName: 'BooleanLiteral', replacement: 'false', status, location: { start: { line: 1 } } })) } } })
 
+/** A Stryker report with, for each file under `web`, one mutant per status given. */
+const reportOf = (files) => JSON.stringify({ files: Object.fromEntries(Object.entries(files).map(([file, statuses]) => [file, JSON.parse(strykerReport(...statuses)).files['src/utils/cart.ts']])) })
+
 /** A project whose react stack has two uncommitted files on the branch, swept in full. */
 function swept(branch = {}, base = BASE) {
   const dir = gitProject(
-    { 'web/src/utils/cart.ts': 'export const total = 1\n', 'web/src/utils/tax.ts': 'export const rate = 1\n', 'web/engine-report': strykerReport('Survived'), ...branch },
+    { 'web/src/utils/cart.ts': 'export const total = 1\n', 'web/src/utils/tax.ts': 'export const rate = 1\n', 'web/engine-report': reportOf({ 'src/utils/cart.ts': ['Survived'], 'src/utils/tax.ts': ['Killed'] }), ...branch },
     base
   )
   const { status, out } = sweep(dir, 'run', 'react', 'web')
@@ -478,19 +481,67 @@ test('a re-sweep with only a test changed is no sweep, and says when the full on
   assert.match(out, /STOP: react \(web\): every file in scope .*nothing to sweep again.*removed or weakened a test.*without --re-sweep/)
 })
 
-test('a re-sweep that finds nothing to measure finishes, and names the file as not measured', () => {
-  // Given a full sweep, then a fix that leaves a file of types alone
+test('a file a re-sweep is the first to find unmeasured is named, taken once more, and then left alone', () => {
+  // Given a full sweep that measured two files, then a change of both that leaves one of them types alone
   const dir = swept()
+  write(dir, 'web/src/utils/cart.ts', 'export const total = 2\n')
   write(dir, 'web/src/utils/tax.ts', 'export type Rate = number\n')
-  write(dir, 'web/engine-report', strykerReport('Ignored', 'CompileError'))
+  write(dir, 'web/engine-report', reportOf({ 'src/utils/cart.ts': ['Killed'], 'src/utils/tax.ts': ['Ignored', 'CompileError'] }))
 
-  // When it is swept again, and planned once more
+  // When it is swept again twice, the second time over the types alone, and planned after each
+  const first = sweep(dir, 'run', 'react', 'web', '--re-sweep')
+  const due = sweep(dir, '--re-sweep')
+  write(dir, 'web/engine-report', reportOf({ 'src/utils/tax.ts': ['Ignored', 'CompileError'] }))
+  const second = sweep(dir, 'run', 'react', 'web', '--re-sweep')
+  const settled = sweep(dir, '--re-sweep')
+
+  // Then both name the file, not as a pass, it alone is due after the first, and nothing after the second
+  for (const { status, out } of [first, second]) {
+    assert.equal(status, 0, out)
+    assert.match(out, /NOT MEASURED: no mutant ran in web\/src\/utils\/tax\.ts \(1 failed to compile, 1 ignored\)\. .*This is not a pass/)
+  }
+  assert.match(due.out, /react \(web\): 1 file, stryker\n {2}web\/src\/utils\/tax\.ts\n/)
+  assert.match(settled.out, /react \(web\): SKIP/)
+})
+
+test('a file whose mutants crashed isn’t settled by an engine that finds no test, and one that failed to compile keeps its reason', () => {
+  // Given a full sweep that left a file with crashed mutants, or with ones that failed to compile, and an engine that then finds no test
+  const outcomes = [['RuntimeError'], ['CompileError']].map((statuses) => {
+    const dir = swept({ 'web/engine-report': reportOf({ 'src/utils/cart.ts': ['Killed'], 'src/utils/tax.ts': statuses }) })
+    rmSync(join(dir, 'web/out'), { recursive: true })
+    write(dir, 'web/engine.mjs', "console.error('ConfigError: No tests were executed')\nprocess.exitCode = 1\n")
+
+    // When it is swept again
+    return sweep(dir, 'run', 'react', 'web', '--re-sweep')
+  })
+
+  // Then the crash still stops the sweep, and the other is named with what became of its mutants
+  assert.equal(outcomes[0].status, 1)
+  assert.match(outcomes[0].out, /the engine found no unit test that loads/)
+  assert.equal(outcomes[1].status, 0, outcomes[1].out)
+  assert.match(outcomes[1].out, /tax\.ts \(all 1 failed to compile\)/)
+})
+
+test('the survivors of a file whose mutants crashed in the last sweep are judged over all the lines the branch changed', () => {
+  // Given a file whose mutants all crashed in a sweep after a change of its second line
+  const dir = swept({ 'web/src/utils/cart.ts': 'const a = 1\nconst b = 1\n', 'web/engine-report': reportOf({ 'src/utils/cart.ts': ['Killed'], 'src/utils/tax.ts': [] }) })
+  write(dir, 'web/src/utils/cart.ts', 'const a = 1\nconst b = 2\n')
+  write(dir, 'web/engine-report', reportOf({ 'src/utils/cart.ts': ['RuntimeError', 'Killed'], 'src/utils/tax.ts': [] }))
+  sweep(dir, 'run', 'react', 'web', '--re-sweep')
+  write(dir, 'web/src/utils/cart.ts', 'const a = 1\nconst b = 3\n')
+  write(dir, 'web/src/utils/tax.ts', 'export const rate = 2\n')
+  write(dir, 'web/engine-report', reportOf({ 'src/utils/cart.ts': ['RuntimeError'], 'src/utils/tax.ts': ['Killed'] }))
+  sweep(dir, 'run', 'react', 'web', '--re-sweep')
+
+  // When the crash is gone, and a mutant on the line that hadn't changed since survives
+  write(dir, 'web/engine-report', reportOf({ 'src/utils/cart.ts': ['Survived'] }))
   const { status, out } = sweep(dir, 'run', 'react', 'web', '--re-sweep')
   const plan = sweep(dir, '--re-sweep')
 
-  // Then the sweep names the file, not as a pass, and nothing is left to sweep
+  // Then it is handed over, and nothing is left to sweep
   assert.equal(status, 0, out)
-  assert.match(out, /0 mutants, 0 detected, 0 undetected[^]*NOT MEASURED: no mutant ran in web\/src\/utils\/tax\.ts.*This is not a pass/)
+  assert.match(out, /1 mutant, 0 detected, 1 undetected/)
+  assert.match(readFileSync(outFile(dir, 'react-web-4.survivors.tsv'), 'utf8'), /cart\.ts:1\t/)
   assert.match(plan.out, /react \(web\): SKIP/)
 })
 
@@ -537,6 +588,111 @@ test('a re-sweep never takes the name of another stack', () => {
   assert.equal(status, 0, out)
   assert.match(out, /react-web-3\.survivors\.tsv/)
   assert.equal(readFileSync(outFile(dir, 'react-web-2.log'), 'utf8'), other)
+})
+
+test('a sweep names each file where no mutant ran, and why, and the next re-sweep takes it again', () => {
+  // Given a full sweep of two files, one of them left unmeasured in each way a report can show
+  const TAX = 'web/src/utils/tax.ts'
+  const ways = {
+    'all 2 crashed': ['RuntimeError', 'RuntimeError'],
+    'all 1 failed to compile': ['CompileError'],
+    'all 2 ignored': ['Ignored', 'Ignored'],
+    '1 crashed, 1 failed to compile': ['CompileError', 'RuntimeError'],
+    'the engine made none': [],
+  }
+  for (const [why, statuses] of Object.entries(ways)) {
+    const dir = swept({ 'web/engine-report': reportOf({ 'src/utils/cart.ts': ['Killed'], 'src/utils/tax.ts': statuses }) })
+
+    // When it is read, and planned again
+    const { out } = sweep(dir, 'run', 'react', 'web')
+    const plan = sweep(dir, '--re-sweep')
+
+    // Then the one file is named with the reason, and is the only one still due
+    assert.match(out, /1 mutant, 1 detected, 0 undetected/, why)
+    assert.ok(out.includes(`  NOT MEASURED: no mutant ran in ${TAX} (${why}). `), `${why}: ${out}`)
+    assert.match(plan.out, /react \(web\): 1 file, stryker\n {2}web\/src\/utils\/tax\.ts\n/, why)
+  }
+})
+
+test('a file with every mutant measured is named by no sweep', () => {
+  // Given a full sweep of two files with a mutant each that ran, one of them beside a crashed one
+  const dir = swept({ 'web/engine-report': reportOf({ 'src/utils/cart.ts': ['Killed'], 'src/utils/tax.ts': ['Timeout', 'RuntimeError'] }) })
+
+  // When it is swept once more, and planned again
+  const { out } = sweep(dir, 'run', 'react', 'web')
+  const plan = sweep(dir, '--re-sweep')
+
+  // Then neither file is named, and none is due
+  assert.doesNotMatch(out, /NOT MEASURED/)
+  assert.match(plan.out, /react \(web\): SKIP/)
+})
+
+test('a file a re-sweep again finds nothing to mutate in is named once more, and then left alone until it changes', () => {
+  // Given a full sweep that made no mutants in one of two files, and an engine that then finds no test that loads it
+  const dir = swept({ 'web/engine-report': reportOf({ 'src/utils/cart.ts': ['Killed'], 'src/utils/tax.ts': [] }) })
+  rmSync(join(dir, 'web/engine-report'))
+  rmSync(join(dir, 'web/out'), { recursive: true })
+  write(dir, 'web/engine.mjs', "console.error('ConfigError: No tests were executed')\nprocess.exitCode = 1\n")
+
+  // When it is swept again and planned, and planned once more after a change to it
+  const again = sweep(dir, 'run', 'react', 'web', '--re-sweep')
+  const settled = sweep(dir, '--re-sweep')
+  write(dir, 'web/src/utils/tax.ts', 'export const rate = 3\n')
+  const changed = sweep(dir, '--re-sweep')
+  const logic = sweep(dir, 'run', 'react', 'web', '--re-sweep')
+
+  // Then the re-sweep finishes and names it, it is due only once changed, and then needs a test that loads it
+  assert.equal(again.status, 0, again.out)
+  assert.match(again.out, /NOT MEASURED: no mutant ran in web\/src\/utils\/tax\.ts/)
+  assert.match(settled.out, /react \(web\): SKIP/)
+  assert.match(changed.out, /react \(web\): 1 file, stryker/)
+  assert.equal(logic.status, 1)
+  assert.match(logic.out, /the engine found no unit test that loads/)
+})
+
+test('a file whose mutants all crashed stays due after a re-sweep that measured another', () => {
+  // Given a full sweep, and a change to both files that leaves one with only crashed mutants
+  const dir = swept()
+  write(dir, 'web/src/utils/cart.ts', 'export const total = 2\n')
+  write(dir, 'web/src/utils/tax.ts', 'export const rate = 2\n')
+  write(dir, 'web/engine-report', reportOf({ 'src/utils/cart.ts': ['Killed'], 'src/utils/tax.ts': ['RuntimeError'] }))
+
+  // When it is swept again and planned
+  const { status, out } = sweep(dir, 'run', 'react', 'web', '--re-sweep')
+  const plan = sweep(dir, '--re-sweep')
+
+  // Then the file is named, and still due
+  assert.equal(status, 0, out)
+  assert.match(out, /NOT MEASURED: no mutant ran in web\/src\/utils\/tax\.ts \(all 1 crashed\)/)
+  assert.match(plan.out, /react \(web\): 1 file, stryker\n {2}web\/src\/utils\/tax\.ts\n/)
+})
+
+test('a full sweep whose mutants all failed to compile says so, not that the engine made none', () => {
+  // Given a report with two mutants, neither of which compiled
+  const dir = gitProject({ 'web/src/utils/cart.ts': 'export const total = 1\n', 'web/engine-report': strykerReport('CompileError', 'CompileError') })
+
+  // When it is swept in full
+  const { status, out } = sweep(dir, 'run', 'react', 'web')
+
+  // Then it stops, naming what became of them
+  assert.equal(status, 1)
+  assert.match(out, /none of the 2 mutants the engine made ran against the tests \(all 2 failed to compile\), so nothing was measured/)
+})
+
+test('a Kotlin mutant pitest could not load or run is no detected one, and names its file when none other ran', () => {
+  // Given two Kotlin files, one with a killed and a crashed mutant, the other with one that crashed and one the JVM refused
+  const files = { 'api/src/main/kotlin/acme/shop/Order.kt': 'package acme.shop\n\nclass Order(val id: Int)\n', 'api/src/main/kotlin/acme/shop/Tax.kt': 'package acme.shop\n\nclass Tax(val rate: Int)\n' }
+  const tax = pitestReport(['true', 'RUN_ERROR', 3], ['true', 'NON_VIABLE', 3]).replaceAll('Order', 'Tax').match(/<mutation d.*<\/mutation>/gs)[0]
+  const report = pitestReport(['true', 'KILLED', 3], ['true', 'RUN_ERROR', 3]).replace('\n</mutations>', `\n${tax}\n</mutations>`)
+  const dir = gitProject({ ...files, 'api/engine-report': report })
+
+  // When kotlin-spring's sweep runs
+  const { status, out } = sweep(dir, 'run', 'kotlin-spring')
+
+  // Then only the killed one counts, and the other file is named
+  assert.equal(status, 0, out)
+  assert.match(out, /1 mutant, 1 detected, 0 undetected/)
+  assert.match(out, /NOT MEASURED: no mutant ran in api\/src\/main\/kotlin\/acme\/shop\/Tax\.kt \(1 crashed, 1 failed to compile\)/)
 })
 
 test('a re-sweep that measured nothing, or whose engine died, covers no file, and the next one takes it again', () => {

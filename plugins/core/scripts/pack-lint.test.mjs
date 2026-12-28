@@ -339,6 +339,41 @@ test("a row red-proof found the ledger's error cites the re-run that replaced it
   assert.deepEqual(stdout.trimEnd().split('\n').slice(1), ['- acceptance-ledger AC-2: LEDGER → acceptance-ledger-3 names no later ledger the Sources list.'])
 })
 
+test('a LEDGER row waits for the next ledger until the last lint, and for no other', () => {
+  // Given the last ledger's three rows, one waiting for the next ledger, one for the one after it and one for itself
+  const dir = run([['acceptance-ledger', 'ledger.jsonl', '0']], [])
+  ledgerTranscript(dir, 'ledger.jsonl', [['AC-1', 'MET (test: adds two prices)'], ['AC-2', 'MET (test: adds three)'], ['AC-3', 'MET (test: adds none)']])
+  withLedger(dir, [
+    ['acceptance-ledger', 'AC-1', 'LEDGER → acceptance-ledger-2'],
+    ['acceptance-ledger', 'AC-2', 'LEDGER → acceptance-ledger-3'],
+    ['acceptance-ledger', 'AC-3', 'LEDGER → acceptance-ledger'],
+  ])
+
+  // When it is linted beside the second round, and at the end
+  const beside = runScript(SCRIPT, dir, ['pack.md'])
+  const last = runScript(SCRIPT, dir, ['pack.md', '--final'])
+
+  // Then only the first row passes the one, and none the other
+  const unlisted = (id, ledger) => `- acceptance-ledger ${id}: LEDGER → ${ledger} names no later ledger the Sources list.`
+  assert.deepEqual(beside.stdout.trimEnd().split('\n').slice(1), [unlisted('AC-2', 'acceptance-ledger-3'), unlisted('AC-3', 'acceptance-ledger')])
+  assert.equal(last.status, 1)
+  assert.ok(last.stdout.includes(unlisted('AC-1', 'acceptance-ledger-2')), last.stdout)
+})
+
+test('a row that waits for the next ledger hides no fault of the ledger it is in', () => {
+  // Given a ledger with a row that waits and one whose verdict won't read
+  const dir = run([['acceptance-ledger', 'ledger.jsonl', '0']], [])
+  ledgerTranscript(dir, 'ledger.jsonl', [['AC-1', 'MET (test: adds two prices)'], ['AC-2', 'MET (test: adds three) at the cap']])
+  withLedger(dir, [['acceptance-ledger', 'AC-1', 'LEDGER → acceptance-ledger-2']])
+
+  // When it is linted
+  const { status, stdout } = runScript(SCRIPT, dir, ['pack.md'])
+
+  // Then the fault still asks for the re-run
+  assert.equal(status, 1)
+  assert.match(stdout, /acceptance-ledger AC-2: .*Re-run the ledger as acceptance-ledger-2\./)
+})
+
 test("a MET in none of the ledger's forms, or an id two rows share, fails until a re-run replaces the ledger", () => {
   // Given a ledger whose AC-1 verdict has words after its test, and whose AC-2 restarts in a second issue's table
   const dir = run([['acceptance-ledger', 'ledger.jsonl', '0']], [])

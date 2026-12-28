@@ -6,8 +6,8 @@
 
 /** Stryker's statuses for a mutant no test detected; Timeout counts as a kill. */
 const UNDETECTED = new Set(['Survived', 'NoCoverage'])
-/** Stryker's statuses for a mutant that never ran against the tests, so measured nothing. */
-const INVALID = new Set(['CompileError', 'RuntimeError', 'Ignored'])
+/** Stryker's statuses for a mutant that never ran against the tests, so measured nothing, each with what became of it. */
+const NEVER_RAN = { CompileError: 'failed to compile', RuntimeError: 'crashed', Ignored: 'ignored' }
 const REPLACEMENT_CAP = 80
 
 let parsed = { json: null, mutants: [] }
@@ -22,8 +22,8 @@ export const ENGINES = {
   stryker: {
     /** Each scoped file as its own `--mutate` pattern, its `[` escaped, as a route like `[slug]` is a glob class to Stryker. */
     targets: (files) => files.map((file) => file.replaceAll('[', '[[]')),
-    /** The mutants that ran against the tests, detected or not. */
-    mutants: (json) => strykerMutants(json).filter(({ status }) => !INVALID.has(status)).length,
+    /** Every mutant made, by its file, with `lost` saying what became of one that never ran against the tests. */
+    mutants: (json) => strykerMutants(json).map(({ file, status }) => ({ file, ...(NEVER_RAN[status] && { lost: NEVER_RAN[status] }) })),
     /**
      * Every mutant no test detected, keyed to the report's file (relative to the stack root, where
      * Stryker runs) and starting line, with the line it `end`s on when it runs over several, `whole` for a body or literal. A replacement is folded onto one line and capped, so it
