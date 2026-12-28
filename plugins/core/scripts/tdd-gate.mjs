@@ -7,6 +7,11 @@
  *
  * Before that it asks once for the states the branch's issue never settled (`settled.mjs`).
  *
+ * Probity is given a copy of the session's transcript that holds only its `user` and `assistant` records.
+ * Claude Code repeats each tool call in an `api-request-blob` record beside them, and Probity, which looks
+ * at no record's type, takes the repeat for another call: its window of recent calls then held half of
+ * what it should, and an observed red dropped out of it.
+ *
  * `SKRYMER_AI_PROBITY` names another command to run Probity with, such as a local install.
  *
  * A gated write that Probity can't judge, because it fails to start, crashes or runs past the
@@ -17,6 +22,8 @@
  */
 
 import { spawnSync } from 'node:child_process'
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
 import { basename, dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { denyAs, isTddGated, loadConfigFor, withReportHint } from './config.mjs'
@@ -48,11 +55,13 @@ async function main() {
     return
   }
   const [command, ...args] = (process.env.SKRYMER_AI_PROBITY?.trim() || PROBITY).split(/\s+/)
-  const probity = spawnSync(command, [...args, '--agent', 'claude-code', '--config', PROBITY_CONFIG], {
-    input,
-    encoding: 'utf8',
-    timeout: PROBITY_TIMEOUT_MS,
-  })
+  const probity = withCalls(payload, input, (judged) =>
+    spawnSync(command, [...args, '--agent', 'claude-code', '--config', PROBITY_CONFIG], {
+      input: judged,
+      encoding: 'utf8',
+      timeout: PROBITY_TIMEOUT_MS,
+    })
+  )
   // A verdict stands whatever Probity exits with; silence allows only from a clean exit.
   if (!probity.error && (isDecision(probity.stdout) || (probity.status === 0 && !probity.stdout.trim()))) {
     process.stdout.write(hinted(probity.stdout))
@@ -73,6 +82,38 @@ async function main() {
       `(${how}${said ? `: ${said}` : ''}), so the write can't be judged. Retry the Edit/Write; if it ` +
       'keeps happening, run Probity by hand to see why.'
   )
+}
+
+/**
+ * What [judge] returns for the hook input that names a copy of the transcript with each tool call once,
+ * removed afterwards, or for the [input] as it came when there is no transcript to copy.
+ */
+function withCalls(payload, input, judge) {
+  let dir
+  try {
+    try {
+      const records = readFileSync(payload.transcript_path, 'utf8').split('\n').filter(isTurn)
+      // Only the user may open a folder mkdtemp makes, so nobody else reads the session.
+      dir = mkdtempSync(join(tmpdir(), 'skrymer-ai-tdd-gate-'))
+      const copy = join(dir, 'session.jsonl')
+      writeFileSync(copy, records.map((record) => `${record}\n`).join(''))
+      input = JSON.stringify({ ...payload, transcript_path: copy })
+    } catch {
+      // Probity then reads the session's own transcript, or says itself why it can't.
+    }
+    return judge(input)
+  } finally {
+    if (dir) rmSync(dir, { recursive: true, force: true })
+  }
+}
+
+/** Whether the transcript's [line] is a record of what the user or the agent did. */
+function isTurn(line) {
+  try {
+    return ['user', 'assistant'].includes(JSON.parse(line)?.type)
+  } catch {
+    return false
+  }
 }
 
 /** The last line of [text] with anything in it, cut to a length a reason can hold. */
