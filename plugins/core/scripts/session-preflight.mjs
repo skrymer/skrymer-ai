@@ -2,7 +2,7 @@
 /**
  * SessionStart hook: one warning, for the user and for Claude, naming what this machine lacks for
  * the workflow, each with its fix: the enabled packs' language servers and plugins, mise, the packs'
- * tools, and a loaded core that isn't the release the project pins (preflight.mjs, ADR 0042).
+ * tools, and plugins of skrymer-ai that aren't at the release the project pins (preflight.mjs, ADR 0042).
  *
  * Warns only, and fails open on any error: a session always starts. The project's config errors
  * are session-context.mjs's to name, so a config that doesn't load prints nothing here.

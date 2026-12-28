@@ -5,7 +5,7 @@
  *
  *   node preflight.mjs                     what every session needs: the enabled packs' language
  *                                          servers and plugins, mise, the packs' tools, and whether
- *                                          the loaded core is the release the project pins. Report
+ *                                          the machine loads the release the project pins. Report
  *                                          only, as setup is (ADR 0021): it always exits 0.
  *   node preflight.mjs --sign-off [--base <ref>] [--issue <n>]... [--ci] [--full]
  *                                          what the sign-off needs: core's own checks (a base for the
@@ -26,9 +26,8 @@
  */
 
 import { spawnSync } from 'node:child_process'
-import { existsSync, readFileSync, realpathSync, statSync } from 'node:fs'
-import { homedir } from 'node:os'
-import { basename, dirname, isAbsolute, join, relative, resolve } from 'node:path'
+import { existsSync, readFileSync, statSync } from 'node:fs'
+import { basename, dirname, isAbsolute, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { parseArgs } from 'node:util'
 import { changedOnBranch, defaultBranch } from './branch.mjs'
@@ -38,42 +37,18 @@ import { statesOf } from './issue-states.mjs'
 import { JSCPD, machineNeeds, missingCommands, onPath, readiness } from './machine.mjs'
 import { measure as measureMutation } from './mutation.mjs'
 import { SMALL_GATES, sizeOf } from './change-size.mjs'
+import { enabledPlugins, pinProblems } from './release-pin.mjs'
 import { runningPlan, wasAsked } from './sign-off-state.mjs'
 import { measure } from './sign-off.mjs'
 import { listeners, processName } from './verify-stack.mjs'
 
 const SCRIPT = fileURLToPath(import.meta.url)
 const PLUGIN_ROOT = join(dirname(SCRIPT), '..')
-const MARKETPLACE = 'skrymer-ai'
 const GIT_TIMEOUT_MS = 5000
 const GH_TIMEOUT_MS = 10_000
 const JSCPD_TIMEOUT_MS = 8000
 
 class Stop extends Error {}
-
-/** The settings file of the project that pins the marketplace, as the warnings name it. */
-const PROJECT_SETTINGS = join('.claude', 'settings.json')
-
-/** The JSON in [file], or null when it is missing or isn't JSON. */
-function readJson(file) {
-  try {
-    return JSON.parse(readFileSync(file, 'utf8'))
-  } catch {
-    return null
-  }
-}
-
-/** [path] with its symlinks resolved, as far as it exists, so a symlinked config dir still holds its cache. */
-function real(path) {
-  try {
-    return realpathSync(path)
-  } catch {
-    return resolve(path)
-  }
-}
-
-/** The Claude Code config dir, where user settings and the plugin cache live. */
-export const claudeConfigDir = (env = process.env) => env.CLAUDE_CONFIG_DIR || join(homedir(), '.claude')
 
 /** The fragments of the packs [config] enables, each once, with its name. */
 async function enabledFragments(config, pluginRoot) {
@@ -92,15 +67,6 @@ function sessionNeeds(config, fragments, projectDir) {
 }
 
 /**
- * The plugins Claude Code enables for [projectDir]: its user, project and local settings'
- * `enabledPlugins`, a later one overriding an earlier (https://code.claude.com/docs/en/settings#settings-precedence).
- */
-function enabledPlugins(projectDir, env) {
-  const layers = [join(claudeConfigDir(env), 'settings.json'), join(projectDir, PROJECT_SETTINGS), join(projectDir, '.claude', 'settings.local.json')]
-  return Object.assign({}, ...layers.map((file) => readJson(file)?.enabledPlugins ?? {}))
-}
-
-/**
  * A line for each plugin an enabled pack runs with that the settings don't enable: a language server's
  * plugin unless it is on, and one of the pack's own, which are optional (ADR 0024), only when no
  * settings name it, since one turned off is kept off.
@@ -116,29 +82,9 @@ function pluginProblems(fragments, projectDir, env) {
 }
 
 /**
- * A line when the loaded core isn't the release the project pins in its settings: when it loads from
- * outside Claude Code's plugin cache, as a marketplace added from a local directory makes it, or at
- * another version than the pinned tag. [pluginRoot] is where core loads from, as Claude Code names it.
- * None for a project that pins no release.
- */
-export function pinProblems(pluginRoot, projectDir, env = process.env) {
-  const ref = readJson(join(projectDir, PROJECT_SETTINGS))?.extraKnownMarketplaces?.[MARKETPLACE]?.source?.ref
-  if (typeof ref !== 'string' || !ref) return []
-  const version = readJson(join(pluginRoot, '.claude-plugin', 'plugin.json'))?.version ?? 'of no version'
-  const pin = `skrymer-ai ${ref} in ${PROJECT_SETTINGS}`
-  const cache = join(claudeConfigDir(env), 'plugins', 'cache')
-  const fromCache = relative(real(cache), real(pluginRoot))
-  if (fromCache.startsWith('..') || isAbsolute(fromCache)) {
-    return [`core ${version} loads from ${pluginRoot}, outside Claude Code's plugin cache (${cache}), so the project's pin, ${pin}, is shadowed, most likely by a ${MARKETPLACE} marketplace added from a local directory: remove it (claude plugin marketplace remove ${MARKETPLACE}) and restart, so the pinned release installs.`]
-  }
-  if (ref.replace(/^v/, '') !== version) return [`core ${version} loads from ${pluginRoot}, but the project pins ${pin}: run claude plugin marketplace update ${MARKETPLACE} and restart, so the pinned release loads.`]
-  return []
-}
-
-/**
  * Every line the session start warns with for [config] in [projectDir], [has] telling whether a
- * command is on the PATH: what the machine lacks, the plugins left off, and a pin the loaded core
- * doesn't match.
+ * command is on the PATH: what the machine lacks, the plugins left off, and a pin that
+ * isn't what loads.
  */
 export async function sessionProblems(config, projectDir, { pluginRoot = PLUGIN_ROOT, loadedFrom = pluginRoot, has = onPath, env = process.env } = {}) {
   const fragments = await enabledFragments(config, pluginRoot)

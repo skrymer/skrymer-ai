@@ -9,11 +9,15 @@
  * version line, and refuses one that isn't three numbers or isn't newer.
  * `node scripts/release.mjs --verify` prints the version, or fails naming each manifest that
  * disagrees. Each takes the repo's folder last, defaulting to this repo.
+ * `node scripts/release.mjs --notes` prints the steps that move a project to this version, which CI's
+ * release job puts at the top of the release's notes. Notes
+ * written by hand go above them, so no release says the steps by heart (ADR 0042).
  */
 
 import { existsSync, readdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { dirname, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
+import { upgradeSteps } from '../plugins/core/scripts/release-pin.mjs'
 
 const REPO = join(dirname(fileURLToPath(import.meta.url)), '..')
 const VERSION_LINE = /^(\s*"version"\s*:\s*")[^"]*(")/m
@@ -36,6 +40,29 @@ export function releaseVersion(repo = REPO) {
     throw new Error(`the manifests don't share one version (package.json: ${version ?? 'no version'}):\n${named.map((line) => `  - ${line}`).join('\n')}`)
   }
   return version
+}
+
+/** The part of a release's notes that says how a project moves to [version], at either scope its plugins are installed at. */
+export function upgradeNotes(version) {
+  const tag = `v${version}`
+  const steps = (scope) =>
+    upgradeSteps(tag, scope, [{ name: '<plugin>', scope }])
+      .map((step, i) => `${i + 1}. ${step.startsWith('claude ') ? `\`${step}\`` : step}${step.includes('<plugin>') ? ', once for each skrymer-ai plugin the settings enable' : ''}.`)
+      .join('\n')
+  return `## Loading this release
+
+Set the \`ref\` of \`extraKnownMarketplaces.skrymer-ai\` in the project's \`.claude/settings.json\` to \`${tag}\` and commit it. Then, on each machine:
+
+**Plugins installed for the project,** as setup installs them:
+
+${steps('project')}
+
+**Plugins installed for the user:**
+
+${steps('user')}
+
+Then run \`/core:setup\`, which plans what the release changes. \`claude plugin marketplace update\` does not load the new release.
+`
 }
 
 /** Whether version [a] is newer than [b], each three numbers. */
@@ -64,8 +91,9 @@ export function bump(version, repo = REPO) {
 if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
   const [what, repo = REPO] = process.argv.slice(2)
   try {
-    if (!what) throw new Error('usage: release.mjs <version> | --verify [repo]')
+    if (!what) throw new Error('usage: release.mjs <version> | --verify | --notes [repo]')
     if (what === '--verify') process.stdout.write(`${releaseVersion(repo)}\n`)
+    else if (what === '--notes') process.stdout.write(upgradeNotes(releaseVersion(repo)))
     else {
       bump(what, repo)
       process.stdout.write(`Every manifest is on ${what}. Open a pull request; once it merges and passes CI, the release job tags v${what}.\n`)
