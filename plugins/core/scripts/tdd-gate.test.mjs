@@ -1,6 +1,6 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { mkdirSync, symlinkSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, readFileSync, symlinkSync, writeFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { spawnSync } from 'node:child_process'
@@ -37,8 +37,8 @@ process.stdout.write(JSON.stringify({ hookSpecificOutput: { hookEventName: 'PreT
   return `node ${script}`
 }
 
-/** Runs the hook on a Write of [file] in [project], with [probity] as the command that runs Probity. */
-function runHook(project, file, probity = fakeProbity()) {
+/** Runs the hook on a Write of [file] in [project], with [probity] as the command that runs Probity and [env] added to its environment. */
+function runHook(project, file, probity = fakeProbity(), env = {}) {
   const result = spawnSync('node', [HOOK], {
     input: JSON.stringify({
       hook_event_name: 'PreToolUse',
@@ -46,7 +46,7 @@ function runHook(project, file, probity = fakeProbity()) {
       tool_input: { file_path: join(project, file), content: 'class Invoice' },
       transcript_path: join(project, 'session.jsonl'),
     }),
-    env: { ...process.env, CLAUDE_PROJECT_DIR: project, SKRYMER_AI_PROBITY: probity },
+    env: { ...process.env, CLAUDE_PROJECT_DIR: project, SKRYMER_AI_PROBITY: probity, ...env },
     encoding: 'utf8',
   })
   return { status: result.status, stdout: result.stdout }
@@ -322,4 +322,89 @@ test('a Probity block answer gets the /core:report line, and a Probity that cann
   // Then the block names /core:report, and the machine's own failure doesn't
   assert.match(blocked.reason, /^no failing test\n\nIf this refusal from core's tdd-gate is wrong, the user can run \/core:report/)
   assert.doesNotMatch(missing.permissionDecisionReason, /core:report/)
+})
+
+/**
+ * A stand-in for Probity that writes what it was handed to a file, then runs [then]: the hook input, and of
+ * the transcript it names, the lines and who may read it. Returns the command, and how to read that file.
+ */
+function recordingProbity(then = '') {
+  const dir = tempDir('tdd-gate-probity-')
+  const [script, seen] = [join(dir, 'probity.mjs'), join(dir, 'seen.json')]
+  writeFileSync(
+    script,
+    `import { existsSync, readFileSync, statSync, writeFileSync } from 'node:fs'
+import { dirname } from 'node:path'
+const input = JSON.parse(readFileSync(0, 'utf8'))
+const path = input.transcript_path
+const there = path && existsSync(path) && statSync(path).isFile()
+writeFileSync(${JSON.stringify(seen)}, JSON.stringify({ input, lines: there ? readFileSync(path, 'utf8').split('\\n').filter(Boolean) : null, mode: there ? statSync(dirname(path)).mode & 0o777 : null }))
+${then}`
+  )
+  return { command: `node ${script}`, seen: () => JSON.parse(readFileSync(seen, 'utf8')) }
+}
+
+/** The records Claude Code writes for a test run that failed, with the one that repeats its call. */
+const RUN = { type: 'tool_use', id: 'toolu_1', name: 'Bash', input: { command: './gradlew test' } }
+const PROMPT = JSON.stringify({ type: 'user', message: { role: 'user', content: 'Add the total' } })
+const CALL = JSON.stringify({ type: 'assistant', uuid: 'a1', message: { role: 'assistant', content: [RUN] } })
+const RESULT = JSON.stringify({ type: 'user', message: { role: 'user', content: [{ type: 'tool_result', tool_use_id: 'toolu_1', content: 'expected 3 but was 0' }] } })
+const REPEAT = JSON.stringify({ type: 'api-request-blob', hash: 'h1', message: { role: 'assistant', content: [RUN] } })
+
+test('Probity reads a transcript with each tool call once, though the session repeats them in records of another type', () => {
+  // Given a session whose failing test run is repeated after its result, with a line cut short at its end
+  const project = acmeProject()
+  const session = [PROMPT, JSON.stringify({ type: 'mode', mode: 'default' }), CALL, RESULT, REPEAT, '{"type":"assistant","mess'].join('\n')
+  writeFileSync(join(project, 'session.jsonl'), session)
+  const probity = recordingProbity()
+
+  // When a gated file is written
+  runHook(project, 'acme-api/src/main/kotlin/Invoice.kt', probity.command)
+
+  // Then Probity reads the prompt, the call and its result as they were, and nothing else
+  const { lines, input } = probity.seen()
+  assert.deepEqual(lines, [PROMPT, CALL, RESULT])
+  // And the rest of its input, and the session's own transcript, are as they were
+  assert.deepEqual({ ...input, transcript_path: null }, { hook_event_name: 'PreToolUse', tool_name: 'Write', tool_input: { file_path: join(project, 'acme-api/src/main/kotlin/Invoice.kt'), content: 'class Invoice' }, transcript_path: null })
+  assert.equal(readFileSync(join(project, 'session.jsonl'), 'utf8'), session)
+})
+
+for (const [answer, then] of [
+  ['allows the write', ''],
+  ['refuses it', "process.stdout.write(JSON.stringify({ decision: 'block', reason: 'no failing test' }))"],
+  ['crashes', 'process.exit(3)'],
+  ['is killed', "process.kill(process.pid, 'SIGKILL')"],
+]) {
+  test(`the copy of the transcript is the user's alone, and is gone once Probity ${answer}`, () => {
+    // Given a session and a Probity that ends that way
+    const project = acmeProject()
+    writeFileSync(join(project, 'session.jsonl'), `${CALL}\n`)
+    const probity = recordingProbity(then)
+
+    // When a gated file is written
+    runHook(project, 'acme-api/src/main/kotlin/Invoice.kt', probity.command)
+
+    // Then only the user could read the copy, and nothing is left of it
+    const { input, mode } = probity.seen()
+    assert.notEqual(input.transcript_path, join(project, 'session.jsonl'))
+    assert.equal(mode, 0o700)
+    assert.equal(existsSync(dirname(input.transcript_path)), false)
+  })
+}
+
+test('Probity gets the input as it came when its transcript cannot be read or copied', () => {
+  // Given a session with no transcript yet, one that is a folder, and one there is no temp folder to copy to
+  const [none, folder, noTemp] = [acmeProject(), acmeProject(), acmeProject()]
+  mkdirSync(join(folder, 'session.jsonl'))
+  writeFileSync(join(noTemp, 'session.jsonl'), `${CALL}\n`)
+
+  // When a gated file is written in each
+  const paths = [[none], [folder], [noTemp, { TMPDIR: join(noTemp, 'no-such-folder') }]].map(([project, env]) => {
+    const probity = recordingProbity()
+    runHook(project, 'acme-api/src/main/kotlin/Invoice.kt', probity.command, env)
+    return probity.seen().input.transcript_path
+  })
+
+  // Then each is judged on the path the session gave
+  assert.deepEqual(paths, [none, folder, noTemp].map((project) => join(project, 'session.jsonl')))
 })
