@@ -120,10 +120,14 @@ For a change the plan sized as small, run only what
      same commit and edits nothing either, so launch it in the same message. Each brief names the
      commits since the first round, and its judge may read everything. What the round finds is fixed
      red-first, justified or decided and logged, and
-     isn't judged again except by the resolutions pass: `brief.mjs` refuses a third round. The adversary
+     isn't judged again except by the resolutions pass and the closing code review: `brief.mjs` refuses a third round. The adversary
      isn't re-run. A decision that settles how a criterion is met goes into the issue as
      [../feature-sign-off/references/decisions.md](../feature-sign-off/references/decisions.md) says.
      Where neither the first round nor mutation changed anything, a tests-only commit included, no second is needed.
+   - **The closing code review, once.** When a source file changed since the code reviewer's second round, no code
+     reviewer has read it. Commit, check, and render `brief.mjs code-reviewer --label 3`, which holds what changed
+     since. The next resolutions brief is refused until then. Row what it finds and settle it as any late
+     finding. What changes after it is only named, in the report and the PR.
    - **A file is at its limit once the check passed on four changes of it since the first brief.** From then on, leave what is
      found and would change that file to a follow-up issue, filed and logged as
      [../feature-sign-off/references/decisions.md](../feature-sign-off/references/decisions.md) says, unless an ordinary

@@ -240,7 +240,7 @@ flowchart TD
   fixes --> rewalk["walk again what a fix reaches<br/>core:verdict-auditor judges the rest"]
   rewalk --> resolutions["resolutions pass<br/>core:resolutions"]:::fixed
   resolutions -- "a row rejected" --> fixes
-  resolutions -- "round two, on the fixes;<br/>there is no third" --> judging
+  resolutions -- "round two, on the fixes; then only<br/>one closing code review of later ones" --> judging
   resolutions --> push["check again, commit, push"]
   push --> conformance["conformance check<br/>transcript.mjs conform"]:::fixed
   conformance -- "once per skrymer-ai release, or asked for" --> auditors["conformance auditor, then retro<br/>core:conformance-auditor, core:retro-miner"]

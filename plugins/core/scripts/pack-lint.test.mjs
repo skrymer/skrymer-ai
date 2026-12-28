@@ -1413,6 +1413,32 @@ test('a ruling on a published decision names it, and its entry holds the user’
   assert.match(unknown[0], /^- CR-1: rules on D-9, which \S+12\.md doesn't hold\. /)
 })
 
+test('the final lint names each source file changed since the last code review, and says when there is none', () => {
+  // Given a clean pack on a branch whose code was reviewed, with a decision left out of the way
+  const dir = gitProject({ 'src/cart.ts': 'export const total = 0\n' })
+  git(dir, 'switch', '-qc', '12-cart')
+  run([['code-reviewer', 'reviewer.jsonl', '0']], [], dir)
+  writeFiles(dir, { 'src/cart.ts': 'export const total = 1\n' })
+  git(dir, 'add', '-A')
+  git(dir, 'commit', '-qm', 'Total 1')
+  const lint = (...args) => runScript(SCRIPT, dir, ['pack.md', ...args]).stdout
+
+  // When it is linted before a review, after one, and after a source file, a test and a doc changed
+  const before = lint('--final')
+  saveRound(dir, 'code-reviewer', 'code-reviewer', git(dir, 'rev-parse', 'HEAD'))
+  const read = lint('--final')
+  writeFiles(dir, { 'src/cart.ts': 'export const total = 2\n', 'src/cart.test.ts': 'x\n', 'NOTES.md': 'x\n' })
+  git(dir, 'add', '-A')
+  git(dir, 'commit', '-qm', 'Total 2')
+  const [close, open] = [lint('--final'), lint()]
+
+  // Then the last names the source file alone, and only at the close
+  assert.match(before, /clean\.\n$/)
+  assert.match(read, /clean\.\nchanged since the last code review, for the report and the PR to name: none\n$/)
+  assert.match(close, /clean\.\nchanged since the last code review, for the report and the PR to name: src\/cart\.ts\n$/)
+  assert.match(open, /clean\.\n$/)
+})
+
 test('the final lint holds each criterion a decision leaves unmet to the issue, and prints them for the PR', () => {
   // Given a branch of issue 12 with decisions that leave its one criterion unmet, or one it doesn't have
   const dir = gitProject({ 'src/cart.ts': 'export const total = 0\n' })

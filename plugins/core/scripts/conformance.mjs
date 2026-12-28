@@ -45,6 +45,7 @@ import { eventsFile, readEvents } from './events.mjs'
 import { openPullRequest } from './gh.mjs'
 import { gatedFor, offendingPaths } from './gated-write-guard.mjs'
 import { NOT_RESOLVED } from './pack-lint.mjs'
+import { changedSinceReview } from './unreviewed.mjs'
 import { bare, briefNames, briefOf, discover, firstTime, gitPath, HANDBACK, iso, signOffStart, toolResults, toolUses } from './transcript.mjs'
 
 const HERE = dirname(fileURLToPath(import.meta.url))
@@ -144,7 +145,7 @@ export async function conform(projectDir, issue, { pack, issueFile } = {}) {
 
   const order = orderAndPresence(ctx)
   const briefs = briefsAndTypes(ctx)
-  const artifacts = requiredArtifacts({ ...ctx, ran: order.ran })
+  const artifacts = await requiredArtifacts({ ...ctx, ran: order.ran })
   const edits = await skillsBeforeEdits(ctx)
   const deviations = [...order.deviations, ...briefs.deviations, ...artifacts.deviations, ...edits.deviations]
   return (
@@ -262,7 +263,7 @@ function briefsAndTypes({ projectDir, events, start, agents }) {
 }
 
 /** Rule 3: the ledger, the verify results, the pack and the retro's report exist and validate. */
-function requiredArtifacts({ projectDir, issue, common, events, gates, audit, ran, agents, pack, issueFile }) {
+async function requiredArtifacts({ projectDir, issue, common, events, gates, audit, ran, agents, pack, issueFile }) {
   const parts = ['the ledger']
   const deviations = []
   const verify = gitPath(projectDir, `skrymer-ai/verify/${issue}`)
@@ -306,6 +307,13 @@ function requiredArtifacts({ projectDir, issue, common, events, gates, audit, ra
     parts.push(pr === null ? `the criteria left unmet (${unmet.map(({ criterion }) => criterion).join(', ')}) not looked for in a PR, as the branch has no open one gh can read` : unnamed.length ? 'a PR that leaves out a criterion left unmet' : 'the PR, which names each criterion left unmet')
     for (const { criterion, id, leftTo } of unnamed) deviations.push({ rule: 'artifact', text: `the PR doesn't say that ${criterion} is left unmet`, evidence: [`${id}, left to ${leftTo}, in ${decisionsIn(common, issue)}`] })
   }
+  const { source: unread = [] } = (await sinceReview(projectDir)) ?? {}
+  if (unread.length) {
+    const pr = branch ? openPullRequest(projectDir, branch) : null
+    const unnamed = pr === null ? [] : unread.filter((file) => !pr.includes(file))
+    parts.push(pr === null ? `the source files changed since the last code review (${unread.join(', ')}) not looked for in a PR, as the branch has no open one gh can read` : unnamed.length ? 'a PR that leaves out a source file changed since the last code review' : 'the PR, which names each source file changed since the last code review')
+    for (const file of unnamed) deviations.push({ rule: 'artifact', text: `the PR doesn't say that ${file} changed after the last code review`, evidence: [`pack-lint.mjs --final lists it`] })
+  }
   const retros = agents.filter(({ type }) => core(type) === 'retro-miner')
   if (!retros.length) parts.push(audit ? 'the retro pending' : 'the retro not due')
   else {
@@ -314,6 +322,15 @@ function requiredArtifacts({ projectDir, issue, common, events, gates, audit, ra
     parts.push(silent.length ? 'the retro without its report' : "the retro's report")
   }
   return { line: `required artifacts: ${parts.join('; ')}\n`, deviations }
+}
+
+/** What the running sign-off changed since its last code review, or null where there was none or the branch can't be measured. */
+async function sinceReview(projectDir) {
+  try {
+    return await changedSinceReview(projectDir)
+  } catch {
+    return null
+  }
 }
 
 /** Rule 4: every Write and Edit of a gated file was judged by its gates, and no Bash command wrote one around them. */
