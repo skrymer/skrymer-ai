@@ -45,7 +45,7 @@ import { eventsFile, readEvents } from './events.mjs'
 import { openPullRequest } from './gh.mjs'
 import { gatedFor, offendingPaths } from './gated-write-guard.mjs'
 import { NOT_RESOLVED } from './pack-lint.mjs'
-import { changedSinceReview } from './unreviewed.mjs'
+import { unreviewed } from './unreviewed.mjs'
 import { bare, briefNames, briefOf, discover, firstTime, gitPath, HANDBACK, iso, signOffStart, toolResults, toolUses } from './transcript.mjs'
 
 const HERE = dirname(fileURLToPath(import.meta.url))
@@ -327,7 +327,7 @@ async function requiredArtifacts({ projectDir, issue, common, events, gates, aud
 /** What the running sign-off changed since its last code review, or null where there was none or the branch can't be measured. */
 async function sinceReview(projectDir) {
   try {
-    return await changedSinceReview(projectDir)
+    return await unreviewed(projectDir)
   } catch {
     return null
   }

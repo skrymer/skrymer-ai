@@ -101,7 +101,7 @@ import { openRejections, verdictsIn, withoutVerdict } from './resolutions-report
 import { CLASSES, STEPS } from './finding-classes.mjs'
 import { eventsFile, logEvent, readEvents } from './events.mjs'
 import { lastCheck, lastPlan, unauditedCarries } from './sign-off-state.mjs'
-import { changedSinceReview } from './unreviewed.mjs'
+import { unreviewed } from './unreviewed.mjs'
 import { issueAt } from './session-ledger.mjs'
 import { exploredCharters, staleKeys, walkedKeys } from './verify-result.mjs'
 import { agentsOwnIn, byIssue, criteriaIn, flat, forged, straight, trusted } from './issue-text.mjs'
@@ -315,7 +315,7 @@ async function main(args, projectDir) {
       logEvent('findings', { rows: rows.map(({ id, agent, resolution, class: kind, step }) => ({ id, agent, class: kind, step, outcome: outcomeOf(resolution), ...(subjects.has(id) && { subject: subjects.get(id) }) })) }, { by: 'pack-lint', cwd: projectDir })
     }
     process.stdout.write(`pack lint: ${count(rows.length, 'row')} from ${count(sources.length, 'source')}, clean.\n`)
-    const unread = values.final && base ? await changedSinceReview(projectDir) : null
+    const unread = values.final && base ? await unreviewed(projectDir) : null
     if (unread) process.stdout.write(`changed since the last code review, for the report and the PR to name: ${unread.source.join(', ') || 'none'}\n`)
     if (unmet.length) process.stdout.write(`left unmet, for the PR to say, each by its id:\n${unmet.map(({ criterion, id, leftTo }) => `- ${criterion}: ${asked.get(criterion)} (${id}, left to ${leftTo})`).join('\n')}\n`)
     return

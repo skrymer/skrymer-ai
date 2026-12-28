@@ -59,7 +59,7 @@ import { filesAtLimit } from './repeated-fixes.mjs'
 import { copyPack, copyReports } from './pack-copy.mjs'
 import { ledgerRowsOf, SUPERSEDED, tableUnder } from './pack-lint.mjs'
 import { lastCheck, launchesOf, roundsOf, runningPlan, saveRound, treeOf } from './sign-off-state.mjs'
-import { changedSinceReview, LOCKFILES } from './unreviewed.mjs'
+import { changedSince, LOCKFILES, unreviewed } from './unreviewed.mjs'
 
 const SCRIPT = fileURLToPath(import.meta.url)
 const PLUGIN_ROOT = join(dirname(SCRIPT), '..')
@@ -114,7 +114,7 @@ async function main(argv, projectDir) {
   const commit = branch.git('rev-parse', '--verify', `${values.commit ?? relaunched?.commit ?? 'HEAD'}^{commit}`)
   if (JUDGES.has(agent)) mustBuild(agent, projectDir, commit, values.base)
   if (agent === RESOLUTIONS) {
-    mustBeReviewed(await changedSinceReview(projectDir, branch, commit))
+    mustBeReviewed(await unreviewed(projectDir, branch, commit))
     const uncopied = copyPack(projectDir, { pack: given.pack, issue: values.issue })
     if (uncopied) process.stderr.write(`${uncopied}\n`)
     mustLint(projectDir, given.pack, values.issue)
@@ -215,7 +215,7 @@ function mustBuild(agent, projectDir, commit, base) {
 async function closingReview(projectDir, branch, commit, rounds, tree) {
   const at = rounds.findIndex((round) => round.tree === tree)
   if ((at < 0 ? rounds.length : at) !== ROUNDS_MAX) return null
-  const changed = await changedSinceReview(projectDir, branch, commit)
+  const changed = await changedSince(projectDir, branch, rounds[ROUNDS_MAX - 1].commit, commit)
   return changed.source.length ? changed : null
 }
 

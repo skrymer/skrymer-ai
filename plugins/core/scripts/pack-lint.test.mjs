@@ -1423,10 +1423,15 @@ test('the final lint names each source file changed since the last code review, 
   git(dir, 'commit', '-qm', 'Total 1')
   const lint = (...args) => runScript(SCRIPT, dir, ['pack.md', ...args]).stdout
 
-  // When it is linted before a review, after one, and after a source file, a test and a doc changed
+  // When it is linted before a review, on the commit each of two read, and after a source file, a test and a doc changed
   const before = lint('--final')
   saveRound(dir, 'code-reviewer', 'code-reviewer', git(dir, 'rev-parse', 'HEAD'))
   const read = lint('--final')
+  writeFiles(dir, { 'src/cart.ts': 'export const total = 3\n', 'src/tax.ts': 'export const tax = 1\n' })
+  git(dir, 'add', '-A')
+  git(dir, 'commit', '-qm', 'Total 3')
+  saveRound(dir, 'code-reviewer', 'code-reviewer-2', git(dir, 'rev-parse', 'HEAD'))
+  const again = lint('--final')
   writeFiles(dir, { 'src/cart.ts': 'export const total = 2\n', 'src/cart.test.ts': 'x\n', 'NOTES.md': 'x\n' })
   git(dir, 'add', '-A')
   git(dir, 'commit', '-qm', 'Total 2')
@@ -1434,7 +1439,7 @@ test('the final lint names each source file changed since the last code review, 
 
   // Then the last names the source file alone, and only at the close
   assert.match(before, /clean\.\n$/)
-  assert.match(read, /clean\.\nchanged since the last code review, for the report and the PR to name: none\n$/)
+  for (const out of [read, again]) assert.match(out, /clean\.\nchanged since the last code review, for the report and the PR to name: none\n$/)
   assert.match(close, /clean\.\nchanged since the last code review, for the report and the PR to name: src\/cart\.ts\n$/)
   assert.match(open, /clean\.\n$/)
 })

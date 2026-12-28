@@ -700,16 +700,17 @@ test('the resolutions brief waits for the closing code review, once, and only af
   const [never, once, twice] = [pack(project()), pack(project()), pack(reviewedTwice())]
   judge(once, 'code-reviewer')
 
-  // When the pass is briefed beside the second review, after a change, and after the closing review and one more change
+  // When the pass is briefed beside the second review, after a change, on the commit the closing review read, and after one more change
   const beside = resolutions(twice)
   for (const dir of [never, once, twice]) change(dir, 3)
   const [unreviewed, one, due] = [never, once, twice].map(resolutions)
   judge(twice, 'code-reviewer', '--label', '3')
+  const closed = resolutions(twice)
   change(twice, 4)
   const later = resolutions(twice)
 
   // Then only the one with a closing review due is refused, and it says what to run
-  for (const { status, out } of [beside, unreviewed, one, later]) assert.equal(status, 0, out)
+  for (const { status, out } of [beside, unreviewed, one, closed, later]) assert.equal(status, 0, out)
   assert.equal(due.status, 1)
   assert.match(due.out, /STOP: the code reviewer's two rounds are over, and no code reviewer has read web\/app\/cart\.ts since [0-9a-f]{7}\. Render its closing review with brief\.mjs code-reviewer --label 3/)
 })
