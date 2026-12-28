@@ -1,0 +1,9 @@
+---
+tags: [behaviour, grill-me]
+runs: 5
+max_turns: 15
+timeout_seconds: 600
+allowed_tools: [Read, Glob, Grep, Skill]
+---
+
+/core:grill-me Grill me on .scratch/checkout/issues/05-keep-the-delivery-address.md. We've settled the screen, the wording, and that only the last address is kept. What's left is how the account stores it. Ask me your next question.
