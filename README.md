@@ -57,7 +57,17 @@ For a React SPA, the steps it takes, to do them by hand: setup wires up the tool
 
 skrymer-ai ships in tagged releases, `v<version>`, with every plugin at that version. Setup writes the marketplace into the project's `.claude/settings.json` pinned to the release its core came from (`"ref": "v0.1.0"`), so the project stays on what was released, not on whatever `main` holds when Claude Code next refreshes, and every clone that installs from the settings runs the same plugin code. `--check` reports settings pinned to an older release as drift. A project already on a newer release keeps its pin, so a clone whose cached core is older never moves it back, and the source's keys may be in any order ([ADR 0022](docs/adr/0022-projects-pin-the-release-they-were-set-up-with.md)).
 
-To move a project to a newer release, set that tag as the `ref` in `.claude/settings.json` and commit it. Claude Code re-fetches a declared marketplace whose source changed ([plugin loading](https://code.claude.com/docs/en/plugins/loading#plugins-and-marketplaces-that-arent-on-disk-at-session-start)), and the plugins update since their version differs (`claude plugin update core@skrymer-ai` does it at once). Then run `/core:setup`, which plans what the new release changes; a re-run after it plans nothing.
+To move a project to a newer release, set that tag as the `ref` in `.claude/settings.json` and commit it. Claude Code re-fetches a declared marketplace whose source changed ([plugin loading](https://code.claude.com/docs/en/plugins/loading#plugins-and-marketplaces-that-arent-on-disk-at-session-start)), but on Claude Code 2.1.355 neither a new `claude -p` session nor `claude plugin marketplace update` moved it. Each machine takes these steps, and the session's check below prints them with the plugins and scopes it found:
+
+- **Installed for the project,** as setup and the wizard install them:
+  1. `claude plugin marketplace add skrymer/skrymer-ai#<tag> --scope project`
+  2. `claude plugin update <plugin>@skrymer-ai --scope project`, once for each skrymer-ai plugin the settings enable: updating one leaves those it depends on where they are.
+  3. Restart Claude Code.
+- **Installed for the user:** first set the `ref` of `extraKnownMarketplaces.skrymer-ai` in `~/.claude/settings.json` to the tag, since the first command refuses a source that differs from it. Then take the same steps with `--scope user`. A plugin installed at both scopes is updated at each.
+
+Don't use `claude plugin marketplace remove` for this: it uninstalls the plugins and, run in the project, takes the pin out of its settings.
+
+Then run `/core:setup`, which plans what the new release changes; a re-run after it plans nothing.
 
 The starter files the wizard wrote (template tests, specs, fixtures) are the project's, so setup never writes them. For a project the wizard made, setup instead names each starter file the new release changed, added or dropped since the release `.claude/skrymer-ai.answers.json` records, with the starter diff and whether the project has changed the file since. It plans the wizard's steps for the recorded answers at both releases, the older one cloned once from the marketplace's repository into the git dir. Applying moves the answers to the new release, as copier's update moves its `_commit`, so the next run names only a later release's changes; setting `release` back shows them again. A project the wizard made before it recorded the release is compared with the release its first commit pinned ([ADR 0047](docs/adr/0047-setup-names-the-starter-files-a-release-changed-from-the-wizards-plan-at-both-releases.md)).
 
@@ -97,7 +107,7 @@ Also at session start, `core` warns once, to the user and to Claude, when the ma
 - the enabled packs' language servers, and whether their plugins are enabled. An optional plugin you turned off, such as Spring Tools, stays off without a warning;
 - mise, where the project has a mise config;
 - the commands the packs' readiness checks name;
-- whether the loaded `core` is the release the project pins. The check fails when `core` loads from outside Claude Code's plugin cache, as a marketplace added from a local checkout makes it, or when `core`'s version isn't the pinned tag.
+- whether the machine loads the release the project pins. The check fails when `core` loads from outside Claude Code's plugin cache, as a marketplace added from a local checkout makes it, or when any enabled skrymer-ai plugin isn't at the pinned tag. It prints the commands that load the pin, for the scope each plugin is installed at.
 
 The check never blocks, never installs anything, and fails open. Each command found is cached for a day per machine and PATH, in the plugin's data dir. A missing command is looked up again at every session, so installing it clears the warning at once. `node plugins/core/scripts/preflight.mjs` prints the same check by hand.
 

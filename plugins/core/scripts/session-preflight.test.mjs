@@ -44,6 +44,24 @@ function runHook({ project, configDir, data }, path, { input = JSON.stringify({ 
   return { status: result.status, stdout: result.stdout, stderr: result.stderr, ms: Date.now() - started }
 }
 
+/** A PATH holding kotlin-lsp and a `claude` whose plugin list is [plugins], each `[name, version, scope, enabled]` of the skrymer-ai marketplace unless its name says another; none when [plugins] is null. */
+function machineWith(plugins) {
+  const path = pathWith(['kotlin-lsp'], { isolated: true })
+  if (!plugins) return path
+  const list = plugins.map(([name, version, scope = 'project', enabled = true]) => ({ id: name.includes('@') ? name : `${name}@skrymer-ai`, version, scope, enabled }))
+  writeFileSync(join(path, 'claude'), `#!/bin/sh\n[ "$*" = "plugin list --json" ] || exit 1\necho '${JSON.stringify(list)}'\n`, { mode: 0o755 })
+  return path
+}
+
+/** Core at [version] in [box]'s plugin cache, as the env names it for the hook. */
+function coreInCache(box, version = VERSION) {
+  const cached = join(box.configDir, 'plugins', 'cache', 'skrymer-ai', 'core', version)
+  writeFiles(cached, { '.claude-plugin/plugin.json': JSON.stringify({ name: 'core', version }) })
+  return { CLAUDE_PLUGIN_ROOT: cached }
+}
+
+const HEAD = "skrymer-ai: this machine isn't ready for the workflow, so a gate or plugin will fail later:\n- "
+
 /** The one warning the hook printed, or null when it printed none. */
 const warningOf = (stdout) => (stdout ? JSON.parse(stdout).systemMessage : null)
 
@@ -110,34 +128,116 @@ test('a plugin the local settings turn off counts as off, though the project ena
   assert.match(warningOf(stdout), /kotlin-lsp@claude-plugins-official isn't enabled/)
 })
 
-test('a core loaded from outside the plugin cache, under a project pin, is named with the loaded source and the pin', () => {
-  // Given a project pinned to this release, while core loads from this checkout, outside the cache
+test('a core loaded from outside the plugin cache, under a project pin, is named with the pin and the steps that load it, none of which removes the marketplace', () => {
+  // Given a project pinned to this release, while core loads from this checkout, which the user's own marketplace entry names
   const box = fixture({ ref: `v${VERSION}` })
+  writeFiles(box.configDir, { 'settings.json': JSON.stringify({ extraKnownMarketplaces: { 'skrymer-ai': { source: { source: 'directory', path: PLUGIN_ROOT } } } }) })
 
   // When the session starts
-  const { stdout } = runHook(box, pathWith(['kotlin-lsp'], { isolated: true }))
+  const { stdout } = runHook(box, machineWith([['core', VERSION]]))
 
-  // Then the warning names where core loads from, the pin, and how to let the pin load
+  // Then the warning names where core loads from, the pin, and how to let the pin load, and warns off the removal
   assert.equal(
     warningOf(stdout),
-    `skrymer-ai: this machine isn't ready for the workflow, so a gate or plugin will fail later:\n- core ${VERSION} loads from ${PLUGIN_ROOT}, outside Claude Code's plugin cache (${join(box.configDir, 'plugins', 'cache')}), so the project's pin, skrymer-ai v${VERSION} in .claude/settings.json, is shadowed, most likely by a skrymer-ai marketplace added from a local directory: remove it (claude plugin marketplace remove skrymer-ai) and restart, so the pinned release installs.`
+    `${HEAD}core ${VERSION} loads from ${PLUGIN_ROOT}, outside Claude Code's plugin cache (${join(box.configDir, 'plugins', 'cache')}), so the project's pin, skrymer-ai v${VERSION} in .claude/settings.json, is shadowed, most likely by a skrymer-ai marketplace added from a local directory. Removing that marketplace would uninstall its plugins and, run in this project, take the pin out of its settings. Instead:
+  1. In ${join(box.configDir, 'settings.json')}, set the source of extraKnownMarketplaces.skrymer-ai to {"source":"github","repo":"skrymer/skrymer-ai","ref":"v${VERSION}"}
+  2. claude plugin marketplace add skrymer/skrymer-ai#v${VERSION} --scope user
+  3. claude plugin update core@skrymer-ai --scope project
+  4. Restart Claude Code`
   )
 })
 
-test('a cached core at another version than the pin is named with the update', () => {
-  // Given a project pinned to an older release, and core loading from inside the plugin cache
-  const box = fixture({ ref: 'v0.0.1' })
-  const cached = join(box.configDir, 'plugins', 'cache', 'skrymer-ai', 'core', VERSION)
-  writeFiles(cached, { '.claude-plugin/plugin.json': JSON.stringify({ name: 'core', version: VERSION }) })
+test('plugins behind the pin are named with the commands that load it, one for each, and no other plugin', () => {
+  // Given a project pinned to a newer release than the plugins installed for it, one plugin turned off, and one of another marketplace
+  const box = fixture({ ref: 'v99.0.0' })
 
   // When the session starts with core loaded from the cache
-  const { stdout } = runHook(box, pathWith(['kotlin-lsp'], { isolated: true }), { env: { CLAUDE_PLUGIN_ROOT: cached } })
+  const { stdout } = runHook(box, machineWith([['core', VERSION], ['react', VERSION], ['web-e2e', VERSION], ['desktop', VERSION, 'project', false], ['spring-tools@spring-tools-marketplace', '1.0.0']]), { env: coreInCache(box) })
 
-  // Then the warning names the loaded version and source, and the pin
+  // Then the warning gives the marketplace at the pin and an update of the three alone
   assert.equal(
     warningOf(stdout),
-    `skrymer-ai: this machine isn't ready for the workflow, so a gate or plugin will fail later:\n- core ${VERSION} loads from ${cached}, but the project pins skrymer-ai v0.0.1 in .claude/settings.json: run claude plugin marketplace update skrymer-ai and restart, so the pinned release loads.`
+    `${HEAD}core ${VERSION}, react ${VERSION}, and web-e2e ${VERSION} are installed, but the project pins skrymer-ai v99.0.0 in .claude/settings.json. To load it:
+  1. claude plugin marketplace add skrymer/skrymer-ai#v99.0.0 --scope project
+  2. claude plugin update core@skrymer-ai --scope project
+  3. claude plugin update react@skrymer-ai --scope project
+  4. claude plugin update web-e2e@skrymer-ai --scope project
+  5. Restart Claude Code`
   )
+})
+
+test('with core at the pin, a plugin behind it is still named, and one at the pin isn’t', () => {
+  // Given a project pinned to this release, with core at it and react behind
+  const box = fixture({ ref: `v${VERSION}` })
+
+  // When the session starts, and when react is there too
+  const [behind, there] = ['0.0.1', VERSION].map((react) => runHook(box, machineWith([['core', VERSION], ['react', react]]), { env: coreInCache(box) }).stdout)
+
+  // Then react alone is named, with its command, and nothing once it is at the pin
+  assert.match(warningOf(behind), /- react 0\.0\.1 is installed, but the project pins .*\n {2}1\. claude plugin marketplace add .*\n {2}2\. claude plugin update react@skrymer-ai --scope project\n {2}3\. Restart Claude Code$/)
+  assert.equal(there, '')
+})
+
+test('a marketplace the user’s settings declare is moved there, and each plugin at the scope it is installed at', () => {
+  // Given the marketplace and core at user scope, and core at project scope too
+  const box = fixture({ ref: 'v99.0.0' })
+  writeFiles(box.configDir, { 'settings.json': JSON.stringify({ extraKnownMarketplaces: { 'skrymer-ai': { source: { source: 'github', repo: 'skrymer/skrymer-ai', ref: `v${VERSION}` } } } }) })
+
+  // When the session starts
+  const { stdout } = runHook(box, machineWith([['core', VERSION, 'user'], ['core', VERSION, 'project']]), { env: coreInCache(box) })
+
+  // Then the user's entry comes first, which the add refuses to differ from, and core is updated at both scopes
+  assert.ok(
+    warningOf(stdout).endsWith(`To load it:
+  1. In ${join(box.configDir, 'settings.json')}, set the source of extraKnownMarketplaces.skrymer-ai to {"source":"github","repo":"skrymer/skrymer-ai","ref":"v99.0.0"}
+  2. claude plugin marketplace add skrymer/skrymer-ai#v99.0.0 --scope user
+  3. claude plugin update core@skrymer-ai --scope user
+  4. claude plugin update core@skrymer-ai --scope project
+  5. Restart Claude Code`),
+    warningOf(stdout)
+  )
+})
+
+test('plugins updated since this core was loaded need the restart alone', () => {
+  // Given a project pinned to a release that is installed, while the session still loads this core
+  const box = fixture({ ref: 'v99.0.0' })
+
+  // When the session starts
+  const { stdout } = runHook(box, machineWith([['core', '99.0.0']]), { env: coreInCache(box) })
+
+  // Then the warning asks for the restart and no command
+  assert.match(warningOf(stdout), /- core \S+ is loaded, but the project pins skrymer-ai v99\.0\.0 in \.claude\/settings\.json, and it is installed: restart Claude Code\.$/)
+})
+
+test('where the scope can’t be told, both ways are given, each with its scope named', () => {
+  // Given a project behind its pin, on a machine whose plugin list can't be read, and on one whose user settings can't
+  const ref = 'v99.0.0'
+  const settings = { enabledPlugins: { 'kotlin-lsp@claude-plugins-official': true, 'spring-tools@spring-tools-marketplace': true, 'core@skrymer-ai': true, 'react@skrymer-ai': false } }
+  const [unlisted, unreadable] = [fixture({ ref, settings }), fixture({ ref })]
+  writeFiles(unreadable.configDir, { 'settings.json': '{ not json' })
+
+  // When a session starts on each
+  const noList = warningOf(runHook(unlisted, machineWith(null), { env: coreInCache(unlisted) }).stdout)
+  const noSettings = warningOf(runHook(unreadable, machineWith([['core', VERSION]]), { env: coreInCache(unreadable) }).stdout)
+
+  // Then each gives the project's way and the user's, and the second names the file it couldn't read
+  for (const warning of [noList, noSettings]) {
+    assert.match(warning, /\n {2}Installed for this project:\n {2}1\. claude plugin marketplace add skrymer\/skrymer-ai#v99\.0\.0 --scope project\n {2}2\. claude plugin update core@skrymer-ai --scope project\n {2}3\. Restart Claude Code\n {2}Installed for the user:\n {2}1\. In .*settings\.json, set the source .*\n {2}2\. claude plugin marketplace add skrymer\/skrymer-ai#v99\.0\.0 --scope user\n {2}3\. claude plugin update core@skrymer-ai --scope user\n {2}4\. Restart Claude Code$/)
+    assert.doesNotMatch(warning, /react@/)
+  }
+  assert.ok(noSettings.includes(`${join(unreadable.configDir, 'settings.json')} can't be read as JSON`), noSettings)
+})
+
+test('project settings that aren’t JSON are named, since they hold the pin', () => {
+  // Given a project whose settings hold a stray comma
+  const box = fixture()
+  writeFiles(box.project, { '.claude/settings.json': '{ "enabledPlugins": {}, }' })
+
+  // When the session starts
+  const { stdout } = runHook(box, machineWith([]))
+
+  // Then the file is named
+  assert.match(warningOf(stdout), /- \.claude\/settings\.json can't be read as JSON, so the release it pins isn't known: fix it and restart Claude Code\./)
 })
 
 test('a config dir reached through a symlink still holds the cache core loads from', () => {

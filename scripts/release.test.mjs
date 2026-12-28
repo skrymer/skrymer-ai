@@ -93,3 +93,21 @@ test('the script bumps from the command line and prints the version it verifies'
   assert.equal(bumped.status, 0, bumped.stderr)
   assert.equal(verified.stdout, '0.1.1\n')
 })
+
+test('the notes give the steps that load the release at each scope, and CI puts them in the release', () => {
+  // Given a repo on 0.1.0, and this repo's release job and README
+  const dir = fixture({ core: '0.1.0' })
+  const [ci, readme] = ['.github/workflows/ci.yml', 'README.md'].map((file) => readFileSync(join(dirname(RELEASE), '..', file), 'utf8'))
+
+  // When the notes are printed
+  const { stdout, status } = spawnSync('node', [RELEASE, '--notes', dir], { encoding: 'utf8' })
+
+  // Then they name the tag in both ways' commands, the job passes them to the release, and the README gives the same commands
+  assert.equal(status, 0)
+  for (const scope of ['project', 'user']) {
+    assert.ok(stdout.includes(`\`claude plugin marketplace add skrymer/skrymer-ai#v0.1.0 --scope ${scope}\``), stdout)
+    assert.ok(stdout.includes(`\`claude plugin update <plugin>@skrymer-ai --scope ${scope}\`, once for each`), stdout)
+  }
+  assert.match(ci, /notes="\$\(node scripts\/release\.mjs --notes\)"[\s\S]*gh release create [^\n]*--notes "\$notes" --generate-notes/)
+  for (const command of ['claude plugin marketplace add skrymer/skrymer-ai#<tag> --scope project', 'claude plugin update <plugin>@skrymer-ai --scope project']) assert.ok(readme.includes(`\`${command}\``), command)
+})
