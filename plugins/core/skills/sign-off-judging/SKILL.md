@@ -60,6 +60,8 @@ For a change the plan sized as small, run only what
    transcript, a fork, an agent not launched as its core definition, one that never handed back, and a
    brief that differs from the one rendered for it, showing the diff. Render a rejected agent again
    **under the label it had** and launch it as its definition: it gets the same commit, and that is no new round.
+   An agent a judge spawned inside its own run is no source: it gets no row, check or report of its own, since what it
+   found is in that judge's hand-back.
 
    **Edit nothing until every judge has returned, the walk is recorded and the tester is done**, so
    all of them judged one commit and every finding is in before the first fix. Then write every
@@ -150,7 +152,8 @@ For a change the plan sized as small, run only what
    local issue file, or `gh issue view <n>; gh issue view <n> --comments` saved to the scratchpad, the file every brief's `--issue` took). It checks the
    pack's bookkeeping and that each cell's evidence exists and proves what the cell says, and
    names each problem with what to do. Fix the pack, never the evidence, and lint it again.
-   Then check the transcript of every agent not checked yet, as in gate 2.
+   Then check every judge the pack lists at once, `node <scripts>/transcript.mjs check --pack <pack>`, and act on each it
+   rejects as in gate 2.
    Then save each agent's report (`node <scripts>/transcript.mjs <transcript> > <scratch>/report-<agent>[-<label>].txt`)
    and spawn the **resolutions** agent (`core:resolutions`) with the pack, the commit as it
    ships, every report, and the saved output of every run the pack cites. Its brief renders only

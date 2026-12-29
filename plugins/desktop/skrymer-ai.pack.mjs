@@ -792,6 +792,7 @@ export default {
   // The walk-through drives the Electron app itself, built from source with the shell spawning its
   // backend, its main window sized to each target; it supersedes a web-e2e walk of the SPA in a browser,
   // which never sees the preload, app:// or the shell (skrymer-ai ADR 0041). The SPA is the one beside the shell.
+  userFacing: true,
   verify: { targets: { window: [1280, 800] }, supersedes: [{ pack: 'web-e2e', root: '../frontend' }] },
   // What the walk-through needs before the sign-off spends anything (skrymer-ai ADR 0042): on Linux with
   // no display, xvfb-run to give the app one, as scripts/verify-app.mjs runs it; and a launch contract

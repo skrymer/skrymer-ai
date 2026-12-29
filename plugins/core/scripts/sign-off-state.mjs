@@ -179,10 +179,10 @@ export const lastCheck = (projectDir) => load(projectDir, CHECK)
  * commit of it, and the files under a stack's root that git doesn't track, which the check reads
  * and a commit without them wouldn't hold. Untracked files elsewhere, such as a report nobody
  * commits, build nothing, so one hash leaves them out; the other is for a check run before they
- * are committed.
+ * are committed. A path [aside] matches is left out too.
  */
-export function codeNow(projectDir, roots) {
-  const { top, offset, isDoc } = placeOf(projectDir, roots)
+export function codeNow(projectDir, roots, aside) {
+  const { top, offset, isDoc } = placeOf(projectDir, roots, aside)
   const files = blobsOf(top, 'HEAD', isDoc)
   const paths = (...args) => git(top, ...args).split('\0').filter((path) => path && !isDoc(path))
   update(top, files, paths('diff', '--name-only', '--no-renames', '--no-ext-diff', '-z', 'HEAD'))
@@ -194,21 +194,21 @@ export function codeNow(projectDir, roots) {
   return { trees: [...new Set([tree, hashOf(files)])], untracked: built }
 }
 
-/** The code [commit] holds, for the project whose stacks sit in [roots], as one hash. */
-export function treeOf(projectDir, commit, roots) {
-  const { top, isDoc } = placeOf(projectDir, roots)
+/** The code [commit] holds, for the project whose stacks sit in [roots], as one hash, less each path [aside] matches. */
+export function treeOf(projectDir, commit, roots, aside) {
+  const { top, isDoc } = placeOf(projectDir, roots, aside)
   return hashOf(blobsOf(top, commit, isDoc))
 }
 
 const under = (path, dir) => !dir || path.startsWith(`${dir}/`)
 
-/** The repo's `top`, the project's `offset` from it, and `isDoc`, whether a path from the top is a doc no stack in [roots] could build from. */
-function placeOf(projectDir, roots) {
+/** The repo's `top`, the project's `offset` from it, and `isDoc`, whether a path from the top is a doc no stack in [roots] could build from, or one [aside] matches. */
+function placeOf(projectDir, roots, aside) {
   const top = git(projectDir, 'rev-parse', '--show-toplevel').trim()
   const offset = git(projectDir, 'rev-parse', '--show-prefix').trim().replace(/\/$/, '')
   const isDoc = (path) => {
     const own = offset && under(path, offset) ? path.slice(offset.length + 1) : path
-    return PROJECT_DOC.test(own) && !roots.some((root) => root && under(own, root))
+    return Boolean(aside?.test(own)) || (PROJECT_DOC.test(own) && !roots.some((root) => root && under(own, root)))
   }
   return { top, offset, isDoc }
 }

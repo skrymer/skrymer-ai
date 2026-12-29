@@ -78,6 +78,7 @@ export default {
   ],
   lsp: [{ plugin: 'typescript-lsp@claude-plugins-official', command: 'typescript-language-server', install: 'npm install -g typescript-language-server typescript' }],
   versions: { msw: '^3', '@msw/playwright': '^0.7', '@playwright/test': '^1' },
+  userFacing: true,
   verify: { targets: { desktop: [1440, 900], phone: [390, 844] } },
   // What the walk-through needs before the sign-off spends anything (skrymer-ai ADR 0042): the Chromium
   // build Playwright bundles, which verify pins playwright-cli to, at the revision the pinned cli installs.

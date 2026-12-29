@@ -9,6 +9,7 @@ import { tempDir } from './temp-dir.mjs'
 import { GATES } from './config.mjs'
 import { AGENT_STEP, RANK, SKILL_STEP } from './conformance.mjs'
 import { eventsFile, readEvents } from './events.mjs'
+import { BRANCH_RULE } from './session-ledger.mjs'
 import { savePlan, saveRound } from './sign-off-state.mjs'
 
 const HERE = dirname(fileURLToPath(import.meta.url))
@@ -119,7 +120,7 @@ function instance({ simplifyAt = '10:01:00', adversaryBrief, skipRow = false, ba
   const subagents = join(root, SESSION, 'subagents')
   mkdirSync(subagents, { recursive: true })
   const paths = {}
-  for (const { name, type, time, sent, handback, empty } of agents) {
+  for (const { name, type, time, sent, handback, empty, parent } of agents) {
     paths[name] = join(subagents, `agent-${name}.jsonl`)
     const line = (entry) => `${JSON.stringify({ isSidechain: true, agentId: name, gitBranch: BRANCH, timestamp: at(time), ...entry })}\n`
     writeFileSync(
@@ -128,7 +129,7 @@ function instance({ simplifyAt = '10:01:00', adversaryBrief, skipRow = false, ba
         line({ type: 'user', message: { role: 'user', content: sent } }) +
         (handback ? line({ type: 'assistant', message: { id: `msg_${name}`, role: 'assistant', content: [{ type: 'tool_use', id: `h-${name}`, name: 'SubagentHandback', input: { message: name === 'resolutions' ? '| CR-1 | UPHELD | read |\n| TW-1 | UPHELD | read |' : 'No findings.' } }] } }) : '')
     )
-    writeFileSync(join(subagents, `agent-${name}.meta.json`), JSON.stringify({ agentType: type }))
+    writeFileSync(join(subagents, `agent-${name}.meta.json`), JSON.stringify({ agentType: type, ...(parent && { parentAgentId: parent }) }))
   }
 
   const skrymer = join(dir, '.git', 'skrymer-ai')
@@ -392,6 +393,23 @@ test('conform reports a fork that ran in the sign-off and an agent of another ty
   )
 })
 
+test('conform reports no deviation for the agents a judge spawned inside its own run, a fork among them', () => {
+  // Given a code reviewer that spawned a general-purpose agent, which forked itself
+  const inner = { rendered: false, handback: false }
+  const { dir } = instance({
+    extra: [
+      { ...inner, name: 'finder', agent: 'finder', type: 'general-purpose', time: '10:06:00', sent: 'Look for off-by-one errors.', parent: 'code-reviewer' },
+      { ...inner, name: 'fork', agent: 'fork', type: 'fork', time: '10:06:30', sent: 'Check the last one.', parent: 'finder' },
+    ],
+  })
+
+  // When its conformance is checked
+  const { stdout } = conform(dir)
+
+  // Then neither is the sign-off's to answer for
+  assert.equal(deviations(stdout), '--- deviations: none\n')
+})
+
 test('conform reports no bypass when the gated-write guard refused the command', () => {
   // Given an instance whose heredoc onto a gated file the guard refused
   const { dir } = instance({ bashWrite: 'refused' })
@@ -439,7 +457,7 @@ test('conform --instance reads the issue from the branch, and an issue without a
 
   // Then the first reads issue 42, the second says why it can't, and the third stops on the usage
   assert.equal(fromBranch.stdout, conform(dir).stdout)
-  assert.equal(none.stdout, `--- conformance: issue 9\nunavailable: no session ledger at ${join(other, '.git', 'skrymer-ai', 'sessions', '9.tsv')}. Core's SessionStart and Stop hook records a session there only on a branch whose name starts with the issue's number.\n`)
+  assert.equal(none.stdout, `--- conformance: issue 9\nunavailable: no session ledger at ${join(other, '.git', 'skrymer-ai', 'sessions', '9.tsv')}. Core's SessionStart and Stop hook records a session there only on a branch that names it. ${BRANCH_RULE}\n`)
   assert.equal(both.status, 1)
   assert.match(both.stdout, /^STOP: usage: /)
 })

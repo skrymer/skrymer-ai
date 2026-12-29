@@ -141,6 +141,7 @@ export default {
     // Any config dependency-cruiser discovers in the root, edited or not.
     present: { files: /^\.dependency-cruiser\.(?:json|[cm]?[jt]s)$/ },
   },
+  userFacing: true,
   detect: { files: ['package.json'], contains: /"(?:dependencies|devDependencies)"\s*:\s*\{[^}]*"react"\s*:/ },
   lsp: [{ plugin: 'typescript-lsp@claude-plugins-official', command: 'typescript-language-server', install: 'npm install -g typescript-language-server typescript' }],
   toolchain: 'node',

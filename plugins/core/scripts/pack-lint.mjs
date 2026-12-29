@@ -10,7 +10,8 @@
  * returned or, for a mutant triager, `survivors <path>`, its survivors file, or for the test
  * weakening check, `weakened <path>`, the findings file test-weakening.mjs wrote, with its saved
  * output in the transcript column. A re-run is a source
- * of its own, named with its label (`code-reviewer-2`), so two sources never share a name. **Resolutions**,
+ * of its own, named with its label (`code-reviewer-2`), so two sources never share a name. A judging agent's is named as its
+ * brief was saved, `<agent>` or `<agent>-<label>`, so `transcript.mjs check --pack` finds its brief. **Resolutions**,
  * `| id | agent | finding | remedy | resolution | class | step |`, has one row per finding and
  * remedy; a finding split into several remedies shares its id up to a dot (`CR-2.a`, `CR-2.b`).
  * Its class and step come from finding-classes.mjs's fixed lists: what the fix changed, and the
@@ -50,6 +51,9 @@
  * eases its own tests: a weakened test takes neither ending, and no criterion marked `(decided by the
  * agent, D-<n>)` justifies it.
  *
+ * A finding left to an issue reads `DEFERRED: <#n | owner/repo#n | issue URL> — <what is left to it>`. Words such as "a
+ * follow-up" in any other cell are not linted: the resolutions pass reads those.
+ *
  * A third table, **Ledger**, `| ledger | id | red |`, holds the acceptance ledger's MET (test) rows
  * (ADR 0049). For each source whose agent is an acceptance ledger (`acceptance-ledger`,
  * `acceptance-ledger-2`), the lint reads the report from its transcript, and every row it marks
@@ -72,7 +76,7 @@
  * answered by a later ledger that judged its criterion again, however that ledger split it.
  *
  * A clean lint logs a `findings` event to the issue's workflow event log (events.mjs): each row's
- * id, agent, class, step and outcome (fixed, refactored, restored, justified, claim, ruled, decided, or other for any
+ * id, agent, class, step and outcome (fixed, refactored, restored, justified, claim, ruled, decided, deferred, or other for any
  * other cell: a dismissal, or a change no red pins), and for a survivor or a weakened test its
  * subject, a digest every later run's row of the same one shares,
  * never its text, so rework is counted across issues from what the sign-off already runs.
@@ -99,6 +103,7 @@ import { criterionOf, ledgerReport, mutationsOf, testRows, verdictIds } from './
 import { cells, Stop, tableUnder } from './markdown-table.mjs'
 import { isRecorded } from './red-log.mjs'
 import { copyPack, whereCopied } from './pack-copy.mjs'
+import { briefedAs, misnamedSource } from './rendered-briefs.mjs'
 import { openRejections, verdictsIn, withoutVerdict } from './resolutions-report.mjs'
 import { CLASSES, STEPS } from './finding-classes.mjs'
 import { eventsFile, logEvent, readEvents } from './events.mjs'
@@ -121,6 +126,8 @@ const LEDGER = 'acceptance-ledger'
 const ledgerRun = (agent) => (agent === LEDGER ? 1 : Number(new RegExp(`^${LEDGER}-(\\d+)$`).exec(agent)?.[1] ?? Number.NaN))
 const RESTORED = /^RESTORED: ([0-9a-f]{7,40}) — rerun (\S+)$/
 const CLAIM = /^CLAIM: .+ — EX-(\d+)\.(\d+): (explore .+)$/i
+/** A finding left to a filed issue, by its number, its repo and number, or its URL. */
+const DEFERRED = /^DEFERRED: (?:(?:[\w.-]+\/[\w.-]+)?#\d+|https?:\/\/\S+\/issues\/\d+)(?:\s|$)/
 const JUSTIFIED = /^JUSTIFIED: "([^"]+)" — \S/
 /** How a cell ends that a standing answer settled. */
 const STANDS = / — standing "([^"]+)"$/
@@ -129,13 +136,15 @@ const PASS = /^resolutions(?:-.+)?$/
 const RERUN = /(?:^|\/)test-weakening-\d+\.log$/
 /** The source test-weakening.mjs's findings file is, its re-runs under their labels. */
 const WEAKENING = /^test-weakening(?:-\d+)?$/
+/** The sources that are no judging agent's, so no brief was rendered for them: the weakening check's findings and the walk's results. */
+export const UNBRIEFED = /^(?:test-weakening(?:-\d+)?|verify)$/
 export const DESIGN = 'design-reviewer'
 /** The sources every sign-off's pack holds, whatever gates it selects. */
 const ALWAYS = ['test-weakening', 'adversary', LEDGER]
 /** The judge each gate of the judging message launches, whose source the pack holds when the plan selected the gate. */
 export const GATE_JUDGES = { 'code-review': 'code-reviewer', 'design-review': DESIGN, security: 'security-reviewer', 'check-adrs': 'check-adrs', language: 'language-judge' }
 /** What a resolution cell did with its finding, by the word it starts with. */
-const OUTCOMES = { FIXED: 'fixed', REFACTORED: 'refactored', RESTORED: 'restored', JUSTIFIED: 'justified', CLAIM: 'claim', RULED: 'ruled', DECIDED: 'decided' }
+const OUTCOMES = { FIXED: 'fixed', REFACTORED: 'refactored', RESTORED: 'restored', JUSTIFIED: 'justified', CLAIM: 'claim', RULED: 'ruled', DECIDED: 'decided', DEFERRED: 'deferred' }
 /** The outcomes that leave a finding neither fixed, decided nor dismissed, so a small change with only these runs no resolutions pass. */
 export const NOT_RESOLVED = ['justified', 'claim']
 /** A remedy cell that names a second remedy: a semicolon, a plus, or "and" or "or" before a second verb. */
@@ -177,6 +186,7 @@ async function main(args, projectDir) {
   for (const { agent, transcript, findings } of sources) {
     if (named.has(agent)) problems.push(`${agent}: two sources name this agent. A re-run's row names it with its label, ${agent}-2, ${agent}-3 and on.`)
     named.add(agent)
+    if (!UNBRIEFED.test(agent) && !briefedAs(agent)) problems.push(misnamedSource(agent))
     if (!exists(transcript)) problems.push(`${agent}: no transcript at ${transcript}.`)
     const mine = rows.filter((row) => row.agent === agent)
     const survivors = /^survivors\s+(\S+)$/.exec(findings)?.[1]
@@ -298,6 +308,8 @@ async function main(args, projectDir) {
       else if (!issue.includes(flat(ruled))) problems.push(`${id}: the RULED cell quotes "${ruled}", which ${unquoted} does not state. Record the user's words on the issue, or, if they gave none, log it as a decision.`)
     } else if (/^DECIDED\b/.test(resolution)) {
       if (!/^DECIDED: \S/.test(resolution) || !(logged || stands)) problems.push(`${id}: a DECIDED cell reads "DECIDED: <the option> — D-<n>", or ends with the standing answer that settled it, " — standing \"<the user's words>\"", not "${cell}".`)
+    } else if (/^DEFERRED\b/.test(resolution)) {
+      if (!DEFERRED.test(resolution)) problems.push(`${id}: a DEFERRED cell names the filed issue that owns the finding, "DEFERRED: <#n | owner/repo#n | issue URL> — <what is left to it>", not "${resolution}". File one, or cite the one there is: a deferral nobody filed is lost.`)
     } else if (values.final && /^CLAIM\b/.test(resolution)) {
       const open = openClaim(projectDir, resolution)
       if (open) problems.push(`${id}: ${open}`)
@@ -464,9 +476,9 @@ function faultOf(log, test) {
 /** Why a log that doesn't end with red-proof's line for [test] is no evidence, after the log's name. */
 const NO_RED = (test) => `which doesn't end "red: ${test}", so it records no red of that test: the proof stopped, or was another test's. Prove it with red-proof.mjs, and cite the log it prints.`
 
-/** The judges missing from [agents], the pack's sources: those every sign-off runs, and those the branch's plan selected. A re-run or a stack's own counts as its agent. */
+/** The judges missing from [agents], the pack's sources: those every sign-off runs, and those the branch's plan selected. A re-run counts as its agent. */
 function missingJudges(projectDir, agents) {
-  const has = (judge) => [...agents].some((agent) => agent === judge || new RegExp(`^${judge}(?:-\\d+$|\\s*\\()`).test(agent))
+  const has = (judge) => [...agents].some((agent) => agent === judge || new RegExp(`^${judge}-\\d+$`).test(agent))
   const plan = lastPlan(projectDir)
   const selected = Object.entries(GATE_JUDGES).filter(([gate]) => plan?.gates?.includes(gate)).map(([gate, judge]) => [judge, `the plan selected ${gate}`])
   if (plan?.diagrams) selected.push(['diagram-auditor', "the plan names docs for it"])
