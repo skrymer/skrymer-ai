@@ -219,6 +219,7 @@ export async function mergeConfig(projectDir, pluginRoot, project, { missingRoot
   const check = []
   const lint = []
   const test = []
+  const runners = []
   const stacks = []
   const ready = []
   const risky = []
@@ -247,10 +248,13 @@ export async function mergeConfig(projectDir, pluginRoot, project, { missingRoot
     const build = stack.check === undefined ? fragment.check : validCommands(stack.check, `stacks.${pack}.check`, CHECK_EXAMPLE, errors)
     const linted = stack.lint === undefined ? fragment.lint : validLint(stack.lint, `stacks.${pack}.lint`, errors)
     const one = stack.test === undefined ? fragment.test : validTest(stack.test, `stacks.${pack}.test`, errors)
-    // How the command names one test: the pack's for its own command, the stack's for one it names.
-    // A stack rewording the pack's form for the pack's command keeps the pack's unknown text.
+    // How the command names one test: the pack's for its own command or one running the same program, such
+    // as a module's `./gradlew :api:test`, less each key the stack gives; the stack's alone for any other program.
     const ownName = stack.testName === undefined ? undefined : validTestName(stack.testName, `stacks.${pack}.testName`, errors)
-    const testName = stack.test === undefined && fragment.testName ? { ...fragment.testName, ...ownName } : ownName
+    const sameProgram = stack.test === undefined || (fragment.test && stack.test?.[0] === fragment.test[0])
+    const testName = sameProgram && fragment.testName ? { ...fragment.testName, ...ownName } : ownName
+    const further = validRunners({ ...fragment.testRunners, ...(isObject(stack.testRunners) ? stack.testRunners : undefined) }, `stacks.${pack}.testRunners`, { program: one?.[0], testName }, errors)
+    if (stack.testRunners !== undefined && !isObject(stack.testRunners)) errors.push(`stacks.${pack}.testRunners: expected ${RUNNERS_SHAPE}.`)
     if (stack.testReports !== undefined && !isStrings([stack.testReports])) errors.push(`stacks.${pack}.testReports: expected the folder, relative to the root, a test command writes its JUnit reports to, such as 'build/test-results/test'.`)
     const groups = stack.format === undefined ? fragment.format : validFormat(stack.format, `stacks.${pack}.format`, errors)
     const readiness = validReady(fragment.ready, pack, errors)
@@ -323,7 +327,8 @@ export async function mergeConfig(projectDir, pluginRoot, project, { missingRoot
       }
       // The folder a runner writes its JUnit reports to: the pack's for its own command, the stack's for one it names.
       const reports = stack.test === undefined ? fragment.testReports : stack.testReports
-      if (one) test.push({ pack, root: rel, run: ours(one, stack.test), ...(reports && { reports }), ...(testName && { name: testName }) })
+      if (one) test.push({ pack, root: rel, run: ours(one, stack.test), ...(reports && { reports }), ...(testName && { name: testName }), ...(fragment.testFiles && { files: under(fragment.testFiles) }) })
+      for (const { runner, test: command, ...rest } of further) runners.push({ pack, root: rel, runner, run: ours(command, stack.testRunners?.[runner]), ...rest, files: under(rest.files) })
       // A pack's readiness checks may read the root, so they are worked out when the preflight first reads them.
       if (readiness.length) ready.push({ pack, root: rel, read, entries: readiness, chain })
     }
@@ -383,6 +388,8 @@ export async function mergeConfig(projectDir, pluginRoot, project, { missingRoot
     contextErrors.push("report.redact: expected a list of terms to take out of an upstream report, such as ['Globex'].")
     report.redact = []
   }
+  // A runner two roots declare is told apart by its root.
+  for (const each of runners) each.label = runners.some((other) => other !== each && other.runner === each.runner) ? `${each.root || '.'}:${each.runner}` : each.runner
   const signOff = validSignOff(project.signOff, { mutation, verify }, projectDir, errors, contextErrors)
   if (errors.length) return { errors, ...(packErrors.length && { packErrors }) }
   // Two packs on one toolchain bring the same pattern; one copy of each is enough.
@@ -390,7 +397,7 @@ export async function mergeConfig(projectDir, pluginRoot, project, { missingRoot
   // Each root's check is worked out once, when first read.
   let checks
   let ignored
-  const config = { stacks, skills: { files, prompts }, tdd: { files: tdd, get ignore() { return (ignored ??= tddIgnore.flatMap((part) => (typeof part === 'function' ? part() : part))) }, prototypes, testCommands: uniqueCommands }, format, duplication, migrations, mutation, verify, superseded, lint, test, risky, signOff, tracker, domain, report, contextErrors, packErrors }
+  const config = { stacks, skills: { files, prompts }, tdd: { files: tdd, get ignore() { return (ignored ??= tddIgnore.flatMap((part) => (typeof part === 'function' ? part() : part))) }, prototypes, testCommands: uniqueCommands }, format, duplication, migrations, mutation, verify, superseded, lint, test, runners, risky, signOff, tracker, domain, report, contextErrors, packErrors }
   Object.defineProperty(config, 'check', { enumerable: true, get: () => (checks ??= check.flatMap((root) => root())) })
   let readied
   Object.defineProperty(config, 'ready', { enumerable: true, get: () => (readied ??= ready.flatMap((root) => readyAt(root, { verify, mutation }))) })
@@ -519,23 +526,62 @@ function validSignOff(block = {}, engines, projectDir, errors, contextErrors) {
   return { gates: GATES.filter((gate) => fixed(gate) || (Array.isArray(gates) && gates.includes(gate))), docs, diagrams, risky: Array.isArray(risky) ? projectGlobs(risky, 'signOff.risky', errors) : [] }
 }
 
-/** [command] if it is a list of words with one holding `{test}`, the test to run, else null with an error under [label]. */
+/** [command] if it is a list of words with one holding `{test}`, `{testPattern}` or `{testTitle}`, the test to run, else null with an error under [label]. */
 function validTest(command, label, errors) {
-  if (isStrings(command) && command.some((word) => /\{test(?:Pattern)?\}/.test(word))) return command
-  errors.push(`${label}: expected a command as a list of words, one holding {test} (the name) or {testPattern} (a regex matching it alone), such as ['pnpm', 'exec', 'vitest', 'run', '-t', '{testPattern}'].`)
+  if (isStrings(command) && command.some((word) => /\{test(?:Pattern|Title)?\}/.test(word))) return command
+  errors.push(`${label}: expected a command as a list of words, one holding {test} (the name), {testPattern} (a regex matching it alone) or {testTitle} (the same, after a project or file name the runner puts first), such as ['pnpm', 'exec', 'vitest', 'run', '-t', '{testPattern}'].`)
   return null
 }
 
 /**
- * [name] if it says how a test command names one test, `{ form, unknown }`, else undefined with an
+ * [name] if it says how a test command names one test, `{ form, unknown, byClass }`, else undefined with an
  * error under [label]: `form` with an example after a colon, which the acceptance ledger is briefed
- * with, and `unknown`, text the runner prints when no test has the name, for a runner that fails
- * then rather than passing with nothing run.
+ * with; `unknown`, text the runner prints when no test has the name, for a runner that fails
+ * then rather than passing with nothing run; and `byClass`, true for a runner whose filter selects by
+ * class and method while its report names a case as it is displayed (red-proof.mjs).
  */
 function validTestName(name, label, errors) {
+  if (isObject(name) && name.byClass !== undefined && typeof name.byClass !== 'boolean') {
+    errors.push(`${label}.byClass: expected true or false, not ${JSON.stringify(name.byClass)}: whether the runner's filter selects a test by its class and method.`)
+    return undefined
+  }
   if (isObject(name) && typeof name.form === 'string' && /: \S/.test(name.form) && (name.unknown === undefined || (typeof name.unknown === 'string' && name.unknown.trim()))) return name
   errors.push(`${label}: expected { form, unknown }: form says how the stack's test command names one test, with an example, such as 'the describe blocks and the test joined by " > ": cart > adds an item', and unknown, if given, is text the runner prints when no test has that name.`)
   return undefined
+}
+
+/** The name of a stack's `test` command among its runners, which no further runner takes. */
+export const DEFAULT_RUNNER = 'test'
+
+const RUNNERS_SHAPE = "{ <name>: { test, testName, testReports, files, env } }, such as { performanceTest: { test: ['./gradlew', 'performanceTest', '--tests', '{test}'], testReports: 'build/test-results/performanceTest', files: ['src/test/**/*PerformanceTest.kt'] } }"
+
+/**
+ * The [runners] a pack or stack declares beside its `test` command, by name, each `{ runner, test, name, reports?, files, env? }`,
+ * with an error under [label] for each bad field, and none for a runner with one. `test`, `testName` and `testReports` are as the
+ * stack's own; `files` are the globs, from the root, of the files declaring the runner's tests, by which red-proof finds the
+ * runner of a test; `env` is the environment its command takes, `{report}` standing for the report file there too. A runner of
+ * the same [program] as the stack's `test` names a test as that does ([testName]), less each key it gives.
+ */
+function validRunners(runners, label, { program, testName }, errors) {
+  return Object.entries(runners).flatMap(([runner, given]) => {
+    const at = `${label}.${runner}`
+    const before = errors.length
+    if (!/^[\w-]+$/.test(runner) || runner === DEFAULT_RUNNER) errors.push(`${at}: a runner's name is letters, digits and dashes, and not "${DEFAULT_RUNNER}", which is the stack's own test command.`)
+    if (!isObject(given)) {
+      errors.push(`${at}: expected ${RUNNERS_SHAPE}.`)
+      return []
+    }
+    const { test, testName: own, testReports, files, env } = given
+    validTest(test, `${at}.test`, errors)
+    const named = own === undefined ? undefined : validTestName(own, `${at}.testName`, errors)
+    const name = program !== undefined && test?.[0] === program && testName ? { ...testName, ...named } : named
+    if (!name && own === undefined) errors.push(`${at}.testName: expected { form, unknown, byClass }, since the command runs another program than the stack's test: form says how it names one test, with an example.`)
+    if (!isStrings(files)) errors.push(`${at}.files: expected a list of globs, from the root, of the files that declare this runner's tests, such as ['e2e/**/*.spec.ts'].`)
+    if (env !== undefined && !(isObject(env) && Object.values(env).every((value) => typeof value === 'string'))) errors.push(`${at}.env: expected environment variables as text, such as { CI: '1' }.`)
+    if (testReports !== undefined && !isStrings([testReports])) errors.push(`${at}.testReports: expected the folder, relative to the root, the command writes its JUnit reports to.`)
+    else if (testReports === undefined && ![...(Array.isArray(test) ? test : []), ...Object.values(env ?? {})].some((word) => String(word).includes('{report}'))) errors.push(`${at}: nothing says where its JUnit report goes, so no red of it could be confirmed. Name the folder as testReports, or put {report}, the file to write, in test or env.`)
+    return errors.length === before ? [{ runner, test, name, ...(testReports && { reports: testReports }), files, ...(env && { env }) }] : []
+  })
 }
 
 const CHECK_EXAMPLE = "[['pnpm', 'lint'], ['pnpm', 'test']]"

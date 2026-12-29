@@ -88,7 +88,8 @@ For a change the plan sized as small, run only what
      never straight to commit.
    - `LEDGER`: the mutation doesn't apply, names a test that doesn't run (a name not in the form
      the ledger's brief gave for its stack, on a runner that passes with no test run or one that
-     fails for it, as Gradle's `--tests` does), or the report itself is
+     fails for it, as Gradle's `--tests` does, or one that tests of two runners share, which takes
+     its runner first), or the report itself is
      wrong (a MET in none of its forms, an id two rows share, a block that won't read). That is
      the ledger's error to correct, never a pass, and never yours to correct by editing its
      report. Each of the first ledger's LEDGER rows that is a MET (test) row reads
@@ -96,7 +97,9 @@ For a change the plan sized as small, run only what
      resolutions pass leaves the row to a later one. With no second round, or where the lint asks for it
      because the report won't read, re-run the ledger now with the next `--label`. Either way, list the
      re-run under Sources and prove its rows.
-   - `STOP`: the run proved nothing. Fix what it names and prove again.
+   - `STOP`: the run proved nothing. Fix what it names and prove again. For a test no configured
+     runner runs, that is its runner under `testRunners` in the project config. The pack lint refuses
+     a log red-proof didn't write.
 
    **Acting on what the judging message returned:**
 

@@ -1324,7 +1324,7 @@ test('each stack root gets its pack’s command for one named test, unless the s
   const { config } = await loadConfig(project, PLUGIN_ROOT)
 
   // Then each root carries the command the red-proof recorder runs one test with, and the pack's own command its name form
-  assert.deepEqual(config.test.map(({ name, ...entry }) => entry), [
+  assert.deepEqual(config.test.map(({ name, files, ...entry }) => entry), [
     { pack: 'kotlin-spring', root: 'acme-api', run: ['./gradlew', 'test', '--tests', '{test}'], reports: 'build/test-results/test' },
     { pack: 'react', root: 'acme-web', run: ['npm', 'test', '--', '-t', '{test}'] },
   ])
@@ -1365,6 +1365,80 @@ test("a stack rewording the pack's name form keeps the pack's unknown text and f
   for (const result of results) assert.match(result.errors?.[0] ?? '', /^stacks\.react\.testName: expected \{ form, unknown \}/)
 })
 
+test("a stack's own command running the pack's program keeps how it names a test, one running another doesn't", async () => {
+  // Given kotlin-spring testing one module through Gradle, with and without a form of its own, and testing through Maven
+  const stackOf = (extra) => fixtureProject(configOf(`{ stacks: { 'kotlin-spring': { roots: ['acme-api'], ${extra} } } }`), ['acme-api'])
+  const module = "test: ['./gradlew', ':api:test', '--tests', '{test}']"
+  const projects = [stackOf(module), stackOf(`${module}, testName: { form: 'class and method: acme.CartTest.adds' }`), stackOf("test: ['./mvnw', 'test', '-Dtest={test}']")]
+
+  // When each is loaded
+  const [inherited, reworded, other] = await Promise.all(projects.map(async (dir) => (await loadConfig(dir, PLUGIN_ROOT)).config.test[0]))
+
+  // Then both Gradle commands keep the pack's unknown text and filter by class, one with its own form, and Maven's gets none
+  assert.match(inherited.name.form, /fully qualified name/)
+  assert.deepEqual([inherited.name.unknown, inherited.name.byClass], ['No tests found for given includes', true])
+  assert.deepEqual(reworded.name, { form: 'class and method: acme.CartTest.adds', unknown: 'No tests found for given includes', byClass: true })
+  assert.equal(other.name, undefined)
+})
+
+test('a testName.byClass that is no boolean is an error naming the key', async () => {
+  // Given a stack whose byClass is text, and ones where it is true, false and left out
+  const project = (byClass) => fixtureProject(configOf(`{ stacks: { react: { roots: ['acme-web'], test: ['npm', 'test', '--', '-t', '{test}'], testName: { form: 'the test: cart adds'${byClass} } } } }`), ['acme-web'])
+
+  // When each is loaded
+  const [text, ...fine] = await Promise.all([", byClass: 'true'", ', byClass: true', ', byClass: false', ''].map((byClass) => loadConfig(project(byClass), PLUGIN_ROOT)))
+
+  // Then the text is refused, and the others load
+  assert.deepEqual(text, { errors: ['stacks.react.testName.byClass: expected true or false, not "true": whether the runner\'s filter selects a test by its class and method.'] })
+  assert.deepEqual(fine.map(({ config }) => config.test[0].name.byClass), [true, false, undefined])
+})
+
+const PERFORMANCE = "performanceTest: { test: ['./gradlew', 'performanceTest', '--tests', '{test}'], testReports: 'build/test-results/performanceTest', files: ['src/test/**/*PerformanceTest.kt'] }"
+
+test("a stack's further test runner is loaded beside its test command, naming a test as that does when it runs the same program", async () => {
+  // Given kotlin-spring declaring a second Gradle test task, beside a web-e2e root, whose pack declares Playwright
+  const project = fixtureProject(configOf(`{ stacks: { 'kotlin-spring': { roots: ['acme-api'], testRunners: { ${PERFORMANCE} } }, 'web-e2e': { roots: ['acme-web'] } } }`), ['acme-api', 'acme-web'])
+
+  // When the config is loaded
+  const { config, errors } = await loadConfig(project, PLUGIN_ROOT)
+
+  // Then each runner has its command, report and files under its root, and the Gradle task the pack's name form
+  assert.equal(errors, undefined)
+  const [gradle, playwright] = config.runners
+  assert.deepEqual({ ...gradle, name: gradle.name.byClass }, { pack: 'kotlin-spring', root: 'acme-api', runner: 'performanceTest', run: ['./gradlew', 'performanceTest', '--tests', '{test}'], name: true, reports: 'build/test-results/performanceTest', files: ['acme-api/src/test/**/*PerformanceTest.kt'], label: 'performanceTest' })
+  assert.deepEqual([playwright.pack, playwright.root, playwright.label], ['web-e2e', 'acme-web', 'playwright'])
+  assert.ok(playwright.files.every((glob) => glob.startsWith('acme-web/')))
+  assert.deepEqual(config.test.map(({ pack }) => pack), ['kotlin-spring'])
+})
+
+test('a runner two roots declare is labelled with its root', async () => {
+  // Given web-e2e at two roots
+  const project = fixtureProject(configOf(`{ stacks: { 'web-e2e': { roots: ['.', 'admin'] } } }`), ['admin'])
+
+  // When the config is loaded
+  const { config } = await loadConfig(project, PLUGIN_ROOT)
+
+  // Then each label names its root
+  assert.deepEqual(config.runners.map(({ label }) => label), ['.:playwright', 'admin:playwright'])
+})
+
+test('a further test runner that lacks a part red-proof needs is an error naming it', async () => {
+  // Given runners named as the stack's own command, and lacking a test placeholder, a name form, test files or a report
+  const errorsOf = async (runners) => (await loadConfig(fixtureProject(configOf(`{ stacks: { 'kotlin-spring': { roots: ['acme-api'], testRunners: ${runners} } } }`), ['acme-api']), PLUGIN_ROOT)).errors
+  const good = { test: ['./gradlew', 'slowTest', '--tests', '{test}'], testReports: 'build/slow', files: ['src/slow/**'] }
+  const runner = (change) => errorsOf(JSON.stringify({ slow: { ...good, ...change } }))
+
+  // When each is loaded
+  const [reserved, noTest, noForm, noFiles, noReport, list, env] = await Promise.all([errorsOf(JSON.stringify({ test: good })), runner({ test: ['./gradlew', 'slowTest'] }), runner({ test: ['npx', 'slow', '{test}'] }), runner({ files: undefined }), runner({ testReports: undefined }), errorsOf('[]'), runner({ env: { CI: 1 } })])
+
+  // Then each error names the part
+  const at = 'stacks.kotlin-spring.testRunners'
+  for (const [errors, start] of [[reserved, `${at}.test: a runner's name`], [noTest, `${at}.slow.test: expected a command`], [noForm, `${at}.slow.testName: expected { form`], [noFiles, `${at}.slow.files: expected a list of globs`], [noReport, `${at}.slow: nothing says where its JUnit report goes`], [list, `${at}: expected {`], [env, `${at}.slow.env: expected`]]) {
+    assert.equal(errors?.length, 1, JSON.stringify(errors))
+    assert.ok(errors[0].startsWith(start), errors[0])
+  }
+})
+
 test('every pack with a command for one named test says how that command names a test', async () => {
   // Given every pack beside core
   const packs = availablePacks(PLUGIN_ROOT)
@@ -1372,13 +1446,14 @@ test('every pack with a command for one named test says how that command names a
   // When each pack's fragment is read
   const fragments = await Promise.all(packs.map(async (pack) => [pack, await loadPack(packDir(PLUGIN_ROOT, pack))]))
 
-  // Then each with a test command names its name form with an example, and its unknown marker, if any, as text
+  // Then each with a test command names its name form with an example, its unknown marker, if any, as text, and its test files
   const testing = fragments.filter(([, fragment]) => fragment.test)
   assert.ok(testing.length >= 3, testing.map(([pack]) => pack).join(', '))
-  for (const [pack, { testName }] of testing) {
+  for (const [pack, { testName, testFiles }] of testing) {
     assert.equal(typeof testName?.form, 'string', `${pack} declares no testName.form`)
     assert.match(testName.form, /: \S/, `${pack}'s testName.form gives no example`)
     if (testName.unknown !== undefined) assert.equal(typeof testName.unknown, 'string', pack)
+    assert.ok(testFiles?.length, `${pack} names no testFiles, by which red-proof tells its tests from another runner's`)
   }
 })
 
@@ -1391,7 +1466,7 @@ test('a stack test command without {test} is an error showing the shape', async 
 
   // Then the error says the command needs {test}
   assert.deepEqual(result, {
-    errors: ["stacks.react.test: expected a command as a list of words, one holding {test} (the name) or {testPattern} (a regex matching it alone), such as ['pnpm', 'exec', 'vitest', 'run', '-t', '{testPattern}']."],
+    errors: ["stacks.react.test: expected a command as a list of words, one holding {test} (the name), {testPattern} (a regex matching it alone) or {testTitle} (the same, after a project or file name the runner puts first), such as ['pnpm', 'exec', 'vitest', 'run', '-t', '{testPattern}']."],
   })
 })
 

@@ -394,6 +394,10 @@ export default {
   openapi: { document: OPENAPI_DOCUMENT, regenerate: OPENAPI_REGENERATE },
   // Where Gradle writes the JUnit reports the sign-off's red-proof reads.
   testReports: 'build/test-results/test',
+  // The files declaring the tests it runs, a module's too. A second Gradle test task is a further runner the stack
+  // declares, such as testRunners: { performanceTest: { test: ['./gradlew', 'performanceTest', '--tests', '{test}'],
+  // testReports: 'build/test-results/performanceTest', files: ['src/test/**/*PerformanceTest.kt'] } }, named as this is (ADR 0063).
+  testFiles: ['**/src/*[tT]est*/**/*.kt'],
   tdd: {
     files: ['src/**/*.kt'],
     // jOOQ's generated classes are no code written by hand, so neither the gates nor the mutation sweep judge them.

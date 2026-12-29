@@ -28,9 +28,11 @@ what changed since the tester before it, and it derives new charters from that a
 
 The renderer fills from the branch: the repo, whether it is a worktree, the base, the commit, and
 the gate's diff, saved without lockfiles. For the conformance auditor it fills core's scripts folder, whose `transcript.mjs session` reads a session's steps on the issue. For the design reviewer it also fills the principles
-doc's path and the playbooks the commit's changed files follow, from the project's skill rules. For the acceptance ledger it fills how each stack root the change touches names a test, from its pack's `testName`, and leaves that line out when none names its form. For the break-it tester it makes an empty folder outside the repo, new for each label, for the files a charter feeds the app, and for the verdict auditor it names the decisions file. Fill every other slot. A slot with nothing to say takes
+doc's path and the playbooks the commit's changed files follow, from the project's skill rules. For the acceptance ledger it fills how each stack root the change touches names a test, from its pack's `testName`, and each further runner of one it touches (`testRunners`), and leaves that line out when none names its form. For the break-it tester it makes an empty folder outside the repo, new for each label, for the files a charter feeds the app, and for the verdict auditor it names the decisions file. Fill every other slot. A slot with nothing to say takes
 "none", and one left out stops the render. `--slot` takes its value literally; `--slot-file`
-reads one from a file, for output too long to quote, such as the scope script's.
+reads one from a file, for output too long to quote, such as the scope script's. The retro miner's
+`usage`, `instance`, `rework` and `audit` are too long to send, so its brief names each file and the
+miner reads it: keep the files until it has handed back.
 
 | Slot | What it holds |
 | --- | --- |

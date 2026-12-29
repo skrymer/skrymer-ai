@@ -47,6 +47,18 @@ export default {
   detect: { files: ['playwright.config.ts', 'playwright.config.js', 'playwright.config.mjs'] },
   toolchain: 'node',
   check: [['pnpm', 'exec', 'playwright', 'test']],
+  // How the sign-off's red-proof recorder runs one spec's test (ADR 0063). Playwright matches `-g` against the project,
+  // the file, the describe blocks and the test, joined by spaces, so the name comes last ({testTitle}). Its JUnit report's
+  // file is named by the environment alone (https://playwright.dev/docs/test-reporters#junit-reporter). CI keeps a config from
+  // reusing a dev server already running, which would serve the code without the mutation, and turns a `stack` project on.
+  testRunners: {
+    playwright: {
+      test: ['pnpm', 'exec', 'playwright', 'test', '-g', '{testTitle}', '--retries=0', '--reporter=list,junit'],
+      testName: { form: 'the names of its enclosing describe blocks and the test\'s own name, joined by " > ", on one line, with no file or project name: checkout > pays by card', unknown: 'No tests found' },
+      files: ['e2e/**/*.{spec,test}.{js,mjs,cjs,jsx,ts,mts,cts,tsx}'],
+      env: { CI: '1', PLAYWRIGHT_JUNIT_OUTPUT_FILE: '{report}' },
+    },
+  },
   // A root running the stack gets the minutes its limits need to fire before GitHub's; any other, the default 30.
   ciTimeoutMinutes: (read) => (read(STACK_SETUP) === null ? undefined : STACK_JOB_MINUTES),
   ci: (root, read) => [

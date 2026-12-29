@@ -6,6 +6,7 @@ import { fileURLToPath } from 'node:url'
 import { spawnSync } from 'node:child_process'
 import { git, gitProject, runScript } from './git-fixture.mjs'
 import { tempDir } from './temp-dir.mjs'
+import { isRecorded } from './red-log.mjs'
 import { PNPM_MAJOR } from './toolchains.mjs'
 
 const SCRIPT = join(dirname(fileURLToPath(import.meta.url)), 'red-proof.mjs')
@@ -39,6 +40,7 @@ test('a test that fails against the mutant on a copy is recorded as the red, and
   assert.match(recorded, /\nmutation: web\/cart\.mjs: "a \+ b" → "a - b"\n/)
   assert.match(recorded, /\n\$ node --test --test-reporter=junit --test-reporter-destination=\S+ --test-name-pattern a cart adds two prices\n/)
   assert.match(recorded, /\nexit: 1\nred: a cart adds two prices\n$/)
+  assert.equal(isRecorded(log(dir, 'CR-1')), true)
   assert.equal(readFileSync(join(dir, 'web', 'cart.mjs'), 'utf8'), CART)
   assert.equal(git(dir, 'status', '--short'), '')
 })
@@ -795,4 +797,135 @@ test('a mutation of a file outside the project stops before anything is written 
   assert.match(ledgered.stdout, /^AC-1: LEDGER: \.\.\/\S+-outside\.mjs is outside the project, and a mutation changes a file in it\.\n/)
   assert.equal(readFileSync(outside, 'utf8'), CART)
   rmSync(outside)
+})
+
+/**
+ * A react root with a cart, its unit test in Node's runner, and an e2e spec a stand-in for Playwright runs: it matches its
+ * pattern against the project, the file and the titles joined by spaces, joins the titles with " › " in its report, and
+ * writes that where the environment says. [unit] and [spec] are the names of the two tests, in a `cart` block each;
+ * [declared] says whether the config names the runner.
+ */
+function twoRunnerProject({ unit = 'adds two prices', spec = 'shows the total', expected = 3, declared = true } = {}) {
+  const runner = `import { readFileSync, writeFileSync } from 'node:fs'
+import { total } from './cart.mjs'
+const title = ${JSON.stringify(spec)}
+if (process.env.CI !== '1' || !new RegExp(process.argv[2], 'gi').test('chromium cart.spec.mjs cart ' + title + ' @smoke')) { console.log('Error: No tests found'); process.exit(1) }
+const failed = total(1, 2) !== ${expected}
+writeFileSync(process.env.JUNIT_FILE, '<testsuites><testsuite name="cart.spec.mjs"><testcase name="cart \u203a ' + title + '" classname="cart.spec.mjs">' + (failed ? '<failure/>' : '') + '</testcase></testsuite></testsuites>')
+process.exit(failed ? 1 : 0)
+`
+  const e2e = `, testRunners: { playwright: { test: ['node', 'playwright.mjs', '{testTitle}'], testName: { form: 'the titles: cart > pays', unknown: 'No tests found' }, files: ['e2e/**/*.spec.mjs'], env: { CI: '1', JUNIT_FILE: '{report}' } } }`
+  return realpathSync(
+    gitProject({
+      '.claude/skrymer-ai.config.mjs': `export default { stacks: { react: { roots: ['web'], test: ['node', '--test', '--test-reporter=junit', '--test-reporter-destination={report}', '--test-name-pattern', '{testPattern}', 'cart.test.mjs']${declared ? e2e : ''} } } }\n`,
+      'web/cart.mjs': CART,
+      'web/cart.test.mjs': `import { describe, test } from 'node:test'\nimport assert from 'node:assert/strict'\nimport { total } from './cart.mjs'\n\ndescribe('cart', () => { test(${JSON.stringify(unit)}, () => assert.equal(total(1, 2), 3)) })\n`,
+      'web/e2e/cart.spec.mjs': `test.describe('cart', { tag: '@smoke' }, () => { test(${JSON.stringify(spec)}, async ({ page }) => {}) })\n`,
+      'web/playwright.mjs': runner,
+    })
+  )
+}
+
+const UNDO = { file: 'web/cart.mjs', find: 'a + b', replace: 'a - b' }
+
+test('a row pinned by a test another runner declares is run with that runner, and proved or refused by the run', () => {
+  // Given two specs, one that sees the sum and one whose expected value the mutant still gives
+  const [pins, blind] = [twoRunnerProject(), twoRunnerProject()]
+  writeFileSync(join(blind, 'web', 'playwright.mjs'), readFileSync(join(blind, 'web', 'playwright.mjs'), 'utf8').replace('total(1, 2) !== 3', 'false'))
+  const rows = ledger([['AC-1', 'MET (test: cart > shows the total)'], ['AC-2', 'MET (test: cart > adds two prices)']], [{ id: 'AC-1', ...UNDO }, { id: 'AC-2', ...UNDO }])
+
+  // When each project's rows, one a spec's and one a unit test's, are proved
+  const [proved, refused] = [pins, blind].map((dir) => runScript(SCRIPT, dir, ['--ledger', transcript(dir, rows)]))
+
+  // Then each row ran in its own runner: the spec's red is recorded, and the blind one is MISSING
+  assert.equal(proved.stdout, `AC-1: MET: cart > shows the total — red ${log(pins, 'acceptance-ledger-AC-1')}\nAC-2: MET: cart > adds two prices — red ${log(pins, 'acceptance-ledger-AC-2')}\n`)
+  assert.match(readFileSync(log(pins, 'acceptance-ledger-AC-1'), 'utf8'), /\n\$ CI=1 JUNIT_FILE=\S+ node playwright\.mjs /)
+  assert.match(readFileSync(log(pins, 'acceptance-ledger-AC-2'), 'utf8'), /\n\$ node --test /)
+  assert.equal(refused.status, 1)
+  assert.match(refused.stdout, /^AC-1: MISSING: "cart > shows the total" passes with the mutation applied/)
+})
+
+test("a spec's name that a file outside the stack's usual test files declares too is asked for, never run by the spec's runner on a guess", () => {
+  // Given a spec, and a test of its name in a file the pack doesn't expect tests in, which the stack's own command may run
+  const dir = twoRunnerProject()
+  writeFileSync(join(dir, 'web', 'checks.mjs'), "describe('cart', () => { it('shows the total', () => {}) })\n")
+
+  // When the name is proved
+  const { status, stdout } = runScript(SCRIPT, dir, ['CR-1', '--file', 'web/cart.mjs', '--find', 'a + b', '--replace', 'a - b', '--test', 'cart > shows the total'])
+
+  // Then it stops, naming both files
+  assert.equal(status, 1)
+  assert.match(stdout, /^STOP: "cart > shows the total" is a test of 2 runners: playwright \(web\/e2e\/cart\.spec\.mjs\) and test \(web\/checks\.mjs\)\./)
+})
+
+test('a name tests of two runners hold is asked for with its runner, and then run by that one alone', () => {
+  // Given a unit test and a spec of one name
+  const dir = twoRunnerProject({ unit: 'adds up', spec: 'adds up' })
+  const prove = (label, name) => runScript(SCRIPT, dir, [label, '--file', 'web/cart.mjs', '--find', 'a + b', '--replace', 'a - b', '--test', name])
+
+  // When the bare name is proved from a ledger, and it with each runner before it
+  const bare = runScript(SCRIPT, dir, ['--ledger', transcript(dir, ledger([['AC-1', 'MET (test: cart > adds up)']], [{ id: 'AC-1', ...UNDO }]))])
+  const [spec, unit] = [prove('CR-1', 'playwright: cart > adds up'), prove('CR-2', 'test: cart > adds up')]
+
+  // Then the bare one is the ledger's to correct, naming both, and each other ran in the runner it names, its cell keeping the name whole
+  assert.match(bare.stdout, /^AC-1: LEDGER: "cart > adds up" is a test of 2 runners: test \(web\/cart\.test\.mjs\) and playwright \(web\/e2e\/cart\.spec\.mjs\)\. Name the runner before it, such as "playwright: cart > adds up"\.\n/)
+  assert.ok(spec.stdout.endsWith(`FIXED: playwright: cart > adds up — red ${log(dir, 'CR-1')}\n`), spec.stdout)
+  assert.ok(unit.stdout.endsWith(`FIXED: test: cart > adds up — red ${log(dir, 'CR-2')}\n`), unit.stdout)
+  assert.match(readFileSync(log(dir, 'CR-1'), 'utf8'), / node playwright\.mjs /)
+  assert.match(readFileSync(log(dir, 'CR-1'), 'utf8'), /\nred: playwright: cart > adds up\n$/)
+  assert.match(readFileSync(log(dir, 'CR-2'), 'utf8'), /\n\$ node --test /)
+})
+
+test("a test no configured runner runs is the config's gap, told apart from a test that doesn't exist", () => {
+  // Given a spec whose runner the config doesn't name
+  const dir = twoRunnerProject({ declared: false })
+  const rows = ledger([['AC-1', 'MET (test: cart > shows the total)'], ['AC-2', 'MET (test: cart > shows nothing)']], [{ id: 'AC-1', ...UNDO }, { id: 'AC-2', ...UNDO }])
+
+  // When a row naming it and a row naming no test are proved
+  const { status, stdout } = runScript(SCRIPT, dir, ['--ledger', transcript(dir, rows)])
+
+  // Then the first stops, naming the file and the setting, and the second is the ledger's to correct
+  assert.equal(status, 1)
+  const [spec, none] = stdout.split('\n')
+  assert.match(spec, /^AC-1: STOP: "cart > shows the total" is declared in web\/e2e\/cart\.spec\.mjs, which no configured runner has among its test files, so nothing ran it\. Declare its runner under the stack's `testRunners`/)
+  assert.match(none, /^AC-2: LEDGER: "cart > shows nothing" didn't run without the mutation: no test by that name is in the report\./)
+})
+
+test('a test of a second Gradle task is run by that task and read from its own reports', () => {
+  // Given a Gradle-like build whose latency test only its performanceTest task runs, into a folder of its own
+  const gradle = `import { mkdirSync, readFileSync, writeFileSync } from 'node:fs'
+const [task, , name] = process.argv.slice(2)
+if (task !== 'performanceTest' || name !== 'acme.CartPerformanceTest.stays fast') { console.error('No tests found for given includes'); process.exit(1) }
+const mutated = readFileSync('src/main/Cart.kt', 'utf8').includes('a - b')
+mkdirSync('build/test-results/performanceTest', { recursive: true })
+writeFileSync('build/test-results/performanceTest/TEST.xml', '<testsuite name="acme.CartPerformanceTest"><testcase name="stays fast()" classname="acme.CartPerformanceTest">' + (mutated ? '<failure/>' : '') + '</testcase></testsuite>')
+process.exit(mutated ? 1 : 0)
+`
+  const dir = realpathSync(
+    gitProject({
+      '.claude/skrymer-ai.config.mjs': "export default { stacks: { 'kotlin-spring': { roots: ['api'], test: ['node', 'gradle.mjs', 'test', '--tests', '{test}'], testReports: 'build/test-results/test', testName: { form: 'class and method: acme.CartTest.adds', unknown: 'No tests found' }, testRunners: { performanceTest: { test: ['node', 'gradle.mjs', 'performanceTest', '--tests', '{test}'], testReports: 'build/test-results/performanceTest', files: ['src/test/**/*PerformanceTest.kt'] } } } } }\n",
+      'api/build.gradle.kts': '',
+      'api/gradle.mjs': gradle,
+      'api/src/main/Cart.kt': 'fun total(a: Int, b: Int) = a + b\n',
+      'api/src/test/kotlin/acme/CartPerformanceTest.kt': 'package acme\n\nclass CartPerformanceTest {\n  @Test fun `stays fast`() {}\n}\n',
+    })
+  )
+
+  // When a row naming it is proved
+  const { status, stdout } = runScript(SCRIPT, dir, ['--ledger', transcript(dir, ledger([['AC-1', 'MET (test: acme.CartPerformanceTest.stays fast)']], [{ id: 'AC-1', file: 'api/src/main/Cart.kt', find: 'a + b', replace: 'a - b' }]))])
+
+  // Then its red is recorded
+  assert.equal(status, 0, stdout)
+  assert.equal(stdout, `AC-1: MET: acme.CartPerformanceTest.stays fast — red ${log(dir, 'acceptance-ledger-AC-1')}\n`)
+})
+
+test('--file spelled with ./ finds the stack its path without it does', () => {
+  // Given a cart in a stack root
+  const dir = project()
+
+  // When the file is given from ./
+  const { status, stdout } = runScript(SCRIPT, dir, ['CR-1', '--file', './web/cart.mjs', '--find', 'a + b', '--replace', 'a - b', '--test', 'a cart adds two prices'])
+
+  // Then its stack's command records the red
+  assert.equal(status, 0, stdout)
 })

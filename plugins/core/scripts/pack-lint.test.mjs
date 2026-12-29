@@ -10,6 +10,7 @@ import { GATES } from './config.mjs'
 import { AGENT_STEP, RANK } from './conformance.mjs'
 import { GATE_JUDGES } from './pack-lint.mjs'
 import { copyDir, endSignOff, saveCarry, savePlan, saveRound } from './sign-off-state.mjs'
+import { recordRed } from './red-log.mjs'
 import { decisionsFile } from './decisions.mjs'
 import { eventsFile, logEvent, readEvents } from './events.mjs'
 import { tempDir } from './temp-dir.mjs'
@@ -54,7 +55,11 @@ function passTranscript(dir, name, verdicts, minute = '00') {
 }
 
 /** Writes [dir]'s red/[label].log as red-proof leaves it once [test] failed under its mutation. */
-const writeRed = (dir, label, test) => writeFileSync(join(dir, 'red', `${label}.log`), `exit: 1\nred: ${test}\n`)
+function writeRed(dir, label, test) {
+  const log = join(dir, 'red', `${label}.log`)
+  writeFileSync(log, `exit: 1\nred: ${test}\n`)
+  recordRed(log)
+}
 
 const SOURCES = [
   ['code-reviewer', 'reviewer.jsonl', '2'],
@@ -516,6 +521,31 @@ test('a log red-proof left without a red, or of another test, proves neither a f
     `- CR-1: the FIXED cell ${unproved('red/stopped.log', 'cart > total')}`,
     `- CR-2: the FIXED cell ${unproved('red/CR-1.log', 'cart > empty')}`,
   ])
+})
+
+test("a log red-proof didn't write, or one changed since, is no red, though it ends as one", () => {
+  // Given a fix citing a log written by hand, one citing a recorded log edited since, and a ledger row citing the first
+  const dir = run(
+    [['code-reviewer', 'reviewer.jsonl', '2'], ['acceptance-ledger', 'ledger.jsonl', '0']],
+    [
+      ['CR-1', 'code-reviewer', 'the total rounds half down', 'round half up', 'FIXED: cart > total — red red/by-hand.log'],
+      ['CR-2', 'code-reviewer', 'an empty cart throws', 'return 0', 'FIXED: cart > empty — red red/edited.log'],
+    ]
+  )
+  writeFileSync(join(dir, 'red', 'by-hand.log'), 'exit: 1\nred: cart > total\n')
+  writeRed(dir, 'edited', 'cart > other')
+  writeFileSync(join(dir, 'red', 'edited.log'), 'exit: 1\nred: cart > empty\n')
+  ledgerTranscript(dir, 'ledger.jsonl', [['AC-1', 'MET (test: cart > total)']])
+  withLedger(dir, [['acceptance-ledger', 'AC-1', 'MET: cart > total — red red/by-hand.log']])
+
+  // When it is linted
+  const { status, stdout } = runScript(SCRIPT, dir, ['pack.md'])
+
+  // Then each is named, with the recorder to use
+  assert.equal(status, 1)
+  const problems = stdout.trimEnd().split('\n').slice(1)
+  assert.deepEqual(problems.map((line) => line.split(', which red-proof.mjs did not write')[0]), ['- acceptance-ledger AC-1: the red cites red/by-hand.log', '- CR-1: the FIXED cell cites red/by-hand.log', '- CR-2: the FIXED cell cites red/edited.log'])
+  for (const line of problems) assert.match(line, /Prove it with red-proof\.mjs/)
 })
 
 test('a pack lists the judges every sign-off runs and those its plan selected, a re-run counting as its agent', () => {

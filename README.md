@@ -94,6 +94,24 @@ export default defineConfig({
 
 `/core:report` files a problem with skrymer-ai itself, such as a gate that refused a harmless change, as an issue on skrymer-ai: it drafts the issue from the session, scrubs it, shows it to you, and files it only on your yes. Every gate's refusal ends with a line naming the gate and `/core:report`. `report.redact` lists extra terms to take out of such a report, such as a client's brand. The report script already takes out the project's directory, remote, package and Gradle names, stack roots and paths ([ADR 0017](docs/adr/0017-problems-found-in-a-project-go-upstream-as-scrubbed-approved-issues.md)).
 
+### Test runners
+
+The sign-off proves that a test pins a criterion or a fix by running it, on a copy of the project, against a mutation that undoes what it pins. Each pack gives the command that runs one test, and a stack can give its own as `test`, with `testName` for how that command names a test (`form`, with an example after a colon; `unknown`, what it prints when it finds none; `byClass: true` when its filter takes a class and method) and `testReports` for the folder of its JUnit reports. A command that runs the same program as the pack's, such as `./gradlew :api:test --tests {test}`, keeps the pack's `testName`, less the keys the stack gives.
+
+A stack with more than one runner declares each further one under `testRunners` ([ADR 0063](docs/adr/0063-a-stack-declares-further-test-runners-and-red-proof-finds-the-one-that-declares-the-test.md)). The `web-e2e` pack declares `playwright`, for the specs under `e2e/`. A second Gradle test task is the project's to declare:
+
+```js
+stacks: { 'kotlin-spring': { roots: ['api'], testRunners: {
+  performanceTest: {
+    test: ['./gradlew', 'performanceTest', '--tests', '{test}'],
+    testReports: 'build/test-results/performanceTest',
+    files: ['src/test/**/*PerformanceTest.kt'],
+  },
+} } }
+```
+
+`files` are the globs, from the root, of the files that declare the runner's tests, which is how a test's runner is found. In a command, `{test}` is the name, `{testPattern}` a regex matching it alone, `{testTitle}` the same after a project or file name, and `{report}` the JUnit file to write, also in `env`, the runner's environment variables. A runner needs a `testName` when it runs another program than the stack's `test`. Its entry replaces the pack's of that name whole.
+
 ### Skill reminders and session context
 
 On each prompt, `core` reminds the session of the skills whose `skills.prompts` rules match it: the packs' rules first, then the project's, then `core`'s own process rules (tdd, grill-with-docs, write-a-skill, handoff). A skill named by several matching rules is one reminder carrying every reason, a skill the prompt already invokes is left out, and a prompt gets at most three. A rule marked `broad: true`, a playbook's that matches most prompts of its stack, takes a place only after every other rule's, so it never pushes out a narrower skill. Every skill a file rule gates is also named by a prompt rule, so the session is reminded of it before the gate refuses a write ([ADR 0057](docs/adr/0057-each-skill-has-a-single-responsibility-and-fits-what-a-compaction-re-attaches-whole.md)). A project rule's `pattern` is a regex, used as written, or a string, matched case-insensitively; it can set `worktreeScoped: true` for a skill a worktree serves its own copy of.

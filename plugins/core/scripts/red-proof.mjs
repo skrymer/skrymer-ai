@@ -6,10 +6,12 @@
  *
  *   node red-proof.mjs <label> --file <path> --find <text> --replace <text> --test <name>
  *
- * The mutation replaces text that is in the file exactly once. The test runs through the `test`
- * command of the stack whose root holds the file, with `{test}` standing for the name and
+ * The mutation replaces text that is in the file exactly once. The test runs through the runner
+ * whose test files declare it (test-runners.mjs, ADR 0063), one of the further ones a pack or stack
+ * declares as `testRunners`, else the `test` command of the stack whose root holds the file. Where two
+ * hold the name, it asks for the runner before it, `playwright: cart > pays`. The command runs with `{test}` standing for the name and
  * `{testPattern}` for a regex matching that name exactly, for a runner that reads the name as a
- * pattern. Each pack names the form its runner takes as `testName.form` (Gradle's FQ class and
+ * pattern, or `{testTitle}` for one that puts a project or file name before it. Each pack names the form its runner takes as `testName.form` (Gradle's FQ class and
  * method, `acme.CartTest.adds an item`; Vitest's full name, `cart > total > handles zero`), which the
  * acceptance ledger is briefed with, and a line for an unfound name repeats it. A runner that fails
  * when no test has the name, rather than running none, names what it prints then as
@@ -24,7 +26,8 @@
  * where the test fails is the red: its log, with the HEAD and `git status` it ran on, goes to
  * `skrymer-ai/red/<label>.log` in the repo's git dir, and the script prints the FIXED cell that
  * cites it. The log of a red ends `red: <test>`, which the pack lint looks for: a proof that
- * stopped leaves its log too, without that line. A test that passes with the mutation applied doesn't pin the fix, and the run fails.
+ * stopped leaves its log too, without that line. Each red is listed beside the logs (red-log.mjs),
+ * so the lint tells it from a log written by hand. A test that passes with the mutation applied doesn't pin the fix, and the run fails.
  *
  * A failing exit alone isn't the red: a compile error, a test file that doesn't load, or a run
  * killed by a signal fails too, without the test running. So the runner's JUnit report says which
@@ -58,8 +61,10 @@ import { tmpdir } from 'node:os'
 import { dirname, isAbsolute, join, relative, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { parseArgs } from 'node:util'
-import { escapeRegex, loadConfig, stackHolding } from './config.mjs'
+import { escapeRegex, loadConfig } from './config.mjs'
 import { ledgerReport, mutationsOf, testRows } from './ledger-report.mjs'
+import { recordRed } from './red-log.mjs'
+import { runnerFor } from './test-runners.mjs'
 
 const SCRIPT = fileURLToPath(import.meta.url)
 const PLUGIN_ROOT = join(dirname(SCRIPT), '..')
@@ -162,8 +167,6 @@ async function projectConfig(label, projectDir) {
 async function prove(config, projectDir, { label, file, find, replace, test, pinned = 'the fix', quiet = false }) {
   const inProject = relative(projectDir, resolve(projectDir, file))
   if (!inProject || inProject.startsWith('..') || isAbsolute(inProject)) throw new Stop(`${file} is outside the project, and a mutation changes a file in it.`, 'mutation')
-  const stack = stackHolding(config, file)
-  if (!stack) throw new Stop(`no stack whose root holds ${file} has a test command. A pack's \`test\`, or a stack's own, names one.`)
   if (!existsSync(resolve(projectDir, file))) throw new Stop(`${file} is not in the project.`, 'mutation')
   const source = readFileSync(resolve(projectDir, file), 'utf8')
   const times = source.split(find).length - 1
@@ -173,29 +176,39 @@ async function prove(config, projectDir, { label, file, find, replace, test, pin
   const inTop = relative(realpathSync(top), realpathSync(resolve(projectDir, file)))
   // A link inside the project can still lead out of the repo, where the copy can't hold it.
   if (inTop.startsWith('..') || isAbsolute(inTop)) throw new Stop(`${file} leads outside the repo, and a mutation changes a file in it.`, 'mutation')
-  // The stack root as the repo's top sees it, for a project in a folder of its repo.
-  const rootFromTop = join(relative(realpathSync(top), realpathSync(projectDir)), stack.root)
+  const projectFromTop = relative(realpathSync(top), realpathSync(projectDir))
+  const tracked = git(top, 'ls-files', '-co', '--exclude-standard', '-z').split('\0').filter(Boolean)
+  const { runner: stack, name, unrun, shared } = runnerFor(config, projectDir, tracked.map((path) => relative(projectFromTop, path)).filter((path) => !path.startsWith('..')), { test, file: inProject })
+  if (shared) throw new Stop(`"${test}" is a test of ${shared.length} runners: ${shared.map(({ label, path }) => `${label} (${path})`).join(' and ')}. Name the runner before it, such as "${shared.at(-1).label}: ${test}".`, 'mutation')
+  // A test no configured runner runs is the config's gap, so running the ledger again can't mend it.
+  const unconfigured = unrun && `"${test}" is declared in ${unrun}, which no configured runner has among its test files, so nothing ran it. Declare its runner under the stack's \`testRunners\` in the project config, with those files, and prove it again.${stack?.name ? ` If the stack's own command does run that file, the name isn't in its form, ${stack.name.form}.` : ''}`
+  if (!stack) throw new Stop(unconfigured || `no stack whose root holds ${file} has a test command. A pack's \`test\`, or a stack's own, names one.`)
+  // The runner's root as the repo's top sees it, for a project in a folder of its repo.
+  const rootFromTop = join(projectFromTop, stack.root)
   const copy = mkdtempSync(join(tmpdir(), 'red-proof-'))
   try {
-    for (const path of git(top, 'ls-files', '-co', '--exclude-standard', '-z').split('\0').filter(Boolean)) {
+    for (const path of tracked) {
       if (!existsSync(join(top, path))) continue
       mkdirSync(dirname(join(copy, path)), { recursive: true })
       copyFileSync(join(top, path), join(copy, path))
     }
-    for (const dir of new Set(['', relative(realpathSync(top), realpathSync(projectDir)), rootFromTop])) {
+    for (const dir of new Set(['', projectFromTop, rootFromTop, ...config.stacks.map(({ root }) => join(projectFromTop, root))])) {
       const modules = join(top, dir, 'node_modules')
       if (existsSync(modules) && !existsSync(join(copy, dir, 'node_modules'))) symlinkSync(modules, join(copy, dir, 'node_modules'), 'dir')
     }
     const reportFile = join(copy, '.red-proof-junit.xml')
     const reportsIn = stack.reports && join(copy, rootFromTop)
-    const writesReport = stack.run.some((word) => word.includes('{report}'))
+    const writesReport = [...stack.run, ...Object.values(stack.env ?? {})].some((word) => word.includes('{report}'))
     const reported = writesReport || Boolean(reportsIn)
     // One pass with a replacer, so a placeholder or a $ inside the name or the mutation is written as given.
     // A " > " between names matches a space too: Vitest 5 joins a describe block and its test with
     // " > ", Node and Vitest before 5 with a space.
-    const pattern = test.split(' > ').map(escapeRegex).join('(?: > | )')
-    const fill = { '{testPattern}': `^${pattern}$`, '{test}': test, '{report}': reportFile }
-    const words = stack.run.map((word) => word.replace(/\{testPattern\}|\{test\}|\{report\}/g, (placeholder) => fill[placeholder]))
+    const titles = name.split(' > ').map(escapeRegex)
+    // Playwright matches the project, the file, the describe blocks and the test, each followed by its tags, joined by spaces.
+    const tags = '(?: @\\S+)*'
+    const fill = { '{testPattern}': `^${titles.join('(?: > | )')}$`, '{testTitle}': `(?:^| )${titles.join(`${tags}(?: > | )`)}${tags}$`, '{test}': name, '{report}': reportFile }
+    const filled = (word) => word.replace(/\{testPattern\}|\{testTitle\}|\{test\}|\{report\}/g, (placeholder) => fill[placeholder])
+    const words = stack.run.map(filled)
     const out = resolve(projectDir, git(projectDir, 'rev-parse', '--git-path', 'skrymer-ai/red'))
     mkdirSync(out, { recursive: true })
     const logPath = join(out, `${label}.log`)
@@ -203,16 +216,17 @@ async function prove(config, projectDir, { label, file, find, replace, test, pin
     // A runner started inside another, as this script's tests start it, would skip its files, and
     // pnpm's check before a run would install through the linked node_modules.
     const { NODE_TEST_CONTEXT, ...rest } = process.env
-    const env = { ...rest, pnpm_config_verify_deps_before_run: 'false' }
+    const own = Object.entries(stack.env ?? {}).map(([key, value]) => [key, filled(value)])
+    const env = { ...rest, pnpm_config_verify_deps_before_run: 'false', ...Object.fromEntries(own) }
     const reportFiles = () => [...(writesReport && existsSync(reportFile) ? [reportFile] : []), ...(reportsIn ? reportsUnder(reportsIn, stack.reports) : [])]
     const runTest = () => {
       rmSync(reportFile, { force: true })
       for (const file of reportsIn ? reportsUnder(reportsIn, stack.reports) : []) rmSync(file, { force: true })
-      writeSync(log, `$ ${words.join(' ')}\n`)
+      writeSync(log, `$ ${[...own.map((pair) => pair.join('=')), ...words].join(' ')}\n`)
       const result = spawnSync(words[0], words.slice(1), { cwd: join(copy, rootFromTop), env, stdio: ['ignore', log, log] })
       writeSync(log, `exit: ${result.error?.message ?? result.status ?? result.signal}\n`)
       const files = reported ? reportFiles() : []
-      return { ...result, files, cases: reported ? casesNamed(test, files, { byClass: stack.name?.byClass === true }) : null }
+      return { ...result, files, cases: reported ? casesNamed(name, files, { byClass: stack.name?.byClass === true }) : null }
     }
     const noReport = `the runner wrote no JUnit report${writesReport ? ` to ${reportFile}` : ''}${reportsIn ? ` under ${stack.reports}` : ''}`
     try {
@@ -221,14 +235,16 @@ async function prove(config, projectDir, { label, file, find, replace, test, pin
       if (green.error) throw new Stop(`the test command could not start (${green.error.message}). Log: ${logPath}`)
       if (green.signal) throw new Stop(`the run without the mutation was killed by ${green.signal}. Log: ${logPath}`)
       // How the stack names a test, so a LEDGER row for an unfound name says what the ledger should have written.
-      const form = stack.name ? ` This stack names a test as ${stack.name.form}.` : ''
+      const others = (config.runners ?? []).filter(({ label }) => label !== stack.label).map(({ label }) => `"${label}: ${name}"`)
+      const form = `${stack.name ? ` ${stack.runner ? `The ${stack.label} runner` : 'This stack'} names a test as ${stack.name.form}.` : ''}${others.length ? ` If another runner's, name that first: ${others.join(' or ')}.` : ''}`
       // A runner that fails when no test has the name (Gradle's --tests) failed for the ledger's name, not the
       // code, unless the report holds the test: a module of a multi-module build without it fails the same way.
       if (green.status !== 0 && stack.name?.unknown && !green.cases?.length && readFileSync(logPath, 'utf8').includes(stack.name.unknown)) {
-        throw new Stop(`"${test}" didn't run without the mutation: the runner found no test by that name.${form} Log: ${logPath}`, 'mutation')
+        throw unconfigured ? new Stop(`${unconfigured} Log: ${logPath}`) : new Stop(`"${test}" didn't run without the mutation: the runner found no test by that name.${form} Log: ${logPath}`, 'mutation')
       }
       if (green.status !== 0) throw new Stop(`"${test}" fails without the mutation, so its failure with it proves nothing. A dependency the branch added that the project hasn't installed fails it too. Log: ${logPath}`)
       if (reported && !green.files.length) throw new Stop(`${noReport}, so it can't say which tests ran. Check the command's report option. Log: ${logPath}`)
+      if (green.cases?.length === 0 && unconfigured) throw new Stop(`${unconfigured} Log: ${logPath}`)
       if (green.cases?.length === 0) throw new Stop(`"${test}" didn't run without the mutation: no test by that name is in the report.${form} Log: ${logPath}`, 'mutation')
       writeFileSync(join(copy, inTop), source.replace(find, () => replace))
       writeSync(log, `mutation: ${file}: "${find}" → "${replace}"\n`)
@@ -242,6 +258,7 @@ async function prove(config, projectDir, { label, file, find, replace, test, pin
       if (red.cases && !red.cases.some(({ failed }) => failed)) throw new Stop(`"${test}" passed against the mutant, though the run failed for another reason, so it doesn't pin ${pinned}. Log: ${logPath}`, 'green')
       // Only a proof ends its log so: pack-lint takes a log without this line for a run that proved nothing.
       writeSync(log, `red: ${test}\n`)
+      recordRed(logPath)
       const note = reported ? '' : `note: the test command writes no JUnit report, so this red can't be confirmed as "${test}" failing rather than the run failing before it.\n`
       if (!quiet) process.stdout.write(`${note}red: "${test}" fails against the mutant.\n`)
       return { logPath, note }
@@ -265,9 +282,9 @@ function reportsUnder(dir, reports) {
 
 /**
  * A name as runners spell it, compared loosely: no parameter list or case index after a JUnit
- * method (`total(int)[1]`), describe blocks joined by spaces.
+ * method (`total(int)[1]`), describe blocks joined by spaces, as by Vitest's " > " or Playwright's " › ".
  */
-const loose = (name) => name.replace(/\([^()]*\)(?:\[\d+\])?$/, '').replace(/\s*>\s*/g, ' ').trim()
+const loose = (name) => name.replace(/\([^()]*\)(?:\[\d+\])?$/, '').replace(/\s*[>›]\s*/g, ' ').trim()
 
 const XML_ENTITIES = { amp: '&', lt: '<', gt: '>', quot: '"', apos: "'" }
 /** [text] with XML's entities read, twice over, since Node's reporter escapes some twice. */

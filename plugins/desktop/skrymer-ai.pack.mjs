@@ -836,6 +836,8 @@ export default {
   test: ['pnpm', 'exec', 'vitest', 'run', '-t', '{testPattern}', '--reporter=default', '--reporter=junit', '--outputFile.junit={report}'],
   // How `-t` names one test, which the acceptance ledger is briefed with, as the react pack's.
   testName: { form: 'the names of its enclosing describe blocks and the test\'s own name, joined by " > ", on one line, with no file name, as Vitest\'s -t matches a full name: shell > window > opens at its saved size' },
+  // The files declaring Vitest's tests, by which red-proof tells one from a test in e2e/, which is Playwright's.
+  testFiles: ['*.{test,spec}.{js,mjs,cjs,jsx,ts,mts,cts,tsx}', '!(e2e)/**/*.{test,spec}.{js,mjs,cjs,jsx,ts,mts,cts,tsx}'],
   check: [
     ['pnpm', 'typecheck'],
     ['pnpm', 'lint'],

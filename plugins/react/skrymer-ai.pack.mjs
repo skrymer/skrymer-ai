@@ -196,6 +196,8 @@ export default {
   // How `-t` names one test, which the acceptance ledger is briefed with: Vitest matches the pattern
   // against the full name, its describe blocks and the test joined by " > ", and skips the rest.
   testName: { form: 'the names of its enclosing describe blocks and the test\'s own name, joined by " > ", on one line, with no file name, as Vitest\'s -t matches a full name: cart > total > handles zero' },
+  // The files declaring Vitest's tests, by which red-proof tells one from a test in e2e/, which is Playwright's.
+  testFiles: ['*.{test,spec}.{js,mjs,cjs,jsx,ts,mts,cts,tsx}', '!(e2e)/**/*.{test,spec}.{js,mjs,cjs,jsx,ts,mts,cts,tsx}'],
   // A root generating its API client regenerates it first, failing when that changed the client it
   // found, so the lint, the type check and the tests run on the client the document generates (ADR 0040).
   // Core hands the regeneration step, and the command as the root's package manager runs it, as the

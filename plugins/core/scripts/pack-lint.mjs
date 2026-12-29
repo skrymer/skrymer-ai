@@ -30,7 +30,8 @@
  * lists that no row's finding names. Paths are relative to where it runs.
  *
  * Evidence has to prove something, not only exist. A FIXED or MET cell's log ends with the line
- * red-proof writes for a red alone, `red: <test>`, naming the cell's own test. The Sources hold the
+ * red-proof writes for a red alone, `red: <test>`, naming the cell's own test, and is one red-proof wrote
+ * (red-log.mjs), as it left it, not one written by hand. The Sources hold the
  * test weakening check, the adversary and the acceptance ledger, which every sign-off runs, and the
  * judge of each gate the branch's plan selected (sign-off-state.mjs); an agent that found nothing is a source with 0. A
  * REFACTORED or RESTORED commit is one the branch holds, and a REFACTORED one rewrote no assertion
@@ -96,6 +97,7 @@ import { ANSWER, APPLIED, OUTCOME, STANDING, appliedAnswers, decisionProblems, d
 import { LOGGED, RESOLUTIONS, ruledAnswers, ruling } from './rulings.mjs'
 import { criterionOf, ledgerReport, mutationsOf, testRows, verdictIds } from './ledger-report.mjs'
 import { cells, Stop, tableUnder } from './markdown-table.mjs'
+import { isRecorded } from './red-log.mjs'
 import { copyPack, whereCopied } from './pack-copy.mjs'
 import { openRejections, verdictsIn, withoutVerdict } from './resolutions-report.mjs'
 import { CLASSES, STEPS } from './finding-classes.mjs'
@@ -163,7 +165,7 @@ async function main(args, projectDir) {
   const rows = tableUnder(markdown, 'Resolutions', RESOLUTIONS).map((row) => ({ ...row, class: unquote(row.class), step: unquote(row.step) }))
   const ledgerRows = ledgerRowsOf(markdown)
   const exists = (file) => existsSync(resolve(projectDir, file))
-  const provesRed = (log, test) => readFileSync(resolve(projectDir, log), 'utf8').trimEnd().split('\n').at(-1) === `red: ${test.replaceAll('\\|', '|')}`
+  const redFault = (log, test) => faultOf(resolve(projectDir, log), test)
   const problems = []
   // Each ledger's report, read once: the findings count and the Ledger table both need it.
   const reports = new Map(sources.filter(({ agent, transcript }) => agent.startsWith(LEDGER) && exists(transcript)).map(({ agent, transcript }) => [agent, ledgerReport(resolve(projectDir, transcript), { saved: false })]))
@@ -211,7 +213,7 @@ async function main(args, projectDir) {
   for (const [agent, report] of reports) {
     const transcript = sources.find((source) => source.agent === agent).transcript
     const later = sources.map((source) => source.agent).filter((other) => ledgerRun(other) > ledgerRun(agent))
-    problems.push(...ledgerProblems(agent, transcript, report, { ledgerRows, rows, exists, provesRed, later, final: values.final }))
+    problems.push(...ledgerProblems(agent, transcript, report, { ledgerRows, rows, exists, redFault, later, final: values.final }))
   }
   const agents = new Set(sources.map(({ agent }) => agent))
   problems.push(...missingJudges(projectDir, agents))
@@ -276,7 +278,7 @@ async function main(args, projectDir) {
       const fixed = FIXED.exec(resolution)
       if (!fixed) problems.push(`${id}: a FIXED cell reads "FIXED: <test> — red <log path>", not "${resolution}".`)
       else if (!exists(fixed[2])) problems.push(`${id}: the FIXED cell cites ${fixed[2]}, which does not exist.`)
-      else if (!provesRed(fixed[2], fixed[1])) problems.push(`${id}: the FIXED cell cites ${fixed[2]}, ${NO_RED(fixed[1])}`)
+      else if (redFault(fixed[2], fixed[1])) problems.push(`${id}: the FIXED cell cites ${fixed[2]}, ${redFault(fixed[2], fixed[1])}`)
     } else if (/^REFACTORED\b/.test(resolution)) {
       const refactored = REFACTORED.exec(resolution)
       if (!agent.startsWith(DESIGN)) problems.push(`${id}: only a design finding is fixed by a refactor; a ${agent} finding is FIXED with a recorded red.`)
@@ -417,7 +419,7 @@ function subjectsOf(sources, rows, pathOf) {
  * none of its forms, an id two rows share, a mutation that won't read, is a problem until a later
  * ledger replaces it.
  */
-function ledgerProblems(agent, transcript, report, { ledgerRows, rows, exists, provesRed, later, final }) {
+function ledgerProblems(agent, transcript, report, { ledgerRows, rows, exists, redFault, later, final }) {
   if (report === null) return [`${agent}: ${transcript} holds no hand-back, so its MET (test) rows can't be held to their reds.`]
   const problems = []
   const { rows: testList, faults } = testRows(report)
@@ -442,7 +444,7 @@ function ledgerProblems(agent, transcript, report, { ledgerRows, rows, exists, p
     const [met, demoted, superseded] = [MET.exec(row.red), DEMOTED.exec(row.red), SUPERSEDED.exec(row.red)]
     if (met && met[1] !== test) problems.push(`${agent} ${id}: the red names "${met[1]}", and the row's test is "${test}".`)
     else if (met && !exists(met[2])) problems.push(`${agent} ${id}: the red cites ${met[2]}, which does not exist.`)
-    else if (met && !provesRed(met[2], test)) problems.push(`${agent} ${id}: the red cites ${met[2]}, ${NO_RED(test)}`)
+    else if (met && redFault(met[2], test)) problems.push(`${agent} ${id}: the red cites ${met[2]}, ${redFault(met[2], test)}`)
     else if (demoted && !rows.some((each) => each.id.split('.')[0] === demoted[1] && each.agent === agent)) problems.push(`${agent} ${id}: MISSING → ${demoted[1]} cites no Resolutions row of ${agent}.`)
     else if (superseded && !later.includes(superseded[1]) && !waits(superseded[1])) problems.push(`${agent} ${id}: LEDGER → ${superseded[1]} names no later ledger the Sources list.`)
     else if (!met && !demoted && !superseded) problems.push(`${agent} ${id}: a Ledger cell reads ${cellForms}, not "${row.red}".`)
@@ -451,6 +453,12 @@ function ledgerProblems(agent, transcript, report, { ledgerRows, rows, exists, p
     problems.push(`${agent} ${id}: the ledger has no MET (test) row by this id; a Ledger cell is ${cellForms}, for a MET (test) row only.`)
   }
   return problems
+}
+
+/** Why the [log] is no evidence of a red of [test], after its name, or null when red-proof recorded that red in it. */
+function faultOf(log, test) {
+  if (readFileSync(log, 'utf8').trimEnd().split('\n').at(-1) !== `red: ${test.replaceAll('\\|', '|')}`) return NO_RED(test)
+  return isRecorded(log) ? null : 'which red-proof.mjs did not write, or which changed since, so nothing shows what ran. Prove it with red-proof.mjs, and cite the log it prints; a test in a runner it has no command for needs that runner under `testRunners` in the project config.'
 }
 
 /** Why a log that doesn't end with red-proof's line for [test] is no evidence, after the log's name. */
