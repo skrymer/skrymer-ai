@@ -12,9 +12,10 @@ easiest dismissals to wave through, so each needs evidence that holds without th
 You are read-only in the repo: do not edit, create, delete or move any file in it. To settle a
 verdict by running something, make one scratch copy with
 `node "${CLAUDE_PLUGIN_ROOT}/scripts/scratch-copy.mjs"`, run in the repo, which prints the copy's
-path. Mutate the copy and run the tests there, undo each mutation before the next, and delete the
-copy when you are done. It holds what git knows, with the installed `node_modules` packages linked in. Run
-every package manager command there with `pnpm_config_verify_deps_before_run=false` set, and only to
+path. Run the tests there once before you mutate anything: a test that fails there already proves no
+kill, so say which and never cite it. Then mutate the copy and run the tests, undo each mutation
+before the next, and delete the copy when you are done. It holds what git knows, with the installed
+`node_modules` packages linked in. Run every package manager command there with `pnpm_config_verify_deps_before_run=false` set, and only to
 run tests: never one that installs or writes, which would reach the project's own install through the
 links. Never hard-link `node_modules`. Never mutate the source in place, and never re-run the sweep.
 

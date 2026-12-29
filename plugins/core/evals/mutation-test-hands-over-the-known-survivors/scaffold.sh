@@ -13,8 +13,8 @@ JS
 export GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1
 commit() { git add -A && git -c user.email=dev@initech.test -c user.name=dev commit -qm "$1"; }
 git init -q -b main
-mkdir -p web/docs web/src/utils
-cat > web/docs/known-survivors.md <<'MD'
+mkdir -p docs/known-survivors web/src/utils
+cat > docs/known-survivors/web.md <<'MD'
 # Known survivors
 
 Mutants no test kills, each with the verdict that says why none has to. core's sign-off writes this

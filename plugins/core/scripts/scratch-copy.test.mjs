@@ -9,9 +9,9 @@ import { tempDir } from './temp-dir.mjs'
 
 const SCRIPT = join(dirname(fileURLToPath(import.meta.url)), 'scratch-copy.mjs')
 
-/** The scratch copy the script makes of the repo [dir] is in, in a temp dir of the test's own. */
-function copyOf(dir) {
-  const { status, stdout, stderr } = runScript(SCRIPT, dir, [], { TMPDIR: tempDir('scratch-') })
+/** The scratch copy the script makes of the repo [dir] is in, in the temp dir [into], one of the test's own. */
+function copyOf(dir, into = tempDir('scratch-')) {
+  const { status, stdout, stderr } = runScript(SCRIPT, dir, [], { TMPDIR: into })
   assert.equal(status, 0, stdout + stderr)
   return { copy: stdout.trimEnd(), note: stderr }
 }
@@ -46,19 +46,25 @@ test('the copy resolves the installed packages, and what a run writes beside the
     'web/node_modules/@acme/tax/package.json': '{ "type": "module", "exports": "./index.js" }\n',
     'web/node_modules/@acme/tax/index.js': 'export const tax = 3\n',
     'web/node_modules/.vite/results.json': 'real\n',
+    'web/node_modules/.tmp/tsbuildinfo': 'real\n',
+    'web/node_modules/.prisma/client.js': 'real\n',
+    'web/node_modules/.bin/run': 'real\n',
+    'web/node_modules/.pnpm/lock.yaml': 'real\n',
     'web/node_modules/.modules.yaml': 'real\n',
   })
 
   // When the copy runs code that imports both, and a runner there writes its cache and the installer's record
   const { copy, note } = copyOf(dir)
   const run = spawnSync('node', ['run.mjs'], { cwd: join(copy, 'web'), encoding: 'utf8' })
-  mkdirSync(join(copy, 'web/node_modules/.vite'), { recursive: true })
-  for (const file of ['.vite/results.json', '.modules.yaml']) writeFileSync(join(copy, 'web/node_modules', file), 'copy\n')
+  const written = ['.vite/results.json', '.tmp/tsbuildinfo', '.prisma/client.js', '.modules.yaml']
+  for (const folder of ['.vite', '.tmp', '.prisma']) mkdirSync(join(copy, 'web/node_modules', folder), { recursive: true })
+  for (const file of written) writeFileSync(join(copy, 'web/node_modules', file), 'copy\n')
 
   // Then the packages resolve without being copied, the real node_modules is as it was, and pnpm's own way in is named
   assert.equal(run.stdout, '5\n', run.stderr)
   assert.ok(lstatSync(join(copy, 'web/node_modules/fees')).isSymbolicLink())
-  for (const file of ['.vite/results.json', '.modules.yaml']) assert.equal(readFileSync(join(dir, 'web/node_modules', file), 'utf8'), 'real\n')
+  for (const file of ['.bin/run', '.pnpm/lock.yaml']) assert.equal(readFileSync(join(copy, 'web/node_modules', file), 'utf8'), 'real\n')
+  for (const file of written) assert.equal(readFileSync(join(dir, 'web/node_modules', file), 'utf8'), 'real\n')
   assert.match(note, /pnpm_config_verify_deps_before_run=false/)
 })
 
@@ -67,12 +73,32 @@ test("a workspace's own packages lead to the copy, so a mutant in one is what th
   const dir = gitProject({ '.gitignore': 'node_modules/\n', 'app/package.json': '{}\n', 'packages/money/package.json': '{}\n', 'packages/money/index.js': 'real\n' })
   mkdirSync(join(dir, 'app/node_modules/@acme'), { recursive: true })
   symlinkSync('../../../packages/money', join(dir, 'app/node_modules/@acme/money'))
+  symlinkSync('../../..', join(dir, 'app/node_modules/@acme/shop'))
 
   // When it is copied
   const { copy } = copyOf(dir)
 
-  // Then the app's link leads to the copied package
+  // Then the app's links lead to the copied package, and to the copy's top for the one that is the repo itself
+  assert.equal(realpathSync(join(copy, 'app/node_modules/@acme/shop')), realpathSync(copy))
   assert.equal(realpathSync(join(copy, 'app/node_modules/@acme/money')), realpathSync(join(copy, 'packages/money')))
+})
+
+test('a package from outside the repo leads to where it is, whatever lies beside the copy', () => {
+  // Given a repo that links a package from a folder beside it, and a folder of that name beside the copy
+  const parent = tempDir('beside-')
+  const dir = join(parent, 'app')
+  writeFiles(parent, { 'money/index.js': 'real\n', 'app/.gitignore': 'node_modules/\n', 'app/package.json': '{}\n' })
+  git(dir, 'init', '-q')
+  mkdirSync(join(dir, 'node_modules'))
+  symlinkSync('../../money', join(dir, 'node_modules/money'))
+  const into = tempDir('scratch-')
+  writeFiles(into, { 'money/index.js': 'another\n' })
+
+  // When it is copied
+  const { copy } = copyOf(dir, into)
+
+  // Then the copy's link leads to the package
+  assert.equal(readFileSync(join(copy, 'node_modules/money/index.js'), 'utf8'), 'real\n')
 })
 
 test('a node_modules that is itself a link is read through, and a nested checkout is left out', () => {

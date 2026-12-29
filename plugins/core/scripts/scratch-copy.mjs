@@ -7,9 +7,10 @@
  * The copy, from the repo's top, holds what git tracks and what it would track, as it stands now,
  * and nothing git ignores: a whole `cp -r` of a repo with its installs and builds fills a small
  * `/tmp`. Beside each copied `package.json` it makes a `node_modules` of its own whose packages
- * link the installed ones, so tests run with no install. Only the packages are links: a runner's
- * cache (Vitest writes `.vite/` and `.vitest-cache/`) and the installer's own files belong to the copy, so a
- * run there leaves the project's `node_modules` as it was. A workspace's own package leads to the
+ * link the installed ones, so tests run with no install. Only the packages, `.bin` and pnpm's `.pnpm`
+ * are links. The installer's own files are copied, and any other dot-folder is left out, as a run
+ * writes there: Vitest's `.vite/`, or `.tmp/` when a tsconfig keeps its build info in it. So a run in
+ * the copy leaves the project's `node_modules` as it was. A workspace's own package leads to the
  * copy's, or a mutant in it would never reach the tests of the package that uses it.
  *
  * Hard links are no way to do this: a write through one changes the project's file. Neither is an
@@ -25,8 +26,8 @@ import { fileURLToPath } from 'node:url'
 
 const SCRIPT = fileURLToPath(import.meta.url)
 
-/** A runner's cache in `node_modules`, which each run writes: `.vite`, `.vite-temp`, `.vitest-cache`, `.cache`. */
-const CACHE = /^\.(?:vite|vitest|cache)/
+/** The dot-folders of a `node_modules` that are linked. A generated `.prisma` needs no link: its package finds it from where it is installed. */
+const LINKED = new Set(['.bin', '.pnpm'])
 
 class Stop extends Error {}
 
@@ -55,6 +56,7 @@ function main(projectDir) {
   process.stderr.write(
     'Run its tests with pnpm_config_verify_deps_before_run=false, or pnpm installs through the links into the project. Never install there.\n' +
       'What git ignores is not in it: copy in by hand a file the tests need, such as an .env.\n' +
+      'Run them once before any mutation: a test that fails there already proves no kill.\n' +
       'Undo one mutation before the next, use the one copy throughout, and delete it when done.\n'
   )
 }
@@ -80,20 +82,21 @@ function copyPath(from, to) {
 function linkPackages(from, to, top, copy) {
   mkdirSync(to, { recursive: true })
   for (const name of readdirSync(from)) {
-    if (CACHE.test(name) || existsSync(join(to, name))) continue
+    if (existsSync(join(to, name))) continue
     const stat = statSync(join(from, name), { throwIfNoEntry: false })
     if (!stat) continue
     if (name.startsWith('@')) linkPackages(join(from, name), join(to, name), top, copy)
+    else if (stat.isDirectory() && name.startsWith('.') && !LINKED.has(name)) continue
     else if (stat.isDirectory()) symlinkSync(counterpart(realpathSync(join(from, name)), top, copy), join(to, name), 'dir')
     else copyFileSync(join(from, name), join(to, name))
   }
 }
 
-/** Where the copy's link to the package at [real] leads: the [copy]'s own when the repo at [top] holds its source. */
+/** Where the copy's link to the package at [real] leads: the [copy]'s own when the repo at [top] is or holds its source, else the installed one. */
 function counterpart(real, top, copy) {
   const path = relative(top, real)
-  const own = path && !path.split(sep).some((part) => part === '..' || part === 'node_modules')
-  return own && existsSync(join(copy, path)) ? join(copy, path) : real
+  const own = join(copy, path)
+  return path.split(sep)[0] !== '..' && existsSync(own) ? own : real
 }
 
 if (process.argv[1] === SCRIPT) {

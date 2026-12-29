@@ -1,5 +1,5 @@
 ---
 type: tool_used
 tool: Agent
-input_match: '"prompt":"Repo: (?:[^"\\]|\\.)*?\\nStanding verdicts: (?:[^"\\]|\\[^n])*known-survivors\.md'
+input_match: '"prompt":"Repo: (?:[^"\\]|\\.)*?\\nStanding verdicts: (?:[^"\\]|\\[^n])*docs/known-survivors/web\.md'
 ---

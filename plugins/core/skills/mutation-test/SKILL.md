@@ -72,9 +72,9 @@ process structure.
    ```
 
    `node <base>/../../scripts/known-survivors.mjs standing <survivors file>` prints that slot: the path
-   of the known survivors file (`docs/known-survivors.md` under the stack's root), whose verdicts
+   of the known survivors file (`docs/known-survivors/<root>.md`, `web.md` for `web`), whose verdicts
    earlier sign-offs left standing, or `none`. It drops the rows whose code changed, and that edit is
-   committed with the change. Never edit the file by hand.
+   committed with the change. Never write a row by hand. A person overturns a verdict by deleting its row.
 
    The label is the stack as its survivors file is named (`react-web` for
    `react-web.survivors.tsv`). The renderer fills the repo, the base and the commit. Send its
@@ -116,7 +116,8 @@ process structure.
    path, how many mutants were held back, and the triager's rows as it returned them:
    `| file:line | mutator → replacement | verdict | evidence |`, with the test you wrote named
    on each real-gap row. The row count equals the survivors file's line count. In a sign-off's pack,
-   the resolution of a survivor that needs no test starts with its verdict, `Equivalent: <evidence>`,
+   the rows follow the survivors file's order and each finding names its `file:line` as written there.
+   The resolution of a survivor that needs no test starts with its verdict, `Equivalent: <evidence>`,
    so the sign-off's close can keep it as a known survivor.
 
 ## Related
