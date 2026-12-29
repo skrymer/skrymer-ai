@@ -29,6 +29,14 @@ export function machineNeeds(fragments, projectDir, { mise = MISE_CONFIGS.find((
   return [...unique, ...(mise ? [MISE(mise)] : [])]
 }
 
+/**
+ * The project's own plugin a pack's `lsp` entry may name (`projectPlugin`), which stands in for its
+ * official one: the `path` of its manifest in a project and its `id` in the settings. Claude Code loads
+ * a plugin folder in a project's `.claude/skills/` with no marketplace and no install
+ * (https://code.claude.com/docs/en/plugins/loading#plugins-shared-through-a-repository).
+ */
+export const projectPluginAt = (name) => ({ path: join('.claude', 'skills', name, '.claude-plugin', 'plugin.json'), id: `${name}@skills-dir` })
+
 /** Whether [command] is on the PATH. */
 export const onPath = (command) => spawnSync('sh', ['-c', 'command -v "$1"', 'sh', command], { stdio: 'ignore' }).status === 0
 
