@@ -932,6 +932,8 @@ function devPortSteps(read, verify) {
 
 /** Where setup copies this pack's styling preset, `lint/eslint-theme.mjs`, as the root's ESLint config imports it. */
 export const THEME_RULES = 'eslint/theme-rules.mjs'
+/** Where setup copies the desktop pack's lint preset for the SPA, whose own pack this one can't import. */
+const DESKTOP_RULES = 'eslint/desktop-rules.mjs'
 
 /** The plugin the styling preset reads class names with. */
 const TAILWIND_LINTER = 'eslint-plugin-better-tailwindcss'
@@ -1397,7 +1399,7 @@ function lintsCopies(code, read, dir) {
   if (!ignored || !lintsWholeRoot(read) || leavesOut(ignored, dir)) return false
   // An ignores by shorthand, or a config of the project's own beside this one but a preset setup copies in.
   if (/[{,]\s*ignores\s*[,}]/.test(withoutStrings(code))) return false
-  if ([...code.matchAll(/(?:\bfrom\s*|\b(?:require|import)\s*\(\s*)["'](\.[^"']*)["']/g)].some(([, from]) => ![THEME_RULES, TEST_RULES, MSW_PRESET].includes(posix.normalize(from)))) return false
+  if ([...code.matchAll(/(?:\bfrom\s*|\b(?:require|import)\s*\(\s*)["'](\.[^"']*)["']/g)].some(([, from]) => ![THEME_RULES, TEST_RULES, MSW_PRESET, DESKTOP_RULES].includes(posix.normalize(from)))) return false
   if (!/\bincludeIgnoreFile\s*\(/.test(code)) return true
   // It may include another's .gitignore than the root's own.
   const own = read('.gitignore')

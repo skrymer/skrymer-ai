@@ -963,6 +963,21 @@ test('the wizard spreads the SPA preset last in the frontend\'s ESLint config, o
   assert.throws(() => withSpaRules('module.exports = []\n'), /spaRules/)
 })
 
+test('the react pack still names Stryker’s copies to ignore in a SPA whose ESLint config takes the shell’s preset', () => {
+  // Given a SPA linting its whole root, with the shell's lint preset wired in and no ignore of Stryker's temp dir
+  const files = {
+    'package.json': JSON.stringify({ scripts: { lint: 'eslint .' } }),
+    'stryker.config.json': '{ "testRunner": "vitest" }',
+    'eslint.config.js': withSpaRules('import { defineConfig, globalIgnores } from "eslint/config"\nexport default defineConfig([\n  globalIgnores(["dist"]),\n  {\n    files: ["src/**"],\n  },\n])\n'),
+  }
+
+  // When the react pack reads the root's steps
+  const steps = reactPack.hand({ read: (path) => files[path] ?? null, files: Object.keys(files), check: [], mutation: reactPack.mutation })
+
+  // Then it names the ignore, as it does without that preset
+  assert.ok(steps.some(({ path, todo }) => path === 'eslint.config.js' && todo.includes("add '.stryker-tmp' to its globalIgnores")), JSON.stringify(steps))
+})
+
 test('setup copies both lint presets into a desktop app that lints, and asks for the edits that spread them', () => {
   // Given the app wired as the wizard wires it, one spreading neither on Prettier, one importing the shell's from elsewhere, and one without ESLint
   const starterConfig = readFileSync(join(CREATE, 'eslint.config.js'), 'utf8')
