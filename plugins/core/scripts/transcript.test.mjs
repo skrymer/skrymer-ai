@@ -479,6 +479,21 @@ test('a verify walker that passed its check is not held to the checkout again, o
   assert.deepEqual(results.map(({ status }) => status), [0, 0])
 })
 
+test('check --pack rejects a verify walker whose repo was never compared as it returned, until its own check has done that', () => {
+  // Given a pack whose walker left the repo as it was, though nobody checked it as it returned
+  const { dir, path, check } = walked()
+  mkdirSync(join(dir, 'docs'), { recursive: true })
+  writeFileSync(join(dir, 'docs', 'sources.md'), `## Sources\n\n| agent | transcript | findings |\n| --- | --- | --- |\n| verify-walker | ${path} | 0 |\n`)
+
+  // When the pack is checked, then the walker, then the pack again
+  const [skipped, alone, after] = [check('--pack', 'docs/sources.md'), check(), check('--pack', 'docs/sources.md')]
+
+  // Then the first is rejected with the check that was left out, and the last passes
+  assert.equal(skipped.status, 1)
+  assert.match(skipped.stdout, /^REJECTED: verify-walker: .*: the repo was never compared with how it was when this walk was briefed\. Run transcript\.mjs check <transcript> verify-walker/)
+  assert.deepEqual([alone.status, after.status], [0, 0], after.stdout)
+})
+
 test('check --pack checks every judging source by its name, and says which are rejected and why beside those that pass', () => {
   // Given a pack whose adversary and arbiter were sent their rendered briefs, beside the weakening check, and one that also lists a reviewer sent a pointer
   const dir = project()

@@ -58,8 +58,9 @@
  *       (arbiter-bounds.mjs). A verify walker also fails when the repo changed since its brief was
  *       rendered, until it passed once (walked-checkout.mjs): it may write its results and nothing else.
  *   node transcript.mjs check --pack <pack>
- *       the same check, a walker's repo aside, of every judging agent under the pack's Sources, each by the name it has there,
- *       `<agent>` or `<agent>-<label>`, a line each. It fails when any is rejected.
+ *       the same check of every judging agent under the pack's Sources, each by the name it has there,
+ *       `<agent>` or `<agent>-<label>`, a line each. It fails when any is rejected, a
+ *       walker whose repo its own check never compared included.
  *
  * The agent's type is in the `.meta.json` file Claude Code writes beside each transcript. A
  * subagent's transcript is `<session>/subagents/agent-<id>.jsonl`, beside its session's own,
@@ -80,7 +81,7 @@ import { Stop as PackStop, tableUnder, UNBRIEFED } from './pack-lint.mjs'
 import { asSent, briefedAs, briefNames, coreAgent, misnamedSource } from './rendered-briefs.mjs'
 import { eventsFile, readEventLog } from './events.mjs'
 import { BRANCH_RULE, issueAt, issuesOfBranch, ledgerFile, readLedger } from './session-ledger.mjs'
-import { changedSinceBrief, forgetCheckout } from './walked-checkout.mjs'
+import { changedSinceBrief, forgetCheckout, uncompared } from './walked-checkout.mjs'
 import { unifiedDiff } from './unified-diff.mjs'
 import { conform } from './conformance.mjs'
 import { HANDBACK, readEntries, skillCheck, toolResults, toolUses, typedPrompt } from './transcript-entries.mjs'
@@ -650,7 +651,7 @@ function check(projectDir, path, agent, label) {
 function leftAsItWas(projectDir, path, name) {
   const top = git(projectDir, 'rev-parse', '--show-toplevel')
   const changed = changedSinceBrief(top, name)
-  if (changed) throw new Rejected(`${path}: the repo is not as it was when this walk was briefed: ${changed}. A walker records results and changes nothing else, so its results may stand for code nobody wrote. See its transcript for what did it, put the repo back as it was, and walk again under the same label.`)
+  if (changed) throw new Rejected(`${path}: the repo is not as it was when this walk was briefed: ${changed}. A walker records results and changes nothing else, so its results may stand for code nobody wrote. See its transcript for what did it and put the repo back as it was. If the walker did it, walk again under the same label; if the app or another agent did, run this check again.`)
   forgetCheckout(top, name)
 }
 
@@ -662,7 +663,11 @@ function checkPack(projectDir, pack) {
     const as = briefedAs(name)
     try {
       if (!as) throw new Rejected(misnamedSource(name))
-      process.stdout.write(`ok: ${name}: ${checked(projectDir, resolve(projectDir, transcript), as.agent, as.label)}\n`)
+      const ok = checked(projectDir, resolve(projectDir, transcript), as.agent, as.label)
+      if (as.agent === WALKER && uncompared(git(projectDir, 'rev-parse', '--show-toplevel'), name)) {
+        throw new Rejected(`${transcript}: the repo was never compared with how it was when this walk was briefed. Run transcript.mjs check <transcript> ${WALKER}${as.label ? ` --label ${as.label}` : ''}, which does that and is meant for as soon as the walker returns. If fixes came since, it can't tell them from the walker's doing: walk again.`)
+      }
+      process.stdout.write(`ok: ${name}: ${ok}\n`)
     } catch (error) {
       if (!(error instanceof Rejected)) throw error
       process.stdout.write(`REJECTED: ${as ? `${name}: ` : ''}${error.message}\n`)

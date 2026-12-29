@@ -521,11 +521,14 @@ test('conform reports a walk’s result the conductor recorded itself during the
   bash('10:09:20', 'r5', 'node verify.mjs result \\\n  record AC-42.1 phone pass --screenshot s.png')
   bash('10:09:30', 'r6', 'r() { node verify.mjs result record "$@"; }\nr AC-42.1 phone pass --screenshot s.png')
   bash('10:10:00', 'r3', 'node verify.mjs result carry EX-42.1 --note "a rename"; node verify.mjs result check 42; grep "record AC-42.1" notes.md')
+  bash('10:10:10', 'r7', 'grep -n "result record AC-42.1" x.log | head; rg "result carry AC-" docs')
+  bash('10:10:20', 'r8', 'git commit -m "The walker runs result record AC-42.1"')
+  bash('10:10:30', 'r9', "cat > pack.md <<'EOF'\nWalked with node verify.mjs result record AC-42.1 phone fail\nEOF")
 
   // When its conformance is checked
   const { stdout } = conform(dir)
 
-  // Then each of the sign-off's is a deviation with its call, and neither the charter carried nor a search is
+  // Then each of the sign-off's is a deviation with its call, and neither the charter carried nor a command that only names one, in a search, a commit's message or a file it writes, is
   assert.deepEqual([...deviations(stdout).matchAll(/evidence: Bash \(tool call (\w+)\) at \S+ in /g)].map(([, id]) => id), ['r1', 'r2', 'r4', 'r5', 'r6'])
   assert.match(stdout, /^1\. walk: the conductor recorded a verify result itself, which the agent that saw it does in a sign-off: core:verify-walker, or core:break-it-tester for a charter$/m)
   assert.match(stdout, /tool call r1\) at 2026-12-17T10:08:00Z in /)

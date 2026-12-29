@@ -61,7 +61,8 @@ passed. `verify.mjs` is the skill's one entrypoint, as in [SKILL.md](../SKILL.md
 3. **Check**: `verify.mjs result check <issue> --explore`. It fails on a charter with no row
    and on a run with no charter at all. For a charter with no row,
    send the tester back with what `verify.mjs result charters <issue>` lists as MISSING, never with
-   `check`'s own output, which holds results. A stale row is yours to walk again or carry.
+   `check`'s own output, which holds results. A stale charter is yours to
+   carry, or to give a fresh tester. A stale criterion is yours too, except in a sign-off, whose walker has it.
 4. **Clean up**: `verify.mjs browser close`, then `verify.mjs stack down`.
 
 Report every charter by its key, a `blocked` one too, with its result as `check` printed it and the values driven

@@ -24,6 +24,9 @@ export function saveCheckout(top, name) {
   writeFileSync(file, JSON.stringify(stateOf(top)))
 }
 
+/** Whether the repo at [top] is still to be compared for the walker briefed as [name], its own check not having passed yet. */
+export const uncompared = (top, name) => existsSync(fileOf(top, name))
+
 /** Marks the walker briefed as [name] as held to the checkout, so what the sign-off fixes next is not taken for its doing. */
 export const forgetCheckout = (top, name) => rmSync(fileOf(top, name), { force: true })
 

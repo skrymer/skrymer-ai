@@ -127,7 +127,7 @@ ledger's proof, the fixes and the second round, and gate 5. Launch no judge befo
    **After the last fix, no verdict may stand for code that changed under it.** Stamp the commit
    (`verify.mjs result head <issue>`) and run its `check --explore`, which names each criterion and
    charter walked before a change, with the files changed since. A fresh walker with `walk=stale` walks or carries
-   the criteria. Of the charters, have a fresh tester drive each one a change can reach, and carry the rest
+   the criteria. Then a fresh tester drives each charter a change can reach, and you carry the rest
    (`verify.mjs result carry`) with why no change reaches it, a settled fail too, with its `--decision` or `--ruling`.
    Then spawn the **verdict auditor** (`core:verdict-auditor`) with the results file and the diff:
    it judges each carried reason, and names each input no walk reached. One more walker drives what it lists as

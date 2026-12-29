@@ -6,8 +6,8 @@ In a sign-off, the conductor walked the acceptance criteria itself. In one measu
 
 - **One agent in core, for every stack.** Its brief names each stack and the verify skill that walks it, and it loads that skill. What a pack knows about its platform stays in the pack.
 - **It walks once the ledger has returned**, so the values the ledger names are in its first brief.
-- **Each walk is a fresh launch**, with a brief of its own and the next label. A continued agent keeps its history, so each of its turns re-reads the earlier walk, and what it is sent then passes neither the launch hook ([0064](0064-a-judges-brief-is-checked-as-it-is-launched-by-a-hook.md)) nor the check of its brief.
-- **It writes its results and nothing else.** It has no `Edit` or `Write`, but it needs Bash. So the renderer keeps the commit and the tree the repo had when it was briefed, and `transcript.mjs check` rejects the walk when either changed. The results' own stamp doesn't show it: it leaves out tests and docs, and a walker that stamps its own edit walks its own code. An untracked doc is left out, since the conductor may keep its pack there. A walk that passed is not compared again, because fixes follow it.
+- **Each walk is a fresh launch**, with a brief of its own and the next label. A continued agent keeps its history, so each of its turns re-reads the earlier walk, and what it is sent then goes unseen by the launch hook ([0064](0064-a-judges-brief-is-checked-as-it-is-launched-by-a-hook.md)) and the check of its brief.
+- **It writes its results and nothing else.** It has no `Edit` or `Write`, but it needs Bash. So the renderer keeps the commit and the tree the repo had when it was briefed, and `transcript.mjs check` rejects the walk when either changed. The results' own stamp doesn't show it: it leaves out tests and docs, and a walker that stamps its own edit walks its own code. Not seen: a file git ignores, an untracked doc, since the conductor may keep its pack there, and an edit inside a submodule. `check --pack` rejects a walker that this comparison was never made for. A walk that passed is not compared again, because fixes follow it.
 - **It reports a fail and fixes nothing.** What to do about one, a stop and a question for the user stay the conductor's.
 - **The conformance check names a result the conductor recorded itself.** Carrying a break-it charter stays the conductor's.
 - **The break-it tester and the verdict auditor stay apart from it.** The tester still isn't shown the walk, and the auditor still reads the results without having made them.
@@ -25,7 +25,14 @@ Measured on the eval `feature-sign-off-walks-verify-in-a-fresh-agent`, a small c
 | Cost | $0.62 | $0.66 |
 | Time | 135 s | 240 s |
 
-So it takes the walk out of the conductor, and **in a change this small it saves nothing in total**: the conductor there holds some 50K tokens a turn, and the walker pays for itself from about 55K. The sign-off measured in #393 held 176K a turn at its walk and 302K at the auditor's values, where the same turns would save more than the walker costs. That is worked out from these figures, not measured. It also takes longer, partly since the walk now waits for the ledger.
+So it takes the walk out of the conductor, and **in a change this small it saves nothing in total**. It also takes longer, partly since the walk now waits for the ledger.
+
+**Where it should save, worked out from these figures and not measured:**
+
+- A walk of 9.2 conductor turns became 4.6 and a walker of 0.25M tokens. So in tokens it breaks even at some 55K a turn in the conductor, and the eval's held 50K. An earlier draft left 6.8 turns, which would put that at 105K.
+- In money it breaks even at some 120K a turn. The conductor's tokens are mostly cache reads, and a fresh agent's are mostly cache writes, which cost more.
+- **The first walk of the sign-off in #393 should save**: 13 turns at 176K, some 1.2M tokens by the same sum.
+- **A walk of the auditor's values alone may not**: that was 5 turns at 302K, and a launch still takes 3 to 5 of the conductor's. A launch for one value costs more than it saves. So one walker drives all the auditor asks for, and there the reason for it is that the author doesn't judge its own work.
 
 "Verify this" outside a sign-off stays in the conversation that asked for it.
 

@@ -414,6 +414,14 @@ const RESULTS = String.raw`(?:\bresult|\bverify-result\.mjs["']?|\$\{?\w+\}?["']
 /** A command that records a verify result or carries a criterion's, or that keeps the recording command in a variable. */
 const RECORDS = new RegExp(String.raw`${RESULTS}(?:record\s+["']?(?:AC-|EX-|\$)|carry\s+["']?AC-)|=["'][^"'\n]*${RESULTS}record["']`)
 
+/** The commands of a shell [text] that could record a result: no file it writes from a heredoc, and none that only searches, prints or commits words. */
+const run = (text) =>
+  text
+    .replace(/<<-?\s*(['"]?)(\w+)\1([^\n]*)\n[\s\S]*?\n\s*\2(?=\n|$)/g, '$3')
+    .replace(/\\\n/g, ' ')
+    .split(/&&|[;|\n]/)
+    .filter((part) => !/^\s*(?:grep|rg|git|gh|echo|printf|cat|sed|awk)\b/.test(part))
+
 /** Rule 5: no verify result was recorded by the conductor itself since the sign-off's [start]. */
 function walkByItsAgent({ start, conductor }) {
   if (start === null) return { line: 'who recorded the verify results: not checked, since the sign-off never started\n', deviations: [] }
@@ -422,7 +430,7 @@ function walkByItsAgent({ start, conductor }) {
     .filter(({ at }) => at >= start)
     .flatMap(({ entry, at }) =>
       toolUses(entry)
-        .filter((block) => block.name === 'Bash' && RECORDS.test(block.input?.command ?? ''))
+        .filter((block) => block.name === 'Bash' && run(block.input?.command ?? '').some((part) => RECORDS.test(part)))
         .map((block) => ({ rule: 'walk', text: 'the conductor recorded a verify result itself, which the agent that saw it does in a sign-off: core:verify-walker, or core:break-it-tester for a charter', evidence: [`Bash (tool call ${block.id}) at ${iso(at)} in ${entry.path}`] }))
     )
   return { line: `who recorded the verify results: ${deviations.length} by the conductor itself\n`, deviations }
