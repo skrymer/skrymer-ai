@@ -4,6 +4,7 @@ import { createHash } from 'node:crypto'
 import { appendFileSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { basename, dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
+import { logEvent } from './events.mjs'
 import { git, gitProject, runScript } from './git-fixture.mjs'
 import { tempDir } from './temp-dir.mjs'
 import { firstTime, iso } from './transcript.mjs'
@@ -259,6 +260,29 @@ test('the run summary counts each gate’s rounds with the pack’s findings per
     stdout.slice(stdout.indexOf('--- conductor')),
     `--- conductor usage\nsession: ${conductor}\ntokens: input 10, output 200, cache read 5,000, cache creation 3,000\nturns: 1\nlargest tool results: none\nspan: 1m 0s, 2026-12-15T08:29:00Z to 2026-12-15T08:30:00Z\nlongest pause: 1m 0s, after a user message\n`
   )
+})
+
+test('the run summary of a pack counts no agent of an earlier sign-off in the same session, and none twice', () => {
+  // Given a session whose first code reviewer ran for an earlier issue, before this one's sign-off was planned, and whose second ran after
+  const { paths } = session([['a1', 'core:code-reviewer'], ['a2', 'core:code-reviewer']])
+  const [old, own] = paths
+  const planned = Date.now()
+  for (const [path, at] of [[old, planned - 60_000], [own, planned + 60_000]]) writeFileSync(path, line({ type: 'user', timestamp: new Date(at).toISOString(), message: { role: 'user', content: BRIEF } }))
+  const dir = project()
+  git(dir, 'switch', '-qc', '12-cart-total')
+  logEvent('sign-off-plan', { gates: ['code-review'], ends: true }, { by: 'sign-off', cwd: dir })
+  writeFileSync(join(dir, 'pack.md'), '## Sources\n\n| agent | transcript | findings |\n| --- | --- | --- |\n| code-reviewer | a2.jsonl | 3 |\n')
+
+  // When the run is summarised from both, this one's given twice, and from the earlier one alone
+  const { status, stdout } = runScript(SCRIPT, dir, ['run', '--pack', 'pack.md', old, own, own])
+  const none = runScript(SCRIPT, dir, ['run', '--pack', 'pack.md', old])
+
+  // Then the earlier one is left out by name, this one is counted once, and the earlier one alone stops
+  assert.equal(status, 0, stdout)
+  assert.match(stdout, /^--- left out, launched before this sign-off was planned, \S+\n(\S+)\n--- rounds per gate\ncode-reviewer: 1 round \(findings 3\)\n/)
+  assert.ok(stdout.includes(`Z\n${old}\n---`), stdout)
+  assert.equal((stdout.match(/^--- agent usage: /gm) ?? []).length, 1)
+  assert.match(none.stdout, /^STOP: every transcript is of an agent launched before this sign-off was planned/)
 })
 
 test('the run summary says the conductor’s usage is unavailable when its session transcript is not there', () => {

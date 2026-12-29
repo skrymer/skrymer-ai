@@ -25,7 +25,9 @@
  *       wall-clock span, its longest pause, and the idle time from its last tool result or message
  *       to the start of each hand-back turn. Then the conductor's usage from its first agent's
  *       launch on, read from the session transcript its subagents sit under, or "unavailable"
- *       with why.
+ *       with why. With a pack, only this sign-off's agents count: one launched before the
+ *       running sign-off was planned, as in a session that served an earlier issue, is left out and
+ *       named, and one given twice counts once.
  *   node transcript.mjs run --issue <n> | run --instance
  *       summarises the whole workflow instance of issue <n>, or with --instance of the issue the
  *       branch names (by the session ledger's rule, or "unavailable" when it names none), for the
@@ -68,6 +70,7 @@ import { existsSync, readdirSync, readFileSync, realpathSync } from 'node:fs'
 import { basename, dirname, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { parseArgs } from 'node:util'
+import { runningSince } from './decisions.mjs'
 import { LABELLED, labelNeeded } from './labelled-agents.mjs'
 import { Stop as PackStop, tableUnder } from './pack-lint.mjs'
 import { eventsFile, readEventLog } from './events.mjs'
@@ -155,8 +158,11 @@ function run(projectDir, paths, pack) {
   const missing = paths.find((path) => !existsSync(path))
   if (missing) throw new Stop(`no transcript at ${missing}.`)
   const named = briefNames(projectDir)
-  const agents = paths.map((path) => {
-    const { path: real, agentType, brief, entries } = readTranscript(path)
+  const since = pack ? runningSince(projectDir) : null
+  const given = [...new Map(paths.map((path) => readTranscript(path)).map((transcript) => [transcript.path, transcript])).values()]
+  const earlier = given.filter(({ entries }) => since !== null && firstTime(entries) < since)
+  if (earlier.length === given.length) throw new Stop(`every transcript is of an agent launched before this sign-off was planned, ${iso(since)}. Give this sign-off's.`)
+  const agents = given.filter((transcript) => !earlier.includes(transcript)).map(({ path: real, agentType, brief, entries }) => {
     const gate = bare(agentType) ?? 'unknown (no meta file)'
     const name = named.get(brief.replace(/\n+$/, ''))
     return { path: real, gate, round: name && roundOf(name).gate === gate ? name : gate, entries }
@@ -175,7 +181,8 @@ function run(projectDir, paths, pack) {
   const start = Math.min(...agents.map(({ entries }) => firstTime(entries)).filter((at) => !Number.isNaN(at)))
   const sessions = [...new Map(agents.map(({ path }) => sessionOf(path)).map((session) => [session.session ?? session.why, session])).values()]
   process.stdout.write(
-    `--- rounds per gate\n${rounds.join('')}` +
+    (earlier.length ? `--- left out, launched before this sign-off was planned, ${iso(since)}\n${earlier.map(({ path }) => `${path}\n`).join('')}` : '') +
+      `--- rounds per gate\n${rounds.join('')}` +
       agents.map(({ round, path, entries }) => `--- agent usage: ${round}, ${path}\n${usage(entries)}`).join('') +
       sessions.map((session) => `--- conductor usage\n${conductorUsage(session, start)}`).join('')
   )
