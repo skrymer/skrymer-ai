@@ -93,7 +93,7 @@ config and exit rules, copied whole.
 - **Validate the config you change.** After editing any `application*.properties` or
   `application*.yml`, run Spring Tools' `getProjectDiagnostics` and fix every `PROP_` or `YAML_`
   diagnostic in the files you changed: an unknown key (it suggests the right one), a value of the
-  wrong type, a duplicate key. The build catches none of these.
+  wrong type, a duplicate key.
 - **When its tools aren't in the session,** because the plugin isn't installed or its language
   server hasn't started, say so in the hand-back, never count the config as validated, and name
   the install: `claude plugin install spring-tools@spring-tools-marketplace --scope project`.

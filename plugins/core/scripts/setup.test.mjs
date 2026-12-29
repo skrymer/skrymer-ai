@@ -140,7 +140,7 @@ export default defineConfig({
     enabledPlugins: {
       'core@skrymer-ai': true,
       'kotlin-spring@skrymer-ai': true,
-      'kotlin-lsp@claude-plugins-official': true,
+      'kotlin-lsp@claude-plugins-official': false,
       'spring-tools@spring-tools-marketplace': true,
     },
   })
@@ -233,7 +233,7 @@ test('applying the plan writes all but the settings, which Claude Code protects,
   assert.equal(applied.status, 0, applied.stderr)
   assert.equal(
     applied.stdout,
-    'Wrote .claude/skrymer-ai.config.mjs, CLAUDE.md, CONTEXT.md, docs/adr/0001-architecture.md, docs/architecture.md, api/src/test/kotlin/CodeRulesTest.kt, api/src/test/kotlin/ArchitectureTest.kt, api/Dockerfile, api/.dockerignore, api/src/main/resources/skrymer-ai-defaults.properties, monitoring/prometheus.yml, monitoring/grafana/provisioning/datasources/prometheus.yaml, monitoring/grafana/provisioning/dashboards/dashboards.yaml, monitoring/grafana/dashboards/jvm-http.json, compose.yaml, compose.override.yaml, compose.prod.yaml, mise.toml, justfile, .githooks/pre-commit, .github/workflows/skrymer-ai.yml, .github/skrymer-ai-branch-check.\n' +
+    'Wrote .claude/skrymer-ai.config.mjs, .claude/skills/kotlin-lsp-roots/.claude-plugin/plugin.json, CLAUDE.md, CONTEXT.md, docs/adr/0001-architecture.md, docs/architecture.md, api/src/test/kotlin/CodeRulesTest.kt, api/src/test/kotlin/ArchitectureTest.kt, api/Dockerfile, api/.dockerignore, api/src/main/resources/skrymer-ai-defaults.properties, monitoring/prometheus.yml, monitoring/grafana/provisioning/datasources/prometheus.yaml, monitoring/grafana/provisioning/dashboards/dashboards.yaml, monitoring/grafana/dashboards/jvm-http.json, compose.yaml, compose.override.yaml, compose.prod.yaml, mise.toml, justfile, .githooks/pre-commit, .github/workflows/skrymer-ai.yml, .github/skrymer-ai-branch-check.\n' +
       'Left .claude/settings.json: Claude Code protects it, so write it with the Write tool and the content `plan --json` gives.\n'
   )
   assert.deepEqual(planOf(repo).changes.map((change) => change.path), ['.claude/settings.json'])
@@ -3855,6 +3855,169 @@ test('a language server missing from the PATH is named with its install, and is 
   assert.match(without.stdout, /kotlin-lsp is not on the PATH, so the kotlin-lsp plugin does nothing: brew install JetBrains\/utils\/kotlin-lsp/)
   assert.match(planned.stdout, /^This machine lacks what the project runs:\n- kotlin-lsp is not on the PATH/m)
   assert.equal(withIt.stdout, 'skrymer-ai: no drift.\n')
+})
+
+/** Where setup writes the project's own kotlin-lsp plugin, and that plugin's id in the settings. */
+const KOTLIN_ROOTS_PLUGIN = '.claude/skills/kotlin-lsp-roots/.claude-plugin/plugin.json'
+const OFFICIAL_KOTLIN_LSP = 'kotlin-lsp@claude-plugins-official'
+
+/** The Gradle builds the manifest [text] has kotlin-lsp import. */
+const importedBuilds = (text) => JSON.parse(text).lspServers['kotlin-lsp'].initializationOptions.projects
+
+/** The enabledPlugins of [plan]'s settings. */
+const enabledIn = (plan) => JSON.parse(changeTo(plan, '.claude/settings.json').after).enabledPlugins
+
+test('kotlin-spring roots below the top get a project plugin that has kotlin-lsp import the build of each, in place of the official one', () => {
+  // Given a web app beside two Spring Boot roots, one with its settings file, and one a module of a build a folder above it
+  const repo = fixtureRepo({
+    'api/build.gradle.kts': SPRING_BUILD,
+    'api/settings.gradle.kts': 'rootProject.name = "api"\n',
+    'billing service/app/build.gradle': SPRING_BUILD,
+    'billing service/settings.gradle': "include 'app'\n",
+    'web/package.json': JSON.stringify({ dependencies: { react: '^19.0.0' } }),
+  })
+
+  // When the planner plans
+  const plan = planOf(repo)
+
+  // Then the plugin starts kotlin-lsp as the official one does, with one Gradle build per root, and the settings turn the official one off
+  const manifest = JSON.parse(changeTo(plan, KOTLIN_ROOTS_PLUGIN).after)
+  const { initializationOptions, ...server } = manifest.lspServers['kotlin-lsp']
+  assert.equal(manifest.name, 'kotlin-lsp-roots')
+  assert.deepEqual(server, { command: 'kotlin-lsp', args: ['--stdio'], extensionToLanguage: { '.kt': 'kotlin', '.kts': 'kotlin' }, startupTimeout: 120000 })
+  assert.deepEqual(initializationOptions.projects, [
+    { type: 'gradle', path: 'file:///$PROJECT_DIR$/api/settings.gradle.kts' },
+    { type: 'gradle', path: 'file:///$PROJECT_DIR$/billing%20service/settings.gradle' },
+  ])
+  assert.equal(enabledIn(plan)[OFFICIAL_KOTLIN_LSP], false)
+})
+
+test('a kotlin-spring root at the top, or a module of the build there, keeps the official kotlin-lsp plugin alone', () => {
+  // Given a Spring Boot build at the top, and one whose app is a module of the build at the top
+  const atTop = fixtureRepo({ 'build.gradle.kts': SPRING_BUILD, 'settings.gradle.kts': 'rootProject.name = "api"\n' })
+  const module = fixtureRepo({ 'app/build.gradle.kts': SPRING_BUILD, 'settings.gradle.kts': 'include("app")\n' })
+
+  // When the planner plans each
+  const plans = [atTop, module].map(planOf)
+
+  // Then none gets a plugin of its own, and the official one is on
+  for (const plan of plans) {
+    assert.equal(changeTo(plan, KOTLIN_ROOTS_PLUGIN), undefined)
+    assert.equal(enabledIn(plan)[OFFICIAL_KOTLIN_LSP], true)
+  }
+})
+
+test('the list holds each build once, the top one beside one below it, in the same order whatever the config lists first', () => {
+  // Given a build at the top with two modules listed as roots and a build below it, listed in two orders, beside a React root holding a Gradle settings file
+  const files = {
+    'settings.gradle.kts': 'include("app", "jobs")\n',
+    'app/build.gradle.kts': SPRING_BUILD,
+    'jobs/build.gradle.kts': SPRING_BUILD,
+    'zeta/build.gradle.kts': SPRING_BUILD,
+    'zeta/settings.gradle.kts': '',
+    'web/package.json': JSON.stringify({ dependencies: { react: '^19.0.0' } }),
+    'web/settings.gradle.kts': '',
+  }
+  const configured = (roots) => fixtureRepo({ ...files, '.claude/skrymer-ai.config.mjs': `import { defineConfig } from 'skrymer-ai'\n\nexport default defineConfig({ stacks: { react: { roots: ['web'] }, 'kotlin-spring': { roots: ${JSON.stringify(roots)} } } })\n` })
+
+  // When the planner plans each
+  const lists = [['zeta', 'app', 'jobs'], ['jobs', 'app', 'zeta']].map((roots) => importedBuilds(changeTo(planOf(configured(roots)), KOTLIN_ROOTS_PLUGIN).after))
+
+  // Then both name the top's build once and the one below it, and nothing of the React root
+  for (const list of lists) assert.deepEqual(list.map(({ path }) => path), ['file:///$PROJECT_DIR$/settings.gradle.kts', 'file:///$PROJECT_DIR$/zeta/settings.gradle.kts'])
+})
+
+test("a folder's name keeps its #, ? and % in the build's URI", () => {
+  // Given a root in a folder whose name holds what a URI gives a meaning
+  const repo = fixtureRepo({ 'c# 100%?/build.gradle.kts': SPRING_BUILD, 'c# 100%?/settings.gradle.kts': '' })
+
+  // When the planner plans
+  const [{ path }] = importedBuilds(changeTo(planOf(repo), KOTLIN_ROOTS_PLUGIN).after)
+
+  // Then each is encoded, and the slashes are not
+  assert.equal(path, 'file:///$PROJECT_DIR$/c%23%20100%25%3F/settings.gradle.kts')
+})
+
+test("a list of builds that is missing, or no longer the config's roots, is drift that apply fixes", () => {
+  // Given an adopted repo with a Spring Boot root at api/
+  const repo = fixtureRepo({ 'api/build.gradle.kts': SPRING_BUILD, 'api/settings.gradle.kts': '', ...CHOSEN })
+  adopt(repo)
+  const adopted = runSetup(repo, 'check')
+  const manifest = readFileSync(join(repo, KOTLIN_ROOTS_PLUGIN), 'utf8')
+
+  // When it is checked with the plugin deleted, then with a second root in the config, and once that is applied
+  rmSync(join(repo, KOTLIN_ROOTS_PLUGIN))
+  const missing = runSetup(repo, 'check')
+  writeFileSync(join(repo, KOTLIN_ROOTS_PLUGIN), manifest)
+  mkdirSync(join(repo, 'jobs'))
+  writeFileSync(join(repo, 'jobs', 'build.gradle.kts'), SPRING_BUILD)
+  writeFileSync(join(repo, 'jobs', 'settings.gradle.kts'), '')
+  const config = join(repo, '.claude', 'skrymer-ai.config.mjs')
+  writeFileSync(config, readFileSync(config, 'utf8').replace("['api']", "['api', 'jobs']"))
+  const stale = runSetup(repo, 'check')
+  runSetup(repo, 'apply')
+
+  // Then each is named, and the list holds both roots
+  assert.equal(adopted.stdout, 'skrymer-ai: no drift.\n')
+  assert.match(missing.stdout, /- \.claude\/skills\/kotlin-lsp-roots\/\.claude-plugin\/plugin\.json: setup would create it\./)
+  assert.match(stale.stdout, /- \.claude\/skills\/kotlin-lsp-roots\/\.claude-plugin\/plugin\.json: setup would update it\./)
+  assert.deepEqual(importedBuilds(readFileSync(join(repo, KOTLIN_ROOTS_PLUGIN), 'utf8')).map(({ path }) => path), ['file:///$PROJECT_DIR$/api/settings.gradle.kts', 'file:///$PROJECT_DIR$/jobs/settings.gradle.kts'])
+})
+
+test('once the only kotlin-spring root is at the top, setup deletes the project plugin and turns the official one back on', () => {
+  // Given a repo adopted with its root at api/, whose build then moves to the top
+  const repo = fixtureRepo({ 'api/build.gradle.kts': SPRING_BUILD, 'api/settings.gradle.kts': '' })
+  adopt(repo)
+  rmSync(join(repo, 'api'), { recursive: true })
+  writeFileSync(join(repo, 'build.gradle.kts'), SPRING_BUILD)
+  writeFileSync(join(repo, 'settings.gradle.kts'), '')
+  const config = join(repo, '.claude', 'skrymer-ai.config.mjs')
+  writeFileSync(config, readFileSync(config, 'utf8').replace("['api']", "['.']"))
+
+  // When the planner plans, and applies it
+  const plan = planOf(repo)
+  const { stdout } = runSetup(repo, 'apply')
+
+  // Then the plugin goes, with the folders it leaves empty, apply says it deleted it, and the official one is on
+  assert.equal(changeTo(plan, KOTLIN_ROOTS_PLUGIN).action, 'delete')
+  assert.equal(enabledIn(plan)[OFFICIAL_KOTLIN_LSP], true)
+  assert.match(stdout, /^Deleted \.claude\/skills\/kotlin-lsp-roots\/\.claude-plugin\/plugin\.json\.$/m)
+  assert.doesNotMatch(stdout, /Wrote [^\n]*kotlin-lsp-roots/)
+  assert.equal(existsSync(join(repo, '.claude', 'skills')), false)
+  assert.equal(existsSync(join(repo, '.claude', 'skrymer-ai.config.mjs')), true)
+})
+
+test("deleting the project plugin leaves a folder that holds something of the project's own", () => {
+  // Given a repo whose only root moved to the top, with a note of the project's own in the plugin's folder
+  const repo = fixtureRepo({ 'api/build.gradle.kts': SPRING_BUILD, 'api/settings.gradle.kts': '' })
+  adopt(repo)
+  rmSync(join(repo, 'api'), { recursive: true })
+  writeFileSync(join(repo, 'build.gradle.kts'), SPRING_BUILD)
+  const config = join(repo, '.claude', 'skrymer-ai.config.mjs')
+  writeFileSync(config, readFileSync(config, 'utf8').replace("['api']", "['.']"))
+  const note = join(repo, '.claude', 'skills', 'kotlin-lsp-roots', 'NOTES.md')
+  writeFileSync(note, 'ours')
+
+  // When it is applied
+  runSetup(repo, 'apply')
+
+  // Then the manifest and its empty folder are gone, and the note stays
+  assert.equal(existsSync(join(repo, '.claude', 'skills', 'kotlin-lsp-roots', '.claude-plugin')), false)
+  assert.equal(readFileSync(note, 'utf8'), 'ours')
+})
+
+test("the project plugin reformatted by the project's own formatter is not drift", () => {
+  // Given an adopted repo whose plugin file a formatter put on fewer lines
+  const repo = fixtureRepo({ 'api/build.gradle.kts': SPRING_BUILD, 'api/settings.gradle.kts': '', ...CHOSEN })
+  adopt(repo)
+  const file = join(repo, KOTLIN_ROOTS_PLUGIN)
+  writeFileSync(file, JSON.stringify(JSON.parse(readFileSync(file, 'utf8'))))
+
+  // When it is checked
+  const { stdout } = runSetup(repo, 'check')
+
+  // Then there is no drift
+  assert.equal(stdout, 'skrymer-ai: no drift.\n')
 })
 
 /** A Spring Boot build whose Gradle toolchain pins Java 25, as the wizard's builds do. */

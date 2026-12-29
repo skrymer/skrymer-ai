@@ -1325,7 +1325,7 @@ test('each stack root gets its pack’s command for one named test, unless the s
 
   // Then each root carries the command the red-proof recorder runs one test with, and the pack's own command its name form
   assert.deepEqual(config.test.map(({ name, ...entry }) => entry), [
-    { pack: 'kotlin-spring', root: 'acme-api', run: ['./gradlew', 'test', '--tests', '{test}'], reports: 'build/test-results/test' },
+    { pack: 'kotlin-spring', root: 'acme-api', run: ['./gradlew', '-PwithPerformance', 'test', '--tests', '{test}'], reports: 'build/test-results/test' },
     { pack: 'react', root: 'acme-web', run: ['npm', 'test', '--', '-t', '{test}'] },
   ])
   assert.match(config.test[0].name.form, /fully qualified name/)

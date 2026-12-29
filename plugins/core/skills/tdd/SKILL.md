@@ -97,6 +97,7 @@ Rules:
 - Keep tests focused on observable behavior
 - Exact user-facing wording is pinned once, in the test of the unit that composes it. A test of any other layer (a handler, a component that shows it, an end-to-end spec) asserts the kind of outcome: the status, the code, the field, never the words, so a rewording changes one test ([tests.md](tests.md))
 - A boundary is pinned from both sides: the last value with one result and the first with the other (a password of at least 12 characters: tests at 11 and at 12). The side the code gets wrong goes red before the comparison exists; the other side may pass on its first run, since it records which side the line falls on. Together they make the choice between `>` and `>=`, not the code. A bug on a comparison is reproduced by the value on the line
+- A criterion that states a latency or throughput target is pinned by a performance test, kept out of the fast suite ([performance-testing.md](../../reference/performance-testing.md)), never by a unit test with a timeout
 
 ### 4. Refactor
 
