@@ -4,13 +4,15 @@ import { execFileSync, spawnSync } from 'node:child_process'
 import { chmodSync, existsSync, mkdirSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
+import { createServer } from 'node:net'
 import { PNPM_MAJOR as CORE_PNPM_MAJOR } from '../core/scripts/toolchains.mjs'
 import { isTddGated } from '../core/scripts/config.mjs'
 import { tempDir } from '../core/scripts/temp-dir.mjs'
-import { ESLINT } from '../web-e2e/lint/eslint-pin.mjs'
+import { ESLINT, TEST_LINTERS, THEME_LINTER } from '../web-e2e/lint/eslint-pin.mjs'
+import { WORKFLOW_FILES as CORE_WORKFLOW_FILES, reformatsIn } from '../core/scripts/prettier-ignore.mjs'
 import { committed, regenerationStep } from '../core/scripts/regeneration.mjs'
 import kotlinSpring from '../kotlin-spring/skrymer-ai.pack.mjs'
-import pack, { API_CLIENT, HEY_API_VERSIONS, MSW_PRESET, TEST_RULES, withPlainMswBans, withProviderTestRules, withTestRules, withPresetsFormatIgnored, ignoresPath, withE2eHooksOff, withMswBans, apiStarterFiles, PNPM_MAJOR, openApiTsConfig, withApiProxy, withClientFormatIgnored, withClientLintIgnored, withWorkflowFormatIgnored, withGenerateScript, withPmOnFail, withPnpmPin, withReleaseAge, withTestProject, withQueryClient, withStyleNonceApplied, withStarterScreen, withTestScripts, withTestTypes, withThemeSwitchingClass, withThemeSwitchingRule } from './skrymer-ai.pack.mjs'
+import pack, { API_CLIENT, HEY_API_VERSIONS, MSW_PRESET, TEST_RULES, withPlainMswBans, withProviderTestRules, withTestRules, withPresetsFormatIgnored, DEV_PORTS, devPortFor, devPortFree, devPortProblem, freeDevPortFor, THEME_RULES, withThemeRules, withoutStockClasses, WORKFLOW_FILES, withE2eHooksOff, withMswBans, apiStarterFiles, PNPM_MAJOR, openApiTsConfig, withApiProxy, withClientFormatIgnored, withClientLintIgnored, withStrykerTempLintIgnored, withWorkflowFormatIgnored, withGenerateScript, withPmOnFail, withPnpmPin, withReleaseAge, withTestProject, withQueryClient, withStyleNonceApplied, withStarterScreen, withTestScripts, withTestTypes, withThemeSwitchingClass, withThemeSwitchingRule } from './skrymer-ai.pack.mjs'
 
 /** A backend as the wizard tells a frontend of it: its port, and its OpenAPI document from the frontend's folder. */
 const BACKEND = { port: 8080, document: '../backend/openapi.json' }
@@ -236,8 +238,8 @@ test('built beside a backend, the starter Vite config proxies /api/ to the backe
 
   // Then only the paired one has the dev server's proxy, keeping the /api/ path as nginx does
   assert.doesNotMatch(alone, /proxy/)
-  assert.match(paired, /server: \{\n {4}proxy: \{\n {6}"\/api\/": "http:\/\/localhost:8080",/)
-  assert.throws(() => withApiProxy('export default {}', { port: 8080 }), /no plugins line/)
+  assert.match(paired, /server: \{\n {4}port: DEV_PORT,\n {4}strictPort: true,\n {4}\/\/ [^\n]*\n {4}proxy: \{\n {6}"\/api\/": "http:\/\/localhost:8080",/)
+  assert.throws(() => withApiProxy('export default {}', { port: 8080 }), /no strictPort line/)
 })
 
 test('the starter Vite config proxies /api/ to the host the backend is given, on its port', () => {
@@ -389,7 +391,7 @@ test('beside a backend\'s document, the starter screen shows the example endpoin
   assert.equal(files['src/features/greeting/index.ts'], 'export { Greeting } from "./Greeting"\n')
   // And the app shows it under its heading, imported from the feature's index
   assert.match(files['src/App.tsx'], /^import \{ Greeting \} from "@\/features\/greeting"$/m)
-  assert.match(files['src/App.tsx'], /<h1 className="font-medium">Project ready!<\/h1>\n {10}<Greeting \/>\n/)
+  assert.match(files['src/App.tsx'], /<h1>Project ready!<\/h1>\n {10}<Greeting \/>\n/)
   // And main.tsx makes one QueryClient at module level and wraps the app in its provider
   assert.match(files['src/main.tsx'], /^import \{ QueryClient, QueryClientProvider \} from "@tanstack\/react-query"$/m)
   assert.match(files['src/main.tsx'], /\nconst queryClient = new QueryClient\(\)\n\ncreateRoot\(/)
@@ -430,10 +432,10 @@ test('a frontend without a backend\'s document keeps shadcn\'s screen, with no g
     // When the wizard plans it over shadcn's files
     const files = scaffolded(api)
 
-    // Then nothing of the starter screen is written, main.tsx and App.tsx stay shadcn's, and the base starters are written as create/ holds them
+    // Then nothing of the starter screen is written, main.tsx stays shadcn's, App.tsx but for Tailwind's stock type, and the base starters are written as create/ holds them
     assert.deepEqual(Object.keys(files).filter((path) => /greeting|problem/i.test(path)), [])
     assert.equal(files['src/main.tsx'], SHADCN_MAIN)
-    assert.equal(files['src/App.tsx'], SHADCN_APP)
+    assert.equal(files['src/App.tsx'], SHADCN_APP.replace(' className="font-medium"', '').replace(' text-sm', '').replace(' text-xs', ''))
     for (const path of ['test/setup.ts', 'test/mocks/handlers/index.ts', 'src/App.test.tsx', 'e2e/home.spec.ts']) assert.equal(files[path], readFileSync(join(dirname(fileURLToPath(import.meta.url)), 'create', path), 'utf8'), path)
   }
 })
@@ -520,6 +522,13 @@ test('a frontend at the project\'s top leaves the workflow\'s own files out of i
   assert.match(once, /^node_modules\/\ncoverage\/\n\n# [^\n]+\n\.claude\/\nCLAUDE\.md\n\.github\/workflows\/skrymer-ai\*\.yml\n$/)
   assert.equal(withWorkflowFormatIgnored(once), once)
   assert.match(withWorkflowFormatIgnored(''), /^# [^\n]+\n\.claude\/\nCLAUDE\.md\n\.github\/workflows\/skrymer-ai\*\.yml\n$/)
+})
+
+test('the lines the wizard leaves out of Prettier are the ones setup asks an adopted project for', () => {
+  // Given the lists of the workflow's files, the wizard's in this pack and setup's in core
+
+  // Then they are the same, as a pack can't import core's
+  assert.deepEqual(WORKFLOW_FILES, CORE_WORKFLOW_FILES)
 })
 
 test('the scaffold check holds the whole root to Prettier, the starters to ESLint, and names every file a step writes from a starter', () => {
@@ -1018,7 +1027,7 @@ test('CI compares the client with the commit after the check, regenerating it fi
 })
 
 const starterSetup = readFileSync(join(dirname(fileURLToPath(import.meta.url)), 'create', 'test', 'setup.ts'), 'utf8')
-const handOf = (files, documents = [], root = '', extra = {}) => pack.hand({ read: rootOf(files), files: Object.keys(files).filter((file) => !file.includes('/')), check: [], mutation: null, documents, root, ...extra })
+const handOf = (files, documents = [], root = '', extra = {}) => pack.hand({ read: rootOf(files), files: Object.keys(files).filter((file) => !file.includes('/')), check: [], mutation: null, documents, root, reformats: reformatsIn(rootOf(files), root), ...extra })
 
 test('setup reports a root beside a REST backend\'s OpenAPI document that generates no client from it, naming the document', () => {
   // Given a react root beside a backend's committed document, with no Hey API config
@@ -1337,6 +1346,142 @@ test('the mutation sweep has Stryker delete its sandbox after a failed run too, 
   assert.equal(run[run.indexOf('--cleanTempDir') + 1], 'always')
 })
 
+test('a new frontend\u2019s ESLint and Vitest leave out the copies of the root a stopped Stryker run leaves', () => {
+  // Given shadcn's ESLint config and the starters, with the wizard's steps for a frontend alone and beside a backend
+  const lintOf = (api) => pack.create.steps({ name: 'shop', api }).filter(({ edit }) => edit === 'eslint.config.js').reduce((text, { change }) => change(text), SHADCN_ESLINT)
+  const starterAt = (path) => pack.create.steps({ name: 'shop' }).find(({ write }) => write === path).content()
+  const eslint = lintOf(null)
+  const besideBackend = lintOf(BACKEND)
+
+  // When setup reads the root the wizard leaves
+  const root = { 'package.json': JSON.stringify({ devDependencies: { vitest: '5.1.2' } }), 'eslint.config.js': eslint, 'vite.config.ts': starterAt('vite.config.ts'), 'stryker.config.json': starterAt('stryker.config.json') }
+  const steps = handOf(root, [], 'web', { mutation: pack.mutation }).filter(({ todo }) => todo.includes('.stryker-tmp'))
+
+  // Then ESLint's global ignores hold the folder, once, Vitest collects from src and test alone, a failed run cleans up, and nothing is left to do
+  assert.match(eslint, /globalIgnores\(\["dist", '\.stryker-tmp'\]\)/)
+  assert.match(besideBackend, /globalIgnores\(\["dist", '\.stryker-tmp', 'src\/api\/generated'\]\)/)
+  assert.equal(withStrykerTempLintIgnored(eslint), eslint)
+  assert.equal(JSON.parse(root['stryker.config.json']).cleanTempDir, 'always')
+  assert.deepEqual(steps, [])
+})
+
+/** A package.json whose lint script lints the whole root. */
+const LINTED = JSON.stringify({ scripts: { lint: 'eslint .' } })
+
+test('setup reports a flat ESLint config that doesn\u2019t ignore Stryker\u2019s temp dir, and nothing once it does', () => {
+  // Given a root on Stryker, under ESLint configs that ignore its temp dir in each way ESLint honours, or don't
+  const configs = {
+    none: 'export default []\n',
+    others: "export default defineConfig([globalIgnores(['dist', 'coverage/**'])])\n",
+    scoped: "export default [{ files: ['src/**'], ignores: ['.stryker-tmp/**'], rules: {} }]\n",
+    commented: "export default [/* globalIgnores(['.stryker-tmp']) */]\n",
+    unignored: "export default [globalIgnores(['.stryker-tmp', '!.stryker-tmp'])]\n",
+    named: "export default [globalIgnores(['dist', '.stryker-tmp'])]\n",
+    folder: "export default [globalIgnores(['.stryker-tmp/'])]\n",
+    contents: "export default [{ name: 'ignores', ignores: ['**/.stryker-tmp/**'] }]\n",
+    braces: "export default [{ ignores: ['**/{dist,.stryker-tmp}/**'] }]\n",
+    dots: "export default [{ ignores: ['**/.*'], name: 'dots' }]\n",
+    builtInCode: 'export default [globalIgnores([...IGNORED])]\n',
+    byVariable: 'export default [globalIgnores(IGNORED)]\n',
+    byShorthand: 'export default [{ ignores }]\n',
+    shared: "import base from '../eslint.base.mjs'\nexport default [...base]\n",
+    preset: `import { testRules } from './${TEST_RULES}'\nexport default [...testRules()]\n`,
+    othersGitignore: "export default [includeIgnoreFile(join(import.meta.dirname, '../.gitignore'))]\n",
+  }
+
+  // When setup's steps are read
+  const asked = Object.entries(configs).filter(([, eslint]) => handOf({ 'package.json': LINTED, 'eslint.config.js': eslint, 'stryker.config.json': '{ "testRunner": "vitest" }' }, [], 'web', { mutation: pack.mutation }).some(({ path, todo }) => path === 'eslint.config.js' && todo.includes(".stryker-tmp' to its globalIgnores")))
+
+  // Then only a config that would lint the copies is named
+  assert.deepEqual(asked.map(([name]) => name), ['none', 'others', 'scoped', 'commented', 'unignored', 'preset'])
+  // And one including a .gitignore that holds the folder is not, nor a root whose sweep the sign-off doesn't run
+  const byGit = { 'package.json': LINTED, '.gitignore': '.stryker-tmp/\n', 'eslint.config.js': 'export default [includeIgnoreFile(resolve(".gitignore"))]\n', 'stryker.config.json': '{ "testRunner": "vitest" }' }
+  assert.deepEqual(handOf(byGit, [], 'web', { mutation: pack.mutation }), [])
+  assert.deepEqual(handOf({ 'package.json': LINTED, 'eslint.config.js': configs.none }, [], 'web'), [])
+})
+
+test('setup follows the temp dir the Stryker config names, and asks nothing of one outside the root or built in code', () => {
+  // Given a root whose ESLint config ignores Stryker's default folder, under Stryker configs naming their own, one of them by the sweep's command
+  const root = (config) => ({ 'package.json': LINTED, 'eslint.config.js': "export default [globalIgnores(['.stryker-tmp'])]\n", ...config })
+  const roots = {
+    own: root({ 'stryker.config.json': '{ "testRunner": "vitest", "tempDirName": "tmp/stryker/" }' }),
+    commented: root({ 'stryker.conf.mjs': "export default { testRunner: 'vitest', // tempDirName: 'other'\n}\n" }),
+    outside: root({ 'stryker.config.json': '{ "testRunner": "vitest", "tempDirName": "../stryker" }' }),
+    theRoot: root({ 'stryker.config.json': '{ "testRunner": "vitest", "tempDirName": "." }' }),
+    builtInCode: root({ 'stryker.conf.mjs': "export default { testRunner: 'vitest', tempDirName: TEMP }\n" }),
+    fromAnother: root({ 'stryker.conf.mjs': "import base from './base.mjs'\nexport default { ...base, testRunner: 'vitest' }\n" }),
+  }
+  const byCommand = { ...pack.mutation, run: ['pnpm', 'exec', 'stryker', 'run', 'config/stryker.json', '--mutate', '{targets}'] }
+
+  // When setup's steps are read, and the folder the sweep clears
+  const asked = Object.fromEntries(Object.entries(roots).map(([name, files]) => [name, handOf(files, [], 'web', { mutation: pack.mutation }).map(({ todo }) => /add '([^']+)' to its globalIgnores/.exec(todo)?.[1])]))
+  const cleared = Object.fromEntries(Object.entries(roots).map(([name, files]) => [name, pack.mutation.scratch(rootOf(files), pack.mutation.run)?.dir ?? null]))
+  const named = root({ 'config/stryker.json': '{ "tempDirName": "sandboxes" }' })
+
+  // Then its own folder is asked for and cleared, and one that isn't a folder in the root never is
+  assert.deepEqual(asked, { own: ['tmp/stryker'], commented: [], outside: [], theRoot: [], builtInCode: [], fromAnother: [] })
+  assert.deepEqual(cleared, { own: 'tmp/stryker', commented: '.stryker-tmp', outside: null, theRoot: null, builtInCode: null, fromAnother: null })
+  assert.match(handOf(named, [], 'web', { mutation: byCommand })[0].todo, /add 'sandboxes' to its globalIgnores/)
+  assert.equal(pack.mutation.scratch(rootOf(named), byCommand.run).dir, 'sandboxes')
+})
+
+test('setup asks nothing of ESLint where a folder above Stryker\u2019s temp dir is ignored, or the lint script doesn\u2019t reach it', () => {
+  // Given roots with no ignore of the folder itself: its parent ignored by ESLint and by an included .gitignore, and lint scripts on the whole root, on a folder, narrowed on the command line, on another config, and running no ESLint
+  const root = (lint, more = {}) => ({ 'package.json': JSON.stringify({ scripts: { lint } }), 'eslint.config.js': 'export default []\n', ...more })
+  const under = { 'stryker.config.json': '{ "testRunner": "vitest", "tempDirName": ".tmp/stryker" }' }
+  const roots = {
+    parent: root('eslint .', { ...under, 'eslint.config.js': "export default [globalIgnores(['.tmp'])]\n" }),
+    parentByGit: root('eslint .', { ...under, '.gitignore': '.tmp\n', 'eslint.config.js': "export default [includeIgnoreFile(resolve('.gitignore'))]\n" }),
+    notByGit: root('eslint .', { ...under, '.gitignore': 'dist\n', 'eslint.config.js': "export default [includeIgnoreFile(resolve('.gitignore'))]\n" }),
+    noPath: root('eslint'),
+    warnings: root('tsc && eslint . --max-warnings 0 --cache'),
+    folder: root('eslint src'),
+    folders: root('eslint src test --max-warnings 0'),
+    narrowed: root('eslint . --ignore-pattern ".stryker-tmp"'),
+    otherConfig: root('eslint . --config lint/eslint.mjs'),
+    turbo: root('turbo lint'),
+    none: root(undefined),
+  }
+
+  // When setup's steps are read
+  const asked = Object.entries(roots).filter(([, files]) => handOf(files, [], 'web', { mutation: pack.mutation }).some(({ path, todo }) => path === 'eslint.config.js' && todo.includes('where Stryker copies'))).map(([name]) => name)
+
+  // Then only the roots whose lint surely reads the copies are named
+  assert.deepEqual(asked, ['notByGit', 'noPath', 'warnings'])
+})
+
+test('setup reports a Vitest config that would collect the tests in Stryker\u2019s copies, and nothing where its include or exclude keeps them out', () => {
+  // Given a root on Stryker under Vitest configs, Vitest's own exclude holding only node_modules and .git
+  const tests = {
+    defaults: "environment: 'jsdom'",
+    everywhere: "include: ['**/*.test.ts']",
+    otherExclude: "exclude: [...configDefaults.exclude, 'e2e/**']",
+    coverageOnly: "coverage: { exclude: ['.stryker-tmp/**'] }",
+    anchored: "include: ['{src,test}/**/*.{test,spec}.{ts,tsx}'], coverage: { include: ['**/*.ts'] }",
+    excluded: "exclude: [...configDefaults.exclude, '.stryker-tmp/**']",
+    byVariable: 'exclude: EXCLUDED',
+    byShorthand: 'exclude',
+    aFolder: "dir: 'src'",
+    shared: '...shared',
+  }
+  const root = (test) => ({ 'package.json': JSON.stringify({ devDependencies: { vitest: '5.1.2' } }), 'vite.config.ts': `export default defineConfig({ test: { ${test} } })\n`, 'stryker.config.json': '{ "testRunner": "vitest" }' })
+
+  // When setup's steps are read
+  const asked = Object.entries(tests).filter(([, test]) => handOf(root(test), [], 'web', { mutation: pack.mutation }).some(({ path, todo }) => path === 'vite.config.ts' && todo.includes("'.stryker-tmp/**'")))
+
+  // Then only a config whose include reaches the folder without an exclude of it is named
+  assert.deepEqual(asked.map(([name]) => name), ['defaults', 'everywhere', 'otherExclude', 'coverageOnly'])
+  // And nothing is said of a config merged or wrapped, one with a root of its own, or a script that looks in one folder
+  const config = "test: { environment: 'jsdom' }"
+  const unsure = [
+    { 'vite.config.ts': `export default mergeConfig(base, defineConfig({ ${config} }))\n` },
+    { 'vite.config.ts': `export default withPaths({ ${config} })\n` },
+    { 'vite.config.ts': `export default defineConfig({ root: 'app', ${config} })\n` },
+    { 'package.json': JSON.stringify({ scripts: { test: 'vitest run --dir src' }, devDependencies: { vitest: '5.1.2' } }) },
+  ].map((files) => handOf({ ...root("environment: 'jsdom'"), ...files }, [], 'web', { mutation: pack.mutation }).filter(({ todo }) => todo.includes('where Stryker copies')))
+  assert.deepEqual(unsure, [[], [], [], []])
+})
+
 test('the mutation sweep needs Stryker resolvable in the root', () => {
   // Given the fragment's readiness checks
   const checks = pack.ready
@@ -1405,7 +1550,7 @@ test('beside a backend compose runs, the Playwright config gains stack projects 
 /** The Playwright projects [config]'s text declares for [env], its imports stood in for: only a browser's project has a device. */
 function browserProjects(config, env) {
   const body = config.replace(/^import .*$/gm, '').replace('export default', 'return')
-  const { projects } = new Function('defineConfig', 'devices', 'STACK_FILES', 'STACK_URL', 'process', body)((it) => it, { 'Desktop Chrome': { device: 'Desktop Chrome' } }, '', '', { env })
+  const { projects } = new Function('DEV_PORT', 'defineConfig', 'devices', 'STACK_FILES', 'STACK_URL', 'process', body)(24123, (it) => it, { 'Desktop Chrome': { device: 'Desktop Chrome' } }, '', '', { env })
   return projects.filter(({ use }) => use?.device)
 }
 
@@ -1802,6 +1947,64 @@ test('a root with Vitest and a flat ESLint config gets the test preset copied in
   assert.ok(steps[3][0].todo.includes(TEST_RULES))
 })
 
+test('a root on Tailwind with a flat ESLint config gets the styling preset copied in, and is asked to spread it until it does', () => {
+  // Given a root in web/ on Tailwind with shadcn's ESLint config, the same wired by the wizard, one importing the preset from elsewhere, one on Prettier, and two roots lacking Tailwind or a flat config
+  const pkg = (more = {}) => JSON.stringify({ dependencies: { tailwindcss: '^4.1.17' }, devDependencies: more })
+  const bare = { 'package.json': pkg(), 'eslint.config.js': SHADCN_ESLINT }
+  const wired = { ...bare, 'eslint.config.js': withThemeRules(SHADCN_ESLINT) }
+  const elsewhere = { ...wired, 'eslint.config.js': wired['eslint.config.js'].replace(THEME_RULES, 'lint/theme.mjs') }
+  const formatted = { ...wired, 'package.json': pkg({ prettier: '3.6.2' }) }
+  const noTailwind = { ...bare, 'package.json': '{}' }
+  const legacy = { 'package.json': pkg(), '.eslintrc.cjs': 'module.exports = {}\n' }
+
+  // When each one's copies and steps by hand are read
+  const copies = [bare, noTailwind, legacy].map((files) => pack.copies({ read: rootOf(files), files: Object.keys(files) }))
+  const [retired] = pack.copies({ read: rootOf({ ...noTailwind, [THEME_RULES]: '// the preset\n' }), files: [] })
+  const steps = [bare, wired, elsewhere, formatted, { ...formatted, '.prettierignore': withPresetsFormatIgnored('') }, noTailwind, legacy].map((files) => handOf(files, [], 'web'))
+
+  // Then only the first kind of root gets the copy, from this pack, and a copy whose reason went is named for deleting
+  assert.deepEqual(copies, [[{ path: THEME_RULES, from: { pack: 'react', path: 'lint/eslint-theme.mjs' } }], [], []])
+  assert.match(retired.retired, /Tailwind/)
+  // And each root is asked for what it lacks alone: the spread with the plugin's install, the copy's import, the Prettier ignore
+  assert.deepEqual(steps.map((each) => each.map(({ path }) => path)), [['eslint.config.js'], [], ['eslint.config.js'], ['.prettierignore'], [], [], []])
+  assert.match(steps[0][0].todo, /pnpm add --save-dev --save-exact eslint-plugin-better-tailwindcss@\d[^]*import \{ themeRules \} from "\.\/eslint\/theme-rules\.mjs"[^]*\.\.\.themeRules\(\{ tailwind \}\)/)
+  assert.match(steps[2][0].todo, /another file/)
+  // And one that has the plugin installed is not told to install it
+  assert.doesNotMatch(handOf({ ...bare, 'package.json': pkg({ 'eslint-plugin-better-tailwindcss': '4.12.0' }) }, [], 'web')[0].todo, /pnpm add/)
+})
+
+test('the wizard holds every frontend to its own theme, and takes the stock type off the screen shadcn starts it with', () => {
+  // Given the wizard's steps for a frontend alone and one beside a backend
+  const plans = [undefined, BACKEND].map((api) => pack.create.steps({ name: 'shop', api }))
+
+  // When the preset is wired into shadcn's config, twice, and its App.tsx stripped
+  const wired = withThemeRules(SHADCN_ESLINT)
+  const app = withoutStockClasses(SHADCN_APP)
+
+  // Then the config imports the plugin and spreads the preset once
+  assert.ok(wired.includes('import tailwind from "eslint-plugin-better-tailwindcss"\n'), wired)
+  assert.match(wired, /  \.\.\.themeRules\(\{ tailwind \}\),\n\]\)\n$/)
+  assert.equal(withThemeRules(wired), wired)
+  // And the screen keeps its layout and colour, with no stock size or weight and no empty className
+  assert.match(app, /className="flex max-w-md min-w-0 flex-col gap-4 leading-loose"/)
+  assert.match(app, /className="font-mono text-muted-foreground"/)
+  assert.doesNotMatch(app, /text-sm|text-xs|font-medium|className=""/)
+  // And every frontend gets both
+  for (const steps of plans) for (const change of [withThemeRules, withoutStockClasses]) assert.ok(steps.some((step) => step.change === change))
+})
+
+test('the plugins the presets\' tests lint with are the versions the wizard installs', () => {
+  // Given the versions the wizard installs
+  const { npm } = pack.create.pins
+
+  // When each preset's plugin is looked up
+  // Then it is that version
+  for (const plugin of [...TEST_LINTERS, THEME_LINTER[0]]) {
+    const at = plugin.lastIndexOf('@')
+    assert.equal(npm[plugin.slice(0, at)], plugin.slice(at + 1), plugin)
+  }
+})
+
 test('a root spreading the test preset is asked for each ESLint plugin its tests need and the preset is not given', () => {
   // Given roots testing with Testing Library, Vitest and Playwright, whose preset is given no plugin, one, all, options from elsewhere, or none where only Vitest is used
   const all = { vitest: '5.1.2', '@testing-library/react': '16.3.3', '@playwright/test': '1.65.2' }
@@ -1908,7 +2111,7 @@ test('the wizard spreads the test preset in every frontend, once, with the MSW p
     assert.match(install, new RegExp(` ${plugin}@\\d`))
   }
   for (const change of [withTestRules, withPresetsFormatIgnored]) assert.ok(steps.some((step) => step.change === change))
-  assert.equal(withPresetsFormatIgnored('dist/\n'), `dist/\n${TEST_RULES}\n${MSW_PRESET}\n`)
+  assert.equal(withPresetsFormatIgnored('dist/\n'), `dist/\n${THEME_RULES}\n${TEST_RULES}\n${MSW_PRESET}\n`)
 })
 
 test('a generating root with no ESLint config is asked for the preset in eslint.config.js, and a root generating no MSW handlers is not', () => {
@@ -2050,89 +2253,6 @@ test('the ban counts only when the preset\'s own call turns generatedHandlers on
   }
 })
 
-/** A react root on Prettier with its test script, so, while the sweep runs no mutation gate, it is asked for nothing else by hand. */
-const ON_PRETTIER = { 'package.json': JSON.stringify({ scripts: { test: 'vitest run' }, dependencies: { react: '^19.0.0' }, devDependencies: { prettier: '3.10.1' } }) }
-
-/** The workflow's lines each of [steps], a root's steps by hand, names for .prettierignore, so a test reads which lines are asked for, not the wording. */
-const workflowLinesAsked = (steps) => steps.map(({ path, todo }) => [path, /^leaves out (.+?), which setup keeps as it writes them: add (?:it|them)\b[^]*format-on-edit hook's Prettier/.exec(todo)?.[1].split(', ')])
-
-const ALL_LINES = ['.claude/', 'CLAUDE.md', '.github/workflows/skrymer-ai*.yml']
-
-test('a root at the project\'s top on Prettier is asked to leave the workflow\'s own files out of it, as the wizard does', () => {
-  // Given a root at the project's top on Prettier with shadcn's .prettierignore, one with no .prettierignore, and one ignoring CLAUDE.md alone
-  const shadcn = { ...ON_PRETTIER, '.prettierignore': 'node_modules/\ncoverage/\n' }
-  const bare = ON_PRETTIER
-  const partly = { ...ON_PRETTIER, '.prettierignore': 'CLAUDE.md\n' }
-
-  // When each one's steps by hand are read, at the top as setup names it from detection ('') and from the config ('.')
-  const [unignored, noFile, missing, fromConfig] = [handOf(shadcn), handOf(bare), handOf(partly), handOf(shadcn, [], '.')]
-
-  // Then each is asked for the lines it leaves out, the wizard's own, in its order
-  assert.deepEqual(workflowLinesAsked(unignored), [['.prettierignore', ALL_LINES]])
-  assert.deepEqual(workflowLinesAsked(noFile), [['.prettierignore', ALL_LINES]])
-  assert.deepEqual(workflowLinesAsked(missing), [['.prettierignore', ['.claude/', '.github/workflows/skrymer-ai*.yml']]])
-  assert.deepEqual(workflowLinesAsked(fromConfig), [['.prettierignore', ALL_LINES]])
-})
-
-test('the workflow\'s files count as left out of Prettier by the wizard\'s lines, any pattern Prettier honours, or .gitignore, and only a root at the top on Prettier is asked', () => {
-  // Given roots at the top on Prettier ignoring the workflow's files by the wizard's lines, by other patterns, by .gitignore, and one re-including CLAUDE.md
-  const wizard = { ...ON_PRETTIER, '.prettierignore': withWorkflowFormatIgnored('node_modules/\n') }
-  const patterns = { ...ON_PRETTIER, '.prettierignore': '/.claude/**\n/CLAUDE.md\n.github/workflows/*.yml\n' }
-  const gitignored = { ...ON_PRETTIER, '.gitignore': '.claude/\nCLAUDE.md\n', '.prettierignore': '.github/\n' }
-  const reIncluded = { ...ON_PRETTIER, '.prettierignore': `${withWorkflowFormatIgnored('')}!CLAUDE.md\n` }
-  // And a frontend in a folder beside a backend on Prettier, and a root at the top without Prettier
-  const beside = { ...ON_PRETTIER, '.prettierignore': 'node_modules/\n' }
-  const noPrettier = { 'package.json': JSON.stringify({ scripts: { test: 'vitest run' }, dependencies: { react: '^19.0.0' } }) }
-
-  // When each one's steps by hand are read
-  const [byWizard, byPatterns, byGit, reInc, inFolder, without] = [handOf(wizard), handOf(patterns), handOf(gitignored), handOf(reIncluded), handOf(beside, [], 'frontend'), handOf(noPrettier)]
-
-  // Then the ignoring ones and the ones that hold no workflow file under Prettier are asked for nothing, and the re-included one for CLAUDE.md
-  assert.deepEqual([byWizard, byPatterns, byGit, inFolder, without], [[], [], [], [], []])
-  assert.deepEqual(workflowLinesAsked(reInc), [['.prettierignore', ['CLAUDE.md']]])
-})
-
-test('a file under an ignored folder stays ignored whatever a later ! line says, as gitignore rules it', () => {
-  // Given a root at the top on Prettier ignoring the workflow's files, then re-including a file under .claude/
-  const reIncluding = { ...ON_PRETTIER, '.prettierignore': `${withWorkflowFormatIgnored('')}!.claude/settings.json\n` }
-
-  // When its steps by hand are read, and the copy's path judged under a folder line then a ! line for the copy
-  const steps = handOf(reIncluding)
-  const copy = ignoresPath('eslint/\n!eslint/msw-bans.mjs\n', MSW_PRESET)
-
-  // Then .claude/ still counts as ignored, so nothing is asked, and the copy under its ignored folder stays ignored
-  assert.deepEqual(steps, [])
-  assert.equal(copy, true)
-})
-
-test('only Prettier 3 and later reads .gitignore, so under Prettier 2 the workflow\'s files count as left out by .prettierignore alone', () => {
-  // Given a root at the top on Prettier 2 whose .gitignore ignores every workflow file, and the same on Prettier 3
-  const ignores = { '.gitignore': withWorkflowFormatIgnored('') }
-  const onTwo = { ...ignores, 'package.json': JSON.stringify({ scripts: { test: 'vitest run' }, devDependencies: { prettier: '^2.8.8' } }) }
-  const onThree = { ...ignores, ...ON_PRETTIER }
-
-  // When each one's steps by hand are read
-  const [two, three] = [handOf(onTwo), handOf(onThree)]
-
-  // Then the one on Prettier 2 is asked for every line, and the one on Prettier 3 for nothing
-  assert.deepEqual(workflowLinesAsked(two), [['.prettierignore', ALL_LINES]])
-  assert.deepEqual(three, [])
-})
-
-test('the .claude/ line counts only when every skill setup installs is ignored, and the workflows line only where the project sits at its repo\'s top', () => {
-  // Given a root at the top on Prettier ignoring setup's files under .claude/ one by one, and the shadcn skill alone
-  const oneByOne = { ...ON_PRETTIER, '.prettierignore': '.claude/*.json\n.claude/*.mjs\n.claude/skills/shadcn/\nCLAUDE.md\n.github/workflows/skrymer-ai*.yml\n' }
-  // And a root at the top of a project in a folder of its repo, whose workflows setup writes at the repo's top, ignoring .claude/ and CLAUDE.md
-  const inRepoFolder = { ...ON_PRETTIER, '.prettierignore': '.claude/\nCLAUDE.md\n' }
-
-  // When each one's steps by hand are read, the second as setup reads a project in a folder of its repo
-  const [skills, nested] = [handOf(oneByOne), handOf(inRepoFolder, [], '', { inRepoFolder: true })]
-
-  // Then the first is asked for .claude/, as another skill installed there is still formatted, and the second for nothing
-  assert.deepEqual(workflowLinesAsked(skills), [['.prettierignore', ['.claude/']]])
-  assert.deepEqual(nested, [])
-})
-
 test('a root setup names as \'.\' reads its own folder for Prettier and the MSW preset\'s ignore, never the one above the project', () => {
   // Given a generating root without Prettier, the folder above it declaring Prettier
   const above = { ...GENERATING, '../package.json': JSON.stringify({ devDependencies: { prettier: '3.6.2' } }) }
@@ -2196,4 +2316,133 @@ test('a root that no longer uses msw, holding the copy setup made, has it named 
   assert.equal(stale[0].path, MSW_PRESET)
   assert.match(stale[0].retired, /no msw/)
   assert.deepEqual(none, [])
+})
+
+test('the wizard suggests a dev port of the project\'s own that is free, never Vite\'s, and refuses one typed in out of its range', async () => {
+  // Given the dev port's question, and a name whose own port and the next are taken
+  const { default: suggest, check } = pack.create.questions.find(({ key }) => key === 'devPort')
+  const start = devPortFor('shop')
+  const taken = new Set([start, start + 1])
+
+  // When a port is suggested, one is found past the taken ones, and answers are checked as typed in and as recorded
+  const suggested = await suggest({}, { name: 'shop' })
+  const next = await freeDevPortFor('shop', async (port) => !taken.has(port))
+  const [typed, recorded] = [undefined, { recorded: true }].map((from) => ['24000', '24999', '23999', '3000', '5173', '1024', '65535', '1023', '65536', 'x'].filter((answer) => !devPortProblem(answer, from)))
+
+  // Then the suggestion is free and in the range, below where Linux takes ports for outgoing connections, and a record may name any an app may listen on, such as one the project moved to
+  assert.equal(check(suggested), undefined)
+  assert.equal(await devPortFree(Number(suggested)), true)
+  assert.equal(next, start + 2)
+  assert.ok(DEV_PORTS.to < 32768)
+  assert.deepEqual(typed, ['24000', '24999'])
+  assert.deepEqual(recorded, ['24000', '24999', '23999', '3000', '5173', '1024', '65535'])
+})
+
+test('a dev port held on either loopback address is not free', async () => {
+  // Given a server on a port of 127.0.0.1
+  const server = createServer()
+  await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve))
+  const { port } = server.address()
+
+  // When the port is probed, and again once the server has stopped
+  const held = await devPortFree(port)
+  await new Promise((resolve) => server.close(resolve))
+  const released = await devPortFree(port)
+
+  // Then it is free only then
+  assert.deepEqual([held, released], [false, true])
+})
+
+/** A root run by Vite, for its dev port: its dev script, the options of its Vite config's server, and Playwright's config when it has one. */
+const DEV_ROOT = { pkg: (dev = 'vite') => JSON.stringify({ name: 'shop', scripts: { dev } }), vite: (server) => `import { defineConfig } from "vite"\nexport default defineConfig({ plugins: []${server ? `, server: { ${server} }` : ''} })\n`, playwright: (port, command = 'pnpm dev') => `export default { use: { baseURL: 'http://localhost:${port}' }, webServer: { command: '${command}', url: 'http://localhost:${port}' } }\n` }
+const devRoot = (vite, playwright, dev) => ({ 'package.json': DEV_ROOT.pkg(dev), 'vite.config.ts': vite, ...(playwright && { 'playwright.config.ts': playwright }) })
+
+/** The paths of the steps by hand each of [roots] gets for its dev port, by its name. */
+const devPortPaths = (roots) => Object.fromEntries(Object.entries(roots).map(([name, files]) => [name, devPortSteps(files).map(({ path }) => path)]))
+const devPortSteps = (files, extra = {}) => handOf(files, [], 'web', extra).filter(({ path }) => /^(?:vite|playwright)\.config|skrymer-ai\.config/.test(path))
+
+test('a root whose Vite may move off its port or shares every project\'s, or whose Playwright waits on another, is asked to fix it by hand', () => {
+  // Given roots run by Vite, wrong in one way each, and three with nothing wrong: the wizard's, one strict by its script, and one with server options for its tests too
+  const { vite, playwright } = DEV_ROOT
+  const starters = Object.fromEntries(pack.create.steps({ name: 'shop', devPort: '24123' }).filter(({ write }) => ['dev-port.ts', 'vite.config.ts', 'playwright.config.ts'].includes(write)).map(({ write, content }) => [write, content()]))
+  const roots = {
+    wizard: { 'package.json': DEV_ROOT.pkg(), ...starters },
+    script: devRoot(vite(), playwright(3000), 'vite --port 3000 --strictPort'),
+    tests: devRoot("export default { test: { server: { deps: { inline: ['x'] } } }, server: { port: 3000, strictPort: true } }\n", playwright(3000)),
+    defaults: devRoot(vite(), playwright(5173)),
+    loose: devRoot(vite('port: 3000, /* strictPort: true */')),
+    turnedOff: devRoot(vite('port: 3000, strictPort: true'), undefined, 'vite --strictPort false'),
+    shared: devRoot(vite('strictPort: true'), playwright(5173)),
+    apart: devRoot(vite('port: 3000, strictPort: true'), playwright(5173)),
+    constant: devRoot(`const PORT = 3000\n${vite('port: PORT, strictPort: true')}`, playwright(3001, 'npm run dev')),
+    inAFunction: devRoot('export default defineConfig(({ mode }) => ({ "server": { port: 3000 } }))\n'),
+  }
+
+  // When setup reads each
+  const paths = devPortPaths(roots)
+
+  // Then each that is wrong is named at the file that is
+  const [vitePath, playwrightPath] = [['vite.config.ts'], ['playwright.config.ts']]
+  assert.deepEqual(paths, { wizard: [], script: [], tests: [], defaults: vitePath, loose: vitePath, turnedOff: vitePath, shared: vitePath, apart: playwrightPath, constant: playwrightPath, inAFunction: vitePath })
+  // And each says what to write: strictPort, a port of the project's own where it is on Vite's, or the port Vite serves on
+  const todo = (name) => devPortSteps(roots[name])[0].todo
+  assert.match(todo('defaults'), /strictPort: true/)
+  for (const name of ['defaults', 'shared']) assert.ok(todo(name).includes(String(devPortFor('shop'))), name)
+  assert.doesNotMatch(todo('shared'), /add strictPort/)
+  assert.doesNotMatch(todo('loose'), /every Vite project/)
+  assert.match(todo('apart'), /waits on port 5173, but Vite serves on 3000/)
+})
+
+test('setup says nothing of a dev port it can\'t tell, since its check fails on each step', () => {
+  // Given Vite configs whose server options, or their port, only running them would tell
+  const { vite, playwright } = DEV_ROOT
+  const strict = vite('port: 3000, strictPort: true')
+  const unsure = {
+    merged: devRoot('export default mergeConfig(base, defineConfig({ plugins: [] }))\n', playwright(3000)),
+    wrapped: devRoot('export default withPaths({ plugins: [] })\n', playwright(3000)),
+    shorthand: devRoot('const server = { port: 3000, strictPort: true }\nexport default defineConfig({ plugins: [], server })\n', playwright(3000)),
+    variable: devRoot('export default { server: serverOptions }\n', playwright(3000)),
+    spread: devRoot('export default { ...base, plugins: [] }\n', playwright(3000)),
+    spreadInServer: devRoot(vite('...base, port: 3000')),
+    strictShorthand: devRoot(vite('port: 3000, strictPort')),
+    environment: devRoot(vite('port: Number(process.env.PORT), strictPort: true'), playwright(5173)),
+    // A plugin's own server option, before Vite's
+    plugin: devRoot('export default { plugins: [mock({ server: { port: 9000 } })], server: { port: 3000, strictPort: true } }\n', playwright(3000)),
+    // Another tool, another config, another folder
+    next: devRoot(vite(), playwright(3000), 'next dev'),
+    electron: devRoot(vite(), playwright(3000), 'electron-vite dev'),
+    otherConfig: devRoot(vite(), playwright(3000), 'vite --config vite.dev.ts'),
+    otherFolder: devRoot(vite(), playwright(3000), 'vite app'),
+    // Playwright configs that say nothing sure of Vite's port
+    api: devRoot(strict, "export default { projects: [{ name: 'api', use: { baseURL: 'http://localhost:8080' } }], webServer: { command: 'pnpm dev', url: 'http://localhost:3000' } }\n"),
+    apiFirst: devRoot(strict, "export default { use: { baseURL: 'http://localhost:8080' }, webServer: { command: 'pnpm dev', url: 'http://localhost:3000' } }\n"),
+    otherScript: devRoot(strict, playwright(4000, 'pnpm dev:e2e')),
+    ownPort: devRoot(strict, playwright(4000, 'pnpm dev --port 4000')),
+    preview: devRoot(strict, playwright(4173, 'pnpm preview')),
+    several: devRoot(strict, "export default { webServer: [{ command: 'pnpm dev', url: 'http://localhost:4000' }] }\n"),
+    elsewhere: devRoot(strict, "export default { webServer: { command: 'pnpm dev', cwd: '../other', url: 'http://localhost:4000' } }\n"),
+    fromEnvironment: devRoot(strict, "export default { webServer: { command: 'pnpm dev', url: process.env.URL ?? 'http://localhost:4000' } }\n"),
+  }
+
+  // When setup reads each
+  const named = Object.entries(devPortPaths(unsure)).filter(([, paths]) => paths.length)
+
+  // Then none is named
+  assert.deepEqual(named, [])
+})
+
+test('a walk-through whose dev server a strict Vite would stop is asked to let it move, in the project\'s config', () => {
+  // Given a strict root and a loose one, and the dev commands a project's config may name for the walk
+  const { vite } = DEV_ROOT
+  const strict = devRoot(vite('port: 3000, strictPort: true'))
+  const loose = devRoot(vite('port: 3000'))
+  const walk = (files, run, port) => devPortSteps(files, { verify: { path: '../.claude/skrymer-ai.config.mjs', run, port } }).filter(({ path }) => path.endsWith('skrymer-ai.config.mjs')).map(({ todo }) => /set verify\.dev\.run to (\[[^\]]*\])/.exec(todo)[1])
+
+  // When setup reads each
+  const [pnpm, npm] = [['pnpm', 'dev'], ['npm', 'run', 'dev']].map((run) => walk(strict, run))
+  const silent = [walk(strict, ['pnpm', 'dev', '--strictPort', 'false']), walk(strict, ['pnpm', 'dev:verify']), walk(strict, ['pnpm', 'dev'], 3000), walk(loose, ['pnpm', 'dev'])]
+
+  // Then a plain one is named with the command to write, npm's passing the option on, and one that moves, runs another script, or asks for its port is not
+  assert.deepEqual([pnpm, npm], [["['pnpm', 'dev', '--strictPort', 'false']"], ["['npm', 'run', 'dev', '--', '--strictPort', 'false']"]])
+  assert.deepEqual(silent, [[], [], [], []])
 })

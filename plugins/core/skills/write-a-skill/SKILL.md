@@ -16,12 +16,18 @@ A skill exists to make the agent take the same _process_ every run. [PRINCIPLES.
    - Does it need executable scripts or just instructions?
    - Any reference materials to include?
 
-2. **Draft the skill** - create:
+2. **Write its eval cases first**, before any of the skill's text, in a plugin that has an `evals/` folder. Without that folder, skip this step. Follow the cases already there, and write:
+   - A behaviour case for the skill's main job: the behaviour that would hurt most if it broke, not its first step
+   - When the agent can start the skill by itself, a trigger case that asks for it without the description's own words, and a near-miss: a similar request that must not start it
+
+   Once the skill is drafted, run them, and read the transcripts as well as the scores: a case can pass without testing what it was written for.
+
+3. **Draft the skill** - create:
    - SKILL.md with concise instructions, each step ending on a checkable **completion criterion**
    - Reference files for what only some branches need
    - Utility scripts if deterministic operations needed
 
-3. **Review with user** - present draft and ask:
+4. **Review with user** - present draft and ask:
    - Does this cover your use cases?
    - Anything missing or unclear?
    - Should any section be more/less detailed?

@@ -11,10 +11,11 @@
  * in `user.env.file`; then the dev server, in the stack root, until a line of its log matches
  * `dev.ready`. Each --env override reaches every command. The dev server is driven at the URL
  * its log reports, never at the port it was asked for, since a dev server moves to another
- * port when its own is taken. `up` then checks that the listener on that port is a process it
- * started, and fails closed when it isn't: the answer would come from another worktree's
- * server, running other code. A `dev.port` that is already held stops `up` before it starts
- * anything. When any step fails, `up` undoes it and the ones before it: the failing stack or
+ * port when its own is taken. One told to fail there instead, as Vite is by `strictPort: true`, is
+ * let move for the walk alone: `['pnpm', 'dev', '--strictPort', 'false']`. `up` then checks that the
+ * listener on that port is a process it started, and fails closed when it isn't: the answer would come
+ * from another worktree's server, running other code. A `dev.port` that is already held stops `up` before
+ * it starts anything. When any step fails, `up` undoes it and the ones before it: the failing stack or
  * database step's `down` runs too, since it may have started part of what it starts, so a `down`
  * must touch only what its `up` creates and be safe to run when that is partly there. A step
  * whose command never spawned is not undone.
@@ -136,7 +137,7 @@ function stackOf(stacks, root) {
   if (runnable.length === 1) return runnable[0]
   const roots = stacks.filter((stack) => stack.dev).map((stack) => stack.root || '.')
   if (!runnable.length && root !== undefined) throw new Stop(`no verify stack with a dev server is under "${root}". Roots: ${roots.join(', ') || 'none'}.`)
-  if (!runnable.length) throw new Stop(`no verify stack names a dev server. Add verify.dev, such as { run: ['pnpm', 'dev'], ready: /Local:\\s+(http\\S+)/ }, under stacks.${stacks[0].pack}.`)
+  if (!runnable.length) throw new Stop(`no verify stack names a dev server. Add verify.dev, such as { run: ['pnpm', 'dev', '--strictPort', 'false'], ready: /Local:\\s+(http\\S+)/ }, under stacks.${stacks[0].pack}.`)
   throw new Stop(`several verify stacks name a dev server; pick one with --root. Roots: ${roots.join(', ')}.`)
 }
 

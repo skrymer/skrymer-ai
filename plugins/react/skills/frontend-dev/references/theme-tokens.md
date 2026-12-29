@@ -55,3 +55,18 @@ export const cn = createCn({
 On tailwind-merge itself, the same `extend` goes to `extendTailwindMerge`. The radius steps
 shadcn derives (`rounded-sm` to `rounded-4xl`) and a new colour (`bg-warning`) already merge
 right, so they need no entry.
+
+## Lint preset
+
+`eslint/theme-rules.mjs`, spread as `...themeRules({ tailwind })` in the ESLint config, holds the
+app's own source to its theme. `tailwind` is the plugin it reads class names with, imported from
+`eslint-plugin-better-tailwindcss`. It refuses Tailwind's palette, `white` and `black`, its text sizes
+and weights, a radius step the theme doesn't define, and any arbitrary value, a hex in a class
+included. It leaves out `components/ui/`, which stays as shadcn wrote it. It doesn't read an inline
+`style` or a stylesheet, so a raw value there is still yours to catch.
+
+A theme with other radius steps than shadcn's passes them: `radii: ['sm', 'md']`. Where shadcn's
+components sit elsewhere, `vendored` holds their glob.
+
+`/core:setup` copies the file in and keeps it at the release's, so never write or edit it by hand.
+`setup --check` names a config that doesn't spread it.

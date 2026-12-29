@@ -19,7 +19,8 @@ between tool calls once gave a silent zero-scope run that passed the gate.
 which are far too slow to re-run per mutant, and anything no engine reaches, such as hook
 scripts. Sweep those by hand. List one named mutant per changed behaviour, not per changed line:
 each regex alternative, each joined part of a string, each cap or ordering a comment claims.
-Apply each as an exact string replacement to a scratch copy and run the tests there. A mutant
+Apply each as an exact string replacement to a scratch copy, which
+`node <base>/../../scripts/scratch-copy.mjs` makes and prints the path of, and run the tests there. A mutant
 killed by a test that fakes an external tool proves nothing unless the fake has the real tool's
 process structure.
 
@@ -66,9 +67,14 @@ process structure.
    ```
    node <base>/../../scripts/brief.mjs mutant-triager --label <stack> --commit <the HEAD its log records> [--issue <the issue's saved text>] \
      --slot survivors=<path> --slot report=<path> --slot log=<path> --slot notes=<path> \
-     --slot standing=<the project's known-survivors file | none> \
+     --slot standing=<the known survivors file | none, as the next command prints it> \
      --slot "issue=<gh issue view N; gh issue view N --comments | the local issue file | none>"
    ```
+
+   `node <base>/../../scripts/known-survivors.mjs standing <survivors file>` prints that slot: the path
+   of the known survivors file (`docs/known-survivors/<root>.md`, `web.md` for `web`), whose verdicts
+   earlier sign-offs left standing, or `none`. It drops the rows whose code changed, and that edit is
+   committed with the change. Never write a row by hand. A person overturns a verdict by deleting its row.
 
    The label is the stack as its survivors file is named (`react-web` for
    `react-web.survivors.tsv`). The renderer fills the repo, the base and the commit. Send its
@@ -109,7 +115,10 @@ process structure.
 6. **Report** per stack: killed against total (not just a percentage), the survivors file's
    path, how many mutants were held back, and the triager's rows as it returned them:
    `| file:line | mutator → replacement | verdict | evidence |`, with the test you wrote named
-   on each real-gap row. The row count equals the survivors file's line count.
+   on each real-gap row. The row count equals the survivors file's line count. In a sign-off's pack,
+   the rows follow the survivors file's order and each finding names its `file:line` as written there.
+   The resolution of a survivor that needs no test starts with its verdict, `Equivalent: <evidence>`,
+   so the sign-off's close can keep it as a known survivor.
 
 ## Related
 

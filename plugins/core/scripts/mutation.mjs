@@ -18,7 +18,8 @@
  * judge: of those no test detected, one for each line the branch changed (ADR 0060), as
  * `file:line<TAB>mutator → replacement<TAB>status`, no header, so its line count is the count to
  * judge. The output says how many were held back, and the engine's report has them all. Both files sit in the repo's git dir, under
- * `skrymer-ai/mutation/`, named for the stack.
+ * `skrymer-ai/mutation/`, named for the stack. `<name>.mutated.json` beside them holds the code each survivor
+ * replaces, in the survivors file's order, for the known survivors file to key a verdict by (known-survivors.mjs).
  *
  * `--re-sweep` narrows a stack's scope, after a fix, to the files whose content no sweep on this
  * branch has covered, and its survivors to the lines changed since. Each finished sweep records what it covered in `<stack>.swept.json`, by
@@ -29,19 +30,23 @@
  * their own (`react-web`, then `react-web-2`), because the sign-off counts each against its triage;
  * the first sweep on another branch clears them.
  *
+ * The copies of the source a stopped run left are removed before the engine runs, since the root's lint and
+ * tests would read them: the engine's own folders, in the one its pack's `scratch` names, and nothing else there.
+ *
  * `SKRYMER_AI_MUTATION_CAP=off` runs the engine without the memory cap.
  */
 
 import { spawnSync } from 'node:child_process'
 import { createHash } from 'node:crypto'
-import { closeSync, existsSync, mkdirSync, mkdtempSync, openSync, readFileSync, readdirSync, rmSync, writeFileSync, writeSync } from 'node:fs'
+import { closeSync, existsSync, mkdirSync, mkdtempSync, openSync, readFileSync, readdirSync, realpathSync, rmdirSync, rmSync, statSync, writeFileSync, writeSync } from 'node:fs'
 import { tmpdir } from 'node:os'
-import { dirname, join, matchesGlob, relative, resolve } from 'node:path'
+import { basename, dirname, join, matchesGlob, relative, resolve, sep } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { parseArgs } from 'node:util'
 import { changedOnBranch } from './branch.mjs'
 import { ignores, loadConfig, trimRoot } from './config.mjs'
 import { logEvent } from './events.mjs'
+import { mutatedText } from './mutated-text.mjs'
 
 const SCRIPT = fileURLToPath(import.meta.url)
 const PLUGIN_ROOT = join(dirname(SCRIPT), '..')
@@ -196,6 +201,7 @@ function sweep(stack, stacks, branch, again, projectDir) {
   const reportName = relative(projectDir, reportPath)
   rmSync(reportPath, { force: true })
   rmSync(survivorsPath, { force: true })
+  clearScratch(stack, rootDir, git)
 
   const log = openSync(logPath, 'w')
   writeSync(
@@ -248,6 +254,7 @@ function sweep(stack, stacks, branch, again, projectDir) {
   const onChanged = undetected.filter(({ file, line, end = line }) => !changedLines[file] || [...changedLines[file]].some((changed) => changed >= line && changed <= end))
   const survivors = toJudge(onChanged, changedLines)
   writeFileSync(survivorsPath, survivors.map(({ file, line, mutator, replacement, status }) => `${file}:${line}\t${mutator} → ${replacement}\t${status}\n`).join(''))
+  writeFileSync(join(out, `${name}.mutated.json`), JSON.stringify(survivors.map(({ file, line, end }) => (texts[file] === undefined ? null : mutatedText(texts[file], line, end)))))
   const unmeasured = scope
     .map((file, at) => ({ file, made: made.filter((mutant) => mutant.file === files[at]) }))
     .filter((each) => each.made.every(({ lost }) => lost))
@@ -272,6 +279,26 @@ function sweep(stack, stacks, branch, again, projectDir) {
   if (run.status !== 0) lines.push(`  the engine exited ${exit}; the report was read all the same`)
   if (cap.startsWith('unbounded')) lines.push(`  warning: ${cap}`)
   process.stdout.write(`${lines.join('\n')}\n`)
+}
+
+/**
+ * Clears what a stopped run of the engine left before the next: in the folder the pack's `scratch` names,
+ * `{ dir, entries }`, the engine's own folders, whose names match `entries`, and then the folder when that
+ * leaves it empty. A project's config names the folder, so nothing else in it is touched, since it may be
+ * the user's: not when it resolves to the root or outside it, or is node_modules or .git, whose folders have
+ * names of their own; not a link, and not a folder git tracks files in.
+ */
+function clearScratch(stack, rootDir, git) {
+  const scratch = stack.scratch?.((file) => (existsSync(join(rootDir, file)) ? readFileSync(join(rootDir, file), 'utf8') : null), stack.run)
+  const named = scratch && join(rootDir, scratch.dir)
+  if (!named || !statSync(named, { throwIfNoEntry: false })?.isDirectory()) return
+  const dir = realpathSync(named)
+  if (!dir.startsWith(`${realpathSync(rootDir)}${sep}`) || ['node_modules', '.git'].includes(basename(dir))) return
+  // A Dirent is a link's own, not what it points at, so a linked folder is none.
+  const left = readdirSync(dir, { withFileTypes: true }).filter((entry) => entry.isDirectory() && scratch.entries.test(entry.name)).map(({ name }) => join(dir, name))
+  const own = left.filter((path) => !git('-C', rootDir, 'ls-files', '--', path))
+  for (const path of own) rmSync(path, { recursive: true, force: true })
+  if (own.length && !readdirSync(dir).length) rmdirSync(dir)
 }
 
 const crashed = ({ lost }) => lost === 'crashed'
@@ -398,7 +425,7 @@ function nextName(out, stack, stacks, going) {
   const first = nameOf(stack)
   const others = new Set(stacks.map(nameOf).filter((name) => name !== first))
   const numberOf = (name) => (name === first ? 1 : name.startsWith(`${first}-`) && !others.has(name) && /^\d+$/.test(name.slice(first.length + 1)) ? Number(name.slice(first.length + 1)) : 0)
-  const own = readdirSync(out).filter((file) => /\.(?:log|survivors\.tsv)$/.test(file) && numberOf(file.replace(/\.(?:log|survivors\.tsv)$/, '')))
+  const own = readdirSync(out).filter((file) => /\.(?:log|survivors\.tsv|mutated\.json)$/.test(file) && numberOf(file.replace(/\.(?:log|survivors\.tsv|mutated\.json)$/, '')))
   if (!going) {
     // The record goes with the results it stands for.
     for (const file of [...own, `${first}.swept.json`]) rmSync(join(out, file), { force: true })

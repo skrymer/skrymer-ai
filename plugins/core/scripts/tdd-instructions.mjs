@@ -20,3 +20,22 @@ const OBSERVED_FAILURE_RULE = {
 
 export const scopeObservedFailureToProductionWrites = (defaults) =>
   defaults.replace(OBSERVED_FAILURE_RULE.loose, OBSERVED_FAILURE_RULE.scoped)
+
+/**
+ * The validator has refused moving an inline check onto a schema as new behavior, and it often passes a
+ * move that also adds a rule the check never had (#304). This example, placed after Probity's own on
+ * helpers, has it compare the two rule by rule. If that example is gone, the defaults pass through
+ * unchanged. `scripts/evals/tdd-gate.mjs` in the repo counts the verdicts.
+ */
+const HELPERS_EXAMPLE = `Extracting a helper whose behavior appears
+    nowhere else is net new and requires a failing test first.`
+const SCHEMA_EXAMPLE = `
+  - Moving an existing inline check onto a library or a schema, in
+    one write or several (the schema first, its use next), when the
+    code being replaced already enforces every rule of the schema.
+    Compare the two rule by rule before you pass it. A rule the
+    replaced code does not enforce is new behavior and requires a
+    failing test first, however small it is beside the move: block and
+    name that rule.`
+
+export const allowMovesOntoASchema = (defaults) => defaults.replace(HELPERS_EXAMPLE, HELPERS_EXAMPLE + SCHEMA_EXAMPLE)

@@ -1,10 +1,11 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { eventsFile, readEvents } from './events.mjs'
 import { gitProject as fixture, git, runScript } from './git-fixture.mjs'
+import { tempDir } from './temp-dir.mjs'
 
 const SCRIPT = join(dirname(fileURLToPath(import.meta.url)), 'mutation.mjs')
 
@@ -222,6 +223,29 @@ test('a mutant of a condition over several lines counts when any of them changed
   // Then the condition's mutant is handed over alone
   assert.equal(status, 0, out)
   assert.equal(readFileSync(outFile(dir, 'react-web.survivors.tsv'), 'utf8'), 'web/src/utils/cart.ts:3\tLogicalOperator → x\tSurvived\n')
+})
+
+test("a sweep keeps each survivor's mutated text beside the survivors file, in its order, and a sweep of another branch clears it", () => {
+  // Given a branch with a survivor on one line and one over several
+  const mutant = (mutatorName, line, end) => ({ mutatorName, replacement: 'x', status: 'Survived', location: { start: { line }, end: { line: end } } })
+  const report = JSON.stringify({ files: { 'src/utils/cart.ts': { mutants: [mutant('NumericLiteral', 1, 1), mutant('LogicalOperator', 3, 4)] } } })
+  const dir = gitProject({ 'web/src/utils/cart.ts': '  const limit = 2\nexport const open = (a, b) =>\n  a &&\n  b > limit\n', 'web/engine-report': report })
+
+  // When it is swept
+  const { status, out } = sweep(dir, 'run', 'react', 'web')
+
+  // Then each line of the survivors file has its text, the one over several lines by its first line and a digest
+  assert.equal(status, 0, out)
+  const texts = JSON.parse(readFileSync(outFile(dir, 'react-web.mutated.json'), 'utf8'))
+  assert.equal(texts.length, readFileSync(outFile(dir, 'react-web.survivors.tsv'), 'utf8').trim().split('\n').length)
+  assert.equal(texts[0], 'const limit = 2')
+  assert.match(texts[1], /^a && … \(2 lines, [0-9a-f]{12}\)$/)
+
+  // And a second branch's first sweep leaves none of a numbered one's
+  writeFileSync(outFile(dir, 'react-web-2.mutated.json'), '[]')
+  git(dir, 'switch', '-qc', 'second')
+  assert.equal(sweep(dir, 'run', 'react', 'web').status, 0)
+  assert.equal(existsSync(outFile(dir, 'react-web-2.mutated.json')), false)
 })
 
 test('a re-sweep hands over only the lines changed since the last sweep', () => {
@@ -861,4 +885,105 @@ test('many survivors over one changed line, each starting on a line of its own, 
   // When it is swept
   // Then one is to judge
   assert.match(sweep(dir, 'run', 'react', 'web').out, /to judge: 1, /)
+})
+
+/** A branch changing the React root, whose Stryker config names [tempDirName], with [left], files the sweep finds untracked in the root, made after the commit. */
+function sweepable(tempDirName, left = {}, base = {}) {
+  const dir = gitProject({ 'web/src/utils/cart.ts': 'export const total = 1\n' }, { ...BASE, 'web/stryker.config.json': JSON.stringify({ tempDirName }), 'web/engine-report': strykerReport('Killed'), ...base })
+  for (const [path, text] of Object.entries(left)) {
+    mkdirSync(dirname(join(dir, 'web', path)), { recursive: true })
+    writeFileSync(join(dir, 'web', path), text)
+  }
+  return dir
+}
+
+/** Whether each of [paths] is still in the React root of [dir] once its sweep has run. */
+function leftAfterSweep(dir, ...paths) {
+  const { status, out } = sweep(dir, 'run', 'react')
+  assert.equal(status, 0, out)
+  return paths.map((path) => existsSync(join(dir, 'web', path)))
+}
+
+test('a sweep clears the copies a stopped run left before the engine runs, and leaves the root of a pack naming no scratch folder', () => {
+  // Given a React root and a Kotlin one, each with a sandbox a stopped run left, and engines that record what they find
+  const engine = `${ENGINE}writeFileSync('found.json', JSON.stringify(existsSync('.stryker-tmp/sandbox-aB3xY9')))\n`
+  const dir = gitProject(
+    { 'web/src/utils/cart.ts': 'export const total = 1\n', 'api/src/main/kotlin/acme/shop/Order.kt': 'package acme.shop\n\nclass Order(val id: Int)\n' },
+    { ...BASE, 'web/engine.mjs': engine, 'api/engine.mjs': engine, 'web/engine-report': strykerReport('Killed') }
+  )
+  for (const root of ['web', 'api']) {
+    mkdirSync(join(dir, root, '.stryker-tmp/sandbox-aB3xY9/src'), { recursive: true })
+    writeFileSync(join(dir, root, '.stryker-tmp/sandbox-aB3xY9/src/cart.ts'), 'export const total = 0\n')
+  }
+
+  // When each stack's sweep runs
+  sweep(dir, 'run', 'react')
+  sweep(dir, 'run', 'kotlin-spring')
+
+  // Then React's engine finds its copy gone, the emptied folder with it, and the Kotlin root's is as it was
+  assert.equal(readFileSync(join(dir, 'web/found.json'), 'utf8'), 'false')
+  assert.equal(existsSync(join(dir, 'web/.stryker-tmp')), false)
+  assert.equal(readFileSync(join(dir, 'api/found.json'), 'utf8'), 'true')
+})
+
+test('a sweep leaves everything in the scratch folder but the engine\'s copies: untracked notes, a folder near in name, and the originals an in-place run backed up', () => {
+  // Given a folder that holds a copy a stopped run left, beside the user's own files and a backup
+  const dir = sweepable('tmp', { 'tmp/sandbox-aB3xY9/a.ts': '', 'tmp/notes.md': 'mine', 'tmp/sandbox-notes/a.md': 'mine', 'tmp/backup-aB3xY9/cart.ts': 'the only original' })
+
+  // When the sweep runs
+  const [copy, notes, near, backup] = leftAfterSweep(dir, 'tmp/sandbox-aB3xY9', 'tmp/notes.md', 'tmp/sandbox-notes/a.md', 'tmp/backup-aB3xY9/cart.ts')
+
+  // Then only the copy went
+  assert.deepEqual({ copy, notes, near, backup }, { copy: false, notes: true, near: true, backup: true })
+})
+
+test('a sweep leaves an empty scratch folder it cleared nothing from', () => {
+  // Given a folder of the user's with nothing in it
+  const dir = sweepable('tmp')
+  mkdirSync(join(dir, 'web/tmp'))
+
+  // When the sweep runs
+  // Then it is still there
+  assert.deepEqual(leftAfterSweep(dir, 'tmp'), [true])
+})
+
+test('a sweep touches nothing in node_modules or .git, though a folder there is named as a copy is', () => {
+  // Given a root whose Stryker config names its installed packages, one of them sandbox-runner, and one its own repository
+  const packages = sweepable('node_modules', { 'node_modules/sandbox-runner/index.js': '', 'node_modules/react/index.js': '' })
+  const repository = sweepable('.git', { '.git/sandbox-aB3xY9/HEAD': '', '.git/HEAD': '' })
+
+  // When each sweep runs
+  // Then every package and the repository are there
+  assert.deepEqual(leftAfterSweep(packages, 'node_modules/sandbox-runner/index.js', 'node_modules/react/index.js'), [true, true])
+  assert.deepEqual(leftAfterSweep(repository, '.git/sandbox-aB3xY9/HEAD', '.git/HEAD'), [true, true])
+})
+
+test('a sweep follows no link: not a scratch folder that leads outside the root or to the root itself, nor a copy that is one', () => {
+  // Given a scratch folder under a link to a folder outside, one that is a link to the root, and one holding a link named as a copy is
+  const outside = tempDir('mutation-outside-')
+  mkdirSync(join(outside, 'sub/sandbox-aB3xY9'), { recursive: true })
+  writeFileSync(join(outside, 'sub/sandbox-aB3xY9/mine.ts'), '')
+  const away = sweepable('link/sub')
+  symlinkSync(outside, join(away, 'web/link'))
+  const itself = sweepable('self', { 'sandbox-aB3xY9/mine.ts': '' })
+  symlinkSync('.', join(itself, 'web/self'))
+  const entry = sweepable('tmp', { 'tmp/keep.md': '' })
+  symlinkSync(join(outside, 'sub'), join(entry, 'web/tmp/sandbox-aB3xY9'))
+
+  // When each sweep runs
+  // Then what each link leads to is as it was, and the link too
+  assert.deepEqual(leftAfterSweep(away, 'link/sub/sandbox-aB3xY9/mine.ts'), [true])
+  assert.deepEqual(leftAfterSweep(itself, 'sandbox-aB3xY9/mine.ts'), [true])
+  assert.deepEqual(leftAfterSweep(entry, 'tmp/sandbox-aB3xY9/sandbox-aB3xY9/mine.ts'), [true])
+})
+
+test('a sweep leaves a folder named as a copy is when git tracks a file in it, and runs when the scratch folder is a file', () => {
+  // Given a committed folder of that name in the source, and a file where the scratch folder would be
+  const tracked = sweepable('src', {}, { 'web/src/sandbox-aB3xY9/cart.ts': 'export const a = 1\n' })
+  const file = sweepable('tmp', { tmp: 'mine' })
+
+  // When each sweep runs
+  // Then both are still there
+  assert.deepEqual(leftAfterSweep(tracked, 'src/sandbox-aB3xY9/cart.ts', 'src/utils/cart.ts'), [true, true])
+  assert.deepEqual(leftAfterSweep(file, 'tmp'), [true])
 })

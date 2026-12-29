@@ -65,7 +65,7 @@ test('the installed packs offer React as a stack to build', async () => {
 test('an answers file naming React plans its scaffold, then setup, the settings and a commit', async () => {
   // Given an empty folder and answers naming a React SPA called shop
   const dir = emptyDir()
-  const answers = readAnswers('{ "name": "shop", "stacks": ["react"] }', 'shop.json', await creators())
+  const answers = readAnswers('{ "name": "shop", "stacks": ["react"], "devPort": "24321" }', 'shop.json', await creators())
 
   // When the wizard plans
   const steps = plan(dir, answers, await creators())
@@ -73,7 +73,7 @@ test('an answers file naming React plans its scaffold, then setup, the settings 
   // Then shadcn scaffolds first, and the workflow is set up, its settings written, its plugins installed, the answers recorded, the app formatted and the result committed last
   assert.ok(steps[0].run.some((arg) => arg.startsWith('shadcn@')))
   assert.deepEqual(steps.slice(-9).map(({ name }) => name), ['Make the git repository', 'Set up the workflow', 'Write .claude/settings.json', 'Install the plugins the settings enable', 'Record the answers', 'Format the frontend with its own Prettier config', 'Stage the project', 'Commit', 'Name the branch main'])
-  assert.deepEqual(JSON.parse(steps.at(-5).content()), { name: 'shop', stacks: ['react'], github: 'no', release: RELEASE })
+  assert.deepEqual(JSON.parse(steps.at(-5).content()), { name: 'shop', stacks: ['react'], devPort: '24321', github: 'no', release: RELEASE })
   assert.match(steps.at(-2).run.join(' '), /Start shop on the skrymer-ai workflow/)
   assert.deepEqual(steps.at(-1).run, ['git', 'branch', '--move', '--force', 'main'])
 })
@@ -621,20 +621,37 @@ test('the shipped packs pair the React SPA with the Spring Boot backend, in fron
 })
 
 test('the shipped Spring backend asks for its group, once beside React, and a React app alone is never asked for one', async () => {
-  // Given the packs this repo ships, and a user building React with Spring in the group dev.skrymer
+  // Given the packs this repo ships, and a user building React with Spring on dev port 24321, in the group dev.skrymer
   const packs = await creators()
-  const ask = scripted('react+kotlin-spring', 'shop', 'dev.skrymer', 'postgres', 'no')
+  const ask = scripted('react+kotlin-spring', 'shop', '24321', 'dev.skrymer', 'postgres', 'no')
 
   // When the pair is asked, and answers files for React alone and for Spring without a group are read
   const answers = await askAnswers('/work/shop', packs, ask, { login: async () => '', say: () => {} })
-  const react = readAnswers('{ "name": "shop", "stacks": ["react"] }', 'a.json', packs)
+  const react = readAnswers('{ "name": "shop", "stacks": ["react"], "devPort": "24321" }', 'a.json', packs)
   const groupless = () => readAnswers('{ "name": "shop", "stacks": ["kotlin-spring"], "database": "postgres" }', 'a.json', packs)
 
-  // Then the group is typed in once, React alone takes no group, and Spring's answers must give one
-  assert.equal(ask.calls.filter(([kind]) => kind === 'input').length, 2)
+  // Then the port and the group are typed in once each, after the name, React alone takes no group, and Spring's answers must give one
+  assert.equal(ask.calls.filter(([kind]) => kind === 'input').length, 3)
   assert.equal(answers.group, 'dev.skrymer')
   assert.equal(react.group, undefined)
   assert.throws(groupless, /"group" must be text/)
+})
+
+test('a recorded project made before a question was asked is read with the value it then had, and a new project must answer it', () => {
+  // Given a stack that has since asked for a port, every project before it on 5173
+  const port = { key: 'port', header: 'The port', check: (value) => (value === '5173' ? 'the port is taken from 24000' : undefined), before: '5173' }
+  const packs = { web: { title: 'Web', questions: [port], steps: () => [] } }
+  const file = (more) => readAnswers(JSON.stringify({ name: 'shop', stacks: ['web'], ...more }), 'a.json', packs)
+
+  // When the wizard's record of an older project is read, one of a newer, and a file a user wrote without the port
+  const older = file({ release: 'v0.10.6' })
+  const newer = file({ release: 'v0.11.0', port: '24321' })
+  const written = () => file({})
+
+  // Then the older project keeps the port it was made on, the newer its own, and the user is asked for one
+  assert.equal(older.port, '5173')
+  assert.equal(newer.port, '24321')
+  assert.throws(written, /"port" must be text/)
 })
 
 test('a pack never pairs with itself, and a backend with no port is refused rather than proxied to localhost:undefined', () => {

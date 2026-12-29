@@ -12,14 +12,14 @@
  * in them; the default 6000 characters truncate a failing Gradle run before it.
  */
 import { enforceTdd } from '@nizos/probity'
-import { scopeObservedFailureToProductionWrites } from './tdd-instructions.mjs'
+import { allowMovesOntoASchema, scopeObservedFailureToProductionWrites } from './tdd-instructions.mjs'
 
 export default {
   rules: [
     enforceTdd({
       maxEvents: 20,
       maxContentChars: 10000,
-      instructions: scopeObservedFailureToProductionWrites,
+      instructions: (defaults) => allowMovesOntoASchema(scopeObservedFailureToProductionWrites(defaults)),
     }),
   ],
 }
