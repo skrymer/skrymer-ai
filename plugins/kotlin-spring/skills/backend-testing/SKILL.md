@@ -26,8 +26,9 @@ rules that also govern tests are copied at the end.
   cache mounts need BuildKit, which Testcontainers' builds don't use
   ([testcontainers-java#2857](https://github.com/testcontainers/testcontainers-java/issues/2857)).
   The test runs that tag in a `GenericContainer`, beside its dependency services from
-  Testcontainers' modules. A broken image, a missing setting or wiring that only fails in the
-  container shows up there, before a deploy.
+  Testcontainers' modules.
+- **A latency target gets a test of its own**, tagged `performance`, over HTTP on a real port. It
+  runs in `performanceTest`, not the fast suite: [performance-tests.md](references/performance-tests.md).
 - One test at a time, RED first (`core:tdd`). A **deep module**, meaning an interface
   worth specifying, gets its own test. **Thin glue is covered by the integrated test**: a
   delegating controller or scheduler wiring gets no standalone test, and mocking internal
@@ -63,8 +64,7 @@ fixtures file, an API test and an adapter test are in [references/test-data.md](
   An `AtomicInteger` numbers the keys within the run: `customer-w2lq3x9k-7@example.com`. The prefix
   only keeps keys apart; no assertion depends on its value, and no test orders by a key. Every
   other default is a fixed literal, never random (`CodeRulesTest` refuses it) or the clock's: values
-  that change between runs kill a mutant on one run and miss it on the next, and the survivors file
-  is a contract (skrymer-ai ADR 0010). A second
+  that change between runs kill a mutant on one run and miss it on the next. A second
   module's fixtures that need keys move the prefix and counter to one `TestKeys.kt` in the test
   sources' root package.
 - **A calculation, parser or merge over many inputs** also gets a seeded
@@ -178,7 +178,7 @@ for the OpenAPI block, [jooq.md](../backend-dev/references/jooq.md) for codegen.
 - **Validate the config you change.** After editing any `application*.properties` or
   `application*.yml`, run Spring Tools' `getProjectDiagnostics` and fix every `PROP_` or `YAML_`
   diagnostic in the files you changed: an unknown key (it suggests the right one), a value of the
-  wrong type, a duplicate key. The build catches none of these.
+  wrong type, a duplicate key.
 - **When its tools aren't in the session,** because the plugin isn't installed or its language
   server hasn't started, say so in the hand-back, never count the config as validated, and name
   the install: `claude plugin install spring-tools@spring-tools-marketplace --scope project`.

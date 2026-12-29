@@ -34,7 +34,7 @@ import { changedOnBranch, defaultBranch } from './branch.mjs'
 import { loadConfig, loadPack, packDir } from './config.mjs'
 import { logEvent } from './events.mjs'
 import { statesOf } from './issue-states.mjs'
-import { JSCPD, machineNeeds, missingCommands, onPath, readiness } from './machine.mjs'
+import { JSCPD, machineNeeds, missingCommands, onPath, projectPluginAt, readiness } from './machine.mjs'
 import { measure as measureMutation } from './mutation.mjs'
 import { SMALL_GATES, sizeOf } from './change-size.mjs'
 import { enabledPlugins, pinProblems } from './release-pin.mjs'
@@ -68,13 +68,18 @@ function sessionNeeds(config, fragments, projectDir) {
 
 /**
  * A line for each plugin an enabled pack runs with that the settings don't enable: a language server's
- * plugin unless it is on, and one of the pack's own, which are optional (ADR 0024), only when no
+ * plugin unless it is on, or the project's own that setup writes in its place is, and one of the pack's own, which are optional (ADR 0024), only when no
  * settings name it, since one turned off is kept off.
  */
 function pluginProblems(fragments, projectDir, env) {
   const enabled = enabledPlugins(projectDir, env)
+  const stoodInFor = (projectPlugin) => {
+    if (!projectPlugin) return false
+    const { path, id } = projectPluginAt(projectPlugin.name)
+    return enabled[id] !== false && existsSync(join(projectDir, path))
+  }
   const wanted = fragments.flatMap(({ pack, fragment }) => [
-    ...(fragment.lsp ?? []).map(({ plugin }) => ({ pack, plugin, off: enabled[plugin] !== true })),
+    ...(fragment.lsp ?? []).map(({ plugin, projectPlugin }) => ({ pack, plugin, off: enabled[plugin] !== true && !stoodInFor(projectPlugin) })),
     ...(fragment.plugins ?? []).map((plugin) => ({ pack, plugin, off: !(plugin in enabled) })),
   ])
   const unique = wanted.filter((each, i) => wanted.findIndex(({ plugin }) => plugin === each.plugin) === i)

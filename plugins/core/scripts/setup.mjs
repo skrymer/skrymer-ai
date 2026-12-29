@@ -31,17 +31,18 @@
  */
 
 import { spawnSync } from 'node:child_process'
-import { chmodSync, closeSync, existsSync, mkdirSync, mkdtempSync, openSync, readdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
+import { chmodSync, closeSync, existsSync, mkdirSync, mkdtempSync, openSync, readdirSync, readFileSync, realpathSync, rmdirSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { basename, dirname, isAbsolute, join, relative, sep } from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
+import { isDeepStrictEqual } from 'node:util'
 import { recordWrite } from './bash-write-check.mjs'
 import { TOOLCHAINS, nodeVersion } from './toolchains.mjs'
 import { versionIn } from './versions.mjs'
 import { unifiedDiff } from './unified-diff.mjs'
 import { sh, words } from './shell-quote.mjs'
 import { diagramsDoc, diagramsLine, diagramsPath, diagramsTodo } from './architecture-doc.mjs'
-import { MACHINE_HEADING, machineNeeds, missingCommands } from './machine.mjs'
+import { MACHINE_HEADING, machineNeeds, missingCommands, projectPluginAt } from './machine.mjs'
 import { MISE_CONFIGS, JUSTFILES, PARALLEL_JUST, devCommand, devLoopRule, justfile, justfileIn, miseToml, recipeName, rootDisagreements, rootMiseToml } from './dev-loop.mjs'
 import { ADR_DIR, NOT_RECORDED, RECORDED, adrFiles, chosenVariants, existingArchitectureAdr, nextArchitectureAdr, unrecorded } from './architecture-adr.mjs'
 import { CONFIG_PATH, STAGED, availablePacks, escapeRegex, loadConfig, loadPack, mergeConfig, packDir, readIn } from './config.mjs'
@@ -1196,9 +1197,10 @@ function enabledFragments(stacks, packs) {
  * [before], the project's settings or null, with the marketplace known, core and the packs
  * enabled, with each enabled pack's code-intelligence (`lsp`) and other `plugins`, and no Probity
  * hook. A pack's `marketplaces` are declared where the project doesn't declare them itself, and a
- * pack's other plugin the project turned off stays off, since it is optional (ADR 0024).
+ * pack's other plugin the project turned off stays off, since it is optional (ADR 0024). A
+ * code-intelligence plugin in [replaced], which a project plugin stands in for, is turned off.
  */
-function settings(stacks, packs, before) {
+function settings(stacks, packs, replaced, before) {
   const current = before === null ? {} : JSON.parse(before)
   const names = enabledPacks(stacks)
   const fragments = enabledFragments(stacks, packs)
@@ -1215,9 +1217,34 @@ function settings(stacks, packs, before) {
       [MARKETPLACE]: marketplace(current.extraKnownMarketplaces?.[MARKETPLACE]),
       ...Object.fromEntries(missing.map(([name, source]) => [name, { source }])),
     },
-    enabledPlugins: { ...current.enabledPlugins, ...Object.fromEntries(turnedOn.map((plugin) => [plugin, true])) },
+    enabledPlugins: { ...current.enabledPlugins, ...Object.fromEntries(turnedOn.map((plugin) => [plugin, !replaced.has(plugin)])) },
   }
   return JSON.stringify(merged) === JSON.stringify(current) ? before : `${JSON.stringify(merged, null, 2)}\n`
+}
+
+/**
+ * The project's own plugin for each `lsp` entry of [packs] that declares one (`projectPlugin`, `{ name,
+ * manifest(roots, read) }`), from the roots the listed [stacks] give its pack: the `path` of its manifest,
+ * the official `plugin` it stands in for, and its `manifest`, null where the official plugin serves the
+ * project, so one written before is deleted (ADR 0069).
+ */
+function projectPlugins(projectDir, stacks, packs) {
+  return packs.flatMap(({ name: pack, fragment }) =>
+    (fragment.lsp ?? []).flatMap(({ plugin, projectPlugin }) => {
+      if (!projectPlugin) return []
+      const roots = stacks.filter((stack) => stack.pack === pack).flatMap((stack) => stack.roots)
+      return [{ plugin, path: projectPluginAt(projectPlugin.name).path, manifest: projectPlugin.manifest(roots, readIn(projectDir)) }]
+    }),
+  )
+}
+
+/** [manifest] as a file's text, or [before] when it says the same in the project's own formatting, or null for no manifest. */
+function manifestText(manifest, before) {
+  if (!manifest) return null
+  try {
+    if (before !== null && isDeepStrictEqual(JSON.parse(before), manifest)) return before
+  } catch {}
+  return `${JSON.stringify(manifest, null, 2)}\n`
 }
 
 /**
@@ -1817,6 +1844,8 @@ async function plan(projectDir) {
   const migrationFiles = migrationScaffolds(projectDir, files, listed, packs, hand)
   packHand(projectDir, files, listed, packs, config, hand, Boolean(place.offset))
   const copies = packCopies(projectDir, files, listed, packs, hand)
+  const servers = projectPlugins(projectDir, listed, packs)
+  const replaced = new Set(servers.filter(({ manifest }) => manifest).map(({ plugin }) => plugin))
   const { starters, targets: recorded } = await starterUpdates(projectDir, hand)
   // Each containerised root's CI job builds its image after its check, so a broken Dockerfile fails
   // the build before a deploy finds it; it pushes none. BuildKit, which the Dockerfiles' cache mounts
@@ -1842,7 +1871,9 @@ async function plan(projectDir) {
   const targets = {
     // An existing config is the project's own code; `check` reports what it lacks instead.
     [CONFIG_PATH]: (before) => before ?? projectConfig(stacks),
-    [SETTINGS_PATH]: (before) => settings(stacks, packs, before),
+    [SETTINGS_PATH]: (before) => settings(stacks, packs, replaced, before),
+    // Setup owns the project's plugins, and keeps each to the config's roots.
+    ...Object.fromEntries(servers.map(({ path, manifest }) => [path, (before) => manifestText(manifest, before)])),
     'CLAUDE.md': (before) => claudeMd(before, workflowSection(diagrams, devLoopRule(loop.mise, loop.just))),
     'CONTEXT.md': (before) => before ?? `# ${basename(projectDir)}\n\n## Language\n`,
     // Keeps an empty ADR directory in git; one that already holds decisions, or gets the architecture ADR, needs none.
@@ -1975,13 +2006,18 @@ function render({ stacks, machine, architecture: open, notes, unreadable, change
   return git.length || installs.length ? `${head}${tail}` : `${head}Nothing to change: the project is set up.\n`
 }
 
+/** Deletes the file at [path] in [projectDir], and each folder above it that this leaves empty. */
+function deleteFile(projectDir, path) {
+  rmSync(join(projectDir, path))
+  for (let dir = dirname(path); dir !== '.' && !readdirSync(join(projectDir, dir)).length; dir = dirname(dir)) rmdirSync(join(projectDir, dir))
+}
+
 function apply(projectDir, { changes, git, installs }) {
-  const written = changes.filter(({ path }) => !PROTECTED.has(path))
+  const ours = changes.filter(({ path }) => !PROTECTED.has(path))
+  const deleted = ours.filter(({ after }) => after === null)
+  const written = ours.filter(({ after }) => after !== null)
+  for (const { path } of deleted) deleteFile(projectDir, path)
   for (const { path, after } of written) {
-    if (after === null) {
-      rmSync(join(projectDir, path))
-      continue
-    }
     mkdirSync(dirname(join(projectDir, path)), { recursive: true })
     writeFileSync(join(projectDir, path), after)
     // The session runs apply through Bash, whose check puts back a gated file nothing recorded.
@@ -1990,6 +2026,7 @@ function apply(projectDir, { changes, git, installs }) {
   }
   const left = changes.filter(({ path }) => PROTECTED.has(path))
   const lines = written.length ? [`Wrote ${written.map(({ path }) => path).join(', ')}.`] : []
+  if (deleted.length) lines.push(`Deleted ${deleted.map(({ path }) => path).join(', ')}.`)
   for (const { path } of left) {
     lines.push(`Left ${path}: Claude Code protects it, so write it with the Write tool and the content \`plan --json\` gives.`)
   }
