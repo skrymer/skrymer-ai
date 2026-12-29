@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest"
 import {
   assetPath,
   contentType,
+  forwarded,
   forwardHeaders,
   forwardUrl,
   isApiCall,
@@ -152,6 +153,46 @@ describe("a forwarded API call", () => {
       false,
       false,
     ])
+  })
+})
+
+describe("an API call's answer", () => {
+  it("is the backend's own, passed on as it came, a refusal included", async () => {
+    // Given a backend that refuses the call
+    const refusal = new Response("empty file", { status: 400 })
+    const said: string[] = []
+
+    // When the shell forwards it
+    const answer = await forwarded(
+      () => Promise.resolve(refusal),
+      (reason) => said.push(reason)
+    )
+
+    // Then the renderer gets that very response, and nothing is logged
+    expect(answer).toBe(refusal)
+    expect(said).toEqual([])
+  })
+
+  it("is 502 with the reason when the call can't be forwarded, as a backend gone mid-request, in the shape of the backend's own errors", async () => {
+    // Given a call whose backend has gone
+    const said: string[] = []
+
+    // When the shell forwards it
+    const answer = await forwarded(
+      () => Promise.reject(new Error("net::ERR_CONNECTION_REFUSED")),
+      (reason) => said.push(reason)
+    )
+
+    // Then it answers 502 with a problem document naming the reason, which the shell logs too
+    expect(answer.status).toBe(502)
+    expect(answer.headers.get("content-type")).toBe("application/problem+json")
+    expect(await answer.json()).toEqual({
+      title: "Bad Gateway",
+      status: 502,
+      detail:
+        "The app couldn't pass the request to its backend: net::ERR_CONNECTION_REFUSED",
+    })
+    expect(said).toEqual(["net::ERR_CONNECTION_REFUSED"])
   })
 })
 

@@ -42,6 +42,15 @@ through `verify.mjs app`, which starts the real Electron app and attaches `playw
   the order you gave them; once they are used, the real dialog shows again, so answer each dialog
   the step opens. The note says the
   dialog was answered, and with what.
+- **A file input in a page** (`<input type=file>`) is not a native dialog of the app's: `app dialog`
+  doesn't answer it. Click it, then `upload <file>`. The two look alike to a person, so read in the
+  screen's code which one it opens.
+- **A modal state blocks `snapshot`**: with a file chooser or a dialog open, every command answers
+  that it doesn't handle the modal state. Clear it first, `upload <file>` for a file chooser,
+  `dialog-accept` or `dialog-dismiss` for a dialog, then snapshot again. A page's own `confirm` is
+  always dismissed here before `dialog-accept` reaches it, so that command only clears the state, whatever error it prints. To
+  see what accepting does, `eval "() => { window.confirm = () => true }"` before the click, name that
+  in the note, and `reload` after.
 - **The same steps for three or more inputs** go into one script. Drive the first input by single
   commands, to learn the steps. Then `--raw run-code --filename=<file>` runs them for the rest and prints
   what the script returns. It finds each element by role or label, clicks and types as a person
@@ -78,6 +87,26 @@ through `verify.mjs app`, which starts the real Electron app and attaches `playw
 - **The API** the windows call is behind the app's own protocol, with the token the shell adds:
   call it from the main window, `eval "fetch('/api/…').then((r) => r.status)"`, never straight
   at the backend's port.
+
+## Shims
+
+- `route` and `page.route` never see the windows' API calls, which go over `app://`: `route` says it
+  was added, and changes nothing. Hold or answer a call in the main process instead, where the
+  shell forwards it with `net.fetch`. Pass on what the shim isn't for with `real`. Make a hold longer
+  than the commands you run under it, a few seconds each:
+
+  ```sh
+  # hold each save for 15 seconds, then let it through
+  verify.mjs app main '({ net }) => { const real = (globalThis.realFetch ??= net.fetch); net.fetch = async (url, init) => { if (init?.method === "POST" && new URL(url).pathname === "/api/orders") await new Promise((r) => setTimeout(r, 15000)); return real.call(net, url, init) } }'
+  # fail each save, while reads go through
+  verify.mjs app main '({ net }) => { const real = (globalThis.realFetch ??= net.fetch); net.fetch = async (url, init) => init?.method === "POST" && new URL(url).pathname === "/api/orders" ? new Response("{}", { status: 503 }) : real.call(net, url, init) }'
+  ```
+
+- `route-list` and `unroute` don't see it. A second shim replaces the first. Clear it with
+  `verify.mjs app main '({ net }) => { net.fetch = globalThis.realFetch ?? net.fetch }'`, then `reload`.
+- Name each shim in the note.
+- Reload before reading the page again after a shim: a stale row isn't a finding until a fresh page
+  shows it.
 
 ## Lifecycle
 
