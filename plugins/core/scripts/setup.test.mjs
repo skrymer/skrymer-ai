@@ -17,7 +17,7 @@ const MARKETPLACE_ENTRY = { source: { source: 'github', repo: 'skrymer/skrymer-a
 /** The step by hand setup names for a react root in a project with no Playwright config. */
 const PLAYWRIGHT_TODO = 'add Playwright and its config: a web app has end-to-end tests (ADR 0016), so web-e2e runs beside react. The config may sit in an e2e package beside the root instead.'
 const TEST_SCRIPT_TODO = 'add a "test" script that runs the unit tests once, such as "vitest run": the react pack\'s check runs it, so without one CI fails.'
-const STRYKER_TODO = 'add Stryker\'s config with its Vitest runner (testRunner "vitest"): without one, Stryker runs the whole suite per mutant in one process per core, and the mutation sweep can run out of memory. See the frontend-dev skill\'s Stryker reference.'
+const STRYKER_TODO = 'add Stryker\'s config with its Vitest runner (testRunner "vitest") and cleanTempDir "always": without one, Stryker runs the whole suite per mutant in one process per core, and the mutation sweep can run out of memory. See the frontend-dev skill\'s Stryker reference.'
 
 /** A Spring Boot build that doesn't name Konsist, as one is before adoption. */
 const BARE_SPRING_BUILD = `plugins {
@@ -3436,6 +3436,29 @@ test('a react root beside a backend whose pack commits an OpenAPI document is as
   assert.deepEqual(alone, [])
 })
 
+test('a pack\'s steps by hand see the walk-through\'s dev command of the root and the ports the other roots\' dev servers listen on', () => {
+  // Given a site with a strict Vite whose walk-through runs the plain dev script, a SPA whose Vite moved to 24500 beside a shell and a backend still on 5173, and a copy where all name 24500 and the walk lets Vite move
+  const project = (port, run) => ({
+    '.claude/skrymer-ai.config.mjs': `export default { stacks: { react: { roots: ['frontend', 'site'] }, 'web-e2e': { roots: ['site'], verify: { dev: { run: ${JSON.stringify(run)}, ready: /Local:\\s+(http\\S+)/ } } }, desktop: { roots: ['desktop'] } } }\n`,
+    'frontend/package.json': JSON.stringify({ name: 'shop', scripts: { dev: 'vite' }, dependencies: { react: '^19.0.0' } }),
+    'frontend/vite.config.ts': 'export default { server: { port: 24500, strictPort: true } }\n',
+    'site/package.json': JSON.stringify({ name: 'shop-site', scripts: { dev: 'vite' }, dependencies: { react: '^19.0.0' } }),
+    'site/vite.config.ts': 'export default { server: { port: 24600, strictPort: true } }\n',
+    'desktop/package.json': '{"name":"shop-desktop"}',
+    'desktop/src/main/settings.ts': `const devUrl = env.DESKTOP_DEV_URL ?? "http://localhost:${port}"\n`,
+    'backend/src/main/resources/config/application-dev.properties': `app.local-api.allowed-origins=app://app,http://localhost:${port}\n`,
+  })
+  const behind = fixtureRepo(project(5173, ['pnpm', 'dev']))
+  const agreeing = fixtureRepo(project(24500, ['pnpm', 'dev', '--strictPort', 'false']))
+
+  // When each is planned
+  const [left, none] = [behind, agreeing].map((dir) => planOf(dir).hand.filter(({ todo }) => /24500|strictPort/.test(todo)).map(({ path }) => path))
+
+  // Then the config, the shell and the backend are named in the first, each by its path from the project, and nothing in the second
+  assert.deepEqual(left.sort(), ['.claude/skrymer-ai.config.mjs', 'backend/src/main/resources/config/application-dev.properties', 'desktop/src/main/settings.ts'])
+  assert.deepEqual(none, [])
+})
+
 test('any config file name Stryker looks for counts as the root\'s Stryker config', () => {
   // Given React apps with Stryker's config under each name it reads, and one under a name it doesn't
   const names = ['stryker.conf.json', '.stryker.conf.mjs', 'stryker.config.cjs', '.stryker.config.js']
@@ -5161,6 +5184,23 @@ test('a React root at the project\'s top on Prettier is asked to leave setup\'s 
   assert.deepEqual(inFolder, [])
 })
 
+test('a desktop shell at the project\'s top is asked to leave the workflow\'s files out of Prettier, as a React root there is, and check reports it until its ignores do', () => {
+  // Given a desktop shell at the project's top on Prettier, set up with setup alone, its .prettierignore holding its build's folders, and one holding the lines too
+  const shell = { 'electron.vite.config.ts': '', 'package.json': JSON.stringify({ devDependencies: { electron: '45.7.0', prettier: '3.10.2' } }), '.prettierignore': 'out\ndist\n' }
+  const [adopted, ignoring] = [shell, { ...shell, '.prettierignore': 'out\ndist\n.claude/\nCLAUDE.md\n.github/workflows/skrymer-ai*.yml\n' }].map(fixtureRepo)
+  // And one whose own config formats nothing
+  const ownFormat = fixtureRepo({ ...shell, '.claude/skrymer-ai.config.mjs': "import { defineConfig } from 'skrymer-ai'\n\nexport default defineConfig({ stacks: { desktop: { roots: ['.'], format: [] } } })\n" })
+
+  // When each is planned and checked
+  const steps = [adopted, ignoring, ownFormat].map((repo) => planOf(repo).hand.filter(({ path }) => path === '.prettierignore'))
+  const reported = [adopted, ignoring].map((repo) => runSetup(repo, 'check').stdout.includes('- .prettierignore: leaves out .claude/'))
+
+  // Then only the one whose Prettier reaches the files is named the lines, once, and check reports it alone
+  assert.deepEqual(steps.map((each) => each.length), [1, 0, 0])
+  assert.match(steps[0][0].todo, /^leaves out \.claude\/, CLAUDE\.md, \.github\/workflows\/skrymer-ai\*\.yml, which setup keeps as it writes them/)
+  assert.deepEqual(reported, [true, false])
+})
+
 test('a React root at the top of a project in a folder of its repo is asked for no workflows line, as setup writes the workflows at the repo\'s top', () => {
   // Given a repo whose project, a React app on Prettier at its own top, sits in apps/site, its .prettierignore holding .claude/ and CLAUDE.md
   const app = { 'package.json': JSON.stringify({ scripts: { build: 'vite build', test: 'vitest run' }, dependencies: { react: '^19.0.0' }, devDependencies: { prettier: '3.10.1' } }), 'stryker.config.json': STRYKER_VITEST, 'playwright.config.ts': '', '.prettierignore': '.claude/\nCLAUDE.md\n' }
@@ -5197,8 +5237,8 @@ test('a frontend generating its MSW handlers gets the web-e2e MSW lint preset co
 
 test('setup reports a frontend generating its MSW handlers whose ESLint config lacks the preset, or spreads it without generatedHandlers, and check flags each, without editing the config', () => {
   // Given a frontend generating its handlers whose ESLint config spreads no preset, and one spreading it without the ban
-  const missing = 'export default [{ ignores: ["dist"] }]\n'
-  const withoutBan = 'import { mswBans } from "./eslint/msw-bans.mjs"\n\nexport default [...mswBans()]\n'
+  const missing = 'export default [{ ignores: ["dist", ".stryker-tmp"] }]\n'
+  const withoutBan = 'import { mswBans } from "./eslint/msw-bans.mjs"\n\nexport default [{ ignores: [".stryker-tmp"] }, ...mswBans()]\n'
   const repos = [missing, withoutBan].map((eslint) => fixtureRepo({ ...generatingApp(eslint), 'web/eslint/msw-bans.mjs': MSW_PRESET_SOURCE }))
 
   // When each is planned and checked
