@@ -62,7 +62,7 @@ right, so they need no entry.
 app's own source to its theme. `tailwind` is the plugin it reads class names with, imported from
 `eslint-plugin-better-tailwindcss`. It refuses Tailwind's palette, `white` and `black`, its text sizes
 and weights, a radius step the theme doesn't define, and any arbitrary value, a hex in a class
-included. It leaves out `components/ui/`, which stays as shadcn wrote it. It doesn't read an inline
+included. It leaves out `components/ui/`, which stays as shadcn wrote it, and the tests. It doesn't read an inline
 `style` or a stylesheet, so a raw value there is still yours to catch.
 
 A theme with other radius steps than shadcn's passes them: `radii: ['sm', 'md']`. Where shadcn's

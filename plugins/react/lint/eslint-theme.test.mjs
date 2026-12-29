@@ -100,6 +100,18 @@ test('what shadcn copies in is not judged, nor a file outside the app\'s source'
   assert.deepEqual(Object.entries(found).filter(([, messages]) => messages.length).map(([path]) => path), ['src/components/OrderCard.jsx'])
 })
 
+test('a test\'s classes are not judged, as one of the class merger has to name the stock class it replaces', () => {
+  // Given a stock class in a component's test and in a spec, beside one in the app's own component
+  const lines = elements(['text-sm'])
+  const files = { 'src/lib/utils.test.jsx': lines, 'src/lib/merge.spec.jsx': lines, 'src/lib/latest.jsx': lines }
+
+  // When they are linted
+  const found = refused(files)
+
+  // Then only the component is refused
+  assert.deepEqual(Object.entries(found).filter(([, messages]) => messages.length).map(([path]) => path), ['src/lib/latest.jsx'])
+})
+
 test('a root whose theme defines other radius steps names them', () => {
   // Given a theme that defines xs and md alone
   const classes = ['rounded-xs', 'rounded-md', 'rounded-lg']

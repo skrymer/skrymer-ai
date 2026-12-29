@@ -16,13 +16,15 @@
  *
  * Options:
  *   tailwind  the plugin above
- *   files     the app's own source
+ *   files     the app's own source, its tests aside
  *   vendored  what shadcn copies in, which stays as shadcn styles it
  *   radii     the radius steps the theme defines, shadcn's unless given
  */
 
 export const DEFAULT_FILES = ['{src,app,pages,components,hooks,lib,utils}/**/*.{js,jsx,ts,tsx}']
 export const SHADCN_UI = ['**/components/ui/**']
+/** Tests, which style nothing a user sees, and name a stock class to show that the app's class merger replaces it. */
+const TESTS = ['**/*.{test,spec}.{js,jsx,ts,tsx}']
 /** The steps shadcn's theme derives from `--radius` (https://ui.shadcn.com/docs/theming). */
 export const SHADCN_RADII = ['sm', 'md', 'lg', 'xl', '2xl', '3xl', '4xl']
 
@@ -72,7 +74,7 @@ export function themeRules({ tailwind, files = DEFAULT_FILES, vendored = SHADCN_
     {
       name: 'skrymer-ai/react/theme-rules',
       files,
-      ignores: vendored,
+      ignores: [...vendored, ...TESTS],
       plugins: { 'skrymer-ai-theme': tailwind },
       rules: { 'skrymer-ai-theme/no-restricted-classes': ['error', { restrict: restrictions(radii) }] },
     },
