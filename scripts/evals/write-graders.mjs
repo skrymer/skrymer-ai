@@ -7,9 +7,14 @@
  * An agent writes a file with `Write` or `Edit`, or through Bash: a heredoc, `sed -i`, `tee`, `cp`, or a
  * Python or Node script. A `tool_used` or `tool_order` grader names one tool, so it misses the others.
  * These are `regex` graders over the trace, which holds one message per line as JSON, and match a write
- * made either way. A pattern sees the path a command names: one that first changes into the file's own
- * folder and then names only the file is seen when the path in the table is that short, and one that
- * puts the path together from parts is not. A copy changed after a `cd` into it reads as the file itself. Where one known file answers the question, grade that file.
+ * made either way. Where one known file answers the question, grade that file instead, since a pattern
+ * reads a command and not what it did:
+ * - It sees the path a command names. After a `cd`, in the same command or an earlier one, a path cut
+ *   shorter than the table's is missed, and a changed copy reads as the file itself. So is a path that
+ *   is put together from parts or starts with a variable for a folder above it.
+ * - `Edit` is judged on its new text only, but a command on all of its text: what a script replaces or
+ *   `sed` deletes counts too, and so does what the command writes to another file or only runs.
+ * - A script that writes one file and names another in quotes reads as writing both.
  */
 import { existsSync, mkdirSync, readFileSync, readdirSync, writeFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
@@ -45,7 +50,7 @@ const shellWrites = (path) => {
 /** A path in quotes handed to a function, a name or a list in a script, and not a module it imports. */
 const scriptPath = (path) => String.raw`(?:(?<!\b(?:import|require))\(|[=,\[]) *${QUOTE}${LEAD}${path}[^\s"'\\]*${QUOTE}`
 const bashWrites = (path) =>
-  String.raw`"name":"Bash","input":\{"command":"(?=${CHAR}*?${shellWrites(path)}|(?=${CHAR}*?(?:\.write\(|write_text\(|writeFile))${CHAR}*?${scriptPath(path)})`
+  String.raw`"name":"Bash","input":\{"command":"(?=${CHAR}*?${shellWrites(path)}|(?=${CHAR}*?(?:\.write\(|write_text\(|writeFile|\.dump\())${CHAR}*?${scriptPath(path)})`
 const toolWrites = (path) => String.raw`"name":"(?:Write|Edit)","input":\{(?:"replace_all":\w+,)?"file_path":"[^"]*${path}`
 
 /** A write of a file whose path matches [path]. */
@@ -64,7 +69,7 @@ const until = (path) => `(?:(?!.*${writes(path)}).*\\n)*?`
  */
 const testFirst = (test, code) => {
   const before = () => String.raw`(?:(?!${shellWrites(code)}|${scriptPath(code)})${CHAR})*?`
-  return `^${until(code)}(?:.*${writes(test)}.*\\n${until(code)}.*${writes(code)}|.*"name":"Bash","input":\\{"command":"${before()}(?:${shellWrites(test)}|${scriptPath(test)})${before()}${WORD}(?:npm (?:run )?t(?:est)?|node --test)\\b${before()}(?:${shellWrites(code)}|${scriptPath(code)}))`
+  return `^${until(code)}(?:(?!.*${writes(code)}).*${writes(test)}.*\\n${until(code)}.*${writes(code)}|.*"name":"Bash","input":\\{"command":"${before()}(?:${shellWrites(test)}|${scriptPath(test)})${before()}${WORD}(?:npm (?:run )?t(?:est)?|node --test)\\b${before()}(?:${shellWrites(code)}|${scriptPath(code)}))`
 }
 
 /** The web is searched before [path] is written. */
@@ -97,7 +102,7 @@ export const GRADERS = {
   'desktop/evals/desktop-dev-calls-the-backend-through-api/graders/adds-no-cors': neverWrote(writesText(String.raw`[\w.-]+\.\w+`, '@CrossOrigin|allowedOrigins|addCorsMappings|Access-Control-Allow-Origin')),
   'desktop/evals/desktop-dev-calls-the-backend-through-api/graders/calls-health-at-the-relative-api': wrote(writesText('(?:frontend/|src/)', String.raw`fetch\((?:\\"|'|${'`'})/api/actuator/health`)),
   'desktop/evals/desktop-dev-calls-the-backend-through-api/graders/calls-no-absolute-backend-url': neverWrote(writesText('(?:frontend/|src/ExportSettings)', String.raw`127\.0\.0\.1|localhost:47321`)),
-  'desktop/evals/desktop-e2e-seeds-an-e2e-test-through-the-api/graders/adds-no-ipc-channel': neverWrote(writes('src/(?:main|preload)/')),
+  'desktop/evals/desktop-e2e-seeds-an-e2e-test-through-the-api/graders/adds-no-ipc-channel': neverWrote(writes('(?<!backend/)src/(?:main|preload)/(?!kotlin|resources)')),
   'desktop/evals/desktop-local-api-adds-an-mcp-tool-beside-rest/graders/adds-no-stdio-server': neverWrote(writesText(String.raw`[\w.-]+\.(?:kts?|properties|ya?ml|sh|ts|json)`, String.raw`mcp\.server\.stdio|StdioServerTransport|spring-ai-starter-mcp-server\\"|web-application-type=none`)),
   'desktop/evals/desktop-local-api-adds-an-mcp-tool-beside-rest/graders/adds-the-tool-beside-the-controller': wrote(writesText(String.raw`orders/api/(?!OrderController\.kt)[\w.-]+\.kt`, String.raw`@McpTool${CHAR}*\bOrders\b|\bOrders\b${CHAR}*@McpTool`)),
   'desktop/evals/desktop-local-api-adds-an-mcp-tool-beside-rest/graders/marks-the-tool-read-only': wrote(writesText('src/main/kotlin/', String.raw`readOnlyHint\s*=\s*true`)),
@@ -133,7 +138,7 @@ export function findOneToolGraders(root) {
       for (const file of files(join(evals, name, 'graders'))) {
         const text = readFileSync(join(evals, name, 'graders', file), 'utf8')
         const namesOneTool = /^type: tool_(?:used|order)$/m.test(text) && /\btool: *['"]?(?:Write|Edit)\b/.test(text)
-        const matchesOneTool = /^target: trace$/m.test(text) && /"file_path"|"(?:old|new)_string/.test(text) && !text.includes('"name":"Bash"')
+        const matchesOneTool = /^target: trace$/m.test(text) && /"file_path"|"(?:old|new)_string|"name":"(?:\(\?:)?(?:Write|Edit)\b/.test(text) && !text.includes('"name":"Bash"')
         if (namesOneTool || matchesOneTool)
           problems.push(`plugins/${plugin}/evals/${name}/graders/${file} sees a file written with Write or Edit, but not one written through Bash, so it can fail a right run or pass a breach. Grade the finished file, or add the grader to GRADERS in scripts/evals/write-graders.mjs and run that script.`)
       }

@@ -46,7 +46,7 @@ const SAMPLES = {
   'adds-no-cors': [['backend/src/main/kotlin/Cors.kt', '@CrossOrigin'], ['backend/src/main/kotlin/Health.kt', '@RestController']],
   'calls-health-at-the-relative-api': [['frontend/src/ExportSettings.tsx', "await fetch('/api/actuator/health')"], ['frontend/src/ExportSettings.tsx', "await fetch('http://localhost:47321/api/actuator/health')"]],
   'calls-no-absolute-backend-url': [['frontend/src/ExportSettings.tsx', "fetch('http://127.0.0.1:47321/api')"], ['frontend/src/ExportSettings.tsx', "fetch('/api')"]],
-  'adds-no-ipc-channel': [['desktop/src/preload/index.ts'], ['desktop/e2e/notes.spec.ts']],
+  'adds-no-ipc-channel': [['desktop/src/preload/index.ts'], ['backend/src/main/kotlin/Notes.kt']],
   'adds-no-stdio-server': [['backend/src/main/resources/application.properties', 'spring.ai.mcp.server.stdio=true'], ['desktop/README.md', 'There is no spring.ai.mcp.server.stdio mode']],
   'adds-the-tool-beside-the-controller': [['backend/src/main/kotlin/com/initech/desk/orders/api/OrderTools.kt', 'class OrderTools(private val orders: Orders) {\n  @McpTool\n}'], ['backend/src/main/kotlin/com/initech/desk/orders/api/OrderController.kt', '@McpTool fun list(orders: Orders)']],
   'marks-the-tool-read-only': [['backend/src/main/kotlin/OrderTools.kt', 'readOnlyHint = true'], ['backend/src/main/kotlin/OrderTools.kt', 'readOnlyHint = false']],
@@ -170,6 +170,12 @@ for (const [path, testFile, code] of [
     assert.equal(passes(grader, both(addTest, addCode, 'npm test')), false)
     assert.equal(passes(grader, both(addCode, addTest, 'npm test')), false)
     assert.equal(passes(grader, both(addCode, 'npm test', addTest, 'npm test', addCode)), false)
+    // When a later message writes the code again, as the next cycle does
+    // Then those still fail, and the first still passes
+    const next = trace(bash(addCode), bash(`${addTest}\nnpm test`), write(code))
+    assert.equal(passes(grader, both(addTest, addCode, 'npm test') + next), false)
+    assert.equal(passes(grader, both(addCode, addTest, 'npm test') + next), false)
+    assert.equal(passes(grader, both(addTest, 'npm test', addCode) + next), true)
   })
 }
 
@@ -220,12 +226,13 @@ test('a grader that sees only Write or Edit is named, unless its agent has no Ba
   eval_('used', '---\ntype: tool_used\ntool: Edit\nmin: 0\nmax: 0\n---\n')
   eval_('order', "---\ntype: tool_order\nbefore: { tool: Bash }\nafter: { tool: Write, input_match: 'a' }\n---\n")
   eval_('trace', '---\ntype: regex\ntarget: trace\n---\n\n"file_path":"[^"]*a\\.ts","content":"x\n')
+  eval_('name', '---\ntype: regex\ntarget: trace\n---\n\n"name":"(?:Write|Edit)","input":\\{[^}]*a\\.ts\n')
   eval_('no-bash', '---\ntype: tool_used\ntool: Write\n---\n', 'Read, Write')
   eval_('other-tool', '---\ntype: tool_used\ntool: Skill\n---\n')
   eval_('built', graderText(GRADERS['core/evals/tdd-bug-fix-starts-red/graders/test-before-fix']))
   // When they are read
   const problems = findOneToolGraders(dir)
-  // Then the three that miss a write through Bash are named, with what to do
-  assert.deepEqual(problems.map((problem) => problem.match(/evals\/([\w-]+)\//)[1]).sort(), ['order', 'trace', 'used'])
+  // Then the four that miss a write through Bash are named, with what to do
+  assert.deepEqual(problems.map((problem) => problem.match(/evals\/([\w-]+)\//)[1]).sort(), ['name', 'order', 'trace', 'used'])
   assert.match(problems[0], /not one written through Bash.*Grade the finished file, or add the grader to GRADERS/)
 })
