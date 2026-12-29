@@ -72,6 +72,7 @@ import {
   SCHEME,
   assetPath,
   contentType,
+  forwarded,
   forwardHeaders,
   forwardUrl,
   isApiCall,
@@ -218,12 +219,23 @@ function serveApp() {
     if (isApiCall(request.url)) {
       if (isShellCall(request.url))
         return new Response("Forbidden", { status: 403 })
-      return net.fetch(forwardUrl(request.url, current.port), {
-        method: request.method,
-        headers: forwardHeaders(request.headers, tokens.ui),
-        body: request.body,
-        duplex: "half",
-      } as RequestInit)
+      const { port } = current
+      // Electron can't read an empty blob in a body, such as a `new File([], …)` or an empty file sent
+      // as the whole body, so that call gets the 502. An empty file picked from disk arrives in a form.
+      // Reading the body here first fails the same way, and takes more memory for a large upload.
+      return forwarded(
+        () =>
+          net.fetch(forwardUrl(request.url, port), {
+            method: request.method,
+            headers: forwardHeaders(request.headers, tokens.ui),
+            body: request.body,
+            duplex: "half",
+          } as RequestInit),
+        (reason) =>
+          say(
+            `Couldn't forward ${request.method} ${new URL(request.url).pathname}: ${reason}`
+          )
+      )
     }
     const file = assetPath(current.frontendDir, request.url, existsSync)
     if (!file) return new Response("Forbidden", { status: 403 })
