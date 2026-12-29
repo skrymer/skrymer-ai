@@ -59,8 +59,8 @@ and how to record a sign-off that was given up.
    work around a line, skip the gate it names, or spawn an agent to look into it. A **warning**
    stops nothing: show it, go on without asking, and put it in the report. Never write the criteria
    it misses yourself.
-1. **Plan.** Run `sign-off.mjs`, with preflight's `--base <ref>` if it took one, and show its output: the selected gates in core's order, the
-   stacks each engine gate runs over, the fixed core, and the check each touched stack runs. A
+1. **Plan.** Run `sign-off.mjs`, with preflight's `--base` and each `--issue`, and show its output. When it says
+   `no issue`, settle that now, before any gate, by [references/no-issue.md](references/no-issue.md). A
    **STOP** (a config error, no change on the branch) ends the sign-off before it starts. Report
    it as printed.
 2. **Build.** When the plan prints a `run:` line under its check, run it in the background. It

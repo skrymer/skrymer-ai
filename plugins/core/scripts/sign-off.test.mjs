@@ -76,6 +76,48 @@ test('a branch changing only the OpenAPI document a frontend generates its clien
   assert.match(out, /^ {2}kotlin-spring \(api\): node -e /m)
 })
 
+const NO_ISSUE = /^no issue: neither the branch nor --issue names one, and the change touches (.+), which a user sees/m
+
+test('the plan of a change a user sees with no issue says to offer one, and once an issue is known or a judge briefed no longer does', () => {
+  // Given a change to the frontend and the backend on a branch that names no issue
+  const change = { ...KOTLIN_CHANGE, 'web/src/utils/cart.ts': 'export const total = 1\n' }
+  const dir = project(change)
+  const named = project(change)
+  git(named, 'switch', '-qc', '12-cart')
+
+  // When it is planned, planned with its issue, planned on a branch naming one, and planned again once a judge was briefed
+  const bare = runScript(SCRIPT, dir, [])
+  const given = runScript(SCRIPT, dir, ['--issue', '12', '--issue', 'docs/issues/13-tax.md'])
+  const branch = runScript(SCRIPT, named, [])
+  saveRound(dir, 'code-reviewer', 'code-reviewer', git(dir, 'rev-parse', 'HEAD'))
+  const briefed = runScript(SCRIPT, dir, [])
+
+  // Then only the first names the frontend, the question and where to read on, and it goes on all the same
+  assert.equal(bare.status, 0, bare.out)
+  assert.equal(NO_ISSUE.exec(bare.out)?.[1], 'react (web)')
+  assert.match(bare.out, /"Should I file an issue for this change first\?"/)
+  assert.match(bare.out, /references\/no-issue\.md/)
+  for (const { status, out } of [given, branch, briefed]) {
+    assert.equal(status, 0, out)
+    assert.doesNotMatch(out, NO_ISSUE)
+  }
+})
+
+test('the plan of an issue-less change no user sees offers no issue', () => {
+  // Given issue-less branches changing only the backend, and only a frontend's test and its docs
+  const backend = project(KOTLIN_CHANGE)
+  const tests = project({ 'web/src/utils/cart.test.ts': "test('total', () => {})\n", 'web/NOTES.md': 'Notes\n' })
+
+  // When each is planned
+  const plans = [backend, tests].map((dir) => runScript(SCRIPT, dir, []))
+
+  // Then neither offers one
+  for (const { status, out } of plans) {
+    assert.equal(status, 0, out)
+    assert.doesNotMatch(out, NO_ISSUE)
+  }
+})
+
 test('the plan names the fixed core, which runs whatever gates are selected', () => {
   // Given a config selecting a single gate
   const dir = project(KOTLIN_CHANGE, { signOff: `{ gates: ['simplify'] }` })
