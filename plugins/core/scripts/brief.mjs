@@ -53,6 +53,7 @@ import { DEFAULT_RUNNER, insideRoot, loadConfig, requiredSkills, stackHolding } 
 import { decisionsFile } from './decisions.mjs'
 import { LOGS } from './design-findings-logs.mjs'
 import { LABELLED, labelNeeded } from './labelled-agents.mjs'
+import { coreAgent } from './rendered-briefs.mjs'
 import { logEvent } from './events.mjs'
 import { existingArchitectureAdr, unrecorded } from './architecture-adr.mjs'
 import { rulingsIn, trusted } from './issue-text.mjs'
@@ -95,7 +96,7 @@ async function main(argv, projectDir) {
     options: { slot: { type: 'string', multiple: true }, 'slot-file': { type: 'string', multiple: true }, label: { type: 'string' }, commit: { type: 'string' }, base: { type: 'string' }, issue: { type: 'string' } },
   })
   if (positionals.length !== 1) throw new Stop('usage: brief.mjs <agent> [--label <name>] [--commit <sha>] [--base <ref>] [--issue <file>] --slot <name>=<value> … --slot-file <name>=<file> …')
-  const agent = coreAgent(positionals[0])
+  const agent = coreAgent(positionals[0], Stop)
   const name = values.label ? `${agent}-${values.label}` : agent
   const template = templateOf(agent)
   if (Object.hasOwn(LABELLED, agent) && !values.label) throw new Stop(labelNeeded(agent, 'its brief'))
@@ -358,13 +359,6 @@ function branchFrom(projectDir, from) {
   } catch (error) {
     throw new Stop(`${error.message.trim().split('\n').at(-1)}${error instanceof NoBaseline ? ' Without an origin, name the base: --base <ref>.' : ''}`)
   }
-}
-
-/** The agent [name] gives, with or without its `core:`, or a Stop when it is another plugin's. */
-function coreAgent(name) {
-  const agent = name.replace(/^core:/, '')
-  if (agent.includes(':')) throw new Stop(`"${name}" isn't one of core's agents, and only those have a brief template. Name one as core:<agent> or <agent>, such as core:adversary.`)
-  return agent
 }
 
 /** [agent]'s template with the shared opening in place of `{opening}`, or a Stop naming the templates there are. */

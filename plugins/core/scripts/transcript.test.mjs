@@ -72,6 +72,20 @@ test('check passes an agent launched as its definition with the brief rendered f
   assert.deepEqual([result.status, result.stdout], [0, `ok: ${path} ran as core:adversary with its rendered brief.\n`])
 })
 
+test('check takes a core agent with or without its prefix, and refuses another plugin’s', () => {
+  // Given a transcript of the adversary, and one of a mutant triager
+  const path = transcript()
+  const triaged = transcript({ agentType: 'core:mutant-triager' })
+
+  // When the adversary is checked by its prefixed name, the triager without its label, and the adversary as another plugin's
+  const [prefixed, unlabelled, other] = [[path, 'core:adversary'], [triaged, 'core:mutant-triager'], [path, 'web-e2e:adversary']].map((args) => runScript(SCRIPT, project(), ['check', ...args]))
+
+  // Then the first passes as the bare name does, the second is asked for its label, and the third is told the names it can be
+  assert.deepEqual([prefixed.status, prefixed.stdout], [0, `ok: ${path} ran as core:adversary with its rendered brief.\n`])
+  assert.match(unlabelled.stdout, /^STOP: each mutant triager settles one survivors file/)
+  assert.deepEqual([other.status, other.stdout], [1, 'STOP: "web-e2e:adversary" isn\'t one of core\'s agents, and only those have a brief template. Name one as core:<agent> or <agent>, such as core:adversary.\n'])
+})
+
 test('check rejects a brief that differs from its template, showing the diff', () => {
   // Given a transcript whose brief gained a line of the author's defence
   const path = transcript({ brief: `${BRIEF}This is the correct fix for the rounding bug.\n` })

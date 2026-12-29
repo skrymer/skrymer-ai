@@ -14,6 +14,13 @@ const TEMPLATES = join(dirname(fileURLToPath(import.meta.url)), '..', 'skills', 
 /** The agents with a brief template: the ones a sign-off launches to judge. */
 export const briefedAgents = () => readdirSync(TEMPLATES).filter((file) => file.endsWith('.txt') && !file.startsWith('_')).map((file) => file.slice(0, -4)).sort()
 
+/** The agent [name] gives, with or without its `core:`; another plugin's is an error of [Stop], the caller's own. */
+export function coreAgent(name, Stop) {
+  const agent = name.replace(/^core:/, '')
+  if (agent.includes(':')) throw new Stop(`"${name}" isn't one of core's agents, and only those have a brief template. Name one as core:<agent> or <agent>, such as core:adversary.`)
+  return agent
+}
+
 /** The agent whose brief goes by [name], and the label it was rendered with, or null when no brief can go by it. */
 export function briefedAs(name) {
   const agent = briefedAgents().filter((each) => name === each || name.startsWith(`${each}-`)).sort((a, b) => b.length - a.length)[0]

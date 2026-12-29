@@ -1,5 +1,5 @@
 import { readFileSync } from 'node:fs'
-import { dirname, join } from 'node:path'
+import { dirname, join, posix } from 'node:path'
 import { fileURLToPath } from 'node:url'
 
 /** The Konsist the architecture tests are written against. */
@@ -16,6 +16,53 @@ const jdk = (version) => `temurin-${version}`
 
 /** A root's build file, in the order a step by hand names one. */
 const BUILD_FILES = ['build.gradle.kts', 'build.gradle']
+
+/** A Gradle build's settings file, by either DSL. */
+const SETTINGS_FILES = ['settings.gradle.kts', 'settings.gradle']
+
+/** The project's own kotlin-lsp plugin, which setup writes where a root's build isn't at the project's top. */
+const KOTLIN_ROOTS_PLUGIN = 'kotlin-lsp-roots'
+
+/**
+ * The file kotlin-lsp imports the Gradle build of [root] from: the settings file of the nearest folder at
+ * or above it, as Gradle finds a module's build
+ * (https://docs.gradle.org/current/userguide/settings_file_basics.html), else its own build file, or null
+ * when it has none.
+ */
+function gradleBuildOf(root, read) {
+  const start = posix.normalize(root || '.')
+  for (let dir = start; ; dir = posix.dirname(dir)) {
+    const settings = SETTINGS_FILES.map((file) => posix.join(dir, file)).find((file) => read(file) !== null)
+    if (settings) return settings
+    if (dir === posix.dirname(dir)) break
+  }
+  return BUILD_FILES.map((file) => posix.join(start, file)).find((file) => read(file) !== null) ?? null
+}
+
+/**
+ * The manifest of the plugin that has kotlin-lsp import each Gradle build of the kotlin-spring [roots], read
+ * with [read], or null when the only build is the one at the project's top. The server imports a build by
+ * itself only from the folder the session starts in, so with the official plugin it finds none below it, and
+ * find-references is silently empty (ADR 0069). The server expands `$PROJECT_DIR$` to that folder
+ * (https://www.jetbrains.com/help/intellij-vscode/Project-import.html).
+ */
+function kotlinRootsPlugin(roots, read) {
+  const builds = [...new Set(roots.map((root) => gradleBuildOf(root, read)).filter(Boolean))].sort()
+  if (!builds.some((build) => build.includes('/'))) return null
+  return {
+    name: KOTLIN_ROOTS_PLUGIN,
+    description: "kotlin-lsp, importing the Gradle build of each kotlin-spring root. /core:setup writes this file from the project config's roots.",
+    lspServers: {
+      'kotlin-lsp': {
+        command: 'kotlin-lsp',
+        args: ['--stdio'],
+        extensionToLanguage: { '.kt': 'kotlin', '.kts': 'kotlin' },
+        startupTimeout: 120_000,
+        initializationOptions: { projects: builds.map((build) => ({ type: 'gradle', path: `file:///$PROJECT_DIR$/${build.split('/').map(encodeURIComponent).join('/')}` })) },
+      },
+    },
+  }
+}
 
 /** Every Gradle file and version catalog, where a dependency can be named. */
 const GRADLE_FILES = /(?:^|\/)(?:[^/]+\.gradle(?:\.kts)?|[^/]+\.versions\.toml)$/
@@ -76,7 +123,8 @@ const READINESS = {
  * The kotlin-spring pack's default rule fragment. Each `path` and TDD glob is relative to a
  * stack root the project config names, so a project states only its roots. `/core:setup`
  * proposes a root wherever `detect` finds a Gradle build applying Spring Boot, and enables the
- * `lsp` plugins (each naming its language server's `command` and its `install`) and the optional `plugins`, declaring the `marketplaces` they come from. A test command matches within one shell command. A prompt rule matches the
+ * `lsp` plugins (each naming its language server's `command`, its `install` and the `projectPlugin` setup
+ * writes in its place where the roots need one) and the optional `plugins`, declaring the `marketplaces` they come from. A test command matches within one shell command. A prompt rule matches the
  * words of a prompt, whatever the roots. `check` is the build and tests the sign-off and CI run
  * in the root, `lint` the fast check the pre-commit hook runs when the root has staged files,
  * and `test` runs one named test, for the sign-off's red-proof recorder; a stack's own `check`,
@@ -326,7 +374,14 @@ export default {
     },
   },
   detect: { files: ['build.gradle.kts', 'build.gradle'], contains: /org\.springframework\.boot/ },
-  lsp: [{ plugin: 'kotlin-lsp@claude-plugins-official', command: 'kotlin-lsp', install: 'brew install JetBrains/utils/kotlin-lsp, or unzip a release from https://github.com/Kotlin/kotlin-lsp/releases onto the PATH (it needs Java 17 or newer)' }],
+  lsp: [
+    {
+      plugin: 'kotlin-lsp@claude-plugins-official',
+      command: 'kotlin-lsp',
+      install: 'brew install JetBrains/utils/kotlin-lsp, or unzip a release from https://github.com/Kotlin/kotlin-lsp/releases onto the PATH (it needs Java 17 or newer)',
+      projectPlugin: { name: KOTLIN_ROOTS_PLUGIN, manifest: kotlinRootsPlugin },
+    },
+  ],
   // Spring Tools, for its config validation and Spring versions: it indexes no Kotlin (ADR 0024).
   plugins: ['spring-tools@spring-tools-marketplace'],
   marketplaces: { 'spring-tools-marketplace': { source: 'url', url: 'https://cdn.spring.io/spring-tools/release/claude-plugins/marketplace.json' } },
@@ -380,7 +435,9 @@ export default {
   // A root on a relational database fetches every branch, so its migration test finds origin's
   // default branch and applies the migrations databases have already applied before its own.
   ciCheckout: (read) => (flywayDatabase(rootBuildText(read)) ? { 'fetch-depth': 0 } : undefined),
-  test: ['./gradlew', 'test', '--tests', '{test}'],
+  // The build the wizard writes leaves latency tests out of `test` unless this property is set. A build that
+  // doesn't read it ignores it.
+  test: ['./gradlew', '-PwithPerformance', 'test', '--tests', '{test}'],
   // How `--tests` names one test, which the acceptance ledger is briefed with, and what Gradle prints
   // when the filter matches nothing, which fails the build rather than running no test. The filter
   // selects by class and method while the report names a case as JUnit displays it (a @DisplayName,
@@ -402,7 +459,7 @@ export default {
     files: ['src/**/*.kt'],
     // jOOQ's generated classes are no code written by hand, so neither the gates nor the mutation sweep judge them.
     ignore: [`${JOOQ_SOURCES}/**`],
-    testCommands: [/\bgradlew\b[^;&|]*\b(?:test|check|build)\b/],
+    testCommands: [/\bgradlew\b[^;&|]*\b(?:test|performanceTest|check|build)\b/],
   },
   duplication: {
     tests: ['src/*[tT]est*/**/*.kt'],
@@ -1098,7 +1155,41 @@ const relational = (url, dialect, jdbc) => [
 const healthcheck = (command, startPeriod = '10s') => ({ test: ['CMD-SHELL', command], interval: '5s', timeout: '5s', retries: 10, start_period: startPeriod })
 
 /**
- * The test task of a build on SQLite: its tests open files of their own under build/test-data, which
+ * The build's part running the latency tests, tagged `performance`, apart from the fast suite: `test`
+ * and pitest's `mutationTest`, once the build has one, leave the tag out, and the check runs
+ * `performanceTest` after `test`, never beside it, since the two would slow each other. It passes
+ * while no test has the tag.
+ */
+export const PERFORMANCE_BLOCK = `// Latency tests, tagged "performance", run in a task of their own, so the fast suite and pitest never wait for them:
+// test leaves the tag out, performanceTest runs only it, and the check runs both. With -PwithPerformance test keeps
+// the tag in, so test --tests can run one latency test by name, as the sign-off's red-proof does.
+tasks.test {
+\tuseJUnitPlatform {
+\t\tif (!providers.gradleProperty("withPerformance").isPresent) excludeTags("performance")
+\t}
+}
+
+val performanceTest = tasks.register<Test>("performanceTest") {
+\tdescription = "Runs the latency tests, tagged performance."
+\tgroup = "verification"
+\ttestClassesDirs = sourceSets.test.get().output.classesDirs
+\tclasspath = sourceSets.test.get().runtimeClasspath
+\tuseJUnitPlatform { includeTags("performance") }
+\tmustRunAfter(tasks.test)
+}
+
+tasks.check {
+\tdependsOn(performanceTest)
+}
+
+// pitest reruns the covering tests for every mutant, so its task, once the build has one, leaves the tag out too.
+tasks.withType<JavaExec>().matching { it.name == "mutationTest" }.configureEach {
+\targs("--excludedGroups", "performance")
+}
+`
+
+/**
+ * The test tasks of a build on SQLite: its tests open files of their own under build/test-data, which
  * the test classpath's test-data.properties points the data directory at for every runner, and which
  * each Gradle run starts empty and existing. Each Spring context of a run shares the file, as each
  * shares a container on another database.
@@ -1110,7 +1201,7 @@ tasks.bootRun {
 }
 
 // Tests run on SQLite files of their own under build/test-data, never the app's data: emptied before each run.
-tasks.test {
+tasks.withType<Test>().configureEach {
 \tjvmArgs("--enable-native-access=ALL-UNNAMED")
 \tval testData = layout.buildDirectory.dir("test-data").get().asFile
 \tdoFirst {
@@ -1566,7 +1657,8 @@ configurations.matching { it.name == "detekt" }.all {
 \t}
 }
 
-${jooq.block}${dependencyOf(database).app?.tests ? `\n${dependencyOf(database).app.tests}` : ''}`
+${jooq.block}${dependencyOf(database).app?.tests ? `\n${dependencyOf(database).app.tests}` : ''}
+${PERFORMANCE_BLOCK}`
 }
 
 /** [text], Initializr's application.properties, with each of [properties], by key, on a line of its own after it. */

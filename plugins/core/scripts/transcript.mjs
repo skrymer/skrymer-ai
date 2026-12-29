@@ -49,7 +49,7 @@
  *       the gates on every write. The pack is linted against the issue's saved text, `--issue-file`;
  *       without it, what the lint reads there is not checked. It reports and never fails on a deviation.
  *   node transcript.mjs check <transcript> <agent> [--label <name>]
- *       fails unless the transcript exists, the agent ran as `core:<agent>` (not a fork, not a
+ *       fails unless the transcript exists, the agent, named with or without `core:`, ran as `core:<agent>` (not a fork, not a
  *       general-purpose subagent), it handed back, and the brief it was sent is, byte for byte,
  *       the one `brief.mjs` rendered and saved for it in the repo's git dir. Only a final newline
  *       may differ: the Bash tool strips it from the brief the conductor reads and sends. A blind
@@ -76,7 +76,7 @@ import { parseArgs } from 'node:util'
 import { runningSince } from './decisions.mjs'
 import { LABELLED, labelNeeded } from './labelled-agents.mjs'
 import { Stop as PackStop, tableUnder, UNBRIEFED } from './pack-lint.mjs'
-import { asSent, briefedAs, briefNames, misnamedSource } from './rendered-briefs.mjs'
+import { asSent, briefedAs, briefNames, coreAgent, misnamedSource } from './rendered-briefs.mjs'
 import { eventsFile, readEventLog } from './events.mjs'
 import { BRANCH_RULE, issueAt, issuesOfBranch, ledgerFile, readLedger } from './session-ledger.mjs'
 import { unifiedDiff } from './unified-diff.mjs'
@@ -107,7 +107,7 @@ async function main(argv, projectDir) {
   if (values.issue !== undefined || values.instance) throw new Stop(USAGE)
   if (positionals[0] === 'check' && positionals.length === 1 && values.pack && !values.label) return checkPack(projectDir, values.pack)
   if (positionals.length === 1 && positionals[0] !== 'run') return isSession(positionals[0]) ? process.stdout.write(ownSession(positionals[0])) : report(readTranscript(positionals[0]))
-  if (positionals[0] === 'check' && positionals.length === 3) return check(projectDir, positionals[1], positionals[2], values.label)
+  if (positionals[0] === 'check' && positionals.length === 3) return check(projectDir, positionals[1], coreAgent(positionals[2], Stop), values.label)
   if (positionals[0] === 'run' && positionals.length > 1) return run(projectDir, positionals.slice(1), values.pack)
   throw new Stop(USAGE)
 }

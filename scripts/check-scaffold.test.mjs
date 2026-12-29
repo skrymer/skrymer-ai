@@ -4,6 +4,7 @@ import { spawnSync } from 'node:child_process'
 import { chmodSync, existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
+import kotlinSpring from '../plugins/kotlin-spring/skrymer-ai.pack.mjs'
 import { releaseStarters } from '../plugins/core/scripts/starters.mjs'
 import { tempDir } from '../plugins/core/scripts/temp-dir.mjs'
 import { annotation, buttonRef, failedStep, generationSteps, imageBuilds, migrationDir, nextMigration, setupProblems, tabIndex, walkApp } from './check-scaffold.mjs'
@@ -942,4 +943,17 @@ test('a walk whose app does not open fails at open and leaves no scratch folder 
   // Then it failed at open, and the temp folder is as empty as it began
   assert.match(failures[0], /^::error title=desktop: the walk: open::STOP: building the app failed$/)
   assert.deepEqual(readdirSync(tmp), [])
+})
+
+test("the scaffold's named latency test is run with the pack's own test command", () => {
+  // Given the breach that runs one performance-tagged test by its name
+  const { refused } = JSON.parse(readFileSync(join(import.meta.dirname, 'scaffolds', 'spring-postgres.json'), 'utf8'))
+  const { files, run } = refused.find(({ what }) => what.includes('run by its name'))
+
+  // When the pack's command is filled with that name
+  const command = kotlinSpring.test.map((word) => word.replace('{test}', run.at(-1)))
+
+  // Then it is the command the scaffold runs, on a test that carries the tag
+  assert.deepEqual(run, command)
+  assert.match(Object.values(files).join(''), /@Tag\("performance"\)/)
 })
