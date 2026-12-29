@@ -9,6 +9,7 @@ import { tempDir } from './temp-dir.mjs'
 import { GATES } from './config.mjs'
 import { AGENT_STEP, RANK, SKILL_STEP } from './conformance.mjs'
 import { eventsFile, readEvents } from './events.mjs'
+import { BRANCH_RULE } from './session-ledger.mjs'
 import { savePlan, saveRound } from './sign-off-state.mjs'
 
 const HERE = dirname(fileURLToPath(import.meta.url))
@@ -439,7 +440,7 @@ test('conform --instance reads the issue from the branch, and an issue without a
 
   // Then the first reads issue 42, the second says why it can't, and the third stops on the usage
   assert.equal(fromBranch.stdout, conform(dir).stdout)
-  assert.equal(none.stdout, `--- conformance: issue 9\nunavailable: no session ledger at ${join(other, '.git', 'skrymer-ai', 'sessions', '9.tsv')}. Core's SessionStart and Stop hook records a session there only on a branch whose name starts with the issue's number.\n`)
+  assert.equal(none.stdout, `--- conformance: issue 9\nunavailable: no session ledger at ${join(other, '.git', 'skrymer-ai', 'sessions', '9.tsv')}. Core's SessionStart and Stop hook records a session there only on a branch that names it. ${BRANCH_RULE}\n`)
   assert.equal(both.status, 1)
   assert.match(both.stdout, /^STOP: usage: /)
 })

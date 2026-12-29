@@ -6,6 +6,7 @@ import { basename, dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { git, gitProject, runScript } from './git-fixture.mjs'
 import { tempDir } from './temp-dir.mjs'
+import { BRANCH_RULE } from './session-ledger.mjs'
 import { firstTime, iso } from './transcript.mjs'
 
 const SCRIPT = join(dirname(fileURLToPath(import.meta.url)), 'transcript.mjs')
@@ -592,8 +593,8 @@ test('run --issue reports the instance unavailable when the issue has no ledger,
     [missing.status, missing.stdout],
     [
       0,
-      `--- instance: issue 9\nunavailable: no session ledger at ${join(dir, '.git', 'skrymer-ai', 'sessions', '9.tsv')}. Core's SessionStart and Stop hook records a session there only on a branch whose name starts with the issue's number.\n` +
-        `--- events\nunavailable: no event log at ${join(dir, '.git', 'skrymer-ai', 'events', '9.jsonl')}. Core's hooks and scripts log to it only on a branch whose name starts with the issue's number.\n`,
+      `--- instance: issue 9\nunavailable: no session ledger at ${join(dir, '.git', 'skrymer-ai', 'sessions', '9.tsv')}. Core's SessionStart and Stop hook records a session there only on a branch that names it. ${BRANCH_RULE}\n` +
+        `--- events\nunavailable: no event log at ${join(dir, '.git', 'skrymer-ai', 'events', '9.jsonl')}. Core's hooks and scripts log to it only on a branch that names it. ${BRANCH_RULE}\n`,
     ]
   )
   assert.equal(mixed.status, 1)
@@ -751,7 +752,7 @@ test('run --issue says the event log is unavailable when the issue has none', ()
   // Then the events section names the missing log and why
   assert.equal(
     stdout.slice(stdout.indexOf('--- events')),
-    `--- events\nunavailable: no event log at ${join(dir, '.git', 'skrymer-ai', 'events', '42.jsonl')}. Core's hooks and scripts log to it only on a branch whose name starts with the issue's number.\n`
+    `--- events\nunavailable: no event log at ${join(dir, '.git', 'skrymer-ai', 'events', '42.jsonl')}. Core's hooks and scripts log to it only on a branch that names it. ${BRANCH_RULE}\n`
   )
 })
 

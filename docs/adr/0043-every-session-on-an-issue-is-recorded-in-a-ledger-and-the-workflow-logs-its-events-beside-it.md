@@ -22,7 +22,7 @@ Options weighed:
 - **The handoff.** `/core:handoff` writes its document to the OS temp dir, not the workspace, and only when asked, so most sessions have none to read.
 - **The project config's tracker.** It names the tracker and its labels, not the issue being worked on.
 - **A config setting for the current issue, or a branch pattern in the project config.** Each is a second place to keep in step with the branch, or a setting every project has to fill in. The workflow already works an issue on a branch of its own, and naming the branch for the issue is the common convention, so a fixed rule needs no setting.
-- **The branch name**, chosen: read from git's own files, right in every worktree, and a number that is the issue on any tracker. A branch that doesn't follow the convention records nothing, which is the safe failure: no session is ever counted against the wrong issue. A default branch that would name one (`42-trunk`) is still not recorded.
+- **The branch name**, chosen: read from git's own files, right in every worktree, and a number that is the issue on any tracker. A branch that doesn't follow the convention records nothing, which is the safe failure: no session is ever counted against the wrong issue. The session-start context says so in one line, with the rule, so nobody finds out at the retro (#396). A default branch that would name one (`42-trunk`) is still not recorded.
 
 ## The session ledger
 

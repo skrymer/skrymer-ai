@@ -71,7 +71,7 @@ import { parseArgs } from 'node:util'
 import { LABELLED, labelNeeded } from './labelled-agents.mjs'
 import { Stop as PackStop, tableUnder } from './pack-lint.mjs'
 import { eventsFile, readEventLog } from './events.mjs'
-import { issueAt, issuesOfBranch, ledgerFile, readLedger } from './session-ledger.mjs'
+import { BRANCH_RULE, issueAt, issuesOfBranch, ledgerFile, readLedger } from './session-ledger.mjs'
 import { unifiedDiff } from './unified-diff.mjs'
 import { conform } from './conformance.mjs'
 import { HANDBACK, readEntries, skillCheck, toolResults, toolUses, typedPrompt } from './transcript-entries.mjs'
@@ -181,8 +181,6 @@ function run(projectDir, paths, pack) {
   )
 }
 
-/** Which branches name an issue, as issuesOfBranch reads them. */
-export const BRANCH_RULE = "Its last path segment starts with the issue's number after `issue-` or `gh-`, or before a word (`issue-42`, `42-cart-total`), and the default branch names none."
 const NO_ISSUE = `the branch names no issue. ${BRANCH_RULE}`
 const SOURCES = ['startup', 'resume', 'clear', 'compact', 'fork']
 const GONE = '; Claude Code may have removed it (cleanupPeriodDays), or the session ran on another machine'
@@ -270,7 +268,7 @@ export function discover(projectDir, issue, { common = resolve(projectDir, git(p
 function instance(projectDir, issue) {
   const head = `--- instance: issue ${issue}\n`
   const { common, file, sessions } = discover(projectDir, issue)
-  if (!sessions) return `${head}unavailable: no session ledger at ${file}. Core's SessionStart and Stop hook records a session there only on a branch whose name starts with the issue's number.\n${eventsSummary(common, issue)}`
+  if (!sessions) return `${head}unavailable: no session ledger at ${file}. Core's SessionStart and Stop hook records a session there only on a branch that names it. ${BRANCH_RULE}\n${eventsSummary(common, issue)}`
   const seen = new Set()
   const { state, walked } = phasesOf(sessions, skillCheck(projectDir))
   const units = []
@@ -372,7 +370,7 @@ const REASON_SHOWN = 120
  */
 function eventsSummary(common, issue) {
   const file = eventsFile(common, issue)
-  if (!existsSync(file)) return `--- events\nunavailable: no event log at ${file}. Core's hooks and scripts log to it only on a branch whose name starts with the issue's number.\n`
+  if (!existsSync(file)) return `--- events\nunavailable: no event log at ${file}. Core's hooks and scripts log to it only on a branch that names it. ${BRANCH_RULE}\n`
   const { events, unreadable } = readEventLog(file)
   const of = (type) => events.filter((event) => event.type === type)
   const counts = (values) => [...values.reduce((map, value) => map.set(value, (map.get(value) ?? 0) + 1), new Map())]

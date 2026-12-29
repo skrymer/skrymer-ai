@@ -53,6 +53,9 @@ export function issuesOfBranch(branch) {
   return [...new Set(numbers.map((number) => number.replace(/^0+(?=\d)/, '')))].filter((number) => number !== '0')
 }
 
+/** Which branches name an issue, as `issuesOfBranch` reads them, for every message that says why nothing was recorded. */
+export const BRANCH_RULE = "Its last path segment starts with the issue's number after `issue-` or `gh-`, or before a word (`issue-42`, `42-cart-total`), and the default branch names none."
+
 /** The ledger of [issue] in the repo whose common git dir is [commonDir]. */
 export const ledgerFile = (commonDir, issue) => join(commonDir, LEDGER_DIR, `${issue}.tsv`)
 
@@ -91,6 +94,23 @@ const target = (text, prefix) => (text?.startsWith(`ref: ${prefix}`) ? text.slic
  * starts with no number, so the two agree on every branch that could name an issue.
  */
 export function issueAt(cwd) {
+  const at = branchAt(cwd)
+  const issues = issuesOfBranch(at?.branch)
+  return !issues.length || at.branch === at.trunk ? null : { issues, branch: at.branch, common: at.common }
+}
+
+/**
+ * The branch the repo at [cwd] is on when nothing is recorded there since it names no issue, else null: a default branch, a
+ * bot's and a detached HEAD are meant to record nothing. With no origin/HEAD to tell the default branch, it is main or master.
+ */
+export function namelessBranch(cwd) {
+  const at = branchAt(cwd)
+  if (!at?.branch || BOT_BRANCH.test(at.branch) || (at.trunk ? [at.trunk] : ['main', 'master']).includes(at.branch)) return null
+  return issuesOfBranch(at.branch).length ? null : at.branch
+}
+
+/** The repo at [cwd] as git's own files have it, `{ branch, trunk, common }`: the branch checked out, origin's default one, each null when there is none, and the common git dir; null outside a repo. */
+function branchAt(cwd) {
   if (!cwd) return null
   let dir = resolve(cwd)
   while (!existsSync(join(dir, '.git'))) {
@@ -103,9 +123,7 @@ export function issueAt(cwd) {
   const commonPointer = read(join(gitDir, 'commondir'))
   const common = commonPointer ? resolve(gitDir, commonPointer) : gitDir
   const branch = target(read(join(gitDir, 'HEAD')), 'refs/heads/')
-  const issues = issuesOfBranch(branch)
-  if (!issues.length || target(read(join(common, 'refs', 'remotes', 'origin', 'HEAD')), 'refs/remotes/origin/') === branch) return null
-  return { issues, branch, common }
+  return { branch, trunk: target(read(join(common, 'refs', 'remotes', 'origin', 'HEAD')), 'refs/remotes/origin/'), common }
 }
 
 /** Appends the ledger row of a SessionStart or Stop [event] to each ledger of an issue the branch at [at] names. */

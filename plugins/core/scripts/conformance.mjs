@@ -45,6 +45,7 @@ import { eventsFile, readEvents } from './events.mjs'
 import { openPullRequest } from './gh.mjs'
 import { gatedFor, offendingPaths } from './gated-write-guard.mjs'
 import { NOT_RESOLVED } from './pack-lint.mjs'
+import { BRANCH_RULE } from './session-ledger.mjs'
 import { unreviewed } from './unreviewed.mjs'
 import { bare, briefNames, briefOf, discover, firstTime, gitPath, HANDBACK, iso, signOffStart, toolResults, toolUses } from './transcript.mjs'
 
@@ -128,7 +129,7 @@ const NEEDS_ISSUE = /^- (?:--final needs --issue <file>: |(.+?): .*; lint with -
 export async function conform(projectDir, issue, { pack, issueFile } = {}) {
   const head = `--- conformance: issue ${issue}\n`
   const { common, file, sessions } = discover(projectDir, issue)
-  if (!sessions) return `${head}unavailable: no session ledger at ${file}. Core's SessionStart and Stop hook records a session there only on a branch whose name starts with the issue's number.\n`
+  if (!sessions) return `${head}unavailable: no session ledger at ${file}. Core's SessionStart and Stop hook records a session there only on a branch that names it. ${BRANCH_RULE}\n`
   const read = sessions.filter(({ kept }) => kept)
   const log = eventsFile(common, issue)
   const events = readEvents(log)

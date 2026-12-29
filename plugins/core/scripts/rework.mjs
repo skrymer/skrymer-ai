@@ -67,10 +67,10 @@ import { briefHash } from './brief.mjs'
 import { escapedBugs } from './escaped-bugs.mjs'
 import { eventsFile, EVENTS_DIR, readEvents } from './events.mjs'
 import { costOf, KINDS, READ, SOURCE } from './model-prices.mjs'
-import { LEDGER_DIR } from './session-ledger.mjs'
+import { BRANCH_RULE, LEDGER_DIR } from './session-ledger.mjs'
 import { verdictsIn } from './resolutions-report.mjs'
 import { decisionsLine, decisionsOf, sizeIn, sizeLine, speedLine, speedOf, speedOfAll, startingPlans } from './sign-off-figures.mjs'
-import { BRANCH_RULE, duration, git, phaseSplit, plural, roundOf, skillCheck } from './transcript.mjs'
+import { duration, git, phaseSplit, plural, roundOf, skillCheck } from './transcript.mjs'
 
 const SCRIPT = fileURLToPath(import.meta.url)
 const SENT_BACK = ['fixed', 'refactored', 'restored']
