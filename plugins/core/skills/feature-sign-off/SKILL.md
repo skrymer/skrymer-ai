@@ -141,7 +141,7 @@ ledger's proof, the fixes and the second round, and gate 5. Launch no judge befo
 
 ## Keeping the judging independent
 
-The fan-out buys a fresh context, not an independent position, unless the brief keeps it so.
+A fresh context is no independent position unless the brief keeps it so.
 
 - **Describe, never defend.** A brief carries what the change does in the code's own terms, the
   commit and the command that shows it, the files to start from (with "read anything else you
@@ -166,12 +166,12 @@ The fan-out buys a fresh context, not an independent position, unless the brief 
 
 ## Fix-or-justify
 
-Every finding is fixed, or carries a reason it isn't, a ruling of the user or a logged decision. An
-unaddressed finding means the sign-off isn't done.
+Every finding is fixed, or carries a reason it isn't, a ruling of the user or a logged decision.
 
 - **A finding that needs a decision doesn't wait for the user.** Take the option you recommend, log it
   for their review and go on, by [references/decisions.md](references/decisions.md). Read it before you
-  put any question to them: it gives the words the few that stop the sign-off must hold.
+  put any question to them, one they asked for too: it quotes the finding word for word from its agent's
+  report, and says what each option ships compared with the default branch.
 
 - **One row per remedy.** A dismissal answers every remedy its finding names. A row citing the
   user's ruling quotes their words from the issue, and an item they didn't name is a decision of its own.

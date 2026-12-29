@@ -8,6 +8,8 @@ A sign-off that waits for an answer can stand still for a day over a question wh
 2. **A standing answer** in `docs/standing-answers.md` settles it: end the cell with ` — standing "<their words>"`, and list it in the decisions file, with `write` as below, under `## Settled by your standing answers`, `- <row id>: "<their words>" — <what was done>`. Only the user gives one. Never write or change one yourself, and never stretch one to a case its words don't cover.
 3. **Otherwise take the option you recommend**, and prefer, in this order, the one that keeps to the acceptance criteria and recorded decisions, the one that is easiest to undo, and the smaller one.
 
+**Read the finding again first**, as its agent wrote it in its transcript or report, and the code or source it cites. The pack's row is your summary, and it can leave out what makes one option a bad one. Then work out what each option ships compared with the default branch, by a run on both where reading doesn't settle it. An option that takes away something the default branch does right says so. This holds whether you decide or ask.
+
 **You never ease your own tests.** An existing criterion is changed or dropped, and an existing test weakened, only on the user's words. Without them, take the option that keeps the criterion and the test. With them, write the criterion from their words, unmarked.
 
 **The one exception is a source file at its limit**, once `sign-off.mjs check` passed on four changes of it since the first judge's brief. What is found after that, and would change that file, is left to a follow-up issue, so the sign-off ends:
@@ -29,6 +31,8 @@ Only where going on can't be undone or isn't yours to decide. The question then 
 - `the answers lead to different features`, so a wrong guess throws most of the work away;
 - `a file at its limit still breaks an ordinary case`, and its one decision past the limit is used. Write their answer on the issue as a ruling, and give it to the check with `--ruling`;
 - `you asked to decide this`, in words of the user's, never a handoff's own rule to stop and ask.
+
+**A question opens with the finding, copied word for word between quotation marks from its agent's report**, since your own wording already leans one way. **Each option then says what it ships compared with the default branch**, the one that keeps things as they are included: `Remove the guard: an empty cart's total throws, where the default branch shows 0.`
 
 A standing answer covers none of these. First do all the work that doesn't depend on the answer, then put every open question in one message, each with your recommendation, and pause as the sign-off's skill says.
 
