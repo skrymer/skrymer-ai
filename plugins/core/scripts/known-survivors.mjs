@@ -51,7 +51,7 @@ const NEEDS_NO_TEST = [
 const STANDING = /^standing\b(?: verdict\b)?/i
 const BETWEEN = /^[\s*:.,—–-]+/
 /** A cell of a mutant that is a gap, closed or not, so no verdict on it stands. */
-const GAP = /^\**(?:FIXED|DECIDED|RULED|CLAIM|Real[ -]gap|UNSURE)\b/i
+const GAP = /^\**(?:FIXED|DECIDED|DEFERRED|RULED|CLAIM|Real[ -]gap|UNSURE)\b/i
 
 async function main([command, given, ...rest], projectDir) {
   if (!['standing', 'add'].includes(command) || given === undefined || rest.length) throw new Stop(USAGE)

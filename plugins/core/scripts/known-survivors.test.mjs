@@ -107,7 +107,7 @@ test('a stack with no file has no standing verdicts, and asking writes none', ()
   assert.deepEqual([status, stdout, existsSync(join(dir, FILE))], [0, 'none\n', false])
 })
 
-test('a later verdict on the same mutant replaces the row, one kept as standing leaves it, and a mutant now killed takes it out', () => {
+test('a later verdict on the same mutant replaces the row, one kept as standing leaves it, and a mutant now killed or left to an issue takes it out', () => {
   // Given a file holding the guard's verdict, with a note of the user's below the table
   const dir = project([GUARD])
   add(dir)
@@ -125,6 +125,8 @@ test('a later verdict on the same mutant replaces the row, one kept as standing 
   assert.deepEqual(later('Equivalent: standing: reduce from 0'), [GUARD_ROW])
   assert.match(later('False survivor: page.test.ts kills it')[0], /\| false survivor \| page\.test\.ts kills it \|/)
   assert.deepEqual(later('FIXED: cart > empty — red red/MT-1.log'), [])
+  assert.equal(later(GUARD[3]).length, 1)
+  assert.deepEqual(later('DEFERRED: #12 — the test is left to it'), [])
   assert.match(readFileSync(join(dir, FILE), 'utf8'), /\nA note\.\n$/)
 })
 
