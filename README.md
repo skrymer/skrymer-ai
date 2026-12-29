@@ -201,7 +201,7 @@ config:
 ---
 flowchart TB
   adopt["<b>Adopt</b><br/>/core:setup: project config, CLAUDE.md, settings, hook, CI<br/>/core:setup --check: drift report"]
-  plan["<b>Plan</b><br/>/core:grill-me, /core:grill-with-docs: talk the plan through; a change you could describe in one sentence goes straight to a failing test<br/>/core:architecture: choose the architecture from the app profile and NFRs<br/>/core:to-epic → /core:to-issues: the epic, then vertical slices<br/>/core:triage: incoming reports"]
+  plan["<b>Plan</b>: a one-sentence correction skips it, straight to Build<br/>/core:grill-me, /core:grill-with-docs: talk the plan through<br/>/core:architecture: choose the architecture from the app profile and NFRs<br/>/core:to-epic → /core:to-issues: the epic, then vertical slices<br/>/core:triage: incoming reports"]
   design["<b>Design</b><br/>CONTEXT.md and docs/adr/: language and decisions<br/>/core:prototype: throwaway spikes<br/>/core:improve-codebase-architecture: deepening opportunities<br/>design principles: core's reference"]
   build["<b>Build</b><br/>/core:tdd, enforced by the TDD gate on every write, which first asks once for the issue's states<br/>skill reminders and skill gate: the stack playbooks<br/>duplication gate, migration gate, formatter, test-output guard"]
   test["<b>Test</b><br/>unit, component and API tests, per the playbooks<br/>Playwright e2e with MSW: web-e2e<br/>/core:mutation-test: do the tests catch bugs?"]

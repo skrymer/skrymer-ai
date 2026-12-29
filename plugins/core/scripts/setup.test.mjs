@@ -343,7 +343,6 @@ test('a repo without them gets a workflow section in CLAUDE.md, an empty glossar
   // Then it creates the workflow section, an empty glossary named after the repo, and the architecture ADR
   const section = changeTo(plan, 'CLAUDE.md').after
   assert.match(section, /^<!-- skrymer-ai:start -->\n## Workflow\n[^]+\n<!-- skrymer-ai:end -->\n$/)
-  assert.match(section, /^- A change you could describe in one sentence needs no plan, .+ go straight to a failing test \(`\/core:tdd`\)\. Plan it when it touches more than one module, a public API or a migration, or when its cause is unclear\./m)
   assert.match(section, /^- Before committing, sign the change off with `\/core:feature-sign-off`\. Nothing is pushed unsigned\.$/m)
   assert.equal(changeTo(plan, 'CONTEXT.md').after, `# ${basename(repo)}\n\n## Language\n`)
   assert.equal(changeTo(plan, 'docs/adr/0001-architecture.md').action, 'create')
@@ -358,9 +357,26 @@ test('the eval of a small fix gives the agent the workflow section setup writes'
   const section = changeTo(planOf(repo), 'CLAUDE.md').after
 
   // Then the case's section on planning is setup's
-  const lines = (text) => text.split('\n').filter((line) => /^- (A change you could|Settle a plan|Turn a settled plan)/.test(line))
+  const lines = (text) => text.split('\n').filter((line) => /^- (A correction you could|Settle a plan|Turn a settled plan)/.test(line))
   assert.equal(lines(section).length, 3)
   assert.deepEqual(lines(scaffold), lines(section))
+})
+
+test('what still needs a plan is the same list in setup’s section, the grill and the epic', () => {
+  // Given the section setup writes, and the two skills
+  const skill = (name) => readFileSync(join(import.meta.dirname, '../skills', name, 'SKILL.md'), 'utf8')
+  const section = changeTo(planOf(fixtureRepo({ 'build.gradle.kts': SPRING_BUILD })), 'CLAUDE.md').after
+
+  // When each one's exit for small work is read
+  const [ours, grill, epic] = [section, skill('grill-with-docs'), skill('to-epic')].map((text) => {
+    const [, what, exceptions] = /(A correction you could describe in one sentence \(.+?\)) needs no .+? (when it adds or changes .+)/.exec(text) ?? []
+    return { what, exceptions }
+  })
+
+  // Then all three name what skips the plan and what doesn't in the same words, by kind
+  assert.match(ours.exceptions, /a screen, an endpoint, a job or a rule over data .+ who may do something, or behaviour an existing test pins, .+ The TDD gate and the sign-off run either way\.$/)
+  assert.deepEqual(grill, ours)
+  assert.deepEqual(epic, ours)
 })
 
 test('a project with no architecture ADR gets one built from each detected stack’s default architecture', async () => {
