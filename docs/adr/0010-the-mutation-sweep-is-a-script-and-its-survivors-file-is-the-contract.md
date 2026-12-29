@@ -12,7 +12,7 @@ The sweep runs in the stack root inside a `systemd-run --user --scope` capped at
 
 `--re-sweep`, after a fix, covers only the files whose content no sweep on this branch has covered. Each finished sweep records its files and their content in `<stack>.swept.json`. A commit to compare with, or a list of files, was rejected: either can leave a changed file out unseen, after a revert, over uncommitted work, or when the config widens the scope. Every sweep on a branch has a survivors file of its own name, because the pack lint counts each one against its triage. The first sweep on another branch clears them. A re-sweep of a stack with no finished sweep, or with nothing changed, is an error; one in which no mutant ran is not, since a fix may touch only types or an interface, but it names those files as not measured.
 
-Each line gets one verdict from a fresh mutant triager. A styling-only survivor is a real gap only when an acceptance criterion, a domain rule or the design doc gives it meaning; otherwise it is *presentation only* and gets no test ([0054](0054-a-styling-only-survivor-is-a-real-gap-only-when-a-criterion-a-domain-rule-or-the-design-doc-gives-it-meaning.md)).
+Each line gets one verdict from a fresh mutant triager. A styling-only survivor is a real gap only when an acceptance criterion, a domain rule or the design doc gives it meaning; otherwise it is *presentation only* and gets no test ([0054](0054-a-styling-only-survivor-is-a-real-gap-only-when-a-criterion-a-domain-rule-or-the-design-doc-gives-it-meaning.md)). A verdict that needs no test outlives the sign-off in the stack's known survivors file ([0065](0065-a-surviving-mutants-verdict-is-kept-by-its-mutated-text-in-one-file-per-stack-root.md)).
 
 ## Considered options
 

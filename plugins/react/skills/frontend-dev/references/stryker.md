@@ -86,13 +86,14 @@ that a targeted re-run kills. `killedBy` in `mutation.json` says which test kill
 Check it for a mutant you wrote a test for, because a kill by an unrelated test can come from
 state leaked between tests.
 
-To settle a false survivor, copy the component and its test outside the gated `src/` tree,
-for example into `mutant/` with a `vitest.config.ts` that includes it. Apply the one mutation,
-and run `vitest --config` against it. Then delete the copy. An error thrown during render is
-caught by the nearest error boundary, and one thrown in an event handler only reaches the
-console, so assert the error state the user sees, or spy on `console.error` and assert nothing
-arrived, or a green run proves nothing.
+To settle a false survivor, make a copy of the repo with core's scratch-copy script, which
+`core:mutation-test` and its triager name. It copies what git knows, not the installs and builds, and links the installed
+packages into a `node_modules` of the copy's own, where Vitest keeps its cache. Apply the one mutation
+there, run the test in the copied root with
+`pnpm_config_verify_deps_before_run=false pnpm exec vitest run <file>`, and delete the copy. Without
+that setting pnpm may first install, through the links into the project's own packages. Never install there, and never
+hard-link `node_modules`, where a write to the copy's file is a write to the project's.
 
-A copy of the whole root in a scratch directory, such as the one a sign-off's resolutions pass
-is allowed, runs Vitest only with `node_modules` hard-linked (`cp -al`). A symlinked
-`node_modules` can't resolve modules there.
+An error thrown during render is caught by the nearest error boundary, and one thrown in an event
+handler only reaches the console, so assert the error state the user sees, or spy on `console.error`
+and assert nothing arrived, or a green run proves nothing.

@@ -225,6 +225,29 @@ test('a mutant of a condition over several lines counts when any of them changed
   assert.equal(readFileSync(outFile(dir, 'react-web.survivors.tsv'), 'utf8'), 'web/src/utils/cart.ts:3\tLogicalOperator → x\tSurvived\n')
 })
 
+test("a sweep keeps each survivor's mutated text beside the survivors file, in its order, and a sweep of another branch clears it", () => {
+  // Given a branch with a survivor on one line and one over several
+  const mutant = (mutatorName, line, end) => ({ mutatorName, replacement: 'x', status: 'Survived', location: { start: { line }, end: { line: end } } })
+  const report = JSON.stringify({ files: { 'src/utils/cart.ts': { mutants: [mutant('NumericLiteral', 1, 1), mutant('LogicalOperator', 3, 4)] } } })
+  const dir = gitProject({ 'web/src/utils/cart.ts': '  const limit = 2\nexport const open = (a, b) =>\n  a &&\n  b > limit\n', 'web/engine-report': report })
+
+  // When it is swept
+  const { status, out } = sweep(dir, 'run', 'react', 'web')
+
+  // Then each line of the survivors file has its text, the one over several lines by its first line and a digest
+  assert.equal(status, 0, out)
+  const texts = JSON.parse(readFileSync(outFile(dir, 'react-web.mutated.json'), 'utf8'))
+  assert.equal(texts.length, readFileSync(outFile(dir, 'react-web.survivors.tsv'), 'utf8').trim().split('\n').length)
+  assert.equal(texts[0], 'const limit = 2')
+  assert.match(texts[1], /^a && … \(2 lines, [0-9a-f]{12}\)$/)
+
+  // And a second branch's first sweep leaves none of a numbered one's
+  writeFileSync(outFile(dir, 'react-web-2.mutated.json'), '[]')
+  git(dir, 'switch', '-qc', 'second')
+  assert.equal(sweep(dir, 'run', 'react', 'web').status, 0)
+  assert.equal(existsSync(outFile(dir, 'react-web-2.mutated.json')), false)
+})
+
 test('a re-sweep hands over only the lines changed since the last sweep', () => {
   // Given a file swept with two changed lines, and a fix to the second of them
   const undetected = [1, 2].map((line) => ({ mutatorName: 'BooleanLiteral', replacement: 'x', status: 'Survived', location: { start: { line } } }))

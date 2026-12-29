@@ -18,7 +18,8 @@
  * judge: of those no test detected, one for each line the branch changed (ADR 0060), as
  * `file:line<TAB>mutator → replacement<TAB>status`, no header, so its line count is the count to
  * judge. The output says how many were held back, and the engine's report has them all. Both files sit in the repo's git dir, under
- * `skrymer-ai/mutation/`, named for the stack.
+ * `skrymer-ai/mutation/`, named for the stack. `<name>.mutated.json` beside them holds the code each survivor
+ * replaces, in the survivors file's order, for the known survivors file to key a verdict by (known-survivors.mjs).
  *
  * `--re-sweep` narrows a stack's scope, after a fix, to the files whose content no sweep on this
  * branch has covered, and its survivors to the lines changed since. Each finished sweep records what it covered in `<stack>.swept.json`, by
@@ -45,6 +46,7 @@ import { parseArgs } from 'node:util'
 import { changedOnBranch } from './branch.mjs'
 import { ignores, loadConfig, trimRoot } from './config.mjs'
 import { logEvent } from './events.mjs'
+import { mutatedText } from './mutated-text.mjs'
 
 const SCRIPT = fileURLToPath(import.meta.url)
 const PLUGIN_ROOT = join(dirname(SCRIPT), '..')
@@ -252,6 +254,7 @@ function sweep(stack, stacks, branch, again, projectDir) {
   const onChanged = undetected.filter(({ file, line, end = line }) => !changedLines[file] || [...changedLines[file]].some((changed) => changed >= line && changed <= end))
   const survivors = toJudge(onChanged, changedLines)
   writeFileSync(survivorsPath, survivors.map(({ file, line, mutator, replacement, status }) => `${file}:${line}\t${mutator} → ${replacement}\t${status}\n`).join(''))
+  writeFileSync(join(out, `${name}.mutated.json`), JSON.stringify(survivors.map(({ file, line, end }) => (texts[file] === undefined ? null : mutatedText(texts[file], line, end)))))
   const unmeasured = scope
     .map((file, at) => ({ file, made: made.filter((mutant) => mutant.file === files[at]) }))
     .filter((each) => each.made.every(({ lost }) => lost))
@@ -422,7 +425,7 @@ function nextName(out, stack, stacks, going) {
   const first = nameOf(stack)
   const others = new Set(stacks.map(nameOf).filter((name) => name !== first))
   const numberOf = (name) => (name === first ? 1 : name.startsWith(`${first}-`) && !others.has(name) && /^\d+$/.test(name.slice(first.length + 1)) ? Number(name.slice(first.length + 1)) : 0)
-  const own = readdirSync(out).filter((file) => /\.(?:log|survivors\.tsv)$/.test(file) && numberOf(file.replace(/\.(?:log|survivors\.tsv)$/, '')))
+  const own = readdirSync(out).filter((file) => /\.(?:log|survivors\.tsv|mutated\.json)$/.test(file) && numberOf(file.replace(/\.(?:log|survivors\.tsv|mutated\.json)$/, '')))
   if (!going) {
     // The record goes with the results it stands for.
     for (const file of [...own, `${first}.swept.json`]) rmSync(join(out, file), { force: true })
