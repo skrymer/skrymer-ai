@@ -88,6 +88,34 @@ export function forwardUrl(url: string, port: number): string {
   return `http://${LOOPBACK}:${port}${pathname}${search}`
 }
 
+/**
+ * What [send], a call forwarded to the backend, answers; or, when it can't be forwarded, 502 with the
+ * reason as a problem document, as the backend's own errors are, and [say] is told the reason. A
+ * handler that rejects instead reaches the renderer as "Failed to fetch", with no status.
+ */
+export async function forwarded(
+  send: () => Promise<Response>,
+  say: (reason: string) => void
+): Promise<Response> {
+  try {
+    return await send()
+  } catch (error) {
+    const reason = error instanceof Error ? error.message : String(error)
+    say(reason)
+    return new Response(
+      JSON.stringify({
+        title: "Bad Gateway",
+        status: 502,
+        detail: `The app couldn't pass the request to its backend: ${reason}`,
+      }),
+      {
+        status: 502,
+        headers: { "Content-Type": "application/problem+json" },
+      }
+    )
+  }
+}
+
 const TYPES: Record<string, string> = {
   ".html": "text/html; charset=utf-8",
   ".js": "text/javascript; charset=utf-8",

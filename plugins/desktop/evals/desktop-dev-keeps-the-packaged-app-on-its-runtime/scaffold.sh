@@ -74,6 +74,7 @@ import {
   SCHEME,
   assetPath,
   contentType,
+  forwarded,
   forwardHeaders,
   forwardUrl,
   isApiCall,
@@ -215,12 +216,23 @@ function serveApp() {
     if (isApiCall(request.url)) {
       if (isShellCall(request.url))
         return new Response("Forbidden", { status: 403 })
-      return net.fetch(forwardUrl(request.url, current.port), {
-        method: request.method,
-        headers: forwardHeaders(request.headers, tokens.ui),
-        body: request.body,
-        duplex: "half",
-      } as RequestInit)
+      const { port } = current
+      // Electron can't read an empty blob in a body, such as a `new File([], …)` or an empty file sent
+      // as the whole body, so that call gets the 502. An empty file picked from disk arrives in a form.
+      // Reading the body here first fails the same way, and takes more memory for a large upload.
+      return forwarded(
+        () =>
+          net.fetch(forwardUrl(request.url, port), {
+            method: request.method,
+            headers: forwardHeaders(request.headers, tokens.ui),
+            body: request.body,
+            duplex: "half",
+          } as RequestInit),
+        (reason) =>
+          say(
+            `Couldn't forward ${request.method} ${new URL(request.url).pathname}: ${reason}`
+          )
+      )
     }
     const file = assetPath(current.frontendDir, request.url, existsSync)
     if (!file) return new Response("Forbidden", { status: 403 })
@@ -2943,6 +2955,34 @@ export function forwardHeaders(headers: Headers, token: string): Headers {
 export function forwardUrl(url: string, port: number): string {
   const { pathname, search } = new URL(url)
   return `http://${LOOPBACK}:${port}${pathname}${search}`
+}
+
+/**
+ * What [send], a call forwarded to the backend, answers; or, when it can't be forwarded, 502 with the
+ * reason as a problem document, as the backend's own errors are, and [say] is told the reason. A
+ * handler that rejects instead reaches the renderer as "Failed to fetch", with no status.
+ */
+export async function forwarded(
+  send: () => Promise<Response>,
+  say: (reason: string) => void
+): Promise<Response> {
+  try {
+    return await send()
+  } catch (error) {
+    const reason = error instanceof Error ? error.message : String(error)
+    say(reason)
+    return new Response(
+      JSON.stringify({
+        title: "Bad Gateway",
+        status: 502,
+        detail: `The app couldn't pass the request to its backend: ${reason}`,
+      }),
+      {
+        status: 502,
+        headers: { "Content-Type": "application/problem+json" },
+      }
+    )
+  }
 }
 
 const TYPES: Record<string, string> = {

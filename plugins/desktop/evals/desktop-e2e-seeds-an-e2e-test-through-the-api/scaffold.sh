@@ -362,6 +362,7 @@ import {
   readlinkSync,
   realpathSync,
   renameSync,
+  unlinkSync,
   writeFileSync,
 } from "node:fs"
 import { request } from "node:http"
@@ -734,6 +735,48 @@ test("seed answers what the API answers from the newest app the test launched, w
   await expect(seed("/api/auth/api-key")).rejects.toThrow(
     /POST \/api\/auth\/api-key answered 403/
   )
+})
+
+test("a picked file reaches the backend, an empty one too, and one the shell can't read is answered 502 with why", async ({
+  dirs,
+  app,
+}) => {
+  // Given files a person picks, one empty and one deleted once picked, in an input beside the app's own page
+  const page = await mainWindow(app)
+  const input = await page.evaluateHandle(() => {
+    const input = document.createElement("input")
+    input.type = "file"
+    document.body.append(input)
+    return input
+  })
+  const upload = async (name: string, content: string, gone = false) => {
+    const file = join(dirs.root, name)
+    writeFileSync(file, content)
+    await input.asElement()!.setInputFiles(file)
+    if (gone) unlinkSync(file)
+    return input.evaluate(async (input) => {
+      const form = new FormData()
+      form.append("file", input.files![0]!)
+      const response = await fetch("/api/actuator/health", {
+        method: "POST",
+        body: form,
+      })
+      return { status: response.status, text: await response.text() }
+    })
+  }
+
+  // When each is posted as a form to an endpoint every app keeps, which takes no POST
+  const empty = await upload("empty.csv", "")
+  const unreadable = await upload("gone.csv", "a,b", true)
+
+  // Then the empty one gets the backend's own refusal
+  expect(empty.status).toBe(405)
+  // And the unreadable one gets the shell's 502 with the reason, never a failed fetch
+  expect(unreadable.status).toBe(502)
+  expect(JSON.parse(unreadable.text)).toMatchObject({
+    status: 502,
+    detail: expect.stringMatching(/couldn't pass the request.*: \S/),
+  })
 })
 
 test("an app that crashes leaves no backend running once its folders are released, and they go", async ({
