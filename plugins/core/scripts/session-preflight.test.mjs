@@ -116,6 +116,24 @@ test('an optional plugin turned off on purpose stays off, unwarned, while a lang
   assert.match(warningOf(named), /- spring-tools@spring-tools-marketplace isn't enabled/)
 })
 
+test("the project's own kotlin-lsp plugin stands in for the official one, unless it is turned off", () => {
+  // Given a project whose settings turn the official plugin off, with setup's plugin for its roots, and with that turned off too
+  const manifest = { '.claude/skills/kotlin-lsp-roots/.claude-plugin/plugin.json': '{ "name": "kotlin-lsp-roots" }' }
+  const boxWith = (more) => {
+    const box = fixture({ settings: { enabledPlugins: { 'kotlin-lsp@claude-plugins-official': false, 'spring-tools@spring-tools-marketplace': true, ...more } } })
+    writeFiles(box.project, manifest)
+    return box
+  }
+  const [on, off] = [boxWith({}), boxWith({ 'kotlin-lsp-roots@skills-dir': false })]
+
+  // When a session starts on each
+  const [quiet, named] = [on, off].map((box) => runHook(box, pathWith(['kotlin-lsp'], { isolated: true })).stdout)
+
+  // Then only the project with neither is warned
+  assert.equal(quiet, '')
+  assert.match(warningOf(named), /kotlin-lsp@claude-plugins-official isn't enabled/)
+})
+
 test('a plugin the local settings turn off counts as off, though the project enables it', () => {
   // Given project settings that enable kotlin-lsp and local settings that turn it off
   const box = fixture()

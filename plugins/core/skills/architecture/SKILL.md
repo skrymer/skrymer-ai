@@ -48,6 +48,11 @@ Grill in the conversation, never in plan mode.
      ([SEI, Bass et al.](https://people.ece.ubc.ca/matei/EECE417/BASS/ch04lev1sec4.html)).
      When the developer has no number, recommend one from the profile and say it is a starting
      target.
+   - A latency or throughput target also names **the kind of test that will pin it**, by
+     `<base>/../../reference/performance-testing.md`: a tagged test in the stack's own test runner
+     for a latency target, also beside a separate throughput one; a load test only for one the
+     developer set at a rate or concurrency ("at 50 requests a second"). Record it in the target's
+     bullet, with the data volume the test seeds. You say which it is; it is no question.
    - Skip a question an earlier answer already settles, and say which answer settled it.
 4. **Research before you recommend.** Before you recommend a variant, a technology or an NFR's
    usual target, search the web for current guidance: start with WebSearch, then WebFetch the

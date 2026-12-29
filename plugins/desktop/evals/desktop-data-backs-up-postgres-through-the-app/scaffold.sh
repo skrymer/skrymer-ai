@@ -398,7 +398,7 @@ tasks.bootRun {
 // each run on clusters in a folder of its own under build/test-data, named in app.data-dir. A folder an earlier run
 // left is deleted, once any server a killed run left there is stopped, unless a live run uses it: one whose server's
 // parent is a running Java, such as the IDE's, or one younger than a minute, whose server may not have started yet.
-tasks.test {
+tasks.withType<Test>().configureEach {
 	dependsOn(postgresqlBinaries, previousPostgresqlBinaries)
 	environment("APP_POSTGRES_BINARIES", postgresql.get().asFile.absolutePath)
 	environment("APP_POSTGRES_PREVIOUS_BINARIES", postgresqlPrevious.get().asFile.absolutePath)
