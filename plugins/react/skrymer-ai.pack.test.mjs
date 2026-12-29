@@ -4,6 +4,7 @@ import { execFileSync, spawnSync } from 'node:child_process'
 import { chmodSync, existsSync, mkdirSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
+import { createServer } from 'node:net'
 import { PNPM_MAJOR as CORE_PNPM_MAJOR } from '../core/scripts/toolchains.mjs'
 import { isTddGated } from '../core/scripts/config.mjs'
 import { tempDir } from '../core/scripts/temp-dir.mjs'
@@ -11,7 +12,7 @@ import { ESLINT, TEST_LINTERS, THEME_LINTER } from '../web-e2e/lint/eslint-pin.m
 import { WORKFLOW_FILES as CORE_WORKFLOW_FILES, reformatsIn } from '../core/scripts/prettier-ignore.mjs'
 import { committed, regenerationStep } from '../core/scripts/regeneration.mjs'
 import kotlinSpring from '../kotlin-spring/skrymer-ai.pack.mjs'
-import pack, { API_CLIENT, HEY_API_VERSIONS, MSW_PRESET, TEST_RULES, withPlainMswBans, withProviderTestRules, withTestRules, withPresetsFormatIgnored, THEME_RULES, withThemeRules, withoutStockClasses, WORKFLOW_FILES, withE2eHooksOff, withMswBans, apiStarterFiles, PNPM_MAJOR, openApiTsConfig, withApiProxy, withClientFormatIgnored, withClientLintIgnored, withStrykerTempLintIgnored, withWorkflowFormatIgnored, withGenerateScript, withPmOnFail, withPnpmPin, withReleaseAge, withTestProject, withQueryClient, withStyleNonceApplied, withStarterScreen, withTestScripts, withTestTypes, withThemeSwitchingClass, withThemeSwitchingRule } from './skrymer-ai.pack.mjs'
+import pack, { API_CLIENT, HEY_API_VERSIONS, MSW_PRESET, TEST_RULES, withPlainMswBans, withProviderTestRules, withTestRules, withPresetsFormatIgnored, DEV_PORTS, devPortFor, devPortFree, devPortProblem, freeDevPortFor, THEME_RULES, withThemeRules, withoutStockClasses, WORKFLOW_FILES, withE2eHooksOff, withMswBans, apiStarterFiles, PNPM_MAJOR, openApiTsConfig, withApiProxy, withClientFormatIgnored, withClientLintIgnored, withStrykerTempLintIgnored, withWorkflowFormatIgnored, withGenerateScript, withPmOnFail, withPnpmPin, withReleaseAge, withTestProject, withQueryClient, withStyleNonceApplied, withStarterScreen, withTestScripts, withTestTypes, withThemeSwitchingClass, withThemeSwitchingRule } from './skrymer-ai.pack.mjs'
 
 /** A backend as the wizard tells a frontend of it: its port, and its OpenAPI document from the frontend's folder. */
 const BACKEND = { port: 8080, document: '../backend/openapi.json' }
@@ -237,8 +238,8 @@ test('built beside a backend, the starter Vite config proxies /api/ to the backe
 
   // Then only the paired one has the dev server's proxy, keeping the /api/ path as nginx does
   assert.doesNotMatch(alone, /proxy/)
-  assert.match(paired, /server: \{\n {4}proxy: \{\n {6}"\/api\/": "http:\/\/localhost:8080",/)
-  assert.throws(() => withApiProxy('export default {}', { port: 8080 }), /no plugins line/)
+  assert.match(paired, /server: \{\n {4}port: DEV_PORT,\n {4}strictPort: true,\n {4}\/\/ [^\n]*\n {4}proxy: \{\n {6}"\/api\/": "http:\/\/localhost:8080",/)
+  assert.throws(() => withApiProxy('export default {}', { port: 8080 }), /no strictPort line/)
 })
 
 test('the starter Vite config proxies /api/ to the host the backend is given, on its port', () => {
@@ -1504,7 +1505,7 @@ test('beside a backend compose runs, the Playwright config gains stack projects 
 /** The Playwright projects [config]'s text declares for [env], its imports stood in for: only a browser's project has a device. */
 function browserProjects(config, env) {
   const body = config.replace(/^import .*$/gm, '').replace('export default', 'return')
-  const { projects } = new Function('defineConfig', 'devices', 'STACK_FILES', 'STACK_URL', 'process', body)((it) => it, { 'Desktop Chrome': { device: 'Desktop Chrome' } }, '', '', { env })
+  const { projects } = new Function('DEV_PORT', 'defineConfig', 'devices', 'STACK_FILES', 'STACK_URL', 'process', body)(24123, (it) => it, { 'Desktop Chrome': { device: 'Desktop Chrome' } }, '', '', { env })
   return projects.filter(({ use }) => use?.device)
 }
 
@@ -2270,4 +2271,76 @@ test('a root that no longer uses msw, holding the copy setup made, has it named 
   assert.equal(stale[0].path, MSW_PRESET)
   assert.match(stale[0].retired, /no msw/)
   assert.deepEqual(none, [])
+})
+
+test('the wizard suggests a dev port of the project\'s own that is free, never Vite\'s, and refuses one typed in out of its range', async () => {
+  // Given the dev port's question, and a name whose own port and the next are taken
+  const { default: suggest, check } = pack.create.questions.find(({ key }) => key === 'devPort')
+  const start = devPortFor('shop')
+  const taken = new Set([start, start + 1])
+
+  // When a port is suggested, one is found past the taken ones, and answers are checked as typed in and as recorded
+  const suggested = await suggest({}, { name: 'shop' })
+  const next = await freeDevPortFor('shop', async (port) => !taken.has(port))
+  const [typed, recorded] = [undefined, { recorded: true }].map((from) => ['24000', '24999', '23999', '25000', '5173', 'x'].filter((answer) => !devPortProblem(answer, from)))
+
+  // Then the suggestion is free and in the range, below where Linux takes ports for outgoing connections, and only a record may name Vite's own
+  assert.equal(check(suggested), undefined)
+  assert.equal(await devPortFree(Number(suggested)), true)
+  assert.equal(next, start + 2)
+  assert.ok(DEV_PORTS.to < 32768)
+  assert.deepEqual(typed, ['24000', '24999'])
+  assert.deepEqual(recorded, ['24000', '24999', '5173'])
+})
+
+test('a dev port held on either loopback address is not free', async () => {
+  // Given a server on a port of 127.0.0.1
+  const server = createServer()
+  await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve))
+  const { port } = server.address()
+
+  // When the port is probed, and again once the server has stopped
+  const held = await devPortFree(port)
+  await new Promise((resolve) => server.close(resolve))
+  const released = await devPortFree(port)
+
+  // Then it is free only then
+  assert.deepEqual([held, released], [false, true])
+})
+
+test('a root whose Vite may move off its port, or whose Playwright names another, is asked to fix it by hand', () => {
+  // Given roots run by Vite: the wizard's, one on Vite's defaults, one strict beside a Playwright on another port, one strict by its script, one with the port in a constant of its own, and one whose tests have server options too
+  const pkg = (dev = 'vite') => JSON.stringify({ name: 'shop', scripts: { dev } })
+  const vite = (server) => `import { defineConfig } from "vite"\nexport default defineConfig({ plugins: []${server ? `, server: { ${server} }` : ''} })\n`
+  const playwright = (port, command = 'pnpm dev') => `export default { use: { baseURL: 'http://localhost:${port}' }, webServer: { command: '${command}', url: 'http://localhost:${port}' } }\n`
+  const starters = Object.fromEntries(pack.create.steps({ name: 'shop', devPort: '24123' }).filter(({ write }) => ['dev-port.ts', 'vite.config.ts', 'playwright.config.ts'].includes(write)).map(({ write, content }) => [write, content()]))
+  const roots = {
+    wizard: { 'package.json': pkg(), ...starters },
+    defaults: { 'package.json': pkg(), 'vite.config.ts': vite(), 'playwright.config.ts': playwright(5173) },
+    apart: { 'package.json': pkg(), 'vite.config.ts': vite('port: 3000, strictPort: true'), 'playwright.config.ts': playwright(5173) },
+    script: { 'package.json': pkg('vite --port 3000 --strictPort'), 'vite.config.ts': vite(), 'playwright.config.ts': playwright(3000) },
+    constant: { 'package.json': pkg(), 'vite.config.ts': `const PORT = 3000\n${vite('port: PORT, strictPort: true')}`, 'playwright.config.ts': playwright(3001) },
+    tests: { 'package.json': pkg(), 'vite.config.ts': `export default { test: { server: { deps: { inline: ['x'] } } }, server: { port: 3000, strictPort: true } }\n`, 'playwright.config.ts': playwright(3000) },
+  }
+  // And roots there is nothing sure to say of: a port from the environment, a Playwright on a preview, server options from elsewhere, a commented strictPort, and no Vite dev server
+  const unsure = {
+    environment: { 'package.json': pkg(), 'vite.config.ts': vite('port: Number(process.env.PORT), strictPort: true'), 'playwright.config.ts': playwright(5173) },
+    preview: { 'package.json': pkg(), 'vite.config.ts': vite('strictPort: true'), 'playwright.config.ts': playwright(4173, 'pnpm preview') },
+    elsewhere: { 'package.json': pkg(), 'vite.config.ts': 'export default { server: serverOptions }\n', 'playwright.config.ts': playwright(3000) },
+    next: { 'package.json': pkg('next dev'), 'vite.config.ts': vite(), 'playwright.config.ts': playwright(3000) },
+  }
+  const commented = { 'package.json': pkg(), 'vite.config.ts': vite('port: 3000, /* strictPort: true */') }
+
+  // When setup reads each
+  const asked = (files) => handOf(files, [], 'web').filter(({ path }) => /^(?:vite|playwright)\.config/.test(path))
+  const steps = Object.fromEntries(Object.entries({ ...roots, ...unsure, commented }).map(([name, files]) => [name, asked(files)]))
+
+  // Then only the root on defaults, the two on differing ports and the commented one are named
+  const paths = Object.fromEntries(Object.entries(steps).map(([name, each]) => [name, each.map(({ path }) => path)]))
+  assert.deepEqual(paths, { wizard: [], defaults: ['vite.config.ts'], apart: ['playwright.config.ts'], script: [], constant: ['playwright.config.ts'], tests: [], environment: [], preview: [], elsewhere: [], next: [], commented: ['vite.config.ts'] })
+  // And each says what to write: strictPort, with a port of the project's own where it is on Vite's, or the port Vite serves on
+  assert.match(steps.defaults[0].todo, /strictPort: true/)
+  assert.ok(steps.defaults[0].todo.includes(String(devPortFor('shop'))))
+  assert.doesNotMatch(steps.commented[0].todo, /every Vite project/)
+  assert.match(steps.apart[0].todo, /names port 5173, but Vite serves on 3000/)
 })

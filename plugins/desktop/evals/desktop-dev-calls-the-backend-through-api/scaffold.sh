@@ -901,7 +901,7 @@ export const contentType = (path: string) =>
 SCAFFOLD_EOF
 cat > desktop/src/main/settings.ts <<'SCAFFOLD_EOF'
 import { join } from "node:path"
-import { BACKEND_PORT } from "./port.ts"
+import { BACKEND_PORT, DEV_PORT } from "./port.ts"
 
 /**
  * How the shell runs the backend. `spawn`, the default and the only mode of a built app, starts the
@@ -976,7 +976,7 @@ export function settingsFrom(
     port,
     devUrl:
       mode === "attach"
-        ? (env.DESKTOP_DEV_URL ?? "http://localhost:5173")
+        ? (env.DESKTOP_DEV_URL ?? `http://localhost:${DEV_PORT}`)
         : null,
     dataDir: env.DESKTOP_DATA_DIR ?? join(places.userData, "data"),
     jar:
@@ -2215,7 +2215,7 @@ The environment overrides each setting:
 | Variable               | Default                                                                             | What it sets                                                                                                                                       |
 | ---------------------- | ----------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `DESKTOP_BACKEND`      | `spawn`                                                                             | `attach` connects to a backend already running (what `pnpm dev` sets); `spawn` starts `java -jar` and stops it on quit. A built app always spawns. |
-| `DESKTOP_DEV_URL`      | `http://localhost:5173`                                                             | The SPA's dev server, in attach mode.                                                                                                              |
+| `DESKTOP_DEV_URL`      | `src/main/port.ts`                                                                  | The SPA's dev server, in attach mode.                                                                                                              |
 | `DESKTOP_BACKEND_PORT` | `src/main/port.ts`                                                                  | The backend's port on 127.0.0.1.                                                                                                                   |
 | `DESKTOP_DATA_DIR`     | `<userData>/data`                                                                   | The folder of the backend's SQLite file.                                                                                                           |
 | `DESKTOP_BACKEND_JAR`  | `../backend/build/libs` (its boot jar), or `resources/backend/app.jar` packaged     | The jar spawn mode runs. A packaged app runs another jar without the AOT cache, which was trained on its own.                                      |
@@ -2296,6 +2296,9 @@ SCAFFOLD_EOF
 cat > desktop/src/main/port.ts <<'SCAFFOLD_EOF'
 // The backend's loopback port, as the wizard was answered; DESKTOP_BACKEND_PORT overrides it.
 export const BACKEND_PORT = 47321
+
+// The SPA's dev server's port, the same as in frontend/dev-port.ts; DESKTOP_DEV_URL overrides the URL.
+export const DEV_PORT = 24321
 SCAFFOLD_EOF
 cat > desktop/src/main/sender.ts <<'SCAFFOLD_EOF'
 /** What sentFrom reads of an IPC message's event. */
@@ -3148,6 +3151,8 @@ import { defineConfig } from "vite"
 export default defineConfig({
   plugins: [react()],
   server: {
+    port: 24321,
+    strictPort: true,
     proxy: {
       "/api/": {
         target: "http://127.0.0.1:47321",

@@ -46,11 +46,12 @@ export const DEV_UI_TOKEN = 'dev-ui-token-not-a-secret'
 export const DEV_SHELL_TOKEN = 'dev-shell-token-not-a-secret'
 
 /** The dev server's origin, the renderer's in attach mode, which the backend's dev profile allows beside app://app. */
-const DEV_ORIGIN = 'http://localhost:5173'
+const devOrigin = (devPort) => `http://localhost:${Number(devPort)}`
 
 /**
  * The range the wizard suggests the backend's port from (ADR 0031): above the usual dev ports, and
- * below 32768, from where Linux takes a port for each outgoing connection by default.
+ * below 32768, from where Linux takes a port for each outgoing connection by default. The react
+ * pack picks the SPA's dev port from the 1,000 above it (#302).
  */
 export const PORTS = { from: 23000, to: 23999 }
 /** The range before v0.10.6, inside Linux's for outgoing connections: an app made on a port of it keeps it. */
@@ -193,13 +194,13 @@ const MCP_ONLY = ['e2e/support/mcp.ts']
  * built from the answers [name], [port] and [github] and the wizard's [login], or from a starter stored
  * under another name. The pack's `starters` take their paths from it too, so the two never part.
  */
-function shellFiles({ name, port, github } = {}, login = '') {
+function shellFiles({ name, port, devPort, github } = {}, login = '') {
   return {
     'package.json': () => packageJson(name, gitAuthor(), repositoryUrl(name, github, login)),
     'pnpm-workspace.yaml': () => WORKSPACE,
     '.gitignore': () => starter('gitignore'),
     '.prettierignore': () => starter('prettierignore'),
-    'src/main/port.ts': () => portModule(port),
+    'src/main/port.ts': () => portModule(port, devPort),
   }
 }
 
@@ -260,7 +261,7 @@ allowBuilds:
 `
 
 /** desktop/src/main/port.ts: the backend's port, as the wizard was answered. */
-export const portModule = (port) => `// The backend's loopback port, as the wizard was answered; DESKTOP_BACKEND_PORT overrides it.\nexport const BACKEND_PORT = ${Number(port)}\n`
+export const portModule = (port, devPort) => `// The backend's loopback port, as the wizard was answered; DESKTOP_BACKEND_PORT overrides it.\nexport const BACKEND_PORT = ${Number(port)}\n\n// The SPA's dev server's port, the same as in frontend/dev-port.ts; DESKTOP_DEV_URL overrides the URL.\nexport const DEV_PORT = ${Number(devPort)}\n`
 
 /** What [command] prints, run in [cwd], trimmed, or '' when it fails or can't run. */
 const output = ([command, ...args], cwd) => spawnSync(command, args, { encoding: 'utf8', timeout: 5000, cwd }).stdout?.trim() ?? ''
@@ -291,13 +292,13 @@ const withParts = (text, { mcp, database }, withPart) =>
  * The steps that write the shell in desktop/ for the app [name], its backend on [port] and on
  * [database], with MCP as [mcp] says, its repository under the wizard's [login].
  */
-function createSteps({ name, port, github, mcp, database }, { login = '', withPart } = {}) {
+function createSteps({ name, port, devPort, github, mcp, database }, { login = '', withPart } = {}) {
   const at = (step) => ({ ...step, root: 'desktop' })
   return [
     // Setup's planner, which runs after these steps, copies the preset in (ADR 0044).
     { name: 'Hold the SPA to what the shell serves it under', root: 'frontend', edit: 'eslint.config.js', change: withSpaRules },
     { name: 'Leave the desktop preset’s copy out of Prettier', root: 'frontend', edit: '.prettierignore', change: withSpaRulesFormatIgnored, absent: '' },
-    ...Object.entries(shellFiles({ name, port, github }, login)).map(([path, content]) => at({ name: `Write ${path}`, write: path, content })),
+    ...Object.entries(shellFiles({ name, port, devPort, github }, login)).map(([path, content]) => at({ name: `Write ${path}`, write: path, content })),
     // The parts about MCP go with it: its README section, its e2e test, the forwarding test naming it; the database's likewise.
     ...CREATE_FILES.filter((path) => mcp === 'yes' || !MCP_ONLY.includes(path)).map((path) =>
       at({ name: `Write ${path}`, write: path, content: () => withParts(starter(path), { mcp, database }, withPart) }),
@@ -309,6 +310,9 @@ function createSteps({ name, port, github, mcp, database }, { login = '', withPa
 /** The SPA's Vite config and the backend's properties, from the shell's root: the scaffold keeps them beside it, where the shell's settings look too. */
 const VITE_CONFIG = '../frontend/vite.config.ts'
 const PROPERTIES = '../backend/src/main/resources/application.properties'
+/** The backend's dev profile's settings, and the SPA's module that names its dev port. */
+const DEV_PROPERTIES = '../backend/src/main/resources/config/application-dev.properties'
+const SPA_DEV_PORT = '../frontend/dev-port.ts'
 const SAME_PORT = 'A port changes in all three places at once.'
 
 /** The port the SPA's Vite config proxies /api to, as a string or under `target`, else undefined. */
@@ -346,6 +350,23 @@ function portSteps(read) {
   const properties = read(PROPERTIES)
   const port = properties === null ? shell : property(properties, 'server.port')
   if (resolved(port) !== shell) steps.push({ path: PROPERTIES, todo: `${port ? `sets server.port=${port}` : 'sets no server.port'}, but ${why}: set server.port=${shell}. ${SAME_PORT}` })
+  return steps
+}
+
+/**
+ * A step by hand for each place the SPA's dev port disagrees with the shell's, in src/main/port.ts:
+ * Vite's, in frontend/dev-port.ts, which the shell loads the page from in dev, and the origin the
+ * backend's dev profile allows, without which it answers every call of that page's with 403.
+ */
+function devPortSteps(read) {
+  const shell = /\bDEV_PORT\s*=\s*(\d+)/.exec(read('src/main/port.ts') ?? '')?.[1]
+  if (!shell) return []
+  const why = `the shell loads the SPA from ${devOrigin(shell)} in dev (DEV_PORT in desktop/src/main/port.ts)`
+  const steps = []
+  const spa = /\bDEV_PORT\s*=\s*(\d+)/.exec(read(SPA_DEV_PORT) ?? '')?.[1]
+  if (spa && spa !== shell) steps.push({ path: SPA_DEV_PORT, todo: `serves the SPA on ${spa}, but ${why}: set both to one port.` })
+  const origins = property(read(DEV_PROPERTIES) ?? '', 'app.local-api.allowed-origins')
+  if (origins && !origins.split(',').some((origin) => origin.trim() === devOrigin(shell))) steps.push({ path: DEV_PROPERTIES, todo: `allows ${origins}, but ${why}: name ${devOrigin(shell)} in app.local-api.allowed-origins.` })
   return steps
 }
 
@@ -713,7 +734,7 @@ export default {
         // renderer reaches health through app:// and Vite's proxy as it reaches the API; its local
         // API guarded by the Host and Origin checks, the UI's token and the API key (ADR 0034), and MCP
         // beside REST when asked for (ADR 0036).
-        with: ({ port, mcp }) => ({ localApi: { devToken: DEV_UI_TOKEN, devShellToken: DEV_SHELL_TOKEN, devOrigin: DEV_ORIGIN, mcp: mcp === 'yes' }, properties: { 'server.address': '127.0.0.1', 'server.port': Number(port), 'management.endpoints.web.base-path': '/api/actuator' } }),
+        with: ({ port, mcp, devPort }) => ({ localApi: { devToken: DEV_UI_TOKEN, devShellToken: DEV_SHELL_TOKEN, devOrigin: devOrigin(devPort), mcp: mcp === 'yes' }, properties: { 'server.address': '127.0.0.1', 'server.port': Number(port), 'management.endpoints.web.base-path': '/api/actuator' } }),
       },
     ],
     // SQLite or a PostgreSQL the backend runs itself, the databases needing no container (ADR 0037).
@@ -785,7 +806,7 @@ export default {
   // What drifts silently in a desktop app, named by hand and reported by check: the port the three
   // roots must share, the backend's loopback binding and health path, the windows' hardening, the lint
   // presets, and the launch contract verify starts the app through.
-  hand: ({ read, root, reformats }) => [...portSteps(read), ...backendSteps(read), ...hardeningSteps(read), ...unsafeSourceSteps(read), ...styleNonceSteps(read), ...presetSteps(read, root, reformats), ...launchSteps(read)],
+  hand: ({ read, root, reformats }) => [...portSteps(read), ...devPortSteps(read), ...backendSteps(read), ...hardeningSteps(read), ...unsafeSourceSteps(read), ...styleNonceSteps(read), ...presetSteps(read, root, reformats), ...launchSteps(read)],
   lsp: [{ plugin: 'typescript-lsp@claude-plugins-official', command: 'typescript-language-server', install: 'npm install -g typescript-language-server typescript' }],
   toolchain: 'node',
   // The shell links its bundled runtime from Temurin 25, and runs the backend's jar on it unpackaged.

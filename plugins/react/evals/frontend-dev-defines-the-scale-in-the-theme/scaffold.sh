@@ -708,10 +708,16 @@ import { resolve } from "node:path"
 import tailwindcss from "@tailwindcss/vite"
 import react from "@vitejs/plugin-react"
 import { defineConfig } from "vitest/config"
+import { DEV_PORT } from "./dev-port.ts"
 
 // https://vite.dev/config/
 export default defineConfig({
   plugins: [react(), tailwindcss()],
+  // A held port fails the dev server rather than moving it, as Playwright would test what holds it.
+  server: {
+    port: DEV_PORT,
+    strictPort: true,
+  },
   resolve: {
     alias: {
       "@": resolve(import.meta.dirname, "./src"),
@@ -795,8 +801,13 @@ export const handlers = [
   ),
 ]
 SCAFFOLD_EOF
+cat > dev-port.ts <<'SCAFFOLD_EOF'
+// The dev server's port, this project's own, so another project's dev server never stands in for it.
+export const DEV_PORT = 24321
+SCAFFOLD_EOF
 cat > playwright.config.ts <<'SCAFFOLD_EOF'
 import { defineConfig, devices } from "@playwright/test"
+import { DEV_PORT } from "./dev-port"
 
 // Playwright hides a headless Chromium's scrollbars, which would make a page that scrolls wider here
 // than in a user's browser.
@@ -810,11 +821,11 @@ export default defineConfig({
   forbidOnly: !!process.env.CI,
   retries: process.env.CI ? 2 : 0,
   reporter: process.env.CI ? [["html", { open: "never" }], ["list"]] : "list",
-  use: { baseURL: "http://localhost:5173", trace: "on-first-retry" },
+  use: { baseURL: `http://localhost:${DEV_PORT}`, trace: "on-first-retry" },
   projects: [{ name: "chromium", use: CHROMIUM }],
   webServer: {
     command: "pnpm dev",
-    url: "http://localhost:5173",
+    url: `http://localhost:${DEV_PORT}`,
     reuseExistingServer: !process.env.CI,
   },
 })

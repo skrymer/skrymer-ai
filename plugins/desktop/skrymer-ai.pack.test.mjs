@@ -14,7 +14,7 @@ import { releaseStarters } from '../core/scripts/starters.mjs'
 import { PNPM_MAJOR as CORE_PNPM_MAJOR } from '../core/scripts/toolchains.mjs'
 import { OPENAPI_DOCUMENT } from '../kotlin-spring/skrymer-ai.pack.mjs'
 import imported, { BACKEND_DOCUMENT, DEV_SHELL_TOKEN, DEV_UI_TOKEN, GET_NONCE, PNPM_MAJOR, PORTS, PRESETS, freePortFor, packageJson, portFor, portFree, portModule, portProblem, withSpaRules, withSpaRulesFormatIgnored } from './skrymer-ai.pack.mjs'
-import reactPack from '../react/skrymer-ai.pack.mjs'
+import reactPack, { DEV_PORTS, devPortFor } from '../react/skrymer-ai.pack.mjs'
 import { withPart } from '../core/scripts/parts.mjs'
 import { reformatsIn } from '../core/scripts/prettier-ignore.mjs'
 
@@ -27,7 +27,7 @@ const installed = await creators(join(import.meta.dirname, '..', 'core'))
 /** A machine with Java 25 and mise, as the wizard's plan reads it. */
 const java25 = { has: () => true, readVersion: () => 'openjdk version "25.0.1" 2025-10-21' }
 
-const desktop = (more = {}) => readAnswers(JSON.stringify({ name: 'shop', stacks: ['desktop'], group: 'dev.skrymer', port: '23123', mcp: 'yes', database: 'sqlite', github: 'no', ...more }), 'a.json', installed)
+const desktop = (more = {}) => readAnswers(JSON.stringify({ name: 'shop', stacks: ['desktop'], group: 'dev.skrymer', port: '23123', devPort: '24123', mcp: 'yes', database: 'sqlite', github: 'no', ...more }), 'a.json', installed)
 
 /** The shell's files among the wizard's [steps], by their path in desktop/. */
 const shellOf = (steps) => Object.fromEntries(steps.filter(({ root, write }) => root === 'desktop' && write).map(({ write, content }) => [write, content()]))
@@ -153,10 +153,10 @@ test('a desktop app builds the SPA proxying to the loopback port, the backend on
   assert.match(dev, new RegExp(`^app\\.local-api\\.ui-token=${DEV_UI_TOKEN}$`, 'm'))
   assert.match(dev, new RegExp(`^app\\.local-api\\.shell-token=${DEV_SHELL_TOKEN}$`, 'm'))
   assert.notEqual(DEV_SHELL_TOKEN, DEV_UI_TOKEN)
-  assert.match(dev, /^app\.local-api\.allowed-origins=app:\/\/app,http:\/\/localhost:5173$/m)
+  assert.match(dev, /^app\.local-api\.allowed-origins=app:\/\/app,http:\/\/localhost:24123$/m)
   // And the shell's files go in desktop/, the port in its own module, before its install, the last of its steps before setup's
   const shell = steps.filter(({ root }) => root === 'desktop')
-  assert.equal(shell.find(({ write }) => write === 'src/main/port.ts').content(), "// The backend's loopback port, as the wizard was answered; DESKTOP_BACKEND_PORT overrides it.\nexport const BACKEND_PORT = 23123\n")
+  assert.equal(shell.find(({ write }) => write === 'src/main/port.ts').content(), "// The backend's loopback port, as the wizard was answered; DESKTOP_BACKEND_PORT overrides it.\nexport const BACKEND_PORT = 23123\n\n// The SPA's dev server's port, the same as in frontend/dev-port.ts; DESKTOP_DEV_URL overrides the URL.\nexport const DEV_PORT = 24123\n")
   assert.ok(shell.some(({ write }) => write === 'electron.vite.config.ts'))
   assert.deepEqual(shell.filter(({ hint }) => !hint).at(-1).run, ['pnpm', 'install'])
   // And the shell's files, the SPA's and the backend's all come before the workflow's setup, and after it only the backend's run writing its OpenAPI document, once setup's files are there, then the SPA's generating its client from it and formatting itself, then the shell formatting itself
@@ -284,7 +284,62 @@ test('the shell attaches with the dev tokens the backend\'s dev profile has, and
   // Then they are the ones the wizard gives the SPA and the backend
   assert.ok(token.includes(`export const DEV_UI_TOKEN = "${DEV_UI_TOKEN}"`))
   assert.ok(token.includes(`export const DEV_SHELL_TOKEN = "${DEV_SHELL_TOKEN}"`))
-  assert.ok(settings.includes('"http://localhost:5173"'))
+  assert.ok(settings.includes('env.DESKTOP_DEV_URL ?? `http://localhost:${DEV_PORT}`'))
+})
+
+test('Vite, Playwright, the shell and the backend\'s dev profile agree on the project\'s own dev port, in every stack with a SPA', () => {
+  // Given a frontend alone, one beside a backend and a desktop app, each on dev port 24123
+  const alone = readAnswers(JSON.stringify({ name: 'shop', stacks: ['react'], devPort: '24123' }), 'a.json', installed)
+  const paired = readAnswers(JSON.stringify({ name: 'shop', stacks: ['react', 'kotlin-spring'], devPort: '24123', group: 'dev.skrymer', database: 'postgres' }), 'a.json', installed)
+  const fileOf = (steps, root, path) => steps.find((step) => step.root === root && step.write === path)?.content()
+
+  // When each is planned
+  const spas = [[planned(alone), undefined], [planned(paired), 'frontend'], [planned(desktop()), 'frontend']]
+  const app = spas[2][0]
+
+  // Then one module names the port, Vite serves on it or fails, and Playwright waits on it and tests it, none naming another
+  for (const [steps, root] of spas) {
+    assert.match(fileOf(steps, root, 'dev-port.ts'), /^export const DEV_PORT = 24123$/m)
+    const vite = fileOf(steps, root, 'vite.config.ts')
+    assert.match(vite, /import \{ DEV_PORT \} from "\.\/dev-port\.ts"/)
+    assert.match(vite, /server: \{\n {4}port: DEV_PORT,\n {4}strictPort: true,\n/)
+    const playwright = fileOf(steps, root, 'playwright.config.ts')
+    assert.match(playwright, /import \{ DEV_PORT \} from "\.\/dev-port"/)
+    assert.equal(playwright.match(/\b(?:baseURL|url): `http:\/\/localhost:\$\{DEV_PORT\}`/g)?.length, 2, playwright)
+    for (const text of [vite, playwright]) assert.doesNotMatch(text, /5173/)
+  }
+  // And the shell loads that port in dev, which its navigation guard and dev policy take from the same URL, and the backend's dev profile allows its origin
+  assert.match(fileOf(app, 'desktop', 'src/main/port.ts'), /^export const DEV_PORT = 24123$/m)
+  assert.match(fileOf(app, 'desktop', 'src/main/settings.ts'), /env\.DESKTOP_DEV_URL \?\? `http:\/\/localhost:\$\{DEV_PORT\}`/)
+  assert.doesNotMatch(fileOf(app, 'desktop', 'src/main/security.ts'), /localhost:\d/)
+  assert.match(fileOf(app, 'backend', 'src/main/resources/config/application-dev.properties'), /allowed-origins=app:\/\/app,http:\/\/localhost:24123$/m)
+})
+
+test('the dev port\'s range and the backend\'s never meet, and one name takes the same place in each', () => {
+  // Given many names
+  const names = Array.from({ length: 200 }, (_, at) => `app-${at}`)
+
+  // When both ports are suggested for each
+  const places = names.map((name) => [portFor(name) - PORTS.from, devPortFor(name) - DEV_PORTS.from])
+
+  // Then the ranges are apart, and the two packs' copies of the hash agree
+  assert.ok(DEV_PORTS.from > PORTS.to, `${DEV_PORTS.from} is in the backend's range`)
+  for (const [backend, dev] of places) assert.equal(dev, backend)
+})
+
+test('a dev port that differs between the SPA, the shell and the backend is a step by hand, and one they share is none', () => {
+  // Given a desktop app as the wizard writes it, one whose SPA moved, one whose backend allows the old origin, and an app from before the port was the project's own
+  const origins = (port) => ({ '../backend/src/main/resources/config/application-dev.properties': `app.local-api.allowed-origins=app://app,http://localhost:${port}\n` })
+  const app = { 'src/main/port.ts': portModule(23123, 24123), '../frontend/dev-port.ts': 'export const DEV_PORT = 24123\n', ...origins(24123) }
+  const spaMoved = { ...app, '../frontend/dev-port.ts': 'export const DEV_PORT = 24999\n' }
+  const backendBehind = { ...app, ...origins(5173) }
+  const older = { 'src/main/port.ts': 'export const BACKEND_PORT = 23123\n', ...origins(5173) }
+
+  // When setup reads each
+  const steps = [app, spaMoved, backendBehind, older].map((files) => pack.hand({ read: (path) => files[path] ?? null, root: 'desktop', reformats: () => false }).filter(({ todo }) => /localhost:\d+ in dev/.test(todo)))
+
+  // Then only the two that drifted are named, each at the file that differs
+  assert.deepEqual(steps.map((each) => each.map(({ path }) => path)), [[], ['../frontend/dev-port.ts'], ['../backend/src/main/resources/config/application-dev.properties'], []])
 })
 
 test('a desktop app\'s database is one it runs itself, SQLite or embedded PostgreSQL, so an answers file naming a server one is refused', () => {
@@ -389,15 +444,16 @@ test('a port out of the range is refused from an answers file', () => {
   assert.throws(read, /from 23000 to 23999/)
 })
 
-test('setup plans the starters of an app recorded on a port from 47000 to 47999, on that port', async () => {
+test('setup plans the starters of an app recorded on a port from 47000 to 47999, and before the dev port was asked, on the ports it has', async () => {
   // Given the recorded answers of an app on port 47123, as an earlier release's wizard left them
   const recorded = { name: 'shop', stacks: ['desktop'], group: 'dev.skrymer', port: '47123', mcp: 'yes', database: 'sqlite', github: 'no', release: 'v0.10.5' }
 
   // When this release's starters are worked out for them, as setup does to name the ones a release changed
   const starters = await releaseStarters(join(import.meta.dirname, '..', 'core'), recorded)
 
-  // Then they aren't refused, and the shell keeps the port
+  // Then they aren't refused, and the app keeps the backend's port and Vite's own
   assert.match(starters.get('desktop/src/main/port.ts'), /BACKEND_PORT = 47123$/m)
+  for (const path of ['desktop/src/main/port.ts', 'frontend/dev-port.ts']) assert.match(starters.get(path), /DEV_PORT = 5173$/m)
 })
 
 test('the shell\'s package.json pins pnpm\'s major as core does, every tool exact, and the scripts the checks run', () => {
@@ -1098,19 +1154,19 @@ const INITIALIZR = { 'backend/src/main/resources/application.properties': (name)
 const plansMade = new Map()
 
 /**
- * The app the wizard writes for each MCP and database answer, the app [name] in [group] on [port]:
+ * The app the wizard writes for each MCP and database answer, the app [name] in [group] on [port], its dev server on [devPort]:
  * `files`, every file its plan writes under the copied roots, by its path from the project's root,
  * as the plan's later steps leave it, parts applied, Initializr's properties among them; and
  * `scaffolded`, the other files it only edits, which a scaffolder it runs writes first (Initializr's
  * build), so no plan holds them.
  */
-function wizardPlans({ name, group, port }) {
-  const key = JSON.stringify({ name, group, port })
+function wizardPlans({ name, group, port, devPort = '24321' }) {
+  const key = JSON.stringify({ name, group, port, devPort })
   if (!plansMade.has(key)) {
     plansMade.set(key, ['yes', 'no'].flatMap((mcp) => ['sqlite', 'embedded-postgres'].map((database) => {
       const files = new Map(Object.entries(INITIALIZR).map(([file, written]) => [file, written(name)]))
       const scaffolded = new Set()
-      for (const { root, write, edit, content, change } of planned(desktop({ name, group, port, mcp, database }))) {
+      for (const { root, write, edit, content, change } of planned(desktop({ name, group, port, devPort, mcp, database }))) {
         if (!COPIED_ROOTS.includes(root)) continue
         if (write) files.set(`${root}/${write}`, content())
         else if (edit && files.has(`${root}/${edit}`)) files.set(`${root}/${edit}`, change(files.get(`${root}/${edit}`)))

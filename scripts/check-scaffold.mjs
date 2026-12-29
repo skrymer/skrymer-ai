@@ -55,6 +55,10 @@
  * own: the starters the plan writes for each are checked in the same roots the same way, in a folder
  * of their own removed after, so an answer CI never scaffolds can't leave a starter off the format.
  *
+ * While all that runs, it holds Vite's default port, 5173, on localhost, as another project's dev server
+ * would, and fails if anything connects: a project serves and tests on a port of its own (#302). One
+ * something else holds already is left alone and not judged.
+ *
  * Under CI (`CI` set), each pack's own CI `run` steps go first in its root, through the root's
  * toolchain as setup's workflow runs them, such as Playwright's browser install with its system
  * packages, and its `run` steps after the check (`ciAfter`) follow the checks, such as the desktop
@@ -64,6 +68,7 @@
 
 import { spawn } from 'node:child_process'
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs'
+import { createServer } from 'node:http'
 import { tmpdir } from 'node:os'
 import { basename, dirname, join, posix, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -629,6 +634,53 @@ function put(path, content) {
   writeFileSync(path, content)
 }
 
+/** Vite's default port, which every project that names none shares. */
+const VITE_PORT = 5173
+
+/**
+ * Holds [port] on both loopback addresses, answering each request with a page of another app's, so a
+ * test that reuses what answers there runs against it. Resolves to `stop()`, which lets go and gives
+ * what came, each request's time, line and client, or a bare connection; an address held already, or one
+ * the machine lacks, is left out.
+ */
+export async function holdPort(port) {
+  const came = []
+  const servers = []
+  for (const host of ['127.0.0.1', '::1']) {
+    const server = createServer((request, response) => {
+      came.push(`${new Date().toISOString()} ${request.method} ${request.url} from ${request.headers['user-agent'] ?? 'no named client'}`)
+      response.setHeader('content-type', 'text/html').end('<h1>Another app</h1>')
+    })
+    server.on('connection', (socket) => socket.once('close', () => !socket.bytesRead && came.push(`${new Date().toISOString()} a connection with no request`)))
+    const listening = await new Promise((done) => server.once('error', () => done(false)).listen(port, host, () => done(true)))
+    if (listening) servers.push(server)
+  }
+  return {
+    async stop() {
+      await Promise.all(servers.map((server) => new Promise((done) => {
+        server.close(done)
+        server.closeAllConnections()
+      })))
+      return came
+    },
+  }
+}
+
+/** Runs checkScaffold on [scaffoldFile] in [projectDir] while Vite's default port is another app's; a connection to it is a failure too. */
+export async function checkBesideAnotherApp(scaffoldFile, projectDir) {
+  const held = await holdPort(VITE_PORT)
+  let failures = []
+  let came
+  try {
+    failures = await checkScaffold(scaffoldFile, projectDir)
+  } finally {
+    came = await held.stop()
+  }
+  if (!came.length) return failures
+  const { stacks } = JSON.parse(readFileSync(scaffoldFile, 'utf8')).answers
+  return [...failures, annotation(stacks, 'the dev port', `something connected to localhost:${VITE_PORT}, Vite's default port, which another project's dev server may hold: the project must serve and test on the port in its dev-port.ts. On a machine others use too, it may be theirs. What came: ${came.slice(0, 5).join('; ')}`)]
+}
+
 /** Scaffolds what [scaffoldFile] describes in [projectDir] and checks it; returns the annotations of what failed, empty when all passed. */
 export async function checkScaffold(scaffoldFile, projectDir) {
   const { answers, checks = [], migration, endpoint, refused = [], walk, variants = [] } = JSON.parse(readFileSync(scaffoldFile, 'utf8'))
@@ -687,7 +739,7 @@ if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.ur
     process.stderr.write('usage: check-scaffold.mjs <scaffold.json> <empty-dir>\n')
     process.exit(2)
   }
-  const failures = await checkScaffold(scaffoldFile, projectDir)
+  const failures = await checkBesideAnotherApp(scaffoldFile, projectDir)
   for (const failure of failures) process.stdout.write(`${failure}\n`)
   process.exitCode = failures.length ? 1 : 0
 }

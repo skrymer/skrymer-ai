@@ -1587,10 +1587,13 @@ SCAFFOLD_EOF
 cat > desktop/src/main/port.ts <<'SCAFFOLD_EOF'
 // The backend's loopback port, as the wizard was answered; DESKTOP_BACKEND_PORT overrides it.
 export const BACKEND_PORT = 47321
+
+// The SPA's dev server's port, the same as in frontend/dev-port.ts; DESKTOP_DEV_URL overrides the URL.
+export const DEV_PORT = 24321
 SCAFFOLD_EOF
 cat > desktop/src/main/settings.ts <<'SCAFFOLD_EOF'
 import { join } from "node:path"
-import { BACKEND_PORT } from "./port.ts"
+import { BACKEND_PORT, DEV_PORT } from "./port.ts"
 
 /**
  * How the shell runs the backend. `spawn`, the default and the only mode of a built app, starts the
@@ -1665,7 +1668,7 @@ export function settingsFrom(
     port,
     devUrl:
       mode === "attach"
-        ? (env.DESKTOP_DEV_URL ?? "http://localhost:5173")
+        ? (env.DESKTOP_DEV_URL ?? `http://localhost:${DEV_PORT}`)
         : null,
     dataDir: env.DESKTOP_DATA_DIR ?? join(places.userData, "data"),
     jar:

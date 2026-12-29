@@ -40,7 +40,7 @@ function checkWith(stacks, wizard, checks = [], { ci = false, migration, endpoin
 }
 
 /** What each stack's questions ask, answered as the scaffold files answer them. */
-const ASKED = { 'kotlin-spring': { group: 'dev.skrymer', database: 'postgres' }, desktop: { group: 'dev.skrymer', database: 'sqlite', port: '47321', mcp: 'yes' } }
+const ASKED = { react: { devPort: '24321' }, 'kotlin-spring': { group: 'dev.skrymer', database: 'postgres' }, desktop: { group: 'dev.skrymer', database: 'sqlite', port: '47321', devPort: '24321', mcp: 'yes' } }
 
 /** A folder holding a pnpm that passes Prettier's and ESLint's checks and runs the real pnpm for anything else. */
 function passingFormatter() {
@@ -242,7 +242,7 @@ const reactWizard = (files, root = 'web') => {
 }
 
 /** The starters the wizard's plan writes for a React app alone, by path, as the check compares them. */
-const plannedStarters = () => releaseStarters(PLUGIN_ROOT, { name: 'shop', stacks: ['react'] })
+const plannedStarters = () => releaseStarters(PLUGIN_ROOT, { name: 'shop', stacks: ['react'], ...ASKED.react })
 
 test('a starter off ESLint\'s rules fails the job, naming the root, before its checks run', async () => {
   // Given a wizard writing a starter as the plan writes it and the stack's helper off the rules, which the plan for a React app alone doesn't write, and a linter that finds it
@@ -308,7 +308,7 @@ test('answers the wizard\'s plan refuses fail the job at the starters, naming wh
   const wizard = reactWizard({ 'vite.config.ts': 'formatted' })
 
   // When they are checked
-  const result = checkWith(['react', 'kotlin-spring'], wizard, [], { asked: {} })
+  const result = checkWith(['react', 'kotlin-spring'], wizard, [], { asked: ASKED.react })
 
   // Then the job fails at the starters with the plan's reason
   assert.equal(result.status, 1)
@@ -942,4 +942,21 @@ test('a walk whose app does not open fails at open and leaves no scratch folder 
   // Then it failed at open, and the temp folder is as empty as it began
   assert.match(failures[0], /^::error title=desktop: the walk: open::STOP: building the app failed$/)
   assert.deepEqual(readdirSync(tmp), [])
+})
+
+test('a scaffold whose check reaches Vite\'s default port fails, naming it, since another project\'s dev server may hold it', () => {
+  // Given a wizard that leaves a project whose React check fetches a port of localhost: Vite's default, and one of its own
+  const wizardOn = (port) => {
+    const script = `await fetch('http://localhost:${port}').catch(() => {})`
+    return `mkdir -p .claude web && echo '{"name":"shop"}' > web/package.json && printf '%s' ${JSON.stringify(script)} > web/check.mjs && echo "export default { stacks: { react: { roots: ['web'], check: [['node', 'check.mjs']] } } }" > .claude/skrymer-ai.config.mjs`
+  }
+  const setup = 'process.exit(0)\n'
+
+  // When each is checked
+  const [shared, own] = [5173, 24321].map((port) => checkWith(['react'], wizardOn(port), ['react'], { setup }))
+
+  // Then only the one that reached the shared port fails for it
+  assert.match(shared.stdout, /^::error title=react: the dev port::something connected to localhost:5173.*GET \/ from node$/m)
+  assert.equal(shared.status, 1)
+  assert.doesNotMatch(own.stdout, /the dev port/)
 })

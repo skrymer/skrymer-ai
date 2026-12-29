@@ -52,6 +52,7 @@
  * which React's hooks rule would take for React's.
  */
 import { readFileSync, readdirSync } from 'node:fs'
+import { createServer } from 'node:net'
 import { join, matchesGlob, posix, relative } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { restrictions } from './lint/eslint-theme.mjs'
@@ -84,6 +85,50 @@ const TYPESCRIPT_VERSION = '6.0.3'
  */
 const DEPENDENCY_CRUISER = ['pnpm', 'dlx', '--package', 'dependency-cruiser@18.9.0', '--package', `typescript@${TYPESCRIPT_VERSION}`, 'depcruise', '--output-type', 'err-long', '.']
 
+/** Vite's own default port (https://vite.dev/config/server-options#server-port), which a project that names none shares with every other. */
+const VITE_PORT = 5173
+
+/**
+ * The range the wizard picks a project's dev port from (#302): below 32768, from where Linux takes a
+ * port for each outgoing connection by default, and beside the desktop pack's range for the backend.
+ */
+export const DEV_PORTS = { from: 24000, to: 24999 }
+
+/** The port the wizard suggests for [name]: the same for the same name, from its 32-bit FNV-1a hash, as the desktop pack picks the backend's. */
+export function devPortFor(name) {
+  let hash = 0x811c9dc5
+  for (const byte of new TextEncoder().encode(name)) hash = Math.imul(hash ^ byte, 0x01000193) >>> 0
+  return DEV_PORTS.from + (hash % (DEV_PORTS.to - DEV_PORTS.from + 1))
+}
+
+/** Whether nothing holds [port] on [host] now; a host the machine lacks, such as ::1 without IPv6, holds none. */
+const freeOn = (port, host) =>
+  new Promise((resolve) => {
+    const server = createServer()
+    server.once('error', ({ code }) => resolve(code !== 'EADDRINUSE' && code !== 'EACCES'))
+    server.listen(port, host, () => server.close(() => resolve(true)))
+  })
+
+/** Whether [port] is free on both loopback addresses, as localhost, where Vite listens, may be either. */
+export const devPortFree = async (port) => (await freeOn(port, '127.0.0.1')) && (await freeOn(port, '::1'))
+
+/** [name]'s port, or the next free one after it in the range, wrapping round; the hashed one when none is free. */
+export async function freeDevPortFor(name, free = devPortFree) {
+  const start = devPortFor(name)
+  const size = DEV_PORTS.to - DEV_PORTS.from + 1
+  for (let step = 0; step < size; step++) {
+    const port = DEV_PORTS.from + ((start - DEV_PORTS.from + step) % size)
+    if (await free(port)) return port
+  }
+  return start
+}
+
+/** Why [value] won't do for the dev port, or nothing. One [recorded] in an answers file may be Vite's own, which every project made before the question has. */
+export function devPortProblem(value, { recorded = false } = {}) {
+  const port = /^\d+$/.test(value ?? '') ? Number(value) : NaN
+  if (!(port >= DEV_PORTS.from && port <= DEV_PORTS.to) && !(recorded && port === VITE_PORT)) return `the port must be a whole number from ${DEV_PORTS.from} to ${DEV_PORTS.to}`
+}
+
 export default {
   create: {
     title: 'React SPA',
@@ -91,7 +136,18 @@ export default {
     withBackend: 'the app calls the backend at /api/, proxied by Vite in dev and nginx in compose',
     // 11 is the first pnpm to switch itself to a devEngines pin (https://pnpm.io/settings/cli), so any 11 or newer runs the scaffold on the pinned major.
     needs: [{ command: 'pnpm', install: `mise use -g pnpm@${PNPM_MAJOR}, or see https://pnpm.io/installation`, version: { args: ['--version'], pattern: /^(\d+)\.(\d+)/, minimum: '11.0' } }],
-    steps: ({ name, api, styleNonce }) => createSteps(name, api, styleNonce),
+    questions: [
+      {
+        key: 'devPort',
+        header: `The dev server's port, from ${DEV_PORTS.from} to ${DEV_PORTS.to}`,
+        placeholder: String(DEV_PORTS.from),
+        default: async (_, { name }) => String(await freeDevPortFor(name)),
+        check: devPortProblem,
+        // Every project made before the question is on Vite's own port.
+        before: String(VITE_PORT),
+      },
+    ],
+    steps: ({ name, api, styleNonce, devPort }) => createSteps(name, api, styleNonce, devPort),
     // Beside a backend that commits an OpenAPI document, the client generates once setup has applied,
     // when the backend's own settled step has written the document (ADR 0040).
     // Last, the whole root is formatted with its own Prettier config, as Nx's generators end with
@@ -165,6 +221,7 @@ export default {
     ...(mutation?.engine === 'stryker' ? [...(namedStrykerConfig(mutation.run) ? [] : strykerSteps(read, files)), ...strykerTempSteps(read, mutation.run)] : []),
     ...apiClientSteps(read, documents, reformats),
     ...(apiClient(read)?.handlers !== true && lintsMswTests(read) ? mswPresetSteps(read, reformats) : []),
+    ...devPortSteps(read),
     ...themeRulesSteps(read, reformats),
     ...testRulesSteps(read, reformats),
     ...testSetupSteps(read),
@@ -224,7 +281,7 @@ export default {
   // it to on an agent's first edit. A getter, as for openapiClient.
   get starters() {
     return {
-      files: [...new Set([...CREATE_FILES, ...API_STARTERS, ...STACK_STARTERS, HEY_API_CONFIG, ...STYLE_NONCE_FILES])],
+      files: [...new Set([...CREATE_FILES, ...API_STARTERS, ...STACK_STARTERS, HEY_API_CONFIG, ...STYLE_NONCE_FILES, DEV_PORT_FILE])],
       // No warning either: --fix applies a fixable one, and the configs it doesn't cover, such as JSON, are ignored.
       check: [['pnpm', 'exec', 'eslint', '--max-warnings', '0', '--no-warn-ignored']],
     }
@@ -733,6 +790,81 @@ function testRulesSteps(read, reformats) {
         ? `the test lint preset leaves out the rules of ${missing.map(({ plugin }) => plugin).join(' and ')}, such as no test ids, no CSS locators and no test without an assertion: ${install}add ${importing} and pass ${missing.map(({ option }) => option).join(', ')} to testRules({ … }) (${TEST_RULES_DOC}).`
         : null
   return [...(lint ? [{ path: eslint, todo: lint }] : []), ...unformattedCopySteps(reformats, TEST_RULES, 'the test lint preset')]
+}
+
+/** The module that alone names the root's dev port, which its Vite and Playwright configs import. */
+const DEV_PORT_FILE = 'dev-port.ts'
+const devPortModule = (port) => `// The dev server's port, this project's own, so another project's dev server never stands in for it.\nexport const DEV_PORT = ${Number(port)}\n`
+
+const VITE_CONFIGS = ['ts', 'mts', 'cts', 'js', 'mjs', 'cjs'].map((extension) => `vite.config.${extension}`)
+
+/** The number [value], code, is: one spelled out, or a constant [code] declares or imports from a file beside it, which [read] reads; undefined when it can't tell. */
+function numberOf(value, code, read) {
+  if (/^\d+$/.test(value)) return Number(value)
+  if (!/^[A-Za-z_$][\w$]*$/.test(value)) return undefined
+  const declared = (text) => {
+    const found = new RegExp(`\\bconst\\s+${escapeRegex(value)}\\s*(?::\\s*number\\s*)?=\\s*(\\d+)\\s*(?:$|[;\\n])`).exec(text ?? '')
+    return found ? Number(found[1]) : undefined
+  }
+  const from = new RegExp(`\\bimport\\s*\\{[^}]*\\b${escapeRegex(value)}\\b[^}]*\\}\\s*from\\s*["']\\./([^"']+)["']`).exec(code)?.[1]
+  if (!from) return declared(code)
+  // A bare name may be a folder's, which isn't read.
+  const paths = /\.[cm]?[jt]s$/.test(from) ? [from] : ['ts', 'js', 'mjs'].map((extension) => `${from}.${extension}`)
+  return declared(paths.map((path) => read(path)).find((text) => text !== null))
+}
+
+/**
+ * Where the root [read] reads serves its dev server, from its dev script and Vite config: `{ config,
+ * port, strict }`, the port undefined when it can't tell; null when the dev script runs no Vite, or
+ * the config's server options aren't spelled out.
+ */
+function devServer(read) {
+  const script = packageJson(read)?.scripts?.dev ?? ''
+  const config = VITE_CONFIGS.find((name) => read(name) !== null)
+  if (!config || !/(?<![\w-])vite(?![\w-])(?!\s+(?:build|preview)\b)/.test(script)) return null
+  const code = withoutComments(read(config))
+  const whole = withoutStrings(code)
+  // Vitest's own block may have a server too, for its module runner.
+  const tests = whole.search(/\btest\s*:\s*\{/)
+  const bare = tests < 0 ? whole : whole.slice(0, tests) + whole.slice(tests, closing(whole, whole.indexOf('{', tests))).replace(/[^\n]/g, ' ') + whole.slice(closing(whole, whole.indexOf('{', tests)))
+  const at = bare.search(/\bserver\s*:/)
+  const open = at < 0 ? -1 : bare.indexOf('{', at)
+  if (at >= 0 && !/^server\s*:\s*\{/.test(bare.slice(at))) return null
+  const server = open < 0 ? '{}' : bare.slice(open, closing(bare, open) + 1)
+  if (/\.\.\./.test(server)) return null
+  const valueOf = (key) => {
+    const found = ownValue(server, key)
+    return found < 0 ? undefined : /^[^,}\n]*/.exec(server.slice(found))[0].trim()
+  }
+  const flag = /--port[ =](\d+)/.exec(script)?.[1]
+  const named = flag ?? valueOf('port')
+  return { config, port: named === undefined ? VITE_PORT : numberOf(named, code, read), strict: /--strictPort\b/.test(script) || !['false', undefined].includes(valueOf('strictPort')) }
+}
+
+/**
+ * The steps by hand for the root [read] reads while its Vite may move off its port, or its Playwright
+ * config names another: with both, an e2e run tests whichever app holds the port Playwright names
+ * (#302). Setup edits neither (ADR 0021).
+ */
+function devPortSteps(read) {
+  const server = devServer(read)
+  if (!server) return []
+  const { config, port, strict } = server
+  const steps = []
+  if (!strict) {
+    const own = port === VITE_PORT ? ` ${VITE_PORT} is every Vite project's default, so take a port of this project's own too, such as ${devPortFor(packageJson(read)?.name ?? '')}, here, in Playwright's config and wherever else it is named, such as a desktop shell's settings and its backend's allowed origins.` : ''
+    steps.push({ path: config, todo: `add strictPort: true to server: while something else holds the port, Vite moves to the next one, and Playwright, which reuses what answers on its URL, tests the wrong app (https://vite.dev/config/server-options#server-strictport).${own}` })
+  }
+  const playwright = ['ts', 'mts', 'js', 'mjs'].map((extension) => `playwright.config.${extension}`).find((name) => read(name) !== null)
+  if (port === undefined || !playwright) return steps
+  const code = withoutComments(read(playwright))
+  const urls = [...code.matchAll(/\b(?:baseURL|url)\s*:\s*["'`]https?:\/\/(?:localhost|127\.0\.0\.1|\[::1\]):(?:(\d+)|\$\{\s*([\w$]+)\s*\})/g)].map(([, literal, name]) => numberOf(literal ?? name, code, read))
+  // Playwright may start other servers too, or run against a build it previews: only one that starts the dev server alone is judged.
+  const command = [...code.matchAll(/\bcommand\s*:\s*["'`]([^"'`]*)["'`]/g)].map(([, text]) => text)
+  if (command.length !== 1 || !/\bdev\b/.test(command[0]) || /--port\b/.test(command[0]) || urls.includes(undefined)) return steps
+  const other = urls.find((url) => url !== port)
+  if (other !== undefined) steps.push({ path: playwright, todo: `names port ${other}, but Vite serves on ${port} (${config}), so the e2e tests wait on, or run against, whatever holds ${other}: name ${port} in use.baseURL and webServer.url.` })
+  return steps
 }
 
 /** Where setup copies this pack's styling preset, `lint/eslint-theme.mjs`, as the root's ESLint config imports it. */
@@ -1293,7 +1425,7 @@ const STYLE_NONCE_FILES = ['src/style-nonce.ts', 'src/style-nonce.test.ts']
  * With [styleNonce], as a desktop shell serves it, the app hands the page's style nonce to get-nonce
  * before it renders (skrymer-ai ADR 0053).
  */
-function createSteps(name, api, styleNonce = false) {
+function createSteps(name, api, styleNonce = false, devPort = VITE_PORT) {
   return [
     {
       name: 'Scaffold the app with shadcn',
@@ -1311,6 +1443,7 @@ function createSteps(name, api, styleNonce = false) {
       run: ['pnpm', 'add', '--save-dev', '--save-exact', ...pinned(...Object.keys(CREATE_VERSIONS))],
     },
     { name: 'Install Playwright’s browser', run: ['pnpm', 'exec', 'playwright', 'install', 'chromium'] },
+    { name: `Write ${DEV_PORT_FILE}`, write: DEV_PORT_FILE, content: () => devPortModule(devPort) },
     ...CREATE_FILES.map((path) => ({ name: `Write ${path}`, write: path, content: () => (path === 'vite.config.ts' && api ? withApiProxy(starter(path), api) : starterFor(path, api)) })),
     ...(api?.document ? apiOnlyFiles().map((path) => ({ name: `Write ${path}`, write: path, content: () => starterFor(path, api) })) : []),
     ...(besideStack(api) ? stackOnlyFiles().map((path) => ({ name: `Write ${path}`, write: path, content: () => starter(`stack/${path}`) })) : []),
@@ -1599,15 +1732,15 @@ function withIgnored(text, paths) {
 export function withApiProxy(text, { host, port, headers }) {
   // A URL takes an IPv6 address in brackets (RFC 3986, section 3.2.2).
   const hostOf = (name = 'localhost') => (name.includes(':') ? `[${name}]` : name)
-  const plugins = '  plugins: [react(), tailwindcss()],\n'
-  if (!text.includes(plugins)) throw new Error('vite.config.ts has no plugins line to add the proxy after')
+  const strict = '    strictPort: true,\n'
+  if (!text.includes(strict)) throw new Error('vite.config.ts has no strictPort line to add the proxy after')
   // A backend given its own host isn't the one nginx proxies to in compose.
   const target = `"http://${hostOf(host)}:${port}"`
   const route = headers
     ? `{\n        target: ${target},\n        changeOrigin: true,\n        headers: { ${Object.entries(headers).map(([name, value]) => `${/^[A-Za-z_$][\w$]*$/.test(name) ? name : JSON.stringify(name)}: ${JSON.stringify(value)}`).join(', ')} },\n      }`
     : target
-  const proxy = `  // API calls go to the backend run locally (./gradlew bootRun)${host ? '' : ', as nginx sends them in compose'}.\n  server: {\n    proxy: {\n      "/api/": ${route},\n    },\n  },\n`
-  return text.replace(plugins, `${plugins}${proxy}`)
+  const proxy = `    // API calls go to the backend run locally (./gradlew bootRun)${host ? '' : ', as nginx sends them in compose'}.\n    proxy: {\n      "/api/": ${route},\n    },\n`
+  return text.replace(strict, `${strict}${proxy}`)
 }
 
 /**
