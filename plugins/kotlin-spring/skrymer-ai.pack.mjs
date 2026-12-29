@@ -435,7 +435,9 @@ export default {
   // A root on a relational database fetches every branch, so its migration test finds origin's
   // default branch and applies the migrations databases have already applied before its own.
   ciCheckout: (read) => (flywayDatabase(rootBuildText(read)) ? { 'fetch-depth': 0 } : undefined),
-  test: ['./gradlew', 'test', '--tests', '{test}'],
+  // The build the wizard writes leaves latency tests out of `test` unless this property is set. A build that
+  // doesn't read it ignores it.
+  test: ['./gradlew', '-PwithPerformance', 'test', '--tests', '{test}'],
   // How `--tests` names one test, which the acceptance ledger is briefed with, and what Gradle prints
   // when the filter matches nothing, which fails the build rather than running no test. The filter
   // selects by class and method while the report names a case as JUnit displays it (a @DisplayName,
@@ -1155,9 +1157,12 @@ const healthcheck = (command, startPeriod = '10s') => ({ test: ['CMD-SHELL', com
  * while no test has the tag.
  */
 export const PERFORMANCE_BLOCK = `// Latency tests, tagged "performance", run in a task of their own, so the fast suite and pitest never wait for them:
-// test leaves the tag out, performanceTest runs only it, and the check runs both.
+// test leaves the tag out, performanceTest runs only it, and the check runs both. With -PwithPerformance test keeps
+// the tag in, so test --tests can run one latency test by name, as the sign-off's red-proof does.
 tasks.test {
-\tuseJUnitPlatform { excludeTags("performance") }
+\tuseJUnitPlatform {
+\t\tif (!providers.gradleProperty("withPerformance").isPresent) excludeTags("performance")
+\t}
 }
 
 val performanceTest = tasks.register<Test>("performanceTest") {

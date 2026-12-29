@@ -7,8 +7,8 @@ test playbook gives the recipe for its stack. Load, stress and soak testing are 
 
 | The ADR records | The test |
 | --- | --- |
-| A latency target alone ("p95 under 300 ms") | A tagged test in the stack's own test runner |
-| A throughput or concurrency target ("at 50 requests a second") | A load tool whose thresholds fail the run: Gatling's assertions on the JVM ([docs](https://docs.gatling.io/concepts/assertions/)), k6's thresholds elsewhere, such as `p(95)<200` ([docs](https://grafana.com/docs/k6/latest/using-k6/thresholds/)) |
+| A latency target that names no rate ("p95 under 300 ms"), also when the expected throughput is recorded beside it | A tagged test in the stack's own test runner |
+| A target that must hold at a rate or concurrency ("p95 under 300 ms at 50 requests a second") | A load tool whose thresholds fail the run: Gatling's assertions on the JVM ([docs](https://docs.gatling.io/concepts/assertions/)), k6's thresholds elsewhere, such as `p(95)<200` ([docs](https://grafana.com/docs/k6/latest/using-k6/thresholds/)) |
 | Neither, but a profile named one hot method | A microbenchmark of that method: JMH on the JVM, in a project of its own, as its authors advise ([README](https://github.com/openjdk/jmh#readme)). Never for an endpoint's latency |
 
 A load tool sends calls at the same time. One user's latency needs none of that.

@@ -13,9 +13,12 @@ the class.
 
 ```kotlin
 // Latency tests, tagged "performance", run in a task of their own, so the fast suite and pitest never wait for them:
-// test leaves the tag out, performanceTest runs only it, and the check runs both.
+// test leaves the tag out, performanceTest runs only it, and the check runs both. With -PwithPerformance test keeps
+// the tag in, so test --tests can run one latency test by name, as the sign-off's red-proof does.
 tasks.test {
-	useJUnitPlatform { excludeTags("performance") }
+	useJUnitPlatform {
+		if (!providers.gradleProperty("withPerformance").isPresent) excludeTags("performance")
+	}
 }
 
 val performanceTest = tasks.register<Test>("performanceTest") {

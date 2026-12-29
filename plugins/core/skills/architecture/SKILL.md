@@ -50,8 +50,9 @@ Grill in the conversation, never in plan mode.
      target.
    - A latency or throughput target also names **the kind of test that will pin it**, by
      `<base>/../../reference/performance-testing.md`: a tagged test in the stack's own test runner
-     for a latency target alone, a load test for one at a throughput or concurrency. Record it in
-     the target's bullet, with the data volume the test seeds. You say which it is; it is no question.
+     for a latency target, also beside a separate throughput one; a load test only for one the
+     developer set at a rate or concurrency ("at 50 requests a second"). Record it in the target's
+     bullet, with the data volume the test seeds. You say which it is; it is no question.
    - Skip a question an earlier answer already settles, and say which answer settled it.
 4. **Research before you recommend.** Before you recommend a variant, a technology or an NFR's
    usual target, search the web for current guidance: start with WebSearch, then WebFetch the

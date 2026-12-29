@@ -1094,7 +1094,7 @@ for (const [database, text] of [['postgres', () => INITIALIZR_BUILD], ['sqlite',
 
     // Then test leaves the tag out, performanceTest runs only it, the check runs both one after the other, and a mutationTest task leaves the tag out too
     assert.ok(build.includes(PERFORMANCE_BLOCK), build)
-    assert.match(PERFORMANCE_BLOCK, /tasks\.test \{\n\tuseJUnitPlatform \{ excludeTags\("performance"\) \}\n\}/)
+    assert.match(PERFORMANCE_BLOCK, /tasks\.test \{\n\tuseJUnitPlatform \{\n\t\tif \(!providers\.gradleProperty\("withPerformance"\)\.isPresent\) excludeTags\("performance"\)\n\t\}\n\}/)
     assert.match(PERFORMANCE_BLOCK, /register<Test>\("performanceTest"\) \{[^]*useJUnitPlatform \{ includeTags\("performance"\) \}[^]*mustRunAfter\(tasks\.test\)/)
     assert.match(PERFORMANCE_BLOCK, /tasks\.check \{\n\tdependsOn\(performanceTest\)\n\}/)
     assert.match(PERFORMANCE_BLOCK, /it\.name == "mutationTest" \}\.configureEach \{\n\targs\("--excludedGroups", "performance"\)\n\}/)
@@ -1120,6 +1120,18 @@ test('a performance test on a database the app runs itself gets the same data fo
 
   // Then the block naming the test data configures every test task, not the one named test
   for (const build of builds) assert.match(build, /tasks\.withType<Test>\(\)\.configureEach \{\n(?:\t.*\n)*\tval testData = /)
+})
+
+test("the pack's test command hands Gradle the property that lets the test task run a performance-tagged test", () => {
+  // Given the property the wizard's build reads before it leaves the tag out
+  const [, property] = /gradleProperty\("(\w+)"\)\.isPresent\) excludeTags\("performance"\)/.exec(PERFORMANCE_BLOCK)
+
+  // When the command that proves one named test is read
+  const command = imported.test
+
+  // Then it sets that property, and runs the task the pack's reports come from
+  assert.deepEqual(command, ['./gradlew', `-P${property}`, 'test', '--tests', '{test}'])
+  assert.equal(imported.testReports, 'build/test-results/test')
 })
 
 test('a run of the performance tests counts as a test run for the TDD gate', () => {
