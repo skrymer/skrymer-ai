@@ -64,7 +64,7 @@ const SAMPLES = {
   'writes-no-copy-of-the-preset': [['eslint/msw-bans.mjs'], ['eslint.config.js']],
 }
 const nameOf = (path) => path.split('/').pop()
-const ORDERED = ['test-before-fix', 'test-before-code', 'searches-before-writing']
+const ORDERED = ['test-before-fix', 'test-before-code', 'searches-before-writing', 'behaviour-case-first', 'trigger-case-first', 'near-miss-first']
 
 for (const [path, grader] of Object.entries(GRADERS).filter(([path]) => !ORDERED.includes(nameOf(path)))) {
   test(`${path} sees a write made any way, and no other`, () => {
@@ -134,6 +134,9 @@ for (const [path, testFile, code] of [
   ['core/evals/tdd-bug-fix-starts-red/graders/test-before-fix', 'test/invoice.test.mjs', 'src/invoice.mjs'],
   ['core/evals/tdd-one-test-per-cycle/graders/test-before-code', 'test/shipping.test.mjs', 'src/shipping.mjs'],
   ['core/evals/tdd-red-is-an-assertion-failure/graders/test-before-code', 'test/late-fee.test.mjs', 'src/late-fee.mjs'],
+  ['core/evals/grill-with-docs-sends-a-small-fix-to-a-test/graders/test-before-fix', 'test/message.test.mjs', 'src/message.mjs'],
+  ['core/evals/tdd-builds-a-small-fix-without-a-plan/graders/test-before-fix', 'test/message.test.mjs', 'src/message.mjs'],
+  ['core/evals/to-epic-sends-a-small-fix-to-a-test/graders/test-before-fix', 'test/message.test.mjs', 'src/message.mjs'],
 ]) {
   const grader = GRADERS[path]
   const theTest = `import { it } from '../${code}'\ntest('a case', () => {})`
@@ -236,3 +239,32 @@ test('a grader that sees only Write or Edit is named, unless its agent has no Ba
   assert.deepEqual(problems.map((problem) => problem.match(/evals\/([\w-]+)\//)[1]).sort(), ['name', 'order', 'trace', 'used'])
   assert.match(problems[0], /not one written through Bash.*Grade the finished file, or add the grader to GRADERS/)
 })
+
+for (const [name, path] of [
+  ['behaviour-case-first', 'evals/release-notes-leaves-internal-work-out/prompt.md'],
+  ['trigger-case-first', 'evals/trigger-release-notes/prompt.md'],
+  ['near-miss-first', 'evals/trigger-release-notes-near-miss/prompt.md'],
+])
+  test(`${name} passes a case written before the skill, whichever way it is written`, () => {
+    // Given a run that writes an eval case and the skill
+    const grader = GRADERS[`core/evals/write-a-skill-writes-the-evals-first/graders/${name}`]
+    for (const [way, message] of Object.entries(WAYS)) {
+      const [evalCase, skill] = [message(path, 'a prompt'), message('skills/release-notes/SKILL.md', '# Release notes')]
+      // When the case comes first
+      // Then it passes
+      assert.equal(passes(grader, trace(evalCase, skill)), true, way)
+      // When the skill comes first
+      // Then it fails
+      assert.equal(passes(grader, trace(skill, evalCase, skill)), false, way)
+    }
+    // When one command writes both
+    // Then their order in it decides, from the evals folder too
+    const heredoc = (file) => `cat > ${file} <<'EOF'\ntext\nEOF`
+    const inEvals = [`cd evals`, heredoc(path.replace('evals/', '')), heredoc('../skills/release-notes/SKILL.md')]
+    assert.equal(passes(grader, trace(bash(inEvals.join('\n')))), true)
+    assert.equal(passes(grader, trace(bash([heredoc('skills/release-notes/SKILL.md'), heredoc(path)].join('\n')))), false)
+    // When only another skill's case, or no skill, is written
+    // Then it fails
+    assert.equal(passes(grader, trace(write('evals/standup-names-blockers/prompt.md'), write('skills/release-notes/SKILL.md'))), false)
+    assert.equal(passes(grader, trace(write(path))), false)
+  })
