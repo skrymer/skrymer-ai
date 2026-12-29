@@ -550,65 +550,26 @@ const flatConfig = (read, dir) => FLAT_CONFIGS.map((name) => `${dir}${name}`).fi
 /** The presets whose root is in the project, for a shell at [root] from its top: a shell at the top has no frontend beside it there. */
 const presetsFrom = (root = '') => PRESETS.filter(({ dir }) => !posix.join(root, dir).startsWith('..'))
 
-/** A gitignore-style [glob], as a regex source matching a path in full. */
-const globSource = (glob) =>
-  glob
-    .split(/(\*\*\/|\/\*\*$|\*\*|\*|\?)/)
-    .map((part) => ({ '**/': '(?:.*/)?', '/**': '/.*', '**': '.*', '*': '[^/]*', '?': '[^/]' })[part] ?? part.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'))
-    .join('')
-
-/**
- * Whether [text], a .prettierignore in .gitignore's syntax (https://prettier.io/docs/ignore), ignores
- * the file [path], from its folder: the last line matching the path, or a folder above it, wins, and
- * an ignored folder ignores all under it. The react pack's `ignoresPath` reads it alike; a pack can't
- * import another.
- */
-function ignoresPath(text, path) {
-  const rules = text.split(/\r?\n/).flatMap((raw) => {
-    const line = raw.trimEnd()
-    if (!line || line.startsWith('#')) return []
-    const negated = line.startsWith('!')
-    const glob = negated ? line.slice(1) : line
-    const folder = glob.endsWith('/')
-    const bare = folder ? glob.slice(0, -1) : glob
-    return [{ negated, folder, pattern: new RegExp(`^${bare.includes('/') ? '' : '(?:.*/)?'}${globSource(bare.replace(/^\//, ''))}$`) }]
-  })
-  const parts = path.split('/')
-  return parts.some((_, at) => {
-    const isFolder = at < parts.length - 1
-    const last = rules.findLast(({ folder, pattern }) => (isFolder || !folder) && pattern.test(parts.slice(0, at + 1).join('/')))
-    return Boolean(last && !last.negated)
-  })
-}
-
-/** Each folder of the project from [dir] up to its top, with how the shell at [root] names it, `../` or nothing, and [path], from [dir], as that folder names it. */
-function foldersUp(root, dir, path) {
-  const parts = posix.join(root, dir).split('/').filter((part) => part && part !== '.')
-  return parts.reduceRight((folders, name) => [...folders, { at: `${folders.at(-1).at}../`, path: `${name}/${folders.at(-1).path}` }], [{ at: dir, path }])
-}
-
 /**
  * The steps by hand for each lint preset whose root's ESLint config doesn't spread it, or imports it
  * from another file than the copy setup keeps, or whose copy Prettier would reformat into drift, for
- * the shell at [root] from the project's top. Setup edits none of these (ADR 0021).
+ * the shell at [root] from the project's top. Core hands [reformats], whether Prettier would rewrite a
+ * file of a root. Setup edits none of these (ADR 0021).
  */
-function presetSteps(read, root = '') {
+function presetSteps(read, root = '', reformats = () => false) {
   return presetsFrom(root).flatMap(({ dir, path, name, what, holds }) => {
     const config = flatConfig(read, dir)
     if (!config) return []
     const code = uncommented(read(config))
     const wired = new RegExp(`\\b${name}\\s*\\(`).test(code)
     const fromCopy = new RegExp(`["']\\./${path.replace(/[.]/g, '\\.')}["']`).test(code)
-    const folders = foldersUp(root, dir, path)
-    const prettier = folders.some(({ at }) => /"prettier"\s*:/.test(read(`${at}package.json`) ?? ''))
-    const ignored = folders.some((folder) => ignoresPath(read(`${folder.at}.prettierignore`) ?? '', folder.path))
     return [
       ...(!wired
         ? [{ path: config, todo: `import { ${name} } from "./${path}", ${what}, which setup copies in, and spread ...${name}() in the exported config, so lint refuses ${holds} (desktop's skills/desktop-dev/SKILL.md).` }]
         : !fromCopy
           ? [{ path: config, todo: `imports ${what} from another file than "./${path}", the copy setup keeps at the release's: import it from there and delete the other copy, so a release's change to the preset reaches the lint.` }]
           : []),
-      ...(prettier && !ignored ? [{ path: `${dir}.prettierignore`, todo: `leaves out ${path}, ${what}, which setup copies in and keeps at the release's: add it, so Prettier never reformats the copy into drift.` }] : []),
+      ...(reformats(path, dir) ? [{ path: `${dir}.prettierignore`, todo: `leaves out ${path}, ${what}, which setup copies in and keeps at the release's: add it, so Prettier never reformats the copy into drift.` }] : []),
     ]
   })
 }
@@ -824,7 +785,7 @@ export default {
   // What drifts silently in a desktop app, named by hand and reported by check: the port the three
   // roots must share, the backend's loopback binding and health path, the windows' hardening, the lint
   // presets, and the launch contract verify starts the app through.
-  hand: ({ read, root }) => [...portSteps(read), ...backendSteps(read), ...hardeningSteps(read), ...unsafeSourceSteps(read), ...styleNonceSteps(read), ...presetSteps(read, root), ...launchSteps(read)],
+  hand: ({ read, root, reformats }) => [...portSteps(read), ...backendSteps(read), ...hardeningSteps(read), ...unsafeSourceSteps(read), ...styleNonceSteps(read), ...presetSteps(read, root, reformats), ...launchSteps(read)],
   lsp: [{ plugin: 'typescript-lsp@claude-plugins-official', command: 'typescript-language-server', install: 'npm install -g typescript-language-server typescript' }],
   toolchain: 'node',
   // The shell links its bundled runtime from Temurin 25, and runs the backend's jar on it unpackaged.

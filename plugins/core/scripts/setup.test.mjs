@@ -4967,6 +4967,23 @@ test('a React root at the project\'s top on Prettier is asked to leave setup\'s 
   assert.deepEqual(inFolder, [])
 })
 
+test('a desktop shell at the project\'s top is asked to leave the workflow\'s files out of Prettier, as a React root there is, and check reports it until its ignores do', () => {
+  // Given a desktop shell at the project's top on Prettier, set up with setup alone, its .prettierignore holding its build's folders, and one holding the lines too
+  const shell = { 'electron.vite.config.ts': '', 'package.json': JSON.stringify({ devDependencies: { electron: '45.7.0', prettier: '3.10.2' } }), '.prettierignore': 'out\ndist\n' }
+  const [adopted, ignoring] = [shell, { ...shell, '.prettierignore': 'out\ndist\n.claude/\nCLAUDE.md\n.github/workflows/skrymer-ai*.yml\n' }].map(fixtureRepo)
+  // And one whose own config formats nothing
+  const ownFormat = fixtureRepo({ ...shell, '.claude/skrymer-ai.config.mjs': "import { defineConfig } from 'skrymer-ai'\n\nexport default defineConfig({ stacks: { desktop: { roots: ['.'], format: [] } } })\n" })
+
+  // When each is planned and checked
+  const steps = [adopted, ignoring, ownFormat].map((repo) => planOf(repo).hand.filter(({ path }) => path === '.prettierignore'))
+  const reported = [adopted, ignoring].map((repo) => runSetup(repo, 'check').stdout.includes('- .prettierignore: leaves out .claude/'))
+
+  // Then only the one whose Prettier reaches the files is named the lines, once, and check reports it alone
+  assert.deepEqual(steps.map((each) => each.length), [1, 0, 0])
+  assert.match(steps[0][0].todo, /^leaves out \.claude\/, CLAUDE\.md, \.github\/workflows\/skrymer-ai\*\.yml, which setup keeps as it writes them/)
+  assert.deepEqual(reported, [true, false])
+})
+
 test('a React root at the top of a project in a folder of its repo is asked for no workflows line, as setup writes the workflows at the repo\'s top', () => {
   // Given a repo whose project, a React app on Prettier at its own top, sits in apps/site, its .prettierignore holding .claude/ and CLAUDE.md
   const app = { 'package.json': JSON.stringify({ scripts: { build: 'vite build', test: 'vitest run' }, dependencies: { react: '^19.0.0' }, devDependencies: { prettier: '3.10.1' } }), 'stryker.config.json': STRYKER_VITEST, 'playwright.config.ts': '', '.prettierignore': '.claude/\nCLAUDE.md\n' }

@@ -155,26 +155,19 @@ export default {
   // What setup can't add but the project's check and mutation sweep need, named by hand until the
   // root has it, and only while they run the command that needs it; the API client a root beside
   // a backend's OpenAPI document ([documents], each from the root) generates from it, with the MSW
-  // lint preset's wiring where it generates the handlers too, read up to the project's top from
-  // [root]; a theme provider still pausing transitions through the <style> element a strict CSP
-  // blocks, which the create step's class form replaces in a new app only; and, in a root at the
-  // project's top on Prettier, the workflow's own files its ignores leave out, as the wizard ignores
-  // them, the CI workflows only where the project sits at its repo's top ([inRepoFolder] false), as
-  // setup writes them at the repo's top otherwise. A root named '.' is the project's top, as ''.
+  // lint preset's wiring where it generates the handlers too; a theme provider still pausing transitions through the <style> element a strict CSP
+  // blocks, which the create step's class form replaces in a new app only. Core hands [reformats],
+  // whether Prettier would rewrite a file setup keeps in the root; an older core hands none.
   // Setup reports these, never edits them (ADR 0021).
-  hand: ({ read, files, check, mutation, documents = [], root = '', inRepoFolder = false }) => {
-    const at = root === '.' ? '' : root
-    return [
-      ...(check.some(runsTestScript) ? testScriptSteps(read) : []),
-      ...(mutation?.engine === 'stryker' ? [...(namedStrykerConfig(mutation.run) ? [] : strykerSteps(read, files)), ...strykerTempSteps(read, mutation.run)] : []),
-      ...apiClientSteps(read, documents, at),
-      ...(apiClient(read)?.handlers !== true && lintsMswTests(read) ? mswPresetSteps(read, packageJson(read), at) : []),
-      ...testRulesSteps(read, at),
-      ...testSetupSteps(read),
-      ...themeSwitchingSteps(read),
-      ...(at ? [] : workflowIgnoreSteps(read, inRepoFolder)),
-    ]
-  },
+  hand: ({ read, files, check, mutation, documents = [], reformats = () => false }) => [
+    ...(check.some(runsTestScript) ? testScriptSteps(read) : []),
+    ...(mutation?.engine === 'stryker' ? [...(namedStrykerConfig(mutation.run) ? [] : strykerSteps(read, files)), ...strykerTempSteps(read, mutation.run)] : []),
+    ...apiClientSteps(read, documents, reformats),
+    ...(apiClient(read)?.handlers !== true && lintsMswTests(read) ? mswPresetSteps(read, reformats) : []),
+    ...testRulesSteps(read, reformats),
+    ...testSetupSteps(read),
+    ...themeSwitchingSteps(read),
+  ],
   // A root whose Hey API config generates the MSW handlers, or that has msw and a flat ESLint config, gets web-e2e's MSW lint preset, which
   // setup copies in and keeps at the release's (ADR 0044); `hand` asks for it in the ESLint config.
   // One that tests with Vitest and lints with a flat ESLint config gets this pack's own test rules the same way.
@@ -473,7 +466,7 @@ export const openApiTsConfig = (input) => readFileSync(new URL('openapi/openapi-
  * none; then, for a root that generates its client, the script the check runs and the client itself.
  * Setup writes none of it, as it installs nothing (ADR 0021).
  */
-function apiClientSteps(read, documents, root = '') {
+function apiClientSteps(read, documents, reformats) {
   const config = apiClient(read)
   if (!config) {
     if (!documents.length) return []
@@ -499,7 +492,7 @@ function apiClientSteps(read, documents, root = '') {
     ...(config.handlers !== false ? [] : [{ path: file, todo: `add "msw" to its plugins, so Hey API generates ${output}/msw.gen.ts, the MSW handlers typed by the document that the tests answer with, then run pnpm ${GENERATE_SCRIPT} and commit it. For a document without operations yet, 0.99.0 writes that file with unused locals: exclude it in tsconfig.app.json until a test imports it (react's skills/frontend-dev/references/openapi-client.md has the config, the exclude and the tests).` }]),
     ...(hasMsw ? [] : [{ path: 'package.json', todo: `install msw, which the generated handlers and the tests' server run on: pnpm add --save-dev --save-exact msw@${CREATE_VERSIONS.msw}.` }]),
     ...(!waiting && read(`${output}/client.gen.ts`) === null ? [{ path: output, todo: `is missing, though ${file} generates it: run pnpm ${GENERATE_SCRIPT} and commit it.` }] : []),
-    ...(config.handlers === true ? mswPresetSteps(read, pkg, root, config) : []),
+    ...(config.handlers === true ? mswPresetSteps(read, reformats, config) : []),
   ]
 }
 
@@ -576,65 +569,14 @@ function keepsTheBan(code, bare, generated = true) {
   return banning.some(({ name, start }) => name === 'mswRestrictedSyntax' && start > list && start < end)
 }
 
-/** A gitignore-style [glob], as a regex source matching a path in full. */
-const globSource = (glob) =>
-  glob
-    .split(/(\*\*\/|\/\*\*$|\*\*|\*|\?)/)
-    .map((part) => ({ '**/': '(?:.*/)?', '/**': '/.*', '**': '.*', '*': '[^/]*', '?': '[^/]' })[part] ?? escapeRegex(part))
-    .join('')
-
-/** Whether [manifest], a package.json or null, declares Prettier. */
-const declaresPrettier = (manifest) => typeof (manifest?.devDependencies?.prettier ?? manifest?.dependencies?.prettier) === 'string'
-
 /**
- * The lowest Prettier major [manifest]'s range can resolve to: the first number in it, as in `3.6.2`,
- * `^3`, `~3.1` or `>=3.0.0`. A range naming no number, such as `latest` or `*`, resolves to the
- * newest, so it counts as current.
- */
-const prettierMajor = (manifest) => {
-  const range = manifest?.devDependencies?.prettier ?? manifest?.dependencies?.prettier ?? ''
-  const major = /\d+/.exec(range)?.[0]
-  return major === undefined ? Infinity : Number(major)
-}
-
-/**
- * Whether [text], an ignore file in .gitignore's syntax, as Prettier reads .prettierignore
- * (https://prettier.io/docs/ignore), ignores [path], from the file's folder. Each folder above the
- * path, then the path itself, is judged by the last line matching it, a `!` line un-ignoring and a
- * line ending in `/` matching a folder only. A folder found ignored ignores everything under it,
- * whatever a later `!` line says, as "it is not possible to re-include a file if a parent directory
- * of that file is excluded" (https://git-scm.com/docs/gitignore#_pattern_format).
- */
-export function ignoresPath(text, path) {
-  const rules = text.split(/\r?\n/).flatMap((raw) => {
-    let line = raw.replace(/(?<!\\)\s+$/, '')
-    if (!line || line.startsWith('#')) return []
-    const negated = line.startsWith('!')
-    line = (negated ? line.slice(1) : line).replace(/^\\/, '')
-    const folder = line.endsWith('/')
-    if (folder) line = line.slice(0, -1)
-    const anchored = line.includes('/')
-    return [{ negated, folder, pattern: new RegExp(`^${anchored ? '' : '(?:.*/)?'}${globSource(line.replace(/^\//, ''))}$`) }]
-  })
-  const parts = path.split('/')
-  return parts.some((_, at) => {
-    const prefix = parts.slice(0, at + 1).join('/')
-    const isFolder = at < parts.length - 1
-    const last = rules.findLast(({ folder, pattern }) => (isFolder || !folder) && pattern.test(prefix))
-    return Boolean(last && !last.negated)
-  })
-}
-
-/**
- * The steps by hand for the root [read] reads, at [root] from the project's top, its package.json
- * [pkg], whose Hey API config, [generated], generates the MSW handlers, or that has msw without one,
- * while a mock the MSW preset refuses would still pass lint: its ESLint config is a legacy one, spreads no MSW
+ * The steps by hand for the root [read] reads, whose Hey API config, [generated], generates the MSW
+ * handlers, or that has msw without one, while a mock the MSW preset refuses would still pass lint: its ESLint config is a legacy one, spreads no MSW
  * preset, imports it from another file than the copy setup keeps, turns `generatedHandlers` on in no
- * call of it, or has a later `no-restricted-syntax` replace it. And, where the root or a package.json
- * above it in the project declares Prettier, no `.prettierignore` there leaving the copy out, so
- * formatting would make it drift. Setup edits none of these (ADR 0021); it names the edit.
+ * call of it, or has a later `no-restricted-syntax` replace it. And the step while
+ * Prettier [reformats] the copy, so formatting would make it drift. Setup edits none of these (ADR 0021); it names the edit.
  */
-function mswPresetSteps(read, pkg, root, generated = null) {
+function mswPresetSteps(read, reformats, generated = null) {
   const { file, output } = generated ?? {}
   const bans = generated ? MSW_BANS : PLAIN_MSW_BANS
   const why = !generated ? `the tests fake the API with msw, so a mocked HTTP client, a stubbed fetch or a routed API must fail lint (${MSW_PRESET_DOC})` : `${file} generates the MSW handlers, so a hand-written msw http handler for the app's own API must fail lint, as the generated handle<Operation> in ${output}/msw.gen.ts answers it instead (${MSW_PRESET_DOC})`
@@ -657,21 +599,12 @@ function mswPresetSteps(read, pkg, root, generated = null) {
             : !generated && !apiClient(read) && keepsTheBan(code, bare) !== null
               ? { path: eslint, todo: `spreads the MSW lint preset with generatedHandlers: true, but nothing here generates the MSW handlers: drop the option, or lint refuses each handler the tests need and points at a handle<Operation> that isn't there (${MSW_PRESET_DOC}).` }
               : null
-  return [...(lint ? [lint] : []), ...unformattedCopySteps(read, pkg, root, MSW_PRESET, 'the MSW lint preset')]
+  return [...(lint ? [lint] : []), ...unformattedCopySteps(reformats, MSW_PRESET, 'the MSW lint preset')]
 }
 
-/**
- * The step by hand for the root [read] reads, at [root] from the project's top, its package.json
- * [pkg], where it or a package.json above it declares Prettier and no `.prettierignore` there leaves
- * out [copy], [what] setup copies in, so formatting would make it drift.
- */
-function unformattedCopySteps(read, pkg, root, copy, what) {
-  // Each folder from the root up to the project's top, as the root reads it, with the copy's path from there.
-  const folders = (root ? root.split('/') : []).reduceRight((above, name) => [...above, { up: `${above.at(-1).up}../`, path: `${name}/${above.at(-1).path}` }], [{ up: '', path: copy }])
-  const prettier = declaresPrettier(pkg) || folders.slice(1).some(({ up }) => declaresPrettier(packageJson((name) => read(`${up}${name}`))))
-  const unignored = prettier && !folders.some(({ up, path }) => ignoresPath(read(`${up}.prettierignore`) ?? '', path))
-  return unignored ? [{ path: '.prettierignore', todo: `leaves out ${copy}, ${what} setup copies in and keeps at the release's: add it, so Prettier never reformats the copy into drift.` }] : []
-}
+/** The step by hand while Prettier [reformats] [copy], [what] setup copies in, so formatting would make it drift. */
+const unformattedCopySteps = (reformats, copy, what) =>
+  reformats(copy) ? [{ path: '.prettierignore', todo: `leaves out ${copy}, ${what} setup copies in and keeps at the release's: add it, so Prettier never reformats the copy into drift.` }] : []
 
 /** Whether the root [read] reads has msw and a flat ESLint config, which the MSW preset is for whoever writes the handlers. */
 function lintsMswTests(read) {
@@ -771,11 +704,10 @@ function lintsVitestTests(read) {
 }
 
 /**
- * The steps by hand for the root [read] reads, at [root] from the project's top, while its ESLint
- * config doesn't spread the test preset, or imports it from another file than the copy setup keeps,
- * or Prettier would reformat the copy. Setup edits none of these (ADR 0021).
+ * The steps by hand for the root [read] reads, while its ESLint config doesn't spread the test preset,
+ * or imports it from another file than the copy setup keeps, or Prettier [reformats] the copy. Setup edits none of these (ADR 0021).
  */
-function testRulesSteps(read, root) {
+function testRulesSteps(read, reformats) {
   if (!lintsVitestTests(read)) return []
   const eslint = FLAT_CONFIGS.find((name) => read(name) !== null)
   const code = withoutComments(read(eslint))
@@ -797,7 +729,7 @@ function testRulesSteps(read, root) {
       : missing.length
         ? `the test lint preset leaves out the rules of ${missing.map(({ plugin }) => plugin).join(' and ')}, such as no test ids, no CSS locators and no test without an assertion: ${install}add ${importing} and pass ${missing.map(({ option }) => option).join(', ')} to testRules({ … }) (${TEST_RULES_DOC}).`
         : null
-  return [...(lint ? [{ path: eslint, todo: lint }] : []), ...unformattedCopySteps(read, pkg, root, TEST_RULES, 'the test lint preset')]
+  return [...(lint ? [{ path: eslint, todo: lint }] : []), ...unformattedCopySteps(reformats, TEST_RULES, 'the test lint preset')]
 }
 
 /**
@@ -1565,48 +1497,10 @@ function withLintIgnored(text, path) {
 /**
  * What a frontend's Prettier leaves to the workflow, in a root at the project's top: what setup writes
  * and keeps under .claude/, CLAUDE.md and the CI workflows, whose blocks setup keeps as it writes them.
+ * Core's prettier-ignore.mjs names the same lines in a project setup adopts; a pack can't import core,
+ * so a test holds the two equal.
  */
-const WORKFLOW_FILES = ['.claude/', 'CLAUDE.md', '.github/workflows/skrymer-ai*.yml']
-
-/**
- * For each of the [WORKFLOW_FILES] lines, the files setup writes that it stands for, each of which
- * Prettier must leave alone: under .claude/ a skill stands for any skill setup installs, by a name no
- * skill has, so ignoring the skills one by one doesn't count.
- */
-const WORKFLOW_FILE_PATHS = {
-  '.claude/': ['.claude/skrymer-ai.config.mjs', '.claude/settings.json', '.claude/skrymer-ai.answers.json', '.claude/skills/any-installed-skill/references/page.md'],
-  'CLAUDE.md': ['CLAUDE.md'],
-  '.github/workflows/skrymer-ai*.yml': ['.github/workflows/skrymer-ai.yml', '.github/workflows/skrymer-ai.release.yml'],
-}
-
-/**
- * The step by hand for a root at the project's top that [read] reads, whose package.json declares
- * Prettier, while its ignores leave out some of the [WORKFLOW_FILES]: there the format-on-edit hook's
- * Prettier reaches CLAUDE.md, the CI workflows and .claude/, and reformats setup's CLAUDE.md block (it
- * pads the markers with blank lines, and rewraps the lines under `proseWrap: "always"`) into drift
- * that `--check` reports. Prettier 3 reads ./.gitignore and ./.prettierignore from the folder it runs
- * in (https://prettier.io/docs/cli#--ignore-path); Prettier 2 read .prettierignore alone
- * (https://prettier.io/blog/2023/07/05/3.0.0#ignore-gitignored-files-by-default-14731-by-fisker), so .gitignore
- * counts only on a Prettier range that can't resolve below 3. Either file ignoring a path is enough,
- * and a `!` line in one doesn't re-include what the other ignores, as Prettier 3.10.1 shows. In a
- * project sitting in a folder of its repo, [inRepoFolder], setup writes the CI workflows at the repo's
- * top, out of the root's Prettier, so that line isn't asked for.
- */
-function workflowIgnoreSteps(read, inRepoFolder) {
-  const pkg = packageJson(read)
-  if (!declaresPrettier(pkg)) return []
-  const files = [...(prettierMajor(pkg) >= 3 ? ['.gitignore'] : []), '.prettierignore'].map((file) => read(file) ?? '')
-  const ignored = (path) => files.some((text) => ignoresPath(text, path))
-  const asked = inRepoFolder ? WORKFLOW_FILES.filter((line) => !line.startsWith('.github/')) : WORKFLOW_FILES
-  const missing = asked.filter((line) => !WORKFLOW_FILE_PATHS[line].every(ignored))
-  if (!missing.length) return []
-  return [
-    {
-      path: '.prettierignore',
-      todo: `leaves out ${missing.join(', ')}, which setup keeps as it writes them: add ${missing.length === 1 ? 'it' : 'them, each a line'}, so the format-on-edit hook's Prettier never reformats setup's CLAUDE.md block, its CI workflows or what it keeps under .claude/ into drift that /core:setup --check reports.`,
-    },
-  ]
-}
+export const WORKFLOW_FILES = ['.claude/', 'CLAUDE.md', '.github/workflows/skrymer-ai*.yml']
 
 /**
  * [text], .prettierignore, with the workflow's own files, so neither the wizard's closing format step

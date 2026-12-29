@@ -46,6 +46,7 @@ import { MISE_CONFIGS, JUSTFILES, PARALLEL_JUST, devCommand, devLoopRule, justfi
 import { ADR_DIR, NOT_RECORDED, RECORDED, adrFiles, chosenVariants, existingArchitectureAdr, nextArchitectureAdr, unrecorded } from './architecture-adr.mjs'
 import { CONFIG_PATH, STAGED, availablePacks, escapeRegex, loadConfig, loadPack, mergeConfig, packDir, readIn } from './config.mjs'
 import { GRADLE_RETRIES } from './gradle-retries.mjs'
+import { reformatsIn, workflowIgnoreSteps } from './prettier-ignore.mjs'
 import { committed } from './regeneration.mjs'
 import { ANSWERS_PATH, MARKETPLACE, RELEASE, StarterError, recordedRelease, releaseCheckout, releaseNumbers, releaseStarters, releasedBefore, starterChanges } from './starters.mjs'
 
@@ -334,9 +335,11 @@ const rooted = (root, steps = []) => steps.map(({ path, todo }) => ({ path: join
  * project's own commands make moot isn't asked for. It gets `documents` too: the OpenAPI documents
  * other roots commit, where their pack's `openapi` says, each a path from the root, for a frontend
  * that generates its client from one (ADR 0040), and `root`, the root's path from the project's top,
- * so it can read the folders above it up to there, and `inRepoFolder`, whether the project sits in a
- * folder of its repo, where setup writes the hook and workflows at the repo's top. A file the pack
- * can't parse stops the run, named.
+ * and `reformats`, whether Prettier would rewrite a file of the root or one beside it, read up to the
+ * project's top. Setup names a step of its own for a root at the top whose format rules, the project's or the
+ * pack's, run Prettier on the workflow's files (ADR 0066), which knows whether the project sits in a
+ * folder of its repo ([inRepoFolder]), where setup writes the workflows at the repo's top. A file that
+ * can't be parsed stops the run, named.
  */
 function packHand(projectDir, files, stacks, packs, config, hand, inRepoFolder = false) {
   const mutates = config?.signOff.gates.includes('mutation')
@@ -344,23 +347,30 @@ function packHand(projectDir, files, stacks, packs, config, hand, inRepoFolder =
     const document = packs.find(({ name }) => name === pack)?.fragment.openapi?.document
     return document ? roots.map((root) => ({ root, path: join(root, document) })).filter(({ path }) => files.includes(path)) : []
   })
+  const named = (root, steps) => {
+    try {
+      hand.push(...rooted(root, steps()))
+    } catch (error) {
+      if (error instanceof SyntaxError) throw new SetupError(`${join(root, error.message)} Fix it, then run setup again.`)
+      throw error
+    }
+  }
   for (const { pack, roots } of stacks) {
     const steps = packs.find(({ name }) => name === pack)?.fragment.hand
     if (!steps) continue
     for (const root of roots) {
       const at = (entries) => entries?.find((entry) => entry.pack === pack && entry.root === root)
-      const names = namesIn(files, root)
       const check = at(config?.check)?.run ?? []
       const mutation = (mutates && at(config?.mutation)) || null
-      try {
-        const documents = committed.filter((other) => other.root !== root).map(({ path }) => relative(root || '.', path))
-        hand.push(...rooted(root, steps({ read: readIn(join(projectDir, root)), files: names, check, mutation, documents, root, inRepoFolder })))
-      } catch (error) {
-        if (error instanceof SyntaxError) throw new SetupError(`${join(root, error.message)} Fix it, then run setup again.`)
-        throw error
-      }
+      const documents = committed.filter((other) => other.root !== root).map(({ path }) => relative(root || '.', path))
+      const read = readIn(join(projectDir, root))
+      named(root, () => steps({ read, files: namesIn(files, root), check, mutation, documents, root, reformats: reformatsIn(read, root) }))
     }
   }
+  const isTop = (root) => ['', '.'].includes(root)
+  const atTop = stacks.filter(({ roots }) => roots.some(isTop))
+  const formats = config ? config.format.filter(({ root }) => isTop(root)).flatMap(({ groups }) => groups) : atTop.flatMap(({ pack }) => packs.find(({ name }) => name === pack)?.fragment.format ?? [])
+  if (atTop.length) named('', () => workflowIgnoreSteps(readIn(projectDir), formats, inRepoFolder))
 }
 
 /**

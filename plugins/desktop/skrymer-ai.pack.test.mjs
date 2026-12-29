@@ -16,6 +16,7 @@ import { OPENAPI_DOCUMENT } from '../kotlin-spring/skrymer-ai.pack.mjs'
 import imported, { BACKEND_DOCUMENT, DEV_SHELL_TOKEN, DEV_UI_TOKEN, GET_NONCE, PNPM_MAJOR, PORTS, PRESETS, freePortFor, packageJson, portFor, portFree, portModule, portProblem, withSpaRules, withSpaRulesFormatIgnored } from './skrymer-ai.pack.mjs'
 import reactPack from '../react/skrymer-ai.pack.mjs'
 import { withPart } from '../core/scripts/parts.mjs'
+import { reformatsIn } from '../core/scripts/prettier-ignore.mjs'
 
 /** The pack, its steps given what the planner gives them beside the answers: core's withPart. */
 const pack = { ...imported, create: { ...imported.create, steps: (answers, context = {}) => imported.create.steps(answers, { withPart, ...context }) } }
@@ -937,7 +938,7 @@ test('a preset wired between globs, or ignored through a glob above it, is no st
   const read = (path) => files[posix.join('apps/shell', path)] ?? null
 
   // When its steps on the presets are read, and again once nothing ignores the copy
-  const stepsOf = () => pack.hand({ read, root: 'apps/shell' }).filter(({ todo }) => todo.includes('shell-rules'))
+  const stepsOf = () => pack.hand({ read, root: 'apps/shell', reformats: reformatsIn(read, 'apps/shell') }).filter(({ todo }) => todo.includes('shell-rules'))
   const wired = stepsOf()
   delete files['apps/.prettierignore']
 

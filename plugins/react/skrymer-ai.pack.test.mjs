@@ -8,9 +8,10 @@ import { PNPM_MAJOR as CORE_PNPM_MAJOR } from '../core/scripts/toolchains.mjs'
 import { isTddGated } from '../core/scripts/config.mjs'
 import { tempDir } from '../core/scripts/temp-dir.mjs'
 import { ESLINT } from '../web-e2e/lint/eslint-pin.mjs'
+import { WORKFLOW_FILES as CORE_WORKFLOW_FILES, reformatsIn } from '../core/scripts/prettier-ignore.mjs'
 import { committed, regenerationStep } from '../core/scripts/regeneration.mjs'
 import kotlinSpring from '../kotlin-spring/skrymer-ai.pack.mjs'
-import pack, { API_CLIENT, HEY_API_VERSIONS, MSW_PRESET, TEST_RULES, withPlainMswBans, withProviderTestRules, withTestRules, withPresetsFormatIgnored, ignoresPath, withE2eHooksOff, withMswBans, apiStarterFiles, PNPM_MAJOR, openApiTsConfig, withApiProxy, withClientFormatIgnored, withClientLintIgnored, withStrykerTempLintIgnored, withWorkflowFormatIgnored, withGenerateScript, withPmOnFail, withPnpmPin, withReleaseAge, withTestProject, withQueryClient, withStyleNonceApplied, withStarterScreen, withTestScripts, withTestTypes, withThemeSwitchingClass, withThemeSwitchingRule } from './skrymer-ai.pack.mjs'
+import pack, { API_CLIENT, HEY_API_VERSIONS, MSW_PRESET, TEST_RULES, withPlainMswBans, withProviderTestRules, withTestRules, withPresetsFormatIgnored, WORKFLOW_FILES, withE2eHooksOff, withMswBans, apiStarterFiles, PNPM_MAJOR, openApiTsConfig, withApiProxy, withClientFormatIgnored, withClientLintIgnored, withStrykerTempLintIgnored, withWorkflowFormatIgnored, withGenerateScript, withPmOnFail, withPnpmPin, withReleaseAge, withTestProject, withQueryClient, withStyleNonceApplied, withStarterScreen, withTestScripts, withTestTypes, withThemeSwitchingClass, withThemeSwitchingRule } from './skrymer-ai.pack.mjs'
 
 /** A backend as the wizard tells a frontend of it: its port, and its OpenAPI document from the frontend's folder. */
 const BACKEND = { port: 8080, document: '../backend/openapi.json' }
@@ -522,6 +523,13 @@ test('a frontend at the project\'s top leaves the workflow\'s own files out of i
   assert.match(withWorkflowFormatIgnored(''), /^# [^\n]+\n\.claude\/\nCLAUDE\.md\n\.github\/workflows\/skrymer-ai\*\.yml\n$/)
 })
 
+test('the lines the wizard leaves out of Prettier are the ones setup asks an adopted project for', () => {
+  // Given the lists of the workflow's files, the wizard's in this pack and setup's in core
+
+  // Then they are the same, as a pack can't import core's
+  assert.deepEqual(WORKFLOW_FILES, CORE_WORKFLOW_FILES)
+})
+
 test('the scaffold check holds the whole root to Prettier, the starters to ESLint, and names every file a step writes from a starter', () => {
   // Given the react pack
   // When its starters and its format check are read
@@ -1018,7 +1026,7 @@ test('CI compares the client with the commit after the check, regenerating it fi
 })
 
 const starterSetup = readFileSync(join(dirname(fileURLToPath(import.meta.url)), 'create', 'test', 'setup.ts'), 'utf8')
-const handOf = (files, documents = [], root = '', extra = {}) => pack.hand({ read: rootOf(files), files: Object.keys(files).filter((file) => !file.includes('/')), check: [], mutation: null, documents, root, ...extra })
+const handOf = (files, documents = [], root = '', extra = {}) => pack.hand({ read: rootOf(files), files: Object.keys(files).filter((file) => !file.includes('/')), check: [], mutation: null, documents, root, reformats: reformatsIn(rootOf(files), root), ...extra })
 
 test('setup reports a root beside a REST backend\'s OpenAPI document that generates no client from it, naming the document', () => {
   // Given a react root beside a backend's committed document, with no Hey API config
@@ -2139,89 +2147,6 @@ test('the ban counts only when the preset\'s own call turns generatedHandlers on
     assert.deepEqual(steps.map(({ path }) => path), ['eslint.config.js'], name)
     assert.match(steps[0].todo, /without generatedHandlers: true/, name)
   }
-})
-
-/** A react root on Prettier with its test script, so, while the sweep runs no mutation gate, it is asked for nothing else by hand. */
-const ON_PRETTIER = { 'package.json': JSON.stringify({ scripts: { test: 'vitest run' }, dependencies: { react: '^19.0.0' }, devDependencies: { prettier: '3.10.1' } }) }
-
-/** The workflow's lines each of [steps], a root's steps by hand, names for .prettierignore, so a test reads which lines are asked for, not the wording. */
-const workflowLinesAsked = (steps) => steps.map(({ path, todo }) => [path, /^leaves out (.+?), which setup keeps as it writes them: add (?:it|them)\b[^]*format-on-edit hook's Prettier/.exec(todo)?.[1].split(', ')])
-
-const ALL_LINES = ['.claude/', 'CLAUDE.md', '.github/workflows/skrymer-ai*.yml']
-
-test('a root at the project\'s top on Prettier is asked to leave the workflow\'s own files out of it, as the wizard does', () => {
-  // Given a root at the project's top on Prettier with shadcn's .prettierignore, one with no .prettierignore, and one ignoring CLAUDE.md alone
-  const shadcn = { ...ON_PRETTIER, '.prettierignore': 'node_modules/\ncoverage/\n' }
-  const bare = ON_PRETTIER
-  const partly = { ...ON_PRETTIER, '.prettierignore': 'CLAUDE.md\n' }
-
-  // When each one's steps by hand are read, at the top as setup names it from detection ('') and from the config ('.')
-  const [unignored, noFile, missing, fromConfig] = [handOf(shadcn), handOf(bare), handOf(partly), handOf(shadcn, [], '.')]
-
-  // Then each is asked for the lines it leaves out, the wizard's own, in its order
-  assert.deepEqual(workflowLinesAsked(unignored), [['.prettierignore', ALL_LINES]])
-  assert.deepEqual(workflowLinesAsked(noFile), [['.prettierignore', ALL_LINES]])
-  assert.deepEqual(workflowLinesAsked(missing), [['.prettierignore', ['.claude/', '.github/workflows/skrymer-ai*.yml']]])
-  assert.deepEqual(workflowLinesAsked(fromConfig), [['.prettierignore', ALL_LINES]])
-})
-
-test('the workflow\'s files count as left out of Prettier by the wizard\'s lines, any pattern Prettier honours, or .gitignore, and only a root at the top on Prettier is asked', () => {
-  // Given roots at the top on Prettier ignoring the workflow's files by the wizard's lines, by other patterns, by .gitignore, and one re-including CLAUDE.md
-  const wizard = { ...ON_PRETTIER, '.prettierignore': withWorkflowFormatIgnored('node_modules/\n') }
-  const patterns = { ...ON_PRETTIER, '.prettierignore': '/.claude/**\n/CLAUDE.md\n.github/workflows/*.yml\n' }
-  const gitignored = { ...ON_PRETTIER, '.gitignore': '.claude/\nCLAUDE.md\n', '.prettierignore': '.github/\n' }
-  const reIncluded = { ...ON_PRETTIER, '.prettierignore': `${withWorkflowFormatIgnored('')}!CLAUDE.md\n` }
-  // And a frontend in a folder beside a backend on Prettier, and a root at the top without Prettier
-  const beside = { ...ON_PRETTIER, '.prettierignore': 'node_modules/\n' }
-  const noPrettier = { 'package.json': JSON.stringify({ scripts: { test: 'vitest run' }, dependencies: { react: '^19.0.0' } }) }
-
-  // When each one's steps by hand are read
-  const [byWizard, byPatterns, byGit, reInc, inFolder, without] = [handOf(wizard), handOf(patterns), handOf(gitignored), handOf(reIncluded), handOf(beside, [], 'frontend'), handOf(noPrettier)]
-
-  // Then the ignoring ones and the ones that hold no workflow file under Prettier are asked for nothing, and the re-included one for CLAUDE.md
-  assert.deepEqual([byWizard, byPatterns, byGit, inFolder, without], [[], [], [], [], []])
-  assert.deepEqual(workflowLinesAsked(reInc), [['.prettierignore', ['CLAUDE.md']]])
-})
-
-test('a file under an ignored folder stays ignored whatever a later ! line says, as gitignore rules it', () => {
-  // Given a root at the top on Prettier ignoring the workflow's files, then re-including a file under .claude/
-  const reIncluding = { ...ON_PRETTIER, '.prettierignore': `${withWorkflowFormatIgnored('')}!.claude/settings.json\n` }
-
-  // When its steps by hand are read, and the copy's path judged under a folder line then a ! line for the copy
-  const steps = handOf(reIncluding)
-  const copy = ignoresPath('eslint/\n!eslint/msw-bans.mjs\n', MSW_PRESET)
-
-  // Then .claude/ still counts as ignored, so nothing is asked, and the copy under its ignored folder stays ignored
-  assert.deepEqual(steps, [])
-  assert.equal(copy, true)
-})
-
-test('only Prettier 3 and later reads .gitignore, so under Prettier 2 the workflow\'s files count as left out by .prettierignore alone', () => {
-  // Given a root at the top on Prettier 2 whose .gitignore ignores every workflow file, and the same on Prettier 3
-  const ignores = { '.gitignore': withWorkflowFormatIgnored('') }
-  const onTwo = { ...ignores, 'package.json': JSON.stringify({ scripts: { test: 'vitest run' }, devDependencies: { prettier: '^2.8.8' } }) }
-  const onThree = { ...ignores, ...ON_PRETTIER }
-
-  // When each one's steps by hand are read
-  const [two, three] = [handOf(onTwo), handOf(onThree)]
-
-  // Then the one on Prettier 2 is asked for every line, and the one on Prettier 3 for nothing
-  assert.deepEqual(workflowLinesAsked(two), [['.prettierignore', ALL_LINES]])
-  assert.deepEqual(three, [])
-})
-
-test('the .claude/ line counts only when every skill setup installs is ignored, and the workflows line only where the project sits at its repo\'s top', () => {
-  // Given a root at the top on Prettier ignoring setup's files under .claude/ one by one, and the shadcn skill alone
-  const oneByOne = { ...ON_PRETTIER, '.prettierignore': '.claude/*.json\n.claude/*.mjs\n.claude/skills/shadcn/\nCLAUDE.md\n.github/workflows/skrymer-ai*.yml\n' }
-  // And a root at the top of a project in a folder of its repo, whose workflows setup writes at the repo's top, ignoring .claude/ and CLAUDE.md
-  const inRepoFolder = { ...ON_PRETTIER, '.prettierignore': '.claude/\nCLAUDE.md\n' }
-
-  // When each one's steps by hand are read, the second as setup reads a project in a folder of its repo
-  const [skills, nested] = [handOf(oneByOne), handOf(inRepoFolder, [], '', { inRepoFolder: true })]
-
-  // Then the first is asked for .claude/, as another skill installed there is still formatted, and the second for nothing
-  assert.deepEqual(workflowLinesAsked(skills), [['.prettierignore', ['.claude/']]])
-  assert.deepEqual(nested, [])
 })
 
 test('a root setup names as \'.\' reads its own folder for Prettier and the MSW preset\'s ignore, never the one above the project', () => {
