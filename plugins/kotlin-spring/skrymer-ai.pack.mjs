@@ -398,7 +398,7 @@ export default {
     files: ['src/**/*.kt'],
     // jOOQ's generated classes are no code written by hand, so neither the gates nor the mutation sweep judge them.
     ignore: [`${JOOQ_SOURCES}/**`],
-    testCommands: [/\bgradlew\b[^;&|]*\b(?:test|check|build)\b/],
+    testCommands: [/\bgradlew\b[^;&|]*\b(?:test|performanceTest|check|build)\b/],
   },
   duplication: {
     tests: ['src/*[tT]est*/**/*.kt'],
@@ -1094,7 +1094,38 @@ const relational = (url, dialect, jdbc) => [
 const healthcheck = (command, startPeriod = '10s') => ({ test: ['CMD-SHELL', command], interval: '5s', timeout: '5s', retries: 10, start_period: startPeriod })
 
 /**
- * The test task of a build on SQLite: its tests open files of their own under build/test-data, which
+ * The build's part running the latency tests, tagged `performance`, apart from the fast suite: `test`
+ * and pitest's `mutationTest`, once the build has one, leave the tag out, and the check runs
+ * `performanceTest` after `test`, never beside it, since the two would slow each other. It passes
+ * while no test has the tag.
+ */
+export const PERFORMANCE_BLOCK = `// Latency tests, tagged "performance", run in a task of their own, so the fast suite and pitest never wait for them:
+// test leaves the tag out, performanceTest runs only it, and the check runs both.
+tasks.test {
+\tuseJUnitPlatform { excludeTags("performance") }
+}
+
+val performanceTest = tasks.register<Test>("performanceTest") {
+\tdescription = "Runs the latency tests, tagged performance."
+\tgroup = "verification"
+\ttestClassesDirs = sourceSets.test.get().output.classesDirs
+\tclasspath = sourceSets.test.get().runtimeClasspath
+\tuseJUnitPlatform { includeTags("performance") }
+\tmustRunAfter(tasks.test)
+}
+
+tasks.check {
+\tdependsOn(performanceTest)
+}
+
+// pitest reruns the covering tests for every mutant, so its task, once the build has one, leaves the tag out too.
+tasks.withType<JavaExec>().matching { it.name == "mutationTest" }.configureEach {
+\targs("--excludedGroups", "performance")
+}
+`
+
+/**
+ * The test tasks of a build on SQLite: its tests open files of their own under build/test-data, which
  * the test classpath's test-data.properties points the data directory at for every runner, and which
  * each Gradle run starts empty and existing. Each Spring context of a run shares the file, as each
  * shares a container on another database.
@@ -1106,7 +1137,7 @@ tasks.bootRun {
 }
 
 // Tests run on SQLite files of their own under build/test-data, never the app's data: emptied before each run.
-tasks.test {
+tasks.withType<Test>().configureEach {
 \tjvmArgs("--enable-native-access=ALL-UNNAMED")
 \tval testData = layout.buildDirectory.dir("test-data").get().asFile
 \tdoFirst {
@@ -1562,7 +1593,8 @@ configurations.matching { it.name == "detekt" }.all {
 \t}
 }
 
-${jooq.block}${dependencyOf(database).app?.tests ? `\n${dependencyOf(database).app.tests}` : ''}`
+${jooq.block}${dependencyOf(database).app?.tests ? `\n${dependencyOf(database).app.tests}` : ''}
+${PERFORMANCE_BLOCK}`
 }
 
 /** [text], Initializr's application.properties, with each of [properties], by key, on a line of its own after it. */

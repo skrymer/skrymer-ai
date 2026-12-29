@@ -89,7 +89,7 @@ never write a second compose file or Dockerfile. They are the project's to edit.
 - **In production**, `docker compose -f compose.yaml -f compose.prod.yaml up -d` on the host,
   with each `<NAME>_IMAGE` and secret in the environment or an `--env-file`. The pipeline that
   builds that image passes `--build-arg GIT_COMMIT=$(git rev-parse HEAD)`, so `/actuator/info`
-  shows the running commit at `git.commit.id` (`unknown` otherwise). Compose stops while a
+  shows the running commit at `git.commit.id`. Compose stops while a
   secret is unset. Only the app's port is published: beside a frontend, the backend answers
   only through the frontend's `/api/` proxy.
 - **To see its health**, `docker compose ps` shows each service's and
@@ -98,21 +98,21 @@ never write a second compose file or Dockerfile. They are the project's to edit.
   compose file publishes (`/core:setup --check` names one that does); under `bootRun` it is on the
   app's own port. Prometheus answers on `127.0.0.1:9090` locally, where `/targets` says whether it
   reaches the app, and Grafana on `127.0.0.1:3000`, whose *JVM and HTTP* dashboard shows each app's
-  request rate, errors, p95 and p99 latency, heap, GC, threads and CPU. Judge latency against the targets the architecture ADR's *Quality attributes* record.
+  requests, errors, latency (p95, p99), heap, GC, threads and CPU. Judge latency against the targets the architecture ADR's *Quality attributes* record.
   The rest of the actuator, and Prometheus in production, are reached through `docker compose exec`.
 
 ## Spring Tools: config and versions only
 
 Setup enables the Spring team's Spring Tools plugin for its config validation and Spring release
-data (skrymer-ai ADR 0024). Its language server indexes Java sources only. On Kotlin, its beans,
+data (skrymer-ai ADR 0024). Its language server indexes Java only. On Kotlin, its beans,
 endpoints, structure, quick-fix and review tools, and its own skills built on them, come back
-empty, and empty never means there are none. Answer questions about the code from the code and
+empty, which never means there are none. Answer questions about the code from the code and
 kotlin-lsp.
 
 - **Validate the config you change.** After editing any `application*.properties` or
   `application*.yml`, run Spring Tools' `getProjectDiagnostics` and fix every `PROP_` or `YAML_`
   diagnostic in the files you changed: an unknown key (it suggests the right one), a value of the
-  wrong type, a duplicate key. The build catches none of these.
+  wrong type, a duplicate key.
 - **Check the release before a Spring upgrade.** Read the current version
   (`getSpringBootVersion`), the latest release (`getLatestReleaseInformation`) and the support
   dates of each generation (`getGenerations`), and name the target's end of OSS support.

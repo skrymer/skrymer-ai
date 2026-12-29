@@ -7,7 +7,7 @@ import { dirname, join, matchesGlob } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { escapeRegex, isTddGated } from '../core/scripts/config.mjs'
 import { lacking, needsOf, readAnswers } from '../core/scripts/new.mjs'
-import imported, { INITIALIZR_DEPENDENCIES, OPENAPI_PROPERTIES, POSTGRESQL_BINARIES, PREVIOUS_POSTGRESQL_BINARIES, initializrUrl, jooqBuild, openApiBuild, withContextComment, withDefaults, withPinnedImage, withWorkflowBuild } from './skrymer-ai.pack.mjs'
+import imported, { INITIALIZR_DEPENDENCIES, OPENAPI_PROPERTIES, POSTGRESQL_BINARIES, PREVIOUS_POSTGRESQL_BINARIES, initializrUrl, jooqBuild, openApiBuild, PERFORMANCE_BLOCK, withContextComment, withDefaults, withPinnedImage, withWorkflowBuild } from './skrymer-ai.pack.mjs'
 import { withPart } from '../core/scripts/parts.mjs'
 import { GRADLE_RETRIES } from '../core/scripts/gradle-retries.mjs'
 import { committed as committedStep, regenerationStep } from '../core/scripts/regeneration.mjs'
@@ -1085,6 +1085,54 @@ test('the build on SQLite generates jOOQ from the migrations on a throwaway file
   assert.match(edited, /tasks\.matching \{ it\.name\.startsWith\("detekt"\) \}/)
 })
 
+for (const [database, text] of [['postgres', () => INITIALIZR_BUILD], ['sqlite', () => SQLITE_BUILD], ['embedded-postgres', () => EMBEDDED_POSTGRES_BUILD]]) {
+  test(`a scaffolded build on ${database} runs the performance-tagged tests in a task of their own, which the check runs and pitest never does`, () => {
+    // Given Initializr's build for an app on the database
+
+    // When the wizard edits it
+    const build = withWorkflowBuild(text(), { database, pkg: 'dev.skrymer.shop' })
+
+    // Then test leaves the tag out, performanceTest runs only it, the check runs both one after the other, and a mutationTest task leaves the tag out too
+    assert.ok(build.includes(PERFORMANCE_BLOCK), build)
+    assert.match(PERFORMANCE_BLOCK, /tasks\.test \{\n\tuseJUnitPlatform \{ excludeTags\("performance"\) \}\n\}/)
+    assert.match(PERFORMANCE_BLOCK, /register<Test>\("performanceTest"\) \{[^]*useJUnitPlatform \{ includeTags\("performance"\) \}[^]*mustRunAfter\(tasks\.test\)/)
+    assert.match(PERFORMANCE_BLOCK, /tasks\.check \{\n\tdependsOn\(performanceTest\)\n\}/)
+    assert.match(PERFORMANCE_BLOCK, /it\.name == "mutationTest" \}\.configureEach \{\n\targs\("--excludedGroups", "performance"\)\n\}/)
+  })
+}
+
+test('the latency test reference shows the build block the wizard writes, word for word', () => {
+  // Given the reference
+  const reference = readFileSync(join(dirname(fileURLToPath(import.meta.url)), 'skills/backend-testing/references/performance-tests.md'), 'utf8')
+
+  // When its first kotlin fence is cut out
+  const [, build] = reference.match(/```kotlin\n([^]*?)```/)
+
+  // Then it is the wizard's, so a project set up by hand gets what a new one has
+  assert.equal(build, PERFORMANCE_BLOCK)
+})
+
+test('a performance test on a database the app runs itself gets the same data folder and binaries as the other tests', () => {
+  // Given Initializr's build for an app on SQLite, and one on an embedded PostgreSQL
+
+  // When the wizard edits each
+  const builds = [withWorkflowBuild(SQLITE_BUILD, { database: 'sqlite', pkg: 'dev.skrymer.shop' }), withWorkflowBuild(EMBEDDED_POSTGRES_BUILD, { database: 'embedded-postgres', pkg: 'dev.skrymer.shop' })]
+
+  // Then the block naming the test data configures every test task, not the one named test
+  for (const build of builds) assert.match(build, /tasks\.withType<Test>\(\)\.configureEach \{\n(?:\t.*\n)*\tval testData = /)
+})
+
+test('a run of the performance tests counts as a test run for the TDD gate', () => {
+  // Given the pack's test commands
+  const [command] = pack.tdd.testCommands
+
+  // When a run of each task, and of one that tests nothing, is matched
+  const matched = ['./gradlew performanceTest', './gradlew test', './gradlew bootRun'].map((run) => command.test(run))
+
+  // Then both test tasks are test runs
+  assert.deepEqual(matched, [true, true, false])
+})
+
 test('tests on SQLite run on files of their own under build/, emptied before each run, never the app\'s data', () => {
   // Given Initializr's build for an app on SQLite, and one on PostgreSQL
 
@@ -1092,7 +1140,7 @@ test('tests on SQLite run on files of their own under build/, emptied before eac
   const [sqlite, postgres] = [withWorkflowBuild(SQLITE_BUILD, { database: 'sqlite', pkg: 'dev.skrymer.shop' }), withWorkflowBuild(INITIALIZR_BUILD, SHOP)]
 
   // Then the SQLite build's tests start on an empty build/test-data, which exists, and leave pointing at it to the test classpath, and the PostgreSQL one's tests are left to Testcontainers
-  assert.match(sqlite, /tasks\.test \{\n\tjvmArgs\("--enable-native-access=ALL-UNNAMED"\)\n\tval testData = layout\.buildDirectory\.dir\("test-data"\)\.get\(\)\.asFile\n\tdoFirst \{\n\t\ttestData\.deleteRecursively\(\)\n\t\ttestData\.mkdirs\(\)\n\t\}\n\}/)
+  assert.match(sqlite, /tasks\.withType<Test>\(\)\.configureEach \{\n\tjvmArgs\("--enable-native-access=ALL-UNNAMED"\)\n\tval testData = layout\.buildDirectory\.dir\("test-data"\)\.get\(\)\.asFile\n\tdoFirst \{\n\t\ttestData\.deleteRecursively\(\)\n\t\ttestData\.mkdirs\(\)\n\t\}\n\}/)
   assert.doesNotMatch(sqlite, /systemProperty/)
   assert.doesNotMatch(postgres, /app\.data-dir/)
 })
@@ -1105,7 +1153,7 @@ test('sqlite-jdbc loads its native library with native access granted, under boo
 
   // Then the SQLite build's bootRun and test tasks enable native access for the unnamed module, and the PostgreSQL one's leave it alone
   assert.match(sqlite, /tasks\.bootRun \{\n\tjvmArgs\("--enable-native-access=ALL-UNNAMED"\)\n\}/)
-  assert.match(sqlite, /tasks\.test \{\n\tjvmArgs\("--enable-native-access=ALL-UNNAMED"\)\n/)
+  assert.match(sqlite, /tasks\.withType<Test>\(\)\.configureEach \{\n\tjvmArgs\("--enable-native-access=ALL-UNNAMED"\)\n/)
   assert.doesNotMatch(postgres, /enable-native-access/)
 })
 
