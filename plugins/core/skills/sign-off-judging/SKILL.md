@@ -98,8 +98,7 @@ For a change the plan sized as small, run only what
      because the report won't read, re-run the ledger now with the next `--label`. Either way, list the
      re-run under Sources and prove its rows.
    - `STOP`: the run proved nothing. Fix what it names and prove again. For a test no configured
-     runner runs, that is its runner under `testRunners` in the project config. The pack lint refuses
-     a log red-proof didn't write.
+     runner runs, that is its runner under `testRunners` in the project config.
 
    **Acting on what the judging message returned:**
 
