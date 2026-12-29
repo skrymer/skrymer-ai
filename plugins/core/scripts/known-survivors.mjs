@@ -175,7 +175,7 @@ function known(projectDir, root) {
   const before = existsSync(at) ? readFileSync(at, 'utf8') : null
   const lines = (before ?? `${INTRO}\n${row(COLUMNS)}\n|${COLUMNS.map(() => ' --- |').join('')}\n`).replace(/\n$/, '').split('\n')
   // Past a marker the rows would read as text, and be left out of what stands.
-  if (lines.some((line) => /^(?:<{7}|>{7})(?: |$)/.test(line))) throw new Stop(`${path} holds a merge conflict. Keep the rows of both sides, take the marker lines out, and run this again, which sorts them.`)
+  if (lines.some((line) => /^(?:<{7}|={7}|>{7})(?: |$)/.test(line))) throw new Stop(`${path} holds a merge conflict. Keep the rows of both sides, take the marker lines out, and run this again, which sorts them.`)
   const head = lines.findIndex((line) => line.trim().startsWith('|') && cells(line).join('|') === COLUMNS.join('|'))
   if (head === -1) throw new Stop(`${path} has no table: ${row(COLUMNS)}. Put it back, or delete the file.`)
   let end = head + 2

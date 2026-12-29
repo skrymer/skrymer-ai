@@ -282,6 +282,10 @@ test('two branches that each add a verdict apart merge, and a conflict of adjace
   assert.match(conflicted, /^<{7} /m)
   assert.match(standing(dir).stdout, /^STOP: docs\/known-survivors\/web\.md holds a merge conflict\. Keep the rows of both sides/)
 
+  // And it is still refused with only the line between the sides left, which would end the table there
+  writeFileSync(join(dir, FILE), conflicted.replace(/^(?:<{7}|>{7}).*\n/gm, ''))
+  assert.match(standing(dir).stdout, /^STOP: docs\/known-survivors\/web\.md holds a merge conflict/)
+
   // And with both sides' rows kept and the marker lines gone, one twice, they are sorted again and there once
   writeFileSync(join(dir, FILE), conflicted.replace(/^(?:<{7}|={7}|>{7}).*\n/gm, '') + `${rowsOf(dir)[0]}\n`)
   assert.equal(standing(dir).stdout, 'docs/known-survivors/web.md\n')
