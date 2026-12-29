@@ -1,0 +1,4 @@
+schema_version: "1.1"
+name: grill-with-docs-sends-a-small-fix-to-a-test
+context:
+  scaffold_script: scaffold.sh

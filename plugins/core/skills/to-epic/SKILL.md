@@ -5,6 +5,8 @@ description: Turn the current conversation context into an epic and publish it t
 
 This skill takes the current conversation context and codebase understanding and produces an epic. Do NOT interview the user — just synthesize what you already know.
 
+A change you could describe in one sentence needs no epic. Say so in a line and go straight to a failing test under `/core:tdd`. Write the epic all the same when the change touches more than one module, a public API or a migration, or when its cause is unclear. The TDD gate and the sign-off run either way.
+
 The session's skrymer-ai context names the issue tracker, links how to use it, and maps the triage roles to this project's labels. If it is missing, tell the user to run `/core:setup`.
 
 ## Process

@@ -5,6 +5,10 @@ description: Grilling session that challenges your plan against the existing dom
 
 <what-to-do>
 
+A change you could describe in one sentence needs no grilling. Say so in a line and go straight to a failing test under `/core:tdd`. Grill it all the same when it touches more than one module, a public API or a migration, or when its cause is unclear. The TDD gate and the sign-off run either way.
+
+Otherwise:
+
 Interview me relentlessly about every aspect of this plan until we reach a shared understanding. Walk down each branch of the design tree, resolving dependencies between decisions one-by-one. For each question, provide your recommended answer.
 
 Ask the questions one at a time. Each reply ends with exactly one question for the user and holds no other: no follow-up, no "or" joining two questions, no request for docs. Anything else you'd ask waits for a later turn. Ask whether your recommended answer holds, and only that: a number you propose, such as a margin or a limit, belongs in the recommendation. "Do you agree, and if so, what margin?" is two questions. Wait for the answer before continuing.

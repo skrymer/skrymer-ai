@@ -343,9 +343,24 @@ test('a repo without them gets a workflow section in CLAUDE.md, an empty glossar
   // Then it creates the workflow section, an empty glossary named after the repo, and the architecture ADR
   const section = changeTo(plan, 'CLAUDE.md').after
   assert.match(section, /^<!-- skrymer-ai:start -->\n## Workflow\n[^]+\n<!-- skrymer-ai:end -->\n$/)
+  assert.match(section, /^- A change you could describe in one sentence needs no plan, .+ go straight to a failing test \(`\/core:tdd`\)\. Plan it when it touches more than one module, a public API or a migration, or when its cause is unclear\./m)
   assert.match(section, /^- Before committing, sign the change off with `\/core:feature-sign-off`\. Nothing is pushed unsigned\.$/m)
   assert.equal(changeTo(plan, 'CONTEXT.md').after, `# ${basename(repo)}\n\n## Language\n`)
   assert.equal(changeTo(plan, 'docs/adr/0001-architecture.md').action, 'create')
+})
+
+test('the eval of a small fix gives the agent the workflow section setup writes', () => {
+  // Given a repo with no CLAUDE.md, and the eval case that seeds one
+  const repo = fixtureRepo({ 'build.gradle.kts': SPRING_BUILD })
+  const scaffold = readFileSync(join(import.meta.dirname, '../evals/tdd-builds-a-small-fix-without-a-plan/scaffold.sh'), 'utf8')
+
+  // When the planner plans
+  const section = changeTo(planOf(repo), 'CLAUDE.md').after
+
+  // Then the case's section on planning is setup's
+  const lines = (text) => text.split('\n').filter((line) => /^- (A change you could|Settle a plan|Turn a settled plan)/.test(line))
+  assert.equal(lines(section).length, 3)
+  assert.deepEqual(lines(scaffold), lines(section))
 })
 
 test('a project with no architecture ADR gets one built from each detected stack’s default architecture', async () => {
@@ -2620,7 +2635,7 @@ test('the plan reads as the stacks found, then a diff of each change', () => {
   assert.equal(status, 0)
   assert.match(stdout, /^Stacks found:\n- kotlin-spring: api\n\n/)
   assert.match(stdout, /\n--- \/dev\/null\n\+\+\+ b\/\.claude\/skrymer-ai\.config\.mjs\n@@ -0,0 \+1,7 @@\n\+import \{ defineConfig \} from 'skrymer-ai'\n/)
-  assert.match(stdout, /\n--- a\/CLAUDE\.md\n\+\+\+ b\/CLAUDE\.md\n@@ -1 \+1,15 @@\n # Acme\n\+\n\+<!-- skrymer-ai:start -->\n/)
+  assert.match(stdout, /\n--- a\/CLAUDE\.md\n\+\+\+ b\/CLAUDE\.md\n@@ -1 \+1,16 @@\n # Acme\n\+\n\+<!-- skrymer-ai:start -->\n/)
   assert.match(stdout, /\n--- a\/api\/probity\.config\.ts\n\+\+\+ \/dev\/null\n@@ -1 \+0,0 @@\n-export default \{\}\n/)
 })
 
