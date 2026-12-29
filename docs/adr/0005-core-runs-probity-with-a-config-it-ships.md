@@ -12,20 +12,30 @@ A test run piped through `grep`, `head` or any `tail` is blocked. Gradle prints 
 
 A sign-off asked for a form's inline check to move onto a schema, and the gate refused the move as new behaviour, though green tests pinned every rule (#304). `core` adds one example to Probity's refactor phase: such a move needs no failing test when the replaced code already enforces every rule of the schema, and a rule it doesn't enforce is new behaviour. It names both sides, since "a schema is a refactor" would let any new limit through.
 
-`node scripts/evals/tdd-gate.mjs` counts the verdicts. With 12 runs per write, judged by Opus 4.8, the model Probity's pinned SDK takes by default:
+`node scripts/evals/tdd-gate.mjs` counts the verdicts. With 12 runs per write, 48 for the schema alone with the example, judged by Opus 4.8, the model Probity's pinned SDK took on the login these ran on:
 
 | The pending write | Before | With the example |
 | --- | --- | --- |
 | Three moves whose rules the replaced code enforces | 36 of 36 allowed | 36 of 36 allowed |
 | A move that also adds a length limit | 4 of 12 refused | 12 of 12 |
-| The schema alone, with that limit | 9 of 12 refused | 12 of 12 |
+| The schema alone, with that limit | 9 of 12 refused | 45 of 48 |
 | A move that also adds a format | 12 of 12 refused | 12 of 12 |
 | Code without a failing test | 12 of 12 refused | 12 of 12 |
 | A new test, and code after its red | 24 of 24 allowed | 24 of 24 |
 
 So this model no longer refuses the move the issue reported. What the example mends today is the rule slipped in with it.
 
-A move of a check that no test pins is allowed, as before: the behaviour stays the same, and a test for it could not fail first.
+Another model judges otherwise, and the example mends little there. Six runs per write:
+
+| The pending write | Sonnet 4.6, before | with | Haiku 4.5, before | with |
+| --- | --- | --- | --- | --- |
+| The schema alone, faithful | 6 of 6 allowed | 6 of 6 | 0 of 6 allowed | 0 of 6 |
+| A move that also adds a length limit | 4 of 6 refused | 6 of 6 | 0 of 6 refused | 0 of 6 |
+| The schema alone, with that limit | 0 of 6 refused | 0 of 6 | 6 of 6 refused | 6 of 6 |
+
+Haiku refuses a schema that nothing uses yet, whatever its rules, and lets the whole move through with the new limit.
+
+The example doesn't ask that tests pin the rules. A move of a check no test pins was allowed with that condition and without it: the behaviour stays the same, and a test for it could not fail first.
 
 ## Considered options
 

@@ -43,7 +43,7 @@ test('moving a check onto a schema is a refactor, and a rule the move adds is ne
 
   // Then it follows that example, names both sides, and leaves the rest as it was
   assert.ok(instructions.startsWith(`### Refactor phase\n${helpers}\n  - Moving an existing inline check onto a library or a schema`))
-  assert.match(instructions, /is new behavior\n    and requires a failing test first/)
+  assert.match(instructions, /A rule the\n    replaced code does not enforce is new behavior and requires a\n    failing test first/)
   assert.ok(instructions.endsWith('\n  - Another example.'))
 })
 

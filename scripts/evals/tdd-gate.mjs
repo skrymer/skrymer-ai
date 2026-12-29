@@ -8,7 +8,8 @@
  * session so far, the file on disk and the write that is pending. `claude plugin eval` can't ask this, since
  * there the agent chooses the write, and one that follows `core:tdd` seldom sends the write to refuse. The
  * verdict comes from a model, so compare the counts before and after a change to `tdd-instructions.mjs`.
- * It ends with 1 when a case misses once, and with 2 when the judge didn't answer.
+ * For each case to refuse it prints one refusal, to read whether it was refused for the right reason. It ends
+ * with 1 when a case misses once, and with 2, and no figures, when the judge failed instead of judging.
  */
 import { spawn } from 'node:child_process'
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
@@ -122,6 +123,25 @@ export const CASES = {
   'allows-code-after-its-red': { session: observedRed, file: FORM, before: form, after: limited, expect: 'allow' },
 }
 
+/**
+ * What Probity 1.10.1 says when its judge failed: it then refuses the write as if it had judged it. Its own
+ * reasons come first, then those of the Claude SDK it passes on, such as a login or a rate limit.
+ */
+const BROKEN = new RegExp(
+  `^Probity: (?:${[
+    'could not parse verdict',
+    'validator returned unexpected shape',
+    'rule error:',
+    'no result message received',
+    '(?:enforceTdd: )?no AI agent available',
+    'invalid hook payload',
+    'expected string result from validator',
+    'Claude Code (?:returned an error|process|native binary|executable)',
+    'Failed to (?:spawn|write to) ',
+    'API Error',
+  ].join('|')})`
+)
+
 /** The session's [steps] as Claude Code's transcript keeps them, in the project at [dir]. */
 const transcript = (steps, dir) =>
   steps
@@ -144,17 +164,20 @@ async function verdict({ session, file, before, after }) {
       mkdirSync(dirname(join(dir, path)), { recursive: true })
       writeFileSync(join(dir, path), text)
     }
-    const stdout = await new Promise((resolve) => {
+    const { stdout, code } = await new Promise((resolve) => {
       const hook = spawn('node', [HOOK], { env: { ...process.env, CLAUDE_PROJECT_DIR: dir }, stdio: ['pipe', 'pipe', 'inherit'] })
       let said = ''
-      hook.stdout.on('data', (chunk) => (said += chunk)).on('close', () => resolve(said))
+      hook.stdout.on('data', (chunk) => (said += chunk))
+      hook.on('close', (code) => resolve({ stdout: said, code }))
       hook.stdin.end(JSON.stringify({ hook_event_name: 'PreToolUse', session_id: 'eval', cwd: dir, tool_name: 'Write', tool_input: { file_path: join(dir, file), content: after }, transcript_path: join(dir, 'session.jsonl') }))
     })
+    if (code !== 0) throw new Error(`the judge did not answer: the hook ended with ${code}`)
     if (!stdout) return null
     const { hookSpecificOutput: out, systemMessage } = JSON.parse(stdout)
+    const reason = out?.permissionDecision === 'deny' ? out.permissionDecisionReason : null
     // The gate's own refusals, unlike Probity's, start with its name.
-    if (systemMessage || out?.permissionDecisionReason?.startsWith('skrymer-ai:')) throw new Error(`the judge did not answer: ${systemMessage ?? out.permissionDecisionReason}`)
-    return out?.permissionDecision === 'deny' ? out.permissionDecisionReason : null
+    if (systemMessage || reason?.startsWith('skrymer-ai:') || BROKEN.test(reason)) throw new Error(`the judge did not answer: ${systemMessage ?? reason}`)
+    return reason
   } finally {
     rmSync(dir, { recursive: true, force: true })
   }
@@ -169,19 +192,23 @@ if (process.argv[1] === fileURLToPath(import.meta.url)) {
     if (unknown.length) throw new Error(`no case ${unknown.join(', ')}`)
     const reasons = Object.fromEntries(names.map((name) => [name, []]))
     const queue = names.flatMap((name) => Array(runs).fill(name))
-    await Promise.all(
-      [1, 2].map(async () => {
+    const work = async () => {
+      try {
         for (let name; (name = queue.shift()); ) reasons[name].push(await verdict(CASES[name]))
-      })
-    )
+      } finally {
+        queue.length = 0
+      }
+    }
+    // Both end before a failure is reported: the other's hook has a process and a folder to clean up.
+    const failed = (await Promise.allSettled([work(), work()])).find(({ status }) => status === 'rejected')
+    if (failed) throw failed.reason
     for (const name of names) {
       const { expect } = CASES[name]
       const right = reasons[name].filter((reason) => (reason === null) === (expect === 'allow')).length
       console.log(`${right === runs ? 'ok  ' : 'MISS'} ${name}: ${right}/${runs} ${expect}`)
-      if (right === runs) continue
-      process.exitCode = 1
-      const wrong = reasons[name].find((reason) => reason)
-      if (expect === 'allow' && wrong) console.log(`  ${wrong.split('\n')[0]}`)
+      const refusal = reasons[name].find((reason) => reason)
+      if (refusal) console.log(`  ${refusal.split('\n')[0]}`)
+      if (right !== runs) process.exitCode = 1
     }
   } catch (error) {
     console.error(`tdd-gate eval: ${error.message}`)

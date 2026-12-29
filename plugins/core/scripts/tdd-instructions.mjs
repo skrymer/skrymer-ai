@@ -32,10 +32,10 @@ const HELPERS_EXAMPLE = `Extracting a helper whose behavior appears
 const SCHEMA_EXAMPLE = `
   - Moving an existing inline check onto a library or a schema, in
     one write or several (the schema first, its use next), when the
-    code being replaced already enforces every rule of the schema and
-    passing tests pin them. Compare the two rule by rule before you
-    pass it. A rule the replaced code does not enforce is new behavior
-    and requires a failing test first, however small it is beside the
-    move: block and name that rule.`
+    code being replaced already enforces every rule of the schema.
+    Compare the two rule by rule before you pass it. A rule the
+    replaced code does not enforce is new behavior and requires a
+    failing test first, however small it is beside the move: block and
+    name that rule.`
 
 export const allowMovesOntoASchema = (defaults) => defaults.replace(HELPERS_EXAMPLE, HELPERS_EXAMPLE + SCHEMA_EXAMPLE)
