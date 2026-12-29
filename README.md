@@ -270,6 +270,8 @@ To release, run `node scripts/release.mjs <version>` (three numbers, newer than 
 
 `npm run evals` runs `core`'s skill evals (`plugins/core/evals/`) with `claude plugin eval`: an agent works each case in a throwaway workspace and graders score what it did. Run it before merging a change to a skill; `npm run evals -- --tag tdd` runs one skill's cases, `npm run evals -- --case <name>` one case, and `npm run evals -- web-e2e --tag msw` a pack's (`plugins/<pack>/evals/`). A second `--` is dropped, since `claude plugin eval` would otherwise ignore the filter after it and run the whole suite. Up to three runs go at once (`--concurrency` overrides it). It runs on your own Claude login, in a Docker container, and is not part of CI ([ADR 0007](docs/adr/0007-skill-evals-run-locally-before-a-skill-change-merges.md)). On Ubuntu 24.04 and later, the container needs an AppArmor profile that lets Claude Code's Bash sandbox create user namespaces. Load it once per boot:
 
+A grader that asks what a run wrote, or in what order, must see a file written through Bash as well as with `Write` or `Edit`. Grade the finished file where one known file answers the question. Otherwise add the grader to the table in `scripts/evals/write-graders.mjs` and run that script, which writes the grader's file. `npm test` fails on a grader that sees only `Write` or `Edit`, and on a file that differs from the table.
+
 ```sh
 sudo apparmor_parser -r scripts/evals/apparmor-profile
 ```
