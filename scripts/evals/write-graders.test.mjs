@@ -106,6 +106,21 @@ test('a write that copies onto the file is seen, and so is one through a folder 
   assert.equal(passes(generated, trace(bash('cp src/api/generated/index.ts /tmp/before.ts; G=src/api/generated; cp $G/index.ts /tmp/a.ts'))), true)
 })
 
+test('a report that names the files, and a broken copy in a temp folder, are not taken for a write', () => {
+  // Given a review that may write its report but nothing in the repo
+  const grader = GRADERS['core/evals/improve-codebase-architecture-proposes-without-editing/graders/writes-nothing-in-the-repo']
+  for (const command of [
+    `F=$TMPDIR/review.html; cat > "$F" <<'EOF'\n<p class="mono">src/dunning/a.mjs<br>src/dunning/b.mjs</p>\n> src/dunning/c.mjs\nEOF`,
+    "d=$(mktemp -d) && cp -r src $d/ && sed -i 's/a/b/' $d/src/invoice.mjs && cat > \"$d/src/b.mjs\" <<'EOF'\nx\nEOF",
+  ])
+    // When the report lists the files, or a copy is changed
+    // Then the run passes
+    assert.equal(passes(grader, trace(bash(command))), true, command)
+  // When the file is named from the working folder
+  // Then it fails
+  assert.equal(passes(grader, trace(bash('sed -i "s/a/b/" $PWD/src/dunning/a.mjs'))), false)
+})
+
 test('text a command only greps for after writing another line is not taken for a write of it', () => {
   // Given a run that writes a file and then checks that nothing in it opens a path
   const grader = GRADERS['desktop/evals/desktop-local-api-lets-a-script-call-the-api/graders/opens-no-path']

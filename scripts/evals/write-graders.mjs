@@ -9,7 +9,7 @@
  * These are `regex` graders over the trace, which holds one message per line as JSON, and match a write
  * made either way. A pattern sees the path a command names: one that first changes into the file's own
  * folder and then names only the file is seen when the path in the table is that short, and one that
- * puts the path together from parts is not. Where one known file answers the question, grade that file.
+ * puts the path together from parts is not. A copy changed after a `cd` into it reads as the file itself. Where one known file answers the question, grade that file.
  */
 import { existsSync, mkdirSync, readFileSync, readdirSync, writeFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
@@ -22,16 +22,16 @@ const PART = String.raw`(?:'(?:[^"\\']|\\.)*'|\\"(?:(?!\\")${CHAR})*\\"|(?!\\n|\
 /** The start of a word, which a newline or a tab escaped in the JSON comes right before. */
 const WORD = String.raw`(?:(?<!\w)|(?<=\\[nt]))`
 const QUOTE = String.raw`(?:\\"|')`
-/** What a path may start with before the part the table names. A copy under the temp folder is not the file. */
-const LEAD = String.raw`(?!\$\{?TMPDIR|/tmp/)[^\s"'\\;|&<>()]*`
+/** What a path may start with before the part the table names. A variable there mostly holds a temp folder with a copy to break. */
+const LEAD = String.raw`(?!\$(?!\{?PWD\b)|/tmp/)[^\s"'\\;|&<>()]*`
 
 let names = 0
 /** Where a shell command writes a file whose path matches [path]. */
 const shellWrites = (path) => {
   const name = `v${++names}`
   return `(?:${[
-    // > path, >> path
-    String.raw`(?<![=\-<&\d])>>?\|? *${QUOTE}?${LEAD}${path}`,
+    // > path, >> path, after a space, as a tag's end in an HTML report and a quoted line in Markdown aren't
+    String.raw`(?<= )>>?\|? *${QUOTE}?${LEAD}${path}`,
     // tee path
     String.raw`${WORD}tee\b${PART}*? ${QUOTE}?${LEAD}${path}`,
     // sed -i … path, perl -pi … path
