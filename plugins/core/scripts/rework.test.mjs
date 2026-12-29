@@ -208,7 +208,7 @@ test('an issue with no session ledger still reports its findings, its time and r
   // Given one project whose issue logged findings but kept no ledger, and one with nothing recorded
   const dir = gitProject({ 'README.md': 'cart\n' })
   mkdirSync(join(dir, '.git', 'skrymer-ai', 'events'), { recursive: true })
-  writeFileSync(join(dir, '.git', 'skrymer-ai', 'events', '7.jsonl'), `${JSON.stringify({ at: '2026-12-14T10:00:00.000Z', issue: '7', type: 'findings', rows: [row('CR-1', 'code-reviewer', 'interface', 'lint', 'justified'), row('CR-2', 'code-reviewer', 'interface', 'lint', 'ruled'), row('CR-3', 'code-reviewer', 'interface', 'lint', 'decided')] })}\n`)
+  writeFileSync(join(dir, '.git', 'skrymer-ai', 'events', '7.jsonl'), `${JSON.stringify({ at: '2026-12-14T10:00:00.000Z', issue: '7', type: 'findings', rows: [row('CR-1', 'code-reviewer', 'interface', 'lint', 'justified'), row('CR-2', 'code-reviewer', 'interface', 'lint', 'ruled'), row('CR-3', 'code-reviewer', 'interface', 'lint', 'decided'), row('CR-4', 'code-reviewer', 'interface', 'lint', 'deferred')] })}\n`)
   const empty = gitProject({ 'README.md': 'cart\n' })
 
   // When the report runs on each
@@ -225,13 +225,13 @@ test('an issue with no session ledger still reports its findings, its time and r
       'size of sign-off 1: unavailable: no plan was logged\n' +
       'speed: unavailable: no lines were logged\n' +
       'decisions: unavailable: its release logged none\n' +
-      'findings: 3, sent back 0, justified 1, ruled 1, decided 1\n'
+      'findings: 4, sent back 0, justified 1, ruled 1, decided 1, deferred 1\n'
   )
   assert.equal(
     section(partial.stdout, 'in total'),
-    '--- in total\nsign-offs re-entered: unavailable: no issue has a session ledger\nactive: unavailable: no issue has a session ledger\nspeed: unavailable: no issue has one\ndecisions: unavailable: its release logged none\nescaped bugs: unavailable: gh couldn\'t list the bugs: no output\nfindings: 3, sent back 0, justified 1, ruled 1, decided 1\n'
+    '--- in total\nsign-offs re-entered: unavailable: no issue has a session ledger\nactive: unavailable: no issue has a session ledger\nspeed: unavailable: no issue has one\ndecisions: unavailable: its release logged none\nescaped bugs: unavailable: gh couldn\'t list the bugs: no output\nfindings: 4, sent back 0, justified 1, ruled 1, decided 1, deferred 1\n'
   )
-  assert.deepEqual(gates(partial.stdout, '7.1'), ['| 7.1 | code-reviewer | unavailable | unavailable | 1 | 3 | 3 | 0 | unavailable |'])
+  assert.deepEqual(gates(partial.stdout, '7.1'), ['| 7.1 | code-reviewer | unavailable | unavailable | 1 | 4 | 4 | 0 | unavailable |'])
   assert.equal(section(partial.stdout, 'recurring across issues'), '--- recurring across issues\nnone: no finding class was recorded in more than one issue\n')
   assert.deepEqual([none.status, none.stdout], [0, `--- rework across 0 issues\nnothing recorded: no session ledger or event log under ${join(empty, '.git', 'skrymer-ai')}. Core's hooks record an issue only on a branch that names it. Its last path segment starts with the issue's number after \`issue-\` or \`gh-\`, or before a word (\`issue-42\`, \`42-cart-total\`), and the default branch names none.\n`])
 })

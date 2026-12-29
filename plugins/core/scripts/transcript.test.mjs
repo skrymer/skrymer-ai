@@ -4,8 +4,10 @@ import { createHash } from 'node:crypto'
 import { appendFileSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { basename, dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
+import { logEvent } from './events.mjs'
 import { git, gitProject, runScript } from './git-fixture.mjs'
 import { tempDir } from './temp-dir.mjs'
+import { BRANCH_RULE } from './session-ledger.mjs'
 import { firstTime, iso } from './transcript.mjs'
 
 const SCRIPT = join(dirname(fileURLToPath(import.meta.url)), 'transcript.mjs')
@@ -70,6 +72,20 @@ test('check passes an agent launched as its definition with the brief rendered f
   assert.deepEqual([result.status, result.stdout], [0, `ok: ${path} ran as core:adversary with its rendered brief.\n`])
 })
 
+test('check takes a core agent with or without its prefix, and refuses another plugin’s', () => {
+  // Given a transcript of the adversary, and one of a mutant triager
+  const path = transcript()
+  const triaged = transcript({ agentType: 'core:mutant-triager' })
+
+  // When the adversary is checked by its prefixed name, the triager without its label, and the adversary as another plugin's
+  const [prefixed, unlabelled, other] = [[path, 'core:adversary'], [triaged, 'core:mutant-triager'], [path, 'web-e2e:adversary']].map((args) => runScript(SCRIPT, project(), ['check', ...args]))
+
+  // Then the first passes as the bare name does, the second is asked for its label, and the third is told the names it can be
+  assert.deepEqual([prefixed.status, prefixed.stdout], [0, `ok: ${path} ran as core:adversary with its rendered brief.\n`])
+  assert.match(unlabelled.stdout, /^STOP: each mutant triager settles one survivors file/)
+  assert.deepEqual([other.status, other.stdout], [1, 'STOP: "web-e2e:adversary" isn\'t one of core\'s agents, and only those have a brief template. Name one as core:<agent> or <agent>, such as core:adversary.\n'])
+})
+
 test('check rejects a brief that differs from its template, showing the diff', () => {
   // Given a transcript whose brief gained a line of the author's defence
   const path = transcript({ brief: `${BRIEF}This is the correct fix for the rounding bug.\n` })
@@ -99,7 +115,7 @@ test('check rejects a missing transcript, a fork, a general-purpose agent, and o
     [
       [1, `REJECTED: no transcript at ${join(dir, 'gone.jsonl')}. Every judging agent leaves one; re-run it.\n`],
       [1, `REJECTED: ${fork}: launched as a fork, not as core:adversary. A fork carries the author's conversation; re-run it as core:adversary.\n`],
-      [1, `REJECTED: ${general}: launched as general-purpose, not as core:adversary. Re-run it as core:adversary.\n`],
+      [1, `REJECTED: ${general}: launched as general-purpose, not as core:adversary. If the sign-off launched it, re-run it as core:adversary. It may be an agent a judge spawned inside its own run, which is no source: drop its row, since its findings reach the pack only through that judge's hand-back.\n`],
       [1, `REJECTED: ${silent}: it never handed back through SubagentHandback, so there is no report to judge.\n`],
     ]
   )
@@ -261,6 +277,29 @@ test('the run summary counts each gate’s rounds with the pack’s findings per
   )
 })
 
+test('the run summary of a pack counts no agent of an earlier sign-off in the same session, and none twice', () => {
+  // Given a session whose first code reviewer ran for an earlier issue, before this one's sign-off was planned, and whose second ran after
+  const { paths } = session([['a1', 'core:code-reviewer'], ['a2', 'core:code-reviewer']])
+  const [old, own] = paths
+  const planned = Date.now()
+  for (const [path, at] of [[old, planned - 60_000], [own, planned + 60_000]]) writeFileSync(path, line({ type: 'user', timestamp: new Date(at).toISOString(), message: { role: 'user', content: BRIEF } }))
+  const dir = project()
+  git(dir, 'switch', '-qc', '12-cart-total')
+  logEvent('sign-off-plan', { gates: ['code-review'], ends: true }, { by: 'sign-off', cwd: dir })
+  writeFileSync(join(dir, 'pack.md'), '## Sources\n\n| agent | transcript | findings |\n| --- | --- | --- |\n| code-reviewer | a2.jsonl | 3 |\n')
+
+  // When the run is summarised from both, this one's given twice, and from the earlier one alone
+  const { status, stdout } = runScript(SCRIPT, dir, ['run', '--pack', 'pack.md', old, own, own])
+  const none = runScript(SCRIPT, dir, ['run', '--pack', 'pack.md', old])
+
+  // Then the earlier one is left out by name, this one is counted once, and the earlier one alone stops
+  assert.equal(status, 0, stdout)
+  assert.match(stdout, /^--- left out, launched before this sign-off was planned, \S+\n(\S+)\n--- rounds per gate\ncode-reviewer: 1 round \(findings 3\)\n/)
+  assert.ok(stdout.includes(`Z\n${old}\n---`), stdout)
+  assert.equal((stdout.match(/^--- agent usage: /gm) ?? []).length, 1)
+  assert.match(none.stdout, /^STOP: every transcript is of an agent launched before this sign-off was planned/)
+})
+
 test('the run summary says the conductor’s usage is unavailable when its session transcript is not there', () => {
   // Given subagent transcripts whose session transcript is missing, and one kept outside any session
   const { conductor, paths } = session([['a1', 'core:adversary']], null)
@@ -379,6 +418,36 @@ test('check passes a mutant triager and a break-it tester sent the brief the ren
       [0, `ok: ${tested} ran as core:break-it-tester with its rendered brief.\n`],
     ]
   )
+})
+
+test('check --pack checks every judging source by its name, and says which are rejected and why beside those that pass', () => {
+  // Given a pack whose adversary and arbiter were sent their rendered briefs, beside the weakening check and the walk, and one that also lists a reviewer sent a pointer
+  const dir = project()
+  const saved = (name, text) => writeFileSync(join(dir, '.git', 'skrymer-ai', 'sign-off', 'briefs', `${name}.txt`), text)
+  const triaged = 'Survivors: react-web.\n'
+  const reviewed = 'Review the cart.\n'
+  saved('mutant-triager-react-web-2', triaged)
+  saved('code-reviewer-2', reviewed)
+  const adversary = transcript()
+  const triager = transcript({ brief: triaged, agentType: 'core:mutant-triager' })
+  const pointed = transcript({ brief: 'Your brief is the file briefs/code-reviewer-2.txt', agentType: 'core:code-reviewer' })
+  const pack = (name, rows) => writeFileSync(join(dir, name), `## Sources\n\n| agent | transcript | findings |\n| --- | --- | --- |\n${rows.map((cells) => `| ${cells.join(' | ')} | 0 |\n`).join('')}`)
+  const sound = [['test-weakening', 'tw.log'], ['adversary', adversary], ['verify', 'results.tsv'], ['mutant-triager-react-web-2', triager]]
+  pack('sound.md', sound)
+  pack('unsound.md', [['code-reviewer-2', pointed], ['blind-arbiter (split)', adversary], ...sound])
+  pack('none.md', [['test-weakening', 'tw.log']])
+
+  // When each is checked, and one with no judge among its sources
+  const [passed, rejected, none] = ['sound.md', 'unsound.md', 'none.md'].map((name) => runScript(SCRIPT, dir, ['check', '--pack', name]))
+
+  // Then a line per judge says how it went, and one rejected fails the whole
+  const oks = [`ok: adversary: ${adversary} ran as core:adversary with its rendered brief.`, `ok: mutant-triager-react-web-2: ${triager} ran as core:mutant-triager with its rendered brief.`]
+  assert.deepEqual([passed.status, passed.stdout.trimEnd().split('\n')], [0, oks])
+  assert.equal(rejected.status, 1)
+  assert.match(rejected.stdout, /^REJECTED: code-reviewer-2: .*: the brief it was sent differs from the one rendered for code-reviewer-2\.\n/)
+  assert.match(rejected.stdout, /^REJECTED: blind-arbiter \(split\): a source is named as its brief was saved, blind-arbiter-<label>/m)
+  assert.deepEqual(rejected.stdout.trimEnd().split('\n').slice(-2), oks)
+  assert.deepEqual([none.status, none.stdout], [1, 'STOP: none.md lists no judging agent under Sources, so there is no transcript to check.\n'])
 })
 
 test('check stops on the usage, before reading the transcript, when an agent whose brief always takes a label has none', () => {
@@ -592,8 +661,8 @@ test('run --issue reports the instance unavailable when the issue has no ledger,
     [missing.status, missing.stdout],
     [
       0,
-      `--- instance: issue 9\nunavailable: no session ledger at ${join(dir, '.git', 'skrymer-ai', 'sessions', '9.tsv')}. Core's SessionStart and Stop hook records a session there only on a branch whose name starts with the issue's number.\n` +
-        `--- events\nunavailable: no event log at ${join(dir, '.git', 'skrymer-ai', 'events', '9.jsonl')}. Core's hooks and scripts log to it only on a branch whose name starts with the issue's number.\n`,
+      `--- instance: issue 9\nunavailable: no session ledger at ${join(dir, '.git', 'skrymer-ai', 'sessions', '9.tsv')}. Core's SessionStart and Stop hook records a session there only on a branch that names it. ${BRANCH_RULE}\n` +
+        `--- events\nunavailable: no event log at ${join(dir, '.git', 'skrymer-ai', 'events', '9.jsonl')}. Core's hooks and scripts log to it only on a branch that names it. ${BRANCH_RULE}\n`,
     ]
   )
   assert.equal(mixed.status, 1)
@@ -751,7 +820,7 @@ test('run --issue says the event log is unavailable when the issue has none', ()
   // Then the events section names the missing log and why
   assert.equal(
     stdout.slice(stdout.indexOf('--- events')),
-    `--- events\nunavailable: no event log at ${join(dir, '.git', 'skrymer-ai', 'events', '42.jsonl')}. Core's hooks and scripts log to it only on a branch whose name starts with the issue's number.\n`
+    `--- events\nunavailable: no event log at ${join(dir, '.git', 'skrymer-ai', 'events', '42.jsonl')}. Core's hooks and scripts log to it only on a branch that names it. ${BRANCH_RULE}\n`
   )
 })
 

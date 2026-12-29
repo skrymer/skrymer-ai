@@ -10,7 +10,8 @@
  * returned or, for a mutant triager, `survivors <path>`, its survivors file, or for the test
  * weakening check, `weakened <path>`, the findings file test-weakening.mjs wrote, with its saved
  * output in the transcript column. A re-run is a source
- * of its own, named with its label (`code-reviewer-2`), so two sources never share a name. **Resolutions**,
+ * of its own, named with its label (`code-reviewer-2`), so two sources never share a name. A judging agent's is named as its
+ * brief was saved, `<agent>` or `<agent>-<label>`, so `transcript.mjs check --pack` finds its brief. **Resolutions**,
  * `| id | agent | finding | remedy | resolution | class | step |`, has one row per finding and
  * remedy; a finding split into several remedies shares its id up to a dot (`CR-2.a`, `CR-2.b`).
  * Its class and step come from finding-classes.mjs's fixed lists: what the fix changed, and the
@@ -30,7 +31,8 @@
  * lists that no row's finding names. Paths are relative to where it runs.
  *
  * Evidence has to prove something, not only exist. A FIXED or MET cell's log ends with the line
- * red-proof writes for a red alone, `red: <test>`, naming the cell's own test. The Sources hold the
+ * red-proof writes for a red alone, `red: <test>`, naming the cell's own test, and is one red-proof wrote
+ * (red-log.mjs), as it left it, not one written by hand. The Sources hold the
  * test weakening check, the adversary and the acceptance ledger, which every sign-off runs, and the
  * judge of each gate the branch's plan selected (sign-off-state.mjs); an agent that found nothing is a source with 0. A
  * REFACTORED or RESTORED commit is one the branch holds, and a REFACTORED one rewrote no assertion
@@ -48,6 +50,10 @@
  * settles a decision already published, whose entry then holds those words as the user's answer. The author never
  * eases its own tests: a weakened test takes neither ending, and no criterion marked `(decided by the
  * agent, D-<n>)` justifies it.
+ *
+ * A finding left to an issue reads `DEFERRED: <issue> — <what is left to it>`, the issue as `#n`, `owner/repo#n`, its URL
+ * or, on a local tracker, the path of its file, which exists. Words such as "a
+ * follow-up" in any other cell are not linted: the resolutions pass reads those.
  *
  * A third table, **Ledger**, `| ledger | id | red |`, holds the acceptance ledger's MET (test) rows
  * (ADR 0049). For each source whose agent is an acceptance ledger (`acceptance-ledger`,
@@ -71,7 +77,7 @@
  * answered by a later ledger that judged its criterion again, however that ledger split it.
  *
  * A clean lint logs a `findings` event to the issue's workflow event log (events.mjs): each row's
- * id, agent, class, step and outcome (fixed, refactored, restored, justified, claim, ruled, decided, or other for any
+ * id, agent, class, step and outcome (fixed, refactored, restored, justified, claim, ruled, decided, deferred, or other for any
  * other cell: a dismissal, or a change no red pins), and for a survivor or a weakened test its
  * subject, a digest every later run's row of the same one shares,
  * never its text, so rework is counted across issues from what the sign-off already runs.
@@ -96,7 +102,9 @@ import { ANSWER, APPLIED, OUTCOME, STANDING, appliedAnswers, decisionProblems, d
 import { LOGGED, RESOLUTIONS, ruledAnswers, ruling } from './rulings.mjs'
 import { criterionOf, ledgerReport, mutationsOf, testRows, verdictIds } from './ledger-report.mjs'
 import { cells, Stop, tableUnder } from './markdown-table.mjs'
+import { isRecorded } from './red-log.mjs'
 import { copyPack, whereCopied } from './pack-copy.mjs'
+import { briefedAs, misnamedSource } from './rendered-briefs.mjs'
 import { openRejections, verdictsIn, withoutVerdict } from './resolutions-report.mjs'
 import { CLASSES, STEPS } from './finding-classes.mjs'
 import { eventsFile, logEvent, readEvents } from './events.mjs'
@@ -119,6 +127,8 @@ const LEDGER = 'acceptance-ledger'
 const ledgerRun = (agent) => (agent === LEDGER ? 1 : Number(new RegExp(`^${LEDGER}-(\\d+)$`).exec(agent)?.[1] ?? Number.NaN))
 const RESTORED = /^RESTORED: ([0-9a-f]{7,40}) — rerun (\S+)$/
 const CLAIM = /^CLAIM: .+ — EX-(\d+)\.(\d+): (explore .+)$/i
+/** A finding left to a filed issue, by its number, its repo and number, its URL or a comment's, or, first in the match, its file on a local tracker. */
+const DEFERRED = /^DEFERRED: (?:(?:[\w.-]+\/[\w.-]+)?#\d+|https?:\/\/\S+\/issues\/\d+(?:#issuecomment-\d+)?|(\.scratch\/[^\s/]+\/issues\/\d+-[^\s/]+\.md))(?:\s|$)/
 const JUSTIFIED = /^JUSTIFIED: "([^"]+)" — \S/
 /** How a cell ends that a standing answer settled. */
 const STANDS = / — standing "([^"]+)"$/
@@ -127,13 +137,15 @@ const PASS = /^resolutions(?:-.+)?$/
 const RERUN = /(?:^|\/)test-weakening-\d+\.log$/
 /** The source test-weakening.mjs's findings file is, its re-runs under their labels. */
 const WEAKENING = /^test-weakening(?:-\d+)?$/
+/** The sources that are no judging agent's, so no brief was rendered for them: the weakening check's findings and the walk's results. */
+export const UNBRIEFED = /^(?:test-weakening(?:-\d+)?|verify)$/
 export const DESIGN = 'design-reviewer'
 /** The sources every sign-off's pack holds, whatever gates it selects. */
 const ALWAYS = ['test-weakening', 'adversary', LEDGER]
 /** The judge each gate of the judging message launches, whose source the pack holds when the plan selected the gate. */
 export const GATE_JUDGES = { 'code-review': 'code-reviewer', 'design-review': DESIGN, security: 'security-reviewer', 'check-adrs': 'check-adrs', language: 'language-judge' }
 /** What a resolution cell did with its finding, by the word it starts with. */
-const OUTCOMES = { FIXED: 'fixed', REFACTORED: 'refactored', RESTORED: 'restored', JUSTIFIED: 'justified', CLAIM: 'claim', RULED: 'ruled', DECIDED: 'decided' }
+const OUTCOMES = { FIXED: 'fixed', REFACTORED: 'refactored', RESTORED: 'restored', JUSTIFIED: 'justified', CLAIM: 'claim', RULED: 'ruled', DECIDED: 'decided', DEFERRED: 'deferred' }
 /** The outcomes that leave a finding neither fixed, decided nor dismissed, so a small change with only these runs no resolutions pass. */
 export const NOT_RESOLVED = ['justified', 'claim']
 /** A remedy cell that names a second remedy: a semicolon, a plus, or "and" or "or" before a second verb. */
@@ -163,7 +175,7 @@ async function main(args, projectDir) {
   const rows = tableUnder(markdown, 'Resolutions', RESOLUTIONS).map((row) => ({ ...row, class: unquote(row.class), step: unquote(row.step) }))
   const ledgerRows = ledgerRowsOf(markdown)
   const exists = (file) => existsSync(resolve(projectDir, file))
-  const provesRed = (log, test) => readFileSync(resolve(projectDir, log), 'utf8').trimEnd().split('\n').at(-1) === `red: ${test.replaceAll('\\|', '|')}`
+  const redFault = (log, test) => faultOf(resolve(projectDir, log), test)
   const problems = []
   // Each ledger's report, read once: the findings count and the Ledger table both need it.
   const reports = new Map(sources.filter(({ agent, transcript }) => agent.startsWith(LEDGER) && exists(transcript)).map(({ agent, transcript }) => [agent, ledgerReport(resolve(projectDir, transcript), { saved: false })]))
@@ -175,6 +187,7 @@ async function main(args, projectDir) {
   for (const { agent, transcript, findings } of sources) {
     if (named.has(agent)) problems.push(`${agent}: two sources name this agent. A re-run's row names it with its label, ${agent}-2, ${agent}-3 and on.`)
     named.add(agent)
+    if (!UNBRIEFED.test(agent) && !briefedAs(agent)) problems.push(misnamedSource(agent))
     if (!exists(transcript)) problems.push(`${agent}: no transcript at ${transcript}.`)
     const mine = rows.filter((row) => row.agent === agent)
     const survivors = /^survivors\s+(\S+)$/.exec(findings)?.[1]
@@ -211,7 +224,7 @@ async function main(args, projectDir) {
   for (const [agent, report] of reports) {
     const transcript = sources.find((source) => source.agent === agent).transcript
     const later = sources.map((source) => source.agent).filter((other) => ledgerRun(other) > ledgerRun(agent))
-    problems.push(...ledgerProblems(agent, transcript, report, { ledgerRows, rows, exists, provesRed, later, final: values.final }))
+    problems.push(...ledgerProblems(agent, transcript, report, { ledgerRows, rows, exists, redFault, later, final: values.final }))
   }
   const agents = new Set(sources.map(({ agent }) => agent))
   problems.push(...missingJudges(projectDir, agents))
@@ -276,7 +289,7 @@ async function main(args, projectDir) {
       const fixed = FIXED.exec(resolution)
       if (!fixed) problems.push(`${id}: a FIXED cell reads "FIXED: <test> — red <log path>", not "${resolution}".`)
       else if (!exists(fixed[2])) problems.push(`${id}: the FIXED cell cites ${fixed[2]}, which does not exist.`)
-      else if (!provesRed(fixed[2], fixed[1])) problems.push(`${id}: the FIXED cell cites ${fixed[2]}, ${NO_RED(fixed[1])}`)
+      else if (redFault(fixed[2], fixed[1])) problems.push(`${id}: the FIXED cell cites ${fixed[2]}, ${redFault(fixed[2], fixed[1])}`)
     } else if (/^REFACTORED\b/.test(resolution)) {
       const refactored = REFACTORED.exec(resolution)
       if (!agent.startsWith(DESIGN)) problems.push(`${id}: only a design finding is fixed by a refactor; a ${agent} finding is FIXED with a recorded red.`)
@@ -296,6 +309,9 @@ async function main(args, projectDir) {
       else if (!issue.includes(flat(ruled))) problems.push(`${id}: the RULED cell quotes "${ruled}", which ${unquoted} does not state. Record the user's words on the issue, or, if they gave none, log it as a decision.`)
     } else if (/^DECIDED\b/.test(resolution)) {
       if (!/^DECIDED: \S/.test(resolution) || !(logged || stands)) problems.push(`${id}: a DECIDED cell reads "DECIDED: <the option> — D-<n>", or ends with the standing answer that settled it, " — standing \"<the user's words>\"", not "${cell}".`)
+    } else if (/^DEFERRED\b/.test(resolution)) {
+      const deferred = DEFERRED.exec(resolution)
+      if (!deferred || (deferred[1] && !exists(deferred[1]))) problems.push(`${id}: a DEFERRED cell names the filed issue that owns the finding, "DEFERRED: <issue> — <what is left to it>", the issue as #n, owner/repo#n, its URL or, on a local tracker, the path of its file, not "${resolution}". File one, or cite the one there is: a deferral nobody filed is lost.`)
     } else if (values.final && /^CLAIM\b/.test(resolution)) {
       const open = openClaim(projectDir, resolution)
       if (open) problems.push(`${id}: ${open}`)
@@ -417,7 +433,7 @@ function subjectsOf(sources, rows, pathOf) {
  * none of its forms, an id two rows share, a mutation that won't read, is a problem until a later
  * ledger replaces it.
  */
-function ledgerProblems(agent, transcript, report, { ledgerRows, rows, exists, provesRed, later, final }) {
+function ledgerProblems(agent, transcript, report, { ledgerRows, rows, exists, redFault, later, final }) {
   if (report === null) return [`${agent}: ${transcript} holds no hand-back, so its MET (test) rows can't be held to their reds.`]
   const problems = []
   const { rows: testList, faults } = testRows(report)
@@ -442,7 +458,7 @@ function ledgerProblems(agent, transcript, report, { ledgerRows, rows, exists, p
     const [met, demoted, superseded] = [MET.exec(row.red), DEMOTED.exec(row.red), SUPERSEDED.exec(row.red)]
     if (met && met[1] !== test) problems.push(`${agent} ${id}: the red names "${met[1]}", and the row's test is "${test}".`)
     else if (met && !exists(met[2])) problems.push(`${agent} ${id}: the red cites ${met[2]}, which does not exist.`)
-    else if (met && !provesRed(met[2], test)) problems.push(`${agent} ${id}: the red cites ${met[2]}, ${NO_RED(test)}`)
+    else if (met && redFault(met[2], test)) problems.push(`${agent} ${id}: the red cites ${met[2]}, ${redFault(met[2], test)}`)
     else if (demoted && !rows.some((each) => each.id.split('.')[0] === demoted[1] && each.agent === agent)) problems.push(`${agent} ${id}: MISSING → ${demoted[1]} cites no Resolutions row of ${agent}.`)
     else if (superseded && !later.includes(superseded[1]) && !waits(superseded[1])) problems.push(`${agent} ${id}: LEDGER → ${superseded[1]} names no later ledger the Sources list.`)
     else if (!met && !demoted && !superseded) problems.push(`${agent} ${id}: a Ledger cell reads ${cellForms}, not "${row.red}".`)
@@ -453,12 +469,18 @@ function ledgerProblems(agent, transcript, report, { ledgerRows, rows, exists, p
   return problems
 }
 
+/** Why the [log] is no evidence of a red of [test], after its name, or null when red-proof recorded that red in it. */
+function faultOf(log, test) {
+  if (readFileSync(log, 'utf8').trimEnd().split('\n').at(-1) !== `red: ${test.replaceAll('\\|', '|')}`) return NO_RED(test)
+  return isRecorded(log) ? null : 'which red-proof.mjs did not write, or which changed since, so nothing shows what ran. Prove it with red-proof.mjs, and cite the log it prints; a test in a runner it has no command for needs that runner under `testRunners` in the project config.'
+}
+
 /** Why a log that doesn't end with red-proof's line for [test] is no evidence, after the log's name. */
 const NO_RED = (test) => `which doesn't end "red: ${test}", so it records no red of that test: the proof stopped, or was another test's. Prove it with red-proof.mjs, and cite the log it prints.`
 
-/** The judges missing from [agents], the pack's sources: those every sign-off runs, and those the branch's plan selected. A re-run or a stack's own counts as its agent. */
+/** The judges missing from [agents], the pack's sources: those every sign-off runs, and those the branch's plan selected. A re-run counts as its agent. */
 function missingJudges(projectDir, agents) {
-  const has = (judge) => [...agents].some((agent) => agent === judge || new RegExp(`^${judge}(?:-\\d+$|\\s*\\()`).test(agent))
+  const has = (judge) => [...agents].some((agent) => agent === judge || new RegExp(`^${judge}-\\d+$`).test(agent))
   const plan = lastPlan(projectDir)
   const selected = Object.entries(GATE_JUDGES).filter(([gate]) => plan?.gates?.includes(gate)).map(([gate, judge]) => [judge, `the plan selected ${gate}`])
   if (plan?.diagrams) selected.push(['diagram-auditor', "the plan names docs for it"])

@@ -7,6 +7,7 @@ import { existsSync, mkdirSync, readdirSync, readFileSync, realpathSync, rmSync,
 import { dirname, join, relative } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { readEvents } from './events.mjs'
+import { recordRed } from './red-log.mjs'
 import { git, gitProject, runScript, writeFiles } from './git-fixture.mjs'
 import { auditedAt, codeNow, copyDir, lastPlan, roundsOf, saveAnswered, saveCheck, savePlan, saveRound, saveVersions } from './sign-off-state.mjs'
 import { tempDir } from './temp-dir.mjs'
@@ -133,6 +134,23 @@ test('--slot takes its value literally, and --slot-file reads one from a file', 
   // Then the @ value stands as typed and the file's text fills its slot
   assert.equal(status, 0, stderr)
   assert.match(stdout, /\nWhat it does: The cart total starts at 1\.\nThe issue it claims to deliver: @acme\/cart#12\n/)
+})
+
+test('a label no source can go by is refused before its brief is saved', () => {
+  // Given a project on a feature branch, and labels with a space, a bracket and a slash in them
+  const dir = project()
+  const labels = ['round 2', 'a(b)', 'x/y']
+  const slots = ['--slot', 'what=The cart total starts at 1.', '--slot', 'issue=none', '--slot', 'parent=none', '--slot', 'files=none']
+
+  // When the adversary's brief is rendered under each
+  const results = labels.map((label) => render(dir, ['adversary', '--label', label, ...slots]))
+
+  // Then each stops, says what a label may hold, and saves nothing
+  for (const { status, stdout } of results) {
+    assert.equal(status, 1)
+    assert.match(stdout, /^STOP: a label names a file and a source of the pack, so it holds no space, bracket, \| or slash/)
+  }
+  assert.equal(existsSync(signOffDir(dir, 'briefs')), false)
 })
 
 test('a blind arbiter’s brief needs a label, so one split’s brief never overwrites another’s', () => {
@@ -266,6 +284,50 @@ test('the acceptance ledger’s brief leaves out the name forms line when no sta
   }
 })
 
+test('the acceptance ledger’s brief leaves out what the commit changed outside a project in a folder of its repo', () => {
+  // Given a project in a folder of its repo, its react stack at its top, and a commit that changes only a file beside it
+  const configOf = `import { defineConfig } from 'skrymer-ai'\n\nexport default defineConfig({ stacks: { react: { roots: ['.'] } } })\n`
+  const dir = gitProject({ 'apps/shop/.claude/skrymer-ai.config.mjs': configOf, 'apps/shop/package.json': '{}\n', 'tools/a.ts': 'a\n' }, { 'tools/a.ts': 'b\n' })
+  git(dir, 'commit', '-qam', 'Change a tool')
+
+  // When the ledger's brief is rendered from the project
+  const { status, stdout, stderr } = render(join(realpathSync(dir), 'apps', 'shop'), ['acceptance-ledger', '--slot', 'what=A tool changes.', '--slot', 'issue=gh issue view 12', '--slot', 'files=none'])
+
+  // Then no stack claims the file, so the line is left out
+  assert.equal(status, 0, stderr)
+  assert.doesNotMatch(stdout, /names a test/)
+})
+
+test('the acceptance ledger’s brief gives the form of each further runner the change touches, and how to tell a shared name apart', () => {
+  // Given react and web-e2e at one root, whose pack declares Playwright, and a changed component
+  const configOf = `import { defineConfig } from 'skrymer-ai'\n\nexport default defineConfig({ stacks: { react: { roots: ['web'] }, 'web-e2e': { roots: ['web'] } } })\n`
+  const dir = gitProject({ '.claude/skrymer-ai.config.mjs': configOf, 'web/package.json': '{}\n', 'web/a.ts': 'a\n' }, { 'web/a.ts': 'b\n' })
+  git(dir, 'commit', '-qam', 'Change a')
+
+  // When the ledger's brief is rendered
+  const { status, stdout, stderr } = render(dir, ['acceptance-ledger', '--slot', 'what=A changes.', '--slot', 'issue=gh issue view 12', '--slot', 'files=none'])
+
+  // Then it names both forms, and puts the runner first where a name is shared
+  assert.equal(status, 0, stderr)
+  assert.match(stdout, /row: web \(react\): the names of its enclosing [^\n]*; web \(web-e2e\), a test playwright runs: the names of its enclosing [^\n]*checkout > pays by card\. A name that tests of two of these runners share takes its runner first, playwright: <name>, or test: <name> for the stack's own command$/m)
+})
+
+test('an agent named with its core: prefix gets the same brief, and another plugin’s is refused', () => {
+  // Given a committed change
+  const dir = project()
+  const slots = ['--slot', 'what=The cart total starts at 1.', '--slot', 'issue=none', '--slot', 'parent=none', '--slot', 'files=none']
+
+  // When the adversary's brief is rendered by both names, and one is asked for another plugin's agent
+  const [bare, prefixed] = ['adversary', 'core:adversary'].map((agent) => render(dir, [agent, ...slots]))
+  const other = render(dir, ['web-e2e:adversary', ...slots])
+
+  // Then both give one brief, saved under one name, and the other is refused with core's form
+  assert.equal(prefixed.status, 0, prefixed.stdout)
+  assert.equal(prefixed.stdout, bare.stdout)
+  assert.equal(prefixed.stderr, bare.stderr)
+  assert.deepEqual([other.status, other.stdout], [1, 'STOP: "web-e2e:adversary" isn\'t one of core\'s agents, and only those have a brief template. Name one as core:<agent> or <agent>, such as core:adversary.\n'])
+})
+
 test('the design reviewer’s brief names the quality attributes the architecture ADR records, or none when it records no targets', () => {
   // Given a change whose committed architecture ADR records quality attributes, one whose ADR marks them not recorded, and one with no ADR
   const recorded = project()
@@ -342,7 +404,7 @@ test('the retro miner’s brief names the design findings logs, or none when the
   assert.equal(after.stdout.match(/^The design findings logs: (.+)$/m)?.[1], join(dir, 'docs', 'design-findings'))
 })
 
-test('the retro miner’s brief carries the run’s rounds and the conductor’s usage, which may be unavailable', () => {
+test('the retro miner’s brief names the file of the run’s rounds and the conductor’s usage', () => {
   // Given a branch and the run summary transcript.mjs printed
   const dir = project()
   writeFileSync(join(dir, 'run.txt'), '--- rounds per gate\ncode-reviewer: 2 rounds (findings 3, 2)\n--- conductor usage\nunavailable: no session transcript at /s.jsonl\n')
@@ -352,9 +414,9 @@ test('the retro miner’s brief carries the run’s rounds and the conductor’s
   const rendered = render(dir, ['retro-miner', ...slots, '--slot-file', 'usage=run.txt'])
   const without = render(dir, ['retro-miner', ...slots])
 
-  // Then the brief carries the summary whole, and leaving it out stops the render
+  // Then the brief names the summary's file, and leaving it out stops the render
   assert.equal(rendered.status, 0, rendered.stderr)
-  assert.match(rendered.stdout, /\nThe run's rounds per gate, each agent's usage and the conductor's usage:\n--- rounds per gate\ncode-reviewer: 2 rounds \(findings 3, 2\)\n--- conductor usage\nunavailable: no session transcript at \/s\.jsonl\n/)
+  assert.equal(rendered.stdout.match(/^The run summary, .*: (.+)$/m)?.[1], `read ${join(dir, 'run.txt')}`)
   assert.match(without.stdout, /^STOP: the retro-miner brief needs every slot filled \("none" when it has nothing\): usage\.\n$/)
 })
 
@@ -504,22 +566,27 @@ test('a slot read from a file keeps the backticks, quotes and dollar signs a STO
   assert.ok(stdout.includes(`The app: ${stop}. Targets: x\n`), stdout)
 })
 
-test('the retro miner’s brief carries the whole instance’s summary, every session of the issue, the rework report across issues, and the conformance auditor’s report', () => {
-  // Given a branch, the instance summary transcript.mjs run --issue printed, and the report rework.mjs printed
+test('the retro miner’s brief names the files of the instance’s summary and the rework report, however long, and carries a one-line report', () => {
+  // Given a branch, and an instance summary and a rework report of tens of KB
   const dir = project()
-  writeFileSync(join(dir, 'instance.txt'), '--- instance: issue 12\nsessions: 3 recorded, 0 unavailable\n--- phases\nbefore the sign-off: tokens 900,000 (75%), active 2h 0m\n')
-  writeFileSync(join(dir, 'rework.txt'), '--- rework across 2 issues: 12, 42\n--- recurring across issues\nedge-case: 2 findings in issues 12, 42; by code-reviewer 2; catchable at test 2\n')
+  writeFileSync(join(dir, 'instance.txt'), `--- instance: issue 12\n${'before the sign-off: tokens 900,000 (75%), active 2h 0m\n'.repeat(1000)}`)
+  writeFileSync(join(dir, 'rework.txt'), `--- rework across 2 issues: 12, 42\n${'edge-case: 2 findings in issues 12, 42; by code-reviewer 2; catchable at test 2\n'.repeat(1000)}`)
   const slots = ['--slot', 'transcripts=report-adversary.txt', '--slot', 'pack=pack.md', '--slot', 'memory=none', '--slot', 'usage=unavailable', '--slot', 'audit=Conformance: no deviations', '--slot-file', 'rework=rework.txt']
 
   // When the retro miner's brief is rendered with the instance summary, and without it
   const rendered = render(dir, ['retro-miner', ...slots, '--slot-file', 'instance=instance.txt'])
   const without = render(dir, ['retro-miner', ...slots])
+  const gone = render(dir, ['retro-miner', ...slots, '--slot-file', 'instance=gone.txt'])
+  const pasted = render(dir, ['retro-miner', ...slots, '--slot', 'instance=--- instance: issue 12\nsessions: 3 recorded'])
 
-  // Then the brief carries the summary and the rework report whole and the auditor's report, and leaving the summary out stops the render
-  assert.ok(rendered.stdout.includes("\nThe project's rework across every recorded issue: sign-off re-entries, rework time, idle time and waiting for the user, each gate's runs, agent time, rounds, findings and fixes, findings by gate, class and step, and each class recurring across issues:\n--- rework across 2 issues: 12, 42\n--- recurring across issues\nedge-case: 2 findings in issues 12, 42; by code-reviewer 2; catchable at test 2\n"), rendered.stdout)
+  // Then the brief holds the paths and stays small; leaving the summary out, a file that isn't there and its text pasted each stop the render
   assert.equal(rendered.status, 0, rendered.stderr)
-  assert.ok(rendered.stdout.includes("\nThe conformance auditor's report, each deviation in it already tagged and routed:\nConformance: no deviations\n"), rendered.stdout)
-  assert.match(rendered.stdout, /\nThe whole workflow instance, every session that worked on the issue, its phases, biggest costs and workflow events:\n--- instance: issue 12\nsessions: 3 recorded, 0 unavailable\n--- phases\nbefore the sign-off: tokens 900,000 \(75%\), active 2h 0m\n/)
+  assert.ok(rendered.stdout.includes("\nThe conformance auditor's report, each deviation in it already tagged and routed: Conformance: no deviations\n"), rendered.stdout)
+  assert.equal(rendered.stdout.match(/^The instance summary, .*: (.+)$/m)?.[1], `read ${join(dir, 'instance.txt')}`)
+  assert.equal(rendered.stdout.match(/^The rework report, .*: (.+)$/m)?.[1], `read ${join(dir, 'rework.txt')}`)
+  assert.ok(rendered.stdout.length < 2000, `${rendered.stdout.length} characters`)
+  assert.match(gone.stdout, /^STOP: --slot-file instance: cannot read gone\.txt \(ENOENT\)\.\n$/)
+  assert.match(pasted.stdout, /^STOP: --slot instance: the retro-miner brief names a file to read there, .* --slot-file instance=<file>\.\n$/)
   assert.match(without.stdout, /^STOP: the retro-miner brief needs every slot filled \("none" when it has nothing\): instance\.\n$/)
 })
 
@@ -1103,6 +1170,7 @@ test('the resolutions brief leaves out each Ledger row that waits for a ledger s
   const report = `| id | criterion | verdict | evidence |\n| --- | --- | --- | --- |\n${['adds two', 'adds three', 'adds none'].map((name, at) => `| AC-${at + 1} | "A criterion." | MET (test: ${name}) | web/app/cart.ts:1 |\n`).join('')}\n## Mutations\n\n\`\`\`json\n[]\n\`\`\`\n`
   writeFileSync(join(dir, 'log.txt'), `${JSON.stringify({ type: 'assistant', message: { role: 'assistant', content: [{ type: 'tool_use', id: 'h', name: 'SubagentHandback', input: { message: report } }] } })}\n`)
   writeFileSync(join(dir, 'red.log'), 'red: adds none\n')
+  recordRed(join(dir, 'red.log'))
   const SOURCES = ['test-weakening', 'adversary', 'acceptance-ledger'].map((agent) => `| ${agent} | log.txt | 0 |\n`).join('')
   const pack = (file, cell) =>
     writeFileSync(
@@ -1110,7 +1178,9 @@ test('the resolutions brief leaves out each Ledger row that waits for a ledger s
       `## Sources\n\n| agent | transcript | findings |\n| --- | --- | --- |\n${SOURCES}\n## Resolutions\n\n| id | agent | finding | remedy | resolution | class | step |\n| --- | --- | --- | --- | --- | --- | --- |\n\n## Ledger\n\n| ledger | id | red |\n| --- | --- | --- |\n${[cell('adds two'), cell('adds three'), 'MET: adds none — red red.log'].map((red, at) => `| acceptance-ledger | AC-${at + 1} | ${red} |\n`).join('')}`
     )
   writeFileSync(join(dir, 'two.log'), 'red: adds two\n')
+  recordRed(join(dir, 'two.log'))
   writeFileSync(join(dir, 'three.log'), 'red: adds three\n')
+  recordRed(join(dir, 'three.log'))
   pack('waiting.md', () => 'LEDGER → acceptance-ledger-2')
   pack('proved.md', (name) => `MET: ${name} — red ${name.split(' ')[1]}.log`)
   const resolutions = (file) => render(dir, ['resolutions', '--slot', 'what=x', '--slot', `pack=${file}`, '--slot', 'rows=all', '--slot', 'transcripts=none', '--slot', 'runs=none', '--slot', 'scratch=not allowed'])

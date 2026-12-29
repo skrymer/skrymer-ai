@@ -106,3 +106,11 @@ The two rounds don't cap checks, walks and break-it testers after a fix. Since #
 Weighed and not taken: waiting for the user wherever a criterion is left unmet, which is safer for the criteria and can take hours, and letting later break-it testers derive no new charters, since a change that gets through is new code.
 
 **What it may miss.** Real improvements wait for the follow-up issue: in that sign-off's own random tests, wrongly refused files of one rare kind went from 2,762 to 0 of 240,000 in the changes after the sixth. The limit can be got round by moving a fix into another file, or by ending the sign-off and starting another, and a file may go back and forth between versions that passed. The event log shows each.
+
+## Amended: it may ask for a missing issue, before it begins
+
+A change that no issue describes was judged against no criteria, though what the user wanted was in their own words in the session (#295). The ledger came back SKIPPED, and the issue was filed in the middle of the sign-off or not at all.
+
+- **The plan says so and offers to file one**, when the branch names no issue, none was given with `--issue`, and the change touches source of a stack a user sees, which its pack marks `userFacing`. The issue holds the user's words and only the criteria those ask for, and is filed on their yes.
+- **It is asked once, before any gate runs**, when nothing waits on the answer yet. The question hook lets these words through until then and refuses them after, so 7 holds for the rest of the run.
+- **A no, a run with nobody there, and a change no user sees go on as before**, with a SKIPPED ledger that the report names.

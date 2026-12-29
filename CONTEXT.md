@@ -76,7 +76,7 @@ Everything the workflow did for one issue, across every session that worked on i
 _Avoid_: the sign-off's cost standing in for the issue's; guessing a session whose transcript is gone.
 
 **Session ledger**:
-The per-issue record of every session that worked on it, `skrymer-ai/sessions/<issue>.tsv` in the repo's common git dir: one row per session start (with its source: startup, resume, clear, compact or fork) and one for a session first seen at a turn's end, each with its session id, branch and transcript path. Core's SessionStart and Stop hook writes it, and only on a branch whose name starts with an issue number.
+The per-issue record of every session that worked on it, `skrymer-ai/sessions/<issue>.tsv` in the repo's common git dir: one row per session start (with its source: startup, resume, clear, compact or fork) and one for a session first seen at a turn's end, each with its session id, branch and transcript path. Core's SessionStart and Stop hook writes it, and only on a branch that names its issue: its last path segment starts with the number, after `issue-` or `gh-` or before a word, and the default branch names none.
 _Avoid_: committing it; recording a session on the default branch.
 
 **Workflow event log**:

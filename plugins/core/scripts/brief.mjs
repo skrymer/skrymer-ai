@@ -15,7 +15,8 @@
  * the acceptance ledger `testNames`, how each stack root the change touches names a test, a line
  * left out when none names its form; and
  * for the retro miner `findings`, the directory of every branch's design findings log, or "none". It takes
- * every other slot from `--slot`, taken literally, or `--slot-file`, read from a file. A slot left
+ * every other slot from `--slot`, taken literally, or `--slot-file`, read from a file; the retro miner's
+ * summaries and reports are too long to send, so its brief names each file for it to read. A slot left
  * unfilled stops the render: "none" is a value, an absent slot is not.
  *
  * It prints the brief, exactly as it is to be sent, and saves it in the repo's git dir under
@@ -48,10 +49,11 @@ import { dirname, join, relative, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { parseArgs } from 'node:util'
 import { branchOf, NoBaseline } from './branch.mjs'
-import { loadConfig, requiredSkills, stackHolding } from './config.mjs'
+import { DEFAULT_RUNNER, insideRoot, loadConfig, requiredSkills, stackHolding } from './config.mjs'
 import { decisionsFile } from './decisions.mjs'
 import { LOGS } from './design-findings-logs.mjs'
 import { LABELLED, labelNeeded } from './labelled-agents.mjs'
+import { briefedAs, coreAgent } from './rendered-briefs.mjs'
 import { logEvent } from './events.mjs'
 import { existingArchitectureAdr, unrecorded } from './architecture-adr.mjs'
 import { rulingsIn, trusted } from './issue-text.mjs'
@@ -80,6 +82,8 @@ const WHOLE = 2
 const TOLD = [TESTER, 'verdict-auditor', 'mutant-triager']
 /** The agents whose brief is noted beside the rounds: the verdict auditor's judges what was carried, and the other two make a sign-off an audited one. */
 const NOTED = ['verdict-auditor', 'conformance-auditor', 'retro-miner']
+/** The slots whose `--slot-file` the brief names for the agent to read, not holds: a long sign-off's are too much text to send as printed. */
+const NAMED = { 'retro-miner': ['usage', 'instance', 'rework', 'audit'] }
 /** The judges only a sign-off launches: core:check-adrs, a mutation sweep and a walk-through brief theirs on their own too. */
 const JUDGES = new Set(['code-reviewer', 'design-reviewer', 'security-reviewer', 'language-judge', 'diagram-auditor', 'adversary', 'acceptance-ledger', RESOLUTIONS])
 
@@ -92,11 +96,15 @@ async function main(argv, projectDir) {
     options: { slot: { type: 'string', multiple: true }, 'slot-file': { type: 'string', multiple: true }, label: { type: 'string' }, commit: { type: 'string' }, base: { type: 'string' }, issue: { type: 'string' } },
   })
   if (positionals.length !== 1) throw new Stop('usage: brief.mjs <agent> [--label <name>] [--commit <sha>] [--base <ref>] [--issue <file>] --slot <name>=<value> … --slot-file <name>=<file> …')
-  const [agent] = positionals
+  const agent = coreAgent(positionals[0], Stop)
   const name = values.label ? `${agent}-${values.label}` : agent
   const template = templateOf(agent)
   if (Object.hasOwn(LABELLED, agent) && !values.label) throw new Stop(labelNeeded(agent, 'its brief'))
-  const given = { ...slotsGiven(values.slot ?? [], '--slot', (value) => value), ...slotsGiven(values['slot-file'] ?? [], '--slot-file', (value, slot) => readSlot(projectDir, slot, value)) }
+  if (values.label && !briefedAs(name)) throw new Stop(`a label names a file and a source of the pack, so it holds no space, bracket, | or slash, as "${values.label}" does. Name it with letters, digits and dashes, such as --label 2.`)
+  const named = NAMED[agent] ?? []
+  const given = { ...slotsGiven(values.slot ?? [], '--slot', (value) => value), ...slotsGiven(values['slot-file'] ?? [], '--slot-file', (value, slot) => (named.includes(slot) ? fileSlot : readSlot)(projectDir, slot, value)) }
+  const inlined = named.find((slot) => given[slot]?.includes('\n'))
+  if (inlined) throw new Stop(`--slot ${inlined}: the ${agent} brief names a file to read there, so it stays small enough to send. Save the text and give it with --slot-file ${inlined}=<file>.`)
   const wanted = [...new Set([...template.matchAll(/\{(\w+)\}/g)].map((match) => match[1]))]
   const asked = wanted.filter((slot) => !FROM_BRANCH.includes(slot))
   const extra = Object.keys(given).filter((slot) => !asked.includes(slot))
@@ -283,10 +291,11 @@ function mustLint(projectDir, pack, issue) {
  */
 export const briefHash = (brief) => createHash('sha256').update(brief.replace(/\n+$/, '')).digest('hex')
 
-/** The files [commit] changed and doesn't delete, from [projectDir]. */
+/** The files in [projectDir] that [commit] changed and doesn't delete, from there. */
 function changedFiles(projectDir, { top, base, git }, commit) {
   const changed = git('-c', 'core.quotePath=false', 'diff', '--name-only', '--diff-filter=d', base, commit).split('\n').filter(Boolean)
-  return changed.map((file) => relative(projectDir, join(top, file)))
+  // A project in a folder of its repo has no stack or rule for what lies outside it.
+  return changed.map((file) => relative(projectDir, join(top, file))).filter(insideRoot)
 }
 
 /** The playbooks the files [commit] changed follow, from the project's file rules, or "none". Core's skills are process, not playbooks. */
@@ -301,15 +310,20 @@ async function playbooks(projectDir, branch, commit) {
  * `<root> (<pack>): <form>` joined by "; ", so the acceptance ledger names a MET (test) row's test
  * as red-proof runs it. A file under nested roots takes the innermost, as red-proof does, a root
  * with no form says so beside one with a form, and a config with errors says so. With no touched
- * root naming its form it is null, and the brief leaves the line out: a "none" beside "MET (test)"
+ * root naming its form, nor a further runner of one (ADR 0063), it is null, and the brief leaves the line out: a "none" beside "MET (test)"
  * reads as though no test could pin a row.
  */
 async function testNames(projectDir, branch, commit) {
   const { config, errors } = await loadConfig(projectDir, PLUGIN_ROOT)
   if (errors) return `unknown: the project's config has errors (${errors.join(' ')})`
-  const touched = [...new Set(changedFiles(projectDir, branch, commit).map((file) => stackHolding(config, file)).filter(Boolean))]
-  if (!touched.some(({ name }) => name)) return null
-  return touched.map(({ pack, root, name }) => `${root || '.'} (${pack}): ${name?.form ?? "no form declared, so name it as the stack's test command selects one"}`).join('; ')
+  const changed = changedFiles(projectDir, branch, commit)
+  const touched = [...new Set(changed.map((file) => stackHolding(config, file)).filter(Boolean))]
+  const further = (config?.runners ?? []).filter(({ root }) => changed.some((file) => !root || file.startsWith(`${root}/`)))
+  if (!further.length && !touched.some(({ name }) => name)) return null
+  const forms = touched.map(({ pack, root, name }) => `${root || '.'} (${pack}): ${name?.form ?? "no form declared, so name it as the stack's test command selects one"}`)
+  if (!further.length) return forms.join('; ')
+  const apart = further.map(({ label }) => `${label}: <name>`).join(' or ')
+  return `${[...forms, ...further.map(({ pack, root, runner, name }) => `${root || '.'} (${pack}), a test ${runner} runs: ${name.form}`)].join('; ')}. A name that tests of two of these runners share takes its runner first, ${apart}${touched.length ? `, or ${DEFAULT_RUNNER}: <name> for the stack's own command` : ''}`
 }
 
 /**
@@ -366,6 +380,12 @@ function slotsGiven(pairs, option, read) {
       return [slot, read(value, slot)]
     })
   )
+}
+
+/** What the brief says of [file] in [projectDir], for [slot], one it names: its path, after a check that it can be read. */
+function fileSlot(projectDir, slot, file) {
+  readSlot(projectDir, slot, file)
+  return `read ${resolve(projectDir, file)}`
 }
 
 /** The text of [file] in [projectDir], less its final newline, for [slot]. */

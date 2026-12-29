@@ -792,6 +792,7 @@ export default {
   // The walk-through drives the Electron app itself, built from source with the shell spawning its
   // backend, its main window sized to each target; it supersedes a web-e2e walk of the SPA in a browser,
   // which never sees the preload, app:// or the shell (skrymer-ai ADR 0041). The SPA is the one beside the shell.
+  userFacing: true,
   verify: { targets: { window: [1280, 800] }, supersedes: [{ pack: 'web-e2e', root: '../frontend' }] },
   // What the walk-through needs before the sign-off spends anything (skrymer-ai ADR 0042): on Linux with
   // no display, xvfb-run to give the app one, as scripts/verify-app.mjs runs it; and a launch contract
@@ -836,6 +837,8 @@ export default {
   test: ['pnpm', 'exec', 'vitest', 'run', '-t', '{testPattern}', '--reporter=default', '--reporter=junit', '--outputFile.junit={report}'],
   // How `-t` names one test, which the acceptance ledger is briefed with, as the react pack's.
   testName: { form: 'the names of its enclosing describe blocks and the test\'s own name, joined by " > ", on one line, with no file name, as Vitest\'s -t matches a full name: shell > window > opens at its saved size' },
+  // The files declaring Vitest's tests, by which red-proof tells one from a test in e2e/, which is Playwright's.
+  testFiles: ['*.{test,spec}.{js,mjs,cjs,jsx,ts,mts,cts,tsx}', '!(e2e)/**/*.{test,spec}.{js,mjs,cjs,jsx,ts,mts,cts,tsx}'],
   check: [
     ['pnpm', 'typecheck'],
     ['pnpm', 'lint'],
