@@ -382,3 +382,19 @@ test("each stack's triager is read by its own rows", () => {
   assert.deepEqual(rowsOf(dir), [GUARD_ROW])
   assert.match(readFileSync(join(dir, 'docs/known-survivors/api.md'), 'utf8'), /^\| api\/src\/main\/kotlin\/Order\.kt .*every price is 0/m)
 })
+
+test('asked from a folder that is not the project, it stops rather than say that nothing stands', () => {
+  // Given a project with a standing verdict and its survivors file's full path
+  const dir = project([GUARD])
+  add(dir)
+  const survivors = join(dir, '.git/skrymer-ai/mutation/react-web.survivors.tsv')
+
+  // When it is asked for from the scripts' folder, and from the project
+  const elsewhere = runScript(SCRIPT, dirname(SCRIPT), ['standing', survivors])
+  const here = runScript(SCRIPT, dir, ['standing', survivors])
+
+  // Then the first stops and says where to run it, and the second names the file
+  assert.equal(elsewhere.status, 1)
+  assert.match(elsewhere.stdout, /^STOP: .*web\/src\/cart\.ts.*Run this from the project root/)
+  assert.equal(here.stdout, `${FILE}\n`)
+})

@@ -26,7 +26,7 @@
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { basename, dirname, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
-import { escapeRegex, loadConfig } from './config.mjs'
+import { CONFIG_PATH, escapeRegex, loadConfig } from './config.mjs'
 import { cells, RESOLUTIONS, Stop, tableUnder } from './pack-lint.mjs'
 import { timesIn } from './mutated-text.mjs'
 
@@ -67,6 +67,8 @@ async function rootsOf(projectDir) {
 
 function standing(survivors, projectDir) {
   const { mutants } = sweepAt(resolve(projectDir, survivors))
+  // From another folder every file is missing, and `none` would lose the verdicts unseen. In the project they may all be gone.
+  if (mutants.length && !existsSync(join(projectDir, CONFIG_PATH)) && !mutants.some(({ file }) => existsSync(join(projectDir, file)))) throw new Stop(`${mutants[0].file}, which ${survivors} names, isn't under ${projectDir}. Run this from the project root.`)
   // A sweep is one stack's, so its first survivor's nearest known survivors file is that stack's.
   const root = mutants.length ? rootAbove(mutants[0].file, projectDir) : undefined
   const file = root === undefined ? null : known(projectDir, root)
