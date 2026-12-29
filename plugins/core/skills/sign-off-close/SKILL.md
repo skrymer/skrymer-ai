@@ -57,7 +57,7 @@ and runs `node <scripts>/sign-off.mjs done`, its last command, on the branch it 
    before the summaries, so its cost is in the instance summary the retro judges.
 6. **Retro**, when it is due. Save two summaries and the rework report:
    - the run summary, `node <scripts>/transcript.mjs run --pack <pack> <every transcript>`: each gate's rounds,
-     each agent's usage and timing, and your own usage, read from the session transcript the
+     each agent's usage and timing, less any agent launched before this sign-off, and your own usage, read from the session transcript the
      subagents sit under, or "unavailable";
    - the instance summary, `node <scripts>/transcript.mjs run --instance`, for the issue the branch names, read
      from the branch by the script itself: every session that worked on the issue, as core's hooks
@@ -74,7 +74,7 @@ and runs `node <scripts>/sign-off.mjs done`, its last command, on the branch it 
    Spawn the **retro miner** (`core:retro-miner`) with every transcript report, the pack, the
    base, the design findings logs, both summaries (`--slot-file usage=…`,
    `--slot-file instance=…`), the rework report (`--slot-file rework=…`) and the conformance auditor's report (`--slot-file audit=…`), which
-   its brief names, so it proposes none of the routed deviations again. It reports the instance's three biggest
+   its brief names for it to read, so it proposes none of the routed deviations again. It reports the instance's three biggest
    costs in tokens and time, each with a cut or why it bought quality, and proposes lessons, each
    with evidence and the one file it belongs in, a design finding that recurs as a lint or
    architecture-test rule, and cuts in tokens or time, each tagged `project` or `workflow`, with

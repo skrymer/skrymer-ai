@@ -33,6 +33,9 @@ Your brief gives you:
 - the conformance auditor's report: each conformance deviation of the instance, tagged
   `run-fault` or `rule-misfit`, with where it went.
 
+The last four reach you as files. Read each file your brief says to read, whole, before anything
+else: a long one in parts, until its end. One that reads "none" or "unavailable" has no file.
+
 The conformance step ran before you, and the author has routed its deviations already. Never
 propose one of them again as a lesson, a cut or an upstream issue, nor a near copy: a finding of
 yours that one covers is that deviation, so leave it out, or say what it adds and point to it.

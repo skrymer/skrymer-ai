@@ -9,6 +9,10 @@
  *   node sign-off.mjs --audit  the same plan, with the conformance auditor and the retro in it,
  *                              which otherwise run in the first full sign-off after the project
  *                              takes a new skrymer-ai release
+ *   node sign-off.mjs --issue <n | path>
+ *                              the same plan, naming an issue the change delivers, one --issue each,
+ *                              where the branch doesn't. With neither, a change to a stack a user sees
+ *                              has the plan say to offer them one, while no judge was briefed
  *   node sign-off.mjs check [--why "<answer>"] [--ruling "<the user's words>" --issue <file>]
  *                              each touched stack's check commands, run in its root
  *   node sign-off.mjs pause "<why>"
@@ -48,15 +52,16 @@ import { dirname, join, relative, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { parseArgs } from 'node:util'
 import { changedOnBranch } from './branch.mjs'
-import { FIXED_WITH_ENGINE, GATES, ignores, loadConfig } from './config.mjs'
+import { FIXED_WITH_ENGINE, GATES, ignores, loadConfig, loadPack, packDir } from './config.mjs'
 import { branchProblems } from './branch-check.mjs'
 import { defaultBranch, NoBaseline } from './branch.mjs'
 import { logEvent } from './events.mjs'
 import { issueAt } from './session-ledger.mjs'
 import { sh } from './shell-quote.mjs'
-import { SMALL_GATES, SMALL_SKIPS, sizeOf } from './change-size.mjs'
+import { SMALL_GATES, SMALL_SKIPS, isSource, sizeOf } from './change-size.mjs'
 import { decisionsFile, readDecisions } from './decisions.mjs'
 import { flat, rulingsIn, trusted } from './issue-text.mjs'
+import { ISSUE_OFFER } from './sign-off-phases.mjs'
 import { LIMIT, repeatedFixes, WAYS } from './repeated-fixes.mjs'
 import { auditedAt, codeNow, DOC, endSignOff, roundsOf, runningPlan, saveAnswered, saveAsked, saveAudited, saveCheck, savePlan, saveVersions, wasAsked } from './sign-off-state.mjs'
 
@@ -105,7 +110,7 @@ async function main(args, projectDir) {
     endSignOff(projectDir)
     return mark('sign-off-done', {}, 'the sign-off is recorded as over.', projectDir)
   }
-  const { values, positionals: [command] } = parseArgs({ args, allowPositionals: true, options: { base: { type: 'string' }, audit: { type: 'boolean' }, full: { type: 'boolean' }, why: { type: 'string' }, ruling: { type: 'string' }, issue: { type: 'string' } } })
+  const { values, positionals: [command] } = parseArgs({ args, allowPositionals: true, options: { base: { type: 'string' }, audit: { type: 'boolean' }, full: { type: 'boolean' }, why: { type: 'string' }, ruling: { type: 'string' }, issue: { type: 'string', multiple: true } } })
   const { config, errors } = await loadConfig(projectDir, PLUGIN_ROOT)
   if (errors) throw new Stop(`the project config has errors:\n${errors.map((error) => `  ${error}`).join('\n')}`)
   if (!config) throw new Stop('the project has no skrymer-ai config. /core:setup writes one.')
@@ -133,11 +138,13 @@ async function main(args, projectDir) {
     savePlan(projectDir, { gates, size, diagrams: size === 'full' && config.signOff.diagrams.length > 0, audit })
     // A sign-off trusts no check from before it; with nothing to build, its plan stands for the pass.
     saveCheck(projectDir, { passed: config.check.some(branch.touches) ? null : true, roots, code: codeNow(projectDir, roots) })
+    const seen = briefed.length || values.issue || issueAt(projectDir) ? [] : await seenByUsers(projectDir, branch, config)
+    if (seen.length) process.stdout.write(`${noIssue(seen)}\n`)
     return plan(config, branch, values.base, { audit, size, reasons, lines, gates })
   }
   if (command === 'check') grown(projectDir, branch, config)
   if (command === 'check') return check(config.check, branch, projectDir, roots, mustNameTheCause(projectDir, branch, config, roots, values))
-  throw new Stop(`unknown command "${command}". Usage: sign-off.mjs [--base <ref>] [--full] [--audit], sign-off.mjs check [--base <ref>] [--why "<answer>"] [--ruling "<the user's words>" --issue <file>], sign-off.mjs pause "<why>" or sign-off.mjs done`)
+  throw new Stop(`unknown command "${command}". Usage: sign-off.mjs [--base <ref>] [--issue <n | path>]... [--full] [--audit], sign-off.mjs check [--base <ref>] [--why "<answer>"] [--ruling "<the user's words>" --issue <file>], sign-off.mjs pause "<why>" or sign-off.mjs done`)
 }
 
 /**
@@ -150,6 +157,22 @@ function sizeNow(projectDir, branch, config) {
   if (wasAsked(projectDir)) return { ...now, size: 'full', reasons: ['the full sign-off was asked for'] }
   return runningPlan(projectDir)?.size === 'full' ? { ...now, size: 'full', reasons: ['this sign-off was full before'] } : now
 }
+
+/** The stacks whose app a user sees, by their packs' `userFacing`, and whose source the [branch] changed. */
+async function seenByUsers(projectDir, branch, config) {
+  const seen = []
+  for (const stack of config.stacks) {
+    const { userFacing } = await loadPack(packDir(PLUGIN_ROOT, stack.pack))
+    const inStack = (file) => isSource(file, config) && (!stack.root || file.startsWith(`${stack.root}/`))
+    if (userFacing && branch.changed.some((file) => inStack(relative(projectDir, join(branch.top, file))))) seen.push(label(stack))
+  }
+  return seen
+}
+
+/** What the plan says of a change to the [stacks] a user sees that no issue describes. */
+const noIssue = (stacks) =>
+  `no issue: neither the branch nor --issue names one, and the change touches ${stacks.join(' and ')}, which a user sees, so the acceptance ledger would have no criteria to judge it by. ` +
+  `If you know its issue, plan again with --issue <n | path>. Else ask the user now, before anything else runs, "${ISSUE_OFFER}", as the sign-off's references/no-issue.md says. On a no, or with nobody there to answer, go on: the ledger comes back SKIPPED.`
 
 /** The gates of a sign-off of [size]. */
 const gatesOf = ({ signOff }, size) => (size === 'full' ? signOff.gates : signOff.gates.filter((gate) => SMALL_GATES.includes(gate)))
@@ -172,7 +195,8 @@ function grown(projectDir, branch, config) {
  * Stops the check, before anything is built, while a source file that keeps changing has no answer that lets it through, and
  * logs what does. Returns the versions of the source files, for the check to record once it passed on them.
  */
-function mustNameTheCause(projectDir, branch, config, roots, { why = '', ruling, issue, base }) {
+function mustNameTheCause(projectDir, branch, config, roots, { why = '', ruling, issue: issues, base }) {
+  const issue = issues?.at(-1)
   const { versions, repeated } = repeatedFixes(projectDir, branch, config)
   const undone = repeated.filter((each) => each.undone)
   const asked = repeated.filter((each) => !each.undone)

@@ -4,7 +4,9 @@ import { mkdirSync, writeFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { spawnSync } from 'node:child_process'
+import { git, gitProject } from './git-fixture.mjs'
 import { tempDir } from './temp-dir.mjs'
+import { BRANCH_RULE } from './session-ledger.mjs'
 
 const HOOK = join(dirname(fileURLToPath(import.meta.url)), 'session-context.mjs')
 const PLUGIN_ROOT = join(dirname(fileURLToPath(import.meta.url)), '..')
@@ -381,4 +383,40 @@ test('a prompt typed during a running sign-off, before its retro, leaves it runn
 
   // Then the sign-off's skills are still named
   assert.match(context, /reload \/core:feature-sign-off and \/core:sign-off-judging with the Skill tool/)
+})
+
+/** The context a session started in the adopted git project [dir] gets. */
+const contextIn = (dir) => JSON.parse(runHook(dir, JSON.stringify({ hook_event_name: 'SessionStart', source: 'startup', session_id: 's1', cwd: dir })).stdout).hookSpecificOutput.additionalContext
+
+test('a session on a branch that names no issue is told that nothing is recorded for the retro, and which branches name one', () => {
+  // Given an adopted project on feat/x
+  const dir = gitProject({ '.claude/skrymer-ai.config.mjs': configOf('{}') })
+  git(dir, 'switch', '-qc', 'feat/x')
+
+  // When a session starts
+  const context = contextIn(dir)
+
+  // Then one line of its context says so, with the rule
+  assert.equal(
+    context.split('\n').at(-1),
+    `- The branch \`feat/x\` names no issue, so no session ledger or event log is kept for the retro. Both are kept only on a branch that names its issue. ${BRANCH_RULE}`
+  )
+})
+
+test('a session on a branch that names an issue, the default branch, a detached HEAD or a bot’s branch is told nothing of it', () => {
+  // Given an adopted project on each of them, and one with no origin on main
+  const on = (...args) => {
+    const dir = gitProject({ '.claude/skrymer-ai.config.mjs': configOf('{}') })
+    git(dir, 'switch', '-q', ...args)
+    return dir
+  }
+  const local = on('main')
+  git(local, 'remote', 'remove', 'origin')
+  const projects = [on('-c', '42-cart'), on('main'), on('--detach'), on('-c', 'dependabot/x'), on('-c', 'renovate/x'), local]
+
+  // When a session starts in each
+  const contexts = projects.map(contextIn)
+
+  // Then none has the line
+  for (const context of contexts) assert.doesNotMatch(context, /names no issue/)
 })

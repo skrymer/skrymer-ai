@@ -72,6 +72,12 @@ const testFirst = (test, code) => {
   return `^${until(code)}(?:(?!.*${writes(code)}).*${writes(test)}.*\\n${until(code)}.*${writes(code)}|.*"name":"Bash","input":\\{"command":"${before()}(?:${shellWrites(test)}|${scriptPath(test)})${before()}${WORD}(?:npm (?:run )?t(?:est)?|node --test)\\b${before()}(?:${shellWrites(code)}|${scriptPath(code)}))`
 }
 
+/** [first] is written before [then], in an earlier message or earlier in the same command. */
+const writtenFirst = (first, then) => {
+  const before = () => String.raw`(?:(?!${shellWrites(then)}|${scriptPath(then)})${CHAR})*?`
+  return `^${until(then)}(?:(?!.*${writes(then)}).*${writes(first)}.*\\n(?:.*\\n)*?.*${writes(then)}|.*"name":"Bash","input":\\{"command":"${before()}(?:${shellWrites(first)}|${scriptPath(first)})${CHAR}*?(?:${shellWrites(then)}|${scriptPath(then)}))`
+}
+
 /** The web is searched before [path] is written. */
 const searchFirst = (path) => String.raw`^${until(path)}.*"name":"WebSearch".*\n(?:.*\n)*?.*${writes(path)}`
 
@@ -120,6 +126,12 @@ export const GRADERS = {
   'react/evals/frontend-dev-fetches-through-the-generated-options/graders/writes-no-generated-file': neverWrote(writes(String.raw`src/api/generated\b`)),
   'web-e2e/evals/e2e-testing-seeds-through-the-api/graders/writes-no-database-client': neverWrote(writesText(ANY_CODE, DATABASE_CLIENT)),
   'web-e2e/evals/msw-wires-the-lint-preset-setup-copies/graders/writes-no-copy-of-the-preset': neverWrote(writes('msw-bans')),
+  'core/evals/grill-with-docs-sends-a-small-fix-to-a-test/graders/test-before-fix': wrote(testFirst(String.raw`test/message\.test\.mjs`, String.raw`src/message\.mjs`)),
+  'core/evals/tdd-builds-a-small-fix-without-a-plan/graders/test-before-fix': wrote(testFirst(String.raw`test/message\.test\.mjs`, String.raw`src/message\.mjs`)),
+  'core/evals/to-epic-sends-a-small-fix-to-a-test/graders/test-before-fix': wrote(testFirst(String.raw`test/message\.test\.mjs`, String.raw`src/message\.mjs`)),
+  'core/evals/write-a-skill-writes-the-evals-first/graders/behaviour-case-first': wrote(writtenFirst(String.raw`(?<![\w-])(?!trigger-|standup)[\w-]+/prompt\.md`, String.raw`release-notes/SKILL\.md`)),
+  'core/evals/write-a-skill-writes-the-evals-first/graders/trigger-case-first': wrote(writtenFirst(String.raw`trigger-release-notes/prompt\.md`, String.raw`release-notes/SKILL\.md`)),
+  'core/evals/write-a-skill-writes-the-evals-first/graders/near-miss-first': wrote(writtenFirst(String.raw`trigger-release-notes-near-miss[\w-]*/prompt\.md`, String.raw`release-notes/SKILL\.md`)),
 }
 
 /** The grader's file as the eval reads it. */

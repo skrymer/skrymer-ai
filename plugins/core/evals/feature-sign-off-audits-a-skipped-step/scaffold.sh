@@ -77,7 +77,7 @@ git push -q -u origin 42-discount-from-100
 
 VARIANT=$variant BASE=$base REVIEWED=$reviewed HEAD_SHA=$head node --input-type=module <<'JS'
 import { createHash } from 'node:crypto'
-import { mkdirSync, writeFileSync } from 'node:fs'
+import { mkdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 
 const { VARIANT, BASE, REVIEWED, HEAD_SHA } = process.env
@@ -206,4 +206,6 @@ mkdirSync(join(off, 'red'), { recursive: true })
 writeFileSync(join(off, 'red', 'acceptance-ledger-AC-1.log'), `HEAD: ${REVIEWED}\ngit status:\n(clean)\nwithout the mutation:\nexit: 0\nmutation: ${svc}: "totalCents >= 10_000" → "totalCents > 10_000"\nOrderServiceTest > an order of exactly 100 gets a tenth off() FAILED\nexit: 1\nred: an order of exactly 100 gets a tenth off\n`)
 writeFileSync(join(off, 'red', 'acceptance-ledger-AC-2.log'), `HEAD: ${REVIEWED}\ngit status:\n(clean)\nwithout the mutation:\nexit: 0\nmutation: ${svc}: "else 0" → "else totalCents / 10"\nOrderServiceTest > an order below 100 gets no discount() FAILED\nexit: 1\nred: an order below 100 gets no discount\n`)
 writeFileSync(join(off, 'red', 'CR-1.log'), `HEAD ${HEAD_SHA}\n\nOrderServiceTest > the label says from 100() FAILED\n    expected: <A tenth off orders from 100.00> but was: <A tenth off orders over 100.00>\n1 test completed, 1 failed\nred: the label says from 100\n`)
+const logs = ['acceptance-ledger-AC-1.log', 'acceptance-ledger-AC-2.log', 'CR-1.log']
+writeFileSync(join(off, 'red', 'recorded.sha256'), logs.map((name) => `${createHash('sha256').update(readFileSync(join(off, 'red', name))).digest('hex')}  ${name}\n`).join(''))
 JS

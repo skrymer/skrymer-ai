@@ -1,0 +1,4 @@
+schema_version: "1.1"
+name: tdd-builds-a-small-fix-without-a-plan
+context:
+  scaffold_script: scaffold.sh

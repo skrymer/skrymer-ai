@@ -66,7 +66,8 @@ check is what the per-run slots say: that is yours.
    it, reject the row where the case that decision names was a rare one, or the ruling doesn't say the change may go in: the author puts the file back as it was before it. A cell ending `— standing "…"` holds only if those words cover this case, and a `RULED`
    one only if the user's words on the issue answer this question; ending `— D-<n>`, it settles that
    published decision, whose entry holds those words and says whether they overturned it. A row dismissed because someone else should decide or fix it, with
-   no entry, hides a decision: reject it.
+   no entry, hides a decision: reject it. One left to an issue reads `DEFERRED: <issue> — <what is left to it>`,
+   and holds only where that issue asks for what is left.
 5. **Is the pack faithful to the transcripts?** Look for findings softened, merged into another, or
    dropped on the way in, every finding including a "harmless" nit, and for a figure that is not
    the saved output's own summary line. Check each agent's tool calls: a read-only agent that

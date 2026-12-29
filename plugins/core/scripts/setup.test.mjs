@@ -348,6 +348,37 @@ test('a repo without them gets a workflow section in CLAUDE.md, an empty glossar
   assert.equal(changeTo(plan, 'docs/adr/0001-architecture.md').action, 'create')
 })
 
+test('the eval of a small fix gives the agent the workflow section setup writes', () => {
+  // Given a repo with no CLAUDE.md, and the eval case that seeds one
+  const repo = fixtureRepo({ 'build.gradle.kts': SPRING_BUILD })
+  const scaffold = readFileSync(join(import.meta.dirname, '../evals/tdd-builds-a-small-fix-without-a-plan/scaffold.sh'), 'utf8')
+
+  // When the planner plans
+  const section = changeTo(planOf(repo), 'CLAUDE.md').after
+
+  // Then the case's section on planning is setup's
+  const lines = (text) => text.split('\n').filter((line) => /^- (A correction you could|Settle a plan|Turn a settled plan)/.test(line))
+  assert.equal(lines(section).length, 3)
+  assert.deepEqual(lines(scaffold), lines(section))
+})
+
+test('what still needs a plan is the same list in setup’s section, the grill and the epic', () => {
+  // Given the section setup writes, and the two skills
+  const skill = (name) => readFileSync(join(import.meta.dirname, '../skills', name, 'SKILL.md'), 'utf8')
+  const section = changeTo(planOf(fixtureRepo({ 'build.gradle.kts': SPRING_BUILD })), 'CLAUDE.md').after
+
+  // When each one's exit for small work is read
+  const [ours, grill, epic] = [section, skill('grill-with-docs'), skill('to-epic')].map((text) => {
+    const [, what, exceptions] = /(A correction you could describe in one sentence \(.+?\)) needs no .+? (when it adds or changes .+)/.exec(text) ?? []
+    return { what, exceptions }
+  })
+
+  // Then all three name what skips the plan and what doesn't in the same words, by kind
+  assert.match(ours.exceptions, /a screen, an endpoint, a job or a rule over data .+ who may do something, or behaviour an existing test pins, .+ The TDD gate and the sign-off run either way\.$/)
+  assert.deepEqual(grill, ours)
+  assert.deepEqual(epic, ours)
+})
+
 test('a project with no architecture ADR gets one built from each detected stack’s default architecture', async () => {
   // Given a Spring Boot root at api/ and a React root at web/, and no ADR directory
   const repo = fixtureRepo({ 'api/build.gradle.kts': SPRING_BUILD, 'web/package.json': '{ "dependencies": { "react": "^19.0.0" } }\n', 'web/playwright.config.ts': '' })
@@ -2620,7 +2651,7 @@ test('the plan reads as the stacks found, then a diff of each change', () => {
   assert.equal(status, 0)
   assert.match(stdout, /^Stacks found:\n- kotlin-spring: api\n\n/)
   assert.match(stdout, /\n--- \/dev\/null\n\+\+\+ b\/\.claude\/skrymer-ai\.config\.mjs\n@@ -0,0 \+1,7 @@\n\+import \{ defineConfig \} from 'skrymer-ai'\n/)
-  assert.match(stdout, /\n--- a\/CLAUDE\.md\n\+\+\+ b\/CLAUDE\.md\n@@ -1 \+1,15 @@\n # Acme\n\+\n\+<!-- skrymer-ai:start -->\n/)
+  assert.match(stdout, /\n--- a\/CLAUDE\.md\n\+\+\+ b\/CLAUDE\.md\n@@ -1 \+1,16 @@\n # Acme\n\+\n\+<!-- skrymer-ai:start -->\n/)
   assert.match(stdout, /\n--- a\/api\/probity\.config\.ts\n\+\+\+ \/dev\/null\n@@ -1 \+0,0 @@\n-export default \{\}\n/)
 })
 

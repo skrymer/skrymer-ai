@@ -644,6 +644,95 @@ test('check --explore fails on a charter with no row, and on a run that explored
   assert.equal(plain.status, 0, plain.out)
 })
 
+test('check --explore counts a charter only at one of the walk’s targets, and fails on a row at any other', () => {
+  // Given every AC walked, one charter driven at a target of the walk, one at it and at a target the walk lacks, and one only there
+  const dir = project()
+  result(dir, 'head', '8')
+  recordAll(dir)
+  for (const charter of [...CHARTERS, CHARTERS[0]]) result(dir, 'charter', '8', charter)
+  for (const key of ['EX-8.1', 'EX-8.2']) result(dir, 'record', key, 'desktop', 'pass', '--screenshot', 'shot.png', '--note', 'tried twice')
+  writeFileSync(verifyDir(dir, 'results.tsv'), `${rows(dir)}EX-8.2\twatch\tpass\tEX-8.2-desktop.png\ttried once\nEX-8.3\twatch\tpass\tEX-8.2-desktop.png\ttried once\n`)
+
+  // When the results are checked with --explore and without it
+  const explored = result(dir, 'check', '8', '--explore')
+  const plain = result(dir, 'check', '8')
+
+  // Then each row elsewhere is named with the walk's targets, the charter with no other row has no result, and a plain check asks about none
+  assert.equal(explored.status, 1)
+  assert.deepEqual(explored.out.trimEnd().split('\n').slice(-7), [
+    `EX-8.1  ${CHARTERS[0]}: desktop pass: tried twice`,
+    `EX-8.2  ${CHARTERS[1]}: desktop pass: tried twice`,
+    `EX-8.3  ${CHARTERS[0]}: MISSING`,
+    'INCOMPLETE: 1 of 3 charters lacks a result.',
+    'rows that match no charter and target:',
+    '  EX-8.2 watch: there is no target "watch". Targets: desktop, phone.',
+    '  EX-8.3 watch: there is no target "watch". Targets: desktop, phone.',
+  ])
+  assert.equal(plain.status, 0, plain.out)
+})
+
+test('check --explore drops a charter’s result at a target that is gone, once the code changed too, so it can pass again', () => {
+  // Given a charter driven at both targets, then the phone target dropped on changed code
+  const dir = project()
+  result(dir, 'head', '8')
+  recordAll(dir)
+  result(dir, 'charter', '8', CHARTERS[0])
+  for (const target of ['desktop', 'phone']) result(dir, 'record', 'EX-8.1', target, 'pass', '--screenshot', 'shot.png', '--note', 'tried twice')
+  writeFileSync(join(dir, '.claude', 'skrymer-ai.config.mjs'), `export default { stacks: { 'web-e2e': { roots: ['web'], verify: { targets: { desktop: [1440, 900] } } } } }\n`)
+  changePage(dir, 'export const page = 2\n')
+  result(dir, 'head', '8')
+
+  // When it is checked
+  const { out } = result(dir, 'check', '8', '--explore')
+
+  // Then the phone row is dropped and only the desktop one is left to walk again
+  assert.match(out, /^dropped \d rows of a criterion or target that changed or is gone since: .*EX-8\.1 phone$/m)
+  assert.match(out, /^EX-8\.1 .*: desktop STALE [^,]*$/m)
+  assert.doesNotMatch(out, /rows that match no charter/)
+})
+
+test('a commit of docs or tests alone leaves the head and every result standing, wherever the file sits', () => {
+  // Given every AC walked and a charter registered
+  const dir = project()
+  result(dir, 'head', '8')
+  recordAll(dir)
+  result(dir, 'charter', '8', CHARTERS[0])
+
+  // When a glossary, an ADR and a test are committed, a charter is recorded and the results are checked, with no new stamp
+  for (const [folder, file] of [['', 'CONTEXT.md'], ['web', 'CONTEXT.md'], ['web/docs/adr', '0001-totals.md'], ['web/src', 'page.test.ts'], ['web/src/__snapshots__', 'page.test.ts.snap'], ['web/e2e', 'orders.spec.ts'], ['web/src/test/kotlin', 'OrdersTest.kt']]) {
+    mkdirSync(join(dir, folder), { recursive: true })
+    writeFileSync(join(dir, folder, file), 'orders\n')
+  }
+  git(dir, 'add', '-A')
+  git(dir, 'commit', '-qm', 'docs and tests')
+  const recorded = result(dir, 'record', 'EX-8.1', 'desktop', 'pass', '--screenshot', 'shot.png', '--note', 'tried twice')
+  const checked = result(dir, 'check', '8', '--explore')
+
+  // Then both go through, and nothing is stale
+  assert.deepEqual([recorded.status, checked.status], [0, 0], recorded.out + checked.out)
+  assert.doesNotMatch(checked.out, /STALE/)
+})
+
+test('a file that ships beside the tests, or a dependency list among them, still makes a result stale', () => {
+  // Given projects with every AC walked
+  const stale = [['web/src', 'latest.ts'], ['web/e2e', 'package.json'], ['web/public/docs', 'help.html'], ['web/src/test/kotlin', 'TestApplication.kt'], ['web/src/__tests__', 'handlers.ts']].map(([folder, file]) => {
+    const dir = project()
+    result(dir, 'head', '8')
+    recordAll(dir)
+
+    // When a file that may ship is committed, and the head stamped again
+    mkdirSync(join(dir, folder), { recursive: true })
+    writeFileSync(join(dir, folder, file), '{}\n')
+    git(dir, 'add', '-A')
+    git(dir, 'commit', '-qm', 'ship')
+    result(dir, 'head', '8')
+    return result(dir, 'check', '8').out
+  })
+
+  // Then every AC is stale in each
+  for (const out of stale) assert.match(out, /^STALE: 3 of 3 ACs/m)
+})
+
 /** A desktop shell around frontend, with a separate web app in admin-web, its own issue 8 from the stub `gh`. */
 function desktopProject() {
   const dir = project()

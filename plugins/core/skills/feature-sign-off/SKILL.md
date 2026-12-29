@@ -59,8 +59,8 @@ and how to record a sign-off that was given up.
    work around a line, skip the gate it names, or spawn an agent to look into it. A **warning**
    stops nothing: show it, go on without asking, and put it in the report. Never write the criteria
    it misses yourself.
-1. **Plan.** Run `sign-off.mjs`, with preflight's `--base <ref>` if it took one, and show its output: the selected gates in core's order, the
-   stacks each engine gate runs over, the fixed core, and the check each touched stack runs. A
+1. **Plan.** Run `sign-off.mjs`, with preflight's `--base` and each `--issue`, and show its output. When it says
+   `no issue`, settle that now, before any gate, by [references/no-issue.md](references/no-issue.md). A
    **STOP** (a config error, no change on the branch) ends the sign-off before it starts. Report
    it as printed.
 2. **Build.** When the plan prints a `run:` line under its check, run it in the background. It
@@ -72,8 +72,8 @@ and how to record a sign-off that was given up.
    (`output_file`), recorded as you spawn it; one diff file per gate, written to the scratchpad
    (`git diff <base> <commit> > diff-<gate>.patch`), never one file rewritten as fixes land; and
    the **resolutions pack**, a Markdown file with two tables. Under `## Sources`,
-   `| agent | transcript | findings |`: one row per agent whose findings it carries, with the
-   count it returned (0 included: the lint fails a judge that has no row), or `survivors <path>` for a mutant triager, and one for the test weakening
+   `| agent | transcript | findings |`: one row per agent you launched, named as its brief
+   is, with the count it returned (0 included), or `survivors <path>` for a mutant triager, and one for the test weakening
    check, its saved output in the transcript column and `weakened <path>`, its findings file, and one for each resolutions pass. A gate's re-run after fixes is
    always rendered with the next `--label`, so its brief and its row read `<gate>-N` and the
    retro can count rounds; a rejected agent is rendered again under the label it had, which is no new round. A judge gets two rounds, a
@@ -120,9 +120,8 @@ ledger's proof, the fixes and the second round, and gate 5. Launch no judge befo
    Electron, and replaces the browser walk of its SPA). When the walk-through's results are
    recorded, run the same verify skill with `--explore <issue>`: it spawns the **break-it tester**
    (`core:break-it-tester`) fresh, without the walk-through's results, to drive charters beyond
-   the ACs, and `check --explore` holds every charter to a row. Check its transcript before reading its
-   charters: `transcript.mjs check <transcript> break-it-tester [--label <n>]`, and re-run a rejected
-   tester, briefed as rendered. Rule each charter `fail` one of
+   the ACs, and `check --explore` holds every charter to a row. Before reading its charters, check it:
+   `transcript.mjs check <transcript> break-it-tester [--label <n>]`, and re-run a rejected one. Rule each charter `fail` one of
    two ways. A bug in the diff is fixed red-first, like any finding. Behaviour no AC defines
    is a decision: take it, write it into the issue as an AC marked as yours, and log it
    ([references/decisions.md](references/decisions.md)).
@@ -142,7 +141,7 @@ ledger's proof, the fixes and the second round, and gate 5. Launch no judge befo
 
 ## Keeping the judging independent
 
-The fan-out buys a fresh context, not an independent position, unless the brief keeps it so.
+A fresh context is no independent position unless the brief keeps it so.
 
 - **Describe, never defend.** A brief carries what the change does in the code's own terms, the
   commit and the command that shows it, the files to start from (with "read anything else you
@@ -167,12 +166,12 @@ The fan-out buys a fresh context, not an independent position, unless the brief 
 
 ## Fix-or-justify
 
-Every finding is fixed, or carries a reason it isn't, a ruling of the user or a logged decision. An
-unaddressed finding means the sign-off isn't done.
+Every finding is fixed, or carries a reason it isn't, a ruling of the user or a logged decision.
 
 - **A finding that needs a decision doesn't wait for the user.** Take the option you recommend, log it
   for their review and go on, by [references/decisions.md](references/decisions.md). Read it before you
-  put any question to them: it gives the words the few that stop the sign-off must hold.
+  put any question to them, one they asked for too: it quotes the finding word for word from its agent's
+  report, and says what each option ships compared with the default branch.
 
 - **One row per remedy.** A dismissal answers every remedy its finding names. A row citing the
   user's ruling quotes their words from the issue, and an item they didn't name is a decision of its own.
@@ -192,8 +191,8 @@ unaddressed finding means the sign-off isn't done.
   it, is the diff's harm.
 - **A harm the diff makes worse is fixed**, red-first if a test can measure it. "By design",
   "transient" or "accepted" is not a resolution for it, and neither is a tool refusing the fix.
-- **"A follow-up" holds only with a filed issue's number**, and for a fix that needs deferred work,
-  only with the user's ruling to defer it or a logged decision. A risk deferred to a later or on-device
+- **"A follow-up" holds only as `DEFERRED: <issue> — <what is left to it>`**, and for
+  a fix that needs deferred work, only with the user's ruling to defer it or a logged decision. A risk deferred to a later or on-device
   check is written into that issue's criteria, with the exact steps, in the same step.
 - **A fix is pinned only by a test that fails when the fix is removed.** Prove it with the
   red-proof recorder, never by mutating the source in place:

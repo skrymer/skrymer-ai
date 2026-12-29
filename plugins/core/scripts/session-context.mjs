@@ -6,7 +6,8 @@
  * tracker, and for reading domain docs, are core's reference files. After a compaction it also
  * names the gated skills the session loaded before it, so it reloads any Claude Code didn't
  * re-attach whole before its first gated edit rather than after a denial, and, while a sign-off is
- * running, the sign-off's skills it must reload to go on.
+ * running, the sign-off's skills it must reload to go on. On a branch that names no issue it says that
+ * nothing is recorded for the retro, since the hook that records it (session-ledger.mjs) prints nothing.
  *
  * Fails open on any error: a session always starts.
  */
@@ -17,6 +18,7 @@ import { fileURLToPath } from 'node:url'
 import { CONFIG_PATH, contextPartOf, loadConfig } from './config.mjs'
 import { logEvent } from './events.mjs'
 import { afterCompaction, loadedAs } from './loaded-skills.mjs'
+import { BRANCH_RULE, namelessBranch } from './session-ledger.mjs'
 import { skillCheck } from './transcript-entries.mjs'
 
 const PLUGIN_ROOT = join(dirname(fileURLToPath(import.meta.url)), '..')
@@ -94,6 +96,16 @@ function signOffLine(payload, after) {
   return `- A sign-off is running. Before its next step, reload ${skills.map((skill) => `/${skill}`).join(' and ')} with the Skill tool, ${each} where missing after the summary or marked truncated: ${their} rules hold only while loaded whole.`
 }
 
+/** The line saying that the branch the session behind [payload] is on keeps no record for the retro, or null when it does or is meant not to. */
+function unrecordedLine(payload) {
+  try {
+    const branch = namelessBranch(payload.cwd ?? process.env.CLAUDE_PROJECT_DIR)
+    return branch && `- The branch \`${branch}\` names no issue, so no session ledger or event log is kept for the retro. Both are kept only on a branch that names its issue. ${BRANCH_RULE}`
+  } catch {
+    return null
+  }
+}
+
 /** A pack's own errors, named apart from the project's: the pack's to fix, not the project's. */
 const packErrorsMessage = (errors = []) =>
   errors.length ? `skrymer-ai: an installed pack has errors, so the rules named below are skipped; update the pack or report it upstream:\n${errors.join('\n')}` : undefined
@@ -119,7 +131,7 @@ async function main() {
     : undefined
   const messages = [systemMessage, packErrorsMessage(config.packErrors)].filter(Boolean).join('\n') || undefined
   const after = forgotten(payload)
-  const block = [render(config, withheld), after && reloadLine(payload, after, config.skills.files), after && signOffLine(payload, after)].filter(Boolean).join('\n') || null
+  const block = [render(config, withheld), after && reloadLine(payload, after, config.skills.files), after && signOffLine(payload, after), unrecordedLine(payload)].filter(Boolean).join('\n') || null
   const context = block ? { hookSpecificOutput: { hookEventName: 'SessionStart', additionalContext: block } } : {}
   process.stdout.write(JSON.stringify({ ...(messages && { systemMessage: messages }), ...context }))
 }

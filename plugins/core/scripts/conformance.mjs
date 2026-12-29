@@ -35,7 +35,7 @@
  */
 
 import { spawnSync } from 'node:child_process'
-import { existsSync, readdirSync } from 'node:fs'
+import { existsSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { briefHash } from './brief.mjs'
@@ -45,12 +45,13 @@ import { eventsFile, readEvents } from './events.mjs'
 import { openPullRequest } from './gh.mjs'
 import { gatedFor, offendingPaths } from './gated-write-guard.mjs'
 import { NOT_RESOLVED } from './pack-lint.mjs'
+import { BRANCH_RULE } from './session-ledger.mjs'
 import { unreviewed } from './unreviewed.mjs'
-import { bare, briefNames, briefOf, discover, firstTime, gitPath, HANDBACK, iso, signOffStart, toolResults, toolUses } from './transcript.mjs'
+import { briefedAgents, briefedAs, briefNames, gitPath } from './rendered-briefs.mjs'
+import { bare, briefOf, discover, firstTime, HANDBACK, iso, signOffStart, toolResults, toolUses } from './transcript.mjs'
 
 const HERE = dirname(fileURLToPath(import.meta.url))
 const PLUGIN_ROOT = join(HERE, '..')
-const TEMPLATES = join(PLUGIN_ROOT, 'skills', 'feature-sign-off', 'briefs')
 const VERIFY = join(HERE, 'verify-result.mjs')
 const PACK_LINT = join(HERE, 'pack-lint.mjs')
 
@@ -128,7 +129,7 @@ const NEEDS_ISSUE = /^- (?:--final needs --issue <file>: |(.+?): .*; lint with -
 export async function conform(projectDir, issue, { pack, issueFile } = {}) {
   const head = `--- conformance: issue ${issue}\n`
   const { common, file, sessions } = discover(projectDir, issue)
-  if (!sessions) return `${head}unavailable: no session ledger at ${file}. Core's SessionStart and Stop hook records a session there only on a branch whose name starts with the issue's number.\n`
+  if (!sessions) return `${head}unavailable: no session ledger at ${file}. Core's SessionStart and Stop hook records a session there only on a branch that names it. ${BRANCH_RULE}\n`
   const read = sessions.filter(({ kept }) => kept)
   const log = eventsFile(common, issue)
   const events = readEvents(log)
@@ -235,13 +236,16 @@ function missing(step, { gates, start, log }) {
 
 /** Rule 2: each core judge was sent a brief rendered for it, no fork judged, and no other type took a judge's brief. */
 function briefsAndTypes({ projectDir, events, start, agents }) {
-  const templates = readdirSync(TEMPLATES).filter((file) => file.endsWith('.txt') && !file.startsWith('_')).map((file) => file.slice(0, -4))
+  const templates = briefedAgents()
   const rendered = new Map(templates.map((agent) => [agent, new Set()]))
   for (const { type, agent, sha256 } of events) if (type === 'brief' && rendered.has(agent) && sha256) rendered.get(agent).add(sha256)
   for (const [text, name] of briefNames(projectDir)) {
-    const agent = templates.filter((each) => name === each || name.startsWith(`${each}-`)).sort((a, b) => b.length - a.length)[0]
-    if (agent) rendered.get(agent).add(briefHash(text))
+    const as = briefedAs(name)
+    if (as) rendered.get(as.agent).add(briefHash(text))
   }
+  // An agent a judge spawned, or one of those did, is part of that judge's run.
+  const byPath = new Map(agents.map((agent) => [agent.path, agent]))
+  const inJudge = ({ parent }) => byPath.has(parent) && (rendered.has(core(byPath.get(parent).type)) || inJudge(byPath.get(parent)))
   const deviations = []
   let judges = 0
   for (const agent of agents) {
@@ -252,6 +256,7 @@ function briefsAndTypes({ projectDir, events, start, agents }) {
       if (!rendered.get(name).has(hash)) deviations.push({ rule: 'brief', text: `${agent.type} was sent a brief that matches no brief rendered for ${name}`, evidence: [`${agent.path}, sent "${opening(agent.brief)}"`] })
       continue
     }
+    if (inJudge(agent)) continue
     if (agent.type === 'fork' && start !== null && agent.at >= start) {
       deviations.push({ rule: 'brief', text: 'a fork ran in the sign-off, which judges only through fresh agents launched as their definitions', evidence: [`${agent.path}, sent "${opening(agent.brief)}"`] })
       continue

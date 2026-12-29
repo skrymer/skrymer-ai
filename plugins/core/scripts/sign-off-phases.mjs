@@ -18,6 +18,9 @@ export const SIGN_OFF_CLOSE = 'core:sign-off-close'
 /** The skills the sign-off invokes as its own phases, in order; each is part of the sign-off, not a gate. */
 export const SIGN_OFF_PHASES = [SIGN_OFF_JUDGING, SIGN_OFF_CLOSE]
 
+/** The question that offers to file the issue a change lacks, which the sign-off may put to the user before any gate runs: its plan prints it, and the question guard lets it through. */
+export const ISSUE_OFFER = 'Should I file an issue for this change first?'
+
 /** The skills a running sign-off may start without leaving it, besides its phases: a mid-run handoff, and reporting a refusal. */
 export const ASIDES = ['core:handoff', 'core:report']
 
