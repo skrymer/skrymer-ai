@@ -29,21 +29,21 @@
  * their own (`react-web`, then `react-web-2`), because the sign-off counts each against its triage;
  * the first sweep on another branch clears them.
  *
- * The folder a pack's engine works in (`scratch`), when it names one, is removed before the engine runs:
- * a stopped run leaves copies of the source there, which the root's lint and tests would read.
+ * The copies of the source a stopped run left are removed before the engine runs, since the root's lint and
+ * tests would read them: the engine's own folders, in the one its pack's `scratch` names, and nothing else there.
  *
  * `SKRYMER_AI_MUTATION_CAP=off` runs the engine without the memory cap.
  */
 
 import { spawnSync } from 'node:child_process'
 import { createHash } from 'node:crypto'
-import { closeSync, existsSync, mkdirSync, mkdtempSync, openSync, readFileSync, readdirSync, rmSync, writeFileSync, writeSync } from 'node:fs'
+import { closeSync, existsSync, mkdirSync, mkdtempSync, openSync, readFileSync, readdirSync, realpathSync, rmdirSync, rmSync, statSync, writeFileSync, writeSync } from 'node:fs'
 import { tmpdir } from 'node:os'
-import { dirname, join, matchesGlob, relative, resolve } from 'node:path'
+import { basename, dirname, join, matchesGlob, relative, resolve, sep } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { parseArgs } from 'node:util'
 import { changedOnBranch } from './branch.mjs'
-import { ignores, insideRoot, loadConfig, trimRoot } from './config.mjs'
+import { ignores, loadConfig, trimRoot } from './config.mjs'
 import { logEvent } from './events.mjs'
 
 const SCRIPT = fileURLToPath(import.meta.url)
@@ -279,13 +279,23 @@ function sweep(stack, stacks, branch, again, projectDir) {
 }
 
 /**
- * Removes the folder [stack]'s engine works in, as its pack's `scratch` names it, from [rootDir]. The
- * project's own config may name it, so one outside the root, or holding a file git tracks, is left.
+ * Clears what a stopped run of the engine left before the next: in the folder the pack's `scratch` names,
+ * `{ dir, entries }`, the engine's own folders, whose names match `entries`, and then the folder when that
+ * leaves it empty. A project's config names the folder, so nothing else in it is touched, since it may be
+ * the user's: not when it resolves to the root or outside it, or is node_modules or .git, whose folders have
+ * names of their own; not a link, and not a folder git tracks files in.
  */
 function clearScratch(stack, rootDir, git) {
-  const dir = stack.scratch?.((file) => (existsSync(join(rootDir, file)) ? readFileSync(join(rootDir, file), 'utf8') : null), stack.run)
-  if (!dir || !insideRoot(dir) || resolve(rootDir, dir) === resolve(rootDir)) return
-  if (!git('-C', rootDir, 'ls-files', '--', dir)) rmSync(join(rootDir, dir), { recursive: true, force: true })
+  const scratch = stack.scratch?.((file) => (existsSync(join(rootDir, file)) ? readFileSync(join(rootDir, file), 'utf8') : null), stack.run)
+  const named = scratch && join(rootDir, scratch.dir)
+  if (!named || !statSync(named, { throwIfNoEntry: false })?.isDirectory()) return
+  const dir = realpathSync(named)
+  if (!dir.startsWith(`${realpathSync(rootDir)}${sep}`) || ['node_modules', '.git'].includes(basename(dir))) return
+  // A Dirent is a link's own, not what it points at, so a linked folder is none.
+  const left = readdirSync(dir, { withFileTypes: true }).filter((entry) => entry.isDirectory() && scratch.entries.test(entry.name)).map(({ name }) => join(dir, name))
+  const own = left.filter((path) => !git('-C', rootDir, 'ls-files', '--', path))
+  for (const path of own) rmSync(path, { recursive: true, force: true })
+  if (own.length && !readdirSync(dir).length) rmdirSync(dir)
 }
 
 const crashed = ({ lost }) => lost === 'crashed'

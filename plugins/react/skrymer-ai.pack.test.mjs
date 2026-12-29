@@ -1407,14 +1407,14 @@ test('setup follows the temp dir the Stryker config names, and asks nothing of o
 
   // When setup's steps are read, and the folder the sweep clears
   const asked = Object.fromEntries(Object.entries(roots).map(([name, files]) => [name, handOf(files, [], 'web', { mutation: pack.mutation }).map(({ todo }) => /add '([^']+)' to its globalIgnores/.exec(todo)?.[1])]))
-  const cleared = Object.fromEntries(Object.entries(roots).map(([name, files]) => [name, pack.mutation.scratch(rootOf(files), pack.mutation.run)]))
+  const cleared = Object.fromEntries(Object.entries(roots).map(([name, files]) => [name, pack.mutation.scratch(rootOf(files), pack.mutation.run)?.dir ?? null]))
   const named = root({ 'config/stryker.json': '{ "tempDirName": "sandboxes" }' })
 
   // Then its own folder is asked for and cleared, and one that isn't a folder in the root never is
   assert.deepEqual(asked, { own: ['tmp/stryker'], commented: [], outside: [], theRoot: [], builtInCode: [] })
   assert.deepEqual(cleared, { own: 'tmp/stryker', commented: '.stryker-tmp', outside: null, theRoot: null, builtInCode: null })
   assert.match(handOf(named, [], 'web', { mutation: byCommand })[0].todo, /add 'sandboxes' to its globalIgnores/)
-  assert.equal(pack.mutation.scratch(rootOf(named), byCommand.run), 'sandboxes')
+  assert.equal(pack.mutation.scratch(rootOf(named), byCommand.run).dir, 'sandboxes')
 })
 
 test('setup reports a Vitest config that would collect the tests in Stryker\u2019s copies, and nothing where its include or exclude keeps them out', () => {

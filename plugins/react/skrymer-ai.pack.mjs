@@ -340,7 +340,11 @@ export default {
     noTestRan: /ConfigError: No tests were executed/,
     report: 'reports/mutation/mutation.json',
     // What a stopped run leaves, cleared before the next: the root's lint and tests would read the copies in it.
-    scratch: (read, run) => strykerTempDir(read, run),
+    // Only the copies it names sandbox-, as mkdtemp does: with inPlace it keeps the originals in one named backup-.
+    scratch: (read, run) => {
+      const dir = strykerTempDir(read, run)
+      return dir && { dir, entries: /^sandbox-[A-Za-z0-9]{6}$/ }
+    },
     memory: '10G',
     notes: 'skills/frontend-dev/references/stryker.md',
   },
