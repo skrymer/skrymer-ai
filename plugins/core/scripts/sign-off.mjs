@@ -287,8 +287,8 @@ function plan({ signOff, mutation, verify, check: stacks }, { base, changed, tou
   const engines = { mutation, verify }
   const lines = [`base ${base.slice(0, 7)}: ${changed.length} file${changed.length === 1 ? '' : 's'} changed on the branch`, size === 'full' ? `size: full, since ${reasons.join('; ')}` : `size: small (${changedLines} changed source line${changedLines === 1 ? '' : 's'} in one stack, nothing on the risk list); the user can ask for the full sign-off (--full)`, "gates, in core's order, those from code-review to verify side by side on one commit:"]
   gates.forEach((gate, i) => {
-    // Each stack's verify is its pack's own skill, which drives that platform: a browser, or the Electron app.
-    const over = engines[gate]?.map((stack) => (gate === 'verify' ? `${label(stack)} by /${stack.pack}:verify` : label(stack))).join(', ')
+    // One agent walks every stack (ADR 0067), each by its pack's own verify skill, which drives that platform: a browser, or the Electron app.
+    const over = engines[gate]?.map((stack) => (gate === 'verify' ? `${label(stack)} by core:verify-walker with /${stack.pack}:verify` : label(stack))).join(', ')
     const fixed = FIXED_WITH_ENGINE.includes(gate) ? " — fixed: an app's acceptance criteria are walked in the running app" : ''
     lines.push(`  ${i + 1}. ${over ? `${gate.padEnd(14)}${over}` : gate}${fixed}`)
   })

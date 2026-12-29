@@ -55,9 +55,10 @@
  *       may differ: the Bash tool strips it from the brief the conductor reads and sends. A blind
  *       arbiter also fails unless its brief's tree is a plain export of the positions' commit
  *       (arbiter-tree.mjs) and it ran no git and touched no path outside that tree
- *       (arbiter-bounds.mjs).
+ *       (arbiter-bounds.mjs). A verify walker also fails when the repo changed since its brief was
+ *       rendered, until it passed once (walked-checkout.mjs): it may write its results and nothing else.
  *   node transcript.mjs check --pack <pack>
- *       the same check of every judging agent under the pack's Sources, each by the name it has there,
+ *       the same check, a walker's repo aside, of every judging agent under the pack's Sources, each by the name it has there,
  *       `<agent>` or `<agent>-<label>`, a line each. It fails when any is rejected.
  *
  * The agent's type is in the `.meta.json` file Claude Code writes beside each transcript. A
@@ -79,6 +80,7 @@ import { Stop as PackStop, tableUnder, UNBRIEFED } from './pack-lint.mjs'
 import { asSent, briefedAs, briefNames, coreAgent, misnamedSource } from './rendered-briefs.mjs'
 import { eventsFile, readEventLog } from './events.mjs'
 import { BRANCH_RULE, issueAt, issuesOfBranch, ledgerFile, readLedger } from './session-ledger.mjs'
+import { changedSinceBrief, forgetCheckout } from './walked-checkout.mjs'
 import { unifiedDiff } from './unified-diff.mjs'
 import { conform } from './conformance.mjs'
 import { HANDBACK, readEntries, skillCheck, toolResults, toolUses, typedPrompt } from './transcript-entries.mjs'
@@ -89,6 +91,8 @@ import { BEFORE, LEFT, NO_SKILL, REENTERED, SIGNING, newPhases, walk } from './s
 export { HANDBACK, readEntries, skillCheck, toolResults, toolUses }
 
 const SCRIPT = fileURLToPath(import.meta.url)
+/** The agent that walks the criteria, the one that may write, its results alone. */
+const WALKER = 'verify-walker'
 const TOP_RESULTS = 5
 const PROMPT_CHARS = 200
 const USAGE = 'usage: transcript.mjs <transcript> | check <transcript> <agent> [--label <name>] | check --pack <pack> | run [--pack <pack>] <transcript>… | run --issue <n> | run --instance | conform (--issue <n> | --instance) [--pack <pack> [--issue-file <file>]] | session (--issue <n> | --instance) <id>'
@@ -637,7 +641,17 @@ function sessionOf(path) {
 }
 
 function check(projectDir, path, agent, label) {
-  process.stdout.write(`ok: ${checked(projectDir, path, agent, label)}\n`)
+  const ok = checked(projectDir, path, agent, label)
+  if (agent === WALKER) leftAsItWas(projectDir, path, label ? `${agent}-${label}` : agent)
+  process.stdout.write(`ok: ${ok}\n`)
+}
+
+/** Rejects the verify walker at [path], briefed as [name], when the repo isn't as it was then. One that passed isn't held to it again. */
+function leftAsItWas(projectDir, path, name) {
+  const top = git(projectDir, 'rev-parse', '--show-toplevel')
+  const changed = changedSinceBrief(top, name)
+  if (changed) throw new Rejected(`${path}: the repo is not as it was when this walk was briefed: ${changed}. A walker records results and changes nothing else, so its results may stand for code nobody wrote. See its transcript for what did it, put the repo back as it was, and walk again under the same label.`)
+  forgetCheckout(top, name)
 }
 
 /** Checks each judging source of the [pack] under the name it has there, a line each, and fails when any is rejected. */

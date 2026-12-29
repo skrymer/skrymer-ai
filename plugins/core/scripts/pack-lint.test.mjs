@@ -417,9 +417,9 @@ test('two MET (test) rows its red-proof turned MISSING and resolved as one findi
 })
 
 test('a source is named as its brief was rendered, so its transcript can be checked by that name', () => {
-  // Given sources in the names briefs are saved under, the walk and the weakening check's among them, and others in none
-  const named = ['blind-arbiter-CR-2.a', 'code-reviewer-2', 'break-it-tester', 'verify'].map((name) => [name, 'reviewer.jsonl', '0'])
-  const free = ['blind-arbiter (split-log)', 'blind-arbiter', 'code-reviewer (round 2)', 'core:security-reviewer', 'the reviewer'].map((name) => [name, 'reviewer.jsonl', '0'])
+  // Given sources in the names briefs are saved under, a walk's and the weakening check's among them, and others in none
+  const named = ['blind-arbiter-CR-2.a', 'code-reviewer-2', 'break-it-tester', 'verify-walker'].map((name) => [name, 'reviewer.jsonl', '0'])
+  const free = ['blind-arbiter (split-log)', 'blind-arbiter', 'code-reviewer (round 2)', 'core:security-reviewer', 'the reviewer', 'verify'].map((name) => [name, 'reviewer.jsonl', '0'])
 
   // When each pack is linted
   const [good, bad] = [named, free].map((more) => runScript(SCRIPT, run([...SOURCES, ...more], ROWS), ['pack.md']))
@@ -434,7 +434,7 @@ test('a source is named as its brief was rendered, so its transcript can be chec
   )
   assert.match(bad.stdout, /^- blind-arbiter \(split-log\): a source is named as its brief was saved, blind-arbiter-<label>, the label the pack row id\.$/m)
   assert.match(bad.stdout, /^- code-reviewer \(round 2\): a source is named as its brief was saved, code-reviewer, or code-reviewer-<label> with the label it was rendered with\.$/m)
-  assert.match(bad.stdout, /^- the reviewer: a source is named as its brief was saved, <agent> or <agent>-<label>, for one of acceptance-ledger, adversary, .*verdict-auditor\.$/m)
+  assert.match(bad.stdout, /^- the reviewer: a source is named as its brief was saved, <agent> or <agent>-<label>, for one of acceptance-ledger, adversary, .*verify-walker\.$/m)
 })
 
 test('a re-run is a source of its own under its label, so two sources naming one agent fail', () => {
@@ -570,14 +570,14 @@ test("a log red-proof didn't write, or one changed since, is no red, though it e
 })
 
 test('a pack lists the judges every sign-off runs and those its plan selected, a re-run counting as its agent', () => {
-  // Given a branch whose plan selected code-review, security and the diagram auditor, a pack listing only the code reviewer's re-run, and one listing them all
+  // Given a branch whose plan selected code-review, security, verify and the diagram auditor, a pack listing only the code reviewer's re-run, and one listing them all
   const dir = gitProject({ 'README.md': 'cart\n' })
   savePlan(dir, { gates: ['simplify', 'code-review', 'security', 'verify'], diagrams: true })
   run([['code-reviewer-2', 'reviewer.jsonl', '0']], [], dir, { bare: true })
   const short = runScript(SCRIPT, dir, ['pack.md'])
   const whole = gitProject({ 'README.md': 'cart\n' })
   savePlan(whole, { gates: ['simplify', 'code-review', 'security', 'verify'], diagrams: true })
-  run([['code-reviewer', 'reviewer.jsonl', '0'], ['security-reviewer', 'reviewer.jsonl', '0'], ['diagram-auditor', 'reviewer.jsonl', '0']], [], whole)
+  run([['code-reviewer', 'reviewer.jsonl', '0'], ['security-reviewer', 'reviewer.jsonl', '0'], ['diagram-auditor', 'reviewer.jsonl', '0'], ['verify-walker', 'reviewer.jsonl', '0']], [], whole)
 
   // When each is linted
   const clean = runScript(SCRIPT, whole, ['pack.md'])
@@ -590,16 +590,17 @@ test('a pack lists the judges every sign-off runs and those its plan selected, a
     owed('adversary', 'every sign-off runs it'),
     owed('acceptance-ledger', 'every sign-off runs it'),
     owed('security-reviewer', 'the plan selected security'),
+    owed('verify-walker', 'the plan selected verify'),
     owed('diagram-auditor', 'the plan names docs for it'),
   ])
-  assert.deepEqual([clean.status, clean.stdout], [0, 'pack lint: 0 rows from 7 sources, clean.\n'])
+  assert.deepEqual([clean.status, clean.stdout], [0, 'pack lint: 0 rows from 8 sources, clean.\n'])
 })
 
 test('each gate the judging message holds names the judge conformance expects for it', () => {
-  // Given conformance's step per agent, and the steps that share the judging message, verify aside, whose findings are the walk's and not an agent's
+  // Given conformance's step per agent, and the steps that share the judging message, verify by the agent that walks the criteria
 
   // When the gates config knows are read from it
-  const judges = Object.fromEntries(Object.entries(AGENT_STEP).filter(([, step]) => GATES.includes(step) && step !== 'verify' && RANK[step] === RANK.adversary).map(([agent, step]) => [step, agent]))
+  const judges = Object.fromEntries(Object.entries(AGENT_STEP).filter(([agent, step]) => GATES.includes(step) && !['break-it-tester', 'verdict-auditor'].includes(agent) && RANK[step] === RANK.adversary).map(([agent, step]) => [step, agent]))
 
   // Then pack-lint's list is the same
   assert.deepEqual(GATE_JUDGES, judges)
@@ -1111,7 +1112,7 @@ test('a walk’s fail needs a row of the pack at the close', () => {
   }
 
   // When the pack has no row of either, and then of the blocked one alone
-  const [neither, one] = [lint([], []), lint([['verify', results, '1']], [['V-1', 'verify', 'AC-12.12 blocked at phone', 'mint a login', 'DECIDED: leave it']])]
+  const [neither, one] = [lint([], []), lint([['verify-walker', 'reviewer.jsonl', '1']], [['V-1', 'verify-walker', 'AC-12.12 blocked at phone', 'mint a login', 'DECIDED: leave it']])]
 
   // Then each without a row is named
   assert.match(neither.join(), /^- AC-12\.1, AC-12\.12: recorded as failed or blocked, and no row of the pack cites them/)
@@ -1124,7 +1125,7 @@ test('a settled fail carried past a change passes the close once an auditor judg
   const dir = gitProject({ 'src/cart.ts': 'export const total = 0\n' })
   git(dir, 'switch', '-qc', '12-cart')
   savePlan(dir, { gates: ['verify'], diagrams: false })
-  run([['verify', results, '1']], [['V-1', 'verify', 'EX-12.1 two orders', 'refuse the second', 'Dismissed: left to #50']], dir)
+  run([['verify-walker', 'reviewer.jsonl', '1']], [['V-1', 'verify-walker', 'EX-12.1 two orders', 'refuse the second', 'Dismissed: left to #50']], dir)
   git(dir, 'add', '-A')
   git(dir, 'commit', '-qm', 'cart')
   const head = git(dir, 'rev-parse', 'HEAD')

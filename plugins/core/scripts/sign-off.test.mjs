@@ -58,7 +58,7 @@ test('the plan runs verify over each web-e2e stack even when the gates leave it 
 
   // Then verify is numbered after simplify, naming the stack's verify skill, marked fixed, and not among the unselected
   assert.equal(status, 0, out)
-  assert.match(out, /^ {2}2\. verify {8}web-e2e \(e2e\) by \/web-e2e:verify — fixed: an app's acceptance criteria are walked in the running app$/m)
+  assert.match(out, /^ {2}2\. verify {8}web-e2e \(e2e\) by core:verify-walker with \/web-e2e:verify — fixed: an app's acceptance criteria are walked in the running app$/m)
   assert.doesNotMatch(out, /not selected:.*verify/)
 })
 
@@ -192,7 +192,7 @@ test('the plan names each engine gate’s stacks, from the enabled packs that pr
   // Then mutation runs per stack with a mutation engine, and verify per stack with a verify engine
   assert.equal(status, 0, out)
   assert.match(out, /^ {2}6\. mutation {6}kotlin-spring \(api\), react \(web\)$/m)
-  assert.match(out, /^ {2}5\. verify {8}web-e2e \(e2e\) by \/web-e2e:verify — fixed/m)
+  assert.match(out, /^ {2}5\. verify {8}web-e2e \(e2e\) by core:verify-walker with \/web-e2e:verify — fixed/m)
 })
 
 test('the plan names the check each touched stack runs before any agent, and the untouched ones it skips', () => {

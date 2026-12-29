@@ -137,13 +137,13 @@ const PASS = /^resolutions(?:-.+)?$/
 const RERUN = /(?:^|\/)test-weakening-\d+\.log$/
 /** The source test-weakening.mjs's findings file is, its re-runs under their labels. */
 const WEAKENING = /^test-weakening(?:-\d+)?$/
-/** The sources that are no judging agent's, so no brief was rendered for them: the weakening check's findings and the walk's results. */
-export const UNBRIEFED = /^(?:test-weakening(?:-\d+)?|verify)$/
+/** The source that is no judging agent's, so no brief was rendered for it: the weakening check's findings. */
+export const UNBRIEFED = /^test-weakening(?:-\d+)?$/
 export const DESIGN = 'design-reviewer'
 /** The sources every sign-off's pack holds, whatever gates it selects. */
 const ALWAYS = ['test-weakening', 'adversary', LEDGER]
 /** The judge each gate of the judging message launches, whose source the pack holds when the plan selected the gate. */
-export const GATE_JUDGES = { 'code-review': 'code-reviewer', 'design-review': DESIGN, security: 'security-reviewer', 'check-adrs': 'check-adrs', language: 'language-judge' }
+export const GATE_JUDGES = { 'code-review': 'code-reviewer', 'design-review': DESIGN, security: 'security-reviewer', 'check-adrs': 'check-adrs', language: 'language-judge', verify: 'verify-walker' }
 /** What a resolution cell did with its finding, by the word it starts with. */
 const OUTCOMES = { FIXED: 'fixed', REFACTORED: 'refactored', RESTORED: 'restored', JUSTIFIED: 'justified', CLAIM: 'claim', RULED: 'ruled', DECIDED: 'decided', DEFERRED: 'deferred' }
 /** The outcomes that leave a finding neither fixed, decided nor dismissed, so a small change with only these runs no resolutions pass. */
@@ -518,10 +518,10 @@ function unprovenVerdicts(projectDir, rows, issueText = '') {
     const cites = (key) => rows.some((row) => new RegExp(`${key.replace('.', '\\.')}(?!\\d)`).test(Object.values(row).join(' ')))
     const unrowed = failed.filter((key) => !cites(key))
     return [
-      ...(missing.length ? [`issue ${issue}: the plan selected verify, and no result of a walk is recorded for ${missing.join(', ')}, so nothing shows ${missing.length === 1 ? 'it holds' : 'they hold'}. Walk ${missing.length === 1 ? 'it' : 'them'} with the stack's verify skill.`] : []),
+      ...(missing.length ? [`issue ${issue}: the plan selected verify, and no result of a walk is recorded for ${missing.join(', ')}, so nothing shows ${missing.length === 1 ? 'it holds' : 'they hold'}. Have core:verify-walker walk ${missing.length === 1 ? 'it' : 'them'}.`] : []),
       ...(stale.length ? [`${stale.join(', ')}: walked on code that changed since, so nothing shows they hold on the code that ships. Walk again what a change can reach and carry the rest: verify's \`result check ${issue} --explore\` names the files changed since each.`] : []),
       ...(unjudged.length ? [`${unjudged.join(', ')}: carried past a change, and no verdict auditor has judged the reason since. Spawn core:verdict-auditor with the results file and the diff, or walk them again.`] : []),
-      ...(unrowed.length ? [`${unrowed.join(', ')}: recorded as failed or blocked, and no row of the pack cites ${unrowed.length === 1 ? 'it' : 'them'}. Row each under the source verify and resolve it, or walk it again once it is fixed.`] : []),
+      ...(unrowed.length ? [`${unrowed.join(', ')}: recorded as failed or blocked, and no row of the pack cites ${unrowed.length === 1 ? 'it' : 'them'}. Row each under the agent that recorded it, verify-walker or break-it-tester, and resolve it, or walk it again once it is fixed.`] : []),
     ]
   }))
 }

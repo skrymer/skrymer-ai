@@ -1,11 +1,12 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { createHash } from 'node:crypto'
-import { appendFileSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
+import { appendFileSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { basename, dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { logEvent } from './events.mjs'
 import { git, gitProject, runScript } from './git-fixture.mjs'
+import { codeNow, saveCheck } from './sign-off-state.mjs'
 import { tempDir } from './temp-dir.mjs'
 import { BRANCH_RULE } from './session-ledger.mjs'
 import { firstTime, iso } from './transcript.mjs'
@@ -420,8 +421,66 @@ test('check passes a mutant triager and a break-it tester sent the brief the ren
   )
 })
 
+/** A project whose sign-off has its verify walker briefed, and the transcript of the walker that was sent that brief. */
+function walked() {
+  const dir = gitProject({ 'src/cart.ts': 'export const total = 0\n', 'src/cart.test.ts': 'test\n', 'docs/notes.md': 'notes\n' }, { 'src/cart.ts': 'export const total = 1\n' })
+  git(dir, 'commit', '-qam', 'Change the total')
+  writeFileSync(join(dir, 'pack.md'), 'pack\n')
+  saveCheck(dir, { passed: true, roots: [''], code: codeNow(dir, ['']) })
+  const brief = runScript(BRIEF_SCRIPT, dir, ['verify-walker', ...slotArgs('what=w', 'issue=none', 'stacks=. by /web-e2e:verify', 'walk=all', 'values=none')])
+  assert.equal(brief.status, 0, brief.stdout)
+  const path = transcript({ brief: brief.stdout, agentType: 'core:verify-walker' })
+  return { dir, path, check: (...args) => runScript(SCRIPT, dir, ['check', ...(args.length ? args : [path, 'verify-walker'])]) }
+}
+
+test('check passes a verify walker that left the checkout as it was, a doc the conductor keeps there untracked aside', () => {
+  // Given a walker that returned, while the conductor wrote its pack at the repo's top
+  const { dir, path, check } = walked()
+  writeFileSync(join(dir, 'pack.md'), 'pack, with a row\n')
+
+  // When it is checked
+  const { status, stdout } = check()
+
+  // Then it passes
+  assert.deepEqual([status, stdout], [0, `ok: ${path} ran as core:verify-walker with its rendered brief.\n`])
+})
+
+test('check rejects a verify walker once a file of the repo changed or a commit was made since its brief, naming each', () => {
+  // Given a walk after which a source file, a test, a tracked doc and a new file differ, one that committed, and one that deleted a file
+  const edited = walked()
+  for (const file of ['src/cart.ts', 'src/cart.test.ts', 'docs/notes.md', 'src/seed.ts']) writeFileSync(join(edited.dir, file), 'changed\n')
+  const committed = walked()
+  const before = git(committed.dir, 'rev-parse', '--short=7', 'HEAD')
+  git(committed.dir, 'commit', '-q', '--allow-empty', '-m', 'Walk')
+  const deleted = walked()
+  rmSync(join(deleted.dir, 'src/cart.test.ts'))
+
+  // When each is checked
+  const results = [edited, committed, deleted].map(({ check }) => check())
+
+  // Then each is rejected with what changed, and how to go on
+  assert.deepEqual(results.map(({ status }) => status), [1, 1, 1])
+  assert.match(results[0].stdout, /^REJECTED: .*: the repo is not as it was when this walk was briefed: docs\/notes\.md, src\/cart\.test\.ts, src\/cart\.ts, src\/seed\.ts changed\. A walker records results and changes nothing else/)
+  assert.match(results[1].stdout, new RegExp(`: HEAD moved from ${before} to ${git(committed.dir, 'rev-parse', '--short=7', 'HEAD')}\\.`))
+  assert.match(results[2].stdout, /: src\/cart\.test\.ts changed\./)
+})
+
+test('a verify walker that passed its check is not held to the checkout again, once the sign-off fixes what was found', () => {
+  // Given a walker that passed as it returned, and a fix after it
+  const { dir, path, check } = walked()
+  assert.equal(check().status, 0)
+  writeFileSync(join(dir, 'src', 'cart.ts'), 'export const total = 2\n')
+  writeFileSync(join(dir, 'sources.md'), `## Sources\n\n| agent | transcript | findings |\n| --- | --- | --- |\n| verify-walker | ${path} | 0 |\n`)
+
+  // When it is checked again, on its own and with the pack
+  const results = [check(), check('--pack', 'sources.md')]
+
+  // Then both pass
+  assert.deepEqual(results.map(({ status }) => status), [0, 0])
+})
+
 test('check --pack checks every judging source by its name, and says which are rejected and why beside those that pass', () => {
-  // Given a pack whose adversary and arbiter were sent their rendered briefs, beside the weakening check and the walk, and one that also lists a reviewer sent a pointer
+  // Given a pack whose adversary and arbiter were sent their rendered briefs, beside the weakening check, and one that also lists a reviewer sent a pointer
   const dir = project()
   const saved = (name, text) => writeFileSync(join(dir, '.git', 'skrymer-ai', 'sign-off', 'briefs', `${name}.txt`), text)
   const triaged = 'Survivors: react-web.\n'
@@ -432,7 +491,7 @@ test('check --pack checks every judging source by its name, and says which are r
   const triager = transcript({ brief: triaged, agentType: 'core:mutant-triager' })
   const pointed = transcript({ brief: 'Your brief is the file briefs/code-reviewer-2.txt', agentType: 'core:code-reviewer' })
   const pack = (name, rows) => writeFileSync(join(dir, name), `## Sources\n\n| agent | transcript | findings |\n| --- | --- | --- |\n${rows.map((cells) => `| ${cells.join(' | ')} | 0 |\n`).join('')}`)
-  const sound = [['test-weakening', 'tw.log'], ['adversary', adversary], ['verify', 'results.tsv'], ['mutant-triager-react-web-2', triager]]
+  const sound = [['test-weakening', 'tw.log'], ['adversary', adversary], ['mutant-triager-react-web-2', triager]]
   pack('sound.md', sound)
   pack('unsound.md', [['code-reviewer-2', pointed], ['blind-arbiter (split)', adversary], ...sound])
   pack('none.md', [['test-weakening', 'tw.log']])

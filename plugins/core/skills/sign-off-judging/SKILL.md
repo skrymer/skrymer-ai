@@ -50,10 +50,10 @@ For a change the plan sized as small, run only what
      issue or an issue with no criteria, which comes back SKIPPED. A SKIPPED ledger is a result.
      Writing criteria yourself never is.
 
-   They are all read-and-report, so they run side by side. **While they run, verify walks the same
-   commit**, when the plan names a stack for it, as gate 4 of the sign-off's skill says: the
-   acceptance criteria first, then the break-it tester, taking turns on the running app. When the
-   ledger returns, drive each value its `MET (probe: …)` rows name.
+   They are all read-and-report, so they run side by side. **As soon as the ledger returns, launch the verify
+   walker** on the same commit, when the plan names a stack for it, as gate 4 of the sign-off's skill says. Its brief has five
+   slots and no `files`: `what`, `issue`, `stacks`, `walk=all`, and `values`, each value the ledger's `MET (probe: …)` rows name.
+   Its report holds `result check`'s output, so don't run that again for this walk. The break-it tester goes after it, since the two take turns on the running app.
 
    **Check each judge's transcript as it returns**, and the mutant triager's if one ran:
    `node <scripts>/transcript.mjs check <transcript> <agent> [--label <name>]`. It rejects a missing
@@ -67,9 +67,7 @@ For a change the plan sized as small, run only what
    all of them judged one commit and every finding is in before the first fix. Then write every
    finding into the pack file, a nit, a walk's fail and a charter's fail included, one row per
    remedy with its resolution cell empty. A charter's fail is the `break-it-tester`'s, as is a rule it
-   reports as having no random test, and a
-   walk's has the source `verify`, whose transcript is
-   `<git dir>/skrymer-ai/verify/<issue>/results.tsv` and whose count is its rows here. Nothing that runs later holds the rows back.
+   reports as having no random test, and a walk's fail, or a criterion it left `blocked`, is the `verify-walker`'s. Nothing that runs later holds the rows back.
    **Then lint the pack once, before the first fix** (gate 5 has the command). It fails on the empty cells, which is
    expected here, and copies the pack to the git dir, since a restart can clear the scratchpad. After one, lint the
    pack at its old path: it says how to put the copy back.

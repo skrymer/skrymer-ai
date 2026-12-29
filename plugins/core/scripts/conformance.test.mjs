@@ -1,6 +1,6 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { chmodSync, mkdirSync, realpathSync, writeFileSync } from 'node:fs'
+import { appendFileSync, chmodSync, mkdirSync, realpathSync, writeFileSync } from 'node:fs'
 import { createHash } from 'node:crypto'
 import { delimiter, dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -184,6 +184,7 @@ test('conform finds no deviation in an instance that followed every step’s tex
       'briefs and agent types: 4 judges, each launched as its definition with its rendered brief\n' +
       'required artifacts: the ledger; the verify results (2 ACs, every one with a result.); the pack not checked (no --pack given); the retro pending\n' +
       'skills before edits: 2 writes to gated files, each judged by its gates; 1 Bash command, none writing a gated file\n' +
+      'who recorded the verify results: 0 by the conductor itself\n' +
       '--- deviations: none\n'
   )
 })
@@ -508,6 +509,29 @@ test('conform passes over a subagent whose every line another transcript already
   assert.equal(deviations(stdout), '--- deviations: none\n')
 })
 
+test('conform reports a walk’s result the conductor recorded itself during the sign-off, and none of the walker’s or of before it', () => {
+  // Given a session that walked by hand before its sign-off, and in it launched a walker, recorded results of its own in each form a shell gives, carried a charter and checked
+  const walker = { name: 'verify-walker', agent: 'verify-walker', time: '10:06:00' }
+  const { dir, conductor } = instance({ extra: [walker] })
+  const bash = (time, id, command) => appendFileSync(conductor, call(time, id, 'Bash', { command }) + answered(time, id, ''))
+  bash('09:30:00', 'r0', 'node verify.mjs result record AC-42.1 phone pass --screenshot s.png')
+  bash('10:08:00', 'r1', "V='node verify.mjs result'\n$V record AC-42.1 phone pass --screenshot s.png")
+  bash('10:09:00', 'r2', 'node /p/verify-result.mjs carry AC-42.2 --note "a rename"')
+  bash('10:09:10', 'r4', "R='node verify.mjs result record'\n$R AC-42.1 phone pass --screenshot s.png")
+  bash('10:09:20', 'r5', 'node verify.mjs result \\\n  record AC-42.1 phone pass --screenshot s.png')
+  bash('10:09:30', 'r6', 'r() { node verify.mjs result record "$@"; }\nr AC-42.1 phone pass --screenshot s.png')
+  bash('10:10:00', 'r3', 'node verify.mjs result carry EX-42.1 --note "a rename"; node verify.mjs result check 42; grep "record AC-42.1" notes.md')
+
+  // When its conformance is checked
+  const { stdout } = conform(dir)
+
+  // Then each of the sign-off's is a deviation with its call, and neither the charter carried nor a search is
+  assert.deepEqual([...deviations(stdout).matchAll(/evidence: Bash \(tool call (\w+)\) at \S+ in /g)].map(([, id]) => id), ['r1', 'r2', 'r4', 'r5', 'r6'])
+  assert.match(stdout, /^1\. walk: the conductor recorded a verify result itself, which the agent that saw it does in a sign-off: core:verify-walker, or core:break-it-tester for a charter$/m)
+  assert.match(stdout, /tool call r1\) at 2026-12-17T10:08:00Z in /)
+  assert.match(stdout, /^briefs and agent types: 5 judges, each launched/m)
+})
+
 test('conform reports a selected verify that never ran once, as a missing step, not also as missing results', () => {
   // Given an instance whose plan selected verify, which never ran, so no walk-through stamped results
   const { dir } = instance({ walked: false })
@@ -545,7 +569,7 @@ function justifiedPack(dir, paths, quote) {
   savePlan(dir, { gates: ['verify'], diagrams: false })
   writeFiles(dir, {
     'weakened.tsv': 'web/src/cart.test.ts:4\tskipped\tan empty cart is blank\tnow skipped by it.skip\n',
-    'pack.md': `## Sources\n\n| agent | transcript | findings |\n| --- | --- | --- |\n| code-reviewer | ${paths['code-reviewer']} | 0 |\n${alwaysRun(paths).replace(/^(\| test-weakening .*) 0 \|$/m, '$1 weakened weakened.tsv |')}\n## Resolutions\n\n| id | agent | finding | remedy | resolution | class | step |\n| --- | --- | --- | --- | --- | --- | --- |\n| TW-1 | test-weakening | web/src/cart.test.ts:4 skipped an empty cart is blank | Restore it. | JUSTIFIED: "${quote}" — the blank cart is gone | edge-case | test |\n`,
+    'pack.md': `## Sources\n\n| agent | transcript | findings |\n| --- | --- | --- |\n| code-reviewer | ${paths['code-reviewer']} | 0 |\n${alwaysRun(paths).replace(/^(\| test-weakening .*) 0 \|$/m, '$1 weakened weakened.tsv |')}| verify-walker | ${paths.adversary} | 0 |\n\n## Resolutions\n\n| id | agent | finding | remedy | resolution | class | step |\n| --- | --- | --- | --- | --- | --- | --- |\n| TW-1 | test-weakening | web/src/cart.test.ts:4 skipped an empty cart is blank | Restore it. | JUSTIFIED: "${quote}" — the blank cart is gone | edge-case | test |\n`,
   })
 }
 

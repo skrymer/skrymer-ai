@@ -6,7 +6,7 @@
  *
  * It reads the instance as the instance summary does (`discover`: every session the ledger
  * records, its lines on the issue's branch, the subagents it launched there), with the issue's
- * workflow event log, and checks four rules:
+ * workflow event log, and checks five rules:
  *
  *   1. Order and presence. Once the sign-off started: its preflight and its plan ran, every gate
  *      the plan selected and every step of the fixed core ran (the test weakening check by its
@@ -29,6 +29,8 @@
  *      of a file the project's skill rules cover by the skill gate, by a gate event for that file
  *      just after the call; and no Bash command wrote a gated file around them (a redirect, `tee`,
  *      an in-place edit, a heredoc, a copy), unless the gated-write guard refused it.
+ *   5. The walk. Once the sign-off started, the conductor ran no command that records a verify result, or
+ *      carries a criterion's: the walker and the tester do (ADR 0067). Carrying a charter is the conductor's.
  *
  * Each deviation is printed with its evidence: the transcript, tool call or event it rests on. It
  * reports, and never blocks: a deviation is the auditor's and the retro's to route.
@@ -93,6 +95,7 @@ export const AGENT_STEP = {
   adversary: 'adversary',
   'acceptance-ledger': 'acceptance-ledger',
   resolutions: 'resolutions',
+  'verify-walker': 'verify',
   'break-it-tester': 'verify',
   'verdict-auditor': 'verify',
   'conformance-auditor': 'conformance',
@@ -148,7 +151,8 @@ export async function conform(projectDir, issue, { pack, issueFile } = {}) {
   const briefs = briefsAndTypes(ctx)
   const artifacts = await requiredArtifacts({ ...ctx, ran: order.ran })
   const edits = await skillsBeforeEdits(ctx)
-  const deviations = [...order.deviations, ...briefs.deviations, ...artifacts.deviations, ...edits.deviations]
+  const walk = walkByItsAgent(ctx)
+  const deviations = [...order.deviations, ...briefs.deviations, ...artifacts.deviations, ...edits.deviations, ...walk.deviations]
   return (
     head +
     `ledger: ${file}\n` +
@@ -156,7 +160,7 @@ export async function conform(projectDir, issue, { pack, issueFile } = {}) {
     sessions.map(({ id, transcripts, missing }) => `  ${id}: ${transcripts.map((path) => (missing.includes(path) ? `${path} (gone)` : path)).join(', ')}\n`).join('') +
     (start === null ? 'sign-off: not started\n' : `sign-off: started ${iso(start)}, ${small ? 'a small change, ' : ''}gates selected: ${gates ? gates.join(', ') || 'none' : 'unknown (no plan)'}\n`) +
     '--- checked\n' +
-    [order.line, briefs.line, artifacts.line, edits.line].join('') +
+    [order.line, briefs.line, artifacts.line, edits.line, walk.line].join('') +
     (deviations.length
       ? `--- deviations: ${deviations.length}\n${deviations.map(({ rule, text, evidence }, i) => `${i + 1}. ${rule}: ${text}\n${evidence.map((line) => `   evidence: ${line}\n`).join('')}`).join('')}`
       : '--- deviations: none\n')
@@ -403,6 +407,25 @@ async function skillsBeforeEdits({ projectDir, events, agents, conductor }) {
     line: `skills before edits: ${plural(writes, 'write')} to gated files, ${unjudged ? `${unjudged} gate decision${unjudged === 1 ? '' : 's'} missing` : 'each judged by its gates'}; ${plural(commands, 'Bash command')}, ${bypassing ? `${bypassing} writing a gated file` : 'none writing a gated file'}\n`,
     deviations: found,
   }
+}
+
+/** The results command, written out or kept in a shell variable, up to its subcommand. */
+const RESULTS = String.raw`(?:\bresult|\bverify-result\.mjs["']?|\$\{?\w+\}?["']?)[\s\\]+`
+/** A command that records a verify result or carries a criterion's, or that keeps the recording command in a variable. */
+const RECORDS = new RegExp(String.raw`${RESULTS}(?:record\s+["']?(?:AC-|EX-|\$)|carry\s+["']?AC-)|=["'][^"'\n]*${RESULTS}record["']`)
+
+/** Rule 5: no verify result was recorded by the conductor itself since the sign-off's [start]. */
+function walkByItsAgent({ start, conductor }) {
+  if (start === null) return { line: 'who recorded the verify results: not checked, since the sign-off never started\n', deviations: [] }
+  const deviations = conductor
+    .map((entry) => ({ entry, at: Date.parse(entry.timestamp) }))
+    .filter(({ at }) => at >= start)
+    .flatMap(({ entry, at }) =>
+      toolUses(entry)
+        .filter((block) => block.name === 'Bash' && RECORDS.test(block.input?.command ?? ''))
+        .map((block) => ({ rule: 'walk', text: 'the conductor recorded a verify result itself, which the agent that saw it does in a sign-off: core:verify-walker, or core:break-it-tester for a charter', evidence: [`Bash (tool call ${block.id}) at ${iso(at)} in ${entry.path}`] }))
+    )
+  return { line: `who recorded the verify results: ${deviations.length} by the conductor itself\n`, deviations }
 }
 
 /** The core agent [type] names (`core:adversary` is `adversary`), or null for any other type. */

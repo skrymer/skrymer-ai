@@ -1,0 +1,5 @@
+{opening}
+The issue: {issue}
+Stacks to walk, each by its own verify skill: {stacks}
+Walk: {walk}
+Values to drive as well: {values}
