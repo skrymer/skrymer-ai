@@ -64,4 +64,4 @@ here, aimed at a risk rather than an AC.
 ## Driving them
 
 Drive every charter as [driving.md](driving.md) says, the way the walk-through drives an AC,
-and label every forced state (a killed backend, an answered dialog) in the charter's note.
+and label every forced state (a killed backend, an answered dialog, a shim) in the charter's note.
