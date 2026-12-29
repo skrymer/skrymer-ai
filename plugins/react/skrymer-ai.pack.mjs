@@ -52,8 +52,10 @@
  * which React's hooks rule would take for React's.
  */
 import { readFileSync, readdirSync } from 'node:fs'
-import { join, posix, relative } from 'node:path'
+import { createServer } from 'node:net'
+import { join, matchesGlob, posix, relative } from 'node:path'
 import { fileURLToPath } from 'node:url'
+import { restrictions } from './lint/eslint-theme.mjs'
 
 /**
  * The pnpm major the scaffold pins, the wizard names and the image copies pnpm from: the current
@@ -83,6 +85,50 @@ const TYPESCRIPT_VERSION = '6.0.3'
  */
 const DEPENDENCY_CRUISER = ['pnpm', 'dlx', '--package', 'dependency-cruiser@18.9.0', '--package', `typescript@${TYPESCRIPT_VERSION}`, 'depcruise', '--output-type', 'err-long', '.']
 
+/** Vite's own default port (https://vite.dev/config/server-options#server-port), which a project that names none shares with every other. */
+const VITE_PORT = 5173
+
+/**
+ * The range the wizard picks a project's dev port from (#302): below 32768, from where Linux takes a
+ * port for each outgoing connection by default, and beside the desktop pack's range for the backend.
+ */
+export const DEV_PORTS = { from: 24000, to: 24999 }
+
+/** The port the wizard suggests for [name]: the same for the same name, from its 32-bit FNV-1a hash, as the desktop pack picks the backend's. */
+export function devPortFor(name) {
+  let hash = 0x811c9dc5
+  for (const byte of new TextEncoder().encode(name)) hash = Math.imul(hash ^ byte, 0x01000193) >>> 0
+  return DEV_PORTS.from + (hash % (DEV_PORTS.to - DEV_PORTS.from + 1))
+}
+
+/** Whether nothing holds [port] on [host] now; a host the machine lacks, such as ::1 without IPv6, holds none. */
+const freeOn = (port, host) =>
+  new Promise((resolve) => {
+    const server = createServer()
+    server.once('error', ({ code }) => resolve(code !== 'EADDRINUSE' && code !== 'EACCES'))
+    server.listen(port, host, () => server.close(() => resolve(true)))
+  })
+
+/** Whether [port] is free on both loopback addresses, as localhost, where Vite listens, may be either. */
+export const devPortFree = async (port) => (await freeOn(port, '127.0.0.1')) && (await freeOn(port, '::1'))
+
+/** [name]'s port, or the next free one after it in the range, wrapping round; the hashed one when none is free. */
+export async function freeDevPortFor(name, free = devPortFree) {
+  const start = devPortFor(name)
+  const size = DEV_PORTS.to - DEV_PORTS.from + 1
+  for (let step = 0; step < size; step++) {
+    const port = DEV_PORTS.from + ((start - DEV_PORTS.from + step) % size)
+    if (await free(port)) return port
+  }
+  return start
+}
+
+/** Why [value] won't do for the dev port, or nothing. One [recorded] in an answers file may be any an app can listen on, as a project made before the question, or moved since, has its own. */
+export function devPortProblem(value, { recorded = false } = {}) {
+  const port = /^\d+$/.test(value ?? '') ? Number(value) : NaN
+  if (!(port >= DEV_PORTS.from && port <= DEV_PORTS.to) && !(recorded && port >= 1024 && port <= 65535)) return `the port must be a whole number from ${DEV_PORTS.from} to ${DEV_PORTS.to}`
+}
+
 export default {
   create: {
     title: 'React SPA',
@@ -90,7 +136,18 @@ export default {
     withBackend: 'the app calls the backend at /api/, proxied by Vite in dev and nginx in compose',
     // 11 is the first pnpm to switch itself to a devEngines pin (https://pnpm.io/settings/cli), so any 11 or newer runs the scaffold on the pinned major.
     needs: [{ command: 'pnpm', install: `mise use -g pnpm@${PNPM_MAJOR}, or see https://pnpm.io/installation`, version: { args: ['--version'], pattern: /^(\d+)\.(\d+)/, minimum: '11.0' } }],
-    steps: ({ name, api, styleNonce }) => createSteps(name, api, styleNonce),
+    questions: [
+      {
+        key: 'devPort',
+        header: `The dev server's port, from ${DEV_PORTS.from} to ${DEV_PORTS.to}`,
+        placeholder: String(DEV_PORTS.from),
+        default: async (_, { name }) => String(await freeDevPortFor(name)),
+        check: devPortProblem,
+        // Every project made before the question is on Vite's own port.
+        before: String(VITE_PORT),
+      },
+    ],
+    steps: ({ name, api, styleNonce, devPort }) => createSteps(name, api, styleNonce, devPort),
     // Beside a backend that commits an OpenAPI document, the client generates once setup has applied,
     // when the backend's own settled step has written the document (ADR 0040).
     // Last, the whole root is formatted with its own Prettier config, as Nx's generators end with
@@ -156,33 +213,31 @@ export default {
   // What setup can't add but the project's check and mutation sweep need, named by hand until the
   // root has it, and only while they run the command that needs it; the API client a root beside
   // a backend's OpenAPI document ([documents], each from the root) generates from it, with the MSW
-  // lint preset's wiring where it generates the handlers too, read up to the project's top from
-  // [root]; a theme provider still pausing transitions through the <style> element a strict CSP
-  // blocks, which the create step's class form replaces in a new app only; and, in a root at the
-  // project's top on Prettier, the workflow's own files its ignores leave out, as the wizard ignores
-  // them, the CI workflows only where the project sits at its repo's top ([inRepoFolder] false), as
-  // setup writes them at the repo's top otherwise. A root named '.' is the project's top, as ''.
+  // lint preset's wiring where it generates the handlers too; a theme provider still pausing transitions through the <style> element a strict CSP
+  // blocks, which the create step's class form replaces in a new app only. Core hands [reformats],
+  // whether Prettier would rewrite a file setup keeps in the root; an older core hands none.
   // Setup reports these, never edits them (ADR 0021).
-  hand: ({ read, files, check, mutation, documents = [], root = '', inRepoFolder = false }) => {
-    const at = root === '.' ? '' : root
-    return [
-      ...(check.some(runsTestScript) ? testScriptSteps(read) : []),
-      ...(mutation?.engine === 'stryker' && !namesStrykerConfig(mutation.run) ? strykerSteps(read, files) : []),
-      ...apiClientSteps(read, documents, at),
-      ...(apiClient(read)?.handlers !== true && lintsMswTests(read) ? mswPresetSteps(read, packageJson(read), at) : []),
-      ...testRulesSteps(read, at),
-      ...testSetupSteps(read),
-      ...themeSwitchingSteps(read),
-      ...(at ? [] : workflowIgnoreSteps(read, inRepoFolder)),
-    ]
-  },
+  hand: ({ read, files, check, mutation, documents = [], verify, reformats = () => false }) => [
+    ...(check.some(runsTestScript) ? testScriptSteps(read) : []),
+    ...(mutation?.engine === 'stryker' ? [...(namedStrykerConfig(mutation.run) ? [] : strykerSteps(read, files)), ...strykerTempSteps(read, mutation.run)] : []),
+    ...apiClientSteps(read, documents, reformats),
+    ...(apiClient(read)?.handlers !== true && lintsMswTests(read) ? mswPresetSteps(read, reformats) : []),
+    ...devPortSteps(read, verify),
+    ...themeRulesSteps(read, reformats),
+    ...testRulesSteps(read, reformats),
+    ...testSetupSteps(read),
+    ...themeSwitchingSteps(read),
+  ],
+  // Where the root's dev server listens, for a pack whose shell loads the page from it.
+  devPort: (read) => devServer(read)?.port,
   // A root whose Hey API config generates the MSW handlers, or that has msw and a flat ESLint config, gets web-e2e's MSW lint preset, which
   // setup copies in and keeps at the release's (ADR 0044); `hand` asks for it in the ESLint config.
-  // One that tests with Vitest and lints with a flat ESLint config gets this pack's own test rules the same way.
+  // One that tests with Vitest and lints with a flat ESLint config gets this pack's own test rules the same way, and one on Tailwind its theme rules.
   copies: ({ read, files }) => {
     // A copy setup made before its reason went is retired: named for deleting, never deleted (ADR 0021).
     const copy = (path, from, wanted, retired) => (wanted ? [{ path, from }] : read(path) !== null ? [{ path, from, retired }] : [])
     return [
+      ...copy(THEME_RULES, { pack: 'react', path: 'lint/eslint-theme.mjs' }, lintsTailwind(read), 'this root no longer has both Tailwind and a flat ESLint config, which the copy is for'),
       ...copy(MSW_PRESET, { pack: 'web-e2e', path: 'lint/eslint-msw.mjs' }, (packageJson(read) !== null && apiClient(read, files)?.handlers === true) || lintsMswTests(read), 'this root has no msw and flat ESLint config any more, which the copy is for'),
       ...copy(TEST_RULES, { pack: 'react', path: 'lint/eslint-tests.mjs' }, lintsVitestTests(read), 'this root no longer has both Vitest and a flat ESLint config, which the copy is for'),
     ]
@@ -231,7 +286,7 @@ export default {
   // it to on an agent's first edit. A getter, as for openapiClient.
   get starters() {
     return {
-      files: [...new Set([...CREATE_FILES, ...API_STARTERS, ...STACK_STARTERS, HEY_API_CONFIG, ...STYLE_NONCE_FILES])],
+      files: [...new Set([...CREATE_FILES, ...API_STARTERS, ...STACK_STARTERS, HEY_API_CONFIG, ...STYLE_NONCE_FILES, DEV_PORT_FILE])],
       // No warning either: --fix applies a fixable one, and the configs it doesn't cover, such as JSON, are ignored.
       check: [['pnpm', 'exec', 'eslint', '--max-warnings', '0', '--no-warn-ignored']],
     }
@@ -289,6 +344,12 @@ export default {
     // Files no unit test loads, such as the app's entry, make Stryker fail with no report. So does a config that finds no test.
     noTestRan: /ConfigError: No tests were executed/,
     report: 'reports/mutation/mutation.json',
+    // What a stopped run leaves, cleared before the next: the root's lint and tests would read the copies in it.
+    // Only the copies it names sandbox-, as mkdtemp does: with inPlace it keeps the originals in one named backup-.
+    scratch: (read, run) => {
+      const dir = strykerTempDir(read, run)
+      return dir && { dir, entries: /^sandbox-[A-Za-z0-9]{6}$/ }
+    },
     memory: '10G',
     notes: 'skills/frontend-dev/references/stryker.md',
   },
@@ -474,7 +535,7 @@ export const openApiTsConfig = (input) => readFileSync(new URL('openapi/openapi-
  * none; then, for a root that generates its client, the script the check runs and the client itself.
  * Setup writes none of it, as it installs nothing (ADR 0021).
  */
-function apiClientSteps(read, documents, root = '') {
+function apiClientSteps(read, documents, reformats) {
   const config = apiClient(read)
   if (!config) {
     if (!documents.length) return []
@@ -500,7 +561,7 @@ function apiClientSteps(read, documents, root = '') {
     ...(config.handlers !== false ? [] : [{ path: file, todo: `add "msw" to its plugins, so Hey API generates ${output}/msw.gen.ts, the MSW handlers typed by the document that the tests answer with, then run pnpm ${GENERATE_SCRIPT} and commit it. For a document without operations yet, 0.99.0 writes that file with unused locals: exclude it in tsconfig.app.json until a test imports it (react's skills/frontend-dev/references/openapi-client.md has the config, the exclude and the tests).` }]),
     ...(hasMsw ? [] : [{ path: 'package.json', todo: `install msw, which the generated handlers and the tests' server run on: pnpm add --save-dev --save-exact msw@${CREATE_VERSIONS.msw}.` }]),
     ...(!waiting && read(`${output}/client.gen.ts`) === null ? [{ path: output, todo: `is missing, though ${file} generates it: run pnpm ${GENERATE_SCRIPT} and commit it.` }] : []),
-    ...(config.handlers === true ? mswPresetSteps(read, pkg, root, config) : []),
+    ...(config.handlers === true ? mswPresetSteps(read, reformats, config) : []),
   ]
 }
 
@@ -577,65 +638,14 @@ function keepsTheBan(code, bare, generated = true) {
   return banning.some(({ name, start }) => name === 'mswRestrictedSyntax' && start > list && start < end)
 }
 
-/** A gitignore-style [glob], as a regex source matching a path in full. */
-const globSource = (glob) =>
-  glob
-    .split(/(\*\*\/|\/\*\*$|\*\*|\*|\?)/)
-    .map((part) => ({ '**/': '(?:.*/)?', '/**': '/.*', '**': '.*', '*': '[^/]*', '?': '[^/]' })[part] ?? escapeRegex(part))
-    .join('')
-
-/** Whether [manifest], a package.json or null, declares Prettier. */
-const declaresPrettier = (manifest) => typeof (manifest?.devDependencies?.prettier ?? manifest?.dependencies?.prettier) === 'string'
-
 /**
- * The lowest Prettier major [manifest]'s range can resolve to: the first number in it, as in `3.6.2`,
- * `^3`, `~3.1` or `>=3.0.0`. A range naming no number, such as `latest` or `*`, resolves to the
- * newest, so it counts as current.
- */
-const prettierMajor = (manifest) => {
-  const range = manifest?.devDependencies?.prettier ?? manifest?.dependencies?.prettier ?? ''
-  const major = /\d+/.exec(range)?.[0]
-  return major === undefined ? Infinity : Number(major)
-}
-
-/**
- * Whether [text], an ignore file in .gitignore's syntax, as Prettier reads .prettierignore
- * (https://prettier.io/docs/ignore), ignores [path], from the file's folder. Each folder above the
- * path, then the path itself, is judged by the last line matching it, a `!` line un-ignoring and a
- * line ending in `/` matching a folder only. A folder found ignored ignores everything under it,
- * whatever a later `!` line says, as "it is not possible to re-include a file if a parent directory
- * of that file is excluded" (https://git-scm.com/docs/gitignore#_pattern_format).
- */
-export function ignoresPath(text, path) {
-  const rules = text.split(/\r?\n/).flatMap((raw) => {
-    let line = raw.replace(/(?<!\\)\s+$/, '')
-    if (!line || line.startsWith('#')) return []
-    const negated = line.startsWith('!')
-    line = (negated ? line.slice(1) : line).replace(/^\\/, '')
-    const folder = line.endsWith('/')
-    if (folder) line = line.slice(0, -1)
-    const anchored = line.includes('/')
-    return [{ negated, folder, pattern: new RegExp(`^${anchored ? '' : '(?:.*/)?'}${globSource(line.replace(/^\//, ''))}$`) }]
-  })
-  const parts = path.split('/')
-  return parts.some((_, at) => {
-    const prefix = parts.slice(0, at + 1).join('/')
-    const isFolder = at < parts.length - 1
-    const last = rules.findLast(({ folder, pattern }) => (isFolder || !folder) && pattern.test(prefix))
-    return Boolean(last && !last.negated)
-  })
-}
-
-/**
- * The steps by hand for the root [read] reads, at [root] from the project's top, its package.json
- * [pkg], whose Hey API config, [generated], generates the MSW handlers, or that has msw without one,
- * while a mock the MSW preset refuses would still pass lint: its ESLint config is a legacy one, spreads no MSW
+ * The steps by hand for the root [read] reads, whose Hey API config, [generated], generates the MSW
+ * handlers, or that has msw without one, while a mock the MSW preset refuses would still pass lint: its ESLint config is a legacy one, spreads no MSW
  * preset, imports it from another file than the copy setup keeps, turns `generatedHandlers` on in no
- * call of it, or has a later `no-restricted-syntax` replace it. And, where the root or a package.json
- * above it in the project declares Prettier, no `.prettierignore` there leaving the copy out, so
- * formatting would make it drift. Setup edits none of these (ADR 0021); it names the edit.
+ * call of it, or has a later `no-restricted-syntax` replace it. And the step while
+ * Prettier [reformats] the copy, so formatting would make it drift. Setup edits none of these (ADR 0021); it names the edit.
  */
-function mswPresetSteps(read, pkg, root, generated = null) {
+function mswPresetSteps(read, reformats, generated = null) {
   const { file, output } = generated ?? {}
   const bans = generated ? MSW_BANS : PLAIN_MSW_BANS
   const why = !generated ? `the tests fake the API with msw, so a mocked HTTP client, a stubbed fetch or a routed API must fail lint (${MSW_PRESET_DOC})` : `${file} generates the MSW handlers, so a hand-written msw http handler for the app's own API must fail lint, as the generated handle<Operation> in ${output}/msw.gen.ts answers it instead (${MSW_PRESET_DOC})`
@@ -658,21 +668,12 @@ function mswPresetSteps(read, pkg, root, generated = null) {
             : !generated && !apiClient(read) && keepsTheBan(code, bare) !== null
               ? { path: eslint, todo: `spreads the MSW lint preset with generatedHandlers: true, but nothing here generates the MSW handlers: drop the option, or lint refuses each handler the tests need and points at a handle<Operation> that isn't there (${MSW_PRESET_DOC}).` }
               : null
-  return [...(lint ? [lint] : []), ...unformattedCopySteps(read, pkg, root, MSW_PRESET, 'the MSW lint preset')]
+  return [...(lint ? [lint] : []), ...unformattedCopySteps(reformats, MSW_PRESET, 'the MSW lint preset')]
 }
 
-/**
- * The step by hand for the root [read] reads, at [root] from the project's top, its package.json
- * [pkg], where it or a package.json above it declares Prettier and no `.prettierignore` there leaves
- * out [copy], [what] setup copies in, so formatting would make it drift.
- */
-function unformattedCopySteps(read, pkg, root, copy, what) {
-  // Each folder from the root up to the project's top, as the root reads it, with the copy's path from there.
-  const folders = (root ? root.split('/') : []).reduceRight((above, name) => [...above, { up: `${above.at(-1).up}../`, path: `${name}/${above.at(-1).path}` }], [{ up: '', path: copy }])
-  const prettier = declaresPrettier(pkg) || folders.slice(1).some(({ up }) => declaresPrettier(packageJson((name) => read(`${up}${name}`))))
-  const unignored = prettier && !folders.some(({ up, path }) => ignoresPath(read(`${up}.prettierignore`) ?? '', path))
-  return unignored ? [{ path: '.prettierignore', todo: `leaves out ${copy}, ${what} setup copies in and keeps at the release's: add it, so Prettier never reformats the copy into drift.` }] : []
-}
+/** The step by hand while Prettier [reformats] [copy], [what] setup copies in, so formatting would make it drift. */
+const unformattedCopySteps = (reformats, copy, what) =>
+  reformats(copy) ? [{ path: '.prettierignore', todo: `leaves out ${copy}, ${what} setup copies in and keeps at the release's: add it, so Prettier never reformats the copy into drift.` }] : []
 
 /** Whether the root [read] reads has msw and a flat ESLint config, which the MSW preset is for whoever writes the handlers. */
 function lintsMswTests(read) {
@@ -684,6 +685,26 @@ function lintsMswTests(read) {
 const VITEST_CONFIGS = ['vitest', 'vite'].flatMap((name) => ['ts', 'mts', 'cts', 'js', 'mjs', 'cjs'].map((extension) => `${name}.config.${extension}`))
 
 /**
+ * The `test` block of the config Vitest reads in the root [read] reads: the `config` file, and the
+ * block's `code` with its comments blanked and `bare`, its strings blanked too. Null when the root
+ * tests with no Vitest, or its config can't be read from here, such as one merged from another module.
+ */
+function vitestTests(read) {
+  const pkg = packageJson(read)
+  if (typeof (pkg?.devDependencies?.vitest ?? pkg?.dependencies?.vitest) !== 'string') return null
+  const config = VITEST_CONFIGS.find((name) => read(name) !== null)
+  // A config named on the command line, or a workspace file, decides in its place.
+  if (!config || Object.values(pkg.scripts ?? {}).some((script) => /\bvitest\b.*\s(?:--config|-c)\b/.test(script)) || ['ts', 'js', 'mts', 'mjs', 'json'].some((extension) => read(`vitest.workspace.${extension}`) !== null)) return null
+  const code = withoutComments(read(config))
+  const bare = withoutStrings(code)
+  const at = bare.search(/\btest\s*:\s*\{/)
+  if (at < 0 || /\bmergeConfig\b|\bprojects\s*:|\bextends\s*:/.test(bare)) return null
+  const open = bare.indexOf('{', at)
+  const end = closing(bare, open)
+  return { config, code: code.slice(open, end), bare: bare.slice(open, end) }
+}
+
+/**
  * The steps by hand for a root testing React components with Vitest whose config leaves `globals`
  * off, or whose setup files leave StrictMode off: Testing Library then neither unmounts between tests
  * nor turns React's act warnings on, and no test catches an effect that doesn't clean up. A config
@@ -693,20 +714,12 @@ function testSetupSteps(read) {
   const pkg = packageJson(read)
   const has = (name) => typeof (pkg?.devDependencies?.[name] ?? pkg?.dependencies?.[name]) === 'string'
   if (!has('vitest') || !has('@testing-library/react')) return []
+  const tests = vitestTests(read)
+  if (!tests || /\.\.\.(?!\s*(?:configDefaults\.exclude|defaultExclude)\b)/.test(tests.bare)) return []
+  const { config, bare: block } = tests
   const scripts = Object.values(pkg.scripts ?? {})
-  const config = VITEST_CONFIGS.find((name) => read(name) !== null)
-  // A config named on the command line, or a workspace file, decides in its place.
-  if (!config || scripts.some((script) => /\bvitest\b.*\s(?:--config|-c)\b/.test(script)) || ['ts', 'js', 'mts', 'mjs', 'json'].some((extension) => read(`vitest.workspace.${extension}`) !== null)) return []
-  const code = withoutComments(read(config))
-  const bare = withoutStrings(code)
-  const at = bare.search(/\btest\s*:\s*\{/)
-  if (at < 0 || /\bmergeConfig\b|\bprojects\s*:|\bextends\s*:/.test(bare)) return []
-  const open = bare.indexOf('{', at)
-  const end = closing(bare, open)
-  const block = bare.slice(open, end)
-  if (/\.\.\./.test(block)) return []
   const source = (path) => (read(path) === null ? null : withoutComments(read(path)))
-  const listed = /\bsetupFiles\s*:\s*(\[[^\]]*\]|["'][^"']+["'])/.exec(code.slice(open, end))?.[1]
+  const listed = /\bsetupFiles\s*:\s*(\[[^\]]*\]|["'][^"']+["'])/.exec(tests.code)?.[1]
   // Built in code, such as resolve(…), it names no file to read here.
   if (listed === undefined && /\bsetupFiles\b/.test(block)) return []
   // A bare name is a package, such as jest-dom's own setup, and sets neither.
@@ -760,11 +773,10 @@ function lintsVitestTests(read) {
 }
 
 /**
- * The steps by hand for the root [read] reads, at [root] from the project's top, while its ESLint
- * config doesn't spread the test preset, or imports it from another file than the copy setup keeps,
- * or Prettier would reformat the copy. Setup edits none of these (ADR 0021).
+ * The steps by hand for the root [read] reads, while its ESLint config doesn't spread the test preset,
+ * or imports it from another file than the copy setup keeps, or Prettier [reformats] the copy. Setup edits none of these (ADR 0021).
  */
-function testRulesSteps(read, root) {
+function testRulesSteps(read, reformats) {
   if (!lintsVitestTests(read)) return []
   const eslint = FLAT_CONFIGS.find((name) => read(name) !== null)
   const code = withoutComments(read(eslint))
@@ -786,7 +798,192 @@ function testRulesSteps(read, root) {
       : missing.length
         ? `the test lint preset leaves out the rules of ${missing.map(({ plugin }) => plugin).join(' and ')}, such as no test ids, no CSS locators and no test without an assertion: ${install}add ${importing} and pass ${missing.map(({ option }) => option).join(', ')} to testRules({ … }) (${TEST_RULES_DOC}).`
         : null
-  return [...(lint ? [{ path: eslint, todo: lint }] : []), ...unformattedCopySteps(read, pkg, root, TEST_RULES, 'the test lint preset')]
+  return [...(lint ? [{ path: eslint, todo: lint }] : []), ...unformattedCopySteps(reformats, TEST_RULES, 'the test lint preset')]
+}
+
+/** The module that alone names the root's dev port, which its Vite and Playwright configs import. */
+const DEV_PORT_FILE = 'dev-port.ts'
+const devPortModule = (port) => `// The dev server's port, this project's own, so another project's dev server never stands in for it.\nexport const DEV_PORT = ${Number(port)}\n`
+
+/** Vite's config names, in the order it looks for them (https://vite.dev/config/). */
+const VITE_CONFIGS = ['js', 'mjs', 'ts', 'cjs', 'mts', 'cts'].map((extension) => `vite.config.${extension}`)
+
+/** The number [value], code, is: one spelled out, or a constant [code] declares or imports from a file beside it, which [read] reads; undefined when it can't tell. */
+function numberOf(value, code, read) {
+  if (/^\d+$/.test(value)) return Number(value)
+  if (!/^[A-Za-z_$][\w$]*$/.test(value)) return undefined
+  const declared = (text) => {
+    const found = new RegExp(`\\bconst\\s+${escapeRegex(value)}\\s*(?::\\s*number\\s*)?=\\s*(\\d+)\\s*(?:$|[;\\n])`).exec(text ?? '')
+    return found ? Number(found[1]) : undefined
+  }
+  const from = new RegExp(`\\bimport\\s*\\{[^}]*\\b${escapeRegex(value)}\\b[^}]*\\}\\s*from\\s*["']\\./([^"']+)["']`).exec(code)?.[1]
+  if (!from) return declared(code)
+  // A bare name may be a folder's, which isn't read.
+  const paths = /\.[cm]?[jt]s$/.test(from) ? [from] : ['ts', 'js', 'mjs'].map((extension) => `${from}.${extension}`)
+  return declared(paths.map((path) => read(path)).find((text) => text !== null))
+}
+
+/**
+ * The entries of [object], an object literal's `code` and `bare`, its strings blanked, each key with its
+ * value's own two, or with null when it is a shorthand or a method, which this can't read. Null when a
+ * spread or a computed key may hold any of them.
+ */
+function entriesOf({ code, bare }) {
+  const entries = new Map()
+  if (closing(bare, 0) !== bare.length - 1) return null
+  for (let from = 1, at = 1; at < bare.length; at++) {
+    if ('([{'.includes(bare[at])) at = closing(bare, at)
+    if (bare[at] !== ',' && at < bare.length - 1) continue
+    const [text, blank] = [code.slice(from, at), bare.slice(from, at)]
+    from = at + 1
+    if (!text.trim()) continue
+    const key = /^\s*(?:([\w$]+)|"([^"]+)"|'([^']+)')\s*(:?)\s*/.exec(text)
+    if (!key) return null
+    const start = key[0].length
+    const value = text.slice(start).trimEnd()
+    entries.set(key[1] ?? key[2] ?? key[3], key[4] ? { code: value, bare: blank.slice(start, start + value.length) } : null)
+  }
+  return entries
+}
+
+/** The entries of the object an [entry] of another holds, none for one that isn't there; null when it is no object spelled out. */
+const within = (entry) => (entry === undefined ? new Map() : entry?.bare.startsWith('{') && closing(entry.bare, 0) === entry.bare.length - 1 ? entriesOf(entry) : null)
+
+/**
+ * The entries of the object the config [text] exports, spelled out in the export itself, in `defineConfig`'s
+ * call or in a function given to it that returns nothing else; null for any other, such as one merged from
+ * others, wrapped or built up, which only running it would tell.
+ */
+function exportedEntries(text) {
+  const code = withoutComments(text)
+  const bare = withoutStrings(code)
+  const start = /(?:\bexport\s+default|\bmodule\.exports\s*=)\s*(?:defineConfig\s*\(\s*(?:(?:async\s*)?\([^()]*\)\s*=>\s*\(\s*)?)?(?=\{)/.exec(bare)
+  if (!start) return null
+  const open = start.index + start[0].length
+  const end = closing(bare, open) + 1
+  return entriesOf({ code: code.slice(open, end), bare: bare.slice(open, end) })
+}
+
+/** What [entry]'s value says of a switch: false when there is none, undefined when it is built in code. */
+const switched = (entry) => (entry === undefined ? false : { true: true, false: false }[entry?.code])
+
+/**
+ * Where the root [read] reads serves its dev server, from its dev script and Vite config: `{ config,
+ * port, strict }`, each of the last two undefined when it can't tell; null when the dev script isn't one
+ * Vite on the root's own config, or that config's server options aren't spelled out.
+ */
+function devServer(read) {
+  const script = packageJson(read)?.scripts?.dev ?? ''
+  const runs = [...script.matchAll(/(?<![\w./-])vite(?![\w./-])(?:\s+(?:dev|serve)\b)?([^&|;"']*)/g)].map(([, args]) => args.trim()).filter((args) => !/^(?:build|preview|optimize)\b/.test(args))
+  const config = VITE_CONFIGS.find((name) => read(name) !== null)
+  if (!config || runs.length !== 1) return null
+  const [args] = runs
+  // A folder given to Vite, or a config, is another root's.
+  if (/^[^-]/.test(args) || /(?:^|\s)(?:-c|--config)\b/.test(args)) return null
+  const text = read(config)
+  const entries = exportedEntries(text)
+  const server = entries && within(entries.get('server'))
+  if (!server) return null
+  const flag = /(?:^|\s)--port(?:[ =](\S+))?/.exec(args)
+  const strictFlag = /(?:^|\s)--(no-)?strictPort(?:[ =](true|false)\b)?/.exec(args)
+  const port = flag ? (flag[1] ?? '') : server.has('port') ? (server.get('port')?.code ?? '') : String(VITE_PORT)
+  return { config, port: numberOf(port, withoutComments(text), read), strict: strictFlag ? !strictFlag[1] && strictFlag[2] !== 'false' : switched(server.get('strictPort')) }
+}
+
+/** A command that runs the root's dev script as it stands, through any package manager. */
+const DEV_SCRIPT = /^(?:pnpm|npm|yarn|bun)(?: run)? dev$/
+
+/**
+ * The port the Playwright config [text] waits on before it runs, when the one server it starts is the
+ * root's dev script; undefined when that, or the port, can't be told. Only that URL is Vite's for sure:
+ * a `baseURL` may be an API's, or a proxy's.
+ */
+function awaitedPort(text, read) {
+  const server = within(exportedEntries(text)?.get('webServer') ?? null)
+  const string = (entry) => /^(["'`])([^"'`]*)\1$/.exec(entry?.code ?? '')?.[2]
+  if (!server || server.has('cwd') || !DEV_SCRIPT.test(string(server.get('command')) ?? '')) return undefined
+  const url = /^https?:\/\/(?:localhost|127\.0\.0\.1|\[::1\]):(?:(\d+)|\$\{\s*([\w$]+)\s*\})(?:\/|$)/.exec(string(server.get('url')) ?? '')
+  const port = url ? (url[1] ?? url[2]) : server.has('url') ? undefined : server.get('port')?.code
+  return port === undefined ? undefined : numberOf(port, withoutComments(text), read)
+}
+
+/**
+ * The steps by hand for the root [read] reads while its Vite may move off its port, or is on the one every
+ * Vite project shares, or its Playwright config waits on another: each has an e2e run test whichever app
+ * holds the port Playwright names (#302). [verify], its walk-through's dev command (`{ path, run, port }`),
+ * is named while a strict Vite would stop it: verify-stack follows a server that moves. Setup edits none
+ * (ADR 0021), and says nothing where it can't tell, since its check fails on each.
+ */
+function devPortSteps(read, verify) {
+  const server = devServer(read)
+  if (!server) return []
+  const { config, port, strict } = server
+  const playwright = ['ts', 'js', 'mjs'].map((extension) => `playwright.config.${extension}`).find((name) => read(name) !== null)
+  const own = `take a port of this project's own, such as ${devPortFor(packageJson(read)?.name ?? '')}, here, in Playwright's config and wherever else it is named, such as a desktop shell's settings and its backend's allowed origins`
+  const steps = []
+  if (strict === false) steps.push({ path: config, todo: `add strictPort: true to server: while something else holds the port, Vite moves to the next one, and Playwright, which reuses what answers on its URL, tests the wrong app (https://vite.dev/config/server-options#server-strictport).${port === VITE_PORT ? ` ${VITE_PORT} is every Vite project's default too: ${own}.` : ''}` })
+  else if (strict && port === VITE_PORT && playwright) steps.push({ path: config, todo: `serves on ${VITE_PORT}, every Vite project's default, so while another project's dev server is up Playwright, which reuses what answers on its URL, tests that one: ${own}.` })
+  const awaited = playwright && port !== undefined ? awaitedPort(read(playwright), read) : undefined
+  if (awaited !== undefined && awaited !== port) steps.push({ path: playwright, todo: `waits on port ${awaited}, but Vite serves on ${port} (${config}), so the e2e tests wait on, or run against, whatever holds ${awaited}: name ${port} in webServer and use.baseURL.` })
+  // A port of its own in the walk's config asks for that one, and verify-stack stops on it when it is held.
+  if (strict && verify && verify.port === undefined && DEV_SCRIPT.test(verify.run.join(' '))) {
+    const moving = [...verify.run, ...(verify.run[0] === 'npm' ? ['--'] : []), '--strictPort', 'false']
+    steps.push({ path: verify.path, todo: `runs the walk-through's dev server with ${verify.run.join(' ')}, which fails while the port is held, as Vite's strictPort is on (${config}): set verify.dev.run to [${moving.map((word) => `'${word}'`).join(', ')}], as the walk follows a server that moves.` })
+  }
+  return steps
+}
+
+/** Where setup copies this pack's styling preset, `lint/eslint-theme.mjs`, as the root's ESLint config imports it. */
+export const THEME_RULES = 'eslint/theme-rules.mjs'
+/** Where setup copies the desktop pack's lint preset for the SPA, whose own pack this one can't import. */
+const DESKTOP_RULES = 'eslint/desktop-rules.mjs'
+
+/** The plugin the styling preset reads class names with. */
+const TAILWIND_LINTER = 'eslint-plugin-better-tailwindcss'
+const THEME_RULES_IMPORT = `import tailwind from "${TAILWIND_LINTER}"`
+const THEME_RULES_SPREAD = '...themeRules({ tailwind })'
+
+/** Where the styling preset is documented, for a step to point at. */
+const THEME_RULES_DOC = "react's skills/frontend-dev/references/theme-tokens.md, Lint preset"
+
+/** Whether the root [read] reads styles with Tailwind and lints with a flat ESLint config, which the styling preset is for. */
+function lintsTailwind(read) {
+  const pkg = packageJson(read)
+  return typeof (pkg?.devDependencies?.tailwindcss ?? pkg?.dependencies?.tailwindcss) === 'string' && FLAT_CONFIGS.some((name) => read(name) !== null)
+}
+
+/**
+ * The steps by hand for the root [read] reads, while its ESLint config doesn't spread the styling
+ * preset, or imports it from another file than the copy setup keeps, or Prettier [reformats] the copy.
+ * Setup edits none of these (ADR 0021).
+ */
+function themeRulesSteps(read, reformats) {
+  if (!lintsTailwind(read)) return []
+  const eslint = FLAT_CONFIGS.find((name) => read(name) !== null)
+  const code = withoutComments(read(eslint))
+  const pkg = packageJson(read)
+  const install = pkg.devDependencies?.[TAILWIND_LINTER] ?? pkg.dependencies?.[TAILWIND_LINTER] ? '' : `run pnpm add --save-dev --save-exact ${pinned(TAILWIND_LINTER)[0]}, then `
+  const lint = !/\bthemeRules\s*\(/.test(withoutStrings(code))
+    ? `${install}import { themeRules } from "./${THEME_RULES}", the react pack's lint preset for styling setup copies in, and the plugin it reads classes with (${THEME_RULES_IMPORT}), and spread ${THEME_RULES_SPREAD} in the exported config, so lint refuses a stock Tailwind class or an arbitrary value where the app's theme should name one (${THEME_RULES_DOC}).`
+    : !importsFrom(THEME_RULES).test(code)
+      ? `imports the styling lint preset from another file than "./${THEME_RULES}", the copy setup keeps at the release's: import it from there and delete the other copy, so a release's change to the preset reaches the lint (${THEME_RULES_DOC}).`
+      : null
+  return [...(lint ? [{ path: eslint, todo: lint }] : []), ...unformattedCopySteps(reformats, THEME_RULES, 'the styling lint preset')]
+}
+
+/** [text], shadcn's eslint.config.js, importing the styling preset setup copies in and spreading it last in the exported array. */
+export const withThemeRules = (text) => withPreset(text, { name: 'themeRules', copy: THEME_RULES, spread: THEME_RULES_SPREAD, imports: [THEME_RULES_IMPORT], what: 'the styling lint preset', doc: THEME_RULES_DOC })
+
+/**
+ * [text], shadcn's App.tsx, without the classes the styling preset refuses: its screen is a placeholder
+ * in Tailwind's stock type, and the app's own type scale comes with its first screen.
+ */
+export function withoutStockClasses(text) {
+  const refused = restrictions().map(({ pattern }) => new RegExp(pattern))
+  return text.replace(/ className="([^"]*)"/g, (_, classes) => {
+    const kept = classes.split(/\s+/).filter((name) => name && !refused.some((pattern) => pattern.test(name)))
+    return kept.length ? ` className="${kept.join(' ')}"` : ''
+  })
 }
 
 /**
@@ -1074,6 +1271,7 @@ const CREATE_VERSIONS = {
   'eslint-plugin-testing-library': '7.16.3',
   '@vitest/eslint-plugin': '1.6.28',
   'eslint-plugin-playwright': '2.12.3',
+  'eslint-plugin-better-tailwindcss': '4.12.0',
 }
 
 /** The starter files under `create/`, written as they are. */
@@ -1095,16 +1293,133 @@ const STRYKER_CONFIG = /^\.?stryker\.conf(?:ig)?\.(?:json|js|mjs|cjs)$/
 /** A config that runs Stryker's Vitest runner, in JSON or JavaScript. */
 const VITEST_RUNNER = /["']?testRunner["']?\s*:\s*["']vitest["']/
 const TEST_SCRIPT_TODO = 'add a "test" script that runs the unit tests once, such as "vitest run": the react pack\'s check runs it, so without one CI fails.'
-const STRYKER_TODO = 'add Stryker\'s config with its Vitest runner (testRunner "vitest"): without one, Stryker runs the whole suite per mutant in one process per core, and the mutation sweep can run out of memory. See the frontend-dev skill\'s Stryker reference.'
+const STRYKER_TODO = 'add Stryker\'s config with its Vitest runner (testRunner "vitest") and cleanTempDir "always": without one, Stryker runs the whole suite per mutant in one process per core, and the mutation sweep can run out of memory. See the frontend-dev skill\'s Stryker reference.'
 
 /** Whether [command] runs the root's `test` script, through any package manager the toolchain may run the check with. */
 const runsTestScript = ([manager, ...rest]) => ['pnpm', 'npm', 'yarn', 'bun'].includes(manager) && ['test', 'run test'].includes(rest.join(' '))
 
-/** Whether the Stryker command [run] names its config file, the positional argument of `stryker run`, so the root's own needn't exist. */
-function namesStrykerConfig(run) {
+/** The config file the Stryker command [run] names, the positional argument of `stryker run`, so the root's own needn't exist, or undefined. */
+function namedStrykerConfig(run) {
   const at = run.indexOf('stryker')
   const next = at >= 0 && run[at + 1] === 'run' ? run[at + 2] : undefined
-  return next !== undefined && !next.startsWith('-')
+  return next?.startsWith('-') ? undefined : next
+}
+
+/** Every name [STRYKER_CONFIG] matches, for a [read] that can't list the root. */
+const STRYKER_CONFIGS = ['', '.'].flatMap((dot) => ['conf', 'config'].flatMap((name) => ['json', 'js', 'mjs', 'cjs'].map((extension) => `${dot}stryker.${name}.${extension}`)))
+
+/**
+ * The folder in the root [read] reads that Stryker, run by [run], copies the root into for each worker:
+ * its config's `tempDirName`, else its default (https://stryker-mutator.io/docs/stryker-js/configuration/#tempdirname-string).
+ * Null when the config builds the name in code, or puts the folder outside the root.
+ */
+function strykerTempDir(read, run) {
+  const config = namedStrykerConfig(run) ?? STRYKER_CONFIGS.find((name) => read(name) !== null)
+  const code = withoutComments((config && read(config)) ?? '')
+  // A config spreading another may take the name from it.
+  if (!/\btempDirName\b/.test(code)) return code.includes('...') ? null : '.stryker-tmp'
+  const name = /\btempDirName["']?\s*:\s*(["'])([^"'\n]+)\1/.exec(code)?.[2]
+  const dir = name && posix.normalize(name).replace(/\/$/, '')
+  return dir && dir !== '.' && !dir.startsWith('..') && !posix.isAbsolute(dir) ? dir : null
+}
+
+/** Whether [globs], a config's own ignores in order, leave out the folder [dir]: itself, one it is in, or everything in it. The last to match decides, a `!` one keeping it. */
+function leavesOut(globs, dir) {
+  const parts = dir.split('/')
+  const paths = [...parts.map((_, at) => parts.slice(0, at + 1).join('/')), `${dir}/sandbox`]
+  const matches = (glob) => paths.some((path) => matchesGlob(path, glob.replace(/^!/, '').replace(/^\.?\//, '').replace(/\/$/, '')))
+  return globs.findLast(matches)?.startsWith('!') === false
+}
+
+/** Whether the lines of the .gitignore [text] leave out the folder [dir]: a pattern with no slash inside it matches at any depth (https://git-scm.com/docs/gitignore). */
+const gitLeavesOut = (text, dir) =>
+  leavesOut(text.split(/\r?\n/).map((line) => line.trim().replace(/^(!?)(?=[^!/]+\/?$)/, '$1**/')), dir)
+
+/** ESLint's options that take a value of their own and don't change which files it lints. */
+const ESLINT_VALUES = /^(?:--max-warnings|--cache-location|--cache-strategy|--format|-f|--output-file|-o|--concurrency)$/
+
+/** Whether the root's lint script runs ESLint over the whole root: on it by name or on no path, with nothing on the command line that may narrow it. */
+function lintsWholeRoot(read) {
+  const runs = [...(packageJson(read)?.scripts?.lint ?? '').matchAll(/(?<![\w./-])eslint(?![\w./:-])([^&|;]*)/g)]
+  return runs.some(([, args]) => {
+    const words = args.trim().split(/\s+/).filter((word, at, all) => word && !ESLINT_VALUES.test(all[at - 1] ?? ''))
+    const paths = words.filter((word) => !word.startsWith('-'))
+    return !words.some((word) => /^(?:-c$|--(?:config|ignore-pattern|no-ignore|ext)\b)/.test(word)) && (!paths.length || paths.some((path) => /^["']?\.\/?["']?$/.test(path)))
+  })
+}
+
+/** Where the value of [block]'s own [key] starts, an object's code with its strings blanked, or -1; a key of an object nested in it is not its own. */
+const ownValue = (block, key) => {
+  const depth = (code) => (code.match(/[[{(]/g) ?? []).length - (code.match(/[\]})]/g) ?? []).length
+  const own = [...block.matchAll(new RegExp(`\\b${key}\\s*:\\s*`, 'g'))].find(({ index }) => depth(block.slice(0, index)) === 1)
+  return own ? own.index + own[0].length : -1
+}
+
+/** The strings in [list], the code of an array literal, or null when it holds anything else but a spread of the tool's own defaults, which only running the config would tell. */
+function stringsIn(list) {
+  const strings = [...list.matchAll(/"((?:\\.|[^"\\\n])*)"|'((?:\\.|[^'\\\n])*)'|`([^`$]*)`/g)].map((match) => match[1] ?? match[2] ?? match[3])
+  const rest = list.replace(/"(?:\\.|[^"\\\n])*"|'(?:\\.|[^'\\\n])*'|`[^`$]*`/g, '').replace(/\.\.\.\s*(?:configDefaults\.exclude|defaultExclude)\b/g, '')
+  return /^\s*\[[\s,]*\]?\s*$/.test(rest) ? strings : null
+}
+
+/**
+ * The patterns the flat ESLint config [code], comments blanked, ignores in every file it lints: those
+ * passed to `globalIgnores`, and those of an object holding nothing else, but for its `name`
+ * (https://eslint.org/docs/latest/use/configure/ignore). Null when a list is built in code.
+ */
+function globalIgnoresIn(code) {
+  const bare = withoutStrings(code)
+  const lists = [...bare.matchAll(/\bglobalIgnores\s*\(\s*|\{\s*(?:name\s*:\s*["'`][^"'`]*["'`]\s*,\s*)?ignores\s*:\s*/g)].flatMap((match) => {
+    const start = match.index + match[0].length
+    const end = bare[start] === '[' ? closing(bare, start) + 1 : start + /^[^,)}]*/.exec(bare.slice(start))[0].length
+    const alone = match[0].startsWith('globalIgnores') || /^\s*,?\s*(?:name\s*:\s*["'`][^"'`]*["'`]\s*,?\s*)?\}/.test(bare.slice(end))
+    return alone ? [stringsIn(code.slice(start, end))] : []
+  })
+  return lists.includes(null) ? null : lists.flat()
+}
+
+/**
+ * The steps by hand for a root, read by [read], whose Stryker, run by [run], makes copies of it in a
+ * folder its flat ESLint config or its Vitest config doesn't leave out: ESLint reads no .gitignore, and
+ * Vitest excludes only node_modules and .git (https://vitest.dev/config/exclude), so what a stopped run
+ * leaves fails the lint and runs the tests twice. A config whose patterns are built in code is left alone.
+ */
+function strykerTempSteps(read, run) {
+  const dir = strykerTempDir(read, run)
+  if (dir === null) return []
+  const left = `${dir}, where Stryker copies the root for each worker and a stopped run leaves the copies`
+  const eslint = FLAT_CONFIGS.find((name) => read(name) !== null)
+  const vitest = collectsAnywhere(read, dir)
+  return [
+    ...(eslint && lintsCopies(withoutComments(read(eslint)), read, dir) ? [{ path: eslint, todo: `doesn't ignore ${left}, which lint then fails on: add '${dir}' to its globalIgnores([...]).` }] : []),
+    ...(vitest ? [{ path: vitest, todo: `doesn't exclude ${left}, whose tests Vitest then runs too: import { configDefaults } from 'vitest/config' and set test.exclude to [...configDefaults.exclude, '${dir}/**'], or add '${dir}/**' to the exclude it has.` }] : []),
+  ]
+}
+
+/** Whether the lint script lints the copies in [dir], under the flat ESLint config [code]; false when that can't be told, as when its ignores are another module's. */
+function lintsCopies(code, read, dir) {
+  const ignored = globalIgnoresIn(code)
+  if (!ignored || !lintsWholeRoot(read) || leavesOut(ignored, dir)) return false
+  // An ignores by shorthand, or a config of the project's own beside this one but a preset setup copies in.
+  if (/[{,]\s*ignores\s*[,}]/.test(withoutStrings(code))) return false
+  if ([...code.matchAll(/(?:\bfrom\s*|\b(?:require|import)\s*\(\s*)["'](\.[^"']*)["']/g)].some(([, from]) => ![THEME_RULES, TEST_RULES, MSW_PRESET, DESKTOP_RULES].includes(posix.normalize(from)))) return false
+  if (!/\bincludeIgnoreFile\s*\(/.test(code)) return true
+  // It may include another's .gitignore than the root's own.
+  const own = read('.gitignore')
+  return own !== null && /["'](?:\.\/)?\.gitignore["']/.test(code) && !gitLeavesOut(own, dir)
+}
+
+/** The Vitest config of the root [read] reads when its tests are collected from [dir] too, by its test script; undefined when they aren't, or that can't be told. */
+function collectsAnywhere(read, dir) {
+  const vitest = vitestTests(read)
+  const config = vitest && exportedEntries(read(vitest.config))
+  const tests = config && within(config.get('test'))
+  // A folder to look in, or a filter on the command line, may leave it out.
+  if (!tests || config.has('root') || tests.has('dir') || tests.has('root')) return undefined
+  if (/\bvitest\b.*\s--(?:dir|root|exclude|project)\b/.test(packageJson(read).scripts?.test ?? '')) return undefined
+  const [include, exclude] = ['include', 'exclude'].map((key) => (tests.has(key) ? tests.get(key) && stringsIn(tests.get(key).code) : []))
+  if (!include || !exclude) return undefined
+  return (!include.length || include.some((glob) => /^!?(?:\.\/)?\*/.test(glob))) && !leavesOut(exclude, dir) ? vitest.config : undefined
 }
 
 /** The root's package.json, read by [read], or null when it has none; one that doesn't parse is a SyntaxError naming it. */
@@ -1214,7 +1529,7 @@ const STYLE_NONCE_FILES = ['src/style-nonce.ts', 'src/style-nonce.test.ts']
  * With [styleNonce], as a desktop shell serves it, the app hands the page's style nonce to get-nonce
  * before it renders (skrymer-ai ADR 0053).
  */
-function createSteps(name, api, styleNonce = false) {
+function createSteps(name, api, styleNonce = false, devPort = VITE_PORT) {
   return [
     {
       name: 'Scaffold the app with shadcn',
@@ -1232,6 +1547,7 @@ function createSteps(name, api, styleNonce = false) {
       run: ['pnpm', 'add', '--save-dev', '--save-exact', ...pinned(...Object.keys(CREATE_VERSIONS))],
     },
     { name: 'Install Playwright’s browser', run: ['pnpm', 'exec', 'playwright', 'install', 'chromium'] },
+    { name: `Write ${DEV_PORT_FILE}`, write: DEV_PORT_FILE, content: () => devPortModule(devPort) },
     ...CREATE_FILES.map((path) => ({ name: `Write ${path}`, write: path, content: () => (path === 'vite.config.ts' && api ? withApiProxy(starter(path), api) : starterFor(path, api)) })),
     ...(api?.document ? apiOnlyFiles().map((path) => ({ name: `Write ${path}`, write: path, content: () => starterFor(path, api) })) : []),
     ...(besideStack(api) ? stackOnlyFiles().map((path) => ({ name: `Write ${path}`, write: path, content: () => starter(`stack/${path}`) })) : []),
@@ -1240,8 +1556,11 @@ function createSteps(name, api, styleNonce = false) {
     { name: 'Add the test scripts', edit: 'package.json', change: withTestScripts },
     ...(besideStack(api) ? [{ name: 'Add the script that runs the stack specs', edit: 'package.json', change: withStackScript }] : []),
     { name: 'Ignore the test reports', edit: '.gitignore', change: (text) => `${text.trimEnd()}\n${CREATE_IGNORED.join('\n')}\n` },
+    { name: 'Leave Stryker’s copies of the root out of ESLint', edit: 'eslint.config.js', change: withStrykerTempLintIgnored },
     { name: 'Let the Playwright fixtures under e2e/ call use()', edit: 'eslint.config.js', change: withE2eHooksOff },
-    // Setup's planner, which runs after these steps, copies the preset in (ADR 0044).
+    // Setup's planner, which runs after these steps, copies the presets in (ADR 0044).
+    { name: 'Hold the app’s styling to its own theme', edit: 'eslint.config.js', change: withThemeRules },
+    { name: 'Take Tailwind’s stock type off the starter screen', edit: 'src/App.tsx', change: withoutStockClasses },
     { name: 'Hold the tests to the testing skills’ rules', edit: 'eslint.config.js', change: api?.document ? withProviderTestRules : withTestRules },
     ...(api?.document ? [] : [{ name: 'Refuse a mocked HTTP client or a routed API in the tests', edit: 'eslint.config.js', change: withPlainMswBans }]),
     { name: 'Leave the lint presets’ copies out of Prettier', edit: '.prettierignore', change: withPresetsFormatIgnored, absent: '' },
@@ -1456,58 +1775,26 @@ export function withGenerateScript(text) {
 }
 
 /** [text], shadcn's eslint.config.js, with the generated client among its global ignores: the generated code uses `any`, and Hey API says to ignore its output (https://heyapi.dev/openapi-ts/configuration/output). */
-export function withClientLintIgnored(text) {
-  if (text.includes(`'${API_CLIENT}'`) || text.includes(`"${API_CLIENT}"`)) return text
+export const withClientLintIgnored = (text) => withLintIgnored(text, API_CLIENT)
+
+/** [text], shadcn's eslint.config.js, with Stryker's temp dir among its global ignores: ESLint reads no .gitignore, so it lints the copies of the root a stopped run leaves there. */
+export const withStrykerTempLintIgnored = (text) => withLintIgnored(text, '.stryker-tmp')
+
+/** [text], an ESLint flat config, with [path] among its global ignores. */
+function withLintIgnored(text, path) {
+  if (text.includes(`'${path}'`) || text.includes(`"${path}"`)) return text
   const ignores = /globalIgnores\(\[([^\]]*)\]\)/
-  if (!ignores.test(text)) throw new Error('eslint.config.js has no globalIgnores([...]) to add the generated API client to')
-  return text.replace(ignores, (_, names) => `globalIgnores([${names.trim() ? `${names.trim()}, ` : ''}'${API_CLIENT}'])`)
+  if (!ignores.test(text)) throw new Error(`eslint.config.js has no globalIgnores([...]) to add ${path} to`)
+  return text.replace(ignores, (_, names) => `globalIgnores([${names.trim() ? `${names.trim()}, ` : ''}'${path}'])`)
 }
 
 /**
  * What a frontend's Prettier leaves to the workflow, in a root at the project's top: what setup writes
  * and keeps under .claude/, CLAUDE.md and the CI workflows, whose blocks setup keeps as it writes them.
+ * Core's prettier-ignore.mjs names the same lines in a project setup adopts; a pack can't import core,
+ * so a test holds the two equal.
  */
-const WORKFLOW_FILES = ['.claude/', 'CLAUDE.md', '.github/workflows/skrymer-ai*.yml']
-
-/**
- * For each of the [WORKFLOW_FILES] lines, the files setup writes that it stands for, each of which
- * Prettier must leave alone: under .claude/ a skill stands for any skill setup installs, by a name no
- * skill has, so ignoring the skills one by one doesn't count.
- */
-const WORKFLOW_FILE_PATHS = {
-  '.claude/': ['.claude/skrymer-ai.config.mjs', '.claude/settings.json', '.claude/skrymer-ai.answers.json', '.claude/skills/any-installed-skill/references/page.md'],
-  'CLAUDE.md': ['CLAUDE.md'],
-  '.github/workflows/skrymer-ai*.yml': ['.github/workflows/skrymer-ai.yml', '.github/workflows/skrymer-ai.release.yml'],
-}
-
-/**
- * The step by hand for a root at the project's top that [read] reads, whose package.json declares
- * Prettier, while its ignores leave out some of the [WORKFLOW_FILES]: there the format-on-edit hook's
- * Prettier reaches CLAUDE.md, the CI workflows and .claude/, and reformats setup's CLAUDE.md block (it
- * pads the markers with blank lines, and rewraps the lines under `proseWrap: "always"`) into drift
- * that `--check` reports. Prettier 3 reads ./.gitignore and ./.prettierignore from the folder it runs
- * in (https://prettier.io/docs/cli#--ignore-path); Prettier 2 read .prettierignore alone
- * (https://prettier.io/blog/2023/07/05/3.0.0#ignore-gitignored-files-by-default-14731-by-fisker), so .gitignore
- * counts only on a Prettier range that can't resolve below 3. Either file ignoring a path is enough,
- * and a `!` line in one doesn't re-include what the other ignores, as Prettier 3.10.1 shows. In a
- * project sitting in a folder of its repo, [inRepoFolder], setup writes the CI workflows at the repo's
- * top, out of the root's Prettier, so that line isn't asked for.
- */
-function workflowIgnoreSteps(read, inRepoFolder) {
-  const pkg = packageJson(read)
-  if (!declaresPrettier(pkg)) return []
-  const files = [...(prettierMajor(pkg) >= 3 ? ['.gitignore'] : []), '.prettierignore'].map((file) => read(file) ?? '')
-  const ignored = (path) => files.some((text) => ignoresPath(text, path))
-  const asked = inRepoFolder ? WORKFLOW_FILES.filter((line) => !line.startsWith('.github/')) : WORKFLOW_FILES
-  const missing = asked.filter((line) => !WORKFLOW_FILE_PATHS[line].every(ignored))
-  if (!missing.length) return []
-  return [
-    {
-      path: '.prettierignore',
-      todo: `leaves out ${missing.join(', ')}, which setup keeps as it writes them: add ${missing.length === 1 ? 'it' : 'them, each a line'}, so the format-on-edit hook's Prettier never reformats setup's CLAUDE.md block, its CI workflows or what it keeps under .claude/ into drift that /core:setup --check reports.`,
-    },
-  ]
-}
+export const WORKFLOW_FILES = ['.claude/', 'CLAUDE.md', '.github/workflows/skrymer-ai*.yml']
 
 /**
  * [text], .prettierignore, with the workflow's own files, so neither the wizard's closing format step
@@ -1529,7 +1816,7 @@ export function withWorkflowFormatIgnored(text) {
 export const withClientFormatIgnored = (text) => withIgnored(text, [`${API_CLIENT}/`, MSW_PRESET])
 
 /** [text], .prettierignore, with the lint presets setup copies in, so Prettier leaves the copies at the release's (ADR 0044). */
-export const withPresetsFormatIgnored = (text) => withIgnored(text, [TEST_RULES, MSW_PRESET])
+export const withPresetsFormatIgnored = (text) => withIgnored(text, [THEME_RULES, TEST_RULES, MSW_PRESET])
 
 /** [text], an ignore file, with each of [paths] it lacks added at its end. */
 function withIgnored(text, paths) {
@@ -1549,15 +1836,15 @@ function withIgnored(text, paths) {
 export function withApiProxy(text, { host, port, headers }) {
   // A URL takes an IPv6 address in brackets (RFC 3986, section 3.2.2).
   const hostOf = (name = 'localhost') => (name.includes(':') ? `[${name}]` : name)
-  const plugins = '  plugins: [react(), tailwindcss()],\n'
-  if (!text.includes(plugins)) throw new Error('vite.config.ts has no plugins line to add the proxy after')
+  const strict = '    strictPort: true,\n'
+  if (!text.includes(strict)) throw new Error('vite.config.ts has no strictPort line to add the proxy after')
   // A backend given its own host isn't the one nginx proxies to in compose.
   const target = `"http://${hostOf(host)}:${port}"`
   const route = headers
     ? `{\n        target: ${target},\n        changeOrigin: true,\n        headers: { ${Object.entries(headers).map(([name, value]) => `${/^[A-Za-z_$][\w$]*$/.test(name) ? name : JSON.stringify(name)}: ${JSON.stringify(value)}`).join(', ')} },\n      }`
     : target
-  const proxy = `  // API calls go to the backend run locally (./gradlew bootRun)${host ? '' : ', as nginx sends them in compose'}.\n  server: {\n    proxy: {\n      "/api/": ${route},\n    },\n  },\n`
-  return text.replace(plugins, `${plugins}${proxy}`)
+  const proxy = `    // API calls go to the backend run locally (./gradlew bootRun)${host ? '' : ', as nginx sends them in compose'}.\n    proxy: {\n      "/api/": ${route},\n    },\n`
+  return text.replace(strict, `${strict}${proxy}`)
 }
 
 /**

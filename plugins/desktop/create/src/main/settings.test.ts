@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest"
-import { BACKEND_PORT } from "./port.ts"
+import { BACKEND_PORT, DEV_PORT } from "./port.ts"
 import {
   bootJarIn,
   logDirFrom,
@@ -70,10 +70,10 @@ describe("the shell's settings", () => {
       ),
     ]
 
-    // Then both attach, rendering from Vite's default port or the one given
+    // Then both attach, rendering from the SPA's dev port or the one given
     expect([dev.mode, dev.devUrl, elsewhere.devUrl]).toEqual([
       "attach",
-      "http://localhost:5173",
+      `http://localhost:${DEV_PORT}`,
       "http://localhost:5174",
     ])
   })

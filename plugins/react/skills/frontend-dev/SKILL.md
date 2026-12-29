@@ -89,33 +89,30 @@ An app defines its own styling, and its tokens live in its theme: the stylesheet
 Tailwind its custom properties under `:root` ([what it holds](references/theme-tokens.md#what-the-theme-holds)). Read the theme before styling a feature. Where the project keeps a design doc, it is
 authoritative and the theme mirrors it: read its type scale, shape and colour sections, and its
 rendered style guide page if it has one. The values live in the theme and the doc only. This
-skill names the rule and never copies them.
+skill never copies them. The [theme lint preset](references/theme-tokens.md#lint-preset) refuses
+the stock classes and arbitrary values below: add the token, never disable the rule.
 
 - **Type**: the app's own `--text-*` steps, named for their role (`text-title`, `text-body`),
   never a stock size or weight class (`text-sm`, `text-2xl`, `font-bold`) or a literal
   `font-size`. A step can carry its own `--line-height` and `--font-weight`; a weight used on
   its own is a `--font-weight-*` token.
 - **Shape**: the radius steps the theme defines (shadcn derives `--radius-sm` to
-  `--radius-4xl` from `--radius`), never a stock step it leaves at Tailwind's value
-  (`rounded-xs`) or an arbitrary radius. `rounded-full` and `rounded-none` are shapes, not
-  steps, and stay.
-- **Spacing**: multiples of the theme's one `--spacing` unit (`gap-4`, `p-6`), which change
-  together when the unit does. Never an arbitrary length.
+  `--radius-4xl` from `--radius`), never a stock step it leaves out (`rounded-xs`).
+  `rounded-full` and `rounded-none` are shapes, and stay.
+- **Spacing**: multiples of the theme's one `--spacing` unit (`gap-4`, `p-6`).
 - **Colour**: shadcn's semantic colours (`bg-card`, `text-muted-foreground`, `bg-primary
   text-primary-foreground`, `text-destructive`), or the design system's colour roles. Never hex,
   a stock palette colour (`text-gray-500`), `white` or `black` (`text-white` on a primary
   surface is `text-primary-foreground`), or colour as the only signal. `bg-transparent` and
   `currentColor` (`text-current`, `fill-current`) name no colour, and stay.
-- **No arbitrary values.** A class like `text-[15px]`, `rounded-[6px]` or `bg-[#1f2328]`
-  restates a value the theme should name.
+- **No arbitrary values**, such as `text-[15px]` or `bg-[#1f2328]`: the theme names the value.
 
 **A value the theme lacks becomes the app's token first.** Add it to the theme before its first
 use, each step named for its role, then use it. A literal value goes in `@theme`. A token that
 points at another variable goes in `@theme inline`. A new colour is defined under `:root` and
 `.dark` and mapped in `@theme inline` (`--color-warning: var(--warning)`). With a design doc, the
 value comes from it, and a step the doc lacks is added there in the same change. Without one,
-choose the values and carry on. Don't stall asking for a doc, and don't fall back to a stock
-class or a raw value in the meantime.
+choose the values and carry on, without stalling for a doc or using a stock class meanwhile.
 
 - **Name a weight apart from the font families**: `--font-weight-strong`, or the weight on the
   `--text-*` step, never `--font-weight-heading` (`font-heading` is the family).

@@ -1,4 +1,5 @@
 import { defineConfig, devices } from "@playwright/test"
+import { DEV_PORT } from "./dev-port"
 import { STACK_FILES, STACK_URL } from "./e2e/stack/support/stack"
 
 // The stack projects drive the real backend, which needs Docker and rebuilds the images, so they run
@@ -22,7 +23,7 @@ export default defineConfig({
   // A build that hangs, or a stack that never turns healthy, fails the run instead of holding it.
   ...(STACK && { globalTimeout: 30 * 60_000 }),
   reporter: process.env.CI ? [["html", { open: "never" }], ["list"]] : "list",
-  use: { baseURL: "http://localhost:5173", trace: "on-first-retry" },
+  use: { baseURL: `http://localhost:${DEV_PORT}`, trace: "on-first-retry" },
   projects: [
     // The mocked specs: the dev server, every API call answered by the shared MSW handlers.
     // Error, empty and edge states belong here, where they are cheap and deterministic.
@@ -60,7 +61,7 @@ export default defineConfig({
   ],
   webServer: {
     command: "pnpm dev",
-    url: "http://localhost:5173",
+    url: `http://localhost:${DEV_PORT}`,
     reuseExistingServer: !process.env.CI,
   },
 })

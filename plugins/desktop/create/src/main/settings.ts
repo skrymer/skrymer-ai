@@ -1,5 +1,5 @@
 import { join } from "node:path"
-import { BACKEND_PORT } from "./port.ts"
+import { BACKEND_PORT, DEV_PORT } from "./port.ts"
 
 /**
  * How the shell runs the backend. `spawn`, the default and the only mode of a built app, starts the
@@ -82,7 +82,7 @@ export function settingsFrom(
     port,
     devUrl:
       mode === "attach"
-        ? (env.DESKTOP_DEV_URL ?? "http://localhost:5173")
+        ? (env.DESKTOP_DEV_URL ?? `http://localhost:${DEV_PORT}`)
         : null,
     dataDir: env.DESKTOP_DATA_DIR ?? join(places.userData, "data"),
     jar:

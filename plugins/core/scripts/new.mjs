@@ -41,7 +41,8 @@
  * never reads the login never waits on it), a `check(value, { recorded })` that returns why an answer
  * won't do, or nothing (none takes any text), `recorded` true for one read from an answers file, which
  * an earlier release may have written, and an `echo(value, answers)` said once it is answered, given
- * the answers so far. A key two stacks ask is asked once, as the first asks it. A step runs a command (`run`), writes a file (`write`,
+ * the answers so far. A question added to a stack the wizard already built may give `before`, the
+ * value every project made before it has, which a recorded answers file lacking the key is read with. A key two stacks ask is asked once, as the first asks it. A step runs a command (`run`), writes a file (`write`,
  * with `content()`), changes one (`edit`, with `change(text)`, and `absent`, the text to start from
  * when the file isn't there), or moves a folder's contents up into
  * the root (`hoist`, leaving out the entries `drop` names, such as a node_modules whose recorded paths
@@ -195,7 +196,12 @@ export function readAnswers(text, file, creators) {
   const built = combos.find((each) => each.length === stacks.length && each.every((stack) => stacks.includes(stack)))
   if (!built) throw new NewError(`${file}: the wizard doesn't build ${stacks.join(' with ')}; it builds ${combos.map((each) => each.join(' with ')).join(', ')}.`)
   const asked = {}
-  for (const { key, options, check } of questionsOf(built, creators)) {
+  for (const { key, options, check, before } of questionsOf(built, creators)) {
+    // Only the wizard's own record names a release: a project it made before the question has what every one then had.
+    if (before !== undefined && answers[key] === undefined && answers.release !== undefined) {
+      asked[key] = before
+      continue
+    }
     if (options) {
       const values = options.map(({ value }) => value)
       if (!values.includes(answers[key])) throw new NewError(`${file}: "${key}" must be one of ${values.join(', ')}.`)
