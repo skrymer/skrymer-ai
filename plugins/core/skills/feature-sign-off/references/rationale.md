@@ -20,6 +20,9 @@ core looks arbitrary and you are tempted to change it.
   as the reviewers, so every finding is in before anything is edited. Run last, they found their
   bugs days after the first review, and each fix sent the change back through gates it had passed
   (ADR 0060).
+- **The walk in an agent of its own, launched fresh each time.** Its turns are many and its output long, and in the
+  conductor's context every later turn pays for them again. One continued after a fix would re-read its whole earlier walk each
+  turn, and its message would pass neither the launch hook nor the brief check (ADR 0067).
 - **Walk again what a fix reaches.** The code that ships is the code that was walked: a verdict
   recorded before a change counts for nothing until it is walked again, or carried with a reason the
   verdict auditor accepts. A charter's fail that a decision or a ruling settled is carried the same way: driven

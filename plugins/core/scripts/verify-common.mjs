@@ -5,7 +5,8 @@
 
 import { spawnSync } from 'node:child_process'
 import { randomBytes } from 'node:crypto'
-import { appendFileSync, closeSync, fchmodSync, lstatSync, openSync, readdirSync, readFileSync, readlinkSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs'
+import { appendFileSync, closeSync, fchmodSync, lstatSync, mkdtempSync, openSync, readdirSync, readFileSync, readlinkSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
 import { basename, dirname, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { loadConfig } from './config.mjs'
@@ -42,6 +43,24 @@ export function git(cwd, args, env) {
   if (result.error) throw result.error
   if (result.status !== 0) throw new Stop(`git ${args[0]}: ${result.stderr.trim().split('\n').at(-1)}`)
   return result.stdout
+}
+
+/**
+ * What [fn] gives, called with a `git` run in the repo's [top] that sees everything in the working tree staged, untracked
+ * files included, through a scratch index, so the real one is left alone. It is read from HEAD's tree rather than copied
+ * from the real one: a copy carries the real index's cached file stats under a newer mtime, which defeats git's
+ * racy-clean check, so an edit that keeps a file's size within the same timestamp went unseen.
+ */
+export function withAllStaged(top, fn) {
+  const scratch = mkdtempSync(join(tmpdir(), 'verify-index-'))
+  const staged = (...args) => git(top, args, { GIT_INDEX_FILE: join(scratch, 'index') })
+  try {
+    staged('read-tree', 'HEAD')
+    staged('add', '-A')
+    return fn(staged)
+  } finally {
+    rmSync(scratch, { recursive: true, force: true })
+  }
 }
 
 /** `skrymer-ai/verify/[parts]` in the git dir of the repo [projectDir] is in, which keeps it out of commits and apart per worktree. */

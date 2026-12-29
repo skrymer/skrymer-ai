@@ -46,16 +46,15 @@
  */
 
 import { spawnSync } from 'node:child_process'
-import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync } from 'node:fs'
+import { copyFileSync, existsSync, mkdirSync, readdirSync, readFileSync, rmSync } from 'node:fs'
 import { createHash } from 'node:crypto'
-import { tmpdir } from 'node:os'
 import { dirname, extname, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { parseArgs } from 'node:util'
 import { decisionsFile, OUTCOME, OVERTURNED, readDecisions } from './decisions.mjs'
 import { agentsOwnIn, byIssue, criteriaIn, flat, forged, trusted } from './issue-text.mjs'
 import { codeNow, saveCarry, treeOf } from './sign-off-state.mjs'
-import { git, runAsScript, Stop, verifyConfig, verifyDir, withLock, writeFileAtomic } from './verify-common.mjs'
+import { git, runAsScript, Stop, verifyConfig, verifyDir, withAllStaged, withLock, writeFileAtomic } from './verify-common.mjs'
 
 const SCRIPT = fileURLToPath(import.meta.url)
 const STATUSES = ['pass', 'fail', 'blocked', 'not-visible']
@@ -175,26 +174,12 @@ function head(projectDir, issue, packs) {
   process.stdout.write(`${lines.join('\n')}\n`)
 }
 
-/**
- * `commit <sha>\ndiff <sha256>\n`: HEAD and a hash of everything uncommitted, untracked files
- * included, staged through a scratch index so the real one is left alone. `diff clean` when
- * nothing is. The scratch index is read from HEAD's tree rather than copied from the real one:
- * a copy carries the real index's cached file stats under a newer mtime, which defeats git's
- * racy-clean check, so an edit that keeps a file's size within the same timestamp went unseen.
- */
+/** `commit <sha>\ndiff <sha256>\n`: HEAD and a hash of everything uncommitted, untracked files included; `diff clean` when nothing is. */
 function stampOf(projectDir) {
   const top = git(projectDir, ['rev-parse', '--show-toplevel']).trim()
   const commit = git(top, ['rev-parse', '--verify', '--quiet', 'HEAD^{commit}']).trim()
-  const scratch = mkdtempSync(join(tmpdir(), 'verify-index-'))
-  try {
-    const index = join(scratch, 'index')
-    if (commit) git(top, ['read-tree', 'HEAD'], { GIT_INDEX_FILE: index })
-    git(top, ['add', '-A'], { GIT_INDEX_FILE: index })
-    const diff = git(top, ['diff', '--cached', '--binary', '--no-color', 'HEAD'], { GIT_INDEX_FILE: index })
-    return `commit ${commit}\ndiff ${diff ? createHash('sha256').update(diff).digest('hex') : 'clean'}\n`
-  } finally {
-    rmSync(scratch, { recursive: true, force: true })
-  }
+  const diff = withAllStaged(top, (staged) => staged('diff', '--cached', '--binary', '--no-color', 'HEAD'))
+  return `commit ${commit}\ndiff ${diff ? createHash('sha256').update(diff).digest('hex') : 'clean'}\n`
 }
 
 /**

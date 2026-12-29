@@ -16,8 +16,7 @@ first, so a long run can resume in a fresh session.
 **Core owns the order, the project owns the selection.** The project config's `signOff.gates`
 picks which gates run. Without it, every gate whose engine an enabled pack provides runs.
 **Verify is the exception**: with a web stack, it runs in every sign-off whether it is listed or
-not, since a web app's acceptance criteria are walked in a browser (ADR 0016). The plan marks
-it fixed. The **fixed core** runs whatever is selected: the test weakening
+not, since a web app's acceptance criteria are walked in a browser (ADR 0016). The **fixed core** runs whatever is selected: the test weakening
 check, the adversary, the acceptance ledger, the resolutions pass and the conformance check. Its
 auditor and the retro run in the first full sign-off after a project takes a new skrymer-ai release,
 and when the user asks (`sign-off.mjs --audit`); the plan says whether they are due. A gate not selected is reported as not selected, never as
@@ -28,7 +27,7 @@ passed.
 
 **Every judgement runs in a fresh, read-only agent**, spawned by its core definition
 (`subagent_type: core:<name>`) with a brief that holds only that run's slots. Never judge through
-a fork of this conversation, and never judge your own fix. The protection is the fresh context.
+a fork of this conversation, and never judge your own fix.
 The agents' contracts are in their definitions. **Render every brief** with the brief renderer
 and send its output exactly as printed, never retyped or added to
 ([references/briefs.md](references/briefs.md)).
@@ -40,8 +39,7 @@ tests the branch weakened), `brief.mjs` (each brief), `transcript.mjs` (what eac
 `red-proof.mjs` (the red that pins a fix), `pack-lint.mjs` (the pack's bookkeeping, and its copy that outlives a restart),
 `decisions.mjs` (the decisions issue), `design-findings.mjs` (the design findings logs), `rework.mjs` (rework across issues) and
 `report.mjs` (a lesson filed upstream). Never
-retype their steps as shell: scripts do the sign-off's bookkeeping, and agents and the user do
-its judging.
+retype their steps as shell.
 
 **A turn never ends between two steps with nothing running.** After a gate, or a detour the user
 asked for, go on with the next step without asking. A hook refuses a turn that would leave the
@@ -115,10 +113,10 @@ ledger's proof, the fixes and the second round, and gate 5. Launch no judge befo
    Commit the new tests after `sign-off.mjs check` passes.
 
 4. **verify: does the shipping code work?** Runs inside gate 2's batch, on the commit the judges have.
-   Run the verify skill of each stack the plan names
-   (`/web-e2e:verify` walks a web app in a browser; `/desktop:verify` walks a desktop app in
-   Electron, and replaces the browser walk of its SPA). When the walk-through's results are
-   recorded, run the same verify skill with `--explore <issue>`: it spawns the **break-it tester**
+   The **verify walker** (`core:verify-walker`) walks each stack the plan names, by the verify skill it names.
+   Never walk yourself, record a result or open its screenshots. Launch it fresh for each walk, with the next `--label`. Check it
+   as it returns, before you change anything in the repo: `transcript.mjs check <transcript> verify-walker [--label <n>]`.
+   When it has walked, run each stack's verify skill with `--explore <issue>`: it spawns the **break-it tester**
    (`core:break-it-tester`) fresh, without the walk-through's results, to drive charters beyond
    the ACs, and `check --explore` holds every charter to a row. Before reading its charters, check it:
    `transcript.mjs check <transcript> break-it-tester [--label <n>]`, and re-run a rejected one. Rule each charter `fail` one of
@@ -128,12 +126,12 @@ ledger's proof, the fixes and the second round, and gate 5. Launch no judge befo
 
    **After the last fix, no verdict may stand for code that changed under it.** Stamp the commit
    (`verify.mjs result head <issue>`) and run its `check --explore`, which names each criterion and
-   charter walked before a change, with the files changed since. Walk again each one a change can
-   reach, a charter by a fresh tester, and carry the rest (`verify.mjs result carry`) with why no
-   change reaches it, a charter's settled fail too, with its `--decision` or `--ruling`. When in doubt, walk.
+   charter walked before a change, with the files changed since. A fresh walker with `walk=stale` walks or carries
+   the criteria. Then a fresh tester drives each charter a change can reach, and you carry the rest
+   (`verify.mjs result carry`) with why no change reaches it, a settled fail too, with its `--decision` or `--ruling`.
    Then spawn the **verdict auditor** (`core:verdict-auditor`) with the results file and the diff:
-   it judges each carried reason, and names each input no walk reached. Drive what it lists as
-   UNCOVERED or WEAK, and walk each carry it refuses. A FAIL is fixed and walked again. The
+   it judges each carried reason, and names each input no walk reached. One more walker drives what it lists as
+   UNCOVERED or WEAK, and walks each carry it refuses. A FAIL is fixed and walked again. The
    resolutions pass runs after this, so these fixes are in its pack too.
 
 5. **The resolutions pass: does anything approve its own fix?** Runs whatever is selected, as

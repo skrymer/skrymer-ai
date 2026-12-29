@@ -64,8 +64,8 @@ const MODELS = {
 }
 
 /**
- * Every agent a plugin ships judges or breaks things and reports them, so it is read-only: it
- * lists its tools, none of which writes, and sets no `memory`, which turns writing on. It runs on
+ * Every agent a plugin ships judges, walks or breaks things and reports them, so it is read-only: it
+ * lists its tools, none of which writes a file (the walker and the tester record results through a command), and sets no `memory`, which turns writing on. It runs on
  * the session's own model unless MODELS names another. Its `name` matches its file.
  */
 export function findAgentProblems(files) {

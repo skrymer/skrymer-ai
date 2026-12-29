@@ -103,7 +103,7 @@ test('a slot left unfilled, a slot the template lacks, and an agent with no temp
   assert.deepEqual([missing.status, missing.stdout], [1, 'STOP: the adversary brief needs every slot filled ("none" when it has nothing): issue, parent, files.\n'])
   assert.deepEqual([extra.status, extra.stdout], [1, 'STOP: the blind-arbiter brief has no slot "what". Its slots: tree, question, position1, position2.\n'])
   assert.equal(unknown.status, 1)
-  assert.match(unknown.stdout, /^STOP: there is no brief template for "devils-advocate"\. Templates: acceptance-ledger, adversary, blind-arbiter, break-it-tester, check-adrs, code-reviewer, conformance-auditor, design-reviewer, diagram-auditor, language-judge, mutant-triager, resolutions, retro-miner, security-reviewer, verdict-auditor\.\n$/)
+  assert.match(unknown.stdout, /^STOP: there is no brief template for "devils-advocate"\. Templates: acceptance-ledger, adversary, blind-arbiter, break-it-tester, check-adrs, code-reviewer, conformance-auditor, design-reviewer, diagram-auditor, language-judge, mutant-triager, resolutions, retro-miner, security-reviewer, verdict-auditor, verify-walker\.\n$/)
   assert.equal(existsSync(signOffDir(dir, 'briefs')), false)
 })
 
@@ -550,6 +550,47 @@ Claims: none, run standalone
   assert.match(readFileSync(diff, 'utf8'), /^\+export const total = 1$/m)
 })
 
+/** The verify walker's slots, for a first walk of issue 12. */
+const WALK = ['--slot', 'what=The cart total starts at 1.', '--slot', 'issue=docs/issues/12-cart.md', '--slot', 'stacks=web by /web-e2e:verify', '--slot', 'walk=all', '--slot', 'values=none']
+
+test('the verify walker’s brief carries the change, the issue, each stack with the skill that walks it, what to walk and the values to drive', () => {
+  // Given a committed change
+  const dir = project()
+  const base = git(dir, 'merge-base', 'HEAD', 'origin/main')
+  const commit = git(dir, 'rev-parse', 'HEAD')
+
+  // When the walker's brief is rendered
+  const { status, stdout, stderr } = render(dir, ['verify-walker', ...WALK])
+
+  // Then stdout is the brief exactly
+  assert.equal(status, 0, stderr)
+  assert.equal(
+    stdout,
+    `Repo: ${dir} (the main checkout; stay in it).
+The change: git diff ${base} ${commit}, saved without lockfiles at ${signOffDir(dir, 'diff-verify-walker.patch')}
+What it does: The cart total starts at 1.
+The issue: docs/issues/12-cart.md
+Stacks to walk, each by its own verify skill: web by /web-e2e:verify
+Walk: all
+Values to drive as well: none
+`
+  )
+})
+
+test('the verify walker gets no brief for another commit than the one checked out, as its results would stand for that one', () => {
+  // Given a change with a commit on top of it
+  const dir = project()
+  const earlier = git(dir, 'rev-parse', 'HEAD')
+  change(dir, 2)
+
+  // When its brief is rendered for the earlier commit
+  const { status, stdout } = render(dir, ['verify-walker', '--commit', earlier, ...WALK])
+
+  // Then it stops, saying what is checked out
+  assert.equal(status, 1)
+  assert.equal(stdout, `STOP: the verify walker walks the code that is checked out, ${git(dir, 'rev-parse', '--short=7', 'HEAD')}, not ${earlier.slice(0, 7)}. Check out the commit to walk, then render again without --commit.\n`)
+})
+
 test('a slot read from a file keeps the backticks, quotes and dollar signs a STOP quotes, as written', () => {
   // Given a desktop app's STOP, quoting a command, written to the app slot's file
   const dir = project()
@@ -654,16 +695,18 @@ test('a sign-off judge gets no brief until the build check passed, and a judge r
   passCheck(running, null)
   const slots = ['--slot', 'what=The total starts at 1.', '--slot', 'issue=gh issue view 12', '--slot', 'parent=none', '--slot', 'files=none']
 
-  // When the adversary's brief is rendered in each, and check-adrs' in the first
+  // When the adversary's brief is rendered in each, and the walker's and check-adrs' in the first
   const results = [unchecked, failed, running].map((dir) => runScript(SCRIPT, dir, ['adversary', ...slots]))
+  const walk = runScript(SCRIPT, unchecked, ['verify-walker', ...WALK])
   const alone = runScript(SCRIPT, unchecked, ['check-adrs', '--slot', 'what=The total starts at 1.', '--slot', 'scope=docs/adr', '--slot', 'issue=none'])
 
-  // Then every adversary stops, saying what to run and saving no brief, and check-adrs renders
+  // Then every adversary and the walker stop, saying what to run and saving no brief, and check-adrs renders
   const run = `node ${join(HERE, 'sign-off.mjs')}`
   assert.deepEqual(results.map(({ status }) => status), [1, 1, 1])
   assert.ok(results[0].out.includes(`no build check has run on this branch, and no judge starts before one passes. Run ${run} for the plan, then the check it names, and render again.`), results[0].out)
   assert.ok(results[1].out.includes(`the last build check failed, and a branch that doesn't build is not worth a judge. Fix it, run ${run} check until it passes, then render again.`), results[1].out)
   assert.match(results[2].out, /the build check hasn't finished since the plan or its last start, and no judge starts before it passes\. Wait for the one running, or run node \S+sign-off\.mjs check, then render again\./)
+  assert.match(walk.out, /^STOP: no build check has run on this branch/)
   assert.equal(existsSync(signOffDir(unchecked, 'briefs', 'adversary.txt')), false)
   assert.equal(alone.status, 0, alone.stderr)
 })
@@ -858,7 +901,7 @@ test('every judge of the batch is capped at two rounds and told the rulings, and
   const second = judges.map((agent) => capped(dir, agent, '--label', '2'))
   change(dir, 3)
   const third = judges.map((agent) => capped(dir, agent, '--label', '3'))
-  const beside = ['break-it-tester', 'verdict-auditor', 'mutant-triager'].map((agent) => capped(dir, agent, '--label', 'x', ...issue))
+  const beside = ['break-it-tester', 'verdict-auditor', 'mutant-triager', 'verify-walker'].map((agent) => capped(dir, agent, '--label', 'x', ...issue))
 
   // Then the first is told the ruling, the second which commits are new, and the third is refused, but for the code reviewer's closing one
   judges.forEach((agent, i) => {

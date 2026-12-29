@@ -37,7 +37,9 @@
  * source file is among it (unreviewed.mjs), and no resolutions brief renders while that is due. `sign-off.mjs done` ends the count. A second round's brief names the commits made since the first.
  * The first WHOLE break-it testers of a sign-off have the whole change. Each one after has the diff since the one before it, and is
  * told to derive new charters from that alone: another tester of the whole change mostly repeats what those found.
- * `--issue <file>`, the saved text of the issue, also gives every judge, the mutant triager and verify's two agents included, the questions the user has
+ * The verify walker walks the checkout, so it gets no brief for another commit, and the repo's state is kept with its
+ * brief for the transcript check to compare (walked-checkout.mjs).
+ * `--issue <file>`, the saved text of the issue, also gives every judge, the mutant triager and verify's three agents included, the questions the user has
  * ruled on: its lines that read `- **Ruling:** <the question> "<the user's words>"`.
  */
 
@@ -62,6 +64,7 @@ import { copyPack, copyReports } from './pack-copy.mjs'
 import { ledgerRowsOf, SUPERSEDED, tableUnder } from './pack-lint.mjs'
 import { lastCheck, launchesOf, roundsOf, runningPlan, saveRound, treeOf } from './sign-off-state.mjs'
 import { changedSince, LOCKFILES, unreviewed } from './unreviewed.mjs'
+import { saveCheckout } from './walked-checkout.mjs'
 
 const SCRIPT = fileURLToPath(import.meta.url)
 const PLUGIN_ROOT = join(dirname(SCRIPT), '..')
@@ -76,16 +79,17 @@ const ROUNDS_MAX = 2
 const ROUNDS = { 'code-reviewer': ROUNDS_MAX, 'design-reviewer': ROUNDS_MAX, 'security-reviewer': ROUNDS_MAX, 'check-adrs': ROUNDS_MAX, 'language-judge': ROUNDS_MAX, 'diagram-auditor': ROUNDS_MAX, 'acceptance-ledger': ROUNDS_MAX, adversary: 1 }
 const REVIEWER = 'code-reviewer'
 const TESTER = 'break-it-tester'
+const WALKER = 'verify-walker'
 /** How many break-it testers of a sign-off have the whole change. */
 const WHOLE = 2
 /** The agents told the user's rulings besides the judges with rounds. */
-const TOLD = [TESTER, 'verdict-auditor', 'mutant-triager']
+const TOLD = [TESTER, WALKER, 'verdict-auditor', 'mutant-triager']
 /** The agents whose brief is noted beside the rounds: the verdict auditor's judges what was carried, and the other two make a sign-off an audited one. */
 const NOTED = ['verdict-auditor', 'conformance-auditor', 'retro-miner']
 /** The slots whose `--slot-file` the brief names for the agent to read, not holds: a long sign-off's are too much text to send as printed. */
 const NAMED = { 'retro-miner': ['usage', 'instance', 'rework', 'audit'] }
-/** The judges only a sign-off launches: core:check-adrs, a mutation sweep and a walk-through brief theirs on their own too. */
-const JUDGES = new Set(['code-reviewer', 'design-reviewer', 'security-reviewer', 'language-judge', 'diagram-auditor', 'adversary', 'acceptance-ledger', RESOLUTIONS])
+/** The judges only a sign-off launches: core:check-adrs, a mutation sweep and verify's exploration brief theirs on their own too. */
+const JUDGES = new Set(['code-reviewer', 'design-reviewer', 'security-reviewer', 'language-judge', 'diagram-auditor', 'adversary', 'acceptance-ledger', WALKER, RESOLUTIONS])
 
 class Stop extends Error {}
 
@@ -120,6 +124,7 @@ async function main(argv, projectDir) {
   const testers = agent === TESTER && runningPlan(projectDir) ? launchesOf(projectDir, agent) : null
   const relaunched = values.commit ? undefined : (testers ?? rounds).find((round) => round.name === name)
   const commit = branch.git('rev-parse', '--verify', `${values.commit ?? relaunched?.commit ?? 'HEAD'}^{commit}`)
+  if (agent === WALKER) mustBeCheckedOut(branch, commit)
   if (JUDGES.has(agent)) mustBuild(agent, projectDir, commit, values.base)
   if (agent === RESOLUTIONS) {
     mustBeReviewed(await unreviewed(projectDir, branch, commit))
@@ -164,11 +169,18 @@ async function main(argv, projectDir) {
   const brief = shown.replace(/\{(\w+)\}/g, (_, slot) => filled[slot]) + narrowed + (agent === RESOLUTIONS ? waiting(projectDir, given.pack) + limits(projectDir) : '') + (Object.hasOwn(ROUNDS, agent) || TOLD.includes(agent) ? settled(projectDir, branch, commit, earlier, values.issue) : '') + toClose
   const saved = join(out, 'briefs', `${name}.txt`)
   writeFileSync(saved, brief)
+  if (agent === WALKER) saveCheckout(branch.top, name)
   if (counted || testers || NOTED.includes(agent)) saveRound(projectDir, agent, name, commit, filled.inputDir)
   process.stdout.write(brief)
   process.stderr.write(`saved: ${saved}\n`)
   if (relaunched && relaunched.commit !== branch.git('rev-parse', 'HEAD')) process.stderr.write(`a relaunch of ${name}, so it is briefed on ${commit.slice(0, 7)} as before. A later round takes a label it hasn't had.\n`)
   logEvent('brief', { agent, name, sha256: briefHash(brief) }, { by: 'brief', cwd: projectDir })
+}
+
+/** Stops the walker's brief for a [commit] that isn't checked out: verify stamps its results with the code it walks, the checkout's. */
+function mustBeCheckedOut({ git }, commit) {
+  const head = git('rev-parse', 'HEAD')
+  if (commit !== head) throw new Stop(`the verify walker walks the code that is checked out, ${head.slice(0, 7)}, not ${commit.slice(0, 7)}. Check out the commit to walk, then render again without --commit.`)
 }
 
 /** An empty folder of its own in the system's temp folder: [dir], what an earlier launch left in it gone, or a new one. */

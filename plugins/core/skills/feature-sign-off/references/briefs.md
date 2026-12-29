@@ -29,7 +29,7 @@ what changed since the tester before it, and it derives new charters from that a
 
 The renderer fills from the branch: the repo, whether it is a worktree, the base, the commit, and
 the gate's diff, saved without lockfiles. For the conformance auditor it fills core's scripts folder, whose `transcript.mjs session` reads a session's steps on the issue. For the design reviewer it also fills the principles
-doc's path and the playbooks the commit's changed files follow, from the project's skill rules. For the acceptance ledger it fills how each stack root the change touches names a test, from its pack's `testName`, and each further runner of one it touches (`testRunners`), and leaves that line out when none names its form. For the break-it tester it makes an empty folder outside the repo, new for each label, for the files a charter feeds the app, and for the verdict auditor it names the decisions file. Fill every other slot. A slot with nothing to say takes
+doc's path and the playbooks the commit's changed files follow, from the project's skill rules. For the acceptance ledger it fills how each stack root the change touches names a test, from its pack's `testName`, and each further runner of one it touches (`testRunners`), and leaves that line out when none names its form. For the break-it tester it makes an empty folder outside the repo, new for each label, for the files a charter feeds the app, and for the verdict auditor it names the decisions file. The verify walker walks the checkout, so its brief renders only for the commit that is checked out, and the renderer keeps the repo's state beside it: the walker's transcript check fails when anything in the repo changed since. Fill every other slot. A slot with nothing to say takes
 "none", and one left out stops the render. `--slot` takes its value literally; `--slot-file`
 reads one from a file, for output too long to quote, such as the scope script's. The retro miner's
 `usage`, `instance`, `rework` and `audit` are too long to send, so its brief names each file and the
@@ -50,6 +50,9 @@ miner reads it: keep the files until it has handed back.
 | `tree` | The directory `arbiter-tree.mjs --commit <sha>` printed: a plain export of the commit the positions were judged on, the same `--commit` the brief is rendered with (blind arbiter) |
 | `question`, `position1`, `position2` | The blind arbiter's one question, and each position with the evidence its agent cited, quoted from its transcript |
 | `results`, `head` | The verify results file and the commit its head file names (verdict auditor) |
+| `stacks` | Each stack the plan names for verify, `<root> by /<pack>:verify`, on one line (verify walker) |
+| `walk` | `all`; `stale` after a fix, or the criteria by key in a small change; a carry the auditor refused by its key, `AC-12.3`; `values only` (verify walker) |
+| `values` | Each value to drive with the criterion it belongs to: the ledger's `MET (probe: …)` rows, or the auditor's UNCOVERED and WEAK list, quoted, or none (verify walker) |
 | `probes` | Each `MET (probe: …)` row the acceptance ledger returned, quoted, or none |
 | `memory` | The memory index's path, or none (retro miner) |
 | `usage` | `transcript.mjs run --pack <pack> <every transcript>`'s output, whole: rounds per gate, each agent's usage and timing, and the conductor's usage, or unavailable (retro miner) |
