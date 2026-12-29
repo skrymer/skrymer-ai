@@ -60,6 +60,8 @@ For a change the plan sized as small, run only what
    transcript, a fork, an agent not launched as its core definition, one that never handed back, and a
    brief that differs from the one rendered for it, showing the diff. Render a rejected agent again
    **under the label it had** and launch it as its definition: it gets the same commit, and that is no new round.
+   An agent a judge spawned inside its own run is no source: it gets no row, check or report of its own, since what it
+   found is in that judge's hand-back.
 
    **Edit nothing until every judge has returned, the walk is recorded and the tester is done**, so
    all of them judged one commit and every finding is in before the first fix. Then write every

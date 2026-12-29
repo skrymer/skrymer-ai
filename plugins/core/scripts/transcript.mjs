@@ -657,7 +657,7 @@ function checked(projectDir, path, agent, label) {
   const { agentType, brief, handbacks, entries } = readTranscript(path)
   const want = `core:${agent}`
   if (agentType === 'fork') throw new Rejected(`${path}: launched as a fork, not as ${want}. A fork carries the author's conversation; re-run it as ${want}.`)
-  if (agentType !== want) throw new Rejected(`${path}: launched as ${agentType ?? 'an unknown type (no meta file)'}, not as ${want}. Re-run it as ${want}.`)
+  if (agentType !== want) throw new Rejected(`${path}: launched as ${agentType ?? 'an unknown type (no meta file)'}, not as ${want}. If the sign-off launched it, re-run it as ${want}. It may be an agent a judge spawned inside its own run, which is no source: drop its row, since its findings reach the pack only through that judge's hand-back.`)
   if (!handbacks.length) throw new Rejected(`${path}: it never handed back through ${HANDBACK}, so there is no report to judge.`)
   const name = label ? `${agent}-${label}` : agent
   const top = git(projectDir, 'rev-parse', '--show-toplevel')

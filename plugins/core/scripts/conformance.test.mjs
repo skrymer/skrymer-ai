@@ -120,7 +120,7 @@ function instance({ simplifyAt = '10:01:00', adversaryBrief, skipRow = false, ba
   const subagents = join(root, SESSION, 'subagents')
   mkdirSync(subagents, { recursive: true })
   const paths = {}
-  for (const { name, type, time, sent, handback, empty } of agents) {
+  for (const { name, type, time, sent, handback, empty, parent } of agents) {
     paths[name] = join(subagents, `agent-${name}.jsonl`)
     const line = (entry) => `${JSON.stringify({ isSidechain: true, agentId: name, gitBranch: BRANCH, timestamp: at(time), ...entry })}\n`
     writeFileSync(
@@ -129,7 +129,7 @@ function instance({ simplifyAt = '10:01:00', adversaryBrief, skipRow = false, ba
         line({ type: 'user', message: { role: 'user', content: sent } }) +
         (handback ? line({ type: 'assistant', message: { id: `msg_${name}`, role: 'assistant', content: [{ type: 'tool_use', id: `h-${name}`, name: 'SubagentHandback', input: { message: name === 'resolutions' ? '| CR-1 | UPHELD | read |\n| TW-1 | UPHELD | read |' : 'No findings.' } }] } }) : '')
     )
-    writeFileSync(join(subagents, `agent-${name}.meta.json`), JSON.stringify({ agentType: type }))
+    writeFileSync(join(subagents, `agent-${name}.meta.json`), JSON.stringify({ agentType: type, ...(parent && { parentAgentId: parent }) }))
   }
 
   const skrymer = join(dir, '.git', 'skrymer-ai')
@@ -391,6 +391,23 @@ test('conform reports a fork that ran in the sign-off and an agent of another ty
       `1. brief: a fork ran in the sign-off, which judges only through fresh agents launched as their definitions\n   evidence: ${paths.fork}, sent "Review the change as we discussed."\n` +
       `2. brief: an agent launched as general-purpose was sent the brief rendered for security-reviewer, not launched as core:security-reviewer\n   evidence: ${paths['security-reviewer']}\n`
   )
+})
+
+test('conform reports no deviation for the agents a judge spawned inside its own run, a fork among them', () => {
+  // Given a code reviewer that spawned a general-purpose agent, which forked itself
+  const inner = { rendered: false, handback: false }
+  const { dir } = instance({
+    extra: [
+      { ...inner, name: 'finder', agent: 'finder', type: 'general-purpose', time: '10:06:00', sent: 'Look for off-by-one errors.', parent: 'code-reviewer' },
+      { ...inner, name: 'fork', agent: 'fork', type: 'fork', time: '10:06:30', sent: 'Check the last one.', parent: 'finder' },
+    ],
+  })
+
+  // When its conformance is checked
+  const { stdout } = conform(dir)
+
+  // Then neither is the sign-off's to answer for
+  assert.equal(deviations(stdout), '--- deviations: none\n')
 })
 
 test('conform reports no bypass when the gated-write guard refused the command', () => {

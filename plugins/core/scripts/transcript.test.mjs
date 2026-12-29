@@ -100,7 +100,7 @@ test('check rejects a missing transcript, a fork, a general-purpose agent, and o
     [
       [1, `REJECTED: no transcript at ${join(dir, 'gone.jsonl')}. Every judging agent leaves one; re-run it.\n`],
       [1, `REJECTED: ${fork}: launched as a fork, not as core:adversary. A fork carries the author's conversation; re-run it as core:adversary.\n`],
-      [1, `REJECTED: ${general}: launched as general-purpose, not as core:adversary. Re-run it as core:adversary.\n`],
+      [1, `REJECTED: ${general}: launched as general-purpose, not as core:adversary. If the sign-off launched it, re-run it as core:adversary. It may be an agent a judge spawned inside its own run, which is no source: drop its row, since its findings reach the pack only through that judge's hand-back.\n`],
       [1, `REJECTED: ${silent}: it never handed back through SubagentHandback, so there is no report to judge.\n`],
     ]
   )

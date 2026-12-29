@@ -243,6 +243,9 @@ function briefsAndTypes({ projectDir, events, start, agents }) {
     const as = briefedAs(name)
     if (as) rendered.get(as.agent).add(briefHash(text))
   }
+  // An agent a judge spawned, or one of those did, is part of that judge's run.
+  const byPath = new Map(agents.map((agent) => [agent.path, agent]))
+  const inJudge = ({ parent }) => byPath.has(parent) && (rendered.has(core(byPath.get(parent).type)) || inJudge(byPath.get(parent)))
   const deviations = []
   let judges = 0
   for (const agent of agents) {
@@ -253,6 +256,7 @@ function briefsAndTypes({ projectDir, events, start, agents }) {
       if (!rendered.get(name).has(hash)) deviations.push({ rule: 'brief', text: `${agent.type} was sent a brief that matches no brief rendered for ${name}`, evidence: [`${agent.path}, sent "${opening(agent.brief)}"`] })
       continue
     }
+    if (inJudge(agent)) continue
     if (agent.type === 'fork' && start !== null && agent.at >= start) {
       deviations.push({ rule: 'brief', text: 'a fork ran in the sign-off, which judges only through fresh agents launched as their definitions', evidence: [`${agent.path}, sent "${opening(agent.brief)}"`] })
       continue
