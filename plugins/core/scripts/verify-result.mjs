@@ -39,7 +39,7 @@
  *       reads the issue's ACs through gh, or from the local tracker's issue file, and fails unless every one has a row at every target
  *       of the walks that stamped head, or a not-visible row, all on the code head stamped, docs aside. It
  *       names each stale row with the files changed since. With --explore it
- *       also fails unless at least one charter was registered and each has a row. It drops the results of an AC
+ *       also fails unless at least one charter was registered and each has a row at one of those targets, and none elsewhere. It drops the results of an AC
  *       whose text changed since the last check or that is gone, as they are of another criterion.
  *
  * The rows, screenshots and head sit in the repo's git dir under `skrymer-ai/verify/<issue>/`.
@@ -315,6 +315,9 @@ function settlement(projectDir, what, { decision, ruling, issue }) {
 const carriedNote = ({ note, at }, why) => (CARRIED.test(note) ? note.replace(/\]$/, `; then ${why}]`) : `${note} [carried from ${at.slice(0, 7)}: ${why}]`.trim())
 const CARRIED = / ?\[carried from [0-9a-f]{7}: .*\]$/
 
+/** How a row at none of the walk's [targets] reads. */
+const offTarget = ({ ac, target }, targets) => `${ac} ${target}: there is no target "${target}". Targets: ${targets.join(', ')}.`
+
 /** How a stale [row] reads: the commit it was walked at, and the files changed since. */
 function staleness(projectDir, { status, at }) {
   let files
@@ -332,7 +335,7 @@ function check(projectDir, targets, issue, tracker, { explore, issue: file }, fr
   const acs = acsOf(issue, projectDir, file)
   const dir = verifyDir(projectDir, issue)
   requireHead(projectDir, dir, issue)
-  const lines = dropOutdated(dir, issue, acs, targets, fresh)
+  const lines = dropOutdated(dir, issue, acs, targets, fresh, explore)
   const all = rowsOf(dir)
   const rows = all.filter((row) => row.ac.startsWith('AC-'))
   let missing = 0
@@ -358,28 +361,29 @@ function check(projectDir, targets, issue, tracker, { explore, issue: file }, fr
   const strays = rows.flatMap((row) => {
     const n = Number(row.ac.split('.')[1])
     if (!row.ac.startsWith(`AC-${issue}.`) || n > acs.length) return [`${row.ac}: issue ${issue} has ${count(acs.length, 'AC')}`]
-    if (!targets.includes(row.target)) return [`${row.ac} ${row.target}: there is no target "${row.target}". Targets: ${targets.join(', ')}.`]
+    if (!targets.includes(row.target)) return [offTarget(row, targets)]
     return []
   })
   if (missing) lines.push(`INCOMPLETE: ${missing} of ${count(acs.length, 'AC')} lack a result.`)
   if (stale) lines.push(`${STALE}: ${stale} of ${count(acs.length, 'AC')} ${stale === 1 ? 'was' : 'were'} walked on code that changed since. ${AGAIN}`)
   if (strays.length) lines.push('rows that match no AC and target:', ...strays.map((stray) => `  ${stray}`))
   if (!missing && !stale && !strays.length) lines.push(`${count(acs.length, 'AC')}, every one with a result.`)
-  const unexplored = explore ? checkCharters(projectDir, issue, chartersOf(dir), all, lines, isStale) : false
+  const unexplored = explore ? checkCharters(projectDir, issue, chartersOf(dir), all, targets, lines, isStale) : false
   process.stdout.write(`${lines.join('\n')}\n`)
   if (missing || stale || strays.length || unexplored) process.exitCode = 1
 }
 
 /**
  * Drops the rows in [dir] that are of another criterion than [acs] holds now: one whose text changed since it was
- * checked, one that is gone, and one at a target the config dropped, walked on earlier code. Returns a line saying so, if any.
+ * checked, one that is gone, and one at a target the config dropped, walked on earlier code, a charter's too when it is [explore]d.
+ * Returns a line saying so, if any.
  */
-function dropOutdated(dir, issue, acs, targets, fresh) {
+function dropOutdated(dir, issue, acs, targets, fresh, explore) {
   const now = acs.map((line) => line.replace(/^\s*[-*+]\s+\[[ xX]\]\s+/, '').replace(/\s+/g, ' ').trim())
   const { texts, renewed } = lastCriteria(dir)
   const outdated = (row) => {
     const n = Number(/^AC-\d+\.(\d+)$/.exec(row.ac)?.[1]) - 1
-    if (Number.isNaN(n)) return false
+    if (Number.isNaN(n)) return Boolean(explore) && !targets.includes(row.target) && !fresh(row)
     const reworded = texts[n] !== undefined && texts[n] !== now[n] && !renewed.includes(`${row.ac} ${row.target}`)
     return reworded || ((now[n] === undefined || !targets.includes(row.target)) && !fresh(row))
   }
@@ -405,12 +409,14 @@ function lastCriteria(dir) {
   }
 }
 
-/** Adds a line per charter to [lines], and whether the exploration falls short: no charter at all, or one with no row. */
-function checkCharters(projectDir, issue, charters, rows, lines, isStale) {
+/** Adds a line per charter to [lines], and whether the exploration falls short: no charter at all, one with no row at any of the walk's [targets], or a row at another. */
+function checkCharters(projectDir, issue, charters, all, targets, lines, isStale) {
   if (!charters.length) {
     lines.push(`INCOMPLETE: no charter was explored. Each is registered with charter ${issue} "<charter>" and driven to a row.`)
     return true
   }
+  const rows = all.filter((row) => targets.includes(row.target))
+  const strays = all.filter((row) => row.ac.startsWith(`EX-${issue}.`) && !rows.includes(row)).map((row) => offTarget(row, targets))
   let missing = 0
   let stale = 0
   for (const { key, text } of charters) {
@@ -423,8 +429,9 @@ function checkCharters(projectDir, issue, charters, rows, lines, isStale) {
   const verb = missing === 1 ? 'lacks' : 'lack'
   if (missing) lines.push(`INCOMPLETE: ${missing} of ${count(charters.length, 'charter')} ${verb} a result.`)
   if (stale) lines.push(`${STALE}: ${stale} of ${count(charters.length, 'charter')} ${stale === 1 ? 'was' : 'were'} driven on code that changed since. ${AGAIN}`)
-  if (!missing && !stale) lines.push(`${count(charters.length, 'charter')}, every one with a result.`)
-  return missing > 0 || stale > 0
+  if (strays.length) lines.push('rows that match no charter and target:', ...strays.map((stray) => `  ${stray}`))
+  if (!missing && !stale && !strays.length) lines.push(`${count(charters.length, 'charter')}, every one with a result.`)
+  return missing > 0 || stale > 0 || strays.length > 0
 }
 
 /** Lists [issue]'s charters with whether each was driven, and nothing of what it showed. */
