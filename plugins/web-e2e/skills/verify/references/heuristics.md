@@ -7,8 +7,8 @@ here, aimed at a risk rather than an AC.
 
 ## Interrupt
 
-- Reload while a save is in flight: hold the request with `route`, reload, then read the record
-  back over the API.
+- Reload while a save is in flight: hold the request ([driving.md](driving.md), Shims), reload, then
+  read the record back over the API.
 - Press Back after a submit, then submit again.
 - Double-submit: click the committing control twice in quick succession, and press Enter twice
   in a form.
@@ -40,7 +40,7 @@ here, aimed at a risk rather than an AC.
 
 ## Network
 
-- Slow: hold a request with `route` and act while it hangs: click again, navigate, edit.
+- Slow: hold a request and act while it hangs: click again, navigate, edit.
 - Offline: abort every request with `route`, act, then restore and see whether the page recovers.
 - A failure on the second of two calls: let the first through and fail the second, then look for
   a half-made record.
