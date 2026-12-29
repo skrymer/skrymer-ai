@@ -10,6 +10,8 @@ So setup writes a plugin into the project:
 
 Claude Code loads a plugin folder in `.claude/skills/` for everyone who works in the repo, with nothing to install ([docs](https://code.claude.com/docs/en/plugins/loading#plugins-shared-through-a-repository)). It does so only once the folder is trusted, and only in a session started at the project's top. A session started elsewhere has no Kotlin server.
 
+Tried on kotlin-lsp 271.6135.0, over LSP, in a repo with a build in `api/` and one in `billing service/`: with the options setup writes, references resolved across files in both, and without them both came back empty. They also come back empty, with no error, until the first import is done, which took two minutes with an empty Gradle cache.
+
 ## Considered options
 
 - **A directory marketplace in the repo.** It takes a marketplace file, a settings entry and an install on each machine, and a marketplace is registered once per machine by name, so two worktrees or two projects would share one.

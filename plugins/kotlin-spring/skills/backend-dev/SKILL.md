@@ -107,7 +107,7 @@ Setup enables the Spring team's Spring Tools plugin for its config validation an
 data (skrymer-ai ADR 0024). Its language server indexes Java only. On Kotlin, its beans,
 endpoints, structure, quick-fix and review tools, and its own skills built on them, come back
 empty, which never means there are none. Answer questions about the code from the code and
-kotlin-lsp. When its find-references is empty, it may not have imported the build: run
+kotlin-lsp. Empty find-references may mean the build is still importing, or wasn't found: run
 `/core:setup --check`.
 
 - **Validate the config you change.** After editing any `application*.properties` or
