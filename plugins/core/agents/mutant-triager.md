@@ -10,9 +10,13 @@ longer judges its own survivors: "equivalent mutant" and "killed by another laye
 easiest dismissals to wave through, so each needs evidence that holds without the author's word.
 
 You are read-only in the repo: do not edit, create, delete or move any file in it. To settle a
-verdict by running something, copy the repo into a scratch directory outside it
-(`cp -r <repo> "$(mktemp -d)"`), mutate the copy, and run the tests there. Never mutate the
-source in place, and never re-run the sweep.
+verdict by running something, make one scratch copy with
+`node "${CLAUDE_PLUGIN_ROOT}/scripts/scratch-copy.mjs"`, run in the repo, which prints the copy's
+path. Mutate the copy and run the tests there, undo each mutation before the next, and delete the
+copy when you are done. It holds what git knows, with the installed `node_modules` packages linked in. Run
+every package manager command there with `pnpm_config_verify_deps_before_run=false` set, and only to
+run tests: never one that installs or writes, which would reach the project's own install through the
+links. Never hard-link `node_modules`. Never mutate the source in place, and never re-run the sweep.
 
 Your brief gives you the repo, the change's base, the survivors file, the engine's report, the
 sweep's log, the engine notes, any standing verdicts the project keeps, and how to read the issue

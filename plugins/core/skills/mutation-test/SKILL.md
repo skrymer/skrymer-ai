@@ -19,7 +19,8 @@ between tool calls once gave a silent zero-scope run that passed the gate.
 which are far too slow to re-run per mutant, and anything no engine reaches, such as hook
 scripts. Sweep those by hand. List one named mutant per changed behaviour, not per changed line:
 each regex alternative, each joined part of a string, each cap or ordering a comment claims.
-Apply each as an exact string replacement to a scratch copy and run the tests there. A mutant
+Apply each as an exact string replacement to a scratch copy, which
+`node <base>/../../scripts/scratch-copy.mjs` makes and prints the path of, and run the tests there. A mutant
 killed by a test that fakes an external tool proves nothing unless the fake has the real tool's
 process structure.
 
