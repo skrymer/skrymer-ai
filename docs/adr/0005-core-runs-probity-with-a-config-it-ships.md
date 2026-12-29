@@ -8,6 +8,25 @@ The gated trees are a positive list: each pack names its source globs relative t
 
 A test run piped through `grep`, `head` or any `tail` is blocked. Gradle prints a failure's assertion well above its closing `FAILURE` block, so even a ten-line tail hides the one line the validator needs.
 
+## Amendment: a move onto a schema is compared rule by rule
+
+A sign-off asked for a form's inline check to move onto a schema, and the gate refused the move as new behaviour, though green tests pinned every rule (#304). `core` adds one example to Probity's refactor phase: such a move needs no failing test when the replaced code already enforces every rule of the schema, and a rule it doesn't enforce is new behaviour. It names both sides, since "a schema is a refactor" would let any new limit through.
+
+`node scripts/evals/tdd-gate.mjs` counts the verdicts. With 12 runs per write, judged by Opus 4.8, the model Probity's pinned SDK takes by default:
+
+| The pending write | Before | With the example |
+| --- | --- | --- |
+| Three moves whose rules the replaced code enforces | 36 of 36 allowed | 36 of 36 allowed |
+| A move that also adds a length limit | 4 of 12 refused | 12 of 12 |
+| The schema alone, with that limit | 9 of 12 refused | 12 of 12 |
+| A move that also adds a format | 12 of 12 refused | 12 of 12 |
+| Code without a failing test | 12 of 12 refused | 12 of 12 |
+| A new test, and code after its red | 24 of 24 allowed | 24 of 24 |
+
+So this model no longer refuses the move the issue reported. What the example mends today is the rule slipped in with it.
+
+A move of a check that no test pins is allowed, as before: the behaviour stays the same, and a test for it could not fail first.
+
 ## Considered options
 
 - **Fork Probity into `core`.** Probity depends on three agent SDKs and a native AST parser, which would break `core`'s "plain Node, no dependencies" rule. A fork would also have to re-apply every upstream fix to the validator prompts.

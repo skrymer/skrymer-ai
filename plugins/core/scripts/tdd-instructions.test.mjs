@@ -1,6 +1,6 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { scopeObservedFailureToProductionWrites } from './tdd-instructions.mjs'
+import { allowMovesOntoASchema, scopeObservedFailureToProductionWrites } from './tdd-instructions.mjs'
 
 const LOOSE = `  - A test added to drive new behavior must be observed failing for
     the right reason (an assertion, not a syntax or import error) in
@@ -28,5 +28,32 @@ test('defaults without the loose wording pass through unchanged', () => {
   const instructions = scopeObservedFailureToProductionWrites(defaults)
 
   // Then
+  assert.equal(instructions, defaults)
+})
+
+test('moving a check onto a schema is a refactor, and a rule the move adds is new behaviour', () => {
+  // Given the refactor examples Probity ships, with the one on helpers among them
+  const helpers = `  - Extracting helpers whose behavior already lives elsewhere (covered
+    by existing tests). Extracting a helper whose behavior appears
+    nowhere else is net new and requires a failing test first.`
+  const defaults = `### Refactor phase\n${helpers}\n  - Another example.`
+
+  // When the clause is added
+  const instructions = allowMovesOntoASchema(defaults)
+
+  // Then it follows that example, names both sides, and leaves the rest as it was
+  assert.ok(instructions.startsWith(`### Refactor phase\n${helpers}\n  - Moving an existing inline check onto a library or a schema`))
+  assert.match(instructions, /is new behavior\n    and requires a failing test first/)
+  assert.ok(instructions.endsWith('\n  - Another example.'))
+})
+
+test('defaults without the example on helpers get no clause on schemas', () => {
+  // Given defaults upstream has reworded
+  const defaults = '### Refactor phase\n  - An example upstream has reworded.'
+
+  // When the clause is added
+  const instructions = allowMovesOntoASchema(defaults)
+
+  // Then they pass through unchanged
   assert.equal(instructions, defaults)
 })
