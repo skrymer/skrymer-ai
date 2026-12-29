@@ -58,7 +58,7 @@ function kotlinRootsPlugin(roots, read) {
         args: ['--stdio'],
         extensionToLanguage: { '.kt': 'kotlin', '.kts': 'kotlin' },
         startupTimeout: 120_000,
-        initializationOptions: { projects: builds.map((build) => ({ type: 'gradle', path: `file:///$PROJECT_DIR$/${encodeURI(build)}` })) },
+        initializationOptions: { projects: builds.map((build) => ({ type: 'gradle', path: `file:///$PROJECT_DIR$/${build.split('/').map(encodeURIComponent).join('/')}` })) },
       },
     },
   }

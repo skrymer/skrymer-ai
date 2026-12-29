@@ -31,7 +31,7 @@
  */
 
 import { spawnSync } from 'node:child_process'
-import { chmodSync, closeSync, existsSync, mkdirSync, mkdtempSync, openSync, readdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
+import { chmodSync, closeSync, existsSync, mkdirSync, mkdtempSync, openSync, readdirSync, readFileSync, realpathSync, rmdirSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { basename, dirname, isAbsolute, join, relative, sep } from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
@@ -2005,13 +2005,18 @@ function render({ stacks, machine, architecture: open, notes, unreadable, change
   return git.length || installs.length ? `${head}${tail}` : `${head}Nothing to change: the project is set up.\n`
 }
 
+/** Deletes the file at [path] in [projectDir], and each folder above it that this leaves empty. */
+function deleteFile(projectDir, path) {
+  rmSync(join(projectDir, path))
+  for (let dir = dirname(path); dir !== '.' && !readdirSync(join(projectDir, dir)).length; dir = dirname(dir)) rmdirSync(join(projectDir, dir))
+}
+
 function apply(projectDir, { changes, git, installs }) {
-  const written = changes.filter(({ path }) => !PROTECTED.has(path))
+  const ours = changes.filter(({ path }) => !PROTECTED.has(path))
+  const deleted = ours.filter(({ after }) => after === null)
+  const written = ours.filter(({ after }) => after !== null)
+  for (const { path } of deleted) deleteFile(projectDir, path)
   for (const { path, after } of written) {
-    if (after === null) {
-      rmSync(join(projectDir, path))
-      continue
-    }
     mkdirSync(dirname(join(projectDir, path)), { recursive: true })
     writeFileSync(join(projectDir, path), after)
     // The session runs apply through Bash, whose check puts back a gated file nothing recorded.
@@ -2020,6 +2025,7 @@ function apply(projectDir, { changes, git, installs }) {
   }
   const left = changes.filter(({ path }) => PROTECTED.has(path))
   const lines = written.length ? [`Wrote ${written.map(({ path }) => path).join(', ')}.`] : []
+  if (deleted.length) lines.push(`Deleted ${deleted.map(({ path }) => path).join(', ')}.`)
   for (const { path } of left) {
     lines.push(`Left ${path}: Claude Code protects it, so write it with the Write tool and the content \`plan --json\` gives.`)
   }

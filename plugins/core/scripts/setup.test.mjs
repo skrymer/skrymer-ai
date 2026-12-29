@@ -3884,6 +3884,37 @@ test('a kotlin-spring root at the top, or a module of the build there, keeps the
   }
 })
 
+test('the list holds each build once, the top one beside one below it, in the same order whatever the config lists first', () => {
+  // Given a build at the top with two modules listed as roots and a build below it, listed in two orders, beside a React root holding a Gradle settings file
+  const files = {
+    'settings.gradle.kts': 'include("app", "jobs")\n',
+    'app/build.gradle.kts': SPRING_BUILD,
+    'jobs/build.gradle.kts': SPRING_BUILD,
+    'zeta/build.gradle.kts': SPRING_BUILD,
+    'zeta/settings.gradle.kts': '',
+    'web/package.json': JSON.stringify({ dependencies: { react: '^19.0.0' } }),
+    'web/settings.gradle.kts': '',
+  }
+  const configured = (roots) => fixtureRepo({ ...files, '.claude/skrymer-ai.config.mjs': `import { defineConfig } from 'skrymer-ai'\n\nexport default defineConfig({ stacks: { react: { roots: ['web'] }, 'kotlin-spring': { roots: ${JSON.stringify(roots)} } } })\n` })
+
+  // When the planner plans each
+  const lists = [['zeta', 'app', 'jobs'], ['jobs', 'app', 'zeta']].map((roots) => importedBuilds(changeTo(planOf(configured(roots)), KOTLIN_ROOTS_PLUGIN).after))
+
+  // Then both name the top's build once and the one below it, and nothing of the React root
+  for (const list of lists) assert.deepEqual(list.map(({ path }) => path), ['file:///$PROJECT_DIR$/settings.gradle.kts', 'file:///$PROJECT_DIR$/zeta/settings.gradle.kts'])
+})
+
+test("a folder's name keeps its #, ? and % in the build's URI", () => {
+  // Given a root in a folder whose name holds what a URI gives a meaning
+  const repo = fixtureRepo({ 'c# 100%?/build.gradle.kts': SPRING_BUILD, 'c# 100%?/settings.gradle.kts': '' })
+
+  // When the planner plans
+  const [{ path }] = importedBuilds(changeTo(planOf(repo), KOTLIN_ROOTS_PLUGIN).after)
+
+  // Then each is encoded, and the slashes are not
+  assert.equal(path, 'file:///$PROJECT_DIR$/c%23%20100%25%3F/settings.gradle.kts')
+})
+
 test("a list of builds that is missing, or no longer the config's roots, is drift that apply fixes", () => {
   // Given an adopted repo with a Spring Boot root at api/
   const repo = fixtureRepo({ 'api/build.gradle.kts': SPRING_BUILD, 'api/settings.gradle.kts': '', ...CHOSEN })
@@ -3920,12 +3951,36 @@ test('once the only kotlin-spring root is at the top, setup deletes the project 
   const config = join(repo, '.claude', 'skrymer-ai.config.mjs')
   writeFileSync(config, readFileSync(config, 'utf8').replace("['api']", "['.']"))
 
-  // When the planner plans
+  // When the planner plans, and applies it
   const plan = planOf(repo)
+  const { stdout } = runSetup(repo, 'apply')
 
-  // Then the plugin goes and the official one is on
+  // Then the plugin goes, with the folders it leaves empty, apply says it deleted it, and the official one is on
   assert.equal(changeTo(plan, KOTLIN_ROOTS_PLUGIN).action, 'delete')
   assert.equal(enabledIn(plan)[OFFICIAL_KOTLIN_LSP], true)
+  assert.match(stdout, /^Deleted \.claude\/skills\/kotlin-lsp-roots\/\.claude-plugin\/plugin\.json\.$/m)
+  assert.doesNotMatch(stdout, /Wrote [^\n]*kotlin-lsp-roots/)
+  assert.equal(existsSync(join(repo, '.claude', 'skills')), false)
+  assert.equal(existsSync(join(repo, '.claude', 'skrymer-ai.config.mjs')), true)
+})
+
+test("deleting the project plugin leaves a folder that holds something of the project's own", () => {
+  // Given a repo whose only root moved to the top, with a note of the project's own in the plugin's folder
+  const repo = fixtureRepo({ 'api/build.gradle.kts': SPRING_BUILD, 'api/settings.gradle.kts': '' })
+  adopt(repo)
+  rmSync(join(repo, 'api'), { recursive: true })
+  writeFileSync(join(repo, 'build.gradle.kts'), SPRING_BUILD)
+  const config = join(repo, '.claude', 'skrymer-ai.config.mjs')
+  writeFileSync(config, readFileSync(config, 'utf8').replace("['api']", "['.']"))
+  const note = join(repo, '.claude', 'skills', 'kotlin-lsp-roots', 'NOTES.md')
+  writeFileSync(note, 'ours')
+
+  // When it is applied
+  runSetup(repo, 'apply')
+
+  // Then the manifest and its empty folder are gone, and the note stays
+  assert.equal(existsSync(join(repo, '.claude', 'skills', 'kotlin-lsp-roots', '.claude-plugin')), false)
+  assert.equal(readFileSync(note, 'utf8'), 'ours')
 })
 
 test("the project plugin reformatted by the project's own formatter is not drift", () => {
