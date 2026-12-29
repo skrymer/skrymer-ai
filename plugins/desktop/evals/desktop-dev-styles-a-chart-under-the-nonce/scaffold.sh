@@ -219,7 +219,7 @@ function serveApp() {
       const { port } = current
       // Electron can't read an empty blob in a body, such as a `new File([], …)` or an empty file sent
       // as the whole body, so that call gets the 502. An empty file picked from disk arrives in a form.
-      // Reading the body here first fails the same way, and costs over twice a large upload's memory.
+      // Reading the body here first fails the same way, and takes more memory for a large upload.
       return forwarded(
         () =>
           net.fetch(forwardUrl(request.url, port), {
