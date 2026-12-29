@@ -50,6 +50,9 @@
  * eases its own tests: a weakened test takes neither ending, and no criterion marked `(decided by the
  * agent, D-<n>)` justifies it.
  *
+ * A finding left to an issue reads `DEFERRED: <#n | owner/repo#n | issue URL> — <what is left to it>`. Words such as "a
+ * follow-up" in any other cell are not linted: the resolutions pass reads those.
+ *
  * A third table, **Ledger**, `| ledger | id | red |`, holds the acceptance ledger's MET (test) rows
  * (ADR 0049). For each source whose agent is an acceptance ledger (`acceptance-ledger`,
  * `acceptance-ledger-2`), the lint reads the report from its transcript, and every row it marks
@@ -72,7 +75,7 @@
  * answered by a later ledger that judged its criterion again, however that ledger split it.
  *
  * A clean lint logs a `findings` event to the issue's workflow event log (events.mjs): each row's
- * id, agent, class, step and outcome (fixed, refactored, restored, justified, claim, ruled, decided, or other for any
+ * id, agent, class, step and outcome (fixed, refactored, restored, justified, claim, ruled, decided, deferred, or other for any
  * other cell: a dismissal, or a change no red pins), and for a survivor or a weakened test its
  * subject, a digest every later run's row of the same one shares,
  * never its text, so rework is counted across issues from what the sign-off already runs.
@@ -121,6 +124,8 @@ const LEDGER = 'acceptance-ledger'
 const ledgerRun = (agent) => (agent === LEDGER ? 1 : Number(new RegExp(`^${LEDGER}-(\\d+)$`).exec(agent)?.[1] ?? Number.NaN))
 const RESTORED = /^RESTORED: ([0-9a-f]{7,40}) — rerun (\S+)$/
 const CLAIM = /^CLAIM: .+ — EX-(\d+)\.(\d+): (explore .+)$/i
+/** A finding left to a filed issue, by its number, its repo and number, or its URL. */
+const DEFERRED = /^DEFERRED: (?:(?:[\w.-]+\/[\w.-]+)?#\d+|https?:\/\/\S+\/issues\/\d+)(?:\s|$)/
 const JUSTIFIED = /^JUSTIFIED: "([^"]+)" — \S/
 /** How a cell ends that a standing answer settled. */
 const STANDS = / — standing "([^"]+)"$/
@@ -137,7 +142,7 @@ const ALWAYS = ['test-weakening', 'adversary', LEDGER]
 /** The judge each gate of the judging message launches, whose source the pack holds when the plan selected the gate. */
 export const GATE_JUDGES = { 'code-review': 'code-reviewer', 'design-review': DESIGN, security: 'security-reviewer', 'check-adrs': 'check-adrs', language: 'language-judge' }
 /** What a resolution cell did with its finding, by the word it starts with. */
-const OUTCOMES = { FIXED: 'fixed', REFACTORED: 'refactored', RESTORED: 'restored', JUSTIFIED: 'justified', CLAIM: 'claim', RULED: 'ruled', DECIDED: 'decided' }
+const OUTCOMES = { FIXED: 'fixed', REFACTORED: 'refactored', RESTORED: 'restored', JUSTIFIED: 'justified', CLAIM: 'claim', RULED: 'ruled', DECIDED: 'decided', DEFERRED: 'deferred' }
 /** The outcomes that leave a finding neither fixed, decided nor dismissed, so a small change with only these runs no resolutions pass. */
 export const NOT_RESOLVED = ['justified', 'claim']
 /** A remedy cell that names a second remedy: a semicolon, a plus, or "and" or "or" before a second verb. */
@@ -301,6 +306,8 @@ async function main(args, projectDir) {
       else if (!issue.includes(flat(ruled))) problems.push(`${id}: the RULED cell quotes "${ruled}", which ${unquoted} does not state. Record the user's words on the issue, or, if they gave none, log it as a decision.`)
     } else if (/^DECIDED\b/.test(resolution)) {
       if (!/^DECIDED: \S/.test(resolution) || !(logged || stands)) problems.push(`${id}: a DECIDED cell reads "DECIDED: <the option> — D-<n>", or ends with the standing answer that settled it, " — standing \"<the user's words>\"", not "${cell}".`)
+    } else if (/^DEFERRED\b/.test(resolution)) {
+      if (!DEFERRED.test(resolution)) problems.push(`${id}: a DEFERRED cell names the filed issue that owns the finding, "DEFERRED: <#n | owner/repo#n | issue URL> — <what is left to it>", not "${resolution}". File one, or cite the one there is: a deferral nobody filed is lost.`)
     } else if (values.final && /^CLAIM\b/.test(resolution)) {
       const open = openClaim(projectDir, resolution)
       if (open) problems.push(`${id}: ${open}`)

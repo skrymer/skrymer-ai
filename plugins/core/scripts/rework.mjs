@@ -74,7 +74,7 @@ import { duration, git, phaseSplit, plural, roundOf, skillCheck } from './transc
 
 const SCRIPT = fileURLToPath(import.meta.url)
 const SENT_BACK = ['fixed', 'refactored', 'restored']
-const KEPT = ['justified', 'claim', 'ruled', 'decided', 'other']
+const KEPT = ['justified', 'claim', 'ruled', 'decided', 'deferred', 'other']
 const UNRECORDED = 'unrecorded'
 const UNAVAILABLE = 'unavailable'
 const TIMES = "times: from the transcripts' line times, not Claude Code's turn durations. Something ran while a turn, a tool call, a background command or an agent did; agent time adds up agents that ran side by side."

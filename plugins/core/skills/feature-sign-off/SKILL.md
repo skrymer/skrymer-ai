@@ -191,8 +191,8 @@ unaddressed finding means the sign-off isn't done.
   it, is the diff's harm.
 - **A harm the diff makes worse is fixed**, red-first if a test can measure it. "By design",
   "transient" or "accepted" is not a resolution for it, and neither is a tool refusing the fix.
-- **"A follow-up" holds only with a filed issue's number**, and for a fix that needs deferred work,
-  only with the user's ruling to defer it or a logged decision. A risk deferred to a later or on-device
+- **"A follow-up" holds only as `DEFERRED: <#n | owner/repo#n | issue URL> — <what is left to it>`**, and for
+  a fix that needs deferred work, only with the user's ruling to defer it or a logged decision. A risk deferred to a later or on-device
   check is written into that issue's criteria, with the exact steps, in the same step.
 - **A fix is pinned only by a test that fails when the fix is removed.** Prove it with the
   red-proof recorder, never by mutating the source in place:

@@ -34,7 +34,7 @@ A standing answer covers none of these. First do all the work that doesn't depen
 
 ## How to log one
 
-Carry the decision out in a commit of its own, a fix red-first like any other. End its pack cell with its entry: `FIXED: <test> — red <log> — D-3`, or `DECIDED: <the option> — D-3` when nothing was fixed. A finding you dismiss for a reason the user could see otherwise, such as leaving it to another issue, is a decision too. `write` puts the entry in the feature's decisions file, whose path `node <scripts>/decisions.mjs path` prints for you to read. Never write to the file yourself: it is under `.git`, where Claude Code stops to ask the user. It outlasts the session, so a later round adds to it, its ids going on from the last:
+Carry the decision out in a commit of its own, a fix red-first like any other. End its pack cell with its entry: `FIXED: <test> — red <log> — D-3`, or `DECIDED: <the option> — D-3` when nothing was fixed, or `DEFERRED: #74 — <what is left to it> — D-3` when a filed issue owns it (`owner/repo#74` or its URL for another repo's). A finding you dismiss for a reason the user could see otherwise, such as leaving it to another issue, is a decision too. `write` puts the entry in the feature's decisions file, whose path `node <scripts>/decisions.mjs path` prints for you to read. Never write to the file yourself: it is under `.git`, where Claude Code stops to ask the user. It outlasts the session, so a later round adds to it, its ids going on from the last:
 
 ```
 node <scripts>/decisions.mjs write <<'END'

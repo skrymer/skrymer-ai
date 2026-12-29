@@ -1009,6 +1009,26 @@ test('a dismissal logged as a decision counts as decided, and one that says it c
   assert.match(refactor.join('\n'), /CR-1: D-1 says it changed nothing, and the cell says it was fixed/)
 })
 
+test('a DEFERRED cell names the filed issue that owns the finding, and counts as deferred, a decision’s included', () => {
+  // Given a project on an issue's branch for each form an issue is named in, a decision logged where the cell ends with one
+  const cells = ['#74 — the wide total waits for the new box', 'acme/shop.web#74 — the wide total', 'https://github.com/acme/shop/issues/74 — the wide total', '#74 — the wide total — D-1']
+  const dirs = cells.map((cell) => {
+    const dir = gitProject({ 'a.md': 'a\n' })
+    git(dir, 'switch', '-qc', '12-cart')
+    if (cell.endsWith('D-1')) writeFiles(dir, { '.git/skrymer-ai/decisions/12.md': decision('D-1') })
+    return dir
+  })
+
+  // When a deferral is linted in each, and one that names no issue, or not where the form has it
+  const named = cells.map((cell, i) => lintCell(`DEFERRED: ${cell}`, { dir: dirs[i] }))
+  const unnamed = ['DEFERRED: to the upstream observations', 'DEFERRED to #74', 'DEFERRED: later, see #74', 'DEFERRED: #74a — the wide total', 'DEFERRED: https://example.com/notes — the wide total'].map((cell) => lintCell(cell))
+
+  // Then each of the first is clean and logged as deferred, and each of the others says what to write
+  assert.deepEqual(named, Array(4).fill([]))
+  assert.deepEqual(dirs.map((dir) => readEvents(eventsFile(join(dir, '.git'), '12'))[0].rows[0].outcome), Array(4).fill('deferred'))
+  for (const problems of unnamed) assert.match(problems.join('\n'), /CR-1: a DEFERRED cell names the filed issue that owns the finding, "DEFERRED: <#n \| owner\/repo#n \| issue URL> — <what is left to it>"/)
+})
+
 test('a clean pack’s event says what was ruled and what was decided', () => {
   // Given a project on an issue's branch, with a ruling
   for (const [cell, outcome] of [['RULED: "An empty cart shows no total." — hidden', 'ruled'], ['DECIDED: leave it — D-1', 'decided']]) {
