@@ -58,14 +58,14 @@ const writeRed = (dir, label, test) => writeFileSync(join(dir, 'red', `${label}.
 
 const SOURCES = [
   ['code-reviewer', 'reviewer.jsonl', '2'],
-  ['mutant-triager (react web)', 'triager.jsonl', 'survivors react-web.survivors'],
+  ['mutant-triager-react-web', 'triager.jsonl', 'survivors react-web.survivors'],
 ]
 const ROWS = [
   ['CR-1', 'code-reviewer', 'the total rounds half down', 'round half up', 'FIXED: a total of 2.005 rounds to 2.01 — red red/CR-1.log'],
   ['CR-2.a', 'code-reviewer', 'the helper duplicates format()', 'call format()', 'Dismissed: format() pads to 8; quoted at app/format.ts:4'],
   ['CR-2.b', 'code-reviewer', 'the helper duplicates format()', 'delete the helper', 'Dismissed: the same reason as CR-2.a'],
-  ['MT-1', 'mutant-triager (react web)', 'src/cart.ts:3 real gap', 'test the boundary', 'FIXED: a total of 2.005 rounds to 2.01 — red red/CR-1.log'],
-  ['MT-2', 'mutant-triager (react web)', 'src/cart.ts:9 equivalent', 'none', 'Equivalent: reduce from 0 returns 0 for an empty cart'],
+  ['MT-1', 'mutant-triager-react-web', 'src/cart.ts:3 real gap', 'test the boundary', 'FIXED: a total of 2.005 rounds to 2.01 — red red/CR-1.log'],
+  ['MT-2', 'mutant-triager-react-web', 'src/cart.ts:9 equivalent', 'none', 'Equivalent: reduce from 0 returns 0 for an empty cart'],
 ]
 
 test('a pack whose rows match their sources, with one remedy each and cited reds, is clean', () => {
@@ -83,7 +83,7 @@ test('the lint fails on a missing finding row, a miscount against the survivors 
   // Given a pack missing CR-2, missing a survivor row, with a FIXED cell out of form, one citing no log, and a row with two remedies
   const rows = [
     ['CR-1', 'code-reviewer', 'the total rounds half down', 'round half up; add a test at 2.005', 'FIXED: a total of 2.005 rounds to 2.01 — red red/CR-1.log'],
-    ['MT-1', 'mutant-triager (react web)', 'src/cart.ts:3 real gap', 'test the boundary', 'FIXED by the boundary test'],
+    ['MT-1', 'mutant-triager-react-web', 'src/cart.ts:3 real gap', 'test the boundary', 'FIXED by the boundary test'],
     ['GH-1', 'adversary', 'unreachable from the UI', 'none', 'FIXED: the cart posts it — red red/GH-1.log'],
   ]
   const dir = run([...SOURCES, ['adversary', 'gone.jsonl', '1']], rows)
@@ -96,7 +96,7 @@ test('the lint fails on a missing finding row, a miscount against the survivors 
   assert.deepEqual(stdout.trimEnd().split('\n'), [
     'pack lint: 6 problems. Fix the pack before the resolutions pass reads it.',
     '- code-reviewer: returned 2 findings, and the pack rows 1 (CR-1).',
-    '- mutant-triager (react web): react-web.survivors has 2 survivors, and the pack rows 1.',
+    '- mutant-triager-react-web: react-web.survivors has 2 survivors, and the pack rows 1.',
     '- adversary: no transcript at gone.jsonl.',
     '- CR-1: the remedy names two remedies ("round half up; add a test at 2.005"). Split it into one row per remedy.',
     '- MT-1: a FIXED cell reads "FIXED: <test> — red <log path>", not "FIXED by the boundary test".',
@@ -136,13 +136,13 @@ test("a clean lint on an issue's branch logs each finding's agent, class, step a
   git(dir, 'commit', '-q', '--allow-empty', '-m', 'Call formatCents')
   const sha = git(dir, 'rev-parse', '--short', 'HEAD')
   run(
-    [['code-reviewer-2', 'reviewer.jsonl', '2'], ['design-reviewer', 'reviewer.jsonl', '1'], ['mutant-triager (react web)', 'triager.jsonl', 'survivors react-web.survivors']],
+    [['code-reviewer-2', 'reviewer.jsonl', '2'], ['design-reviewer', 'reviewer.jsonl', '1'], ['mutant-triager-react-web', 'triager.jsonl', 'survivors react-web.survivors']],
     [
       ['CR-1', 'code-reviewer-2', 'the total rounds half down', 'round half up', 'FIXED: a total of 2.005 rounds to 2.01 — red red/CR-1.log', 'logic', 'test'],
       ['CR-2', 'code-reviewer-2', 'the helper duplicates format()', 'call format()', 'Dismissed: format() pads to 8', 'design', 'settling'],
       ['DR-1', 'design-reviewer', 'invoiceSummary formats cents by hand', 'call formatCents', `REFACTORED: ${sha} — check red/CR-1.log`, 'design', 'lint'],
-      ['MT-1', 'mutant-triager (react web)', 'src/cart.ts:3 real gap', 'test the boundary', 'FIXED: a total of 2.005 rounds to 2.01 — red red/CR-1.log', 'test-gap', 'tdd-red'],
-      ['MT-2', 'mutant-triager (react web)', 'src/cart.ts:9 equivalent', 'none', 'Equivalent: reduce from 0 returns 0', '`test-gap`', '`judge-only`'],
+      ['MT-1', 'mutant-triager-react-web', 'src/cart.ts:3 real gap', 'test the boundary', 'FIXED: a total of 2.005 rounds to 2.01 — red red/CR-1.log', 'test-gap', 'tdd-red'],
+      ['MT-2', 'mutant-triager-react-web', 'src/cart.ts:9 equivalent', 'none', 'Equivalent: reduce from 0 returns 0', '`test-gap`', '`judge-only`'],
     ],
     dir
   )
@@ -165,8 +165,8 @@ test("a clean lint on an issue's branch logs each finding's agent, class, step a
           { id: 'CR-1', agent: 'code-reviewer-2', class: 'logic', step: 'test', outcome: 'fixed' },
           { id: 'CR-2', agent: 'code-reviewer-2', class: 'design', step: 'settling', outcome: 'other' },
           { id: 'DR-1', agent: 'design-reviewer', class: 'design', step: 'lint', outcome: 'refactored' },
-          { id: 'MT-1', agent: 'mutant-triager (react web)', class: 'test-gap', step: 'tdd-red', outcome: 'fixed' },
-          { id: 'MT-2', agent: 'mutant-triager (react web)', class: 'test-gap', step: 'judge-only', outcome: 'other' },
+          { id: 'MT-1', agent: 'mutant-triager-react-web', class: 'test-gap', step: 'tdd-red', outcome: 'fixed' },
+          { id: 'MT-2', agent: 'mutant-triager-react-web', class: 'test-gap', step: 'judge-only', outcome: 'other' },
         ],
       ],
     ]
@@ -409,6 +409,27 @@ test('two MET (test) rows its red-proof turned MISSING and resolved as one findi
 
   // Then the one finding row matches the one finding they became
   assert.deepEqual([status, stdout], [0, 'pack lint: 1 row from 4 sources, clean.\n'])
+})
+
+test('a source is named as its brief was rendered, so its transcript can be checked by that name', () => {
+  // Given sources in the names briefs are saved under, the walk and the weakening check's among them, and others in none
+  const named = ['blind-arbiter-CR-2.a', 'code-reviewer-2', 'break-it-tester', 'verify'].map((name) => [name, 'reviewer.jsonl', '0'])
+  const free = ['blind-arbiter (split-log)', 'blind-arbiter', 'code-reviewer (round 2)', 'core:security-reviewer', 'the reviewer'].map((name) => [name, 'reviewer.jsonl', '0'])
+
+  // When each pack is linted
+  const [good, bad] = [named, free].map((more) => runScript(SCRIPT, run([...SOURCES, ...more], ROWS), ['pack.md']))
+
+  // Then the first is clean, and each of the others is named with the form it takes
+  assert.deepEqual([good.status, good.stdout], [0, 'pack lint: 5 rows from 10 sources, clean.\n'])
+  assert.equal(bad.status, 1)
+  const form = 'is named as its brief was saved'
+  assert.deepEqual(
+    bad.stdout.trimEnd().split('\n').slice(1).map((line) => line.slice(0, line.indexOf(form) + form.length)),
+    free.map(([name]) => `- ${name}: a source ${form}`)
+  )
+  assert.match(bad.stdout, /^- blind-arbiter \(split-log\): a source is named as its brief was saved, blind-arbiter-<label>, the label the pack row id\.$/m)
+  assert.match(bad.stdout, /^- code-reviewer \(round 2\): a source is named as its brief was saved, code-reviewer, or code-reviewer-<label> with the label it was rendered with\.$/m)
+  assert.match(bad.stdout, /^- the reviewer: a source is named as its brief was saved, <agent> or <agent>-<label>, for one of acceptance-ledger, adversary, .*verdict-auditor\.$/m)
 })
 
 test('a re-run is a source of its own under its label, so two sources naming one agent fail', () => {

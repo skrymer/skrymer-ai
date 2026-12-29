@@ -382,6 +382,36 @@ test('check passes a mutant triager and a break-it tester sent the brief the ren
   )
 })
 
+test('check --pack checks every judging source by its name, and says which are rejected and why beside those that pass', () => {
+  // Given a pack whose adversary and arbiter were sent their rendered briefs, beside the weakening check and the walk, and one that also lists a reviewer sent a pointer
+  const dir = project()
+  const saved = (name, text) => writeFileSync(join(dir, '.git', 'skrymer-ai', 'sign-off', 'briefs', `${name}.txt`), text)
+  const triaged = 'Survivors: react-web.\n'
+  const reviewed = 'Review the cart.\n'
+  saved('mutant-triager-react-web-2', triaged)
+  saved('code-reviewer-2', reviewed)
+  const adversary = transcript()
+  const triager = transcript({ brief: triaged, agentType: 'core:mutant-triager' })
+  const pointed = transcript({ brief: 'Your brief is the file briefs/code-reviewer-2.txt', agentType: 'core:code-reviewer' })
+  const pack = (name, rows) => writeFileSync(join(dir, name), `## Sources\n\n| agent | transcript | findings |\n| --- | --- | --- |\n${rows.map((cells) => `| ${cells.join(' | ')} | 0 |\n`).join('')}`)
+  const sound = [['test-weakening', 'tw.log'], ['adversary', adversary], ['verify', 'results.tsv'], ['mutant-triager-react-web-2', triager]]
+  pack('sound.md', sound)
+  pack('unsound.md', [['code-reviewer-2', pointed], ['blind-arbiter (split)', adversary], ...sound])
+  pack('none.md', [['test-weakening', 'tw.log']])
+
+  // When each is checked, and one with no judge among its sources
+  const [passed, rejected, none] = ['sound.md', 'unsound.md', 'none.md'].map((name) => runScript(SCRIPT, dir, ['check', '--pack', name]))
+
+  // Then a line per judge says how it went, and one rejected fails the whole
+  const oks = [`ok: adversary: ${adversary} ran as core:adversary with its rendered brief.`, `ok: mutant-triager-react-web-2: ${triager} ran as core:mutant-triager with its rendered brief.`]
+  assert.deepEqual([passed.status, passed.stdout.trimEnd().split('\n')], [0, oks])
+  assert.equal(rejected.status, 1)
+  assert.match(rejected.stdout, /^REJECTED: code-reviewer-2: .*: the brief it was sent differs from the one rendered for code-reviewer-2\.\n/)
+  assert.match(rejected.stdout, /^REJECTED: blind-arbiter \(split\): a source is named as its brief was saved, blind-arbiter-<label>/m)
+  assert.deepEqual(rejected.stdout.trimEnd().split('\n').slice(-2), oks)
+  assert.deepEqual([none.status, none.stdout], [1, 'STOP: none.md lists no judging agent under Sources, so there is no transcript to check.\n'])
+})
+
 test('check stops on the usage, before reading the transcript, when an agent whose brief always takes a label has none', () => {
   // Given a mutant triager's transcript, and a path where none was written
   const path = transcript({ agentType: 'core:mutant-triager' })

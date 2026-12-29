@@ -10,7 +10,8 @@
  * returned or, for a mutant triager, `survivors <path>`, its survivors file, or for the test
  * weakening check, `weakened <path>`, the findings file test-weakening.mjs wrote, with its saved
  * output in the transcript column. A re-run is a source
- * of its own, named with its label (`code-reviewer-2`), so two sources never share a name. **Resolutions**,
+ * of its own, named with its label (`code-reviewer-2`), so two sources never share a name. A judging agent's is named as its
+ * brief was saved, `<agent>` or `<agent>-<label>`, so `transcript.mjs check --pack` finds its brief. **Resolutions**,
  * `| id | agent | finding | remedy | resolution | class | step |`, has one row per finding and
  * remedy; a finding split into several remedies shares its id up to a dot (`CR-2.a`, `CR-2.b`).
  * Its class and step come from finding-classes.mjs's fixed lists: what the fix changed, and the
@@ -97,6 +98,7 @@ import { LOGGED, RESOLUTIONS, ruledAnswers, ruling } from './rulings.mjs'
 import { criterionOf, ledgerReport, mutationsOf, testRows, verdictIds } from './ledger-report.mjs'
 import { cells, Stop, tableUnder } from './markdown-table.mjs'
 import { copyPack, whereCopied } from './pack-copy.mjs'
+import { briefedAs, misnamedSource } from './rendered-briefs.mjs'
 import { openRejections, verdictsIn, withoutVerdict } from './resolutions-report.mjs'
 import { CLASSES, STEPS } from './finding-classes.mjs'
 import { eventsFile, logEvent, readEvents } from './events.mjs'
@@ -127,6 +129,8 @@ const PASS = /^resolutions(?:-.+)?$/
 const RERUN = /(?:^|\/)test-weakening-\d+\.log$/
 /** The source test-weakening.mjs's findings file is, its re-runs under their labels. */
 const WEAKENING = /^test-weakening(?:-\d+)?$/
+/** The sources that are no judging agent's, so no brief was rendered for them: the weakening check's findings and the walk's results. */
+export const UNBRIEFED = /^(?:test-weakening(?:-\d+)?|verify)$/
 export const DESIGN = 'design-reviewer'
 /** The sources every sign-off's pack holds, whatever gates it selects. */
 const ALWAYS = ['test-weakening', 'adversary', LEDGER]
@@ -175,6 +179,7 @@ async function main(args, projectDir) {
   for (const { agent, transcript, findings } of sources) {
     if (named.has(agent)) problems.push(`${agent}: two sources name this agent. A re-run's row names it with its label, ${agent}-2, ${agent}-3 and on.`)
     named.add(agent)
+    if (!UNBRIEFED.test(agent) && !briefedAs(agent)) problems.push(misnamedSource(agent))
     if (!exists(transcript)) problems.push(`${agent}: no transcript at ${transcript}.`)
     const mine = rows.filter((row) => row.agent === agent)
     const survivors = /^survivors\s+(\S+)$/.exec(findings)?.[1]
@@ -456,9 +461,9 @@ function ledgerProblems(agent, transcript, report, { ledgerRows, rows, exists, p
 /** Why a log that doesn't end with red-proof's line for [test] is no evidence, after the log's name. */
 const NO_RED = (test) => `which doesn't end "red: ${test}", so it records no red of that test: the proof stopped, or was another test's. Prove it with red-proof.mjs, and cite the log it prints.`
 
-/** The judges missing from [agents], the pack's sources: those every sign-off runs, and those the branch's plan selected. A re-run or a stack's own counts as its agent. */
+/** The judges missing from [agents], the pack's sources: those every sign-off runs, and those the branch's plan selected. A re-run counts as its agent. */
 function missingJudges(projectDir, agents) {
-  const has = (judge) => [...agents].some((agent) => agent === judge || new RegExp(`^${judge}(?:-\\d+$|\\s*\\()`).test(agent))
+  const has = (judge) => [...agents].some((agent) => agent === judge || new RegExp(`^${judge}-\\d+$`).test(agent))
   const plan = lastPlan(projectDir)
   const selected = Object.entries(GATE_JUDGES).filter(([gate]) => plan?.gates?.includes(gate)).map(([gate, judge]) => [judge, `the plan selected ${gate}`])
   if (plan?.diagrams) selected.push(['diagram-auditor', "the plan names docs for it"])

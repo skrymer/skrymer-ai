@@ -35,7 +35,7 @@
  */
 
 import { spawnSync } from 'node:child_process'
-import { existsSync, readdirSync } from 'node:fs'
+import { existsSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { briefHash } from './brief.mjs'
@@ -47,11 +47,11 @@ import { gatedFor, offendingPaths } from './gated-write-guard.mjs'
 import { NOT_RESOLVED } from './pack-lint.mjs'
 import { BRANCH_RULE } from './session-ledger.mjs'
 import { unreviewed } from './unreviewed.mjs'
-import { bare, briefNames, briefOf, discover, firstTime, gitPath, HANDBACK, iso, signOffStart, toolResults, toolUses } from './transcript.mjs'
+import { briefedAgents, briefedAs, briefNames, gitPath } from './rendered-briefs.mjs'
+import { bare, briefOf, discover, firstTime, HANDBACK, iso, signOffStart, toolResults, toolUses } from './transcript.mjs'
 
 const HERE = dirname(fileURLToPath(import.meta.url))
 const PLUGIN_ROOT = join(HERE, '..')
-const TEMPLATES = join(PLUGIN_ROOT, 'skills', 'feature-sign-off', 'briefs')
 const VERIFY = join(HERE, 'verify-result.mjs')
 const PACK_LINT = join(HERE, 'pack-lint.mjs')
 
@@ -236,12 +236,12 @@ function missing(step, { gates, start, log }) {
 
 /** Rule 2: each core judge was sent a brief rendered for it, no fork judged, and no other type took a judge's brief. */
 function briefsAndTypes({ projectDir, events, start, agents }) {
-  const templates = readdirSync(TEMPLATES).filter((file) => file.endsWith('.txt') && !file.startsWith('_')).map((file) => file.slice(0, -4))
+  const templates = briefedAgents()
   const rendered = new Map(templates.map((agent) => [agent, new Set()]))
   for (const { type, agent, sha256 } of events) if (type === 'brief' && rendered.has(agent) && sha256) rendered.get(agent).add(sha256)
   for (const [text, name] of briefNames(projectDir)) {
-    const agent = templates.filter((each) => name === each || name.startsWith(`${each}-`)).sort((a, b) => b.length - a.length)[0]
-    if (agent) rendered.get(agent).add(briefHash(text))
+    const as = briefedAs(name)
+    if (as) rendered.get(as.agent).add(briefHash(text))
   }
   const deviations = []
   let judges = 0

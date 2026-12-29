@@ -148,7 +148,8 @@ For a change the plan sized as small, run only what
    local issue file, or `gh issue view <n>; gh issue view <n> --comments` saved to the scratchpad, the file every brief's `--issue` took). It checks the
    pack's bookkeeping and that each cell's evidence exists and proves what the cell says, and
    names each problem with what to do. Fix the pack, never the evidence, and lint it again.
-   Then check the transcript of every agent not checked yet, as in gate 2.
+   Then check every judge the pack lists at once, `node <scripts>/transcript.mjs check --pack <pack>`, and act on each it
+   rejects as in gate 2.
    Then save each agent's report (`node <scripts>/transcript.mjs <transcript> > <scratch>/report-<agent>[-<label>].txt`)
    and spawn the **resolutions** agent (`core:resolutions`) with the pack, the commit as it
    ships, every report, and the saved output of every run the pack cites. Its brief renders only

@@ -54,6 +54,9 @@
  *       arbiter also fails unless its brief's tree is a plain export of the positions' commit
  *       (arbiter-tree.mjs) and it ran no git and touched no path outside that tree
  *       (arbiter-bounds.mjs).
+ *   node transcript.mjs check --pack <pack>
+ *       the same check of every judging agent under the pack's Sources, each by the name it has there,
+ *       `<agent>` or `<agent>-<label>`, a line each. It fails when any is rejected.
  *
  * The agent's type is in the `.meta.json` file Claude Code writes beside each transcript. A
  * subagent's transcript is `<session>/subagents/agent-<id>.jsonl`, beside its session's own,
@@ -69,7 +72,8 @@ import { basename, dirname, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { parseArgs } from 'node:util'
 import { LABELLED, labelNeeded } from './labelled-agents.mjs'
-import { Stop as PackStop, tableUnder } from './pack-lint.mjs'
+import { Stop as PackStop, tableUnder, UNBRIEFED } from './pack-lint.mjs'
+import { asSent, briefedAs, briefNames, misnamedSource } from './rendered-briefs.mjs'
 import { eventsFile, readEventLog } from './events.mjs'
 import { BRANCH_RULE, issueAt, issuesOfBranch, ledgerFile, readLedger } from './session-ledger.mjs'
 import { unifiedDiff } from './unified-diff.mjs'
@@ -84,7 +88,7 @@ export { HANDBACK, readEntries, skillCheck, toolResults, toolUses }
 const SCRIPT = fileURLToPath(import.meta.url)
 const TOP_RESULTS = 5
 const PROMPT_CHARS = 200
-const USAGE = 'usage: transcript.mjs <transcript> | check <transcript> <agent> [--label <name>] | run [--pack <pack>] <transcript>… | run --issue <n> | run --instance | conform (--issue <n> | --instance) [--pack <pack> [--issue-file <file>]] | session (--issue <n> | --instance) <id>'
+const USAGE = 'usage: transcript.mjs <transcript> | check <transcript> <agent> [--label <name>] | check --pack <pack> | run [--pack <pack>] <transcript>… | run --issue <n> | run --instance | conform (--issue <n> | --instance) [--pack <pack> [--issue-file <file>]] | session (--issue <n> | --instance) <id>'
 
 class Stop extends Error {}
 class Rejected extends Error {}
@@ -98,6 +102,7 @@ async function main(argv, projectDir) {
   if (values.instance && values.issue === undefined && alone) return process.stdout.write(branchInstance(projectDir))
   if (values.issue !== undefined && !values.instance && alone) return process.stdout.write(instance(projectDir, values.issue.replace(/^0+(?=\d)/, '')))
   if (values.issue !== undefined || values.instance) throw new Stop(USAGE)
+  if (positionals[0] === 'check' && positionals.length === 1 && values.pack && !values.label) return checkPack(projectDir, values.pack)
   if (positionals.length === 1 && positionals[0] !== 'run') return isSession(positionals[0]) ? process.stdout.write(ownSession(positionals[0])) : report(readTranscript(positionals[0]))
   if (positionals[0] === 'check' && positionals.length === 3) return check(projectDir, positionals[1], positionals[2], values.label)
   if (positionals[0] === 'run' && positionals.length > 1) return run(projectDir, positionals.slice(1), values.pack)
@@ -158,7 +163,7 @@ function run(projectDir, paths, pack) {
   const agents = paths.map((path) => {
     const { path: real, agentType, brief, entries } = readTranscript(path)
     const gate = bare(agentType) ?? 'unknown (no meta file)'
-    const name = named.get(brief.replace(/\n+$/, ''))
+    const name = named.get(asSent(brief))
     return { path: real, gate, round: name && roundOf(name).gate === gate ? name : gate, entries }
   })
   const sources = pack ? packSources(projectDir, pack).map(({ agent, findings }) => ({ name: bare(agent), findings })) : []
@@ -597,22 +602,6 @@ export function roundOf(name) {
   return labelled ? { gate: labelled[1], n: Number(labelled[2]) } : { gate: name, n: 1 }
 }
 
-/** [path] under the git dir of the repo holding [projectDir], absolute, or null outside a repo. */
-export function gitPath(projectDir, path) {
-  const top = spawnSync('git', ['rev-parse', '--show-toplevel'], { cwd: projectDir, encoding: 'utf8' })
-  const out = top.status === 0 && spawnSync('git', ['rev-parse', '--git-path', path], { cwd: top.stdout.trim(), encoding: 'utf8' })
-  return out && out.status === 0 ? resolve(top.stdout.trim(), out.stdout.trim()) : null
-}
-
-/** The name each brief the renderer saved in the repo's git dir goes by, keyed by its text less its final newlines, or none outside a repo. */
-export function briefNames(projectDir) {
-  const sign = gitPath(projectDir, 'skrymer-ai/sign-off')
-  if (!sign) return new Map()
-  const dir = join(sign, 'briefs')
-  if (!existsSync(dir)) return new Map()
-  return new Map(readdirSync(dir).filter((file) => file.endsWith('.txt')).map((file) => [readFileSync(join(dir, file), 'utf8').replace(/\n+$/, ''), file.replace(/\.txt$/, '')]))
-}
-
 /** The pack's Sources rows, or a Stop naming what is wrong with the pack. */
 function packSources(projectDir, pack) {
   if (!existsSync(resolve(projectDir, pack))) throw new Stop(`no pack at ${pack}.`)
@@ -641,6 +630,28 @@ function sessionOf(path) {
 }
 
 function check(projectDir, path, agent, label) {
+  process.stdout.write(`ok: ${checked(projectDir, path, agent, label)}\n`)
+}
+
+/** Checks each judging source of the [pack] under the name it has there, a line each, and fails when any is rejected. */
+function checkPack(projectDir, pack) {
+  const judges = packSources(projectDir, pack).filter(({ agent }) => !UNBRIEFED.test(agent))
+  if (!judges.length) throw new Stop(`${pack} lists no judging agent under Sources, so there is no transcript to check.`)
+  for (const { agent: name, transcript } of judges) {
+    const as = briefedAs(name)
+    try {
+      if (!as) throw new Rejected(misnamedSource(name))
+      process.stdout.write(`ok: ${name}: ${checked(projectDir, resolve(projectDir, transcript), as.agent, as.label)}\n`)
+    } catch (error) {
+      if (!(error instanceof Rejected)) throw error
+      process.stdout.write(`REJECTED: ${as ? `${name}: ` : ''}${error.message}\n`)
+      process.exitCode = 1
+    }
+  }
+}
+
+/** What the transcript at [path] ran as, once it is that of [agent] with the brief rendered under [label]; throws Rejected with why when it isn't. */
+function checked(projectDir, path, agent, label) {
   if (Object.hasOwn(LABELLED, agent) && !label) throw new Stop(labelNeeded(agent, 'its check'))
   if (!existsSync(path)) throw new Rejected(`no transcript at ${path}. Every judging agent leaves one; re-run it.`)
   const { agentType, brief, handbacks, entries } = readTranscript(path)
@@ -653,9 +664,9 @@ function check(projectDir, path, agent, label) {
   const saved = join(resolve(top, git(top, 'rev-parse', '--git-path', 'skrymer-ai/sign-off')), 'briefs', `${name}.txt`)
   if (!existsSync(saved)) throw new Rejected(`${path}: no brief was rendered for ${name}, so the one it was sent can't be checked. Render it with brief.mjs ${agent}.`)
   const rendered = readFileSync(saved, 'utf8')
-  if (brief.replace(/\n+$/, '') !== rendered.replace(/\n+$/, '')) throw new Rejected(`${path}: the brief it was sent differs from the one rendered for ${name}.\n${diff(rendered, brief)}`)
+  if (asSent(brief) !== asSent(rendered)) throw new Rejected(`${path}: the brief it was sent differs from the one rendered for ${name}.\n${diff(rendered, brief)}`)
   if (agent === 'blind-arbiter') boundToItsTree(top, path, rendered, entries)
-  process.stdout.write(`ok: ${path} ran as ${want} with its rendered brief.\n`)
+  return `${path} ran as ${want} with its rendered brief.`
 }
 
 /**
