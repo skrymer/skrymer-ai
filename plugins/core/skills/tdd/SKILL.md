@@ -46,7 +46,7 @@ RIGHT (vertical):
 
 When exploring the codebase, use the project's domain glossary (`CONTEXT.md` in each domain context the session's skrymer-ai context lists) so that test names and interface vocabulary match the project's language, and respect ADRs in the area you're touching. Your stack pack's playbook names the test layers and commands for its stack.
 
-Before writing any code:
+A correction that needs no plan, as `/core:grill-with-docs` and the project's `CLAUDE.md` define one, needs no approval either: go to step 2. For any other work, before writing any code:
 
 - [ ] Confirm with user what interface changes are needed
 - [ ] Confirm with user which behaviors to test (prioritize)
