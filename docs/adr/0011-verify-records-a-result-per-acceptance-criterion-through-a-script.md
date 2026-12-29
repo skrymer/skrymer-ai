@@ -14,6 +14,10 @@ The break-it tester, which explores a change beyond its acceptance criteria afte
 
 The charters are registered rather than read from the rows because a charter with no row has to be visible to `check`. A key per charter, rather than the charter's text, lets a row be re-recorded after a fix without retyping the charter.
 
+## Amendment: what never ships changes no result
+
+A commit of docs or tests alone made every row stale, though no walk can see either change (#293). The code a row was walked on now leaves out what never ships: `docs/` and Markdown at the project's top, a `CONTEXT.md` or an ADR anywhere, and test files. It is a list of what is left out, so a file nobody thought of still makes a result stale: a test's helpers and config, a lockfile, a compose file. `head` holds as long as that code does, so such a commit needs no new stamp either. The build check keeps its own rule, in which a test counts. Sharing one scope across the gates (#91) was weighed and not taken: each gate reads something else.
+
 ## Considered options
 
 - **A Markdown verdict, as the walk-through's prose report.** It is easy for a reviewer to read but hard to parse reliably, and it can't show an AC that is missing.
