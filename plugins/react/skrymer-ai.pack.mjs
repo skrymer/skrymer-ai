@@ -123,10 +123,10 @@ export async function freeDevPortFor(name, free = devPortFree) {
   return start
 }
 
-/** Why [value] won't do for the dev port, or nothing. One [recorded] in an answers file may be Vite's own, which every project made before the question has. */
+/** Why [value] won't do for the dev port, or nothing. One [recorded] in an answers file may be any an app can listen on, as a project made before the question, or moved since, has its own. */
 export function devPortProblem(value, { recorded = false } = {}) {
   const port = /^\d+$/.test(value ?? '') ? Number(value) : NaN
-  if (!(port >= DEV_PORTS.from && port <= DEV_PORTS.to) && !(recorded && port === VITE_PORT)) return `the port must be a whole number from ${DEV_PORTS.from} to ${DEV_PORTS.to}`
+  if (!(port >= DEV_PORTS.from && port <= DEV_PORTS.to) && !(recorded && port >= 1024 && port <= 65535)) return `the port must be a whole number from ${DEV_PORTS.from} to ${DEV_PORTS.to}`
 }
 
 export default {
@@ -216,17 +216,19 @@ export default {
   // blocks, which the create step's class form replaces in a new app only. Core hands [reformats],
   // whether Prettier would rewrite a file setup keeps in the root; an older core hands none.
   // Setup reports these, never edits them (ADR 0021).
-  hand: ({ read, files, check, mutation, documents = [], reformats = () => false }) => [
+  hand: ({ read, files, check, mutation, documents = [], verify, reformats = () => false }) => [
     ...(check.some(runsTestScript) ? testScriptSteps(read) : []),
     ...(mutation?.engine === 'stryker' ? [...(namedStrykerConfig(mutation.run) ? [] : strykerSteps(read, files)), ...strykerTempSteps(read, mutation.run)] : []),
     ...apiClientSteps(read, documents, reformats),
     ...(apiClient(read)?.handlers !== true && lintsMswTests(read) ? mswPresetSteps(read, reformats) : []),
-    ...devPortSteps(read),
+    ...devPortSteps(read, verify),
     ...themeRulesSteps(read, reformats),
     ...testRulesSteps(read, reformats),
     ...testSetupSteps(read),
     ...themeSwitchingSteps(read),
   ],
+  // Where the root's dev server listens, for a pack whose shell loads the page from it.
+  devPort: (read) => devServer(read)?.port,
   // A root whose Hey API config generates the MSW handlers, or that has msw and a flat ESLint config, gets web-e2e's MSW lint preset, which
   // setup copies in and keeps at the release's (ADR 0044); `hand` asks for it in the ESLint config.
   // One that tests with Vitest and lints with a flat ESLint config gets this pack's own test rules the same way, and one on Tailwind its theme rules.
@@ -800,7 +802,8 @@ function testRulesSteps(read, reformats) {
 const DEV_PORT_FILE = 'dev-port.ts'
 const devPortModule = (port) => `// The dev server's port, this project's own, so another project's dev server never stands in for it.\nexport const DEV_PORT = ${Number(port)}\n`
 
-const VITE_CONFIGS = ['ts', 'mts', 'cts', 'js', 'mjs', 'cjs'].map((extension) => `vite.config.${extension}`)
+/** Vite's config names, in the order it looks for them (https://vite.dev/config/). */
+const VITE_CONFIGS = ['js', 'mjs', 'ts', 'cjs', 'mts', 'cts'].map((extension) => `vite.config.${extension}`)
 
 /** The number [value], code, is: one spelled out, or a constant [code] declares or imports from a file beside it, which [read] reads; undefined when it can't tell. */
 function numberOf(value, code, read) {
@@ -818,56 +821,112 @@ function numberOf(value, code, read) {
 }
 
 /**
+ * The entries of [object], an object literal's `code` and `bare`, its strings blanked, each key with its
+ * value's own two, or with null when it is a shorthand or a method, which this can't read. Null when a
+ * spread or a computed key may hold any of them.
+ */
+function entriesOf({ code, bare }) {
+  const entries = new Map()
+  if (closing(bare, 0) !== bare.length - 1) return null
+  for (let from = 1, at = 1; at < bare.length; at++) {
+    if ('([{'.includes(bare[at])) at = closing(bare, at)
+    if (bare[at] !== ',' && at < bare.length - 1) continue
+    const [text, blank] = [code.slice(from, at), bare.slice(from, at)]
+    from = at + 1
+    if (!text.trim()) continue
+    const key = /^\s*(?:([\w$]+)|"([^"]+)"|'([^']+)')\s*(:?)\s*/.exec(text)
+    if (!key) return null
+    const start = key[0].length
+    const value = text.slice(start).trimEnd()
+    entries.set(key[1] ?? key[2] ?? key[3], key[4] ? { code: value, bare: blank.slice(start, start + value.length) } : null)
+  }
+  return entries
+}
+
+/** The entries of the object an [entry] of another holds, none for one that isn't there; null when it is no object spelled out. */
+const within = (entry) => (entry === undefined ? new Map() : entry?.bare.startsWith('{') && closing(entry.bare, 0) === entry.bare.length - 1 ? entriesOf(entry) : null)
+
+/**
+ * The entries of the object the config [text] exports, spelled out in the export itself, in `defineConfig`'s
+ * call or in a function given to it that returns nothing else; null for any other, such as one merged from
+ * others, wrapped or built up, which only running it would tell.
+ */
+function exportedEntries(text) {
+  const code = withoutComments(text)
+  const bare = withoutStrings(code)
+  const start = /(?:\bexport\s+default|\bmodule\.exports\s*=)\s*(?:defineConfig\s*\(\s*(?:(?:async\s*)?\([^()]*\)\s*=>\s*\(\s*)?)?(?=\{)/.exec(bare)
+  if (!start) return null
+  const open = start.index + start[0].length
+  const end = closing(bare, open) + 1
+  return entriesOf({ code: code.slice(open, end), bare: bare.slice(open, end) })
+}
+
+/** What [entry]'s value says of a switch: false when there is none, undefined when it is built in code. */
+const switched = (entry) => (entry === undefined ? false : { true: true, false: false }[entry?.code])
+
+/**
  * Where the root [read] reads serves its dev server, from its dev script and Vite config: `{ config,
- * port, strict }`, the port undefined when it can't tell; null when the dev script runs no Vite, or
- * the config's server options aren't spelled out.
+ * port, strict }`, each of the last two undefined when it can't tell; null when the dev script isn't one
+ * Vite on the root's own config, or that config's server options aren't spelled out.
  */
 function devServer(read) {
   const script = packageJson(read)?.scripts?.dev ?? ''
+  const runs = [...script.matchAll(/(?<![\w./-])vite(?![\w./-])(?:\s+(?:dev|serve)\b)?([^&|;"']*)/g)].map(([, args]) => args.trim()).filter((args) => !/^(?:build|preview|optimize)\b/.test(args))
   const config = VITE_CONFIGS.find((name) => read(name) !== null)
-  if (!config || !/(?<![\w-])vite(?![\w-])(?!\s+(?:build|preview)\b)/.test(script)) return null
-  const code = withoutComments(read(config))
-  const whole = withoutStrings(code)
-  // Vitest's own block may have a server too, for its module runner.
-  const tests = whole.search(/\btest\s*:\s*\{/)
-  const bare = tests < 0 ? whole : whole.slice(0, tests) + whole.slice(tests, closing(whole, whole.indexOf('{', tests))).replace(/[^\n]/g, ' ') + whole.slice(closing(whole, whole.indexOf('{', tests)))
-  const at = bare.search(/\bserver\s*:/)
-  const open = at < 0 ? -1 : bare.indexOf('{', at)
-  if (at >= 0 && !/^server\s*:\s*\{/.test(bare.slice(at))) return null
-  const server = open < 0 ? '{}' : bare.slice(open, closing(bare, open) + 1)
-  if (/\.\.\./.test(server)) return null
-  const valueOf = (key) => {
-    const found = ownValue(server, key)
-    return found < 0 ? undefined : /^[^,}\n]*/.exec(server.slice(found))[0].trim()
-  }
-  const flag = /--port[ =](\d+)/.exec(script)?.[1]
-  const named = flag ?? valueOf('port')
-  return { config, port: named === undefined ? VITE_PORT : numberOf(named, code, read), strict: /--strictPort\b/.test(script) || !['false', undefined].includes(valueOf('strictPort')) }
+  if (!config || runs.length !== 1) return null
+  const [args] = runs
+  // A folder given to Vite, or a config, is another root's.
+  if (/^[^-]/.test(args) || /(?:^|\s)(?:-c|--config)\b/.test(args)) return null
+  const text = read(config)
+  const entries = exportedEntries(text)
+  const server = entries && within(entries.get('server'))
+  if (!server) return null
+  const flag = /(?:^|\s)--port(?:[ =](\S+))?/.exec(args)
+  const strictFlag = /(?:^|\s)--(no-)?strictPort(?:[ =](true|false)\b)?/.exec(args)
+  const port = flag ? (flag[1] ?? '') : server.has('port') ? (server.get('port')?.code ?? '') : String(VITE_PORT)
+  return { config, port: numberOf(port, withoutComments(text), read), strict: strictFlag ? !strictFlag[1] && strictFlag[2] !== 'false' : switched(server.get('strictPort')) }
+}
+
+/** A command that runs the root's dev script as it stands, through any package manager. */
+const DEV_SCRIPT = /^(?:pnpm|npm|yarn|bun)(?: run)? dev$/
+
+/**
+ * The port the Playwright config [text] waits on before it runs, when the one server it starts is the
+ * root's dev script; undefined when that, or the port, can't be told. Only that URL is Vite's for sure:
+ * a `baseURL` may be an API's, or a proxy's.
+ */
+function awaitedPort(text, read) {
+  const server = within(exportedEntries(text)?.get('webServer') ?? null)
+  const string = (entry) => /^(["'`])([^"'`]*)\1$/.exec(entry?.code ?? '')?.[2]
+  if (!server || server.has('cwd') || !DEV_SCRIPT.test(string(server.get('command')) ?? '')) return undefined
+  const url = /^https?:\/\/(?:localhost|127\.0\.0\.1|\[::1\]):(?:(\d+)|\$\{\s*([\w$]+)\s*\})(?:\/|$)/.exec(string(server.get('url')) ?? '')
+  const port = url ? (url[1] ?? url[2]) : server.has('url') ? undefined : server.get('port')?.code
+  return port === undefined ? undefined : numberOf(port, withoutComments(text), read)
 }
 
 /**
- * The steps by hand for the root [read] reads while its Vite may move off its port, or its Playwright
- * config names another: with both, an e2e run tests whichever app holds the port Playwright names
- * (#302). Setup edits neither (ADR 0021).
+ * The steps by hand for the root [read] reads while its Vite may move off its port, or is on the one every
+ * Vite project shares, or its Playwright config waits on another: each has an e2e run test whichever app
+ * holds the port Playwright names (#302). [verify], its walk-through's dev command (`{ path, run, port }`),
+ * is named while a strict Vite would stop it: verify-stack follows a server that moves. Setup edits none
+ * (ADR 0021), and says nothing where it can't tell, since its check fails on each.
  */
-function devPortSteps(read) {
+function devPortSteps(read, verify) {
   const server = devServer(read)
   if (!server) return []
   const { config, port, strict } = server
+  const playwright = ['ts', 'js', 'mjs'].map((extension) => `playwright.config.${extension}`).find((name) => read(name) !== null)
+  const own = `take a port of this project's own, such as ${devPortFor(packageJson(read)?.name ?? '')}, here, in Playwright's config and wherever else it is named, such as a desktop shell's settings and its backend's allowed origins`
   const steps = []
-  if (!strict) {
-    const own = port === VITE_PORT ? ` ${VITE_PORT} is every Vite project's default, so take a port of this project's own too, such as ${devPortFor(packageJson(read)?.name ?? '')}, here, in Playwright's config and wherever else it is named, such as a desktop shell's settings and its backend's allowed origins.` : ''
-    steps.push({ path: config, todo: `add strictPort: true to server: while something else holds the port, Vite moves to the next one, and Playwright, which reuses what answers on its URL, tests the wrong app (https://vite.dev/config/server-options#server-strictport).${own}` })
+  if (strict === false) steps.push({ path: config, todo: `add strictPort: true to server: while something else holds the port, Vite moves to the next one, and Playwright, which reuses what answers on its URL, tests the wrong app (https://vite.dev/config/server-options#server-strictport).${port === VITE_PORT ? ` ${VITE_PORT} is every Vite project's default too: ${own}.` : ''}` })
+  else if (strict && port === VITE_PORT && playwright) steps.push({ path: config, todo: `serves on ${VITE_PORT}, every Vite project's default, so while another project's dev server is up Playwright, which reuses what answers on its URL, tests that one: ${own}.` })
+  const awaited = playwright && port !== undefined ? awaitedPort(read(playwright), read) : undefined
+  if (awaited !== undefined && awaited !== port) steps.push({ path: playwright, todo: `waits on port ${awaited}, but Vite serves on ${port} (${config}), so the e2e tests wait on, or run against, whatever holds ${awaited}: name ${port} in webServer and use.baseURL.` })
+  // A port of its own in the walk's config asks for that one, and verify-stack stops on it when it is held.
+  if (strict && verify && verify.port === undefined && DEV_SCRIPT.test(verify.run.join(' '))) {
+    const moving = [...verify.run, ...(verify.run[0] === 'npm' ? ['--'] : []), '--strictPort', 'false']
+    steps.push({ path: verify.path, todo: `runs the walk-through's dev server with ${verify.run.join(' ')}, which fails while the port is held, as Vite's strictPort is on (${config}): set verify.dev.run to [${moving.map((word) => `'${word}'`).join(', ')}], as the walk follows a server that moves.` })
   }
-  const playwright = ['ts', 'mts', 'js', 'mjs'].map((extension) => `playwright.config.${extension}`).find((name) => read(name) !== null)
-  if (port === undefined || !playwright) return steps
-  const code = withoutComments(read(playwright))
-  const urls = [...code.matchAll(/\b(?:baseURL|url)\s*:\s*["'`]https?:\/\/(?:localhost|127\.0\.0\.1|\[::1\]):(?:(\d+)|\$\{\s*([\w$]+)\s*\})/g)].map(([, literal, name]) => numberOf(literal ?? name, code, read))
-  // Playwright may start other servers too, or run against a build it previews: only one that starts the dev server alone is judged.
-  const command = [...code.matchAll(/\bcommand\s*:\s*["'`]([^"'`]*)["'`]/g)].map(([, text]) => text)
-  if (command.length !== 1 || !/\bdev\b/.test(command[0]) || /--port\b/.test(command[0]) || urls.includes(undefined)) return steps
-  const other = urls.find((url) => url !== port)
-  if (other !== undefined) steps.push({ path: playwright, todo: `names port ${other}, but Vite serves on ${port} (${config}), so the e2e tests wait on, or run against, whatever holds ${other}: name ${port} in use.baseURL and webServer.url.` })
   return steps
 }
 
@@ -1252,16 +1311,36 @@ const STRYKER_CONFIGS = ['', '.'].flatMap((dot) => ['conf', 'config'].flatMap((n
 function strykerTempDir(read, run) {
   const config = namedStrykerConfig(run) ?? STRYKER_CONFIGS.find((name) => read(name) !== null)
   const code = withoutComments((config && read(config)) ?? '')
-  if (!/\btempDirName\b/.test(code)) return '.stryker-tmp'
+  // A config spreading another may take the name from it.
+  if (!/\btempDirName\b/.test(code)) return code.includes('...') ? null : '.stryker-tmp'
   const name = /\btempDirName["']?\s*:\s*(["'])([^"'\n]+)\1/.exec(code)?.[2]
   const dir = name && posix.normalize(name).replace(/\/$/, '')
   return dir && dir !== '.' && !dir.startsWith('..') && !posix.isAbsolute(dir) ? dir : null
 }
 
-/** Whether [globs], a config's own ignores in order, leave out the folder [dir], itself or everything in it: the last to match it decides, a `!` one keeping it. */
+/** Whether [globs], a config's own ignores in order, leave out the folder [dir]: itself, one it is in, or everything in it. The last to match decides, a `!` one keeping it. */
 function leavesOut(globs, dir) {
-  const matches = (glob) => [dir, `${dir}/sandbox`].some((path) => matchesGlob(path, glob.replace(/^!/, '').replace(/^\.?\//, '').replace(/\/$/, '')))
+  const parts = dir.split('/')
+  const paths = [...parts.map((_, at) => parts.slice(0, at + 1).join('/')), `${dir}/sandbox`]
+  const matches = (glob) => paths.some((path) => matchesGlob(path, glob.replace(/^!/, '').replace(/^\.?\//, '').replace(/\/$/, '')))
   return globs.findLast(matches)?.startsWith('!') === false
+}
+
+/** Whether the lines of the .gitignore [text] leave out the folder [dir]: a pattern with no slash inside it matches at any depth (https://git-scm.com/docs/gitignore). */
+const gitLeavesOut = (text, dir) =>
+  leavesOut(text.split(/\r?\n/).map((line) => line.trim().replace(/^(!?)(?=[^!/]+\/?$)/, '$1**/')), dir)
+
+/** ESLint's options that take a value of their own and don't change which files it lints. */
+const ESLINT_VALUES = /^(?:--max-warnings|--cache-location|--cache-strategy|--format|-f|--output-file|-o|--concurrency)$/
+
+/** Whether the root's lint script runs ESLint over the whole root: on it by name or on no path, with nothing on the command line that may narrow it. */
+function lintsWholeRoot(read) {
+  const runs = [...(packageJson(read)?.scripts?.lint ?? '').matchAll(/(?<![\w./-])eslint(?![\w./:-])([^&|;]*)/g)]
+  return runs.some(([, args]) => {
+    const words = args.trim().split(/\s+/).filter((word, at, all) => word && !ESLINT_VALUES.test(all[at - 1] ?? ''))
+    const paths = words.filter((word) => !word.startsWith('-'))
+    return !words.some((word) => /^(?:-c$|--(?:config|ignore-pattern|no-ignore|ext)\b)/.test(word)) && (!paths.length || paths.some((path) => /^["']?\.\/?["']?$/.test(path)))
+  })
 }
 
 /** Where the value of [block]'s own [key] starts, an object's code with its strings blanked, or -1; a key of an object nested in it is not its own. */
@@ -1305,21 +1384,37 @@ function strykerTempSteps(read, run) {
   if (dir === null) return []
   const left = `${dir}, where Stryker copies the root for each worker and a stopped run leaves the copies`
   const eslint = FLAT_CONFIGS.find((name) => read(name) !== null)
-  const code = eslint ? withoutComments(read(eslint)) : ''
-  const byGit = /\bincludeIgnoreFile\s*\(/.test(code) && leavesOut((read('.gitignore') ?? '').split(/\r?\n/), dir)
-  const ignored = globalIgnoresIn(code)
-  const vitest = vitestTests(read)
-  // The test block's own list, not its coverage's: null when it is built in code.
-  const list = (key) => {
-    const at = vitest ? ownValue(vitest.bare, key) : -1
-    return at < 0 ? [] : stringsIn(vitest.code.slice(at, closing(vitest.bare, at) + 1))
-  }
-  const [include, exclude] = [list('include'), list('exclude')]
-  const collected = vitest && include && exclude && (!include.length || include.some((glob) => /^!?(?:\.\/)?\*/.test(glob))) && !leavesOut(exclude, dir)
+  const vitest = collectsAnywhere(read, dir)
   return [
-    ...(eslint && !byGit && ignored && !leavesOut(ignored, dir) ? [{ path: eslint, todo: `doesn't ignore ${left}, which lint then fails on: add '${dir}' to its globalIgnores([...]).` }] : []),
-    ...(collected ? [{ path: vitest.config, todo: `doesn't exclude ${left}, whose tests Vitest then runs too: import { configDefaults } from 'vitest/config' and set test.exclude to [...configDefaults.exclude, '${dir}/**'], or add '${dir}/**' to the exclude it has.` }] : []),
+    ...(eslint && lintsCopies(withoutComments(read(eslint)), read, dir) ? [{ path: eslint, todo: `doesn't ignore ${left}, which lint then fails on: add '${dir}' to its globalIgnores([...]).` }] : []),
+    ...(vitest ? [{ path: vitest, todo: `doesn't exclude ${left}, whose tests Vitest then runs too: import { configDefaults } from 'vitest/config' and set test.exclude to [...configDefaults.exclude, '${dir}/**'], or add '${dir}/**' to the exclude it has.` }] : []),
   ]
+}
+
+/** Whether the lint script lints the copies in [dir], under the flat ESLint config [code]; false when that can't be told, as when its ignores are another module's. */
+function lintsCopies(code, read, dir) {
+  const ignored = globalIgnoresIn(code)
+  if (!ignored || !lintsWholeRoot(read) || leavesOut(ignored, dir)) return false
+  // An ignores by shorthand, or a config of the project's own beside this one but a preset setup copies in.
+  if (/[{,]\s*ignores\s*[,}]/.test(withoutStrings(code))) return false
+  if ([...code.matchAll(/(?:\bfrom\s*|\b(?:require|import)\s*\(\s*)["'](\.[^"']*)["']/g)].some(([, from]) => ![THEME_RULES, TEST_RULES, MSW_PRESET].includes(posix.normalize(from)))) return false
+  if (!/\bincludeIgnoreFile\s*\(/.test(code)) return true
+  // It may include another's .gitignore than the root's own.
+  const own = read('.gitignore')
+  return own !== null && /["'](?:\.\/)?\.gitignore["']/.test(code) && !gitLeavesOut(own, dir)
+}
+
+/** The Vitest config of the root [read] reads when its tests are collected from [dir] too, by its test script; undefined when they aren't, or that can't be told. */
+function collectsAnywhere(read, dir) {
+  const vitest = vitestTests(read)
+  const config = vitest && exportedEntries(read(vitest.config))
+  const tests = config && within(config.get('test'))
+  // A folder to look in, or a filter on the command line, may leave it out.
+  if (!tests || config.has('root') || tests.has('dir') || tests.has('root')) return undefined
+  if (/\bvitest\b.*\s--(?:dir|root|exclude|project)\b/.test(packageJson(read).scripts?.test ?? '')) return undefined
+  const [include, exclude] = ['include', 'exclude'].map((key) => (tests.has(key) ? tests.get(key) && stringsIn(tests.get(key).code) : []))
+  if (!include || !exclude) return undefined
+  return (!include.length || include.some((glob) => /^!?(?:\.\/)?\*/.test(glob))) && !leavesOut(exclude, dir) ? vitest.config : undefined
 }
 
 /** The root's package.json, read by [read], or null when it has none; one that doesn't parse is a SyntaxError naming it. */

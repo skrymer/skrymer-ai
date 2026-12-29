@@ -327,19 +327,26 @@ test('the dev port\'s range and the backend\'s never meet, and one name takes th
   for (const [backend, dev] of places) assert.equal(dev, backend)
 })
 
-test('a dev port that differs between the SPA, the shell and the backend is a step by hand, and one they share is none', () => {
-  // Given a desktop app as the wizard writes it, one whose SPA moved, one whose backend allows the old origin, and an app from before the port was the project's own
-  const origins = (port) => ({ '../backend/src/main/resources/config/application-dev.properties': `app.local-api.allowed-origins=app://app,http://localhost:${port}\n` })
-  const app = { 'src/main/port.ts': portModule(23123, 24123), '../frontend/dev-port.ts': 'export const DEV_PORT = 24123\n', ...origins(24123) }
-  const spaMoved = { ...app, '../frontend/dev-port.ts': 'export const DEV_PORT = 24999\n' }
-  const backendBehind = { ...app, ...origins(5173) }
-  const older = { 'src/main/port.ts': 'export const BACKEND_PORT = 23123\n', ...origins(5173) }
+test('a shell or a backend that names another dev port than Vite serves the SPA on is a step by hand, one made before the port was in port.ts included', () => {
+  // Given a desktop app as the wizard writes it, one whose Vite moved on, and apps made before v0.11 on 5173, still there, moved in Vite alone, and moved in all three
+  const DEV_PROPERTIES = '../backend/src/main/resources/config/application-dev.properties'
+  const origins = (port) => ({ [DEV_PROPERTIES]: `app.local-api.allowed-origins=app://app,http://localhost:${port}\n` })
+  const app = { 'src/main/port.ts': portModule(23123, 24123), ...origins(24123) }
+  const older = (port = 5173) => ({ 'src/main/port.ts': 'export const BACKEND_PORT = 23123\n', 'src/main/settings.ts': `devUrl: mode === "attach" ? (env.DESKTOP_DEV_URL ?? "http://localhost:${port}") : null`, ...origins(port) })
+  const stepsOf = (files, port) => pack.hand({ read: (path) => files[path] ?? null, root: 'desktop', reformats: () => false, devPorts: port === undefined ? [] : [{ root: '../site', port: 9999 }, { root: '../frontend', port }] }).filter(({ todo }) => /Vite serves the SPA/.test(todo))
+  const pathsOf = (...args) => stepsOf(...args).map(({ path }) => path)
 
-  // When setup reads each
-  const steps = [app, spaMoved, backendBehind, older].map((files) => pack.hand({ read: (path) => files[path] ?? null, root: 'desktop', reformats: () => false }).filter(({ todo }) => /localhost:\d+ in dev/.test(todo)))
+  // When setup reads each beside the port Vite serves on
+  const agreeing = [pathsOf(app, 24123), pathsOf(older(), 5173), pathsOf(older(24500), 24500)]
+  const moved = [pathsOf(app, 24999), pathsOf(older(), 24500)]
+  // And where Vite's port can't be told, the shell's dev script names the URL, or the origins are resolved elsewhere
+  const unsure = [pathsOf(app), pathsOf({ ...app, 'scripts/dev.ts': 'env: { DESKTOP_DEV_URL: url }', [DEV_PROPERTIES]: 'app.local-api.allowed-origins=${ORIGINS}\n' }, 24999)]
 
-  // Then only the two that drifted are named, each at the file that differs
-  assert.deepEqual(steps.map((each) => each.map(({ path }) => path)), [[], ['../frontend/dev-port.ts'], ['../backend/src/main/resources/config/application-dev.properties'], []])
+  // Then the two that disagree are named, at the file that holds the shell's and at the backend's, and no other
+  assert.deepEqual(agreeing, [[], [], []])
+  assert.deepEqual(moved, [['src/main/port.ts', DEV_PROPERTIES], ['src/main/settings.ts', DEV_PROPERTIES]])
+  assert.deepEqual(unsure, [[], []])
+  for (const { todo } of stepsOf(older(), 24500)) assert.match(todo, /http:\/\/localhost:24500/)
 })
 
 test('a desktop app\'s database is one it runs itself, SQLite or embedded PostgreSQL, so an answers file naming a server one is refused', () => {

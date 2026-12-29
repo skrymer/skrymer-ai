@@ -327,6 +327,16 @@ const namesIn = (files, root) => files.filter((file) => dirname(file) === (root 
 /** [steps], each `{ path, todo }` with its path from [root], with their paths from the project. */
 const rooted = (root, steps = []) => steps.map(({ path, todo }) => ({ path: join(root, path), todo }))
 
+/** The port [devPort], a pack's, gives for the root [read] reads, or undefined when it can't tell. */
+function portOf(devPort, read) {
+  try {
+    return devPort(read)
+  } catch (error) {
+    if (error instanceof SyntaxError) return undefined
+    throw error
+  }
+}
+
 /**
  * For each root of the listed [stacks], the steps by hand its pack's `hand` names, pushed to
  * [hand]. It reads the root (`read`, and `files`, the names directly in it, from the project's
@@ -334,11 +344,13 @@ const rooted = (root, steps = []) => steps.map(({ path, todo }) => ({ path: join
  * `mutation`, its mutation engine, or null when the sign-off runs no mutation gate. So a step a
  * project's own commands make moot isn't asked for. It gets `documents` too: the OpenAPI documents
  * other roots commit, where their pack's `openapi` says, each a path from the root, for a frontend
- * that generates its client from one (ADR 0040), and `root`, the root's path from the project's top,
- * and `reformats`, whether Prettier would rewrite a file of the root or one beside it, read up to the
- * project's top. Setup names a step of its own for a root at the top whose format rules, the project's or the
- * pack's, run Prettier on the workflow's files (ADR 0066), which knows whether the project sits in a
- * folder of its repo ([inRepoFolder]), where setup writes the workflows at the repo's top. A file that
+ * that generates its client from one (ADR 0040); `verify`, the dev server its walk-through starts, when
+ * the config names one, `{ path, run, port }`, `path` being the config's from the root; `devPorts`, where the
+ * other roots' dev servers listen, as their packs' `devPort` reads it, each `{ root, port }`; `root`, the
+ * root's path from the project's top; and `reformats`, whether Prettier would rewrite a file of the root or
+ * one beside it, read up to the project's top. Setup names a step of its own for a root at the top whose
+ * format rules, the project's or the pack's, run Prettier on the workflow's files (ADR 0066), which knows
+ * whether the project sits in a folder of its repo ([inRepoFolder]), where setup writes the workflows at the repo's top. A file that
  * can't be parsed stops the run, named.
  */
 function packHand(projectDir, files, stacks, packs, config, hand, inRepoFolder = false) {
@@ -346,6 +358,11 @@ function packHand(projectDir, files, stacks, packs, config, hand, inRepoFolder =
   const committed = stacks.flatMap(({ pack, roots }) => {
     const document = packs.find(({ name }) => name === pack)?.fragment.openapi?.document
     return document ? roots.map((root) => ({ root, path: join(root, document) })).filter(({ path }) => files.includes(path)) : []
+  })
+  // Where each root's dev server listens, by its pack; one whose package.json doesn't parse is named by its own steps.
+  const servers = stacks.flatMap(({ pack, roots }) => {
+    const devPort = packs.find(({ name }) => name === pack)?.fragment.devPort
+    return devPort ? roots.map((root) => ({ root, port: portOf(devPort, readIn(join(projectDir, root))) })).filter(({ port }) => port !== undefined) : []
   })
   const named = (root, steps) => {
     try {
@@ -364,7 +381,10 @@ function packHand(projectDir, files, stacks, packs, config, hand, inRepoFolder =
       const mutation = (mutates && at(config?.mutation)) || null
       const documents = committed.filter((other) => other.root !== root).map(({ path }) => relative(root || '.', path))
       const read = readIn(join(projectDir, root))
-      named(root, () => steps({ read, files: namesIn(files, root), check, mutation, documents, root, reformats: reformatsIn(read, root) }))
+      const dev = config?.verify?.find((stack) => stack.root === root && stack.dev)?.dev
+      const verify = dev && { path: relative(root || '.', CONFIG_PATH), run: dev.run, port: dev.port }
+      const devPorts = servers.filter((other) => other.root !== root).map((other) => ({ root: relative(root || '.', other.root), port: other.port }))
+      named(root, () => steps({ read, files: namesIn(files, root), check, mutation, documents, verify, devPorts, root, reformats: reformatsIn(read, root) }))
     }
   }
   const isTop = (root) => ['', '.'].includes(root)

@@ -3405,6 +3405,29 @@ test('a react root beside a backend whose pack commits an OpenAPI document is as
   assert.deepEqual(alone, [])
 })
 
+test('a pack\'s steps by hand see the walk-through\'s dev command of the root and the ports the other roots\' dev servers listen on', () => {
+  // Given a site with a strict Vite whose walk-through runs the plain dev script, a SPA whose Vite moved to 24500 beside a shell and a backend still on 5173, and a copy where all name 24500 and the walk lets Vite move
+  const project = (port, run) => ({
+    '.claude/skrymer-ai.config.mjs': `export default { stacks: { react: { roots: ['frontend', 'site'] }, 'web-e2e': { roots: ['site'], verify: { dev: { run: ${JSON.stringify(run)}, ready: /Local:\\s+(http\\S+)/ } } }, desktop: { roots: ['desktop'] } } }\n`,
+    'frontend/package.json': JSON.stringify({ name: 'shop', scripts: { dev: 'vite' }, dependencies: { react: '^19.0.0' } }),
+    'frontend/vite.config.ts': 'export default { server: { port: 24500, strictPort: true } }\n',
+    'site/package.json': JSON.stringify({ name: 'shop-site', scripts: { dev: 'vite' }, dependencies: { react: '^19.0.0' } }),
+    'site/vite.config.ts': 'export default { server: { port: 24600, strictPort: true } }\n',
+    'desktop/package.json': '{"name":"shop-desktop"}',
+    'desktop/src/main/settings.ts': `const devUrl = env.DESKTOP_DEV_URL ?? "http://localhost:${port}"\n`,
+    'backend/src/main/resources/config/application-dev.properties': `app.local-api.allowed-origins=app://app,http://localhost:${port}\n`,
+  })
+  const behind = fixtureRepo(project(5173, ['pnpm', 'dev']))
+  const agreeing = fixtureRepo(project(24500, ['pnpm', 'dev', '--strictPort', 'false']))
+
+  // When each is planned
+  const [left, none] = [behind, agreeing].map((dir) => planOf(dir).hand.filter(({ todo }) => /24500|strictPort/.test(todo)).map(({ path }) => path))
+
+  // Then the config, the shell and the backend are named in the first, each by its path from the project, and nothing in the second
+  assert.deepEqual(left.sort(), ['.claude/skrymer-ai.config.mjs', 'backend/src/main/resources/config/application-dev.properties', 'desktop/src/main/settings.ts'])
+  assert.deepEqual(none, [])
+})
+
 test('any config file name Stryker looks for counts as the root\'s Stryker config', () => {
   // Given React apps with Stryker's config under each name it reads, and one under a name it doesn't
   const names = ['stryker.conf.json', '.stryker.conf.mjs', 'stryker.config.cjs', '.stryker.config.js']

@@ -310,9 +310,8 @@ function createSteps({ name, port, devPort, github, mcp, database }, { login = '
 /** The SPA's Vite config and the backend's properties, from the shell's root: the scaffold keeps them beside it, where the shell's settings look too. */
 const VITE_CONFIG = '../frontend/vite.config.ts'
 const PROPERTIES = '../backend/src/main/resources/application.properties'
-/** The backend's dev profile's settings, and the SPA's module that names its dev port. */
+/** The backend's dev profile's settings. */
 const DEV_PROPERTIES = '../backend/src/main/resources/config/application-dev.properties'
-const SPA_DEV_PORT = '../frontend/dev-port.ts'
 const SAME_PORT = 'A port changes in all three places at once.'
 
 /** The port the SPA's Vite config proxies /api to, as a string or under `target`, else undefined. */
@@ -354,19 +353,24 @@ function portSteps(read) {
 }
 
 /**
- * A step by hand for each place the SPA's dev port disagrees with the shell's, in src/main/port.ts:
- * Vite's, in frontend/dev-port.ts, which the shell loads the page from in dev, and the origin the
- * backend's dev profile allows, without which it answers every call of that page's with 403.
+ * A step by hand for each place that disagrees with where Vite serves the SPA, which its pack reads
+ * ([devPorts], each `{ root, port }`): the URL the shell loads the page from in dev, in src/main/port.ts
+ * or, in a shell made before that held it, in src/main/settings.ts; and the origin the backend's dev
+ * profile allows, without which it answers every call of that page's with 403. Nothing where a port can't
+ * be told, or the shell's dev script may name the URL itself.
  */
-function devPortSteps(read) {
-  const shell = /\bDEV_PORT\s*=\s*(\d+)/.exec(read('src/main/port.ts') ?? '')?.[1]
-  if (!shell) return []
-  const why = `the shell loads the SPA from ${devOrigin(shell)} in dev (DEV_PORT in desktop/src/main/port.ts)`
+function devPortSteps(read, devPorts) {
+  const vite = devPorts.find(({ root }) => root === '../frontend')?.port
+  if (vite === undefined) return []
+  const why = `Vite serves the SPA on ${vite} (frontend/)`
   const steps = []
-  const spa = /\bDEV_PORT\s*=\s*(\d+)/.exec(read(SPA_DEV_PORT) ?? '')?.[1]
-  if (spa && spa !== shell) steps.push({ path: SPA_DEV_PORT, todo: `serves the SPA on ${spa}, but ${why}: set both to one port.` })
+  const constant = /\bDEV_PORT\s*=\s*(\d+)/.exec(read('src/main/port.ts') ?? '')?.[1]
+  const shell = constant ?? /\bDESKTOP_DEV_URL\s*\?\?\s*(["'`])http:\/\/localhost:(\d+)\/?\1/.exec(read('src/main/settings.ts') ?? '')?.[2]
+  const overridden = ['package.json', 'scripts/dev.ts'].some((path) => read(path)?.includes('DESKTOP_DEV_URL'))
+  if (shell && !overridden && Number(shell) !== vite) steps.push({ path: constant ? 'src/main/port.ts' : 'src/main/settings.ts', todo: `loads the SPA from ${devOrigin(shell)} in dev, but ${why}: ${constant ? `set DEV_PORT to ${vite}` : `make DESKTOP_DEV_URL's default ${devOrigin(vite)}`}.` })
   const origins = property(read(DEV_PROPERTIES) ?? '', 'app.local-api.allowed-origins')
-  if (origins && !origins.split(',').some((origin) => origin.trim() === devOrigin(shell))) steps.push({ path: DEV_PROPERTIES, todo: `allows ${origins}, but ${why}: name ${devOrigin(shell)} in app.local-api.allowed-origins.` })
+  // Spring resolves a ${…} from elsewhere, and * is any origin.
+  if (origins && !/\$\{|\*/.test(origins) && !origins.split(',').some((origin) => origin.trim() === devOrigin(vite))) steps.push({ path: DEV_PROPERTIES, todo: `allows ${origins}, but ${why}, so the backend answers each call of the page in dev with 403: name ${devOrigin(vite)} in app.local-api.allowed-origins.` })
   return steps
 }
 
@@ -806,7 +810,7 @@ export default {
   // What drifts silently in a desktop app, named by hand and reported by check: the port the three
   // roots must share, the backend's loopback binding and health path, the windows' hardening, the lint
   // presets, and the launch contract verify starts the app through.
-  hand: ({ read, root, reformats }) => [...portSteps(read), ...devPortSteps(read), ...backendSteps(read), ...hardeningSteps(read), ...unsafeSourceSteps(read), ...styleNonceSteps(read), ...presetSteps(read, root, reformats), ...launchSteps(read)],
+  hand: ({ read, root, reformats, devPorts = [] }) => [...portSteps(read), ...devPortSteps(read, devPorts), ...backendSteps(read), ...hardeningSteps(read), ...unsafeSourceSteps(read), ...styleNonceSteps(read), ...presetSteps(read, root, reformats), ...launchSteps(read)],
   lsp: [{ plugin: 'typescript-lsp@claude-plugins-official', command: 'typescript-language-server', install: 'npm install -g typescript-language-server typescript' }],
   toolchain: 'node',
   // The shell links its bundled runtime from Temurin 25, and runs the backend's jar on it unpackaged.

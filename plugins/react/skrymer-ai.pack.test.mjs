@@ -1365,6 +1365,9 @@ test('a new frontend\u2019s ESLint and Vitest leave out the copies of the root a
   assert.deepEqual(steps, [])
 })
 
+/** A package.json whose lint script lints the whole root. */
+const LINTED = JSON.stringify({ scripts: { lint: 'eslint .' } })
+
 test('setup reports a flat ESLint config that doesn\u2019t ignore Stryker\u2019s temp dir, and nothing once it does', () => {
   // Given a root on Stryker, under ESLint configs that ignore its temp dir in each way ESLint honours, or don't
   const configs = {
@@ -1380,28 +1383,33 @@ test('setup reports a flat ESLint config that doesn\u2019t ignore Stryker\u2019s
     dots: "export default [{ ignores: ['**/.*'], name: 'dots' }]\n",
     builtInCode: 'export default [globalIgnores([...IGNORED])]\n',
     byVariable: 'export default [globalIgnores(IGNORED)]\n',
+    byShorthand: 'export default [{ ignores }]\n',
+    shared: "import base from '../eslint.base.mjs'\nexport default [...base]\n",
+    preset: `import { testRules } from './${TEST_RULES}'\nexport default [...testRules()]\n`,
+    othersGitignore: "export default [includeIgnoreFile(join(import.meta.dirname, '../.gitignore'))]\n",
   }
 
   // When setup's steps are read
-  const asked = Object.entries(configs).filter(([, eslint]) => handOf({ 'package.json': '{}', 'eslint.config.js': eslint, 'stryker.config.json': '{ "testRunner": "vitest" }' }, [], 'web', { mutation: pack.mutation }).some(({ path, todo }) => path === 'eslint.config.js' && todo.includes(".stryker-tmp' to its globalIgnores")))
+  const asked = Object.entries(configs).filter(([, eslint]) => handOf({ 'package.json': LINTED, 'eslint.config.js': eslint, 'stryker.config.json': '{ "testRunner": "vitest" }' }, [], 'web', { mutation: pack.mutation }).some(({ path, todo }) => path === 'eslint.config.js' && todo.includes(".stryker-tmp' to its globalIgnores")))
 
   // Then only a config that would lint the copies is named
-  assert.deepEqual(asked.map(([name]) => name), ['none', 'others', 'scoped', 'commented', 'unignored'])
+  assert.deepEqual(asked.map(([name]) => name), ['none', 'others', 'scoped', 'commented', 'unignored', 'preset'])
   // And one including a .gitignore that holds the folder is not, nor a root whose sweep the sign-off doesn't run
-  const byGit = { 'package.json': '{}', '.gitignore': '.stryker-tmp/\n', 'eslint.config.js': 'export default [includeIgnoreFile(gitignore)]\n', 'stryker.config.json': '{ "testRunner": "vitest" }' }
+  const byGit = { 'package.json': LINTED, '.gitignore': '.stryker-tmp/\n', 'eslint.config.js': 'export default [includeIgnoreFile(resolve(".gitignore"))]\n', 'stryker.config.json': '{ "testRunner": "vitest" }' }
   assert.deepEqual(handOf(byGit, [], 'web', { mutation: pack.mutation }), [])
-  assert.deepEqual(handOf({ 'package.json': '{}', 'eslint.config.js': configs.none }, [], 'web'), [])
+  assert.deepEqual(handOf({ 'package.json': LINTED, 'eslint.config.js': configs.none }, [], 'web'), [])
 })
 
 test('setup follows the temp dir the Stryker config names, and asks nothing of one outside the root or built in code', () => {
   // Given a root whose ESLint config ignores Stryker's default folder, under Stryker configs naming their own, one of them by the sweep's command
-  const root = (config) => ({ 'package.json': '{}', 'eslint.config.js': "export default [globalIgnores(['.stryker-tmp'])]\n", ...config })
+  const root = (config) => ({ 'package.json': LINTED, 'eslint.config.js': "export default [globalIgnores(['.stryker-tmp'])]\n", ...config })
   const roots = {
     own: root({ 'stryker.config.json': '{ "testRunner": "vitest", "tempDirName": "tmp/stryker/" }' }),
     commented: root({ 'stryker.conf.mjs': "export default { testRunner: 'vitest', // tempDirName: 'other'\n}\n" }),
     outside: root({ 'stryker.config.json': '{ "testRunner": "vitest", "tempDirName": "../stryker" }' }),
     theRoot: root({ 'stryker.config.json': '{ "testRunner": "vitest", "tempDirName": "." }' }),
     builtInCode: root({ 'stryker.conf.mjs': "export default { testRunner: 'vitest', tempDirName: TEMP }\n" }),
+    fromAnother: root({ 'stryker.conf.mjs': "import base from './base.mjs'\nexport default { ...base, testRunner: 'vitest' }\n" }),
   }
   const byCommand = { ...pack.mutation, run: ['pnpm', 'exec', 'stryker', 'run', 'config/stryker.json', '--mutate', '{targets}'] }
 
@@ -1411,10 +1419,35 @@ test('setup follows the temp dir the Stryker config names, and asks nothing of o
   const named = root({ 'config/stryker.json': '{ "tempDirName": "sandboxes" }' })
 
   // Then its own folder is asked for and cleared, and one that isn't a folder in the root never is
-  assert.deepEqual(asked, { own: ['tmp/stryker'], commented: [], outside: [], theRoot: [], builtInCode: [] })
-  assert.deepEqual(cleared, { own: 'tmp/stryker', commented: '.stryker-tmp', outside: null, theRoot: null, builtInCode: null })
+  assert.deepEqual(asked, { own: ['tmp/stryker'], commented: [], outside: [], theRoot: [], builtInCode: [], fromAnother: [] })
+  assert.deepEqual(cleared, { own: 'tmp/stryker', commented: '.stryker-tmp', outside: null, theRoot: null, builtInCode: null, fromAnother: null })
   assert.match(handOf(named, [], 'web', { mutation: byCommand })[0].todo, /add 'sandboxes' to its globalIgnores/)
   assert.equal(pack.mutation.scratch(rootOf(named), byCommand.run).dir, 'sandboxes')
+})
+
+test('setup asks nothing of ESLint where a folder above Stryker\u2019s temp dir is ignored, or the lint script doesn\u2019t reach it', () => {
+  // Given roots with no ignore of the folder itself: its parent ignored by ESLint and by an included .gitignore, and lint scripts on the whole root, on a folder, narrowed on the command line, on another config, and running no ESLint
+  const root = (lint, more = {}) => ({ 'package.json': JSON.stringify({ scripts: { lint } }), 'eslint.config.js': 'export default []\n', ...more })
+  const under = { 'stryker.config.json': '{ "testRunner": "vitest", "tempDirName": ".tmp/stryker" }' }
+  const roots = {
+    parent: root('eslint .', { ...under, 'eslint.config.js': "export default [globalIgnores(['.tmp'])]\n" }),
+    parentByGit: root('eslint .', { ...under, '.gitignore': '.tmp\n', 'eslint.config.js': "export default [includeIgnoreFile(resolve('.gitignore'))]\n" }),
+    notByGit: root('eslint .', { ...under, '.gitignore': 'dist\n', 'eslint.config.js': "export default [includeIgnoreFile(resolve('.gitignore'))]\n" }),
+    noPath: root('eslint'),
+    warnings: root('tsc && eslint . --max-warnings 0 --cache'),
+    folder: root('eslint src'),
+    folders: root('eslint src test --max-warnings 0'),
+    narrowed: root('eslint . --ignore-pattern ".stryker-tmp"'),
+    otherConfig: root('eslint . --config lint/eslint.mjs'),
+    turbo: root('turbo lint'),
+    none: root(undefined),
+  }
+
+  // When setup's steps are read
+  const asked = Object.entries(roots).filter(([, files]) => handOf(files, [], 'web', { mutation: pack.mutation }).some(({ path, todo }) => path === 'eslint.config.js' && todo.includes('where Stryker copies'))).map(([name]) => name)
+
+  // Then only the roots whose lint surely reads the copies are named
+  assert.deepEqual(asked, ['notByGit', 'noPath', 'warnings'])
 })
 
 test('setup reports a Vitest config that would collect the tests in Stryker\u2019s copies, and nothing where its include or exclude keeps them out', () => {
@@ -1427,6 +1460,9 @@ test('setup reports a Vitest config that would collect the tests in Stryker\u201
     anchored: "include: ['{src,test}/**/*.{test,spec}.{ts,tsx}'], coverage: { include: ['**/*.ts'] }",
     excluded: "exclude: [...configDefaults.exclude, '.stryker-tmp/**']",
     byVariable: 'exclude: EXCLUDED',
+    byShorthand: 'exclude',
+    aFolder: "dir: 'src'",
+    shared: '...shared',
   }
   const root = (test) => ({ 'package.json': JSON.stringify({ devDependencies: { vitest: '5.1.2' } }), 'vite.config.ts': `export default defineConfig({ test: { ${test} } })\n`, 'stryker.config.json': '{ "testRunner": "vitest" }' })
 
@@ -1435,6 +1471,15 @@ test('setup reports a Vitest config that would collect the tests in Stryker\u201
 
   // Then only a config whose include reaches the folder without an exclude of it is named
   assert.deepEqual(asked.map(([name]) => name), ['defaults', 'everywhere', 'otherExclude', 'coverageOnly'])
+  // And nothing is said of a config merged or wrapped, one with a root of its own, or a script that looks in one folder
+  const config = "test: { environment: 'jsdom' }"
+  const unsure = [
+    { 'vite.config.ts': `export default mergeConfig(base, defineConfig({ ${config} }))\n` },
+    { 'vite.config.ts': `export default withPaths({ ${config} })\n` },
+    { 'vite.config.ts': `export default defineConfig({ root: 'app', ${config} })\n` },
+    { 'package.json': JSON.stringify({ scripts: { test: 'vitest run --dir src' }, devDependencies: { vitest: '5.1.2' } }) },
+  ].map((files) => handOf({ ...root("environment: 'jsdom'"), ...files }, [], 'web', { mutation: pack.mutation }).filter(({ todo }) => todo.includes('where Stryker copies')))
+  assert.deepEqual(unsure, [[], [], [], []])
 })
 
 test('the mutation sweep needs Stryker resolvable in the root', () => {
@@ -2282,15 +2327,15 @@ test('the wizard suggests a dev port of the project\'s own that is free, never V
   // When a port is suggested, one is found past the taken ones, and answers are checked as typed in and as recorded
   const suggested = await suggest({}, { name: 'shop' })
   const next = await freeDevPortFor('shop', async (port) => !taken.has(port))
-  const [typed, recorded] = [undefined, { recorded: true }].map((from) => ['24000', '24999', '23999', '25000', '5173', 'x'].filter((answer) => !devPortProblem(answer, from)))
+  const [typed, recorded] = [undefined, { recorded: true }].map((from) => ['24000', '24999', '23999', '3000', '5173', '1024', '65535', '1023', '65536', 'x'].filter((answer) => !devPortProblem(answer, from)))
 
-  // Then the suggestion is free and in the range, below where Linux takes ports for outgoing connections, and only a record may name Vite's own
+  // Then the suggestion is free and in the range, below where Linux takes ports for outgoing connections, and a record may name any an app may listen on, such as one the project moved to
   assert.equal(check(suggested), undefined)
   assert.equal(await devPortFree(Number(suggested)), true)
   assert.equal(next, start + 2)
   assert.ok(DEV_PORTS.to < 32768)
   assert.deepEqual(typed, ['24000', '24999'])
-  assert.deepEqual(recorded, ['24000', '24999', '5173'])
+  assert.deepEqual(recorded, ['24000', '24999', '23999', '3000', '5173', '1024', '65535'])
 })
 
 test('a dev port held on either loopback address is not free', async () => {
@@ -2308,39 +2353,96 @@ test('a dev port held on either loopback address is not free', async () => {
   assert.deepEqual([held, released], [false, true])
 })
 
-test('a root whose Vite may move off its port, or whose Playwright names another, is asked to fix it by hand', () => {
-  // Given roots run by Vite: the wizard's, one on Vite's defaults, one strict beside a Playwright on another port, one strict by its script, one with the port in a constant of its own, and one whose tests have server options too
-  const pkg = (dev = 'vite') => JSON.stringify({ name: 'shop', scripts: { dev } })
-  const vite = (server) => `import { defineConfig } from "vite"\nexport default defineConfig({ plugins: []${server ? `, server: { ${server} }` : ''} })\n`
-  const playwright = (port, command = 'pnpm dev') => `export default { use: { baseURL: 'http://localhost:${port}' }, webServer: { command: '${command}', url: 'http://localhost:${port}' } }\n`
+/** A root run by Vite, for its dev port: its dev script, the options of its Vite config's server, and Playwright's config when it has one. */
+const DEV_ROOT = { pkg: (dev = 'vite') => JSON.stringify({ name: 'shop', scripts: { dev } }), vite: (server) => `import { defineConfig } from "vite"\nexport default defineConfig({ plugins: []${server ? `, server: { ${server} }` : ''} })\n`, playwright: (port, command = 'pnpm dev') => `export default { use: { baseURL: 'http://localhost:${port}' }, webServer: { command: '${command}', url: 'http://localhost:${port}' } }\n` }
+const devRoot = (vite, playwright, dev) => ({ 'package.json': DEV_ROOT.pkg(dev), 'vite.config.ts': vite, ...(playwright && { 'playwright.config.ts': playwright }) })
+
+/** The paths of the steps by hand each of [roots] gets for its dev port, by its name. */
+const devPortPaths = (roots) => Object.fromEntries(Object.entries(roots).map(([name, files]) => [name, devPortSteps(files).map(({ path }) => path)]))
+const devPortSteps = (files, extra = {}) => handOf(files, [], 'web', extra).filter(({ path }) => /^(?:vite|playwright)\.config|skrymer-ai\.config/.test(path))
+
+test('a root whose Vite may move off its port or shares every project\'s, or whose Playwright waits on another, is asked to fix it by hand', () => {
+  // Given roots run by Vite, wrong in one way each, and three with nothing wrong: the wizard's, one strict by its script, and one with server options for its tests too
+  const { vite, playwright } = DEV_ROOT
   const starters = Object.fromEntries(pack.create.steps({ name: 'shop', devPort: '24123' }).filter(({ write }) => ['dev-port.ts', 'vite.config.ts', 'playwright.config.ts'].includes(write)).map(({ write, content }) => [write, content()]))
   const roots = {
-    wizard: { 'package.json': pkg(), ...starters },
-    defaults: { 'package.json': pkg(), 'vite.config.ts': vite(), 'playwright.config.ts': playwright(5173) },
-    apart: { 'package.json': pkg(), 'vite.config.ts': vite('port: 3000, strictPort: true'), 'playwright.config.ts': playwright(5173) },
-    script: { 'package.json': pkg('vite --port 3000 --strictPort'), 'vite.config.ts': vite(), 'playwright.config.ts': playwright(3000) },
-    constant: { 'package.json': pkg(), 'vite.config.ts': `const PORT = 3000\n${vite('port: PORT, strictPort: true')}`, 'playwright.config.ts': playwright(3001) },
-    tests: { 'package.json': pkg(), 'vite.config.ts': `export default { test: { server: { deps: { inline: ['x'] } } }, server: { port: 3000, strictPort: true } }\n`, 'playwright.config.ts': playwright(3000) },
+    wizard: { 'package.json': DEV_ROOT.pkg(), ...starters },
+    script: devRoot(vite(), playwright(3000), 'vite --port 3000 --strictPort'),
+    tests: devRoot("export default { test: { server: { deps: { inline: ['x'] } } }, server: { port: 3000, strictPort: true } }\n", playwright(3000)),
+    defaults: devRoot(vite(), playwright(5173)),
+    loose: devRoot(vite('port: 3000, /* strictPort: true */')),
+    turnedOff: devRoot(vite('port: 3000, strictPort: true'), undefined, 'vite --strictPort false'),
+    shared: devRoot(vite('strictPort: true'), playwright(5173)),
+    apart: devRoot(vite('port: 3000, strictPort: true'), playwright(5173)),
+    constant: devRoot(`const PORT = 3000\n${vite('port: PORT, strictPort: true')}`, playwright(3001, 'npm run dev')),
+    inAFunction: devRoot('export default defineConfig(({ mode }) => ({ "server": { port: 3000 } }))\n'),
   }
-  // And roots there is nothing sure to say of: a port from the environment, a Playwright on a preview, server options from elsewhere, a commented strictPort, and no Vite dev server
-  const unsure = {
-    environment: { 'package.json': pkg(), 'vite.config.ts': vite('port: Number(process.env.PORT), strictPort: true'), 'playwright.config.ts': playwright(5173) },
-    preview: { 'package.json': pkg(), 'vite.config.ts': vite('strictPort: true'), 'playwright.config.ts': playwright(4173, 'pnpm preview') },
-    elsewhere: { 'package.json': pkg(), 'vite.config.ts': 'export default { server: serverOptions }\n', 'playwright.config.ts': playwright(3000) },
-    next: { 'package.json': pkg('next dev'), 'vite.config.ts': vite(), 'playwright.config.ts': playwright(3000) },
-  }
-  const commented = { 'package.json': pkg(), 'vite.config.ts': vite('port: 3000, /* strictPort: true */') }
 
   // When setup reads each
-  const asked = (files) => handOf(files, [], 'web').filter(({ path }) => /^(?:vite|playwright)\.config/.test(path))
-  const steps = Object.fromEntries(Object.entries({ ...roots, ...unsure, commented }).map(([name, files]) => [name, asked(files)]))
+  const paths = devPortPaths(roots)
 
-  // Then only the root on defaults, the two on differing ports and the commented one are named
-  const paths = Object.fromEntries(Object.entries(steps).map(([name, each]) => [name, each.map(({ path }) => path)]))
-  assert.deepEqual(paths, { wizard: [], defaults: ['vite.config.ts'], apart: ['playwright.config.ts'], script: [], constant: ['playwright.config.ts'], tests: [], environment: [], preview: [], elsewhere: [], next: [], commented: ['vite.config.ts'] })
-  // And each says what to write: strictPort, with a port of the project's own where it is on Vite's, or the port Vite serves on
-  assert.match(steps.defaults[0].todo, /strictPort: true/)
-  assert.ok(steps.defaults[0].todo.includes(String(devPortFor('shop'))))
-  assert.doesNotMatch(steps.commented[0].todo, /every Vite project/)
-  assert.match(steps.apart[0].todo, /names port 5173, but Vite serves on 3000/)
+  // Then each that is wrong is named at the file that is
+  const [vitePath, playwrightPath] = [['vite.config.ts'], ['playwright.config.ts']]
+  assert.deepEqual(paths, { wizard: [], script: [], tests: [], defaults: vitePath, loose: vitePath, turnedOff: vitePath, shared: vitePath, apart: playwrightPath, constant: playwrightPath, inAFunction: vitePath })
+  // And each says what to write: strictPort, a port of the project's own where it is on Vite's, or the port Vite serves on
+  const todo = (name) => devPortSteps(roots[name])[0].todo
+  assert.match(todo('defaults'), /strictPort: true/)
+  for (const name of ['defaults', 'shared']) assert.ok(todo(name).includes(String(devPortFor('shop'))), name)
+  assert.doesNotMatch(todo('shared'), /add strictPort/)
+  assert.doesNotMatch(todo('loose'), /every Vite project/)
+  assert.match(todo('apart'), /waits on port 5173, but Vite serves on 3000/)
+})
+
+test('setup says nothing of a dev port it can\'t tell, since its check fails on each step', () => {
+  // Given Vite configs whose server options, or their port, only running them would tell
+  const { vite, playwright } = DEV_ROOT
+  const strict = vite('port: 3000, strictPort: true')
+  const unsure = {
+    merged: devRoot('export default mergeConfig(base, defineConfig({ plugins: [] }))\n', playwright(3000)),
+    wrapped: devRoot('export default withPaths({ plugins: [] })\n', playwright(3000)),
+    shorthand: devRoot('const server = { port: 3000, strictPort: true }\nexport default defineConfig({ plugins: [], server })\n', playwright(3000)),
+    variable: devRoot('export default { server: serverOptions }\n', playwright(3000)),
+    spread: devRoot('export default { ...base, plugins: [] }\n', playwright(3000)),
+    spreadInServer: devRoot(vite('...base, port: 3000')),
+    strictShorthand: devRoot(vite('port: 3000, strictPort')),
+    environment: devRoot(vite('port: Number(process.env.PORT), strictPort: true'), playwright(5173)),
+    // A plugin's own server option, before Vite's
+    plugin: devRoot('export default { plugins: [mock({ server: { port: 9000 } })], server: { port: 3000, strictPort: true } }\n', playwright(3000)),
+    // Another tool, another config, another folder
+    next: devRoot(vite(), playwright(3000), 'next dev'),
+    electron: devRoot(vite(), playwright(3000), 'electron-vite dev'),
+    otherConfig: devRoot(vite(), playwright(3000), 'vite --config vite.dev.ts'),
+    otherFolder: devRoot(vite(), playwright(3000), 'vite app'),
+    // Playwright configs that say nothing sure of Vite's port
+    api: devRoot(strict, "export default { projects: [{ name: 'api', use: { baseURL: 'http://localhost:8080' } }], webServer: { command: 'pnpm dev', url: 'http://localhost:3000' } }\n"),
+    apiFirst: devRoot(strict, "export default { use: { baseURL: 'http://localhost:8080' }, webServer: { command: 'pnpm dev', url: 'http://localhost:3000' } }\n"),
+    otherScript: devRoot(strict, playwright(4000, 'pnpm dev:e2e')),
+    ownPort: devRoot(strict, playwright(4000, 'pnpm dev --port 4000')),
+    preview: devRoot(strict, playwright(4173, 'pnpm preview')),
+    several: devRoot(strict, "export default { webServer: [{ command: 'pnpm dev', url: 'http://localhost:4000' }] }\n"),
+    elsewhere: devRoot(strict, "export default { webServer: { command: 'pnpm dev', cwd: '../other', url: 'http://localhost:4000' } }\n"),
+    fromEnvironment: devRoot(strict, "export default { webServer: { command: 'pnpm dev', url: process.env.URL ?? 'http://localhost:4000' } }\n"),
+  }
+
+  // When setup reads each
+  const named = Object.entries(devPortPaths(unsure)).filter(([, paths]) => paths.length)
+
+  // Then none is named
+  assert.deepEqual(named, [])
+})
+
+test('a walk-through whose dev server a strict Vite would stop is asked to let it move, in the project\'s config', () => {
+  // Given a strict root and a loose one, and the dev commands a project's config may name for the walk
+  const { vite } = DEV_ROOT
+  const strict = devRoot(vite('port: 3000, strictPort: true'))
+  const loose = devRoot(vite('port: 3000'))
+  const walk = (files, run, port) => devPortSteps(files, { verify: { path: '../.claude/skrymer-ai.config.mjs', run, port } }).filter(({ path }) => path.endsWith('skrymer-ai.config.mjs')).map(({ todo }) => /set verify\.dev\.run to (\[[^\]]*\])/.exec(todo)[1])
+
+  // When setup reads each
+  const [pnpm, npm] = [['pnpm', 'dev'], ['npm', 'run', 'dev']].map((run) => walk(strict, run))
+  const silent = [walk(strict, ['pnpm', 'dev', '--strictPort', 'false']), walk(strict, ['pnpm', 'dev:verify']), walk(strict, ['pnpm', 'dev'], 3000), walk(loose, ['pnpm', 'dev'])]
+
+  // Then a plain one is named with the command to write, npm's passing the option on, and one that moves, runs another script, or asks for its port is not
+  assert.deepEqual([pnpm, npm], [["['pnpm', 'dev', '--strictPort', 'false']"], ["['npm', 'run', 'dev', '--', '--strictPort', 'false']"]])
+  assert.deepEqual(silent, [[], [], [], []])
 })
