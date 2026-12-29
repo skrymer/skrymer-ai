@@ -151,8 +151,13 @@ it('splits any total into shares that add up to it, each within a cent of its ex
   fresh mount with other props, `unmount()` and `render` again, or put the state under test
   into the first render.
 - Fake the network at the network (MSW or the project's equivalent), never with `vi.mock` of
-  the API client or `fetch`. Mock a module only for something the test can't drive, such as a
-  browser API jsdom lacks.
+  the API client or `fetch`. Mock a module only for something the test can't drive.
+- **A shim for a browser API jsdom lacks is a fake the test drives, never a constant.** A
+  `matchMedia` that always answers `matches: false` and never fires `change` hides every branch
+  behind it: delete the branch and the suite stays green. Give the fake a settable `matches`, a
+  `change` event the test fires inside `act`, and a reset after each test. Test each branch it gates
+  both ways, and the change from one to the other while mounted. Replace a constant shim the setup
+  file already has.
 - Never assert on CSS classes, DOM structure, component state or a hook's internals, and render in
   full, never shallowly.
 - After writing tests, run the suite (`pnpm test`) and only proceed when it is green.
