@@ -37,8 +37,17 @@ one verdict:
   show that they reach this line. If none does, it is a real gap in that layer.
 - **Equivalent.** The mutant is semantically identical to the original, so no test can kill it
   (`x >= 0` → `x > -1` on integers, a default no path reaches). Give the equivalence argument:
-  why every input produces the same observable result. A branch the code says handles a case is
-  not unreachable until you have looked for every caller that reaches it.
+  why every input produces the same observable result. **Every input includes what reaches the code
+  from outside the app:** another window, tab or process, an event a script or the platform sends, a
+  mode of the platform or its editor, and a framework that runs the code twice. On the web those are
+  a `storage` event, a `dispatchEvent`, `contenteditable`, and StrictMode's second effect. So "the
+  app never sends that input" is not equivalence: a mutant only such an input tells apart is a real
+  gap.
+  Code no caller reaches is equivalent too, but as *unreachable*, an argument about callers and
+  never about input: an exported function, a parameter or a prop that nothing but tests calls or
+  passes. List what you searched for callers. A branch the code says handles a case is not
+  unreachable until you have looked for every caller that reaches it, and code the project publishes
+  for others, or that a framework or the platform calls, has callers you can't see.
 - **False survivor.** A test kills it, but the engine never ran that test. Suspect this when a
   whole file scores 0%, or when the killing test sits outside the scope's test globs. Settle it
   by applying the mutant to a scratch copy and running the suite there. Name the test that fails,
