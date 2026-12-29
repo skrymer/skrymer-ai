@@ -26,16 +26,22 @@ export function runnerFor(config, projectDir, files, { test, file }) {
   const own = stack && { ...stack, label: DEFAULT_RUNNER }
   const further = config?.runners ?? []
   const furthers = (path) => further.filter((runner) => runner.files.some((glob) => matchesGlob(path, glob)))
-  const isOwn = (path) => stackHolding(config, path) === stack && stack?.files?.some((glob) => matchesGlob(path, glob))
+  // The stack whose own command runs the tests in the file at [path], by its pack's globs.
+  const ownerOf = (path) => {
+    const holder = stackHolding(config, path)
+    return holder?.files?.some((glob) => matchesGlob(path, glob)) ? holder : undefined
+  }
   const holding = (name) => {
     const holders = new Map()
     const unrun = []
     for (const path of files.filter((each) => CODE.test(each) && existsSync(join(projectDir, each)))) {
       if (!declares(readFileSync(join(projectDir, path), 'utf8'), name)) continue
       const runners = furthers(path)
-      if (!runners.length && isOwn(path)) runners.push(own)
+      const owner = ownerOf(path)
+      if (!runners.length && owner && owner === stack) runners.push(own)
       for (const runner of runners) if (!holders.has(runner)) holders.set(runner, path)
-      if (!runners.length) unrun.push(path)
+      // One that another stack's command runs has its runner, though it can't prove a mutation here.
+      if (!runners.length && !owner) unrun.push(path)
     }
     return { holders, unrun }
   }

@@ -1,6 +1,9 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { declares } from './test-runners.mjs'
+import { mkdirSync, writeFileSync } from 'node:fs'
+import { dirname, join } from 'node:path'
+import { tempDir } from './temp-dir.mjs'
+import { declares, runnerFor } from './test-runners.mjs'
 
 test('a source declares a test by its titles in order, quoted any way or filled in, and not by text beside them', () => {
   // Given a spec whose titles sit in nested blocks, one quoting an apostrophe, one a template and one an each table's
@@ -23,4 +26,21 @@ test('a class declares a test by its package, class and method, nested classes a
 
   // Then the class's own are declared, and another package's, method's or class's aren't
   assert.deepEqual(found, [true, true, true, true, false, false, false])
+})
+
+test("a test another stack's own command runs is not said to have no runner, and one in no stack's test files is", () => {
+  // Given a frontend and an API, each with a command and its test files, and a script's test in neither's
+  const dir = tempDir('test-runners-')
+  const files = { 'api/src/test/kotlin/CartTest.kt': 'class CartTest {\n  @Test fun `adds an item`() {}\n}\n', 'web/tools/seed.ts': "test('seeds a cart', () => {})\n", 'web/src/cart.ts': 'export const total = 0\n' }
+  for (const [path, text] of Object.entries(files)) {
+    mkdirSync(join(dir, dirname(path)), { recursive: true })
+    writeFileSync(join(dir, path), text)
+  }
+  const config = { test: [{ root: 'web', files: ['web/src/**/*.test.ts'] }, { root: 'api', files: ['api/src/test/**/*.kt'] }], runners: [] }
+
+  // When the runner of each is looked for, the mutation being the frontend's
+  const [others, none] = ['CartTest.adds an item', 'seeds a cart'].map((test) => runnerFor(config, dir, Object.keys(files), { test, file: 'web/src/cart.ts' }))
+
+  // Then only the script's test is a file no runner runs
+  assert.deepEqual([others.unrun, none.unrun], [undefined, 'web/tools/seed.ts'])
 })

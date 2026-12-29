@@ -136,6 +136,23 @@ test('--slot takes its value literally, and --slot-file reads one from a file', 
   assert.match(stdout, /\nWhat it does: The cart total starts at 1\.\nThe issue it claims to deliver: @acme\/cart#12\n/)
 })
 
+test('a label no source can go by is refused before its brief is saved', () => {
+  // Given a project on a feature branch, and labels with a space, a bracket and a slash in them
+  const dir = project()
+  const labels = ['round 2', 'a(b)', 'x/y']
+  const slots = ['--slot', 'what=The cart total starts at 1.', '--slot', 'issue=none', '--slot', 'parent=none', '--slot', 'files=none']
+
+  // When the adversary's brief is rendered under each
+  const results = labels.map((label) => render(dir, ['adversary', '--label', label, ...slots]))
+
+  // Then each stops, says what a label may hold, and saves nothing
+  for (const { status, stdout } of results) {
+    assert.equal(status, 1)
+    assert.match(stdout, /^STOP: a label names a file and a source of the pack, so it holds no space, bracket, \| or slash/)
+  }
+  assert.equal(existsSync(signOffDir(dir, 'briefs')), false)
+})
+
 test('a blind arbiter’s brief needs a label, so one split’s brief never overwrites another’s', () => {
   // Given a committed change
   const dir = project()

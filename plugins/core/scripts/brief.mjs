@@ -53,7 +53,7 @@ import { DEFAULT_RUNNER, insideRoot, loadConfig, requiredSkills, stackHolding } 
 import { decisionsFile } from './decisions.mjs'
 import { LOGS } from './design-findings-logs.mjs'
 import { LABELLED, labelNeeded } from './labelled-agents.mjs'
-import { coreAgent } from './rendered-briefs.mjs'
+import { briefedAs, coreAgent } from './rendered-briefs.mjs'
 import { logEvent } from './events.mjs'
 import { existingArchitectureAdr, unrecorded } from './architecture-adr.mjs'
 import { rulingsIn, trusted } from './issue-text.mjs'
@@ -100,6 +100,7 @@ async function main(argv, projectDir) {
   const name = values.label ? `${agent}-${values.label}` : agent
   const template = templateOf(agent)
   if (Object.hasOwn(LABELLED, agent) && !values.label) throw new Stop(labelNeeded(agent, 'its brief'))
+  if (values.label && !briefedAs(name)) throw new Stop(`a label names a file and a source of the pack, so it holds no space, bracket, | or slash, as "${values.label}" does. Name it with letters, digits and dashes, such as --label 2.`)
   const named = NAMED[agent] ?? []
   const given = { ...slotsGiven(values.slot ?? [], '--slot', (value) => value), ...slotsGiven(values['slot-file'] ?? [], '--slot-file', (value, slot) => (named.includes(slot) ? fileSlot : readSlot)(projectDir, slot, value)) }
   const inlined = named.find((slot) => given[slot]?.includes('\n'))

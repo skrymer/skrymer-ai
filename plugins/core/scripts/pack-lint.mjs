@@ -51,7 +51,8 @@
  * eases its own tests: a weakened test takes neither ending, and no criterion marked `(decided by the
  * agent, D-<n>)` justifies it.
  *
- * A finding left to an issue reads `DEFERRED: <#n | owner/repo#n | issue URL> — <what is left to it>`. Words such as "a
+ * A finding left to an issue reads `DEFERRED: <issue> — <what is left to it>`, the issue as `#n`, `owner/repo#n`, its URL
+ * or, on a local tracker, the path of its file, which exists. Words such as "a
  * follow-up" in any other cell are not linted: the resolutions pass reads those.
  *
  * A third table, **Ledger**, `| ledger | id | red |`, holds the acceptance ledger's MET (test) rows
@@ -126,8 +127,8 @@ const LEDGER = 'acceptance-ledger'
 const ledgerRun = (agent) => (agent === LEDGER ? 1 : Number(new RegExp(`^${LEDGER}-(\\d+)$`).exec(agent)?.[1] ?? Number.NaN))
 const RESTORED = /^RESTORED: ([0-9a-f]{7,40}) — rerun (\S+)$/
 const CLAIM = /^CLAIM: .+ — EX-(\d+)\.(\d+): (explore .+)$/i
-/** A finding left to a filed issue, by its number, its repo and number, or its URL. */
-const DEFERRED = /^DEFERRED: (?:(?:[\w.-]+\/[\w.-]+)?#\d+|https?:\/\/\S+\/issues\/\d+)(?:\s|$)/
+/** A finding left to a filed issue, by its number, its repo and number, its URL or a comment's, or, first in the match, its file on a local tracker. */
+const DEFERRED = /^DEFERRED: (?:(?:[\w.-]+\/[\w.-]+)?#\d+|https?:\/\/\S+\/issues\/\d+(?:#issuecomment-\d+)?|(\.scratch\/[^\s/]+\/issues\/\d+-[^\s/]+\.md))(?:\s|$)/
 const JUSTIFIED = /^JUSTIFIED: "([^"]+)" — \S/
 /** How a cell ends that a standing answer settled. */
 const STANDS = / — standing "([^"]+)"$/
@@ -309,7 +310,8 @@ async function main(args, projectDir) {
     } else if (/^DECIDED\b/.test(resolution)) {
       if (!/^DECIDED: \S/.test(resolution) || !(logged || stands)) problems.push(`${id}: a DECIDED cell reads "DECIDED: <the option> — D-<n>", or ends with the standing answer that settled it, " — standing \"<the user's words>\"", not "${cell}".`)
     } else if (/^DEFERRED\b/.test(resolution)) {
-      if (!DEFERRED.test(resolution)) problems.push(`${id}: a DEFERRED cell names the filed issue that owns the finding, "DEFERRED: <#n | owner/repo#n | issue URL> — <what is left to it>", not "${resolution}". File one, or cite the one there is: a deferral nobody filed is lost.`)
+      const deferred = DEFERRED.exec(resolution)
+      if (!deferred || (deferred[1] && !exists(deferred[1]))) problems.push(`${id}: a DEFERRED cell names the filed issue that owns the finding, "DEFERRED: <issue> — <what is left to it>", the issue as #n, owner/repo#n, its URL or, on a local tracker, the path of its file, not "${resolution}". File one, or cite the one there is: a deferral nobody filed is lost.`)
     } else if (values.final && /^CLAIM\b/.test(resolution)) {
       const open = openClaim(projectDir, resolution)
       if (open) problems.push(`${id}: ${open}`)

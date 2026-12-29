@@ -721,7 +721,7 @@ function validVerify(block, label, errors) {
   }
   let ready
   if (dev !== undefined) {
-    command(dev?.run, 'dev.run', "such as ['pnpm', 'dev']")
+    command(dev?.run, 'dev.run', "such as ['pnpm', 'dev', '--strictPort', 'false']")
     if (dev?.port !== undefined && !(Number.isInteger(dev.port) && dev.port > 0 && dev.port < 65536)) errors.push(`${label}.dev.port: expected a port number.`)
     ready = urlPattern(dev?.ready)
     if (!ready) errors.push(`${label}.dev.ready: expected a regex whose first group captures the URL the dev log reports, such as /Local:\\s+(http\\S+)/.`)

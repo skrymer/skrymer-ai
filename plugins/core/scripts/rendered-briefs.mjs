@@ -25,7 +25,7 @@ export function coreAgent(name, Stop) {
 export function briefedAs(name) {
   const agent = briefedAgents().filter((each) => name === each || name.startsWith(`${each}-`)).sort((a, b) => b.length - a.length)[0]
   const label = agent && name.slice(agent.length + 1)
-  return !agent || /[\s()|]/.test(label) || (!label && Object.hasOwn(LABELLED, agent)) ? null : { agent, label: label || undefined }
+  return !agent || /[\s()|/\\]/.test(label) || (!label && Object.hasOwn(LABELLED, agent)) ? null : { agent, label: label || undefined }
 }
 
 /** What is wrong with [name], a source no brief goes by, and the name it takes. */

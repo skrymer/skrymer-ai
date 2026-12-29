@@ -72,7 +72,7 @@ const SHOWN_FILES = 5
  * What never ships, so no walk can see it change, wherever it sits: a glossary, an ADR and a test. A test's helpers,
  * config and dependencies are left in, since an app may be run with them.
  */
-const UNSHIPPED = /(?:^|\/)(?:CONTEXT\.md$|docs\/adr\/[^/]+\.md$|__tests__\/|src\/[^/]*[tT]est[^/]*\/(?:.*\/)?[^/]*(?:Tests?|IT|Spec)\.(?:kt|java)$)|\.(?:test|spec)\.[cm]?[jt]sx?$|\.snap$/
+const UNSHIPPED = /(?:^|\/)(?:CONTEXT\.md$|docs\/adr\/[^/]+\.md$|src\/[^/]*[tT]est[^/]*\/(?:.*\/)?[^/]*(?:Tests?|IT|Spec)\.(?:kt|java)$)|\.(?:test|spec)\.[cm]?[jt]sx?$|\.snap$/
 
 /** The roots of [config]'s stacks, which say what is code and what a doc. */
 const rootsOf = (config) => (config.stacks.length ? config.stacks.map(({ root }) => root) : [''])

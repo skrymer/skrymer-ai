@@ -699,7 +699,7 @@ test('a commit of docs or tests alone leaves the head and every result standing,
   result(dir, 'charter', '8', CHARTERS[0])
 
   // When a glossary, an ADR and a test are committed, a charter is recorded and the results are checked, with no new stamp
-  for (const [folder, file] of [['', 'CONTEXT.md'], ['web', 'CONTEXT.md'], ['web/docs/adr', '0001-totals.md'], ['web/src', 'page.test.ts'], ['web/e2e', 'orders.spec.ts'], ['web/src/test/kotlin', 'OrdersTest.kt']]) {
+  for (const [folder, file] of [['', 'CONTEXT.md'], ['web', 'CONTEXT.md'], ['web/docs/adr', '0001-totals.md'], ['web/src', 'page.test.ts'], ['web/src/__snapshots__', 'page.test.ts.snap'], ['web/e2e', 'orders.spec.ts'], ['web/src/test/kotlin', 'OrdersTest.kt']]) {
     mkdirSync(join(dir, folder), { recursive: true })
     writeFileSync(join(dir, folder, file), 'orders\n')
   }
@@ -715,7 +715,7 @@ test('a commit of docs or tests alone leaves the head and every result standing,
 
 test('a file that ships beside the tests, or a dependency list among them, still makes a result stale', () => {
   // Given projects with every AC walked
-  const stale = [['web/src', 'latest.ts'], ['web/e2e', 'package.json'], ['web/public/docs', 'help.html'], ['web/src/test/kotlin', 'TestApplication.kt']].map(([folder, file]) => {
+  const stale = [['web/src', 'latest.ts'], ['web/e2e', 'package.json'], ['web/public/docs', 'help.html'], ['web/src/test/kotlin', 'TestApplication.kt'], ['web/src/__tests__', 'handlers.ts']].map(([folder, file]) => {
     const dir = project()
     result(dir, 'head', '8')
     recordAll(dir)

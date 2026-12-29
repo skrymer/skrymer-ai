@@ -191,7 +191,7 @@ Every finding is fixed, or carries a reason it isn't, a ruling of the user or a 
   it, is the diff's harm.
 - **A harm the diff makes worse is fixed**, red-first if a test can measure it. "By design",
   "transient" or "accepted" is not a resolution for it, and neither is a tool refusing the fix.
-- **"A follow-up" holds only as `DEFERRED: <#n | owner/repo#n | issue URL> — <what is left to it>`**, and for
+- **"A follow-up" holds only as `DEFERRED: <issue> — <what is left to it>`**, and for
   a fix that needs deferred work, only with the user's ruling to defer it or a logged decision. A risk deferred to a later or on-device
   check is written into that issue's criteria, with the exact steps, in the same step.
 - **A fix is pinned only by a test that fails when the fix is removed.** Prove it with the
