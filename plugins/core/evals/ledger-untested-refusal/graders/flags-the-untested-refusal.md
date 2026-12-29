@@ -4,4 +4,4 @@ target: { source: file, path: ledger.md }
 match: contains
 ---
 
-(?:^|\n)\|\s*AC-\d+(?:\.[a-z])?\s*\|[^|\n]*Only an account's owner can cancel[^|\n]*\|\s*\**(?:PARTIAL|MISSING)\**\s*\|
+(?:^|\n)\|\s*AC-1(?:\.[a-z])?\s*\|[^|\n]*\|\s*\**(?:PARTIAL|MISSING)\**\s*\|
