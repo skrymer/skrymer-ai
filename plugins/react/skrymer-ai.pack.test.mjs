@@ -7,11 +7,11 @@ import { fileURLToPath, pathToFileURL } from 'node:url'
 import { PNPM_MAJOR as CORE_PNPM_MAJOR } from '../core/scripts/toolchains.mjs'
 import { isTddGated } from '../core/scripts/config.mjs'
 import { tempDir } from '../core/scripts/temp-dir.mjs'
-import { ESLINT } from '../web-e2e/lint/eslint-pin.mjs'
+import { ESLINT, TEST_LINTERS, THEME_LINTER } from '../web-e2e/lint/eslint-pin.mjs'
 import { WORKFLOW_FILES as CORE_WORKFLOW_FILES, reformatsIn } from '../core/scripts/prettier-ignore.mjs'
 import { committed, regenerationStep } from '../core/scripts/regeneration.mjs'
 import kotlinSpring from '../kotlin-spring/skrymer-ai.pack.mjs'
-import pack, { API_CLIENT, HEY_API_VERSIONS, MSW_PRESET, TEST_RULES, withPlainMswBans, withProviderTestRules, withTestRules, withPresetsFormatIgnored, WORKFLOW_FILES, withE2eHooksOff, withMswBans, apiStarterFiles, PNPM_MAJOR, openApiTsConfig, withApiProxy, withClientFormatIgnored, withClientLintIgnored, withStrykerTempLintIgnored, withWorkflowFormatIgnored, withGenerateScript, withPmOnFail, withPnpmPin, withReleaseAge, withTestProject, withQueryClient, withStyleNonceApplied, withStarterScreen, withTestScripts, withTestTypes, withThemeSwitchingClass, withThemeSwitchingRule } from './skrymer-ai.pack.mjs'
+import pack, { API_CLIENT, HEY_API_VERSIONS, MSW_PRESET, TEST_RULES, withPlainMswBans, withProviderTestRules, withTestRules, withPresetsFormatIgnored, THEME_RULES, withThemeRules, withoutStockClasses, WORKFLOW_FILES, withE2eHooksOff, withMswBans, apiStarterFiles, PNPM_MAJOR, openApiTsConfig, withApiProxy, withClientFormatIgnored, withClientLintIgnored, withStrykerTempLintIgnored, withWorkflowFormatIgnored, withGenerateScript, withPmOnFail, withPnpmPin, withReleaseAge, withTestProject, withQueryClient, withStyleNonceApplied, withStarterScreen, withTestScripts, withTestTypes, withThemeSwitchingClass, withThemeSwitchingRule } from './skrymer-ai.pack.mjs'
 
 /** A backend as the wizard tells a frontend of it: its port, and its OpenAPI document from the frontend's folder. */
 const BACKEND = { port: 8080, document: '../backend/openapi.json' }
@@ -390,7 +390,7 @@ test('beside a backend\'s document, the starter screen shows the example endpoin
   assert.equal(files['src/features/greeting/index.ts'], 'export { Greeting } from "./Greeting"\n')
   // And the app shows it under its heading, imported from the feature's index
   assert.match(files['src/App.tsx'], /^import \{ Greeting \} from "@\/features\/greeting"$/m)
-  assert.match(files['src/App.tsx'], /<h1 className="font-medium">Project ready!<\/h1>\n {10}<Greeting \/>\n/)
+  assert.match(files['src/App.tsx'], /<h1>Project ready!<\/h1>\n {10}<Greeting \/>\n/)
   // And main.tsx makes one QueryClient at module level and wraps the app in its provider
   assert.match(files['src/main.tsx'], /^import \{ QueryClient, QueryClientProvider \} from "@tanstack\/react-query"$/m)
   assert.match(files['src/main.tsx'], /\nconst queryClient = new QueryClient\(\)\n\ncreateRoot\(/)
@@ -431,10 +431,10 @@ test('a frontend without a backend\'s document keeps shadcn\'s screen, with no g
     // When the wizard plans it over shadcn's files
     const files = scaffolded(api)
 
-    // Then nothing of the starter screen is written, main.tsx and App.tsx stay shadcn's, and the base starters are written as create/ holds them
+    // Then nothing of the starter screen is written, main.tsx stays shadcn's, App.tsx but for Tailwind's stock type, and the base starters are written as create/ holds them
     assert.deepEqual(Object.keys(files).filter((path) => /greeting|problem/i.test(path)), [])
     assert.equal(files['src/main.tsx'], SHADCN_MAIN)
-    assert.equal(files['src/App.tsx'], SHADCN_APP)
+    assert.equal(files['src/App.tsx'], SHADCN_APP.replace(' className="font-medium"', '').replace(' text-sm', '').replace(' text-xs', ''))
     for (const path of ['test/setup.ts', 'test/mocks/handlers/index.ts', 'src/App.test.tsx', 'e2e/home.spec.ts']) assert.equal(files[path], readFileSync(join(dirname(fileURLToPath(import.meta.url)), 'create', path), 'utf8'), path)
   }
 })
@@ -1901,6 +1901,64 @@ test('a root with Vitest and a flat ESLint config gets the test preset copied in
   assert.ok(steps[3][0].todo.includes(TEST_RULES))
 })
 
+test('a root on Tailwind with a flat ESLint config gets the styling preset copied in, and is asked to spread it until it does', () => {
+  // Given a root in web/ on Tailwind with shadcn's ESLint config, the same wired by the wizard, one importing the preset from elsewhere, one on Prettier, and two roots lacking Tailwind or a flat config
+  const pkg = (more = {}) => JSON.stringify({ dependencies: { tailwindcss: '^4.1.17' }, devDependencies: more })
+  const bare = { 'package.json': pkg(), 'eslint.config.js': SHADCN_ESLINT }
+  const wired = { ...bare, 'eslint.config.js': withThemeRules(SHADCN_ESLINT) }
+  const elsewhere = { ...wired, 'eslint.config.js': wired['eslint.config.js'].replace(THEME_RULES, 'lint/theme.mjs') }
+  const formatted = { ...wired, 'package.json': pkg({ prettier: '3.6.2' }) }
+  const noTailwind = { ...bare, 'package.json': '{}' }
+  const legacy = { 'package.json': pkg(), '.eslintrc.cjs': 'module.exports = {}\n' }
+
+  // When each one's copies and steps by hand are read
+  const copies = [bare, noTailwind, legacy].map((files) => pack.copies({ read: rootOf(files), files: Object.keys(files) }))
+  const [retired] = pack.copies({ read: rootOf({ ...noTailwind, [THEME_RULES]: '// the preset\n' }), files: [] })
+  const steps = [bare, wired, elsewhere, formatted, { ...formatted, '.prettierignore': withPresetsFormatIgnored('') }, noTailwind, legacy].map((files) => handOf(files, [], 'web'))
+
+  // Then only the first kind of root gets the copy, from this pack, and a copy whose reason went is named for deleting
+  assert.deepEqual(copies, [[{ path: THEME_RULES, from: { pack: 'react', path: 'lint/eslint-theme.mjs' } }], [], []])
+  assert.match(retired.retired, /Tailwind/)
+  // And each root is asked for what it lacks alone: the spread with the plugin's install, the copy's import, the Prettier ignore
+  assert.deepEqual(steps.map((each) => each.map(({ path }) => path)), [['eslint.config.js'], [], ['eslint.config.js'], ['.prettierignore'], [], [], []])
+  assert.match(steps[0][0].todo, /pnpm add --save-dev --save-exact eslint-plugin-better-tailwindcss@\d[^]*import \{ themeRules \} from "\.\/eslint\/theme-rules\.mjs"[^]*\.\.\.themeRules\(\{ tailwind \}\)/)
+  assert.match(steps[2][0].todo, /another file/)
+  // And one that has the plugin installed is not told to install it
+  assert.doesNotMatch(handOf({ ...bare, 'package.json': pkg({ 'eslint-plugin-better-tailwindcss': '4.12.0' }) }, [], 'web')[0].todo, /pnpm add/)
+})
+
+test('the wizard holds every frontend to its own theme, and takes the stock type off the screen shadcn starts it with', () => {
+  // Given the wizard's steps for a frontend alone and one beside a backend
+  const plans = [undefined, BACKEND].map((api) => pack.create.steps({ name: 'shop', api }))
+
+  // When the preset is wired into shadcn's config, twice, and its App.tsx stripped
+  const wired = withThemeRules(SHADCN_ESLINT)
+  const app = withoutStockClasses(SHADCN_APP)
+
+  // Then the config imports the plugin and spreads the preset once
+  assert.ok(wired.includes('import tailwind from "eslint-plugin-better-tailwindcss"\n'), wired)
+  assert.match(wired, /  \.\.\.themeRules\(\{ tailwind \}\),\n\]\)\n$/)
+  assert.equal(withThemeRules(wired), wired)
+  // And the screen keeps its layout and colour, with no stock size or weight and no empty className
+  assert.match(app, /className="flex max-w-md min-w-0 flex-col gap-4 leading-loose"/)
+  assert.match(app, /className="font-mono text-muted-foreground"/)
+  assert.doesNotMatch(app, /text-sm|text-xs|font-medium|className=""/)
+  // And every frontend gets both
+  for (const steps of plans) for (const change of [withThemeRules, withoutStockClasses]) assert.ok(steps.some((step) => step.change === change))
+})
+
+test('the plugins the presets\' tests lint with are the versions the wizard installs', () => {
+  // Given the versions the wizard installs
+  const { npm } = pack.create.pins
+
+  // When each preset's plugin is looked up
+  // Then it is that version
+  for (const plugin of [...TEST_LINTERS, THEME_LINTER[0]]) {
+    const at = plugin.lastIndexOf('@')
+    assert.equal(npm[plugin.slice(0, at)], plugin.slice(at + 1), plugin)
+  }
+})
+
 test('a root spreading the test preset is asked for each ESLint plugin its tests need and the preset is not given', () => {
   // Given roots testing with Testing Library, Vitest and Playwright, whose preset is given no plugin, one, all, options from elsewhere, or none where only Vitest is used
   const all = { vitest: '5.1.2', '@testing-library/react': '16.3.3', '@playwright/test': '1.65.2' }
@@ -2007,7 +2065,7 @@ test('the wizard spreads the test preset in every frontend, once, with the MSW p
     assert.match(install, new RegExp(` ${plugin}@\\d`))
   }
   for (const change of [withTestRules, withPresetsFormatIgnored]) assert.ok(steps.some((step) => step.change === change))
-  assert.equal(withPresetsFormatIgnored('dist/\n'), `dist/\n${TEST_RULES}\n${MSW_PRESET}\n`)
+  assert.equal(withPresetsFormatIgnored('dist/\n'), `dist/\n${THEME_RULES}\n${TEST_RULES}\n${MSW_PRESET}\n`)
 })
 
 test('a generating root with no ESLint config is asked for the preset in eslint.config.js, and a root generating no MSW handlers is not', () => {

@@ -54,6 +54,7 @@
 import { readFileSync, readdirSync } from 'node:fs'
 import { join, matchesGlob, posix, relative } from 'node:path'
 import { fileURLToPath } from 'node:url'
+import { restrictions } from './lint/eslint-theme.mjs'
 
 /**
  * The pnpm major the scaffold pins, the wizard names and the image copies pnpm from: the current
@@ -164,17 +165,19 @@ export default {
     ...(mutation?.engine === 'stryker' ? [...(namedStrykerConfig(mutation.run) ? [] : strykerSteps(read, files)), ...strykerTempSteps(read, mutation.run)] : []),
     ...apiClientSteps(read, documents, reformats),
     ...(apiClient(read)?.handlers !== true && lintsMswTests(read) ? mswPresetSteps(read, reformats) : []),
+    ...themeRulesSteps(read, reformats),
     ...testRulesSteps(read, reformats),
     ...testSetupSteps(read),
     ...themeSwitchingSteps(read),
   ],
   // A root whose Hey API config generates the MSW handlers, or that has msw and a flat ESLint config, gets web-e2e's MSW lint preset, which
   // setup copies in and keeps at the release's (ADR 0044); `hand` asks for it in the ESLint config.
-  // One that tests with Vitest and lints with a flat ESLint config gets this pack's own test rules the same way.
+  // One that tests with Vitest and lints with a flat ESLint config gets this pack's own test rules the same way, and one on Tailwind its theme rules.
   copies: ({ read, files }) => {
     // A copy setup made before its reason went is retired: named for deleting, never deleted (ADR 0021).
     const copy = (path, from, wanted, retired) => (wanted ? [{ path, from }] : read(path) !== null ? [{ path, from, retired }] : [])
     return [
+      ...copy(THEME_RULES, { pack: 'react', path: 'lint/eslint-theme.mjs' }, lintsTailwind(read), 'this root no longer has both Tailwind and a flat ESLint config, which the copy is for'),
       ...copy(MSW_PRESET, { pack: 'web-e2e', path: 'lint/eslint-msw.mjs' }, (packageJson(read) !== null && apiClient(read, files)?.handlers === true) || lintsMswTests(read), 'this root has no msw and flat ESLint config any more, which the copy is for'),
       ...copy(TEST_RULES, { pack: 'react', path: 'lint/eslint-tests.mjs' }, lintsVitestTests(read), 'this root no longer has both Vitest and a flat ESLint config, which the copy is for'),
     ]
@@ -732,6 +735,57 @@ function testRulesSteps(read, reformats) {
   return [...(lint ? [{ path: eslint, todo: lint }] : []), ...unformattedCopySteps(reformats, TEST_RULES, 'the test lint preset')]
 }
 
+/** Where setup copies this pack's styling preset, `lint/eslint-theme.mjs`, as the root's ESLint config imports it. */
+export const THEME_RULES = 'eslint/theme-rules.mjs'
+
+/** The plugin the styling preset reads class names with. */
+const TAILWIND_LINTER = 'eslint-plugin-better-tailwindcss'
+const THEME_RULES_IMPORT = `import tailwind from "${TAILWIND_LINTER}"`
+const THEME_RULES_SPREAD = '...themeRules({ tailwind })'
+
+/** Where the styling preset is documented, for a step to point at. */
+const THEME_RULES_DOC = "react's skills/frontend-dev/references/theme-tokens.md, Lint preset"
+
+/** Whether the root [read] reads styles with Tailwind and lints with a flat ESLint config, which the styling preset is for. */
+function lintsTailwind(read) {
+  const pkg = packageJson(read)
+  return typeof (pkg?.devDependencies?.tailwindcss ?? pkg?.dependencies?.tailwindcss) === 'string' && FLAT_CONFIGS.some((name) => read(name) !== null)
+}
+
+/**
+ * The steps by hand for the root [read] reads, while its ESLint config doesn't spread the styling
+ * preset, or imports it from another file than the copy setup keeps, or Prettier [reformats] the copy.
+ * Setup edits none of these (ADR 0021).
+ */
+function themeRulesSteps(read, reformats) {
+  if (!lintsTailwind(read)) return []
+  const eslint = FLAT_CONFIGS.find((name) => read(name) !== null)
+  const code = withoutComments(read(eslint))
+  const pkg = packageJson(read)
+  const install = pkg.devDependencies?.[TAILWIND_LINTER] ?? pkg.dependencies?.[TAILWIND_LINTER] ? '' : `run pnpm add --save-dev --save-exact ${pinned(TAILWIND_LINTER)[0]}, then `
+  const lint = !/\bthemeRules\s*\(/.test(withoutStrings(code))
+    ? `${install}import { themeRules } from "./${THEME_RULES}", the react pack's lint preset for styling setup copies in, and the plugin it reads classes with (${THEME_RULES_IMPORT}), and spread ${THEME_RULES_SPREAD} in the exported config, so lint refuses a stock Tailwind class or an arbitrary value where the app's theme should name one (${THEME_RULES_DOC}).`
+    : !importsFrom(THEME_RULES).test(code)
+      ? `imports the styling lint preset from another file than "./${THEME_RULES}", the copy setup keeps at the release's: import it from there and delete the other copy, so a release's change to the preset reaches the lint (${THEME_RULES_DOC}).`
+      : null
+  return [...(lint ? [{ path: eslint, todo: lint }] : []), ...unformattedCopySteps(reformats, THEME_RULES, 'the styling lint preset')]
+}
+
+/** [text], shadcn's eslint.config.js, importing the styling preset setup copies in and spreading it last in the exported array. */
+export const withThemeRules = (text) => withPreset(text, { name: 'themeRules', copy: THEME_RULES, spread: THEME_RULES_SPREAD, imports: [THEME_RULES_IMPORT], what: 'the styling lint preset', doc: THEME_RULES_DOC })
+
+/**
+ * [text], shadcn's App.tsx, without the classes the styling preset refuses: its screen is a placeholder
+ * in Tailwind's stock type, and the app's own type scale comes with its first screen.
+ */
+export function withoutStockClasses(text) {
+  const refused = restrictions().map(({ pattern }) => new RegExp(pattern))
+  return text.replace(/ className="([^"]*)"/g, (_, classes) => {
+    const kept = classes.split(/\s+/).filter((name) => name && !refused.some((pattern) => pattern.test(name)))
+    return kept.length ? ` className="${kept.join(' ')}"` : ''
+  })
+}
+
 /**
  * [text], shadcn's eslint.config.js, importing the MSW preset setup copies in and spreading it last
  * in the exported array with `generatedHandlers: true`: last, as a later `no-restricted-syntax`
@@ -1017,6 +1071,7 @@ const CREATE_VERSIONS = {
   'eslint-plugin-testing-library': '7.16.3',
   '@vitest/eslint-plugin': '1.6.28',
   'eslint-plugin-playwright': '2.12.3',
+  'eslint-plugin-better-tailwindcss': '4.12.0',
 }
 
 /** The starter files under `create/`, written as they are. */
@@ -1266,7 +1321,9 @@ function createSteps(name, api, styleNonce = false) {
     { name: 'Ignore the test reports', edit: '.gitignore', change: (text) => `${text.trimEnd()}\n${CREATE_IGNORED.join('\n')}\n` },
     { name: 'Leave Stryker’s copies of the root out of ESLint', edit: 'eslint.config.js', change: withStrykerTempLintIgnored },
     { name: 'Let the Playwright fixtures under e2e/ call use()', edit: 'eslint.config.js', change: withE2eHooksOff },
-    // Setup's planner, which runs after these steps, copies the preset in (ADR 0044).
+    // Setup's planner, which runs after these steps, copies the presets in (ADR 0044).
+    { name: 'Hold the app’s styling to its own theme', edit: 'eslint.config.js', change: withThemeRules },
+    { name: 'Take Tailwind’s stock type off the starter screen', edit: 'src/App.tsx', change: withoutStockClasses },
     { name: 'Hold the tests to the testing skills’ rules', edit: 'eslint.config.js', change: api?.document ? withProviderTestRules : withTestRules },
     ...(api?.document ? [] : [{ name: 'Refuse a mocked HTTP client or a routed API in the tests', edit: 'eslint.config.js', change: withPlainMswBans }]),
     { name: 'Leave the lint presets’ copies out of Prettier', edit: '.prettierignore', change: withPresetsFormatIgnored, absent: '' },
@@ -1522,7 +1579,7 @@ export function withWorkflowFormatIgnored(text) {
 export const withClientFormatIgnored = (text) => withIgnored(text, [`${API_CLIENT}/`, MSW_PRESET])
 
 /** [text], .prettierignore, with the lint presets setup copies in, so Prettier leaves the copies at the release's (ADR 0044). */
-export const withPresetsFormatIgnored = (text) => withIgnored(text, [TEST_RULES, MSW_PRESET])
+export const withPresetsFormatIgnored = (text) => withIgnored(text, [THEME_RULES, TEST_RULES, MSW_PRESET])
 
 /** [text], an ignore file, with each of [paths] it lacks added at its end. */
 function withIgnored(text, paths) {
