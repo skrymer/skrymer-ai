@@ -32,7 +32,7 @@ tasks.register<JavaExec>("mutationTest") {
         "--reportDir", reportDir.absolutePath,
         "--targetClasses", providers.gradleProperty("mutationTargets").get(),
         "--targetTests", "com.acme.*",
-        "--excludedGroups", "e2e",
+        "--excludedGroups", "e2e,performance",
         "--excludedClasses", "com.acme.*\$\$inlined\$*,com.acme.jooq.*",
         "--avoidCallsTo", "kotlin.jvm.internal.Intrinsics,java.util.logging,org.apache.log4j,org.slf4j,org.apache.commons.logging",
         "--sourceDirs", file("src/main/kotlin").absolutePath,
