@@ -67,9 +67,14 @@ process structure.
    ```
    node <base>/../../scripts/brief.mjs mutant-triager --label <stack> --commit <the HEAD its log records> [--issue <the issue's saved text>] \
      --slot survivors=<path> --slot report=<path> --slot log=<path> --slot notes=<path> \
-     --slot standing=<the project's known-survivors file | none> \
+     --slot standing=<the known survivors file | none, as the next command prints it> \
      --slot "issue=<gh issue view N; gh issue view N --comments | the local issue file | none>"
    ```
+
+   `node <base>/../../scripts/known-survivors.mjs standing <survivors file>` prints that slot: the path
+   of the known survivors file (`docs/known-survivors.md` under the stack's root), whose verdicts
+   earlier sign-offs left standing, or `none`. It drops the rows whose code changed, and that edit is
+   committed with the change. Never edit the file by hand.
 
    The label is the stack as its survivors file is named (`react-web` for
    `react-web.survivors.tsv`). The renderer fills the repo, the base and the commit. Send its
@@ -110,7 +115,9 @@ process structure.
 6. **Report** per stack: killed against total (not just a percentage), the survivors file's
    path, how many mutants were held back, and the triager's rows as it returned them:
    `| file:line | mutator → replacement | verdict | evidence |`, with the test you wrote named
-   on each real-gap row. The row count equals the survivors file's line count.
+   on each real-gap row. The row count equals the survivors file's line count. In a sign-off's pack,
+   the resolution of a survivor that needs no test starts with its verdict, `Equivalent: <evidence>`,
+   so the sign-off's close can keep it as a known survivor.
 
 ## Related
 

@@ -31,7 +31,8 @@ and runs `node <scripts>/sign-off.mjs done`, its last command, on the branch it 
 3. **Log the design findings**, whether or not any gate changed code:
    `node <scripts>/design-findings.mjs <pack>` adds the pack's design findings, fixed or
    justified, to the branch's log under `docs/design-findings/`. The log goes in the commit, so a
-   later sign-off's retro can see a finding recur.
+   later sign-off's retro can see a finding recur. When the mutation gate ran, also run
+   `node <scripts>/known-survivors.mjs add <pack>`, which keeps the verdicts that stand for the next sweep, in the same commit.
 4. **Commit and push** on the feature branch, grouped by concern, each logged decision still a commit
    of its own. Open the PR if the user wants one, noting the gates that ran, and linking the decisions
    issue with how many wait for review, and each criterion the lint printed as left unmet, by its id, and naming each source file it printed as changed since the last code review, by its path. When the issue is a bug, the fix now shows what let it through: read

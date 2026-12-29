@@ -124,7 +124,7 @@ never by dropping the re-review. A cut that breaks this is not reported.
    lesson without evidence is not reported.
 3. Its home: the one file a future session reads at the moment the lesson matters. A trap in a
    tool or a step goes to the skill that owns the step, or to a pack's engine notes when it is
-   stack-specific. A mutant's standing verdict goes to the project's known-survivors file. The
+   stack-specific. A mutant's standing verdict is no lesson: the sign-off keeps it itself. The
    user's preference or correction goes to memory, as a feedback entry. A design finding that
    recurs goes to the stack's lint config or architecture test as a rule a check enforces, since a
    review that has to catch it again each time is not holding it (skrymer-ai ADR 0018): name the

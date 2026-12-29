@@ -70,9 +70,10 @@ one verdict:
   also say whether text, an accessible name, a role or a state carries the same meaning, and if
   none does, say that too. With no issue to read, only the domain rules and the design doc decide.
 
-A line covered by the project's **standing verdicts** keeps that verdict only if the code under
-it hasn't moved. Quote the entry and say whether it moved. A standing entry whose code the change
-deleted is retired.
+A line whose code and mutation a row of the project's **standing verdicts** holds keeps that verdict,
+wherever the line has moved: a script already dropped each row whose mutated text changed. Check only
+that the code and tests its evidence rests on still say so, and judge the line afresh if they don't.
+Its evidence starts with `standing:`, then quotes the row's.
 
 ## Rules of evidence
 
