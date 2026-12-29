@@ -24,6 +24,9 @@ through `verify.mjs browser`, which runs `playwright-cli` (ADR 0012). There is n
 - Seed data over the API (`verify.mjs api`), not through the UI, unless the setup is what you
   are driving. To act as a second user, mint one (`verify.mjs api users 2`) and sign that
   session in as them.
+- **A modal state blocks `snapshot`**: with a file chooser or a dialog open, every command answers
+  that it doesn't handle the modal state. Clear it first, `upload <file>` for a file chooser,
+  `dialog-accept` or `dialog-dismiss` for a dialog, then snapshot again.
 - **The same steps for three or more inputs** go into one script. Drive the first input by single
   commands, to learn the steps. Then `--raw run-code --filename=<file>` runs them for the rest and prints
   what the script returns. It finds each element by role or label, clicks and types as a person
@@ -55,8 +58,22 @@ through `verify.mjs browser`, which runs `playwright-cli` (ADR 0012). There is n
 
 ## Shims
 
-- Force a failure, a hang or a network error with `route` on the one request, never with a real
+- Force a failure or a network error with `route` on the one request, never with a real
   value that happens to fail some other way. Say so in the note, and `unroute` after.
+- `route` can't hold a request or match its method. Add such a route with `run-code`, and pass on
+  what the shim isn't for with `route.fallback()`. Make a hold longer than the commands you run
+  under it, a few seconds each:
+
+  ```sh
+  # hold each save for 15 seconds, then let it through
+  run-code "async page => { await page.route('**/api/orders*', async route => { if (route.request().method() === 'POST') await new Promise(r => setTimeout(r, 15000)); await route.fallback() }) }"
+  # fail each save, while reads go through
+  run-code "async page => { await page.route('**/api/orders*', route => route.request().method() === 'POST' ? route.fulfill({ status: 503, body: '{}' }) : route.fallback()) }"
+  ```
+
+- `route-list` doesn't list a `run-code` route, and `unroute` doesn't remove it, so it would change every
+  later probe. Clear it with `run-code "page => page.unrouteAll({ behavior: 'ignoreErrors' })"`, then
+  `reload`. Name each shim in the note, as you do a `route`.
 - Reload before reading the page again after a shim, or after a write made straight to the API.
   Neither re-reads the page's data, so a stale row isn't a finding until a fresh page shows it.
 
