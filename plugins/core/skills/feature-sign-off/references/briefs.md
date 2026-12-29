@@ -4,7 +4,8 @@ Each judging agent's contract (its angles, rules of evidence and report shape) l
 definition, so a brief carries only what changes per run. Its template, `briefs/<agent>.txt`
 beside this skill, is only those slots. The renderer fills it, and the resolutions pass checks
 each sent brief against the rendered one by exact diff, so a brief is sent as printed or not at
-all:
+all. A pointer to the saved file is not the brief, since nothing shows the agent read it, and a hook refuses
+a launch with anything but the rendered text:
 
 ```
 node <scripts>/brief.mjs <agent> [--label <name>] [--commit <sha>] [--base <ref>] [--issue <file>] --slot <name>=<value> … --slot-file <name>=<file> …

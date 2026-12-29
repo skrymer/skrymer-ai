@@ -155,6 +155,17 @@
         ]
       },
       {
+        "matcher": "^Agent$",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "node \"${CLAUDE_PLUGIN_ROOT}/scripts/judge-brief-guard.mjs\"",
+            "timeout": 5,
+            "statusMessage": "Checking a judge is sent its brief as rendered"
+          }
+        ]
+      },
+      {
         "matcher": "^AskUserQuestion$",
         "hooks": [
           {
