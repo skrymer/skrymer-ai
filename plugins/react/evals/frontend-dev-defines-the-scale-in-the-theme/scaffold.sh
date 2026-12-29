@@ -863,6 +863,7 @@ cat > stryker.config.json <<'SCAFFOLD_EOF'
   "testRunner": "vitest",
   "plugins": ["@stryker-mutator/vitest-runner"],
   "vitest": { "configFile": "vite.config.ts" },
-  "concurrency": 2
+  "concurrency": 2,
+  "cleanTempDir": "always"
 }
 SCAFFOLD_EOF

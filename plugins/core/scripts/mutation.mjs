@@ -29,6 +29,9 @@
  * their own (`react-web`, then `react-web-2`), because the sign-off counts each against its triage;
  * the first sweep on another branch clears them.
  *
+ * The folder a pack's engine works in (`scratch`), when it names one, is removed before the engine runs:
+ * a stopped run leaves copies of the source there, which the root's lint and tests would read.
+ *
  * `SKRYMER_AI_MUTATION_CAP=off` runs the engine without the memory cap.
  */
 
@@ -40,7 +43,7 @@ import { dirname, join, matchesGlob, relative, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { parseArgs } from 'node:util'
 import { changedOnBranch } from './branch.mjs'
-import { ignores, loadConfig, trimRoot } from './config.mjs'
+import { ignores, insideRoot, loadConfig, trimRoot } from './config.mjs'
 import { logEvent } from './events.mjs'
 
 const SCRIPT = fileURLToPath(import.meta.url)
@@ -196,6 +199,7 @@ function sweep(stack, stacks, branch, again, projectDir) {
   const reportName = relative(projectDir, reportPath)
   rmSync(reportPath, { force: true })
   rmSync(survivorsPath, { force: true })
+  clearScratch(stack, rootDir, git)
 
   const log = openSync(logPath, 'w')
   writeSync(
@@ -272,6 +276,16 @@ function sweep(stack, stacks, branch, again, projectDir) {
   if (run.status !== 0) lines.push(`  the engine exited ${exit}; the report was read all the same`)
   if (cap.startsWith('unbounded')) lines.push(`  warning: ${cap}`)
   process.stdout.write(`${lines.join('\n')}\n`)
+}
+
+/**
+ * Removes the folder [stack]'s engine works in, as its pack's `scratch` names it, from [rootDir]. The
+ * project's own config may name it, so one outside the root, or holding a file git tracks, is left.
+ */
+function clearScratch(stack, rootDir, git) {
+  const dir = stack.scratch?.((file) => (existsSync(join(rootDir, file)) ? readFileSync(join(rootDir, file), 'utf8') : null), stack.run)
+  if (!dir || !insideRoot(dir) || resolve(rootDir, dir) === resolve(rootDir)) return
+  if (!git('-C', rootDir, 'ls-files', '--', dir)) rmSync(join(rootDir, dir), { recursive: true, force: true })
 }
 
 const crashed = ({ lost }) => lost === 'crashed'

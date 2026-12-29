@@ -51,7 +51,7 @@ For a React SPA, the steps it takes, to do them by hand: setup wires up the tool
 6. **The test lint plugins**, which the test preset setup copies in takes rules from: `pnpm add -D eslint-plugin-testing-library @vitest/eslint-plugin eslint-plugin-playwright`. Setup names the lines to add to `eslint.config.js`.
 7. **Commit, then run `/core:setup`.** Choose the architecture with `/core:architecture` when setup offers it. Until then, `--check` reports the ADR.
 
-`--check` reports a skipped step: a missing `playwright.config.*`, `test` script or Stryker config (or one without the Vitest runner), and a missing shadcn skill. Without the script, CI's `pnpm test` fails. Without the config, Stryker falls back to its command runner, which runs the whole suite for every mutant, in a worker per core less one, and so can exceed the sweep's memory cap.
+`--check` reports a skipped step: a missing `playwright.config.*`, `test` script or Stryker config (or one without the Vitest runner), an ESLint or Vitest config that takes in the copies of the root Stryker leaves in `.stryker-tmp/` when it is stopped, and a missing shadcn skill. Without the script, CI's `pnpm test` fails. Without the config, Stryker falls back to its command runner, which runs the whole suite for every mutant, in a worker per core less one, and so can exceed the sweep's memory cap.
 
 ### Releases
 

@@ -23,7 +23,8 @@ The project's `stryker.config.json` needs this, the TypeScript checker lines asi
   "vitest": { "configFile": "vite.config.ts" },
   "checkers": ["typescript"],
   "tsconfigFile": "tsconfig.app.json",
-  "concurrency": 2
+  "concurrency": 2,
+  "cleanTempDir": "always"
 }
 ```
 
@@ -38,6 +39,10 @@ The project's `stryker.config.json` needs this, the TypeScript checker lines asi
   Vite apps, `vitest.config.ts` where the project keeps one apart.
 - **A file no unit test loads can't be swept alone**, such as the app's entry: Stryker ends with "No tests
   were executed". The sweep stops and says so. Check that no test of it exists, then test the change by hand.
+- **`cleanTempDir: "always"` deletes Stryker's copies of the root after a failed run too.** A stopped
+  run still leaves them in `.stryker-tmp/` (or the config's `tempDirName`). The next sweep clears
+  them, and ESLint's `globalIgnores` must hold the folder, as must Vitest's `exclude` where its
+  `include` reaches the folder.
 - **Pin `concurrency` low.** The sweep runs Stryker under a 10G memory cap with no swap, and
   Stryker's default is a worker per core less one, each a Vitest runner with jsdom, plus a
   checker each when the TypeScript checker is on. Past the cap the run is killed, and the sweep

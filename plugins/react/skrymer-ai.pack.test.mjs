@@ -10,7 +10,7 @@ import { tempDir } from '../core/scripts/temp-dir.mjs'
 import { ESLINT } from '../web-e2e/lint/eslint-pin.mjs'
 import { committed, regenerationStep } from '../core/scripts/regeneration.mjs'
 import kotlinSpring from '../kotlin-spring/skrymer-ai.pack.mjs'
-import pack, { API_CLIENT, HEY_API_VERSIONS, MSW_PRESET, TEST_RULES, withPlainMswBans, withProviderTestRules, withTestRules, withPresetsFormatIgnored, ignoresPath, withE2eHooksOff, withMswBans, apiStarterFiles, PNPM_MAJOR, openApiTsConfig, withApiProxy, withClientFormatIgnored, withClientLintIgnored, withWorkflowFormatIgnored, withGenerateScript, withPmOnFail, withPnpmPin, withReleaseAge, withTestProject, withQueryClient, withStyleNonceApplied, withStarterScreen, withTestScripts, withTestTypes, withThemeSwitchingClass, withThemeSwitchingRule } from './skrymer-ai.pack.mjs'
+import pack, { API_CLIENT, HEY_API_VERSIONS, MSW_PRESET, TEST_RULES, withPlainMswBans, withProviderTestRules, withTestRules, withPresetsFormatIgnored, ignoresPath, withE2eHooksOff, withMswBans, apiStarterFiles, PNPM_MAJOR, openApiTsConfig, withApiProxy, withClientFormatIgnored, withClientLintIgnored, withStrykerTempLintIgnored, withWorkflowFormatIgnored, withGenerateScript, withPmOnFail, withPnpmPin, withReleaseAge, withTestProject, withQueryClient, withStyleNonceApplied, withStarterScreen, withTestScripts, withTestTypes, withThemeSwitchingClass, withThemeSwitchingRule } from './skrymer-ai.pack.mjs'
 
 /** A backend as the wizard tells a frontend of it: its port, and its OpenAPI document from the frontend's folder. */
 const BACKEND = { port: 8080, document: '../backend/openapi.json' }
@@ -1335,6 +1335,97 @@ test('the mutation sweep has Stryker delete its sandbox after a failed run too, 
   // When its clean-up option is read
   // Then it always cleans, not only after a success
   assert.equal(run[run.indexOf('--cleanTempDir') + 1], 'always')
+})
+
+test('a new frontend\u2019s ESLint and Vitest leave out the copies of the root a stopped Stryker run leaves', () => {
+  // Given shadcn's ESLint config and the starters, with the wizard's steps for a frontend alone and beside a backend
+  const lintOf = (api) => pack.create.steps({ name: 'shop', api }).filter(({ edit }) => edit === 'eslint.config.js').reduce((text, { change }) => change(text), SHADCN_ESLINT)
+  const starterAt = (path) => pack.create.steps({ name: 'shop' }).find(({ write }) => write === path).content()
+  const eslint = lintOf(null)
+  const besideBackend = lintOf(BACKEND)
+
+  // When setup reads the root the wizard leaves
+  const root = { 'package.json': JSON.stringify({ devDependencies: { vitest: '5.1.2' } }), 'eslint.config.js': eslint, 'vite.config.ts': starterAt('vite.config.ts'), 'stryker.config.json': starterAt('stryker.config.json') }
+  const steps = handOf(root, [], 'web', { mutation: pack.mutation }).filter(({ todo }) => todo.includes('.stryker-tmp'))
+
+  // Then ESLint's global ignores hold the folder, once, Vitest collects from src and test alone, a failed run cleans up, and nothing is left to do
+  assert.match(eslint, /globalIgnores\(\["dist", '\.stryker-tmp'\]\)/)
+  assert.match(besideBackend, /globalIgnores\(\["dist", '\.stryker-tmp', 'src\/api\/generated'\]\)/)
+  assert.equal(withStrykerTempLintIgnored(eslint), eslint)
+  assert.equal(JSON.parse(root['stryker.config.json']).cleanTempDir, 'always')
+  assert.deepEqual(steps, [])
+})
+
+test('setup reports a flat ESLint config that doesn\u2019t ignore Stryker\u2019s temp dir, and nothing once it does', () => {
+  // Given a root on Stryker, under ESLint configs that ignore its temp dir in each way ESLint honours, or don't
+  const configs = {
+    none: 'export default []\n',
+    others: "export default defineConfig([globalIgnores(['dist', 'coverage/**'])])\n",
+    scoped: "export default [{ files: ['src/**'], ignores: ['.stryker-tmp/**'], rules: {} }]\n",
+    commented: "export default [/* globalIgnores(['.stryker-tmp']) */]\n",
+    unignored: "export default [globalIgnores(['.stryker-tmp', '!.stryker-tmp'])]\n",
+    named: "export default [globalIgnores(['dist', '.stryker-tmp'])]\n",
+    folder: "export default [globalIgnores(['.stryker-tmp/'])]\n",
+    contents: "export default [{ name: 'ignores', ignores: ['**/.stryker-tmp/**'] }]\n",
+    braces: "export default [{ ignores: ['**/{dist,.stryker-tmp}/**'] }]\n",
+    dots: "export default [{ ignores: ['**/.*'], name: 'dots' }]\n",
+    builtInCode: 'export default [globalIgnores([...IGNORED])]\n',
+    byVariable: 'export default [globalIgnores(IGNORED)]\n',
+  }
+
+  // When setup's steps are read
+  const asked = Object.entries(configs).filter(([, eslint]) => handOf({ 'package.json': '{}', 'eslint.config.js': eslint, 'stryker.config.json': '{ "testRunner": "vitest" }' }, [], 'web', { mutation: pack.mutation }).some(({ path, todo }) => path === 'eslint.config.js' && todo.includes(".stryker-tmp' to its globalIgnores")))
+
+  // Then only a config that would lint the copies is named
+  assert.deepEqual(asked.map(([name]) => name), ['none', 'others', 'scoped', 'commented', 'unignored'])
+  // And one including a .gitignore that holds the folder is not, nor a root whose sweep the sign-off doesn't run
+  const byGit = { 'package.json': '{}', '.gitignore': '.stryker-tmp/\n', 'eslint.config.js': 'export default [includeIgnoreFile(gitignore)]\n', 'stryker.config.json': '{ "testRunner": "vitest" }' }
+  assert.deepEqual(handOf(byGit, [], 'web', { mutation: pack.mutation }), [])
+  assert.deepEqual(handOf({ 'package.json': '{}', 'eslint.config.js': configs.none }, [], 'web'), [])
+})
+
+test('setup follows the temp dir the Stryker config names, and asks nothing of one outside the root or built in code', () => {
+  // Given a root whose ESLint config ignores Stryker's default folder, under Stryker configs naming their own, one of them by the sweep's command
+  const root = (config) => ({ 'package.json': '{}', 'eslint.config.js': "export default [globalIgnores(['.stryker-tmp'])]\n", ...config })
+  const roots = {
+    own: root({ 'stryker.config.json': '{ "testRunner": "vitest", "tempDirName": "tmp/stryker/" }' }),
+    commented: root({ 'stryker.conf.mjs': "export default { testRunner: 'vitest', // tempDirName: 'other'\n}\n" }),
+    outside: root({ 'stryker.config.json': '{ "testRunner": "vitest", "tempDirName": "../stryker" }' }),
+    theRoot: root({ 'stryker.config.json': '{ "testRunner": "vitest", "tempDirName": "." }' }),
+    builtInCode: root({ 'stryker.conf.mjs': "export default { testRunner: 'vitest', tempDirName: TEMP }\n" }),
+  }
+  const byCommand = { ...pack.mutation, run: ['pnpm', 'exec', 'stryker', 'run', 'config/stryker.json', '--mutate', '{targets}'] }
+
+  // When setup's steps are read, and the folder the sweep clears
+  const asked = Object.fromEntries(Object.entries(roots).map(([name, files]) => [name, handOf(files, [], 'web', { mutation: pack.mutation }).map(({ todo }) => /add '([^']+)' to its globalIgnores/.exec(todo)?.[1])]))
+  const cleared = Object.fromEntries(Object.entries(roots).map(([name, files]) => [name, pack.mutation.scratch(rootOf(files), pack.mutation.run)]))
+  const named = root({ 'config/stryker.json': '{ "tempDirName": "sandboxes" }' })
+
+  // Then its own folder is asked for and cleared, and one that isn't a folder in the root never is
+  assert.deepEqual(asked, { own: ['tmp/stryker'], commented: [], outside: [], theRoot: [], builtInCode: [] })
+  assert.deepEqual(cleared, { own: 'tmp/stryker', commented: '.stryker-tmp', outside: null, theRoot: null, builtInCode: null })
+  assert.match(handOf(named, [], 'web', { mutation: byCommand })[0].todo, /add 'sandboxes' to its globalIgnores/)
+  assert.equal(pack.mutation.scratch(rootOf(named), byCommand.run), 'sandboxes')
+})
+
+test('setup reports a Vitest config that would collect the tests in Stryker\u2019s copies, and nothing where its include or exclude keeps them out', () => {
+  // Given a root on Stryker under Vitest configs, Vitest's own exclude holding only node_modules and .git
+  const tests = {
+    defaults: "environment: 'jsdom'",
+    everywhere: "include: ['**/*.test.ts']",
+    otherExclude: "exclude: [...configDefaults.exclude, 'e2e/**']",
+    coverageOnly: "coverage: { exclude: ['.stryker-tmp/**'] }",
+    anchored: "include: ['{src,test}/**/*.{test,spec}.{ts,tsx}'], coverage: { include: ['**/*.ts'] }",
+    excluded: "exclude: [...configDefaults.exclude, '.stryker-tmp/**']",
+    byVariable: 'exclude: EXCLUDED',
+  }
+  const root = (test) => ({ 'package.json': JSON.stringify({ devDependencies: { vitest: '5.1.2' } }), 'vite.config.ts': `export default defineConfig({ test: { ${test} } })\n`, 'stryker.config.json': '{ "testRunner": "vitest" }' })
+
+  // When setup's steps are read
+  const asked = Object.entries(tests).filter(([, test]) => handOf(root(test), [], 'web', { mutation: pack.mutation }).some(({ path, todo }) => path === 'vite.config.ts' && todo.includes("'.stryker-tmp/**'")))
+
+  // Then only a config whose include reaches the folder without an exclude of it is named
+  assert.deepEqual(asked.map(([name]) => name), ['defaults', 'everywhere', 'otherExclude', 'coverageOnly'])
 })
 
 test('the mutation sweep needs Stryker resolvable in the root', () => {

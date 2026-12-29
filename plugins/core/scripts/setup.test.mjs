@@ -17,7 +17,7 @@ const MARKETPLACE_ENTRY = { source: { source: 'github', repo: 'skrymer/skrymer-a
 /** The step by hand setup names for a react root in a project with no Playwright config. */
 const PLAYWRIGHT_TODO = 'add Playwright and its config: a web app has end-to-end tests (ADR 0016), so web-e2e runs beside react. The config may sit in an e2e package beside the root instead.'
 const TEST_SCRIPT_TODO = 'add a "test" script that runs the unit tests once, such as "vitest run": the react pack\'s check runs it, so without one CI fails.'
-const STRYKER_TODO = 'add Stryker\'s config with its Vitest runner (testRunner "vitest"): without one, Stryker runs the whole suite per mutant in one process per core, and the mutation sweep can run out of memory. See the frontend-dev skill\'s Stryker reference.'
+const STRYKER_TODO = 'add Stryker\'s config with its Vitest runner (testRunner "vitest") and cleanTempDir "always": without one, Stryker runs the whole suite per mutant in one process per core, and the mutation sweep can run out of memory. See the frontend-dev skill\'s Stryker reference.'
 
 /** A Spring Boot build that doesn't name Konsist, as one is before adoption. */
 const BARE_SPRING_BUILD = `plugins {
@@ -5003,8 +5003,8 @@ test('a frontend generating its MSW handlers gets the web-e2e MSW lint preset co
 
 test('setup reports a frontend generating its MSW handlers whose ESLint config lacks the preset, or spreads it without generatedHandlers, and check flags each, without editing the config', () => {
   // Given a frontend generating its handlers whose ESLint config spreads no preset, and one spreading it without the ban
-  const missing = 'export default [{ ignores: ["dist"] }]\n'
-  const withoutBan = 'import { mswBans } from "./eslint/msw-bans.mjs"\n\nexport default [...mswBans()]\n'
+  const missing = 'export default [{ ignores: ["dist", ".stryker-tmp"] }]\n'
+  const withoutBan = 'import { mswBans } from "./eslint/msw-bans.mjs"\n\nexport default [{ ignores: [".stryker-tmp"] }, ...mswBans()]\n'
   const repos = [missing, withoutBan].map((eslint) => fixtureRepo({ ...generatingApp(eslint), 'web/eslint/msw-bans.mjs': MSW_PRESET_SOURCE }))
 
   // When each is planned and checked

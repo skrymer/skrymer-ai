@@ -52,7 +52,7 @@
  * which React's hooks rule would take for React's.
  */
 import { readFileSync, readdirSync } from 'node:fs'
-import { join, posix, relative } from 'node:path'
+import { join, matchesGlob, posix, relative } from 'node:path'
 import { fileURLToPath } from 'node:url'
 
 /**
@@ -166,7 +166,7 @@ export default {
     const at = root === '.' ? '' : root
     return [
       ...(check.some(runsTestScript) ? testScriptSteps(read) : []),
-      ...(mutation?.engine === 'stryker' && !namesStrykerConfig(mutation.run) ? strykerSteps(read, files) : []),
+      ...(mutation?.engine === 'stryker' ? [...(namedStrykerConfig(mutation.run) ? [] : strykerSteps(read, files)), ...strykerTempSteps(read, mutation.run)] : []),
       ...apiClientSteps(read, documents, at),
       ...(apiClient(read)?.handlers !== true && lintsMswTests(read) ? mswPresetSteps(read, packageJson(read), at) : []),
       ...testRulesSteps(read, at),
@@ -286,6 +286,8 @@ export default {
     // Files no unit test loads, such as the app's entry, make Stryker fail with no report. So does a config that finds no test.
     noTestRan: /ConfigError: No tests were executed/,
     report: 'reports/mutation/mutation.json',
+    // What a stopped run leaves, cleared before the next: the root's lint and tests would read the copies in it.
+    scratch: (read, run) => strykerTempDir(read, run),
     memory: '10G',
     notes: 'skills/frontend-dev/references/stryker.md',
   },
@@ -681,6 +683,26 @@ function lintsMswTests(read) {
 const VITEST_CONFIGS = ['vitest', 'vite'].flatMap((name) => ['ts', 'mts', 'cts', 'js', 'mjs', 'cjs'].map((extension) => `${name}.config.${extension}`))
 
 /**
+ * The `test` block of the config Vitest reads in the root [read] reads: the `config` file, and the
+ * block's `code` with its comments blanked and `bare`, its strings blanked too. Null when the root
+ * tests with no Vitest, or its config can't be read from here, such as one merged from another module.
+ */
+function vitestTests(read) {
+  const pkg = packageJson(read)
+  if (typeof (pkg?.devDependencies?.vitest ?? pkg?.dependencies?.vitest) !== 'string') return null
+  const config = VITEST_CONFIGS.find((name) => read(name) !== null)
+  // A config named on the command line, or a workspace file, decides in its place.
+  if (!config || Object.values(pkg.scripts ?? {}).some((script) => /\bvitest\b.*\s(?:--config|-c)\b/.test(script)) || ['ts', 'js', 'mts', 'mjs', 'json'].some((extension) => read(`vitest.workspace.${extension}`) !== null)) return null
+  const code = withoutComments(read(config))
+  const bare = withoutStrings(code)
+  const at = bare.search(/\btest\s*:\s*\{/)
+  if (at < 0 || /\bmergeConfig\b|\bprojects\s*:|\bextends\s*:/.test(bare)) return null
+  const open = bare.indexOf('{', at)
+  const end = closing(bare, open)
+  return { config, code: code.slice(open, end), bare: bare.slice(open, end) }
+}
+
+/**
  * The steps by hand for a root testing React components with Vitest whose config leaves `globals`
  * off, or whose setup files leave StrictMode off: Testing Library then neither unmounts between tests
  * nor turns React's act warnings on, and no test catches an effect that doesn't clean up. A config
@@ -690,20 +712,12 @@ function testSetupSteps(read) {
   const pkg = packageJson(read)
   const has = (name) => typeof (pkg?.devDependencies?.[name] ?? pkg?.dependencies?.[name]) === 'string'
   if (!has('vitest') || !has('@testing-library/react')) return []
+  const tests = vitestTests(read)
+  if (!tests || /\.\.\.(?!\s*(?:configDefaults\.exclude|defaultExclude)\b)/.test(tests.bare)) return []
+  const { config, bare: block } = tests
   const scripts = Object.values(pkg.scripts ?? {})
-  const config = VITEST_CONFIGS.find((name) => read(name) !== null)
-  // A config named on the command line, or a workspace file, decides in its place.
-  if (!config || scripts.some((script) => /\bvitest\b.*\s(?:--config|-c)\b/.test(script)) || ['ts', 'js', 'mts', 'mjs', 'json'].some((extension) => read(`vitest.workspace.${extension}`) !== null)) return []
-  const code = withoutComments(read(config))
-  const bare = withoutStrings(code)
-  const at = bare.search(/\btest\s*:\s*\{/)
-  if (at < 0 || /\bmergeConfig\b|\bprojects\s*:|\bextends\s*:/.test(bare)) return []
-  const open = bare.indexOf('{', at)
-  const end = closing(bare, open)
-  const block = bare.slice(open, end)
-  if (/\.\.\./.test(block)) return []
   const source = (path) => (read(path) === null ? null : withoutComments(read(path)))
-  const listed = /\bsetupFiles\s*:\s*(\[[^\]]*\]|["'][^"']+["'])/.exec(code.slice(open, end))?.[1]
+  const listed = /\bsetupFiles\s*:\s*(\[[^\]]*\]|["'][^"']+["'])/.exec(tests.code)?.[1]
   // Built in code, such as resolve(…), it names no file to read here.
   if (listed === undefined && /\bsetupFiles\b/.test(block)) return []
   // A bare name is a package, such as jest-dom's own setup, and sets neither.
@@ -1092,16 +1106,97 @@ const STRYKER_CONFIG = /^\.?stryker\.conf(?:ig)?\.(?:json|js|mjs|cjs)$/
 /** A config that runs Stryker's Vitest runner, in JSON or JavaScript. */
 const VITEST_RUNNER = /["']?testRunner["']?\s*:\s*["']vitest["']/
 const TEST_SCRIPT_TODO = 'add a "test" script that runs the unit tests once, such as "vitest run": the react pack\'s check runs it, so without one CI fails.'
-const STRYKER_TODO = 'add Stryker\'s config with its Vitest runner (testRunner "vitest"): without one, Stryker runs the whole suite per mutant in one process per core, and the mutation sweep can run out of memory. See the frontend-dev skill\'s Stryker reference.'
+const STRYKER_TODO = 'add Stryker\'s config with its Vitest runner (testRunner "vitest") and cleanTempDir "always": without one, Stryker runs the whole suite per mutant in one process per core, and the mutation sweep can run out of memory. See the frontend-dev skill\'s Stryker reference.'
 
 /** Whether [command] runs the root's `test` script, through any package manager the toolchain may run the check with. */
 const runsTestScript = ([manager, ...rest]) => ['pnpm', 'npm', 'yarn', 'bun'].includes(manager) && ['test', 'run test'].includes(rest.join(' '))
 
-/** Whether the Stryker command [run] names its config file, the positional argument of `stryker run`, so the root's own needn't exist. */
-function namesStrykerConfig(run) {
+/** The config file the Stryker command [run] names, the positional argument of `stryker run`, so the root's own needn't exist, or undefined. */
+function namedStrykerConfig(run) {
   const at = run.indexOf('stryker')
   const next = at >= 0 && run[at + 1] === 'run' ? run[at + 2] : undefined
-  return next !== undefined && !next.startsWith('-')
+  return next?.startsWith('-') ? undefined : next
+}
+
+/** Every name [STRYKER_CONFIG] matches, for a [read] that can't list the root. */
+const STRYKER_CONFIGS = ['', '.'].flatMap((dot) => ['conf', 'config'].flatMap((name) => ['json', 'js', 'mjs', 'cjs'].map((extension) => `${dot}stryker.${name}.${extension}`)))
+
+/**
+ * The folder in the root [read] reads that Stryker, run by [run], copies the root into for each worker:
+ * its config's `tempDirName`, else its default (https://stryker-mutator.io/docs/stryker-js/configuration/#tempdirname-string).
+ * Null when the config builds the name in code, or puts the folder outside the root.
+ */
+function strykerTempDir(read, run) {
+  const config = namedStrykerConfig(run) ?? STRYKER_CONFIGS.find((name) => read(name) !== null)
+  const code = withoutComments((config && read(config)) ?? '')
+  if (!/\btempDirName\b/.test(code)) return '.stryker-tmp'
+  const name = /\btempDirName["']?\s*:\s*(["'])([^"'\n]+)\1/.exec(code)?.[2]
+  const dir = name && posix.normalize(name).replace(/\/$/, '')
+  return dir && dir !== '.' && !dir.startsWith('..') && !posix.isAbsolute(dir) ? dir : null
+}
+
+/** Whether [globs], a config's own ignores in order, leave out the folder [dir], itself or everything in it: the last to match it decides, a `!` one keeping it. */
+function leavesOut(globs, dir) {
+  const matches = (glob) => [dir, `${dir}/sandbox`].some((path) => matchesGlob(path, glob.replace(/^!/, '').replace(/^\.?\//, '').replace(/\/$/, '')))
+  return globs.findLast(matches)?.startsWith('!') === false
+}
+
+/** Where the value of [block]'s own [key] starts, an object's code with its strings blanked, or -1; a key of an object nested in it is not its own. */
+const ownValue = (block, key) => {
+  const depth = (code) => (code.match(/[[{(]/g) ?? []).length - (code.match(/[\]})]/g) ?? []).length
+  const own = [...block.matchAll(new RegExp(`\\b${key}\\s*:\\s*`, 'g'))].find(({ index }) => depth(block.slice(0, index)) === 1)
+  return own ? own.index + own[0].length : -1
+}
+
+/** The strings in [list], the code of an array literal, or null when it holds anything else but a spread of the tool's own defaults, which only running the config would tell. */
+function stringsIn(list) {
+  const strings = [...list.matchAll(/"((?:\\.|[^"\\\n])*)"|'((?:\\.|[^'\\\n])*)'|`([^`$]*)`/g)].map((match) => match[1] ?? match[2] ?? match[3])
+  const rest = list.replace(/"(?:\\.|[^"\\\n])*"|'(?:\\.|[^'\\\n])*'|`[^`$]*`/g, '').replace(/\.\.\.\s*(?:configDefaults\.exclude|defaultExclude)\b/g, '')
+  return /^\s*\[[\s,]*\]?\s*$/.test(rest) ? strings : null
+}
+
+/**
+ * The patterns the flat ESLint config [code], comments blanked, ignores in every file it lints: those
+ * passed to `globalIgnores`, and those of an object holding nothing else, but for its `name`
+ * (https://eslint.org/docs/latest/use/configure/ignore). Null when a list is built in code.
+ */
+function globalIgnoresIn(code) {
+  const bare = withoutStrings(code)
+  const lists = [...bare.matchAll(/\bglobalIgnores\s*\(\s*|\{\s*(?:name\s*:\s*["'`][^"'`]*["'`]\s*,\s*)?ignores\s*:\s*/g)].flatMap((match) => {
+    const start = match.index + match[0].length
+    const end = bare[start] === '[' ? closing(bare, start) + 1 : start + /^[^,)}]*/.exec(bare.slice(start))[0].length
+    const alone = match[0].startsWith('globalIgnores') || /^\s*,?\s*(?:name\s*:\s*["'`][^"'`]*["'`]\s*,?\s*)?\}/.test(bare.slice(end))
+    return alone ? [stringsIn(code.slice(start, end))] : []
+  })
+  return lists.includes(null) ? null : lists.flat()
+}
+
+/**
+ * The steps by hand for a root, read by [read], whose Stryker, run by [run], makes copies of it in a
+ * folder its flat ESLint config or its Vitest config doesn't leave out: ESLint reads no .gitignore, and
+ * Vitest excludes only node_modules and .git (https://vitest.dev/config/exclude), so what a stopped run
+ * leaves fails the lint and runs the tests twice. A config whose patterns are built in code is left alone.
+ */
+function strykerTempSteps(read, run) {
+  const dir = strykerTempDir(read, run)
+  if (dir === null) return []
+  const left = `${dir}, where Stryker copies the root for each worker and a stopped run leaves the copies`
+  const eslint = FLAT_CONFIGS.find((name) => read(name) !== null)
+  const code = eslint ? withoutComments(read(eslint)) : ''
+  const byGit = /\bincludeIgnoreFile\s*\(/.test(code) && leavesOut((read('.gitignore') ?? '').split(/\r?\n/), dir)
+  const ignored = globalIgnoresIn(code)
+  const vitest = vitestTests(read)
+  // The test block's own list, not its coverage's: null when it is built in code.
+  const list = (key) => {
+    const at = vitest ? ownValue(vitest.bare, key) : -1
+    return at < 0 ? [] : stringsIn(vitest.code.slice(at, closing(vitest.bare, at) + 1))
+  }
+  const [include, exclude] = [list('include'), list('exclude')]
+  const collected = vitest && include && exclude && (!include.length || include.some((glob) => /^!?(?:\.\/)?\*/.test(glob))) && !leavesOut(exclude, dir)
+  return [
+    ...(eslint && !byGit && ignored && !leavesOut(ignored, dir) ? [{ path: eslint, todo: `doesn't ignore ${left}, which lint then fails on: add '${dir}' to its globalIgnores([...]).` }] : []),
+    ...(collected ? [{ path: vitest.config, todo: `doesn't exclude ${left}, whose tests Vitest then runs too: import { configDefaults } from 'vitest/config' and set test.exclude to [...configDefaults.exclude, '${dir}/**'], or add '${dir}/**' to the exclude it has.` }] : []),
+  ]
 }
 
 /** The root's package.json, read by [read], or null when it has none; one that doesn't parse is a SyntaxError naming it. */
@@ -1237,6 +1332,7 @@ function createSteps(name, api, styleNonce = false) {
     { name: 'Add the test scripts', edit: 'package.json', change: withTestScripts },
     ...(besideStack(api) ? [{ name: 'Add the script that runs the stack specs', edit: 'package.json', change: withStackScript }] : []),
     { name: 'Ignore the test reports', edit: '.gitignore', change: (text) => `${text.trimEnd()}\n${CREATE_IGNORED.join('\n')}\n` },
+    { name: 'Leave Stryker’s copies of the root out of ESLint', edit: 'eslint.config.js', change: withStrykerTempLintIgnored },
     { name: 'Let the Playwright fixtures under e2e/ call use()', edit: 'eslint.config.js', change: withE2eHooksOff },
     // Setup's planner, which runs after these steps, copies the preset in (ADR 0044).
     { name: 'Hold the tests to the testing skills’ rules', edit: 'eslint.config.js', change: api?.document ? withProviderTestRules : withTestRules },
@@ -1453,11 +1549,17 @@ export function withGenerateScript(text) {
 }
 
 /** [text], shadcn's eslint.config.js, with the generated client among its global ignores: the generated code uses `any`, and Hey API says to ignore its output (https://heyapi.dev/openapi-ts/configuration/output). */
-export function withClientLintIgnored(text) {
-  if (text.includes(`'${API_CLIENT}'`) || text.includes(`"${API_CLIENT}"`)) return text
+export const withClientLintIgnored = (text) => withLintIgnored(text, API_CLIENT)
+
+/** [text], shadcn's eslint.config.js, with Stryker's temp dir among its global ignores: ESLint reads no .gitignore, so it lints the copies of the root a stopped run leaves there. */
+export const withStrykerTempLintIgnored = (text) => withLintIgnored(text, '.stryker-tmp')
+
+/** [text], an ESLint flat config, with [path] among its global ignores. */
+function withLintIgnored(text, path) {
+  if (text.includes(`'${path}'`) || text.includes(`"${path}"`)) return text
   const ignores = /globalIgnores\(\[([^\]]*)\]\)/
-  if (!ignores.test(text)) throw new Error('eslint.config.js has no globalIgnores([...]) to add the generated API client to')
-  return text.replace(ignores, (_, names) => `globalIgnores([${names.trim() ? `${names.trim()}, ` : ''}'${API_CLIENT}'])`)
+  if (!ignores.test(text)) throw new Error(`eslint.config.js has no globalIgnores([...]) to add ${path} to`)
+  return text.replace(ignores, (_, names) => `globalIgnores([${names.trim() ? `${names.trim()}, ` : ''}'${path}'])`)
 }
 
 /**

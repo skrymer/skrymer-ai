@@ -862,3 +862,37 @@ test('many survivors over one changed line, each starting on a line of its own, 
   // Then one is to judge
   assert.match(sweep(dir, 'run', 'react', 'web').out, /to judge: 1, /)
 })
+
+test('a sweep clears the scratch folder its pack names before the engine runs, and leaves the root of a pack naming none', () => {
+  // Given a React root and a Kotlin one, each with a sandbox a stopped run left, and engines that record what they find
+  const engine = `${ENGINE}writeFileSync('found.json', JSON.stringify(existsSync('.stryker-tmp/sandbox-1')))\n`
+  const dir = gitProject(
+    { 'web/src/utils/cart.ts': 'export const total = 1\n', 'api/src/main/kotlin/acme/shop/Order.kt': 'package acme.shop\n\nclass Order(val id: Int)\n' },
+    { ...BASE, 'web/engine.mjs': engine, 'api/engine.mjs': engine, 'web/engine-report': strykerReport('Killed') }
+  )
+  for (const root of ['web', 'api']) {
+    mkdirSync(join(dir, root, '.stryker-tmp/sandbox-1/src'), { recursive: true })
+    writeFileSync(join(dir, root, '.stryker-tmp/sandbox-1/src/cart.ts'), 'export const total = 0\n')
+  }
+
+  // When each stack's sweep runs
+  sweep(dir, 'run', 'react')
+  sweep(dir, 'run', 'kotlin-spring')
+
+  // Then React's engine finds its folder gone, and the Kotlin root's is as it was
+  assert.equal(readFileSync(join(dir, 'web/found.json'), 'utf8'), 'false')
+  assert.equal(existsSync(join(dir, 'web/.stryker-tmp')), false)
+  assert.equal(readFileSync(join(dir, 'api/found.json'), 'utf8'), 'true')
+})
+
+test('a sweep leaves a scratch folder that holds a file git tracks', () => {
+  // Given a Stryker config naming the root's own source folder as its temp dir
+  const dir = gitProject({ 'web/src/utils/cart.ts': 'export const total = 1\n' }, { ...BASE, 'web/stryker.config.json': '{ "tempDirName": "src" }\n', 'web/engine-report': strykerReport('Killed') })
+
+  // When the sweep runs
+  const { status, out } = sweep(dir, 'run', 'react')
+
+  // Then it runs and the source is still there
+  assert.equal(status, 0, out)
+  assert.ok(existsSync(join(dir, 'web/src/utils/cart.ts')))
+})
