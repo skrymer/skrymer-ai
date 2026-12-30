@@ -391,7 +391,7 @@ const kernelSaid = (day, time, message, boot = 'b2') => [`2026-12-${day}T${time}
 const BEGINS = kernelSaid('01', '00:00:00', 'Linux version 6.17.0', 'b1')
 
 test('the time the computer was asleep is in no active time, agent time or speed, and the time nothing ran says how much it was', () => {
-  // Given a sign-off of six hours in which the computer slept twice in its agent's call of two, once for 30 minutes and once for 20 to a new boot, and for 40 minutes while nothing ran
+  // Given a sign-off of six hours in which the computer slept twice in its agent's call of two, once for 30 minutes and once for 20 to a new boot, for 40 minutes while nothing ran, and for two hours after its close
   const dir = gitProject({ 'README.md': 'cart\n' })
   const agents = [{ id: 'a1', type: 'core:break-it-tester', entries: [['10:10:00', 'said', 'Break it.'], ['10:10:30', 'call', 't1'], ['12:10:30', 'returned', 't1'], ['12:11:00', 'wrote', 'Nothing broke.']] }]
   const spec = signedOff({ entries: [], agents, events: [['10:02:00', 'brief', { name: 'break-it-tester', agent: 'break-it-tester', sha256: 'x' }], ['10:03:00', 'brief', { name: 'break-it-tester-2', agent: 'break-it-tester', sha256: 'y' }]] })
@@ -405,6 +405,8 @@ test('the time the computer was asleep is in no active time, agent time or speed
     kernelSaid(spec.day, '11:40:00', 'Linux version 6.17.0'),
     kernelSaid(spec.day, '14:00:00', 'PM: hibernation: hibernation entry (platform)'),
     kernelSaid(spec.day, '14:40:00', 'PM: hibernation: hibernation exit'),
+    kernelSaid(spec.day, '17:00:00', 'PM: suspend entry (s2idle)'),
+    kernelSaid(spec.day, '19:00:00', 'PM: suspend exit'),
   ])
 
   // When the report runs with no sleep known, and with that journal

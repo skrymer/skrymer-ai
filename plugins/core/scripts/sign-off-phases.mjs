@@ -129,7 +129,11 @@ export function walk(entries, isSkill, state) {
       const kind = state.checks.get(block.tool_use_id)
       if (kind === 'check') state.failed = block.is_error === true
       if (kind === 'halt') state.halted = block.is_error === true
-      if (kind === 'done' && block.is_error !== true && isRunning(state)) end(state, at)
+      if (kind === 'done' && block.is_error !== true) {
+        // One the user left is over too, so no later sign takes it up.
+        state.resumes = null
+        if (isRunning(state)) end(state, at)
+      }
     }
     if (isRunning(state) && state.invoked.has(SIGN_OFF_CLOSE) && reports(entry)) end(state, at)
     return { skill: skill ?? NO_SKILL, phase: state.phase }

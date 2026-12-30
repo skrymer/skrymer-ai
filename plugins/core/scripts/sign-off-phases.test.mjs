@@ -64,6 +64,15 @@ test('a sign-off taken up again ends at its real end, and one re-entered stays t
   assert.deepEqual([two.now, two.entered, two.runs], ['re-entered', 2, [[0, 4], [5, null]]])
 })
 
+test('a sign-off typed again after another skill is a second run, which a later check leaves as it is', () => {
+  // Given a sign-off the user left by typing another skill and then typed again
+  // When a check follows
+  const { now, entered, runs } = stand(LEFT, typed('core:feature-sign-off'), ran(CHECK))
+
+  // Then it is in its re-entry, the first run over where it was left
+  assert.deepEqual({ now, entered, runs }, { now: 're-entered', entered: 2, runs: [[0, 2], [3, null]] })
+})
+
 test('a sign-off left after a failed check stays left until it is started again', () => {
   // Given a failed check followed by a prompt or by another skill, and then a check, a brief or a phase skill
   const lefts = [said('Fix the cart.'), typed('core:diagnose'), loaded('core:tdd')]
@@ -79,7 +88,7 @@ test('a sign-off left after a failed check stays left until it is started again'
 })
 
 test('no other brief, no command that only names one or the check, and no sign outside a left sign-off starts one', () => {
-  // Given briefs of the agents other skills launch, commands that name a sign without running it, and signs with no sign-off, or one that is over
+  // Given briefs of the agents other skills launch, commands that name a sign without running it, and signs with no sign-off, or one that is over, its end recorded before or after the user left it
   const naming = [
     'node /p/brief.mjs mutant-triager --label react-web --slot what=adversary',
     'node /p/brief.mjs check-adrs',
@@ -96,11 +105,15 @@ test('no other brief, no command that only names one or the check, and no sign o
   const left = naming.map((command) => stand(LEFT, ran(command)).now)
   const never = [ran(CHECK), ran(BRIEF), loaded('core:sign-off-judging')].map((sign) => stand(typed('core:diagnose'), sign).now)
   const ended = [ran(CHECK), ran(BRIEF)].map((sign) => stand(over, typed('core:diagnose'), sign))
+  const endedLeft = [ran(CHECK), ran(BRIEF), loaded('core:sign-off-judging')].map((sign) => stand(LEFT, ran('node /p/scripts/sign-off.mjs done'), sign))
+  const notEnded = stand(LEFT, ran('node /p/scripts/sign-off.mjs done', true), ran(CHECK))
 
-  // Then the left ones stay left, none begins where there was none, and an ended one keeps its end
+  // Then the left ones stay left, none begins where there was none, and an ended one keeps its end, but one whose done failed goes on
   assert.deepEqual(left, naming.map(() => 'left'))
   assert.deepEqual(never, ['before', 'before', 'before'])
   assert.deepEqual(ended.map(({ now, runs }) => [now, runs]), [['left', [[0, 3]]], ['left', [[0, 3]]]])
+  assert.deepEqual(endedLeft.map(({ now, runs }) => [now, runs]), endedLeft.map(() => ['left', [[0, 2]]]))
+  assert.deepEqual([notEnded.now, notEnded.runs], ['signing', [[0, null]]])
 })
 
 test('every agent with a brief is a sign but those another skill briefs on its own', () => {
@@ -115,7 +128,7 @@ test('every agent with a brief is a sign but those another skill briefs on its o
 })
 
 test('the guards hold through a review of decisions and from the next sign after another skill, but not once the close was loaded', () => {
-  // Given a sign-off's judging with each after it, and one that loaded its close before the user typed another skill
+  // Given a sign-off's judging with each after it, one that loaded its close before the user typed another skill, and one ended after it
   const isSkill = (name) => name.includes(':')
   const sessions = {
     review: [...JUDGING, ...typed('core:review-decisions'), ...said('D-2: no, round it.')],
@@ -125,6 +138,7 @@ test('the guards hold through a review of decisions and from the next sign after
     judging: [...LEFT, ...loaded('core:sign-off-judging')],
     closing: [...JUDGING, ...loaded('core:sign-off-close'), ...typed('core:diagnose'), ...ran(CHECK)],
     closeNext: [...LEFT, ...loaded('core:sign-off-close')],
+    endedLeft: [...LEFT, ...ran('node /p/scripts/sign-off.mjs done'), ...ran(CHECK)],
     takenUp: [...said('Go on from the handoff.'), ...loaded('core:sign-off-judging')],
     none: [...ran(CHECK), ...ran(BRIEF)],
   }
@@ -133,5 +147,5 @@ test('the guards hold through a review of decisions and from the next sign after
   const holds = Object.fromEntries(Object.entries(sessions).map(([name, entries]) => [name, runsBeforeClose(entries, isSkill)]))
 
   // Then it does in the review, after each sign, and where a session takes it up
-  assert.deepEqual(holds, { review: true, left: false, checked: true, briefed: true, judging: true, closing: false, closeNext: false, takenUp: true, none: false })
+  assert.deepEqual(holds, { review: true, left: false, checked: true, briefed: true, judging: true, closing: false, closeNext: false, endedLeft: false, takenUp: true, none: false })
 })
