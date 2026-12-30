@@ -46,11 +46,11 @@ RIGHT (vertical):
 
 When exploring the codebase, use the project's domain glossary (`CONTEXT.md` in each domain context the session's skrymer-ai context lists) so that test names and interface vocabulary match the project's language, and respect ADRs in the area you're touching. Your stack pack's playbook names the test layers and commands for its stack.
 
-**An issue with acceptance criteria gets the list of their parts before any code**, however small the change. A part is what the code could lose while the rest of its criterion still holds. The list's file is what `git rev-parse --path-format=absolute --git-path skrymer-ai/parts/<issue>.md` prints. For an issue kept as a file, `<issue>` is its path from the project without `.md`, with `-` for each `/`: `docs/issues/7-cart.md` is `docs-issues-7-cart`. You have a build in mind, so a fresh agent makes the list. Launch one (`general-purpose`), with this alone as its prompt, its paths absolute and `<base>` this skill's base directory, and wait for it:
+**An issue with a checklist of acceptance criteria in its body gets the list of their parts before any code**, however small the change. A part is what the code could lose while the rest of its criterion still holds. The list's file is what `git rev-parse --path-format=absolute --git-path skrymer-ai/parts/<issue>.md` prints. For an issue kept as a file, `<issue>` is its path from the project without `.md`, with one `-` for each run of signs other than `A-Z`, `a-z`, `0-9`, `_`, `.` and `-`: `docs/issues/7 cart.md` is `docs-issues-7-cart`. You have a build in mind, so a fresh agent makes the list. Launch one (`general-purpose`), with this alone as its prompt, its paths absolute and `<base>` this skill's base directory, and wait for it:
 
 > Read the issue `<its path, or gh issue view <n>>`, and make the list of its parts by `<base>/parts.md`. Save it as `<file>`. Read nothing else. Reply with the one word "done".
 
-Where you can't launch one, make the list yourself by [parts.md](parts.md). When a criterion is added to the issue or reworded, give it its rows then, by the same file. The sign-off doesn't start while a part has no answer.
+Where you can't launch one, make the list yourself by [parts.md](parts.md). When a criterion is added to the issue or reworded, give it its rows then, by the same file. The sign-off doesn't start while a part has no answer. The list and its reds belong to one checkout, so build and sign off in the same one.
 
 A correction that needs no plan, as `/core:grill-with-docs` and the project's `CLAUDE.md` define one, needs no approval either: go to step 2. For any other work, before writing any code:
 

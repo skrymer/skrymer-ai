@@ -81,12 +81,16 @@ function unquoted(criterion, quotes) {
 /**
  * What the sign-off's preflight says of [issue]'s list, its text being [text], or null when it can't be read:
  * `problems` that stop it and `warnings` that don't, each a line naming the issue and the row or criterion.
+ * [comments] reads what was said under an issue whose text has no criteria.
  */
-export function checkParts(projectDir, issue, text) {
+export function checkParts(projectDir, issue, text, comments = () => '') {
   const name = /^\d+$/.test(issue) ? `issue #${issue}` : `the issue "${issue}"`
   if (text === null) return { problems: [], warnings: [`${name} could not be read, so the parts of its criteria were not checked.`] }
   const criteria = criteriaIn(text).map((line) => plain(line.replace(/^\s*[-*+]\s+\[[ xX]\]\s+/, '')))
-  if (!criteria.length) return { problems: [], warnings: [] }
+  if (!criteria.length) {
+    const elsewhere = criteriaIn(comments()).length > 0
+    return { problems: [], warnings: elsewhere ? [`${name} has its criteria in a comment, not in its body, so their parts were not checked. Move them to the body, and make their list.`] : [] }
+  }
   const path = inGitDir(projectDir, `parts/${nameOf(projectDir, issue)}.md`)
   if (!existsSync(path)) {
     return { problems: [`${name} has no list of its criteria's parts at ${path}, so nothing shows that each part has a test. Make it as the planning step of core:tdd says, and fill it in as its step 5 does.`], warnings: [] }

@@ -355,7 +355,10 @@ async function main(argv, projectDir) {
   const started = performance.now()
   const due = gatesDue(config, projectDir, values)
   // Read before the probes start, since waiting on gh would hold up their timeouts.
-  const parts = issues.map((issue) => checkParts(projectDir, issue, issueText(projectDir, issue, config.tracker, { comments: false })))
+  const parts = issues.map((issue) => {
+    const body = issueText(projectDir, issue, config.tracker, { comments: false })
+    return checkParts(projectDir, issue, body, () => (issueText(projectDir, issue, config.tracker) ?? '').slice(body.trimEnd().length))
+  })
   const checks = [
     ...signOffChecks(config, projectDir, { base: values.base, issues, ci, gates: due }),
     ...(issues.length ? [{ label: 'core, parts', test: () => parts.flatMap(({ problems }) => problems) }] : []),

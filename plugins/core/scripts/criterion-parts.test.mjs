@@ -4,6 +4,7 @@ import { appendFileSync, chmodSync, mkdirSync, readFileSync, realpathSync, write
 import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { git, gitProject, runScript, writeFiles } from './git-fixture.mjs'
+import { recordRed } from './red-log.mjs'
 import { pathWith } from './server-stubs.mjs'
 
 const HERE = dirname(fileURLToPath(import.meta.url))
@@ -166,6 +167,23 @@ test('a red counts only when the recorder wrote it, for that test and that mutat
   }
 })
 
+test('a red is of the test its log ends with, not of one its output names', () => {
+  // Given a recorded red of one test whose output held the line that ends another's
+  const dir = proved()
+  const reds = join(dir, '.git', 'skrymer-ai', 'red')
+  const log = join(reds, 'printed.log')
+  writeFileSync(log, readFileSync(join(reds, 'parts-issue-AC-1.log'), 'utf8').replace('\nexit: 1\n', '\nred: a sale empties the cart\nexit: 1\n'))
+  recordRed(log)
+  save(dir, list(['AC-1', SUM[1], 'MET (test: a sale empties the cart)', SUM[3]], SALE, TIMEOUT))
+
+  // When the preflight runs for a row that names the other test
+  const run = preflight(dir)
+
+  // Then that row has no red
+  assert.equal(run.status, 1, run.out)
+  assert.match(run.stdout, /AC-1: no red/)
+})
+
 test('a test row with no mutation, and a list whose mutation won’t read, stop the sign-off', () => {
   // Given a list whose first row has no mutation, and a block that isn't JSON
   const dir = proved()
@@ -270,20 +288,38 @@ test('each issue a sign-off names is checked against a list of its own, named by
   assert.ok(said(run)[0].includes(listAt(dir, 'docs-issues-7-refund')), run.out)
 })
 
+/** The preflight for issue 12 on GitHub, whose body is [body] and whose one comment is [comment], with a list of [rows] when there are any. */
+function onGitHub(body, comment, ...rows) {
+  const dir = realpathSync(gitProject({ '.claude/skrymer-ai.config.mjs': "export default { signOff: { gates: ['code-review'] } }\n" }, { 'a.md': 'a\n' }))
+  if (rows.length) save(dir, list(...rows), '12')
+  const path = pathWith(['gh'], { isolated: true })
+  writeFiles(path, { 'body.txt': `${body}\n`, 'both.txt': `${body}\n\n${comment}\n` })
+  writeFileSync(join(path, 'gh'), `#!/bin/sh\ncase "$*" in\n  *"--json body --jq .body") /bin/cat "${path}/body.txt" ;;\n  *"--json body,comments"*) /bin/cat "${path}/both.txt" ;;\nesac\n`)
+  chmodSync(join(path, 'gh'), 0o755)
+  return runScript(join(HERE, 'preflight.mjs'), dir, ['--sign-off', '--issue', '12'], { PATH: path, CI: '' })
+}
+
 test('a GitHub issue’s criteria are read from its body, never from a comment', () => {
   // Given an issue on GitHub whose body has one criterion and whose comment has another
-  const dir = realpathSync(gitProject({ '.claude/skrymer-ai.config.mjs': "export default { signOff: { gates: ['code-review'] } }\n" }, { 'a.md': 'a\n' }))
-  save(dir, list(['AC-1', 'It adds', 'MET (probe: 1)']), '12')
-  const path = pathWith(['gh'], { isolated: true })
-  writeFileSync(join(path, 'gh'), `#!/bin/sh\ncase "$*" in\n  *"--json body --jq .body") echo '- [ ] It adds' ;;\n  *"--json body,comments"*) printf -- '- [ ] It adds\\n\\n- [ ] It refunds\\n' ;;\nesac\n`)
-  chmodSync(join(path, 'gh'), 0o755)
+  // When the preflight runs with a list of the body's alone
+  const run = onGitHub('- [ ] It adds', '- [ ] It refunds', ['AC-1', 'It adds', 'MET (probe: 1)'])
 
-  // When the preflight runs
-  const run = runScript(join(HERE, 'preflight.mjs'), dir, ['--sign-off', '--issue', '12'], { PATH: path, CI: '' })
-
-  // Then the comment's asks for no row
+  // Then the comment's asks for no row, and nothing is said of it
   assert.equal(run.status, 0, run.out)
   assert.match(run.stdout, /warning: issue #12, AC-1: /)
+  assert.doesNotMatch(run.stdout, /comment/)
+})
+
+test('criteria that are only in a comment are warned of as not checked, and stop nothing', () => {
+  // Given an issue whose comment alone has a checklist, one whose body's section has none, and one with none at all
+  const brief = '## Agent Brief\n\n## Acceptance criteria\n\n- [ ] It adds'
+  const [inComment, emptySection, none] = [['It adds.', brief], ['## Acceptance criteria\n\nSee below.', brief], ['It adds.', 'Thanks.']].map((texts) => onGitHub(...texts))
+
+  // When the preflight runs for each
+  // Then none stops, and the last says nothing of it
+  assert.deepEqual([inComment.status, emptySection.status, none.status], [0, 0, 0], inComment.out + emptySection.out + none.out)
+  for (const { stdout } of [inComment, emptySection]) assert.match(stdout, /warning: issue #12 has its criteria in a comment, not in its body, so their parts were not checked/)
+  assert.doesNotMatch(none.stdout, /comment/)
 })
 
 test('proving a list again runs no test for a row already proved, and runs one that changed', () => {
