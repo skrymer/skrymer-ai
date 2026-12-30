@@ -235,7 +235,7 @@ function onDisplay(projectDir, [command, ...args]) {
   const state = load(projectDir)
   if (!state) throw new Stop(NOT_OPEN)
   if (!holderAlive(state)) throw new Stop(`the app's holder stopped, and its display with it. Its log: ${join(state.dir, 'holder.log')}. Open the app again: node ${SCRIPT} open`)
-  if (!state.display) throw new Stop('the app has not finished opening, so its display is not known yet. Wait for app open to return.')
+  if (!state.display) throw new Stop('the app has not finished opening, so its display is not known yet: wait for app open to return. An app opened by a release without this verb has none either: close it and open it again.')
   const { DISPLAY, XAUTHORITY } = state.display
   // A variable the app has none of is left out, not the caller's.
   const run = spawnSync(command, args, { stdio: 'inherit', env: { ...process.env, DISPLAY, XAUTHORITY } })
