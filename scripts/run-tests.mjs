@@ -29,9 +29,10 @@ const tmp = mkdtempSync(join(tmpdir(), 'skrymer-ai-test-run-'))
 // this run into that one's reporting child, exiting 0 whatever its tests do. npm turns on Node's
 // compile cache, which would otherwise land in the run's dir.
 const { NODE_TEST_CONTEXT, ...env } = process.env
+// No test reads this computer's journal: one that wants a journal names a stub (journal-fixture.mjs).
 const run = spawn(process.execPath, ['--test', ...process.argv.slice(2)], {
   stdio: 'inherit',
-  env: { ...env, TMPDIR: tmp, SKRYMER_AI_TEST_RUN: '1', NODE_DISABLE_COMPILE_CACHE: '1' },
+  env: { ...env, TMPDIR: tmp, SKRYMER_AI_TEST_RUN: '1', SKRYMER_AI_JOURNAL: 'false', NODE_DISABLE_COMPILE_CACHE: '1' },
 })
 // Pass a stop on to the run, and clean up once it has ended. Ctrl-C reaches both already.
 for (const signal of ['SIGINT', 'SIGTERM', 'SIGHUP']) process.on(signal, () => run.kill(signal))

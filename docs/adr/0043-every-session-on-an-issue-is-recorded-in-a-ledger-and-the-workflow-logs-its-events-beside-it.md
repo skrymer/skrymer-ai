@@ -76,6 +76,7 @@ Options weighed:
 **Active time is read from the lines' own times** (`activity.mjs`), not from the turn durations Claude Code logs. A turn that asks the user something lasts until they answer, so one sign-off read as 59 active hours when nothing ran for 51 of its 67 (#520). A session is active while the model answers, while a tool call runs, however long, while a background command it launched runs, and while an agent of it does. Not active are:
 - the time between turns, and an agent's rest between its hand-back and the next message it is sent;
 - a question waiting for the user;
+- the time the computer was asleep, which no transcript shows, read from the kernel's suspend and hibernation lines in the journal (`sleep.mjs`, #651). Where there is no journal to read, as on macOS, the report says sleep is unknown;
 - a background command that was stopped, as a server is, since nothing tells its work from its idling.
 
 A permission prompt can't be told from the call it holds, so it counts as active. What waited for the user runs from an `AskUserQuestion` or plan approval call, a turn whose closing paragraphs hold a question or say it waits for the user, or a `sign-off-pause` event, to the user's next message in any session. The words are a heuristic: a question mark in the last three paragraphs, outside code. The rework report ([0051](0051-each-sign-off-finding-is-classed-by-what-its-fix-changes-and-the-earliest-step-that-could-have-caught-it.md)) reports it.

@@ -7,11 +7,14 @@ import { fileURLToPath } from 'node:url'
 import { logEvent } from './events.mjs'
 import { git, gitProject, runScript } from './git-fixture.mjs'
 import { codeNow, saveCheck } from './sign-off-state.mjs'
+import { fakeJournal } from './journal-fixture.mjs'
 import { tempDir } from './temp-dir.mjs'
 import { BRANCH_RULE } from './session-ledger.mjs'
 import { firstTime, iso } from './transcript.mjs'
 
 const SCRIPT = join(dirname(fileURLToPath(import.meta.url)), 'transcript.mjs')
+// No summary here reads this computer's journal for its sleeps.
+process.env.SKRYMER_AI_JOURNAL = fakeJournal()
 
 const BRIEF = 'Repo: /work/acme (the main checkout; stay in it).\nWhat it does: The cart total starts at 1.\n'
 const REPORT = '1. Strongest argument: none holds.\n3. Verdict: SHOULD MERGE'
@@ -670,6 +673,32 @@ test('run --issue sums every session of the issue once: tokens per response once
       `${SESSIONS[2]}: startup · compactions 0 · tokens 10,510 · turns 1 · wall 10m 0s · active 4m 50s · subagents 1 · ${paths[2]}\n` +
       `${SESSIONS[3]}: unavailable: no transcript at ${paths[3]}; Claude Code may have removed it (cleanupPeriodDays), or the session ran on another machine\n`
   )
+})
+
+test('run --issue leaves the time the computer was asleep out of the active times, and says when sleep is unknown', () => {
+  // Given issue 42's instance, whose computer slept for a minute of the first session's test run and two of the code reviewer's response
+  const { dir } = issueInstance()
+  const at = (time, message) => [`2026-12-${time}.000Z`, message, 'b1']
+  const journal = fakeJournal([
+    at('01T00:00:00', 'Linux version 6.17.0'),
+    at('15T10:01:30', 'PM: suspend entry (s2idle)'),
+    at('15T10:02:30', 'PM: suspend exit'),
+    at('17T10:02:00', 'PM: suspend entry (s2idle)'),
+    at('17T10:04:00', 'PM: suspend exit'),
+  ])
+
+  // When the instance is summarised with that journal, and with none that can be read
+  const [slept, unknown] = [journal, 'false'].map((SKRYMER_AI_JOURNAL) => runScript(SCRIPT, dir, ['run', '--issue', '42'], { SKRYMER_AI_JOURNAL }).stdout)
+
+  // Then the sleeps are out of the total, the sessions, the phases and the conductor's own time, and only the second says sleep is unknown
+  assert.match(slept, /^active: 9m 0s, /m)
+  assert.deepEqual([...slept.matchAll(/· active (.+?) ·/g)].map(([, time]) => time), ['4m 0s', '2m 10s', '2m 50s'])
+  assert.match(slept, /^before the sign-off: .*, active 6m 10s$/m)
+  assert.match(slept, /^the sign-off: .*, active 2m 50s, from /m)
+  assert.match(slept, /conductor, session \S+1: .*, active 4m 0s$/m)
+  assert.doesNotMatch(slept, /^sleep: /m)
+  assert.match(unknown, /^active: 12m 0s, .*\nsleep: unknown, /m)
+  assert.equal(unknown.match(/^sleep: /gm).length, 1)
 })
 
 test('run --issue names each missing transcript of a session it could read, and says the totals are partial', () => {

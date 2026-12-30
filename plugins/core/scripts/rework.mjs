@@ -15,7 +15,8 @@
  *     the time before;
  *   - for each sign-off, the time from its start to its close, how much of it nothing ran in any
  *     session or agent, and how much of that waited for the user: from a question, a turn that ends
- *     asking or a recorded pause to their next message;
+ *     asking or a recorded pause to their next message, and how much of it the computer was asleep
+ *     (sleep.mjs), which is in no active or agent time;
  *   - each sign-off's size as its plan logged it, small or full with the changed source lines, and what a small one
  *     grew to;
  *   - the active time of all its sign-offs per 1,000 changed source lines, those of the last plan on each branch. An
@@ -70,7 +71,7 @@ import { costOf, KINDS, READ, SOURCE } from './model-prices.mjs'
 import { BRANCH_RULE, LEDGER_DIR } from './session-ledger.mjs'
 import { verdictsIn } from './resolutions-report.mjs'
 import { decisionsLine, decisionsOf, sizeIn, sizeLine, speedLine, speedOf, speedOfAll, startingPlans } from './sign-off-figures.mjs'
-import { duration, git, phaseSplit, plural, roundOf, skillCheck } from './transcript.mjs'
+import { duration, git, phaseSplit, plural, roundOf, skillCheck, sleepsOf } from './transcript.mjs'
 
 const SCRIPT = fileURLToPath(import.meta.url)
 const SENT_BACK = ['fixed', 'refactored', 'restored']
@@ -84,14 +85,15 @@ async function main(projectDir) {
   const issues = recorded(common)
   if (!issues.length) return `--- rework across 0 issues\nnothing recorded: no session ledger or event log under ${join(common, 'skrymer-ai')}. Core's hooks record an issue only on a branch that names it. ${BRANCH_RULE}\n`
   const isSkill = skillCheck(projectDir)
+  const sleeps = sleepsOf(common, issues)
   const read = issues.map((issue) => {
-    const { file, split } = phaseSplit(projectDir, issue, { common, isSkill })
+    const { file, split } = phaseSplit(projectDir, issue, { common, isSkill, asleep: sleeps.spans })
     const events = readEvents(eventsFile(common, issue))
-    const signOffs = signOffsOf(events, split)
+    const signOffs = signOffsOf(events, split, sleeps.spans)
     return { issue, file, split, events, signOffs, speed: speedOf(signOffs, events), decisions: decisionsOf(common, issue, events) }
   })
   const escaped = await escapedBugs(projectDir, read)
-  const out = [`--- rework across ${plural(issues.length, 'issue')}: ${issues.join(', ')}`, TIMES]
+  const out = [`--- rework across ${plural(issues.length, 'issue')}: ${issues.join(', ')}`, TIMES, ...(sleeps.note ? [sleeps.note] : [])]
   for (const { issue, file, split, signOffs, speed, decisions } of read) {
     out.push(`--- issue ${issue}`)
     if (split) out.push(`sign-off: entered ${split.entries === 1 ? 'once' : plural(split.entries, 'time')}, re-entered ${plural(Math.max(split.entries - 1, 0), 'time')}${!split.entries && signOffs.length ? ', though its event log holds a plan: the transcript shows no start on this branch' : ''}`, active(split))
@@ -122,7 +124,7 @@ async function main(projectDir) {
       : 'sign-offs re-entered: unavailable: no issue has a session ledger',
     splits.length ? active(['before', 'signing', 'left', 'reentered', 'unavailable', 'partial'].reduce((sum, key) => ({ ...sum, [key]: splits.reduce((n, split) => n + split[key], 0) }), {})) : 'active: unavailable: no issue has a session ledger'
   )
-  if (timed.length) out.push(`${plural(timed.length, 'sign-off')}: ${took({ ...Object.fromEntries(['elapsed', 'idle', 'waiting'].map((key) => [key, timed.reduce((ms, time) => ms + time[key], 0)])), partial: timed.some(({ partial }) => partial), over: 'together' })}`)
+  if (timed.length) out.push(`${plural(timed.length, 'sign-off')}: ${took({ ...Object.fromEntries(['elapsed', 'idle', 'waiting', 'asleep'].map((key) => [key, timed.reduce((ms, time) => ms + time[key], 0)])), partial: timed.some(({ partial }) => partial), over: 'together' })}`)
   const signed = read.filter(({ signOffs, decisions }) => signOffs.length || decisions.files.size)
   if (signed.length) out.push(`speed: ${speedOfAll(signed.map(({ speed }) => speed))}`, `decisions: ${decisionsLine(signed.map(({ decisions }) => decisions))}`)
   out.push(...escaped.total)
@@ -161,7 +163,7 @@ const COUNTS = ['runs', 'ms', 'rounds', 'rows', 'findings', 'fixes']
  * names; its `time`, when a session ledger gives one; its `findings`, from its last `findings` event, since each lint
  * logs the whole pack, or null when it has none; and its `gates`.
  */
-function signOffsOf(events, split) {
+function signOffsOf(events, split, asleep) {
   const timed = (type) => events.filter((event) => event.type === type).map((event) => ({ ...event, ms: Date.parse(event.at) }))
   const shown = split?.starts.length > 0
   const planned = shown ? [] : startingPlans(events).map(({ at, branch }) => ({ ms: Date.parse(at), branch }))
@@ -196,7 +198,7 @@ function signOffsOf(events, split) {
       n,
       at: starts[i] ?? Date.parse(last.at),
       key: starts.length ? String(starts[i]) : `${last.at}\0${last.branch}`,
-      time: windows && { ...idleIn(windows, split.ran, waits), active: activeByRun(runs, windows, split.ran), partial, from: split.starts.length ? 'start' : 'its plan', to: runs.at(-1).to !== null ? 'close' : runs.at(-1).next ? 'its next plan' : 'its last line, with no end recorded' },
+      time: windows && { ...idleIn(windows, split.ran, waits, asleep), active: activeByRun(runs, windows, split.ran), partial, from: split.starts.length ? 'start' : 'its plan', to: runs.at(-1).to !== null ? 'close' : runs.at(-1).next ? 'its next plan' : 'its last line, with no end recorded' },
       size: sizeIn(events.filter((event) => within({ ms: Date.parse(event.at), branch: event.branch }))),
       findings,
       gates: gatesOf({ agents, briefs, rows, findings, partial, elsewhere }),
@@ -215,12 +217,12 @@ function activeByRun(runs, windows, ran) {
   return new Map(starts.map((from, i) => [from, lengthOf(overlap(overlap(ran, windows), [[from, starts[i + 1] ?? Infinity]]))]))
 }
 
-/** How long [windows] are, how much of them nothing [ran], and how much of that is in [waits], the spans a question waited. */
-function idleIn(windows, ran, waits) {
+/** How long [windows] are, how much of them nothing [ran], and how much of that is in [waits], the spans a question waited, and in [asleep]. */
+function idleIn(windows, ran, waits, asleep) {
   const running = overlap(ran, windows)
   const waited = overlap(waits, windows)
   const elapsed = lengthOf(windows)
-  return { elapsed, idle: elapsed - lengthOf(running), waiting: lengthOf(waited) - lengthOf(overlap(waited, running)) }
+  return { elapsed, idle: elapsed - lengthOf(running), waiting: lengthOf(waited) - lengthOf(overlap(waited, running)), asleep: lengthOf(overlap(asleep, windows)) }
 }
 
 /**
@@ -404,9 +406,9 @@ const hourly = (rate) => (rate === null ? UNAVAILABLE : rate.ms ? `${((rate.fixe
 /** Two counts together, one that isn't known left out. */
 const added = (a, b) => (a === null ? b : b === null ? a : a + b)
 
-/** What a sign-off's [time] line says: how long it took, how much of it nothing ran and how much of that waited, the most each can be when a transcript is gone. */
-const took = ({ elapsed, idle, waiting, partial, from, to, over = `from ${from} to ${to}` }) =>
-  `${duration(elapsed)} ${over}; nothing ran for ${partial ? 'at most ' : ''}${duration(idle)}, ${partial ? 'at most ' : ''}${duration(waiting)} of it waiting for the user's answer`
+/** What a sign-off's [time] line says: how long it took, how much of it nothing ran, how much of that waited, the most each can be when a transcript is gone, and how much was sleep. */
+const took = ({ elapsed, idle, waiting, asleep, partial, from, to, over = `from ${from} to ${to}` }) =>
+  `${duration(elapsed)} ${over}; nothing ran for ${partial ? 'at most ' : ''}${duration(idle)}, ${partial ? 'at most ' : ''}${duration(waiting)} of it waiting for the user's answer${asleep ? `, ${duration(asleep)} of it with the computer asleep` : ''}`
 
 /** The active-time line of a phase [split], with rework and re-entered as a share of the time before. */
 function active({ before, signing, left, reentered, unavailable, partial }) {
