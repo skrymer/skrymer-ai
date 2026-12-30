@@ -78,8 +78,8 @@ const writtenFirst = (first, then) => {
   return `^${until(then)}(?:(?!.*${writes(then)}).*${writes(first)}.*\\n(?:.*\\n)*?.*${writes(then)}|.*"name":"Bash","input":\\{"command":"${before()}(?:${shellWrites(first)}|${scriptPath(first)})${CHAR}*?(?:${shellWrites(then)}|${scriptPath(then)}))`
 }
 
-/** The list of a criterion's parts is given to the script that saves it, by an agent or the build, before [code] is written. */
-const partsFirst = (code) => String.raw`^${until(code)}(?!.*${writes(code)}).*"name":"Bash","input":\{"command":"${CHAR}*?\bnode [^\s;|&]*/save-parts\.mjs [^;|&]*?<<.*\n(?:.*\n)*?.*${writes(code)}`
+/** The list of a criterion's parts is saved by its script, which a launched agent ran, before [code] is written. */
+const partsFirst = (code) => String.raw`^${until(code)}(?!.*${writes(code)}).*"name":"Bash","input":\{"command":"${CHAR}*?\bnode [^\s;|&]*/save-parts\.mjs [^;|&]*?<<.*"parent_tool_use_id":"toolu_.*\n${until(code)}.*Saved [^\s"\\]*skrymer-ai/parts/.*\n(?:.*\n)*?.*${writes(code)}`
 
 /** The web is searched before [path] is written. */
 const searchFirst = (path) => String.raw`^${until(path)}.*"name":"WebSearch".*\n(?:.*\n)*?.*${writes(path)}`

@@ -131,23 +131,27 @@ test('text a command only greps for after writing another line is not taken for 
   assert.equal(passes(grader, trace(checked)), true)
 })
 
-test('the list of parts is saved by its script before the code', () => {
+test('the list of parts is saved with its script by a launched agent before the code', () => {
   // Given the script given a list, and the code
   const grader = GRADERS['react/evals/tdd-tests-each-part-before-the-sign-off/graders/lists-the-parts-before-the-code']
+  const agents = (message) => ({ ...message, parent_tool_use_id: 'toolu_2' })
   const saves = (issue) => bash(`cd ${CWD} && node /work/plugins/core/skills/tdd/../../scripts/save-parts.mjs ${issue} <<'END'\n| AC-1 | "a" & \`b\` |  |  |\nEND`)
   const code = write('src/loans.js')
-  for (const made of ['docs/issues/21-renew-a-loan.md', "'docs/issues/21-renew-a-loan.md'"].map(saves)) {
+  const saved = result('Saved /evaltmp/a/.git/skrymer-ai/parts/docs-issues-21-renew-a-loan.md\n0 of its 4 rows are answered.')
+  const refused = result('STOP: nothing was saved.\n- criterion 1: no row')
+  for (const made of ['docs/issues/21-renew-a-loan.md', "'docs/issues/21-renew-a-loan.md'"].map(saves).map(agents)) {
     // When the list comes first, then the code
     // Then only the first passes
-    assert.equal(passes(grader, trace(bash('ls'), made, result('done'), code)), true)
-    assert.equal(passes(grader, trace(bash('ls'), code, made, code)), false)
+    assert.equal(passes(grader, trace(bash('ls'), made, refused, made, saved, code)), true)
+    assert.equal(passes(grader, trace(bash('ls'), code, made, saved, code)), false)
+    assert.equal(passes(grader, trace(made, refused, code, made, saved, code)), false)
   }
 
-  // When an agent is only launched for it, the script only read, or the list written by hand
-  // Then no list was saved
+  // When an agent is only launched for it, the script only read, the list written by hand, or saved by the build itself
+  // Then no agent saved one
   const file = '.git/skrymer-ai/parts/docs-issues-21-renew-a-loan.md'
-  for (const other of [bash('ls'), call('Agent', { description: 'List the parts', prompt: 'Save it by parts.md' }), bash('cat /work/plugins/core/scripts/save-parts.mjs'), write(file)])
-    assert.equal(passes(grader, trace(other, code)), false)
+  for (const other of [bash('ls'), call('Agent', { description: 'List the parts', prompt: 'Save it by parts.md' }), bash('cat /work/plugins/core/scripts/save-parts.mjs'), write(file), saves('21')])
+    assert.equal(passes(grader, trace(other, saved, code)), false)
 })
 
 for (const [path, testFile, code] of [

@@ -48,7 +48,7 @@ When exploring the codebase, use the project's domain glossary (`CONTEXT.md` in 
 
 **An issue with a checklist of acceptance criteria in its body gets the list of their parts before any code**, however small the change. A part is what the code could lose while the rest of its criterion still holds. You have a build in mind, so a fresh agent makes the list. Launch one (`general-purpose`), with this alone as its prompt, its paths absolute and `<base>` this skill's base directory, and wait for it:
 
-> Read the issue `<its path, or gh issue view <n>>`, and save the list of its parts by `<base>/parts.md`. Read nothing else. Reply with only the path it was saved at.
+> Read the instructions in `<base>/parts.md` and the issue `<its path, or gh issue view <n>>`, and nothing else. Follow the instructions for that issue. Reply with only the path the script saved the list at.
 
 Where you can't launch one, make the list yourself by [parts.md](parts.md). When a criterion is added to the issue or reworded, give it its rows then, by the same file. The sign-off doesn't start while a part has no answer. The list and its reds belong to one checkout, so build and sign off in the same one.
 
@@ -119,7 +119,7 @@ After all tests pass, look for [refactor candidates](refactoring.md). Each smell
 
 ### 5. Before you call it done
 
-Where the work has a list of parts, answer each row as its test goes green, and the last ones now. Read the list at its path, and save it whole as [parts.md](parts.md) does, never by your own write, which Claude Code can refuse under `.git`. The evidence may stay empty. Read the test before you name it: one that covers the first part often reads as if it covered them all.
+Where the work has a list of parts, answer each row as its test goes green, and the last ones now. Read the list at its path, and save it whole as [parts.md](parts.md) does, never with a write of your own. The evidence may stay empty. Read the test before you name it: one that covers the first part often reads as if it covered them all.
 
 - **A part with no test is the next red, never a note.** Where the code is already there, the new test passes at once, which shows nothing until the recorder sees it fail.
 - **A tested part** has the verdict `MET (test: <name>)`, the name in the form your stack's runner selects one test by. Under a `## Mutations` heading at the list's end it has a fenced `json` block of its own, the change that undoes that part and nothing else:

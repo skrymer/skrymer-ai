@@ -15,8 +15,8 @@ or lacks changes no row.
 4. The criterion cell quotes the criterion word for word: whole, or in a split row the clause that names its
    behaviour, unbroken. Nothing is added or left out with an ellipsis. A `|` in it is written `\|`.
 
-Save it from the project's folder, `<base>` being this file's folder and `<issue>` the issue's number or file.
-Leave the verdict and the evidence of a new list empty, and keep the quotes around `END`:
+Save it from the project's folder, `<base>` being this file's folder and `<issue>` its number on GitHub, or a
+local one's path. Leave the verdict and the evidence of a new list empty, and keep the quotes around `END`:
 
 ```
 node <base>/../../scripts/save-parts.mjs '<issue>' <<'END'
