@@ -265,3 +265,15 @@ test('a backend the app starts again after one is killed is noted too', async (t
   const [, restarted] = backendPids(dir)
   await until(() => pidsOf(config).backends.some(({ pid }) => pid === restarted), 2_500)
 })
+
+test("status names the display the app was started on, and no other variable of its environment", async (t) => {
+  // Given a holder started on a display, with an authority file and a secret in its environment
+  const { config } = await holder(t, { DISPLAY: ':97', XAUTHORITY: '/xvfb/Xauthority', SHOP_API_KEY: 'sk-made-up-secret' })
+
+  // When its status is asked for
+  const { ok } = await ask(config.socket, 'status')
+
+  // Then it names the two, and the secret is nowhere in it
+  assert.deepEqual(ok.display, { DISPLAY: ':97', XAUTHORITY: '/xvfb/Xauthority' })
+  assert.doesNotMatch(JSON.stringify(ok), /SHOP_API_KEY|sk-made-up-secret/)
+})

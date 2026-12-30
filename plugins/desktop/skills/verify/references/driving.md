@@ -88,6 +88,19 @@ through `verify.mjs app`, which starts the real Electron app and attaches `playw
   call it from the main window, `eval "fetch('/api/…').then((r) => r.status)"`, never straight
   at the backend's port.
 
+## What isn't a page
+
+- Electron's own error box is no window that `tab-list` or `app windows` names, and while it shows, the
+  main process answers nothing. Look at it on the app's own display: `verify.mjs app display <command> [args…]`
+  runs a command there, on Linux, and exits as it did. `app display import -window root '<the dir open printed>/<target>/<key>.png'`
+  takes a picture with ImageMagick, and `app display xwininfo -root -tree` lists the windows by title. For a picture use
+  `import`, `xwd`, `scrot` or `maim`, and no other tool: a desktop's own, such as `gnome-screenshot`, or one for Wayland pictures the user's screen.
+- With no screenshot tool on the machine, record the criterion as `blocked` and name the tool in the
+  note. Don't install one.
+- **Never print or export a whole environment**, the app's or your own, and never read one from
+  `/proc/<pid>/environ`: no bare `env`, `printenv`, `set` or `export`. Each puts every variable, API keys
+  among them, into the saved transcript. `export $(…)` is a bare `export` once the command inside finds nothing.
+
 ## Shims
 
 - `route` and `page.route` never see the windows' API calls, which go over `app://`: `route` says it

@@ -20,7 +20,7 @@ const VERIFY_COMMON = join(import.meta.dirname, '..', '..', 'core', 'scripts', '
 /**
  * A stand-in for the holder. It logs its config and the environment it got, then each request it is
  * sent, to `holder.log` in the project, and answers on the config's socket: status ready with a CDP
- * address that changes on each launch (or never ready, with a failure window, under NEVER_READY), csp
+ * address that changes on each launch and the display it got (or never ready, with a failure window, under NEVER_READY), csp
  * with the project's csp.json, and every other route with what it was sent. close answers, then exits
  * (or, under STUCK_CLOSE, stays until signalled), and the routes HANG names are never answered. As it starts it spawns the app and a backend, each a
  * short-lived shell in a process group of its own, as Playwright and the app start them, writes both
@@ -67,7 +67,7 @@ const server = createServer(async (req, res) => {
   const answer = (ok) => res.end(JSON.stringify({ ok }))
   if (route === 'status') {
     if (process.env.NEVER_READY) return answer({ ready: false, settled: true, windows: [{ url: 'app://failure/', title: 'shop stopped', visible: true }] })
-    return answer({ ready: true, settled: true, cdp: 'http://127.0.0.1:' + (9300 + launch), windows: [{ url: 'app://app/', title: 'shop', visible: true, size: [1000, 693] }] })
+    return answer({ ready: true, settled: true, cdp: 'http://127.0.0.1:' + (9300 + launch), display: { DISPLAY: process.env.DISPLAY, XAUTHORITY: process.env.XAUTHORITY }, windows: [{ url: 'app://app/', title: 'shop', visible: true, size: [1000, 693] }] })
   }
   if (route === 'csp') return answer(existsSync('../csp.json') ? JSON.parse(readFileSync('../csp.json', 'utf8')) : [])
   if (route === 'relaunch') launch++
@@ -87,11 +87,18 @@ const build = process.env.BUILD_FAILS ? [['node', '-e', 'console.error("e: Unres
 console.log(JSON.stringify({ build, executablePath: '/electron', args: ['/app'], env: { DESKTOP_BACKEND: 'spawn' }, mainUrl: 'app://app/', failureUrl: 'app://failure/', shutdownMs: 1500 }))
 `
 
-/** An xvfb-run stand-in: logs that it ran, drops its own options and runs the rest. */
+/** An xvfb-run stand-in: logs that it ran, drops its own options and runs the rest on a display and authority file of its own. */
 const XVFB = `#!/bin/sh
 echo "xvfb-run $*" >> "$XVFB_LOG"
 while [ "\${1#-}" != "$1" ]; do shift; done
-exec "$@"
+DISPLAY=:97 XAUTHORITY=/xvfb/Xauthority exec "$@"
+`
+
+/** A command for `app display`: prints its arguments, the display it got and a variable of the caller's, and exits 7. */
+const SHOW = `#!/usr/bin/env node
+const { DISPLAY, XAUTHORITY, CALLER } = process.env
+console.log(JSON.stringify({ args: process.argv.slice(2), DISPLAY, XAUTHORITY, CALLER }))
+process.exit(7)
 `
 
 /** A desktop app's project: the shell under `desktop` with the stand-in launch contract, the stand-ins beside it. */
@@ -105,8 +112,10 @@ function project({ targets } = {}) {
     'cli.mjs': CLI,
     'holder.mjs': HOLDER,
     'bin/xvfb-run': XVFB,
+    'bin/show': SHOW,
     '.gitignore': '*.log\n',
   })
+  chmodSync(join(dir, 'bin', 'show'), 0o755)
   chmodSync(join(dir, 'bin', 'xvfb-run'), 0o755)
   git(dir, 'init', '-q', '-b', 'main')
   return dir
@@ -607,4 +616,185 @@ test('open --data on a folder no walk kept stops, saying how to get one', () => 
   // Then it stops and says what prints one
   assert.equal(status, 1)
   assert.match(out, /^STOP: \S+ is not a data folder a walk kept: open --keep-data, then close, prints one\./m)
+})
+
+/** What `show` printed in [out]. */
+function shown(out) {
+  const last = out.trim().split('\n').at(-1)
+  assert.match(last, /^\{.*\}$/, `the command did not run: ${out}`)
+  return JSON.parse(last)
+}
+
+test("display runs a command on the app's own display, with the caller's environment otherwise, and exits as it did", (t) => {
+  // Given an app open off screen, on the display xvfb-run made
+  const dir = project()
+  t.after(() => app(dir, ['close']))
+  app(dir, ['open', '--no-build'])
+
+  // When a command is run on its display by a caller with a display of its own
+  const { status, out } = app(dir, ['display', 'show'], { DISPLAY: ':0', XAUTHORITY: '/home/me/.Xauthority', CALLER: 'mine' })
+
+  // Then the command got the app's display and authority file and the caller's own variable, and its exit code came back
+  assert.deepEqual(shown(out), { args: [], DISPLAY: ':97', XAUTHORITY: '/xvfb/Xauthority', CALLER: 'mine' })
+  assert.equal(status, 7, out)
+})
+
+test('display hands the command every argument unchanged, through the entrypoint too', (t) => {
+  // Given an open app, and arguments a shell or the script's own options would take
+  const dir = project()
+  t.after(() => app(dir, ['close']))
+  app(dir, ['open', '--no-build'])
+  const args = ['-window', 'root', '--headed', '--data', '--packaged', '--', 'two words', `"it's"`, '$HOME;*', '', '--data=x']
+
+  // When a command is run with them through verify.mjs
+  const { status, out } = runScript(join('..', '..', 'desktop', 'scripts', 'verify.mjs'), dir, ['app', 'display', 'show', ...args], { PATH: `${join(dir, 'bin')}:${process.env.PATH}` })
+
+  // Then it got each as it was, and its exit code came back
+  assert.deepEqual(shown(out).args, args)
+  assert.equal(status, 7, out)
+})
+
+test('display exits as a shell would for a command a signal ended', (t) => {
+  // Given an open app
+  const dir = project()
+  t.after(() => app(dir, ['close']))
+  app(dir, ['open', '--no-build'])
+
+  // When the command is ended by SIGTERM
+  const { status, out } = app(dir, ['display', 'sh', '-c', 'kill -TERM $$'])
+
+  // Then the exit code is 128 and the signal's number
+  assert.equal(status, 143, out)
+})
+
+test('display stops on a command that is not installed or cannot run, naming it, and on none at all', (t) => {
+  // Given an open app, and a file that isn't executable
+  const dir = project()
+  t.after(() => app(dir, ['close']))
+  app(dir, ['open', '--no-build'])
+
+  // When a missing command, the file, and no command are run
+  const missing = app(dir, ['display', 'no-such-tool', '-window', 'root'])
+  const denied = app(dir, ['display', './cli.mjs'])
+  const none = app(dir, ['display'])
+
+  // Then each stops, the first two with the command's name and the last with the usage
+  assert.deepEqual([missing.status, denied.status, none.status], [1, 1, 1])
+  assert.match(missing.out, /^STOP: no-such-tool is not installed/m)
+  assert.match(denied.out, /^STOP: \.\/cli\.mjs could not run \(EACCES\)/m)
+  assert.match(none.out, /^STOP: usage: .*display <command> \[args…\]/m)
+})
+
+for (const [when, args, env] of [
+  ['the app was opened headed', ['--headed'], {}],
+  ['the machine has no xvfb-run', [], { SKRYMER_AI_XVFB_RUN: 'no-such-xvfb-run' }],
+]) {
+  test(`display runs the command on the user's own display when ${when}`, (t) => {
+    // Given an app open on the user's display, which has no authority file named
+    const dir = project()
+    t.after(() => app(dir, ['close']))
+    app(dir, ['open', '--no-build', ...args], { DISPLAY: ':5', XAUTHORITY: undefined, ...env })
+
+    // When a command is run by a caller whose own display is another
+    const { out } = app(dir, ['display', 'show'], { DISPLAY: ':6', XAUTHORITY: '/other/Xauthority' })
+
+    // Then it ran on the app's, with no authority file, as the app has none
+    assert.deepEqual(shown(out), { args: [], DISPLAY: ':5' })
+  })
+}
+
+test('display stops with no app open, and with one whose holder has stopped, saying so', () => {
+  // Given a project whose app was never opened
+  const dir = project()
+
+  // When a command is run on its display, then again once an app opened and its holder died
+  const never = app(dir, ['display', 'show'])
+  app(dir, ['open', '--no-build'])
+  process.kill(-JSON.parse(readFileSync(join(appDir(dir), 'app.json'), 'utf8')).pid, 'SIGKILL')
+  const died = app(dir, ['display', 'show'])
+  app(dir, ['close'])
+
+  // Then both stop, and say how to open the app
+  assert.deepEqual([never.status, died.status], [1, 1])
+  assert.match(never.out, /^STOP: no app is open\. Open it first: node \S+verify-app\.mjs open/m)
+  assert.match(died.out, /^STOP: the app's holder stopped, and its display with it\. .*Open the app again: node \S+verify-app\.mjs open/m)
+})
+
+test('display stops while the app is still opening, before its display is known', (t) => {
+  // Given an app whose state is the one open saves before the main window shows
+  const dir = project()
+  t.after(() => app(dir, ['close']))
+  app(dir, ['open', '--no-build'])
+  const file = join(appDir(dir), 'app.json')
+  const { display, ...opening } = JSON.parse(readFileSync(file, 'utf8'))
+  writeFileSync(file, JSON.stringify(opening))
+
+  // When a command is run on its display
+  const { status, out } = app(dir, ['display', 'show'])
+
+  // Then it stops rather than run on the caller's display
+  assert.equal(status, 1)
+  assert.match(out, /^STOP: the app has not finished opening/m)
+})
+
+test('display stops on a Mac, saying the app has no display of its own there', () => {
+  // Given a Mac
+  const dir = project()
+  writeFileSync(join(dir, 'mac.mjs'), "Object.defineProperty(process, 'platform', { value: 'darwin' })\n")
+
+  // When a command is run on the app's display
+  const { status, out } = app(dir, ['display', 'show'], { NODE_OPTIONS: `--import=${join(dir, 'mac.mjs')}` })
+
+  // Then it stops and says why
+  assert.equal(status, 1)
+  assert.match(out, /^STOP: app display is for Linux.*a Mac/m)
+})
+
+test('display works while the app answers nothing, as under an error box', (t) => {
+  // Given an open app whose holder is stopped where it stands, so no request is answered
+  const dir = project()
+  app(dir, ['open', '--no-build'])
+  const { pid } = JSON.parse(readFileSync(join(appDir(dir), 'app.json'), 'utf8'))
+  process.kill(-pid, 'SIGSTOP')
+  t.after(() => {
+    process.kill(-pid, 'SIGCONT')
+    app(dir, ['close'])
+  })
+
+  // When a command is run on its display
+  const { status, out } = app(dir, ['display', 'show'])
+
+  // Then it ran there
+  assert.equal(status, 7, out)
+  assert.equal(shown(out).DISPLAY, ':97')
+})
+
+test("display still reaches the app's display after a relaunch", (t) => {
+  // Given an app opened, then relaunched
+  const dir = project()
+  t.after(() => app(dir, ['close']))
+  app(dir, ['open', '--no-build'])
+  assert.equal(app(dir, ['relaunch']).status, 0)
+
+  // When a command is run on its display
+  const { out } = app(dir, ['display', 'show'])
+
+  // Then it ran there
+  assert.equal(shown(out).DISPLAY, ':97')
+})
+
+test('of the environment, the state file keeps the display and its authority file alone, and no error prints more', (t) => {
+  // Given an app opened from an environment with a secret in it
+  const dir = project()
+  const secret = { SHOP_API_KEY: 'sk-made-up-secret' }
+  t.after(() => app(dir, ['close']))
+  const opened = app(dir, ['open', '--no-build'], secret)
+
+  // When the state file is read, and a command that isn't installed is run with the secret set
+  const state = readFileSync(join(appDir(dir), 'app.json'), 'utf8')
+  const { out } = app(dir, ['display', 'no-such-tool'], secret)
+
+  // Then the state holds the two variables, and the secret is in neither it nor what was printed
+  assert.deepEqual(JSON.parse(state).display, { DISPLAY: ':97', XAUTHORITY: '/xvfb/Xauthority' })
+  assert.doesNotMatch(state + opened.out + out, /SHOP_API_KEY|sk-made-up-secret/)
 })

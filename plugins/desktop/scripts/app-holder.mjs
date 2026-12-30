@@ -223,7 +223,7 @@ const routes = {
     const failed = !!spec.failureUrl && shown.some(({ url, visible }) => url.startsWith(spec.failureUrl) && visible)
     const settled = ready || failed || launchError !== null || exited !== null || Date.now() - launchedAt > SETTLE_MS
     const error = launchError ?? (exited !== null ? `The app exited with ${exited}.` : undefined)
-    return { ready, settled, pid: child?.pid ?? null, cdp: cdp(), mainUrl: spec.mainUrl, windows: shown, ...(error ? { error } : {}) }
+    return { ready, settled, pid: child?.pid ?? null, cdp: cdp(), display: { DISPLAY: env.DISPLAY, XAUTHORITY: env.XAUTHORITY }, mainUrl: spec.mainUrl, windows: shown, ...(error ? { error } : {}) }
   },
 
   async size({ width, height }) {
