@@ -86,10 +86,11 @@ import { unifiedDiff } from './unified-diff.mjs'
 import { conform } from './conformance.mjs'
 import { HANDBACK, readEntries, skillCheck, toolResults, toolUses, typedPrompt } from './transcript-entries.mjs'
 import { breaches, notAnExport, treeOf } from './arbiter-bounds.mjs'
-import { lengthOf, merged, overlap, questionsOf, ranIn, withSince } from './activity.mjs'
+import { iso, lengthOf, merged, overlap, questionsOf, ranIn, withSince } from './activity.mjs'
+import { sleepsSince } from './sleep.mjs'
 import { BEFORE, LEFT, NO_SKILL, REENTERED, SIGNING, newPhases, walk } from './sign-off-phases.mjs'
 
-export { HANDBACK, readEntries, skillCheck, toolResults, toolUses }
+export { HANDBACK, iso, readEntries, skillCheck, toolResults, toolUses }
 
 const SCRIPT = fileURLToPath(import.meta.url)
 /** The agent that walks the criteria, the one that may write, its results alone. */
@@ -287,7 +288,8 @@ function instance(projectDir, issue) {
   const { common, file, sessions } = discover(projectDir, issue)
   if (!sessions) return `${head}unavailable: no session ledger at ${file}. Core's SessionStart and Stop hook records a session there only on a branch that names it. ${BRANCH_RULE}\n${eventsSummary(common, issue)}`
   const seen = new Set()
-  const { state, walked } = phasesOf(sessions, skillCheck(projectDir))
+  const sleeps = sleepsOf(common, [issue])
+  const { state, walked } = phasesOf(sessions, skillCheck(projectDir), sleeps.spans)
   const units = []
   const lines = []
   for (const session of sessions) {
@@ -301,7 +303,7 @@ function instance(projectDir, issue) {
     // copied history) keeps its old time, and a bookkeeping line (a queue operation, a PR link, a
     // file-history delta) has no uuid to tell a copy by, so it never times one.
     const own = kept.filter((entry) => entry.uuid && !(entry.type === 'assistant' && seen.has(entry.message?.id)))
-    const conductor = { kind: 'conductor', session: session.id, ...measure(kept, { seen, labelAt: (i) => labels[i] }), active, ran: lengthOf(ranIn(kept)) }
+    const conductor = { kind: 'conductor', session: session.id, ...measure(kept, { seen, labelAt: (i) => labels[i] }), active, ran: lengthOf(ranIn(kept, sleeps.spans)) }
     const times = own.map(({ timestamp }) => Date.parse(timestamp)).filter((at) => !Number.isNaN(at))
     const window = times.length ? [Math.min(...times), Math.max(...times)] : null
     const labelled = kept.map((entry, i) => ({ at: Date.parse(entry.timestamp), label: labels[i] })).filter(({ at }) => !Number.isNaN(at)).sort((a, b) => a.at - b.at)
@@ -348,6 +350,7 @@ function instance(projectDir, issue) {
       : 'span: unknown (no timestamps)\n') +
     `wall: ${duration(windows.reduce((ms, [from, to]) => ms + to - from, 0))}, each session's own span summed\n` +
     `active: ${duration(activeIn(() => true))}, when a session, its background commands or its agents ran; a question waiting for the user isn't active\n` +
+    (sleeps.note ? `${sleeps.note}\n` : '') +
     `subagents: ${units.filter(({ kind }) => kind === 'agent').length}, across ${plural(read.filter(({ read: { agents } }) => agents).length, 'session')}\n` +
     `--- sessions\n${lines.join('')}` +
     '--- phases\n' +
@@ -480,16 +483,16 @@ export function measure(entries, { seen = new Set(), labelAt = () => ({}) } = {}
 
 /**
  * Walks each of [sessions] `discover` read, in order, carrying the phase across them: the phase
- * state, and each read session's line labels and active spans. The instance summary, the phase
+ * state, and each read session's line labels and active spans, less the spans [asleep]. The instance summary, the phase
  * split and the sign-off's start all read an instance's phases through it.
  */
-function phasesOf(sessions, isSkill) {
+function phasesOf(sessions, isSkill, asleep) {
   const state = newPhases()
   const walked = new Map()
   for (const session of sessions) {
     if (!session.kept) continue
     const labels = walk(session.kept, isSkill, state)
-    walked.set(session, { labels, active: activeOf(session, labels) })
+    walked.set(session, { labels, active: activeOf(session, labels, asleep) })
   }
   return { state, walked }
 }
@@ -503,13 +506,13 @@ function phasesOf(sessions, isSkill) {
  * agent's gate and `brief`, the brief the first of them was sent; `responses`, the main sessions' own. A response counts
  * once, for the first that holds it. `unavailable` counts the sessions whose
  * transcripts are all gone, whose time the split leaves out, and `partial` those with only some
- * gone, whose time it counts in part. [common] and [isSkill] are shared by a caller splitting many issues.
+ * gone, whose time it counts in part. No time in the spans [asleep] is active or running. [common] and [isSkill] are shared by a caller splitting many issues.
  */
-export function phaseSplit(projectDir, issue, { common, isSkill = skillCheck(projectDir) } = {}) {
+export function phaseSplit(projectDir, issue, { common, isSkill = skillCheck(projectDir), asleep } = {}) {
   const { file, sessions } = discover(projectDir, issue, { common })
   // A ledger that names no session, as one cut short does, times nothing.
   if (!sessions?.length) return { file, split: null }
-  const { state, walked } = phasesOf(sessions, isSkill)
+  const { state, walked } = phasesOf(sessions, isSkill, asleep)
   const ms = { [BEFORE]: 0, [SIGNING]: 0, [LEFT]: 0, [REENTERED]: 0 }
   for (const { active } of walked.values()) for (const span of active.spans) ms[span.phase] += span.ms
   const read = [...walked.keys()]
@@ -536,7 +539,7 @@ export function phaseSplit(projectDir, issue, { common, isSkill = skillCheck(pro
         path: agent.path,
         brief: briefOf(rootOf(agent).entries),
         at: firstTime(agent.entries),
-        ms: lengthOf(ranIn(agent.entries)),
+        ms: lengthOf(ranIn(agent.entries, asleep)),
         nested: agents.has(agent.parent),
         responses: responsesOf(agent.entries),
       })),
@@ -547,6 +550,16 @@ export function phaseSplit(projectDir, issue, { common, isSkill = skillCheck(pro
   }
 }
 
+/**
+ * When the computer was asleep, as `sleepsSince` gives it, from the first line of the transcripts the ledgers of [issues]
+ * name on. One read serves them all, as the log is slow to search. With no transcript left there is nothing to time.
+ */
+export function sleepsOf(common, issues) {
+  const paths = new Set(issues.map((issue) => ledgerFile(common, issue)).filter(existsSync).flatMap(readLedger).map(({ transcript }) => transcript).filter(existsSync))
+  const starts = [...paths].map((path) => Date.parse(/"timestamp":"([^"]+)"/.exec(readFileSync(path, 'utf8'))?.[1])).filter((at) => !Number.isNaN(at))
+  return starts.length ? sleepsSince(Math.min(...starts)) : { spans: [], note: null }
+}
+
 /** When the sign-off first started across the [sessions] `discover` read in [projectDir], or null when it never did. */
 export function signOffStart(projectDir, sessions) {
   return phasesOf(sessions, skillCheck(projectDir)).state.from.get(SIGNING) ?? null
@@ -554,10 +567,10 @@ export function signOffStart(projectDir, sessions) {
 
 /**
  * The spans something ran in a session's kept lines or in one of its agents (`ran`), side by side ones once, with
- * their sum; and the same cut wherever the line [labels] change, each piece with its length and label (`spans`).
+ * their sum, less the spans [asleep]; and the same cut wherever the line [labels] change, each piece with its length and label (`spans`).
  */
-function activeOf({ kept, agents }, labels) {
-  const ran = merged([kept, ...agents.map(({ entries }) => entries)].flatMap(ranIn))
+function activeOf({ kept, agents }, labels, asleep) {
+  const ran = merged([kept, ...agents.map(({ entries }) => entries)].flatMap((entries) => ranIn(entries, asleep)))
   const stretches = []
   for (const { at, label } of kept.map((entry, i) => ({ at: Date.parse(entry.timestamp), label: labels[i] })).filter(({ at }) => !Number.isNaN(at)).sort((a, b) => a.at - b.at)) {
     const last = stretches.at(-1)
@@ -598,7 +611,6 @@ function spanOf(entries) {
 }
 
 const total = (usage) => TOKEN_FIELDS.reduce((n, field) => n + (usage[field] ?? 0), 0)
-export const iso = (ms) => new Date(ms).toISOString().replace(/\.\d{3}Z$/, 'Z')
 
 /** [type] less its plugin prefix (`core:code-reviewer` is `code-reviewer`). */
 export const bare = (type) => type?.replace(/^[\w-]+:/, '')

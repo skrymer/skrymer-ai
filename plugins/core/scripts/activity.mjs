@@ -6,7 +6,8 @@
  * A transcript runs while the model answers (from the line it answers to its response), while a tool
  * call runs, however long, and while a background command it launched runs. A command that was
  * stopped, as a server is, isn't counted, since nothing tells its work from its idling. A permission
- * prompt can't be told from the call it holds, so it counts as running.
+ * prompt can't be told from the call it holds, so it counts as running. The time the computer was asleep (sleep.mjs)
+ * doesn't.
  *
  * A span is `[from, to]` in ms.
  */
@@ -49,10 +50,10 @@ export function withSince(entries) {
 const isCutOff = ({ is_error: failed, content }) => failed === true && (typeof content === 'string' ? content : (content?.[0]?.text ?? '')).startsWith(CUT_OFF)
 
 /**
- * The spans something ran in the transcript lines [entries], as `withSince` gives them. A call the session's end cut off is
+ * The spans something ran in the transcript lines [entries], as `withSince` gives them, less those in [asleep]. A call the session's end cut off is
  * answered at the resume, hours later, so it counts until the last message before that, as nothing says when it stopped.
  */
-export function ranIn(entries) {
+export function ranIn(entries, asleep = []) {
   const spans = []
   const calls = new Map()
   let before = -Infinity
@@ -73,7 +74,7 @@ export function ranIn(entries) {
       if (ended && calls.get(id)?.name === 'Bash') spans.push([calls.get(id).at, at])
     }
   }
-  return merged(spans)
+  return less(merged(spans), asleep)
 }
 
 /** The text a user line or a queued message tells the session, or none. */
@@ -131,5 +132,11 @@ export function merged(spans) {
 /** The spans both the merged [spans] and the merged [others] hold. */
 export const overlap = (spans, others) => spans.flatMap(([from, to]) => others.filter(([start, end]) => start < to && end > from).map(([start, end]) => [Math.max(from, start), Math.min(to, end)]))
 
+/** The merged [spans] without what [others] hold of them. */
+const less = (spans, others) => others.reduce((left, [start, end]) => left.flatMap(([from, to]) => (start < to && end > from ? [[from, start], [end, to]].filter(([a, b]) => b > a) : [[from, to]])), spans)
+
 /** How long the merged [spans] are together, in ms. */
 export const lengthOf = (spans) => spans.reduce((ms, [from, to]) => ms + to - from, 0)
+
+/** The time [ms] in UTC, to the second. */
+export const iso = (ms) => new Date(ms).toISOString().replace(/\.\d{3}Z$/, 'Z')

@@ -115,11 +115,12 @@ test('a push goes through with no sign-off running, or once the close is loaded'
 })
 
 test('a push is refused in a sign-off taken up in a new session, after a report, and when the close failed to load', () => {
-  // Given sessions that start at the judging, after another skill or not, one that filed a report midway, one paused, one whose done failed, one that only quoted done, one whose pause failed, one whose close call errored, one back from rework, one started by its bare name, and a second sign-off after a close that never reported
+  // Given sessions that start at the judging, after another skill or not, one that filed a report midway, one whose user reviewed decisions midway, one paused, one whose done failed, one that only quoted done, one whose pause failed, one whose close call errored, one back from rework, one started by its bare name, and a second sign-off after a close that never reported
   const sessions = [
     [typed('go on with the sign-off from the handoff'), ...skill('core:sign-off-judging')],
     [slash('core:tdd'), typed('now the sign-off again'), ...skill('core:sign-off-judging')],
     [...SIGNING, slash('core:report')],
+    [...SIGNING, slash('core:review-decisions'), typed('D-2: no, round it')],
     [...SIGNING, ...tool('Bash', { command: 'node /p/scripts/sign-off.mjs pause "why"' }), typed('go on')],
     [...SIGNING, ...tool('Bash', { command: 'node /p/scripts/sign-off.mjs done' }, true), typed('go on')],
     [...SIGNING, ...tool('Bash', { command: 'git commit -m "run node /p/scripts/sign-off.mjs done at the end"' })],

@@ -317,6 +317,22 @@ test('after a compaction once the sign-off is over, the context names none of it
   assert.deepEqual(lines, [undefined, undefined, undefined])
 })
 
+test('after a compaction in a sign-off whose user typed a review of decisions, or another skill before the next check, the context names it', () => {
+  // Given sign-offs in their judging where the user typed /core:review-decisions, or /core:diagnose and the conductor then ran the check
+  const started = [typedCommand('core:feature-sign-off'), skillCall('core:sign-off-judging')]
+  const review = JSON.stringify({ type: 'user', message: { role: 'user', content: '<command-name>/core:review-decisions</command-name>\n<command-args>12</command-args>' } })
+  const sessions = [
+    [...started, review, assistantSays('Which of them do you want changed?'), ...compaction],
+    [...started, typedCommand('core:diagnose'), ...bashRun('c1', 'node /p/scripts/sign-off.mjs check'), ...compaction],
+  ]
+
+  // When each session starts again from its compaction
+  const lines = sessions.map(signOffLineOf)
+
+  // Then each names the sign-off and its judging phase
+  for (const line of lines) assert.match(line ?? '', /reload \/core:feature-sign-off and \/core:sign-off-judging with the Skill tool/)
+})
+
 test('a built-in command, the user’s yes to the upstream draft, or a background retro miner mid-sign-off leaves it running', () => {
   // Given sign-offs in their close phase where the user typed /context or /compact, answered yes to the upstream draft once the miner returned, or the miner was launched in the background, each then compacted
   const started = [typedCommand('core:feature-sign-off'), skillCall('core:sign-off-judging'), skillCall('core:sign-off-close')]

@@ -173,6 +173,31 @@ test('a turn ends asking when its close holds a question or says it waits for th
   assert.deepEqual(read, [asking.map(() => true), telling.map(() => false)])
 })
 
+test('a sleep is taken out of the call or the response it falls in, only where they overlap', () => {
+  // Given a response open from 09:00 to 10:00, a call from 10:00 to 15:00, and an hour's rest before a last response
+  const entries = [said('09:00:00', 'Go.'), called('10:00:00', 't1', 'Bash'), returned('15:00:00', 't1'), said('16:00:00', 'Again.'), wrote('16:10:00', 'Done.')]
+  const asleep = (...times) => times.map((span) => span.map(at))
+  const sleeps = {
+    'in the response': asleep(['09:10:00', '09:50:00']),
+    'two in the call': asleep(['11:00:00', '12:00:00'], ['13:00:00', '14:00:00']),
+    'begun before anything ran': asleep(['08:00:00', '09:30:00']),
+    'in the rest': asleep(['15:10:00', '15:50:00']),
+    'over the last response': asleep(['15:30:00', '17:00:00']),
+  }
+
+  // When the running time is read with each
+  const spans = Object.fromEntries(Object.entries(sleeps).map(([name, asleep]) => [name, clock(ranIn(withSince(entries), asleep))]))
+
+  // Then only what overlaps a sleep is gone, and one in the rest changes nothing
+  assert.deepEqual(spans, {
+    'in the response': ['09:00:00-09:10:00', '09:50:00-15:00:00', '16:00:00-16:10:00'],
+    'two in the call': ['09:00:00-11:00:00', '12:00:00-13:00:00', '14:00:00-15:00:00', '16:00:00-16:10:00'],
+    'begun before anything ran': ['09:30:00-15:00:00', '16:00:00-16:10:00'],
+    'in the rest': ['09:00:00-15:00:00', '16:00:00-16:10:00'],
+    'over the last response': ['09:00:00-15:00:00'],
+  })
+})
+
 test('spans side by side count once, and an overlap is only what both hold', () => {
   // Given two spans that overlap, one apart, and a window across them
   const spans = merged([[at('10:00:00'), at('10:10:00')], [at('09:00:00'), at('09:20:00')], [at('09:10:00'), at('09:30:00')]])

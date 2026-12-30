@@ -1,15 +1,18 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { createHash } from 'node:crypto'
-import { appendFileSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { appendFileSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { gitProject, runScript, writeFiles } from './git-fixture.mjs'
+import { fakeJournal } from './journal-fixture.mjs'
 import { tempDir } from './temp-dir.mjs'
 
 const SCRIPT = join(dirname(fileURLToPath(import.meta.url)), 'rework.mjs')
 // No report here asks a tracker for its bugs: escaped-bugs.test.mjs holds that.
 process.env.SKRYMER_AI_GH = 'false'
+// Nor does any read this computer's journal for its sleeps.
+process.env.SKRYMER_AI_JOURNAL = fakeJournal()
 const SIGN_OFF = '<command-message>core:feature-sign-off</command-message>\n<command-name>/core:feature-sign-off</command-name>'
 
 /** A line of a session transcript on [branch] at [time] on 2026-12-[day], with the uuid Claude Code gives it. */
@@ -20,7 +23,7 @@ const line = (branch, day, time, entry) => {
 
 /**
  * Issue [issue]'s session on [branch], its transcript of [entries] (each `[time, kind, value]`: a
- * prompt `said`, what the conductor `wrote`, a response that `spent` output tokens (`[id, tokens, model]`), a `check`, `done`, `call` or `ask` tool call and its `returned` or
+ * prompt `said`, what the conductor `wrote`, a response that `spent` output tokens (`[id, tokens, model]`), a `check`, `done`, `call`, `briefs` or `ask` tool call and its `returned` or
  * `failed` result, and a prompt `forwarded` to an agent) and of its [agents] (each `{ id, type, parent, description, entries }`), recorded in the project's
  * session ledger, and its workflow [events], each `[time, type, fields]`.
  */
@@ -36,6 +39,7 @@ function issue(dir, { issue: n, branch, day, entries, agents = [], events }) {
     check: (id) => use(id, 'Bash', { command: 'node /p/sign-off.mjs check' }),
     done: (id) => use(id, 'Bash', { command: 'node /p/sign-off.mjs done' }),
     call: (id) => use(id, 'Bash', { command: 'pnpm test' }),
+    briefs: (id) => use(id, 'Bash', { command: 'node /p/brief.mjs code-reviewer' }),
     ask: (id) => use(id, 'AskUserQuestion', {}),
     returned: (id) => result(id, false),
     failed: (id) => result(id, true),
@@ -357,6 +361,92 @@ test('a sign-off reports how much of its time nothing ran, and how much of that 
   assert.match(stdout, /^times: /m)
   assert.equal(section(stdout, 'issue 55').split('\n')[3], "sign-off 1: 6h 0m from start to close; nothing ran for 2h 30m, 1h 30m of it waiting for the user's answer")
   assert.equal(section(stdout, 'issue 55').split('\n')[2], 'active: before the sign-off 0s, the sign-off 3h 30m, rework 0s, re-entered 0s; rework and re-entered none of before')
+})
+
+test('a sign-off whose user typed a review of decisions, or another skill before the next brief, is one run with its later agents, time and cost', () => {
+  // Given sign-offs of six hours that launched a code reviewer at 13:00, after the user typed /core:review-decisions at 11:00, or /core:diagnose there and the conductor briefed the reviewer at 12:30
+  const command = (name) => `<command-name>/${name}</command-name>`
+  const agents = [{ id: 'a1', type: 'core:code-reviewer', entries: [['13:00:00', 'said', 'Review it.'], ['13:20:00', 'spent', ['r1', 1000]]] }]
+  const after = (name, ...entries) => {
+    const dir = gitProject({ 'README.md': 'cart\n' })
+    issue(dir, signedOff({ entries: [['11:00:00', 'said', command(name)], ['11:10:00', 'wrote', 'Noted.'], ...entries], agents }))
+    return runScript(SCRIPT, dir).stdout
+  }
+
+  // When the report runs on each
+  const reports = [after('core:review-decisions'), after('core:diagnose', ['12:30:00', 'briefs', 'b1'], ['12:31:00', 'returned', 'b1'])]
+
+  // Then each is one sign-off from 10:00 to its close, never re-entered, holding the reviewer's run, time and cost, and only the ten minutes of the other skill are rework
+  for (const stdout of reports) {
+    assert.match(stdout, /^sign-off: entered once, re-entered 0 times$/m)
+    assert.match(stdout, /^sign-off 1: 6h 0m from start to close; /m)
+    assert.match(stdout, /^\| 55\.1 \| code-reviewer \| 1 \| 20m 0s \|/m)
+    assert.match(stdout, /^\| 55\.1 \| code-reviewer \| unavailable \| \$0\.0[1-9] \|/m)
+  }
+  assert.deepEqual(reports.map((stdout) => /, rework (.+?), /.exec(stdout)[1]), ['0s', '10m 0s'])
+})
+
+/** A journal line at [time] on 2026-12-[day], and one that begins the journal well before. */
+const kernelSaid = (day, time, message, boot = 'b2') => [`2026-12-${day}T${time}.000Z`, message, boot]
+const BEGINS = kernelSaid('01', '00:00:00', 'Linux version 6.17.0', 'b1')
+
+test('the time the computer was asleep is in no active time, agent time or speed, and the time nothing ran says how much it was', () => {
+  // Given a sign-off of six hours in which the computer slept twice in its agent's call of two, once for 30 minutes and once for 20 to a new boot, for 40 minutes while nothing ran, and for two hours after its close
+  const dir = gitProject({ 'README.md': 'cart\n' })
+  const agents = [{ id: 'a1', type: 'core:break-it-tester', entries: [['10:10:00', 'said', 'Break it.'], ['10:10:30', 'call', 't1'], ['12:10:30', 'returned', 't1'], ['12:11:00', 'wrote', 'Nothing broke.']] }]
+  const spec = signedOff({ entries: [], agents, events: [['10:02:00', 'brief', { name: 'break-it-tester', agent: 'break-it-tester', sha256: 'x' }], ['10:03:00', 'brief', { name: 'break-it-tester-2', agent: 'break-it-tester', sha256: 'y' }]] })
+  Object.assign(spec.events[0][2], { ends: true, size: 'full', lines: 1000 })
+  issue(dir, spec)
+  const journal = fakeJournal([
+    BEGINS,
+    kernelSaid(spec.day, '10:30:00', 'PM: suspend entry (s2idle)', 'b1'),
+    kernelSaid(spec.day, '11:00:00', 'PM: suspend exit', 'b1'),
+    kernelSaid(spec.day, '11:20:00', 'PM: suspend entry (s2idle)', 'b1'),
+    kernelSaid(spec.day, '11:40:00', 'Linux version 6.17.0'),
+    kernelSaid(spec.day, '14:00:00', 'PM: hibernation: hibernation entry (platform)'),
+    kernelSaid(spec.day, '14:40:00', 'PM: hibernation: hibernation exit'),
+    kernelSaid(spec.day, '17:00:00', 'PM: suspend entry (s2idle)'),
+    kernelSaid(spec.day, '19:00:00', 'PM: suspend exit'),
+  ])
+
+  // When the report runs with no sleep known, and with that journal
+  const [awake, slept] = [{}, { SKRYMER_AI_JOURNAL: journal }].map((env) => runScript(SCRIPT, dir, [], env).stdout)
+
+  // Then the active time, the agent's time in both tables and the speed lose the 50 minutes, and the idle time gains them and says 1h 30m was sleep
+  const line = (stdout, start) => stdout.split('\n').find((each) => each.startsWith(start))
+  const figures = (stdout) => [line(stdout, 'active: '), line(stdout, 'sign-off 1: '), line(stdout, '1 sign-off: '), line(stdout, 'speed: '), line(stdout, '| 55.1 | break-it-tester | 1 |'), section(stdout, 'rounds of a gate that had several').split('\n').find((each) => each.includes('unmatched'))]
+  assert.deepEqual(figures(awake), [
+    'active: before the sign-off 0s, the sign-off 2h 12m, rework 0s, re-entered 0s; rework and re-entered none of before',
+    "sign-off 1: 6h 0m from start to close; nothing ran for 3h 48m, 0s of it waiting for the user's answer",
+    "1 sign-off: 6h 0m together; nothing ran for 3h 48m, 0s of it waiting for the user's answer",
+    'speed: 2h 12m active per 1,000 changed source lines, over 1,000',
+    '| 55.1 | break-it-tester | 1 | 2h 1m | 2 | unavailable | unavailable | unavailable | unavailable |',
+    '| 55.1 | break-it-tester | unmatched | 1 | 2h 1m | $0.00 | - | - |',
+  ])
+  assert.deepEqual(figures(slept), [
+    'active: before the sign-off 0s, the sign-off 1h 22m, rework 0s, re-entered 0s; rework and re-entered none of before',
+    "sign-off 1: 6h 0m from start to close; nothing ran for 4h 38m, 0s of it waiting for the user's answer, 1h 30m of it with the computer asleep",
+    "1 sign-off: 6h 0m together; nothing ran for 4h 38m, 0s of it waiting for the user's answer, 1h 30m of it with the computer asleep",
+    'speed: 1h 22m active per 1,000 changed source lines, over 1,000',
+    '| 55.1 | break-it-tester | 1 | 1h 11m | 2 | unavailable | unavailable | unavailable | unavailable |',
+    '| 55.1 | break-it-tester | unmatched | 1 | 1h 11m | $0.00 | - | - |',
+  ])
+})
+
+test('the journal is read once however many issues the report covers, from their first line on, and what is unknown is said once', () => {
+  // Given two issues, the first line of the earlier at 09:00 on the 15th, and a journal that begins a day later
+  const dir = gitProject({ 'README.md': 'cart\n' })
+  issue(dir, ONCE)
+  issue(dir, ROUNDS)
+  const journal = fakeJournal([kernelSaid('16', '09:00:00', 'usb 1-1: new device')])
+
+  // When the report runs with that journal, and with none that can be read
+  const [short, none] = [journal, 'false'].map((SKRYMER_AI_JOURNAL) => runScript(SCRIPT, dir, [], { SKRYMER_AI_JOURNAL }).stdout)
+
+  // Then one call reads the sleeps, since that first line, and each report has one line on what is unknown
+  const calls = readFileSync(`${journal.split(' ')[1]}.log`, 'utf8').trim().split('\n').map((call) => JSON.parse(call))
+  assert.deepEqual(calls.filter((args) => args.includes('-g')).map((args) => args.find((arg) => arg.startsWith('--since'))), [`--since=@${Date.parse('2026-12-15T09:00:00Z') / 1000}`])
+  assert.deepEqual([short, none].map((stdout) => stdout.split('\n').filter((each) => each.startsWith('sleep: ')).map((each) => each.split(',')[0])), [['sleep: unknown up to 2026-12-16T09:00:00Z'], ['sleep: unknown']])
 })
 
 test('a pause the sign-off recorded waits for the user until they next type, though its message asked nothing', () => {
