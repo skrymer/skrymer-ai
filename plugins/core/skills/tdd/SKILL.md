@@ -119,16 +119,17 @@ After all tests pass, look for [refactor candidates](refactoring.md). Each smell
 
 ### 5. Before you call it done
 
-Once the last test is green, read again what was asked, from the issue or the request and not from memory, and find for each part of it the test that fails without it: each side of a pair, each path, each worked example, each side of a boundary. Read the test before you name it: one that covers the first part often reads as if it covered them all.
+Once the last test is green, read again what was asked, from the issue or the request and not from memory, and find for each part of it the test that fails without it: each side of a pair, each path, each thing shown, each worked example, each side of a boundary. Read the test before you name it: one that covers the first part often reads as if it covered them all.
 
-Where the work has a list of parts, answer each row as its test goes green, and the last ones now. Read the list at its path, and save it whole as [parts.md](parts.md) does, never with a write of your own. The evidence may stay empty.
+**A part with no test is the next red, never a note.** Where the code is already there, the new test passes at once, which shows nothing until the recorder sees it fail with that part undone: `node <base>/../../scripts/red-proof.mjs <label> --file <path> --find <the part> --replace <it undone> --test <name>`, where `<base>` is this skill's base directory. It breaks a throwaway copy, so the source stays as it is. Where it can't run, break a copy of your own the same way, and say so.
 
-- **A part with no test is the next red, never a note.** Where the code is already there, the new test passes at once, which shows nothing until the recorder sees it fail.
+Where the work has a list of parts, answer each row as its test goes green, and the last ones now. Read the list at its path, and save it whole as [parts.md](parts.md) does, never with a write of your own. The evidence may stay empty, and the two sides of a limit share its row.
+
 - **A tested part** has the verdict `MET (test: <name>)`, the name in the form your stack's runner selects one test by. Under a `## Mutations` heading at the list's end it has a fenced `json` block of its own, the change that undoes that part and nothing else:
   `{ "id": "AC-2.a", "file": "<path from the repo's top>", "find": "<text on one line, there exactly once>", "replace": "<it undone>" }`
 - **A part no test can reach** has `MET (probe: <the exact value to drive>)`, or `MET (unpinned: <file:line>)` when there is nothing to drive either.
 
-Then prove the list with the command the save prints. It breaks a throwaway copy, so the source stays as it is, and runs only the rows that have no red yet. A row it prints as `MISSING` is a part whose test doesn't notice it gone: the next red. Where it can't run, break a copy of your own the same way, and say so.
+Then prove the whole list at once with the command the save prints. It runs only the rows that have no red yet. A row it prints as `MISSING` is a part whose test doesn't notice it gone: the next red.
 
 ## Checklist Per Cycle
 
