@@ -57,6 +57,17 @@ test('a question that names no stop case is refused while the sign-off runs, say
   assert.deepEqual([type, session, questions], ['question-refused', 's1', [PLAIN]])
 })
 
+test('a question is refused after a review of decisions typed during the sign-off, and after another skill once the next judge is briefed', () => {
+  // Given a sign-off whose user typed /core:review-decisions, and one whose user typed another skill before the conductor briefed the adversary
+  const briefed = { type: 'assistant', message: { role: 'assistant', content: [{ type: 'tool_use', id: 'b1', name: 'Bash', input: { command: 'node /p/scripts/brief.mjs adversary' } }] } }
+
+  // When each asks a question it could decide
+  const reasons = [[...SIGNING, slash('core:review-decisions')], [...SIGNING, slash('core:diagnose'), briefed]].map((entries) => ask(entries, [PLAIN]).reason)
+
+  // Then both are refused
+  for (const reason of reasons) assert.match(reason ?? '', /^A sign-off is running, /)
+})
+
 test('a question that names a stop case goes through, each of them, however it is set', () => {
   // Given the cases the refusal lists, and one in bold over two lines with other capitals
   const cases = casesIn(ask(SIGNING, [PLAIN]).reason)

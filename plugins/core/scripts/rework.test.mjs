@@ -23,7 +23,7 @@ const line = (branch, day, time, entry) => {
 
 /**
  * Issue [issue]'s session on [branch], its transcript of [entries] (each `[time, kind, value]`: a
- * prompt `said`, what the conductor `wrote`, a response that `spent` output tokens (`[id, tokens, model]`), a `check`, `done`, `call` or `ask` tool call and its `returned` or
+ * prompt `said`, what the conductor `wrote`, a response that `spent` output tokens (`[id, tokens, model]`), a `check`, `done`, `call`, `briefs` or `ask` tool call and its `returned` or
  * `failed` result, and a prompt `forwarded` to an agent) and of its [agents] (each `{ id, type, parent, description, entries }`), recorded in the project's
  * session ledger, and its workflow [events], each `[time, type, fields]`.
  */
@@ -39,6 +39,7 @@ function issue(dir, { issue: n, branch, day, entries, agents = [], events }) {
     check: (id) => use(id, 'Bash', { command: 'node /p/sign-off.mjs check' }),
     done: (id) => use(id, 'Bash', { command: 'node /p/sign-off.mjs done' }),
     call: (id) => use(id, 'Bash', { command: 'pnpm test' }),
+    briefs: (id) => use(id, 'Bash', { command: 'node /p/brief.mjs code-reviewer' }),
     ask: (id) => use(id, 'AskUserQuestion', {}),
     returned: (id) => result(id, false),
     failed: (id) => result(id, true),
@@ -360,6 +361,29 @@ test('a sign-off reports how much of its time nothing ran, and how much of that 
   assert.match(stdout, /^times: /m)
   assert.equal(section(stdout, 'issue 55').split('\n')[3], "sign-off 1: 6h 0m from start to close; nothing ran for 2h 30m, 1h 30m of it waiting for the user's answer")
   assert.equal(section(stdout, 'issue 55').split('\n')[2], 'active: before the sign-off 0s, the sign-off 3h 30m, rework 0s, re-entered 0s; rework and re-entered none of before')
+})
+
+test('a sign-off whose user typed a review of decisions, or another skill before the next brief, is one run with its later agents, time and cost', () => {
+  // Given sign-offs of six hours that launched a code reviewer at 13:00, after the user typed /core:review-decisions at 11:00, or /core:diagnose there and the conductor briefed the reviewer at 12:30
+  const command = (name) => `<command-name>/${name}</command-name>`
+  const agents = [{ id: 'a1', type: 'core:code-reviewer', entries: [['13:00:00', 'said', 'Review it.'], ['13:20:00', 'spent', ['r1', 1000]]] }]
+  const after = (name, ...entries) => {
+    const dir = gitProject({ 'README.md': 'cart\n' })
+    issue(dir, signedOff({ entries: [['11:00:00', 'said', command(name)], ['11:10:00', 'wrote', 'Noted.'], ...entries], agents }))
+    return runScript(SCRIPT, dir).stdout
+  }
+
+  // When the report runs on each
+  const reports = [after('core:review-decisions'), after('core:diagnose', ['12:30:00', 'briefs', 'b1'], ['12:31:00', 'returned', 'b1'])]
+
+  // Then each is one sign-off from 10:00 to its close, never re-entered, holding the reviewer's run, time and cost, and only the ten minutes of the other skill are rework
+  for (const stdout of reports) {
+    assert.match(stdout, /^sign-off: entered once, re-entered 0 times$/m)
+    assert.match(stdout, /^sign-off 1: 6h 0m from start to close; /m)
+    assert.match(stdout, /^\| 55\.1 \| code-reviewer \| 1 \| 20m 0s \|/m)
+    assert.match(stdout, /^\| 55\.1 \| code-reviewer \| unavailable \| \$0\.0[1-9] \|/m)
+  }
+  assert.deepEqual(reports.map((stdout) => /, rework (.+?), /.exec(stdout)[1]), ['0s', '10m 0s'])
 })
 
 /** A journal line at [time] on 2026-12-[day], and one that begins the journal well before. */

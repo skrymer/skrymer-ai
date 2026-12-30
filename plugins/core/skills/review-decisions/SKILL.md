@@ -7,6 +7,8 @@ description: Goes through the decisions a sign-off took itself with the user, wr
 
 A sign-off that would have waited for the user took the option it recommended and logged it (ADR 0060). Nothing it decided is approved until they have looked. `<scripts>` is `<base>/../../scripts`, `<base>` being the base directory given when this skill loads.
 
+**While a sign-off runs in this checkout**, of this feature or another, only record: write their words down and publish them, as steps 3 and 4 say, or for the feature being signed off as step 2 says. Leave every change to a file of the repo, every commit and any switch of branch, steps 5 and 6 included, until the sign-off is over, and tell the user that they wait for it. The sign-off judges what is checked out here.
+
 1. **Find the file.** `node <scripts>/decisions.mjs path --of <the decisions issue>` prints the feature's decisions file, `--of` taking the issue's link or number, or on a local tracker the path of the published file. Run it, and the commands below, from the project's folder. Read the file it prints, and change it only with `write`, which checks what you give it and changes only the lines you name:
 
    ```

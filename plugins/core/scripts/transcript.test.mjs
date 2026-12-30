@@ -997,6 +997,26 @@ test('run --issue ends the sign-off when the conductor leaves it after a failed 
   )
 })
 
+test('run --issue books what follows a review of decisions typed during the sign-off under the sign-off, less its lines on another branch', () => {
+  // Given issue 42's instance whose user typed /core:review-decisions in the judging, answered, and had one change made on the branch and one on another
+  const { dir, paths } = issueInstance()
+  appendFileSync(
+    paths[2],
+    said('17', '10:20:00', '<command-name>/core:review-decisions</command-name>\n<command-args>12</command-args>') +
+      reply('17', '10:21:00', 'msg_d1', [0, 100, 0, 0], [{ type: 'text', text: 'What do you want changed?' }]) +
+      said('17', '10:22:00', 'D-2: no, round it to even.') +
+      reply('17', '10:23:00', 'msg_d2', [0, 100, 0, 0], bash('d2', 'git commit -m "Round to even"')) +
+      reply('17', '10:24:00', 'msg_d3', [0, 100, 0, 0], [{ type: 'text', text: 'Elsewhere.' }], '99-standing-answers')
+  )
+
+  // When the instance is summarised
+  const { stdout } = runScript(SCRIPT, dir, ['run', '--issue', '42'])
+
+  // Then the sign-off has the two replies on its branch, there is no rework, and the one elsewhere is out
+  assert.match(stdout, /^the sign-off: tokens 66,714 /m)
+  assert.doesNotMatch(stdout, /rework|re-entered/)
+})
+
 /** Issue 42's instance whose sign-off check failed, then [between] lines, then the judging phase, a gate skill and a prompt the user typed. */
 function failedThenJudging(between = () => '') {
   const { dir, paths } = issueInstance()

@@ -48,10 +48,11 @@ test('plan mode is refused during a grill, its answers included', () => {
 })
 
 test('plan mode goes through without a grill, after another skill, another plugin’s own architecture skill included, and when entered again', () => {
-  // Given a session with no grill, one that moved on to another skill, one running another plugin's skill of the same name, and one refused once already, and one whose grill failed to load
+  // Given a session with no grill, one that moved on to another skill, one that moved on to a review of decisions, one running another plugin's skill of the same name, and one refused once already, and one whose grill failed to load
   const sessions = [
     [typed('add a discount')],
     [slash('core:grill-with-docs'), call('Skill', { skill: 'core:to-epic' }, 's')],
+    [slash('core:grill-with-docs'), slash('core:review-decisions')],
     [slash('acme:architecture')],
     [slash('core:grill-with-docs'), call('EnterPlanMode', {}, 'earlier')],
     [call('Skill', { skill: 'core:architecture' }, 's'), failed('s')],
