@@ -16,6 +16,7 @@
  *   dialog <method> '<json>'      makes the next native dialog of that method answer with the value
  *   backend [kill]                the backend process the app spawned; kill ends it at once
  *   second-instance               starts the app a second time on the same data, as a person would; the first must run
+ *   display <command> [args…]     runs a command on the app's own display, its DISPLAY and XAUTHORITY, and exits as it did
  *   csp                           every Content Security Policy violation any window reported since launch
  *   layout                        the layout checks on the attached window's current page
  *   quit                          quits the app as its menu would, and leaves the holder to relaunch it
@@ -32,7 +33,7 @@ import { createHash } from 'node:crypto'
 import { closeSync, existsSync, mkdirSync, mkdtempSync, openSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { request as httpRequest } from 'node:http'
 import { createServer } from 'node:net'
-import { tmpdir } from 'node:os'
+import { constants, tmpdir } from 'node:os'
 import { dirname, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { parseArgs } from 'node:util'
@@ -66,9 +67,12 @@ function answerWithin(route, shutdownMs) {
   return ASK_MS
 }
 const USAGE =
-  'usage: verify-app.mjs open [--packaged] [--headed] [--no-build] [--keep-data | --data <dir>] | windows | target <name> | main <fn> [<json>] | menu <path> | dialog <method> <json> | backend [kill] | second-instance | csp | layout | quit | relaunch | close'
+  'usage: verify-app.mjs open [--packaged] [--headed] [--no-build] [--keep-data | --data <dir>] | windows | target <name> | main <fn> [<json>] | menu <path> | dialog <method> <json> | backend [kill] | second-instance | display <command> [args…] | csp | layout | quit | relaunch | close'
+const NOT_OPEN = `no app is open. Open it first: node ${SCRIPT} open`
 
 async function main(argv, projectDir) {
+  // Before parseArgs, which would take the command's own options for this script's.
+  if (argv[0] === 'display') return onDisplay(projectDir, argv.slice(1))
   const options = { packaged: { type: 'boolean' }, headed: { type: 'boolean' }, 'no-build': { type: 'boolean' }, 'keep-data': { type: 'boolean' }, data: { type: 'string' } }
   const { positionals, values } = parseArgs({ args: argv, allowPositionals: true, options })
   const [command, ...args] = positionals
@@ -76,7 +80,7 @@ async function main(argv, projectDir) {
   if (command === 'close' && !args.length) return close(projectDir)
   const state = load(projectDir)
   if (!command || !COMMANDS[command]) throw new Stop(USAGE)
-  if (!state) throw new Stop(`no app is open. Open it first: node ${SCRIPT} open`)
+  if (!state) throw new Stop(NOT_OPEN)
   return COMMANDS[command](projectDir, state, args, values)
 }
 
@@ -157,6 +161,8 @@ async function open(projectDir, values) {
   let status
   try {
     status = await ready(state, spec.mainUrl)
+    state.display = status.display
+    save(projectDir, state)
     attach(projectDir, state, status.cdp)
     await sizeTo(state, target, [width, height])
   } catch (error) {
@@ -217,6 +223,25 @@ function display(headed) {
   if (spawnSync('sh', ['-c', `command -v ${XVFB_RUN}`]).status === 0) return [XVFB_RUN, '--auto-servernum', '--server-args=-screen 0 1920x1080x24']
   if (hasDisplay) return []
   throw new Stop(`there is no display, and no ${XVFB_RUN} to make one. Install xvfb (apt install xvfb), which gives xvfb-run.`)
+}
+
+/**
+ * Runs [command] with the app's DISPLAY and XAUTHORITY in place of the caller's, and exits as it did. Both
+ * come from the state, not the app, whose main process answers nothing while it shows an error box.
+ */
+function onDisplay(projectDir, [command, ...args]) {
+  if (!command) throw new Stop(USAGE)
+  if (process.platform !== 'linux') throw new Stop("app display is for Linux, where the app has an X display of its own. On a Mac the app is on the user's own screen: run the command itself.")
+  const state = load(projectDir)
+  if (!state) throw new Stop(NOT_OPEN)
+  if (!holderAlive(state)) throw new Stop(`the app's holder stopped, and its display with it. Its log: ${join(state.dir, 'holder.log')}. Open the app again: node ${SCRIPT} open`)
+  if (!state.display) throw new Stop('the app has not finished opening, so its display is not known yet. Wait for app open to return.')
+  const { DISPLAY, XAUTHORITY } = state.display
+  // A variable the app has none of is left out, not the caller's.
+  const run = spawnSync(command, args, { stdio: 'inherit', env: { ...process.env, DISPLAY, XAUTHORITY } })
+  if (run.error?.code === 'ENOENT') throw new Stop(`${command} is not installed, or not on the PATH.`)
+  if (run.error) throw new Stop(`${command} could not run (${run.error.code}).`)
+  process.exitCode = run.status ?? 128 + constants.signals[run.signal]
 }
 
 /**
