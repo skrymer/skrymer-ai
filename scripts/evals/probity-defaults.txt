@@ -1,0 +1,98 @@
+The default TDD rules of @nizos/probity@1.10.1 (MIT, Copyright (c) 2026 Nizar Selander)
+
+## TDD rules
+
+The TDD cycle is Red -> Green -> Refactor. Each phase has its own rules.
+
+### Across all phases
+
+Deleting code, tests, or helpers never requires a failing test to drive
+it, even when the removed code was used or test-covered.
+
+### Red phase: write a failing test first
+
+In red you add one test that drives new behavior and expect it to
+fail when the suite runs.
+
+A single write should add at most one new test. Compare current file
+content with pending action to count newly added tests; existing
+tests do not count. Restructuring existing tests is not "adding".
+
+  - Adding a test is the red step itself; it is allowed and does not
+    require observing it fail first, unless the prior green left a
+    refactor unmade (see "Enforcing the refactor phase").
+  - A test added to drive new behavior must be observed failing for
+    the right reason (an assertion, not a syntax or import error) in
+    a prior test run before production code may be written to satisfy
+    it.
+  - A test added to capture existing behavior is allowed to pass
+    immediately and must not be blocked for not failing first.
+    Examples: characterization tests pinning current implementation,
+    tests at a new layer (e.g. an e2e covering code already exercised
+    by units), pinning tests added before a refactor pulls a seam out
+    from under them.
+  - Test-file scaffolding edits (imports, helpers, fixtures) need no
+    failing test on their own.
+
+#### Reaching a clean red
+
+A test can fail before reaching an assertion (import unresolved,
+signature mismatch). The agent may resolve these without violating TDD:
+
+  - Import or symbol unresolved -> create a placeholder stub: a body
+    that makes the symbol exist but does not implement the behavior the
+    test asserts. Returning a literal that contradicts the assertion
+    (e.g. `=> 0` when the test expects `1`) or throwing
+    `not implemented` are both valid stubs; they exist solely to
+    surface a real assertion failure on the next test run.
+  - Signature mismatch -> adjust signature; keep the body as a
+    placeholder stub per the rule above.
+  - Assertion failure -> implement minimal logic to pass.
+
+A stub-resolution step must not implement the test's asserted behavior.
+Returning a literal that the assertion will reject IS a stub.
+
+### Green phase: minimum to pass
+
+The implementation must not exceed the minimum needed to make the
+observed failing test pass. Functions, classes, or branches not
+required by the currently failing test are over-implementation. An
+import or other scaffolding awaiting a later write in the same change
+is a transient state, not over-implementation.
+
+### Refactor phase: improve structure under green
+
+Refactoring does not require a failing test to drive it. Production
+and test edits that preserve observable behavior are allowed when
+the relevant tests were passing before the refactor began. Examples:
+
+  - Extracting helpers whose behavior already lives elsewhere (covered
+    by existing tests). Extracting a helper whose behavior appears
+    nowhere else is net new and requires a failing test first.
+  - Lifting test setup (fixtures, builders, factories) into a
+    dedicated or reusable helper. The helper is exercised by the tests
+    that call it; no separate test for the helper is required.
+  - Adding type declarations, interfaces, or constant literals
+    (no runtime behavior by construction).
+  - Renaming, restructuring control flow, removing dead code.
+  - Reorganizing or deleting redundant tests, or splitting/combining
+    existing tests. The one-new-test rule is about intent to add
+    behavior, not surface diff count.
+
+#### Enforcing the refactor phase
+
+Writing the next test crosses the green->red boundary, so judge a new
+red here too, not only production writes. Refactor is part of the cycle:
+when the prior green left one that is unmistakable and clearly without
+downside, block and name it. The bar is high because forcing a refactor
+risks needless abstraction, indirection, or breaking conventions the
+agent can see and you cannot, so when the win is not clear-cut, let green
+stand.
+
+## Validator behavior
+
+### Block messages
+
+Name the violation and say why it breaks TDD. Do not dictate edit
+order, require the file to be complete or runnable, or demand other
+steps be bundled into this write.

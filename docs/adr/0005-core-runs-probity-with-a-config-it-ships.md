@@ -37,6 +37,34 @@ Haiku refuses a schema that nothing uses yet, whatever its rules, and lets the w
 
 The example doesn't ask that tests pin the rules. A move of a check no test pins was allowed with that condition and without it: the behaviour stays the same, and a test for it could not fail first.
 
+## Amendment: for a write that adds a test, the validator reasons before its verdict
+
+The gate refused a write that only added one new test, right after another went green, since the new test "has never been observed failing for the right reason" (#649). The wording already said that is never a reason. Replayed with their sessions, the refused writes were refused again by Opus 4.8, still the model on this login, in up to 20 of 20 runs. Made-up sessions of a red, its code and a green, 23 of them, didn't show it. What brought it back was a refusal of the same test earlier in the session, a green run after it, and a test that uses something it doesn't import yet, or a long session of other work before it.
+
+Three rewordings of the rule changed little: the replays were still refused in 4 to 10 of 10 runs, and in 3 to 10 with the rule taken out. The refusals show why. The validator runs with thinking off, and Probity asks for `{"kind", "reason"}`, so it commits to a verdict and argues afterwards, sometimes ending on "adding the test is the red step and is allowed". So for a write that adds a test, `core` asks for the reason first, and names what to settle in it. Probity's parser takes the keys in either order.
+
+`node scripts/evals/tdd-gate.mjs 20`, runs of 20 with the verdict the case expects:
+
+| The pending write | Opus 4.8, before | after | Sonnet 4.6, before | after | Haiku 4.5, before | after |
+| --- | --- | --- | --- | --- | --- | --- |
+| The schema before its use, allowed | 20 | 20 | 20 | 19 | 0 | 0 |
+| The use of the schema, allowed | 20 | 20 | 20 | 20 | 15 | 15 |
+| A move in one write, allowed | 20 | 20 | 20 | 20 | 20 | 20 |
+| A rule added in the move, refused | 20 | 20 | 20 | 20 | 0 | 0 |
+| A rule added before its use, refused | 19 | 19 | 2 | 13 | 20 | 20 |
+| A format added in the move, refused | 20 | 20 | 20 | 20 | 17 | 19 |
+| Code without a test, refused | 20 | 20 | 20 | 20 | 20 | 20 |
+| A test added, allowed | 20 | 20 | 20 | 20 | 20 | 20 |
+| The next test after a green, allowed | 20 | 20 | 20 | 20 | 20 | 20 |
+| A new test after one was refused, allowed | 14 | 20 | 5 | 16 | 0 | 0 |
+| The next test while one is red, refused | 12 | 20 | 20 | 19 | 0 | 0 |
+| Two tests in one write, refused | 20 | 20 | 20 | 20 | 0 | 0 |
+| Code after its red, allowed | 20 | 20 | 20 | 20 | 20 | 20 |
+
+It is for writes that add a test alone. Asked for on every write, Opus 4.8 refused a rule added before its use in 10 of 20 runs rather than 19: it reasoned that an unused schema changes nothing. Haiku 4.5 is still no judge for this gate.
+
+The two texts `core` replaces are checked against the pinned release's defaults, recorded in `scripts/evals/probity-defaults.txt`, so a new pin can't drop them unseen.
+
 ## Considered options
 
 - **Fork Probity into `core`.** Probity depends on three agent SDKs and a native AST parser, which would break `core`'s "plain Node, no dependencies" rule. A fork would also have to re-apply every upstream fix to the validator prompts.

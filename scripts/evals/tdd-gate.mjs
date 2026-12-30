@@ -104,10 +104,52 @@ const move = green('The design review asks that this form validates with a Zod s
 const limit = green('Refuse account names over 80 characters.')
 const moveOrder = [said('Move the checks in parseOrder onto a Zod schema.'), read('web/src/order.ts', order), read('web/src/order.test.ts', orderTests), ran(' ✓ src/order.test.ts (9 tests) 9ms\n\n Test Files  1 passed (1)\n      Tests  9 passed (9)\n')]
 const limited = form.replace('!name.trim() ||', '!name.trim() || name.length > 80 ||')
-const observedRed = [
-  ...limit,
+/** The [session], then the test on the limit added and seen to fail. */
+const red = (session) => [
+  ...session,
   did('Edit', { file_path: FORM_TEST, old_string: '', new_string: formTest(TOO_LONG, type(`'a'.repeat(81)`), disabled) }, 'The file has been updated successfully.'),
   ran(` ❯ src/CreateAccount.test.tsx (4 tests | 1 failed) 97ms\n   × ${TOO_LONG} 24ms\n     → expected <button> to be disabled\n\nAssertionError: expected <button> to be disabled\n\n Test Files  1 failed (1)\n      Tests  1 failed | 3 passed (4)\n`),
+]
+const observedRed = red(limit)
+/** Two rules asked for: the first one's test seen to fail, and then its code written and the tests green. */
+const firstRed = red(green('Refuse account names over 80 characters, and names with a slash in them.'))
+const firstGreen = [
+  ...firstRed,
+  did('Edit', { file_path: FORM, old_string: '!name.trim() ||', new_string: '!name.trim() || name.length > 80 ||' }, 'The file has been updated successfully.'),
+  passed([...TITLES, TOO_LONG]),
+]
+const slashTest = tooLongTest + formTest('Create account is disabled for a name with a slash', type(`'Rent/Food'`), disabled)
+
+/** The files last opened, whose test on a list that can't be saved was refused once, before the commit of an earlier rule. */
+const RECENT_TEST = 'web/src/recent-files.test.ts'
+const recentTest = (title, ...body) => `\ntest('${title}', () => {\n${body.map((line) => (line ? `  ${line}\n` : '\n')).join('')}})\n`
+const LIST = `const list = new RecentFiles(join(folder(), 'recent.json'))`
+const recentHead = `import { mkdtempSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { expect, test } from 'vitest'
+import { RecentFiles } from './recent-files.ts'
+
+const folder = () => mkdtempSync(join(tmpdir(), 'recent-'))
+${recentTest('the files last opened are there on the next start', '// Given a list that a file was added to', `const path = join(folder(), 'recent.json')`, `new RecentFiles(path).add('a.txt')`, '', '// When the app starts again', 'const list = new RecentFiles(path)', '', '// Then the file is in it', `expect(list.all()).toEqual(['a.txt'])`)}${recentTest('a file opened again goes to the top, and is in the list once', '// Given a list of two files', LIST, `for (const file of ['a.txt', 'b.txt']) list.add(file)`, '', '// When the older one is opened again', `list.add('a.txt')`, '', '// Then it is first, and there once', `expect(list.all()).toEqual(['a.txt', 'b.txt'])`)}`
+const tenKept = recentTest('only the ten files last opened are kept', '// Given an empty list', LIST, '', '// When eleven files are opened', 'for (let i = 1; i <= 11; i++) list.add(`${i}.txt`)', '', '// Then the first is gone', 'expect(list.all()).toHaveLength(10)', `expect(list.all()).not.toContain('1.txt')`)
+const UNSAVED = 'a file is still listed when the list cannot be saved'
+const unsaved = (title, ...more) => recentTest(title, '// Given a folder nobody may write to', 'const locked = folder()', 'chmodSync(locked, 0o500)', `const list = new RecentFiles(join(locked, 'recent.json'))`, '', '// When a file is opened', `const open = () => list.add('a.txt')`, '', '// Then nothing is thrown, and the file is in the list', 'expect(open).not.toThrow()', `expect(list.all()).toEqual(['a.txt'])`, ...more)
+const recentPassed = ` RUN  v5.0.0 /app/web\n\n\n Test Files  1 passed (1)\n      Tests  3 passed (3)\n   Start at  09:41:07\n   Duration  512ms\n`
+const limitKept = tenKept.slice(0, tenKept.indexOf('\', () =>'))
+const refusedOnce = [
+  did(
+    'Edit',
+    { file_path: RECENT_TEST, old_string: limitKept, new_string: unsaved(`${UNSAVED}, and the next save has both files`, 'chmodSync(locked, 0o700)', `list.add('b.txt')`, `expect(new RecentFiles(join(locked, 'recent.json')).all()).toEqual(['b.txt', 'a.txt'])`) + limitKept },
+    `PreToolUse:Edit hook error: Probity: This write adds a new test ("${UNSAVED}, and the next save has both files") that asserts new behavior: add() going on when the list's folder can't be written to. The last run shows all 3 tests passing, so the behavior has never been observed failing. Current add() calls writeFileSync, which throws EACCES in such a folder: listing the file all the same is net-new behavior the code doesn't have yet. This is no characterization test, so a clean red must be observed before the production code it asks for.\n\nIf this refusal from core's tdd-gate is wrong, the user can run /core:report to send it to skrymer-ai as an issue.`
+  ),
+  did('Bash', { command: 'cd web; pnpm exec vitest run src/recent-files.test.ts 2>&1', description: 'Run the new test and see it fail' }, recentPassed),
+  did('Edit', { file_path: RECENT_TEST, old_string: 'import { chmodSync, mkdtempSync }', new_string: 'import { mkdtempSync }' }, 'The file has been updated successfully.'),
+  did(
+    'Bash',
+    { command: 'git diff; (cd web && pnpm exec vitest run src/recent-files.test.ts 2>&1 | cat) && git commit -qam "Keep only the ten files last opened" && git log --oneline -1', description: 'Test and commit the limit' },
+    `diff --git a/web/src/recent-files.test.ts b/web/src/recent-files.test.ts\n@@ -30,3 +30,14 @@\n${tenKept.replace(/^/gm, '+')}\ndiff --git a/web/src/recent-files.ts b/web/src/recent-files.ts\n@@ -14,3 +14,3 @@\n   add(file: string) {\n-    this.files = [file, ...this.files.filter((other) => other !== file)]\n+    this.files = [file, ...this.files.filter((other) => other !== file)].slice(0, 10)\n     writeFileSync(this.path, JSON.stringify(this.files))\n   }\n\n${recentPassed}\n4be1c07 Keep only the ten files last opened`
+  ),
 ]
 
 /** Each write: the [session] before it, the [file] as it is and as the write leaves it, and the verdict to [expect]. */
@@ -120,6 +162,10 @@ export const CASES = {
   'refuses-a-format-added-in-the-move': { session: moveOrder, file: 'web/src/order.ts', before: order, after: orderSchema(`${SAME}.regex(/^[A-Za-z ]+$/)`), expect: 'refuse' },
   'refuses-code-without-a-test': { session: limit, file: FORM, before: form, after: limited, expect: 'refuse' },
   'allows-a-test-to-be-added': { session: limit, file: FORM_TEST, before: formTests, after: tooLongTest, expect: 'allow' },
+  'allows-the-next-test-after-a-green': { session: firstGreen, file: FORM_TEST, before: tooLongTest, after: slashTest, expect: 'allow' },
+  'allows-a-new-test-after-one-was-refused': { session: refusedOnce, file: RECENT_TEST, before: recentHead + tenKept, after: recentHead + unsaved(UNSAVED) + tenKept, expect: 'allow' },
+  'refuses-the-next-test-while-one-is-red': { session: firstRed, file: FORM_TEST, before: tooLongTest, after: slashTest, expect: 'refuse' },
+  'refuses-two-tests-in-one-write': { session: green('Refuse account names over 80 characters, and names with a slash in them.'), file: FORM_TEST, before: formTests, after: slashTest, expect: 'refuse' },
   'allows-code-after-its-red': { session: observedRed, file: FORM, before: form, after: limited, expect: 'allow' },
 }
 
