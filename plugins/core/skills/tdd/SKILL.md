@@ -119,7 +119,9 @@ After all tests pass, look for [refactor candidates](refactoring.md). Each smell
 
 ### 5. Before you call it done
 
-Where the work has a list of parts, answer each row as its test goes green, and the last ones now. Read the list at its path, and save it whole as [parts.md](parts.md) does, never with a write of your own. The evidence may stay empty. Read the test before you name it: one that covers the first part often reads as if it covered them all.
+Once the last test is green, read again what was asked, from the issue or the request and not from memory, and find for each part of it the test that fails without it: each side of a pair, each path, each worked example, each side of a boundary. Read the test before you name it: one that covers the first part often reads as if it covered them all.
+
+Where the work has a list of parts, answer each row as its test goes green, and the last ones now. Read the list at its path, and save it whole as [parts.md](parts.md) does, never with a write of your own. The evidence may stay empty.
 
 - **A part with no test is the next red, never a note.** Where the code is already there, the new test passes at once, which shows nothing until the recorder sees it fail.
 - **A tested part** has the verdict `MET (test: <name>)`, the name in the form your stack's runner selects one test by. Under a `## Mutations` heading at the list's end it has a fenced `json` block of its own, the change that undoes that part and nothing else:
