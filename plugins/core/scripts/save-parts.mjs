@@ -10,6 +10,7 @@
  * It prints where the list is and, once a row has a test, the command that proves it.
  */
 
+import { spawnSync } from 'node:child_process'
 import { readFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -28,6 +29,8 @@ async function main([given, ...rest], projectDir) {
   if (!given || rest.length) return refuse(["usage: save-parts.mjs <issue> <<'END', with the list on stdin"])
   const { config, errors } = await loadConfig(projectDir, PLUGIN_ROOT)
   if (!config) return refuse(errors ?? ["this folder has no skrymer-ai config. Run it from the project's folder."])
+  // Without a repo the list has no place, and its path would be the project's own folder.
+  if (spawnSync('git', ['rev-parse', '--git-dir'], { cwd: projectDir }).status !== 0) return refuse(['git finds no repo here, and the list is kept in its git dir. Run it in the project\'s checkout.'])
   const issue = given.replace(/^#/, '')
   const { faults, path, rows, answered, prove, warnings } = saveParts(projectDir, issue, issueText(projectDir, issue, config.tracker, { comments: false }), readFileSync(0, 'utf8'))
   if (faults) return refuse(faults)

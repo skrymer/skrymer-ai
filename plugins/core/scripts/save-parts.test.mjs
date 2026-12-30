@@ -2,7 +2,7 @@ import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { chmodSync, existsSync, mkdirSync, readdirSync, readFileSync, realpathSync, symlinkSync, writeFileSync } from 'node:fs'
 import { spawnSync } from 'node:child_process'
-import { dirname, join } from 'node:path'
+import { basename, dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { git, gitProject, runScript, writeFiles } from './git-fixture.mjs'
 import { pathWith } from './server-stubs.mjs'
@@ -170,4 +170,18 @@ test('a GitHub issue is read from its body, by its number with or without a #', 
     assert.equal(run.status, 0, run.out)
     assert.ok(run.stdout.includes(join(partsDir(dir), '12.md')), run.stdout)
   }
+})
+
+test('a project git does not see saves nothing, and leaves nothing beside it', () => {
+  // Given a project whose git folder is no repo
+  const dir = project()
+  const before = readdirSync(dirname(dir)).filter((name) => name.startsWith(basename(dir)))
+
+  // When its list is given
+  const run = save(dir, EMPTY, LOCAL, { GIT_DIR: join(dir, 'no-repo') })
+
+  // Then it is refused with why, and the folder above holds nothing new
+  assert.equal(run.status, 1, run.out)
+  assert.match(run.stdout, /STOP: nothing was saved\.\n- git finds no repo here/)
+  assert.deepEqual(readdirSync(dirname(dir)).filter((name) => name.startsWith(basename(dir))), before)
 })
