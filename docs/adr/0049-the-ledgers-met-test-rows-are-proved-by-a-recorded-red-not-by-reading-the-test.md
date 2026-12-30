@@ -45,3 +45,25 @@ More rows make a longer proof, since each runs its test twice: 1.24 MET (test) r
 ## Amendment: a LEDGER row waits for the second round's ledger
 
 The first resolutions pass runs beside the second round, and its brief needs a clean lint, so a row that named the second round's ledger kept the pass from starting (#612). Before the last lint, a row of the newest ledger may now name the next one, which is still to run. The brief tells the pass which rows wait and that they get no verdict yet. With `--final` the ledger named must have run. A fault in the ledger's own report still asks for a re-run at once, since the rest of that report can't be trusted.
+
+## Amendment: the parts are listed from the issue before the build, and the preflight holds the sign-off to the list
+
+The step at the end of the build was prose, and the agent that wrote the tests made its list from what it had built. On one feature the list held one test per whole criterion, and the ledger then found 14 parts, over 26 criteria, that no test pinned (#644). So the list now comes first, and a script reads it.
+
+- **A fresh agent splits the criteria from the issue alone**, by the ledger's own rule, before any code. `core:tdd` launches it with [parts.md](../../plugins/core/skills/tdd/parts.md) and nothing else. The list is `skrymer-ai/parts/<issue>.md` in the git dir, in the form of the ledger's report, so there is one format and one reader.
+- **The build answers each row**, and `red-proof.mjs --ledger` proves the ones with a test. A row that has a red for its test and mutation isn't run again. The acceptance ledger's own rows always are.
+- **The preflight stops the sign-off** on a missing list, a criterion with no row, a row with no answer or with words its criterion doesn't have, a test row with no recorded red, a mutation whose text is no longer there exactly once, and a mutation two rows share. It only warns about words no row quotes and rows no test pins, since either can be right.
+- **The acceptance ledger isn't told of the list.** The build writes its own mutations, which this decision otherwise refuses, and the preflight can't tell that one row hides two parts or that a mutation breaks more than its own. So a ready preflight is no evidence that a criterion is met.
+
+### Who splits
+
+Two ways were compared on four made-up issues, 35 criteria with 63 parts, five runs each on Opus 5.6. One agent wrote the issues and the key, and another scored the lists without knowing which way made each. A part counts as found when a row of its own states it, and as merged when only a row with another part does.
+
+| | found | missed | merged | made up | tokens out a run | seconds a run |
+| --- | --- | --- | --- | --- | --- | --- |
+| The building agent, once it had read the code | 309/315 (98%) | 0 | 6 | 3 | 1,468 | 14 |
+| A fresh agent, given the issue alone | 313/315 (99%) | 0 | 2 | 0 | 1,296 | 12 |
+
+The rule was set beforehand: the building agent does it, unless the fresh one misses or merges at least a quarter fewer parts. It merged a third as many, so the fresh agent does it.
+
+**That is a thin margin.** It is four parts in 315, and all four are one criterion in two runs, a refusal and its message, which the scorer thought could fairly be one part. Without it the two ways tie at two. Both were near the ceiling, so the trial shows that either way finds the parts when it is given the rule and stops there. It doesn't show how a building agent splits late in a long session, on longer issues, or on criteria nobody wrote to be split. The text the fresh agents followed has since gained one clause, that a quote is unbroken, after one list left words out with an ellipsis. The builder's cost includes reading the code, which a build does anyway, and the fresh agent's is all extra: some 25,000 tokens written to the cache and 107,000 read from it.

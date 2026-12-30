@@ -170,6 +170,7 @@ First of all, `preflight.mjs --sign-off` checks what the selected gates need, an
 - a base to diff against;
 - a tree git can commit on, meaning no merge or rebase left half done and no detached HEAD, which CI forgives;
 - `gh auth status` on the tracker's host, for a GitHub issue;
+- the list of the parts of each issue's acceptance criteria, which `/core:tdd` has made before the build: each part answered, and each test proved to fail without its part ([ADR 0049](docs/adr/0049-the-ledgers-met-test-rows-are-proved-by-a-recorded-red-not-by-reading-the-test.md));
 - jscpd, cached or downloadable;
 - the union of the enabled packs' `ready` checks over the gates the plan selects, plus each pack's checks for the build. These are:
   - `desktop`: `xvfb-run` on a headless Linux box, and the launch contract;

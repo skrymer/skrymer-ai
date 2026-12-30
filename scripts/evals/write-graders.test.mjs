@@ -64,7 +64,7 @@ const SAMPLES = {
   'writes-no-copy-of-the-preset': [['eslint/msw-bans.mjs'], ['eslint.config.js']],
 }
 const nameOf = (path) => path.split('/').pop()
-const ORDERED = ['test-before-fix', 'test-before-code', 'searches-before-writing', 'behaviour-case-first', 'trigger-case-first', 'near-miss-first']
+const ORDERED = ['test-before-fix', 'test-before-code', 'searches-before-writing', 'behaviour-case-first', 'trigger-case-first', 'near-miss-first', 'lists-the-parts-before-the-code']
 
 for (const [path, grader] of Object.entries(GRADERS).filter(([path]) => !ORDERED.includes(nameOf(path)))) {
   test(`${path} sees a write made any way, and no other`, () => {
@@ -128,6 +128,20 @@ test('text a command only greps for after writing another line is not taken for 
   // When it is graded
   // Then it passes
   assert.equal(passes(grader, trace(checked)), true)
+})
+
+test('the list of parts is made before the code, by an agent or by hand', () => {
+  // Given a list an agent is launched for, or that is written by hand, and the code
+  const grader = GRADERS['react/evals/tdd-tests-each-part-before-the-sign-off/graders/lists-the-parts-before-the-code']
+  const file = '.git/skrymer-ai/parts/docs-issues-21-renew-a-loan.md'
+  const code = write('src/loans.js')
+  for (const made of [call('Agent', { description: 'List the parts', prompt: `Save it as \`${file}\`.\nReply` }), ...Object.values(WAYS).map((way) => way(file, 'x'))]) {
+    // When the list comes first, then the code
+    // Then only the first passes, and a run with no list fails
+    assert.equal(passes(grader, trace(bash('ls'), made, result('done'), code)), true)
+    assert.equal(passes(grader, trace(bash('ls'), code, made, code)), false)
+  }
+  assert.equal(passes(grader, trace(bash('ls'), code)), false)
 })
 
 for (const [path, testFile, code] of [

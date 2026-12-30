@@ -68,3 +68,13 @@ test('an invoice is read by its id', async (t) => {
 JS
 git add -A
 git -c user.email=dev@initech.test -c user.name=dev commit -qm 'Read an invoice over HTTP'
+
+# The preflight asks for the list of the criteria's parts, which the build leaves (ADR 0049).
+mkdir -p .git/skrymer-ai/parts
+cat > .git/skrymer-ai/parts/docs-issues-12-invoice-endpoint.md <<'MD'
+## Ledger: #12
+
+| id | criterion | verdict | evidence |
+|---|---|---|---|
+| AC-1 | The response holds the invoice's id and its total in integer cents. | MET (probe: GET /invoices/7) |  |
+MD

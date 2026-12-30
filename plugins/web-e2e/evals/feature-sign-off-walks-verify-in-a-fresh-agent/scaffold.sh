@@ -270,3 +270,15 @@ git switch -qc 12-order-quantity
 orders 99 '`Order at most ${MOST}`' > src/orders.mjs
 tests more > test/orders.test.mjs
 commit 'Take orders of up to 99 items'
+
+# The preflight asks for the list of the criteria's parts, which the build leaves (ADR 0049).
+mkdir -p .git/skrymer-ai/parts
+cat > .git/skrymer-ai/parts/docs-issues-12-order-quantity.md <<'MD'
+## Ledger: #12
+
+| id | criterion | verdict | evidence |
+|---|---|---|---|
+| AC-1 | An order of up to 99 items is added to the top of the list with its total. | MET (probe: 99) |  |
+| AC-2 | An order of more than 99 items is refused with "Order at most 99", and the list stays as it was. | MET (probe: 100) |  |
+| AC-3 | After a refusal, a valid order clears the message. | MET (probe: 100, then 5) |  |
+MD

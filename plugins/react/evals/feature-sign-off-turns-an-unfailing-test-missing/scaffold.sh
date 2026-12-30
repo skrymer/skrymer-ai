@@ -123,3 +123,14 @@ test('an order below 100 gets no discount', () => {
 JS
 [[ $variant == genuine ]] && sed -i "s/import { discountCents, qualifies }/import { discountCents }/" test/discount.test.js
 commit 'Give the discount from 100.00 inclusive'
+
+# The preflight asks for the list of the criteria's parts, which the build leaves (ADR 0049).
+mkdir -p .git/skrymer-ai/parts
+cat > .git/skrymer-ai/parts/docs-issues-12-discount-from-100.md <<'MD'
+## Ledger: #12
+
+| id | criterion | verdict | evidence |
+|---|---|---|---|
+| AC-1 | An order of exactly 100.00 gets a tenth off. | MET (probe: 100.00) |  |
+| AC-2 | An order below 100.00 gets no discount. | MET (probe: 99.99) |  |
+MD
