@@ -36,7 +36,7 @@ The verdicts on surviving mutants that outlive a sign-off, one committed file pe
 _Avoid_: writing or rewording a row by hand; keying a verdict by its line; keeping a real gap there.
 
 **List of parts**:
-What the code could lose of each of an issue's criteria while the rest of the criterion still holds, one row a part, made from the issue alone before the build. Kept in the repo's git dir as `skrymer-ai/parts/<issue>.md`, in the form of the acceptance ledger's report. The build answers each row, and the sign-off's preflight stops on one with no answer or no recorded red ([ADR 0049](docs/adr/0049-the-ledgers-met-test-rows-are-proved-by-a-recorded-red-not-by-reading-the-test.md)).
+What the code could lose of each of an issue's criteria while the rest of the criterion still holds, one row a part, made from the issue alone before the build. Kept in the repo's git dir as `skrymer-ai/parts/<issue>.md`, in the form of the acceptance ledger's report, and written only by `save-parts.mjs`. The build answers each row, and the sign-off's preflight stops on one with no answer or no recorded red ([ADR 0049](docs/adr/0049-the-ledgers-met-test-rows-are-proved-by-a-recorded-red-not-by-reading-the-test.md)).
 _Avoid_: taking a proved list as evidence that the criteria are met; telling the acceptance ledger of it.
 
 **Verify results file**:

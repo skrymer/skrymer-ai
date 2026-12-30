@@ -2,7 +2,8 @@
 # Initech's library on issue #21's branch, with nothing of the issue built. Its first two criteria each name
 # two behaviours: a new due date and a count, and two reasons to refuse. The config names a react stack at the
 # root whose one-test command is Node's runner, so red-proof can run in the workspace. The case grades that the
-# parts are listed before the code, and that each has a test proved to fail without it at the end.
+# parts are listed before the code, and that each has a test proved to fail without it at the end. The config
+# takes src/ out of the TDD gate, whose judge has no login inside the eval and would refuse every write.
 set -euo pipefail
 mkdir -p .claude docs/issues src test
 cat > .claude/skrymer-ai.config.mjs <<'JS'
@@ -17,6 +18,7 @@ export default defineConfig({
     },
   },
   tracker: { kind: 'local' },
+  tdd: { ignore: ['src/**'] },
 })
 JS
 cat > package.json <<'JSON'

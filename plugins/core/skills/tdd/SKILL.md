@@ -46,9 +46,9 @@ RIGHT (vertical):
 
 When exploring the codebase, use the project's domain glossary (`CONTEXT.md` in each domain context the session's skrymer-ai context lists) so that test names and interface vocabulary match the project's language, and respect ADRs in the area you're touching. Your stack pack's playbook names the test layers and commands for its stack.
 
-**An issue with a checklist of acceptance criteria in its body gets the list of their parts before any code**, however small the change. A part is what the code could lose while the rest of its criterion still holds. The list's file is what `git rev-parse --path-format=absolute --git-path skrymer-ai/parts/<issue>.md` prints. For an issue kept as a file, `<issue>` is its path from the project without `.md`, with one `-` for each run of signs other than `A-Z`, `a-z`, `0-9`, `_`, `.` and `-`: `docs/issues/7 cart.md` is `docs-issues-7-cart`. You have a build in mind, so a fresh agent makes the list. Launch one (`general-purpose`), with this alone as its prompt, its paths absolute and `<base>` this skill's base directory, and wait for it:
+**An issue with a checklist of acceptance criteria in its body gets the list of their parts before any code**, however small the change. A part is what the code could lose while the rest of its criterion still holds. You have a build in mind, so a fresh agent makes the list. Launch one (`general-purpose`), with this alone as its prompt, its paths absolute and `<base>` this skill's base directory, and wait for it:
 
-> Read the issue `<its path, or gh issue view <n>>`, and make the list of its parts by `<base>/parts.md`. Save it as `<file>`. Read nothing else. Reply with the one word "done".
+> Read the issue `<its path, or gh issue view <n>>`, and save the list of its parts by `<base>/parts.md`. Read nothing else. Reply with only the path it was saved at.
 
 Where you can't launch one, make the list yourself by [parts.md](parts.md). When a criterion is added to the issue or reworded, give it its rows then, by the same file. The sign-off doesn't start while a part has no answer. The list and its reds belong to one checkout, so build and sign off in the same one.
 
@@ -119,14 +119,14 @@ After all tests pass, look for [refactor candidates](refactoring.md). Each smell
 
 ### 5. Before you call it done
 
-Where the work has a list of parts, answer each row as its test goes green, and the last ones now. The evidence may stay empty. Read the test before you name it: one that covers the first part often reads as if it covered them all.
+Where the work has a list of parts, answer each row as its test goes green, and the last ones now. Read the list at its path, and save it whole as [parts.md](parts.md) does, never by your own write, which Claude Code can refuse under `.git`. The evidence may stay empty. Read the test before you name it: one that covers the first part often reads as if it covered them all.
 
 - **A part with no test is the next red, never a note.** Where the code is already there, the new test passes at once, which shows nothing until the recorder sees it fail.
 - **A tested part** has the verdict `MET (test: <name>)`, the name in the form your stack's runner selects one test by. Under a `## Mutations` heading at the list's end it has a fenced `json` block of its own, the change that undoes that part and nothing else:
   `{ "id": "AC-2.a", "file": "<path from the repo's top>", "find": "<text on one line, there exactly once>", "replace": "<it undone>" }`
 - **A part no test can reach** has `MET (probe: <the exact value to drive>)`, or `MET (unpinned: <file:line>)` when there is nothing to drive either.
 
-Then prove the list: `node <base>/../../scripts/red-proof.mjs --ledger <file> --label parts-<issue>`, with the list's own `<issue>`. It breaks a throwaway copy, so the source stays as it is, and runs only the rows that have no red yet. A row it prints as `MISSING` is a part whose test doesn't notice it gone: the next red. Where it can't run, break a copy of your own the same way, and say so.
+Then prove the list with the command the save prints. It breaks a throwaway copy, so the source stays as it is, and runs only the rows that have no red yet. A row it prints as `MISSING` is a part whose test doesn't notice it gone: the next red. Where it can't run, break a copy of your own the same way, and say so.
 
 ## Checklist Per Cycle
 

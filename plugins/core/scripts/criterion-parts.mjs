@@ -8,10 +8,12 @@
  * The preflight holds the sign-off to it. It can't tell that one row hides two parts, or that a mutation
  * breaks more than its own, so a list with no problem is no evidence that a criterion is met. The acceptance
  * ledger judges that, and is never told of the list.
+ *
+ * save-parts.mjs writes the list, since Claude Code can refuse the agent's own write under `.git`.
  */
 
 import { spawnSync } from 'node:child_process'
-import { existsSync, readdirSync, readFileSync, realpathSync } from 'node:fs'
+import { existsSync, mkdirSync, readdirSync, readFileSync, realpathSync, renameSync, writeFileSync } from 'node:fs'
 import { dirname, join, relative, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { criteriaIn, flat } from './issue-text.mjs'
@@ -78,69 +80,111 @@ function unquoted(criterion, quotes) {
   return left.split(/\n+/).map((words) => words.trim()).filter((words) => words.replace(/\b(?:and|or)\b/gi, '').match(/[\p{L}\p{N}]/u))
 }
 
+const called = (issue) => (/^\d+$/.test(issue) ? `issue #${issue}` : `the issue "${issue}"`)
+const listOf = (projectDir, issue) => inGitDir(projectDir, `parts/${nameOf(projectDir, issue)}.md`)
+const proveWith = (projectDir, issue) => `node ${RED_PROOF} --ledger ${listOf(projectDir, issue)} --label parts-${nameOf(projectDir, issue)}`
+/** The criteria of an issue's [text], each as a quote is held against it. */
+const criteriaOf = (text) => criteriaIn(text).map((line) => plain(line.replace(/^\s*[-*+]\s+\[[ xX]\]\s+/, '')))
+
 /**
  * What the sign-off's preflight says of [issue]'s list, its text being [text], or null when it can't be read:
  * `problems` that stop it and `warnings` that don't, each a line naming the issue and the row or criterion.
  * [comments] reads what was said under an issue whose text has no criteria.
  */
 export function checkParts(projectDir, issue, text, comments = () => '') {
-  const name = /^\d+$/.test(issue) ? `issue #${issue}` : `the issue "${issue}"`
+  const name = called(issue)
   if (text === null) return { problems: [], warnings: [`${name} could not be read, so the parts of its criteria were not checked.`] }
-  const criteria = criteriaIn(text).map((line) => plain(line.replace(/^\s*[-*+]\s+\[[ xX]\]\s+/, '')))
+  const criteria = criteriaOf(text)
   if (!criteria.length) {
     const elsewhere = criteriaIn(comments()).length > 0
     return { problems: [], warnings: elsewhere ? [`${name} has its criteria in a comment, not in its body, so their parts were not checked. Move them to the body, and make their list.`] : [] }
   }
-  const path = inGitDir(projectDir, `parts/${nameOf(projectDir, issue)}.md`)
+  const path = listOf(projectDir, issue)
   if (!existsSync(path)) {
     return { problems: [`${name} has no list of its criteria's parts at ${path}, so nothing shows that each part has a test. Make it as the planning step of core:tdd says, and fill it in as its step 5 does.`], warnings: [] }
   }
-  const list = readFileSync(path, 'utf8')
-  const prove = `node ${RED_PROOF} --ledger ${path} --label parts-${nameOf(projectDir, issue)}`
-  const problems = []
+  const { faults, open, warnings } = judge(projectDir, issue, criteria, readFileSync(path, 'utf8'))
+  return { problems: [...faults, ...open].sort((a, b) => a.at - b.at).map(({ line }) => line), warnings }
+}
+
+/**
+ * Saves [list] as [issue]'s, whose text is [text], unless it has a fault: `{ faults }`, or where it is and what to do
+ * next, `{ path, rows, answered, prove, warnings }`, `prove` being null while no row has a test. What is only still to do, an
+ * empty answer or a red, is no fault.
+ */
+export function saveParts(projectDir, issue, text, list) {
+  if (text === null) return { faults: [`${called(issue)} could not be read, so the list can't be held against its criteria. Give a GitHub issue's number, or the path of a local one's file, from the project's folder.`] }
+  const criteria = criteriaOf(text)
+  if (!criteria.length) return { faults: [`${called(issue)} has no checklist of acceptance criteria in its body, so it has no list of parts.`] }
+  const { faults, warnings } = judge(projectDir, issue, criteria, list)
+  if (faults.length) return { faults: faults.map(({ line }) => line) }
+  const path = listOf(projectDir, issue)
+  mkdirSync(dirname(path), { recursive: true })
+  // Renamed into place, so a link there is replaced and never written through.
+  const written = `${path}.${process.pid}`
+  writeFileSync(written, list, { flag: 'wx' })
+  renameSync(written, path)
+  const answers = rowsOf(list).map(({ answer }) => answer)
+  const tested = testRows(list).rows.length > 0
+  return { path, rows: answers.length, answered: answers.filter(Boolean).length, prove: tested ? proveWith(projectDir, issue) : null, warnings }
+}
+
+/**
+ * What is wrong with the [list] of an [issue] with these [criteria]: `faults` in the list itself, what is still `open`, an answer
+ * or a proof of it that the build owes, each `{ at, line }` with its place among them all, and `warnings`.
+ */
+function judge(projectDir, issue, criteria, list) {
+  const faults = []
+  const open = []
   const warnings = []
-  const stop = (at, message) => problems.push(`${name}, ${at}: ${message}`)
-  const warn = (at, message) => warnings.push(`${name}, ${at}: ${message}`)
+  const about = (at, message) => `${called(issue)}, ${at}: ${message}`
+  const add = (to) => (at, message) => to.push({ at: faults.length + open.length, line: about(at, message) })
+  const fault = add(faults)
+  const owe = add(open)
+  const warn = (at, message) => warnings.push(about(at, message))
+  const prove = proveWith(projectDir, issue)
 
   const rows = rowsOf(list)
   const { mutations, problems: unread } = mutationsOf(list)
-  for (const problem of unread) stop('Mutations', problem)
+  for (const problem of unread) fault('Mutations', problem)
   criteria.forEach((criterion, i) => {
     const quotes = rows.filter(({ id }) => criterionOf(id) === `AC-${i + 1}`).map(({ words }) => plain(words))
-    if (!quotes.length) return stop(`criterion ${i + 1}`, `no row of the list is of it, so nothing shows it has a test. Add one for each of its parts: "${criterion}"`)
+    if (!quotes.length) return fault(`criterion ${i + 1}`, `no row of the list is of it, so nothing shows it has a test. Add one for each of its parts: "${criterion}"`)
     const left = unquoted(criterion, quotes)
     if (left.length) warn(`criterion ${i + 1}`, `no row quotes ${left.map((words) => `"${words}"`).join(' or ')}. Where that names a part, give it a row.`)
   })
 
-  const faults = new Map(testRows(list).faults.map(({ id, message }) => [id, message]))
+  // The ledger's reader skips a row with no verdict, whose id counts here before it is answered.
+  const answered = rows.map(({ id, answer }) => `| ${id} |  | ${answer || 'MISSING'} |`).join('\n')
+  const misformed = new Map(testRows(answered).faults.map(({ id, message }) => [id, message]))
   const undone = new Map()
   for (const { id, words, answer } of rows) {
     const n = /^AC-(\d+)$/.exec(criterionOf(id))?.[1]
     const criterion = criteria[n - 1]
     if (criterion === undefined) {
-      stop(id, `the issue has no criterion ${n ?? `of that id; a row's is AC-<n>, or AC-<n>.a for one part of several`}. Its rows are numbered as its checklist is.`)
+      fault(id, `the issue has no criterion ${n ?? `of that id; a row's is AC-<n>, or AC-<n>.a for one part of several`}. Its rows are numbered as its checklist is.`)
       continue
     }
     const quote = plain(words)
-    if (!quote || !criterion.includes(quote)) stop(id, `"${words}" isn't in criterion ${n}, which reads "${criterion}". A row quotes the words of its criterion that name its part, unbroken; when the issue changed, the row is of what it said before.`)
-    if (faults.has(id)) {
-      stop(id, faults.get(id))
+    if (!quote || !criterion.includes(quote)) fault(id, `"${words}" isn't in criterion ${n}, which reads "${criterion}". A row quotes the words of its criterion that name its part, unbroken; when the issue changed, the row is of what it said before.`)
+    if (misformed.has(id)) {
+      fault(id, misformed.get(id))
       continue
     }
     const [, kind, said] = ANSWER.exec(answer) ?? []
-    if (!kind) stop(id, `it has no answer. Write its test and fill in MET (test: <name>) with its mutation, or, where no test can reach it, MET (probe: <value>) or MET (unpinned: <file:line>).`)
+    if (!kind) (answer ? fault : owe)(id, `it has no answer. Write its test and fill in MET (test: <name>) with its mutation, or, where no test can reach it, MET (probe: <value>) or MET (unpinned: <file:line>).`)
     else if (kind !== 'test') warn(id, `no test pins this part (${kind}: ${said}).`)
-    else if (!mutations.has(id)) stop(id, 'it names no mutation under the list\'s "Mutations" heading, so nothing shows that its test fails without the part.')
+    else if (!mutations.has(id)) fault(id, 'it names no mutation under the list\'s "Mutations" heading, so nothing shows that its test fails without the part.')
     else {
       const { find, replace, file: given } = mutations.get(id)
       const file = fileInProject(projectDir, { file: given })
       const same = JSON.stringify([file, find, replace])
-      if (undone.has(same)) stop(id, `it has the same mutation as ${undone.get(same)}, so one of the two parts has no proof of its own. Give each the mutation that undoes it alone.`)
+      if (undone.has(same)) fault(id, `it has the same mutation as ${undone.get(same)}, so one of the two parts has no proof of its own. Give each the mutation that undoes it alone.`)
       else undone.set(same, id)
       const times = timesIn(projectDir, file, find)
-      if (times !== 1) stop(id, `"${find}" is in ${file} ${times} times, and its mutation replaces text that is there exactly once. Name the text that delivers the part now, and prove it again: ${prove}`)
-      else if (!redOf(projectDir, { file, find, replace, test: said.trim() })) stop(id, `no red is recorded for "${said}" and its mutation, so nothing shows that the test fails without the part. Prove it: ${prove}`)
+      if (times !== 1) owe(id, `"${find}" is in ${file} ${times} times, and its mutation replaces text that is there exactly once. Name the text that delivers the part now, and prove it again: ${prove}`)
+      else if (!redOf(projectDir, { file, find, replace, test: said.trim() })) owe(id, `no red is recorded for "${said}" and its mutation, so nothing shows that the test fails without the part. Prove it: ${prove}`)
     }
   }
-  return { problems, warnings }
+  return { faults, open, warnings }
 }

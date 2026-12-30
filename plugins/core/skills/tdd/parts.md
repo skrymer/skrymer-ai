@@ -15,9 +15,11 @@ or lacks changes no row.
 4. The criterion cell quotes the criterion word for word: whole, or in a split row the clause that names its
    behaviour, unbroken. Nothing is added or left out with an ellipsis. A `|` in it is written `\|`.
 
-Save it in this form, with the verdict and the evidence left empty:
+Save it from the project's folder, `<base>` being this file's folder and `<issue>` the issue's number or file.
+Leave the verdict and the evidence of a new list empty, and keep the quotes around `END`:
 
 ```
+node <base>/../../scripts/save-parts.mjs '<issue>' <<'END'
 ## Ledger: #<issue>
 
 | id | criterion | verdict | evidence |
@@ -25,4 +27,7 @@ Save it in this form, with the verdict and the evidence left empty:
 | AC-1 | <the criterion, word for word> |  |  |
 | AC-2.a | <the clause that names one behaviour> |  |  |
 | AC-2.b | <the clause that names the other> |  |  |
+END
 ```
+
+It prints the list's path. If it refuses the list, correct what it names and give it again.
