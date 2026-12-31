@@ -15,13 +15,13 @@ const linterModules = () => {
   return dirname(path.split(':').find((folder) => /_npx\/[^/]+\/node_modules\/\.bin$/.test(folder)))
 }
 
-/** What the preset, given [options], says of each of [files], a path to its lines of code: each refusal's line and message. */
-function refused(files, options = '') {
+/** What the preset, given [options], and [more] config after it say of each of [files], a path to its lines of code: each refusal's line and message. */
+function refused(files, options = '', more = '') {
   const dir = tempDir('eslint-theme-')
   symlinkSync(linterModules(), join(dir, 'node_modules'))
   const config = `import tailwind from 'eslint-plugin-better-tailwindcss'
 import { themeRules } from ${JSON.stringify(pathToFileURL(PRESET).href)}
-export default [{ files: ['**/*.jsx'], languageOptions: { parserOptions: { ecmaFeatures: { jsx: true } } } }, ...themeRules({ tailwind${options} })]
+export default [{ files: ['**/*.jsx'], languageOptions: { parserOptions: { ecmaFeatures: { jsx: true } } } }, ...themeRules({ tailwind${options} }), ${more}]
 `
   for (const [path, lines] of Object.entries({ 'eslint.config.mjs': [config], ...files })) {
     mkdirSync(dirname(join(dir, path)), { recursive: true })
@@ -41,6 +41,12 @@ const elements = (classes) => classes.map((name, at) => `export const e${at} = <
 function refusedOf(classes, options) {
   const { 'src/Page.jsx': found } = refused({ 'src/Page.jsx': elements(classes) }, options)
   return classes.filter((_, at) => found.some(({ line }) => line === at + 1))
+}
+
+/** Each of [lines] of code the preset refuses, once for each refusal, linted in one file. */
+function refusedLines(lines) {
+  const { 'src/Page.jsx': found } = refused({ 'src/Page.jsx': lines })
+  return found.map(({ line }) => lines[line - 1])
 }
 
 /** The part of the frontend-dev skill on styling, which the preset holds the finished code to. */
@@ -134,4 +140,161 @@ test('the classes the frontend-dev skill names as stock are refused, and the one
 
   // Then the preset draws the line where the skill does
   assert.deepEqual(found, stock)
+})
+
+test('a stock class is refused once wherever a component holds it for later: a constant, a map, a class-name prop or a function\'s return', () => {
+  // Given a stock class in each of these places, a line each
+  const lines = [
+    'export const held = "text-sm"',
+    'export const template = `p-2 text-sm`',
+    'export const list = ["p-2", "hover:rounded-xs"]',
+    'export const map = { day: "bg-red-500", week: { on: "p-2" } }',
+    'export const corner = { day: "md:rounded" }',
+    'export const heading = <Card headingClassName="text-sm" />',
+    'export const square = <Card headingClassName="rounded" />',
+    'export function Named() { return <Calendar classNames={{ day: "font-bold" }} /> }',
+    'export function Titled() { return <Card titleClassName="text-sm" /> }',
+    'export const tone = (a) => (a > 0 ? "text-green-600" : "")',
+    'export const size = function (a) { if (a) return "text-sm"; return "p-2" }',
+    'export const tones = { cell: (a) => (a > 0 ? "text-green-600" : "") }',
+    'export const maps = () => ({ day: "w-[3px]" })',
+    'export default ["text-sm"]',
+  ]
+
+  // When they are linted
+  const found = refusedLines(lines)
+
+  // Then each is refused, with one error
+  assert.deepEqual(found, lines)
+})
+
+test('a class in JSX gets one error, also where a constant or a component held in one holds the JSX', () => {
+  // Given JSX with one stock class, held three ways, and a constant the plugin reads by its name
+  const lines = [
+    'export const row = <p className="text-sm" />',
+    'export const Row = () => <p className="text-sm" />',
+    'export const Cell = () => { return <p className={`p-2 text-sm`} /> }',
+    'export const className = "text-sm"',
+    'export const both = "text-sm font-bold"',
+  ]
+
+  // When it is linted
+  const found = refusedLines(lines)
+
+  // Then each class is refused once, two in one string apart
+  assert.deepEqual(found, [...lines, lines.at(-1)])
+})
+
+test('the parenthesis shorthand for a variable is refused as an arbitrary value, the message saying to define the token first', () => {
+  // Given the shorthand alone, with a type hint, as an opacity, with a fallback and behind a variant
+  const classes = ['bg-(--x)', 'fill-(color:--x)', 'bg-primary/(--x)', 'shadow/(--x)', 'w-(--x,calc(1px+2px))', 'hover:-mt-(--x)', 'bg-(--x)/50', 'bg-(--x)!']
+
+  // When it is linted, beside a variant that uses it before a token
+  const { 'src/Page.jsx': found } = refused({ 'src/Page.jsx': elements([...classes, 'min-(--x):bg-card']) })
+
+  // Then each is refused, and the variant passes
+  assert.deepEqual(found.map(({ line }) => classes[line - 1]), classes)
+  for (const { message } of found) assert.match(message, /define the token in the theme first/)
+})
+
+test('every form of Tailwind\'s arbitrary value is refused, in a class attribute and in a constant', () => {
+  // Given a value, a property, a modifier and a type hint in brackets
+  const classes = ['w-[3px]', 'w-[calc(100%-2px)]', "before:content-['x']", 'text-[length:3px]', 'text-title/[20px]', 'shadow/[0.1]', 'text-[15px]/7', 'w-[3px]!', '[mask:none]', '[--Size:1px]', '[cx:3px]', '[&_a]:[color:red]/[0.5]', '@container-[size]', 'bg-brandBlue/[.5]', 'grid-cols-[[a]_1fr]']
+
+  // When they are linted in each place
+  const attribute = refusedOf(classes)
+  const constants = classes.map((name, at) => `export const c${at} = ${JSON.stringify(name)}`)
+
+  // Then all are refused in both
+  assert.deepEqual(attribute, classes)
+  assert.deepEqual(refusedLines(constants), constants)
+})
+
+test('text that is no class passes in a constant, brackets, a slash and the word "rounded" included', () => {
+  // Given sentences, formats, selectors and paths an app keeps in constants, maps, props and returns
+  const text = [
+    ...['Price [USD]', 'items[0]', '[YYYY-MM-DD]', '[hh:mm:ss]', '[mm:ss]', 'Imported at [10:30]', 'and/or [optional]', 'Total (--) of 3', '--x'],
+    ...['Amounts are rounded to whole dollars', 'All amounts are rounded!', 'rounded', 'well-rounded', 'a bold, white text'],
+    ...['[data-slot=alert] a[href]', '/api/x?ids[]=1', 'src/[slug]', '/orders/[id]', '[https://example.com]', '^[a-z]+$', 'var(--color-card)'],
+  ]
+  const lines = text.flatMap((words, at) => [
+    `export const c${at} = ${JSON.stringify(words)}`,
+    `export const m${at} = { label: ${JSON.stringify(words)} }`,
+    `export const f${at} = () => <Field label=${JSON.stringify(words)} />`,
+  ])
+
+  // When they are linted
+  const found = refusedLines(lines)
+
+  // Then none is refused
+  assert.deepEqual(found, [])
+})
+
+test('what the plugin reads by default is still read, the bare word "rounded" included', () => {
+  // Given a stock class in a class merger, cva, a tagged template and each constant named for classes
+  const lines = [
+    'export const a = <p className="rounded" />',
+    'export const b = cn("p-2", "rounded")',
+    'export const c = cva("p-2", { variants: { size: { sm: "rounded" } } })',
+    'export const d = twc.p`rounded`',
+    'export const className = "rounded"',
+    'export const classes = "rounded"',
+    'export const styles = "rounded"',
+  ]
+
+  // When they are linted
+  const found = refusedLines(lines)
+
+  // Then each is refused once
+  assert.deepEqual(found, lines)
+})
+
+test('a project\'s own use of the plugin keeps its options, and reads no more than before', () => {
+  // Given a project that restricts a class of its own with the same plugin and rule, reading a constant named tone too
+  const own = `{ files: ['src/**'], plugins: { tailwind }, rules: { 'tailwind/no-restricted-classes': ['error', { restrict: ['^own$'], selectors: { extends: [{ kind: 'variable', name: 'tone' }] } }] } }`
+  const lines = ['export const a = <p className="own" />', 'export const tone = "own"', 'export const other = "own"', 'export const stock = "text-sm"']
+
+  // When its classes are linted with both
+  const { 'src/Page.jsx': found } = refused({ 'src/Page.jsx': lines }, '', own)
+
+  // Then its rule reports its class where it reads, and the preset the stock one
+  assert.deepEqual(found.map(({ line, message }) => [line, message.split(':')[0]]), [[1, 'Restricted class'], [2, 'Restricted class'], [4, 'A stock Tailwind text size']])
+})
+
+test('two uses of the preset over one file work together, the later one\'s options holding', () => {
+  // Given a root that spreads the preset again for a folder whose theme has another radius step
+  const again = `...themeRules({ tailwind, files: ['src/print/**/*.jsx'], radii: ['xs'] })`
+  const lines = elements(['rounded-xs', 'rounded-md'])
+
+  // When a file in each place is linted
+  const found = refused({ 'src/Page.jsx': lines, 'src/print/Page.jsx': lines }, '', again)
+
+  // Then each is held to its own steps
+  assert.deepEqual(Object.values(found).map((messages) => messages.map(({ line }) => line)), [[1], [2]])
+})
+
+test('the places the preset names as not read are the ones it leaves', () => {
+  // Given a stock class in each place its header and the styling reference name
+  const lines = [
+    'export function Box({ className = "text-sm" }) { return <p className={className} /> }',
+    'export function tone(a) { return a > 0 ? "text-sm" : "" }',
+    'export const named = function size() { return "text-sm" }',
+    'export const rows = [1].map(() => "text-sm")',
+    'export const curried = () => () => "text-sm"',
+    'export const braced = { cell: (a) => { return "text-sm" } }',
+    'export const method = { cell(a) { return "text-sm" } }',
+    'export const listed = [() => { return "text-sm" }]',
+    'export let late = ""; late = "text-sm"',
+    'export const { x } = { x: "text-sm" }',
+    'export const passed = toneOf("text-sm")',
+    'export const keyed = { "text-sm": true }',
+    'export function Page() { return <Cell tone="text-sm" /> }',
+    'export const corner = "rounded"',
+  ]
+
+  // When they are linted
+  const found = refusedLines(lines)
+
+  // Then none is refused
+  assert.deepEqual(found, [])
 })

@@ -61,9 +61,26 @@ right, so they need no entry.
 `eslint/theme-rules.mjs`, spread as `...themeRules({ tailwind })` in the ESLint config, holds the
 app's own source to its theme. `tailwind` is the plugin it reads class names with, imported from
 `eslint-plugin-better-tailwindcss`. It refuses Tailwind's palette, `white` and `black`, its text sizes
-and weights, a radius step the theme doesn't define, and any arbitrary value, a hex in a class
-included. It leaves out `components/ui/`, which stays as shadcn wrote it, and the tests. It doesn't read an inline
-`style` or a stylesheet, so a raw value there is still yours to catch.
+and weights, a radius step the theme doesn't define, and any arbitrary value, a hex in a class and a
+variable in parentheses, `bg-(--x)`, included. It leaves out `components/ui/`, which stays as
+shadcn wrote it, and the tests.
+
+It reads a class in `className`, `cn` and `cva`, in a prop whose name ends in `ClassName` or
+`classNames`, and in a constant: its string, its list, its object's values, and what it returns when it
+is an arrow or an unnamed function. It doesn't read these, so a raw value there is still yours to catch:
+
+- an inline `style` or a stylesheet
+- a function in a map, a list or such a prop, `{ cell: () => { return 'text-sm' } }`, unless it is an
+  arrow without braces
+- a parameter's default, `({ className = 'text-sm' })`
+- what a named function (`function tone() {}`), a callback or a function another returns gives back
+- a value assigned after the declaration, or taken apart in it
+- an argument of a function the plugin doesn't know, and an object's key
+- a prop of another name, `tone="text-sm"`, unless a constant holds the JSX
+- the bare word `rounded` in a constant, which a sentence may hold
+
+Text in a constant that is written just as a class is, such as `font-bold`, `user-[id]` or
+`[key:value]`, is refused too, as a pattern can't tell them apart.
 
 A theme with other radius steps than shadcn's passes them: `radii: ['sm', 'md']`. Where shadcn's
 components sit elsewhere, `vendored` holds their glob.
