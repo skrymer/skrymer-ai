@@ -8,8 +8,8 @@
  * `desktop-built`, which builds every part, packages the app with electron-builder and runs it as
  * it ships, spawning the backend on the runtime it bundles (ADR 0032). Its commands are written for pnpm, run through the `node` toolchain as the react pack's.
  * Its `check` typechecks, lints, unit-tests the main process, the preload and the scripts with
- * Vitest, and drives the packaged app end to end with Playwright's Electron support, under xvfb on a
- * Linux machine with no display. Its CI job runs on Ubuntu 24.04 (`ciRunsOn`) with AppArmor's
+ * Vitest, and drives the packaged app end to end with Playwright's Electron support, on a virtual
+ * display on Linux with xvfb installed. Its CI job runs on Ubuntu 24.04 (`ciRunsOn`) with AppArmor's
  * restriction on unprivileged user namespaces lifted, so Chromium's sandbox runs as it does for a
  * user; after its checks (`ciAfter`) it builds the AppImage and the deb from the packed app and drives
  * the e2e tests against each, the deb installed. Its `release` is the build job of setup's release

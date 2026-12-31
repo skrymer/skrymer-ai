@@ -1,7 +1,14 @@
-import { onDisplay } from "./display.ts"
+import { spawnSync } from "node:child_process"
+import { onDisplay, virtualDisplay } from "./display.ts"
 import { buildFor, UNPACKAGED_NOTE } from "./packaged.ts"
 import { run } from "./run.ts"
 
+// Chosen first, so a machine with no display to run on stops before anything is built.
+const { virtual, note } = onDisplay({
+  platform: process.platform,
+  env: process.env,
+  xvfb: spawnSync("Xvfb", ["-help"]).error === undefined,
+})
 // The end-to-end tests drive the packaged app, unpacked into dist/ and packed first; or the app
 // DESKTOP_E2E_EXECUTABLE names, already built, such as an installed one; or, off Linux, where the
 // app isn't packaged yet, the unpackaged built app.
@@ -21,9 +28,10 @@ else {
 if (build && process.platform === "linux" && process.arch === "x64")
   run("./gradlew", ["previousPostgresqlBinaries"], { cwd: "../backend" })
 // </postgres>
-const [command, ...args] = onDisplay(
+if (note) console.log(note)
+run(
+  "pnpm",
   [
-    "pnpm",
     "exec",
     "playwright",
     "test",
@@ -31,6 +39,5 @@ const [command, ...args] = onDisplay(
     "e2e.config.ts",
     ...process.argv.slice(2),
   ],
-  { platform: process.platform, env: process.env }
+  { env: virtual ? await virtualDisplay(process.env) : process.env }
 )
-run(command!, args)

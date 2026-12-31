@@ -163,7 +163,9 @@ Quit. There's no auto-restart. Report a new startup problem through it, by throw
   mode: the shell starts the backend on the bundled runtime and stops it on quit. Use it to try
   anything about the child process, the failure window or the logs.
 - In `desktop/`, `pnpm test` runs the unit tests, and `pnpm test:e2e` packages the app and drives
-  it with Playwright's `_electron`, under `xvfb-run` on a Linux machine with no display. The app
-  ships for Linux only: off it, both run the unpackaged built app on the machine's JDK, and say so.
+  it with Playwright's `_electron`. On Linux with xvfb installed it runs on a virtual display, off
+  your screen and clipboard; `DESKTOP_E2E_HEADED=1` runs it on your screen, as `--debug` and `--ui`
+  need. The app ships for Linux only: off it, both run the unpackaged built app on the machine's JDK,
+  and say so.
 - A backend change follows `kotlin-spring:backend-dev` (its tests `kotlin-spring:backend-testing`, its migrations `kotlin-spring:backend-migrations`), and an SPA change `react:frontend-dev`. A
   feature that spans both is still two changes, each test-first in its own root.
