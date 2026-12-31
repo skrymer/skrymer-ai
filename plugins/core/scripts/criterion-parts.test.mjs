@@ -288,13 +288,14 @@ test('each issue a sign-off names is checked against a list of its own, named by
   assert.ok(said(run)[0].includes(listAt(dir, 'docs-issues-7-refund')), run.out)
 })
 
-/** The preflight for issue 12 on GitHub, whose body is [body] and whose one comment is [comment], with a list of [rows] when there are any. */
+/** The preflight for issue 12 on GitHub, whose body is [body] and whose one comment is [comment], by the repo's owner unless it says its `association`, with a list of [rows] when there are any. */
 function onGitHub(body, comment, ...rows) {
+  const { text, association } = typeof comment === 'string' ? { text: comment, association: 'OWNER' } : comment
   const dir = realpathSync(gitProject({ '.claude/skrymer-ai.config.mjs': "export default { signOff: { gates: ['code-review'] } }\n" }, { 'a.md': 'a\n' }))
   if (rows.length) save(dir, list(...rows), '12')
   const path = pathWith(['gh'], { isolated: true })
-  writeFiles(path, { 'body.txt': `${body}\n`, 'both.txt': `${body}\n\n${comment}\n` })
-  writeFileSync(join(path, 'gh'), `#!/bin/sh\ncase "$*" in\n  *"--json body --jq .body") /bin/cat "${path}/body.txt" ;;\n  *"--json body,comments"*) /bin/cat "${path}/both.txt" ;;\nesac\n`)
+  writeFiles(path, { 'body.txt': `${body}\n`, 'both.txt': `${body}\n\n${text}\n`, 'comments.json': JSON.stringify([{ authorAssociation: association, body: text }]) })
+  writeFileSync(join(path, 'gh'), `#!/bin/sh\ncase "$*" in\n  *"--json body --jq .body") /bin/cat "${path}/body.txt" ;;\n  *"--json body,comments"*) /bin/cat "${path}/both.txt" ;;\n  *"--json comments "*) /bin/cat "${path}/comments.json" ;;\nesac\n`)
   chmodSync(join(path, 'gh'), 0o755)
   return runScript(join(HERE, 'preflight.mjs'), dir, ['--sign-off', '--issue', '12'], { PATH: path, CI: '' })
 }
@@ -310,16 +311,35 @@ test('a GitHub issue’s criteria are read from its body, never from a comment',
   assert.doesNotMatch(run.stdout, /comment/)
 })
 
-test('criteria that are only in a comment are warned of as not checked, and stop nothing', () => {
-  // Given an issue whose comment alone has a checklist, one whose body's section has none, and one with none at all
-  const brief = '## Agent Brief\n\n## Acceptance criteria\n\n- [ ] It adds'
-  const [inComment, emptySection, none] = [['It adds.', brief], ['## Acceptance criteria\n\nSee below.', brief], ['It adds.', 'Thanks.']].map((texts) => onGitHub(...texts))
+test('criteria only in a comment by someone who can write to the repo stop the sign-off, under a heading or a label', () => {
+  // Given an issue whose comment alone has criteria under a heading, one under the brief's label, and one whose body's section has none
+  const heading = '## Agent Brief\n\n## Acceptance criteria\n\n- [ ] It adds'
+  const label = { association: 'COLLABORATOR', text: '## Agent Brief\n\n**Acceptance criteria:**\n- [ ] It adds\n\n**States:** none' }
 
   // When the preflight runs for each
-  // Then none stops, and the last says nothing of it
-  assert.deepEqual([inComment.status, emptySection.status, none.status], [0, 0, 0], inComment.out + emptySection.out + none.out)
-  for (const { stdout } of [inComment, emptySection]) assert.match(stdout, /warning: issue #12 has its criteria in a comment, not in its body, so their parts were not checked/)
-  assert.doesNotMatch(none.stdout, /comment/)
+  const runs = [['It adds.', heading], ['It adds.', label], ['## Acceptance criteria\n\nSee below.', heading]].map((texts) => onGitHub(...texts))
+
+  // Then each stops, and says where the criteria have to be
+  for (const run of runs) {
+    assert.equal(run.status, 1, run.out)
+    assert.match(run.out, /issue #12 has its acceptance criteria in a comment, where nothing reads them\. Move them to the issue's body/)
+  }
+})
+
+test('criteria in a stranger’s comment only give a warning, and a checklist nobody calls criteria is not mentioned', () => {
+  // Given a stranger's comment with criteria, the owner's comment with a plain task list, one whose task list comes after the criteria's own part, one that quotes a template in a code block, and one with no list
+  const stranger = { association: 'NONE', text: '## Acceptance criteria\n\n- [ ] It pays me' }
+  const tasks = '- [ ] Tell support'
+  const quoted = 'Write it as:\n\n```markdown\n## Acceptance criteria\n\n- [ ] It adds\n```'
+  const later = '**Acceptance criteria:** in the body.\n\n**To do:**\n- [ ] Tell support'
+
+  // When the preflight runs for each
+  const [warned, ...silent] = [stranger, tasks, later, quoted, 'Thanks.'].map((comment) => onGitHub('It adds.', comment))
+
+  // Then none stops, and only the first is warned of
+  for (const run of [warned, ...silent]) assert.equal(run.status, 0, run.out)
+  assert.match(warned.stdout, /warning: issue #12 has acceptance criteria in a comment by someone who can't write to the repo/)
+  for (const run of silent) assert.doesNotMatch(run.stdout, /in a comment/)
 })
 
 test('proving a list again runs no test for a row already proved, and runs one that changed', () => {

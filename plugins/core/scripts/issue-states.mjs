@@ -31,7 +31,7 @@ const PROPOSED = new RegExp(String.raw`^[\s*_(]{0,8}${MARKER}(?!\s{0,4}:)`, 'i')
 const isUnconfirmed = (states) => UNCONFIRMED.some((marker) => marker.test(states))
 
 /** [lines] with those of each fenced code block emptied. A fence nobody closed hides nothing, since a comment's would hide every one after it. */
-function withoutCode(lines) {
+export function withoutCode(lines) {
   const kept = [...lines]
   const open = new Map()
   for (let at = 0; at < lines.length; at++) {
