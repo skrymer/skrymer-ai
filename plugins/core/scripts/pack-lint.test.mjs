@@ -639,6 +639,25 @@ test('a refactor keeps every assertion: a rewritten one fails, and a renamed sub
   ])
 })
 
+test("a refactor that changes the line of an assertion the lint can't read is refused by file and line, and one that leaves it alone is not", () => {
+  // Given a test file whose last assertion never closes, a commit renaming a call above it, and one renaming the call in it
+  const text = 'expect(total(cart)).toBe(3)\nexpect(count(cart)).toBe(2\n'
+  const dir = gitProject({ 'src/cart.test.ts': text })
+  const commit = (content) => (writeFiles(dir, { 'src/cart.test.ts': content }), git(dir, 'commit', '-qam', 'refactor'), git(dir, 'rev-parse', '--short', 'HEAD'))
+  const above = commit(text.replace('total(', 'sum('))
+  const within = commit(text.replace('total(', 'sum(').replace('count(', 'size('))
+  const row = (id, sha) => [id, 'design-reviewer', 'the name hides what it does', 'rename it', `REFACTORED: ${sha} — check red/CR-1.log`]
+  run([['design-reviewer', 'reviewer.jsonl', '2']], [row('DR-1', above), row('DR-2', within)], dir)
+
+  // When it is linted
+  const { status, stdout } = runScript(SCRIPT, dir, ['pack.md'])
+
+  // Then only the second is refused, for the line on each side of it, with what to do
+  assert.equal(status, 1)
+  const unread = (side) => `- DR-2: the refactor ${within} changes the line of an assertion whose end can't be found, src/cart.test.ts:2${side}, so nothing shows that it expects what it did. A bracket, quote or backtick on it or above it has no partner this lint can read. Leave that line out of the refactor, or first, in a commit of its own, write what it trips on another way, such as in a constant.`
+  assert.deepEqual(stdout.trimEnd().split('\n').slice(1), [unread(' as it was before the commit'), unread('')])
+})
+
 test('a claim may stay open until the final lint, which needs its charter recorded as a pass', () => {
   // Given a pack with a claim citing no charter, one whose charter failed, one never driven, one citing another charter's number, and one that passed at both targets
   const dir = gitProject({ 'README.md': 'cart\n' })
