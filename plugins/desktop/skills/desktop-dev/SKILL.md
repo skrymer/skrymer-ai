@@ -155,6 +155,10 @@ Quit. There's no auto-restart. Report a new startup problem through it, by throw
 `StartupFailure` with a reason and a hint, never through a native dialog. The backend's output goes to `backend.log`, and the shell's events to
 `desktop.log`. Both are in Electron's logs folder, or `DESKTOP_LOG_DIR`, and each is rotated at 5 MB.
 
+The user closing the splash, the main window or the failure window quits the app, whatever other
+window is open. `Windows` in `src/main/windows.ts` holds that rule, so a window you add beside them
+needs no quitting of its own.
+
 ## The dev loop
 
 - `just up` runs the SPA's Vite server, the backend under `bootRun` (DevTools restarts), and the
