@@ -63,6 +63,7 @@ import { filesAtLimit } from './repeated-fixes.mjs'
 import { copyPack, copyReports } from './pack-copy.mjs'
 import { ledgerRowsOf, SUPERSEDED, tableUnder } from './pack-lint.mjs'
 import { lastCheck, launchesOf, roundsOf, runningPlan, saveRound, treeOf } from './sign-off-state.mjs'
+import { runnersInUse } from './test-runners.mjs'
 import { changedSince, LOCKFILES, unreviewed } from './unreviewed.mjs'
 import { saveCheckout } from './walked-checkout.mjs'
 
@@ -331,7 +332,8 @@ async function testNames(projectDir, branch, commit) {
   if (errors) return `unknown: the project's config has errors (${errors.join(' ')})`
   const changed = changedFiles(projectDir, branch, commit)
   const touched = [...new Set(changed.map((file) => stackHolding(config, file)).filter(Boolean))]
-  const further = (config?.runners ?? []).filter(({ root }) => changed.some((file) => !root || file.startsWith(`${root}/`)))
+  const files = branch.git('-C', projectDir, '-c', 'core.quotePath=false', 'ls-files').split('\n')
+  const further = runnersInUse(config, files).filter(({ root }) => changed.some((file) => !root || file.startsWith(`${root}/`)))
   if (!further.length && !touched.some(({ name }) => name)) return null
   const forms = touched.map(({ pack, root, name }) => `${root || '.'} (${pack}): ${name?.form ?? "no form declared, so name it as the stack's test command selects one"}`)
   if (!further.length) return forms.join('; ')

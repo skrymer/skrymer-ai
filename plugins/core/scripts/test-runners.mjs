@@ -14,6 +14,19 @@ import { DEFAULT_RUNNER, escapeRegex, stackHolding } from './config.mjs'
 /** Files that can declare a test. */
 export const CODE = /\.(?:[cm]?[jt]sx?|kt|java)$/
 
+/** Those of the [further] runners that run the test file at [path]: the project's own where it declares one for the file, else the packs'. */
+function runningIn(further, path) {
+  const having = further.filter((runner) => runner.files.some((glob) => matchesGlob(path, glob)))
+  return having.some(({ declared }) => declared) ? having.filter(({ declared }) => declared) : having
+}
+
+/** The further runners of [config] less each pack's whose every test file among the project's [files] the project's own runs. */
+export function runnersInUse(config, files) {
+  const further = config?.runners ?? []
+  const running = new Set(files.flatMap((path) => runningIn(further, path)))
+  return further.filter((runner) => running.has(runner) || !files.some((path) => runner.files.some((glob) => matchesGlob(path, glob))))
+}
+
 /**
  * What runs the test a ledger or a fix names [test], where the mutation is of [file]: `{ runner, name, unrun }`,
  * or `{ shared }`, the runners that each hold the name and the first file of each. [files] are the
@@ -26,10 +39,7 @@ export function runnerFor(config, projectDir, files, { test, file }) {
   const stack = stackHolding(config, file)
   const own = stack && { ...stack, label: DEFAULT_RUNNER }
   const further = config?.runners ?? []
-  const furthers = (path) => {
-    const having = further.filter((runner) => runner.files.some((glob) => matchesGlob(path, glob)))
-    return having.some(({ declared }) => declared) ? having.filter(({ declared }) => declared) : having
-  }
+  const furthers = (path) => runningIn(further, path)
   // The stack whose own command runs the tests in the file at [path], by its pack's globs.
   const ownerOf = (path) => {
     const holder = stackHolding(config, path)

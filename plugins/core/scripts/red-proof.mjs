@@ -68,7 +68,7 @@ import { escapeRegex, loadConfig } from './config.mjs'
 import { fileInProject, isPartsList, redOf } from './criterion-parts.mjs'
 import { ledgerReport, mutationsOf, testRows } from './ledger-report.mjs'
 import { recordRed } from './red-log.mjs'
-import { runnerFor, titlePattern } from './test-runners.mjs'
+import { runnerFor, runnersInUse, titlePattern } from './test-runners.mjs'
 
 const SCRIPT = fileURLToPath(import.meta.url)
 const PLUGIN_ROOT = join(dirname(SCRIPT), '..')
@@ -190,7 +190,8 @@ async function prove(config, projectDir, { label, file, find, replace, test, pin
   if (inTop.startsWith('..') || isAbsolute(inTop)) throw new Stop(`${file} leads outside the repo, and a mutation changes a file in it.`, 'mutation')
   const projectFromTop = relative(realpathSync(top), realpathSync(projectDir))
   const tracked = git(top, 'ls-files', '-co', '--exclude-standard', '-z').split('\0').filter(Boolean)
-  const { runner: stack, name, unrun, shared } = runnerFor(config, projectDir, tracked.map((path) => relative(projectFromTop, path)).filter((path) => !path.startsWith('..')), { test, file: inProject })
+  const files = tracked.map((path) => relative(projectFromTop, path)).filter((path) => !path.startsWith('..'))
+  const { runner: stack, name, unrun, shared } = runnerFor(config, projectDir, files, { test, file: inProject })
   if (shared) throw new Stop(`"${test}" is a test of ${shared.length} runners: ${shared.map(({ label, path }) => `${label} (${path})`).join(' and ')}. Name the runner before it, such as "${shared.at(-1).label}: ${test}".`, 'mutation')
   // A test no configured runner runs is the config's gap, so running the ledger again can't mend it.
   const unconfigured = unrun && `"${test}" is declared in ${unrun}, which no configured runner has among its test files, so nothing ran it. Declare its runner under the stack's \`testRunners\` in the project config, with those files, and prove it again.${stack?.name ? ` If the stack's own command does run that file, the name isn't in its form, ${stack.name.form}.` : ''}`
@@ -245,7 +246,7 @@ async function prove(config, projectDir, { label, file, find, replace, test, pin
       if (green.error) throw new Stop(`the test command could not start (${green.error.message}). Log: ${logPath}`)
       if (green.signal) throw new Stop(`the run without the mutation was killed by ${green.signal}. Log: ${logPath}`)
       // How the stack names a test, so a LEDGER row for an unfound name says what the ledger should have written.
-      const others = (config.runners ?? []).filter(({ label }) => label !== stack.label).map(({ label }) => `"${label}: ${name}"`)
+      const others = runnersInUse(config, files).filter(({ label }) => label !== stack.label).map(({ label }) => `"${label}: ${name}"`)
       const form = `${stack.name ? ` ${stack.runner ? `The ${stack.label} runner` : 'This stack'} names a test as ${stack.name.form}.` : ''}${others.length ? ` If another runner's, name that first: ${others.join(' or ')}.` : ''}`
       // A runner that fails when no test has the name (Gradle's --tests) failed for the ledger's name, not the
       // code, unless the report holds the test: a module of a multi-module build without it fails the same way.

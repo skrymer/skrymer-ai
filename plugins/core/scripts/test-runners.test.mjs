@@ -3,7 +3,7 @@ import assert from 'node:assert/strict'
 import { mkdirSync, writeFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import { tempDir } from './temp-dir.mjs'
-import { declares, runnerFor } from './test-runners.mjs'
+import { declares, runnerFor, runnersInUse } from './test-runners.mjs'
 
 test('a source declares a test by its titles in order, quoted any way or filled in, and not by text beside them', () => {
   // Given a spec whose titles sit in nested blocks, one quoting an apostrophe, one a template and one an each table's
@@ -75,6 +75,19 @@ test("a project's own runner for a file runs its tests in place of the pack's, a
   // Then the project's has it, the pack's only when alone or named, and the project's two are both given
   assert.deepEqual([alone.runner?.label, replaced.runner?.label, named.runner?.label], ['electron', 'mine', 'electron'])
   assert.deepEqual(two.shared?.map(({ label }) => label), ['mine', 'smoke'])
+})
+
+test("a pack's runner is left out where the project's own runs every file of its tests, and only there", () => {
+  // Given a pack's runner and the project's own, for all of its specs or for a part of them
+  const packs = { label: 'electron', files: ['app/e2e/**/*.spec.ts'] }
+  const own = (glob) => ({ label: 'mine', files: [glob], declared: true })
+  const inUse = (mine, files) => runnersInUse({ runners: [packs, mine] }, files).map(({ label }) => label)
+
+  // When the runners in use are asked for, with specs there and with none yet
+  const found = [inUse(own('app/e2e/*.spec.ts'), ['app/e2e/cart.spec.ts']), inUse(own('app/e2e/smoke/*.spec.ts'), ['app/e2e/cart.spec.ts', 'app/e2e/smoke/start.spec.ts']), inUse(own('app/e2e/*.spec.ts'), [])]
+
+  // Then the pack's is gone in the first alone
+  assert.deepEqual(found, [['mine'], ['electron', 'mine'], ['electron', 'mine']])
 })
 
 test('a class declares a test by its package, class and method, nested classes and display methods included', () => {
