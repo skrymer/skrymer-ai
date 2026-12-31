@@ -90,7 +90,7 @@ const USAGE = 'usage: red-proof.mjs <label> --file <path> --find <text> --replac
 /** What each kind of stop makes of a ledger's MET (test) row, and the line that says where such rows go. */
 const LEDGER_OUTCOMES = {
   green: { cell: 'MISSING', next: 'A MISSING row is a finding for fix-or-justify, never a MET.' },
-  mutation: { cell: 'LEDGER', next: "A LEDGER row is the ledger's error to correct: re-run the ledger with the next --label, and prove its rows again." },
+  mutation: { cell: 'LEDGER', next: "A LEDGER row is the ledger's error to correct. Before the second round is judged, that round's ledger corrects it: run it with the next --label, and prove its rows. Once that round has been judged, no ledger runs again: row it under Resolutions as a finding of this ledger, prove its test with red-proof.mjs <label>, by a name the runner takes and a mutation that applies, for that row's FIXED cell, and write MISSING → <that row's id> in the Ledger table." },
   run: { cell: 'STOP', next: 'A STOP row proved nothing: fix what it names, and prove the ledger again.' },
 }
 /** Where the rows of a list of parts go instead: the build that wrote the list mends them. */

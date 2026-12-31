@@ -365,6 +365,27 @@ test('a LEDGER row waits for the next ledger until the last lint, and for no oth
   assert.ok(last.stdout.includes(unlisted('AC-1', 'acceptance-ledger-2')), last.stdout)
 })
 
+test("a LEDGER row of the second round's ledger is settled at the last lint as a finding of that ledger with its own red, and not without that finding", () => {
+  // Given two rounds' ledgers, the second's AC-1 naming a test the runner doesn't know, with and without the finding it became
+  const settled = [['AL-1', 'acceptance-ledger-2', 'AC-1 names no test the runner knows', 'prove it by its full name', 'FIXED: cart > adds two prices — red red/AL-1.log']]
+  const packOf = (rows) => {
+    const dir = run([['acceptance-ledger', 'none.jsonl', '0'], ['acceptance-ledger-2', 'ledger-2.jsonl', '0']], rows)
+    ledgerTranscript(dir, 'ledger-2.jsonl', [['AC-1', 'MET (test: adds two prices)']])
+    passTranscript(dir, 'pass.jsonl', [['AL-1', 'UPHELD'], ['acceptance-ledger-2 AC-1', 'UPHELD']])
+    withLedger(dir, [['acceptance-ledger-2', 'AC-1', 'MISSING → AL-1']])
+    writeRed(dir, 'AL-1', 'cart > adds two prices')
+    return dir
+  }
+
+  // When each is linted for the last time
+  const [kept, lost] = [settled, []].map((rows) => runScript(SCRIPT, packOf(rows), ['pack.md', '--final']))
+
+  // Then the first is clean, and the second says which finding is missing
+  assert.deepEqual([kept.status, kept.stdout], [0, 'pack lint: 1 row from 5 sources, clean.\n'])
+  assert.equal(lost.status, 1)
+  assert.match(lost.stdout, /^- acceptance-ledger-2 AC-1: MISSING → AL-1 cites no Resolutions row of acceptance-ledger-2\.$/m)
+})
+
 test('a row that waits for the next ledger hides no fault of the ledger it is in', () => {
   // Given a ledger with a row that waits and one whose verdict won't read
   const dir = run([['acceptance-ledger', 'ledger.jsonl', '0']], [])
