@@ -9,6 +9,8 @@ Ask the questions one at a time. Each reply ends with exactly one question for t
 
 If a question can be answered by exploring the codebase, explore the codebase instead.
 
+When the user adds something to the plan that a user could get without the rest, ask next whether it becomes an issue of its own, and recommend that it does.
+
 When the user hands you an issue from the tracker to grill, by its number, link or file, read [the issues around it](../../reference/issues-around-a-plan.md) before your first recommendation, and follow it.
 
 Before you recommend an answer that rests on a technology or a practice (a library, a pattern, a usual target), search the web for current guidance with your web search and fetch tools: official documentation and upstream vendors first, then recent practitioner sources. Cite what the recommendation rests on, inside the recommendation. The research changes no other rule: still one question, with one recommended answer. Without web tools, don't look for another way in: add "(unchecked: no web access)" to the recommendation, and nothing more.
