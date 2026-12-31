@@ -1272,13 +1272,14 @@ test("File ▸ Back up… saves the data, and File ▸ Restore… brings it back
   )
 })
 
-/** What Electron needs of the environment to show a window, and nothing else. */
+/** What Electron needs of the environment to show a window, the backend's port where a run sets one, and nothing else. */
 const DISPLAY_ENV = [
   "DISPLAY",
   "XAUTHORITY",
   "WAYLAND_DISPLAY",
   "XDG_RUNTIME_DIR",
   "HOME",
+  "DESKTOP_BACKEND_PORT",
 ]
 
 test("the packaged app runs its backend on the runtime it bundles, with the AOT cache, never on a Java of the machine's", async ({

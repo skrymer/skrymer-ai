@@ -57,6 +57,9 @@ export const PORTS = { from: 23000, to: 23999 }
 /** The range before v0.10.6, inside Linux's for outgoing connections: an app made on a port of it keeps it. */
 const EARLIER_PORTS = { from: 47000, to: 47999 }
 
+/** The backend's port while red-proof runs an end-to-end test: outside the ranges above, so the developer's own open app never holds it. */
+const PROOF_PORT = PORTS.from - 1
+
 /**
  * The port the wizard suggests for [name]: the same for the same name, from its 32-bit FNV-1a hash
  * (http://www.isthe.com/chongo/tech/comp/fnv/), so two apps seldom share one.
@@ -823,8 +826,19 @@ export default {
   test: ['pnpm', 'exec', 'vitest', 'run', '-t', '{testPattern}', '--reporter=default', '--reporter=junit', '--outputFile.junit={report}'],
   // How `-t` names one test, which the acceptance ledger is briefed with, as the react pack's.
   testName: { form: 'the names of its enclosing describe blocks and the test\'s own name, joined by " > ", on one line, with no file name, as Vitest\'s -t matches a full name: shell > window > opens at its saved size' },
-  // The files declaring Vitest's tests, by which red-proof tells one from a test in e2e/, which is Playwright's.
+  // The files declaring Vitest's tests, by which red-proof tells one from a test in e2e/, which is Playwright's (`testRunners`).
   testFiles: ['*.{test,spec}.{js,mjs,cjs,jsx,ts,mts,cts,tsx}', '!(e2e)/**/*.{test,spec}.{js,mjs,cjs,jsx,ts,mts,cts,tsx}'],
+  // How the sign-off's red-proof recorder runs one end-to-end test (ADR 0063), as the web-e2e pack's `playwright` does: the
+  // app is built and packed from the copy holding the mutation, then the one test drives it. Its own name keeps a project's
+  // `playwright`, the SPA's, from needing its root before it.
+  testRunners: {
+    electron: {
+      test: ['pnpm', 'test:e2e', '-g', '{testTitle}', '--retries=0', '--reporter=list,junit'],
+      testName: { form: 'the names of its enclosing describe blocks and the test\'s own name, joined by " > ", on one line, with no file name: the main window opens at its saved size', unknown: 'No tests found' },
+      files: ['e2e/**/*.{spec,test}.{js,mjs,cjs,jsx,ts,mts,cts,tsx}'],
+      env: { DESKTOP_BACKEND_PORT: String(PROOF_PORT), PLAYWRIGHT_JUNIT_OUTPUT_FILE: '{report}' },
+    },
+  },
   check: [
     ['pnpm', 'typecheck'],
     ['pnpm', 'lint'],
