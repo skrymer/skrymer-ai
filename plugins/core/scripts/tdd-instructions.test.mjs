@@ -1,6 +1,6 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { allowMovesOntoASchema, scopeObservedFailureToProductionWrites } from './tdd-instructions.mjs'
+import { allowMovesOntoASchema, reachTheVerdictLast, scopeObservedFailureToProductionWrites } from './tdd-instructions.mjs'
 
 const LOOSE = `  - A test added to drive new behavior must be observed failing for
     the right reason (an assertion, not a syntax or import error) in
@@ -56,4 +56,17 @@ test('defaults without the example on helpers get no clause on schemas', () => {
 
   // Then they pass through unchanged
   assert.equal(instructions, defaults)
+})
+
+test('a write that adds a test is reasoned about before its verdict, and any other write is judged as before', () => {
+  // Given Probity's rules
+  const defaults = '## TDD rules\n\nThe rules.'
+
+  // When the order of the answer is added
+  const instructions = reachTheVerdictLast(defaults)
+
+  // Then it follows the rules, puts the reason first, and is for a write that adds a test alone
+  assert.ok(instructions.startsWith(`${defaults}\n\n### When the pending write adds a test, reach the verdict last\n`))
+  assert.match(instructions, /For a write that adds a test, and only then/)
+  assert.ok(instructions.indexOf('{"reason":') < instructions.indexOf('"kind":"pass"|"violation"}'))
 })

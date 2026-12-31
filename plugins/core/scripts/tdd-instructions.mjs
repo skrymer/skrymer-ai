@@ -39,3 +39,32 @@ const SCHEMA_EXAMPLE = `
     name that rule.`
 
 export const allowMovesOntoASchema = (defaults) => defaults.replace(HELPERS_EXAMPLE, HELPERS_EXAMPLE + SCHEMA_EXAMPLE)
+
+/**
+ * The validator answers without thinking first, and Probity asks for its verdict before the reason. For a new
+ * test it then often wrote "violation" and argued in the reason that the write was allowed after all, or asked
+ * for the red the write is there to make (#649). For a write that adds a test this has it reason first, which
+ * Probity's parser takes. Other writes keep Probity's order: with this one, the validator talked itself into
+ * passing a rule added to a schema before its use. `scripts/evals/tdd-gate.mjs` in the repo counts the verdicts.
+ */
+const VERDICT_LAST = `
+
+### When the pending write adds a test, reach the verdict last
+
+For a write that adds a test, and only then, answer with the two keys
+of the response format in this order, and give the reason for a pass
+too: {"reason":"<your reasoning>","kind":"pass"|"violation"}. A
+verdict written first is a guess, so let "kind" be what the reason
+ends on. In the reason, settle these in a few words each, then apply
+the rules:
+
+  - Which new tests does the write add, and does it change production
+    code? An edit the session shows as refused was never made.
+  - Did the last test run leave an earlier test failing? If so, that
+    test's production code comes before another new test.
+  - If the write only adds one new test and no earlier test is failing,
+    it is the red step. Nobody can have seen the new test fail, since
+    it is run after this write. That its behavior is new, or not
+    implemented yet, is no violation.`
+
+export const reachTheVerdictLast = (defaults) => defaults + VERDICT_LAST
