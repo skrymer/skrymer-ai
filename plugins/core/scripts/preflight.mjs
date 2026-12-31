@@ -280,6 +280,13 @@ export function issueText(projectDir, issue, { kind }, { comments = true } = {})
   return gh.status === 0 ? gh.stdout : null
 }
 
+/** The comments on [issue], each `{ authorAssociation, body }`, or none for a local file, which holds its own, or where they can't be read. */
+function commentsOn(projectDir, issue, { kind }) {
+  if (kind !== 'github' || isLocal(projectDir, issue, kind)) return []
+  const gh = spawnSync('gh', ['issue', 'view', issue, '--json', 'comments', '--jq', '.comments'], { cwd: projectDir, encoding: 'utf8', timeout: GH_TIMEOUT_MS, maxBuffer: ISSUE_BYTES })
+  return gh.status === 0 && gh.stdout.trim() ? JSON.parse(gh.stdout) : []
+}
+
 /**
  * The warning that [issue] doesn't say what it settled of its states, that nobody confirmed them, or that
  * it couldn't be read, or null. It never reads the branch: telling a new screen or endpoint from its code goes wrong both ways,
@@ -357,7 +364,7 @@ async function main(argv, projectDir) {
   // Read before the probes start, since waiting on gh would hold up their timeouts.
   const parts = issues.map((issue) => {
     const body = issueText(projectDir, issue, config.tracker, { comments: false })
-    return checkParts(projectDir, issue, body, () => (issueText(projectDir, issue, config.tracker) ?? '').slice(body.trimEnd().length))
+    return checkParts(projectDir, issue, body, () => commentsOn(projectDir, issue, config.tracker))
   })
   const checks = [
     ...signOffChecks(config, projectDir, { base: values.base, issues, ci, gates: due }),

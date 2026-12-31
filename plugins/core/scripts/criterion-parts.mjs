@@ -16,6 +16,7 @@ import { spawnSync } from 'node:child_process'
 import { existsSync, mkdirSync, readdirSync, readFileSync, realpathSync, renameSync, writeFileSync } from 'node:fs'
 import { dirname, join, relative, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
+import { withoutCode } from './issue-states.mjs'
 import { criteriaIn, flat } from './issue-text.mjs'
 import { criterionOf, mutationsOf, testRows } from './ledger-report.mjs'
 import { cells } from './markdown-table.mjs'
@@ -27,6 +28,22 @@ const ANSWER = /^\**MET \((test|probe|unpinned): (.+)\)\**$/
 
 const git = (dir, ...args) => spawnSync('git', args, { cwd: dir, encoding: 'utf8' }).stdout.trim()
 const inGitDir = (dir, path) => resolve(dir, git(dir, 'rev-parse', '--git-path', `skrymer-ai/${path}`))
+
+/** Whether a comment's [association], as GitHub names it, is of someone who can write to the repo. */
+const mayWrite = (association) => ['OWNER', 'MEMBER', 'COLLABORATOR'].includes(association)
+
+/**
+ * Whether a [comment] gives acceptance criteria: a checklist under a heading or a bold label that calls it so,
+ * up to the next one. Any other checklist in a comment is a list of things to do.
+ */
+function givesCriteria(comment) {
+  let named = false
+  return withoutCode(comment.split(/\r?\n/)).some((line) => {
+    if (/^\s*[-*+]\s+\[[ xX]\]\s/.test(line)) return named
+    if (/^(?:#{1,6}\s|\*\*)/.test(line)) named = /^(?:#{1,6}\s+|\*\*)acceptance criteria\b/i.test(line)
+    return false
+  })
+}
 
 /** What [issue]'s list is named by: its number, or a local issue's path from the project, less `.md`, with a dash for each sign a file name or a label can't hold. */
 const nameOf = (projectDir, issue) => (/^\d+$/.test(issue) ? issue : relative(projectDir, resolve(projectDir, issue)).replace(/\.md$/, '').replace(/[^\w.-]+/g, '-'))
@@ -89,15 +106,18 @@ const criteriaOf = (text) => criteriaIn(text).map((line) => plain(line.replace(/
 /**
  * What the sign-off's preflight says of [issue]'s list, its text being [text], or null when it can't be read:
  * `problems` that stop it and `warnings` that don't, each a line naming the issue and the row or criterion.
- * [comments] reads what was said under an issue whose text has no criteria.
+ * [comments] reads what was said under an issue whose text has no criteria, each `{ authorAssociation, body }`.
  */
-export function checkParts(projectDir, issue, text, comments = () => '') {
+export function checkParts(projectDir, issue, text, comments = () => []) {
   const name = called(issue)
   if (text === null) return { problems: [], warnings: [`${name} could not be read, so the parts of its criteria were not checked.`] }
   const criteria = criteriaOf(text)
   if (!criteria.length) {
-    const elsewhere = criteriaIn(comments()).length > 0
-    return { problems: [], warnings: elsewhere ? [`${name} has its criteria in a comment, not in its body, so their parts were not checked. Move them to the body, and make their list.`] : [] }
+    const giving = comments().filter(({ body }) => givesCriteria(body))
+    if (giving.some(({ authorAssociation }) => mayWrite(authorAssociation))) {
+      return { problems: [`${name} has its acceptance criteria in a comment, where nothing reads them. Move them to the issue's body, under an "Acceptance criteria" heading, and make the list of their parts as the planning step of core:tdd says.`], warnings: [] }
+    }
+    return { problems: [], warnings: giving.length ? [`${name} has acceptance criteria in a comment by someone who can't write to the repo, so they count for nothing. If the change should meet them, put them in the issue's body.`] : [] }
   }
   const path = listOf(projectDir, issue)
   if (!existsSync(path)) {

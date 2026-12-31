@@ -19,10 +19,10 @@ Why: [ADR 0059](docs/adr/0059-a-rule-a-machine-can-hold-is-a-check-not-prose-in-
 
 ## An adversary checks work before it is merged or posted
 
-Launch the `adversary` agent (`.claude/agents/adversary.md`) on every change before its merge, and on every agent brief before it is posted. After a fix, send the same agent the new version.
+Launch the `adversary` agent (`.claude/agents/adversary.md`) on every change before its merge, and on every agent brief and the issue's body with its criteria before they are posted. After a fix, send the same agent the new version.
 
 - **Merge with `node scripts/merge.mjs <pr>`**, in the background, since it waits for CI. It refuses a head no adversary passed. `gh pr merge` is denied.
-- **Post a brief from a file**, with `--body-file` and the full path, in a call of its own. A hook refuses one no adversary passed.
+- **Post a brief, and the body with its criteria, each from a file**, with `--body-file` and the full path, in a call of its own. A hook refuses one no adversary passed.
 - The maintainer can always merge or post without it, on GitHub.
 
 What it doesn't see: `gh api`, a push straight to `main`, and whether the adversary was asked the right thing.
