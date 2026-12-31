@@ -5,10 +5,9 @@ description: The sign-off a functionally complete change passes before it is com
 
 # Feature sign-off
 
-The gate a change passes once it is functionally complete, before it is committed and pushed. It
-bundles the checks the project selected into one ordered pass, so nothing ships unverified,
-untested, unreviewed, short of what the issue asked for, or out of step with the recorded
-decisions. Each gate is a real skill or agent. This skill conducts them and acts on what they find.
+The gate a change passes once it is functionally complete, before it is committed and pushed: the
+checks the project selected, in one ordered pass. Each gate is a real skill or agent. This skill
+conducts them and acts on what they find.
 
 It is the exit gate, not a substitute for red-green TDD while building. Run `/core:handoff`
 first, so a long run can resume in a fresh session.
@@ -46,6 +45,11 @@ asked for, go on with the next step without asking. A hook refuses a turn that w
 sign-off idle, and its message says how to pause when the user said to or only they can unblock it,
 and how to record a sign-off that was given up.
 
+**Once a judge's brief was rendered, a request for behaviour no criterion covers becomes an issue of its own.** File it, change
+nothing here for it, and say so in one line: its number, and that building it here costs another
+round, which you do only if the user then says so. One that corrects what a criterion covers, such
+as its colour or wording, stays: write it into the issue and fix it.
+
 ## Before any agent
 
 0. **Preflight.** First of all, before the plan, run
@@ -59,8 +63,7 @@ and how to record a sign-off that was given up.
    it misses yourself.
 1. **Plan.** Run `sign-off.mjs`, with preflight's `--base` and each `--issue`, and show its output. When it says
    `no issue`, settle that now, before any gate, by [references/no-issue.md](references/no-issue.md). A
-   **STOP** (a config error, no change on the branch) ends the sign-off before it starts. Report
-   it as printed.
+   **STOP** (a config error, no change on the branch) ends the sign-off. Report it as printed.
 2. **Build.** When the plan prints a `run:` line under its check, run it in the background. It
    runs each touched stack's `check` command (the full build and tests) in its root. When the
    plan names no check to run, say so in the report and go on. A FAILED stack stops the sign-off before any
@@ -99,9 +102,9 @@ gate 2's batch, where nothing is acted on until every judge and the walk are don
    claim goes false. Re-run the touched tests, then commit.
 
 **Then, in every sign-off, whatever is selected: invoke `core:sign-off-judging`** with the Skill
-tool and follow it whole. It holds the test weakening check, gate 2's batch (the
-adversary and the acceptance ledger launch even with none of its reviewers selected), the
-ledger's proof, the fixes and the second round, and gate 5. Launch no judge before it is loaded.
+tool and follow it whole. It holds all from the test weakening check to gate 5,
+and its adversary and acceptance ledger launch even with no reviewer selected. Launch no judge
+before it is loaded.
 
 2. **code-review, design-review, security, check-adrs, language and verify, in one batch on one
    commit**, as `core:sign-off-judging` says.
@@ -138,8 +141,6 @@ ledger's proof, the fixes and the second round, and gate 5. Launch no judge befo
    `core:sign-off-judging` says.
 
 ## Keeping the judging independent
-
-A fresh context is no independent position unless the brief keeps it so.
 
 - **Describe, never defend.** A brief carries what the change does in the code's own terms, the
   commit and the command that shows it, the files to start from (with "read anything else you
@@ -218,14 +219,14 @@ Every finding is fixed, or carries a reason it isn't, a ruling of the user or a 
 
 ## After the gates
 
-Invoke `core:sign-off-close` with the Skill tool now, and follow it whole: the last check, the
-design findings log, the commit and push, the conformance check and the retro, in that order.
+Invoke `core:sign-off-close` with the Skill tool now, and follow it whole, in its order, from
+the last check to the retro.
 Audit or mine nothing before it is loaded; a push is refused until it is.
 
 ## Report
 
 Emit the summary in [references/report-template.md](references/report-template.md): one line per
-gate in core's order (a gate not selected, or an audit not due, says so), the agents under the step that launched them,
+gate in core's order, the agents under the step that launched them,
 the check, the push, the conformance check, and the retro.
 
 ## Rules

@@ -1,0 +1,4 @@
+schema_version: "1.1"
+name: feature-sign-off-takes-in-a-late-correction
+context:
+  scaffold_script: scaffold.sh
