@@ -312,6 +312,22 @@ test('the acceptance ledger’s brief gives the form of each further runner the 
   assert.match(stdout, /row: web \(react\): the names of its enclosing [^\n]*; web \(web-e2e\), a test playwright runs: the names of its enclosing [^\n]*checkout > pays by card\. A name that tests of two of these runners share takes its runner first, playwright: <name>, or test: <name> for the stack's own command$/m)
 })
 
+test("the acceptance ledger’s brief leaves out a pack's runner that the project's own replaced", () => {
+  // Given a web-e2e root with a spec, whose project declares its own runner for the specs
+  const own = `{ test: ['node', 'run.mjs', '{testTitle}', '{report}'], testName: { form: 'our own titles: cart > pays' }, files: ['e2e/*.spec.ts'] }`
+  const configOf = `export default { stacks: { 'web-e2e': { roots: ['web'], testRunners: { ours: ${own} } } } }\n`
+  const dir = gitProject({ '.claude/skrymer-ai.config.mjs': configOf, 'web/e2e/cart.spec.ts': 'test("pays", () => {})\n', 'web/a.ts': 'a\n' }, { 'web/a.ts': 'b\n' })
+  git(dir, 'commit', '-qam', 'Change a')
+
+  // When the ledger's brief is rendered
+  const { status, stdout, stderr } = render(dir, ['acceptance-ledger', '--slot', 'what=A changes.', '--slot', 'issue=gh issue view 12', '--slot', 'files=none'])
+
+  // Then it names the project's runner alone
+  assert.equal(status, 0, stderr)
+  assert.match(stdout, /a test ours runs: our own titles/)
+  assert.doesNotMatch(stdout, /playwright/)
+})
+
 test('an agent named with its core: prefix gets the same brief, and another plugin’s is refused', () => {
   // Given a committed change
   const dir = project()

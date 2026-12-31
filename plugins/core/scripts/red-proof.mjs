@@ -68,7 +68,7 @@ import { escapeRegex, loadConfig } from './config.mjs'
 import { fileInProject, isPartsList, redOf } from './criterion-parts.mjs'
 import { ledgerReport, mutationsOf, testRows } from './ledger-report.mjs'
 import { recordRed } from './red-log.mjs'
-import { markDeclaredRunners, runnerFor } from './test-runners.mjs'
+import { runnerFor, runnersInUse, titlePattern } from './test-runners.mjs'
 
 const SCRIPT = fileURLToPath(import.meta.url)
 const PLUGIN_ROOT = join(dirname(SCRIPT), '..')
@@ -90,7 +90,7 @@ const USAGE = 'usage: red-proof.mjs <label> --file <path> --find <text> --replac
 /** What each kind of stop makes of a ledger's MET (test) row, and the line that says where such rows go. */
 const LEDGER_OUTCOMES = {
   green: { cell: 'MISSING', next: 'A MISSING row is a finding for fix-or-justify, never a MET.' },
-  mutation: { cell: 'LEDGER', next: "A LEDGER row is the ledger's error to correct: re-run the ledger with the next --label, and prove its rows again." },
+  mutation: { cell: 'LEDGER', next: "A LEDGER row is the ledger's error to correct. Before the second round is judged, that round's ledger corrects it: run it with the next --label, and prove its rows. Once that round has been judged, no ledger runs again: row it under Resolutions as a finding of this ledger, prove its test with red-proof.mjs <label>, by a name the runner takes and a mutation that applies, for that row's FIXED cell, and write MISSING → <that row's id> in the Ledger table." },
   run: { cell: 'STOP', next: 'A STOP row proved nothing: fix what it names, and prove the ledger again.' },
 }
 /** Where the rows of a list of parts go instead: the build that wrote the list mends them. */
@@ -169,7 +169,6 @@ async function projectConfig(label, projectDir) {
   if (!/^[\w.-]+$/.test(label)) throw new Stop(`"${label}" is not a label: use letters, digits, dots and dashes, such as CR-1.`)
   const { config, errors } = await loadConfig(projectDir, PLUGIN_ROOT)
   if (errors) throw new Stop(`the project config has errors:\n${errors.map((error) => `  ${error}`).join('\n')}`)
-  await markDeclaredRunners(config, projectDir)
   return config
 }
 
@@ -191,7 +190,8 @@ async function prove(config, projectDir, { label, file, find, replace, test, pin
   if (inTop.startsWith('..') || isAbsolute(inTop)) throw new Stop(`${file} leads outside the repo, and a mutation changes a file in it.`, 'mutation')
   const projectFromTop = relative(realpathSync(top), realpathSync(projectDir))
   const tracked = git(top, 'ls-files', '-co', '--exclude-standard', '-z').split('\0').filter(Boolean)
-  const { runner: stack, name, unrun, shared } = runnerFor(config, projectDir, tracked.map((path) => relative(projectFromTop, path)).filter((path) => !path.startsWith('..')), { test, file: inProject })
+  const files = tracked.map((path) => relative(projectFromTop, path)).filter((path) => !path.startsWith('..'))
+  const { runner: stack, name, unrun, shared } = runnerFor(config, projectDir, files, { test, file: inProject })
   if (shared) throw new Stop(`"${test}" is a test of ${shared.length} runners: ${shared.map(({ label, path }) => `${label} (${path})`).join(' and ')}. Name the runner before it, such as "${shared.at(-1).label}: ${test}".`, 'mutation')
   // A test no configured runner runs is the config's gap, so running the ledger again can't mend it.
   const unconfigured = unrun && `"${test}" is declared in ${unrun}, which no configured runner has among its test files, so nothing ran it. Declare its runner under the stack's \`testRunners\` in the project config, with those files, and prove it again.${stack?.name ? ` If the stack's own command does run that file, the name isn't in its form, ${stack.name.form}.` : ''}`
@@ -217,9 +217,7 @@ async function prove(config, projectDir, { label, file, find, replace, test, pin
     // A " > " between names matches a space too: Vitest 5 joins a describe block and its test with
     // " > ", Node and Vitest before 5 with a space.
     const titles = name.split(' > ').map(escapeRegex)
-    // Playwright matches the project, the file, the describe blocks and the test, each followed by its tags, joined by spaces.
-    const tags = '(?: @\\S+)*'
-    const fill = { '{testPattern}': `^${titles.join('(?: > | )')}$`, '{testTitle}': `(?:^| )${titles.join(`${tags}(?: > | )`)}${tags}$`, '{test}': name, '{report}': reportFile }
+    const fill = { '{testPattern}': `^${titles.join('(?: > | )')}$`, '{testTitle}': `(?:^| )${titlePattern(name.split(' > '))}`, '{test}': name, '{report}': reportFile }
     const filled = (word) => word.replace(/\{testPattern\}|\{testTitle\}|\{test\}|\{report\}/g, (placeholder) => fill[placeholder])
     const words = stack.run.map(filled)
     const out = resolve(projectDir, git(projectDir, 'rev-parse', '--git-path', 'skrymer-ai/red'))
@@ -248,7 +246,7 @@ async function prove(config, projectDir, { label, file, find, replace, test, pin
       if (green.error) throw new Stop(`the test command could not start (${green.error.message}). Log: ${logPath}`)
       if (green.signal) throw new Stop(`the run without the mutation was killed by ${green.signal}. Log: ${logPath}`)
       // How the stack names a test, so a LEDGER row for an unfound name says what the ledger should have written.
-      const others = (config.runners ?? []).filter(({ label }) => label !== stack.label).map(({ label }) => `"${label}: ${name}"`)
+      const others = runnersInUse(config, files).filter(({ label }) => label !== stack.label).map(({ label }) => `"${label}: ${name}"`)
       const form = `${stack.name ? ` ${stack.runner ? `The ${stack.label} runner` : 'This stack'} names a test as ${stack.name.form}.` : ''}${others.length ? ` If another runner's, name that first: ${others.join(' or ')}.` : ''}`
       // A runner that fails when no test has the name (Gradle's --tests) failed for the ledger's name, not the
       // code, unless the report holds the test: a module of a multi-module build without it fails the same way.

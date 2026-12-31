@@ -365,6 +365,27 @@ test('a LEDGER row waits for the next ledger until the last lint, and for no oth
   assert.ok(last.stdout.includes(unlisted('AC-1', 'acceptance-ledger-2')), last.stdout)
 })
 
+test("a LEDGER row of the second round's ledger is settled at the last lint as a finding of that ledger with its own red, and not without that finding", () => {
+  // Given two rounds' ledgers, the second's AC-1 naming a test the runner doesn't know, with and without the finding it became
+  const settled = [['AL-1', 'acceptance-ledger-2', 'AC-1 names no test the runner knows', 'prove it by its full name', 'FIXED: cart > adds two prices — red red/AL-1.log']]
+  const packOf = (rows) => {
+    const dir = run([['acceptance-ledger', 'none.jsonl', '0'], ['acceptance-ledger-2', 'ledger-2.jsonl', '0']], rows)
+    ledgerTranscript(dir, 'ledger-2.jsonl', [['AC-1', 'MET (test: adds two prices)']])
+    passTranscript(dir, 'pass.jsonl', [['AL-1', 'UPHELD'], ['acceptance-ledger-2 AC-1', 'UPHELD']])
+    withLedger(dir, [['acceptance-ledger-2', 'AC-1', 'MISSING → AL-1']])
+    writeRed(dir, 'AL-1', 'cart > adds two prices')
+    return dir
+  }
+
+  // When each is linted for the last time
+  const [kept, lost] = [settled, []].map((rows) => runScript(SCRIPT, packOf(rows), ['pack.md', '--final']))
+
+  // Then the first is clean, and the second says which finding is missing
+  assert.deepEqual([kept.status, kept.stdout], [0, 'pack lint: 1 row from 5 sources, clean.\n'])
+  assert.equal(lost.status, 1)
+  assert.match(lost.stdout, /^- acceptance-ledger-2 AC-1: MISSING → AL-1 cites no Resolutions row of acceptance-ledger-2\.$/m)
+})
+
 test('a row that waits for the next ledger hides no fault of the ledger it is in', () => {
   // Given a ledger with a row that waits and one whose verdict won't read
   const dir = run([['acceptance-ledger', 'ledger.jsonl', '0']], [])
@@ -637,6 +658,25 @@ test('a refactor keeps every assertion: a rewritten one fails, and a renamed sub
     `- TW-1: ${lost('RESTORED')}`,
     `- DR-4: ${lost('REFACTORED', old)}`,
   ])
+})
+
+test("a refactor that changes the line of an assertion the lint can't read is refused by file and line, and one that leaves it alone is not", () => {
+  // Given a test file whose last assertion never closes, a commit renaming a call above it, and one renaming the call in it
+  const text = 'expect(total(cart)).toBe(3)\nexpect(count(cart)).toBe(2\n'
+  const dir = gitProject({ 'src/cart.test.ts': text })
+  const commit = (content) => (writeFiles(dir, { 'src/cart.test.ts': content }), git(dir, 'commit', '-qam', 'refactor'), git(dir, 'rev-parse', '--short', 'HEAD'))
+  const above = commit(text.replace('total(', 'sum('))
+  const within = commit(text.replace('total(', 'sum(').replace('count(', 'size('))
+  const row = (id, sha) => [id, 'design-reviewer', 'the name hides what it does', 'rename it', `REFACTORED: ${sha} — check red/CR-1.log`]
+  run([['design-reviewer', 'reviewer.jsonl', '2']], [row('DR-1', above), row('DR-2', within)], dir)
+
+  // When it is linted
+  const { status, stdout } = runScript(SCRIPT, dir, ['pack.md'])
+
+  // Then only the second is refused, for the line on each side of it, with what to do
+  assert.equal(status, 1)
+  const unread = (side) => `- DR-2: the refactor ${within} changes the line of an assertion whose end can't be found, src/cart.test.ts:2${side}, so nothing shows that it expects what it did. A bracket, quote or backtick on it or above it has no partner this lint can read. Leave that line out of the refactor, or first, in a commit of its own, write what it trips on another way, such as in a constant.`
+  assert.deepEqual(stdout.trimEnd().split('\n').slice(1), [unread(' as it was before the commit'), unread('')])
 })
 
 test('a claim may stay open until the final lint, which needs its charter recorded as a pass', () => {

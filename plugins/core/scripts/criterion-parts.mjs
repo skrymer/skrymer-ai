@@ -80,6 +80,17 @@ export function redOf(projectDir, { file, find, replace, test }) {
 /** [text] as a quote is held against its criterion: on one line, without quotation marks, emphasis, backticks or a pipe's escape. */
 const plain = (text) => flat(text.replaceAll('\\|', '|')).replace(/["'`*_]/g, '').trim()
 
+/**
+ * The tests [issue]'s list names as pinning a part, or null when it has no list. An issue given by its number may be a local
+ * one, whose list is named by its file, `<folder>/issues/<number>-<title>`.
+ */
+export function provedTests(projectDir, issue) {
+  const folder = inGitDir(projectDir, 'parts')
+  const local = new RegExp(`(?:^|-)issues-0*${issue}-.*\\.md$`)
+  const file = !existsSync(folder) ? undefined : existsSync(join(folder, `${issue}.md`)) ? `${issue}.md` : readdirSync(folder).find((name) => local.test(name))
+  return file ? testRows(readFileSync(join(folder, file), 'utf8')).rows.map(({ test }) => test) : null
+}
+
 /** The rows of the [list]'s table, each `{ id, words, answer }`, answered or not. */
 const rowsOf = (list) =>
   list

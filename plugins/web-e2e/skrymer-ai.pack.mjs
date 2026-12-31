@@ -6,8 +6,8 @@
  * whatever the roots. `versions` are the caret ranges this pack's skills are written for;
  * `/core:setup --check` reports a root whose package.json has moved outside one. `verify.targets`
  * are the viewports a walk-through runs at, unless the project's verify block names its own.
- * `check` runs the whole Playwright suite, in the sign-off and in CI, so a change that breaks an
- * existing flow outside the issue's criteria is caught (ADR 0016); CI installs the browsers
+ * `check` runs the whole Playwright suite in CI, so a change that breaks an existing flow outside the
+ * issue's criteria is caught (ADR 0016), and in the sign-off the tests related to the change (ADR 0070); CI installs the browsers
  * first and keeps the HTML report of a failed run. Its commands are written for pnpm, and the
  * `node` toolchain runs them through the root's own package manager. A root holding the react pack's
  * `stack` project, which builds and runs the compose app, gets a longer job (`ciTimeoutMinutes`), and
@@ -47,6 +47,9 @@ export default {
   detect: { files: ['playwright.config.ts', 'playwright.config.js', 'playwright.config.mjs'] },
   toolchain: 'node',
   check: [['pnpm', 'exec', 'playwright', 'test']],
+  // The check's end-to-end command, which the sign-off runs for the tests related to the change alone (ADR 0070): how it picks
+  // them, the runner whose files declare them, and the files they share, a change to which runs them all.
+  endToEnd: { command: ['pnpm', 'exec', 'playwright', 'test'], pick: ['-g', '{tests}'], runner: 'playwright', shared: ['e2e/**', 'playwright.config.*'] },
   // How the sign-off's red-proof recorder runs one spec's test (ADR 0063). Playwright matches `-g` against the project,
   // the file, the describe blocks and the test, joined by spaces, so the name comes last ({testTitle}). Its JUnit report's
   // file is named by the environment alone (https://playwright.dev/docs/test-reporters#junit-reporter). CI keeps a config from

@@ -9,6 +9,10 @@ import { tempDir } from './temp-dir.mjs'
 import { isRecorded } from './red-log.mjs'
 import { PNPM_MAJOR } from './toolchains.mjs'
 
+/** Both ways on for a LEDGER row, whether its test's name or its mutation is wrong. */
+const LEDGER_NEXT =
+  "A LEDGER row is the ledger's error to correct. Before the second round is judged, that round's ledger corrects it: run it with the next --label, and prove its rows. Once that round has been judged, no ledger runs again: row it under Resolutions as a finding of this ledger, prove its test with red-proof.mjs <label>, by a name the runner takes and a mutation that applies, for that row's FIXED cell, and write MISSING → <that row's id> in the Ledger table."
+
 const SCRIPT = join(dirname(fileURLToPath(import.meta.url)), 'red-proof.mjs')
 
 const CART = 'export const total = (a, b) => a + b\n'
@@ -461,7 +465,7 @@ test("a mutation that doesn't apply, a row with none, and a test that doesn't ex
     'AC-1: LEDGER: "a * b" is in web/cart.mjs 0 times; a mutation replaces text that is there exactly once.',
     'AC-2: LEDGER: the row names no mutation under the report\'s "Mutations" heading.',
     `AC-3: LEDGER: "a cart adds three prices" didn't run without the mutation: no test by that name is in the report. Log: ${log(dir, 'acceptance-ledger-AC-3')}`,
-    "A LEDGER row is the ledger's error to correct: re-run the ledger with the next --label, and prove its rows again.",
+    LEDGER_NEXT,
   ])
 })
 
@@ -499,7 +503,7 @@ test("a name the runner finds no test by is the ledger's to correct on a runner 
   assert.equal(status, 1)
   assert.deepEqual(stdout.trimEnd().split('\n'), [
     `AC-1: LEDGER: "CartTest.kt "adds two prices"" didn't run without the mutation: the runner found no test by that name. This stack names a test as ${GRADLE_FORM}. Log: ${log(dir, 'acceptance-ledger-AC-1')}`,
-    "A LEDGER row is the ledger's error to correct: re-run the ledger with the next --label, and prove its rows again.",
+    LEDGER_NEXT,
   ])
 })
 
@@ -776,7 +780,7 @@ test("what the ledger's report gets wrong is the ledger's to correct, and the ro
     'AC-9: LEDGER: a mutation names AC-9, which is no MET (test) row.',
     `AC-1: MET: a cart adds two prices — red ${log(dir, 'acceptance-ledger-AC-1')}`,
     "AC-4: LEDGER: the mutation's find text spans lines; it is text on one line, so `grep -oF` counts it as red-proof does.",
-    "A LEDGER row is the ledger's error to correct: re-run the ledger with the next --label, and prove its rows again.",
+    LEDGER_NEXT,
   ])
 })
 

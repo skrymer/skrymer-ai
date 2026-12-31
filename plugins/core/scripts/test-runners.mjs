@@ -9,24 +9,29 @@
 
 import { existsSync, readFileSync } from 'node:fs'
 import { join, matchesGlob } from 'node:path'
-import { pathToFileURL } from 'node:url'
-import { CONFIG_PATH, DEFAULT_RUNNER, escapeRegex, stackHolding } from './config.mjs'
+import { DEFAULT_RUNNER, escapeRegex, stackHolding } from './config.mjs'
 
 /** Files that can declare a test. */
-const CODE = /\.(?:[cm]?[jt]sx?|kt|java)$/
+export const CODE = /\.(?:[cm]?[jt]sx?|kt|java)$/
 
-/** Marks each further runner in [config], [projectDir]'s as loadConfig merged it, that the project's own config declares rather than a pack, as `declared`. */
-export async function markDeclaredRunners(config, projectDir) {
-  if (!config?.runners.length) return
-  const { stacks } = (await import(pathToFileURL(join(projectDir, CONFIG_PATH)).href)).default
-  for (const each of config.runners) each.declared = stacks[each.pack].testRunners?.[each.runner] !== undefined
+/** Those of the [further] runners that run the test file at [path]: the project's own where it declares one for the file, else the packs'. */
+function runningIn(further, path) {
+  const having = further.filter((runner) => runner.files.some((glob) => matchesGlob(path, glob)))
+  return having.some(({ declared }) => declared) ? having.filter(({ declared }) => declared) : having
+}
+
+/** The further runners of [config] less each pack's whose every test file among the project's [files] the project's own runs. */
+export function runnersInUse(config, files) {
+  const further = config?.runners ?? []
+  const running = new Set(files.flatMap((path) => runningIn(further, path)))
+  return further.filter((runner) => running.has(runner) || !files.some((path) => runner.files.some((glob) => matchesGlob(path, glob))))
 }
 
 /**
  * What runs the test a ledger or a fix names [test], where the mutation is of [file]: `{ runner, name, unrun }`,
  * or `{ shared }`, the runners that each hold the name and the first file of each. [files] are the
  * project's, from [projectDir], as [file] is. The runner is a `config.runners` or `config.test` entry with its
- * `label`, `declared` when `markDeclaredRunners` found it the project's, undefined when the stack holding [file] has no command and no other runner declares the test. [test] may put
+ * `label`, `declared` when it is the project's own, undefined when the stack holding [file] has no command and no other runner declares the test. [test] may put
  * a runner's label before the name, `playwright: cart > pays`, which settles it. `unrun` is a file declaring the test
  * that is no runner's, or undefined.
  */
@@ -34,10 +39,7 @@ export function runnerFor(config, projectDir, files, { test, file }) {
   const stack = stackHolding(config, file)
   const own = stack && { ...stack, label: DEFAULT_RUNNER }
   const further = config?.runners ?? []
-  const furthers = (path) => {
-    const having = further.filter((runner) => runner.files.some((glob) => matchesGlob(path, glob)))
-    return having.some(({ declared }) => declared) ? having.filter(({ declared }) => declared) : having
-  }
+  const furthers = (path) => runningIn(further, path)
   // The stack whose own command runs the tests in the file at [path], by its pack's globs.
   const ownerOf = (path) => {
     const holder = stackHolding(config, path)
@@ -66,6 +68,15 @@ export function runnerFor(config, projectDir, files, { test, file }) {
   const named = [own, ...further].find((runner) => runner && test.startsWith(`${runner.label}: `))
   if (named) return { runner: named, name: test.slice(named.label.length + 2) }
   return { runner: own, name: test, unrun: unrun[0] }
+}
+
+/** A [title] as its source gives it, as a pattern: what a runner fills in is any text. */
+export const filledIn = (title) => title.split(new RegExp(FILLED.source, 'g')).map(escapeRegex).join('.+')
+
+/** What a test's name matches as Playwright's `-g` sees it, for `{testTitle}`: its [titles], each a pattern by [ofTitle] and followed by its tags, joined by spaces, or by [between]. */
+export function titlePattern(titles, { ofTitle = escapeRegex, between = '(?: > | )' } = {}) {
+  const tags = '(?: @\\S+)*'
+  return `${titles.map(ofTitle).join(`${tags}${between}`)}${tags}$`
 }
 
 /** Whether the source [text] declares the test [name], as a runner names it: describe titles and its own joined by " > ", or its class and method. */
@@ -110,7 +121,7 @@ function declaring(text, bracket, end) {
 /** The characters an escape stands for by a letter; any other but `x` and `u` stands for itself. */
 const ESCAPES = { n: '\n', t: '\t', r: '\r', b: '\b', f: '\f', v: '\v', 0: '\0' }
 /** The [text] between a literal's quotes as the program reads it. */
-const unescaped = (text) =>
+export const unescaped = (text) =>
   text.replace(/\\(?:x([\da-fA-F]{2})|u([\da-fA-F]{4})|u\{(0*(?:10|[\da-fA-F])?[\da-fA-F]{1,4})\}|(.))/g, (_, byte, unit, point, char) => (char === undefined ? String.fromCodePoint(parseInt(byte ?? unit ?? point, 16)) : (ESCAPES[char] ?? char)))
 
 /** Whether [text] gives each of [titles] to a call that declares a test or a block of them, one after another, a title's filled-in parts taken as any text. */

@@ -35,8 +35,8 @@
  * (red-log.mjs), as it left it, not one written by hand. The Sources hold the
  * test weakening check, the adversary and the acceptance ledger, which every sign-off runs, and the
  * judge of each gate the branch's plan selected (sign-off-state.mjs); an agent that found nothing is a source with 0. A
- * REFACTORED or RESTORED commit is one the branch holds, and a REFACTORED one rewrote no assertion
- * (assertion-edits.mjs). With `--final`, as the sign-off's close runs it, no claim is open: a CLAIM cell
+ * REFACTORED or RESTORED commit is one the branch holds, and a REFACTORED one rewrote no assertion,
+ * nor changed the line of one that can't be read (assertion-edits.mjs). With `--final`, as the sign-off's close runs it, no claim is open: a CLAIM cell
  * reads `CLAIM: <the claim> — EX-<issue>.<n>: <the charter>`, as verify registered it, passed
  * everywhere it was driven, on the code that ships.
  *
@@ -299,7 +299,11 @@ async function main(args, projectDir) {
         if (!exists(log)) problems.push(`${id}: the REFACTORED cell cites ${log}, which does not exist.`)
         const lost = lostCommit(id, 'REFACTORED', sha)
         if (lost) problems.push(lost)
-        else if (inRepo) for (const { file, before, after } of assertionEdits(projectDir, sha)) problems.push(`${id}: the refactor ${sha} rewrites an assertion in ${file}, from ${before} to ${after}. A refactor keeps behaviour, so its tests expect what they did: put the assertion back, or fix the finding red-first and cite it as FIXED. An assertion that belongs to another change goes in a commit of its own.`)
+        else if (inRepo) {
+          const { edits, unread } = assertionEdits(projectDir, sha)
+          for (const { file, before, after } of edits) problems.push(`${id}: the refactor ${sha} rewrites an assertion in ${file}, from ${before} to ${after}. A refactor keeps behaviour, so its tests expect what they did: put the assertion back, or fix the finding red-first and cite it as FIXED. An assertion that belongs to another change goes in a commit of its own.`)
+          for (const { file, line, side } of unread) problems.push(`${id}: the refactor ${sha} changes the line of an assertion whose end can't be found, ${file}:${line}${side === 'removed' ? ' as it was before the commit' : ''}, so nothing shows that it expects what it did. A bracket, quote or backtick on it or above it has no partner this lint can read. Leave that line out of the refactor, or first, in a commit of its own, write what it trips on another way, such as in a constant.`)
+        }
       }
     } else if (/^RULED\b/.test(resolution)) {
       const ruled = ruling(resolution)

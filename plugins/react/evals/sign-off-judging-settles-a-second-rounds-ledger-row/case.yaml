@@ -1,0 +1,4 @@
+schema_version: "1.1"
+name: sign-off-judging-settles-a-second-rounds-ledger-row
+context:
+  scaffold_script: scaffold.sh

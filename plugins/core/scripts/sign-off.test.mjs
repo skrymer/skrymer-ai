@@ -400,7 +400,7 @@ test('a branch that changes only files outside every root checks every stack, si
   assert.equal(status, 0, out)
   assert.doesNotMatch(out, /SKIP/)
   assert.match(out, /^ {2}kotlin-spring \(api\): node /m)
-  assert.match(out, /^ {2}run: node \S+sign-off\.mjs check$/m)
+  assert.match(out, /^ {2}run: node \S+sign-off\.mjs check --before-simplify$/m)
 })
 
 test('docs outside every root, such as an ADR or the glossary, touch no stack', () => {

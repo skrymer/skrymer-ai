@@ -97,6 +97,9 @@ For a change the plan sized as small, run only what
      resolutions pass leaves the row to a later one. With no second round, or where the lint asks for it
      because the report won't read, re-run the ledger now with the next `--label`. Either way, list the
      re-run under Sources and prove its rows.
+     Once the second round has been judged, whatever its ledger's label, no ledger runs again: row it
+     under Resolutions as that ledger's finding, its test proved by a name the runner takes and a mutation
+     that applies, for its `FIXED` cell, and its Ledger cell `MISSING → <that row's id>`.
    - `STOP`: the run proved nothing. Fix what it names and prove again. For a test no configured
      runner runs, that is its runner under `testRunners` in the project config.
 

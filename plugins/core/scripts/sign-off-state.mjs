@@ -14,6 +14,8 @@ import { join, resolve } from 'node:path'
 const PLAN = 'plan'
 const CHECK = 'check'
 const ROUNDS = 'rounds'
+/** What each stack's end-to-end tests share that a whole run of them passed on. */
+const WHOLE_RUNS = 'whole-runs'
 const AUDITED = 'audited'
 
 /** A file that is read, not built, wherever it sits: Markdown, a docs folder, the workflow's own `.claude/`, and `.scratch/`, where a local tracker keeps its issues. */
@@ -167,12 +169,19 @@ export const lastPlan = (projectDir) => load(projectDir, PLAN)
 
 /**
  * Records the build check of the project whose stacks sit in [roots]: whether it [passed], null
- * while it hasn't finished, and the [code] it ran on, as `codeNow` read it before the check ran.
+ * while it hasn't finished, and the [code] it ran on, as `codeNow` read it before the check ran. [beforeSimplify] says that it
+ * passed with the end-to-end tests left out, which is no pass.
  */
-export const saveCheck = (projectDir, { passed, roots, code }) => save(projectDir, CHECK, { passed, roots, code })
+export const saveCheck = (projectDir, { passed, roots, code, beforeSimplify }) => save(projectDir, CHECK, { passed, roots, code, ...(beforeSimplify && { beforeSimplify }) })
 
-/** The branch's last build check, `{ passed, roots, code }`, or null when it has none. */
+/** The branch's last build check, `{ passed, roots, code, beforeSimplify }`, or null when it has none. */
 export const lastCheck = (projectDir) => load(projectDir, CHECK)
+
+/** Records the files the end-to-end tests of [stack] share, as `{ <file>: <hash> }`, that a whole run of them passed on. */
+export const saveWholeRun = (projectDir, stack, shared) => save(projectDir, WHOLE_RUNS, { ...load(projectDir, WHOLE_RUNS), [stack]: shared })
+
+/** What `saveWholeRun` last recorded for [stack] on the branch, or null. */
+export const lastWholeRun = (projectDir, stack) => load(projectDir, WHOLE_RUNS)?.[stack] ?? null
 
 /**
  * The code in the working tree now, as `{ trees, untracked }`: the hashes `treeOf` may give a

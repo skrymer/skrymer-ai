@@ -49,7 +49,9 @@ export const TEST_FILES = [
 ]
 
 export const isTestFile = (path) => TEST_FILES.some((pattern) => pattern.test(path))
-const languageOf = (path) => (/\.kts?$/.test(path) ? 'kotlin' : 'js')
+export const languageOf = (path) => (/\.kts?$/.test(path) ? 'kotlin' : 'js')
+/** Whether the file at [path] may hold JSX; in a plain `.ts` file a `<` before a name is a type. */
+export const holdsJsx = (path) => languageOf(path) === 'js' && !/\.[cm]?ts$/.test(path)
 
 /**
  * The matcher swaps that loosen a test: a [from] matcher fewer and a [to] matcher more in the
@@ -130,11 +132,16 @@ const ASSERTJ_NAVIGATION = /^(?:as|describedAs|withFailMessage|overridingErrorMe
 
 /**
  * [text] as code: each comment blanked and each string literal's content blanked with its
- * delimiters kept, so nothing in either reads as code, plus each literal's value by its start.
+ * delimiters kept, so nothing in either reads as code, plus each string's value by its start, and the
+ * same for each other literal: a JS regex and a stretch of JSX text. What opens and never closes is no
+ * code to the end of the file: [lost] is where the first of those starts, or the text's length. A `<` that would
+ * open a JSX element that never closes is a type's, as in `<T>(x: T) => T`, so it is read again as one, its place in [types].
  */
-export function scan(text, lang, jsx = lang === 'js') {
+function scan(text, lang, jsx = lang === 'js', types = new Set()) {
   const code = text.split('')
   const strings = new Map()
+  const others = new Map()
+  let lost = text.length
   const blank = (from, to) => {
     for (let k = from; k < to; k++) if (code[k] !== '\n') code[k] = ' '
   }
@@ -149,8 +156,10 @@ export function scan(text, lang, jsx = lang === 'js') {
     const next = text[i + 1]
     const frame = frames.at(-1)
     if (frame?.jsx) {
-      i = jsxStep(text, i, frames, frame, code, strings, lang)
+      i = jsxStep(text, i, frames, frame, code, strings, others, lang)
       if (!frames.includes(frame)) (prev = ')'), (word = '')
+      // An expression starts here, whatever stood before the element.
+      else if (frames.at(-1) !== frame) (prev = '{'), (prevAt = i - 1), (word = '')
       continue
     }
     if (frame && c === '{') frame.braces++
@@ -159,11 +168,12 @@ export function scan(text, lang, jsx = lang === 'js') {
       i++
       continue
     }
-    if (jsx && c === '<' && /[A-Za-z>]/.test(next ?? '') && (prev === '' || '(,=:[!&|?{};'.includes(prev) || (prev === '>' && text[prevAt - 1] === '=') || JSX_AFTER.has(word))) {
-      frames.push({ jsx: true, depth: 1, inTag: true })
+    if (jsx && c === '<' && /[A-Za-z>]/.test(next ?? '') && !types.has(i) && !typeParameters(text, i) && (prev === '' || '(,=:[!&|?{};'.includes(prev) || (prev === '>' && text[prevAt - 1] === '=') || JSX_AFTER.has(word))) {
+      frames.push({ jsx: true, depth: 1, inTag: true, start: i })
       i++
       continue
     }
+    const regex = lang === 'js' && c === '/' && !isPostfix(text, prevAt) && (prev === '' || '(,=:[!&|?{};+-*%<>~^'.includes(prev) || REGEX_AFTER.has(word)) ? regexEnd(text, i) : null
     if (c === '/' && next === '/') {
       const end = text.indexOf('\n', i)
       const e = end === -1 ? text.length : end
@@ -171,11 +181,13 @@ export function scan(text, lang, jsx = lang === 'js') {
       i = e
     } else if (c === '/' && next === '*') {
       const end = text.indexOf('*/', i + 2)
+      if (end === -1) lost = Math.min(lost, i)
       const e = end === -1 ? text.length : end + 2
       blank(i, e)
       i = e
     } else if (lang === 'kotlin' && text.startsWith('"""', i)) {
       const end = text.indexOf('"""', i + 3)
+      if (end === -1) lost = Math.min(lost, i)
       const e = end === -1 ? text.length : end + 3
       strings.set(i, { end: e, value: text.slice(i + 3, e - 3), quote: '"' })
       blank(i + 3, e - 3)
@@ -183,26 +195,42 @@ export function scan(text, lang, jsx = lang === 'js') {
       i = e
     } else if (c === '"' || c === "'" || c === '`') {
       const e = stringEnd(text, i, c, lang)
+      if (c === '`' && (e === i + 1 || text[e - 1] !== c)) lost = Math.min(lost, i)
       strings.set(i, { end: e, value: text.slice(i + 1, e - 1), quote: c })
       blank(i + 1, e - 1)
       prev = c
       word = ''
       i = e
-    } else if (lang === 'js' && c === '/' && (prev === '' || '(,=:[!&|?{};+-*%<>~^'.includes(prev) || REGEX_AFTER.has(word))) {
-      const e = regexEnd(text, i)
-      blank(i + 1, e - 1)
+    } else if (regex) {
+      others.set(i, { end: regex, value: text.slice(i, regex) })
+      blank(i + 1, regex - 1)
       prev = '/'
       word = ''
-      i = e
+      i = regex
     } else {
-      if (/[\w$]/.test(c)) word = prevAt === i - 1 && /[\w$]/.test(prev) ? word + c : c
+      if (/[\w$]/.test(c)) word = prevAt === i - 1 && /[\w$]/.test(prev) ? word + c : prev === '.' ? `.${c}` : c
       else if (!/\s/.test(c)) word = ''
       if (!/\s/.test(c)) (prev = c), (prevAt = i)
       i++
     }
   }
-  return { code: code.join(''), strings }
+  const open = frames.findLast((frame) => frame.jsx)
+  if (open) return scan(text, lang, jsx, types.add(open.start))
+  return { code: code.join(''), strings, others, lost }
 }
+
+/**
+ * Whether the `<` at [at] in [text] opens a generic arrow's type parameters, told from a JSX element as TypeScript tells them in
+ * a .tsx file (isParenthesizedArrowFunctionExpression, https://github.com/microsoft/TypeScript/blob/main/src/compiler/parser.ts).
+ */
+const typeParameters = (text, at) => {
+  TYPE_PARAMETERS.lastIndex = at
+  return TYPE_PARAMETERS.test(text)
+}
+const TYPE_PARAMETERS = /<\s*(?:const\s+)?[\w$]+\s*(?:[,=]|extends\b(?!\s*[=>/]))/y
+
+/** Whether the operator ending at [at] in [text] follows its value, as `i++` and `total!` do, so a slash after it divides. */
+const isPostfix = (text, at) => /[\w$)\]](?:\+\+|--|!)$/.test(text.slice(Math.max(0, at - 2), at + 1))
 
 /** The keywords a JS regex literal may follow, where `/` is no division. */
 const REGEX_AFTER = new Set(['return', 'typeof', 'case', 'do', 'else', 'in', 'of', 'new', 'delete', 'void', 'throw', 'yield', 'await', 'instanceof'])
@@ -211,10 +239,10 @@ const JSX_AFTER = new Set(['return', 'yield', 'await', 'case', 'default', 'else'
 
 /**
  * One step through the JSX element [frame] at [i]: its text is blanked, since an apostrophe in it
- * is no quote, its attribute strings are read as strings, and a `{` opens an expression read as
+ * is no quote, its attribute strings are read as strings, its tag's type arguments and comments passed over, and a `{` opens an expression read as
  * code. Returns where the next step starts; the frame is popped once its outermost tag closes.
  */
-function jsxStep(text, i, frames, frame, code, strings, lang) {
+function jsxStep(text, i, frames, frame, code, strings, others, lang) {
   const c = text[i]
   if (c === '{') {
     frames.push({ braces: 1 })
@@ -230,14 +258,31 @@ function jsxStep(text, i, frames, frame, code, strings, lang) {
       frame.depth++
       return i + 1
     }
-    if (c !== '\n') code[i] = ' '
-    return i + 1
+    let e = i
+    for (; e < text.length && text[e] !== '<' && text[e] !== '{'; e++) if (code[e] !== '\n') code[e] = ' '
+    const value = text.slice(i, e).trim().replace(/\s+/g, ' ')
+    if (value) others.set(i, { end: e, value })
+    return e
   }
   if (c === '"' || c === "'") {
     const e = stringEnd(text, i, c, lang)
     strings.set(i, { end: e, value: text.slice(i + 1, e - 1), quote: c })
     for (let k = i + 1; k < e - 1; k++) if (code[k] !== '\n') code[k] = ' '
     return e
+  }
+  if (c === '/' && (text[i + 1] === '*' || text[i + 1] === '/')) {
+    const end = text[i + 1] === '*' ? text.indexOf('*/', i + 2) + 2 : text.indexOf('\n', i)
+    const e = end < i + 2 ? text.length : end
+    for (let k = i; k < e; k++) if (code[k] !== '\n') code[k] = ' '
+    return e
+  }
+  if (c === '<') {
+    frame.types = (frame.types ?? 0) + 1
+    return i + 1
+  }
+  if (c === '>' && frame.types) {
+    if (text[i - 1] !== '=') frame.types--
+    return i + 1
   }
   const selfClosing = c === '/' && text[i + 1] === '>'
   if (selfClosing || c === '>') {
@@ -275,7 +320,7 @@ function pastBraces(text, k) {
   return text.length
 }
 
-/** Past the JS regex literal opened at [i], its flags included. */
+/** Past the JS regex literal opened at [i], its flags included, or null when none closes on its line, so the slash divides. */
 function regexEnd(text, i) {
   let k = i + 1
   let inClass = false
@@ -290,7 +335,7 @@ function regexEnd(text, i) {
       return k
     } else k++
   }
-  return k
+  return null
 }
 
 /** Each bracket's partner in [code], by index, or -1. */
@@ -317,8 +362,8 @@ const skipSpace = (code, k) => {
 }
 
 /** The source file read: its code, its literals, its brackets and where each line starts. */
-function source(text, lang, jsx) {
-  const { code, strings } = scan(text, lang, jsx)
+export function source(text, lang, jsx) {
+  const { code, strings, others, lost } = scan(text, lang, jsx)
   const starts = [0]
   for (let i = 0; i < text.length; i++) if (text[i] === '\n') starts.push(i + 1)
   const lineOf = (index) => {
@@ -333,7 +378,7 @@ function source(text, lang, jsx) {
   }
   const match = brackets(code)
   const close = (open) => (match[open] < 0 ? code.length - 1 : match[open])
-  return { text, code, strings, match, close, lineOf, lang }
+  return { text, code, strings, others, lost, match, close, lineOf, lang }
 }
 
 // ---- declarations
@@ -393,9 +438,10 @@ function jsDeclarations(src) {
       continue
     }
     const group = ['describe', 'suite', 'context'].includes(head[2]) || named.includes('describe')
-    const bodyless = code[skipSpace(code, literal.end)] === ')'
+    const after = code[skipSpace(code, literal.end)]
+    const bodyless = after === ')'
     const focus = head[1] === 'f' || named.includes('only') ? label : null
-    decls.push({ kind: group ? 'group' : 'test', name: literal.value, start: head.index, end: close(k) + 1, bodyStart: literal.end, focus, skip: skip ?? optionSkip(src, literal.end) ?? (bodyless && !group ? `${label} with no body` : null) })
+    decls.push({ kind: group ? 'group' : 'test', name: literal.value, start: head.index, end: close(k) + 1, bodyStart: literal.end, computed: !(bodyless || after === ',') || /\$\{[^}]*\{/.test(literal.value), focus, skip: skip ?? optionSkip(src, literal.end) ?? (bodyless && !group ? `${label} with no body` : null) })
   }
   for (const marker of code.matchAll(JS_MARKERS)) {
     const label = marker[3] ?? `${marker[1].replace(/\(\s*\)/, '()')}.${marker[2]}`
@@ -556,7 +602,7 @@ function kotestDecl(kind, literal, at, { end, config }, xWord) {
   return { kind, name, start: at, end, bodyStart: literal.end, focus: focus ? 'f:' : null, skip: xWord ?? (bang ? '!' : disabled) }
 }
 
-/** Each test [text] declares, with its full name, line, body, skip and assertions. */
+/** Each test [text] declares, with its full name, the titles it is made of and whether one is `computed`, so that no literal gives it whole, where it starts and ends, its line, body, skip and assertions. */
 export function testsOf(text, lang, jsx = lang === 'js') {
   const src = source(text, lang, jsx)
   const { decls, markers } = lang === 'kotlin' ? kotlinDeclarations(src) : jsDeclarations(src)
@@ -583,6 +629,10 @@ export function testsOf(text, lang, jsx = lang === 'js') {
       const body = src.code.slice(decl.bodyStart, decl.end)
       tests.push({
         name: path.join(' > '),
+        titles: path,
+        computed: [...stack, decl].some((outer) => outer.computed),
+        start: decl.start,
+        end: decl.end,
         line: src.lineOf(decl.start),
         body: text.slice(decl.bodyStart, decl.end).replace(/\s+/g, ''),
         skip,
@@ -717,7 +767,7 @@ export function weakenings(pairs) {
   const side = (which) =>
     pairs.flatMap((pair, index) => {
       const file = pair[which]
-      return file && isTestFile(file.path) ? testsOf(file.text, languageOf(file.path), !/\.[cm]?ts$/.test(file.path)).map((t) => ({ ...t, file: file.path, pair: index })) : []
+      return file && isTestFile(file.path) ? testsOf(file.text, languageOf(file.path), holdsJsx(file.path)).map((t) => ({ ...t, file: file.path, pair: index })) : []
     })
   const before = side('before')
   const after = side('after')

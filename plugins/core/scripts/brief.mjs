@@ -63,6 +63,7 @@ import { filesAtLimit } from './repeated-fixes.mjs'
 import { copyPack, copyReports } from './pack-copy.mjs'
 import { ledgerRowsOf, SUPERSEDED, tableUnder } from './pack-lint.mjs'
 import { lastCheck, launchesOf, roundsOf, runningPlan, saveRound, treeOf } from './sign-off-state.mjs'
+import { runnersInUse } from './test-runners.mjs'
 import { changedSince, LOCKFILES, unreviewed } from './unreviewed.mjs'
 import { saveCheckout } from './walked-checkout.mjs'
 
@@ -220,6 +221,7 @@ function mustBuild(agent, projectDir, commit, base) {
   const run = `${script} check${withBase}`
   const check = lastCheck(projectDir)
   if (!check) throw new Stop(`no build check has run on this branch, and no judge starts before one passes. Run ${script}${withBase} for the plan, then the check it names, and render again.`)
+  if (check.beforeSimplify) throw new Stop(`the last build check ran before simplify and left the end-to-end tests out, so it is no pass, and no judge starts before one. Run ${run}, then render again.`)
   if (check.passed === null) throw new Stop(`the build check hasn't finished since the plan or its last start, and no judge starts before it passes. Wait for the one running, or run ${run}, then render again.`)
   if (!check.passed) throw new Stop(`the last build check failed, and a branch that doesn't build is not worth a judge. Fix it, run ${run} until it passes, then render again.`)
   if (agent !== RESOLUTIONS || check.code.trees.includes(treeOf(projectDir, commit, check.roots))) return
@@ -330,7 +332,8 @@ async function testNames(projectDir, branch, commit) {
   if (errors) return `unknown: the project's config has errors (${errors.join(' ')})`
   const changed = changedFiles(projectDir, branch, commit)
   const touched = [...new Set(changed.map((file) => stackHolding(config, file)).filter(Boolean))]
-  const further = (config?.runners ?? []).filter(({ root }) => changed.some((file) => !root || file.startsWith(`${root}/`)))
+  const files = branch.git('-C', projectDir, '-c', 'core.quotePath=false', 'ls-files').split('\n')
+  const further = runnersInUse(config, files).filter(({ root }) => changed.some((file) => !root || file.startsWith(`${root}/`)))
   if (!further.length && !touched.some(({ name }) => name)) return null
   const forms = touched.map(({ pack, root, name }) => `${root || '.'} (${pack}): ${name?.form ?? "no form declared, so name it as the stack's test command selects one"}`)
   if (!further.length) return forms.join('; ')
