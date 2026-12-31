@@ -45,8 +45,7 @@
 
 import { spawnSync } from 'node:child_process'
 import { createHash } from 'node:crypto'
-import { cpSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs'
-import { tmpdir } from 'node:os'
+import { cpSync, existsSync, mkdirSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs'
 import { dirname, join, relative, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { parseArgs } from 'node:util'
@@ -66,6 +65,7 @@ import { lastCheck, launchesOf, roundsOf, runningPlan, saveRound, treeOf } from 
 import { runnersInUse } from './test-runners.mjs'
 import { changedSince, LOCKFILES, unreviewed } from './unreviewed.mjs'
 import { saveCheckout } from './walked-checkout.mjs'
+import { workingCopy } from './working-copy.mjs'
 
 const SCRIPT = fileURLToPath(import.meta.url)
 const PLUGIN_ROOT = join(dirname(SCRIPT), '..')
@@ -184,9 +184,9 @@ function mustBeCheckedOut({ git }, commit) {
   if (commit !== head) throw new Stop(`the verify walker walks the code that is checked out, ${head.slice(0, 7)}, not ${commit.slice(0, 7)}. Check out the commit to walk, then render again without --commit.`)
 }
 
-/** An empty folder of its own in the system's temp folder: [dir], what an earlier launch left in it gone, or a new one. */
+/** An empty folder outside the repo: [dir], what an earlier launch left in it gone, or a new one. */
 function emptyDir(dir) {
-  if (!dir) return mkdtempSync(join(tmpdir(), 'break-it-inputs-'))
+  if (!dir) return workingCopy('break-it-inputs-')
   rmSync(dir, { recursive: true, force: true })
   mkdirSync(dir, { recursive: true, mode: 0o700 })
   return dir

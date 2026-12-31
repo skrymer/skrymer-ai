@@ -7,7 +7,8 @@
  */
 
 import { spawn, spawnSync } from 'node:child_process'
-import { existsSync } from 'node:fs'
+import { existsSync, statfsSync } from 'node:fs'
+import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { MISE_CONFIGS } from './dev-loop.mjs'
 
@@ -36,6 +37,24 @@ export function machineNeeds(fragments, projectDir, { mise = MISE_CONFIGS.find((
  * (https://code.claude.com/docs/en/plugins/loading#plugins-shared-through-a-repository).
  */
 export const projectPluginAt = (name) => ({ path: join('.claude', 'skills', name, '.claude-plugin', 'plugin.json'), id: `${name}@skills-dir` })
+
+/** The type Linux gives a tmpfs, `TMPFS_MAGIC` in statfs(2). */
+const TMPFS = 0x01021994
+
+/**
+ * The plan's suggestion to move Claude Code's temp folder, where agents put copies of their own, when it is held in
+ * memory: none where `CLAUDE_CODE_TMPDIR` is set. On Linux it is the system's temp folder by default, and Claude Code
+ * reads the variable from the user's settings, never a project's (https://code.claude.com/docs/en/env-vars).
+ */
+export function tempInMemory() {
+  if (process.env.CLAUDE_CODE_TMPDIR) return []
+  try {
+    if (statfsSync(tmpdir()).type !== TMPFS) return []
+  } catch {
+    return []
+  }
+  return [{ path: '~/.claude/settings.json', todo: `Claude Code's temp folder is in ${tmpdir()}, which this machine holds in memory, so the copies agents make there use it up. Add "env": { "CLAUDE_CODE_TMPDIR": "/var/tmp" } to have them on disk. The file is your own, so setup leaves it to you.` }]
+}
 
 /** Whether [command] is on the PATH. */
 export const onPath = (command) => spawnSync('sh', ['-c', 'command -v "$1"', 'sh', command], { stdio: 'ignore' }).status === 0

@@ -192,6 +192,18 @@ Every judgement in the run (the mutant triager's verdict on each survivor, the c
 
 The retro judges the whole **workflow instance**, every session that worked on the issue, not only the sign-off. Core's hooks record each session in a per-issue **session ledger**, and its hooks and scripts log what they did (each gate's decision and reason, the skills injected, the checks and their exits, each judging agent's start and end, the verify commands) to a per-issue **workflow event log**. Both live in the repo's git dir, written only on a branch that names its issue, such as `42-cart-total` or `issue-42`, and never on the default branch. `transcript.mjs run --instance` sums them into the instance's tokens, time, sessions, compactions and resumes, its phases and its biggest costs. The retro miner always reports the three biggest costs, each with a cut tagged `project` or `workflow` or the reason it bought quality, and no cut weakens a gate or a judge ([ADR 0043](docs/adr/0043-every-session-on-an-issue-is-recorded-in-a-ledger-and-the-workflow-logs-its-events-beside-it.md)). `transcript.mjs conform` checks each step of the same instance against the mechanical rules of its own skill or agent text: the sign-off's order and presence, every judge's brief and type, the required artifacts (the verify results, the pack, the retro's report), that the TDD and skill gates judged every write while no Bash command wrote a gated file around them, and that the conductor recorded no walk's result itself. It prints each **conformance deviation** with its evidence and never blocks a push. In every sign-off, after the push and before the retro, a fresh conformance auditor (`core:conformance-auditor`) then judges what the script can't, whether each step did its own numbered steps, musts and outputs, and tags each deviation `run-fault`, a lesson in the project, or `rule-misfit`, an upstream issue for the workflow; the sign-off report gets a conformance line, and the auditor's cost is in the retro's ([ADR 0046](docs/adr/0046-each-step-of-a-workflow-instance-is-checked-against-its-own-text-by-a-script-then-a-fresh-auditor.md)).
 
+### Working copies
+
+A proof of a red, a judge's scratch copy, a blind arbiter's tree and a break-it tester's input files are each made in a folder of their own in `/var/tmp`, which is on disk, while `/tmp` is often held in memory. When `TMPDIR` is set, they go there instead, and where `/var/tmp` is missing or can't be written, to the system's temp folder. A proof removes its copy when it ends, and first removes your proofs' copies in `/var/tmp` that a killed run left over a day ago. The others stay for the steps that read them, until the machine cleans the folder, by systemd's defaults after 30 days.
+
+An agent also makes copies of its own in Claude Code's scratchpad, which on Linux is in the system's temp folder. To have it on disk, add this to your own `~/.claude/settings.json`, since Claude Code ignores it in a project's settings, and start a new session:
+
+```json
+{ "env": { "CLAUDE_CODE_TMPDIR": "/var/tmp" } }
+```
+
+`/core:setup` suggests it when that folder is held in memory and the variable isn't set. It never changes your own settings.
+
 ### Pre-commit hook and CI
 
 The committed hook and workflow can't call into the plugin, since its path differs on every machine and CI doesn't have it, so `/core:setup` bakes each stack root's commands into them. Each pack has two commands, and a stack can replace either with its own `lint` or `check`:

@@ -1,6 +1,6 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { chmodSync, cpSync, existsSync, mkdirSync, readFileSync, readdirSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs'
+import { chmodSync, cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs'
 import { basename, dirname, join } from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 import { spawnSync } from 'node:child_process'
@@ -1589,6 +1589,23 @@ test('a build lacking DevTools gets it suggested in the plan, as a dev convenien
   assert.match(text, /^Suggested:\n- api\/build\.gradle\.kts: /m)
   assert.equal(checked.status, 0, checked.stdout)
   assert.doesNotMatch(checked.stdout, /devtools/)
+})
+
+test("a machine whose temp folder is in memory is told in the plan how to move Claude Code's, which is no drift", { skip: !existsSync('/dev/shm') && 'no tmpfs to stand in for the temp folder' }, (t) => {
+  // Given an adopted project, a temp folder on tmpfs, and Claude Code's own not moved
+  const repo = fixtureRepo({ 'api/build.gradle.kts': SPRING_BUILD, ...CHOSEN })
+  adopt(repo)
+  const memory = mkdtempSync('/dev/shm/setup-')
+  t.after(() => rmSync(memory, { recursive: true, force: true }))
+  const run = (moved, ...args) => spawnSync('node', [SETUP, ...args], { cwd: repo, encoding: 'utf8', env: { ...process.env, PATH: WITH_TOOLS, TMPDIR: memory, CLAUDE_CODE_TMPDIR: moved } }).stdout
+
+  // When it plans, plans with the folder moved, and is checked
+  const [unmoved, moved, checked] = [run('', 'plan'), run('/var/tmp', 'plan'), run('', 'check')]
+
+  // Then only the first names the setting and its file, and the check says nothing of it
+  assert.match(unmoved, /^Suggested:\n- ~\/\.claude\/settings\.json: .*"env": \{ "CLAUDE_CODE_TMPDIR": "\/var\/tmp" \}/m)
+  assert.doesNotMatch(moved, /CLAUDE_CODE_TMPDIR/)
+  assert.equal(checked, 'skrymer-ai: no drift.\n')
 })
 
 const MIGRATION_NOTE = 'api/src/main/resources/db/migration/README.md'
