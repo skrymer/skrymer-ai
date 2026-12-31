@@ -50,7 +50,10 @@ import {
 const withHeldPort = test.extend<{ heldPort: number }>({
   // eslint-disable-next-line no-empty-pattern -- Playwright reads a fixture's dependencies from its destructured first argument.
   heldPort: async ({}, use) => {
-    const holder = createServer()
+    // What a window sends it is read, so its connection ends with the app, and closing the server can't hang.
+    const holder = createServer((socket) =>
+      socket.on("error", () => {}).resume()
+    )
     await new Promise<void>((resolve) => holder.listen(0, "127.0.0.1", resolve))
     await use((holder.address() as { port: number }).port)
     await new Promise((resolve) => holder.close(resolve))
