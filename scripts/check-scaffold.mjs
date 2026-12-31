@@ -35,6 +35,11 @@
  * above left, it writes the files (null deletes one), runs the command, fails unless that fails with
  * every text `expect` names in its output, and puts the files back.
  *
+ * A scaffold file's `proof` (`{ "file": "desktop/src/main/index.ts", "find": "…", "replace": "…",
+ * "test": "the main window opens …" }`) proves one test by a mutation with core's red-proof.mjs, as the
+ * sign-off does (ADR 0063), so the runner the pack declares runs a real one. Something else holds the
+ * backend's port of the answers meanwhile, as the developer's own open app would.
+ *
  * A scaffold file's `walk` (`{ "issue": 1, "sees": [{ "window": "app://app/", "text": "Hello, world!" }],
  * "menu": "api-key", "window": "app://api-key/", "clicks": ["Generate", "Regenerate"] }`) walks the
  * desktop app last, as `/desktop:verify` does (ADR 0041): it opens the real app through the desktop
@@ -627,6 +632,24 @@ async function checkRefused(refused, config, dir, stacks) {
   return []
 }
 
+/**
+ * Proves [proof]'s test in [projectDir] with red-proof.mjs, while [port], the app's own, is held. The
+ * annotation of a proof that failed, its run's log printed first, since that is where the cause is.
+ */
+async function checkProof({ file, find, replace, test }, port, projectDir, stacks) {
+  const held = port && (await holdPort(Number(port)))
+  try {
+    process.stdout.write(`\n▶ red-proof.mjs: "${test}", given ${replace} for ${find} in ${file}\n`)
+    const { status, output } = await capture(['node', join(PLUGIN_ROOT, 'scripts/red-proof.mjs'), 'scaffold', '--file', file, '--find', find, '--replace', replace, '--test', test], projectDir)
+    if (status === 0) return []
+    const log = join(projectDir, '.git/skrymer-ai/red/scaffold.log')
+    if (existsSync(log)) process.stdout.write(`${readFileSync(log, 'utf8')}\n`)
+    return [annotation(stacks, `the proof of "${test}"`, output.trim())]
+  } finally {
+    if (held) await held.stop()
+  }
+}
+
 /** Writes [content] at [path], or deletes the file when it is null. */
 function put(path, content) {
   if (content === null) return rmSync(path, { force: true })
@@ -683,7 +706,7 @@ export async function checkBesideAnotherApp(scaffoldFile, projectDir) {
 
 /** Scaffolds what [scaffoldFile] describes in [projectDir] and checks it; returns the annotations of what failed, empty when all passed. */
 export async function checkScaffold(scaffoldFile, projectDir) {
-  const { answers, checks = [], migration, endpoint, refused = [], walk, variants = [] } = JSON.parse(readFileSync(scaffoldFile, 'utf8'))
+  const { answers, checks = [], migration, endpoint, refused = [], proof, walk, variants = [] } = JSON.parse(readFileSync(scaffoldFile, 'utf8'))
   const { stacks } = answers
   const scratch = mkdtempSync(join(tmpdir(), 'skrymer-ai-scaffold-'))
   const answersFile = join(scratch, 'answers.json')
@@ -729,6 +752,8 @@ export async function checkScaffold(scaffoldFile, projectDir) {
   }
   const letThrough = refused.length ? await checkRefused(refused, config, projectDir, stacks) : []
   if (letThrough.length) return letThrough
+  const unproved = proof ? await checkProof(proof, answers.port, projectDir, stacks) : []
+  if (unproved.length) return unproved
   // The walk goes last, on the app as everything before left it.
   return walk ? walkApp(walk, projectDir, stacks) : []
 }

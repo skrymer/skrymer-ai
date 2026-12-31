@@ -3,21 +3,30 @@
  * `test` command, and a pack or stack may declare further runners beside it (`testRunners`), each
  * with the globs of the files that declare its tests, as a pack gives its own command's (`testFiles`). The runner is the one whose test files declare
  * the name. A name in none of them goes to the stack's own command, as before there were others, since
- * a title built at run time is in no file. Two that hold it are never chosen between.
+ * a title built at run time is in no file. Two that hold it are never chosen between, but a runner the project
+ * declares for a file stands in for a pack's there, whatever its name.
  */
 
 import { existsSync, readFileSync } from 'node:fs'
 import { join, matchesGlob } from 'node:path'
-import { DEFAULT_RUNNER, escapeRegex, stackHolding } from './config.mjs'
+import { pathToFileURL } from 'node:url'
+import { CONFIG_PATH, DEFAULT_RUNNER, escapeRegex, stackHolding } from './config.mjs'
 
 /** Files that can declare a test. */
 const CODE = /\.(?:[cm]?[jt]sx?|kt|java)$/
+
+/** Marks each further runner in [config], [projectDir]'s as loadConfig merged it, that the project's own config declares rather than a pack, as `declared`. */
+export async function markDeclaredRunners(config, projectDir) {
+  if (!config?.runners.length) return
+  const { stacks } = (await import(pathToFileURL(join(projectDir, CONFIG_PATH)).href)).default
+  for (const each of config.runners) each.declared = stacks[each.pack].testRunners?.[each.runner] !== undefined
+}
 
 /**
  * What runs the test a ledger or a fix names [test], where the mutation is of [file]: `{ runner, name, unrun }`,
  * or `{ shared }`, the runners that each hold the name and the first file of each. [files] are the
  * project's, from [projectDir], as [file] is. The runner is a `config.runners` or `config.test` entry with its
- * `label`, undefined when the stack holding [file] has no command and no other runner declares the test. [test] may put
+ * `label`, `declared` when `markDeclaredRunners` found it the project's, undefined when the stack holding [file] has no command and no other runner declares the test. [test] may put
  * a runner's label before the name, `playwright: cart > pays`, which settles it. `unrun` is a file declaring the test
  * that is no runner's, or undefined.
  */
@@ -25,7 +34,10 @@ export function runnerFor(config, projectDir, files, { test, file }) {
   const stack = stackHolding(config, file)
   const own = stack && { ...stack, label: DEFAULT_RUNNER }
   const further = config?.runners ?? []
-  const furthers = (path) => further.filter((runner) => runner.files.some((glob) => matchesGlob(path, glob)))
+  const furthers = (path) => {
+    const having = further.filter((runner) => runner.files.some((glob) => matchesGlob(path, glob)))
+    return having.some(({ declared }) => declared) ? having.filter(({ declared }) => declared) : having
+  }
   // The stack whose own command runs the tests in the file at [path], by its pack's globs.
   const ownerOf = (path) => {
     const holder = stackHolding(config, path)

@@ -60,6 +60,23 @@ test('an escape in a title is read as what it stands for, so a line break is no 
   assert.deepEqual(found, [false, false, true])
 })
 
+test("a project's own runner for a file runs its tests in place of the pack's, and two of the project's are still asked between", () => {
+  // Given a spec the pack's runner has among its files, and one or two of the project's
+  const dir = tempDir('test-runners-')
+  mkdirSync(join(dir, 'app/e2e'), { recursive: true })
+  writeFileSync(join(dir, 'app/e2e/cart.spec.ts'), "test('pays by card', () => {})\n")
+  const packs = { label: 'electron', files: ['app/e2e/**/*.spec.ts'] }
+  const [mine, smoke] = ['mine', 'smoke'].map((label) => ({ label, files: ['app/e2e/*.spec.ts'], declared: true }))
+  const find = (runners, test = 'pays by card') => runnerFor({ test: [], runners }, dir, ['app/e2e/cart.spec.ts'], { test, file: 'app/src/cart.ts' })
+
+  // When the spec's runner is looked for, by its name and with the pack's runner named before it
+  const [alone, replaced, two, named] = [find([packs]), find([packs, mine]), find([packs, mine, smoke]), find([packs, mine], 'electron: pays by card')]
+
+  // Then the project's has it, the pack's only when alone or named, and the project's two are both given
+  assert.deepEqual([alone.runner?.label, replaced.runner?.label, named.runner?.label], ['electron', 'mine', 'electron'])
+  assert.deepEqual(two.shared?.map(({ label }) => label), ['mine', 'smoke'])
+})
+
 test('a class declares a test by its package, class and method, nested classes and display methods included', () => {
   // Given a Kotlin class with a backtick method, a parameterised one and a nested class
   const source = 'package acme.cart\n\nclass CartTest {\n  @Test fun `adds an item`() {}\n  @ParameterizedTest fun counts(n: Int) {}\n  @Nested inner class Empty { @Test fun noTotal() {} }\n}\n'

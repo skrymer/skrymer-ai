@@ -19,4 +19,15 @@ Playwright matches `-g` against the project, the file, the describe blocks and t
 
 ## What this doesn't do
 
-The desktop pack declares no runner for its Electron tests, which first package the app. A desktop project can declare one. The list of hashes stops a log written by hand from passing for the recorder's. It isn't a signature, and doesn't stop an agent set on forging one.
+The list of hashes stops a log written by hand from passing for the recorder's. It isn't a signature, and doesn't stop an agent set on forging one.
+
+## Amendment: the desktop pack declares the runner of its end-to-end tests
+
+We first left these tests without a runner, since each run packages the app. Their proofs then stopped, and a session wrote a runner of its own midway through a sign-off, whose first proofs failed on the port of the developer's open app (#664).
+
+- **The desktop pack declares `electron`**, for the specs under `e2e/`: `pnpm test:e2e` with one test's title. It has a name of its own because two roots with a `playwright` runner would each need their root before it.
+- **The cost is accepted.** One build and one test took 81 seconds, and a proof runs both twice. Most of a desktop app's criteria are pinned there, and a session that improvises the proof spends more.
+- **It runs the backend on port 22999**, just below the range the wizard gives apps, so an open app doesn't fail the proof. Two proofs at once on one machine would share it, and a sign-off proves its rows one after another.
+- **A project's own runner for a file stands in for a pack's there**, whatever its name, so a project that declared one before keeps it and no test is held by two. The pack's still runs a name that has `electron:` before it. Two runners the project declares itself are still never chosen between.
+
+CI's desktop scaffold proves one test this way, with the app's own port held.

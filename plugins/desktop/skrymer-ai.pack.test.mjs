@@ -1625,8 +1625,7 @@ test('each test a scaffolded desktop app starts with is found by its name in the
     const starters = await releaseStarters(join(import.meta.dirname, '../core'), { name: 'shop', stacks: ['desktop'], group: 'dev.skrymer', database, port: '23321', devPort: '24321', mcp: 'yes' })
     const files = new Map([...starters, ['desktop/e2e/icon.spec.ts', 'test("each window carries the app\'s icon", async ({ app }) => {})\n']])
     const dir = tempDir('desktop-runners-')
-    const e2e = `{ test: ['pnpm', 'test:e2e', '-g', '{testTitle}'], testName: { form: 'the titles: pays' }, files: ['e2e/**/*.spec.ts'], env: { REPORT: '{report}' } }`
-    const written = new Map([...files, ['.claude/skrymer-ai.config.mjs', `export default { stacks: { react: { roots: ['frontend'] }, 'web-e2e': { roots: ['frontend'] }, 'kotlin-spring': { roots: ['backend'] }, desktop: { roots: ['desktop'], testRunners: { e2e: ${e2e} } } } }\n`]])
+    const written = new Map([...files, ['.claude/skrymer-ai.config.mjs', `export default { stacks: { react: { roots: ['frontend'] }, 'web-e2e': { roots: ['frontend'] }, 'kotlin-spring': { roots: ['backend'] }, desktop: { roots: ['desktop'] } } }\n`]])
     for (const [path, content] of written) {
       mkdirSync(join(dir, dirname(path)), { recursive: true })
       writeFileSync(join(dir, path), content)
@@ -1642,9 +1641,95 @@ test('each test a scaffolded desktop app starts with is found by its name in the
     })
 
     // Then the end-to-end ones are Playwright's and the others Vitest's, each in its own root, and every kind was among them
-    const expected = ({ path }) => (path.startsWith('desktop/e2e/') ? 'desktop:e2e' : path.startsWith('frontend/e2e/') ? 'frontend:playwright' : `${path.split('/')[0]}:test`)
+    const expected = ({ path }) => (path.startsWith('desktop/e2e/') ? 'desktop:electron' : path.startsWith('frontend/e2e/') ? 'frontend:playwright' : `${path.split('/')[0]}:test`)
     assert.deepEqual(found.filter((each) => each.by !== expected(each)), [])
-    assert.deepEqual([...new Set(found.map(({ by }) => by))].sort(), ['desktop:e2e', 'desktop:test', 'frontend:playwright', 'frontend:test'])
+    assert.deepEqual([...new Set(found.map(({ by }) => by))].sort(), ['desktop:electron', 'desktop:test', 'frontend:playwright', 'frontend:test'])
     assert.ok(found.length > 200, `only ${found.length} tests read`)
   }
+})
+
+/** A desktop project whose e2e spec a stand-in pnpm runs as `pnpm test:e2e` does, failing on the port of the developer's own open app; [runners] are the project's own, if any. */
+function e2eProject(runners) {
+  const dir = tempDir('desktop-red-proof-')
+  const files = {
+    '.claude/skrymer-ai.config.mjs': `export default { stacks: { desktop: { roots: ['desktop']${runners ? `, testRunners: ${JSON.stringify(runners)}` : ''} } } }\n`,
+    'desktop/package.json': '{ "name": "shop" }\n',
+    'desktop/src/main/port.ts': portModule(23321, 24321),
+    'desktop/src/main/size.ts': 'export const WIDTH = 1280\n',
+    'desktop/e2e/size.spec.ts': 'test("the window opens 1280 wide", async ({ app }) => {})\n',
+  }
+  for (const [path, content] of Object.entries(files)) {
+    mkdirSync(join(dir, dirname(path)), { recursive: true })
+    writeFileSync(join(dir, path), content)
+  }
+  for (const args of [['init', '-q'], ['add', '-A'], ['-c', 'user.name=a', '-c', 'user.email=a@example.com', '-c', 'commit.gpgsign=false', 'commit', '-qm', 'app']]) assert.equal(spawnSync('git', args, { cwd: dir }).status, 0)
+  const bin = tempDir('desktop-pnpm-')
+  const pnpm = `#!/usr/bin/env node
+const { readFileSync, readdirSync, writeFileSync } = require('node:fs')
+const args = process.argv.slice(2)
+if (args[0] !== 'test:e2e' || !args.includes('--retries=0') || !args.includes('--reporter=list,junit')) process.exit(9)
+const wanted = new RegExp(args[args.indexOf('-g') + 1])
+const named = readdirSync('e2e').flatMap((file) => [...readFileSync('e2e/' + file, 'utf8').matchAll(/test\\("([^"]+)"/g)].map(([, title]) => ({ file, title }))).filter(({ file, title }) => wanted.test(' ' + file + ' ' + title))
+if (!named.length) { console.log('Error: No tests found'); process.exit(1) }
+const port = process.env.DESKTOP_BACKEND_PORT ?? /BACKEND_PORT = (\\d+)/.exec(readFileSync('src/main/port.ts', 'utf8'))[1]
+const failed = port === '23321' || !readFileSync('src/main/size.ts', 'utf8').includes('1280')
+writeFileSync(process.env.PLAYWRIGHT_JUNIT_OUTPUT_FILE, '<testsuites>' + named.map(({ file, title }) => '<testsuite name="' + file + '"><testcase name="' + title + '" classname="' + file + '">' + (failed ? '<failure/>' : '') + '</testcase></testsuite>').join('') + '</testsuites>')
+process.exit(failed ? 1 : 0)
+`
+  writeFileSync(join(bin, 'pnpm'), pnpm, { mode: 0o755 })
+  return (test) => {
+    const { DESKTOP_BACKEND_PORT, ...env } = process.env
+    const proof = ['AC-1', '--file', 'desktop/src/main/size.ts', '--find', '1280', '--replace', '900', '--test', test]
+    const { status, stdout } = spawnSync('node', [join(import.meta.dirname, '../core/scripts/red-proof.mjs'), ...proof], { cwd: dir, encoding: 'utf8', env: { ...env, PATH: `${bin}:${env.PATH}` } })
+    return { status, stdout, log: readFileSync(join(dir, '.git/skrymer-ai/red/AC-1.log'), 'utf8') }
+  }
+}
+
+test("red-proof proves a desktop end-to-end test with no project config, beside the developer's open app, and says how one is named", () => {
+  // Given a desktop project with a spec, and its own app open on its port
+  const prove = e2eProject()
+
+  // When the spec's test is proved, and one no spec has
+  const [proved, unknown] = [prove('the window opens 1280 wide'), prove('electron: the window opens 800 wide')]
+
+  // Then the first passes without the mutation and fails with it, and the second is no test of the runner, whose form is given
+  assert.deepEqual([proved.status, proved.stdout.split('\n')[0]], [0, 'red: "the window opens 1280 wide" fails against the mutant.'])
+  assert.equal(unknown.status, 1)
+  assert.match(unknown.stdout, /the runner found no test by that name\. The electron runner names a test as the names of its enclosing describe blocks and the test's own name, joined by " > "/)
+})
+
+test("a desktop project's own runner for its e2e specs, under any name, is the one that proves their tests", () => {
+  // Given a project that declared its runner before the pack had one
+  const { files, testName, test: command, env } = imported.testRunners.electron
+  const prove = e2eProject({ shell: { test: command, testName, files, env: { ...env, DESKTOP_BACKEND_PORT: '22001' } } })
+
+  // When a spec's test is proved by its bare name
+  const { status, log } = prove('the window opens 1280 wide')
+
+  // Then it is proved by the project's runner, on its port
+  assert.equal(status, 0)
+  assert.match(log, /^\$ DESKTOP_BACKEND_PORT=22001 /m)
+})
+
+test("the port a proof runs the app's backend on is none the wizard gives an app, nor one Linux takes for a connection", () => {
+  // Given the port the pack's end-to-end runner sets
+  const port = Number(imported.testRunners.electron.env.DESKTOP_BACKEND_PORT)
+
+  // When it is held against the ranges an app's ports come from, the earlier one included
+  const refused = [portProblem(String(port), { recorded: true }) !== undefined, port < DEV_PORTS.from || port > DEV_PORTS.to]
+
+  // Then it is in none of them, and below 32768
+  assert.deepEqual(refused, [true, true])
+  assert.ok(port > 1024 && port < 32768)
+})
+
+test("the end-to-end test that launches the app on a bare environment keeps the port a proof sets", () => {
+  // Given the variables that test lets through, and the runner's
+  const spec = readFileSync(join(import.meta.dirname, 'create/e2e/app.spec.ts'), 'utf8')
+
+  // When the list it launches with is read
+  const passed = [...(/const DISPLAY_ENV = \[([^\]]*)\]/.exec(spec)?.[1] ?? '').matchAll(/"(\w+)"/g)].map(([, name]) => name)
+
+  // Then the port is on it, or the app would start on the one the developer's own open app holds
+  assert.ok(passed.includes('DESKTOP_BACKEND_PORT') && 'DESKTOP_BACKEND_PORT' in imported.testRunners.electron.env, passed.join(', '))
 })
