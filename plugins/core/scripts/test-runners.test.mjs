@@ -16,6 +16,67 @@ test('a source declares a test by its titles in order, quoted any way or filled 
   assert.deepEqual(found, [true, true, true, false, false, false])
 })
 
+test('only a call that declares a test gives its name: a test or describe call, or a wrapper given a title and then a function', () => {
+  // Given calls that declare a test in every form the scaffolds use, and calls that only take a string
+  const declaring = {
+    plain: "test('adds up', () => {})",
+    skipped: "it.skip('adds up', () => {})",
+    'its function named elsewhere': "test('adds up', addsUp)",
+    typed: "test<Fixtures>('adds up', addsUp)",
+    'a describe block': "test.describe('adds up', () => {})",
+    'each, curried': "it.each([\n  ['(', 1],\n])('adds up', (sign, n) => {})",
+    'each, a table': "it.each`a | b`('adds up', ({ a, b }) => {})",
+    'runIf, curried': "describe.runIf(process.platform === 'linux')('adds up', () => {})",
+    'a wrapper, its title on the next line': "withHeldPort(\n  \"adds up\",\n  async ({ dirs, launch, heldPort: port }) => {}\n)",
+    'a wrapper given options first': "onLinux('adds up', { tag: ['@slow'], retry: { times: 2 } }, async function () {})",
+    'a wrapper with a default in its parameters': "withApp('adds up', ({ port = free() }: Given): void => {})",
+    'a wrapper given a timeout last': "slowly('adds up', async () => {}, 60_000)",
+  }
+  const others = {
+    'a write to a stream': "process.stdout.write('adds up')",
+    'a value': "expect(label('adds up')).toBe(true)",
+    'a regex asked for a match': "if (/up$/.test('adds up')) run()",
+    'a message beside a value': "assert.ok(total, message('adds up', total))",
+    'a call before one given a function': "log('adds up')\nrun(() => {})",
+  }
+
+  // When the name is looked for in each
+  const missed = Object.keys(declaring).filter((form) => !declares(declaring[form], 'adds up'))
+  const taken = Object.keys(others).filter((form) => declares(others[form], 'adds up'))
+
+  // Then every declaring call has it, and no other does
+  assert.deepEqual({ missed, taken }, { missed: [], taken: [] })
+})
+
+test('an escape in a title is read as what it stands for, so a line break is no letter n', () => {
+  // Given a script writing a filled-in line, and tests whose titles hold escapes
+  const script = 'process.stdout.write(`${JSON.stringify(spec)}\\n`)'
+  const spec = "test('one\\ttwo \\u00d7 \\x41 \\u{1F600} it\\'s', () => {})\ntest(`${name}\\n`, () => {})"
+
+  // When names are looked for in them
+  const found = [declares(script, "each window carries the app's icon"), declares(spec, "each window carries the app's icon"), declares(spec, "one\ttwo × A \u{1F600} it's")]
+
+  // Then only the title spelt with the escapes is found
+  assert.deepEqual(found, [false, false, true])
+})
+
+test("a project's own runner for a file runs its tests in place of the pack's, and two of the project's are still asked between", () => {
+  // Given a spec the pack's runner has among its files, and one or two of the project's
+  const dir = tempDir('test-runners-')
+  mkdirSync(join(dir, 'app/e2e'), { recursive: true })
+  writeFileSync(join(dir, 'app/e2e/cart.spec.ts'), "test('pays by card', () => {})\n")
+  const packs = { label: 'electron', files: ['app/e2e/**/*.spec.ts'] }
+  const [mine, smoke] = ['mine', 'smoke'].map((label) => ({ label, files: ['app/e2e/*.spec.ts'], declared: true }))
+  const find = (runners, test = 'pays by card') => runnerFor({ test: [], runners }, dir, ['app/e2e/cart.spec.ts'], { test, file: 'app/src/cart.ts' })
+
+  // When the spec's runner is looked for, by its name and with the pack's runner named before it
+  const [alone, replaced, two, named] = [find([packs]), find([packs, mine]), find([packs, mine, smoke]), find([packs, mine], 'electron: pays by card')]
+
+  // Then the project's has it, the pack's only when alone or named, and the project's two are both given
+  assert.deepEqual([alone.runner?.label, replaced.runner?.label, named.runner?.label], ['electron', 'mine', 'electron'])
+  assert.deepEqual(two.shared?.map(({ label }) => label), ['mine', 'smoke'])
+})
+
 test('a class declares a test by its package, class and method, nested classes and display methods included', () => {
   // Given a Kotlin class with a backtick method, a parameterised one and a nested class
   const source = 'package acme.cart\n\nclass CartTest {\n  @Test fun `adds an item`() {}\n  @ParameterizedTest fun counts(n: Int) {}\n  @Nested inner class Empty { @Test fun noTotal() {} }\n}\n'

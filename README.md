@@ -98,7 +98,7 @@ export default defineConfig({
 
 The sign-off proves that a test pins a criterion or a fix by running it, on a copy of the project, against a mutation that undoes what it pins. Each pack gives the command that runs one test, and a stack can give its own as `test`, with `testName` for how that command names a test (`form`, with an example after a colon; `unknown`, what it prints when it finds none; `byClass: true` when its filter takes a class and method) and `testReports` for the folder of its JUnit reports. A command that runs the same program as the pack's, such as `./gradlew :api:test --tests {test}`, keeps the pack's `testName`, less the keys the stack gives.
 
-A stack with more than one runner declares each further one under `testRunners` ([ADR 0063](docs/adr/0063-a-stack-declares-further-test-runners-and-red-proof-finds-the-one-that-declares-the-test.md)). The `web-e2e` pack declares `playwright`, for the specs under `e2e/`. A second Gradle test task is the project's to declare:
+A stack with more than one runner declares each further one under `testRunners` ([ADR 0063](docs/adr/0063-a-stack-declares-further-test-runners-and-red-proof-finds-the-one-that-declares-the-test.md)). The `web-e2e` pack declares `playwright`, for the specs under `e2e/`, and the `desktop` pack `electron`, for the shell's. A second Gradle test task is the project's to declare:
 
 ```js
 stacks: { 'kotlin-spring': { roots: ['api'], testRunners: {
@@ -110,7 +110,7 @@ stacks: { 'kotlin-spring': { roots: ['api'], testRunners: {
 } } }
 ```
 
-`files` are the globs, from the root, of the files that declare the runner's tests, which is how a test's runner is found. In a command, `{test}` is the name, `{testPattern}` a regex matching it alone, `{testTitle}` the same after a project or file name, and `{report}` the JUnit file to write, also in `env`, the runner's environment variables. A runner needs a `testName` when it runs another program than the stack's `test`. Its entry replaces the pack's of that name whole.
+`files` are the globs, from the root, of the files that declare the runner's tests, which is how a test's runner is found. In a command, `{test}` is the name, `{testPattern}` a regex matching it alone, `{testTitle}` the same after a project or file name, and `{report}` the JUnit file to write, also in `env`, the runner's environment variables. A runner needs a `testName` when it runs another program than the stack's `test`. Its entry replaces the pack's of that name whole, and one of another name runs the tests in its files in place of the pack's.
 
 ### Skill reminders and session context
 

@@ -3,21 +3,30 @@
  * `test` command, and a pack or stack may declare further runners beside it (`testRunners`), each
  * with the globs of the files that declare its tests, as a pack gives its own command's (`testFiles`). The runner is the one whose test files declare
  * the name. A name in none of them goes to the stack's own command, as before there were others, since
- * a title built at run time is in no file. Two that hold it are never chosen between.
+ * a title built at run time is in no file. Two that hold it are never chosen between, but a runner the project
+ * declares for a file stands in for a pack's there, whatever its name.
  */
 
 import { existsSync, readFileSync } from 'node:fs'
 import { join, matchesGlob } from 'node:path'
-import { DEFAULT_RUNNER, escapeRegex, stackHolding } from './config.mjs'
+import { pathToFileURL } from 'node:url'
+import { CONFIG_PATH, DEFAULT_RUNNER, escapeRegex, stackHolding } from './config.mjs'
 
 /** Files that can declare a test. */
 const CODE = /\.(?:[cm]?[jt]sx?|kt|java)$/
+
+/** Marks each further runner in [config], [projectDir]'s as loadConfig merged it, that the project's own config declares rather than a pack, as `declared`. */
+export async function markDeclaredRunners(config, projectDir) {
+  if (!config?.runners.length) return
+  const { stacks } = (await import(pathToFileURL(join(projectDir, CONFIG_PATH)).href)).default
+  for (const each of config.runners) each.declared = stacks[each.pack].testRunners?.[each.runner] !== undefined
+}
 
 /**
  * What runs the test a ledger or a fix names [test], where the mutation is of [file]: `{ runner, name, unrun }`,
  * or `{ shared }`, the runners that each hold the name and the first file of each. [files] are the
  * project's, from [projectDir], as [file] is. The runner is a `config.runners` or `config.test` entry with its
- * `label`, undefined when the stack holding [file] has no command and no other runner declares the test. [test] may put
+ * `label`, `declared` when `markDeclaredRunners` found it the project's, undefined when the stack holding [file] has no command and no other runner declares the test. [test] may put
  * a runner's label before the name, `playwright: cart > pays`, which settles it. `unrun` is a file declaring the test
  * that is no runner's, or undefined.
  */
@@ -25,7 +34,10 @@ export function runnerFor(config, projectDir, files, { test, file }) {
   const stack = stackHolding(config, file)
   const own = stack && { ...stack, label: DEFAULT_RUNNER }
   const further = config?.runners ?? []
-  const furthers = (path) => further.filter((runner) => runner.files.some((glob) => matchesGlob(path, glob)))
+  const furthers = (path) => {
+    const having = further.filter((runner) => runner.files.some((glob) => matchesGlob(path, glob)))
+    return having.some(({ declared }) => declared) ? having.filter(({ declared }) => declared) : having
+  }
   // The stack whose own command runs the tests in the file at [path], by its pack's globs.
   const ownerOf = (path) => {
     const holder = stackHolding(config, path)
@@ -61,16 +73,52 @@ export function declares(text, name) {
   return declaresTitles(text, name.split(' > ')) || declaresMethod(text, name)
 }
 
-/** The text given first to each call in a source, as a describe block's or a test's title is. */
+/** The text given first to each call in a source, as a describe block's or a test's title is; `declaring` says which calls have one. */
 const TITLE = /\(\s*(?:'((?:[^'\\\n]|\\.)*)'|"((?:[^"\\\n]|\\.)*)"|`((?:[^`\\]|\\.)*)`)/g
 /** What a runner fills in a title: a template's expression, and the placeholders of `test.each`. */
 const FILLED = /\$\{[^}]*\}|%[sdifjop#]|\$[A-Za-z_][\w.]*/
 
-/** Whether [text] gives each of [titles] to a call, one after another, a title's filled-in parts taken as any text. */
+/** What ends just before the bracket of a call to `test`, `it` or `describe`, or a variant such as `test.describe.only`, its type arguments included. */
+const TEST_CALL = /(?<![\w$.])(?:test|it|describe)(?:\.\w+)*(?:<[^()]*>)?$/
+/** Bracketed text, two brackets deep. */
+const BRACKETED = '[([{](?:[^()[\\]{}]|[([{](?:[^()[\\]{}]|[([{][^()[\\]{}]*[)\\]}])*[)\\]}])*[)\\]}]'
+/** The start of a function written out as an argument. */
+const FUNCTION = new RegExp(`(?:async\\b\\s*)?(?:function\\b|(?:\\w+|(?:<[^()]*>\\s*)?${BRACKETED.replace('[([{]', '\\(')}(?:\\s*:[^=,]+)?)\\s*=>)`, 'y')
+/** Any other argument. */
+const ARGUMENT = new RegExp(`(?:[^,()[\\]{}]|${BRACKETED})+`, 'y')
+const COMMA = /\s*,\s*/y
+
+/**
+ * Whether the call in [text] whose bracket is at [bracket], its first argument text ending at [end], declares a test: one to
+ * `test`, `it` or `describe`, or any given a function after its title, as a project's own wrapper of them is, and the second
+ * call of `test.each(…)(…)`. An event's handler is given so too, which at worst asks for the runner.
+ */
+function declaring(text, bracket, end) {
+  if (TEST_CALL.test(text.slice(Math.max(0, bracket - 200), bracket))) return true
+  const at = (pattern, from) => {
+    pattern.lastIndex = from
+    return pattern.test(text) ? pattern.lastIndex : 0
+  }
+  for (let next = at(COMMA, end); next; next = at(COMMA, next)) {
+    if (at(FUNCTION, next)) return true
+    next = at(ARGUMENT, next)
+    if (!next) return false
+  }
+  return false
+}
+
+/** The characters an escape stands for by a letter; any other but `x` and `u` stands for itself. */
+const ESCAPES = { n: '\n', t: '\t', r: '\r', b: '\b', f: '\f', v: '\v', 0: '\0' }
+/** The [text] between a literal's quotes as the program reads it. */
+const unescaped = (text) =>
+  text.replace(/\\(?:x([\da-fA-F]{2})|u([\da-fA-F]{4})|u\{(0*(?:10|[\da-fA-F])?[\da-fA-F]{1,4})\}|(.))/g, (_, byte, unit, point, char) => (char === undefined ? String.fromCodePoint(parseInt(byte ?? unit ?? point, 16)) : (ESCAPES[char] ?? char)))
+
+/** Whether [text] gives each of [titles] to a call that declares a test or a block of them, one after another, a title's filled-in parts taken as any text. */
 function declaresTitles(text, titles) {
   let next = 0
-  for (const [, single, double, template] of text.matchAll(TITLE)) {
-    const title = (single ?? double ?? template).replace(/\\(.)/g, '$1')
+  for (const { 0: call, 1: single, 2: double, 3: template, index } of text.matchAll(TITLE)) {
+    if (!declaring(text, index, index + call.length)) continue
+    const title = unescaped(single ?? double ?? template)
     const parts = title.split(new RegExp(FILLED.source, 'g'))
     // A title that is all filled in says nothing about which test it is.
     const fits = title === titles[next] || (parts.length > 1 && /\w/.test(parts.join('')) && new RegExp(`^${parts.map(escapeRegex).join('.+')}$`).test(titles[next]))

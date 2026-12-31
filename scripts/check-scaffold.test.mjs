@@ -7,6 +7,7 @@ import { fileURLToPath } from 'node:url'
 import kotlinSpring from '../plugins/kotlin-spring/skrymer-ai.pack.mjs'
 import { releaseStarters } from '../plugins/core/scripts/starters.mjs'
 import { tempDir } from '../plugins/core/scripts/temp-dir.mjs'
+import { declares } from '../plugins/core/scripts/test-runners.mjs'
 import { annotation, buttonRef, failedStep, generationSteps, imageBuilds, migrationDir, nextMigration, setupProblems, tabIndex, walkApp } from './check-scaffold.mjs'
 
 const SCRIPT = fileURLToPath(new URL('./check-scaffold.mjs', import.meta.url))
@@ -15,17 +16,17 @@ const PLUGIN_ROOT = fileURLToPath(new URL('../plugins/core', import.meta.url))
 /**
  * Runs the script on answers naming [stacks], expecting [checks], with [wizard], a shell script
  * standing in for skrymer-ai, under CI when [ci], adding [migration] and [endpoint] when given, with [setup],
- * a module standing in for setup.mjs, when given, [refused], the breaches the project must refuse, when given, [variants], the other answers whose starters are checked too, when given, and [bin], a folder of stand-in commands, first on the PATH
+ * a module standing in for setup.mjs, when given, [refused], the breaches the project must refuse, when given, [proof], the red to prove, when given, [variants], the other answers whose starters are checked too, when given, and [bin], a folder of stand-in commands, first on the PATH
  * when given, else one whose pnpm passes Prettier's and ESLint's checks, which the fake roots have no
  * install to run; the answers carry what each stack's questions ask, as the plan the check compares the
  * starters with needs them, unless [asked] gives others. The result carries the project's folder.
  */
-function checkWith(stacks, wizard, checks = [], { ci = false, migration, endpoint, refused, variants, setup, bin, asked = Object.assign({}, ...stacks.map((stack) => ASKED[stack])) } = {}) {
+function checkWith(stacks, wizard, checks = [], { ci = false, migration, endpoint, refused, proof, variants, setup, bin, asked = Object.assign({}, ...stacks.map((stack) => ASKED[stack])) } = {}) {
   const dir = tempDir('check-scaffold-')
   const fake = join(dir, 'wizard')
   writeFileSync(fake, `#!/bin/sh\n${wizard}\n`)
   chmodSync(fake, 0o755)
-  writeFileSync(join(dir, 'a.json'), JSON.stringify({ answers: { name: 'shop', stacks, ...asked }, checks, ...(migration && { migration }), ...(endpoint && { endpoint }), ...(refused && { refused }), ...(variants && { variants }) }))
+  writeFileSync(join(dir, 'a.json'), JSON.stringify({ answers: { name: 'shop', stacks, ...asked }, checks, ...(migration && { migration }), ...(endpoint && { endpoint }), ...(refused && { refused }), ...(proof && { proof }), ...(variants && { variants }) }))
   const project = join(dir, 'project')
   spawnSync('mkdir', [project])
   // No global or system git config, as on a runner that set no identity.
@@ -536,6 +537,37 @@ test('a breach the project\'s own check refuses passes the job and is taken back
   assert.match(noRoot.stdout, /^::error .*::no react root to try it in$/m)
 })
 
+test('a proof whose test fails without the line it pins passes the job while the app\'s port is held, and one that proves nothing fails it with the run\'s log', () => {
+  // Given a root whose one-test command needs the port something else's, and passes while the total is 3
+  const port = 23987
+  const runner = `import { readFileSync, writeFileSync } from 'node:fs'
+import { createServer } from 'node:net'
+const free = await new Promise((done) => { const server = createServer().once('error', () => done(false)).listen(${port}, '127.0.0.1', () => server.close(() => done(true))) })
+const failed = free || !readFileSync('total.mjs', 'utf8').includes('= 3')
+console.log(free ? 'nothing holds the port' : 'the port is held')
+writeFileSync(process.argv[3], '<testsuite name="cart"><testcase name="adds up">' + (failed ? '<failure/>' : '') + '</testcase></testsuite>')
+process.exit(failed ? 1 : 0)`
+  const config = "export default { stacks: { react: { roots: ['web'], check: [['true']], test: ['node', 'runner.mjs', '{test}', '{report}'] } } }"
+  const wizard = [
+    `mkdir -p .claude web && echo '{"name":"shop"}' > web/package.json`,
+    `printf 'export const total = 3\\nexport const other = 1\\n' > web/total.mjs`,
+    `cat > web/runner.mjs <<'EOF'\n${runner}\nEOF`,
+    `echo "${config}" > .claude/skrymer-ai.config.mjs`,
+    `git init --quiet && git add --all && git -c user.name=t -c user.email=t@example.com commit --quiet --message start`,
+  ].join('\n')
+  const proof = { file: 'web/total.mjs', find: 'total = 3', replace: 'total = 4', test: 'adds up' }
+
+  // When a line the test pins is proved, and one it doesn't
+  const [pinned, blind] = [proof, { ...proof, find: 'other = 1', replace: 'other = 2' }].map((each) => checkWith(['react'], wizard, [], { proof: each, setup: SETUP_CLEAN, asked: { ...ASKED.react, port: String(port) } }))
+
+  // Then the first passes, and the second fails the job, naming the test, its run's log printed
+  assert.equal(pinned.status, 0, pinned.stdout + pinned.stderr)
+  assert.match(pinned.stdout, /^red: "adds up" fails against the mutant\.$/m)
+  assert.equal(blind.status, 1)
+  assert.match(blind.stdout, /^::error title=react: the proof of "adds up"::STOP: "adds up" passes with the mutation applied/m)
+  assert.match(blind.stdout, /^the port is held$/m)
+})
+
 test('setup\'s check runs on the scaffold as the wizard left it, before the migration is added', () => {
   // Given a root generating jOOQ
   const wizard = jooqWizard('stable')
@@ -973,4 +1005,16 @@ test("the scaffold's named latency test is run with the pack's own test command"
   // Then it is the command the scaffold runs, on a test that carries the tag
   assert.deepEqual(run, command)
   assert.match(Object.values(files).join(''), /@Tag\("performance"\)/)
+})
+
+test("the desktop scaffold's proof changes a line the wizard writes once, and names a test of its end-to-end specs", async () => {
+  // Given the desktop scaffold's answers and its proof
+  const { answers, proof } = JSON.parse(readFileSync(join(import.meta.dirname, 'scaffolds', 'desktop.json'), 'utf8'))
+
+  // When the app the wizard writes for them is read
+  const starters = await releaseStarters(PLUGIN_ROOT, answers)
+
+  // Then the line is there once, and the test is in the shell's specs
+  assert.equal(starters.get(proof.file).split(proof.find).length, 2)
+  assert.ok(declares(starters.get('desktop/e2e/app.spec.ts'), proof.test))
 })

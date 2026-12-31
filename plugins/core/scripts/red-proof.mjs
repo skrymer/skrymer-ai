@@ -68,7 +68,7 @@ import { escapeRegex, loadConfig } from './config.mjs'
 import { fileInProject, isPartsList, redOf } from './criterion-parts.mjs'
 import { ledgerReport, mutationsOf, testRows } from './ledger-report.mjs'
 import { recordRed } from './red-log.mjs'
-import { runnerFor } from './test-runners.mjs'
+import { markDeclaredRunners, runnerFor } from './test-runners.mjs'
 
 const SCRIPT = fileURLToPath(import.meta.url)
 const PLUGIN_ROOT = join(dirname(SCRIPT), '..')
@@ -169,6 +169,7 @@ async function projectConfig(label, projectDir) {
   if (!/^[\w.-]+$/.test(label)) throw new Stop(`"${label}" is not a label: use letters, digits, dots and dashes, such as CR-1.`)
   const { config, errors } = await loadConfig(projectDir, PLUGIN_ROOT)
   if (errors) throw new Stop(`the project config has errors:\n${errors.map((error) => `  ${error}`).join('\n')}`)
+  await markDeclaredRunners(config, projectDir)
   return config
 }
 
