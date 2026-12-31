@@ -1402,11 +1402,11 @@ test("a stack's further test runner is loaded beside its test command, naming a 
   // When the config is loaded
   const { config, errors } = await loadConfig(project, PLUGIN_ROOT)
 
-  // Then each runner has its command, report and files under its root, and the Gradle task the pack's name form
+  // Then each runner has its command, report and files under its root, and whether the project declares it, and the Gradle task the pack's name form
   assert.equal(errors, undefined)
   const [gradle, playwright] = config.runners
-  assert.deepEqual({ ...gradle, name: gradle.name.byClass }, { pack: 'kotlin-spring', root: 'acme-api', runner: 'performanceTest', run: ['./gradlew', 'performanceTest', '--tests', '{test}'], name: true, reports: 'build/test-results/performanceTest', files: ['acme-api/src/test/**/*PerformanceTest.kt'], label: 'performanceTest' })
-  assert.deepEqual([playwright.pack, playwright.root, playwright.label], ['web-e2e', 'acme-web', 'playwright'])
+  assert.deepEqual({ ...gradle, name: gradle.name.byClass }, { pack: 'kotlin-spring', root: 'acme-api', runner: 'performanceTest', run: ['./gradlew', 'performanceTest', '--tests', '{test}'], name: true, reports: 'build/test-results/performanceTest', files: ['acme-api/src/test/**/*PerformanceTest.kt'], label: 'performanceTest', declared: true })
+  assert.deepEqual([playwright.pack, playwright.root, playwright.label, playwright.declared], ['web-e2e', 'acme-web', 'playwright', false])
   assert.ok(playwright.files.every((glob) => glob.startsWith('acme-web/')))
   assert.deepEqual(config.test.map(({ pack }) => pack), ['kotlin-spring'])
 })

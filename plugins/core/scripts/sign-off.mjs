@@ -14,7 +14,11 @@
  *                              where the branch doesn't. With neither, a change to a stack a user sees
  *                              has the plan say to offer them one, while no judge was briefed
  *   node sign-off.mjs check [--why "<answer>"] [--ruling "<the user's words>" --issue <file>]
- *                              each touched stack's check commands, run in its root
+ *                              each touched stack's check commands, run in its root, the one its
+ *                              pack marks as its end-to-end one for the tests related to the change
+ *                              alone (related-tests.mjs), since CI runs them all
+ *   node sign-off.mjs check --before-simplify
+ *                              the same without the end-to-end tests, which is no pass for a judge
  *   node sign-off.mjs pause "<why>"
  *                              records that the sign-off waits for the user, so the turn may end
  *                              with nothing running (turn-end.mjs)
@@ -52,7 +56,8 @@ import { dirname, join, relative, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { parseArgs } from 'node:util'
 import { changedOnBranch } from './branch.mjs'
-import { FIXED_WITH_ENGINE, GATES, ignores, loadConfig, loadPack, packDir } from './config.mjs'
+import { FIXED_WITH_ENGINE, GATES, TESTS, ignores, loadConfig, loadPack, packDir } from './config.mjs'
+import { relatedTests, sharedNow } from './related-tests.mjs'
 import { branchProblems } from './branch-check.mjs'
 import { defaultBranch, NoBaseline } from './branch.mjs'
 import { logEvent } from './events.mjs'
@@ -63,7 +68,7 @@ import { decisionsFile, readDecisions } from './decisions.mjs'
 import { flat, rulingsIn, trusted } from './issue-text.mjs'
 import { ISSUE_OFFER } from './sign-off-phases.mjs'
 import { LIMIT, repeatedFixes, WAYS } from './repeated-fixes.mjs'
-import { auditedAt, codeNow, DOC, endSignOff, roundsOf, runningPlan, saveAnswered, saveAsked, saveAudited, saveCheck, savePlan, saveVersions, wasAsked } from './sign-off-state.mjs'
+import { auditedAt, codeNow, DOC, endSignOff, lastWholeRun, roundsOf, runningPlan, saveAnswered, saveAsked, saveAudited, saveCheck, savePlan, saveVersions, saveWholeRun, wasAsked } from './sign-off-state.mjs'
 
 const SCRIPT = fileURLToPath(import.meta.url)
 const PLUGIN_ROOT = join(dirname(SCRIPT), '..')
@@ -110,7 +115,7 @@ async function main(args, projectDir) {
     endSignOff(projectDir)
     return mark('sign-off-done', {}, 'the sign-off is recorded as over.', projectDir)
   }
-  const { values, positionals: [command] } = parseArgs({ args, allowPositionals: true, options: { base: { type: 'string' }, audit: { type: 'boolean' }, full: { type: 'boolean' }, why: { type: 'string' }, ruling: { type: 'string' }, issue: { type: 'string', multiple: true } } })
+  const { values, positionals: [command] } = parseArgs({ args, allowPositionals: true, options: { base: { type: 'string' }, audit: { type: 'boolean' }, full: { type: 'boolean' }, 'before-simplify': { type: 'boolean' }, why: { type: 'string' }, ruling: { type: 'string' }, issue: { type: 'string', multiple: true } } })
   const { config, errors } = await loadConfig(projectDir, PLUGIN_ROOT)
   if (errors) throw new Stop(`the project config has errors:\n${errors.map((error) => `  ${error}`).join('\n')}`)
   if (!config) throw new Stop('the project has no skrymer-ai config. /core:setup writes one.')
@@ -143,8 +148,8 @@ async function main(args, projectDir) {
     return plan(config, branch, values.base, { audit, size, reasons, lines, gates })
   }
   if (command === 'check') grown(projectDir, branch, config)
-  if (command === 'check') return check(config.check, branch, projectDir, roots, mustNameTheCause(projectDir, branch, config, roots, values))
-  throw new Stop(`unknown command "${command}". Usage: sign-off.mjs [--base <ref>] [--issue <n | path>]... [--full] [--audit], sign-off.mjs check [--base <ref>] [--why "<answer>"] [--ruling "<the user's words>" --issue <file>], sign-off.mjs pause "<why>" or sign-off.mjs done`)
+  if (command === 'check') return check(config, branch, projectDir, roots, { versions: mustNameTheCause(projectDir, branch, config, roots, values), beforeSimplify: values['before-simplify'] })
+  throw new Stop(`unknown command "${command}". Usage: sign-off.mjs [--base <ref>] [--issue <n | path>]... [--full] [--audit], sign-off.mjs check [--base <ref>] [--before-simplify] [--why "<answer>"] [--ruling "<the user's words>" --issue <file>], sign-off.mjs pause "<why>" or sign-off.mjs done`)
 }
 
 /**
@@ -305,17 +310,25 @@ function plan({ signOff, mutation, verify, check: stacks }, { base, changed, tou
   for (const stack of stacks) {
     lines.push(`  ${label(stack)}: ${touches(stack) ? stack.run.map((words) => words.join(' ')).join(' && ') : `SKIP — the branch changed nothing under ${stack.root}`}`)
   }
-  if (stacks.some(touches)) lines.push(`  run: node ${SCRIPT} check${withBase}`)
+  if (stacks.some((stack) => touches(stack) && stack.endToEnd)) lines.push("  a marked end-to-end command runs for the tests related to the change alone, and CI runs them all")
+  if (gates.includes('simplify') && stacks.some((stack) => touches(stack) && stack.endToEnd)) lines.push(`  run: node ${SCRIPT} check --before-simplify${withBase}`, `  and after simplify, before the judges: node ${SCRIPT} check${withBase}`)
+  else if (stacks.some(touches)) lines.push(`  run: node ${SCRIPT} check${withBase}`)
   process.stdout.write(`${lines.join('\n')}\n`)
 }
 
-/** Runs the check of each touched stack, and records the [versions] of the source files it passed on, null before the first judge. */
-function check(stacks, { top, git, touches }, projectDir, roots, versions) {
-  const touched = stacks.filter(touches)
+/**
+ * Runs the check of each touched stack, and records the [versions] of the source files it passed on, null before the first judge.
+ * [beforeSimplify] leaves the end-to-end tests out, and a run that did is no pass.
+ */
+function check(config, branch, projectDir, roots, { versions, beforeSimplify }) {
+  const { top, git, touches } = branch
+  const touched = config.check.filter(touches)
   // Read before the commands run, so an edit made while they do is no part of what they checked.
   const code = codeNow(projectDir, roots)
-  const save = (passed) => {
-    saveCheck(projectDir, { passed, roots, code })
+  const partial = beforeSimplify && touched.some(({ endToEnd }) => endToEnd)
+  const save = (outcome) => {
+    const passed = outcome && partial ? null : outcome
+    saveCheck(projectDir, { passed, roots, code, beforeSimplify: outcome && partial })
     if (passed && versions) saveVersions(projectDir, versions)
   }
   // An earlier pass stands for nothing while this one runs, or if it is killed.
@@ -327,18 +340,37 @@ function check(stacks, { top, git, touches }, projectDir, roots, versions) {
   }
   const out = resolve(top, git('rev-parse', '--git-path', 'skrymer-ai/sign-off'))
   mkdirSync(out, { recursive: true })
-  const failed = touched.filter((stack) => !build(stack, out, git, projectDir))
+  const failed = touched.filter((stack) => !build(stack, out, branch, projectDir, { config, beforeSimplify }))
   save(!failed.length)
   if (failed.length) throw new Stop(`the build fails for ${failed.map(label).join(', ')}. Fix it before the sign-off spawns any agent.`)
 }
 
+/** What to run of [stack]'s end-to-end tests: `{ said }`, how the check tells it, with the related ones' `run`, or neither `run` nor `whole` to run none. */
+function endToEndRun(stack, branch, projectDir, { config, beforeSimplify }) {
+  if (stack.endToEnd === null) return { whole: true, said: 'all of them, since the project gives this stack its own `check`, where no command is marked as the end-to-end one' }
+  if (beforeSimplify) return { said: 'not before simplify, which changes the code they would run on' }
+  const { whole, tests, pattern } = relatedTests(projectDir, branch, { ...stack.endToEnd, root: stack.root }, { config, passedOn: lastWholeRun(projectDir, label(stack)) })
+  if (whole) return { whole: true, said: `all of them, since ${whole}` }
+  if (!tests.length) return { said: 'none is related to the change, so none ran; CI runs them all' }
+  const run = stack.endToEnd.related.map((word) => word.replace(TESTS, () => pattern))
+  return { run, picked: tests.length, said: [`${tests.length} related to the change, and CI runs the rest`, ...tests.map((each) => `    ${each}`)].join('\n') }
+}
+
 /** Runs [stack]'s check commands in its root until one fails, logging to [out]. Whether all passed. */
-function build(stack, out, git, projectDir) {
+function build(stack, out, branch, projectDir, options) {
+  const { git } = branch
+  const endToEnd = stack.endToEnd === undefined ? null : endToEndRun(stack, branch, projectDir, options)
+  const isEndToEnd = (words) => Boolean(stack.endToEnd) && words.join(' ') === stack.endToEnd.command.join(' ')
   const logPath = join(out, `check-${[stack.pack, stack.root.replaceAll('/', '-')].filter(Boolean).join('-')}.log`)
   const log = openSync(logPath, 'w')
   writeSync(log, `${label(stack)} check, ${new Date().toISOString()}\nHEAD: ${git('rev-parse', 'HEAD')}\ngit status:\n${git('status', '--short', '--branch')}\n\n`)
   let failure
-  for (const words of stack.run) {
+  for (const command of stack.run) {
+    const marked = isEndToEnd(command)
+    if (marked && !endToEnd.whole && !endToEnd.run) continue
+    const words = (marked && endToEnd.run) || command
+    // Read before the suite runs, so an edit made while it does isn't taken for one it passed on.
+    const shared = marked && endToEnd.whole && sharedNow(projectDir, branch, stack.endToEnd, lastWholeRun(projectDir, label(stack)))
     writeSync(log, `$ ${words.join(' ')}\n`)
     const start = readFileSync(logPath).length
     const began = performance.now()
@@ -348,19 +380,21 @@ function build(stack, out, git, projectDir) {
     const run = spawnSync(words[0], words.slice(1), { cwd: join(projectDir, stack.root), env: { ...process.env, PLAYWRIGHT_HTML_OPEN: 'never', SKRYMER_AI_SIGN_OFF: '1' }, stdio: ['ignore', log, log] })
     const exit = run.error?.message ?? run.status ?? run.signal
     writeSync(log, `exit: ${exit}\n\n`)
-    logEvent('check', { stack: label(stack), command: words.join(' '), exit, ms: Math.round(performance.now() - began) }, { by: 'sign-off', cwd: projectDir })
+    logEvent('check', { stack: label(stack), command: command.join(' '), ...(marked && { tests: endToEnd.run ? 'related' : 'whole' }), ...(marked && endToEnd.run && { picked: endToEnd.picked }), exit, ms: Math.round(performance.now() - began) }, { by: 'sign-off', cwd: projectDir })
     if (run.status !== 0) {
       failure = { words, exit, output: readFileSync(logPath, 'utf8').slice(start) }
       break
     }
+    if (shared) saveWholeRun(projectDir, label(stack), shared)
   }
   closeSync(log)
+  const said = endToEnd ? `  end-to-end tests: ${endToEnd.said}\n` : ''
   if (!failure) {
-    process.stdout.write(`${label(stack)}: passed\n  log: ${logPath}\n`)
+    process.stdout.write(`${label(stack)}: passed\n${said}  log: ${logPath}\n`)
     return true
   }
   const tail = failure.output.split('\n').filter((line) => line && !line.startsWith('exit: ')).slice(-TAIL_LINES)
-  process.stdout.write(`${label(stack)}: FAILED, exit ${failure.exit}: ${failure.words.join(' ')}\n${tail.map((line) => `    ${line}`).join('\n')}\n  log: ${logPath}\n`)
+  process.stdout.write(`${label(stack)}: FAILED, exit ${failure.exit}: ${failure.words.join(' ')}\n${tail.map((line) => `    ${line}`).join('\n')}\n${said}  log: ${logPath}\n`)
   return false
 }
 

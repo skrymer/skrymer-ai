@@ -845,6 +845,8 @@ export default {
     ['pnpm', 'test'],
     ['pnpm', 'test:e2e'],
   ],
+  // The check's end-to-end command, which the sign-off runs for the related tests alone, as the web-e2e pack's (ADR 0070).
+  endToEnd: { command: ['pnpm', 'test:e2e'], pick: ['-g', '{tests}'], runner: 'electron', shared: ['e2e/**', 'e2e.config.ts'] },
   dev: {
     run: ['pnpm', 'dev'],
     doc: ({ name }) => `Run ${name}, the Electron shell, attached to the backend and the dev server`,

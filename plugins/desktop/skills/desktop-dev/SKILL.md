@@ -167,5 +167,7 @@ Quit. There's no auto-restart. Report a new startup problem through it, by throw
   your screen and clipboard; `DESKTOP_E2E_HEADED=1` runs it on your screen, as `--debug` and `--ui`
   need. The app ships for Linux only: off it, both run the unpackaged built app on the machine's JDK,
   and say so.
+- **The installers' tests are CI's**: it runs the end-to-end tests against the AppImage and the installed deb. Run them so
+  yourself only when the change touches packaging, then once, after the last fix.
 - A backend change follows `kotlin-spring:backend-dev` (its tests `kotlin-spring:backend-testing`, its migrations `kotlin-spring:backend-migrations`), and an SPA change `react:frontend-dev`. A
   feature that spans both is still two changes, each test-first in its own root.

@@ -572,7 +572,7 @@ function kotestDecl(kind, literal, at, { end, config }, xWord) {
   return { kind, name, start: at, end, bodyStart: literal.end, focus: focus ? 'f:' : null, skip: xWord ?? (bang ? '!' : disabled) }
 }
 
-/** Each test [text] declares, with its full name, line, body, skip and assertions. */
+/** Each test [text] declares, with its full name, the titles it is made of, where it starts and ends, its line, body, skip and assertions. */
 export function testsOf(text, lang, jsx = lang === 'js') {
   const src = source(text, lang, jsx)
   const { decls, markers } = lang === 'kotlin' ? kotlinDeclarations(src) : jsDeclarations(src)
@@ -599,6 +599,9 @@ export function testsOf(text, lang, jsx = lang === 'js') {
       const body = src.code.slice(decl.bodyStart, decl.end)
       tests.push({
         name: path.join(' > '),
+        titles: path,
+        start: decl.start,
+        end: decl.end,
         line: src.lineOf(decl.start),
         body: text.slice(decl.bodyStart, decl.end).replace(/\s+/g, ''),
         skip,

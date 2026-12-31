@@ -68,7 +68,7 @@ import { escapeRegex, loadConfig } from './config.mjs'
 import { fileInProject, isPartsList, redOf } from './criterion-parts.mjs'
 import { ledgerReport, mutationsOf, testRows } from './ledger-report.mjs'
 import { recordRed } from './red-log.mjs'
-import { markDeclaredRunners, runnerFor } from './test-runners.mjs'
+import { runnerFor, titlePattern } from './test-runners.mjs'
 
 const SCRIPT = fileURLToPath(import.meta.url)
 const PLUGIN_ROOT = join(dirname(SCRIPT), '..')
@@ -169,7 +169,6 @@ async function projectConfig(label, projectDir) {
   if (!/^[\w.-]+$/.test(label)) throw new Stop(`"${label}" is not a label: use letters, digits, dots and dashes, such as CR-1.`)
   const { config, errors } = await loadConfig(projectDir, PLUGIN_ROOT)
   if (errors) throw new Stop(`the project config has errors:\n${errors.map((error) => `  ${error}`).join('\n')}`)
-  await markDeclaredRunners(config, projectDir)
   return config
 }
 
@@ -217,9 +216,7 @@ async function prove(config, projectDir, { label, file, find, replace, test, pin
     // A " > " between names matches a space too: Vitest 5 joins a describe block and its test with
     // " > ", Node and Vitest before 5 with a space.
     const titles = name.split(' > ').map(escapeRegex)
-    // Playwright matches the project, the file, the describe blocks and the test, each followed by its tags, joined by spaces.
-    const tags = '(?: @\\S+)*'
-    const fill = { '{testPattern}': `^${titles.join('(?: > | )')}$`, '{testTitle}': `(?:^| )${titles.join(`${tags}(?: > | )`)}${tags}$`, '{test}': name, '{report}': reportFile }
+    const fill = { '{testPattern}': `^${titles.join('(?: > | )')}$`, '{testTitle}': `(?:^| )${titlePattern(name.split(' > '))}`, '{test}': name, '{report}': reportFile }
     const filled = (word) => word.replace(/\{testPattern\}|\{testTitle\}|\{test\}|\{report\}/g, (placeholder) => fill[placeholder])
     const words = stack.run.map(filled)
     const out = resolve(projectDir, git(projectDir, 'rev-parse', '--git-path', 'skrymer-ai/red'))

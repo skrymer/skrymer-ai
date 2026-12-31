@@ -252,7 +252,9 @@ function translate([program, ...args], { manager, major }) {
     return ['npx', '--yes', ...rest]
   }
   const script = verb === 'run' ? rest : args
-  return { npm: ['npm', 'run', ...script], yarn: ['yarn', 'run', ...script], bun: ['bun', 'run', ...script] }[manager]
+  const [name, ...given] = script
+  // npm takes a script's flags for its own unless `--` stands before them (https://docs.npmjs.com/cli/v11/commands/npm-run).
+  return { npm: ['npm', 'run', name, ...(given.length ? ['--', ...given] : [])], yarn: ['yarn', 'run', ...script], bun: ['bun', 'run', ...script] }[manager]
 }
 
 /**

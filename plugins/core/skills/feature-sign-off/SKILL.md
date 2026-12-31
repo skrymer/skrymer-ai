@@ -62,7 +62,7 @@ and how to record a sign-off that was given up.
    **STOP** (a config error, no change on the branch) ends the sign-off before it starts. Report
    it as printed.
 2. **Build.** When the plan prints a `run:` line under its check, run it in the background. It
-   runs each touched stack's `check` command (the full build and tests) in its root. When the
+   runs each touched stack's `check` command (the build and tests) in its root. When the
    plan names no check to run, say so in the report and go on. A FAILED stack stops the sign-off before any
    agent is spawned: fix it and re-run. No judge's brief renders until the check passed.
    Once a judge was briefed, it stops at a source file's third change for its root cause, and from the fifth leaves the rest to an issue.
@@ -233,7 +233,7 @@ the check, the push, the conformance check, and the retro.
 - **Don't rubber-stamp.** A gate that found nothing is a result worth stating. A gate skipped is a
   gap: say which and why.
 - **A mid-sign-off handoff passes findings and every remedy on, never verdicts.**
-- Between gates, run the touched tests, not the suites. The full `check` runs before the first
+- Between gates, run the touched tests, not the suites. The `check` runs before the first
   agent and before the commit.
 - Why the order and the fixed core are what they are:
   [references/rationale.md](references/rationale.md).

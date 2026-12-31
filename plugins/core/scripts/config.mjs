@@ -313,10 +313,13 @@ export async function mergeConfig(projectDir, pluginRoot, project, { missingRoot
       // root it reads, such as the OpenAPI document a frontend's client generates from, so the sign-off runs
       // it when only they changed: each from the project's top, and none outside the repository. A check the
       // project names is marked its own, so CI regenerates what a pack's check would before comparing it.
+      // The command a pack marks as its end-to-end one runs for the related tests alone in the sign-off (related-tests.mjs);
+      // null where the project's own check stands in its place, which nothing marks.
+      const marked = fragment.endToEnd
       check.push(() => {
         const commands = typeof build === 'function' ? build(read, { command: (command) => ours(command), regenerationStep, get files() { return at.files } }) : build
         const reads = (fragment.checkReads?.(read) ?? []).map((path) => posix.normalize(posix.join(rel || '.', path))).filter(insideRoot)
-        return commands?.length ? [{ pack, root: rel, run: commands.map((command) => ours(command, stack.check)), ...(reads.length && { reads }), ...(stack.check !== undefined && { own: true }) }] : []
+        return commands?.length ? [{ pack, root: rel, run: commands.map((command) => ours(command, stack.check)), ...(reads.length && { reads }), ...(stack.check !== undefined && { own: true }), ...(marked && { endToEnd: stack.check === undefined ? { command: ours(marked.command), related: ours([...marked.command, ...marked.pick]), files: under(further.find(({ runner }) => runner === marked.runner)?.files), shared: under(marked.shared) } : null }) }] : []
       })
       const hook = typeof linted === 'function' ? linted(read) : linted
       if (hook?.length) {
@@ -328,7 +331,7 @@ export async function mergeConfig(projectDir, pluginRoot, project, { missingRoot
       // The folder a runner writes its JUnit reports to: the pack's for its own command, the stack's for one it names.
       const reports = stack.test === undefined ? fragment.testReports : stack.testReports
       if (one) test.push({ pack, root: rel, run: ours(one, stack.test), ...(reports && { reports }), ...(testName && { name: testName }), ...(fragment.testFiles && { files: under(fragment.testFiles) }) })
-      for (const { runner, test: command, ...rest } of further) runners.push({ pack, root: rel, runner, run: ours(command, stack.testRunners?.[runner]), ...rest, files: under(rest.files) })
+      for (const { runner, test: command, ...rest } of further) runners.push({ pack, root: rel, runner, run: ours(command, stack.testRunners?.[runner]), ...rest, files: under(rest.files), declared: stack.testRunners?.[runner] !== undefined })
       // A pack's readiness checks may read the root, so they are worked out when the preflight first reads them.
       if (readiness.length) ready.push({ pack, root: rel, read, entries: readiness, chain })
     }
@@ -602,6 +605,9 @@ function validLint(commands, label, errors) {
   errors.push(`${label}: expected a list of commands, each a list of words, with ${STAGED} only as a command's last word, such as ${LINT_EXAMPLE}.`)
   return null
 }
+
+/** The word in a pack's `endToEnd.pick` that stands for the pattern of the tests to run. */
+export const TESTS = '{tests}'
 
 /** The word in a lint command that stands for the root's staged files. */
 export const STAGED = '{staged}'

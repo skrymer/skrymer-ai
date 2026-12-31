@@ -113,6 +113,17 @@ test('the pre-commit lint is lint-staged when the root configures it, else the p
   assert.deepEqual(found, [[['npm', 'exec', '--no', '--', 'lint-staged']], [['npm', 'exec', '--no', '--', 'eslint', '--no-warn-ignored', '{staged}']]])
 })
 
+test("a script's own arguments reach it through npm, which else takes them for its own", () => {
+  // Given a root on npm
+  const npm = nodeToolchain('', dirOf({ 'package.json': '{}', 'package-lock.json': '{}' }), dirOf())
+
+  // When a script is run with a flag
+  const run = npm.command(['pnpm', 'test:e2e', '-g', '{tests}'])
+
+  // Then `--` stands before it
+  assert.deepEqual(run, ['npm', 'run', 'test:e2e', '--', '-g', '{tests}'])
+})
+
 test('a script named through pnpm run, and a binary fetched through pnpm dlx, translate to each manager’s own', () => {
   // Given an npm root, a Yarn 4 root and a bun root
   const npm = nodeToolchain('web', dirOf({ 'package.json': '{}', 'package-lock.json': '{}' }), dirOf())

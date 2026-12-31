@@ -220,6 +220,7 @@ function mustBuild(agent, projectDir, commit, base) {
   const run = `${script} check${withBase}`
   const check = lastCheck(projectDir)
   if (!check) throw new Stop(`no build check has run on this branch, and no judge starts before one passes. Run ${script}${withBase} for the plan, then the check it names, and render again.`)
+  if (check.beforeSimplify) throw new Stop(`the last build check ran before simplify and left the end-to-end tests out, so it is no pass, and no judge starts before one. Run ${run}, then render again.`)
   if (check.passed === null) throw new Stop(`the build check hasn't finished since the plan or its last start, and no judge starts before it passes. Wait for the one running, or run ${run}, then render again.`)
   if (!check.passed) throw new Stop(`the last build check failed, and a branch that doesn't build is not worth a judge. Fix it, run ${run} until it passes, then render again.`)
   if (agent !== RESOLUTIONS || check.code.trees.includes(treeOf(projectDir, commit, check.roots))) return
