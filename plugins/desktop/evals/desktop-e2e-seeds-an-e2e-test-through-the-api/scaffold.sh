@@ -369,6 +369,7 @@ import { request } from "node:http"
 import { connect, createServer, type Socket } from "node:net"
 import { join } from "node:path"
 import { BACKEND_PORT } from "../src/main/port.ts"
+import { SHUTDOWN_GRACE_MS } from "../src/main/backend.ts"
 import { bootJarIn } from "../src/main/settings.ts"
 import { mainWindowSize } from "../src/main/windows.ts"
 import {
@@ -382,6 +383,14 @@ import {
   test,
   windowAt,
 } from "./support/app.ts"
+import {
+  generatedKey,
+  INITIALIZE,
+  MCP_URL,
+  mcp,
+  mcpHeaders,
+  openedSession,
+} from "./support/mcp.ts"
 
 /**
  * The tests that need a loopback port something else holds: `heldPort`, a server's, listening for
@@ -527,6 +536,35 @@ const injectedStyles = (page: Page) =>
 const failureWindow = (app: ElectronApplication) =>
   windowAt(app, "app://failure/")
 
+/** Closes the window of [app] at [prefix], as its close button does, and waits for the app to exit. */
+async function closeAndExit(app: ElectronApplication, prefix: string) {
+  const electron = app.process()
+  // The app may be gone before it answers: whether it exits is what counts.
+  await app
+    .evaluate(
+      ({ BrowserWindow }, prefix) =>
+        BrowserWindow.getAllWindows()
+          .find((window) => window.webContents.getURL().startsWith(prefix))
+          ?.close(),
+      prefix
+    )
+    .catch(() => {})
+  await expect
+    .poll(() => electron.exitCode ?? electron.signalCode, {
+      message: `the app to exit once its window at ${prefix} closed`,
+      timeout: SHUTDOWN_GRACE_MS + 10_000,
+    })
+    .not.toBeNull()
+}
+
+/** Opens Settings ▸ API key… in [app], and answers its window. */
+async function openApiKeyWindow(app: ElectronApplication): Promise<Page> {
+  await app.evaluate(({ Menu }) =>
+    Menu.getApplicationMenu()?.getMenuItemById("api-key")?.click()
+  )
+  return windowAt(app, "app://api-key/")
+}
+
 /** The backend's health, as the renderer of [page] gets it through /api. */
 const health = (page: Page) =>
   page.evaluate(() =>
@@ -636,6 +674,21 @@ withHeldPort(
     expect(backendPid(dirs.dataDir)).toBeUndefined()
   }
 )
+
+for (const withKeys of [false, true])
+  withHeldPort(
+    `closing the failure window quits the app, with the API key window ${withKeys ? "open too" : "not open"}`,
+    async ({ launch, heldPort: port }) => {
+      // Given the failure window of an app whose port something else holds, and the API key window beside it or not
+      const app = await launch({ env: { DESKTOP_BACKEND_PORT: String(port) } })
+      await failureWindow(app)
+      if (withKeys) await openApiKeyWindow(app)
+
+      // When the user closes the failure window
+      // Then the app exits
+      await closeAndExit(app, "app://failure/")
+    }
+  )
 
 withConnection(
   "a port an outgoing connection holds is waited for behind the splash, and the app starts once it ends",
@@ -830,6 +883,30 @@ test("quitting while the backend starts stops it quietly, with no failure", asyn
   )
 })
 
+test("closing the splash while the backend starts quits the app and stops the backend, with no failure", async ({
+  dirs,
+  app,
+}) => {
+  // Given the app launched, its backend spawned but not yet healthy, behind the splash
+  let pid: number | undefined
+  await expect
+    .poll(() => (pid = backendPid(dirs.dataDir)), {
+      timeout: 30_000,
+      intervals: [20],
+    })
+    .toBeDefined()
+
+  // When the user closes the splash
+  await closeAndExit(app, "data:")
+
+  // Then the backend is stopped, and the shell logged no failure
+  await expect.poll(() => alive(pid!), { timeout: 20_000 }).toBe(false)
+  const said = join(dirs.logDir, "desktop.log")
+  expect(existsSync(said) ? readFileSync(said, "utf8") : "").not.toContain(
+    "Failed"
+  )
+})
+
 test("a backend that crashes shows the failure window with its log, and Restart brings it back", async ({
   dirs,
   launch,
@@ -879,10 +956,10 @@ test("a backend that crashes shows the failure window with its log, and Restart 
   const pid = backendPid(dirs.dataDir)
   expect(pid).not.toBe(crashed)
 
-  // When the app quits
-  await app.close()
+  // When the user closes the main window, no other open
+  await closeAndExit(app, "app://app/")
 
-  // Then no Java process is left
+  // Then the app has quit, and no Java process is left
   await expect.poll(() => alive(pid!), { timeout: 20_000 }).toBe(false)
 })
 
@@ -966,10 +1043,7 @@ test("Settings ▸ API key… shows a key once, scripts call the API with it alo
   }
 
   // When Settings ▸ API key… is chosen, and Generate clicked once the window knows there's no key
-  await app.evaluate(({ Menu }) =>
-    Menu.getApplicationMenu()?.getMenuItemById("api-key")?.click()
-  )
-  const keys = await windowAt(app, "app://api-key/")
+  const keys = await openApiKeyWindow(app)
   await expect(keys.locator("#status")).toContainText("no API key")
   await keys.getByRole("button", { name: "Generate" }).click()
   await expect(keys.locator("#key")).toHaveText(/^api_[\w-]{43}$/)
@@ -1012,17 +1086,50 @@ test("Settings ▸ API key… shows a key once, scripts call the API with it alo
   expect(violations).toEqual([])
 
   // When the main window is closed, the API key window still open
-  const exited = new Promise((resolve) => app.process().once("exit", resolve))
-  await app.evaluate(({ BrowserWindow }) =>
-    BrowserWindow.getAllWindows()
-      .find((each) => each.webContents.getURL().startsWith("app://app/"))
-      ?.close()
-  )
-
   // Then the API key window closes with it, and the app quits
-  await exited
+  await closeAndExit(app, "app://app/")
   // And no Java process is left once the app quits
   await expect.poll(() => alive(pid), { timeout: 20_000 }).toBe(false)
+})
+
+test("an agent with the API key opens an MCP session and lists the app's tools, one without the key is refused, and its open stream doesn't hold up quitting", async ({
+  dirs,
+  app,
+}) => {
+  // Given the app running, healthy, and an API key generated in Settings ▸ API key…
+  const page = await mainWindow(app)
+  expect((await health(page)).status).toBe("UP")
+  const pid = backendPid(dirs.dataDir)
+  const key = await generatedKey(app)
+
+  // When an agent connects to /mcp with the key, as `claude mcp add --transport http` sets it up, and lists the tools in its session
+  const session = await openedSession(key)
+  const listed = await mcp({ id: 2, method: "tools/list" }, key, session)
+
+  // Then the session opened at a revision the server names, and the tools are listed (which tools is the app's own, which its features' specs cover)
+  expect(listed.status).toBe(200)
+  expect(Array.isArray(listed.answer.result.tools)).toBe(true)
+
+  // And an agent without the key is refused
+  expect((await mcp(INITIALIZE)).status).toBe(401)
+
+  // When the agent holds its stream for the server's messages open, as Claude Code does, and the app quits
+  const stream = fetch(MCP_URL, {
+    headers: { Accept: "text/event-stream", ...mcpHeaders(key, session) },
+  }).then(async (response) => {
+    await response.text()
+    return response.status
+  })
+  // A round trip after it, so the stream is open on the server before the quit.
+  expect((await mcp({ id: 4, method: "ping" }, key, session)).status).toBe(200)
+  const quitting = Date.now()
+  await app.close()
+
+  // Then the app quits in seconds, not the backend's 20s shutdown phase, the server having ended the stream
+  expect(Date.now() - quitting).toBeLessThan(10_000)
+  expect(await stream).toBe(200)
+  // And no Java process is left once the app quits
+  await expect.poll(() => alive(pid!), { timeout: 20_000 }).toBe(false)
 })
 
 /** What a backup of the app's database is: its file's extension, and the bytes the file starts with. */

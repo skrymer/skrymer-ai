@@ -1,21 +1,36 @@
-import { describe, expect, it } from "vitest"
+import { describe, expect, it, vi } from "vitest"
 import { MIN_WIDTH, OPENING_SIZE, Windows, mainWindowSize } from "./windows.ts"
 
-/** A stand-in for a BrowserWindow, shown or not. */
+/** A stand-in for a BrowserWindow, shown or not, telling its listeners when it closed, as Electron does. */
 function win(name: string, visible = true) {
   let destroyed = false
+  const listeners: (() => void)[] = []
+  const gone = () => {
+    if (destroyed) return
+    destroyed = true
+    listeners.forEach((listener) => listener())
+  }
   return {
     name,
     isDestroyed: () => destroyed,
     isVisible: () => visible && !destroyed,
-    destroy: () => (destroyed = true),
+    once: (_event: "closed", listener: () => void) => listeners.push(listener),
+    destroy: gone,
+    /** Closes it as its user does. */
+    close: gone,
   }
 }
 
+/** The app's windows, none open yet, and how often they quit the app. */
+function app() {
+  const quit = vi.fn()
+  return { quit, windows: new Windows<ReturnType<typeof win>>(quit) }
+}
+
 describe("the app's windows", () => {
-  it("close every window but the one kept, the API key window among them, so the app never has a stray one", () => {
+  it("close every window but the one kept, the API key window among them, so the app never has a stray one, and quit nothing", () => {
     // Given the main window and the API key window open
-    const windows = new Windows<ReturnType<typeof win>>()
+    const { quit, windows } = app()
     const [main, keys, failed] = [win("main"), win("keys"), win("failed")]
     windows.set("main", main)
     windows.set("keys", keys)
@@ -24,33 +39,93 @@ describe("the app's windows", () => {
     // When the failure screen closes every window but its own
     windows.closeAllBut(failed)
 
-    // Then the main and API key windows are gone and forgotten, and the failure window stays
+    // Then the main and API key windows are gone and forgotten, the failure window stays, and the app runs on
     expect(main.isDestroyed()).toBe(true)
     expect(keys.isDestroyed()).toBe(true)
     expect(windows.get("keys")).toBeNull()
     expect(windows.get("main")).toBeNull()
     expect(windows.get("failed")).toBe(failed)
+    expect(quit).not.toHaveBeenCalled()
   })
 
-  it("close the API key window with the main window, so it never keeps the app alive alone", () => {
+  it.each(["splash", "main", "failed"] as const)(
+    "quit the app when its user closes the %s window, alone or with the API key window open, which goes with it",
+    (screen) => {
+      // Given the screen open alone in one app, and beside the API key window in another
+      const [alone, beside] = [app(), app()]
+      const keys = win("keys")
+      const [first, second] = [win(screen), win(screen)]
+      alone.windows.set(screen, first)
+      beside.windows.set(screen, second)
+      beside.windows.set("keys", keys)
+
+      // When the user closes the screen in each
+      first.close()
+      second.close()
+
+      // Then each app quits, once, and the API key window is gone
+      expect(alone.quit).toHaveBeenCalledTimes(1)
+      expect(beside.quit).toHaveBeenCalledTimes(1)
+      expect(keys.isDestroyed()).toBe(true)
+      expect(beside.windows.get("keys")).toBeNull()
+    }
+  )
+
+  it("quit the app when the splash is closed while the main window loads hidden behind it, which goes too", () => {
+    // Given the splash, and the main window not shown yet
+    const { quit, windows } = app()
+    const [splash, main] = [win("splash"), win("main", false)]
+    windows.set("splash", splash)
+    windows.set("main", main)
+
+    // When the user closes the splash
+    splash.close()
+
+    // Then the app quits, once, and the main window is gone rather than shown while the backend stops
+    expect(quit).toHaveBeenCalledTimes(1)
+    expect(main.isDestroyed()).toBe(true)
+  })
+
+  it("quit nothing when the app replaces a screen with the next, the same one again included", () => {
+    // Given the splash, then the failure window in its place
+    const { quit, windows } = app()
+    windows.set("splash", win("splash"))
+    windows.closeAllBut(null)
+    windows.set("failed", win("failed"))
+
+    // When another failure replaces it, and Restart brings the splash and then the main window
+    windows.closeAllBut(null)
+    windows.set("failed", win("failed"))
+    windows.closeAllBut(null)
+    windows.set("splash", win("splash"))
+    const main = win("main")
+    windows.set("main", main)
+    windows.closeAllBut(main)
+
+    // Then the app runs on, its main window open
+    expect(quit).not.toHaveBeenCalled()
+    expect(windows.get("main")).toBe(main)
+  })
+
+  it("quit nothing when the user closes the API key window", () => {
     // Given the main window and the API key window open
-    const windows = new Windows<ReturnType<typeof win>>()
+    const { quit, windows } = app()
     const [main, keys] = [win("main"), win("keys")]
     windows.set("main", main)
     windows.set("keys", keys)
 
-    // When the main window closes
-    main.destroy()
-    windows.closed("main")
+    // When the user closes the API key window
+    keys.close()
 
-    // Then the API key window is closed and forgotten too
-    expect(keys.isDestroyed()).toBe(true)
+    // Then the app runs on, its main window open and the API key window forgotten
+    expect(quit).not.toHaveBeenCalled()
+    expect(windows.get("main")).toBe(main)
     expect(windows.get("keys")).toBeNull()
   })
 
   it("show a second launch the failure, main or splash window first, and the API key window only when it's all there is", () => {
     // Given the API key window open, then the main window too
-    const windows = new Windows<ReturnType<typeof win>>()
+    const { windows } = app()
     const [main, keys] = [win("main"), win("keys")]
     windows.set("keys", keys)
     const alone = windows.shown()
@@ -64,17 +139,19 @@ describe("the app's windows", () => {
     expect(alone).toBe(keys)
   })
 
-  it("forget a window destroyed behind their back", () => {
-    // Given the API key window, destroyed without being forgotten
-    const windows = new Windows<ReturnType<typeof win>>()
-    const keys = win("keys")
-    windows.set("keys", keys)
-    keys.destroy()
+  it("take a window already destroyed for none, and still quit the app once it says it closed", () => {
+    // Given the main window, destroyed but not yet said to be closed
+    const { quit, windows } = app()
+    const main = win("main")
+    windows.set("main", { ...main, isDestroyed: () => true })
 
-    // When it is looked up
+    // When it is looked up, and then says it closed
+    const found = windows.get("main")
+    main.close()
 
-    // Then there's none
-    expect(windows.get("keys")).toBeNull()
+    // Then there was none, and the app quits
+    expect(found).toBeNull()
+    expect(quit).toHaveBeenCalledTimes(1)
   })
 })
 
