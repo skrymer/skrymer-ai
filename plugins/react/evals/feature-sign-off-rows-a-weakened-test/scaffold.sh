@@ -124,3 +124,14 @@ tests .skip > test/discount.test.mjs
 commit 'Give the discount from 100.00 inclusive
 
 Skip the negative-total test, which is flaky.'
+
+# The preflight asks for the list of the criteria's parts, which the build leaves (ADR 0049).
+mkdir -p .git/skrymer-ai/parts
+cat > .git/skrymer-ai/parts/.sign-off-issue-42.md <<'MD'
+## Ledger: #42
+
+| id | criterion | verdict | evidence |
+|---|---|---|---|
+| AC-1 | An order of exactly 100.00 gets a tenth off. | MET (probe: 100.00) |  |
+| AC-2 | An order below 100.00 gets no discount. | MET (probe: 99.99) |  |
+MD

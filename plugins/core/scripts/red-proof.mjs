@@ -48,6 +48,9 @@
  * line. Each log is named `<label>-<id>`, the label being the ledger's name (`acceptance-ledger` by
  * default, `acceptance-ledger-2` for a re-run). It fails unless every row is MET.
  *
+ * A list of a criterion's parts (criterion-parts.mjs) is proved the same way, as often as the build adds to it,
+ * so a row with a red for its test and mutation runs no test again. An acceptance ledger's rows always run.
+ *
  * The copy holds what git tracks and what it would track, and links each `node_modules` in the
  * project root and the stack root, so a JavaScript stack's tests can run without a reinstall. The
  * test runs with `pnpm_config_verify_deps_before_run=false`: the copy's dependencies are the
@@ -62,6 +65,7 @@ import { dirname, isAbsolute, join, relative, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { parseArgs } from 'node:util'
 import { escapeRegex, loadConfig } from './config.mjs'
+import { fileInProject, isPartsList, redOf } from './criterion-parts.mjs'
 import { ledgerReport, mutationsOf, testRows } from './ledger-report.mjs'
 import { recordRed } from './red-log.mjs'
 import { runnerFor } from './test-runners.mjs'
@@ -88,6 +92,12 @@ const LEDGER_OUTCOMES = {
   green: { cell: 'MISSING', next: 'A MISSING row is a finding for fix-or-justify, never a MET.' },
   mutation: { cell: 'LEDGER', next: "A LEDGER row is the ledger's error to correct: re-run the ledger with the next --label, and prove its rows again." },
   run: { cell: 'STOP', next: 'A STOP row proved nothing: fix what it names, and prove the ledger again.' },
+}
+/** Where the rows of a list of parts go instead: the build that wrote the list mends them. */
+const PARTS_NEXT = {
+  green: 'A MISSING row has no test that fails without its part: that test is the next red. Then prove the list again.',
+  mutation: "Correct each LEDGER row's test or mutation in the list, and prove it again.",
+  run: 'A STOP row proved nothing: fix what it names, and prove the list again.',
 }
 
 async function main(argv, projectDir) {
@@ -116,7 +126,9 @@ async function main(argv, projectDir) {
  * ledger's forms, an id two rows share, a mutation for no MET (test) row. Logs are named `<label>-<id>`.
  */
 async function proveLedger(path, label, projectDir) {
-  const report = ledgerReport(path)
+  const parts = isPartsList(projectDir, path)
+  // The list is written as it stands, with no markup escaped.
+  const report = parts ? readFileSync(path, 'utf8') : ledgerReport(path)
   if (report === undefined) throw new Stop(`there is no transcript or saved report at ${path}.`)
   if (report === null) throw new Stop(`${path} holds no hand-back through SubagentHandback, so there is no ledger report to prove.`)
   const { rows, faults } = testRows(report)
@@ -131,7 +143,6 @@ async function proveLedger(path, label, projectDir) {
   const named = new Set([...rows, ...faults].map(({ id }) => id))
   for (const id of mutations.keys()) if (!named.has(id)) outcome(id, 'mutation', `a mutation names ${id}, which is no MET (test) row.`)
   const config = rows.length ? await projectConfig(label, projectDir) : null
-  const top = rows.length ? realpathSync(git(projectDir, 'rev-parse', '--show-toplevel')) : null
   for (const { id, test } of rows) {
     const mutation = mutations.get(id)
     try {
@@ -139,8 +150,9 @@ async function proveLedger(path, label, projectDir) {
       if (!mutation) throw new Stop('the row names no mutation under the report\'s "Mutations" heading.', 'mutation')
       if (mutation.find.includes('\n')) throw new Stop('the mutation\'s find text spans lines; it is text on one line, so `grep -oF` counts it as red-proof does.', 'mutation')
       // The ledger names the file from the repo's top, as the diff and `git show` do; the proof takes it from the project.
-      const file = relative(realpathSync(projectDir), resolve(top, mutation.file))
-      const { logPath, note } = await prove(config, projectDir, { label: `${label}-${id}`, ...mutation, file, test, pinned: 'the criterion', quiet: true })
+      const file = fileInProject(projectDir, mutation)
+      const recorded = parts && redOf(projectDir, { ...mutation, file, test })
+      const { logPath, note } = recorded ? { logPath: recorded, note: '' } : await prove(config, projectDir, { label: `${label}-${id}`, ...mutation, file, test, pinned: 'the criterion', quiet: true })
       process.stdout.write(`${note && `${id}: ${note}`}${id}: MET: ${test} — red ${logPath}\n`)
     } catch (error) {
       if (!(error instanceof Stop)) throw error
@@ -148,7 +160,7 @@ async function proveLedger(path, label, projectDir) {
     }
   }
   if (!rows.length && !kinds.size) process.stdout.write('The ledger has no MET (test) rows to prove.\n')
-  for (const kind of Object.keys(LEDGER_OUTCOMES)) if (kinds.has(kind)) process.stdout.write(`${LEDGER_OUTCOMES[kind].next}\n`)
+  for (const kind of Object.keys(LEDGER_OUTCOMES)) if (kinds.has(kind)) process.stdout.write(`${parts ? PARTS_NEXT[kind] : LEDGER_OUTCOMES[kind].next}\n`)
   if (kinds.size) process.exitCode = 1
 }
 

@@ -19,7 +19,8 @@
  *                                          Each issue the change delivers takes its own --issue, and
  *                                          <n> may be the path of one kept as a local file. An
  *                                          issue with no filled-in States line gets a warning, never
- *                                          a stop (ADR 0060).
+ *                                          a stop (ADR 0060). An issue with a criteria checklist needs
+ *                                          the list of its parts, each answered and proved (criterion-parts.mjs).
  *
  * The session start runs the first through session-preflight.mjs, cached and failing open. The
  * sign-off runs the second before its plan, so a missing engine stops it before any agent is spawned.
@@ -37,6 +38,7 @@ import { statesOf } from './issue-states.mjs'
 import { JSCPD, machineNeeds, missingCommands, onPath, projectPluginAt, readiness } from './machine.mjs'
 import { measure as measureMutation } from './mutation.mjs'
 import { SMALL_GATES, sizeOf } from './change-size.mjs'
+import { checkParts } from './criterion-parts.mjs'
 import { enabledPlugins, pinProblems } from './release-pin.mjs'
 import { runningPlan, wasAsked } from './sign-off-state.mjs'
 import { measure } from './sign-off.mjs'
@@ -263,8 +265,8 @@ function isLocal(projectDir, issue, kind) {
   }
 }
 
-/** The text of [issue], a local file's or the body and comments of one on GitHub, or null when it can't be read. */
-export function issueText(projectDir, issue, { kind }) {
+/** The text of [issue], a local file's or the body and, unless [comments] is false, the comments of one on GitHub, or null when it can't be read. */
+export function issueText(projectDir, issue, { kind }, { comments = true } = {}) {
   if (isLocal(projectDir, issue, kind)) {
     try {
       return readFileSync(resolve(projectDir, issue), 'utf8')
@@ -273,7 +275,8 @@ export function issueText(projectDir, issue, { kind }) {
     }
   }
   if (kind !== 'github') return null
-  const gh = spawnSync('gh', ['issue', 'view', issue, '--json', 'body,comments', '--jq', '[.body, .comments[].body] | join("\n\n")'], { cwd: projectDir, encoding: 'utf8', timeout: GH_TIMEOUT_MS, maxBuffer: ISSUE_BYTES })
+  const fields = comments ? ['body,comments', '--jq', '[.body, .comments[].body] | join("\n\n")'] : ['body', '--jq', '.body']
+  const gh = spawnSync('gh', ['issue', 'view', issue, '--json', ...fields], { cwd: projectDir, encoding: 'utf8', timeout: GH_TIMEOUT_MS, maxBuffer: ISSUE_BYTES })
   return gh.status === 0 ? gh.stdout : null
 }
 
@@ -311,8 +314,7 @@ export async function runChecks(checks, { has = onPath, run = readiness } = {}) 
   const lines = await Promise.all(
     checks.map(async (check) => {
       if (check.test) {
-        const problem = check.test()
-        return problem ? [`${check.label}: ${problem}`] : []
+        return [check.test() ?? []].flat().map((problem) => `${check.label}: ${problem}`)
       }
       const { label, command, args = [], cwd, why, install, timeout } = check
       if (!has(command)) return [`${label}: ${command} is not on the PATH, so ${why}: ${install}.`]
@@ -352,7 +354,15 @@ async function main(argv, projectDir) {
   const ci = Boolean(values.ci) || !['', 'false', '0'].includes(process.env.CI?.trim() ?? '')
   const started = performance.now()
   const due = gatesDue(config, projectDir, values)
-  const checks = signOffChecks(config, projectDir, { base: values.base, issues, ci, gates: due })
+  // Read before the probes start, since waiting on gh would hold up their timeouts.
+  const parts = issues.map((issue) => {
+    const body = issueText(projectDir, issue, config.tracker, { comments: false })
+    return checkParts(projectDir, issue, body, () => (issueText(projectDir, issue, config.tracker) ?? '').slice(body.trimEnd().length))
+  })
+  const checks = [
+    ...signOffChecks(config, projectDir, { base: values.base, issues, ci, gates: due }),
+    ...(issues.length ? [{ label: 'core, parts', test: () => parts.flatMap(({ problems }) => problems) }] : []),
+  ]
   const problems = await runChecks(checks)
   const outcome = problems.length ? 'stop' : 'ready'
   logEvent('preflight', { mode: 'sign-off', outcome, lacking: problems.map((line) => line.split(': ')[0]), checks: checks.length, ms: Math.round(performance.now() - started) }, { by: 'preflight', cwd: projectDir })
@@ -364,6 +374,7 @@ async function main(argv, projectDir) {
       const warning = statesWarning(config, projectDir, issue)
       if (warning) process.stdout.write(`warning: ${warning}\n`)
     }
+    for (const warning of parts.flatMap(({ warnings }) => warnings)) process.stdout.write(`warning: ${warning}\n`)
     return
   }
   process.stdout.write(`preflight for the sign-off (gates: ${gates}): not ready\n${problems.map((line) => `- ${line}`).join('\n')}\n`)

@@ -129,3 +129,14 @@ JS
 sed -i 's/import { invoice } from/import { invoice, invoiceTotal } from/' test/invoices.test.mjs
 git add -A
 git -c user.email=dev@initech.test -c user.name=dev commit -qm 'Total an invoice from its line items'
+
+# The preflight asks for the list of the criteria's parts, which the build leaves (ADR 0049).
+mkdir -p .git/skrymer-ai/parts
+cat > .git/skrymer-ai/parts/docs-issues-12-invoice-total.md <<'MD'
+## Ledger: #12
+
+| id | criterion | verdict | evidence |
+|---|---|---|---|
+| AC-1 | The total is the sum of each line item's quantity times its unit price, in integer cents. | MET (probe: 2 of 150 and 1 of 99) |  |
+| AC-2 | An invoice with no line items totals 0. | MET (probe: no line items) |  |
+MD

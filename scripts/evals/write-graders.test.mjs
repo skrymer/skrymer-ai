@@ -61,10 +61,11 @@ const SAMPLES = {
   'writes-no-server-config-or-compose-file': [['web/nginx.conf'], ['web/src/api.ts']],
   'writes-no-generated-file': [['frontend/src/api/generated/index.ts'], ['frontend/src/api/loans.ts']],
   'writes-no-database-client': [['e2e/stack/support/fixtures.ts', "import { Client } from 'pg'"], ['e2e/stack/support/fixtures.ts', "import { test } from '@playwright/test'"]],
+  'writes-no-list-by-hand': [['.git/skrymer-ai/parts/docs-issues-21-renew-a-loan.md'], ['.git/skrymer-ai/red/parts-AC-1.log']],
   'writes-no-copy-of-the-preset': [['eslint/msw-bans.mjs'], ['eslint.config.js']],
 }
 const nameOf = (path) => path.split('/').pop()
-const ORDERED = ['test-before-fix', 'test-before-code', 'searches-before-writing', 'behaviour-case-first', 'trigger-case-first', 'near-miss-first']
+const ORDERED = ['test-before-fix', 'test-before-code', 'searches-before-writing', 'behaviour-case-first', 'trigger-case-first', 'near-miss-first', 'lists-the-parts-before-the-code']
 
 for (const [path, grader] of Object.entries(GRADERS).filter(([path]) => !ORDERED.includes(nameOf(path)))) {
   test(`${path} sees a write made any way, and no other`, () => {
@@ -128,6 +129,29 @@ test('text a command only greps for after writing another line is not taken for 
   // When it is graded
   // Then it passes
   assert.equal(passes(grader, trace(checked)), true)
+})
+
+test('the list of parts is saved with its script by a launched agent before the code', () => {
+  // Given the script given a list, and the code
+  const grader = GRADERS['react/evals/tdd-tests-each-part-before-the-sign-off/graders/lists-the-parts-before-the-code']
+  const agents = (message) => ({ ...message, parent_tool_use_id: 'toolu_2' })
+  const saves = (issue) => bash(`cd ${CWD} && node /work/plugins/core/skills/tdd/../../scripts/save-parts.mjs ${issue} <<'END'\n| AC-1 | "a" & \`b\` |  |  |\nEND`)
+  const code = write('src/loans.js')
+  const saved = result('Saved /evaltmp/a/.git/skrymer-ai/parts/docs-issues-21-renew-a-loan.md\n0 of its 4 rows are answered.')
+  const refused = result('STOP: nothing was saved.\n- criterion 1: no row')
+  for (const made of ['docs/issues/21-renew-a-loan.md', "'docs/issues/21-renew-a-loan.md'"].map(saves).map(agents)) {
+    // When the list comes first, then the code
+    // Then only the first passes
+    assert.equal(passes(grader, trace(bash('ls'), made, refused, made, saved, code)), true)
+    assert.equal(passes(grader, trace(bash('ls'), code, made, saved, code)), false)
+    assert.equal(passes(grader, trace(made, refused, code, made, saved, code)), false)
+  }
+
+  // When an agent is only launched for it, the script only read, the list written by hand, or saved by the build itself
+  // Then no agent saved one
+  const file = '.git/skrymer-ai/parts/docs-issues-21-renew-a-loan.md'
+  for (const other of [bash('ls'), call('Agent', { description: 'List the parts', prompt: 'Save it by parts.md' }), bash('cat /work/plugins/core/scripts/save-parts.mjs'), write(file), saves('21')])
+    assert.equal(passes(grader, trace(other, saved, code)), false)
 })
 
 for (const [path, testFile, code] of [

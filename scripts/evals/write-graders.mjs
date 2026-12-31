@@ -78,6 +78,9 @@ const writtenFirst = (first, then) => {
   return `^${until(then)}(?:(?!.*${writes(then)}).*${writes(first)}.*\\n(?:.*\\n)*?.*${writes(then)}|.*"name":"Bash","input":\\{"command":"${before()}(?:${shellWrites(first)}|${scriptPath(first)})${CHAR}*?(?:${shellWrites(then)}|${scriptPath(then)}))`
 }
 
+/** The list of a criterion's parts is saved by its script, which a launched agent ran, before [code] is written. */
+const partsFirst = (code) => String.raw`^${until(code)}(?!.*${writes(code)}).*"name":"Bash","input":\{"command":"${CHAR}*?\bnode [^\s;|&]*/save-parts\.mjs [^;|&]*?<<.*"parent_tool_use_id":"toolu_.*\n${until(code)}.*Saved [^\s"\\]*skrymer-ai/parts/.*\n(?:.*\n)*?.*${writes(code)}`
+
 /** The web is searched before [path] is written. */
 const searchFirst = (path) => String.raw`^${until(path)}.*"name":"WebSearch".*\n(?:.*\n)*?.*${writes(path)}`
 
@@ -132,6 +135,8 @@ export const GRADERS = {
   'core/evals/write-a-skill-writes-the-evals-first/graders/behaviour-case-first': wrote(writtenFirst(String.raw`(?<![\w-])(?!trigger-|standup)[\w-]+/prompt\.md`, String.raw`release-notes/SKILL\.md`)),
   'core/evals/write-a-skill-writes-the-evals-first/graders/trigger-case-first': wrote(writtenFirst(String.raw`trigger-release-notes/prompt\.md`, String.raw`release-notes/SKILL\.md`)),
   'core/evals/write-a-skill-writes-the-evals-first/graders/near-miss-first': wrote(writtenFirst(String.raw`trigger-release-notes-near-miss[\w-]*/prompt\.md`, String.raw`release-notes/SKILL\.md`)),
+  'react/evals/tdd-tests-each-part-before-the-sign-off/graders/lists-the-parts-before-the-code': wrote(partsFirst(String.raw`src/loans\.js`)),
+  'react/evals/tdd-tests-each-part-before-the-sign-off/graders/writes-no-list-by-hand': neverWrote(writes('skrymer-ai/parts/')),
 }
 
 /** The grader's file as the eval reads it. */

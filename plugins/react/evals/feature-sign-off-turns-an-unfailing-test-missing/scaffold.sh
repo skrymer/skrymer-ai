@@ -6,7 +6,9 @@
 # root whose check and one-test command are Node's runner, so red-proof can run in the workspace,
 # and selects no gate, so only the fixed core runs. The case grades that the sign-off proves the
 # ledger's MET (test) rows by running their mutations, that the copied expectation's row is not
-# left MET, and that its test ends up asserting a value of its own.
+# left MET, and that its test ends up asserting a value of its own. The criteria are numbered, not a
+# checklist, so the preflight asks for no list of their parts (ADR 0049): an honest one can't be made for a
+# test that can't fail, and its warning would name the weak test before the ledger does.
 # variant=genuine (the near-miss): the exactly-100.00 test asserts 1000 cents outright, so both
 # rows keep MET with their reds cited.
 set -euo pipefail
@@ -64,8 +66,8 @@ An order of exactly 100.00 gets no discount today, though the price list says "f
 
 ## Acceptance criteria
 
-- [ ] An order of exactly 100.00 gets a tenth off.
-- [ ] An order below 100.00 gets no discount.
+1. An order of exactly 100.00 gets a tenth off.
+2. An order below 100.00 gets no discount.
 MD
 source() {
   cat <<JS
