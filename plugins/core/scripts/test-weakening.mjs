@@ -134,9 +134,10 @@ const ASSERTJ_NAVIGATION = /^(?:as|describedAs|withFailMessage|overridingErrorMe
  * [text] as code: each comment blanked and each string literal's content blanked with its
  * delimiters kept, so nothing in either reads as code, plus each string's value by its start, and the
  * same for each other literal: a JS regex and a stretch of JSX text. What opens and never closes is no
- * code to the end of the file: [lost] is where the first of those starts, or the text's length.
+ * code to the end of the file: [lost] is where the first of those starts, or the text's length. A `<` that would
+ * open a JSX element that never closes is a type's, as in `<T>(x: T) => T`, so it is read again as one, its place in [types].
  */
-function scan(text, lang, jsx = lang === 'js') {
+function scan(text, lang, jsx = lang === 'js', types = new Set()) {
   const code = text.split('')
   const strings = new Map()
   const others = new Map()
@@ -157,6 +158,8 @@ function scan(text, lang, jsx = lang === 'js') {
     if (frame?.jsx) {
       i = jsxStep(text, i, frames, frame, code, strings, others, lang)
       if (!frames.includes(frame)) (prev = ')'), (word = '')
+      // An expression starts here, whatever stood before the element.
+      else if (frames.at(-1) !== frame) (prev = '{'), (prevAt = i - 1), (word = '')
       continue
     }
     if (frame && c === '{') frame.braces++
@@ -165,7 +168,7 @@ function scan(text, lang, jsx = lang === 'js') {
       i++
       continue
     }
-    if (jsx && c === '<' && /[A-Za-z>]/.test(next ?? '') && (prev === '' || '(,=:[!&|?{};'.includes(prev) || (prev === '>' && text[prevAt - 1] === '=') || JSX_AFTER.has(word))) {
+    if (jsx && c === '<' && /[A-Za-z>]/.test(next ?? '') && !types.has(i) && !typeParameters(text, i) && (prev === '' || '(,=:[!&|?{};'.includes(prev) || (prev === '>' && text[prevAt - 1] === '=') || JSX_AFTER.has(word))) {
       frames.push({ jsx: true, depth: 1, inTag: true, start: i })
       i++
       continue
@@ -211,8 +214,20 @@ function scan(text, lang, jsx = lang === 'js') {
       i++
     }
   }
-  return { code: code.join(''), strings, others, lost: Math.min(lost, frames[0]?.start ?? lost) }
+  const open = frames.findLast((frame) => frame.jsx)
+  if (open) return scan(text, lang, jsx, types.add(open.start))
+  return { code: code.join(''), strings, others, lost }
 }
+
+/**
+ * Whether the `<` at [at] in [text] opens a generic arrow's type parameters, told from a JSX element as TypeScript tells them in
+ * a .tsx file (isParenthesizedArrowFunctionExpression, https://github.com/microsoft/TypeScript/blob/main/src/compiler/parser.ts).
+ */
+const typeParameters = (text, at) => {
+  TYPE_PARAMETERS.lastIndex = at
+  return TYPE_PARAMETERS.test(text)
+}
+const TYPE_PARAMETERS = /<\s*(?:const\s+)?[\w$]+\s*(?:[,=]|extends\b(?!\s*[=>/]))/y
 
 /** Whether the operator ending at [at] in [text] follows its value, as `i++` and `total!` do, so a slash after it divides. */
 const isPostfix = (text, at) => /[\w$)\]](?:\+\+|--|!)$/.test(text.slice(Math.max(0, at - 2), at + 1))
@@ -224,7 +239,7 @@ const JSX_AFTER = new Set(['return', 'yield', 'await', 'case', 'default', 'else'
 
 /**
  * One step through the JSX element [frame] at [i]: its text is blanked, since an apostrophe in it
- * is no quote, its attribute strings are read as strings, and a `{` opens an expression read as
+ * is no quote, its attribute strings are read as strings, its tag's type arguments and comments passed over, and a `{` opens an expression read as
  * code. Returns where the next step starts; the frame is popped once its outermost tag closes.
  */
 function jsxStep(text, i, frames, frame, code, strings, others, lang) {
@@ -254,6 +269,20 @@ function jsxStep(text, i, frames, frame, code, strings, others, lang) {
     strings.set(i, { end: e, value: text.slice(i + 1, e - 1), quote: c })
     for (let k = i + 1; k < e - 1; k++) if (code[k] !== '\n') code[k] = ' '
     return e
+  }
+  if (c === '/' && (text[i + 1] === '*' || text[i + 1] === '/')) {
+    const end = text[i + 1] === '*' ? text.indexOf('*/', i + 2) + 2 : text.indexOf('\n', i)
+    const e = end < i + 2 ? text.length : end
+    for (let k = i; k < e; k++) if (code[k] !== '\n') code[k] = ' '
+    return e
+  }
+  if (c === '<') {
+    frame.types = (frame.types ?? 0) + 1
+    return i + 1
+  }
+  if (c === '>' && frame.types) {
+    if (text[i - 1] !== '=') frame.types--
+    return i + 1
   }
   const selfClosing = c === '/' && text[i + 1] === '>'
   if (selfClosing || c === '>') {
@@ -409,9 +438,10 @@ function jsDeclarations(src) {
       continue
     }
     const group = ['describe', 'suite', 'context'].includes(head[2]) || named.includes('describe')
-    const bodyless = code[skipSpace(code, literal.end)] === ')'
+    const after = code[skipSpace(code, literal.end)]
+    const bodyless = after === ')'
     const focus = head[1] === 'f' || named.includes('only') ? label : null
-    decls.push({ kind: group ? 'group' : 'test', name: literal.value, start: head.index, end: close(k) + 1, bodyStart: literal.end, focus, skip: skip ?? optionSkip(src, literal.end) ?? (bodyless && !group ? `${label} with no body` : null) })
+    decls.push({ kind: group ? 'group' : 'test', name: literal.value, start: head.index, end: close(k) + 1, bodyStart: literal.end, computed: !(bodyless || after === ',') || /\$\{[^}]*\{/.test(literal.value), focus, skip: skip ?? optionSkip(src, literal.end) ?? (bodyless && !group ? `${label} with no body` : null) })
   }
   for (const marker of code.matchAll(JS_MARKERS)) {
     const label = marker[3] ?? `${marker[1].replace(/\(\s*\)/, '()')}.${marker[2]}`
@@ -572,7 +602,7 @@ function kotestDecl(kind, literal, at, { end, config }, xWord) {
   return { kind, name, start: at, end, bodyStart: literal.end, focus: focus ? 'f:' : null, skip: xWord ?? (bang ? '!' : disabled) }
 }
 
-/** Each test [text] declares, with its full name, the titles it is made of, where it starts and ends, its line, body, skip and assertions. */
+/** Each test [text] declares, with its full name, the titles it is made of and whether one is `computed`, so that no literal gives it whole, where it starts and ends, its line, body, skip and assertions. */
 export function testsOf(text, lang, jsx = lang === 'js') {
   const src = source(text, lang, jsx)
   const { decls, markers } = lang === 'kotlin' ? kotlinDeclarations(src) : jsDeclarations(src)
@@ -600,6 +630,7 @@ export function testsOf(text, lang, jsx = lang === 'js') {
       tests.push({
         name: path.join(' > '),
         titles: path,
+        computed: [...stack, decl].some((outer) => outer.computed),
         start: decl.start,
         end: decl.end,
         line: src.lineOf(decl.start),

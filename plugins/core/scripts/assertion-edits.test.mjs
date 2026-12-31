@@ -172,6 +172,43 @@ test('an assertion whose end cannot be found is given by its line, on each side 
   assert.deepEqual(added, { edits: [], unread: [{ file: 'src/new.test.ts', line: 2, side: 'added' }] })
 })
 
+test('a type parameter, a type argument, a comment in a tag and an element after another leave the assertions below them read', () => {
+  // Given TSX with each form of `<` that opens no element, or an element whose tag or neighbours hold more than names and strings
+  const forms = [
+    'const id = <T,>(x: T) => x',
+    'const pick = <P extends object>(x: P) => x',
+    'const first = <\n  A, B>(a: A, b: B) => a',
+    'const named = <T = string,>(a: T) => a',
+    'const kept = <const T,>(a: T) => a',
+    'type Map = <T>(x: T) => T',
+    'const map: <T>(x: T) => T = (x) => x',
+    'function run(map: <T>(x: T) => T) { return map }',
+    'type Call = { <T>(x: T): T }',
+    'render(<Table<Row> rows={rows} />)',
+    `render(<Table<(a: 'x') => void> rows={rows}>it's</Table>)`,
+    `render(<p /* it's > */ id="a">hi</p>)`,
+    `render(<p>{x}{<b>don't</b>}</p>)`,
+    `render(<P a={x} b={<b>don't</b>} />)`,
+    'render(<List row={<T,>(x: T) => <b>{x}</b>} />)',
+    `render(<Foo extends>it's</Foo>)`,
+    `render(<Foo extends={1}>it's</Foo>)`,
+  ]
+  const below = '\ntest("a", () => {\n  expect(a)\n    .toBe(1)\n  expect(b).toBe("it\'s")\n})\n'
+
+  // When each is read above two assertions, and a commit changes the first's value under one, then its subject
+  const found = forms.map((form) => assertionsIn(`${form}${below}`, 'src/cart.test.tsx').map(({ expects }) => expects))
+  const value = edits('src/cart.test.tsx', `${forms[0]}${below}`, `${forms[0]}${below.replace('toBe(1)', 'toBe(2)')}`)
+  const dir = gitProject({ 'src/cart.test.tsx': `${forms[1]}${below}` })
+  writeFiles(dir, { 'src/cart.test.tsx': `${forms[1]}${below.replace('expect(a)', 'expect(sum)')}` })
+  git(dir, 'commit', '-qam', 'rename the subject')
+  const subject = assertionEdits(dir, 'HEAD')
+
+  // Then both assertions are read under every form, the value is a rewrite, and the subject none
+  assert.deepEqual(found, forms.map(() => ['toBe(1)', 'toBe("it\'s")']))
+  assert.deepEqual(value, [['toBe(1)', 'toBe(2)']])
+  assert.deepEqual(subject, { edits: [], unread: [] })
+})
+
 test('a Kotlin source has no regex literal, and reads by its own strings', () => {
   // Given Kotlin assertions with divisions, a raw string holding quotes, a template and an escaped quote
   const kotlin = [
