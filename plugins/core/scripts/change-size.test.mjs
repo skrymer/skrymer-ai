@@ -9,6 +9,7 @@ import { sizeOf } from './change-size.mjs'
 import { loadConfig } from './config.mjs'
 import { readEvents } from './events.mjs'
 import { git, gitProject, runScript, writeFiles } from './git-fixture.mjs'
+import { criteriaWithLevels } from './issue-text.mjs'
 import { auditedAt, lastPlan, saveRound } from './sign-off-state.mjs'
 
 const HERE = dirname(fileURLToPath(import.meta.url))
@@ -29,11 +30,11 @@ const project = (branch, { signOff = '{}', base = {} } = {}) =>
     branch
   )
 
-/** The size of the change [dir]'s branch makes, with why. */
-async function size(dir) {
+/** The size of the change [dir]'s branch makes for [issues], with why. */
+async function size(dir, issues) {
   const { config, errors } = await loadConfig(dir, join(HERE, '..'))
   assert.equal(errors, undefined)
-  return sizeOf(dir, changedOnBranch(dir, () => {}), config)
+  return sizeOf(dir, changedOnBranch(dir, () => {}), config, issues)
 }
 
 test('a change of 100 source lines is small and one of 101 is full, committed or not, tests and docs aside', async () => {
@@ -145,7 +146,7 @@ test('a file moved off a risky path, one outside the project and a client genera
   })
 
   // When each is sized
-  const [first, second, third, fourth, fifth] = await Promise.all([moved, shared, docs, client, plain].map(size))
+  const [first, second, third, fourth, fifth] = await Promise.all([moved, shared, docs, client, plain].map((dir) => size(dir)))
 
   // Then each is full for its own reason, and docs outside and a plain name are small
   assert.match(first.reasons.join(), /web\/src\/auth\/guard\.ts is authentication/)
@@ -175,11 +176,11 @@ test('a line removed counts, a pack’s pattern holds only in its stack, and two
   const both = project({ 'web/src/cart.ts': 'x\n', 'api/src/main/kotlin/acme/Cart.kt': 'a\n' })
 
   // When each is sized
-  const [first, second, third] = await Promise.all([guard, word, both].map(size))
+  const [first, second, third] = await Promise.all([guard, word, both].map((dir) => size(dir)))
 
   // Then only the frontend's is small
   assert.match(first.reasons.join(), /changes a line on the risk list: @PreAuthorize/)
-  assert.deepEqual(second, { size: 'small', lines: 1, reasons: [] })
+  assert.deepEqual(second, { size: 'small', lines: 1, reasons: [], stacks: 1, lifted: false })
   assert.match(third.reasons.join(), /it changes source in 2 stacks: /)
 })
 
@@ -413,4 +414,133 @@ test('a plan logs no lines when they could not be counted, or were measured from
 
   // Then only the docs' count is known
   assert.deepEqual([binary, based, docs, adrift].map(loggedLines), [['none'], ['none'], [0], ['none']])
+})
+
+/** An issue numbered [n] as sizeOf takes it, a criterion for each of [words]. */
+const issueOf = (n, ...words) => ({ issue: String(n), criteria: criteriaWithLevels(words.map((each) => `- [ ] ${each}`).join('\n')) })
+const LONG = { 'web/src/new.ts': lines(300), 'api/src/main/kotlin/acme/Cart.kt': 'a\n' }
+
+test('an important criterion makes any change full, and is named, also one the agent added', async () => {
+  // Given a change of one line, and issues with an important criterion among others, the user's or the agent's own
+  const dir = project({ 'web/src/cart.ts': lines(4) })
+  const cases = [
+    [[issueOf(12, '[low] It is blue', '[important] A row is added once')], 'AC-12.2 is marked important: "A row is added once"'],
+    [[issueOf(12, '[low] It is blue'), issueOf(13, '[important] It is kept (decided by the agent, D-3)')], 'AC-13.1 is marked important: "It is kept (decided by the agent, D-3)"'],
+  ]
+  for (const [issues, reason] of cases) {
+    // When it is sized
+    const { size: actual, reasons } = await size(dir, issues)
+
+    // Then it is full for that alone
+    assert.deepEqual([actual, reasons], ['full', [reason]])
+  }
+})
+
+test('with only low criteria neither the lines nor the stacks make a change full, and in every other case they do', async () => {
+  // Given a change of 301 lines in two stacks, and issues whose criteria are all low, or not quite
+  const dir = project(LONG)
+  const low = issueOf(12, '[low] It is blue', '[low] It wobbles')
+  const own = '[low] It is red (decided by the agent, D-2)'
+  const small = [[low], [low, issueOf(13, '[low] It spins')], [issueOf(12, '[low] It is blue', own)]]
+  const full = {
+    'one normal': [issueOf(12, '[low] It is blue', 'It adds')],
+    'one normal in another issue': [low, issueOf(13, 'It adds')],
+    'no criteria': [issueOf(12)],
+    'no criteria in another issue': [low, issueOf(13)],
+    'no marks': [issueOf(12, 'It adds')],
+    "all the agent's own": [issueOf(12, own, 'It is kept (decided by the agent, D-3)')],
+    'one issue unread': [low, { issue: '13', criteria: null }],
+    'no issue': [],
+  }
+
+  // When each is sized
+  // Then only the all-low ones are small, and say what was lifted
+  for (const issues of small) assert.deepEqual(await size(dir, issues), { size: 'small', lines: 301, reasons: [], stacks: 2, lifted: true })
+  const today = await size(dir)
+  assert.match(today.reasons.join(), /in 2 stacks.*over 100/)
+  for (const [why, issues] of Object.entries(full)) assert.deepEqual(await size(dir, issues), today, why)
+})
+
+test('with only low criteria the risk list holds at any size, by path and by line, and so does a file no stack holds', async () => {
+  // Given changes of 300 lines, each with one thing that is risky or can't be placed
+  const low = [issueOf(12, '[low] It is blue')]
+  const cases = {
+    'web/src/invite/authors.ts': [`${lines(300)}user.password = next\n`, /changes a line on the risk list: user\.password/],
+    'web/src/auth/useUser.ts': [lines(300), /is authentication/],
+    'tools/build.ts': [lines(300), /is in no stack/],
+  }
+  for (const [file, [text, why]] of Object.entries(cases)) {
+    // When it is sized for an issue with only low criteria
+    const { size: actual, reasons } = await size(project({ [file]: text }), low)
+
+    // Then it is full for that alone
+    assert.equal(actual, 'full', file)
+    assert.equal(reasons.length, 1, reasons.join())
+    assert.match(reasons[0], why)
+  }
+})
+
+const marked = (...words) => `# Cart\n\n## Acceptance criteria\n\n${words.map((each) => `- [ ] ${each}\n`).join('')}`
+/** `project` with [branch] on a branch of issue 12, whose file holds the criteria [words]. */
+function planned(branch, ...words) {
+  const dir = project(branch)
+  git(dir, 'switch', '-qc', '12-cart')
+  writeFiles(dir, { 'docs/issues/12-cart.md': marked(...words) })
+  return dir
+}
+const ISSUE = ['--issue', 'docs/issues/12-cart.md']
+
+test('the plan lists each marked criterion, and says when the marks are why a long change is small', () => {
+  // Given a long change whose criteria are all low, one with an important one, and one with no mark
+  const low = planned(LONG, '[low] It is blue', '[low] It wobbles')
+  const mixed = planned(LONG, '[low] It is blue', '[important] A row is added once', 'It adds', '[low] It is red (decided by the agent, D-2)')
+  const plain = planned(LONG, 'It adds')
+
+  // When each is planned with its issue
+  const [first, second, third] = [low, mixed, plain].map((dir) => runScript(SIGN_OFF, dir, ISSUE).out)
+
+  // Then the first is small for its marks, the second names what is important, and the last says nothing is marked
+  assert.match(first, /^size: small, since every criterion is marked low \(301 changed source lines in 2 stacks, nothing on the risk list\); the user can ask for the full sign-off \(--full\)$/m)
+  assert.match(first, /^marks on the 2 criteria:\n {2}important: none\n {2}low: AC-12\.1 "It is blue", AC-12\.2 "It wobbles"$/m)
+  assert.match(second, /^size: full, since AC-12\.2 is marked important: "A row is added once"; it changes source in 2 stacks/m)
+  assert.match(second, /^marks on the 4 criteria:\n {2}important: AC-12\.2 "A row is added once"\n {2}low: AC-12\.1 "It is blue"\n {2}marked low but counted as normal, as the agent added it or nobody confirmed the list: AC-12\.4$/m)
+  assert.match(third, /^marks on the 1 criterion: none$/m)
+})
+
+test('a mark changed after the plan makes a small sign-off full at the next check, and never a full one small', () => {
+  // Given a small sign-off of a long change with a low criterion
+  const dir = planned(LONG, '[low] It is blue')
+  runScript(SIGN_OFF, dir, ISSUE)
+  const before = lastPlan(dir).size
+  const still = runScript(SIGN_OFF, dir, ['check']).out
+
+  // When its mark goes and it is checked with no word of the issue, and then comes back and it is planned again
+  writeFiles(dir, { 'docs/issues/12-cart.md': marked('It is blue') })
+  const grown = runScript(SIGN_OFF, dir, ['check']).out
+  writeFiles(dir, { 'docs/issues/12-cart.md': marked('[low] It is blue') })
+  const again = runScript(SIGN_OFF, dir, ISSUE).out
+
+  // Then it is full from that check on
+  assert.equal(before, 'small')
+  assert.doesNotMatch(still, /no longer small/)
+  assert.match(grown, /^the change is no longer small, so the sign-off is full from here: .*over 100/m)
+  assert.match(again, /^size: full, since this sign-off was full before$/m)
+})
+
+test('an issue that can’t be read keeps the marks it had at the plan, and one never read is named and lifts nothing', () => {
+  // Given a small sign-off of a long change with a low criterion, and a branch that names an issue no file is of
+  const dir = planned(LONG, '[low] It is blue')
+  runScript(SIGN_OFF, dir, ISSUE)
+  writeFiles(dir, { 'docs/issues/12-cart.md': null })
+  const other = planned(LONG, '[low] It is blue')
+  git(other, 'switch', '-qc', '12-13-cart')
+
+  // When the first is checked with its file gone, and the other is planned with the one issue there is
+  const check = runScript(SIGN_OFF, dir, ['check']).out
+  const plan = runScript(SIGN_OFF, other, ISSUE).out
+
+  // Then the first stays small, and the other is full and says whose marks were not read
+  assert.doesNotMatch(check, /no longer small/)
+  assert.match(plan, /^size: full/m)
+  assert.match(plan, /^ {2}issue #13 could not be read, so its marks count for nothing here: name it with --issue <n \| path>$/m)
 })

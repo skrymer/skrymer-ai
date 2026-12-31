@@ -26,9 +26,9 @@ const PROJECT_DOC = /^(?:(?:docs|\.claude|\.scratch)\/|[^/]+\.md$)/
 
 /**
  * Records the [gates] the plan selected, the [size] it gave the change, whether it names docs for the [diagrams] auditor, and whether
- * the conformance auditor and the retro are due, by [audit].
+ * the conformance auditor and the retro are due, by [audit], with the [issues] the change delivers and their criteria's levels, if any.
  */
-export const savePlan = (projectDir, { gates, size, diagrams, audit }) => save(projectDir, PLAN, { gates, size, diagrams, audit })
+export const savePlan = (projectDir, { gates, size, diagrams, audit, issues = [] }) => save(projectDir, PLAN, { gates, size, diagrams, audit, ...(issues.length && { issues }) })
 
 /** Where git keeps that the full sign-off was asked for: with the branch, so a rename carries it, each worktree sees it and deleting the branch ends it. */
 const askedKey = (projectDir) => `branch.${branchName(projectDir)}.skrymer-ai-full-sign-off`
@@ -164,7 +164,7 @@ function auditedFile(projectDir) {
   return join(common, 'skrymer-ai', `${[AUDITED, offset && encodeURIComponent(offset)].filter(Boolean).join('-')}.json`)
 }
 
-/** The branch's last plan, `{ gates, size, diagrams, audit, over }`, or null when it has none. */
+/** The branch's last plan, `{ gates, size, diagrams, audit, issues, over }`, or null when it has none. */
 export const lastPlan = (projectDir) => load(projectDir, PLAN)
 
 /**

@@ -75,7 +75,7 @@ When domain relationships are being discussed, stress-test them with specific sc
 
 ### Settle the states and the choices
 
-When the plan adds or changes what a screen, an endpoint, a job or a rule over data does, settle its states before you finish, unless the user already accepted them in this session, as [the states reference](../../reference/states.md) says. In the same list, put each choice that reference names and the session hasn't settled, an existing test the plan changes among them, for any plan. The whole list with your proposed answers is one question: does the user accept it? Don't ask one of them ahead of the list, even one the others depend on. The answers go into the issue's acceptance criteria, or into your closing summary when there is no issue yet.
+When the plan adds or changes what a screen, an endpoint, a job or a rule over data does, settle its states before you finish, unless the user already accepted them in this session, as [the states reference](../../reference/states.md) says. In the same list, put each choice that reference names and the session hasn't settled, an existing test the plan changes among them, for any plan. Name there too each criterion you'd mark `[important]` or `[low]`, with why, and recommend an issue of its own for those of another level that could ship apart, as that reference's *What matters most* says. The whole list with your proposed answers is one question: does the user accept it? Don't ask one of them ahead of the list, even one the others depend on. The answers go into the issue's acceptance criteria, or into your closing summary when there is no issue yet.
 
 ### Cross-reference with code
 

@@ -83,7 +83,8 @@
  * never its text, so rework is counted across issues from what the sign-off already runs.
  * `--no-log` lints without logging, as the conformance check does, since the sign-off logged them.
  *
- * With `--final` a clean lint of a running sign-off also prints each source file changed since the last code review (unreviewed.mjs).
+ * With `--final` a clean lint of a running sign-off also prints each source file changed since the last code review (unreviewed.mjs),
+ * and one given the issue each criterion the user marked low.
  *
  * In a running sign-off each lint first copies the pack and the issue's text into the git dir (pack-copy.mjs), a failing
  * one too, and `--no-log` copies nothing. A pack with fewer rows than its copy leaves the copy alone, unless `--replace-copy`.
@@ -112,7 +113,7 @@ import { lastCheck, lastPlan, unauditedCarries } from './sign-off-state.mjs'
 import { unreviewed } from './unreviewed.mjs'
 import { issueAt } from './session-ledger.mjs'
 import { exploredCharters, staleKeys, walkedKeys } from './verify-result.mjs'
-import { agentsOwnIn, byIssue, criteriaIn, flat, forged, straight, trusted } from './issue-text.mjs'
+import { agentsOwnIn, byIssue, criteriaIn, criteriaWithLevels, flat, forged, straight, trusted } from './issue-text.mjs'
 
 export { cells, RESOLUTIONS, Stop, tableUnder }
 
@@ -325,7 +326,8 @@ async function main(args, projectDir) {
   if (values.final) problems.push(...unjudgedRows(projectDir, passes, { rows, ledgerRows, reports, since }))
   if (values.final) problems.push(...unprovenVerdicts(projectDir, rows, issueText))
   const unmet = values.final ? unmetIn(decisions) : []
-  const asked = unmet.length && issueText ? criteriaById(projectDir, issueText) : new Map()
+  const asked = values.final && issueText ? criteriaById(projectDir, issueText) : new Map()
+  const low = [...asked].filter(([, { level }]) => level === 'low')
   if (!issueText) problems.push(...[...new Set(unmet.map(({ id }) => id))].map((id) => `${id}: the criteria it leaves unmet are checked against the issue's text; lint with --issue <file>.`))
   else for (const { criterion, id } of unmet) if (!asked.has(criterion)) problems.push(`${id}: leaves ${criterion} unmet, which is no criterion of ${values.issue}. ${asked.size ? `They are ${[...asked.keys()].join(', ')}.` : 'None can be read there: save the text of each issue the branch names, each with a line "number:<tab><n>" above its body, as gh prints it.'}`)
   if (values.final && (decisions.length || applied.length) && !publishedAt(logPath)) problems.push(`${logPath}: not published as it stands, so the user can't review it. Run decisions.mjs publish, and link the issue from the PR.`)
@@ -337,19 +339,20 @@ async function main(args, projectDir) {
     process.stdout.write(`pack lint: ${count(rows.length, 'row')} from ${count(sources.length, 'source')}, clean.\n`)
     const unread = values.final && base ? await unreviewed(projectDir) : null
     if (unread) process.stdout.write(`changed since the last code review, for the report and the PR to name: ${unread.source.join(', ') || 'none'}\n`)
-    if (unmet.length) process.stdout.write(`left unmet, for the PR to say, each by its id:\n${unmet.map(({ criterion, id, leftTo }) => `- ${criterion}: ${asked.get(criterion)} (${id}, left to ${leftTo})`).join('\n')}\n`)
+    if (unmet.length) process.stdout.write(`left unmet, for the PR to say, each by its id:\n${unmet.map(({ criterion, id, leftTo }) => `- ${criterion}: ${asked.get(criterion).words} (${id}, left to ${leftTo})`).join('\n')}\n`)
+    if (low.length) process.stdout.write(`marked low, for the report and the PR to list, each by its id:\n${low.map(([id, { words }]) => `- ${id}: ${words}`).join('\n')}\n`)
     return
   }
   process.stdout.write(`pack lint: ${count(problems.length, 'problem')}. Fix the pack before the resolutions pass reads it.\n${problems.map((problem) => `- ${problem}`).join('\n')}\n`)
   process.exitCode = 1
 }
 
-/** The words of each criterion of the issues the branch signs off, by its id, from their [issueText]. */
-function criteriaById(projectDir, issueText) {
+/** Each criterion of the issues the branch signs off, as `criteriaWithLevels` gives it, by its id, from their [issueText]. */
+export function criteriaById(projectDir, issueText) {
   const parts = byIssue(issueText)
   const named = (issueAt(projectDir)?.issues ?? []).map(String)
   const issues = named.length ? named : [...parts.keys()]
-  return new Map(issues.flatMap((issue) => criteriaIn(parts.get(issue) ?? (issues.length === 1 ? issueText : '')).map((line, i) => [`AC-${issue}.${i + 1}`, flat(line).replace(/^\s*[-*+]\s+\[[ xX]\]\s+/, '').trim()])))
+  return new Map(issues.flatMap((issue) => criteriaWithLevels(parts.get(issue) ?? (issues.length === 1 ? issueText : '')).map((each, i) => [`AC-${issue}.${i + 1}`, each])))
 }
 
 /** What keeps the ruling [words] of row [id] from settling the decision [logged]: one the user was never shown, or an [entry] that doesn't hold them as their answer, which [write] puts there. */

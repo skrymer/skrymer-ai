@@ -51,10 +51,25 @@ Any issue may also raise choices that would otherwise wait for the sign-off. Tak
 
 A choice that the design document, an ADR or a standing answer (`docs/standing-answers.md`) already settles is not asked: follow it, and cite the rule. Don't guess at what a review might find.
 
+## What matters most
+
+Each criterion has a level: what it costs the user when it is wrong, not how hard it is to build. It decides how much checking the sign-off gives the change. A script reads it from a mark right after the checkbox:
+
+- `- [ ] [important] …`: wrong or lost data, money, who may see or do something, or harm that can't be undone. One is enough for the full sign-off, however small the change.
+- `- [ ] [low] …`: looks or convenience, where a fault is seen at once and easily put right. When every criterion is low, a long change can still get the small sign-off.
+- No mark: normal, which most are.
+
+Recommend them so:
+
+- **Name each criterion you would mark, with the reason in a few words**, in the list of states and choices: "Important: a row imported twice is added once (wrong balances)". The rest are normal, and need no word. Where there is no such list, the marks are one question of their own.
+- **`[low]` skips checks, so it is the user's to give.** Never write one they haven't confirmed, also when you write the issue without asking: leave that criterion unmarked, and say in the States or Choices line that it could be low. `[important]` you may write.
+- **When more than half would be important, none stands out.** Ask which of them do lasting harm when wrong, and recommend the mark for those alone.
+- **Split by level.** When criteria of different levels could ship apart, recommend an issue for each: the import in one, the drawing beside it in another. The small one is then checked as a small one. Never split off what a user couldn't get without the rest, nor what the rest isn't safe without, such as an import's refusal of a bad file.
+
 ## How to settle them
 
 1. Take only the states this issue's data can be in. Where there is a rule over data, say why one of its kinds can't occur. Read what the project already decided first (its design document, ADRs and similar screens), and propose that.
-2. Propose an answer for each, and put the states and the choices to the user together as one list to accept or correct, never one question each, nor two lists. That holds for an answer others depend on too, such as when two rows count as the same: propose it in the list, and don't ask it ahead.
+2. Propose an answer for each, and put the states, the choices and the levels to the user together as one list to accept or correct, never one question each, nor two lists. That holds for an answer others depend on too, such as when two rows count as the same: propose it in the list, and don't ask it ahead.
 3. Write each answer as an acceptance criterion a user or a caller could check: "While the months load, the chart's place shows a skeleton". Several states may share a criterion only when one check shows them all. A test that pins behaviour the change alters gets a criterion for the new behaviour that names it: "An order of 40.00 ships free (today's test 'an order under 50.00 pays shipping' changes with it)".
 4. Under the criteria, write one line that says what was settled:
 

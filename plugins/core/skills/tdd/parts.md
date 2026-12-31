@@ -13,7 +13,7 @@ or lacks changes no row.
 3. A criterion of one behaviour has one row, `AC-1`. One of several has a row for each, `AC-2.a`, `AC-2.b` and
    on, and none that is only `AC-2`.
 4. The criterion cell quotes the criterion word for word: whole, or in a split row the clause that names its
-   behaviour, unbroken. Nothing is added or left out with an ellipsis. A `|` in it is written `\|`.
+   behaviour, unbroken. A mark after the checkbox, `[important]` or `[low]`, is none of its words. Nothing is added or left out with an ellipsis. A `|` in it is written `\|`.
 
 Save it from the project's folder, `<base>` being this file's folder and `<issue>` its number on GitHub, or a
 local one's path. Leave the verdict and the evidence of a new list empty, and keep the quotes around `END`:

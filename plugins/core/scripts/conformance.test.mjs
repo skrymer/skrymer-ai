@@ -787,3 +787,25 @@ test('conform reports a criterion left unmet that the open PR doesn’t name, an
   for (const out of [merged, none]) assert.match(out, /the criteria left unmet \(AC-42\.1, AC-42\.3\) not looked for in a PR/)
   for (const out of [both, merged, none]) assert.equal(deviations(out), '--- deviations: none\n')
 })
+
+test('conform reports a criterion marked low that the open PR doesn’t list, and nothing where none is marked', () => {
+  // Given an instance whose issue has two low criteria, one with none, and a gh that shows a PR
+  const { dir } = instance()
+  writeFiles(dir, { '.git/low.md': '- [ ] [low] It is blue\n- [ ] It adds\n- [ ] [low] It wobbles\n', '.git/plain.md': '- [ ] It adds\n' })
+  const stub = join(dir, '.git', 'gh.mjs')
+  const seen = (body, issue = '.git/low.md') => {
+    writeFileSync(stub, `if (process.argv[2] !== 'pr') process.exit(1)\nprocess.stdout.write(${JSON.stringify(body === null ? 'no pull requests found' : JSON.stringify({ state: 'OPEN', title: 'Cart', body }))})\n`)
+    writeFileSync(join(dir, '.git', 'pack.md'), '')
+    return runScript(SCRIPT, dir, ['conform', '--issue', '42', '--pack', '.git/pack.md', '--issue-file', issue], { SKRYMER_AI_GH: `node ${stub}` }).stdout
+  }
+
+  // When the PR lists one, both, there is none, and the issue marks none
+  const [one, both, none, plain] = [seen('Marked low: AC-42.1'), seen('Marked low: AC-42.1 and AC-42.3'), seen(null), seen('Cart', '.git/plain.md')]
+
+  // Then only the one it leaves out is a deviation
+  assert.match(one, /artifact: the PR doesn't list AC-42\.3, which is marked low\n {3}evidence: pack-lint\.mjs --final lists it/)
+  assert.doesNotMatch(one, /list AC-42\.1/)
+  assert.match(none, /the criteria marked low \(AC-42\.1, AC-42\.3\) not looked for in a PR/)
+  for (const out of [both, none, plain]) assert.doesNotMatch(out, /doesn't list/)
+  assert.doesNotMatch(plain, /marked low/)
+})

@@ -676,3 +676,33 @@ test('a small change is asked only for what its short sign-off runs, unless the 
   assert.doesNotMatch(small, /mutation/)
   assert.match(full, /react \(web\), mutation: /)
 })
+
+/** A web project on a feature branch that changed [lines] lines, its issue holding [criteria]. */
+const markedProject = (criteria, lines = 1) =>
+  gitProject(
+    { '.claude/skrymer-ai.config.mjs': configOf(`{ stacks: { react: { roots: ['web'] } }, signOff: { gates: ['simplify', 'code-review'] }, tracker: { kind: 'local' } }`), 'web/package.json': '{}\n', 'docs/issues/12-cart.md': `## Acceptance criteria\n\n${criteria}\n\n**States:** none.\n` },
+    { 'web/src/cart.ts': 'export {}\n'.repeat(lines) }
+  )
+const signOffOf = (dir) => runScript(SCRIPT, dir, ['--sign-off', '--issue', 'docs/issues/12-cart.md'], { SKRYMER_AI_JSCPD: 'true', CI: '' }).stdout
+
+test('a word close to a level in a mark’s place stops the preflight, naming the line and the two levels', () => {
+  // Given an issue with a criterion marked critical, beside a link and a name in brackets
+  const dir = markedProject('- [ ] [critical] A row is added once\n- [ ] [Settings] opens\n- [ ] [high](https://acme.test) links')
+
+  // When the preflight runs
+  const said = signOffOf(dir)
+
+  // Then only that line is named, with what to write
+  assert.match(said, /^- core, marks: the issue "docs\/issues\/12-cart\.md" marks a criterion with a word that is no level: "- \[ \] \[critical\] A row is added once"\. There are two, \[important\] and \[low\], and one with neither is normal\.$/m)
+  assert.equal(said.match(/core, marks/g).length, 1)
+})
+
+test('the preflight checks the gates the marks leave: a long change’s with only low criteria are a small one’s', () => {
+  // Given a change of 200 lines with a low criterion, and with a normal one
+  const [low, normal] = ['- [ ] [low] It is blue', '- [ ] It is blue'].map((criteria) => signOffOf(markedProject(criteria, 200)))
+
+  // When each preflight has run
+  // Then only the first leaves simplify out
+  assert.match(low, /\(gates: code-review[;)]/)
+  assert.match(normal, /\(gates: simplify, code-review[;)]/)
+})

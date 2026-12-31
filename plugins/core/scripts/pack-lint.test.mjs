@@ -1589,6 +1589,24 @@ test('the final lint holds each criterion a decision leaves unmet to the issue, 
   assert.match(unlisted, /leaves AC-12\.1 unmet, which is no criterion of bare\.md\. None can be read there: save the text/)
 })
 
+test('the final lint prints each criterion marked low for the report and the PR to list, and none of a list nobody confirmed', () => {
+  // Given branches of issues 12 and 13, an issue file of both, and the same with the low criterion's issue only proposed
+  const dir = gitProject({ 'src/cart.ts': 'export const total = 0\n' })
+  git(dir, 'switch', '-qc', '12-13-cart')
+  run([['code-reviewer', 'reviewer.jsonl', '1']], [ROWS[0]], dir)
+  const issues = (states) => `number:\t12\n--\n- [ ] [important] A row is kept\n- [ ] [low] It is\n  blue\n\n**States:** none. ${states}\nnumber:\t13\n--\n- [ ] [LOW] It wobbles\n`
+  writeFiles(dir, { 'both.md': issues(''), 'proposed.md': issues('Proposed, not yet confirmed.') })
+  const lint = (...args) => runScript(SCRIPT, dir, ['pack.md', ...args]).stdout
+
+  // When each is linted at the close, the first before it too
+  const [close, before, proposed] = [lint('--final', '--issue', 'both.md'), lint('--issue', 'both.md'), lint('--final', '--issue', 'proposed.md')]
+
+  // Then the close alone lists them, by id and in their own words
+  assert.match(close, /clean\.\nmarked low, for the report and the PR to list, each by its id:\n- AC-12\.2: It is blue\n- AC-13\.1: It wobbles\n$/)
+  assert.match(before, /clean\.\n$/)
+  assert.match(proposed, /each by its id:\n- AC-13\.1: It wobbles\n$/)
+})
+
 /** A project in a sign-off, its pack in a scratch folder that names the reviewer's transcript by a link, as Claude Code does. */
 function signingOff() {
   const dir = gitProject({ 'README.md': 'cart\n' })

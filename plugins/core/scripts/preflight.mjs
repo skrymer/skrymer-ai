@@ -21,13 +21,15 @@
  *                                          issue with no filled-in States line gets a warning, never
  *                                          a stop (ADR 0060). An issue with a criteria checklist needs
  *                                          the list of its parts, each answered and proved (criterion-parts.mjs).
+ *                                          A criterion marked with a word close to a level, and none,
+ *                                          stops it: `[critical]` would be read as normal.
  *
  * The session start runs the first through session-preflight.mjs, cached and failing open. The
  * sign-off runs the second before its plan, so a missing engine stops it before any agent is spawned.
  */
 
 import { spawnSync } from 'node:child_process'
-import { existsSync, readFileSync, statSync } from 'node:fs'
+import { existsSync } from 'node:fs'
 import { basename, dirname, isAbsolute, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { parseArgs } from 'node:util'
@@ -35,6 +37,8 @@ import { changedOnBranch, defaultBranch } from './branch.mjs'
 import { loadConfig, loadPack, packDir } from './config.mjs'
 import { logEvent } from './events.mjs'
 import { statesOf } from './issue-states.mjs'
+import { GH_TIMEOUT_MS, ISSUE_BYTES, calledIssue, isLocal, issueText, issuesOf, levelsOf } from './issue-source.mjs'
+import { misnamedLevels } from './issue-text.mjs'
 import { JSCPD, machineNeeds, missingCommands, onPath, projectPluginAt, readiness } from './machine.mjs'
 import { measure as measureMutation } from './mutation.mjs'
 import { SMALL_GATES, sizeOf } from './change-size.mjs'
@@ -47,7 +51,6 @@ import { listeners, processName } from './verify-stack.mjs'
 const SCRIPT = fileURLToPath(import.meta.url)
 const PLUGIN_ROOT = join(dirname(SCRIPT), '..')
 const GIT_TIMEOUT_MS = 5000
-const GH_TIMEOUT_MS = 10_000
 const JSCPD_TIMEOUT_MS = 8000
 
 class Stop extends Error {}
@@ -249,37 +252,6 @@ async function unpublishable(config, projectDir, checks) {
   return runChecks([signedIn(projectDir, process.env, "the sign-off can't publish a decision it takes for the user's review, which its close needs")])
 }
 
-const ISSUE_NUMBER = /^\d+$/
-const ISSUE_BYTES = 20 * 1024 * 1024
-
-/**
- * Whether [issue] names a file in [projectDir], as an issue on a local tracker does. On GitHub a bare
- * number is always the tracker's, whatever file has that name. A path that can't be looked up is no file.
- */
-function isLocal(projectDir, issue, kind) {
-  if (kind === 'github' && ISSUE_NUMBER.test(issue)) return false
-  try {
-    return statSync(resolve(projectDir, issue)).isFile()
-  } catch {
-    return false
-  }
-}
-
-/** The text of [issue], a local file's or the body and, unless [comments] is false, the comments of one on GitHub, or null when it can't be read. */
-export function issueText(projectDir, issue, { kind }, { comments = true } = {}) {
-  if (isLocal(projectDir, issue, kind)) {
-    try {
-      return readFileSync(resolve(projectDir, issue), 'utf8')
-    } catch {
-      return null
-    }
-  }
-  if (kind !== 'github') return null
-  const fields = comments ? ['body,comments', '--jq', '[.body, .comments[].body] | join("\n\n")'] : ['body', '--jq', '.body']
-  const gh = spawnSync('gh', ['issue', 'view', issue, '--json', ...fields], { cwd: projectDir, encoding: 'utf8', timeout: GH_TIMEOUT_MS, maxBuffer: ISSUE_BYTES })
-  return gh.status === 0 ? gh.stdout : null
-}
-
 /** The comments on [issue], each `{ authorAssociation, body }`, or none for a local file, which holds its own, or where they can't be read. */
 function commentsOn(projectDir, issue, { kind }) {
   if (kind !== 'github' || isLocal(projectDir, issue, kind)) return []
@@ -294,7 +266,7 @@ function commentsOn(projectDir, issue, { kind }) {
  */
 export function statesWarning({ tracker }, projectDir, issue) {
   const text = issueText(projectDir, issue, tracker)
-  const name = ISSUE_NUMBER.test(issue) ? `issue #${issue}` : `the issue "${issue}"`
+  const name = calledIssue(issue)
   if (text === null) return `${name} could not be read, so whether it settles its states was not checked. Pass a GitHub issue's number, or the path of the file of a local one.`
   const states = statesOf(text)
   if (states === 'settled') return null
@@ -335,12 +307,12 @@ export async function runChecks(checks, { has = onPath, run = readiness } = {}) 
   return lines.flat()
 }
 
-/** The gates the sign-off's plan will run, fewer for a small change. */
-function gatesDue(config, projectDir, { base, full }) {
+/** The gates the sign-off's plan will run, fewer for a small change, which the levels of the [issues]' criteria may make it. */
+function gatesDue(config, projectDir, { base, full }, issues) {
   const { gates } = config.signOff
   if (full || wasAsked(projectDir) || runningPlan(projectDir)?.size === 'full') return gates
   try {
-    return sizeOf(projectDir, changedOnBranch(projectDir, () => {}, { fetch: false, from: base }), config).size === 'small' ? gates.filter((gate) => SMALL_GATES.includes(gate)) : gates
+    return sizeOf(projectDir, changedOnBranch(projectDir, () => {}, { fetch: false, from: base }), config, issues).size === 'small' ? gates.filter((gate) => SMALL_GATES.includes(gate)) : gates
   } catch {
     // What keeps it from being measured is a check's to name.
     return gates
@@ -360,15 +332,16 @@ async function main(argv, projectDir) {
   const issues = [...new Set((values.issue ?? []).map((issue) => issue.replace(/^#/, '')))]
   const ci = Boolean(values.ci) || !['', 'false', '0'].includes(process.env.CI?.trim() ?? '')
   const started = performance.now()
-  const due = gatesDue(config, projectDir, values)
   // Read before the probes start, since waiting on gh would hold up their timeouts.
-  const parts = issues.map((issue) => {
-    const body = issueText(projectDir, issue, config.tracker, { comments: false })
-    return checkParts(projectDir, issue, body, () => commentsOn(projectDir, issue, config.tracker))
-  })
+  const before = runningPlan(projectDir)?.issues
+  const bodies = new Map(issuesOf(projectDir, { given: issues, plan: before }).map((issue) => [issue, issueText(projectDir, issue, config.tracker, { comments: false })]))
+  const due = gatesDue(config, projectDir, values, levelsOf([...bodies.keys()], (issue) => bodies.get(issue), before))
+  const parts = issues.map((issue) => checkParts(projectDir, issue, bodies.get(issue), () => commentsOn(projectDir, issue, config.tracker)))
+  const misnamed = [...bodies].flatMap(([issue, body]) => misnamedLevels(body ?? '').map((line) => `${calledIssue(issue)} marks a criterion with a word that is no level: "${line.trim()}". There are two, [important] and [low], and one with neither is normal.`))
   const checks = [
     ...signOffChecks(config, projectDir, { base: values.base, issues, ci, gates: due }),
     ...(issues.length ? [{ label: 'core, parts', test: () => parts.flatMap(({ problems }) => problems) }] : []),
+    ...(misnamed.length ? [{ label: 'core, marks', test: () => misnamed }] : []),
   ]
   const problems = await runChecks(checks)
   const outcome = problems.length ? 'stop' : 'ready'
