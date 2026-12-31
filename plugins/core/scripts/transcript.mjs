@@ -423,7 +423,7 @@ function eventsSummary(common, issue) {
     out.push('checks:')
     for (const key of new Set(checks.map(({ stack, command }) => `${stack} ${command}`))) {
       const own = checks.filter(({ stack, command }) => `${stack} ${command}` === key)
-      out.push(`  ${key}: ${own.map(({ exit }) => `exit ${exit}`).join(', ')}, ${elapsed(own.reduce((ms, event) => ms + (event.ms ?? 0), 0))} in all`)
+      out.push(`  ${key}: ${own.map(({ exit, tests }) => (exit === undefined ? `left out, ${tests}` : `exit ${exit}`)).join(', ')}, ${elapsed(own.reduce((ms, event) => ms + (event.ms ?? 0), 0))} in all`)
     }
   }
   const briefs = of('brief')

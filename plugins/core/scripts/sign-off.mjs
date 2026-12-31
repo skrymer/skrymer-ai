@@ -345,13 +345,13 @@ function check(config, branch, projectDir, roots, { versions, beforeSimplify }) 
   if (failed.length) throw new Stop(`the build fails for ${failed.map(label).join(', ')}. Fix it before the sign-off spawns any agent.`)
 }
 
-/** What to run of [stack]'s end-to-end tests: `{ said }`, how the check tells it, with the related ones' `run`, or neither `run` nor `whole` to run none. */
+/** What to run of [stack]'s end-to-end tests: `{ said }`, how the check tells it, with the related ones' `run`, `whole` for all of them, or why they are `left` out. */
 function endToEndRun(stack, branch, projectDir, { config, beforeSimplify }) {
   if (stack.endToEnd === null) return { whole: true, said: 'all of them, since the project gives this stack its own `check`, where no command is marked as the end-to-end one' }
-  if (beforeSimplify) return { said: 'not before simplify, which changes the code they would run on' }
-  const { whole, tests, pattern } = relatedTests(projectDir, branch, { ...stack.endToEnd, root: stack.root }, { config, passedOn: lastWholeRun(projectDir, label(stack)) })
+  if (beforeSimplify) return { left: 'before simplify', said: 'not before simplify, which changes the code they would run on' }
+  const { whole, tests, pattern } = relatedTests(projectDir, branch, stack, { config, passedOn: lastWholeRun(projectDir, label(stack)) })
   if (whole) return { whole: true, said: `all of them, since ${whole}` }
-  if (!tests.length) return { said: 'none is related to the change, so none ran; CI runs them all' }
+  if (!tests.length) return { left: 'none related', said: 'none is related to the change, so none ran; CI runs them all' }
   const run = stack.endToEnd.related.map((word) => word.replace(TESTS, () => pattern))
   return { run, picked: tests.length, said: [`${tests.length} related to the change, and CI runs the rest`, ...tests.map((each) => `    ${each}`)].join('\n') }
 }
@@ -367,10 +367,13 @@ function build(stack, out, branch, projectDir, options) {
   let failure
   for (const command of stack.run) {
     const marked = isEndToEnd(command)
-    if (marked && !endToEnd.whole && !endToEnd.run) continue
+    if (marked && endToEnd.left) {
+      logEvent('check', { stack: label(stack), command: command.join(' '), tests: endToEnd.left }, { by: 'sign-off', cwd: projectDir })
+      continue
+    }
     const words = (marked && endToEnd.run) || command
     // Read before the suite runs, so an edit made while it does isn't taken for one it passed on.
-    const shared = marked && endToEnd.whole && sharedNow(projectDir, branch, stack.endToEnd, lastWholeRun(projectDir, label(stack)))
+    const shared = marked && endToEnd.whole && sharedNow(projectDir, branch, stack, { config: options.config, passedOn: lastWholeRun(projectDir, label(stack)) })
     writeSync(log, `$ ${words.join(' ')}\n`)
     const start = readFileSync(logPath).length
     const began = performance.now()
@@ -390,7 +393,8 @@ function build(stack, out, branch, projectDir, options) {
   closeSync(log)
   const said = endToEnd ? `  end-to-end tests: ${endToEnd.said}\n` : ''
   if (!failure) {
-    process.stdout.write(`${label(stack)}: passed\n${said}  log: ${logPath}\n`)
+    const ran = stack.run.some((words) => !isEndToEnd(words) || !endToEnd.left)
+    process.stdout.write(`${label(stack)}: ${ran ? 'passed' : 'left out, nothing ran'}\n${said}  log: ${logPath}\n`)
     return true
   }
   const tail = failure.output.split('\n').filter((line) => line && !line.startsWith('exit: ')).slice(-TAIL_LINES)

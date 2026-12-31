@@ -73,10 +73,10 @@ export function runnerFor(config, projectDir, files, { test, file }) {
 /** A [title] as its source gives it, as a pattern: what a runner fills in is any text. */
 export const filledIn = (title) => title.split(new RegExp(FILLED.source, 'g')).map(escapeRegex).join('.+')
 
-/** What a test's name matches as Playwright's `-g` sees it, for `{testTitle}`: its [titles], each a pattern by [ofTitle] and followed by its tags, joined by spaces. */
-export function titlePattern(titles, ofTitle = escapeRegex) {
+/** What a test's name matches as Playwright's `-g` sees it, for `{testTitle}`: its [titles], each a pattern by [ofTitle] and followed by its tags, joined by spaces, or by [between]. */
+export function titlePattern(titles, { ofTitle = escapeRegex, between = '(?: > | )' } = {}) {
   const tags = '(?: @\\S+)*'
-  return `${titles.map(ofTitle).join(`${tags}(?: > | )`)}${tags}$`
+  return `${titles.map(ofTitle).join(`${tags}${between}`)}${tags}$`
 }
 
 /** Whether the source [text] declares the test [name], as a runner names it: describe titles and its own joined by " > ", or its class and method. */

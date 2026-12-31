@@ -788,6 +788,7 @@ function instanceEvents(dir) {
     at('17T10:00:05', 'sign-off-plan', { by: 'sign-off', gates: ['code-review'] }),
     at('17T10:00:06', 'check', { by: 'sign-off', stack: 'react (web)', command: 'pnpm test', exit: 1, ms: 60000 }),
     at('17T10:02:06', 'check', { by: 'sign-off', stack: 'react (web)', command: 'pnpm test', exit: 0, ms: 58000 }),
+    at('17T10:02:07', 'check', { by: 'sign-off', stack: 'web-e2e (web)', command: 'playwright test', tests: 'none related' }),
     at('17T10:00:15', 'brief', { by: 'brief', agent: 'code-reviewer', name: 'code-reviewer' }),
     at('17T10:00:20', 'agent-start', { by: 'session-ledger', agent: 'core:code-reviewer', agentId: 'r1' }),
     at('17T10:00:21', 'agent-start', { by: 'session-ledger', agent: 'core:adversary' }),
@@ -816,7 +817,7 @@ test('run --issue summarises the issue’s workflow events: gate decisions with 
     stdout.slice(stdout.indexOf('--- events')),
     '--- events\n' +
       `log: ${join(dir, '.git', 'skrymer-ai', 'events', '42.jsonl')}\n` +
-      'events: 21, 2026-12-15T10:00:00Z to 2026-12-17T10:07:00Z, 1 line unreadable\n' +
+      'events: 22, 2026-12-15T10:00:00Z to 2026-12-17T10:07:00Z, 1 line unreadable\n' +
       'session starts: startup 1, compact 1\n' +
       'gate decisions:\n' +
       '  tdd-gate: 3 (deny 2, allow 1), 3s in all\n' +
@@ -826,6 +827,7 @@ test('run --issue summarises the issue’s workflow events: gate decisions with 
       'sign-off: planned 2026-12-17T10:00:05Z, gates code-review\n' +
       'checks:\n' +
       '  react (web) pnpm test: exit 1, exit 0, 1m 58s in all\n' +
+      '  web-e2e (web) playwright test: left out, none related, 0ms in all\n' +
       'briefs: code-reviewer\n' +
       'agents:\n' +
       '  core:code-reviewer r1: 4m 40s, start to end\n' +
