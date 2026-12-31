@@ -117,8 +117,8 @@ const TAIL_LINES = 60
 const runtimeGlibc = glibcReader(process.report)
 // </postgres>
 
-/** The splash, main and failure windows, and the API key window, which closes with the main one. */
-const windows = new Windows<BrowserWindow>()
+/** The splash, main and failure windows, any of which quits the app when its user closes it, and the API key window. */
+const windows = new Windows<BrowserWindow>(() => app.quit())
 /** The key the API key window showed, which Copy copies and closing the window forgets. */
 let shownKey: string | null = null
 /**
@@ -294,10 +294,6 @@ const screens = {
   async main() {
     const next = window({ show: false, preload: preload("index"), large: true })
     windows.set("main", next)
-    // Closing the main window closes the API key window too, so window-all-closed quits the app.
-    next.once("closed", () => {
-      if (windows.get("main") === null) windows.closed("main")
-    })
     next.once("ready-to-show", () => {
       next.show()
       windows.closeAllBut(next)
@@ -342,10 +338,7 @@ function openApiKey() {
     }),
   })
   windows.set("keys", next)
-  next.once("closed", () => {
-    if (windows.get("keys") === null) windows.closed("keys")
-    shownKey = null
-  })
+  next.once("closed", () => (shownKey = null))
   void next.loadURL(API_KEY_URL)
 }
 
@@ -674,7 +667,6 @@ if (!app.requestSingleInstanceLock()) {
     shown.focus()
   })
   stopOnQuit()
-  app.on("window-all-closed", () => app.quit())
   app.whenReady().then(() => {
     harden(session.defaultSession)
     serveApp()
