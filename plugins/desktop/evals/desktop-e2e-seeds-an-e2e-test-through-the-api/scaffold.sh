@@ -1597,10 +1597,17 @@ export function thisMachine(electron: string): Machine {
 }
 SCAFFOLD_EOF
 cat > desktop/scripts/e2e.ts <<'SCAFFOLD_EOF'
-import { onDisplay } from "./display.ts"
+import { spawnSync } from "node:child_process"
+import { onDisplay, virtualDisplay } from "./display.ts"
 import { buildFor, UNPACKAGED_NOTE } from "./packaged.ts"
 import { run } from "./run.ts"
 
+// Chosen first, so a machine with no display to run on stops before anything is built.
+const { virtual, note } = onDisplay({
+  platform: process.platform,
+  env: process.env,
+  xvfb: spawnSync("Xvfb", ["-help"]).error === undefined,
+})
 // The end-to-end tests drive the packaged app, unpacked into dist/ and packed first; or the app
 // DESKTOP_E2E_EXECUTABLE names, already built, such as an installed one; or, off Linux, where the
 // app isn't packaged yet, the unpackaged built app.
@@ -1613,9 +1620,10 @@ else {
   if (process.platform !== "linux") console.log(UNPACKAGED_NOTE)
   run(process.execPath, build)
 }
-const [command, ...args] = onDisplay(
+if (note) console.log(note)
+run(
+  "pnpm",
   [
-    "pnpm",
     "exec",
     "playwright",
     "test",
@@ -1623,9 +1631,8 @@ const [command, ...args] = onDisplay(
     "e2e.config.ts",
     ...process.argv.slice(2),
   ],
-  { platform: process.platform, env: process.env }
+  { env: virtual ? await virtualDisplay(process.env) : process.env }
 )
-run(command!, args)
 SCAFFOLD_EOF
 cat > desktop/src/main/port.ts <<'SCAFFOLD_EOF'
 // The backend's loopback port, as the wizard was answered; DESKTOP_BACKEND_PORT overrides it.
