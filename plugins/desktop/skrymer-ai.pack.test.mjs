@@ -8,7 +8,9 @@ import { spawnSync } from 'node:child_process'
 import { fileURLToPath } from 'node:url'
 import { pathWith } from '../core/scripts/server-stubs.mjs'
 import { GRADLE_RETRIES } from '../core/scripts/gradle-retries.mjs'
+import { loadConfig } from '../core/scripts/config.mjs'
 import { tempDir } from '../core/scripts/temp-dir.mjs'
+import { runnerFor } from '../core/scripts/test-runners.mjs'
 import { creators, plan, readAnswers } from '../core/scripts/new.mjs'
 import { releaseStarters } from '../core/scripts/starters.mjs'
 import { PNPM_MAJOR as CORE_PNPM_MAJOR } from '../core/scripts/toolchains.mjs'
@@ -1599,4 +1601,50 @@ test('what sends a small change of the shell through the full sign-off is in the
   assert.match("  ipcMain.handle('save', save)", lines)
   assert.doesNotMatch("    label: 'Open the log',", lines)
   assert.ok(!globs.some((glob) => matchesGlob('src/main/menu.ts', glob)))
+})
+
+/**
+ * The names of the tests the source [text], as Prettier formats it, declares, as a runner names them: the titles of the blocks
+ * a test is indented in and its own, joined by " > ", a filled-in part given a value.
+ */
+function testNames(text) {
+  const names = []
+  const blocks = []
+  for (const [, indent, callee, title] of text.matchAll(/^( *)(test|it|describe|with[A-Z]\w*|\]\))(?:.*\S)?\(\n?\s*(?=["`])("(?:[^"\\\n]|\\.)*"|`[^`]*`),/gm)) {
+    while (blocks.length && blocks.at(-1).indent >= indent.length) blocks.pop()
+    const name = [...blocks.map((block) => block.name), title.slice(1, -1).replace(/\$\{[^}]*\}|%[sdi]|\$\w+/g, '7').replace(/\\(["`])/g, '$1')]
+    if (callee === 'describe') blocks.push({ indent: indent.length, name: name.at(-1) })
+    else names.push(name.join(' > '))
+  }
+  return names
+}
+
+test('each test a scaffolded desktop app starts with is found by its name in the one runner that has it', async () => {
+  // Given the app the wizard writes for each database, on disk, with a spec added whose test's name ends as the launch script's written line does, in n
+  for (const database of ['sqlite', 'embedded-postgres']) {
+    const starters = await releaseStarters(join(import.meta.dirname, '../core'), { name: 'shop', stacks: ['desktop'], group: 'dev.skrymer', database, port: '23321', devPort: '24321', mcp: 'yes' })
+    const files = new Map([...starters, ['desktop/e2e/icon.spec.ts', 'test("each window carries the app\'s icon", async ({ app }) => {})\n']])
+    const dir = tempDir('desktop-runners-')
+    const e2e = `{ test: ['pnpm', 'test:e2e', '-g', '{testTitle}'], testName: { form: 'the titles: pays' }, files: ['e2e/**/*.spec.ts'], env: { REPORT: '{report}' } }`
+    const written = new Map([...files, ['.claude/skrymer-ai.config.mjs', `export default { stacks: { react: { roots: ['frontend'] }, 'web-e2e': { roots: ['frontend'] }, 'kotlin-spring': { roots: ['backend'] }, desktop: { roots: ['desktop'], testRunners: { e2e: ${e2e} } } } }\n`]])
+    for (const [path, content] of written) {
+      mkdirSync(join(dir, dirname(path)), { recursive: true })
+      writeFileSync(join(dir, path), content)
+    }
+    const { config, errors } = await loadConfig(dir, join(import.meta.dirname, '../core'))
+    assert.equal(errors, undefined)
+    const tests = [...files].filter(([path]) => /\.(?:test|spec)\.tsx?$/.test(path)).flatMap(([path, text]) => testNames(text).map((name) => ({ path, name })))
+
+    // When the runner of each of its TypeScript tests is looked for, the mutation being the root's own
+    const found = tests.map(({ path, name }) => {
+      const { runner, shared } = runnerFor(config, dir, [...files.keys()], { test: name, file: `${path.split('/')[0]}/src/main.ts` })
+      return { path, name, by: shared ? shared.map(({ label, path }) => `${label} (${path})`).join(' and ') : `${runner.root}:${runner.label}` }
+    })
+
+    // Then the end-to-end ones are Playwright's and the others Vitest's, each in its own root, and every kind was among them
+    const expected = ({ path }) => (path.startsWith('desktop/e2e/') ? 'desktop:e2e' : path.startsWith('frontend/e2e/') ? 'frontend:playwright' : `${path.split('/')[0]}:test`)
+    assert.deepEqual(found.filter((each) => each.by !== expected(each)), [])
+    assert.deepEqual([...new Set(found.map(({ by }) => by))].sort(), ['desktop:e2e', 'desktop:test', 'frontend:playwright', 'frontend:test'])
+    assert.ok(found.length > 200, `only ${found.length} tests read`)
+  }
 })

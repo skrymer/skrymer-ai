@@ -61,16 +61,52 @@ export function declares(text, name) {
   return declaresTitles(text, name.split(' > ')) || declaresMethod(text, name)
 }
 
-/** The text given first to each call in a source, as a describe block's or a test's title is. */
+/** The text given first to each call in a source, as a describe block's or a test's title is; `declaring` says which calls have one. */
 const TITLE = /\(\s*(?:'((?:[^'\\\n]|\\.)*)'|"((?:[^"\\\n]|\\.)*)"|`((?:[^`\\]|\\.)*)`)/g
 /** What a runner fills in a title: a template's expression, and the placeholders of `test.each`. */
 const FILLED = /\$\{[^}]*\}|%[sdifjop#]|\$[A-Za-z_][\w.]*/
 
-/** Whether [text] gives each of [titles] to a call, one after another, a title's filled-in parts taken as any text. */
+/** What ends just before the bracket of a call to `test`, `it` or `describe`, or a variant such as `test.describe.only`, its type arguments included. */
+const TEST_CALL = /(?<![\w$.])(?:test|it|describe)(?:\.\w+)*(?:<[^()]*>)?$/
+/** Bracketed text, two brackets deep. */
+const BRACKETED = '[([{](?:[^()[\\]{}]|[([{](?:[^()[\\]{}]|[([{][^()[\\]{}]*[)\\]}])*[)\\]}])*[)\\]}]'
+/** The start of a function written out as an argument. */
+const FUNCTION = new RegExp(`(?:async\\b\\s*)?(?:function\\b|(?:\\w+|(?:<[^()]*>\\s*)?${BRACKETED.replace('[([{]', '\\(')}(?:\\s*:[^=,]+)?)\\s*=>)`, 'y')
+/** Any other argument. */
+const ARGUMENT = new RegExp(`(?:[^,()[\\]{}]|${BRACKETED})+`, 'y')
+const COMMA = /\s*,\s*/y
+
+/**
+ * Whether the call in [text] whose bracket is at [bracket], its first argument text ending at [end], declares a test: one to
+ * `test`, `it` or `describe`, or any given a function after its title, as a project's own wrapper of them is, and the second
+ * call of `test.each(…)(…)`. An event's handler is given so too, which at worst asks for the runner.
+ */
+function declaring(text, bracket, end) {
+  if (TEST_CALL.test(text.slice(Math.max(0, bracket - 200), bracket))) return true
+  const at = (pattern, from) => {
+    pattern.lastIndex = from
+    return pattern.test(text) ? pattern.lastIndex : 0
+  }
+  for (let next = at(COMMA, end); next; next = at(COMMA, next)) {
+    if (at(FUNCTION, next)) return true
+    next = at(ARGUMENT, next)
+    if (!next) return false
+  }
+  return false
+}
+
+/** The characters an escape stands for by a letter; any other but `x` and `u` stands for itself. */
+const ESCAPES = { n: '\n', t: '\t', r: '\r', b: '\b', f: '\f', v: '\v', 0: '\0' }
+/** The [text] between a literal's quotes as the program reads it. */
+const unescaped = (text) =>
+  text.replace(/\\(?:x([\da-fA-F]{2})|u([\da-fA-F]{4})|u\{(0*(?:10|[\da-fA-F])?[\da-fA-F]{1,4})\}|(.))/g, (_, byte, unit, point, char) => (char === undefined ? String.fromCodePoint(parseInt(byte ?? unit ?? point, 16)) : (ESCAPES[char] ?? char)))
+
+/** Whether [text] gives each of [titles] to a call that declares a test or a block of them, one after another, a title's filled-in parts taken as any text. */
 function declaresTitles(text, titles) {
   let next = 0
-  for (const [, single, double, template] of text.matchAll(TITLE)) {
-    const title = (single ?? double ?? template).replace(/\\(.)/g, '$1')
+  for (const { 0: call, 1: single, 2: double, 3: template, index } of text.matchAll(TITLE)) {
+    if (!declaring(text, index, index + call.length)) continue
+    const title = unescaped(single ?? double ?? template)
     const parts = title.split(new RegExp(FILLED.source, 'g'))
     // A title that is all filled in says nothing about which test it is.
     const fits = title === titles[next] || (parts.length > 1 && /\w/.test(parts.join('')) && new RegExp(`^${parts.map(escapeRegex).join('.+')}$`).test(titles[next]))
