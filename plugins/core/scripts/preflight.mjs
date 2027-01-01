@@ -337,7 +337,7 @@ async function main(argv, projectDir) {
   const bodies = new Map(issuesOf(projectDir, { given: issues, plan: before }).map((issue) => [issue, issueText(projectDir, issue, config.tracker, { comments: false })]))
   const due = gatesDue(config, projectDir, values, levelsOf([...bodies.keys()], (issue) => bodies.get(issue), before))
   const parts = issues.map((issue) => checkParts(projectDir, issue, bodies.get(issue), () => commentsOn(projectDir, issue, config.tracker)))
-  const misnamed = [...bodies].flatMap(([issue, body]) => misnamedLevels(body ?? '').map((line) => `${calledIssue(issue)} marks a criterion with a word that is no level: "${line.trim()}". There are two, [important] and [low], and one with neither is normal.`))
+  const misnamed = [...bodies].flatMap(([issue, body]) => misnamedLevels(body ?? '').map((line) => `${calledIssue(issue)} marks a criterion with a word that is no level: "${line.trim()}". There are two, [important] and [low], and one with neither is normal. If the word is the criterion's own, put another before it, or take its brackets away.`))
   const checks = [
     ...signOffChecks(config, projectDir, { base: values.base, issues, ci, gates: due }),
     ...(issues.length ? [{ label: 'core, parts', test: () => parts.flatMap(({ problems }) => problems) }] : []),

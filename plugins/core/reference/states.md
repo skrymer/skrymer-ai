@@ -29,7 +29,7 @@ An issue that adds or changes a screen, an endpoint, a job or a rule over data h
 - **Order:** the rows come in another order, or in none.
 - **Repeats:** two rows look the same. When do two count as the same?
 - **Overlap and parts:** the input shares some rows with what is held, or starts or ends partway through a period.
-- **Late arrivals:** something older comes after something newer, or a second match after the first was used.
+- **Late arrivals:** something older comes after something newer, such as the first version of a file after its correction, or a second match after the first was used.
 - **Little or nothing:** no rows, one row, everything in one period, amounts that come to zero.
 - **What is stored already:** whether the rule applies to data from before the change, and what happens to data that breaks it.
 - **After a wrong one:** an input that parsed and was taken in turns out wrong. What does it do to the right ones that follow, if anything, and how does the user put it right?
@@ -61,10 +61,10 @@ Each criterion has a level: what it costs the user when it is wrong, not how har
 
 Recommend them so:
 
-- **Name each criterion you would mark, with the reason in a few words**, in the list of states and choices: "Important: a row imported twice is added once (wrong balances)". The rest are normal, and need no word. Where there is no such list, the marks are one question of their own.
+- **Name each criterion you would mark, with the reason in a few words**, in the list of states and choices: "Important: a row imported twice is added once (wrong balances)". The rest are normal, and need no word. An issue may well have none to mark. Where there is no such list, the marks are one question of their own.
 - **`[low]` skips checks, so it is the user's to give.** Never write one they haven't confirmed, also when you write the issue without asking: leave that criterion unmarked, and say in the States or Choices line that it could be low. `[important]` you may write.
-- **When more than half would be important, none stands out.** Ask which of them do lasting harm when wrong, and recommend the mark for those alone.
-- **Split by level.** When criteria of different levels could ship apart, recommend an issue for each: the import in one, the drawing beside it in another. The small one is then checked as a small one. Say so in the same list, not as a question ahead of it, and also when they spoke of one issue: they may not know what the split saves. Never split off what a user couldn't get without the rest, nor what the rest isn't safe without, such as an import's refusal of a bad file.
+- **When more than half would be important, none stands out.** Recommend the mark only for those that do lasting harm when wrong, and name in the list the others you left at normal.
+- **Split by level.** When criteria of different levels could ship apart, recommend an issue for each: the import in one, the drawing beside it in another. The small one is then checked as a small one. Say so in the same list, not as a question ahead of it, and also when they spoke of one issue: they may not know what the split saves. Never split off what a user couldn't get without the rest, nor what the rest isn't safe without, such as an import's refusal of a bad file, nor one case of a rule over data from the others.
 
 ## How to settle them
 

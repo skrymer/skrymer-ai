@@ -78,9 +78,9 @@ Avoid specific file paths or code snippets — they go stale fast. Exception: if
 
 ## Acceptance criteria
 
-- [ ] [important] Criterion 1, or `[low]`, only where the user confirmed it
+- [ ] Criterion 1
 - [ ] Criterion 2
-- [ ] Criterion 3
+- [ ] [important] Criterion 3, only with a level the user confirmed, where it has one
 
 **States:** <the states the criteria settle, and any that can't occur with the reason, or "none, no screen, endpoint, job or rule over data changes.">
 

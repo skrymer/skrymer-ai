@@ -693,7 +693,7 @@ test('a word close to a level in a mark’s place stops the preflight, naming th
   const said = signOffOf(dir)
 
   // Then only that line is named, with what to write
-  assert.match(said, /^- core, marks: the issue "docs\/issues\/12-cart\.md" marks a criterion with a word that is no level: "- \[ \] \[critical\] A row is added once"\. There are two, \[important\] and \[low\], and one with neither is normal\.$/m)
+  assert.match(said, /^- core, marks: the issue "docs\/issues\/12-cart\.md" marks a criterion with a word that is no level: "- \[ \] \[critical\] A row is added once"\. There are two, \[important\] and \[low\], and one with neither is normal\. If the word is the criterion's own, put another before it, or take its brackets away\.$/m)
   assert.equal(said.match(/core, marks/g).length, 1)
 })
 
